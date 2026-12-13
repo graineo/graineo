@@ -13,10 +13,15 @@
 //!   piece anyway) and take turns among themselves ([`SLICE`]); faces and vectors never read from the drive an import
 //!   is copying to (E8, [`on_import_target`]).
 //! - **One source for progress and remaining time** ([`Progress`], [`remaining`]).
+//! - **Paused by the user** ([`set_paused`], 1.9.3): one switch for all background work (activity list, Window
+//!   menu). Every kind passes [`gate`] (or [`may_run`], which asks it first) before its next piece; the piece in
+//!   progress finishes. Not persistent: the next start runs again. Work the user started or is looking at (import,
+//!   export, moving, visible tiles, the opened photo) does not ask the gate.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use crate::db::Db;
 use crate::header_pass::Pace;
@@ -87,6 +92,8 @@ pub enum Wait {
     ImportTarget,
     /// quiet mode (battery, low-power mode, heat; E7): mass work pauses
     Quiet,
+    /// the user paused all background work ([`set_paused`])
+    User,
 }
 
 /// Open work from which a chore counts as mass work (paused in quiet mode, E7).
@@ -106,6 +113,40 @@ pub fn quiet() -> bool {
 /// Does quiet mode hold back mass work right now (for the line "Ruhig: Massenarbeit pausiert")?
 pub fn quiet_pauses() -> bool {
     quiet() && [Chore::Faces, Chore::Offline].iter().any(|c| open(*c) >= MASS)
+}
+
+/// Background work paused by the user. One owner (this module), not persistent: a new process starts unpaused.
+static USER_PAUSE: AtomicBool = AtomicBool::new(false);
+
+/// Pause (`true`) or resume all background work (the button of the activity list, Window menu).
+pub fn set_paused(on: bool) {
+    USER_PAUSE.store(on, Ordering::SeqCst);
+    if !on {
+        // the upkeep thread may sleep in its wait for the next wake
+        wake(false);
+    }
+}
+
+/// Did the user pause the background work?
+pub fn paused() -> bool {
+    USER_PAUSE.load(Ordering::SeqCst)
+}
+
+/// The one gate of all background work: asked before each next piece (preview backlog, offline copies, shooting data,
+/// index, faces, vectors, aesthetic preparation, series, picture styles ahead). [`may_run`] asks it first.
+pub fn gate() -> Result<(), Wait> {
+    if paused() { Err(Wait::User) } else { Ok(()) }
+}
+
+/// Blocks while the user paused the background work (polling twice a second); `false` when `stop` ended the wait.
+pub fn wait_while_paused(stop: &dyn Fn() -> bool) -> bool {
+    while gate().is_err() {
+        if stop() {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    !stop()
 }
 
 #[derive(Default)]
@@ -136,6 +177,7 @@ pub fn open(c: Chore) -> usize {
 
 /// May chore `c` take its next piece now? Fair chores get the turn until another one has waited [`SLICE`].
 pub fn may_run(c: Chore) -> Result<(), Wait> {
+    gate()?;
     may_run_at(&mut gates(), c, Instant::now(), crate::import_service::active())
 }
 
@@ -353,11 +395,17 @@ fn post_process(s: &Shared, full_index: bool) -> Result<(), String> {
         while s.pacer.held() && !stopped() {
             std::thread::sleep(Duration::from_millis(500));
         }
+        // paused by the user: the status says so, the thread waits before its next piece
+        if gate().is_err() {
+            s.status.lock().unwrap_or_else(|e| e.into_inner()).waiting = Some(Wait::User);
+            wait_while_paused(&stopped);
+            s.status.lock().unwrap_or_else(|e| e.into_inner()).waiting = None;
+        }
         yielding.now(&stopped);
     };
     let pace = || {
         let p = s.pacer.pace();
-        crate::platform::set_priority(p.priority);
+        pools::platform::set_priority(p.priority);
         p
     };
     let db = Db::standard().map_err(|e| e.to_string())?;
@@ -474,6 +522,24 @@ mod tests {
         // faces done: the turn is free for anyone
         g.turn = None;
         assert_eq!(may_run_at(&mut g, Chore::Series, t1, false), Ok(()));
+    }
+
+    /// The user's pause: one gate for every chore, also the ones that take turns; resuming frees them; a new process
+    /// (the default of the static) is not paused.
+    #[test]
+    fn user_pause_holds_every_chore() {
+        assert!(!paused(), "a new process starts unpaused");
+        set_paused(true);
+        for c in ALL {
+            assert_eq!(may_run(c), Err(Wait::User), "{c:?}");
+        }
+        assert_eq!(gate(), Err(Wait::User));
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        assert!(!wait_while_paused(&|| stop.load(Ordering::Relaxed)), "quitting ends the wait");
+        set_paused(false);
+        assert_eq!(gate(), Ok(()));
+        assert!(wait_while_paused(&|| false));
+        assert_eq!(may_run(Chore::Raster), Ok(()));
     }
 
     #[test]

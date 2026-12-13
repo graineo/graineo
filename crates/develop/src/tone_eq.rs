@@ -153,7 +153,7 @@ pub fn cell_means(data: &[f32], w: usize, h: usize, white: f32, cell: usize, gw:
 
 /// Guided-filter coefficients of a whole image on a reduced grid: mask(EV) = a · log2(brightness) + b.
 /// Depends only on the image and the mask settings, never on the zone sliders or the exposure.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Grid {
     /// Size of the analysed image
     pub width: usize,
@@ -378,7 +378,7 @@ fn block_means(g: &[f32], w: usize, h: usize, f: usize) -> (Vec<f32>, Vec<f32>, 
 
 /// The mask of an image or of a part of it: a view into the [`Grid`] of the whole image. Crops and downscaled copies
 /// take their part of the same grid, so preview, 100 % view and export see the same mask.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Mask {
     grid: Arc<Grid>,
     /// Position of pixel (i, j) of this image in the analysed image: (x0 + (i + 0.5) · step, y0 + (j + 0.5) · step)
@@ -1003,7 +1003,7 @@ pub const MAP_SIDE: usize = 1024;
 /// Zone brightness of a rendered image on a grid of every `step`-th pixel (long side at most [`MAP_SIDE`]): the value
 /// the curve is evaluated at ([`Apply::zone_ev`], mask with exposure offset and compensation), so the graph can mark
 /// where the pixel under the pointer sits without rendering again. The zone sliders never change it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ZoneMap {
     /// Size of the rendered image (the map covers it whole)
     pub width: usize,

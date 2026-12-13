@@ -67,7 +67,7 @@ pub fn changes(active: (i64, Option<String>), before: &Settings, after: &Setting
 /// after start: switch on, select all photos of the filmstrip, change exposure / temperature fine adjustment (−1 … +1) of the open photo (one
 /// finished step each, as a released slider), press ⌘Z. Lines `auto-sync test: …` on stderr.
 fn test_spec() -> Option<String> {
-    crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_AUTO_SYNC_TEST").ok())
+    engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var("GRAINEO_AUTO_SYNC_TEST").ok())
 }
 
 impl App {

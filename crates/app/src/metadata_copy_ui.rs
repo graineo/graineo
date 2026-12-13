@@ -328,7 +328,7 @@ fn test_plan() -> Vec<(&'static str, f64)> {
     if std::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return Vec::new();
     }
-    let Ok(spec) = crate::env::var("GRAINEO_METADATA_COPY") else { return Vec::new() };
+    let Ok(spec) = engine::env::var("GRAINEO_METADATA_COPY") else { return Vec::new() };
     spec.split(';')
         .filter_map(|step| {
             let (what, at) = step.split_once('@')?;

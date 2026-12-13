@@ -12,7 +12,7 @@ use eframe::App as _;
 use std::path::Path;
 
 fn png(p: &Path, shade: u8) {
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    sysdirs::vfs::create_dir_all(p.parent().unwrap()).unwrap();
     image::RgbImage::from_pixel(48, 32, image::Rgb([shade, 120, 200 - shade])).save(p).unwrap();
 }
 
@@ -37,10 +37,10 @@ fn shown(b: &LibraryView) -> Option<(String, String)> {
 
 #[test]
 fn add_folder_from_the_plus_while_viewing_and_a_job_runs() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let _app_lock = crate::ui_test::app_lock();
-    let base = std::env::temp_dir().join(format!("graineo-add-folder-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = sysdirs::temp_dir().join(format!("graineo-add-folder-{}", sysdirs::process::id()));
+    let _ = sysdirs::vfs::remove_dir_all(&base);
     let downloads = base.join("Downloads");
     let chosen = downloads.join("graineo testimages");
     let nested = chosen.join("hdr-testreihen");
@@ -85,13 +85,13 @@ fn add_folder_from_the_plus_while_viewing_and_a_job_runs() {
         let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
         a.handle_results(&ctx);
         a.sync_source(false);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(10));
     };
     let until = |a: &mut App, frame: &mut dyn FnMut(&mut App), what: &str, done: &dyn Fn(&App) -> bool| {
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while !done(a) {
             frame(a);
-            assert!(std::time::Instant::now() < deadline, "{what}: timeout");
+            assert!(sysdirs::clock::Instant::now() < deadline, "{what}: timeout");
         }
     };
     // a real click on the "+" of FOLDERS (press, release in the next frame)
@@ -174,7 +174,7 @@ fn add_folder_from_the_plus_while_viewing_and_a_job_runs() {
 
     // 3. a folder that cannot be added: a window with the reason
     let photos = base.join("Fotos.photoslibrary");
-    std::fs::create_dir_all(&photos).unwrap();
+    sysdirs::vfs::create_dir_all(&photos).unwrap();
     *crate::file_dialog::TEST_ANSWER.lock().unwrap() = Some(photos);
     click_plus(&mut a, &mut frame, &events);
     until(&mut a, &mut frame, "error window", &|a| shown(&a.lib).is_some());
@@ -194,5 +194,5 @@ fn add_folder_from_the_plus_while_viewing_and_a_job_runs() {
     assert_eq!(roots(), before, "no root folder for a missing folder");
     a.lib.dialog = None;
 
-    let _ = std::fs::remove_dir_all(&base);
+    let _ = sysdirs::vfs::remove_dir_all(&base);
 }

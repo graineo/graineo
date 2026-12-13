@@ -28,7 +28,7 @@ pub struct Session {
     /// ([`Session::spp_snapshot`], [`render_from_spp`])
     spp: std::sync::Mutex<Option<std::sync::Arc<SppBase>>>,
     /// [`spp_key_hash`] of the installed base (0 = none), readable without the lock ([`Session::has_spp_for`])
-    spp_key: std::sync::atomic::AtomicU64,
+    spp_key: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Parts of the base computed on their own (weak computers zoomed in, [`crate::spp::window_key`]) for the key of
     /// the base the view wants, newest last; they serve crops inside them until the whole base is installed
     windows: std::sync::Mutex<Vec<std::sync::Arc<SppBase>>>,
@@ -180,6 +180,14 @@ impl SppBase {
     }
 }
 
+/// Does a part of the base of `key` held at `extent` (x, y, width, height of the whole base of `size`) serve a crop
+/// `region` with settings `s` (the rule of [`SppBase::serves`] for a part, for those who only know where the part is:
+/// the interface, which learns of it from the computing core)?
+pub fn window_serves(key: &crate::SppKey, extent: [usize; 4], path: &Path, s: &Settings, size: [usize; 2], region: [usize; 4]) -> bool {
+    let e = s.effective();
+    *key == e.spp_key_at(path, key.prepared) && !needs_whole_base_for_parts(&e) && crate::region::contains(extent, region_input(&e, size, region))
+}
+
 /// Do these (effective) settings need something computed from the whole of Sigma's base – the Fill Light map, the
 /// dehaze analysis, the tone equalizer mask, the sharpening statistics – or a rendering a part of the base does not
 /// cover (film, local adjustments, another view)? Then a crop waits for the whole base.
@@ -289,7 +297,7 @@ impl Session {
                 current: None,
                 fill_map: None,
                 spp: std::sync::Mutex::new(None),
-                spp_key: std::sync::atomic::AtomicU64::new(0),
+                spp_key: Default::default(),
                 windows: std::sync::Mutex::new(Vec::new()),
                 view_fill: std::sync::OnceLock::new(),
                 damage: None,
@@ -314,7 +322,7 @@ impl Session {
         if damage.is_none() {
             crate::merrill_source::offer_raw(path.as_ref(), &raw, before);
         }
-        Ok(Self { path: path.as_ref().to_path_buf(), cal: std::sync::Arc::new(cal), props, raw, base: None, current: None, fill_map: None, spp: std::sync::Mutex::new(None), spp_key: std::sync::atomic::AtomicU64::new(0), windows: std::sync::Mutex::new(Vec::new()), view_fill: std::sync::OnceLock::new(), damage })
+        Ok(Self { path: path.as_ref().to_path_buf(), cal: std::sync::Arc::new(cal), props, raw, base: None, current: None, fill_map: None, spp: std::sync::Mutex::new(None), spp_key: Default::default(), windows: std::sync::Mutex::new(Vec::new()), view_fill: std::sync::OnceLock::new(), damage })
     }
 
     /// Discard large intermediate results (full resolution), keep raw data and calibration;
@@ -501,6 +509,12 @@ impl Session {
 
     /// Is Sigma's base in place for these settings (full-resolution crops then come from it without
     /// recomputation)? Reads only the key hash, no lock.
+    /// Handle of [`spp_key_hash`] of the installed base (0 = none), kept by the interface next to its previews: it
+    /// reads whether the base fits without reaching into the session.
+    pub fn installed_base(&self) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
+        self.spp_key.clone()
+    }
+
     pub fn has_spp_for(&self, s: &Settings) -> bool {
         let h = self.spp_key.load(std::sync::atomic::Ordering::Acquire);
         h != 0 && h == spp_key_hash(&s.spp_key(&self.path))
@@ -992,8 +1006,8 @@ fn spp_with_look_then(cal: &Calibration, base: &SppBase, s: &Settings, region: O
 
 /// Is there a wide-gamut output for these (effective) settings? Not for film (its output is defined in sRGB),
 /// monochrome, Classic cameras and the sensor/pipeline views.
-pub fn wide_display_possible(cal: &Calibration, s: &Settings) -> bool {
-    s.view == View::Developed && !s.film.is_active() && !s.monochrome && !cal.is_classic()
+pub fn wide_display_possible(cal: &impl crate::calib::CameraClass, s: &Settings) -> bool {
+    s.view == View::Developed && !s.film.is_active() && !s.monochrome && cal.model() != crate::calib::Model::Classic
 }
 
 /// Wide-gamut display from a shared base, without any session lock: the whole image (`region = None`) or a crop
@@ -1214,12 +1228,15 @@ fn film_error(e: String) {
 /// shown). Nobody ever waits for another caller's computation: a caller that finds no map computes it itself and the
 /// first one to finish is kept. The slider thus never waits behind a slow background run (at worst the map is computed
 /// twice, with the same function, so the result is the same either way).
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct FillMap {
     kind: FillKind,
+    /// computed when first needed (not sent: the receiver computes it again)
+    #[serde(skip)]
     map: std::sync::OnceLock<Vec<f32>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum FillKind {
     /// sensor preview: no map
     None,
@@ -1276,6 +1293,7 @@ impl FillMap {
 }
 
 /// Preview data: downscaled linear image plus its own Fill Light map.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Preview {
     pub lin: Linear,
     pub fill_map: FillMap,
@@ -1398,6 +1416,7 @@ impl Preview {
     fn render_resident(&self, cal: &Calibration, s: &Settings) -> Option<Rgb16> {
         let (_, matrix) = self.spp.as_ref()?;
         if s.view != View::Developed || s.film.is_active() || crate::profile::neutral(cal, s).is_some() {
+            crate::sigma_out_gpu::note_processor(if s.film.is_active() { "film" } else if s.view != View::Developed { "view" } else { "profile amount" });
             return None;
         }
         // noise brake only at full resolution, as in [`Self::render_base_core`]
@@ -1557,7 +1576,7 @@ mod fill_map_tests {
         let (release_tx, release_rx) = mpsc::channel::<()>();
         let slow = {
             let map = map.clone();
-            std::thread::spawn(move || {
+            sysdirs::thread::spawn(move || {
                 map.get_or_compute(|| {
                     started_tx.send(()).unwrap();
                     release_rx.recv().unwrap();
@@ -1781,9 +1800,9 @@ mod session_shared_tests {
         let seq_full = full_from_base(&cal, &base, &s).unwrap();
         let held = session.lock().unwrap();
         let (c2, b2, s2) = (cal.clone(), base.clone(), s.clone());
-        let a = std::thread::spawn(move || region_from_base(&c2, &b2, &s2, region).unwrap());
+        let a = sysdirs::thread::spawn(move || region_from_base(&c2, &b2, &s2, region).unwrap());
         let (c3, b3, s3) = (cal.clone(), base.clone(), s.clone());
-        let b = std::thread::spawn(move || full_from_base(&c3, &b3, &s3).unwrap());
+        let b = sysdirs::thread::spawn(move || full_from_base(&c3, &b3, &s3).unwrap());
         let (par_region, par_full) = (a.join().unwrap(), b.join().unwrap());
         drop(held);
         assert_eq!(seq_region.data, par_region.data);

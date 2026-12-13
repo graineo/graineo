@@ -23,10 +23,10 @@ impl App {
     /// on the film and a note when only pixels are shown. The zoom levels (100 – 1200 %) are in the
     /// regular zoom menu, the + and − keys step through the same levels.
     pub(crate) fn darkroom_loupe_info(&mut self, ui: &mut egui::Ui) {
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && self.image_rect.is_some() {
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some() && self.image_rect.is_some() {
             let id = egui::Id::unique("grain-loupe-demo");
             if !ui.ctx().data(|d| d.get_temp::<bool>(id).unwrap_or(false)) {
-                if let Ok(z) = crate::env::var("GRAINEO_DARKROOM_TEST_ZOOM")
+                if let Ok(z) = engine::env::var("GRAINEO_DARKROOM_TEST_ZOOM")
                     .unwrap_or_default()
                     .parse::<f32>()
                 {
@@ -108,10 +108,10 @@ mod window_tests {
     use super::*;
     #[test]
     fn zoom_stages_and_real_image_region() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
         let dir =
-            std::env::temp_dir().join(format!("graineo-grain-window-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+            sysdirs::temp_dir().join(format!("graineo-grain-window-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let path = dir.join("sample.png");
         image::RgbImage::from_pixel(128, 96, image::Rgb([110, 110, 110]))
             .save(&path)

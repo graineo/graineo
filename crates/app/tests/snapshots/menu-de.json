@@ -483,6 +483,20 @@
     "symbol": "tray.full"
   },
   {
+    "action": "Activities",
+    "text_id": "menu-activities",
+    "de": "Aktivitäten",
+    "shortcut": "activities",
+    "symbol": "waveform.path.ecg"
+  },
+  {
+    "action": "BackgroundPause",
+    "text_id": "menu-background-pause",
+    "de": "Hintergrundarbeit anhalten",
+    "shortcut": null,
+    "symbol": null
+  },
+  {
     "action": "ArrangeKeywords",
     "text_id": "menu-arrange-keywords",
     "de": "Stichwörter ordnen …",

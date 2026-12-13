@@ -242,7 +242,7 @@ mod tests {
 
     #[test]
     fn large_list_is_cheap() {
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let l = Layout::new((0..70_000).map(|i| if i % 3 == 0 { 0.667 } else { 1.5 }), 60.0);
         let r = l.visible(1_000_000.0, 1_002_000.0);
         assert!(!r.is_empty() && r.len() < 100);

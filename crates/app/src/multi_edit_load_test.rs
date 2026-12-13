@@ -10,10 +10,11 @@
 
 use crate::*;
 use eframe::App as _;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 fn rss_mb() -> f64 {
-    let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output();
+    let out = sysdirs::process::Command::new("ps").args(["-o", "rss=", "-p", &sysdirs::process::id().to_string()]).output();
     out.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<f64>().ok()).unwrap_or(0.0) / 1024.0
 }
 
@@ -44,7 +45,7 @@ impl Meter {
         if self.n % 30 == 0 {
             self.peak_mb = self.peak_mb.max(rss_mb());
         }
-        std::thread::sleep(Duration::from_millis(5));
+        sysdirs::thread::sleep(Duration::from_millis(5));
         ms
     }
 
@@ -64,7 +65,7 @@ impl Meter {
             f.len(),
             sum / 1000.0,
             library::store::commits(),
-            crate::jobs::THUMBS_RENDERED.load(std::sync::atomic::Ordering::Relaxed),
+            engine::jobs::THUMBS_RENDERED.load(std::sync::atomic::Ordering::Relaxed),
             a.thumbnails_waiting(),
             self.peak_mb.max(rss_mb())
         );
@@ -79,10 +80,10 @@ fn saved(a: &App) -> bool {
 #[test]
 #[ignore]
 fn multi_edit_load() {
-    let Some(dir) = crate::env::var_os("GRAINEO_MULTI_DIR").map(std::path::PathBuf::from) else { return };
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    let Some(dir) = engine::env::var_os("GRAINEO_MULTI_DIR").map(std::path::PathBuf::from) else { return };
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let _app_lock = crate::ui_test::app_lock();
-    let count = std::fs::read_dir(&dir).unwrap().count();
+    let count = sysdirs::vfs::read_dir(&dir).unwrap().count();
     {
         let db = library::db::Db::open(&library::db_path()).unwrap();
         library::reconcile::add_root(&db, &dir, &|_| {}).unwrap();
@@ -119,9 +120,9 @@ fn multi_edit_load() {
     let selected = a.lib.selection().len();
     eprintln!("multi-load: {} photos in the library, {selected} selected, active {}", a.entries.len(), a.entries[cur].name);
     library::store::reset_commits();
-    crate::jobs::THUMBS_RENDERED.store(0, std::sync::atomic::Ordering::Relaxed);
+    engine::jobs::THUMBS_RENDERED.store(0, std::sync::atomic::Ordering::Relaxed);
     m.peak_mb = rss_mb();
-    let limit = Duration::from_secs(crate::env::var("GRAINEO_MULTI_LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(300));
+    let limit = Duration::from_secs(engine::env::var("GRAINEO_MULTI_LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(300));
 
     let images: Vec<(i64, std::path::PathBuf)> = a.entries.iter().enumerate().filter(|(i, e)| *i != cur && e.copy.is_none() && e.path.extension().is_some_and(|x| x == "X3F")).map(|(_, e)| (e.image, e.path.clone())).collect();
     // the settings in effect (own ones from the library, otherwise the initial values from the camera file)

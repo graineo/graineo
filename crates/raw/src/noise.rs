@@ -80,6 +80,29 @@ const DECILE_CORRECTION: f32 = 1.33;
 /// blown (not used); `wb`: white balance factors the mosaic was
 /// multiplied with. None if too few flat areas are found.
 pub fn estimate(m: &[f32], w: usize, h: usize, color_at: &(impl Fn(usize, usize) -> usize + Sync), clip: [f32; 3], wb: [f32; 3]) -> Option<NoiseModel> {
+    estimate_detailed(m, w, h, color_at, clip, wb).map(|e| e.model)
+}
+
+/// One photo's noise estimate with what it rests on ([`estimate_detailed`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Estimate {
+    pub model: NoiseModel,
+    /// Poisson gain and read-noise variance in raw value units (before white balance): `var = gain·x + read`.
+    /// Independent of the white balance, so photos of one camera and ISO can be compared and averaged
+    /// ([`crate::noise_profile`]).
+    pub gain: f32,
+    pub read: f32,
+    /// How far the estimate can be trusted, 0 … 1: 1 = the flattest blocks of every brightness level look like pure
+    /// noise; texture everywhere (foliage, fabric) lifts even the lowest block variances and lowers it.
+    pub confidence: f32,
+}
+
+/// Ratio median/lower decile of the block variances for pure noise (chi-square spread of 16×16 blocks; measured in
+/// the test `confidence_drops_with_texture`). Above it the flattest blocks still carry texture.
+const PURE_NOISE_SPREAD: f32 = 1.35;
+
+/// [`estimate`] with the raw-unit parameters and the confidence of the estimate.
+pub fn estimate_detailed(m: &[f32], w: usize, h: usize, color_at: &(impl Fn(usize, usize) -> usize + Sync), clip: [f32; 3], wb: [f32; 3]) -> Option<Estimate> {
     // per pattern position (x mod 6, y mod 6): distance to the nearest same-color pixel left/right
     let mut nb = [[(0usize, 0usize); 6]; 6];
     for (py, row) in nb.iter_mut().enumerate() {
@@ -131,6 +154,8 @@ pub fn estimate(m: &[f32], w: usize, h: usize, color_at: &(impl Fn(usize, usize)
     // read noise r); with the factor k_c: a_c = k_c·g, b_c = k_c²·r. Therefore fit all colors together
     // in raw value units (more robust than per color).
     let mut pts_acc: Vec<(f32, f32, f32)> = Vec::new();
+    // per level: (median / lower decile of the block variances, blocks) – the texture measure of the confidence
+    let mut spread: Vec<(f32, f32)> = Vec::new();
     for c in 0..3 {
         let k = wb[c].max(1e-6);
         // levels by √value (dark areas resolved more finely)
@@ -152,6 +177,7 @@ pub fn estimate(m: &[f32], w: usize, h: usize, color_at: &(impl Fn(usize, usize)
             }
             st.sort_by(|x, y| x.1.total_cmp(&y.1));
             let var = st[st.len() / 10].1 * DECILE_CORRECTION;
+            spread.push((st[st.len() / 2].1 / st[st.len() / 10].1.max(1e-30), st.len() as f32));
             let mean = st.iter().map(|p| p.0).sum::<f32>() / st.len() as f32;
             pts_acc.push((mean / k, var / (k * k), st.len() as f32));
         }
@@ -180,7 +206,30 @@ pub fn estimate(m: &[f32], w: usize, h: usize, color_at: &(impl Fn(usize, usize)
     r = r.max(0.05 * min_var).max(1e-14);
     let a = std::array::from_fn(|c| wb[c] * g);
     let b = std::array::from_fn(|c| wb[c] * wb[c] * r);
-    Some(NoiseModel { a, b })
+    Some(Estimate { model: NoiseModel { a, b }, gain: g, read: r, confidence: confidence(&mut spread, pts_acc.len()) })
+}
+
+/// Confidence of an estimate from the spread of the block variances per level (weighted median over the levels,
+/// relative to pure noise) and the number of levels the line rests on.
+fn confidence(spread: &mut [(f32, f32)], levels: usize) -> f32 {
+    if spread.is_empty() {
+        return 0.0;
+    }
+    spread.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let half = spread.iter().map(|p| p.1).sum::<f32>() / 2.0;
+    let mut acc = 0.0;
+    let mut med = spread[spread.len() - 1].0;
+    for p in spread.iter() {
+        acc += p.1;
+        if acc >= half {
+            med = p.0;
+            break;
+        }
+    }
+    let t = (med / PURE_NOISE_SPREAD - 1.0).max(0.0);
+    let c = 1.0 / (1.0 + (t / 0.25).powi(2));
+    // one or two levels: the line (gain vs. read noise) is barely determined
+    if levels < 4 { 0.5 * c } else { c }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -754,6 +803,33 @@ mod tests {
             eprintln!("c{c}: a {:.3e} ({rel_a:.3}), b {:.3e}", r.a[c], r.b[c]);
             assert!((0.85..1.15).contains(&rel_a), "a channel {c}: {rel_a}");
         }
+    }
+
+    #[test]
+    fn confidence_drops_with_texture() {
+        let (w, h) = (1200, 800);
+        let (a, b) = (2e-4f32, 4e-6f32);
+        let make = |tex: f32| {
+            let mut rng = Rng(42);
+            let m: Vec<f32> = (0..w * h)
+                .map(|i| {
+                    let (x, y) = (i % w, i / w);
+                    // fine texture everywhere, its strength varying from block to block (like foliage): random per pixel
+                    let hash = |k: usize| ((k.wrapping_mul(2_654_435_761) >> 7) % 1000) as f32 / 1000.0;
+                    let amp = 0.5 + 0.5 * hash((x / 16) * 131 + (y / 16) * 7919);
+                    let t = tex * amp * (2.0 * hash(i * 31 + 17) - 1.0);
+                    let v = 0.02 + 0.8 * x as f32 / w as f32;
+                    v + t + (a * v + b).sqrt() * rng.gauss()
+                })
+                .collect::<Vec<f32>>();
+            estimate_detailed(&m, w, h, &bayer, [1.0; 3], [1.0; 3]).expect("model")
+        };
+        let flat = make(0.0);
+        let rough = make(0.08);
+        eprintln!("confidence flat {:.2} rough {:.2}, gain {:.3e} / {:.3e}", flat.confidence, rough.confidence, flat.gain, rough.gain);
+        assert!(flat.confidence > 0.8, "pure noise: {}", flat.confidence);
+        assert!(rough.confidence < 0.5, "texture: {}", rough.confidence);
+        assert!((flat.gain / a - 1.0).abs() < 0.15);
     }
 
     #[test]

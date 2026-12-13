@@ -110,7 +110,7 @@ fn path() -> Option<std::path::PathBuf> {
 }
 
 fn read_file(p: &std::path::Path) -> Vec<Entry> {
-    std::fs::read_to_string(p).ok().map(|t| read_text(&t)).unwrap_or_default()
+    sysdirs::vfs::read_to_string(p).ok().map(|t| read_text(&t)).unwrap_or_default()
 }
 
 /// The entries of a stored file. Files of 1.7 and before knew no noise threshold: their sharpening reads as the
@@ -147,7 +147,7 @@ fn with_store<R>(f: impl FnOnce(&mut Vec<Entry>) -> R) -> R {
 fn save(list: Vec<Entry>) {
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let Some(p) = path() else { return };
-    std::thread::spawn(move || {
+    sysdirs::thread::background("camera-defaults", move || {
         static WRITE: Mutex<()> = Mutex::new(());
         let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
         if GENERATION.load(Ordering::SeqCst) != generation {
@@ -155,7 +155,7 @@ fn save(list: Vec<Entry>) {
         }
         let text = serde_json::to_string_pretty(&Store { format: FORMAT, cameras: list }).unwrap_or_default();
         if let Err(e) = library::files::write_atomic(&p, text.as_bytes()) {
-            crate::log(&format!("camera defaults not saved: {e}"));
+            engine::log(&format!("camera defaults not saved: {e}"));
         }
     });
 }
@@ -176,10 +176,10 @@ fn same(a: &str, b: &str) -> bool {
 
 /// Camera of a loaded photo for the defaults; `None` when the photo names no camera (EXIF without maker and model).
 /// Finished images (JPEG, HEIC, TIFF …) get the class of their own default.
-pub fn camera_of(loaded: &crate::jobs::Loaded) -> Option<Camera> {
-    let (name, finished) = match &loaded.previews.foreign {
-        Some(doc) => (camera_key(&doc.info.maker, &doc.info.model), doc.finished),
-        None if loaded.kind == crate::image_kind::ImageKind::Foveon => (camera_key("SIGMA", &loaded.cal.camera), false),
+pub fn camera_of(loaded: &engine::docs::Loaded) -> Option<Camera> {
+    let (name, finished) = match &loaded.facts {
+        Some(doc) => (camera_key(&doc.maker, &doc.model), doc.finished),
+        None if loaded.kind == engine::image_kind::ImageKind::Foveon => (camera_key("SIGMA", &loaded.cal.camera), false),
         None => return None,
     };
     (!name.is_empty()).then_some(Camera { name, finished })
@@ -241,7 +241,7 @@ pub fn set_lens_default(on: bool) {
     let mut g = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
     let hn = g.map_or_else(|| library::settings::value(HN_KEY).as_f64().unwrap_or(0.0) as f32, |x| x.1);
     *g = Some((on, hn));
-    std::thread::spawn(move || library::settings::set(LENS_KEY, serde_json::json!(on)));
+    sysdirs::thread::background("camera-defaults", move || library::settings::set(LENS_KEY, serde_json::json!(on)));
 }
 
 pub fn set_highlight_neutral_default(v: f32) {
@@ -249,7 +249,7 @@ pub fn set_highlight_neutral_default(v: f32) {
     let mut g = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
     let lens = g.map_or_else(|| library::settings::value(LENS_KEY).as_bool().unwrap_or(true), |x| x.0);
     *g = Some((lens, v));
-    std::thread::spawn(move || library::settings::set(HN_KEY, serde_json::json!(v)));
+    sysdirs::thread::background("camera-defaults", move || library::settings::set(HN_KEY, serde_json::json!(v)));
 }
 
 /// graineo's own start values of a finished image (`Settings::finished_start`: no noise reduction).
@@ -270,7 +270,7 @@ pub fn neutral(finished: bool) -> Settings {
 /// The settings of a photo without its own development (never edited): [`neutral`] for its format. Saving them is no
 /// change of the user (`raw_app::load_settings` remembers them as the start values).
 pub fn unedited(path: &std::path::Path) -> Settings {
-    neutral(crate::image_kind::of(path) == crate::image_kind::ImageKind::Done)
+    neutral(engine::image_kind::of(path) == engine::image_kind::ImageKind::Done)
 }
 
 /// Start values of a photo: `base` (graineo's start values or the neutral reset) → global preferences → camera
@@ -300,13 +300,13 @@ fn chain(base: &Settings, entry: Option<&Entry>, foreign_raw: bool, lens: bool, 
 
 /// Start values of this photo without a camera default: graineo's values (binning standard of the photo) and the
 /// global preferences. "Unchanged" in the dialog is measured against these.
-pub fn photo_base(loaded: &crate::jobs::Loaded) -> Settings {
+pub fn photo_base(loaded: &engine::docs::Loaded) -> Settings {
     let mut s = Settings::default();
     crate::binning_ui::apply_standard(&loaded.path, &mut s);
-    if loaded.previews.foreign.as_ref().is_some_and(|d| d.finished) {
+    if loaded.facts.as_ref().is_some_and(|d| d.finished) {
         return finished_start(s);
     }
-    let foreign_raw = loaded.previews.foreign.is_some();
+    let foreign_raw = loaded.facts.is_some();
     chain(&s, None, foreign_raw, lens_default(), highlight_neutral_default())
 }
 
@@ -344,10 +344,10 @@ enum Apply {
 /// Start values for the first showing of a photo: `Some(new settings)` when something changes. Only a photo opened
 /// for the first time without own settings and SIGMA Photo Pro start values, not merged photos and virtual copies.
 /// Finished images (JPEG/HEIC/TIFF) get only their own camera default.
-pub fn first_show(loaded: &crate::jobs::Loaded, stored: bool, entry_loaded: bool, copy: bool, path: &std::path::Path, current: &Settings) -> Option<Settings> {
-    let foreign_raw = loaded.previews.foreign.as_ref().is_some_and(|d| !d.finished);
-    let finished = loaded.previews.foreign.as_ref().is_some_and(|d| d.finished);
-    let developable = foreign_raw || (loaded.previews.foreign.is_none() && loaded.kind == crate::image_kind::ImageKind::Foveon);
+pub fn first_show(loaded: &engine::docs::Loaded, stored: bool, entry_loaded: bool, copy: bool, path: &std::path::Path, current: &Settings) -> Option<Settings> {
+    let foreign_raw = loaded.facts.as_ref().is_some_and(|d| !d.finished);
+    let finished = loaded.facts.as_ref().is_some_and(|d| d.finished);
+    let developable = foreign_raw || (loaded.facts.is_none() && loaded.kind == engine::image_kind::ImageKind::Foveon);
     let camera = camera_of(loaded);
     let has_default = camera.as_ref().and_then(find).is_some();
     let new = match plan(stored, entry_loaded, copy, loaded.start_values_from_spp, loaded.lr_start.is_some(), library::merge::has_merge_name(path), developable, finished, camera.is_some(), has_default) {
@@ -491,7 +491,7 @@ pub fn new_groups() -> paste::Groups {
 }
 
 /// Open the dialog for the current photo's settings (new or replacing an existing default); `loaded` is the photo.
-pub fn open_set(camera: &Camera, settings: &Settings, loaded: &crate::jobs::Loaded) {
+pub fn open_set(camera: &Camera, settings: &Settings, loaded: &engine::docs::Loaded) {
     open_set_with(camera, settings, photo_base(loaded));
 }
 
@@ -862,15 +862,15 @@ mod tests {
         let text = serde_json::to_string(&Store { format: FORMAT, cameras: vec![e.clone()] }).unwrap();
         let back: Store = serde_json::from_str(&text).unwrap();
         assert_eq!(back.cameras, vec![e]);
-        let d = std::env::temp_dir().join(format!("graineo-camdef-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+        let d = sysdirs::temp_dir().join(format!("graineo-camdef-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&d).unwrap();
         let p = d.join(FILE);
         assert!(read_file(&p).is_empty());
-        std::fs::write(&p, text).unwrap();
+        sysdirs::vfs::write(&p, text).unwrap();
         assert_eq!(read_file(&p).len(), 1);
-        std::fs::write(&p, "{broken").unwrap();
+        sysdirs::vfs::write(&p, "{broken").unwrap();
         assert!(read_file(&p).is_empty());
-        let _ = std::fs::remove_dir_all(&d);
+        let _ = sysdirs::vfs::remove_dir_all(&d);
     }
 
     #[test]

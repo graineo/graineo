@@ -9,6 +9,7 @@
 //!   table). Not bit-exact; the fast way of computing (`SppEngine::Fast`) holds it to the visual criterion.
 //!   Scalar f32 where NEON is missing.
 
+use crate::wasm_fma::bilateral::Fma as _;
 use super::pixmap::Window;
 
 /// Arithmetic of the bilateral filter, chosen by the way of computing.
@@ -84,14 +85,14 @@ impl Window<'_> {
                 let i = yy as usize * stride + 3 * xx as usize;
                 let q: [f32; 3] = source[i..i + 3].try_into().unwrap();
                 let d: [f32; 3] = std::array::from_fn(|c| q[c] - p[c]);
-                let e = (d[0] * d[0]).mul_add(inv[0], inv[1] * (d[1] * d[1]));
-                let e = (d[2] * d[2]).mul_add(inv[2], e);
+                let e = (d[0] * d[0]).fma(inv[0], inv[1] * (d[1] * d[1]));
+                let e = (d[2] * d[2]).fma(inv[2], e);
                 let index = (e + bias).round_ties_even();
                 if (0.0..=2047.0).contains(&index) {
                     let weight = self.lut[index as usize];
                     sum += weight;
                     for c in 0..3 {
-                        acc[c] = q[c].mul_add(weight, acc[c]);
+                        acc[c] = q[c].fma(weight, acc[c]);
                     }
                 }
                 xx += 1 + skip;

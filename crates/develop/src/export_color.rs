@@ -35,7 +35,7 @@ pub fn write_tiff16(img: &Rgb16, path: &Path, space: Space) -> std::io::Result<(
         tags.push((34675, Undefined(icc)));
     }
     let bytes: Vec<u8> = img.data.iter().flat_map(|v| v.to_le_bytes()).collect();
-    tiffw::write(std::io::BufWriter::new(std::fs::File::create(path)?), tags, &bytes)
+    tiffw::write(std::io::BufWriter::new(sysdirs::vfs::File::create(path)?), tags, &bytes)
 }
 
 

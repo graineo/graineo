@@ -177,16 +177,16 @@ fn linear_scene_sets_start_values() {
 }
 #[test]
 fn fold_state_persisted_in_english_and_foreign_version_kept() {
-    let root = std::path::PathBuf::from(crate::env::var_os("GRAINEO_DATA_DIR").unwrap())
+    let root = std::path::PathBuf::from(engine::env::var_os("GRAINEO_DATA_DIR").unwrap())
         .join("profile-browser-state-test");
-    std::fs::create_dir_all(&root).unwrap();
+    sysdirs::vfs::create_dir_all(&root).unwrap();
     let p = root.join("profile-browser.json");
     let mut state = State::default();
     state.area = Area::Look;
     state.open_packages.insert("Synthetic package".into());
     state.search = "transient".into();
     state.to_file(&p).unwrap();
-    let bytes = std::fs::read(&p).unwrap();
+    let bytes = sysdirs::vfs::read(&p).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(json["area"], serde_json::json!("look"));
     assert!(json["openLookPackages"].is_array());
@@ -204,16 +204,16 @@ fn fold_state_persisted_in_english_and_foreign_version_kept() {
     assert!(again.open_packages.contains("Synthetic package"));
     assert!(again.search.is_empty());
     let future = br#"{"version":99,"future":42}"#;
-    std::fs::write(&p, future).unwrap();
+    sysdirs::vfs::write(&p, future).unwrap();
     let future_state = State::from_file(&p);
     future_state.to_file(&p).unwrap();
-    assert_eq!(std::fs::read(&p).unwrap(), future);
+    assert_eq!(sysdirs::vfs::read(&p).unwrap(), future);
 }
 #[test]
 fn selected_missing_look_stays_visible_in_browser_header() {
-    let root = std::path::PathBuf::from(crate::env::var_os("GRAINEO_DATA_DIR").unwrap())
+    let root = std::path::PathBuf::from(engine::env::var_os("GRAINEO_DATA_DIR").unwrap())
         .join("profile-browser-photo-test");
-    std::fs::create_dir_all(&root).unwrap();
+    sysdirs::vfs::create_dir_all(&root).unwrap();
     image::RgbImage::from_pixel(900, 600, image::Rgb([100, 80, 60]))
         .save(root.join("sample.png"))
         .unwrap();
@@ -222,12 +222,12 @@ fn selected_missing_look_stays_visible_in_browser_header() {
     let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
     app.open_folder_inner(root);
     app.to_single_image();
-    let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+    let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
     while app.current.as_ref().is_none_or(|c| c.texture.is_none()) || app.loading.is_some() {
         app.handle_results(&ctx);
         app.schedule(0.);
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        assert!(sysdirs::clock::Instant::now() < deadline);
+        sysdirs::thread::sleep(std::time::Duration::from_millis(10));
     }
     let index = app.current.as_ref().unwrap().index;
     let s = &mut app.entries[index].settings;
@@ -377,31 +377,31 @@ fn offline_tile_is_not_selected_or_previewed() {
 }
 #[test]
 fn favorites_read_legacy_and_write_only_new_english_file() {
-    let root = std::path::PathBuf::from(crate::env::var_os("GRAINEO_DATA_DIR").unwrap())
+    let root = std::path::PathBuf::from(engine::env::var_os("GRAINEO_DATA_DIR").unwrap())
         .join("profile-favorites-test");
-    std::fs::create_dir_all(&root).unwrap();
+    sysdirs::vfs::create_dir_all(&root).unwrap();
     let old = root.join("favoriten.txt");
     let current = root.join("favorites.json");
-    std::fs::write(&old, b"sigma:Neutral\nfilm-stock\n").unwrap();
-    let saved_old = std::fs::read(&old).unwrap();
+    sysdirs::vfs::write(&old, b"sigma:Neutral\nfilm-stock\n").unwrap();
+    let saved_old = sysdirs::vfs::read(&old).unwrap();
     let expected: HashSet<_> = ["sigma:Neutral".to_string(), "film-stock".to_string()]
         .into_iter()
         .collect();
     // A fresh alternative filename makes repeated test runs independent.
     let fresh = root.join(format!(
         "favorites-{}.json",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        sysdirs::clock::now()
+            .duration_since(sysdirs::clock::UNIX_EPOCH)
             .unwrap()
             .as_nanos()
     ));
     assert_eq!(favorites_from(&fresh, &old), expected);
     favorites_to_file(&fresh, &expected).unwrap();
     assert_eq!(favorites_from(&fresh, &old), expected);
-    assert_eq!(std::fs::read(&old).unwrap(), saved_old);
-    std::fs::write(&current, b"broken").unwrap();
+    assert_eq!(sysdirs::vfs::read(&old).unwrap(), saved_old);
+    sysdirs::vfs::write(&current, b"broken").unwrap();
     assert!(favorites_to_file(&current, &expected).is_err());
-    assert_eq!(std::fs::read(&current).unwrap(), b"broken");
+    assert_eq!(sysdirs::vfs::read(&current).unwrap(), b"broken");
 }
 
 /// The head of "Film & Look" keeps its height whatever the name length (nothing below jumps), and

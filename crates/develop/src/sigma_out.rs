@@ -6,6 +6,8 @@
 //! Changes: no cancellation control, rewritten comments; Quattro tone curve (`tone_lut_quattro`)
 //! extended with shadow/highlight sliders.
 
+use x3f_core::wasm_fma::output::Fma as _;
+
 const LUT_SIZE: usize = 65536;
 
 /// ColorDQ (as in SPP): gentle non-linear correction
@@ -40,7 +42,7 @@ impl ColorDq {
             let phase = step * i as f64;
             let window = if phase < 3.1416 { (phase.cos() + 1.0) * 0.5 } else { 0.0 };
             for (table, strength) in tables.iter_mut().zip(strengths) {
-                table[i] = ((strength * window).mul_add((0.8 * i as f64 / strength).tanh(), 0.5) as i32) as i16;
+                table[i] = ((strength * window).fma((0.8 * i as f64 / strength).tanh(), 0.5) as i32) as i16;
             }
         }
         for table in &mut tables {
@@ -102,7 +104,7 @@ fn de_casteljau_impl(work: &mut [f32], t: f32) -> f32 {
     let omt = 1.0 - t;
     for level in 1..work.len() {
         for j in (level..work.len()).rev() {
-            work[j] = omt.mul_add(work[j - 1], t * work[j]);
+            work[j] = omt.fma(work[j - 1], t * work[j]);
         }
     }
     work[work.len() - 1]
@@ -150,7 +152,7 @@ pub fn tone_lut(p: ToneShape, s: ToneSettings) -> Option<Vec<u16>> {
         end *= (highlight / 8.0).exp2();
     }
     let inv_gamma = 1.0 / if s.mono { 2.4 } else { 2.2 };
-    let domain = |x: f64| x.powf(inv_gamma).mul_add(end - start, start);
+    let domain = |x: f64| x.powf(inv_gamma).fma(end - start, start);
     let sigmoid = |x: f64, k: f64| 1.0 / (1.0 + (-k * x).exp());
     let mut curve = vec![0.0_f32; n + 1];
     if p.breakpoint < 1.0 {
@@ -185,7 +187,7 @@ pub fn tone_lut(p: ToneShape, s: ToneSettings) -> Option<Vec<u16>> {
         if range > 0.0 {
             let exponent = (2.0 * shadow).exp2() as f32;
             for sample in &mut curve[..=stop] {
-                *sample = ((*sample - base) / range).powf(exponent).mul_add(range, base);
+                *sample = ((*sample - base) / range).powf(exponent).fma(range, base);
             }
         }
     }
@@ -200,7 +202,7 @@ pub fn tone_lut(p: ToneShape, s: ToneSettings) -> Option<Vec<u16>> {
             }
             let exponent = (-2.0 * highlight).exp2() as f32;
             for sample in &mut curve[begin..] {
-                *sample = ((*sample - base) / range).powf(exponent).mul_add(range, base);
+                *sample = ((*sample - base) / range).powf(exponent).fma(range, base);
             }
         }
     }
@@ -242,7 +244,7 @@ pub fn tone_lut(p: ToneShape, s: ToneSettings) -> Option<Vec<u16>> {
     }
     let mut lut = vec![0u16; LUT_SIZE];
     for i in 0..n {
-        lut[i] = (curve[i] as f64).mul_add(scale, 0.5).clamp(0.0, 65535.0) as u16;
+        lut[i] = (curve[i] as f64).fma(scale, 0.5).clamp(0.0, 65535.0) as u16;
     }
     // The original normalises with sample n but repeats n−1.
     let tail = lut[n - 1];
@@ -266,7 +268,7 @@ pub fn tone_lut_quattro(p: ToneShape, s: ToneSettings) -> Option<Vec<u16>> {
     let shadow = (-s.shadows).clamp(-2.0, 2.0);
     let highlight = s.highlights.clamp(-2.0, 2.0);
     let (start, end) = (p.start * (shadow / 8.0).exp2(), p.end * (highlight / 8.0).exp2());
-    let domain = |x: f64| x.powf(1.0 / 2.2222222222222223).mul_add(end - start, start);
+    let domain = |x: f64| x.powf(1.0 / 2.2222222222222223).fma(end - start, start);
     let sigmoid = |x: f64, k: f64| 1.0 / (1.0 + (-k * x).exp());
     let mut curve = vec![0.0_f32; n + 1];
     let mut x = 0.0;
@@ -310,8 +312,8 @@ pub fn tone_lut_quattro(p: ToneShape, s: ToneSettings) -> Option<Vec<u16>> {
         let base = curve[i * 4];
         let delta = (pair[1] - pair[0]) * 0.25;
         curve[i * 4 + 1] = base + delta;
-        curve[i * 4 + 2] = delta.mul_add(2.0, base);
-        curve[i * 4 + 3] = delta.mul_add(3.0, base);
+        curve[i * 4 + 2] = delta.fma(2.0, base);
+        curve[i * 4 + 3] = delta.fma(3.0, base);
         curve[i * 4 + 4] = pair[1];
     }
     curve[quarter_n * 4 + 1..].fill(quarter[quarter_n]);
@@ -333,7 +335,7 @@ pub fn tone_lut_quattro(p: ToneShape, s: ToneSettings) -> Option<Vec<u16>> {
     }
     let mut lut = vec![0u16; LUT_SIZE];
     for i in 0..n.min(LUT_SIZE) {
-        lut[i] = (curve[i] as f64).mul_add(scale, 0.5).clamp(0.0, 65535.0) as u16;
+        lut[i] = (curve[i] as f64).fma(scale, 0.5).clamp(0.0, 65535.0) as u16;
     }
     if n < LUT_SIZE {
         let tail = lut[n - 1];
@@ -347,8 +349,8 @@ pub fn srgb_gamma_lut() -> Vec<u16> {
     (0..LUT_SIZE)
         .map(|i| {
             let value = i as f64 / LUT_SIZE as f64;
-            let encoded = if value < 0.0031308 { 12.92 * value } else { 1.055f64.mul_add(value.powf(1.0 / 2.4), -0.055) };
-            encoded.mul_add(65535.0, 0.5) as u16
+            let encoded = if value < 0.0031308 { 12.92 * value } else { 1.055f64.fma(value.powf(1.0 / 2.4), -0.055) };
+            encoded.fma(65535.0, 0.5) as u16
         })
         .collect()
 }
@@ -369,7 +371,7 @@ mod simd_dispatch_tests {
         let omt = 1.0 - t;
         for level in 1..work.len() {
             for j in (level..work.len()).rev() {
-                work[j] = omt.mul_add(work[j - 1], t * work[j]);
+                work[j] = omt.fma(work[j - 1], t * work[j]);
             }
         }
         work[work.len() - 1]

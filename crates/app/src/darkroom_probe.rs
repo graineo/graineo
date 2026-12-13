@@ -1,5 +1,6 @@
 //! Self-generated light points as a background preview, no file on disk.
-use crate::{jobs::Job, lr, App};
+use engine::jobs::Job;
+use crate::{lr, App};
 use eframe::egui;
 use std::hash::{Hash, Hasher};
 #[derive(Default)]

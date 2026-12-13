@@ -87,7 +87,7 @@ cp third_party/x3fuse-core/LICENSE "$D/licenses/Apache-2.0-x3fuse-core.txt"
 cp third_party/x3fuse-core/NOTICE "$D/licenses/NOTICE-x3fuse-core.txt"
 cp third_party/x3fuse-core/MODIFICATIONS.md "$D/licenses/MODIFICATIONS-x3fuse-core.md"
 cp third_party/egui-wgpu/LICENSE-MIT "$D/licenses/MIT-egui-wgpu.txt"
-cp crates/app/assets/fonts/OFL-*.txt crates/app/assets/fonts/LICENSE-Phosphor.txt "$D/licenses/"
+cp crates/app/assets/fonts/OFL-*.txt crates/app/assets/fonts/LICENSE-*.txt "$D/licenses/"
 # Film simulation data next to the program (develop::film looks for spektrafilm/)
 mkdir -p "$D/spektrafilm"
 cp -R third_party/spektrafilm-rs/data/profiles third_party/spektrafilm-rs/data/luts third_party/spektrafilm-rs/data/filters "$D/spektrafilm/"

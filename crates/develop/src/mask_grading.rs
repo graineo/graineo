@@ -153,10 +153,10 @@ mod tests {
         let d = masks::Document { version: 4, layers: vec![masks::Layer::new(masks::Mask::Radial { center: [0.5, 0.5], radii: [0.4, 0.3], angle: 0.0, feather: 0.5 }, a)] };
         let img = masks::Image::new(w, h, &data).unwrap();
         let view = masks::View::whole(&img);
-        let best = |f: &dyn Fn()| (0..5).map(|_| { let t = std::time::Instant::now(); f(); t.elapsed().as_secs_f64() * 1e3 }).fold(f64::MAX, f64::min);
+        let best = |f: &dyn Fn()| (0..5).map(|_| { let t = sysdirs::clock::Instant::now(); f(); t.elapsed().as_secs_f64() * 1e3 }).fold(f64::MAX, f64::min);
         let p3 = Settings { process: crate::process::CURRENT, ..Settings::default() };
         CACHE.lock().unwrap().clear();
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let tables = tables(&p3, &d);
         eprintln!("table build (65³): {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
         eprintln!("CPU p2 {:.1} ms, p3 {:.1} ms", best(&|| { masks::apply_view(img, &d, view).unwrap(); }), best(&|| { masks::apply_view_graded(img, &d, view, &tables).unwrap(); }));

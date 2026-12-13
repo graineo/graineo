@@ -430,15 +430,7 @@ fn linear_scaled_with(bytes: &[u8], pick: impl Fn(usize, usize) -> Option<usize>
 }
 
 /// A JPEG decoded at a reduced size ([`linear_reduced_from`]).
-pub struct Reduced {
-    /// size of the whole image
-    pub full: [usize; 2],
-    /// the DCT scale (2, 4 or 8)
-    pub scale: usize,
-    /// size of `px`
-    pub size: [usize; 2],
-    pub px: Vec<[f32; 3]>,
-}
+pub use photo_meta::image::Reduced;
 
 /// An image as linear RGB (extended linear sRGB, the embedded profile converted), drawn in strips of `rows` rows
 /// (`None` = [`strip_rows`]).
@@ -1406,7 +1398,7 @@ mod alpha_tests {
     /// PNG with transparency: shown over white, not black (before 0.108 a half transparent mid grey came out dark).
     #[test]
     fn transparent_png_over_white() {
-        let d = std::env::temp_dir().join(format!("graineo-alpha-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let d = std::env::temp_dir().join(format!("graineo-alpha-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&d).unwrap();
         let p = d.join("a.png");
         // left half fully transparent (black under it), right half opaque red, 4×2

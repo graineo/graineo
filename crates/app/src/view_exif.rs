@@ -17,7 +17,8 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use eframe::egui;
 use library::db::Row;
@@ -124,7 +125,7 @@ impl LibraryView {
         let idle = !shared.running.load(Ordering::SeqCst) && shared.queue.lock().unwrap_or_else(|e| e.into_inner()).is_empty() && shared.results.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
         if idle {
             if let Some((t, n)) = self.view_exif.pass.take() {
-                crate::log(&format!("view folder: header data of {n} files read in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0));
+                engine::log(&format!("view folder: header data of {n} files read in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0));
             }
         }
         if idle && by_time && std::mem::take(&mut self.view_exif.resort) {
@@ -152,15 +153,15 @@ impl LibraryView {
         }
         self.view_exif.pass.get_or_insert((Instant::now(), 0));
         let ctx = ctx.clone();
-        let spawned = std::thread::Builder::new().name("ansehen-exif".into()).spawn(move || {
+        let spawned = sysdirs::thread::Builder::new().name("ansehen-exif".into()).spawn(move || {
             let mut priority = None;
             let mut last_wake = Instant::now();
             loop {
                 let job = shared.queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
                 let Some(job) = job else { break };
-                let want = if job.visible { library::platform::Priority::Utility } else { library::platform::Priority::Background };
+                let want = if job.visible { pools::platform::Priority::Utility } else { pools::platform::Priority::Background };
                 if priority != Some(want) {
-                    library::platform::set_priority(want);
+                    pools::platform::set_priority(want);
                     priority = Some(want);
                 }
                 let c = library::exif::read_header(&job.path, &job.format);
@@ -311,7 +312,7 @@ mod tests {
         out.extend(b"Exif\0\0");
         out.extend(exif);
         out.extend(&plain[2..]);
-        std::fs::write(p, out).unwrap();
+        sysdirs::vfs::write(p, out).unwrap();
     }
 
     /// The lines shown in the cells are one setting of the process (`cell_info::set_for_test`): the tests that set it
@@ -326,10 +327,10 @@ mod tests {
     fn default_order_reads_nothing_until_chosen() {
         use crate::cell_info::Field;
         let _lines = cell_lines_lock();
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
-        let root = std::env::temp_dir().join(format!("graineo-view-exif-default-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+        let root = sysdirs::temp_dir().join(format!("graineo-view-exif-default-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&root);
+        sysdirs::vfs::create_dir_all(&root).unwrap();
         jpeg(&root.join("a.jpg"), &tiff("Canon EOS RP", "2020:01:01 10:00:00", 65, 40, 125, 400));
         jpeg(&root.join("b.jpg"), &tiff("Canon EOS RP", "2024:06:01 10:00:00", 35, 28, 60, 100));
         crate::cell_info::set_for_test(Some([Field::Off, Field::Off]));
@@ -339,17 +340,17 @@ mod tests {
         assert!(b.sort_order == SortOrder::CaptureTime, "the default order");
         for _ in 0..5 {
             b.view_exif_poll(&ctx);
-            std::thread::sleep(Duration::from_millis(20));
+            sysdirs::thread::sleep(Duration::from_millis(20));
         }
         assert!(b.view_exif.cache.is_empty() && b.rows.iter().all(|z| z.camera.is_none()), "nothing read for the default order");
         b.view_sort_chosen = true;
         let t0 = Instant::now();
         while b.view_exif.cache.len() < 2 && t0.elapsed() < Duration::from_secs(10) {
             b.view_exif_poll(&ctx);
-            std::thread::sleep(Duration::from_millis(20));
+            sysdirs::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(b.view_exif.cache.len(), 2, "chosen: the whole folder is read");
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = sysdirs::vfs::remove_dir_all(&root);
     }
 
     /// A viewed folder: with info lines on, the header data is read in the background and fills the rows (shown and
@@ -359,11 +360,11 @@ mod tests {
     fn viewed_folder_gets_header_data_on_demand() {
         let _lines = cell_lines_lock();
         use crate::cell_info::Field;
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
         let _lang = crate::menu::i18n::locale::TestLanguage::set(crate::menu::i18n::Language::De);
-        let root = std::env::temp_dir().join(format!("graineo-view-exif-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        let root = sysdirs::temp_dir().join(format!("graineo-view-exif-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&root);
+        sysdirs::vfs::create_dir_all(&root).unwrap();
         jpeg(&root.join("a.jpg"), &tiff("Canon EOS RP", "2020:01:01 10:00:00", 65, 40, 125, 400));
         jpeg(&root.join("b.jpg"), &tiff("Canon EOS RP", "2024:06:01 10:00:00", 35, 28, 60, 100));
         jpeg(&root.join("c.jpg"), &tiff("Canon EOS RP", "2022:03:01 10:00:00", 50, 56, 250, 200));
@@ -399,7 +400,7 @@ mod tests {
         let t0 = Instant::now();
         let mut out = frame(&mut b);
         while (b.view_exif.shared.running.load(Ordering::SeqCst) || b.rows.iter().any(|z| z.folder == VIEW_FOLDER && z.name.ends_with(".jpg") && z.camera.is_none()) || b.refilter) && t0.elapsed() < Duration::from_secs(10) {
-            std::thread::sleep(Duration::from_millis(20));
+            sysdirs::thread::sleep(Duration::from_millis(20));
             out = frame(&mut b);
         }
         out = frame(&mut b);
@@ -425,7 +426,7 @@ mod tests {
         crate::cell_info::set_for_test(Some([Field::Off, Field::Off]));
         b.sort_order = SortOrder::Name;
         let other = root.join("other");
-        std::fs::create_dir_all(&other).unwrap();
+        sysdirs::vfs::create_dir_all(&other).unwrap();
         jpeg(&other.join("x.jpg"), &tiff("X", "2021:01:01 10:00:00", 20, 20, 30, 800));
         b.browse_folder(&other, None);
         b.refilter = true;
@@ -437,6 +438,6 @@ mod tests {
         assert!(!b.view_exif.cache.contains_key(&other.join("x.jpg")), "nothing needs the data: not read");
         assert!(b.rows.iter().find(|z| z.name == "x.jpg").unwrap().camera.is_none());
         crate::cell_info::set_for_test(None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = sysdirs::vfs::remove_dir_all(&root);
     }
 }

@@ -431,18 +431,21 @@ mod tests {
     }
 
     /// Crop stage on the card against the processor: straightened crop, quarter turns, whole-pixel crop, perspective,
-    /// strong perspective with area outside the image.
+    /// strong perspective with area outside the image, crops over the edge of the photo.
     #[test]
     fn crop_gpu_matches_cpu() {
         let (w, h) = (1200usize, 800usize);
         let host = HostImage { width: w as u32, height: h as u32, channels: 3, data: test_image(w, h) };
-        let cases: [(&str, [f32; 4], f32, f32, f32, u8); 6] = [
+        let cases: [(&str, [f32; 4], f32, f32, f32, u8); 8] = [
             ("angle", [0.5, 0.5, 0.8, 0.85], 1.7, 0.0, 0.0, 0),
             ("quarter", [0.5, 0.5, 0.8, 0.85], 0.0, 0.0, 0.0, 1),
             ("half", [0.5, 0.5, 0.6, 0.5], 0.0, 0.0, 0.0, 2),
             ("perspective", [0.5, 0.5, 0.8, 0.8], -2.0, 0.4, -0.2, 0),
             ("strong", [0.5, 0.5, 1.0, 1.0], 0.0, -1.0, 0.6, 3),
             ("small angle", [0.4, 0.6, 0.5, 0.5], -0.3, 0.0, 0.0, 0),
+            // over the edge of the photo (⌘-drag at a grip): the outside fill without any correction
+            ("over the edge", [0.35, 0.55, 1.2, 1.3], 0.0, 0.0, 0.0, 0),
+            ("over the edge, angle", [0.6, 0.45, 1.25, 1.1], 3.2, 0.0, 0.0, 1),
         ];
         let mut ran = false;
         for (name, crop, angle, pv, ph, camera) in cases {
@@ -486,6 +489,8 @@ mod tests {
             ("angle", Settings { crop: [0.5, 0.5, 0.8, 0.85], crop_angle: 1.7, ..Settings::default() }, 0, 1),
             ("perspective", Settings { crop: [0.5, 0.5, 0.8, 0.8], crop_angle: -2.0, perspective_v: 0.4, ..Settings::default() }, 2, 1),
             ("guided", guided, 0, 1),
+            ("over the edge", Settings { crop: [0.35, 0.55, 1.2, 1.3], ..Settings::default() }, 0, 1),
+            ("over the edge, angle", Settings { crop: [0.6, 0.45, 1.25, 1.1], crop_angle: 3.2, ..Settings::default() }, 3, 1),
         ];
         for (name, s, camera, tolerance) in cases {
             let f = Frame::from_settings(&s, w, h, camera);
@@ -512,6 +517,8 @@ mod tests {
             ("angle", Settings { crop: [0.5, 0.5, 0.8, 0.85], crop_angle: 1.7, ..Settings::default() }, 0u8),
             ("perspective", Settings { crop: [0.5, 0.5, 0.8, 0.8], crop_angle: -2.0, perspective_v: 0.4, perspective_h: -0.2, ..Settings::default() }, 2),
             ("quarter", Settings { crop: [0.5, 0.5, 0.7, 0.6], ..Settings::default() }, 1),
+            // over the edge (left and right of the photo, so every full-width band reads some rows)
+            ("over the edge", Settings { crop: [0.6, 0.5, 1.25, 0.9], crop_angle: 3.2, ..Settings::default() }, 0),
         ];
         for (name, s, camera) in cases {
             let f = Frame::from_settings(&s, w, h, camera);

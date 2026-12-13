@@ -14,12 +14,12 @@ const MAX_ENTRIES: usize = 2000;
 const MAX_FILE: u64 = 32 * 1024 * 1024;
 
 fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 fn current(id: &str) -> std::io::Result<OwnProfile> {
     let path = store::path_of(id).ok_or_else(|| std::io::Error::other("kein gültiger Profilname"))?;
-    let text = std::fs::read_to_string(&path)?;
+    let text = sysdirs::vfs::read_to_string(&path)?;
     OwnProfile::from_json(&text, id).map_err(std::io::Error::other)
 }
 
@@ -55,11 +55,11 @@ pub fn export(id: &str, to: &Path) -> std::io::Result<()> {
 
 /// Read an exported profile as a new profile (new id, revision "imported"). Error: reason for the user.
 pub fn import(from: &Path) -> Result<ProfileRef, String> {
-    let meta = std::fs::metadata(from).map_err(|e| e.to_string())?;
+    let meta = sysdirs::vfs::metadata(from).map_err(|e| e.to_string())?;
     if meta.len() > MAX_FILE {
         return Err("Die Datei ist zu groß für ein Objektivprofil".into());
     }
-    let text = std::fs::read_to_string(from).map_err(|e| e.to_string())?;
+    let text = sysdirs::vfs::read_to_string(from).map_err(|e| e.to_string())?;
     let mut p = OwnProfile::from_json(&text, "").map_err(|e| e.to_string())?;
     if p.profile.entries.len() > MAX_ENTRIES {
         return Err("Das Profil hat zu viele Einträge".into());
@@ -97,7 +97,7 @@ mod tests {
         assert_eq!(p.history.len(), 1);
         assert_eq!(p.history[0].action, RevisionAction::Imported);
         assert_eq!(p.profile.entries.len(), 1);
-        let _ = std::fs::remove_dir_all(root);
+        let _ = sysdirs::vfs::remove_dir_all(root);
     }
 
     #[test]
@@ -105,14 +105,14 @@ mod tests {
         let _l = lock();
         let root = scratch("exchange-bad");
         let f3 = root.join("f3.json");
-        std::fs::write(&f3, v1().replacen("\"format\": 1", "\"format\": 3", 1)).unwrap();
+        sysdirs::vfs::write(&f3, v1().replacen("\"format\": 1", "\"format\": 3", 1)).unwrap();
         assert!(import(&f3).is_err());
         let mut p = OwnProfile::from_json(&v1(), "a").unwrap();
         p.cast.push(crate::own::CastEntry { focal_length: 10.0, av: 4.0, grid: crate::cast::CastGrid { cols: 100, rows: 100, gain: vec![[1.0; 3]; 10000] }, quality: Default::default() });
         let big = root.join("big.json");
-        std::fs::write(&big, serde_json::to_string(&p).unwrap()).unwrap();
+        sysdirs::vfs::write(&big, serde_json::to_string(&p).unwrap()).unwrap();
         assert!(import(&big).is_err());
-        let _ = std::fs::remove_dir_all(root);
+        let _ = sysdirs::vfs::remove_dir_all(root);
     }
 
     #[test]
@@ -127,6 +127,6 @@ mod tests {
         assert_ne!(r1.id, r2.id);
         assert!(matches!(store::load(&r2).unwrap().history[0].action, RevisionAction::Duplicated { .. }));
         assert!(rename(&r1.id, "  ").is_err());
-        let _ = std::fs::remove_dir_all(root);
+        let _ = sysdirs::vfs::remove_dir_all(root);
     }
 }

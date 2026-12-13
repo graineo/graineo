@@ -31,18 +31,18 @@ fn record_path() -> Option<PathBuf> {
 }
 
 fn read_record() -> Record {
-    record_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    record_path().and_then(|p| sysdirs::vfs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
 fn write_record(r: &Record) {
     let Some(p) = record_path() else { return };
     if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
+        let _ = sysdirs::vfs::create_dir_all(d);
     }
     if let Ok(t) = serde_json::to_string(r) {
         let tmp = p.with_extension("json.tmp");
-        if std::fs::write(&tmp, t).is_ok() {
-            let _ = std::fs::rename(&tmp, &p);
+        if sysdirs::vfs::write(&tmp, t).is_ok() {
+            let _ = sysdirs::vfs::rename(&tmp, &p);
         }
     }
 }
@@ -69,7 +69,7 @@ pub fn maybe_start(lib: &crate::library_ui::LibraryView) {
     let Some((cache, cands)) = lib.lens_matching_candidates() else { return };
     *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = stamp.clone();
     RUNNING.store(true, Ordering::Relaxed);
-    let started = std::thread::Builder::new().name("lens-matching-refresh".into()).spawn(move || {
+    let started = sysdirs::thread::Builder::new().name("lens-matching-refresh".into()).spawn(move || {
         struct Done;
         impl Drop for Done {
             fn drop(&mut self) {
@@ -77,7 +77,7 @@ pub fn maybe_start(lib: &crate::library_ui::LibraryView) {
             }
         }
         let _done = Done;
-        library::platform::background_priority();
+        pools::platform::background_priority();
         let old = read_record();
         if old.stamp == stamp {
             return;
@@ -95,9 +95,9 @@ pub fn maybe_start(lib: &crate::library_ui::LibraryView) {
                 s.raw.lens && s.raw.lens_profile.is_none() && lensprof::assign::rule_for("", &c.camera, lens_of.get(&c.file).cloned().flatten().as_deref()).is_none()
             };
             let r = sigma_refresh::run_stage(&stage, &cache, &list, &affected, true);
-            crate::log(&format!("lens matching previews ({} changed): {r:?}", changed.len()));
+            engine::log(&format!("lens matching previews ({} changed): {r:?}", changed.len()));
             ok = r.unreachable == 0;
-            let _ = std::fs::remove_file(library::preview::developed_folder().join(format!("{}-0.txt", stage.done_name)));
+            let _ = sysdirs::vfs::remove_file(library::preview::developed_folder().join(format!("{}-0.txt", stage.done_name)));
         }
         // unreachable photos keep the old record and are tried at the next start
         let choices = if ok { now } else { old.choices.into_iter().filter(|(f, _)| changed.contains(f)).chain(now.into_iter().filter(|(f, _)| !changed.contains(f))).collect() };

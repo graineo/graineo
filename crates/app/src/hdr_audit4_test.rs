@@ -13,7 +13,7 @@ fn a_cached_result_survives_the_loss_of_its_reference() {
         let path = lab.hdr_path.clone().ok_or("no merged photo")?;
         let (recipe, key) = lab.recipe().ok_or("no recipe")?;
         while rawdev::merged::cache_busy() {
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(1));
         }
         if !rawdev::merged::cached(&key) {
             return Err("the full result is not in the cache".into());
@@ -66,7 +66,7 @@ fn a_file_with_the_name_of_a_merged_photo_comes_into_the_library() {
             .conn
             .query_row("SELECT count(*) FROM file d JOIN folder o ON o.id = d.folder JOIN root_folder s ON s.id = o.root WHERE s.path = ?1 AND d.status <> 3", [dir], |r| r.get(0))
             .map_err(|e| e.to_string())?;
-        let _ = std::fs::remove_file(&path);
+        let _ = sysdirs::vfs::remove_file(&path);
         // the seven frames and the new file
         if rows != 8 {
             return Err(format!("the file on disk is not in the library ({rows} ordinary photos in the folder, 8 files on disk)"));
@@ -113,7 +113,7 @@ fn looking_at_an_older_backup_keeps_the_results_of_newer_merges() {
     passes_then(&[Create(0b0011100), JobsFinish, Wait(70), Photo(0), Wait(7)], &|lab| {
         let (recipe, key) = lab.recipe().ok_or("no recipe")?;
         while rawdev::merged::cache_busy() {
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(1));
         }
         if !rawdev::merged::cached(&key) {
             return Err("the full result is not in the cache".into());
@@ -178,7 +178,7 @@ fn an_area_is_never_left_out_of_the_full_resolution_silently() {
             other => return Err(format!("merging an area whose frame is gone: {:?}", other.map(|_| "computed"))),
         }
         while rawdev::merged::cache_busy() {
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(1));
         }
         if rawdev::merged::cached(&src.key) || rawdev::merged::preview_cached(&src.key) {
             return Err("something was stored for the result that could not be computed".into());
@@ -192,7 +192,7 @@ fn an_area_is_never_left_out_of_the_full_resolution_silently() {
         rawdev::merged::compute(&fresh, &cancel, &|_, _| {}, &mut |_, _| {})?;
         let want = rawdev::merged::read_full(&fresh.key).ok_or("fresh merge not readable")?;
         while rawdev::merged::cache_busy() {
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(1));
         }
         rawdev::merged::forget_file(fresh.file);
         let differing = stored.px.iter().zip(&want.px).filter(|(x, y)| (0..3).any(|c| (x[c] - y[c]).abs() > 2e-3 * (1.0 + x[c].abs()))).count();
@@ -281,16 +281,16 @@ fn a_cancelled_full_resolution_is_not_computed_unasked() {
         if !(line.starts_with("Vorschau aktuell · volle Auflösung abgebrochen") || line.starts_with("Nicht aktuell")) {
             return Err(format!("status \"{line}\""));
         }
-        // asked for (a print, the contact sheet: `jobs::load_for_output`): computed as well (cross-check N3: the print
+        // asked for (a print, the contact sheet: `engine::jobs::load_for_output`): computed as well (cross-check N3: the print
         // failed with "cancelled", because its document did not count as asked for)
         {
             let path = lab.hdr_path.clone().ok_or("no path")?;
-            let l = crate::jobs::load_for_output(&path, &crate::Settings::default(), || true)?.ok_or("print: not loaded")?;
+            let l = engine::jobs::load_for_output(&path, &crate::Settings::default(), || true)?.ok_or("print: not loaded")?;
             let d = l.previews.foreign.clone().ok_or("print: no document")?;
             d.render_full(&crate::Settings::default()).map_err(|e| format!("print after the cancel: {e}"))?;
             // (the result is written to the cache in the background)
             while rawdev::merged::cache_busy() {
-                std::thread::sleep(std::time::Duration::from_millis(1));
+                sysdirs::thread::sleep(std::time::Duration::from_millis(1));
             }
             if !rawdev::merged::cached(&key) {
                 return Err("the print did not compute the full resolution".into());
@@ -305,7 +305,7 @@ fn a_cancelled_full_resolution_is_not_computed_unasked() {
         }
         // (the result is written to the cache in the background)
         while rawdev::merged::cache_busy() {
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(1));
         }
         if !rawdev::merged::cached(&key) {
             return Err("the export did not compute the full resolution".into());

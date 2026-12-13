@@ -161,6 +161,7 @@ pub(crate) struct Extra<'a> {
     /// grading offsets of shadows, midtones, highlights (encoded units, global wheel and luminance included),
     /// `None`: no grading
     pub grades: Option<[[f32; 3]; 3]>,
+    // read by the GPU path only
     pub pivot: f32,
     /// smoothstep borders of the shadow weight (falls from 1 to 0 between [0] and [1]) and of the highlight weight
     /// (rises between [2] and [3]); with "Übergang" 0 exactly (0, pivot) and (pivot, 1)

@@ -3,6 +3,7 @@
 #[test]
 #[ignore]
 fn gain_map() {
+    rawdev::host::set(std::sync::Arc::new(library::engine_host::LibraryHost));
     let Ok(p) = std::env::var("GRAINEO_HDR_IMAGE") else { return };
     let t = std::time::Instant::now();
     let doc = rawdev::RawDoc::open(std::path::Path::new(&p), &|| true).unwrap().unwrap();
@@ -23,6 +24,7 @@ fn gain_map() {
 #[test]
 #[ignore]
 fn export_gain_map_geometry() {
+    rawdev::host::set(std::sync::Arc::new(library::engine_host::LibraryHost));
     let (Ok(p), Ok(scratch)) = (std::env::var("GRAINEO_HDR_IMAGE"), std::env::var("GRAINEO_TEST_SCRATCH")) else { return };
     let p = std::path::PathBuf::from(p);
     let scratch = std::path::PathBuf::from(scratch);

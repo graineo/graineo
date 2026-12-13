@@ -59,23 +59,23 @@ pub fn append_gain_map(f: &Frame, original: &Path, dest: &Path, quality: u8) -> 
     let map_to_src = |u: [f32; 2]| f.to_src(u);
     // unchanged image (no rotation, no crop): map 1:1; otherwise convert into the geometry of the image
     // output size of the finished file (smaller than the crop when exporting with a size limit)
-    let output = library::imageio::properties(dest).and_then(|e| Some((e.width? as usize, e.height? as usize))).unwrap_or((f.w.round().max(1.0) as usize, f.h.round().max(1.0) as usize));
+    let output = crate::host::get().image_properties(dest).and_then(|e| Some((e.width? as usize, e.height? as usize))).unwrap_or((f.w.round().max(1.0) as usize, f.h.round().max(1.0) as usize));
     let downscaled = output != (f.w.round().max(1.0) as usize, f.h.round().max(1.0) as usize);
-    let map_px = (!f.is_identity() || downscaled).then(|| library::imageio::Mapping { source: (f.sw as usize, f.sh as usize), output: output, to_source: &map_to_src });
-    library::imageio::append_gain_map(dest, original, map_px.as_ref(), quality as f32 / 100.0)
+    let map_px = (!f.is_identity() || downscaled).then(|| photo_meta::image::Mapping { source: (f.sw as usize, f.sh as usize), output: output, to_source: &map_to_src });
+    crate::host::get().append_gain_map(dest, original, map_px.as_ref(), quality as f32 / 100.0)
 }
 
 /// Is HDR on for this photo when the settings leave it automatic: merged HDR photos and photos with an HDR gain map;
 /// with the setting [`develop::HdrOutput::default_on`] every photo with light above SDR white ([`hdr_source`]).
 pub fn hdr_auto(doc: &RawDoc) -> bool {
-    doc.merged.is_some() || doc.hdr().is_some() || (develop::HdrOutput::default_on() && hdr_source(doc))
+    crate::facts::hdr_auto(doc.merged.is_some(), doc.hdr().is_some(), hdr_source(doc))
 }
 
 /// Does the photo carry light above SDR white, so that the switch "HDR-Leuchtkraft" has an effect of its own: every
 /// RAW (the sensor data reach past white), merged HDR photos, photos with an HDR gain map and finished images with
 /// floating-point values above white. Plain 8/16-bit JPEG/HEIC/TIFF/PNG end at white.
 pub fn hdr_source(doc: &RawDoc) -> bool {
-    !doc.finished || doc.merged.is_some() || doc.above_white || doc.hdr().is_some()
+    crate::facts::hdr_source(doc.finished, doc.merged.is_some(), doc.hdr().is_some(), doc.above_white)
 }
 
 /// Scene luminance of the exported image for the HDR gain map: the development up to the scene-linear stage (exposure,
@@ -111,7 +111,7 @@ fn stage_scene(doc: &RawDoc, s: &Settings, st: &crate::doc::Stage) -> develop::L
     let (w, h) = (st.w, st.h);
     let params = crate::render::Params::new(doc, s);
     let mask = st.mask(doc.lum());
-    let prepared = crate::render::prepare(doc, &st.px, w, h, mask, s, doc.haze_for(s, w, h, [0, 0, w, h]).as_ref(), doc.toneq_for(s, w, h, [0, 0, w, h]).as_ref(), crate::render::brake_active(s).then(|| st.brake_base().to_vec()));
+    let prepared = crate::render::prepare(doc, &st.px, w, h, mask, s, doc.haze_for(s, w, h, [0, 0, w, h]).as_ref(), doc.fill_for(s, w, h, [0, 0, w, h]).as_ref(), doc.toneq_for(s, w, h, [0, 0, w, h]).as_ref(), crate::render::brake_active(s).then(|| st.brake_base().to_vec()));
     let px: &[[f32; 3]] = prepared.as_deref().unwrap_or(&st.px);
     let mut scene = crate::render::scene_linear(&params, px, w, h, mask);
     drop(prepared);
@@ -231,9 +231,9 @@ fn tone_unchanged(s: &Settings) -> bool {
 /// [`write_gain_map`] from a [`HdrPlan`], with the export's SDR luminance where it is known (`sdr`; otherwise the file
 /// is decoded for it).
 pub fn write_gain_map_with(path: &Path, plan: &HdrPlan, headroom: f32, sdr: Option<SdrLuminance>) -> Result<Option<gainmap::Written>, String> {
-    let jpeg = std::fs::read(path).map_err(|e| e.to_string())?;
+    let jpeg = sysdirs::vfs::read(path).map_err(|e| e.to_string())?;
     let Some((out, info)) = gain_map_bytes(&jpeg, plan, headroom, sdr)? else { return Ok(None) };
-    library::files::write_atomic(path, &out).map_err(|e| e.to_string())?;
+    crate::host::get().write_atomic(path, &out).map_err(|e| e.to_string())?;
     Ok(Some(info))
 }
 
@@ -363,7 +363,7 @@ pub fn export_scene_opts(doc: &RawDoc, s: &Settings, format: Format, path: &Path
     let (w, h) = (st.w, st.h);
     let params = crate::render::Params::new(doc, s);
     let mask = st.mask(doc.lum());
-    let prepared = crate::render::prepare(doc, &st.px, w, h, mask, s, doc.haze_for(s, w, h, [0, 0, w, h]).as_ref(), doc.toneq_for(s, w, h, [0, 0, w, h]).as_ref(), crate::render::brake_active(s).then(|| st.brake_base().to_vec()));
+    let prepared = crate::render::prepare(doc, &st.px, w, h, mask, s, doc.haze_for(s, w, h, [0, 0, w, h]).as_ref(), doc.fill_for(s, w, h, [0, 0, w, h]).as_ref(), doc.toneq_for(s, w, h, [0, 0, w, h]).as_ref(), crate::render::brake_active(s).then(|| st.brake_base().to_vec()));
     let px: &[[f32; 3]] = prepared.as_deref().unwrap_or(&st.px);
     let scene = crate::render::scene_linear(&params, px, w, h, mask);
     let mut scene = develop::geometry::apply_f32(scene, s, doc.orientation);
@@ -377,11 +377,11 @@ pub fn export_scene_opts(doc: &RawDoc, s: &Settings, format: Format, path: &Path
         Format::TiffFloat => develop::export::write_tiff_float(&scene, path, opts.linear_space.icc().ok(), opts.tiff_compression).map_err(|e| e.to_string()),
         Format::Exr { half } => {
             let mut attrs = vec![("software", develop::export::SOFTWARE.to_string()), ("comments", format!("{} · scene-linear, {}", doc.info.model, opts.linear_space.name()))];
-            if let Some(d) = doc.info.exif.capture_date.as_deref().and_then(library::export_meta::normalize_date) {
+            if let Some(d) = doc.info.exif.capture_date.as_deref().and_then(photo_meta::date::normalize_date) {
                 attrs.push(("capDate", d));
             }
             let sample = if half { develop::exr::Sample::Half } else { develop::exr::Sample::Float };
-            let file = std::io::BufWriter::new(std::fs::File::create(path).map_err(|e| e.to_string())?);
+            let file = std::io::BufWriter::new(sysdirs::vfs::File::create(path).map_err(|e| e.to_string())?);
             develop::exr::write(file, scene.width, scene.height, &scene.data, sample, opts.linear_space.chromaticities(), &attrs).map_err(|e| e.to_string())
         }
         _ => Err("kein Gleitkommaformat".into()),
@@ -440,7 +440,7 @@ fn export_camera_dng(doc: &RawDoc, s: &Settings, path: &Path, opts: &develop::ex
         model: i.model.clone(),
         maker: Some(i.maker.clone()).filter(|m| !m.trim().is_empty()),
         orientation: Some([1u16, 6, 3, 8][(doc.orientation % 4) as usize]),
-        date: i.exif.capture_date.as_deref().and_then(library::export_meta::normalize_date),
+        date: i.exif.capture_date.as_deref().and_then(photo_meta::date::normalize_date),
         exposure_time: i.exif.exposure_time.map(f64::from).filter(|v| *v > 0.0),
         f_number: i.exif.aperture.map(f64::from).filter(|v| *v > 0.0),
         iso: i.exif.iso.map(|v| v as f64).filter(|v| *v > 0.0),
@@ -476,15 +476,15 @@ pub fn render_color(doc:&RawDoc,s:&Settings,space:graineo_color::Space)->Result<
 /// Shooting data of a non-Sigma RAW as the decoder reads it: written where the original's metadata
 /// cannot be read by the system (without ImageIO) and as a fallback for fields ImageIO does not know.
 /// Never the serial number.
-pub fn shot(info: &raw::Info) -> library::export_meta::Shot {
+pub fn shot(info: &raw::Info) -> photo_meta::export_meta::Shot {
     let e = &info.exif;
     let text = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
-    library::export_meta::Shot {
+    photo_meta::export_meta::Shot {
         make: text(&info.maker),
         model: text(&info.model),
         lens_make: e.lens_maker.as_deref().and_then(text),
         lens: e.lens.as_deref().and_then(text).or_else(|| e.lens_db.as_deref().and_then(text)),
-        date: e.capture_date.as_deref().and_then(library::export_meta::normalize_date),
+        date: e.capture_date.as_deref().and_then(photo_meta::date::normalize_date),
         exposure_time: e.exposure_time.map(f64::from).filter(|v| *v > 0.0),
         f_number: e.aperture.map(|v| (v as f64 * 100.0).round() / 100.0).filter(|v| *v > 0.0),
         iso: e.iso.filter(|v| *v > 0),
@@ -509,8 +509,8 @@ mod scene_tests {
         let shot = develop::dng::ShotInfo { model: "Test Cam".into(), maker: Some("TestMaker".into()), orientation: Some(6), ..Default::default() };
         let options = develop::dng::DngOptions { float: true, embed_original: None };
         let meta = develop::dng::DngMeta { shot: &shot, xmp: None, preview: None, options: &options };
-        let dir = std::env::temp_dir().join(format!("scene-dng-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("scene-dng-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.dng");
         develop::dng::write_camera_dng(&data, w, h, &color, "TestMaker Test Cam".into(), meta, &path).unwrap();
         let f = raw::RawFile::open(&path).unwrap();
@@ -522,6 +522,6 @@ mod scene_tests {
         let back = &lin.px;
         let worst = data.iter().zip(back.iter().flat_map(|p| p.iter())).map(|(a, b)| ((a - b) / a).abs()).fold(0f32, f32::max);
         assert!(worst < 1e-5, "worst relative deviation {worst}");
-        std::fs::remove_dir_all(&dir).ok();
+        sysdirs::vfs::remove_dir_all(&dir).ok();
     }
 }

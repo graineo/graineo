@@ -57,7 +57,7 @@ pub fn folders(additional: Option<&Path>) -> Vec<PathBuf> {
 }
 
 fn files_found(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = sysdirs::vfs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
         if p.is_dir() {
@@ -81,9 +81,7 @@ fn field(t: &str, name: &str) -> Option<String> {
     r.find('<').map(|j| xml_text(r[..j].trim()))
 }
 
-fn xml_text(s: &str) -> String {
-    s.replace("&amp;", "&").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&apos;", "'")
-}
+use photo_meta::xml_text::unescape as xml_text;
 
 /// Briefly read all profiles once (the first entry is enough for the header data); once per folder list
 /// per program run.
@@ -110,7 +108,7 @@ fn read_index(additional: Option<&Path>) -> Vec<Header> {
         all.par_iter()
             .filter_map(|p| {
                 use std::io::Read;
-                let mut f = std::fs::File::open(p).ok()?;
+                let mut f = sysdirs::vfs::File::open(p).ok()?;
                 let mut buf = vec![0u8; 8192];
                 let n = f.read(&mut buf).ok()?;
                 let t = String::from_utf8_lossy(&buf[..n]);
@@ -237,7 +235,7 @@ fn model(m: &HashMap<String, String>, basis: Option<&Model>) -> Option<Model> {
 }
 
 pub fn load(path: &Path) -> Option<Profile> {
-    let txt = std::fs::read_to_string(path).ok()?;
+    let txt = sysdirs::vfs::read_to_string(path).ok()?;
     let doc = roxmltree::Document::parse(&txt).ok()?;
     let mut entries = Vec::new();
     let mut name = String::new();
@@ -319,7 +317,7 @@ fn backup_file(maker: &str, model: &str, lens: Option<&str>) -> Option<PathBuf> 
 }
 
 pub fn load_backup(maker: &str, model: &str, lens: Option<&str>) -> Option<Backup> {
-    let t = std::fs::read_to_string(backup_file(maker, model, lens)?).ok()?;
+    let t = sysdirs::vfs::read_to_string(backup_file(maker, model, lens)?).ok()?;
     // a backup without entries would be selected (`covers` says yes without a focal length) and then indexed
     Backup::from_json(&t).filter(|b| !b.profile.entries.is_empty())
 }
@@ -331,7 +329,7 @@ pub fn write_backup(maker: &str, model: &str, lens: Option<&str>, header: &Heade
         return Ok(path);
     }
     if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
+        sysdirs::vfs::create_dir_all(d)?;
     }
     let s = Backup {
         format: 1,
@@ -342,8 +340,8 @@ pub fn write_backup(maker: &str, model: &str, lens: Option<&str>, header: &Heade
         profile: profile.clone(),
     };
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&s).map_err(std::io::Error::other)?)?;
-    std::fs::rename(&tmp, &path)?;
+    sysdirs::vfs::write(&tmp, serde_json::to_vec_pretty(&s).map_err(std::io::Error::other)?)?;
+    sysdirs::vfs::rename(&tmp, &path)?;
     Ok(path)
 }
 

@@ -49,7 +49,7 @@ static SETTING_QUATTRO: AtomicBool = AtomicBool::new(false);
 
 /// Rebuilds running right now and the start of the oldest (status line of the app while a heavily clipped photo
 /// opens).
-static RUNNING: std::sync::Mutex<(usize, Option<std::time::Instant>)> = std::sync::Mutex::new((0, None));
+static RUNNING: std::sync::Mutex<(usize, Option<sysdirs::clock::Instant>)> = std::sync::Mutex::new((0, None));
 
 struct Running;
 
@@ -57,7 +57,7 @@ impl Running {
     fn start() -> Self {
         let mut r = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
         r.0 += 1;
-        r.1.get_or_insert_with(std::time::Instant::now);
+        r.1.get_or_insert_with(sysdirs::clock::Instant::now);
         Running
     }
 }
@@ -270,7 +270,7 @@ pub fn rebuild_layer_with(layers: &mut [Vec<f32>; 3], w: usize, h: usize, sat: [
         return None;
     }
     let _running = Running::start();
-    let t0 = std::time::Instant::now();
+    let t0 = sysdirs::clock::Instant::now();
     let all_clipped = (0..n).into_par_iter().filter(|&i| layers.iter().zip(clip).all(|(l, c)| l[i] >= c)).count();
     // 2. one global fit target ≈ a·g0 + b·g1 (normal equations, 2 × 2)
     let [g0, g1] = guides;
@@ -541,7 +541,7 @@ fn solve_area(
     variant: Variant,
     neutral: Option<[f32; 3]>,
 ) -> (Vec<(usize, f32)>, usize, bool) {
-    let t_area = std::time::Instant::now();
+    let t_area = sysdirs::clock::Instant::now();
     let [g0, g1] = guides;
     let valid = |c: usize, i: usize| l[c][i] < clip[c];
     let lift = |v: f64| match variant {
@@ -606,7 +606,7 @@ fn solve_area(
         let off = if cnt > 0 { off / cnt as f64 } else { lift(clip[target] as f64) - guide[0] };
         let mut u: Vec<f64> = guide.iter().map(|g| g + off).collect();
         drop(guide);
-        let t_setup = std::time::Instant::now();
+        let t_setup = sysdirs::clock::Instant::now();
         // index of each pixel of the area in a local box with a margin of one pixel
         let (bx0, by0) = (a.x0.saturating_sub(1), a.y0.saturating_sub(1));
         let (bx1, by1) = ((a.x1 + 1).min(w - 1), (a.y1 + 1).min(h - 1));
@@ -660,7 +660,7 @@ fn solve_area(
         let off = if cnt > 0 { off / cnt as f64 } else { lift(clip[target] as f64) - guide[0] };
         let mut u: Vec<f32> = guide.par_iter().with_min_len(4096).map(|g| (g + off) as f32).collect();
         drop(guide);
-        let t_setup = std::time::Instant::now();
+        let t_setup = sysdirs::clock::Instant::now();
         let (place, it, conv) = grid.solve(&b, &mut u, 4 * span + 100, CG_TOL);
         (place.into_par_iter().with_min_len(4096).map(|i| i as usize).zip(u.into_par_iter().map(f64::from)).collect::<Vec<(usize, f64)>>(), it, conv, t_setup)
     };

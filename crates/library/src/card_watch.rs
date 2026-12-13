@@ -11,7 +11,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 /// How often the mount points are listed without an event.
 const POLL: Duration = Duration::from_millis(1500);

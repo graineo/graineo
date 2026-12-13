@@ -13,50 +13,8 @@
 use std::path::{Path, PathBuf};
 
 use develop::Settings;
-use serde::{Deserialize, Serialize};
 
-/// Flag: P = picked, X = rejected.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Flag {
-    #[default]
-    None,
-    Pick,
-    Reject,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Meta {
-    /// 0 … 5 stars
-    #[serde(default)]
-    pub rating: u8,
-    #[serde(default)]
-    pub flag: Flag,
-    /// Color label as in the library: 0 none, 1 red, 2 yellow, 3 green, 4 blue, 5 purple
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub label: u8,
-}
-
-fn is_zero(v: &u8) -> bool {
-    *v == 0
-}
-
-impl Flag {
-    /// As in the library: 1 picked, 0 none, −1 rejected.
-    pub fn as_i8(self) -> i8 {
-        match self {
-            Flag::Pick => 1,
-            Flag::Reject => -1,
-            Flag::None => 0,
-        }
-    }
-    pub fn from_i8(v: i8) -> Flag {
-        match v {
-            1 => Flag::Pick,
-            -1 => Flag::Reject,
-            _ => Flag::None,
-        }
-    }
-}
+use engine::meta::{Flag, Meta};
 
 /// Program name in the XMP (`xmp:CreatorTool`).
 const XMP_TOOL: &str = library::XMP_TOOL;
@@ -88,7 +46,7 @@ fn read_settings(xp: &Path) -> Option<Settings> {
 /// Load the settings of an entry: X3F or non-Sigma RAW, original or virtual copy.
 /// Returns: (settings, rating, own settings present?).
 pub fn load_entry(path: &Path, copy: Option<&str>) -> (Settings, Meta, bool) {
-    if crate::image_kind::of(path) != crate::image_kind::ImageKind::Foveon {
+    if engine::image_kind::of(path) != engine::image_kind::ImageKind::Foveon {
         return crate::raw_app::load_settings(path, copy);
     }
     match copy {
@@ -111,7 +69,7 @@ pub fn load_entry(path: &Path, copy: Option<&str>) -> (Settings, Meta, bool) {
 /// XMP (everything else stays).
 pub fn save_entry(path: &Path, copy: Option<&str>, s: &Settings, meta: &Meta) -> Result<(), String> {
     if let Some(local)=&s.local {local.validate()?;}
-    if crate::image_kind::of(path) != crate::image_kind::ImageKind::Foveon {
+    if engine::image_kind::of(path) != engine::image_kind::ImageKind::Foveon {
         return crate::raw_app::save_settings(path, copy, s, meta);
     }
     if copy.is_none() {
@@ -153,7 +111,7 @@ pub(crate) fn baseline(x3f: &Path) -> Settings {
 /// come back in colour).
 pub fn reset(view: develop::View, path: &Path) -> Settings {
     let mut s = Settings { view, ..crate::camera_defaults::unedited(path) };
-    if crate::image_kind::of(path) == crate::image_kind::ImageKind::Foveon {
+    if engine::image_kind::of(path) == engine::image_kind::ImageKind::Foveon {
         s.color_mode = Some(NEUTRAL_MODE.to_string());
     }
     crate::binning_ui::apply_standard(path, &mut s);
@@ -166,12 +124,7 @@ pub const NEUTRAL_MODE: &str = "Neutral";
 /// Do settings from SIGMA Photo Pro currently apply to the image (none of our own, and SPP
 /// stored something other than the defaults)?
 pub fn from_spp(x3f: &Path) -> bool {
-    if let Some(loc) = library::store::locate(x3f) {
-        let own = library::store::develop_at(x3f, Some(loc), None).map_or(true, |e| e.is_some());
-        return !own && develop::sppa::load(x3f).is_some_and(|s| s != Settings::default());
-    }
-    let own = library::xmp::read_develop(&sidecar_path(x3f)).map_or(true, |e| e.is_some());
-    !own && develop::sppa::load(x3f).is_some_and(|s| s != Settings::default())
+    engine::spp_start::applies(x3f)
 }
 
 /// Saves the settings only if they differ from the initial values (default or from SPP, see [`load`]), and otherwise
@@ -183,6 +136,10 @@ pub fn save(x3f: &Path, s: &Settings, meta: &Meta) -> Result<(), String> {
         return save_to_library(x3f, loc, s, meta);
     }
     let xp = sidecar_path(x3f);
+    // no sidecar may be written here (browser version, test runs): nothing to read or compare either
+    if !library::xmp::writes_allowed(&xp) {
+        return Ok(());
+    }
     let mut w = match library::xmp::read(&xp) {
         library::xmp::ReadResult::Ok(w) => w,
         library::xmp::ReadResult::Missing => library::xmp::Values::default(),
@@ -246,7 +203,7 @@ fn save_to_library(x3f: &Path, loc: (i64, bool), s: &Settings, meta: &Meta) -> R
 }
 
 fn is_our_xmp(p: &Path) -> bool {
-    std::fs::read_to_string(p).is_ok_and(|s| library::is_own_xmp(&s))
+    sysdirs::vfs::read_to_string(p).is_ok_and(|s| library::is_own_xmp(&s))
 }
 
 #[cfg(test)]
@@ -278,12 +235,12 @@ mod tests {
         if !src.exists() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("graineo-sppa-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-sppa-test-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let x3f = dir.join("SDIM4388.X3F");
-        let _ = std::fs::remove_file(&x3f);
+        let _ = sysdirs::vfs::remove_file(&x3f);
         std::os::unix::fs::symlink(&src, &x3f).unwrap();
-        let before = std::fs::metadata(&src).unwrap().modified().unwrap();
+        let before = sysdirs::vfs::metadata(&src).unwrap().modified().unwrap();
 
         let (spp, meta) = load(&x3f);
         assert_eq!(spp.color_mode.as_deref(), Some("Portrait"));
@@ -306,34 +263,34 @@ mod tests {
         assert!(library::xmp::read_develop(&sidecar_path(&x3f)).unwrap().is_none());
         assert!(from_spp(&x3f));
 
-        assert_eq!(std::fs::metadata(&src).unwrap().modified().unwrap(), before);
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(sysdirs::vfs::metadata(&src).unwrap().modified().unwrap(), before);
+        sysdirs::vfs::remove_dir_all(&dir).unwrap();
     }
 
     /// Settings, rating and a foreign XMP: stars and settings end up in `BILD.xmp`, foreign data stays; no JSON.
     #[test]
     fn settings_and_rating_live_in_the_xmp() {
-        let dir = std::env::temp_dir().join(format!("graineo-sidecar-xmp-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-sidecar-xmp-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let x3f = dir.join("A.X3F");
-        std::fs::write(&x3f, b"FOVbkein echtes x3f").unwrap();
+        sysdirs::vfs::write(&x3f, b"FOVbkein echtes x3f").unwrap();
         let xp = sidecar_path(&x3f);
         assert_eq!(xp, dir.join("A.xmp"));
         // a foreign XMP (e.g. from Bridge) with its own field
-        std::fs::write(&xp, "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\" photoshop:City=\"Rom\"/></rdf:RDF></x:xmpmeta>").unwrap();
+        sysdirs::vfs::write(&xp, "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\" photoshop:City=\"Rom\"/></rdf:RDF></x:xmpmeta>").unwrap();
         let meta = Meta { rating: 3, flag: Flag::Pick, label: 2 };
         let edited = Settings { exposure: 0.4, ..Settings::default() };
         save(&x3f, &edited, &meta).unwrap();
-        let t = std::fs::read_to_string(&xp).unwrap();
+        let t = sysdirs::vfs::read_to_string(&xp).unwrap();
         assert!(t.contains("photoshop:City=\"Rom\""), "foreign data stays: {t}");
         let (s, m) = load(&x3f);
         assert_eq!((s.exposure, m), (0.4, meta.clone()));
         // saving again unchanged does not touch the file
-        let before = std::fs::metadata(&xp).unwrap().modified().unwrap();
+        let before = sysdirs::vfs::metadata(&xp).unwrap().modified().unwrap();
         save(&x3f, &edited, &meta).unwrap();
-        assert_eq!(std::fs::metadata(&xp).unwrap().modified().unwrap(), before);
-        assert_eq!(std::fs::read(&x3f).unwrap(), b"FOVbkein echtes x3f");
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(sysdirs::vfs::metadata(&xp).unwrap().modified().unwrap(), before);
+        assert_eq!(sysdirs::vfs::read(&x3f).unwrap(), b"FOVbkein echtes x3f");
+        sysdirs::vfs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -174,14 +174,14 @@ impl Parked {
     }
 }
 
-static PARKED: Mutex<Option<(Parked, std::time::Instant)>> = Mutex::new(None);
+static PARKED: Mutex<Option<(Parked, sysdirs::clock::Instant)>> = Mutex::new(None);
 
 /// Park the request unless every frame's file is known (see [`Reach`]). Returns the request back when it can go on.
 fn park_unless_known(p: Parked) -> Option<Parked> {
     if reach(p.rows()) != Reach::Checking {
         return Some(p);
     }
-    *PARKED.lock().unwrap_or_else(|e| e.into_inner()) = Some((p, std::time::Instant::now()));
+    *PARKED.lock().unwrap_or_else(|e| e.into_inner()) = Some((p, sysdirs::clock::Instant::now()));
     None
 }
 
@@ -229,11 +229,11 @@ pub fn pool() -> &'static rayon::ThreadPool {
     let saving = crate::perf_mode::tier_key() == "saving";
     hdr::merge::set_memory_budget(merge_memory_budget(saving, pools::physical_memory().unwrap_or(16 << 30)));
     POOLS[saving as usize].get_or_init(|| {
-        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let cores = sysdirs::thread::available_parallelism().map_or(4, |n| n.get());
         rayon::ThreadPoolBuilder::new()
             .num_threads(merge_threads(saving, cores))
             .thread_name(move |i| format!("hdr-{}{i}", if saving { "s" } else { "" }))
-            .start_handler(|_| library::platform::set_priority(library::platform::Priority::Utility))
+            .start_handler(|_| pools::platform::set_priority(pools::platform::Priority::Utility))
             .build()
             .expect("hdr pool")
     })
@@ -275,7 +275,7 @@ pub enum Event {
     Done { text: String, file: i64, created: bool },
     /// new pixels of a merged photo (result `key`): the preview first, then the full resolution; the open photo takes
     /// them in place (`hdr_live.rs`)
-    Pixels { file: i64, key: String, preview: Option<Arc<hdr::Merged>>, full: Option<Arc<hdr::Merged>>, meta: rawdev::merged::Meta },
+    Pixels { file: i64, key: String, preview: bool, full: bool, meta: rawdev::merged::Meta },
     /// a merged photo was created in the library just now (nothing kept by its path or file belongs to it)
     New { file: i64 },
     /// failed or cancelled; `removed`: the merged photo was taken out of the library again; `ticket`: the number of
@@ -301,18 +301,24 @@ pub(crate) fn push(e: Event) {
 }
 
 /// Lines for the title bar: "HDR IMG_2-HDR 45 % · noch etwa 9 s".
-pub fn activities() -> Vec<String> {
-    rawdev::merged::jobs()
+/// The running merges: status text and share done.
+pub fn activities() -> Vec<(String, f32, crate::activity_row::Row)> {
+    crate::merge_jobs::jobs()
         .iter()
         .map(|j| {
-            let p = (j.overall() * 100.0).floor() as u32;
+            let p = (j.overall * 100.0).floor() as u32;
+            // the row: name, percent, time to go; the tooltip says which photo (and which of a series)
+            let row = crate::activity_row::Row::new(crate::tr("Zusammenfügen")).percent(j.overall);
             if let Some((k, n)) = crate::hdr_batch::position(j.file) {
-                return crate::trf!("HDR Reihe {k} von {n} · {a} {p} %", k = k, n = n, a = j.name, p = p);
+                let tip = crate::trf!("HDR Reihe {k} von {n} · {a}", k = k, n = n, a = j.name);
+                return (crate::trf!("HDR Reihe {k} von {n} · {a} {p} %", k = k, n = n, a = j.name, p = p), j.overall, row.tip(tip));
             }
-            match j.remaining_secs() {
-                Some(r) => crate::trf!("HDR {a} {p} % · noch etwa {t}", a = j.name, p = p, t = dialog::duration(std::time::Duration::from_secs_f32(r.max(1.0)))),
+            let rest = j.remaining.map(|r| dialog::duration(std::time::Duration::from_secs_f32(r.max(1.0))));
+            let t = match &rest {
+                Some(r) => crate::trf!("HDR {a} {p} % · noch etwa {t}", a = j.name, p = p, t = r),
                 None => crate::trf!("HDR {a} {p} %", a = j.name, p = p),
-            }
+            };
+            (t, j.overall, row.rest(rest).tip(j.name.clone()))
         })
         .collect()
 }
@@ -327,7 +333,7 @@ pub(crate) fn mark_changed() {
 pub fn cancel_all() {
     crate::hdr_batch::cancel();
     let files: Vec<i64> = FLAGS.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|f| f.0).collect();
-    for f in files.into_iter().chain(rawdev::merged::jobs().iter().map(|j| j.file)) {
+    for f in files.into_iter().chain(crate::merge_jobs::jobs().iter().map(|j| j.file)) {
         cancel(f);
     }
     for f in OUTPUTS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
@@ -542,7 +548,7 @@ static CANCELLING: Mutex<Vec<i64>> = Mutex::new(Vec::new());
 /// Was the merge of `file` cancelled and is its job still ending? The panel says so at once instead of the progress
 /// of a job that only goes on until it notices (QA 10, N-A8). Forgotten once no job of the photo is alive.
 pub(crate) fn cancelling(file: i64) -> bool {
-    let alive = job_alive(file) || rawdev::merged::jobs().iter().any(|j| j.file == file);
+    let alive = job_alive(file) || crate::merge_jobs::running(file);
     let mut c = CANCELLING.lock().unwrap_or_else(|e| e.into_inner());
     if !alive {
         c.retain(|f| *f != file);
@@ -778,7 +784,7 @@ fn develop_settings(file: i64) -> crate::Settings {
 }
 
 fn job_as(src: &rawdev::merged::MergedSource, name: &str, undo: Option<&library::series::Change>, update: bool, ticket: u64, flag: Arc<AtomicBool>) -> JobEnd {
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let file = src.file;
     if !update {
         CREATING.lock().unwrap_or_else(|e| e.into_inner()).push(file);
@@ -821,14 +827,15 @@ fn job_as(src: &rawdev::merged::MergedSource, name: &str, undo: Option<&library:
                             #[cfg(test)]
                             gate::at(gate_id, gate::Point::Preview);
                             let pv = Arc::new(hdr::Merged { px: pv.px.clone(), w: pv.w, h: pv.h, noise: pv.noise });
-                            push(Event::Pixels { file, key: key.clone(), preview: Some(pv.clone()), full: None, meta: meta.clone() });
+                            rawdev::merged::deliver(file, &key, Some(pv.clone()), None);
+                            push(Event::Pixels { file, key: key.clone(), preview: true, full: false, meta: meta.clone() });
                             // the grid shows the preview right away (rendered beside the job, it goes on meanwhile) –
                             // not for a photo of a batch: its tile follows with the automatic tone ([`job`])
                             if UNSEEN.lock().unwrap_or_else(|e| e.into_inner()).contains(&ticket) {
                                 return;
                             }
                             let (meta, reference, key) = (meta.clone(), reference.clone(), key.clone());
-                            std::thread::spawn(move || {
+                            sysdirs::thread::spawn(move || {
                                 let settings = develop_settings(file);
                                 if let Ok(img) = pool().install(|| rawdev::merged::render_preview_with(&reference, &pv, &meta, &settings)) {
                                     if let Some(rgb) = image::RgbImage::from_raw(img.width as u32, img.height as u32, img.to_rgb8()) {
@@ -841,7 +848,8 @@ fn job_as(src: &rawdev::merged::MergedSource, name: &str, undo: Option<&library:
                             #[cfg(test)]
                             gate::at(gate_id, gate::Point::Full);
                             let full = Arc::new(hdr::Merged { px: full.px.clone(), w: full.w, h: full.h, noise: full.noise });
-                            push(Event::Pixels { file, key: key.clone(), preview: None, full: Some(full), meta: meta.clone() });
+                            rawdev::merged::deliver(file, &key, None, Some(full));
+                            push(Event::Pixels { file, key: key.clone(), preview: false, full: true, meta: meta.clone() });
                         },
                     )
                 })
@@ -850,7 +858,7 @@ fn job_as(src: &rawdev::merged::MergedSource, name: &str, undo: Option<&library:
             // a panic in the computation is a failed merge, not a job that runs for ever
             r.unwrap_or_else(|p| {
                 let why = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
-                crate::log(&format!("hdr: panic in the merge of {name}: {why}"));
+                engine::log(&format!("hdr: panic in the merge of {name}: {why}"));
                 Err(crate::tr(INTERNAL).to_string())
             })
         }
@@ -980,13 +988,14 @@ pub(crate) fn test_question() -> Option<String> {
 pub(crate) fn spawn(f: impl FnOnce() + Send + 'static) {
     #[cfg(test)]
     let f = gate::counted(f);
-    std::thread::spawn(f);
+    sysdirs::thread::spawn(f);
 }
 
 /// Time of the tool's short-lived memories (debounce of the menu command, the recipe read twice a second, "a change
 /// went out just now"). The real time; a test may put its own thread on a clock it moves itself.
 pub(crate) mod clock {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+use sysdirs::clock::Instant;
 
     #[cfg(test)]
     thread_local! {
@@ -1368,10 +1377,10 @@ mod tests {
 
     /// [`refusal`] once the background checks of the files answered.
     fn refusal_settled(rows: &[SourceRow]) -> Option<String> {
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         while reach(rows) == Reach::Checking {
             assert!(t.elapsed() < std::time::Duration::from_secs(10));
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         refusal(rows)
     }
@@ -1379,32 +1388,32 @@ mod tests {
     /// A slow drive (simulated): asking never waits, the answer comes from the background.
     #[test]
     fn reach_never_waits() {
-        let d = std::env::temp_dir().join(format!("{}hdr-{}", crate::test_delay::SLOW_MARK, std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+        let d = sysdirs::temp_dir().join(format!("{}hdr-{}", crate::test_delay::SLOW_MARK, sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&d).unwrap();
         let mut a = row("a", 0.01);
         a.path = d.join("a.CR2");
-        std::fs::write(&a.path, b"x").unwrap();
-        let t = std::time::Instant::now();
+        sysdirs::vfs::write(&a.path, b"x").unwrap();
+        let t = sysdirs::clock::Instant::now();
         assert_eq!(reach(std::slice::from_ref(&a)), Reach::Checking);
         assert!(t.elapsed() < std::time::Duration::from_millis(100));
         while reach(std::slice::from_ref(&a)) == Reach::Checking {
             assert!(t.elapsed() < std::time::Duration::from_secs(10));
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert_eq!(reach(&[a]), Reach::All);
-        let _ = std::fs::remove_dir_all(&d);
+        let _ = sysdirs::vfs::remove_dir_all(&d);
     }
 
     /// The request sorts dark → bright and takes the standard settings (middle exposure as reference, aligned,
     /// motion standard, linear).
     #[test]
     fn request_sorts_and_takes_the_defaults() {
-        let dir = std::env::temp_dir().join(format!("hdr-request-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("hdr-request-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let mk = |n: &str, t: f64| {
             let mut r = row(n, t);
             r.path = dir.join(n);
-            std::fs::write(&r.path, b"x").unwrap();
+            sysdirs::vfs::write(&r.path, b"x").unwrap();
             r
         };
         let req = request(vec![mk("b.CR2", 0.04), mk("a.CR2", 0.01), mk("c.CR2", 0.16)]).unwrap();
@@ -1412,7 +1421,7 @@ mod tests {
         assert_eq!(req.settings, hdr::Settings::new_merge());
         assert!(req.settings.align && req.settings.ghost == hdr::ghost::Level::Standard && req.settings.output == hdr::fusion::Output::Linear);
         assert!(request(vec![mk("a.CR2", 0.01)]).is_err());
-        std::fs::remove_dir_all(dir).ok();
+        sysdirs::vfs::remove_dir_all(dir).ok();
     }
 
     /// The questions before a merge: an open dialog keeps asking, "Abbrechen" drops the merge, the main button goes on
@@ -1458,13 +1467,13 @@ mod tests {
         assert!(refusal(&[x3f.clone(), row("b", 0.04)]).unwrap().contains("Foveon"));
         let mut x3f2 = row("SDQH0002.X3F", 0.04);
         x3f2.format = "X3F".into();
-        let (a, b) = (std::env::temp_dir().join("graineo-refusal-a.X3F"), std::env::temp_dir().join("graineo-refusal-b.X3F"));
-        std::fs::write(&a, b"FOVb").unwrap();
-        std::fs::write(&b, b"FOVb").unwrap();
+        let (a, b) = (sysdirs::temp_dir().join("graineo-refusal-a.X3F"), sysdirs::temp_dir().join("graineo-refusal-b.X3F"));
+        sysdirs::vfs::write(&a, b"FOVb").unwrap();
+        sysdirs::vfs::write(&b, b"FOVb").unwrap();
         x3f.path = a.clone();
         x3f2.path = b.clone();
         assert_eq!(refusal(&[x3f, x3f2]), None);
-        let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
+        let _ = (sysdirs::vfs::remove_file(a), sysdirs::vfs::remove_file(b));
         let mut nikon = row("b", 0.04);
         nikon.camera = Some("Nikon D7200".into());
         assert_eq!(refusal(&[row("a", 0.01), nikon]).unwrap(), "Die Fotos stammen von verschiedenen Kameras: Canon, Nikon D7200.");
@@ -1639,7 +1648,7 @@ fn show_question(ctx: &egui::Context, q: &Question) -> (dialog::Answer, bool) {
     }
 }
 
-static LAST_ASKED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+static LAST_ASKED: Mutex<Option<sysdirs::clock::Instant>> = Mutex::new(None);
 
 /// The menu item and the key shortcut both reach "HDR zusammenfügen …" for one key press: once per 0.8 s at most.
 fn debounced() -> bool {
@@ -1835,7 +1844,7 @@ impl crate::App {
             self.lib.settle_unfinished_merges();
             let missing = self.lib.hdr_missing_previews();
             if !missing.is_empty() {
-                std::thread::spawn(move || {
+                sysdirs::thread::spawn(move || {
                     for (file, src) in missing {
                         if !rawdev::merged::preview_cached(&src.key) {
                             continue;
@@ -1910,7 +1919,7 @@ impl crate::App {
                         }
                     }
                     // the photo at hand: its document was opened with the recipe before the automatic set its values
-                    if let Some(a) = self.shown_merged().and_then(|(_, d)| d.merged.as_ref().filter(|m| m.source.file == file).and_then(|m| m.source.settings.auto_tone)) {
+                    if let Some(a) = self.shown_merged().filter(|(_, m)| m.source.file == file).and_then(|(_, m)| m.source.settings.auto_tone) {
                         crate::hdr_auto::remember(file, Some(hdr::AutoTone { applied: Some(tone), ..a }));
                     }
                 }
@@ -1933,8 +1942,10 @@ impl crate::App {
         self.library_actions(a);
         self.merge_doc_step(ctx);
         self.merge_auto_step(ctx);
+        crate::hdr_paint::send_frame_requests(&self.worker);
+        crate::hdr_paint::send_status_request(&self.worker);
         // progress in the title bar and in the tool: redrawn while a merge runs
-        if changed() || !rawdev::merged::jobs().is_empty() {
+        if changed() || crate::merge_jobs::any() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
     }

@@ -35,7 +35,7 @@ fn exif_of(path: &Path) -> Option<x3f::exif::JpegExif> {
 
 /// EXIF orientation of the camera's quarter turns (clockwise to straighten).
 fn orientation(quarters: u8) -> u16 {
-    library::preview::exif_orientation(quarters) as u16
+    photo_meta::orientation::exif_orientation(quarters) as u16
 }
 
 /// Camera → XYZ (D65) of the reference, inverted as a DNG ColorMatrix (XYZ → camera), and the as-shot white balance

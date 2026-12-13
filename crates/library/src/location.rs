@@ -118,7 +118,7 @@ mod tests {
 
     /// Library with one root folder ("location") and one JPEG.
     fn setup(name: &str) -> Setup {
-        let dir = std::env::temp_dir().join(format!("graineo-location-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!("graineo-location-{name}-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let root = dir.join("Volume/Fotos");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("a.jpg"), b"\xFF\xD8camera").unwrap();

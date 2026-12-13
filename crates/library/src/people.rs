@@ -423,7 +423,7 @@ fn curl_once(url: &str, part: &std::path::Path) -> Result<(), DownloadFailure> {
 }
 
 static DOWNLOAD_PART: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
-static DOWNLOAD_DONE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+static DOWNLOAD_DONE: std::sync::Mutex<Option<sysdirs::clock::Instant>> = std::sync::Mutex::new(None);
 
 /// Progress of a running model download as (bytes so far, total bytes), read from the growing partial file
 /// (no parsing of curl output). `None` when no download is running.
@@ -443,7 +443,7 @@ fn download_model(target: &std::path::Path) -> Result<(), String> {
     let result = download_model_inner(target);
     *DOWNLOAD_PART.lock().unwrap_or_else(|e| e.into_inner()) = None;
     if result.is_ok() {
-        *DOWNLOAD_DONE.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+        *DOWNLOAD_DONE.lock().unwrap_or_else(|e| e.into_inner()) = Some(sysdirs::clock::Instant::now());
     }
     result
 }
@@ -736,18 +736,26 @@ pub struct SearchReport {
 /// Lightroom boxes and save. `progress(finished, total)` is called after each batch.
 pub fn search(db: &crate::db::Db, model: &faces::sface::Sface, max: usize, threads: usize, cancel: &std::sync::atomic::AtomicBool, progress: &(dyn Fn(usize, usize) + Sync)) -> Result<SearchReport, String> {
     let jobs = open_jobs(db, max)?;
-    search_jobs(db, model, jobs, threads, cancel, progress)
+    search_in(db, model, jobs, threads, cancel, progress, true)
 }
 
-/// Like [`search`], but for a given list of images.
+/// Like [`search`], but for a given list of images (asked for right now: not held by the user's pause).
 pub fn search_jobs(db: &crate::db::Db, model: &faces::sface::Sface, jobs: Vec<Job>, threads: usize, cancel: &std::sync::atomic::AtomicBool, progress: &(dyn Fn(usize, usize) + Sync)) -> Result<SearchReport, String> {
+    search_in(db, model, jobs, threads, cancel, progress, false)
+}
+
+/// `background`: the search waits before each batch while the user paused the background work ([`crate::upkeep::gate`]).
+fn search_in(db: &crate::db::Db, model: &faces::sface::Sface, jobs: Vec<Job>, threads: usize, cancel: &std::sync::atomic::AtomicBool, progress: &(dyn Fn(usize, usize) + Sync), background: bool) -> Result<SearchReport, String> {
     use rayon::prelude::*;
     let fe = |e: rusqlite::Error| e.to_string();
-    let t0 = std::time::Instant::now();
+    let t0 = sysdirs::clock::Instant::now();
     let total = jobs.len();
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads.max(1)).start_handler(|_| crate::platform::background_priority()).build().map_err(|e| e.to_string())?;
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads.max(1)).start_handler(|_| pools::platform::background_priority()).build().map_err(|e| e.to_string())?;
     let mut report = SearchReport::default();
     for batch in jobs.chunks(threads.max(1) * 6) {
+        if background && !crate::upkeep::wait_while_paused(&|| cancel.load(std::sync::atomic::Ordering::Relaxed)) {
+            break;
+        }
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             break;
         }
@@ -997,7 +1005,7 @@ pub fn score(c: &Connection, k: usize, max_samples: usize, except: u8) -> Result
         let step = queries.len() as f64 / max_samples as f64;
         queries = (0..max_samples).map(|i| queries[(i as f64 * step) as usize]).collect();
     }
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let matches = best_person(&queries, &refs, k, except, &HashMap::new());
     let mut text = format!("Messung: {} Abfragen gegen {} Referenzen (k = {k}, weggelassen: {}), {:?}\n", queries.len(), refs.len(), match except { 0 => "nichts", 1 => "dasselbe Foto", 2 => "derselbe Ordner", _ => "dieselbe Person (Fremde)" }, t.elapsed());
     let correct = |q: &Probe, t: &Option<Match>| t.as_ref().is_some_and(|t| Some(t.person) == q.person);
@@ -1912,7 +1920,7 @@ pub fn detection_test(db: &crate::db::Db, images: usize, n: usize, fraction: f32
         let rect_list = st.query_map([image], |r| Ok((r.get::<_, f64>(0)? as f32, r.get::<_, f64>(1)? as f32, r.get::<_, f64>(2)? as f32, r.get::<_, f64>(3)? as f32))).map_err(fe)?.collect::<rusqlite::Result<Vec<_>>>().map_err(fe)?;
         tasks.push((path, fm, rect_list));
     }
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().map_err(|e| e.to_string())?;
     let outcomes: Vec<(usize, usize, usize)> = pool.install(|| {
         tasks
@@ -1967,7 +1975,7 @@ pub fn once_pending(db: &crate::db::Db) -> bool {
 /// Returns lines for the log.
 pub fn once_after_update(db: &crate::db::Db, cancel: &std::sync::atomic::AtomicBool, report_fn: &(dyn Fn(String) + Sync)) -> Vec<String> {
     let mut notes = Vec::new();
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     match crate::face_frame::repair(db) {
         Ok(Some(r)) => notes.push(format!("faces: frame repaired in {:.1} s: {r:?}", t.elapsed().as_secs_f64())),
         Ok(None) => {}
@@ -1979,7 +1987,7 @@ pub fn once_after_update(db: &crate::db::Db, cancel: &std::sync::atomic::AtomicB
     }
     if db.info("faces_lr").as_deref() != Some(LR_REVISION) {
         report_fn("Gesichter aus Lightroom …".into());
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         match lightroom_update(db) {
             Ok(Some((all, named))) => notes.push(format!("faces: Lightroom update (revision {LR_REVISION}) in {:.1} s: {all} faces, {named} named", t.elapsed().as_secs_f64())),
             Ok(None) => {}
@@ -1995,7 +2003,7 @@ pub fn once_after_update(db: &crate::db::Db, cancel: &std::sync::atomic::AtomicB
 pub fn run(db: &crate::db::Db, cancel: &std::sync::atomic::AtomicBool, report_fn: &(dyn Fn(String) + Sync)) -> Result<SearchReport, String> {
     use std::sync::atomic::Ordering;
     // nobody waits for it: efficiency cores (its search pool runs there too)
-    crate::platform::background_priority();
+    pools::platform::background_priority();
     let mut notes = once_after_update(db, cancel, report_fn);
     // photos whose search failed for a passing reason at the last run are open again
     if let Ok(n) = db.conn.execute("UPDATE image SET faces_scanned=0 WHERE faces_scanned=?1", [SEARCH_RETRY]) {
@@ -2612,7 +2620,7 @@ pub fn groups_test(c: &Connection) -> Result<String, String> {
     let faces: Vec<&Probe> = all.iter().filter(|p| p.status == "confirmed" && p.person.is_some() && p.quality >= 0.4).collect();
     let mut text = format!("{} bestätigte Gesichter (Qualität ≥ 0,4) ohne Namen gruppiert:\n", faces.len());
     for t in [0.45f32, 0.50, 0.55, 0.60, 0.65, 0.70] {
-        let time = std::time::Instant::now();
+        let time = sysdirs::clock::Instant::now();
         let gr = group_by(&faces, t);
         let (mut in_grp, mut pure, mut groups) = (0usize, 0usize, 0usize);
         let mut per_person: HashMap<i64, std::collections::HashSet<usize>> = HashMap::new();

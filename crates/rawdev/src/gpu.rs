@@ -256,7 +256,7 @@ struct Run<'a> {
     empty: wgpu::Buffer,
     params: Vec<wgpu::Buffer>,
     /// Start of the running stage (measurement with `GRAINEO_GPU_STAGES=1`)
-    started: std::time::Instant,
+    started: sysdirs::clock::Instant,
     /// Timestamps per kernel (`GRAINEO_GPU_PROFILE=1`, if the GPU supports it)
     timestamp_qs: Option<wgpu::QuerySet>,
     timer_names: Vec<&'static str>,
@@ -325,7 +325,7 @@ impl<'a> Run<'a> {
         let timestamp_qs = (profiling() && g.timestamps).then(|| g.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("time"), ty: wgpu::QueryType::Timestamp, count: (2 * MAX_TIMESTAMPS) as u32 }));
         let errors_before = pools::gpu_errors();
         let _turn = pools::card::turn("rawdev");
-        Run { _turn, g, enc, w, h, empty: g.buffer(1), params: Vec::new(), started: std::time::Instant::now(), timestamp_qs, timer_names: Vec::new(), cpass: None, errors_before, pending_work: 0, longest_chunk: std::time::Duration::ZERO }
+        Run { _turn, g, enc, w, h, empty: g.buffer(1), params: Vec::new(), started: sysdirs::clock::Instant::now(), timestamp_qs, timer_names: Vec::new(), cpass: None, errors_before, pending_work: 0, longest_chunk: std::time::Duration::ZERO }
     }
 
     /// Kernel `name` with parameters (p[0..2] = width, height are set) on buffers a…f.
@@ -394,7 +394,7 @@ impl<'a> Run<'a> {
         self.end_pass();
         let new = self.g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("rawdev") });
         let prev = std::mem::replace(&mut self.enc, new);
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         if pools::gpu_queue::submit_and_wait(&self.g.device, &self.g.queue, prev.finish(), pools::gpu_stage::PATIENCE, "rawdev").is_ok() {
             PACER.learn(self.pending_work, t.elapsed());
         }
@@ -471,7 +471,7 @@ impl<'a> Run<'a> {
         let prev = std::mem::replace(&mut self.enc, new);
         let _ = pools::gpu_queue::submit_and_wait(&self.g.device, &self.g.queue, prev.finish(), pools::gpu_stage::PATIENCE, "rawdev");
         crate::timings::lap(name, self.started.elapsed());
-        self.started = std::time::Instant::now();
+        self.started = sysdirs::clock::Instant::now();
     }
 
     /// Submit what is recorded so far, wait and read back the first `n` values of `buf`; the job continues with a
@@ -502,7 +502,7 @@ impl<'a> Run<'a> {
     fn finish_rgb(mut self, rgb: &wgpu::Buffer) -> Option<Vec<[f32; 3]>> {
         let n = self.w * self.h * 3;
         let log = std::env::var_os("GRAINEO_LOG").is_some();
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let zt = self.resolve_timestamps();
         let index = self.g.queue.submit([self.enc.finish()])?;
         let _ = pools::gpu_queue::wait_for(&self.g.device, &index, pools::gpu_stage::PATIENCE, "rawdev");
@@ -518,7 +518,7 @@ impl<'a> Run<'a> {
         if log {
             eprintln!("gpu: compute {:.0?}", t.elapsed());
         }
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let readback = self.g.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (n * 4) as u64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let mut enc = self.g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback") });
         enc.copy_buffer_to_buffer(rgb, 0, &readback, 0, (n * 4) as u64);
@@ -532,7 +532,7 @@ impl<'a> Run<'a> {
         if log {
             eprintln!("gpu: copy back {:.0?}", t.elapsed());
         }
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let data = sl.get_mapped_range().ok()?;
         let out: Vec<[f32; 3]> = bytemuck::cast_slice::<u8, [f32; 3]>(&data).to_vec();
         drop(data);
@@ -589,7 +589,7 @@ impl Run<'_> {
     /// Submit and read back the first `words` 32-bit words of `out`.
     fn finish_words(mut self, out: &wgpu::Buffer, words: usize) -> Option<Vec<u32>> {
         let log = std::env::var_os("GRAINEO_LOG").is_some();
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let zt = self.resolve_timestamps();
         let index = self.g.queue.submit([self.enc.finish()])?;
         let _ = pools::gpu_queue::wait_for(&self.g.device, &index, pools::gpu_stage::PATIENCE, "rawdev");
@@ -602,7 +602,7 @@ impl Run<'_> {
         if log {
             eprintln!("gpu: compute {:.0?}", t.elapsed());
         }
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let readback = self.g.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (words * 4) as u64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let mut enc = self.g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback") });
         enc.copy_buffer_to_buffer(out, 0, &readback, 0, (words * 4) as u64);
@@ -749,12 +749,12 @@ pub fn detail_resident(px: &[[f32; 3]], w: usize, h: usize, a: &Job) -> Option<(
         return None;
     }
     let log = std::env::var_os("GRAINEO_LOG").is_some();
-    let t0 = std::time::Instant::now();
+    let t0 = sysdirs::clock::Instant::now();
     let flatten_table: &[f32] = bytemuck::cast_slice(px);
     let rgb = g.image_buffer(Some(flatten_table), n * 3);
     let mut l = Run::new(g, w, h);
     crate::timings::lap("GPU Hochladen", t0.elapsed());
-    l.started = std::time::Instant::now();
+    l.started = sysdirs::clock::Instant::now();
     if log {
         eprintln!("gpu: upload {:.0?}", t0.elapsed());
     }
@@ -782,11 +782,11 @@ pub fn full_mosaic(m: &raw::development::MosaicPart, a: &Job, out_data: &OutputD
         return None;
     }
     let log = std::env::var_os("GRAINEO_LOG").is_some();
-    let t0 = std::time::Instant::now();
+    let t0 = sysdirs::clock::Instant::now();
     let mos = g.image_buffer(Some(m.norm.as_slice()), m.w * m.h);
     crate::timings::lap("GPU Hochladen", t0.elapsed());
     let mut l = Run::new(g, r.w, r.h);
-    l.started = std::time::Instant::now();
+    l.started = sysdirs::clock::Instant::now();
     let full = match m.sensor {
         raw::Sensor::Bayer => rcd::kernels(g, &mut l, &mos, m.w, m.h, [[m.pat[0][0], m.pat[0][1]], [m.pat[1][0], m.pat[1][1]]])?,
         _ => xtrans::kernels(g, &mut l, &mos, m.w, m.h, m.pat)?,
@@ -847,6 +847,8 @@ pub struct OutputData {
     pub look_tetrahedral: bool,
     /// Dehaze: global parameters of `develop::dehaze::Dehaze`
     pub haze: Option<develop::dehaze::Dehaze>,
+    /// Fill Light of the whole stage ([`crate::fill_light::FillField::pack`])
+    pub fill: Option<Vec<f32>>,
     /// Tone equalizer of process 3 including its Shadows/Highlights ([`develop::tone_eq::Apply::pack`]): then the
     /// output kernels `aus_pixel_teq`/`aus_szene_teq` run without the luminance map (`None`: the map kernels)
     pub toneq: Option<Vec<f32>>,
@@ -925,7 +927,7 @@ pub fn full(px: &[[f32; 3]], w: usize, h: usize, a: &Job, out_data: &OutputData)
         return None;
     }
     let log = std::env::var_os("GRAINEO_LOG").is_some();
-    let t0 = std::time::Instant::now();
+    let t0 = sysdirs::clock::Instant::now();
     let flatten_table: &[f32] = bytemuck::cast_slice(px);
     let rgb = g.image_buffer(Some(flatten_table), n * 3);
     let mut l = Run::new(g, w, h);
@@ -933,7 +935,7 @@ pub fn full(px: &[[f32; 3]], w: usize, h: usize, a: &Job, out_data: &OutputData)
         eprintln!("gpu: upload {:.0?}", t0.elapsed());
     }
     crate::timings::lap("GPU Hochladen", t0.elapsed());
-    l.started = std::time::Instant::now();
+    l.started = sysdirs::clock::Instant::now();
     let result_buf = detail_kernels(g, &mut l, rgb, w, h, a);
     let out = output_kernels(g, &mut l, &result_buf, w, h, out_data)?;
     if log {
@@ -954,7 +956,7 @@ pub fn output(px: &[[f32; 3]], w: usize, h: usize, out_data: &OutputData) -> Opt
     if (n * 3 * 4) as u64 > g.max_buffer || w < 16 || h < 16 || !pools::gpu_fits_memory(n) {
         return None;
     }
-    let t0 = std::time::Instant::now();
+    let t0 = sysdirs::clock::Instant::now();
     let rgb = g.image_buffer(Some(bytemuck::cast_slice(px)), n * 3);
     crate::timings::lap("GPU Hochladen", t0.elapsed());
     output_from(g, &rgb, w, h, None, out_data, None)
@@ -979,11 +981,11 @@ pub fn output_window(px: &[[f32; 3]], rect: [usize; 4], stage: [usize; 2], grid:
     if (n * 3 * 4) as u64 > g.max_buffer || !pools::gpu_fits_memory(n) {
         return None;
     }
-    let t0 = std::time::Instant::now();
+    let t0 = sysdirs::clock::Instant::now();
     let buf = g.image_buffer(Some(bytemuck::cast_slice(px)), n * 3);
     crate::timings::lap("GPU Hochladen (Fenster)", t0.elapsed());
     let mut l = Run::new(g, rw, rh);
-    l.started = std::time::Instant::now();
+    l.started = sysdirs::clock::Instant::now();
     let out = output_kernels_with(g, &mut l, Source::Window { buf: &buf, grid }, w, h, Some(rect), out_data, None)?;
     l.finish_out(&out, n, out_data.kind, keep)
 }
@@ -1016,7 +1018,7 @@ pub fn detail_in_bands(px: &[[f32; 3]], w: usize, h: usize, a: &Job, margin: usi
         return None;
     }
     let rows = band_rows(w, margin)?;
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let mut out = Vec::with_capacity(w * h);
     let bands = raw::bands::bands(h, rows);
     for &(y0, y1) in &bands {
@@ -1077,7 +1079,7 @@ pub fn upload(px: &[[f32; 3]], w: usize, h: usize) -> Option<Resident> {
     if (w * h * 3 * 4) as u64 > g.max_buffer || w < 16 || h < 16 || px.len() != w * h || !pools::gpu_fits_memory(w * h) {
         return None;
     }
-    let t0 = std::time::Instant::now();
+    let t0 = sysdirs::clock::Instant::now();
     let buf = g.image_buffer(Some(bytemuck::cast_slice(px)), w * h * 3);
     crate::timings::lap("GPU Hochladen (einmal je Stufe)", t0.elapsed());
     let _booking = book_resident(&buf, true)?;
@@ -1108,7 +1110,7 @@ pub fn output_resident_region(r: &Resident, region: Option<[usize; 4]>, out_data
 fn output_from(g: &Gpu, rgb: &wgpu::Buffer, w: usize, h: usize, region: Option<[usize; 4]>, out_data: &OutputData, tone_buf: Option<&wgpu::Buffer>) -> Option<Developed> {
     let [_, _, rw, rh] = region.unwrap_or([0, 0, w, h]);
     let mut l = Run::new(g, rw, rh);
-    l.started = std::time::Instant::now();
+    l.started = sysdirs::clock::Instant::now();
     let out = output_kernels_with(g, &mut l, Source::Stage(rgb), w, h, region, out_data, tone_buf)?;
     l.finish_out(&out, rw * rh, out_data.kind, out_data.keep)
 }
@@ -1125,7 +1127,7 @@ fn brake_base_kernels(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: usi
     let dim = (sw, sh);
     l.dispatch_dim("aus_bb_klein", dim, &[(2, w as f32), (3, f as f32)], &[rgb, &sb, &qb, &yb]);
     // noise model on the CPU from the small luminance (exactly as `develop::lift`; reading back costs a few ms)
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let yv = l.read_back(&yb, sn)?;
     let (na, nb) = develop::lift::noise_model(&yv, sw, sh);
     crate::timings::lap("GPU Rauschbremse: Rauschmodell (CPU)", t.elapsed());
@@ -1197,7 +1199,13 @@ fn output_kernels_with(g: &Gpu, l: &mut Run, src: Source, w: usize, h: usize, re
     // standard look, followed by the camera look in the same buffer
     let std_part: &[f32] = out_data.std_look.as_deref().unwrap_or(&[0.0]);
     let look_offset = std_part.len();
-    let looks: Vec<f32> = std_part.iter().chain(out_data.look.as_ref().map(|l| l.1.as_slice()).unwrap_or(&[0.0])).copied().collect();
+    let mut looks: Vec<f32> = std_part.iter().chain(out_data.look.as_ref().map(|l| l.1.as_slice()).unwrap_or(&[0.0])).copied().collect();
+    // Fill Light after the looks in the same buffer (offset in p[95]; 0 = off)
+    let fill_offset = out_data.fill.as_ref().map_or(0, |f| {
+        let o = looks.len();
+        looks.extend_from_slice(f);
+        o
+    });
     let looks = g.buffer_with(&looks);
     let brake = match out_data.brake {
         // the base layer is made of the whole stage
@@ -1241,6 +1249,7 @@ fn output_kernels_with(g: &Gpu, l: &mut Run, src: Source, w: usize, h: usize, re
         (91, w as f32),
         (92, h as f32),
         (94, window.is_some() as u8 as f32),
+        (95, fill_offset as f32),
     ];
     if let Some(c) = out_data.finished {
         e.extend_from_slice(&[(42, c), (93, 1.0)]);

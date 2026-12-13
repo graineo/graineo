@@ -230,7 +230,7 @@ pub fn maybe_start(lib: &crate::library_ui::LibraryView) {
     let Some((cache, cands)) = lib.sigma_refresh_candidates() else { return };
     STARTED.store(true, Ordering::Relaxed);
     MAIN_RUNNING.store(true, Ordering::Relaxed);
-    std::thread::Builder::new()
+    sysdirs::thread::Builder::new()
         .name("sigma-refresh".into())
         .spawn(move || {
             struct Done;
@@ -240,10 +240,10 @@ pub fn maybe_start(lib: &crate::library_ui::LibraryView) {
                 }
             }
             let _done = Done;
-            library::platform::background_priority();
+            pools::platform::background_priority();
             pools::set_intent(pools::Intent::Idle);
             for stage in stages {
-                let done: HashSet<i64> = std::fs::read_to_string(done_file(stage)).unwrap_or_default().lines().filter_map(|l| l.trim().parse().ok()).collect();
+                let done: HashSet<i64> = sysdirs::vfs::read_to_string(done_file(stage)).unwrap_or_default().lines().filter_map(|l| l.trim().parse().ok()).collect();
                 let mut list: Vec<Candidate> = cands.iter().filter(|c| (stage.selects)(c.group) && !done.contains(&c.file)).cloned().collect();
                 if stage.name == LOOK.name || stage.name == FILM.name || stage.name == GREY.name {
                     // almost every RAW of the library is a candidate: only the photos with a stored developed preview count
@@ -262,7 +262,7 @@ pub fn maybe_start(lib: &crate::library_ui::LibraryView) {
                     &affected
                 };
                 let r = run_stage(stage, &cache, &list, is_affected, true);
-                crate::log(&format!("{} previews: {r:?}", stage.name));
+                engine::log(&format!("{} previews: {r:?}", stage.name));
                 if r.unreachable == 0 {
                     library::settings::set(stage.marker, serde_json::json!(stage.revision));
                 }
@@ -304,7 +304,7 @@ pub fn maybe_start_learned(lib: &crate::library_ui::LibraryView) {
     LEARNED_SEEN.store(generation, Ordering::Relaxed);
     LEARNED_RUNNING.store(true, Ordering::Relaxed);
     let cameras: HashSet<String> = keys.iter().filter_map(|k| k.split('/').next().map(str::to_string)).collect();
-    let started = std::thread::Builder::new()
+    let started = sysdirs::thread::Builder::new()
         .name("learned-look-refresh".into())
         .spawn(move || {
             // not running any more also after a panic (else the renewal of learned looks stopped until the next start)
@@ -315,7 +315,7 @@ pub fn maybe_start_learned(lib: &crate::library_ui::LibraryView) {
                 }
             }
             let _done = Done;
-            library::platform::background_priority();
+            pools::platform::background_priority();
             pools::set_intent(pools::Intent::Idle);
             let list: Vec<Candidate> = cands.into_iter().filter(|c| c.group == Group::CameraLook && maybe_camera(&c.camera, &cameras) && has_stored(&cache, &c)).collect();
             let stage = Stage { name: LOOK.name, marker: "", revision, done_name: "learned-refresh", selects: |g| g == Group::CameraLook };
@@ -327,11 +327,11 @@ pub fn maybe_start_learned(lib: &crate::library_ui::LibraryView) {
                     && raw::picture_style::read(&c.path).filter(raw::learn_look::learnable_style).is_some_and(|b| keys2.contains(&format!("{}/{}", b.camera_short(), raw::learn_look::style_key(&b))))
             };
             let r = run_stage(&stage, &cache, &list, &affected, true);
-            crate::log(&format!("learned look previews: {r:?}"));
+            engine::log(&format!("learned look previews: {r:?}"));
             if r.unreachable == 0 {
                 rawdev::learn::mark_fresh(&keys, revision);
             }
-            let _ = std::fs::remove_file(done_file(&stage));
+            let _ = sysdirs::vfs::remove_file(done_file(&stage));
         });
     if started.is_err() {
         LEARNED_RUNNING.store(false, Ordering::Relaxed);
@@ -399,9 +399,9 @@ pub fn run_stage(stage: &Stage, cache: &preview::Cache, cands: &[Candidate], is_
                 // start checked all candidates again
                 let path = done_file(stage);
                 if let Some(dir) = path.parent() {
-                    let _ = std::fs::create_dir_all(dir);
+                    let _ = sysdirs::vfs::create_dir_all(dir);
                 }
-                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                if let Ok(mut f) = sysdirs::vfs::OpenOptions::new().create(true).append(true).open(path) {
                     let _ = writeln!(f, "{}", c.file);
                 }
             }
@@ -435,7 +435,7 @@ pub fn run_stage(stage: &Stage, cache: &preview::Cache, cands: &[Candidate], is_
         let Some(top) = grid.iter().chain(store.iter()).copied().max() else {
             // only the placeholder: it is discarded, the view is developed again when the photo is opened
             if write {
-                let _ = std::fs::remove_file(&view);
+                let _ = sysdirs::vfs::remove_file(&view);
                 crate::browse::forget_developed(c.image);
             }
             r.renewed += 1;
@@ -443,10 +443,10 @@ pub fn run_stage(stage: &Stage, cache: &preview::Cache, cands: &[Candidate], is_
             continue;
         };
         let (settings, _) = crate::sidecar::load(&c.path);
-        let img = match library::platform::background_run(|| crate::large_preview::render(&c.path, &settings, top)) {
+        let img = match pools::platform::background_run(|| crate::large_preview::render(&c.path, &settings, top)) {
             Ok(i) => i,
             Err(e) => {
-                crate::log(&format!("{} previews {}: {e}", stage.name, c.path.display()));
+                engine::log(&format!("{} previews {}: {e}", stage.name, c.path.display()));
                 r.failed += 1;
                 finish(true);
                 continue;
@@ -461,7 +461,7 @@ pub fn run_stage(stage: &Stage, cache: &preview::Cache, cands: &[Candidate], is_
             }
             // the placeholder is made again from the development when the photo is opened
             if has_view {
-                let _ = std::fs::remove_file(&view);
+                let _ = sysdirs::vfs::remove_file(&view);
                 crate::browse::forget_developed(c.image);
             }
             FINISHED.lock().unwrap().push(c.file);
@@ -476,10 +476,11 @@ fn view_file(image: i64) -> PathBuf {
     library::data_dir().join("previews").join("developed").join(format!("{image}.jpg"))
 }
 
-/// Waits until the app has been left alone for a while (at most one photo at a time is developed then).
+/// Waits until the app has been left alone for a while (at most one photo at a time is developed then), and while the
+/// user paused the background work (the one gate, `library::upkeep::gate`).
 fn wait_until_quiet() {
-    while !cfg!(test) && !crate::jobs::idle() {
-        std::thread::sleep(Duration::from_millis(500));
+    while !cfg!(test) && (!pools::foreground::idle() || library::upkeep::gate().is_err()) {
+        sysdirs::thread::sleep(Duration::from_millis(500));
     }
 }
 
@@ -521,20 +522,20 @@ mod tests {
     /// `GRAINEO_TEST_X3F` (default: `DP2M5418.X3F` in `GRAINEO_TEST_MERRILL_DIR`, only read).
     #[test]
     fn renews_only_affected_photos() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
         // The renewal runs in the background pool. Its workers (lowest priority, efficiency cores) get next to no
         // processor time while the computer is busy (measured during parallel builds, load 45–60: both workers
         // runnable, 0.4–2 s of processor time per minute, 202 s instead of 48 s; nothing was waiting). The test checks
         // which previews are renewed, not priorities, so the pool runs as "utility" meanwhile (as in the lock-up test).
-        library::platform::background_as_utility(true);
+        pools::platform::background_as_utility(true);
         struct Restore;
         impl Drop for Restore {
             fn drop(&mut self) {
-                library::platform::background_as_utility(false);
+                pools::platform::background_as_utility(false);
             }
         }
         let _restore = Restore;
-        let x3f = crate::env::var_os("GRAINEO_TEST_X3F").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var("GRAINEO_TEST_MERRILL_DIR").unwrap_or_default()).join("DP2M5418.X3F"));
+        let x3f = engine::env::var_os("GRAINEO_TEST_X3F").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var("GRAINEO_TEST_MERRILL_DIR").unwrap_or_default()).join("DP2M5418.X3F"));
         if !x3f.is_file() {
             eprintln!("skipped: {} missing", x3f.display());
             return;
@@ -546,10 +547,10 @@ mod tests {
             preview::write_developed(f, 512, &stale);
         }
         preview::write_developed(a, large, &stale);
-        let cache = preview::Cache::open(&std::env::temp_dir().join(format!("graineo-refresh-{}", std::process::id())));
+        let cache = preview::Cache::open(&sysdirs::temp_dir().join(format!("graineo-refresh-{}", sysdirs::process::id())));
         assert!(cache.write_marked(a as u64, 1024, &stale));
         let view = view_file(a);
-        std::fs::create_dir_all(view.parent().unwrap()).unwrap();
+        sysdirs::vfs::create_dir_all(view.parent().unwrap()).unwrap();
         stale.save(&view).unwrap();
         let cand = |image: i64, file: i64, group| Candidate { image, file, path: x3f.clone(), key: file as u64, group, camera: String::new() };
         let cands = vec![cand(a, a, Group::Quattro), cand(b, b, Group::MerrillMaybeSpp), cand(920_000, 920_000, Group::Quattro)];
@@ -625,7 +626,7 @@ mod tests {
         b.extend((saturation as u32).to_le_bytes());
         b.extend(0u32.to_le_bytes());
         let p = dir.join(name);
-        std::fs::write(&p, b).unwrap();
+        sysdirs::vfs::write(&p, b).unwrap();
         p
     }
 
@@ -633,9 +634,9 @@ mod tests {
     /// only those with a stored developed preview are counted (nothing is written here).
     #[test]
     fn look_renewal_selects_by_picture_style() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let dir = std::env::temp_dir().join(format!("graineo-lookrefresh-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let dir = sysdirs::temp_dir().join(format!("graineo-lookrefresh-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let acros = fuji_file(&dir, "a.raf", "X-T30", 0x502);
         let plain = fuji_file(&dir, "b.raf", "X-T30", 0x999);
         assert!(!look_stale(&plain), "picture style without bundled look");
@@ -656,6 +657,6 @@ mod tests {
         // the one with a stored preview is selected and developed (this synthetic file has no image: counted as failed)
         assert_eq!((r.renewed + r.failed, r.without_preview, r.unaffected), (1, 2, 0), "{r:?}");
         preview::remove_developed(a, &[512]);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
     }
 }

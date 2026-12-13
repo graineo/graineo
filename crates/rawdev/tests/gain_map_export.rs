@@ -21,6 +21,8 @@ fn diff(a: &gainmap::Map, b: &gainmap::Map) -> (f32, f32) {
 
 #[test]
 fn an_unedited_hdr_photo_keeps_its_map() {
+    // the gain map is read as the program does (the library's host)
+    rawdev::host::set(std::sync::Arc::new(library::engine_host::LibraryHost));
     let dir = std::env::temp_dir().join(format!("graineo-gain-map-export-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let jpeg = develop::export::Format::Jpeg { quality: 92 };

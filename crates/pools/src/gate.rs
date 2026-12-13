@@ -20,7 +20,8 @@
 
 use std::cell::Cell;
 use std::sync::{Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use crate::{current, Pool, Thread};
 
@@ -131,7 +132,7 @@ impl Drop for WaitLog {
         static LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let waited = self.since.elapsed();
         if waited.as_millis() > 20 && *LOG.get_or_init(|| std::env::var_os("GRAINEO_LOG").is_some()) {
-            let thread = std::thread::current();
+            let thread = sysdirs::thread::current();
             eprintln!("gate {}: waited {} ms (lane {})", self.name, waited.as_millis(), thread.name().unwrap_or("?"));
         }
     }
@@ -218,7 +219,7 @@ impl Gate {
                 inner.waiters.remove(me);
                 inner.granted = None;
                 inner.held = true;
-                inner.holder = std::thread::current().name().map(str::to_owned);
+                inner.holder = sysdirs::thread::current().name().map(str::to_owned);
                 inner.since = Some(Instant::now());
                 Self::note_grant(&mut inner);
                 return Acquire::Taken(Guard { gate: Some(self) });
@@ -261,7 +262,7 @@ impl Gate {
             return None;
         }
         inner.held = true;
-        inner.holder = std::thread::current().name().map(str::to_owned);
+        inner.holder = sysdirs::thread::current().name().map(str::to_owned);
         inner.since = Some(Instant::now());
         Self::note_grant(&mut inner);
         Some(Guard { gate: Some(self) })
@@ -350,7 +351,7 @@ mod tests {
     use crate::mark;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier};
-    use std::thread;
+    use sysdirs::thread;
 
     /// Waits until `n` waiters are registered at the gate (at most 2 s).
     fn wait_for_waiters(g: &Gate, n: usize) {

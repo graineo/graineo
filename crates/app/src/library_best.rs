@@ -19,6 +19,10 @@
 //! - Outside the view: the column "Ästhetik" filters by a choice (one scorer, "mindestens einer", "alle";
 //!   `aesthetic::choice`), the sort order "Ästhetik" sorts by it, and the tile shows the value while either is on.
 //!
+//! - Reading the values, deciding what a run would do (`aesthetic::job::estimate`) and the ranks of all scorers happen
+//!   on a thread of their own ([`Pending`]): a library of 40 000 photos and more never stalls a frame (a tester's
+//!   library of 41 692 photos hung for minutes on the click). Meanwhile the empty grid says "Werte werden gelesen …".
+//!
 //! Submodule of `library_ui` (accesses its fields).
 
 use super::*;
@@ -49,6 +53,43 @@ impl Top {
     }
 }
 
+/// Work of the view on a thread of its own; its result is taken in a later frame ([`Pending::take`]).
+struct Pending<T> {
+    slot: Arc<Mutex<Option<Option<T>>>>,
+}
+
+impl<T: Send + 'static> Pending<T> {
+    /// Run `f` on the library at `path` (opened read-only on that thread).
+    fn start(path: PathBuf, f: impl FnOnce(&Db) -> T + Send + 'static) -> Pending<T> {
+        let slot = Arc::new(Mutex::new(None));
+        let out = slot.clone();
+        sysdirs::thread::spawn(move || {
+            pools::platform::set_priority(pools::platform::Priority::Utility);
+            let t = sysdirs::clock::Instant::now();
+            let r = Db::read_only(&path).ok().map(|db| f(&db));
+            let ms = t.elapsed().as_millis();
+            if ms >= 200 {
+                engine::log(&format!("aesthetic: reading for the best photos view took {ms} ms (off the UI thread)"));
+            }
+            *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+        });
+        Pending { slot }
+    }
+
+    /// `None`: still running; `Some(None)`: the library could not be read.
+    fn take(&self) -> Option<Option<T>> {
+        self.slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
+/// What a check read: the estimate for the scope (`None`: only the ranks were asked for) and the ranks of the scorer.
+struct Checked {
+    estimate: Option<Estimate>,
+    ranks: Ranks,
+    /// `aesthetic::round` when the reading started
+    round: u64,
+}
+
 /// A running foreground scoring.
 struct BestRun {
     cancel: Arc<AtomicBool>,
@@ -65,6 +106,8 @@ pub(super) struct BestView {
     kind: Option<ScorerKind>,
     ranks: Option<Ranks>,
     ranks_round: u64,
+    /// estimate and ranks being read ([`LibraryView::best_check`], [`LibraryView::best_reload_ranks`])
+    check: Option<Pending<Checked>>,
     pub(super) top: Top,
     pub(super) per_series: bool,
     ask: Option<Estimate>,
@@ -75,17 +118,20 @@ pub(super) struct BestView {
     test: Option<TestPlan>,
     /// row "Beste Fotos" in the left panel as drawn last (Finder drops)
     row_rect: Option<egui::Rect>,
-    /// round of `aesthetic::round` the rows' ranks were last read at, when, and of which scorer
-    rows_round: u64,
-    rows_at: Option<std::time::Instant>,
+    /// choice the rows' ranks were last filled for
     rows_choice: Option<Choice>,
     /// aesthetic choice of the column filter, the sort order and the tile value outside "Beste Fotos" (`None`: the
     /// scorer in use)
     pub(super) choice: Option<Choice>,
-    /// ranks of all scorers ("Uneinig", the bars of the Info panel), the round they were read at and when
+    /// ranks of all scorers ("Uneinig", the bars of the Info panel, the rows), the round they were read at, when, and
+    /// a count that changes with every new reading (the rows follow it)
     all: Option<AllRanks>,
     all_round: u64,
-    all_at: Option<std::time::Instant>,
+    all_at: Option<sysdirs::clock::Instant>,
+    all_gen: u64,
+    all_job: Option<Pending<(AllRanks, u64)>>,
+    /// reading of `all` the rows were filled from last
+    rows_gen: u64,
     /// of the photos in the view (last ordering): with a value of the view's scorer, with two or more values ("Uneinig"),
     /// in a series ("je Serie")
     shown_scored: usize,
@@ -111,7 +157,7 @@ struct TestPlan {
     fix: Option<f64>,
     /// band of the column "Ästhetik" to select once its filters are there
     band: Option<String>,
-    since: std::time::Instant,
+    since: sysdirs::clock::Instant,
 }
 
 impl LibraryView {
@@ -185,13 +231,24 @@ impl LibraryView {
         self.best_check();
     }
 
-    /// Estimate for the scope and the chosen scorer: ask, run or just show.
+    /// Estimate for the scope and the chosen scorer, read on a thread of its own; [`Self::best_checked`] then asks,
+    /// runs or just shows.
     fn best_check(&mut self) {
-        let Some(db) = &self.db else { return };
+        let Some(path) = self.db.as_ref().map(|d| d.path.clone()) else { return };
         let files: Vec<i64> = self.best.scope.iter().copied().collect();
-        let e = library::aesthetic::job::estimate(db, self.best_kind(), &files);
+        let kind = self.best_kind();
+        let round = aes::round();
+        self.best.check = Some(Pending::start(path, move |db| Checked { estimate: Some(library::aesthetic::job::estimate(db, kind, &files)), ranks: Ranks::load(db, &kind.scorer_id(db)), round }));
+    }
+
+    /// The check is read: the values that are there show; a missing module or learning is asked for, a longer run
+    /// asked first, a short one started.
+    fn best_checked(&mut self, c: Checked) {
+        self.best.ranks = Some(c.ranks);
+        self.best.ranks_round = c.round;
+        self.refilter = true;
+        let Some(e) = c.estimate else { return };
         self.best.unavailable = e.unavailable.clone();
-        self.best_reload_ranks();
         if e.unavailable == Some(Unavailable::NotLearned) {
             // enough ratings, only not learned yet: learn now (well under a second to a few seconds), then go on
             crate::prefs_aesthetic::learn_now();
@@ -210,11 +267,20 @@ impl LibraryView {
         }
     }
 
+    /// Read the ranks of the view's scorer anew (on a thread of its own; a running check brings them anyway).
     fn best_reload_ranks(&mut self) {
-        if let Some(db) = &self.db {
-            self.best.ranks = Some(Ranks::load(db, &self.best_kind().scorer_id(db)));
-            self.best.ranks_round = aes::round();
+        if self.best.check.is_some() {
+            return;
         }
+        let Some(path) = self.db.as_ref().map(|d| d.path.clone()) else { return };
+        let kind = self.best_kind();
+        let round = aes::round();
+        self.best.check = Some(Pending::start(path, move |db| Checked { estimate: None, ranks: Ranks::load(db, &kind.scorer_id(db)), round }));
+    }
+
+    /// Is the view reading its values right now (the empty grid says so)?
+    pub(super) fn best_reading(&self) -> bool {
+        self.best.check.is_some() || (self.best.top == Top::Disagree && self.best.all.is_none() && self.best.all_job.is_some())
     }
 
     /// Score the scope now (foreground thread, the background vector round waits meanwhile).
@@ -226,13 +292,13 @@ impl LibraryView {
         let (cancel, progress, done) = (run.cancel.clone(), run.progress.clone(), run.done.clone());
         let files: Vec<i64> = self.best.scope.iter().copied().collect();
         let kind = self.best_kind();
-        std::thread::spawn(move || {
-            library::platform::set_priority(library::platform::Priority::Utility);
+        sysdirs::thread::spawn(move || {
+            pools::platform::set_priority(pools::platform::Priority::Utility);
             if let Ok(db) = Db::standard() {
                 let r = library::aesthetic::job::run(&db, kind, &files, &cancel, &|p| *progress.lock().unwrap_or_else(|e| e.into_inner()) = (p.done, p.total));
                 match r {
-                    Ok(n) => crate::log(&format!("aesthetic: {n} values for the best photos view")),
-                    Err(e) => crate::log(&format!("aesthetic: {e}")),
+                    Ok(n) => engine::log(&format!("aesthetic: {n} values for the best photos view")),
+                    Err(e) => engine::log(&format!("aesthetic: {e}")),
                 }
             }
             done.store(true, Ordering::Relaxed);
@@ -250,8 +316,23 @@ impl LibraryView {
             self.best_start(files, name);
         }
         self.refresh_row_ranks();
+        if self.best.all_job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         if self.source != Source::Best {
             return;
+        }
+        if let Some(p) = &self.best.check {
+            match p.take() {
+                None => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+                Some(r) => {
+                    self.best.check = None;
+                    match r {
+                        Some(c) => self.best_checked(c),
+                        None => engine::log("aesthetic: the library could not be read for the best photos view"),
+                    }
+                }
+            }
         }
         if let Some(r) = &self.best.run {
             if r.done.load(Ordering::Relaxed) {
@@ -265,7 +346,7 @@ impl LibraryView {
         if self.best.unavailable.is_some() && crate::prefs_aesthetic::learning() {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
-        if self.best.ranks_round != aes::round() && self.best.run.is_none() {
+        if self.best.ranks_round != aes::round() && self.best.run.is_none() && self.best.check.is_none() {
             if self.best.unavailable.is_some() {
                 // learned meanwhile: the values that are there, missing ones computed
                 self.best_check();
@@ -326,29 +407,30 @@ impl LibraryView {
     }
 
     /// New values (background, learning, a run) or another choice for the column: the ranks into the rows (column
-    /// "Ästhetik", sort order, search `aesthetic:`); new values at most every 5 s, another choice at once.
+    /// "Ästhetik", sort order, search `aesthetic:`); new values at most every 5 s (read on a thread of their own,
+    /// [`Self::all_ranks`]), another choice at once with the values there.
     fn refresh_row_ranks(&mut self) {
-        let round = aes::round();
-        let choice = self.aesthetic_choice();
-        let same = self.best.rows_choice == Some(choice);
-        if same && (self.best.rows_round == round || self.best.rows_at.is_some_and(|t| t.elapsed().as_secs() < 5)) {
-            return;
-        }
         if self.db.is_none() {
             return;
         }
-        self.best.rows_choice = Some(choice);
-        // the ranks of all scorers, read now (the cached ones may be up to 5 s old)
-        self.best.all = None;
         self.all_ranks();
+        let choice = self.aesthetic_choice();
+        if self.best.rows_choice == Some(choice) && self.best.rows_gen == self.best.all_gen {
+            return;
+        }
         let Some(all) = self.best.all.take() else { return };
+        let t = sysdirs::clock::Instant::now();
         for z in std::sync::Arc::make_mut(&mut self.rows).iter_mut() {
             z.aesthetic_ranks = all.photo(z.file);
             z.aesthetic = z.aesthetic_ranks.get(choice);
         }
         self.best.all = Some(all);
-        self.best.rows_round = round;
-        self.best.rows_at = Some(std::time::Instant::now());
+        self.best.rows_choice = Some(choice);
+        self.best.rows_gen = self.best.all_gen;
+        let ms = t.elapsed().as_millis();
+        if ms >= 20 {
+            engine::log(&format!("aesthetic: ranks into {} rows took {ms} ms", self.rows.len()));
+        }
         // the column filters are built from the rows: build them anew with the selection kept
         if let Some(g) = self.take_facets_state() {
             if let Some(path) = self.db.as_ref().map(|d| d.path.clone()) {
@@ -358,15 +440,26 @@ impl LibraryView {
         self.refilter = true;
     }
 
-    /// Ranks of all scorers, read anew when values changed (at most every 5 s).
+    /// Ranks of all scorers as read last; read anew on a thread of its own when values changed (at most every 5 s).
+    /// `None` until the first reading is there.
     pub(super) fn all_ranks(&mut self) -> Option<&AllRanks> {
+        if let Some(r) = self.best.all_job.as_ref().and_then(|p| p.take()) {
+            self.best.all_job = None;
+            // a library that cannot be read counts as read (empty): no new attempt every frame
+            let (all, round) = r.unwrap_or_else(|| (AllRanks::default(), aes::round()));
+            self.best.all = Some(all);
+            self.best.all_round = round;
+            self.best.all_at = Some(sysdirs::clock::Instant::now());
+            self.best.all_gen += 1;
+            if self.source == Source::Best {
+                self.refilter = true;
+            }
+        }
         let round = aes::round();
         let stale = self.best.all.is_none() || (self.best.all_round != round && self.best.all_at.is_none_or(|t| t.elapsed().as_secs() >= 5));
-        if stale {
-            if let Some(db) = &self.db {
-                self.best.all = Some(AllRanks::load(db));
-                self.best.all_round = round;
-                self.best.all_at = Some(std::time::Instant::now());
+        if stale && self.best.all_job.is_none() {
+            if let Some(path) = self.db.as_ref().map(|d| d.path.clone()) {
+                self.best.all_job = Some(Pending::start(path, move |db| (AllRanks::load(db), round)));
             }
         }
         self.best.all.as_ref()
@@ -409,7 +502,9 @@ impl LibraryView {
         self.best.shown_series = v.iter().any(|&i| self.series.by_image.contains_key(&self.rows[i].image));
         self.best.shown_disagree = self.best.all.as_ref().map_or(0, |all| v.iter().filter(|&&i| all.spread(self.rows[i].file).is_some()).count());
         let rank = |i: usize| self.best.ranks.as_ref().and_then(|r| r.raw(self.rows[i].file));
-        self.best.shown_scored = v.iter().filter(|&&i| rank(i).is_some()).count();
+        // the value of each photo once (not twice per comparison: 60 000 photos sort in milliseconds)
+        let mut keyed: Vec<(Option<f32>, usize)> = v.iter().map(|&i| (rank(i), i)).collect();
+        self.best.shown_scored = keyed.iter().filter(|k| k.0.is_some()).count();
         if self.best.top == Top::Disagree {
             let Some(all) = &self.best.all else {
                 v.clear();
@@ -429,12 +524,13 @@ impl LibraryView {
             v.clear();
             return;
         }
-        v.sort_by(|&a, &b| match (rank(a), rank(b)) {
+        keyed.sort_by(|a, b| match (a.0, b.0) {
             (Some(x), Some(y)) => y.total_cmp(&x),
             (Some(_), None) => std::cmp::Ordering::Less,
             (None, Some(_)) => std::cmp::Ordering::Greater,
             (None, None) => std::cmp::Ordering::Equal,
         });
+        *v = keyed.into_iter().map(|k| k.1).collect();
         if self.best.per_series {
             let mut seen = HashSet::new();
             v.retain(|&i| self.series.by_image.get(&self.rows[i].image).is_none_or(|s| seen.insert(*s)));
@@ -446,6 +542,9 @@ impl LibraryView {
 
     /// Why the result is empty or worthless, with one fix (`None`: it is fine, or a run is filling it).
     fn best_state(&self) -> Option<(String, String, Option<(String, Fix)>)> {
+        if self.best_reading() {
+            return Some((crate::tr("Werte werden gelesen …").to_string(), String::new(), None));
+        }
         if self.best.run.is_some() {
             return None;
         }
@@ -560,7 +659,11 @@ impl LibraryView {
         }
         if let Some(run) = &self.best.run {
             let (d, t) = *run.progress.lock().unwrap_or_else(|e| e.into_inner());
-            let text = if t > 0 { crate::trf!("bewertet {a} / {b}", a = thousands(d), b = thousands(t)) } else { crate::tr("bewertet …").to_string() };
+            let mut text = if t > 0 { crate::trf!("bewertet {a} / {b}", a = thousands(d), b = thousands(t)) } else { crate::tr("bewertet …").to_string() };
+            // paused in the activity list: said here too (the numbers stand still)
+            if library::aesthetic::status::paused() {
+                text = format!("{text} · {}", crate::tr("pausiert"));
+            }
             c.add(egui::Label::new(egui::RichText::new(text).color(lr::TEXT_DIM())).selectable(false));
             let cancel = run.cancel.clone();
             if lr::icon_button_hint(&mut c, lr::Icon::X, false, crate::tr("Bewerten abbrechen (berechnete Werte bleiben)")) {
@@ -576,8 +679,13 @@ impl LibraryView {
     /// The empty result (`library_ui.rs`, centred in the grid): why, and one fix.
     pub(super) fn best_empty(&mut self, ui: &mut egui::Ui) {
         let Some((text, tip, fix)) = self.best_state() else { return };
+        let reading = self.best_reading();
         ui.add_space(36.0);
         ui.vertical_centered(|ui| {
+            if reading {
+                crate::activity::calm_spinner(ui, 14.0, lr::TEXT_DIM());
+                ui.add_space(8.0);
+            }
             let l = ui.add(egui::Label::new(egui::RichText::new(text).size(16.0).color(lr::TEXT())).selectable(false));
             if !tip.is_empty() {
                 lr::hover_tip(ui, &l, &tip);
@@ -616,9 +724,9 @@ impl LibraryView {
                 crate::dialog::text(ui, &format!("{} · {}", self.best.scope_name, crate::trf!("{n} Fotos", n = thousands(e.total))));
                 ui.add_space(4.0);
                 let text = if self.best_kind().on_pixels() {
-                    crate::trf!("{a} schon bewertet, {b} werden neu bewertet, ca. {c}", a = thousands(e.scored), b = thousands(e.total - e.scored), c = duration_text(e.seconds))
+                    crate::trf!("{a} schon bewertet, {b} werden neu bewertet, ca. {c}", a = thousands(e.scored), b = thousands(e.total - e.scored), c = crate::scoring_activity::duration_text(e.seconds))
                 } else {
-                    crate::trf!("{a} schon bewertet, {b} werden neu eingelesen, ca. {c}", a = thousands(e.scored), b = thousands(e.vectors_missing), c = duration_text(e.seconds))
+                    crate::trf!("{a} schon bewertet, {b} werden neu eingelesen, ca. {c}", a = thousands(e.scored), b = thousands(e.vectors_missing), c = crate::scoring_activity::duration_text(e.seconds))
                 };
                 crate::dialog::text(ui, &text);
                 crate::dialog::hint(ui, &crate::trf!("Bewerter: {a}", a = crate::tr(self.best_kind().description())));
@@ -698,7 +806,7 @@ impl LibraryView {
         }
         match dropped.iter().find_map(|p| self.library_folder_of(p)) {
             Some(q) => self.best_request(Some(q)),
-            None => crate::log("aesthetic: dropped files are not a folder of the library, not taken"),
+            None => engine::log("aesthetic: dropped files are not a folder of the library, not taken"),
         }
         true
     }
@@ -731,7 +839,7 @@ impl LibraryView {
 
     fn best_test_steps(&mut self) {
         if self.best.test.is_none() {
-            let Some(v) = crate::env::var("GRAINEO_AESTHETIC_TEST").ok().filter(|_| crate::env::var_os("GRAINEO_DATA_DIR").is_some()) else { return };
+            let Some(v) = engine::env::var("GRAINEO_AESTHETIC_TEST").ok().filter(|_| engine::env::var_os("GRAINEO_DATA_DIR").is_some()) else { return };
             let at = |k: &str| v.split(';').find_map(|p| p.strip_prefix(k).and_then(|s| s.strip_prefix('@'))).and_then(|s| s.parse::<f64>().ok());
             for p in v.split(';') {
                 match p {
@@ -747,13 +855,13 @@ impl LibraryView {
                 }
             }
             let band = v.split(';').find_map(|p| p.strip_prefix("band=")).map(str::to_string);
-            self.best.test = Some(TestPlan { start: at("start"), go: at("go"), learn: at("learn"), fix: at("fix"), band, since: std::time::Instant::now() });
+            self.best.test = Some(TestPlan { start: at("start"), go: at("go"), learn: at("learn"), fix: at("fix"), band, since: sysdirs::clock::Instant::now() });
         }
         let Some(t) = &mut self.best.test else { return };
         let s = t.since.elapsed().as_secs_f64();
         if t.learn.is_some_and(|x| s >= x) {
             t.learn = None;
-            crate::log("aesthetic test: learn");
+            engine::log("aesthetic test: learn");
             crate::prefs_aesthetic::learn_now();
         }
         if t.band.is_some() {
@@ -766,7 +874,7 @@ impl LibraryView {
         }
         if t.start.is_some_and(|x| s >= x) && !self.refilter {
             t.start = None;
-            crate::log("aesthetic test: start");
+            engine::log("aesthetic test: start");
             self.best_request(None);
         }
     }
@@ -830,29 +938,9 @@ enum BestDrop {
     Source(Source),
 }
 
-/// "6 s", "2 min", "1 h 10 min".
-fn duration_text(s: f32) -> String {
-    let s = s.max(1.0).round() as u64;
-    if s < 60 {
-        format!("{s} s")
-    } else if s < 3600 {
-        format!("{} min", s.div_ceil(60))
-    } else {
-        format!("{} h {} min", s / 3600, (s % 3600) / 60)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn durations() {
-        assert_eq!(duration_text(0.2), "1 s");
-        assert_eq!(duration_text(59.0), "59 s");
-        assert_eq!(duration_text(61.0), "2 min");
-        assert_eq!(duration_text(4000.0), "1 h 6 min");
-    }
 
     #[test]
     fn top_limits() {

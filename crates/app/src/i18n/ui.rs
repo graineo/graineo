@@ -17,6 +17,12 @@ fn dictionary() -> &'static HashMap<String, String> {
 }
 
 fn dictionary_of(lang: Language) -> &'static HashMap<String, String> {
+    dictionary_if(lang, true).unwrap_or_else(|| dictionary_of(Language::En))
+}
+
+/// The dictionary of `lang`; `None` only in the browser build while the language is not loaded yet (`ask`: ask for
+/// it, web_assets – the shown language asks, readers that only recognise names in every language do not).
+fn dictionary_if(lang: Language, ask: bool) -> Option<&'static HashMap<String, String>> {
     static W: [OnceLock<HashMap<String, String>>; 5] = [const { OnceLock::new() }; 5];
     let slot = match lang {
         Language::De | Language::En => 0,
@@ -24,17 +30,26 @@ fn dictionary_of(lang: Language) -> &'static HashMap<String, String> {
         Language::Fr => 2,
         Language::Es => 3,
     };
-    W[slot].get_or_init(|| {
+    // the browser build loads the other languages when they are chosen (web_assets); English until they are there
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    let own = match lang {
+        Language::Ja | Language::Fr | Language::Es => crate::web_assets::dictionary(lang.code(), ask)?,
+        _ => "",
+    };
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    let _ = ask;
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    let own = match lang {
+        Language::Ja => include_str!("../../locales/ja-ui.tsv"),
+        Language::Fr => include_str!("../../locales/fr-ui.tsv"),
+        Language::Es => include_str!("../../locales/es-ui.tsv"),
+        _ => "",
+    };
+    Some(W[slot].get_or_init(|| {
         let mut m = parse(include_str!("../../locales/en-ui.tsv"));
-        let own = match lang {
-            Language::Ja => include_str!("../../locales/ja-ui.tsv"),
-            Language::Fr => include_str!("../../locales/fr-ui.tsv"),
-            Language::Es => include_str!("../../locales/es-ui.tsv"),
-            _ => "",
-        };
         m.extend(parse(own));
         m
-    })
+    }))
 }
 
 /// Read lines `German<TAB>English`; skip empty lines and `#` comments (a line starting with `##` is an entry: help card text beginning with a heading).
@@ -113,8 +128,9 @@ pub fn tr<'a>(de: &'a str) -> &'a str {
 /// once). For readers that must recognise a name whatever language wrote it.
 pub fn tr_every(de: &str) -> Vec<String> {
     let mut out = vec![de.to_string()];
+    // the browser build: only the languages it has (built in or chosen once); it does not load them for this
     for lang in [Language::En, Language::Ja, Language::Fr, Language::Es] {
-        if let Some(t) = dictionary_of(lang).get(de) {
+        if let Some(t) = dictionary_if(lang, false).and_then(|d| d.get(de)) {
             if !out.contains(t) {
                 out.push(t.clone());
             }
@@ -126,12 +142,12 @@ pub fn tr_every(de: &str) -> Vec<String> {
 /// Windows and Linux: modifier symbols (⌘ ⌥ ⇧) of a shown text spelled out (`shortcuts::platform_text`). The converted
 /// texts are kept per language, so `tr` can go on handing out borrowed text.
 fn platform_symbols(text: &str) -> &str {
-    if cfg!(target_os = "macos") || !text.chars().any(|c| matches!(c, '⌘' | '⌃' | '⌥' | '⇧')) {
+    if crate::shortcuts::mac_keys() || !text.chars().any(|c| matches!(c, '⌘' | '⌃' | '⌥' | '⇧')) {
         return text;
     }
     static DONE: OnceLock<Mutex<HashMap<(u8, String), &'static str>>> = OnceLock::new();
     let key = (language() as u8, text.to_string());
-    let names = [tr("Strg+"), tr("Alt+"), tr("Umschalt+")].map(|n| n.trim_end_matches('+'));
+    let names = pc_modifier_names();
     let spelled = spell_modifiers(text, names);
     let mut done = DONE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
     done.entry(key).or_insert_with(|| Box::leak(spelled.into_boxed_str()))
@@ -176,7 +192,7 @@ fn translated(de: &str) -> Option<&'static String> {
 
 fn audit() -> bool {
     static A: OnceLock<bool> = OnceLock::new();
-    *A.get_or_init(|| crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_I18N_AUDIT").as_deref() == Ok("1"))
+    *A.get_or_init(|| engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var("GRAINEO_I18N_AUDIT").as_deref() == Ok("1"))
 }
 
 /// Audit mode (`GRAINEO_I18N_AUDIT=1` with its own data folder): German-looking texts without translation are logged once.
@@ -409,7 +425,7 @@ mod tests {
         let mut files = vec![];
         let mut dirs = vec![src.clone()];
         while let Some(d) = dirs.pop() {
-            for e in std::fs::read_dir(&d).unwrap().flatten() {
+            for e in sysdirs::vfs::read_dir(&d).unwrap().flatten() {
                 let p = e.path();
                 if p.is_dir() {
                     if !p.ends_with("i18n") {
@@ -426,7 +442,7 @@ mod tests {
             if name.ends_with("tests.rs") || name.ends_with("_test.rs") || name == "prefs_i18n.rs" {
                 continue;
             }
-            let text = std::fs::read_to_string(&p).unwrap();
+            let text = sysdirs::vfs::read_to_string(&p).unwrap();
             // test modules at the end of a file are not part of the interface
             let text = text.split("#[cfg(test)]\nmod tests").next().unwrap_or(&text);
             let mut texts = vec![];
@@ -592,7 +608,7 @@ mod tests {
         let mut files = vec![];
         let mut dirs = vec![src];
         while let Some(d) = dirs.pop() {
-            for e in std::fs::read_dir(&d).unwrap().flatten() {
+            for e in sysdirs::vfs::read_dir(&d).unwrap().flatten() {
                 let p = e.path();
                 if p.is_dir() {
                     if !p.ends_with("i18n") {
@@ -609,7 +625,7 @@ mod tests {
             if name.ends_with("tests.rs") || name.ends_with("_test.rs") || name == "prefs_i18n.rs" || name == "ui_test.rs" {
                 continue;
             }
-            let text = std::fs::read_to_string(&p).unwrap();
+            let text = sysdirs::vfs::read_to_string(&p).unwrap();
             let text = text.split("#[cfg(test)]\nmod ").next().unwrap_or(&text);
             for (line, lit, before) in rust_literals(text) {
                 let letters = lit.chars().filter(|c| c.is_alphabetic()).count();
@@ -1075,6 +1091,12 @@ mod tests_msg {
 /// Mac modifier symbols in a text (⌘ ⌃ ⌥ ⇧) spelled out as on a PC keyboard, in the order Ctrl, Alt, Shift:
 /// "⇧⌘Y" → "Ctrl+Shift+Y", "⌘-Klick" → "Ctrl-Klick", "⌥ beim Ziehen" → "Alt beim Ziehen". `names` are the words for
 /// Ctrl, Alt and Shift. ⌃ counts as Ctrl (egui's "command" is Ctrl on Windows and Linux).
+/// Names of Ctrl, Alt and Shift in shortcuts on Windows and Linux in the current language: Ctrl and Alt as words
+/// ("Strg", "Ctrl"), Shift as the symbol ⇧ in every language ("Strg+⇧+E"). The one source of these names.
+pub fn pc_modifier_names() -> [&'static str; 3] {
+    [tr("Strg+").trim_end_matches('+'), tr("Alt+").trim_end_matches('+'), "⇧"]
+}
+
 pub fn spell_modifiers(text: &str, names: [&str; 3]) -> String {
     let mut out = String::with_capacity(text.len() + 16);
     let mut chars = text.chars().peekable();

@@ -9,6 +9,7 @@
 //! wires this kernel into the conversion path; production still uses
 //! the normalized uint16 frontend.
 
+use crate::wasm_fma::float_front::Fma as _;
 use crate::control::{Error, Result};
 use crate::Control;
 
@@ -117,8 +118,8 @@ impl RadialShading {
         // The subtraction result is i32; scvtf converts it to f32, the
         // fmadd adds scale*(+-32) in one fused op, fcvtzs truncates.
         let scale = if hi { 1.0_f32 } else { 0.5_f32 };
-        let valid_top = scale.mul_add(-32.0, minus_keep[1] as f32) as i32;
-        let valid_bottom = scale.mul_add(32.0, minus_keep[3] as f32) as i32;
+        let valid_top = scale.fma(-32.0, minus_keep[1] as f32) as i32;
+        let valid_bottom = scale.fma(32.0, minus_keep[3] as f32) as i32;
         let valid_left = col_range[1] + 6;
         let valid_right = col_range[2] - 8;
         [valid_left, valid_top, valid_right, valid_bottom]
@@ -150,10 +151,10 @@ impl RadialShading {
         let half_y_f = f64::from(half_y);
         let denom = if stretch_y {
             (2.0 * half_y_f)
-                .mul_add(2.0 * half_y_f, half_x_f * half_x_f)
+                .fma(2.0 * half_y_f, half_x_f * half_x_f)
                 .sqrt()
         } else {
-            half_y_f.mul_add(half_y_f, half_x_f * half_x_f).sqrt()
+            half_y_f.fma(half_y_f, half_x_f * half_x_f).sqrt()
         };
         if [a, b, c, d, denom].iter().any(|v| !v.is_finite()) || denom <= 0.0 {
             return Err(Error::InvalidData("invalid Merrill radial calibration"));
@@ -175,8 +176,8 @@ impl RadialShading {
         let dx = f64::from(x) - self.center_x;
         let dy = f64::from(y) - self.center_y;
         let squared = dx * dx;
-        let unstretched = dy.mul_add(dy, squared);
-        let stretched = (dy + dy).mul_add(dy + dy, squared);
+        let unstretched = dy.fma(dy, squared);
+        let stretched = (dy + dy).fma(dy + dy, squared);
         let selected = if self.stretch_y {
             stretched
         } else {
@@ -185,8 +186,8 @@ impl RadialShading {
         let radius = selected.sqrt() / self.denom;
         let t = radius * radius;
         let t2 = t * t;
-        let bottom = self.a.mul_add(t2, t * self.b) + 1.0;
-        let top = self.c.mul_add(t2, t * self.d) + 1.0;
+        let bottom = self.a.fma(t2, t * self.b) + 1.0;
+        let top = self.c.fma(t2, t * self.d) + 1.0;
         (bottom as f32, top as f32)
     }
 
@@ -502,7 +503,7 @@ impl HighlightRestoration {
         let e = (f64::from(exp_estimate) + f64::from(exp_net) - 1.5).max(0.0);
         let mix = if e > 1.0 { 0.0 } else { 1.0 - e };
         Self {
-            threshold: mix.mul_add(3000.0, 4000.0),
+            threshold: mix.fma(3000.0, 4000.0),
         }
     }
 
@@ -564,7 +565,7 @@ impl Despeckle {
                     / f64::from_bits(C2)) as f32;
                 t = t.sqrt();
                 t = ((f64::from(t) * f64::from_bits(C3)) / a) as f32;
-                let inner = f64::from(t).mul_add(
+                let inner = f64::from(t).fma(
                     f64::from(t) * f64::from_bits(C4),
                     f64::from_bits(B[channel]),
                 );
@@ -1199,7 +1200,7 @@ pub fn apply_gains(
                 for x in 0..table.columns {
                     let a = table.values[lo * table.columns + x];
                     let b = table.values[hi * table.columns + x];
-                    row[c][x] = fraction.mul_add(b - a, a);
+                    row[c][x] = fraction.fma(b - a, a);
                 }
                 // Native horizontal span: width / (columns - 1), not
                 // width - 1. The slope numerator is a rounded float32
@@ -1371,15 +1372,15 @@ mod tests {
             let dx = x as f64 - 2416.0;
             let dy = y as f64 - 1604.0;
             let dy_s = stretch * dy;
-            let radius = dy_s.mul_add(dy_s, dx * dx).sqrt()
+            let radius = dy_s.fma(dy_s, dx * dx).sqrt()
                 / (stretch * 1600.0)
-                    .mul_add(stretch * 1600.0, 2400.0 * 2400.0)
+                    .fma(stretch * 1600.0, 2400.0 * 2400.0)
                     .sqrt();
             let t = radius * radius;
             let t2 = t * t;
             let [a, b, c, d] = coefficients;
-            let bottom = a.mul_add(t2, t * b) + 1.0;
-            let top = c.mul_add(t2, t * d) + 1.0;
+            let bottom = a.fma(t2, t * b) + 1.0;
+            let top = c.fma(t2, t * d) + 1.0;
             (bottom as f32, top as f32)
         };
         for (x, y) in [(2416, 1604), (0, 0), (4815, 3203), (100, 200), (2416, 0)] {

@@ -2,9 +2,10 @@
 //! automatic result (white balance, tone, tone curve, perspective measured on that photo), not the values of the open
 //! one.
 //!
-//! The open photo is measured right away in the UI thread (its previews and histogram are there). The others are
-//! loaded one after the other on a helper thread at utility priority, like for their grid previews, and measured
-//! there; the UI thread only collects the results (progress in the status, never waits). When all are measured, the
+//! The open photo is measured by the engine on its loaded previews (`Job::Auto` with `AutoTask::Selection`, its
+//! histogram as shown). The settings of the others are read away from the interface (`sysdirs::thread::background`),
+//! then the engine loads and measures them one after the other at utility priority, like for their grid previews
+//! (`Job::AutoFiles`); the UI thread only collects the results (progress in the status, never waits). When all are measured, the
 //! new settings go to the background writer of "Apply to the selection" (`multi_apply.rs`) as exact settings per
 //! photo: saved block by block, one step of the develop history per photo, one ⌘Z for all. A photo the setting cannot
 //! act on (no automatic white balance, no lines for the perspective, a merged photo not computed yet, a file that does
@@ -15,15 +16,15 @@
 //! in the order of the auto row on the photo loaded once. The run shows "n von m" in the activities, can be cancelled
 //! there (what was measured is applied, one ⌘Z) and counts photos that cannot be reached or loaded without stopping.
 
+use crate::hist_block::AutoUi as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver};
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 use develop::{Settings, View};
 use eframe::egui;
 
-use crate::hist_block::Auto;
+use engine::auto::{Auto, AutoTask};
 use crate::multi_apply::Target;
 use crate::App;
 
@@ -37,21 +38,24 @@ pub struct Item {
     pub settings: Option<Settings>,
 }
 
-enum Msg {
-    /// new settings for this photo
-    Changed(Target),
-    /// measured, nothing to change
-    Unchanged,
-    /// (file name, reason in German)
-    Skipped(String, String),
-    End,
-}
+/// The settings of the photos of a run (in the order of its items), once read from the library.
+type Prepared = Arc<Mutex<Option<Vec<Settings>>>>;
 
 /// A running auto setting for a selection.
 struct Run {
     autos: Vec<Auto>,
-    rx: Receiver<Msg>,
-    cancel: Arc<AtomicBool>,
+    /// the photos the engine measures (position = `n` of `JobResult::AutoFile`)
+    items: Vec<Item>,
+    /// their settings as measured, once read ([`prepare`])
+    prepared: Prepared,
+    befores: Vec<Settings>,
+    /// `Job::AutoFiles` sent
+    sent: bool,
+    cancel: engine::live::Cancel,
+    /// the open photo is still being measured (`Job::Auto`), with the settings it was sent with
+    open: Option<usize>,
+    /// the engine ended `Job::AutoFiles`
+    files_ended: bool,
     total: usize,
     done: usize,
     targets: Vec<Target>,
@@ -80,16 +84,53 @@ impl AutoMulti {
     /// Stop after the photo being measured; what was measured is applied.
     pub fn cancel(&mut self) {
         if let Some(r) = self.run.as_mut() {
-            r.cancel.store(true, Ordering::Relaxed);
+            r.cancel.cancel();
             r.cancelled = true;
         }
+    }
+
+    /// One photo of `Job::AutoFiles` measured.
+    pub fn file_done(&mut self, n: usize, result: Result<Settings, String>) {
+        let Some(r) = self.run.as_mut() else { return };
+        let (Some(it), Some(before)) = (r.items.get(n), r.befores.get(n)) else { return };
+        match result {
+            // only what the auto setting changed, laid onto the photo's settings when they are saved (edits made
+            // during the run stay)
+            Ok(after) if stored(&after) != stored(before) => r.targets.push(Target { image: it.image, copy: it.copy.clone(), path: it.path.clone(), set: None, patch: Some(Arc::new(crate::multi_apply::patch_of(before, &after))) }),
+            Ok(_) => r.unchanged += 1,
+            Err(why) => r.skipped.push((it.name.clone(), why)),
+        }
+        r.done += 1;
+    }
+
+    /// `Job::AutoFiles` ended.
+    pub fn files_end(&mut self) {
+        if let Some(r) = self.run.as_mut() {
+            r.files_ended = true;
+        }
+    }
+
+    /// The open photo measured (`Job::Auto` with `AutoTask::Selection`, sent with the settings `before`).
+    fn open_done(&mut self, index: usize, image: (i64, Option<String>, PathBuf, String), before: &Settings, outcome: Result<Settings, String>) {
+        let Some(r) = self.run.as_mut().filter(|r| r.open == Some(index)) else { return };
+        r.open = None;
+        let before = stored(before);
+        match outcome {
+            Ok(after) if stored(&after) != before => {
+                let (image, copy, path, _) = image;
+                r.targets.push(Target { image, copy, path, set: None, patch: Some(Arc::new(crate::multi_apply::patch_of(&before, &after))) });
+            }
+            Ok(_) => r.unchanged += 1,
+            Err(why) => r.skipped.push((image.3, why)),
+        }
+        r.done += 1;
     }
 }
 
 impl Drop for AutoMulti {
     fn drop(&mut self) {
         if let Some(r) = &self.run {
-            r.cancel.store(true, Ordering::Relaxed);
+            r.cancel.cancel();
         }
     }
 }
@@ -140,52 +181,26 @@ pub fn short_result(changed: usize, cancelled: bool) -> String {
     t
 }
 
-/// Measure `items` on a helper thread; results arrive in the receiver, `cancel` stops before the next photo.
-fn measure(autos: Vec<Auto>, items: Vec<Item>, cancel: Arc<AtomicBool>, ctx: egui::Context) -> Receiver<Msg> {
-    let (tx, rx) = channel();
-    let spawned = std::thread::Builder::new().name("auto-selection".into()).spawn({
-        let tx = tx.clone();
-        let cancel = cancel.clone();
-        move || {
-            // the user waits for it (progress in the status): one thread, not throttled like background work
-            library::platform::set_priority(library::platform::Priority::Utility);
-            let delay = crate::env::var_os("GRAINEO_DATA_DIR").and(crate::env::var("GRAINEO_AUTO_LIBRARY_DELAY_MS").ok()).and_then(|v| v.parse::<u64>().ok());
-            for it in items {
-                if cancel.load(Ordering::Relaxed) {
-                    break;
-                }
-                if let Some(ms) = delay {
-                    std::thread::sleep(std::time::Duration::from_millis(ms));
-                }
-                let mut before = match it.settings {
-                    Some(s) => s,
-                    None => crate::sidecar::load_entry(&it.path, it.copy.as_deref()).0,
-                };
-                rawdev::film_profiles::remember_reference(&mut before);
-                let keep_going = || !cancel.load(Ordering::Relaxed);
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::jobs::auto_for_file(&autos, &it.path, &before, keep_going)));
-                let msg = match r {
-                    // only what the auto setting changed, laid onto the photo's settings when they are saved (edits made
-                    // during the run stay)
-                    Ok(Ok(after)) if stored(&after) != stored(&before) => Msg::Changed(Target { image: it.image, copy: it.copy, path: it.path, set: None, patch: Some(Arc::new(crate::multi_apply::patch_of(&before, &after))) }),
-                    Ok(Ok(_)) => Msg::Unchanged,
-                    // cancelled while loading: not counted as a fault
-                    Ok(Err(_)) if cancel.load(Ordering::Relaxed) => break,
-                    // the reason without the path (one short line; the file name is named beside it)
-                    Ok(Err(e)) => Msg::Skipped(it.name, e.replace(&format!("{}: ", it.path.display()), "")),
-                    Err(_) => Msg::Skipped(it.name, "interner Fehler".into()),
-                };
-                let _ = tx.send(msg);
-                ctx.request_repaint();
+/// Read the settings of `items` away from the interface (natively a thread, in the browser at the next frame): the
+/// open photo's are held in memory, the others come from the library.
+fn prepare(items: &[Item], cancel: engine::live::Cancel, ctx: egui::Context) -> Prepared {
+    let slot = Prepared::default();
+    let list: Vec<(PathBuf, Option<String>, Option<Settings>)> = items.iter().map(|it| (it.path.clone(), it.copy.clone(), it.settings.clone())).collect();
+    let out = slot.clone();
+    sysdirs::thread::background("auto-selection", move || {
+        let mut befores = Vec::with_capacity(list.len());
+        for (path, copy, held) in list {
+            if cancel.is_cancelled() {
+                break;
             }
-            let _ = tx.send(Msg::End);
-            ctx.request_repaint();
+            let mut before = held.unwrap_or_else(|| crate::sidecar::load_entry(&path, copy.as_deref()).0);
+            rawdev::film_profiles::remember_reference(&mut before);
+            befores.push(before);
         }
+        *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(befores);
+        ctx.request_repaint();
     });
-    if spawned.is_err() {
-        let _ = tx.send(Msg::End);
-    }
-    rx
+    slot
 }
 
 impl App {
@@ -202,31 +217,40 @@ impl App {
     /// Run the automatic setting `a` on the open photo and the photos `others`, each with its own result. The open
     /// photo is measured now, the others in the background; see the module text.
     pub(crate) fn run_auto_selection(&mut self, a: Auto, others: Vec<usize>, now: f64) {
-        let Some(c) = self.current.as_ref() else { return };
-        let index = c.index;
-        let before = stored(&self.entries[index].settings);
-        let src = crate::hist_block::AutoSource { previews: &c.loaded.previews, cal: &c.loaded.cal, full_size: c.loaded.full_size, out_hist: c.out_hist.as_ref() };
-        let (mut targets, mut unchanged, mut skipped) = (Vec::new(), 0, Vec::new());
-        match crate::hist_block::auto_settings(a, &src, &before) {
-            Ok(after) if stored(&after) != before => {
-                let e = &self.entries[index];
-                targets.push(Target { image: e.image, copy: e.copy.clone(), path: e.path.clone(), set: None, patch: Some(Arc::new(crate::multi_apply::patch_of(&before, &after))) });
-            }
-            Ok(_) => unchanged += 1,
-            Err(why) => skipped.push((self.entries[index].name.clone(), why)),
-        }
+        let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
+        let mut skipped = Vec::new();
+        // the open photo: measured by the engine on its loaded previews
+        let open = if self.run_auto_task(AutoTask::Selection(a)) {
+            Some(index)
+        } else {
+            skipped.push((self.entries[index].name.clone(), "abgebrochen".to_string()));
+            None
+        };
         if a == Auto::Perspective {
             self.straighten = false;
             self.persp_grid_until = now + 1.2;
         }
         let items: Vec<Item> = others.iter().map(|&i| &self.entries[i]).map(|e| Item { image: e.image, copy: e.copy.clone(), path: e.path.clone(), name: e.name.clone(), settings: None }).collect();
-        let cancel = Arc::new(AtomicBool::new(false));
         let total = items.len() + 1;
-        let rx = measure(vec![a], items, cancel.clone(), self.worker.ctx().clone());
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
             eprintln!("hist auto {a:?}: selection of {total} photos");
         }
-        self.auto_multi.run = Some(Run { autos: vec![a], rx, cancel, total, done: 1, targets, unchanged, skipped, cancelled: false });
+        self.start_run(vec![a], items, open, total, skipped);
+    }
+
+    /// Start a run over `items` (and the open photo when `open`): their settings are read, then measured by the engine.
+    fn start_run(&mut self, autos: Vec<Auto>, items: Vec<Item>, open: Option<usize>, total: usize, skipped: Vec<(String, String)>) {
+        let cancel = engine::live::Cancel::new();
+        let prepared = prepare(&items, cancel.clone(), self.egui_ctx.clone());
+        let done = skipped.len();
+        self.auto_multi.run = Some(Run { autos, items, prepared, befores: Vec::new(), sent: false, cancel, open, files_ended: false, total, done, targets: Vec::new(), unchanged: 0, skipped, cancelled: false });
+    }
+
+    /// Answer of `Job::Auto` with `AutoTask::Selection` for the open photo `index`.
+    pub(crate) fn auto_selection_open_done(&mut self, index: usize, before: &Settings, outcome: Result<engine::auto::AutoOutcome, engine::text::Text>) {
+        let Some(e) = self.entries.get(index) else { return };
+        let image = (e.image, e.copy.clone(), e.path.clone(), e.name.clone());
+        self.auto_multi.open_done(index, image, before, outcome.map(|o| o.settings).map_err(|why| why.untranslated()));
     }
 
     /// Library, context menu "Auto anwenden ▸": run `autos` (in the order of the auto row) on every selected photo,
@@ -247,7 +271,7 @@ impl App {
         let mut skipped = Vec::new();
         let mut items = Vec::new();
         for (image, copy, path, name, reachable) in files {
-            if !crate::image_kind::from_extension(path.extension().and_then(|x| x.to_str()).unwrap_or("")).editable() {
+            if !engine::image_kind::from_extension(path.extension().and_then(|x| x.to_str()).unwrap_or("")).editable() {
                 continue;
             }
             if !reachable {
@@ -261,13 +285,10 @@ impl App {
         if total == 0 {
             return;
         }
-        let cancel = Arc::new(AtomicBool::new(false));
-        let done = skipped.len();
-        let rx = measure(autos.clone(), items, cancel.clone(), self.worker.ctx().clone());
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
             eprintln!("library auto {autos:?}: selection of {total} photos");
         }
-        self.auto_multi.run = Some(Run { autos, rx, cancel, total, done, targets: Vec::new(), unchanged: 0, skipped, cancelled: false });
+        self.start_run(autos, items, None, total, skipped);
     }
 
     /// Every frame: results of the helper thread; when all photos are measured, the new settings go to the background
@@ -277,8 +298,8 @@ impl App {
         // the selection once (GRAINEO_LIBRARY_TEST="select=1+2"), s seconds after the start (screenshots of the progress, with
         // GRAINEO_ACTIVITY_OPEN=auto; GRAINEO_AUTO_LIBRARY_DELAY_MS slows each photo down)
         static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && !ONCE.load(Ordering::Relaxed) {
-            if let Some((m, t)) = crate::env::var("GRAINEO_AUTO_LIBRARY").ok().and_then(|v| {
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some() && !ONCE.load(Ordering::Relaxed) {
+            if let Some((m, t)) = engine::env::var("GRAINEO_AUTO_LIBRARY").ok().and_then(|v| {
                 let (m, t) = v.split_once('@')?;
                 Some((m.trim().parse::<u8>().ok()?, t.trim().parse::<f64>().ok()?))
             }) {
@@ -288,30 +309,26 @@ impl App {
                     let files = self.lib.target_files();
                     self.run_auto_on(autos, files, now);
                 } else {
-                    self.worker.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+                    self.egui_ctx.request_repaint_after(std::time::Duration::from_millis(250));
                 }
             }
         }
         let Some(r) = self.auto_multi.run.as_mut() else { return };
-        let mut ended = false;
-        for m in r.rx.try_iter() {
-            match m {
-                Msg::Changed(t) => {
-                    r.targets.push(t);
-                    r.done += 1;
-                }
-                Msg::Unchanged => {
-                    r.unchanged += 1;
-                    r.done += 1;
-                }
-                Msg::Skipped(name, why) => {
-                    r.skipped.push((name, why));
-                    r.done += 1;
-                }
-                Msg::End => ended = true,
+        // the settings are read: the engine measures the photos
+        if !r.sent {
+            let Some(befores) = r.prepared.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+            r.sent = true;
+            r.befores = befores;
+            if r.befores.is_empty() || r.cancel.is_cancelled() {
+                r.files_ended = true;
+            } else {
+                let items = r.items.iter().zip(&r.befores).map(|(it, b)| (it.path.clone(), b.clone())).collect();
+                let job = engine::jobs::Job::AutoFiles { autos: r.autos.clone(), items, cancel: r.cancel.clone() };
+                self.worker.send(job);
             }
         }
-        if !ended {
+        let Some(r) = self.auto_multi.run.as_ref() else { return };
+        if !r.files_ended || r.open.is_some() {
             return;
         }
         let Some(r) = self.auto_multi.run.take() else { return };
@@ -333,7 +350,7 @@ impl App {
             self.lib.rating_not_recent();
         }
         for (name, why) in &r.skipped {
-            crate::log(&format!("auto {:?} for the selection: {name} skipped ({why})", r.autos));
+            engine::log(&format!("auto {:?} for the selection: {name} skipped ({why})", r.autos));
         }
         let mut text = summary(&title_of(&r.autos), changed, r.unchanged, &r.skipped);
         if r.cancelled {
@@ -341,7 +358,7 @@ impl App {
         }
         // the title bar shows what comes before " – " (activity::short_text): how many changed, and that it was cancelled
         let text = format!("{} – {text}", short_result(changed, r.cancelled));
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
             eprintln!("hist auto {:?}: {text}", r.autos);
         }
         self.notes.done(text, now);
@@ -380,34 +397,12 @@ mod tests {
         assert!(t.contains("B.X3F") && !t.contains("C.X3F") && t.ends_with(" …)"), "{t}");
     }
 
-    /// The helper thread measures every photo once, reports a photo that does not load as skipped and always ends.
-    #[test]
-    fn measuring_reports_every_photo_and_ends() {
-        let dir = std::env::temp_dir().join(format!("graineo-auto-multi-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let items = vec![
-            Item { image: 1, copy: None, path: dir.join("missing-1.X3F"), name: "missing-1.X3F".into(), settings: None },
-            Item { image: 2, copy: None, path: dir.join("missing-2.NEF"), name: "missing-2.NEF".into(), settings: None },
-        ];
-        let rx = measure(vec![Auto::Tone], items, Arc::new(AtomicBool::new(false)), egui::Context::default());
-        let msgs: Vec<Msg> = rx.iter().collect();
-        assert!(matches!(msgs.last(), Some(Msg::End)));
-        let skipped: Vec<&str> = msgs.iter().filter_map(|m| if let Msg::Skipped(n, _) = m { Some(n.as_str()) } else { None }).collect();
-        assert_eq!(skipped, ["missing-1.X3F", "missing-2.NEF"]);
-        // cancelled before the first photo: nothing measured, still an end
-        let rx = measure(vec![Auto::Tone], vec![Item { image: 3, copy: None, path: dir.join("x.X3F"), name: "x.X3F".into(), settings: None }], Arc::new(AtomicBool::new(true)), egui::Context::default());
-        let msgs: Vec<Msg> = rx.iter().collect();
-        assert_eq!(msgs.len(), 1);
-        assert!(matches!(msgs[0], Msg::End));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     /// A synthetic photo: several settings at once give the same as the buttons pressed one after the other, each
     /// single one is the function of the button (`auto_settings` on the loaded photo); a missing file is an error.
     #[test]
     fn several_settings_equal_the_buttons_one_after_the_other() {
-        let dir = std::env::temp_dir().join(format!("graineo-auto-chain-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-auto-chain-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let p = dir.join("synthetic.jpg");
         let img = image::RgbImage::from_fn(640, 427, |x, y| {
             let v = (x * 160 / 640 + y * 40 / 427) as u8;
@@ -418,17 +413,17 @@ mod tests {
         let go = || true;
         let mut step = base.clone();
         for a in Auto::ALL {
-            if let Ok(n) = crate::jobs::auto_for_file(&[a], &p, &step, go) {
+            if let Ok(n) = engine::jobs::auto_for_file(&[a], &p, &step, go) {
                 step = n;
             }
         }
-        let all = crate::jobs::auto_for_file(&Auto::ALL, &p, &base, go).unwrap();
+        let all = engine::jobs::auto_for_file(&Auto::ALL, &p, &base, go).unwrap();
         assert_eq!(stored(&all), stored(&step));
-        let tone = crate::jobs::auto_for_file(&[Auto::Tone], &p, &base, go).unwrap();
+        let tone = engine::jobs::auto_for_file(&[Auto::Tone], &p, &base, go).unwrap();
         assert_ne!(stored(&tone), stored(&base), "the dark synthetic photo gets an automatic tone");
-        assert!(crate::jobs::auto_for_file(&Auto::ALL, &dir.join("missing.jpg"), &base, go).is_err());
+        assert!(engine::jobs::auto_for_file(&Auto::ALL, &dir.join("missing.jpg"), &base, go).is_err());
         assert_eq!(area_of(&[Auto::WhiteBalance, Auto::Tone]), "Weißabgleich, Tonwerte");
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
     }
 
     /// Time per photo for "Alle vier" (measurement, not a check): `GRAINEO_AUTO_TIMING_FILES="a.X3F;b.jpg"`.
@@ -439,8 +434,8 @@ mod tests {
         for f in files.split(';').filter(|f| !f.is_empty()) {
             let p = PathBuf::from(f);
             for a in [&[Auto::WhiteBalance][..], &[Auto::Tone], &[Auto::Curve], &[Auto::Perspective], &Auto::ALL] {
-                let t = std::time::Instant::now();
-                let r = crate::jobs::auto_for_file(a, &p, &Settings::default(), || true);
+                let t = sysdirs::clock::Instant::now();
+                let r = engine::jobs::auto_for_file(a, &p, &Settings::default(), || true);
                 eprintln!("timing {} {:?}: {:.0} ms ({})", p.display(), a, t.elapsed().as_secs_f64() * 1000.0, if r.is_ok() { "ok" } else { "err" });
             }
         }

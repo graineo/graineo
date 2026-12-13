@@ -408,7 +408,6 @@ A small update after the first reports from users.
 - **No colour flash for photos switched to black & white:** a photo that had been set to black & white together with others briefly showed its old colour version in Develop before the black & white one appeared. Only matching views stand in now.
 - **Smaller:** the selection frame of look tiles is no longer cut off on the left.
 
-
 ## 1.4.2 · Viewing Folders, More Formats, File Names on Export
 
 - **Viewing a folder is clearer and does more:** a "Viewed" section in the left panel with a folder tree (no depth limit), a switch for including subfolders, Refresh (⌥⌘R, and quietly when you return to the window) and a note when the 5,000-photo limit is reached. The library below stands back, and one line says what works while you only view a folder. Functions that need the library (keywords, collections, rename, move, quick collection …) are greyed out with the reason instead of failing.
@@ -514,7 +513,6 @@ SIGMA Photo Pro, Sigma, and Foveon are trademarks of Sigma Corporation. Film nam
 - **Unknown cameras.** A raw file from a camera that is not supported yet now says so, names the model and suggests converting the file to DNG, instead of “cannot open”. On the Mac, graineo first tries the macOS raw engine. Damaged files are reported as damaged.
 - Small fixes: tooltips of tiles no longer cover their names, help cards have even margins, the noise brake row keeps a fixed place, the history shows temperature in Kelvin.
 
-
 ## 1.5.3 · Fixes
 
 - **Sigma Quattro: Shade and Fluorescent white balance.** X3F files from the dp Quattro, sd Quattro and sd Quattro H shot with the Shade or Fluorescent preset can be opened and developed again (thanks for the report on the DPReview forum). A preset the file has no data for now falls back to Auto instead of failing. The “Auto (Natural)” preset of the sd Quattro H is now recognised correctly.
@@ -559,7 +557,6 @@ SIGMA Photo Pro, Sigma, and Foveon are trademarks of Sigma Corporation. Film nam
 - **Virtual copies show up where they were made.** A copy made in a collection, the quick collection or “Recently imported” now belongs there too (next to its original), so it can be opened and edited; before, Develop opened the next photo instead (thanks for the report on the DSLR-Forum).
 - **Retouch: hide the marks.** An eye button in the Retouch panel (H) hides the spot circles, also while Heal or Clone is active; new spots can still be placed. The circles also step aside while the pointer is off the photo or a slider is dragged.
 
-
 - Crop & Straighten: at large interface sizes in a small window, the second perspective slider (Horizontal) and the buttons below it could sit out of view. Opening or switching a tool now scrolls its settings into view, and the duplicate "Perspective" subheading is gone.
 
 ## 1.5.6 · HDR Photos with Gain Map, HEIC on Windows and Linux, Calmer Panels
@@ -573,7 +570,6 @@ SIGMA Photo Pro, Sigma, and Foveon are trademarks of Sigma Corporation. Film nam
 - Sigma SD9/SD10: photos taken at MED resolution are no longer squeezed; files whose white balance was saved as "Monochrome" open in black and white.
 - Sigma Quattro: the "Color Temperature" white balance and LOW resolution are now handled.
 - DP Merrill at LOW and MED resolution: optimized black level.
-
 
 ## 1.5.7 · Switched-off Sections Visible, Tidier Switches and Sliders
 
@@ -734,8 +730,6 @@ A release about the everyday feel: a new color grading wheel, depth masks, more 
 ### Under the hood
 - The panel sections were rebuilt internally, so opening, closing, Solo mode, dragging and the ⋮ menu work the same way in every panel.
 
-Thanks to everyone in the forum who reported issues and ideas – many of the changes above started there.
-
 ## 1.8.1 · Faster Sigma Editing, Natural Shadows & Highlights, Fixes from the Forum
 
 A maintenance release with a lot of speed for Sigma files and many fixes reported in the forum.
@@ -760,8 +754,6 @@ A maintenance release with a lot of speed for Sigma files and many fixes reporte
 - Graphics drivers that silently drop work no longer lead to wrong images; graineo recomputes on the processor.
 - Linux: NVK on older NVIDIA cards is avoided when another GPU is present.
 - Processing can be switched to 1.8 from an icon in the Edit header.
-
-Thanks to everyone in the forum who reported these.
 
 ## 1.9.0 · Import in the Background, Best Photos, RAW+JPEG Pairs
 
@@ -823,11 +815,9 @@ Thanks to everyone in the forum who reported these.
 - Export presets remember "Limit file size".
 - Windows: "View with graineo" selected the wrong photo; "Report a Problem …" opens the browser again.
 
-Thanks to everyone in the forum and on GitHub who reported issues and ideas.
-
 ## 1.9.1 · Smoother on Modest Computers, Auto Sync, Copy Metadata, Full IPTC
 
-A maintenance release: graineo now adapts to the computer it runs on, plus several wishes from the forum and GitHub.
+A maintenance release: graineo now adapts to the computer it runs on, plus several new features.
 
 ### Computers of every size
 - **graineo adapts to the computer.** On modest computers, zooming in computes only the visible part; large JPEGs open at a reduced size first and get an intermediate step at ½; the rest of a zoomed photo is computed while idle on mains power. Fast computers are unchanged.
@@ -855,8 +845,6 @@ A maintenance release: graineo now adapts to the computer it runs on, plus sever
 ### Fixes
 - The FILTER button no longer overlaps the view buttons in a narrow window; "Clear all filters" sits right after it.
 - Lower memory use for Sigma Merrill photos.
-
-Thanks to everyone in the forum and on GitHub who reported issues and ideas.
 
 ## 1.9.2 · Sigma Highlights, Saturated Colors, ⌥ Previews, Faster Export
 
@@ -890,3 +878,42 @@ A maintenance release with previews that show where a slider works, faster expor
 - Export works in the Print module.
 - Darkroom: the left panel can be opened again after collapsing it.
 - No more false "not responding" reports for an idle or minimized window; a window that missed a redraw wakes itself up. Updated graphics layer (wgpu 31) with fixes for rare hangs and crashes in graphics drivers.
+
+## 1.9.3 · Activity List, Best Photos Without Hangs, Fill Light for All Photos, AI on the Graphics Card
+
+A maintenance release with a clearer activity list, faster AI features on the graphics card, Fill Light for every photo and many fixes.
+
+### Image
+- **Fill Light for all photos:** the Fill Light slider is now available for Bayer, X-Trans, DNG, JPEG, HEIC, TIFF and PNG as well, in the Tone section below Blacks. It brightens dark areas next to bright ones (backlight, interiors with a window) and leaves the highlights alone; minus darkens the same areas gently. Preview, zoomed view and export compute the same result.
+- **Sigma Merrill and Quattro: new noise reduction method "Wavelet"** next to "Classic", with separate luminance and color strength. It also removes sensor stripes and single hot pixels and runs on the graphics card for large images.
+- **Noise profiles per camera and ISO:** for photos where noise is hard to measure (dense foliage, grass), noise reduction uses what graineo has learned from other photos of the same camera and ISO.
+- **AI noise reduction on the graphics card:** considerably faster where a suitable graphics card is available; falls back to the processor otherwise.
+
+### Masks and Retouching
+- **Scene masks (optional module):** vegetation, water, mountains, ground, buildings, vehicles and clothing can be selected automatically in "New mask". The model is a separate download for non-commercial use and is only loaded after you confirm.
+- **Heal and remove objects:** large areas are filled in a fraction of a second, each further spot no longer takes longer than the one before, and undo/redo does not recompute. Healing picks its source by image content.
+- Click selection, depth and object removal keep their models loaded instead of reading them again on every use.
+
+### Library
+- **Best Photos no longer hangs** with very large libraries; scoring runs in the activity list and can be paused. Aesthetic scoring (TOPIQ) uses the graphics card and several photos at once.
+- **New activity list:** compact rows with a short name, a count and a thin progress bar. Activities are always reachable (⌥⌘A, an icon in the top bar), and a button pauses background work while imports, export and the photo you are looking at keep running.
+- **File → Recently Viewed:** the last folders opened with "View folder" are one click away.
+- **Adding very large folder trees** shows progress right away and no longer does the same work twice.
+- Multi-line descriptions from XMP with encoded line breaks are read correctly.
+- The left panel remembers open/closed per view; the darkroom remembers its film list.
+
+### Edit and Export
+- **Export: "Afterwards"** – do nothing, show the folder, or open the exported photos with another program.
+- **Crop:** the panel is reorganized; guide lines are named V1, V2, H1, H2 (at most two per direction); "Quad" works on the first click; ⌘ lets the frame extend beyond the image.
+- **Dialogs:** ↩ triggers the default button.
+- Long names in lists show the full text on hover.
+- Sigma editing with many sections no longer waits silently: a spinner appears, and more of the Sigma output runs on the graphics card.
+
+### Windows and Linux
+- **Menu behind ☰:** no more cut-off commands, "Quit graineo" directly in the menu, shortcuts written as "Ctrl+⇧+E".
+- **Large interface scaling:** no more text running out of panels or windows.
+- **Graphics cards with little memory:** no cascade of errors when memory runs short; the card recovers.
+
+### Fixes
+- Print: the footer of the right panel is clearly separated from the filmstrip.
+- Updated translations.

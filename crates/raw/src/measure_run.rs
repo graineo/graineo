@@ -165,7 +165,7 @@ fn is_raw(p: &Path) -> bool {
 
 /// RAW files of a folder (not recursive), sorted.
 pub fn files_in_folder(folders: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(folders).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && is_raw(p)).collect()).unwrap_or_default();
+    let mut v: Vec<PathBuf> = sysdirs::vfs::read_dir(folders).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && is_raw(p)).collect()).unwrap_or_default();
     v.sort();
     v
 }

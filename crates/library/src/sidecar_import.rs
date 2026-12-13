@@ -290,7 +290,14 @@ pub fn import_files(db: &Db, files: &[i64]) -> R<Report> {
         return Ok(r);
     }
     let ids = files.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-    let list = items(db, &format!("{ITEM_SQL} WHERE d.id IN ({ids}) AND o.root IN ({roots}) AND d.format <> 'VIDEO'"), [])?;
+    // driven by the ids (CROSS JOIN keeps `file` outermost, `+` keeps the root list from choosing an index): with the
+    // statistics of `PRAGMA optimize` SQLite otherwise walked every file of the root folder for each block of 500 ids –
+    // quadratic in a large new folder (60 000 photos: minutes instead of seconds after "+")
+    let list = items(
+        db,
+        &format!("SELECT d.id, s.path || o.path || d.name, d.format FROM file d CROSS JOIN folder o ON o.id = d.folder CROSS JOIN root_folder s ON s.id = o.root WHERE d.id IN ({ids}) AND +o.root IN ({roots}) AND d.format <> 'VIDEO'"),
+        [],
+    )?;
     r.unreachable = files.len() - list.len();
     let mut lists = Listings::default();
     block(db, &list, true, &mut lists, &mut r)?;
@@ -314,7 +321,7 @@ pub fn import_unread(db: &Db, max: usize, pause: &dyn Fn()) -> R<Report> {
 /// nothing left that is reachable now). `pause` is called before every block.
 pub fn import_unread_after(db: &Db, max: usize, after: &mut i64, pause: &dyn Fn()) -> R<Report> {
     let mut r = Report::default();
-    let t0 = std::time::Instant::now();
+    let t0 = sysdirs::clock::Instant::now();
     let roots = reachable_roots(db)?;
     // videos: nothing to read
     db.conn.execute("UPDATE file SET xmp_read = 1 WHERE xmp_read IS NULL AND format = 'VIDEO'", []).map_err(f)?;
@@ -359,16 +366,16 @@ static IMPORT_STARTED: std::sync::Once = std::sync::Once::new();
 pub fn start_background_import(db_path: PathBuf, pause: fn()) {
     IMPORT_STARTED.call_once(move || {
         let _ = std::thread::Builder::new().name("begleitdateien-einlesen".into()).spawn(move || {
-            crate::platform::background_priority();
-            let mut last_look = None::<std::time::Instant>;
+            pools::platform::background_priority();
+            let mut last_look = None::<sysdirs::clock::Instant>;
             let mut db: Option<Db> = None;
             loop {
-                let due = WAKE_IMPORT.swap(false, Ordering::SeqCst) || last_look.is_none_or(|t: std::time::Instant| t.elapsed() >= std::time::Duration::from_secs(60));
+                let due = WAKE_IMPORT.swap(false, Ordering::SeqCst) || last_look.is_none_or(|t: sysdirs::clock::Instant| t.elapsed() >= std::time::Duration::from_secs(60));
                 if !due || !db_path.exists() {
                     std::thread::sleep(std::time::Duration::from_secs(1));
                     continue;
                 }
-                last_look = Some(std::time::Instant::now());
+                last_look = Some(sysdirs::clock::Instant::now());
                 if db.is_none() {
                     db = Db::open(&db_path).ok();
                 }
@@ -379,7 +386,7 @@ pub fn start_background_import(db_path: PathBuf, pause: fn()) {
                 }
                 PROGRESS_DONE.store(0, Ordering::Relaxed);
                 PROGRESS_TOTAL.store(open, Ordering::Relaxed);
-                let t0 = std::time::Instant::now();
+                let t0 = sysdirs::clock::Instant::now();
                 let mut total = Report::default();
                 let mut after = 0;
                 loop {
@@ -416,7 +423,7 @@ pub fn start_background_import(db_path: PathBuf, pause: fn()) {
 /// than the library's state (changes by other programs). `progress(done, total)` now and then; `cancel` stops after
 /// the current block.
 pub fn run(db: &Db, progress: &dyn Fn(usize, usize), cancel: &AtomicBool) -> R<Report> {
-    let t0 = std::time::Instant::now();
+    let t0 = sysdirs::clock::Instant::now();
     let mut r = Report::default();
     let roots = reachable_roots(db)?;
     let all: i64 = db.conn.query_row("SELECT count(*) FROM file WHERE format <> 'VIDEO'", [], |r| r.get(0)).map_err(f)?;

@@ -18,7 +18,7 @@ use std::path::Path;
 
 /// Effective dynamic range in percent (100, 200, 400) or None.
 pub fn dynamic_range(path: &Path) -> Option<u16> {
-    let mut f = std::fs::File::open(path).ok()?;
+    let mut f = sysdirs::vfs::File::open(path).ok()?;
     let mut head = [0u8; 92];
     f.read_exact(&mut head).ok()?;
     if &head[..8] != b"FUJIFILM" {

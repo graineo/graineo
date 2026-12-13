@@ -153,8 +153,8 @@ mod tests {
     /// a suggestion, an exposure bracket → the expected cover; one ⌘Z takes covers and "reviewed" back together.
     #[test]
     fn review_sets_the_suggestion_unless_the_user_chose() {
-        let p = std::env::temp_dir().join(format!("graineo-series-accept-{}.sqlite", std::process::id()));
-        let _ = std::fs::remove_file(&p);
+        let p = sysdirs::temp_dir().join(format!("graineo-series-accept-{}.sqlite", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_file(&p);
         let db = Db::open(&p).unwrap();
         db.conn.execute_batch("INSERT INTO root_folder(id, path, name, origin) VALUES(1,'/x/','x','own'); INSERT INTO folder(id, root, path) VALUES(1,1,'');").unwrap();
         // four series of three photos (ids 10·k + 1..3), hours apart
@@ -205,6 +205,6 @@ mod tests {
             assert_eq!((s.top(), s.reviewed), (want, None), "after ⌘Z: series {first}");
         }
         drop(db);
-        let _ = std::fs::remove_file(&p);
+        let _ = sysdirs::vfs::remove_file(&p);
     }
 }

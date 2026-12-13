@@ -188,7 +188,7 @@ pub fn draw(ui: &mut egui::Ui, avail: Rect, rect: Rect, frame: &Frame, r: u8, fa
     let now = ui.input(|i| i.time);
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("gesicht-darueber"), (now, above)));
     // Test hook: GRAINEO_FACE_FIELD=1 opens the name field at the first face (for screenshots)
-    if crate::env::var_os("GRAINEO_FACE_FIELD").is_some() && ui.input(|i| i.time) > 4.0 {
+    if engine::env::var_os("GRAINEO_FACE_FIELD").is_some() && ui.input(|i| i.time) > 4.0 {
         static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if let Some(g) = faces.get(2).filter(|_| !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed)) {
             let b = screen_rect(g, rect, frame, r);

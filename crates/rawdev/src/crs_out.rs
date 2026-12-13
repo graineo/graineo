@@ -154,9 +154,9 @@ pub fn from_settings(s: &Settings, camera_q: u8, file: Option<&str>) -> Crs {
     // crop and straighten, in the image before turning
     let q = (camera_q + s.rotate) % 4;
     let cropped = s.crop != Settings::default().crop || s.crop_angle != 0.0;
-    attrs.push(("HasCrop".into(), if cropped { "True" } else { "False" }.into()));
-    if cropped {
-        let [l, t, r, b] = crop_edges(s.crop, q);
+    let edges = crop_edges(s.crop, q).filter(|_| cropped);
+    attrs.push(("HasCrop".into(), if edges.is_some() { "True" } else { "False" }.into()));
+    if let Some([l, t, r, b]) = edges {
         attrs.extend([
             ("CropLeft".to_string(), format!("{l:.6}")),
             ("CropTop".to_string(), format!("{t:.6}")),
@@ -188,15 +188,15 @@ pub fn from_settings(s: &Settings, camera_q: u8, file: Option<&str>) -> Crs {
 
 /// Our frame (centre x/y, width, height in the upright image) → Lightroom's edges (left, top, right, bottom) in the
 /// image before `q` quarter turns: inverse of [`crate::lightroom::crop`].
-fn crop_edges(c: [f32; 4], q: u8) -> [f32; 4] {
-    let [cx, cy, w, h] = c;
-    let (l2, t2, r2, b2) = ((cx - w / 2.0).clamp(0.0, 1.0), (cy - h / 2.0).clamp(0.0, 1.0), (cx + w / 2.0).clamp(0.0, 1.0), (cy + h / 2.0).clamp(0.0, 1.0));
-    match q % 4 {
+fn crop_edges(c: [f32; 4], q: u8) -> Option<[f32; 4]> {
+    // clamped to the photo: Camera Raw has no area outside it (a crop over the edge, see `develop::xmp::crs_crop_edges`)
+    let [l2, t2, r2, b2] = develop::xmp::crs_crop_edges(c)?;
+    Some(match q % 4 {
         1 => [t2, 1.0 - r2, b2, 1.0 - l2],
         2 => [1.0 - r2, 1.0 - b2, 1.0 - l2, 1.0 - t2],
         3 => [1.0 - b2, l2, 1.0 - t2, r2],
         _ => [l2, t2, r2, b2],
-    }
+    })
 }
 
 #[cfg(test)]
@@ -324,6 +324,22 @@ mod tests {
                 assert_eq!(c.orientation.is_some(), rotate != 0, "q {q} rotate {rotate}");
             }
         }
+    }
+
+    /// A crop over the edge of the photo (⌘-drag at a grip) goes to Camera Raw clamped to the photo; one entirely off
+    /// the photo writes no crop.
+    #[test]
+    fn crop_over_the_edge_is_clamped_to_the_photo() {
+        let mut s = Settings::default();
+        s.crop = [0.3, 0.5, 1.0, 1.4];
+        let r = back(&s, 0);
+        let want = [0.4, 0.5, 0.8, 1.0];
+        for i in 0..4 {
+            assert!((r.crop[i] - want[i]).abs() < 1e-4, "{:?}", r.crop);
+        }
+        s.crop = [-0.6, 0.5, 0.5, 0.5];
+        assert_eq!(back(&s, 0).crop, Settings::default().crop);
+        assert_eq!(develop::xmp::crs_crop_edges([-0.6, 0.5, 0.5, 0.5]), None);
     }
 
     #[test]

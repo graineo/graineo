@@ -23,9 +23,9 @@ struct Lib {
 }
 
 fn library(tag: &str) -> Lib {
-    let dir = std::env::temp_dir().join(format!("graineo-hdr-land-{tag}-{}-{}", std::process::id(), library::now()));
-    std::fs::create_dir_all(dir.join("fenster")).unwrap();
-    std::fs::create_dir_all(dir.join("sigma")).unwrap();
+    let dir = sysdirs::temp_dir().join(format!("graineo-hdr-land-{tag}-{}-{}", sysdirs::process::id(), library::now()));
+    sysdirs::vfs::create_dir_all(dir.join("fenster")).unwrap();
+    sysdirs::vfs::create_dir_all(dir.join("sigma")).unwrap();
     let db = Db::open(&dir.join("library.sqlite")).unwrap();
     let root = db.create_root(&format!("{}/", dir.display()), "test", "own", None).unwrap();
     let fenster = db.create_folder(root, "fenster/", None).unwrap();
@@ -33,7 +33,7 @@ fn library(tag: &str) -> Lib {
     let run = db.new_run("sync", "").unwrap();
     db.mark_run(run, "import").unwrap();
     let add = |folder: i64, sub: &str, name: &str, format: &str, camera: &str, t: f64, second: u32| -> i64 {
-        std::fs::write(dir.join(sub).join(name), b"").unwrap();
+        sysdirs::vfs::write(dir.join(sub).join(name), b"").unwrap();
         db.conn
             .execute(
                 &format!(
@@ -57,7 +57,7 @@ fn library(tag: &str) -> Lib {
         add(sigma, "sigma", "SDQH1646_2_-2EV.X3F", "X3F", "SIGMA sd Quattro H", 1.0 / 1000.0, 2),
         add(sigma, "sigma", "SDQH1646_3.X3F", "X3F", "SIGMA sd Quattro H", 1.0 / 60.0, 3),
     ];
-    std::fs::create_dir_all(dir.join("weit")).unwrap();
+    sysdirs::vfs::create_dir_all(dir.join("weit")).unwrap();
     let weit = db.create_folder(root, "weit/", None).unwrap();
     let far = [
         add(weit, "weit", "P1000101.RW2", "RW2", "Panasonic DMC-GX7", 1.0 / 400.0, 0),
@@ -91,14 +91,14 @@ fn view(ctx: &egui::Context, lib: &Lib) -> LibraryView {
 /// Read the stacks again and wait until `image` is in one.
 fn load_series(b: &mut LibraryView, image: i64) {
     crate::series_job::changed();
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     loop {
         b.series_poll();
         if b.series.of(image).is_some() && t.elapsed() > std::time::Duration::from_millis(30) {
             break;
         }
         assert!(t.elapsed() < std::time::Duration::from_secs(10), "series not loaded");
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(5));
     }
     b.refilter = true;
     b.apply_filter();
@@ -218,12 +218,12 @@ fn case(source: &str, filt: Filt, expanded: bool, stack: bool, pick: &[usize], e
     }
     let _ = (lib.x3f, lib.singles, lib.quick, lib.far);
     drop(b);
-    let _ = std::fs::remove_dir_all(&lib.dir);
+    let _ = sysdirs::vfs::remove_dir_all(&lib.dir);
 }
 
 #[test]
 fn the_new_merge_is_always_shown_and_active() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     for source in ["all", "recent", "folder", "collection", "quick", "keyword", "date", "series"] {
         for expanded in [true, false] {
@@ -252,7 +252,7 @@ fn the_new_merge_is_always_shown_and_active() {
 /// "HDR nicht angelegt", without a ⌘Z step and without a job.
 #[test]
 fn a_merge_that_cannot_be_created_leaves_nothing_behind() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let lib = library("atomic");
     let ctx = egui::Context::default();
@@ -280,7 +280,7 @@ fn a_merge_that_cannot_be_created_leaves_nothing_behind() {
 
 #[test]
 fn the_new_merge_joins_collection_and_keywords() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let lib = library("join");
     let ctx = egui::Context::default();
@@ -317,13 +317,13 @@ fn the_new_merge_joins_collection_and_keywords() {
     };
     assert_eq!((state(&lib.db).1, state(&lib.db).2), (3, before.2), "the series is back with its three photos and its state");
     drop(b);
-    let _ = std::fs::remove_dir_all(&lib.dir);
+    let _ = sysdirs::vfs::remove_dir_all(&lib.dir);
 }
 
 /// What the selection offers, and why a merge is refused (the note must name the reason).
 #[test]
 fn selections_and_refusals() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let lib = library("pick");
     let ctx = egui::Context::default();
@@ -377,13 +377,13 @@ fn selections_and_refusals() {
     let x3f = groups.iter().find(|g| g.rows[0].format == "X3F").unwrap();
     assert!(x3f.on && x3f.reason.is_none(), "X3F bracket: ticked, no reason {:?}", x3f.reason);
     drop(b);
-    let _ = std::fs::remove_dir_all(&lib.dir);
+    let _ = sysdirs::vfs::remove_dir_all(&lib.dir);
 }
 
 /// Before the merge: photos that do not look like one bracket are asked about, a series or bracket never.
 #[test]
 fn doubtful_selections_are_asked_about() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let lib = library("doubt");
     let ctx = egui::Context::default();
@@ -406,7 +406,7 @@ fn doubtful_selections_are_asked_about() {
     let r = rows(&mut b, &lib.far);
     assert_eq!(b.hdr_doubt(&r), Some(Doubt::Gap(31 * 60)));
     drop(b);
-    let _ = std::fs::remove_dir_all(&lib.dir);
+    let _ = sysdirs::vfs::remove_dir_all(&lib.dir);
 }
 
 /// The rule itself: a series/bracket is never doubted; a pause of more than two minutes or unlike neighbours are.
@@ -443,7 +443,7 @@ fn bracket_doubt_rule() {
 /// merged photo or the same frames again unasked.
 #[test]
 fn the_pick_follows_the_selection_and_existing_merges() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let lib = library("pick-rule");
     let ctx = egui::Context::default();
@@ -503,14 +503,14 @@ fn the_pick_follows_the_selection_and_existing_merges() {
     set(&mut b, &[], lib.singles[1]);
     assert_eq!(b.hdr_pick(None), Pick::Develop(lib.singles[1]));
     drop(b);
-    let _ = std::fs::remove_dir_all(&lib.dir);
+    let _ = sysdirs::vfs::remove_dir_all(&lib.dir);
 }
 
 /// QA 1.5.0-test.5 #13: a detected bracket stays a bracket after the merge – the HDR joins it on top (one stack, every
 /// photo once), the grouping leaves it alone from then on, and ⌘Z puts it back exactly.
 #[test]
 fn the_bracket_stays_a_bracket() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let lib = library("keep-bracket");
     let stack: i64 = lib.db.conn.query_row("SELECT stack FROM stack_image WHERE image = ?1", [lib.bracket[0]], |r| r.get(0)).unwrap();
@@ -548,7 +548,7 @@ fn the_bracket_stays_a_bracket() {
     let s = library::series::get(&lib.db.conn, stack).unwrap().expect("the stack");
     assert_eq!((s.kind, s.origin.as_str(), s.cover, s.images.clone()), (library::series::Kind::Bracket, "auto", Some(lib.bracket[0]), lib.bracket.to_vec()));
     drop(b);
-    let _ = std::fs::remove_dir_all(&lib.dir);
+    let _ = sysdirs::vfs::remove_dir_all(&lib.dir);
 }
 
 /// QA 1.5.0-test.5 (repeat): "HDR + 3 RAWs" selected merged the three silently without the HDR. A merged photo in the
@@ -556,7 +556,7 @@ fn the_bracket_stays_a_bracket() {
 /// its frames.
 #[test]
 fn a_merged_photo_in_the_selection_is_never_left_out_silently() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let lib = library("leaves-out");
     let ctx = egui::Context::default();
@@ -601,12 +601,12 @@ fn a_merged_photo_in_the_selection_is_never_left_out_silently() {
     set(&mut b, &lib.bracket, lib.bracket[0]);
     assert!(matches!(b.hdr_pick(None), Pick::Merge(ref r) if r.len() == 3));
     drop(b);
-    let _ = std::fs::remove_dir_all(&lib.dir);
+    let _ = sysdirs::vfs::remove_dir_all(&lib.dir);
 }
 
 /// Carry out the background work of the view (library writes) and read the rows again.
 fn settle(b: &mut LibraryView, ctx: &egui::Context) -> Vec<Action> {
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let mut actions = Vec::new();
     b.run_merge_removals();
     loop {
@@ -619,7 +619,7 @@ fn settle(b: &mut LibraryView, ctx: &egui::Context) -> Vec<Action> {
             break;
         }
         assert!(t.elapsed() < std::time::Duration::from_secs(10), "library writes not finished");
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(5));
     }
     b.reload_now();
     actions
@@ -631,7 +631,7 @@ fn settle(b: &mut LibraryView, ctx: &egui::Context) -> Vec<Action> {
 /// step that brings it back.
 #[test]
 fn removing_a_merge_can_be_taken_back_and_work_is_asked_about() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let lib = library("remove");
     let ctx = egui::Context::default();
@@ -719,7 +719,7 @@ fn removing_a_merge_can_be_taken_back_and_work_is_asked_about() {
     let stored: String = lib.db.conn.query_row("SELECT settings FROM develop_state WHERE file = ?1", [c.file], |r| r.get(0)).unwrap();
     assert_eq!(serde_json::from_str::<crate::Settings>(&stored).unwrap(), by_hand);
     drop(b);
-    let _ = std::fs::remove_dir_all(&lib.dir);
+    let _ = sysdirs::vfs::remove_dir_all(&lib.dir);
 }
 
 /// "Verschieben nach …" leaves merged photos (no file of their own) out and counts them.
@@ -734,7 +734,7 @@ fn move_leaves_merged_photos_out() {
 /// steps ⌘Z reaches first.
 #[test]
 fn ratings_and_cover_of_a_tournament_are_one_undo() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let lib = library("adopt");
     let ctx = egui::Context::default();
@@ -762,12 +762,12 @@ fn ratings_and_cover_of_a_tournament_are_one_undo() {
         assert_eq!(cover(&lib.db), before, "the cover is back (from the rating step: {from_rating})");
         assert_eq!(b.manage.undo.len(), steps, "no second step left");
         assert_eq!(b.rating_stamp(), None, "the rating step is gone as well");
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         while flag(&lib.db) != 0 {
             assert!(t.elapsed() < std::time::Duration::from_secs(5), "the pick flag is not taken back");
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
     drop(b);
-    let _ = std::fs::remove_dir_all(&lib.dir);
+    let _ = sysdirs::vfs::remove_dir_all(&lib.dir);
 }

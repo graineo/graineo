@@ -224,7 +224,7 @@ impl App {
     fn multi_test_hook(&mut self, ctx: &egui::Context) {
         use std::sync::atomic::{AtomicU8, Ordering};
         static STAGE: AtomicU8 = AtomicU8::new(0);
-        let Some(spec) = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_MULTI_TEST").ok()) else { return };
+        let Some(spec) = engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var("GRAINEO_MULTI_TEST").ok()) else { return };
         let get = |k: &str| spec.split(';').find_map(|p| p.split_once('=').filter(|(a, _)| *a == k).map(|(_, v)| v.to_string()));
         let now = ctx.input(|i| i.time);
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -385,7 +385,7 @@ impl App {
     }
 
     /// One saved block: the photos take their new settings (shown preview stays until the new one is rendered).
-    fn multi_block(&mut self, changes: &[(Change, crate::sidecar::Meta)]) {
+    fn multi_block(&mut self, changes: &[(Change, engine::meta::Meta)]) {
         if changes.is_empty() {
             return;
         }
@@ -439,7 +439,7 @@ impl App {
 
     /// What is opened of photo `image` already (the photo on screen or one preloaded), for its tile after an edit:
     /// only a document of graineo's own chain for these settings ([`opened_document`]).
-    fn opened_for_tile(&self, image: i64) -> Option<crate::jobs::Opened> {
+    fn opened_for_tile(&self, image: i64) -> Option<engine::DocId> {
         let e = self.entries.iter().find(|e| e.image == image)?;
         let loaded = match self.current.as_ref().filter(|c| c.image == image) {
             Some(c) => &c.loaded,
@@ -465,7 +465,7 @@ impl App {
                 return;
             }
             // stop the running part, its photos come again
-            self.thumbnails_valid.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.thumbnails_valid.bump();
             let back = std::mem::take(&mut self.thumbnails_running);
             self.thumbnails_pending.extend(back);
         }
@@ -492,8 +492,8 @@ impl App {
             // photos no longer in the list: next part
             return self.compute_thumbnails();
         }
-        let key = self.thumbnails_valid.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-        self.worker.send(crate::jobs::Job::Thumbnails { images, key, valid: self.thumbnails_valid.clone(), large });
+        let key = self.thumbnails_valid.bump();
+        self.worker.send(engine::jobs::Job::Thumbnails { images, latest: engine::live::Latest::new(key, self.thumbnails_valid.clone()), large });
     }
 
     /// Previews still to be re-rendered after edits of several photos.
@@ -507,7 +507,7 @@ impl App {
         (0..self.entries.len())
             .filter(|&i| i != cur && (self.entries[i].selected || grid.contains(&self.entries[i].image)))
             // by file name only: the exact check opens each file (thousands on a network drive) – it runs in the background
-            .filter(|&i| crate::image_kind::from_extension(self.entries[i].path.extension().and_then(|e| e.to_str()).unwrap_or("")).editable() && crate::developable_state(self.entries[i].state))
+            .filter(|&i| engine::image_kind::from_extension(self.entries[i].path.extension().and_then(|e| e.to_str()).unwrap_or("")).editable() && crate::developable_state(self.entries[i].state))
             .collect()
     }
 
@@ -654,9 +654,9 @@ mod preview_tests {
     /// In the grid a change on the active photo: the grid preview shows it (darker after −2 EV).
     #[test]
     fn grid_preview_follows_the_edit() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let folder = std::env::temp_dir().join(format!("graineo-rastervorschau-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let folder = sysdirs::temp_dir().join(format!("graineo-rastervorschau-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&folder).unwrap();
         image::RgbImage::from_pixel(600, 400, image::Rgb([150, 150, 150])).save(folder.join("a.png")).unwrap();
         image::RgbImage::from_pixel(600, 400, image::Rgb([150, 150, 150])).save(folder.join("b.png")).unwrap();
         let ctx = egui::Context::default();
@@ -676,12 +676,12 @@ mod preview_tests {
             a.raw_input_hook(&ctx, &mut input);
             let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
             a.handle_results(&ctx);
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(20));
         };
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.current.as_ref().is_none_or(|c| c.texture.is_none()) {
             frame(&mut a, vec![]);
-            assert!(std::time::Instant::now() < deadline, "active photo is not loaded in the grid");
+            assert!(sysdirs::clock::Instant::now() < deadline, "active photo is not loaded in the grid");
         }
         assert!(a.in_grid());
         let i = a.current.as_ref().unwrap().index;
@@ -690,10 +690,10 @@ mod preview_tests {
         let p = Pos2::new(5.0, 990.0);
         frame(&mut a, vec![egui::Event::PointerMoved(p), egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }]);
         a.entries[i].settings.exposure = -2.0;
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.rendered_for.as_ref().is_none_or(|(_, s)| s.exposure != -2.0) {
             frame(&mut a, vec![]);
-            assert!(std::time::Instant::now() < deadline, "no computation after the change");
+            assert!(sysdirs::clock::Instant::now() < deadline, "no computation after the change");
         }
         // the grid already shows the change while dragging
         let (d, brightness_value) = a.lib.last_stored.expect("no preview while dragging");
@@ -769,10 +769,10 @@ mod tests {
     }
 }
 
-/// The opened document of `loaded` as a tile can use it with `settings`: graineo's own chain (RAW or finished image,
-/// never a Sigma session, whose previews depend on the noise reduction they were made with), not a merged photo's
-/// stand-in, opened with the engine these settings ask for.
-fn opened_document(loaded: &crate::jobs::Loaded, settings: &Settings) -> Option<crate::jobs::Opened> {
-    let doc = loaded.previews.foreign.as_ref()?;
-    (!doc.stands_in() && doc.engine_request == settings.raw.engine).then(|| crate::jobs::Opened { previews: loaded.previews.clone(), cal: loaded.cal.clone() })
+/// The opened document of `loaded` (its identity in the engine) as a tile can use it with `settings`: graineo's own
+/// chain (RAW or finished image, never a Sigma session, whose previews depend on the noise reduction they were made
+/// with), not a merged photo's stand-in, opened with the engine these settings ask for.
+fn opened_document(loaded: &engine::docs::Loaded, settings: &Settings) -> Option<engine::DocId> {
+    let facts = loaded.facts.as_ref()?;
+    (!facts.stands_in() && facts.engine_request == settings.raw.engine).then(|| loaded.doc())
 }

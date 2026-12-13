@@ -261,8 +261,8 @@ pub fn vectors(done: impl Fn() + Send + 'static) -> Vectors {
         std::thread::spawn(move || {
             // the user looks at the photo and waits for the row: once a few seconds on the performance cores
             // (background priority on the efficiency cores took minutes while the search read photos in)
-            crate::platform::set_priority(crate::platform::Priority::Utility);
-            let t = std::time::Instant::now();
+            pools::platform::set_priority(pools::platform::Priority::Utility);
+            let t = sysdirs::clock::Instant::now();
             match load_or_compute(&dir) {
                 Ok(v) => {
                     eprintln!("content keywords: term vectors ready in {:.1} s", t.elapsed().as_secs_f64());

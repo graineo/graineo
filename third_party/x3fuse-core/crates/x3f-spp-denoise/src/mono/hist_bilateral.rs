@@ -47,6 +47,7 @@
 //! pass the end of the buffer). The result is discarded, so the port skips
 //! that step.
 
+use crate::wasm_fma::mono::Fma as _;
 use crate::FastBilateralCoeffs;
 use crate::{Error, Result};
 
@@ -93,8 +94,8 @@ impl Histogram {
         for (j, &w) in (low..high).zip(&coeffs.weights[b]) {
             let count = self.count[j];
             if count != 0 {
-                num = w.mul_add(self.sum[j], num);
-                den = w.mul_add(f32::from(count), den);
+                num = w.fma(self.sum[j], num);
+                den = w.fma(f32::from(count), den);
             }
         }
         let mean = num / den;

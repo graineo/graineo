@@ -5,7 +5,7 @@ use super::*;
 use crate::reconcile::{run, Depth, Options};
 
 fn base(name: &str) -> PathBuf {
-    let b = std::env::temp_dir().join(format!("graineo-held-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let b = std::env::temp_dir().join(format!("graineo-held-{name}-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     std::fs::create_dir_all(&b).unwrap();
     b
 }

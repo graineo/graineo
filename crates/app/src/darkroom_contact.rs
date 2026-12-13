@@ -15,7 +15,7 @@ use eframe::egui;
 use egui::{Color32, Pos2, Rect, Stroke, TextureHandle, Vec2};
 
 use crate::darkroom_strip::grade_name;
-use crate::jobs::Job;
+use engine::jobs::Job;
 use crate::{help, lr, App};
 
 /// Idle time of the settings before the sheet is re-rendered (seconds).
@@ -274,7 +274,7 @@ impl App {
                     let rows: Vec<(usize, Vec<(usize, Settings)>)> = (0..m.rows.len())
                         .map(|z| (z, (0..m.rows[z].fields.len()).filter_map(|sp| m.setting(&s, z, sp).map(|t| (sp, t))).collect()))
                         .collect();
-                    self.worker.send(Job::Contact { index, previews: c.loaded.previews.clone(), cal: c.loaded.cal.clone(), rows, key, target: crate::jobs::ContactTarget::Paper });
+                    self.worker.send(Job::Contact { index, id: c.loaded.previews.doc, rows, key, target: engine::jobs::ContactTarget::Paper });
                 } else {
                     ctx.request_repaint_after(std::time::Duration::from_millis(120));
                 }
@@ -596,12 +596,12 @@ mod window_tests {
     /// Whole window: open the sheet with K, render cells, pick a cell (paper + grade), Esc closes only the sheet.
     #[test]
     fn contact_sheet_in_full_window() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
         if develop::film::films().is_empty() {
             return;
         }
-        let folder = std::env::temp_dir().join(format!("graineo-dk-kontakt-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = sysdirs::temp_dir().join(format!("graineo-dk-kontakt-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&folder).unwrap();
         image::RgbImage::from_fn(1800, 1200, |x, y| image::Rgb([(x / 8) as u8, (y / 6) as u8, 90])).save(folder.join("sample.png")).unwrap();
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -609,12 +609,12 @@ mod window_tests {
         let mut a = App::new(&cc);
         a.open_folder_inner(folder);
         a.to_single_image();
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.current.as_ref().is_none_or(|c| c.texture.is_none()) || a.loading.is_some() {
             a.handle_results(&ctx);
             a.schedule(0.0);
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            assert!(sysdirs::clock::Instant::now() < deadline);
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         let mut clock = 10.0;
         let mut frame = |a: &mut App, events: Vec<egui::Event>| {
@@ -636,7 +636,7 @@ mod window_tests {
         assert!(a.darkroom.contact.an, "K opens the contact sheet");
         a.contact_view(true); // the paper grid is checked here
         // wait until the cells are rendered
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         loop {
             a.handle_results(&ctx);
             frame(&mut a, vec![]);
@@ -645,8 +645,8 @@ mod window_tests {
             if a.darkroom.contact.done.is_some() && a.darkroom.contact.fields() >= total && total > 0 {
                 break;
             }
-            assert!(std::time::Instant::now() < deadline, "cells did not finish: {}", a.darkroom.contact.fields());
-            std::thread::sleep(std::time::Duration::from_millis(30));
+            assert!(sysdirs::clock::Instant::now() < deadline, "cells did not finish: {}", a.darkroom.contact.fields());
+            sysdirs::thread::sleep(std::time::Duration::from_millis(30));
         }
 
         // Pick a cell: paper AND grade together, the sheet stays open

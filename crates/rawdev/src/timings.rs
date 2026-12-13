@@ -37,12 +37,12 @@ pub fn take_all() -> Vec<(String, f64)> {
 /// Measure a stage: `let _t = timings::Stage::new("…")` – it is recorded when the block is left.
 pub struct Stage {
     name: &'static str,
-    t: std::time::Instant,
+    t: sysdirs::clock::Instant,
 }
 
 impl Stage {
     pub fn new(name: &'static str) -> Self {
-        Stage { name, t: std::time::Instant::now() }
+        Stage { name, t: sysdirs::clock::Instant::now() }
     }
 }
 

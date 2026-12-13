@@ -5,7 +5,7 @@ use develop::Settings;
 impl RawDoc {
     /// Whether the settings choose a look whose color mapping can be exported (a film is exported separately).
     pub fn look_exportable(&self, s: &Settings) -> bool {
-        !s.film.is_active() && self.look_name(s).is_some()
+        crate::facts::look_exportable(s)
     }
 
     /// `.cube` text (33³, sRGB → sRGB) of the look chosen in `s`, mixed with its intensity (`profile_amount`).

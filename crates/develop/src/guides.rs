@@ -108,7 +108,7 @@ impl Guides {
 
 /// A homography in centred coordinates: x_n = (x − w/2) / r with r = half the long side of the upright image.
 /// `fwd` maps the rectified image to the upright image, `inv` the reverse (row-major 3 × 3).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Hom {
     pub fwd: [f32; 9],
     pub inv: [f32; 9],

@@ -29,7 +29,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::json;
@@ -960,7 +960,8 @@ pub fn import_with(db: &Db, catalog: &Path, opts: &Options, progress: &dyn Fn(&s
                     iso: number(r.get(15)?).filter(|v| *v > 0.0).map(|v| v.round() as i64),
                     time: number(r.get(16)?).filter(|v| v.is_finite()).map(|tv| 2f64.powf(-tv)),
                     lens: text(r.get(17)?).filter(|s| !s.is_empty()),
-                    image_text: text(r.get(18)?).filter(|s| !s.trim().is_empty()),
+                    // a caption taken over from a tool that left line breaks encoded (`&#xA;`) gets real ones
+                    image_text: text(r.get(18)?).map(|t| photo_meta::xml_text::repair_encoded_breaks(&t).unwrap_or(t)).filter(|s| !s.trim().is_empty()),
                     // seconds since 2001-01-01 (Cocoa time)
                     touch: number(r.get(19)?).filter(|v| *v > 0.0).map(|v| v as i64 + 978_307_200),
                     extra_text: {

@@ -194,11 +194,11 @@ struct AppRun {
 
 impl AppRun {
     fn new(name: &str) -> Self {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
         let lock = crate::ui_test::app_lock();
-        let dir = std::env::temp_dir().join(format!("graineo-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-{name}-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         image::RgbImage::from_pixel(600, 400, image::Rgb([140, 100, 70])).save(dir.join("p.png")).unwrap();
         {
             let db = library::db::Db::open(&library::db_path()).unwrap();
@@ -212,10 +212,10 @@ impl AppRun {
         app.tab = crate::Tab::Develop;
         app.choose_tool(crate::workspace::ToolTab::Edit);
         let mut r = AppRun { ctx, app, time: 10.0, dir, _lock: lock };
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while r.app.current.as_ref().is_none_or(|c| c.texture.is_none()) {
             r.frame(vec![]);
-            assert!(std::time::Instant::now() < deadline, "photo not loaded");
+            assert!(sysdirs::clock::Instant::now() < deadline, "photo not loaded");
         }
         crate::panel_zones::reset();
         crate::section_dock::change("edit", |l| *l = Default::default());
@@ -232,7 +232,7 @@ impl AppRun {
         let app = &mut self.app;
         let out = crate::ui_test::run(&ctx, input, |ui| app.ui(ui, &mut eframe::Frame::_new_kittest()));
         self.app.handle_results(&ctx);
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(5));
         out
     }
 
@@ -255,7 +255,7 @@ impl Drop for AppRun {
     fn drop(&mut self) {
         crate::panel_zones::reset();
         crate::section_dock::change("edit", |l| *l = Default::default());
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = sysdirs::vfs::remove_dir_all(&self.dir);
     }
 }
 

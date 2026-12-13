@@ -7,7 +7,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use develop::Settings;
 use egui::Color32;
@@ -59,8 +60,8 @@ pub(crate) fn device_names() -> Vec<String> {
 
 fn options() -> remote::Options {
     let mut o = remote::Options::standard(port());
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
-        if let Some(a) = crate::env::var("GRAINEO_SERVE").ok().and_then(|v| v.parse().ok()) {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
+        if let Some(a) = engine::env::var("GRAINEO_SERVE").ok().and_then(|v| v.parse().ok()) {
             o.bind = a;
         }
     }
@@ -75,13 +76,13 @@ fn start_now(st: &mut State) {
     }
     match remote::start(options(), Arc::new(AppHooks::default())) {
         Ok(r) => {
-            crate::log(&format!("browser access on, port {}", r.port));
+            engine::log(&format!("browser access on, port {}", r.port));
             st.server = Some(Arc::new(r));
             st.error = None;
             st.started = Some(Instant::now());
         }
         Err(e) => {
-            crate::log(&format!("browser access could not start: {e}"));
+            engine::log(&format!("browser access could not start: {e}"));
             st.error = Some(e);
         }
     }
@@ -90,7 +91,7 @@ fn start_now(st: &mut State) {
 fn stop_now(st: &mut State) {
     if let Some(s) = st.server.take() {
         s.stop();
-        crate::log("browser access off");
+        engine::log("browser access off");
     }
     st.started = None;
 }
@@ -137,10 +138,10 @@ pub(crate) fn frame(app: &mut crate::App, ctx: &egui::Context) {
                 start_now(&mut st);
                 // test aid (own data folder only): GRAINEO_REMOTE_PAIR=1 shows a pairing code at once and writes it to
                 // `remote/test-pair-code.txt` of the test folder (screenshots, HTTP tests against the running app)
-                if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var_os("GRAINEO_REMOTE_PAIR").is_some() {
+                if engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var_os("GRAINEO_REMOTE_PAIR").is_some() {
                     if let Some(s) = st.server.as_ref() {
                         let (code, _) = s.start_pairing(Role::Write);
-                        let _ = std::fs::write(s.dir.join("test-pair-code.txt"), &code);
+                        let _ = sysdirs::vfs::write(s.dir.join("test-pair-code.txt"), &code);
                     }
                 }
             }
@@ -178,12 +179,12 @@ pub(crate) fn frame(app: &mut crate::App, ctx: &egui::Context) {
                 app.lib.show_rating(image, stars, flag, label);
                 for e in app.entries.iter_mut().filter(|e| e.image == image) {
                     e.meta.rating = stars;
-                    e.meta.flag = crate::sidecar::Flag::from_i8(flag);
+                    e.meta.flag = engine::meta::Flag::from_i8(flag);
                     e.meta.label = label;
                 }
                 if let Some((_, m)) = app.saved.get_mut(&image) {
                     m.rating = stars;
-                    m.flag = crate::sidecar::Flag::from_i8(flag);
+                    m.flag = engine::meta::Flag::from_i8(flag);
                     m.label = label;
                 }
             }
@@ -245,9 +246,9 @@ fn reuse_doc(p: &Path, d: &rawdev::RawDoc, path: &Path, s: &Settings) -> bool {
 
 impl remote::Hooks for AppHooks {
     fn load_settings(&self, path: &Path, copy: Option<&str>) -> Result<Settings, String> {
-        use crate::image_kind::ImageKind;
+        use engine::image_kind::ImageKind;
         let (s, _, stored) = crate::sidecar::load_entry(path, copy);
-        match crate::image_kind::of(path) {
+        match engine::image_kind::of(path) {
             ImageKind::Other => Err(crate::tr("lässt sich nicht entwickeln").into()),
             // unedited RAW: the start values as on opening (Lightroom handover, otherwise the defaults)
             ImageKind::Raw | ImageKind::Done if !stored => Ok(rawdev::lightroom::initial_settings(&*self.doc(path, &s)?).unwrap_or_default()),
@@ -256,16 +257,16 @@ impl remote::Hooks for AppHooks {
     }
 
     fn white_balance(&self, path: &Path, s: &Settings) -> Option<(f32, f32)> {
-        use crate::image_kind::ImageKind;
-        match crate::image_kind::of(path) {
+        use engine::image_kind::ImageKind;
+        match engine::image_kind::of(path) {
             ImageKind::Raw | ImageKind::Done => self.doc(path, s).ok().map(|d| d.temp_tint(s)),
             _ => None,
         }
     }
 
     fn render(&self, path: &Path, s: &Settings, level: u32) -> Result<image::RgbImage, String> {
-        use crate::image_kind::ImageKind;
-        match crate::image_kind::of(path) {
+        use engine::image_kind::ImageKind;
+        match engine::image_kind::of(path) {
             ImageKind::Raw | ImageKind::Done => crate::large_preview::render_doc(&*self.doc(path, s)?, s, level),
             _ => crate::large_preview::render(path, s, level),
         }
@@ -273,13 +274,13 @@ impl remote::Hooks for AppHooks {
 
     fn save_settings(&self, path: &Path, file: i64, copy: Option<&str>, before: &Settings, after: &Settings) -> Result<(), String> {
         let m = library::store::meta(file, copy).unwrap_or_default();
-        let meta = crate::sidecar::Meta { rating: m.0, flag: crate::sidecar::Flag::from_i8(m.1), label: m.2, ..Default::default() };
+        let meta = engine::meta::Meta { rating: m.0, flag: engine::meta::Flag::from_i8(m.1), label: m.2, ..Default::default() };
         // the history step first: it is written with the settings in the same transaction
         let fields = remote::develop_edit::changed_fields(before, after);
         let hint = crate::history::Hint { kind: library::develop_history::kind::SLIDER, label: serde_json::json!({ "k": "remote", "f": fields }) };
         let cmd = crate::history::Command::new(hint);
         library::store::command_step(file, copy, &crate::history::value(before), &crate::history::value(after), cmd.hint.kind, &cmd.hint.label, cmd.id, false);
-        let result = if crate::image_kind::of(path) == crate::image_kind::ImageKind::Foveon && copy.is_none() {
+        let result = if engine::image_kind::of(path) == engine::image_kind::ImageKind::Foveon && copy.is_none() {
             crate::sidecar::save(path, after, &meta)
         } else {
             crate::raw_app::save_settings(path, copy, after, &meta)
@@ -535,8 +536,8 @@ mod engine_tests {
     /// The browser keeps the last document only while it has the engine of the photo's settings (`RawAdjust::engine`).
     #[test]
     fn the_browser_reopens_a_photo_whose_engine_changed() {
-        let dir = std::env::temp_dir().join(format!("graineo-remote-engine-{}-{}", std::process::id(), library::now()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-remote-engine-{}-{}", sysdirs::process::id(), library::now()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.jpg");
         image::RgbImage::from_pixel(32, 24, image::Rgb([90, 90, 90])).save(&path).unwrap();
         let mut doc = rawdev::RawDoc::open(&path, &|| true).unwrap().unwrap();
@@ -551,6 +552,6 @@ mod engine_tests {
         doc.engine_request = Some("apple:8".into());
         assert!(reuse_doc(&path, &doc, &path, &apple));
         assert!(!reuse_doc(&path, &doc, &path, &auto), "back to automatic: opened again");
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
     }
 }

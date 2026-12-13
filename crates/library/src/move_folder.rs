@@ -358,7 +358,7 @@ pub(crate) fn library_changes_with(db: &Db, root: i64, rel: &str, root_path: &st
 
 /// May we write into `dest`? Creates an empty own file there and removes it again.
 fn write_test(dest: &Path) -> Result<(), String> {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let nanos = sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let p = dest.join(format!(".graineo-write-test-{}-{nanos:x}", std::process::id()));
     match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
         Ok(_) => {
@@ -421,7 +421,7 @@ pub const MAX_DEVELOP: usize = 200;
 /// large preview of an edited photo if it is missing and returns what it did; it is called at most [`MAX_DEVELOP`]
 /// times with `true` (beyond that with `false`: only count). Cancel between photos.
 pub fn prepare(plan: &Plan, cache: &Cache, cancel: &AtomicBool, progress: &dyn Fn(Progress), develop: &dyn Fn(&Photo, bool) -> Developed) -> Result<Prepared, String> {
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let mut out = Prepared::default();
     let levels = [preview::small(), preview::large()];
     let total = plan.photos.len();

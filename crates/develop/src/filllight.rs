@@ -118,7 +118,7 @@ pub fn log_gain_map(lin: &Linear, cal: &Calibration) -> Vec<f32> {
         .par_chunks(3)
         .map(|p| {
             let y = sat * (0.25 * p[0] * g[0] + 0.65 * p[1] * g[1] + 0.10 * p[2] * g[2]);
-            1024.0 * (y.clamp(0.0, 32767.0) + 30.0).ln()
+            log_luma(y)
         })
         .collect();
     gain_from_log_luma(l, lin.width, lin.height)
@@ -133,7 +133,7 @@ pub fn log_gain_map_counts(counts: &Linear) -> Vec<f32> {
     let l: Vec<f32> = counts
         .data
         .par_chunks(3)
-        .map(|p| 1024.0 * ((0.25 * p[0] + 0.65 * p[1] + 0.10 * p[2]).clamp(0.0, 32767.0) + 30.0).ln())
+        .map(|p| log_luma(0.25 * p[0] + 0.65 * p[1] + 0.10 * p[2]))
         .collect();
     gain_from_log_luma(l, counts.width, counts.height)
 }
@@ -144,13 +144,29 @@ pub fn log_gain_map_weights(lin: &Linear, weights: [f32; 3]) -> Vec<f32> {
     let l: Vec<f32> = lin
         .data
         .par_chunks(3)
-        .map(|p| 1024.0 * ((weights[0] * p[0] + weights[1] * p[1] + weights[2] * p[2]).clamp(0.0, 32767.0) + 30.0).ln())
+        .map(|p| log_luma(weights[0] * p[0] + weights[1] * p[1] + weights[2] * p[2]))
         .collect();
     gain_from_log_luma(l, lin.width, lin.height)
 }
 
-fn gain_from_log_luma(l: Vec<f32>, w: usize, h: usize) -> Vec<f32> {
-    let b = pyramid_filter(Plane { w, h, v: l.clone() });
+/// Log luminance of the map (units of ln/1024) from a luminance `y` in counts.
+#[inline]
+pub fn log_luma(y: f32) -> f32 {
+    1024.0 * (y.clamp(0.0, 32767.0) + 30.0).ln()
+}
+
+/// The image-wide parts of the map: surround `b`, deviation `d = l − b`, local spread `s`, its scale `k` and the
+/// middle level `shift`.
+struct Retinex {
+    b: Vec<f32>,
+    d: Vec<f32>,
+    s: Vec<f32>,
+    k: f32,
+    shift: f32,
+}
+
+fn retinex(l: &[f32], w: usize, h: usize) -> Retinex {
+    let b = pyramid_filter(Plane { w, h, v: l.to_vec() });
 
     let mean = l.par_iter().map(|&x| x as f64).sum::<f64>() / l.len() as f64;
     let shift = (mean + ((6761.44 - mean) / 2.0 + 512.0).trunc()) as f32;
@@ -158,11 +174,57 @@ fn gain_from_log_luma(l: Vec<f32>, w: usize, h: usize) -> Vec<f32> {
     let var = pyramid_filter(Plane { w, h, v: d.par_iter().map(|&x| (x * x / 1024.0).min(32767.0)).collect() });
     let s: Vec<f32> = var.v.par_iter().map(|&v| 32.0 * (v.max(0.0) + 64.0).sqrt()).collect();
     let k = 32.0 * (s.par_iter().map(|&x| x as f64).sum::<f64>() / s.len() as f64).sqrt() as f32;
+    Retinex { b: b.v, d, s, k, shift }
+}
+
+fn gain_from_log_luma(l: Vec<f32>, w: usize, h: usize) -> Vec<f32> {
+    let r = retinex(&l, w, h);
     l.par_iter()
-        .zip(&d)
-        .zip(&s)
-        .map(|((&li, &di), &si)| (di * k / si - (li - shift)).clamp(-32767.0, 32767.0))
+        .zip(&r.d)
+        .zip(&r.s)
+        .map(|((&li, &di), &si)| (di * r.k / si - (li - r.shift)).clamp(-32767.0, 32767.0))
         .collect()
+}
+
+/// The map of [`log_gain_map`] as a smooth field on a coarse grid, for pictures of any size and any part of them
+/// (the other cameras' pipeline): per cell the map is linear in the pixel's own log luminance `l`,
+/// `g = (l − b)·k/s − (l − shift) = a·l + c` with `a = k/s − 1` and `c = shift − b·k/s`; `a` and `c` vary as slowly as
+/// the surround and the local spread, so they are computed once on the grid and read bilinearly at every pixel, which
+/// adds its own `l`. The surround is dominated by the coarse pyramid levels, so the field hardly depends on the grid's
+/// size: preview, crops and export read the same field.
+#[derive(Clone, Debug)]
+pub struct FillGrid {
+    pub gw: usize,
+    pub gh: usize,
+    pub a: Vec<f32>,
+    pub c: Vec<f32>,
+}
+
+impl FillGrid {
+    /// From the mean log luminance ([`log_luma`]) of each cell of a `gw × gh` grid.
+    pub fn from_log_luma(l: &[f32], gw: usize, gh: usize) -> Self {
+        let r = retinex(l, gw, gh);
+        let a = r.s.iter().map(|&si| r.k / si - 1.0).collect();
+        let c = r.s.iter().zip(&r.b).map(|(&si, &bi)| r.shift - bi * r.k / si).collect();
+        FillGrid { gw, gh, a, c }
+    }
+
+    /// Log gain at grid position `gx, gy` (cell centres at integers, clamped to the grid) for a pixel of log
+    /// luminance `l`.
+    #[inline]
+    pub fn log_gain(&self, gx: f32, gy: f32, l: f32) -> f32 {
+        let fx = gx.clamp(0.0, (self.gw - 1) as f32);
+        let fy = gy.clamp(0.0, (self.gh - 1) as f32);
+        let (x0, y0) = (fx as usize, fy as usize);
+        let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+        let (x1, y1) = ((x0 + 1).min(self.gw - 1), (y0 + 1).min(self.gh - 1));
+        let lerp = |v: &[f32]| {
+            let top = v[y0 * self.gw + x0] * (1.0 - tx) + v[y0 * self.gw + x1] * tx;
+            let bot = v[y1 * self.gw + x0] * (1.0 - tx) + v[y1 * self.gw + x1] * tx;
+            top * (1.0 - ty) + bot * ty
+        };
+        (lerp(&self.a) * l + lerp(&self.c)).clamp(-32767.0, 32767.0)
+    }
 }
 
 /// Gain factor from log gain `g` for slider value `amount` (−2 … +2).
@@ -381,4 +443,29 @@ fn gauss(v: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
         cur = pass(&cur, false);
     }
     cur
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The grid form read at full resolution is the map itself (a·l + c = (l − b)·k/s − (l − shift)).
+    #[test]
+    fn grid_at_full_resolution_is_the_map() {
+        let (w, h) = (96, 64);
+        let l: Vec<f32> = (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as f32, (i / w) as f32);
+                log_luma(if x > 60.0 { 3000.0 } else { 40.0 + 20.0 * ((x * 0.7).sin() + (y * 0.3).cos()) })
+            })
+            .collect();
+        let map = gain_from_log_luma(l.clone(), w, h);
+        let g = FillGrid::from_log_luma(&l, w, h);
+        for (i, m) in map.iter().enumerate() {
+            let v = g.log_gain((i % w) as f32, (i / w) as f32, l[i]);
+            assert!((v - m).abs() < 0.05 * m.abs().max(20.0), "{i}: {v} vs {m}");
+        }
+        // dark pixels next to the bright part get a positive gain
+        assert!(map[30 * w + 55] > 0.0);
+    }
 }

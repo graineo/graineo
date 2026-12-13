@@ -124,14 +124,14 @@ impl App {
         if self.darkroom_active() {
             self.darkroom.image_only = !self.darkroom.image_only;
         } else if all {
-            let any = self.show_top || self.show_filmstrip || self.show_left || self.show_right;
+            let any = self.show_top || self.show_filmstrip || self.left_open() || self.show_right;
             self.show_top = !any;
             self.show_filmstrip = !any;
-            self.show_left = !any;
+            self.set_left_open(!any);
             self.show_right = !any;
         } else {
-            let any = self.show_left || self.show_right;
-            self.show_left = !any;
+            let any = self.left_open() || self.show_right;
+            self.set_left_open(!any);
             self.show_right = !any;
         }
     }
@@ -147,7 +147,7 @@ impl App {
         if self.darkroom_active() {
             self.darkroom.image_only
         } else {
-            !(self.show_left || self.show_right)
+            !(self.left_open() || self.show_right)
         }
     }
 
@@ -168,7 +168,7 @@ impl App {
         }
         self.show_top = true;
         self.show_filmstrip = true;
-        self.show_left = true;
+        self.set_left_open(true);
         self.show_right = true;
         self.darkroom.image_only = false;
         self.lights = 0;
@@ -313,17 +313,17 @@ mod tests {
     #[test]
     fn modes_toggle_and_always_have_a_way_back() {
         let (ctx, mut a, _lock) = app();
-        let folder = std::env::temp_dir().join(format!("graineo-panelknoepfe-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = sysdirs::temp_dir().join(format!("graineo-panelknoepfe-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&folder).unwrap();
         image::RgbImage::from_pixel(900, 600, image::Rgb([110, 80, 60])).save(folder.join("sample.png")).unwrap();
         a.open_folder_inner(folder.clone());
         a.to_single_image();
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.current.is_none() || a.loading.is_some() {
             a.handle_results(&ctx);
             a.schedule(0.0);
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            assert!(sysdirs::clock::Instant::now() < deadline);
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         frame(&ctx, &mut a);
         assert!(a.tab == crate::Tab::Develop);
@@ -340,7 +340,7 @@ mod tests {
         assert!(!a.show_top && !a.show_filmstrip && a.panels_hidden() && a.needs_way_back());
         frame(&ctx, &mut a);
         a.show_everything(&ctx);
-        assert!(a.show_top && a.show_filmstrip && a.show_left && a.show_right && !a.needs_way_back());
+        assert!(a.show_top && a.show_filmstrip && a.left_open() && a.show_right && !a.needs_way_back());
 
         // lights: normal → dimmed → off → normal; while dimmed the corner button is there
         a.cycle_lights();
@@ -381,7 +381,7 @@ mod tests {
         a.show_everything(&ctx);
         assert!(!a.darkroom.image_only);
         a.darkroom.active = false;
-        let _ = std::fs::remove_dir_all(&folder);
+        let _ = sysdirs::vfs::remove_dir_all(&folder);
 
         // library (1.7): the lights work there too, the grid stays lit
         a.tab = crate::Tab::Library;
@@ -389,6 +389,53 @@ mod tests {
         a.lights = 1;
         assert!(a.lights_usable());
         frame(&ctx, &mut a);
+    }
+
+    /// The left panel keeps its state per view (user 11.12.2026): closed on a photo, the grid keeps it open and the
+    /// next photo opens with it closed; the panel shown follows the view in the same frame, without sliding.
+    #[test]
+    fn left_panel_remembers_grid_and_photo_apart() {
+        let (ctx, mut a, _lock) = app();
+        let folder = sysdirs::temp_dir().join(format!("graineo-left-per-view-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&folder).unwrap();
+        for n in ["a.png", "b.png"] {
+            image::RgbImage::from_pixel(600, 400, image::Rgb([110, 80, 60])).save(folder.join(n)).unwrap();
+        }
+        a.open_folder_inner(folder.clone());
+        a.to_grid();
+        frame(&ctx, &mut a);
+        assert!(a.in_grid() && a.left_open());
+        let open_w = a.panel_rects[2].expect("left panel drawn").width();
+
+        // into a photo: open as in the grid; F7 there closes it for photos only
+        a.to_single_image();
+        frame(&ctx, &mut a);
+        assert!(a.left_open());
+        a.set_left_open(false);
+        frame(&ctx, &mut a);
+        assert!(!a.left_open());
+
+        // back to the grid: open as it was there, at full width in the first frame (no slide)
+        a.to_grid();
+        assert!(a.left_open());
+        frame(&ctx, &mut a);
+        assert_eq!(a.panel_rects[2].map(|r| r.width()), Some(open_w));
+
+        // the next photo: closed again
+        a.to_single_image();
+        assert!(!a.left_open());
+
+        // closing it in the grid leaves the photo view's state alone
+        a.to_grid();
+        a.set_left_open(false);
+        a.to_single_image();
+        a.set_left_open(true);
+        a.to_grid();
+        assert!(!a.left_open());
+        a.to_single_image();
+        assert!(a.left_open());
+        assert_eq!(a.left, crate::panel_memory::LeftPanel { grid: false, photo: true, darkroom: true });
+        let _ = sysdirs::vfs::remove_dir_all(&folder);
     }
 }
 

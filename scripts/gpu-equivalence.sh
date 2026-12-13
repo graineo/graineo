@@ -6,8 +6,20 @@
 #
 # Usage: scripts/gpu-equivalence.sh metal|lavapipe|vulkan|dx12 [extra cargo test args]
 #
+# TOPIQ-IAA on the card (library, aesthetic::topiq_gpu): GRAINEO_TOPIQ_NET=<topiq-iaa.safetensors> (the converted network
+#   of the module), optional GRAINEO_TOPIQ_PHOTOS=<dir of person-free photos, at least 50>; without the network the test
+#   is listed as skipped (no GPU skip).
+# OneFormer scene classes on the card (library, oneformer_gpu): GRAINEO_TEST_ONEFORMER=<oneformer-ade20k-swin-tiny
+#   .safetensors or the downloaded pytorch_model.bin>, optional GRAINEO_TEST_SCENE_PHOTOS=<dir of person-free photos>
+#   (else a synthetic scene); without the network the test is listed as skipped (no GPU skip).
+# Network block on the card (nn_gpu, tests/kernels.rs: every kernel against a processor reference, part of the main
+#   run; needs no data).
+# Neural denoising on the card (rawdev, tests/ai_denoise_gpu_equivalence.rs, part of the rawdev run):
+#   GRAINEO_AI_DENOISE_NET=<model_linear.onnx> (module ai-denoise), optional GRAINEO_TEST_AI_PHOTOS=<raw>:<raw>… (person-free
+#   RAWs, full resolution) and GRAINEO_TEST_AI_OUT=<dir> (100 % crops for the eye); without the network the test is
+#   listed as skipped (no GPU skip).
 # Photos (optional, tests that need them fail as "skipped" without them):
-#   GRAINEO_EQ_PHOTOS=<dir>   X3F → Merrill photos, *.png (16-bit developed bases) → look photos, first .RAF → GRAINEO_TEST_RAF
+#   GRAINEO_EQ_PHOTOS=<dir>   X3F → Merrill photos (SDQ_*/SDQH_*/DP?Q* → Quattro photos), *.png (16-bit developed bases) → look photos, first .RAF → GRAINEO_TEST_RAF
 #   or set GRAINEO_TEST_LOOK_PHOTOS / GRAINEO_TEST_MERRILL_PHOTOS / GRAINEO_TEST_QUATTRO_PHOTOS / GRAINEO_TEST_RAF yourself.
 # Build: CARGO_TARGET_DIR is honoured; set CARGO_PROFILE_RELEASE_* for a fast profile. CARGO_WRAPPER (e.g. a build
 # lock script) is put in front of cargo when set. Output: $EQ_OUT (default: <tmp>/gpu-equivalence-<backend>).
@@ -15,7 +27,7 @@
 # Windows (not tested yet), from Git Bash:  scripts/gpu-equivalence.sh dx12   (or vulkan)
 # PowerShell equivalent:
 #   $env:WGPU_BACKEND="dx12"; $env:GRAINEO_GPU_EQUIVALENCE="dx12"; $env:GRAINEO_DATA_DIR="$env:TEMP\graineo-eq";
-#   cargo test --release -p pools -p develop -p rawdev -p masks --features develop/spp-gpu -- --nocapture --test-threads=1 2>&1 | Tee-Object eq.log
+#   cargo test --release -p pools -p nn_gpu -p develop -p rawdev -p masks --features develop/spp-gpu -- --nocapture --test-threads=1 2>&1 | Tee-Object eq.log
 #   then check eq.log: one "gpu-equivalence adapter:" line, no "FAILED", no "skipped".
 set -u -o pipefail
 
@@ -49,23 +61,40 @@ elif [ "$wgpu" = vulkan ] && [ "$(uname)" = Darwin ]; then
   features+=(--features pools/vulkan-portability)
 fi
 
+# a photo variable is only set when a matching file exists: an empty value would make the tests fail instead of
+# skipping themselves; variables set by the caller win
+set_photos() { # <variable> <colon-separated paths>
+  [ -n "$2" ] && [ -z "${!1:-}" ] && export "$1=$2"
+  return 0
+}
 if [ -n "${GRAINEO_EQ_PHOTOS:-}" ]; then
-  x3f=$(ls "$GRAINEO_EQ_PHOTOS"/*.[xX]3[fF] 2>/dev/null | paste -sd: -)
+  all_x3f=$(ls "$GRAINEO_EQ_PHOTOS"/*.[xX]3[fF] 2>/dev/null)
+  # Quattro files (sd Quattro SDQ_*, SDQH_*, dp Quattro DP?Q*) go to the Quattro tests, the rest to the Merrill tests
+  quattro=$(printf '%s\n' "$all_x3f" | grep -E '/(SDQH?_|DP[0-3]Q)[^/]*$' | paste -sd: -)
+  x3f=$(printf '%s\n' "$all_x3f" | grep -vE '/(SDQH?_|DP[0-3]Q)[^/]*$' | grep . | paste -sd: -)
   png=$(ls "$GRAINEO_EQ_PHOTOS"/*.png 2>/dev/null | paste -sd: -)   # look tests take developed 16-bit PNGs
   raf=$(ls "$GRAINEO_EQ_PHOTOS"/*.[rR][aA][fF] 2>/dev/null | head -1)
-  : "${GRAINEO_TEST_MERRILL_PHOTOS:=$x3f}" "${GRAINEO_TEST_LOOK_PHOTOS:=$png}" "${GRAINEO_TEST_RAF:=$raf}" "${GRAINEO_TEST_MERRILL_FILE:=${x3f%%:*}}"
-  export GRAINEO_TEST_MERRILL_PHOTOS GRAINEO_TEST_LOOK_PHOTOS GRAINEO_TEST_RAF GRAINEO_TEST_MERRILL_FILE
+  set_photos GRAINEO_TEST_MERRILL_PHOTOS "$x3f"
+  set_photos GRAINEO_TEST_MERRILL_FILE "${x3f%%:*}"
+  set_photos GRAINEO_TEST_QUATTRO_PHOTOS "$quattro"
+  set_photos GRAINEO_TEST_LOOK_PHOTOS "$png"
+  set_photos GRAINEO_TEST_RAF "$raf"
 fi
 
 echo "backend $backend (WGPU_BACKEND=$wgpu), log $log"
 start=$(date +%s)
 cd "$root"
-args=(--release -j "${JOBS:-4}" --no-fail-fast -p pools -p develop -p rawdev -p masks ${features[@]+"${features[@]}"} "$@")
+args=(--release -j "${JOBS:-4}" --no-fail-fast -p pools -p nn_gpu -p develop -p rawdev -p masks ${features[@]+"${features[@]}"} "$@")
 # build through the wrapper, run without it: a wrapper that is a shell script passes through /bin/bash, and macOS
 # strips DYLD_* from protected binaries, so the test programs would not find the Vulkan loader
 ${CARGO_WRAPPER:-} cargo test "${args[@]}" --no-run >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; echo "build failed" >&2; exit 1; }
 cargo test "${args[@]}" -- --nocapture --test-threads="${TEST_THREADS:-2}" >"$log" 2>&1
 status=$?
+# TOPIQ and OneFormer on the card (test programs of the library; the whole library test suite is not GPU work)
+topiq=(--release -j "${JOBS:-4}" -p library --test topiq_gpu_equivalence --test oneformer_gpu_equivalence)
+case " ${features[*]} " in *" pools/vulkan-portability "*) topiq+=(--features pools/vulkan-portability) ;; esac
+${CARGO_WRAPPER:-} cargo test "${topiq[@]}" --no-run >>"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; echo "build failed" >&2; exit 1; }
+cargo test "${topiq[@]}" -- --nocapture --test-threads=1 >>"$log" 2>&1 || status=1
 secs=$(( $(date +%s) - start ))
 
 adapters=$(grep -h '^gpu-equivalence adapter:' "$log" | sort -u)
@@ -78,6 +107,8 @@ processor_only='feature spp-gpu on'
 skipped=$(printf '%s\n' "$skip_all" | grep -v "$processor_only" | grep -iE 'graphics card|gpu|card|LOOK_PHOTOS|MERRILL_PHOTOS|QUATTRO_PHOTOS|TEST_RAF' || true)
 other_skips=$(printf '%s\n' "$skip_all" | grep -v "$processor_only" | grep -viE 'graphics card|gpu|card|LOOK_PHOTOS|MERRILL_PHOTOS|QUATTRO_PHOTOS|TEST_RAF' | grep . || true)
 other_skips=$(printf '%s\n%s\n' "$other_skips" "$(printf '%s\n' "$skip_all" | grep "$processor_only" || true)" | grep . || true)
+# tests that do not apply to this device (e.g. Merrill card way on 128 MiB bindings): listed, not errors
+not_applicable=$(grep -h 'not applicable' "$log" | sort | uniq -c || true)
 nfail=$(printf '%s' "$failed" | grep -c . || true)
 nskip=$(printf '%s' "$skipped" | grep -c . || true)
 {
@@ -86,6 +117,7 @@ nskip=$(printf '%s' "$skipped" | grep -c . || true)
   echo "passed: $passed  failed: $nfail  skip messages: $nskip"
   [ -n "$failed" ] && { echo "--- failed"; echo "$failed"; }
   [ -n "$skipped" ] && { echo "--- skipped GPU tests (counted as errors)"; echo "$skipped"; }
+  [ -n "$not_applicable" ] && { echo "--- not applicable on this device (info only)"; echo "$not_applicable"; }
   [ -n "$other_skips" ] && { echo "--- other tests without sample files (not GPU, info only)"; echo "$other_skips"; }
 } | tee "$summary"
 

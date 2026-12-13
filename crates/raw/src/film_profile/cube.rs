@@ -7,7 +7,8 @@
 //! `DOMAIN_MIN/MAX`. With both tables `DOMAIN_*` belongs to the curve and the 3D table expects the curve's output
 //! in 0…1 (unless it has its own `LUT_3D_INPUT_RANGE`). Unknown keywords are ignored.
 use super::{manager, FilmProfile, Look, Source};
-use std::{fs::File, io::Read, path::Path};
+use std::{io::Read, path::Path};
+use sysdirs::vfs::File;
 
 struct Cube {
     /// 3D edge length (0 = no 3D table)

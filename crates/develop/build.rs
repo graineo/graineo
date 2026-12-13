@@ -1,6 +1,8 @@
 //! Packs the spektrafilm film data (profiles, luts, filters) into one deflate stream that `film.rs` embeds as the
 //! last fallback when no data folder is found next to the program. Reproducible: files in sorted order, no
 //! timestamps, fixed compression level; no network.
+// build scripts run on the build machine: std::fs is right here (platform facades are for the engine code)
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -21,6 +23,13 @@ fn main() {
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let data = manifest.join("../../third_party/spektrafilm-rs/data");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("film_data.bin");
+    // GRAINEO_FILM_EMBED=0: an empty stream (packages of the web version: the interface cannot use the data, the
+    // engine reads them on demand from a folder the page serves, `GRAINEO_FILM_DATA`; crates/web-app/scripts/build.sh)
+    println!("cargo:rerun-if-env-changed=GRAINEO_FILM_EMBED");
+    if std::env::var("GRAINEO_FILM_EMBED").is_ok_and(|v| v == "0") {
+        std::fs::write(&out, []).unwrap();
+        return;
+    }
     let mut files = Vec::new();
     for sub in ["profiles", "luts", "filters"] {
         println!("cargo:rerun-if-changed={}", data.join(sub).display());

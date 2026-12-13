@@ -674,7 +674,7 @@ fn fast_nlm_cpu(
 
     // OpenCV runs the invoker under `parallel_for_(Range(0, rows))`; mirror
     // that with rayon row bands. wasm32 has no thread pool, so run serially.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(x3f_rayon)]
     {
         use rayon::prelude::*;
         let threads = rayon::current_num_threads().max(1);
@@ -688,7 +688,7 @@ fn fast_nlm_cpu(
                 ctx.process_rows(row_from, row_from + nrows as i32 - 1, chunk);
             });
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(not(x3f_rayon))]
     {
         ctx.process_rows(0, rows as i32 - 1, &mut out.data);
     }
@@ -703,14 +703,14 @@ fn fast_nlm_cpu(
 
 /// Independent rows keep their existing arithmetic order. WASM remains serial.
 fn for_rows_mut<T: Send>(data: &mut [T], stride: usize, f: impl Fn(usize, &mut [T]) + Sync + Send) {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(x3f_rayon)]
     {
         use rayon::prelude::*;
         data.par_chunks_mut(stride)
             .enumerate()
             .for_each(|(row, data)| f(row, data));
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(not(x3f_rayon))]
     for (row, data) in data.chunks_mut(stride).enumerate() {
         f(row, data);
     }

@@ -144,15 +144,15 @@ pub fn click_available() -> bool {
 pub(crate) fn guarded<T>(what: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
         let text = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default();
-        crate::log(&format!("{what}: panic {text}"));
+        engine::log(&format!("{what}: panic {text}"));
         Err(crate::tr("interner Fehler").to_string())
     })
 }
 
 /// Starts `work` on its own thread; if no thread can be started, `failed` gets the error at once.
 pub(crate) fn spawn_job(name: &str, work: impl FnOnce() + Send + 'static, failed: impl FnOnce(String)) {
-    if let Err(e) = std::thread::Builder::new().name(name.into()).spawn(work) {
-        crate::log(&format!("{name}: no thread: {e}"));
+    if let Err(e) = sysdirs::thread::Builder::new().name(name.into()).spawn(work) {
+        engine::log(&format!("{name}: no thread: {e}"));
         failed(crate::tr("interner Fehler").to_string());
     }
 }
@@ -219,33 +219,37 @@ pub fn start_click(ctx: &egui::Context, path: &Path, settings: &Settings, points
     let (path, settings, ctx) = (path.to_path_buf(), settings.clone(), ctx.clone());
     let failed_path = path.clone();
     let work = move || {
-        library::platform::set_priority(library::platform::Priority::UserInitiated);
+        pools::platform::set_priority(pools::platform::Priority::UserInitiated);
         let dir = library::module::folder(&library::module::MOBILESAM);
-        let started = std::time::Instant::now();
+        let started = sysdirs::clock::Instant::now();
         let r = guarded("click selection", || -> ClickResult {
             let enc = match cached {
                 Some(e) => e,
                 None => {
-                    let t = std::time::Instant::now();
+                    let t = sysdirs::clock::Instant::now();
                     let s = Settings { local: None, ..settings.clone() };
                     let (img, _) = crate::large_preview::render_mask_space(&path, &s)?;
                     let rgb = image::RgbImage::from_raw(img.width as u32, img.height as u32, img.to_rgb8()).ok_or("image size")?;
                     let developed = t.elapsed().as_secs_f32();
-                    let t = std::time::Instant::now();
+                    let t = sysdirs::clock::Instant::now();
+                    let loads = segment::model_cache::loads();
                     let e = Arc::new(segment::sam::encode_steps(&dir, &rgb, &mut ticket.model_step(progress::ENCODE))?);
-                    crate::log(&format!("click selection {}: develop {developed:.2} s, encode {:.2} s", path.display(), t.elapsed().as_secs_f32()));
+                    let loaded = crate::depth_ui::model_load_note(loads);
+                    engine::log(&format!("click selection {}: develop {developed:.2} s, encode {:.2} s ({loaded})", path.display(), t.elapsed().as_secs_f32()));
                     *ENCODED.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.clone(), e.clone()));
                     e
                 }
             };
             ticket.step(progress::DECODE)?;
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
+            let loads = segment::model_cache::loads();
             let w = segment::sam::decode_prompt(&dir, &enc, &points, rect)?;
-            crate::log(&format!("click selection: {} points decoded in {:.2} s", points.len(), t.elapsed().as_secs_f32()));
+            let loaded = crate::depth_ui::model_load_note(loads);
+            engine::log(&format!("click selection: {} points decoded in {:.2} s ({loaded})", points.len(), t.elapsed().as_secs_f32()));
             Ok((w, enc.width, enc.height, started.elapsed().as_secs_f32()))
         });
         if let Err(e) = &r {
-            crate::log(&format!("click selection {}: {e}", path.display()));
+            engine::log(&format!("click selection {}: {e}", path.display()));
         }
         if let Some(c) = CLICK.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|c| c.0 == path) {
             c.2 = Some(r);
@@ -336,10 +340,10 @@ pub(crate) fn store(data: Arc<RasterData>, path: &Path, basis: serde_json::Value
     use std::sync::atomic::Ordering;
     let path = path.to_path_buf();
     STORING.fetch_add(1, Ordering::SeqCst);
-    let spawned = std::thread::Builder::new().name("mask-raster-store".into()).spawn(move || {
-        library::platform::set_priority(library::platform::Priority::Utility);
+    let spawned = sysdirs::thread::Builder::new().name("mask-raster-store".into()).spawn(move || {
+        pools::platform::set_priority(pools::platform::Priority::Utility);
         if let Err(e) = store_now(&data, &path, &basis) {
-            crate::log(&format!("mask raster not stored: {e}"));
+            engine::log(&format!("mask raster not stored: {e}"));
             set_message(&path, e);
         }
         STORING.fetch_sub(1, Ordering::SeqCst);
@@ -428,10 +432,10 @@ pub fn start(ctx: &egui::Context, kind: segment::Kind, path: &Path, settings: &S
     let (path, settings, ctx) = (path.to_path_buf(), settings.clone(), ctx.clone());
     let failed_path = path.clone();
     let work = move || {
-        library::platform::set_priority(library::platform::Priority::UserInitiated);
+        pools::platform::set_priority(pools::platform::Priority::UserInitiated);
         let r = guarded("subject mask", || analyse(&path, &settings, kind, Some(&ticket)));
         if let Err(e) = &r {
-            crate::log(&format!("subject mask {}: {e}", path.display()));
+            engine::log(&format!("subject mask {}: {e}", path.display()));
         }
         if let Some(j) = JOB.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|j| j.path == path) {
             j.result = Some(r);
@@ -459,7 +463,7 @@ static WARM: [std::sync::atomic::AtomicBool; 2] = [std::sync::atomic::AtomicBool
 /// Develop the photo in the mask space (without local corrections), analyse it upright and turn the result back.
 /// `ticket`: names the steps and stops between them when cancelled.
 pub fn analyse(path: &Path, settings: &Settings, kind: segment::Kind, ticket: Option<&progress::Ticket>) -> Result<Analysis, String> {
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let s = Settings { local: None, ..settings.clone() };
     let (img, camera) = crate::large_preview::render_mask_space(path, &s)?;
     let (w, h) = (img.width, img.height);
@@ -483,7 +487,7 @@ pub fn analyse(path: &Path, settings: &Settings, kind: segment::Kind, ticket: Op
         };
         p.step(if warm.load(std::sync::atomic::Ordering::Relaxed) { searching } else { progress::LOAD })?;
     }
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let found = segment::analyse(&upright, kind)?;
     warm.store(true, std::sync::atomic::Ordering::Relaxed);
     let analysed = t.elapsed().as_secs_f32();
@@ -503,7 +507,7 @@ pub fn analyse(path: &Path, settings: &Settings, kind: segment::Kind, ticket: Op
             out
         })
         .collect();
-    crate::log(&format!("subject mask {}: {:?}, {} instances, develop {developed:.2} s, analysis {analysed:.2} s", path.display(), kind, found.masks.len()));
+    engine::log(&format!("subject mask {}: {:?}, {} instances, develop {developed:.2} s, analysis {analysed:.2} s", path.display(), kind, found.masks.len()));
     Ok(Analysis { kind, width: mw, height: mh, masks, seconds: (developed, analysed) })
 }
 

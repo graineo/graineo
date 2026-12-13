@@ -24,7 +24,8 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 /// A request to tune again.
 struct Want {
@@ -39,6 +40,29 @@ struct Want {
 }
 
 static WANT: Mutex<Option<Want>> = Mutex::new(None);
+
+/// A tuning on its way to the engine (`Job::MergeAutoTone`): what was decided when it was sent; `values` once the
+/// answer is there (`None` inside: the document had no values).
+#[derive(Clone)]
+struct Tune {
+    index: usize,
+    file: i64,
+    /// result the values are computed for
+    key: String,
+    settings: hdr::Settings,
+    auto: hdr::AutoTone,
+    switched: bool,
+    values: Option<Option<[f32; 5]>>,
+}
+
+static TUNE: Mutex<Option<Tune>> = Mutex::new(None);
+
+/// Answer of `Job::MergeAutoTone` (the values of the automatic tone for result `key` of the merged photo `file`).
+pub(crate) fn tune_arrived(file: i64, key: String, values: Option<[f32; 5]>) {
+    if let Some(t) = TUNE.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|t| t.file == file && t.key == key) {
+        t.values = Some(values);
+    }
+}
 /// Recipe settings to store once the mouse button is up (a slider being dragged stores once).
 static SAVE: Mutex<Option<(i64, hdr::Settings)>> = Mutex::new(None);
 /// Newest automatic tone per merged photo in this session (the open document keeps the recipe it was opened with).
@@ -153,7 +177,7 @@ pub(crate) fn tune_unseen(file: i64) -> Option<crate::Settings> {
     crate::hdr_paint::recipe_changed();
     // (the app may hold the photo's settings in memory already – the list of a folder, the photo at hand)
     crate::hdr_ui::push(crate::hdr_ui::Event::Tuned { file, tone: v });
-    crate::log(&format!("hdr: automatic tone {:.0} % → {v:?} (not shown)", auto.strength * 100.0));
+    engine::log(&format!("hdr: automatic tone {:.0} % → {v:?} (not shown)", auto.strength * 100.0));
     Some(s)
 }
 
@@ -223,10 +247,28 @@ impl crate::App {
             }
         }
         let follow = FOLLOW.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let Some((index, doc)) = self.shown_merged() else { return };
-        let Some(m) = doc.merged.as_ref() else { return };
+        let Some((index, m)) = self.shown_merged() else { return };
+        let m = m.clone();
+        let Some(id) = self.current.as_ref().filter(|c| c.loaded.previews.foreign).map(|c| c.loaded.doc()) else { return };
         if index >= self.entries.len() {
             return;
+        }
+        // the engine's values for a tuning asked for (`Job::MergeAutoTone`): applied now, for the photo still shown
+        // with the same result; while they are on their way nothing else is decided
+        {
+            let mut g = TUNE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(t) = g.as_ref().filter(|t| t.values.is_some() || t.file != m.source.file || t.key != m.source.key || t.index != index) {
+                let t = t.clone();
+                *g = None;
+                drop(g);
+                if let (Some(Some(v)), true) = (t.values, t.file == m.source.file && t.key == m.source.key && t.index == index) {
+                    self.apply_tune(ctx, index, t.file, m.source.settings.auto_tone.map(|a| a.strength), t.settings, t.auto, v, false, t.switched, down);
+                }
+                return;
+            }
+            if g.is_some() {
+                return;
+            }
         }
         let file = m.source.file;
         if let Some(from) = follow {
@@ -264,7 +306,7 @@ impl crate::App {
         let fusion = settings.output != hdr::fusion::Output::Linear;
         let switched = asked.is_some_and(|a| a.1);
         let now = tone_of(&self.entries[index].settings);
-        let Some(mut auto) = settings.auto_tone else { return };
+        let Some(auto) = settings.auto_tone else { return };
         let v = if fusion {
             // only the switch to fusion takes the automatic values back (a photo opened with fusion stays as it is)
             if !switched || !take_back(settings.auto_tone, now) {
@@ -275,11 +317,21 @@ impl crate::App {
             if decide(settings.auto_tone, asked.map(|a| a.0), now) != Decision::Tune {
                 return;
             }
-            let Some(v) = doc.auto_tone_hdr(&self.entries[index].settings, auto.strength) else { return };
-            v
+            // the values from the engine's document (`JobResult::MergeAutoTone`), applied when they arrive
+            *TUNE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Tune { index, file, key: m.source.key.clone(), settings: settings.clone(), auto, switched, values: None });
+            self.worker.send(engine::jobs::Job::MergeAutoTone { id, file, key: m.source.key.clone(), settings: self.entries[index].settings.clone(), strength: auto.strength });
+            return;
         };
+        self.apply_tune(ctx, index, file, m.source.settings.auto_tone.map(|a| a.strength), settings, auto, v, fusion, switched, down);
+    }
+
+    /// Set the values `v` of the automatic tone (fusion: neutral) on the open merged photo: one history step, the
+    /// recipe stored once the mouse button is up.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_tune(&mut self, ctx: &egui::Context, index: usize, file: i64, opened_strength: Option<f32>, mut settings: hdr::Settings, mut auto: hdr::AutoTone, v: [f32; 5], fusion: bool, switched: bool, down: bool) {
+        let now = tone_of(&self.entries[index].settings);
         if v != now {
-            let before = committed(file).or(m.source.settings.auto_tone.map(|a| a.strength)).unwrap_or(auto.strength);
+            let before = committed(file).or(opened_strength).unwrap_or(auto.strength);
             let h = crate::history::Hint::merge_tone([before, auto.strength], [fusion != switched, fusion]);
             crate::history::hint(index, h.clone());
             *HOLD.lock().unwrap_or_else(|e| e.into_inner()) = down.then_some((index, h));
@@ -290,9 +342,9 @@ impl crate::App {
         remember(file, settings.auto_tone);
         crate::hdr_paint::adopt_auto(ctx, file, settings.auto_tone);
         if fusion {
-            crate::log(&format!("hdr: automatic tone taken back for the fusion (was {now:?})"));
+            engine::log(&format!("hdr: automatic tone taken back for the fusion (was {now:?})"));
         } else {
-            crate::log(&format!("hdr: automatic tone {:.0} % → {v:?}", auto.strength * 100.0));
+            engine::log(&format!("hdr: automatic tone {:.0} % → {v:?}", auto.strength * 100.0));
         }
         *SAVE.lock().unwrap_or_else(|e| e.into_inner()) = Some((file, settings));
     }
@@ -325,7 +377,7 @@ impl crate::App {
         settings.auto_tone = auto;
         remember(file, auto);
         commit(file, strength);
-        crate::log(&format!("hdr: history step → strength {:.0} %, output {}", strength * 100.0, if fusion { "fusion" } else { "linear" }));
+        engine::log(&format!("hdr: history step → strength {:.0} %, output {}", strength * 100.0, if fusion { "fusion" } else { "linear" }));
         if switch {
             SAVE.lock().unwrap_or_else(|e| e.into_inner()).take_if(|(f, _)| *f == file);
             self.merge_restore_recipe(ctx, output, auto);

@@ -8,25 +8,32 @@ license.workspace = true
 [dependencies]
 rayon = "1"
 # GPU buffers filled without a panic (gpu::buffer_init); same wgpu as develop, rawdev and masks
-wgpu = { version = "31", features = ["wgsl"] }
+# wgpu without its WebGPU backend (default features minus "webgpu", same backends natively): its browser types are
+# not Send with wasm threads; the GPU compute paths are off on WebAssembly anyway
+wgpu = { version = "31", default-features = false, features = ["std", "dx12", "metal", "gles", "vulkan", "wgsl"] }
 # listing the adapters once at the start (adapter_select)
 pollster = "0.4"
 # resident images and stages (gpu_image, gpu_stage)
 bytemuck = "1.25"
-# cache folder of the driver's pipeline cache (gpu_device::pipeline_cache)
+# platform facades (files, time, threads): sysdirs::{vfs, clock, thread}; cache folder of the driver's pipeline
+# cache (gpu_device::pipeline_cache)
 sysdirs = { path = "../sysdirs" }
 
 # physical memory (GPU only when a job fits a share of it, see gpu::gpu_fits_memory)
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# WebAssembly (probe of a browser version): wgpu types are only Send/Sync there with this feature (single-threaded
+# builds); the GPU compute paths stay switched off on wasm (pools::gpu_allowed)
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["std", "dx12", "metal", "gles", "vulkan", "wgsl", "fragile-send-sync-non-atomic-wasm"] }
 # failed Metal command buffers and the card memory of a device (patched wgpu-hal, third_party/wgpu-hal/MODIFICATIONS.md),
 # see gpu::gpu_errors and gpu_device::card_memory
 [target.'cfg(target_os = "macos")'.dependencies]
 wgpu-hal = { version = "31", features = ["metal"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 wgpu-hal = { version = "31", features = ["dx12", "vulkan"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]

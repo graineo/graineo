@@ -584,6 +584,49 @@ leaves the step out):
   (`parse::MAX_PIXELS`, the same ceiling as graineo's image reader) are rejected as invalid data before allocating.
   `Input::read_alloc` was already bounded by the remaining section bytes and `MAX_ALLOCATION` (1 GiB); unchanged.
 
+## `fopen` on WebAssembly (December 2026)
+
+- 2026-12-03 (graineo, probe of a browser version): `crates/x3f-sys/src/sysabi.rs`: the wasm32 shim's `fopen`
+  no longer always returns NULL. It reads the whole file (read modes only) through a file source the host program
+  sets once (`set_file_source`, a `fn(&Path) -> Option<Vec<u8>>`), else `std::fs::read` (WASI), into the same
+  in-memory cursor `fmemopen` uses. Path-based callers (`Reader::open`, `prepare_scene_linear`) thus work on wasm32
+  without changes. Native builds are unchanged (the shim is wasm32 only).
+- 2026-12-03 (graineo, probe of a browser version): `crates/x3f-sys/src/spp_denoise/pixmap.rs`, `Window::filter`
+  (bilateral filter, the hot loop of the noise reduction): the three `mul_add` calls go through `fma64`/`fma32`.
+  WebAssembly has no FMA instruction; the exact software fallback (`fma`/`fmaf` with `scalbn`) took about 77 % of the
+  single-threaded wasm time. Only with `--cfg graineo_wasm_fast_fma` on wasm32 they are unfused (`f32` through an
+  exact `f64` product); measured: same checksum of the base on two Merrill photos, 2.1× faster. Without the cfg, and
+  on every native build, unchanged (`mul_add`); `Cargo.toml` declares the cfg for `check-cfg`.
+- 2026-12-03 (graineo, probe of a browser version): `crates/x3f-sys/build.rs` sets `cfg(x3f_rayon)` natively and on
+  wasm32 with the `atomics` target feature (threads); the rayon loops of `process/spp.rs` (SPP tiles),
+  `spp_denoise/tiling.rs`, `spp_denoise/residual.rs`, `denoise.rs` and `denoise/bm3d.rs` use it instead of
+  `not(target_arch = "wasm32")`, so a threaded wasm build runs them in parallel. Native builds and single-threaded
+  wasm unchanged.
+- 2026-12-04 (graineo, web version): new module `crates/x3f-sys/src/wasm_fma.rs`; every `mul_add` of the Merrill
+  processing path (`cr_offset.rs`, `float_front.rs`, `merrill.rs`, `merrill_mono.rs`, `spp_denoise.rs` and its
+  submodules, `process.rs`, `process/spp.rs`, `color_modes.rs`, `spatial_gain.rs`) calls the trait method `fma` of its
+  group instead, re-exported by `x3f-core` as `wasm_fma`. Natively it is `mul_add` (bit-identical). On wasm32 with
+  `--cfg graineo_wasm_fast_fma` it is unfused (`f64`: `a * b + c`; `f32` through an exact `f64` product; with the
+  `relaxed-simd` target feature the relaxed multiply-add), `--cfg 'graineo_wasm_unfused="<group>"'` limits that to
+  groups, `--cfg graineo_wasm_fma_select` chooses them at run time (measurement). Replaces `fma64`/`fma32` of
+  `spp_denoise/pixmap.rs`.
+- 2026-12-04 (graineo, web version): `crates/x3f-sys/build.rs` also sets `cfg(x3f_rayon)` for targets ending in
+  `-threads` (wasm32-wasip1-threads does not list `atomics` in `CARGO_CFG_TARGET_FEATURE`; before this the SPP tiles
+  ran sequentially in the threaded browser build).
+- 2026-12-04 (graineo, web version): new module `crates/x3f-sys/src/web_simd/` (`bilateral.rs`, `cr_offset.rs`):
+  SIMD forms of single stages for the WebAssembly packages only, compiled with `cfg(x3f_web_simd)`, which `build.rs`
+  sets for wasm32 with `simd128` and `--cfg graineo_wasm_fast_fma` (never natively). The stage picks them in one place
+  each: `spp_denoise/pixmap.rs` (`Window::filter`, which became `pub(crate)` with its fields; only with the
+  `relaxed-simd` target feature; opt-out
+  `--cfg graineo_wasm_scalar_bilateral`) and
+  `cr_offset.rs` (`correct`). `cr_offset.rs` was split without changing its arithmetic: the per-patch body of
+  `run_patches_parallel` is now `patch_contribution` (taking the fit as a function, natively the scalar
+  `fit_statistics`), the ordered accumulation `accumulate`; `calculate_pinv`, `polynomial_basis` are `pub(crate)`.
+  Native results unchanged (graineo `scripts/check.sh` "CHECK PASSED").
+- 2026-12-05 (graineo, web version): `crates/x3f-sys/src/load.rs`, `load_raw_decoded`: frees through
+  `crate::sysabi::free` like the rest of the file (natively `libc::free` itself), so the crate compiles for
+  wasm32-unknown-unknown again.
+
 ## Merrill base: one decoder, kept preparation and tile stand (December 2026)
 
 - 2026-12-04 (graineo): one entry for the SPP working image. `crates/x3f-sys/src/process.rs`: `spp_base(x3f,
@@ -705,6 +748,22 @@ leaves the step out):
   `merrill_gain_parts`, `color_mode_base_calibration`, the render tables, `camf_find_by_name`, `Fits`, …).
   `cr_offset/moments.rs` test: x3fuse-core's own despeckle strength instead of the SPP-calibrated one. Purely
   structural, results bit-identical (`check.sh`, spphash).
+
+## Web version after the crate split of 1.9.0 (December 2026)
+
+- graineo, web version (merge of 1.9.0 into the web branch): `wasm_fma` moved from `x3f-sys/src/wasm_fma.rs` to
+  `x3f-base/src/wasm_fma.rs` (the crate under all SPP crates); `x3f-sys` and `x3f-spp-denoise` re-export it as
+  `crate::wasm_fma`, `x3f-spp` uses `x3f_sys::wasm_fma`. The `mul_add` calls that 1.9.0 added on the Merrill path
+  (`cr_offset.rs`, `cr_offset/moments.rs`, `x3f-spp-denoise/src/color_dq.rs`, the scalar path of `bilateral_simd.rs`)
+  go through their group as well. Natively `mul_add` itself: bit-identical.
+- graineo, web version: `x3f-spp-denoise/build.rs` and `x3f-spp/build.rs` set `cfg(x3f_rayon)` with the rule of
+  `x3f-sys/build.rs` (natively always): the rayon loops that moved into these crates (`tiling.rs`, `residual.rs`,
+  `render.rs`) carry that cfg, without the build scripts they would have run sequentially. `x3f-spp-denoise/build.rs`
+  also sets `cfg(x3f_web_simd)` (wasm32 + simd128 + `graineo_wasm_fast_fma`, never natively).
+- graineo, web version: `web_simd` moved to `x3f-spp-denoise/src/web_simd/` (only `bilateral.rs`; `pixmap::Window` and
+  its fields are `pub(crate)` again, `Window::filter` picks the SIMD form with the `relaxed-simd` target feature).
+  The web SIMD form of the chroma offset fits (`web_simd/cr_offset.rs`) was dropped: 1.9.0 rebuilt `cr_offset.rs`
+  (`Fits`, `reference_fits`, `moments`), the old split it plugged into is gone. Open: port it or use the moments path.
 - 2026-12-07, `x3f-entropy` (`lib.rs`, `lanes.rs`): wide lookup for the TRUE decoders. Besides the narrow prefix
   lookup (8 bits, or the table width), every 13-bit window whose prefix code and difference bits fit in 13 bits
   maps directly to (bits used, difference); other windows take the narrow lookup as before. Built from the narrow
@@ -807,3 +866,9 @@ leaves the step out):
   clusters (`float_front/repair.rs`: `cluster_points`, the plan of `fill_bad_pixel_clusters` without touching the
   image). `propagate.rs`: `restore_own` hands the mask to the hook. Nothing else reads it: the reference path and its
   results are unchanged (`scripts/check.sh`).
+
+- graineo, 12.12.2026 (binding limit of the kept image): `x3f-spp-denoise/src/gpu.rs` – `upload_prepared` also refuses
+  an image larger than `max_storage_buffer_binding_size`, because the preparation and the cropping bind it whole. Before,
+  only `max_buffer_size` was checked; on software renderers (lavapipe: 128 MiB bindings) a Merrill image raised
+  "BindGroup … is invalid" and the job fell to the processor through GPU errors. Now the preparation runs on the
+  processor without an error; devices with larger bindings (Metal) are unchanged.

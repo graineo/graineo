@@ -529,7 +529,7 @@ fn register_sorted(panel: &str, keys: &[String]) -> Vec<String> {
 fn not_dispatched(panel: &str, key: &str) {
     thread_local!(static SAID: RefCell<std::collections::HashSet<String>> = RefCell::new(Default::default()));
     if !cfg!(test) && SAID.with(|s| s.borrow_mut().insert(format!("{panel}/{key}"))) {
-        crate::log(&format!("section {panel}/{key} drawn outside its tray's dispatch"));
+        engine::log(&format!("section {panel}/{key} drawn outside its tray's dispatch"));
         eprintln!("section {panel}/{key} drawn outside its tray's dispatch");
     }
 }
@@ -541,7 +541,7 @@ fn registry_check(panel: &str, code: &[String]) {
     thread_local!(static SAID: RefCell<std::collections::HashSet<String>> = RefCell::new(Default::default()));
     if let Some(e) = crate::sections::registry::check_code_order(panel, code) {
         if SAID.with(|s| s.borrow_mut().insert(e.clone())) {
-            crate::log(&format!("section register: {e}"));
+            engine::log(&format!("section register: {e}"));
             eprintln!("section register: {e}");
         }
     }

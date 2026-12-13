@@ -7,7 +7,8 @@ use library::similar::{keep, limits, percent, Scored};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use crate::lr;
 
@@ -119,14 +120,14 @@ impl View {
                 return;
             }
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(JobResult { id, text, list, lib_size: state.image.count(), ms: t.elapsed().as_secs_f64() * 1000.0 });
-            crate::log(&format!("bedeutungssuche: „{}“ in {:.0} ms ({} Vektoren)", text_log, t.elapsed().as_secs_f64() * 1000.0, state.image.count()));
+            engine::log(&format!("bedeutungssuche: „{}“ in {:.0} ms ({} Vektoren)", text_log, t.elapsed().as_secs_f64() * 1000.0, state.image.count()));
             ctx.request_repaint();
         };
         // test aid for before/after measurements: compute in the UI thread like the old code did
-        if crate::env::var_os("GRAINEO_SEM_SYNC").is_some() {
+        if engine::env::var_os("GRAINEO_SEM_SYNC").is_some() {
             job();
         } else {
-            std::thread::spawn(job);
+            sysdirs::thread::spawn(job);
         }
     }
 

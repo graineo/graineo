@@ -123,6 +123,8 @@ pub const ALL: &[Shortcut] = &[
     // ⌘R turns the photo and F5 is the top bar: ⌥⌘R (Ctrl+Alt+R on Windows) reads a viewed folder again
     t("refresh_folder", U, CA, Key::R, "angesehenen Ordner neu einlesen"),
     t("settings", U, C, Key::Comma, "Einstellungen"),
+    // the activity list behind the status in the top bar (activity.rs); also Window → Activities
+    t("activities", U, CA, Key::A, "Aktivitäten zeigen (laufende Arbeit, Fehler, Importe)"),
     // only while the settings are open (modal window); takes ⌘F before the library's search field
     t("prefs_search", U, C, Key::F, "Einstellungen durchsuchen"),
     t("overview", U, C, Key::K, "diese Übersicht"),
@@ -301,6 +303,7 @@ pub const ALL: &[Shortcut] = &[
     t("gamut_warning", U, CS, Key::Y, "Farbumfang-Warnung: Pixel außerhalb des Proof-Farbraums markieren"),
     t("crop", E, N, Key::R, "Freistellen & Ausrichten"),
     t("straighten", E, N, Key::A, "Ausrichten: Linie am Horizont ziehen"),
+    g("crop_beyond", E, if cfg!(target_os = "macos") { "⌘-Ziehen an einem Griff des Rahmens" } else { "Strg-Ziehen an einem Griff des Rahmens" }, "Freistellen: Rahmen über den Bildrand hinaus ziehen (Fläche außerhalb grau)"),
     t("curve_auto_brightness", E, S, Key::A, "Gradationskurve: Auto (Helligkeit)"),
     t("curve_auto_rgb", E, SA, Key::A, "Gradationskurve: Auto (RGB)"),
     // the "WB" button of the auto row under the histogram (hist_block.rs)
@@ -371,21 +374,35 @@ pub fn find(id: &str) -> Option<&'static Shortcut> {
 }
 
 fn modifier_text(m: Mods) -> String {
-    modifier_text_for(m, cfg!(target_os = "macos"))
+    modifier_text_for(m, mac_keys())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: spell shortcuts as on Windows and Linux on this thread ([`mac_keys`]).
+    pub static PC_KEYS_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Shortcuts are shown with the macOS symbols (⌘ ⇧ ⌥ ⌫). Test aid: `GRAINEO_PC_KEYS=1` (with `GRAINEO_DATA_DIR`)
+/// shows them spelled out as on Windows and Linux ("Strg+⇧+Z"), for screenshots and width checks on a Mac.
+pub fn mac_keys() -> bool {
+    #[cfg(test)]
+    if PC_KEYS_TEST.with(|c| c.get()) {
+        return false;
+    }
+    cfg!(target_os = "macos") && !crate::menu::pc_keys_test()
 }
 
 fn modifier_text_for(m: Mods, mac: bool) -> String {
     // Windows and Linux: Ctrl instead of ⌘ (egui maps "command" to Ctrl there), modifier keys spelled out
     if !mac {
+        let [ctrl, alt, shift] = crate::menu::i18n::pc_modifier_names();
         let mut s = String::new();
-        if m.cmd {
-            s += crate::tr("Strg+");
-        }
-        if m.alt {
-            s += crate::tr("Alt+");
-        }
-        if m.shift {
-            s += crate::tr("Umschalt+");
+        for (held, name) in [(m.cmd, ctrl), (m.alt, alt), (m.shift, shift)] {
+            if held {
+                s += name;
+                s.push('+');
+            }
         }
         return s;
     }
@@ -414,11 +431,10 @@ fn is_modifier_symbol(c: char) -> bool {
 /// The key symbols ⌫ and ⏎ are spelled out too: the interface fonts have no glyph for them (only the macOS system
 /// font does), elsewhere they showed as a box.
 pub fn platform_text(text: &str) -> std::borrow::Cow<'_, str> {
-    if cfg!(target_os = "macos") || !text.chars().any(|c| is_modifier_symbol(c) || is_key_symbol(c)) {
+    if mac_keys() || !text.chars().any(|c| is_modifier_symbol(c) || is_key_symbol(c)) {
         return std::borrow::Cow::Borrowed(text);
     }
-    let names = [crate::tr("Strg+"), crate::tr("Alt+"), crate::tr("Umschalt+")].map(|n| n.trim_end_matches('+'));
-    std::borrow::Cow::Owned(spell_keys(&spell_modifiers(text, names), [crate::tr("Rücktaste"), crate::tr("Enter")]))
+    std::borrow::Cow::Owned(spell_keys(&spell_modifiers(text, crate::menu::i18n::pc_modifier_names()), [crate::tr("Rücktaste"), crate::tr("Enter")]))
 }
 
 fn is_key_symbol(c: char) -> bool {
@@ -436,7 +452,7 @@ pub fn key_text(k: Key) -> String {
         Key::Space => crate::tr("Leertaste").into(),
         Key::Escape => "Esc".into(),
         Key::Tab => "Tab".into(),
-        Key::Backspace if cfg!(target_os = "macos") => "⌫".into(),
+        Key::Backspace if mac_keys() => "⌫".into(),
         Key::Backspace => crate::tr("Rücktaste").into(),
         Key::Backslash => "\\".into(),
         // the key left of 1: shown as engraved on a German keyboard ("^"); the locales give "`" for US keyboards
@@ -590,10 +606,10 @@ mod tests {
 
     #[test]
     fn pc_spelling_of_modifiers() {
-        let n = ["Strg", "Alt", "Umschalt"];
+        let n = ["Strg", "Alt", "⇧"];
         assert_eq!(spell_modifiers("⌘Z holt alles zurück.", n), "Strg+Z holt alles zurück.");
-        assert_eq!(spell_modifiers("⇧⌘Y färbt", n), "Strg+Umschalt+Y färbt");
-        assert_eq!(spell_modifiers("⌘-/⇧-Klick", n), "Strg-/Umschalt-Klick");
+        assert_eq!(spell_modifiers("⇧⌘Y färbt", n), "Strg+⇧+Y färbt");
+        assert_eq!(spell_modifiers("⌘-/⇧-Klick", n), "Strg-/⇧-Klick");
         assert_eq!(spell_modifiers("⌥ beim Ziehen: fein", n), "Alt beim Ziehen: fein");
         assert_eq!(spell_modifiers("auch ⌃⌥I", n), "auch Strg+Alt+I");
         assert_eq!(spell_modifiers("⌘+ und ⌘−", n), "Strg++ und Strg+−");
@@ -609,7 +625,7 @@ mod tests {
         let all = Mods { cmd: true, alt: true, shift: true };
         assert_eq!(modifier_text_for(all, true), "⌥⇧⌘");
         // German UI in tests: the keys themselves
-        assert_eq!(modifier_text_for(all, false), "Strg+Alt+Umschalt+");
+        assert_eq!(modifier_text_for(all, false), "Strg+Alt+⇧+");
         assert!(!modifier_text_for(Mods { cmd: true, alt: false, shift: false }, false).contains('⌘'));
         #[cfg(not(target_os = "macos"))]
         assert_eq!(display("open_folder").chars().filter(|c| "⌘⌥⇧".contains(*c)).count(), 0);

@@ -59,7 +59,7 @@ pub fn probe(target: &Path) -> Result<(), String> {
         ".graineo-write-test-{}-{}-{}",
         std::process::id(),
         COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0)
+        sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0)
     );
     let file = base.join(name);
     let result = match std::fs::OpenOptions::new().write(true).create_new(true).open(&file) {

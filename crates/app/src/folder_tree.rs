@@ -28,8 +28,8 @@ fn startup_volume() -> String {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
         #[cfg(target_os = "macos")]
-        for e in std::fs::read_dir("/Volumes").into_iter().flatten().flatten() {
-            if std::fs::read_link(e.path()).is_ok_and(|t| t == Path::new("/")) {
+        for e in sysdirs::vfs::read_dir("/Volumes").into_iter().flatten().flatten() {
+            if sysdirs::vfs::read_link(e.path()).is_ok_and(|t| t == Path::new("/")) {
                 return e.file_name().to_string_lossy().into_owned();
             }
         }

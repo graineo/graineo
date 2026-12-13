@@ -1,8 +1,12 @@
 [package]
 name = "sysdirs"
-description = "System folders for graineo: home, application data, cache, logs (macOS and Windows)"
+description = "System access for graineo: folders (home, application data, cache, logs) and the platform facades vfs (files), clock (time), thread (threads)"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
 
 [dependencies]
+
+# browser build: clock from performance.now()/Date.now() (std::time panics there)
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+web-time = "1"

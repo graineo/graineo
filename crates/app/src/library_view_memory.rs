@@ -112,7 +112,7 @@ static PENDING: Mutex<Option<Value>> = Mutex::new(None);
 
 fn save(v: Value) {
     *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
-    std::thread::spawn(|| {
+    sysdirs::thread::background("view-memory", || {
         let mut p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(v) = p.take() {
             library::settings::set(KEY, v);

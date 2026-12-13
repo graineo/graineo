@@ -505,11 +505,11 @@ mod texture_tests {
                 }
             }
         }
-        std::fs::write(out_path, out).unwrap();
+        sysdirs::vfs::write(out_path, out).unwrap();
     }
 
     fn read_ppm(p: &std::path::Path) -> Option<Rgb16> {
-        let d = std::fs::read(p).ok()?;
+        let d = sysdirs::vfs::read(p).ok()?;
         let mut words = Vec::new();
         let mut i = 0;
         while words.len() < 4 && i < d.len() {

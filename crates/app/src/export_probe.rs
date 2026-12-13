@@ -3,7 +3,8 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 /// How long the target may take before the export is refused with "not answering".
 pub const LIMIT: Duration = Duration::from_secs(20);
@@ -24,13 +25,21 @@ pub struct ExportProbe {
 
 impl ExportProbe {
     pub fn start(ctx: &egui::Context, dir: PathBuf, indices: Vec<usize>) -> Self {
+        // browser: the downloads folder belongs to the engine worker (its files go to the browser's downloads);
+        // nothing to test here, the interface has no threads and no files of its own
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        if dir == std::path::Path::new(crate::file_dialog::DOWNLOADS) {
+            let (tx, rx) = mpsc::channel();
+            let _ = tx.send(Ok(()));
+            return Self { rx, started: Instant::now(), indices, dir };
+        }
         Self::start_with(ctx, dir.clone(), indices, move |d| library::write_target::probe(d))
     }
 
     fn start_with(ctx: &egui::Context, dir: PathBuf, indices: Vec<usize>, probe: impl FnOnce(&std::path::Path) -> Result<(), String> + Send + 'static) -> Self {
         let (tx, rx) = mpsc::channel();
         let (d, ctx) = (dir.clone(), ctx.clone());
-        let spawned = std::thread::Builder::new().name("export-probe".into()).spawn(move || {
+        let spawned = sysdirs::thread::Builder::new().name("export-probe".into()).spawn(move || {
             let _ = tx.send(probe(&d));
             ctx.request_repaint();
         });
@@ -56,7 +65,7 @@ mod tests {
     fn wait(p: &ExportProbe) -> Poll {
         for _ in 0..200 {
             match p.poll() {
-                Poll::Waiting => std::thread::sleep(Duration::from_millis(10)),
+                Poll::Waiting => sysdirs::thread::sleep(Duration::from_millis(10)),
                 other => return other,
             }
         }
@@ -69,7 +78,7 @@ mod tests {
         let ctx = egui::Context::default();
         let t0 = Instant::now();
         let p = ExportProbe::start_with(&ctx, PathBuf::from("/x"), vec![1], |_| {
-            std::thread::sleep(Duration::from_millis(300));
+            sysdirs::thread::sleep(Duration::from_millis(300));
             Ok(())
         });
         assert!(t0.elapsed() < Duration::from_millis(200));

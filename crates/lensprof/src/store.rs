@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use sysdirs::clock::{SystemTime, UNIX_EPOCH};
 
 use crate::names::{first_word, model_matches, norm};
 use crate::own::{OwnProfile, ProfileRef, Revision, RevisionAction, ShotRef, FORMAT};
@@ -24,7 +24,7 @@ fn env_path(name: &str) -> Option<PathBuf> {
 fn test_binary_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let s = exe.to_string_lossy();
-    (s.contains("/deps/") || s.contains("\\deps\\")).then(|| std::env::temp_dir().join(format!("graineo-test-{}", std::process::id())))
+    (s.contains("/deps/") || s.contains("\\deps\\")).then(|| sysdirs::temp_dir().join(format!("graineo-test-{}", sysdirs::process::id())))
 }
 
 /// Folder `lens-profiles` (own profiles, private LCP backups, assignment rules).
@@ -84,7 +84,7 @@ struct ListCache {
 static LIST: Mutex<Option<ListCache>> = Mutex::new(None);
 
 fn read_all(dir: &Path) -> Vec<Arc<OwnProfile>> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+    let mut files: Vec<PathBuf> = sysdirs::vfs::read_dir(dir)
         .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && p.extension().and_then(|x| x.to_str()) == Some("json")).collect())
         .unwrap_or_default();
     files.sort();
@@ -95,7 +95,7 @@ fn read_all(dir: &Path) -> Vec<Arc<OwnProfile>> {
             if !valid_id(stem) {
                 return None;
             }
-            let t = std::fs::read_to_string(p).ok()?;
+            let t = sysdirs::vfs::read_to_string(p).ok()?;
             OwnProfile::from_json(&t, stem).ok().map(Arc::new)
         })
         .collect()
@@ -105,7 +105,7 @@ fn read_all(dir: &Path) -> Vec<Arc<OwnProfile>> {
 /// (modification time) or after a write of this process.
 pub fn list() -> Vec<Arc<OwnProfile>> {
     let Some(dir) = own_dir() else { return Vec::new() };
-    let mtime = std::fs::metadata(&dir).and_then(|m| m.modified()).ok();
+    let mtime = sysdirs::vfs::metadata(&dir).and_then(|m| m.modified()).ok();
     let generation = generation();
     if let Ok(c) = LIST.lock() {
         if let Some(c) = c.as_ref().filter(|c| c.dir == dir && c.mtime == mtime && c.generation == generation) {
@@ -154,15 +154,15 @@ pub fn find_auto(maker: &str, model: &str, lens: Option<&str>) -> Option<Arc<Own
 
 pub(crate) fn write_atomic<T: serde::Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
+        sysdirs::vfs::create_dir_all(d)?;
     }
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?)?;
-    std::fs::rename(&tmp, path)
+    sysdirs::vfs::write(&tmp, serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?)?;
+    sysdirs::vfs::rename(&tmp, path)
 }
 
 fn now_secs() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    sysdirs::clock::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 fn fnv(s: &str) -> u64 {
@@ -189,8 +189,8 @@ pub fn save_new(p: OwnProfile) -> std::io::Result<ProfileRef> {
 /// Like [`save_new`] with another first revision (import, duplicate).
 pub fn save_new_as(mut p: OwnProfile, action: RevisionAction) -> std::io::Result<ProfileRef> {
     let dir = own_dir().ok_or_else(|| std::io::Error::other("kein Benutzerordner"))?;
-    std::fs::create_dir_all(&dir)?;
-    let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    sysdirs::vfs::create_dir_all(&dir)?;
+    let t = sysdirs::clock::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let id = (0u128..)
         .map(|i| format!("{:012x}", fnv(&format!("{}|{}|{}|{}", p.maker, p.model, p.lens, t + i)) & 0xffff_ffff_ffff))
         .find(|id| !dir.join(format!("{id}.json")).exists() && !dir.join("history").join(id).exists())
@@ -213,13 +213,13 @@ pub fn save_new_as(mut p: OwnProfile, action: RevisionAction) -> std::io::Result
 /// one revision (a format-1 file first gets the revision "migrated" for its version 1).
 pub fn save_version(mut p: OwnProfile, action: RevisionAction) -> std::io::Result<ProfileRef> {
     let path = path_of(&p.id).ok_or_else(|| std::io::Error::other("kein gültiger Profilname"))?;
-    let text = std::fs::read_to_string(&path)?;
+    let text = sysdirs::vfs::read_to_string(&path)?;
     let current = OwnProfile::from_json(&text, &p.id).map_err(std::io::Error::other)?;
     crate::history::write(&current)?;
     let (shots, note) = take_draft(&mut p.history);
     let mut history = current.history.clone();
     if history.is_empty() {
-        let time = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+        let time = sysdirs::vfs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
         history.push(Revision { version: current.version, time, action: RevisionAction::Migrated, shots: Vec::new(), note: String::new() });
     }
     p.format = FORMAT;
@@ -248,16 +248,16 @@ pub(crate) mod tests {
 
     /// Fresh folder as `GRAINEO_LENS_BACKUP`.
     pub(crate) fn scratch(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("lensprof-test-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        let d = sysdirs::temp_dir().join(format!("lensprof-test-{}-{name}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&d);
+        sysdirs::vfs::create_dir_all(&d).unwrap();
         std::env::set_var("GRAINEO_LENS_BACKUP", &d);
         d
     }
 
     fn v1_file(root: &Path, stem: &str) {
-        std::fs::create_dir_all(root.join("own")).unwrap();
-        std::fs::write(root.join("own").join(format!("{stem}.json")), v1()).unwrap();
+        sysdirs::vfs::create_dir_all(root.join("own")).unwrap();
+        sysdirs::vfs::write(root.join("own").join(format!("{stem}.json")), v1()).unwrap();
     }
 
     #[test]
@@ -279,7 +279,7 @@ pub(crate) mod tests {
         assert_eq!(cur.history[0].action, RevisionAction::Measured);
         assert_eq!(cur.history[1].action, RevisionAction::Extended);
         assert_eq!(crate::history::versions(&r1.id), vec![1]);
-        let _ = std::fs::remove_dir_all(root);
+        let _ = sysdirs::vfs::remove_dir_all(root);
     }
 
     #[test]
@@ -297,7 +297,7 @@ pub(crate) mod tests {
         assert_eq!(old.profile.entries.len(), 1);
         assert!(load(&ProfileRef { id: r1.id.clone(), version: 9 }).is_none());
         assert!(load(&ProfileRef { id: "dead".into(), version: 1 }).is_none());
-        let _ = std::fs::remove_dir_all(root);
+        let _ = sysdirs::vfs::remove_dir_all(root);
     }
 
     #[test]
@@ -313,7 +313,7 @@ pub(crate) mod tests {
         assert_eq!(p.history.iter().map(|h| (h.version, h.action.clone())).collect::<Vec<_>>(), vec![(1, RevisionAction::Migrated), (2, RevisionAction::Measured)]);
         // the old file stays readable as version 1, the snapshot holds it
         assert_eq!(load(&ProfileRef { id: r.id.clone(), version: 1 }).unwrap().format, 1);
-        let _ = std::fs::remove_dir_all(root);
+        let _ = sysdirs::vfs::remove_dir_all(root);
     }
 
     #[test]
@@ -336,7 +336,7 @@ pub(crate) mod tests {
         // manual lens: matches photos without lens name
         assert_eq!(find_auto("Canon", "EOS 400D DIGITAL", None).unwrap().id, r.id);
         assert_eq!(list().len(), 2, "snapshots do not count as a profile");
-        let _ = std::fs::remove_dir_all(root);
+        let _ = sysdirs::vfs::remove_dir_all(root);
     }
 
     #[test]
@@ -350,7 +350,7 @@ pub(crate) mod tests {
         std::env::remove_var("GRAINEO_DATA_DIR");
         // test program without data folder: its own temp folder, never the real one
         let r = root().unwrap();
-        assert!(r.starts_with(std::env::temp_dir()), "{r:?}");
+        assert!(r.starts_with(sysdirs::temp_dir()), "{r:?}");
         if let Some(real) = sysdirs::app_data_dir() {
             assert!(!r.starts_with(real.join(sysdirs::APP)), "{r:?}");
         }

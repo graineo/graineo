@@ -400,7 +400,7 @@ pub struct Cache {
     state: Mutex<State>,
     paused: AtomicBool,
     /// last look at the free space while paused ([`Cache::paused_now`])
-    space_looked: Mutex<Option<std::time::Instant>>,
+    space_looked: Mutex<Option<sysdirs::clock::Instant>>,
     /// keys (file version) whose preview failed for good ([`guarded_read::failed_for_good`]): not tried again, also
     /// after a restart, until the file changes (a new key)
     unreadable: Mutex<HashSet<u64>>,
@@ -654,7 +654,7 @@ impl Cache {
         if looked.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(10)) {
             return true;
         }
-        *looked = Some(std::time::Instant::now());
+        *looked = Some(sysdirs::clock::Instant::now());
         !self.check_space()
     }
 
@@ -827,106 +827,17 @@ pub fn best_level(available: &[u32], wanted: u32) -> Option<u32> {
     available.iter().copied().filter(|&l| l >= wanted).min().or_else(|| available.iter().copied().max())
 }
 
-/// Extra knowledge from generation (for the database; only empty fields are filled in).
-#[derive(Clone, Debug, Default)]
-pub struct Meta {
-    pub width: Option<u32>,
-    pub height: Option<u32>,
-    pub capture: Option<String>,
-    pub camera: Option<String>,
-}
 
-pub fn downscale(img: RgbImage, max: u32) -> RgbImage {
-    if img.width().max(img.height()) <= max {
-        return img;
-    }
-    let k = max as f32 / img.width().max(img.height()) as f32;
-    let (w, h) = (((img.width() as f32 * k).round() as u32).max(1), ((img.height() as f32 * k).round() as u32).max(1));
-    // intermediate step with a fast box average, then cleanly to the target
-    let img = if img.width() > w * 3 { image::imageops::thumbnail(&img, w * 2, h * 2) } else { img };
-    image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle)
-}
 
-fn orient(img: RgbImage, o: u16) -> RgbImage {
-    use image::imageops::*;
-    match o {
-        2 => flip_horizontal(&img),
-        3 => rotate180(&img),
-        4 => flip_vertical(&img),
-        5 => flip_horizontal(&rotate90(&img)),
-        6 => rotate90(&img),
-        7 => flip_horizontal(&rotate270(&img)),
-        8 => rotate270(&img),
-        _ => img,
-    }
-}
 
-/// Embedded preview of an X3F (largest), upright.
-/// Decode a JPEG downscaled right away: the decoder computes only 1/2, 1/4 or 1/8 of the pixels
-/// (the smallest level that still reaches `max`). For thumbnails from large embedded previews this is many
-/// times faster than full decoding and downscaling. Result not yet scaled to `max`.
-pub fn jpeg_downscaled(b: &[u8], max: u32) -> Option<RgbImage> {
-    use jpeg_decoder::PixelFormat;
-    let mut d = jpeg_decoder::Decoder::new(std::io::Cursor::new(b));
-    d.read_info().ok()?;
-    let m = max.clamp(1, u16::MAX as u32) as u16;
-    d.scale(m, m).ok()?;
-    let px = d.decode().ok()?;
-    let info = d.info()?;
-    let (w, h) = (info.width as u32, info.height as u32);
-    let rgb = match info.pixel_format {
-        PixelFormat::RGB24 => px,
-        PixelFormat::L8 => px.iter().flat_map(|&g| [g, g, g]).collect(),
-        PixelFormat::L16 => px.chunks_exact(2).flat_map(|g| [g[0], g[0], g[0]]).collect(),
-        PixelFormat::CMYK32 => px.chunks_exact(4).flat_map(|c| { let k = 255 - c[3] as u32; [c[0], c[1], c[2]].map(|v| ((255 - v as u32) * k / 255) as u8) }).collect(),
-    };
-    RgbImage::from_raw(w, h, rgb)
-}
+pub use raw::rgb8::jpeg_downscaled;
+/// Reading the embedded previews of photo files is shared with the engine (the browser's engine worker reads the grid
+/// previews, `raw::file_preview`).
+pub use raw::file_preview::{downscale, Meta};
+pub(crate) use raw::file_preview::{crate_exif_date, exif_model, from_source, jpeg_or_full, orient, tiff_value, x3f as x3f_preview, MAX_RAW_PIXELS};
 
-fn jpeg_or_full(b: &[u8], max: u32) -> Result<RgbImage, String> {
-    match jpeg_downscaled(b, max) {
-        Some(img) => Ok(img),
-        None => Ok(image::load_from_memory_with_format(b, image::ImageFormat::Jpeg).map_err(|e| e.to_string())?.to_rgb8()),
-    }
-}
 
-fn x3f_preview(path: &Path, max: u32) -> Result<RgbImage, String> {
-    let img = match x3f::read_embedded_jpeg(path, true) {
-        Ok(b) => jpeg_or_full(&b, max)?,
-        Err(_) => {
-            let (w, h, rgb) = x3f::read_embedded_plain(path, true).ok_or("X3F ohne eingebettete Vorschau")?;
-            RgbImage::from_raw(w, h, rgb).ok_or("X3F-Vorschau unlesbar")?
-        }
-    };
-    let q = x3f::read_header_rotation(path).map_or(0, |deg| ((deg / 90) % 4) as u8);
-    Ok(rotate(img, q))
-}
 
-/// TIFF block (CMT1/CMT2 of a CR3): value of an entry in the first IFD – number (SHORT/LONG) or text.
-fn tiff_value(t: &[u8], tag: u16) -> Option<Result<u32, String>> {
-    let le = t.get(0..2)? == b"II";
-    let u16_ = |o: usize| t.get(o..o + 2).map(|b| if le { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) });
-    let u32_ = |o: usize| t.get(o..o + 4).map(|b| if le { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) } else { u32::from_be_bytes([b[0], b[1], b[2], b[3]]) });
-    let ifd = u32_(4)? as usize;
-    for i in 0..u16_(ifd)? as usize {
-        let e = ifd + 2 + i * 12;
-        if u16_(e)? != tag {
-            continue;
-        }
-        let (type_id, n) = (u16_(e + 2)?, u32_(e + 4)? as usize);
-        return Some(match type_id {
-            3 => Ok(u16_(e + 8)? as u32),
-            4 => Ok(u32_(e + 8)?),
-            2 => {
-                let o = if n <= 4 { e + 8 } else { u32_(e + 8)? as usize };
-                let b = t.get(o..o + n)?;
-                Err(String::from_utf8_lossy(b).trim_end_matches('\0').trim().to_string())
-            }
-            _ => return None,
-        });
-    }
-    None
-}
 
 /// Minimal TIFF reader for the directories at the start of the file (DNG): entries of an IFD.
 struct Tiff<'a> {
@@ -1167,67 +1078,9 @@ fn read_header(path: &Path, limit: usize) -> Option<(Vec<u8>, bool)> {
     Some((b, whole))
 }
 
-/// Camera model as stored in the EXIF data (TIFF-based RAWs: IFD0 at the start of the file) – the same
-/// name the import records. Otherwise the RAW reader returns a cleaned-up name without the manufacturer.
-fn exif_model(src: &rawler::rawsource::RawSource) -> Option<String> {
-    let b = src.buf();
-    if !(b.starts_with(b"II*\0") || b.starts_with(b"MM\0*")) {
-        return None;
-    }
-    tiff_value(b, 0x0110)?.err().filter(|s| !s.is_empty())
-}
 
-/// Largest sensor raster decoded for a preview (same ceiling as `raw::MAX_RAW_PIXELS`).
-const MAX_RAW_PIXELS: usize = 400_000_000;
 
-fn from_source(src: &rawler::rawsource::RawSource, min: u32) -> Result<(RgbImage, Meta), String> {
-    use rawler::decoders::RawDecodeParams;
-    let dec = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rawler::get_decoder(src))).map_err(|_| "Leser abgestürzt".to_string())?.map_err(|e| e.to_string())?;
-    let p = RawDecodeParams::default();
-    // header only (no pixel data): a damaged or hostile size would allocate gigabytes in `full_image`, which is
-    // skipped then (embedded previews and thumbnails are still tried)
-    let size_ok = matches!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dec.raw_image(src, &p, true))),
-        Ok(Ok(r)) if r.width.checked_mul(r.height).is_some_and(|n| n > 0 && n <= MAX_RAW_PIXELS));
-    let meta = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dec.raw_metadata(&src, &p))).ok().and_then(|m| m.ok());
-    let mut best: Option<image::DynamicImage> = None;
-    let attempts: [&dyn Fn() -> rawler::Result<Option<image::DynamicImage>>; 3] = [&|| dec.preview_image(&src, &p), &|| if size_ok { dec.full_image(&src, &p) } else { Ok(None) }, &|| dec.thumbnail_image(&src, &p)];
-    for v in attempts {
-        if best.as_ref().is_some_and(|b| b.width().max(b.height()) >= min) {
-            break;
-        }
-        if let Ok(Ok(Some(img))) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(v)) {
-            let large_enough = img.width().max(img.height()) >= min;
-            if best.as_ref().is_none_or(|b| img.width() > b.width()) {
-                best = Some(img);
-            }
-            if large_enough {
-                break;
-            }
-        }
-    }
-    let mut img = best.ok_or("keine eingebettete Vorschau")?.to_rgb8();
-    // far larger than asked (the full-size camera JPEG of a CR2 for a thumbnail): shrink before turning it upright –
-    // turning and copying 20 MP took seconds per thumbnail on the background cores (filmstrip of a viewed folder stayed
-    // on placeholders). Twice the size stays for the fine downscale of the caller.
-    let edge = img.width().max(img.height());
-    if min > 0 && edge > 2 * min {
-        let k = (2 * min) as f64 / edge as f64;
-        let (w, h) = (((img.width() as f64 * k).round() as u32).max(1), ((img.height() as f64 * k).round() as u32).max(1));
-        img = image::imageops::thumbnail(&img, w, h);
-    }
-    let o = meta.as_ref().and_then(|m| m.exif.orientation).unwrap_or(1);
-    let m = Meta {
-        width: None,
-        height: None,
-        capture: meta.as_ref().and_then(|m| m.exif.date_time_original.clone().or(m.exif.create_date.clone())).and_then(|d| crate_exif_date(&d)),
-        camera: exif_model(src).or_else(|| meta.as_ref().map(|m| if m.model.starts_with(&m.make) { m.model.clone() } else { format!("{} {}", m.make, m.model) })).filter(|s| !s.trim().is_empty()),
-    };
-    Ok((orient(img, o), m))
-}
 
-fn crate_exif_date(s: &str) -> Option<String> {
-    crate::imageio_common::exif_date(s)
-}
 
 /// Get the image from the file with at most `max` pixels edge length (upright, sRGB).
 pub fn load(path: &Path, format: &str, max: u32) -> Result<(RgbImage, Meta), String> {
@@ -1424,6 +1277,16 @@ pub struct Job {
     pub orientation: Option<i64>,
 }
 
+/// Makes the previews of a [`Generator`] elsewhere: the browser's computing core reached by message (the engine's
+/// `Job::PreviewLoad`), where the interface has no threads. `done` gets the preview as [`load_upright`] makes it; it
+/// may be called from any thread, also before `make` returns.
+pub trait Maker: Send + Sync {
+    fn make(&self, job: Job, done: Box<dyn FnOnce(Result<(RgbImage, Meta), String>) + Send>);
+}
+
+/// Previews a [`Maker`] makes at the same time.
+const MAKER_PARALLEL: usize = 3;
+
 /// Clockwise quarter turns of an EXIF orientation (pure rotations only, no mirroring).
 pub fn quarter(o: i64) -> Option<u8> {
     match o {
@@ -1435,21 +1298,7 @@ pub fn quarter(o: i64) -> Option<u8> {
     }
 }
 
-/// Quarter turns (clockwise, to stand upright) of any EXIF orientation; a mirrored one counts as its turn (the
-/// development does not mirror). [`quarter`] is the strict form for the library orientation.
-pub fn exif_quarters(o: u16) -> u8 {
-    match o {
-        6 | 5 => 1,
-        3 | 4 => 2,
-        8 | 7 => 3,
-        _ => 0,
-    }
-}
-
-/// EXIF orientation to quarter turns (0–3).
-pub fn exif_orientation(quarter: u8) -> i64 {
-    [1, 6, 3, 8][(quarter % 4) as usize]
-}
+pub use photo_meta::orientation::{exif_orientation, exif_quarters};
 
 /// By how many quarter turns the preview (already made upright according to the file) must be rotated so that
 /// it matches the orientation in the library (e.g. a rotation from Lightroom). Reads only the
@@ -1470,15 +1319,8 @@ pub fn follows_library_orientation(format: &str) -> bool {
     !matches!(format, "VIDEO" | "X3F" | "X3I")
 }
 
-/// Rotate an image clockwise by quarter turns (the one rotation of previews; also used to turn stored ones, [`turn`]).
-pub fn rotate(img: RgbImage, quarter: u8) -> RgbImage {
-    match quarter % 4 {
-        1 => image::imageops::rotate90(&img),
-        2 => image::imageops::rotate180(&img),
-        3 => image::imageops::rotate270(&img),
-        _ => img,
-    }
-}
+/// The one rotation of previews (also used to turn stored ones, [`turn`]).
+pub use raw::rgb8::rotate;
 
 /// [`load`] turned to the library's orientation (`library_orientation`, e.g. a rotation from Lightroom): the photo
 /// as the grid shows it before any development. The one place that applies the library orientation to a decoded
@@ -1500,6 +1342,9 @@ pub struct Outcome {
 
 struct Inner {
     cache: Arc<Cache>,
+    /// who makes the previews: `None` = the worker threads of this generator, else a [`Maker`] (shown jobs only,
+    /// nothing stored in the cache)
+    maker: Option<Arc<dyn Maker>>,
     /// one job before all others (large preview of the single image); not replaced by [`Generator::visible`]
     urgent: Mutex<Option<Job>>,
     front: Mutex<VecDeque<Job>>,
@@ -1514,7 +1359,7 @@ struct Inner {
     running: Mutex<HashSet<(u64, u32)>>,
     /// shown jobs whose last attempt failed: attempts so far, when to try again (`None`: given up until the next
     /// start) and the job ([`RETRY_DELAYS`]; a short NAS outage recovers by itself)
-    retry: Mutex<HashMap<(u64, u32), (usize, Option<std::time::Instant>, Job)>>,
+    retry: Mutex<HashMap<(u64, u32), (usize, Option<sysdirs::clock::Instant>, Job)>>,
     /// shown jobs reading their original right now (not a cache hit): at most workers − 1, so a cache hit never
     /// waits behind slow reads (NAS, large RAWs)
     reading_shown: AtomicUsize,
@@ -1553,6 +1398,7 @@ impl Inner {
     fn new(cache: Arc<Cache>, wake: Box<dyn Fn(bool) + Send + Sync>) -> Inner {
         Inner {
             cache,
+            maker: None,
             urgent: Mutex::new(None),
             front: Mutex::new(VecDeque::new()),
             ahead: Mutex::new(VecDeque::new()),
@@ -1584,7 +1430,7 @@ impl Generator {
     /// `threads`: number of workers; `wake` is called after each result (e.g. redraw), with `true` for a visible
     /// tile (wanted at once) and `false` for background work (a redraw within a second is enough).
     pub fn new(cache: Arc<Cache>, threads: usize, wake: Box<dyn Fn(bool) + Send + Sync>) -> Generator {
-        GENERATOR_START.get_or_init(std::time::Instant::now);
+        GENERATOR_START.get_or_init(sysdirs::clock::Instant::now);
         let inner = Arc::new(Inner::new(cache, wake));
         inner.workers.store(threads.max(1), Ordering::Relaxed);
         for i in 0..threads.max(1) {
@@ -1597,6 +1443,16 @@ impl Generator {
         Generator { inner }
     }
 
+    /// A generator whose previews a [`Maker`] makes (browser): no threads here; shown jobs (urgent, visible, ahead) go
+    /// to the maker as they are queued, their results come back through [`Generator::fetch`] like the workers' ones.
+    pub fn with_maker(cache: Arc<Cache>, maker: Arc<dyn Maker>, wake: Box<dyn Fn(bool) + Send + Sync>) -> Generator {
+        GENERATOR_START.get_or_init(sysdirs::clock::Instant::now);
+        let mut inner = Inner::new(cache, wake);
+        inner.maker = Some(maker);
+        inner.workers.store(1, Ordering::Relaxed);
+        Generator { inner: Arc::new(inner) }
+    }
+
     pub fn cache(&self) -> &Arc<Cache> {
         &self.inner.cache
     }
@@ -1605,6 +1461,7 @@ impl Generator {
     pub fn visible(&self, jobs: Vec<Job>) {
         *self.inner.front.lock().unwrap() = jobs.into();
         self.inner.signal.notify_all();
+        pump(&self.inner);
     }
 
     /// Jobs after the visible ones, returned like them (large previews of the next images while paging); replace
@@ -1612,6 +1469,7 @@ impl Generator {
     pub fn ahead(&self, jobs: Vec<Job>) {
         *self.inner.ahead.lock().unwrap() = jobs.into();
         self.inner.signal.notify_all();
+        pump(&self.inner);
     }
 
     /// One job before all visible ones (e.g. the large preview of the photo in the single image view);
@@ -1619,6 +1477,7 @@ impl Generator {
     pub fn urgent(&self, job: Job) {
         *self.inner.urgent.lock().unwrap() = Some(job);
         self.inner.signal.notify_all();
+        pump(&self.inner);
     }
 
     /// Jobs to do soon, before the background and even with it switched off (e.g. right after an import: from the
@@ -1710,6 +1569,66 @@ impl Generator {
     }
 }
 
+/// With a [`Maker`]: hand the next shown jobs to it while fewer than [`MAKER_PARALLEL`] are out (urgent first, then
+/// visible, then ahead; one already out is not sent twice). Its answer becomes an [`Outcome`] and sends the next.
+fn pump(inn: &Arc<Inner>) {
+    let Some(maker) = inn.maker.clone() else { return };
+    loop {
+        let next = {
+            let mut running = inn.running.lock().unwrap_or_else(|e| e.into_inner());
+            if running.len() >= MAKER_PARALLEL {
+                return;
+            }
+            let free = |a: &Job| !running.contains(&(a.key, a.level));
+            let mut urgent = inn.urgent.lock().unwrap_or_else(|e| e.into_inner());
+            let picked = match urgent.take() {
+                Some(a) if free(&a) => Some(a),
+                Some(a) => {
+                    *urgent = Some(a);
+                    None
+                }
+                None => None,
+            };
+            drop(urgent);
+            let picked = picked.or_else(|| {
+                [&inn.front, &inn.ahead].into_iter().find_map(|q| {
+                    let mut v = q.lock().unwrap_or_else(|e| e.into_inner());
+                    let n = v.iter().position(|a| free(a))?;
+                    v.remove(n)
+                })
+            });
+            let Some(a) = picked else { return };
+            running.insert((a.key, a.level));
+            a
+        };
+        let (back, job) = (inn.clone(), next.clone());
+        let t = sysdirs::clock::Instant::now();
+        maker.make(
+            next,
+            Box::new(move |r| {
+                back.running.lock().unwrap_or_else(|e| e.into_inner()).remove(&(job.key, job.level));
+                let mut out = Outcome { file: job.file, key: job.key, level: job.level, image: None, meta: None, error: None };
+                match r {
+                    Ok((img, meta)) => {
+                        out.image = Some(img);
+                        out.meta = Some(meta);
+                        back.generated.fetch_add(1, Ordering::Relaxed);
+                        back.time_us.fetch_add(t.elapsed().as_micros() as u64, Ordering::Relaxed);
+                    }
+                    Err(e) => {
+                        back.error.fetch_add(1, Ordering::Relaxed);
+                        out.error = Some(e);
+                    }
+                }
+                note_shown_result(&back, &job, out.error.is_none());
+                back.outcomes.lock().unwrap_or_else(|e| e.into_inner()).push(out);
+                (back.wake)(true);
+                pump(&back);
+            }),
+        );
+    }
+}
+
 /// Does a background job still have something to do: the preview is missing, or the offline copy of a RAW is only
 /// the camera JPEG (stand-in) and its development has not failed in this run.
 fn to_do(inn: &Inner, a: &Job) -> bool {
@@ -1752,7 +1671,7 @@ fn note_shown_result(inn: &Inner, a: &Job, ok: bool) {
         return;
     }
     let attempts = retry.get(&(a.key, a.level)).map_or(0, |e| e.0) + 1;
-    let due = RETRY_DELAYS.get(attempts - 1).map(|d| std::time::Instant::now() + *d);
+    let due = RETRY_DELAYS.get(attempts - 1).map(|d| sysdirs::clock::Instant::now() + *d);
     retry.insert((a.key, a.level), (attempts, due, a.clone()));
 }
 
@@ -1799,7 +1718,7 @@ fn nearest(inn: &Inner) -> Option<(Job, Origin)> {
     }
     // a failed shown job is due again (the queues skip it while it waits or after giving up)
     if !reads_full {
-        let now = std::time::Instant::now();
+        let now = sysdirs::clock::Instant::now();
         if let Some(e) = retry.values_mut().find(|e| e.1.is_some_and(|t| t <= now) && !blocked(&e.2)) {
             // the outcome plans the next attempt; until then it is not picked again
             e.1 = Some(now + std::time::Duration::from_secs(3600));
@@ -1830,7 +1749,9 @@ fn nearest(inn: &Inner) -> Option<(Job, Origin)> {
     // grid previews first (soon, then the rest of the library if switched on), then offline copies while a slot for
     // one is free (at most one at a time, two while the user is idle)
     let allowed = backlog::Allowed {
-        back: inn.background.load(Ordering::Relaxed),
+        // the background lane (rest of the library, offline copies) asks the one gate of the user's pause; shown
+        // jobs above and "soon" (an import the user started) do not
+        back: inn.background.load(Ordering::Relaxed) && crate::upkeep::gate().is_ok(),
         heavy: inn.heavy_running.load(Ordering::SeqCst) < inn.heavy_limit.load(Ordering::SeqCst).max(1),
     };
     let next = inn.backlog.lock().unwrap().next(allowed, &|a| running.contains(&(a.key, a.level)), &|a| to_do(inn, a));
@@ -1860,12 +1781,12 @@ pub fn low_priority_thread() {
 /// Run the current thread at the lowest priority (macOS: QoS background – efficiency cores, throttled disk and network
 /// access), for work nobody waits for (e.g. looking for folders not in the catalog).
 pub fn background_priority_thread() {
-    crate::platform::background_priority();
+    pools::platform::background_priority();
 }
 
 fn low_priority() {
     // QOS_CLASS_UTILITY: below the UI (visible tiles still come quickly; `BACKGROUND` would also throttle them)
-    crate::platform::set_priority(crate::platform::Priority::Utility);
+    pools::platform::set_priority(pools::platform::Priority::Utility);
 }
 
 /// Store the preview of a job (with a large level also the small one if missing); `marked`: it shows the development.
@@ -2022,7 +1943,7 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
         if let Some(img) = existing {
             result.image = Some(img);
         } else {
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let _reading = visible.then(|| ReadingMark::new(&inn));
             // a damaged photo may make a reader (image crate, X3F, ImageIO) panic: that photo fails, the worker lives on
             let produced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| produce(&inn.cache, &a, !visible))).unwrap_or_else(|p| {
@@ -2136,7 +2057,7 @@ fn test_read_hook(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-static GENERATOR_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+static GENERATOR_START: std::sync::OnceLock<sysdirs::clock::Instant> = std::sync::OnceLock::new();
 
 /// Marks a preview as being produced; on drop (also when unwinding) removes the mark and gives back the heavy slot.
 struct RunningMark<'a> {
@@ -2195,10 +2116,10 @@ mod tests {
         let img = RgbImage::from_fn(w, h, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, ((x ^ y) % 239) as u8]));
         let mut b = Vec::new();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut b, 90).encode_image(&img).unwrap();
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let full = image::load_from_memory_with_format(&b, image::ImageFormat::Jpeg).unwrap().to_rgb8();
         let t_full = t.elapsed();
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let scaled = jpeg_downscaled(&b, 512).unwrap();
         let t_scaled = t.elapsed();
         eprintln!("24 MP JPEG: full decode {t_full:?}, scaled decode {t_scaled:?} ({}×{})", scaled.width(), scaled.height());
@@ -2236,7 +2157,7 @@ mod tests {
     }
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("graineo-preview-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let d = std::env::temp_dir().join(format!("graineo-preview-{name}-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&d).unwrap();
         d
     }
@@ -2258,7 +2179,7 @@ mod tests {
         let job = |file: i64, path: &Path| Job { file, path: path.to_path_buf(), format: "TIFF".into(), key: 0xA000 + file as u64, level: 64, orientation: None };
         {
             let cache = Cache::open(&cache_dir);
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let e = ensure(&cache, &job(1, &cut)).unwrap_err();
             assert!(guarded_read::failed_for_good(&e), "{e}");
             assert!(t.elapsed() < std::time::Duration::from_secs(2));
@@ -2330,7 +2251,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(700));
         assert_eq!(copy.inner.workers_alive.load(Ordering::SeqCst), 3, "a clone keeps them running");
         drop(copy);
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         // they look every 500 ms while idle
         while weak.strong_count() > 0 && t.elapsed() < std::time::Duration::from_secs(10) {
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -2394,9 +2315,9 @@ mod tests {
         let due = |inn: &Inner| inn.retry.lock().unwrap().get(&(1, 320)).map(|e| (e.0, e.1));
         let (n, t) = due(&inn).unwrap();
         assert_eq!(n, 1);
-        assert!(t.unwrap() > std::time::Instant::now() + std::time::Duration::from_millis(1500));
+        assert!(t.unwrap() > sysdirs::clock::Instant::now() + std::time::Duration::from_millis(1500));
         // make it due
-        inn.retry.lock().unwrap().get_mut(&(1, 320)).unwrap().1 = Some(std::time::Instant::now());
+        inn.retry.lock().unwrap().get_mut(&(1, 320)).unwrap().1 = Some(sysdirs::clock::Instant::now());
         assert_eq!(nearest(&inn).map(|(a, o)| (a.file, o)), Some((1, Origin::Shown)));
         for k in 2..=4 {
             note_shown_result(&inn, &a, false);
@@ -2842,7 +2763,7 @@ mod tiff_probe {
             let check = crate::tiff_check::check(&p);
             let mut out = format!("{:<34} check {:<10}", p.file_name().unwrap().to_string_lossy(), if check.is_ok() { "ok" } else { "DEFECT" });
             for level in [super::small(), super::large()] {
-                let t = std::time::Instant::now();
+                let t = sysdirs::clock::Instant::now();
                 let r = super::load(&p, "TIFF", level);
                 let ms = t.elapsed().as_millis();
                 match r {
@@ -2855,7 +2776,7 @@ mod tiff_probe {
                 for level in [super::small(), super::large()] {
                     let (tx, rx) = std::sync::mpsc::channel();
                     let q = p.clone();
-                    let t = std::time::Instant::now();
+                    let t = sysdirs::clock::Instant::now();
                     std::thread::spawn(move || {
                         let _ = tx.send(crate::imageio::thumb(&q, level, true).map(|r| (r.0, r.1)));
                     });

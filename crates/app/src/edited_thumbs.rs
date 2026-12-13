@@ -13,7 +13,8 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use library::preview;
 
@@ -31,7 +32,8 @@ const RESCAN: Duration = Duration::from_secs(60);
 
 /// Every frame from the app: starts the thread once and answers its requests for jobs.
 pub fn tick(lib: &crate::library_ui::LibraryView) {
-    if cfg!(test) || std::env::var_os("GRAINEO_EDITED_THUMBS").is_some_and(|v| v == "0") {
+    // edited photos come from the catalogue: without it (browser) nothing to watch
+    if cfg!(test) || !library::db::CATALOG || std::env::var_os("GRAINEO_EDITED_THUMBS").is_some_and(|v| v == "0") {
         return;
     }
     {
@@ -42,10 +44,10 @@ pub fn tick(lib: &crate::library_ui::LibraryView) {
         }
     }
     if !STARTED.swap(true, Ordering::Relaxed) {
-        std::thread::Builder::new()
+        sysdirs::thread::Builder::new()
             .name("edited-thumbs".into())
             .spawn(|| {
-                library::platform::background_priority();
+                pools::platform::background_priority();
                 run();
             })
             .ok();
@@ -77,8 +79,8 @@ fn settings_time(file: i64) -> Option<Option<i64>> {
 }
 
 fn wait_until_idle() {
-    while !crate::jobs::idle() {
-        std::thread::sleep(Duration::from_millis(500));
+    while !pools::foreground::idle() {
+        sysdirs::thread::sleep(Duration::from_millis(500));
     }
 }
 
@@ -99,7 +101,7 @@ fn run() {
                 if t.elapsed() > Duration::from_secs(30) {
                     break None;
                 }
-                std::thread::sleep(Duration::from_millis(100));
+                sysdirs::thread::sleep(Duration::from_millis(100));
             };
             if let Some((cache, mut jobs)) = got {
                 let times: std::collections::HashMap<i64, Option<i64>> = edited.into_iter().collect();
@@ -127,16 +129,16 @@ fn run() {
                             }
                         }
                         Err(e) => {
-                            crate::log(&format!("edited thumbnails {}: {e}", job.path.display()));
+                            engine::log(&format!("edited thumbnails {}: {e}", job.path.display()));
                             failed.insert(job.file);
                         }
                     }
                 }
                 if n > 0 {
-                    crate::log(&format!("edited thumbnails: {n} developed"));
+                    engine::log(&format!("edited thumbnails: {n} developed"));
                 }
             }
         }
-        std::thread::sleep(RESCAN);
+        sysdirs::thread::sleep(RESCAN);
     }
 }

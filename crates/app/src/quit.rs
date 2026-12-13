@@ -7,7 +7,8 @@
 //! network drive that does not answer), the process ends after [`LIMIT`] anyway – the photo's original and
 //! its sidecar stay as they were.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 /// Longest time from "Beenden" until the process has ended, if no library write is pending.
 pub const LIMIT: Duration = Duration::from_millis(2000);
@@ -44,12 +45,12 @@ pub fn hold_close(ctx: &eframe::egui::Context, pending: bool, unsaved: usize, im
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             library::store::retry_unsaved();
             *waiting = Some(Instant::now());
-            crate::log(&format!("quit: waiting for library writes (unsaved {unsaved})"));
+            engine::log(&format!("quit: waiting for library writes (unsaved {unsaved})"));
         }
     }
     let Some(since) = *waiting else { return };
     if !pending && unsaved == 0 {
-        crate::log(&format!("quit: library writes done after {} ms", since.elapsed().as_millis()));
+        engine::log(&format!("quit: library writes done after {} ms", since.elapsed().as_millis()));
         *waiting = None;
         LET_GO.store(true, Ordering::SeqCst);
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -74,11 +75,11 @@ pub fn hold_close(ctx: &eframe::egui::Context, pending: bool, unsaved: usize, im
                 crate::dialog::progress(ui, None, &crate::dialog::duration(since.elapsed()));
             }
         },
-        crate::dialog::Buttons { cancel: crate::tr("Weiterarbeiten"), primary: Some((crate::tr("Ohne diese Änderungen beenden"), crate::dialog::Style::Destructive, failed || since.elapsed() > Duration::from_secs(10))) },
+        crate::dialog::Buttons { cancel: crate::tr("Weiterarbeiten"), primary: Some((crate::tr("Ohne diese Änderungen beenden"), crate::dialog::Style::Destructive, failed || since.elapsed() > Duration::from_secs(10))), enter: crate::dialog::Enter::Auto },
     );
     match answer {
         crate::dialog::Answer::Primary => {
-            crate::log(&format!("quit: user quits with {unsaved} unsaved changes"));
+            engine::log(&format!("quit: user quits with {unsaved} unsaved changes"));
             *WAITING.lock().unwrap_or_else(|e| e.into_inner()) = None;
             LET_GO.store(true, Ordering::SeqCst);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -108,7 +109,7 @@ fn hold_for_import(ctx: &eframe::egui::Context, import: Option<(usize, usize)>) 
     if requested {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         if !IMPORT_ASK.swap(true, Ordering::SeqCst) {
-            crate::log("quit: import running, asking");
+            engine::log("quit: import running, asking");
         }
     }
     if !IMPORT_ASK.load(Ordering::SeqCst) {
@@ -124,9 +125,9 @@ fn hold_for_import(ctx: &eframe::egui::Context, import: Option<(usize, usize)>) 
             crate::dialog::progress(ui, Some(done as f32 / total.max(1) as f32), "");
             crate::dialog::hint(ui, crate::tr("Beim nächsten Start geht der Import weiter."));
         },
-        crate::dialog::Buttons { cancel: crate::tr("Weiter importieren"), primary: Some((crate::tr("Beenden"), crate::dialog::Style::Normal, true)) },
+        crate::dialog::Buttons { cancel: crate::tr("Weiter importieren"), primary: Some((crate::tr("Beenden"), crate::dialog::Style::Normal, true)), enter: crate::dialog::Enter::Auto },
     );
-    let test = crate::env::var("GRAINEO_DATA_DIR").ok().and(crate::env::var("GRAINEO_QUIT_IMPORT").ok());
+    let test = engine::env::var("GRAINEO_DATA_DIR").ok().and(engine::env::var("GRAINEO_QUIT_IMPORT").ok());
     let answer = match test.as_deref() {
         Some("quit") => crate::dialog::Answer::Primary,
         Some("keep") => crate::dialog::Answer::Cancel,
@@ -134,13 +135,13 @@ fn hold_for_import(ctx: &eframe::egui::Context, import: Option<(usize, usize)>) 
     };
     match answer {
         crate::dialog::Answer::Primary => {
-            crate::log("quit: user quits during the import (it goes on at the next start)");
+            engine::log("quit: user quits during the import (it goes on at the next start)");
             IMPORT_ASK.store(false, Ordering::SeqCst);
             IMPORT_LET_GO.store(true, Ordering::SeqCst);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         crate::dialog::Answer::Cancel => {
-            crate::log("quit: user keeps importing");
+            engine::log("quit: user keeps importing");
             IMPORT_ASK.store(false, Ordering::SeqCst);
         }
         crate::dialog::Answer::Open => ctx.request_repaint_after(Duration::from_millis(200)),
@@ -164,12 +165,12 @@ fn merge_running() -> Option<MergeRunning> {
     if let Some(r) = test_merge() {
         return Some(r);
     }
-    let jobs = rawdev::merged::jobs();
+    let jobs = crate::merge_jobs::jobs();
     if jobs.is_empty() && !crate::hdr_batch::active() {
         return None;
     }
-    let fraction = jobs.first().map(|j| merge_fraction(crate::hdr_batch::position(j.file), j.overall()));
-    let mut lines = crate::hdr_ui::activities();
+    let fraction = jobs.first().map(|j| merge_fraction(crate::hdr_batch::position(j.file), j.overall));
+    let mut lines: Vec<String> = crate::hdr_ui::activities().into_iter().map(|a| a.0).collect();
     if lines.is_empty() {
         lines.push(crate::tr("HDR-Reihe: nächste Aufnahme wird vorbereitet").to_string());
     }
@@ -188,7 +189,7 @@ fn merge_fraction(position: Option<(usize, usize)>, overall: f32) -> f32 {
 /// `s` seconds after the start (combine with `GRAINEO_QUIT=<s>` to ask for quitting meanwhile).
 fn test_merge() -> Option<MergeRunning> {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    let secs: f32 = crate::env::var("GRAINEO_DATA_DIR").ok().and(crate::env::var("GRAINEO_QUIT_HDR_TEST").ok())?.parse().ok()?;
+    let secs: f32 = engine::env::var("GRAINEO_DATA_DIR").ok().and(engine::env::var("GRAINEO_QUIT_HDR_TEST").ok())?.parse().ok()?;
     let t = START.get_or_init(Instant::now).elapsed().as_secs_f32();
     if t >= secs || MERGE_LET_GO.load(std::sync::atomic::Ordering::SeqCst) {
         return None;
@@ -212,7 +213,7 @@ fn hold_for_merge(ctx: &eframe::egui::Context) -> bool {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         if ask.is_none() {
             *ask = Some(false);
-            crate::log("quit: HDR merge running, asking");
+            engine::log("quit: HDR merge running, asking");
         }
     }
     let Some(waiting) = *ask else { return false };
@@ -220,7 +221,7 @@ fn hold_for_merge(ctx: &eframe::egui::Context) -> bool {
         // done: quit if the user chose to wait, otherwise just close the question
         *ask = None;
         if waiting {
-            crate::log("quit: HDR merge done, quitting");
+            engine::log("quit: HDR merge done, quitting");
             MERGE_LET_GO.store(true, Ordering::SeqCst);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -248,14 +249,14 @@ fn hold_for_merge(ctx: &eframe::egui::Context) -> bool {
             }
         },
         if waiting {
-            crate::dialog::Buttons { cancel: crate::tr("Weiterarbeiten"), primary: None }
+            crate::dialog::Buttons { cancel: crate::tr("Weiterarbeiten"), primary: None, enter: crate::dialog::Enter::Auto }
         } else {
-            crate::dialog::Buttons { cancel: "", primary: Some((crate::tr("Warten"), crate::dialog::Style::Normal, true)) }
+            crate::dialog::Buttons { cancel: "", primary: Some((crate::tr("Warten"), crate::dialog::Style::Normal, true)), enter: crate::dialog::Enter::Auto }
         },
         Some(crate::tr("Abbrechen und beenden")),
     );
     if cancel_quit {
-        crate::log("quit: user cancels the HDR merge and quits");
+        engine::log("quit: user cancels the HDR merge and quits");
         *MERGE_ASK.lock().unwrap_or_else(|e| e.into_inner()) = None;
         MERGE_LET_GO.store(true, Ordering::SeqCst);
         crate::hdr_ui::cancel_all();
@@ -280,15 +281,15 @@ pub fn start_guard() {
     if cfg!(test) || STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
-    let limit = crate::env::var("GRAINEO_DATA_DIR").ok().and(crate::env::var("GRAINEO_QUIT_LIMIT_MS").ok()).and_then(|v| v.parse().ok()).map_or(LIMIT, Duration::from_millis);
-    let _ = std::thread::Builder::new().name("beenden".into()).spawn(move || {
+    let limit = engine::env::var("GRAINEO_DATA_DIR").ok().and(engine::env::var("GRAINEO_QUIT_LIMIT_MS").ok()).and_then(|v| v.parse().ok()).map_or(LIMIT, Duration::from_millis);
+    let _ = sysdirs::thread::Builder::new().name("beenden".into()).spawn(move || {
         let t = Instant::now();
-        std::thread::sleep(limit);
+        sysdirs::thread::sleep(limit);
         // develop settings or ratings still being written: give them their time (never longer than WRITES_LIMIT)
         while (library::store::saving() || ON_EXIT_WAITING.load(std::sync::atomic::Ordering::SeqCst)) && t.elapsed() < WRITES_LIMIT {
-            std::thread::sleep(Duration::from_millis(50));
+            sysdirs::thread::sleep(Duration::from_millis(50));
         }
-        crate::log(&format!("quit: not finished after {} ms – ending the process", limit.as_millis()));
+        engine::log(&format!("quit: not finished after {} ms – ending the process", limit.as_millis()));
         extern "C" {
             fn _exit(code: i32) -> !;
         }
@@ -307,15 +308,15 @@ pub fn wait_until(max: Duration, mut done: impl FnMut() -> bool) -> bool {
         if t.elapsed() >= max {
             return false;
         }
-        std::thread::sleep(Duration::from_millis(10));
+        sysdirs::thread::sleep(Duration::from_millis(10));
     }
 }
 
 /// Test hook (only with `GRAINEO_DATA_DIR`): `GRAINEO_QUIT_HANG_MS=<ms>` simulates a hanging save on quitting.
 pub fn test_hang() {
-    if let Some(ms) = crate::env::var("GRAINEO_DATA_DIR").ok().and(crate::env::var("GRAINEO_QUIT_HANG_MS").ok()).and_then(|v| v.parse::<u64>().ok()) {
-        crate::log(&format!("quit: test hang {ms} ms"));
-        std::thread::sleep(Duration::from_millis(ms));
+    if let Some(ms) = engine::env::var("GRAINEO_DATA_DIR").ok().and(engine::env::var("GRAINEO_QUIT_HANG_MS").ok()).and_then(|v| v.parse::<u64>().ok()) {
+        engine::log(&format!("quit: test hang {ms} ms"));
+        sysdirs::thread::sleep(Duration::from_millis(ms));
     }
 }
 

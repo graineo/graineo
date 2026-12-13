@@ -60,7 +60,7 @@ pub fn any_outdated<'a>(stored: impl IntoIterator<Item = Option<&'a str>>) -> bo
 /// stays the same (a context menu is drawn every frame; a large selection would read every stored edit each time).
 pub fn cached_outdated(key: &[(i64, Option<String>)], compute: impl FnOnce() -> bool) -> bool {
     use std::hash::{Hash, Hasher};
-    thread_local!(static LAST: std::cell::Cell<Option<(u64, std::time::Instant, bool)>> = const { std::cell::Cell::new(None) });
+    thread_local!(static LAST: std::cell::Cell<Option<(u64, sysdirs::clock::Instant, bool)>> = const { std::cell::Cell::new(None) });
     let mut h = std::collections::hash_map::DefaultHasher::new();
     key.hash(&mut h);
     let k = h.finish();
@@ -70,7 +70,7 @@ pub fn cached_outdated(key: &[(i64, Option<String>)], compute: impl FnOnce() -> 
         }
     }
     let v = compute();
-    LAST.with(|l| l.set(Some((k, std::time::Instant::now(), v))));
+    LAST.with(|l| l.set(Some((k, sysdirs::clock::Instant::now(), v))));
     v
 }
 

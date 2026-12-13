@@ -57,7 +57,7 @@ pub(super) fn with_film_gate<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 fn film_pool() -> &'static rayon::ThreadPool {
     static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
     POOL.get_or_init(|| {
-        let n = std::thread::available_parallelism().map_or(4, |n| n.get()).div_ceil(2).max(2);
+        let n = sysdirs::thread::available_parallelism().map_or(4, |n| n.get()).div_ceil(2).max(2);
         rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("film-{i}")).start_handler(|_| pools::mark(pools::Pool::Film)).build().expect("film thread pool")
     })
 }
@@ -270,7 +270,7 @@ impl FilmSettings {
 }
 
 /// Group of a film or paper.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Category {
     /// Colour negative film (photography)
     ColorNegative,
@@ -306,7 +306,7 @@ pub const DEFAULT_BW_PAPER: &str = "ilford_multigrade_iv_rc";
 const DEFAULT_BW_GRADE: f64 = 3.0;
 
 /// A film or paper from the spektrafilm profiles.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct StockInfo {
     /// Profile ID (file name without `.json`), value for [`FilmSettings::stock`]/`paper`
     pub id: String,
@@ -437,12 +437,16 @@ fn embedded_base() -> Result<PathBuf, String> {
 }
 
 fn unpack_embedded(base: &Path) -> Result<PathBuf, String> {
+    if EMBEDDED.is_empty() {
+        // built without them (GRAINEO_FILM_EMBED=0, packages of the web version)
+        return Err("no film data built in".into());
+    }
     let dir = base.join(format!("spektrafilm-{}-{}", env!("CARGO_PKG_VERSION"), EMBEDDED.len()));
     if dir.join("complete").is_file() {
         return Ok(dir);
     }
-    let tmp = base.join(format!("spektrafilm-unpack-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = base.join(format!("spektrafilm-unpack-{}", sysdirs::process::id()));
+    let _ = sysdirs::vfs::remove_dir_all(&tmp);
     let res = (|| -> std::io::Result<()> {
         use std::io::Read;
         let mut r = flate2::read::DeflateDecoder::new(EMBEDDED);
@@ -464,17 +468,17 @@ fn unpack_embedded(base: &Path) -> Result<PathBuf, String> {
                 return Err(std::io::Error::other("bad path"));
             }
             let p = tmp.join(&name);
-            std::fs::create_dir_all(p.parent().unwrap())?;
-            std::fs::write(p, bytes)?;
+            sysdirs::vfs::create_dir_all(p.parent().unwrap())?;
+            sysdirs::vfs::write(p, bytes)?;
         }
-        std::fs::write(tmp.join("complete"), b"")?;
+        sysdirs::vfs::write(tmp.join("complete"), b"")?;
         if dir.exists() {
-            std::fs::remove_dir_all(&dir)?;
+            sysdirs::vfs::remove_dir_all(&dir)?;
         }
-        std::fs::rename(&tmp, &dir)
+        sysdirs::vfs::rename(&tmp, &dir)
     })();
     if let Err(e) = res {
-        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = sysdirs::vfs::remove_dir_all(&tmp);
         // another process may have finished it meanwhile
         if dir.join("complete").is_file() {
             return Ok(dir);
@@ -485,12 +489,50 @@ fn unpack_embedded(base: &Path) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Films and papers the program reading the film data sent (the browser's interface module has no film data of its
+/// own: the computing core reads them and hands the catalogue over, [`install_catalog`]).
+static INSTALLED: OnceLock<(Vec<StockInfo>, Vec<StockInfo>)> = OnceLock::new();
+/// Asked once when the catalogue is needed and there is no film data here ([`on_missing_catalog`]).
+static ON_MISSING: OnceLock<fn()> = OnceLock::new();
+
+/// Install the catalogue computed elsewhere (films, papers as [`films`]/[`papers`] return them); `false` if one was
+/// installed before.
+pub fn install_catalog(films: Vec<StockInfo>, papers: Vec<StockInfo>) -> bool {
+    INSTALLED.set((films, papers)).is_ok()
+}
+
+/// Is the catalogue there (installed or read from the film data)? `false` while a program without film data waits for it.
+pub fn catalog_ready() -> bool {
+    INSTALLED.get().is_some() || data_dir().is_some()
+}
+
+/// Without film data here: `ask` is called once, the first time the catalogue is needed (the browser's interface asks
+/// the computing core for it then, not at start).
+pub fn on_missing_catalog(ask: fn()) {
+    let _ = ON_MISSING.set(ask);
+}
+
+/// Films and papers of the film data read here (for a program that hands the catalogue over, [`install_catalog`]).
+pub fn read_catalog() -> (Vec<StockInfo>, Vec<StockInfo>) {
+    let (f, p) = catalog();
+    (f.clone(), p.clone())
+}
+
 fn catalog() -> &'static (Vec<StockInfo>, Vec<StockInfo>) {
     static CAT: OnceLock<(Vec<StockInfo>, Vec<StockInfo>)> = OnceLock::new();
+    static EMPTY: (Vec<StockInfo>, Vec<StockInfo>) = (Vec::new(), Vec::new());
+    static ASKED: std::sync::Once = std::sync::Once::new();
+    if let Some(c) = INSTALLED.get() {
+        return c;
+    }
+    if let Some(ask) = ON_MISSING.get().filter(|_| data_dir().is_none()) {
+        ASKED.call_once(|| ask());
+        return &EMPTY;
+    }
     CAT.get_or_init(|| {
         let (mut films, mut papers) = (Vec::new(), Vec::new());
         let Some(dir) = data_dir() else { return (films, papers) };
-        let Ok(entries) = std::fs::read_dir(dir.join("profiles")) else { return (films, papers) };
+        let Ok(entries) = sysdirs::vfs::read_dir(dir.join("profiles")) else { return (films, papers) };
         let mut ids: Vec<String> =
             entries.flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_string)).collect();
         ids.sort();
@@ -769,7 +811,7 @@ fn override_params(p: RuntimeParams) -> RuntimeParams {
             (a, b) => *a = b,
         }
     }
-    let Ok(text) = std::fs::read_to_string(&path) else { return p };
+    let Ok(text) = sysdirs::vfs::read_to_string(&path) else { return p };
     let (Ok(mut base), Ok(patch)) = (serde_json::to_value(&p), serde_json::from_str::<serde_json::Value>(&text)) else { return p };
     merge(&mut base, patch);
     serde_json::from_value(base).unwrap_or(p)
@@ -811,7 +853,7 @@ fn pipeline(film: &str, paper: &str, tone: f32, filter: &str, strength: f32, par
         }
     }
     let film_profile = profile_with_filter(film, filter, strength)?;
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let pipe = Arc::new(Pipeline::new_with_spectral(film_profile, paper_profile, params.clone(), dir)?);
     if timing() {
         eprintln!("film: calibrated pipeline {film}/{paper} in {:.1?}", t.elapsed());
@@ -1143,7 +1185,7 @@ pub fn correction(fs: &FilmSettings) -> Result<Correction, String> {
     if let Some((_, c)) = CACHE.lock().unwrap().iter().find(|(k, _)| *k == key) {
         return Ok(*c);
     }
-    let t_total = std::time::Instant::now();
+    let t_total = sysdirs::clock::Instant::now();
     let probe_fs = FilmSettings { print_exposure: 0.0, print_warmth: 0.0, print_tint: 0.0, ..fs.clone() };
     let probe = |c: Correction| -> Result<[f32; 3], String> {
         let g = gray_with(&probe_fs, c)?;
@@ -1264,7 +1306,7 @@ fn develop_with(scene: &Linear, fs: &FilmSettings, geo: Geo, corr: Correction) -
     let pipe = (*pipe).clone().with_params(params);
     let image = || ImageBuf::from_data(w as u32, h as u32, scene.data.iter().map(|&v| from_f32(v)).collect::<Vec<Scalar>>());
     // One film computation at a time, the visible one first (see `with_film_gate`)
-    let t_img = std::time::Instant::now();
+    let t_img = sysdirs::clock::Instant::now();
     // the purpose of this thread's job: the film worker that computes it takes the card's turn with it
     let purpose = pools::card::purpose();
     let out = with_film_gate(|| {
@@ -1488,13 +1530,13 @@ mod data_dir_tests {
 mod embedded_tests {
     #[test]
     fn embedded_film_data_unpack_with_all_profiles() {
-        let tmp = std::env::temp_dir().join(format!("graineo-film-embed-{}", std::process::id()));
+        let tmp = sysdirs::temp_dir().join(format!("graineo-film-embed-{}", sysdirs::process::id()));
         let dir = super::unpack_embedded(&tmp).unwrap();
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/spektrafilm-rs/data/profiles");
-        let count = |d: &std::path::Path| std::fs::read_dir(d).unwrap().count();
+        let count = |d: &std::path::Path| sysdirs::vfs::read_dir(d).unwrap().count();
         assert_eq!(count(&dir.join("profiles")), count(&src));
         assert!(dir.join("luts/spectral_upsampling").is_dir() && dir.join("filters/neutral_print_filters.json").is_file());
-        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = sysdirs::vfs::remove_dir_all(&tmp);
     }
 }
 

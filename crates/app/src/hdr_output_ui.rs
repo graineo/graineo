@@ -5,7 +5,7 @@
 //!
 //! Sigma photos get the gain map on export; their preview has no HDR rendition yet.
 
-use std::sync::{mpsc, Arc};
+use std::sync::Arc;
 
 use develop::{HdrOutput, Settings};
 use eframe::egui;
@@ -23,7 +23,7 @@ pub const SHORTCUT: &str = "hdr_glow";
 pub fn section(ui: &mut egui::Ui, s: &mut Settings, auto_source: bool) {
     let film = s.film.is_active();
     // Test hook (own data folder only): `GRAINEO_HDR_ON=1` turns the HDR rendition on at first sight (screenshots)
-    if s.hdr.on.is_none() && crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_HDR_ON").as_deref() == Ok("1") {
+    if s.hdr.on.is_none() && engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var("GRAINEO_HDR_ON").as_deref() == Ok("1") {
         s.hdr.on = Some(true);
     }
     let mut on = s.hdr.is_on(auto_source, film);
@@ -67,79 +67,18 @@ pub fn dragging(ctx: &egui::Context) -> bool {
     flag && down
 }
 
-/// Overlay image "Leuchtende Bereiche" at the size of the preview (`w × h`, same frame as the map): the steps of the
-/// HDR gain, transparent below +0.5 EV.
-pub fn glow_image(map: &HdrMap, w: usize, h: usize) -> egui::ColorImage {
-    let [c0, c1, c2] = lr::GLOW_LEVELS();
-    let tint = |c: egui::Color32| egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 200);
-    let (t0, t1, t2) = (tint(c0), tint(c1), tint(c2));
-    let mut pixels = vec![egui::Color32::TRANSPARENT; w * h];
-    for y in 0..h {
-        let my = (y * map.h / h.max(1)).min(map.h.saturating_sub(1));
-        for x in 0..w {
-            let mx = (x * map.w / w.max(1)).min(map.w.saturating_sub(1));
-            let g = map.log2[my * map.w + mx];
-            pixels[y * w + x] = if g >= 2.0 {
-                t2
-            } else if g >= 1.0 {
-                t1
-            } else if g >= 0.5 {
-                t0
-            } else {
-                egui::Color32::TRANSPARENT
-            };
-        }
-    }
-    egui::ColorImage { size: [w, h], source_size: egui::vec2(w as f32, h as f32), pixels }
+/// Colours of the steps of "Leuchtende Bereiche" (theme colours, slightly transparent), premultiplied RGBA: chosen
+/// by the interface and handed to the engine with `Job::HdrPreview`.
+pub fn glow_levels() -> [[u8; 4]; 3] {
+    lr::GLOW_LEVELS().map(|c| egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 200).to_array())
 }
 
-/// Histogram of the HDR rendition of the preview (`rgb` 8-bit sRGB, `w × h`) with its map: per channel the linear
-/// SDR value with the gain applied the way a reader does ((c + o) · 2^G − o). Up to SDR white in the 256 sRGB bins,
-/// above in stops up to `headroom` (everything beyond lands in the last bin).
-pub fn hdr_histogram(rgb: &[u8], w: usize, h: usize, map: &HdrMap, headroom: f32) -> lr::HdrHistogram {
-    let lin: [f32; 256] = std::array::from_fn(|i| {
-        let c = i as f32 / 255.0;
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    });
-    let k = ((headroom * lr::HDR_BINS_PER_EV as f32).ceil() as usize).max(1);
-    let mut sdr: [Vec<u32>; 3] = std::array::from_fn(|_| vec![0; 256]);
-    let mut above: [Vec<u32>; 3] = std::array::from_fn(|_| vec![0; k]);
-    let o = gainmap::OFFSET;
-    for y in 0..h {
-        let my = (y * map.h / h.max(1)).min(map.h.saturating_sub(1));
-        for x in 0..w {
-            let mx = (x * map.w / w.max(1)).min(map.w.saturating_sub(1));
-            let g = map.log2[my * map.w + mx];
-            let p = &rgb[(y * w + x) * 3..(y * w + x) * 3 + 3];
-            for c in 0..3 {
-                let code = p[c] as usize;
-                if g <= 0.0 {
-                    sdr[c][code] += 1;
-                    continue;
-                }
-                let v = (lin[code] + o) * g.exp2() - o;
-                if v <= 1.0 {
-                    // back to the sRGB scale of the SDR part
-                    let e = if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.max(0.0).powf(1.0 / 2.4) - 0.055 };
-                    sdr[c][((e * 255.0).round() as usize).min(255)] += 1;
-                } else {
-                    let ev = v.log2() / headroom.max(1e-3);
-                    above[c][((ev * k as f32) as usize).min(k - 1)] += 1;
-                }
-            }
-        }
-    }
-    lr::HdrHistogram { sdr, above, headroom }
-}
+use engine::hdr_preview::{compute, Done};
 
 struct Job {
     index: usize,
+    id: engine::DocId,
     settings: Settings,
-    doc: Arc<rawdev::RawDoc>,
     w: usize,
     h: usize,
     rgb: Vec<u8>,
@@ -171,44 +110,33 @@ pub struct DetailSrc {
     pub full: [usize; 2],
 }
 
-struct Done {
-    index: usize,
-    settings: Settings,
-    w: usize,
-    h: usize,
-    rgb: Vec<u8>,
-    map: Option<Arc<HdrMap>>,
-    glow: Option<egui::ColorImage>,
-    hist: Option<Arc<lr::HdrHistogram>>,
-}
-
-/// Preview maps of the open photo: one computation at a time, the newest request waits.
+/// Preview maps of the open photo: one computation at a time (a job of the engine), the newest request waits.
+#[derive(Default)]
 pub struct Preview {
-    tx: mpsc::Sender<Done>,
-    rx: mpsc::Receiver<Done>,
+    /// answers of the engine not yet taken by [`Preview::poll`]
+    inbox: Vec<Done>,
     busy: bool,
     pending: Option<Job>,
     current: Option<(usize, Settings, Arc<HdrMap>)>,
     glow: Option<(usize, Settings, egui::TextureHandle)>,
     /// histogram of the HDR rendition of photo `index` (the latest one, like the overlay)
-    hist: Option<(usize, Arc<lr::HdrHistogram>)>,
+    hist: Option<(usize, Arc<engine::hdr_preview::HdrHistogram>)>,
     /// full-resolution image waiting for its map (the map was still being computed when it arrived)
     detail_waiting: Option<DetailSrc>,
     /// "Leuchtende Bereiche" switched on (sun button / shortcut without an HDR display)
     pub show_glow: bool,
 }
 
-impl Default for Preview {
-    fn default() -> Self {
-        let (tx, rx) = mpsc::channel();
-        Preview { tx, rx, busy: false, pending: None, current: None, glow: None, hist: None, detail_waiting: None, show_glow: crate::env::var_os("GRAINEO_HDR_GLOW").is_some() }
-    }
-}
-
 impl Preview {
-    /// A new 8-bit preview of photo `index` arrived: compute its HDR map (if HDR is on) in the background.
-    pub fn request(&mut self, ctx: &egui::Context, index: usize, settings: &Settings, doc: &Arc<rawdev::RawDoc>, w: usize, h: usize, rgb: &[u8]) {
-        if settings.hdr.effective(rawdev::export::hdr_auto(doc), settings.film.is_active()).is_none() {
+    pub fn new() -> Self {
+        Preview { show_glow: engine::env::var_os("GRAINEO_HDR_GLOW").is_some(), ..Default::default() }
+    }
+
+    /// A new 8-bit preview of photo `index` (engine entry `id`) arrived: compute its HDR map (if HDR is on) in the
+    /// engine. `hdr_auto`: [`rawdev::RawFacts::hdr_auto`] of the photo.
+    #[allow(clippy::too_many_arguments)]
+    pub fn request(&mut self, worker: &engine::jobs::Worker<crate::photo_display::Received>, index: usize, id: engine::DocId, hdr_auto: bool, settings: &Settings, w: usize, h: usize, rgb: &[u8]) {
+        if settings.hdr.effective(hdr_auto, settings.film.is_active()).is_none() {
             self.pending = None;
             self.current = None;
             self.glow = None;
@@ -216,40 +144,36 @@ impl Preview {
             self.detail_waiting = None;
             return;
         }
-        let job = Job { index, settings: settings.clone(), doc: doc.clone(), w, h, rgb: rgb.to_vec() };
+        let job = Job { index, id, settings: settings.clone(), w, h, rgb: rgb.to_vec() };
         if self.busy {
             self.pending = Some(job);
         } else {
-            self.start(ctx, job);
+            self.start(worker, job);
         }
     }
 
-    fn start(&mut self, ctx: &egui::Context, j: Job) {
+    fn start(&mut self, worker: &engine::jobs::Worker<crate::photo_display::Received>, j: Job) {
         self.busy = true;
-        let (tx, ctx) = (self.tx.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let map = rawdev::export::hdr_preview_map(&j.doc, &j.settings, &j.rgb, j.w, j.h).map(Arc::new);
-            let glow = map.as_ref().map(|m| glow_image(m, j.w, j.h));
-            // nothing above white (no map): the HDR histogram still shows the empty stops up to the headroom
-            let headroom = j.settings.hdr.effective(rawdev::export::hdr_auto(&j.doc), j.settings.film.is_active());
-            let hist = headroom.map(|hr| {
-                let flat = HdrMap { w: 1, h: 1, log2: vec![0.0], headroom: 1.0, iso: true, base_headroom: 0.0, alt_headroom: 0.0 };
-                Arc::new(hdr_histogram(&j.rgb, j.w, j.h, map.as_deref().unwrap_or(&flat), hr))
-            });
-            let _ = tx.send(Done { index: j.index, settings: j.settings, w: j.w, h: j.h, rgb: j.rgb, map, glow, hist });
-            ctx.request_repaint();
-        });
+        worker.send(engine::jobs::Job::HdrPreview { index: j.index, id: j.id, settings: j.settings, w: j.w, h: j.h, rgb: j.rgb, glow: glow_levels() });
+    }
+
+    /// The engine's answer to `Job::HdrPreview` (`None`: the photo is no longer open, nothing computed).
+    pub fn arrived(&mut self, done: Option<Done>) {
+        match done {
+            Some(d) => self.inbox.push(d),
+            None => self.busy = false,
+        }
     }
 
     /// Every frame: take a finished map; returns it for the EDR display.
-    pub fn poll(&mut self, ctx: &egui::Context) -> Option<Ready> {
+    pub fn poll(&mut self, worker: &engine::jobs::Worker<crate::photo_display::Received>, ctx: &egui::Context) -> Option<Ready> {
         let mut out = None;
-        while let Ok(d) = self.rx.try_recv() {
+        for d in std::mem::take(&mut self.inbox) {
             self.busy = false;
-            self.hist = d.hist.map(|h| (d.index, h));
-            match (d.map, d.glow) {
+            self.hist = d.hist.map(|h| (d.index, Arc::new(h)));
+            match (d.map.map(Arc::new), d.glow) {
                 (Some(map), Some(glow)) => {
-                    let tex = ctx.load_texture("hdr-glow", glow, egui::TextureOptions::NEAREST);
+                    let tex = ctx.load_texture("hdr-glow", crate::render_display::pixels_image(&glow), egui::TextureOptions::NEAREST);
                     self.glow = Some((d.index, d.settings.clone(), tex));
                     self.current = Some((d.index, d.settings.clone(), map.clone()));
                     let detail = self.detail_waiting.take_if(|s| s.index == d.index && s.settings == d.settings);
@@ -263,7 +187,7 @@ impl Preview {
         }
         if !self.busy {
             if let Some(j) = self.pending.take() {
-                self.start(ctx, j);
+                self.start(worker, j);
             }
         }
         out
@@ -292,7 +216,7 @@ impl Preview {
     }
 
     /// HDR histogram of photo `index`: the latest one (while a slider moves the previous one stays until the next).
-    pub fn histogram(&self, index: usize) -> Option<&lr::HdrHistogram> {
+    pub fn histogram(&self, index: usize) -> Option<&engine::hdr_preview::HdrHistogram> {
         self.hist.as_ref().filter(|(i, _)| *i == index).map(|(_, h)| &**h)
     }
 
@@ -303,5 +227,55 @@ impl Preview {
         self.current = None;
         self.glow = None;
         self.hist = None;
+    }
+}
+
+#[cfg(test)]
+mod job_tests {
+    use super::*;
+
+    /// The HDR preview as a job of the engine (photo by register entry) equals the former computation in the
+    /// interface's own thread (now [`compute`] on the document): same map and histogram. DSCF7106 with HDR switched on.
+    #[test]
+    fn hdr_preview_job_equals_direct_computation() {
+        let Some(dir) = engine::env::var_os("GRAINEO_TEST_AUTO_DIR").map(std::path::PathBuf::from) else { return };
+        let path = dir.join("DSCF7106.RAF");
+        let doc = Arc::new(rawdev::RawDoc::open(&path, &|| true).unwrap().unwrap());
+        let mut s = Settings::default();
+        s.hdr.on = Some(true);
+        s.hdr.headroom = 2.0;
+        let img = doc.render_preview(&s);
+        let rgb = img.to_rgb8();
+        let id = engine::DocId::new();
+        let _h = engine::docs::add(id, engine::docs::Entry { session: None, foreign: Some(doc.clone()), ..Default::default() });
+        let want = compute(&doc, 3, s.clone(), img.width, img.height, rgb.clone(), glow_levels());
+        let got = std::sync::Mutex::new(None);
+        engine::jobs::run_inner(engine::jobs::Job::HdrPreview { index: 3, id, settings: s.clone(), w: img.width, h: img.height, rgb, glow: glow_levels() }, &|r| {
+            if let engine::jobs::JobResult::HdrPreview { done } = r {
+                *got.lock().unwrap() = done;
+            }
+        });
+        let got = got.into_inner().unwrap().expect("answer");
+        assert_eq!(got.index, 3);
+        assert_eq!(got.map.as_ref().map(|m| (m.w, m.h, m.log2.clone(), m.headroom)), want.map.as_ref().map(|m| (m.w, m.h, m.log2.clone(), m.headroom)));
+        let hist = |d: &Done| d.hist.as_ref().map(|h| (h.sdr.clone(), h.above.clone(), h.headroom));
+        assert_eq!(hist(&got), hist(&want));
+        assert!(want.hist.is_some(), "HDR on: histogram");
+        assert_eq!(got.glow, want.glow);
+        // the overlay as pixels gives the texture the former `ColorImage` gave (same colours, same steps)
+        if let (Some(g), Some(m)) = (&want.glow, &want.map) {
+            let [c0, c1, c2] = lr::GLOW_LEVELS().map(|c| egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 200));
+            let px: Vec<egui::Color32> = (0..img.width * img.height).map(|i| {
+                let (x, y) = (i % img.width, i / img.width);
+                let gg = m.log2[(y * m.h / img.height).min(m.h - 1) * m.w + (x * m.w / img.width).min(m.w - 1)];
+                if gg >= 2.0 { c2 } else if gg >= 1.0 { c1 } else if gg >= 0.5 { c0 } else { egui::Color32::TRANSPARENT }
+            }).collect();
+            assert!(crate::render_display::pixels_image(&g).pixels == px);
+        }
+        // plain data: crosses a message boundary unchanged
+        let back: Done = serde_json::from_str(&serde_json::to_string(&got).unwrap()).unwrap();
+        assert_eq!(back.glow, got.glow);
+        assert_eq!(back.hist, got.hist);
+        eprintln!("DSCF7106 HDR preview: map {:?}", want.map.as_ref().map(|m| (m.w, m.h, m.headroom)));
     }
 }

@@ -1,9 +1,12 @@
 //! CPU reference kernel for linear RGB, without color space conversion or clamping to 0…1.
 //! The image and the source region stay unchanged. All coordinates are pixel coordinates.
 //! Masks/sources need a one-pixel margin inside the image (Dirichlet boundary condition).
-//! Own implementation of the discrete Poisson equation with conjugate gradients;
+//! Own implementation of the discrete Poisson equation (multigrid-preconditioned conjugate gradients, [`poisson`]);
 //! no third-party code adopted.
 use rayon::prelude::*;
+
+pub mod poisson;
+pub use poisson::Solver;
 
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,6 +209,8 @@ pub struct Options {
     pub method: Method,
     pub max_iterations: usize,
     pub tolerance: f64,
+    /// solver of the healing (the plain CG of 1.9.2 stays as reference)
+    pub solver: Solver,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -213,6 +218,7 @@ impl Default for Options {
             method: Method::Heal,
             max_iterations: 1000,
             tolerance: 1e-7,
+            solver: Solver::default(),
         }
     }
 }
@@ -287,24 +293,15 @@ pub fn compute(image: Image<'_>, mask: &Mask, source: Source, options: Options) 
         for (k, &i) in active.iter().enumerate() {
             map[i] = k;
         }
-        let mut neighbors = vec![[usize::MAX; 4]; active.len()];
-        let mut rhs = vec![[0.0; 3]; active.len()];
+        let mut rhs = vec![vec![0.0; active.len()]; 3];
         for (k, &i) in active.iter().enumerate() {
             let px = x + i % w;
             let py = y + i / w;
-            for (j, (nx, ny)) in [(px - 1, py), (px + 1, py), (px, py - 1), (px, py + 1)]
-                .into_iter()
-                .enumerate()
-            {
-                let other = if nx >= x && nx < x + w && ny >= y && ny < y + h {
-                    map[(ny - y) * w + nx - x]
-                } else {
-                    usize::MAX
-                };
-                neighbors[k][j] = other;
-                if other == usize::MAX {
-                    for (c, value) in rhs[k].iter_mut().enumerate() {
-                        *value += image.at(nx, ny, c)
+            for (nx, ny) in [(px - 1, py), (px + 1, py), (px, py - 1), (px, py + 1)] {
+                let inside = nx >= x && nx < x + w && ny >= y && ny < y + h && map[(ny - y) * w + nx - x] != usize::MAX;
+                if !inside {
+                    for (c, b) in rhs.iter_mut().enumerate() {
+                        b[k] += image.at(nx, ny, c)
                             - image.at(
                                 (nx as i64 + source.dx as i64) as usize,
                                 (ny as i64 + source.dy as i64) as usize,
@@ -314,14 +311,14 @@ pub fn compute(image: Image<'_>, mask: &Mask, source: Source, options: Options) 
                 }
             }
         }
-        for c in 0..3 {
-            let b: Vec<f64> = rhs.iter().map(|v| v[c]).collect();
-            let (solution, iterations, residual) = solve(&neighbors, &b, options);
-            report.iterations = report.iterations.max(iterations);
-            report.relative_residual = report.relative_residual.max(residual);
-            report.converged &= residual <= options.tolerance;
+        let system = poisson::System { cells: active.clone(), width: w, height: h };
+        let solutions = poisson::solve(&system, &rhs, options.solver, options.max_iterations, options.tolerance);
+        for (c, solution) in solutions.iter().enumerate() {
+            report.iterations = report.iterations.max(solution.iterations);
+            report.relative_residual = report.relative_residual.max(solution.residual);
+            report.converged &= solution.residual <= options.tolerance;
             for (k, &i) in active.iter().enumerate() {
-                correction[i][c] = solution[k];
+                correction[i][c] = solution.x[k];
             }
         }
     }
@@ -358,67 +355,6 @@ pub fn compute(image: Image<'_>, mask: &Mask, source: Source, options: Options) 
         image_size: [image.width, image.height],
     })
 }
-fn solve(neighbors: &[[usize; 4]], b: &[f64], options: Options) -> (Vec<f64>, usize, f64) {
-    let mut x = vec![0.0; b.len()];
-    let mut r = b.to_vec();
-    let mut p = r.clone();
-    let mut ap = vec![0.0; b.len()];
-    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
-    let initial = dot(b, b);
-    if initial == 0.0 {
-        return (x, 0, 0.0);
-    }
-    let mut rr = initial;
-    for iteration in 1..=options.max_iterations {
-        let multiply = |i: usize| {
-            4.0 * p[i]
-                - neighbors[i]
-                    .iter()
-                    .filter(|&&j| j != usize::MAX)
-                    .map(|&j| p[j])
-                    .sum::<f64>()
-        };
-        if b.len() >= 32768 {
-            ap.par_iter_mut()
-                .enumerate()
-                .for_each(|(i, a)| *a = multiply(i));
-        } else {
-            for (i, a) in ap.iter_mut().enumerate() {
-                *a = multiply(i);
-            }
-        }
-        let alpha = rr / dot(&p, &ap);
-        for i in 0..b.len() {
-            x[i] += alpha * p[i];
-            r[i] -= alpha * ap[i];
-        }
-        let next = dot(&r, &r);
-        let residual = (next / initial).sqrt();
-        if residual <= options.tolerance || iteration == options.max_iterations {
-            let actual = neighbors
-                .iter()
-                .enumerate()
-                .map(|(i, row)| {
-                    let ax = 4.0 * x[i]
-                        - row
-                            .iter()
-                            .filter(|&&j| j != usize::MAX)
-                            .map(|&j| x[j])
-                            .sum::<f64>();
-                    (b[i] - ax).powi(2)
-                })
-                .sum::<f64>();
-            return (x, iteration, (actual / initial).sqrt());
-        }
-        let beta = next / rr;
-        for i in 0..p.len() {
-            p[i] = r[i] + beta * p[i];
-        }
-        rr = next;
-    }
-    unreachable!()
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct Search {
     pub radius: u32,
@@ -438,8 +374,17 @@ pub struct Match {
     pub mean_squared_error: f64,
     pub candidates: usize,
 }
-/// Deterministic grid search: RGB error on the unmasked 1-pixel border.
-/// Returns a suggestion, no guarantee of semantically matching texture.
+/// Deterministic grid search. Each candidate is scored by
+/// - the RGB error on the unmasked 1-pixel border (the source's border should look like the target's), plus
+/// - the structure the source would carry inside the mask: the healing keeps the source's deviation from its own
+///   border, so a bright cloud edge or a blade inside an otherwise matching source shows up in the result (report
+///   1.9.3-test.1: a spot in blue sky took its source from a cloud). Two terms: the source's gradient energy inside
+///   the mask beyond the texture of the target's border, and how far the mean inside the source leaves the mean of
+///   its own border;
+/// - a slight preference for near sources (equal scores: the nearer one, same light and texture more likely).
+///
+/// `mean_squared_error` stays the border error of the chosen source. A suggestion, no guarantee of semantically
+/// matching texture.
 pub fn find_source(image: Image<'_>, mask: &Mask, search: Search) -> Result<Match> {
     mask.validate(image, Source { dx: 0, dy: 0 })?;
     if search.step == 0 || search.radius == 0 || search.radius > 4096 {
@@ -455,9 +400,35 @@ pub fn find_source(image: Image<'_>, mask: &Mask, search: Search) -> Result<Matc
         ring.push((x - 1, py));
         ring.push((x + w, py));
     }
+    // texture of the target's surroundings: squared differences of neighbours along the border (one direction each,
+    // doubled for the two directions of the gradient inside)
+    let texture = {
+        let (mut sum, mut n) = (0.0, 0usize);
+        let mut pair = |a: (usize, usize), b: (usize, usize)| {
+            for c in 0..3 {
+                let d = image.at(a.0, a.1, c) - image.at(b.0, b.1, c);
+                sum += d * d;
+            }
+            n += 1;
+        };
+        for px in x - 1..x + w {
+            pair((px, y - 1), (px + 1, y - 1));
+            pair((px, y + h), (px + 1, y + h));
+        }
+        for py in y - 1..y + h {
+            pair((x - 1, py), (x - 1, py + 1));
+            pair((x + w, py), (x + w, py + 1));
+        }
+        2.0 * sum / (n.max(1) * 3) as f64
+    };
     // Bound cost for long brush masks. Fixed sampling order is reproducible.
     let stride = ring.len().div_ceil(512).max(1);
     let ring: Vec<_> = ring.into_iter().step_by(stride).collect();
+    // samples inside the mask (where the source shows), also at most about 512
+    let weights = mask.weights();
+    let inside: Vec<(usize, usize)> = (0..w * h).filter(|&i| weights[i] > 0.0).map(|i| (x + i % w, y + i / w)).collect();
+    let stride = inside.len().div_ceil(512).max(1);
+    let inside: Vec<_> = inside.into_iter().step_by(stride).collect();
     let axis = (2 * search.radius as usize) / search.step as usize + 1;
     if axis * axis > 65_536 {
         return Err(Error("Suchraster hat mehr als 65536 Kandidaten"));
@@ -476,19 +447,37 @@ pub fn find_source(image: Image<'_>, mask: &Mask, search: Search) -> Result<Matc
         .par_iter()
         .enumerate()
         .map(|(index, &source)| {
-            let mut score = 0.0;
+            let at = |px: usize, py: usize, c: usize| image.at((px as i64 + source.dx as i64) as usize, (py as i64 + source.dy as i64) as usize, c);
+            let mut border = 0.0;
+            let mut ring_mean = [0.0; 3];
             for &(px, py) in &ring {
                 for c in 0..3 {
-                    let d = image.at(px, py, c)
-                        - image.at(
-                            (px as i64 + source.dx as i64) as usize,
-                            (py as i64 + source.dy as i64) as usize,
-                            c,
-                        );
-                    score += d * d;
+                    let s = at(px, py, c);
+                    let d = image.at(px, py, c) - s;
+                    border += d * d;
+                    ring_mean[c] += s;
                 }
             }
-            (score / (ring.len() * 3) as f64, index, source)
+            let border = border / (ring.len() * 3) as f64;
+            let mut inner_mean = [0.0; 3];
+            let mut gradient = 0.0;
+            for &(px, py) in &inside {
+                for c in 0..3 {
+                    let s = at(px, py, c);
+                    inner_mean[c] += s;
+                    // x + w and y + h are still on the border, inside the image (validate)
+                    let gx = at(px + 1, py, c) - s;
+                    let gy = at(px, py + 1, c) - s;
+                    gradient += gx * gx + gy * gy;
+                }
+            }
+            let n = inside.len().max(1) as f64;
+            let gradient = gradient / (n * 3.0);
+            let shift: f64 = (0..3).map(|c| (inner_mean[c] / n - ring_mean[c] / ring.len() as f64).powi(2)).sum::<f64>() / 3.0;
+            let structure = (gradient - texture).max(0.0) * 0.5 + shift;
+            let distance = (source.dx as f64).hypot(source.dy as f64) / search.radius as f64;
+            let score = (border + structure) * (1.0 + 0.1 * distance);
+            (score, index, source, border)
         })
         .reduce_with(|a, b| {
             if a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).is_le() {
@@ -498,25 +487,10 @@ pub fn find_source(image: Image<'_>, mask: &Mask, search: Search) -> Result<Matc
             }
         })
         .ok_or(Error("Keine überlappungsfreie Quelle im Suchbereich"))?;
+    let best = (best.3, best.1, best.2);
     Ok(Match {
         source: best.2,
         mean_squared_error: best.0,
         candidates: offsets.len(),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn conjugate_gradient_solves_known_system() {
-        // [4 -1; -1 4] [1,2] = [2,7]
-        let neighbors = [
-            [1, usize::MAX, usize::MAX, usize::MAX],
-            [0, usize::MAX, usize::MAX, usize::MAX],
-        ];
-        let (x, _, residual) = solve(&neighbors, &[2., 7.], Options::default());
-        assert!((x[0] - 1.).abs() < 1e-12 && (x[1] - 2.).abs() < 1e-12);
-        assert!(residual < 1e-12);
-    }
 }

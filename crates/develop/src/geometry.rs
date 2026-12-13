@@ -14,7 +14,7 @@ use crate::{Rgb16, Settings};
 /// Crop of an image (made upright in 90° steps): centre, width/height in the
 /// rotated frame and fine angle, all in the *upright* image. `q` quarter turns
 /// clockwise turn the sensor image (`sw` × `sh`) into the upright image.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Frame {
     pub cx: f32,
     pub cy: f32,
@@ -521,24 +521,26 @@ pub fn fit_crop(s: &mut Settings, full_w: usize, full_h: usize, camera: u8, whol
     s.crop = f.to_settings().0;
 }
 
-/// Fill of the area outside the photo when a guided crop shows the whole rectified image ("Whole"): a dark neutral
-/// grey (display-encoded 16 bit, and scene-linear for the floating-point path).
+/// Fill of the area outside the photo: a crop that shows the whole rectified image of a guided correction ("Whole"),
+/// or a crop pulled over the edge of the photo (⌘-drag at a grip). A dark neutral grey (display-encoded 16 bit, and
+/// scene-linear for the floating-point path).
 pub(crate) const OUTSIDE_U16: u16 = 0x2020;
 pub(crate) const OUTSIDE_F32: f32 = 0.015;
 
-/// Sensor position more than one pixel outside the image?
-fn outside(p: [f32; 2], w: usize, h: usize) -> bool {
+/// Sensor position more than one pixel outside the image? A crop on the photo never reads there (its sampling
+/// positions stay within half a pixel of the image, see [`Frame::inside`]), so it keeps its pixels exactly.
+pub(crate) fn outside(p: [f32; 2], w: usize, h: usize) -> bool {
     p[0] < -1.0 || p[1] < -1.0 || p[0] > w as f32 + 1.0 || p[1] > h as f32 + 1.0
 }
 
 /// Where output pixel (`x`, `y`) of frame `f` (output `ow` × `oh`, source `w` × `h`) reads: the source pixel left of /
-/// above the sampling position and the Lanczos phases (0 … [`PHASES`] − 1); `None` outside the image (guided
-/// perspective, wide angle). One definition for the processor paths and the map of the GPU stage, so both take the
+/// above the sampling position and the Lanczos phases (0 … [`PHASES`] − 1); `None` outside the image (margins of a
+/// guided perspective or wide angle, a crop over the edge of the photo). One definition for the processor paths and the map of the GPU stage, so both take the
 /// same taps.
 #[inline]
 pub(crate) fn tap(f: &Frame, x: usize, y: usize, ow: usize, oh: usize, w: usize, h: usize) -> Option<(isize, isize, usize, usize)> {
     let p = f.to_src([(x as f32 + 0.5) / ow as f32, (y as f32 + 0.5) / oh as f32]);
-    if (f.hom.is_some() || f.wide.is_some()) && outside(p, w, h) {
+    if outside(p, w, h) {
         return None;
     }
     let (px, py) = ((p[0] - 0.5).clamp(0.0, (w - 1) as f32), (p[1] - 0.5).clamp(0.0, (h - 1) as f32));
@@ -622,7 +624,7 @@ pub struct Window<'a> {
 
 /// Rectangle of the source image (of `full` pixels) that the output rectangle `out` (x, y, w, h) of frame `f` reads
 /// (Lanczos taps included): rendering only it and passing it to [`resample_rect`] gives exactly these pixels of
-/// [`apply`]. `None`: the rectangle lies entirely outside the image (perspective).
+/// [`apply`]. `None`: the rectangle lies entirely outside the image (perspective, a crop over the edge).
 pub fn source_rect(f: &Frame, full: [usize; 2], out: [usize; 4]) -> Option<[usize; 4]> {
     let (ow, oh) = output_size(f);
     let (w, h) = (full[0], full[1]);
@@ -634,7 +636,7 @@ pub fn source_rect(f: &Frame, full: [usize; 2], out: [usize; 4]) -> Option<[usiz
             let mut b = none;
             for x in ox..ox + rw {
                 let p = f.to_src([(x as f32 + 0.5) / ow as f32, (y as f32 + 0.5) / oh as f32]);
-                if (f.hom.is_some() || f.wide.is_some()) && outside(p, w, h) {
+                if outside(p, w, h) {
                     continue;
                 }
                 let (px, py) = ((p[0] - 0.5).clamp(0.0, (w - 1) as f32), (p[1] - 0.5).clamp(0.0, (h - 1) as f32));
@@ -839,6 +841,55 @@ mod tests {
             }
             assert_eq!(out, whole.data, "angle {angle}, perspective {pv}, quarter {camera}");
         }
+    }
+
+    /// A crop over the edge of the photo (⌘-drag at a grip, no correction): the area outside is the grey fill, the
+    /// part on the photo its pixels, and tiles from their [`source_rect`] (one
+    /// wholly outside the photo) give the same image.
+    #[test]
+    fn crop_over_the_edge_fills_grey_and_keeps_the_photo() {
+        let (w, h) = (64usize, 48usize);
+        let data: Vec<u16> = (0..w * h * 3).map(|i| ((i * 7919) % 65536) as u16).collect();
+        let img = Rgb16 { width: w, height: h, data };
+        // 32 pixels to the left of the photo, 12 below it
+        let s = Settings { crop: [0.25, 0.625, 1.5, 1.25], ..Settings::default() };
+        let f = Frame::from_settings(&s, w, h, 0);
+        let out = crop_cpu(&f, &img);
+        assert_eq!((out.width, out.height), (96, 60));
+        let px = |x: usize, y: usize| &out.data[(y * out.width + x) * 3..][..3];
+        for y in 0..60 {
+            for x in 0..96 {
+                if x < 31 || y >= 49 {
+                    assert_eq!(px(x, y), [OUTSIDE_U16; 3], "{x},{y} lies outside the photo");
+                } else if x >= 33 && y < 47 {
+                    // the photo's pixel (sampled at most a rounding error of the position away, not grey)
+                    let want = &img.data[(y * w + x - 32) * 3..][..3];
+                    assert!(px(x, y).iter().zip(want).all(|(a, b)| a.abs_diff(*b) < 2000), "{x},{y} is the photo's pixel: {:?} vs {want:?}", px(x, y));
+                }
+            }
+        }
+        // the export's tiles: one wholly outside the photo reads nothing
+        assert_eq!(source_rect(&f, [w, h], [0, 0, 20, 20]), None);
+        let (ow, oh) = output_size(&f);
+        let mut tiled = vec![0u16; ow * oh * 3];
+        for y0 in (0..oh).step_by(13) {
+            for x0 in (0..ow).step_by(17) {
+                let t = [x0, y0, 17.min(ow - x0), 13.min(oh - y0)];
+                let rect = source_rect(&f, [w, h], t).unwrap_or([0, 0, 1, 1]);
+                let [rx, ry, rw, rh] = rect;
+                let part: Vec<u16> = (ry..ry + rh).flat_map(|y| img.data[(y * w + rx) * 3..(y * w + rx + rw) * 3].iter().copied()).collect();
+                let mut tile = vec![0u16; t[2] * t[3] * 3];
+                resample_rect(&f, &Window { data: &part, rect, full: [w, h] }, t, &mut tile);
+                for (i, row) in tile.chunks_exact(t[2] * 3).enumerate() {
+                    tiled[((y0 + i) * ow + x0) * 3..((y0 + i) * ow + x0 + t[2]) * 3].copy_from_slice(row);
+                }
+            }
+        }
+        assert_eq!(tiled, out.data);
+        // the floating-point path fills the same area
+        let lin: Vec<f32> = img.data.iter().map(|v| *v as f32 / 65535.0).collect();
+        let (_, _, fo) = resample_f32(&f, &lin, w, h);
+        assert_eq!(&fo[..3], &[OUTSIDE_F32; 3]);
     }
 
     fn frame(pv: f32, ph: f32) -> Frame {

@@ -68,7 +68,7 @@ cp third_party/x3fuse-core/LICENSE "$APP/Contents/Resources/licenses/Apache-2.0-
 cp third_party/x3fuse-core/NOTICE "$APP/Contents/Resources/licenses/NOTICE-x3fuse-core.txt"
 cp third_party/x3fuse-core/MODIFICATIONS.md "$APP/Contents/Resources/licenses/MODIFICATIONS-x3fuse-core.md"
 cp third_party/egui-wgpu/LICENSE-MIT "$APP/Contents/Resources/licenses/MIT-egui-wgpu.txt"
-cp crates/app/assets/fonts/OFL-*.txt crates/app/assets/fonts/LICENSE-Phosphor.txt "$APP/Contents/Resources/licenses/"
+cp crates/app/assets/fonts/OFL-*.txt crates/app/assets/fonts/LICENSE-*.txt "$APP/Contents/Resources/licenses/"
 VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

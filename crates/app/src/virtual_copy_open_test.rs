@@ -15,9 +15,9 @@ fn shown(a: &App) -> Option<usize> {
 /// `quick`: the photos are shown from a collection (the quick collection), not from their folder.
 fn run_at(scale: f32, stacked: bool, quick: bool) {
     let _app_lock = crate::ui_test::app_lock();
-    let root = std::env::temp_dir().join(format!("graineo-vcopy-{}-{}-{stacked}-{quick}", std::process::id(), (scale * 100.0) as u32));
+    let root = sysdirs::temp_dir().join(format!("graineo-vcopy-{}-{}-{stacked}-{quick}", sysdirs::process::id(), (scale * 100.0) as u32));
     let dir = root.join("A");
-    std::fs::create_dir_all(&dir).unwrap();
+    sysdirs::vfs::create_dir_all(&dir).unwrap();
     for k in 0..4u8 {
         image::RgbImage::from_pixel(400, 300, image::Rgb([40 + k * 40, 90, 60])).save(dir.join(format!("p{k}.png"))).unwrap();
     }
@@ -51,13 +51,13 @@ fn run_at(scale: f32, stacked: bool, quick: bool) {
         a.raw_input_hook(&ctx, &mut input);
         let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
         a.handle_results(&ctx);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(10));
     };
     let wait = |a: &mut App, frame: &mut dyn FnMut(&mut App, Vec<egui::Event>), step: &str, until: &dyn Fn(&App) -> bool| {
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while !until(a) {
             frame(a, Vec::new());
-            assert!(std::time::Instant::now() < deadline, "{scale}: {step}: timeout");
+            assert!(sysdirs::clock::Instant::now() < deadline, "{scale}: {step}: timeout");
         }
     };
     a.open_folder_inner(dir.clone());
@@ -86,12 +86,12 @@ fn run_at(scale: f32, stacked: bool, quick: bool) {
     let i = shown(&a).expect("a photo is shown");
     assert_eq!(a.entries[i].image, copy, "{scale}: the single view shows {} instead of the virtual copy", a.entries[i].name);
     assert_eq!(a.lib.active_image(), Some(copy));
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = sysdirs::vfs::remove_dir_all(&root);
 }
 
 #[test]
 fn virtual_copy_opens_itself() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     for scale in [1.0, 2.0, 2.5] {
         run_at(scale, false, false);
     }
@@ -103,18 +103,18 @@ fn virtual_copy_opens_itself() {
 /// Developable RAWs (free test RAWs `testbilder/signature-edits` or `GRAINEO_TEST_RAW_DIR`; skipped without them).
 #[test]
 fn virtual_copy_of_a_developed_photo_opens_itself() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-    let src = crate::env::var_os("GRAINEO_TEST_RAW_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testbilder/signature-edits"));
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+    let src = engine::env::var_os("GRAINEO_TEST_RAW_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testbilder/signature-edits"));
     if !src.is_dir() {
         eprintln!("skipped: no test RAWs");
         return;
     }
     let _app_lock = crate::ui_test::app_lock();
-    let root = std::env::temp_dir().join(format!("graineo-vcopy-raw-{}", std::process::id()));
+    let root = sysdirs::temp_dir().join(format!("graineo-vcopy-raw-{}", sysdirs::process::id()));
     let dir = root.join("A");
-    std::fs::create_dir_all(&dir).unwrap();
+    sysdirs::vfs::create_dir_all(&dir).unwrap();
     for n in ["05-DSC05627.ARW", "09-DSC_9514.NEF", "12-AM403348.ARW"] {
-        std::fs::copy(src.join(n), dir.join(n)).unwrap();
+        sysdirs::vfs::copy(src.join(n), dir.join(n)).unwrap();
     }
     {
         let db = library::db::Db::open(&library::db_path()).unwrap();
@@ -130,13 +130,13 @@ fn virtual_copy_of_a_developed_photo_opens_itself() {
         a.raw_input_hook(&ctx, &mut input);
         let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
         a.handle_results(&ctx);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(10));
     };
     let wait = |a: &mut App, frame: &mut dyn FnMut(&mut App, Vec<egui::Event>), step: &str, until: &dyn Fn(&App) -> bool| {
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while !until(a) {
             frame(a, Vec::new());
-            assert!(std::time::Instant::now() < deadline, "{step}: timeout (shown {:?})", shown(a).map(|i| a.entries[i].name.clone()));
+            assert!(sysdirs::clock::Instant::now() < deadline, "{step}: timeout (shown {:?})", shown(a).map(|i| a.entries[i].name.clone()));
         }
     };
     a.open_folder_inner(dir.clone());
@@ -172,5 +172,5 @@ fn virtual_copy_of_a_developed_photo_opens_itself() {
     }
     let c = a.current.as_ref().unwrap().index;
     assert_eq!(a.entries[c].image, copy, "loaded: {} instead of the virtual copy", a.entries[c].name);
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = sysdirs::vfs::remove_dir_all(&root);
 }

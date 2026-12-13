@@ -76,7 +76,7 @@ fn write_tiff(path: &Path, width: usize, height: usize, channels: usize, data: &
     // the full sensor range with the black-level reference as the maximum value range
     tags.push((281, Short(vec![((1u32 << d.depth) - 1).min(65535) as u16; channels]))); // MaxSampleValue
     let ifd = Ifd { tags, strips, ..Default::default() };
-    tiffw::write_ifd(std::io::BufWriter::new(std::fs::File::create(path)?), ifd)
+    tiffw::write_ifd(std::io::BufWriter::new(sysdirs::vfs::File::create(path)?), ifd)
 }
 
 /// Mean of the dark shield (black level reference) per layer, if the CAMF describes it.

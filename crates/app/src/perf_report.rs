@@ -75,17 +75,17 @@ pub fn reports_dir() -> PathBuf {
 
 fn test_hooks(ctx: &egui::Context) {
     static DONE: AtomicBool = AtomicBool::new(false);
-    if DONE.swap(true, Ordering::Relaxed) || crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    if DONE.swap(true, Ordering::Relaxed) || engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return;
     }
-    if let Some(dir) = crate::env::var_os("GRAINEO_PERF_REPORT").map(PathBuf::from) {
+    if let Some(dir) = engine::env::var_os("GRAINEO_PERF_REPORT").map(PathBuf::from) {
         open();
         {
             let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
             st.quit_after = true;
         }
         choose(ctx, Some(dir), Vec::new(), true);
-    } else if crate::env::var("GRAINEO_DIALOG").as_deref() == Ok("perf-report") {
+    } else if engine::env::var("GRAINEO_DIALOG").as_deref() == Ok("perf-report") {
         open();
     }
 }
@@ -103,7 +103,7 @@ fn choose(ctx: &egui::Context, folder: Option<PathBuf>, files: Vec<PathBuf>, sta
     }
     let display = display(ctx);
     let ctx = ctx.clone();
-    std::thread::Builder::new()
+    sysdirs::thread::Builder::new()
         .name("perf-choose".into())
         .spawn(move || {
             let sel = match &folder {
@@ -119,7 +119,7 @@ fn choose(ctx: &egui::Context, folder: Option<PathBuf>, files: Vec<PathBuf>, sta
             if go {
                 begin(&ctx, display);
             } else if start {
-                crate::log("performance report: no photos in the folder");
+                engine::log("performance report: no photos in the folder");
                 let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
                 st.phase = Phase::Failed(crate::tr("Keine Fotos gefunden.").to_string());
             }
@@ -146,10 +146,10 @@ fn begin(ctx: &egui::Context, display: crate::perf_measure::Display) {
         (sel, st.progress.clone(), st.cancel.clone(), st.folder.clone(), st.picked.clone())
     };
     let ctx = ctx.clone();
-    std::thread::Builder::new()
+    sysdirs::thread::Builder::new()
         .name("perf-report".into())
         .spawn(move || {
-            crate::log(&format!("performance report: {} photos", sel.photos.len()));
+            engine::log(&format!("performance report: {} photos", sel.photos.len()));
             // a panic in the measurement ends the report, not the app
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::perf_measure::run(&sel, display, &progress, &cancel)));
             let phase = match result {
@@ -160,7 +160,7 @@ fn begin(ctx: &egui::Context, display: crate::perf_measure::Display) {
                     let privacy = crate::perf_text::Privacy::new(&photos, folder.as_deref());
                     match write(&r, &privacy) {
                         Ok(text) => {
-                            crate::log(&format!("performance report written ({:.0} s)", r.seconds));
+                            engine::log(&format!("performance report written ({:.0} s)", r.seconds));
                             Phase::Done { text }
                         }
                         Err(e) => Phase::Failed(e),
@@ -176,11 +176,11 @@ fn begin(ctx: &egui::Context, display: crate::perf_measure::Display) {
 /// Write the text and the JSON file; returns the path of the text file.
 fn write(r: &crate::perf_measure::Report, privacy: &crate::perf_text::Privacy) -> Result<PathBuf, String> {
     let dir = reports_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    sysdirs::vfs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let base = format!("graineo-performance-{}", r.file_stamp);
     let text = dir.join(format!("{base}.txt"));
-    std::fs::write(&text, crate::perf_text::text(r, privacy)).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join(format!("{base}.json")), crate::perf_text::json(r, privacy)).map_err(|e| e.to_string())?;
+    sysdirs::vfs::write(&text, crate::perf_text::text(r, privacy)).map_err(|e| e.to_string())?;
+    sysdirs::vfs::write(dir.join(format!("{base}.json")), crate::perf_text::json(r, privacy)).map_err(|e| e.to_string())?;
     Ok(text)
 }
 
@@ -239,7 +239,7 @@ pub fn frame(ctx: &egui::Context) {
     let mut pick_files = false;
     let mut copy: Option<PathBuf> = None;
     let buttons = match &phase {
-        Phase::Running => dialog::Buttons { cancel: crate::tr("Messung abbrechen"), primary: None },
+        Phase::Running => dialog::Buttons::stop(crate::tr("Messung abbrechen")),
         Phase::Done { .. } => dialog::Buttons::close(),
         _ => dialog::Buttons::confirm(crate::tr("Starten"), ready),
     };

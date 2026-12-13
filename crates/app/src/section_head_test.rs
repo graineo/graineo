@@ -47,7 +47,7 @@ impl Tray {
                     let mut sections = crate::sections::dispatch::Tray::<()>::new();
                     let (first, off) = (&mut out.first, &mut *off);
                     sections.add(TITLES[0], move |ui, _| {
-                        *first = Section::new(TITLES[0]).default_open(true).changed(true).switch(off).auto(crate::hist_block::Auto::Tone, "Auto").show(ui, |ui| {
+                        *first = Section::new(TITLES[0]).default_open(true).changed(true).switch(off).auto(engine::auto::Auto::Tone, "Auto").show(ui, |ui| {
                             ui.allocate_space(egui::vec2(100.0, 60.0));
                         });
                     });

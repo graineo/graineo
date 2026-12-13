@@ -8,6 +8,8 @@ license.workspace = true
 [dependencies]
 # switch "Grafikkarte verwenden" (pools::gpu_allowed)
 pools = { path = "../pools" }
+# the network block on the card (neural denoising)
+nn_gpu = { path = "../nn_gpu" }
 graineo-color = { path = "../color" }
 raw = { path = "../raw" }
 hdr = { path = "../hdr" }
@@ -16,9 +18,12 @@ lensprof = { path = "../lensprof" }
 develop = { path = "../develop", default-features = false }
 # Foveon frames of a merge: camera EXIF of the embedded JPEG
 x3f = { path = "../x3f" }
-masks = { path = "../masks" }
-# JPEG/HEIC/TIFF/PNG via macOS ImageIO (library::imageio)
-library = { path = "../library" }
+masks = { path = "../masks", default-features = false }
+# the library only as the default host before `host::set` (feature `library`, the app); the engine itself reaches
+# it only through `host.rs`, so it builds without SQLite and system image I/O (WebAssembly)
+library = { path = "../library", optional = true, default-features = false }
+# plain photo data the library shares with the engine, and the interface to the program around it (`host.rs`)
+photo_meta = { path = "../photo_meta" }
 rayon = "1"
 # run-time choice of AVX2+FMA on x86_64 for hot loops (MIT OR Apache-2.0)
 # HDR gain map JPEG (own writer, ISO 21496-1 + Adobe XMP)
@@ -26,13 +31,29 @@ gainmap = { path = "../gainmap" }
 sysdirs = { path = "../sysdirs" }
 serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
-legacy_names = { path = "../legacy_names" }
+legacy_names = { path = "../legacy_names", default-features = false }
 # full resolution on the GPU (noise reduction, sharpening, lens); falls back to the CPU without a GPU
-wgpu = { version = "31", features = ["wgsl"] }
+# wgpu without its WebGPU backend (default features minus "webgpu", same backends natively). WebAssembly builds
+# compile the GPU paths too, but have no device: `pools::gpu_allowed` is false there, the processor computes.
+wgpu = { version = "31", default-features = false, features = ["std", "dx12", "metal", "gles", "vulkan", "wgsl"] }
 pollster = "0.4"
 bytemuck = "1.25"
 
+[features]
+default = []
+# the library's host is the default until `host::set` (native builds; off in the engine-only builds)
+library = ["dep:library"]
+
 [dev-dependencies]
+# the kernels of the neural denoising translate for every backend (ai_denoise_gpu.rs)
+naga = { version = "31", features = ["wgsl-in", "hlsl-out", "spv-out", "msl-out"] }
 fuzzkit = { path = "../fuzzkit" }
+# the unit tests run with the library's host (as the program does); integration tests that need it install it
+library = { path = "../library" }
 # processor time of the band measurements (tests/bands_gpu.rs)
 libc = "0.2"
+
+# the Camera Raw settings in the sidecar (`crs_out`) exist only with the library
+[[test]]
+name = "crs_sidecar"
+required-features = ["library"]

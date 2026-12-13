@@ -178,8 +178,10 @@ impl App {
                 }
             }
         });
-        // bottom: Sensor
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+        // bottom: Sensor; in a low window (large UI size) right below the tools instead of over them
+        let low = ui.available_height() < lr::RAIL_BUTTON.y + 2.0 * 6.0;
+        let layout = if low { egui::Layout::top_down(egui::Align::Center) } else { egui::Layout::bottom_up(egui::Align::Center) };
+        ui.with_layout(layout, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.add_space(6.0);
             let t_sensor = lr::with_shortcut("Sensor-Ansicht", "sensor_field");

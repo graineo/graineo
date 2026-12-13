@@ -19,7 +19,7 @@ thread_local! {
 }
 
 /// File dialog of "Add folder".
-const ADD_FOLDER: &str = "bib-ordner-hinzufuegen";
+pub(super) const ADD_FOLDER: &str = "bib-ordner-hinzufuegen";
 
 /// Is this source a restriction of its own kind (shown as a chip)?
 fn special(q: &Source) -> bool {
@@ -148,17 +148,36 @@ impl LibraryView {
         let running = self.running_blocking().is_some() || self.pending_job.is_some();
         if !running {
             let folder = self.queued_folders.remove(0);
-            crate::log(&format!("add folder: start job for {}", folder.display()));
+            engine::log(&format!("add folder: start job for {}", folder.display()));
             self.start_job(ctx, "folder", Some(folder));
         }
     }
 
-    /// Add a folder after the job running now (at once when none runs).
+    /// Add a folder after the job running now (at once when none runs). The same folder, or one inside a folder that is
+    /// being added or waits for it, joins that job ("schon in Arbeit", report 1.9.3-test.1: a second "+" of the same
+    /// folder walked it again); a waiting folder inside the new one goes into the new job.
     pub(super) fn queue_add_folder(&mut self, folder: PathBuf) {
-        let job = { let w = self.work.lock().unwrap_or_else(|e| e.into_inner()); w.running.then_some(w.kind) };
-        crate::log(&format!("add folder: chosen {}{}", folder.display(), job.map(|k| format!(" (waits for job {k})")).unwrap_or_default()));
-        if !self.queued_folders.contains(&folder) {
-            self.queued_folders.push(folder);
+        let (job, adding) = {
+            let w = self.work.lock().unwrap_or_else(|e| e.into_inner());
+            (w.running.then_some(w.kind), w.folder.clone().filter(|_| w.running && w.kind == "folder"))
+        };
+        let pending = match &self.pending_job {
+            Some(("folder", Some(f))) => Some(f.clone()),
+            _ => None,
+        };
+        let name = folder.file_name().map_or_else(|| folder.display().to_string(), |n| n.to_string_lossy().into_owned());
+        match merge_folder_job(adding.iter().chain(pending.iter()), &mut self.queued_folders, &folder) {
+            FolderJob::Joined => {
+                engine::log(&format!("add folder: chosen {} (already being added)", folder.display()));
+                self.queued_notice = Some(crate::trf!("„{name}“ wird schon hinzugefügt", name = name));
+                return;
+            }
+            FolderJob::Queued => {}
+        }
+        engine::log(&format!("add folder: chosen {}{}", folder.display(), job.map(|k| format!(" (waits for job {k})")).unwrap_or_default()));
+        // said once in the status line as well; the activity list keeps it while it waits
+        if job.is_some() {
+            self.queued_notice = Some(crate::trf!("„{name}“ wird hinzugefügt, sobald der laufende Vorgang fertig ist", name = name));
         }
     }
 
@@ -188,5 +207,45 @@ impl LibraryView {
         let layout = crate::grid_jump::Rows::new(first, self.columns, self.sem_from.is_some(), self.grid_cell, 2.0);
         let pos = crate::grid_jump::first_in_view(self.visible.len(), self.columns, first, &layout, self.grid_cell - 2.0, self.grid_y, self.grid_view_h)?;
         self.visible.get(pos).map(|&i| self.rows[i].image)
+    }
+}
+
+/// What "+" does with a chosen folder ([`merge_folder_job`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum FolderJob {
+    /// the folder (or one containing it) is being added or waits already: nothing new
+    Joined,
+    /// the folder waits in the queue (folders inside it that waited went into it)
+    Queued,
+}
+
+/// Merge the chosen folder `folder` with the folders being added (`running`) and the queue: the same folder or one
+/// inside a running or waiting folder joins it; waiting folders inside the chosen one are taken over by it. Pure (tests).
+pub(super) fn merge_folder_job<'a>(running: impl IntoIterator<Item = &'a PathBuf>, queue: &mut Vec<PathBuf>, folder: &std::path::Path) -> FolderJob {
+    let covers = |outer: &std::path::Path| folder.starts_with(outer);
+    if running.into_iter().any(|r| covers(r)) || queue.iter().any(|q| covers(q)) {
+        return FolderJob::Joined;
+    }
+    queue.retain(|q| !q.starts_with(folder));
+    queue.push(folder.to_path_buf());
+    FolderJob::Queued
+}
+
+#[cfg(test)]
+mod folder_job_tests {
+    use super::*;
+
+    #[test]
+    fn same_or_inner_folder_joins_the_running_or_waiting_job() {
+        let p = |s: &str| PathBuf::from(s);
+        let mut q = Vec::new();
+        assert_eq!(merge_folder_job([&p("/a/b")], &mut q, &p("/a/b")), FolderJob::Joined, "second + of the running folder");
+        assert_eq!(merge_folder_job([&p("/a/b")], &mut q, &p("/a/b/c")), FolderJob::Joined, "inside the running folder");
+        assert!(q.is_empty());
+        assert_eq!(merge_folder_job([&p("/a/b")], &mut q, &p("/a/bc")), FolderJob::Queued, "a sibling with the same prefix is another folder");
+        assert_eq!(merge_folder_job([], &mut q, &p("/a/bc")), FolderJob::Joined, "waits already");
+        assert_eq!(merge_folder_job([], &mut q, &p("/x/y/z")), FolderJob::Queued);
+        assert_eq!(merge_folder_job([], &mut q, &p("/x")), FolderJob::Queued, "the outer folder takes the inner one over");
+        assert_eq!(q, [p("/a/bc"), p("/x")]);
     }
 }

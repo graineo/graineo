@@ -108,7 +108,7 @@ impl DirCache {
     fn list(&mut self, dir: &Path) -> &[PathBuf] {
         if !self.dirs.contains_key(dir) {
             self.reads += 1;
-            let v = std::fs::read_dir(dir).map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).collect()).unwrap_or_default();
+            let v = sysdirs::vfs::read_dir(dir).map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).collect()).unwrap_or_default();
             self.dirs.insert(dir.to_path_buf(), v);
         }
         &self.dirs[dir]
@@ -125,7 +125,7 @@ impl DirCache {
 }
 
 fn companions_cached(p: &Path, cache: &mut DirCache) -> Vec<PathBuf> {
-    let mut v = if crate::image_kind::of(p) == crate::image_kind::ImageKind::Foveon { crate::sidecar::companion_files(p) } else { Vec::new() };
+    let mut v = if engine::image_kind::of(p) == engine::image_kind::ImageKind::Foveon { crate::sidecar::companion_files(p) } else { Vec::new() };
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let own = cache.xmp_path(p);
     let both_names = own == p.with_extension("xmp");
@@ -161,7 +161,7 @@ fn other_image_owns(p: &Path, xmp: &Path, cache: &mut DirCache) -> bool {
 }
 
 fn camera_jpeg(p: &Path) -> Option<PathBuf> {
-    if crate::image_kind::of(p) == crate::image_kind::ImageKind::Done {
+    if engine::image_kind::of(p) == engine::image_kind::ImageKind::Done {
         return None;
     }
     ["JPG", "jpg", "JPEG", "jpeg"].iter().map(|x| p.with_extension(x)).find(|j| j != p && j.exists())
@@ -212,9 +212,9 @@ pub fn plan(k: Vec<Candidate>, keep: &[PathBuf]) -> Plan {
         match c.state {
             0 if c.path.exists() => {
                 p.viewed += usize::from(viewed);
-                p.bytes += std::fs::metadata(&c.path).map(|m| m.len()).unwrap_or(0);
+                p.bytes += sysdirs::vfs::metadata(&c.path).map(|m| m.len()).unwrap_or(0);
                 if let Some(j) = camera_jpeg(&c.path).filter(|j| !selected.contains(j)) {
-                    p.bytes += std::fs::metadata(&j).map(|m| m.len()).unwrap_or(0);
+                    p.bytes += sysdirs::vfs::metadata(&j).map(|m| m.len()).unwrap_or(0);
                     p.jpegs.push(j);
                 }
                 if c.path.parent().is_some_and(library::network_trash::is_network) {
@@ -236,7 +236,7 @@ pub fn plan(k: Vec<Candidate>, keep: &[PathBuf]) -> Plan {
         let mut merges: Vec<i64> = going.iter().flat_map(|f| library::merge::using_source(&db.conn, *f)).filter(|m| !going.contains(m)).collect();
         merges.sort_unstable();
         merges.dedup();
-        p.merged_unfinished = merges.iter().filter(|m| !library::merge::recipe(&db.conn, **m).is_some_and(|r| rawdev::merged::cached(&r.cache_key(&db.conn)))).count();
+        p.merged_unfinished = merges.iter().filter(|m| !library::merge::recipe(&db.conn, **m).is_some_and(|r| rawdev::merged::cached(&library::merge::cache_key(&r, &db.conn)))).count();
     }
     p
 }
@@ -328,7 +328,7 @@ pub fn execute(p: Plan, with_jpegs: bool, remove_missing: bool, stack_jpegs: Vec
                         e.apple += 1;
                         let xmp = library::apple_photos::sidecar_folder().join(format!("{u}.xmp"));
                         if xmp.exists() {
-                            let _ = trash::delete(&xmp);
+                            let _ = crate::system::trash::delete(&xmp);
                         }
                     }
                 }
@@ -365,11 +365,11 @@ fn to_trash(files: &[PathBuf]) -> Result<usize, String> {
     if let Some(dir) = TEST_TRASH.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         for f in files {
             let name = f.file_name().ok_or_else(|| format!("{}: no file name", f.display()))?;
-            std::fs::rename(f, dir.join(name)).map_err(|x| x.to_string())?;
+            sysdirs::vfs::rename(f, dir.join(name)).map_err(|x| x.to_string())?;
         }
         return Ok(files.len());
     }
-    trash::delete_all(files).map(|()| files.len()).map_err(|x| x.to_string())
+    crate::system::trash::delete_all(files).map(|()| files.len()).map_err(|x| x.to_string())
 }
 
 /// Originals of a moving import to the Trash ([`to_trash`]: a window test's own folder instead of the system Trash).
@@ -409,12 +409,12 @@ fn delete_in_apple_photos(uuids: &[String]) -> Result<Option<Vec<String>>, Strin
 /// "succeeds" for every identifier after `GRAINEO_PHOTOKIT_DELETE_MS` (default 1500 ms, the time the system dialog
 /// takes), so the whole path – trash, Apple Photos, library, result – runs without a Photos library.
 fn fake_apple_delete(uuids: &[String]) -> Option<Result<Option<Vec<String>>, String>> {
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() || crate::env::var_os("GRAINEO_NO_PHOTOKIT").is_none() {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() || engine::env::var_os("GRAINEO_NO_PHOTOKIT").is_none() {
         return None;
     }
-    let ms = crate::env::var("GRAINEO_PHOTOKIT_DELETE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(1500);
-    std::thread::sleep(std::time::Duration::from_millis(ms));
-    crate::log(&format!("delete: Apple Photos simulated (GRAINEO_NO_PHOTOKIT), {} photo(s)", uuids.len()));
+    let ms = engine::env::var("GRAINEO_PHOTOKIT_DELETE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(1500);
+    sysdirs::thread::sleep(std::time::Duration::from_millis(ms));
+    engine::log(&format!("delete: Apple Photos simulated (GRAINEO_NO_PHOTOKIT), {} photo(s)", uuids.len()));
     Some(Ok(Some(uuids.to_vec())))
 }
 
@@ -470,7 +470,7 @@ impl App {
             // Selection (Del) or – without selection – all rejected photos; RAW+JPEG pairs as the grid shows them
             let ids: Vec<i64> = match &self.delete_selection {
                 Some(v) => v.clone(),
-                None => self.entries.iter().filter(|e| e.meta.flag == crate::sidecar::Flag::Reject).map(|e| e.image).collect(),
+                None => self.entries.iter().filter(|e| e.meta.flag == engine::meta::Flag::Reject).map(|e| e.image).collect(),
             };
             let scope = self.lib.pair_scope(&ids, crate::library_ui::PairAction::Delete);
             let (k, keep) = self.delete_candidates(&scope);
@@ -478,7 +478,7 @@ impl App {
             *z.lock().unwrap() = State::default();
             let z2 = z.clone();
             let c = ctx.clone();
-            std::thread::spawn(move || {
+            sysdirs::thread::spawn(move || {
                 let p = Plan { pair_note, pair_whole, ..plan(k, &keep) };
                 z2.lock().unwrap().plan = Some(p);
                 c.request_repaint();
@@ -490,7 +490,7 @@ impl App {
         };
         // after the run: re-read the library once
         if self.delete_done_reload && outcome.is_some() {
-            crate::log("delete: done, re-reading library");
+            engine::log("delete: done, re-reading library");
             self.delete_done_reload = false;
             self.current = None;
             self.cache.clear();
@@ -679,12 +679,12 @@ impl App {
         self.delete_jpegs = with_jpegs;
         self.delete_missing = missing;
         // Test hook: GRAINEO_DELETE_YES=<s> confirms that many seconds after start
-        let a = match crate::env::var("GRAINEO_DELETE_YES").ok().and_then(|v| v.parse::<f64>().ok()) {
+        let a = match engine::env::var("GRAINEO_DELETE_YES").ok().and_then(|v| v.parse::<f64>().ok()) {
             Some(t) if a == Answer::Open && !running => {
                 static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 if ctx.input(|i| i.time) > t && !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                    crate::log("delete: confirmed by test hook");
+                    engine::log("delete: confirmed by test hook");
                     Answer::Primary
                 } else {
                     a
@@ -706,11 +706,11 @@ impl App {
                 let z2 = z.clone();
                 let c = ctx.clone();
                 let ticket = self.lib.load_ticket();
-                std::thread::spawn(move || {
+                sysdirs::thread::spawn(move || {
                     // a panic (trash, odd path) must not leave the dialog "running" for good
                     let e = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| execute(p, with_jpegs, missing, stack)))
                         .unwrap_or_else(|_| Outcome { error: vec![crate::tr("Interner Fehler beim Löschen – bitte die Bibliothek prüfen").to_string()], ..Outcome::default() });
-                    crate::log(&format!("delete: {e:?}"));
+                    engine::log(&format!("delete: {e:?}"));
                     let loaded = library::db::Db::read_only(&library::db_path()).ok().and_then(|db| ticket.load(&db).ok());
                     let mut g = z2.lock().unwrap_or_else(|x| x.into_inner());
                     g.running = false;
@@ -781,29 +781,29 @@ mod tests {
 
     #[test]
     fn apple_photos_go_through_apple_photos_never_to_trash() {
-        let dir = std::env::temp_dir().join(format!("graineo-delete-apple-{}", std::process::id()));
+        let dir = sysdirs::temp_dir().join(format!("graineo-delete-apple-{}", sysdirs::process::id()));
         let file = dir.join("Test.photoslibrary/originals/A/ABC-123.heic");
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, b"heic").unwrap();
+        sysdirs::vfs::create_dir_all(file.parent().unwrap()).unwrap();
+        sysdirs::vfs::write(&file, b"heic").unwrap();
         let p = plan(vec![Candidate { image: 7, file: 1, path: file.clone(), state: 0, copy: false }], &[]);
         assert_eq!(p.apple, vec![(7, "ABC-123".to_string())]);
         assert!(p.disk.is_empty() && p.missing.is_empty() && p.skipped.is_empty());
         assert!(file.exists());
-        std::fs::remove_dir_all(dir).unwrap();
+        sysdirs::vfs::remove_dir_all(dir).unwrap();
     }
 
     /// A photo of a viewed folder (negative ID) on a local disk goes to the Trash like any other file; the plan counts
     /// it as viewed (the dialog then leaves out the sentence about library data). Planning touches no file.
     #[test]
     fn viewed_photo_planned_for_the_trash_only() {
-        let dir = std::env::temp_dir().join(format!("graineo-delete-viewed-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-delete-viewed-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let file = dir.join("v.png");
-        std::fs::write(&file, b"png").unwrap();
+        sysdirs::vfs::write(&file, b"png").unwrap();
         let p = plan(vec![Candidate { image: -7, file: -7, path: file.clone(), state: 0, copy: false }], &[]);
         assert_eq!((p.disk.len(), p.viewed, p.skipped.len()), (1, 1, 0));
         assert!(file.exists());
-        std::fs::remove_dir_all(dir).unwrap();
+        sysdirs::vfs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -823,10 +823,10 @@ mod tests {
     /// The XMP goes to the Trash with its photo; in a RAW+JPEG pair each file takes only its own XMP.
     #[test]
     fn companions_follow_xmp_naming_of_pairs() {
-        let dir = std::env::temp_dir().join(format!("graineo-delete-xmp-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-delete-xmp-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         for n in ["a.CR2", "a.xmp", "a.JPG", "a.JPG.xmp", "b.JPG", "b.xmp", "c.CR2"] {
-            std::fs::write(dir.join(n), b"x").unwrap();
+            sysdirs::vfs::write(dir.join(n), b"x").unwrap();
         }
         assert_eq!(companions(&dir.join("a.CR2")), vec![dir.join("a.xmp")]);
         assert_eq!(companions(&dir.join("a.JPG")), vec![dir.join("a.JPG.xmp")]);
@@ -838,20 +838,20 @@ mod tests {
         library::network_trash::discard(&dir, &files, "2026-01-01").unwrap();
         assert!(!dir.join("a.JPG").exists() && !dir.join("a.JPG.xmp").exists());
         assert!(dir.join("a.CR2").exists() && dir.join("a.xmp").exists());
-        std::fs::remove_dir_all(dir).unwrap();
+        sysdirs::vfs::remove_dir_all(dir).unwrap();
     }
 
     /// Many JPEGs in one folder: the folder is listed once, the result is the same as without the cache.
     #[test]
     fn many_jpegs_list_the_folder_once() {
-        let dir = std::env::temp_dir().join(format!("graineo-delete-many-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-delete-many-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let n = 400;
         for i in 0..n {
-            std::fs::write(dir.join(format!("p{i}.JPG")), b"x").unwrap();
-            std::fs::write(dir.join(format!("p{i}.xmp")), b"x").unwrap();
+            sysdirs::vfs::write(dir.join(format!("p{i}.JPG")), b"x").unwrap();
+            sysdirs::vfs::write(dir.join(format!("p{i}.xmp")), b"x").unwrap();
             if i % 2 == 0 {
-                std::fs::write(dir.join(format!("p{i}.CR2")), b"x").unwrap();
+                sysdirs::vfs::write(dir.join(format!("p{i}.CR2")), b"x").unwrap();
             }
         }
         let mut cache = DirCache::default();
@@ -860,35 +860,35 @@ mod tests {
             assert_eq!(companions_cached(&p, &mut cache), companions(&p), "p{i}");
         }
         assert_eq!(cache.reads, 1);
-        std::fs::remove_dir_all(dir).unwrap();
+        sysdirs::vfs::remove_dir_all(dir).unwrap();
     }
 
     /// `NAME.xmp` of a JPEG is left alone when another same-named image (TIF) in the folder uses it.
     #[test]
     fn shared_xmp_of_jpeg_and_tif_is_not_taken() {
-        let dir = std::env::temp_dir().join(format!("graineo-delete-xmp2-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-delete-xmp2-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         for n in ["d.JPG", "d.TIF", "d.xmp", "e.JPG", "e.xmp"] {
-            std::fs::write(dir.join(n), b"x").unwrap();
+            sysdirs::vfs::write(dir.join(n), b"x").unwrap();
         }
         assert!(!companions(&dir.join("d.JPG")).contains(&dir.join("d.xmp")));
         assert_eq!(companions(&dir.join("e.JPG")), vec![dir.join("e.xmp")]);
-        std::fs::remove_dir_all(dir).unwrap();
+        sysdirs::vfs::remove_dir_all(dir).unwrap();
     }
 
     /// RAW and its JPEG both in the selection: the JPEG is a photo of its own, not additionally the RAW's camera JPEG.
     #[test]
     fn jpeg_in_selection_is_not_a_camera_jpeg() {
-        let dir = std::env::temp_dir().join(format!("graineo-delete-sel-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-delete-sel-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         for n in ["f.CR2", "f.JPG", "g.CR2", "g.JPG"] {
-            std::fs::write(dir.join(n), b"x").unwrap();
+            sysdirs::vfs::write(dir.join(n), b"x").unwrap();
         }
         let cand = |i: i64, n: &str| Candidate { image: i, file: i, path: dir.join(n), state: 0, copy: false };
         let p = plan(vec![cand(1, "f.CR2"), cand(2, "f.JPG"), cand(3, "g.CR2")], &[]);
         assert_eq!(p.disk.len(), 3);
         assert_eq!(p.jpegs, vec![dir.join("g.JPG")]);
-        std::fs::remove_dir_all(dir).unwrap();
+        sysdirs::vfs::remove_dir_all(dir).unwrap();
     }
 }
 

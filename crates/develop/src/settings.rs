@@ -67,7 +67,7 @@ fn is_half(v: &f32) -> bool {
 
 /// Highlight sliders of the rebuild ([`crate::highlight_rebuild`]) in thousandths, part of the base key: 500 = as
 /// rebuilt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct HighlightSliders {
     pub colour_milli: u16,
     pub structure_milli: u16,
@@ -133,7 +133,7 @@ fn is_one(v: &f32) -> bool {
 /// What an SPP base was computed for: colour mode and steps (luminance, colour) 0…4 of the
 /// noise sliders (2 = middle position, −1 = "Off" below SPP's minimum: Sigma's
 /// detail processing without smoothing). See [`Settings::spp_key`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SppKey {
     pub mode: Option<String>,
     pub nr: (i8, i8),
@@ -154,6 +154,10 @@ pub struct SppKey {
     pub binning: Binning,
     /// Neural denoising after Sigma's noise reduction in percent ([`crate::ai_denoise`]); 0 = off (colour bases only)
     pub ai: u8,
+    /// Extended noise reduction ([`crate::foveon_wavelet`]) instead of Sigma's: colour and brightness strength in
+    /// percent; `None` = Sigma's (standard) noise reduction (colour bases only)
+    #[serde(default)]
+    pub wavelet: Option<[u8; 2]>,
     /// Highlight sliders (Quattro with the highlight rebuild switched on; default otherwise)
     pub highlight: HighlightSliders,
     /// Foveon detail of the Merrill base in percent: gain of the fine and the structure band of the luminance
@@ -167,12 +171,13 @@ pub struct SppKey {
     /// Way of computing Sigma's Merrill base ([`crate::spp::SppEngine`]): the bit-exact reference or the fast way,
     /// visually indistinguishable from it. Part of the key, so bases of the two ways are never confused (memory, disk
     /// cache). Monochrome bases always use the reference.
+    #[serde(with = "SppEngineDef")]
     pub engine: crate::spp::SppEngine,
 }
 
 impl Default for SppKey {
     fn default() -> Self {
-        Self { mode: None, nr: (0, 0), detail: 0, ca: Default::default(), mono: false, mono_mix: [0; 3], prepared: false, binning: Default::default(), ai: 0, highlight: Default::default(), texture: TEXTURE_NEUTRAL, lens: None, engine: crate::spp::SppEngine::Reference }
+        Self { mode: None, nr: (0, 0), detail: 0, ca: Default::default(), mono: false, mono_mix: [0; 3], prepared: false, binning: Default::default(), ai: 0, wavelet: None, highlight: Default::default(), texture: TEXTURE_NEUTRAL, lens: None, engine: crate::spp::SppEngine::Reference }
     }
 }
 
@@ -516,8 +521,28 @@ fn section_fields_from(dst: &mut Settings, src: &Settings, sec: Section) {
             dst.raw.nr_color_detail = src.raw.nr_color_detail;
             dst.raw.false_color = src.raw.false_color;
             dst.raw.ai_denoise = src.raw.ai_denoise;
+            dst.raw.foveon_noise = src.raw.foveon_noise;
+            dst.raw.foveon_noise_kept = src.raw.foveon_noise_kept;
         }
     }
+}
+
+/// Strengths of the noise reduction "Extended" of Foveon photos ([`RawSettings::foveon_noise`]), 0 … 1.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FoveonNoise {
+    /// colour noise
+    #[serde(rename = "color")]
+    pub color: f32,
+    /// brightness noise
+    #[serde(rename = "luma")]
+    pub luma: f32,
+}
+
+impl FoveonNoise {
+    /// Start values: colour noise strongly (the blotches are what the extended reduction is for), brightness very
+    /// gently, 5 (texture first; user decision, the same for every ISO). The noise itself comes from the calibration of the camera at the photo's ISO
+    /// ([`crate::foveon_noise_model`]), so the same values suit every ISO.
+    pub const START: Self = Self { color: 0.5, luma: 0.05 };
 }
 
 fn is_false(v: &bool) -> bool {
@@ -942,6 +967,14 @@ pub struct RawAdjust {
     /// while off, so the JSON of existing photos stays byte-identical; older versions ignore the field.
     #[serde(rename = "aiDenoise", default, skip_serializing_if = "is_zero")]
     pub ai_denoise: f32,
+    /// Noise reduction "Extended" of Foveon photos instead of Sigma's ([`crate::foveon_wavelet`], key
+    /// [`SppKey::wavelet`]): colour and brightness strength 0 … 1. `None` = "Standard" (Sigma's sliders); not written then.
+    #[serde(rename = "foveonNoise", default, skip_serializing_if = "Option::is_none")]
+    pub foveon_noise: Option<FoveonNoise>,
+    /// The last values of "Extended" while "Standard" is chosen, so switching back restores them (not part of the
+    /// development, not in the cache key). Not written while unset.
+    #[serde(rename = "foveonNoiseKept", default, skip_serializing_if = "Option::is_none")]
+    pub foveon_noise_kept: Option<FoveonNoise>,
     /// Camera profile (DCP) installed locally, as its file name (resolved against the profile folders, `raw::dcp::resolve`; older settings held the full path): replaces the camera matrices and applies its HueSatMap and
     /// LookTable (`raw::dcp`). Not written while unset, so existing documents stay byte-identical.
     #[serde(rename = "cameraProfile", default, skip_serializing_if = "Option::is_none")]
@@ -1014,6 +1047,8 @@ impl Default for RawAdjust {
             highlight_recovery: HighlightRecovery::Standard,
             linear_highlight_recovery: false,
             ai_denoise: 0.0,
+            foveon_noise: None,
+            foveon_noise_kept: None,
             camera_profile: None,
             calibration: [0.0; 7],
             upright_from_lr: None,
@@ -1380,7 +1415,7 @@ fn default_settings() -> &'static Settings {
 }
 
 /// Key of the own pipeline's linear image ([`Settings::own_key`]): noise steps and the lens profile correction.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct OwnKey {
     pub nr: Option<(u8, u8)>,
     pub lens: Option<crate::lens::GeoKey>,
@@ -1513,6 +1548,7 @@ impl Settings {
             s.raw.nr_color_detail = d.raw.nr_color_detail;
             s.raw.false_color = d.raw.false_color;
             s.raw.ai_denoise = d.raw.ai_denoise;
+            s.raw.foveon_noise = d.raw.foveon_noise;
         }
         // section switches of the reordered tray (1.7), in addition to the older fields above
         if b.white_balance {
@@ -1561,6 +1597,7 @@ impl Settings {
             s.raw.nr_color_detail = d.raw.nr_color_detail;
             s.raw.false_color = d.raw.false_color;
             s.raw.ai_denoise = d.raw.ai_denoise;
+            s.raw.foveon_noise = d.raw.foveon_noise;
         }
         if b.dehaze {
             s.dehaze = d.dehaze;
@@ -1621,11 +1658,15 @@ impl Settings {
         let ai_v = det.raw.ai_denoise;
         let ai = if mono || ai_v <= 0.0 || !crate::ai_denoise::installed() { 0 } else { (ai_v.clamp(0.0, 1.0) * 100.0).round() as u8 };
         let pct = |v: f32| (v.clamp(0.0, 2.0) * 100.0).round() as u8;
+        let wavelet = if mono { None } else { det.raw.foveon_noise.map(|f| [f.color, f.luma].map(|v| (v.clamp(0.0, 1.0) * 100.0).round() as u8)) };
+        // the extended reduction and the neural denoising exclude each other (the network is trained on noise, not on
+        // an already denoised base); the extended one wins, the interface hides the other
+        let ai = if wavelet.is_some() { 0 } else { ai };
         let (hc, hs) = if b.basic || b.highlights { (d.highlight_colour, d.highlight_structure) } else { (self.highlight_colour, self.highlight_structure) };
         // lens section off: no CA correction, no lens profile (see `effective`)
         let ca = if b.lens { crate::lens::CaKey::default() } else { self.ca_key() };
         let lens = if b.lens { None } else { self.lens_geo_key() };
-        SppKey { texture: [pct(det.detail_fine), pct(det.detail_structure)], mode: matrix_mode(self.color_mode.as_deref()).map(str::to_string), nr: (step(det.nr_luma), step(det.nr_chroma)), detail: det.quattro_detail.clamp(-QUATTRO_DETAIL_RANGE, QUATTRO_DETAIL_RANGE), ca, mono, mono_mix: if mono { crate::mono::key_mix(if b.bw_mix { d.normalized_mix() } else { self.normalized_mix() }) } else { [0; 3] }, prepared, binning: self.binning, ai, highlight: if crate::highlight_rebuild::enabled_for(prepared) && !mono { HighlightSliders::new(hc, hs) } else { HighlightSliders::default() }, lens, engine: self.sigma_engine.unwrap_or_else(crate::spp::preferred_engine) }
+        SppKey { texture: [pct(det.detail_fine), pct(det.detail_structure)], mode: matrix_mode(self.color_mode.as_deref()).map(str::to_string), nr: if wavelet.is_some() { crate::foveon_wavelet::BASE_NR_KEY } else { (step(det.nr_luma), step(det.nr_chroma)) }, detail: det.quattro_detail.clamp(-QUATTRO_DETAIL_RANGE, QUATTRO_DETAIL_RANGE), ca, mono, mono_mix: if mono { crate::mono::key_mix(if b.bw_mix { d.normalized_mix() } else { self.normalized_mix() }) } else { [0; 3] }, prepared, binning: self.binning, ai, wavelet, highlight: if crate::highlight_rebuild::enabled_for(prepared) && !mono { HighlightSliders::new(hc, hs) } else { HighlightSliders::default() }, lens, engine: self.sigma_engine.unwrap_or_else(crate::spp::preferred_engine) }
             .for_class(prepared)
     }
 
@@ -2169,4 +2210,13 @@ mod texture_key_tests {
         assert_eq!((old.detail_fine, old.detail_structure), (1.0, 1.0));
         assert!(!serde_json::to_string(&d).unwrap().contains("detail_fine"));
     }
+}
+
+/// Serde form of [`crate::spp::SppEngine`] (defined in the pipeline crate, which has no serde): the engine interface
+/// sends it inside [`SppKey`].
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(remote = "crate::spp::SppEngine")]
+enum SppEngineDef {
+    Reference,
+    Fast,
 }

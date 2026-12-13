@@ -5,7 +5,8 @@
 //! Submodule of `library_ui` (accesses its fields).
 
 use super::*;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 /// Pause after the last keystroke before the evaluation starts.
 const DEBOUNCE: Duration = Duration::from_millis(110);
@@ -99,7 +100,7 @@ impl SearchJob {
         let id = self.latest.fetch_add(1, Ordering::Relaxed) + 1;
         self.running = Some((id, text.clone()));
         let (latest, slot, rows, folders, ctx) = (self.latest.clone(), self.slot.clone(), rows.clone(), folders.clone(), ctx.clone());
-        crate::threads::spawn(crate::threads::Lane::Front, move || {
+        engine::threads::spawn(engine::threads::Lane::Front, move || {
             if latest.load(Ordering::Relaxed) != id {
                 return;
             }

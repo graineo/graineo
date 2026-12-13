@@ -54,13 +54,11 @@ pub fn open(crashed: bool) {
         st.crashed = crashed;
         st.with_log = true;
     }
-    std::thread::Builder::new()
-        .name("fehlerbericht".into())
-        .spawn(|| {
-            let r = Report::collect();
-            STATE.lock().unwrap_or_else(|e| e.into_inner()).report = Some(r);
-        })
-        .ok();
+    // browser: collected at the next frame of the interface (no threads there)
+    sysdirs::thread::background("bug-report", || {
+        let r = Report::collect();
+        STATE.lock().unwrap_or_else(|e| e.into_inner()).report = Some(r);
+    });
 }
 
 pub fn is_open() -> bool {
@@ -129,7 +127,7 @@ pub fn frame(ctx: &egui::Context) {
                 }
             });
         },
-        dialog::Buttons { cancel: "Schließen", primary: Some(("Auf GitHub melden", dialog::Style::Normal, report.is_some())) },
+        dialog::Buttons { cancel: "Schließen", primary: Some(("Auf GitHub melden", dialog::Style::Normal, report.is_some())), enter: dialog::Enter::Auto },
     );
     let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
     st.with_log = with_log;
@@ -144,7 +142,7 @@ pub fn frame(ctx: &egui::Context) {
         dialog::Answer::Primary => {
             if let Some(r) = &report {
                 let url = r.issue_url(with_log);
-                crate::log(&format!("report: issue page opened ({} characters)", url.len()));
+                engine::log(&format!("report: issue page opened ({} characters)", url.len()));
                 crate::system::open(&url);
             }
             OPEN.store(false, Ordering::SeqCst);
@@ -173,16 +171,16 @@ impl Report {
         let redact = Redact::collect();
         let mut log = Vec::new();
         let mut crash = Vec::new();
-        if let Some((dir, name)) = crate::crash_log::folder() {
-            if let Ok(t) = std::fs::read_to_string(dir.join("crash.log")) {
+        if let Some((dir, name)) = engine::log::folder() {
+            if let Ok(t) = sysdirs::vfs::read_to_string(dir.join("crash.log")) {
                 if let Some(i) = t.rfind("==== ") {
                     crash = own_frames(&t[i..]).into_iter().take(CRASH_LINES).map(|l| redact.line(l)).collect();
                 }
             }
             // the log of this run; after a crash the one of the run that ended (kept as "-previous")
             let mut lines: Vec<String> = Vec::new();
-            for n in [crate::crash_log::previous_name(name), name.to_string()] {
-                if let Ok(t) = std::fs::read_to_string(dir.join(n)) {
+            for n in [engine::log::previous_name(name), name.to_string()] {
+                if let Ok(t) = sysdirs::vfs::read_to_string(dir.join(n)) {
                     lines.extend(t.lines().map(str::to_string));
                 }
             }
@@ -306,7 +304,7 @@ pub fn encode(s: &str) -> String {
 /// Version, system, computer (model class, processor, memory), graphics, language.
 fn system_info() -> Vec<(String, String)> {
     let mut v = vec![("graineo".to_string(), format!("{} ({}, {}{})", library::update::current_version(), std::env::consts::OS, std::env::consts::ARCH, if cfg!(debug_assertions) { ", debug" } else { "" }))];
-    let out = |p: &str, a: &[&str]| std::process::Command::new(p).args(a).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty());
+    let out = |p: &str, a: &[&str]| sysdirs::process::Command::new(p).args(a).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty());
     #[cfg(target_os = "macos")]
     {
         let ver = out("/usr/bin/sw_vers", &["-productVersion"]).unwrap_or_default();
@@ -322,7 +320,7 @@ fn system_info() -> Vec<(String, String)> {
         let ver = out("cmd", &["/C", "ver"]).unwrap_or_default();
         v.push(("System".into(), ver.trim().to_string()));
         let cpu = std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_default();
-        let n = std::thread::available_parallelism().map_or(0, |n| n.get());
+        let n = sysdirs::thread::available_parallelism().map_or(0, |n| n.get());
         v.push(("Computer".into(), format!("{cpu} · {n} threads")));
     }
     #[cfg(not(any(target_os = "macos", windows)))]
@@ -392,13 +390,13 @@ impl Redact {
         }
         #[cfg(target_os = "macos")]
         for k in ["ComputerName", "LocalHostName"] {
-            if let Ok(o) = std::process::Command::new("/usr/sbin/scutil").args(["--get", k]).output() {
+            if let Ok(o) = sysdirs::process::Command::new("/usr/sbin/scutil").args(["--get", k]).output() {
                 own.push(String::from_utf8_lossy(&o.stdout).trim().to_string());
             }
         }
         // the full name of the account ("Anna Schmidt") and its parts
         #[cfg(target_os = "macos")]
-        if let Ok(o) = std::process::Command::new("/usr/bin/id").arg("-F").output() {
+        if let Ok(o) = sysdirs::process::Command::new("/usr/bin/id").arg("-F").output() {
             let full = String::from_utf8_lossy(&o.stdout).trim().to_string();
             own.extend(full.split_whitespace().map(str::to_string));
             own.push(full);

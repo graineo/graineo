@@ -24,10 +24,10 @@ fn merrill_cpu_fast_is_visually_indistinguishable() {
     for path in list.split([',', ':']).filter(|p| !p.is_empty()).map(std::path::PathBuf::from) {
         for (luma, chroma) in [(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)] {
             let s = develop::Settings { nr_luma: luma, nr_chroma: chroma, ..Default::default() };
-            let clock = std::time::Instant::now();
+            let clock = sysdirs::clock::Instant::now();
             let (reference, _) = develop::spp::render_full(&path, &s, develop::SppEngine::Reference).expect("reference");
             let reference_time = clock.elapsed();
-            let clock = std::time::Instant::now();
+            let clock = sysdirs::clock::Instant::now();
             let (test, used_gpu) = develop::spp::render_full(&path, &s, develop::SppEngine::Fast).expect("fast way");
             let fast_time = clock.elapsed();
             assert!(!used_gpu, "{}: the graphics card computed", path.display());

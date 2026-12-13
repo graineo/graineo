@@ -357,6 +357,7 @@ impl Params {
             look_amount: self.look_amount,
             look_tetrahedral: self.look.as_ref().is_some_and(|l| l.tetrahedral()),
             haze: None,
+            fill: None,
             toneq: None,
             brake: self.brake,
             kind: crate::gpu::OutKind::Encoded,
@@ -612,15 +613,17 @@ pub fn scene_linear(p: &Params, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32
 /// With film intensity (blend against the output without film), then texture and look stage.
 /// Do dehaze or the noise brake need the CPU preparation step ([`prepare`])?
 pub fn needs_prepare(s: &Settings) -> bool {
-    s.dehaze != 0.0 || brake_active(s) || toneq_needed(s)
+    s.dehaze != 0.0 || s.fill_light != 0.0 || brake_active(s) || toneq_needed(s)
 }
 
-/// Is the noise brake effective for these settings (any brightening by exposure, shadows or whites)?
+/// Is the noise brake effective for these settings (any brightening by exposure, shadows, whites or Fill Light)?
 pub fn brake_active(s: &Settings) -> bool {
-    s.noise_brake.exponents().is_some() && (s.exposure > 0.0 || s.shadow > 0.0 || s.raw.whites > 0.0)
+    s.noise_brake.exponents().is_some() && (s.exposure > 0.0 || s.shadow > 0.0 || s.raw.whites > 0.0 || s.fill_light > 0.0)
 }
 
-/// Dehaze and noise brake on the linear, white-balanced camera values before the output stage.
+/// Dehaze, Fill Light and noise brake on the linear, white-balanced camera values before the output stage.
+/// `fill`: Fill Light of the whole image for `px` ([`crate::RawDoc::fill_for`]); `None` → computed for `px` (whole
+/// image). Its gain follows the noise brake (which counts it as brightening), before the tone equalizer.
 /// `haze`: analysis of the whole image (cropped for regions) so that crops match the full view; `None` → computed
 /// for `px` (whole image). The noise brake lifts the edge-preserving base layer with the full brightening of the
 /// pixel but colour detail not at all and luminance detail only partly (see `develop::lift::Brake`).
@@ -629,10 +632,21 @@ pub fn brake_active(s: &Settings) -> bool {
 /// computed for `px` as a whole image), applied as a factor on all three channels before the output stage, i.e. right
 /// after exposure in the scene-linear chain.
 #[allow(clippy::too_many_arguments)]
-pub fn prepare(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], s: &Settings, haze: Option<&develop::dehaze::HazeField>, toneq: Option<&ToneMasks>, base: Option<Vec<f32>>) -> Option<Vec<[f32; 3]>> {
+pub fn prepare(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], s: &Settings, haze: Option<&develop::dehaze::HazeField>, fill: Option<&crate::fill_light::FillField>, toneq: Option<&ToneMasks>, base: Option<Vec<f32>>) -> Option<Vec<[f32; 3]>> {
     if !needs_prepare(s) {
         return None;
     }
+    // Fill Light gain per pixel, from the pixel before dehaze (as the map of Sigma's pipeline)
+    let own_fill;
+    let fill = match fill {
+        Some(f) => Some(f),
+        None if s.fill_light != 0.0 => {
+            own_fill = doc.fill_of(px, w, h, s);
+            Some(&own_fill)
+        }
+        None => None,
+    };
+    let fill_gain: Option<Vec<f32>> = fill.map(|f| px.par_iter().enumerate().map(|(k, p)| f.factor(k % w, k / w, *p)).collect());
     let mut out: Vec<[f32; 3]> = px.to_vec();
     let mut base = base;
     if s.dehaze != 0.0 {
@@ -675,6 +689,9 @@ pub fn prepare(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], 
             if let Some(t) = &sh_lift {
                 lift += t.brightening_ev(k % w, k / w, *v);
             }
+            if let Some(f) = &fill_gain {
+                lift += f[k].log2().max(0.0);
+            }
             let g = lift.exp2();
             if g > 1.0 {
                 // pre-shrink the detail so that the following uniform gain g amplifies it only by g^exp
@@ -682,6 +699,9 @@ pub fn prepare(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], 
                 *v = q.map(|c| c / g);
             }
         });
+    }
+    if let Some(f) = &fill_gain {
+        out.par_iter_mut().zip(f).for_each(|(v, g)| *v = v.map(|c| c * g));
     }
     if masks.is_none() {
         masks = tone_masks(&out, w, h, s, toneq);
@@ -740,19 +760,19 @@ fn toneq_mask_image(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, s: &Setti
 }
 
 pub fn render_finished(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], s: &Settings, geo: Geo) -> Rgb16 {
-    render_finished_haze(doc, px, w, h, mask, s, geo, None, None, None)
+    render_finished_haze(doc, px, w, h, mask, s, geo, None, None, None, None)
 }
 
-/// Like [`render_finished`] with the dehaze analysis of the whole image (cropped for regions).
+/// Like [`render_finished`] with the dehaze and Fill Light analyses of the whole image (cropped for regions).
 #[allow(clippy::too_many_arguments)]
-pub fn render_finished_haze(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], s: &Settings, geo: Geo, haze: Option<&develop::dehaze::HazeField>, toneq: Option<&ToneMasks>, base: Option<Vec<f32>>) -> Rgb16 {
+pub fn render_finished_haze(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], s: &Settings, geo: Geo, haze: Option<&develop::dehaze::HazeField>, fill: Option<&crate::fill_light::FillField>, toneq: Option<&ToneMasks>, base: Option<Vec<f32>>) -> Rgb16 {
     if let Some(img) = toneq_mask_image(doc, px, w, h, s, toneq) {
         return img;
     }
-    let prepared = prepare(doc, px, w, h, mask, s, haze, toneq, base);
+    let prepared = prepare(doc, px, w, h, mask, s, haze, fill, toneq, base);
     let px: &[[f32; 3]] = prepared.as_deref().unwrap_or(px);
     let log = std::env::var_os("GRAINEO_LOG").is_some() && w * h > 4_000_000;
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let mut img = output(doc, px, w, h, mask, s, geo);
     if log {
         eprintln!("render {w}×{h}: output {:.0?}", t.elapsed());
@@ -771,7 +791,7 @@ pub fn render_finished_haze(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, m
     if s.raw.texture != 0.0 && !develop::process::modern(s) {
         structure(&mut img, s.raw.texture, geo.scale);
     }
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     develop::look::apply(&mut img, s, geo);
     crate::timings::lap("Look-Stufe (CPU)", t.elapsed());
     if log {
@@ -1216,7 +1236,7 @@ mod primaries_tests {
             .collect();
         let mut all: Vec<Vec<f32>> = vec![Vec::new(); variants.len()];
         let mut sat: Vec<Vec<f32>> = vec![Vec::new(); variants.len()];
-        let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| crate::doc::is_raw(p)).collect();
+        let mut files: Vec<_> = sysdirs::vfs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| crate::doc::is_raw(p)).collect();
         files.sort();
         for f in files {
             let Ok(Some(doc)) = crate::RawDoc::open(&f, &|| true) else { continue };

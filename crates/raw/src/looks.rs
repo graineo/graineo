@@ -135,7 +135,7 @@ impl Look {
 
     /// Read a look from a file.
     pub fn file(path: &std::path::Path) -> Option<Self> {
-        Self::from_bytes(&std::fs::read(path).ok()?)
+        Self::from_bytes(&sysdirs::vfs::read(path).ok()?)
     }
 
     /// Load a bundled look by name (`camera/style`). Bundled only: the app looks a name up with

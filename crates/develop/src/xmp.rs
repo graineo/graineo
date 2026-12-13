@@ -56,6 +56,16 @@ pub fn lightroom_color_grade(s: &Settings) -> Vec<(String, String)> {
 
 /// XMP packet for settings `s`. `profile`: name of the embedded DNG profile (e.g. "Portrait"),
 /// `None` = reference standard.
+/// Edges (left, top, right, bottom; 0 … 1 of the upright image) of the crop `crop` (centre and size) as Camera Raw
+/// settings hold them. Camera Raw has no area outside the photo: a crop over the edge (⌘-drag at a grip, "Whole" with
+/// margins) is clamped to the photo, so other programs show its part on the photo. `None`: nothing of it lies on the
+/// photo (no crop is written then).
+pub fn crs_crop_edges(crop: [f32; 4]) -> Option<[f32; 4]> {
+    let [cx, cy, w, h] = crop;
+    let (l, t, r, b) = ((cx - w / 2.0).clamp(0.0, 1.0), (cy - h / 2.0).clamp(0.0, 1.0), (cx + w / 2.0).clamp(0.0, 1.0), (cy + h / 2.0).clamp(0.0, 1.0));
+    (r - l > 1e-4 && b - t > 1e-4).then_some([l, t, r, b])
+}
+
 pub fn lightroom_xmp(s: &Settings, cal: &Calibration, profile: Option<&str>, monochrome_data: bool) -> String {
     let base: Vec<(&str, String)> = vec![
         ("crs:Version", "15.0".into()),
@@ -140,7 +150,6 @@ pub fn lightroom_xmp(s: &Settings, cal: &Calibration, profile: Option<&str>, mon
         a.push(("crs:CameraProfile".to_string(), p.to_string()));
     }
     // Crop (in the upright image, normalised) and straightening
-    let [cx, cy, w, h] = s.crop;
     let cropped = s.crop != Settings::default().crop || s.crop_angle != 0.0;
     // Perspective (transform, −100 … 100). The reference model takes
     // the focal length into account, ours uses a fixed keystone strength: direction matches, amount only
@@ -149,12 +158,13 @@ pub fn lightroom_xmp(s: &Settings, cal: &Calibration, profile: Option<&str>, mon
         a.push(("crs:PerspectiveVertical".to_string(), format!("{:.0}", s.perspective_v * 100.0)));
         a.push(("crs:PerspectiveHorizontal".to_string(), format!("{:.0}", s.perspective_h * 100.0)));
     }
-    a.push(("crs:HasCrop".to_string(), if cropped { "True" } else { "False" }.into()));
-    if cropped {
-        a.push(("crs:CropLeft".to_string(), format!("{:.6}", (cx - w / 2.0).clamp(0.0, 1.0))));
-        a.push(("crs:CropTop".to_string(), format!("{:.6}", (cy - h / 2.0).clamp(0.0, 1.0))));
-        a.push(("crs:CropRight".to_string(), format!("{:.6}", (cx + w / 2.0).clamp(0.0, 1.0))));
-        a.push(("crs:CropBottom".to_string(), format!("{:.6}", (cy + h / 2.0).clamp(0.0, 1.0))));
+    let edges = crs_crop_edges(s.crop).filter(|_| cropped);
+    a.push(("crs:HasCrop".to_string(), if edges.is_some() { "True" } else { "False" }.into()));
+    if let Some([l, t, r, b]) = edges {
+        a.push(("crs:CropLeft".to_string(), format!("{l:.6}")));
+        a.push(("crs:CropTop".to_string(), format!("{t:.6}")));
+        a.push(("crs:CropRight".to_string(), format!("{r:.6}")));
+        a.push(("crs:CropBottom".to_string(), format!("{b:.6}")));
         a.push(("crs:CropAngle".to_string(), format!("{:.3}", s.crop_angle)));
         a.push(("crs:CropConstrainToWarp".to_string(), "0".into()));
     }

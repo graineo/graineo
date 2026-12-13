@@ -1,12 +1,12 @@
 //! Export templates: naming rules (pattern, number, subfolder, existing files) plus format, colour space and size of
-//! the export dialog. One JSON file per template in `<data_dir>/export-templates/<slug>.json` (English keys, format id
+//! the export dialog, and what happens afterwards. One JSON file per template in `<data_dir>/export-templates/<slug>.json` (English keys, format id
 //! and version), like the print templates. A broken file is skipped, never fatal.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::export_names::Naming;
+use engine::export_names::Naming;
 
 /// Format id of a template file.
 pub const FORMAT: &str = "graineo-export-template";
@@ -44,11 +44,17 @@ pub struct Template {
     /// export folder; `None` (also every template of earlier versions): the template keeps the current folder
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
+    /// what happens after the export (`export_after::After`); `None` (templates before 1.9.3): left as it is
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<crate::export_after::After>,
+    /// the program for "open with"; `None`: the current program stays
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_with: Option<String>,
 }
 
 impl Template {
     pub fn new(name: &str, naming: Naming) -> Template {
-        Template { format: FORMAT.into(), version: VERSION, name: name.trim().to_string(), naming, file_format: None, original: false, color_space: None, limit_size: None, size: None, resize: None, file_size_limit: None, dir: None }
+        Template { format: FORMAT.into(), version: VERSION, name: name.trim().to_string(), naming, file_format: None, original: false, color_space: None, limit_size: None, size: None, resize: None, file_size_limit: None, dir: None, after: None, open_with: None }
     }
 
     pub fn from_json(text: &str) -> Result<Template, String> {
@@ -94,7 +100,7 @@ fn folder_reachable_within(dir: &Path, wait: std::time::Duration) -> Result<(), 
     library::write_target::check(dir).map_err(|_| "ist kein erlaubtes Ziel")?;
     let (tx, rx) = std::sync::mpsc::channel();
     let d = dir.to_path_buf();
-    std::thread::Builder::new().name("export-template-folder".into()).spawn(move || {
+    sysdirs::thread::Builder::new().name("export-template-folder".into()).spawn(move || {
         let _ = tx.send(d.is_dir());
     }).map_err(|_| "nicht erreichbar")?;
     match rx.recv_timeout(wait) {
@@ -115,11 +121,12 @@ fn path_of(data_dir: &Path, name: &str) -> PathBuf {
 /// The templates (sorted by name); unreadable or broken files are skipped.
 pub fn load_all(data_dir: &Path) -> Vec<(PathBuf, Template)> {
     let mut ok = Vec::new();
-    let Ok(rd) = std::fs::read_dir(folder(data_dir)) else { return ok };
-    for e in rd.flatten() {
-        let p = e.path();
-        if p.extension().is_some_and(|x| x == "json") && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) {
-            if let Ok(t) = std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| Template::from_json(&t)) {
+    let dir = folder(data_dir);
+    let Ok(names) = sysdirs::vfs::list_dir(&dir) else { return ok };
+    for (name, is_dir) in names {
+        let p = dir.join(name);
+        if !is_dir && p.extension().is_some_and(|x| x == "json") && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) {
+            if let Ok(t) = sysdirs::vfs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| Template::from_json(&t)) {
                 ok.push((p, t));
             }
         }
@@ -131,28 +138,28 @@ pub fn load_all(data_dir: &Path) -> Vec<(PathBuf, Template)> {
 /// The file a template named `name` would replace, if there is one ([`save`] replaces it, so the caller asks first).
 pub fn existing(data_dir: &Path, name: &str) -> Option<PathBuf> {
     let p = path_of(data_dir, name);
-    std::fs::symlink_metadata(&p).is_ok().then_some(p)
+    sysdirs::vfs::symlink_metadata(&p).is_ok().then_some(p)
 }
 
 /// Save a template under its name (side file, then rename: a crash never leaves half a template).
 pub fn save(data_dir: &Path, t: &Template) -> std::io::Result<PathBuf> {
     let dir = folder(data_dir);
-    std::fs::create_dir_all(&dir)?;
+    sysdirs::vfs::create_dir_all(&dir)?;
     let path = path_of(data_dir, &t.name);
     let side = dir.join(format!(".{}.json.part", print::template::slug(&t.name)));
-    std::fs::write(&side, t.to_json())?;
-    std::fs::rename(&side, &path)?;
+    sysdirs::vfs::write(&side, t.to_json())?;
+    sysdirs::vfs::rename(&side, &path)?;
     Ok(path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::export_names::{Collision, Subfolder};
+    use engine::export_names::{Collision, Subfolder};
 
     fn tmp() -> PathBuf {
-        let d = std::env::temp_dir().join(format!("graineo-export-templates-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        std::fs::create_dir_all(&d).unwrap();
+        let d = sysdirs::temp_dir().join(format!("graineo-export-templates-{}-{}", sysdirs::process::id(), sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).unwrap().as_nanos()));
+        sysdirs::vfs::create_dir_all(&d).unwrap();
         d
     }
 
@@ -164,11 +171,27 @@ mod tests {
         t.file_format = Some(develop::export::Format::Webp { quality: 77, lossless: false });
         t.file_size_limit = Some(SizeLimit { on: true, amount: 500.0, unit: SizeUnit::Kb });
         let p = save(&d, &t).unwrap();
-        assert!(std::fs::read_to_string(&p).unwrap().contains("\"fileSizeLimit\""));
+        assert!(sysdirs::vfs::read_to_string(&p).unwrap().contains("\"fileSizeLimit\""));
         assert_eq!(load_all(&d), vec![(p, t)]);
         // a template of 1.8 (no field) still loads
         let old = Template::from_json(&format!(r#"{{"format":"{FORMAT}","version":1,"name":"alt"}}"#)).unwrap();
         assert_eq!(old.file_size_limit, None);
+    }
+
+    /// "Danach" and the program travel with the template; a template of 1.9.2 leaves them as they are.
+    #[test]
+    fn after_export_round_trip() {
+        use crate::export_after::After;
+        let d = tmp();
+        let mut t = Template::new("Diashow", Naming::default());
+        t.after = Some(After::OpenWith);
+        t.open_with = Some(r"C:\Program Files (x86)\FastStone Image Viewer\FSViewer.exe".into());
+        let p = save(&d, &t).unwrap();
+        let text = sysdirs::vfs::read_to_string(&p).unwrap();
+        assert!(text.contains("\"after\": \"openWith\"") && text.contains("\"openWith\": "), "{text}");
+        assert_eq!(load_all(&d), vec![(p, t)]);
+        let old = Template::from_json(&format!(r#"{{"format":"{FORMAT}","version":1,"name":"alt","dir":"/x"}}"#)).unwrap();
+        assert_eq!((old.after, old.open_with), (None, None));
     }
 
     #[test]
@@ -181,7 +204,7 @@ mod tests {
         t.size = serde_json::to_value(develop::export::OutputSize::LongEdge(2048)).ok();
         let p = save(&d, &t).unwrap();
         assert_eq!(p, d.join("export-templates/web-klein.json"));
-        let text = std::fs::read_to_string(&p).unwrap();
+        let text = sysdirs::vfs::read_to_string(&p).unwrap();
         for key in ["\"naming\"", "\"pattern\"", "\"fileFormat\"", "\"limitSize\"", "\"collision\": \"skip\""] {
             assert!(text.contains(key), "{key} in {text}");
         }
@@ -190,17 +213,17 @@ mod tests {
         assert_eq!(existing(&d, "web KLEIN"), Some(p.clone()));
         assert_eq!(load_all(&d)[0].1.file_size_limit, None, "a template without the field loads");
         // broken files, foreign formats and newer versions are skipped
-        std::fs::write(d.join("export-templates/kaputt.json"), "{ nicht json").unwrap();
-        std::fs::write(d.join("export-templates/fremd.json"), r#"{"format":"x","version":1,"name":"x"}"#).unwrap();
-        std::fs::write(d.join("export-templates/neu.json"), format!(r#"{{"format":"{FORMAT}","version":99,"name":"neu"}}"#)).unwrap();
+        sysdirs::vfs::write(d.join("export-templates/kaputt.json"), "{ nicht json").unwrap();
+        sysdirs::vfs::write(d.join("export-templates/fremd.json"), r#"{"format":"x","version":1,"name":"x"}"#).unwrap();
+        sysdirs::vfs::write(d.join("export-templates/neu.json"), format!(r#"{{"format":"{FORMAT}","version":99,"name":"neu"}}"#)).unwrap();
         assert_eq!(load_all(&d).len(), 1);
         // a minimal file: everything else default
-        std::fs::write(d.join("export-templates/min.json"), format!(r#"{{"format":"{FORMAT}","version":1,"name":"Min"}}"#)).unwrap();
+        sysdirs::vfs::write(d.join("export-templates/min.json"), format!(r#"{{"format":"{FORMAT}","version":1,"name":"Min"}}"#)).unwrap();
         let all = load_all(&d);
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].1.naming, Naming::default());
         assert_eq!(all[0].1.dir, None, "a template of earlier versions keeps the current folder");
-        std::fs::remove_dir_all(d).unwrap();
+        sysdirs::vfs::remove_dir_all(d).unwrap();
     }
 
     #[test]
@@ -210,12 +233,12 @@ mod tests {
         let mut t = Template::new("Neben Original", naming);
         t.dir = Some("/Volumes/NAS/Export".into());
         let p = save(&d, &t).unwrap();
-        let text = std::fs::read_to_string(&p).unwrap();
+        let text = sysdirs::vfs::read_to_string(&p).unwrap();
         for key in ["\"dir\": \"/Volumes/NAS/Export\"", "\"beside\": true", "\"subfolderText\": \"Export/{date:YYYY}\"", "\"subfolder\": \"custom\""] {
             assert!(text.contains(key), "{key} in {text}");
         }
         assert_eq!(load_all(&d), vec![(p, t)]);
-        std::fs::remove_dir_all(d).unwrap();
+        sysdirs::vfs::remove_dir_all(d).unwrap();
     }
 
     #[test]
@@ -227,6 +250,6 @@ mod tests {
         assert_eq!(folder_reachable(Path::new(".")), Err("ist kein erlaubtes Ziel"));
         assert_eq!(folder_reachable(Path::new("../Export")), Err("ist kein erlaubtes Ziel"));
         assert_eq!(folder_reachable(&d.join("Photos Library.photoslibrary/originals")), Err("ist kein erlaubtes Ziel"));
-        std::fs::remove_dir_all(d).unwrap();
+        sysdirs::vfs::remove_dir_all(d).unwrap();
     }
 }

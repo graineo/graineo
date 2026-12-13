@@ -168,7 +168,7 @@ pub fn edge_curve_inv(t: f32, k: f32) -> f32 {
 }
 
 /// Prepared mapping for one image (copyable, part of [`crate::geometry::Frame`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Map {
     /// focal length in pixels
     f: f32,

@@ -20,7 +20,7 @@
 //! old device are given back through the memory book, which is one for the process ([`crate::gpu_ledger::process_book`]).
 
 use std::sync::Mutex;
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 /// Why no device is there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,6 +100,9 @@ impl GpuDevice {
         limits.max_storage_buffer_binding_size = offered.max_storage_buffer_binding_size;
         limits.max_buffer_size = offered.max_buffer_size;
         limits.max_storage_buffers_per_shader_stage = offered.max_storage_buffers_per_shader_stage;
+        // group memory as the card offers it (32 KB on Apple and most desktop cards, 16 KB guaranteed): the network
+        // kernels (nn_gpu) stage larger tiles where there is room
+        limits.max_compute_workgroup_storage_size = offered.max_compute_workgroup_storage_size.max(limits.max_compute_workgroup_storage_size);
         let features = adapter.features();
         let direct = info.device_type == wgpu::DeviceType::IntegratedGpu && features.contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
         // subgroups where the card has them: the NLM/BM3D noise reduction of the Sigma preparation (x3fuse-core)
@@ -148,7 +151,7 @@ impl GpuDevice {
             eprintln!("gpu timing: device open {:.1} ms ({}, {:?}, budget {} MB)", opened_in.as_secs_f64() * 1e3, info.name, info.backend, budget >> 20);
         }
         let pipeline_cache = cache_file.map(|file| {
-            let data = std::fs::read(&file).ok();
+            let data = sysdirs::vfs::read(&file).ok();
             // SAFETY: the data is what `get_data` of a cache with the same key (adapter, driver) wrote, or nothing;
             // with `fallback` a stale or damaged file gives an empty cache instead of an error
             let cache = unsafe { device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor { label: Some("graineo pipelines"), data: data.as_deref(), fallback: true }) };
@@ -190,7 +193,14 @@ impl GpuDevice {
 
 /// The card's own memory as the native API reports it (patched wgpu-hal, `Device::local_memory`; wgpu itself reports
 /// no memory size): (the budget the system gives the process, its usage now). Metal, Vulkan, Direct3D 12; `None`
-/// elsewhere or when the API says nothing.
+/// elsewhere or when the API says nothing. WebAssembly has no wgpu-hal (and no GPU compute device): always `None`.
+#[cfg(target_arch = "wasm32")]
+pub fn card_memory(_device: &wgpu::Device, _backend: wgpu::Backend) -> Option<(u64, Option<u64>)> {
+    None
+}
+
+/// The card's own memory, see the WebAssembly form above.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn card_memory(device: &wgpu::Device, backend: wgpu::Backend) -> Option<(u64, Option<u64>)> {
     // SAFETY: the hal device is only read (two queries), never used to create or destroy anything
     let m: Option<wgpu_hal::LocalMemory> = unsafe {
@@ -254,7 +264,7 @@ pub fn save_pipeline_cache() {
     let Some(data) = c.cache.get_data() else { return };
     let Some(dir) = c.file.parent() else { return };
     let tmp = c.file.with_extension("tmp");
-    let written = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&tmp, &data)).and_then(|_| std::fs::rename(&tmp, &c.file));
+    let written = sysdirs::vfs::create_dir_all(dir).and_then(|_| sysdirs::vfs::write(&tmp, &data)).and_then(|_| sysdirs::vfs::rename(&tmp, &c.file));
     if let Err(e) = written {
         eprintln!("gpu pipeline cache: not stored: {e}");
     } else if crate::gpu_timing::enabled() {

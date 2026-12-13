@@ -17,7 +17,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use serde_json::{json, Value};
 
@@ -506,7 +507,7 @@ impl Service {
         std::thread::Builder::new()
             .name("import".into())
             .spawn(move || {
-                crate::platform::set_priority(crate::platform::Priority::Utility);
+                pools::platform::set_priority(pools::platform::Priority::Utility);
                 worker(&w);
             })
             .expect("import thread");

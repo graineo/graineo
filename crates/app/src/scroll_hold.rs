@@ -47,7 +47,7 @@ pub fn first_offset(ui: &egui::Ui, key: &str, ready: bool) -> Option<f32> {
     if !ready {
         return None;
     }
-    let px = crate::env::var("GRAINEO_SIDEBAR_SCROLL").ok()?.parse::<f32>().ok()?;
+    let px = engine::env::var("GRAINEO_SIDEBAR_SCROLL").ok()?.parse::<f32>().ok()?;
     // held for the first 4 s after the content is ready: the panel grows while sections finish their layout, and an
     // offset set on the very first frame was clamped to the shorter content
     let id = egui::Id::new(("scroll-hold-test", key));

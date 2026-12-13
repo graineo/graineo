@@ -18,7 +18,8 @@ use eframe::egui;
 use raw::measure_run::{self as run, MeasureHints, Outcome, Role};
 
 use crate::dialog::{self, Answer, Buttons, Verdict};
-use crate::lens_assign::{self, Identity, Request};
+use crate::lens_assign::{self, Request};
+use engine::lens_identity::Identity;
 use crate::lr;
 
 const ID: &str = "objektiv-assistent";
@@ -128,20 +129,20 @@ pub fn open() {
 /// `GRAINEO_LENS_WIZARD_GOAL=grid|flatfield` chooses the goal (otherwise both).
 pub fn start_test(ctx: &egui::Context) {
     open();
-    let step = crate::env::var("GRAINEO_LENS_WIZARD_STEP").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(1);
+    let step = engine::env::var("GRAINEO_LENS_WIZARD_STEP").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(1);
     Z.with(|z| {
         let mut g = z.borrow_mut();
         let Some(s) = g.as_mut() else { return };
-        if let Ok(n) = crate::env::var("GRAINEO_LENS_WIZARD_NAME") {
+        if let Ok(n) = engine::env::var("GRAINEO_LENS_WIZARD_NAME") {
             s.name = n;
         }
-        if let Ok(o) = crate::env::var("GRAINEO_LENS_WIZARD_FOLDER") {
+        if let Ok(o) = engine::env::var("GRAINEO_LENS_WIZARD_FOLDER") {
             add_paths(s, run::files_in_folder(std::path::Path::new(&o)));
         }
         if step >= 2 {
             s.phase = Phase::What;
         }
-        if let Ok(g) = crate::env::var("GRAINEO_LENS_WIZARD_GOAL") {
+        if let Ok(g) = engine::env::var("GRAINEO_LENS_WIZARD_GOAL") {
             s.goal = match g.as_str() {
                 "grid" => Goal::Geometry,
                 "flatfield" => Goal::Flat,
@@ -172,7 +173,7 @@ pub fn take_dropped(paths: &[PathBuf]) -> bool {
 
 /// RAW files among dropped paths; a folder stands for its RAW files (not recursive, like "Ordner …").
 fn dropped_shots(paths: &[PathBuf]) -> Vec<PathBuf> {
-    use crate::image_kind::{from_extension, ImageKind};
+    use engine::image_kind::{from_extension, ImageKind};
     let mut out = Vec::new();
     for p in paths {
         if p.is_dir() {
@@ -274,11 +275,11 @@ fn start(s: &mut State, ctx: &egui::Context) {
     s.preview = None;
     s.saved = None;
     let ctx = ctx.clone();
-    std::thread::Builder::new()
+    sysdirs::thread::Builder::new()
         .name("objektiv-messen".into())
         .spawn(move || {
             // the user waits for the result, but the Mac should stay quiet: not the fastest class
-            library::platform::set_priority(library::platform::Priority::Utility);
+            pools::platform::set_priority(pools::platform::Priority::Utility);
             let tx2 = tx.clone();
             let ctx2 = ctx.clone();
             let r = run::measure_with(
@@ -427,9 +428,9 @@ pub fn ui(ctx: &egui::Context) {
             Phase::Lens => Buttons::confirm("Weiter", name_ok && focal_ok),
             Phase::What => Buttons::confirm("Weiter", true),
             Phase::Shots => Buttons::confirm("Messen", block.is_none()),
-            Phase::Running { .. } => Buttons { cancel: "Abbrechen", primary: None },
-            Phase::Outcome(_) => Buttons { cancel: "Schließen", primary: Some(("Als Profil speichern", dialog::Style::Normal, has_profile)) },
-            Phase::Error(_) => Buttons { cancel: "Schließen", primary: Some(("Zurück", dialog::Style::Normal, true)) },
+            Phase::Running { .. } => Buttons::stop("Abbrechen"),
+            Phase::Outcome(_) => Buttons { cancel: "Schließen", primary: Some(("Als Profil speichern", dialog::Style::Normal, has_profile)), enter: crate::dialog::Enter::Auto },
+            Phase::Error(_) => Buttons { cancel: "Schließen", primary: Some(("Zurück", dialog::Style::Normal, true)), enter: crate::dialog::Enter::Auto },
         };
         let mut pick_grid = false;
         let mut pick_flat = false;
@@ -808,13 +809,13 @@ mod tests {
     /// A drop in step 3 adds RAW files and the RAW files of dropped folders; other steps leave the drop to the import.
     #[test]
     fn drop_adds_raws_only_in_the_shots_step() {
-        let dir = std::env::temp_dir().join(format!("graineo-objektiv-drop-{}", std::process::id()));
+        let dir = sysdirs::temp_dir().join(format!("graineo-objektiv-drop-{}", sysdirs::process::id()));
         let sub = dir.join("weissfeld");
-        std::fs::create_dir_all(&sub).unwrap();
+        sysdirs::vfs::create_dir_all(&sub).unwrap();
         for f in ["a.CR2", "b.jpg"] {
-            std::fs::write(dir.join(f), b"x").unwrap();
+            sysdirs::vfs::write(dir.join(f), b"x").unwrap();
         }
-        std::fs::write(sub.join("c.X3F"), b"x").unwrap();
+        sysdirs::vfs::write(sub.join("c.X3F"), b"x").unwrap();
         let dropped = vec![dir.join("a.CR2"), dir.join("b.jpg"), sub.clone()];
         open();
         assert!(!take_dropped(&dropped), "step 1 does not take a drop");
@@ -825,6 +826,6 @@ mod tests {
         assert!(take_dropped(&dropped));
         assert_eq!(Z.with(|z| z.borrow().as_ref().unwrap().rows.len()), 2, "no duplicates");
         Z.with(|z| *z.borrow_mut() = None);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
     }
 }

@@ -10,7 +10,9 @@
 use eframe::egui;
 
 use crate::lr;
-use crate::{file_dialog, image_kind, jobs, App};
+use engine::jobs;
+use crate::{file_dialog, App};
+use engine::image_kind;
 use develop::export::{Engine, Format, OutputSize};
 use graineo_color::Space;
 
@@ -223,10 +225,10 @@ impl App {
             set.push(crate::tr("GPS").to_string());
         }
         match self.export_naming.subfolder {
-            crate::export_names::Subfolder::Date => set.push(crate::tr("Unterordner nach Datum").to_string()),
-            crate::export_names::Subfolder::Folder => set.push(crate::tr("Unterordner nach Ordner").to_string()),
-            crate::export_names::Subfolder::Custom => set.push(crate::trf!("Unterordner „{a}“", a = self.export_naming.subfolder_text.trim())),
-            crate::export_names::Subfolder::None => {}
+            engine::export_names::Subfolder::Date => set.push(crate::tr("Unterordner nach Datum").to_string()),
+            engine::export_names::Subfolder::Folder => set.push(crate::tr("Unterordner nach Ordner").to_string()),
+            engine::export_names::Subfolder::Custom => set.push(crate::trf!("Unterordner „{a}“", a = self.export_naming.subfolder_text.trim())),
+            engine::export_names::Subfolder::None => {}
         }
         // a sub-heading with a disclosure triangle; collapsed, the line carries what is set there
         ui.add_space(8.0);
@@ -330,7 +332,7 @@ impl App {
         };
         // scene-linear formats (TIFF 32 bit, OpenEXR, linear DNG) for every developable RAW: Sigma X3F and the
         // other cameras; the camera-profile DNG and the sensor layers stay Sigma only
-        let raw_ok = !items.is_empty() && items.iter().all(|&i| matches!(image_kind::of(&self.entries[i].path), image_kind::ImageKind::Foveon | image_kind::ImageKind::Raw));
+        let raw_ok = !items.is_empty() && items.iter().all(|&i| matches!(engine::image_kind::of(&self.entries[i].path), engine::image_kind::ImageKind::Foveon | engine::image_kind::ImageKind::Raw));
         let allowed = self.export_format.is_finished_image() || (raw_ok && (self.export_format.is_scene_linear() || self.export_format == Format::Dng)) || x3f_only;
         if !allowed {
             self.export_format = Format::Jpeg { quality: 92 };
@@ -892,9 +894,23 @@ impl App {
         row_if(ui, crate::tr("Stichwörter"), personal, |ui| crate::keyword_export::controls(ui, personal));
     }
 
-    /// Right column: template, folder, name with placeholder chips, existing files, reveal afterwards.
+    /// Right column: template, folder, what happens afterwards, name with placeholder chips, existing files.
     fn export_where(&mut self, ui: &mut egui::Ui, items: &[usize]) {
         section(ui, crate::tr("Ziel"));
+        // the browser saves every exported file as a download: no folder, no "beside the original", nothing to reveal
+        if crate::browser::ACTIVE {
+            self.export_naming.beside = false;
+            if self.export_dir.as_deref() != Some(std::path::Path::new(file_dialog::DOWNLOADS)) {
+                self.set_export_dir(std::path::PathBuf::from(file_dialog::DOWNLOADS));
+            }
+            self.export_after.after = crate::export_after::After::Nothing;
+            row(ui, crate::tr("Speichern in"), |ui| {
+                ui.label(egui::RichText::new(crate::tr("Downloads des Browsers")).color(lr::TEXT()));
+            });
+            section(ui, crate::tr("Dateiname"));
+            self.export_name_rows(ui, items);
+            return;
+        }
         let before = self.export_naming.clone();
         row(ui, crate::tr("Speichern in"), |ui| {
             choice(
@@ -921,19 +937,24 @@ impl App {
         if let Some(d) = file_dialog::fetch_one("export-ordner") {
             self.set_export_dir(d);
         }
-        row(ui, "", |ui| {
-            if lr::switch_text(ui, &mut self.reveal_after_export, crate::system::show_after_label()).clicked() {
-                // remembered like the default in the preferences (the same value, "export" → "reveal")
-                let mut e = library::settings::value("export");
-                if !e.is_object() {
-                    e = serde_json::json!({"format": "jpeg", "quality": 92, "engine": "spp"});
-                }
-                e["reveal"] = serde_json::json!(self.reveal_after_export);
-                library::settings::set("export", e);
-            }
-        });
+        self.export_after_rows(ui);
         section(ui, crate::tr("Dateiname"));
         self.export_name_rows(ui, items);
+    }
+
+    /// Rows "Danach" (nothing, show the folder, open with …) and "Programm" (greyed out unless "open with"); the
+    /// choice is remembered like the default in the preferences (`export_after.rs`).
+    fn export_after_rows(&mut self, ui: &mut egui::Ui) {
+        use crate::export_after::{After, AfterExport};
+        const DIALOG: &str = "export-open-with";
+        row(ui, crate::tr("Danach"), |ui| {
+            if choice(ui, "export-after", &mut self.export_after.after, &AfterExport::options(), &AfterExport::tips()) {
+                self.export_after.changed(ui.ctx(), DIALOG);
+            }
+        });
+        let open_with = self.export_after.after == After::OpenWith;
+        row_if(ui, crate::tr("Programm"), open_with, |ui| crate::export_after::program_controls(ui, &self.export_after, DIALOG, false));
+        self.export_after.take_picked(DIALOG);
     }
 
     /// Right part of "Advanced": subfolders, number start and digits.
@@ -951,11 +972,11 @@ impl App {
             if self.exporting {
                 let (d, t) = self.export_progress;
                 ui.horizontal(|ui| {
-                    let cancelling = jobs::EXPORT_CANCEL.load(std::sync::atomic::Ordering::SeqCst);
+                    let cancelling = engine::jobs::EXPORT_CANCEL.load(std::sync::atomic::Ordering::SeqCst);
                     let bar = (ui.available_width() - 130.0).max(60.0);
                     ui.allocate_ui(egui::vec2(bar, STATUS_H), |ui| crate::dialog::progress(ui, (t > 0).then(|| d as f32 / t as f32), &self.export_status));
                     if ui.add_enabled_ui(!cancelling, |ui| crate::lr::secondary_button(ui, None, if cancelling { crate::tr("Wird angehalten …") } else { crate::tr("Export anhalten") })).inner.clicked() {
-                        jobs::EXPORT_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
+                        engine::jobs::EXPORT_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
                     }
                 });
                 return;
@@ -1003,9 +1024,9 @@ mod tests {
     /// "Advanced" adds its rows only when opened.
     #[test]
     fn format_switch_keeps_the_layout_and_advanced_folds() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let dir = std::env::temp_dir().join(format!("graineo-export-layout-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let dir = sysdirs::temp_dir().join(format!("graineo-export-layout-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         for i in 0..3 {
             image::RgbImage::from_pixel(64, 48, image::Rgb([90, 110, 120])).save(dir.join(format!("photo-{i}.png"))).unwrap();
         }
@@ -1047,6 +1068,6 @@ mod tests {
         let (_, open) = measure(&mut a, true);
         assert!(open > heights[0] + 3.0 * ROW_H, "{open} vs {}", heights[0]);
         drop(a);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
     }
 }

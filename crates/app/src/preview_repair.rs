@@ -20,7 +20,8 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
+use sysdirs::clock::UNIX_EPOCH;
 
 use library::preview;
 
@@ -38,12 +39,12 @@ fn done_file() -> PathBuf {
 }
 
 fn mtime(p: &Path) -> u64 {
-    std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
+    sysdirs::vfs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
 }
 
 /// Developed grid previews: (file ID, level, modified).
 fn developed_grid() -> Vec<(i64, u32, u64)> {
-    let Ok(rd) = std::fs::read_dir(preview::developed_folder()) else { return Vec::new() };
+    let Ok(rd) = sysdirs::vfs::read_dir(preview::developed_folder()) else { return Vec::new() };
     rd.flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -69,17 +70,17 @@ pub fn maybe_start(lib: &crate::library_ui::LibraryView) {
         return;
     }
     let grid = developed_grid();
-    let done: HashSet<i64> = std::fs::read_to_string(done_file()).unwrap_or_default().lines().filter_map(|l| l.trim().parse().ok()).collect();
+    let done: HashSet<i64> = sysdirs::vfs::read_to_string(done_file()).unwrap_or_default().lines().filter_map(|l| l.trim().parse().ok()).collect();
     let files: HashSet<i64> = candidates(&grid, SINCE).into_iter().filter(|f| !done.contains(f)).collect();
     let Some((cache, jobs)) = lib.preview_check_jobs(&files) else { return };
     STARTED.store(true, Ordering::Relaxed);
-    std::thread::Builder::new()
+    sysdirs::thread::Builder::new()
         .name("preview-check".into())
         .spawn(move || {
             // nobody waits for it
-            library::platform::background_priority();
+            pools::platform::background_priority();
             let r = run(&cache, &jobs, &grid, SINCE, true);
-            crate::log(&format!("preview check: {r:?}"));
+            engine::log(&format!("preview check: {r:?}"));
             if r.unreachable == 0 && r.failed == 0 {
                 library::settings::set(MARKER, serde_json::json!(VERSION));
             }
@@ -110,7 +111,7 @@ pub fn run(cache: &preview::Cache, jobs: &[preview::Job], grid: &[(i64, u32, u64
     }
     let (small, large) = (preview::small(), preview::large());
     for job in jobs {
-        crate::jobs::wait_for_foreground(Duration::from_secs(10));
+        pools::foreground::wait(Duration::from_secs(10));
         let levels: Vec<(u32, u64)> = grid.iter().filter(|(f, _, _)| *f == job.file).map(|(_, l, t)| (*l, *t)).collect();
         if !job.path.is_file() {
             r.unreachable += 1;
@@ -119,7 +120,7 @@ pub fn run(cache: &preview::Cache, jobs: &[preview::Job], grid: &[(i64, u32, u64
         let fresh = match standard(&job.path, small) {
             Ok(img) => img,
             Err(e) => {
-                crate::log(&format!("preview check {}: {e}", job.path.display()));
+                engine::log(&format!("preview check {}: {e}", job.path.display()));
                 r.failed += 1;
                 continue;
             }
@@ -162,7 +163,7 @@ pub fn run(cache: &preview::Cache, jobs: &[preview::Job], grid: &[(i64, u32, u64
         }
         if write {
             use std::io::Write;
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(done_file()) {
+            if let Ok(mut f) = sysdirs::vfs::OpenOptions::new().create(true).append(true).open(done_file()) {
                 let _ = writeln!(f, "{}", job.file);
             }
         }
@@ -173,12 +174,12 @@ pub fn run(cache: &preview::Cache, jobs: &[preview::Job], grid: &[(i64, u32, u64
 /// Discard the last developed views stored since `since` (with their fingerprints). Returns: number removed.
 fn remove_views(since: u64) -> usize {
     let dir = library::data_dir().join("previews").join("developed");
-    let Ok(rd) = std::fs::read_dir(&dir) else { return 0 };
+    let Ok(rd) = sysdirs::vfs::read_dir(&dir) else { return 0 };
     let mut n = 0;
     for e in rd.flatten() {
         let p = e.path();
         let Some(image) = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".jpg")).and_then(|n| n.parse::<i64>().ok()) else { continue };
-        if mtime(&p) >= since && std::fs::remove_file(&p).is_ok() {
+        if mtime(&p) >= since && sysdirs::vfs::remove_file(&p).is_ok() {
             crate::browse::forget_developed(image);
             n += 1;
         }
@@ -189,8 +190,8 @@ fn remove_views(since: u64) -> usize {
 /// Standard development of a photo as its offline copy has it (own settings, otherwise the Lightroom initial values;
 /// oriented as on opening), reduced to `level`.
 pub fn standard(path: &Path, level: u32) -> Result<image::RgbImage, String> {
-    use crate::image_kind::ImageKind;
-    match crate::image_kind::of(path) {
+    use engine::image_kind::ImageKind;
+    match engine::image_kind::of(path) {
         ImageKind::Foveon => {
             let own = crate::sidecar::own_settings(path);
             crate::large_preview::render(path, &own.unwrap_or_default(), level)
@@ -276,14 +277,14 @@ mod tests {
     /// `GRAINEO_PREVIEW_CHECK_JOBS`: file with `file ID|path|format` per line (from the library, read only).
     #[test]
     fn count_wrong_previews_of_a_copy() {
-        let Some(list) = crate::env::var_os("GRAINEO_PREVIEW_CHECK_JOBS") else {
+        let Some(list) = engine::env::var_os("GRAINEO_PREVIEW_CHECK_JOBS") else {
             eprintln!("skipped: GRAINEO_PREVIEW_CHECK_JOBS not set");
             return;
         };
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
         let grid = developed_grid();
         let files = candidates(&grid, SINCE);
-        let jobs: Vec<preview::Job> = std::fs::read_to_string(list)
+        let jobs: Vec<preview::Job> = sysdirs::vfs::read_to_string(list)
             .unwrap()
             .lines()
             .filter_map(|l| {
@@ -294,7 +295,7 @@ mod tests {
                 files.contains(&file).then(|| preview::Job { file, path, format, key: 0, level: preview::small(), orientation: None })
             })
             .collect();
-        let cache = preview::Cache::open(&std::env::temp_dir().join("graineo-check-cache-unused"));
+        let cache = preview::Cache::open(&sysdirs::temp_dir().join("graineo-check-cache-unused"));
         let r = run(&cache, &jobs, &grid, SINCE, false);
         eprintln!("preview check (count only): {} candidates, {r:?}", files.len());
     }
@@ -303,8 +304,8 @@ mod tests {
     /// correct one stays untouched, a large one lying on its side is removed, old placeholders stay.
     #[test]
     fn repair_replaces_only_previews_of_another_photo() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let src = crate::env::var_os("GRAINEO_TEST_RAW_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testbilder/signature-edits"));
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let src = engine::env::var_os("GRAINEO_TEST_RAW_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testbilder/signature-edits"));
         let (a, b) = (src.join("05-DSC05627.ARW"), src.join("07-DSC03768.ARW"));
         if !a.is_file() || !b.is_file() {
             eprintln!("skipped: no test RAWs");
@@ -320,7 +321,7 @@ mod tests {
         // large level of b lying on its side
         let large = preview::large();
         preview::write_developed(fb, large, &image::imageops::rotate90(&img_b));
-        let cache = preview::Cache::open(&std::env::temp_dir().join(format!("graineo-repair-cache-{}", std::process::id())));
+        let cache = preview::Cache::open(&sysdirs::temp_dir().join(format!("graineo-repair-cache-{}", sysdirs::process::id())));
         let job = |file: i64, path: &Path| preview::Job { file, path: path.to_path_buf(), format: "ARW".into(), key: file as u64, level: small, orientation: None };
         let jobs = vec![job(fa, &a), job(fb, &b)];
         let grid: Vec<_> = developed_grid().into_iter().filter(|(f, _, _)| *f == fa || *f == fb).collect();

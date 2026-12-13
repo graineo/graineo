@@ -37,7 +37,7 @@ fn cache_files(dir: &Path) -> usize {
 
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+    for e in sysdirs::vfs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
         if p.is_dir() { out.extend(walk(&p)) } else { out.push(p) }
     }
@@ -51,7 +51,7 @@ fn discarded_gpu_work_takes_the_processor_and_is_not_cached() {
         return;
     };
     let cache = std::env::temp_dir().join(format!("graineo-gpu-discard-{}", std::process::id()));
-    std::fs::create_dir_all(&cache).unwrap();
+    sysdirs::vfs::create_dir_all(&cache).unwrap();
     // SAFETY: set before any thread of this test binary reads the environment
     unsafe { std::env::set_var("GRAINEO_CACHE_DIR", &cache) };
     let cancel = std::sync::atomic::AtomicBool::new(false);
@@ -90,5 +90,5 @@ fn discarded_gpu_work_takes_the_processor_and_is_not_cached() {
     assert_eq!(stored_after, stored, "a base computed during a GPU error was stored in the disk cache");
     assert!(!used_gpu, "the GPU result was taken although its work was discarded");
     assert!(pools::gpu_errors() > errors, "the discarded GPU work was not counted");
-    let _ = std::fs::remove_dir_all(&cache);
+    let _ = sysdirs::vfs::remove_dir_all(&cache);
 }

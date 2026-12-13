@@ -10,7 +10,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 use eframe::egui;
 
@@ -29,8 +29,8 @@ thread_local!(static CYCLE: RefCell<Option<Cycle>> = const { RefCell::new(None) 
 fn spec() -> Option<(f64, f64)> {
     static S: std::sync::OnceLock<Option<(f64, f64)>> = std::sync::OnceLock::new();
     *S.get_or_init(|| {
-        crate::env::var_os("GRAINEO_DATA_DIR")?;
-        let v = crate::env::var("GRAINEO_SECTION_CYCLE").ok()?;
+        engine::env::var_os("GRAINEO_DATA_DIR")?;
+        let v = engine::env::var("GRAINEO_SECTION_CYCLE").ok()?;
         let (a, b) = v.split_once(':')?;
         Some((a.trim().parse().ok()?, b.trim().parse::<f64>().ok()?.max(0.2)))
     })

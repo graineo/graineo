@@ -1,0 +1,60 @@
+# Template of the Cloudflare configuration of the browser version. stage.mjs copies it (or a filled-in copy named
+# wrangler.toml next to it, which is not committed) into the stage folder; deploy.sh runs wrangler there.
+# No secrets in here: wrangler asks for the login itself (wrangler login) or reads CLOUDFLARE_API_TOKEN from the
+# environment of whoever uploads.
+
+name = "graineo-web"
+main = "worker/worker.js"
+compatibility_date = "2026-12-01"
+# account_id = ""          # optional; empty = the account of the login (or CLOUDFLARE_ACCOUNT_ID)
+workers_dev = false        # no second address under workers.dev
+preview_urls = false
+# stable channel: https://graineo.app
+routes = [
+  { pattern = "graineo.app", custom_domain = true },
+]
+
+[assets]
+directory = "public"
+binding = "ASSETS"
+# the Worker answers only for the packages and data (precompressed .br/.gz) and the kept older versions; everything
+# else – page, scripts, manifest.json (asked on every visit), SOURCE.txt, licences – is served straight from the static
+# assets with the headers of public/_headers (requests to static assets are free and do not count as Worker requests)
+run_worker_first = ["/pkg/*", "!/pkg/manifest.json", "!/pkg/SOURCE.txt", "!/pkg/licenses/*", "/v/*"]
+html_handling = "auto-trailing-slash"
+not_found_handling = "none"
+
+[observability]
+enabled = false            # no request logs kept by the Worker
+
+# anonymous download counter (worker.js, rules.mjs statsPoint): one data point per delivered interface package with
+# version, country and encoding – no IP address, no User-Agent, no identifier. Remove this block to count nothing.
+# Query: Cloudflare dashboard → Workers → Analytics Engine, or the SQL API (SELECT blob1 AS version, blob2 AS country,
+# SUM(_sample_interval) AS downloads FROM graineo_web GROUP BY version, country)
+[[analytics_engine_datasets]]
+binding = "STATS"
+dataset = "graineo_web"
+
+# preview channel: https://preview.graineo.app (wrangler deploy --env preview)
+[env.preview]
+name = "graineo-web-preview"
+workers_dev = false
+preview_urls = false
+routes = [
+  { pattern = "preview.graineo.app", custom_domain = true },
+]
+
+[env.preview.assets]
+directory = "public"
+binding = "ASSETS"
+run_worker_first = ["/pkg/*", "!/pkg/manifest.json", "!/pkg/SOURCE.txt", "!/pkg/licenses/*", "/v/*"]
+html_handling = "auto-trailing-slash"
+not_found_handling = "none"
+
+[env.preview.observability]
+enabled = false
+
+# bindings are not inherited by environments: the preview counts into its own dataset
+[[env.preview.analytics_engine_datasets]]
+binding = "STATS"
+dataset = "graineo_web_preview"

@@ -40,6 +40,7 @@ use anyhow::{bail, Context, Result};
 use tiff::encoder::{colortype, TiffEncoder};
 use x3f::{CamfEntry, MatrixData, X3fFile};
 
+mod foveon_wavelet_cmd;
 mod preview_delta;
 mod preview_probe;
 mod display_probe;
@@ -150,6 +151,8 @@ fn cpu_info() -> Result<()> {
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // the engine reads stored data, settings and finished images through the library
+    rawdev::host::set(std::sync::Arc::new(library::engine_host::LibraryHost));
     if args.first().map(String::as_str) == Some("cpu-info") {
         return cpu_info();
     }
@@ -700,6 +703,7 @@ fn main() -> Result<()> {
         // alternative Merrill parts: fit of their parameters against the default form
         "merrill-new-fit" => merrill_new::fit(&args[1..])?,
         "fill-ref" => merrill_new::fill_ref(&args[1..])?,
+        "fw-base" => foveon_wavelet_cmd::run(file, args.get(2).context("output file missing")?, &args[3..])?,
         "develop" => develop_cmd(file, args.get(2).context("output file missing")?, &args[3..])?,
         "x3fuse" => x3fuse_cmd(file, args.get(2).context("output file missing")?, &args[3..])?,
         // color fringes: timing, crops before/after (see `defringe_cmd`)
@@ -1006,6 +1010,21 @@ fn develop_cmd(file: &str, out: &str, flags: &[String]) -> Result<()> {
             None if a == "--gps" => opts.gps = true,
             Some(("--layer", v)) => s.view = develop::View::Layer(num(v)? as usize),
             Some(("--ev", v)) => s.exposure = num(v)?,
+            // noise reduction "Extended" of Foveon photos: both strengths 0…1, or colour and brightness apart
+            Some(("--foveon-wavelet", v)) => {
+                let v = num(v)? as f32;
+                s.raw.foveon_noise = Some(develop::settings::FoveonNoise { color: v, luma: v });
+            }
+            Some(("--foveon-noise", v)) => {
+                let (c, l) = v.split_once(',').context("--foveon-noise=colour,luma")?;
+                s.raw.foveon_noise = Some(develop::settings::FoveonNoise { color: num(c)? as f32, luma: num(l)? as f32 });
+            }
+            // Sigma's noise reduction steps (luminance, colour; −0.25 = off … 1)
+            Some(("--nr", v)) => {
+                let (l, c) = v.split_once(',').context("--nr=l,c")?;
+                s.nr_luma = num(l)?;
+                s.nr_chroma = num(c)?;
+            }
             // white-balance multipliers on top of the as-shot balance (as the pipette), e.g. after --baseline
             Some(("--wb-mult", v)) => {
                 let w: Vec<f32> = v.split(',').map(|x| x.parse()).collect::<Result<_, _>>()?;

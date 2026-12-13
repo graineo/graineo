@@ -9,14 +9,14 @@
 use develop::Settings;
 use eframe::egui;
 use egui::Color32;
-use rawdev::RawDoc;
+use rawdev::RawFacts;
 
 use crate::lr;
 
 /// Draws the slider of an entry: `doc` is the RAW of a non-Sigma photo, `None` for Sigma. Returns: changed.
-type Draw = fn(&mut egui::Ui, &mut Settings, Option<&RawDoc>) -> bool;
+type Draw = fn(&mut egui::Ui, &mut Settings, Option<&RawFacts>) -> bool;
 /// Sets the value(s) of an entry back to neutral.
-type Reset = fn(&mut Settings, Option<&RawDoc>);
+type Reset = fn(&mut Settings, Option<&RawFacts>);
 
 /// Which photos have the slider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,25 +41,25 @@ pub struct Entry {
     /// "Rot"): a German translation key, usually its group
     pub group: Option<&'static str>,
     /// does the photo have the slider now (beyond [`For`]), e.g. the B&W mix only in black and white
-    when: fn(&Settings, Option<&RawDoc>) -> bool,
+    when: fn(&Settings, Option<&RawFacts>) -> bool,
 }
 
-fn always(_: &Settings, _: Option<&RawDoc>) -> bool {
+fn always(_: &Settings, _: Option<&RawFacts>) -> bool {
     true
 }
-fn colour(s: &Settings, _: Option<&RawDoc>) -> bool {
+fn colour(s: &Settings, _: Option<&RawFacts>) -> bool {
     !s.monochrome
 }
-fn mono(s: &Settings, _: Option<&RawDoc>) -> bool {
+fn mono(s: &Settings, _: Option<&RawFacts>) -> bool {
     s.monochrome
 }
-fn xtrans(_: &Settings, doc: Option<&RawDoc>) -> bool {
-    doc.is_some_and(|d| d.info.sensor == raw::Sensor::XTrans)
+fn xtrans(_: &Settings, doc: Option<&RawFacts>) -> bool {
+    doc.is_some_and(|d| d.xtrans())
 }
 
 impl Entry {
     /// Does the photo have the slider (kind of camera and its own condition)?
-    pub fn shown_for(&self, s: &Settings, doc: Option<&RawDoc>) -> bool {
+    pub fn shown_for(&self, s: &Settings, doc: Option<&RawFacts>) -> bool {
         self.available(doc.is_some()) && (self.when)(s, doc)
     }
 
@@ -116,7 +116,7 @@ fn enabled(ui: &mut egui::Ui, on: bool, add: impl FnOnce(&mut egui::Ui) -> bool)
 
 // --- white balance -----------------------------------------------------------------------------
 
-fn wb_temperature(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
+fn wb_temperature(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
     let Some(doc) = doc else {
         return f32_slider(ui, "Temperatur", &mut s.wb_temp, -1.0..=1.0, 0.0, 0.01, "− kühler, + wärmer", Some(lr::GRADIENT_TEMP));
     };
@@ -145,7 +145,7 @@ fn wb_temperature(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> 
     }
 }
 
-fn wb_tint(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
+fn wb_tint(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
     let Some(doc) = doc else {
         return f32_slider(ui, "Tönung", &mut s.wb_tint, -1.0..=1.0, 0.0, 0.01, "− grüner, + magenta – z. B. gegen den Merrill-Grünstich in Hauttönen", Some(lr::GRADIENT_TINT));
     };
@@ -171,7 +171,7 @@ fn wb_tint(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
     }
 }
 
-fn reset_wb_temperature(s: &mut Settings, doc: Option<&RawDoc>) {
+fn reset_wb_temperature(s: &mut Settings, doc: Option<&RawFacts>) {
     match doc {
         // other cameras: temperature and tint belong to one white balance ("Eigener"); back to its default mode
         Some(_) => s.raw.wb_mode = develop::settings::RawAdjust::default().wb_mode,
@@ -179,7 +179,7 @@ fn reset_wb_temperature(s: &mut Settings, doc: Option<&RawDoc>) {
     }
 }
 
-fn reset_wb_tint(s: &mut Settings, doc: Option<&RawDoc>) {
+fn reset_wb_tint(s: &mut Settings, doc: Option<&RawFacts>) {
     match doc {
         Some(_) => s.raw.wb_mode = develop::settings::RawAdjust::default().wb_mode,
         None => s.wb_tint = 0.0,
@@ -188,7 +188,7 @@ fn reset_wb_tint(s: &mut Settings, doc: Option<&RawDoc>) {
 
 // --- tone ----------------------------------------------------------------------------------------
 
-fn exposure(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
+fn exposure(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
     match doc {
         Some(_) => lr::slider_gradient(ui, "Belichtung", &mut s.exposure, -5.0..=5.0, 0.0, 0.01, "In Blendenstufen, linear vor der Tonkurve", lr::GRADIENT_EXPOSURE),
         None => lr::slider_gradient(ui, "Belichtung", &mut s.exposure, -3.0..=3.0, 0.0, 0.05, "In Blendenstufen – verschiebt die Tonkurve der Kamera", lr::GRADIENT_EXPOSURE),
@@ -197,7 +197,7 @@ fn exposure(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
 
 /// With a film, its curve replaces the camera's tone curve: contrast (and with Sigma highlights and shadows) have no
 /// effect then.
-fn contrast(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
+fn contrast(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
     let on = !s.film.is_active();
     enabled(ui, on, |ui| match doc {
         Some(_) => pct(ui, "Kontrast", &mut s.contrast, "Steilheit der Tonkurve in den Mitteltönen", None),
@@ -205,7 +205,7 @@ fn contrast(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
     })
 }
 
-fn highlights(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
+fn highlights(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
     match doc {
         Some(_) => shadows_highlights(s, |s| pct(ui, "Lichter", &mut s.highlight, "Helle Bildbereiche örtlich abdunkeln (−) oder aufhellen (+)", None)),
         None => {
@@ -226,7 +226,7 @@ fn shadows_highlights(s: &mut Settings, slider: impl FnOnce(&mut Settings) -> bo
     changed
 }
 
-fn shadows(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
+fn shadows(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
     match doc {
         Some(_) => shadows_highlights(s, |s| pct(ui, "Tiefen", &mut s.shadow, "Dunkle Bildbereiche örtlich aufhellen (+) oder abdunkeln (−)", None)),
         None => {
@@ -236,44 +236,35 @@ fn shadows(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
     }
 }
 
-fn whites(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn whites(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     pct32(ui, "Weiß", &mut s.raw.whites, "Weißpunkt: hellste Töne heller (+) oder zurückgenommen (−)", None)
 }
 
-fn blacks(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn blacks(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     pct32(ui, "Schwarz", &mut s.raw.blacks, "Schwarzpunkt: tiefste Töne heller (+) oder satter (−)", None)
 }
 
-fn fill_light(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn fill_light(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     f32_slider(ui, "Fill Light (Retinex)", &mut s.fill_light, -2.0..=2.0, 0.0, 0.05, "Hebt dunkle Bildteile lokal an, Lichter bleiben", None)
 }
 
 // --- presence ------------------------------------------------------------------------------------
 
-fn dehaze(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
+fn dehaze(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
     match doc {
         Some(_) => pct32(ui, "Dunst entfernen", &mut s.dehaze, "Dunst herausrechnen, negativ: hinzufügen", None),
         None => f32_slider(ui, "Dunst entfernen", &mut s.dehaze, -1.0..=1.0, 0.0, 0.01, "Dunst herausrechnen, negativ: hinzufügen", None),
     }
 }
 
-fn sky_protect(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
-    let d = develop::dehaze::SKY_PROTECT_DEFAULT as f64;
-    match doc {
-        Some(_) => {
-            let mut sp = (s.sky_protect as f64 * 100.0).round();
-            let r = lr::slider_hint(ui, "Himmel schützen", &mut sp, 0.0..=100.0, (d * 100.0).round(), 1.0, "Dichten Dunst und Himmel schonen");
-            if r {
-                s.sky_protect = (sp / 100.0) as f32;
-            }
-            r
-        }
-        None => f32_slider(ui, "Himmel schützen", &mut s.sky_protect, 0.0..=1.0, d, 0.01, "Dichten Dunst und Himmel schonen", None),
-    }
+/// Shown 0 … 100 for every camera (as the noise sliders); stored 0 … 1.
+fn sky_protect(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
+    let d = f64::from(develop::dehaze::SKY_PROTECT_DEFAULT) * 100.0;
+    scaled(ui, "Himmel schützen", &mut s.sky_protect, 100.0, 0.0..=100.0, d.round(), 1.0, "Dichten Dunst und Himmel schonen", None)
 }
 
 /// Vibrance and saturation do nothing on a monochrome photo.
-fn vibrance(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
+fn vibrance(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
     let on = !s.monochrome;
     enabled(ui, on, |ui| match doc {
         Some(_) => pct32(ui, "Dynamik", &mut s.vibrance, "Hebt blasse Farben stärker an als kräftige", Some(lr::GRADIENT_SAT)),
@@ -281,7 +272,7 @@ fn vibrance(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
     })
 }
 
-fn saturation(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
+fn saturation(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
     let on = !s.monochrome;
     enabled(ui, on, |ui| match doc {
         Some(_) => pct32(ui, "Sättigung", &mut s.saturation, "Alle Farben gleichmäßig kräftiger oder blasser", Some(lr::GRADIENT_SAT)),
@@ -294,48 +285,48 @@ fn saturation(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool
 const CLARITY_HINT: &str = "Lokaler Kontrast in den Mitteltönen";
 
 /// Other cameras show clarity in percent; Sigma photos on their own scale.
-fn clarity(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
+fn clarity(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
     match doc {
         Some(_) => pct32(ui, "Klarheit", &mut s.clarity, CLARITY_HINT, None),
         None => f32_slider(ui, "Klarheit", &mut s.clarity, -1.0..=1.0, 0.0, 0.01, CLARITY_HINT, None),
     }
 }
 
-fn texture(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn texture(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     pct32(ui, "Struktur", &mut s.raw.texture, "Feine Details betonen (+) oder glätten (−)", None)
 }
 
 // --- color grading, effects (all photos) ---------------------------------------------------------
 
-fn grade_balance(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn grade_balance(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     f32_slider(ui, "Balance", &mut s.grade_balance, -1.0..=1.0, 0.0, 0.01, "− mehr Schatten-Tonung, + mehr Lichter-Tonung", None)
 }
 
-fn fade(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn fade(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     f32_slider(ui, "Matte Tiefen", &mut s.fade, 0.0..=0.3, 0.0, 0.005, "Hebt den Schwarzpunkt an – der ausgeblichene Look alter Abzüge", None)
 }
 
-fn vignette(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn vignette(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     f32_slider(ui, "Vignette", &mut s.vignette, -1.0..=1.0, 0.0, 0.01, "− Ränder abdunkeln, + aufhellen", None)
 }
 
-fn vignette_mid(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn vignette_mid(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     let on = s.vignette != 0.0;
     enabled(ui, on, |ui| f32_slider(ui, "Mittelpunkt", &mut s.vignette_mid, 0.0..=1.0, 0.5, 0.01, "Wie weit die Vignette zur Mitte reicht", None))
 }
 
-fn grain(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn grain(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     // with a film its own grain acts as well: say so
     let tip = if s.film.is_active() { "Zusätzlich zum Filmkorn – am besten in 100 % beurteilen" } else { "Filmkorn – am besten in 100 % beurteilen" };
     f32_slider(ui, "Korn", &mut s.grain_amount, 0.0..=1.0, 0.0, 0.01, tip, None)
 }
 
-fn grain_size(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn grain_size(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     let on = s.grain_amount > 0.0;
     enabled(ui, on, |ui| f32_slider(ui, "Korngröße", &mut s.grain_size, 0.5..=3.0, 1.0, 0.05, "Klein = feinkörniger Film (Pan F, Acros), groß = Push/High-ISO (Tri-X, Delta 3200)", None))
 }
 
-fn grain_rough(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn grain_rough(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     let on = s.grain_amount > 0.0;
     enabled(ui, on, |ui| f32_slider(ui, "Rauigkeit", &mut s.grain_rough, 0.0..=1.0, 0.5, 0.01, "Gleichmäßiges ↔ unregelmäßiges Korn", None))
 }
@@ -400,19 +391,19 @@ fn layer_share(ui: &mut egui::Ui, s: &mut Settings, i: usize) -> bool {
 const FRINGE_RED: [Color32; 2] = [Color32::from_rgb(0x30, 0x90, 0x90), Color32::from_rgb(0xc0, 0x40, 0x40)];
 const FRINGE_BLUE: [Color32; 2] = [Color32::from_rgb(0xb0, 0xa0, 0x30), Color32::from_rgb(0x40, 0x60, 0xd0)];
 
-fn lens_distortion(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn lens_distortion(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     scaled(ui, "Verzeichnung", &mut s.raw.lens_distortion, 100.0, 0.0..=200.0, 100.0, 1.0, "Stärke der Verzeichnungskorrektur in Prozent des Profils", None)
 }
-fn lens_vignette(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn lens_vignette(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     scaled(ui, "Vignettierung", &mut s.raw.lens_vignette, 100.0, 0.0..=200.0, 100.0, 1.0, "Stärke der Aufhellung der Bildecken in Prozent des Profils", None)
 }
-fn lens_manual_distortion(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn lens_manual_distortion(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     scaled(ui, "Verzeichnung manuell", &mut s.raw.lens_manual_distortion, 1.0, -100.0..=100.0, 0.0, 1.0, "+ gegen Tonne, − gegen Kissen; zusätzlich zum Profil", None)
 }
-fn lens_manual_red(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn lens_manual_red(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     scaled(ui, "Farbsaum Rot", &mut s.raw.lens_manual_ca_red, 1.0, -100.0..=100.0, 0.0, 1.0, "Rotkanal zur Mitte (+) oder zum Rand (−)", Some(FRINGE_RED))
 }
-fn lens_manual_blue(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn lens_manual_blue(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     scaled(ui, "Farbsaum Blau", &mut s.raw.lens_manual_ca_blue, 1.0, -100.0..=100.0, 0.0, 1.0, "Blaukanal zur Mitte (+) oder zum Rand (−)", Some(FRINGE_BLUE))
 }
 /// Sigma's lateral colour correction: steps of 0.1.
@@ -423,54 +414,63 @@ fn tenth(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::ops::RangeIncl
     }
     r
 }
-fn ca_profile(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn ca_profile(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     let on = s.ca_mode == develop::lens::CaMode::Profile;
     enabled(ui, on, |ui| tenth(ui, "Stärke", &mut s.ca_profile, 0.0..=2.0, 1.0, "Objektivprofil: Sigmas Korrekturdaten für dieses Objektiv, Stärke 0 … 2 (1 = Standard)", None))
 }
-fn ca_red(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn ca_red(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     let on = s.ca_mode == develop::lens::CaMode::Manual;
     enabled(ui, on, |ui| tenth(ui, "Rot", &mut s.ca_red, -2.0..=2.0, 0.0, "Manuell: zieht den Rotkanal zur Mitte (+) oder zum Rand (−)", Some(FRINGE_RED)))
 }
-fn ca_blue(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn ca_blue(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     let on = s.ca_mode == develop::lens::CaMode::Manual;
     enabled(ui, on, |ui| tenth(ui, "Blau", &mut s.ca_blue, -2.0..=2.0, 0.0, "Manuell: zieht den Blaukanal zur Mitte (+) oder zum Rand (−)", Some(FRINGE_BLUE)))
 }
-fn defringe_purple(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn defringe_purple(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     scaled(ui, "Betrag", &mut s.defringe_purple_amount, 20.0, 0.0..=20.0, 0.0, 1.0, "Entfärbt violette Säume an harten Kanten", None)
 }
-fn defringe_green(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn defringe_green(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     // both share the name "Betrag": an id scope of its own
     ui.push_id("defringe-green", |ui| scaled(ui, "Betrag", &mut s.defringe_green_amount, 20.0, 0.0..=20.0, 0.0, 1.0, "Entfärbt grüne Säume an harten Kanten", None)).inner
 }
 
 // --- details, noise ------------------------------------------------------------------------------
 
-fn sigma_sharpness(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn sigma_sharpness(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     scaled(ui, "Foveon-Schärfe", &mut s.sigma_sharpness, 1.0, -2.0..=2.0, 0.0, 0.1, "0 = Grundschärfung, −2 = ungeschärft, +2 = kräftig", None)
 }
-fn sharpen(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn sharpen(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     // shown on the scale of the detail graph (and the Lightroom export): stored 0…2, shown 0…100
     scaled(ui, "Schärfen", &mut s.sharpen, 50.0, 0.0..=100.0, 0.0, 1.0, "Zusätzlich zur Foveon-Schärfung", None)
 }
-fn lens_deblur(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn lens_deblur(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     scaled(ui, "Objektiv-Unschärfe", &mut s.lens_deblur, 1.0, 0.0..=1.0, 0.0, 0.01, crate::glow_ui::DEBLUR_HINT, None)
 }
-fn detail_fine(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn detail_fine(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     let on = !s.monochrome;
     enabled(ui, on, |ui| scaled(ui, crate::detail_ui::fine_label(), &mut s.detail_fine, 100.0, 0.0..=200.0, 100.0, 5.0, crate::detail_ui::FINE_TIP, None))
 }
-fn detail_structure(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn detail_structure(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     let on = !s.monochrome;
     enabled(ui, on, |ui| scaled(ui, crate::detail_ui::structure_label(), &mut s.detail_structure, 100.0, 0.0..=200.0, 100.0, 5.0, crate::detail_ui::STRUCTURE_TIP, None))
 }
-fn sigma_denoise(s: &Settings, _: Option<&RawDoc>) -> bool {
+fn sigma_denoise(s: &Settings, _: Option<&RawFacts>) -> bool {
     s.denoise
 }
-fn nr_luma_sigma(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
-    lr::slider_detents(ui, "Luminanz", &mut s.nr_luma, 0.0..=1.0, 0.5, 0.25)
+/// Sigma's noise steps (stored 0 … 1 in quarters) shown 0 … 100 like every other noise slider.
+fn sigma_step_slider(ui: &mut egui::Ui, label: &str, v: &mut f64, hint: &str) -> bool {
+    let mut x = (*v * 100.0).round();
+    let r = lr::slider_detents_hint(ui, label, &mut x, 0.0..=100.0, 50.0, 25.0, hint);
+    if r {
+        *v = x / 100.0;
+    }
+    r
 }
-fn nr_chroma_sigma(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
-    lr::slider_detents(ui, "Farbe", &mut s.nr_chroma, 0.0..=1.0, 0.5, 0.25)
+fn nr_luma_sigma(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
+    sigma_step_slider(ui, "Luminanz", &mut s.nr_luma, crate::foveon_noise_ui::LUMA_HINT)
+}
+fn nr_chroma_sigma(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
+    sigma_step_slider(ui, "Farbe", &mut s.nr_chroma, crate::foveon_noise_ui::COLOR_HINT)
 }
 /// Noise reduction of other cameras (`crs:` 0 … 100).
 fn crs(ui: &mut egui::Ui, label: &str, v: &mut f32, default: f32, hint: &str, on: bool) -> bool {
@@ -487,27 +487,45 @@ fn raw_default() -> develop::settings::RawAdjust {
     develop::settings::RawAdjust::default()
 }
 /// The noise reduction's neutral values of this photo (finished images: none, `camera_defaults::neutral`).
-fn nr_default(doc: Option<&RawDoc>) -> develop::settings::RawAdjust {
+fn nr_default(doc: Option<&RawFacts>) -> develop::settings::RawAdjust {
     crate::camera_defaults::neutral(doc.is_some_and(|d| d.finished)).raw
 }
-fn nr_luma_raw(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
+fn nr_luma_raw(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
     crs(ui, "Luminanz", &mut s.raw.nr_luma, nr_default(doc).nr_luma, "Glättet das Helligkeitsrauschen (Körnigkeit)", true)
 }
-fn nr_luma_detail_raw(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn nr_luma_detail_raw(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     let on = s.raw.nr_luma > 0.0;
     crs(ui, "Luminanz-Detail", &mut s.raw.nr_luma_detail, raw_default().nr_luma_detail, "Höher = feine Strukturen bleiben, etwas mehr Restrauschen", on)
 }
-fn nr_color_raw(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
+fn nr_color_raw(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
     crs(ui, "Farbe", &mut s.raw.nr_color, nr_default(doc).nr_color, "Entfernt farbige Flecken im Rauschen", true)
 }
-fn nr_color_detail_raw(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn nr_color_detail_raw(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     let on = s.raw.nr_color > 0.0;
     crs(ui, "Farb-Detail", &mut s.raw.nr_color_detail, raw_default().nr_color_detail, "Höher = feine Farbkanten bleiben", on)
 }
-fn false_color(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn false_color(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     scaled(ui, "Falschfarben", &mut s.raw.false_color, 100.0, 0.0..=100.0, (raw_default().false_color * 100.0) as f64, 1.0, "Entfernt einzelne bunte Pünktchen an feinen, hellen Kanten (X-Trans)", None)
 }
-fn ai_denoise(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn foveon_noise_slider(ui: &mut egui::Ui, s: &mut Settings, colour: bool) -> bool {
+    let Some(f) = s.raw.foveon_noise.as_mut() else { return false };
+    let (label, v, default, hint) = if colour {
+        ("Farbe", &mut f.color, develop::settings::FoveonNoise::START.color, crate::foveon_noise_ui::COLOR_HINT)
+    } else {
+        ("Luminanz", &mut f.luma, develop::settings::FoveonNoise::START.luma, crate::foveon_noise_ui::LUMA_HINT)
+    };
+    scaled(ui, label, v, 100.0, 0.0..=100.0, f64::from(default * 100.0), 1.0, hint, None)
+}
+fn foveon_noise_color(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
+    foveon_noise_slider(ui, s, true)
+}
+fn foveon_noise_luma(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
+    foveon_noise_slider(ui, s, false)
+}
+fn foveon_extended(s: &Settings, _: Option<&RawFacts>) -> bool {
+    s.raw.foveon_noise.is_some() && !s.monochrome
+}
+fn ai_denoise(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     let on = s.raw.ai_denoise > 0.0;
     enabled(ui, on, |ui| {
         let mut v = (s.raw.ai_denoise * 100.0).round() as f64;
@@ -522,61 +540,61 @@ fn ai_denoise(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
 
 // --- highlights ----------------------------------------------------------------------------------
 
-fn highlight_neutralize(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn highlight_neutralize(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     let on = !s.monochrome;
     enabled(ui, on, |ui| scaled(ui, "Lichter neutral", &mut s.highlight_neutralize, 1.0, 0.0..=1.0, 0.0, 0.05, "Entfärbt sehr helle Bereiche (Highlight-Neutralisierung), gegen farbige Säume in ausgebrannten Lichtern.", None))
 }
-fn highlight_colour(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn highlight_colour(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     scaled(ui, "Lichter-Farbe", &mut s.highlight_colour, 100.0, 0.0..=100.0, 50.0, 1.0, "Farbe der rekonstruierten Lichter: 0 neutral, 50 wie rekonstruiert, 100 kräftiger (nur deutliche Farben)", None)
 }
-fn highlight_structure(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn highlight_structure(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     scaled(ui, "Lichter-Detail", &mut s.highlight_structure, 100.0, 0.0..=100.0, 50.0, 1.0, "Zeichnung in den rekonstruierten Lichtern: 0 glatt, 50 wie rekonstruiert, 100 dreifach", None)
 }
 
 // --- tone equalizer, skin, harmony, glow, HDR ------------------------------------------------------
 
-fn tone_eq_amount(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn tone_eq_amount(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     scaled(ui, "Ausgleich", &mut s.tone_eq.amount, 1.0, -2.0..=2.0, 0.0, 0.05, crate::tone_eq_ui::BALANCE_HINT, None)
 }
-fn skin_hue(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn skin_hue(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     scaled(ui, "Hautton", &mut s.skin_hue, 1.0, -1.0..=1.0, 0.0, 0.01, crate::tr("Links rosiger, rechts goldener – nur Hauttöne"), Some([Color32::from_rgb(0xd8, 0x86, 0x8a), Color32::from_rgb(0xd8, 0xb0, 0x5e)]))
 }
-fn skin_sat(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn skin_sat(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     scaled(ui, "Hautsättigung", &mut s.skin_sat, 1.0, -1.0..=1.0, 0.0, 0.01, crate::tr("Hauttöne blasser oder kräftiger"), Some([lr::ui_rgb(0xa8, 0x9c, 0x94), Color32::from_rgb(0xd8, 0x96, 0x62)]))
 }
-fn harmony_strength(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn harmony_strength(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     use develop::harmony;
     let on = s.harmony.kind != harmony::Kind::None;
     enabled(ui, on, |ui| scaled(ui, "Stärke", &mut s.harmony.strength, 100.0, 0.0..=100.0, (harmony::STRENGTH_DEFAULT * 100.0) as f64, 1.0, crate::tr("Wie stark die Farbtöne zur Sektormitte gezogen werden"), None))
 }
-fn harmony_width(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn harmony_width(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     use develop::harmony;
     let on = s.harmony.kind != harmony::Kind::None;
     enabled(ui, on, |ui| scaled(ui, "Breite", &mut s.harmony.width, 1.0, harmony::WIDTH_MIN as f64..=harmony::WIDTH_MAX as f64, harmony::WIDTH_DEFAULT as f64, 1.0, crate::tr("Wie breit jeder Sektor bei voller Stärke bleibt, in Grad"), None))
 }
 /// Glow: with a film its diffusion and halation act instead (dimmed).
-fn glow_amount(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn glow_amount(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     let on = !s.film.is_active();
     enabled(ui, on, |ui| scaled(ui, "Leuchten", &mut s.glow.amount, 1.0, 0.0..=1.0, 0.0, 0.01, crate::glow_ui::GLOW_HINT, None))
 }
-fn glow_size(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn glow_size(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     let on = !s.film.is_active() && s.glow.amount > 0.0;
     // the row of the Effects section: ⌥ while dragging shows the reach here as well
     enabled(ui, on, |ui| crate::glow_ui::size_row(ui, s))
 }
-fn glow_threshold(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn glow_threshold(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     let on = !s.film.is_active() && s.glow.amount > 0.0;
     enabled(ui, on, |ui| crate::glow_ui::threshold_row(ui, s))
 }
 /// HDR headroom as a favourite: the slider only (its switch stays at the original place in "Tonwert").
-fn hdr_headroom(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawDoc>) -> bool {
+fn hdr_headroom(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     use develop::HdrOutput;
     scaled(ui, "HDR-Leuchtkraft", &mut s.hdr.headroom, 1.0, 0.0..=HdrOutput::MAX_HEADROOM as f64, HdrOutput::DEFAULT_HEADROOM as f64, 0.1, crate::hdr_output_ui::GLOW_HINT, None)
 }
 
 macro_rules! reset_field {
     ($($f:ident).+) => {
-        |s: &mut Settings, _: Option<&RawDoc>| s.$($f).+ = Settings::default().$($f).+
+        |s: &mut Settings, _: Option<&RawFacts>| s.$($f).+ = Settings::default().$($f).+
     };
 }
 
@@ -590,7 +608,7 @@ pub static ENTRIES: &[Entry] = &[
     Entry { id: "tone.shadows", label: "Tiefen", section: "Tonwert", kind: For::Both, draw: shadows, reset: reset_field!(shadow), group: None, when: always },
     Entry { id: "tone.whites", label: "Weiß", section: "Tonwert", kind: For::Raw, draw: whites, reset: reset_field!(raw.whites), group: None, when: always },
     Entry { id: "tone.blacks", label: "Schwarz", section: "Tonwert", kind: For::Raw, draw: blacks, reset: reset_field!(raw.blacks), group: None, when: always },
-    Entry { id: "tone.fill_light", label: "Fill Light (Retinex)", section: "Tonwert", kind: For::Sigma, draw: fill_light, reset: reset_field!(fill_light), group: None, when: always },
+    Entry { id: "tone.fill_light", label: "Fill Light (Retinex)", section: "Tonwert", kind: For::Both, draw: fill_light, reset: reset_field!(fill_light), group: None, when: always },
     Entry { id: "presence.dehaze", label: "Dunst entfernen", section: "Präsenz", kind: For::Both, draw: dehaze, reset: reset_field!(dehaze), group: None, when: always },
     Entry { id: "presence.sky_protect", label: "Himmel schützen", section: "Präsenz", kind: For::Both, draw: sky_protect, reset: reset_field!(sky_protect), group: None, when: always },
     Entry { id: "presence.vibrance", label: "Dynamik", section: "Präsenz", kind: For::Both, draw: vibrance, reset: reset_field!(vibrance), group: None, when: always },
@@ -653,9 +671,11 @@ pub static ENTRIES: &[Entry] = &[
     Entry { id: "noise.color", label: "Farbe", section: "Rauschen", kind: For::Sigma, draw: nr_chroma_sigma, reset: reset_field!(nr_chroma), group: Some("Rauschen"), when: always },
     Entry { id: "noise.raw_luminance", label: "Luminanz", section: "Rauschen", kind: For::Raw, draw: nr_luma_raw, reset: reset_field!(raw.nr_luma), group: Some("Rauschen"), when: always },
     Entry { id: "noise.raw_luminance_detail", label: "Luminanz-Detail", section: "Rauschen", kind: For::Raw, draw: nr_luma_detail_raw, reset: reset_field!(raw.nr_luma_detail), group: None, when: always },
-    Entry { id: "noise.raw_color", label: "Farbe", section: "Rauschen", kind: For::Raw, draw: nr_color_raw, reset: |s: &mut Settings, doc: Option<&RawDoc>| s.raw.nr_color = nr_default(doc).nr_color, group: Some("Rauschen"), when: always },
+    Entry { id: "noise.raw_color", label: "Farbe", section: "Rauschen", kind: For::Raw, draw: nr_color_raw, reset: |s: &mut Settings, doc: Option<&RawFacts>| s.raw.nr_color = nr_default(doc).nr_color, group: Some("Rauschen"), when: always },
     Entry { id: "noise.raw_color_detail", label: "Farb-Detail", section: "Rauschen", kind: For::Raw, draw: nr_color_detail_raw, reset: reset_field!(raw.nr_color_detail), group: None, when: always },
     Entry { id: "noise.false_color", label: "Falschfarben", section: "Rauschen", kind: For::Raw, draw: false_color, reset: reset_field!(raw.false_color), group: None, when: xtrans },
+    Entry { id: "noise.foveon_luma", label: "Luminanz", section: "Rauschen", kind: For::Sigma, draw: foveon_noise_luma, reset: |s, _| if let Some(f) = s.raw.foveon_noise.as_mut() { f.luma = develop::settings::FoveonNoise::START.luma }, group: Some("Erweitert"), when: foveon_extended },
+    Entry { id: "noise.foveon_color", label: "Farbe", section: "Rauschen", kind: For::Sigma, draw: foveon_noise_color, reset: |s, _| if let Some(f) = s.raw.foveon_noise.as_mut() { f.color = develop::settings::FoveonNoise::START.color }, group: Some("Erweitert"), when: foveon_extended },
     Entry { id: "noise.ai_strength", label: "Stärke", section: "Rauschen", kind: For::Raw, draw: ai_denoise, reset: |s, _| if s.raw.ai_denoise > 0.0 { s.raw.ai_denoise = rawdev::ai_denoise::DEFAULT_STRENGTH }, group: Some("KI-Entrauschen"), when: always },
 ];
 
@@ -666,7 +686,7 @@ pub fn find(id: &str) -> Option<&'static Entry> {
 
 /// Draw the slider `id` at its original place in its section. Returns: changed. Panics on an unknown id (a typo in
 /// the code, caught by the tests).
-pub fn draw(ui: &mut egui::Ui, id: &'static str, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
+pub fn draw(ui: &mut egui::Ui, id: &'static str, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
     let e = find(id).unwrap_or_else(|| panic!("unknown slider id {id}"));
     at_origin(ui, e.id, |ui| crate::slider_reveal::row(ui, crate::slider_reveal::of(e.id), s, |ui, s| (e.draw)(ui, s, doc)))
 }
@@ -681,18 +701,18 @@ pub fn at_origin<R>(ui: &mut egui::Ui, id: &'static str, add: impl FnOnce(&mut e
 }
 
 /// Draw the slider of `e` as a favourite (inside the section "Favoriten").
-pub fn draw_favorite(ui: &mut egui::Ui, e: &'static Entry, s: &mut Settings, doc: Option<&RawDoc>) -> bool {
+pub fn draw_favorite(ui: &mut egui::Ui, e: &'static Entry, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
     let on = crate::favorites::enabled_at_origin(e.id);
     crate::favorites::with_slider(e.id, true, || ui.add_enabled_ui(on, |ui| crate::slider_reveal::row(ui, crate::slider_reveal::of(e.id), s, |ui, s| (e.draw)(ui, s, doc))).inner)
 }
 
 /// Set the slider of `e` back to neutral.
-pub fn reset(e: &Entry, s: &mut Settings, doc: Option<&RawDoc>) {
+pub fn reset(e: &Entry, s: &mut Settings, doc: Option<&RawFacts>) {
     (e.reset)(s, doc);
 }
 
 /// Does the slider of `e` differ from neutral?
-pub fn changed(e: &Entry, s: &Settings, doc: Option<&RawDoc>) -> bool {
+pub fn changed(e: &Entry, s: &Settings, doc: Option<&RawFacts>) -> bool {
     let mut t = s.clone();
     (e.reset)(&mut t, doc);
     t != *s
@@ -759,10 +779,28 @@ mod tests {
         }
     }
 
+    /// "Himmel schützen" reads 0 … 100 for Sigma (no raw facts) as for the other cameras (it showed "0,30").
+    #[test]
+    fn sky_protect_shows_percent_for_sigma() {
+        let ctx = egui::Context::default();
+        let mut s = Settings { sky_protect: 0.3, ..Settings::default() };
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            sky_protect(ui, &mut s, None);
+        });
+        let mut texts = Vec::new();
+        for c in &out.shapes {
+            if let egui::Shape::Text(t) = &c.shape {
+                texts.push(t.galley.text().to_string());
+            }
+        }
+        assert!(texts.iter().any(|t| t.trim() == "30"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("0,3") || t.contains("0.3")), "{texts:?}");
+        assert!((s.sky_protect - 0.3).abs() < 1e-6);
+    }
+
     #[test]
     fn kinds_hide_sliders_of_the_other_camera() {
-        assert!(find("tone.fill_light").unwrap().available(false));
-        assert!(!find("tone.fill_light").unwrap().available(true));
+        assert!(find("tone.fill_light").unwrap().available(false) && find("tone.fill_light").unwrap().available(true));
         assert!(find("tone.whites").unwrap().available(true));
         assert!(!find("tone.whites").unwrap().available(false));
         assert!(find("tone.exposure").unwrap().available(true) && find("tone.exposure").unwrap().available(false));

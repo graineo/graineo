@@ -34,6 +34,11 @@ const MAX_KNOWN: usize = 20_000;
 impl ExposureComp {
     /// The compensation in EV when known; `None` while it is read or when the file names none. Asks for the read.
     pub fn get(&self, path: &Path, ctx: Option<&egui::Context>) -> Option<f64> {
+        // the browser's interface module reads no photos (they reach only the computing core, through the page's I/O
+        // worker) and has no threads: the row stays empty there instead of queuing reads that never happen
+        if crate::browser::ACTIVE {
+            return None;
+        }
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(v) = g.known.get(path) {
             return *v;
@@ -47,9 +52,8 @@ impl ExposureComp {
         if !g.worker {
             g.worker = true;
             let inner = self.inner.clone();
-            let spawned = std::thread::Builder::new().name("exposure-comp".into()).spawn(move || work(inner));
-            if spawned.is_err() {
-                g.worker = false;
+            if sysdirs::thread::Builder::new().name("exposure-comp".into()).spawn(move || work(inner)).is_err() {
+                g.queue.clear();
             }
         }
         None
@@ -62,7 +66,7 @@ impl ExposureComp {
 }
 
 fn work(inner: Arc<Mutex<Inner>>) {
-    library::platform::set_priority(library::platform::Priority::Utility);
+    pools::platform::set_priority(pools::platform::Priority::Utility);
     loop {
         let next = {
             let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -145,7 +149,7 @@ mod tests {
     #[test]
     fn jpeg_with_bias_is_read() {
         let dir = std::env::temp_dir().join(format!("graineo-expcomp-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let p = dir.join("a.jpg");
         let data: Vec<u16> = (0..16 * 16 * 3).map(|i| (i * 97 % 65536) as u16).collect();
         develop::export::write_jpeg(&develop::Rgb16 { width: 16, height: 16, data }, &p, 90).unwrap();
@@ -160,9 +164,9 @@ mod tests {
             if c.generation() > 0 {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(c.get(&p, None).is_some_and(|v| (v + 2.0 / 3.0).abs() < 0.01));
-        std::fs::remove_dir_all(dir).unwrap();
+        sysdirs::vfs::remove_dir_all(dir).unwrap();
     }
 }

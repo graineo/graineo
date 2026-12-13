@@ -233,7 +233,7 @@ fn reread(db: &Db, list: &[Item], sidecar: bool, keep_undo: bool, cancel: &Atomi
                 .chunks(block.len().div_ceil(THREADS).max(1))
                 .map(|part| {
                     sc.spawn(move || {
-                        crate::platform::background_priority();
+                        pools::platform::background_priority();
                         part.iter().map(|it| if it.status == 0 || it.status == 2 || it.status == 1 { read_file(&it.path, &it.format) } else { None }).collect::<Vec<_>>()
                     })
                 })
@@ -412,7 +412,7 @@ mod tests {
     }
 
     fn lib(name: &str) -> Lib {
-        let dir = std::env::temp_dir().join(format!("graineo-reread-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!("graineo-reread-{name}-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(dir.join("photos")).unwrap();
         let db = Db::open(&dir.join("library.sqlite")).unwrap();
         let root = db.create_root(&format!("{}/photos/", dir.display()), "t", "own", None).unwrap();

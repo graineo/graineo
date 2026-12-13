@@ -21,7 +21,7 @@ use library::import_source::{self as isrc, CamState, Row, Source};
 
 /// The camera import is switched on (`GRAINEO_CAMERA=1`, not `GRAINEO_NO_CAMERA`). Prepared, not released yet.
 pub(super) fn enabled() -> bool {
-    crate::env::var_os("GRAINEO_CAMERA").is_some() && crate::env::var_os("GRAINEO_NO_CAMERA").is_none()
+    engine::env::var_os("GRAINEO_CAMERA").is_some() && engine::env::var_os("GRAINEO_NO_CAMERA").is_none()
 }
 
 /// The cameras of the open import window.
@@ -33,12 +33,12 @@ pub(super) struct Cameras {
 
 impl Cameras {
     pub fn new(ctx: &egui::Context) -> Cameras {
-        let test = crate::env::var_os("GRAINEO_DATA_DIR").is_some();
-        let fake = crate::env::var_os("GRAINEO_FAKE_CAMERA").filter(|_| test && enabled()).map(|p| {
+        let test = engine::env::var_os("GRAINEO_DATA_DIR").is_some();
+        let fake = engine::env::var_os("GRAINEO_FAKE_CAMERA").filter(|_| test && enabled()).map(|p| {
             let src = Arc::new(isrc::FolderSource::new(Path::new(&p), "ersatz-kamera", "Ersatz-Kamera"));
             isrc::register(src.clone());
             let n = src.list().map(|l| l.len()).unwrap_or(0);
-            let state = match crate::env::var("GRAINEO_FAKE_CAMERA_STATE").as_deref() {
+            let state = match engine::env::var("GRAINEO_FAKE_CAMERA_STATE").as_deref() {
                 Ok("reading") => CamState::Catalog(40),
                 Ok("restricted") => CamState::Restricted,
                 Ok("disconnected") => CamState::Gone,

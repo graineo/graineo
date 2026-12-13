@@ -32,6 +32,9 @@ pub use x3f_base::merrill_new;
 pub mod jpeg_exif;
 pub mod sysabi;
 pub mod simd;
+/// graineo addition: multiply-add of the processing path, unfused on WebAssembly builds that ask for it (lives in
+/// x3f-base, shared with the SPP pipeline crates).
+pub use x3f_base::wasm_fma;
 pub use control::{Control, Error, Result};
 mod parse;
 

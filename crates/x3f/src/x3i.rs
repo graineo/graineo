@@ -24,7 +24,7 @@ pub const MAX_FRAMES: usize = 64;
 /// Is this file an X3I (by its first four bytes)?
 pub fn is_x3i(path: impl AsRef<Path>) -> bool {
     let mut b = [0u8; 4];
-    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut b)).is_ok() && &b == MAGIC
+    sysdirs::vfs::File::open(path).and_then(|mut f| f.read_exact(&mut b)).is_ok() && &b == MAGIC
 }
 
 /// Split a virtual frame path `NAME.X3I#n` into the file and the 0-based frame number (`None` for any other path).
@@ -159,7 +159,7 @@ fn from_directory(len: u64, read_at: &mut dyn FnMut(u64, usize) -> std::io::Resu
 impl X3iFile {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let mut f = std::fs::File::open(&path)?;
+        let mut f = sysdirs::vfs::File::open(&path)?;
         let len = f.metadata()?.len();
         let mut read_at = |off: u64, n: usize| -> std::io::Result<Vec<u8>> {
             f.seek(SeekFrom::Start(off))?;
@@ -179,7 +179,7 @@ impl X3iFile {
     /// The bytes of frame `i` (an X3F file).
     pub fn frame_bytes(&self, i: usize) -> Result<Vec<u8>> {
         let &(s, e) = self.frames.get(i).ok_or_else(|| Error::Corrupt(format!("X3I: no frame {i}")))?;
-        let mut f = std::fs::File::open(&self.path)?;
+        let mut f = sysdirs::vfs::File::open(&self.path)?;
         f.seek(SeekFrom::Start(s))?;
         let mut b = vec![0u8; (e - s) as usize];
         f.read_exact(&mut b)?;
@@ -193,7 +193,7 @@ impl X3iFile {
 
     /// Write frame `i` as an ordinary X3F file.
     pub fn extract(&self, i: usize, out: impl AsRef<Path>) -> Result<()> {
-        std::fs::write(out, self.frame_bytes(i)?)?;
+        sysdirs::vfs::write(out, self.frame_bytes(i)?)?;
         Ok(())
     }
 }
@@ -272,10 +272,10 @@ mod tests {
         // and through the file reader
         let mut data = tiny_x3i(2);
         data.extend_from_slice(b"FOVb");
-        let p = std::env::temp_dir().join(format!("x3i-truncated-{}.X3I", std::process::id()));
-        std::fs::write(&p, &data).unwrap();
+        let p = sysdirs::temp_dir().join(format!("x3i-truncated-{}.X3I", sysdirs::process::id()));
+        sysdirs::vfs::write(&p, &data).unwrap();
         let r = X3iFile::open(&p);
-        std::fs::remove_file(&p).ok();
+        sysdirs::vfs::remove_file(&p).ok();
         assert_eq!(r.map(|f| f.frames.len()).ok(), Some(2));
     }
 

@@ -53,7 +53,7 @@ pub fn at_start() {
     if cfg!(target_os = "linux") {
         if let Some((decision, _)) = pools::check_adapters_at_start() {
             if let Some(reason) = decision.reason {
-                crate::log(&format!("graphics card (computing): {reason}"));
+                engine::log(&format!("graphics card (computing): {reason}"));
                 crate::crash_log::start_note(&format!("graphics card (computing): {reason}"));
             }
         }
@@ -89,7 +89,7 @@ fn software_selector() -> egui_wgpu::NativeAdapterSelectorMethod {
             return Ok(usable[i].clone());
         }
         let all: Vec<String> = adapters.iter().map(|a| a.get_info()).map(|i| format!("{} ({:?}, {:?})", i.name, i.backend, i.device_type)).collect();
-        crate::log(&format!("graphics card: no software renderer among {}; the window uses the high-performance choice", all.join(", ")));
+        engine::log(&format!("graphics card: no software renderer among {}; the window uses the high-performance choice", all.join(", ")));
         crate::crash_log::start_note("graphics card: no software renderer found, the window uses a graphics card");
         usable.iter().min_by_key(|a| rank(a.get_info().device_type)).map(|a| (*a).clone()).ok_or_else(|| "no graphics adapter can draw into the window".to_string())
     })
@@ -114,7 +114,7 @@ pub fn window_selector() -> Option<egui_wgpu::NativeAdapterSelectorMethod> {
         let facts: Vec<pools::AdapterFacts> = usable.iter().map(|a| pools::AdapterFacts::from(&a.get_info())).collect();
         let decision = pools::choose_adapter(&facts, pools::adapter_choice());
         if let Some(reason) = &decision.reason {
-            crate::log(&format!("graphics card (window): {reason}"));
+            engine::log(&format!("graphics card (window): {reason}"));
             crate::crash_log::start_note(&format!("graphics card (window): {reason}"));
         }
         match decision.pick {
@@ -122,7 +122,7 @@ pub fn window_selector() -> Option<egui_wgpu::NativeAdapterSelectorMethod> {
             pools::AdapterPick::Default => {}
         }
         if let Some(c) = pools::adapter_choice() {
-            crate::log(&format!("graphics card: the chosen card {} (vendor 0x{:04x}, device 0x{:04x}) is not there; automatic choice", c.name, c.vendor, c.device));
+            engine::log(&format!("graphics card: the chosen card {} (vendor 0x{:04x}, device 0x{:04x}) is not there; automatic choice", c.name, c.vendor, c.device));
             crate::crash_log::start_note("graphics card: chosen card not found, automatic choice");
         }
         usable.iter().min_by_key(|a| rank(a.get_info().device_type)).map(|a| (*a).clone()).ok_or_else(|| "no graphics adapter can draw into the window".to_string())
@@ -159,7 +159,7 @@ pub fn offered(infos: &[(String, u32, u32, wgpu::DeviceType)]) -> Vec<Card> {
 pub fn note_window(available: &[wgpu::Adapter], used: &wgpu::AdapterInfo) {
     let infos: Vec<_> = available.iter().map(|a| a.get_info()).map(|i| (i.name, i.vendor, i.device, i.device_type)).collect();
     let cards = offered(&infos);
-    crate::log(&format!("graphics card: {} offered: {}", cards.len(), cards.iter().map(|c| c.choice.name.as_str()).collect::<Vec<_>>().join(", ")));
+    engine::log(&format!("graphics card: {} offered: {}", cards.len(), cards.iter().map(|c| c.choice.name.as_str()).collect::<Vec<_>>().join(", ")));
     let _ = CARDS.set(cards);
     let _ = WINDOW.set(pools::AdapterChoice { name: used.name.clone(), vendor: used.vendor, device: used.device });
 }

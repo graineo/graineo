@@ -21,7 +21,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use develop::{Settings, View};
 
 use crate::settings_group::Change;
-use crate::sidecar::Meta;
+use engine::meta::Meta;
 
 /// Photos per block (one library transaction each).
 pub const BLOCK: usize = 250;
@@ -182,7 +182,7 @@ pub fn run(
 /// Load a photo's settings the way the UI does (library, sidecar, initial values from the camera file).
 fn load_photo(t: &Target) -> Result<(Settings, Meta), String> {
     // the selection is chosen by file name; a file that is not really a developable photo stays as it is
-    if !crate::image_kind::of(&t.path).editable() {
+    if !engine::image_kind::of(&t.path).editable() {
         return Err(crate::trf!("{a} lässt sich nicht bearbeiten", a = t.path.display()));
     }
     let (mut s, meta, _) = crate::sidecar::load_entry(&t.path, t.copy.as_deref());
@@ -203,7 +203,7 @@ fn save_block(list: &[(&Target, &Settings, &Settings, &Meta)], history: Option<&
                 let (b, a) = (crate::history::value(before), crate::history::value(s));
                 library::store::command_step(file, t.copy.as_deref(), &b, &a, h.cmd.hint.kind, &h.cmd.hint.label, h.cmd.id, h.undo);
             }
-            let fresh = loc.and_then(|(file, _)| library::store::meta(file, t.copy.as_deref())).map(|m| Meta { rating: m.0, flag: crate::sidecar::Flag::from_i8(m.1), label: m.2 });
+            let fresh = loc.and_then(|(file, _)| library::store::meta(file, t.copy.as_deref())).map(|m| Meta { rating: m.0, flag: engine::meta::Flag::from_i8(m.1), label: m.2 });
             let meta = fresh.unwrap_or_else(|| (*meta).clone());
             if let Err(e) = crate::sidecar::save_entry(&t.path, t.copy.as_deref(), s, &meta) {
                 errors.push(format!("{}: {e}", t.path.display()));
@@ -286,11 +286,11 @@ impl Runner {
         self.started = true;
         let shared = self.shared.clone();
         let tx = self.tx.clone();
-        std::thread::Builder::new()
+        sysdirs::thread::Builder::new()
             .name("multi-apply".into())
             .spawn(move || {
                 // the user waits for it (progress in view): not throttled like background work, but one thread only
-                library::platform::set_priority(library::platform::Priority::Utility);
+                pools::platform::set_priority(pools::platform::Priority::Utility);
                 loop {
                     let req = {
                         let (m, cv) = &*shared;
@@ -460,11 +460,11 @@ mod tests {
     /// transaction per block, the library has the new settings afterwards. Needs `GRAINEO_DATA_DIR`.
     #[test]
     fn library_gets_one_transaction_per_block() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
         let _app_lock = crate::ui_test::app_lock();
-        let root = std::env::temp_dir().join(format!("graineo-multi-apply-{}", std::process::id()));
+        let root = sysdirs::temp_dir().join(format!("graineo-multi-apply-{}", sysdirs::process::id()));
         let dir = root.join("A");
-        std::fs::create_dir_all(&dir).unwrap();
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let n = 600;
         for k in 0..n {
             image::RgbImage::from_pixel(8, 6, image::Rgb([(k % 200) as u8, 90, 60])).save(dir.join(format!("p{k:04}.png"))).unwrap();
@@ -477,7 +477,7 @@ mod tests {
         let mut r = Runner::default();
         let id = r.submit(None, vec![plus(0.5)], targets, true);
         let (mut blocks, mut changed, mut end) = (0, 0, None);
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         while end.is_none() {
             for m in r.take() {
                 match m {
@@ -490,7 +490,7 @@ mod tests {
                 }
             }
             assert!(t.elapsed() < crate::ui_test::WAIT, "background apply does not end");
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert_eq!(end, Some((false, 0)));
         assert_eq!((blocks, changed), (3, n));
@@ -501,18 +501,18 @@ mod tests {
             let s: Settings = serde_json::from_str(&library::store::develop(*f, None).expect("saved")).unwrap();
             assert!((s.exposure - 0.5).abs() < 1e-9);
         }
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = sysdirs::vfs::remove_dir_all(&root);
     }
 
     /// The develop history of a command for 200 photos: one step per photo with the command's id, written in the
     /// blocks of the settings; its undo moves every photo's cursor back (the step stays, dimmed), the redo forward.
     #[test]
     fn history_steps_for_200_photos_and_their_undo() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
         let _app_lock = crate::ui_test::app_lock();
-        let root = std::env::temp_dir().join(format!("graineo-multi-history-{}", std::process::id()));
+        let root = sysdirs::temp_dir().join(format!("graineo-multi-history-{}", sysdirs::process::id()));
         let dir = root.join("H");
-        std::fs::create_dir_all(&dir).unwrap();
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let n = 200;
         for k in 0..n {
             image::RgbImage::from_pixel(8, 6, image::Rgb([(k % 200) as u8, 70, 60])).save(dir.join(format!("h{k:04}.png"))).unwrap();
@@ -524,7 +524,7 @@ mod tests {
         let job = |undo: bool| Some(HistoryJob { cmd: cmd.clone(), undo, memory: Default::default() });
         let mut r = Runner::default();
         let wait = |r: &Runner, id: u64| -> Vec<Change> {
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let mut changes = Vec::new();
             loop {
                 for m in r.take() {
@@ -535,7 +535,7 @@ mod tests {
                     }
                 }
                 assert!(t.elapsed() < crate::ui_test::WAIT, "background apply does not end");
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                sysdirs::thread::sleep(std::time::Duration::from_millis(10));
             }
         };
         let targets: Vec<Target> = files.iter().map(|(f, p)| Target { image: *f, copy: None, path: p.clone(), set: None, patch: None }).collect();
@@ -558,6 +558,6 @@ mod tests {
             let (steps, cursor) = library::develop_history::load(&conn.conn, *f, None).unwrap();
             assert_eq!((steps.len(), cursor), (2, Some(0)));
         }
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = sysdirs::vfs::remove_dir_all(&root);
     }
 }

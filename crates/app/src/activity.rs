@@ -4,9 +4,13 @@
 //! nothing moves when it appears or disappears. A click opens a small window attached to it: the errors with cause,
 //! file and buttons, then the running work.
 //!
+//! When nothing is to be shown the place holds a grey activity symbol (no spinner), so the list can always be found:
+//! a click, Window → Activities or [`SHORTCUT`] opens it, then with "Nichts läuft".
+//!
 //! Only what concerns the user or slows things down shows up in the title bar (always with progress); quiet background
-//! work (previews, faces, backup, settings jobs) is listed in the window only, and shows in the bar after
-//! [`QUIET_SHOWN_AFTER`].
+//! work (previews, faces, backup, settings jobs) is listed in the window only, and shows in the bar as text after
+//! [`QUIET_SHOWN_AFTER`]. Before that the symbol carries a small static dot: something runs, nothing to watch (no
+//! spinner, no moving text, no redraws).
 //!
 //! Conditions of a single photo (damaged, Sigma-exact unavailable …) are not messages: see `photo_state`.
 
@@ -28,6 +32,8 @@ pub enum Rank {
     Merge,
     /// work the user started in the settings or the library menu (check, rebuild …)
     Started,
+    /// "Beste Fotos" scoring the photos of a view (`scoring_activity.rs`)
+    Scoring,
     /// the face model download started with "Laden" (progress, ready, cause of a failure): always visible in the bar
     FaceModel,
     /// the opened photo is loading
@@ -36,19 +42,27 @@ pub enum Rank {
     Visible,
     /// an import halted or waiting for the user (calm: no spinner, still shown in the bar)
     ImportHalted,
+    /// the aesthetic scoring is paused (calm, shown in the bar; the list has "Fortsetzen")
+    ScoringPaused,
+    /// the user paused all background work (calm, always shown in the bar; `bg_pause.rs`)
+    BackgroundPaused,
     Library,
     Backup,
     Settings,
     Faces,
     /// detecting series (signatures, grouping)
     Series,
+    /// the quiet aesthetic scoring of the library (reading photos in, scoring, learning)
+    ScoringBackground,
+    /// search vectors of the library (CLIP, quiet background round)
+    Vectors,
     Previews,
 }
 
 impl Rank {
     pub fn tier(self) -> u8 {
         match self {
-            Rank::Import | Rank::Export | Rank::Move | Rank::Delete | Rank::ContactPrint | Rank::Merge | Rank::Started | Rank::FaceModel => 1,
+            Rank::Import | Rank::Export | Rank::Move | Rank::Delete | Rank::ContactPrint | Rank::Merge | Rank::Started | Rank::Scoring | Rank::FaceModel => 1,
             Rank::Photo | Rank::Visible => 2,
             // halted: nothing runs, a calm line (the list has "Fortsetzen")
             Rank::ImportHalted => 3,
@@ -58,15 +72,35 @@ impl Rank {
 
     /// Harmless background work that is not shown in the bar (only in the list) unless it takes very long.
     pub fn quiet(self) -> bool {
-        matches!(self, Rank::Backup | Rank::Settings | Rank::Faces | Rank::Series | Rank::Previews)
+        matches!(self, Rank::Backup | Rank::Settings | Rank::Faces | Rank::Series | Rank::ScoringBackground | Rank::Vectors | Rank::Previews)
     }
 }
 
-/// Test aid: open the list behind the status at the next frame (`GRAINEO_IMPORT_LIST_TEST=list@<s>`).
-static OPEN_LIST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Shortcut of Window → Activities (`shortcuts.rs`): opens or closes the list behind the status.
+pub const SHORTCUT: &str = "activities";
 
+/// What the next frame does with the list behind the status (0: nothing, [`LIST_OPEN`], [`LIST_TOGGLE`]).
+static LIST_REQUEST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const LIST_OPEN: u8 = 1;
+const LIST_TOGGLE: u8 = 2;
+
+/// Open the list behind the status at the next frame (test aid `GRAINEO_IMPORT_LIST_TEST=list@<s>`).
 pub fn open_list() {
-    OPEN_LIST.store(true, std::sync::atomic::Ordering::SeqCst);
+    LIST_REQUEST.store(LIST_OPEN, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Window → Activities and its shortcut: open the list, or close it when it is open.
+pub fn toggle_list() {
+    LIST_REQUEST.store(LIST_TOGGLE, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The list's open state after a request of the menu or a test aid.
+fn requested_open(open: bool, request: u8) -> bool {
+    match request {
+        LIST_OPEN => true,
+        LIST_TOGGLE => !open,
+        _ => open,
+    }
 }
 
 /// Quiet work that runs longer than this shows in the bar anyway (with its progress).
@@ -74,7 +108,7 @@ pub const QUIET_SHOWN_AFTER: std::time::Duration = std::time::Duration::from_sec
 
 /// What the bar shows of all running work: everything except quiet work, which only counts after
 /// [`QUIET_SHOWN_AFTER`]. `seen` remembers since when a kind of quiet work has been running.
-pub fn top_tasks(all: &[Task], seen: &mut std::collections::HashMap<Rank, std::time::Instant>, now: std::time::Instant) -> Vec<Task> {
+pub fn top_tasks(all: &[Task], seen: &mut std::collections::HashMap<Rank, sysdirs::clock::Instant>, now: sysdirs::clock::Instant) -> Vec<Task> {
     seen.retain(|r, _| all.iter().any(|t| t.rank == *r));
     for t in all.iter().filter(|t| t.rank.quiet()) {
         seen.entry(t.rank).or_insert(now);
@@ -85,12 +119,25 @@ pub fn top_tasks(all: &[Task], seen: &mut std::collections::HashMap<Rank, std::t
 #[derive(Clone, Debug, PartialEq)]
 pub struct Task {
     pub rank: Rank,
+    /// the full status (title bar, its tooltip)
     pub text: String,
+    /// the row of the list when the work describes itself; else it is made from `text` ([`Task::list_row`])
+    pub row: Option<crate::activity_row::Row>,
 }
 
 impl Task {
     pub fn new(rank: Rank, text: String) -> Task {
-        Task { rank, text }
+        Task { rank, text, row: None }
+    }
+
+    pub fn with_row(mut self, row: crate::activity_row::Row) -> Task {
+        self.row = Some(row);
+        self
+    }
+
+    /// The row of the activity list.
+    pub fn list_row(&self) -> crate::activity_row::Row {
+        self.row.clone().unwrap_or_else(|| crate::activity_row::Row::from_text(&self.text))
     }
 }
 
@@ -118,6 +165,10 @@ fn rank_word(rank: Rank) -> &'static str {
         Rank::Settings => "Einstellungen",
         Rank::Faces => "Gesichter",
         Rank::Series => "Serien",
+        Rank::Vectors => "Suchvektoren",
+        Rank::Scoring | Rank::ScoringBackground => "Bewertung",
+        Rank::ScoringPaused => "Bewertung pausiert",
+        Rank::BackgroundPaused => "Hintergrundarbeit pausiert",
     }
 }
 
@@ -125,7 +176,11 @@ fn rank_word(rank: Rank) -> &'static str {
 /// (numbers keep their thousands spaces); `None` without one.
 pub fn progress_of(text: &str) -> Option<String> {
     let words: Vec<&str> = text.split_whitespace().collect();
-    let num = |w: &str| !w.is_empty() && w.trim_end_matches([',', ':', '·']).chars().all(|c| c.is_ascii_digit() || c == '.' || c == '\u{202f}' || c == '\u{a0}');
+    // a lone separator ("·") is no number (it would hide the count after it)
+    let num = |w: &str| {
+        let t = w.trim_end_matches([',', ':', '·']);
+        !t.is_empty() && t.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '\u{202f}' || c == '\u{a0}')
+    };
     // a number may be written in groups with spaces ("39 165"): join the groups that follow
     let number_at = |i: usize| -> (String, usize) {
         let mut out = words[i].trim_end_matches([',', ':', '·']).to_string();
@@ -203,13 +258,17 @@ fn work_after(ui: &mut egui::Ui, text: String, spinner: bool) {
 pub fn short_summary(tasks: &[Task]) -> Option<String> {
     let first = tasks.first()?;
     let mut t = crate::tr(rank_word(first.rank)).to_string();
-    match progress_of(&first.text) {
+    // paused: the word says it all (no numbers that do not move)
+    let progress = if matches!(first.rank, Rank::ScoringPaused | Rank::BackgroundPaused) { None } else { progress_of(&first.text) };
+    match progress {
         Some(p) => {
             t.push(' ');
             t.push_str(&p);
         }
-        // an import without numbers says what it waits for or why it stopped ("Import angehalten: Ziel voll")
-        None if matches!(first.rank, Rank::Import | Rank::ImportHalted) => t = short_text(&first.text),
+        // an import without numbers says what it waits for or why it stopped ("Import angehalten: Ziel voll"); a job
+        // the user started says its step ("Ordner werden gelesen …" instead of a bare "Arbeit läuft", report
+        // 1.9.3-test.1: the step of "+" was only in the log)
+        None if matches!(first.rank, Rank::Import | Rank::ImportHalted | Rank::Started) => t = short_text(&first.text),
         None => {}
     }
     if tasks.len() > 1 {
@@ -218,9 +277,27 @@ pub fn short_summary(tasks: &[Task]) -> Option<String> {
     Some(t)
 }
 
-/// All texts of the running work, one per line (tooltip of the short status).
-fn full_texts(tasks: &[Task]) -> String {
-    tasks.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n")
+/// The running work for the title bar's tooltip, one short line each: name, and the time still to go when known
+/// ("Bewertung · noch etwa 41 min"). The long texts are the list's.
+fn brief_texts(tasks: &[Task]) -> String {
+    tasks.iter().map(|t| t.list_row().brief()).collect::<Vec<_>>().join("\n")
+}
+
+/// The tooltip of the status while it shows running work: only what the status does not show itself, i.e. the time
+/// still to go of the first task and the other tasks behind "+n"; else just what a click does.
+fn running_tip(tasks: &[Task]) -> String {
+    let rows: Vec<_> = tasks.iter().map(Task::list_row).collect();
+    if rows.len() == 1 && rows[0].brief() == rows[0].name {
+        return lr::with_shortcut("Aktivitäten", SHORTCUT);
+    }
+    rows.iter().map(|r| r.brief()).collect::<Vec<_>>().join("\n")
+}
+
+/// The status's tooltip, only while the list is closed: the open list already says all of it.
+fn tip_closed(ui: &egui::Ui, resp: &egui::Response, tip: &str, open: bool) {
+    if !open {
+        lr::hover_tip(ui, resp, tip);
+    }
 }
 
 /// Messages of the library sync name the whole path of a root folder ("Abgleich /Volumes/…/Pictures/ …"):
@@ -273,6 +350,8 @@ impl App {
         if previews > 0 {
             v.push(Task::new(Rank::Previews, crate::trf!("Vorschauen nach Bearbeitung: noch {n}", n = crate::library_ui::thousands(previews))));
         }
+        v.extend(crate::scoring_activity::tasks());
+        v.extend(crate::bg_pause::task());
         if let Some(t) = crate::prefs::work_status() {
             v.push(Task::new(Rank::Settings, t));
         }
@@ -288,7 +367,7 @@ impl App {
         }
         if let Some((done, total)) = crate::sigma_refresh::progress() {
             let n = crate::library_ui::thousands(total - done);
-            v.push(Task::new(Rank::Previews, if crate::sigma_refresh::film_stage_running() { crate::trf!("Film-Vorschauen erneuern: noch {n}", n = n) } else if crate::sigma_refresh::look_stage_running() { crate::trf!("Kamera-Look-Vorschauen erneuern: noch {n}", n = n) } else if crate::sigma_refresh::color_stage_running() { crate::trf!("Farb-Vorschauen erneuern: noch {n}", n = n) } else { crate::trf!("Foveon-Vorschauen erneuern: noch {n}", n = n) }));
+            v.push(crate::bg_pause::mark(Task::new(Rank::Previews, if crate::sigma_refresh::film_stage_running() { crate::trf!("Film-Vorschauen erneuern: noch {n}", n = n) } else if crate::sigma_refresh::look_stage_running() { crate::trf!("Kamera-Look-Vorschauen erneuern: noch {n}", n = n) } else if crate::sigma_refresh::color_stage_running() { crate::trf!("Farb-Vorschauen erneuern: noch {n}", n = n) } else { crate::trf!("Foveon-Vorschauen erneuern: noch {n}", n = n) })));
         }
         if let Some((busy, text)) = crate::remote_access::activity() {
             // on: a calm line; computing for a device: with progress like other work
@@ -300,20 +379,20 @@ impl App {
         if self.lib.pairs_running() {
             v.push(Task::new(Rank::Delete, crate::tr("Doppelte JPEGs entfernen").to_string()));
         }
-        for t in crate::hdr_ui::activities() {
-            v.push(Task::new(Rank::Merge, t));
+        for (t, _, row) in crate::hdr_ui::activities() {
+            v.push(Task::new(Rank::Merge, t).with_row(row));
         }
         // SFD bracket (X3I) being merged while the photo opens
         for j in develop::sfd::jobs() {
             let name = j.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             let p = (j.progress * 100.0).floor() as u32;
-            v.push(Task::new(
-                Rank::Merge,
-                match j.remaining_secs() {
-                    Some(r) => crate::trf!("SFD {a} {p} % · noch etwa {t}", a = name, p = p, t = crate::dialog::duration(std::time::Duration::from_secs_f32(r.max(1.0)))),
-                    None => crate::trf!("SFD {a} {p} %", a = name, p = p),
-                },
-            ));
+            let rest = j.remaining_secs().map(|r| crate::dialog::duration(std::time::Duration::from_secs_f32(r.max(1.0))));
+            let t = match &rest {
+                Some(r) => crate::trf!("SFD {a} {p} % · noch etwa {t}", a = name, p = p, t = r),
+                None => crate::trf!("SFD {a} {p} %", a = name, p = p),
+            };
+            let row = crate::activity_row::Row::new(crate::tr("Zusammenfügen")).percent(j.progress).rest(rest).tip(name);
+            v.push(Task::new(Rank::Merge, t).with_row(row));
         }
         if self.darkroom.contact.an && self.darkroom.contact.computing() {
             v.push(Task::new(Rank::ContactPrint, crate::tr("Papiervergleich wird berechnet").to_string()));
@@ -332,12 +411,13 @@ impl App {
         v
     }
 
-    /// The status in the title bar (fixed width, empty when idle). Order: errors (red dot, stay until closed) →
-    /// a short success (a few seconds) → running work. A click opens a small window attached to it with the errors
-    /// (cause, file, buttons) and the running work.
+    /// The status in the title bar (fixed width). Order: errors (red dot, stay until closed) → a short success (a few
+    /// seconds) → running work → the activity symbol (idle; with a dot while only quiet work runs). A click opens a
+    /// small window attached to it with the errors (cause, file, buttons) and the running work.
     pub(crate) fn activity_status(&mut self, ui: &mut egui::Ui) {
+        crate::bg_pause::test_tick(ui.ctx());
         let all = self.activities();
-        let tasks = top_tasks(&all, &mut self.notes.seen, std::time::Instant::now());
+        let tasks = top_tasks(&all, &mut self.notes.seen, sysdirs::clock::Instant::now());
         let now = ui.input(|i| i.time);
         // the series search: its display changes by itself (shown after a second of work, gone after the hold); a long
         // search says once that it is over and how many series wait for review
@@ -358,10 +438,20 @@ impl App {
         let faults = self.notes.faults.len();
         // a finished import not looked at yet: stays until clicked (E3)
         let import_note = self.lib.import_note();
-        let active = faults > 0 || !all.is_empty() || import_note.is_some();
         // never wider than the room before the module tabs: in a narrow window a text that does not fit whole is left
-        // out (dot and tooltip only)
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(WIDTH.min(ui.available_width().max(0.0)), 18.0), if active { egui::Sense::click() } else { egui::Sense::hover() });
+        // out (dot and tooltip only). Always clickable: idle, the symbol opens the list ("Nichts läuft"); then only the
+        // symbol takes clicks, the empty rest of the place stays part of the bar
+        let symbol_only = faults == 0 && import_note.is_none() && done.is_none() && tasks.is_empty();
+        let (rect, area) = ui.allocate_exact_size(egui::vec2(WIDTH.min(ui.available_width().max(0.0)), 18.0), if symbol_only { egui::Sense::hover() } else { egui::Sense::click() });
+        let resp = if symbol_only {
+            let hit = egui::Rect::from_min_max(egui::pos2(rect.left() - 4.0, rect.center().y - 12.0), egui::pos2(rect.left() + SYMBOL + 4.0, rect.center().y + 12.0));
+            let r = ui.interact(hit, ui.id().with("activity-symbol"), egui::Sense::click());
+            // the symbol's hit area lies over the place on purpose (a little larger than the symbol)
+            crate::ui_overlap::cover(ui.layer_id(), r.id);
+            r
+        } else {
+            area
+        };
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
         child.spacing_mut().item_spacing.x = 6.0;
@@ -380,9 +470,9 @@ impl App {
             if let Some(t) = short_summary(&tasks) {
                 work_after(&mut child, t, true);
                 tip.push('\n');
-                tip.push_str(&full_texts(&tasks));
+                tip.push_str(&brief_texts(&tasks));
             }
-            lr::hover_tip(ui, &resp, &tip);
+            tip_closed(ui, &resp, &tip, self.notes.open);
         } else if let Some((verdict, text)) = &import_note {
             let c = match verdict {
                 crate::dialog::Verdict::Green => lr::STATE_OK(),
@@ -394,25 +484,30 @@ impl App {
             let mut tip = text.clone();
             if let Some(t) = short_summary(&tasks) {
                 tip.push('\n');
-                tip.push_str(&full_texts(&tasks));
+                tip.push_str(&brief_texts(&tasks));
                 // quiet work (tier 3) without a spinner, like on its own
                 let spinner = tasks.first().is_some_and(|x| x.rank.tier() < 3);
                 work_after(&mut child, t, spinner);
             }
-            lr::hover_tip(ui, &resp, &tip);
+            tip_closed(ui, &resp, &tip, self.notes.open);
         } else if let Some((text, since)) = &done {
             // fades out during the last half second
             let fade = ((DONE_SECS - (now - since)) / 0.5).clamp(0.0, 1.0) as f32;
             dot(&mut child, lr::STATE_OK().gamma_multiply(fade));
             fit_label(&mut child, short_text(text), lr::TEXT().gamma_multiply(fade));
             // the place has a fixed width: a longer message is cut there, all of it in the tooltip
-            lr::hover_tip(ui, &resp, text);
+            tip_closed(ui, &resp, text, self.notes.open);
         } else if let Some(text) = short_summary(&tasks) {
             // background only: a calm, dimmed line without a spinner; work of the user or of what is visible: spinner.
-            // The full texts (and the step the computing job is at) are the tooltip.
+            // The tooltip: the time still to go and the other work (and the step the computing job is at).
             let background = tasks.first().is_some_and(|t| t.rank.tier() == 3);
-            let mut tip = full_texts(&tasks);
+            let mut tip = running_tip(&tasks);
             if background {
+                // the user's pause: the pause symbol in front, so the state reads at a glance
+                if tasks.first().is_some_and(|t| t.rank == Rank::BackgroundPaused) {
+                    let (r, _) = child.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                    lr::paint_icon(child.painter(), r, lr::Icon::Pause, lr::TEXT_DIM());
+                }
                 fit_label(&mut child, text, if hover { lr::TEXT_DIM() } else { lr::TEXT_DIM().gamma_multiply(0.75) });
             } else {
                 calm_spinner(&mut child, 9.0, lr::TEXT_DIM().gamma_multiply(0.8));
@@ -422,18 +517,18 @@ impl App {
                     tip.push_str(&step);
                 }
             }
-            lr::hover_tip(ui, &resp, &tip);
-        } else if !all.is_empty() {
-            // only quiet background work: a small static dot (no redraws) and what it is, dimmed; it leads to the list
-            dot(&mut child, lr::TEXT_DIM().gamma_multiply(if hover { 0.9 } else { 0.5 }));
-            if let Some(text) = short_summary(&all) {
-                fit_label(&mut child, text, lr::TEXT_DIM().gamma_multiply(if hover { 1.0 } else { 0.75 }));
+            tip_closed(ui, &resp, &tip, self.notes.open);
+        } else {
+            // idle, or only quiet background work (as text only after QUIET_SHOWN_AFTER): the grey activity symbol,
+            // with a small static dot while quiet work runs (no spinner, no redraws); what runs is the tooltip
+            let quiet = !all.is_empty();
+            symbol(&mut child, hover, quiet, self.notes.open);
+            let mut tip = lr::with_shortcut("Aktivitäten", SHORTCUT);
+            if quiet {
+                tip.push('\n');
+                tip.push_str(&brief_texts(&all));
             }
-            lr::hover_tip(ui, &resp, &full_texts(&all));
-        }
-        if !active {
-            self.notes.open = false;
-            return;
+            tip_closed(ui, &resp, &tip, self.notes.open);
         }
         if resp.clicked() {
             // only an import result: the click opens it at once
@@ -443,18 +538,20 @@ impl App {
                 self.notes.open = !self.notes.open;
             }
         }
-        if OPEN_LIST.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            self.notes.open = true;
-        }
+        self.notes.open = requested_open(self.notes.open, LIST_REQUEST.swap(0, std::sync::atomic::Ordering::SeqCst));
         let auto_text = self.auto_text();
         // Test hook: GRAINEO_ACTIVITY_OPEN=1 opens the window as soon as there is an error, `=auto` as soon as an automatic
-        // setting for a selection runs, `=upkeep` as soon as the post-processing runs (screenshots)
-        let test_open = crate::env::var("GRAINEO_ACTIVITY_OPEN").ok().map(|v| match v.as_str() {
+        // setting for a selection runs, `=upkeep` as soon as the post-processing runs, `=scoring` as soon as the aesthetic
+        // scoring runs, `=pause` as soon as the background work is paused, `=work` as soon as three kinds of work run (screenshots)
+        let test_open = engine::env::var("GRAINEO_ACTIVITY_OPEN").ok().map(|v| match v.as_str() {
             "auto" => auto_text.is_some(),
             "upkeep" => self.lib.post_processing(),
+            "scoring" => all.iter().any(|t| crate::scoring_activity::is_scoring(t.rank)),
+            "pause" => crate::bg_pause::paused(),
+            "work" => all.len() >= 3,
             _ => faults > 0,
         });
-        if test_open == Some(true) && crate::env::var_os("GRAINEO_DATA_DIR").is_some() && !self.notes.test_opened {
+        if test_open == Some(true) && engine::env::var_os("GRAINEO_DATA_DIR").is_some() && !self.notes.test_opened {
             self.notes.test_opened = true;
             self.notes.open = true;
         }
@@ -469,6 +566,8 @@ impl App {
             .show(|ui| {
                 ui.set_min_width(LIST_WIDTH);
                 ui.spacing_mut().item_spacing.y = 4.0;
+                // the head: title and one symbol button for all background work (`bg_pause.rs`)
+                crate::bg_pause::list_head(ui);
                 for (n, f) in self.notes.faults.iter().enumerate() {
                     if n > 0 {
                         ui.add_space(4.0);
@@ -498,67 +597,47 @@ impl App {
                         }
                     });
                 }
-                // the imports of the service: progress with "Anhalten"/"Abbrechen …", the queue, results
+                // the imports of the service: rows with their buttons, the queue, results
+                let before = ui.min_rect().bottom();
                 if self.lib.import_list_ui(ui) {
                     close_list = true;
                 }
-                if !all.is_empty() {
-                    if faults > 0 {
-                        ui.add_space(4.0);
-                        ui.separator();
+                // opened from the symbol, the menu or the shortcut while nothing runs: a calm line, never an empty box
+                if faults == 0 && all.is_empty() && ui.min_rect().bottom() <= before {
+                    ui.label(egui::RichText::new(crate::tr("Nichts läuft")).small().color(lr::TEXT_DIM()));
+                }
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for t in &all {
+                    // the pause of all background work is the head's button; the import service's orders are above
+                    if matches!(t.rank, Rank::BackgroundPaused | Rank::Import | Rank::ImportHalted) {
+                        continue;
                     }
-                    for t in &all {
-                        // the import service's orders are listed above (with their buttons)
-                        if matches!(t.rank, Rank::Import | Rank::ImportHalted) {
-                            continue;
+                    let row = t.list_row();
+                    let cancel = [(lr::Icon::X, crate::tr("Abbrechen"))];
+                    // "Metadaten neu einlesen", automatic settings for a selection: cancellable (what is done stays, ⌘Z)
+                    if t.rank == Rank::Started && Some(&t.text) == reread_text().as_ref() {
+                        if crate::activity_row::show(ui, &row, &cancel).is_some() {
+                            action = Some(Click::CancelReread);
                         }
-                        // "Metadaten neu einlesen": cancellable here (what was read stays, ⌘Z covers it)
-                        if t.rank == Rank::Started && Some(&t.text) == reread_text().as_ref() {
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(&t.text).small().color(lr::TEXT()));
-                                if crate::lr::secondary_button_sized(ui, None, "Abbrechen", 0.0, 20.0).clicked() {
-                                    action = Some(Click::CancelReread);
-                                }
-                            });
-                            continue;
+                    } else if t.rank == Rank::Started && Some(&t.text) == auto_text.as_ref() {
+                        if crate::activity_row::show(ui, &row, &cancel).is_some() {
+                            action = Some(Click::CancelAuto);
                         }
-                        // automatic settings for a selection: cancellable here (what was measured is applied, ⌘Z covers it)
-                        if t.rank == Rank::Started && Some(&t.text) == auto_text.as_ref() {
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(&t.text).small().color(lr::TEXT()));
-                                if crate::lr::secondary_button_sized(ui, None, "Abbrechen", 0.0, 20.0).clicked() {
-                                    action = Some(Click::CancelAuto);
-                                }
-                            });
-                            continue;
+                    } else if matches!(t.rank, Rank::Library | Rank::Started) && self.lib.post_processing() && t.text.starts_with(crate::tr("Aufnahmedaten")) {
+                        // post-processing after a sync: "Jetzt fertig rechnen" (full pace, E3) while it can be pressed
+                        let (enabled, tip) = crate::upkeep::button_state();
+                        let buttons: &[(lr::Icon, &str)] = if enabled { &[(lr::Icon::Flash, tip)] } else { &[] };
+                        if crate::activity_row::show(ui, &row, buttons).is_some() {
+                            crate::upkeep::request_fast();
                         }
-                        // post-processing after a sync: "Jetzt fertig rechnen" (full pace, E3)
-                        if matches!(t.rank, Rank::Library | Rank::Started) && self.lib.post_processing() && t.text.starts_with(crate::tr("Aufnahmedaten")) {
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(&t.text).small().color(lr::TEXT()));
-                                let (enabled, tip) = crate::upkeep::button_state();
-                                // small symbol button at the end of the line (user, 05.12.2026: discreet, no text button)
-                                let clicked = ui.add_enabled_ui(enabled, |ui| crate::lr::icon_button_sized(ui, crate::lr::Icon::Flash, false, tip, egui::vec2(22.0, 20.0), 14.0)).inner;
-                                if !enabled {
-                                    let r = ui.interact(ui.min_rect().with_min_x(ui.min_rect().max.x - 22.0), ui.id().with("fast-tip"), egui::Sense::hover());
-                                    crate::lr::hover_tip(ui, &r, tip);
-                                }
-                                if clicked {
-                                    crate::upkeep::request_fast();
-                                }
-                            });
-                            continue;
+                    } else if crate::scoring_activity::is_scoring(t.rank) {
+                        crate::scoring_activity::list_row(ui, t);
+                    } else if t.rank == Rank::Merge {
+                        if crate::activity_row::show(ui, &row, &cancel).is_some() {
+                            action = Some(Click::CancelMerge);
                         }
-                        if t.rank == Rank::Merge {
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(&t.text).small().color(lr::TEXT()));
-                                if crate::lr::secondary_button_sized(ui, None, "Abbrechen", 0.0, 20.0).clicked() {
-                                    action = Some(Click::CancelMerge);
-                                }
-                            });
-                            continue;
-                        }
-                        ui.label(egui::RichText::new(&t.text).small().color(lr::TEXT()));
+                    } else {
+                        crate::activity_row::show(ui, &row, &[]);
                     }
                 }
             });
@@ -593,9 +672,6 @@ impl App {
             }
             None => {}
         }
-        if self.notes.faults.is_empty() && all.is_empty() && self.lib.import_note().is_none() {
-            self.notes.open = false;
-        }
     }
 }
 
@@ -628,6 +704,20 @@ fn reread_text() -> Option<String> {
 
 /// How long a success stays in the status (seconds).
 const DONE_SECS: f64 = 5.0;
+
+/// Width of the activity symbol (points).
+const SYMBOL: f32 = 16.0;
+
+/// The activity symbol of the idle status: grey like the other symbols of the top bar, brighter under the pointer or
+/// while its list is open; `quiet`: a small dot at its upper right (quiet background work runs).
+fn symbol(ui: &mut egui::Ui, hover: bool, quiet: bool, open: bool) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(SYMBOL, SYMBOL), egui::Sense::hover());
+    let color = if hover || open { lr::TEXT() } else { lr::TEXT_DIM() };
+    lr::paint_icon(ui.painter(), rect, lr::Icon::Pulse, color);
+    if quiet {
+        ui.painter().circle_filled(rect.right_top() + egui::vec2(-1.0, 2.0), 2.5, color);
+    }
+}
 
 /// Small filled dot in a row (red: error, green: done).
 fn dot(ui: &mut egui::Ui, color: egui::Color32) {
@@ -683,7 +773,7 @@ fn first_upper(s: &str) -> String {
 /// text), another try every 30 s.
 pub fn watch_unsaved(notes: &mut Notes) {
     static SEEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-    static LAST_TRY: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    static LAST_TRY: std::sync::Mutex<Option<sysdirs::clock::Instant>> = std::sync::Mutex::new(None);
     let n = library::store::unsaved();
     let mut seen = SEEN.lock().unwrap_or_else(|x| x.into_inner());
     if n == 0 {
@@ -697,7 +787,7 @@ pub fn watch_unsaved(notes: &mut Notes) {
     }
     let mut last = LAST_TRY.lock().unwrap_or_else(|x| x.into_inner());
     if last.is_none_or(|t| t.elapsed().as_secs() >= 30) {
-        *last = Some(std::time::Instant::now());
+        *last = Some(sysdirs::clock::Instant::now());
         library::store::retry_unsaved();
     }
 }
@@ -713,7 +803,7 @@ pub struct Notes {
     pub open: bool,
     test_opened: bool,
     /// since when each kind of quiet work runs (see [`top_tasks`])
-    seen: std::collections::HashMap<Rank, std::time::Instant>,
+    seen: std::collections::HashMap<Rank, sysdirs::clock::Instant>,
 }
 
 impl Notes {
@@ -764,11 +854,15 @@ mod tests {
         assert_eq!(progress_of("Begleitdateien: noch 37").as_deref(), Some("37"));
         assert_eq!(progress_of("SFD DP2M0001.X3I 45 % · noch etwa 3 s").as_deref(), Some("45 %"));
         assert_eq!(progress_of("Doppelte JPEGs entfernen"), None);
+        assert_eq!(progress_of("Beste Fotos: bewerten mit Persönlich · 1 000 von 40 000 · noch etwa 3 min").as_deref(), Some("1 000/40 000"));
         assert_eq!(short_text("Serien werden gesucht … sie erscheinen links unter „Serien“"), "Serien werden gesucht …");
         assert_eq!(short_text("Export fertig · 12 Fotos"), "Export fertig · 12 Fotos");
         assert_eq!(short_text("Ein sehr langer Satz ohne jede Trennstelle darin"), "Ein sehr langer Satz ohne jede Trennstelle darin");
         let tasks = vec![Task::new(Rank::Series, "Serien suchen: 3 von 9".into()), Task::new(Rank::Previews, "x".into())];
         assert_eq!(short_summary(&tasks).as_deref(), Some("Serien 3/9  +1"));
+        // "+" of FOLDERS: its step instead of a bare "Arbeit läuft"
+        let tasks = vec![Task::new(Rank::Started, "Ordner werden gelesen: 18 Ordner, 16000 neue Fotos …".into())];
+        assert_eq!(short_summary(&tasks).as_deref(), Some("Ordner werden gelesen"));
     }
 
     #[test]
@@ -797,6 +891,18 @@ mod tests {
     }
 
     #[test]
+    fn menu_toggles_the_list_and_the_test_aid_opens_it() {
+        assert!(requested_open(false, LIST_TOGGLE));
+        assert!(!requested_open(true, LIST_TOGGLE));
+        assert!(requested_open(true, LIST_OPEN));
+        assert!(requested_open(false, LIST_OPEN));
+        assert!(!requested_open(false, 0));
+        assert!(requested_open(true, 0));
+        // Window → Activities has its own shortcut, bound once (shortcuts.rs checks for doubles)
+        assert!(crate::shortcuts::find(SHORTCUT).is_some());
+    }
+
+    #[test]
     fn tiers_user_visible_background() {
         assert_eq!(Rank::Export.tier(), 1);
         assert_eq!(Rank::Delete.tier(), 1);
@@ -815,7 +921,8 @@ mod tests {
 
     #[test]
     fn quiet_work_only_in_list_until_five_minutes() {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
+use sysdirs::clock::Instant;
         let all = vec![Task::new(Rank::Import, "Import · 1 von 2".into()), Task::new(Rank::Previews, "Vorschauen: noch 5".into()), Task::new(Rank::Faces, "Gesichter".into())];
         let mut seen = std::collections::HashMap::new();
         let t0 = Instant::now();

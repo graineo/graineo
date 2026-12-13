@@ -392,7 +392,7 @@ pub fn preview_jpeg(image: i64, size: Size, slots: &crate::limits::Slots) -> Res
         return Err(PreviewError::NotFound);
     }
     let Some(_slot) = slots.try_enter() else { return Err(PreviewError::Busy) };
-    library::platform::background_priority();
+    pools::platform::background_priority();
     // as the preview generator of the app does it (orientation of the library, not only of the file)
     let (img, _) = preview::load_upright(&path, &z.format, level, z.orientation).map_err(PreviewError::Failed)?;
     let jpeg = Arc::new(encode_jpeg(&preview::downscale(img, level), 85).map_err(PreviewError::Failed)?);

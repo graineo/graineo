@@ -19,6 +19,7 @@
 //! - Auto-Adjust only writes slider results back to the host parameters; it
 //!   does not touch pixels and is not reached in an as-shot RAW conversion.
 
+use crate::wasm_fma::mono::Fma as _;
 use crate::control::{Error, Result};
 use crate::merrill::{generate_gamma_lut, generate_tone_lut, ToneParams, ToneSettings};
 use crate::Control;
@@ -63,9 +64,9 @@ pub(crate) fn stage4_toning(gains: [f64; 3], mono: bool) -> [f64; 3] {
         return gains;
     }
     let [r, g, b] = gains.map(|v| v as f32);
-    let y = 0.114_f32.mul_add(b, 0.299_f32.mul_add(r, 0.587 * g));
-    let cb = 0.5_f32.mul_add(b, (-0.169_f32).mul_add(r, -0.331 * g));
-    let cr = b.mul_add(-0.081, r.mul_add(0.5, g * -0.419));
+    let y = 0.114_f32.fma(b, 0.299_f32.fma(r, 0.587 * g));
+    let cb = 0.5_f32.fma(b, (-0.169_f32).fma(r, -0.331 * g));
+    let cr = b.fma(-0.081, r.fma(0.5, g * -0.419));
     [y, cb, cr].map(f64::from)
 }
 
@@ -112,7 +113,7 @@ pub(crate) fn fixed_output_matrix(matrix: [f64; 9]) -> Result<[i32; 9]> {
         return Err(Error::InvalidData("invalid Merrill mono output matrix"));
     }
     Ok(std::array::from_fn(|i| {
-        let scaled = matrix[i].mul_add(4096.0, 0.5);
+        let scaled = matrix[i].fma(4096.0, 0.5);
         if i < 8 {
             scaled as i64 as i32
         } else {
@@ -225,9 +226,9 @@ impl OutputRow<'_> {
             let cb = self.gains[1] * CHROMA_SCALE;
             let cr = self.gains[2] * CHROMA_SCALE;
             out = [
-                cr.mul_add(R_CR, cb * R_CB + y) as i32,
-                cr.mul_add(G_CR, cb * G_CB + y) as i32,
-                cr.mul_add(B_CR, cb * B_CB + y) as i32,
+                cr.fma(R_CR, cb * R_CB + y) as i32,
+                cr.fma(G_CR, cb * G_CB + y) as i32,
+                cr.fma(B_CR, cb * B_CB + y) as i32,
             ];
         }
         out.map(|v| v.clamp(0, MAX) as u16)

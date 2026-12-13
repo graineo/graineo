@@ -15,7 +15,7 @@
 use eframe::egui;
 use egui::{Color32, Context, Pos2};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use crate::hdr_ui::clock;
 use crate::lr;
@@ -58,6 +58,8 @@ pub struct Info {
     pub pending: bool,
     /// the full resolution of the result shown is computed
     pub full_ready: bool,
+    /// the running job of the photo (phase, fraction of the phase, overall fraction; [`MergeStatus::job`])
+    pub job: Option<(rawdev::merged::Phase, f32, f32)>,
     /// EV of each source from the shooting data (absolute; the order of the list)
     pub source_exif_ev: Vec<Option<f64>>,
     /// number shown for each source: its place in the list of the series (frames and photos offered, by exposure),
@@ -254,7 +256,7 @@ pub fn take_change(ctx: &Context, info: &Info) -> Option<Change> {
     if c.is_some() && !info.missing.is_empty() {
         c = None;
         // (the stored recipe, not the settings of the picture shown: that may be an older state of the photo)
-        let stored = library::merge::recipe_of_file(info.file).and_then(|(r, _)| rawdev::merged::parse_settings(&r.settings).ok());
+        let stored = merge_status(info.file, &info.key, &info.base_key).stored.settings.and_then(|t| rawdev::merged::parse_settings(&t).ok());
         s.settings = hdr::Settings { auto_tone: s.settings.auto_tone, ..stored.unwrap_or_else(|| info.settings.clone()) };
         s.hidden = vec![false; s.settings.regions.len()];
         s.selected = None;
@@ -380,41 +382,6 @@ fn number(i: usize) -> String {
 
 // ─────────────────────────────────────────────── textures of the frames (list, area chooser, single exposure)
 
-/// Linear RGB (reference units) → 8-bit sRGB with a gain.
-fn to_srgb(px: &[[f32; 3]], gain: f32) -> Vec<u8> {
-    let srgb = |v: f32| -> u8 {
-        let v = (v * gain).clamp(0.0, 1.0);
-        let e = if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
-        (e * 255.0 + 0.5) as u8
-    };
-    px.iter().flat_map(|p| [srgb(p[0]), srgb(p[1]), srgb(p[2])]).collect()
-}
-
-/// A frame "as shot": its aligned values times its exposure factor, clipped like a camera (where the frame saturates
-/// the channels go to a neutral white instead of the pink of unequally clipped channels).
-fn as_shot(px: &[[f32; 3]], k: f32) -> Vec<[f32; 3]> {
-    px.iter()
-        .map(|p| {
-            let v = p.map(|c| c * k);
-            let m = v[0].max(v[1]).max(v[2]);
-            let t = ((v[1] - 0.85) / 0.12).clamp(0.0, 1.0);
-            let t = t * t * (3.0 - 2.0 * t);
-            v.map(|c| (c + t * (m - c)).min(1.0))
-        })
-        .collect()
-}
-
-/// Common gain: the median green of the merge at mid grey.
-fn gain_of(m: &hdr::Merged) -> f32 {
-    let mut g: Vec<f32> = m.px.iter().step_by(17).map(|p| p[1]).collect();
-    if g.is_empty() {
-        return 1.0;
-    }
-    let k = g.len() / 2;
-    let med = *g.select_nth_unstable_by(k, |a, b| a.total_cmp(b)).1;
-    0.18 / med.max(1e-4)
-}
-
 /// Cached textures of the frames of one merge: small thumbnails and, for the area chooser, the crops of one area.
 #[derive(Default)]
 struct Textures {
@@ -427,25 +394,85 @@ struct Textures {
 static TEXTURES: Mutex<Option<Textures>> = Mutex::new(None);
 
 /// Small pictures of the frames as shot (each with its own exposure), in the orientation of the preview data.
+/// Pictures of the frames of one merge, computed by the engine (`Job::MergeFrames`): size of the preview, the small
+/// thumbnails and, for the area chooser, the crops of one area.
+struct FramePics {
+    base_key: String,
+    n: usize,
+    preview: [usize; 2],
+    thumbs: Vec<engine::pixels::Pixels>,
+    crops: Option<([usize; 4], Vec<engine::pixels::Pixels>)>,
+}
+
+/// What the engine delivered last ([`frames_arrived`]).
+static FRAME_PICS: Mutex<Option<FramePics>> = Mutex::new(None);
+/// Wanted while drawing and not there: (base key, frames, area); sent by [`send_frame_requests`] once.
+static FRAME_ASK: Mutex<Option<(String, usize, Option<[usize; 4]>)>> = Mutex::new(None);
+/// The request on its way (nothing asked twice).
+static FRAME_SENT: Mutex<Option<(String, usize, Option<[usize; 4]>)>> = Mutex::new(None);
+
+fn ask_frames(base_key: &str, n: usize, crop: Option<[usize; 4]>) {
+    let want = (base_key.to_string(), n, crop);
+    if FRAME_SENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() != Some(&want) {
+        *FRAME_ASK.lock().unwrap_or_else(|e| e.into_inner()) = Some(want);
+    }
+}
+
+/// Each frame (interface): send the pictures of the frames asked for while drawing.
+pub(crate) fn send_frame_requests(worker: &engine::jobs::Worker<crate::photo_display::Received>) {
+    let Some((base_key, n, crop)) = FRAME_ASK.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    *FRAME_SENT.lock().unwrap_or_else(|e| e.into_inner()) = Some((base_key.clone(), n, crop));
+    worker.send(engine::jobs::Job::MergeFrames { base_key, n, crop });
+}
+
+/// Answer of `Job::MergeFrames` (`pics: None`: the frames are not in the cache).
+pub(crate) fn frames_arrived(base_key: String, n: usize, crop: Option<[usize; 4]>, pics: Option<([usize; 2], Vec<engine::pixels::Pixels>)>) {
+    let mut sent = FRAME_SENT.lock().unwrap_or_else(|e| e.into_inner());
+    if sent.as_ref() == Some(&(base_key.clone(), n, crop)) {
+        *sent = None;
+    }
+    drop(sent);
+    let Some((preview, images)) = pics else { return };
+    let mut g = FRAME_PICS.lock().unwrap_or_else(|e| e.into_inner());
+    match crop {
+        None => *g = Some(FramePics { base_key, n, preview, thumbs: images, crops: None }),
+        Some(b) => {
+            if let Some(p) = g.as_mut().filter(|p| p.base_key == base_key && p.n == n) {
+                p.crops = Some((b, images));
+            }
+        }
+    }
+}
+
+/// The engine's part of `Job::MergeFrames`: the frames of merge `base_key` as shot (common gain), as small thumbnails
+/// (`crop: None`) or cut to an area (bounds in preview pixels); with the size of the preview.
+use engine::merge_status::{MergeStatus, Stored};
+
+/// Size of the preview of the merge shown, once the engine delivered its frames (asked for when not).
+fn frames_preview(info: &Info) -> Option<[usize; 2]> {
+    let g = FRAME_PICS.lock().unwrap_or_else(|e| e.into_inner());
+    match g.as_ref().filter(|p| p.base_key == info.base_key && p.n == info.sources.len()) {
+        Some(p) => Some(p.preview),
+        None => {
+            drop(g);
+            ask_frames(&info.base_key, info.sources.len(), None);
+            None
+        }
+    }
+}
+
 fn frame_thumbs(ctx: &Context, info: &Info) -> Vec<egui::TextureHandle> {
     let mut g = TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(t) = g.as_ref().filter(|t| t.base_key == info.base_key && t.thumbs.len() == info.sources.len()) {
         return t.thumbs.clone();
     }
-    let Some((meta, frames)) = rawdev::merged::frames(&info.base_key, info.sources.len()) else { return Vec::new() };
-    let gain = frames.get(meta.summary.reference).map(|f| gain_of(f)).unwrap_or(1.0);
-    let thumbs: Vec<egui::TextureHandle> = frames
-        .iter()
-        .enumerate()
-        .map(|(i, f)| {
-            let k = meta.geometry.k.get(i).copied().unwrap_or(1.0) as f32;
-            let step = (f.w.max(f.h) / 96).max(1);
-            let (tw, th) = (f.w / step, f.h / step);
-            let small: Vec<[f32; 3]> = (0..tw * th).map(|j| f.px[(j / tw) * step * f.w + (j % tw) * step]).collect();
-            let img = egui::ColorImage::from_rgb([tw, th], &to_srgb(&as_shot(&small, k), gain));
-            ctx.load_texture(format!("hdr-frame-{i}"), img, egui::TextureOptions::LINEAR)
-        })
-        .collect();
+    let pics = FRAME_PICS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(p) = pics.as_ref().filter(|p| p.base_key == info.base_key && p.n == info.sources.len()) else {
+        drop(pics);
+        ask_frames(&info.base_key, info.sources.len(), None);
+        return Vec::new();
+    };
+    let thumbs: Vec<egui::TextureHandle> = p.thumbs.iter().enumerate().map(|(i, img)| ctx.load_texture(format!("hdr-frame-{i}"), crate::render_display::pixels_image(&img), egui::TextureOptions::LINEAR)).collect();
     *g = Some(Textures { base_key: info.base_key.clone(), thumbs: thumbs.clone(), crops: None });
     thumbs
 }
@@ -456,26 +483,21 @@ fn area_crops(ctx: &Context, info: &Info, bounds: [usize; 4]) -> Vec<egui::Textu
     if let Some((_, c)) = g.as_ref().filter(|t| t.base_key == info.base_key).and_then(|t| t.crops.as_ref()).filter(|(b, _)| *b == bounds) {
         return c.clone();
     }
-    let Some((meta, frames)) = rawdev::merged::frames(&info.base_key, info.sources.len()) else { return Vec::new() };
-    let gain = frames.get(meta.summary.reference).map(|f| gain_of(f)).unwrap_or(1.0);
-    let crops: Vec<egui::TextureHandle> = frames
-        .iter()
-        .enumerate()
-        .map(|(i, f)| {
-            let k = meta.geometry.k.get(i).copied().unwrap_or(1.0) as f32;
-            let px = hdr::regions::cut(&f.px, f.w, bounds);
-            let img = egui::ColorImage::from_rgb([bounds[2], bounds[3]], &to_srgb(&as_shot(&px, k), gain));
-            ctx.load_texture(format!("hdr-crop-{i}"), img, egui::TextureOptions::LINEAR)
-        })
-        .collect();
+    let pics = FRAME_PICS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(images) = pics.as_ref().filter(|p| p.base_key == info.base_key && p.n == info.sources.len()).and_then(|p| p.crops.as_ref()).filter(|(b, _)| *b == bounds).map(|(_, c)| c) else {
+        drop(pics);
+        ask_frames(&info.base_key, info.sources.len(), Some(bounds));
+        return Vec::new();
+    };
+    let crops: Vec<egui::TextureHandle> = images.iter().enumerate().map(|(i, img)| ctx.load_texture(format!("hdr-crop-{i}"), crate::render_display::pixels_image(&img), egui::TextureOptions::LINEAR)).collect();
     if let Some(t) = g.as_mut().filter(|t| t.base_key == info.base_key) {
         t.crops = Some((bounds, crops.clone()));
     }
     crops
 }
 
-/// One exposure developed with the photo's settings, for "hold to look" (rendered in the background, once per base,
-/// frame and settings).
+/// One exposure developed with the photo's settings, for "hold to look" (rendered in the engine, `Job::MergePeek`,
+/// once per base, frame and settings).
 struct Peek {
     key: (String, usize, u64),
     tex: Option<egui::TextureHandle>,
@@ -492,8 +514,20 @@ fn settings_hash(s: &crate::Settings) -> u64 {
     h.finish()
 }
 
-/// The developed single exposure `i` of the open merged photo (`None` while it is rendered).
-fn peek_texture_for(ctx: &Context, doc: &Arc<rawdev::RawDoc>, base_key: &str, n: usize, i: usize, settings: &crate::Settings) -> Option<egui::TextureId> {
+/// Answer of `Job::MergePeek` (`image: None`: not rendered).
+pub(crate) fn peek_arrived(base_key: String, i: usize, settings: u64, image: Option<engine::pixels::Pixels>) {
+    let k = (base_key, i, settings);
+    let mut g = PEEK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = g.as_mut() {
+        if p.key == k {
+            p.image = image.map(|im| crate::render_display::pixels_image(&im));
+        }
+        p.busy = false;
+    }
+}
+
+/// The developed single exposure `i` of the open merged photo `id` (`None` while it is rendered).
+fn peek_texture_for(ctx: &Context, worker: &engine::jobs::Worker<crate::photo_display::Received>, id: engine::DocId, base_key: &str, n: usize, i: usize, settings: &crate::Settings) -> Option<egui::TextureId> {
     let k = (base_key.to_string(), i, settings_hash(settings));
     let mut g = PEEK.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(p) = g.as_mut().filter(|p| p.key == k) {
@@ -510,36 +544,16 @@ fn peek_texture_for(ctx: &Context, doc: &Arc<rawdev::RawDoc>, base_key: &str, n:
         return None;
     }
     *g = Some(Peek { key: k.clone(), tex: None, image: None, busy: true });
-    let (doc, base_key, settings, ctx2) = (doc.clone(), base_key.to_string(), settings.clone(), ctx.clone());
-    std::thread::spawn(move || {
-        let img = (|| {
-            let (meta, frames) = rawdev::merged::frames(&base_key, n)?;
-            let f = frames.get(i)?;
-            let kf = meta.geometry.k.get(i).copied().unwrap_or(1.0) as f32;
-            // as shot: the frame's own exposure relative to the reference white
-            let shot = hdr::Merged { px: as_shot(&f.px, kf), w: f.w, h: f.h, noise: f.noise };
-            let m = doc.merged.as_ref()?;
-            let d = doc.with_merged(Some(&shot), None, m.source.clone(), m.meta.clone());
-            let img = d.render_preview(&settings);
-            Some(egui::ColorImage::from_rgb([img.width, img.height], &img.to_rgb8()))
-        })();
-        let mut g = PEEK.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(p) = g.as_mut() {
-            if p.key == k {
-                p.image = img;
-            }
-            p.busy = false;
-        }
-        ctx2.request_repaint();
-    });
+    drop(g);
+    worker.send(engine::jobs::Job::MergePeek { id, base_key: k.0, n, i, settings: settings.clone(), settings_hash: k.2 });
     None
 }
 
 /// The single exposure held down in the list: texture to draw instead of the merge.
-pub fn peek_texture(ctx: &Context, doc: &Arc<rawdev::RawDoc>, info: &Info, settings: &crate::Settings) -> Option<egui::TextureId> {
+pub fn peek_texture(ctx: &Context, worker: &engine::jobs::Worker<crate::photo_display::Received>, id: engine::DocId, info: &Info, settings: &crate::Settings) -> Option<egui::TextureId> {
     let s = state(ctx);
     let i = s.peek.filter(|_| s.open && s.file == info.file)?;
-    peek_texture_for(ctx, doc, &info.base_key, info.sources.len(), i, settings)
+    peek_texture_for(ctx, worker, id, &info.base_key, info.sources.len(), i, settings)
 }
 
 /// Label of the info box while a single exposure is shown ("AUFNAHME 03 · +1,3 EV · nicht das HDR").
@@ -551,52 +565,49 @@ pub fn peek_label(ctx: &Context, info: &Info) -> Option<String> {
 }
 
 /// Sharp crops of the single exposures for the part of the photo on screen (zoomed in): rendered ahead for every
-/// frame while the tool is open and the view rests, so holding a frame shows it at once at full resolution, developed
-/// and aligned like the merge.
+/// frame while the tool is open and the view rests (`Job::MergePeekDetail` in the engine), so holding a frame shows it
+/// at once at full resolution, developed and aligned like the merge.
 struct PeekDetail {
     /// base, settings, region (x, y, w, h in source pixels, with a margin for small pans)
     key: (String, u64, [usize; 4]),
     images: Vec<Option<egui::ColorImage>>,
     tex: Vec<Option<egui::TextureHandle>>,
     busy: bool,
-    cancel: Arc<std::sync::atomic::AtomicBool>,
+    /// the job's ticket ([`PEEK_TICKET`])
+    ticket: u64,
 }
 
 static PEEK_DETAIL: Mutex<Option<PeekDetail>> = Mutex::new(None);
-/// Frame held down now (−1: none), for the order of rendering ahead.
-static HELD: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(-1);
+/// Ticket of the newest `Job::MergePeekDetail` (the interface's series; each job carries it as
+/// [`engine::live::Latest`]): an older one stops before its next frame.
+static PEEK_TICKET: std::sync::LazyLock<engine::live::Counter> = std::sync::LazyLock::new(Default::default);
+/// Frame held down now, for the order of rendering ahead (the interface sets it, the running job follows it).
+static HELD: std::sync::LazyLock<engine::live::Choice> = std::sync::LazyLock::new(Default::default);
+
+/// A new ticket of the crop series.
+fn next_ticket() -> engine::live::Latest {
+    let t = PEEK_TICKET.bump();
+    engine::live::Latest::new(t, PEEK_TICKET.clone())
+}
 /// When a frame was pressed (time until it is sharp, for the log).
-static PEEK_SINCE: Mutex<Option<(usize, std::time::Instant)>> = Mutex::new(None);
+static PEEK_SINCE: Mutex<Option<(usize, sysdirs::clock::Instant)>> = Mutex::new(None);
 
 fn contains(outer: [usize; 4], inner: [usize; 4]) -> bool {
     inner[0] >= outer[0] && inner[1] >= outer[1] && inner[0] + inner[2] <= outer[0] + outer[2] && inner[1] + inner[3] <= outer[1] + outer[3]
 }
 
-/// One frame at full resolution for `region`: the merge's full resolution with the frame (as shot) pasted over the
-/// region and a margin, developed like the merge (lens correction, noise reduction and sharpening need the whole image).
-fn render_frame_region(doc: &rawdev::RawDoc, i: usize, region: [usize; 4], settings: &crate::Settings, preview: &hdr::Merged, k: f32) -> Option<develop::Rgb16> {
-    let m = doc.merged.as_ref()?;
-    let base = doc.full_base().ok()?;
-    let (w, h) = (base.w, base.h);
-    let margin = 256;
-    let x0 = region[0].saturating_sub(margin);
-    let y0 = region[1].saturating_sub(margin);
-    let x1 = (region[0] + region[2] + margin).min(w);
-    let y1 = (region[1] + region[3] + margin).min(h);
-    let rect = [x0, y0, x1 - x0, y1 - y0];
-    let patch = as_shot(&rawdev::merged::frame_patch(&m.source, i, rect)?, k);
-    let mut px = base.px.clone();
-    for y in 0..rect[3] {
-        for x in 0..rect[2] {
-            let v = patch[y * rect[2] + x];
-            if v[0].is_finite() && v[1].is_finite() && v[2].is_finite() {
-                px[(y0 + y) * w + x0 + x] = v;
+/// Answer of `Job::MergePeekDetail`: frame `i` done, or the job ended (`frame: None`).
+pub(crate) fn peek_detail_arrived(ticket: u64, frame: Option<(usize, Option<engine::pixels::Pixels>)>) {
+    let mut g = PEEK_DETAIL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(p) = g.as_mut().filter(|p| p.ticket == ticket) else { return };
+    match frame {
+        Some((i, img)) => {
+            if let Some(slot) = p.images.get_mut(i) {
+                *slot = img.map(|im| crate::render_display::pixels_image(&im));
             }
         }
+        None => p.busy = false,
     }
-    let full = hdr::Merged { px, w, h, noise: preview.noise };
-    let d = doc.with_merged(Some(preview), Some(&full), m.source.clone(), m.meta.clone());
-    d.render_region(settings, region).ok()
 }
 
 /// The part of the source on screen (x, y, w, h in source pixels).
@@ -614,9 +625,9 @@ pub fn visible_region(rect: egui::Rect, avail: egui::Rect, frame: &crate::Frame,
 /// Each frame while zoomed in: the sharp crop of the held frame (texture and its region) when it is there; the crops of
 /// all frames are rendered ahead once the view rests (`resting`).
 #[allow(clippy::too_many_arguments)]
-pub fn peek_detail(ctx: &Context, doc: &Arc<rawdev::RawDoc>, info: &Info, settings: &crate::Settings, region: [usize; 4], full: [usize; 2], resting: bool) -> Option<(egui::TextureId, [usize; 4])> {
+pub fn peek_detail(ctx: &Context, worker: &engine::jobs::Worker<crate::photo_display::Received>, id: engine::DocId, info: &Info, settings: &crate::Settings, region: [usize; 4], full: [usize; 2], resting: bool) -> Option<(egui::TextureId, [usize; 4])> {
     let st = state(ctx);
-    HELD.store(st.peek.map_or(-1, |p| p as i64), std::sync::atomic::Ordering::Relaxed);
+    HELD.set(st.peek);
     if !st.open || st.file != info.file || info.pending {
         return None;
     }
@@ -624,47 +635,16 @@ pub fn peek_detail(ctx: &Context, doc: &Arc<rawdev::RawDoc>, info: &Info, settin
     let mut g = PEEK_DETAIL.lock().unwrap_or_else(|e| e.into_inner());
     let fits = g.as_ref().is_some_and(|p| p.key.0 == info.base_key && p.key.1 == sh && contains(p.key.2, region));
     if !fits && resting {
-        if let Some(p) = g.as_ref() {
-            p.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
         // a quarter more on every side: small pans stay sharp
         let (mx, my) = (region[2] / 4, region[3] / 4);
         let x0 = region[0].saturating_sub(mx);
         let y0 = region[1].saturating_sub(my);
         let r = [x0, y0, (region[0] + region[2] + mx).min(full[0]) - x0, (region[1] + region[3] + my).min(full[1]) - y0];
         let n = info.sources.len();
-        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        *g = Some(PeekDetail { key: (info.base_key.clone(), sh, r), images: vec![None; n], tex: vec![None; n], busy: true, cancel: cancel.clone() });
-        let (doc, base_key, settings, ctx2) = (doc.clone(), info.base_key.clone(), settings.clone(), ctx.clone());
-        let first = st.peek;
-        std::thread::spawn(move || {
-            library::platform::set_priority(library::platform::Priority::Utility);
-            let Some((meta, frames)) = rawdev::merged::frames(&base_key, n) else { return };
-            // the frame held now first (also one pressed meanwhile), then the others in order
-            let _ = first;
-            let mut done = vec![false; n];
-            while let Some(i) = {
-                let held = HELD.load(std::sync::atomic::Ordering::Relaxed);
-                if held >= 0 && (held as usize) < n && !done[held as usize] { Some(held as usize) } else { done.iter().position(|d| !d) }
-            } {
-                done[i] = true;
-                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                    return;
-                }
-                let k = meta.geometry.k.get(i).copied().unwrap_or(1.0) as f32;
-                let pv = hdr::Merged { px: as_shot(&frames[i].px, k), w: frames[i].w, h: frames[i].h, noise: frames[i].noise };
-                let t = std::time::Instant::now();
-                let img = render_frame_region(&doc, i, r, &settings, &pv, k);
-                crate::log(&format!("hdr: frame {i} at full resolution {}×{} in {:.0} ms", r[2], r[3], t.elapsed().as_secs_f64() * 1000.0));
-                let mut g = PEEK_DETAIL.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(p) = g.as_mut().filter(|p| Arc::ptr_eq(&p.cancel, &cancel)) else { return };
-                p.images[i] = img.map(|im| egui::ColorImage::from_rgb([im.width, im.height], &im.to_rgb8_dithered()));
-                ctx2.request_repaint();
-            }
-            if let Some(p) = PEEK_DETAIL.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|p| Arc::ptr_eq(&p.cancel, &cancel)) {
-                p.busy = false;
-            }
-        });
+        // (a newer ticket stops the job of the old region before its next frame)
+        let ticket = next_ticket();
+        *g = Some(PeekDetail { key: (info.base_key.clone(), sh, r), images: vec![None; n], tex: vec![None; n], busy: true, ticket: ticket.key() });
+        worker.send(engine::jobs::Job::MergePeekDetail { id, base_key: info.base_key.clone(), n, region: r, settings: settings.clone(), ticket, held: HELD.clone() });
     }
     let p = g.as_mut().filter(|p| p.key.0 == info.base_key && p.key.1 == sh)?;
     let i = st.peek?;
@@ -675,7 +655,7 @@ pub fn peek_detail(ctx: &Context, doc: &Arc<rawdev::RawDoc>, info: &Info, settin
     match p.tex.get(i).and_then(|t| t.as_ref()) {
         Some(t) => {
             if let Some((f, t0)) = PEEK_SINCE.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                crate::log(&format!("hdr: held frame {f} sharp after {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0));
+                engine::log(&format!("hdr: held frame {f} sharp after {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0));
             }
             Some((t.id(), r))
         }
@@ -693,7 +673,7 @@ const ROW_H: f32 = 34.0;
 /// What is known about the reachability of the sources of the merged photo shown: (file, sources, names of the missing
 /// ones, when looked up, a lookup is on its way).
 #[allow(clippy::type_complexity)]
-static MISSING: Mutex<Option<(i64, Vec<PathBuf>, Vec<String>, std::time::Instant, bool)>> = Mutex::new(None);
+static MISSING: Mutex<Option<(i64, Vec<PathBuf>, Vec<String>, sysdirs::clock::Instant, bool)>> = Mutex::new(None);
 
 /// Names of the sources of a merged photo that are not reachable now. Asked while drawing, and a source on a network
 /// drive can take long to answer: looked up at once only the first time for a photo, afterwards every two seconds
@@ -708,17 +688,17 @@ fn missing_names(file: i64, sources: &[PathBuf]) -> Vec<String> {
     match g.as_mut().filter(|m| m.0 == file && m.1 == sources) {
         None => {
             let names = look(sources);
-            *g = Some((file, sources.to_vec(), names.clone(), std::time::Instant::now(), false));
+            *g = Some((file, sources.to_vec(), names.clone(), sysdirs::clock::Instant::now(), false));
             names
         }
         Some(m) => {
             if !m.4 && m.3.elapsed() > std::time::Duration::from_secs(2) {
                 m.4 = true;
                 let sources = sources.to_vec();
-                std::thread::spawn(move || {
+                sysdirs::thread::spawn(move || {
                     let names = library::merge::missing_sources(&sources).iter().map(|p| p.file_name().unwrap_or_default().to_string_lossy().to_string()).collect();
                     if let Some(m) = MISSING.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|m| m.0 == file && m.1 == sources) {
-                        *m = (file, sources, names, std::time::Instant::now(), false);
+                        *m = (file, sources, names, sysdirs::clock::Instant::now(), false);
                     }
                 });
             }
@@ -733,10 +713,9 @@ fn status_line(info: &Info) -> (String, Option<i64>) {
     if crate::hdr_ui::cancelling(info.file) {
         return (crate::tr("Wird abgebrochen …").to_string(), None);
     }
-    let job = rawdev::merged::jobs().into_iter().find(|j| j.file == info.file);
-    match job {
-        Some(j) if j.phase == rawdev::merged::Phase::Full && !info.pending => (crate::trf!("Vorschau aktuell · volle Auflösung {p} %", p = (j.fraction * 100.0).floor() as u32), Some(j.file)),
-        Some(j) => (crate::trf!("Wird zusammengefügt … {p} %", p = (j.overall() * 100.0).floor() as u32), Some(j.file)),
+    match info.job {
+        Some((phase, fraction, _)) if phase == rawdev::merged::Phase::Full && !info.pending => (crate::trf!("Vorschau aktuell · volle Auflösung {p} %", p = (fraction * 100.0).floor() as u32), Some(info.file)),
+        Some((_, _, overall)) => (crate::trf!("Wird zusammengefügt … {p} %", p = (overall * 100.0).floor() as u32), Some(info.file)),
         // its job waits behind another merge (a batch, another photo): said so, and "Abbrechen" takes it out at once
         None if crate::hdr_ui::waits(info.file) => (crate::tr("Wartet – eine andere Berechnung läuft noch").to_string(), Some(info.file)),
         // a job is about to start (its change is stored, its thread not computing yet): never "Aktuell" meanwhile
@@ -897,10 +876,10 @@ pub fn panel(ui: &mut egui::Ui, info: &Info) -> Option<i64> {
             ("fine", _) => test_fine = true,
             // like the tick: only while the list and the recipe belong together
             ("leave", Some(i)) if info.in_step && i < n => {
-                crate::log(&format!("hdr test: frame row {i} left out"));
+                engine::log(&format!("hdr test: frame row {i} left out"));
                 leave_out = Some(i);
             }
-            ("leave", Some(i)) => crate::log(&format!("hdr test: frame row {i} not left out (frames locked: {})", !info.in_step)),
+            ("leave", Some(i)) => engine::log(&format!("hdr test: frame row {i} not left out (frames locked: {})", !info.in_step)),
             // the star of a frame, the tick of a photo offered, a photo dropped on the list: same lock as the clicks
             ("reference", Some(i)) if info.in_step && i < n && i != reference => new_reference = Some(i),
             ("take", Some(j)) if info.in_step => take_in = info.candidates.get(j).map(|c| c.file),
@@ -927,7 +906,7 @@ pub fn panel(ui: &mut egui::Ui, info: &Info) -> Option<i64> {
         }
         ctx.request_repaint();
     }
-    if crate::env::var_os("GRAINEO_HDR_TEST").is_some() {
+    if engine::env::var_os("GRAINEO_HDR_TEST").is_some() {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
     for row in list_order(&src_ev, &cand_ev) {
@@ -982,7 +961,7 @@ pub fn panel(ui: &mut egui::Ui, info: &Info) -> Option<i64> {
     let before_peek = s.peek;
     s.peek = if down { held.or(s.peek) } else { None };
     if let (None, Some(i)) = (before_peek, s.peek) {
-        *PEEK_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = Some((i, std::time::Instant::now()));
+        *PEEK_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = Some((i, sysdirs::clock::Instant::now()));
     }
 
     // ── BEWEGUNG, AUSGABE, Ausrichten
@@ -993,7 +972,7 @@ pub fn panel(ui: &mut egui::Ui, info: &Info) -> Option<i64> {
     ui.add_space(6.0);
     lr::choice_tips(ui, "Bewegung", &mut s.settings.ghost, &levels, &tips, "");
     if test_fine {
-        crate::log("hdr test: Bewegung → Fein");
+        engine::log("hdr test: Bewegung → Fein");
         s.settings.ghost = Level::Fine;
     }
     if let Some(g) = test.ghost {
@@ -1167,6 +1146,7 @@ mod tests {
             warnings: Vec::new(),
             pending: false,
             full_ready: true,
+            job: None,
             source_exif_ev: Vec::new(),
             numbers: Vec::new(),
             candidates: Vec::new(),
@@ -1427,26 +1407,26 @@ fn outline_cached(area: &hdr::regions::Area, aspect: f32) -> Vec<[[f32; 2]; 2]> 
 
 /// Motion plane of the open merge as a texture (magenta veil), once per base.
 static MOTION: Mutex<Option<(String, Option<egui::TextureHandle>)>> = Mutex::new(None);
+/// Motion plane of a base as delivered with the merge's state ([`MergeStatus::motion`]; `None` inside: it has none).
+static MOTION_PLANE: Mutex<Option<(String, Option<(Vec<f32>, usize, usize)>)>> = Mutex::new(None);
 
 fn motion_texture(ctx: &Context, base_key: &str) -> Option<egui::TextureId> {
     let mut g = MOTION.lock().unwrap_or_else(|e| e.into_inner());
     if g.as_ref().is_none_or(|(k, _)| k != base_key) {
-        let tex = rawdev::merged::motion(base_key).map(|(m, w, h)| {
+        // not delivered yet (still computing, or the state is on its way): asked again later
+        let plane = MOTION_PLANE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(k, _)| k == base_key).map(|(_, p)| p.clone())?;
+        let tex = plane.map(|(m, w, h)| {
             let px: Vec<Color32> = m.iter().map(|v| Color32::from_rgba_unmultiplied(0xe0, 0x30, 0xc0, (v.clamp(0.0, 1.0) * 120.0) as u8)).collect();
             ctx.load_texture("hdr-motion", egui::ColorImage { size: [w, h], source_size: egui::vec2(w as f32, h as f32), pixels: px }, egui::TextureOptions::LINEAR)
         });
-        // not there yet (still computing): asked again later
-        if tex.is_none() && rawdev::merged::read_base_meta(base_key).is_none() {
-            return None;
-        }
         *g = Some((base_key.to_string(), tex));
     }
     g.as_ref().and_then(|(_, t)| t.as_ref().map(|t| t.id()))
 }
 
-/// Number of places with detected motion of the open merge, for the label over the photo.
+/// Label over the photo when the open merge detected motion.
 fn motion_label(base_key: &str) -> Option<String> {
-    rawdev::merged::motion(base_key).map(|_| crate::tr("Erkannte Bewegung").to_string())
+    MOTION.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(k, t)| k == base_key && t.is_some()).map(|_| crate::tr("Erkannte Bewegung").to_string())
 }
 
 /// Painting and the overlays in the image: detected motion, the areas and the brush, the chooser of the selected area.
@@ -1523,8 +1503,7 @@ pub fn overlay(ui: &egui::Ui, resp: &egui::Response, painter: &egui::Painter, re
     let dialog_open = ctx.memory(|m| m.top_modal_layer().is_some());
     if let Some(i) = s.selected.filter(|i| *i < s.settings.regions.len() && !dialog_open) {
         let a = s.settings.regions[i].clone();
-        if let (Some(b), Some((meta, _))) = (a.bounds(aspect), rawdev::merged::frames(&info.base_key, info.sources.len())) {
-            let [pw, ph] = meta.preview;
+        if let (Some(b), Some([pw, ph])) = (a.bounds(aspect), frames_preview(info)) {
             let px = |v: f32, n: usize| ((v * n as f32) as usize).min(n.saturating_sub(1));
             let (x0, y0) = (px(b[0], pw), px(b[1], ph));
             let (x1, y1) = (px(b[2], pw).max(x0 + 1), px(b[3], ph).max(y0 + 1));
@@ -1636,7 +1615,7 @@ impl crate::App {
     pub(crate) fn merge_info(&self) -> Option<Info> {
         let mut info = self.merge_info_plain()?;
         // (looked up in the library twice a second at most: this is asked several times per frame)
-        type Cached = (i64, Vec<i64>, Vec<PathBuf>, bool, std::time::Instant, Vec<i64>, Vec<Option<f64>>, Vec<usize>);
+        type Cached = (i64, Vec<i64>, Vec<PathBuf>, bool, sysdirs::clock::Instant, Vec<i64>, Vec<Option<f64>>, Vec<usize>);
         static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
         if let Some((.., list, ev, nums)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|c| c.0 == info.file && c.1 == info.source_files && c.2 == info.sources && c.3 == info.in_step && clock::since(c.4) < std::time::Duration::from_millis(500)) {
             info.list_files = list.clone();
@@ -1658,11 +1637,12 @@ impl crate::App {
 
     fn merge_info_plain(&self) -> Option<Info> {
         let c = self.current.as_ref()?;
-        let m = c.loaded.previews.foreign.as_ref()?.merged.as_ref()?;
+        let m = c.loaded.facts.as_ref()?.merged.as_ref()?;
         let wanted = crate::hdr_ui::wanted(m.source.file);
-        let busy = rawdev::merged::jobs().iter().any(|j| j.file == m.source.file) || crate::hdr_ui::job_alive(m.source.file) || wanted.as_ref().is_some_and(|w| w.key != m.source.key) || change_just_made();
+        let status = merge_status(m.source.file, &m.source.key, &wanted.as_ref().map_or_else(|| m.source.base_key.clone(), |w| w.base_key.clone()));
+        let busy = status.job.is_some() || crate::hdr_ui::job_alive(m.source.file) || wanted.as_ref().is_some_and(|w| w.key != m.source.key) || change_just_made();
         let base_key = wanted.map_or_else(|| m.source.base_key.clone(), |w| w.base_key);
-        let stored = merge_files(m.source.file);
+        let stored = status.stored.clone();
         let sent = sources_on_their_way(m.source.file, &stored.ids);
         // the picture shown is the result of the stored recipe: its frames are where the library has them now. The
         // paths of the document were read when it opened – a source renamed meanwhile (or renamed back before a start
@@ -1683,7 +1663,8 @@ impl crate::App {
             tone_now: self.entries.get(c.index).map(|e| crate::hdr_auto::tone_of(&e.settings)).unwrap_or_default(),
             warnings: m.meta.summary.warnings.clone(),
             pending: m.pending,
-            full_ready: rawdev::merged::cached(&m.source.key),
+            full_ready: status.full_cached,
+            job: status.job,
             source_exif_ev: Vec::new(),
             numbers: Vec::new(),
             candidates: Vec::new(),
@@ -1694,7 +1675,7 @@ impl crate::App {
             // (a result the user cancelled counts as well: it is not started again by itself either)
             failed: stored.key.as_ref().filter(|_| !busy).and_then(|k| {
                 // (also with the preview in place: the full resolution of a stopped result is not merged by itself)
-                crate::hdr_ui::failed_reason(m.source.file, k).or_else(|| (crate::hdr_ui::stopped(m.source.file, k) && (m.pending || !rawdev::merged::cached(k))).then(|| crate::tr("die Berechnung wurde abgebrochen").to_string()))
+                crate::hdr_ui::failed_reason(m.source.file, k).or_else(|| (crate::hdr_ui::stopped(m.source.file, k) && (m.pending || !status.stored_full_cached)).then(|| crate::tr("die Berechnung wurde abgebrochen").to_string()))
             }),
             stored_key: stored.key.clone(),
             created: stored.created,
@@ -1761,7 +1742,7 @@ impl crate::App {
             crate::hdr_live::say(&why);
             return;
         }
-        let ctx = self.worker.ctx().clone();
+        let ctx = self.egui_ctx.clone();
         let mut s = sync(&ctx, info);
         let mut st = s.settings.clone();
         st.reference = Some(st.reference.unwrap_or(info.reference));
@@ -1792,7 +1773,7 @@ impl crate::App {
         let Some(info) = self.merge_info() else { return };
         for what in std::mem::take(&mut *TEST_FOR_APP.lock().unwrap_or_else(|e| e.into_inner())) {
             if what == "remove" {
-                crate::log("hdr test: HDR entfernen (Quellen bleiben)");
+                engine::log("hdr test: HDR entfernen (Quellen bleiben)");
                 let mut actions = Vec::new();
                 self.lib.remove_merge(info.file, &mut actions);
             }
@@ -1835,11 +1816,11 @@ fn test_actions() -> Vec<(String, Option<usize>)> {
             return queued;
         }
     }
-    static PLAN: Mutex<Option<(std::time::Instant, Vec<(f32, String, Option<usize>)>)>> = Mutex::new(None);
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    static PLAN: Mutex<Option<(sysdirs::clock::Instant, Vec<(f32, String, Option<usize>)>)>> = Mutex::new(None);
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return Vec::new();
     }
-    let Ok(spec) = crate::env::var("GRAINEO_HDR_TEST") else { return Vec::new() };
+    let Ok(spec) = engine::env::var("GRAINEO_HDR_TEST") else { return Vec::new() };
     let mut g = PLAN.lock().unwrap_or_else(|e| e.into_inner());
     let (start, plan) = g.get_or_insert_with(|| {
         let plan = spec
@@ -1850,7 +1831,7 @@ fn test_actions() -> Vec<(String, Option<usize>)> {
                 Some((at.parse().ok()?, name.to_string(), arg))
             })
             .collect();
-        (std::time::Instant::now(), plan)
+        (sysdirs::clock::Instant::now(), plan)
     });
     let now = start.elapsed().as_secs_f32();
     let (due, later): (Vec<_>, Vec<_>) = std::mem::take(plan).into_iter().partition(|a| a.0 <= now);
@@ -1890,7 +1871,11 @@ pub(crate) fn test_new_session() {
     TEST_QUEUE.lock().unwrap_or_else(|e| e.into_inner()).clear();
     TEST_FOR_APP.lock().unwrap_or_else(|e| e.into_inner()).clear();
     *CHANGED_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    *STORED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *STATUS_SENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *STATUS_ASK.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *STATUS_ASKED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    crate::merge_jobs::arrived(Vec::new());
     *SENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
@@ -1912,42 +1897,96 @@ pub(crate) fn test_status(info: &Info) -> (String, bool) {
 static TEST_FOR_APP: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// When the last change of a recipe went out (it is stored and its job started a moment later).
-static CHANGED_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+static CHANGED_AT: Mutex<Option<sysdirs::clock::Instant>> = Mutex::new(None);
 
 /// A change went out just now: its job is about to start (the photo is not "out of date" for that moment).
 fn change_just_made() -> bool {
     CHANGED_AT.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| clock::since(t) < std::time::Duration::from_secs(3))
 }
 
-/// The stored recipe of a merged photo as the tool needs it.
-#[derive(Clone, Default)]
-struct Stored {
-    /// library files of the sources (recipe order)
-    ids: Vec<i64>,
-    /// their paths now (same order)
-    paths: Vec<PathBuf>,
-    /// cache key of the stored recipe
-    key: Option<String>,
-    /// when the recipe was created
-    created: i64,
-}
+/// What a request asks: photo, keys, motion wanted, revision (photo -1: only the running jobs, no tool shown).
+type StatusAsk = (i64, String, String, bool, u64);
 
-static STORED: Mutex<Option<(i64, std::time::Instant, Stored)>> = Mutex::new(None);
+/// The last state delivered, the request of the tool drawn last (with its time), the request on its way (with its
+/// time) and what was asked last together with the engine's merge stand it was asked under.
+static STATUS: Mutex<Option<MergeStatus>> = Mutex::new(None);
+static STATUS_ASK: Mutex<Option<(StatusAsk, sysdirs::clock::Instant)>> = Mutex::new(None);
+static STATUS_SENT: Mutex<Option<sysdirs::clock::Instant>> = Mutex::new(None);
+static STATUS_ASKED: Mutex<Option<(u32, StatusAsk, sysdirs::clock::Instant)>> = Mutex::new(None);
+/// Counts [`recipe_changed`].
+static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// The stored recipe of a merged photo (read at most twice a second; at once after a change of the frames).
-fn merge_files(file: i64) -> Stored {
-    let mut g = STORED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((f, t, v)) = g.as_ref() {
-        if *f == file && clock::since(*t) < std::time::Duration::from_millis(500) {
-            return v.clone();
+/// The state of merge `file` as last delivered (asking for a new one): never older than the last [`recipe_changed`]
+/// for the recipe, and only for this photo and keys.
+fn merge_status(file: i64, key: &str, base_key: &str) -> MergeStatus {
+    let need_motion = MOTION_PLANE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_none_or(|(k, _)| k != base_key);
+    let revision = REVISION.load(std::sync::atomic::Ordering::SeqCst);
+    *STATUS_ASK.lock().unwrap_or_else(|e| e.into_inner()) = Some(((file, key.to_string(), base_key.to_string(), need_motion, revision), clock::now()));
+    let g = STATUS.lock().unwrap_or_else(|e| e.into_inner());
+    match g.as_ref().filter(|s| s.file == file) {
+        Some(s) => {
+            let mut s = s.clone();
+            if s.revision != revision {
+                s.stored = Stored::default();
+                s.stored_full_cached = false;
+            }
+            if s.key != key {
+                s.full_cached = false;
+            }
+            s
         }
+        None => MergeStatus { file, key: key.to_string(), base_key: base_key.to_string(), ..Default::default() },
     }
-    let v = library::merge::recipe_of_file(file)
-        .map(|(r, paths)| Stored { ids: r.sources.iter().map(|s| s.file).collect(), paths, key: library::merge::keys_for(file, &[&r.settings]).and_then(|mut k| k.pop()), created: r.created })
-        .unwrap_or_default();
-    *g = Some((file, clock::now(), v.clone()));
-    v
 }
+
+/// Each frame (interface): ask the engine for the merge state only when something changed – the engine's merge stand
+/// ([`engine::link::EngineLink::merge_stand`]: a job started, moved on, ended, a cache file came or went), the
+/// recipe revision or what the tool shows. One request on its way at a time; one lost on the way is given up after two
+/// seconds. Without the tool drawn (in the last second) only the running jobs are asked for ([`crate::merge_jobs`]).
+pub(crate) fn send_status_request(worker: &engine::jobs::Worker<crate::photo_display::Received>) {
+    let mut sent = STATUS_SENT.lock().unwrap_or_else(|e| e.into_inner());
+    if sent.is_some_and(|t| clock::since(t) < std::time::Duration::from_secs(2)) {
+        return;
+    }
+    let mut asked = STATUS_ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    if sent.take().is_some() {
+        // lost on the way: ask again
+        *asked = None;
+    }
+    let revision = REVISION.load(std::sync::atomic::Ordering::SeqCst);
+    let ask = STATUS_ASK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|(_, t)| clock::since(*t) < std::time::Duration::from_secs(1))
+        .map(|(a, _)| a.clone())
+        .unwrap_or_else(|| (-1, String::new(), String::new(), false, revision));
+    let now = (worker.merge_stand(), ask);
+    // the stored recipe also follows the library (a source renamed, the library catching up with a file), which has no
+    // stand of its own: while the tool is shown the same request is refreshed once a second
+    let refresh = now.1 .0 >= 0 && asked.as_ref().is_some_and(|a| clock::since(a.2) >= std::time::Duration::from_secs(1));
+    if asked.as_ref().is_some_and(|a| a.0 == now.0 && a.1 == now.1) && !refresh {
+        return;
+    }
+    let (file, key, base_key, motion, revision) = now.1.clone();
+    *asked = Some((now.0, now.1, clock::now()));
+    *sent = Some(clock::now());
+    worker.send(engine::jobs::Job::MergeStatus { file, key, base_key, motion, revision });
+}
+
+/// Answer of `Job::MergeStatus`.
+pub(crate) fn status_arrived(s: Box<MergeStatus>) {
+    *STATUS_SENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    crate::merge_jobs::arrived(s.jobs.clone());
+    if s.file < 0 {
+        return;
+    }
+    if let Some(m) = s.motion.clone() {
+        *MOTION_PLANE.lock().unwrap_or_else(|e| e.into_inner()) = Some((s.base_key.clone(), m));
+    }
+    *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(*s);
+}
+
 
 /// The change that went out arrived: its job took over, or it could not be stored. From here on the jobs and what is
 /// wanted say whether something is on its way (the three seconds of [`change_just_made`] only bridge the way there).
@@ -1959,17 +1998,17 @@ pub(crate) fn change_arrived() {
 /// Without this a change followed at once by its cancel left the tool comparing the picture with the recipe from
 /// before the change.
 pub(crate) fn recipe_changed() {
-    *STORED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    REVISION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// A new list of frames on its way into the recipe (written in the background): (photo, list, since).
-static SENT: Mutex<Option<(i64, Vec<i64>, std::time::Instant)>> = Mutex::new(None);
+static SENT: Mutex<Option<(i64, Vec<i64>, sysdirs::clock::Instant)>> = Mutex::new(None);
 
 /// A change of the frames goes out: until the recipe holds this list the frames cannot be changed again (the list on
 /// screen and the recipe would not belong together), and the recipe is read anew at once.
 fn sources_sent(file: i64, files: &[i64]) {
     *SENT.lock().unwrap_or_else(|e| e.into_inner()) = Some((file, files.to_vec(), clock::now()));
-    *STORED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    recipe_changed();
 }
 
 /// The list still on its way for `file` (`None`: the recipe holds it, or the change did not arrive within a few
@@ -1981,7 +2020,136 @@ fn sources_on_their_way(file: i64, stored: &[i64]) -> Option<Vec<i64>> {
         *g = None;
         return None;
     }
-    // the recipe is read again right away, not from the half second kept
-    *STORED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    // (the engine reads the recipe anew with every state the tool asks for)
     Some(list.clone())
+}
+
+#[cfg(test)]
+mod job_tests {
+    use super::*;
+    use engine::hdr_frames::{as_shot, gain_of, render_frame_region, to_srgb};
+
+    /// The single exposure (`Job::MergePeek`) and the sharp crops of every frame (`Job::MergePeekDetail`) rendered in
+    /// the engine (document from the register) equal the former renders in the interface's own threads, and the
+    /// pictures cross as plain data. A synthetic bracket of three tiny DNGs, merged into the cache first.
+    #[test]
+    fn peek_jobs_equal_former_renders() {
+        let dir = sysdirs::temp_dir().join(format!("graineo-hdr-peek-job-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
+        let sources: Vec<PathBuf> = (0..3).map(|i| dir.join(format!("P{i:04}.dng"))).collect();
+        for (i, p) in sources.iter().enumerate() {
+            let ev = i as f64 - 1.0;
+            crate::library_ui::library_hdr::stress::tiny_dng(p, 2f64.powf(ev), 0.01 * 2f64.powf(ev), 20 + i as u32, 7 + i as u64);
+        }
+        let tag = sysdirs::process::id();
+        let src = rawdev::merged::MergedSource::new(4242, sources.clone(), hdr::Settings::default(), format!("peek-test-{tag}"), format!("peek-test-base-{tag}"));
+        let meta = rawdev::merged::compute(&src, &std::sync::atomic::AtomicBool::new(false), &|_, _| {}, &mut |_, _| {}).expect("merge");
+        let pv = rawdev::merged::read_preview(&src.key).expect("preview");
+        let full = rawdev::merged::read_full(&src.key).expect("full resolution");
+        let reference = rawdev::RawDoc::open(&src.reference(), &|| true).unwrap().unwrap();
+        let doc = std::sync::Arc::new(reference.with_merged(Some(&pv), Some(&full), src.clone(), meta.clone()));
+        let id = engine::DocId::new();
+        let _h = engine::docs::add(id, engine::docs::Entry { session: None, foreign: Some(doc.clone()), ..Default::default() });
+        let s = crate::Settings::default();
+        let n = sources.len();
+        // the former thread of `peek_texture_for`
+        let former = |i: usize| -> Option<egui::ColorImage> {
+            let (meta, frames) = rawdev::merged::frames(&src.base_key, n)?;
+            let f = frames.get(i)?;
+            let kf = meta.geometry.k.get(i).copied().unwrap_or(1.0) as f32;
+            let shot = hdr::Merged { px: as_shot(&f.px, kf), w: f.w, h: f.h, noise: f.noise };
+            let m = doc.merged.as_ref()?;
+            let d = doc.with_merged(Some(&shot), None, m.source.clone(), m.meta.clone());
+            let img = d.render_preview(&s);
+            Some(egui::ColorImage::from_rgb([img.width, img.height], &img.to_rgb8()))
+        };
+        for i in 0..n {
+            let got = std::sync::Mutex::new(None);
+            engine::jobs::run_inner(engine::jobs::Job::MergePeek { id, base_key: src.base_key.clone(), n, i, settings: s.clone(), settings_hash: 5 }, &|r| {
+                if let engine::jobs::JobResult::MergePeek { i: gi, settings_hash: 5, image, .. } = r {
+                    assert_eq!(gi, i);
+                    *got.lock().unwrap() = Some(image);
+                }
+            });
+            let got = got.into_inner().unwrap().expect("answer").expect("rendered");
+            let back: engine::pixels::Pixels = serde_json::from_str(&serde_json::to_string(&got).unwrap()).unwrap();
+            assert_eq!(Some(crate::render_display::pixels_image(&back)), former(i), "frame {i}");
+        }
+        // sharp crops: the former loop with `render_frame_region` (held frame 2 first)
+        let [w, h] = doc.full_size;
+        let region = [w / 4, h / 4, w / 2, h / 2];
+        let held = engine::live::Choice::default();
+        held.set(Some(2));
+        let latest = next_ticket();
+        let ticket = latest.key();
+        let got = std::sync::Mutex::new(Vec::new());
+        engine::jobs::run_inner(engine::jobs::Job::MergePeekDetail { id, base_key: src.base_key.clone(), n, region, settings: s.clone(), ticket: latest, held: held.clone() }, &|r| {
+            if let engine::jobs::JobResult::MergePeekDetail { ticket: t, frame } = r {
+                assert_eq!(t, ticket);
+                got.lock().unwrap().push(frame);
+            }
+        });
+        let got = got.into_inner().unwrap();
+        assert_eq!(got.iter().map(|f| f.as_ref().map(|(i, _)| *i)).collect::<Vec<_>>(), vec![Some(2), Some(0), Some(1), None], "held frame first, then in order, then the end");
+        let (bm, frames) = rawdev::merged::frames(&src.base_key, n).expect("frames");
+        for (i, img) in got.into_iter().flatten() {
+            let k = bm.geometry.k.get(i).copied().unwrap_or(1.0) as f32;
+            let pv = hdr::Merged { px: as_shot(&frames[i].px, k), w: frames[i].w, h: frames[i].h, noise: frames[i].noise };
+            let want = render_frame_region(&doc, i, region, &s, &pv, k).map(|im| egui::ColorImage::from_rgb([im.width, im.height], &im.to_rgb8_dithered()));
+            assert!(want.is_some(), "frame {i} rendered");
+            assert_eq!(img.map(|p| crate::render_display::pixels_image(&p)), want, "frame {i}");
+        }
+        // an older ticket stops before its first frame
+        let got = std::sync::Mutex::new(0);
+        engine::jobs::run_inner(engine::jobs::Job::MergePeekDetail { id, base_key: src.base_key.clone(), n, region, settings: s.clone(), ticket: engine::live::Latest::new(ticket - 1, PEEK_TICKET.clone()), held: Default::default() }, &|r| {
+            if let engine::jobs::JobResult::MergePeekDetail { frame: Some(_), .. } = r {
+                *got.lock().unwrap() += 1;
+            }
+        });
+        assert_eq!(got.into_inner().unwrap(), 0);
+        // frame thumbnails and area crops (`Job::MergeFrames`): the former textures of `frame_thumbs`/`area_crops`
+        let former_pics = |crop: Option<[usize; 4]>| -> Vec<egui::ColorImage> {
+            let (meta, frames) = rawdev::merged::frames(&src.base_key, n).unwrap();
+            let gain = frames.get(meta.summary.reference).map(|f| gain_of(f)).unwrap_or(1.0);
+            frames
+                .iter()
+                .enumerate()
+                .map(|(i, f)| {
+                    let k = meta.geometry.k.get(i).copied().unwrap_or(1.0) as f32;
+                    match crop {
+                        None => {
+                            let step = (f.w.max(f.h) / 96).max(1);
+                            let (tw, th) = (f.w / step, f.h / step);
+                            let small: Vec<[f32; 3]> = (0..tw * th).map(|j| f.px[(j / tw) * step * f.w + (j % tw) * step]).collect();
+                            egui::ColorImage::from_rgb([tw, th], &to_srgb(&as_shot(&small, k), gain))
+                        }
+                        Some(b) => egui::ColorImage::from_rgb([b[2], b[3]], &to_srgb(&as_shot(&hdr::regions::cut(&f.px, f.w, b), k), gain)),
+                    }
+                })
+                .collect()
+        };
+        let [pw, ph] = rawdev::merged::frames(&src.base_key, n).unwrap().0.preview;
+        for crop in [None, Some([pw / 4, ph / 4, pw / 2, ph / 2])] {
+            let got = std::sync::Mutex::new(None);
+            engine::jobs::run_inner(engine::jobs::Job::MergeFrames { base_key: src.base_key.clone(), n, crop }, &|r| {
+                if let engine::jobs::JobResult::MergeFrames { pics, crop: c, .. } = r {
+                    assert_eq!(c, crop);
+                    *got.lock().unwrap() = pics;
+                }
+            });
+            let (preview, images) = got.into_inner().unwrap().expect("pictures");
+            assert_eq!(preview, [pw, ph]);
+            assert_eq!(images.iter().map(|p| crate::render_display::pixels_image(&p)).collect::<Vec<_>>(), former_pics(crop), "frames {crop:?}");
+        }
+        // automatic tone (`Job::MergeAutoTone`): the document's values from the register
+        let got = std::sync::Mutex::new(None);
+        engine::jobs::run_inner(engine::jobs::Job::MergeAutoTone { id, file: 4242, key: src.key.clone(), settings: s.clone(), strength: 0.7 }, &|r| {
+            if let engine::jobs::JobResult::MergeAutoTone { file: 4242, values, .. } = r {
+                *got.lock().unwrap() = Some(values);
+            }
+        });
+        assert_eq!(got.into_inner().unwrap().expect("answer"), doc.auto_tone_hdr(&s, 0.7));
+        rawdev::merged::forget(&src.key);
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
+    }
 }

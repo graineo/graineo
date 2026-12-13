@@ -73,6 +73,8 @@ fn upright(w: usize, h: usize, d: &[u16], o: u32) -> (usize, usize, Vec<u16>) {
 
 #[test]
 fn a_fresh_finished_image_shows_the_file() {
+    // decoded as the program does (the library's host; without it the engine's own decoder of the browser)
+    rawdev::host::set(std::sync::Arc::new(library::engine_host::LibraryHost));
     let dir = std::env::temp_dir().join(format!("graineo-finished-neutral-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut files = vec![synthetic(&dir)];

@@ -34,7 +34,7 @@ impl log::Log for Trace {
 
 /// Installs the trace when the switch is set (before the window is created).
 pub fn install() {
-    if crate::env::var("GRAINEO_WAKE_TRACE").as_deref() != Ok("1") {
+    if engine::env::var("GRAINEO_WAKE_TRACE").as_deref() != Ok("1") {
         return;
     }
     static TRACE: Trace = Trace;

@@ -1094,7 +1094,7 @@ impl LibraryView {
         while self.manage.undo.len() > UNDO_STEPS || self.manage.undo.len() > 1 && self.manage.undo.iter().map(Undo::size).sum::<usize>() > UNDO_ROWS {
             // a removed merged photo cannot come back any more: its cached results go now
             if let Undo::MergeRemoved { files, .. } = self.manage.undo.remove(0) {
-                std::thread::spawn(move || files.iter().for_each(|f| crate::hdr_ui::forget_file(*f)));
+                sysdirs::thread::spawn(move || files.iter().for_each(|f| crate::hdr_ui::forget_file(*f)));
             }
             self.manage.undo_at.remove(0);
             dropped += 1;

@@ -66,7 +66,7 @@ pub fn dropped(ctx: &egui::Context, paths: Vec<PathBuf>) {
     }
     set(Some(Stage::Reading));
     let ctx = ctx.clone();
-    let spawned = std::thread::Builder::new()
+    let spawned = sysdirs::thread::Builder::new()
         .name("look-drop".into())
         .spawn(move || {
             // whatever happens while reading (also a panic): the state never stays "Reading", or later drops would be
@@ -74,7 +74,7 @@ pub fn dropped(ctx: &egui::Context, paths: Vec<PathBuf>) {
             let found = std::panic::catch_unwind(|| film_profile::detect_looks(&paths));
             set(Some(match found {
                 Ok(found) => {
-                    crate::log(&format!("look drop: {} looks, {} sidecars, {} rejected in {} items", found.looks.len(), found.sidecars, found.rejected.len(), paths.len()));
+                    engine::log(&format!("look drop: {} looks, {} sidecars, {} rejected in {} items", found.looks.len(), found.sidecars, found.rejected.len(), paths.len()));
                     if found.looks.is_empty() {
                         Stage::Hint(crate::tr("Keine Looks erkannt").to_string(), String::new(), None)
                     } else {
@@ -82,7 +82,7 @@ pub fn dropped(ctx: &egui::Context, paths: Vec<PathBuf>) {
                     }
                 }
                 Err(_) => {
-                    crate::log("look drop: reading the dropped files failed");
+                    engine::log("look drop: reading the dropped files failed");
                     Stage::Hint(crate::tr("Keine Looks erkannt").to_string(), String::new(), None)
                 }
             }));
@@ -97,7 +97,7 @@ pub fn dropped(ctx: &egui::Context, paths: Vec<PathBuf>) {
 pub(super) fn add(storage: &Storage, found: &FoundLooks) -> Added {
     let known = |v: Vec<film_profile::FilmProfile>| -> HashMap<String, (String, PathBuf)> { v.into_iter().filter(|p| p.available).map(|p| (p.uuid, (p.name, p.path))).collect() };
     let before = known(storage.search());
-    let same_file = |x: &Path, y: &Path| x == y || std::fs::canonicalize(x).ok().is_some_and(|c| std::fs::canonicalize(y).ok() == Some(c));
+    let same_file = |x: &Path, y: &Path| x == y || sysdirs::vfs::canonicalize(x).ok().is_some_and(|c| sysdirs::vfs::canonicalize(y).ok() == Some(c));
     let duplicate_of = |l: &film_profile::FoundLook| before.get(&l.profile.uuid).filter(|(_, path)| !same_file(path, &l.profile.path));
     // a single dropped file whose table is already a look is not referenced again: the newer file would win the
     // shared identifier and rename the look the user knows
@@ -140,7 +140,7 @@ pub fn add_saved_lut(ctx: &egui::Context, path: PathBuf, state: std::sync::Arc<M
     *state.lock().unwrap_or_else(|e| e.into_inner()) = Some(SavedLook::Adding);
     let ctx = ctx.clone();
     let worker = state.clone();
-    let spawned = std::thread::Builder::new().name("lut-look-add".into()).spawn(move || {
+    let spawned = sysdirs::thread::Builder::new().name("lut-look-add".into()).spawn(move || {
         let result = std::panic::catch_unwind(|| {
             let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
             let found = film_profile::detect_looks(std::slice::from_ref(&path));
@@ -149,7 +149,7 @@ pub fn add_saved_lut(ctx: &egui::Context, path: PathBuf, state: std::sync::Arc<M
             }
             let a = add(&Storage::standard(), &found);
             for m in &a.messages {
-                crate::log(&format!("lut look: {m}"));
+                engine::log(&format!("lut look: {m}"));
             }
             film_profile::reread();
             if let Some((_, name)) = a.duplicates.first() {
@@ -157,7 +157,7 @@ pub fn add_saved_lut(ctx: &egui::Context, path: PathBuf, state: std::sync::Arc<M
             } else if a.added > 0 { SavedLook::Added(false) } else if a.existing > 0 { SavedLook::Added(true) } else { SavedLook::Failed }
         })
         .unwrap_or(SavedLook::Failed);
-        crate::log(&format!("lut look: {result:?}"));
+        engine::log(&format!("lut look: {result:?}"));
         *worker.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
         // the look list and the settings page read the sources again
         work(&ctx, |_| Report::default());
@@ -213,14 +213,14 @@ pub(super) fn frame(ctx: &egui::Context) {
                     let found = found.clone();
                     *g = Some(Stage::Adding(found.clone()));
                     let ctx = ctx.clone();
-                    std::thread::Builder::new()
+                    sysdirs::thread::Builder::new()
                         .name("look-add".into())
                         .spawn(move || {
                             let added = {
                                 let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
                                 let a = add(&Storage::standard(), &found);
                                 for m in &a.messages {
-                                    crate::log(&format!("look drop: {m}"));
+                                    engine::log(&format!("look drop: {m}"));
                                 }
                                 film_profile::reread();
                                 a
@@ -238,7 +238,7 @@ pub(super) fn frame(ctx: &egui::Context) {
         }
         Stage::Done(a) => {
             let title = if a.added > 0 { crate::trf!("{a} hinzugefügt", a = dialog::count(a.added, crate::tr("Look"), crate::tr("Looks"))) } else { crate::tr("Keine neuen Looks").to_string() };
-            let (answer, show) = dialog::show_extra(ctx, "look-drop", &title, 420.0, |ui| duplicates_body(ui, &a.duplicates), dialog::Buttons { cancel: "", primary: Some(("Fertig", dialog::Style::Normal, true)) }, Some("Looks ansehen"));
+            let (answer, show) = dialog::show_extra(ctx, "look-drop", &title, 420.0, |ui| duplicates_body(ui, &a.duplicates), dialog::Buttons { cancel: "", primary: Some(("Fertig", dialog::Style::Normal, true)), enter: dialog::Enter::Auto }, Some("Looks ansehen"));
             let answer = test_answer(ctx, answer, "done");
             if show || test_show(ctx) {
                 *g = None;
@@ -283,10 +283,10 @@ fn hint(ctx: &egui::Context, title: &str, detail: &str) {
 /// Test hook (only with GRAINEO_DATA_DIR): GRAINEO_LOOK_DROP_YES=ask|done|both confirms the question and/or the
 /// result after one second (screenshots of each step).
 fn test_answer(ctx: &egui::Context, answer: dialog::Answer, step: &str) -> dialog::Answer {
-    if answer != dialog::Answer::Open || crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    if answer != dialog::Answer::Open || engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return answer;
     }
-    let Ok(v) = crate::env::var("GRAINEO_LOOK_DROP_YES") else { return answer };
+    let Ok(v) = engine::env::var("GRAINEO_LOOK_DROP_YES") else { return answer };
     if v != step && v != "both" {
         return answer;
     }
@@ -299,7 +299,7 @@ fn test_answer(ctx: &egui::Context, answer: dialog::Answer, step: &str) -> dialo
 
 /// Test hook: GRAINEO_LOOK_DROP_SHOW=1 presses "Looks ansehen" in the result after one second.
 fn test_show(ctx: &egui::Context) -> bool {
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() || crate::env::var("GRAINEO_LOOK_DROP_SHOW").as_deref() != Ok("1") {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() || engine::env::var("GRAINEO_LOOK_DROP_SHOW").as_deref() != Ok("1") {
         return false;
     }
     let id = egui::Id::unique("look-drop-test-show");
@@ -314,8 +314,8 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("graineo-look-drop-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        std::fs::create_dir_all(&d).unwrap();
+        let d = sysdirs::temp_dir().join(format!("graineo-look-drop-{name}-{}-{}", sysdirs::process::id(), sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).unwrap().as_nanos()));
+        sysdirs::vfs::create_dir_all(&d).unwrap();
         d
     }
 
@@ -334,10 +334,10 @@ mod tests {
         let root = scratch("add");
         let storage = Storage { data: root.join("data"), cache: root.join("cache"), automatic: Vec::new() };
         let looks = root.join("looks");
-        std::fs::create_dir_all(&looks).unwrap();
-        std::fs::write(looks.join("A.cube"), cube(17)).unwrap();
-        std::fs::write(looks.join("B.cube"), cube(17).replacen("LUT_3D_SIZE 17", "TITLE \"b\"\nLUT_3D_SIZE 17", 1)).unwrap();
-        std::fs::write(looks.join("Broken.cube"), "LUT_3D_SIZE 17\n0 0 0\n").unwrap();
+        sysdirs::vfs::create_dir_all(&looks).unwrap();
+        sysdirs::vfs::write(looks.join("A.cube"), cube(17)).unwrap();
+        sysdirs::vfs::write(looks.join("B.cube"), cube(17).replacen("LUT_3D_SIZE 17", "TITLE \"b\"\nLUT_3D_SIZE 17", 1)).unwrap();
+        sysdirs::vfs::write(looks.join("Broken.cube"), "LUT_3D_SIZE 17\n0 0 0\n").unwrap();
         let found = film_profile::detect_looks(std::slice::from_ref(&looks));
         assert_eq!(found.looks.len(), 2);
         assert_eq!(found.rejected.len(), 1);
@@ -348,15 +348,15 @@ mod tests {
         assert_eq!((a.added, a.existing, a.skipped), (0, 2, 1));
         // a single file in another folder is referenced by itself
         let other = root.join("other");
-        std::fs::create_dir_all(&other).unwrap();
-        std::fs::write(other.join("C.cube"), cube(17).replacen("LUT_3D_SIZE 17", "# c\nLUT_3D_SIZE 17", 1)).unwrap();
-        std::fs::write(other.join("D.cube"), cube(17).replacen("LUT_3D_SIZE 17", "# d\nLUT_3D_SIZE 17", 1)).unwrap();
+        sysdirs::vfs::create_dir_all(&other).unwrap();
+        sysdirs::vfs::write(other.join("C.cube"), cube(17).replacen("LUT_3D_SIZE 17", "# c\nLUT_3D_SIZE 17", 1)).unwrap();
+        sysdirs::vfs::write(other.join("D.cube"), cube(17).replacen("LUT_3D_SIZE 17", "# d\nLUT_3D_SIZE 17", 1)).unwrap();
         let found = film_profile::detect_looks(&[other.join("C.cube")]);
         let a = add(&storage, &found);
         assert_eq!((a.added, a.existing, a.skipped), (1, 0, 0));
         assert!(!storage.search().iter().any(|p| p.name == "D"), "only the dropped file, not its folder");
         // the same table in a second file: one look (content identifier stays), the user learns under which name
-        std::fs::write(other.join("A copy.cube"), cube(17)).unwrap();
+        sysdirs::vfs::write(other.join("A copy.cube"), cube(17)).unwrap();
         let found = film_profile::detect_looks(&[other.join("A copy.cube")]);
         let a = add(&storage, &found);
         assert_eq!((a.added, a.existing, a.skipped), (0, 1, 0));
@@ -368,8 +368,8 @@ mod tests {
     #[test]
     fn sidecars_only_are_no_looks() {
         let d = scratch("sidecars");
-        std::fs::write(d.join("IMG_1.CR3"), b"raw").unwrap();
-        std::fs::write(d.join("IMG_1.xmp"), "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF/></x:xmpmeta>").unwrap();
+        sysdirs::vfs::write(d.join("IMG_1.CR3"), b"raw").unwrap();
+        sysdirs::vfs::write(d.join("IMG_1.xmp"), "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF/></x:xmpmeta>").unwrap();
         let found = film_profile::detect_looks(&[d.join("IMG_1.xmp"), d.clone()]);
         assert!(found.looks.is_empty());
         assert_eq!(found.sidecars, 2);

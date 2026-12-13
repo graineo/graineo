@@ -19,7 +19,7 @@ pub struct Before {
 }
 
 fn snapshot(p: &Path) -> Before {
-    Before { path: p.to_path_buf(), text: std::fs::read_to_string(p).ok() }
+    Before { path: p.to_path_buf(), text: sysdirs::vfs::read_to_string(p).ok() }
 }
 
 /// Put the sidecars back as they were. One created by the change is removed again (it is graineo's own file, made a
@@ -29,7 +29,7 @@ pub fn restore(before: &[Before]) -> R<()> {
     for b in before.iter().rev() {
         match &b.text {
             Some(t) => crate::files::write_atomic(&b.path, t.as_bytes()).map_err(|e| format!("{}: {e}", b.path.display()))?,
-            None => match std::fs::remove_file(&b.path) {
+            None => match sysdirs::vfs::remove_file(&b.path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", b.path.display())),
                 _ => {}
             },

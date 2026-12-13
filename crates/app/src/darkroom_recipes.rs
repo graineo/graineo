@@ -181,7 +181,7 @@ impl App {
     pub(crate) fn darkroom_file_dialogs(&mut self) {
         if let Some(path) = crate::file_dialog::fetch_one("dk-rezept-export") {
             if let Some(text) = self.darkroom.recipes.export_text.take() {
-                self.darkroom.recipes.message = match std::fs::write(&path, text) {
+                self.darkroom.recipes.message = match sysdirs::vfs::write(&path, text) {
                     Ok(()) => crate::tr("Filmlook exportiert.").into(),
                     Err(e) => crate::trf!("Export fehlgeschlagen: {e}", e = e),
                 };
@@ -199,9 +199,9 @@ impl App {
 
     fn darkroom_recipe_import_from(&mut self, path: std::path::PathBuf) {
         // A recipe is a few KB; do not even read larger files
-        let text = match std::fs::metadata(&path) {
+        let text = match sysdirs::vfs::metadata(&path) {
             Ok(m) if m.len() > presets::RECIPE_MAX_BYTES => Err(crate::tr("Die Datei ist zu groß für einen Filmlook.").to_string()),
-            _ => std::fs::read_to_string(&path).map_err(|e| crate::trf!("Lesen fehlgeschlagen: {e}", e = e)),
+            _ => sysdirs::vfs::read_to_string(&path).map_err(|e| crate::trf!("Lesen fehlgeschlagen: {e}", e = e)),
         };
         match text.and_then(|t| presets::read_recipe(&t)) {
             Ok(mut p) => {
@@ -363,13 +363,13 @@ mod tests {
 
     /// Whole window with a sample image; provides context and app.
     fn app_with_image(name: &str) -> (egui::Context, App) {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let mut folder = std::env::temp_dir().join(format!("graineo-dk-{name}-{}", std::process::id()));
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let mut folder = sysdirs::temp_dir().join(format!("graineo-dk-{name}-{}", sysdirs::process::id()));
         if name == "longtext" {
             // Long folder names as well (path rows, left panel)
             folder = folder.join("ein sehr langer Ordnername mit Leerzeichen ".repeat(4).trim()).join("Unterordner-".repeat(10));
         }
-        std::fs::create_dir_all(&folder).unwrap();
+        sysdirs::vfs::create_dir_all(&folder).unwrap();
         let filename = if name == "longtext" { format!("{}.png", "langer-dateiname-".repeat(12)) } else { "sample.png".to_string() };
         image::RgbImage::from_pixel(1800, 1200, image::Rgb([110, 80, 60])).save(folder.join(filename)).unwrap();
         if name == "strip-selection" {
@@ -383,12 +383,12 @@ mod tests {
         let mut a = App::new(&cc);
         a.open_folder_inner(folder);
         a.to_single_image();
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.current.as_ref().is_none_or(|c| c.texture.is_none()) || a.loading.is_some() {
             a.handle_results(&ctx);
             a.schedule(0.0);
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            assert!(sysdirs::clock::Instant::now() < deadline);
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         (ctx, a)
     }
@@ -442,7 +442,7 @@ mod tests {
         }
         // The library (grid) with its info panel and the left panel, the case of the report
         app.to_grid();
-        app.show_left = true;
+        app.set_left_open(true);
         let mut checked = 0;
         for language in crate::menu::i18n::Language::ALL {
             let _guard = crate::menu::i18n::locale::TestLanguage::set(language);
@@ -552,7 +552,7 @@ mod tests {
             f.paper_matte = 1.5;
             f.taking_filter = "orange21".into();
         }
-        let name = format!("Testrezept {}", std::process::id());
+        let name = format!("Testrezept {}", sysdirs::process::id());
 
         // nothing is saved without a name
         a.darkroom_run_recipe(Action::Save("  ".into()));
@@ -613,17 +613,17 @@ mod grid_window_tests {
     use eframe::App as _;
     #[test]
     fn grid_fills_click_marks_double_click_loads_and_reopen_uses_cache() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let folder=std::env::temp_dir().join(format!("graineo-recipe-grid-{}",std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let folder=sysdirs::temp_dir().join(format!("graineo-recipe-grid-{}",sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&folder).unwrap();
         image::RgbImage::from_fn(300,200,|x,y| image::Rgb([(x/2) as u8,y as u8,90])).save(folder.join("sample.png")).unwrap();
         let _app_lock = crate::ui_test::app_lock();
         let ctx=egui::Context::default();let cc=eframe::CreationContext::_new_kittest(ctx.clone());let mut app=App::new(&cc);
         app.open_folder_inner(folder);app.to_single_image();
-        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(15);
+        let deadline=sysdirs::clock::Instant::now()+std::time::Duration::from_secs(15);
         while app.current.as_ref().is_none_or(|c| c.texture.is_none()) || app.loading.is_some() {
             app.handle_results(&ctx);app.schedule(0.0);
-            assert!(std::time::Instant::now()<deadline);std::thread::sleep(std::time::Duration::from_millis(10));
+            assert!(sysdirs::clock::Instant::now()<deadline);sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         app.enter_darkroom();app.darkroom.test_film("kodak_trix_400");
         let own=app.presets.len();
@@ -636,13 +636,13 @@ mod grid_window_tests {
             crate::ui_test::run(&ctx,input,|ui|a.ui(ui,&mut eframe::Frame::_new_kittest()))
         };
         frame(&mut app,vec![]);frame(&mut app,vec![]);app.darkroom.recipes.opened=true;
-        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(60);
+        let deadline=sysdirs::clock::Instant::now()+std::time::Duration::from_secs(60);
         loop {
             app.handle_results(&ctx);frame(&mut app,vec![]);
             let (done,total)=app.darkroom.recipes.images.progress();
             if done==total && total>5 {break;}
-            assert!(std::time::Instant::now()<deadline,"grid not finished: {done}/{total}");
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            assert!(sysdirs::clock::Instant::now()<deadline,"grid not finished: {done}/{total}");
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         let id=egui::Id::unique(("recipe-card",q,190usize));
         let rect=ctx.read_response(id).expect("user recipe visible").rect;

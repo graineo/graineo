@@ -27,7 +27,7 @@ pub fn dialogs_allowed() -> bool {
     if cfg!(test) {
         return false;
     }
-    crate::env::var_os("GRAINEO_DATA_DIR").is_none() || crate::env::var("GRAINEO_PRINT_DIALOG").as_deref() == Ok("1")
+    engine::env::var_os("GRAINEO_DATA_DIR").is_none() || engine::env::var("GRAINEO_PRINT_DIALOG").as_deref() == Ok("1")
 }
 
 /// Is there a page setup on this system?
@@ -222,7 +222,7 @@ mod mac {
     }
 
     pub fn print_pdf(pdf: &Path, t: &Template, title: &str) -> Result<(), String> {
-        let bytes = std::fs::read(pdf).map_err(|e| e.to_string())?;
+        let bytes = sysdirs::vfs::read(pdf).map_err(|e| e.to_string())?;
         let info = info().ok_or("NSPrintInfo")?;
         let win = window().ok_or("no window for the print dialog")?;
         apply_template(&info, t);

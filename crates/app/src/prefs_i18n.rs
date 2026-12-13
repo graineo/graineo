@@ -20,6 +20,9 @@ pub(super) fn general(ui: &mut egui::Ui) {
                 let shown = options.iter().find(|(c, _)| *c == selected).map(|(_, n)| *n).unwrap_or("");
                 let before = selected;
                 crate::lr::combo("prefs-language").selected_text(shown).width(170.0).show_ui(ui, |ui| {
+                    // the browser build loads the Japanese font when needed: "日本語" in this list needs it
+                    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+                    let _ = crate::web_assets::get(crate::web_assets::JAPANESE_FONT);
                     for (c, name) in &options {
                         ui.selectable_value(&mut selected, *c, *name);
                     }
@@ -49,7 +52,7 @@ pub(super) fn general(ui: &mut egui::Ui) {
         let file = crate::app_file("module.txt");
         let mut value = file
             .as_ref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|p| sysdirs::vfs::read_to_string(p).ok())
             .map(|s| legacy_names::translate(legacy_names::app::START_MODULE, s.trim()).to_string())
             .unwrap_or_else(|| "library".into());
         row(
@@ -67,7 +70,7 @@ pub(super) fn general(ui: &mut egui::Ui) {
                     ],
                 ) {
                     if let Some(file) = &file {
-                        let _ = std::fs::write(file, &value);
+                        let _ = sysdirs::vfs::write(file, &value);
                     }
                 }
             },
@@ -97,6 +100,10 @@ pub(super) fn general(ui: &mut egui::Ui) {
             }
         });
     });
+    // the web version is updated by the page itself: no update check there
+    if cfg!(target_family = "wasm") {
+        return;
+    }
     group(ui, crate::tr("Updates"), |ui| {
         row(ui, crate::tr("Automatisch nach Updates suchen"), Some(crate::tr("Einmal am Tag eine Anfrage an GitHub; es werden keine Daten gesendet.")), |ui| {
             crate::help::info(ui, "prefs-updates", "Updates", &crate::help::UPDATES);
@@ -273,19 +280,19 @@ mod language_state_tests {
     use std::path::{Path, PathBuf};
     fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         let mut out = BTreeMap::new();
-        for entry in std::fs::read_dir(dir).unwrap().map(Result::unwrap) {
+        for entry in sysdirs::vfs::read_dir(dir).unwrap().map(Result::unwrap) {
             let p = entry.path();
             if p.is_dir() {
                 out.extend(files(&p));
             } else {
-                out.insert(p.clone(), std::fs::read(p).unwrap());
+                out.insert(p.clone(), sysdirs::vfs::read(p).unwrap());
             }
         }
         out
     }
     #[test]
     fn language_switch_preserves_photo_selection_render_and_sidecars() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
         let _guard = i18n::locale::TestLanguage::set(i18n::Language::De);
         let original_language = library::settings::value("language");
         struct Restore(serde_json::Value);
@@ -295,8 +302,8 @@ mod language_state_tests {
             }
         }
         let _restore = Restore(original_language);
-        let dir = std::env::temp_dir().join(format!("graineo-i18n-state-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-i18n-state-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let photo = dir.join("Übung 日本.png");
         image::RgbImage::from_fn(180, 120, |x, y| image::Rgb([x as u8, y as u8, 90]))
             .save(&photo)
@@ -307,15 +314,15 @@ mod language_state_tests {
         let mut app = crate::App::new(&cc);
         app.open_folder_inner(dir.clone());
         app.to_single_image();
-        let end = std::time::Instant::now() + crate::ui_test::WAIT;
+        let end = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while app.current.as_ref().is_none_or(|c| c.texture.is_none()) || app.loading.is_some() {
             app.handle_results(&ctx);
             app.schedule(0.0);
             assert!(
-                std::time::Instant::now() < end,
+                sysdirs::clock::Instant::now() < end,
                 "synthetisches Bild wird geladen"
             );
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         app.save_current();
         let current = app.current.as_ref().unwrap().index;

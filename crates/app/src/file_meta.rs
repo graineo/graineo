@@ -48,7 +48,7 @@ impl FileMetaCache {
         if !g.worker {
             g.worker = true;
             let inner = self.inner.clone();
-            if std::thread::Builder::new().name("file-meta".into()).spawn(move || work(inner)).is_err() {
+            if sysdirs::thread::Builder::new().name("file-meta".into()).spawn(move || work(inner)).is_err() {
                 g.worker = false;
             }
         }
@@ -68,7 +68,7 @@ impl FileMetaCache {
 }
 
 fn work(inner: Arc<Mutex<Inner>>) {
-    library::platform::set_priority(library::platform::Priority::Utility);
+    pools::platform::set_priority(pools::platform::Priority::Utility);
     loop {
         let next = {
             let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -110,7 +110,7 @@ mod tests {
             if c.generation() > 0 {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert_eq!(c.get(p, None).as_deref(), Some(&FileMeta::default()));
     }

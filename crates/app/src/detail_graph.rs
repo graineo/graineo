@@ -400,7 +400,14 @@ fn points(s: &Settings, p: &Photo, view: View, width: f32) -> Vec<Point> {
 /// The points at the places `pl` (computed once per frame with [`Places::on_plot`]).
 fn points_at(s: &Settings, p: &Photo, view: View, pl: &Places) -> Vec<Point> {
     let pl = *pl;
+    // Sigma photos with the extended noise reduction: its two sliders have their own scale (strength of the shrinkage,
+    // the noise comes from the calibration) and sit right below; Sigma's luminance and colour steps act not at all
+    // then, so their points are left out instead of moving a value without effect
+    let extended = p.sigma && s.raw.foveon_noise.is_some();
     if view == View::Color {
+        if extended {
+            return Vec::new();
+        }
         let v = if p.sigma { sigma_nr(s.nr_chroma) } else { s.raw.nr_color };
         return vec![Point { key: Key::Chroma, u: pl.chroma, v: -v, name: "Farbe" }];
     }
@@ -414,7 +421,9 @@ fn points_at(s: &Settings, p: &Photo, view: View, pl: &Places) -> Vec<Point> {
             out.push(Point { key: Key::Structure, u: pl.structure, v: -(100.0 - s.detail_structure * 50.0).clamp(0.0, 100.0), name: crate::detail_ui::STRUCTURE_KEY });
             out.push(Point { key: Key::Fine, u: pl.fine, v: -(100.0 - s.detail_fine * 50.0).clamp(0.0, 100.0), name: crate::detail_ui::FINE_KEY });
         }
-        out.push(Point { key: Key::Luma, u: pl.luma, v: -sigma_nr(s.nr_luma), name: "Luminanz" });
+        if !extended {
+            out.push(Point { key: Key::Luma, u: pl.luma, v: -sigma_nr(s.nr_luma), name: "Luminanz" });
+        }
     } else {
         out.push(Point { key: Key::Luma, u: pl.luma, v: -s.raw.nr_luma, name: "Luminanz" });
     }
@@ -1527,18 +1536,18 @@ fn field_ui(ui: &mut egui::Ui, rect: Rect) -> egui::Ui {
 fn test_aid() -> Option<&'static TestAid> {
     static AID: std::sync::OnceLock<Option<TestAid>> = std::sync::OnceLock::new();
     AID.get_or_init(|| {
-        crate::env::var_os("GRAINEO_DATA_DIR")?;
-        crate::env::var("GRAINEO_DETAIL_GRAPH_TEST").ok().map(|v| parse_test(&v))
+        engine::env::var_os("GRAINEO_DATA_DIR")?;
+        engine::env::var("GRAINEO_DETAIL_GRAPH_TEST").ok().map(|v| parse_test(&v))
     })
     .as_ref()
 }
 
 /// Are the values of the test aid due now (once, `at` seconds after the graph was first drawn)?
 fn test_due() -> bool {
-    static FIRST: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    static FIRST: std::sync::OnceLock<sysdirs::clock::Instant> = std::sync::OnceLock::new();
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let Some(t) = test_aid() else { return false };
-    if DONE.load(std::sync::atomic::Ordering::Relaxed) || FIRST.get_or_init(std::time::Instant::now).elapsed().as_secs_f32() < t.at {
+    if DONE.load(std::sync::atomic::Ordering::Relaxed) || FIRST.get_or_init(sysdirs::clock::Instant::now).elapsed().as_secs_f32() < t.at {
         return false;
     }
     DONE.store(true, std::sync::atomic::Ordering::Relaxed);

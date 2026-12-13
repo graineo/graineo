@@ -16,7 +16,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 use develop::Settings;
 
@@ -39,7 +39,7 @@ pub fn module_ready() -> bool {
             return v;
         }
     }
-    let v = library::module::status(&library::module::AI_DENOISE).0 == library::module::Status::Installed;
+    let v = crate::host::get().ai_denoise_model().is_some();
     *g = Some((Instant::now(), v));
     v
 }
@@ -73,13 +73,29 @@ impl Caches {
         *self.preview.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.started.store(false, Ordering::Relaxed);
         self.epoch.fetch_add(1, Ordering::Relaxed);
+        RELEASES.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+/// Counts [`Caches::release`] over all documents: whoever asks for [`prepare`] once per state asks again after a
+/// release (the computed result is gone, the next visit computes again).
+static RELEASES: AtomicU64 = AtomicU64::new(0);
+
+/// See [`RELEASES`].
+pub fn releases() -> u64 {
+    RELEASES.load(Ordering::Relaxed)
+}
+
+/// Should the stage be computed for a photo with these settings? One rule for [`prepare`] and for callers that only
+/// hold the plain facts (`applicable` = [`crate::RawFacts::ai_denoise_applicable`]).
+pub fn wanted(s: &Settings, applicable: bool, path: &std::path::Path) -> bool {
+    percent(s) > 0 && applicable && module_ready() && error_for(path).is_none()
 }
 
 /// Can this document use the stage at all (a RAW decoded by graineo)?
 pub fn applicable(doc: &RawDoc) -> bool {
     // not for merged photos yet: the network is trained on single frames with white ≈ 1 (a merge reaches far above)
-    !doc.finished && doc.apple.is_none() && doc.merged.is_none() && matches!(doc.info.sensor, raw::Sensor::Bayer | raw::Sensor::XTrans | raw::Sensor::Linear)
+    crate::facts::own_sensor_data(doc.finished, doc.apple.is_some(), doc.merged.is_some(), doc.info.sensor)
 }
 
 /// The loaded network, shared by all documents (≈ 31 MB of weights).
@@ -90,13 +106,81 @@ fn net() -> Result<Arc<raw::ai_denoise::Net>, String> {
     if let Some(n) = g.as_ref() {
         return Ok(n.clone());
     }
-    if !module_ready() {
-        return Err("module ai-denoise not installed".into());
-    }
-    let path = library::module::folder(&library::module::AI_DENOISE).join(library::module::AI_DENOISE_MODEL);
+    let path = crate::host::get().ai_denoise_model().ok_or("module ai-denoise not installed")?;
     let n = Arc::new(raw::ai_denoise::Net::load(&path)?);
     *g = Some(n.clone());
     Ok(n)
+}
+
+/// The engines of one computation: the graphics card ([`crate::ai_denoise_gpu`]) when usable, else the processor
+/// (`raw::ai_denoise::Net`, the reference). A tile the card fails on (lost device, card memory, discarded work,
+/// `GRAINEO_GPU_FAIL`) is computed on the processor, and so is every later tile of this computation: no tile is lost.
+/// The card's buffers live as long as the computation (booked in the card's memory book) and are freed after it.
+/// Off: "Grafikkarte verwenden" off, no usable card, too little card memory, `GRAINEO_AI_DENOISE_GPU=0`,
+/// `GRAINEO_EXEC=reference`.
+struct Engines<'a> {
+    cpu: &'a raw::ai_denoise::Net,
+    card: Option<crate::ai_denoise_gpu::AiDenoiseGpu>,
+    card_failed: AtomicBool,
+    /// tiles computed on the card / on the processor
+    on_card: AtomicU64,
+    on_cpu: AtomicU64,
+}
+
+impl<'a> Engines<'a> {
+    fn new(cpu: &'a raw::ai_denoise::Net) -> Engines<'a> {
+        let card = match crate::ai_denoise_gpu::AiDenoiseGpu::new(cpu) {
+            Ok(g) => {
+                if std::env::var_os("GRAINEO_LOG").is_some() {
+                    eprintln!("ai denoise: computing on the graphics card ({} MB on the card)", g.bytes >> 20);
+                }
+                Some(g)
+            }
+            Err(pools::GpuError::Unavailable) => None,
+            Err(e) => {
+                eprintln!("ai denoise: the graphics card cannot be used, the processor computes: {e:?}");
+                None
+            }
+        };
+        Engines { cpu, card, card_failed: AtomicBool::new(false), on_card: AtomicU64::new(0), on_cpu: AtomicU64::new(0) }
+    }
+
+    /// Which engine computed the tiles: `card`, `processor` or `card+processor`.
+    fn used(&self) -> &'static str {
+        match (self.on_card.load(Ordering::Relaxed) > 0, self.on_cpu.load(Ordering::Relaxed) > 0) {
+            (true, true) => "card+processor",
+            (true, false) => "card",
+            _ => "processor",
+        }
+    }
+}
+
+impl raw::ai_denoise::TileEngine for Engines<'_> {
+    fn run_tile(&self, x: &[f32], h: usize, w: usize) -> Result<Vec<f32>, String> {
+        if let Some(g) = self.card.as_ref().filter(|_| !self.card_failed.load(Ordering::Relaxed) && h == raw::ai_denoise::TILE && w == raw::ai_denoise::TILE) {
+            match g.run(x) {
+                Ok(v) => {
+                    self.on_card.fetch_add(1, Ordering::Relaxed);
+                    return Ok(v);
+                }
+                Err(e) => {
+                    if !self.card_failed.swap(true, Ordering::Relaxed) {
+                        eprintln!("ai denoise: the graphics card failed, the processor computes the rest: {e:?}");
+                    }
+                }
+            }
+        }
+        self.on_cpu.fetch_add(1, Ordering::Relaxed);
+        self.cpu.run(x, h, w)
+    }
+}
+
+/// Engine of the last finished computation (`card`, `processor`, `card+processor`), for the log and the tests.
+static LAST_ENGINE: Mutex<Option<&'static str>> = Mutex::new(None);
+
+/// See [`LAST_ENGINE`].
+pub fn last_engine() -> Option<&'static str> {
+    *LAST_ENGINE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Threads of the computation: the matrix products are bound by the matrix units, more threads only add heat
@@ -108,7 +192,7 @@ fn pool() -> &'static rayon::ThreadPool {
         rayon::ThreadPoolBuilder::new()
             .num_threads(4)
             .thread_name(|i| format!("ai-denoise-{i}"))
-            .start_handler(|_| library::platform::set_priority(library::platform::Priority::Utility))
+            .start_handler(|_| pools::platform::set_priority(pools::platform::Priority::Utility))
             .build()
             .expect("thread pool")
     })
@@ -284,10 +368,11 @@ fn compute(doc: &RawDoc, base: &Stage) -> Result<Stage, String> {
     let keep_going = || doc.ai.epoch.load(Ordering::Relaxed) == epoch;
     let t = Instant::now();
     let px = run(&doc.path, &base.px, base.w, base.h, &to, &from, &keep_going)?;
+    let engine = last_engine().unwrap_or("processor");
     if std::env::var_os("GRAINEO_LOG").is_some() {
-        eprintln!("ai denoise {} ({}×{}, ISO {:?}): {:.1} s", doc.path.display(), base.w, base.h, doc.info.exif.iso, t.elapsed().as_secs_f32());
+        eprintln!("ai denoise {} ({}×{}, ISO {:?}): {:.1} s on the {engine}", doc.path.display(), base.w, base.h, doc.info.exif.iso, t.elapsed().as_secs_f32());
     }
-    crate::timings::lap("CPU AI denoise", t.elapsed());
+    crate::timings::lap(if engine == "processor" { "CPU AI denoise" } else { "GPU AI denoise" }, t.elapsed());
     // at full strength no noise is left for the classic noise reduction
     Ok(Stage::new(px, base.w, base.h, None))
 }
@@ -309,7 +394,9 @@ fn run(path: &std::path::Path, px: &[[f32; 3]], w: usize, h: usize, to: &raw::co
             }
         }
     };
-    let r = pool().install(|| raw::ai_denoise::denoise(&net, px, w, h, to, from, &progress, keep_going));
+    let engines = Engines::new(&net);
+    let r = pool().install(|| raw::ai_denoise::denoise(&engines, px, w, h, to, from, &progress, keep_going));
+    *LAST_ENGINE.lock().unwrap_or_else(|e| e.into_inner()) = Some(engines.used());
     let last = {
         let mut g = STATUS.lock().unwrap_or_else(|e| e.into_inner());
         let i = g.iter().position(|s| s.id == id);
@@ -394,14 +481,14 @@ pub const RESIDUAL_FLOOR: f32 = 0.25;
 /// Start the computation for this document in the background (the develop view does this for the photo on screen; a
 /// thumbnail or a library preview never starts it). Nothing happens when it is done, running, or not wanted.
 pub fn prepare(doc: &Arc<RawDoc>, s: &Settings) {
-    if percent(s) == 0 || !applicable(doc) || !module_ready() || doc.ai.ready() || error_for(&doc.path).is_some() {
+    if !wanted(s, applicable(doc), &doc.path) || doc.ai.ready() {
         return;
     }
     if doc.ai.started.swap(true, Ordering::Relaxed) {
         return;
     }
     let d = doc.clone();
-    let spawned = std::thread::Builder::new().name("ai-denoise".into()).spawn(move || {
+    let spawned = sysdirs::thread::Builder::new().name("ai-denoise".into()).spawn(move || {
         if let Ok(base) = d.full_base() {
             let _ = full(&d, &base);
         }
@@ -455,4 +542,29 @@ mod tests {
         assert_eq!(residual(90), RESIDUAL_FLOOR);
         assert_eq!(residual(50), 0.5);
     }
+}
+
+/// Tests and measurements: the full-resolution stage of `doc` denoised by `net` on one engine only (`card`: the
+/// graphics card, an error when it cannot be used or fails; else the processor), with the seconds of the network
+/// (tiles, seams, brightness match; without opening the photo). No status, no caches, no fallback.
+#[doc(hidden)]
+pub fn denoise_with(doc: &RawDoc, net: &raw::ai_denoise::Net, card: bool) -> Result<(Vec<[f32; 3]>, usize, usize, f64), String> {
+    struct CardOnly(crate::ai_denoise_gpu::AiDenoiseGpu);
+    impl raw::ai_denoise::TileEngine for CardOnly {
+        fn run_tile(&self, x: &[f32], _h: usize, _w: usize) -> Result<Vec<f32>, String> {
+            self.0.run(x).map_err(|e| format!("{e:?}"))
+        }
+    }
+    let base = doc.full_base()?;
+    let (to, from) = matrices(doc)?;
+    let (w, h) = (base.w, base.h);
+    let card = if card { Some(CardOnly(crate::ai_denoise_gpu::AiDenoiseGpu::new(net).map_err(|e| format!("graphics card: {e:?}"))?)) } else { None };
+    let t = Instant::now();
+    let engine: &dyn raw::ai_denoise::TileEngine = match &card {
+        Some(c) => c,
+        None => net,
+    };
+    let r = pool().install(|| raw::ai_denoise::denoise(engine, &base.px, w, h, &to, &from, &|_, _| {}, &|| true))?;
+    let secs = t.elapsed().as_secs_f64();
+    Ok((r.ok_or("cancelled")?, w, h, secs))
 }

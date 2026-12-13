@@ -131,7 +131,7 @@ struct BatchDialog {
     align: bool,
     in_stack: bool,
     keyword: String,
-    opened: std::time::Instant,
+    opened: sysdirs::clock::Instant,
 }
 
 static DIALOG: Mutex<Option<BatchDialog>> = Mutex::new(None);
@@ -169,7 +169,7 @@ pub fn open(groups: Vec<Group>) {
         align: true,
         in_stack: library::settings::value(KEY_STACK).as_bool().unwrap_or(true),
         keyword: library::settings::value(KEY_KEYWORD).as_str().map(str::to_string).unwrap_or_else(|| crate::hdr_ui::DEFAULT_KEYWORD.to_string()),
-        opened: std::time::Instant::now(),
+        opened: sysdirs::clock::Instant::now(),
     });
 }
 
@@ -266,7 +266,7 @@ pub fn show(ctx: &egui::Context) -> Option<Vec<Request>> {
     let clicked = ctx.input(|i| i.pointer.any_released());
     let answer = if answer == Answer::Primary && !clicked && d.opened.elapsed() < std::time::Duration::from_millis(500) { Answer::Open } else { answer };
     // test hook: GRAINEO_HDR_AUTO=1 confirms the dialog after a few seconds (screenshots of the job)
-    let auto = crate::env::var_os("GRAINEO_HDR_AUTO").is_some_and(|v| v == "1") && crate::env::var_os("GRAINEO_DATA_DIR").is_some() && d.opened.elapsed() > std::time::Duration::from_secs(4);
+    let auto = engine::env::var_os("GRAINEO_HDR_AUTO").is_some_and(|v| v == "1") && engine::env::var_os("GRAINEO_DATA_DIR").is_some() && d.opened.elapsed() > std::time::Duration::from_secs(4);
     let answer = if answer == Answer::Open && auto { Answer::Primary } else { answer };
     match answer {
         Answer::Primary if n_on > 0 => {
@@ -511,10 +511,10 @@ mod tests {
         let mut g = Group::new(vec![row("a.CR2", 0.01), row("b.CR2", 0.04), row("c.CR2", 0.16)], false).unwrap();
         assert_eq!(g.rows[0].name, "a.CR2");
         // the files are checked in the background; the row locks once the answer is there
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         while g.reason.is_none() && t.elapsed() < std::time::Duration::from_secs(10) {
             g.recheck();
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(g.reason.is_some(), "sources are not on disk");
         assert!(!g.on);

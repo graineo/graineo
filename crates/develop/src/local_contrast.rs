@@ -576,6 +576,12 @@ fn store(b: std::sync::Arc<Bands>) {
 /// The image of the last GPU job (see [`gpu_first`]).
 static LAST_GPU: std::sync::Mutex<Option<Key>> = std::sync::Mutex::new(None);
 
+/// Pixels of the look stage: 16-bit encoded sRGB or encoded floats (3 per pixel).
+pub enum Pixels<'a> {
+    U16(&'a mut [u16]),
+    F32(&'a mut [f32]),
+}
+
 /// Large images (export, large crops) on the GPU when the band sums are not cached: `true` = done (the pixels are
 /// changed). The GPU applies the sums itself and keeps nothing, which is fastest for an image computed once (export).
 /// When the same image comes again (a slider is dragged on a large view), the GPU computes the two band sums into the

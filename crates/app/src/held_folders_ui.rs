@@ -82,7 +82,7 @@ impl LibraryView {
         // an answer that waited for another job: started once the library is free (like a queued "+")
         if self.held.queued && !self.work.lock().unwrap_or_else(|e| e.into_inner()).running {
             self.held.queued = false;
-            crate::log("held folders: queued answer starts");
+            engine::log("held folders: queued answer starts");
             self.start_job(ctx, "held", None);
         }
         if !self.held.loaded && self.db.is_some() {
@@ -94,7 +94,7 @@ impl LibraryView {
             }
         }
         // GRAINEO_HELD_OPEN=1 (with GRAINEO_DATA_DIR): opens the window at the start, as the line in FOLDERS does
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_HELD_OPEN").is_ok_and(|v| v == "1") {
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var("GRAINEO_HELD_OPEN").is_ok_and(|v| v == "1") {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| self.held_open());
         }
@@ -107,7 +107,7 @@ impl LibraryView {
         } else {
             crate::trf!("In deinen Ordnern sind {photos} in {folders} neu dazugekommen. Welche aufnehmen?", photos = dialog::count(photos, crate::tr("Foto"), crate::tr("Fotos")), folders = dialog::count(list.len(), crate::tr("neuen Ordner"), crate::tr("neuen Ordnern")))
         };
-        let buttons = dialog::Buttons { cancel: "Später", primary: Some(("Auswahl aufnehmen", dialog::Style::Normal, true)) };
+        let buttons = dialog::Buttons { cancel: "Später", primary: Some(("Auswahl aufnehmen", dialog::Style::Normal, true)), enter: dialog::Enter::Auto };
         let answer = dialog::show_scrolling(
             ctx,
             "held-folders",
@@ -144,7 +144,7 @@ impl LibraryView {
             buttons,
         );
         // GRAINEO_HELD_ANSWER=take|later (with GRAINEO_DATA_DIR): answers like the buttons (window tests, screenshots)
-        let answer = match (answer, crate::env::var_os("GRAINEO_DATA_DIR").is_some().then(|| crate::env::var("GRAINEO_HELD_ANSWER").ok()).flatten().as_deref()) {
+        let answer = match (answer, engine::env::var_os("GRAINEO_DATA_DIR").is_some().then(|| engine::env::var("GRAINEO_HELD_ANSWER").ok()).flatten().as_deref()) {
             (dialog::Answer::Open, Some("take")) => dialog::Answer::Primary,
             (dialog::Answer::Open, Some("later")) => dialog::Answer::Cancel,
             (a, _) => a,
@@ -163,7 +163,7 @@ impl LibraryView {
     pub(super) fn held_later(&mut self) {
         self.held.asking = None;
         // a write: never on the UI thread
-        crate::threads::spawn(crate::threads::Lane::Back, || {
+        engine::threads::spawn(engine::threads::Lane::Back, || {
             if let Ok(db) = Db::standard() {
                 let _ = library::held_folders::later(&db);
             }
@@ -179,7 +179,7 @@ impl LibraryView {
         // another job runs (the sync at the start, a "+"): `start_job` would refuse it silently and the answer would be
         // lost; it waits instead and starts in `held_poll`
         if self.work.lock().unwrap_or_else(|e| e.into_inner()).running {
-            crate::log("held folders: answer waits for the running job");
+            engine::log("held folders: answer waits for the running job");
             self.held.queued = true;
         } else {
             self.start_job(ctx, "held", None);

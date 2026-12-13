@@ -146,14 +146,14 @@ pub struct SigmaFacts {
 /// detail bands, the lens profile correction of the base, the Quattro detail step and highlight sliders.
 pub fn preview_cannot_show(key: &develop::SppKey) -> bool {
     // (the highlight rebuild itself is on by default for Merrill: only moved sliders count)
-    key.ai > 0 || key.texture != develop::TEXTURE_NEUTRAL || key.lens.is_some() || key.detail != 0 || !key.highlight.is_default()
+    key.ai > 0 || key.wavelet.is_some() || key.texture != develop::TEXTURE_NEUTRAL || key.lens.is_some() || key.detail != 0 || !key.highlight.is_default()
 }
 
 /// Did a slider whose effect is judged on the exact base move since the photo was opened (noise reduction, Quattro
 /// detail, chromatic aberration, neural denoising, Foveon detail bands, highlight sliders)? Colour mode, black & white
 /// and binning are not among them: the preview shows them.
 pub fn base_sliders_changed(opened: &develop::SppKey, now: &develop::SppKey) -> bool {
-    opened.nr != now.nr || opened.detail != now.detail || opened.ca != now.ca || opened.ai != now.ai || opened.texture != now.texture || opened.highlight != now.highlight
+    opened.nr != now.nr || opened.detail != now.detail || opened.ca != now.ca || opened.ai != now.ai || opened.wavelet != now.wavelet || opened.texture != now.texture || opened.highlight != now.highlight
 }
 
 /// When the exact base of the photo on screen starts.
@@ -191,6 +191,18 @@ pub fn full_ahead_dwell(p: &Plan) -> Option<f64> {
 /// start is a step of its own).
 pub fn keep_decoded_full(p: &Plan) -> bool {
     p.class == Class::Strong
+}
+
+/// Hand the rules the computing core applies while opening a photo to it (`engine::plan_rules`): does Sigma's base
+/// follow the opening ([`base_follows`], `preview_hold::first_preview_denoised`), is the decoded full resolution of
+/// another format kept ([`keep_decoded_full`]). (The browser's computing core runs apart and keeps its defaults.)
+pub fn install_engine_rules() {
+    engine::plan_rules::set(engine::plan_rules::Rules {
+        base_follows: |uses_base, key| base_follows(&plan(), &SigmaFacts { uses_base, asked: preview_cannot_show(key), quattro: key.prepared, ..Default::default() }),
+        keep_decoded_full: || keep_decoded_full(&plan()),
+        saving: || crate::perf_mode::class() != Class::Strong || crate::perf_mode::saving().is_some() || crate::perf_mode::memory_short(),
+        memory_short: crate::perf_mode::memory_short,
+    });
 }
 
 /// The facts when the dwell for the full resolution ahead is over.
@@ -407,7 +419,7 @@ pub struct Facts<'a> {
     pub since_view_change: f64,
     /// seconds the current settings have been resting
     pub settings_rest: f64,
-    /// while the settings move, ask for the visible part without margin (`sharp_hold::crop_region`)
+    /// while the settings move, ask for the visible part without margin (`engine::sharp_hold::crop_region`)
     pub tight_while_editing: bool,
     /// HDR gain map: its EDR layer works on crops, never the whole image
     pub has_gain_map: bool,
@@ -618,7 +630,7 @@ pub fn decide(f: &Facts) -> Decision {
     let crop = match missing_crop(f.region, &held, f.full, tight) {
         // weak computers after a pan: only the part the held crops lack
         Some(c) if !held.is_empty() => c,
-        _ => crate::sharp_hold::crop_region(f.tight_while_editing, !resting, f.region, request),
+        _ => engine::sharp_hold::crop_region(f.tight_while_editing, !resting, f.region, request),
     };
     let stage = stage_extent(f.class, crop, f.full, f.stage);
     // the whole image needs the whole base; a crop the part that serves it
@@ -654,6 +666,19 @@ mod plan_tests {
 
     fn plan(c: Class) -> Plan {
         plan_for(c, false, false, false, &Tuning::default())
+    }
+
+    /// The browser's computing core runs without the planner's rules (`engine::plan_rules` keeps its defaults: no base
+    /// with the opening, nothing kept decoded); that is right only as long as the class "Browser" answers the same.
+    #[test]
+    fn browser_answers_like_the_cores_defaults() {
+        let p = plan(Class::Browser);
+        assert!(!keep_decoded_full(&p));
+        for bits in 0..64u8 {
+            let b = |i: u8| bits & (1 << i) != 0;
+            let f = SigmaFacts { uses_base: b(0), preview_withheld: b(1), asked: b(2), paging_fast: b(3), quattro: b(4), zoomed_parts: b(5) };
+            assert!(!base_follows(&p, &f), "{bits:06b}");
+        }
     }
 
     #[test]

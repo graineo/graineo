@@ -14,7 +14,8 @@
 
 use crate::sections::Section;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use develop::harmony::{self, Harmony, HueCurve, Kind};
 use develop::Settings;
@@ -170,7 +171,7 @@ fn dir(h: f32) -> egui::Vec2 {
 /// The section. `index`: the open photo; `off`: the section's switch (`Bypass::harmony`).
 pub fn section(ui: &mut egui::Ui, s: &mut Settings, index: usize, off: &mut bool) {
     // test aid (screenshots): `GRAINEO_HARMONY_OPEN=1` opens the section, `=triad` etc. also chooses a template once, `=complementary@55` with a rotation
-    let test = crate::env::var_os("GRAINEO_HARMONY_OPEN").filter(|_| crate::env::var_os("GRAINEO_DATA_DIR").is_some()).map(|v| v.to_string_lossy().into_owned());
+    let test = engine::env::var_os("GRAINEO_HARMONY_OPEN").filter(|_| engine::env::var_os("GRAINEO_DATA_DIR").is_some()).map(|v| v.to_string_lossy().into_owned());
     if let Some(kind) = test.as_deref().and_then(test_kind) {
         if s.harmony.kind == Kind::None && !TEST_SET.swap(true, std::sync::atomic::Ordering::Relaxed) {
             s.harmony.kind = kind;

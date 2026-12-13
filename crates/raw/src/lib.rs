@@ -39,9 +39,12 @@ use workarounds::nikon_he::is_nikon_he_refusal;
 use workarounds::value_maps::apply_value_maps;
 use workarounds::{canon_sraw_black, fuji, lossy_dng};
 pub mod noise;
+pub mod noise_profile;
 pub mod rcd;
 pub mod sharpness;
 pub mod sharpen_study;
+pub mod file_preview;
+pub mod rgb8;
 pub mod tone;
 /// System RAW engine of macOS (Core Image) for comparisons; stand-in without function elsewhere
 pub mod apple;
@@ -182,6 +185,35 @@ fn implausible(data: &[f32], white: &[f32]) -> bool {
     over * 4 > n
 }
 
+/// The file as a rawler source: memory-mapped natively; on WebAssembly (no mmap) read into memory, through the
+/// same file source as the Sigma reader (browser: bytes of the picked file; WASI: the file system).
+fn open_source(path: &Path) -> Result<RawSource> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let source = RawSource::new(path);
+    #[cfg(target_arch = "wasm32")]
+    let source = wasm_read(path).map(|b| RawSource::new_from_shared_vec(std::sync::Arc::new(b)).with_path(path));
+    source.map_err(|e| Error::Rawler(format!("{}: {e}", path.display())))
+}
+
+/// Bytes of a file on WebAssembly: the host program's file source (set once with [`set_file_source`]), else
+/// `sysdirs::vfs::read` (WASI).
+#[cfg(target_arch = "wasm32")]
+fn wasm_read(path: &Path) -> std::io::Result<Vec<u8>> {
+    match FILE_SOURCE.get() {
+        Some(source) => source(path).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "not provided by the host")),
+        None => sysdirs::vfs::read(path),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+static FILE_SOURCE: std::sync::OnceLock<fn(&Path) -> Option<Vec<u8>>> = std::sync::OnceLock::new();
+
+/// WebAssembly: where RAW files are read from (set once by the host program; later calls are ignored).
+#[cfg(target_arch = "wasm32")]
+pub fn set_file_source(source: fn(&Path) -> Option<Vec<u8>>) {
+    let _ = FILE_SOURCE.set(source);
+}
+
 /// Plausible range of a white balance multiplier relative to green ([`shot_white_balance`]).
 const WB_RANGE: (f32, f32) = (0.05, 20.0);
 
@@ -215,7 +247,7 @@ fn levels_implausible(white: &[f32], black: &[f32]) -> bool {
 
 /// Can our decoder read this file? Reads the header only (no pixel data); the error says why not (e.g. [`NIKON_HE`]).
 pub fn check_decodable(path: &Path) -> Result<()> {
-    let source = RawSource::new(path).map_err(|e| Error::Rawler(format!("{}: {e}", path.display())))?;
+    let source = open_source(path)?;
     let decoder = rawler::get_decoder(&source).map_err(rl)?;
     let params = RawDecodeParams::default();
     if lossy_dng::detect(&*decoder, &source) {
@@ -227,7 +259,7 @@ pub fn check_decodable(path: &Path) -> Result<()> {
 /// Kind of sensor data of the file, from the header only (`dummy` decode, no pixel data): the same answer as
 /// `RawFile::open(path)?.info.sensor` without decoding the image.
 pub fn sensor_of(path: &Path) -> Result<Sensor> {
-    let source = RawSource::new(path).map_err(|e| Error::Rawler(format!("{}: {e}", path.display())))?;
+    let source = open_source(path)?;
     let decoder = rawler::get_decoder(&source).map_err(rl)?;
     // lossy DNG: always interpolated RGB (own decoder, see `RawFile::open`)
     if lossy_dng::detect(&*decoder, &source) {
@@ -247,7 +279,7 @@ pub fn sensor_of(path: &Path) -> Result<Sensor> {
 }
 
 /// Kind of sensor data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Sensor {
     /// 2×2 color filter (RGGB etc.)
     Bayer,
@@ -367,7 +399,7 @@ impl RawFile {
     /// Open the file and decode the sensor data (the file is only read, via mmap).
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        let source = RawSource::new(path).map_err(|e| Error::Rawler(format!("{}: {e}", path.display())))?;
+        let source = open_source(path)?;
         let decoder = rawler::get_decoder(&source).map_err(rl)?;
         let params = RawDecodeParams::default();
         // lossy DNG (8-bit baseline JPEG LinearRaw, Compression 7 or 34892): own path for both variants with the same

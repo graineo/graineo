@@ -33,6 +33,7 @@ pub fn quattro_on() -> bool {
 pub fn apply_setting() {
     develop::highlight_rebuild::set_enabled_merrill(merrill_on());
     develop::highlight_rebuild::set_enabled_quattro(quattro_on());
+    engine::switches::publish();
 }
 
 /// Switch for Merrill in the preferences; turning it drops the cached preparations so open photos are developed again.
@@ -43,6 +44,7 @@ pub fn prefs_switch_merrill(ui: &mut egui::Ui, toggle: impl FnOnce(&mut egui::Ui
         develop::highlight_rebuild::set_enabled_merrill(on);
         develop::quattro::forget_all();
         develop::merrill_source::forget_all();
+        engine::switches::publish();
     }
 }
 
@@ -53,6 +55,7 @@ pub fn prefs_switch_quattro(ui: &mut egui::Ui, toggle: impl FnOnce(&mut egui::Ui
         library::settings::set(KEY_QUATTRO, serde_json::json!(on));
         develop::highlight_rebuild::set_enabled_quattro(on);
         develop::quattro::forget_all();
+        engine::switches::publish();
     }
 }
 

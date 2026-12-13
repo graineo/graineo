@@ -9,6 +9,8 @@
 mod control;
 mod options;
 
+/// graineo addition: multiply-add of the Foveon processing path, unfused on WebAssembly builds that ask for it.
+pub mod wasm_fma;
 pub mod adapter_pick;
 pub mod device_lost;
 #[doc(hidden)]

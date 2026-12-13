@@ -1,6 +1,8 @@
 //! Bundles every camera look found in `looks/<camera>/<style>.x3look` (sorted by name). The list of
 //! bundled looks is therefore exactly the set of files in that folder; nothing has to be registered twice.
 //! Personal looks never live here: they are files in the user's data folder (`rawdev::looks`).
+// build scripts run on the build machine: std::fs is right here (platform facades are for the engine code)
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::fmt::Write as _;
 use std::path::Path;

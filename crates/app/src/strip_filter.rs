@@ -54,8 +54,8 @@ fn open_id() -> egui::Id {
 /// the funnel would (screenshots of the field without mouse control).
 fn test_open_once() -> bool {
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    crate::env::var_os("GRAINEO_DATA_DIR").is_some()
-        && crate::env::var("GRAINEO_STRIP_FILTER_OPEN").is_ok_and(|v| v == "1")
+    engine::env::var_os("GRAINEO_DATA_DIR").is_some()
+        && engine::env::var("GRAINEO_STRIP_FILTER_OPEN").is_ok_and(|v| v == "1")
         && !DONE.swap(true, std::sync::atomic::Ordering::Relaxed)
 }
 

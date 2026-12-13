@@ -163,14 +163,24 @@ pub fn preset(name: &str) -> Option<(f32, f32)> {
 
 /// Camera neutral value for (Kelvin, tint) with the file's matrices.
 pub fn neutral_for(info: &raw::Info, kelvin: f32, tint: f32) -> Option<[f32; 3]> {
-    let ab = info.analog_balance.map(color::diag).unwrap_or(color::diag([1.0; 3]));
-    color::xy_to_neutral(temp_to_xy(kelvin, tint), &info.calibration, &ab)
+    neutral_for_with(&info.calibration, info.analog_balance, kelvin, tint)
+}
+
+/// [`neutral_for`] with the matrices and analog balance given directly.
+pub fn neutral_for_with(cal: &[color::Calibration], analog_balance: Option<[f32; 3]>, kelvin: f32, tint: f32) -> Option<[f32; 3]> {
+    let ab = analog_balance.map(color::diag).unwrap_or(color::diag([1.0; 3]));
+    color::xy_to_neutral(temp_to_xy(kelvin, tint), cal, &ab)
 }
 
 /// (Kelvin, tint) of a camera neutral value.
 pub fn temp_from_neutral(info: &raw::Info, neutral: [f32; 3]) -> Option<(f32, f32)> {
-    let ab = info.analog_balance.map(color::diag).unwrap_or(color::diag([1.0; 3]));
-    color::neutral_to_xy(neutral, &info.calibration, &ab).map(xy_to_temp)
+    temp_from_neutral_with(&info.calibration, info.analog_balance, neutral)
+}
+
+/// [`temp_from_neutral`] with the matrices and analog balance given directly.
+pub fn temp_from_neutral_with(cal: &[color::Calibration], analog_balance: Option<[f32; 3]>, neutral: [f32; 3]) -> Option<(f32, f32)> {
+    let ab = analog_balance.map(color::diag).unwrap_or(color::diag([1.0; 3]));
+    color::neutral_to_xy(neutral, cal, &ab).map(xy_to_temp)
 }
 
 /// The file's own as-shot white balance in (Kelvin, tint), with whether it is faithful: converting it back gives the

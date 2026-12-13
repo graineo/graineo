@@ -21,10 +21,10 @@ static END_WB: AtomicBool = AtomicBool::new(false);
 /// `mode` was just switched on: end the other photo modes.
 pub fn activated(mode: Mode) {
     if mode != Mode::Colour && crate::color_adjust::end_quiet() {
-        crate::log(&format!("colour photo mode off ({mode:?} on)"));
+        engine::log(&format!("colour photo mode off ({mode:?} on)"));
     }
     if mode != Mode::ToneEq && crate::tone_eq_ui::end_quiet() {
-        crate::log(&format!("tone equalizer photo mode off ({mode:?} on)"));
+        engine::log(&format!("tone equalizer photo mode off ({mode:?} on)"));
     }
     // W switched on later in the same frame wins over an earlier request
     END_WB.store(mode != Mode::WhiteBalance, Ordering::Relaxed);

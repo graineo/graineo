@@ -44,12 +44,12 @@ fn lookup(ctx: &egui::Context, path: &Path) -> Option<Option<Arc<FocusInfo>>> {
     c.insert(path.to_path_buf(), Slot::Loading);
     drop(c);
     let (p, ctx) = (path.to_path_buf(), ctx.clone());
-    let spawned = std::thread::Builder::new().name("focus-read".into()).spawn(move || {
-        let t = std::time::Instant::now();
+    let spawned = sysdirs::thread::Builder::new().name("focus-read".into()).spawn(move || {
+        let t = sysdirs::clock::Instant::now();
         let info = raw::focus::read(&p).map(Arc::new);
         // the file name only, never the folders (the log is meant to be shareable)
         let name = p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        crate::log(&format!("focus {name}: {} field(s) in {:.0?}", info.as_ref().map_or(0, |i| i.fields.len()), t.elapsed()));
+        engine::log(&format!("focus {name}: {} field(s) in {:.0?}", info.as_ref().map_or(0, |i| i.fields.len()), t.elapsed()));
         CACHE.lock().unwrap().insert(p, Slot::Done(info));
         ctx.request_repaint();
     });

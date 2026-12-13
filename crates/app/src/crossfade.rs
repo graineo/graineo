@@ -20,7 +20,7 @@ pub fn duration() -> f64 {
     if crate::zoom::reduced_motion() {
         return 0.0;
     }
-    match crate::env::var("GRAINEO_FADE_TEST").ok().and_then(|v| v.trim().parse::<f64>().ok()) {
+    match engine::env::var("GRAINEO_FADE_TEST").ok().and_then(|v| v.trim().parse::<f64>().ok()) {
         Some(ms) if ms > 0.0 => ms / 1000.0,
         _ => DURATION,
     }

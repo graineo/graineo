@@ -286,6 +286,8 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
         s.raw.nr_color_detail = src.raw.nr_color_detail;
         s.raw.false_color = src.raw.false_color;
         s.raw.ai_denoise = src.raw.ai_denoise;
+        s.raw.foveon_noise = src.raw.foveon_noise;
+        s.raw.foveon_noise_kept = src.raw.foveon_noise_kept;
     }
     if on("Freistellen & Drehen") {
         s.crop = src.crop;

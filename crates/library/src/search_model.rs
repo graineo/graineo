@@ -18,7 +18,8 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use crate::db::Db;
 use crate::module::Definition;
@@ -478,7 +479,7 @@ pub fn start(on_change: impl Fn() + Send + 'static) -> bool {
     }
     CANCEL.store(false, Ordering::Relaxed);
     std::thread::spawn(move || {
-        crate::platform::background_priority();
+        pools::platform::background_priority();
         let r = Db::standard().map_err(|e| e.to_string()).and_then(|db| run(&db, stage, &CANCEL, &|p| *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = Some(p)));
         *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
         RUNNING.store(false, Ordering::SeqCst);
@@ -515,6 +516,7 @@ pub fn run(db: &Db, stage: Stage, cancel: &AtomicBool, report: &dyn Fn(Progress)
             throttle: factor,
             report: &|n| report(Progress { stage, done: done + n, total: total.max(done + n), run_done: n, since, part: "Fotos" }),
             retry_failed: false,
+            scoring: None,
         };
         let out = crate::image_vectors::run(db, model, &opt)?;
         if !out.complete {

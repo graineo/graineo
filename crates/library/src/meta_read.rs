@@ -37,7 +37,8 @@ impl FileMeta {
     }
 
     fn put(&mut self, id: FieldId, v: Option<String>) {
-        let Some(v) = v.map(|v| clean(&v)).filter(|v| !v.is_empty()) else { return };
+        let multiline = crate::meta_fields::def(id).multiline;
+        let Some(v) = v.map(|v| if multiline { clean_lines(&v) } else { clean(&v) }).filter(|v| !v.is_empty()) else { return };
         if self.text(id).is_none() {
             self.texts.push((id, v));
         }
@@ -47,6 +48,12 @@ impl FileMeta {
 /// One line, no control characters, trimmed.
 fn clean(v: &str) -> String {
     v.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Several lines (multi-line fields such as the description): each line cleaned like [`clean`], CRLF/CR as line
+/// breaks, blank lines at start and end dropped.
+fn clean_lines(v: &str) -> String {
+    v.replace("\r\n", "\n").replace('\r', "\n").split('\n').map(clean).collect::<Vec<_>>().join("\n").trim_matches('\n').to_string()
 }
 
 /// Read the fields of `path` (empty when nothing is readable).
@@ -181,6 +188,17 @@ pub fn iptc_fields(b: &[u8]) -> Vec<(u8, String)> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn multiline_fields_keep_their_lines() {
+        assert_eq!(clean_lines("  Bœuf\r\nKingdom :\t Animalia\n\n"), "Bœuf\nKingdom : Animalia");
+        let mut m = FileMeta::default();
+        m.put(FieldId::Description, Some("a\nb".into()));
+        m.put(FieldId::Title, Some("a\nb".into()));
+        assert_eq!(m.text(FieldId::Description), Some("a\nb"));
+        assert_eq!(m.text(FieldId::Title), Some("a b"));
+    }
+
     use super::*;
 
     fn iim(sets: &[(u8, &str)]) -> Vec<u8> {
@@ -384,7 +402,7 @@ mod iptc_tests {
         let folder = db.create_folder(root, "", None).unwrap();
         db.conn.execute("INSERT INTO file(id, folder, name, format) VALUES(1, ?1, 'w.jpg', 'JPG')", [folder]).unwrap();
         db.conn.execute("INSERT INTO image(id, file) VALUES(1, 1)", []).unwrap();
-        let pace = || crate::header_pass::Pace { priority: crate::platform::Priority::Utility, threads: 1 };
+        let pace = || crate::header_pass::Pace { priority: pools::platform::Priority::Utility, threads: 1 };
         crate::header_pass::run(&db, 10, &std::sync::atomic::AtomicBool::new(false), &pace, &|_, _| {}).unwrap();
         let stored = crate::text_fields::values(&db.conn, 1);
         assert!(stored.read);

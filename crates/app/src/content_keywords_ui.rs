@@ -23,7 +23,7 @@ enum State {
 /// Suggestions of the shown photo, worked out once per photo (and again after a keyword change).
 #[derive(Default)]
 pub(super) struct ContentIdeas {
-    shown: Option<(i64, State, std::time::Instant)>,
+    shown: Option<(i64, State, sysdirs::clock::Instant)>,
 }
 
 /// What the user did with a suggestion.
@@ -63,7 +63,7 @@ impl LibraryView {
                 Some(Err(e)) => State::Failed(e),
             },
         };
-        self.content_ideas.shown = Some((image, s.clone(), std::time::Instant::now()));
+        self.content_ideas.shown = Some((image, s.clone(), sysdirs::clock::Instant::now()));
         s
     }
 

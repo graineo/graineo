@@ -373,7 +373,7 @@ fn base_tags(width: usize, height: usize, spp: usize, unique: String, meta: &Dng
         tags.push((700, Byte(x.as_bytes().to_vec()))); // XMLPacket (Lightroom settings)
     }
     if let Some(p) = &meta.options.embed_original {
-        let file = std::fs::read(p)?;
+        let file = sysdirs::vfs::read(p)?;
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         tags.push((50827, Ascii(name))); // OriginalRawFileName
         tags.push((50828, Undefined(original_raw_data(&file)))); // OriginalRawFileData
@@ -385,7 +385,7 @@ fn finish(mut tags: Vec<(u16, tiffw::Value)>, enc: Encoded, meta: DngMeta, path:
     tags.extend(enc.tags);
     let ifd = Ifd { tags, strips: enc.strips, sub_ifds: meta.preview.into_iter().collect(), exif: Some(Box::new(meta.shot.exif_ifd())) };
     // write next to the target and rename only when complete
-    tiffw::write_ifd(std::io::BufWriter::new(std::fs::File::create(path)?), ifd)
+    tiffw::write_ifd(std::io::BufWriter::new(sysdirs::vfs::File::create(path)?), ifd)
 }
 
 /// Colour linear DNG: three channels, camera space.

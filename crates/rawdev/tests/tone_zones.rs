@@ -118,7 +118,7 @@ fn noise_brake_gpu_matches_cpu() {
 fn write_ppm(path: &std::path::Path, img: &develop::Rgb16) {
     let mut out = format!("P6 {} {} 255\n", img.width, img.height).into_bytes();
     out.extend(img.data.iter().map(|v| (v >> 8) as u8));
-    std::fs::write(path, out).unwrap();
+    sysdirs::vfs::write(path, out).unwrap();
 }
 
 #[test]
@@ -126,7 +126,7 @@ fn write_ppm(path: &std::path::Path, img: &develop::Rgb16) {
 fn tone_zones_images() {
     let (Ok(p), Ok(dir)) = (std::env::var("GRAINEO_BENCH_RAW"), std::env::var("GRAINEO_TONE_ZONES_OUT")) else { return };
     let dir = std::path::PathBuf::from(dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    sysdirs::vfs::create_dir_all(&dir).unwrap();
     let stem = std::path::Path::new(&p).file_stem().unwrap().to_string_lossy().to_string();
     let doc = rawdev::RawDoc::open(std::path::Path::new(&p), &|| true).unwrap().unwrap();
     for (name, sh, hl) in [("neutral", 0.0, 0.0), ("shadows+1", 1.0, 0.0), ("highlights-1", 0.0, -1.0)] {

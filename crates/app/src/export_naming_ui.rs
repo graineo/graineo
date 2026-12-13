@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use crate::export_names::{self as names, Collision, Info, JobNames, Naming, Plan, Subfolder};
+use engine::export_names::{self as names, Collision, Info, JobNames, Naming, Plan, Subfolder};
 use crate::export_templates::{self as templates, Template};
 use crate::lr;
 
@@ -56,7 +56,7 @@ fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
 impl crate::App {
     /// The photos of `items` the export writes (the same choice as `export_after_probe`).
     pub(crate) fn export_written(&self, items: &[usize]) -> Vec<usize> {
-        items.iter().copied().filter(|&i| (self.entries[i].state == 0 || (!self.export_original && crate::developable_state(self.entries[i].state))) && (self.export_original || crate::image_kind::of(&self.entries[i].path).editable())).collect()
+        items.iter().copied().filter(|&i| (self.entries[i].state == 0 || (!self.export_original && crate::developable_state(self.entries[i].state))) && (self.export_original || engine::image_kind::of(&self.entries[i].path).editable())).collect()
     }
 
     /// The rules as they apply: originals are never overwritten (verified copies), "overwrite" adds a number there.
@@ -254,6 +254,11 @@ impl crate::App {
             // small framed buttons in the style of the app's secondary buttons (they read as buttons, not as text)
             const CHIP_H: f32 = 20.0;
             ui.spacing_mut().item_spacing.x = crate::ui_overlap::GAP_CONTROLS;
+            // the four fixed chips and "Mehr" in one line: where their words are wide (Japanese) "Datum" leaves out
+            // its caret, so the last chip never runs past the column
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let fixed: f32 = ["Original", "Text", "Nr.", "Datum", "Mehr"].iter().enumerate().map(|(i, l)| ui.painter().layout_no_wrap(crate::tr(l).to_string(), font.clone(), lr::TEXT()).size().x + 20.0 + if i >= 3 { 18.0 } else { 0.0 }).sum();
+            let date_caret = fixed + 4.0 * crate::ui_overlap::GAP_CONTROLS <= ui.available_width();
             let mut add: Option<String> = None;
             let chip = |ui: &mut egui::Ui, label: &str, tip: &str| {
                 let r = lr::secondary_button_sized(ui, None, label, 0.0, CHIP_H);
@@ -269,7 +274,7 @@ impl crate::App {
             if chip(ui, "Nr.", crate::tr("Laufende Nummer {n:3}")) {
                 add = Some(format!("{{n:{}}}", digits.unwrap_or(3)));
             }
-            let date = lr::secondary_button_sized(ui, Some(lr::Icon::CaretDown), "Datum", 0.0, CHIP_H);
+            let date = lr::secondary_button_sized(ui, date_caret.then_some(lr::Icon::CaretDown), "Datum", 0.0, CHIP_H);
             lr::hover_tip(ui, &date, crate::tr("Aufnahmedatum"));
             egui::Popup::menu(&date).show(|ui| {
                 for f in DATE_FORMATS {
@@ -399,8 +404,8 @@ impl crate::App {
             if let Some(dir) = dir {
                 let paths: Vec<PathBuf> = (0..state.plan.items.len().min(5000)).filter_map(|k| shown_name(&state.plan, &state.endings, collision, k)).map(|n| dir.join(n)).collect();
                 let (out, ctx) = (state.existing.clone(), ctx.clone());
-                let _ = std::thread::Builder::new().name("export-names-existing".into()).spawn(move || {
-                    let n = paths.iter().filter(|p| std::fs::symlink_metadata(p).is_ok()).count();
+                sysdirs::thread::background("export-names-existing", move || {
+                    let n = paths.iter().filter(|p| sysdirs::vfs::symlink_metadata(p).is_ok()).count();
                     *out.lock().unwrap_or_else(|e| e.into_inner()) = Some((existing_key, n));
                     ctx.request_repaint();
                 });
@@ -510,6 +515,8 @@ impl crate::App {
                 t.resize = Some(self.export_resize.key().to_string());
                 t.file_size_limit = Some(self.export_options.file_size_limit);
                 t.dir = self.export_dir.as_ref().map(|d| d.to_string_lossy().into_owned());
+                t.after = Some(self.export_after.after);
+                t.open_with = self.export_after.program.as_ref().map(|p| p.to_string_lossy().into_owned());
                 match templates::save(&dir, &t) {
                     Ok(_) => {
                         self.export_names_ui.templates = None;
@@ -521,7 +528,7 @@ impl crate::App {
             }
         }
         if let Some(p) = remove {
-            match trash::delete(&p) {
+            match crate::system::trash::delete(&p) {
                 Ok(()) => {
                     self.export_names_ui.templates = None;
                     self.export_names_ui.chosen = None;
@@ -548,6 +555,16 @@ impl crate::App {
         self.export_naming = t.naming.clone();
         if let Ok(v) = serde_json::to_value(&self.export_naming) {
             library::settings::set("exportNaming", v);
+        }
+        // what happens afterwards (templates before 1.9.3 have none: the current choice stays)
+        if t.after.is_some() || t.open_with.is_some() {
+            if let Some(after) = t.after {
+                self.export_after.after = after;
+            }
+            if let Some(p) = t.open_with.as_deref().filter(|p| !p.is_empty()) {
+                self.export_after.program = Some(PathBuf::from(p));
+            }
+            self.export_after.store();
         }
         self.export_original = t.original;
         if let Some(f) = t.file_format {

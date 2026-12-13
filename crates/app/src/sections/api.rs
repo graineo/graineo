@@ -21,12 +21,13 @@
 //! (`sections::runtime`); egui's collapsing state only animates it. Its header is `sections::head`; clicks, menu
 //! commands and gestures come back from there and are turned into model commands here.
 
+use crate::hist_block::AutoUi as _;
 use eframe::egui;
 
 use super::head::{self, FieldSpec, Head, HeadCmd, HeadSpec, MenuExtra};
 use super::host;
 use super::model::{Command, Group};
-use crate::hist_block::Auto;
+use engine::auto::Auto;
 use crate::lr;
 
 /// A section about to be drawn (builder; [`Section::show`] draws it).
@@ -153,7 +154,7 @@ impl<'a> Section<'a> {
                 let tray = (!panel.is_empty()).then_some(panel);
                 let known = tray.and_then(|t| registry::default_open(Some(t), self.title)).or_else(|| registry::default_open(None, self.title)).or_else(|| registry::SECTIONS.iter().find(|d| d.title == self.title).map(|d| d.default_open));
                 if known.is_none() && cfg!(debug_assertions) && !cfg!(test) {
-                    crate::log(&format!("section \"{}\" has no start state in the register (open)", self.title));
+                    engine::log(&format!("section \"{}\" has no start state in the register (open)", self.title));
                 }
                 known.unwrap_or(true)
             }

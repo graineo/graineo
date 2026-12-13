@@ -438,7 +438,7 @@ pub fn library() -> Vec<Category> {
 
 pub fn load() -> Vec<Preset> {
     let Some(p) = path() else { return Vec::new() };
-    let Ok(s) = std::fs::read_to_string(&p) else { return Vec::new() };
+    let Ok(s) = sysdirs::vfs::read_to_string(&p) else { return Vec::new() };
     match serde_json::from_str(&s) {
         Ok(v) => v,
         Err(e) => {
@@ -453,9 +453,9 @@ pub fn load() -> Vec<Preset> {
 pub fn save(presets: &[Preset]) {
     if let Some(p) = path() {
         if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            let _ = sysdirs::vfs::create_dir_all(dir);
         }
-        if let Ok(old) = std::fs::read_to_string(&p) {
+        if let Ok(old) = sysdirs::vfs::read_to_string(&p) {
             if serde_json::from_str::<Vec<Preset>>(&old).is_err() {
                 let _ = library::files::set_aside_broken(&p);
             }

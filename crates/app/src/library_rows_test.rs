@@ -44,11 +44,11 @@ fn invariant(b: &LibraryView, what: &str) {
 /// grid still has the old list; the next frame must not index past the end.
 #[test]
 fn viewed_folder_rows_vanish_before_the_next_filter_run() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
-    let root = std::env::temp_dir().join(format!("graineo-rows-vanish-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
+    let root = sysdirs::temp_dir().join(format!("graineo-rows-vanish-{}", sysdirs::process::id()));
+    let _ = sysdirs::vfs::remove_dir_all(&root);
+    sysdirs::vfs::create_dir_all(&root).unwrap();
     for k in 0..6u8 {
         image::RgbImage::from_pixel(24, 16, image::Rgb([60 + k, 100, 80])).save(root.join(format!("p{k}.png"))).unwrap();
     }
@@ -77,13 +77,13 @@ fn viewed_folder_rows_vanish_before_the_next_filter_run() {
     b.close_view_folder();
     invariant(&b, "after closing the viewed folder");
     draw(&ctx, &mut b, &mut t);
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = sysdirs::vfs::remove_dir_all(&root);
 }
 
 /// A reload that comes back empty keeps the shown list in step (the load is taken over like in the app).
 #[test]
 fn empty_reload_leaves_no_stale_indices() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let _app_lock = crate::ui_test::app_lock();
     let (ctx, mut b) = library();
     let mut t = 0.0;
@@ -113,7 +113,7 @@ fn empty_reload_leaves_no_stale_indices() {
 /// Any order of "replace rows (empty, smaller, larger, other photos)" and "draw, select, step, filter" survives.
 #[test]
 fn random_sequences_of_replacing_rows_and_using_the_grid() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let _app_lock = crate::ui_test::app_lock();
     let (ctx, mut b) = library();
     let mut t = 0.0;
@@ -164,7 +164,7 @@ fn random_sequences_of_replacing_rows_and_using_the_grid() {
 /// the library appends the rows kept for the viewed folder (`viewed`) again; they must carry the new marks.
 #[test]
 fn marks_in_a_viewed_folder_survive_a_reload() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let _app_lock = crate::ui_test::app_lock();
     let root = std::env::temp_dir().join(format!("graineo-rows-marks-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);

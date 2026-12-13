@@ -141,7 +141,7 @@ fn writer(path: PathBuf, rx: Receiver<(WriteJob, Option<fx::Snapshot>)>, tx: Sen
     let db = match Db::open(&path) {
         Ok(db) => db,
         Err(e) => {
-            crate::log(&format!("people: library not opened for writing: {e}"));
+            engine::log(&format!("people: library not opened for writing: {e}"));
             for (job, _) in rx {
                 let _ = tx.send(failed(job.undo, e.to_string()));
                 ctx.request_repaint();
@@ -160,7 +160,7 @@ fn writer(path: PathBuf, rx: Receiver<(WriteJob, Option<fx::Snapshot>)>, tx: Sen
 /// One job of the [`writer`].
 fn write_job(db: &Db, job: WriteJob, restore: Option<fx::Snapshot>) -> WriteDone {
     {
-        let t0 = std::time::Instant::now();
+        let t0 = sysdirs::clock::Instant::now();
         let mut error = None;
         let before = fx::snapshot(&db, &job.faces, job.person).ok();
         let t_snap = t0.elapsed().as_secs_f64() * 1000.0;
@@ -171,17 +171,17 @@ fn write_job(db: &Db, job: WriteJob, restore: Option<fx::Snapshot>) -> WriteDone
         }
         for st in job.steps {
             let mut st = Some(st);
-            let start = std::time::Instant::now();
+            let start = sysdirs::clock::Instant::now();
             loop {
                 let f = st.take().unwrap();
                 match run_with_retry(&db, f) {
                     Ok(()) => break,
                     Err((_, Some(again))) if start.elapsed().as_secs() < 120 => {
-                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        sysdirs::thread::sleep(std::time::Duration::from_millis(250));
                         st = Some(again);
                     }
                     Err((e, _)) => {
-                        crate::log(&format!("people: write failed: {e}"));
+                        engine::log(&format!("people: write failed: {e}"));
                         error.get_or_insert(e);
                         break;
                     }
@@ -202,7 +202,7 @@ fn write_job(db: &Db, job: WriteJob, restore: Option<fx::Snapshot>) -> WriteDone
         let people = (job.people_changed || restore.is_some()).then(|| fx::reload_people(&db.conn));
         let fingerprint = fx::fingerprint(&db.conn);
         if measuring() {
-            crate::log(&format!("people-measure: write {} faces: snapshot {t_snap:.0} ms, steps until {t_steps:.0} ms, total {:.0} ms", ids.len(), t0.elapsed().as_secs_f64() * 1000.0));
+            engine::log(&format!("people-measure: write {} faces: snapshot {t_snap:.0} ms, steps until {t_steps:.0} ms, total {:.0} ms", ids.len(), t0.elapsed().as_secs_f64() * 1000.0));
         }
         WriteDone { rows, people, snapshot: before, undo: job.undo, fingerprint, error }
     }
@@ -303,10 +303,10 @@ type PhotoLoaded = (i64, Result<(egui::ColorImage, bool, Vec<people::FaceInfo>),
 /// Longest edge of the photo in the large view (also the navigator's source).
 const PHOTO_EDGE: u32 = 2048;
 
-static LAST_ACTION: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+static LAST_ACTION: Mutex<Option<sysdirs::clock::Instant>> = Mutex::new(None);
 
 fn touch() {
-    *LAST_ACTION.lock().unwrap() = Some(std::time::Instant::now());
+    *LAST_ACTION.lock().unwrap() = Some(sysdirs::clock::Instant::now());
 }
 
 /// Was something done in the view within the last `secs` seconds? (The follow-up computation of the suggestions
@@ -550,11 +550,11 @@ fn start_load(z: &mut State, ctx: &egui::Context) {
     z.from_loader = Some(rx);
     let (path, c) = (z.db_path.clone(), ctx.clone());
     // normal priority: the person waits for it
-    let _ = std::thread::Builder::new().name("people-index".into()).spawn(move || {
-        let t = std::time::Instant::now();
+    let _ = sysdirs::thread::Builder::new().name("people-index".into()).spawn(move || {
+        let t = sysdirs::clock::Instant::now();
         let r = Db::read_only(&path).or_else(|_| Db::open(&path)).map_err(|e| e.to_string()).and_then(|db| fx::load(&db.conn).map(|ix| (ix, fx::fingerprint(&db.conn))));
         if measuring() {
-            crate::log(&format!("people-measure: face index loaded in {:.0} ms ({} faces)", t.elapsed().as_secs_f64() * 1000.0, r.as_ref().map_or(0, |x| x.0.faces.len())));
+            engine::log(&format!("people-measure: face index loaded in {:.0} ms ({} faces)", t.elapsed().as_secs_f64() * 1000.0, r.as_ref().map_or(0, |x| x.0.faces.len())));
         }
         let _ = tx.send(r);
         c.request_repaint();
@@ -564,19 +564,19 @@ fn start_load(z: &mut State, ctx: &egui::Context) {
 /// Face images ready before they are shown: open questions and groups (one quiet thread, stops when the view closes).
 fn start_prefill(z: &State) {
     let (path, cancel) = (z.db_path.clone(), z.prefill_cancel.clone());
-    let _ = std::thread::Builder::new().name("people-prefill".into()).spawn(move || {
+    let _ = sysdirs::thread::Builder::new().name("people-prefill".into()).spawn(move || {
         library::preview::low_priority_thread();
         let Ok(db) = Db::open(&path) else { return };
         // once: face images that may show a wrong place go (made again when shown)
         let purged = fx::purge_outdated(&cancel) + fx::tidy(&db.conn, &cancel);
         if purged > 0 {
-            crate::log(&format!("people: {purged} outdated face images removed"));
+            engine::log(&format!("people: {purged} outdated face images removed"));
         }
         let ids: Vec<i64> = fx::missing_thumbs(&db.conn);
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let (made, cached) = fx::prefill(&db, &ids, &cancel);
         if made > 0 {
-            crate::log(&format!("people: {made} face images made ({cached} from the preview cache) in {:.1} s", t.elapsed().as_secs_f64()));
+            engine::log(&format!("people: {made} face images made ({cached} from the preview cache) in {:.1} s", t.elapsed().as_secs_f64()));
         }
     });
 }
@@ -757,7 +757,7 @@ enum Command {
 }
 
 fn measuring() -> bool {
-    crate::env::var_os("GRAINEO_PEOPLE_CYCLE").is_some() && crate::env::var_os("GRAINEO_DATA_DIR").is_some()
+    engine::env::var_os("GRAINEO_PEOPLE_CYCLE").is_some() && engine::env::var_os("GRAINEO_DATA_DIR").is_some()
 }
 
 /// Draw the view in the centre of the library.
@@ -869,10 +869,10 @@ fn rebuild(z: &mut State) {
         return;
     }
     let Some(ix) = z.index.as_ref() else { return };
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     z.built = model::build(ix, &z.filter, z.stack);
     if measuring() {
-        crate::log(&format!("people-measure: view rebuilt in {:.1} ms ({} tiles)", t.elapsed().as_secs_f64() * 1000.0, z.built.tiles.len()));
+        engine::log(&format!("people-measure: view rebuilt in {:.1} ms ({} tiles)", t.elapsed().as_secs_f64() * 1000.0, z.built.tiles.len()));
     }
     // an opened stack that became empty closes
     if z.stack.is_some() && z.built.tiles.is_empty() {
@@ -931,7 +931,7 @@ fn receive(z: &mut State, ctx: &egui::Context, result: &mut Outcome) {
         let (tx, rx) = channel();
         for _ in 0..WORKERS {
             let (p, a2, tx2, c2) = (z.db_path.clone(), a.clone(), tx.clone(), ctx.clone());
-            let _ = std::thread::Builder::new().name("people-faces".into()).spawn(move || worker(p, a2, tx2, c2));
+            let _ = sysdirs::thread::Builder::new().name("people-faces".into()).spawn(move || worker(p, a2, tx2, c2));
         }
         z.jobs_queue = Some(a);
         z.from_worker = Some(rx);
@@ -997,7 +997,7 @@ fn check_newer(z: &mut State, ctx: &egui::Context) {
     ctx.request_repaint_after(std::time::Duration::from_secs(16));
     let (path, base, newer, busy) = (z.db_path.clone(), z.fingerprint.clone(), z.newer.clone(), z.checking.clone());
     let c = ctx.clone();
-    let spawned = std::thread::Builder::new().name("people-check".into()).spawn(move || {
+    let spawned = sysdirs::thread::Builder::new().name("people-check".into()).spawn(move || {
         library::preview::low_priority_thread();
         if let Ok(db) = Db::read_only(&path) {
             if !base.is_empty() && fx::fingerprint(&db.conn) != base {
@@ -1022,7 +1022,9 @@ fn search_row(ui: &mut egui::Ui, z: &mut State, ctx: &egui::Context) -> Option<C
         ui.set_height(28.0);
         let before = z.search.clone();
         // 1.7: the quiet field of the design (like the library's search)
-        let r = crate::lr::quiet_field(ui, &mut z.search, egui::Id::new("people-name-search"), crate::tr("Name suchen …"), 300.0, 28.0, lr::UI_SIZE, false);
+        // the field gives way in a narrow centre (a large UI size): the view switch at the right keeps its place
+        let field_w = (ui.available_width() - 180.0).clamp(80.0, 300.0);
+        let r = crate::lr::quiet_field(ui, &mut z.search, egui::Id::new("people-name-search"), crate::tr("Name suchen …"), field_w, 28.0, lr::UI_SIZE, false);
         lr::tip_key(ui, &r, "Person suchen", "search");
         if std::mem::take(&mut z.search_focus) {
             r.request_focus();
@@ -1171,8 +1173,13 @@ fn columns_row(ui: &mut egui::Ui, z: &mut State) -> bool {
             c.horizontal(|ui| {
                 ui.set_height(18.0);
                 ui.label(egui::RichText::new(crate::tr(title)).font(lr::semibold(10.5)).color(lr::TEXT_DIM()));
+                // the note gives way to the column's width (long in French) and to the × of a selection: shortened
+                // with "…", never into the next column
                 if !note.is_empty() {
-                    ui.label(egui::RichText::new(crate::tr(note)).size(9.5).color(crate::lr::gray(0x80)));
+                    let room = ui.available_width() - if sel.is_empty() { 0.0 } else { 14.0 + ui.spacing().item_spacing.x };
+                    ui.allocate_ui_with_layout(egui::vec2(room.max(0.0), 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(crate::tr(note)).size(9.5).color(crate::lr::gray(0x80))).truncate());
+                    });
                 }
                 if !sel.is_empty() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1266,11 +1273,14 @@ fn command_bar(ui: &mut egui::Ui, z: &mut State) -> Option<Command> {
     let p = possible(z);
     let row = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 24.0));
     ui.allocate_rect(row, egui::Sense::hover());
-    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    // the answer buttons on the left keep their room (about 330 pt); the button on the right gets the rest and is
+    // shortened with "…" in a narrow centre (long in French), never over them
+    let right_rect = row.with_min_x((row.left() + 330.0).min(row.right() - 80.0));
+    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(right_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
     {
         let ui = &mut right;
         let n = z.built.sure.len();
-        let b = ui.add_enabled(n > 0 && z.stack.is_none(), egui::Button::new(crate::trf!("Alle sicheren bestätigen ({n})", n = crate::library_ui::thousands(n))).min_size(egui::vec2(0.0, 24.0)));
+        let b = ui.add_enabled(n > 0 && z.stack.is_none(), egui::Button::new(crate::trf!("Alle sicheren bestätigen ({n})", n = crate::library_ui::thousands(n))).wrap_mode(egui::TextWrapMode::Truncate).min_size(egui::vec2(0.0, 24.0)));
         lr::hover_tip(ui, &b, crate::tr("Bestätigt die Vorschläge „sehr wahrscheinlich“ der aktuellen Auswahl in den Spalten (⌘Z nimmt es zurück)"));
         if b.clicked() {
             command = Some(Command::ConfirmSure);
@@ -1820,7 +1830,7 @@ fn update_photo(z: &mut State, ctx: &egui::Context) {
     z.photo_loading = Some(image);
     let (path, c) = (z.db_path.clone(), ctx.clone());
     // normal priority: the person waits for it
-    let _ = std::thread::Builder::new().name("people-photo".into()).spawn(move || {
+    let _ = sysdirs::thread::Builder::new().name("people-photo".into()).spawn(move || {
         let r = Db::read_only(&path).or_else(|_| Db::open(&path)).map_err(|e| e.to_string()).and_then(|db| {
             let (img, fits) = fx::photo_for_boxes(&db, image, PHOTO_EDGE)?;
             let faces = people::faces_to_image(&db.conn, image);
@@ -2055,7 +2065,7 @@ fn write_with(z: &mut State, ctx: &egui::Context, job: WriteJob, restore: Option
         let (tx, rx) = channel();
         let (tx2, rx2) = channel();
         let (c, path) = (ctx.clone(), z.db_path.clone());
-        let _ = std::thread::Builder::new().name("people-write".into()).spawn(move || writer(path, rx, tx2, c));
+        let _ = sysdirs::thread::Builder::new().name("people-write".into()).spawn(move || writer(path, rx, tx2, c));
         z.writer = Some(tx);
         z.from_writer = Some(rx2);
     }
@@ -2345,13 +2355,13 @@ fn refresh_hints(z: &mut State, ctx: &egui::Context) {
         return;
     }
     let (out, busy, c, path) = (z.hints_in.clone(), z.hints_busy.clone(), ctx.clone(), z.db_path.clone());
-    let spawned = std::thread::Builder::new().name("apple-groups".into()).spawn(move || {
+    let spawned = sysdirs::thread::Builder::new().name("apple-groups".into()).spawn(move || {
         library::preview::low_priority_thread();
         let result = Db::read_only(&path).or_else(|_| Db::open(&path)).map_err(|e| e.to_string()).and_then(|db| library::apple_groups::read_groups(&media).and_then(|g| library::apple_groups::hints(&db.conn, &g)));
         match result {
             Ok(h) => *out.lock().unwrap() = Some(h),
             Err(e) => {
-                crate::log(&format!("apple groups: {e}"));
+                engine::log(&format!("apple groups: {e}"));
                 *out.lock().unwrap() = Some(Vec::new());
             }
         }
@@ -2426,10 +2436,10 @@ fn test_hook(z: &mut State) -> Option<Command> {
     thread_local! {
         static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
-    if DONE.with(|d| d.get()) || z.index.is_none() || z.built.tiles.is_empty() || crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    if DONE.with(|d| d.get()) || z.index.is_none() || z.built.tiles.is_empty() || engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return None;
     }
-    let Ok(spec) = crate::env::var("GRAINEO_PEOPLE_TEST") else { return None };
+    let Ok(spec) = engine::env::var("GRAINEO_PEOPLE_TEST") else { return None };
     DONE.with(|d| d.set(true));
     let value = |k: &str| spec.split(';').find_map(|p| p.strip_prefix(k)?.strip_prefix('=').map(str::to_string));
     let n: usize = value("select").and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -2538,7 +2548,7 @@ fn measuring_cycle(z: &mut State, ctx: &egui::Context) -> Option<Command> {
         }
         _ => return None,
     };
-    crate::log(&format!("people-measure: step {k}: {what}"));
+    engine::log(&format!("people-measure: step {k}: {what}"));
     cmd
 }
 

@@ -221,13 +221,7 @@ fn shadow(painter: &egui::Painter, r: Rect) {
 }
 
 /// Settings without border: a normal export (not "as print") does not change the image.
-pub fn without_border(mut s: develop::Settings) -> develop::Settings {
-    s.film.print_border = 0.0;
-    s.film.print_border_bottom = 0.0;
-    s.film.film_border = false;
-    s.film.film_strip = false;
-    s
-}
+use engine::output::without_border;
 
 impl App {
     /// The sheet of the open photo, if a border is set or "On paper" is on.
@@ -287,9 +281,9 @@ mod tests {
 
     /// Whole window with a sample image; provides context and app.
     fn app_with_image(name: &str) -> (egui::Context, App) {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let folder = std::env::temp_dir().join(format!("graineo-dk-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let folder = sysdirs::temp_dir().join(format!("graineo-dk-{name}-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&folder).unwrap();
         image::RgbImage::from_pixel(1800, 1200, image::Rgb([110, 80, 60])).save(folder.join("sample.png")).unwrap();
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -297,12 +291,12 @@ mod tests {
         let mut a = App::new(&cc);
         a.open_folder_inner(folder);
         a.to_single_image();
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.current.as_ref().is_none_or(|c| c.texture.is_none()) || a.loading.is_some() {
             a.handle_results(&ctx);
             a.schedule(0.0);
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            assert!(sysdirs::clock::Instant::now() < deadline);
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         (ctx, a)
     }
@@ -367,8 +361,8 @@ mod tests {
         if film::films().is_empty() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("graineo-dk-rand-export-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-dk-rand-export-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let source = dir.join("quelle.png");
         image::RgbImage::from_pixel(400, 300, image::Rgb([120, 100, 80])).save(&source).unwrap();
         let doc = rawdev::RawDoc::open(&source, &|| true).unwrap().unwrap();

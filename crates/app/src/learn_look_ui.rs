@@ -55,7 +55,7 @@ pub fn generation_changed(ctx: &egui::Context) -> bool {
 
 /// Section in the look panel for a RAW: the learned look of its camera and style (switch, strength, reset) and the
 /// button that opens the window. Returns true when the window should open.
-pub fn panel_section(ui: &mut egui::Ui, doc: Option<&rawdev::RawDoc>) -> bool {
+pub fn panel_section(ui: &mut egui::Ui, doc: Option<&rawdev::RawFacts>) -> bool {
     let Some(doc) = doc.filter(|d| !d.finished) else { return false };
     let camera_name = doc.picture_style.as_ref().map(|b| b.model.trim().to_string()).unwrap_or_default();
     if let Some(key) = &doc.learn_key {
@@ -69,7 +69,7 @@ pub fn panel_section(ui: &mut egui::Ui, doc: Option<&rawdev::RawDoc>) -> bool {
             let moved = ui.add_enabled_ui(on, |ui| lr::slider_hint(ui, crate::tr("Stärke"), &mut v, 0.0..=100.0, 100.0, 1.0, crate::tr("Stärke des gelernten Looks"))).inner;
             if r.changed() || moved {
                 if let Err(err) = learn::set(key, on, (v / 100.0) as f32) {
-                    crate::log(&format!("learned look {key}: {err}"));
+                    engine::log(&format!("learned look {key}: {err}"));
                 }
             }
             // reset in two steps (the file is kept in `replaced/`, the built-in development takes over)
@@ -81,7 +81,7 @@ pub fn panel_section(ui: &mut egui::Ui, doc: Option<&rawdev::RawDoc>) -> bool {
                 if armed {
                     ui.data_mut(|d| d.remove::<f64>(id));
                     if let Err(err) = learn::reset(key) {
-                        crate::log(&format!("learned look {key}: {err}"));
+                        engine::log(&format!("learned look {key}: {err}"));
                     }
                 } else {
                     let t = ui.input(|i| i.time);

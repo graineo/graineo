@@ -1141,7 +1141,7 @@ mod drag_status_tests {
     #[test]
     fn store_drag_status_does_not_deadlock() {
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        sysdirs::thread::spawn(move || {
             let ctx = egui::Context::default();
             super::store_drag_status(&ctx, "x".into());
             tx.send(()).unwrap();

@@ -74,44 +74,52 @@ fn request(keys: &[Key]) {
     if !start {
         return;
     }
-    let spawned = std::thread::Builder::new().name("grading-tables".into()).spawn(|| {
-        let t0 = std::time::Instant::now();
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    sysdirs::thread::background("grading-tables", || {
+        let t0 = sysdirs::clock::Instant::now();
         let mut n = 0;
-        loop {
-            let Some(k) = with_store(|st| {
-                let k = (!st.queue.is_empty()).then(|| st.queue.remove(0));
-                st.running = k.is_some();
-                st.building = k;
-                k
-            }) else {
-                crate::log(&format!("grading tables: {n} built in {:.1} s (background)", t0.elapsed().as_secs_f64()));
-                return;
-            };
+        while build_next() {
             n += 1;
-            let shown = with_store(|st| st.shown.contains(&k));
-            library::platform::set_priority(if shown { library::platform::Priority::Utility } else { library::platform::Priority::Background });
-            let t: Table = Arc::new(build(k));
-            let wake = with_store(|st| {
-                st.tables.insert(k, t);
-                st.building = None;
-                st.wake.clone()
-            });
-            if let Some(ctx) = wake {
-                ctx.request_repaint();
-            }
+        }
+        engine::log(&format!("grading tables: {n} built in {:.1} s (background)", t0.elapsed().as_secs_f64()));
+    });
+    // the browser's interface module has no threads: one table per frame after drawing, so the interface stays
+    // responsive while the queue empties
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    queue_one();
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn queue_one() {
+    sysdirs::thread::background("grading-tables", || {
+        if build_next() {
+            queue_one();
         }
     });
-    if spawned.is_err() {
-        // no thread: build here (only when the system cannot start threads at all)
-        with_store(|st| st.running = false);
-        for k in keys {
-            let t: Table = Arc::new(build(*k));
-            with_store(|st| {
-                st.queue.retain(|q| q != k);
-                st.tables.insert(*k, t)
-            });
-        }
+}
+
+/// Builds the first queued table; false (and the builder marked as stopped) when the queue was empty.
+fn build_next() -> bool {
+    let Some(k) = with_store(|st| {
+        let k = (!st.queue.is_empty()).then(|| st.queue.remove(0));
+        st.running = k.is_some();
+        st.building = k;
+        k
+    }) else {
+        return false;
+    };
+    let shown = with_store(|st| st.shown.contains(&k));
+    pools::platform::set_priority(if shown { pools::platform::Priority::Utility } else { pools::platform::Priority::Background });
+    let t: Table = Arc::new(build(k));
+    let wake = with_store(|st| {
+        st.tables.insert(k, t);
+        st.building = None;
+        st.wake.clone()
+    });
+    if let Some(ctx) = wake {
+        ctx.request_repaint();
     }
+    true
 }
 
 /// Puts `keys` at the front of the queue (the first one first), except those built or being built; true when a
@@ -161,11 +169,11 @@ pub fn ready(process: u8, wheel: usize) -> bool {
 /// Tests: wait until every table is built.
 #[cfg(test)]
 fn wait_all() {
-    let t0 = std::time::Instant::now();
+    let t0 = sysdirs::clock::Instant::now();
     for (p, w) in ALL_KEYS {
         while table(p, w).is_none() {
             assert!(t0.elapsed().as_secs() < 600, "grading table not built");
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
 }
@@ -496,16 +504,16 @@ mod tests {
     #[ignore]
     fn timing() {
         for k in [(3u8, 1usize), (1, 1)] {
-            let t0 = std::time::Instant::now();
+            let t0 = sysdirs::clock::Instant::now();
             let v = build(k);
             println!("table {k:?}: {:.0} ms ({} samples)", t0.elapsed().as_secs_f64() * 1e3, v.len());
         }
-        let t0 = std::time::Instant::now();
+        let t0 = sysdirs::clock::Instant::now();
         start(&egui::Context::default());
         wait_all();
         println!("all 12 tables in the background: {:.0} ms", t0.elapsed().as_secs_f64() * 1e3);
         for n in [200usize, 400] {
-            let t0 = std::time::Instant::now();
+            let t0 = sysdirs::clock::Instant::now();
             let _ = disc_pixels(3, 1, n, 0.6, 14.0);
             println!("disc {n}x{n}: {:.0} ms", t0.elapsed().as_secs_f64() * 1e3);
         }

@@ -132,7 +132,7 @@ impl Ticket {
     /// Read everything (any connection; in a background thread).
     pub fn load(&self, db: &Db) -> Result<Loaded, String> {
         let seq = self.counter.fetch_add(1, Ordering::SeqCst) + 1;
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         fn e(e: impl ToString) -> String {
             e.to_string()
         }
@@ -264,7 +264,7 @@ impl LibraryView {
         let Some(db) = &self.db else { return };
         match ticket.load(db) {
             Ok(l) => self.adopt_load(l),
-            Err(e) => crate::log(&format!("library: loading failed: {e}")),
+            Err(e) => engine::log(&format!("library: loading failed: {e}")),
         }
     }
 
@@ -277,7 +277,7 @@ impl LibraryView {
         let ticket = self.load_ticket();
         let ctx = self.quick_ctx.clone();
         let (tx, rx) = channel();
-        let started = std::thread::Builder::new()
+        let started = sysdirs::thread::Builder::new()
             .name("bibliothek-laden".into())
             .spawn(move || {
                 // read-only: never waits for a write lock, never migrates
@@ -298,7 +298,6 @@ impl LibraryView {
     /// Every frame: adopt a finished load, start the next one if still wanted, run callbacks that waited for it.
     pub(super) fn poll_load(&mut self, actions: &mut Vec<Action>) {
         self.series_poll();
-        self.series_first_hint(actions);
         // picture styles of the RAWs for "Kamera-Looks": read ahead in idle time (only when the library changed)
         if !self.first_loading() {
             crate::style_scan::ahead(self.rows.len(), || self.learn_candidates());
@@ -316,7 +315,7 @@ impl LibraryView {
                             self.adopt_load(l);
                         }
                         Err(e) => {
-                            crate::log(&format!("library: loading failed: {e}"));
+                            engine::log(&format!("library: loading failed: {e}"));
                             self.loader.wanted = None;
                             // never stay in the loading state: the first load then goes through the UI connection
                             if !self.loader.first_done {
@@ -372,7 +371,7 @@ impl LibraryView {
         if l.seq <= self.loader.applied {
             return;
         }
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         self.loader.applied = l.seq;
         if self.loader.wanted.is_some_and(|w| l.seq > w) {
             self.loader.wanted = None;
@@ -392,7 +391,7 @@ impl LibraryView {
         // freeing 70 000 old rows (several strings each) takes tens of milliseconds: not in the frame
         let old = std::mem::replace(&mut self.rows, Arc::new(l.rows));
         let old_index = std::mem::take(&mut self.index);
-        let _ = std::thread::Builder::new().name("bibliothek-alt".into()).spawn(move || drop((old, old_index)));
+        let _ = sysdirs::thread::Builder::new().name("bibliothek-alt".into()).spawn(move || drop((old, old_index)));
         let old_keys = std::mem::replace(&mut self.row_keys, l.keys);
         self.drop_reassigned_previews(&old_keys);
         self.folder_paths = Arc::new(l.folder_paths);
@@ -445,7 +444,7 @@ impl LibraryView {
         self.loader.first_done = true;
         // photos may have come, gone or changed their time: the series job looks at the changed days
         crate::series_job::poke();
-        crate::log(&format!("library: {} images loaded in {:.0} ms, taken over in {:.0} ms", self.rows.len(), l.ms, t.elapsed().as_secs_f64() * 1000.0));
+        engine::log(&format!("library: {} images loaded in {:.0} ms, taken over in {:.0} ms", self.rows.len(), l.ms, t.elapsed().as_secs_f64() * 1000.0));
         if first {
             self.after_first_load();
         }
@@ -476,7 +475,7 @@ impl LibraryView {
         if self.visible.iter().all(|&i| i < n) && self.sem_from.is_none_or(|k| k <= self.visible.len()) {
             return;
         }
-        crate::log(&format!("library: shown list pointed past the rows ({} rows, {} shown): repaired", n, self.visible.len()));
+        engine::log(&format!("library: shown list pointed past the rows ({} rows, {} shown): repaired", n, self.visible.len()));
         self.visible.retain(|&i| i < n);
         if self.sem_from.is_some_and(|k| k > self.visible.len()) {
             self.sem_from = None;

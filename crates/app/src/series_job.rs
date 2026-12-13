@@ -15,7 +15,8 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use library::db::Db;
 use library::preview::{self, Cache};
@@ -221,7 +222,7 @@ pub fn shown() -> Shown {
     let now = p.step(raw, Instant::now());
     let kind = |s: Option<Shown>| std::mem::discriminant(&s.unwrap_or(Shown::Hidden));
     if kind(before) != kind(Some(now)) && (before.is_some() || now != Shown::Hidden) {
-        crate::log(&format!("series: shown {now:?} (job {:?} {}/{}, running {}, waiting {}, follow-up {})", raw.phase, raw.done, raw.total, raw.running, raw.waiting, raw.follow_up));
+        engine::log(&format!("series: shown {now:?} (job {:?} {}/{}, running {}, waiting {}, follow-up {})", raw.phase, raw.done, raw.total, raw.running, raw.waiting, raw.follow_up));
     }
     now
 }
@@ -277,9 +278,9 @@ pub fn fix_row_state(state: Option<RowState>) {
 /// progress of the search can be seen in screenshots of a small test library.
 fn test_slow() {
     static MS: OnceLock<u64> = OnceLock::new();
-    let ms = *MS.get_or_init(|| crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_SERIES_SLOW_MS").ok()).and_then(|v| v.parse().ok()).unwrap_or(0));
+    let ms = *MS.get_or_init(|| engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var("GRAINEO_SERIES_SLOW_MS").ok()).and_then(|v| v.parse().ok()).unwrap_or(0));
     if ms > 0 {
-        std::thread::sleep(Duration::from_millis(ms));
+        sysdirs::thread::sleep(Duration::from_millis(ms));
     }
 }
 
@@ -287,7 +288,7 @@ fn test_slow() {
 /// library, next to the changes of [`shown`]).
 fn trace() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_SERIES_TRACE").is_ok_and(|v| v == "1"))
+    *ON.get_or_init(|| engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var("GRAINEO_SERIES_TRACE").is_ok_and(|v| v == "1"))
 }
 
 /// What the job thread does at a moment, for its priority class ([`priority`]).
@@ -329,13 +330,13 @@ fn watched_at(at: u64, now: u64) -> bool {
 
 /// Test hook `GRAINEO_SERIES_PRIORITY=utility|background` (only with `GRAINEO_DATA_DIR`): one class for every stage
 /// (measurements: `background` is the behaviour before 1.8.0-test.10, `utility` lifts all the work).
-fn forced_priority() -> Option<library::platform::Priority> {
-    static P: OnceLock<Option<library::platform::Priority>> = OnceLock::new();
+fn forced_priority() -> Option<pools::platform::Priority> {
+    static P: OnceLock<Option<pools::platform::Priority>> = OnceLock::new();
     *P.get_or_init(|| {
-        crate::env::var_os("GRAINEO_DATA_DIR")?;
-        match crate::env::var("GRAINEO_SERIES_PRIORITY").ok()?.as_str() {
-            "utility" => Some(library::platform::Priority::Utility),
-            "background" => Some(library::platform::Priority::Background),
+        engine::env::var_os("GRAINEO_DATA_DIR")?;
+        match engine::env::var("GRAINEO_SERIES_PRIORITY").ok()?.as_str() {
+            "utility" => Some(pools::platform::Priority::Utility),
+            "background" => Some(pools::platform::Priority::Background),
             _ => None,
         }
     })
@@ -345,8 +346,8 @@ fn forced_priority() -> Option<library::platform::Priority> {
 /// everyday use"); its SQL reads, the wait for the search index and all of it while the user watches the view
 /// "Serien" run one class higher (UTILITY), so they are not starved by the system's own background work. Pure
 /// (tests); `forced` is the test hook.
-pub fn priority(stage: Stage, watched: bool, forced: Option<library::platform::Priority>) -> library::platform::Priority {
-    use library::platform::Priority;
+pub fn priority(stage: Stage, watched: bool, forced: Option<pools::platform::Priority>) -> pools::platform::Priority {
+    use pools::platform::Priority;
     if let Some(p) = forced {
         return p;
     }
@@ -359,16 +360,16 @@ pub fn priority(stage: Stage, watched: bool, forced: Option<library::platform::P
 
 /// The one place that sets the job thread's priority (called at every stage and per step of the work; only a change
 /// reaches the system). The mapping to the platform (QoS class on macOS, thread priority on Windows, nothing
-/// elsewhere) is `library::platform::set_priority`.
+/// elsewhere) is `pools::platform::set_priority`.
 fn apply_priority(stage: Stage) {
     thread_local! {
-        static NOW: std::cell::Cell<Option<library::platform::Priority>> = const { std::cell::Cell::new(None) };
+        static NOW: std::cell::Cell<Option<pools::platform::Priority>> = const { std::cell::Cell::new(None) };
     }
     let p = priority(stage, watched(), forced_priority());
     if NOW.with(|n| n.replace(Some(p))) != Some(p) {
-        library::platform::set_priority(p);
+        pools::platform::set_priority(p);
         if trace() {
-            crate::log(&format!("series trace: priority {p:?} ({stage:?})"));
+            engine::log(&format!("series trace: priority {p:?} ({stage:?})"));
         }
     }
 }
@@ -427,6 +428,18 @@ pub fn cancel() {
 }
 
 /// Text for the activity list while the search is shown ([`shown`]; `None`: nothing to show).
+/// What the search still has to look at, when known: "12 Tage", "300" photos (the row of the activity list while the
+/// user paused the background work, `bg_pause::waiting_tasks`; the job does not count ahead of a pass).
+pub fn open_count() -> Option<String> {
+    let n = crate::library_ui::thousands;
+    match shown() {
+        Shown::Searching { phase: Phase::Grouping, done, total } if total > 0 => Some(crate::trf!("{n} Tage", n = n(total.saturating_sub(done)))),
+        Shown::Searching { done, total, .. } if total > 0 => Some(n(total.saturating_sub(done))),
+        Shown::WaitPreviews { photos } if photos > 0 => Some(n(photos)),
+        _ => None,
+    }
+}
+
 pub fn status() -> Option<String> {
     status_text(shown(), throttled())
 }
@@ -519,13 +532,13 @@ pub fn start(cache: Arc<Cache>) {
     if STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
-    let _ = std::thread::Builder::new().name("serien".into()).spawn(move || {
+    let _ = sysdirs::thread::Builder::new().name("serien".into()).spawn(move || {
         apply_priority(Stage::Work);
         loop {
             wait_for_poke();
             // an import is running: one pass after it, not one per batch it enters (quiet, no double work)
             while library::import_service::active() {
-                std::thread::sleep(Duration::from_secs(2));
+                sysdirs::thread::sleep(Duration::from_secs(2));
             }
             // the search index has priority (first start, restored backup): wait until it is built, at most 5 minutes
             if index_missing() {
@@ -533,7 +546,7 @@ pub fn start(cache: Arc<Cache>) {
                 set_phase(Phase::WaitIndex, 0, 0);
                 let waited = wait_for_index(&|| enabled() && index_missing(), INDEX_WAIT, Duration::from_millis(500));
                 if trace() {
-                    crate::log(&format!("series trace: waited {} ms for the search index (still missing {})", waited.as_millis(), index_missing()));
+                    engine::log(&format!("series trace: waited {} ms for the search index (still missing {})", waited.as_millis(), index_missing()));
                 }
             }
             set_phase(Phase::Idle, 0, 0);
@@ -544,7 +557,7 @@ pub fn start(cache: Arc<Cache>) {
             // its turn in the upkeep's priority list (E4: after previews, shooting data and index, taking turns with
             // faces, offline copies and vectors)
             while library::upkeep::may_run(library::upkeep::Chore::Series).is_err() && !cancelled() {
-                std::thread::sleep(Duration::from_secs(2));
+                sysdirs::thread::sleep(Duration::from_secs(2));
             }
             let Ok(db) = Db::standard() else { continue };
             RUNNING.store(true, Ordering::Relaxed);
@@ -554,7 +567,7 @@ pub fn start(cache: Arc<Cache>) {
             library::upkeep::done(library::upkeep::Chore::Series);
             if trace() {
                 // what the title bar showed before 1.8.0-test.9: one blink per pass
-                crate::log(&format!("series trace: pass {} ms, waiting {}, recheck {}", t.elapsed().as_millis(), WAITING.load(Ordering::Relaxed), RECHECK.load(Ordering::Relaxed)));
+                engine::log(&format!("series trace: pass {} ms, waiting {}, recheck {}", t.elapsed().as_millis(), WAITING.load(Ordering::Relaxed), RECHECK.load(Ordering::Relaxed)));
             }
             MISSING.store(0, Ordering::Relaxed);
             set_phase(Phase::Idle, 0, 0);
@@ -566,7 +579,7 @@ pub fn start(cache: Arc<Cache>) {
                     GENERATION.fetch_add(1, Ordering::Relaxed);
                 }
                 Ok(false) => {}
-                Err(e) => crate::log(&format!("series: {e}")),
+                Err(e) => engine::log(&format!("series: {e}")),
             }
         }
     });
@@ -577,7 +590,7 @@ pub fn start(cache: Arc<Cache>) {
 fn wait_for_index(missing: &dyn Fn() -> bool, max: Duration, step: Duration) -> Duration {
     let t = Instant::now();
     while missing() && t.elapsed() < max {
-        std::thread::sleep(step.min(max.saturating_sub(t.elapsed())));
+        sysdirs::thread::sleep(step.min(max.saturating_sub(t.elapsed())));
     }
     t.elapsed()
 }
@@ -625,7 +638,7 @@ fn pass(db: &Db, cache: &Cache) -> Result<bool, String> {
     let todo = library::series::files_without_signature(db);
     apply_priority(Stage::Work);
     if trace() {
-        crate::log(&format!("series trace: {} photos without signature, read in {} ms; plan {:?}", todo.len(), t.elapsed().as_millis(), library::series::signature_query_plan(db)));
+        engine::log(&format!("series trace: {} photos without signature, read in {} ms; plan {:?}", todo.len(), t.elapsed().as_millis(), library::series::signature_query_plan(db)));
     }
     let small = preview::small();
     let mut done = 0usize;
@@ -648,7 +661,7 @@ fn pass(db: &Db, cache: &Cache) -> Result<bool, String> {
             library::series::save_signature(db, task.file, &sig)?;
             done += 1;
             // Low Power Mode: ten times the pause (the job takes longer, the computer stays cool)
-            std::thread::sleep(if throttled() { PAUSE * 10 } else { PAUSE });
+            sysdirs::thread::sleep(if throttled() { PAUSE * 10 } else { PAUSE });
         } else {
             waiting.insert(task.file);
         }
@@ -663,11 +676,11 @@ fn pass(db: &Db, cache: &Cache) -> Result<bool, String> {
     if unread > 0 && !cancelled() {
         match library::exif::backfill(db, 5_000, &CANCEL) {
             Ok(n) if n > 0 => {
-                crate::log(&format!("series: shooting data of {n} photos read before grouping"));
+                engine::log(&format!("series: shooting data of {n} photos read before grouping"));
                 ROWS.fetch_add(1, Ordering::Relaxed);
             }
             Ok(_) => {}
-            Err(e) => crate::log(&format!("series: reading shooting data failed: {e}")),
+            Err(e) => engine::log(&format!("series: reading shooting data failed: {e}")),
         }
     }
     // days whose photos are not complete wait (shooting data, previews) – but not for ever: after
@@ -691,8 +704,8 @@ fn pass(db: &Db, cache: &Cache) -> Result<bool, String> {
         // look again in a while, in this session (the previews and shooting data come in the background)
         WAITING.store(waiting.len(), Ordering::Relaxed);
         RECHECK.store(true, Ordering::Relaxed);
-        let _ = std::thread::Builder::new().name("serien-warten".into()).spawn(|| {
-            std::thread::sleep(WAIT_AGAIN);
+        let _ = sysdirs::thread::Builder::new().name("serien-warten".into()).spawn(|| {
+            sysdirs::thread::sleep(WAIT_AGAIN);
             poke();
             RECHECK.store(false, Ordering::Relaxed);
         });
@@ -716,15 +729,15 @@ fn pass(db: &Db, cache: &Cache) -> Result<bool, String> {
             let (q, _) = library::series_quality::measure_all(&img);
             library::series_quality::save(db, *file, &q)?;
             measured += 1;
-            std::thread::sleep(if throttled() { PAUSE * 50 } else { PAUSE * 5 });
+            sysdirs::thread::sleep(if throttled() { PAUSE * 50 } else { PAUSE * 5 });
         }
         MISSING.store(todo.len() - k - 1, Ordering::Relaxed);
     }
     if measured > 0 {
-        crate::log(&format!("series: quality of {measured} photos measured"));
+        engine::log(&format!("series: quality of {measured} photos measured"));
     }
     if done > 0 || stats.regrouped_days > 0 {
-        crate::log(&format!(
+        engine::log(&format!(
             "series: {done} signatures, {} of {} days grouped ({} new, {} kept, {} removed stacks) in {} ms",
             stats.regrouped_days,
             stats.days,
@@ -892,8 +905,8 @@ mod tests {
     fn index_wait_returns_once_the_index_is_there() {
         let missing = Arc::new(AtomicBool::new(true));
         let m = missing.clone();
-        let flip = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
+        let flip = sysdirs::thread::spawn(move || {
+            sysdirs::thread::sleep(Duration::from_millis(200));
             m.store(false, Ordering::Relaxed);
         });
         let waited = wait_for_index(&|| missing.load(Ordering::Relaxed), Duration::from_secs(30), Duration::from_millis(20));
@@ -908,7 +921,7 @@ mod tests {
     /// the test hook forces one class.
     #[test]
     fn priority_classes() {
-        use library::platform::Priority::{Background, Utility};
+        use pools::platform::Priority::{Background, Utility};
         let table = [
             (Stage::Query, false, None, Utility),
             (Stage::Query, true, None, Utility),

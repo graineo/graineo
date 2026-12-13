@@ -16,7 +16,7 @@ use eframe::App as _;
 use std::path::{Path, PathBuf};
 
 fn png(p: &Path, shade: u8) {
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    sysdirs::vfs::create_dir_all(p.parent().unwrap()).unwrap();
     image::RgbImage::from_pixel(40 + shade as u32 % 7, 30, image::Rgb([shade, 90, 255 - shade])).save(p).unwrap();
 }
 
@@ -92,15 +92,15 @@ fn outcome(b: &LibraryView) -> Option<(String, String, Vec<String>)> {
 
 #[test]
 fn every_way_into_the_folder_model() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let _app_lock = crate::ui_test::app_lock();
-    let base = std::env::temp_dir().join(format!("graineo-folder-model-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = sysdirs::temp_dir().join(format!("graineo-folder-model-{}", sysdirs::process::id()));
+    let _ = sysdirs::vfs::remove_dir_all(&base);
     let fotos = base.join("Fotos");
     let downloads = base.join("Downloads");
     let card = base.join("Karte");
     let bin = base.join("trash");
-    std::fs::create_dir_all(&bin).unwrap();
+    sysdirs::vfs::create_dir_all(&bin).unwrap();
     for (i, n) in ["2024/a1.png", "2024/a2.png", "2025/b1.png"].iter().enumerate() {
         png(&fotos.join(n), 10 + i as u8 * 20);
     }
@@ -126,14 +126,14 @@ fn every_way_into_the_folder_model() {
         let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
         a.handle_results(&ctx);
         a.sync_source(false);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(10));
     };
     let until = |a: &mut App, frame: &mut dyn FnMut(&mut App), what: &str, done: &dyn Fn(&App) -> bool| {
-        let t0 = std::time::Instant::now();
+        let t0 = sysdirs::clock::Instant::now();
         let deadline = t0 + crate::ui_test::WAIT;
         while !done(a) {
             frame(a);
-            assert!(std::time::Instant::now() < deadline, "{what}: timeout");
+            assert!(sysdirs::clock::Instant::now() < deadline, "{what}: timeout");
         }
         // slow steps in the output of a failing run (which wait was long: the question after "+" under load)
         if t0.elapsed() > std::time::Duration::from_secs(2) {
@@ -155,7 +155,7 @@ fn every_way_into_the_folder_model() {
         // tree above it (FOLDERS header lower or higher), and the click went beside it – slower under load. So: the
         // library idle and the "+" at the same place in two frames in a row
         let at = || ctx.read_response(egui::Id::unique("bib-ordner-plus")).expect("the + of FOLDERS is drawn").rect;
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         let mut last = at();
         loop {
             frame(a);
@@ -164,7 +164,7 @@ fn every_way_into_the_folder_model() {
                 break;
             }
             last = now;
-            assert!(std::time::Instant::now() < deadline, "the + of FOLDERS does not stand still");
+            assert!(sysdirs::clock::Instant::now() < deadline, "the + of FOLDERS does not stand still");
         }
         let pos = last.center();
         events.borrow_mut().extend([egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }]);
@@ -246,10 +246,10 @@ fn every_way_into_the_folder_model() {
     plus(&mut a, &mut frame, &downloads);
     {
         // the question comes after the count in the background; on a timeout say what is missing
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.lib.whole_question().is_none() {
             frame(&mut a);
-            assert!(std::time::Instant::now() < deadline, "question: timeout (count running {}, dialog open {}, library job running {}, queued folders {})", a.lib.whole_counting(), a.lib.dialog.is_some(), a.lib.work.lock().unwrap().running, a.lib.queued_folders.len());
+            assert!(sysdirs::clock::Instant::now() < deadline, "question: timeout (count running {}, dialog open {}, library job running {}, queued folders {})", a.lib.whole_counting(), a.lib.dialog.is_some(), a.lib.work.lock().unwrap().running, a.lib.queued_folders.len());
         }
     }
     let (_, p) = a.lib.whole_question().unwrap();
@@ -271,8 +271,8 @@ fn every_way_into_the_folder_model() {
 
     // 5. "+" on a folder whose content is in the library elsewhere: taken in all the same, one line with "Zeigen"
     let copies = base.join("Kopien");
-    std::fs::create_dir_all(&copies).unwrap();
-    std::fs::copy(fotos.join("2024/a1.png"), copies.join("a1 Kopie.png")).unwrap();
+    sysdirs::vfs::create_dir_all(&copies).unwrap();
+    sysdirs::vfs::copy(fotos.join("2024/a1.png"), copies.join("a1 Kopie.png")).unwrap();
     png(&copies.join("eigen.png"), 33);
     plus(&mut a, &mut frame, &copies);
     until(&mut a, &mut frame, "result with twins", &|a| outcome(&a.lib).is_some());
@@ -380,5 +380,5 @@ fn every_way_into_the_folder_model() {
             db.conn.execute("DELETE FROM root_folder WHERE path = ?1", [format!("{}/", library::nfc(&p.to_string_lossy()))]).unwrap();
         }
     }
-    let _ = std::fs::remove_dir_all(&base);
+    let _ = sysdirs::vfs::remove_dir_all(&base);
 }

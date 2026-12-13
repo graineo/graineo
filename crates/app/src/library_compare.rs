@@ -235,8 +235,8 @@ impl LibraryView {
         let path = self.db.as_ref().map(|d| d.path.clone());
         let cache = self.generator.as_ref().map(|g| g.cache().clone());
         let ctx = self.quick_ctx.clone();
-        let _ = std::thread::Builder::new().name("compare-hints".into()).spawn(move || {
-            library::platform::set_priority(library::platform::Priority::Utility);
+        let _ = sysdirs::thread::Builder::new().name("compare-hints".into()).spawn(move || {
+            pools::platform::set_priority(pools::platform::Priority::Utility);
             let db = path.and_then(|p| Db::open(&p).ok());
             let files: Vec<i64> = tasks.iter().map(|t| t.0).collect();
             let stored = db.as_ref().map(|d| sq::load(&d.conn, &files)).unwrap_or_default();
@@ -257,7 +257,7 @@ impl LibraryView {
                     if img.is_some() {
                         break;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    sysdirs::thread::sleep(std::time::Duration::from_millis(250));
                 }
                 if let Some(img) = img {
                     let (q, faces) = sq::measure_all(&img);

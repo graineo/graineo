@@ -364,7 +364,7 @@ fn undo_copy(s: &Step) -> Result<(), String> {
 }
 
 pub(crate) fn new_id() -> String {
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let n = sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     format!("{n}")
 }
 
@@ -850,7 +850,7 @@ mod tests {
 
     fn env() -> Env {
         let g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("graineo-versch-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!("graineo-versch-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(dir.join("fotos")).unwrap();
         std::env::set_var("GRAINEO_LIBRARY_JOURNAL", dir.join("journal"));
         let db = Db::open(&dir.join("lib.sqlite")).unwrap();

@@ -253,8 +253,8 @@ pub fn paint_waiting(p: &egui::Painter, field: Rect, time: f64) {
 /// its first draw (screenshots of the colour section).
 pub fn test_scroll() -> Option<f32> {
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    crate::env::var_os("GRAINEO_DATA_DIR")?;
-    let y = crate::env::var("GRAINEO_DARKROOM_SHELF_SCROLL").ok()?.parse::<f32>().ok()?;
+    engine::env::var_os("GRAINEO_DATA_DIR")?;
+    let y = engine::env::var("GRAINEO_DARKROOM_SHELF_SCROLL").ok()?.parse::<f32>().ok()?;
     (!DONE.swap(true, Ordering::SeqCst)).then_some(y)
 }
 

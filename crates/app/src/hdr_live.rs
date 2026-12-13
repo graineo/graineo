@@ -1,40 +1,41 @@
 //! The open merged photo takes new pixels in place: a merge job delivers its preview, then its full resolution
-//! (`hdr_ui::Event::Pixels`); a background thread builds the new document from the shown one (camera data, looks and
-//! orientation stay) and the app swaps it in. The photo is never opened again: zoom, pan and the picture on screen stay
+//! (`hdr_ui::Event::Pixels`, the pixels themselves wait in the engine, [`rawdev::merged::deliver`]); the engine builds
+//! the new document from the shown one (`Job::MergePixels`: camera data, looks and orientation stay) and the app swaps
+//! it in (`JobResult::MergeBuilt`). The photo is never opened again: zoom, pan and the picture on screen stay
 //! until the new picture is rendered, the sharp crop at 100 % stays until the new one is there (no jump to "fit", no
 //! blurry moment).
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use crate::Settings;
 
-/// A new document of a merged photo, ready to be swapped in.
+/// A new document of a merged photo, ready to be swapped in (`JobResult::MergeBuilt`).
 struct Ready {
     file: i64,
     key: String,
-    loaded: crate::jobs::Loaded,
+    loaded: engine::docs::Loaded,
     with_full: bool,
 }
 
 static READY: Mutex<Vec<Ready>> = Mutex::new(Vec::new());
-/// Documents being built now (new pixels of the open photo).
+/// Documents being built now (`Job::MergePixels` sent, its answer not taken yet).
 static BUILDING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// The last computation started by itself for the photo shown: (file, key of the document shown, key computed).
-static LAST_AUTO: Mutex<Option<((i64, String, String), std::time::Instant)>> = Mutex::new(None);
+static LAST_AUTO: Mutex<Option<((i64, String, String), sysdirs::clock::Instant)>> = Mutex::new(None);
 
 /// The user asked for a result of `file` (a change, "Neu berechnen"): the next automatic step counts anew.
 pub(crate) fn asked(file: i64) {
     LAST_AUTO.lock().unwrap_or_else(|e| e.into_inner()).take_if(|l| l.0 .0 == file);
 }
-/// A full resolution that arrived before the preview of its result was swapped in.
-static WAITING_FULL: Mutex<Option<(i64, String, Arc<hdr::Merged>, rawdev::merged::Meta)>> = Mutex::new(None);
+/// A full resolution that arrived before the preview of its result was swapped in (its pixels wait in the engine).
+static WAITING_FULL: Mutex<Option<(i64, String, rawdev::merged::Meta)>> = Mutex::new(None);
 
 /// Times of the swaps for the log (from the change to the picture in place).
-static STARTED: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
+static STARTED: Mutex<Option<(String, sysdirs::clock::Instant)>> = Mutex::new(None);
 
 /// A change of the recipe was sent (log of the time until its pixels are in place).
 pub(crate) fn note_change(key: &str) {
-    *STARTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((key.to_string(), std::time::Instant::now()));
+    *STARTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((key.to_string(), sysdirs::clock::Instant::now()));
 }
 
 fn since_change(key: &str) -> Option<f64> {
@@ -90,58 +91,61 @@ pub(crate) fn test_new_session() {
     SHOW_GRID.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Test: documents built and not swapped in yet.
+/// Test: documents being built or built and not swapped in yet.
 #[cfg(test)]
 pub(crate) fn test_waiting() -> usize {
-    READY.lock().unwrap_or_else(|e| e.into_inner()).len()
+    READY.lock().unwrap_or_else(|e| e.into_inner()).len() + BUILDING.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 impl crate::App {
-    /// The merged photo shown now (`file`) and its document.
-    pub(crate) fn shown_merged(&self) -> Option<(usize, Arc<rawdev::RawDoc>)> {
+    /// The merged photo shown now: its index and merge facts.
+    pub(crate) fn shown_merged(&self) -> Option<(usize, &rawdev::facts::Merged)> {
         let c = self.current.as_ref()?;
-        let doc = c.loaded.previews.foreign.clone()?;
+        let m = c.loaded.facts.as_ref()?.merged.as_ref()?;
+        Some((c.index, m))
+    }
+
+    /// Test: the merged photo shown and its document (pixels compared with a fresh merge).
+    #[cfg(test)]
+    pub(crate) fn test_shown_merged_doc(&self) -> Option<(usize, std::sync::Arc<rawdev::RawDoc>)> {
+        let c = self.current.as_ref()?;
+        let doc = engine::docs::get(c.loaded.doc())?.foreign?;
         doc.merged.as_ref()?;
         Some((c.index, doc))
     }
 
-    /// New pixels of a merged photo from its job: build the new document in the background.
-    pub(crate) fn merge_pixels(&mut self, file: i64, key: String, preview: Option<Arc<hdr::Merged>>, full: Option<Arc<hdr::Merged>>, meta: rawdev::merged::Meta) {
+    /// New pixels of a merged photo from its job (waiting in the engine): the engine builds the new document.
+    pub(crate) fn merge_pixels(&mut self, file: i64, key: String, preview: bool, full: bool, meta: rawdev::merged::Meta) {
         // only the newest change counts
-        let Some(src) = crate::hdr_ui::wanted(file).filter(|s| s.key == key) else { return };
-        let Some((index, doc)) = self.shown_merged() else { return };
-        let Some(m) = doc.merged.as_ref().filter(|m| m.source.file == file) else { return };
-        if preview.is_none() && (m.source.key != key || m.pending) {
+        let wanted = crate::hdr_ui::wanted(file).filter(|s| s.key == key);
+        let shown = self.shown_merged().filter(|(_, m)| m.source.file == file).map(|(i, m)| (i, m.source.key != key || m.pending));
+        let (Some(source), Some((index, other))) = (wanted, shown) else {
+            rawdev::merged::discard_delivered(file, &key);
+            return;
+        };
+        if !preview && other {
             // the full resolution came before the preview of its result is in place: it follows that one. Also when
             // the photo shown is this result still standing in with its reference frame (a cached result hands over
             // preview and full resolution in one go): a document built from it would keep the reference's preview and
             // count as the merge
-            if let Some(f) = full {
-                *WAITING_FULL.lock().unwrap_or_else(|e| e.into_inner()) = Some((file, key, f, meta));
+            if full {
+                *WAITING_FULL.lock().unwrap_or_else(|e| e.into_inner()) = Some((file, key, meta));
             }
             return;
         }
-        let path = self.current.as_ref().map(|c| c.loaded.path.clone()).unwrap_or_default();
+        let Some(c) = self.current.as_ref() else { return };
+        let (id, path) = (c.loaded.doc(), c.loaded.path.clone());
         let settings: Settings = self.entries[index].settings.clone();
-        let with_full = full.is_some();
         BUILDING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        // (counted down whatever happens to the thread: a panic must not leave the photo "being built" for ever –
-        // nothing would be computed for it by itself any more)
-        struct Building;
-        impl Drop for Building {
-            fn drop(&mut self) {
-                BUILDING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
-        crate::hdr_ui::spawn(move || {
-            let building = Building;
-            let t = std::time::Instant::now();
-            let new = doc.with_merged(preview.as_deref(), full.as_deref(), src, meta);
-            let loaded = crate::raw_app::loaded_from_doc(new, &path, &settings, &|| true, t, std::time::Duration::ZERO);
+        self.worker.send(engine::jobs::Job::MergePixels { id, source, preview, full, meta, path, settings });
+    }
+
+    /// Answer of `Job::MergePixels` (`loaded: None`: nothing built – photo closed, pixels replaced, a crash).
+    pub(crate) fn merge_built(&mut self, file: i64, key: String, loaded: Option<engine::docs::Loaded>, with_full: bool) {
+        BUILDING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some(loaded) = loaded {
             READY.lock().unwrap_or_else(|e| e.into_inner()).push(Ready { file, key, loaded, with_full });
-            drop(building);
-            crate::log(&format!("hdr: new document {} in {:.0} ms", if with_full { "with full resolution" } else { "preview" }, t.elapsed().as_secs_f64() * 1000.0));
-        });
+        }
     }
 
     /// Each frame: swap in a document built for the open merged photo; keep the merge of the open photo in memory;
@@ -154,39 +158,37 @@ impl crate::App {
         // frames and base stay in memory only while the tool is open (released on leaving it or another photo); how
         // much, by the operating mode
         let tool_open = self.tool_rail_active() == crate::workspace::ToolTab::Merge && self.show_right && !self.in_grid();
-        let live = self.shown_merged().filter(|_| tool_open).and_then(|(_, d)| d.merged.as_ref().map(|m| m.source.file));
+        let live = self.shown_merged().filter(|_| tool_open).map(|(_, m)| m.source.file);
         rawdev::merged::set_memory_limit(if crate::perf_mode::tier_key() == "saving" { 512 << 20 } else { 2 << 30 });
         {
             static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(-1);
             let l = live.unwrap_or(-1);
             if LAST.swap(l, std::sync::atomic::Ordering::Relaxed) != l {
-                crate::log(&format!("hdr: frames and base kept for {l} (released before: {:.0} MB)", rawdev::merged::live_bytes() as f64 / 1e6));
+                engine::log(&format!("hdr: frames and base kept for {l} (released before: {:.0} MB)", rawdev::merged::live_bytes() as f64 / 1e6));
             }
         }
         rawdev::merged::set_live(live);
         let ready: Vec<Ready> = std::mem::take(&mut *READY.lock().unwrap_or_else(|e| e.into_inner()));
         for r in ready {
-            let still = crate::hdr_ui::wanted(r.file).is_some_and(|s| s.key == r.key) && self.shown_merged().is_some_and(|(_, d)| d.merged.as_ref().is_some_and(|m| m.source.file == r.file));
+            let still = crate::hdr_ui::wanted(r.file).is_some_and(|s| s.key == r.key) && self.shown_merged().is_some_and(|(_, m)| m.source.file == r.file);
             if !still {
                 continue;
             }
             self.swap_loaded(r.loaded);
             if let Some(ms) = since_change(&r.key) {
-                crate::log(&format!("hdr: {} in place {ms:.0} ms after the change", if r.with_full { "full resolution" } else { "preview" }));
+                engine::log(&format!("hdr: {} in place {ms:.0} ms after the change", if r.with_full { "full resolution" } else { "preview" }));
             }
             if !r.with_full {
                 let waiting = WAITING_FULL.lock().unwrap_or_else(|e| e.into_inner()).take();
-                if let Some((file, key, full, meta)) = waiting.filter(|w| w.0 == r.file && w.1 == r.key) {
-                    self.merge_pixels(file, key, None, Some(full), meta);
+                if let Some((file, key, meta)) = waiting.filter(|w| w.0 == r.file && w.1 == r.key) {
+                    self.merge_pixels(file, key, false, true, meta);
                 }
             }
         }
         // the tool is open: the frames are read ahead, so the first change merges without reading the RAWs
-        if let Some((_, doc)) = self.shown_merged() {
-            if self.tool_rail_active() == crate::workspace::ToolTab::Merge && self.show_right {
-                if let Some(m) = doc.merged.as_ref().filter(|m| !m.pending) {
-                    rawdev::merged::warm(&m.source);
-                }
+        if let Some((_, m)) = self.shown_merged() {
+            if self.tool_rail_active() == crate::workspace::ToolTab::Merge && self.show_right && !m.pending {
+                rawdev::merged::warm(&m.source);
             }
         }
         // The photo shown is not the result it should show and nothing is on its way: it is computed now. Either its
@@ -195,10 +197,10 @@ impl crate::App {
         // put in its place (from the cache when it is there). Never a loop: a result that failed is not started again
         // by itself (the tool says why and offers "Neu berechnen"), and the same step is taken again after two seconds
         // at the earliest.
-        if let Some((_, doc)) = self.shown_merged() {
-            let m = doc.merged.as_ref().expect("merged");
+        if let Some((_, m)) = self.shown_merged() {
+            let m = m.clone();
             let file = m.source.file;
-            let idle = !rawdev::merged::jobs().iter().any(|j| j.file == file) && !crate::hdr_ui::job_alive(file) && BUILDING.load(std::sync::atomic::Ordering::SeqCst) == 0 && READY.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+            let idle = !crate::merge_jobs::running(file) && !crate::hdr_ui::job_alive(file) && BUILDING.load(std::sync::atomic::Ordering::SeqCst) == 0 && READY.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
             let info = self.merge_info();
             // a result that failed for a missing source is tried again once every source is back
             if info.as_ref().is_some_and(|i| i.missing.is_empty()) && crate::hdr_ui::sources_back(file) {
@@ -278,7 +280,7 @@ impl crate::App {
 
     /// Put a new document of the open photo in place without opening it again: the picture, zoom and pan stay; the
     /// preview is rendered again, the sharp crop is kept on screen until its successor is there.
-    fn swap_loaded(&mut self, loaded: crate::jobs::Loaded) {
+    fn swap_loaded(&mut self, loaded: engine::docs::Loaded) {
         let Some(c) = self.current.as_mut() else { return };
         if c.loaded.path != loaded.path {
             return;
@@ -296,12 +298,103 @@ impl crate::App {
         // whatever was computed from the old document is not wanted any more (its results are discarded by origin)
         self.full_job = None;
         self.detail_pending = false;
-        self.edit_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.edit_generation.bump();
         self.panes.invalidate();
         self.display.clear();
         self.rendered_for = None;
         // the picture kept as "the development seen last" is of the old pixels (the same settings give another
         // picture now): the next render stores it anew
         self.developed_stored = None;
+    }
+}
+
+#[cfg(test)]
+mod job_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// `Job::MergePixels` (the document of the open merged photo from the register, the pixels delivered to the
+    /// engine) builds the same document as the former build in the interface's own thread
+    /// (`with_merged` + `loaded_from_doc`): same preview pixels, size, merge facts; preview first, then the full
+    /// resolution; pixels taken once (a second job finds nothing).
+    #[test]
+    fn merge_pixels_job_equals_former_build() {
+        let dir = sysdirs::temp_dir().join(format!("graineo-hdr-live-job-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
+        let reference = dir.join("R0001.dng");
+        crate::library_ui::library_hdr::stress::tiny_dng(&reference, 1.0, 0.01, 10, 1);
+        let plain = rawdev::RawDoc::open(&reference, &|| true).unwrap().unwrap();
+        let [w, h] = plain.full_size;
+        let noise = raw::noise::NoiseModel { a: [1e-4; 3], b: [1e-6; 3] };
+        let pv = |k: f32, w: usize, h: usize| hdr::Merged { px: (0..w * h).map(|i| [k * (i % 97) as f32 / 40.0, k * (i % 53) as f32 / 30.0, k * 0.4]).collect(), w, h, noise };
+        let meta = rawdev::merged::Meta { summary: hdr::Summary { reference: 0, ev: vec![0.0, 2.0], shift: vec![0.0, 0.0], warnings: Vec::new() }, headroom: 4.0, algo: hdr::ALGO_VERSION, pattern: [[0; 6]; 6], base: None };
+        let src0 = rawdev::merged::MergedSource::new(77, vec![reference.clone(), reference.clone()], hdr::Settings::default(), "k0".into(), "b0".into());
+        let (pw, ph) = (w / 4, h / 4);
+        // the photo on screen: a merged document of an older result
+        let doc = Arc::new(plain.with_merged(Some(&pv(1.0, pw, ph)), None, src0, meta.clone()));
+        let id = engine::DocId::new();
+        let _h = engine::docs::add(id, engine::docs::Entry { session: None, foreign: Some(doc.clone()), ..Default::default() });
+        let s = Settings::default();
+        let src1 = rawdev::merged::MergedSource::new(77, vec![reference.clone(), reference.clone()], hdr::Settings::default(), "k1".into(), "b1".into());
+        let run = |preview: bool, full: bool| {
+            let got = std::sync::Mutex::new(None);
+            engine::jobs::run_inner(engine::jobs::Job::MergePixels { id, source: src1.clone(), preview, full, meta: meta.clone(), path: reference.clone(), settings: s.clone() }, &|r| {
+                if let engine::jobs::JobResult::MergeBuilt { file: 77, key, loaded, with_full } = r {
+                    assert_eq!((key.as_str(), with_full), ("k1", full));
+                    *got.lock().unwrap() = Some(loaded.map(|l| *l));
+                }
+            });
+            got.into_inner().unwrap().expect("an answer")
+        };
+        let same = |got: &engine::docs::Loaded, want: &engine::docs::Doc| {
+            assert_eq!(got.full_size, want.full_size);
+            let (registered, _) = engine::docs::previews(got.doc()).expect("registered");
+            assert!(registered.developed.lin.data == want.previews.developed.lin.data, "preview pixels");
+            assert_eq!(got.histograms, want.histograms);
+            assert_eq!(got.facts, want.facts, "merge facts and the rest of the plain data");
+            assert_eq!(got.facts.as_ref().and_then(|f| f.merged.as_ref()).map(|m| m.source.key.clone()), Some("k1".into()));
+        };
+        // preview
+        let p1 = Arc::new(pv(2.0, pw, ph));
+        rawdev::merged::deliver(77, "k1", Some(p1.clone()), None);
+        let got = run(true, false).expect("built");
+        let t = sysdirs::clock::Instant::now();
+        let want = engine::raw_open::loaded_from_doc(doc.with_merged(Some(&p1), None, src1.clone(), meta.clone()), &reference, &s, &|| true, t, std::time::Duration::ZERO);
+        same(&got, &want);
+        assert!(run(true, false).is_none(), "the pixels are taken once");
+        // full resolution, built from the document with the new preview
+        let doc2 = engine::docs::get(got.doc()).and_then(|e| e.foreign).expect("document");
+        let id2 = engine::DocId::new();
+        let _h2 = engine::docs::add(id2, engine::docs::Entry { session: None, foreign: Some(doc2.clone()), ..Default::default() });
+        let f1 = Arc::new(pv(2.0, w, h));
+        rawdev::merged::deliver(77, "k1", None, Some(f1.clone()));
+        let got = std::sync::Mutex::new(None);
+        engine::jobs::run_inner(engine::jobs::Job::MergePixels { id: id2, source: src1.clone(), preview: false, full: true, meta: meta.clone(), path: reference.clone(), settings: s.clone() }, &|r| {
+            if let engine::jobs::JobResult::MergeBuilt { loaded, .. } = r {
+                *got.lock().unwrap() = loaded.map(|l| *l);
+            }
+        });
+        let got = got.into_inner().unwrap().expect("built");
+        let want = engine::raw_open::loaded_from_doc(doc2.with_merged(None, Some(&f1), src1.clone(), meta.clone()), &reference, &s, &|| true, t, std::time::Duration::ZERO);
+        same(&got, &want);
+        // the job and its answer are plain data apart from the opened photo (MergedSource, Meta serialisable)
+        let back: rawdev::merged::MergedSource = serde_json::from_str(&serde_json::to_string(&src1).unwrap()).unwrap();
+        assert_eq!(back, src1);
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
+    }
+
+    /// A newer result of the same photo replaces what was left of an older one; discarding leaves nothing.
+    #[test]
+    fn delivered_pixels_follow_the_newest_result() {
+        let noise = raw::noise::NoiseModel { a: [0.0; 3], b: [0.0; 3] };
+        let m = || Arc::new(hdr::Merged { px: vec![[0.5; 3]; 4], w: 2, h: 2, noise });
+        rawdev::merged::deliver(9001, "a", Some(m()), Some(m()));
+        rawdev::merged::deliver(9001, "b", Some(m()), None);
+        assert!(rawdev::merged::take_delivered(9001, "a", true, false).is_none(), "older result replaced");
+        assert!(rawdev::merged::take_delivered(9001, "b", true, true).is_none(), "full resolution not there yet");
+        assert!(rawdev::merged::take_delivered(9001, "b", true, false).is_some_and(|(p, f)| p.is_some() && f.is_none()));
+        rawdev::merged::deliver(9001, "b", None, Some(m()));
+        rawdev::merged::discard_delivered(9001, "b");
+        assert!(rawdev::merged::take_delivered(9001, "b", false, true).is_none());
     }
 }

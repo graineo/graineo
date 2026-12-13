@@ -420,14 +420,14 @@ mod bench {
         let lut = srgb_gamut_lut();
         let n = 1_000_000;
         let px: Vec<[f32; 3]> = (0..n).map(|i| { let v = (i % 997) as f32 / 997.0; [v, 0.8 * v, 1.0 - v] }).collect();
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let hsb: Vec<[f32; 3]> = px.iter().map(|c| jch_to_hsb(srgb_to_jch(c.map(decode), lw))).collect();
         eprintln!("forward {:.0} ns", t.elapsed().as_nanos() as f64 / n as f64);
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let mut acc = 0.0;
         for p in &hsb { let mut q = *p; gamut_map_hsb(&mut q, lut, lw); acc += q[1]; }
         eprintln!("gamut {:.0} ns {acc}", t.elapsed().as_nanos() as f64 / n as f64);
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         for p in &hsb { let r = jch_to_srgb(hsb_to_jch(*p), lw); acc += encode(r[0].max(0.0)) + encode(r[1].max(0.0)) + encode(r[2].max(0.0)); }
         eprintln!("back {:.0} ns {acc}", t.elapsed().as_nanos() as f64 / n as f64);
     }

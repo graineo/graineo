@@ -7,7 +7,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use eframe::egui;
 use library::aesthetic::{self as aes, personal};
@@ -60,11 +61,11 @@ pub fn learn_now() {
     if LEARNING.swap(true, Ordering::SeqCst) {
         return;
     }
-    std::thread::spawn(|| {
-        library::platform::set_priority(library::platform::Priority::Utility);
-        let r = library::db::Db::standard().map_err(|e| e.to_string()).and_then(|db| personal::train(&db, personal::base_model(&db)).map(|l| crate::log(&format!("aesthetic: learned from {} good and {} other photos, AUC {:?}", l.n_pos, l.n_neg, l.auc))));
+    sysdirs::thread::background("prefs", || {
+        pools::platform::set_priority(pools::platform::Priority::Utility);
+        let r = library::db::Db::standard().map_err(|e| e.to_string()).and_then(|db| personal::train(&db, personal::base_model(&db)).map(|l| engine::log(&format!("aesthetic: learned from {} good and {} other photos, AUC {:?}", l.n_pos, l.n_neg, l.auc))));
         if let Err(e) = &r {
-            crate::log(&format!("aesthetic: learning failed: {e}"));
+            engine::log(&format!("aesthetic: learning failed: {e}"));
         }
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
         *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -150,6 +151,10 @@ pub fn group_ui(ui: &mut egui::Ui) {
                 choose(on.then_some(aes::ScorerKind::Topiq));
             }
         });
+        if aes::explicit() == Some(aes::ScorerKind::Topiq) {
+            separator(ui);
+            parallel_row(ui);
+        }
         separator(ui);
         row(ui, crate::tr("Bibliothek im Hintergrund bewerten"), None, |ui| {
             let mut on = aes::background();
@@ -193,6 +198,29 @@ pub fn group_ui(ui: &mut egui::Ui) {
                 ui.ctx().request_repaint_after(Duration::from_millis(300));
             }
         });
+    });
+}
+
+/// TOPIQ: how many photos "Beste Fotos" computes at once on the processor (the quiet background: always one).
+fn parallel_row(ui: &mut egui::Ui) {
+    use library::aesthetic::parallel;
+    row(ui, crate::tr("Fotos gleichzeitig"), None, |ui| {
+        let mut n = parallel::chosen();
+        let auto = parallel::plan(false).photos;
+        let mut opts = vec![(None, crate::tr("Automatisch").to_string())];
+        opts.extend(parallel::CHOICES.iter().map(|c| (Some(*c), c.to_string())));
+        let opts: Vec<(Option<usize>, &str)> = opts.iter().map(|(k, t)| (*k, t.as_str())).collect();
+        let auto_tip = crate::trf!("Nach Rechner: ein Foto je Leistungskern, mit Akku, Stromsparmodus oder im Modus „Sparsam“ die Hälfte · jetzt: {n}", n = auto);
+        let one = crate::tr("Ein Foto nach dem anderen (am leisesten)").to_string();
+        let more = crate::tr("So viele Fotos zugleich; jedes braucht etwa 80 MB Speicher").to_string();
+        let mut tips = vec![auto_tip, one];
+        tips.extend(std::iter::repeat_n(more, parallel::CHOICES.len() - 1));
+        let tips: Vec<&str> = tips.iter().map(String::as_str).collect();
+        if lr::segmented_tips(ui, &mut n, &opts, &tips, 8.0) {
+            parallel::set_chosen(n);
+        }
+        let l = ui.add(egui::Label::new(egui::RichText::new(crate::tr("gilt für „Bewerten“ in „Beste Fotos“")).color(lr::TEXT_DIM())).selectable(false));
+        lr::hover_tip(ui, &l, crate::tr("Mit Grafikkarte rechnet TOPIQ dort (Einstellung „Grafikkarte verwenden“); diese Zahl gilt dann nicht. Im Hintergrund bewertet graineo immer nur ein Foto zugleich."));
     });
 }
 

@@ -35,6 +35,8 @@ pub fn file() -> Option<PathBuf> {
     lensprof::store::root().map(|d| d.join("lensfun-db.xml.gz"))
 }
 
+// (a desktop download: started through the facade `sysdirs::system_command`)
+#[allow(clippy::disallowed_types)]
 fn curl() -> std::process::Command {
     let mut c = sysdirs::system_command("curl");
     c.args(["-sSfL", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5", "--connect-timeout", "20", "-A"]).arg(format!("graineo/{}", env!("CARGO_PKG_VERSION")));
@@ -210,12 +212,12 @@ fn fetch(force: bool) -> Result<Outcome, String> {
         return Ok(Outcome::Current { commit, date });
     }
     let dir = target.parent().ok_or("no data folder")?.to_path_buf();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    sysdirs::vfs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let part = dir.join("lensfun-download.tar.gz.part");
-    let _ = std::fs::remove_file(&part);
+    let _ = sysdirs::vfs::remove_file(&part);
     let st = curl().args(["--max-time", "300", "--max-filesize"]).arg(ARCHIVE_LIMIT.to_string()).arg("-o").arg(&part).arg(format!("{ARCHIVE}{commit}")).status().map_err(|e| format!("curl: {e}"))?;
-    let bytes = std::fs::read(&part).unwrap_or_default();
-    let _ = std::fs::remove_file(&part);
+    let bytes = sysdirs::vfs::read(&part).unwrap_or_default();
+    let _ = sysdirs::vfs::remove_file(&part);
     if !st.success() || bytes.is_empty() {
         return Err("download failed".into());
     }
@@ -227,8 +229,8 @@ fn fetch(force: bool) -> Result<Outcome, String> {
     std::io::Write::write_all(&mut gz, xml.as_bytes()).map_err(|e| e.to_string())?;
     let packed = gz.finish().map_err(|e| e.to_string())?;
     let tmp = target.with_extension("gz.tmp");
-    std::fs::write(&tmp, &packed).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &target).map_err(|e| format!("{}: {e}", target.display()))?;
+    sysdirs::vfs::write(&tmp, &packed).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    sysdirs::vfs::rename(&tmp, &target).map_err(|e| format!("{}: {e}", target.display()))?;
     crate::lensfun::reload();
     Ok(Outcome::Installed { commit, date, cameras, lenses })
 }
@@ -236,7 +238,7 @@ fn fetch(force: bool) -> Result<Outcome, String> {
 /// Back to the built-in data: remove the downloaded file.
 pub fn revert() -> Result<(), String> {
     if let Some(f) = file().filter(|f| f.exists()) {
-        std::fs::remove_file(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+        sysdirs::vfs::remove_file(&f).map_err(|e| format!("{}: {e}", f.display()))?;
     }
     crate::lensfun::reload();
     Ok(())

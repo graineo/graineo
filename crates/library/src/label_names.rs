@@ -17,10 +17,7 @@ use std::sync::RwLock;
 pub const MAX_CHARS: usize = 24;
 
 /// Colour words (German = translation keys of the interface), index 1–5.
-pub const COLOR_WORDS: [&str; 6] = ["", "Rot", "Gelb", "Grün", "Blau", "Lila"];
-/// English colour words: written to `xmp:Label` for the colours (the names of the default label sets of Lightroom
-/// and Bridge, which compare the text with their active set), read in XMP and search.
-pub const COLOR_WORDS_EN: [&str; 6] = ["", "Red", "Yellow", "Green", "Blue", "Purple"];
+pub use photo_meta::label::{COLOR_WORDS, COLOR_WORDS_EN};
 /// Names of the set "workflow" (German = translation keys), index 1–5.
 pub const WORKFLOW_WORDS: [&str; 6] = ["", "Auswahl", "Zweite Wahl", "Freigegeben", "Prüfen", "Zu erledigen"];
 /// English names of the set "workflow" (must match `en-ui.tsv`).

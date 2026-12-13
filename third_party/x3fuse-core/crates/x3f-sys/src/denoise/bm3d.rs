@@ -406,14 +406,14 @@ fn stage_with(
         }
         Ok(())
     };
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(x3f_rayon)]
     {
         use rayon::prelude::*;
         out.par_chunks_mut(BAND * width)
             .enumerate()
             .try_for_each(|(i, output)| band(i, output))?;
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(not(x3f_rayon))]
     for (i, output) in out.chunks_mut(BAND * width).enumerate() {
         band(i, output)?;
     }

@@ -145,7 +145,7 @@ fn develop_step(p: &Path, out: Option<&Path>, export: bool) -> Developed {
         text += " (finished image)";
     }
     let export = if export {
-        let dir = out.map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
+        let dir = out.map(Path::to_path_buf).unwrap_or_else(sysdirs::temp_dir);
         let mut parts = Vec::new();
         for (fmt, ext) in [(develop::export::Format::Jpeg { quality: 90 }, "jpg"), (develop::export::Format::Tiff16, "tif")] {
             let target = dir.join(format!("{stem}-export.{ext}"));

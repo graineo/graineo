@@ -194,7 +194,7 @@ pub fn write(img: &Rgb16, path: &std::path::Path, icc: Option<(&str, &[u8])>) ->
     if img.data.len() != img.width * img.height * 3 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "PNG: image data does not match the size"));
     }
-    let mut png = Stream::new(io::BufWriter::new(std::fs::File::create(path)?), img.width, img.height, icc)?;
+    let mut png = Stream::new(io::BufWriter::new(sysdirs::vfs::File::create(path)?), img.width, img.height, icc)?;
     png.rows(&img.data)?;
     crate::export::finish_file(png.finish()?)
 }
@@ -229,10 +229,10 @@ mod tests {
     fn stream_in_bands_decodes() {
         let (w, h) = (700usize, 1300usize);
         let data: Vec<u16> = (0..w * h * 3).map(|i| ((i * 2654435761usize) >> 7) as u16 ^ (i as u16)).collect();
-        let dir = std::env::temp_dir().join(format!("png16-stream-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("png16-stream-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.png");
-        let mut png = Stream::new(io::BufWriter::new(std::fs::File::create(&path).unwrap()), w, h, None).unwrap();
+        let mut png = Stream::new(io::BufWriter::new(sysdirs::vfs::File::create(&path).unwrap()), w, h, None).unwrap();
         let mut y = 0;
         for rows in [1usize, 600, 0, 699] {
             png.rows(&data[y * w * 3..(y + rows) * w * 3]).unwrap();
@@ -242,6 +242,6 @@ mod tests {
         let img = image::open(&path).unwrap().into_rgb16();
         assert_eq!((img.width() as usize, img.height() as usize), (w, h));
         assert!(img.into_raw() == data);
-        std::fs::remove_dir_all(&dir).ok();
+        sysdirs::vfs::remove_dir_all(&dir).ok();
     }
 }

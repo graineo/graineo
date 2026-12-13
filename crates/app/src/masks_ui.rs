@@ -84,6 +84,7 @@ fn waiting_tool(w: &Waiting) -> &'static str {
     match w {
         Waiting::New(k) | Waiting::Part(_, k) => k.label(),
         Waiting::Compute(Request::Scene(What::Sky, _)) => "Himmel",
+        Waiting::Compute(Request::Scene(What::Class(g), _)) => crate::depth_ui::class_name(*g),
         Waiting::Compute(Request::Scene(What::Depth, _)) => "Tiefe",
         Waiting::Compute(_) => "Klick-Auswahl",
     }
@@ -773,6 +774,9 @@ fn add_part(s: &mut State, layer: &mut Layer, op: Operation, kind: crate::mask_l
         K::Sky => {
             (crate::depth_ui::sky_leaf(), Some(crate::subject_ui::Request::Scene(crate::depth_ui::What::Sky, crate::depth_ui::STANDARD.into())))
         }
+        K::Class(g) => {
+            (crate::depth_ui::class_leaf(g), Some(crate::subject_ui::Request::Scene(crate::depth_ui::What::Class(g), crate::depth_ui::STANDARD.into())))
+        }
         K::Brush => (new_stroke(s.brush.unwrap_or(BRUSH)), None),
         K::Linear => (shape(1), None),
         K::Radial => (shape(2), None),
@@ -875,8 +879,12 @@ fn create(s: &mut State, local: &mut Option<Document>, kind: crate::mask_list_ui
                 return Some(crate::subject_ui::Request::Parts);
             }
         }
-        K::Depth | K::Sky => {
-            let what = if kind == K::Depth { crate::depth_ui::What::Depth } else { crate::depth_ui::What::Sky };
+        K::Depth | K::Sky | K::Class(_) => {
+            let what = match kind {
+                K::Depth => crate::depth_ui::What::Depth,
+                K::Class(g) => crate::depth_ui::What::Class(g),
+                _ => crate::depth_ui::What::Sky,
+            };
             if crate::depth_ui::new_layer(local, what) {
                 s.selected = local.as_ref().map_or(0, |d| d.layers.len() - 1);
                 s.draw = false;
@@ -1069,7 +1077,7 @@ fn failure_dialog(ui: &Ui, s: &mut State, local: &mut Option<Document>, path: &s
             }
             dialog::hint(ui, crate::tr("„Erneut versuchen“ startet die Berechnung noch einmal; die Maske bleibt dabei erhalten."));
         },
-        dialog::Buttons { cancel: crate::tr("Schließen"), primary: Some((crate::tr("Erneut versuchen"), dialog::Style::Normal, true)) },
+        dialog::Buttons { cancel: crate::tr("Schließen"), primary: Some((crate::tr("Erneut versuchen"), dialog::Style::Normal, true)), enter: dialog::Enter::Auto },
     );
     match answer {
         dialog::Answer::Primary => {
@@ -1092,9 +1100,9 @@ fn failure_dialog(ui: &Ui, s: &mut State, local: &mut Option<Document>, path: &s
 }
 
 /// The tools of the image analysis whose progress and results the tray shows.
-const ANALYSES: [crate::analysis_progress::Tool; 7] = {
+const ANALYSES: [crate::analysis_progress::Tool; 8] = {
     use crate::analysis_progress::Tool;
-    [Tool::Subject, Tool::Person, Tool::Click, Tool::Depth, Tool::Sky, Tool::Sample, Tool::Parts]
+    [Tool::Subject, Tool::Person, Tool::Click, Tool::Depth, Tool::Sky, Tool::Classes, Tool::Sample, Tool::Parts]
 };
 
 /// What the image analysis is doing (step, seconds, "Abbrechen") or its last result in one line (a failure has its
@@ -1201,16 +1209,21 @@ pub fn head(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std:
             request = Some(crate::subject_ui::Request::Analyse(segment::Kind::Subject));
         }
     }
-    // test hook GRAINEO_MASKS_TEST=depth|sky (screenshots): a new depth or sky mask, computed at once
+    // test hook GRAINEO_MASKS_TEST=depth|sky|class:<group key> (screenshots): a new depth, sky or scene class mask,
+    // computed at once
     if let Some(what) = masks_test().ok().and_then(|v| match v.as_str() {
         "depth" => Some(crate::depth_ui::What::Depth),
         "sky" => Some(crate::depth_ui::What::Sky),
-        _ => None,
+        v => v.strip_prefix("class:").and_then(library::scene_classes::Group::from_key).map(crate::depth_ui::What::Class),
     }) {
         // the way of a click on the tile (asks for a missing module first)
         if !s.test_asked && local.is_none() {
             s.test_asked = true;
-            let kind = if what == crate::depth_ui::What::Depth { crate::mask_list_ui::NewKind::Depth } else { crate::mask_list_ui::NewKind::Sky };
+            let kind = match what {
+                crate::depth_ui::What::Depth => crate::mask_list_ui::NewKind::Depth,
+                crate::depth_ui::What::Class(g) => crate::mask_list_ui::NewKind::Class(g),
+                crate::depth_ui::What::Sky => crate::mask_list_ui::NewKind::Sky,
+            };
             if !ask_first(&mut s, Waiting::New(kind), path) {
                 if let Some(r) = create(&mut s, local, kind) {
                     request = Some(r);
@@ -1335,9 +1348,10 @@ pub fn head(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std:
         set_overlay_mode(ui.ctx(), m);
     }
     // the overlay: a switch and its kind in one row (1.7: no second heading "MASKEN" below the tray's head, which
-    // carries the help card; the kind as a combo box with the Phosphor caret)
-    ui.horizontal(|ui| {
-        let mode = overlay_mode(ui.ctx());
+    // carries the help card; the kind as a combo box with the Phosphor caret); where the choice's words are long
+    // (French) or the panel narrow, kind and pin move below it instead of over it
+    let mode = overlay_mode(ui.ctx());
+    lr::split_row_auto(ui, 24.0, |ui| {
         let mut v = visibility(ui.ctx());
         let labels: Vec<String> = Visibility::ALL.iter().map(|v| crate::tr(v.label()).to_string()).collect();
         let options: Vec<(Visibility, &str)> = Visibility::ALL.iter().zip(&labels).map(|(v, l)| (*v, l.as_str())).collect();
@@ -1346,12 +1360,13 @@ pub fn head(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std:
         if r.inner {
             set_visibility(ui.ctx(), v);
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    }, |ui| {
+        {
             // the pin at the right edge, as in the histogram's head row
             let (cell, _) = ui.allocate_exact_size(egui::vec2(crate::tray_pin::CELL, crate::tray_pin::CELL), egui::Sense::hover());
             crate::tray_pin::button(ui, cell, egui::Id::unique("mask_card_pin"), &PIN, crate::tr("Masken oben festhalten: Überlagerung und Liste bleiben stehen, darunter scrollt das Fach"), masks_test_opt("pintip").is_some());
             let mut pick = mode;
-            let c = lr::combo("mask_overlay_kind").selected_text(crate::tr(mode.label())).width(ui.available_width().min(110.0)).show_ui(ui, |ui| {
+            let c = lr::combo("mask_overlay_kind").selected_text(crate::tr(mode.label())).width(110.0).show_ui(ui, |ui| {
                 for m in Overlay::ALL {
                     ui.selectable_value(&mut pick, m, crate::tr(m.label()));
                 }
@@ -1363,7 +1378,7 @@ pub fn head(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std:
                     set_visibility(ui.ctx(), Visibility::Auto);
                 }
             }
-        });
+        }
     });
     ui.add_space(4.0);
     let count = local.as_ref().map_or(0, |d| d.layers.len());
@@ -2422,19 +2437,19 @@ mod tests {
     fn local_xmp_roundtrip() {
         // the system's temporary folder: sidecars may be written there in every test run (with or without an own
         // data folder, wherever it lies)
-        let root = std::env::temp_dir().join(format!(
+        let root = sysdirs::temp_dir().join(format!(
             "mask-xmp-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            sysdirs::clock::now()
+                .duration_since(sysdirs::clock::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&root).unwrap();
+        sysdirs::vfs::create_dir_all(&root).unwrap();
         let original = root.join("sample.jpg");
-        std::fs::write(&original, b"synthetic-original").unwrap();
+        sysdirs::vfs::write(&original, b"synthetic-original").unwrap();
         let xmp = library::xmp::path_to(&original);
         let foreign="<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description xmlns:custom=\"urn:test\" custom:Keep=\"yes\"/></rdf:RDF></x:xmpmeta>";
-        std::fs::write(&xmp, foreign).unwrap();
+        sysdirs::vfs::write(&xmp, foreign).unwrap();
         let mut doc =
             Document::from_json(include_str!("../../masks/samples/masks-example.json")).unwrap();
         doc.version = 2;
@@ -2446,7 +2461,7 @@ mod tests {
             &original,
             None,
             &settings,
-            &crate::sidecar::Meta::default(),
+            &engine::meta::Meta::default(),
         )
         .unwrap();
         let (loaded, _, present) = crate::raw_app::load_settings(&original, None);
@@ -2462,27 +2477,27 @@ mod tests {
         v4.settle_version();
         assert_eq!(v4.version, 4);
         let settings4 = develop::Settings { local: Some(v4), ..Default::default() };
-        crate::raw_app::save_settings(&original, None, &settings4, &crate::sidecar::Meta::default()).unwrap();
+        crate::raw_app::save_settings(&original, None, &settings4, &engine::meta::Meta::default()).unwrap();
         assert_eq!(crate::raw_app::load_settings(&original, None).0.local, settings4.local);
-        crate::raw_app::save_settings(&original, None, &settings, &crate::sidecar::Meta::default()).unwrap();
-        assert!(std::fs::read_to_string(&xmp)
+        crate::raw_app::save_settings(&original, None, &settings, &engine::meta::Meta::default()).unwrap();
+        assert!(sysdirs::vfs::read_to_string(&xmp)
             .unwrap()
             .contains("custom:Keep=\"yes\""));
-        assert_eq!(std::fs::read(original).unwrap(), b"synthetic-original");
+        assert_eq!(sysdirs::vfs::read(original).unwrap(), b"synthetic-original");
         let mut unknown: serde_json::Value =
             serde_json::from_str(&library::xmp::read_develop(&xmp).unwrap().unwrap())
                 .unwrap();
         unknown["local"]["version"] = 999.into();
         library::xmp::write_develop(&xmp, Some(&unknown.to_string())).unwrap();
-        let before = std::fs::read(&xmp).unwrap();
+        let before = sysdirs::vfs::read(&xmp).unwrap();
         assert!(crate::raw_app::save_settings(
             &root.join("sample.jpg"),
             None,
             &settings,
-            &crate::sidecar::Meta::default()
+            &engine::meta::Meta::default()
         )
         .is_err());
-        assert_eq!(std::fs::read(&xmp).unwrap(), before);
+        assert_eq!(sysdirs::vfs::read(&xmp).unwrap(), before);
     }
 }
 
@@ -3080,8 +3095,8 @@ mod brush_view_tests {
                     return t[0] as f64 * 1000.0 + t[1] as f64 / 1e6;
                 }
             }
-            static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-            START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
+            static START: std::sync::OnceLock<sysdirs::clock::Instant> = std::sync::OnceLock::new();
+            START.get_or_init(sysdirs::clock::Instant::now).elapsed().as_secs_f64() * 1000.0
         }
         let ctx = Context::default();
         let strokes: Vec<Mask> = (0..200)
@@ -3338,16 +3353,16 @@ fn demo() -> Document {
 
 /// Test hook `GRAINEO_MASKS_TEST` (screenshots, own data folder only): the part before the first `;`.
 fn masks_test() -> Result<String, std::env::VarError> {
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return Err(std::env::VarError::NotPresent);
     }
-    crate::env::var("GRAINEO_MASKS_TEST").map(|v| v.split(';').next().unwrap_or_default().to_string())
+    engine::env::var("GRAINEO_MASKS_TEST").map(|v| v.split(';').next().unwrap_or_default().to_string())
 }
 
 /// Option `key=value` of the test hook after the first `;` (e.g. `subject;edge=2`).
 pub(crate) fn masks_test_opt(key: &str) -> Option<String> {
-    crate::env::var_os("GRAINEO_DATA_DIR")?;
-    let v = crate::env::var("GRAINEO_MASKS_TEST").ok()?;
+    engine::env::var_os("GRAINEO_DATA_DIR")?;
+    let v = engine::env::var("GRAINEO_MASKS_TEST").ok()?;
     v.split(';').skip(1).find_map(|kv| kv.strip_prefix(key).and_then(|r| r.strip_prefix('=')).map(str::to_string))
 }
 

@@ -143,6 +143,10 @@ pub fn write_atomic_no_sync(target: &Path, content: &[u8]) -> std::io::Result<()
 }
 
 fn write_atomic_with(target: &Path, content: &[u8], sync: bool) -> std::io::Result<()> {
+    // the browser's interface module keeps its files in memory (`sysdirs::vfs::memory`): one write replaces them whole
+    if sysdirs::vfs::IN_MEMORY {
+        return sysdirs::vfs::write(target, content);
+    }
     // protection: never write into an Apple Photos library (sidecars are redirected by `xmp::path`)
     if crate::apple_photos::in_photos_library(target) {
         return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "nie in die Bibliothek von Apple Fotos schreiben"));
@@ -152,7 +156,7 @@ fn write_atomic_with(target: &Path, content: &[u8], sync: bool) -> std::io::Resu
         std::fs::create_dir_all(dir)?;
     }
     let name = target.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "kein Dateiname"))?.to_string_lossy().into_owned();
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let nanos = sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     for _ in 0..8 {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let marker = format!(".{}-{n}-{:x}.tmp", std::process::id(), nanos);
@@ -188,7 +192,7 @@ pub fn partial_copy_stem(name: &str) -> Option<&str> {
 fn side_name(target: &Path, extension_of: &str) -> std::io::Result<std::path::PathBuf> {
     let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = target.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "kein Dateiname"))?.to_string_lossy().into_owned();
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let nanos = sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let marker = format!(".{}-{n}-{:x}.{extension_of}", std::process::id(), nanos);
     Ok(dir.join(format!(".{}{marker}", fit_name(&name, 1 + marker.len()))))
@@ -217,7 +221,7 @@ fn fit_name(name: &str, extra: usize) -> &str {
 pub fn side_path(target: &Path) -> std::io::Result<std::path::PathBuf> {
     let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = target.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "kein Dateiname"))?.to_string_lossy().into_owned();
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let nanos = sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let prefix = format!(".{}-{n}-{:x}-", std::process::id(), nanos);
     // keep the extension (the writer chooses its format by it), shorten the stem
@@ -428,7 +432,7 @@ mod tests {
     static TEST_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     fn tmp() -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("graineo-atomar-{}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(), TEST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let d = std::env::temp_dir().join(format!("graineo-atomar-{}-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(), TEST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         std::fs::create_dir_all(&d).unwrap();
         d
     }

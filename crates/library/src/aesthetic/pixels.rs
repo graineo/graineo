@@ -11,20 +11,13 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::job::Progress;
+use super::status::{self, Doing, Lane};
 use super::{store, AestheticScorer, ScorerKind};
 use crate::db::Db;
 use crate::image_vectors::{self, Item, ELIGIBLE, ITEM_COLUMNS};
-
-/// Time per photo on the CPU (ms; network only, measured with graineo's implementation on an M-series Mac: 690 ms
-/// with Accelerate; the portable backend on the same Mac's efficiency cores 8–23 s, a desktop x86 with AVX2 several
-/// times faster, so a rough middle elsewhere).
-#[cfg(target_os = "macos")]
-pub const MS_PER_PHOTO: u32 = 800;
-#[cfg(not(target_os = "macos"))]
-pub const MS_PER_PHOTO: u32 = 5000;
 
 /// Photos whose preview could not be read in this session (tried once per session, not again and again).
 static FAILED: Mutex<Option<HashSet<i64>>> = Mutex::new(None);
@@ -49,50 +42,100 @@ pub(crate) struct Run<'a> {
     pub throttle: f64,
 }
 
-/// Score these files (those without a current value), in this order. Returns: values written.
+/// Score these files (those without a current value), in this order. Returns: values written. The foreground computes
+/// several photos at once ([`super::parallel::plan`]); the background one at a time.
 pub(crate) fn score_files(db: &Db, s: &dyn AestheticScorer, files: &[i64], opt: &Run) -> Result<usize, String> {
+    let plan = if opt.background { super::parallel::QUIET } else { super::parallel::plan(s.on_card()) };
+    score_with_plan(db, s, files, opt, plan)
+}
+
+/// [`score_files`] with the plan given (tests).
+pub(crate) fn score_with_plan(db: &Db, s: &dyn AestheticScorer, files: &[i64], opt: &Run, plan: super::parallel::Plan) -> Result<usize, String> {
     let todo: Vec<i64> = store::missing_among(db, &s.id(), &s.version(), files).into_iter().filter(|f| !failed(*f)).collect();
     let total = todo.len();
     if total == 0 {
         return Ok(0);
     }
     (opt.report)(Progress { done: 0, total });
+    if plan.photos > 1 {
+        eprintln!("aesthetic {}: {} photos at once, {} threads each{}", s.id(), plan.photos, plan.threads, if s.on_card() { " (graphics card)" } else { "" });
+    }
     let sql = format!("SELECT {ITEM_COLUMNS} WHERE d.id = ?1 AND {ELIGIBLE}");
+    let started = sysdirs::clock::Instant::now();
+    // reads the preview and scores it (on a worker of the plan, or here)
+    let compute = |item: &Item| -> Option<f32> {
+        let (img, _) = image_vectors::preview_cache_first(item, true);
+        let img = img?;
+        let raw = if plan.threads > 0 { crate::linalg::with_threads(plan.threads, || s.score_pixels(&[&img])) } else { s.score_pixels(&[&img]) };
+        Some(raw.first().copied().unwrap_or(f32::NAN))
+    };
     let mut done = 0;
     let mut written = 0;
-    for f in todo {
-        if opt.cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        if opt.background {
-            while crate::upkeep::may_run(crate::upkeep::Chore::Vectors).is_err() || super::job::foreground_running() {
-                if opt.cancel.load(Ordering::Relaxed) {
-                    return Ok(written);
+    let lane = if opt.background { Lane::Background } else { Lane::Foreground };
+    sysdirs::thread::scope(|scope| -> Result<(), String> {
+        let mut workers = super::parallel::Workers::start(scope, plan, &compute);
+        // a finished photo: store its value (or remember that its preview cannot be read)
+        let finished = |d: super::parallel::Done, done: &mut usize, written: &mut usize| -> Result<(), String> {
+            *done += 1;
+            match d.value {
+                Some(v) => {
+                    store::save(db, &s.id(), &s.version(), &s.source(), &[(d.file, v)])?;
+                    *written += 1;
+                    super::poke();
                 }
-                std::thread::sleep(Duration::from_secs(2));
+                None => mark_failed(d.file),
+            }
+            (opt.report)(Progress { done: *done, total });
+            if opt.throttle > 0.0 {
+                std::thread::sleep(d.took.mul_f64(opt.throttle));
+            }
+            Ok(())
+        };
+        for f in todo {
+            // store what is finished before a pause can begin
+            for d in workers.ready() {
+                finished(d, &mut done, &mut written)?;
+            }
+            // cancelled, or paused (waits here before handing in the next photo; the photos in progress finish and
+            // are stored, nothing is lost)
+            if !status::hold(opt.cancel) {
+                break;
+            }
+            if opt.background {
+                while crate::upkeep::may_run(crate::upkeep::Chore::Vectors).is_err() || super::job::foreground_running() {
+                    status::set_waiting(lane, true);
+                    if opt.cancel.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+                status::set_waiting(lane, false);
+            }
+            let item: Option<Item> = db.conn.prepare_cached(&sql).ok().and_then(|mut st| st.query_row([f], image_vectors::item).ok());
+            let skip = match &item {
+                None => true,
+                Some(it) => opt.background && crate::upkeep::on_import_target(&it.1),
+            };
+            match item {
+                Some(item) if !skip => {
+                    for d in workers.put(f, item) {
+                        finished(d, &mut done, &mut written)?;
+                    }
+                }
+                _ => {
+                    done += 1;
+                    (opt.report)(Progress { done, total });
+                }
             }
         }
-        let item: Option<Item> = db.conn.prepare_cached(&sql).ok().and_then(|mut st| st.query_row([f], image_vectors::item).ok());
-        done += 1;
-        let Some(item) = item else { continue };
-        if opt.background && crate::upkeep::on_import_target(&item.1) {
-            continue;
+        // the photos still in progress (also after cancelling: what was computed is kept)
+        for d in workers.finish() {
+            finished(d, &mut done, &mut written)?;
         }
-        let t = Instant::now();
-        let (img, _) = image_vectors::preview_cache_first(&item, true);
-        let Some(img) = img else {
-            mark_failed(f);
-            (opt.report)(Progress { done, total });
-            continue;
-        };
-        let raw = s.score_pixels(&[&img]);
-        store::save(db, &s.id(), &s.version(), &s.source(), &[(f, raw.first().copied().unwrap_or(f32::NAN))])?;
-        written += 1;
-        super::poke();
-        (opt.report)(Progress { done, total });
-        if opt.throttle > 0.0 {
-            std::thread::sleep(t.elapsed().mul_f64(opt.throttle));
-        }
+        Ok(())
+    })?;
+    if !opt.background {
+        super::parallel::learn_speed(s.on_card(), plan, written, started.elapsed());
     }
     Ok(written)
 }
@@ -123,7 +166,8 @@ pub fn background(db: &Db) -> usize {
         return 0;
     }
     let Ok(s) = super::scorer(db, ScorerKind::Topiq) else { return 0 };
-    let opt = Run { cancel: &NEVER, report: &|_| {}, background: true, throttle: 2.0 };
+    let _work = status::begin(Lane::Background, ScorerKind::Topiq, Doing::Scoring, 0, todo.len());
+    let opt = Run { cancel: &NEVER, report: &|p| status::progress(Lane::Background, p), background: true, throttle: 2.0 };
     let n = crate::linalg::with_quiet(|| score_files(db, s.as_ref(), &todo, &opt)).unwrap_or_else(|e| {
         eprintln!("aesthetic {}: {e}", s.id());
         0
@@ -188,13 +232,47 @@ mod tests {
         let seen = Mutex::new(Vec::new());
         let report = |p: Progress| seen.lock().unwrap().push((p.done, p.total));
         let opt = Run { cancel: &never, report: &report, background: false, throttle: 0.0 };
-        assert_eq!(score_files(&db, &Bright, &[10, 11, 12], &opt).unwrap(), 2);
+        assert_eq!(score_with_plan(&db, &Bright, &[10, 11, 12], &opt, super::super::parallel::QUIET).unwrap(), 2);
         let r = store::Ranks::load(&db, "test-bright");
         assert_eq!((r.raw(10), r.raw(11), r.raw(12)), (Some(200.0), Some(50.0), None));
         assert_eq!(seen.lock().unwrap().last(), Some(&(3, 3)));
         // a second run has nothing to do (the unreadable one is not tried again in this session)
         assert_eq!(score_files(&db, &Bright, &[10, 11, 12], &opt).unwrap(), 0);
         drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn several_photos_at_once_store_the_same_values() {
+        let dir = std::env::temp_dir().join(format!("graineo-aesth-parallel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut rows = Vec::new();
+        for i in 0..14u8 {
+            let name = format!("p{i}.png");
+            if i == 5 {
+                std::fs::write(dir.join(&name), b"not an image").unwrap();
+            } else {
+                image::RgbImage::from_pixel(32, 24, image::Rgb([i * 15, 0, 0])).save(dir.join(&name)).unwrap();
+            }
+            rows.push(format!("({}, 1, '{name}', 'PNG', 0)", 100 + i as i64));
+        }
+        let run = |plan: crate::aesthetic::parallel::Plan, sub: &str| {
+            let db = Db::open(&dir.join(format!("{sub}.sqlite"))).unwrap();
+            db.conn.execute("INSERT INTO root_folder(id, path, name, origin) VALUES(1, ?1, 'x', 'own')", [format!("{}/", dir.display())]).unwrap();
+            db.conn.execute_batch(&format!("INSERT INTO folder(id, root, path) VALUES(1, 1, ''); INSERT INTO file(id, folder, name, format, status) VALUES {};", rows.join(", "))).unwrap();
+            let never = AtomicBool::new(false);
+            let opt = Run { cancel: &never, report: &|_| {}, background: false, throttle: 0.0 };
+            let files: Vec<i64> = (100..114).collect();
+            // (the unreadable one is remembered for the session: the second run does not try it again)
+            assert_eq!(score_with_plan(&db, &Bright, &files, &opt, plan).unwrap(), 13);
+            let r = store::Ranks::load(&db, "test-bright");
+            files.iter().map(|f| r.raw(*f)).collect::<Vec<_>>()
+        };
+        let serial = run(super::super::parallel::QUIET, "serial");
+        let parallel = run(super::super::parallel::Plan { photos: 4, threads: 1 }, "parallel");
+        assert_eq!(serial, parallel);
+        assert_eq!(serial[5], None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

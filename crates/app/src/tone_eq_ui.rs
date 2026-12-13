@@ -34,7 +34,8 @@
 use crate::sections::Section;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use develop::tone_eq::{balance_ev, Curve, ToneEq, ZoneMap, HIST_BINS, HIST_MIN_EV, HIST_PER_EV, MAX_EV, ZONES, ZONE_EV};
 use develop::Settings;
@@ -62,7 +63,7 @@ pub fn section(ui: &mut egui::Ui, s: &mut Settings, index: usize, off: &mut bool
     let d = ToneEq::default();
     test_preset(s);
     let changed = s.tone_eq != d || s.tone_eq_mask;
-    let open = crate::env::var_os("GRAINEO_TONE_EQ_OPEN").is_some();
+    let open = engine::env::var_os("GRAINEO_TONE_EQ_OPEN").is_some();
     let reset = Section::new(TITLE).default_open(open).changed(changed).switch(off).show(ui, |ui| {
         crate::slider_registry::draw(ui, "tone_equalizer.amount", s, None);
         ui.add_space(4.0);
@@ -116,8 +117,8 @@ fn mask_rows(ui: &mut egui::Ui, s: &mut Settings, d: &ToneEq, index: usize) {
     let hist = state().hist.as_ref().filter(|(i, _)| *i == index).map(|(_, h)| h.clone());
     // test aid (own data folder only): GRAINEO_TONE_EQ_FIT=<s> presses the button once after s seconds
     static HOOK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let hook = crate::env::var_os("GRAINEO_DATA_DIR").is_some()
-        && crate::env::var("GRAINEO_TONE_EQ_FIT").ok().and_then(|v| v.parse::<f64>().ok()).is_some_and(|sec| ui.input(|i| i.time) >= sec)
+    let hook = engine::env::var_os("GRAINEO_DATA_DIR").is_some()
+        && engine::env::var("GRAINEO_TONE_EQ_FIT").ok().and_then(|v| v.parse::<f64>().ok()).is_some_and(|sec| ui.input(|i| i.time) >= sec)
         && hist.is_some()
         && !HOOK.swap(true, Ordering::Relaxed);
     let r = ui
@@ -753,10 +754,10 @@ fn drag_value(start: f32, moved: f32, fine: bool) -> f32 {
 /// zones (from −8 EV to 0 EV) and "show mask" once, for screenshots.
 fn test_preset(s: &mut Settings) {
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() || DONE.load(std::sync::atomic::Ordering::Relaxed) {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() || DONE.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
-    let Ok(v) = crate::env::var("GRAINEO_TONE_EQ_TEST") else { return };
+    let Ok(v) = engine::env::var("GRAINEO_TONE_EQ_TEST") else { return };
     DONE.store(true, std::sync::atomic::Ordering::Relaxed);
     for part in v.split(';') {
         match part.split_once('=') {
@@ -777,10 +778,10 @@ fn test_preset(s: &mut Settings) {
 fn test_select() -> Option<usize> {
     static FIRST: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() || DONE.load(Ordering::Relaxed) {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() || DONE.load(Ordering::Relaxed) {
         return None;
     }
-    let v = crate::env::var("GRAINEO_TONE_EQ_TEST").ok()?;
+    let v = engine::env::var("GRAINEO_TONE_EQ_TEST").ok()?;
     let (z, t) = v.split(';').find_map(|p| p.strip_prefix("select="))?.split_once('@')?;
     let (z, t): (usize, f32) = (z.trim().parse().ok()?, t.trim().parse().ok()?);
     if FIRST.get_or_init(Instant::now).elapsed().as_secs_f32() < t {
@@ -858,7 +859,7 @@ pub fn toggle_adjust(ctx: &egui::Context, index: usize) {
     };
     let on = a.is_some();
     drop(a);
-    crate::log(&format!("tone equalizer photo mode {}", if on { "on" } else { "off" }));
+    engine::log(&format!("tone equalizer photo mode {}", if on { "on" } else { "off" }));
     if on {
         crate::photo_modes::activated(crate::photo_modes::Mode::ToneEq);
     }
@@ -873,7 +874,7 @@ pub fn end_quiet() -> bool {
 /// End the photo mode from the mini equalizer's menu.
 fn end_adjust_menu() {
     if adjust().take().is_some() {
-        crate::log("tone equalizer photo mode off (menu)");
+        engine::log("tone equalizer photo mode off (menu)");
     }
 }
 
@@ -881,7 +882,7 @@ fn end_adjust_menu() {
 pub fn end_adjust() -> bool {
     let was = adjust().take().is_some();
     if was {
-        crate::log("tone equalizer photo mode off (Esc)");
+        engine::log("tone equalizer photo mode off (Esc)");
     }
     was
 }
@@ -905,7 +906,7 @@ pub fn photo_mode(ui: &egui::Ui, resp: &egui::Response, painter: &egui::Painter,
     let Some(a) = guard.as_mut() else { return };
     if !alive || a.index != index || ctx.cumulative_pass_nr().saturating_sub(a.pass) > 2 {
         *guard = None;
-        crate::log("tone equalizer photo mode off (view or photo changed)");
+        engine::log("tone equalizer photo mode off (view or photo changed)");
         return;
     }
     a.pass = ctx.cumulative_pass_nr();
@@ -1044,10 +1045,10 @@ fn mini(ui: &egui::Ui, painter: &egui::Painter, area: egui::Rect, zones: &[f32; 
 fn test_adjust(ctx: &egui::Context, index: usize) {
     static FIRST: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if DONE.load(Ordering::Relaxed) || crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    if DONE.load(Ordering::Relaxed) || engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return;
     }
-    let Some(t) = crate::env::var("GRAINEO_TONE_EQ_TEST").ok().and_then(|v| v.split(';').find_map(|p| p.strip_prefix("adjust=").and_then(|t| t.trim().parse::<f32>().ok()))) else { return };
+    let Some(t) = engine::env::var("GRAINEO_TONE_EQ_TEST").ok().and_then(|v| v.split(';').find_map(|p| p.strip_prefix("adjust=").and_then(|t| t.trim().parse::<f32>().ok()))) else { return };
     if FIRST.get_or_init(Instant::now).elapsed().as_secs_f32() < t {
         ctx.request_repaint_after(Duration::from_millis(200));
         return;
@@ -1062,16 +1063,13 @@ fn test_adjust(ctx: &egui::Context, index: usize) {
 /// at that position of the whole image (fractions of width and height), also when the real pointer is over the photo
 /// (a screenshot run must not depend on where the mouse happens to be), for screenshots of the marker.
 pub fn test_pointer() -> Option<[f32; 2]> {
-    crate::env::var_os("GRAINEO_DATA_DIR")?;
-    let v = crate::env::var("GRAINEO_TONE_EQ_TEST").ok()?;
+    engine::env::var_os("GRAINEO_DATA_DIR")?;
+    let v = engine::env::var("GRAINEO_TONE_EQ_TEST").ok()?;
     let (u, w) = v.split(';').find_map(|p| p.strip_prefix("pointer="))?.split_once(',')?;
     Some([u.trim().parse().ok()?, w.trim().parse().ok()?])
 }
 
 /// The mask view is for the screen only: jobs that write files or thumbnails never show it.
-pub fn without_mask(s: &mut Settings) {
-    s.tone_eq_mask = false;
-}
 
 #[cfg(test)]
 mod tests {

@@ -8,7 +8,8 @@
 //! Fuji DR) → sigmoid per channel with hue preservation → sRGB (gamut: desaturate towards luminance) → 8 bit.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use rayon::prelude::*;
 
@@ -72,7 +73,7 @@ pub type Look = [[f32; 2]; 18];
 /// camera, `GRAINEO_CAMERA_LOOK=<file>` uses the table in the file for every camera (18 lines "hue shift chroma factor").
 pub fn camera_look(maker: &str, model: &str) -> Option<Look> {
     if let Some(v) = std::env::var_os("GRAINEO_CAMERA_LOOK") {
-        return if v == "off" { None } else { std::fs::read_to_string(&v).ok().and_then(|t| parse_look(&t)) };
+        return if v == "off" { None } else { sysdirs::vfs::read_to_string(&v).ok().and_then(|t| parse_look(&t)) };
     }
     let m = model.to_ascii_uppercase();
     let h = maker.to_ascii_uppercase();
@@ -722,7 +723,8 @@ impl RawFile {
         let mut noise = None;
         if noise_model {
             let clip = [0.98 * wb[0], 0.98 * wb[1], 0.98 * wb[2]];
-            noise = noise::estimate(&norm, w, h, &color_at, clip, wb);
+            // the photo's own estimate, or its camera's profile where the estimate is unsure (texture everywhere)
+            noise = crate::noise_profile::resolve(i, noise::estimate_detailed(&norm, w, h, &color_at, clip, wb), wb);
             timings.push(("Rauschmodell", t.elapsed()));
             t = Instant::now();
         }

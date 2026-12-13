@@ -1,0 +1,17 @@
+[package]
+name = "web-app"
+description = "Browser version of graineo (web 1, without catalogue): the engine worker (binary engine-worker, wasm32-wasip1-threads) that serves the interface's jobs over engine::wire, the demo page with its workers and the build and start scripts. The interface itself is the app (crates/app, built for wasm32-unknown-unknown, src/web_runner.rs)."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "engine-worker"
+path = "src/bin/engine-worker.rs"
+
+[dependencies]
+engine = { path = "../engine" }
+develop = { path = "../develop", default-features = false }
+rawdev = { path = "../rawdev", default-features = false }
+pools = { path = "../pools" }

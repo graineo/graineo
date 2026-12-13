@@ -190,6 +190,14 @@ pub fn available() -> bool {
     library::module::status(&library::module::LAMA).0 == library::module::Status::Installed
 }
 
+/// No removal of `s` is waiting for its fill (the history records a removal only together with its fill, so ⌘Z and
+/// ⇧⌘Z bring back stored fills and never start the model again).
+pub fn settled(s: &Settings) -> bool {
+    let preview = SHOWN_PREVIEW.lock().unwrap_or_else(|e| e.into_inner());
+    // the quick first fill of a long marking counts as waiting too: the refined fill follows
+    s.removals.iter().all(|r| !r.patch.is_empty() && preview.as_ref() != Some(&r.patch))
+}
+
 fn busy() -> bool {
     JOB.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|j| j.2.is_none())
 }
@@ -198,8 +206,8 @@ fn busy() -> bool {
 /// `x,y,r` one circle removal as before 1.7 (computed at once); `paint=x1,y1,x2,y2,r` a painted marking (draft, tool
 /// on); `commit` computes it as ↩ does; `hover` draws the marks as if the pointer were over the photo (screenshots).
 fn test_hook() -> Option<String> {
-    crate::env::var_os("GRAINEO_DATA_DIR")?;
-    crate::env::var("GRAINEO_REMOVE_TEST").ok()
+    engine::env::var_os("GRAINEO_DATA_DIR")?;
+    engine::env::var("GRAINEO_REMOVE_TEST").ok()
 }
 
 fn test_part(name: &str) -> Option<Vec<f32>> {
@@ -297,7 +305,7 @@ pub fn panel(ui: &mut Ui, removals: &mut Vec<Removal>, path: &Path, index: usize
                     crate::retouch_ui::end_tool(ui.ctx());
                 } else if !running {
                     // frees the model's memory; switching on again reads it ahead of time
-                    segment::inpaint::release();
+                    segment::inpaint::release(&library::module::folder(&library::module::LAMA));
                 }
             }
             // the selected removal or all of them (same place)
@@ -638,13 +646,13 @@ pub fn start(ctx: &Context, path: &Path, settings: &Settings, index: usize) {
     s.removals.retain(|x| !x.patch.is_empty() && x.center != r.center);
     let (failed_path, center) = (path.clone(), r.center);
     let work = move || {
-        library::platform::set_priority(library::platform::Priority::UserInitiated);
+        pools::platform::set_priority(pools::platform::Priority::UserInitiated);
         let res = crate::subject_ui::guarded("remove object", || compute(&path, &s, &r, &ticket, &|id, region| {
             *PREVIEW.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.clone(), r.center, id, region));
             ctx.request_repaint();
         }));
         if let Err(e) = &res {
-            crate::log(&format!("remove object {}: {e}", path.display()));
+            engine::log(&format!("remove object {}: {e}", path.display()));
         }
         if let Some(j) = JOB.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|j| j.0 == path && j.1 == r.center) {
             j.2 = Some(res);
@@ -740,18 +748,12 @@ fn tiled_input(r: &Removal, w: u32, h: u32, tile: f32) -> Result<(u32, u32, u32,
     Ok((x0, y0, rw, rh, mask))
 }
 
-/// Threads of one model run: the performance cores (at most six: more do not pay off, the rest stays free).
-fn threads() -> usize {
-    library::platform::info::performance_cores().unwrap_or(4).clamp(1, 6)
-}
-
 fn compute(path: &Path, s: &Settings, r: &Removal, ticket: &progress::Ticket, preview: &dyn Fn(String, [f32; 4])) -> Result<(String, [f32; 4], f32), String> {
-    let started = std::time::Instant::now();
+    let started = sysdirs::clock::Instant::now();
     let dir = library::module::folder(&library::module::LAMA);
-    segment::inpaint::set_threads(threads());
     // read the model while the photo is developed (no-op when it is loaded already)
     segment::inpaint::preload(&dir);
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let (img, _) = crate::large_preview::render_mask_space(path, s)?;
     let (w, h) = (img.width as f32, img.height as f32);
     if img.width == 0 || img.height == 0 {
@@ -761,13 +763,14 @@ fn compute(path: &Path, s: &Settings, r: &Removal, ticket: &progress::Ticket, pr
     let (x0, y0, s_px, mask) = model_input(r, img.width as u32, img.height as u32)?;
     let region = image::imageops::crop_imm(&rgb, x0, y0, s_px, s_px).to_image();
     let developed = t.elapsed().as_secs_f32();
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let basis = |kind: &str| serde_json::json!({"rule": "remove", "model": "lama", "fill": kind, "file": path.file_name().map(|n| n.to_string_lossy().to_string()), "app": env!("CARGO_PKG_VERSION")});
     let out = segment::inpaint::fill_steps(&dir, &region, &mask, &mut ticket.model_step(progress::FILL))?;
     let single = t.elapsed().as_secs_f32();
     let square = [x0 as f32 / w, y0 as f32 / h, s_px as f32 / w, s_px as f32 / h];
     let Some(tile) = tile_side(r, img.width as u32, img.height as u32) else {
-        crate::log(&format!("remove object {}: develop {developed:.2} s, fill {single:.2} s", path.display()));
+        let (kept, bytes) = develop::removal_memo::usage();
+        engine::log(&format!("remove object {}: develop {developed:.2} s, fill {single:.2} s, healed removals kept {kept} ({} MB)", path.display(), bytes >> 20));
         let id = library::mask_raster::put_rgb(out.width(), out.height(), out.as_raw(), &basis("square"), path)?;
         return Ok((id, square, started.elapsed().as_secs_f32()));
     };
@@ -775,12 +778,12 @@ fn compute(path: &Path, s: &Settings, r: &Removal, ticket: &progress::Ticket, pr
     let id = library::mask_raster::put_rgb(out.width(), out.height(), out.as_raw(), &basis("preview"), path)?;
     preview(id, square);
     let preview_at = started.elapsed().as_secs_f32();
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let (tx, ty, tw, th, tmask) = tiled_input(r, img.width as u32, img.height as u32, tile)?;
     let region = image::imageops::crop_imm(&rgb, tx, ty, tw, th).to_image();
     let scale = segment::inpaint::SIDE as f32 / tile;
     let out = segment::inpaint::fill_tiled(&dir, &region, &tmask, scale, &mut ticket.model_step(progress::FILL))?;
-    crate::log(&format!("remove object {}: develop {developed:.2} s, fill {single:.2} s (preview at {preview_at:.2} s), tiles {:.2} s, tile {tile:.0} px", path.display(), t.elapsed().as_secs_f32()));
+    engine::log(&format!("remove object {}: develop {developed:.2} s, fill {single:.2} s (preview at {preview_at:.2} s), tiles {:.2} s, tile {tile:.0} px", path.display(), t.elapsed().as_secs_f32()));
     let id = library::mask_raster::put_rgb(out.width(), out.height(), out.as_raw(), &basis("tiles"), path)?;
     Ok((id, [tx as f32 / w, ty as f32 / h, tw as f32 / w, th as f32 / h], started.elapsed().as_secs_f32()))
 }
@@ -788,6 +791,19 @@ fn compute(path: &Path, s: &Settings, r: &Removal, ticket: &progress::Ticket, pr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_waits_for_the_fill() {
+        let done = Removal { center: [0.2, 0.5], patch: "fill".into(), ..Default::default() };
+        let pending = Removal { center: [0.6, 0.5], ..Default::default() };
+        assert!(settled(&Settings::default()));
+        assert!(settled(&Settings { removals: vec![done.clone()], ..Default::default() }));
+        assert!(!settled(&Settings { removals: vec![done.clone(), pending], ..Default::default() }));
+        // the quick first fill of a long marking: the refined one follows
+        *SHOWN_PREVIEW.lock().unwrap() = Some("fill".into());
+        assert!(!settled(&Settings { removals: vec![done.clone()], ..Default::default() }));
+        *SHOWN_PREVIEW.lock().unwrap() = None;
+    }
 
     #[test]
     fn model_input_of_a_circle_is_as_before_1_7() {

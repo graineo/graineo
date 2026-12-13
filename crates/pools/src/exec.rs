@@ -10,7 +10,7 @@
 //!
 //! | Stage | Fast default | Override (measuring aid) |
 //! |---|---|---|
-//! | [`Stage::SigmaOut`] | processor | `GRAINEO_SIGMA_OUT_GPU=1`/`0` |
+//! | [`Stage::SigmaOut`] | card (since 1.9.3) | `GRAINEO_SIGMA_OUT_GPU=0`/`1` |
 //! | [`Stage::ClassicChain`] | processor | `GRAINEO_CLASSIC_GPU=1`/`0` |
 //! | [`Stage::Geometry`] | card | `GRAINEO_GEOMETRY_GPU=0`/`1` |
 //! | [`Stage::Analysis`] | card | `GRAINEO_ANALYSIS_GPU=0`/`1` |
@@ -21,6 +21,9 @@
 //! | [`Stage::Film`] | card | `GRAINEO_FILM_CPU` (set: processor) |
 //! | [`Stage::RawDemosaic`] | card | `GRAINEO_GPU_DEMOSAIC=0`/`1` |
 //! | [`Stage::RawFusion`] | card | `GRAINEO_GPU_FUSION=0`/`1` |
+//! | [`Stage::Aesthetic`] | card | `GRAINEO_AESTHETIC_GPU=0`/`1` |
+//! | [`Stage::AiDenoise`] | card | `GRAINEO_AI_DENOISE_GPU=0`/`1` |
+//! | [`Stage::SceneClasses`] | card | `GRAINEO_SCENE_CLASSES_GPU=0`/`1` |
 //!
 //! The Sigma base itself follows the mode through `develop::spp::preferred_engine` (`Reference` = the bit-exact way).
 //! Not part of this value: `GRAINEO_GPU=0` (no card at all), switches that only log or time, and switches that force
@@ -60,6 +63,12 @@ pub enum Stage {
     RawDemosaic,
     /// Bayer/X-Trans fused output
     RawFusion,
+    /// the aesthetic network on the pixels (TOPIQ-IAA, library::aesthetic::topiq_gpu)
+    Aesthetic,
+    /// the neural denoising (RawNIND U-Net, rawdev::ai_denoise_gpu)
+    AiDenoise,
+    /// the scene class network for masks (OneFormer, library::oneformer_gpu)
+    SceneClasses,
 }
 
 /// The mode: `GRAINEO_EXEC=reference` (or `ref`) → [`Exec::Reference`], otherwise [`Exec::Fast`].
@@ -78,12 +87,17 @@ pub fn stage(s: Stage) -> bool {
     mode() == Exec::Fast && fast_default(s)
 }
 
-/// Measured 08.12.2026 (M1 Pro, release): the Sigma output on the card was slower than the processor for the
-/// preview and the exact view (Merrill slider 69/51 → 43/38 ms, exact view 1182 → 747 ms; Quattro ISO 100 slider 39 → 33
-/// ms, exact view 2080 → 1925 ms: upload and read back outweigh the small stage), the Classic chain ≈ 8 % slower
-/// (opening 1503 → 1382 ms). Both stay on the processor; their card paths remain for measuring.
+/// The Classic chain on the card was ≈ 8 % slower (08.12.2026, M1 Pro, release: opening 1503 → 1382 ms on the
+/// processor); it stays there, its card path remains for measuring.
+///
+/// The Sigma output was on the processor too (08.12.2026: Merrill slider 69/51 → 43/38 ms, when upload and read back
+/// outweighed the small stage). Since its output stays on the card for the look chain (no read back between the stages)
+/// it is faster on the card, and much faster with the usual sections on (measured 12.12.2026, M1 Pro, release, latency
+/// of a slider step to the picture on screen, median, processor → card): Merrill without changes 40 → 34 ms, colour
+/// mixer 82 → 45 ms; Merrill with colour mode, clarity, vibrance, tone equalizer 162 → 71…142 ms, colour mixer
+/// 193 → 121…142 ms; sd Quattro ISO 100 34 → 16 ms, with those sections 133 → 44 ms.
 fn fast_default(s: Stage) -> bool {
-    !matches!(s, Stage::QuattroGrid | Stage::Resize | Stage::SigmaOut | Stage::ClassicChain)
+    !matches!(s, Stage::QuattroGrid | Stage::Resize | Stage::ClassicChain)
 }
 
 fn switch(name: &str) -> Option<bool> {
@@ -113,6 +127,9 @@ fn override_of(s: Stage) -> Option<bool> {
         Stage::Film => set("GRAINEO_FILM_CPU").then_some(false),
         Stage::RawDemosaic => switch("GRAINEO_GPU_DEMOSAIC"),
         Stage::RawFusion => switch("GRAINEO_GPU_FUSION"),
+        Stage::Aesthetic => switch("GRAINEO_AESTHETIC_GPU"),
+        Stage::AiDenoise => switch("GRAINEO_AI_DENOISE_GPU"),
+        Stage::SceneClasses => switch("GRAINEO_SCENE_CLASSES_GPU"),
     }
 }
 
@@ -127,8 +144,8 @@ mod tests {
             return;
         }
         assert_eq!(mode(), Exec::Fast);
-        assert!(stage(Stage::Geometry) && stage(Stage::QuattroHi) && stage(Stage::RawFusion));
-        assert!(!stage(Stage::QuattroGrid) && !stage(Stage::Resize) && !stage(Stage::SigmaOut) && !stage(Stage::ClassicChain));
+        assert!(stage(Stage::Geometry) && stage(Stage::QuattroHi) && stage(Stage::RawFusion) && stage(Stage::SigmaOut));
+        assert!(!stage(Stage::QuattroGrid) && !stage(Stage::Resize) && !stage(Stage::ClassicChain));
         assert!(stage(Stage::Look) && stage(Stage::RawDemosaic));
     }
 }

@@ -36,7 +36,7 @@ impl LibraryView {
         }
         let slot: Counted = Arc::new(Mutex::new(None));
         let (out, at, c) = (slot.clone(), dir.clone(), ctx.clone());
-        crate::threads::spawn(crate::threads::Lane::Back, move || {
+        engine::threads::spawn(engine::threads::Lane::Back, move || {
             let r = Db::read_only(&library::db_path()).map_err(|e| e.to_string()).and_then(|db| library::folder_model::whole_folder_preview(&db, &at));
             *out.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, r));
             c.request_repaint();
@@ -72,7 +72,7 @@ impl LibraryView {
             dialog::Buttons::confirm(crate::tr("Aufnehmen"), true),
         );
         // GRAINEO_WHOLE_YES=1 (with GRAINEO_DATA_DIR): answers the question like the button (screenshots, window tests)
-        let answer = if answer == dialog::Answer::Open && crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_WHOLE_YES").is_ok_and(|v| v == "1") { dialog::Answer::Primary } else { answer };
+        let answer = if answer == dialog::Answer::Open && engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var("GRAINEO_WHOLE_YES").is_ok_and(|v| v == "1") { dialog::Answer::Primary } else { answer };
         match answer {
             dialog::Answer::Open => {}
             dialog::Answer::Primary => {

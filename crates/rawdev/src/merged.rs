@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 pub const PREVIEW_EDGE: usize = crate::doc::PREVIEW_EDGE;
 
 /// What a document needs to know about its merge.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MergedSource {
     /// library file of the result
     pub file: i64,
@@ -61,8 +61,13 @@ impl MergedSource {
 
     /// Sources that cannot be read now.
     pub fn missing(&self) -> Vec<PathBuf> {
-        library::merge::missing_sources(&self.sources)
+        missing_sources(&self.sources)
     }
+}
+
+/// Paths of `paths` that are no readable file now.
+fn missing_sources(paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths.iter().filter(|p| !p.is_file()).cloned().collect()
 }
 
 /// Index of the reference frame among `n` sources: the one the settings name while it is one of them, otherwise the
@@ -90,15 +95,6 @@ pub fn parse_settings(stored: &str) -> Result<hdr::Settings, String> {
     Ok(settings)
 }
 
-/// Is the stored recipe of `file` usable (readable settings, at least two sources)? Asked before new settings are
-/// stored over it.
-pub fn check_recipe(db: &library::db::Db, file: i64) -> Result<(), String> {
-    let r = library::merge::recipe(&db.conn, file).ok_or_else(|| format!("{UNREADABLE}: sources"))?;
-    if r.sources.len() < hdr::MIN_FRAMES {
-        return Err(format!("{UNREADABLE}: {} sources", r.sources.len()));
-    }
-    parse_settings(&r.settings).map(|_| ())
-}
 
 fn usable(sources: &[PathBuf], settings: Result<hdr::Settings, String>) -> (hdr::Settings, Option<String>) {
     match settings {
@@ -110,19 +106,19 @@ fn usable(sources: &[PathBuf], settings: Result<hdr::Settings, String>) -> (hdr:
 
 /// The merged photo at `path` (a library file without a file on disk), if it is one.
 pub fn lookup(path: &Path) -> Option<MergedSource> {
-    let (r, sources, key) = library::merge::recipe_for_path(path)?;
+    let (r, sources, key) = crate::host::get().merge_recipe_for_path(path)?;
     let (settings, unreadable) = usable(&sources, parse_settings(&r.settings));
-    let base_key = library::merge::keys_for(r.file, &[&json(&settings.base())])?.pop()?;
+    let base_key = crate::host::get().merge_keys_for(r.file, &[&json(&settings.base())])?.pop()?;
     Some(MergedSource { file: r.file, sources, settings, key, base_key, unreadable, algo: r.algo })
 }
 
 /// The merged file `file` with other settings than stored (a change being tried, an area hidden for a comparison):
 /// its sources and the keys of these settings. The stored settings keep their stored key.
 pub fn source_for(file: i64, settings: &hdr::Settings) -> Option<MergedSource> {
-    let (r, sources) = library::merge::recipe_of_file(file)?;
+    let (r, sources) = crate::host::get().merge_recipe_of_file(file)?;
     let (stored, unreadable) = usable(&sources, parse_settings(&r.settings));
     let shown = if unreadable.is_none() && stored == *settings { r.settings.clone() } else { json(settings) };
-    let mut keys = library::merge::keys_for(file, &[&shown, &json(&settings.base())])?;
+    let mut keys = crate::host::get().merge_keys_for(file, &[&shown, &json(&settings.base())])?;
     let base_key = keys.pop()?;
     let key = keys.pop()?;
     Some(MergedSource { file, sources, settings: settings.clone(), key, base_key, unreadable, algo: r.algo })
@@ -130,7 +126,7 @@ pub fn source_for(file: i64, settings: &hdr::Settings) -> Option<MergedSource> {
 
 /// Folder of the computed merges in the app cache.
 pub fn cache_dir() -> PathBuf {
-    sysdirs::app_cache_dir(sysdirs::APP).unwrap_or_else(std::env::temp_dir).join("merge")
+    sysdirs::app_cache_dir(sysdirs::APP).unwrap_or_else(sysdirs::temp_dir).join("merge")
 }
 
 fn full_path(key: &str) -> PathBuf {
@@ -151,7 +147,7 @@ fn camera_path(key: &str) -> PathBuf {
 
 /// The camera data stored beside the result `key` (see [`crate::doc::CameraData`]).
 pub(crate) fn read_camera(key: &str) -> Option<crate::doc::CameraData> {
-    serde_json::from_slice::<crate::doc::CameraData>(&std::fs::read(camera_path(key)).ok()?).ok().filter(|c| c.readable())
+    serde_json::from_slice::<crate::doc::CameraData>(&sysdirs::vfs::read(camera_path(key)).ok()?).ok().filter(|c| c.readable())
 }
 
 /// Is the camera data of the reference stored beside the result `key` (it opens without the reference file)?
@@ -166,9 +162,9 @@ pub(crate) fn write_camera(key: &str, c: &crate::doc::CameraData) {
         return;
     }
     let Ok(json) = serde_json::to_vec(c) else { return };
-    let tmp = path.with_extension(format!("{}.{}", std::process::id(), hdr::store::TMP_EXTENSION));
-    if std::fs::write(&tmp, json).is_ok() && std::fs::rename(&tmp, &path).is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    let tmp = path.with_extension(format!("{}.{}", sysdirs::process::id(), hdr::store::TMP_EXTENSION));
+    if sysdirs::vfs::write(&tmp, json).is_ok() && sysdirs::vfs::rename(&tmp, &path).is_err() {
+        let _ = sysdirs::vfs::remove_file(&tmp);
     }
 }
 
@@ -180,7 +176,7 @@ pub fn keep_camera(src: &MergedSource) {
     }
     let reference = src.reference();
     // (the same reference as for the last result: a change of the recipe does not open the RAW again)
-    static LAST: Mutex<Option<(PathBuf, Option<std::time::SystemTime>, crate::doc::CameraData)>> = Mutex::new(None);
+    static LAST: Mutex<Option<(PathBuf, Option<sysdirs::clock::SystemTime>, crate::doc::CameraData)>> = Mutex::new(None);
     let t = mtime(&reference);
     let known = LAST.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|l| l.0 == reference && l.1 == t && t.is_some()).map(|l| l.2.clone());
     let data = match known {
@@ -203,7 +199,7 @@ fn base_path(key: &str, part: &str) -> PathBuf {
 }
 
 /// Stored facts about a computed merge.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Meta {
     pub summary: hdr::Summary,
     /// brightest value the merge can hold relative to the reference white (1 / smallest exposure factor)
@@ -232,11 +228,11 @@ pub struct BaseMeta {
 }
 
 pub fn read_meta(key: &str) -> Option<Meta> {
-    serde_json::from_slice(&std::fs::read(meta_path(key)).ok()?).ok()
+    serde_json::from_slice(&sysdirs::vfs::read(meta_path(key)).ok()?).ok()
 }
 
 pub fn read_base_meta(base_key: &str) -> Option<BaseMeta> {
-    serde_json::from_slice(&std::fs::read(base_path(base_key, ".json")).ok()?).ok()
+    serde_json::from_slice(&sysdirs::vfs::read(base_path(base_key, ".json")).ok()?).ok()
 }
 
 /// Is the full-resolution result of this merge in the cache?
@@ -276,7 +272,7 @@ fn beside(f: impl FnOnce() + Send + 'static) {
         }
     }
     BESIDE.fetch_add(1, Ordering::SeqCst);
-    std::thread::spawn(move || {
+    sysdirs::thread::spawn(move || {
         let _done = Done;
         f()
     });
@@ -289,7 +285,7 @@ pub fn cache_busy() -> bool {
 }
 
 /// Phase of a running merge (for the progress shown to the user).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
     Analyze,
     Preview,
@@ -313,7 +309,7 @@ struct Live {
 
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
 /// Loaded frames of the live photo: path, modification time, frame.
-static FRAMES: Mutex<Vec<(PathBuf, Option<std::time::SystemTime>, Arc<hdr::frames::Frame>)>> = Mutex::new(Vec::new());
+static FRAMES: Mutex<Vec<(PathBuf, Option<sysdirs::clock::SystemTime>, Arc<hdr::frames::Frame>)>> = Mutex::new(Vec::new());
 
 /// Alignment of the last base of the live photo: (frames, reference, alignment on) → warps.
 static WARPS: Mutex<Option<(String, Vec<hdr::align::Warp>, Vec<usize>)>> = Mutex::new(None);
@@ -352,8 +348,8 @@ pub fn warm(src: &MergedSource) {
         return;
     }
     let sources = src.sources.clone();
-    std::thread::spawn(move || {
-        library::platform::set_priority(library::platform::Priority::Utility);
+    sysdirs::thread::spawn(move || {
+        pools::platform::set_priority(pools::platform::Priority::Utility);
         let cancel = AtomicBool::new(false);
         let p = |_: f32| {};
         let _ = load_frames(&sources, true, &hdr::Control { cancel: &cancel, progress: &p });
@@ -383,8 +379,8 @@ fn is_live(file: i64) -> bool {
     LIVE_FILE.load(Ordering::Relaxed) == file
 }
 
-fn mtime(p: &Path) -> Option<std::time::SystemTime> {
-    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+fn mtime(p: &Path) -> Option<sysdirs::clock::SystemTime> {
+    sysdirs::vfs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
 /// Load the frames of `paths` (from memory for the live photo), side by side; progress 0 … 0.7 of the analysis.
@@ -485,7 +481,7 @@ fn base_parts(src: &MergedSource, cancel: &AtomicBool, progress: &(dyn Fn(Phase,
     if !missing.is_empty() {
         return Err(format!("{MISSING}{}", names(&missing)));
     }
-    std::fs::create_dir_all(cache_dir()).map_err(|e| e.to_string())?;
+    sysdirs::vfs::create_dir_all(cache_dir()).map_err(|e| e.to_string())?;
     let base = src.settings.base();
     let pa = |f: f32| progress(Phase::Analyze, f);
     let ctl = hdr::Control { cancel, progress: &pa };
@@ -534,7 +530,7 @@ fn base_parts(src: &MergedSource, cancel: &AtomicBool, progress: &(dyn Fn(Phase,
                 let _ = hdr::store::write(&base_path(&key, "-motion.hdrc"), &hdr::Merged { px: m.iter().map(|v| [*v; 3]).collect(), w: pv.w, h: pv.h, noise: pv.noise });
             }
             if let Ok(j) = serde_json::to_vec_pretty(&meta) {
-                let _ = std::fs::write(base_path(&key, ".json"), j);
+                let _ = sysdirs::vfs::write(base_path(&key, ".json"), j);
             }
         });
     }
@@ -671,7 +667,7 @@ pub fn compute_with(src: &MergedSource, cancel: &AtomicBool, progress: &(dyn Fn(
             on_full(&f, &m);
             return Ok(m);
         }
-        let _ = std::fs::remove_file(full_path(&src.key));
+        let _ = sysdirs::vfs::remove_file(full_path(&src.key));
     }
     // Areas take their pixels from the RAW files at full resolution: with one of them gone the result could only be
     // stored without that area (the preview, made from cached frames, would show it). Nothing is computed then.
@@ -684,14 +680,15 @@ pub fn compute_with(src: &MergedSource, cancel: &AtomicBool, progress: &(dyn Fn(
     let bg = base_lock.lock().unwrap_or_else(|e| e.into_inner());
     let (bm, bpv, frames, plan) = base_parts(src, cancel, progress)?;
     check()?;
-    std::fs::create_dir_all(cache_dir()).map_err(|e| e.to_string())?;
+    sysdirs::vfs::create_dir_all(cache_dir()).map_err(|e| e.to_string())?;
     let meta = result_meta(&bm, &src.base_key, &src.settings);
     let pv = hdr::profile("finish-preview", || finish_preview(&bm, &bpv, &frames, &src.settings, cancel))?;
     check()?;
     on_preview(&pv, &meta);
     trace(|| format!("job writes preview of {}", src.key));
-    std::fs::write(meta_path(&src.key), serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    sysdirs::vfs::write(meta_path(&src.key), serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     hdr::store::write(&preview_path(&src.key), &pv).map_err(|e| e.to_string())?;
+    touch();
     drop(pv);
     let full = base_full(src, plan, cancel, progress)?;
     drop(bg);
@@ -745,6 +742,7 @@ pub fn compute_with(src: &MergedSource, cancel: &AtomicBool, progress: &(dyn Fn(
     check()?;
     on_full(&full, &meta);
     hdr::store::write(&full_path(&src.key), &full).map_err(|e| e.to_string())?;
+    touch();
     // older states of this photo go (see [`tidy`]); beside the work, never an error. A photo that was left while
     // this was computed keeps only the states of its stored recipe (the tidying on leaving it waited for this job).
     // Part of the job, not beside it: while this runs the job is still listed, under its own number – the tidying
@@ -815,14 +813,14 @@ fn key_of(name: &str) -> Option<(i64, &str)> {
 }
 
 /// Cache files in `dir` with the photo and key they belong to (`None` for files without one), and their size.
-fn inventory(dir: &Path) -> Vec<(PathBuf, Option<(i64, String)>, u64, std::time::SystemTime)> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+fn inventory(dir: &Path) -> Vec<(PathBuf, Option<(i64, String)>, u64, sysdirs::clock::SystemTime)> {
+    let Ok(rd) = sysdirs::vfs::read_dir(dir) else { return Vec::new() };
     rd.flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().to_string();
             let m = e.metadata().ok()?;
-            Some((e.path(), key_of(&name).map(|(f, k)| (f, k.to_string())), m.len(), m.modified().unwrap_or(std::time::UNIX_EPOCH)))
+            Some((e.path(), key_of(&name).map(|(f, k)| (f, k.to_string())), m.len(), m.modified().unwrap_or(sysdirs::clock::UNIX_EPOCH)))
         })
         .collect()
 }
@@ -840,7 +838,7 @@ pub fn test_other_library(on: bool) {
 /// a backup)? The cache of the merges belongs to the real library: a process on another library reads it and adds
 /// to it, but never removes anything from it – what that library does not know is not unused.
 pub fn other_library() -> bool {
-    OTHER_LIBRARY.load(Ordering::SeqCst) || library::backup_view::active().is_some() || library::db_path() != library::real_db_path()
+    OTHER_LIBRARY.load(Ordering::SeqCst) || crate::host::get().other_library()
 }
 
 /// Remove the cache files of `file` in `dir` whose key is none of `keep`. Returns the bytes freed.
@@ -850,7 +848,7 @@ fn prune_in(dir: &Path, file: i64, keep: &[String]) -> u64 {
     }
     let mut freed = 0;
     for (path, key, bytes, _) in inventory(dir) {
-        if key.is_some_and(|(f, k)| f == file && !keep.contains(&k)) && std::fs::remove_file(&path).is_ok() {
+        if key.is_some_and(|(f, k)| f == file && !keep.contains(&k)) && sysdirs::vfs::remove_file(&path).is_ok() {
             trace(|| format!("pruned {} (kept {keep:?})", path.file_name().unwrap_or_default().to_string_lossy()));
             freed += bytes;
         }
@@ -862,21 +860,21 @@ fn prune_in(dir: &Path, file: i64, keep: &[String]) -> u64 {
 fn trace(text: impl FnOnce() -> String) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *ON.get_or_init(|| std::env::var_os("GRAINEO_HDR_CACHE_LOG").is_some()) {
-        eprintln!("hdr-cache [{:?}] {}", std::thread::current().id(), text());
+        eprintln!("hdr-cache [{:?}] {}", sysdirs::thread::current().id(), text());
     }
 }
 
 /// Are all source files of the merged photo `file` there now?
 fn sources_reachable(file: i64) -> bool {
-    library::merge::recipe_of_file(file).is_some_and(|(_, paths)| !paths.is_empty() && paths.iter().all(|p| p.is_file()))
+    crate::host::get().merge_recipe_of_file(file).is_some_and(|(_, paths)| !paths.is_empty() && paths.iter().all(|p| p.is_file()))
 }
 
 /// The keys the stored recipe of `file` needs (result and base). `None`: no recipe, or one that cannot be read –
 /// then nothing of the photo is removed.
 fn stored_keys(file: i64) -> Option<Vec<String>> {
-    let (r, _) = library::merge::recipe_of_file(file)?;
+    let (r, _) = crate::host::get().merge_recipe_of_file(file)?;
     let settings = parse_settings(&r.settings).ok()?;
-    library::merge::keys_for(file, &[&r.settings, &json(&settings.base())])
+    crate::host::get().merge_keys_for(file, &[&r.settings, &json(&settings.base())])
 }
 
 /// Remove the cached states of the merged photo `file` that nothing needs any more: every key that is neither the
@@ -939,7 +937,7 @@ pub fn sweep() -> u64 {
     if other_library() {
         return 0;
     }
-    let Some(all) = library::merge::all_virtual() else { return 0 };
+    let Some(all) = crate::host::get().merge_all_virtual() else { return 0 };
     let known: std::collections::HashSet<i64> = all.iter().map(|(f, _)| *f).collect();
     let dir = cache_dir();
     // temporary files of writers that were interrupted (also those of a stored key, which nothing below removes);
@@ -950,7 +948,7 @@ pub fn sweep() -> u64 {
             Some((f, _)) => !known.contains(f),
             None => path.extension().is_some_and(|e| e == "hdrc" || e == "json" || e == "tmp"),
         };
-        if orphan && !key.as_ref().is_some_and(|(f, _)| busy_files().contains(f)) && std::fs::remove_file(&path).is_ok() {
+        if orphan && !key.as_ref().is_some_and(|(f, _)| busy_files().contains(f)) && sysdirs::vfs::remove_file(&path).is_ok() {
             freed += bytes;
         }
     }
@@ -968,11 +966,11 @@ pub fn cache_bytes() -> u64 {
 /// Files of the cache that may be trimmed when the cache is over its limit, with size and modification time: the
 /// full-resolution results and bases of merged photos whose sources are all reachable now (they can be merged
 /// again), and every file of a photo that is gone. Photos being computed are left out.
-pub fn trimmable() -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+pub fn trimmable() -> Vec<(PathBuf, u64, sysdirs::clock::SystemTime)> {
     if other_library() {
         return Vec::new();
     }
-    let Some(all) = library::merge::all_virtual() else { return Vec::new() };
+    let Some(all) = crate::host::get().merge_all_virtual() else { return Vec::new() };
     let busy = busy_files();
     let live = LIVE_FILE.load(Ordering::Relaxed);
     let reachable: HashMap<i64, bool> = all.iter().map(|(f, paths)| (*f, !paths.is_empty() && paths.iter().all(|p| p.is_file()))).collect();
@@ -998,10 +996,11 @@ pub fn clear_cache() -> u64 {
         return 0;
     }
     trace(|| "clear_cache".to_string());
+    touch();
     // photos whose sources cannot all be read now keep their result: it could not be merged again (their picture
     // would be the single reference frame, or nothing, until the sources are back). (Asked before the gate is taken:
     // a drive that answers slowly must not hold up the start of a computation.)
-    let unreachable: Vec<i64> = library::merge::all_virtual().unwrap_or_default().into_iter().filter(|(_, paths)| paths.is_empty() || !paths.iter().all(|p| p.is_file())).map(|(f, _)| f).collect();
+    let unreachable: Vec<i64> = crate::host::get().merge_all_virtual().unwrap_or_default().into_iter().filter(|(_, paths)| paths.is_empty() || !paths.iter().all(|p| p.is_file())).map(|(f, _)| f).collect();
     let _gate = cache_gate();
     let busy = busy_files();
     let live = LIVE_FILE.load(Ordering::Relaxed);
@@ -1010,7 +1009,7 @@ pub fn clear_cache() -> u64 {
         if key.as_ref().is_some_and(|(f, _)| busy.contains(f) || *f == live || unreachable.contains(f)) {
             continue;
         }
-        if std::fs::remove_file(&path).is_ok() {
+        if sysdirs::vfs::remove_file(&path).is_ok() {
             freed += bytes;
         }
     }
@@ -1024,6 +1023,7 @@ pub fn has_cached(file: i64) -> bool {
 
 /// Remove everything the cache holds for the merged photo `file` (the photo is gone for good).
 pub fn forget_file(file: i64) {
+    touch();
     trace(|| format!("forget_file {file}"));
     prune_in(&cache_dir(), file, &[]);
     if let Some(m) = USED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
@@ -1033,7 +1033,8 @@ pub fn forget_file(file: i64) {
 
 /// Remove the full-resolution result of a merge from the cache (it does not read: it is computed again).
 pub fn forget_full(key: &str) {
-    let _ = std::fs::remove_file(full_path(key));
+    touch();
+    let _ = sysdirs::vfs::remove_file(full_path(key));
 }
 
 /// Path of the full-resolution result in the cache (tests damage it).
@@ -1043,18 +1044,19 @@ pub fn full_result_path(key: &str) -> PathBuf {
 
 /// Remove the cached result of a merge (undo of creating it), with its base.
 pub fn forget(key: &str) {
+    touch();
     if let Some(b) = read_meta(key).and_then(|m| m.base) {
         if let Some(m) = read_base_meta(&b) {
             for i in 0..m.summary.ev.len() {
-                let _ = std::fs::remove_file(base_path(&b, &format!("-frame{i}.hdrc")));
+                let _ = sysdirs::vfs::remove_file(base_path(&b, &format!("-frame{i}.hdrc")));
             }
         }
         for part in [".hdrc", "-preview.hdrc", "-motion.hdrc", ".json"] {
-            let _ = std::fs::remove_file(base_path(&b, part));
+            let _ = sysdirs::vfs::remove_file(base_path(&b, part));
         }
     }
     for p in [full_path(key), preview_path(key), meta_path(key)] {
-        let _ = std::fs::remove_file(p);
+        let _ = sysdirs::vfs::remove_file(p);
     }
 }
 
@@ -1068,7 +1070,7 @@ pub struct Status {
     pub name: String,
     pub phase: Phase,
     pub fraction: f32,
-    pub started: std::time::Instant,
+    pub started: sysdirs::clock::Instant,
     pub cancel: Arc<AtomicBool>,
 }
 
@@ -1090,6 +1092,46 @@ impl Status {
 }
 
 static JOBS: Mutex<Vec<Status>> = Mutex::new(Vec::new());
+
+/// Pixels of a merge result delivered for the open photo, until its new document is built: (file, key, preview, full
+/// resolution). One result per file: a newer one replaces what was left of an older one.
+type Delivered = (i64, String, Option<Arc<hdr::Merged>>, Option<Arc<hdr::Merged>>);
+static DELIVERED: Mutex<Vec<Delivered>> = Mutex::new(Vec::new());
+
+/// A merge job delivers the preview or the full resolution of result `key` of photo `file`.
+pub fn deliver(file: i64, key: &str, preview: Option<Arc<hdr::Merged>>, full: Option<Arc<hdr::Merged>>) {
+    let mut g = DELIVERED.lock().unwrap_or_else(|e| e.into_inner());
+    g.retain(|d| d.0 != file || d.1 == key);
+    match g.iter_mut().find(|d| d.0 == file) {
+        Some(d) => {
+            if preview.is_some() {
+                d.2 = preview;
+            }
+            if full.is_some() {
+                d.3 = full;
+            }
+        }
+        None => g.push((file, key.to_string(), preview, full)),
+    }
+}
+
+/// Take the delivered parts asked for (`None`: one of them is not there).
+#[allow(clippy::type_complexity)]
+pub fn take_delivered(file: i64, key: &str, preview: bool, full: bool) -> Option<(Option<Arc<hdr::Merged>>, Option<Arc<hdr::Merged>>)> {
+    let mut g = DELIVERED.lock().unwrap_or_else(|e| e.into_inner());
+    let d = g.iter_mut().find(|d| d.0 == file && d.1 == key)?;
+    if (preview && d.2.is_none()) || (full && d.3.is_none()) {
+        return None;
+    }
+    let out = (if preview { d.2.take() } else { None }, if full { d.3.take() } else { None });
+    g.retain(|d| d.2.is_some() || d.3.is_some());
+    Some(out)
+}
+
+/// Drop what was delivered for result `key` of `file` (not wanted any more).
+pub fn discard_delivered(file: i64, key: &str) {
+    DELIVERED.lock().unwrap_or_else(|e| e.into_inner()).retain(|d| d.0 != file || d.1 != key);
+}
 static GENERATION: AtomicU32 = AtomicU32::new(0);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -1098,7 +1140,8 @@ pub fn jobs() -> Vec<Status> {
     JOBS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// Changes whenever a job starts, progresses visibly, gets its preview or ends.
+/// Changes whenever a job starts, progresses visibly, gets its preview or ends, and when a result is written to or
+/// removed from the cache (the interface's merge stand).
 pub fn generation() -> u32 {
     GENERATION.load(Ordering::Relaxed)
 }
@@ -1202,7 +1245,7 @@ pub fn run_job_with(src: &MergedSource, name: &str, on_preview: &mut dyn FnMut(&
 pub fn run_job_flag(src: &MergedSource, name: &str, cancel: Arc<AtomicBool>, on_preview: &mut dyn FnMut(&hdr::Merged, &Meta), on_full: &mut dyn FnMut(&hdr::Merged, &Meta)) -> Result<Meta, String> {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let gate = cache_gate();
-    JOBS.lock().unwrap_or_else(|e| e.into_inner()).push(Status { id, file: src.file, name: name.to_string(), phase: Phase::Analyze, fraction: 0.0, started: std::time::Instant::now(), cancel: cancel.clone() });
+    JOBS.lock().unwrap_or_else(|e| e.into_inner()).push(Status { id, file: src.file, name: name.to_string(), phase: Phase::Analyze, fraction: 0.0, started: sysdirs::clock::Instant::now(), cancel: cancel.clone() });
     drop(gate);
     GENERATION.fetch_add(1, Ordering::Relaxed);
     // the job leaves the list whatever happens to the computation (a panic must not leave it "running" for ever)
@@ -1320,11 +1363,11 @@ mod tests {
     /// without a photo in their name are not touched.
     #[test]
     fn stale_states_of_a_photo_are_pruned() {
-        let dir = std::env::temp_dir().join(format!("graineo-merge-prune-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let key = |file: i64, n: u8| format!("{}{:016x}", library::merge::key_prefix(file), n as u64 * 0x1111_1111_1111_1111);
-        let write = |name: String| std::fs::write(dir.join(name), [0u8; 10]).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-merge-prune-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
+        let key = |file: i64, n: u8| format!("{}{:016x}", photo_meta::merge::key_prefix(file), n as u64 * 0x1111_1111_1111_1111);
+        let write = |name: String| sysdirs::vfs::write(dir.join(name), [0u8; 10]).unwrap();
         // photo 7: three results on two bases; photo 71 and an old file without a photo in its name
         for n in [1, 2, 3] {
             for part in [".hdrc", "-preview.hdrc", ".json"] {
@@ -1355,7 +1398,7 @@ mod tests {
         // the photo is gone for good: everything of it, nothing of the others
         assert_eq!(prune_in(&dir, 7, &[]), 9 * 10);
         assert_eq!(inventory(&dir).len(), 2);
-        std::fs::remove_dir_all(&dir).ok();
+        sysdirs::vfs::remove_dir_all(&dir).ok();
     }
 
     /// The newest states of the photo being worked on are remembered, newest first, a bounded number.
@@ -1418,7 +1461,7 @@ mod tests {
         let area = hdr::regions::Area { frame: 1, strokes: vec![hdr::regions::AreaStroke { erase: false, radius: 0.1, points: vec![[0.5, 0.5]] }] };
         let s = hdr::Settings { regions: vec![area], ..Default::default() };
         let cancel = AtomicBool::new(false);
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let pv = finish_preview(&meta, &base, &frames, &s, &cancel).unwrap();
         assert!(t.elapsed().as_millis() < 500);
         assert!((pv.px[25 * w + 50][1] - 0.5).abs() < 1e-4);

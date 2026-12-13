@@ -275,7 +275,7 @@ pub fn run_with(
     cancel: &AtomicBool,
     not_taken: &dyn Fn(&str) -> std::collections::BTreeMap<String, usize>,
 ) -> Result<Report, String> {
-    let t0 = std::time::Instant::now();
+    let t0 = sysdirs::clock::Instant::now();
     let e = |e: rusqlite::Error| e.to_string();
     let cat = Catalog::load(catalog)?;
     // never the settings of another catalog (its ids collide with the ones of the library)

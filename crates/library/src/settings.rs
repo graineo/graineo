@@ -44,8 +44,86 @@ pub fn migrate_file(p: &std::path::Path) -> bool {
     crate::files::write_atomic(p, serde_json::to_string_pretty(&v).unwrap_or_default().as_bytes()).is_ok()
 }
 
+/// Where the settings live. Desktop: the file `settings.json` ([`FileStore`], the default); the browser build keeps
+/// them with its host ([`MemoryStore`], seeded from the browser's storage, every change handed back to it).
+pub trait Store: Send + Sync {
+    /// The stored object: `Ok(None)` = nothing stored, `Err` = stored but unreadable.
+    fn load(&self) -> Result<Option<Map<String, Value>>, String>;
+    /// Replace the stored object.
+    fn save(&self, settings: &Map<String, Value>) -> Result<(), String>;
+    /// Put an unreadable store aside before it is started fresh (nothing is lost); `Err` = it could not be.
+    fn set_aside(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// `settings.json` in the data folder.
+pub struct FileStore;
+
+impl Store for FileStore {
+    fn load(&self) -> Result<Option<Map<String, Value>>, String> {
+        read_strict(&path())
+    }
+    fn save(&self, settings: &Map<String, Value>) -> Result<(), String> {
+        let p = path();
+        if let Some(d) = p.parent() {
+            sysdirs::vfs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+        crate::files::write_atomic(&p, text.as_bytes()).map_err(|e| format!("{}: {e}", p.display()))
+    }
+    fn set_aside(&self) -> Result<(), String> {
+        let p = path();
+        let safe = p.with_file_name(format!("settings.json.defekt-{}", crate::now()));
+        sysdirs::vfs::rename(&p, &safe).map_err(|e| e.to_string())
+    }
+}
+
+/// Settings held in memory, seeded from a JSON text; every change hands the whole object as JSON to `on_change`
+/// (the browser host keeps it in the browser's storage).
+pub struct MemoryStore {
+    settings: Mutex<Map<String, Value>>,
+    on_change: Box<dyn Fn(&str) + Send + Sync>,
+}
+
+impl MemoryStore {
+    /// `seed`: the stored JSON object (missing or not an object: no settings).
+    pub fn new(seed: Option<&str>, on_change: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        let mut v = seed.and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(Value::Null);
+        legacy_names::rename_keys(&mut v, legacy_names::settings_keys::SETTINGS_FILE);
+        let settings = match v {
+            Value::Object(m) => m,
+            _ => Map::new(),
+        };
+        MemoryStore { settings: Mutex::new(settings), on_change: Box::new(on_change) }
+    }
+}
+
+impl Store for MemoryStore {
+    fn load(&self) -> Result<Option<Map<String, Value>>, String> {
+        Ok(Some(self.settings.lock().unwrap_or_else(|e| e.into_inner()).clone()))
+    }
+    fn save(&self, settings: &Map<String, Value>) -> Result<(), String> {
+        *self.settings.lock().unwrap_or_else(|e| e.into_inner()) = settings.clone();
+        (self.on_change)(&Value::Object(settings.clone()).to_string());
+        Ok(())
+    }
+}
+
+static STORE: std::sync::OnceLock<Box<dyn Store>> = std::sync::OnceLock::new();
+
+/// Use `store` instead of `settings.json` for this process (once, before anything reads a setting); `false` if a
+/// store was already in use.
+pub fn install(store: Box<dyn Store>) -> bool {
+    STORE.set(store).is_ok()
+}
+
+fn store() -> &'static dyn Store {
+    STORE.get_or_init(|| Box::new(FileStore)).as_ref()
+}
+
 pub fn read() -> Value {
-    read_strict(&path()).ok().flatten().map_or(json!({}), Value::Object)
+    store().load().ok().flatten().map_or(json!({}), Value::Object)
 }
 
 pub fn value(cache_key: &str) -> Value {
@@ -57,22 +135,17 @@ static WRITE_LOCK: Mutex<()> = Mutex::new(());
 /// Set a value; `Err` with reason if it could not be written.
 pub fn set_checked(cache_key: &str, w: Value) -> Result<(), String> {
     let _lock = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let p = path();
-    let mut o = match read_strict(&p) {
+    let store = store();
+    let mut o = match store.load() {
         Ok(o) => o.unwrap_or_default(),
         Err(reason) => {
-            // lose nothing: put the unreadable file aside, then start fresh
-            let safe = p.with_file_name(format!("settings.json.defekt-{}", crate::now()));
-            std::fs::rename(&p, &safe).map_err(|e| format!("{reason}; Sicherung: {e}"))?;
+            // lose nothing: put the unreadable store aside, then start fresh
+            store.set_aside().map_err(|e| format!("{reason}; Sicherung: {e}"))?;
             Map::new()
         }
     };
     o.insert(cache_key.to_string(), w);
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-    }
-    let text = serde_json::to_string_pretty(&Value::Object(o)).map_err(|e| e.to_string())?;
-    crate::files::write_atomic(&p, text.as_bytes()).map_err(|e| format!("{}: {e}", p.display()))
+    store.save(&o)
 }
 
 /// Like [`set_checked`]; an error is only logged (settings are never more important than the program).
@@ -88,7 +161,7 @@ mod tests {
 
     #[test]
     fn strict_read_distinguishes_missing_and_broken() {
-        let d = std::env::temp_dir().join(format!("graineo-einst-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let d = std::env::temp_dir().join(format!("graineo-einst-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&d).unwrap();
         let p = d.join("settings.json");
         assert_eq!(read_strict(&p), Ok(None));
@@ -99,5 +172,22 @@ mod tests {
         std::fs::write(&p, r#"{"a":1}"#).unwrap();
         assert_eq!(read_strict(&p).unwrap().unwrap().get("a"), Some(&json!(1)));
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn memory_store_seeds_and_hands_back_every_change() {
+        let seen = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let s2 = seen.clone();
+        let store = MemoryStore::new(Some(r#"{"a":1}"#), move |t| s2.lock().unwrap().push(t.to_string()));
+        assert_eq!(store.load().unwrap().unwrap().get("a"), Some(&json!(1)));
+        let mut m = store.load().unwrap().unwrap();
+        m.insert("b".into(), json!("x"));
+        store.save(&m).unwrap();
+        assert_eq!(store.load().unwrap().unwrap().get("b"), Some(&json!("x")));
+        let last: Value = serde_json::from_str(seen.lock().unwrap().last().unwrap()).unwrap();
+        assert_eq!(last, json!({"a": 1, "b": "x"}));
+        for broken in [None, Some("[]"), Some("{kaputt")] {
+            assert_eq!(MemoryStore::new(broken, |_| {}).load().unwrap(), Some(Map::new()));
+        }
     }
 }

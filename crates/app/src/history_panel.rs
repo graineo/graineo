@@ -176,7 +176,7 @@ impl App {
         self.history_dialogs(ui.ctx(), index, &key, &current);
         // test hook (own data folder only): `GRAINEO_HISTORY_HOVER=<step>` hovers this step
         if hovered.is_none() {
-            hovered = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_HISTORY_HOVER").ok()).and_then(|v| v.parse::<usize>().ok()).filter(|&i| i != cursor && i < rows.len());
+            hovered = engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var("GRAINEO_HISTORY_HOVER").ok()).and_then(|v| v.parse::<usize>().ok()).filter(|&i| i != cursor && i < rows.len());
         }
         if let Some(target) = jump {
             self.history_jump(index, &key, &current, target);
@@ -310,7 +310,7 @@ fn lightroom_rows(ui: &mut egui::Ui, steps: &[(String, i64)]) {
     let Some(last) = steps.last() else { return };
     let id = ui.make_persistent_id("verlauf-lightroom");
     // test hook (own data folder only): `GRAINEO_HISTORY_LR_OPEN=1` shows the line unfolded
-    let unfolded = crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_HISTORY_LR_OPEN").is_ok_and(|v| v == "1");
+    let unfolded = engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var("GRAINEO_HISTORY_LR_OPEN").is_ok_and(|v| v == "1");
     let mut open = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(unfolded);
     // the date of the newest step on the right (as the time of graineo's steps; unfolded every step has its date)
     let span = history::date_of(last.1);

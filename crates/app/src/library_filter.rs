@@ -1005,11 +1005,12 @@ fn list_rows_with(ui: &mut egui::Ui, salt: (&str, usize), len: usize, row_at: &d
             let count_galley = p.layout_no_wrap(row.count.clone(), font.clone(), count_color);
             let space = egui::Rect::from_min_max(r.min + egui::vec2(ROW_PAD, 0.0), egui::pos2(right - count_galley.size().x - 6.0, r.bottom()));
             // a long value (lens names) ends with "…" in its room instead of being cut off hard
-            let mut job = egui::text::LayoutJob::single_section(row.name.clone(), egui::TextFormat { font_id: font, color, ..Default::default() });
-            job.wrap = egui::text::TextWrapping { max_width: space.width().max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-            let name_galley = p.layout_job(job);
+            let name_galley = lr::elided_line(p, &row.name, font, color, space.width());
+            let shortened = name_galley.elided;
             p.with_clip_rect(space).galley(egui::pos2(space.left(), r.center().y - name_galley.size().y / 2.0), name_galley, color);
             p.galley(egui::pos2(right - count_galley.size().x, r.center().y - count_galley.size().y / 2.0), count_galley, count_color);
+            // the full value on hover when it had to be shortened (issue: long lens/keyword names)
+            lr::truncated_tip(ui, &resp, &row.name, shortened, None);
             if let Some(m) = menu.as_mut() {
                 m(&resp, value);
             }

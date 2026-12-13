@@ -17,19 +17,30 @@
 //!
 //! Texts painted by hand (captions and point names in graphs, see [`text`]) are checked among themselves: two that
 //! overlap in the same layer are logged (`ui-overlap: text`) and outlined like widgets.
+//!
+//! Both modes also look for content that runs out of its container (Issue #35: a right-aligned row whose state text
+//! and buttons were wider than the space beside the name ran left over the name and out of the card), logged once as
+//! `ui-overflow:` and outlined in magenta ([`overflow_step`]):
+//! - `sibling`: two widgets of the same parent `Ui` overlap. A layout places its children one after the other, so
+//!   this only happens when a row was too narrow (a right-to-left child grows past its left edge) or something is
+//!   placed by hand on top of a neighbour; every `Ui` registers its own rect with its parent ([`egui::WidgetRect`]),
+//!   so a whole right-to-left part counts as one widget.
+//! - `clipped`: a row-sized widget (text, button, field, a child `Ui` of a row) is cut on the left or right by its
+//!   clip rect: it lies partly outside the panel, card or window it belongs to. Areas that scroll sideways on
+//!   purpose register their clip with [`scrolls_sideways`].
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 pub fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::env::var("GRAINEO_UI_OVERLAP").is_ok_and(|v| v == "1" || v == "tight"))
+    *ON.get_or_init(|| engine::env::var("GRAINEO_UI_OVERLAP").is_ok_and(|v| v == "1" || v == "tight"))
 }
 
 /// `GRAINEO_UI_OVERLAP=tight`: also report elements of a row that sit too close.
 pub fn tight_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::env::var("GRAINEO_UI_OVERLAP").is_ok_and(|v| v == "tight"))
+    *ON.get_or_init(|| engine::env::var("GRAINEO_UI_OVERLAP").is_ok_and(|v| v == "tight"))
 }
 
 /// Least gap between a text and a control of the same row (pt).
@@ -159,6 +170,32 @@ pub fn text(layer: egui::LayerId, rect: egui::Rect) {
     }
 }
 
+/// A text painted by hand had to be shortened (or would have been cut) because its row is too narrow: logged once as
+/// `ui-overflow: clipped <what>` (no-op unless the hook is on). For rows that lay out their text themselves and so
+/// never appear as a cut widget (menu flyout).
+pub fn clipped_text(what: &str) {
+    static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    if enabled() {
+        let mut seen = SEEN.lock().unwrap();
+        if !seen.iter().any(|s| s == what) {
+            eprintln!("ui-overflow: clipped {what}");
+            seen.push(what.to_string());
+        }
+    }
+}
+
+/// Clip rects of areas that scroll sideways on purpose in this frame (film strip, wide tables): widgets cut at their
+/// left or right edge are not reported as `ui-overflow: clipped`.
+static SIDEWAYS: Mutex<Vec<(egui::LayerId, egui::Rect)>> = Mutex::new(Vec::new());
+
+/// Register `clip` (the visible rect of a sideways scrolling area in `layer`) as cutting its content on purpose
+/// (no-op unless the hook is on).
+pub fn scrolls_sideways(layer: egui::LayerId, clip: egui::Rect) {
+    if enabled() {
+        SIDEWAYS.lock().unwrap().push((layer, clip));
+    }
+}
+
 /// Do two painted texts collide (more than a hairline of shared area)?
 fn texts_hit(a: egui::Rect, b: egui::Rect) -> bool {
     let i = a.intersect(b);
@@ -194,6 +231,7 @@ pub fn step(ctx: &egui::Context) {
     static SEEN: Mutex<Option<HashMap<(i32, i32, i32, i32, i32, i32, i32, i32), u32>>> = Mutex::new(None);
     let fills = std::mem::take(&mut *FILLS.lock().unwrap());
     let covers = std::mem::take(&mut *COVERS.lock().unwrap());
+    let covers_seen = covers.clone();
     let texts = std::mem::take(&mut *TEXTS.lock().unwrap());
     let mut found_texts = Vec::new();
     for (i, (la, a)) in texts.iter().enumerate() {
@@ -249,6 +287,7 @@ pub fn step(ctx: &egui::Context) {
     if tight_enabled() {
         tight_step(ctx);
     }
+    overflow_step(ctx, &covers_seen);
     if found.is_empty() {
         return;
     }
@@ -340,6 +379,100 @@ fn tight_step(ctx: &egui::Context) {
     }
 }
 
+/// Overflow of one pass: (kind, first rect, second rect) – `sibling` pairs or a `clipped` widget with its visible part.
+fn overflow_findings(widgets: &egui::WidgetRects, sideways: &[(egui::LayerId, egui::Rect)], covers: &[(egui::LayerId, egui::Id)]) -> Vec<(&'static str, egui::Rect, egui::Rect)> {
+    let mut out = Vec::new();
+    for layer in widgets.layer_ids() {
+        let covering = |id: egui::Id| covers.iter().any(|(l, c)| *l == layer && *c == id);
+        let items: Vec<&egui::WidgetRect> = widgets.get_layer(layer).filter(|w| w.visible && w.rect.is_positive() && w.id != w.parent_id).collect();
+        // siblings: widgets of one parent never overlap in a layout
+        let mut by_parent: HashMap<egui::Id, Vec<egui::Rect>> = HashMap::new();
+        for w in &items {
+            // only the visible parts: a row scrolled out of view, content clipped under a dialog's footer or a sticky
+            // header is cut away there; a deliberate cover (sticky header, a hit area laid over its place) lies on its siblings on purpose
+            if w.interact_rect.is_positive() && !covering(w.id) {
+                by_parent.entry(w.parent_id).or_default().push(w.interact_rect);
+            }
+        }
+        for rects in by_parent.values() {
+            for (i, a) in rects.iter().enumerate() {
+                for b in &rects[i + 1..] {
+                    if sibling_overlap(*a, *b) {
+                        out.push(("sibling", *a, *b));
+                    }
+                }
+            }
+        }
+        for w in &items {
+            if let Some(visible) = clipped_sideways(w.rect, w.interact_rect) {
+                if !sideways.iter().any(|(l, c)| *l == layer && c.expand(1.0).contains_rect(visible)) {
+                    out.push(("clipped", w.rect, visible));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Do two widgets of the same parent overlap sideways? Both stand in one row (the height of one lies within the
+/// other's) and each reaches past the other on one side (more than a hairline). A frame and its content, a hit area
+/// laid over its place, or content taller than its frame in a scroll area (clipped below on purpose) contain each
+/// other sideways and are not reported; a row part that grew past a part beside it is.
+fn sibling_overlap(a: egui::Rect, b: egui::Rect) -> bool {
+    let i = a.intersect(b);
+    if !i.is_positive() || i.width() < 2.0 || i.height() < 2.0 {
+        return false;
+    }
+    let within = |o: egui::Rangef, n: egui::Rangef| o.min - 0.5 <= n.min && n.max <= o.max + 0.5;
+    let one_row = within(a.y_range(), b.y_range()) || within(b.y_range(), a.y_range());
+    let nested_sideways = within(a.x_range(), b.x_range()) || within(b.x_range(), a.x_range());
+    one_row && !nested_sideways
+}
+
+/// The visible part of a row-sized widget (`rect`, visible part `visible` = rect ∩ clip) that is cut on the left or
+/// right by more than a few points; `None` when it is whole sideways, too tall to be a row (an image, a page) or not
+/// visible at all.
+fn clipped_sideways(rect: egui::Rect, visible: egui::Rect) -> Option<egui::Rect> {
+    if !visible.is_positive() || rect.height() > 40.0 || rect.height() < 6.0 || visible.width() < 2.0 {
+        return None;
+    }
+    let cut = (visible.left() - rect.left()).max(rect.right() - visible.right());
+    // up to 3 pt: rounding to the pixel grid at 150 % and a frame stroke at the edge, not visible as a cut
+    (cut > 3.0).then_some(visible)
+}
+
+/// The overflow check over the widgets of the previous pass (`ui-overflow:`, outlined in magenta).
+fn overflow_step(ctx: &egui::Context, covers: &[(egui::LayerId, egui::Id)]) {
+    static SEEN: Mutex<Option<HashMap<(i32, i32, i32, i32, i32, i32, i32, i32), u32>>> = Mutex::new(None);
+    let sideways = std::mem::take(&mut *SIDEWAYS.lock().unwrap());
+    let found = ctx.viewport(|v| overflow_findings(&v.prev_pass.widgets, &sideways, covers));
+    if found.is_empty() {
+        return;
+    }
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Debug, egui::Id::new("ui-overflow")));
+    let mut seen = SEEN.lock().unwrap();
+    let seen = seen.get_or_insert_with(HashMap::new);
+    for (kind, a, b) in found {
+        let key = |r: egui::Rect| (r.min.x.round() as i32, r.min.y.round() as i32, r.max.x.round() as i32, r.max.y.round() as i32);
+        let (ka, kb) = (key(a), key(b));
+        // only what stays for a while: the first frames of a view lay out with estimated widths
+        let n = seen.entry((ka.0, ka.1, ka.2, ka.3, kb.0, kb.1, kb.2, kb.3)).or_insert(0);
+        *n += 1;
+        if *n == 10 {
+            eprintln!("ui-overflow: {kind} {a:?} x {b:?}");
+        }
+        for r in [a, b] {
+            painter.rect_stroke(r, 0.0, egui::Stroke::new(1.0, egui::Color32::from_rgb(0xff, 0x00, 0xff)), egui::StrokeKind::Inside);
+        }
+    }
+}
+
+/// Tests: overflow findings of the pass just drawn inside `within` (the rule of [`overflow_step`]).
+#[cfg(test)]
+pub fn overflow_pairs(ctx: &egui::Context, within: egui::Rect) -> Vec<(&'static str, egui::Rect, egui::Rect)> {
+    ctx.viewport(|v| overflow_findings(&v.this_pass.widgets, &[], &[])).into_iter().filter(|(_, a, _)| within.intersects(*a)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,6 +507,44 @@ mod tests {
         // fill inside a row highlight is fine, neighbours that only share an edge too
         assert!(!fill_hits(field, r(0.0, 0.0, 300.0, 40.0)));
         assert!(!fill_hits(r(150.0, 10.0, 182.0, 27.0), r(182.0, 10.0, 260.0, 27.0)));
+    }
+
+    /// Issue #35: the settings row as it was (name painted in a fixed column, state and buttons right to left beside
+    /// it) with more content than room: the right part grows over the name and is found; with room it is not.
+    #[test]
+    fn right_to_left_row_running_over_its_label_is_found() {
+        let found = |width: f32| {
+            let ctx = egui::Context::default();
+            let mut out = Vec::new();
+            for _ in 0..2 {
+                let input = egui::RawInput { screen_rect: Some(r(0.0, 0.0, 1200.0, 300.0)), ..Default::default() };
+                let _ = crate::ui_test::run(&ctx, input, |ui| {
+                    ui.set_width(width);
+                    ui.allocate_ui_with_layout(egui::vec2(width, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.allocate_exact_size(egui::vec2(290.0, 24.0), egui::Sense::hover());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let _ = ui.button("Objektivprofile aktualisieren");
+                            let _ = ui.button("Zurück auf mitgelieferte");
+                            ui.label("07.12.2026 · f6becae · in Verwendung");
+                        });
+                    });
+                    out = overflow_pairs(ui.ctx(), egui::Rect::EVERYTHING);
+                });
+            }
+            out
+        };
+        assert!(found(656.0).iter().any(|(k, _, _)| *k == "sibling"), "{:?}", found(656.0));
+        assert!(found(1150.0).is_empty(), "{:?}", found(1150.0));
+    }
+
+    #[test]
+    fn clipped_rows_are_found_but_not_tall_content() {
+        // a label cut 40 pt at the left edge of its card
+        assert!(clipped_sideways(r(-40.0, 0.0, 200.0, 18.0), r(0.0, 0.0, 200.0, 18.0)).is_some());
+        // a photo or a page taller than a row, a hairline, or a row scrolled out of view: not reported
+        assert!(clipped_sideways(r(-40.0, 0.0, 200.0, 400.0), r(0.0, 0.0, 200.0, 400.0)).is_none());
+        assert!(clipped_sideways(r(-1.0, 0.0, 200.0, 18.0), r(0.0, 0.0, 200.0, 18.0)).is_none());
+        assert!(clipped_sideways(r(0.0, 0.0, 200.0, 18.0), egui::Rect::NOTHING).is_none());
     }
 
     #[test]

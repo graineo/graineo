@@ -111,15 +111,15 @@ fn source(d: Vec<u8>, tiff: usize) -> Source {
 }
 
 fn temp_file(name: &str, d: &[u8]) -> std::path::PathBuf {
-    let p = std::env::temp_dir().join(format!("graineo-focus-test-{}-{name}", std::process::id()));
-    std::fs::write(&p, d).unwrap();
+    let p = sysdirs::temp_dir().join(format!("graineo-focus-test-{}-{name}", sysdirs::process::id()));
+    sysdirs::vfs::write(&p, d).unwrap();
     p
 }
 
 fn read_bytes(name: &str, d: &[u8], head: usize) -> Option<FocusInfo> {
     let p = temp_file(name, d);
     let r = load(&p, head).and_then(|q| from_source(&q));
-    let _ = std::fs::remove_file(&p);
+    let _ = sysdirs::vfs::remove_file(&p);
     r
 }
 

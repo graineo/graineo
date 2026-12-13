@@ -5,7 +5,7 @@
 //! closes. Only for measurements, never active without the variable.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -55,7 +55,7 @@ pub struct ScrollTest {
 
 impl ScrollTest {
     pub fn from_env() -> Option<ScrollTest> {
-        let v = crate::env::var("GRAINEO_GRID_SCROLL_TEST").ok()?;
+        let v = engine::env::var("GRAINEO_GRID_SCROLL_TEST").ok()?;
         Some(ScrollTest::new(Config::parse(&v)))
     }
 

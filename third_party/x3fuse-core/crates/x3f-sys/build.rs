@@ -123,6 +123,15 @@ fn main() {
     let target = env::var("TARGET").unwrap();
     let host = env::var("HOST").unwrap();
     let is_wasm = target.starts_with("wasm32");
+    // graineo: rayon loops also on wasm32 when it has threads (wasm32-wasip1-threads, or a browser build with shared
+    // memory and `-C target-feature=+atomics`); single-threaded wasm keeps the plain loops. The threads target does
+    // not list `atomics` in CARGO_CFG_TARGET_FEATURE, so its name counts as well.
+    let atomics = target.ends_with("-threads")
+        || env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default().split(',').any(|f| f == "atomics");
+    println!("cargo:rustc-check-cfg=cfg(x3f_rayon)");
+    if !is_wasm || atomics {
+        println!("cargo:rustc-cfg=x3f_rayon");
+    }
 
     println!("cargo:rerun-if-changed=wrapper.h");
     println!("cargo:rerun-if-changed={}", c_src.display());

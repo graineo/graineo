@@ -7,7 +7,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use eframe::egui;
 use library::module::Status;
@@ -47,7 +48,7 @@ fn refresh(force: bool) {
     if !(force || stale) || FACTS_RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
-    std::thread::spawn(|| {
+    sysdirs::thread::background("prefs", || {
         let mut f = Facts { read: Some(Instant::now()), ..Default::default() };
         for s in STAGES {
             let st = s.modules().iter().map(|d| library::module::status(d).0).fold(Status::Installed, |a, b| match (a, b) {
@@ -113,8 +114,8 @@ fn start_download(s: Stage, ctx: &egui::Context) {
     let total = s.download_bytes();
     *DOWNLOAD.lock().unwrap() = Some(Download { stage: s, done: 0, total, cancel: cancel.clone(), error: None, finished: false });
     let c = ctx.clone();
-    std::thread::spawn(move || {
-        library::platform::background_priority();
+    sysdirs::thread::background("prefs", move || {
+        pools::platform::background_priority();
         let mut before = 0u64;
         let mut r = Ok(());
         for d in s.modules() {
@@ -352,7 +353,7 @@ fn state_row(ui: &mut egui::Ui, ctx: &egui::Context, s: Stage, installed: Option
 
 fn activate(s: Stage, ctx: &egui::Context) {
     let c = ctx.clone();
-    std::thread::spawn(move || {
+    sysdirs::thread::background("prefs", move || {
         if let Ok(db) = library::db::Db::standard() {
             let now = sm::choose(&db, s);
             if !now {
@@ -380,7 +381,7 @@ fn remove_question(ctx: &egui::Context) {
     match a {
         crate::dialog::Answer::Primary => {
             *REMOVE.lock().unwrap() = None;
-            std::thread::spawn(move || {
+            sysdirs::thread::background("prefs", move || {
                 // only the stage's own model; the shared CLIP image and standard text modules stay
                 for d in s.modules().iter().filter(|d| !shared(d)) {
                     let _ = library::module::remove(d);

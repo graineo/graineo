@@ -34,6 +34,18 @@ pub fn device(p: &Path) -> Option<u64> {
     identify(p).and_then(|v| v.id).and_then(|s| u64::from_str_radix(s.trim_start_matches("serial:"), 16).ok())
 }
 
+/// Browser (WebAssembly): no drives to tell apart.
+#[cfg(target_family = "wasm")]
+pub fn device(_p: &Path) -> Option<u64> {
+    None
+}
+
+/// Browser (WebAssembly): no drives to tell apart.
+#[cfg(target_family = "wasm")]
+pub fn identify(_p: &Path) -> Option<Volume> {
+    None
+}
+
 /// The drive holding the existing path `p`.
 #[cfg(target_os = "macos")]
 pub fn identify(p: &Path) -> Option<Volume> {

@@ -882,10 +882,10 @@ pub fn timing(data: &[f32], w: usize, h: usize, hsl: &[[f32; 3]; 8], scale: f32)
     };
     let roi_scale = (1.0 / scale.max(1e-3)).min(1.0);
     back_table();
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let an = analyse(data, w, h, roi_scale, (0, 0, 0, 0, eq.steady));
     let ta = t.elapsed().as_secs_f64() * 1000.0;
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let _: Vec<Vec<f32>> = an
         .bands
         .par_iter()

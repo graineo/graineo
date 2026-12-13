@@ -10,12 +10,12 @@ use std::collections::HashSet;
 
 #[test]
 fn grid_selects_several_photos_with_cmd_shift_and_band() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     // one app test at a time (also the library setup below: it writes to the shared test library)
     let _app_lock = crate::ui_test::app_lock();
-    let root = std::env::temp_dir().join(format!("graineo-grid-select-{}", std::process::id()));
+    let root = sysdirs::temp_dir().join(format!("graineo-grid-select-{}", sysdirs::process::id()));
     let dir = root.join("A");
-    std::fs::create_dir_all(&dir).unwrap();
+    sysdirs::vfs::create_dir_all(&dir).unwrap();
     for k in 0..6u8 {
         image::RgbImage::from_pixel(400, 300, image::Rgb([40 + k * 30, 90, 60])).save(dir.join(format!("p{k}.png"))).unwrap();
     }
@@ -36,7 +36,7 @@ fn grid_selects_several_photos_with_cmd_shift_and_band() {
         a.raw_input_hook(&ctx, &mut input);
         let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
         a.handle_results(&ctx);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(10));
     };
     let none = egui::Modifiers::NONE;
     let button = |pos: egui::Pos2, pressed: bool, modifiers: egui::Modifiers| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
@@ -60,10 +60,10 @@ fn grid_selects_several_photos_with_cmd_shift_and_band() {
     };
 
     a.open_folder_inner(dir.clone());
-    let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+    let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
     while a.lib.test_cells.len() < 6 {
         frame(&mut a, Vec::new(), none);
-        assert!(std::time::Instant::now() < deadline, "grid with six photos: timeout ({} cells)", a.lib.test_cells.len());
+        assert!(sysdirs::clock::Instant::now() < deadline, "grid with six photos: timeout ({} cells)", a.lib.test_cells.len());
     }
     assert!(a.in_grid());
     // under load the thumbnails arrive late and the grid lays its cells out anew (learned aspect ratios): wait until
@@ -73,7 +73,7 @@ fn grid_selects_several_photos_with_cmd_shift_and_band() {
     while still < 15 {
         frame(&mut a, Vec::new(), none);
         if a.lib.test_cells == last { still += 1 } else { still = 0; last = a.lib.test_cells.clone(); }
-        assert!(std::time::Instant::now() < deadline, "grid cells never stood still");
+        assert!(sysdirs::clock::Instant::now() < deadline, "grid cells never stood still");
     }
     let cells: Vec<(i64, egui::Rect)> = a.lib.test_cells.clone();
     let id = |k: usize| cells[k].0;
@@ -121,5 +121,5 @@ fn grid_selects_several_photos_with_cmd_shift_and_band() {
     // a plain click still selects just one photo
     click(&mut a, &mut frame, at(3), none);
     assert_eq!(a.lib.selected_for_test(), set(&[3]));
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = sysdirs::vfs::remove_dir_all(&root);
 }

@@ -1,6 +1,6 @@
-//! What the computing jobs are doing right now, for the tooltip of the turning spinner ("Foveon-Basis ·
-//! Rauschminderung (Grafikkarte) · seit 4 s"). A job registers its kind when it starts and names its stage at a few
-//! points; that is one short lock of a list of at most a handful of entries – nothing in the computing itself.
+//! Tooltip of the turning spinner: what the computing jobs are doing right now ("Foveon-Basis · Rauschminderung
+//! (Grafikkarte) · seit 4 s"), read from the core's list (`engine::work_step`: a job registers its kind and phase when
+//! it starts and names its stage at a few points) and translated here.
 //!
 //! When the spinner of the photo on screen appears at all (user, 09.12.2026: "den Spinner standardmäßig nicht
 //! anzeigen und nur bei Bedarf"): the setting "Rechenanzeige" (Settings → Interface, key `computeIndicator`) shows it
@@ -8,35 +8,13 @@
 //! `wait_reason.rs`), or "Immer" (⌃⌥I) after 0.3 s and with the step next to it all the time. Short work stays quiet;
 //! nothing computes long without a sign. Locks of buttons and the export progress do not depend on it.
 
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex;
-use std::time::Instant;
 
 use eframe::egui;
 
-/// What a job delivers to the photo on screen (for the wait line, `wait_reason.rs`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Phase {
-    /// reading and unpacking the file
-    File,
-    /// the exact (Sigma) base
-    Base,
-    /// a preview, the wide-gamut version, a region or the whole image
-    Preview,
-}
-
-struct Entry {
-    id: u64,
-    kind: &'static str,
-    phase: Phase,
-    /// name of the worker thread (to tell which job holds a gate)
-    thread: Option<String>,
-    stage: Option<&'static str>,
-    since: Instant,
-}
-
-static ACTIVE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
-static NEXT: AtomicU64 = AtomicU64::new(1);
+/// The running jobs of the core (kind, phase, thread, start), read by the wait line (`wait_reason.rs`).
+pub use engine::work_step::{jobs, Job, Phase};
 
 /// Setting key of the compute indicator: `"long"` (default) or `"always"`.
 const SETTING: &str = "computeIndicator";
@@ -90,86 +68,17 @@ pub fn show_after() -> f64 {
     show_after_for(indicator(), crate::perf_mode::tuning().spinner_after)
 }
 
-thread_local! {
-    /// the job registered by this thread (so that code deep in a job can name its stage without passing the [`Step`])
-    static HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-fn list() -> std::sync::MutexGuard<'static, Vec<Entry>> {
-    ACTIVE.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// A registered job; leaves the list when dropped (also when the job panics).
-pub struct Step(u64);
-
-/// A job starts: `kind` is its translated name, `stage` the first stage if already known.
-pub fn enter(kind: &'static str, phase: Phase, stage: Option<&'static str>) -> Step {
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    let thread = std::thread::current().name().map(str::to_owned);
-    list().push(Entry { id, kind, phase, thread, stage, since: Instant::now() });
-    HERE.with(|h| h.set(id));
-    Step(id)
-}
-
-impl Step {
-    /// The job moves on to another stage (translated text); the time "seit …" counts from the start of the job.
-    pub fn stage(&self, stage: &'static str) {
-        if let Some(e) = list().iter_mut().find(|e| e.id == self.0) {
-            e.stage = Some(stage);
-        }
-    }
-}
-
-/// The job running on this thread moves on to another stage (nothing happens outside a registered job).
-pub fn stage_here(stage: &'static str) {
-    let id = HERE.with(|h| h.get());
-    if id != 0 {
-        if let Some(e) = list().iter_mut().find(|e| e.id == id) {
-            e.stage = Some(stage);
-        }
-    }
-}
-
-impl Drop for Step {
-    fn drop(&mut self) {
-        HERE.with(|h| {
-            if h.get() == self.0 {
-                h.set(0)
-            }
-        });
-        list().retain(|e| e.id != self.0);
-    }
-}
-
-/// A running job as seen from outside.
-#[derive(Clone, Debug)]
-pub struct Job {
-    pub kind: &'static str,
-    pub phase: Phase,
-    pub thread: Option<String>,
-    pub since: Instant,
-}
-
-/// The running jobs, oldest first.
-pub fn jobs() -> Vec<Job> {
-    list().iter().map(|e| Job { kind: e.kind, phase: e.phase, thread: e.thread.clone(), since: e.since }).collect()
-}
-
 /// Text for the tooltip: the job started last, "Art · Stufe · seit 4 s", "+n" when more are running.
 pub fn describe() -> Option<String> {
-    let v = list();
-    let Some(e) = v.last() else {
-        // nothing computes: in the operating mode "Saving" the exact view waits for the dwell – say why
-        return waiting();
-    };
+    // nothing computes: in the operating mode "Saving" the exact view waits for the dwell – say why
+    let Some(e) = engine::work_step::latest() else { return waiting() };
     // what is being done: the stage if known, otherwise the kind of job
-    let mut t = e.stage.unwrap_or(e.kind).to_string();
-    let secs = e.since.elapsed().as_secs();
-    if secs >= 1 {
-        t = format!("{t} · {}", crate::trf!("seit {n} s", n = secs));
+    let mut t = crate::tr(e.what).to_string();
+    if e.secs >= 1 {
+        t = format!("{t} · {}", crate::trf!("seit {n} s", n = e.secs));
     }
-    if v.len() > 1 {
-        t = format!("{t}  +{}", v.len() - 1);
+    if e.others > 0 {
+        t = format!("{t}  +{}", e.others);
     }
     Some(t)
 }
@@ -194,7 +103,7 @@ pub fn spinner_tip(ui: &egui::Ui, area: egui::Rect) {
     // waiting longer than ≈ 2 s: a short line next to the spinner says what for
     crate::wait_reason::line(ui, rect);
     if let Some(text) = describe() {
-        let test_hook = crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var_os("GRAINEO_SPINNER_TIP").is_some();
+        let test_hook = engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var_os("GRAINEO_SPINNER_TIP").is_some();
         if indicator() == Indicator::Always || test_hook {
             // shown without waiting for the pointer (⌃⌥I, or the test hook for screenshots)
             let mut tip = egui::Tooltip::always_open(ui.ctx().clone(), resp.layer_id, resp.id, resp.rect);
@@ -217,21 +126,6 @@ pub fn spinner_tip(ui: &egui::Ui, area: egui::Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn stage_and_cleanup() {
-        let a = enter("Test-Art", Phase::Preview, None);
-        let find = |kind: &str| list().iter().find(|e| e.kind == kind).map(|e| e.stage);
-        assert_eq!(find("Test-Art"), Some(None));
-        stage_here("Eins");
-        assert_eq!(find("Test-Art"), Some(Some("Eins")));
-        a.stage("Zwei");
-        assert_eq!(find("Test-Art"), Some(Some("Zwei")));
-        assert!(describe().is_some());
-        drop(a);
-        assert_eq!(find("Test-Art"), None);
-        stage_here("Nichts"); // outside of a job: no effect, no panic
-    }
 
     /// Short work stays quiet by default; "Immer" shows the spinner after 0.3 s as before.
     #[test]

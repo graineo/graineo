@@ -6,15 +6,14 @@
 //! alone is no input). Any input stops the rest at once: the whole image before its next stage
 //! (`jobs::EditStamp::rest`), Sigma's base inside its computation (the cancel flag of `Job::Spp`).
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use engine::live::Cancel;
 
 #[derive(Default)]
 pub struct WeakRest {
     /// time of the last input (app clock, s)
     last_input: f64,
     /// stop flag of the jobs computing the rest now (the whole image and / or Sigma's base)
-    stop: Option<Arc<AtomicBool>>,
+    stop: Option<Cancel>,
     /// photo (index) whose Sigma base is computed for the rest: its arrival is installed quietly
     base_for: Option<usize>,
 }
@@ -26,7 +25,7 @@ impl WeakRest {
         if at > self.last_input {
             self.last_input = at;
             if let Some(stop) = self.stop.take() {
-                stop.store(true, Ordering::SeqCst);
+                stop.cancel();
                 crate::log("weak rest: stopped by input");
             }
         }
@@ -38,8 +37,8 @@ impl WeakRest {
     }
 
     /// The stop flag for a job of the rest starting now.
-    pub fn start(&mut self) -> Arc<AtomicBool> {
-        self.stop.get_or_insert_with(|| Arc::new(AtomicBool::new(false))).clone()
+    pub fn start(&mut self) -> Cancel {
+        self.stop.get_or_insert_with(Cancel::new).clone()
     }
 
     /// Sigma's base of photo `index` is computed for the rest (`Job::Spp` ahead, with the flag of [`Self::start`]).
@@ -65,7 +64,7 @@ impl WeakRest {
     /// The photo changed: the rest of the old one stops.
     pub fn photo_changed(&mut self) {
         if let Some(stop) = self.stop.take() {
-            stop.store(true, Ordering::SeqCst);
+            stop.cancel();
         }
         self.base_for = None;
     }
@@ -90,19 +89,19 @@ mod tests {
         assert_eq!(r.idle(10.0), 10.0);
         let stop = r.start();
         // the same flag for the base and the whole image of one rest
-        assert!(Arc::ptr_eq(&stop, &r.start()));
+        assert!(std::ptr::eq(stop.flag(), r.start().flag()));
         // no input: keeps running
         r.observe(false, 0.0, 11.0);
-        assert!(!stop.load(Ordering::SeqCst));
+        assert!(!stop.is_cancelled());
         // a zoom / pan / slider change counts as input
         r.observe(false, 11.5, 12.0);
-        assert!(stop.load(Ordering::SeqCst));
+        assert!(stop.is_cancelled());
         assert_eq!(r.idle(12.0), 0.5);
         // a new rest gets a new flag
         let again = r.start();
-        assert!(!again.load(Ordering::SeqCst));
+        assert!(!again.is_cancelled());
         r.observe(true, 0.0, 13.0);
-        assert!(again.load(Ordering::SeqCst));
+        assert!(again.is_cancelled());
         assert_eq!(r.idle(13.0), 0.0);
     }
 

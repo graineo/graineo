@@ -14,7 +14,7 @@ use x3f::{RawImage, Rescue};
 use crate::calib::Calibration;
 
 /// How much of the image is real, estimated or grey (shares of the rows, 0 … 1).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Damage {
     /// rows with all three planes intact
     pub intact: f64,

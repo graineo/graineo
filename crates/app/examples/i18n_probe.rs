@@ -3,9 +3,12 @@
 #[allow(dead_code, unused_imports)]
 #[path = "../src/i18n/mod.rs"]
 mod i18n;
-#[allow(dead_code)]
-#[path = "../src/env.rs"]
-mod env;
+/// Stand-in for the app's `shortcuts` module, which the catalog code asks for the key notation.
+mod shortcuts {
+    pub fn mac_keys() -> bool {
+        cfg!(target_os = "macos")
+    }
+}
 fn main() {
     let start = std::time::Instant::now();
     let catalogs = i18n::catalogs();

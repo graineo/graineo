@@ -29,8 +29,8 @@ pub(super) struct NotInCatalogState {
     snapshot: Arc<Mutex<Snapshot>>,
     running: Arc<AtomicBool>,
     /// Start of the first observation and last search
-    start: Option<std::time::Instant>,
-    last: Option<std::time::Instant>,
+    start: Option<sysdirs::clock::Instant>,
+    last: Option<sysdirs::clock::Instant>,
     /// State for display (copy of the search result)
     pub(super) copy: Vec<Entry>,
     searched: bool,
@@ -55,10 +55,10 @@ fn same_path(a: &Path, b: &Path) -> bool {
 impl LibraryView {
     /// Once per frame: trigger the search and take over the result.
     pub(super) fn update_not_in_catalog(&mut self, ctx: &egui::Context) {
-        if self.db.is_none() || (crate::env::var_os("GRAINEO_LIBRARY_NO_SYNC").is_some() && crate::env::var_os("GRAINEO_NOT_IN_CATALOG").is_none()) {
+        if self.db.is_none() || (engine::env::var_os("GRAINEO_LIBRARY_NO_SYNC").is_some() && engine::env::var_os("GRAINEO_NOT_IN_CATALOG").is_none()) {
             return;
         }
-        let now = std::time::Instant::now();
+        let now = sysdirs::clock::Instant::now();
         let start = *self.not_in_catalog.start.get_or_insert(now);
         // take over the search result
         let take_over = {
@@ -82,10 +82,10 @@ impl LibraryView {
             // test aid (only with GRAINEO_DATA_DIR): GRAINEO_NOT_IN_CATALOG=import opens the import window on the first
             // folder found, as its "Import …" does; `add` adds it as "Hinzufügen" of its row does (once)
             static TEST_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-            let test = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_NOT_IN_CATALOG").ok());
+            let test = engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var("GRAINEO_NOT_IN_CATALOG").ok());
             if let (Some(t), Some(e)) = (test, self.not_in_catalog.copy.first().cloned()) {
                 if !TEST_DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                    crate::log(&format!("test: not in the library: {t} {}", e.rel));
+                    engine::log(&format!("test: not in the library: {t} {}", e.rel));
                     match t.as_str() {
                         "import" => self.import_folder(ctx, e.path()),
                         "add" => self.add_not_in_catalog(ctx, vec![e]),
@@ -117,9 +117,9 @@ impl LibraryView {
         if self.not_in_catalog.running.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        self.not_in_catalog.last = Some(std::time::Instant::now());
+        self.not_in_catalog.last = Some(sysdirs::clock::Instant::now());
         let (snapshot, running, ctx) = (self.not_in_catalog.snapshot.clone(), self.not_in_catalog.running.clone(), ctx.clone());
-        std::thread::Builder::new()
+        sysdirs::thread::Builder::new()
             .name("nicht-im-katalog".into())
             .spawn(move || {
                 // lowest priority: efficiency cores, throttled disk and network access
@@ -162,7 +162,7 @@ impl LibraryView {
         self.not_in_catalog.capture_running = true;
         let (target, ctx) = (self.not_in_catalog.capture.clone(), ctx.clone());
         let selection: Vec<(i64, String)> = entries.iter().map(|e| (e.root, e.rel.clone())).collect();
-        std::thread::Builder::new()
+        sysdirs::thread::Builder::new()
             .name("nik-aufnehmen".into())
             .spawn(move || {
                 let r = Db::standard().map_err(|e| e.to_string()).and_then(|db| not_in_catalog::add(&db, &selection, &|_| {}));

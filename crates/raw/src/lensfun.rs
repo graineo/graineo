@@ -171,7 +171,8 @@ pub fn start_loading() {
     if LOADING.swap(true, Ordering::SeqCst) {
         return;
     }
-    let started = std::thread::Builder::new().name("lensfun-load".into()).spawn(|| {
+    // natively a thread; the browser's interface module (no threads) loads once after a frame
+    sysdirs::thread::background("lensfun-load", || {
         IS_LOADER.with(|l| l.set(true));
         boost::register();
         if let Some(f) = LOADER_SETUP.get() {
@@ -179,10 +180,10 @@ pub fn start_loading() {
         }
         // tests: an artificially slow load that still notices waiters
         let delay = TEST_LOAD_DELAY_MS.load(Ordering::SeqCst);
-        let until = std::time::Instant::now() + std::time::Duration::from_millis(delay);
-        while std::time::Instant::now() < until {
+        let until = sysdirs::clock::Instant::now() + std::time::Duration::from_millis(delay);
+        while sysdirs::clock::Instant::now() < until {
             boost_point();
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(5));
         }
         boost_point();
         let _ = Database::built_in();
@@ -195,9 +196,6 @@ pub fn start_loading() {
             start_loading();
         }
     });
-    if started.is_err() {
-        LOADING.store(false, Ordering::SeqCst);
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -449,7 +447,7 @@ impl Database {
 
     fn read_downloaded(f: &std::path::Path) -> Result<Database, String> {
         use std::io::Read;
-        let gz = std::fs::read(f).map_err(|e| e.to_string())?;
+        let gz = sysdirs::vfs::read(f).map_err(|e| e.to_string())?;
         let mut s = String::new();
         flate2::read::GzDecoder::new(&gz[..]).read_to_string(&mut s).map_err(|e| e.to_string())?;
         crate::lensfun_update::check(&s)
@@ -975,7 +973,7 @@ mod tests {
     #[test]
     fn try_active_loads_in_the_background() {
         // never blocks; after the background load the same data as the blocking path
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let first = Database::try_active();
         let _ = Database::try_built_in();
         eprintln!("try_active: {:?} (loaded: {})", t.elapsed(), first.is_some());
@@ -986,7 +984,7 @@ mod tests {
             if d.is_some() && Database::try_built_in().is_some() {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         let d = d.expect("loaded in the background");
         assert_eq!(d.commit, Database::active().commit);
@@ -995,7 +993,7 @@ mod tests {
 
     #[test]
     fn parse_time() {
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let x = Database::built_in_xml().expect("unpack");
         let t1 = t.elapsed();
         let db = Database::load(&x).expect("parse");

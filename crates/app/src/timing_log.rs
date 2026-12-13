@@ -45,7 +45,7 @@ pub fn set_enabled(on: bool) {
 
 /// Folder of the log (logs folder of the app; with `GRAINEO_DATA_DIR` its `logs` folder).
 pub fn folder() -> Option<PathBuf> {
-    crate::crash_log::folder().map(|(d, _)| d)
+    engine::log::folder().map(|(d, _)| d)
 }
 
 /// ISO class of a photo: "<=200", "<=400" … "<=6400", ">6400"; "-" when unknown.
@@ -69,8 +69,8 @@ pub fn iso_in(summary: &str) -> Option<u32> {
 }
 
 /// Camera family and ISO of an opened photo (no name, no path).
-pub fn family_of(loaded: &crate::jobs::Loaded) -> (String, Option<u32>) {
-    match &loaded.previews.foreign {
+pub fn family_of(loaded: &engine::docs::Loaded) -> (String, Option<u32>) {
+    match &loaded.facts {
         None => {
             let f = if loaded.cal.is_quattro() {
                 "Quattro"
@@ -81,24 +81,8 @@ pub fn family_of(loaded: &crate::jobs::Loaded) -> (String, Option<u32>) {
             };
             (f.to_string(), iso_in(&loaded.summary))
         }
-        Some(doc) => (raw_family(doc), doc.info.exif.iso),
+        Some(doc) => (doc.family.clone(), doc.iso),
     }
-}
-
-/// "Bayer CR3", "X-Trans RAF", "JPEG" …: sensor kind and container format of a non-Sigma photo.
-pub fn raw_family(doc: &rawdev::RawDoc) -> String {
-    let ext = doc.path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
-    if doc.finished {
-        return if ext.is_empty() { "image".into() } else { ext };
-    }
-    let kind = match doc.info.sensor {
-        raw::Sensor::Bayer => "Bayer",
-        raw::Sensor::XTrans => "X-Trans",
-        raw::Sensor::Linear => "Linear",
-        raw::Sensor::Mono => "Mono",
-        _ => "Mosaic",
-    };
-    format!("{kind} {}", if doc.info.format.is_empty() { ext } else { doc.info.format.to_uppercase() })
 }
 
 struct Pending {
@@ -115,12 +99,12 @@ static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
 /// A photo appeared in the single view after `first_ms` (since it was chosen). `exact_already`: the exact view is
 /// there at once (Sigma: base from memory or disk cache). A Sigma photo waits for [`exact`]; its line is written then,
 /// or – when the user moves on before – with the next photo ("exact -").
-pub fn shown(loaded: &crate::jobs::Loaded, first_ms: f64, exact_already: bool) {
+pub fn shown(loaded: &engine::docs::Loaded, first_ms: f64, exact_already: bool) {
     if !enabled() {
         return;
     }
     let (family, iso) = family_of(loaded);
-    let sigma = loaded.previews.foreign.is_none();
+    let sigma = loaded.facts.is_none();
     let earlier = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(p) = earlier {
         emit(p, None);
@@ -201,14 +185,14 @@ fn writer() -> Option<&'static Mutex<Sender<Msg>>> {
     TX.get_or_init(|| {
         let dir = folder()?;
         let (tx, rx) = channel::<Msg>();
-        std::thread::Builder::new()
+        sysdirs::thread::Builder::new()
             .name("timing-log".into())
             .spawn(move || {
-                library::platform::background_priority();
+                pools::platform::background_priority();
                 let version = library::update::current_version();
                 let mut out = Log::new(dir);
                 for msg in rx {
-                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+                    let now = sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
                     let at = library::platform::local_time(now);
                     let l = match msg {
                         Msg::Line { family, iso, first_ms, exact_ms, sigma, gpu, busy } => line(&at, &version, &family, iso, first_ms, exact_ms, sigma, gpu, busy, library::platform::info::process_memory()),
@@ -227,7 +211,7 @@ fn writer() -> Option<&'static Mutex<Sender<Msg>>> {
 /// The log file with rotation.
 pub struct Log {
     dir: PathBuf,
-    file: Option<std::fs::File>,
+    file: Option<sysdirs::vfs::File>,
     size: u64,
     max: u64,
 }
@@ -247,19 +231,19 @@ impl Log {
     pub fn append(&mut self, line: &str) {
         let path = self.dir.join(FILE);
         if self.file.is_none() {
-            let _ = std::fs::create_dir_all(&self.dir);
-            self.size = std::fs::metadata(&path).map_or(0, |m| m.len());
-            self.file = std::fs::OpenOptions::new().create(true).append(true).open(&path).ok();
+            let _ = sysdirs::vfs::create_dir_all(&self.dir);
+            self.size = sysdirs::vfs::metadata(&path).map_or(0, |m| m.len());
+            self.file = sysdirs::vfs::OpenOptions::new().create(true).append(true).open(&path).ok();
         }
         let n = line.len() as u64 + 1;
         if self.size > 0 && self.size + n > self.max {
             self.file = None;
-            self.file = if std::fs::rename(&path, self.dir.join(PREVIOUS)).is_ok() {
-                std::fs::OpenOptions::new().create(true).append(true).open(&path).ok()
+            self.file = if sysdirs::vfs::rename(&path, self.dir.join(PREVIOUS)).is_ok() {
+                sysdirs::vfs::OpenOptions::new().create(true).append(true).open(&path).ok()
             } else {
                 // the file cannot be renamed (Windows: held open elsewhere): start it anew instead of letting it grow;
                 // if that fails too, nothing more is written (the file is None)
-                std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(&path).ok()
+                sysdirs::vfs::OpenOptions::new().create(true).write(true).truncate(true).open(&path).ok()
             };
             self.size = 0;
         }
@@ -275,7 +259,7 @@ impl Log {
 pub fn last_lines(dir: &Path, n: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for name in [PREVIOUS, FILE] {
-        if let Ok(t) = std::fs::read_to_string(dir.join(name)) {
+        if let Ok(t) = sysdirs::vfs::read_to_string(dir.join(name)) {
             lines.extend(t.lines().filter(|l| !l.trim().is_empty()).map(str::to_string));
         }
     }
@@ -316,18 +300,18 @@ mod tests {
 
     #[test]
     fn log_rotates_and_keeps_one_previous_file() {
-        let dir = std::env::temp_dir().join(format!("graineo-timing-log-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = sysdirs::temp_dir().join(format!("graineo-timing-log-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
         let mut log = Log::with_limit(dir.clone(), 100);
         for i in 0..12 {
             log.append(&format!("line {i:02} {}", "x".repeat(20)));
         }
-        let cur = std::fs::read_to_string(dir.join(FILE)).unwrap();
-        let prev = std::fs::read_to_string(dir.join(PREVIOUS)).unwrap();
+        let cur = sysdirs::vfs::read_to_string(dir.join(FILE)).unwrap();
+        let prev = sysdirs::vfs::read_to_string(dir.join(PREVIOUS)).unwrap();
         assert!(cur.len() as u64 <= 100 && prev.len() as u64 <= 100, "{} {}", cur.len(), prev.len());
         assert!(cur.ends_with(&format!("line 11 {}\n", "x".repeat(20))));
         // only two files, the oldest lines are gone
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(sysdirs::vfs::read_dir(&dir).unwrap().count(), 2);
         assert!(!prev.contains("line 00") && !cur.contains("line 00"));
         // the last lines come from both files in order
         let last = last_lines(&dir, 4);
@@ -336,26 +320,26 @@ mod tests {
         // a new writer continues the existing file and respects its size
         let mut again = Log::with_limit(dir.clone(), 100);
         again.append("line 12");
-        assert!(std::fs::read_to_string(dir.join(FILE)).unwrap().len() as u64 <= 100);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(sysdirs::vfs::read_to_string(dir.join(FILE)).unwrap().len() as u64 <= 100);
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
     }
 
     /// A rotation that cannot rename (Windows: the file is held open elsewhere) starts the file anew: it never grows
     /// beyond the limit.
     #[test]
     fn log_stays_bounded_when_rename_fails() {
-        let dir = std::env::temp_dir().join(format!("graineo-timing-log-norename-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = sysdirs::temp_dir().join(format!("graineo-timing-log-norename-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
         // a non-empty folder in the place of the previous file: renaming onto it fails
-        std::fs::create_dir_all(dir.join(PREVIOUS)).unwrap();
-        std::fs::write(dir.join(PREVIOUS).join("x"), b"x").unwrap();
+        sysdirs::vfs::create_dir_all(dir.join(PREVIOUS)).unwrap();
+        sysdirs::vfs::write(dir.join(PREVIOUS).join("x"), b"x").unwrap();
         let mut log = Log::with_limit(dir.clone(), 100);
         for i in 0..50 {
             log.append(&format!("line {i:02} {}", "x".repeat(20)));
         }
-        let cur = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        let cur = sysdirs::vfs::read_to_string(dir.join(FILE)).unwrap();
         assert!(cur.len() as u64 <= 100, "{}", cur.len());
         assert!(cur.ends_with(&format!("line 49 {}\n", "x".repeat(20))));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
     }
 }

@@ -544,13 +544,13 @@ fn slot() -> &'static Slot {
 
 /// The preparation of `path` uses `r` instead of the file's own sensor values (one file at a time; test bench only).
 pub fn set_replacement(path: &std::path::Path, r: Replacement) {
-    let p = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let p = sysdirs::vfs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     *slot().lock().unwrap_or_else(|e| e.into_inner()) = Some((p, std::sync::Arc::new(r)));
 }
 
 /// Replacement registered for `path`.
 pub fn replacement(path: &std::path::Path) -> Option<std::sync::Arc<Replacement>> {
-    let p = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let p = sysdirs::vfs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     slot().lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(q, _)| *q == p).map(|(_, r)| r.clone())
 }
 
@@ -823,7 +823,7 @@ pub struct Job {
     pub path: std::path::PathBuf,
     /// 0…1
     pub progress: f32,
-    pub started: std::time::Instant,
+    pub started: sysdirs::clock::Instant,
     pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -893,7 +893,7 @@ pub fn merged_x3i(path: &std::path::Path) -> Result<std::sync::Arc<Replacement>,
 fn merge_registered(path: &std::path::Path) -> Result<Replacement, String> {
     use std::sync::atomic::Ordering;
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    JOBS.lock().unwrap_or_else(|e| e.into_inner()).push(Job { path: path.to_path_buf(), progress: 0.0, started: std::time::Instant::now(), cancel: cancel.clone() });
+    JOBS.lock().unwrap_or_else(|e| e.into_inner()).push(Job { path: path.to_path_buf(), progress: 0.0, started: sysdirs::clock::Instant::now(), cancel: cancel.clone() });
     GENERATION.fetch_add(1, Ordering::Relaxed);
     let progress = |p: f32| {
         if let Some(j) = JOBS.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().find(|j| j.path == path) {
@@ -923,7 +923,7 @@ pub fn note_fallback(path: &std::path::Path) {
 
 /// Did the merge of `path` fall back ([`note_fallback`])?
 pub fn fell_back(path: &std::path::Path) -> bool {
-    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canon = sysdirs::vfs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     FALLBACKS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| *p == canon || p == path)
 }
 

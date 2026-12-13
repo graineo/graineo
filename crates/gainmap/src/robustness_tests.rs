@@ -41,7 +41,7 @@ fn refuses_huge_map() {
     // SOF0 of the map: FF C0, length (2), precision (1), height (2), width (2)
     let sof = start + file[start..].windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
     file[sof + 5..sof + 9].copy_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF]);
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     assert!(read(&file).is_none());
     assert!(t.elapsed().as_secs() < 2);
 }
@@ -63,7 +63,7 @@ fn fuzz_reader_and_assemble() {
         .collect();
     let done = Arc::new(AtomicUsize::new(0));
     let d = done.clone();
-    let worker = std::thread::spawn(move || {
+    let worker = sysdirs::thread::spawn(move || {
         let mut s = 0x9E37_79B9_7F4A_7C15u64;
         let mut rnd = move || {
             s ^= s << 13;
@@ -104,12 +104,12 @@ fn fuzz_reader_and_assemble() {
             d.store(i + 1, Ordering::SeqCst);
         }
     });
-    let mut last = (0, std::time::Instant::now());
+    let mut last = (0, sysdirs::clock::Instant::now());
     while !worker.is_finished() {
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(50));
         let n = done.load(Ordering::SeqCst);
         if n != last.0 {
-            last = (n, std::time::Instant::now());
+            last = (n, sysdirs::clock::Instant::now());
         }
         assert!(last.1.elapsed().as_secs() < 10, "case {n} runs longer than 10 s");
     }

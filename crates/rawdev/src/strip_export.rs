@@ -240,8 +240,8 @@ fn io(e: std::io::Error) -> String {
     e.to_string()
 }
 
-fn create(path: &Path) -> Result<std::io::BufWriter<std::fs::File>, String> {
-    Ok(std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(path).map_err(io)?))
+fn create(path: &Path) -> Result<std::io::BufWriter<sysdirs::vfs::File>, String> {
+    Ok(std::io::BufWriter::with_capacity(1 << 20, sysdirs::vfs::File::create(path).map_err(io)?))
 }
 
 /// 16-bit samples as little-endian bytes (the TIFF byte order).

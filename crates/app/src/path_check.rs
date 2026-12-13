@@ -8,7 +8,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 /// How long a determined result counts as fresh (an older one is answered and checked again).
 const CACHE_FOR: Duration = Duration::from_secs(5);
@@ -57,7 +58,7 @@ fn lookup(key: &Key, tx: Option<mpsc::Sender<bool>>) -> Option<bool> {
     }
     if s.in_flight.insert(key.clone()) {
         let k = key.clone();
-        std::thread::spawn(move || {
+        sysdirs::thread::background("path-check", move || {
             let found = probe(&k.0, k.1);
             let mut s = snapshot().lock().unwrap_or_else(|e| e.into_inner());
             s.in_flight.remove(&k);
@@ -91,7 +92,7 @@ fn check(p: &Path, kind: Kind) -> bool {
         if let Some((_, found)) = snapshot().lock().unwrap_or_else(|e| e.into_inner()).outcome.get(&key) {
             return *found;
         }
-        std::thread::sleep(Duration::from_millis(5));
+        sysdirs::thread::sleep(Duration::from_millis(5));
     }
     false
 }
@@ -128,7 +129,7 @@ mod tests {
 
     #[test]
     fn detects_existing_and_missing_paths() {
-        let d = std::env::temp_dir();
+        let d = sysdirs::temp_dir();
         assert!(folder_exists(&d));
         assert!(da(&d));
         assert!(!da(&d.join("graineo-gibt-es-nicht-4711")));
@@ -139,8 +140,8 @@ mod tests {
     /// briefly, and the answer comes later.
     #[test]
     fn slow_drive_never_blocks_drawing() {
-        let d = std::env::temp_dir().join(format!("{}path-check-{}", crate::test_delay::SLOW_MARK, std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+        let d = sysdirs::temp_dir().join(format!("{}path-check-{}", crate::test_delay::SLOW_MARK, sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&d).unwrap();
         let t = Instant::now();
         assert!(folder_shown(&d), "unknown counts as there");
         // the volume check of the folder tree (audit 03.12.2026: it ran on the UI thread) never waits either
@@ -153,10 +154,10 @@ mod tests {
         let t = Instant::now();
         while peek(&d, Kind::Dir).is_none() {
             assert!(t.elapsed() < Duration::from_secs(10));
-            std::thread::sleep(Duration::from_millis(20));
+            sysdirs::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(peek(&d, Kind::Dir), Some(true));
         assert_eq!(peek(&d, Kind::File).unwrap_or(false), false);
-        let _ = std::fs::remove_dir_all(&d);
+        let _ = sysdirs::vfs::remove_dir_all(&d);
     }
 }

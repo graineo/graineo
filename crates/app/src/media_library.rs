@@ -165,7 +165,12 @@ impl App {
                 enabled: has_image && !unreachable,
                 hover_tip: if unreachable { crate::tr("Dunkelkammer: Original nicht erreichbar") } else { t_dark.as_str() },
             },
-            lr::BarEntry { text: crate::tr("DRUCKEN"), active: printing, enabled: true, hover_tip: t_print.as_str() },
+            lr::BarEntry {
+                text: crate::tr("DRUCKEN"),
+                active: printing,
+                enabled: !crate::browser::desktop_only(crate::menu::Cmd::Print),
+                hover_tip: if crate::browser::desktop_only(crate::menu::Cmd::Print) { crate::tr("Drucken: im Browser nicht verfügbar") } else { t_print.as_str() },
+            },
         ];
         let accent = lr::GOLD();
         let (clicked, area) = lr::module_tabs(ui, bar, centre_x, &bar_entries, accent);
@@ -215,9 +220,7 @@ impl App {
         }
         self.export_scope = 0;
         // the preferences may have changed it since the start
-        if let Some(r) = library::settings::value("export")["reveal"].as_bool() {
-            self.reveal_after_export = r;
-        }
+        self.export_after = crate::export_after::AfterExport::load();
         self.show_export = !self.entries.is_empty();
         self.navigation.click.cancel();
     }
@@ -323,9 +326,9 @@ mod workspace_tests {
     use crate::workspace::ToolTab;
     #[test]
     fn automatic_view_export_and_quick_collection_in_both_views() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let dir = std::env::temp_dir().join(format!("graineo-navigation-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let dir = sysdirs::temp_dir().join(format!("graineo-navigation-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         for i in 0..3 {
             image::RgbImage::from_pixel(1600, 1200, image::Rgb([120, 70, 90]))
                 .save(dir.join(format!("image-{i}.png")))
@@ -348,15 +351,15 @@ mod workspace_tests {
         assert_eq!(a.tool_tab, ToolTab::Edit);
         // Test the real viewer module with a synthetic photo, including
         // coordinate zoom and return. The events stay in the egui test context.
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.current.as_ref().is_none_or(|c| c.texture.is_none()) || a.loading.is_some() {
             a.handle_results(&ctx);
             a.schedule(0.0);
             assert!(
-                std::time::Instant::now() < deadline,
+                sysdirs::clock::Instant::now() < deadline,
                 "synthetic photo does not load"
             );
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         let frame = |a: &mut App, time, events| {
             let _ = crate::ui_test::run(&ctx,
@@ -491,7 +494,7 @@ mod workspace_tests {
             let _ = crate::ui_test::run(&ctx, release, |_| {});
             a.open_folder_inner(dir.clone());
         }
-        std::fs::remove_dir_all(dir).unwrap();
+        sysdirs::vfs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -503,9 +506,9 @@ mod unreachable_tests {
     /// leave the photo out and say so, the preview zooms at most to its own resolution.
     #[test]
     fn unreachable_original_locks_darkroom_export_and_zooms_only_the_preview() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let dir = std::env::temp_dir().join(format!("graineo-unreachable-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let dir = sysdirs::temp_dir().join(format!("graineo-unreachable-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         for i in 0..2 {
             image::RgbImage::from_pixel(640, 480, image::Rgb([90, 110, 120])).save(dir.join(format!("photo-{i}.png"))).unwrap();
         }
@@ -567,6 +570,6 @@ mod unreachable_tests {
         frame(&mut a, 3.5, vec![]);
         assert_eq!(a.offline_zoom.1, 1.0);
         assert!(!a.in_grid());
-        std::fs::remove_dir_all(dir).unwrap();
+        sysdirs::vfs::remove_dir_all(dir).unwrap();
     }
 }

@@ -215,10 +215,10 @@ fn mark_colour(dragged: bool, flash: bool) -> egui::Color32 {
 /// Test hook `GRAINEO_GRIP_SHOW="edit=hover,strip=drag"` (with `GRAINEO_DATA_DIR`): shows the mark of these grips as
 /// hovered or dragged without the pointer (screenshots). `Some(true)` = dragged.
 fn forced_mark(key: &str) -> Option<bool> {
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return None;
     }
-    let v = crate::env::var("GRAINEO_GRIP_SHOW").ok()?;
+    let v = engine::env::var("GRAINEO_GRIP_SHOW").ok()?;
     v.split(',').find_map(|p| {
         let (k, m) = p.split_once('=')?;
         (k.trim() == key).then(|| m.trim() == "drag")
@@ -342,7 +342,7 @@ impl crate::App {
         let mut v = Vec::new();
         if darkroom {
             if !self.darkroom.image_only {
-                if !self.darkroom.left_collapsed {
+                if self.left.darkroom {
                     v.push(Panel::Film);
                 }
                 if self.darkroom_right_shown() {
@@ -350,7 +350,7 @@ impl crate::App {
                 }
             }
         } else {
-            if self.show_left || self.peek[2] {
+            if self.left_open() || self.peek[2] {
                 v.push(Panel::Left);
             }
             if self.show_right || self.peek[3] {

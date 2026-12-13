@@ -8,7 +8,7 @@ use crate::menu::i18n::DeComma as _;
 use eframe::egui;
 use egui::Color32;
 
-use crate::image_kind::{self, ImageKind};
+use engine::image_kind::{self, ImageKind};
 use crate::help;
 use crate::lr;
 use crate::sensor_raw::{Overlay, SensorRaw, DEMOSAIC, VALUE_ROWS};
@@ -17,7 +17,7 @@ use crate::{App, Tab};
 impl App {
     /// Sensor view of a Bayer/X-Trans RAW (not X3F, not JPEG)?
     pub(crate) fn sensor_raw_active(&self) -> bool {
-        self.tab == Tab::Sensor && self.current.as_ref().is_some_and(|c| c.loaded.previews.foreign.is_some() && image_kind::of(&self.entries[c.index].path) == ImageKind::Raw)
+        self.tab == Tab::Sensor && self.current.as_ref().is_some_and(|c| c.loaded.facts.is_some() && engine::image_kind::of(&self.entries[c.index].path) == ImageKind::Raw)
     }
 
     /// Every frame: open or pick up analyses for the active RAW; release them outside the view.
@@ -38,7 +38,7 @@ impl App {
         }
         // developed by the Apple engine because graineo cannot decode the file (Nikon HE): there is no sensor data to
         // read, say why instead of waiting
-        let blocked = self.current.as_ref().and_then(|c| c.loaded.previews.foreign.as_ref()).and_then(|d| d.apple.as_ref()).and_then(|a| a.graineo_blocked.clone());
+        let blocked = self.current.as_ref().and_then(|c| c.loaded.facts.as_ref()).and_then(|d| d.apple.as_ref()).and_then(|a| a.graineo_blocked.clone());
         let path = if blocked.is_some() { None } else { path };
         self.sensor_raw.for_stage(path.as_deref(), ctx);
         // the photo is developed (by Apple), only the sensor view is missing: no "not readable" in that case
@@ -52,7 +52,7 @@ impl App {
         if let Some(factor) = ctx.data_mut(|d| d.remove_temp::<f32>(egui::Id::new("sensor-zoom-request"))) {
             let target = self.one_to_one.max(1.0) * factor;
             let now = self.now();
-            let frame = (self.open_generation.load(std::sync::atomic::Ordering::SeqCst), self.fit_size, self.view_size, self.compare);
+            let frame = (self.open_generation.get() as usize, self.fit_size, self.view_size, self.compare);
             let pan = self.pan * (target / self.zoom.max(1e-6));
             (self.zoom, self.pan) = self.navigation.zoom.start(now, (self.zoom, self.pan), (target, pan), frame, crate::zoom::reduced_motion());
             self.view_changed_at = now;
@@ -66,7 +66,7 @@ impl App {
     /// imaginary mouse pointer (fraction of image width/height) for the value row.
     fn sensor_test_hook(&mut self, ctx: &egui::Context) {
         static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        let Ok(spec) = crate::env::var("GRAINEO_SENSOR") else { return };
+        let Ok(spec) = engine::env::var("GRAINEO_SENSOR") else { return };
         if !self.sensor_raw.ready() {
             return;
         }
@@ -129,7 +129,7 @@ impl App {
         }
         self.sensor_raw.toggle_on(Overlay::Mosaic);
         let now = self.now();
-        let frame = (self.open_generation.load(std::sync::atomic::Ordering::SeqCst), self.fit_size, self.view_size, self.compare);
+        let frame = (self.open_generation.get() as usize, self.fit_size, self.view_size, self.compare);
         (self.zoom, self.pan) = self.navigation.zoom.start(now, (self.zoom, self.pan), (z, pan), frame, crate::zoom::reduced_motion());
         self.view_changed_at = now;
         ctx.request_repaint();

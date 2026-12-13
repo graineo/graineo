@@ -43,7 +43,7 @@ const KINDS: [(u8, Glyph, &str); 4] = [
 
 /// Small line symbols of the two rows (drawn, after the design's sketch; Phosphor has no matching set).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Glyph {
+pub(crate) enum Glyph {
     Histogram,
     Waveform,
     Parade,
@@ -54,18 +54,22 @@ enum Glyph {
     Trapezoid,
 }
 
-/// The automatic settings of the auto row, in its order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Auto {
-    WhiteBalance,
-    Tone,
-    Curve,
-    Perspective,
+use engine::auto::{white_balance_auto, Auto, AutoOutcome, AutoTask};
+
+/// What the interface shows of an automatic setting: word, title, history area, shortcut, symbol.
+pub(crate) trait AutoUi {
+    /// Short word on the button (German key of the translation).
+    fn word(self) -> &'static str;
+    /// What the button does, as in its section (tooltip and status).
+    fn title(self) -> &'static str;
+    /// Name of the area in the history ("Auto: Weißabgleich").
+    fn area(self) -> &'static str;
+    /// Id of its shortcut in [`crate::shortcuts`] (empty: none).
+    fn shortcut(self) -> &'static str;
+    fn glyph(self) -> Glyph;
 }
 
-impl Auto {
-    pub const ALL: [Auto; 4] = [Auto::WhiteBalance, Auto::Tone, Auto::Curve, Auto::Perspective];
-
+impl AutoUi for Auto {
     /// Short word on the button (German key of the translation).
     fn word(self) -> &'static str {
         match self {
@@ -77,7 +81,7 @@ impl Auto {
     }
 
     /// What the button does, as in its section (tooltip and status).
-    pub(crate) fn title(self) -> &'static str {
+    fn title(self) -> &'static str {
         match self {
             Auto::WhiteBalance => "Weißabgleich: Automatisch",
             Auto::Tone => "Tonwerte: Automatisch",
@@ -87,7 +91,7 @@ impl Auto {
     }
 
     /// Name of the area in the history ("Auto: Weißabgleich").
-    pub(crate) fn area(self) -> &'static str {
+    fn area(self) -> &'static str {
         match self {
             Auto::WhiteBalance => "Weißabgleich",
             Auto::Tone => "Tonwerte",
@@ -97,7 +101,7 @@ impl Auto {
     }
 
     /// Id of its shortcut in [`crate::shortcuts`] (empty: none).
-    pub fn shortcut(self) -> &'static str {
+    fn shortcut(self) -> &'static str {
         match self {
             Auto::WhiteBalance => "wb_auto",
             Auto::Tone => "auto_tone",
@@ -114,74 +118,6 @@ impl Auto {
             Auto::Perspective => Glyph::Trapezoid,
         }
     }
-}
-
-/// "Weißabgleich: Automatisch" on `s`, as choosing "Automatisch" in the white balance list of the basic settings:
-/// other cameras (`foreign`) switch to the automatic mode; Sigma takes the camera's preset "Auto" from `presets` (the
-/// list of the section), if it has one. Returns false when there is no automatic white balance.
-pub fn white_balance_auto(s: &mut develop::Settings, foreign: bool, presets: &[String]) -> bool {
-    if foreign {
-        s.raw.wb_mode = "auto".into();
-        true
-    } else if presets.iter().any(|p| p == "Auto") {
-        s.white_balance = Some("Auto".into());
-        s.wb_mult = [1.0; 3];
-        true
-    } else {
-        false
-    }
-}
-
-/// What an automatic setting needs of one photo (the open one or one loaded in the background for a selection).
-pub struct AutoSource<'a> {
-    pub previews: &'a crate::jobs::Previews,
-    pub cal: &'a develop::Calibration,
-    /// size of the whole photo (sensor orientation)
-    pub full_size: [usize; 2],
-    /// histogram of the developed photo as shown (tone curve)
-    pub out_hist: Option<&'a [Vec<u32>; 3]>,
-}
-
-/// The settings after the automatic setting `a` on a photo with the settings `s`, measured on that photo – the same
-/// functions as the buttons of the sections. `Err`: why it cannot act on this photo (German, translated where shown).
-pub fn auto_settings(a: Auto, src: &AutoSource, s: &develop::Settings) -> Result<develop::Settings, String> {
-    let mut s = s.clone();
-    let foreign = src.previews.foreign.as_ref();
-    match a {
-        Auto::WhiteBalance => {
-            let presets: Vec<String> = src.cal.wb_presets.iter().map(|p| p.name.clone()).collect();
-            if !white_balance_auto(&mut s, foreign.is_some(), &presets) {
-                return Err("Diese Kamera hat keinen automatischen Weißabgleich".into());
-            }
-        }
-        Auto::Tone => match foreign {
-            Some(doc) => {
-                doc.auto_tone(&mut s);
-            }
-            None => {
-                crate::auto_tone(src.previews, src.cal, &mut s);
-            }
-        },
-        Auto::Curve => {
-            let Some(h) = src.out_hist else { return Err("Das Histogramm wird noch berechnet".into()) };
-            let acted = !s.bypass.curve;
-            crate::curve_auto::brightness(&mut s.tone_curve, h, acted);
-        }
-        Auto::Perspective => {
-            use develop::geometry::{self, Frame};
-            if src.previews.developed.lin.width == 0 {
-                return Err("Die Vorschau wird noch berechnet".into());
-            }
-            let ([fw, fh], cam) = (src.full_size, src.cal.orientation);
-            let base = Frame { angle: s.crop_angle, ..Frame::full_settings(&s, fw, fh, cam) };
-            let segs = develop::upright::detect(&src.previews.developed.lin, &base);
-            let u = develop::upright::solve(&segs, &base, develop::upright::Mode::Auto).map_err(|e| e.to_string())?;
-            // the automatic result replaces guide lines (they would otherwise override it)
-            s.perspective_guides = Default::default();
-            geometry::set_transform(&mut s, u.angle, u.pv, u.ph, fw, fh, cam);
-        }
-    }
-    Ok(s)
 }
 
 /// Widths of the auto buttons: with their words when the row has room for them, otherwise symbols only (a narrow
@@ -271,7 +207,7 @@ fn paint_glyph(p: &egui::Painter, r: Rect, g: Glyph, c: Color32) {
 /// control).
 fn test_hover(cell: &str) -> bool {
     static WANTED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    WANTED.get_or_init(|| crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_HIST_TIP").ok())).as_deref() == Some(cell)
+    WANTED.get_or_init(|| engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var("GRAINEO_HIST_TIP").ok())).as_deref() == Some(cell)
 }
 
 /// The tooltip of [`test_hover`].
@@ -393,12 +329,15 @@ impl App {
         if self.auto_multi.busy() {
             return Some("Läuft gerade für die Auswahl");
         }
+        if self.auto_pending.is_some_and(|(d, _)| d == c.loaded.doc()) {
+            return Some("Wird gerade berechnet");
+        }
         match a {
-            Auto::WhiteBalance if c.loaded.previews.foreign.is_none() && !c.loaded.cal.wb_presets.iter().any(|p| p.name == "Auto") => {
+            Auto::WhiteBalance if c.loaded.facts.is_none() && !c.loaded.cal.wb_presets.iter().any(|p| p == "Auto") => {
                 Some("Diese Kamera hat keinen automatischen Weißabgleich")
             }
             Auto::Curve if c.out_hist.is_none() => Some("Das Histogramm wird noch berechnet"),
-            Auto::Perspective if c.loaded.previews.developed.lin.width == 0 => Some("Die Vorschau wird noch berechnet"),
+            Auto::Perspective if c.loaded.previews.developed_size[0] == 0 => Some("Die Vorschau wird noch berechnet"),
             _ => None,
         }
     }
@@ -415,22 +354,84 @@ impl App {
             self.run_auto_selection(a, others, now);
             return;
         }
-        let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
-        let before = self.entries[index].settings.clone();
-        let mut note = None;
-        match a {
-            Auto::WhiteBalance => {
-                let Some(c) = self.current.as_ref() else { return };
-                let foreign = c.loaded.previews.foreign.is_some();
-                let presets: Vec<String> = c.loaded.cal.wb_presets.iter().map(|p| p.name.clone()).collect();
-                if white_balance_auto(&mut self.entries[index].settings, foreign, &presets) {
-                    self.wb_picker = false;
-                }
-            }
-            Auto::Tone => self.auto_tone_current(),
-            Auto::Curve => self.tone_curve_auto(false),
-            Auto::Perspective => note = self.upright_current(develop::upright::Mode::Auto, now),
+        self.run_auto_task(AutoTask::Row(a));
+    }
+
+    /// Send the automatic `task` for the open photo to the engine (answer: [`Self::auto_done`]). Nothing (`false`) while
+    /// the photo loads or an automatic setting of it is still being computed.
+    pub(crate) fn run_auto_task(&mut self, task: AutoTask) -> bool {
+        let Some(c) = self.current.as_ref() else { return false };
+        if self.loading.is_some() || self.active_entry() != Some(c.index) || self.auto_pending.is_some_and(|(d, _)| d == c.loaded.doc()) {
+            return false;
         }
+        let index = c.index;
+        let settings = self.entries[index].settings.clone();
+        self.auto_pending = Some((c.loaded.doc(), task));
+        self.worker.send(engine::jobs::Job::Auto { index, id: c.loaded.doc(), task, full_size: c.loaded.full_size, out_hist: c.out_hist.clone(), settings });
+        true
+    }
+
+    /// Answer of [`engine::jobs::Job::Auto`]: the new settings of the open photo, one ⌘Z step named after its area, a
+    /// short message in the status. Dropped when the photo changed or its settings were edited meanwhile.
+    pub(crate) fn auto_done(&mut self, index: usize, task: AutoTask, before: develop::Settings, outcome: Result<AutoOutcome, engine::text::Text>, now: f64) {
+        let doc = self.current.as_ref().filter(|c| c.index == index).map(|c| c.loaded.doc());
+        if self.auto_pending.is_some_and(|(d, p)| Some(d) == doc && p == task) {
+            self.auto_pending = None;
+        }
+        // the open photo of a selection run: its result goes with the others (auto_multi.rs)
+        if matches!(task, AutoTask::Selection(_)) {
+            self.auto_selection_open_done(index, &before, outcome);
+            return;
+        }
+        let fits = self.current.as_ref().is_some_and(|c| c.index == index) && self.entries.get(index).is_some_and(|e| history::value(&e.settings) == history::value(&before));
+        let Ok(o) = outcome else { return };
+        if !fits {
+            return;
+        }
+        let a = match task {
+            AutoTask::Row(a) => a,
+            // the auto buttons of the sections: as they acted directly before (no message, no named step)
+            AutoTask::Tone => {
+                history::hint(index, history::Hint::auto());
+                self.entries[index].settings = o.settings;
+                return;
+            }
+            AutoTask::Curve { rgb } => {
+                if !rgb && o.acted {
+                    self.curve_channel = 0;
+                }
+                self.entries[index].settings = o.settings;
+                return;
+            }
+            AutoTask::Selection(_) => return,
+            AutoTask::Upright(_) => {
+                self.straighten = false;
+                if o.acted {
+                    self.persp_grid_until = now + 1.2;
+                }
+                if let Some((t, _)) = o.note {
+                    self.upright_msg = Some((crate::show_text(&t), now));
+                }
+                self.entries[index].settings = o.settings;
+                return;
+            }
+        };
+        if o.acted {
+            match a {
+                Auto::WhiteBalance => self.wb_picker = false,
+                Auto::Curve => self.curve_channel = 0,
+                Auto::Perspective => self.persp_grid_until = now + 1.2,
+                Auto::Tone => {}
+            }
+        }
+        if a == Auto::Perspective {
+            self.straighten = false;
+            if let Some((t, _)) = &o.note {
+                self.upright_msg = Some((crate::show_text(t), now));
+            }
+        }
+        self.entries[index].settings = o.settings;
+        let note = o.note.map(|(t, set)| (crate::show_text(&t), set));
         let after = &self.entries[index].settings;
         let changed = history::value(&before) != history::value(after);
         let title = crate::tr(a.title());
@@ -453,7 +454,7 @@ impl App {
                 _ => crate::trf!("{t} · keine Änderung", t = title),
             }
         };
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
             eprintln!("hist auto {a:?}: {text}");
         }
         self.notes.done(text, now);
@@ -521,10 +522,10 @@ impl App {
         // test hook (only with GRAINEO_DATA_DIR): GRAINEO_HIST_AUTO="<button 0…3>@<s>;…" presses the buttons as a click
         // would, each once, s seconds after the start
         static PLAN: std::sync::Mutex<Option<Vec<(usize, f64)>>> = std::sync::Mutex::new(None);
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
             let mut plan = PLAN.lock().unwrap_or_else(|e| e.into_inner());
             let plan = plan.get_or_insert_with(|| {
-                crate::env::var("GRAINEO_HIST_AUTO").unwrap_or_default().split(';').filter_map(|p| {
+                engine::env::var("GRAINEO_HIST_AUTO").unwrap_or_default().split(';').filter_map(|p| {
                     let (i, t) = p.split_once('@')?;
                     // "all" = ⇧-click
                     let i = if i.trim() == "all" { 9 } else { i.trim().parse().ok()? };
@@ -557,7 +558,7 @@ impl App {
     /// ⌘Z); with several photos selected each photo gets its own result as with "Auto anwenden ▸".
     pub(crate) fn run_all_autos(&mut self, now: f64) {
         let autos: Vec<Auto> = Auto::ALL.into_iter().filter(|a| self.auto_blocked(*a).is_none()).collect();
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
             eprintln!("hist auto all: {autos:?}");
         }
         if !self.auto_selection().is_empty() {

@@ -19,6 +19,7 @@
 //! not bit-exact (the reference sums in f32 in a fixed order), but closer to the exact fit than the reference; the
 //! acceptance decisions and row offsets agree (see the measurements in the test below).
 
+use crate::wasm_fma::cr_offset::Fma as _;
 use super::{worker_patches, PatchFit, SCALES};
 use crate::control::{Control, Error, Result};
 
@@ -160,20 +161,20 @@ fn fit_patch(data: &[f32], row_stride: usize, scale: &Scale, y0: usize, x0: usiz
             let d1 = f64::from(line[3 * x + 1]) - shift[1];
             let d2 = f64::from(line[3 * x + 2]) - shift[2];
             s[0] += d0;
-            s[1] = u.mul_add(d0, s[1]);
-            s[2] = u2.mul_add(d0, s[2]);
+            s[1] = u.fma(d0, s[1]);
+            s[2] = u2.fma(d0, s[2]);
             s[3] += d1;
-            s[4] = u.mul_add(d1, s[4]);
-            s[5] = u2.mul_add(d1, s[5]);
+            s[4] = u.fma(d1, s[4]);
+            s[5] = u2.fma(d1, s[5]);
             s[6] += d2;
-            s[7] = u.mul_add(d2, s[7]);
-            s[8] = u2.mul_add(d2, s[8]);
-            p[0] = d0.mul_add(d0, p[0]);
-            p[1] = d1.mul_add(d1, p[1]);
-            p[2] = d2.mul_add(d2, p[2]);
-            p[3] = d0.mul_add(d1, p[3]);
-            p[4] = d0.mul_add(d2, p[4]);
-            p[5] = d1.mul_add(d2, p[5]);
+            s[7] = u.fma(d2, s[7]);
+            s[8] = u2.fma(d2, s[8]);
+            p[0] = d0.fma(d0, p[0]);
+            p[1] = d1.fma(d1, p[1]);
+            p[2] = d2.fma(d2, p[2]);
+            p[3] = d0.fma(d1, p[3]);
+            p[4] = d0.fma(d2, p[4]);
+            p[5] = d1.fma(d2, p[5]);
         }
         *sums = s;
         for k in 0..6 {
@@ -252,7 +253,7 @@ fn fit_from_sums(
         return Some(PatchFit::Rejected);
     }
     // the reference's column gate: patch column px*size + x < x_limit
-    let valid = (0..n).take_while(|&x| (px as f32).mul_add(size_f, x as f32) < f32::from(x_limit)).count();
+    let valid = (0..n).take_while(|&x| (px as f32).fma(size_f, x as f32) < f32::from(x_limit)).count();
     let mut out = Vec::with_capacity(n);
     for (y, sums) in rows.iter().enumerate().take(n) {
         if valid == 0 {

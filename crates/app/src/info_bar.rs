@@ -164,7 +164,7 @@ impl App {
         let i = self.active_entry()?;
         let e = self.entries.get(i)?;
         let c = self.current.as_ref().filter(|c| c.index == i);
-        let field = |k: &str| c.and_then(|c| c.loaded.info.iter().find(|(n, _)| n == k).map(|(_, v)| v.trim().to_string())).filter(|v| !v.is_empty() && v != "–");
+        let field = |k: &str| c.and_then(|c| c.loaded.info.iter().find(|(n, _)| n == k).map(|(_, v)| crate::show_text(v).trim().to_string())).filter(|v| !v.is_empty() && v != "–");
         // photo still loading: the exposure from the library, so the bar does not appear only later
         let exposure = match c {
             // the summary of other cameras comes from rawdev with a decimal point ("f/7.1", "1.3 s")
@@ -177,9 +177,9 @@ impl App {
         let exposure = with_compensation(exposure, comp);
         let size = c.filter(|c| c.loaded.full_size[0] > 0 && c.loaded.full_size[1] > 0).map(|c| {
             let mut s = crate::binning_ui::info_size(&c.loaded);
-            if let Some(k) = c.loaded.previews.foreign.as_ref().and_then(|d| d.hdr()) {
+            if let Some(headroom) = c.loaded.facts.as_ref().and_then(|d| d.hdr_headroom) {
                 let on = self.display.hdr_on && self.display.hdr_possible != Some(false);
-                s.push_str(&format!(" · HDR {:.1}×{}", k.headroom, if on { String::new() } else { format!(" ({})", crate::tr("aus")) }).de_comma());
+                s.push_str(&format!(" · HDR {:.1}×{}", headroom, if on { String::new() } else { format!(" ({})", crate::tr("aus")) }).de_comma());
             }
             s
         });
@@ -308,9 +308,9 @@ pub fn with_compensation(exposure: Option<String>, comp: Option<f64>) -> Option<
 
 fn format_of(path: &std::path::Path) -> Option<String> {
     let ext = path.extension()?.to_string_lossy().to_uppercase();
-    Some(match crate::image_kind::from_extension(&ext) {
-        crate::image_kind::ImageKind::Foveon => crate::trf!("{a} · Foveon-RAW", a = ext),
-        crate::image_kind::ImageKind::Raw => format!("{ext} · RAW"),
+    Some(match engine::image_kind::from_extension(&ext) {
+        engine::image_kind::ImageKind::Foveon => crate::trf!("{a} · Foveon-RAW", a = ext),
+        engine::image_kind::ImageKind::Raw => format!("{ext} · RAW"),
         _ if ext == "JPG" => "JPEG".to_string(),
         _ => ext,
     })

@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use eframe::egui;
 
 struct Snapshot {
-    start: std::time::Instant,
+    start: sysdirs::clock::Instant,
     tasks: Vec<(String, f64)>,
     waiting: Option<String>,
 }
@@ -18,13 +18,13 @@ struct Snapshot {
 static STATE: Mutex<Option<Snapshot>> = Mutex::new(None);
 
 pub fn step(ctx: &egui::Context) {
-    let Ok(spec) = crate::env::var("GRAINEO_SCREENSHOT") else {
+    let Ok(spec) = engine::env::var("GRAINEO_SCREENSHOT") else {
         finish(ctx);
         return;
     };
     let mut g = STATE.lock().unwrap();
     let st = g.get_or_insert_with(|| Snapshot {
-        start: std::time::Instant::now(),
+        start: sysdirs::clock::Instant::now(),
         tasks: spec.split(',').filter_map(|t| t.rsplit_once('@').and_then(|(p, s)| Some((p.trim().to_string(), s.trim().parse().ok()?)))).collect(),
         waiting: None,
     });
@@ -38,8 +38,8 @@ pub fn step(ctx: &egui::Context) {
                 let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
                 if let Some(b) = image::RgbaImage::from_raw(w as u32, h as u32, rgba) {
                     match b.save(&p) {
-                        Ok(()) => crate::log(&format!("testbild saved: {p} ({w}×{h})")),
-                        Err(e) => crate::log(&format!("testbild {p}: {e}")),
+                        Ok(()) => engine::log(&format!("testbild saved: {p} ({w}×{h})")),
+                        Err(e) => engine::log(&format!("testbild {p}: {e}")),
                     }
                 }
                 crate::photo_display::capture_note(&p);
@@ -57,18 +57,18 @@ pub fn step(ctx: &egui::Context) {
 }
 
 fn finish(ctx: &egui::Context) {
-    static START: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-    if let Some(s) = crate::env::var("GRAINEO_QUIT").ok().and_then(|v| v.parse::<f64>().ok()) {
+    static START: Mutex<Option<sysdirs::clock::Instant>> = Mutex::new(None);
+    if let Some(s) = engine::env::var("GRAINEO_QUIT").ok().and_then(|v| v.parse::<f64>().ok()) {
         let first = START.lock().unwrap().is_none();
-        let start = *START.lock().unwrap().get_or_insert_with(std::time::Instant::now);
+        let start = *START.lock().unwrap().get_or_insert_with(sysdirs::clock::Instant::now);
         if first {
             // macOS delivers no frames to a window that is fully covered (another window, a locked screen): the close
             // below would never run and the test run would hang. A thread ends the process 20 s after the due time
             // unless the normal close got there first.
             let limit = std::time::Duration::from_secs_f64(s.max(0.0) + 20.0);
-            let _ = std::thread::Builder::new().name("quit-guard".into()).spawn(move || {
-                std::thread::sleep(limit);
-                crate::log("quit: no frame since the due time (window covered?) – ending the test run");
+            let _ = sysdirs::thread::Builder::new().name("quit-guard".into()).spawn(move || {
+                sysdirs::thread::sleep(limit);
+                engine::log("quit: no frame since the due time (window covered?) – ending the test run");
                 std::process::exit(0);
             });
         }
@@ -86,8 +86,8 @@ pub fn add(ctx: &egui::Context, p: String) {
         let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
         if let Some(b) = image::RgbaImage::from_raw(w as u32, h as u32, rgba) {
             match b.save(&p) {
-                Ok(()) => crate::log(&format!("testbild saved: {p} ({w}×{h})")),
-                Err(e) => crate::log(&format!("testbild {p}: {e}")),
+                Ok(()) => engine::log(&format!("testbild saved: {p} ({w}×{h})")),
+                Err(e) => engine::log(&format!("testbild {p}: {e}")),
             }
         }
     })));
@@ -97,11 +97,11 @@ pub fn add(ctx: &egui::Context, p: String) {
 /// optionally with `cmd+`/`shift+`/`alt+` prefixes) once each after the given seconds, as if typed – for screenshots of keyboard paths. Called before the keys
 /// are evaluated in the frame.
 pub fn keys(ctx: &egui::Context) {
-    static KEYS: Mutex<Option<(std::time::Instant, Vec<(egui::Key, egui::Modifiers, f64)>)>> = Mutex::new(None);
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    static KEYS: Mutex<Option<(sysdirs::clock::Instant, Vec<(egui::Key, egui::Modifiers, f64)>)>> = Mutex::new(None);
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return;
     }
-    let Ok(spec) = crate::env::var("GRAINEO_KEYS") else { return };
+    let Ok(spec) = engine::env::var("GRAINEO_KEYS") else { return };
     let mut g = KEYS.lock().unwrap();
     let (start, list) = g.get_or_insert_with(|| {
         let parse = |k: &str| {
@@ -119,12 +119,12 @@ pub fn keys(ctx: &egui::Context) {
             Some((egui::Key::from_name(name)?, m))
         };
         let list = spec.split(',').filter_map(|t| t.rsplit_once('@').and_then(|(k, s)| { let (key, m) = parse(k)?; Some((key, m, s.trim().parse().ok()?)) })).collect();
-        (std::time::Instant::now(), list)
+        (sysdirs::clock::Instant::now(), list)
     });
     let t = start.elapsed().as_secs_f64();
     while let Some(pos) = list.iter().position(|(_, _, s)| t >= *s) {
         let (key, modifiers, _) = list.remove(pos);
-        crate::log(&format!("test keys: {modifiers:?} {key:?} after {t:.1} s"));
+        engine::log(&format!("test keys: {modifiers:?} {key:?} after {t:.1} s"));
         ctx.input_mut(|i| {
             i.modifiers = modifiers;
             i.events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers });
@@ -143,8 +143,15 @@ impl egui::DroppedFile for TestDrop {
     fn path(&self) -> &std::path::Path {
         &self.0
     }
+    #[cfg(not(target_family = "wasm"))]
     fn bytes(&self) -> Result<Vec<u8>, String> {
-        std::fs::read(&self.0).map_err(|e| e.to_string())
+        sysdirs::vfs::read(&self.0).map_err(|e| e.to_string())
+    }
+    // egui's browser variant of the trait reads asynchronously; the test hooks do not run in a browser
+    #[cfg(target_family = "wasm")]
+    fn bytes_async(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, String>> + '_>> {
+        let r = sysdirs::vfs::read(&self.0).map_err(|e| e.to_string());
+        Box::pin(std::future::ready(r))
     }
 }
 
@@ -159,19 +166,23 @@ impl egui::DroppedFile for TestDrop {
 /// `drop:<path>|<path>` drops files or folders on the window.
 /// `keydown:<key>` and `keyup:<key>` press and let go of a key in separate steps (held keys, e.g. `keydown:Backtick`);
 /// `blur:1` takes the focus from the window for one frame (as when another program comes to the front).
-/// The window counts as active meanwhile. Called from `raw_input_hook`.
+/// The window counts as active meanwhile. Coordinates are egui points (they go into the events unchanged); a
+/// `GRAINEO_SCREENSHOT` image is in physical pixels. So: point = screenshot pixel ÷ scale factor, where the scale factor
+/// is that of the display the window is on (`drawable W×H` ÷ `egui W×H pt` in the `window … layer … drawable` line of
+/// trace.log): 2 on a Retina display, 1 on an external display at scale 1 (there the screenshot pixels are the points).
+/// It depends only on the display, not on the photo or the zoom. Called from `raw_input_hook`.
 pub fn input(ctx: &egui::Context, raw: &mut egui::RawInput) {
     /// start, scheduled entries, events still to send (one batch per frame)
-    type Pending = (std::time::Instant, Vec<(String, f64)>, std::collections::VecDeque<Vec<egui::Event>>);
+    type Pending = (sysdirs::clock::Instant, Vec<(String, f64)>, std::collections::VecDeque<Vec<egui::Event>>);
     static INPUT: Mutex<Option<Pending>> = Mutex::new(None);
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return;
     }
-    let Ok(spec) = crate::env::var("GRAINEO_INPUT") else { return };
+    let Ok(spec) = engine::env::var("GRAINEO_INPUT") else { return };
     let mut g = INPUT.lock().unwrap();
     let (start, list, queued) = g.get_or_insert_with(|| {
         let list = spec.split(',').filter_map(|t| t.rsplit_once('@').and_then(|(k, s)| Some((k.trim().to_string(), s.trim().parse().ok()?)))).collect();
-        (std::time::Instant::now(), list, Default::default())
+        (sysdirs::clock::Instant::now(), list, Default::default())
     });
     if let Some(events) = queued.pop_front() {
         raw.events.extend(events);
@@ -187,7 +198,7 @@ pub fn input(ctx: &egui::Context, raw: &mut egui::RawInput) {
     // one event per frame, in order
     if let Some(pos) = list.iter().position(|(_, s)| t >= *s) {
         let (what, _) = list.remove(pos);
-        crate::log(&format!("test input: {what} after {t:.1} s"));
+        engine::log(&format!("test input: {what} after {t:.1} s"));
         match what.split_once(':') {
             Some(("focus", id)) => ctx.memory_mut(|m| m.request_focus(egui::Id::unique(id))),
             // files dropped on the window, separated by "|" (as from the Finder)
@@ -321,20 +332,20 @@ fn release(pos: egui::Pos2) -> egui::Event {
 /// them (allowed from any thread), so they also arrive while the window is covered and egui paints nothing.
 pub fn native_keys(ctx: &egui::Context) {
     static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() || STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() || STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;
     }
-    let Ok(spec) = crate::env::var("GRAINEO_NATIVE_KEYS") else { return };
+    let Ok(spec) = engine::env::var("GRAINEO_NATIVE_KEYS") else { return };
     let mut list: Vec<(String, f64)> = spec.split(',').filter_map(|t| t.rsplit_once('@').and_then(|(k, s)| Some((k.trim().to_lowercase(), s.trim().parse().ok()?)))).collect();
     list.sort_by(|a, b| a.1.total_cmp(&b.1));
     let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        let start = std::time::Instant::now();
+    sysdirs::thread::spawn(move || {
+        let start = sysdirs::clock::Instant::now();
         for (combo, at) in list {
             if let Some(wait) = std::time::Duration::from_secs_f64(at).checked_sub(start.elapsed()) {
-                std::thread::sleep(wait);
+                sysdirs::thread::sleep(wait);
             }
-            crate::log(&format!("test native key: {combo} after {:.1} s", start.elapsed().as_secs_f64()));
+            engine::log(&format!("test native key: {combo} after {:.1} s", start.elapsed().as_secs_f64()));
             post_native_key(&combo);
             ctx.request_repaint();
         }
@@ -343,12 +354,12 @@ pub fn native_keys(ctx: &egui::Context) {
 
 /// With `GRAINEO_NATIVE_KEYS`: log which pressed keys reach egui (to see whether the menu took them first).
 pub fn log_keys(raw: &egui::RawInput) {
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() || crate::env::var_os("GRAINEO_NATIVE_KEYS").is_none() {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() || engine::env::var_os("GRAINEO_NATIVE_KEYS").is_none() {
         return;
     }
     for e in &raw.events {
         if let egui::Event::Key { key, pressed: true, modifiers, .. } = e {
-            crate::log(&format!("test native key: egui gets {key:?} cmd={} shift={} alt={}", modifiers.command, modifiers.shift, modifiers.alt));
+            engine::log(&format!("test native key: egui gets {key:?} cmd={} shift={} alt={}", modifiers.command, modifiers.shift, modifiers.alt));
         }
     }
 }
@@ -366,7 +377,7 @@ fn post_native_key(combo: &str) {
             let app: *mut AnyObject = msg_send![app_class, sharedApplication];
             let main: *mut AnyObject = msg_send![app, mainMenu];
             if main.is_null() {
-                crate::log("test menu: no main menu");
+                engine::log("test menu: no main menu");
                 return;
             }
             let n: isize = msg_send![main, numberOfItems];
@@ -385,7 +396,7 @@ fn post_native_key(combo: &str) {
                     let enabled: Bool = msg_send![item, isEnabled];
                     let (title, key) = ((*title).to_string(), (*key).to_string());
                     if !key.is_empty() {
-                        crate::log(&format!("test menu: {title:?} key={:?} mask={mask:#x} enabled={}", key, enabled.as_bool()));
+                        engine::log(&format!("test menu: {title:?} key={:?} mask={mask:#x} enabled={}", key, enabled.as_bool()));
                     }
                 }
             }
@@ -429,7 +440,7 @@ fn post_native_key(combo: &str) {
         ("backspace", 51), ("escape", 53),
     ];
     let Some(&(_, code)) = CODES.iter().find(|(k, _)| *k == key) else {
-        crate::log(&format!("test native key: unknown key {key}"));
+        engine::log(&format!("test native key: unknown key {key}"));
         return;
     };
     let chars = match key {
@@ -446,10 +457,10 @@ fn post_native_key(combo: &str) {
         let number: isize = if window.is_null() { 0 } else { msg_send![window, windowNumber] };
         // the window takes the key focus inside the app (as when the user works in it) without activating the
         // app: the event then goes through the key window first, like a typed key
-        if !window.is_null() && crate::env::var_os("GRAINEO_NATIVE_KEYWINDOW").is_some() {
+        if !window.is_null() && engine::env::var_os("GRAINEO_NATIVE_KEYWINDOW").is_some() {
             let _: () = msg_send![window, makeKeyWindow];
             let key: *mut AnyObject = msg_send![app, keyWindow];
-            crate::log(&format!("test native key: key window {}", if key.is_null() { "none" } else { "set" }));
+            engine::log(&format!("test native key: key window {}", if key.is_null() { "none" } else { "set" }));
         }
         let characters = NSString::from_str(&shown);
         // like a typed key: "ignoring modifiers" still contains the effect of ⇧ (⌘⇧Z → "Z")

@@ -32,7 +32,8 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use eframe::egui;
 
@@ -90,6 +91,15 @@ fn now_ms() -> u64 {
 
 /// The root window, for waking it past egui and eframe (from the creation context, before the first frame).
 pub fn set_window(cc: &eframe::CreationContext) {
+    // (the browser has no window of its own to wake: the page's frames come from the browser)
+    #[cfg(target_family = "wasm")]
+    let _ = cc;
+    #[cfg(not(target_family = "wasm"))]
+    set_winit_window(cc);
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn set_winit_window(cc: &eframe::CreationContext) {
     let Some(window) = cc.winit_window() else { return };
     let weak = std::sync::Arc::downgrade(window);
     let _ = WAKE.set(Box::new(move || {
@@ -115,7 +125,8 @@ pub fn frame_begin(ctx: &egui::Context) {
     MINIMIZED.store(minimized, Ordering::Relaxed);
     POPUP.store(egui::Popup::is_any_open(ctx) || ctx.any_popup_open(), Ordering::Relaxed);
     set_place("frame code");
-    if CTX.set(ctx.clone()).is_ok() {
+    // the browser's interface module has no threads: a hang there stops the worker, there is nobody to watch it
+    if CTX.set(ctx.clone()).is_ok() && !cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
         // every repaint request, also those egui does not pass on to eframe (not sooner than one already asked for);
         // called with the context locked: atomics only
         ctx.set_repaint_observer(|info| {
@@ -313,10 +324,10 @@ fn paint_stage() -> u8 {
 fn start() {
     #[cfg(windows)]
     windows_stack::remember_ui_thread();
-    let _ = std::thread::Builder::new().name("ui-watchdog".into()).spawn(|| {
+    let _ = sysdirs::thread::Builder::new().name("ui-watchdog".into()).spawn(|| {
         let mut w = Watch::default();
         loop {
-            std::thread::sleep(Duration::from_secs(1));
+            sysdirs::thread::sleep(Duration::from_secs(1));
             let look = Look {
                 begin: FRAME_BEGIN.load(Ordering::Relaxed),
                 end: FRAME_END.load(Ordering::Relaxed),
@@ -341,7 +352,7 @@ fn start() {
                 Step::LostWake(late) => lost_wake(late),
                 Step::Report => report(where_now(look.begin, look.end, look.now), w.reported.map_or(1, |r| r.2), w.woken.is_some()),
                 Step::Recovered => {
-                    crate::log("ui watchdog: the window answers again");
+                    engine::log("ui watchdog: the window answers again");
                     crate::crash_log::start_note("ui watchdog: the window answers again");
                 }
             }
@@ -409,10 +420,10 @@ fn report(at: Where, n: u32, woken: bool) {
     let state = format!("{state}; {}", windows_stack::messages_text());
     let background = if background_window() { " [background window]" } else { "" };
     let head = format!("ui watchdog: the UI thread does not answer ({n}. report){background}: {what}");
-    crate::log(&format!("{head}; {state}"));
+    engine::log(&format!("{head}; {state}"));
     let stack = ui_stack();
     for l in stack.lines() {
-        crate::log(&format!("ui watchdog:   {l}"));
+        engine::log(&format!("ui watchdog:   {l}"));
     }
     crate::crash_log::start_note(&format!("{head}; {state}"));
     crate::crash_log::note_hang(&head, &format!("{state}\n{stack}"));
@@ -428,17 +439,17 @@ fn ui_stack() -> String {
     {
         // `sample` writes every thread with symbols next to the logs (one file per report). It samples for a second
         // and then needs a while for the symbols: not waited for, the watchdog goes on looking
-        let Some((dir, _)) = crate::crash_log::folder() else { return String::new() };
+        let Some((dir, _)) = engine::log::folder() else { return String::new() };
         let file = dir.join(format!("hang-sample-{}.txt", REPORTS.fetch_add(1, Ordering::Relaxed) + 1));
-        let child = std::process::Command::new("/usr/bin/sample")
-            .args([std::process::id().to_string(), "1".into(), "-mayDie".into(), "-file".into()])
+        let child = sysdirs::process::Command::new("/usr/bin/sample")
+            .args([sysdirs::process::id().to_string(), "1".into(), "-mayDie".into(), "-file".into()])
             .arg(&file)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn();
         match child {
             Ok(mut c) => {
-                std::thread::spawn(move || c.wait());
+                sysdirs::thread::spawn(move || c.wait());
                 format!("stack: sample of all threads in {}", file.display())
             }
             Err(e) => format!("stack: sample failed: {e}"),
@@ -585,10 +596,10 @@ mod windows_stack {
 /// that many seconds after the start – checks the report of the watchdog.
 pub fn test_hang(ctx: &egui::Context) {
     static DONE: AtomicBool = AtomicBool::new(false);
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() || DONE.load(Ordering::Relaxed) {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() || DONE.load(Ordering::Relaxed) {
         return;
     }
-    let Some(t) = crate::env::var("GRAINEO_HANG_TEST").ok().and_then(|v| v.parse::<f64>().ok()) else { return };
+    let Some(t) = engine::env::var("GRAINEO_HANG_TEST").ok().and_then(|v| v.parse::<f64>().ok()) else { return };
     if ctx.input(|i| i.time) < t {
         ctx.request_repaint_after(Duration::from_millis(200));
         return;
@@ -614,14 +625,14 @@ pub fn test_hang(ctx: &egui::Context) {
 pub fn test_watchdog(ctx: &egui::Context) {
     static PLAN: std::sync::OnceLock<Vec<(bool, f64)>> = std::sync::OnceLock::new();
     static DONE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return;
     }
     let mut first = false;
     // (minimize?, seconds)
     let plan = PLAN.get_or_init(|| {
         first = true;
-        crate::env::var("GRAINEO_WATCHDOG_TEST")
+        engine::env::var("GRAINEO_WATCHDOG_TEST")
             .unwrap_or_default()
             .split(',')
             .filter_map(|p| {
@@ -635,9 +646,9 @@ pub fn test_watchdog(ctx: &egui::Context) {
         let start = Instant::now() - Duration::from_secs_f64(now.max(0.0));
         let lost: Vec<f64> = plan.iter().filter(|(m, _)| !m).map(|&(_, t)| t).collect();
         if !lost.is_empty() {
-            let _ = std::thread::Builder::new().name("watchdog-test".into()).spawn(move || {
+            let _ = sysdirs::thread::Builder::new().name("watchdog-test".into()).spawn(move || {
                 for t in lost {
-                    std::thread::sleep((start + Duration::from_secs_f64(t)).saturating_duration_since(Instant::now()));
+                    sysdirs::thread::sleep((start + Duration::from_secs_f64(t)).saturating_duration_since(Instant::now()));
                     crate::log(&format!("test: a wake-up gets lost ({t} s)"));
                     DUE.fetch_min(now_ms(), Ordering::Relaxed);
                 }

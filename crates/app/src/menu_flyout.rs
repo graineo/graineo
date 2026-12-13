@@ -8,7 +8,7 @@
 //! the Option key that types characters; F10 only in the Mac test aid). Keys while open: ↑/↓ move in the deepest column, → opens a submenu, ← goes back, ↩/Space activates,
 //! Esc closes. A click outside the columns closes it.
 
-use super::{checked, label, Cmd, Entry, IN_WINDOW_MENU};
+use super::{checked, label, Cmd, Entry, IN_WINDOW_MENU, IN_WINDOW_MENU_END};
 use super::i18n;
 use crate::lr;
 use eframe::egui;
@@ -72,7 +72,7 @@ pub(super) fn take_keys(ctx: &egui::Context) {
     // test aid (with GRAINEO_DATA_DIR): GRAINEO_MENU_FLYOUT_OPEN="4,17" opens the menu once at this path of rows
     if !s.test_opened {
         s.test_opened = true;
-        if let (Some(_), Ok(p)) = (crate::env::var_os("GRAINEO_DATA_DIR"), crate::env::var("GRAINEO_MENU_FLYOUT_OPEN")) {
+        if let (Some(_), Ok(p)) = (engine::env::var_os("GRAINEO_DATA_DIR"), engine::env::var("GRAINEO_MENU_FLYOUT_OPEN")) {
             s.open = true;
             s.path = p.split(',').filter_map(|n| n.trim().parse().ok()).collect();
         }
@@ -109,32 +109,92 @@ pub(super) fn take_clicked(ctx: &egui::Context) -> Vec<Cmd> {
 enum Row<'a> {
     Entry(&'a Entry),
     Main(usize),
+    /// folder n of "Zuletzt angesehen" (`recent_folders.rs`)
+    Recent(usize),
+    ClearRecent,
 }
 
+/// The rows of column `level` for the highlighted rows `path` of the columns before it. Every level is resolved
+/// through the shown (filtered) rows, so a hidden entry never shifts what a highlighted index means.
 fn column_rows(level: usize, path: &[usize]) -> Vec<Row<'static>> {
-    if level == 0 {
-        return (0..IN_WINDOW_MENU.len()).map(Row::Main).collect();
-    }
-    let mut entries: &'static [Entry] = IN_WINDOW_MENU[path[0]].1;
-    for &i in &path[1..level] {
-        match &entries[i] {
-            Entry::Sub(_, sub) => entries = sub,
+    let mut rows = main_rows();
+    for l in 0..level {
+        let Some(row) = path.get(l).and_then(|&i| rows.get(i)) else { return Vec::new() };
+        rows = match row {
+            Row::Main(m) => entry_rows(IN_WINDOW_MENU[*m].1),
+            Row::Entry(Entry::Sub(_, sub)) => entry_rows(sub),
+            Row::Entry(Entry::Recent) => recent_rows(),
             _ => return Vec::new(),
-        }
+        };
     }
-    entries.iter().filter(|e| visible(e)).map(Row::Entry).collect()
+    rows
+}
+
+/// The main menus that have something to show (the browser has no library menu and no window menu), then the
+/// visible direct commands of [`IN_WINDOW_MENU_END`] below a rule.
+fn main_rows() -> Vec<Row<'static>> {
+    let mut rows: Vec<Row<'static>> = (0..IN_WINDOW_MENU.len()).filter(|&m| !entry_rows(IN_WINDOW_MENU[m].1).is_empty()).map(Row::Main).collect();
+    let end = entry_rows(IN_WINDOW_MENU_END);
+    if !end.is_empty() {
+        rows.push(Row::Entry(&Entry::Separator));
+        rows.extend(end);
+    }
+    rows
+}
+
+/// The visible entries of a menu, without a separator at either end or next to another one (where hidden entries
+/// left a group empty).
+fn entry_rows(entries: &'static [Entry]) -> Vec<Row<'static>> {
+    let mut out: Vec<Row<'static>> = Vec::new();
+    for e in entries.iter().filter(|e| visible(e)) {
+        let sep = matches!(e, Entry::Separator);
+        if sep && out.last().is_none_or(|r| matches!(r, Row::Entry(Entry::Separator))) {
+            continue;
+        }
+        out.push(Row::Entry(e));
+    }
+    if out.last().is_some_and(|r| matches!(r, Row::Entry(Entry::Separator))) {
+        out.pop();
+    }
+    out
+}
+
+/// The folders of "Zuletzt angesehen", a rule and "Liste leeren".
+fn recent_rows() -> Vec<Row<'static>> {
+    let mut rows: Vec<Row<'static>> = (0..crate::recent_folders::entries().len()).map(Row::Recent).collect();
+    rows.push(Row::Entry(&Entry::Separator));
+    rows.push(Row::ClearRecent);
+    rows
 }
 
 fn visible(e: &Entry) -> bool {
-    !matches!(e, Entry::Action(Cmd::Support) if !crate::support::enabled())
+    match e {
+        // nothing viewed yet (and never in the browser): no empty submenu
+        Entry::Recent => !crate::recent_folders::entries().is_empty(),
+        Entry::Action(Cmd::Support) => crate::support::enabled(),
+        Entry::Action(Cmd::ClearBrowserData) => crate::browser::ACTIVE,
+        // the browser's own: its window, its tab
+        Entry::Minimize | Entry::Maximize => !crate::browser::ACTIVE,
+        Entry::Action(c) | Entry::Check(c) => !crate::browser::hidden(*c),
+        _ => true,
+    }
 }
 
 fn selectable(r: &Row) -> bool {
     !matches!(r, Row::Entry(Entry::Separator))
 }
 
+/// A desktop function in the browser: shown greyed, its reason as tooltip, a click does nothing (`browser.rs`).
+fn greyed(r: &Row) -> bool {
+    match r {
+        Row::Recent(i) => crate::recent_folders::entries().get(*i).is_some_and(|p| !crate::recent_folders::known_reachable(p)),
+        Row::Entry(Entry::Action(c) | Entry::Check(c)) => crate::browser::desktop_only(*c),
+        _ => false,
+    }
+}
+
 fn has_sub(r: &Row) -> bool {
-    matches!(r, Row::Main(_) | Row::Entry(Entry::Sub(..)))
+    matches!(r, Row::Main(_) | Row::Entry(Entry::Sub(..) | Entry::Recent))
 }
 
 fn row_h(r: &Row) -> f32 {
@@ -224,7 +284,8 @@ fn flyout(ctx: &egui::Context, button: egui::Rect, s: &mut State) {
             break;
         }
         let highlight = s.path.get(level).copied();
-        let sel_top = column(ctx, level, &rows, at, highlight, s, &mut rects, &mut clicked);
+        let parent = level.checked_sub(1).map(|l| rects[l]);
+        let sel_top = column(ctx, level, &rows, at, parent, highlight, s, &mut rects, &mut clicked);
         let Some(h) = highlight else { break };
         if !rows.get(h).is_some_and(has_sub) || level + 1 > s.path.len() {
             break;
@@ -242,8 +303,26 @@ fn flyout(ctx: &egui::Context, button: egui::Rect, s: &mut State) {
     }
     if let Some(level) = activate {
         let rows = column_rows(level, &s.path);
-        if let Some(Row::Entry(e)) = rows.get(s.path[level]) {
-            activate_entry(ctx, e, &mut s.clicked);
+        match rows.get(s.path[level]) {
+            Some(Row::Recent(i)) => {
+                s.clicked.push(Cmd::OpenRecent(*i as u8));
+                s.open = false;
+                ctx.request_repaint();
+                return;
+            }
+            Some(Row::ClearRecent) => {
+                s.clicked.push(Cmd::ClearRecent);
+                s.open = false;
+                ctx.request_repaint();
+                return;
+            }
+            _ => {}
+        }
+        if let Some(row @ Row::Entry(e)) = rows.get(s.path[level]) {
+            // (a greyed window entry does nothing; greyed commands still go out: the app says why in the status line)
+            if !matches!(row, Row::Entry(Entry::Minimize | Entry::Maximize)) || !greyed(row) {
+                activate_entry(ctx, e, &mut s.clicked);
+            }
             s.open = false;
             return;
         }
@@ -255,14 +334,19 @@ fn flyout(ctx: &egui::Context, button: egui::Rect, s: &mut State) {
     }
 }
 
-/// One column at `at` (clamped to the window), the `highlight` row filled; returns the top of that row.
+/// One column at `at` (clamped to the window; a submenu that does not fit right of its `parent` column opens to its
+/// left), the `highlight` row filled; returns the top of that row.
 #[allow(clippy::too_many_arguments)]
-fn column(ctx: &egui::Context, level: usize, rows: &[Row], at: egui::Pos2, highlight: Option<usize>, s: &mut State, rects: &mut Vec<egui::Rect>, clicked: &mut Option<(usize, usize)>) -> Option<f32> {
+fn column(ctx: &egui::Context, level: usize, rows: &[Row], at: egui::Pos2, parent: Option<egui::Rect>, highlight: Option<usize>, s: &mut State, rects: &mut Vec<egui::Rect>, clicked: &mut Option<(usize, usize)>) -> Option<f32> {
     let screen = ctx.content_rect();
-    let w = if level == 0 { MAIN_W } else { SUB_W };
+    let w = column_width(ctx, level, rows, screen.width());
     let h: f32 = rows.iter().map(row_h).sum::<f32>() + 2.0 * PAD;
     let y = at.y.min(screen.bottom() - h - 4.0).max(screen.top() + 4.0);
-    let x = at.x.min(screen.right() - w - 4.0).max(screen.left());
+    let mut x = at.x;
+    if let Some(p) = parent.filter(|_| x + w > screen.right() - 4.0) {
+        x = p.left() + 2.0 - w;
+    }
+    let x = x.min(screen.right() - w - 4.0).max(screen.left());
     let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
     rects.push(rect);
     let mut sel_top = None;
@@ -284,25 +368,50 @@ fn column(ctx: &egui::Context, level: usize, rows: &[Row], at: egui::Pos2, highl
                     s.path.push(i);
                     ui.ctx().request_repaint();
                 }
-                if resp.clicked() {
+                // a folder of "Zuletzt angesehen": the whole path, or why it is greyed; a click on a greyed folder
+                // still goes out (the app says the drive is not connected)
+                let recent = matches!(row, Row::Recent(_));
+                if let Row::Recent(i) = row {
+                    if let Some(p) = crate::recent_folders::entries().get(*i) {
+                        let path = crate::recent_folders::short_path(p);
+                        let tip = if greyed(row) { format!("{} · {path}", crate::recent_folders::offline_tip()) } else { path };
+                        lr::hover_tip(ui, &resp, &tip);
+                    }
+                } else if greyed(row) {
+                    lr::hover_tip(ui, &resp, crate::tr(crate::browser::UNAVAILABLE));
+                }
+                if resp.clicked() && (recent || !greyed(row)) {
                     *clicked = Some((level, i));
                 }
                 if highlight == Some(i) {
                     sel_top = Some(r.top());
                     ui.painter().rect_filled(r.shrink2(egui::vec2(4.0, 0.0)), lr::RADIUS_INNER, lr::HOVER_FILL());
                 }
-                paint_row(ui, r, row);
+                if let Some(full) = paint_row(ui, r, row) {
+                    // only in a very narrow window: the shortened title in full under the row
+                    if !greyed(row) {
+                        lr::hover_tip(ui, &resp, &full);
+                    }
+                    crate::ui_overlap::clipped_text(&format!("menu row \"{full}\""));
+                }
             }
         });
     });
     sel_top
 }
 
-fn paint_row(ui: &egui::Ui, r: egui::Rect, row: &Row) {
-    let p = ui.painter();
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let x0 = r.left() + 14.0;
-    let (title, keys, check) = match row {
+/// Left edge of a row to the start of its title (the check mark stands in the margin before it).
+const TITLE_X: f32 = 20.0;
+/// Right edge of a row to the end of its shortcut.
+const KEYS_RIGHT: f32 = 14.0;
+/// Least gap between a title and its shortcut.
+const KEYS_GAP: f32 = 24.0;
+/// Right edge of a row to the start of the space a title may use beside the submenu caret.
+const CARET_SPACE: f32 = 32.0;
+
+/// Title, shortcut, check state and submenu mark of a row (`None` for a separator): one source for measuring and painting.
+fn row_text(row: &Row) -> Option<(String, String, Option<bool>)> {
+    Some(match row {
         Row::Main(i) => (i18n::text(IN_WINDOW_MENU[*i].0).to_string(), String::new(), None),
         Row::Entry(Entry::Action(cmd)) => {
             let (t, k) = label(*cmd);
@@ -313,21 +422,77 @@ fn paint_row(ui: &egui::Ui, r: egui::Rect, row: &Row) {
             (t, k, Some(checked(*cmd)))
         }
         Row::Entry(Entry::Sub(key, _)) => (i18n::text(*key).to_string(), String::new(), None),
+        Row::Entry(Entry::Recent) => (i18n::text(i18n::Text::MenuRecent).to_string(), String::new(), None),
+        Row::Recent(i) => (crate::recent_folders::entries().get(*i).map(|p| crate::recent_folders::name(p)).unwrap_or_default(), String::new(), None),
+        Row::ClearRecent => (i18n::text(i18n::Text::MenuClearRecent).to_string(), String::new(), None),
         Row::Entry(Entry::Minimize) => (i18n::text(i18n::Text::NativeMinimize).to_string(), String::new(), None),
         Row::Entry(Entry::Maximize) => (i18n::text(i18n::Text::NativeZoom).to_string(), String::new(), None),
-        Row::Entry(Entry::Separator) => return,
-    };
-    // the check mark stands in the left margin, so checked and plain entries keep one text edge
-    let text_x = x0 + 4.0;
-    if check == Some(true) {
-        p.text(egui::pos2(r.left() + 6.0, r.center().y), egui::Align2::LEFT_CENTER, lr::Icon::Check.glyph(), lr::icon_font(13.0), lr::TEXT());
+        Row::Entry(Entry::Separator) => return None,
+    })
+}
+
+/// Space a row needs beside its title: shortcut with gap and margin, the submenu caret, or only the margin.
+fn beside_title(sub: bool, keys_w: f32) -> f32 {
+    if sub {
+        CARET_SPACE
+    } else if keys_w > 0.0 {
+        KEYS_GAP + keys_w + KEYS_RIGHT
+    } else {
+        KEYS_RIGHT
     }
-    p.text(egui::pos2(text_x, r.center().y), egui::Align2::LEFT_CENTER, title, font.clone(), lr::TEXT());
-    if has_sub(row) {
+}
+
+fn text_width(ctx: &egui::Context, text: &str) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let font = egui::TextStyle::Button.resolve(&ctx.global_style());
+    ctx.fonts_mut(|f| f.layout_no_wrap(text.to_string(), font, lr::TEXT()).size().x)
+}
+
+/// Width of a column: the widest row as measured in the current language, font and shortcut spelling (title, gap,
+/// shortcut or caret, margins as [`paint_row`]), at least the usual width, at most about two thirds of the window (but never less
+/// than the usual width while the window allows it). Wider rows are shortened by [`paint_row`].
+fn column_width(ctx: &egui::Context, level: usize, rows: &[Row], window_w: f32) -> f32 {
+    let base = if level == 0 { MAIN_W } else { SUB_W };
+    let widest = rows
+        .iter()
+        .filter_map(|r| row_text(r).map(|(t, k, _)| TITLE_X + text_width(ctx, &t) + beside_title(has_sub(r), text_width(ctx, &k))))
+        .fold(0.0, f32::max);
+    fit_width(base, widest, window_w)
+}
+
+/// [`column_width`] without the measuring.
+fn fit_width(base: f32, widest: f32, window_w: f32) -> f32 {
+    let max = (window_w * 0.65).max(base).min(window_w - 8.0).max(60.0);
+    base.max(widest.ceil()).min(max)
+}
+
+/// Paint one row; returns the full title if it had to be shortened with "…" to fit (window too narrow).
+fn paint_row(ui: &egui::Ui, r: egui::Rect, row: &Row) -> Option<String> {
+    let (title, keys, check) = row_text(row)?;
+    let p = ui.painter();
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    if check == Some(true) {
+        p.text(egui::pos2(r.left() + 4.0, r.center().y), egui::Align2::LEFT_CENTER, lr::Icon::Check.glyph(), lr::icon_font(13.0), lr::TEXT());
+    }
+    // a desktop function in the browser: title and keys in the colour of a control that cannot act (clearly apart
+    // from the dim keys of the rows that work)
+    let (color, key_color) = if greyed(row) { (lr::CELL_DISABLED(), lr::CELL_DISABLED()) } else { (lr::TEXT(), lr::TEXT_DIM()) };
+    let sub = has_sub(row);
+    let keys_w = if sub { 0.0 } else { text_width(ui.ctx(), &keys) };
+    let room = (r.width() - TITLE_X - beside_title(sub, keys_w)).max(0.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(title.clone(), font.clone(), color);
+    job.wrap = egui::text::TextWrapping { max_width: room, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
+    let shortened = galley.elided;
+    p.galley(egui::pos2(r.left() + TITLE_X, r.center().y - galley.size().y / 2.0), galley, color);
+    if sub {
         p.text(egui::pos2(r.right() - 12.0, r.center().y), egui::Align2::RIGHT_CENTER, lr::Icon::CaretRight.glyph(), lr::icon_font(13.0), lr::TEXT_DIM());
     } else if !keys.is_empty() {
-        p.text(egui::pos2(r.right() - 14.0, r.center().y), egui::Align2::RIGHT_CENTER, keys, font, lr::TEXT_DIM());
+        p.text(egui::pos2(r.right() - KEYS_RIGHT, r.center().y), egui::Align2::RIGHT_CENTER, keys, font, key_color);
     }
+    shortened.then_some(title)
 }
 
 fn activate_entry(ctx: &egui::Context, e: &Entry, clicked: &mut Vec<Cmd>) {
@@ -338,7 +503,109 @@ fn activate_entry(ctx: &egui::Context, e: &Entry, clicked: &mut Vec<Cmd>) {
             let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
         }
-        Entry::Sub(..) | Entry::Separator => {}
+        Entry::Sub(..) | Entry::Recent | Entry::Separator => {}
     }
     ctx.request_repaint();
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+
+    /// On the desktop every main menu shows, no separator stands at an end or next to another one, and the rows of a
+    /// submenu are found through the shown rows of the columns before it.
+    #[test]
+    fn rows_without_dangling_separators() {
+        let main = column_rows(0, &[]);
+        assert_eq!(main.iter().filter(|r| matches!(r, Row::Main(_))).count(), IN_WINDOW_MENU.len());
+        for m in 0..IN_WINDOW_MENU.len() {
+            let rows = column_rows(1, &[m]);
+            assert!(!rows.is_empty());
+            assert!(!matches!(rows.first(), Some(Row::Entry(Entry::Separator))) && !matches!(rows.last(), Some(Row::Entry(Entry::Separator))));
+            assert!(rows.windows(2).all(|w| !(matches!(w[0], Row::Entry(Entry::Separator)) && matches!(w[1], Row::Entry(Entry::Separator)))));
+            if let Some(sub) = rows.iter().position(|r| matches!(r, Row::Entry(Entry::Sub(..)))) {
+                assert!(!column_rows(2, &[m, sub]).is_empty(), "submenu of menu {m}");
+            }
+        }
+    }
+    /// Quit stands exactly once in the whole menu: as the last row of the main column, below a rule, without submenu.
+    #[test]
+    fn quit_once_last_in_main_column() {
+        fn count(entries: &[Entry]) -> usize {
+            entries
+                .iter()
+                .map(|e| match e {
+                    Entry::Action(Cmd::Quit) => 1,
+                    Entry::Sub(_, sub) => count(sub),
+                    _ => 0,
+                })
+                .sum()
+        }
+        let total = IN_WINDOW_MENU.iter().map(|(_, e)| count(e)).sum::<usize>() + count(IN_WINDOW_MENU_END);
+        assert_eq!(total, 1);
+        let main = column_rows(0, &[]);
+        let n = main.len();
+        assert!(matches!(main[n - 1], Row::Entry(Entry::Action(Cmd::Quit))));
+        assert!(!has_sub(&main[n - 1]));
+        assert!(matches!(main[n - 2], Row::Entry(Entry::Separator)));
+        assert!(matches!(main[n - 3], Row::Main(m) if m == IN_WINDOW_MENU.len() - 1));
+    }
+
+    /// Every column (main menus, each menu, each submenu) fits its widest row in every language, with the macOS and
+    /// the Windows spelling of the shortcuts, at the usual window width at 100, 150 and 200 % interface size: no title
+    /// is shortened and none runs into its shortcut.
+    #[test]
+    fn every_column_fits_its_rows() {
+        use crate::menu::i18n::{locale::TestLanguage, Language};
+        let ctx = egui::Context::default();
+        crate::lr::apply_theme(&ctx);
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1512.0, 900.0))), ..Default::default() };
+        let _ = crate::ui_test::run(&ctx, input, |_| {});
+        let mut columns: Vec<(usize, Vec<usize>)> = vec![(0, vec![])];
+        for m in 0..column_rows(0, &[]).len() {
+            let rows = column_rows(1, &[m]);
+            if rows.is_empty() {
+                continue;
+            }
+            columns.push((1, vec![m]));
+            for (i, r) in rows.iter().enumerate() {
+                if matches!(r, Row::Entry(Entry::Sub(..))) {
+                    columns.push((2, vec![m, i]));
+                }
+            }
+        }
+        let mut worst = Vec::new();
+        for language in Language::ALL {
+            let _l = TestLanguage::set(language);
+            for pc in [false, true] {
+                crate::shortcuts::PC_KEYS_TEST.with(|c| c.set(pc));
+                for (level, path) in &columns {
+                    let rows = column_rows(*level, path);
+                    let widest = rows
+                        .iter()
+                        .filter_map(|r| row_text(r).map(|(t, k, _)| (t.clone(), TITLE_X + text_width(&ctx, &t) + beside_title(has_sub(r), text_width(&ctx, &k)))))
+                        .fold((String::new(), 0.0f32), |a, b| if b.1 > a.1 { b } else { a });
+                    for scale in [1.0, 1.5, 2.0] {
+                        let window = 1512.0 / scale;
+                        let w = column_width(&ctx, *level, &rows, window);
+                        if widest.1.ceil() > w {
+                            worst.push(format!("{language:?} pc={pc} {scale}x {path:?}: \"{}\" needs {:.0} > {w:.0}", widest.0, widest.1));
+                        }
+                    }
+                }
+            }
+            crate::shortcuts::PC_KEYS_TEST.with(|c| c.set(false));
+        }
+        assert!(worst.is_empty(), "shortened rows:\n{}", worst.join("\n"));
+    }
+
+    /// The width follows the widest row, never below the usual width, and stays within two thirds of the window.
+    #[test]
+    fn width_rule() {
+        assert_eq!(fit_width(280.0, 200.0, 1512.0), 280.0);
+        assert_eq!(fit_width(280.0, 410.4, 1512.0), 411.0);
+        assert_eq!(fit_width(280.0, 1200.0, 1512.0), 1512.0 * 0.65);
+        assert_eq!(fit_width(280.0, 900.0, 400.0), 280.0);
+        assert_eq!(fit_width(280.0, 900.0, 200.0), 192.0);
+    }
 }

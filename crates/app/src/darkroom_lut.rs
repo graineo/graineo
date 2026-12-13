@@ -1,5 +1,6 @@
 //! Explicit LUT export, only after the user's choice in the save dialog.
-use crate::{dialog, film_profiles_ui::SavedLook, jobs::Job, App};
+use engine::jobs::Job;
+use crate::{dialog, film_profiles_ui::SavedLook, App};
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -43,7 +44,7 @@ impl Lut {
                 self.saved = Some(path);
             }
             (Ok(()), None) => self.message.clear(),
-            (Err(e), _) => self.message = crate::trf!("LUT konnte nicht gespeichert werden: {e}", e = e),
+            (Err(e), _) => self.message = crate::trf!("LUT konnte nicht gespeichert werden: {e}", e = crate::tr(&e)),
         }
     }
 }
@@ -67,8 +68,8 @@ impl App {
         if s.film.is_active() {
             return Ok(());
         }
-        match &c.loaded.previews.foreign {
-            Some(doc) if doc.look_exportable(s) => Ok(()),
+        match &c.loaded.facts {
+            Some(f) if f.look_exportable(s) => Ok(()),
             Some(_) => Err("Kein Look gewählt"),
             None => Err("Nur für Filme und Looks von RAW-Fotos"),
         }
@@ -81,7 +82,7 @@ impl App {
         let Some(c) = &self.current else { return };
         self.darkroom.lut.name = crate::film_look::current_look_name(
             &self.entries[c.index].settings,
-            c.loaded.previews.foreign.as_deref(),
+            c.loaded.facts.as_ref(),
             &c.loaded.camera_mode,
         );
         self.darkroom.lut.look = true;
@@ -99,10 +100,10 @@ impl App {
         if let Some(path) = crate::file_dialog::fetch_one("dk-lut-speichern") {
             let path = with_cube_extension(path);
             let name = self.darkroom.lut.name.clone();
-            let current = self.current.as_ref().and_then(|c| self.entries.get(c.index).map(|e| (e.settings.clone(), c.loaded.previews.foreign.clone())));
+            let current = self.current.as_ref().and_then(|c| self.entries.get(c.index).map(|e| (e.settings.clone(), c.loaded.facts.is_some().then(|| c.loaded.doc()))));
             let job = match current {
                 // look of a RAW photo (a film is exported like in the darkroom)
-                Some((settings, Some(doc))) if self.darkroom.lut.look && !settings.film.is_active() => Some(Job::ExportLookLut { doc, settings, name, path }),
+                Some((settings, Some(id))) if self.darkroom.lut.look && !settings.film.is_active() => Some(Job::ExportLookLut { id, settings, name, path }),
                 Some((settings, _)) => Some(Job::ExportLut { settings: settings.film, name, path }),
                 None => None,
             };
@@ -184,7 +185,7 @@ impl App {
                     None => {}
                 }
             },
-            dialog::Buttons { cancel: "", primary: Some(("Fertig", dialog::Style::Normal, true)) },
+            dialog::Buttons { cancel: "", primary: Some(("Fertig", dialog::Style::Normal, true)), enter: dialog::Enter::Auto },
             Some(crate::system::show_label()),
         );
         let answer = test_press(ctx, answer, "done", state != Some(SavedLook::Adding));
@@ -202,10 +203,10 @@ impl App {
 /// Test hook (only with GRAINEO_DATA_DIR): `GRAINEO_LUT_TEST="save@2,done@3"` presses "Speichern …" / "Fertig" so many
 /// seconds after that step first showed (with `GRAINEO_FILE_DIALOG_RESULT` the whole way runs without a mouse).
 fn test_press(ctx: &egui::Context, answer: dialog::Answer, step: &str, can: bool) -> dialog::Answer {
-    if answer != dialog::Answer::Open || !can || crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    if answer != dialog::Answer::Open || !can || engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return answer;
     }
-    let Ok(spec) = crate::env::var("GRAINEO_LUT_TEST") else { return answer };
+    let Ok(spec) = engine::env::var("GRAINEO_LUT_TEST") else { return answer };
     let Some(after) = spec.split(',').filter_map(|p| p.trim().split_once('@')).find(|(k, _)| *k == step).and_then(|(_, t)| t.parse::<f64>().ok()) else { return answer };
     let id = egui::Id::unique(("lut-test", step));
     let now = ctx.input(|i| i.time);
@@ -213,7 +214,7 @@ fn test_press(ctx: &egui::Context, answer: dialog::Answer, step: &str, can: bool
     ctx.request_repaint_after(std::time::Duration::from_millis(200));
     if now - start >= after {
         ctx.data_mut(|d| d.remove::<f64>(id));
-        crate::log(&format!("lut test: {step}"));
+        engine::log(&format!("lut test: {step}"));
         dialog::Answer::Primary
     } else {
         answer

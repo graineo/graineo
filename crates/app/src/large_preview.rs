@@ -13,7 +13,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use develop::{Settings, View};
 
@@ -62,8 +63,8 @@ pub fn schedule(file: i64, path: &Path, settings: &Settings, fingerprint: u64, o
         return;
     }
     // why it is developed again (measurements: the same photo should not be developed twice with the same settings)
-    if crate::env::var_os("GRAINEO_LOG").is_some() {
-        crate::log(&format!("large preview scheduled {}: developed {developed}, fingerprint {} → {fingerprint:016x}", path.display(), stored_fp.map_or("none".into(), |v| format!("{v:016x}"))));
+    if engine::env::var_os("GRAINEO_LOG").is_some() {
+        engine::log(&format!("large preview scheduled {}: developed {developed}, fingerprint {} → {fingerprint:016x}", path.display(), stored_fp.map_or("none".into(), |v| format!("{v:016x}"))));
     }
     let (m, cv) = queue();
     let mut q = m.lock().unwrap();
@@ -73,7 +74,7 @@ pub fn schedule(file: i64, path: &Path, settings: &Settings, fingerprint: u64, o
     q.pending.insert(file, Pending { path: path.to_path_buf(), settings: settings.clone(), fingerprint, due: Instant::now() + DELAY, generation });
     if !q.started {
         q.started = true;
-        std::thread::Builder::new().name("large-preview".into()).spawn(worker).ok();
+        sysdirs::thread::Builder::new().name("large-preview".into()).spawn(worker).ok();
     }
     cv.notify_all();
 }
@@ -109,12 +110,12 @@ fn worker() {
         };
         let (file, p) = job;
         // while the user is paging through images, opening them has priority (processor and NAS)
-        crate::jobs::wait_for_foreground(Duration::from_secs(10));
+        pools::foreground::wait(Duration::from_secs(10));
         let level = library::preview::large();
         let t = Instant::now();
         // on the background threads (their priority follows the user's activity, see `offline_priority`)
         offline_priority();
-        let result = library::platform::background_run(|| render(&p.path, &p.settings, level));
+        let result = pools::platform::background_run(|| render(&p.path, &p.settings, level));
         let mut q = m.lock().unwrap();
         // overtaken by a newer edit: discard (the newer job is already waiting)
         if q.newest.get(&file) != Some(&p.generation) {
@@ -129,13 +130,13 @@ fn worker() {
                 let img = library::preview::downscale(img, level_now);
                 if library::preview::write_developed(file, level_now, &img) {
                     crate::browse::set_large(&p.path, level_now, p.fingerprint);
-                    crate::log(&format!("large preview {}: {}×{} in {:.1} s", p.path.display(), img.width(), img.height(), t.elapsed().as_secs_f32()));
+                    engine::log(&format!("large preview {}: {}×{} in {:.1} s", p.path.display(), img.width(), img.height(), t.elapsed().as_secs_f32()));
                     m.lock().unwrap().finished.push(file);
                 }
             }
             Err(e) => {
                 drop(q);
-                crate::log(&format!("large preview {}: {e}", p.path.display()));
+                engine::log(&format!("large preview {}: {e}", p.path.display()));
             }
         }
     }
@@ -143,14 +144,14 @@ fn worker() {
 
 /// Develop at full resolution (with crop and rotation, without darkroom border) and reduce to `level`.
 pub fn render(path: &Path, settings: &Settings, level: u32) -> Result<image::RgbImage, String> {
-    use crate::image_kind::ImageKind;
+    use engine::image_kind::ImageKind;
     // Apple Photos, cropped or rotated there: develop Apple's current version (as shown everywhere)
     let current = library::apple_photos::current_version(path);
     let path = current.as_deref().unwrap_or(path);
     if library::apple_photos::in_photos_library(path) && !path.is_file() {
         return Err(crate::tr("Original nur in iCloud").into());
     }
-    match crate::image_kind::of(path) {
+    match engine::image_kind::of(path) {
         ImageKind::Other => Err(crate::tr("lässt sich nicht entwickeln").into()),
         ImageKind::Foveon => render_foveon(path, settings, level),
         ImageKind::Raw | ImageKind::Done => {
@@ -166,14 +167,14 @@ pub fn render(path: &Path, settings: &Settings, level: u32) -> Result<image::Rgb
 /// Develop at full resolution in the mask space (sensor orientation, after lens correction, before crop, rotation and
 /// perspective; for bitmap masks), with the photo's camera orientation in quarter turns.
 pub fn render_mask_space(path: &Path, settings: &Settings) -> Result<(develop::Rgb16, u8), String> {
-    use crate::image_kind::ImageKind;
+    use engine::image_kind::ImageKind;
     let current = library::apple_photos::current_version(path);
     let path = current.as_deref().unwrap_or(path);
     if library::apple_photos::in_photos_library(path) && !path.is_file() {
         return Err(crate::tr("Original nur in iCloud").into());
     }
     let s = for_render(settings)?;
-    match crate::image_kind::of(path) {
+    match engine::image_kind::of(path) {
         ImageKind::Other => Err(crate::tr("lässt sich nicht entwickeln").into()),
         ImageKind::Foveon => {
             let mut session = develop::Session::open_for(path, settings).map_err(|e| e.to_string())?;
@@ -189,7 +190,7 @@ pub fn render_mask_space(path: &Path, settings: &Settings) -> Result<(develop::R
 }
 
 fn for_render(settings: &Settings) -> Result<Settings, String> {
-    let s = crate::darkroom_border::without_border(Settings { view: View::Developed, ..settings.clone() });
+    let s = engine::output::without_border(Settings { view: View::Developed, ..settings.clone() });
     rawdev::film_profiles::for_export(&s, true)
 }
 
@@ -234,10 +235,10 @@ pub struct OfflineTimes {
 /// [`render_offline`] with the times of its steps. Waits before it starts and between the steps while the user is
 /// paging or an image is being opened (an offline copy otherwise ran on during paging and took processor and NAS).
 pub fn render_offline_timed(path: &Path, level: u32) -> (Result<image::RgbImage, String>, OfflineTimes) {
-    use crate::image_kind::ImageKind;
+    use engine::image_kind::ImageKind;
     let times = Mutex::new(OfflineTimes::default());
     let wait = || {
-        let w = crate::jobs::wait_for_foreground(Duration::from_secs(10)).as_secs_f32();
+        let w = pools::foreground::wait(Duration::from_secs(10)).as_secs_f32();
         times.lock().unwrap().waited += w;
         // the user may have started or stopped working meanwhile
         offline_priority();
@@ -250,8 +251,8 @@ pub fn render_offline_timed(path: &Path, level: u32) -> (Result<image::RgbImage,
     pools::set_intent(pools::Intent::Idle);
     wait();
     offline_priority();
-    let result = match crate::image_kind::of(path) {
-        ImageKind::Foveon => library::platform::background_run(|| {
+    let result = match engine::image_kind::of(path) {
+        ImageKind::Foveon => pools::platform::background_run(|| {
             let own = crate::sidecar::own_settings(path);
             render_foveon(path, &own.unwrap_or_default(), level)
         }),
@@ -264,7 +265,7 @@ pub fn render_offline_timed(path: &Path, level: u32) -> (Result<image::RgbImage,
             };
             // own settings first: they name the engine of the raw stage (graineo, Apple)
             let (own, _, stored) = crate::raw_app::load_settings(path, None);
-            let doc = library::platform::background_run(|| rawdev::RawDoc::open_for(path, &own, &keep_going));
+            let doc = pools::platform::background_run(|| rawdev::RawDoc::open_for(path, &own, &keep_going));
             let mut doc = doc?.ok_or("abgebrochen")?;
             // orientation as on opening (also rotated by hand in Lightroom), before initial values and crop
             rawdev::lightroom::apply_orientation(&mut doc);
@@ -275,12 +276,12 @@ pub fn render_offline_timed(path: &Path, level: u32) -> (Result<image::RgbImage,
             }
             wait();
             let t = Instant::now();
-            let img = library::platform::background_run(|| render_doc(&doc, &s, level))?;
+            let img = pools::platform::background_run(|| render_doc(&doc, &s, level))?;
             times.lock().unwrap().develop = t.elapsed().as_secs_f32();
             // fingerprint of what it shows; not with Upright from Lightroom (the app straightens with its own
             // detection on opening, the copy here does not – they would differ)
             if stored || s.raw.upright_from_lr.is_none() {
-                crate::browse::set_large(path, level, if stored { crate::browse::settings_fp(&s) } else { crate::browse::standard() });
+                crate::browse::set_large(path, level, if stored { engine::fingerprint::settings_fp(&s) } else { crate::browse::standard() });
             }
             Ok(img)
         })(),
@@ -291,16 +292,16 @@ pub fn render_offline_timed(path: &Path, level: u32) -> (Result<image::RgbImage,
 }
 
 /// Priority of the calling thread (reading and decoding before the parallel part, one thread): while the user works
-/// the lowest one; when nothing happens ([`crate::jobs::idle`]) "utility" – macOS throttles the disk and network
+/// the lowest one; when nothing happens ([`pools::foreground::idle`]) "utility" – macOS throttles the disk and network
 /// access of background threads so much that reading one RAW took minutes. That is at most one core outside the
 /// efficiency cores; the parallel development stays in the background pool.
 fn offline_priority() {
-    use library::platform::{set_priority, Priority};
-    set_priority(if crate::jobs::idle() { Priority::Utility } else { Priority::Background });
+    use pools::platform::{set_priority, Priority};
+    set_priority(if pools::foreground::idle() { Priority::Utility } else { Priority::Background });
 }
 
 fn lower_priority() {
-    library::platform::background_priority();
+    pools::platform::background_priority();
     pools::set_intent(pools::Intent::Idle);
 }
 
@@ -310,12 +311,12 @@ mod tests {
     #[test]
     fn renders_the_large_level_from_the_raw() {
         // GRAINEO_TEST_RAW points to a RAW elsewhere (testbilder/ is not part of the repository)
-        let p = crate::env::var_os("GRAINEO_TEST_RAW").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testbilder/signature-edits/01-P1060804.dng"));
+        let p = engine::env::var_os("GRAINEO_TEST_RAW").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testbilder/signature-edits/01-P1060804.dng"));
         if !p.exists() {
             eprintln!("skipped: {} missing", p.display());
             return;
         }
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let img = super::render(&p, &develop::Settings::default(), 2560).expect("render");
         eprintln!("large preview {}×{} in {:.2} s", img.width(), img.height(), t.elapsed().as_secs_f32());
         assert_eq!(img.width().max(img.height()), 2560);
@@ -328,17 +329,17 @@ mod tests {
     /// `GRAINEO_TEST_OFFLINE` (separated by `;`, only read). Skipped without it. Prints the size of the camera JPEG.
     #[test]
     fn offline_copy_times() {
-        let Ok(list) = crate::env::var("GRAINEO_TEST_OFFLINE") else {
+        let Ok(list) = engine::env::var("GRAINEO_TEST_OFFLINE") else {
             eprintln!("skipped: GRAINEO_TEST_OFFLINE not set");
             return;
         };
-        let level: u32 = crate::env::var("GRAINEO_TEST_OFFLINE_LEVEL").ok().and_then(|v| v.parse().ok()).unwrap_or(2560);
+        let level: u32 = engine::env::var("GRAINEO_TEST_OFFLINE_LEVEL").ok().and_then(|v| v.parse().ok()).unwrap_or(2560);
         for p in list.split(';').map(std::path::PathBuf::from) {
             let name = p.file_name().unwrap().to_string_lossy().to_string();
             let format = library::format_from_extension(&name).unwrap_or("").to_string();
             let camera = library::preview::load(&p, &format, level).map(|(i, _)| i.width().max(i.height())).unwrap_or(0);
             for round in 0..2 {
-                let t = std::time::Instant::now();
+                let t = sysdirs::clock::Instant::now();
                 let img = if library::preview::develops(&format) || library::is_raw(&format) {
                     super::render_offline(&p, level).expect("render")
                 } else {

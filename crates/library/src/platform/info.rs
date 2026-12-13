@@ -175,38 +175,23 @@ fn sysctl_text(name: &std::ffi::CStr) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn sysctl_u64(name: &std::ffi::CStr) -> Option<u64> {
-    let mut buf = [0u8; 8];
-    let mut len = buf.len();
-    // SAFETY: output buffer of `len` bytes; the value is a 32- or 64-bit integer
-    if unsafe { libc::sysctlbyname(name.as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) } != 0 {
-        return None;
-    }
-    match len {
-        4 => Some(u32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]) as u64),
-        8 => Some(u64::from_ne_bytes(buf)),
-        _ => None,
-    }
-}
-
-#[cfg(target_os = "macos")]
 fn fill(s: &mut SystemInfo) {
     let version = sysctl_text(c"kern.osproductversion").unwrap_or_default();
     let build = sysctl_text(c"kern.osversion").map(|b| format!(" ({b})")).unwrap_or_default();
     s.os = format!("macOS {version}{build}");
     s.model = sysctl_text(c"hw.model");
     s.cpu = sysctl_text(c"machdep.cpu.brand_string").unwrap_or_else(|| std::env::consts::ARCH.to_string());
-    s.physical_cores = sysctl_u64(c"hw.physicalcpu").map(|n| n as usize);
-    if let Some(n) = sysctl_u64(c"hw.logicalcpu") {
+    s.physical_cores = pools::platform::sysctl_u64(c"hw.physicalcpu").map(|n| n as usize);
+    if let Some(n) = pools::platform::sysctl_u64(c"hw.logicalcpu") {
         s.logical_cores = n as usize;
     }
-    if sysctl_u64(c"hw.nperflevels").is_some_and(|n| n >= 2) {
-        if let (Some(p), Some(e)) = (sysctl_u64(c"hw.perflevel0.physicalcpu"), sysctl_u64(c"hw.perflevel1.physicalcpu")) {
+    if pools::platform::sysctl_u64(c"hw.nperflevels").is_some_and(|n| n >= 2) {
+        if let (Some(p), Some(e)) = (pools::platform::sysctl_u64(c"hw.perflevel0.physicalcpu"), pools::platform::sysctl_u64(c"hw.perflevel1.physicalcpu")) {
             s.core_kinds = Some((p as usize, e as usize));
         }
     }
-    s.memory_total = sysctl_u64(c"hw.memsize");
-    s.memory_available = available_memory();
+    s.memory_total = pools::platform::sysctl_u64(c"hw.memsize");
+    s.memory_available = pools::platform::available_memory();
     s.power = power_macos();
     let info = objc2_foundation::NSProcessInfo::processInfo();
     s.low_power_mode = Some(info.isLowPowerModeEnabled());
@@ -227,25 +212,6 @@ fn fill(s: &mut SystemInfo) {
     }
 }
 
-/// Physical processor cores (hyper-threads not counted), read once. `None` where the system does not tell.
-pub fn physical_cores() -> Option<usize> {
-    static CORES: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
-    *CORES.get_or_init(|| {
-        #[cfg(target_os = "macos")]
-        {
-            sysctl_u64(c"hw.physicalcpu").map(|n| n as usize).filter(|&n| n > 0)
-        }
-        #[cfg(windows)]
-        {
-            windows_cores().0.filter(|&n| n > 0)
-        }
-        #[cfg(not(any(target_os = "macos", windows)))]
-        {
-            None
-        }
-    })
-}
-
 /// Processor name only (cheap): "Apple M1 Pro", "Intel(R) Core(TM) i7-4870HQ …"; the architecture where unknown.
 pub fn cpu_name() -> String {
     #[cfg(target_os = "macos")]
@@ -255,49 +221,6 @@ pub fn cpu_name() -> String {
     #[cfg(not(any(target_os = "macos", windows)))]
     let n: Option<String> = None;
     n.unwrap_or_else(|| std::env::consts::ARCH.to_string())
-}
-
-/// Performance cores where the processor has two kinds (Apple silicon, hybrid Intel), otherwise all physical cores.
-pub fn performance_cores() -> Option<usize> {
-    #[cfg(target_os = "macos")]
-    {
-        if sysctl_u64(c"hw.nperflevels").is_some_and(|n| n >= 2) {
-            if let Some(p) = sysctl_u64(c"hw.perflevel0.physicalcpu").filter(|&p| p > 0) {
-                return Some(p as usize);
-            }
-        }
-    }
-    #[cfg(windows)]
-    {
-        if let (_, Some((p, _))) = windows_cores() {
-            return Some(p);
-        }
-    }
-    physical_cores()
-}
-
-/// Memory the system can hand out now without swapping (cheap; for decisions while working). `None` where unknown.
-/// Test hook `GRAINEO_FAKE_FREE_MEM=<GB>` (only with `GRAINEO_DATA_DIR`).
-pub fn memory_available_now() -> Option<u64> {
-    if std::env::var_os("GRAINEO_DATA_DIR").is_some() {
-        if let Some(gb) = std::env::var("GRAINEO_FAKE_FREE_MEM").ok().and_then(|v| v.parse::<f64>().ok()) {
-            return Some((gb * 1e9) as u64);
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        available_memory()
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-        let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
-        m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-        // SAFETY: zeroed structure carrying its own length
-        (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then_some(m.ullAvailPhys)
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    None
 }
 
 /// Power and thermal state only (no processor or memory facts): cheap enough to ask every half minute. Runs
@@ -334,21 +257,6 @@ pub fn power_state() -> (Power, Option<bool>, Option<String>) {
     (s.power, s.low_power_mode, s.thermal)
 }
 
-/// Free plus inactive and purgeable pages (what the system hands out without swapping).
-#[cfg(target_os = "macos")]
-#[allow(deprecated)]
-fn available_memory() -> Option<u64> {
-    let mut v: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
-    let mut count = libc::HOST_VM_INFO64_COUNT;
-    // SAFETY: statistics structure with its size in natural_t units, as the call requires
-    let r = unsafe { libc::host_statistics64(libc::mach_host_self(), libc::HOST_VM_INFO64, (&mut v as *mut libc::vm_statistics64).cast(), &mut count) };
-    if r != 0 {
-        return None;
-    }
-    // SAFETY: plain query
-    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    (page > 0).then(|| (v.free_count as u64 + v.inactive_count as u64 + v.purgeable_count as u64) * page as u64)
-}
 
 /// `pmset -g batt`: "Now drawing from 'AC Power'" and, with a battery, "… 87%; charging; …".
 #[cfg(target_os = "macos")]
@@ -410,7 +318,7 @@ fn fill(s: &mut SystemInfo) {
     s.os = windows_name(registry_text(NT, "ProductName").as_deref(), registry_text(NT, "DisplayVersion").as_deref(), build, registry_u32(NT, "UBR"));
     s.model = registry_text(r"HARDWARE\DESCRIPTION\System\BIOS", "SystemProductName").filter(|m| !m.eq_ignore_ascii_case("System Product Name") && !m.eq_ignore_ascii_case("To be filled by O.E.M."));
     s.cpu = registry_text(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").or_else(|| std::env::var("PROCESSOR_IDENTIFIER").ok()).unwrap_or_default();
-    let (cores, kinds) = windows_cores();
+    let (cores, kinds) = pools::platform::windows_cores();
     s.physical_cores = cores;
     s.core_kinds = kinds;
     {
@@ -461,53 +369,6 @@ pub fn windows_power(ac_line: u8, battery_flag: u8, percent: u8) -> Power {
     };
     let battery_percent = (battery_flag != 128 && battery_flag != 255 && percent <= 100).then_some(percent);
     Power { source, battery_percent }
-}
-
-/// Physical cores and, on hybrid processors, (performance, efficiency) cores.
-#[cfg(windows)]
-fn windows_cores() -> (Option<usize>, Option<(usize, usize)>) {
-    use windows_sys::Win32::System::SystemInformation::{GetLogicalProcessorInformationEx, RelationProcessorCore, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX};
-    let mut len = 0u32;
-    // SAFETY: first call only asks for the length
-    unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, std::ptr::null_mut(), &mut len) };
-    if len == 0 {
-        return (None, None);
-    }
-    // one whole record more than asked for: a field read of the last (shorter) record never leaves the buffer
-    let record = std::mem::size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>();
-    let mut buf = vec![0u64; (len as usize + record).div_ceil(8)];
-    // SAFETY: buffer of at least `len` bytes, 8-byte aligned
-    if unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, buf.as_mut_ptr().cast(), &mut len) } == 0 {
-        return (None, None);
-    }
-    let len = len as usize;
-    let bytes = buf.as_ptr() as *const u8;
-    let mut classes = Vec::new();
-    let mut off = 0usize;
-    while off + std::mem::size_of::<u32>() * 2 <= len {
-        let rec = bytes.wrapping_add(off) as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX;
-        // SAFETY: `off < len` and the buffer reaches `record` bytes beyond `len`, so every field of a record starting
-        // at `off` lies inside it; fields are read by value through raw pointers (no reference to a record that may be
-        // shorter than the type), unaligned reads to be safe
-        let (relationship, size) = unsafe { (std::ptr::addr_of!((*rec).Relationship).read_unaligned(), std::ptr::addr_of!((*rec).Size).read_unaligned() as usize) };
-        if size == 0 || off + size > len {
-            break;
-        }
-        if relationship == RelationProcessorCore {
-            // SAFETY: as above; the union holds a processor record for this relationship
-            classes.push(unsafe { std::ptr::addr_of!((*rec).Anonymous.Processor.EfficiencyClass).read_unaligned() });
-        }
-        off += size;
-    }
-    if classes.is_empty() {
-        return (None, None);
-    }
-    let top = *classes.iter().max().unwrap_or(&0);
-    let kinds = (classes.iter().any(|&c| c != top)).then(|| {
-        let p = classes.iter().filter(|&&c| c == top).count();
-        (p, classes.len() - p)
-    });
-    (Some(classes.len()), kinds)
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -579,48 +440,7 @@ pub fn process_threads() -> Option<usize> {
     None
 }
 
-/// Processor time of the whole system so far: (busy, total) in system ticks, summed over all cores. The share busy
-/// between two readings is `Δbusy / Δtotal`.
-pub fn system_cpu_ticks() -> Option<(u64, u64)> {
-    #[cfg(target_os = "macos")]
-    #[allow(deprecated)]
-    {
-        let mut info: libc::host_cpu_load_info = unsafe { std::mem::zeroed() };
-        let mut count = libc::HOST_CPU_LOAD_INFO_COUNT;
-        // SAFETY: structure with its size in natural_t units
-        let r = unsafe { libc::host_statistics(libc::mach_host_self(), libc::HOST_CPU_LOAD_INFO, (&mut info as *mut libc::host_cpu_load_info).cast(), &mut count) };
-        if r != 0 {
-            return None;
-        }
-        let t = info.cpu_ticks.map(|v| v as u64);
-        let idle = t[libc::CPU_STATE_IDLE as usize];
-        let total: u64 = t.iter().sum();
-        Some((total - idle, total))
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::FILETIME;
-        use windows_sys::Win32::System::Threading::GetSystemTimes;
-        let (mut idle, mut kernel, mut user): (FILETIME, FILETIME, FILETIME) = Default::default();
-        // SAFETY: three output values
-        if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
-            return None;
-        }
-        let v = |f: FILETIME| ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64;
-        // kernel time includes the idle time
-        let total = v(kernel) + v(user);
-        Some((total.saturating_sub(v(idle)), total))
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    None
-}
-
-/// Share (0–1) of the whole processor that was busy between two [`system_cpu_ticks`] readings.
-pub fn busy_share(before: (u64, u64), after: (u64, u64)) -> Option<f64> {
-    let total = after.1.checked_sub(before.1)?;
-    let busy = after.0.checked_sub(before.0)?;
-    (total > 0).then(|| (busy as f64 / total as f64).clamp(0.0, 1.0))
-}
+pub use pools::platform::{busy_share, system_cpu_ticks};
 
 #[cfg(test)]
 mod tests {

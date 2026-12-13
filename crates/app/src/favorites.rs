@@ -18,7 +18,7 @@ use std::cell::Cell;
 
 use develop::Settings;
 use eframe::egui;
-use rawdev::RawDoc;
+use rawdev::RawFacts;
 
 use crate::lr;
 use crate::sections::drag::{self, Source, Target};
@@ -158,7 +158,7 @@ pub fn on_name(name: &egui::Response) {
 // --- the section ---------------------------------------------------------------------------------
 
 /// The favourites shown for this photo (`raw`: another camera's RAW), in their order.
-fn shown(s: &Settings, doc: Option<&RawDoc>) -> Vec<&'static Entry> {
+fn shown(s: &Settings, doc: Option<&RawFacts>) -> Vec<&'static Entry> {
     list().iter().filter_map(|id| registry::find(id)).filter(|e| e.shown_for(s, doc)).collect()
 }
 
@@ -182,7 +182,7 @@ fn menu(ui: &mut egui::Ui) {
 }
 
 /// The section "Favoriten" of the Edit panel: nothing while the photo has no favourite. `doc`: another camera's RAW.
-pub fn section(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) {
+pub fn section(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) {
     let entries = shown(s, doc);
     if entries.is_empty() {
         return;

@@ -16,15 +16,15 @@ struct Shot {
 
 #[test]
 fn pairs_go_whole_when_closed_and_by_halves_when_opened() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let _app_lock = crate::ui_test::app_lock();
-    let base = std::env::temp_dir().join(format!("graineo-pair-actions-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = sysdirs::temp_dir().join(format!("graineo-pair-actions-{}", sysdirs::process::id()));
+    let _ = sysdirs::vfs::remove_dir_all(&base);
     let dir = base.join("fotos");
     let bin = base.join("trash");
     let target = base.join("ziel");
     for d in [&dir, &bin, &target] {
-        std::fs::create_dir_all(d).unwrap();
+        sysdirs::vfs::create_dir_all(d).unwrap();
     }
     // the library: seven RAW+JPEG shots and one JPEG of its own
     let (shots, single) = {
@@ -33,7 +33,7 @@ fn pairs_go_whole_when_closed_and_by_halves_when_opened() {
         let folder = db.create_folder(root, "fotos/", None).unwrap();
         let mut second = 0;
         let mut add = |name: &str, format: &str| -> i64 {
-            std::fs::write(dir.join(name), b"").unwrap();
+            sysdirs::vfs::write(dir.join(name), b"").unwrap();
             second += 1;
             let capture = format!("2026-12-05T10:00:{:02}", second / 2);
             db.conn
@@ -66,13 +66,13 @@ fn pairs_go_whole_when_closed_and_by_halves_when_opened() {
         a.raw_input_hook(&ctx, &mut input);
         let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
         a.handle_results(&ctx);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(10));
     };
     let until = |a: &mut crate::App, frame: &mut dyn FnMut(&mut crate::App), what: &str, done: &dyn Fn(&crate::App) -> bool| {
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while !done(a) {
             frame(a);
-            assert!(std::time::Instant::now() < deadline, "{what}: timed out");
+            assert!(sysdirs::clock::Instant::now() < deadline, "{what}: timed out");
         }
         for _ in 0..3 {
             frame(a);
@@ -86,14 +86,14 @@ fn pairs_go_whole_when_closed_and_by_halves_when_opened() {
         a.request_delete();
         assert!(a.confirm_delete, "{what}: no question");
         // the question as planned: its pair lines
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         let mut lines = None;
         while a.confirm_delete {
             if lines.is_none() {
                 lines = crate::delete::planned().map(|p| p.pair_note.into_iter().collect());
             }
             frame(a);
-            assert!(std::time::Instant::now() < deadline, "{what}: deletion did not finish");
+            assert!(sysdirs::clock::Instant::now() < deadline, "{what}: deletion did not finish");
         }
         for _ in 0..5 {
             frame(a);
@@ -187,5 +187,5 @@ fn pairs_go_whole_when_closed_and_by_halves_when_opened() {
 
     crate::delete::TEST_CONFIRM.store(false, Ordering::SeqCst);
     *crate::delete::TEST_TRASH.lock().unwrap() = None;
-    let _ = std::fs::remove_dir_all(&base);
+    let _ = sysdirs::vfs::remove_dir_all(&base);
 }

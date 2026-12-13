@@ -553,7 +553,7 @@ pub fn downloads_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("GRAINEO_DATA_DIR") {
         return PathBuf::from(p).join("updates");
     }
-    sysdirs::app_cache_dir(crate::APP).unwrap_or_else(|| std::env::temp_dir().join(crate::APP)).join("updates")
+    sysdirs::app_cache_dir(crate::APP).unwrap_or_else(|| sysdirs::process::temp_dir().join(crate::APP)).join("updates")
 }
 
 /// Download a package with progress (`progress(bytes, total)`) and verify size and SHA-256.
@@ -653,7 +653,7 @@ impl std::fmt::Display for InstallError {
 }
 
 fn unique(prefix: &str) -> String {
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    let n = sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
     format!("{prefix}{}{n:08x}", std::process::id())
 }
 
@@ -1618,7 +1618,7 @@ mod tests {
     /// ones, unpacked packages go, an intact folder is left alone.
     #[test]
     fn windows_repair_restores_a_half_exchanged_folder() {
-        let dir = std::env::temp_dir().join(format!("graineo-win-repair-{}", std::process::id()));
+        let dir = sysdirs::process::temp_dir().join(format!("graineo-win-repair-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("spektrafilm.old")).unwrap();
         std::fs::write(dir.join("spektrafilm.old/film.json"), b"{}").unwrap();
@@ -1832,7 +1832,7 @@ mod tests {
 
     #[test]
     fn verify_file_checks_size_and_checksum() {
-        let d = std::env::temp_dir().join(unique("graineo-update-test-"));
+        let d = sysdirs::process::temp_dir().join(unique("graineo-update-test-"));
         std::fs::create_dir_all(&d).unwrap();
         let p = d.join("pkg.zip");
         std::fs::write(&p, b"package").unwrap();
@@ -1880,7 +1880,7 @@ mod tests {
     #[test]
     fn macos_exchange_keeps_previous_until_confirmed_and_rolls_back() {
         let _serial = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-        let root = std::env::temp_dir().join(unique("graineo-update-install-"));
+        let root = sysdirs::process::temp_dir().join(unique("graineo-update-install-"));
         let installed = root.join("apps");
         std::fs::create_dir_all(&installed).unwrap();
         let trash = root.join("trash");
@@ -2025,7 +2025,7 @@ mod tests {
 
     #[test]
     fn linux_package_checks() {
-        let d = std::env::temp_dir().join(unique("graineo-linux-check-"));
+        let d = sysdirs::process::temp_dir().join(unique("graineo-linux-check-"));
         linux_folder(&d, "1.5.5", 62);
         assert_eq!(linux_package_version(&d).as_deref(), Some("1.5.5"));
         assert_eq!(elf_machine(&d.join("graineo")), Some(62));
@@ -2035,7 +2035,7 @@ mod tests {
         assert_eq!(expected_machine("windows-x64"), None);
         // location: a graineo program folder in a writable place
         assert_eq!(linux_location(&d), Ok(()));
-        let dev = std::env::temp_dir().join(unique("graineo-linux-dev-"));
+        let dev = sysdirs::process::temp_dir().join(unique("graineo-linux-dev-"));
         std::fs::create_dir_all(&dev).unwrap();
         std::fs::write(dev.join("graineo"), elf(62)).unwrap();
         assert_eq!(linux_location(&dev), Err(InstallError::NotInstalled), "a build folder without install.sh is never replaced");
@@ -2059,7 +2059,7 @@ mod tests {
     #[test]
     fn linux_exchange_keeps_previous_until_confirmed_and_rolls_back() {
         let _serial = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-        let root = std::env::temp_dir().join(unique("graineo-linux-install-"));
+        let root = sysdirs::process::temp_dir().join(unique("graineo-linux-install-"));
         let parent = root.join("share/graineo");
         let app = parent.join("app");
         linux_folder(&app, "0.0.1", 62);
@@ -2150,7 +2150,7 @@ mod tests {
     fn second_installation_is_refused_while_one_runs() {
         // An own folder: the shared state folder (`GRAINEO_DATA_DIR/updates`) is also locked by other test
         // programs and app runs with the same data folder, which made this test fail at random in full runs.
-        let dir = std::env::temp_dir().join(unique("graineo-update-lock-"));
+        let dir = sysdirs::process::temp_dir().join(unique("graineo-update-lock-"));
         let first = lock_in(&dir).unwrap();
         // flock is per open file: a second open (as by another process) is refused
         assert_eq!(lock_in(&dir).err(), Some(InstallError::Busy));
@@ -2163,15 +2163,15 @@ mod tests {
     #[test]
     fn translocated_or_read_only_location_is_recognised() {
         assert_eq!(location_problem(Path::new("/private/var/folders/ab/T/AppTranslocation/1234/d/graineo.app")), Some(InstallError::NotMoved));
-        assert_eq!(location_problem(&std::env::temp_dir()), None);
+        assert_eq!(location_problem(&sysdirs::process::temp_dir()), None);
         // the sealed system volume is read-only, like a mounted disk image
         assert!(read_only_volume(Path::new("/System/Library")));
-        assert!(!read_only_volume(&std::env::temp_dir()));
+        assert!(!read_only_volume(&sysdirs::process::temp_dir()));
     }
 
     #[test]
     fn space_check() {
-        let d = std::env::temp_dir();
+        let d = sysdirs::process::temp_dir();
         assert!(check_space(&d, 1).is_ok());
         assert!(matches!(check_space(&d, u64::MAX / 2), Err(InstallError::NoSpace { .. })));
     }

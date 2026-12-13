@@ -50,28 +50,11 @@ struct ZoomRun {
     wait_since: Option<f64>,
 }
 
-static COUNT_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static REGION_JOBS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-static FULL_JOBS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-/// Counts `Job::RenderRegion` / `Job::RenderFull` while the zoom guard is armed (called when a job is sent).
-pub fn count_job(region: bool, full: bool) {
-    use std::sync::atomic::Ordering::Relaxed;
-    if COUNT_ON.load(Relaxed) {
-        if region {
-            REGION_JOBS.fetch_add(1, Relaxed);
-        }
-        if full {
-            FULL_JOBS.fetch_add(1, Relaxed);
-        }
-    }
-}
-
 /// Final line of the zoom guard: `stress: zoom jobs region=<n> full=<n> frame_p95=<ms>`.
 pub fn zoom_report() -> String {
-    use std::sync::atomic::Ordering::Relaxed;
     let p95 = crate::frame_watch::window_p95().map_or("n/a".to_string(), |v| format!("{v:.1}"));
-    format!("stress: zoom jobs region={} full={} frame_p95={p95}", REGION_JOBS.load(Relaxed), FULL_JOBS.load(Relaxed))
+    let (region, full) = engine::job_count::counts();
+    format!("stress: zoom jobs region={region} full={full} frame_p95={p95}")
 }
 
 /// What the test should do next.
@@ -105,20 +88,20 @@ const BURST_GAP: f64 = 0.033;
 
 impl Stress {
     pub fn from_env() -> Option<Self> {
-        let seed: u64 = crate::env::var("GRAINEO_STRESS").ok()?.parse().ok()?;
-        let total = crate::env::var("GRAINEO_STRESS_N").ok().and_then(|s| s.parse().ok()).unwrap_or(150);
-        let drop_every = crate::env::var("GRAINEO_STRESS_DROP").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
-        let edit = crate::env::var_os("GRAINEO_STRESS_EDIT").is_some();
+        let seed: u64 = engine::env::var("GRAINEO_STRESS").ok()?.parse().ok()?;
+        let total = engine::env::var("GRAINEO_STRESS_N").ok().and_then(|s| s.parse().ok()).unwrap_or(150);
+        let drop_every = engine::env::var("GRAINEO_STRESS_DROP").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let edit = engine::env::var_os("GRAINEO_STRESS_EDIT").is_some();
         let mut st = Self::new(seed, total, drop_every, edit);
-        if crate::env::var_os("GRAINEO_STRESS_HOVER").is_some() {
+        if engine::env::var_os("GRAINEO_STRESS_HOVER").is_some() {
             st.hover = true;
-            if crate::env::var("GRAINEO_STRESS_N").is_err() {
+            if engine::env::var("GRAINEO_STRESS_N").is_err() {
                 st.total = HOVER_STORM;
             }
         }
-        if let Ok(v) = crate::env::var("GRAINEO_STRESS_ZOOM") {
+        if let Ok(v) = engine::env::var("GRAINEO_STRESS_ZOOM") {
             // the zoom guard defaults to 200 actions
-            if crate::env::var("GRAINEO_STRESS_N").is_err() {
+            if engine::env::var("GRAINEO_STRESS_N").is_err() {
                 st.total = 200;
             }
             st.zoom = Some(ZoomRun { mask: v == "mask", mask_done: false, zoomed: false, ready: false, ready_since: None, armed: false, wait_since: None });
@@ -194,11 +177,9 @@ impl Stress {
             // from here on nothing may be rendered: counters and frame window start at zero
             z.armed = true;
             self.next_at = now + 0.3;
-            REGION_JOBS.store(0, std::sync::atomic::Ordering::Relaxed);
-            FULL_JOBS.store(0, std::sync::atomic::Ordering::Relaxed);
-            COUNT_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+            engine::job_count::arm();
             crate::frame_watch::window_start();
-            crate::log(&format!("stress: zoom guard armed (whole image steady in place: {steady})"));
+            engine::log(&format!("stress: zoom guard armed (whole image steady in place: {steady})"));
         }
         Some(Action::Wait)
     }
@@ -259,7 +240,7 @@ impl Stress {
             };
         }
         // Browsing (`GRAINEO_BROWSE=<seconds>`): one image forward at a steady pace
-        if let Some(dt) = crate::env::var("GRAINEO_BROWSE").ok().and_then(|s| s.parse::<f64>().ok()) {
+        if let Some(dt) = engine::env::var("GRAINEO_BROWSE").ok().and_then(|s| s.parse::<f64>().ok()) {
             self.next_at = now + dt;
             return Action::Select((current.unwrap_or(0) + 1) % count.max(1));
         }
@@ -299,21 +280,21 @@ impl Stress {
 /// ms`, end to end) and, for noise, when the exact Sigma base is in place
 /// (`time: edit noise exact after <ms> ms`). Works for the stress test and for real mouse input alike.
 /// Milliseconds since `at`.
-pub fn ms_since(at: std::time::Instant) -> f64 {
+pub fn ms_since(at: sysdirs::clock::Instant) -> f64 {
     at.elapsed().as_secs_f64() * 1000.0
 }
 
 pub struct EditLog {
     on: bool,
     last: Option<(usize, develop::Settings)>,
-    marks: Vec<(&'static str, std::time::Instant, develop::Settings)>,
-    exact: Vec<(std::time::Instant, develop::SppKey)>,
+    marks: Vec<(&'static str, sysdirs::clock::Instant, develop::Settings)>,
+    exact: Vec<(sysdirs::clock::Instant, develop::SppKey)>,
 }
 
 impl EditLog {
     pub fn from_env() -> Self {
-        let on = (crate::env::var_os("GRAINEO_EDIT_LOG").is_some() || crate::env::var_os("GRAINEO_STRESS_EDIT").is_some())
-            && crate::env::var_os("GRAINEO_DATA_DIR").is_some();
+        let on = (engine::env::var_os("GRAINEO_EDIT_LOG").is_some() || engine::env::var_os("GRAINEO_STRESS_EDIT").is_some())
+            && engine::env::var_os("GRAINEO_DATA_DIR").is_some();
         Self::new(on)
     }
 
@@ -331,10 +312,12 @@ impl EditLog {
                     "exposure"
                 } else if old.nr_luma != s.nr_luma || old.nr_chroma != s.nr_chroma {
                     "noise"
+                } else if old.hsl != s.hsl {
+                    "mixer"
                 } else {
                     "other"
                 };
-                let now = std::time::Instant::now();
+                let now = sysdirs::clock::Instant::now();
                 self.marks.push((file_kind, now, s.clone()));
                 if file_kind == "noise" {
                     self.exact.push((now, s.spp_key(path)));
@@ -354,7 +337,7 @@ impl EditLog {
     }
 
     /// A render for `s` arrived: kind and time of the last change with these settings.
-    pub fn rendered(&mut self, s: &develop::Settings) -> Option<(&'static str, std::time::Instant)> {
+    pub fn rendered(&mut self, s: &develop::Settings) -> Option<(&'static str, sysdirs::clock::Instant)> {
         let pos = self.marks.iter().rposition(|m| m.2 == *s)?;
         let (file_kind, at, _) = self.marks[pos].clone();
         self.marks.drain(..=pos);

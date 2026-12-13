@@ -59,9 +59,9 @@ mod tests {
     /// library is shown.
     #[test]
     fn block_shows_the_folder_and_close_leaves_it() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
-        let dir = std::env::temp_dir().join(format!("graineo-band-view-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+        let dir = sysdirs::temp_dir().join(format!("graineo-band-view-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         for i in 0..2 {
             image::RgbImage::from_pixel(24, 16, image::Rgb([60, 100, 80])).save(dir.join(format!("image-{i}.png"))).unwrap();
         }

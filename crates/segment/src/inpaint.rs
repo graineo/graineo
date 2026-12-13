@@ -2,110 +2,52 @@
 //! tract on every system. The model INVENTS the content of the marked area from its surroundings; the caller labels it
 //! as such. Input: 8-bit sRGB region and a mask (true = remove), both resized to 512 × 512 here; output: the filled
 //! region at 512 × 512 (8-bit sRGB), equal to the input outside the mask.
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::path::Path;
 
 use image::RgbImage;
-use tract_linalg::multithread::{Executor, multithread_tract_scope};
-use tract_onnx::prelude::*;
+
+use crate::model_cache;
+use crate::runtime::{Input, Model, Options, Tensor};
 
 /// File of the module.
 pub const MODEL: &str = "lama_fp32.onnx";
 /// Fixed model size.
 pub const SIDE: u32 = 512;
 
-fn err(e: impl std::fmt::Display) -> String {
-    e.to_string()
-}
+/// The optimized model is kept by [`model_cache`] after the first use: reading and optimizing the 200 MB file takes
+/// longer than a run (about 6 s on an M1 Pro), so it is done once per session, or ahead of time by [`preload`].
+type Plan = Model;
 
-/// The optimized model, kept after the first use: reading and optimizing the 200 MB file takes longer than a run
-/// (about 6 s on an M1 Pro), so it is done once per session, or ahead of time by [`preload`].
-type Plan = Arc<TypedRunnableModel>;
-static PLAN: Mutex<Option<(PathBuf, Plan)>> = Mutex::new(None);
-static LOADING: AtomicBool = AtomicBool::new(false);
-static THREADS: AtomicUsize = AtomicUsize::new(1);
-static POOL: Mutex<Option<(usize, Executor)>> = Mutex::new(None);
-
-/// Number of threads a run uses (the caller passes the performance cores; at least 1).
-pub fn set_threads(n: usize) {
-    THREADS.store(n.max(1), Ordering::Relaxed);
-}
-
-fn executor() -> Executor {
-    let n = THREADS.load(Ordering::Relaxed);
-    if n <= 1 {
-        return Executor::SingleThread;
-    }
-    let mut g = POOL.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((k, e)) = g.as_ref().filter(|(k, _)| *k == n) {
-        let _ = k;
-        return e.clone();
-    }
-    let e = Executor::multithread_with_name(n, "inpaint");
-    *g = Some((n, e.clone()));
-    e
-}
-
-fn load(dir: &Path) -> Result<Plan, String> {
+fn inputs() -> [Input; 2] {
     let n = SIDE as usize;
-    tract_onnx::onnx()
-        .model_for_path(dir.join(MODEL))
-        .map_err(err)?
-        .with_input_fact(0, f32::fact([1, 3, n, n]).into())
-        .map_err(err)?
-        .with_input_fact(1, f32::fact([1, 1, n, n]).into())
-        .map_err(err)?
-        .into_optimized()
-        .map_err(err)?
-        .into_runnable()
-        .map_err(err)
-}
-
-fn cached(dir: &Path) -> Option<Plan> {
-    PLAN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(d, _)| d == dir).map(|(_, p)| p.clone())
+    [Input::Shape(vec![1, 3, n, n]), Input::Shape(vec![1, 1, n, n])]
 }
 
 fn plan(dir: &Path) -> Result<Plan, String> {
-    // a preload in progress: wait for it rather than loading the file twice (memory)
-    while LOADING.load(Ordering::Acquire) && cached(dir).is_none() {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    if let Some(p) = cached(dir) {
-        return Ok(p);
-    }
-    let p = load(dir)?;
-    *PLAN.lock().unwrap_or_else(|e| e.into_inner()) = Some((dir.to_path_buf(), p.clone()));
-    Ok(p)
+    // a preload in progress: the cache waits for it rather than reading the file twice (memory)
+    model_cache::get(&dir.join(MODEL), &inputs(), Options::default())
 }
 
 /// Is the model of `dir` loaded already?
 pub fn loaded(dir: &Path) -> bool {
-    cached(dir).is_some()
+    model_cache::contains(&dir.join(MODEL), &inputs(), Options::default())
 }
 
 /// Load and optimize the model in a background thread (the tool was switched on), unless it is loaded or loading.
 pub fn preload(dir: &Path) {
-    if cached(dir).is_some() || LOADING.swap(true, Ordering::AcqRel) {
+    if loaded(dir) {
         return;
     }
     let dir = dir.to_path_buf();
-    let spawned = std::thread::Builder::new().name("inpaint-load".into()).spawn(move || {
-        if let Ok(p) = load(&dir) {
-            *PLAN.lock().unwrap_or_else(|e| e.into_inner()) = Some((dir, p));
-        }
-        LOADING.store(false, Ordering::Release);
+    // a second preload while the first reads waits in the cache and returns the same plan
+    let _ = std::thread::Builder::new().name("inpaint-load".into()).spawn(move || {
+        let _ = plan(&dir);
     });
-    if spawned.is_err() {
-        LOADING.store(false, Ordering::Release);
-    }
 }
 
-/// Drop the loaded model (frees several hundred MB; the next run loads it again).
-pub fn release() {
-    if !LOADING.load(Ordering::Acquire) {
-        *PLAN.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    }
+/// Drop the loaded model of `dir` (frees several hundred MB; the next run loads it again).
+pub fn release(dir: &Path) {
+    model_cache::release(&dir.join(MODEL));
 }
 
 /// One run of the model on a 512 × 512 image and mask (1 = fill).
@@ -121,13 +63,14 @@ fn run(plan: &Plan, img: &RgbImage, m: Vec<f32>) -> Result<RgbImage, String> {
             }
         }
     }
-    let a = tract_ndarray::Array4::from_shape_vec((1, 3, n, n), input).map_err(err)?;
-    let b = tract_ndarray::Array4::from_shape_vec((1, 1, n, n), m).map_err(err)?;
-    let res = multithread_tract_scope(executor(), || plan.run(tvec!(a.into_tensor().into(), b.into_tensor().into()))).map_err(err)?;
-    let o = res[0].to_plain_array_view::<f32>().map_err(err)?;
+    let res = plan.run(vec![Tensor::new([1, 3, n, n], input)?, Tensor::new([1, 1, n, n], m)?])?;
+    let o = match res.first() {
+        Some(o) if o.data.len() == 3 * n * n => &o.data,
+        _ => return Err("unexpected model output".into()),
+    };
     // output already in 0..255
     Ok(RgbImage::from_fn(SIDE, SIDE, |x, y| {
-        let v = |c: usize| o[[0, c, y as usize, x as usize]].clamp(0.0, 255.0).round() as u8;
+        let v = |c: usize| o[(c * n + y as usize) * n + x as usize].clamp(0.0, 255.0).round() as u8;
         image::Rgb([v(0), v(1), v(2)])
     }))
 }
@@ -308,7 +251,7 @@ mod tests {
     #[test]
     fn fills_a_long_line_in_tiles() {
         let Some(dir) = std::env::var_os("GRAINEO_TEST_LAMA").map(std::path::PathBuf::from) else { return };
-        set_threads(4);
+        crate::runtime::set_threads(4);
         let (w, h) = (3000u32, 700u32);
         let truth = |x: u32, y: u32| image::Rgb([(x * 255 / w) as u8, (y * 255 / h) as u8, 120]);
         let mut region = RgbImage::from_fn(w, h, truth);
@@ -347,28 +290,13 @@ mod timing {
         let threads: usize = std::env::var("GRAINEO_TEST_LAMA_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
         let n = SIDE as usize;
         let t = std::time::Instant::now();
-        let plan = tract_onnx::onnx()
-            .model_for_path(dir.join(MODEL))
-            .unwrap()
-            .with_input_fact(0, f32::fact([1, 3, n, n]).into())
-            .unwrap()
-            .with_input_fact(1, f32::fact([1, 1, n, n]).into())
-            .unwrap();
-        let parsed = t.elapsed();
-        let plan = plan.into_optimized().unwrap().into_runnable().unwrap();
-        let optimized = t.elapsed();
-        let exec = if threads > 1 { tract_linalg_exec(threads) } else { tract_linalg::multithread::Executor::SingleThread };
+        let plan = Model::load(&dir.join(MODEL), &inputs(), Options::default()).unwrap();
+        let loaded = t.elapsed();
         for i in 0..2 {
-            let a = tract_ndarray::Array4::<f32>::zeros((1, 3, n, n));
-            let b = tract_ndarray::Array4::<f32>::zeros((1, 1, n, n));
             let t2 = std::time::Instant::now();
-            tract_linalg::multithread::multithread_tract_scope(exec.clone(), || plan.run(tvec!(a.into_tensor().into(), b.into_tensor().into())).unwrap());
+            plan.run_threads(threads, vec![Tensor::zeros([1, 3, n, n]), Tensor::zeros([1, 1, n, n])]).unwrap();
             eprintln!("threads {threads} run {i}: {:?}", t2.elapsed());
         }
-        eprintln!("parse {parsed:?}, parse+optimize {optimized:?}");
-    }
-
-    fn tract_linalg_exec(n: usize) -> tract_linalg::multithread::Executor {
-        tract_linalg::multithread::Executor::multithread_with_name(n, "t")
+        eprintln!("parse+optimize {loaded:?}");
     }
 }

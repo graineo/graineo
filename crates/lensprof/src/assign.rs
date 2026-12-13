@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use sysdirs::clock::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -94,14 +94,14 @@ static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
 /// All rules (read again when the file changes).
 pub fn rules() -> Arc<Vec<Rule>> {
     let Some(p) = path() else { return Arc::new(Vec::new()) };
-    let mtime = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
+    let mtime = sysdirs::vfs::metadata(&p).and_then(|m| m.modified()).ok();
     let generation = crate::store::generation();
     if let Ok(c) = CACHE.lock() {
         if let Some(c) = c.as_ref().filter(|c| c.path == p && c.mtime == mtime && c.generation == generation) {
             return c.rules.clone();
         }
     }
-    let mut rules: Vec<Rule> = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str::<File>(&t).ok()).map(|f| f.rules).unwrap_or_default();
+    let mut rules: Vec<Rule> = sysdirs::vfs::read_to_string(&p).ok().and_then(|t| serde_json::from_str::<File>(&t).ok()).map(|f| f.rules).unwrap_or_default();
     // rules written up to 1.5.4 name a fixed lens with the old suffix (see `legacy_names::lens`)
     for r in rules.iter_mut() {
         if let Rule::LensName { lens, .. } = r {

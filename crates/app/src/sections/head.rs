@@ -19,7 +19,7 @@ use std::cell::RefCell;
 use eframe::egui;
 use egui::Rect;
 
-use crate::hist_block::Auto;
+use engine::auto::Auto;
 use crate::lr::{self, Icon};
 
 /// Indent of the title of a tool's own collapsible group (masks) over its indented body; the sections of the trays

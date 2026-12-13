@@ -95,7 +95,7 @@ impl App {
             .into_iter()
             .filter(|&i| i != main)
             .filter(|&i| {
-                let ok = self.entries.get(i).is_some_and(|e| crate::image_kind::of(&e.path).editable() && crate::developable_state(e.state));
+                let ok = self.entries.get(i).is_some_and(|e| engine::image_kind::of(&e.path).editable() && crate::developable_state(e.state));
                 if !ok {
                     skipped += 1;
                 }
@@ -191,12 +191,12 @@ impl App {
     /// undoable with ⌘Z in every view.
     pub(crate) fn reset_command(&mut self) {
         let Some(i) = self.main_photo().or(self.current.as_ref().map(|c| c.index)) else { return };
-        if !self.entries.get(i).is_some_and(|e| crate::image_kind::of(&e.path).editable() && crate::developable_state(e.state)) {
+        if !self.entries.get(i).is_some_and(|e| engine::image_kind::of(&e.path).editable() && crate::developable_state(e.state)) {
             return;
         }
         let path = self.entries[i].path.clone();
         // a camera without the colour mode "Neutral" (older Foveon cameras with Standard only) keeps its own
-        let no_neutral = self.current.as_ref().filter(|c| c.index == i).is_some_and(|c| c.loaded.kind == crate::image_kind::ImageKind::Foveon && !c.loaded.cal.modes.iter().any(|m| m.name == crate::sidecar::NEUTRAL_MODE));
+        let no_neutral = self.current.as_ref().filter(|c| c.index == i).is_some_and(|c| c.loaded.kind == engine::image_kind::ImageKind::Foveon && !c.loaded.cal.modes.iter().any(|m| m == crate::sidecar::NEUTRAL_MODE));
         let reset = move |s: &Settings| {
             let mut r = crate::sidecar::reset(s.view, &path);
             if no_neutral {
@@ -215,8 +215,8 @@ impl App {
         let Some(c) = self.current.as_ref() else { return };
         let i = c.index;
         let Some(camera) = crate::camera_defaults::camera_of(&c.loaded) else { return };
-        let foreign_raw = c.loaded.previews.foreign.as_ref().is_some_and(|d| !d.finished);
-        let no_neutral = c.loaded.kind == crate::image_kind::ImageKind::Foveon && !c.loaded.cal.modes.iter().any(|m| m.name == crate::sidecar::NEUTRAL_MODE);
+        let foreign_raw = c.loaded.facts.as_ref().is_some_and(|d| !d.finished);
+        let no_neutral = c.loaded.kind == engine::image_kind::ImageKind::Foveon && !c.loaded.cal.modes.iter().any(|m| m == crate::sidecar::NEUTRAL_MODE);
         let path = self.entries[i].path.clone();
         let f = move |s: &Settings| {
             let mut r = crate::sidecar::reset(s.view, &path);

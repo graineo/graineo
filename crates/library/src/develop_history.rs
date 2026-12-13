@@ -998,7 +998,7 @@ mod tests {
             steps.push(step(i, kind::SLIDER, json!({ "a": { "$a": { "n": 2, "c": { "0": { "$n": 1 }, "1": { "$n": 1 } } } } })));
         }
         assert!(state_at(&steps, 2).is_some());
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         assert_eq!(state_at(&steps, steps.len() - 1), None);
         assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
         // deeper than the limit: refused
@@ -1194,7 +1194,7 @@ mod tests {
     }
 
     fn test_db(name: &str) -> (crate::db::Db, std::path::PathBuf, i64) {
-        let p = std::env::temp_dir().join(format!("graineo-history-{name}-{}-{}.sqlite", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let p = std::env::temp_dir().join(format!("graineo-history-{name}-{}-{}.sqlite", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let db = crate::db::Db::open(&p).unwrap();
         let root = db.create_root("/tmp/graineo-history/", "h", "own", None).unwrap();
         let folder = db.create_folder(root, "", None).unwrap();

@@ -17,8 +17,8 @@ const SUPPORT_URLS: &[&str] = &[
 ///
 /// Test aid: with `GRAINEO_DATA_DIR`, `GRAINEO_SUPPORT_TEST_URL` sets an address (screenshots of the menu).
 pub fn url() -> Option<String> {
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
-        if let Some(u) = crate::env::var_os("GRAINEO_SUPPORT_TEST_URL") {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
+        if let Some(u) = engine::env::var_os("GRAINEO_SUPPORT_TEST_URL") {
             return first(&[&u.to_string_lossy()]).map(str::to_string);
         }
     }

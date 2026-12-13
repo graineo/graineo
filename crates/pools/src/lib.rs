@@ -21,12 +21,18 @@
 
 pub mod abandon;
 pub mod adapter_select;
+pub mod foreground;
 pub mod card;
 pub mod compute_path;
 pub mod gate;
 pub mod gpu;
+pub mod gpu_scope;
+/// Thread facade (start, name, sleep, scope): `sysdirs::thread`, here under the name of the pool crate so pool code
+/// and callers find it next to the pools. Natively `std::thread` itself; a browser build swaps in a Web-Worker spawner.
+pub use sysdirs::thread;
 pub mod gpu_budget;
 pub mod gpu_buffers;
+pub mod platform;
 pub mod gpu_health;
 pub mod gpu_device;
 pub mod gpu_image;
@@ -40,7 +46,7 @@ pub mod wait;
 pub use adapter_select::{choose_adapter, AdapterDecision, AdapterFacts, AdapterPick};
 pub mod exec;
 pub use exec::{Exec, Stage};
-pub use gpu::{adapter_choice, apply_compute_decision, check_adapters_at_start, no_safe_adapter, pick_adapter, pick_chosen_adapter, request_adapter, set_adapter_choice, set_software_render, software_render, AdapterChoice, buffer_init, gpu_allowed, gpu_error, gpu_errors, gpu_fits_memory, gpu_job_fits, gpu_job_pixels, other_adapter, physical_memory, set_discard_gpu_work, set_gpu_allowed, take_gpu_lost_notice, trusted_shader, GPU_BYTES_PER_PIXEL, GPU_MEMORY_SHARE};
+pub use gpu::{adapter_choice, apply_compute_decision, check_adapters_at_start, no_safe_adapter, pick_adapter, pick_chosen_adapter, request_adapter, set_adapter_choice, set_software_render, software_render, AdapterChoice, buffer_init, try_buffer_init, gpu_allowed, gpu_error, gpu_errors, gpu_fits_memory, gpu_job_fits, gpu_job_pixels, other_adapter, physical_memory, set_discard_gpu_work, set_gpu_allowed, take_gpu_lost_notice, trusted_shader, GPU_BYTES_PER_PIXEL, GPU_MEMORY_SHARE};
 pub use gpu_device::{pipeline_cache, shared as shared_gpu, GpuDevice, GpuPath, NoDevice};
 pub use gpu_warm::{Format as WarmFormat, Warm};
 pub use gpu_image::{read_buffer, Format as GpuFormat, GpuError, GpuImage, Readback};
@@ -51,7 +57,8 @@ pub use gate::{all, intent, set_intent, with_intent, Acquire, Gate, Guard, Inten
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 /// The app's thread pools. Threads not marked by any pool count as [`Pool::Global`]: a plain thread runs its
 /// parallel parts in rayon's global pool, and a worker of an unnamed pool is treated the same way (on the safe side:
@@ -344,11 +351,11 @@ mod tests {
         let runs = Arc::new(AtomicUsize::new(0));
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let (s, n) = (slot.clone(), runs.clone());
-        let first = std::thread::spawn(move || {
+        let first = sysdirs::thread::spawn(move || {
             s.get_or_compute(|| {
                 n.fetch_add(1, Ordering::SeqCst);
                 started_tx.send(()).unwrap();
-                std::thread::sleep(Duration::from_millis(200));
+                sysdirs::thread::sleep(Duration::from_millis(200));
                 7
             })
         });
@@ -372,7 +379,7 @@ mod tests {
         let (s, n) = (slot.clone(), runs.clone());
         let (tx, rx) = std::sync::mpsc::channel();
         let before = recomputations();
-        std::thread::spawn(move || {
+        sysdirs::thread::spawn(move || {
             let r = pool.install(|| {
                 s.get_or_compute(|| {
                     n.fetch_add(1, Ordering::SeqCst);
@@ -399,12 +406,12 @@ mod tests {
         let spp = pool(Pool::Spp, 1);
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let (s, n) = (slot.clone(), runs.clone());
-        let first = std::thread::spawn(move || {
+        let first = sysdirs::thread::spawn(move || {
             background.install(|| {
                 s.get_or_compute(|| {
                     n.fetch_add(1, Ordering::SeqCst);
                     started_tx.send(()).unwrap();
-                    std::thread::sleep(Duration::from_millis(200));
+                    sysdirs::thread::sleep(Duration::from_millis(200));
                     3
                 })
             })
@@ -428,10 +435,10 @@ mod tests {
 
     /// A background computation (offline copy: background pool, intent idle) that gets no processor time: it holds
     /// the slot until `release` fires. Returns the thread with its result and a receiver that reports its start.
-    fn starved_background(slot: Arc<Shared<u32>>, runs: Arc<AtomicUsize>, release: std::sync::mpsc::Receiver<()>, value: u32) -> (std::thread::JoinHandle<u32>, std::sync::mpsc::Receiver<()>) {
+    fn starved_background(slot: Arc<Shared<u32>>, runs: Arc<AtomicUsize>, release: std::sync::mpsc::Receiver<()>, value: u32) -> (sysdirs::thread::JoinHandle<u32>, std::sync::mpsc::Receiver<()>) {
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let background = pool(Pool::Background, 1);
-        let h = std::thread::spawn(move || {
+        let h = sysdirs::thread::spawn(move || {
             background.install(move || {
                 with_intent(Intent::Idle, || {
                     slot.get_or_compute(|| {
@@ -458,10 +465,10 @@ mod tests {
         let (bg, started) = starved_background(slot.clone(), runs.clone(), release_rx, 1);
         started.recv().unwrap();
         let before = takeovers();
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let (s, n) = (slot.clone(), runs.clone());
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        sysdirs::thread::spawn(move || {
             // a plain thread with the default intent (visible), as the job that opens the photo
             assert_eq!(intent(), Intent::Visible);
             let v = s.get_or_compute(|| {
@@ -494,8 +501,8 @@ mod tests {
         let (bg, started) = starved_background(slot.clone(), runs.clone(), release_rx, 1);
         started.recv().unwrap();
         let before = takeovers();
-        std::thread::spawn(move || {
-            std::thread::sleep(BACKGROUND_GRACE / 5);
+        sysdirs::thread::spawn(move || {
+            sysdirs::thread::sleep(BACKGROUND_GRACE / 5);
             release_tx.send(()).unwrap();
         });
         let v = slot.get_or_compute(|| {
@@ -520,7 +527,7 @@ mod tests {
         let (in_visible_tx, in_visible_rx) = std::sync::mpsc::channel();
         let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
         let s = slot.clone();
-        let visible = std::thread::spawn(move || {
+        let visible = sysdirs::thread::spawn(move || {
             s.get_or_compute(|| {
                 in_visible_tx.send(()).unwrap();
                 go_rx.recv().unwrap();
@@ -547,7 +554,7 @@ mod tests {
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let background = pool(Pool::Background, 1);
         let (s, n) = (slot.clone(), runs.clone());
-        let bg = std::thread::spawn(move || {
+        let bg = sysdirs::thread::spawn(move || {
             background.install(move || {
                 with_intent(Intent::Idle, || {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -566,7 +573,7 @@ mod tests {
         let (in_visible_tx, in_visible_rx) = std::sync::mpsc::channel();
         let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
         let (s, n) = (slot.clone(), runs.clone());
-        let first = std::thread::spawn(move || {
+        let first = sysdirs::thread::spawn(move || {
             s.get_or_compute(|| {
                 n.fetch_add(1, Ordering::SeqCst);
                 in_visible_tx.send(()).unwrap();
@@ -579,13 +586,13 @@ mod tests {
         assert!(bg.join().unwrap(), "background panicked");
         assert!(!slot.is_done());
         let (s, n) = (slot.clone(), runs.clone());
-        let second = std::thread::spawn(move || {
+        let second = sysdirs::thread::spawn(move || {
             s.get_or_compute(|| {
                 n.fetch_add(1, Ordering::SeqCst);
                 3
             })
         });
-        std::thread::sleep(BACKGROUND_GRACE * 2);
+        sysdirs::thread::sleep(BACKGROUND_GRACE * 2);
         go_tx.send(()).unwrap();
         assert_eq!((first.join().unwrap(), second.join().unwrap()), (2, 2));
         assert_eq!(runs.load(Ordering::SeqCst), 2, "computed a third time");
@@ -602,12 +609,12 @@ mod tests {
             let runs = Arc::new(AtomicUsize::new(0));
             let (started_tx, started_rx) = std::sync::mpsc::channel();
             let (s, n) = (slot.clone(), runs.clone());
-            let first = std::thread::spawn(move || {
+            let first = sysdirs::thread::spawn(move || {
                 with_intent(computer, || {
                     s.get_or_compute(|| {
                         n.fetch_add(1, Ordering::SeqCst);
                         started_tx.send(()).unwrap();
-                        std::thread::sleep(BACKGROUND_GRACE * 2);
+                        sysdirs::thread::sleep(BACKGROUND_GRACE * 2);
                         1
                     })
                 })
@@ -660,14 +667,14 @@ mod tests {
         let threads: Vec<_> = (0..6)
             .map(|_| {
                 let (now, most, pool) = (now.clone(), most.clone(), pool.clone());
-                std::thread::spawn(move || {
+                sysdirs::thread::spawn(move || {
                     TURN.run(&pool, || {
                         let n = now.fetch_add(1, Ordering::SeqCst) + 1;
                         most.fetch_max(n, Ordering::SeqCst);
                         // parallel parts, as the development has them; inside, the turn is not taken again
                         use rayon::prelude::*;
                         let s: u64 = (0..200_000u64).into_par_iter().map(|i| TURN.run(&pool, || i % 7)).sum();
-                        std::thread::sleep(Duration::from_millis(30));
+                        sysdirs::thread::sleep(Duration::from_millis(30));
                         now.fetch_sub(1, Ordering::SeqCst);
                         s
                     })

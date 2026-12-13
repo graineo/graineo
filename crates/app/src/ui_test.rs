@@ -21,9 +21,9 @@ pub fn run(
 pub fn app_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     while crate::library_ui::jobs_orphaned() > 0 && t.elapsed() < WAIT {
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(10));
     }
     let left = crate::library_ui::jobs_orphaned();
     eprintln!("app_lock: waited {} ms for library jobs of earlier apps, {left} still running", t.elapsed().as_millis());
@@ -42,8 +42,8 @@ pub const WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 /// changes (the libraries then use their own temp folder per test program anyway).
 extern "C" fn fresh_data_dir() {
     let Some(base) = std::env::var_os("GRAINEO_DATA_DIR").filter(|v| !v.is_empty()) else { return };
-    let dir = std::path::PathBuf::from(base).join(format!("test-run-{}", std::process::id()));
-    if std::fs::create_dir_all(&dir).is_ok() {
+    let dir = std::path::PathBuf::from(base).join(format!("test-run-{}", sysdirs::process::id()));
+    if sysdirs::vfs::create_dir_all(&dir).is_ok() {
         std::env::set_var("GRAINEO_DATA_DIR", &dir);
     }
 }
@@ -60,7 +60,7 @@ static FRESH_DATA_DIR: extern "C" fn() = fresh_data_dir;
 fn test_run_has_its_own_data_folder() {
     if let Some(d) = std::env::var_os("GRAINEO_DATA_DIR") {
         let d = std::path::PathBuf::from(d);
-        assert_eq!(d.file_name().and_then(|n| n.to_str()), Some(format!("test-run-{}", std::process::id()).as_str()));
+        assert_eq!(d.file_name().and_then(|n| n.to_str()), Some(format!("test-run-{}", sysdirs::process::id()).as_str()));
         assert_eq!(library::data_dir(), d);
     }
 }

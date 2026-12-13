@@ -5,12 +5,16 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 [dependencies]
+# platform facades (files, time, threads): sysdirs::{vfs, clock, thread}
+sysdirs = { path = "../sysdirs" }
 # switch "Grafikkarte verwenden" (pools::gpu_allowed)
 pools = { path = "../pools" }
 rayon = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-wgpu = { version = "31", features = ["wgsl"] }
+# wgpu without its WebGPU backend (default features minus "webgpu", same backends natively). WebAssembly builds
+# compile the GPU paths too, but have no device: `pools::gpu_allowed` is false there, the processor computes.
+wgpu = { version = "31", default-features = false, features = ["std", "dx12", "metal", "gles", "vulkan", "wgsl"] }
 pollster = "0.4"
 bytemuck = "1.25"
 # content names of raster masks

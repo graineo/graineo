@@ -1,9 +1,17 @@
-//! Open files and folders with the system or reveal them in the file manager (macOS Finder, Windows Explorer, Linux `xdg-open`).
+//! Open files and folders with the system or reveal them in the file manager (macOS Finder, Windows Explorer, Linux `xdg-open`),
+//! or open a file with a program the user chose ([`open_with`]).
 
 use std::ffi::OsStr;
 
+pub mod open_with;
+
 /// Open a file, folder or address with the responsible application.
 pub fn open(p: impl AsRef<OsStr>) {
+    // browser: no files of its own to open, only addresses; the page opens them in a new tab
+    if crate::browser::ACTIVE {
+        crate::browser::open_link(&p.as_ref().to_string_lossy());
+        return;
+    }
     #[cfg(windows)]
     {
         shell_execute(p.as_ref());
@@ -15,7 +23,7 @@ pub fn open(p: impl AsRef<OsStr>) {
     } else {
         "open"
     };
-    let _ = std::process::Command::new(program).arg(p.as_ref()).spawn();
+    let _ = sysdirs::process::Command::new(program).arg(p.as_ref()).spawn();
 }
 
 /// Windows: `ShellExecuteW` with "open" hands files, folders and addresses to their default application.
@@ -42,14 +50,14 @@ pub fn show(p: impl AsRef<OsStr>) {
     if cfg!(windows) {
         let mut a = std::ffi::OsString::from("/select,");
         a.push(p.as_ref());
-        let _ = std::process::Command::new("explorer").arg(a).spawn();
+        let _ = sysdirs::process::Command::new("explorer").arg(a).spawn();
     } else if cfg!(target_os = "linux") {
         // no portable "select": open the folder (for a folder: the folder itself)
         let p = std::path::Path::new(p.as_ref());
         let dir = if p.is_dir() { p } else { p.parent().unwrap_or(p) };
-        let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+        let _ = sysdirs::process::Command::new("xdg-open").arg(dir).spawn();
     } else {
-        let _ = std::process::Command::new("open").arg("-R").arg(p.as_ref()).spawn();
+        let _ = sysdirs::process::Command::new("open").arg("-R").arg(p.as_ref()).spawn();
     }
 }
 
@@ -86,15 +94,6 @@ pub fn show_label_on(m: FileManager) -> &'static str {
     }
 }
 
-/// "Danach im Finder zeigen" (export) in the words of this system.
-pub fn show_after_label() -> &'static str {
-    match FileManager::current() {
-        FileManager::Finder => crate::tr("Danach im Finder zeigen"),
-        FileManager::Explorer => crate::tr("Danach im Explorer zeigen"),
-        FileManager::Other => crate::tr("Danach im Dateimanager zeigen"),
-    }
-}
-
 /// "Bericht im Finder zeigen" in the words of this system.
 pub fn show_report_label() -> &'static str {
     match FileManager::current() {
@@ -115,9 +114,48 @@ mod tests {
         assert_eq!(show_label_on(FileManager::Explorer), "Im Explorer zeigen");
         assert_eq!(show_label_on(FileManager::Other), "Im Dateimanager zeigen");
         if !cfg!(target_os = "macos") {
-            for t in [show_label(), show_after_label(), show_report_label()] {
+            for t in [show_label(), show_report_label()] {
                 assert!(!t.contains("Finder"), "{t}");
             }
+        }
+    }
+}
+
+/// The system trash (macOS, Windows, Linux: the `trash` crate). The browser build has no trash: every call fails
+/// with [`trash::Error`] and the caller shows its usual error (moving into the trash is never silently skipped).
+pub mod trash {
+    #[cfg(not(target_family = "wasm"))]
+    pub use ::trash::{delete, delete_all, Error};
+
+    #[cfg(target_family = "wasm")]
+    pub use web::{delete, delete_all, Error};
+
+    #[cfg(target_family = "wasm")]
+    mod web {
+        use std::path::Path;
+
+        /// No trash in a browser.
+        #[derive(Debug)]
+        pub struct Error;
+
+        impl std::fmt::Display for Error {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("no trash in the browser")
+            }
+        }
+
+        impl std::error::Error for Error {}
+
+        pub fn delete<T: AsRef<Path>>(_path: T) -> Result<(), Error> {
+            Err(Error)
+        }
+
+        pub fn delete_all<I, T>(_paths: I) -> Result<(), Error>
+        where
+            I: IntoIterator<Item = T>,
+            T: AsRef<Path>,
+        {
+            Err(Error)
         }
     }
 }

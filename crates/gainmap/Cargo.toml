@@ -6,5 +6,7 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+# platform facades (files, time, threads): sysdirs::{vfs, clock, thread}
+sysdirs = { path = "../sysdirs" }
 jpeg-encoder = "0.6"
 jpeg-decoder = "0.3"

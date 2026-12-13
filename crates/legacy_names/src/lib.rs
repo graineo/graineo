@@ -58,6 +58,7 @@ pub fn translate<'a>(map: &[(&'a str, &'a str)], value: &'a str) -> &'a str {
 
 // ═════════════════════════════════════════════════════════════════════════ library database
 
+#[cfg(feature = "db")]
 pub mod sql {
     //! The library database of graineo 1.0 (schema 19, German names) and its translation (schema 20).
 

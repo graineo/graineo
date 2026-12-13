@@ -17,7 +17,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use develop::{Settings, View};
 use library::develop_history::{self as dh, kind, Op, Step};
@@ -192,7 +193,7 @@ static COMMAND: AtomicU64 = AtomicU64::new(0);
 impl Command {
     pub fn new(hint: Hint) -> Self {
         // unique across sessions: milliseconds, raised if two commands come in the same one
-        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let ms = sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         let prev = COMMAND.fetch_max(ms, Ordering::SeqCst);
         let id = if prev >= ms { COMMAND.fetch_add(1, Ordering::SeqCst) + 1 } else { ms };
         Command { id: id as i64, hint }
@@ -274,7 +275,7 @@ static CLEARED: AtomicU64 = AtomicU64::new(0);
 /// and in memory.
 pub fn delete_all(done: impl FnOnce(Result<usize, String>) + Send + 'static) {
     CLEARED.fetch_add(1, Ordering::SeqCst);
-    std::thread::spawn(move || {
+    sysdirs::thread::spawn(move || {
         let r = library::db::Db::standard().map_err(|e| e.to_string()).and_then(|db| library::store::forget_all_histories(&db));
         done(r);
     });
@@ -319,7 +320,7 @@ pub struct History {
     /// "Als Version speichern": source image, the step's state, name of the source and the step number (until the copy
     /// is in the library)
     pub(crate) version: Option<(i64, Settings, String, usize)>,
-    ask: Option<Sender<Key>>,
+    ask: Option<Sender<LoadResult>>,
     answers: Option<Receiver<LoadResult>>,
     asked: Vec<Key>,
     cleared: u64,
@@ -346,19 +347,23 @@ static MAINTENANCE: std::sync::Once = std::sync::Once::new();
 /// Quiet background run (once at start, then every six hours): keeps the library's history table under
 /// [`dh::MAX_TOTAL_BYTES`] by compacting the histories touched longest ago (never one touched in the last hour).
 fn start_maintenance() {
+    // without the catalogue (browser) there is no history table to keep small
+    if !library::db::CATALOG {
+        return;
+    }
     MAINTENANCE.call_once(|| {
-        let _ = std::thread::Builder::new().name("verlauf-pflege".into()).spawn(|| {
-            library::platform::background_priority();
-            std::thread::sleep(Duration::from_secs(90));
+        let _ = sysdirs::thread::Builder::new().name("verlauf-pflege".into()).spawn(|| {
+            pools::platform::background_priority();
+            sysdirs::thread::sleep(Duration::from_secs(90));
             loop {
                 if library::store::save_history() {
                     match library::db::Db::standard().and_then(|db| dh::enforce_total(&db.conn, dh::MAX_TOTAL_BYTES, now() - 3600)) {
                         Ok(0) => {}
-                        Ok(n) => crate::log(&format!("develop history: {n} histories compacted (total limit)")),
-                        Err(e) => crate::log(&format!("develop history: {e}")),
+                        Ok(n) => engine::log(&format!("develop history: {n} histories compacted (total limit)")),
+                        Err(e) => engine::log(&format!("develop history: {e}")),
                     }
                 }
-                std::thread::sleep(Duration::from_secs(6 * 3600));
+                sysdirs::thread::sleep(Duration::from_secs(6 * 3600));
             }
         });
     });
@@ -369,30 +374,31 @@ impl History {
     pub fn request(&mut self, keys: impl IntoIterator<Item = Key>) {
         self.poll();
         start_maintenance();
+        let mut wanted = Vec::new();
         for key in keys {
-            if self.photos.contains_key(&key) || self.asked.contains(&key) {
+            if self.photos.contains_key(&key) || self.asked.contains(&key) || wanted.contains(&key) {
                 continue;
             }
-            if self.ask.is_none() {
-                let (tx, rx) = channel::<Key>();
-                let (atx, arx) = channel::<LoadResult>();
-                let spawned = std::thread::Builder::new().name("verlauf-laden".into()).spawn(move || {
-                    for key in rx {
-                        if atx.send(read(&key, true)).is_err() {
-                            break;
-                        }
-                    }
-                });
-                if spawned.is_err() {
-                    return;
-                }
-                self.ask = Some(tx);
-                self.answers = Some(arx);
-            }
-            if self.ask.as_ref().is_some_and(|a| a.send(key.clone()).is_ok()) {
-                self.asked.push(key);
-            }
+            wanted.push(key);
         }
+        if wanted.is_empty() {
+            return;
+        }
+        if self.ask.is_none() {
+            let (atx, arx) = channel::<LoadResult>();
+            self.ask = Some(atx);
+            self.answers = Some(arx);
+        }
+        let Some(atx) = self.ask.clone() else { return };
+        self.asked.extend(wanted.iter().cloned());
+        // read away from the interface (natively a thread, in the browser at the next frame); answers in `poll`
+        sysdirs::thread::background("verlauf-laden", move || {
+            for key in wanted {
+                if atx.send(read(&key, true)).is_err() {
+                    break;
+                }
+            }
+        });
     }
 
     /// Take over loaded histories; drop everything after "delete all histories".
@@ -891,10 +897,10 @@ impl crate::App {
         use std::sync::atomic::AtomicU8;
         static STAGE: AtomicU8 = AtomicU8::new(0);
         static AT: Mutex<f64> = Mutex::new(0.0);
-        let Some(spec) = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_HISTORY_TEST").ok()) else { return };
+        let Some(spec) = engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var("GRAINEO_HISTORY_TEST").ok()) else { return };
         let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
         let now = self.now();
-        self.worker.ctx().request_repaint_after(Duration::from_millis(200));
+        self.egui_ctx.request_repaint_after(Duration::from_millis(200));
         let mut at = AT.lock().unwrap_or_else(|e| e.into_inner());
         let stage = STAGE.load(Ordering::Relaxed);
         if stage == 0 {
@@ -918,7 +924,7 @@ impl crate::App {
                 ),
                 None => format!("history test ({what}): not loaded"),
             };
-            crate::log(&line);
+            engine::log(&line);
             eprintln!("{line}");
         };
         match (spec.as_str(), stage) {
@@ -985,6 +991,9 @@ fn with_unsaved(mut s: Settings, current: &Settings) -> Settings {
     s.view_rescue = current.view_rescue;
     s.output_size = current.output_size;
     s.raw.upright_from_lr = current.raw.upright_from_lr;
+    // a removal still waiting for its fill is no state to return to: restoring it would compute the fill again
+    // (histories written before 1.9.3 recorded the marking before its fill as a step of its own)
+    s.removals.retain(|r| !r.patch.is_empty());
     s
 }
 
@@ -1024,6 +1033,9 @@ const FIELDS: &[(&str, &str, bool)] = &[
     ("sigma_sharpness", "Schärfen", true),
     ("nr_luma", "Rauschreduzierung", false),
     ("nr_chroma", "Rauschreduzierung", false),
+    ("raw.foveonNoise", "Rauschminderung", false),
+    ("raw.foveonNoise.luma", "Luminanz", false),
+    ("raw.foveonNoise.color", "Farbe", false),
     ("quattro_detail", "Rauschreduzierung", false),
     ("denoise", "Rauschreduzierung", false),
     ("detail_fine", crate::detail_ui::FINE_KEY, false),
@@ -1506,6 +1518,27 @@ mod tests {
         assert_eq!(step_name(&s), "Vorgabe: Kontrastreich");
         let start = Step { seq: 0, time: 0, kind: kind::START.into(), label: Some(json!({ "k": "start", "lr": true }).to_string()), patch: json!({}), count: 1, command: None };
         assert_eq!(step_name(&start), "Ausgangszustand (Lightroom)");
+    }
+
+    /// Object removal (report 1.9.3-test.1): ⌘Z of the second removal computed the fill again, because the marking
+    /// before its fill was a step of its own. Such a state never comes back (older histories hold it still).
+    #[test]
+    fn undo_never_restores_a_removal_waiting_for_its_fill() {
+        use develop::spots::Removal;
+        let (mut h, k) = memory("remove");
+        let done = |c: f32| Removal { center: [c, 0.5], radius: 0.02, patch: format!("fill{c}"), ..Default::default() };
+        let s0 = Settings::default();
+        let s1 = Settings { removals: vec![done(0.2)], ..s0.clone() };
+        // the marking of the second removal, then its fill (as a history from before 1.9.3 holds it)
+        let s2 = Settings { removals: vec![done(0.2), Removal { patch: String::new(), ..done(0.6) }], ..s0.clone() };
+        let s3 = Settings { removals: vec![done(0.2), done(0.6)], ..s0.clone() };
+        h.record(&k, 0, &s0, &s1);
+        h.record(&k, 0, &s1, &s2);
+        h.record(&k, 0, &s2, &s3);
+        let back = h.undo(&k, 0, &s3, false).unwrap();
+        assert_eq!(back.removals.iter().map(|r| r.patch.as_str()).collect::<Vec<_>>(), ["fill0.2"], "no removal left to compute");
+        let again = h.undo(&k, 0, &back, true).unwrap();
+        assert_eq!(again.removals.iter().map(|r| r.patch.as_str()).collect::<Vec<_>>(), ["fill0.2", "fill0.6"], "redo brings the stored fill");
     }
 
     /// Merged photo: the steps of the automatic tone carry strength and output of the recipe; the cursor names what

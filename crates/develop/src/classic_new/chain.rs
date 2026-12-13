@@ -26,24 +26,24 @@ use super::meta::{Codes, Meta};
 /// the names are kept stable for comparisons between versions).
 fn dump(dir: Option<&Path>, name: &str, data: &[i32]) {
     let Some(dir) = dir else { return };
-    let _ = std::fs::create_dir_all(dir);
+    let _ = sysdirs::vfs::create_dir_all(dir);
     let mut b = Vec::with_capacity(data.len() * 4);
     for v in data {
         b.extend_from_slice(&(*v as f32).to_le_bytes());
     }
-    let _ = std::fs::write(dir.join(format!("{name}.bin")), b);
+    let _ = sysdirs::vfs::write(dir.join(format!("{name}.bin")), b);
 }
 
 /// Time of each step on stderr (`GRAINEO_CLASSIC_TIMING`, for measurements).
-struct Clock(Option<std::time::Instant>);
+struct Clock(Option<sysdirs::clock::Instant>);
 impl Clock {
     fn new() -> Self {
-        Clock(std::env::var_os("GRAINEO_CLASSIC_TIMING").map(|_| std::time::Instant::now()))
+        Clock(std::env::var_os("GRAINEO_CLASSIC_TIMING").map(|_| sysdirs::clock::Instant::now()))
     }
     fn step(&mut self, name: &str) {
         if let Some(t) = self.0.as_mut() {
             eprintln!("classic {name}: {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
-            *t = std::time::Instant::now();
+            *t = sysdirs::clock::Instant::now();
         }
     }
 }

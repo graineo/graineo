@@ -14,7 +14,7 @@
 //! height. Pinned, the step is the upper limit: a low window still shrinks the display as before.
 //!
 //! The parade, waveform and vectorscope images are computed off the frame by one worker ([`request`]) from the photo
-//! as shown (upright, straightened, cropped: `photo_point::ShownPixels`, the same pixels as the histogram); a change of
+//! as shown (upright, straightened, cropped: `engine::shown_pixels::ShownPixels`, the same pixels as the histogram); a change of
 //! the kind or of the vectorscope zoom therefore needs no new render.
 
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
@@ -22,7 +22,7 @@ use std::sync::Mutex;
 
 use eframe::egui;
 
-use crate::photo_point::ShownPixels;
+use engine::shown_pixels::ShownPixels;
 use crate::{lr, vectorscope, App};
 
 /// Key in `settings.json`.
@@ -184,7 +184,7 @@ pub fn request(ctx: &egui::Context, index: usize, kind: u8, px: ShownPixels) {
     if !st.working {
         st.working = true;
         drop(st);
-        crate::threads::spawn(crate::threads::Lane::Front, work);
+        engine::threads::spawn(engine::threads::Lane::Front, work);
     }
 }
 
@@ -241,14 +241,8 @@ impl App {
     /// Tone curve auto of the open photo from its histogram (curve_auto.rs), as the buttons of the curve section and
     /// their shortcuts: brightness (black and white point) or per channel (`rgb`). One press = one ⌘Z.
     pub(crate) fn tone_curve_auto(&mut self, rgb: bool) {
-        let Some(c) = self.current.as_ref() else { return };
-        let (Some(h), Some(e)) = (c.out_hist.as_ref(), self.entries.get_mut(c.index)) else { return };
-        let s = &mut e.settings;
-        let acted = !s.bypass.curve;
-        if rgb {
-            crate::curve_auto::per_channel(&mut s.tone_curve, h, acted);
-        } else if crate::curve_auto::brightness(&mut s.tone_curve, h, acted) {
-            self.curve_channel = 0;
+        if self.current.as_ref().is_some_and(|c| c.out_hist.is_some()) {
+            self.run_auto_task(engine::auto::AutoTask::Curve { rgb });
         }
     }
 
@@ -372,7 +366,7 @@ impl App {
                 c.wave_tex = None;
             }
             if let Some(f) = crate::app_file("develop-view.txt") {
-                let _ = std::fs::write(f, ["histogram", "parade", "waveform", "vectorscope"][sel as usize]);
+                let _ = sysdirs::vfs::write(f, ["histogram", "parade", "waveform", "vectorscope"][sel as usize]);
             }
             if sel > 0 {
                 self.refresh_scope(ui.ctx());
@@ -625,10 +619,10 @@ mod tests {
         for p in &pictures {
             request(&ctx, 9, 3, p.clone());
         }
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         while pending() {
             assert!(t.elapsed() < std::time::Duration::from_secs(10), "the newest request was not computed");
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(2));
         }
         let want = scope_image(3, &pictures[11], vectorscope::zoom());
         assert_eq!(take(9).map(|i| i.pixels), Some(want.pixels));

@@ -560,7 +560,7 @@ mod tests {
     use crate::db::Db;
 
     fn library() -> (Db, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("graineo-face-index-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!("graineo-face-index-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = Db::open(&dir.join("library.sqlite")).unwrap();
         db.conn

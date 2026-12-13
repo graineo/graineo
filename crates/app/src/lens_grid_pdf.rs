@@ -130,8 +130,8 @@ pub fn pdf(paper: Paper, o: Orientation) -> Vec<u8> {
 
 /// Write the template to the temporary folder and open it (Preview prints it). Returns the path or the error.
 pub fn write_and_open(paper: Paper, o: Orientation) -> Result<std::path::PathBuf, String> {
-    let p = std::env::temp_dir().join(format!("graineo-Grid-{}-{}.pdf", paper.name(), o.name()));
-    std::fs::write(&p, pdf(paper, o)).map_err(|e| e.to_string())?;
+    let p = sysdirs::temp_dir().join(format!("graineo-Grid-{}-{}.pdf", paper.name(), o.name()));
+    sysdirs::vfs::write(&p, pdf(paper, o)).map_err(|e| e.to_string())?;
     crate::system::open(&p);
     Ok(p)
 }
@@ -155,7 +155,7 @@ mod tests {
             }
             // look at it: `GRAINEO_PDF_OUT=<folder> cargo test -p graineo lens_grid_pdf`
             if let Some(d) = std::env::var_os("GRAINEO_PDF_OUT") {
-                std::fs::write(std::path::Path::new(&d).join(format!("grid-{}-{}.pdf", paper.name(), o.name())), s.as_bytes()).unwrap();
+                sysdirs::vfs::write(std::path::Path::new(&d).join(format!("grid-{}-{}.pdf", paper.name(), o.name())), s.as_bytes()).unwrap();
             }
             // stream length matches
             let c = content(paper, o);

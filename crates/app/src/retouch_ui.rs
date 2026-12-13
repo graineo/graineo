@@ -163,8 +163,8 @@ pub fn overlays_visible(ctx: &Context) -> bool {
 
 /// Test hook `GRAINEO_RETOUCH_TEST` (only with `GRAINEO_DATA_DIR`).
 fn test_hook() -> Option<String> {
-    crate::env::var_os("GRAINEO_DATA_DIR")?;
-    crate::env::var("GRAINEO_RETOUCH_TEST").ok().filter(|v| v == "1" || v == "hidden")
+    engine::env::var_os("GRAINEO_DATA_DIR")?;
+    engine::env::var("GRAINEO_RETOUCH_TEST").ok().filter(|v| v == "1" || v == "hidden")
 }
 
 /// Is a retouching tool active (then clicks in the image belong to it)?
@@ -182,8 +182,20 @@ pub fn grabs_pointer(ctx: &Context) -> bool {
     overlays_visible(ctx) && (view(ctx).over_handle || ctx.data_mut(|d| d.get_temp::<State>(key()).is_some_and(|z| z.dragging.is_some())))
 }
 
-/// Source for a new spot at `p` (normalised): beside it at a distance of three radii, towards the side with more room.
-fn source_for(p: [f32; 2], radius: f32) -> [f32; 2] {
+/// Source for a new spot at `p` (normalised): chosen on the shown image when there is one (a nearby place with a
+/// matching border and no structure of its own, `develop::spots::suggest_source`), else beside it at a distance of
+/// three radii, towards the side with more room.
+fn source_for(p: [f32; 2], radius: f32, view: Option<&ShownImage>) -> [f32; 2] {
+    if let Some(s) = view.and_then(|(w, h, rgb)| develop::spots::suggest_source(rgb, *w, *h, p, radius)) {
+        return s;
+    }
+    beside(p, radius)
+}
+
+/// The shown image of the photo (width, height, 8-bit RGB of the whole unturned image), for the automatic source.
+pub type ShownImage = (usize, usize, std::sync::Arc<Vec<u8>>);
+
+fn beside(p: [f32; 2], radius: f32) -> [f32; 2] {
     let d = 3.0 * radius;
     let x = if p[0] + d < 0.97 { p[0] + d } else { p[0] - d };
     [x.clamp(0.03, 0.97), p[1].clamp(0.03, 0.97)]
@@ -336,7 +348,7 @@ pub fn panel(ui: &mut Ui, spots: &mut Vec<Spot>, red_eyes: &mut Vec<RedEye>, ind
 }
 
 /// In the image: show the circles, select, move and delete them; with an active tool place new spots/pupils.
-pub fn overlay(ui: &Ui, resp: &egui::Response, painter: &egui::Painter, rect: egui::Rect, frame: &crate::Frame, full: [f32; 2], spots: &mut Vec<Spot>, red_eyes: &mut Vec<RedEye>, index: usize) {
+pub fn overlay(ui: &Ui, resp: &egui::Response, painter: &egui::Painter, rect: egui::Rect, frame: &crate::Frame, full: [f32; 2], spots: &mut Vec<Spot>, red_eyes: &mut Vec<RedEye>, index: usize, shown_image: Option<ShownImage>) {
     let ctx = ui.ctx().clone();
     let mut z = state(&ctx, index);
     let mut v = view(&ctx);
@@ -448,7 +460,7 @@ pub fn overlay(ui: &Ui, resp: &egui::Response, painter: &egui::Painter, rect: eg
             if let Some(sp) = spots.get_mut(i) {
                 let d = ((sp.source[0] - sp.center[0]) * points_per_width).hypot((sp.source[1] - sp.center[1]) * points_per_width * full[1] / full[0]);
                 if d < sp.radius * points_per_width {
-                    sp.source = source_for(sp.center, sp.radius);
+                    sp.source = source_for(sp.center, sp.radius, shown_image.as_ref());
                 }
             }
         }
@@ -467,7 +479,7 @@ pub fn overlay(ui: &Ui, resp: &egui::Response, painter: &egui::Painter, rect: eg
                             z.selected = shown.then(|| Sel::Eye(red_eyes.len() - 1));
                         }
                         Tool::Heal | Tool::CloneStamp if spots.len() < 256 => {
-                            spots.push(Spot { clone: z.tool == Tool::CloneStamp, center: p, source: source_for(p, z.radius), radius: z.radius, opacity: 1.0 });
+                            spots.push(Spot { clone: z.tool == Tool::CloneStamp, center: p, source: source_for(p, z.radius, shown_image.as_ref()), radius: z.radius, opacity: 1.0 });
                             z.selected = shown.then(|| Sel::Spot(spots.len() - 1));
                         }
                         _ => z.selected = None,
@@ -547,7 +559,7 @@ mod tests {
             egui::CentralPanel::default().show_inside(ui, |ui| {
                 let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(200.0, 100.0));
                 let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
-                overlay(ui, &resp, ui.painter(), rect, &frame, [200.0, 100.0], spots, eyes, 0);
+                overlay(ui, &resp, ui.painter(), rect, &frame, [200.0, 100.0], spots, eyes, 0, None);
             });
         });
     }

@@ -15,8 +15,7 @@
 //! Develop the focused field is the photo on screen (live).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use develop::geometry::Frame;
 use develop::Settings;
@@ -48,7 +47,7 @@ pub struct CompareView {
     /// no new crop before this time (after a failure)
     blocked_until: f64,
     /// generation of the comparison's crop jobs (a change of the photo in Develop does not drop them)
-    generation: Arc<AtomicUsize>,
+    generation: engine::live::Counter,
     /// indices of the photos the comparison keeps opened (protected in the cache)
     pub pool: Vec<usize>,
     /// last change of the view (crops only once it rests)
@@ -93,7 +92,7 @@ pub struct CompareView {
     develop_pending: Option<(i64, Settings, f64)>,
     /// exact base on its way for a field whose fast preview is too rough to be shown (`preview_hold.rs`): image,
     /// cancel flag, time sent
-    base_pending: Option<(i64, Arc<std::sync::atomic::AtomicBool>, f64)>,
+    base_pending: Option<(i64, engine::live::Cancel, f64)>,
     /// photos whose exact base failed: their fields are developed from the fast preview (the best picture there is)
     base_failed: std::collections::HashSet<i64>,
     /// what each visible field shows (the marks say so)
@@ -255,7 +254,7 @@ impl App {
         self.cmp.details.clear();
         self.cmp.fit_pct = None;
         self.cmp.test_mode = req.test_mode;
-        crate::log("compare: opened");
+        engine::log("compare: opened");
     }
 
     /// Close the comparison without a choice (Esc, "Vergleich schließen", the view switch): in Develop the photo that
@@ -284,15 +283,15 @@ impl App {
         self.cmp.shown_last.clear();
         if let Some(i) = self.cmp.opening.take() {
             if let Some((_, flag)) = self.prefetch_flags.iter().find(|(n, _)| *n == i) {
-                flag.store(true, Ordering::SeqCst);
+                flag.cancel();
             }
         }
         self.cmp.pool.clear();
         self.cmp.space = None;
-        self.cmp.generation.fetch_add(1, Ordering::SeqCst);
+        self.cmp.generation.bump();
         self.zoom = 1.0;
         self.pan = Vec2::ZERO;
-        crate::log("compare: closed");
+        engine::log("compare: closed");
     }
 
     /// ⌘Z while the tournament is shown (a duel or its result): the last duel back. `true`: taken back.
@@ -603,7 +602,7 @@ impl App {
         } else if let Some(i) = self.entry_of(image) {
             let t = self.now();
             self.select(i, true);
-            crate::log(&format!("compare: focus {} ({})", self.entries[i].name, if self.loading == Some(i) { "opening".to_string() } else { format!("from the cache, {:.0} ms", (self.now() - t) * 1000.0) }));
+            engine::log(&format!("compare: focus {} ({})", self.entries[i].name, if self.loading == Some(i) { "opening".to_string() } else { format!("from the cache, {:.0} ms", (self.now() - t) * 1000.0) }));
         }
     }
 
@@ -743,7 +742,7 @@ impl App {
             }
         }
         // test aid (own data folder only): GRAINEO_COMPARE_SELECT=<n> puts the first n photos of the strip into the comparison
-        if let Some(n) = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_COMPARE_SELECT").ok()).and_then(|v| v.parse::<usize>().ok()) {
+        if let Some(n) = engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var("GRAINEO_COMPARE_SELECT").ok()).and_then(|v| v.parse::<usize>().ok()) {
             static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !self.entries.is_empty() && !DONE.swap(true, Ordering::Relaxed) {
                 let images: Vec<i64> = self.entries.iter().take(n).map(|e| e.image).collect();
@@ -758,19 +757,19 @@ impl App {
         }
         // test aid (own data folder only): GRAINEO_COMPARE_TEST="...;close=<s>" closes the comparison <s> seconds after
         // the start (measuring the work left after closing)
-        if let Some(at) = crate::env::var_os("GRAINEO_DATA_DIR")
-            .and_then(|_| crate::env::var("GRAINEO_COMPARE_TEST").ok())
+        if let Some(at) = engine::env::var_os("GRAINEO_DATA_DIR")
+            .and_then(|_| engine::env::var("GRAINEO_COMPARE_TEST").ok())
             .and_then(|spec| spec.split(';').find_map(|p| p.strip_prefix("close=").and_then(|v| v.parse::<f64>().ok())))
         {
             static CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if ui.input(|i| i.time) > at && !CLOSED.swap(true, Ordering::Relaxed) {
-                crate::log("compare test: closing");
+                engine::log("compare test: closing");
                 c.pending.push(Cmd::Close);
             }
         }
         // test aid (own data folder only): GRAINEO_COMPARE_TEST="ref=blink|wipe|diff;check=peaking,clipping,focus,sharp,exif;
         // tour=<decisions L/R>;measure=x0:y0:x1:y1" – once the comparison has its photos (screenshots of V2/V3)
-        if let Some(spec) = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_COMPARE_TEST").ok()) {
+        if let Some(spec) = engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var("GRAINEO_COMPARE_TEST").ok()) {
             static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if c.fields.len() >= 2 && ui.input(|i| i.time) > 9.0 && !DONE.swap(true, Ordering::Relaxed) {
                 for part in spec.split(';') {
@@ -1348,7 +1347,7 @@ impl App {
     }
 
     /// The opened photo of an entry (Develop's or the cache's).
-    fn compare_loaded(&self, index: usize) -> Option<&crate::jobs::Loaded> {
+    fn compare_loaded(&self, index: usize) -> Option<&engine::docs::Loaded> {
         if let Some(c) = self.current.as_ref().filter(|c| c.index == index && self.loading.is_none()) {
             return Some(&c.loaded);
         }
@@ -1380,18 +1379,18 @@ impl App {
             // Develop: the photo on screen is live
             if !library && self.current.as_ref().is_some_and(|x| x.index == i && x.texture.is_some()) && self.loading.is_none() {
                 // (after Develop gave the exact base up it shows the fast preview: the field says so)
-                let fast = self.refine_retries >= 2 && self.current.as_ref().is_some_and(|x| crate::preview_hold::waits_for_base(&x.loaded, &e.settings));
+                let fast = self.refine_retries >= 2 && self.current.as_ref().is_some_and(|x| engine::preview_hold::waits_for_base(&x.loaded, &e.settings));
                 self.cmp.states.insert(img, if fast { FieldState::Fast } else { FieldState::Full });
                 continue;
             }
             // nothing to develop (video, a format without development): the library preview is the photo
-            if !crate::image_kind::of(&e.path).editable() {
+            if !engine::image_kind::of(&e.path).editable() {
                 self.cmp.states.insert(img, FieldState::Full);
                 continue;
             }
             if self.cmp.developed.get(&img).is_some_and(|d| d.0 == e.settings) {
                 // developed without the exact base (it failed): the field says so
-                let fast = self.compare_base_given_up(img, i) && self.compare_loaded(i).is_some_and(|l| crate::preview_hold::waits_for_base(l, &self.compare_settings(i)));
+                let fast = self.compare_base_given_up(img, i) && self.compare_loaded(i).is_some_and(|l| engine::preview_hold::waits_for_base(l, &self.compare_settings(i)));
                 self.cmp.states.insert(img, if fast { FieldState::Fast } else { FieldState::Full });
                 continue;
             }
@@ -1406,8 +1405,8 @@ impl App {
                 continue;
             };
             // the start values Develop would use for a RAW without own settings
-            if l.previews.foreign.is_some() && !e.stored && e.settings == Settings::default() && !self.cmp.start.contains_key(&img) {
-                if let Some(s) = crate::resolve_lr_start(l, e.copy.as_deref()) {
+            if l.facts.is_some() && !e.stored && e.settings == Settings::default() && !self.cmp.start.contains_key(&img) {
+                if let Some(s) = l.lr_start.clone() {
                     self.cmp.start.insert(img, s);
                 }
             }
@@ -1420,29 +1419,29 @@ impl App {
             }
             // developed while preloading with these settings: shown at once
             if let Some((_, d)) = l.prerendered.as_ref().filter(|p| p.0 == settings) {
-                crate::log(&format!("compare: developed {} {}×{} while opening", e.name, d.width, d.height));
-                let tex = self.worker.ctx().load_texture(format!("cmp-dev-{img}"), d.image.clone(), egui::TextureOptions::LINEAR);
+                engine::log(&format!("compare: developed {} {}×{} while opening", e.name, d.width, d.height));
+                let tex = self.egui_ctx.load_texture(format!("cmp-dev-{img}"), crate::render_display::pixels_image(&d.image), egui::TextureOptions::LINEAR);
                 self.cmp.developed.insert(img, (entry_settings, tex, Frame::from_settings(&settings, fw, fh, o), [fw, fh]));
                 self.cmp.states.insert(img, FieldState::Full);
                 continue;
             }
             // a photo whose fast preview is too rough to be shown (high ISO): its field is developed from the exact
             // base only, as in Develop – the library preview stays ("wird berechnet") until the base is there
-            if !self.compare_base_given_up(img, i) && crate::preview_hold::waits_for_base(l, &settings) {
+            if !self.compare_base_given_up(img, i) && engine::preview_hold::waits_for_base(l, &settings) {
                 self.compare_request_base(img, i, now);
                 continue;
             }
             if self.cmp.develop_pending.is_some() {
                 continue;
             }
-            let job = crate::jobs::Job::HoverRender { index: i, previews: l.previews.clone(), cal: l.cal.clone(), settings, supersede: false };
+            let job = engine::jobs::Job::HoverRender { index: i, id: l.previews.doc, stand: l.previews.stand, settings, supersede: false };
             self.cmp.develop_pending = Some((img, entry_settings, now));
             self.worker.send(job);
         }
         // the time from showing these fields until every one is in full quality (measurements, log)
         if !self.cmp.full_logged && !unknown && !visible.is_empty() && visible.iter().all(|b| matches!(self.cmp.states.get(b), Some(FieldState::Full | FieldState::Fast))) {
             self.cmp.full_logged = true;
-            crate::log(&format!("compare: all {} fields in full quality after {:.1} s", visible.len(), now - self.cmp.shown_at));
+            engine::log(&format!("compare: all {} fields in full quality after {:.1} s", visible.len(), now - self.cmp.shown_at));
         }
         need
     }
@@ -1461,12 +1460,12 @@ impl App {
         if (self.current.as_ref().is_some_and(|c| c.index == index) && !self.in_grid()) || self.spp_prefetching.as_ref().is_some_and(|(i, _)| *i == index) {
             return;
         }
-        let Some(session) = self.compare_loaded(index).and_then(|l| l.session.clone()) else { return };
+        let Some(id) = self.compare_loaded(index).filter(|l| l.previews.sigma).map(|l| l.doc()) else { return };
         let e = &self.entries[index];
-        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel = engine::live::Cancel::new();
         self.cmp.base_pending = Some((image, cancel.clone(), now));
-        crate::log(&format!("compare: exact base for {} (fast preview withheld)", e.name));
-        self.worker.send(crate::jobs::Job::Spp { index, path: e.path.clone(), session: Some(session), mode: e.settings.spp_key(&e.path), cancel, prefetch: true, only: None });
+        engine::log(&format!("compare: exact base for {} (fast preview withheld)", e.name));
+        self.worker.send(engine::jobs::Job::Spp { index, path: e.path.clone(), id: Some(id), mode: e.settings.spp_key(&e.path), cancel: cancel, prefetch: true, only: None });
     }
 
     /// The exact base of a photo arrived or failed (`JobResult::SppReady` / `SppFailed`, asked for by the comparison
@@ -1477,7 +1476,7 @@ impl App {
             self.cmp.base_pending = None;
         }
         if failed && self.cmp.shown_last.contains(&image) && self.cmp.base_failed.insert(image) {
-            crate::log(&format!("compare: exact base for {} failed, field from the fast preview", self.entries[index].name));
+            engine::log(&format!("compare: exact base for {} failed, field from the fast preview", self.entries[index].name));
         }
     }
 
@@ -1485,7 +1484,7 @@ impl App {
     /// was discarded): ask again at once instead of waiting for the time limit.
     pub(crate) fn compare_base_lost(&mut self) {
         if self.cmp.base_pending.take().is_some() {
-            crate::log("compare: answer for the exact base lost, asking again");
+            engine::log("compare: answer for the exact base lost, asking again");
         }
     }
 
@@ -1508,7 +1507,7 @@ impl App {
         let tex = ctx.load_texture(format!("cmp-dev-{image}"), egui::ColorImage::from_rgb([width, height], rgb), egui::TextureOptions::LINEAR);
         self.cmp.developed.insert(image, (entry_settings, tex, Frame::from_settings(settings, fw, fh, o), [fw, fh]));
         let now = ctx.input(|i| i.time);
-        crate::log(&format!("compare: developed {} {width}×{height} in {:.0} ms ({} fields developed)", e.name, (now - sent) * 1000.0, self.cmp.developed.len()));
+        engine::log(&format!("compare: developed {} {width}×{height} in {:.0} ms ({} fields developed)", e.name, (now - sent) * 1000.0, self.cmp.developed.len()));
         ctx.request_repaint();
         true
     }
@@ -1532,20 +1531,20 @@ impl App {
         self.cmp.full_logged = false;
         if self.cmp.pending.as_ref().is_some_and(|p| !visible.contains(&p.0)) {
             self.cmp.pending = None;
-            self.cmp.generation.fetch_add(1, Ordering::SeqCst);
+            self.cmp.generation.bump();
         }
         if self.cmp.develop_pending.as_ref().is_some_and(|p| !visible.contains(&p.0)) {
             self.cmp.develop_pending = None;
         }
         if let Some((_, cancel, _)) = self.cmp.base_pending.take_if(|p| !visible.contains(&p.0)) {
-            cancel.store(true, Ordering::SeqCst);
+            cancel.cancel();
         }
         self.cmp.base_failed.retain(|b| visible.contains(b));
         if let Some(i) = self.cmp.opening {
             if self.entries.get(i).is_none_or(|e| !visible.contains(&e.image)) {
                 if let Some((_, flag)) = self.prefetch_flags.iter().find(|(n, _)| *n == i) {
-                    flag.store(true, Ordering::SeqCst);
-                    crate::log(&format!("compare: opening {} cancelled (no longer shown)", self.entries[i].name));
+                    flag.cancel();
+                    engine::log(&format!("compare: opening {} cancelled (no longer shown)", self.entries[i].name));
                 }
                 self.cmp.opening = None;
             }
@@ -2274,11 +2273,11 @@ impl App {
                 return;
             }
             let e = &self.entries[i];
-            if !crate::image_kind::of(&e.path).editable() || !crate::developable_state(e.state) {
+            if !engine::image_kind::of(&e.path).editable() || !crate::developable_state(e.state) {
                 continue;
             }
             // the focused photo is always opened; the others only while there is room
-            if Some(i) != wanted.first().copied() && !crate::mem_budget::room_ahead("compare: opening a photo", crate::mem_budget::OPEN_BYTES) {
+            if Some(i) != wanted.first().copied() && !engine::mem_budget::room_ahead("compare: opening a photo", engine::mem_budget::OPEN_BYTES) {
                 self.cmp.pool_refused = true;
                 return;
             }
@@ -2287,8 +2286,8 @@ impl App {
             self.preload_running.push(i);
             self.cmp.opening = Some(i);
             let cancel = self.prefetch_flag(i);
-            crate::log(&format!("compare: opening {} for the field", self.entries[i].name));
-            self.worker.send(crate::jobs::Job::Prefetch { index: i, path: self.entries[i].path.clone(), settings: self.entries[i].settings.clone(), cancel });
+            engine::log(&format!("compare: opening {} for the field", self.entries[i].name));
+            self.worker.send(engine::jobs::Job::Prefetch { index: i, path: self.entries[i].path.clone(), settings: self.entries[i].settings.clone(), copy: self.entries[i].copy.clone(), cancel: cancel });
             return;
         }
     }
@@ -2340,15 +2339,15 @@ impl App {
                 continue;
             }
             busy = true;
-            let doc = if let Some(cur) = self.current.as_ref().filter(|x| x.index == i) { Some((cur.loaded.session.clone(), cur.loaded.previews.foreign.clone())) } else { self.cache.iter().find(|(x, _)| *x == i).map(|(_, l)| (l.session.clone(), l.previews.foreign.clone())) };
+            let doc = if let Some(cur) = self.current.as_ref().filter(|x| x.index == i) { Some(cur.loaded.doc()) } else { self.cache.iter().find(|(x, _)| *x == i).map(|(_, l)| l.doc()) };
             // the crop is missing and the photo is not opened (any more): open it (the pool, one after the other)
-            let Some((session, foreign)) = doc else {
+            let Some(id) = doc else {
                 need.push(f.image);
                 continue;
             };
             // a crop of a photo whose own pipeline is too rough to be shown comes from the exact base only (asked for
             // by the field's development); until then the field keeps what it shows
-            if !self.compare_base_given_up(f.image, i) && self.compare_loaded(i).is_some_and(|l| crate::preview_hold::waits_for_base(l, &settings)) {
+            if !self.compare_base_given_up(f.image, i) && self.compare_loaded(i).is_some_and(|l| engine::preview_hold::waits_for_base(l, &settings)) {
                 continue;
             }
             if !settled {
@@ -2359,9 +2358,9 @@ impl App {
             if req[2] * req[3] > 48_000_000 {
                 continue;
             }
-            let generation = self.cmp.generation.load(Ordering::SeqCst);
+            let generation = self.cmp.generation.get() as usize;
             self.cmp.pending = Some((f.image, settings.clone(), req, now));
-            self.worker.send(crate::jobs::Job::RenderRegion { index: i, session, foreign, settings, region: req, factor: 1, generation, current: self.cmp.generation.clone(), edit: crate::jobs::EditStamp::none(), part: None });
+            self.worker.send(engine::jobs::Job::RenderRegion { index: i, id, settings, region: req, factor: 1, generation: engine::live::Generation::at(generation, self.cmp.generation.clone()), edit: engine::jobs::EditStamp::none(), part: None });
             break;
         }
         if busy {
@@ -2382,7 +2381,7 @@ impl App {
         let tex = ctx.load_texture(format!("cmp-detail-{image}"), egui::ColorImage::from_rgb([width, height], rgb), crate::DETAIL_OPTIONS);
         self.cmp.details.insert(image, (settings.clone(), region, tex));
         let waited = self.cmp.waiting_since.remove(&image).map_or(0.0, |t| now - t);
-        crate::log(&format!("compare: full resolution {} {}×{} – job {:.0} ms, since 100 % {:.0} ms, {} crops ({:.0} MB)", self.entries[index].name, width, height, (now - sent) * 1000.0, waited * 1000.0, self.cmp.details.len(), self.cmp.details.values().map(|(_, r, _)| r[2] * r[3] * 4).sum::<usize>() as f64 / 1e6));
+        engine::log(&format!("compare: full resolution {} {}×{} – job {:.0} ms, since 100 % {:.0} ms, {} crops ({:.0} MB)", self.entries[index].name, width, height, (now - sent) * 1000.0, waited * 1000.0, self.cmp.details.len(), self.cmp.details.values().map(|(_, r, _)| r[2] * r[3] * 4).sum::<usize>() as f64 / 1e6));
         ctx.request_repaint();
         true
     }
@@ -2593,8 +2592,8 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         self.cmp.overlays.rx = Some(rx);
         let ctx = ctx.clone();
-        let _ = std::thread::Builder::new().name("compare-overlays".into()).spawn(move || {
-            library::platform::set_priority(library::platform::Priority::Utility);
+        let _ = sysdirs::thread::Builder::new().name("compare-overlays".into()).spawn(move || {
+            pools::platform::set_priority(pools::platform::Priority::Utility);
             let mut out: Vec<((i64, u8), egui::ColorImage)> = Vec::new();
             if !peak_src.is_empty() {
                 let imgs: Vec<(i64, image::RgbImage)> = peak_src.iter().filter_map(|(b, s)| Some((*b, s.read()?))).collect();

@@ -67,6 +67,8 @@ fn crop(img: &Rgb16, [x, y, w, h]: [usize; 4]) -> Rgb16 {
 
 #[test]
 fn finished_images_on_the_card_match_the_processor() {
+    // decoded as the program does (the library's host; without it the engine's own decoder of the browser)
+    rawdev::host::set(std::sync::Arc::new(library::engine_host::LibraryHost));
     if rawdev::gpu::gpu_for_test().is_none() {
         eprintln!("no GPU, skipped");
         return;

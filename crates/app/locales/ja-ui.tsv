@@ -383,7 +383,7 @@ Hilft, wenn Neutrales nach der Temperatur noch grünlich oder rosa wirkt – etw
 Verschiebt das obere Ende der Tonkurve der Kamera.	カメラのトーンカーブの上端を移動します。
 − dunkelt helle Bereiche ab und gibt Himmel und Wolken mehr Zeichnung, + hellt sie auf. Die Tiefen bleiben weitgehend unberührt.	− で明るい部分が暗くなり、空や雲のディテールが増します。+ で明るくなります。シャドウはほぼ影響を受けません。
 Hebt oder senkt den Fuß der Tonkurve der Kamera.	カメラのトーンカーブの裾を上げ下げします。
-+ öffnet dunkle Bildteile gleichmäßig im ganzen Bild, − macht sie satter. Für dunkle Bereiche neben hellen (Gegenlicht) ist Fill Light meist besser.	+ で画像全体の暗部を均一に明るくし、− で引き締めます。明るい部分に接する暗部（逆光など）には、通常 Fill Light のほうが適しています。
++ öffnet dunkle Bildteile maßvoll im ganzen Bild, − macht sie satter. Dunkle Bereiche neben hellen (Gegenlicht, Innenraum mit Fenster) hebt Fill Light kräftiger an; Feinarbeit je Helligkeitszone macht der Tonwert-Equalizer.	＋で画像全体の暗部を控えめに持ち上げ、−で締めます。明るい部分の隣の暗部（逆光、窓のある室内）は Fill Light の方が強く持ち上げます。明るさのゾーンごとの細かな調整はトーンイコライザーで行います。
 Kamera oder Film.	カメラまたはフィルム。
 Welcher Film belichtet wird.	露光するフィルム。
 Worauf das Negativ kopiert wird.	ネガを焼き付ける印画紙。
@@ -458,7 +458,7 @@ Rauschminderung auf dem demosaikierten Bild mit einem aus dem Bild geschätzten 
 Reglerpakete anwenden.	プリセットを適用します。
 Reserve bis zur Sättigung („expose to the right“).	飽和までの余裕（「expose to the right」）
 Wie viele Blendenstufen die hellsten 0,1 % jeder Schicht noch von der Sättigung entfernt sind. Beim Foveon begrenzt meist die obere Schicht.	各レイヤーの最も明るい0.1 %が飽和まであと何段あるか。Foveonでは通常、最上層が制限になります。
-Eine sehr weich gerechnete Helligkeitskarte zeigt, wo das Bild in dunkler Umgebung liegt; dort wird angehoben – für R, G und B gleich, die Farben bleiben. Ideal bei Gegenlicht und Innenräumen mit hellem Fenster; − drückt dunkle Bereiche weiter ab. Gerechnet wie das Fill Light der Kamera-Software (Retinex-Verfahren).	非常に滑らかに計算した明るさマップで、暗い周囲の中にある部分を判定し、そこを持ち上げます。R、G、Bに等しく作用するため色は保たれます。逆光や明るい窓のある室内に最適。− は暗部をさらに沈めます。カメラ付属ソフトのFill Lightと同じ計算です（Retinex方式）。
+Hebt dunkle Bereiche neben hellen kräftig an – Gegenlicht, Innenraum mit hellem Fenster; die Lichter bleiben. Eine sehr weiche Helligkeitskarte zeigt, wo das Bild in dunkler Umgebung liegt; dort wird angehoben, für R, G und B gleich, die Farben bleiben. − drückt dunkle Bereiche weiter ab. Tiefen wirkt dagegen maßvoll im ganzen Bild, der Tonwert-Equalizer für Feinarbeit je Helligkeitszone.	明るい部分の隣にある暗部を強く持ち上げます（逆光、明るい窓のある室内）。ハイライトはそのままです。非常に柔らかな明るさマップで画像のどこが暗い周囲にあるかを判断し、そこを R・G・B 同じだけ持ち上げるので色は変わりません。−で暗部をさらに沈めます。シャドウは画像全体に控えめに効き、トーンイコライザーは明るさのゾーンごとの細かな調整に使います。
 Beim Foveon-Sensor läuft die oberste Schicht zuerst voll. Nähert sie sich der Sättigung (ab etwa 60 % ihres Höchstwerts), stimmen die Farbverhältnisse nicht mehr, und helle Stellen bekommen einen Farbstich. Der Regler zieht diese Stellen gleitend zu Grau; dunklere Bildteile bleiben unberührt.	Foveonセンサーでは最上層が最初に飽和します。飽和に近づく（最大値の約60 %以上）と色の比率が合わなくなり、明るい部分に色かぶりが出ます。このスライダーはそうした部分を徐々にグレーへ寄せます。暗い部分は影響を受けません。
 Wirkt mit großem Radius (etwa 0,8 % der Bildbreite) nur auf die Helligkeit und schont Tiefen und Lichter. Gut für Holz, Rinde, Fell und Wolken; − macht weicher.	大きな半径（画像幅の約0.8 %）で明るさにのみ作用し、シャドウとハイライトは保護されます。木材、樹皮、毛並み、雲に有効。− で軟らかくなります。
 Bereits kräftige Farben werden kaum noch angehoben und laufen daher seltener aus als mit Sättigung. Negative Werte nehmen umgekehrt kräftige Farben stärker zurück.	すでに鮮やかな色はほとんど強調されないため、「彩度」より色飽和が起きにくくなります。マイナス値では逆に鮮やかな色ほど強く抑えられます。
@@ -783,7 +783,6 @@ Volle Foveon-Verarbeitung wie in der Vorschau – ≈ 1–3 s pro Foto.	プレ�
 Eigene, schnellere Rauschunterdrückung – minimal anders, ≈ 1 s pro Foto.	graineo独自の高速ノイズ低減 – 結果はわずかに異なります。1枚あたり約1秒。
 Speichern in	保存先
 – noch kein Ordner –	– フォルダ未選択 –
-Danach im Finder zeigen	完了後にFinderで表示
 Welche Fotos?	対象の画像
 Dieses Foto	この画像
 Alle ({all})	すべて（{all}）
@@ -2495,7 +2494,6 @@ Aufnehmen abgeschlossen	追加が完了しました
 Import abgeschlossen	読み込みが完了しました
 Strg+	Ctrl+
 Alt+	Alt+
-Umschalt+	Shift+
 Aus Lightroom übernehmen …	Lightroomから取り込み…
 Erneut übernehmen	再度取り込み
 Aus Lightroom übernehmen	Lightroomから取り込み
@@ -3287,7 +3285,6 @@ Fill Light hebt dunkle Bildteile samt Rauschen an.\n• **Aus** – Rauschen wä
 Belichtung, Tiefen und Weiß heben dunkle Bildteile samt Rauschen an.\n• **Aus** – Rauschen wächst mit\n• **Farbe** – Farbrauschen wächst nicht mit; Schärfe und Korn bleiben\n• **Farbe + Korn** – dämpft zusätzlich das Helligkeitskorn; dort etwas weicher\n\n### Tipp\nDer Export dauert damit etwa doppelt so lange; die Vorschau bleibt schnell.	露光量、シャドウ、白レベルは画像の暗い部分をノイズごと持ち上げます。\n• **オフ** – ノイズも一緒に増える\n• **カラー** – カラーノイズは増えない。シャープさと粒子は維持\n• **カラー + 粒子** – 輝度の粒子も抑える。その部分はやや柔らかくなる\n\n### ヒント\nオンにすると書き出しに約 2 倍の時間がかかります。プレビューは高速のままです。
 Schätzt eine Dunstfarbe für das ganze Bild und nimmt sie dort heraus, wo das Bild unbunt oder dunstfarbig ist. Kräftige Farben, Weiß und tiefe Schatten bleiben, es entsteht kein Farbstich.\n• **+** – entfernt Dunst\n• **−** – legt einen Schleier in der Dunstfarbe darüber\n\n### Himmel schützen\nSchont die dichtesten Dunstbereiche (Himmel, Ferne): 0 = keine Schonung, 1 = starke.	画像全体のかすみの色を1つ推定し、無彩色またはかすみ色の部分から取り除きます。鮮やかな色、白、深い影は保たれ、色かぶりは生じません。\n• **+** – かすみを除去\n• **−** – かすみ色のベールを重ねる\n\n### 空を保護\n最も濃いかすみ（空、遠景）を残します：0 = 保護なし、1 = 強い。
 • **Lichter neutral** (nur Foveon) – nur in fast gesättigten hellen Stellen\n• **Lichter-Farbe** und **Lichter-Detail** (Merrill, Quattro) – Farbe und Zeichnung in rekonstruierten Lichtern\n• **Rekonstruktion** (RAW) – Standard ergänzt aus den Nachbarfarben, Große Flächen für Himmel, Sonne und Lampen\n\nHelligkeit und kräftige Farben bleiben. Der Schalter im Kopf schaltet den Abschnitt vorübergehend ab.	• **ハイライトをニュートラルに**（Foveon のみ）– ほぼ飽和した明るい部分だけに作用します\n• **ハイライトの色** と **ハイライトのディテール**（Merrill、Quattro）– 復元したハイライトの色と描写\n• **復元**（RAW）– 標準は周囲の色から補い、広い領域は空・太陽・ランプ向けです\n\n明るさと鮮やかな色は保たれます。見出しのスイッチでセクションを一時的にオフにできます。
-
 明るさと強い色は保たれます。見出しのスイッチで一時的にオフにできます。
 Eine sanfte S-Kurve gibt den Mitteltönen Kontrast; mit den Kanälen Rot, Grün und Blau lassen sich Farbstiche formen.\n\n### Tasten\nKlicken setzt einen Punkt · Ziehen verschiebt · Doppelklick entfernt	なだらかな S カーブで中間調にコントラストを与えます。赤、緑、青のチャンネルで色かぶりを整えられます。\n\n### キー\nクリックで点を追加 · ドラッグで移動 · ダブルクリックで削除
 Der Foveon misst an jedem Pixel drei Schichten: oben vor allem Blau, Mitte Grün, unten Rot. Für Schwarzweiß werden sie direkt gewichtet addiert – in voller Auflösung, zusammen immer 100 %.\n• **Viel „Unten“** – wie ein Rotfilter: blauer Himmel wird dunkel\n• **Dreieck** – Ecke = nur diese Schicht, Seitenmitte = zwei je zur Hälfte, Mitte = alle gleich\n\n### Tasten\n⌥ beim Ziehen: ohne Einrasten · Doppelklick: Mitte	Foveon は各ピクセルで 3 つの層を測定します。上は主に青、中は緑、下は赤です。白黒では、これらを重み付けして直接加算します。フル解像度で、合計は常に 100 % です。\n• **「下」が多い** – 赤フィルターのように: 青空が暗くなる\n• **三角形** – 頂点 = その層のみ、辺の中点 = 2 つが半分ずつ、中心 = すべて均等\n\n### キー\nドラッグ中に ⌥: スナップなし · ダブルクリック: 中心
@@ -4127,44 +4124,24 @@ Zur Auswahl springen	選択へジャンプ
 zur Auswahl springen (aktives Foto in die Mitte des Rasters)	選択へジャンプ(アクティブな写真をグリッドの中央へ)
 {a} bestätigt · {b} offen	{a}件確認済み · 未処理{b}件
 Offene Vorschläge dieser Person prüfen	この人の未処理の候補を確認
-
-
 Defekt	欠陥
-
 Hineinzoomen	拡大
-
 Neutrale Ansicht – {a}, ohne Look	ニュートラル表示 – {a}、ルックなし
-
 Nur zum Vergleichen – ändert die Entwicklung nicht.	比較専用です。現像には影響しません。
-
 Standard (RCD)	標準（RCD）
-
 Standard (Markesteijn 3)	標準（Markesteijn 3）
-
 Demosaik-Verfahren	デモザイク方式
-
 Diese Kamera: Bayer – passend: RCD	このカメラ：Bayer – 対応：RCD
-
 Diese Kamera: X-Trans – passend: Markesteijn	このカメラ：X-Trans – 対応：Markesteijn
-
 Demosaik berechnet aus den Farbfilterwerten ein vollständiges Farbbild.	デモザイクはカラーフィルターの値からカラー画像を再構成します。
-
 RCD eignet sich für Bayer, Markesteijn für X-Trans. Markesteijn 3 ist genauer, Markesteijn 1 schneller; bilinear ist einfach und kann Farbsäume zeigen. Standard verwendet RCD für Bayer und Markesteijn 3 für X-Trans. Die neutrale Ansicht dient nur dem Vergleich und ändert die Entwicklung nicht. Unterschiede erkennt man bei 200–400 % an feinen kontrastreichen Strukturen, Gittern und Schrift; die Überlagerung Moiré hilft dabei.	RCD は Bayer、Markesteijn は X-Trans に適しています。Markesteijn 3 は高精度、1 は高速です。バイリニアは単純で色のにじみが生じることがあります。標準は Bayer では RCD、X-Trans では Markesteijn 3 です。ニュートラル表示は比較専用で現像を変更しません。200～400％で細かな模様、格子、文字を比べ、モアレ表示も活用してください。
-
 RCD ist für Bayer-Sensoren. Diese Kamera hat X-Trans.	RCD は Bayer センサー用です。このカメラは X-Trans です。
-
 Markesteijn ist für X-Trans-Sensoren. Diese Kamera hat Bayer.	Markesteijn は X-Trans センサー用です。このカメラは Bayer です。
-
 Standardverfahren für diesen Sensor	このセンサーの標準方式
-
 RCD: Standard bei Bayer	RCD：Bayer の標準
-
 3 Durchgänge, genauer, Standard bei X-Trans	3 回処理、高精度、X-Trans の標準
-
 1 Durchgang, schneller	1 回処理、高速
-
 Einfach, weicher, Farbsäume an Kanten	単純で柔らかく、輪郭に色にじみが出ます
-
 Defekt: {a}	欠陥: {a}
 # Duplikate bereinigen, Nicht in der Bibliothek
 Ordner in deinen Stammordnern, deren Fotos die Bibliothek noch nicht kennt.	ルートフォルダ内にある、ライブラリにまだ登録されていない写真を含むフォルダです。
@@ -6032,7 +6009,6 @@ Bildstile: {d} von {n} gelesen	ピクチャースタイル：{n}枚中{d}枚読�
 Die Zahlen dieser Kamera sind vorläufig, bis ihre Auswahl ganz gelesen ist; Lernen geht danach	このカメラの数値は、選択分をすべて読み込むまで暫定です。学習はその後に可能です
 Die Bildstile dieser Kamera werden noch gelesen ({d} von {n}); gelernt wird mit der ganzen Auswahl	このカメラのピクチャースタイルはまだ読み込み中です（{n}枚中{d}枚）。学習には選択分全体を使います
 Als Stapel bündeln	スタックにまとめる
-Serien werden gesucht … sie erscheinen links unter „Serien“	シリーズを検索中…左側の「シリーズ」に表示されます
 Noch keine Serien oder Stapel	シリーズやスタックはまだありません
 Erst ein Foto auswählen	先に写真を選択してください
 Das Foto liegt in keiner Serie und keinem Stapel	この写真はどのシリーズにもスタックにも属していません
@@ -7258,7 +7234,7 @@ Linien löschen	ラインを消去
 Linien widersprechen sich	ラインが矛盾しています
 Korrektur begrenzt	補正を制限しました
  · Linien	 · ライン
-• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht; in Entwickeln auch mit der rechten Maustaste eine Linie ziehen\n• **Perspektive** – stürzende Linien mit Reglern entzerren\n• **Linien** – bis zu vier Kanten nachziehen, die senkrecht oder waagerecht sein sollen. Die Rolle (V/H) folgt dem Winkel, ein Klick auf die Linie wechselt sie. Eine Linie dreht, zwei gleiche richten eine Achse, zwei und zwei entzerren ganz. **Viereck**: vier Ecken auf ein Rechteck im Motiv legen. **Stärke** unter 100 % lässt Türme leicht zusammenlaufen. **Ränder zeigen** zeigt das ganze entzerrte Bild; Ausschnitt **Ganz** füllt die Ränder grau. Solange Linien gesetzt sind, sind die Perspektive-Regler gesperrt.\n\n**Histogramm** – zählt nur den freigestellten Ausschnitt, auch während der Rahmen gezogen wird (angeheftet sichtbar); gedrehte Ecken außerhalb des Fotos zählen nicht.\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⇧ beim Ziehen eines Linienendes: an erkannte Kante einrasten · ⌘ Linie im Freistellen · A Ausrichten · ⌥ beim Ziehen eines Reglers: Feinarbeit · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen	• **切り抜き** – 形式を選び（鍵で縦横比を固定）、枠をドラッグ。枠の外をドラッグすると回転\n• **水平補正** – 水平線上の2点をクリック、または自動・水平・垂直。現像では右ボタンのドラッグでも線を引けます\n• **遠近** – スライダーで収束する線を補正\n• **ライン** – 垂直または水平になるべき辺を最大4本なぞります。役割（V/H）は角度で決まり、線をクリックすると切り替わります。1本で回転、同じ役割2本で1軸、2本ずつで完全に補正。**四角形**：被写体の長方形に4つの角を置きます。**強さ**を100 %未満にすると塔がわずかに収束して自然に見えます。**余白を表示**で補正後の画像全体を表示。切り抜き**全体**は余白をグレーで塗ります。ラインがある間は遠近スライダーはロックされます。\n\n**ヒストグラム** – 切り抜いた部分だけを数えます。枠をドラッグしている間も同じです（固定すると表示）。回転で写真の外に出た角は数えません。\n\nキャンセルで開く前の状態に戻ります。\n\n### キー\n⇧ 角をドラッグ：縦横比を保持 · ⇧ ラインの端をドラッグ：検出した辺に吸着 · ⌘ 切り抜きで線 · A 水平補正 · ⌥ スライダーのドラッグ：微調整 · 枠内をダブルクリックまたは Enter：適用 · Esc 線を破棄
+• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht; in Entwickeln auch mit der rechten Maustaste eine Linie ziehen\n• **Perspektive** – stürzende Linien mit Reglern entzerren\n• **Linien** – bis zu vier Kanten nachziehen, die senkrecht oder waagerecht sein sollen. Die Rolle (V/H) folgt dem Winkel, ein Klick auf die Linie wechselt sie. Eine Linie dreht, zwei gleiche richten eine Achse, zwei und zwei entzerren ganz. **Viereck**: vier Ecken auf ein Rechteck im Motiv legen. **Stärke** unter 100 % lässt Türme leicht zusammenlaufen. **Ränder zeigen** zeigt das ganze entzerrte Bild; Ausschnitt **Ganz** füllt die Ränder grau. Solange Linien gesetzt sind, sind die Perspektive-Regler gesperrt.\n\n**Histogramm** – zählt nur den freigestellten Ausschnitt, auch während der Rahmen gezogen wird (angeheftet sichtbar); gedrehte Ecken außerhalb des Fotos zählen nicht.\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⌘ beim Ziehen eines Griffs: über den Bildrand hinaus (außerhalb grau) · ⇧ beim Ziehen eines Linienendes: an erkannte Kante einrasten · ⌘ Linie im Freistellen · A Ausrichten · ⌥ beim Ziehen eines Reglers: Feinarbeit · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen	• **切り抜き** – 形式を選び（鍵で縦横比を固定）、枠をドラッグ。枠の外をドラッグすると回転\n• **水平補正** – 水平線上の2点をクリック、または自動・水平・垂直。現像では右ボタンのドラッグでも線を引けます\n• **遠近** – スライダーで収束する線を補正\n• **ライン** – 垂直または水平になるべき辺を最大4本なぞります。役割（V/H）は角度で決まり、線をクリックすると切り替わります。1本で回転、同じ役割2本で1軸、2本ずつで完全に補正。**四角形**：被写体の長方形に4つの角を置きます。**強さ**を100 %未満にすると塔がわずかに収束して自然に見えます。**余白を表示**で補正後の画像全体を表示。切り抜き**全体**は余白をグレーで塗ります。ラインがある間は遠近スライダーはロックされます。\n\n**ヒストグラム** – 切り抜いた部分だけを数えます。枠をドラッグしている間も同じです（固定すると表示）。回転で写真の外に出た角は数えません。\n\nキャンセルで開く前の状態に戻ります。\n\n### キー\n⇧ 角をドラッグ：縦横比を保持 · ⌘ ハンドルをドラッグ：写真の端を越えて広げる（外側はグレー） · ⇧ ラインの端をドラッグ：検出した辺に吸着 · ⌘ 切り抜きで線 · A 水平補正 · ⌥ スライダーのドラッグ：微調整 · 枠内をダブルクリックまたは Enter：適用 · Esc 線を破棄
 Diashow	スライドショー
 Keine Fotos für die Diashow	スライドショーの写真がありません
 Weiter abspielen	再開
@@ -7287,8 +7263,6 @@ Der letzte Start von graineo ist im Grafiktreiber abgebrochen. graineo nutzt jet
 Einstellungen → Entwickeln → Leistung → Grafikschnittstelle	設定 → 現像 → パフォーマンス → グラフィックスAPI
 Die Grafikkarte wurde zweimal an einem Tag zurückgesetzt, während graineo lief. Zur Sicherheit rechnet graineo jetzt nur auf dem Prozessor; das Fenster nutzt die Grafikkarte weiter.	graineo の実行中にグラフィックカードが1日に2回リセットされました。安全のため、graineo は現在プロセッサーのみで計算します。ウインドウは引き続きグラフィックカードを使用します。
 Im Dateimanager zeigen	ファイルマネージャで表示
-Danach im Explorer zeigen	完了後にエクスプローラーで表示
-Danach im Dateimanager zeigen	完了後にファイルマネージャで表示
 Bericht im Explorer zeigen	レポートをエクスプローラーで表示
 Bericht im Dateimanager zeigen	レポートをファイルマネージャで表示
 Einen verschobenen oder umbenannten Ordner wieder verknüpfen.	移動または名前変更したフォルダを再リンクします。
@@ -7781,7 +7755,6 @@ Weißabgleich am Bild (Klick: neutral setzen; Mausrad oder Ziehen ändert, ⇧ f
 {n} ungesichtet	未確認 {n}
 {n} Serien sind fertig erkannt und warten nur auf deine Sichtung (Foto → Serie sichten). Die Zahl sinkt mit jeder gesichteten Serie.	{n} 件のシリーズは検出済みで、確認を待っているだけです（写真 → シリーズを選別）。確認するたびに数が減ります。
 Offline-Kopien: noch {a}	オフラインコピー: 残り {a}
-Vorschauen: noch {a} · Offline-Kopien: noch {b}	プレビュー: 残り {a} · オフラインコピー: 残り {b}
 Der Graph zeigt, wie das Bild von grob bis fein verändert wird.	グラフは、画像が粗い部分から細かい部分までどう変わるかを示します。
 Ganz nach oben	一番上へ
 An den Standardplatz	既定の位置へ
@@ -7854,6 +7827,9 @@ Automatisch: der Tonbereich, der im Foto überwiegt, wird der aktive Punkt; die 
 Farbtonung: nur die Stärke ändern (Farbton bleibt)	カラーグレーディング：強さのみ変更（色相は保持）
 ⌘-Ziehen am Farbrad	カラーホイールで⌘+ドラッグ
 Strg-Ziehen am Farbrad	カラーホイールでCtrl+ドラッグ
+⌘-Ziehen an einem Griff des Rahmens	枠のハンドルを⌘+ドラッグ
+Strg-Ziehen an einem Griff des Rahmens	枠のハンドルをCtrl+ドラッグ
+Freistellen: Rahmen über den Bildrand hinaus ziehen (Fläche außerhalb grau)	切り抜き：枠を写真の端の外まで広げる（外側はグレー）
 Farbtonung: nur den Farbton ändern (Stärke bleibt)	カラーグレーディング：色相のみ変更（強さは保持）
 Mono	モノ
 Frei: jeder Punkt für sich	自由：各点を個別に
@@ -7995,14 +7971,8 @@ Import verwerfen?	インポートを破棄しますか?
 Schon Kopiertes bleibt in der Bibliothek, der Rest wird nicht importiert.	コピー済みのものはライブラリに残り、残りはインポートされません。
 Weiter importieren	インポートを続ける
 Import fertig	インポート完了
-IMPORT	インポート
-Geht dort weiter, wo der Import stehen blieb	中断したところから続けます
 Verwerfen …	破棄…
-Schon Kopiertes bleibt in der Bibliothek	コピー済みのものはライブラリに残ります
-Hält nach dem aktuellen Foto an	現在の写真の後で停止します
 Abbrechen …	中止…
-Kopiertes bleibt in der Bibliothek	コピー済みのものはライブラリに残ります
-WARTET	待機中
 Aus der Warteschlange nehmen	待ち行列から外す
 Ergebnis zeigen	結果を表示
 Import wartet auf die Karte	インポートはカードを待っています
@@ -8255,7 +8225,7 @@ keine nutzbare Grafikkarte	使用できるグラフィックカードがあり�
 Grafikkarte über 20 s belegt	グラフィックカードが 20 秒以上使用中
 zu wenig Grafikspeicher für dieses Foto	この写真にはグラフィックメモリが不足
 Fehler der Grafikkarte	グラフィックカードのエラー
-kein Kartenweg für dieses Format	この形式はグラフィックカードで計算できません
+mit dem gewählten Verfahren ohne Grafikkartenweg	選択した方式ではグラフィックカードで計算できません
 Ästhetik {a} von 100 · {c}	美しさ {a}/100 · {c}
 Der persönliche Bewerter lernt aus deinen Fotos mit 3 Sternen oder mehr und markierten Fotos. Einstellungen → Bibliothek → Ästhetik	個人の評価器は3つ星以上とフラグ付きの写真から学習します。設定 → ライブラリ → 美しさ
 {k} verwenden	{k} を使う
@@ -8486,7 +8456,138 @@ Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurüc
 Größe der Details, die geschärft werden, in Pixeln des ganzen Bildes. Bei Foveon-Fotos klein halten; größere Werte bilden an harten Kanten schneller Säume.\n\n### Tipp\n⌥ beim Ziehen zeigt das Foto in Graustufen: so sieht man das Schärfen ohne Farbe, am besten in 100 %.	シャープ化するディテールの大きさ（画像全体のピクセル単位）。Foveon の写真では小さく保ちます。大きな値ほど硬いエッジにハロが出やすくなります。\n\n### ヒント\nドラッグ中に ⌥ を押すと写真をグレースケールで表示します。色なしでシャープニングを確認でき、100 % で見るのが最適です。
 Bei 0 wird überall geschärft. Höhere Werte beschränken das Schärfen auf deutliche Helligkeitskanten; glatte Flächen und ihr Rauschen bleiben ruhig.\n\n### Tipp\n⌥ beim Ziehen zeigt die Maske: Weiß wird geschärft, Schwarz bleibt unberührt.	0 ではすべてをシャープ化します。値を上げると明るさのはっきりしたエッジだけに限定し、平坦な部分とそのノイズは落ち着いたままです。\n\n### ヒント\nドラッグ中に ⌥ を押すとマスクを表示します。白がシャープ化され、黒はそのままです。
 Schärft je Detailgröße nur, was über dem gemessenen Rauschen des Fotos liegt; gilt auch für „Objektiv-Unschärfe“.\n\n### Tipp\n⌥ beim Ziehen zeigt weiß die Details über der Schwelle (sie werden geschärft), schwarz das Rauschen darunter.	ディテールの大きさごとに、写真で測定したノイズを超える部分だけをシャープ化します。「レンズのぼけ」にも適用されます。\n\n### ヒント\nドラッグ中に ⌥ を押すと、しきい値を超えるディテール（シャープ化される）を白、その下のノイズを黒で表示します。
+Browser-Speicher voll – Bearbeitungen werden nicht mehr gesichert	ブラウザのストレージがいっぱいです – 編集は保存されなくなります
+XMP konnte nicht in den Ordner geschrieben werden – im Browser gesichert	XMP をフォルダに書き込めませんでした – ブラウザに保存しました
+Speichern im Browser fehlgeschlagen	ブラウザへの保存に失敗しました
+XMP werden jetzt auch in „{f}“ geschrieben	XMP は「{f}」にも書き込まれるようになりました
+Im Browser gespeicherte Daten löschen?	ブラウザに保存されたデータを削除しますか？
+Einstellungen und alle im Browser gesicherten Bearbeitungen und Bewertungen werden gelöscht. XMP-Dateien in deinen Ordnern bleiben unverändert. Danach lädt die Seite neu.	設定と、ブラウザに保存されたすべての編集と評価が削除されます。フォルダ内の XMP ファイルは変更されません。その後ページを再読み込みします。
+Im Browser gespeicherte Daten löschen …	ブラウザに保存されたデータを削除…
+XMP neben die Fotos schreiben	写真の横に XMP を書き込む
+Bearbeitungen und Bewertungen zusätzlich als NAME.xmp in den Ordner schreiben (Chrome, Edge; fragt einmal nach Schreibzugriff). Aus: nur im Browser gesichert	編集と評価を NAME.xmp としてフォルダにも書き込みます（Chrome、Edge。書き込みの許可を一度求めます）。オフ：ブラウザにのみ保存
+XMP herunterladen (ZIP)	XMP をダウンロード（ZIP）
+Im Browser nicht verfügbar	ブラウザでは利用できません
+Drucken: im Browser nicht verfügbar	印刷：ブラウザでは利用できません
+Filmdaten werden geladen … {s} s	フィルムデータを読み込み中 … {s} 秒
+Filmdaten konnten nicht geladen werden – Seite neu laden	フィルムデータを読み込めませんでした – ページを再読み込みしてください
+Downloads des Browsers	ブラウザのダウンロード
 Entwicklung auch als Camera-Raw-Einstellungen in die XMP schreiben	現像設定も Camera Raw 設定として XMP に書き込む
 Für Lightroom und Camera Raw: Grundeinstellungen, Farbe, Details, Effekte, Freistellen. Fremde Werte bleiben.	Lightroom と Camera Raw 用：基本補正、カラー、ディテール、効果、切り抜き。他のアプリの値は保持されます。
 Erst Begleitdateien einschalten.	先にサイドカーファイルをオンにしてください。
 Export konnte nicht starten	書き出しを開始できませんでした
+Zu groß für den Browser	ブラウザーには大きすぎます
+zu groß für den Browser	ブラウザーには大きすぎます
+Datei zu groß für den Browser	ファイルがブラウザーには大きすぎます
+Dieses Foto hat {mp} MP; im Browser lassen sich fertige Bilder bis {limit} MP öffnen (Arbeitsspeicher des Browsers). Die Desktop-App öffnet es.	この写真は {mp} MP です。ブラウザーで開ける完成画像は {limit} MP までです（ブラウザーのメモリ）。デスクトップアプリで開けます。
+Rechenkern wird neu gestartet …	計算コアを再起動しています …
+Rechenkern neu gestartet – Bearbeitungen sind erhalten	計算コアを再起動しました – 編集は保持されています
+Version {a} · Vorschau im Browser	バージョン {a} · ブラウザープレビュー
+Quellcode: github.com/graineo/graineo	ソースコード: github.com/graineo/graineo
+Datenschutz	プライバシー
+Quellcode	ソースコード
+Symbole: DejaVu Sans (Bitstream-Vera-Lizenz)	記号: DejaVu Sans（Bitstream Vera ライセンス）
+Höchstens zwei senkrechte Linien	垂直線は2本まで
+Höchstens zwei waagerechte Linien	水平線は2本まで
+Linie {name} entfernen	線 {name} を削除
+Werte werden gelesen …	値を読み込み中…
+{d} Tage {h} h	{d}日 {h}時間
+Ästhetik: {k} lernt aus deinen Sternen	美的評価: {k} が星から学習中
+Beste Fotos: Fotos einlesen für {k}	ベスト写真: {k} 用に写真を読み込み中
+Beste Fotos: bewerten mit {k}	ベスト写真: {k} で評価中
+Ästhetik im Hintergrund: Fotos einlesen für {k}	バックグラウンドの美的評価: {k} 用に写真を読み込み中
+Ästhetik im Hintergrund: bewerten mit {k}	バックグラウンドの美的評価: {k} で評価中
+noch etwa {t}	残り約 {t}
+pausiert	一時停止中
+wartet auf andere Hintergrundarbeit	他のバックグラウンド処理を待機中
+Pausieren	一時停止
+Rechner ausgelastet – Hintergrundarbeit läuft langsamer	コンピューターが高負荷 – バックグラウンド処理は遅くなります
+Prozessor zu {p} % belegt	プロセッサー使用率 {p} %
+Bewertung pausiert	評価を一時停止中
+Aktivitäten	アクティビティ
+Nichts läuft	実行中の処理はありません
+Aktivitäten zeigen (laufende Arbeit, Fehler, Importe)	アクティビティを表示（実行中の処理、エラー、読み込み）
+Zuschnitt	切り抜き
+Drehung	回転
+Aufrichten	垂直補正
+Stürzende Linien	すぼまり
+Fotos gleichzeitig	同時に処理する写真
+Nach Rechner: ein Foto je Leistungskern, mit Akku, Stromsparmodus oder im Modus „Sparsam“ die Hälfte · jetzt: {n}	コンピューターに合わせる：パフォーマンスコアごとに1枚、バッテリー駆動・低電力モード・「省エネ」モードでは半分 · 現在：{n}
+Ein Foto nach dem anderen (am leisesten)	1枚ずつ（最も静か）
+So viele Fotos zugleich; jedes braucht etwa 80 MB Speicher	同時にこの枚数を処理します。1枚あたり約80 MBのメモリーが必要です
+gilt für „Bewerten“ in „Beste Fotos“	「ベストフォト」の「評価」に適用
+Mit Grafikkarte rechnet TOPIQ dort (Einstellung „Grafikkarte verwenden“); diese Zahl gilt dann nicht. Im Hintergrund bewertet graineo immer nur ein Foto zugleich.	グラフィックカードがある場合、TOPIQはそこで計算します（設定「グラフィックカードを使用」）。その場合この数は適用されません。バックグラウンドでは常に1枚ずつ評価します。
+Danach	完了後
+Nichts	何もしない
+Öffnen mit …	アプリで開く …
+Nach dem Export nichts weiter tun	書き出し後は何もしない
+Nach dem Export den Zielordner zeigen	書き出し後に書き出し先フォルダを表示
+Nach dem Export das erste Bild mit einem Programm öffnen	書き出し後に最初の画像をアプリで開く
+Programm zum Öffnen wählen	開くアプリを選択
+Programme	アプリケーション
+Programm wählen, das das erste exportierte Bild öffnet	最初に書き出した画像を開くアプリを選択
+– noch kein Programm –	– アプリ未選択 –
+„{a}“ ist nicht mehr da. Unter „Danach“ im Export ein anderes Programm wählen.	「{a}」が見つかりません。書き出しの「完了後」で別のアプリを選択してください。
+Das exportierte Bild ist nicht mehr da.	書き出した画像が見つかりません。
+„{a}“ enthält keinen Befehl zum Starten.	「{a}」に起動コマンドがありません。
+Öffnen mit „{a}“ fehlgeschlagen	「{a}」で開けませんでした
+Export: kein Programm zum Öffnen	書き出し：開くアプリがありません
+Unter „Danach“ im Export ein Programm wählen.	書き出しの「完了後」でアプリを選択してください。
+Das bewährte Verfahren mit den gewohnten Reglern	実績のある方式と、いつものスライダー
+Trennt Luminanz- und Farbrauschen in mehreren Stufen, entfernt Streifen und Einzelpunkte	輝度ノイズとカラーノイズを複数の段階で分離し、縞と孤立点を除去します
+Wavelet	Wavelet
+Klassisch oder Wavelet.	クラシックまたは Wavelet。
+**Klassisch**: das bewährte Verfahren mit den gewohnten Reglern **Luminanz** und **Farbe**.\n\n**Wavelet**: trennt Luminanz- und Farbrauschen in mehreren Stufen, entfernt Streifen und Einzelpunkte; gedacht für hohe ISO, bei niedriger ISO ändert es kaum etwas. Wie stark das Rauschen ist, ermittelt graineo aus der Kamera und der ISO des Fotos; die Regler bestimmen nur, wie viel davon entfernt wird:\n• **Luminanz** – glättet das Korn; weniger lässt mehr Textur\n• **Farbe** – entfernt farbige Flecken\n\nBis ISO 200 bleibt das Foto wie bei Klassisch, darüber wächst die Wirkung bis ISO 400 an. Für Merrill und Quattro; ältere Sigma-Kameras nur Klassisch.	**クラシック**：いつもの **輝度** と **カラー** のスライダーによる実績のある方式です。\n\n**Wavelet**：輝度ノイズとカラーノイズを複数の段階で分離し、縞と孤立点を除去します。高ISO向けで、低ISOではほとんど変わりません。ノイズの強さは graineo がカメラと写真のISOから求め、スライダーは除去する量だけを決めます：\n• **輝度** – 粒状を滑らかにします。弱くするとテクスチャが多く残ります\n• **カラー** – 色のまだらを除去します\n\nISO 200 まではクラシックと同じで、それ以上では ISO 400 まで効果が強まります。Merrill と Quattro 向け。古い Sigma カメラはクラシックのみです。
+Bis ISO 200 bleibt das Foto wie bei Klassisch	ISO 200 まではクラシックと同じです
+Zuletzt angesehen	最近表示したフォルダ
+Ordner nicht mehr in der Liste	フォルダはもうリストにありません
+Ordner nicht erreichbar	フォルダにアクセスできません
+Ordner „{name}“ wartet auf den laufenden Vorgang	フォルダ「{name}」は実行中の処理を待っています
+„{name}“ wird hinzugefügt, sobald der laufende Vorgang fertig ist	「{name}」は実行中の処理が終わり次第追加されます
+Laufwerk nicht angeschlossen	ドライブが接続されていません
+Verschobene Dateien suchen …	移動したファイルを検索…
+Ordner werden gelesen: {a} Ordner, {b} neue Fotos …	フォルダを読み込み中：{a} フォルダ、新しい写真 {b} 枚…
+Begleitdateien neuer Fotos lesen …	新しい写真のサイドカーを読み込み中…
+Begleitdateien neuer Fotos lesen … {a} von {b}	新しい写真のサイドカーを読み込み中… {a}/{b}
+Glättet das Korn	粒状感を滑らかにします
+Entfernt farbige Flecken	色のしみを取り除きます
+Szene	シーン
+Szene wird erkannt …	シーンを認識中 …
+Kleine Bereiche werden genauer berechnet …	小さな領域を詳しく計算中 …
+Vegetation	植生
+Wasser	水
+Berge & Fels	山・岩
+Boden natürlich	自然の地面
+Boden gebaut	舗装された地面
+Gebäude	建物
+Fahrzeuge	乗り物
+Kleidung	衣服
+{g} gefunden	{g} を検出しました
+Nicht erkannt: {g}	認識されませんでした: {g}
+{g} erkannt (Szenenklassen)	{g} を認識（シーンクラス）
+Modul {m} nicht geladen	モジュール {m} が読み込まれていません
+Bäume, Gras, Pflanzen und Felder auswählen (Szenenklassen, ändert keine Pixel)	木・草・植物・畑を選択（シーンクラス、ピクセルは変更しません）
+Wasser, Meer, Flüsse und Seen auswählen (Szenenklassen, ändert keine Pixel)	水・海・川・湖を選択（シーンクラス、ピクセルは変更しません）
+Berge, Hügel und Fels auswählen (Szenenklassen, ändert keine Pixel)	山・丘・岩を選択（シーンクラス、ピクセルは変更しません）
+Erde, Sand und unbefestigte Wege auswählen (Szenenklassen, ändert keine Pixel)	土・砂・未舗装の道を選択（シーンクラス、ピクセルは変更しません）
+Straßen, Gehwege, Böden und Stege auswählen (Szenenklassen, ändert keine Pixel)	道路・歩道・床・桟橋を選択（シーンクラス、ピクセルは変更しません）
+Gebäude, Mauern, Brücken und Türme auswählen (Szenenklassen, ändert keine Pixel)	建物・壁・橋・塔を選択（シーンクラス、ピクセルは変更しません）
+Autos, Boote, Busse und Fahrräder auswählen (Szenenklassen, ändert keine Pixel)	車・船・バス・自転車を選択（シーンクラス、ピクセルは変更しません）
+Kleidung auswählen (Szenenklassen, ändert keine Pixel)	衣服を選択（シーンクラス、ピクセルは変更しません）
+Erkennt Vegetation, Wasser, Berge, Boden, Gebäude, Fahrzeuge und Kleidung im Foto.	写真内の植生・水・山・地面・建物・乗り物・衣服を認識します。
+Das Modell wird nicht von graineo bereitgestellt, sondern auf deinen Wunsch von der Originalquelle geladen ({s}). Ohne das Modell gibt es die Szenen-Masken nicht; alle anderen Masken bleiben.	このモデルは graineo が提供するものではなく、ご希望によりオリジナルの配布元から読み込みます（{s}）。モデルがなければシーンマスクは使えませんが、他のマスクはすべて使えます。
+Verstanden, laden	了解して読み込む
+Szenenklassen (OneFormer, nicht kommerziell)	シーンクラス（OneFormer、非商用）
+Masken: Vegetation, Wasser, Berge, Boden, Gebäude … automatisch auswählen (nur nicht-kommerziell)	マスク: 植生・水・山・地面・建物などを自動選択（非商用のみ）
+MIT (Gewichte), ADE20K (Trainingsdaten, nur nicht-kommerziell)	MIT（重み）、ADE20K（学習データ、非商用のみ）
+Die Gewichte stehen unter der MIT-Lizenz. Trainiert wurden sie auf ADE20K; dessen Bedingungen erlauben nur nicht-kommerzielle Nutzung.	重みは MIT ライセンスです。学習には ADE20K が使われており、その条件では非商用の利用のみ認められています。
+„{name}“ wird schon hinzugefügt	「{name}」はすでに追加中です
+Hintergrundarbeit pausiert	バックグラウンド処理を一時停止中
+Suchvektoren: noch {n}	検索ベクトル: 残り {n}
+Wartet	待機中
+Pausiert	一時停止中
+{w}: pausiert	{w}: 一時停止中
+Hintergrundarbeit fortsetzen	バックグラウンド処理を再開
+Hintergrundarbeit anhalten – Importe, Export und was du ansiehst laufen weiter	バックグラウンド処理を一時停止 – 読み込み・書き出し・表示中の内容は続行
+{n} Tage	{n} 日
+Wartet auf {w}	{w} を待機中
+HDR Reihe {k} von {n} · {a}	HDR ブラケット {k}/{n} · {a}

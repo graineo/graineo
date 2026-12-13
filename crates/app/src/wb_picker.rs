@@ -17,10 +17,11 @@
 use crate::photo_point::Axes;
 use eframe::egui::{self, Color32};
 
-use crate::jobs::Loaded;
+use engine::docs::Loaded;
 use crate::lr;
 use crate::menu::i18n::DeComma as _;
 use develop::Settings;
+pub use engine::wb_probe::{Answer, Levels, Sample, Verdict};
 
 /// Side lengths of the sampled square in preview pixels (the preview has ≈ 2048 px on the long side; one preview pixel
 /// is ≈ 2–4 pixels of the photo).
@@ -32,126 +33,11 @@ pub const STANDARD: usize = 2;
 /// Settings key of the chosen size (index into [`SIDES`]).
 const SIZE_SETTING: &str = "wbPickerSize";
 
-/// Share of the white level at and above which a channel counts as blown.
-pub const CLIP: f32 = 0.95;
-/// Share of the white level below which a pixel counts as too dark (≈ −8 EV: mostly noise).
-pub const DARK: f32 = 0.004;
 /// A light further than this from the daylight/tungsten curve (tint units, daylight ≈ +10) or bluer than
 /// [`DOUBT_KELVIN`] is unusual: the spot is probably not neutral (foliage, sky, coloured paint). A warm or cool surface
 /// (brick, wood) cannot be told from warm or cool light by one sample; no warning there.
 pub const DOUBT_TINT: f32 = 30.0;
 pub const DOUBT_KELVIN: f32 = 20000.0;
-
-/// How usable a sample is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Verdict {
-    Good,
-    /// more than half of the square has a blown channel: rejected
-    Clipped,
-    /// more than half of the square is too dark: rejected
-    Dark,
-}
-
-impl Verdict {
-    pub fn usable(self) -> bool {
-        self == Verdict::Good
-    }
-}
-
-/// Result of [`sample`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Sample {
-    /// linear mean of the pixels kept
-    pub mean: [f64; 3],
-    pub kept: usize,
-    pub total: usize,
-    pub verdict: Verdict,
-}
-
-/// Levels of the sample image: `white` per channel (a blown channel reaches [`CLIP`] of it).
-#[derive(Clone, Copy, Debug)]
-pub struct Levels {
-    pub white: [f32; 3],
-}
-
-/// Robust mean of the `side` × `side` square around (`cx`, `cy`) of an image `w` × `h` (`px` reads a pixel).
-pub fn sample(px: &dyn Fn(usize, usize) -> [f32; 3], w: usize, h: usize, cx: usize, cy: usize, side: usize, lv: &Levels) -> Sample {
-    let r = side / 2;
-    let (x0, x1) = (cx.saturating_sub(r), (cx + r + 1).min(w));
-    let (y0, y1) = (cy.saturating_sub(r), (cy + r + 1).min(h));
-    let (mut total, mut clipped, mut dark) = (0usize, 0usize, 0usize);
-    let mut good: Vec<([f32; 3], f32, f32)> = Vec::with_capacity(side * side);
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let p = px(x, y);
-            total += 1;
-            let rel: [f32; 3] = std::array::from_fn(|c| p[c] / lv.white[c].max(1e-9));
-            if rel.iter().any(|v| !v.is_finite() || *v >= CLIP) {
-                clipped += 1;
-            } else if rel.iter().copied().fold(0.0, f32::max) < DARK || p.iter().any(|v| *v <= 0.0) {
-                dark += 1;
-            } else {
-                good.push((p, (p[0] / p[1]).ln(), (p[2] / p[1]).ln()));
-            }
-        }
-    }
-    let reject = good.len() * 2 < total || good.is_empty();
-    let (mean, trimmed) = trimmed_mean(&good);
-    let verdict = match (reject, clipped >= dark) {
-        (false, _) => Verdict::Good,
-        (true, true) => Verdict::Clipped,
-        (true, false) => Verdict::Dark,
-    };
-    let kept = if reject { 0 } else { trimmed };
-    Sample { mean, kept, total, verdict }
-}
-
-fn median(v: &mut [f32]) -> f32 {
-    v.sort_by(f32::total_cmp);
-    let n = v.len();
-    if n == 0 {
-        0.0
-    } else if n % 2 == 1 {
-        v[n / 2]
-    } else {
-        0.5 * (v[n / 2 - 1] + v[n / 2])
-    }
-}
-
-/// Linear mean of the pixels whose colour (log red/green, log blue/green) lies near the median colour: within three
-/// robust standard deviations (1.4826 · MAD), at least ±0.03 (3 %).
-fn trimmed_mean(good: &[([f32; 3], f32, f32)]) -> ([f64; 3], usize) {
-    if good.is_empty() {
-        return ([0.0; 3], 0);
-    }
-    let ma = median(&mut good.iter().map(|g| g.1).collect::<Vec<_>>());
-    let mb = median(&mut good.iter().map(|g| g.2).collect::<Vec<_>>());
-    let dev = |g: &([f32; 3], f32, f32)| (g.1 - ma).abs().max((g.2 - mb).abs());
-    let mad = median(&mut good.iter().map(dev).collect::<Vec<_>>());
-    let limit = (3.0 * 1.4826 * mad).max(0.03);
-    let mut s = [0.0f64; 3];
-    let mut n = 0.0f64;
-    for g in good.iter().filter(|g| dev(g) <= limit) {
-        for c in 0..3 {
-            s[c] += g.0[c] as f64;
-        }
-        n += 1.0;
-    }
-    (s.map(|v| v / n.max(1.0)), n as usize)
-}
-
-/// Mean colour of several samples (⇧-click): geometric mean of red/green and blue/green, at the green level of the last.
-pub fn combine(samples: &[[f64; 3]]) -> Option<[f64; 3]> {
-    let last = samples.last()?;
-    let n = samples.len() as f64;
-    let (mut a, mut b) = (0.0, 0.0);
-    for s in samples {
-        a += (s[0] / s[1]).ln();
-        b += (s[2] / s[1]).ln();
-    }
-    let g = last[1];
-    Some([g * (a / n).exp(), g, g * (b / n).exp()])
-}
 
 /// What a click would set.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -181,27 +67,20 @@ impl Outcome {
     }
 }
 
-/// White of a (possibly merged) RAW: the as-shot gains, times the highlight headroom of a merge (reference units).
-fn merged_white(gains: [f32; 3], headroom: Option<f32>) -> [f32; 3] {
-    let h = headroom.unwrap_or(1.0).max(1.0);
-    gains.map(|g| g * h)
-}
-
 /// Levels of the sample image of `loaded` (see [`Levels`]).
 pub fn levels(loaded: &Loaded) -> Levels {
-    match &loaded.previews.foreign {
-        // graineo RAW: camera RGB times the as-shot gains (a blown channel reaches its gain)
-        // a merged photo reaches `headroom` times its reference white: only that counts as blown
-        Some(doc) if !doc.finished && doc.apple.is_none() => Levels { white: merged_white(doc.info.wb.unwrap_or([1.0; 3]), doc.merged.as_ref().map(|m| m.meta.headroom)) },
-        // finished image, Apple path, Sigma: 1 = white
-        _ => Levels { white: [1.0; 3] },
-    }
+    // graineo RAW: camera RGB times the as-shot gains (a blown channel reaches its gain), a merged photo `headroom`
+    // times its reference white; finished image, Apple path, Sigma: 1 = white (`RawFacts::sample_white`)
+    Levels { white: loaded.facts.as_ref().map_or([1.0; 3], |d| d.sample_white) }
 }
 
-/// What a click with the (combined) sample `mean` would set.
-pub fn outcome(loaded: &Loaded, s: &Settings, mean: [f64; 3]) -> Outcome {
-    match &loaded.previews.foreign {
-        Some(doc) => match rawdev::wb_pick::light_of(doc, mean) {
+/// What a click with the measurement `a` would set (the engine measured the spot, [`engine::wb_probe::probe`]).
+pub fn outcome(loaded: &Loaded, a: &Answer) -> Outcome {
+    if !a.sample.verdict.usable() {
+        return Outcome::None;
+    }
+    match &loaded.facts {
+        Some(doc) => match doc.wb_pick.light(a.mean) {
             Some(l) if doc.finished => {
                 let (temp, tint) = rawdev::wb::relative_from(l.kelvin, l.tint);
                 Outcome::Relative { temp, tint, kelvin: l.kelvin, abs_tint: l.tint, exact: l.exact }
@@ -209,7 +88,7 @@ pub fn outcome(loaded: &Loaded, s: &Settings, mean: [f64; 3]) -> Outcome {
             Some(l) => Outcome::Kelvin { kelvin: l.kelvin, tint: l.tint, exact: l.exact },
             None => Outcome::None,
         },
-        None => develop::pick_white_balance(&loaded.cal, s, mean).map_or(Outcome::None, Outcome::Gains),
+        None => a.gains.map_or(Outcome::None, Outcome::Gains),
     }
 }
 
@@ -242,17 +121,79 @@ pub struct State {
     pub taken: Vec<[f64; 3]>,
     /// the photo the samples belong to
     pub image: Option<usize>,
+    /// the measurement on its way to the engine (one at a time; the newest spot is asked once it is answered)
+    asked: Option<Key>,
+    /// the newest measurement and what it was asked for
+    answer: Option<(Key, Answer)>,
+    /// a click whose spot is not measured yet: applied when its answer arrives
+    clicked: Option<Key>,
+}
+
+/// One spot of one photo state a measurement is asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Key {
+    pub doc: engine::DocId,
+    /// stand of the photo's previews (a new Sigma base, another preview)
+    pub stand: u64,
+    pub request: engine::wb_probe::Request,
 }
 
 impl Default for State {
     fn default() -> Self {
         let size = library::settings::value(SIZE_SETTING).as_u64().map_or(STANDARD, |v| (v as usize).min(SIDES.len() - 1));
-        State { size, taken: Vec::new(), image: None }
+        State { size, taken: Vec::new(), image: None, asked: None, answer: None, clicked: None }
     }
 }
 
 impl State {
-    /// The picker works on photo `index`: samples taken on another photo are forgotten (other colour space, other light).
+    /// The pointer is over spot `key` of photo `index`: the job that measures it, unless it is measured or a
+    /// measurement is on its way (the newest spot is asked once that one is answered).
+    pub fn ask(&mut self, key: &Key, index: usize) -> Option<engine::jobs::Job> {
+        if self.asked.is_some() || self.answer.as_ref().is_some_and(|(k, _)| k == key) {
+            return None;
+        }
+        self.asked = Some(key.clone());
+        Some(engine::jobs::Job::WbProbe { index, id: key.doc, stand: key.stand, request: key.request.clone() })
+    }
+
+    /// Answer of `Job::WbProbe` (`None`: the photo is no longer open in the engine).
+    pub fn answered(&mut self, doc: engine::DocId, stand: u64, request: engine::wb_probe::Request, answer: Option<Answer>) {
+        let key = Key { doc, stand, request };
+        if self.asked.as_ref() == Some(&key) {
+            self.asked = None;
+        }
+        if let Some(a) = answer {
+            self.answer = Some((key, a));
+        }
+    }
+
+    /// The newest measurement on photo `doc` (shown in the loupe).
+    pub fn shown(&self, doc: engine::DocId) -> Option<Answer> {
+        self.answer.as_ref().filter(|(k, _)| k.doc == doc).map(|(_, a)| *a)
+    }
+
+    /// A measurement or a click is on its way (tests wait for it).
+    #[cfg(test)]
+    pub fn waiting(&self) -> bool {
+        self.asked.is_some() || self.clicked.is_some()
+    }
+
+    /// A click on spot `key`: applied once that spot is measured ([`Self::take_click`]).
+    pub fn click(&mut self, key: Key) {
+        self.clicked = Some(key);
+    }
+
+    /// The click waiting for its measurement, once it is there: the spot's measurement and the samples a later ⇧-click
+    /// combines with (this spot, after the earlier ones when ⇧ was held).
+    pub fn take_click(&mut self) -> Option<(Answer, Vec<[f64; 3]>)> {
+        let (key, a) = self.answer.as_ref().filter(|(k, _)| Some(k) == self.clicked.as_ref())?;
+        let mut all = if key.request.shift { key.request.taken.clone() } else { Vec::new() };
+        all.push(a.sample.mean);
+        let a = *a;
+        self.clicked = None;
+        Some((a, all))
+    }
+
     pub fn follow(&mut self, index: usize) {
         if self.image != Some(index) {
             self.taken.clear();
@@ -269,8 +210,34 @@ impl State {
         let new = if larger { (self.size + 1).min(SIDES.len() - 1) } else { self.size.saturating_sub(1) };
         if new != self.size {
             self.size = new;
-            std::thread::spawn(move || library::settings::set(SIZE_SETTING, serde_json::json!(new)));
+            sysdirs::thread::background("wb-picker-size", move || library::settings::set(SIZE_SETTING, serde_json::json!(new)));
         }
+    }
+}
+
+impl crate::App {
+    /// A click of the picker on photo `index` whose spot is measured now ([`apply_click`]).
+    pub(crate) fn wb_probe_click(&mut self, index: usize) {
+        let Some(c) = self.current.as_ref().filter(|c| c.index == index) else { return };
+        if let Some(e) = self.entries.get_mut(index) {
+            apply_click(&mut self.wb_pick, &c.loaded, index, &mut e.settings);
+        }
+    }
+}
+
+/// A click of the picker on photo `index` (`loaded`, settings `s`) whose spot is measured now: sets the white balance
+/// (one ⌘Z step); the mode stays on, as C does (wheel or drag fine-tune right after); a ⇧-click later adds one more
+/// sample to the mean, a plain click starts over from this one. A rejected spot (blown out, too dark) changes nothing.
+pub fn apply_click(state: &mut State, loaded: &Loaded, index: usize, s: &mut Settings) {
+    let Some((answer, all)) = state.take_click() else { return };
+    let o = outcome(loaded, &answer);
+    if engine::env::var_os("GRAINEO_LOG").is_some() {
+        eprintln!("wb picker: click {:?} → {o:?}", answer.sample);
+    }
+    if answer.sample.verdict.usable() && o != Outcome::None {
+        crate::history::hint(index, crate::history::Hint::white_balance_picker());
+        apply(&o, s);
+        state.taken = all;
     }
 }
 
@@ -416,6 +383,7 @@ pub fn paint_loupe(painter: &egui::Painter, area: egui::Rect, m: egui::Pos2, (px
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::wb_probe::{combine, sample};
 
     #[test]
     fn samples_follow_their_photo() {
@@ -475,11 +443,11 @@ mod tests {
     /// Bright areas of a merged photo (above the reference white) are not blown; without headroom nothing changes.
     #[test]
     fn merged_white_scales_with_headroom() {
-        assert_eq!(merged_white([2.0, 1.0, 1.5], None), [2.0, 1.0, 1.5]);
-        assert_eq!(merged_white([2.0, 1.0, 1.5], Some(4.0)), [8.0, 4.0, 6.0]);
+        assert_eq!(rawdev::facts::merged_white([2.0, 1.0, 1.5], None), [2.0, 1.0, 1.5]);
+        assert_eq!(rawdev::facts::merged_white([2.0, 1.0, 1.5], Some(4.0)), [8.0, 4.0, 6.0]);
         let bright = |_: usize, _: usize| [3.0f32, 3.0, 3.0];
         let plain = sample(&bright, 9, 9, 4, 4, 5, &Levels { white: [1.0; 3] });
-        let merged = sample(&bright, 9, 9, 4, 4, 5, &Levels { white: merged_white([1.0; 3], Some(4.0)) });
+        let merged = sample(&bright, 9, 9, 4, 4, 5, &Levels { white: rawdev::facts::merged_white([1.0; 3], Some(4.0)) });
         assert_eq!(plain.verdict, Verdict::Clipped);
         assert_eq!(merged.verdict, Verdict::Good);
     }
@@ -608,10 +576,10 @@ mod app_tests {
 
     #[test]
     fn pick_undo_redo_on_a_grey_card() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let folder = std::env::temp_dir().join(format!("graineo-wb-picker-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).unwrap();
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let folder = sysdirs::temp_dir().join(format!("graineo-wb-picker-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&folder);
+        sysdirs::vfs::create_dir_all(&folder).unwrap();
         // left: grey card under 3200 K; right quarter: blown out
         let card = under_light(3200.0, 0.0, 0.2);
         let img = image::ImageBuffer::<image::Rgb<u16>, Vec<u16>>::from_fn(600, 400, |x, _| if x < 450 { image::Rgb(card) } else { image::Rgb([65535; 3]) });
@@ -622,12 +590,12 @@ mod app_tests {
         let mut a = App::new(&cc);
         a.open_folder_inner(folder.clone());
         a.to_single_image();
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.current.as_ref().is_none_or(|c| c.texture.is_none()) || a.loading.is_some() {
             a.handle_results(&ctx);
             a.schedule(0.0);
-            assert!(std::time::Instant::now() < deadline, "photo does not open");
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            assert!(sysdirs::clock::Instant::now() < deadline, "photo does not open");
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         let mut time = 10.0;
         let mut frame = |a: &mut App, events: Vec<egui::Event>| {
@@ -646,6 +614,15 @@ mod app_tests {
         for _ in 0..4 {
             frame(&mut a, vec![]);
         }
+        // the spot is measured by the engine (`Job::WbProbe`): frames until the click is answered
+        let settle = |a: &mut App, frame: &mut dyn FnMut(&mut App, Vec<egui::Event>)| {
+            let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
+            while a.wb_pick.waiting() {
+                assert!(sysdirs::clock::Instant::now() < deadline, "the picker's measurement does not arrive");
+                sysdirs::thread::sleep(std::time::Duration::from_millis(5));
+                frame(a, vec![]);
+            }
+        };
         let r = a.image_rect.expect("image shown");
         let on_card = r.left_center() + egui::vec2(r.width() * 0.3, 0.0);
         let blown = r.right_center() - egui::vec2(r.width() * 0.1, 0.0);
@@ -665,6 +642,7 @@ mod app_tests {
         for e in click(blown, mods(false, false)) {
             frame(&mut a, e);
         }
+        settle(&mut a, &mut frame);
         assert_eq!(wb(&a), start, "a blown-out spot must not change the white balance");
         assert!(a.wb_picker, "the picker stays on after a rejected spot");
 
@@ -672,6 +650,7 @@ mod app_tests {
         for e in click(on_card, mods(false, false)) {
             frame(&mut a, e);
         }
+        settle(&mut a, &mut frame);
         let picked = wb(&a);
         assert_eq!(picked.0, "custom");
         assert!((picked.1 - 3200.0).abs() < 25.0 && picked.2.abs() < 1.0, "grey card under 3200 K: {picked:?}");
@@ -691,6 +670,7 @@ mod app_tests {
         for e in click(on_card + egui::vec2(10.0, 10.0), mods(false, true)) {
             frame(&mut a, e);
         }
+        settle(&mut a, &mut frame);
         assert!(a.wb_picker, "⇧-click keeps the picker on");
         assert_eq!(a.wb_pick.taken.len(), 2, "⇧-click: the plain click's sample and this one");
         // the samples belong to their photo: after a switch to another photo the next ⇧-click starts afresh
@@ -699,6 +679,7 @@ mod app_tests {
         for e in click(on_card + egui::vec2(12.0, 12.0), mods(false, true)) {
             frame(&mut a, e);
         }
+        settle(&mut a, &mut frame);
         assert_eq!(a.wb_pick.taken.len(), 1, "samples of another photo are forgotten");
         assert_eq!(a.wb_pick.image, Some(cur));
         frame(&mut a, key(egui::Key::Escape, mods(false, false)));
@@ -751,7 +732,7 @@ mod app_tests {
         frame(&mut a, key(egui::Key::Escape, mods(false, false)));
         frame(&mut a, vec![]);
         assert!(!crate::tone_eq_ui::adjust_on() && !crate::color_adjust::on() && !a.wb_picker);
-        let _ = std::fs::remove_dir_all(&folder);
+        let _ = sysdirs::vfs::remove_dir_all(&folder);
     }
 }
 
@@ -762,6 +743,7 @@ mod app_tests {
 #[cfg(test)]
 mod measure {
     use super::*;
+    use engine::wb_probe::sample;
 
     fn stats(v: &[f64]) -> (f64, f64) {
         let m = v.iter().sum::<f64>() / v.len().max(1) as f64;

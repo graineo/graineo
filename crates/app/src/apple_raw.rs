@@ -157,10 +157,10 @@ struct Worker {
 fn spawn_worker(ctx: egui::Context) -> Option<Worker> {
     let (tx, jobs) = mpsc::channel::<Job>();
     let (done, rx) = mpsc::channel::<Reply>();
-    std::thread::Builder::new()
+    sysdirs::thread::Builder::new()
         .name("apple-raw".into())
         .spawn(move || {
-            library::platform::set_priority(library::platform::Priority::UserInitiated);
+            pools::platform::set_priority(pools::platform::Priority::UserInitiated);
             let mut engine: Option<apple::Engine> = None;
             while let Ok(first) = jobs.recv() {
                 let (mut probe, mut preview, mut crop) = (None, None, None);
@@ -203,7 +203,7 @@ fn spawn_worker(ctx: egui::Context) -> Option<Worker> {
                         (egui::ColorImage::from_rgba_unmultiplied([r.width, r.height], &rgba), r.decoder, r.extent, r.millis)
                     });
                     if let Err(err) = &r {
-                        crate::log(&format!("apple raw: {} – {err}", p.display()));
+                        engine::log(&format!("apple raw: {} – {err}", p.display()));
                     }
                     let _ = done.send(Reply::Render(p, params, r));
                     ctx.request_repaint();
@@ -280,7 +280,7 @@ impl AppleView {
     /// Remember the choice (in the background: never write files in the UI thread).
     fn save(&self) {
         let v = serde_json::json!({ "pipeline": self.pipeline.key(), "steps": steps_key(self.steps), "decoder": self.pin.clone().unwrap_or_default() });
-        std::thread::spawn(move || library::settings::set("appleRawView", v));
+        sysdirs::thread::spawn(move || library::settings::set("appleRawView", v));
     }
 
     /// Is the comparison drawn instead of the single image? `raw_view`: the sensor tray shows a non-Sigma RAW.
@@ -318,7 +318,7 @@ impl AppleView {
                 match r {
                     Reply::Probe(p, res) if Some(&p) == self.path.as_ref() => {
                         if let Err(e) = &res {
-                            crate::log(&format!("apple raw: {} – {e}", p.display()));
+                            engine::log(&format!("apple raw: {} – {e}", p.display()));
                         }
                         self.probe = ProbeState::Done(res);
                     }
@@ -339,7 +339,7 @@ impl AppleView {
                         }
                         match res {
                             Ok((img, decoder, _extent, ms)) => {
-                                crate::log(&format!("apple raw: {} {} × {} with decoder {decoder} in {ms:.0} ms", if crop { "crop" } else { "preview" }, img.size[0], img.size[1]));
+                                engine::log(&format!("apple raw: {} {} × {} with decoder {decoder} in {ms:.0} ms", if crop { "crop" } else { "preview" }, img.size[0], img.size[1]));
                                 if !self.rendered_once {
                                     self.rendered_once = true;
                                     self.first_ms = Some(ms);
@@ -507,10 +507,10 @@ impl AppleView {
             return;
         }
         self.test_done = true;
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
             return;
         }
-        let Ok(spec) = crate::env::var("GRAINEO_APPLE_TEST") else { return };
+        let Ok(spec) = engine::env::var("GRAINEO_APPLE_TEST") else { return };
         for part in spec.split(';') {
             match part.split_once('=') {
                 Some(("pipeline", v)) => self.pipeline = Pipeline::from_key(v),
@@ -528,10 +528,10 @@ impl AppleView {
             return;
         }
         self.warm_started = true;
-        if crate::env::var("GRAINEO_APPLE_WARMUP").as_deref() == Ok("0") {
+        if engine::env::var("GRAINEO_APPLE_WARMUP").as_deref() == Ok("0") {
             return;
         }
-        let _ = std::thread::Builder::new().name("apple-raw-warmup".into()).spawn(warmup);
+        let _ = sysdirs::thread::Builder::new().name("apple-raw-warmup".into()).spawn(warmup);
     }
 }
 
@@ -557,7 +557,7 @@ fn pane_message(painter: &egui::Painter, area: Rect, text: &str) {
 /// knows, quietly in the background (lowest priority), once per app version. Cameras done (or not supported) are kept in
 /// `settings.json` (`appleRawWarmup`: app version and models); after an update everything is warmed again.
 fn warmup() {
-    library::platform::background_priority();
+    pools::platform::background_priority();
     let version = env!("CARGO_PKG_VERSION");
     let v = library::settings::value("appleRawWarmup");
     let mut done: Vec<String> = if v.get("version").and_then(|x| x.as_str()) == Some(version) {
@@ -568,7 +568,7 @@ fn warmup() {
     let samples = match library::db::Db::standard().and_then(|db| db.raw_camera_samples(16)) {
         Ok(s) => s,
         Err(e) => {
-            crate::log(&format!("apple raw warm-up: library not readable ({e})"));
+            engine::log(&format!("apple raw warm-up: library not readable ({e})"));
             return;
         }
     };
@@ -579,7 +579,7 @@ fn warmup() {
     let mut engine = match apple::Engine::new() {
         Ok(e) => e,
         Err(e) => {
-            crate::log(&format!("apple raw warm-up: {e}"));
+            engine::log(&format!("apple raw warm-up: {e}"));
             return;
         }
     };
@@ -587,20 +587,20 @@ fn warmup() {
         if !path.is_file() {
             continue;
         }
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         match engine.probe(&path) {
             Ok(_) => {
                 for steps in [Steps::Neutral, Steps::Standard] {
                     if let Err(e) = engine.render(&path, &Params { steps, max_edge: Some(256), ..Default::default() }) {
-                        crate::log(&format!("apple raw warm-up: {camera}: {e}"));
+                        engine::log(&format!("apple raw warm-up: {camera}: {e}"));
                     }
                 }
                 engine.forget();
-                crate::log(&format!("apple raw warm-up: {camera} in {:.1} s", t.elapsed().as_secs_f64()));
+                engine::log(&format!("apple raw warm-up: {camera} in {:.1} s", t.elapsed().as_secs_f64()));
             }
-            Err(apple::Error::Unsupported(_)) => crate::log(&format!("apple raw warm-up: {camera} not supported by the system engine")),
+            Err(apple::Error::Unsupported(_)) => engine::log(&format!("apple raw warm-up: {camera} not supported by the system engine")),
             Err(e) => {
-                crate::log(&format!("apple raw warm-up: {camera}: {e}"));
+                engine::log(&format!("apple raw warm-up: {camera}: {e}"));
                 continue;
             }
         }
@@ -621,8 +621,8 @@ pub(crate) fn pin_fallback(settings: &mut Settings, committed: Option<&mut Setti
 
 /// Does the loaded photo have the engine its settings call for (`RawAdjust::engine`)? Always for Sigma and finished
 /// images.
-pub fn engine_fits(loaded: &crate::jobs::Loaded, s: &Settings) -> bool {
-    loaded.previews.foreign.as_ref().is_none_or(|d| d.engine_fits(s))
+pub fn engine_fits(loaded: &engine::docs::Loaded, s: &Settings) -> bool {
+    loaded.facts.as_ref().is_none_or(|d| d.engine_fits(s))
 }
 
 impl crate::App {
@@ -635,14 +635,14 @@ impl crate::App {
         }
         let Some(c) = self.current.as_ref() else { return };
         let index = c.index;
-        let Some(doc) = c.loaded.previews.foreign.clone() else { return };
+        let Some(doc) = c.loaded.facts.clone() else { return };
         if let Some(e) = self.apple.test_engine.take() {
             self.entries[index].settings.raw.engine = Some(e).filter(|e| e != "none");
         }
-        if let Some(a) = doc.apple.as_ref().filter(|a| a.reason == rawdev::apple::Reason::Fallback) {
+        if let Some(a) = doc.apple.as_ref().filter(|a| a.fallback) {
             if doc.engine_request.is_none() && self.entries[index].settings.raw.engine.is_none() {
-                let pin = a.pin_value();
-                crate::log(&format!("engine of photo {index}: automatic fallback, {pin} pinned"));
+                let pin = a.pin_value.clone();
+                engine::log(&format!("engine of photo {index}: automatic fallback, {pin} pinned"));
                 let image = self.entries[index].image;
                 let committed = self.committed.as_mut().filter(|(ci, _)| *ci == index).map(|(_, cs)| cs);
                 let base = self.multi_base.as_mut().filter(|(b, _)| *b == image).map(|(_, s)| s);
@@ -652,7 +652,7 @@ impl crate::App {
         if doc.engine_fits(&self.entries[index].settings) {
             return;
         }
-        crate::log(&format!("engine of photo {index}: {:?} → {:?}, opened again", doc.engine_request, self.entries[index].settings.raw.engine));
+        engine::log(&format!("engine of photo {index}: {:?} → {:?}, opened again", doc.engine_request, self.entries[index].settings.raw.engine));
         self.save_current();
         self.cache.retain(|(i, _)| *i != index);
         self.current = None;
@@ -663,7 +663,7 @@ impl crate::App {
     /// because graineo cannot decode the file, a pinned version that is missing, Apple chosen but not available.
     pub(crate) fn engine_notices(&self, i: usize) -> Vec<crate::photo_state::Notice> {
         let Some(c) = self.current.as_ref().filter(|c| c.index == i) else { return Vec::new() };
-        let Some(doc) = c.loaded.previews.foreign.as_ref() else { return Vec::new() };
+        let Some(doc) = c.loaded.facts.as_ref() else { return Vec::new() };
         let choice = rawdev::apple::Choice::parse(self.entries[i].settings.raw.engine.as_deref());
         let mut v = Vec::new();
         if let Some(a) = doc.apple.as_ref() {
@@ -672,7 +672,7 @@ impl crate::App {
             }
         }
         let blocked = if doc.apple.is_none() && choice.is_apple() { self.apple_blocked() } else { None };
-        for item in engine_notice_items(doc.apple.as_deref(), &choice, blocked.as_deref()) {
+        for item in engine_notice_items(doc.apple.as_ref(), &choice, blocked.as_deref()) {
             v.push(crate::photo_state::engine_missing(&item.title, &item.text));
         }
         v
@@ -686,7 +686,7 @@ impl crate::App {
     /// Every frame: results of the worker, probe of a new photo, warm-up after the start.
     pub(crate) fn apple_update(&mut self, ctx: &egui::Context) {
         let path = self.sensor_raw_active().then(|| self.current.as_ref().map(|c| self.entries[c.index].path.clone())).flatten();
-        self.apple.dev_version = self.current.as_ref().and_then(|c| c.loaded.previews.foreign.as_ref()).and_then(|d| d.apple.as_ref()).map(|a| a.used.clone());
+        self.apple.dev_version = self.current.as_ref().and_then(|c| c.loaded.facts.as_ref()).and_then(|d| d.apple.as_ref()).map(|a| a.used.clone());
         self.apple.update(ctx, path.as_deref());
         let now = ctx.input(|i| i.time);
         self.apple.warmup_tick(now);
@@ -695,7 +695,7 @@ impl crate::App {
     /// Parameters of the Apple side for the current photo.
     pub(crate) fn apple_params(&self) -> Option<Params> {
         let c = self.current.as_ref()?;
-        let doc = c.loaded.previews.foreign.as_ref()?;
+        let doc = c.loaded.facts.as_ref()?;
         let s = &self.entries[c.index].settings;
         // the version actually used (a missing pin falls back to the newest, see `AppleView::decoder`)
         let used = self.apple.decoder().map(|d| d.used);
@@ -704,7 +704,7 @@ impl crate::App {
 
     /// Camera model of the current photo (for "not supported").
     pub(crate) fn apple_camera(&self) -> String {
-        self.current.as_ref().and_then(|c| c.loaded.previews.foreign.as_ref()).map(|d| raw::camera_display(&d.info.maker, &d.info.model)).unwrap_or_default()
+        self.current.as_ref().and_then(|c| c.loaded.facts.as_ref()).map(|d| d.camera()).unwrap_or_default()
     }
 
     /// Why the Apple engine cannot develop the photo on screen (the choice is greyed out, the tooltip says this);
@@ -715,13 +715,13 @@ impl crate::App {
         }
         let c = self.current.as_ref()?;
         let path = &self.entries[c.index].path;
-        if crate::image_kind::of(path) == crate::image_kind::ImageKind::Foveon {
+        if engine::image_kind::of(path) == engine::image_kind::ImageKind::Foveon {
             return Some(crate::tr("Für Sigma/Foveon nur graineo – Apple kennt das Format nicht").to_string());
         }
-        if crate::image_kind::of(path) != crate::image_kind::ImageKind::Raw {
+        if engine::image_kind::of(path) != engine::image_kind::ImageKind::Raw {
             return Some(crate::tr("Nur für RAW-Dateien").to_string());
         }
-        if c.loaded.previews.foreign.as_ref().is_some_and(|d| d.apple.is_some()) {
+        if c.loaded.facts.as_ref().is_some_and(|d| d.apple.is_some()) {
             return None;
         }
         match &self.apple.probe {
@@ -738,8 +738,7 @@ impl crate::App {
     pub(crate) fn apple_section(&mut self, ui: &mut egui::Ui) {
         let camera = self.apple_camera();
         let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
-        let doc = self.current.as_ref().and_then(|c| c.loaded.previews.foreign.clone());
-        let dev = doc.as_ref().and_then(|d| d.apple.clone());
+        let dev = self.current.as_ref().and_then(|c| c.loaded.facts.as_ref()).and_then(|d| d.apple.clone());
         let blocked = self.apple_blocked();
         let graineo_blocked = dev.as_ref().and_then(|a| a.graineo_blocked.clone());
         let engine = self.entries[index].settings.raw.engine.clone();
@@ -803,7 +802,7 @@ impl crate::App {
                     let resp = ui
                         .scope(|ui| {
                             crate::lr::field_style(ui);
-                            crate::lr::combo("apple-raw-version").width(130.0).selected_text(shown).show_ui(ui, |ui| {
+                            crate::lr::combo("apple-raw-version").width((ui.available_width() - 28.0).clamp(60.0, 130.0)).selected_text(shown).show_ui(ui, |ui| {
                                 if dev.is_none() {
                                     ui.selectable_value(&mut pin, None, newest_text);
                                 }
@@ -825,7 +824,7 @@ impl crate::App {
                     }
                 });
                 // the pinned version is missing (macOS update) or Apple is not available here: computed otherwise, "!"
-                let items = engine_notice_items(dev.as_deref(), &choice, blocked.as_deref());
+                let items = engine_notice_items(dev.as_ref(), &choice, blocked.as_deref());
                 crate::help::notice_mark(ui, "apple-raw-pin", crate::tr("Apple-Version"), &items, crate::photo_state::YELLOW);
             });
             ui.add_space(2.0);
@@ -852,8 +851,9 @@ impl crate::App {
                 _ => "graineo".to_string(),
             };
             let dev_time = match &dev {
-                Some(a) => {
-                    let t = a.times();
+                Some(_) => {
+                    // measured by the engine with each development (`JobResult::AppleTimes`)
+                    let t = self.current.as_ref().and_then(|c| c.loaded.apple_times).unwrap_or_default();
                     let mut parts = Vec::new();
                     if let Some(ms) = t.preview {
                         parts.push(format!("{} {}", secs(ms), crate::tr("Vorschau")));
@@ -880,21 +880,27 @@ impl crate::App {
                 }
                 _ => "–".to_string(),
             };
-            let (status, bad) = engine_status(dev.as_deref(), &choice, blocked.as_deref(), on.then(|| self.apple.status(&camera)));
-            egui::Grid::new("apple-raw-rows").num_columns(2).spacing([ui.spacing().item_spacing.x, 3.0]).min_col_width(LABEL_COL).show(ui, |ui| {
+            let (status, bad) = engine_status(dev.as_ref(), &choice, blocked.as_deref(), on.then(|| self.apple.status(&camera)));
+            // label column and value; a value longer than the panel is shortened with "…" (whole in the tooltip)
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
                 for (label, text, warn) in [(crate::tr("Entwickelt mit"), developed, false), (crate::tr("Zeit"), dev_time, false), (crate::tr("Vergleich"), compare_text, false), (crate::tr("Status"), status, bad)] {
-                    // 1.7: labels in small spaced capitals like the rows above and the metadata
-                    let mut job = egui::text::LayoutJob::default();
-                    job.append(&label.to_uppercase(), 0.0, egui::TextFormat { font_id: egui::FontId::proportional(crate::lr::SMALL_SIZE), color: crate::lr::TEXT_DIM(), extra_letter_spacing: 1.1, ..Default::default() });
-                    ui.label(job);
-                    let color = if warn { crate::lr::STATE_ERROR() } else { crate::lr::TEXT() };
-                    let r = ui.add(egui::Label::new(egui::RichText::new(&text).color(color)).truncate());
-                    crate::lr::hover_tip(ui, &r, &text);
-                    ui.end_row();
+                    ui.horizontal(|ui| {
+                        // 1.7: labels in small spaced capitals like the rows above and the metadata
+                        let mut job = egui::text::LayoutJob::default();
+                        job.append(&label.to_uppercase(), 0.0, egui::TextFormat { font_id: egui::FontId::proportional(crate::lr::SMALL_SIZE), color: crate::lr::TEXT_DIM(), extra_letter_spacing: 1.1, ..Default::default() });
+                        ui.allocate_ui_with_layout(egui::vec2(LABEL_COL, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.set_min_width(LABEL_COL);
+                            ui.add(egui::Label::new(job).truncate());
+                        });
+                        let color = if warn { crate::lr::STATE_ERROR() } else { crate::lr::TEXT() };
+                        let r = ui.add(egui::Label::new(egui::RichText::new(&text).color(color)).truncate());
+                        crate::lr::hover_tip(ui, &r, &text);
+                    });
                 }
             });
             if let Some(e) = new_engine {
-                crate::log(&format!("engine of photo {index}: {:?} → {e:?}", self.entries[index].settings.raw.engine));
+                engine::log(&format!("engine of photo {index}: {:?} → {e:?}", self.entries[index].settings.raw.engine));
                 self.entries[index].settings.raw.engine = e;
             }
             if before != (self.apple.pipeline, self.apple.steps, self.apple.pin.clone()) {
@@ -963,7 +969,7 @@ fn engine_switch(ui: &mut egui::Ui, current: EngineSel, options: &[(EngineSel, &
 }
 
 /// Status row of the section: development (automatic, pinned, fallback, missing version), then the comparison.
-fn engine_status(dev: Option<&rawdev::apple::AppleDev>, choice: &rawdev::apple::Choice, blocked: Option<&str>, compare: Option<(String, bool)>) -> (String, bool) {
+fn engine_status(dev: Option<&rawdev::facts::Apple>, choice: &rawdev::apple::Choice, blocked: Option<&str>, compare: Option<(String, bool)>) -> (String, bool) {
     use rawdev::apple::Choice;
     if let Some(a) = dev {
         if let Some(m) = &a.pinned_missing {
@@ -996,7 +1002,7 @@ fn engine_status(dev: Option<&rawdev::apple::AppleDev>, choice: &rawdev::apple::
 
 /// Items of the "!" card of the Apple version: a pinned version macOS no longer offers, or Apple chosen where it is not
 /// available (other system, unknown file).
-pub(crate) fn engine_notice_items(dev: Option<&rawdev::apple::AppleDev>, choice: &rawdev::apple::Choice, blocked: Option<&str>) -> Vec<crate::help::NoticeItem> {
+pub(crate) fn engine_notice_items(dev: Option<&rawdev::facts::Apple>, choice: &rawdev::apple::Choice, blocked: Option<&str>) -> Vec<crate::help::NoticeItem> {
     if let Some(a) = dev {
         return a
             .pinned_missing

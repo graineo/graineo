@@ -14,7 +14,6 @@
 //! the correction on the photo (undoable like a slider), "Als Kamera-Standard …" also opens the camera-default dialog
 //! with the "Profil" group (which holds the calibration).
 
-use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Mutex;
 
 use develop::color_checker::{self as cc, Fit, Quad, PATCHES};
@@ -22,8 +21,6 @@ use eframe::egui;
 
 use crate::{lr, App};
 
-/// Longer edge of the measured image: the patches of a chart filling a third of the frame are still 30–40 px wide.
-const EDGE: usize = 1400;
 /// Size of the image area in the dialog.
 const VIEW: egui::Vec2 = egui::vec2(600.0, 450.0);
 /// Width of the table column.
@@ -34,7 +31,10 @@ const HANDLE: f32 = 9.0;
 struct State {
     index: usize,
     image: i64,
-    rx: Option<Receiver<Result<develop::Linear, String>>>,
+    /// the scene image is being computed (`Job::ChartScene`)
+    waiting: bool,
+    /// its answer, taken in the next frame ([`receive`])
+    answer: Option<Result<SceneImage, String>>,
     scene: Option<develop::Linear>,
     texture: Option<egui::TextureHandle>,
     /// Corners of the grid in image pixels: top left, top right, bottom right, bottom left
@@ -52,8 +52,8 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 /// Corners from the test hook `GRAINEO_CHART_TEST="u0,v0,u1,v1,u2,v2,u3,v3[;apply=<s>]"` (fractions of the image).
 fn test_hook() -> Option<([[f32; 2]; 4], Option<f64>)> {
-    crate::env::var_os("GRAINEO_DATA_DIR")?;
-    let v = crate::env::var("GRAINEO_CHART_TEST").ok()?;
+    engine::env::var_os("GRAINEO_DATA_DIR")?;
+    let v = engine::env::var("GRAINEO_CHART_TEST").ok()?;
     let mut parts = v.split(';');
     let n: Vec<f32> = parts.next()?.split(',').filter_map(|t| t.trim().parse().ok()).collect();
     let corners = if n.len() == 8 { [[n[0], n[1]], [n[2], n[3]], [n[4], n[5]], [n[6], n[7]]] } else { [[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]] };
@@ -70,35 +70,15 @@ impl App {
         let mut s = self.entries[index].settings.clone();
         s.chart = None;
         s.film.active = false;
-        let previews = c.loaded.previews.clone();
-        let cal = c.loaded.cal.clone();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let repaint = ctx.clone();
-        std::thread::spawn(move || {
-            let s = s.effective().into_owned();
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let (scene, camera) = if let Some(doc) = &previews.foreign {
-                    let st = doc.small(&s, EDGE);
-                    (doc.film_scene(&st, &s).0, doc.orientation)
-                } else {
-                    let preview = match &previews.spp {
-                        Some(spp) if develop::Session::uses_spp(&s) => spp,
-                        _ => &previews.developed,
-                    };
-                    (preview.film_scene(&cal, &s, EDGE).0, cal.orientation)
-                };
-                cc::upright(&scene, develop::geometry::quarters(&s, camera))
-            }))
-            .map_err(|_| crate::tr("Messbild konnte nicht berechnet werden").to_string());
-            let _ = tx.send(result);
-            repaint.request_repaint();
-        });
+        let image = self.entries[index].image;
+        self.worker.send(engine::jobs::Job::ChartScene { index, image, id: c.loaded.doc(), settings: s });
         let camera = crate::camera_defaults::camera_of(&c.loaded);
         let hook = test_hook();
         *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(State {
             index,
             image: self.entries[index].image,
-            rx: Some(rx),
+            waiting: true,
+            answer: None,
             scene: None,
             texture: None,
             corners: hook.map_or([[0.0; 2]; 4], |h| h.0),
@@ -109,7 +89,7 @@ impl App {
             apply_at: hook.and_then(|h| h.1),
             opened: ctx.input(|i| i.time),
         });
-        crate::log("colour chart: dialog opened");
+        engine::log("colour chart: dialog opened");
     }
 
     /// Draws the dialog while it is open (call every frame).
@@ -140,7 +120,7 @@ impl App {
             extra,
         );
         let test_apply = st.apply_at.is_some_and(|t| fit_ok && ctx.input(|i| i.time) - st.opened > t);
-        if test_apply || st.rx.is_some() {
+        if test_apply || st.waiting {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         let apply = (answer == crate::dialog::Answer::Primary || as_default || test_apply) && fit_ok;
@@ -153,7 +133,7 @@ impl App {
             s.chart = Some(fit.correction());
             // the correction is part of the calibration: switched on with it
             s.bypass.calibration = false;
-            crate::log(&format!("colour chart: applied, mean ΔE00 {:.2} → {:.2}", fit.mean_before(), fit.mean_after()));
+            engine::log(&format!("colour chart: applied, mean ΔE00 {:.2} → {:.2}", fit.mean_before(), fit.mean_after()));
             self.status = crate::trf!("Farbtafel übernommen: ΔE00 Ø {a} → {b}", a = format!("{:.1}", fit.mean_before()), b = format!("{:.1}", fit.mean_after())).to_string();
             if as_default {
                 if let (Some(camera), Some(cur)) = (camera, self.current.as_ref()) {
@@ -166,11 +146,23 @@ impl App {
     }
 }
 
-/// Takes the scene image from the helper thread and places the first grid.
+use engine::chart_scene::SceneImage;
+
+impl App {
+    /// Answer of `Job::ChartScene`: kept for the dialog of the same photo, dropped otherwise.
+    pub(crate) fn chart_scene_done(&mut self, image: i64, result: Result<SceneImage, String>) {
+        let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(st) = g.as_mut().filter(|st| st.image == image && st.waiting) {
+            st.answer = Some(result);
+        }
+    }
+}
+
+/// Takes the scene image computed in the engine and places the first grid.
 fn receive(st: &mut State, ctx: &egui::Context) {
-    let Some(rx) = &st.rx else { return };
-    match rx.try_recv() {
-        Ok(Ok(scene)) => {
+    match st.answer.take() {
+        Some(Ok(scene)) => {
+            let scene = scene.into_linear();
             let (w, h) = (scene.width as f32, scene.height as f32);
             if st.corners == [[0.0; 2]; 4] {
                 // a chart-shaped grid in the middle (the ColorChecker is about 4:3)
@@ -186,18 +178,14 @@ fn receive(st: &mut State, ctx: &egui::Context) {
             let img = egui::ColorImage::from_rgb([scene.width, scene.height], &rgb);
             st.texture = Some(ctx.load_texture("color-chart", img, egui::TextureOptions::LINEAR));
             st.scene = Some(scene);
-            st.rx = None;
+            st.waiting = false;
             measure(st);
         }
-        Ok(Err(e)) => {
+        Some(Err(e)) => {
             st.error = Some(e);
-            st.rx = None;
+            st.waiting = false;
         }
-        Err(TryRecvError::Empty) => {}
-        Err(TryRecvError::Disconnected) => {
-            st.error = Some(crate::tr("Messbild konnte nicht berechnet werden").to_string());
-            st.rx = None;
-        }
+        None => {}
     }
 }
 

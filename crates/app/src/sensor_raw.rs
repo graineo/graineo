@@ -245,7 +245,7 @@ fn crop_pool() -> Option<rayon::ThreadPool> {
     rayon::ThreadPoolBuilder::new()
         .num_threads(2)
         .thread_name(|i| format!("sensorblick-vorn-{i}"))
-        .start_handler(|_| library::platform::set_priority(library::platform::Priority::Utility))
+        .start_handler(|_| pools::platform::set_priority(pools::platform::Priority::Utility))
         .build()
         .ok()
 }
@@ -255,8 +255,8 @@ fn crop_pool() -> Option<rayon::ThreadPool> {
 /// the quiet background lane, far longer while the Mac is busy) and shows within a fraction of a second. Of several
 /// waiting crops of one kind only the newest is computed (panning and zooming queue many).
 fn crop_lane(pool: rayon::ThreadPool, rb: Arc<RawImage>, rx: mpsc::Receiver<Task>, tx: mpsc::Sender<Answer>, c: egui::Context) {
-    let _ = std::thread::Builder::new().name("sensorblick-ausschnitt".into()).spawn(move || {
-        library::platform::set_priority(library::platform::Priority::Utility);
+    let _ = sysdirs::thread::Builder::new().name("sensorblick-ausschnitt".into()).spawn(move || {
+        pools::platform::set_priority(pools::platform::Priority::Utility);
         while let Ok(first) = rx.recv() {
             let mut waiting = vec![first];
             waiting.extend(rx.try_iter());
@@ -266,9 +266,9 @@ fn crop_lane(pool: rayon::ThreadPool, rb: Arc<RawImage>, rx: mpsc::Receiver<Task
                 let r = if !compute[i] {
                     Err(SUPERSEDED.to_string())
                 } else {
-                    let t = std::time::Instant::now();
+                    let t = sysdirs::clock::Instant::now();
                     let r = pool.install(|| analyze(&rb, *kind, o)).map(Arc::new).map_err(|e| e.to_string());
-                    crate::log(&format!("sensor view {key}: done after {:.0} ms (region lane)", t.elapsed().as_secs_f64() * 1000.0));
+                    engine::log(&format!("sensor view {key}: done after {:.0} ms (region lane)", t.elapsed().as_secs_f64() * 1000.0));
                     r
                 };
                 if tx.send(Answer::Done(key.clone(), r)).is_err() {
@@ -299,10 +299,10 @@ impl SensorRaw {
         let (tx_answer, rx) = mpsc::channel::<Answer>();
         let p = p.to_path_buf();
         let c = ctx.clone();
-        let _ = std::thread::Builder::new().name("sensorblick".into()).spawn(move || {
-            let t_open = std::time::Instant::now();
-            library::platform::background_priority();
-            let pool = match rayon::ThreadPoolBuilder::new().num_threads(2).thread_name(|i| format!("sensorblick-{i}")).start_handler(|_| library::platform::background_priority()).build() {
+        let _ = sysdirs::thread::Builder::new().name("sensorblick".into()).spawn(move || {
+            let t_open = sysdirs::clock::Instant::now();
+            pools::platform::background_priority();
+            let pool = match rayon::ThreadPoolBuilder::new().num_threads(2).thread_name(|i| format!("sensorblick-{i}")).start_handler(|_| pools::platform::background_priority()).build() {
                 Ok(pool) => pool,
                 Err(e) => {
                     let _ = tx_answer.send(Answer::Opened(Err(e.to_string())));
@@ -321,7 +321,7 @@ impl SensorRaw {
                     return;
                 }
             };
-            crate::log(&format!("sensor view: sensor data read after {:.0} ms", t_open.elapsed().as_secs_f64() * 1000.0));
+            engine::log(&format!("sensor view: sensor data read after {:.0} ms", t_open.elapsed().as_secs_f64() * 1000.0));
             let _ = tx_answer.send(Answer::Opened(Ok(rb.clone())));
             c.request_repaint();
             crop_lane(front, rb.clone(), rx_crop, tx_answer.clone(), c.clone());
@@ -364,12 +364,12 @@ impl SensorRaw {
                         // a newer crop of the same kind replaced it before it started
                         Err(e) if e == SUPERSEDED => {}
                         Ok(e) => {
-                            crate::log(&format!("sensorblick {k}: {:.0} ms, layers {:?}", e.duration.as_secs_f64() * 1000.0, e.layers.iter().map(|x| x.name.as_str()).collect::<Vec<_>>()));
+                            engine::log(&format!("sensorblick {k}: {:.0} ms, layers {:?}", e.duration.as_secs_f64() * 1000.0, e.layers.iter().map(|x| x.name.as_str()).collect::<Vec<_>>()));
                             // textures of this result anew
                             self.tex.retain(|t, _| !t.starts_with(&format!("{k}:")));
                             self.results.insert(k, e);
                         }
-                        Err(e) => crate::log(&format!("sensorblick {k}: {e}")),
+                        Err(e) => engine::log(&format!("sensorblick {k}: {e}")),
                     }
                 }
             }
@@ -412,7 +412,7 @@ impl SensorRaw {
 
     /// Mouse pointer: source pixel of the developed image (`fw`×`fh`) → image coordinates (crop).
     pub fn set_hover(&mut self, src: Option<[f32; 2]>, fw: f32, fh: f32) {
-        if src.is_none() && crate::env::var_os("GRAINEO_SENSOR").is_some_and(|v| v.to_string_lossy().contains("pointer=")) {
+        if src.is_none() && engine::env::var_os("GRAINEO_SENSOR").is_some_and(|v| v.to_string_lossy().contains("pointer=")) {
             return; // the test hook holds an imaginary pointer
         }
         self.hover = match (src, &self.rb) {
@@ -438,7 +438,7 @@ impl SensorRaw {
         if !self.an.remove(&o) {
             self.an.insert(o);
             if o == Overlay::Mosaic {
-                crate::log("sensorblick: Mosaik eingeschaltet");
+                engine::log("sensorblick: Mosaik eingeschaltet");
                 self.request(Kind::Health);
             } else {
                 self.request(o.kind());

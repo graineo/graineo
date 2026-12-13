@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 
-use crate::image_kind::ImageKind;
+use engine::image_kind::ImageKind;
 use crate::App;
 
 /// Long edge of a developed copy (px): sharp on screens and in mails, small enough to send.
@@ -108,11 +108,11 @@ fn unique(name: &str, used: &mut std::collections::HashSet<String>) -> String {
 fn folder(generation: u64) -> PathBuf {
     // tests run in parallel processes (several test runs, the installed app) and share the system temp folder:
     // a folder per process keeps them from deleting each other's copies
-    let base = if cfg!(test) { std::env::temp_dir().join(format!("graineo Clipboard test {}", std::process::id())) } else { std::env::temp_dir().join("graineo Clipboard") };
-    if let Ok(rd) = std::fs::read_dir(&base) {
+    let base = if cfg!(test) { sysdirs::temp_dir().join(format!("graineo Clipboard test {}", sysdirs::process::id())) } else { sysdirs::temp_dir().join("graineo Clipboard") };
+    if let Ok(rd) = sysdirs::vfs::read_dir(&base) {
         for e in rd.flatten() {
             if e.file_name().to_str().and_then(|n| n.parse::<u64>().ok()).is_some_and(|g| g < generation) {
-                let _ = std::fs::remove_dir_all(e.path());
+                let _ = sysdirs::vfs::remove_dir_all(e.path());
             }
         }
     }
@@ -140,7 +140,7 @@ pub(crate) fn develop_level(path: &std::path::Path, settings: &develop::Settings
         let s = if stored { settings.clone() } else { rawdev::lightroom::initial_settings(&doc).unwrap_or_default() };
         return crate::large_preview::render_doc(&doc, &s, level);
     }
-    match crate::image_kind::of(path) {
+    match engine::image_kind::of(path) {
         // an unedited RAW looks as on opening (Lightroom initial values, otherwise the defaults)
         ImageKind::Raw if !stored => {
             let mut doc = rawdev::RawDoc::open(path, &|| true)?.ok_or("abgebrochen")?;
@@ -175,15 +175,15 @@ fn prepare(generation: u64, sources: Vec<Source>, ctx: egui::Context) {
             Source::Develop { path, settings, stored, name } => (name, develop_one(&path, &settings, stored)),
         };
         let written = img.and_then(|img| encode(&img)).and_then(|jpeg| {
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            sysdirs::vfs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let file = dir.join(format!("{}.jpg", unique(&name, &mut used)));
-            std::fs::write(&file, &jpeg).map_err(|e| e.to_string())?;
+            sysdirs::vfs::write(&file, &jpeg).map_err(|e| e.to_string())?;
             Ok(Ready { file, jpeg: Some(Arc::new(jpeg)) })
         });
         match written {
             Ok(r) => items.push(r),
             Err(e) => {
-                crate::log(&format!("copy photo {name}: {e}"));
+                engine::log(&format!("copy photo {name}: {e}"));
                 skipped.push(name);
             }
         }
@@ -274,7 +274,7 @@ impl App {
                     continue;
                 }
             }
-            let kind = crate::image_kind::of(&e.path);
+            let kind = engine::image_kind::of(&e.path);
             let as_is = kind == ImageKind::Other || (kind == ImageKind::Done && !e.stored && e.copy.is_none());
             if as_is {
                 sources.push(Source::Original(e.path.clone()));
@@ -287,14 +287,14 @@ impl App {
             return;
         }
         if unreachable > 0 {
-            crate::log(&format!("copy photo: {unreachable} not reachable, left out"));
+            engine::log(&format!("copy photo: {unreachable} not reachable, left out"));
         }
         let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         let total = sources.len();
         *STATE.lock().unwrap() = Some(Progress::Working { generation, done: 0, total });
         let c = ctx.clone();
-        let started = std::thread::Builder::new().name("copy-photo".into()).spawn(move || {
-            library::platform::set_priority(library::platform::Priority::UserInitiated);
+        let started = sysdirs::thread::Builder::new().name("copy-photo".into()).spawn(move || {
+            pools::platform::set_priority(pools::platform::Priority::UserInitiated);
             prepare(generation, sources, c);
         });
         if started.is_err() {
@@ -369,6 +369,6 @@ mod tests {
         assert_eq!(items[0].file.file_name().unwrap(), "Test.jpg");
         assert!(items[0].file.is_file());
         assert!(items[0].jpeg.as_ref().is_some_and(|j| j.starts_with(&[0xFF, 0xD8])));
-        let _ = std::fs::remove_dir_all(items[0].file.parent().unwrap().parent().unwrap());
+        let _ = sysdirs::vfs::remove_dir_all(items[0].file.parent().unwrap().parent().unwrap());
     }
 }

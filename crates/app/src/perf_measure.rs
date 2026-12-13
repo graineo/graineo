@@ -12,7 +12,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use develop::session::Preview;
 use develop::{Session, Settings};
@@ -155,7 +156,7 @@ pub fn scan_folder(dir: &Path, cancel: &AtomicBool) -> Vec<PathBuf> {
     let mut seen = 0usize;
     let mut stack = vec![(dir.to_path_buf(), 0usize)];
     while let Some((d, depth)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let Ok(rd) = sysdirs::vfs::read_dir(&d) else { continue };
         for e in rd.flatten() {
             seen += 1;
             if seen > MAX_SCANNED || cancel.load(Ordering::Relaxed) {
@@ -326,7 +327,7 @@ impl Drop for GpuOff {
 struct Sampler {
     stop: Arc<AtomicBool>,
     peak: Arc<Mutex<(u64, usize)>>,
-    handle: Option<std::thread::JoinHandle<()>>,
+    handle: Option<sysdirs::thread::JoinHandle<()>>,
 }
 
 impl Sampler {
@@ -334,7 +335,7 @@ impl Sampler {
         let stop = Arc::new(AtomicBool::new(false));
         let peak = Arc::new(Mutex::new((0u64, 0usize)));
         let (s, p) = (stop.clone(), peak.clone());
-        let handle = std::thread::Builder::new()
+        let handle = sysdirs::thread::Builder::new()
             .name("perf-sampler".into())
             .spawn(move || {
                 while !s.load(Ordering::Relaxed) {
@@ -345,7 +346,7 @@ impl Sampler {
                         g.0 = g.0.max(m);
                         g.1 = g.1.max(t);
                     }
-                    std::thread::sleep(Duration::from_millis(100));
+                    sysdirs::thread::sleep(Duration::from_millis(100));
                 }
             })
             .ok();
@@ -375,7 +376,7 @@ struct Collecting(PathBuf);
 
 impl Collecting {
     fn start(tmp: PathBuf) -> Collecting {
-        let _ = std::fs::create_dir_all(&tmp);
+        let _ = sysdirs::vfs::create_dir_all(&tmp);
         rawdev::timings::collect(true);
         Collecting(tmp)
     }
@@ -384,7 +385,7 @@ impl Collecting {
 impl Drop for Collecting {
     fn drop(&mut self) {
         rawdev::timings::collect(false);
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = sysdirs::vfs::remove_dir_all(&self.0);
     }
 }
 
@@ -412,7 +413,7 @@ impl Ctx<'_> {
             p.fraction = (self.done as f32 / self.total.max(1) as f32).min(1.0);
         }
         // the app's own background work waits meanwhile, as while the user works
-        crate::jobs::note_input();
+        pools::foreground::note_input();
         let _ = rawdev::timings::take_all();
         let cpu0 = library::platform::cpu_seconds();
         let t = Instant::now();
@@ -487,27 +488,27 @@ pub fn lap_name(n: &str) -> String {
 
 /// Measure the chosen photos and build the report (background thread; `cancel` stops after the running stage).
 pub fn run(sel: &Selection, display: Display, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Report {
-    library::platform::set_priority(library::platform::Priority::UserInitiated);
+    pools::platform::set_priority(pools::platform::Priority::UserInitiated);
     let t_all = Instant::now();
     let mut r = Report { version: library::update::current_version(), target: target(), display, ..Default::default() };
     {
         let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
         *p = Progress { photos: sel.photos.len(), stage: "System".into(), ..Default::default() };
     }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let now = sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let lt = library::platform::local_time(now);
     r.created = format!("{:04}-{:02}-{:02} {:02}:{:02} (UTC{}{:02}:{:02})", lt.year, lt.month, lt.tag, lt.hour, lt.minute, if lt.offset_val < 0 { '-' } else { '+' }, lt.offset_val.abs() / 3600, lt.offset_val.abs() % 3600 / 60);
     r.file_stamp = format!("{:04}-{:02}-{:02}-{:02}{:02}{:02}", lt.year, lt.month, lt.tag, lt.hour, lt.minute, lt.second);
     // how busy the computer is before we start (one second)
     let t0 = library::platform::info::system_cpu_ticks();
-    std::thread::sleep(Duration::from_secs(1));
+    sysdirs::thread::sleep(Duration::from_secs(1));
     r.busy_before = t0.zip(library::platform::info::system_cpu_ticks()).and_then(|(a, b)| library::platform::info::busy_share(a, b));
     r.system_before = library::platform::info::system_info();
     r.graphics = graphics();
     r.threads = vec![
-        ("work in front (per physical core)".into(), library::platform::foreground_threads()),
-        ("Foveon base".into(), (library::platform::foreground_threads() / 2).max(2)),
-        ("background".into(), library::platform::background_threads()),
+        ("work in front (per physical core)".into(), pools::platform::foreground_threads()),
+        ("Foveon base".into(), (pools::platform::foreground_threads() / 2).max(2)),
+        ("background".into(), pools::platform::background_threads()),
         ("global compute pool".into(), rayon::current_num_threads()),
     ];
     r.switches = switches();
@@ -536,7 +537,7 @@ pub fn run(sel: &Selection, display: Display, progress: &Mutex<Progress>, cancel
             p.family = fam.label().to_string();
         }
         let mut photo = Photo { index: i + 1, family: fam.name().into(), ..Default::default() };
-        photo.bytes = std::fs::metadata(path).map_or(0, |m| m.len());
+        photo.bytes = sysdirs::vfs::metadata(path).map_or(0, |m| m.len());
         photo.drive = drive_text(path);
         let sampler = Sampler::start();
         let ticks0 = library::platform::info::system_cpu_ticks();
@@ -656,7 +657,7 @@ fn notes_for(p: &mut Photo) {
     }
     let cores: Vec<f64> = p.stages.iter().filter(|s| s.id.starts_with("base") || s.id.starts_with("full")).flat_map(|s| s.cores.iter().copied()).collect();
     if let Some(m) = (!cores.is_empty()).then(|| crate::perf_text::stats(&cores).median) {
-        let n = library::platform::foreground_threads() as f64;
+        let n = pools::platform::foreground_threads() as f64;
         if m < n * 0.35 {
             p.notes.push(format!("The heavy stages kept only {m:.1} of {n:.0} cores busy on average (GPU-, memory- or serially bound)."));
         }
@@ -671,7 +672,7 @@ fn measure_sigma(ctx: &mut Ctx, photo: &mut Photo, fam: Family, path: &Path, gpu
     let prepared = fam != Family::Merrill;
     for run in 0..RUNS {
         ctx.run = run;
-        ctx.time(photo, "read", "read file", "disk", || std::fs::read(path).map(|v| v.len())).and_then(|r| r.map_err(|e| Stop::Failed(e.to_string())))?;
+        ctx.time(photo, "read", "read file", "disk", || sysdirs::vfs::read(path).map(|v| v.len())).and_then(|r| r.map_err(|e| Stop::Failed(e.to_string())))?;
         if fam == Family::Merrill {
             // the steps of `Session::open` one by one (same functions, for the breakdown)
             let file = ctx.time(photo, "x3f_parse", "open: parse X3F container", "CPU", || x3f::X3fFile::open(path)).and_then(|r| r.map_err(|e| Stop::Failed(e.to_string())))?;
@@ -697,7 +698,7 @@ fn measure_sigma(ctx: &mut Ctx, photo: &mut Photo, fam: Family, path: &Path, gpu
             photo.format = "X3F".into();
             photo.iso = session.props.get("ISO").and_then(|v| v.trim().parse::<f64>().ok()).map(|v| v.round() as u32);
         }
-        let (small, factor) = ctx.time(photo, "first_linear", "first picture: linearise to 2400 px", "CPU", || session.preview_linear(crate::jobs::PREVIEW_EDGE))?;
+        let (small, factor) = ctx.time(photo, "first_linear", "first picture: linearise to 2400 px", "CPU", || session.preview_linear(engine::jobs::PREVIEW_EDGE))?;
         let developed = ctx.time(photo, "first_develop", "first picture: own pipeline (noise reduction)", "CPU", || Preview::developed(small, factor, &session.cal, &s))?;
         let cal = session.cal.clone();
         ctx.time(photo, "first_render", "first picture: output", "CPU", || drop(developed.render(&cal, &s)))?;
@@ -707,7 +708,7 @@ fn measure_sigma(ctx: &mut Ctx, photo: &mut Photo, fam: Family, path: &Path, gpu
         if gpu {
             let lin = ctx.time(photo, "base_gpu", "exact base, GPU", "GPU", || {
                 let _gate = pools::gate::SPP_BASE.lock();
-                crate::jobs::spp_pool().install(|| develop::spp::working_key(path, &key.with_engine(develop::SppEngine::Fast), cancel))
+                engine::jobs::spp_pool().install(|| develop::spp::working_key(path, &key.with_engine(develop::SppEngine::Fast), cancel))
             })?;
             // only the time counts: one base at a time in memory, the processor base below is kept
             drop(lin.map_err(failed)?);
@@ -726,20 +727,20 @@ fn measure_sigma(ctx: &mut Ctx, photo: &mut Photo, fam: Family, path: &Path, gpu
             }
             let lin = ctx.time(photo, "base_cpu", "exact base, processor", "CPU", || {
                 let _gate = pools::gate::SPP_BASE.lock();
-                crate::jobs::spp_pool().install(|| develop::spp::working_key(path, &key.with_engine(develop::SppEngine::Reference), cancel))
+                engine::jobs::spp_pool().install(|| develop::spp::working_key(path, &key.with_engine(develop::SppEngine::Reference), cancel))
             })?;
             lin.map_err(failed)?
         };
         let base = Arc::new(develop::session::SppBase::new(key.clone(), lin, path));
         let matrix = base.matrix(&cal);
-        ctx.time(photo, "fitted", "fitted view from the exact base (2400 px + output)", "CPU", || drop(Preview::from_spp(&base, matrix, crate::jobs::PREVIEW_EDGE).render(&cal, &s)))?;
+        ctx.time(photo, "fitted", "fitted view from the exact base (2400 px + output)", "CPU", || drop(Preview::from_spp(&base, matrix, engine::jobs::PREVIEW_EDGE).render(&cal, &s)))?;
         ctx.time(photo, "full", "full resolution (100 %) from the exact base", "CPU", || drop(develop::session::full_from_base(&cal, &base, &s)))?;
         session.install_spp_base(base);
         let out = ctx.tmp.join(format!("measure-{}.jpg", photo.index));
         let r = ctx.time(photo, "export_jpeg", "export JPEG (quality 90, sRGB)", "CPU", || {
             develop::export::color::export(&mut session, &s, develop::export::Format::Jpeg { quality: 90 }, develop::export::Engine::Spp, &out, graineo_color::Space::Srgb, &develop::export::Options::default())
         })?;
-        let _ = std::fs::remove_file(&out);
+        let _ = sysdirs::vfs::remove_file(&out);
         r.map_err(|e| Stop::Failed(e.to_string()))?;
         if prepared {
             develop::quattro::forget(path);
@@ -754,7 +755,7 @@ fn measure_other(ctx: &mut Ctx, photo: &mut Photo, path: &Path, gpu: bool) -> Re
     let s = Settings::default();
     for run in 0..RUNS {
         ctx.run = run;
-        ctx.time(photo, "read", "read file", "disk", || std::fs::read(path).map(|v| v.len())).and_then(|r| r.map_err(|e| Stop::Failed(e.to_string())))?;
+        ctx.time(photo, "read", "read file", "disk", || sysdirs::vfs::read(path).map(|v| v.len())).and_then(|r| r.map_err(|e| Stop::Failed(e.to_string())))?;
         let cancel = ctx.cancel;
         let keep_going = || !cancel.load(Ordering::Relaxed);
         let doc = ctx.time(photo, "open", "open: decode, binned preview (2048 px)", "CPU", || rawdev::RawDoc::open(path, &keep_going))?;
@@ -766,7 +767,7 @@ fn measure_other(ctx: &mut Ctx, photo: &mut Photo, path: &Path, gpu: bool) -> Re
         if run == 0 {
             photo.size = doc.full_size;
             photo.camera = format!("{} {}", doc.info.maker, doc.info.model).trim().to_string();
-            photo.format = crate::timing_log::raw_family(&doc);
+            photo.format = rawdev::RawFacts::of(&doc).family;
             photo.iso = doc.info.exif.iso;
         }
         ctx.time(photo, "first_detail", "first picture: detail stage (noise, sharpening, lens)", "CPU", || drop(doc.preview_stage(&s)))?;
@@ -793,7 +794,7 @@ fn measure_other(ctx: &mut Ctx, photo: &mut Photo, path: &Path, gpu: bool) -> Re
         let r = ctx.time(photo, "export_jpeg", "export JPEG (quality 90, sRGB)", if gpu_out { "GPU" } else { "CPU" }, || {
             rawdev::export::export_color_opts(&doc, &s, develop::export::Format::Jpeg { quality: 90 }, &out, graineo_color::Space::Srgb, &develop::export::Options::default())
         })?;
-        let _ = std::fs::remove_file(&out);
+        let _ = sysdirs::vfs::remove_file(&out);
         r.map_err(Stop::Failed)?;
     }
     Ok(())
@@ -807,7 +808,7 @@ mod tests {
     /// temporary folder.
     #[test]
     fn panic_ends_sampler_and_collector() {
-        let tmp = std::env::temp_dir().join(format!("graineo-perf-panic-{}", std::process::id()));
+        let tmp = sysdirs::temp_dir().join(format!("graineo-perf-panic-{}", sysdirs::process::id()));
         let stop = std::sync::Mutex::new(None);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _collecting = Collecting::start(tmp.clone());
@@ -824,12 +825,12 @@ mod tests {
 
     #[test]
     fn one_photo_per_family_sigma_first() {
-        let dir = std::env::temp_dir().join(format!("graineo-perf-choose-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("sub/deeper")).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-perf-choose-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
+        sysdirs::vfs::create_dir_all(dir.join("sub/deeper")).unwrap();
         // not real photos: only endings count (X3F needs a header, so none here)
         for n in ["b.CR3", "a.cr2", "c.RAF", "d.jpg", "e.heic", "f.txt", "sub/g.NEF", "sub/deeper/h.DNG", ".hidden.cr2"] {
-            std::fs::write(dir.join(n), b"x").unwrap();
+            sysdirs::vfs::write(dir.join(n), b"x").unwrap();
         }
         let never = AtomicBool::new(false);
         let files = scan_folder(&dir, &never);
@@ -844,7 +845,7 @@ mod tests {
         let many: Vec<PathBuf> = (0..14).map(|i| dir.join(format!("p{i:02}.jpg"))).collect();
         let sel = choose_files(many, &never);
         assert_eq!((sel.skipped, sel.found, sel.photos.len()), (4, 10, 1));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -879,7 +880,7 @@ mod tests {
     fn cancel_stops_before_the_next_stage() {
         let progress = Mutex::new(Progress::default());
         let cancel = AtomicBool::new(false);
-        let mut ctx = Ctx { progress: &progress, cancel: &cancel, done: 0, total: 2, run: 0, tmp: std::env::temp_dir() };
+        let mut ctx = Ctx { progress: &progress, cancel: &cancel, done: 0, total: 2, run: 0, tmp: sysdirs::temp_dir() };
         let mut photo = Photo::default();
         assert_eq!(ctx.time(&mut photo, "a", "stage a", "CPU", || 7).ok(), Some(7));
         cancel.store(true, Ordering::Relaxed);

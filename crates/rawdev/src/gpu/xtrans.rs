@@ -14,7 +14,7 @@ pub(super) fn kernels(g: &Gpu, l: &mut Run, mos: &wgpu::Buffer, w: usize, h: usi
     }
     let anchor = raw::markesteijn::gpu_anchor(xt)?;
     let (hex, sgrow, sgcol) = raw::markesteijn::gpu_table(xt);
-    let t0 = std::time::Instant::now();
+    let t0 = sysdirs::clock::Instant::now();
     let wb = w + 2 * PAD;
     // Strip height: planes (8 × 3 floats per pixel) at most ≈ 256 MB (saves memory; more strips only cost
     // the margin of 2·PAD rows per strip)
@@ -118,7 +118,7 @@ pub fn markesteijn(mosaic: &[f32], w: usize, h: usize, xt: [[u8; 6]; 6]) -> Opti
     if mosaic.len() != w * h {
         return None;
     }
-    let t0 = std::time::Instant::now();
+    let t0 = sysdirs::clock::Instant::now();
     let mos = g.image_buffer(Some(mosaic), w * h);
     let mut l = Run::new(g, w, h);
     let out_buf = kernels(g, &mut l, &mos, w, h, xt)?;

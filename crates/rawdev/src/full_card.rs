@@ -17,7 +17,7 @@
 //! no card keep nothing ([`crate::doc::RawDoc`] decides before calling [`FullCard::keep`]).
 
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 use crate::doc::DetailKey;
 use crate::gpu::Resident;

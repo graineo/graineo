@@ -4,192 +4,15 @@
 //! these formats. The computation itself lives in `crates/rawdev`.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
-use develop::session::Preview;
 use develop::Settings;
 use eframe::egui;
 use rawdev::RawDoc;
 
-use crate::jobs::{Loaded, Previews};
 use crate::lr;
-use crate::sidecar::{Flag, Meta};
+use engine::meta::{Flag, Meta};
 
-/// EXIF orientation → quarter turns clockwise.
-pub fn layout(o: u16) -> u8 {
-    match o {
-        6 | 5 => 1,
-        3 | 4 => 2,
-        8 | 7 => 3,
-        _ => 0,
-    }
-}
-
-/// Calibration as a placeholder (only position and size matter; the Sigma parts stay empty).
-fn placeholder_cal(doc: &RawDoc) -> develop::Calibration {
-    let [w, h] = doc.full_size;
-    develop::Calibration {
-        camera: format!("{} {}", doc.info.maker, doc.info.model),
-        model: develop::calib::Model::Dp,
-        count_scale: 1.0,
-        pixel_saturation: 4095.0,
-        output_to_srgb: None,
-        wb_name: "As Shot".into(),
-        wb_presets: Vec::new(),
-        iso_gain: 1.0,
-        sigma_wb_ev: Vec::new(),
-        pending_sharpen: 0.0,
-        exposure_gain: 1.0,
-        sensor_iso: 0.0,
-        camera_mode: String::new(),
-        modes: Vec::new(),
-        wb_gain: [1.0; 3],
-        color_dq: None,
-        black: [0.0; 3],
-        saturation: 1.0,
-        active: [0, 0, w.max(1) - 1, h.max(1) - 1],
-        spatial: None,
-        shading: None,
-        bad_pixels: Vec::new(),
-        badness_threshold: 0,
-        noise_model: None,
-        iso_noise_settings: Vec::new(),
-        denoise_slider_steps: Vec::new(),
-        residual_epsilon: 0.0,
-        edge_lin_shift: 0.0,
-        iso: doc.info.exif.iso.unwrap_or(100) as f64,
-        orientation: doc.orientation,
-        binning: 1,
-        unbinned: None,
-    }
-}
-
-/// RAWs opened from a working copy (Apple Photos: original only in iCloud): path of the copy → path of the photo
-/// in the list (initial values, sidecar and list path belong to it).
-static RAW_OPENING: Mutex<Vec<(std::path::PathBuf, std::path::PathBuf)>> = Mutex::new(Vec::new());
-
-/// Before opening a RAW from a working copy: which photo it belongs to.
-pub fn register_raw(copy: &Path, photo: &Path) {
-    let mut v = RAW_OPENING.lock().unwrap();
-    v.retain(|(c, _)| c != copy);
-    v.push((copy.to_path_buf(), photo.to_path_buf()));
-    if v.len() > 64 {
-        v.remove(0);
-    }
-}
-
-/// Opening for the app (background thread).
-pub fn load(path: &Path, settings: &Settings, keep_going: &dyn Fn() -> bool) -> Result<Option<Loaded>, String> {
-    // a finished image is decoded whole only where the planner computes at full resolution ahead; elsewhere a large
-    // JPEG opens at a reduced size and other finished images give back their decoded full resolution
-    load_with(path, settings, keep_going, crate::detail_plan::keep_decoded_full(&crate::detail_plan::plan()))
-}
-
-/// [`load`] for a grid or filmstrip tile: a large JPEG is decoded at a reduced size whatever the planner says (the tile
-/// is a preview; 50 MP whole: 0.9–1.4 s on an M1 Pro).
-pub fn load_for_tile(path: &Path, settings: &Settings, keep_going: &dyn Fn() -> bool) -> Result<Option<Loaded>, String> {
-    load_with(path, settings, keep_going, false)
-}
-
-fn load_with(path: &Path, settings: &Settings, keep_going: &dyn Fn() -> bool, keep_full: bool) -> Result<Option<Loaded>, String> {
-    let t0 = std::time::Instant::now();
-    // Test hook (only with GRAINEO_DATA_DIR): GRAINEO_TEST_OPEN_DELAY_MS simulates a slow drive (e.g. the NAS)
-    if let Some(ms) = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_TEST_OPEN_DELAY_MS").ok()).and_then(|v| v.parse::<u64>().ok()) {
-        std::thread::sleep(std::time::Duration::from_millis(ms));
-    }
-    // engine of the raw stage from the settings (graineo, Apple, automatic fallback, see `rawdev::apple`)
-    let opened = if keep_full { RawDoc::open_for(path, settings, keep_going)? } else { RawDoc::open_preview_for(path, settings, keep_going)? };
-    let Some(mut doc) = opened else { return Ok(None) };
-    if !keep_full {
-        doc.drop_decoded_full();
-    }
-    // from a working copy: initial values, XMP and list path belong to the photo
-    let raw_entry = RAW_OPENING.lock().unwrap().iter().find(|(c, _)| c == path).cloned();
-    if let Some((_, photo)) = &raw_entry {
-        doc.logical_path = photo.clone();
-    }
-    // Orientation as in common photo apps (also rotated by hand), before initial values and crop are computed
-    let t_open = t0.elapsed();
-    rawdev::lightroom::apply_orientation(&mut doc);
-    let path = raw_entry.map_or_else(|| path.to_path_buf(), |(_, photo)| photo);
-    Ok(Some(loaded_from_doc(doc, &path, settings, keep_going, t0, t_open)))
-}
-
-/// The opened document as the app holds it (histograms, placeholder previews, the preview stage computed ahead).
-/// Also for a merged photo whose pixels changed (`hdr_live.rs`): the same photo with a new document.
-pub fn loaded_from_doc(doc: RawDoc, path: &Path, settings: &Settings, keep_going: &dyn Fn() -> bool, t0: std::time::Instant, t_open: std::time::Duration) -> Loaded {
-    let t_orient = t0.elapsed();
-    let v = &doc.preview;
-    let data: Vec<f32> = v.px.iter().flat_map(|p| *p).collect();
-    let lin = develop::Linear { mono: false, haze: None, toneq: None, width: v.w, height: v.h, data, detail: None };
-    let factor = (doc.full_size[0] as f32 / v.w as f32).round().max(1.0) as usize;
-    // a merged photo reaches `headroom` times the reference white: the histogram spans 0 … headroom, not 0 … 1
-    let histograms = match doc.merged.as_ref().map(|m| m.meta.headroom).filter(|h| *h > 1.0) {
-        Some(hr) => develop::layer_histograms(&develop::Linear { mono: false, haze: None, toneq: None, width: lin.width, height: lin.height, data: lin.data.iter().map(|v| v / hr).collect(), detail: None }, 256),
-        None => develop::layer_histograms(&lin, 256),
-    };
-    let plain = Arc::new(Preview::plain(lin, factor));
-    let t_hist = t0.elapsed();
-    let lr_start = lightroom_start(&doc);
-    let t_lr = t0.elapsed();
-    let cal = Arc::new(placeholder_cal(&doc));
-    // Compute noise reduction/lens correction of the preview right away (also when preloading the
-    // neighbouring image) so that the first slider state appears immediately
-    let stage_for = match (&lr_start, *settings == Settings::default()) {
-        (Some(l), true) => l,
-        _ => settings,
-    };
-    if keep_going() {
-        let st = doc.preview_stage(stage_for);
-        let _ = st.mask(doc.lum());
-    }
-    if crate::env::var_os("GRAINEO_LOG").is_some() {
-        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
-        eprintln!(
-            "raw load {}: open {:.0} · orientation {:.0} · histograms {:.0} · lightroom {:.0} · stage {:.0} ms",
-            path.display(),
-            ms(t_open),
-            ms(t_orient - t_open),
-            ms(t_hist - t_orient),
-            ms(t_lr - t_hist),
-            ms(t0.elapsed() - t_lr)
-        );
-    }
-    let doc = Arc::new(doc);
-    let previews = Previews {
-        developed: plain.clone(),
-        sensor: plain,
-        own_key: develop::OwnKey::default(),
-        path: path.to_path_buf(),
-        spp: None,
-        raw: Arc::new(x3f::RawImage { columns: 0, rows: 0, planes: [Vec::new(), Vec::new(), Vec::new()] }),
-        foreign: Some(doc.clone()),
-    };
-    let summary = doc.summary.clone();
-    Loaded {
-        session: None,
-        cal,
-        previews,
-        histograms,
-        info: doc.info_rows.clone(),
-        full_size: doc.full_size,
-        camera_mode: String::new(),
-        saturation: 1.0,
-        summary,
-        start_values_from_spp: false,
-        lr_start,
-        prerendered: None,
-        path: path.to_path_buf(),
-        kind: crate::image_kind::of(path),
-        damage: None,
-        focal35: crate::wide_angle_ui::other_focal35(&doc),
-    }
-}
-
-/// Initial values from Lightroom: the settings taken over into the sidecar, otherwise its `crs:` fields (never the catalog).
-pub fn lightroom_start(doc: &RawDoc) -> Option<Settings> {
-    rawdev::lightroom::initial_settings(doc)
-}
 
 // ---------------------------------------------------------------------------------------------
 // Sidecar
@@ -364,6 +187,10 @@ fn save_to_library(p: &Path, loc: (i64, bool), copy_name: Option<&str>, s: &Sett
 /// Save into the sidecar next to a photo outside the library.
 fn save_to_sidecar(p: &Path, copy_name: Option<&str>, s: &Settings, meta: &Meta) -> Result<(), String> {
     let xp = xmp_path(p);
+    // no sidecar may be written here (browser version, test runs): nothing to read or compare either
+    if !library::xmp::writes_allowed(&xp) {
+        return Ok(());
+    }
     let s = Settings { view: develop::View::Developed, ..s.clone() };
     let mut w = match library::xmp::read(&xp) {
         library::xmp::ReadResult::Ok(w) => w,
@@ -420,7 +247,7 @@ fn save_to_sidecar(p: &Path, copy_name: Option<&str>, s: &Settings, meta: &Meta)
 /// The settings a virtual copy shows when its own development is not readable: the defaults, for a Sigma X3F the
 /// initial values of the file (see `sidecar::load_entry`). Saving them is no change of the user.
 fn copy_shown(p: &Path, s: &Settings) -> bool {
-    *s == Settings::default() || *s == crate::camera_defaults::unedited(p) || (crate::image_kind::of(p) == crate::image_kind::ImageKind::Foveon && *s == crate::sidecar::baseline(p))
+    *s == Settings::default() || *s == crate::camera_defaults::unedited(p) || (engine::image_kind::of(p) == engine::image_kind::ImageKind::Foveon && *s == crate::sidecar::baseline(p))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -506,7 +333,7 @@ pub fn look_name(n: &str) -> String {
 
 /// Key, title and subline of the profile card for a RAW. An unedited photo (empty look) is neutral; the
 /// camera's look (picture style of the shot) is only mentioned in the subline and applied when chosen.
-pub fn profile_card(doc: &RawDoc, s: &Settings) -> (String, String, String) {
+pub fn profile_card(doc: &rawdev::RawFacts, s: &Settings) -> (String, String, String) {
     if let Some(path) = s.raw.camera_profile.as_deref().filter(|_| !s.film.is_active()) {
         let p = rawdev::render::camera_profile(path);
         let name = p.as_ref().map(|p| p.name.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| {
@@ -541,7 +368,7 @@ pub fn profile_card(doc: &RawDoc, s: &Settings) -> (String, String, String) {
         n if n == rawdev::learn::MATCHED_LOOK => (
             format!("look:{n}"),
             look_name(n),
-            if doc.matched_error().is_some() { crate::tr("Kein passendes Kamera-JPEG – neutral entwickelt") } else { crate::tr("Tonkurve dieses Fotos aus seinem Kamera-JPEG") }.into(),
+            if doc.matched_error.is_some() { crate::tr("Kein passendes Kamera-JPEG – neutral entwickelt") } else { crate::tr("Tonkurve dieses Fotos aus seinem Kamera-JPEG") }.into(),
         ),
         n if n == rawdev::learn::LINEAR_LOOK => (format!("look:{n}"), look_name(n), crate::tr("Ohne Kurve, Look, Schärfen, Entrauschen").into()),
         // a camera look stored by name that is neither in the data folder nor bundled (e.g. a personal style whose
@@ -556,7 +383,7 @@ pub fn profile_card(doc: &RawDoc, s: &Settings) -> (String, String, String) {
 
 /// Entries of the profile browser: (key, name, look value). "Neutral" is the default; the look matching the
 /// shot's picture style comes right after it as "Wie Kamera: …" and is applied only on click.
-pub fn profile_entries(doc: &RawDoc) -> Vec<(String, String, String)> {
+pub fn profile_entries(doc: &rawdev::RawFacts) -> Vec<(String, String, String)> {
     let mut v = vec![("look:".to_string(), "Neutral".to_string(), String::new())];
     if let Some(n) = &doc.auto_look {
         v.push((format!("look:{n}"), crate::trf!("Wie Kamera: {a}", a = look_name(n)), n.clone()));
@@ -576,11 +403,11 @@ pub fn profile_entries(doc: &RawDoc) -> Vec<(String, String, String)> {
 }
 
 /// Camera profiles (DCP) installed for the photo's camera: (tile key `dcp:<reference>`, name, reference = file name, `raw::dcp::reference`).
-pub fn camera_profile_entries(doc: &RawDoc) -> Vec<(String, String, String)> {
+pub fn camera_profile_entries(doc: &rawdev::RawFacts) -> Vec<(String, String, String)> {
     if doc.finished || doc.apple.is_some() {
         return Vec::new();
     }
-    raw::dcp::for_camera_cached(&doc.info.maker, &doc.info.model)
+    raw::dcp::for_camera_cached(&doc.maker, &doc.model)
         .into_iter()
         .map(|(name, p)| {
             let r = raw::dcp::reference(&p);
@@ -659,7 +486,7 @@ pub fn switch_section(s: &mut Settings, sec: develop::settings::Section, was: bo
 }
 
 /// Summary of the white balance fine adjustment of a RAW or finished image while folded: the values of its sliders.
-fn wb_summary(doc: &RawDoc, s: &Settings) -> String {
+fn wb_summary(doc: &rawdev::RawFacts, s: &Settings) -> String {
     let (t, g) = doc.temp_tint(s);
     if doc.finished {
         let (rt, rg) = rawdev::wb::relative_from(t, g);
@@ -672,14 +499,14 @@ fn wb_summary(doc: &RawDoc, s: &Settings) -> String {
 /// "White balance" section for RAWs and finished images: the preset list with the picker, temperature and tint
 /// folded under "Feineinstellung". `wb_picker`: color picker active. `auto_tip`: tooltip of the automatic button in
 /// the header. Returns whether that button was clicked.
-pub fn white_balance(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc, wb_picker: &mut bool, auto_tip: String) -> bool {
+pub fn white_balance(ui: &mut egui::Ui, s: &mut Settings, doc: &rawdev::RawFacts, wb_picker: &mut bool, auto_tip: String) -> bool {
     use develop::settings::Section;
     let dr = develop::settings::RawAdjust::default();
     let changed = s.raw.wb_mode != dr.wb_mode;
     let was = s.bypass.off(Section::WhiteBalance);
     let mut off = was;
     let summary = wb_summary(doc, s);
-    let head = crate::sections::Section::new("Weißabgleich").changed(changed).switch(&mut off).auto(crate::hist_block::Auto::WhiteBalance, auto_tip).show(ui, |ui| {
+    let head = crate::sections::Section::new("Weißabgleich").changed(changed).switch(&mut off).auto(engine::auto::Auto::WhiteBalance, auto_tip).show(ui, |ui| {
         // Finished images: only "As Shot" and "Auto" (illuminant presets make no sense there)
         let wb: Vec<&(&str, lr::Icon, &str)> = WB.iter().filter(|w| !doc.finished || matches!(w.0, "as_shot" | "auto")).collect();
         let items: Vec<(lr::Icon, &str)> = wb.iter().map(|(_, i, n)| (*i, *n)).collect();
@@ -710,8 +537,9 @@ pub fn white_balance(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc, wb_picke
     head.action
 }
 
-/// "Tone" section for RAWs and finished images, "Automatisch" in its header.
-pub fn tone(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc) {
+/// "Tone" section for RAWs and finished images, "Automatisch" in its header. Returns whether that button was clicked
+/// (the caller runs the automatic tone as a job).
+pub fn tone(ui: &mut egui::Ui, s: &mut Settings, doc: &rawdev::RawFacts) -> bool {
     use develop::settings::Section;
     let d = Settings::default();
     let changed = s.exposure != d.exposure
@@ -720,19 +548,17 @@ pub fn tone(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc) {
         || s.shadow != d.shadow
         || s.raw.whites != 0.0
         || s.raw.blacks != 0.0
+        || s.fill_light != d.fill_light
         || s.hdr != d.hdr;
     let was = s.bypass.off(Section::Tone);
     let mut off = was;
-    let head = crate::sections::Section::new("Tonwert").changed(changed).switch(&mut off).auto(crate::hist_block::Auto::Tone, crate::sections::api::auto_tip(crate::hist_block::Auto::Tone, "Tonwert automatisch")).show(ui, |ui| {
-        for id in ["tone.exposure", "tone.contrast", "tone.highlights", "tone.shadows", "tone.whites", "tone.blacks"] {
+    let head = crate::sections::Section::new("Tonwert").changed(changed).switch(&mut off).auto(engine::auto::Auto::Tone, crate::sections::api::auto_tip(engine::auto::Auto::Tone, "Tonwert automatisch")).show(ui, |ui| {
+        for id in ["tone.exposure", "tone.contrast", "tone.highlights", "tone.shadows", "tone.whites", "tone.blacks", "tone.fill_light"] {
             crate::slider_registry::draw(ui, id, s, Some(doc));
         }
-        crate::hdr_output_ui::section(ui, s, rawdev::export::hdr_auto(doc));
+        crate::hdr_output_ui::section(ui, s, doc.hdr_auto());
     });
     let reset = head.reset;
-    if head.action {
-        doc.auto_tone(s);
-    }
     switch_section(s, Section::Tone, was, off);
     if reset {
         s.exposure = 0.0;
@@ -741,14 +567,16 @@ pub fn tone(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc) {
         s.shadow = 0.0;
         s.raw.whites = 0.0;
         s.raw.blacks = 0.0;
+        s.fill_light = d.fill_light;
         // the HDR row has no group heading of its own: the section header resets it
         s.hdr = d.hdr;
     }
+    head.action
 }
 
 /// "Presence" section for RAWs and finished images (1.7: a section of its own, pinned by default). Its switch also
 /// switches dehaze off (`Bypass::dehaze`). Clarity and texture stand in "Details" since 1.8 ([`clarity_texture`]).
-pub fn presence(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc) {
+pub fn presence(ui: &mut egui::Ui, s: &mut Settings, doc: &rawdev::RawFacts) {
     use develop::settings::Section;
     let d = Settings::default();
     let changed = s.vibrance != d.vibrance || s.saturation != d.saturation || s.dehaze != d.dehaze || s.sky_protect != d.sky_protect;
@@ -770,17 +598,11 @@ pub fn presence(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc) {
 
 /// Clarity and texture in the section "Details", right below the detail graph (1.8; until 1.7 in "Präsenz"). Other
 /// cameras (`raw`) show both in percent; Sigma photos have clarity only, on its own scale as before.
-pub fn clarity_texture(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawDoc>) {
+pub fn clarity_texture(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&rawdev::RawFacts>) {
     crate::slider_registry::draw(ui, "sharpening.clarity", s, doc);
     if doc.is_some() {
         crate::slider_registry::draw(ui, "sharpening.texture", s, doc);
     }
-}
-
-/// Is there a reconstruction of blown highlights for this photo? In the mosaic graineo decodes itself (Bayer/X-Trans
-/// RAW) and, since 1.8, in RAWs that arrive already interpolated (linear DNG, Canon sRAW/mRAW).
-pub fn recovery_available(doc: &RawDoc) -> bool {
-    !doc.finished && doc.apple.is_none() && doc.merged.is_none() && matches!(doc.info.sensor, raw::Sensor::Bayer | raw::Sensor::XTrans | raw::Sensor::Linear)
 }
 
 /// The reconstruction choice (Standard · Große Flächen), in "Ausgebrannte Lichter".
@@ -902,15 +724,16 @@ pub fn noise_brake(ui: &mut egui::Ui, value: &mut develop::NoiseBrake, lifted: b
 /// Lens correction of non-Sigma photos – part of the "Lens corrections" section, laid out like the lens tools of other
 /// raw converters: the lens on top, one line with the profile in use and "Ändern …", the on/off switch with lateral
 /// colour, everything else folded under "Feineinstellung". Fixed heights, nothing jumps.
-pub fn lens(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc, ident: Option<&crate::lens_assign::Identity>) {
-    let known = if doc.finished { Some(None) } else { doc.lens_source_known() };
+/// `report`: the correction in use as the engine reported it with the development (`None` = not known yet).
+pub fn lens(ui: &mut egui::Ui, s: &mut Settings, facts: &rawdev::RawFacts, report: Option<&rawdev::LensReport>, ident: Option<&engine::lens_identity::Identity>) {
+    let known: Option<Option<&str>> = if facts.finished { Some(None) } else { report.map(|r| r.source.as_deref()) };
     if known.is_none() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
     }
     let source = known.unwrap_or(Some("…"));
-    let i = &doc.info;
+    let (maker, model, lens_name) = (&facts.maker, &facts.model, facts.lens.as_deref());
     // finished images: lensfun, automatically off (camera/phone have usually corrected already)
-    let status = doc.finished.then(|| doc.lens_status());
+    let status = facts.lens_status.as_ref().filter(|_| facts.finished);
     let hand = ident.map(|id| lensprof::assign::source(&id.maker, &id.model, id.lens.as_deref(), s.raw.lens_profile.as_deref()));
     let hand = match hand {
         Some(lensprof::assign::Source::Photo(p)) if !p.is_empty() => Some(crate::tr("von Hand")),
@@ -921,12 +744,12 @@ pub fn lens(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc, ident: Option<&cr
     let (line, tip, found) = match &status {
         Some(b) => match &b.profile {
             Some(p) => (format!("{}: lensfun", crate::tr("Profil")), p.clone(), true),
-            None => (crate::tr("Kein Profil gefunden").to_string(), crate::tr(b.reason).to_string(), false),
+            None => (crate::tr("Kein Profil gefunden").to_string(), crate::tr(&b.reason).to_string(), false),
         },
-        None => match doc.lens_parts_known() {
+        None => match report.map(|r| r.parts.clone()) {
             None => (format!("{}: …", crate::tr("Profil")), String::new(), true),
             Some((None, None)) => {
-                let why = raw::lens::no_profile_reason(&i.maker, &i.model, i.exif.lens.as_deref());
+                let why = raw::lens::no_profile_reason(maker, model, lens_name);
                 (crate::tr("Kein Profil gefunden").to_string(), crate::tr(why).to_string(), false)
             }
             Some((g, v)) => {
@@ -938,7 +761,7 @@ pub fn lens(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc, ident: Option<&cr
             }
         },
     };
-    lens_head(ui, &lens_label(&i.maker, &i.model, i.exif.lens.as_deref()), &line, &tip, found, ident.is_some());
+    lens_head(ui, &lens_label(maker, model, lens_name), &line, &tip, found, ident.is_some());
     // 3.: switch and lateral colour
     let on = match &status {
         Some(b) => {
@@ -963,8 +786,8 @@ pub fn lens(ui: &mut egui::Ui, s: &mut Settings, doc: &RawDoc, ident: Option<&cr
     let changed = s.raw.lens_distortion != d.lens_distortion || s.raw.lens_vignette != d.lens_vignette || has_manual(s);
     fine_fold(ui, changed, |ui| {
         ui.add_enabled_ui(on, |ui| {
-            crate::slider_registry::draw(ui, "lens.distortion", s, Some(doc));
-            crate::slider_registry::draw(ui, "lens.vignetting", s, Some(doc));
+            crate::slider_registry::draw(ui, "lens.distortion", s, Some(facts));
+            crate::slider_registry::draw(ui, "lens.vignetting", s, Some(facts));
         });
         manual(ui, s);
     });
@@ -1018,7 +841,7 @@ fn set_fine_open(open: bool) {
         return;
     }
     *FINE_PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(open);
-    std::thread::spawn(|| {
+    sysdirs::thread::background("lens-fine-open", || {
         let mut p = FINE_PENDING.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(v) = p.take() {
             library::settings::set(FINE_KEY, serde_json::json!(v));
@@ -1124,7 +947,7 @@ fn manual(ui: &mut egui::Ui, s: &mut Settings) {
 
 /// Noise reduction (`crs:` sliders) – part of the "Detail" section; first the optional neural denoising
 /// ([`crate::ai_denoise_ui`]), then the classic sliders (they act on what it leaves).
-pub fn noise(ui: &mut egui::Ui, s: &mut Settings, possible: bool, xtrans: bool, doc: Option<&rawdev::RawDoc>) {
+pub fn noise(ui: &mut egui::Ui, s: &mut Settings, possible: bool, xtrans: bool, doc: Option<&rawdev::RawFacts>) {
     // the section header "Rauschen" resets these values (no subheading of its own, R4)
     crate::ai_denoise_ui::section(ui, s, doc);
     ui.add_enabled_ui(possible, |ui| {

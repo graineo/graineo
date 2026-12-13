@@ -60,7 +60,7 @@ pub(super) struct DragState {
     /// closed set the pointer rests on while dragging: (id, since)
     rest: Option<(i64, f64)>,
     /// row highlighted briefly after placing it: (id, since)
-    flash: Option<(i64, std::time::Instant)>,
+    flash: Option<(i64, sysdirs::clock::Instant)>,
     /// row the panel scrolls to once (a new collection)
     pub scroll_to: Option<i64>,
     /// top of the panel's content this frame (below the top edge of the view: scrolled)
@@ -85,7 +85,7 @@ impl DragState {
 
     /// Highlight a row briefly (placed, created).
     pub fn flash(&mut self, id: i64) {
-        self.flash = Some((id, std::time::Instant::now()));
+        self.flash = Some((id, sysdirs::clock::Instant::now()));
     }
 }
 
@@ -392,7 +392,7 @@ mod tests {
     /// Set "Reisen" (1, open) with 2 and 3, then 5 and 6 at the top level; no library (the order changes on screen,
     /// writing needs a library and is tested in `library::collection_order`).
     fn view(ctx: &egui::Context) -> LibraryView {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
         lr::apply_theme(ctx);
         let mut b = LibraryView::new(ctx);
         let mut list = vec![coll(1, 1, None, false), coll(2, 0, Some(1), false), coll(3, 0, Some(1), false), coll(5, 0, None, false), coll(6, 0, None, false)];

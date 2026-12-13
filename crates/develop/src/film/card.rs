@@ -7,7 +7,7 @@
 use super::{load_profile, stock};
 
 /// A curve for display: label and points (x, y).
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Series {
     pub name: String,
     pub points: Vec<(f32, f32)>,

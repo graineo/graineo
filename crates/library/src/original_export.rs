@@ -6,19 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::db::Db;
 
-/// One file to copy: where it is read from, the name it gets, and its file id in the library (for the sidecar).
-#[derive(Clone, Debug)]
-pub struct Source {
-    pub path: PathBuf,
-    pub name: String,
-    pub file: Option<i64>,
-}
-
-impl Source {
-    pub fn of(path: &Path, file: Option<i64>) -> Source {
-        Source { path: path.to_path_buf(), name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), file }
-    }
-}
+/// One file to copy (the plain data the engine hands over through its host).
+pub use photo_meta::host::OriginalFile as Source;
 
 /// Copy `photo` (and with `pair` its camera JPEG, named like the copied photo) into `dir`. `sidecars`: an XMP next to
 /// each copy – from the library if the file is in it, otherwise the existing sidecar of the original, if any.

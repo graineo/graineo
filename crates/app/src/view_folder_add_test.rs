@@ -28,14 +28,14 @@ fn names(v: &[(String, i64)]) -> Vec<&str> {
 
 #[test]
 fn adding_a_selection_of_a_viewed_folder() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let _app_lock = crate::ui_test::app_lock();
-    let base = std::env::temp_dir().join(format!("graineo-view-add-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = sysdirs::temp_dir().join(format!("graineo-view-add-{}", sysdirs::process::id()));
+    let _ = sysdirs::vfs::remove_dir_all(&base);
     let dir = base.join("Reportage");
     let bin = base.join("trash");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::create_dir_all(&bin).unwrap();
+    sysdirs::vfs::create_dir_all(&dir).unwrap();
+    sysdirs::vfs::create_dir_all(&bin).unwrap();
     for i in 0..12 {
         image::RgbImage::from_pixel(48, 32, image::Rgb([30 + i as u8 * 15, 110, 60])).save(dir.join(format!("p{i:02}.png"))).unwrap();
     }
@@ -55,13 +55,13 @@ fn adding_a_selection_of_a_viewed_folder() {
         a.handle_results(&ctx);
         // in the grid the photo list of the filmstrip follows on demand (keys, menu commands): here every frame
         a.sync_source(false);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(10));
     };
     let until = |a: &mut App, frame: &mut dyn FnMut(&mut App), what: &str, done: &dyn Fn(&App) -> bool| {
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while !done(a) {
             frame(a);
-            assert!(std::time::Instant::now() < deadline, "{what}: timeout");
+            assert!(sysdirs::clock::Instant::now() < deadline, "{what}: timeout");
         }
         for _ in 0..3 {
             frame(a);
@@ -96,10 +96,10 @@ fn adding_a_selection_of_a_viewed_folder() {
         a.lib.import_test_close();
         let marks = pick.iter().all(|n| a.lib.in_library_mark(id_of(a, n)));
         if !marks {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let deadline = sysdirs::clock::Instant::now() + std::time::Duration::from_secs(20);
             while !pick.iter().all(|n| a.lib.in_library_mark(id_of(a, n))) {
                 frame(a);
-                assert!(std::time::Instant::now() < deadline, "library rows after the import: {} · {:?} · {:?}", a.lib.view_lib_debug(), library_entries(&dir), pick.iter().map(|n| id_of(a, n)).collect::<Vec<_>>());
+                assert!(sysdirs::clock::Instant::now() < deadline, "library rows after the import: {} · {:?} · {:?}", a.lib.view_lib_debug(), library_entries(&dir), pick.iter().map(|n| id_of(a, n)).collect::<Vec<_>>());
             }
         }
     };
@@ -125,10 +125,10 @@ fn adding_a_selection_of_a_viewed_folder() {
 
     // "Nicht in der Bibliothek": the other nine; "Alle" again
     a.lib.set_view_only_new(true);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let deadline = sysdirs::clock::Instant::now() + std::time::Duration::from_secs(20);
     while a.entries.len() != 9 {
         frame(&mut a);
-        assert!(std::time::Instant::now() < deadline, "only new: {:?} · {}", shown(&a), a.lib.view_lib_debug());
+        assert!(sysdirs::clock::Instant::now() < deadline, "only new: {:?} · {}", shown(&a), a.lib.view_lib_debug());
     }
     assert!(marked(&a).is_empty());
     a.lib.set_view_only_new(false);
@@ -137,14 +137,14 @@ fn adding_a_selection_of_a_viewed_folder() {
     // one photo, one record: a rating of a photo taken in goes to the library (no sidecar next to it)
     let p05 = id_of(&a, "p05.png");
     let _ = a.lib.rate_images(&[p05], Some(4), None, None);
-    let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+    let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
     loop {
         let stars: i64 = library::db::Db::standard().unwrap().conn.query_row("SELECT stars FROM image WHERE id = ?1", [p05], |r| r.get(0)).unwrap();
         if stars == 4 {
             break;
         }
         frame(&mut a);
-        assert!(std::time::Instant::now() < deadline, "rating not in the library");
+        assert!(sysdirs::clock::Instant::now() < deadline, "rating not in the library");
     }
     assert!(!dir.join("p05.xmp").exists(), "no second state as a sidecar");
 
@@ -164,12 +164,12 @@ fn adding_a_selection_of_a_viewed_folder() {
 
     // deleting a photo of the library in the viewed folder: its entry goes with the file, no missing photo
     let settle = |a: &mut App, frame: &mut dyn FnMut(&mut App), what: &str| {
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         let mut started = false;
         while a.confirm_delete {
             started |= a.delete_done_reload;
             frame(a);
-            assert!(std::time::Instant::now() < deadline, "{what}: deletion did not finish");
+            assert!(sysdirs::clock::Instant::now() < deadline, "{what}: deletion did not finish");
         }
         assert!(started, "{what}: the question was not answered");
         for _ in 0..5 {
@@ -222,7 +222,7 @@ fn adding_a_selection_of_a_viewed_folder() {
         let p = format!("{}/", library::nfc(&dir.to_string_lossy()));
         db.conn.execute("DELETE FROM root_folder WHERE path = ?1", [p]).unwrap();
     }
-    let _ = std::fs::remove_dir_all(&base);
+    let _ = sysdirs::vfs::remove_dir_all(&base);
 }
 
 /// The user's report: photos selected in a viewed `Downloads` that holds a root folder further down
@@ -231,13 +231,13 @@ fn adding_a_selection_of_a_viewed_folder() {
 /// says so in one line; then photos dragged in from two folders (a search in the Finder) come in the same way.
 #[test]
 fn adding_a_selection_above_a_root_folder_and_a_drop_from_two_folders() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let _app_lock = crate::ui_test::app_lock();
-    let base = std::env::temp_dir().join(format!("graineo-view-add-nested-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = sysdirs::temp_dir().join(format!("graineo-view-add-nested-{}", sysdirs::process::id()));
+    let _ = sysdirs::vfs::remove_dir_all(&base);
     let dir = base.join("Downloads");
     let inner = dir.join("graineo testimages/hdr");
-    std::fs::create_dir_all(&inner).unwrap();
+    sysdirs::vfs::create_dir_all(&inner).unwrap();
     for i in 0..6 {
         image::RgbImage::from_pixel(40, 30, image::Rgb([20 + i as u8 * 30, 70, 90])).save(dir.join(format!("d{i}.png"))).unwrap();
     }
@@ -256,13 +256,13 @@ fn adding_a_selection_above_a_root_folder_and_a_drop_from_two_folders() {
         let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
         a.handle_results(&ctx);
         a.sync_source(false);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(10));
     };
     let until = |a: &mut App, frame: &mut dyn FnMut(&mut App), what: &str, done: &dyn Fn(&App) -> bool| {
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while !done(a) {
             frame(a);
-            assert!(std::time::Instant::now() < deadline, "{what}: timeout");
+            assert!(sysdirs::clock::Instant::now() < deadline, "{what}: timeout");
         }
         for _ in 0..3 {
             frame(a);
@@ -296,8 +296,8 @@ fn adding_a_selection_above_a_root_folder_and_a_drop_from_two_folders() {
     // a drop of photos from two folders
     let x = base.join("Suche/X");
     let y = base.join("Suche/tief/Y");
-    std::fs::create_dir_all(&x).unwrap();
-    std::fs::create_dir_all(&y).unwrap();
+    sysdirs::vfs::create_dir_all(&x).unwrap();
+    sysdirs::vfs::create_dir_all(&y).unwrap();
     for (d, n, c) in [(&x, "x1.png", 5u8), (&x, "x2.png", 6), (&y, "y1.png", 7)] {
         image::RgbImage::from_pixel(36, 30, image::Rgb([c, c * 9, 200])).save(d.join(n)).unwrap();
     }
@@ -314,7 +314,7 @@ fn adding_a_selection_above_a_root_folder_and_a_drop_from_two_folders() {
     assert!(db.image_to_path(&x.join("x2.png")).is_none() && db.image_to_path(&dir.join("d2.png")).is_none(), "the sync takes nothing else in");
     // a whole folder dropped (also the Dock / "Öffnen mit": the same way in)
     let whole = base.join("Ganz");
-    std::fs::create_dir_all(whole.join("Unter")).unwrap();
+    sysdirs::vfs::create_dir_all(whole.join("Unter")).unwrap();
     for (d, n, c) in [(&whole, "g1.png", 40u8), (&whole.join("Unter"), "u1.png", 41)] {
         image::RgbImage::from_pixel(34, 30, image::Rgb([c, 9, c])).save(d.join(n)).unwrap();
     }
@@ -333,7 +333,7 @@ fn adding_a_selection_above_a_root_folder_and_a_drop_from_two_folders() {
     // the test's root folders out of the (test) library again
     let p = format!("{}/", library::nfc(&base.to_string_lossy()));
     db.conn.execute("DELETE FROM root_folder WHERE substr(path, 1, length(?1)) = ?1", [p]).unwrap();
-    let _ = std::fs::remove_dir_all(&base);
+    let _ = sysdirs::vfs::remove_dir_all(&base);
 }
 
 /// Photos dragged from two subfolders of a folder (and a third folder dropped with them): the import takes exactly
@@ -341,13 +341,13 @@ fn adding_a_selection_above_a_root_folder_and_a_drop_from_two_folders() {
 /// all its photos came along), and nothing of the drop is lost.
 #[test]
 fn drop_from_subfolders_takes_only_the_drop() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let _app_lock = crate::ui_test::app_lock();
-    let base = std::env::temp_dir().join(format!("graineo-drop-sub-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = sysdirs::temp_dir().join(format!("graineo-drop-sub-{}", sysdirs::process::id()));
+    let _ = sysdirs::vfs::remove_dir_all(&base);
     let px = |p: &Path, i: u8| image::RgbImage::from_pixel(40 + i as u32, 30, image::Rgb([i * 20, 90, 50])).save(p).unwrap();
     for (d, n) in [("", "loose1.png"), ("", "loose2.png"), ("A", "a1.png"), ("A", "a2.png"), ("B", "b1.png"), ("C", "c1.png"), ("C", "c2.png")] {
-        std::fs::create_dir_all(base.join(d)).unwrap();
+        sysdirs::vfs::create_dir_all(base.join(d)).unwrap();
         px(&base.join(d).join(n), n.len() as u8 + d.len() as u8 * 3 + n.as_bytes()[1]);
     }
     let ctx = egui::Context::default();
@@ -361,13 +361,13 @@ fn drop_from_subfolders_takes_only_the_drop() {
         a.raw_input_hook(&ctx, &mut input);
         let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
         a.handle_results(&ctx);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(10));
     };
     let drop = [base.join("A/a1.png"), base.join("B/b1.png"), base.join("C")];
     assert!(a.lib.import_store(&ctx, &drop));
-    let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+    let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
     let mut state = None;
-    while std::time::Instant::now() < deadline {
+    while sysdirs::clock::Instant::now() < deadline {
         frame(&mut a);
         // the tree checks the wanted folders as it reaches them: wait until C's photos are in
         if let Some((_, _, files)) = a.lib.import_test_state() {
@@ -382,5 +382,5 @@ fn drop_from_subfolders_takes_only_the_drop() {
     let want: Vec<PathBuf> = ["A/a1.png", "B/b1.png", "C/c1.png", "C/c2.png"].iter().map(|r| base.join(r)).collect();
     assert_eq!(files, want, "exactly the drop: no loose photo of the common folder, a2 not");
     a.lib.import_test_close();
-    let _ = std::fs::remove_dir_all(&base);
+    let _ = sysdirs::vfs::remove_dir_all(&base);
 }

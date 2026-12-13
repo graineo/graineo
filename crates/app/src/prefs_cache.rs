@@ -8,7 +8,8 @@ use super::*;
 use library::cache_limit as limit;
 use library::preview;
 use std::sync::atomic::AtomicU64;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 /// Running trim: (by hand, start)
 static RUNNING: Mutex<Option<(bool, Instant)>> = Mutex::new(None);
@@ -35,18 +36,18 @@ fn roots(cache: &preview::Cache) -> limit::Roots {
 
 /// All candidates for trimming (stored bases, previews of photos on this Mac).
 fn candidates(cache: &preview::Cache) -> Vec<limit::Item> {
-    let mut v = bases_folder().map(|d| limit::scan_bases(&d, "sppc", std::time::SystemTime::now())).unwrap_or_default();
-    v.extend(merged_items(std::time::SystemTime::now()));
+    let mut v = bases_folder().map(|d| limit::scan_bases(&d, "sppc", sysdirs::clock::now())).unwrap_or_default();
+    v.extend(merged_items(sysdirs::clock::now()));
     v.extend(limit::preview_items(&cache.inventory(), cache.protection_known(), &|k| cache.is_protected(k), &|k, l| cache.path(k, l)));
     v
 }
 
 /// Computed merges (HDR) that can be made again from their sources, as bases (oldest first, young ones left out).
-fn merged_items(now: std::time::SystemTime) -> Vec<limit::Item> {
+fn merged_items(now: sysdirs::clock::SystemTime) -> Vec<limit::Item> {
     rawdev::merged::trimmable()
         .into_iter()
         .filter(|(_, _, t)| now.duration_since(*t).is_ok_and(|d| d.as_secs() >= limit::KEEP_YOUNG_SECS))
-        .map(|(path, bytes, t)| limit::Item { path, bytes, age: t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()), kind: limit::Kind::Base })
+        .map(|(path, bytes, t)| limit::Item { path, bytes, age: t.duration_since(sysdirs::clock::UNIX_EPOCH).map_or(0, |d| d.as_secs()), kind: limit::Kind::Base })
         .collect()
 }
 
@@ -69,22 +70,22 @@ fn run(cache: Arc<preview::Cache>, manual: bool) {
     *RUNNING.lock().unwrap() = Some((manual, Instant::now()));
     FREED.store(0, Ordering::Relaxed);
     PLANNED.store(0, Ordering::Relaxed);
-    std::thread::spawn(move || {
-        library::platform::background_priority();
+    sysdirs::thread::background("prefs", move || {
+        pools::platform::background_priority();
         let usage = library::storage_usage::count(&super::storage_ui::places(), Some(&cache));
         let plan = limit::plan(candidates(&cache), usage.limited(), l, if manual { limit::TARGET_PERCENT } else { 100 });
         PLANNED.store(plan.bytes, Ordering::Relaxed);
         let roots = roots(&cache);
         let remove = |it: &limit::Item| match it.kind {
-            limit::Kind::Base => std::fs::remove_file(&it.path).is_ok(),
+            limit::Kind::Base => sysdirs::vfs::remove_file(&it.path).is_ok(),
             limit::Kind::Preview { key, level } => {
                 cache.remove(key, level);
                 true
             }
         };
-        let idle = || manual || crate::jobs::idle();
+        let idle = || manual || pools::foreground::idle();
         let o = limit::execute(&roots, &plan, &remove, &idle, &|b| FREED.store(b, Ordering::Relaxed));
-        crate::log(&format!("Preview cache cleaned ({}): {} files, {} bytes, {} refused{}", if manual { "by hand" } else { "automatic" }, o.removed, o.bytes, o.refused, if o.stopped { ", interrupted" } else { "" }));
+        engine::log(&format!("Preview cache cleaned ({}): {} files, {} bytes, {} refused{}", if manual { "by hand" } else { "automatic" }, o.removed, o.bytes, o.refused, if o.stopped { ", interrupted" } else { "" }));
         if manual {
             *LAST.lock().unwrap() = crate::trf!("Zuletzt entfernt: {a} ({n} Dateien)", a = gb(o.bytes), n = thousands(o.removed as i64));
         }
@@ -96,26 +97,30 @@ fn run(cache: Arc<preview::Cache>, manual: bool) {
 /// Called once by the library view: the automatic trimming (first check 90 s after the start, then every 10 min).
 /// Test runs: `GRAINEO_CACHE_LIMIT_SECS=<s>` sets the first delay and the interval.
 pub(super) fn start(cache: Arc<preview::Cache>) {
+    // the browser keeps no preview cache on a disk of its own: nothing to trim
+    if cfg!(target_family = "wasm") {
+        return;
+    }
     STARTED.call_once(|| {
-        let secs = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_CACHE_LIMIT_SECS").ok()).and_then(|s| s.parse::<u64>().ok());
-        std::thread::spawn(move || {
-            library::platform::background_priority();
+        let secs = engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var("GRAINEO_CACHE_LIMIT_SECS").ok()).and_then(|s| s.parse::<u64>().ok());
+        sysdirs::thread::spawn(move || {
+            pools::platform::background_priority();
             // once per start: states of merged photos (HDR) that no recipe needs any more
-            std::thread::sleep(Duration::from_secs(secs.unwrap_or(90).min(30)));
+            sysdirs::thread::sleep(Duration::from_secs(secs.unwrap_or(90).min(30)));
             let freed = rawdev::merged::sweep();
             if freed > 0 {
-                crate::log(&format!("merge cache: {freed} bytes of unused states removed"));
+                engine::log(&format!("merge cache: {freed} bytes of unused states removed"));
                 super::storage_ui::recount();
             }
-            std::thread::sleep(Duration::from_secs(secs.unwrap_or(90).saturating_sub(30)));
+            sysdirs::thread::sleep(Duration::from_secs(secs.unwrap_or(90).saturating_sub(30)));
             loop {
-                if limit::limit_bytes().is_some() && crate::jobs::idle() {
+                if limit::limit_bytes().is_some() && pools::foreground::idle() {
                     run(cache.clone(), false);
                     while RUNNING.lock().unwrap().is_some() {
-                        std::thread::sleep(Duration::from_secs(2));
+                        sysdirs::thread::sleep(Duration::from_secs(2));
                     }
                 }
-                std::thread::sleep(Duration::from_secs(secs.unwrap_or(600)));
+                sysdirs::thread::sleep(Duration::from_secs(secs.unwrap_or(600)));
             }
         });
     });

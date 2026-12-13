@@ -18,7 +18,7 @@ const BAND_TEXT: Color32 = Color32::from_rgb(0xf0, 0xdc, 0xa8);
 /// process waits until this one has ended; going back removes the copy at its start.
 pub fn restart(ctx: &egui::Context, backup: Option<&Path>) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut c = std::process::Command::new(exe);
+    let mut c = sysdirs::process::Command::new(exe);
     for (k, v) in backup_view::restart_env(backup) {
         match v {
             Some(v) => c.env(k, v),
@@ -53,8 +53,8 @@ pub fn band(ui: &mut egui::Ui) {
             *m = Some(None);
             let (copy, real) = (v.copy.clone(), library::real_db_path());
             let c2 = ctx.clone();
-            std::thread::spawn(move || {
-                library::platform::background_priority();
+            sysdirs::thread::spawn(move || {
+                pools::platform::background_priority();
                 let n = backup_view::missing_in_library(&copy, &real).map(|s| s.len()).ok();
                 *MISSING.lock().unwrap_or_else(|e| e.into_inner()) = Some(n);
                 c2.request_repaint();
@@ -156,7 +156,7 @@ pub fn info_section(ui: &mut egui::Ui, photo: &Path, copy: Option<&str>) {
         if c.as_ref().is_none_or(|(p, k, _)| p != photo || k.as_deref() != copy) {
             *c = Some((photo.to_path_buf(), copy.map(str::to_string), None));
             let (p, k, ctx) = (photo.to_path_buf(), copy.map(str::to_string), ui.ctx().clone());
-            std::thread::spawn(move || {
+            sysdirs::thread::spawn(move || {
                 let there = backup_view::in_library(&library::real_db_path(), &p);
                 let mut c = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
                 if c.as_ref().is_some_and(|(q, kk, _)| *q == p && *kk == k) {
@@ -177,7 +177,7 @@ pub fn info_section(ui: &mut egui::Ui, photo: &Path, copy: Option<&str>) {
             Some(true) => {
                 // test hook for screenshots (own data folder only): GRAINEO_DIALOG=backup-take-over opens the dialog once
                 static HOOK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-                if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_DIALOG").as_deref() == Ok("backup-take-over") && !HOOK.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                if engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var("GRAINEO_DIALOG").as_deref() == Ok("backup-take-over") && !HOOK.swap(true, std::sync::atomic::Ordering::Relaxed) {
                     open_take_over(ui.ctx(), photo, copy);
                 }
                 let r = crate::lr::secondary_button(ui, None, "Bearbeitung von hier übernehmen …");
@@ -206,7 +206,7 @@ fn open_take_over(ctx: &egui::Context, photo: &Path, copy: Option<&str>) {
     let Some(v) = backup_view::active() else { return };
     *TAKE.lock().unwrap_or_else(|e| e.into_inner()) = Some(TakeOver { photo: photo.to_path_buf(), copy: copy.map(str::to_string), diff: None, with_meta: false });
     let (view, p, k, ctx) = (v.copy.clone(), photo.to_path_buf(), copy.map(str::to_string), ctx.clone());
-    std::thread::spawn(move || {
+    sysdirs::thread::spawn(move || {
         let d = backup_view::difference(&view, &library::real_db_path(), &p, k.as_deref());
         if let Some(t) = TAKE.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|t| t.photo == p) {
             t.diff = Some(d);
@@ -256,7 +256,7 @@ fn take_over_dialog(ctx: &egui::Context, v: &backup_view::View) {
             let t = guard.take().expect("dialog open");
             drop(guard);
             let view = v.copy.clone();
-            std::thread::spawn(move || {
+            sysdirs::thread::spawn(move || {
                 let r = backup_view::take_over(&view, &library::real_db_path(), &t.photo, t.copy.as_deref(), t.with_meta);
                 let m = match r {
                     Ok(u) => {
@@ -273,7 +273,7 @@ fn take_over_dialog(ctx: &egui::Context, v: &backup_view::View) {
 
 fn undo_last() {
     let Some(u) = LAST.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-    std::thread::spawn(move || {
+    sysdirs::thread::spawn(move || {
         let m = match backup_view::undo_take_over(&library::real_db_path(), &u) {
             Ok(()) => crate::tr("Rückgängig gemacht – die Bibliothek hat wieder den Stand von vorher.").to_string(),
             Err(e) => crate::trf!("Nicht rückgängig gemacht: {e}", e = e),

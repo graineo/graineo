@@ -80,7 +80,7 @@ impl App {
                 }
             }
         } else {
-            crate::log("start: remembered photo not in the list, staying in the grid");
+            engine::log("start: remembered photo not in the list, staying in the grid");
         }
     }
 
@@ -205,7 +205,7 @@ impl App {
             self.show_filmstrip = !self.show_filmstrip;
         }
         if !darkroom && p(egui::Key::F7) {
-            self.show_left = !self.show_left;
+            self.set_left_open(!self.left_open());
         }
         if !darkroom && p(egui::Key::F8) {
             self.show_right = !self.show_right;
@@ -320,7 +320,7 @@ impl App {
             {
                 self.lib.file_details = self.current.as_ref().and_then(|c| {
                     let e = self.entries.get(c.index)?;
-                    let mut details = c.loaded.info.clone();
+                    let mut details: Vec<(String, String)> = c.loaded.info.iter().map(|(k, v)| (k.clone(), crate::show_text(v))).collect();
                     let [fw, fh] = c.loaded.full_size;
                     if fw > 0 && fh > 0 {
                         let f = develop::geometry::Frame::from_settings(&e.settings, fw, fh, c.loaded.cal.orientation);
@@ -388,7 +388,7 @@ impl App {
         {
             let loaded = self.current.as_ref().map(|c| c.index);
             let active = self.active_entry();
-            let kind = |i: Option<usize>| i.and_then(|i| self.entries.get(i)).map(|e| crate::image_kind::of(&e.path));
+            let kind = |i: Option<usize>| i.and_then(|i| self.entries.get(i)).map(|e| engine::image_kind::of(&e.path));
             let shown = matches!(self.tool_rail_active(), ToolTab::Edit | ToolTab::Masks | ToolTab::Retouch) && (active == loaded || kind(active) == kind(loaded));
             self.pinned_histogram(ui, shown, active == loaded);
             // the masks card of the Masks tool below it, pinned the same way (tray_pin.rs)
@@ -434,8 +434,8 @@ impl App {
             // for a RAF or vice versa)
             let loaded = self.current.as_ref().map(|c| c.index);
             let active = self.active_entry();
-            let kind = |i: Option<usize>| i.and_then(|i| self.entries.get(i)).map(|e| crate::image_kind::of(&e.path));
-            let pipeline = self.current.as_ref().map(|c| if c.loaded.previews.foreign.is_some() { "allgemein" } else { "Sigma" });
+            let kind = |i: Option<usize>| i.and_then(|i| self.entries.get(i)).map(|e| engine::image_kind::of(&e.path));
+            let pipeline = self.current.as_ref().map(|c| if c.loaded.facts.is_some() { "allgemein" } else { "Sigma" });
             log_path(active.and_then(|i| self.entries.get(i)).map(|e| e.name.as_str()).unwrap_or(""), kind(active), pipeline.unwrap_or("–"), active == loaded);
             if active != loaded {
                 let name = active.and_then(|i| self.entries.get(i)).map(|e| e.name.clone()).unwrap_or_default();
@@ -469,8 +469,8 @@ impl App {
     pub(crate) fn test_helpers(&mut self, ctx: &egui::Context) {
         // Test hook (own data folder only): GRAINEO_LEFT_TEST="close@6;open@9;reveal=presets/history@12" closes and
         // opens the left panel as its chevron does, or opens it as the symbol of a moved section does (once each)
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
-            if let Ok(plan) = crate::env::var("GRAINEO_LEFT_TEST") {
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
+            if let Ok(plan) = engine::env::var("GRAINEO_LEFT_TEST") {
                 thread_local!(static DONE: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) });
                 let now = ctx.input(|i| i.time);
                 for (n, step) in plan.split(';').enumerate() {
@@ -481,12 +481,12 @@ impl App {
                     }
                     DONE.with(|d| d.borrow_mut().push(n));
                     match what {
-                        "close" => self.show_left = false,
-                        "open" => self.show_left = true,
+                        "close" => self.set_left_open(false),
+                        "open" => self.set_left_open(true),
                         w => {
                             if let Some(item) = w.strip_prefix("reveal=") {
                                 crate::panel_zones::reveal(item);
-                                self.show_left = true;
+                                self.set_left_open(true);
                             }
                         }
                     }
@@ -496,9 +496,9 @@ impl App {
         }
         // Test hook: GRAINEO_EXPORT_TEST=<folder>[@jpg|tif|png|jxl|jxl-lossless] exports all images there 3 s after start (default JPEG)
         static EXPORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if let Ok(dir) = crate::env::var("GRAINEO_EXPORT_TEST") {
+        if let Ok(dir) = engine::env::var("GRAINEO_EXPORT_TEST") {
             // GRAINEO_EXPORT_TEST_AT=<s>: start later than 3 s (after other test hooks changed the settings)
-            let at = crate::env::var("GRAINEO_EXPORT_TEST_AT").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(3.0);
+            let at = engine::env::var("GRAINEO_EXPORT_TEST_AT").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(3.0);
             // In the grid the photo list follows the library only on demand (keys, menu commands): a folder opened by
             // `GRAINEO_DIR_LATER` is listed in the background and never reached `entries`, so the export did not start.
             // Like any action of the grid, the hook brings the list up to date first, and waits until the list has
@@ -534,13 +534,13 @@ impl App {
                 self.export_dir = Some(std::path::PathBuf::from(dir));
                 // GRAINEO_EXPORT_TEST_ENGINE=spp: Sigma photos with the SPP engine (the default of the dialog), otherwise own
                 // GRAINEO_EXPORT_TEST_META=none|shooting|all: the metadata level (otherwise as chosen in the dialog)
-                match crate::env::var("GRAINEO_EXPORT_TEST_META").as_deref() {
+                match engine::env::var("GRAINEO_EXPORT_TEST_META").as_deref() {
                     Ok("none") => self.export_options.metadata = develop::export::Metadata::None,
                     Ok("shooting") => self.export_options.metadata = develop::export::Metadata::Shooting,
                     Ok("all") => self.export_options.metadata = develop::export::Metadata::All,
                     _ => {}
                 }
-                self.export_engine = if crate::env::var("GRAINEO_EXPORT_TEST_ENGINE").as_deref() == Ok("spp") { develop::export::Engine::Spp } else { develop::export::Engine::Own };
+                self.export_engine = if engine::env::var("GRAINEO_EXPORT_TEST_ENGINE").as_deref() == Ok("spp") { develop::export::Engine::Spp } else { develop::export::Engine::Own };
                 let all: Vec<usize> = (0..self.entries.len()).collect();
                 self.export(all);
             }
@@ -551,7 +551,7 @@ impl App {
         }
         // Test hook: GRAINEO_DIALOG=<name> opens a dialog 4 s after start (screenshots)
         static DIALOG_SHOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if let Ok(name) = crate::env::var("GRAINEO_DIALOG") {
+        if let Ok(name) = engine::env::var("GRAINEO_DIALOG") {
             if !DIALOG_SHOT.load(std::sync::atomic::Ordering::Relaxed) && ctx.input(|i| i.time) > 4.0 {
                 DIALOG_SHOT.store(true, std::sync::atomic::Ordering::Relaxed);
                 match name.as_str() {
@@ -559,7 +559,7 @@ impl App {
                     "delete-selection" => self.request_delete(),
                     "export" => {
                         // GRAINEO_EXPORT_FORMAT=jpg|tif|png|jxl|webp preselects the format (screenshots of the format rows)
-                        if let Ok(f) = crate::env::var("GRAINEO_EXPORT_FORMAT") {
+                        if let Ok(f) = engine::env::var("GRAINEO_EXPORT_FORMAT") {
                             self.export_format = match f.as_str() {
                                 "tif" => develop::export::Format::Tiff16,
                                 "png" => develop::export::Format::Png16,
@@ -593,7 +593,7 @@ impl App {
         }
         // Test hook: GRAINEO_DIR_LATER=<folder> opens it 4 s after start like ⌘O
         static FOLDER_SHOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if let Ok(dir) = crate::env::var("GRAINEO_DIR_LATER") {
+        if let Ok(dir) = engine::env::var("GRAINEO_DIR_LATER") {
             if !FOLDER_SHOT.load(std::sync::atomic::Ordering::Relaxed) && ctx.input(|i| i.time) > 4.0 {
                 FOLDER_SHOT.store(true, std::sync::atomic::Ordering::Relaxed);
                 self.open_folder_inner(std::path::PathBuf::from(dir));
@@ -601,16 +601,18 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         // Test hook: GRAINEO_PEOPLE_TEST="…;back=<s>": opened from People, back to it after <s> seconds (screenshots)
-        if let Some(t) = crate::env::var("GRAINEO_PEOPLE_TEST").ok().and_then(|v| v.split(';').find_map(|p| p.strip_prefix("back=")?.parse::<f64>().ok())) {
-            if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && !self.in_grid() && self.lib.people_pending() && ctx.input(|i| i.time) > t {
+        if let Some(t) = engine::env::var("GRAINEO_PEOPLE_TEST").ok().and_then(|v| v.split(';').find_map(|p| p.strip_prefix("back=")?.parse::<f64>().ok())) {
+            if engine::env::var_os("GRAINEO_DATA_DIR").is_some() && !self.in_grid() && self.lib.people_pending() && ctx.input(|i| i.time) > t {
                 self.to_grid();
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         // Test hook: GRAINEO_SET_MONO="0@1.5,1@6,mode=Vivid@7" sets "Treatment" (colour 0 / black & white 1) or the
         // Sigma colour mode of the open photo the given seconds after it is shown (outdated intermediate images after a
-        // change, see `spp_accept.rs`); `nr=0.75@8` sets both noise sliders, `ev=0.5@9` adds exposure (`preview_hold.rs`)
-        if let (Ok(spec), Some(i)) = (crate::env::var("GRAINEO_SET_MONO"), self.current.as_ref().map(|c| c.index).filter(|_| self.loading.is_none())) {
+        // change, see `spp_accept.rs`); `nr=0.75@8` sets both noise sliders, `ev=0.5@9` adds exposure (`preview_hold.rs`);
+        // for latency measurements (`GRAINEO_EDIT_LOG=1`): `evset=0.3` sets exposure, `mix=4:1:0.5` a colour mixer point
+        // (range, property, value), `clarity=`, `vibrance=` (−1 … 1) and `teq=` (tone equalizer "Ausgleich", EV)
+        if let (Ok(spec), Some(i)) = (engine::env::var("GRAINEO_SET_MONO"), self.current.as_ref().map(|c| c.index).filter(|_| self.loading.is_none())) {
             static STEP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let steps: Vec<(String, f64)> = spec.split(',').filter_map(|p| p.rsplit_once('@').and_then(|(m, t)| Some((m.trim().to_string(), t.trim().parse().ok()?)))).collect();
             let n = STEP.load(std::sync::atomic::Ordering::Relaxed);
@@ -623,13 +625,30 @@ impl App {
                         (s.nr_luma, s.nr_chroma) = (v, v);
                     } else if let Some(v) = what.strip_prefix("ev=").and_then(|v| v.parse::<f64>().ok()) {
                         s.exposure += v;
+                    } else if let Some(v) = what.strip_prefix("evset=").and_then(|v| v.parse::<f64>().ok()) {
+                        s.exposure = v;
+                    } else if let Some(m) = what.strip_prefix("mix=") {
+                        // colour mixer point `<range 0…7>:<property 0…2>:<value −1…1>`, as dragging a point of the band
+                        let p: Vec<&str> = m.split(':').collect();
+                        if let [n, t, v] = p[..] {
+                            if let (Ok(n), Ok(t), Ok(v)) = (n.parse::<usize>(), t.parse::<usize>(), v.parse::<f32>()) {
+                                s.hsl[n.min(7)][t.min(2)] = v.clamp(-1.0, 1.0);
+                            }
+                        }
+                    } else if let Some(v) = what.strip_prefix("clarity=").and_then(|v| v.parse::<f32>().ok()) {
+                        s.clarity = v;
+                    } else if let Some(v) = what.strip_prefix("vibrance=").and_then(|v| v.parse::<f32>().ok()) {
+                        s.vibrance = v;
+                    } else if let Some(v) = what.strip_prefix("teq=").and_then(|v| v.parse::<f32>().ok()) {
+                        // tone equalizer: main slider "Ausgleich" in EV
+                        s.tone_eq.amount = v;
                     } else {
                         match what.strip_prefix("mode=") {
                             Some(m) => s.color_mode = Some(m.to_string()),
                             None => s.monochrome = what == "1",
                         }
                     }
-                    crate::log(&format!("test: treatment {} colour mode {:?} after {since:.2} s", if s.monochrome { "black & white" } else { "colour" }, s.color_mode));
+                    engine::log(&format!("test: treatment {} colour mode {:?} after {since:.2} s", if s.monochrome { "black & white" } else { "colour" }, s.color_mode));
                     STEP.store(n + 1, std::sync::atomic::Ordering::Relaxed);
                 }
                 ctx.request_repaint_after(std::time::Duration::from_millis(20));
@@ -638,7 +657,7 @@ impl App {
         // Test hook: GRAINEO_SET_HDR=<stops> switches HDR on with this "Leuchtkraft" 2 s after opening (zoom tests of
         // the EDR display without merging a bracket first; only with GRAINEO_DATA_DIR)
         static HDR_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if let Some(stops) = crate::env::var("GRAINEO_SET_HDR").ok().and_then(|v| v.parse::<f32>().ok()).filter(|_| crate::env::var_os("GRAINEO_DATA_DIR").is_some()) {
+        if let Some(stops) = engine::env::var("GRAINEO_SET_HDR").ok().and_then(|v| v.parse::<f32>().ok()).filter(|_| engine::env::var_os("GRAINEO_DATA_DIR").is_some()) {
             if !HDR_DONE.load(std::sync::atomic::Ordering::Relaxed) && self.loading.is_none() {
                 if let Some(i) = self.current.as_ref().map(|c| c.index) {
                     if ctx.input(|i| i.time) - self.shown_at > 2.0 {
@@ -646,7 +665,7 @@ impl App {
                         s.hdr.on = Some(true);
                         s.hdr.headroom = stops;
                         HDR_DONE.store(true, std::sync::atomic::Ordering::Relaxed);
-                        crate::log(&format!("test: HDR on, headroom {stops}"));
+                        engine::log(&format!("test: HDR on, headroom {stops}"));
                     } else {
                         ctx.request_repaint_after(std::time::Duration::from_millis(200));
                     }
@@ -656,7 +675,7 @@ impl App {
         // Test hook: GRAINEO_SET_HL=segments switches the highlight reconstruction to "large areas" 2 s after opening
         // (before/after screenshots; only with GRAINEO_DATA_DIR)
         static HL_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if crate::env::var("GRAINEO_SET_HL").as_deref() == Ok("segments") && crate::env::var_os("GRAINEO_DATA_DIR").is_some() && !HL_DONE.load(std::sync::atomic::Ordering::Relaxed) && self.loading.is_none() {
+        if engine::env::var("GRAINEO_SET_HL").as_deref() == Ok("segments") && engine::env::var_os("GRAINEO_DATA_DIR").is_some() && !HL_DONE.load(std::sync::atomic::Ordering::Relaxed) && self.loading.is_none() {
             if let Some(i) = self.current.as_ref().map(|c| c.index) {
                 if ctx.input(|i| i.time) - self.shown_at > 2.0 {
                     self.entries[i].settings.raw.highlight_recovery = develop::HighlightRecovery::Segments;
@@ -667,7 +686,7 @@ impl App {
             }
         }
         static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        let Some(ev) = crate::env::var("GRAINEO_SET_EV").ok().and_then(|v| v.parse::<f64>().ok()) else { return };
+        let Some(ev) = engine::env::var("GRAINEO_SET_EV").ok().and_then(|v| v.parse::<f64>().ok()) else { return };
         if DONE.load(std::sync::atomic::Ordering::Relaxed) || self.loading.is_some() {
             return;
         }
@@ -710,7 +729,7 @@ impl App {
 
     pub(crate) fn show_in_folder(&mut self) {
         if let Some(b) = self.active_entry().and_then(|i| self.entries.get(i)).map(|e| e.image) {
-            self.show_left = true;
+            self.set_left_open(true);
             self.lib.show_folder(b);
         }
     }
@@ -865,8 +884,8 @@ impl App {
                 }
                 library_ui::Action::PasteSettings => self.paste_settings(),
                 library_ui::Action::Auto(m) => {
-                    let autos = crate::hist_block::Auto::ALL.into_iter().enumerate().filter(|(i, _)| m & (1 << i) != 0).map(|(_, a)| a).collect();
-                    let now = self.worker.ctx().input(|i| i.time);
+                    let autos = engine::auto::Auto::ALL.into_iter().enumerate().filter(|(i, _)| m & (1 << i) != 0).map(|(_, a)| a).collect();
+                    let now = self.egui_ctx.input(|i| i.time);
                     self.run_auto_library(autos, now);
                 }
                 library_ui::Action::UpdateProcess => self.update_process_selection(),
@@ -875,23 +894,23 @@ impl App {
                     if !self.in_grid() {
                         self.to_grid();
                     }
-                    self.show_left = true;
+                    self.set_left_open(true);
                     self.lib.show_folder(image);
                 }
                 // import with a preset: previews in the background, with their own key (a multi-edit does not cancel them)
-                library_ui::Action::Redevelop(images) => self.worker.send(crate::jobs::Job::Thumbnails { images: images.into_iter().map(|(i, f, p, s)| (i, f, p, s, None)).collect(), key: 1, valid: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)), large: true }),
+                library_ui::Action::Redevelop(images) => self.worker.send(engine::jobs::Job::Thumbnails { images: images.into_iter().map(|(i, f, p, s)| (i, f, p, s, None)).collect(), latest: engine::live::Latest::new(1, engine::live::Counter::new(1)), large: true }),
             }
         }
     }
 }
 
 /// Log (GRAINEO_LOG): which path is shown for the active image – only on change.
-fn log_path(name: &str, kind: Option<crate::image_kind::ImageKind>, pipeline: &str, loaded: bool) {
+fn log_path(name: &str, kind: Option<engine::image_kind::ImageKind>, pipeline: &str, loaded: bool) {
     static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-    let t = crate::trf!("{name}: {a} → Regler {route}{b}", name = name, a = kind.map_or("–", |a| a.name()), route = pipeline, b = if loaded { "" } else { crate::tr(" (lädt, gesperrt)") });
+    let t = crate::trf!("{name}: {a} → Regler {route}{b}", name = name, a = kind.map_or("–", |a| crate::tr(a.name_key())), route = pipeline, b = if loaded { "" } else { crate::tr(" (lädt, gesperrt)") });
     let mut z = LAST.lock().unwrap();
     if *z != t {
-        crate::log(&format!("edit: {t}"));
+        engine::log(&format!("edit: {t}"));
         *z = t;
     }
 }
@@ -903,7 +922,7 @@ mod tests {
 
     #[test]
     fn double_click_in_grid_keeps_selected_tool() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let _app_lock = crate::ui_test::app_lock();

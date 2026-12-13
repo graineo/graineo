@@ -2,7 +2,7 @@
 //! `cargo run --release -p develop --features spp-gpu --example spp_cache_bench -- FILE.X3F`
 //! Preferably with `GRAINEO_CACHE_DIR=<tmp>` and `GRAINEO_LOG=1`.
 use std::sync::atomic::AtomicBool;
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 fn fnv(d: &[f32]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
@@ -32,7 +32,7 @@ fn main() {
     println!("cache miss: {:.0?}  hash {:016x}", t.elapsed(), fnv(&c.data));
     let mut last = (0, 0);
     for _ in 0..200 {
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(100));
         let s = develop::diskcache::stats();
         if s.0 > 0 && s == last {
             break;

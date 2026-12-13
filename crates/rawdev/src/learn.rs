@@ -22,8 +22,6 @@ use raw::looks::Look;
 
 use crate::doc::RawDoc;
 
-/// Folder of the learned looks below the data folder.
-pub const DIR: &str = library::backup::LOOKS_DIR;
 const STATE: &str = "learned.json";
 /// Folder (per camera) of replaced or reset looks.
 const REPLACED: &str = "replaced";
@@ -33,7 +31,7 @@ pub fn dir() -> PathBuf {
     if let Some(d) = DIR_OVERRIDE.lock().unwrap().clone() {
         return d;
     }
-    library::data_dir().join(DIR)
+    crate::host::get().looks_dir()
 }
 
 static DIR_OVERRIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -74,7 +72,7 @@ fn state_path() -> PathBuf {
 /// count as "nothing switched on": the state is taken from the look files that are there (switched on, full
 /// strength, as after installing); the broken file itself is kept (see [`write_state`]).
 pub fn read_state() -> State {
-    match std::fs::read_to_string(state_path()) {
+    match sysdirs::vfs::read_to_string(state_path()) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::default(),
         Err(e) => {
             eprintln!("learned looks: {} unreadable ({e}), taken from the look files", state_path().display());
@@ -110,12 +108,12 @@ fn parse_state(t: &str) -> Option<State> {
 /// switched on at full strength, its previews due.
 fn recovered_state() -> State {
     let mut looks = Vec::new();
-    for cam in std::fs::read_dir(dir()).into_iter().flatten().flatten() {
+    for cam in sysdirs::vfs::read_dir(dir()).into_iter().flatten().flatten() {
         let Some(camera) = cam.file_name().to_str().map(str::to_string) else { continue };
         if !cam.path().is_dir() {
             continue;
         }
-        for f in std::fs::read_dir(cam.path()).into_iter().flatten().flatten() {
+        for f in sysdirs::vfs::read_dir(cam.path()).into_iter().flatten().flatten() {
             let p = f.path();
             if p.extension().and_then(|e| e.to_str()) != Some("x3look") {
                 continue;
@@ -131,7 +129,7 @@ fn recovered_state() -> State {
     }
     looks.sort_by(|a, b| a.key.cmp(&b.key));
     let stale = looks.iter().map(|e| e.key.clone()).collect();
-    let revision = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let revision = sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     State { revision, looks, stale }
 }
 
@@ -143,29 +141,29 @@ fn installed_by_app(meta: &str) -> bool {
 
 fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
     let parent = path.parent().ok_or("no folder")?;
-    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-    std::fs::write(&tmp, data).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    sysdirs::vfs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let tmp = path.with_extension(format!("tmp-{}", sysdirs::process::id()));
+    sysdirs::vfs::write(&tmp, data).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    sysdirs::vfs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Write the state. A state file that cannot be read or parsed is moved aside first (`learned-broken-<time>.json`,
 /// kept), never written over.
 fn write_state(s: &State) -> Result<(), String> {
     let path = state_path();
-    let broken = match std::fs::read_to_string(&path) {
+    let broken = match sysdirs::vfs::read_to_string(&path) {
         Ok(t) => parse_state(&t).is_none(),
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     };
     if broken {
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let stamp = sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let mut aside = dir().join(format!("learned-broken-{stamp}.json"));
         let mut nr = 1;
         while aside.exists() {
             nr += 1;
             aside = dir().join(format!("learned-broken-{stamp}-{nr}.json"));
         }
-        std::fs::rename(&path, &aside).map_err(|e| format!("{}: {e}", path.display()))?;
+        sysdirs::vfs::rename(&path, &aside).map_err(|e| format!("{}: {e}", path.display()))?;
         eprintln!("learned looks: damaged {} kept as {}", path.display(), aside.display());
     }
     let v = serde_json::json!({
@@ -216,16 +214,16 @@ fn move_to_replaced(path: &Path) -> Result<(), String> {
         return Ok(());
     }
     let dir = path.parent().ok_or("no folder")?.join(REPLACED);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    sysdirs::vfs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let stamp = sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let mut target = dir.join(format!("{stem}-{stamp}.x3look"));
     let mut nr = 1;
     while target.exists() {
         nr += 1;
         target = dir.join(format!("{stem}-{stamp}-{nr}.x3look"));
     }
-    std::fs::rename(path, &target).map_err(|e| format!("{}: {e}", target.display()))
+    sysdirs::vfs::rename(path, &target).map_err(|e| format!("{}: {e}", target.display()))
 }
 
 /// Make `look` the learned look of `key`: written next to the others (an older one goes to `replaced/`), switched on
@@ -415,7 +413,8 @@ impl Scanned {
 /// `true` when unsure (the look-ups of [`camera_jpeg`] decide, so the result is the same as without the listing).
 fn jpeg_possible(raw: &Path) -> bool {
     use std::collections::HashSet;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+use sysdirs::clock::Instant;
     /// a listing counts this long (new photos copied into the folder meanwhile are seen after it)
     const FRESH: Duration = Duration::from_secs(60);
     type Listings = HashMap<PathBuf, (Instant, Option<Arc<HashSet<String>>>)>;
@@ -433,7 +432,7 @@ fn jpeg_possible(raw: &Path) -> bool {
         Some(l) => l,
         None => {
             raw::picture_style::simulate_io(0);
-            let l = std::fs::read_dir(dir).ok().map(|rd| Arc::new(rd.flatten().map(|e| e.file_name().to_string_lossy().to_lowercase()).collect::<HashSet<String>>()));
+            let l = sysdirs::vfs::read_dir(dir).ok().map(|rd| Arc::new(rd.flatten().map(|e| e.file_name().to_string_lossy().to_lowercase()).collect::<HashSet<String>>()));
             let mut g = LISTINGS.lock().unwrap_or_else(|e| e.into_inner());
             let m = g.get_or_insert_with(HashMap::new);
             if m.len() > 4096 {
@@ -482,7 +481,7 @@ fn scan_from(c: &Candidate, ps: &raw::picture_style::PictureStyle, listing: bool
 const ADAPTIVE: [&str; 6] = ["DR Auto", "Auto Lighting Optimizer", "DRO", "Highlight correction", "Shadow correction", "Auto"];
 
 fn scan_cache_path() -> Option<PathBuf> {
-    Some(sysdirs::app_cache_dir(library::APP)?.join("learn-look-scan.tsv"))
+    Some(sysdirs::app_cache_dir(sysdirs::APP)?.join("learn-look-scan.tsv"))
 }
 
 /// Picture styles read before, kept in the app's cache folder (`learn-look-scan.tsv`: path, size, modification time
@@ -509,7 +508,7 @@ impl ScanCache {
     /// The cache file (empty when there is none).
     pub fn load() -> Self {
         let mut c = ScanCache::default();
-        if let Some(t) = scan_cache_path().and_then(|p| std::fs::read_to_string(p).ok()) {
+        if let Some(t) = scan_cache_path().and_then(|p| sysdirs::vfs::read_to_string(p).ok()) {
             Self::parse(&t, &mut c.map);
         }
         c
@@ -547,7 +546,7 @@ impl ScanCache {
         }
         let Some(p) = scan_cache_path() else { return };
         let mut all = HashMap::new();
-        if let Ok(t) = std::fs::read_to_string(&p) {
+        if let Ok(t) = sysdirs::vfs::read_to_string(&p) {
             Self::parse(&t, &mut all);
         }
         for k in self.fresh.drain(..) {
@@ -567,7 +566,7 @@ impl ScanCache {
             out.push_str(&format!("{k}\t{a}\t{b}\t{r}\n"));
         }
         if let Some(d) = p.parent() {
-            let _ = std::fs::create_dir_all(d);
+            let _ = sysdirs::vfs::create_dir_all(d);
         }
         let _ = write_atomic(&p, out.as_bytes());
     }
@@ -575,9 +574,9 @@ impl ScanCache {
 
 /// Size and modification time (seconds) of a file.
 fn stamp(p: &Path) -> Option<(u64, u64)> {
-    let m = std::fs::metadata(p).ok()?;
+    let m = sysdirs::vfs::metadata(p).ok()?;
     raw::picture_style::simulate_io(0);
-    Some((m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())))
+    Some((m.len(), m.modified().ok().and_then(|t| t.duration_since(sysdirs::clock::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())))
 }
 
 /// Result line of the cache for a read file.
@@ -631,7 +630,7 @@ pub fn scan_all(cands: &[Candidate], threads: usize, keep_going: &(dyn Fn() -> b
     let done = AtomicUsize::new(0);
     let results: Vec<Mutex<Option<Option<Scanned>>>> = (0..cands.len()).map(|_| Mutex::new(None)).collect();
     progress(0, cands.len());
-    std::thread::scope(|s| {
+    sysdirs::thread::scope(|s| {
         for _ in 0..threads.clamp(1, 16) {
             s.spawn(|| loop {
                 if !keep_going() {
@@ -1119,7 +1118,7 @@ pub fn versions(key: &str) -> Vec<Version> {
     let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     let dir = path.parent().map(|p| p.join(REPLACED));
     let mut old: Vec<Version> = dir
-        .and_then(|d| std::fs::read_dir(d).ok())
+        .and_then(|d| sysdirs::vfs::read_dir(d).ok())
         .into_iter()
         .flatten()
         .flatten()
@@ -1153,7 +1152,7 @@ pub fn restore(key: &str, path: &Path) -> Result<(), String> {
     {
         let _g = WRITE.lock().unwrap();
         move_to_replaced(&target)?;
-        std::fs::rename(path, &target).map_err(|e| format!("{}: {e}", target.display()))?;
+        sysdirs::vfs::rename(path, &target).map_err(|e| format!("{}: {e}", target.display()))?;
     }
     change(key, |s| {
         s.looks.retain(|e| e.key != key);
@@ -1202,12 +1201,12 @@ pub fn read_shared(path: &Path, key: Option<&str>) -> Result<(String, Look), Str
     let cube = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("cube"));
     // a 65³ `.cube` has about 9 MB, an `.x3look` at most 1.7 MB: larger files are not read at all
     let limit: u64 = if cube { 32 << 20 } else { 4 << 20 };
-    let size = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.len();
+    let size = sysdirs::vfs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.len();
     if size > limit {
         return Err(format!("{}: file too large for a look ({} MB)", path.display(), size >> 20));
     }
     let (name, meta, n, d) = if cube {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = sysdirs::vfs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let meta = text.lines().find_map(|l| l.trim_start_matches('#').trim_start().strip_prefix(CUBE_META).map(str::to_string)).unwrap_or_else(|| serde_json::json!({"origin": learn_look::ORIGIN_BASE}).to_string());
         if meta.len() > raw::looks::MAX_META {
             return Err(format!("look metadata too large ({} bytes)", meta.len()));
@@ -1258,26 +1257,26 @@ pub(crate) mod tests {
     #[test]
     fn read_errors_are_not_cached_as_no_style() {
         use std::os::unix::fs::PermissionsExt;
-        let d = std::env::temp_dir().join(format!("graineo-learn-scan-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        let d = sysdirs::temp_dir().join(format!("graineo-learn-scan-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&d);
+        sysdirs::vfs::create_dir_all(&d).unwrap();
         let cand = |p: &Path| Candidate { path: p.to_path_buf(), day: String::new(), folder: String::new(), camera: String::new(), thumb: None };
         let locked = d.join("IMG_0001.CR3");
-        std::fs::write(&locked, b"not a raw file").unwrap();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        sysdirs::vfs::write(&locked, b"not a raw file").unwrap();
+        sysdirs::vfs::set_permissions(&locked, sysdirs::vfs::Permissions::from_mode(0o000)).unwrap();
         // root may read anyway: then there is nothing to test
-        if std::fs::File::open(&locked).is_err() {
+        if sysdirs::vfs::File::open(&locked).is_err() {
             let cache = Mutex::new(ScanCache::default());
             assert!(matches!(scan_cached(&cand(&locked), &cache), Some(None)));
             assert!(cache.lock().unwrap().map.is_empty(), "a read error was noted as no style");
         }
         let plain = d.join("IMG_0002.CR3");
-        std::fs::write(&plain, b"not a raw file").unwrap();
+        sysdirs::vfs::write(&plain, b"not a raw file").unwrap();
         let cache = Mutex::new(ScanCache::default());
         assert!(matches!(scan_cached(&cand(&plain), &cache), Some(None)));
         assert_eq!(cache.lock().unwrap().map.len(), 1);
-        let _ = std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600));
-        let _ = std::fs::remove_dir_all(&d);
+        let _ = sysdirs::vfs::set_permissions(&locked, sysdirs::vfs::Permissions::from_mode(0o600));
+        let _ = sysdirs::vfs::remove_dir_all(&d);
     }
 
     /// The folder of the learned looks is global: the tests take turns.
@@ -1286,8 +1285,8 @@ pub(crate) mod tests {
     #[test]
     fn install_switch_reset_keep_files() {
         let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let d = std::env::temp_dir().join(format!("graineo-learn-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = sysdirs::temp_dir().join(format!("graineo-learn-test-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&d);
         set_dir(Some(d.clone()));
         let n = 3;
         let look = Look::from_table("cam/std", r#"{"learned":true,"interpolation":"tetrahedral"}"#, n, vec![[0.01, 0.0, -0.01]; n * n * n]).unwrap();
@@ -1302,18 +1301,18 @@ pub(crate) mod tests {
         assert!(active("cam/std").is_none());
         // a second install moves the first file aside, nothing is deleted
         install("cam/std", &look).unwrap();
-        assert_eq!(std::fs::read_dir(d.join("cam").join(REPLACED)).unwrap().count(), 1);
+        assert_eq!(sysdirs::vfs::read_dir(d.join("cam").join(REPLACED)).unwrap().count(), 1);
         let (stale, rev) = stale();
         assert_eq!(stale, ["cam/std"]);
         mark_fresh(&stale, rev);
         assert!(super::stale().0.is_empty());
         reset("cam/std").unwrap();
         assert!(active("cam/std").is_none() && !look_path("cam/std").exists());
-        assert_eq!(std::fs::read_dir(d.join("cam").join(REPLACED)).unwrap().count(), 2);
+        assert_eq!(sysdirs::vfs::read_dir(d.join("cam").join(REPLACED)).unwrap().count(), 2);
         let cube = d.join("x.cube");
         assert!(export_cube("cam/std", &cube).is_err());
         set_dir(None);
-        let _ = std::fs::remove_dir_all(&d);
+        let _ = sysdirs::vfs::remove_dir_all(&d);
     }
 
     /// A damaged `learned.json` neither switches every look off nor is written over: the looks on disk stay active,
@@ -1321,36 +1320,36 @@ pub(crate) mod tests {
     #[test]
     fn damaged_state_file_is_kept_and_looks_stay_on() {
         let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let d = std::env::temp_dir().join(format!("graineo-learn-broken-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = sysdirs::temp_dir().join(format!("graineo-learn-broken-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&d);
         set_dir(Some(d.clone()));
         let n = 3;
         let look = Look::from_table("cam/std", r#"{"learned":true}"#, n, vec![[0.01, 0.0, -0.01]; n * n * n]).unwrap();
         install("cam/std", &look).unwrap();
         install("cam/vivid", &look).unwrap();
         set("cam/vivid", true, 0.5).unwrap();
-        std::fs::write(d.join(STATE), b"{\"looks\": [ {\"key\": \"cam/std\", \"ena").unwrap();
+        sysdirs::vfs::write(d.join(STATE), b"{\"looks\": [ {\"key\": \"cam/std\", \"ena").unwrap();
         reload();
         assert!(active("cam/std").is_some() && active("cam/vivid").is_some(), "still on");
         // the next change keeps the damaged file and writes a whole one
         set("cam/vivid", true, 0.3).unwrap();
-        let kept: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("learned-broken-")).collect();
+        let kept: Vec<_> = sysdirs::vfs::read_dir(&d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("learned-broken-")).collect();
         assert_eq!(kept.len(), 1);
-        assert!(std::fs::read_to_string(kept[0].path()).unwrap().contains("\"ena"));
+        assert!(sysdirs::vfs::read_to_string(kept[0].path()).unwrap().contains("\"ena"));
         let s = read_state();
         assert_eq!(s.looks.iter().map(|e| (e.key.as_str(), e.amount)).collect::<Vec<_>>(), [("cam/std", 1.0), ("cam/vivid", 0.3)]);
         // keys that would leave the folder are never taken from the file
-        std::fs::write(d.join(STATE), br#"{"revision": 3, "looks": [{"key": "../x"}, {"key": "cam/.."}, {"key": "cam/std"}]}"#).unwrap();
+        sysdirs::vfs::write(d.join(STATE), br#"{"revision": 3, "looks": [{"key": "../x"}, {"key": "cam/.."}, {"key": "cam/std"}]}"#).unwrap();
         assert_eq!(read_state().looks.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), ["cam/std"]);
         set_dir(None);
-        let _ = std::fs::remove_dir_all(&d);
+        let _ = sysdirs::vfs::remove_dir_all(&d);
     }
 
     #[test]
     fn versions_restore_and_sharing_keep_every_file() {
         let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let d = std::env::temp_dir().join(format!("graineo-learn-versions-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = sysdirs::temp_dir().join(format!("graineo-learn-versions-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&d);
         set_dir(Some(d.clone()));
         let n = 3;
         let meta = |m: f32| format!(r#"{{"learned":true,"origin":"checked","photos":30,"check_days_list":["2026-01-02"],"interpolation":"tetrahedral","fit":{{"check":{{"current":[2,3,2,3],"learned":[1,2,{m},2]}}}}}}"#);
@@ -1379,7 +1378,7 @@ pub(crate) mod tests {
         for ext in ["x3look", "cube"] {
             let f = d.join(format!("shared.{ext}"));
             export(&look, &f).unwrap();
-            let text = String::from_utf8_lossy(&std::fs::read(&f).unwrap()).to_string();
+            let text = String::from_utf8_lossy(&sysdirs::vfs::read(&f).unwrap()).to_string();
             assert!(!text.contains("2026-01-02"), "{ext}");
             let (key, back) = read_shared(&f, if ext == "cube" { Some("other/std") } else { None }).unwrap();
             assert_eq!(key, if ext == "cube" { "other/std" } else { "cam/std" });
@@ -1394,7 +1393,7 @@ pub(crate) mod tests {
         // a foreign .cube without our metadata is a basis without measurement and needs a camera and style
         let plain = d.join("plain.cube");
         let identity = Look::from_table("x/y", "{}", 17, vec![[0.0; 3]; 17 * 17 * 17]).unwrap();
-        std::fs::write(&plain, identity.cube_text("plain", 1.0).unwrap()).unwrap();
+        sysdirs::vfs::write(&plain, identity.cube_text("plain", 1.0).unwrap()).unwrap();
         assert!(read_shared(&plain, None).is_err());
         let (_, l) = read_shared(&plain, Some("cam/std")).unwrap();
         assert_eq!(learn_look::provenance(&l.meta).origin, learn_look::Origin::Base);
@@ -1409,24 +1408,24 @@ pub(crate) mod tests {
             assert!(install(key, &look).is_err(), "{key}");
         }
         // a shared .cube with oversized metadata is refused, and nothing is installed or switched on
-        let before = std::fs::read(look_path("cam/std")).ok();
+        let before = sysdirs::vfs::read(look_path("cam/std")).ok();
         let evil = d.join("evil.cube");
         let text = identity.cube_text("evil", 1.0).unwrap();
         let (head, rest) = text.split_once('\n').unwrap();
         let pad = "A".repeat(70_000);
-        std::fs::write(&evil, format!("{head}\n# {CUBE_META}{{\"source\":{{\"name\":\"x\",\"pad\":\"{pad}\"}}}}\n{rest}")).unwrap();
+        sysdirs::vfs::write(&evil, format!("{head}\n# {CUBE_META}{{\"source\":{{\"name\":\"x\",\"pad\":\"{pad}\"}}}}\n{rest}")).unwrap();
         assert!(read_shared(&evil, Some("cam/std")).unwrap_err().contains("too large"));
-        assert_eq!(std::fs::read(look_path("cam/std")).ok(), before);
+        assert_eq!(sysdirs::vfs::read(look_path("cam/std")).ok(), before);
         // files far too large for a look are not read at all
         let big = d.join("big.x3look");
-        std::fs::write(&big, vec![0u8; 5 << 20]).unwrap();
+        sysdirs::vfs::write(&big, vec![0u8; 5 << 20]).unwrap();
         assert!(read_shared(&big, None).unwrap_err().contains("too large"));
         // a look that cannot be written correctly is never installed (the one in use stays)
         let mut bad = Look::from_table("cam/std", "{}", n, vec![[0.0; 3]; n * n * n]).unwrap();
         bad.meta = "x".repeat(70_000);
         assert!(install("cam/std", &bad).is_err());
-        assert_eq!(std::fs::read(look_path("cam/std")).ok(), before);
+        assert_eq!(sysdirs::vfs::read(look_path("cam/std")).ok(), before);
         set_dir(None);
-        let _ = std::fs::remove_dir_all(&d);
+        let _ = sysdirs::vfs::remove_dir_all(&d);
     }
 }

@@ -165,7 +165,7 @@ pub fn read(x3f: &X3fFile) -> Option<SppAdjustments> {
 /// Like [`read`], but reads only file header, directory, `SPPA` and possibly `PROP` (a few KB)
 /// instead of the whole file; fast enough for every folder change.
 pub fn read_path(path: impl AsRef<Path>) -> Option<SppAdjustments> {
-    let mut f = std::fs::File::open(path).ok()?;
+    let mut f = sysdirs::vfs::File::open(path).ok()?;
     let size = f.metadata().ok()?.len();
     let mut read_at = |off: u64, len: usize| -> Option<Vec<u8>> {
         if off.checked_add(len as u64)? > size {

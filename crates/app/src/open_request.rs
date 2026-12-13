@@ -34,11 +34,17 @@ pub fn classify(p: &Path) -> Opened {
 /// Find out in the background what `p` is; the window is woken when the answer is there.
 pub fn start(p: PathBuf, ctx: &egui::Context) {
     let ctx = ctx.clone();
-    let _ = std::thread::Builder::new().name("open-request".into()).spawn(move || {
+    let _ = sysdirs::thread::Builder::new().name("open-request".into()).spawn(move || {
         let o = classify(&p);
         READY.lock().unwrap_or_else(|e| e.into_inner()).push(o);
         ctx.request_repaint();
     });
+}
+
+/// An answer known without asking the file system (the browser page chose a folder).
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+pub fn push(o: Opened) {
+    READY.lock().unwrap_or_else(|e| e.into_inner()).push(o);
 }
 
 /// Answers that came in since the last frame.
@@ -49,17 +55,18 @@ pub fn take() -> Vec<Opened> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+use sysdirs::clock::Instant;
 
     #[test]
     fn classifies_in_the_background() {
         // the answers wait in one list for the whole process: an app test running meanwhile would take this answer
         // and open the photo (its view jumps to the library, this test gets nothing)
         let _app_lock = crate::ui_test::app_lock();
-        let d = std::env::temp_dir().join(format!("{}open-{}", crate::test_delay::SLOW_MARK, std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+        let d = sysdirs::temp_dir().join(format!("{}open-{}", crate::test_delay::SLOW_MARK, sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&d).unwrap();
         let f = d.join("a.jpg");
-        std::fs::write(&f, b"x").unwrap();
+        sysdirs::vfs::write(&f, b"x").unwrap();
         assert_eq!(classify(&d), Opened::Folder(d.clone()));
         assert_eq!(classify(&f), Opened::Photo(d.clone(), f.clone()));
         assert_eq!(classify(&d.join("nope.jpg")), Opened::Missing(d.join("nope.jpg")));
@@ -70,9 +77,9 @@ mod tests {
         let mut got = Vec::new();
         while got.is_empty() && t.elapsed() < Duration::from_secs(10) {
             got.extend(take().into_iter().filter(|o| matches!(o, Opened::Photo(_, p) if p == &f)));
-            std::thread::sleep(Duration::from_millis(20));
+            sysdirs::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(got, vec![Opened::Photo(d.clone(), f)]);
-        let _ = std::fs::remove_dir_all(&d);
+        let _ = sysdirs::vfs::remove_dir_all(&d);
     }
 }

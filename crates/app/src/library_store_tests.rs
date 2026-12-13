@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use develop::Settings;
 use library::xmp;
 
-use crate::sidecar::{Flag, Meta};
+use engine::meta::{Flag, Meta};
 
 fn hash(img: &image::RgbImage) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -45,7 +45,7 @@ impl Drop for OwnDb {
 }
 
 fn raw_dir() -> PathBuf {
-    crate::env::var_os("GRAINEO_TEST_RAW_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testbilder/signature-edits"))
+    engine::env::var_os("GRAINEO_TEST_RAW_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testbilder/signature-edits"))
 }
 
 struct Photo {
@@ -82,16 +82,16 @@ fn library_develops_the_same_as_the_sidecars_did() {
     // (GRAINEO_LIBRARY_DB is process-wide: the window tests under the app lock must not see this library)
     let _app = crate::ui_test::app_lock();
     let _own = OWN_LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = std::env::temp_dir().join(format!("graineo-store-test-{}-{}", std::process::id(), library::now()));
+    let dir = sysdirs::temp_dir().join(format!("graineo-store-test-{}-{}", sysdirs::process::id(), library::now()));
     let photos = dir.join("Fotos");
-    std::fs::create_dir_all(&photos).unwrap();
+    sysdirs::vfs::create_dir_all(&photos).unwrap();
     let lib = dir.join("library.sqlite");
     let _db = OwnDb::point_at(&lib);
 
     let a = Photo { path: photos.join("A.dng"), xmp: photos.join("A.xmp") };
     let b = Photo { path: photos.join("B.dng"), xmp: photos.join("B.xmp") };
-    std::fs::copy(&a_src, &a.path).unwrap();
-    std::fs::copy(&b_src, &b.path).unwrap();
+    sysdirs::vfs::copy(&a_src, &a.path).unwrap();
+    sysdirs::vfs::copy(&b_src, &b.path).unwrap();
     // sidecars as graineo up to 0.83 wrote them: rating, keywords, a copy with own settings and Lightroom data,
     // own settings (A), Lightroom handover (A and B; B without own settings develops from it)
     let own = Settings { exposure: 0.4, contrast: 12.0, ..Settings::default() };
@@ -102,7 +102,7 @@ fn library_develops_the_same_as_the_sidecars_did() {
     let lr = |name: &str| xmp::Lightroom { develop: Some("s = { Exposure2012 = 0.35,\nContrast2012 = 20,\nHasCrop = true,\nCropLeft = 0.1,\nCropRight = 0.9,\nCropTop = 0.05,\nCropBottom = 0.95 }".into()), orientation: Some("AB".into()), edited: true, file: Some(name.into()) };
     xmp::write_lightroom(&a.xmp, &lr("A.dng"), None).unwrap();
     xmp::write_lightroom(&b.xmp, &lr("B.dng"), None).unwrap();
-    let sidecar_a = std::fs::read_to_string(&a.xmp).unwrap();
+    let sidecar_a = sysdirs::vfs::read_to_string(&a.xmp).unwrap();
 
     // before: the photos are not in the library – everything from the sidecars. (The library file itself is made
     // here: a helper thread another test left running may open the library of the moment and so create it empty.)
@@ -119,9 +119,9 @@ fn library_develops_the_same_as_the_sidecars_did() {
     assert_eq!(library::sidecar_import::unread_count(&db.conn), 0);
     // the sidecars go away: from now on everything comes from the library
     let away = dir.join("weg");
-    std::fs::create_dir_all(&away).unwrap();
-    std::fs::rename(&a.xmp, away.join("A.xmp")).unwrap();
-    std::fs::rename(&b.xmp, away.join("B.xmp")).unwrap();
+    sysdirs::vfs::create_dir_all(&away).unwrap();
+    sysdirs::vfs::rename(&a.xmp, away.join("A.xmp")).unwrap();
+    sysdirs::vfs::rename(&b.xmp, away.join("B.xmp")).unwrap();
     assert!(library::store::locate(&a.path).is_some_and(|(_, read)| read));
     let a_after = state(&a, true);
     let b_after = state(&b, false);
@@ -139,7 +139,7 @@ fn library_develops_the_same_as_the_sidecars_did() {
     assert_eq!((s.exposure, m.rating), (0.9, 5));
 
     // writing sidecars on: the sidecar carries the same fields as the one written before
-    std::fs::rename(away.join("A.xmp"), &a.xmp).unwrap();
+    sysdirs::vfs::rename(away.join("A.xmp"), &a.xmp).unwrap();
     let file_a = library::store::locate(&a.path).unwrap().0;
     assert!(library::store::write_sidecar_from_library(&db, file_a, true).unwrap());
     let old_values = xmp::read_text(&sidecar_a).unwrap();
@@ -154,7 +154,7 @@ fn library_develops_the_same_as_the_sidecars_did() {
     assert!(!library::store::write_sidecar_from_library(&db, file_a, true).unwrap());
 
     drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = sysdirs::vfs::remove_dir_all(&dir);
 }
 
 /// A development of a newer version (unknown mask field: not readable as `Settings` here) in the library is never
@@ -165,9 +165,9 @@ fn library_keeps_a_development_of_a_newer_version() {
     // (GRAINEO_LIBRARY_DB is process-wide: the window tests under the app lock must not see this library)
     let _app = crate::ui_test::app_lock();
     let _own = OWN_LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = std::env::temp_dir().join(format!("graineo-newer-lib-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let dir = sysdirs::temp_dir().join(format!("graineo-newer-lib-{}-{}", sysdirs::process::id(), sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).unwrap().as_nanos()));
     let photos = dir.join("Fotos");
-    std::fs::create_dir_all(&photos).unwrap();
+    sysdirs::vfs::create_dir_all(&photos).unwrap();
     let lib = dir.join("library.sqlite");
     let _db = OwnDb::point_at(&lib);
 
@@ -181,7 +181,7 @@ fn library_keeps_a_development_of_a_newer_version() {
     let jpg = photos.join("A.jpg");
     image::RgbImage::from_pixel(32, 24, image::Rgb([90, 90, 90])).save(&jpg).unwrap();
     let x3f = photos.join("SDIM0001.X3F");
-    std::fs::write(&x3f, b"not a real X3F").unwrap();
+    sysdirs::vfs::write(&x3f, b"not a real X3F").unwrap();
     // the developments arrive with the sidecars (read once when the folder is added)
     let copies = serde_json::json!([{ "name": "Kopie 1", "rating": 0, "flag": 0, "label": 0, "keywords": [], "settings": v.clone() }]).to_string();
     xmp::write(&xmp::path_to(&jpg), &xmp::Values { copies_json: Some(copies), ..Default::default() }).unwrap();
@@ -190,8 +190,8 @@ fn library_keeps_a_development_of_a_newer_version() {
     let db = library::db::Db::open(&lib).unwrap();
     library::reconcile::add_root(&db, &photos, &|_| {}).unwrap();
     // from now on the library only
-    std::fs::remove_file(xmp::path_to(&jpg)).unwrap();
-    std::fs::remove_file(crate::sidecar::sidecar_path(&x3f)).unwrap();
+    sysdirs::vfs::remove_file(xmp::path_to(&jpg)).unwrap();
+    sysdirs::vfs::remove_file(crate::sidecar::sidecar_path(&x3f)).unwrap();
     let stored = |p: &Path, copy: Option<&str>| library::store::develop_at(p, library::store::locate(p), copy).unwrap();
     let originals = [(jpg.clone(), None), (jpg.clone(), Some("Kopie 1")), (x3f.clone(), None)];
     for (p, copy) in &originals {
@@ -220,5 +220,5 @@ fn library_keeps_a_development_of_a_newer_version() {
     assert!(crate::photo_state::get(&x3f).iter().any(|n| n.kind == crate::photo_state::Kind::NewerDevelop));
 
     drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = sysdirs::vfs::remove_dir_all(&dir);
 }

@@ -2,9 +2,9 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 fn test_env() -> Storage {
     static N: AtomicUsize = AtomicUsize::new(0);
-    let root = std::env::temp_dir().join(format!(
+    let root = sysdirs::temp_dir().join(format!(
         "graineo-film-references-{}-{}",
-        std::process::id(),
+        sysdirs::process::id(),
         N.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir_all(root.join("source/Original package")).unwrap();
@@ -347,7 +347,7 @@ fn previous_newest_source_wins_on_uuid_duplicates() {
         .write(true)
         .open(&old)
         .unwrap()
-        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100))
+        .set_modified(sysdirs::clock::UNIX_EPOCH + std::time::Duration::from_secs(100))
         .unwrap();
     assert_eq!(a.search()[0].name, "New");
 }

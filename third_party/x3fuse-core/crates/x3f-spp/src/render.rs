@@ -4,6 +4,7 @@
 use std::ffi::CStr;
 use std::ptr;
 
+use x3f_sys::wasm_fma::process::Fma as _;
 use x3f_sys::spp_blocks::{
     color_mode_base_calibration, make_color_mode_render_luts, merrill_count_scale, merrill_exif,
     merrill_prepare_float, merrill_render_color_mode, merrill_rects, merrill_request_gain, MerrillPreparedFloat,
@@ -391,11 +392,11 @@ fn compose_color_matrix(
             if compensation[0] == 0. {
                 matrix[3 * r + c]
             } else {
-                matrix[3 * r + 2].mul_add(
+                matrix[3 * r + 2].fma(
                     compensation[6 + c],
-                    matrix[3 * r + 1].mul_add(
+                    matrix[3 * r + 1].fma(
                         compensation[3 + c],
-                        matrix[3 * r].mul_add(compensation[c], 0.),
+                        matrix[3 * r].fma(compensation[c], 0.),
                     ),
                 )
             }
@@ -778,7 +779,7 @@ fn denoise_image(
             for x in 0..layout.core[0] {
                 let value = mono[(y + layout.halo[1]) * layout.tile[0] + x + layout.halo[0]];
                 let value = if value > 8191. { 8191. } else { value };
-                sharp[y * layout.core[0] + x] = f64::from(value).mul_add(4., 0.5) as i64 as i16;
+                sharp[y * layout.core[0] + x] = f64::from(value).fma(4., 0.5) as i64 as i16;
             }
         }
         if timing {
@@ -786,7 +787,7 @@ fn denoise_image(
         }
         Ok(sharp)
     };
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(x3f_rayon)]
     let sharp_tiles: Vec<_> = {
         use rayon::prelude::*;
         tiles
@@ -796,7 +797,7 @@ fn denoise_image(
             .map(process_tile)
             .collect::<x3f_sys::Result<_>>()?
     };
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(not(x3f_rayon))]
     let sharp_tiles: Vec<_> = tiles
         .chunks_mut(layout.samples)
         .zip(slots.iter_mut())
@@ -1590,7 +1591,7 @@ fn mono_noise_scaling(sd1: bool, iso: f32) -> x3f_sys::Result<f32> {
     let below = f64::from(iso - k(bucket - 1));
     let above = f64::from(k(bucket) - iso);
     let value =
-        t(bucket).mul_add(below, t(bucket - 1) * above) as f32 / (k(bucket) - k(bucket - 1));
+        t(bucket).fma(below, t(bucket - 1) * above) as f32 / (k(bucket) - k(bucket - 1));
     Ok(1.0 * value)
 }
 

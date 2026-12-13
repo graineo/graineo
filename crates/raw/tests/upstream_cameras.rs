@@ -36,7 +36,7 @@ fn upstream_gap_camera_list() {
     let version = locked_rawler_version();
     let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")));
     let Some(registry) = home.map(|h| h.join("registry/src")) else { return };
-    let Ok(indexes) = std::fs::read_dir(&registry) else {
+    let Ok(indexes) = sysdirs::vfs::read_dir(&registry) else {
         println!("upstream gap camera list: no cargo registry at {}, not checked", registry.display());
         return;
     };

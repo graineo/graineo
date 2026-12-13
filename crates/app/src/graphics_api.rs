@@ -123,14 +123,14 @@ const OWN_ENV: &str = "GRAINEO_INTERNAL_GPU_ENV";
 
 /// Test hook `GRAINEO_GRAPHICS_API` (only with `GRAINEO_DATA_DIR`): the interface of this run.
 fn test_api() -> Option<String> {
-    crate::env::var_os("GRAINEO_DATA_DIR")?;
-    let v = crate::env::var("GRAINEO_GRAPHICS_API").ok()?.trim().to_ascii_lowercase();
+    engine::env::var_os("GRAINEO_DATA_DIR")?;
+    let v = engine::env::var("GRAINEO_GRAPHICS_API").ok()?.trim().to_ascii_lowercase();
     CHOICES_WINDOWS.iter().chain(CHOICES_LINUX.iter()).any(|(k, _)| *k == v).then_some(v)
 }
 
 /// Test hook `GRAINEO_GRAPHICS_CHAIN=1` (only with `GRAINEO_DATA_DIR`): the automatic chain on macOS too.
 fn test_chain() -> bool {
-    crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_GRAPHICS_CHAIN").as_deref() == Ok("1")
+    engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var("GRAINEO_GRAPHICS_CHAIN").as_deref() == Ok("1")
 }
 
 /// Is the choice of the interface active in this run (Windows, Linux, or a test hook)?
@@ -234,7 +234,7 @@ pub fn linux_software_env(lavapipe_icd: Option<&std::path::Path>, mesa_egl: Opti
 /// The lavapipe driver file of the Vulkan loader, if installed (Linux).
 fn find_lavapipe_icd() -> Option<std::path::PathBuf> {
     ["/usr/share/vulkan/icd.d", "/usr/local/share/vulkan/icd.d", "/etc/vulkan/icd.d"].iter().find_map(|d| {
-        let mut files: Vec<_> = std::fs::read_dir(d).ok()?.flatten().map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("lvp_icd") && n.ends_with(".json"))).collect();
+        let mut files: Vec<_> = sysdirs::vfs::read_dir(d).ok()?.flatten().map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("lvp_icd") && n.ends_with(".json"))).collect();
         files.sort();
         // several architectures: the one of this program first
         files.iter().find(|p| p.to_string_lossy().contains(std::env::consts::ARCH)).or(files.first()).cloned()
@@ -281,7 +281,7 @@ pub fn at_start() {
         }
     }
     if let Some(p) = marker_path() {
-        let _ = std::fs::write(p, format!("{{\"api\":\"{}\"}}", current_backend().unwrap_or("auto")));
+        let _ = sysdirs::vfs::write(p, format!("{{\"api\":\"{}\"}}", current_backend().unwrap_or("auto")));
     }
     let backend = current_backend();
     if backend == Some(SOFTWARE) {
@@ -337,7 +337,7 @@ pub fn frame_drawn() {
     static FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     if FRAMES.fetch_add(1, Ordering::Relaxed) == 3 {
         if let Some(p) = marker_path().filter(|_| active()) {
-            let _ = std::fs::remove_file(p);
+            let _ = sysdirs::vfs::remove_file(p);
         }
         crate::crash_log::start_note("window drawn");
     }
@@ -555,7 +555,7 @@ pub fn badge(ui: &mut egui::Ui) {
     let open_id = egui::Id::unique("hilfe-offen");
     let id = egui::Id::unique("software-render-badge");
     let mut open = ui.ctx().data(|d| d.get_temp::<egui::Id>(open_id)) == Some(id);
-    if !open && crate::env::help_open_test(CARD_TITLE, |w| crate::tr(w).to_string()) {
+    if !open && engine::env::help_open_test(CARD_TITLE, |w| crate::tr(w).to_string()) {
         ui.ctx().data_mut(|d| d.insert_temp(open_id, id));
         open = true;
     }

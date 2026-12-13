@@ -19,11 +19,11 @@ pub fn enabled() -> bool {
 }
 
 fn test_run() -> bool {
-    crate::env::var_os("GRAINEO_DATA_DIR").is_some()
+    engine::env::var_os("GRAINEO_DATA_DIR").is_some()
 }
 
 fn test_trace() -> bool {
-    test_run() && crate::env::var_os("GRAINEO_NOTIFY_TEST").is_some()
+    test_run() && engine::env::var_os("GRAINEO_NOTIFY_TEST").is_some()
 }
 
 /// Ask for permission to send notices, once (the first time an import goes on in the background).
@@ -57,13 +57,13 @@ pub fn show(ctx: &egui::Context, text: &str) {
     if ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
         return;
     }
-    crate::log(&format!("notice: {text}"));
+    engine::log(&format!("notice: {text}"));
     #[cfg(target_os = "macos")]
     if mac::post(text) {
         return;
     }
     #[cfg(all(unix, not(target_os = "macos")))]
-    if std::process::Command::new("notify-send").args(["graineo", text]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().is_ok() {
+    if sysdirs::process::Command::new("notify-send").args(["graineo", text]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().is_ok() {
         return;
     }
     // Dock icon bounces once / taskbar button flashes
@@ -105,7 +105,7 @@ mod mac {
     pub fn request_permission() {
         let Some(c) = center() else { return };
         let block = RcBlock::new(|granted: Bool, _error: *mut AnyObject| {
-            crate::log(&format!("notice: permission {}", if granted.as_bool() { "granted" } else { "denied" }));
+            engine::log(&format!("notice: permission {}", if granted.as_bool() { "granted" } else { "denied" }));
         });
         unsafe {
             let _: () = msg_send![&*c, requestAuthorizationWithOptions: OPTIONS, completionHandler: &*block];

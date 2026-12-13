@@ -121,7 +121,7 @@ mod tests {
         let dir = charts();
         for name in ["srgb.heic", "p3.heic", "p3-10bit.heic", "thumb.heic"] {
             let p = dir.join(name);
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let (w, h, px) = linear(&p).unwrap();
             eprintln!("{name}: {w}×{h} in {:?}", t.elapsed());
             assert_eq!((w, h), (600, 400), "{name}");
@@ -208,12 +208,12 @@ mod tests {
                 d.store(i + 1, Ordering::SeqCst);
             }
         });
-        let mut last = (0, std::time::Instant::now());
+        let mut last = (0, sysdirs::clock::Instant::now());
         while !worker.is_finished() {
             std::thread::sleep(std::time::Duration::from_millis(50));
             let n = done.load(Ordering::SeqCst);
             if n != last.0 {
-                last = (n, std::time::Instant::now());
+                last = (n, sysdirs::clock::Instant::now());
             }
             assert!(last.1.elapsed().as_secs() < 20, "case {n} runs longer than 20 s");
         }
@@ -228,15 +228,15 @@ mod tests {
     fn bench_photo() {
         let Some(p) = std::env::var_os("GRAINEO_HEIC_BENCH").map(PathBuf::from) else { return };
         for _ in 0..3 {
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let (w, h, _) = linear(&p).unwrap();
             eprintln!("{w}×{h} linear: {:?}", t.elapsed());
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let r = thumbnail(&p).map(|r| (r.0, r.1));
             eprintln!("embedded thumbnail {r:?}: {:?}", t.elapsed());
             #[cfg(not(target_os = "macos"))]
             {
-                let t = std::time::Instant::now();
+                let t = sysdirs::clock::Instant::now();
                 let r = crate::imageio::thumb(&p, 256, false).map(|r| (r.0, r.1));
                 eprintln!("imageio::thumb 256: {r:?} {:?}", t.elapsed());
             }

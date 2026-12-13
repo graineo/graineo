@@ -46,8 +46,12 @@
 //! native tiled overload on arm64 macOS. Other targets compare NaN positions
 //! and all non-NaN bits. The median helper matches 59,049 direct cases.
 
-pub(crate) use x3f_base::{Control, Error, Result};
+use crate::wasm_fma::denoise::Fma as _;
+pub(crate) use x3f_base::{wasm_fma, Control, Error, Result};
 
+// graineo addition: web-only SIMD forms for the WebAssembly packages (see its module docs).
+#[cfg(x3f_web_simd)]
+mod web_simd;
 pub mod bilateral_simd;
 pub mod color_dq;
 pub mod ca;
@@ -130,7 +134,7 @@ pub fn tanh_lut(cf1: [f64; 3], cf2: [f64; 3]) -> TanhLut {
         // Channel order {0, 1, 2} -> tables {A, C, B}.
         for (channel, table) in tables.iter_mut().enumerate() {
             let argument = (cf2[channel] * index) / cf1[channel];
-            let value = (cf1[channel] * amplitude).mul_add(argument.tanh(), 0.5);
+            let value = (cf1[channel] * amplitude).fma(argument.tanh(), 0.5);
             // fcvtzs truncates; the strh keeps the low 16 bits.
             table[i as usize & mask] = value as i32 as i16;
         }
@@ -202,8 +206,8 @@ pub fn fast_bilateral_coeffs(
     let mut weights = Vec::with_capacity(1024);
     for i in 0..1024_i32 {
         let x = f64::from(i << 2);
-        let linear = sigma_40.mul_add(x, sigma_38);
-        let quad = (sigma_48 * x).mul_add(x, linear);
+        let linear = sigma_40.fma(x, sigma_38);
+        let quad = (sigma_48 * x).fma(x, linear);
         let q = quad / scaling;
         // fcvtzs saturates (NaN -> 0); the shift is arithmetic.
         let radius = ((q.sqrt() * 3.0) as i32) >> 2;
@@ -279,7 +283,7 @@ pub fn compute_resample_params(scale: f32) -> ResampleParams {
     let mut centers = [0_f32; 64];
     for (i, center) in centers.iter_mut().enumerate() {
         let quotient = (i as u32 + 1) as f32 / scale;
-        *center = 0.5_f64.mul_add(one_minus, f64::from(quotient)) as f32;
+        *center = 0.5_f64.fma(one_minus, f64::from(quotient)) as f32;
     }
     let window = if scale < 1.0 { 2.0 / scale } else { 2.0 };
     let half_window = window * 0.5;

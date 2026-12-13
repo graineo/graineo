@@ -178,6 +178,10 @@ impl LibraryView {
         if image > 0 {
             return self.in_library_mark(image).then_some(BrowseMenu::Show);
         }
+        // without the catalogue (`library::db::CATALOG`) there is no library to add to
+        if !library::db::CATALOG {
+            return None;
+        }
         let several = self.selection.len() > 1 && self.selection.contains(&image);
         Some(BrowseMenu::Add(if several { crate::tr("Auswahl zur Bibliothek hinzufügen …") } else { crate::tr("Foto zur Bibliothek hinzufügen …") }.to_string()))
     }
@@ -197,7 +201,7 @@ impl LibraryView {
     /// The import window for these photos of the shown folder (checked; the folder is the source).
     pub(super) fn add_paths_to_library(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
         let Some(dir) = self.view_tree.as_ref().map(|t| t.shown_dir()) else { return };
-        crate::log(&format!("view folder: {} photos of {} to the library", paths.len(), dir.display()));
+        engine::log(&format!("view folder: {} photos of {} to the library", paths.len(), dir.display()));
         self.import_selection(ctx, dir, paths.into_iter().collect());
     }
 }

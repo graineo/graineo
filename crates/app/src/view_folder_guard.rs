@@ -58,7 +58,7 @@ mod tests {
     use std::path::Path;
 
     fn png(p: &Path) {
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        sysdirs::vfs::create_dir_all(p.parent().unwrap()).unwrap();
         image::RgbImage::from_pixel(24, 16, image::Rgb([60, 100, 80])).save(p).unwrap();
     }
 
@@ -77,9 +77,9 @@ mod tests {
     /// database without a matching entry, keywords and collections failed with a database error.
     #[test]
     fn library_commands_refused_while_viewing() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
-        let root = std::env::temp_dir().join(format!("graineo-view-guard-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+        let root = sysdirs::temp_dir().join(format!("graineo-view-guard-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&root);
         png(&root.join("a.png"));
         png(&root.join("b.png"));
         let ctx = egui::Context::default();
@@ -116,14 +116,14 @@ mod tests {
         assert_eq!((b.manage.undo.len(), b.ops), (undo_before, ops_before), "no undo step, no operation");
         assert!(!b.db_writer.busy(), "no background job started");
         assert!(!matches!(b.dialog, Some(Dialog::Error(_))));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = sysdirs::vfs::remove_dir_all(&root);
     }
 
     /// "Beste Fotos" on a viewed folder: refused, the folder stays (before: an empty view with the welcome page).
     /// Several viewed photos selected: a field not every photo knows, or with different values, is "‹verschieden›".
     #[test]
     fn best_refused_and_differing_fields_while_viewing() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
         let root = std::env::temp_dir().join(format!("graineo-view-best-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         png(&root.join("a.png"));

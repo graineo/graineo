@@ -23,6 +23,8 @@ pub enum NewKind {
     Color,
     Depth,
     Sky,
+    /// a group of the scene classes (optional module)
+    Class(library::scene_classes::Group),
     /// a part of people (face landmarks, macOS)
     Part(masks::PersonPart),
     /// preset "Haut glätten": the skin of the faces with skin smoothing set
@@ -44,6 +46,7 @@ impl NewKind {
             NewKind::Color => "Farbe",
             NewKind::Depth => "Tiefe",
             NewKind::Sky => "Himmel",
+            NewKind::Class(g) => crate::depth_ui::class_name(g),
             NewKind::Part(p) => crate::face_parts::label(p),
             NewKind::SkinSmooth => "Haut glätten",
         }
@@ -62,6 +65,19 @@ impl NewKind {
             NewKind::Color => lr::Icon::Palette,
             NewKind::Depth => lr::Icon::Perspective,
             NewKind::Sky => lr::Icon::Cloud,
+            NewKind::Class(g) => {
+                use library::scene_classes::Group as G;
+                match g {
+                    G::Vegetation => lr::Icon::Tree,
+                    G::Water => lr::Icon::Waves,
+                    G::Mountains => lr::Icon::Mountains,
+                    G::GroundNatural => lr::Icon::Path,
+                    G::GroundBuilt => lr::Icon::RoadHorizon,
+                    G::Buildings => lr::Icon::Buildings,
+                    G::Vehicles => lr::Icon::Car,
+                    G::Clothing => lr::Icon::TShirt,
+                }
+            }
             NewKind::Part(p) => match p {
                 masks::PersonPart::Face => lr::Icon::Smiley,
                 masks::PersonPart::Skin => lr::Icon::Drop,
@@ -87,6 +103,19 @@ impl NewKind {
             NewKind::Color => "Bereich nach Farbe (Pipette)",
             NewKind::Depth => "Ganze Segmente nach ihrer Entfernung vom Objektiv (vorne, Mitte, hinten; Tiefenbild aus dem Foto oder geschätzt, ändert keine Pixel)",
             NewKind::Sky => "Himmel automatisch auswählen (Tiefe und Klick-Auswahl, ändert keine Pixel)",
+            NewKind::Class(g) => {
+                use library::scene_classes::Group as G;
+                match g {
+                    G::Vegetation => "Bäume, Gras, Pflanzen und Felder auswählen (Szenenklassen, ändert keine Pixel)",
+                    G::Water => "Wasser, Meer, Flüsse und Seen auswählen (Szenenklassen, ändert keine Pixel)",
+                    G::Mountains => "Berge, Hügel und Fels auswählen (Szenenklassen, ändert keine Pixel)",
+                    G::GroundNatural => "Erde, Sand und unbefestigte Wege auswählen (Szenenklassen, ändert keine Pixel)",
+                    G::GroundBuilt => "Straßen, Gehwege, Böden und Stege auswählen (Szenenklassen, ändert keine Pixel)",
+                    G::Buildings => "Gebäude, Mauern, Brücken und Türme auswählen (Szenenklassen, ändert keine Pixel)",
+                    G::Vehicles => "Autos, Boote, Busse und Fahrräder auswählen (Szenenklassen, ändert keine Pixel)",
+                    G::Clothing => "Kleidung auswählen (Szenenklassen, ändert keine Pixel)",
+                }
+            }
             NewKind::Part(p) => crate::face_parts::tip(p),
             NewKind::SkinSmooth => "Gesichtshaut mit „Haut glätten“ (Details): glättet Unebenheiten, Poren bleiben",
         }
@@ -100,6 +129,7 @@ impl NewKind {
             NewKind::Click => Some(Request::Click(Vec::new(), None)),
             NewKind::Depth => Some(Request::Scene(What::Depth, STANDARD.into())),
             NewKind::Sky => Some(Request::Scene(What::Sky, STANDARD.into())),
+            NewKind::Class(g) => Some(Request::Scene(What::Class(g), STANDARD.into())),
             _ => None,
         }
     }
@@ -135,15 +165,23 @@ impl NewKind {
 pub fn tiles(ui: &mut Ui, salt: &str, path: &Path) -> Option<NewKind> {
     let mut chosen = None;
     use masks::PersonPart as P;
-    let groups: [(&str, &[NewKind]); 4] = [
+    use library::scene_classes::Group as G;
+    let scene = [G::Vegetation, G::Water, G::Mountains, G::GroundNatural, G::GroundBuilt, G::Buildings, G::Vehicles, G::Clothing].map(NewKind::Class);
+    let groups: [(&str, &[NewKind]); 5] = [
         ("Automatisch", &[NewKind::Subject, NewKind::Background, NewKind::Sky, NewKind::People, NewKind::Click]),
         ("Formen", &[NewKind::Brush, NewKind::Linear, NewKind::Radial]),
         ("Bereiche", &[NewKind::Luminance, NewKind::Color, NewKind::Depth]),
+        ("Szene", &scene),
         ("Personen-Teile", &[NewKind::Part(P::Face), NewKind::Part(P::Skin), NewKind::Part(P::Eyes), NewKind::Part(P::Brows), NewKind::Part(P::Lips), NewKind::Part(P::Mouth), NewKind::SkinSmooth]),
     ];
     // the preset "Haut glätten" makes a new mask; as a part of a mask it would only be the skin tile again
     let part_menu = salt.starts_with("add_part");
     for (g, (title, kinds)) in groups.iter().enumerate() {
+        // the scene classes are not offered in the browser: their module (200 MB, computed on the CPU) is a desktop
+        // download, and the browser engine has no library to install modules into
+        if crate::browser::ACTIVE && kinds.iter().any(|k| matches!(k, NewKind::Class(_))) {
+            continue;
+        }
         let kinds: Vec<NewKind> = kinds.iter().copied().filter(|k| !(part_menu && *k == NewKind::SkinSmooth)).collect();
         if g > 0 {
             ui.add_space(4.0);
@@ -168,8 +206,12 @@ pub fn tiles(ui: &mut Ui, salt: &str, path: &Path) -> Option<NewKind> {
             p.rect_stroke(cell, 0.0, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
             let color = if !ok { crate::lr::dimmed(crate::lr::DIMMED()) } else if resp.hovered() { crate::lr::TEXT_STRONG() } else { lr::TEXT() };
             lr::paint_icon(p, egui::Rect::from_center_size(cell.center_top() + egui::vec2(0.0, 14.0), egui::vec2(17.0, 17.0)), kind.icon(), color);
-            let g = p.layout_no_wrap(crate::tr(kind.label()).to_string(), egui::FontId::proportional(10.5), color);
-            p.galley(egui::pos2(cell.center().x - g.size().x.min(cell_w - 4.0) / 2.0, cell.bottom() - 4.0 - g.size().y), g, color);
+            // the name stays inside its tile (long words in French or Spanish): shortened with "…", the tooltip
+            // below names the kind in full
+            let mut job = egui::text::LayoutJob::simple_singleline(crate::tr(kind.label()).to_string(), egui::FontId::proportional(10.5), color);
+            job.wrap = egui::text::TextWrapping { max_width: cell_w - 6.0, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+            let g = p.layout_job(job);
+            p.galley(egui::pos2(cell.center().x - g.size().x / 2.0, cell.bottom() - 4.0 - g.size().y), g, color);
             // a module to load first: marked on the tile, the tooltip says which and that the click offers it
             let lacking = if ok { kind.missing(path) } else { Vec::new() };
             if !lacking.is_empty() {
@@ -209,7 +251,7 @@ pub fn kind_label(m: &Mask) -> &'static str {
             RasterSource::PersonPart { part } => crate::face_parts::label(*part),
             RasterSource::Painted => "Bitmap",
             RasterSource::Depth { .. } => "Tiefe",
-            RasterSource::Scene { .. } => "Himmel",
+            RasterSource::Scene { part } => library::scene_classes::Group::from_key(part).map_or("Himmel", crate::depth_ui::class_name),
         },
     }
 }

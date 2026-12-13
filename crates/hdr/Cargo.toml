@@ -6,6 +6,8 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+# platform facades (files, time, threads): sysdirs::{vfs, clock, thread}
+sysdirs = { path = "../sysdirs" }
 raw = { path = "../raw" }
 rayon = "1"
 serde = { version = "1", features = ["derive"] }

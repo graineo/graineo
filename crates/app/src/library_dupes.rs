@@ -33,7 +33,7 @@ struct RunState {
     phase: Option<Phase>,
     done: usize,
     total: usize,
-    phase_start: Option<std::time::Instant>,
+    phase_start: Option<sysdirs::clock::Instant>,
     outcome: Option<Outcome>,
 }
 
@@ -218,7 +218,7 @@ impl LibraryView {
             l.made_for = Some(key);
         }
         let (load, ctx) = (self.dupes.load.clone(), ctx.clone());
-        crate::threads::spawn(crate::threads::Lane::Back, move || {
+        engine::threads::spawn(engine::threads::Lane::Back, move || {
             let r = Db::read_only(&library::db_path()).map_err(|e| e.to_string()).and_then(|db| dc::plans(&db, &groups));
             let mut l = load.lock().unwrap();
             match r {
@@ -333,7 +333,7 @@ impl LibraryView {
         let busy = self.dupes.ask.is_some();
         // test aid: GRAINEO_DUPES=confirm opens the question once the groups are there
         if !self.dupes.test_done && list.is_some() {
-            if let Ok(v) = crate::env::var("GRAINEO_DUPES") {
+            if let Ok(v) = engine::env::var("GRAINEO_DUPES") {
                 self.dupes.test_done = true;
                 if v == "confirm" {
                     self.dupes.ask = Some(Ask::Confirm);
@@ -711,7 +711,7 @@ impl LibraryView {
                         }
                         dialog::progress(ui, f, &t);
                     },
-                    Buttons { cancel: crate::tr("Abbrechen"), primary: None },
+                    Buttons::stop(crate::tr("Abbrechen")),
                 );
                 if a == Answer::Cancel {
                     self.dupes.cancel.store(true, Ordering::Relaxed);
@@ -749,24 +749,24 @@ impl LibraryView {
     fn dupes_start_run(&mut self, ctx: &egui::Context, chosen: Vec<Removal>) {
         {
             let mut r = self.dupes.run.lock().unwrap();
-            *r = RunState { running: true, phase: Some(Phase::Check), done: 0, total: chosen.len(), phase_start: Some(std::time::Instant::now()), outcome: None };
+            *r = RunState { running: true, phase: Some(Phase::Check), done: 0, total: chosen.len(), phase_start: Some(sysdirs::clock::Instant::now()), outcome: None };
         }
         self.dupes.cancel.store(false, Ordering::Relaxed);
         let (run, cancel, ctx) = (self.dupes.run.clone(), self.dupes.cancel.clone(), ctx.clone());
         let opt = dc::Options { transfer: self.dupes.transfer };
         // the user waits for it: not the lowest priority
-        crate::threads::spawn(crate::threads::Lane::Ahead, move || {
-            let t0 = std::time::Instant::now();
+        engine::threads::spawn(engine::threads::Lane::Ahead, move || {
+            let t0 = sysdirs::clock::Instant::now();
             let outcome = match Db::standard() {
                 Ok(db) => {
-                    let local = |files: &[PathBuf]| trash::delete_all(files).map_err(|e| e.to_string());
+                    let local = |files: &[PathBuf]| crate::system::trash::delete_all(files).map_err(|e| e.to_string());
                     let root_of = |p: &Path| library::pairs::root_of(&db, p);
                     let targets = library::trash_batch::Targets { local: &local, is_network: &library::network_trash::is_network, root_of: &root_of, day: library::card_import::today() };
                     let progress = |phase: Phase, done: usize, total: usize| {
                         let mut r = run.lock().unwrap();
                         if r.phase != Some(phase) {
                             r.phase = Some(phase);
-                            r.phase_start = Some(std::time::Instant::now());
+                            r.phase_start = Some(sysdirs::clock::Instant::now());
                         }
                         r.done = done;
                         r.total = total;
@@ -777,7 +777,7 @@ impl LibraryView {
                 }
                 Err(e) => Outcome { errors: vec![e.to_string()], ..Default::default() },
             };
-            crate::log(&format!(
+            engine::log(&format!(
                 "duplicates: removed {}, transferred {}, skipped {}, errors {}, {:.1} s",
                 outcome.removed,
                 outcome.transferred,

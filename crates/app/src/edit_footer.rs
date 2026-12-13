@@ -39,7 +39,7 @@ impl App {
             let eye = lr::ghost_icon_button(ui, lr::Icon::Eye, lr::ICON_BUTTON, 15.0, self.before.peek.active(), true);
             if eye.is_pointer_button_down_on() {
                 if !self.before.peek.active() {
-                    crate::log("peek: before shown (eye)");
+                    engine::log("peek: before shown (eye)");
                 }
                 self.before.peek.press_mouse();
             }
@@ -63,7 +63,7 @@ impl App {
         let update = peek && crate::process_ui::head_button(ui, &self.entries[index].settings, enabled);
         // test hooks for screenshots (own data folder only): GRAINEO_DIALOG=reset-menu shows the menu open,
         // GRAINEO_DIALOG=camera-default opens "Set as default for …" once
-        let hook = if crate::env::var_os("GRAINEO_DATA_DIR").is_some() { crate::env::var("GRAINEO_DIALOG").ok() } else { None };
+        let hook = if engine::env::var_os("GRAINEO_DATA_DIR").is_some() { engine::env::var("GRAINEO_DIALOG").ok() } else { None };
         let mut popup = egui::Popup::menu(&more).align(egui::RectAlign::BOTTOM_END);
         // the menu also opens with a right click on "reset all"
         if r.secondary_clicked() && enabled {

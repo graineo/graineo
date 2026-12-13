@@ -8,6 +8,8 @@ graineo works on your computer. There is no account, no telemetry, no usage stat
 
 graineo connects to the internet only in the cases listed below. As with any web request, the server contacted sees your IP address and the time.
 
+The browser version at graineo.app has its own section below: it also keeps your photos on your computer, and it counts downloads of its program package anonymously.
+
 ## Connections in detail
 
 | When | Server | What is transferred | How often |
@@ -75,6 +77,18 @@ Settings → Browser lets a tablet or another computer in your home network show
 - **Encryption:** HTTPS with a certificate authority created on your computer for this purpose only (key in `remote/` of the data folder, restricted to private addresses and `.local` names). Its fingerprint is shown in the settings.
 - **What the browser can do:** browse folders and collections, search, look at previews, and – if the device may make changes – set stars, flags and colour labels and save simple develop settings. These go into the library exactly like changes made in graineo (with a step in the edit history). The browser cannot delete, move, import or export, cannot download originals and never names files by path. Originals are only read.
 - **Access log:** sign-ins, pairings, changes and refused requests are written with time, address and device to `remote-access.log` in graineo's log folder, without photo contents, search texts, tokens or codes.
+
+## graineo in the web browser (graineo.app)
+
+The browser version runs entirely in your browser. Your photos are read from the folder or files you choose and are never uploaded; exported files are saved by your browser as downloads.
+
+- **What is loaded:** only graineo's own program files (HTML, JavaScript, WebAssembly) and, when you use them, film data and language files – all from graineo.app. The page's security policy does not allow it to send data to any other server, and graineo.app accepts no uploads.
+- **What is stored in your browser:** settings, your edits (XMP copies per folder), export templates and the folders you allowed graineo to open, in the browser's storage for graineo.app (Origin Private File System, IndexedDB), plus the usual browser cache of the program files. No cookies, no account, no tracking. To remove everything, delete the site data of graineo.app in your browser's settings.
+- **Hosting:** graineo.app is served by Cloudflare (Cloudflare Workers) on graineo's behalf. As with any website, Cloudflare processes your IP address, the time, the requested file and your browser's identifier to deliver the files and protect the service. graineo receives no personal data from this and keeps no access logs of its own. How long Cloudflare keeps these data is governed by Cloudflare's privacy policy (cloudflare.com/privacypolicy); transfers outside the EU are covered by Cloudflare's data processing terms.
+- **Download counter:** when your browser downloads graineo's program package (on the first visit, or after its cache was cleared), graineo.app counts this once with the version, the time, the country (derived by Cloudflare from the connection) and the compression used. No IP address, no browser identifier, no referring page, no cookie and no other identifier is recorded. Visits served from the browser cache are not counted. The counts are kept in Cloudflare's Workers Analytics Engine; graineo looks at them only as totals per day, version and country. There is no analytics script, no advertising and no fingerprinting.
+- **Legal basis:** Art. 6(1)(f) GDPR – the legitimate interest in delivering the browser version securely and reliably and in knowing how often each version is used.
+- **Source code:** the program files of each version are built from the public source named in `pkg/SOURCE.txt` (GPL-3.0).
+- **Contact:** questions about privacy go to the project at [github.com/graineo/graineo](https://github.com/graineo/graineo/issues). Issues there are public; please do not post personal data.
 
 ## What is stored on your computer
 

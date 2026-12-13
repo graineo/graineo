@@ -17,7 +17,7 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 struct State {
     out: PathBuf,
@@ -47,7 +47,7 @@ static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 /// Is the import bench switched on (cheap after the first call)?
 pub fn active() -> bool {
     *ON.get_or_init(|| {
-        let Some(v) = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_IMPORT_BENCH").ok()) else { return false };
+        let Some(v) = engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var("GRAINEO_IMPORT_BENCH").ok()) else { return false };
         let mut out = PathBuf::from("import-bench.json");
         let mut timeout_s = 600.0;
         let mut after_s = 120.0;
@@ -173,10 +173,10 @@ pub fn frame(ctx: &eframe::egui::Context) -> bool {
     s.done = true;
     let json = report(s);
     if let Some(p) = s.out.parent() {
-        let _ = std::fs::create_dir_all(p);
+        let _ = sysdirs::vfs::create_dir_all(p);
     }
-    let _ = std::fs::write(&s.out, serde_json::to_string_pretty(&json).unwrap_or_default());
-    crate::log(&format!("import-bench: {json}"));
+    let _ = sysdirs::vfs::write(&s.out, serde_json::to_string_pretty(&json).unwrap_or_default());
+    engine::log(&format!("import-bench: {json}"));
     true
 }
 
@@ -213,7 +213,7 @@ fn report(s: &State) -> serde_json::Value {
     serde_json::json!({
         "tool": "import-bench",
         "version": 1,
-        "mode": crate::env::var("GRAINEO_IMPORT_MODE").unwrap_or_default(),
+        "mode": engine::env::var("GRAINEO_IMPORT_MODE").unwrap_or_default(),
         "photos_listed": s.listed.map(|l| l.1),
         "window": {
             "list_ms": since(s.scan_started, s.listed.map(|l| l.0)),

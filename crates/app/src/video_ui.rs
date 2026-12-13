@@ -121,7 +121,7 @@ impl Player {
             let (tx, rx) = channel();
             let p = a.path.clone();
             let c = ctx.clone();
-            std::thread::spawn(move || {
+            sysdirs::thread::spawn(move || {
                 let r = if library::apple_photos::in_photos_library(&p) { crate::apple_photos_ui::original(&p) } else { Ok(p) };
                 let _ = tx.send(r);
                 c.request_repaint();

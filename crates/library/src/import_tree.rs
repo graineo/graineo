@@ -525,14 +525,14 @@ mod tests {
 
     /// Run the lister until nothing is asked any more (or `until` holds).
     fn settle(l: &Lister, t: &mut Tree) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let deadline = sysdirs::clock::Instant::now() + std::time::Duration::from_secs(20);
         loop {
             l.pump(t);
             let pending = t.nodes.iter().any(|n| (n.asked && n.children.is_none()) || (n.asked_complete && !n.complete));
             if !pending && t.want_listing().is_empty() && t.want_completion().is_empty() {
                 break;
             }
-            assert!(std::time::Instant::now() < deadline, "tree did not settle");
+            assert!(sysdirs::clock::Instant::now() < deadline, "tree did not settle");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
@@ -614,7 +614,7 @@ mod tests {
         jpg(&d.join("c.jpg"));
         let mut t = Tree::new(&d);
         let l = lister();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let deadline = sysdirs::clock::Instant::now() + std::time::Duration::from_secs(20);
         loop {
             l.pump(&mut t);
             if t.visible().iter().all(|&i| t.nodes[i].below.is_some()) && t.nodes[0].children.is_some() {
@@ -623,7 +623,7 @@ mod tests {
             for n in &t.nodes {
                 assert!(n.below != Some(0) || n.asked_below, "no 0 before counting");
             }
-            assert!(std::time::Instant::now() < deadline, "counts did not arrive");
+            assert!(sysdirs::clock::Instant::now() < deadline, "counts did not arrive");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let viele = t.nodes.iter().position(|n| n.name == "viele").unwrap();
@@ -667,14 +667,14 @@ mod tests {
         for i in 0..1000 {
             jpg(&d.join(format!("f{i:04}/a.jpg")));
         }
-        let t0 = std::time::Instant::now();
+        let t0 = sysdirs::clock::Instant::now();
         let mut t = Tree::new(&d);
         let l = lister();
         // the root listing alone
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = sysdirs::clock::Instant::now() + std::time::Duration::from_secs(5);
         while t.nodes[0].children.is_none() {
             l.pump(&mut t);
-            assert!(std::time::Instant::now() < deadline);
+            assert!(sysdirs::clock::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         eprintln!("import tree: 1000 subfolders, first rows after {:?}", t0.elapsed());

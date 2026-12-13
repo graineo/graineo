@@ -6,10 +6,10 @@
 //! retouching and face frames are stored relative to the image (0 … 1), so switching moves nothing; only the
 //! session is opened again with the other size (one new base, computed once).
 
-use develop::{Binning, Calibration, Settings};
+use develop::{Binning, CalFacts, Settings};
 use eframe::egui;
 
-use crate::jobs::Loaded;
+use engine::docs::Loaded;
 use crate::lr;
 use develop::quattro::BinningCamera;
 
@@ -44,7 +44,7 @@ pub fn apply_standard(path: &std::path::Path, s: &mut Settings) {
 }
 
 /// Neutral value of the switch for this photo (reset of the section): the default for cameras with binning.
-pub fn default_for(cal: &Calibration) -> Binning {
+pub fn default_for(cal: &CalFacts) -> Binning {
     if develop::quattro::binning_camera(cal).is_some() { standard() } else { Binning::Auto }
 }
 
@@ -61,7 +61,7 @@ pub enum QuattroNoiseLock {
 /// them (five steps, the middle is the camera's setting, see `develop::quattro::noise_sliders_adjustable`). Below
 /// that the noise reduction runs in the preparation (x3fuse-core) and `denoise::denoise` is a no-op (no noise model),
 /// so the sliders could only switch that preparation step off. `None` = adjustable, or not a Quattro photo.
-pub fn noise_sliders_locked(cal: &Calibration, path: &std::path::Path) -> Option<QuattroNoiseLock> {
+pub fn noise_sliders_locked(cal: &CalFacts, path: &std::path::Path) -> Option<QuattroNoiseLock> {
     if !cal.model.is_quattro() || develop::quattro::noise_sliders_adjustable(cal, path) {
         return None;
     }
@@ -117,7 +117,7 @@ pub fn detail_locked_tip(lock: QuattroNoiseLock, multi_shot: bool) -> &'static s
 /// Detail slider of the Quattro below the noise sliders (seven steps, the middle is the camera's setting; acts in the
 /// full chain from capture ISO 400 on, `develop::Settings::quattro_detail`). Only shown for Quattro photos; greyed
 /// out with the reason where the chain does not run. Returns: changed.
-pub fn detail_slider(ui: &mut egui::Ui, cal: &Calibration, path: &std::path::Path, s: &mut Settings) -> bool {
+pub fn detail_slider(ui: &mut egui::Ui, cal: &CalFacts, path: &std::path::Path, s: &mut Settings) -> bool {
     if !cal.model.is_quattro() {
         return false;
     }
@@ -161,11 +161,11 @@ pub fn prefs_switch(ui: &mut egui::Ui) {
 
 /// Does the loaded session have the binning the settings call for? (Always for non-Sigma photos.)
 pub fn fits(loaded: &Loaded, s: &Settings) -> bool {
-    loaded.session.is_none() || develop::quattro::binning_camera(&loaded.cal).is_none() || loaded.cal.binning == develop::quattro::binning_for(&loaded.cal, s)
+    !loaded.previews.sigma || develop::quattro::binning_camera(&loaded.cal).is_none() || loaded.cal.binning == develop::quattro::binning_for(&loaded.cal, s)
 }
 
 /// Size of the image at binning factor `n` (`cal` may belong to a binned session).
-pub fn size_at(cal: &Calibration, n: usize) -> [usize; 2] {
+pub fn size_at(cal: &CalFacts, n: usize) -> [usize; 2] {
     let [w, h] = cal.full_size();
     [w / n.max(1), h / n.max(1)]
 }
@@ -173,7 +173,7 @@ pub fn size_at(cal: &Calibration, n: usize) -> [usize; 2] {
 /// Switch per photo in "Details" below the noise sliders, only for cameras with binning: sd Quattro (H) "Auto | Aus",
 /// dp Quattro "Aus | An · graineo" (the camera maker's software never bins the dp Quattro; "Aus" is the automatic
 /// setting there). Below ISO 800 it stays visible with the state "no effect". Returns: changed.
-pub fn switch(ui: &mut egui::Ui, cal: &Calibration, s: &mut Settings) -> bool {
+pub fn switch(ui: &mut egui::Ui, cal: &CalFacts, s: &mut Settings) -> bool {
     let Some(camera) = develop::quattro::binning_camera(cal) else { return false };
     let iso = develop::quattro::binning_iso_factor(cal);
     let n = develop::quattro::binning_for(cal, s);
@@ -208,7 +208,7 @@ pub fn switch(ui: &mut egui::Ui, cal: &Calibration, s: &mut Settings) -> bool {
 pub fn info_size(loaded: &Loaded) -> String {
     let [w, h] = loaded.full_size;
     match loaded.cal.binning {
-        n if n > 1 && loaded.session.is_some() => crate::trf!("{w} × {h} · Binning ×{n}", w = w, h = h, n = n),
+        n if n > 1 && loaded.previews.sigma => crate::trf!("{w} × {h} · Binning ×{n}", w = w, h = h, n = n),
         _ => format!("{w} × {h}"),
     }
 }
@@ -230,7 +230,7 @@ impl crate::App {
         // the picture on screen stays until the photo is rendered in its new size (no thumbnail in between, never
         // the rough fast preview, see `preview_hold.rs`)
         let kept = c.texture.clone().map(|t| (e.path.clone(), t));
-        crate::log(&format!("binning {index}: ×{} → ×{}, opened again", c.loaded.cal.binning, develop::quattro::binning_for(&c.loaded.cal, &e.settings)));
+        engine::log(&format!("binning {index}: ×{} → ×{}, opened again", c.loaded.cal.binning, develop::quattro::binning_for(&c.loaded.cal, &e.settings)));
         self.save_current();
         self.cache.retain(|(i, _)| *i != index);
         // the old session (another size) is dropped; jobs still holding it finish and are discarded by size
@@ -243,22 +243,22 @@ impl crate::App {
     /// binning of the photo on screen once after that many seconds, as the switch in "Details" does.
     fn binning_test_hook(&mut self) {
         static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        if DONE.load(std::sync::atomic::Ordering::Relaxed) || crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+        static START: std::sync::OnceLock<sysdirs::clock::Instant> = std::sync::OnceLock::new();
+        if DONE.load(std::sync::atomic::Ordering::Relaxed) || engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
             return;
         }
-        let Ok(spec) = crate::env::var("GRAINEO_BINNING_TEST") else { return };
+        let Ok(spec) = engine::env::var("GRAINEO_BINNING_TEST") else { return };
         let Some((what, at)) = spec.split_once('@') else { return };
         let at = at.parse::<f64>().unwrap_or(f64::MAX);
-        let since = START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64();
+        let since = START.get_or_init(sysdirs::clock::Instant::now).elapsed().as_secs_f64();
         if since < at {
-            self.worker.ctx().request_repaint_after(std::time::Duration::from_secs_f64((at - since).max(0.05)));
+            self.egui_ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - since).max(0.05)));
             return;
         }
         let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
         DONE.store(true, std::sync::atomic::Ordering::Relaxed);
         let b = match what { "off" => Binning::Off, "on" => Binning::On, _ => Binning::Auto };
-        crate::log(&format!("binning test: {index} → {b:?}"));
+        engine::log(&format!("binning test: {index} → {b:?}"));
         self.entries[index].settings.binning = b;
     }
 }
@@ -269,7 +269,7 @@ impl crate::App {
 /// when switching changes nothing for this photo (other camera, below ISO 800, non-Sigma photo).
 pub fn alt_settings(loaded: &Loaded, s: &Settings) -> Option<(Settings, String)> {
     let camera = develop::quattro::binning_camera(&loaded.cal)?;
-    if loaded.session.is_none() || develop::quattro::binning_iso_factor(&loaded.cal) <= 1 {
+    if !loaded.previews.sigma || develop::quattro::binning_iso_factor(&loaded.cal) <= 1 {
         return None;
     }
     let other = if develop::quattro::binning_for(&loaded.cal, s) > 1 {
@@ -285,57 +285,58 @@ pub fn alt_settings(loaded: &Loaded, s: &Settings) -> Option<(Settings, String)>
     Some((t, label))
 }
 
-/// A second session of the photo in the other size (only while the comparison shows it).
+/// A second session of the photo in the other size (only while the comparison shows it): what the interface knows of
+/// it; the session and its previews stay in the engine's register under `previews.doc`.
 #[derive(Clone)]
 pub struct AltView {
-    pub previews: crate::jobs::Previews,
-    pub cal: std::sync::Arc<Calibration>,
-    pub session: std::sync::Arc<std::sync::Mutex<develop::Session>>,
+    pub previews: engine::docs::PreviewFacts,
+    pub cal: std::sync::Arc<CalFacts>,
     pub full_size: [usize; 2],
+    /// its own entry in the engine's register (jobs name it by `previews.doc`), removed with the last clone
+    pub handle: std::sync::Arc<engine::docs::Handle>,
 }
 
 type AltKey = (std::path::PathBuf, usize, develop::SppKey, bool);
 
-type AltSlot = std::sync::Arc<std::sync::Mutex<Option<Result<AltView, String>>>>;
-
-/// The other-binning session of the comparison: opened once per photo and factor in a background thread (Sigma's
-/// base from the disk cache or computed once), released when the comparison no longer shows it.
+/// The other-binning session of the comparison: opened once per photo and factor by the engine (`Job::OpenAlt`,
+/// [`engine::binning_alt`]), released when the comparison no longer shows it.
 #[derive(Default)]
 pub struct Old {
-    /// (photo, factor, base of Sigma's noise reduction / colour mode / method, SPP base in use) and the result once there
+    /// (photo, factor, base of Sigma's noise reduction / colour mode / method, SPP base in use), the number of the job
+    /// asked for it and the result once there
     key: Option<AltKey>,
-    slot: Option<AltSlot>,
+    ticket: u64,
+    slot: Option<Result<AltView, String>>,
 }
 
 impl Old {
     /// The session for `path` with the settings `s` (another binning than on screen): `Some(Ok)` when ready,
-    /// `None` while it is being opened (started on the first call), `Some(Err)` when it failed.
-    pub fn get(&mut self, ctx: &egui::Context, path: &std::path::Path, cal: &Calibration, s: &Settings) -> Option<Result<AltView, String>> {
+    /// `None` while it is being opened (the job is pushed to `jobs` on the first call), `Some(Err)` when it failed.
+    pub fn get(&mut self, jobs: &mut Vec<engine::jobs::Job>, path: &std::path::Path, cal: &CalFacts, s: &Settings) -> Option<Result<AltView, String>> {
         let key = (path.to_path_buf(), develop::quattro::binning_for(cal, s), s.spp_key(path), develop::Session::uses_spp(s));
         if self.key.as_ref() != Some(&key) {
-            let slot: AltSlot = Default::default();
             self.key = Some(key);
-            self.slot = Some(slot.clone());
-            let (path, s, ctx) = (path.to_path_buf(), s.clone(), ctx.clone());
-            let _ = std::thread::Builder::new().name("binning-compare".into()).spawn(move || {
-                let t = std::time::Instant::now();
-                let r = open_alt(&path, &s);
-                crate::log(&format!("binning comparison: other size opened in {:.2} s ({})", t.elapsed().as_secs_f32(), r.as_ref().map_or_else(|e| e.clone(), |a| format!("{} × {}", a.full_size[0], a.full_size[1]))));
-                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
-                ctx.request_repaint();
-            });
+            self.slot = None;
+            self.ticket += 1;
+            jobs.push(engine::jobs::Job::OpenAlt { ticket: self.ticket, path: path.to_path_buf(), settings: s.clone() });
         }
-        self.slot.as_ref()?.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.slot.clone()
+    }
+
+    /// Answer of `Job::OpenAlt` number `ticket` (an older one is dropped, its session released with it).
+    pub fn opened(&mut self, ticket: u64, result: Result<engine::binning_alt::AltOpened, String>) {
+        if ticket != self.ticket || self.key.is_none() {
+            return;
+        }
+        self.slot = Some(result.map(|a| AltView { previews: a.previews, cal: a.cal, full_size: a.full_size, handle: std::sync::Arc::new(a.handle) }));
     }
 
     /// Did a job with this origin work on the second session of photo `path` (its results belong to the comparison)?
-    pub fn is_origin(&self, o: &crate::jobs::Origin, path: &std::path::Path) -> bool {
+    pub fn is_origin(&self, o: &engine::docs::Origin, path: &std::path::Path) -> bool {
         if self.key.as_ref().is_none_or(|(p, ..)| p != path) {
             return false;
         }
-        let Some(slot) = &self.slot else { return false };
-        let g = slot.lock().unwrap_or_else(|e| e.into_inner());
-        matches!(&*g, Some(Ok(a)) if crate::jobs::is_origin_of(o, &a.previews, &a.session))
+        matches!(&self.slot, Some(Ok(a)) if engine::docs::is_origin_of(o, a.previews.doc))
     }
 
     /// Release the second session (comparison ended, other source, other photo).
@@ -343,18 +344,6 @@ impl Old {
         self.key = None;
         self.slot = None;
     }
-}
-
-fn open_alt(path: &std::path::Path, s: &Settings) -> Result<AltView, String> {
-    let session = develop::Session::open_for(path, s).map_err(|e| e.to_string())?;
-    let mut previews = crate::jobs::previews(&session, s);
-    if develop::Session::uses_spp(s) {
-        let base = session.ensure_spp(s)?;
-        let m = base.matrix(&session.cal);
-        previews.spp = Some(std::sync::Arc::new(develop::session::Preview::from_spp(&base, m, crate::jobs::PREVIEW_EDGE)));
-    }
-    let (cal, full_size) = (session.cal.clone(), session.size());
-    Ok(AltView { previews, cal, session: std::sync::Arc::new(std::sync::Mutex::new(session)), full_size })
 }
 
 /// Region `[x, y, w, h]` of the image on screen in pixels of the other binning size (`scale` = its pixels per pixel on

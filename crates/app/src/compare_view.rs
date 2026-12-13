@@ -21,7 +21,7 @@ use develop::Settings;
 use eframe::egui::{self, Color32, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
 
 use crate::film_look::Choice;
-use crate::jobs::Job;
+use engine::jobs::Job;
 use crate::{darkroom_loupe, lr, App};
 
 /// What the left side of "Unedited | Current" shows.
@@ -148,8 +148,8 @@ pub fn peek_label(source: &str) -> String {
 
 /// Does a pane with settings `ps` need a session of its own (the one on screen has another binning or another base
 /// of Sigma's noise reduction / colour mode)? Its previews and crops then come from a second session.
-pub fn needs_own_session(loaded: &crate::jobs::Loaded, ps: &Settings, current: &Settings, path: &std::path::Path) -> bool {
-    if loaded.session.is_none() {
+pub fn needs_own_session(loaded: &engine::docs::Loaded, ps: &Settings, current: &Settings, path: &std::path::Path) -> bool {
+    if !loaded.previews.sigma {
         return false;
     }
     !crate::binning_ui::fits(loaded, ps) || (develop::Session::uses_spp(ps) && ps.spp_key(path) != current.spp_key(path))
@@ -163,7 +163,7 @@ fn clock(t: i64) -> String {
 }
 
 fn now_secs() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+    sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 /// Remembered choice of the left side and its list.
@@ -339,7 +339,7 @@ impl PaneTextures {
         let (_, at) = self.requested.remove(pos);
         self.stale_previews.retain(|p| p != settings);
         let ms = (ctx.input(|i| i.time) - at) * 1000.0;
-        crate::log(&format!("compare pane: preview {} × {} in {ms:.0} ms", image.size[0], image.size[1]));
+        engine::log(&format!("compare pane: preview {} × {} in {ms:.0} ms", image.size[0], image.size[1]));
         self.last_ms = Some((settings.clone(), ms, false));
         match self.previews.iter_mut().find(|(p, _)| p == settings) {
             Some((_, t)) => t.set(image, TextureOptions::LINEAR),
@@ -365,7 +365,7 @@ impl PaneTextures {
         let (x1, y1) = ((src[0] + src[2]).floor() as usize, (src[1] + src[3]).floor() as usize);
         let shown = [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)];
         let ms = (ctx.input(|i| i.time) - at) * 1000.0;
-        crate::log(&format!("compare pane: crop {} × {} in {ms:.0} ms ({:.1} MB of pane crops)", image.size[0], image.size[1], (self.bytes() + image.size[0] * image.size[1] * 4) as f64 / 1e6));
+        engine::log(&format!("compare pane: crop {} × {} in {ms:.0} ms ({:.1} MB of pane crops)", image.size[0], image.size[1], (self.bytes() + image.size[0] * image.size[1] * 4) as f64 / 1e6));
         self.last_ms = Some((settings.clone(), ms, true));
         let tex = ctx.load_texture("compare-pane-detail", image, TextureOptions::NEAREST);
         self.details.retain(|(s, ..)| *s != settings);
@@ -538,7 +538,7 @@ impl App {
         self.before.peek.frame(PeekInput { key, primary_down, focused, allowed });
         let now = self.before.peek.active();
         if was != now {
-            crate::log(if now { "peek: before shown" } else { "peek: ended" });
+            engine::log(if now { "peek: before shown" } else { "peek: ended" });
             self.before.menu_open = false;
             ctx.request_repaint();
         }
@@ -623,8 +623,7 @@ impl App {
                 return Some(s.clone());
             }
         }
-        let copy = self.entries.get(c.index).and_then(|e| e.copy.clone());
-        let s = crate::resolve_lr_start(&c.loaded, copy.as_deref())?;
+        let s = c.loaded.lr_start.clone()?;
         self.before.lr_cache = Some((c.index, s.clone()));
         Some(s)
     }
@@ -736,7 +735,7 @@ impl App {
             Kind::Looks => {
                 let Some(c) = self.current.as_ref() else { return Vec::new() };
                 let s = self.entries[c.index].settings.clone();
-                let name = crate::film_look::current_look_name(&s, c.loaded.previews.foreign.as_deref(), &c.loaded.camera_mode);
+                let name = crate::film_look::current_look_name(&s, c.loaded.facts.as_ref(), &c.loaded.camera_mode);
                 let mut v = vec![Pane { label: crate::trf!("Aktuell · {a}", a = name), image: PaneImage::Current }];
                 v.extend(self.look_compare.picks.iter().map(|p| Pane { label: p.name.clone(), image: PaneImage::Settings(with_look(&p.choice, &s)) }));
                 v
@@ -749,7 +748,7 @@ impl App {
                 }
                 let g = crate::apple_raw::graineo_settings(&self.entries[c.index].settings, self.apple.steps);
                 // developed by the Apple engine: the left pane is Apple's decoding through graineo's chain, say so
-                let dev = self.current.as_ref().and_then(|c| c.loaded.previews.foreign.as_ref()).and_then(|d| d.apple.as_ref()).map(|a| raw::apple::version_label(&a.used));
+                let dev = self.current.as_ref().and_then(|c| c.loaded.facts.as_ref()).and_then(|d| d.apple.as_ref()).map(|a| raw::apple::version_label(&a.used));
                 let label = match dev {
                     Some(v) => format!("{} · {}", crate::trf!("Apple RAW {a}", a = v), self.apple.graineo_label()),
                     None => self.apple.graineo_label(),
@@ -762,11 +761,11 @@ impl App {
     /// Test hooks (only with `GRAINEO_DATA_DIR`): `GRAINEO_BEFORE_TEST="source=lr|jpeg|unedited|original|binning|method|snapshot|<copy>;menu=1;snap=1;exposure=0.8;view=compare|before;copy=1"`
     /// selects the left side, opens its list, starts the view or makes a virtual copy.
     fn compare_test_hooks(&mut self) {
-        if self.before.test_done || crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+        if self.before.test_done || engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
             return;
         }
         self.before.test_done = true;
-        let Ok(spec) = crate::env::var("GRAINEO_BEFORE_TEST") else { return };
+        let Ok(spec) = engine::env::var("GRAINEO_BEFORE_TEST") else { return };
         for part in spec.split(';') {
             match part.split_once('=') {
                 Some(("source", v)) => {
@@ -974,7 +973,7 @@ impl App {
         // full resolution: visible part of the image (the same in every pane)
         let Some(c) = self.current.as_ref() else { return true };
         let px_per_img = pane_size.x * ppp / fw as f32;
-        let preview_res = c.loaded.previews.developed.lin.width as f32 / fw as f32;
+        let preview_res = c.loaded.previews.developed_size[0] as f32 / fw as f32;
         let needs_detail = !settings.view.is_stage() && self.zoom > 1.05 && px_per_img > preview_res * 1.1;
         let r0 = image_rect(rects[0], center_u, pane_size);
         let region = {
@@ -989,9 +988,9 @@ impl App {
             darkroom_loupe::source_region([x0.max(0.0).floor(), y0.max(0.0).floor(), x1.min(fw as f32).ceil(), y1.min(fh as f32).ceil()], [fw, fh])
         };
         let gave_up = self.refine_retries >= 2;
-        let detail_ready = |s: &Settings, session: &Option<std::sync::Arc<std::sync::Mutex<develop::Session>>>| match session {
-            None => true,
-            Some(sess) => !develop::Session::uses_spp(s) || gave_up || sess.try_lock().is_ok_and(|x| x.has_spp_for(s)),
+        // which base is installed: the state delivered with the previews of the session the pane uses
+        let detail_ready = |s: &Settings, previews: &engine::docs::PreviewFacts| {
+            !previews.sigma || !develop::Session::uses_spp(s) || gave_up || previews.base.fits(develop::session::spp_key_hash(&s.spp_key(&previews.path)))
         };
         // a pane with another binning (Quattro at high ISO) needs a second session of the other size
         let mut uses_alt = false;
@@ -1039,7 +1038,7 @@ impl App {
                         }
                         let stale = c.detail_for(factor).is_none_or(|(_, dr, ds)| *ds != settings || !crate::contains(*dr, region));
                         loading |= stale;
-                        if stale && settled && request.is_none() && detail_ready(&settings, &c.loaded.session) {
+                        if stale && settled && request.is_none() && detail_ready(&settings, &c.loaded.previews) {
                             request = Some((settings.clone(), factor, region, true, None));
                         }
                     }
@@ -1051,11 +1050,7 @@ impl App {
                         Some(None)
                     } else {
                         uses_alt = true;
-                        self.before.binning_alt.get(ui.ctx(), &path, &c.loaded.cal, ps).and_then(|r| r.ok()).map(Some)
-                    };
-                    let session = match &alt {
-                        Some(Some(a)) => Some(a.session.clone()),
-                        _ => c.loaded.session.clone(),
+                        self.before.binning_alt.get(&mut jobs, &path, &c.loaded.cal, ps).and_then(|r| r.ok()).map(Some)
                     };
                     if matches!(alt, Some(Some(_))) {
                         self.panes.revalidate(ps);
@@ -1063,11 +1058,10 @@ impl App {
                     if let Some(a) = &alt {
                         let (previews, cal) = a.as_ref().map_or((&c.loaded.previews, &c.loaded.cal), |a| (&a.previews, &a.cal));
                         // no pane from a fast preview too rough to be shown: asked again once the exact base is there
-                        if !gave_up && crate::preview_hold::waits(previews, cal, ps) {
+                        if !gave_up && engine::preview_hold::Facts::of_facts(previews, cal).waits(ps) {
                             loading = true;
                         } else if self.panes.want(ps, now) {
-                            let (previews, cal) = (previews.clone(), cal.clone());
-                            jobs.push(Job::HoverRender { index, previews, cal, settings: ps.clone(), supersede: false });
+                            jobs.push(Job::HoverRender { index, id: previews.doc, stand: previews.stand, settings: ps.clone(), supersede: false });
                         }
                     }
                     let have_own = self.panes.preview(ps).is_some();
@@ -1094,7 +1088,10 @@ impl App {
                             crate::paint_src_quad(&clip, t.id(), *src, &frame, r, Color32::WHITE);
                         }
                         let stale = have.is_none_or(|(_, dr, f, _, _)| *f != factor || !crate::contains(*dr, region)) || self.panes.detail_stale(ps);
-                        let ready = alt.is_some() && detail_ready(ps, &session);
+                        let ready = match &alt {
+                            Some(a) => detail_ready(ps, a.as_ref().map_or(&c.loaded.previews, |a| &a.previews)),
+                            None => false,
+                        };
                         loading |= stale && ready;
                         if stale && settled && request.is_none() && ready {
                             request = Some((ps.clone(), factor, region, false, alt.flatten()));
@@ -1137,15 +1134,15 @@ impl App {
         if let Some((rs, factor, region, current, alt)) = request {
             let req = if factor == 1 { crate::region_with_margin(region, 0.25, [fw, fh]) } else { region };
             // other binning size: the crop in pixels of that image (drawn back in pixels of the image on screen)
-            let (req, session) = match &alt {
+            let (req, id) = match &alt {
                 Some(a) => {
                     let s = [a.full_size[0] as f32 / fw as f32, a.full_size[1] as f32 / fh as f32];
                     self.panes.detail_scale = s;
-                    (crate::binning_ui::scale_region(req, s, a.full_size), Some(a.session.clone()))
+                    (crate::binning_ui::scale_region(req, s, a.full_size), a.previews.doc)
                 }
                 None => {
                     self.panes.detail_scale = [1.0, 1.0];
-                    (req, c.loaded.session.clone())
+                    (req, c.loaded.doc())
                 }
             };
             // memory: crops of the other panes stay below 48 MP each (otherwise they keep the preview)
@@ -1154,7 +1151,7 @@ impl App {
                     self.panes.detail_requested = Some((rs.clone(), now));
                 }
                 self.detail_pending = true;
-                jobs.push(Job::RenderRegion { factor, index, session, foreign: c.loaded.previews.foreign.clone(), settings: rs, region: req, generation: self.open_generation.load(std::sync::atomic::Ordering::SeqCst), current: self.open_generation.clone(), edit: crate::jobs::EditStamp::none(), part: None });
+                jobs.push(Job::RenderRegion { factor, index, id, settings: rs, region: req, generation: engine::live::Generation::now(&self.open_generation), edit: engine::jobs::EditStamp::none(), part: None });
             }
         }
         for j in jobs {
@@ -1219,17 +1216,17 @@ impl App {
     /// Test hook `GRAINEO_LOOK_COMPARE_END="<field>@<s>"` or `"esc@<s>"` (only with `GRAINEO_DATA_DIR`): after `s` seconds
     /// of the look comparison, act as a click on field 1 … 4 or as Esc. `Some(k)`: adopt field `k` (0-based).
     fn look_compare_test_end(&mut self, kind: Kind) -> Option<usize> {
-        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        if kind != Kind::Looks || crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+        static START: std::sync::OnceLock<sysdirs::clock::Instant> = std::sync::OnceLock::new();
+        if kind != Kind::Looks || engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
             return None;
         }
-        let spec = crate::env::var("GRAINEO_LOOK_COMPARE_END").ok()?;
+        let spec = engine::env::var("GRAINEO_LOOK_COMPARE_END").ok()?;
         let (what, at) = spec.split_once('@')?;
-        if START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() < at.parse::<f64>().ok()? {
+        if START.get_or_init(sysdirs::clock::Instant::now).elapsed().as_secs_f64() < at.parse::<f64>().ok()? {
             return None;
         }
         if what == "esc" {
-            crate::log("look comparison: ended with Esc (test hook)");
+            engine::log("look comparison: ended with Esc (test hook)");
             self.end_look_compare();
             return None;
         }
@@ -1241,10 +1238,10 @@ impl App {
         let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
         if let Some(p) = k.checked_sub(1).and_then(|i| self.look_compare.picks.get(i)) {
             let t = with_look(&p.choice, &self.entries[index].settings);
-            crate::log(&format!("look comparison: field {} adopted ({})", k + 1, p.name));
+            engine::log(&format!("look comparison: field {} adopted ({})", k + 1, p.name));
             self.entries[index].settings = t;
         } else {
-            crate::log("look comparison: current state kept");
+            engine::log("look comparison: current state kept");
         }
         self.look_compare.end();
     }

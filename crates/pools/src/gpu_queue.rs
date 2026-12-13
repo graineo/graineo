@@ -14,7 +14,8 @@
 //! Measurement: with `GRAINEO_GPU_TIMING=1` every wait longer than 1 ms is written to stderr
 //! (`gpu timing: wait <what> <ms> (thread …)`).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use crate::GpuError;
 
@@ -107,7 +108,7 @@ pub fn map_idle(device: &wgpu::Device, slice: wgpu::BufferSlice<'_>, mode: wgpu:
         match rx.try_recv() {
             Ok(true) => return Ok(()),
             Ok(false) | Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err(GpuError::Failed(format!("{what}: mapping failed"))),
-            Err(std::sync::mpsc::TryRecvError::Empty) if Instant::now() < until => std::thread::sleep(Duration::from_micros(100)),
+            Err(std::sync::mpsc::TryRecvError::Empty) if Instant::now() < until => sysdirs::thread::sleep(Duration::from_micros(100)),
             Err(std::sync::mpsc::TryRecvError::Empty) => return Err(GpuError::Failed(format!("{what}: mapping timed out"))),
         }
     }

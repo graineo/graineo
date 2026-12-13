@@ -11,7 +11,7 @@ pub const D50_XY: [f32; 2] = [0.345_67, 0.358_50];
 pub const D65_XY: [f32; 2] = [0.312_70, 0.329_00];
 
 /// Camera matrix of one illuminant.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Calibration {
     /// Color temperature of the illuminant in Kelvin
     pub kelvin: f32,

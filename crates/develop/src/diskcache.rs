@@ -67,7 +67,7 @@ const UNKEYED_TEST_VARS: [&str; 1] = ["GRAINEO_NO_DISK_CACHE"];
 /// Quattro chain on or off) change the base as well and are not part of the key: a run with one of them neither reads
 /// nor writes the cache, so a measurement never leaves a deviating base behind for normal runs. Switches that only
 /// log, time or choose the processor (the key names it) do not count.
-const UNKEYED_SWITCH_PREFIXES: [&str; 2] = ["GRAINEO_QUATTRO_", "GRAINEO_X3I_"];
+const UNKEYED_SWITCH_PREFIXES: [&str; 3] = ["GRAINEO_QUATTRO_", "GRAINEO_X3I_", "GRAINEO_FW_"];
 const HARMLESS_SWITCHES: [&str; 3] = ["GRAINEO_QUATTRO_LOG", "GRAINEO_QUATTRO_TIMING", "GRAINEO_QUATTRO_GPU"];
 
 fn changes_the_base(name: &str) -> bool {
@@ -82,8 +82,8 @@ fn min_free() -> u64 {
     std::env::var("GRAINEO_CACHE_MIN_FREE_GB").ok().and_then(|s| s.parse::<u64>().ok()).map_or(MIN_FREE_BYTES, |g| g << 30)
 }
 
-fn mtime_ns(m: &std::fs::Metadata) -> u128 {
-    m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos())
+fn mtime_ns(m: &sysdirs::vfs::Metadata) -> u128 {
+    m.modified().ok().and_then(|t| t.duration_since(sysdirs::clock::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos())
 }
 
 /// Line of the key text that names the computing method; an entry without it (older version) never counts.
@@ -100,8 +100,8 @@ fn key_text(path: &Path, key: &SppKey) -> Option<String> {
 fn key_text_for(path: &Path, key: &SppKey, version: u32) -> Option<String> {
     // the way of computing; written as before (`gpu=true` = the fast way), so existing entries stay valid
     let gpu = key.engine == crate::spp::SppEngine::Fast;
-    let path = std::fs::canonicalize(path).ok()?;
-    let m = std::fs::metadata(&path).ok()?;
+    let path = sysdirs::vfs::canonicalize(path).ok()?;
+    let m = sysdirs::vfs::metadata(&path).ok()?;
     // Append CA correction only if on, so existing entries stay valid.
     let ca = if key.ca.is_off() { String::new() } else { format!("ca={:?}\n", key.ca) };
     // Fixed mark of the computing method (part of the key format), so that an entry written by an older
@@ -115,6 +115,11 @@ fn key_text_for(path: &Path, key: &SppKey, version: u32) -> Option<String> {
     let ca = if new.is_empty() { ca } else { ca + &format!("merrill_new={}\n", new.join(",")) };
     // neural denoising after Sigma's noise reduction (only when on, so existing entries stay valid)
     let ca = if key.ai == 0 { ca } else { ca + &format!("ai={}\n", key.ai) };
+    // joint wavelet denoising instead of Sigma's noise reduction (only when on, so existing entries stay valid)
+    let ca = match key.wavelet {
+        None => ca,
+        Some([c, l]) => ca + &format!("wavelet=v{}:{c},{l}\n", crate::foveon_wavelet::VERSION),
+    };
     // full chain of the maker's software for Quattro high ISO other than the default (only when set, so existing
     // entries stay valid)
     let full = crate::quattro::full_chain_enabled();
@@ -158,7 +163,7 @@ fn hash64(s: &str) -> u64 {
 
 /// File name: image part + key part, so that "how many images" can be counted.
 fn file_for(path: &Path, text: &str) -> Option<PathBuf> {
-    let canon = std::fs::canonicalize(path).ok()?;
+    let canon = sysdirs::vfs::canonicalize(path).ok()?;
     Some(dir()?.join(format!("{:016x}-{:016x}.{SUFFIX}", hash64(&canon.to_string_lossy()), hash64(text))))
 }
 
@@ -168,8 +173,8 @@ fn file_for(path: &Path, text: &str) -> Option<PathBuf> {
 /// instead of waiting for a preparation that never runs. Keyed by path, size, modification time, computing method and
 /// rebuild variant; the cache limit ignores these few bytes (only `.sppc` counts).
 fn highlight_note_file(path: &Path) -> Option<PathBuf> {
-    let canon = std::fs::canonicalize(path).ok()?;
-    let m = std::fs::metadata(&canon).ok()?;
+    let canon = sysdirs::vfs::canonicalize(path).ok()?;
+    let m = sysdirs::vfs::metadata(&canon).ok()?;
     let text = format!("{}\n{}\n{}\n{}\n{}", canon.display(), m.len(), mtime_ns(&m), compute_line(COMPUTE_PATH_VERSION), crate::highlight_rebuild::tag());
     Some(dir()?.join("highlights").join(format!("{:016x}.hl", hash64(&text))))
 }
@@ -180,8 +185,8 @@ pub fn store_highlight_note(path: &Path, state: u8) {
         return;
     }
     if let Some(f) = highlight_note_file(path) {
-        if f.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) {
-            let _ = std::fs::write(&f, [b'0' + state.min(2)]);
+        if f.parent().is_some_and(|d| sysdirs::vfs::create_dir_all(d).is_ok()) {
+            let _ = sysdirs::vfs::write(&f, [b'0' + state.min(2)]);
         }
     }
 }
@@ -189,13 +194,21 @@ pub fn store_highlight_note(path: &Path, state: u8) {
 /// The remembered highlight-rebuild state of `path` ([`highlight_note_file`]), if any.
 pub fn highlight_note(path: &Path) -> Option<u8> {
     let f = highlight_note_file(path)?;
-    let b = std::fs::read(f).ok()?;
+    let b = sysdirs::vfs::read(f).ok()?;
     b.first().and_then(|c| c.checked_sub(b'0')).filter(|v| *v <= 2)
 }
 
 /// SPP base from the cache or newly computed (and then stored).
 /// Bit-exactly the same result as [`crate::spp::working_key`] with the same arguments.
 pub fn working_key(path: &Path, key: &SppKey, cancel: &AtomicBool) -> Result<Linear, String> {
+    // the extended noise reduction: sliders without effect at this ISO are not part of the key (no entries with the
+    // same content under several keys, see `foveon_wavelet::effective_key`)
+    if key.wavelet.is_some() {
+        let eff = crate::foveon_wavelet::effective_key(path, key);
+        if eff != *key {
+            return working_key(path, &eff, cancel);
+        }
+    }
     // lens profile (distortion, vignetting): a step on the stored base without it, not stored itself
     if let Some(g) = &key.lens {
         let plain = SppKey { lens: None, ..key.clone() };
@@ -216,7 +229,9 @@ pub fn working_key(path: &Path, key: &SppKey, cancel: &AtomicBool) -> Result<Lin
         }
     }
     let errors = pools::gpu_errors();
-    let lin = if key.ai > 0 {
+    let lin = if key.wavelet.is_some() && key.ai == 0 {
+        crate::foveon_wavelet::working(path, key, cancel, &|k| working_key(path, k, cancel))?
+    } else if key.ai > 0 {
         crate::ai_denoise::working(path, key, cancel, &|k| working_key(path, k, cancel))?
     } else {
         crate::spp::working_key(path, key, cancel)?
@@ -243,10 +258,10 @@ pub fn working_key(path: &Path, key: &SppKey, cancel: &AtomicBool) -> Result<Lin
             // ([`set_current`], [`DWELL`]): a base is ≈ 100 MB on disk, and storing every photo paged past or
             // computed ahead wrote gigabytes (seen: 8.7 GB in 16 minutes).
             let copy = lin.clone();
-            let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            let canon = sysdirs::vfs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
             let generation = PENDING.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             SAVING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            std::thread::Builder::new()
+            sysdirs::thread::Builder::new()
                 .name("spp-cache".into())
                 .spawn(move || {
                     let _done = SaveDone;
@@ -254,7 +269,7 @@ pub fn working_key(path: &Path, key: &SppKey, cancel: &AtomicBool) -> Result<Lin
                         log(|| format!("disk cache: not stored, photo not looked at ({})", canon.display()));
                         return;
                     }
-                    let t = std::time::Instant::now();
+                    let t = sysdirs::clock::Instant::now();
                     match store(&file, &text, &copy) {
                         Ok(n) => log(|| format!("disk cache: stored {:.0} MB in {:.0?}", n as f64 / 1e6, t.elapsed())),
                         Err(e) => log(|| format!("disk cache: not stored ({e})")),
@@ -292,9 +307,9 @@ impl Drop for SaveDone {
 /// Measuring tools: wait (at most `max`) until the background stores of computed bases are done, so that a
 /// second run finds them.
 pub fn wait_for_memory(max: std::time::Duration) {
-    let start = std::time::Instant::now();
+    let start = sysdirs::clock::Instant::now();
     while SAVING.load(std::sync::atomic::Ordering::SeqCst) > 0 && start.elapsed() < max {
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 
@@ -305,7 +320,7 @@ const AHEAD_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The photo the user looks at now (canonical path, since when); `None` until the app reports one – then every
 /// computed base is stored as before (measuring tools, tests).
-static CURRENT: std::sync::Mutex<Option<(PathBuf, std::time::Instant)>> = std::sync::Mutex::new(None);
+static CURRENT: std::sync::Mutex<Option<(PathBuf, sysdirs::clock::Instant)>> = std::sync::Mutex::new(None);
 /// Counter of bases waiting to be stored (the newest one may wait without being current: it was just computed).
 static PENDING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -315,13 +330,13 @@ pub fn set_current(path: &Path) {
     set_current_in(&CURRENT, path);
 }
 
-type Current = std::sync::Mutex<Option<(PathBuf, std::time::Instant)>>;
+type Current = std::sync::Mutex<Option<(PathBuf, sysdirs::clock::Instant)>>;
 
 fn set_current_in(current: &Current, path: &Path) {
-    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canon = sysdirs::vfs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut g = current.lock().unwrap_or_else(|e| e.into_inner());
     if g.as_ref().is_none_or(|(p, _)| *p != canon) {
-        *g = Some((canon, std::time::Instant::now()));
+        *g = Some((canon, sysdirs::clock::Instant::now()));
     }
 }
 
@@ -335,7 +350,7 @@ fn worth_storing(canon: &Path, generation: u64) -> bool {
 /// [`worth_storing`] with explicit state (tests use their own, since other tests compute bases in parallel and
 /// count up [`PENDING`]).
 fn worth_storing_in(current: &Current, pending: &std::sync::atomic::AtomicU64, canon: &Path, generation: u64) -> bool {
-    let start = std::time::Instant::now();
+    let start = sysdirs::clock::Instant::now();
     loop {
         let current = current.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let Some((p, since)) = current else { return true };
@@ -346,7 +361,7 @@ fn worth_storing_in(current: &Current, pending: &std::sync::atomic::AtomicU64, c
         } else if pending.load(std::sync::atomic::Ordering::SeqCst) != generation || start.elapsed() >= AHEAD_LIMIT {
             return false;
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(200));
     }
 }
 
@@ -511,19 +526,19 @@ fn serialize(text: &str, lin: &Linear) -> Vec<u8> {
 fn store(file: &Path, text: &str, lin: &Linear) -> std::io::Result<u64> {
     let need_est = (lin.data.len() * 4 + lin.detail.as_ref().map_or(0, |d| d.l.len() * 2)) as u64;
     let dir = file.parent().ok_or_else(|| std::io::Error::other("no directory"))?;
-    std::fs::create_dir_all(dir)?;
+    sysdirs::vfs::create_dir_all(dir)?;
     // Make room first (incl. reserve for the new file), otherwise do not store at all.
     if !make_room(dir, need_est) {
         return Err(std::io::Error::other("not enough space"));
     }
     let buf = serialize(text, lin);
     // Atomic: write under a temporary name first, then rename
-    let tmp = file.with_extension(format!("tmp{}", std::process::id()));
+    let tmp = file.with_extension(format!("tmp{}", sysdirs::process::id()));
     {
-        let mut f = std::fs::File::create(&tmp)?;
+        let mut f = sysdirs::vfs::File::create(&tmp)?;
         f.write_all(&buf)?;
     }
-    std::fs::rename(&tmp, file)?;
+    sysdirs::vfs::rename(&tmp, file)?;
     make_room(dir, 0);
     Ok(buf.len() as u64)
 }
@@ -534,8 +549,8 @@ pub fn encoded_size(lin: &Linear) -> u64 {
 }
 
 fn load(file: &Path, text: &str) -> Option<Linear> {
-    let t = std::time::Instant::now();
-    let mut f = std::fs::File::open(file).ok()?;
+    let t = sysdirs::clock::Instant::now();
+    let mut f = sysdirs::vfs::File::open(file).ok()?;
     let len = f.metadata().ok()?.len() as usize;
     let mut buf = vec![0u8; len];
     f.read_exact(&mut buf).ok()?;
@@ -546,11 +561,11 @@ fn load(file: &Path, text: &str) -> Option<Linear> {
     log(|| format!("disk cache: read {t_read:.0?}, unpacked+verified {:.0?}", t.elapsed() - t_read));
     if lin.is_none() {
         // Damaged or outdated: discard
-        let _ = std::fs::remove_file(file);
+        let _ = sysdirs::vfs::remove_file(file);
         return None;
     }
     // LRU: record access
-    let _ = f.set_modified(std::time::SystemTime::now());
+    let _ = f.set_modified(sysdirs::clock::now());
     lin
 }
 
@@ -646,8 +661,8 @@ fn parse_detail(buf: &[u8], pixels: usize) -> Option<Option<std::sync::Arc<crate
 // ---------------------------------------------------------------------------------------
 // Size, cleanup, statistics
 
-fn entries(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+fn entries(dir: &Path) -> Vec<(PathBuf, u64, sysdirs::clock::SystemTime)> {
+    let Ok(rd) = sysdirs::vfs::read_dir(dir) else { return Vec::new() };
     rd.filter_map(|e| {
         let e = e.ok()?;
         let p = e.path();
@@ -656,7 +671,7 @@ fn entries(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
             if p.extension().is_some_and(|x| x.to_string_lossy().starts_with("tmp")) {
                 let old = e.metadata().ok()?.modified().ok()?.elapsed().ok()? > std::time::Duration::from_secs(600);
                 if old {
-                    let _ = std::fs::remove_file(&p);
+                    let _ = sysdirs::vfs::remove_file(&p);
                 }
             }
             return None;
@@ -691,6 +706,12 @@ fn free_bytes(dir: &Path) -> Option<u64> {
     Some(s.f_bavail as u64 * s.f_bsize as u64)
 }
 
+/// Free space unknown (WebAssembly): no disk cache.
+#[cfg(not(any(unix, windows)))]
+fn free_bytes(_dir: &Path) -> Option<u64> {
+    None
+}
+
 /// Allowed total size: at most [`MAX_BYTES`], and after writing
 /// [`MIN_FREE_BYTES`] must still be free. `used` = current size of the cache.
 fn budget(dir: &Path, used: u64) -> u64 {
@@ -712,7 +733,7 @@ fn make_room(dir: &Path, extra: u64) -> bool {
         if used + extra <= budget {
             break;
         }
-        if std::fs::remove_file(&p).is_ok() {
+        if sysdirs::vfs::remove_file(&p).is_ok() {
             used -= len;
         }
     }
@@ -753,7 +774,7 @@ pub fn sweep_stale() -> usize {
 fn sweep_stale_in(dir: &Path, version: u32) -> usize {
     let mut removed = 0;
     for (p, _, _) in entries(dir) {
-        if !written_by(&p, version) && std::fs::remove_file(&p).is_ok() {
+        if !written_by(&p, version) && sysdirs::vfs::remove_file(&p).is_ok() {
             removed += 1;
         }
     }
@@ -762,7 +783,7 @@ fn sweep_stale_in(dir: &Path, version: u32) -> usize {
 
 /// Was this cache file written in the current format by the computing method `version`? Reads only the header.
 fn written_by(file: &Path, version: u32) -> bool {
-    let Ok(mut f) = std::fs::File::open(file) else { return false };
+    let Ok(mut f) = sysdirs::vfs::File::open(file) else { return false };
     let mut head = [0u8; 12];
     if f.read_exact(&mut head).is_err() || &head[..8] != MAGIC {
         return false;
@@ -779,7 +800,7 @@ fn written_by(file: &Path, version: u32) -> bool {
 pub fn clear() {
     if let Some(d) = dir() {
         for (p, _, _) in entries(&d) {
-            let _ = std::fs::remove_file(p);
+            let _ = sysdirs::vfs::remove_file(p);
         }
     }
 }
@@ -798,7 +819,7 @@ mod tests {
         // the current photo, looked at for the dwell time: stored
         set_current_in(&CUR, &a);
         let g = PEN.fetch_add(1, SeqCst) + 1;
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         assert!(worth_storing_in(&CUR, &PEN, &a, g));
         assert!(t.elapsed() >= DWELL - std::time::Duration::from_millis(250));
         // computed ahead (B) while the user stays with A, then a newer one (C) waits: B is given up at once
@@ -808,8 +829,8 @@ mod tests {
         // computed ahead and then gone to: stored once the user stays there
         let gc = PEN.load(SeqCst);
         let c2 = c.clone();
-        let h = std::thread::spawn(move || worth_storing_in(&CUR, &PEN, &c2, gc));
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        let h = sysdirs::thread::spawn(move || worth_storing_in(&CUR, &PEN, &c2, gc));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(500));
         set_current_in(&CUR, &c);
         assert!(h.join().unwrap());
     }
@@ -825,10 +846,10 @@ mod tests {
     #[test]
     fn cache_survives_a_new_program_but_not_a_new_compute_path() {
         std::env::set_var("GRAINEO_CACHE_MIN_FREE_GB", "0");
-        let dir = std::env::temp_dir().join(format!("x3f-cache-version-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("x3f-cache-version-test-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let photo = dir.join("PHOTO.X3F");
-        std::fs::write(&photo, b"not a real photo, only its path, size and time count").unwrap();
+        sysdirs::vfs::write(&photo, b"not a real photo, only its path, size and time count").unwrap();
         let key = SppKey::default();
         let text = key_text(&photo, &key).unwrap();
         assert!(text.contains(&compute_line(COMPUTE_PATH_VERSION)), "{text}");
@@ -842,9 +863,9 @@ mod tests {
         // time – the key stays the same and the entry is used
         let exe = std::env::current_exe().unwrap();
         let other = dir.join("graineo-update");
-        std::fs::copy(&exe, &other).unwrap();
-        std::fs::File::options().write(true).open(&other).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000)).unwrap();
-        let output = std::process::Command::new(&other).args(["--exact", "diskcache::tests::print_key_text", "--nocapture"]).env("GRAINEO_KEY_TEXT_OF", &photo).output().unwrap();
+        sysdirs::vfs::copy(&exe, &other).unwrap();
+        sysdirs::vfs::File::options().write(true).open(&other).unwrap().set_modified(sysdirs::clock::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000)).unwrap();
+        let output = sysdirs::process::Command::new(&other).args(["--exact", "diskcache::tests::print_key_text", "--nocapture"]).env("GRAINEO_KEY_TEXT_OF", &photo).output().unwrap();
         let printed = String::from_utf8_lossy(&output.stdout);
         let other_text = printed.split("KEY<").nth(1).and_then(|r| r.split(">KEY").next()).expect("key text printed by the other program");
         assert_eq!(other_text, text, "another program file must give the same key");
@@ -867,14 +888,14 @@ mod tests {
         let old_key = text.replace(&compute_line(COMPUTE_PATH_VERSION), "app=1.0.0\npipeline=8\nexe=123:456\n");
         let old_file = dir.join("0000000000000001-0000000000000002.sppc");
         store(&old_file, &old_key, &lin).unwrap();
-        let mut bytes = std::fs::read(&old_file).unwrap();
+        let mut bytes = sysdirs::vfs::read(&old_file).unwrap();
         let older_format = dir.join("0000000000000003-0000000000000004.sppc");
         bytes[..8].copy_from_slice(b"X3FSPPC2");
-        std::fs::write(&older_format, &bytes).unwrap();
+        sysdirs::vfs::write(&older_format, &bytes).unwrap();
         assert!(load(&old_file, &text).is_none());
         assert_eq!(sweep_stale_in(&dir, COMPUTE_PATH_VERSION), 1, "the 1.0 entry was already discarded by the failed load");
         assert!(!older_format.exists());
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = sysdirs::vfs::remove_dir_all(dir);
     }
 
     /// Helper for [`cache_survives_a_new_program_but_not_a_new_compute_path`]: run from a copy of the test program, it
@@ -946,8 +967,8 @@ mod tests {
         let l: Vec<i16> = (0..n / 3).map(|i| (i as i16).wrapping_mul(7)).collect();
         let detail = crate::sharpness::SharpDetail { l, base: 0.8, scale: 1.0 };
         let lin = Linear { mono: false, haze: None, toneq: None, width: n / 3, height: 1, data, detail: Some(std::sync::Arc::new(detail)) };
-        let dir = std::env::temp_dir().join(format!("x3f-cache-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("x3f-cache-test-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let file = dir.join("a-b.sppc");
         // without space check: encode/decode directly
         let text = "k";
@@ -963,7 +984,7 @@ mod tests {
         let (d0, d1) = (lin.detail.as_ref().unwrap(), back.detail.as_ref().unwrap());
         assert_eq!((d0.l.as_slice(), d0.base, d0.scale), (d1.l.as_slice(), d1.base, d1.scale));
         assert!(load(&file, "anders").is_none());
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = sysdirs::vfs::remove_dir_all(dir);
     }
 
     /// A stored base without pixels (an earlier version stored one when the photo was left during the Quattro chain;
@@ -996,16 +1017,16 @@ mod tests {
         let l: Vec<i16> = (0..w * h).map(|i| (i % 300) as i16).collect();
         let detail = crate::sharpness::SharpDetail { l, base: 0.5, scale: 1.0 };
         let lin = Linear { mono: false, haze: None, toneq: None, width: w, height: h, data, detail: Some(std::sync::Arc::new(detail)) };
-        let dir = std::env::temp_dir().join(format!("x3f-cache-size-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("x3f-cache-size-test-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let file = dir.join("c-d.sppc");
         let text = "key-for-the-test";
         std::env::set_var("GRAINEO_CACHE_MIN_FREE_GB", "0");
         store(&file, text, &lin).unwrap();
-        let on_disk = std::fs::metadata(&file).unwrap().len();
+        let on_disk = sysdirs::vfs::metadata(&file).unwrap().len();
         let est = encoded_size(&lin);
         let diff = on_disk.abs_diff(est);
         assert!(diff <= text.len() as u64 + 64, "file {on_disk}, estimated {est}");
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = sysdirs::vfs::remove_dir_all(dir);
     }
 }

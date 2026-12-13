@@ -45,7 +45,7 @@ fn merrill_card_buffers_are_booked_owned_and_given_back() {
         return;
     }
     let dev = pools::gpu_device::opened().expect("shared device");
-    assert!(!develop::sigma_out_gpu::enabled(), "test needs the default switches (Sigma output on the processor)");
+    assert!(std::env::var("GRAINEO_SIGMA_OUT_GPU").as_deref() != Ok("1"), "test needs the default switches (noise reduction result read back)");
 
     // nothing on the card that no stage reads; everything kept is booked and has an owner
     assert_eq!(x3f_core::spp_gpu_results_on_card(), 0, "noise reduction results left on the card");

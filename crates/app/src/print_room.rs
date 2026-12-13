@@ -221,6 +221,11 @@ impl App {
     /// name of a built-in template to start with. Cheap at any size of the view: no photo is read here, the strip
     /// draws only its visible cells.
     pub(crate) fn open_print_room(&mut self, film: Option<develop::film::FilmSettings>, template: Option<&str>) {
+        // the browser has no printer (and no print dialog): one refusal for every way in (module bar, ⌘P, contact sheet)
+        if let Some(why) = crate::browser::refusal(crate::menu::Cmd::Print) {
+            self.status = why;
+            return;
+        }
         // the strip is the view the room was opened from: the grid's list (rebuilt only if it changed)
         self.sync_source(false);
         let indices = self.selection();
@@ -274,7 +279,7 @@ impl App {
 
     /// Can the photo at entry `i` go into the print (present, a photo that can be developed)?
     fn printable_entry(&self, i: usize) -> bool {
-        self.entries.get(i).is_some_and(|e| crate::developable_state(e.state) && crate::image_kind::of(&e.path).editable())
+        self.entries.get(i).is_some_and(|e| crate::developable_state(e.state) && engine::image_kind::of(&e.path).editable())
     }
 
     /// The print photo for entry `i` (caption fields from the library row, the title once it is read).
@@ -363,7 +368,7 @@ impl App {
         let (tx, rx) = mpsc::channel();
         room.titles_rx = Some(rx);
         let ctx = ctx.clone();
-        std::thread::spawn(move || {
+        sysdirs::thread::spawn(move || {
             let titles = match library::db::Db::standard() {
                 Ok(db) => ask.into_iter().filter_map(|b| db.title_of(b).map(|t| (b, t))).collect(),
                 Err(_) => Vec::new(),
@@ -510,7 +515,7 @@ impl App {
                         let name = kept.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         room.message = format!("{} ({})", room.message, crate::trf!("{a} gibt es schon und bleibt unverändert", a = name));
                     }
-                    crate::log(&format!("print: {} page(s) to file in {:.1} s", outcome.pages, outcome.seconds));
+                    engine::log(&format!("print: {} page(s) to file in {:.1} s", outcome.pages, outcome.seconds));
                 }
             }
             Err(e) => {
@@ -596,8 +601,8 @@ impl App {
     fn print_go(&mut self, ctx: &egui::Context, output: Output) {
         match output {
             Output::Printer => {
-                let dir = std::env::temp_dir().join(format!("graineo-print-{}", std::process::id()));
-                let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+                let dir = sysdirs::temp_dir().join(format!("graineo-print-{}", sysdirs::process::id()));
+                let n = sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
                 self.print_start(crate::print_job::Destination::Printer(dir.join(format!("print-{n}.pdf"))), Output::Printer);
             }
             o => {
@@ -665,7 +670,7 @@ impl App {
         self.print_profiles_poll(&ctx);
         // Test hook (own data folder, with GRAINEO_PRINT_TO): GRAINEO_PRINT_GO=<s> presses "Drucken …" once after s
         // seconds; the PDF goes to GRAINEO_PRINT_TO instead of the print dialog
-        if let (Some(_), Some(_), Ok(at)) = (crate::env::var_os("GRAINEO_DATA_DIR"), crate::env::var_os("GRAINEO_PRINT_TO"), crate::env::var("GRAINEO_PRINT_GO")) {
+        if let (Some(_), Some(_), Ok(at)) = (engine::env::var_os("GRAINEO_DATA_DIR"), engine::env::var_os("GRAINEO_PRINT_TO"), engine::env::var("GRAINEO_PRINT_GO")) {
             let at: f64 = at.parse().unwrap_or(5.0);
             let id = egui::Id::unique("print-go-test");
             if ctx.input(|i| i.time) >= at && !ctx.data(|d| d.get_temp::<bool>(id).unwrap_or(false)) && !self.print_room.busy() {
@@ -1041,7 +1046,11 @@ impl App {
         let mut nav_ui = ui.new_child(egui::UiBuilder::new().max_rect(nav).layout(egui::Layout::left_to_right(egui::Align::Center)));
         let pages = l.pages.len().max(1);
         let label = crate::trf!("Seite {a} von {n}", a = room_page + 1, n = pages);
-        let w = 260.0;
+        // label and both arrows always fit the area under the page (a narrow window, a large UI size): the label
+        // gives way, the arrows keep their place
+        let arrows = 2.0 * 24.0 + 2.0 * nav_ui.spacing().item_spacing.x;
+        let label_w = (nav.width() - arrows).clamp(40.0, 180.0);
+        let w = label_w + arrows;
         nav_ui.add_space(((nav.width() - w) / 2.0).max(0.0));
         // symbol buttons of the app; without a page before / after they are locked and greyed out
         let prev_tip = lr::with_shortcut("Vorige Seite", "print_page_prev");
@@ -1049,7 +1058,7 @@ impl App {
         if prev {
             self.print_room.page = room_page.saturating_sub(1);
         }
-        nav_ui.add_sized([180.0, 20.0], egui::Label::new(egui::RichText::new(label).color(lr::TEXT())));
+        nav_ui.add_sized([label_w, 20.0], egui::Label::new(egui::RichText::new(label).color(lr::TEXT())).truncate());
         let next_tip = lr::with_shortcut("Nächste Seite", "print_page_next");
         let next = nav_ui.add_enabled_ui(room_page + 1 < pages, |ui| lr::icon_button_sized(ui, lr::Icon::CaretRight, false, &next_tip, egui::vec2(24.0, 20.0), 12.0)).inner;
         if next {
@@ -1176,11 +1185,11 @@ fn suggest_sheet_orientation(t: &mut Template, manual: bool, aspects: impl IntoI
 
 fn hand_to_printer(pdf: &std::path::Path, t: &Template) -> String {
     let cleanup = || {
-        let _ = std::fs::remove_file(pdf);
+        let _ = sysdirs::vfs::remove_file(pdf);
     };
     // test hook (own data folder only): the PDF goes to this file instead of the print dialog
-    if let Some(to) = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var_os("GRAINEO_PRINT_TO")) {
-        let r = std::fs::copy(pdf, &to);
+    if let Some(to) = engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var_os("GRAINEO_PRINT_TO")) {
+        let r = sysdirs::vfs::copy(pdf, &to);
         cleanup();
         return match r {
             Ok(_) => crate::trf!("PDF für den Druck geschrieben: {a}", a = PathBuf::from(to).display()),

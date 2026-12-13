@@ -210,7 +210,7 @@ mod tests {
             let mut b = Backlog::default();
             b.push_soon((0..n).map(|i| job(i, LARGE)));
             b.set_back((0..n).map(|i| job(n + i, SMALL)).collect(), &|_| true);
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let mut k = 0;
             // the heavy slot taken: every call hands out a grid preview of the background
             while k < 100 && b.next(Allowed { back: true, heavy: false }, &|_| false, &|_| true).is_some() {

@@ -7,17 +7,23 @@
 //! Needs `GRAINEO_DATA_DIR` and X3F files (`GRAINEO_TEST_X3F`, separated by `;`, otherwise the files in
 //! `GRAINEO_TEST_MERRILL_DIR` and `testbilder/`, only read); skipped without them.
 
-use super::*;
+use engine::jobs::*;
+use develop::Settings;
+use engine::docs::Loaded;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 fn x3f_files() -> Vec<PathBuf> {
-    if let Ok(v) = crate::env::var("GRAINEO_TEST_X3F") {
+    if let Ok(v) = engine::env::var("GRAINEO_TEST_X3F") {
         return v.split(';').map(PathBuf::from).filter(|p| p.is_file()).collect();
     }
     let merrill = std::env::var_os("GRAINEO_TEST_MERRILL_DIR").map(PathBuf::from).unwrap_or_default();
     // testbilder/: next to the free RAWs (GRAINEO_TEST_RAW_DIR=…/testbilder/signature-edits) or in the repository
-    let pictures = crate::env::var_os("GRAINEO_TEST_RAW_DIR")
+    let pictures = engine::env::var_os("GRAINEO_TEST_RAW_DIR")
         .and_then(|d| PathBuf::from(d).parent().map(PathBuf::from))
         .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testbilder"));
     [
@@ -39,20 +45,20 @@ fn priority_starved() -> bool {
     let s = stop.clone();
     let before = library::platform::cpu_seconds().unwrap_or(0.0);
     // not joined: a starved thread ends whenever it gets its turn
-    std::thread::spawn(move || {
-        library::platform::set_priority(library::platform::Priority::Utility);
+    sysdirs::thread::spawn(move || {
+        pools::platform::set_priority(pools::platform::Priority::Utility);
         while !s.load(Ordering::Relaxed) {
             std::hint::spin_loop();
         }
     });
-    std::thread::sleep(Duration::from_secs(2));
+    sysdirs::thread::sleep(Duration::from_secs(2));
     stop.store(true, Ordering::Relaxed);
     library::platform::cpu_seconds().unwrap_or(0.0) - before < 0.1
 }
 
 #[test]
 fn parallel_x3f_offline_copies_and_foreground_never_lock_up() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let files = x3f_files();
     if files.len() < 2 {
         eprintln!("skipped: fewer than two X3F files");
@@ -63,13 +69,13 @@ fn parallel_x3f_offline_copies_and_foreground_never_lock_up() {
     // A lock-up is a matter of the waiting logic, not of priorities: the background work runs as "utility" here.
     // Kept on the efficiency cores, the system's own background work (malware scan of fresh builds, Spotlight) could
     // starve it for minutes; the check below then reported a lock-up although the workers were ready to compute.
-    library::platform::background_as_utility(true);
+    pools::platform::background_as_utility(true);
     struct Restore;
     impl Drop for Restore {
         fn drop(&mut self) {
             // not after a failure: a locked-up pool would never run the reset
             if !std::thread::panicking() {
-                library::platform::background_as_utility(false);
+                pools::platform::background_as_utility(false);
             }
         }
     }
@@ -81,7 +87,7 @@ fn parallel_x3f_offline_copies_and_foreground_never_lock_up() {
         for p in &files {
             let (p, tx) = (p.clone(), done_tx.clone());
             parts += 1;
-            std::thread::spawn(move || {
+            sysdirs::thread::spawn(move || {
                 let r = crate::large_preview::render_offline(&p, 1024);
                 let _ = tx.send(format!("offline copy {} (round {round}): {}", p.display(), r.map(|i| format!("{}×{}", i.width(), i.height())).unwrap_or_else(|e| e)));
             });
@@ -93,19 +99,19 @@ fn parallel_x3f_offline_copies_and_foreground_never_lock_up() {
     {
         let tx = done_tx.clone();
         parts += 1;
-        crate::threads::spawn(crate::threads::Lane::Front, move || {
+        engine::threads::spawn(engine::threads::Lane::Front, move || {
             let mode = Settings::default().spp_key(&spp_file);
-            run_inner(Job::Spp { index: 1, path: spp_file.clone(), session: None, mode, cancel: Arc::new(AtomicBool::new(false)), prefetch: false, only: None }, &|_| {});
+            run_inner(Job::Spp { index: 1, path: spp_file.clone(), id: None, mode, cancel: engine::live::Cancel::new(), prefetch: false, only: None }, &|_| {});
             let _ = tx.send(format!("spp base {}", spp_file.display()));
         });
     }
     {
         let tx = done_tx.clone();
         parts += 1;
-        crate::threads::spawn(crate::threads::Lane::Front, move || {
-            let current = Arc::new(AtomicUsize::new(0));
+        engine::threads::spawn(engine::threads::Lane::Front, move || {
+            let current = engine::live::Counter::new(0);
             let opened: Mutex<Option<Loaded>> = Mutex::new(None);
-            run_inner(Job::Open { index: 0, path: front.clone(), settings: Settings::default(), generation: 0, current: current.clone() }, &|r| {
+            run_inner(Job::Open { index: 0, path: front.clone(), settings: Settings::default(), copy: None, generation: engine::live::Generation::at(0, current.clone()) }, &|r| {
                 if let JobResult::Opened { loaded, .. } = r {
                     *opened.lock().unwrap() = Some(loaded);
                 }
@@ -115,7 +121,7 @@ fn parallel_x3f_offline_copies_and_foreground_never_lock_up() {
                 return;
             };
             let full = Mutex::new(String::from("no result"));
-            let job = Job::RenderFull { index: 0, session: loaded.session.clone(), foreign: loaded.previews.foreign.clone(), settings: Settings::default(), generation: 0, current, edit: EditStamp::none() };
+            let job = Job::RenderFull { index: 0, id: loaded.doc(), settings: Settings::default(), generation: engine::live::Generation::at(0, current), edit: EditStamp::none() };
             run_inner(job, &|r| {
                 *full.lock().unwrap() = match r {
                     JobResult::FullRendered { width, height, .. } => format!("{width}×{height}"),
@@ -129,9 +135,9 @@ fn parallel_x3f_offline_copies_and_foreground_never_lock_up() {
         // preloading the neighbour at the same time (its own gate, intent "soon")
         let (tx, next) = (done_tx.clone(), files[files.len() - 1].clone());
         parts += 1;
-        crate::threads::spawn(crate::threads::Lane::Front, move || {
+        engine::threads::spawn(engine::threads::Lane::Front, move || {
             let got = Mutex::new("no result");
-            run_inner(Job::Prefetch { index: 2, path: next.clone(), settings: Settings::default(), cancel: Arc::new(AtomicBool::new(false)) }, &|r| {
+            run_inner(Job::Prefetch { index: 2, path: next.clone(), settings: Settings::default(), copy: None, cancel: engine::live::Cancel::new() }, &|r| {
                 *got.lock().unwrap() = match r {
                     JobResult::Opened { prefetch: true, .. } => "preloaded",
                     _ => "failed",
@@ -145,7 +151,7 @@ fn parallel_x3f_offline_copies_and_foreground_never_lock_up() {
     // minutes – that is no lock-up. So: fail when no part finished and the process used (almost) no processor time
     // for a minute.
     let cpu = || library::platform::cpu_seconds().unwrap_or(0.0);
-    let (start, cpu0, recomputed0) = (std::time::Instant::now(), cpu(), pools::recomputations());
+    let (start, cpu0, recomputed0) = (sysdirs::clock::Instant::now(), cpu(), pools::recomputations());
     let mut window_cpu = cpu0;
     let mut k = 0;
     while k < parts {
@@ -180,31 +186,31 @@ fn parallel_x3f_offline_copies_and_foreground_never_lock_up() {
 /// process. `GRAINEO_MEASURE_OLD=1` reports no current photo (every computed base is stored, as before 0.89).
 #[test]
 fn measure_write_load_while_paging() {
-    let Some(dir) = crate::env::var_os("GRAINEO_MEASURE_PAGING").map(PathBuf::from) else { return };
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some() && std::env::var_os("GRAINEO_CACHE_DIR").is_some());
-    let old = crate::env::var_os("GRAINEO_MEASURE_OLD").is_some();
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("x3f"))).collect();
+    let Some(dir) = engine::env::var_os("GRAINEO_MEASURE_PAGING").map(PathBuf::from) else { return };
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some() && std::env::var_os("GRAINEO_CACHE_DIR").is_some());
+    let old = engine::env::var_os("GRAINEO_MEASURE_OLD").is_some();
+    let mut files: Vec<PathBuf> = sysdirs::vfs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("x3f"))).collect();
     files.sort();
     let views: Vec<PathBuf> = files.iter().cycle().take(50).cloned().collect();
     let (cache0, _) = develop::diskcache::stats();
     let disk0 = library::platform::disk_bytes_written().unwrap_or(0);
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let mode = Settings::default().spp_key_class(false);
     for (i, p) in views.iter().enumerate() {
         if !old {
             develop::diskcache::set_current(p);
         }
-        run_inner(Job::Spp { index: i, path: p.clone(), session: None, mode: mode.clone(), cancel: Arc::new(AtomicBool::new(false)), prefetch: false, only: None }, &|_| {});
+        run_inner(Job::Spp { index: i, path: p.clone(), id: None, mode: mode.clone(), cancel: engine::live::Cancel::new(), prefetch: false, only: None }, &|_| {});
         if let Some(next) = views.get(i + 1).cloned() {
             let mode = mode.clone();
-            crate::threads::spawn(crate::threads::Lane::Ahead, move || {
-                run_inner(Job::Spp { index: i + 1, path: next, session: None, mode, cancel: Arc::new(AtomicBool::new(false)), prefetch: true, only: None }, &|_| {});
+            engine::threads::spawn(engine::threads::Lane::Ahead, move || {
+                run_inner(Job::Spp { index: i + 1, path: next, id: None, mode, cancel: engine::live::Cancel::new(), prefetch: true, only: None }, &|_| {});
             });
         }
-        std::thread::sleep(Duration::from_millis(if i % 5 == 4 { 4000 } else { 300 }));
+        sysdirs::thread::sleep(Duration::from_millis(if i % 5 == 4 { 4000 } else { 300 }));
     }
     // let the stores waiting in the background finish
-    std::thread::sleep(Duration::from_secs(25));
+    sysdirs::thread::sleep(Duration::from_secs(25));
     let (cache1, n) = develop::diskcache::stats();
     let disk1 = library::platform::disk_bytes_written().unwrap_or(0);
     eprintln!(
@@ -225,16 +231,16 @@ fn measure_write_load_while_paging() {
 /// whether the front took over the shared preprocessing (`pools::takeovers`).
 #[test]
 fn measure_open_while_offline_copy_starves() {
-    let Some(path) = crate::env::var_os("GRAINEO_MEASURE_INVERSION").map(PathBuf::from) else { return };
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    let Some(path) = engine::env::var_os("GRAINEO_MEASURE_INVERSION").map(PathBuf::from) else { return };
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let _serial = global_gates_for_tests();
-    let spin: usize = crate::env::var("GRAINEO_MEASURE_SPIN").ok().and_then(|v| v.parse().ok()).unwrap_or(16);
-    let t0 = std::time::Instant::now();
+    let spin: usize = engine::env::var("GRAINEO_MEASURE_SPIN").ok().and_then(|v| v.parse().ok()).unwrap_or(16);
+    let t0 = sysdirs::clock::Instant::now();
     let (copy_tx, copy_rx) = channel::<(f32, String)>();
     {
         let p = path.clone();
-        std::thread::spawn(move || {
-            let t = std::time::Instant::now();
+        sysdirs::thread::spawn(move || {
+            let t = sysdirs::clock::Instant::now();
             let r = crate::large_preview::render_offline(&p, 1024);
             let _ = copy_tx.send((t.elapsed().as_secs_f32(), r.map(|i| format!("{}×{}", i.width(), i.height())).unwrap_or_else(|e| e)));
         });
@@ -242,27 +248,27 @@ fn measure_open_while_offline_copy_starves() {
     // starve the offline copy only once it is inside the preprocessing (unstarved a moment after the start)
     while !develop::quattro::is_preparing(&path) {
         assert!(t0.elapsed() < Duration::from_secs(600), "offline copy did not reach the preprocessing: {}", pools::gates_overview());
-        std::thread::sleep(Duration::from_millis(10));
+        sysdirs::thread::sleep(Duration::from_millis(10));
     }
     let stop = Arc::new(AtomicBool::new(false));
     for _ in 0..spin {
         let s = stop.clone();
-        std::thread::spawn(move || {
-            library::platform::set_priority(library::platform::Priority::Background);
+        sysdirs::thread::spawn(move || {
+            pools::platform::set_priority(pools::platform::Priority::Background);
             while !s.load(Ordering::Relaxed) {
                 std::hint::spin_loop();
             }
         });
     }
-    std::thread::sleep(Duration::from_secs(1));
+    sysdirs::thread::sleep(Duration::from_secs(1));
     let takeovers0 = pools::takeovers();
     let (open_tx, open_rx) = channel::<(f32, bool)>();
     {
         let p = path.clone();
-        crate::threads::spawn(crate::threads::Lane::Front, move || {
-            let t = std::time::Instant::now();
+        engine::threads::spawn(engine::threads::Lane::Front, move || {
+            let t = sysdirs::clock::Instant::now();
             let ok = Mutex::new(false);
-            run_inner(Job::Open { index: 0, path: p, settings: Settings::default(), generation: 0, current: Arc::new(AtomicUsize::new(0)) }, &|r| {
+            run_inner(Job::Open { index: 0, path: p, settings: Settings::default(), copy: None, generation: engine::live::Generation::at(0, engine::live::Counter::new(0)) }, &|r| {
                 *ok.lock().unwrap() = matches!(r, JobResult::Opened { .. });
             });
             let _ = open_tx.send((t.elapsed().as_secs_f32(), ok.into_inner().unwrap()));

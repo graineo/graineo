@@ -50,15 +50,14 @@ pub(super) fn left(ui: &mut egui::Ui, imp: &mut Import, pick: &mut Picks) {
         camera::sources(ui, imp, pick);
         ui.add_space(2.0);
         // the folder chosen as source in its own field (label left, button right above it)
-        ui.horizontal(|ui| {
+        lr::split_row_auto(ui, 24.0, |ui| {
             ui.label(egui::RichText::new(crate::tr("Ordner")).color(lr::TEXT_DIM()));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let r = lr::secondary_button(ui, None, "Wählen …");
-                lr::hover_tip(ui, &r, "Einen Ordner als Quelle wählen");
-                if r.clicked() {
-                    pick.source = true;
-                }
-            });
+        }, |ui| {
+            let r = lr::secondary_button(ui, None, "Wählen …");
+            lr::hover_tip(ui, &r, "Einen Ordner als Quelle wählen");
+            if r.clicked() {
+                pick.source = true;
+            }
         });
         let folder = imp.source.as_ref().filter(|q| !camera::is_camera(Some(q)) && !is_card(q)).map(|q| q.display().to_string());
         lr::value_field(ui, folder.as_deref(), "Noch nichts gewählt");
@@ -173,7 +172,7 @@ fn free_space(imp: &Import, target: &Path) -> Option<u64> {
         _ => {
             *g = Some((target.to_path_buf(), None));
             let (free, p) = (imp.free.clone(), target.to_path_buf());
-            std::thread::spawn(move || {
+            sysdirs::thread::spawn(move || {
                 let v = library::free(&p);
                 let mut g = free.lock().unwrap();
                 if g.as_ref().is_some_and(|(q, _)| *q == p) {
@@ -217,13 +216,11 @@ pub(super) fn right(ui: &mut egui::Ui, imp: &mut Import, collections: &[(i64, St
             if !copies {
                 ui.set_invisible();
             }
-            ui.horizontal(|ui| {
-                heading(ui, "Ablegen in");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if lr::secondary_button(ui, None, "Ändern …").clicked() {
-                        pick.target = true;
-                    }
-                });
+            // heading left, buttons right; in a narrow column (long words in French) the buttons go below it
+            lr::split_row_auto(ui, 24.0, |ui| heading(ui, "Ablegen in"), |ui| {
+                if lr::secondary_button(ui, None, "Ändern …").clicked() {
+                    pick.target = true;
+                }
             });
             {
                 let t = imp.target.as_ref().map(|p| p.display().to_string());
@@ -254,16 +251,13 @@ pub(super) fn right(ui: &mut egui::Ui, imp: &mut Import, collections: &[(i64, St
             let name = first.and_then(|k| k.path.file_name()).map(|n| n.to_string_lossy().into_owned());
             super::pattern::show(ui, &mut imp.by_date, &mut imp.folder_pattern, &day, name.as_deref());
             lr::section_rule(ui);
-            ui.horizontal(|ui| {
-                heading(ui, "Zweite Kopie");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add_enabled_ui(imp.backup.is_some(), |ui| lr::secondary_button(ui, None, "Keine")).inner.clicked() {
-                        imp.backup = None;
-                    }
-                    if lr::secondary_button(ui, None, "Wählen …").clicked() {
-                        pick.backup = true;
-                    }
-                });
+            lr::split_row_auto(ui, 24.0, |ui| heading(ui, "Zweite Kopie"), |ui| {
+                if ui.add_enabled_ui(imp.backup.is_some(), |ui| lr::secondary_button(ui, None, "Keine")).inner.clicked() {
+                    imp.backup = None;
+                }
+                if lr::secondary_button(ui, None, "Wählen …").clicked() {
+                    pick.backup = true;
+                }
             });
             let t = imp.backup.as_ref().map(|p| p.display().to_string());
             lr::value_field(ui, t.as_deref(), "keine");

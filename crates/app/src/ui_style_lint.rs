@@ -30,7 +30,7 @@ fn controls_come_from_lr() {
     let mut found = Vec::new();
     let mut stack = vec![dir.clone()];
     while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d).unwrap().flatten() {
+        for e in sysdirs::vfs::read_dir(&d).unwrap().flatten() {
             let p = e.path();
             if p.is_dir() {
                 stack.push(p);
@@ -43,7 +43,7 @@ fn controls_come_from_lr() {
             if name == "lr.rs" || name == "ui_style_lint.rs" {
                 continue;
             }
-            let text = std::fs::read_to_string(&p).unwrap();
+            let text = sysdirs::vfs::read_to_string(&p).unwrap();
             for (n, line) in text.lines().enumerate() {
                 let code = line.split("//").next().unwrap_or("");
                 for pat in FORBIDDEN {
@@ -64,7 +64,7 @@ fn controls_come_from_lr() {
 fn every_allowed_slider_uses_the_app_track() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     for (file, pat, _) in ALLOWED.iter().filter(|(_, p, _)| *p == "egui::Slider::new") {
-        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+        let text = sysdirs::vfs::read_to_string(dir.join(file)).unwrap();
         for line in text.lines().filter(|l| l.contains(pat)) {
             assert!(line.contains("lr::slider_add"), "{file}: an allowed egui slider must go through lr::slider_add: {line}");
         }
@@ -80,7 +80,7 @@ fn labeled_segment_rows_come_from_lr() {
     let mut found = Vec::new();
     let mut stack = vec![dir.clone()];
     while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d).unwrap().flatten() {
+        for e in sysdirs::vfs::read_dir(&d).unwrap().flatten() {
             let p = e.path();
             if p.is_dir() {
                 stack.push(p);
@@ -93,7 +93,7 @@ fn labeled_segment_rows_come_from_lr() {
             if name == "lr.rs" || name == "ui_style_lint.rs" {
                 continue;
             }
-            let text = std::fs::read_to_string(&p).unwrap();
+            let text = sysdirs::vfs::read_to_string(&p).unwrap();
             let lines: Vec<&str> = text.lines().map(|l| l.split("//").next().unwrap_or("")).collect();
             for (n, line) in lines.iter().enumerate() {
                 if !line.contains("field_label") {
@@ -134,7 +134,7 @@ fn sections_come_from_the_one_api() {
     let mut found = Vec::new();
     let mut stack = vec![dir.clone()];
     while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d).unwrap().flatten() {
+        for e in sysdirs::vfs::read_dir(&d).unwrap().flatten() {
             let p = e.path();
             if p.is_dir() {
                 stack.push(p);
@@ -144,7 +144,7 @@ fn sections_come_from_the_one_api() {
             if p.extension().is_none_or(|x| x != "rs") || name == "ui_style_lint.rs" {
                 continue;
             }
-            let text = std::fs::read_to_string(&p).unwrap();
+            let text = sysdirs::vfs::read_to_string(&p).unwrap();
             for (n, line) in text.lines().enumerate() {
                 let code = line.split("//").next().unwrap_or("");
                 for pat in OLD {
@@ -164,20 +164,20 @@ fn sections_come_from_the_one_api() {
 fn sections_use_one_context_and_one_place_for_test_hooks() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files: Vec<std::path::PathBuf> = ["section_dock.rs", "panel_zones.rs", "sticky.rs", "section_solo.rs"].iter().map(|f| src.join(f)).collect();
-    for e in std::fs::read_dir(src.join("sections")).unwrap().flatten() {
+    for e in sysdirs::vfs::read_dir(src.join("sections")).unwrap().flatten() {
         if e.path().extension().is_some_and(|x| x == "rs") && e.file_name() != "test_hooks.rs" {
             files.push(e.path());
         }
     }
     let mut found = Vec::new();
     for p in files {
-        let text = std::fs::read_to_string(&p).unwrap();
+        let text = sysdirs::vfs::read_to_string(&p).unwrap();
         // tests may set the environment up as they like
         let text = text.split("#[cfg(test)]\nmod tests").next().unwrap_or("");
         for (n, line) in text.lines().enumerate() {
             let code = line.split("//").next().unwrap_or("");
             let depth = code.contains("depth += 1") || code.contains("depth: usize");
-            let hook = code.contains("crate::env::var(\"GRAINEO_") || code.contains("crate::env::var_os(\"GRAINEO_");
+            let hook = code.contains("engine::env::var(\"GRAINEO_") || code.contains("engine::env::var_os(\"GRAINEO_");
             if depth || hook {
                 found.push(format!("{}:{}: {}", p.file_name().unwrap().to_string_lossy(), n + 1, line.trim()));
             }

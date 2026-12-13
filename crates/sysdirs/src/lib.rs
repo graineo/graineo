@@ -4,11 +4,22 @@
 //! Linux: XDG folders (`$XDG_DATA_HOME` or `~/.local/share`, `$XDG_CACHE_HOME` or `~/.cache`, logs in
 //! `$XDG_STATE_HOME` or `~/.local/state`, system data `/usr/share`).
 //! The functions return the base; the caller appends the program name (`graineo`).
+//!
+//! Also the platform facades of the engine (web version, phase 1): [`vfs`] (files), [`clock`] (time),
+//! [`thread`] (threads) and [`process`] (process id, temporary folder, child processes). Natively they are the `std`
+//! items themselves (aliases or `#[inline]` wrappers); a browser build swaps their inside, the callers stay the same.
 
 use std::path::{Path, PathBuf};
 
+pub mod clock;
+pub mod process;
+pub mod thread;
+pub mod vfs;
+
 /// Name of the app's folders (Application Support, Caches, Logs) – in one place, so the app can be renamed.
 pub const APP: &str = "graineo";
+
+pub use process::temp_dir;
 
 /// Linux: an XDG base folder (the variable, if it is an absolute path, otherwise `~/<fallback>`).
 #[cfg(target_os = "linux")]
@@ -90,7 +101,7 @@ pub fn app_logs_dir(app: &str) -> Option<PathBuf> {
 pub fn test_program_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let by_cargo = std::env::var_os("CARGO").is_some() || std::env::var_os("CARGO_MANIFEST_DIR").is_some();
-    is_test_program(&exe, by_cargo).then(|| std::env::temp_dir().join(format!("graineo-test-{}", std::process::id())))
+    is_test_program(&exe, by_cargo).then(|| temp_dir().join(format!("graineo-test-{}", process::id())))
 }
 
 /// A folder named `deps` alone is no proof: the app may be installed in one (e.g. `/opt/deps/graineo`), and then
@@ -229,7 +240,9 @@ pub fn system_program(program: &str) -> PathBuf {
     }
 }
 
-/// [`system_program`] as a command, without a console window on Windows.
+/// [`system_program`] as a command, without a console window on Windows. (Part of the facades: starting programs is
+/// a desktop matter; in the browser the command fails to start like a missing program.)
+#[allow(clippy::disallowed_types)]
 pub fn system_command(program: &str) -> std::process::Command {
     #[allow(unused_mut)]
     let mut c = std::process::Command::new(system_program(program));

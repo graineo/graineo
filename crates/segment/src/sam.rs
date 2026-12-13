@@ -6,12 +6,11 @@
 //! the encoder normalises and pads by itself); click coordinates in pixels of that image plus one padding point
 //! (0, 0) with label −1; the decoder gives mask logits in the size of the input image, > 0 = selected.
 use std::path::Path;
-use std::sync::Arc;
 
 use image::RgbImage;
-use tract_onnx::prelude::*;
 
-type Plan = Arc<TypedSimplePlan>;
+use crate::model_cache;
+use crate::runtime::{Input, Options, Tensor};
 
 /// Files of the module (names in the module folder).
 pub const ENCODER: &str = "mobile_sam_image_encoder.onnx";
@@ -21,13 +20,9 @@ pub const SIDE: u32 = 1024;
 
 /// An encoded photo: image embeddings and the size of the encoder input.
 pub struct Encoded {
-    embeddings: TValue,
+    embeddings: Tensor,
     pub width: u32,
     pub height: u32,
-}
-
-fn err(e: impl std::fmt::Display) -> String {
-    e.to_string()
 }
 
 /// Encode an image (any size; scaled to a long side of [`SIDE`]).
@@ -41,25 +36,20 @@ pub fn encode_steps(dir: &Path, img: &RgbImage, step: &mut dyn FnMut(crate::Step
     let scale = SIDE as f32 / img.width().max(img.height()) as f32;
     let (w, h) = (((img.width() as f32 * scale).round() as u32).max(1), ((img.height() as f32 * scale).round() as u32).max(1));
     let small = image::imageops::resize(img, w, h, image::imageops::FilterType::Triangle);
-    if !step(crate::Step::Load) {
+    let inputs = [Input::Shape(vec![h as usize, w as usize, 3])];
+    if !model_cache::contains(&dir.join(ENCODER), &inputs, Options::default()) && !step(crate::Step::Load) {
         return Err(crate::CANCELLED.into());
     }
-    let plan: Plan = tract_onnx::onnx()
-        .model_for_path(dir.join(ENCODER))
-        .map_err(err)?
-        .with_input_fact(0, f32::fact([h as usize, w as usize, 3]).into())
-        .map_err(err)?
-        .into_optimized()
-        .map_err(err)?
-        .into_runnable()
-        .map_err(err)?;
+    let model = model_cache::get(&dir.join(ENCODER), &inputs, Options::default())?;
     if !step(crate::Step::Run) {
         return Err(crate::CANCELLED.into());
     }
     let data: Vec<f32> = small.as_raw().iter().map(|&v| v as f32).collect();
-    let input = tract_ndarray::Array3::from_shape_vec((h as usize, w as usize, 3), data).map_err(err)?;
-    let out = plan.run(tvec!(input.into_tensor().into())).map_err(err)?;
-    Ok(Encoded { embeddings: out[0].clone(), width: w, height: h })
+    let mut out = model.run(vec![Tensor::new([h as usize, w as usize, 3], data)?])?;
+    if out.is_empty() {
+        return Err("encoder without output".into());
+    }
+    Ok(Encoded { embeddings: out.swap_remove(0), width: w, height: h })
 }
 
 /// Selection for click points `(x, y, label)`: x, y 0..1 of the image, label +1 include / −1 exclude. Returns weights
@@ -100,42 +90,36 @@ pub fn decode_prompt(dir: &Path, e: &Encoded, points: &[[f32; 3]], rect: Option<
     let (w, h) = (e.width as usize, e.height as usize);
     let (coords, labels) = prompt(points, rect, w, h);
     let n = labels.len();
-    let plan: Plan = tract_onnx::onnx()
-        .model_for_path(dir.join(DECODER))
-        .map_err(err)?
-        .with_input_fact(0, f32::fact([1, 256, 64, 64]).into())
-        .map_err(err)?
-        .with_input_fact(1, f32::fact([1, n, 2]).into())
-        .map_err(err)?
-        .with_input_fact(2, f32::fact([1, n]).into())
-        .map_err(err)?
-        .with_input_fact(3, f32::fact([1, 1, 256, 256]).into())
-        .map_err(err)?
-        .with_input_fact(4, f32::fact([1]).into())
-        .map_err(err)?
-        // the output size must be a constant for tract
-        .with_input_fact(5, InferenceFact::from(tract_ndarray::arr1(&[h as f32, w as f32]).into_tensor()))
-        .map_err(err)?
-        .into_optimized()
-        .map_err(err)?
-        .into_runnable()
-        .map_err(err)?;
-    let res = plan
-        .run(tvec!(
-            e.embeddings.clone(),
-            tract_ndarray::Array3::from_shape_vec((1, n, 2), coords).map_err(err)?.into_tensor().into(),
-            tract_ndarray::Array2::from_shape_vec((1, n), labels).map_err(err)?.into_tensor().into(),
-            tract_ndarray::Array4::<f32>::zeros((1, 1, 256, 256)).into_tensor().into(),
-            tract_ndarray::Array1::from_vec(vec![0.0f32]).into_tensor().into(),
-            tract_ndarray::Array1::from_vec(vec![h as f32, w as f32]).into_tensor().into()
-        ))
-        .map_err(err)?;
-    let masks = res[0].to_plain_array_view::<f32>().map_err(err)?;
-    let iou = res[1].to_plain_array_view::<f32>().map_err(err)?;
-    let k = masks.shape()[1];
+    let model = model_cache::get(
+        &dir.join(DECODER),
+        &[
+            Input::Shape(vec![1, 256, 64, 64]),
+            Input::Shape(vec![1, n, 2]),
+            Input::Shape(vec![1, n]),
+            Input::Shape(vec![1, 1, 256, 256]),
+            Input::Shape(vec![1]),
+            // the output size must be a constant for tract
+            Input::Const(Tensor::new([2], vec![h as f32, w as f32])?),
+        ],
+        Options::default(),
+    )?;
+    // one thread: the decoder is small (≈ 0.1 s, small matrices); more threads were slower in the measurement of 1.9.3
+    let res = model.run_threads(1, vec![
+        e.embeddings.clone(),
+        Tensor::new([1, n, 2], coords)?,
+        Tensor::new([1, n], labels)?,
+        Tensor::zeros([1, 1, 256, 256]),
+        Tensor::new([1], vec![0.0])?,
+        Tensor::new([2], vec![h as f32, w as f32])?,
+    ])?;
+    let (masks, iou) = match res.as_slice() {
+        [m, i, ..] if m.shape.len() == 4 && m.shape[0] == 1 && m.shape[2] == h && m.shape[3] == w && i.data.len() >= m.shape[1] => (m, i),
+        _ => return Err("unexpected decoder output".into()),
+    };
+    let k = masks.shape[1];
     // one click: the best of the multi-mask candidates (1..k; 0 is meant for several points or a box); else the first
     let best = if points.len() == 1 && rect.is_none() && k > 1 {
-        (1..k).max_by(|&a, &b| iou[[0, a]].total_cmp(&iou[[0, b]])).unwrap_or(0)
+        (1..k).max_by(|&a, &b| iou.data[a].total_cmp(&iou.data[b])).unwrap_or(0)
     } else {
         0
     };
@@ -143,7 +127,7 @@ pub fn decode_prompt(dir: &Path, e: &Encoded, points: &[[f32; 3]], rect: Option<
     for y in 0..h {
         for x in 0..w {
             // logits → soft weight with a narrow transition (about one pixel)
-            let l = masks[[0, best, y, x]];
+            let l = masks.data[(best * h + y) * w + x];
             out.push(1.0 / (1.0 + (-2.0 * l).exp()));
         }
     }

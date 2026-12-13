@@ -30,7 +30,7 @@ pub(super) struct FieldSortCache {
     /// the chooser "Weiteres Feld …" is open: who opened it (menu of the filter block or of the filmstrip) and its search
     picker: Option<(&'static str, String)>,
     /// files still waiting for their texts (asked at most every few seconds)
-    pending: Option<(std::time::Instant, bool)>,
+    pending: Option<(sysdirs::clock::Instant, bool)>,
     /// test hook (`GRAINEO_LIBRARY_TEST` `sortmenu=1`): open the filter block's sort menu once
     pub(super) open_menu: bool,
 }
@@ -59,7 +59,7 @@ fn note_recent(id: FieldId) {
     list.insert(0, id);
     list.truncate(RECENT_MAX + SET_MAX);
     let keys: Vec<&str> = list.iter().map(|f| meta_fields::def(*f).key).collect();
-    std::thread::spawn(move || library::settings::set(RECENT_KEY, serde_json::json!(keys)));
+    sysdirs::thread::spawn(move || library::settings::set(RECENT_KEY, serde_json::json!(keys)));
 }
 
 impl LibraryView {
@@ -190,7 +190,7 @@ impl LibraryView {
         if !matches!(self.sort_shown(), SortOrder::Field(_)) {
             return;
         }
-        let now = std::time::Instant::now();
+        let now = sysdirs::clock::Instant::now();
         let stale = self.field_sort.pending.is_none_or(|(t, _)| now.duration_since(t).as_secs() >= 3);
         if stale {
             let p = self.db.as_ref().is_some_and(|db| text_fields::reading_pending(&db.conn));

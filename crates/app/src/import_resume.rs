@@ -25,13 +25,14 @@ impl LibraryView {
         match &*g {
             State::Fresh => {
                 // test runs only when asked for (screenshots of other views must not get this window)
-                if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var_os("GRAINEO_IMPORT_RESUME").is_none() {
+                // imports go into the catalogue: without it (browser) there is no journal to resume
+                if !library::db::CATALOG || engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var_os("GRAINEO_IMPORT_RESUME").is_none() {
                     *g = State::Done;
                     return;
                 }
                 *g = State::Looking;
                 let ctx = ctx.clone();
-                std::thread::Builder::new()
+                sysdirs::thread::Builder::new()
                     .name("import-journal".into())
                     .spawn(move || {
                         let found = journal::unfinished().into_iter().next();
@@ -75,7 +76,7 @@ impl LibraryView {
                     dialog::warning(ui, crate::tr("Die Quelle ist gerade nicht verbunden (Karte einlegen oder Laufwerk verbinden)."));
                 }
             },
-            Buttons { cancel: "Verwerfen", primary: Some(("Rest importieren", dialog::Style::Normal, source_there)) },
+            Buttons { cancel: "Verwerfen", primary: Some(("Rest importieren", dialog::Style::Normal, source_there)), enter: crate::dialog::Enter::Auto },
         );
         match answer {
             Answer::Open => {

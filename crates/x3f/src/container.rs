@@ -107,8 +107,8 @@ impl ImageHeader {
 /// Opens an X3F for the header readers below: returns the file, the offset where the X3F starts and its length.
 /// A plain X3F starts at 0; an X3I (SFD bracket) is read as its first frame, the base exposure, as with
 /// [`X3fFile::open`].
-fn open_range(path: &Path) -> Result<(std::fs::File, u64, u64)> {
-    let f = std::fs::File::open(path)?;
+fn open_range(path: &Path) -> Result<(sysdirs::vfs::File, u64, u64)> {
+    let f = sysdirs::vfs::File::open(path)?;
     let len = f.metadata()?.len();
     if crate::x3i::is_x3i(path) {
         let x = crate::x3i::X3iFile::open(path)?;
@@ -318,7 +318,7 @@ pub fn read_image_size(path: impl AsRef<Path>) -> Option<(u32, u32)> {
 pub fn read_header_rotation(path: impl AsRef<Path>) -> Option<u32> {
     use std::io::Read;
     let mut head = [0u8; 52];
-    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).ok()?;
+    sysdirs::vfs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).ok()?;
     header_rotation(&head)
 }
 
@@ -348,7 +348,7 @@ impl X3fFile {
         if crate::x3i::is_x3i(path) {
             return crate::x3i::X3iFile::open(path)?.frame(0);
         }
-        Self::from_bytes(std::fs::read(path)?)
+        Self::from_bytes(sysdirs::vfs::read(path)?)
     }
 
     pub fn from_bytes(data: Vec<u8>) -> Result<Self> {

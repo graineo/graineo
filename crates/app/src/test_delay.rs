@@ -16,10 +16,10 @@ pub const SLOW_MS: u64 = 1500;
 fn from_env() -> u64 {
     static V: OnceLock<u64> = OnceLock::new();
     *V.get_or_init(|| {
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
             return 0;
         }
-        crate::env::var("GRAINEO_TEST_IO_DELAY_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0)
+        engine::env::var("GRAINEO_TEST_IO_DELAY_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0)
     })
 }
 
@@ -33,6 +33,6 @@ pub fn io(p: &Path) {
         from_env()
     };
     if ms > 0 {
-        std::thread::sleep(Duration::from_millis(ms));
+        sysdirs::thread::sleep(Duration::from_millis(ms));
     }
 }

@@ -40,6 +40,8 @@ mod tree_ui;
 /// Widths of the side columns (points); the middle takes the rest.
 const LEFT_W: f32 = 222.0;
 const RIGHT_W: f32 = 300.0;
+/// Narrowest middle column (photos) before the side columns give way.
+const MID_MIN: f32 = 200.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Choice {
@@ -532,8 +534,9 @@ impl LibraryView {
     }
 
     fn import_open_with(&mut self, ctx: &egui::Context, source: Option<PathBuf>, preselection: Option<HashSet<PathBuf>>) {
-        // viewing a backup: importing is refused (the button is disabled, the band says how to go back)
-        if library::backup_view::active().is_some() {
+        // viewing a backup: importing is refused (the button is disabled, the band says how to go back); a build
+        // without the catalogue has nothing to import into
+        if !library::db::CATALOG || library::backup_view::active().is_some() {
             return;
         }
         // the remembered main folder (also on the NAS or an external drive); only without one the largest root folder
@@ -547,7 +550,7 @@ impl LibraryView {
         // source the first card is taken as soon as it is there
         let c2 = ctx.clone();
         let watch = library::card_watch::CardWatch::start(move || c2.request_repaint());
-        let mode_test = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_IMPORT_MODE").ok()).map(|m| Mode::from_key(&m));
+        let mode_test = engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var("GRAINEO_IMPORT_MODE").ok()).map(|m| Mode::from_key(&m));
         // staged thumbnails of an earlier window are no longer needed (a running import keeps its window)
         thumbs::clear_staging();
         let s = |k: &str| library::settings::value(k);
@@ -652,7 +655,7 @@ impl LibraryView {
             }
             return;
         }
-        std::thread::Builder::new()
+        sysdirs::thread::Builder::new()
             .name("import-scan".into())
             .spawn(move || {
                 let (s1, c1, s2, c2) = (scan.clone(), ctx.clone(), scan.clone(), ctx.clone());
@@ -661,12 +664,12 @@ impl LibraryView {
                     c1.request_repaint();
                 };
                 // test aid (only with GRAINEO_DATA_DIR): GRAINEO_IMPORT_SCAN_DELAY_MS slows reading per file (screenshots of the check)
-                let delay = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_IMPORT_SCAN_DELAY_MS").ok()).and_then(|v| v.parse::<u64>().ok());
+                let delay = engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var("GRAINEO_IMPORT_SCAN_DELAY_MS").ok()).and_then(|v| v.parse::<u64>().ok());
                 let progress = move |i: usize, n: usize| {
                     s2.lock().unwrap().state_key = (i, n);
                     c2.request_repaint();
                     if let Some(ms) = delay {
-                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                        sysdirs::thread::sleep(std::time::Duration::from_millis(ms));
                     }
                 };
                 let k = Db::standard().map(|db| ci::scan_with(&db, &q, &early, &progress)).unwrap_or_default();
@@ -801,7 +804,7 @@ impl LibraryView {
         }
         let gone: Vec<PathBuf> = imp.cards.iter().filter(|c| !v.cards.contains(c)).cloned().collect();
         let came: Vec<PathBuf> = v.cards.iter().filter(|c| !imp.cards.contains(c)).cloned().collect();
-        crate::log(&format!("import: cards {:?} → {:?}", imp.cards, v.cards));
+        engine::log(&format!("import: cards {:?} → {:?}", imp.cards, v.cards));
         imp.cards = v.cards;
         if imp.order.is_some() || imp.finished.is_some() {
             return;
@@ -849,7 +852,7 @@ impl LibraryView {
         if let (false, None, Some(n), Some(library::import_source::CamState::Ready(m))) = (imp.scanning, &imp.order, imp.camera_files, camera::chosen_state(&imp)) {
             if m != n {
                 if let Some(q) = imp.source.clone() {
-                    crate::log(&format!("import: camera list changed ({n} → {m}), reading again"));
+                    engine::log(&format!("import: camera list changed ({n} → {m}), reading again"));
                     self.import_start_scan(&mut imp, q, ctx);
                 }
             }
@@ -920,9 +923,9 @@ impl LibraryView {
         let mut eject = false;
         let mut show_twins = false;
         let buttons = if running {
-            Buttons { cancel: "Abbrechen …", primary: Some(("Im Hintergrund weiter", dialog::Style::Normal, true)) }
+            Buttons { cancel: "Abbrechen …", primary: Some(("Im Hintergrund weiter", dialog::Style::Normal, true)), enter: crate::dialog::Enter::Auto }
         } else if done {
-            Buttons { cancel: "Schließen", primary: Some(("Zuletzt importiert zeigen", dialog::Style::Normal, true)) }
+            Buttons { cancel: "Schließen", primary: Some(("Zuletzt importiert zeigen", dialog::Style::Normal, true)), enter: crate::dialog::Enter::Auto }
         } else {
             Buttons::confirm(&button, can)
         };
@@ -961,8 +964,13 @@ impl LibraryView {
                     let row_w = ui.available_width().min(w);
                     ui.allocate_ui_with_layout(egui::vec2(row_w, h), egui::Layout::left_to_right(egui::Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        let mid_w = row_w - LEFT_W - RIGHT_W - 2.0 * 14.0;
-                        column(ui, LEFT_W, h, |ui| {
+                        // a narrow window (a large UI size): the side columns give way evenly so the photos keep
+                        // at least MID_MIN; their rows wrap or shorten (`lr::split_row`) instead of overlapping
+                        let sides = (row_w - 2.0 * 14.0 - MID_MIN).max(0.0);
+                        let f = (sides / (LEFT_W + RIGHT_W)).min(1.0);
+                        let (left_w, right_w) = (LEFT_W * f, RIGHT_W * f);
+                        let mid_w = row_w - left_w - right_w - 2.0 * 14.0;
+                        column(ui, left_w, h, |ui| {
                             ui.add_enabled_ui(!running && !done, |ui| side::left(ui, imp, &mut pick));
                         });
                         divider(ui, h);
@@ -989,7 +997,7 @@ impl LibraryView {
                             }
                         });
                         divider(ui, h);
-                        column(ui, RIGHT_W, h, |ui| {
+                        column(ui, right_w, h, |ui| {
                             ui.add_enabled_ui(!running && !done, |ui| side::right(ui, imp, &collections, target_gone, &mut pick));
                         });
                     });
@@ -1119,8 +1127,8 @@ impl LibraryView {
         }
         self.import_test_hooks(ctx, &mut imp);
         // Test hook (only with GRAINEO_DATA_DIR): GRAINEO_IMPORT_YES=<s> confirms, GRAINEO_IMPORT_BG=<s> continues in the background
-        let answer = match crate::env::var("GRAINEO_IMPORT_YES").ok().and_then(|v| v.parse::<f64>().ok()) {
-            Some(t) if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && answer == Answer::Open && can => {
+        let answer = match engine::env::var("GRAINEO_IMPORT_YES").ok().and_then(|v| v.parse::<f64>().ok()) {
+            Some(t) if engine::env::var_os("GRAINEO_DATA_DIR").is_some() && answer == Answer::Open && can => {
                 ctx.request_repaint_after(std::time::Duration::from_millis(200));
                 if ctx.input(|i| i.time) > t {
                     Answer::Primary
@@ -1132,18 +1140,18 @@ impl LibraryView {
         };
         // Esc during a run continues in the background (never cancels)
         let answer = if running && answer == Answer::Open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) { Answer::Primary } else { answer };
-        let answer = match crate::env::var("GRAINEO_IMPORT_BG").ok().and_then(|v| v.parse::<f64>().ok()) {
-            Some(t) if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && answer == Answer::Open && running && ctx.input(|i| i.time) > t => Answer::Primary,
+        let answer = match engine::env::var("GRAINEO_IMPORT_BG").ok().and_then(|v| v.parse::<f64>().ok()) {
+            Some(t) if engine::env::var_os("GRAINEO_DATA_DIR").is_some() && answer == Answer::Open && running && ctx.input(|i| i.time) > t => Answer::Primary,
             _ => answer,
         };
         // GRAINEO_IMPORT_SHOW=<s>: after the result "Zuletzt importiert zeigen" (screenshots of the grid after an import)
-        let answer = match crate::env::var("GRAINEO_IMPORT_SHOW").ok().and_then(|v| v.parse::<f64>().ok()) {
-            Some(t) if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && answer == Answer::Open && done && ctx.input(|i| i.time) > t => Answer::Primary,
+        let answer = match engine::env::var("GRAINEO_IMPORT_SHOW").ok().and_then(|v| v.parse::<f64>().ok()) {
+            Some(t) if engine::env::var_os("GRAINEO_DATA_DIR").is_some() && answer == Answer::Open && done && ctx.input(|i| i.time) > t => Answer::Primary,
             _ => answer,
         };
         // GRAINEO_IMPORT_CLOSE=<s>: after the result "Schließen" (screenshots of the viewed folder after adding a selection)
-        let answer = match crate::env::var("GRAINEO_IMPORT_CLOSE").ok().and_then(|v| v.parse::<f64>().ok()) {
-            Some(t) if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && answer == Answer::Open && done && ctx.input(|i| i.time) > t => Answer::Cancel,
+        let answer = match engine::env::var("GRAINEO_IMPORT_CLOSE").ok().and_then(|v| v.parse::<f64>().ok()) {
+            Some(t) if engine::env::var_os("GRAINEO_DATA_DIR").is_some() && answer == Answer::Open && done && ctx.input(|i| i.time) > t => Answer::Cancel,
             _ => answer,
         };
         match answer {
@@ -1297,7 +1305,7 @@ impl LibraryView {
             }
             smalls.push(job);
         }
-        crate::log(&format!("import: {} small previews ({staged_n} from the import window) and {} offline copies queued{}", smalls.len(), larges.len(), if big { ", large ones in the background" } else { "" }));
+        engine::log(&format!("import: {} small previews ({staged_n} from the import window) and {} offline copies queued{}", smalls.len(), larges.len(), if big { ", large ones in the background" } else { "" }));
         if big {
             // a big import: 60 000 developments must not stand before every other preview (G14)
             e.soon(smalls);
@@ -1312,12 +1320,12 @@ impl LibraryView {
     /// first photo, `inplace` switches to "Hinzufügen" (`inplace:<n>`: with the photos of the n-th folder); `…;off=<n>,…`
     /// unchecks folders like a click on their check.
     fn import_test_hooks(&mut self, ctx: &egui::Context, imp: &mut Import) {
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_none() || imp.scanning || imp.cand.is_empty() {
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_none() || imp.scanning || imp.cand.is_empty() {
             return;
         }
         // GRAINEO_IMPORT_APPLY="collection=<name>;keywords=a,b;stars=<n>;label=<n>;backup=<folder>": "apply on import"
         // and the second copy preset once (window tests of every way in)
-        if let Ok(v) = crate::env::var("GRAINEO_IMPORT_APPLY") {
+        if let Ok(v) = engine::env::var("GRAINEO_IMPORT_APPLY") {
             let id = egui::Id::new("import-test-apply");
             if ctx.data(|d| d.get_temp::<bool>(id)).is_none() {
                 ctx.data_mut(|d| d.insert_temp(id, true));
@@ -1336,7 +1344,7 @@ impl LibraryView {
                 }
             }
         }
-        let Ok(v) = crate::env::var("GRAINEO_IMPORT_VIEW") else { return };
+        let Ok(v) = engine::env::var("GRAINEO_IMPORT_VIEW") else { return };
         let id = egui::Id::unique("import-testansicht");
         if ctx.data(|d| d.get_temp::<bool>(id)).is_some() {
             return;
@@ -1453,7 +1461,7 @@ fn import_take_tree(imp: &mut Import) {
     }
     // test aid (only with GRAINEO_DATA_DIR): GRAINEO_IMPORT_TREE="open;check=<name>;collection=<name>" opens the
     // subfolders of the chosen folder, checks a folder by name as a click on its check does, names a new collection
-    if let Some(v) = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_IMPORT_TREE").ok()) {
+    if let Some(v) = engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var("GRAINEO_IMPORT_TREE").ok()) {
         for part in v.split(';') {
             match part.split_once('=') {
                 None if part == "open" => {
@@ -1525,7 +1533,7 @@ fn camera_scan(imp: &mut Import, q: &Path, scan: Arc<Mutex<Scan>>, ctx: egui::Co
     };
     let weak = Arc::downgrade(&scan);
     drop(scan);
-    std::thread::Builder::new()
+    sysdirs::thread::Builder::new()
         .name("import-kamera".into())
         .spawn(move || {
             library::preview::low_priority_thread();
@@ -1536,7 +1544,7 @@ fn camera_scan(imp: &mut Import, q: &Path, scan: Arc<Mutex<Scan>>, ctx: egui::Co
                 if src.connected() {
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(300));
+                sysdirs::thread::sleep(std::time::Duration::from_millis(300));
             }
             let Some(scan) = weak.upgrade() else { return };
             let (s1, c1, s2, c2) = (scan.clone(), ctx.clone(), scan.clone(), ctx.clone());
@@ -1575,7 +1583,8 @@ fn column(ui: &mut egui::Ui, w: f32, h: f32, add: impl FnOnce(&mut egui::Ui)) {
         ui.set_width(w);
         ui.set_height(h);
         ui.spacing_mut().item_spacing = egui::vec2(crate::lr::ITEM_GAP, 5.0);
-        add(ui);
+        // a row wider than its column never paints into the next one
+        crate::lr::bounded(ui, add);
     });
 }
 
@@ -1648,7 +1657,7 @@ fn eject_card(p: &Path) -> Result<(), String> {
     let volume = p.ancestors().find(|a| a.parent() == Some(Path::new("/Volumes"))).ok_or_else(|| crate::tr("keine Karte").to_string())?;
     #[cfg(target_os = "macos")]
     {
-        let out = std::process::Command::new("/usr/sbin/diskutil").arg("eject").arg(volume).output().map_err(|e| e.to_string())?;
+        let out = sysdirs::process::Command::new("/usr/sbin/diskutil").arg("eject").arg(volume).output().map_err(|e| e.to_string())?;
         if out.status.success() {
             Ok(())
         } else {
@@ -1741,7 +1750,7 @@ mod tests {
 /// `budget` entries in all, so that dropping a huge tree stays quick)? A folder that only holds subfolders with
 /// photos (a drop of "all my series") must open the import like any other folder.
 fn dir_has_photo(dir: &Path, is_photo: &dyn Fn(&Path) -> bool, depth: u32, budget: &mut u32) -> bool {
-    let Ok(rd) = std::fs::read_dir(dir) else { return false };
+    let Ok(rd) = sysdirs::vfs::read_dir(dir) else { return false };
     let mut subs = Vec::new();
     for e in rd.flatten() {
         if *budget == 0 {

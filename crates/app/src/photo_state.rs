@@ -151,7 +151,7 @@ pub fn damaged(d: &develop::damaged::Damage) -> Notice {
             crate::trf!("Beschädigt · {a} % gerettet", a = pct),
             crate::trf!("beschädigt – {a} % gerettet", a = pct),
             crate::tr("Datei beschädigt"),
-            crate::jobs::damage_note(d),
+            crate::show_text(&engine::jobs::damage_note(d)),
         )
     }
 }
@@ -198,6 +198,19 @@ pub fn open_failed(error: &str) -> Notice {
                 crate::tr("Format noch nicht unterstützt – Vorschau aus der Datei"),
                 crate::tr("Format wird noch nicht unterstützt"),
                 crate::trf!("graineo kann diese Variante des Formats noch nicht entwickeln; die Datei selbst ist in Ordnung. Gezeigt wird die Vorschau aus der Datei. Grund: {a}", a = unsupported_reason(error)),
+            )
+        };
+    }
+    if let Some((mp, limit)) = engine::raw_open::too_large_for_browser(error) {
+        // the browser's memory, not the file: say how large, the limit, and where it opens
+        return Notice {
+            spec: Spec::OpenFailed(error.to_string()),
+            ..Notice::new(
+                Kind::OpenFailed,
+                crate::tr("Zu groß für den Browser"),
+                crate::tr("zu groß für den Browser"),
+                crate::tr("Datei zu groß für den Browser"),
+                crate::trf!("Dieses Foto hat {mp} MP; im Browser lassen sich fertige Bilder bis {limit} MP öffnen (Arbeitsspeicher des Browsers). Die Desktop-App öffnet es.", mp = mp, limit = limit),
             )
         };
     }
@@ -363,6 +376,20 @@ mod tests {
         assert!(!m[0].detail.contains("Berechnung"), "{}", m[0].detail);
         clear(p, Kind::Damaged);
         clear(q, Kind::SigmaExact);
+    }
+
+    /// The value "Zustand der Datei" of the sensor info is a text with nested parts: all of it follows the language.
+    #[test]
+    fn info_condition_value_is_translated_whole() {
+        use crate::menu::i18n::{locale::TestLanguage, Language};
+        let d = develop::damaged::Damage { intact: 0.9, estimated: 0.05, missing: 0.05, read: [0.9, 1.0, 1.0], grey: Vec::new() };
+        let note = engine::jobs::damage_note(&d);
+        let _en = TestLanguage::set(Language::En);
+        let shown = crate::show_text(&note);
+        assert!(shown.starts_with("File damaged – 90 % recovered"), "{shown}");
+        for german in ["gerettet", "geschätzt", "fehlen", "Teile der Datei", "beschädigt"] {
+            assert!(!shown.contains(german), "{shown}");
+        }
     }
 
     #[test]

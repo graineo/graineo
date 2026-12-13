@@ -23,7 +23,7 @@ impl crate::App {
             return;
         }
         // (not before the library list is there)
-        let Some(photos) = self.lib.reachable_sigma_images_where(|camera, iso| !camera.to_lowercase().contains("quattro") && crate::preview_hold::rough_by_name(camera, iso)) else { return };
+        let Some(photos) = self.lib.reachable_sigma_images_where(|camera, iso| !camera.to_lowercase().contains("quattro") && engine::preview_hold::rough_by_name(camera, iso)) else { return };
         self.rough_views_checked = true;
         let mut dropped = 0;
         for image in photos {
@@ -37,7 +37,7 @@ impl crate::App {
                 dropped += 1;
             }
         }
-        crate::log(&format!("placeholders of {dropped} Merrill photos at high ISO dropped (stored from the rough fast preview)"));
+        engine::log(&format!("placeholders of {dropped} Merrill photos at high ISO dropped (stored from the rough fast preview)"));
         library::settings::set(MARKER, serde_json::json!(REVISION));
     }
 }

@@ -198,8 +198,8 @@ pub fn reduced_motion() -> bool {
 /// Reproducible window captures without mouse/keyboard control. Only active in scratch.
 /// GRAINEO_ZOOM_DEMO=1: zoom in from 4 s, out from 6 s; results via the screenshot helper.
 pub fn demo(app: &mut crate::App, ctx: &egui::Context) {
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none()
-        || crate::env::var("GRAINEO_ZOOM_DEMO").as_deref() != Ok("1")
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none()
+        || engine::env::var("GRAINEO_ZOOM_DEMO").as_deref() != Ok("1")
     {
         return;
     }
@@ -221,8 +221,7 @@ pub fn demo(app: &mut crate::App, ctx: &egui::Context) {
             (1.0, Vec2::ZERO)
         };
         let view_frame = (
-            app.open_generation
-                .load(std::sync::atomic::Ordering::SeqCst),
+            app.open_generation.get() as usize,
             app.fit_size,
             app.view_size,
             app.compare,
@@ -245,8 +244,8 @@ pub fn demo(app: &mut crate::App, ctx: &egui::Context) {
     }
 }
 pub fn log_lines(ctx: &egui::Context, now: f64, view_pose: ViewPose) {
-    if crate::env::var("GRAINEO_ZOOM_DEMO").as_deref() == Ok("1")
-        && crate::env::var_os("GRAINEO_DATA_DIR").is_some()
+    if engine::env::var("GRAINEO_ZOOM_DEMO").as_deref() == Ok("1")
+        && engine::env::var_os("GRAINEO_DATA_DIR").is_some()
     {
         eprintln!(
             "ZOOM_FRAME {now:.6} {:.6} {:.6} {:.6}",
@@ -405,12 +404,12 @@ mod regression_tests {
         window_gestures(true);
     }
     fn window_gestures(profile_browser: bool) {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let folder = std::env::temp_dir().join(format!(
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let folder = sysdirs::temp_dir().join(format!(
             "graineo-zoom-regression-{}-{profile_browser}",
-            std::process::id()
+            sysdirs::process::id()
         ));
-        std::fs::create_dir_all(&folder).unwrap();
+        sysdirs::vfs::create_dir_all(&folder).unwrap();
         image::RgbImage::from_pixel(1800, 1200, image::Rgb([110, 80, 60]))
             .save(folder.join("sample.png"))
             .unwrap();
@@ -420,12 +419,12 @@ mod regression_tests {
         let mut a = App::new(&cc);
         a.open_folder_inner(folder);
         a.to_single_image();
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.current.as_ref().is_none_or(|c| c.texture.is_none()) || a.loading.is_some() {
             a.handle_results(&ctx);
             a.schedule(0.0);
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            assert!(sysdirs::clock::Instant::now() < deadline);
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         a.profile_browser = profile_browser;
         let frame = |a: &mut App, time, events| {

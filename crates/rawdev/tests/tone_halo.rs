@@ -5,7 +5,7 @@
 fn write_ppm(path: &std::path::Path, img: &develop::Rgb16) {
     let mut out = format!("P6 {} {} 255\n", img.width, img.height).into_bytes();
     out.extend(img.data.iter().map(|v| (v >> 8) as u8));
-    std::fs::write(path, out).unwrap();
+    sysdirs::vfs::write(path, out).unwrap();
 }
 
 /// Slider states: name, exposure, shadows, highlights (−1 … 1).
@@ -23,7 +23,7 @@ const STATES: [(&str, f64, f64, f64); 6] = [
 fn tone_halo_images() {
     let (Ok(p), Ok(dir)) = (std::env::var("GRAINEO_BENCH_RAW"), std::env::var("GRAINEO_TONE_HALO_OUT")) else { return };
     let dir = std::path::PathBuf::from(dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    sysdirs::vfs::create_dir_all(&dir).unwrap();
     let stem = std::path::Path::new(&p).file_stem().unwrap().to_string_lossy().to_string();
     let doc = rawdev::RawDoc::open(std::path::Path::new(&p), &|| true).unwrap().unwrap();
     // processes 1 and 2 must stay bit-identical; `GRAINEO_TONE_HALO_PROCESSES=1,2,3` renders them too
@@ -36,7 +36,7 @@ fn tone_halo_images() {
         s.shadow = sh;
         s.highlight = hl;
         let st = doc.preview_stage(&s);
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let img = doc.render_stage(&st, &s);
         println!("{name}: CPU {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
         write_ppm(&dir.join(format!("{stem}_{name}_cpu.ppm")), &img);
@@ -55,7 +55,7 @@ fn tone_halo_images() {
 fn tone_eq_images() {
     let (Ok(p), Ok(dir)) = (std::env::var("GRAINEO_BENCH_RAW"), std::env::var("GRAINEO_TONE_HALO_OUT")) else { return };
     let dir = std::path::PathBuf::from(dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    sysdirs::vfs::create_dir_all(&dir).unwrap();
     let stem = std::path::Path::new(&p).file_stem().unwrap().to_string_lossy().to_string();
     let doc = rawdev::RawDoc::open(std::path::Path::new(&p), &|| true).unwrap().unwrap();
     let states: [(&str, f64, [f32; 9]); 3] = [
@@ -95,7 +95,7 @@ fn tone_map_speed() {
         let times: Vec<f64> = (0..9)
             .map(|i| {
                 s.highlight = -0.5 - 0.01 * i as f64;
-                let t = std::time::Instant::now();
+                let t = sysdirs::clock::Instant::now();
                 std::hint::black_box(doc.render_stage(&st, &s));
                 t.elapsed().as_secs_f64() * 1000.0
             })
@@ -113,7 +113,7 @@ fn tone_map_speed() {
             s.exposure = 0.74;
             s.shadow = -0.04;
             s.highlight = -0.5 - 0.01 * (i % 20) as f64;
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             if doc.render_stage_gpu(&st, &s).is_none() {
                 return;
             }

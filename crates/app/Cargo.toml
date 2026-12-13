@@ -12,22 +12,25 @@ path = "src/main.rs"
 [dependencies]
 unicode-normalization = "0.1"
 sysdirs ={ path = "../sysdirs" }
+engine = { path = "../engine" }
+# plain photo data and the engine host trait (export fields, host services)
+photo_meta = { path = "../photo_meta" }
 # old (German) names of stored files and values: translated once at the first start
 legacy_names = { path = "../legacy_names" }
 # RGB color spaces and profiles for export (Display P3, Adobe RGB, ProPhoto)
 graineo-color = { path = "../color" }
-masks = { path = "../masks" }
-segment = { path = "../segment" }
+masks = { path = "../masks", default-features = false }
+segment = { path = "../segment", default-features = false }
 # face landmarks for the masks of face parts (macOS Vision)
 faces = { path = "../faces" }
 x3f = { path = "../x3f" }
 # SPP noise reduction on the GPU (falls back to the CPU automatically without a GPU)
-develop = { path = "../develop", features = ["spp-gpu"] }
+develop = { path = "../develop", default-features = false }
 # Library: own database, Lightroom import, preview cache
-library = { path = "../library" }
+library = { path = "../library", default-features = false }
 # Develop non-Sigma RAWs (CR2/CR3/RAF/DNG/ARW)
 raw = { path = "../raw" }
-rawdev = { path = "../rawdev" }
+rawdev = { path = "../rawdev", default-features = false, features = ["library"] }
 gainmap = { path = "../gainmap" }
 hdr = { path = "../hdr" }
 # own lens profiles: storage, assignment rules, exchange
@@ -39,19 +42,18 @@ pools = { path = "../pools" }
 # page layout, page raster and print files (PDF, JPEG, TIFF)
 print = { path = "../print" }
 # browser access: HTTPS server inside the app (off by default)
-remote = { path = "../remote" }
+remote = { path = "../remote", optional = true }
 # photo textures in floating point (photo_display.rs)
 bytemuck = "1.25"
-half = { version = "2", features = ["bytemuck"] }
+half = { version = "2", features = ["bytemuck", "serde"] }
 eframe = "0.37"
-egui = "0.37"
+egui = { version = "0.37", features = ["serde"] }
 # GRAINEO_WAKE_TRACE: eframe's own trace lines into the log (wake_trace.rs); already in the tree via eframe
 log = "0.4"
 rfd = "0.17"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
-trash = "5"
 # Embedded, purely local UI language catalogs (MIT/Apache-2.0).
 fluent-bundle = "0.16"
 unic-langid = "0.9"
@@ -69,6 +71,9 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = ["st
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColorSpace", "CGImage"] }
 
+# system trash (crate::system::trash); none in the browser build
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+trash = "5"
 
 # Windows: menu bar on the window (HWND); preferred UI languages of the user (i18n/locale.rs)
 [target.'cfg(windows)'.dependencies]
@@ -80,6 +85,48 @@ windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_Syst
 x11rb = "0.13"
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
+# Browser build: random numbers from the JS crypto API for getrandom 0.4 (through tract in `segment`), together with
+# `--cfg getrandom_backend="wasm_js"` in .cargo/config.toml. Not used by desktop builds.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+# the table of live engine values on a SharedArrayBuffer (engine_cell::web)
+js-sys = "0.3.106"
+# the browser runner (web_runner.rs): exports to the UI worker, the transferred OffscreenCanvas
+wasm-bindgen = "=0.2.129"
+wasm-bindgen-futures = "0.4.79"
+web-sys = { version = "0.3.106", features = ["OffscreenCanvas", "console"] }
+
+[features]
+# Desktop: everything. The browser build (web version) uses `--no-default-features --features web`; each feature
+# below cuts one part that has no place or no counterpart in a browser (the web-version plan, phase 1).
+default = ["gpu-compute", "remote", "library-full", "heic", "updates", "print", "ai", "segment", "mac-integrations"]
+# SPP noise reduction on the GPU (x3fuse's wgpu path). The other GPU compute paths of the engine (look stage, full
+# resolution, masks, Sigma stages) are always compiled; WebAssembly has no compute device (`pools::gpu_allowed`)
+gpu-compute = ["develop/spp-gpu"]
+# browser access to the running app (HTTPS server, remote_access.rs)
+remote = ["dep:remote"]
+# the library catalogue (SQLite, import, Lightroom, Apple Photos, sync); without it the app never opens a database
+# and only views folders (`library::db::CATALOG`, the web-version plan phase 2)
+library-full = ["library/catalog"]
+# HEIC/HEIF decoding outside macOS (pure-Rust heifer in the library); never in the browser build (no HEVC decoder in
+# the web version, patent pools; scripts/check-web.sh fails if it comes back)
+heic = ["library/heic"]
+# Markers for the next cuts (phase 1, not wired yet – see the web-version plan "progress of phase 1"):
+# update check and installation of signed packages
+updates = []
+# printing (print room, print dialog, soft proof)
+print = []
+# downloadable AI modules (denoising, depth, face recognition, search)
+ai = []
+# ONNX models of masks and removal (tract: subject, sky, depth, LaMa); without it the tools answer "no ONNX runtime
+# in this build" (crates/segment/src/runtime.rs)
+segment = ["segment/onnx"]
+# macOS integrations (menu bar, Apple Photos, Vision, Quick Look, EDR)
+mac-integrations = []
+# the browser build: marker for code that differs there (phase 2: runner, I/O bridge, OPFS)
+web = []
+
 [dev-dependencies]
+engine = { path = "../engine", features = ["test-support"] }
 # tests of the print files: read the compressed streams back
 flate2 = "1"

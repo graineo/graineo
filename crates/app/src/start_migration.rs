@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 use eframe::egui;
 use library::db::MigrationStep;
@@ -23,15 +23,15 @@ pub struct Run {
 pub fn begin() -> Option<Run> {
     let db = library::db_path();
     let from = library::db::migration_needed(&db)?;
-    crate::log(&format!("library schema {from}: conversion to {} on a helper thread", library::db::VERSION));
+    engine::log(&format!("library schema {from}: conversion to {} on a helper thread", library::db::VERSION));
     let (tx, rx) = channel();
     let path = db.clone();
-    let spawned = std::thread::Builder::new().name("library-migration".into()).spawn(move || {
+    let spawned = sysdirs::thread::Builder::new().name("library-migration".into()).spawn(move || {
         let _ = tx.send(library::db::Db::open(&path).map(|_| ()).map_err(|e| e.to_string()));
     });
     if let Err(e) = spawned {
         // no thread: the app opens the library itself (blocking, as before)
-        crate::log(&format!("library migration thread not started: {e}"));
+        engine::log(&format!("library migration thread not started: {e}"));
         return None;
     }
     Some(Run { rx, db, begin: Instant::now() })
@@ -84,7 +84,7 @@ impl Start {
         let Stage::Converting(run) = &self.stage else { return None };
         match run.rx.try_recv() {
             Ok(r) => {
-                crate::log(&format!("library conversion over after {:.1} s", run.begin.elapsed().as_secs_f32()));
+                engine::log(&format!("library conversion over after {:.1} s", run.begin.elapsed().as_secs_f32()));
                 return Some(r);
             }
             Err(TryRecvError::Disconnected) => return Some(Err("Hilfsthread beendet".into())),
@@ -172,7 +172,7 @@ impl eframe::App for Start {
                     ctx.request_repaint();
                 }
                 Err(error) => {
-                    crate::log(&format!("library conversion failed: {error}"));
+                    engine::log(&format!("library conversion failed: {error}"));
                     self.stage = Stage::Failed { error, backup: library::db::migration_backup_path(&db) };
                 }
             }

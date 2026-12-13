@@ -15,7 +15,7 @@ use develop::Settings;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, Stroke, TextureHandle, Vec2};
 
-use crate::jobs::Job;
+use engine::jobs::Job;
 use crate::{lr, App};
 
 /// Kind of comparison.
@@ -258,7 +258,7 @@ impl App {
         let Some(e) = self.entries.get(c.index) else { return };
         let Some(target_film) = self.darkroom.compare.left_settings(&e.settings) else { return };
         if self.darkroom.compare.target_film.as_ref() != Some(&target_film) && !self.derived_waits(&target_film) {
-            self.worker.send(Job::HoverRender { index: c.index, previews: c.loaded.previews.clone(), cal: c.loaded.cal.clone(), settings: target_film.clone(), supersede: false });
+            self.worker.send(Job::HoverRender { index: c.index, id: c.loaded.previews.doc, stand: c.loaded.previews.stand, settings: target_film.clone(), supersede: false });
             self.darkroom.compare.target_film = Some(target_film);
         }
     }

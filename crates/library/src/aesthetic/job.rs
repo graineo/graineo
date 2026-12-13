@@ -4,6 +4,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::status::{self, Doing, Lane};
 use super::{scorer, store, AestheticScorer, ScorerInput, ScorerKind, Unavailable};
 use crate::db::Db;
 use crate::image_vectors::{self, VectorModel};
@@ -72,7 +73,7 @@ pub fn estimate(db: &Db, kind: ScorerKind, files: &[i64]) -> Estimate {
             e.model_missing = e.vectors_missing > 0 && m.folder().is_none();
             e.seconds = e.vectors_missing as f32 * ms_per_vector(m) as f32 / 1000.0;
         }
-        ScorerInput::Pixels { .. } => e.seconds = (e.total - e.scored) as f32 * super::pixels::MS_PER_PHOTO as f32 / 1000.0,
+        ScorerInput::Pixels { .. } => e.seconds = (e.total - e.scored) as f32 * super::parallel::ms_per_photo() / 1000.0,
     }
     e
 }
@@ -89,7 +90,12 @@ pub struct Progress {
 pub fn run(db: &Db, kind: ScorerKind, files: &[i64], cancel: &AtomicBool, report: &dyn Fn(Progress)) -> Result<usize, String> {
     let s = scorer(db, kind).map_err(|u| format!("{u:?}"))?;
     FOREGROUND.store(true, Ordering::Relaxed);
-    let r = run_with(db, s.as_ref(), files, cancel, report);
+    let work = status::begin(Lane::Foreground, kind, if kind.on_pixels() { Doing::Scoring } else { Doing::Reading }, 0, 0);
+    let r = run_with(db, s.as_ref(), files, cancel, &|p| {
+        status::progress(Lane::Foreground, p);
+        report(p)
+    });
+    drop(work);
     FOREGROUND.store(false, Ordering::Relaxed);
     r
 }
@@ -102,23 +108,34 @@ fn run_with(db: &Db, s: &dyn AestheticScorer, files: &[i64], cancel: &AtomicBool
             if total > 0 && m.folder().is_some() {
                 report(Progress { done: 0, total });
                 let rep = |n: i64| report(Progress { done: n as usize, total });
-                image_vectors::run(db, m, &image_vectors::Run::files(&missing, cancel, &rep))?;
+                image_vectors::run(db, m, &image_vectors::Run { scoring: Some(Lane::Foreground), ..image_vectors::Run::files(&missing, cancel, &rep) })?;
             }
             if cancel.load(Ordering::Relaxed) {
                 return Ok(0);
             }
-            score_missing(db, s, m, files)
+            status::doing(Lane::Foreground, Doing::Scoring);
+            score_missing(db, s, m, files, cancel, report)
         }
         ScorerInput::Pixels { .. } => super::pixels::score_files(db, s, files, &super::pixels::Run { cancel, report, background: false, throttle: 0.0 }),
     }
 }
 
-/// Score the files of the list that have a usable vector but no current value.
-fn score_missing(db: &Db, s: &dyn AestheticScorer, m: VectorModel, files: &[i64]) -> Result<usize, String> {
+/// Score the files of the list that have a usable vector but no current value, in pieces (progress, pause and
+/// cancel between two pieces).
+fn score_missing(db: &Db, s: &dyn AestheticScorer, m: VectorModel, files: &[i64], cancel: &AtomicBool, report: &dyn Fn(Progress)) -> Result<usize, String> {
     let todo = store::missing_among(db, &s.id(), &s.version(), files);
-    let vecs = m.vectors_of(db, &todo);
-    let rows: Vec<(i64, &[f32])> = vecs.iter().map(|(f, v)| (*f, v.as_slice())).collect();
-    super::score_and_save(db, s, &rows)
+    let total = todo.len();
+    let mut n = 0;
+    for (i, chunk) in todo.chunks(500).enumerate() {
+        if !status::hold(cancel) {
+            break;
+        }
+        let vecs = m.vectors_of(db, chunk);
+        let rows: Vec<(i64, &[f32])> = vecs.iter().map(|(f, v)| (*f, v.as_slice())).collect();
+        n += super::score_and_save(db, s, &rows)?;
+        report(Progress { done: (i * 500 + chunk.len()).min(total), total });
+    }
+    Ok(n)
 }
 
 /// Background: score every photo whose vector has no current value of this scorer (cheap for vector scorers;
@@ -132,6 +149,8 @@ pub fn catch_up(db: &Db, s: &dyn AestheticScorer) -> usize {
     };
     let mut n = 0;
     for chunk in todo.chunks(2000) {
+        // the user's pause of the background work: wait before the next block
+        crate::upkeep::wait_while_paused(&|| false);
         let vecs = m.vectors_of(db, chunk);
         let rows: Vec<(i64, &[f32])> = vecs.iter().map(|(f, v)| (*f, v.as_slice())).collect();
         n += super::score_and_save(db, s, &rows).unwrap_or(0);

@@ -14,6 +14,7 @@
 mod wait_reason;
 mod escape_guard;
 mod crop_format_menu;
+mod crop_panel_ui;
 mod crop_formats;
 mod detail_kept;
 mod work_step;
@@ -34,6 +35,7 @@ mod slider_reveal;
 mod guides_ui;
 mod wide_angle_ui;
 mod ui_overlap;
+mod split_row;
 mod edit_footer;
 mod hist_readout;
 mod raw_clip;
@@ -48,7 +50,6 @@ mod rail_marks;
 mod panel_zones;
 mod float_backdrop;
 mod assessment;
-mod curve_auto;
 mod panel_memory;
 mod camera_defaults;
 mod chart_ui;
@@ -73,8 +74,7 @@ mod learn_look_ui;
 mod series_job;
 mod style_scan;
 mod support;
-mod spp_accept;
-mod preview_hold;
+use engine::{preview_hold, spp_accept};
 mod start_migration;
 mod backup_view_ui;
 mod workspace;
@@ -84,10 +84,9 @@ mod click_mods;
 mod edge_peek;
 mod sticky;
 mod scroll_hold;
-mod sharp_hold;
+
 mod narrow_window;
 mod default_app;
-mod mem_budget;
 mod photo_state;
 mod develop_guard;
 /// What the zoomed view asks for at full resolution (crop, whole image, nothing) – testable without egui
@@ -96,12 +95,11 @@ mod weak_rest;
 mod filmstrip_layout;
 mod large_preview;
 mod stored_view;
-mod threads;
-mod env;
 mod browse;
 mod view_folder;
 mod test_delay;
 mod open_request;
+mod browser;
 mod frame_watch;
 mod ui_watchdog;
 mod wake_trace;
@@ -126,6 +124,7 @@ mod dock_open;
 mod align;
 mod right_straighten;
 mod darkroom;
+use engine::log;
 use info_bar::StripVisibility;
 mod darkroom_loupe;
 mod darkroom_extended;
@@ -171,6 +170,7 @@ mod color_adjust;
 mod wb_adjust;
 mod color_band;
 mod ui_memory;
+mod recent_folders;
 mod panel_width;
 mod hdr_output_ui;
 mod menu;
@@ -188,14 +188,23 @@ mod history;
 mod history_panel;
 // ⌘Z / ⇧⌘Z: the most recent action of all kinds
 mod undo_order;
-mod jobs;
+#[cfg(test)]
+mod jobs_app_tests;
+#[cfg(test)]
+mod jobs_deadlock_tests;
+#[cfg(test)]
+mod export_class_tests;
+#[cfg(test)]
+mod spp_key_match_tests;
 mod lr;
 mod presets;
 mod process_ui;
 mod raw_app;
 mod ai_denoise_ui;
+mod foveon_noise_ui;
 mod hdr_auto;
 mod hdr_paint;
+mod merge_jobs;
 mod hdr_batch;
 mod rough_views;
 mod hdr_live;
@@ -250,6 +259,7 @@ mod autosave;
 #[cfg(test)] mod people_develop_test;
 #[cfg(test)] mod grid_selection_test;
 #[cfg(test)] mod crop_lines_test;
+#[cfg(test)] mod guides_kind_test;
 #[cfg(test)] mod view_folder_refresh_test;
 #[cfg(test)] mod view_folder_delete_test;
 #[cfg(test)] mod view_folder_add_test;
@@ -279,33 +289,38 @@ mod sensor_ui;
 mod delete;
 mod dialog;
 mod export_probe;
-mod export_size_limit;
-mod export_names;
+
 mod export_naming_ui;
 mod export_pairs;
 mod export_ui;
 mod export_templates;
+mod export_after;
 mod test_matrix;
 #[cfg(test)]
 mod ui_style_lint;
-mod image_kind;
 mod rating;
 mod sidecar;
 mod retouch_ui;
 mod activity;
+mod activity_row;
+mod bg_pause;
+mod scoring_activity;
 mod stack;
 mod library_ui;
+mod preview_maker;
 mod upkeep;
 mod semantic_ui;
 mod lightroom_state;
 mod move_folder_ui;
 mod relink_ui;
+#[cfg_attr(not(feature = "remote"), path = "remote_access_off.rs")]
 mod remote_access;
 mod library_filter;
 mod keyword_export;
 mod test_image;
 mod update_ui;
 mod binning_ui;
+mod core_restart;
 mod crash_log;
 mod gpu_guard;
 mod graphics_api;
@@ -319,13 +334,11 @@ mod perf_mode;
 mod perf_report;
 mod perf_text;
 mod timing_log;
-mod export_diagnosis;
-mod export_job;
 
 use crate::menu::i18n::DeComma as _;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use develop::export::{Engine, Format};
@@ -334,7 +347,8 @@ use develop::{Settings, View};
 use eframe::egui;
 use egui::{Color32, ColorImage, TextureHandle, TextureOptions};
 
-use jobs::{Job, JobResult, Loaded, Worker};
+use engine::jobs::{Job, JobResult, Worker};
+use engine::docs::Loaded;
 
 /// Expected duration of the SPP base (for the progress bar).
 /// Initial value for the expected duration of the SPP base (GPU); learned afterwards
@@ -346,11 +360,34 @@ const PREFETCH_REACH: usize = 1;
 
 /// Suggested export folder for photos in `dir`: `dir/export`, but never inside an Apple Photos library or another
 /// program's package (photos from Apple Photos lie in `….photoslibrary/originals/…`) – then none is suggested.
+/// Browser: the downloads folder (files written there reach the browser's downloads, `file_dialog::DOWNLOADS`).
 fn export_default(dir: &std::path::Path) -> Option<PathBuf> {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        let _ = dir;
+        return Some(PathBuf::from(file_dialog::DOWNLOADS));
+    }
+    #[allow(unreachable_code)]
     let d = dir.join("export");
     library::write_target::check(&d).is_ok().then_some(d)
 }
 
+/// Browser build (web version): the app is started by the runner in the UI worker (phase 2: egui-wgpu on an
+/// OffscreenCanvas, input from the JS shell), not by eframe's native event loop. Until the runner exists the program
+/// only has to compile; `main` stays empty.
+#[cfg(target_family = "wasm")]
+fn main() {}
+
+/// The browser runner (UI worker: OffscreenCanvas, input messages, engine over the wire).
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod web_runner;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod web_cells;
+/// Files the browser build loads when needed (other languages, the Japanese font).
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod web_assets;
+
+#[cfg(not(target_family = "wasm"))]
 fn main() -> eframe::Result {
     // Crashes go to the trace log and, lastingly, to the crash log (on Windows there is no console window to show
     // them) – first of all, so a panic in any later step of the start leaves a trace
@@ -358,6 +395,11 @@ fn main() -> eframe::Result {
     // only the app migrates the user's library (development tools refuse, `library::tool_guard`)
     library::tool_guard::mark_app();
     crash_log::start_note(&format!("start: {}", std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()));
+    // the engine reads stored data, settings and finished images through the library
+    rawdev::host::set(std::sync::Arc::new(library::engine_host::LibraryHost));
+    // the planner's decisions the computing core needs while opening (`engine::plan_rules`)
+    detail_plan::install_engine_rules();
+    crate::apple_photos_ui::install_fetcher();
     // Windows: an update cut off in the middle leaves the program folder half exchanged – repaired before anything
     // uses it
     #[cfg(windows)]
@@ -367,15 +409,15 @@ fn main() -> eframe::Result {
         }
     }
     // lensfun data: unpack and parse on a low-priority thread right away, never on the UI thread
-    raw::lensfun::set_loader_setup(library::platform::background_priority);
+    raw::lensfun::set_loader_setup(pools::platform::background_priority);
     // somebody waits for it (a photo of another camera opens): back to the priority of that work
-    raw::lensfun::set_loader_boost(|| library::platform::set_priority(library::platform::Priority::UserInitiated));
+    raw::lensfun::set_loader_boost(|| pools::platform::set_priority(pools::platform::Priority::UserInitiated));
     raw::lensfun::start_loading();
     // files written under German names by earlier versions get their English names (before anything reads or logs)
     file_migration::run();
     // DETAILS: the curve stays for installations from before 1.9.1, new ones start with the sliders only
     detail_graph::settle_curve_default();
-    threads::init();
+    engine::threads::init();
     // neural denoising for Sigma bases (only acts when a photo's settings ask for it, see ai_denoise_ui.rs)
     rawdev::ai_denoise::install_sigma();
     // started again by "Sicherung ansehen" or "Zurück zur Bibliothek", after an update or after a lost graphics device: the
@@ -412,17 +454,17 @@ fn main() -> eframe::Result {
     // operating mode for slower computers: setting, stored measurements, system state (`perf_mode`)
     perf_mode::init();
     // background film computations (offline copies, thumbnails) stay out of the film gate while the user works
-    pools::gate::FILM.set_hold_back(jobs::foreground_busy);
+    pools::gate::FILM.set_hold_back(pools::foreground::busy);
     // Quick Look processes for video previews left over from an earlier run (they can hang for days)
-    std::thread::spawn(|| {
+    sysdirs::thread::spawn(|| {
         let n = library::video::cleanup_orphans();
         if n > 0 {
             log(&format!("video previews: {n} leftover qlmanage processes ended"));
         }
     });
     // Sigma bases of an earlier computing method (left after an update) leave the disk cache
-    std::thread::spawn(|| {
-        crate::jobs::wait_for_foreground(std::time::Duration::from_secs(30));
+    sysdirs::thread::spawn(|| {
+        pools::foreground::wait(std::time::Duration::from_secs(30));
         let n = develop::diskcache::sweep_stale();
         if n > 0 {
             log(&format!("disk cache: {n} entries of an earlier computing method removed"));
@@ -430,12 +472,14 @@ fn main() -> eframe::Result {
     });
     // An older library is converted on a helper thread while the window shows the progress (`start_migration`); the
     // work on the library starts after it
-    let migration = if viewing { None } else { start_migration::begin() };
-    if migration.is_none() && !viewing {
+    // without the catalogue (`library::db::CATALOG`, build without `library-full`) there is no library to convert
+    let catalog = !viewing && library::db::CATALOG;
+    let migration = if catalog { start_migration::begin() } else { None };
+    if migration.is_none() && catalog {
         start_library_background();
     }
     // Test hook: GRAINEO_WINDOW="1512x900" – fixed window size instead of maximised (e.g. 14-inch screen)
-    let test_window: Option<[f32; 2]> = crate::env::var("GRAINEO_WINDOW").ok().and_then(|v| {
+    let test_window: Option<[f32; 2]> = engine::env::var("GRAINEO_WINDOW").ok().and_then(|v| {
         let (w, h) = v.split_once('x')?;
         Some([w.trim().parse().ok()?, h.trim().parse().ok()?])
     });
@@ -489,12 +533,12 @@ fn main() -> eframe::Result {
 /// (not while a backup is viewed: nothing there reads or writes next to the photos)
 fn start_library_background() {
     library::sidecar_import::start_background_import(library::db_path(), || {
-        crate::jobs::wait_for_foreground(std::time::Duration::from_secs(30));
+        pools::foreground::wait(std::time::Duration::from_secs(30));
     });
     // develop settings also as Camera Raw settings in the sidecars (option, `library::xmp_crs`): the mapping lives in rawdev
     library::xmp_crs::register(rawdev::crs_out::mapper);
     library::store::start_sidecar_writer(library::db_path(), || {
-        crate::jobs::wait_for_foreground(std::time::Duration::from_secs(30));
+        pools::foreground::wait(std::time::Duration::from_secs(30));
     });
 }
 
@@ -520,7 +564,7 @@ fn single_instance_or_exit() {
             }
             // test and automatic runs (own data folder, a run that ends by itself, a screenshot run) never wait in a
             // message nobody will answer
-            let unattended = ["GRAINEO_DATA_DIR", "GRAINEO_QUIT", "GRAINEO_SCREENSHOT"].iter().any(|v| crate::env::var_os(v).is_some());
+            let unattended = ["GRAINEO_DATA_DIR", "GRAINEO_QUIT", "GRAINEO_SCREENSHOT"].iter().any(|v| engine::env::var_os(v).is_some());
             if unattended {
                 std::process::exit(1);
             }
@@ -582,7 +626,7 @@ fn second_instance_note(text: &str, seconds: f64) {
 fn second_instance_note(text: &str, seconds: f64) {
     let text = text.to_string();
     let (done, wait) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    sysdirs::thread::spawn(move || {
         // in front of other windows (Windows: without owner the box could open behind them and the start looked like
         // "nothing happens")
         crash_log::start_message(&text);
@@ -600,7 +644,7 @@ mod second_instance_tests {
     #[test]
     #[ignore]
     fn note_closes_by_itself() {
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         super::second_instance_note("graineo test: this note closes by itself after two seconds.", 2.0);
         let s = t.elapsed().as_secs_f64();
         assert!((1.5..6.0).contains(&s), "returned after {s:.1} s");
@@ -639,7 +683,7 @@ struct Entry {
     name: String,
     thumb: Option<TextureHandle>,
     settings: Settings,
-    meta: sidecar::Meta,
+    meta: engine::meta::Meta,
     /// Multiple selection in the filmstrip (⌘/⇧ click)
     selected: bool,
     /// virtual copy (name), otherwise the original
@@ -664,7 +708,7 @@ struct Entry {
 impl Entry {
     /// A new entry of the shared image source (settings read on demand, `ensure_entry`).
     fn new(q: library_ui::SourceImage) -> Entry {
-        let meta = sidecar::Meta { rating: q.stars, flag: sidecar::Flag::from_i8(q.flag), label: q.label };
+        let meta = engine::meta::Meta { rating: q.stars, flag: engine::meta::Flag::from_i8(q.flag), label: q.label };
         // a merged photo is shown without ".dng" (it is no file; the extension comes with the export)
         let shown = library::merge::shown_name(&q.name, q.state as i64);
         let name = match &q.copy {
@@ -712,8 +756,8 @@ struct Current {
     /// Histogram of the developed preview image as shown (8 bit, R/G/B)
     out_hist: Option<[Vec<u32>; 3]>,
     /// The developed preview image as shown (upright, cropped): what the histogram, parade, waveform and vectorscope
-    /// evaluate (photo_point::ShownPixels)
-    shown: Option<photo_point::ShownPixels>,
+    /// evaluate (engine::shown_pixels::ShownPixels)
+    shown: Option<engine::shown_pixels::ShownPixels>,
     /// RGB parade or waveform of the preview image (only computed when shown)
     scope_tex: Option<TextureHandle>,
     /// RGB waveform for the header of the Develop panel (only computed when selected)
@@ -739,9 +783,6 @@ struct Current {
     detail_grain: Option<(DetailTex, [usize; 4], Settings)>,
     detail_grain_scale: usize,
     detail_left_scale: usize,
-    /// Last answer of `Session::has_spp_for` (key hash of the settings, answer) for the moments when the session is
-    /// locked (own pipeline rendering): then the last known answer counts instead of "base missing"
-    spp_ready_cache: std::cell::Cell<Option<(u64, bool)>>,
     /// The exact base of this photo has just arrived (time): the render that follows is faded in (crossfade.rs)
     fade_armed: Option<f64>,
     /// Running crossfade fast preview -> exact image (old texture below, new one fading in)
@@ -808,7 +849,7 @@ enum Refine {
 
 struct App {
     egui_ctx: egui::Context,
-    worker: Worker,
+    worker: Worker<photo_display::Received>,
     folder: Option<PathBuf>,
     entries: Vec<Entry>,
     current: Option<Current>,
@@ -816,7 +857,7 @@ struct App {
     /// Preloaded or recently visited images
     cache: Vec<(usize, Loaded)>,
     /// Cancel flag per preloaded neighbour: switching images only cancels preloads that are no longer near the new image
-    prefetch_flags: Vec<(usize, Arc<AtomicBool>)>,
+    prefetch_flags: Vec<(usize, engine::live::Cancel)>,
     /// Direction of the last step through the filmstrip (+1 forward, -1 back): neighbours are preloaded in this direction first
     nav_dir: isize,
     /// Last look at the memory pressure of the system (s, `mem_budget.rs`)
@@ -837,6 +878,9 @@ struct App {
     detail_blocked_until: f64,
     /// Colour mode for which an SPP base is currently being computed
     spp_pending: Option<develop::SppKey>,
+    /// The base delivered last for the photo on screen: a zoomed view never asks for it again while the engine does not
+    /// report it installed (`spp_accept::Delivered`)
+    spp_delivered: engine::spp_accept::Delivered,
     /// Photo for which the withheld fast preview was logged (once per wait)
     held_logged: Option<usize>,
     /// The last finished picture of a photo that is opened again with another size (binning): it stays on screen
@@ -847,7 +891,7 @@ struct App {
     hold_jpeg: Option<usize>,
     /// SPP lens profile per file (name, `None` = none) – for "Lens corrections"
     lens_profiles: std::collections::HashMap<PathBuf, Option<String>>,
-    spp_cancel: Arc<AtomicBool>,
+    spp_cancel: engine::live::Cancel,
     /// Time from which the SPP base for the current image is started
     spp_due: Option<f64>,
     /// `spp_due` waits for the settings to rest after a change that needs another base (this key, see `spp_accept.rs`)
@@ -856,12 +900,14 @@ struct App {
     spp_early: Option<usize>,
     spp_counts: Option<(usize, develop::SppKey, develop::Linear, f32)>,
     /// SPP base of the next image is being precomputed (index, cancel)
-    spp_prefetching: Option<(usize, Arc<AtomicBool>)>,
+    spp_prefetching: Option<(usize, engine::live::Cancel)>,
     /// Fill Light map of the current preview computed ahead in the background
     fill_prefetch: fill_prefetch::FillPrefetch,
     spp_seconds: Option<f32>,
     refine: Refine,
-    open_generation: Arc<AtomicUsize>,
+    open_generation: engine::live::Counter,
+    /// the photo shown now, for the engine (`Job::Release` leaves it alone)
+    shown_doc: engine::live::Shown,
     /// Time of the last zoom/pan change
     view_changed_at: f64,
     /// Stress test of background processing (only with `GRAINEO_STRESS`)
@@ -914,7 +960,7 @@ struct App {
     /// active after deleting: the photo to the right of the deleted ones (otherwise to the left)
     delete_neighbor: Option<i64>,
     /// virtual copy is being created in the background: source, open in single view, settings of the source
-    copy_pending: Option<(i64, bool, Option<(Settings, sidecar::Meta)>)>,
+    copy_pending: Option<(i64, bool, Option<(Settings, engine::meta::Meta)>)>,
     /// Deleting the selection (Del): image IDs; `None` = "Delete rejected"
     delete_selection: Option<Vec<i64>>,
     /// Rail tool that opens as soon as the image has loaded
@@ -977,7 +1023,7 @@ struct App {
     preload_running: Vec<usize>,
     /// Grid selection: last preloaded image and cancel flag
     preload_image: Option<i64>,
-    preload_cancel: Arc<AtomicBool>,
+    preload_cancel: engine::live::Cancel,
     faces_cache: Option<(i64, f64, Vec<library::people::FaceInfo>)>,
     /// Immediate face search for the shown photo if the background run has not reached it yet: image and result; images it already ran for
     faces_search: Option<(i64, std::sync::Arc<std::sync::Mutex<Option<Result<usize, String>>>>)>,
@@ -1005,7 +1051,10 @@ struct App {
     /// Individual panels as in common photo apps (F5 top, F6 filmstrip, F7 left, F8 right)
     show_top: bool,
     show_filmstrip: bool,
-    show_left: bool,
+    /// left panel open, per view (`panel_memory.rs`; read and written through `left_open`/`set_left_open`)
+    left: panel_memory::LeftPanel,
+    /// the view the left panel was drawn for last (`left_follow_view`)
+    left_drawn_view: Option<panel_memory::LeftView>,
     /// Narrow window: automatic collapse of a side panel (once per crossing)
     narrow: narrow_window::Auto,
     show_right: bool,
@@ -1016,7 +1065,7 @@ struct App {
     /// Fullscreen preview (F): only the image on black; remembered state to return to
     preview_full: Option<(bool, bool, bool, bool, bool)>,
     /// Side panels as last written to the settings (`panel_memory.rs`); `None` = not remembered (tests)
-    panels_saved: Option<(bool, bool)>,
+    panels_saved: Option<panel_memory::Panels>,
     /// empty start: the right panel was checked once / is held closed until photos arrive (`panel_memory.rs`)
     right_empty_checked: bool,
     right_held_empty: bool,
@@ -1095,11 +1144,11 @@ struct App {
     selected_at: Option<(usize, f64)>,
     /// What the sidecar holds per image (settings without the view, rating) as last read or written: leaving an
     /// unchanged image then touches no file (on the NAS each look at the sidecar took up to seconds in the UI thread)
-    saved: HashMap<i64, (Settings, sidecar::Meta)>,
+    saved: HashMap<i64, (Settings, engine::meta::Meta)>,
     /// saving the open photo shortly after its last change (autosave.rs)
     autosave: autosave::AutoSave,
     /// Sidecars of the neighbours read ahead in the background (image, settings, rating, own settings present?)
-    sidecars_ahead: Arc<Mutex<Vec<(i64, Settings, sidecar::Meta, bool)>>>,
+    sidecars_ahead: Arc<Mutex<Vec<(i64, Settings, engine::meta::Meta, bool)>>>,
     /// images whose sidecar is being read ahead
     sidecars_pending: std::collections::HashSet<i64>,
     /// Time the current image was shown
@@ -1108,7 +1157,10 @@ struct App {
     detail_wants_spp: Option<detail_plan::Extent>,
     /// a part of Sigma's base being computed on its own (weak computers zoomed in, `Job::SppWindow`): its key and
     /// rectangle
-    spp_window_pending: Option<(develop::SppKey, [usize; 4], Arc<AtomicBool>)>,
+    spp_window_pending: Option<(develop::SppKey, [usize; 4], engine::live::Cancel)>,
+    /// the parts of Sigma's base the computing core holds for the photo on screen (`JobResult::SppWindow`): photo, key,
+    /// where (x, y, width, height of the whole base); a crop they serve renders without the whole base
+    spp_parts: Vec<(engine::DocId, develop::SppKey, [usize; 4])>,
     /// how the view was last zoomed or moved, with the time of that change (`detail_plan::ZoomWay`); counts only while
     /// `view_changed_at` is still that time (every other change of the view is a gesture)
     view_way: Option<(detail_plan::ZoomWay, f64)>,
@@ -1209,8 +1261,8 @@ struct App {
     /// the rest of the zoomed photo on a weak computer on mains power (input, stop flag, quiet base)
     weak_rest: weak_rest::WeakRest,
     /// Edit generation of the shown photo: counted up on every change of its settings; crops and whole images carry
-    /// the state they were sent for and compute nothing more once it has passed (`jobs::EditStamp`)
-    edit_generation: Arc<std::sync::atomic::AtomicU64>,
+    /// the state they were sent for and compute nothing more once it has passed (`engine::jobs::EditStamp`)
+    edit_generation: engine::live::Counter,
     /// Settings for which the whole image failed (do not request again)
     full_failed: Option<Settings>,
     /// Finished whole image that arrived during a zoom/pan: uploading its textures (≈ 250 MB at 50 MP) takes a few hundred
@@ -1232,7 +1284,7 @@ struct App {
     export_engine: Engine,
     export_dir: Option<PathBuf>,
     /// file names, subfolders and existing files of the export (last used, kept in the settings)
-    export_naming: export_names::Naming,
+    export_naming: engine::export_names::Naming,
     export_names_ui: export_naming_ui::State,
     export_status: String,
     exporting: bool,
@@ -1241,8 +1293,10 @@ struct App {
     /// Scope: 0 this image/selection, 1 filtered, 2 all
     export_scope: usize,
     export_progress: (usize, usize),
-    /// Open the target folder in the Finder after export
-    reveal_after_export: bool,
+    /// After the export: nothing, show the folder, or open the first file with a program (export_after.rs)
+    export_after: export_after::AfterExport,
+    /// the first file the running export wrote (for "open with")
+    export_first_written: Option<PathBuf>,
     status: String,
     /// Import dialog (⌘⇧I)
     /// Library (own database, Lightroom import, preview cache)
@@ -1266,8 +1320,10 @@ struct App {
     multi: multi_edit::Multi,
     /// the auto row for several selected photos (auto_multi.rs)
     auto_multi: auto_multi::AutoMulti,
+    /// auto row: the automatic setting of the open photo sent to the engine and not answered yet (`Job::Auto`)
+    auto_pending: Option<(engine::DocId, engine::auto::AutoTask)>,
     /// Key of the most recent job for new previews after a multi-image edit
-    thumbnails_valid: Arc<std::sync::atomic::AtomicU64>,
+    thumbnails_valid: engine::live::Counter,
     /// Photos whose preview should be re-rendered after a multi-image edit (image ID)
     thumbnails_pending: std::collections::BTreeSet<i64>,
     /// The one-off of `drop_rough_views_once` is done or not needed
@@ -1301,6 +1357,9 @@ impl App {
         prefs::apply_scale(ctx);
         theme::load(ctx);
         binning_ui::init();
+        // model runs (click selection, depth, removal) answer a request of the user, who waits: the performance cores,
+        // at most six (more do not pay off, the rest stays free)
+        segment::runtime::set_threads(pools::platform::performance_cores().unwrap_or(4).clamp(1, 6));
         prefs::apply_gpu_setting(); // "Grafikkarte verwenden"
         prefs::apply_sigma_engine(); // "Sigma: genau"
         prefs::apply_hdr_default(); // "HDR-Leuchtkraft automatisch an"
@@ -1318,7 +1377,10 @@ impl App {
             let ctx = ctx.clone();
             develop::lens::set_wake(move || ctx.request_repaint());
         }
-        let worker = Worker::new(ctx.clone());
+        let worker = {
+            let ctx = ctx.clone();
+            Worker::new(move || ctx.request_repaint(), photo_display::received)
+        };
         let mut app = Self {
             egui_ctx: ctx.clone(),
             worker,
@@ -1342,6 +1404,7 @@ impl App {
             detail_pending: false,
             detail_blocked_until: 0.0,
             spp_pending: None,
+            spp_delivered: Default::default(),
             kept_view: None,
             held_logged: None,
             hold_jpeg: None,
@@ -1354,10 +1417,11 @@ impl App {
             edit_log: stress::EditLog::from_env(),
             spp_early: None,
             spp_counts: None,
-            spp_cancel: Arc::new(AtomicBool::new(false)),
+            spp_cancel: engine::live::Cancel::new(),
             spp_seconds: None,
             refine: Refine::None,
-            open_generation: Arc::new(AtomicUsize::new(0)),
+            open_generation: engine::live::Counter::new(0),
+            shown_doc: Default::default(),
             view_changed_at: 0.0,
             history: history::History::default(),
             turn_undo: Default::default(),
@@ -1407,8 +1471,8 @@ impl App {
             look_compare: Default::default(),
             cmp: Default::default(),
             show_clipping: false,
-            show_faces: crate::env::var_os("GRAINEO_FACES").is_some(),
-            show_focus: crate::env::var_os("GRAINEO_FOCUS").is_some(),
+            show_faces: engine::env::var_os("GRAINEO_FACES").is_some(),
+            show_focus: engine::env::var_os("GRAINEO_FOCUS").is_some(),
             developed_tex: None,
             developed_stored: None,
             thumbs_done: Arc::default(),
@@ -1418,14 +1482,14 @@ impl App {
             browse: browse::Browse::default(),
             preload_running: Vec::new(),
             preload_image: None,
-            preload_cancel: Arc::new(AtomicBool::new(false)),
+            preload_cancel: engine::live::Cancel::new(),
             faces_cache: None,
             faces_search: None,
             faces_tried: Default::default(),
             faces_names: Vec::new(),
-            scope: app_file("view.txt").and_then(|f| std::fs::read_to_string(f).ok()).map(|s| lr::Scope::from_key(&s)).unwrap_or_default(),
+            scope: app_file("view.txt").and_then(|f| sysdirs::vfs::read_to_string(f).ok()).map(|s| lr::Scope::from_key(&s)).unwrap_or_default(),
             dev_scope: app_file("develop-view.txt")
-                .and_then(|f| std::fs::read_to_string(f).ok())
+                .and_then(|f| sysdirs::vfs::read_to_string(f).ok())
                 .map_or(0, |s| match legacy_names::translate(legacy_names::app::DEVELOP_SCOPE, s.trim()) {
                     "parade" => 1,
                     "waveform" => 2,
@@ -1442,7 +1506,8 @@ impl App {
             export_failures: Vec::new(),
             show_top: true,
             show_filmstrip: true,
-            show_left: true,
+            left: Default::default(),
+            left_drawn_view: None,
             narrow: if cfg!(test) { narrow_window::Auto::used_up() } else { Default::default() },
             show_right: true,
             lights: 0,
@@ -1496,6 +1561,7 @@ impl App {
             shown_at: 0.0,
             detail_wants_spp: None,
             spp_window_pending: None,
+            spp_parts: Vec::new(),
             view_way: None,
             crop_mode: None,
             upright_msg: None,
@@ -1545,12 +1611,12 @@ impl App {
             camf: camf_view::CamfInspector::default(),
             sensor_raw: sensor_raw::SensorRaw::default(),
             display: photo_display::State::default(),
-            hdr_out: hdr_output_ui::Preview::default(),
+            hdr_out: hdr_output_ui::Preview::new(),
             video: video_ui::Player::default(),
             video_view: None,
             full_job: None,
             weak_rest: Default::default(),
-            edit_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            edit_generation: engine::live::Counter::new(0),
             full_failed: None,
             full_waiting: None,
             detail_settings_since: None,
@@ -1570,7 +1636,8 @@ impl App {
             show_export: false,
             export_scope: 0,
             export_progress: (0, 0),
-            reveal_after_export: true,
+            export_after: Default::default(),
+            export_first_written: None,
             // the previous run ended with a crash: say so once and offer the report (details in the crash log)
             status: if crash_log::take_notice() {
                 bug_report::open(true);
@@ -1589,7 +1656,8 @@ impl App {
             multi_base: None,
             multi: Default::default(),
             auto_multi: Default::default(),
-            thumbnails_valid: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            auto_pending: None,
+            thumbnails_valid: engine::live::Counter::new(0),
             thumbnails_pending: std::collections::BTreeSet::new(),
             rough_views_checked: false,
             pending_thumb: None,
@@ -1608,8 +1676,8 @@ impl App {
                 _ => Format::Jpeg { quality: ev["quality"].as_u64().unwrap_or(92).clamp(1, 100) as u8 },
             };
             app.export_engine = if ev["engine"] == "own" { Engine::Own } else { Engine::Spp };
-            app.reveal_after_export = ev["reveal"].as_bool().unwrap_or(true);
         }
+        app.export_after = export_after::AfterExport::load();
         // the export folder chosen last (a folder opened below suggests its own "export" folder instead)
         app.export_dir = library::settings::value("exportDir").as_str().filter(|d| !d.is_empty()).map(PathBuf::from).filter(|d| library::write_target::check(d).is_ok());
         // The image source is the library's (last chosen source). A folder or file
@@ -1617,7 +1685,7 @@ impl App {
         // Test hook GRAINEO_IMAGE=<path to a file> (as the scripts use it) behaves like that file on the command line;
         // GRAINEO_IMAGE=<number> stays the index in the filmstrip (below). Before 0.108 a path was silently ignored and
         // the develop view showed the last chosen photo.
-        let image_path = crate::env::var("GRAINEO_IMAGE").ok().filter(|v| v.trim().parse::<usize>().is_err()).map(PathBuf::from).filter(|p| p.is_file());
+        let image_path = engine::env::var("GRAINEO_IMAGE").ok().filter(|v| v.trim().parse::<usize>().is_err()).map(PathBuf::from).filter(|p| p.is_file());
         let arg = std::env::args().nth(1).map(PathBuf::from).filter(|p| p.exists()).or(image_path);
         if let Some(p) = arg {
             // before the window: listed at once, like before (the scripts and the first frame expect the photos)
@@ -1629,18 +1697,18 @@ impl App {
         // Windows: an Explorer menu entry that starts another graineo.exe (the unzipped folder was moved) follows
         if library::platform::explorer_menu::AVAILABLE {
             let label = crate::tr(prefs::EXPLORER_MENU_LABEL).to_string();
-            let _ = std::thread::Builder::new().name("explorer-menu".into()).spawn(move || library::platform::explorer_menu::renew(&label));
+            let _ = sysdirs::thread::Builder::new().name("explorer-menu".into()).spawn(move || library::platform::explorer_menu::renew(&label));
         }
         if !app.entries.is_empty() { app.status.clear(); }
         // Test hook: GRAINEO_IMAGE=<no. in filmstrip> activates this image
-        let test_image = crate::env::var("GRAINEO_IMAGE").ok().and_then(|v| v.parse::<usize>().ok()).filter(|&i| i < app.entries.len());
+        let test_image = engine::env::var("GRAINEO_IMAGE").ok().and_then(|v| v.parse::<usize>().ok()).filter(|&i| i < app.entries.len());
         if let Some(i) = test_image {
             let b = app.entries[i].image;
             app.lib.set_active(b);
         }
         // Test hook: GRAINEO_SELECTION="0,2,3" selects these images in the filmstrip and in the grid of the library (after
         // GRAINEO_IMAGE, which would clear it); the main photo is GRAINEO_IMAGE if it is one of them, otherwise the first
-        if let Ok(v) = crate::env::var("GRAINEO_SELECTION") {
+        if let Ok(v) = engine::env::var("GRAINEO_SELECTION") {
             let chosen: Vec<usize> = v.split(',').filter_map(|t| t.trim().parse::<usize>().ok()).filter(|&i| i < app.entries.len()).collect();
             for &i in &chosen {
                 app.entries[i].selected = true;
@@ -1655,19 +1723,19 @@ impl App {
         app.restore_interface();
         // Test hook (own data folder only): GRAINEO_LIGHTS=1|2 starts with the lights dimmed / off (screenshots of the
         // lights switch and its steps)
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
-            if let Some(l) = crate::env::var("GRAINEO_LIGHTS").ok().and_then(|v| v.parse::<u8>().ok()) {
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
+            if let Some(l) = engine::env::var("GRAINEO_LIGHTS").ok().and_then(|v| v.parse::<u8>().ok()) {
                 app.lights = l.min(2);
             }
             // GRAINEO_INFO_LEVEL=0…3: the info bar's level at the start (screenshots of its rows)
-            if let Some(l) = crate::env::var("GRAINEO_INFO_LEVEL").ok().and_then(|v| v.parse::<u8>().ok()) {
+            if let Some(l) = engine::env::var("GRAINEO_INFO_LEVEL").ok().and_then(|v| v.parse::<u8>().ok()) {
                 app.info_level = l.min(3);
             }
             // GRAINEO_PANELS="left=0,right=0": side panels closed at the start (the left spine, the rail alone)
-            if let Ok(v) = crate::env::var("GRAINEO_PANELS") {
+            if let Ok(v) = engine::env::var("GRAINEO_PANELS") {
                 for part in v.split(',') {
                     match part.trim() {
-                        "left=0" => app.show_left = false,
+                        "left=0" => app.set_left_open(false),
                         "right=0" => app.show_right = false,
                         _ => {}
                     }
@@ -1677,7 +1745,7 @@ impl App {
             }
         }
         // Test hook: start with the Sensor module or grid (GRAINEO_TAB=sensor|film|grid|crop|about|prefs|zoom|library|develop|darkroom…)
-        match crate::env::var("GRAINEO_TAB").as_deref() {
+        match engine::env::var("GRAINEO_TAB").as_deref() {
             Ok("sensor") => app.tab = Tab::Sensor,
             Ok("film" | "look") => { app.tab = Tab::Develop; app.tool_open = Some(workspace::ToolTab::FilmLook); app.profile_browser = true; app.profile_choice.area = film_look::Area::Look; }
             Ok("crop") => { app.tab = Tab::Develop; app.test_open = Some("crop"); }
@@ -1697,38 +1765,38 @@ impl App {
             Ok("darkroom") => {
                 app.tab = Tab::Develop;
                 app.darkroom.active = true;
-                if let Ok(f) = crate::env::var("GRAINEO_DARKROOM_FILM") { app.darkroom.test_film(&f); }
+                if let Ok(f) = engine::env::var("GRAINEO_DARKROOM_FILM") { app.darkroom.test_film(&f); }
                 // with GRAINEO_ZOOM=<factor>: zoomed in as with GRAINEO_TAB=zoom (screenshots of the film shelf's crops)
-                if crate::env::var_os("GRAINEO_ZOOM").is_some() { app.test_open = Some("zoom"); }
+                if engine::env::var_os("GRAINEO_ZOOM").is_some() { app.test_open = Some("zoom"); }
             }
             Ok("darkroom-compare") => {
                 app.tab = Tab::Develop;
                 app.darkroom.active = true;
-                if let Ok(f) = crate::env::var("GRAINEO_DARKROOM_FILM") { app.darkroom.test_film(&f); }
-                match crate::env::var("GRAINEO_DARKROOM_COMPARE") {
+                if let Ok(f) = engine::env::var("GRAINEO_DARKROOM_FILM") { app.darkroom.test_film(&f); }
+                match engine::env::var("GRAINEO_DARKROOM_COMPARE") {
                     Ok(b) if !b.is_empty() => { app.darkroom.compare.without_film(); app.darkroom.compare.test_b = Some(b); }
                     _ => app.darkroom.compare.without_film(),
                 }
             }
-            Ok("darkroom-tools") if crate::env::var_os("GRAINEO_DATA_DIR").is_some() => {
+            Ok("darkroom-tools") if engine::env::var_os("GRAINEO_DATA_DIR").is_some() => {
                 app.tab=Tab::Develop;app.darkroom.active=true;app.darkroom.advanced_open=Some(true);
-                app.darkroom.probe_light.an=crate::env::var("GRAINEO_DARKROOM_TEST_PROBE").as_deref()==Ok("1");
-                if let Ok(f)=crate::env::var("GRAINEO_DARKROOM_FILM"){app.darkroom.test_film(&f);}
+                app.darkroom.probe_light.an=engine::env::var("GRAINEO_DARKROOM_TEST_PROBE").as_deref()==Ok("1");
+                if let Ok(f)=engine::env::var("GRAINEO_DARKROOM_FILM"){app.darkroom.test_film(&f);}
             }
             Ok("darkroom-zones") => {
                 app.tab = Tab::Develop;
                 app.darkroom.active = true;
                 app.darkroom.zones.an = true;
-                if let Ok(f) = crate::env::var("GRAINEO_DARKROOM_FILM") { app.darkroom.test_film(&f); }
+                if let Ok(f) = engine::env::var("GRAINEO_DARKROOM_FILM") { app.darkroom.test_film(&f); }
             }
             Ok("darkroom-border") => {
                 app.darkroom.tool = darkroom_panel::Tool::Print;
                 app.darkroom.test_scroll_border = true;
                 app.tab = Tab::Develop;
                 app.darkroom.active = true;
-                app.darkroom.on_paper = crate::env::var("GRAINEO_DARKROOM_ON_PAPER").is_ok_and(|v| v == "1");
-                if let Ok(f) = crate::env::var("GRAINEO_DARKROOM_FILM") { app.darkroom.test_film(&f); }
-                if let Ok(r) = crate::env::var("GRAINEO_DARKROOM_BORDER") {
+                app.darkroom.on_paper = engine::env::var("GRAINEO_DARKROOM_ON_PAPER").is_ok_and(|v| v == "1");
+                if let Ok(f) = engine::env::var("GRAINEO_DARKROOM_FILM") { app.darkroom.test_film(&f); }
+                if let Ok(r) = engine::env::var("GRAINEO_DARKROOM_BORDER") {
                     let v: Vec<f32> = r.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                     if v.len() >= 3 { app.darkroom.test_border(v[0], v[1], v[2]); }
                 }
@@ -1737,8 +1805,8 @@ impl App {
                 app.darkroom.tool = darkroom_panel::Tool::Dodge;
                 app.tab = Tab::Develop;
                 app.darkroom.active = true;
-                if let Ok(f) = crate::env::var("GRAINEO_DARKROOM_FILM") { app.darkroom.test_film(&f); }
-                if let Ok(r) = crate::env::var("GRAINEO_DARKROOM_DODGE") {
+                if let Ok(f) = engine::env::var("GRAINEO_DARKROOM_FILM") { app.darkroom.test_film(&f); }
+                if let Ok(r) = engine::env::var("GRAINEO_DARKROOM_DODGE") {
                     let v: Vec<f32> = r.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                     if v.len() >= 2 { app.darkroom.test_dodge(v[0] as usize, v[1]); }
                 }
@@ -1747,13 +1815,13 @@ impl App {
                 app.tab = Tab::Develop;
                 app.darkroom.active = true;
                 app.darkroom.recipes.opened = true;
-                if let Ok(f) = crate::env::var("GRAINEO_DARKROOM_FILM") { app.darkroom.test_film(&f); }
+                if let Ok(f) = engine::env::var("GRAINEO_DARKROOM_FILM") { app.darkroom.test_film(&f); }
             }
             Ok("darkroom-contact") => {
                 app.tab = Tab::Develop;
                 app.darkroom.active = true;
                 app.contact_view(true);
-                if let Ok(f) = crate::env::var("GRAINEO_DARKROOM_FILM") { app.darkroom.test_film(&f); }
+                if let Ok(f) = engine::env::var("GRAINEO_DARKROOM_FILM") { app.darkroom.test_film(&f); }
             }
             Ok("darkroom-card") => { app.tab = Tab::Develop; app.darkroom.active = true; app.darkroom.test_card("fujifilm_acros_100_ii"); }
             Ok("darkroom-paper") => { app.tab = Tab::Develop; app.darkroom.active = true; app.darkroom.test_card("ilford_multigrade_fb_classic"); }
@@ -1780,16 +1848,16 @@ impl App {
             }
             _ => {}
         }
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
-            if crate::env::var("GRAINEO_DARKROOM_LEFT").as_deref() == Ok("1") {
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
+            if engine::env::var("GRAINEO_DARKROOM_LEFT").as_deref() == Ok("1") {
                 app.darkroom.tool = darkroom_panel::Tool::Negative;
             }
-            if let Some(t) = crate::env::var("GRAINEO_DARKROOM_TOOL").ok().and_then(|v| darkroom_panel::Tool::from_key(&v)) {
+            if let Some(t) = engine::env::var("GRAINEO_DARKROOM_TOOL").ok().and_then(|v| darkroom_panel::Tool::from_key(&v)) {
                 app.darkroom.tool = t;
             }
-            app.darkroom.recipes.drawer = crate::env::var("GRAINEO_DARKROOM_DRAWER").is_ok_and(|v| v == "1");
+            app.darkroom.recipes.drawer = engine::env::var("GRAINEO_DARKROOM_DRAWER").is_ok_and(|v| v == "1");
         }
-        if !app.in_grid() && crate::env::var("GRAINEO_TAB").as_deref() != Ok("info") {
+        if !app.in_grid() && engine::env::var("GRAINEO_TAB").as_deref() != Ok("info") {
             app.tool_tab = workspace::ToolTab::Edit;
         }
         app
@@ -1798,7 +1866,19 @@ impl App {
     /// Open folder (⌘O): shown in the library as a source ("Browse folder") –
     /// Develop always shows exactly the library's list.
     fn open_folder(&mut self, dir: PathBuf) {
+        recent_folders::record(&dir);
         self.open_folder_inner(dir);
+    }
+
+    /// Folder `i` of "Zuletzt angesehen" (menu, start screen): opened like ⌘O, or a clear note when its drive is not
+    /// connected (`recent_folders.rs`).
+    fn open_recent(&mut self, i: usize) {
+        match recent_folders::target(i) {
+            Ok(dir) => {
+                self.open_folder(dir);
+            }
+            Err((title, subject)) => self.notes.fault(activity::Fault { title, cause: recent_folders::offline_tip().into(), subject, reveal: None, retry: None }),
+        }
     }
 
     /// A folder or photo from the command line or handed over by a second start: shown like ⌘O (a photo: its
@@ -1811,8 +1891,9 @@ impl App {
     /// Show a path whose kind is known (see `open_request`).
     fn open_classified(&mut self, o: open_request::Opened) {
         match o {
-            open_request::Opened::Folder(p) => self.open_folder_inner(p),
+            open_request::Opened::Folder(p) => self.open_folder(p),
             open_request::Opened::Photo(dir, p) => {
+                recent_folders::record(&dir);
                 self.save_current();
                 self.lib.browse_folder(&dir, Some(&p));
                 self.export_dir = export_default(&dir);
@@ -1827,15 +1908,24 @@ impl App {
     fn open_requests(&mut self, ctx: &egui::Context) {
         static WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         static WATCH: std::sync::Once = std::sync::Once::new();
+        // a second program start hands its path over through a file (no second start in a browser: the page chooses
+        // the folder, `open_request::push`)
+        #[cfg(not(target_family = "wasm"))]
         WATCH.call_once(|| {
             let (ctx, file) = (ctx.clone(), library::instance_lock::request_path(&library::real_db_path()));
-            let _ = std::thread::Builder::new().name("open-requests".into()).spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_secs(1));
+            let _ = sysdirs::thread::Builder::new().name("open-requests".into()).spawn(move || loop {
+                sysdirs::thread::sleep(std::time::Duration::from_secs(1));
                 if file.exists() && !WAITING.swap(true, std::sync::atomic::Ordering::Relaxed) {
                     ctx.request_repaint();
                 }
             });
         });
+        // the browser page reported on its storage (web version, browser.rs)
+        if let Some(t) = browser::take_notice() {
+            self.status = t;
+        }
+        browser::clear_dialog(ctx);
+        core_restart::banner(ctx);
         // what the path is was found out in the background (a hanging network drive must not freeze the window)
         for o in open_request::take() {
             let shown = !matches!(o, open_request::Opened::Missing(_));
@@ -1878,14 +1968,14 @@ impl App {
     }
 
     /// Settings and rating read from the sidecar into the entry (see [`Self::ensure_entry`]).
-    fn apply_sidecar(&mut self, i: usize, settings: Settings, meta: sidecar::Meta, stored: bool, opened: bool) {
+    fn apply_sidecar(&mut self, i: usize, settings: Settings, meta: engine::meta::Meta, stored: bool, opened: bool) {
         let Some(e) = self.entries.get_mut(i) else { return };
         self.saved.insert(e.image, (sidecar_settings(&settings), meta.clone()));
         e.settings = settings;
         rawdev::film_profiles::remember_reference(&mut e.settings);
         // Rating: the sidecar is the source of truth (the library is only an index) – unless
         // a rating that was just set is still being written
-        if !opened && (stored || meta != sidecar::Meta::default()) {
+        if !opened && (stored || meta != engine::meta::Meta::default()) {
             e.meta = meta;
         }
         e.stored = stored;
@@ -1913,7 +2003,7 @@ impl App {
                 .into_iter()
                 .enumerate()
                 .map(|(i, q)| {
-                    let meta = sidecar::Meta { rating: q.stars, flag: sidecar::Flag::from_i8(q.flag), label: q.label };
+                    let meta = engine::meta::Meta { rating: q.stars, flag: engine::meta::Flag::from_i8(q.flag), label: q.label };
                     // a merged photo is shown without ".dng" (it is no file; the extension comes with the export)
                     let shown = library::merge::shown_name(&q.name, q.state as i64);
                     let display = match &q.copy {
@@ -1958,7 +2048,7 @@ impl App {
             }
             self.loading = self.loading.and_then(map);
             if self.loading.is_none() {
-                self.open_generation.fetch_add(1, Ordering::SeqCst);
+                self.open_generation.bump();
             }
             self.cache = std::mem::take(&mut self.cache).into_iter().filter_map(|(i, l)| map(i).filter(|&n| belongs(&self.entries, n, &l)).map(|n| (n, l))).collect();
             // everything else that refers to an image by its index follows it into the new list (or is dropped):
@@ -1970,7 +2060,7 @@ impl App {
                 .filter_map(|(i, flag)| match map(i) {
                     Some(n) => Some((n, flag)),
                     None => {
-                        flag.store(true, Ordering::SeqCst);
+                        flag.cancel();
                         None
                     }
                 })
@@ -1985,7 +2075,7 @@ impl App {
             self.panes.reset();
             self.film_previews.remap(&map);
             if let Some((_, cancel)) = self.spp_prefetching.take() {
-                cancel.store(true, Ordering::SeqCst);
+                cancel.cancel();
             }
             self.spp_early = self.spp_early.and_then(map);
             self.spp_counts = None;
@@ -2025,14 +2115,14 @@ impl App {
         }
         // shared image source: the library shows the same active image
         self.lib.set_active(self.entries[index].image);
-        if !image_kind::of(&self.entries[index].path).editable() || !developable_state(self.entries[index].state) {
+        if !engine::image_kind::of(&self.entries[index].path).editable() || !developable_state(self.entries[index].state) {
             // not developable (JPEG, video …) or unreachable: thumbnail stays
             if let Some(old) = self.current.take() {
                 self.cache.retain(|(i, _)| *i != old.index);
                 self.cache.push((old.index, old.loaded));
             }
             self.loading = None;
-            self.open_generation.fetch_add(1, Ordering::SeqCst);
+            self.open_generation.bump();
             // the badge in the image says why (and a missing original is a condition of the photo, see
             // `photo_notices`) – no message
             self.status = String::new();
@@ -2048,7 +2138,7 @@ impl App {
         log(&format!("select {index}"));
         self.selected_at = Some((index, self.now()));
         self.browse.switched(self.now());
-        jobs::note_browsing();
+        pools::foreground::note_browsing();
         self.browse.open_due = None;
         self.browse.full_due = None;
         self.browse.hold = None;
@@ -2056,9 +2146,9 @@ impl App {
         self.try_hold(index);
         // If exactly this image is currently being preloaded (e.g. on the first click in the grid), the click waits for it instead of reloading
         let waiting = self.preload_running.contains(&index);
-        self.spp_cancel.store(true, Ordering::SeqCst);
+        self.spp_cancel.cancel();
         if let Some((_, _, cancel)) = self.spp_window_pending.take() {
-            cancel.store(true, Ordering::SeqCst);
+            cancel.cancel();
         }
         // preloads of the new image and its near neighbours keep running (they are needed next)
         self.cancel_prefetches(|n| n.abs_diff(index) <= PREFETCH_REACH);
@@ -2083,28 +2173,17 @@ impl App {
         }
         // Previous image into the cache (without large full-resolution data)
         if let Some(old) = self.current.take() {
-            // never wait for the session in the UI thread (a background job may be
-            // holding it) – otherwise the app freezes when switching images
-            if let Some(doc) = &old.loaded.previews.foreign {
-                doc.release_memory();
-            }
-            match old.loaded.session.as_ref().map(|s| s.try_lock()) {
-                Some(Ok(mut sess)) => sess.release_heavy(),
-                Some(Err(_)) => {
-                    let session = old.loaded.session.clone().unwrap();
-                    std::thread::spawn(move || {
-                        if let Ok(mut s) = session.lock() {
-                            s.release_heavy();
-                        }
-                    });
-                }
-                None => {}
-            }
+            // the engine releases its large data (never waiting for the session in the UI thread)
+            self.shown_doc.clear();
+            self.worker.send(Job::release(&old.loaded, &self.shown_doc));
             self.cache.retain(|(i, _)| *i != old.index);
             self.cache.push((old.index, old.loaded));
         }
         self.trim_cache(index);
-        self.open_generation.fetch_add(1, Ordering::SeqCst);
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
+            eprintln!("engine docs: {} registered, {} cached", engine::docs::count(), self.cache.len());
+        }
+        self.open_generation.bump();
         self.weak_rest.photo_changed();
         // a preloaded photo with another binning (settings changed since) is opened again
         self.cache.retain(|(i, l)| *i != index || (binning_ui::fits(l, &self.entries[index].settings) && apple_raw::engine_fits(l, &self.entries[index].settings)));
@@ -2123,7 +2202,7 @@ impl App {
         self.cancel_prefetches(|n| n == index);
         // Sigma X3F chosen on its own (not while paging): opened at once, as the user waits for exactly this photo
         // (measured: the dwell cost 0.25–0.4 s until the first picture, the stored preview of other formats hides it)
-        if image_kind::of(&self.entries[index].path) == image_kind::ImageKind::Foveon && !self.browse.paging(self.now()) {
+        if engine::image_kind::of(&self.entries[index].path) == engine::image_kind::ImageKind::Foveon && !self.browse.paging(self.now()) {
             self.start_open(index);
             return;
         }
@@ -2131,7 +2210,7 @@ impl App {
         // dwell (paging on cancels it), so paging past a photo reads and computes nothing for it
         self.status = crate::trf!("Lade {a} …", a = self.entries[index].name);
         self.browse.open_due = Some((index, self.now() + browse::OPEN_DWELL));
-        self.worker.ctx().request_repaint_after(std::time::Duration::from_secs_f64(browse::OPEN_DWELL));
+        self.egui_ctx.request_repaint_after(std::time::Duration::from_secs_f64(browse::OPEN_DWELL));
     }
 
     /// Open the selected image (after the dwell, see [`browse::OPEN_DWELL`]).
@@ -2144,24 +2223,26 @@ impl App {
         self.spp_early = None;
         let now = self.now();
         // the GPU warm-up builds the paths of the first photo's format first
-        gpu_guard::note_opened(image_kind::of(&self.entries[index].path));
-        // (not for Classic cameras: they open with the exact view, see `jobs::classic_exact_preview`)
-        if image_kind::of(&self.entries[index].path) == image_kind::ImageKind::Foveon {
+        gpu_guard::note_opened(engine::image_kind::of(&self.entries[index].path));
+        // (not for Classic cameras: they open with the exact view, see `engine::jobs::classic_exact_preview`)
+        if engine::image_kind::of(&self.entries[index].path) == engine::image_kind::ImageKind::Foveon {
             // camera and lens (default lens rules) read in the background, never on this thread
             develop::lens::prewarm(&self.entries[index].path);
         }
         // the planner decides whether the base comes with the opening (strong computers; `detail_plan::sigma_base`)
         if detail_plan::sigma_base(&detail_plan::plan(), &self.sigma_facts(index, false)) == detail_plan::BaseStart::WithOpening
-            && image_kind::of(&self.entries[index].path) == image_kind::ImageKind::Foveon
+            && engine::image_kind::of(&self.entries[index].path) == engine::image_kind::ImageKind::Foveon
             // the base key needs the lens rule of the photo: without it known yet the base starts after the dwell
             && self.entries[index].settings.lens_key_ready(&self.entries[index].path)
             && self.spp_prefetching.as_ref().is_none_or(|(i, _)| *i != index)
             && !develop::quattro::is_classic_cached(&self.entries[index].path)
+            // the key needs the camera class: in the browser it is known only once the photo opened
+            && develop::quattro::class_known(&self.entries[index].path)
         {
             if let Some((_, cancel)) = self.spp_prefetching.take() {
-                cancel.store(true, Ordering::SeqCst);
+                cancel.cancel();
             }
-            self.spp_cancel = Arc::new(AtomicBool::new(false));
+            self.spp_cancel = engine::live::Cancel::new();
             let mode = self.entries[index].settings.spp_key(&self.entries[index].path);
             self.spp_pending = Some(mode.clone());
             self.spp_early = Some(index);
@@ -2169,7 +2250,7 @@ impl App {
             self.worker.send(Job::Spp {
                 index,
                 path: self.entries[index].path.clone(),
-                session: None,
+                id: None,
                 mode,
                 cancel: self.spp_cancel.clone(),
                 prefetch: false,
@@ -2182,8 +2263,8 @@ impl App {
             index,
             path: e.path.clone(),
             settings: e.settings.clone(),
-            generation: self.open_generation.load(Ordering::SeqCst),
-            current: self.open_generation.clone(),
+            copy: e.copy.clone(),
+            generation: engine::live::Generation::now(&self.open_generation),
         });
     }
 
@@ -2195,40 +2276,48 @@ impl App {
             return;
         }
         self.pressure_checked = now;
-        let pressure = library::platform::memory_pressure();
-        if pressure == library::platform::Pressure::Normal {
+        // test aid (own data folder only): GRAINEO_PRESSURE_TEST=<s> acts as critical memory pressure from s seconds on
+        let simulated = engine::env::var_os("GRAINEO_DATA_DIR")
+            .and_then(|_| engine::env::var("GRAINEO_PRESSURE_TEST").ok())
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|t| now >= *t)
+            .map(|_| pools::platform::Pressure::Critical);
+        let pressure = simulated.unwrap_or_else(pools::platform::memory_pressure);
+        // models (click selection, depth, removal) unused for a while give their memory back (`segment::model_cache`)
+        segment::model_cache::trim_idle();
+        if pressure == pools::platform::Pressure::Normal {
             return;
+        }
+        let freed = segment::model_cache::relieve(pressure == pools::platform::Pressure::Critical);
+        if freed > 0 {
+            log(&format!("memory pressure {pressure:?}: models released (≈ {} MB)", freed >> 20));
         }
         // card buffers resting for a later job count towards the process on unified memory: the memory book gives back
         // those kept for work ahead and those unused for a few seconds at "warn", everything resting at "critical"
         // (`pools::gpu_ledger::relieve`; a buffer in use by the photo's current work is never taken)
-        pools::gpu_ledger::relieve(if pressure == library::platform::Pressure::Critical { pools::gpu_ledger::Relief::Critical } else { pools::gpu_ledger::Relief::Warn });
+        pools::gpu_ledger::relieve(if pressure == pools::platform::Pressure::Critical { pools::gpu_ledger::Relief::Critical } else { pools::gpu_ledger::Relief::Warn });
         // a Sigma base computed ahead (≈ 1 GB, minutes when the system swaps) gives way at once (QA 10, H-1)
         // – unless the user went to its photo meanwhile: then it is the base the view waits for
         let shown = self.current.as_ref().map(|c| c.index);
         if let Some((i, cancel)) = self.spp_prefetching.take_if(|(i, _)| Some(*i) != shown) {
-            cancel.store(true, Ordering::SeqCst);
+            cancel.cancel();
             log(&format!("memory pressure {pressure:?}: Sigma base ahead of {i} cancelled"));
         }
         let Some(cur) = self.current.as_ref().map(|c| c.index) else { return };
         let cached: Vec<usize> = self.cache.iter().map(|(i, _)| *i).collect();
-        let drop = mem_budget::cache_to_drop(pressure, &cached, cur);
+        let drop = engine::mem_budget::cache_to_drop(pressure, &cached, cur);
         if drop.is_empty() {
             return;
         }
         log(&format!("memory pressure {pressure:?}: {} preloaded photo(s) released", drop.len()));
-        if pressure == library::platform::Pressure::Critical {
+        if pressure == pools::platform::Pressure::Critical {
             self.cancel_prefetches(|_| false);
         }
-        for (_, l) in self.cache.iter().filter(|(i, _)| drop.contains(i)) {
-            if let Some(doc) = &l.previews.foreign {
-                doc.release_memory();
-            }
-            if let Some(Ok(mut sess)) = l.session.as_ref().map(|s| s.try_lock()) {
-                sess.release_heavy();
-            }
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.cache).into_iter().partition(|(i, _)| drop.contains(i));
+        self.cache = kept;
+        for (_, l) in gone {
+            self.worker.send(Job::release_and_forget(l, &self.shown_doc));
         }
-        self.cache.retain(|(i, _)| !drop.contains(i));
     }
 
     /// Limit the cache to the nearest neighbours of the target.
@@ -2258,6 +2347,7 @@ impl App {
             log(&format!("show {index}: loaded photo {} does not belong to this entry, discarded", loaded.path.display()));
             return;
         }
+        self.shown_doc.set(loaded.doc());
         // the wide-gamut/HDR layer still holds the previous photo: it must never lie over this one
         self.display.clear();
         self.hdr_out.clear();
@@ -2265,11 +2355,11 @@ impl App {
         // toolbar), not a message
         note_damage(&loaded);
         self.status = self.entries[index].name.clone();
-        let foreign = loaded.previews.foreign.is_some();
+        let foreign = loaded.facts.is_some();
         // Non-Sigma RAW without own settings: take the initial values from Lightroom
         if foreign && !self.entries[index].stored {
-            let copy = self.entries[index].copy.clone();
-            if let Some(lr_s) = resolve_lr_start(&loaded, copy.as_deref()) {
+            // resolved by the engine for this entry (also a virtual copy, Upright from Lightroom)
+            if let Some(lr_s) = loaded.lr_start.clone() {
                 let e = &mut self.entries[index];
                 if e.settings == Settings::default() {
                     e.settings = Settings { view: e.settings.view, ..lr_s.clone() };
@@ -2321,7 +2411,6 @@ impl App {
             detail_grain: None,
             detail_grain_scale: 1,
             detail_left_scale: 1,
-            spp_ready_cache: std::cell::Cell::new(None),
             fade_armed: None,
             fade: None,
         });
@@ -2344,7 +2433,7 @@ impl App {
         // already developed during preloading with the same settings: show immediately, without delay and without a change in appearance
         if let Some((vs, shown)) = self.current.as_mut().and_then(|c| c.loaded.prerendered.take()) {
             if vs == self.entries[index].settings {
-                let ctx = self.worker.ctx().clone();
+                let ctx = self.egui_ctx.clone();
                 self.apply_rendered(&ctx, index, vs, shown);
             }
         }
@@ -2354,7 +2443,7 @@ impl App {
             // SPP preview from the cache, or opened exact (Classic) – done; full resolution only when needed. The base
             // job started with the click is not needed any more.
             if self.spp_early == Some(index) {
-                self.spp_cancel.store(true, Ordering::SeqCst);
+                self.spp_cancel.cancel();
                 self.spp_early = None;
                 self.spp_pending = None;
                 self.spp_counts = None;
@@ -2366,8 +2455,9 @@ impl App {
             // already running since the click; apply finished counts right away
             if let Some((i, mode, counts, seconds)) = self.spp_counts.take() {
                 if i == index {
-                    if let Some(session) = self.current.as_ref().unwrap().loaded.session.clone() {
-                        self.worker.send(Job::SppInstall { index, session, mode, counts, seconds });
+                    let loaded = &self.current.as_ref().unwrap().loaded;
+                    if loaded.previews.sigma {
+                        self.worker.send(Job::SppInstall { index, id: loaded.doc(), mode, counts, seconds });
                     }
                 }
             }
@@ -2379,9 +2469,9 @@ impl App {
             // the exact base when the planner says (`detail_plan::sigma_base`): after a dwell, or – a weak computer with
             // a preview fit to be shown – only when asked (zoom, base sliders, export); the fitted view then shows the
             // own preview, marked "Vorschau"
-            let withheld = self.current.as_ref().is_some_and(|c| preview_hold::enabled() && preview_hold::rough_for(&c.loaded.cal));
+            let withheld = self.current.as_ref().is_some_and(|c| preview_hold::enabled() && preview_hold::rough_for(c.loaded.cal.as_ref()));
             let facts = self.sigma_facts(index, withheld);
-            if facts.asked && crate::env::var_os("GRAINEO_LOG").is_some() {
+            if facts.asked && engine::env::var_os("GRAINEO_LOG").is_some() {
                 log(&format!("spp base {index}: asked by the settings ({:?})", self.entries[index].settings.spp_key(&self.entries[index].path)));
             }
             let dwell = match detail_plan::sigma_base(&detail_plan::plan(), &facts) {
@@ -2415,7 +2505,7 @@ impl App {
     }
 
     fn now(&self) -> f64 {
-        self.worker.ctx().input(|i| i.time)
+        self.egui_ctx.input(|i| i.time)
     }
 
     fn save_current(&mut self) {
@@ -2431,7 +2521,7 @@ impl App {
             }
             // nothing changed since the sidecar was read or written: no file access (other formats; Sigma as before)
             let now = (sidecar_settings(&e.settings), e.meta.clone());
-            if image_kind::of(&e.path) != image_kind::ImageKind::Foveon && self.saved.get(&e.image) == Some(&now) {
+            if engine::image_kind::of(&e.path) != engine::image_kind::ImageKind::Foveon && self.saved.get(&e.image) == Some(&now) {
                 // already saved: only steps of the develop history may be waiting (a cursor move back and forth)
                 library::store::send_history();
                 return;
@@ -2456,11 +2546,12 @@ impl App {
     }
 
     /// Take over the result of the preview development: textures, histogram, clipping, thumbnail, wide-gamut display. Also for an image
-    /// already developed during preloading (see [`jobs::Loaded::prerendered`]).
-    fn apply_rendered(&mut self, ctx: &egui::Context, index: usize, settings: Settings, shown: Box<render_display::DisplayRender>) {
+    /// already developed during preloading (see [`engine::docs::Loaded::prerendered`]).
+    fn apply_rendered(&mut self, ctx: &egui::Context, index: usize, settings: Settings, shown: Box<engine::display_render::DisplayRender>) {
         let _t = frame_watch::section("apply render");
         // prepared on the worker (render_display.rs): only textures are uploaded here
-        let render_display::DisplayRender { width, height, rgb, image: img, clip, shown, hist, thumb } = *shown;
+        let engine::display_render::DisplayRender { width, height, rgb, image: img, clip, shown, hist, thumb } = *shown;
+        let (img, clip, thumb) = (render_display::color_image(img), render_display::color_image(clip), thumb.map(render_display::color_image));
         // ⌥ on a slider with a grey picture of a step inside the pipeline (slider_reveal.rs): only the photo texture
         // takes it; histogram, scopes, ⌘C, grounds and the clipping mask keep the last real render
         let real = !develop::reveal::in_look(&settings);
@@ -2498,7 +2589,7 @@ impl App {
                     None => c.clip_tex = Some(ctx.load_texture("clip", clip, TextureOptions::NEAREST)),
                 }
             }
-            if crate::env::var_os("GRAINEO_LOG").is_some() {
+            if engine::env::var_os("GRAINEO_LOG").is_some() {
                 log(&format!("render {index} applied ({width}×{height})"));
             }
             // the render after the exact base arrived: new texture, the old one stays underneath for the crossfade;
@@ -2521,18 +2612,18 @@ impl App {
             self.hold_jpeg = None;
             // HDR rendition (photo with HDR on): its gain map computed from this preview in the background, then shown
             // as photo texture on an HDR display or as "Leuchtende Bereiche" (hdr_output_ui.rs)
-            let hdr_doc = c.loaded.previews.foreign.as_ref().filter(|d| settings.hdr.effective(rawdev::export::hdr_auto(d), settings.film.is_active()).is_some());
-            match hdr_doc {
+            let hdr_auto = c.loaded.facts.as_ref().filter(|f| settings.hdr.effective(f.hdr_auto(), settings.film.is_active()).is_some()).map(|f| f.hdr_auto());
+            match hdr_auto {
                 // ⌥ on a slider: its picture only in the 8-bit texture (the HDR and wide versions of the last real
                 // render belong to other settings and stay hidden, slider_reveal.rs)
                 _ if !settings.reveal.is_off() => {}
-                Some(d) => self.hdr_out.request(ctx, index, &settings, d, width, height, &rgb),
+                Some(auto) => self.hdr_out.request(&self.worker, index, c.loaded.doc(), auto, &settings, width, height, &rgb),
                 None => {
                     self.hdr_out.clear();
                     // preserved gamut for displays with a wider colour space (Develop, without film; other formats and
                     // Sigma alike, once per settings state from the preview – zoom and pan compute nothing)
                     if photo_display::wide_active() && !settings.film.is_active() {
-                        if let Some(job) = jobs::wide_job(index, &c.loaded, &settings) {
+                        if let Some(job) = engine::jobs::wide_job(index, &c.loaded, &settings) {
                             if ctx.input(|i| i.pointer.any_down()) {
                                 // a slider is being dragged: only for the last step, on release
                                 self.pending_wide = Some((index, settings.clone()));
@@ -2568,7 +2659,7 @@ impl App {
     fn live_thumb(&mut self, ctx: &egui::Context, index: usize, settings: &Settings, small: ColorImage) {
         let Some(c) = self.current.as_ref().filter(|c| c.index == index && self.entries.get(index).is_some_and(|e| e.path == c.loaded.path)) else { return };
         // (never the reference frame standing in for a merged photo that is not computed yet)
-        if c.loaded.previews.foreign.as_ref().is_some_and(|d| d.stands_in()) {
+        if c.loaded.facts.as_ref().is_some_and(|d| d.stands_in()) {
             return;
         }
         // (never a render from a fast preview too rough to be shown, see `thumb_from_render`)
@@ -2607,7 +2698,7 @@ impl App {
             job.frame = Some(Frame::from_settings(settings, fw, fh, c.loaded.cal.orientation));
             // a merged photo that is not computed yet shows its reference frame: that picture is never kept as the
             // photo's (placeholder for the next opening, grid preview) – the merge brings its own
-            let stands_in = c.loaded.previews.foreign.as_ref().is_some_and(|d| d.stands_in());
+            let stands_in = c.loaded.facts.as_ref().is_some_and(|d| d.stands_in());
             // remember the last seen development: placeholder for the next opening
             if !stands_in && self.developed_stored.as_ref().is_none_or(|(b, s)| *b != image || s != settings) {
                 let e = &self.entries[index];
@@ -2632,14 +2723,11 @@ impl App {
         }
         let out = self.thumbs_done.clone();
         let c = ctx.clone();
-        std::thread::Builder::new()
-            .name("thumb".into())
-            .spawn(move || {
-                let done = job.run();
-                out.lock().unwrap().push(done);
-                c.request_repaint();
-            })
-            .ok();
+        sysdirs::thread::background("thumb", move || {
+            let done = job.run();
+            out.lock().unwrap().push(done);
+            c.request_repaint();
+        });
     }
 
     /// Thumbnails reduced in the helper thread: take them over (only the newest per image).
@@ -2721,7 +2809,7 @@ impl App {
                 self.full_failed = Some(settings);
                 return;
             }
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let tex = DetailTex::new(ctx, "detail-full", width, height, &rgb, [0, 0, width, height], 1, max_side).with_coarse(ctx, half.0, half.1, &half.2, [0, 0, width, height], max_side);
             log(&format!(
                 "full resolution {index}: whole image {width}×{height} rendered in {seconds:.2} s, {} tile(s), {:.0} MB textures, prepared in {:.0?}",
@@ -2740,11 +2828,11 @@ impl App {
     }
 
     /// Does a result with this origin belong to the photo now at `index` (the current image or a preloaded one)?
-    fn origin_fits(&self, index: usize, origin: &jobs::Origin) -> bool {
+    fn origin_fits(&self, index: usize, origin: &engine::docs::Origin) -> bool {
         let Some(e) = self.entries.get(index) else { return false };
         match origin {
-            jobs::Origin::Path(p) => *p == e.path,
-            jobs::Origin::Data(_) => {
+            engine::docs::Origin::Path(p) => *p == e.path,
+            engine::docs::Origin::Data(_) => {
                 let current = self.current.as_ref().filter(|c| c.index == index).map(|c| &c.loaded);
                 current.into_iter().chain(self.cache.iter().filter(|(i, _)| *i == index).map(|(_, l)| l)).any(|l| l.is_origin(origin) && l.path == e.path)
                     || (current.is_some() && self.before.binning_alt.is_origin(origin, &e.path))
@@ -2759,7 +2847,7 @@ impl App {
         self.take_thumbs(ctx);
         self.take_turned_previews(ctx);
         // HDR crops converted in the background: next to the 8-bit crop of the same region and settings
-        if let Some(r) = self.hdr_out.poll(ctx) {
+        if let Some(r) = self.hdr_out.poll(&self.worker, ctx) {
             self.display.new_hdr_preview(ctx, r.index, r.settings, r.w, r.h, r.rgb, r.map.clone());
             // a crop or whole image that came before its map: now its HDR version (zoomed view glows too)
             if let Some(d) = r.detail {
@@ -2788,7 +2876,8 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }
         }
-        while let Some((epoch, origin, mut r)) = self.worker.try_recv() {
+        while let Some((epoch, origin, received)) = self.worker.try_recv() {
+            let photo_display::Received { result: mut r, tiles, half: half_tiles } = received;
             // Map the index onto the current list; image gone or too old → discard
             if let Some(ix) = r.index_mut() {
                 let latest = self.worker.epoch.load(Ordering::SeqCst);
@@ -2825,7 +2914,7 @@ impl App {
                             continue;
                         }
                         JobResult::RegionRendered { index, .. } | JobResult::HalfRendered { index, .. } => JobResult::RegionFailed { index, superseded: false },
-                        JobResult::FullRendered { index, settings, .. } | JobResult::DetailWide { index, settings, full: true, .. } => JobResult::FullFailed { index, settings, outdated: true, sent: jobs::NO_STAMP },
+                        JobResult::FullRendered { index, settings, .. } | JobResult::DetailWide { index, settings, full: true, .. } => JobResult::FullFailed { index, settings, outdated: true, sent: engine::jobs::NO_STAMP },
                         JobResult::DetailWide { index, .. } => JobResult::RegionFailed { index, superseded: false },
                         JobResult::RenderFailed { before: false, .. } => {
                             self.rendering = false;
@@ -2871,9 +2960,14 @@ impl App {
                 }
                 JobResult::Opened { index, loaded, prefetch } => {
                     self.preload_running.retain(|i| *i != index);
-                    log(&format!("opened {index} prefetch={prefetch} (loading {:?}): {}", self.loading, loaded.kind.name()));
+                    log(&format!("opened {index} prefetch={prefetch} (loading {:?}): {}", self.loading, loaded.kind.name_key()));
                     // the condition of the file is known now (also when opened ahead): info panel and grid see it
                     note_damage(&loaded);
+                    // the class of a Sigma photo as the engine read it: the base key names it without the interface
+                    // reading the file (in the browser it cannot)
+                    if loaded.previews.sigma {
+                        develop::quattro::remember_class(&loaded.path, loaded.cal.model);
+                    }
                     self.fill_wide_focal(index, &loaded);
                     if self.loading == Some(index) {
                         self.loading = None;
@@ -2888,7 +2982,7 @@ impl App {
                     }
                     self.prefetch_flags.retain(|(i, _)| *i != index);
                     // next neighbour (one preload at a time, nearest first)
-                    if prefetch && self.loading.is_none() && self.prefetch_due.is_none() && self.spp_pending.is_none() && !self.browse.fast(ctx.input(|i| i.time)) && crate::env::var_os("GRAINEO_NO_PREFETCH").is_none() {
+                    if prefetch && self.loading.is_none() && self.prefetch_due.is_none() && self.spp_pending.is_none() && !self.browse.fast(ctx.input(|i| i.time)) && engine::env::var_os("GRAINEO_NO_PREFETCH").is_none() {
                         self.prefetch_neighbors();
                     }
                 }
@@ -2902,6 +2996,8 @@ impl App {
                     }
                 }
                 JobResult::OpenFailed { index, error } => {
+                    // a message of the decoder: kept as it came, examined below and translated where shown
+                    let error = error.untranslated();
                     log(&format!("open failed {index} ({}): {error}", self.entries.get(index).map_or_else(String::new, |e| e.path.display().to_string())));
                     if self.loading == Some(index) {
                         self.loading = None;
@@ -2913,44 +3009,43 @@ impl App {
                         self.not_developable = Some(index);
                         self.kept_view = None;
                         // damaged Sigma file: the badge says so, the camera's preview stays visible
-                        self.damaged = jobs::is_damaged(&error).then_some(index);
+                        self.damaged = engine::jobs::is_damaged(&error).then_some(index);
                     }
                     // a condition of the photo (the badge in the image and the yellow mark say so), not a message
                     if let Some(e) = self.entries.get(index) {
-                        photo_state::set(&e.path, if jobs::is_damaged(&error) { photo_state::unreadable(&error) } else { photo_state::open_failed(&error) });
+                        photo_state::set(&e.path, if engine::jobs::is_damaged(&error) { photo_state::unreadable(&error) } else { photo_state::open_failed(&error) });
                     }
                 }
-                JobResult::Prepared { index, previews } => {
+                JobResult::Prepared { index, developed, sensor, own_key } => {
                     self.preparing = false;
                     if let Some(c) = self.current.as_mut().filter(|c| c.index == index) {
-                        let spp = c.loaded.previews.spp.take();
-                        c.loaded.previews = previews;
-                        c.loaded.previews.spp = spp;
+                        c.loaded.update_previews(engine::docs::PreviewChange::Prepared { developed, sensor, own_key });
                         self.rendered_for = None;
                         self.panes.invalidate();
                     }
                 }
                 // the left side of comparisons comes from `HoverRender` (compare_view.rs)
                 JobResult::Rendered { before: true, .. } => {}
-                JobResult::RenderFailed { index, settings, before } => {
+                JobResult::RenderFailed { index, settings, before, outdated } => {
                     log(&format!("render {index}: not computed"));
                     if !before {
                         self.rendering = false;
                         // rendered from Sigma's exact base: the base is unusable for this photo. Without the fallback the
                         // photo kept the spinner for ever (at high ISO the fast preview waits for the base, and every
                         // new render crashed again): the base goes, the own pipeline's picture comes, the reason is said
-                        let from_base = self.current.as_ref().is_some_and(|c| {
-                            c.index == index && settings.view == develop::View::Developed && c.loaded.previews.spp.as_ref().is_some_and(|spp| Arc::ptr_eq(jobs::developed_preview(&c.loaded.previews, &settings), spp))
+                        let from_base = !outdated && self.current.as_ref().is_some_and(|c| {
+                            c.index == index && settings.view == develop::View::Developed && c.loaded.previews.developed_is_spp(&settings)
                         });
                         if from_base {
                             if let Some(c) = self.current.as_mut() {
-                                c.loaded.previews.spp = None;
+                                c.loaded.update_previews(engine::docs::PreviewChange::Spp(None));
                             }
                             self.rendered_for = None;
                             self.give_up_exact_base(index, crate::menu::i18n::de("Die genaue Foveon-Basis ließ sich nicht darstellen. graineo zeigt die eigene Entwicklung; beim nächsten Öffnen wird es erneut versucht."));
                             log(&format!("render {index}: exact base given up, own development shown"));
-                        } else if self.current.as_ref().is_some_and(|c| c.index == index) {
+                        } else if !outdated && self.current.as_ref().is_some_and(|c| c.index == index) {
                             // no new attempt for these settings (the last image stays); the next change renders again
+                            // (outdated: the previews moved on since sending, the new state renders again)
                             self.rendered_for = Some((index, settings));
                         }
                     }
@@ -2959,11 +3054,38 @@ impl App {
                     self.preparing = false;
                     // the previews stay; marked as made for this noise state so that no loop of new attempts starts
                     if let Some(c) = self.current.as_mut().filter(|c| c.index == index) {
-                        c.loaded.previews.own_key = own_key;
+                        c.loaded.update_previews(engine::docs::PreviewChange::OwnKey(own_key));
                     }
                     log(&format!("prepare {index}: not computed"));
                 }
+                JobResult::AppleTimes { path, times } => {
+                    for c in self.current.iter_mut().filter(|c| c.loaded.facts.as_ref().is_some_and(|f| f.path == path)) {
+                        c.loaded.apple_times = Some(times);
+                    }
+                }
+                JobResult::LensReport { path, report } => {
+                    for c in self.current.iter_mut().filter(|c| c.loaded.path == path || c.loaded.facts.as_ref().is_some_and(|f| f.path == path)) {
+                        c.loaded.lens_report = Some(report.clone());
+                    }
+                }
+                JobResult::HdrPreview { done } => self.hdr_out.arrived(done.map(|d| *d)),
+                JobResult::MergeBuilt { file, key, loaded, with_full } => self.merge_built(file, key, loaded.map(|l| *l), with_full),
+                JobResult::MergePeek { base_key, i, settings_hash, image } => hdr_paint::peek_arrived(base_key, i, settings_hash, image),
+                JobResult::MergePeekDetail { ticket, frame } => hdr_paint::peek_detail_arrived(ticket, frame),
+                JobResult::MergeAutoTone { file, key, values } => hdr_auto::tune_arrived(file, key, values),
+                JobResult::MergeFrames { base_key, n, crop, pics } => hdr_paint::frames_arrived(base_key, n, crop, pics),
+                JobResult::MergeStatus(s) => hdr_paint::status_arrived(s),
+                JobResult::MatchedLook { path, error } => {
+                    for f in self.current.iter_mut().filter_map(|c| c.loaded.facts.as_mut()).filter(|f| f.path == path) {
+                        f.matched_error = error.clone();
+                    }
+                }
+                JobResult::ZoneHistogram { index, hist, map } => tone_eq_ui::store_hist(index, hist, map),
+                JobResult::HueHistogram { index, key, hist } => color_band::arrived(index, *key, hist),
                 JobResult::Rendered { index, settings, before: false, shown } => {
+                    if let Some(c) = self.current.as_ref().filter(|c| c.index == index) {
+                        raw_clip::rendered(&c.loaded);
+                    }
                     let edit = self.edit_log.rendered(&settings);
                     if let Some((file_kind, at)) = edit {
                         log(&format!("time: edit {file_kind} rendered after {:.0} ms", stress::ms_since(at)));
@@ -2977,13 +3099,15 @@ impl App {
                         log(&format!("time: edit {file_kind} applied after {:.0} ms", stress::ms_since(at)));
                     }
                 }
-                JobResult::Wide { index, settings, region, tex } => {
+                JobResult::Wide { index, settings, region, .. } => {
+                    let Some((tex, _)) = tiles.into_iter().next() else { continue };
                     // only accept if the 8-bit preview still belongs to the same settings (shown in its place)
                     if region.is_none() && self.current.as_ref().is_some_and(|c| c.index == index) && self.rendered_for.as_ref().is_some_and(|(i, s)| *i == index && *s == settings) {
                         self.display.set_wide_preview(index, settings, tex);
                     }
                 }
-                JobResult::DetailWide { index, settings, region, full, size, tiles, half, seconds } => {
+                JobResult::DetailWide { index, settings, region, full, size, half, seconds, .. } => {
+                    let half = half.zip(half_tiles).map(|((w, h, _), t)| (w, h, t));
                     if full {
                         if self.full_job.as_ref().is_some_and(|(s, _, _)| *s == settings) {
                             self.full_job = None;
@@ -2992,7 +3116,7 @@ impl App {
                         self.detail_pending = false;
                     }
                     if full && self.tab == Tab::Sensor { continue; }
-                    if self.entries.get(index).is_some_and(|e| e.settings != settings) && (full || !sharp_hold::keep_outdated_crop(sharp_hold::enabled(), 1)) {
+                    if self.entries.get(index).is_some_and(|e| e.settings != settings) && (full || !engine::sharp_hold::keep_outdated_crop(engine::sharp_hold::enabled(), 1)) {
                         // outdated (settings changed while it was computed): never shown, nothing kept – as with
                         // `RegionRendered`/`FullRendered` of the plain jobs
                         log(&format!("detail {index}: {} of old settings dropped (preserved gamut)", if full { "whole image" } else { "crop" }));
@@ -3016,7 +3140,7 @@ impl App {
                         c.set_detail(tex, region, settings, full);
                     }
                 }
-                JobResult::LutExported { result } => self.darkroom.lut.exported(ctx, result),
+                JobResult::LutExported { result } => self.darkroom.lut.exported(ctx, result.map_err(|e| e.untranslated())),
                 JobResult::ScanBounds { key,image,path,bounds } => {
                     if self.darkroom.scan.busy==Some(key){self.darkroom.scan.busy=None;}
                     if self.darkroom.scan.desired==Some(key) && self.darkroom_scan_key()==Some(key){
@@ -3029,9 +3153,9 @@ impl App {
                 }
                 JobResult::ToneCurve { key, data } => {
                     let k=&mut self.darkroom.curves;k.busy=false;
-                    if k.desired.as_ref().is_some_and(|v|v.0==key){match data{Ok(v)=>{k.data=v;k.error=None;},Err(e)=>k.error=Some(e)}k.ready=Some(key);}
+                    if k.desired.as_ref().is_some_and(|v|v.0==key){match data{Ok(v)=>{k.data=v;k.error=None;},Err(e)=>k.error=Some(e.untranslated())}k.ready=Some(key);}
                 }
-                JobResult::FilmProbe { key, image, seconds } => self.darkroom.probe_light.outcome(ctx,key,image,seconds),
+                JobResult::FilmProbe { key, image, seconds } => self.darkroom.probe_light.outcome(ctx,key,image.map_err(|e| e.untranslated()),seconds),
                 JobResult::RegionFailed { index, superseded } if self.compare_region_failed(ctx, index, superseded) => {}
                 JobResult::RegionFailed { superseded, .. } => {
                     self.detail_pending = false;
@@ -3093,7 +3217,7 @@ impl App {
                         let img = ColorImage::from_rgb([width, height], &rgb);
                         c.detail_left_scale = factor;
                         c.detail_left = Some((ctx.load_texture("detail-links", img, DETAIL_OPTIONS), region, settings));
-                    } else if self.entries.get(index).is_some_and(|e| e.settings != settings) && !sharp_hold::keep_outdated_crop(sharp_hold::enabled(), factor) {
+                    } else if self.entries.get(index).is_some_and(|e| e.settings != settings) && !engine::sharp_hold::keep_outdated_crop(engine::sharp_hold::enabled(), factor) {
                         // outdated crop (settings changed while it was computed): never shown, nothing uploaded
                         log(&format!("detail {index}: crop of old settings dropped"));
                     } else if let Some(c) = self.current.as_mut().filter(|c| c.index == index) {
@@ -3128,6 +3252,10 @@ impl App {
                     if self.spp_window_pending.as_ref().is_some_and(|(k, _, _)| *k == mode) {
                         self.spp_window_pending = None;
                     }
+                    if let (Some(r), Some(c)) = (rect, self.current.as_ref().filter(|c| c.index == index)) {
+                        self.spp_parts.retain(|(d, _, _)| *d == c.loaded.doc());
+                        self.spp_parts.push((c.loaded.doc(), mode.clone(), r));
+                    }
                     match rect {
                         Some(r) => log(&format!("spp part {index} {r:?} ({:.1} MP) in {seconds:.2}s", (r[2] * r[3]) as f64 / 1e6)),
                         None => log(&format!("spp part {index} not computed")),
@@ -3148,7 +3276,7 @@ impl App {
                     if prefetch && self.weak_rest.take_base(index) {
                         log(&format!("spp ready {index} in {seconds:.1}s: whole base for the rest{}", if fits { "" } else { " of old settings, dropped" }));
                         if let Some(c) = self.current.as_mut().filter(|c| c.index == index && fits) {
-                            c.loaded.previews.spp = Some(preview);
+                            c.loaded.update_previews(engine::docs::PreviewChange::Spp(Some(preview)));
                         }
                         continue;
                     }
@@ -3161,7 +3289,7 @@ impl App {
                         let is_current = self.current.as_ref().is_some_and(|c| c.index == index);
                         if !is_current {
                             if let Some((_, l)) = self.cache.iter_mut().find(|(i, _)| *i == index).filter(|_| fits) {
-                                l.previews.spp = Some(preview);
+                                l.update_previews(engine::docs::PreviewChange::Spp(Some(preview)));
                             }
                             continue;
                         }
@@ -3189,7 +3317,7 @@ impl App {
                         photo_state::clear(&e.path, photo_state::Kind::SigmaExact);
                     }
                     if let Some(c) = self.current.as_mut().filter(|c| c.index == index) {
-                        c.loaded.previews.spp = Some(preview);
+                        c.loaded.update_previews(engine::docs::PreviewChange::Spp(Some(preview)));
                         c.clear_detail();
                         c.detail_grain = None;
                         c.detail_hover = None;
@@ -3198,6 +3326,7 @@ impl App {
                         self.panes.invalidate();
                         self.rendered_for = None;
                         self.spp_seconds = Some(seconds);
+                        self.spp_delivered.note(c.loaded.doc(), &mode, ctx.input(|i| i.time));
                         if let Some((i, t)) = self.selected_at.filter(|(i, _)| *i == index) {
                             log(&format!("time: {i} exact after {:.0} ms", (ctx.input(|i| i.time) - t) * 1000.0));
                             timing_log::exact((ctx.input(|i| i.time) - t) * 1000.0);
@@ -3219,8 +3348,8 @@ impl App {
                     }
                     match self.current.as_ref().filter(|c| c.index == index) {
                         Some(c) => {
-                            if let Some(session) = c.loaded.session.clone() {
-                                self.worker.send(Job::SppInstall { index, session, mode, counts, seconds });
+                            if c.loaded.previews.sigma {
+                                self.worker.send(Job::SppInstall { index, id: c.loaded.doc(), mode, counts, seconds });
                             }
                         }
                         // Preview not opened yet: remember, show() applies it
@@ -3228,6 +3357,7 @@ impl App {
                     }
                 }
                 JobResult::SppFailed { index, error, prefetch } => {
+                    let error = error.untranslated();
                     log(&format!("spp failed {index} ({}): {error}", self.entries.get(index).map_or_else(String::new, |e| e.path.display().to_string())));
                     if prefetch && self.weak_rest.take_base(index) {
                         continue;
@@ -3261,7 +3391,7 @@ impl App {
                         let detail = if rescued {
                             // the exact base needs intact data; the rescued part is developed by graineo itself
                             crate::menu::i18n::de("Die Datei ist beschädigt. Die volle Foveon-Verarbeitung braucht unversehrte Rohdaten; den geretteten Teil rechnet graineo selbst.").to_string()
-                        } else if jobs::is_damaged(&error) {
+                        } else if engine::jobs::is_damaged(&error) {
                             crate::menu::i18n::de("Datei beschädigt – graineo kann die Rohdaten nicht vollständig lesen. Gezeigt wird die Vorschau aus der Kamera.").to_string()
                         } else if error.contains("monochrome and sepia") {
                             crate::menu::i18n::de("Dieses Sigma-Foto ist in Schwarzweiß oder Sepia aufgenommen – dafür gibt es die Foveon-Basis nicht, graineo rechnet selbst.").to_string()
@@ -3280,13 +3410,26 @@ impl App {
                 JobResult::Stats { index, rect, stats } => {
                     self.stats = Some((index, rect, stats));
                 }
+                JobResult::Auto { index, task, before, outcome } => self.auto_done(index, task, before, outcome, ctx.input(|i| i.time)),
+                JobResult::WbProbe { index, doc, stand, request, answer } => {
+                    self.wb_pick.answered(doc, stand, request, answer);
+                    self.wb_probe_click(index);
+                }
+                JobResult::Edges { index, segments } => self.guides_ui.edges_found(index, segments),
+                JobResult::RawClip { path, map } => raw_clip::arrived(&path, map),
+                // asked by the browser's runner over the link directly (web_runner::ask_film_catalog)
+                JobResult::FilmCatalog { .. } => {}
+                JobResult::AltOpened { ticket, result } => self.before.binning_alt.opened(ticket, result),
+                JobResult::AutoFile { n, result } => self.auto_multi.file_done(n, result),
+                JobResult::AutoFilesEnd => self.auto_multi.files_end(),
+                JobResult::ChartScene { image, result, .. } => self.chart_scene_done(image, result.map_err(|e| show_text(&e))),
                 JobResult::LayersExported { result } => {
                     self.layers_status = match result {
                         Ok(dir) => {
                             crate::system::open(&dir);
                             crate::trf!("Gespeichert in {a}", a = dir.display())
                         }
-                        Err(e) => crate::trf!("Fehler: {e}", e = e),
+                        Err(e) => crate::trf!("Fehler: {e}", e = show_text(&e)),
                     };
                 }
                 JobResult::SceneDistribution { index, key, bins } => {
@@ -3295,9 +3438,9 @@ impl App {
                     }
                 }
                 JobResult::Contact { index, key, row, fields, end, target } => {
-                    if target == jobs::ContactTarget::Presets {
+                    if target == engine::jobs::ContactTarget::Presets {
                         self.preset_images.outcome(ctx, key, fields, end);
-                    } else if target == jobs::ContactTarget::Recipes {
+                    } else if target == engine::jobs::ContactTarget::Recipes {
                         self.darkroom.recipes.images.outcome(ctx, key, fields, end);
                     } else if self.current.as_ref().is_some_and(|c| c.index == index) {
                         self.darkroom.contact.outcome(ctx, key, row, fields, end);
@@ -3305,6 +3448,10 @@ impl App {
                         self.darkroom.contact.task_finished(key);
                     }
                 }
+                JobResult::Measured(m) => crate::perf_mode::record(m),
+                // answers to the library generator's own jobs (`preview_maker.rs`), never sent through this worker
+                JobResult::PreviewLoaded { .. } => {}
+                JobResult::LargePreview { file, path, settings } => crate::large_preview::schedule(file, &path, &settings, engine::fingerprint::settings_fp(&settings), || false),
                 JobResult::Thumbnail { image, file, rgb: (w, h, px) } => {
                     self.thumbnails_running.remove(&image);
                     // w = 0: the photo could not be rendered (its old preview stays)
@@ -3374,22 +3521,28 @@ impl App {
                     if self.camf.index == Some(index) {
                         match camf {
                             Ok(c) => self.camf.camf = Some(c),
-                            Err(e) => self.camf.error = Some(e),
+                            Err(e) => self.camf.error = Some(e.untranslated()),
                         }
                     }
                 }
-                JobResult::ExportProgress { done, total, message, failed } => {
+                // one line of the export's diagnosis (`engine::export_diagnosis`) for `timings.log`
+                JobResult::ExportTiming { line } => crate::timing_log::export(line),
+                JobResult::ExportProgress { done, total, message, failed, written } => {
+                    let message = show_text(&message);
                     self.export_progress = (done, total);
                     self.export_status = format!("{done}/{total} {message}");
                     if let Some(p) = failed {
                         self.export_failures.push((Some(p).filter(|p| !p.as_os_str().is_empty()), message.clone()));
                     }
+                    self.export_note_written(written);
                     if done == total && self.exporting {
                         self.exporting = false;
                         // result in the status in the title bar: a short success, or an error that stays until closed
                         let failures = std::mem::take(&mut self.export_failures);
                         let photos = |n: usize| if n == 1 { crate::tr("1 Foto").to_string() } else { crate::trf!("{n} Fotos", n = n) };
-                        if jobs::EXPORT_CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
+                        let cancelled = engine::jobs::EXPORT_CANCEL.load(std::sync::atomic::Ordering::SeqCst);
+                        let succeeded = !cancelled && failures.is_empty();
+                        if cancelled {
                             self.notes.done(crate::trf!("Export {a}", a = crate::menu::i18n::tr_msg(&message)), ctx.input(|i| i.time));
                         } else if failures.is_empty() {
                             self.notes.done(crate::trf!("Export fertig · {a}", a = photos(total)), ctx.input(|i| i.time));
@@ -3416,11 +3569,7 @@ impl App {
                                 retry: (!retry.is_empty()).then_some(activity::Retry::Export(retry)),
                             });
                         }
-                        if self.reveal_after_export {
-                            if let Some(d) = &self.export_shown_dir() {
-                                crate::system::open(d);
-                            }
-                        }
+                        self.export_after_finished(ctx, succeeded);
                     }
                 }
             }
@@ -3454,24 +3603,15 @@ impl App {
             } else if now >= due && self.loading.is_none() && self.preload_running.is_empty() {
                 self.browse.full_due = None;
                 let c = self.current.as_ref().unwrap();
-                if let Some(doc) = c.loaded.previews.foreign.clone() {
+                // other formats: the engine decides whether it is worth it now (`engine::jobs::full_ahead_wanted`)
+                if c.loaded.facts.is_some() && engine::env::var_os("GRAINEO_NO_FULL_AHEAD").is_none() {
                     let settings = self.entries[i].settings.clone();
-                    // the measured need of this way (`pools::need`, the one estimate): a finished image whose
-                    // decoded pixels are held needs next to nothing, a RAW with noise reduction ≈ 80 bytes per pixel
-                    let need = doc.full_need(&settings);
-                    // ahead only with room in memory; zooming prepares it anyway (the same result)
-                    // (never for a merged photo whose full resolution is not in the cache: that would merge it, unasked –
-                    // also right after the user cancelled just that; it is merged when it is zoomed in or exported)
-                    let facts = detail_plan::FullAheadFacts {
-                        full_ready: doc.full_ready(&settings),
-                        merge_needed: doc.merged.as_ref().is_some_and(|m| !m.pending && !rawdev::merged::cached(&m.source.key)),
-                        switched_off: crate::env::var_os("GRAINEO_NO_FULL_AHEAD").is_some(),
-                        sensor_view: self.tab == Tab::Sensor,
-                        room: &|| mem_budget::room_ahead("full resolution ahead", need.ram) && (need.card == 0 || pools::gpu_device::room(need.card)),
-                    };
+                    // other formats: the planner decides with the view (`detail_plan::full_ahead_now`); the photo's own
+                    // facts (full resolution there, a merge it would start, memory and card room by the measured need of
+                    // this way) the engine checks where the document is (`engine::jobs::full_ahead_wanted`)
+                    let facts = detail_plan::FullAheadFacts { full_ready: false, merge_needed: false, switched_off: false, sensor_view: self.tab == Tab::Sensor, room: &|| true };
                     if detail_plan::full_ahead_now(&detail_plan::plan(), &facts) {
-                        log(&format!("full resolution ahead {i}"));
-                        self.worker.send(Job::PrepareFull { index: i, doc, settings, generation: self.open_generation.load(Ordering::SeqCst), current: self.open_generation.clone() });
+                        self.worker.send(Job::PrepareFull { index: i, id: c.loaded.doc(), settings, generation: engine::live::Generation::now(&self.open_generation) });
                     }
                 }
             }
@@ -3500,9 +3640,9 @@ impl App {
                     self.spp_prefetching.as_ref().map(|(i, _)| *i),
                     self.refine_retries
                 ));
-                self.spp_cancel.store(true, Ordering::SeqCst);
+                self.spp_cancel.cancel();
                 if let Some((_, cancel)) = self.spp_prefetching.take() {
-                    cancel.store(true, Ordering::SeqCst);
+                    cancel.cancel();
                 }
                 self.spp_pending = None;
                 self.spp_due = None;
@@ -3542,7 +3682,7 @@ impl App {
             }
             if let Some(idx) = self.current.as_ref().map(|c| c.index) {
                 let busy = self.spp_pending.is_some() || self.spp_due.is_some() || self.spp_early == Some(idx) || self.spp_prefetching.as_ref().is_some_and(|(i, _)| *i == idx);
-                if !busy && self.refine_retries < 2 {
+                if !busy && self.refine_retries < 2 && self.spp_may_ask_again(idx, now) {
                     log(&format!("detail: SPP base for {idx} requested"));
                     self.request_spp(idx);
                 }
@@ -3589,7 +3729,7 @@ impl App {
         if let Some(due) = self.prefetch_due {
             if now >= due && self.loading.is_none() && self.spp_pending.is_none() {
                 self.prefetch_due = None;
-                if crate::env::var_os("GRAINEO_NO_PREFETCH").is_none() {
+                if engine::env::var_os("GRAINEO_NO_PREFETCH").is_none() {
                     self.prefetch_neighbors();
                     self.maybe_prefetch_spp();
                 }
@@ -3597,7 +3737,7 @@ impl App {
         }
         let Some(c) = &self.current else { return };
         // neural denoising of the photo on screen: computed in the background, rendered again once it is there
-        let ai = crate::ai_denoise_ui::step(c.loaded.previews.foreign.as_ref(), &self.entries[c.index].settings);
+        let ai = crate::ai_denoise_ui::step(&self.worker, c.loaded.handle.id(), c.loaded.facts.as_ref(), &self.entries[c.index].settings);
         if let Some(text) = ai.done {
             self.notes.done(text, now);
         }
@@ -3614,15 +3754,15 @@ impl App {
         let s = self.entries[c.index].settings.clone();
         self.edit_log.observe(c.index, &self.entries[c.index].path, &s);
         // Colour mode changed: recompute the SPP base (converted linearly until then)
-        if develop::Session::uses_spp(&s) && c.loaded.session.is_some() {
+        if develop::Session::uses_spp(&s) && c.loaded.previews.sigma {
             let index = c.index;
             let wanted = s.spp_key(&self.entries[index].path);
             // the base on screen cannot stand in for the new settings (colour ↔ black & white): the fast preview with
             // the new settings until their base is there, never the picture of the old ones (see `spp_accept.rs`)
-            if let Some(k) = c.loaded.previews.spp.as_ref().and_then(|p| p.spp.as_ref()).map(|(k, _)| k).filter(|k| !spp_accept::stands_in(k, &wanted)) {
+            if let Some(k) = c.loaded.previews.spp.as_ref().and_then(|k| k.as_ref()).filter(|k| !spp_accept::stands_in(k, &wanted)) {
                 log(&format!("spp base {index} ({}) does not fit the new settings: fast preview until the new base", if k.mono { "black & white" } else { "colour" }));
                 if let Some(c) = self.current.as_mut() {
-                    c.loaded.previews.spp = None;
+                    c.loaded.update_previews(engine::docs::PreviewChange::Spp(None));
                     c.clear_detail();
                     c.detail_grain = None;
                     c.detail_hover = None;
@@ -3636,20 +3776,20 @@ impl App {
             // nothing; finished anyway, it stays in the disk cache)
             if self.spp_pending.as_ref().is_some_and(|k| *k != wanted) {
                 log(&format!("spp base {index}: settings changed while computing, old job cancelled"));
-                self.spp_cancel.store(true, Ordering::SeqCst);
+                self.spp_cancel.cancel();
                 self.spp_pending = None;
                 if self.spp_early == Some(index) {
                     self.spp_early = None;
                     self.spp_counts = None;
                 }
                 if let Some((_, cancel)) = self.spp_prefetching.take_if(|(i, _)| *i == index) {
-                    cancel.store(true, Ordering::SeqCst);
+                    cancel.cancel();
                 }
                 self.spp_settle.get_or_insert_with(|| wanted.clone());
                 self.spp_due = None;
             }
             let Some(c) = &self.current else { return };
-            let shown = c.loaded.previews.spp.as_ref().and_then(|p| p.spp.as_ref()).map(|(k, _)| k.clone());
+            let shown = c.loaded.previews.spp.clone().flatten();
             let now = self.now();
             match spp_accept::step(self.spp_pending.is_some(), shown.as_ref(), self.spp_settle.as_ref(), &wanted) {
                 spp_accept::Step::Wait => {}
@@ -3673,7 +3813,7 @@ impl App {
                 // (no longer once the watchdog has given up on this image)
                 spp_accept::Step::Plain => {
                     // (a weak computer keeps the fitted view on the preview until the base is asked for, `detail_plan`)
-                    let withheld = preview_hold::enabled() && preview_hold::rough_for(&c.loaded.cal);
+                    let withheld = preview_hold::enabled() && preview_hold::rough_for(c.loaded.cal.as_ref());
                     let wanted_now = detail_plan::sigma_base(&detail_plan::plan(), &self.sigma_facts(index, withheld)) != detail_plan::BaseStart::WhenAsked;
                     if wanted_now && self.spp_due.is_none() && matches!(self.refine, Refine::None) && self.refine_retries < 2 {
                         self.request_spp(index);
@@ -3697,9 +3837,9 @@ impl App {
         }
         self.held_logged = None;
         let own_key = s.own_key(&c.loaded.path);
-        if let (Some(session), true) = (c.loaded.session.clone(), c.loaded.previews.own_key != own_key && s.view == View::Developed) {
+        if c.loaded.previews.sigma && c.loaded.previews.own_key != own_key && s.view == View::Developed {
             self.preparing = true;
-            self.worker.send(Job::Prepare { index: c.index, session, settings: s, own_key });
+            self.worker.send(Job::Prepare { index: c.index, id: c.loaded.doc(), settings: s, own_key });
             return;
         }
         // the tone equalizer graph is shown without a zone histogram of this photo: render once more to collect it
@@ -3711,22 +3851,26 @@ impl App {
             self.rendered_for = None;
         }
         if self.rendered_for.as_ref() != Some(&(c.index, s.clone())) {
-            if crate::env::var_os("GRAINEO_LOG").is_some() {
-                let from = match c.loaded.previews.spp.as_ref().filter(|_| develop::Session::uses_spp(&s)).and_then(|p| p.spp.as_ref()) {
-                    Some((k, _)) => format!("exact base ({})", if k.mono { "black & white" } else { "colour" }),
+            if engine::env::var_os("GRAINEO_LOG").is_some() {
+                let from = match c.loaded.previews.spp.as_ref().filter(|_| develop::Session::uses_spp(&s)).and_then(|k| k.as_ref()) {
+                    Some(k) => format!("exact base ({})", if k.mono { "black & white" } else { "colour" }),
                     None => "fast preview".into(),
                 };
                 log(&format!("render {} sent ({}) from {from}", c.index, if s.monochrome { "black & white" } else { "colour" }));
             }
             self.rendering = true;
+            // what the panels want collected with this render (tone equalizer graph, colour mixer band)
+            let (zones, hues) = (tone_eq_ui::graph_wanted(), color_band::request(c.index, &s));
             self.worker.send(Job::Render {
                 index: c.index,
-                previews: c.loaded.previews.clone(),
-                cal: c.loaded.cal.clone(),
+                id: c.loaded.doc(),
+                stand: c.loaded.previews.stand,
                 settings: s,
                 before: false,
                 full_size: c.loaded.full_size,
-                live_thumb: self.worker.ctx().input(|i| i.pointer.any_down()),
+                zones,
+                hues,
+                live_thumb: self.egui_ctx.input(|i| i.pointer.any_down()),
             });
         }
     }
@@ -3734,7 +3878,7 @@ impl App {
     /// Is the render from the fast preview withheld for the photo on screen with these settings (high ISO, exact base
     /// on its way)? See `preview_hold.rs`.
     fn holds_fast_preview(&self, c: &Current, s: &Settings) -> bool {
-        preview_hold::enabled() && c.loaded.session.is_some() && c.loaded.previews.foreign.is_none() && preview_hold::hold(preview_hold::state(&c.loaded.previews, &c.loaded.cal, s, self.refine_retries >= 2))
+        preview_hold::enabled() && c.loaded.previews.sigma && c.loaded.facts.is_none() && preview_hold::hold(preview_hold::Facts::of_loaded(&c.loaded).state(s, self.refine_retries >= 2))
     }
 
     /// Do pictures derived from the photo on screen (film and preset tiles, hover and comparison previews, contact
@@ -3746,7 +3890,7 @@ impl App {
 
     /// A wide-angle correction pasted, synchronised or applied by a preset onto a photo whose field of view was not
     /// known yet (`paste::merge` never copies it): take it from the photo's own file once it is open.
-    fn fill_wide_focal(&mut self, index: usize, loaded: &jobs::Loaded) {
+    fn fill_wide_focal(&mut self, index: usize, loaded: &engine::docs::Loaded) {
         let (Some(f), Some(e)) = (loaded.focal35, self.entries.get(index)) else { return };
         if e.settings.wide_angle.on && e.settings.wide_angle.focal35 <= 0.0 {
             let mut s = e.settings.clone();
@@ -3756,6 +3900,23 @@ impl App {
     }
 
     /// Compute Sigma's exact base for the current image in the background.
+    /// May the zoomed view ask for the base of the photo on screen (again)? Not when exactly this base was delivered and
+    /// the engine still reports another one installed (`spp_accept::Delivered`: warned once, never a loop).
+    fn spp_may_ask_again(&mut self, index: usize, now: f64) -> bool {
+        let Some(c) = self.current.as_ref().filter(|c| c.index == index) else { return false };
+        let wanted = self.entries[index].settings.spp_key(&self.entries[index].path);
+        match self.spp_delivered.again(c.loaded.doc(), &wanted, c.loaded.previews.base.installed(), now) {
+            engine::spp_accept::Again::Ask => true,
+            engine::spp_accept::Again::Wait => false,
+            engine::spp_accept::Again::Refuse { warn } => {
+                if let Some(w) = warn {
+                    log(&format!("warning: {w}"));
+                }
+                false
+            }
+        }
+    }
+
     /// The exact base of the current photo `index` failed or cannot be used: no new attempt while the photo stays open
     /// (otherwise an endless loop "Refining …", e.g. for Sigma photos shot in black & white/sepia, for which the exact
     /// base does not exist); the fast preview is shown ([`preview_hold`]), `detail` names the reason as a condition of
@@ -3773,7 +3934,7 @@ impl App {
         let key = e.settings.spp_key(&e.path);
         let moved = self.spp_open_key.as_ref().is_some_and(|(i, k)| *i == index && detail_plan::base_sliders_changed(k, &key));
         detail_plan::SigmaFacts {
-            uses_base: develop::Session::uses_spp(&e.settings) && image_kind::of(&e.path) == image_kind::ImageKind::Foveon,
+            uses_base: develop::Session::uses_spp(&e.settings) && engine::image_kind::of(&e.path) == engine::image_kind::ImageKind::Foveon,
             preview_withheld: withheld,
             asked: moved || detail_plan::preview_cannot_show(&key),
             paging_fast: self.browse.fast(self.now()),
@@ -3786,18 +3947,18 @@ impl App {
 
     /// What the owner of the base / detail stage of the photo on screen says about computing a part of it
     /// (`detail_plan::stage_extent`): Sigma – a Merrill colour base whose settings need nothing of the whole image, not
-    /// computed on the card; other formats – not yet.
+    /// computed on the card; other formats – their detail stage (`rawdev::RawFacts::part_possible`).
     fn stage_facts(&self, c: &Current, settings: &Settings, full: [usize; 2]) -> detail_plan::StageFacts {
         let margin = rawdev::RawDoc::region_margin(settings, full);
         let path = &self.entries[c.index].path;
-        let (part_possible, on_card) = match (&c.loaded.session, &c.loaded.previews.foreign) {
-            (Some(_), None) if develop::Session::uses_spp(settings) => {
+        let (part_possible, on_card) = match &c.loaded.facts {
+            None if develop::Session::uses_spp(settings) => {
                 let key = settings.spp_key(path);
                 let possible = develop::spp::window_possible(path, &key) && !develop::session::needs_whole_base_for_parts(&settings.effective());
                 (possible, key.engine == develop::SppEngine::Fast && pools::gpu_allowed())
             }
-            (_, Some(doc)) => (doc.part_possible(settings), doc.detail_on_card()),
-            _ => (false, false),
+            Some(doc) => (doc.part_possible(settings), doc.detail_on_card),
+            None => (false, false),
         };
         detail_plan::StageFacts { margin, part_possible, on_card }
     }
@@ -3807,29 +3968,35 @@ impl App {
     /// serves it.
     fn request_spp_window(&mut self, rect: [usize; 4]) {
         let Some(c) = self.current.as_ref() else { return };
-        let Some(session) = c.loaded.session.clone() else { return };
+        if c.loaded.facts.is_some() {
+            return;
+        }
+        let id = c.loaded.doc();
         let index = c.index;
         let mode = self.entries[index].settings.spp_key(&self.entries[index].path);
         if self.spp_window_pending.as_ref().is_some_and(|(k, _, _)| *k == mode) || self.spp_pending.as_ref() == Some(&mode) || self.refine_retries >= 2 {
             return;
         }
         log(&format!("detail: part {rect:?} of the SPP base for {index} requested ({:.1} MP)", (rect[2] * rect[3]) as f64 / 1e6));
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = engine::live::Cancel::new();
         self.spp_window_pending = Some((mode.clone(), rect, cancel.clone()));
-        self.worker.send(Job::Spp { index, path: self.entries[index].path.clone(), session: Some(session), mode, cancel, prefetch: false, only: Some(rect) });
+        self.worker.send(Job::Spp { index, path: self.entries[index].path.clone(), id: Some(id), mode, cancel, prefetch: false, only: Some(rect) });
     }
 
     fn request_spp(&mut self, index: usize) {
         let Some(c) = self.current.as_ref().filter(|c| c.index == index) else { return };
-        let Some(session) = c.loaded.session.clone() else { return };
+        if !c.loaded.previews.sigma {
+            return;
+        }
+        let id = Some(c.loaded.doc());
         let mode = self.entries[index].settings.spp_key(&self.entries[index].path);
         self.spp_settle = None;
-        self.spp_cancel.store(true, Ordering::SeqCst);
-        self.spp_cancel = Arc::new(AtomicBool::new(false));
+        self.spp_cancel.cancel();
+        self.spp_cancel = engine::live::Cancel::new();
         self.cancel_prefetches(|_| false);
         if let Some((i, cancel)) = self.spp_prefetching.take() {
             if i != index {
-                cancel.store(true, Ordering::SeqCst);
+                cancel.cancel();
             } else {
                 // computed ahead and still running: wait for it (made for other settings, it is dropped on arrival and
                 // asked for again)
@@ -3847,7 +4014,7 @@ impl App {
         self.worker.send(Job::Spp {
             index,
             path: self.entries[index].path.clone(),
-            session: Some(session),
+            id,
             mode,
             cancel: self.spp_cancel.clone(),
             prefetch: false,
@@ -3879,7 +4046,10 @@ impl App {
         if loaded.previews.spp.is_some() {
             return;
         }
-        let Some(session) = loaded.session.clone() else { return };
+        if !loaded.previews.sigma {
+            return;
+        }
+        let id = Some(loaded.doc());
         // a base with the neural denoising is not computed ahead (seconds of full load for a photo perhaps never
         // shown); it starts, with its progress in the title bar, when the photo is shown
         if settings.spp_key(&self.entries[next].path).ai > 0 {
@@ -3887,18 +4057,18 @@ impl App {
         }
         let way = if settings.spp_key(&self.entries[next].path).prepared { pools::need::Way::Quattro } else { pools::need::Way::Merrill };
         let need = pools::need::full_resolution(way, pools::gpu_allowed(), (loaded.full_size[0] * loaded.full_size[1]) as u64);
-        if !mem_budget::room_ahead("Sigma base ahead", need.ram) {
+        if !engine::mem_budget::room_ahead("Sigma base ahead", need.ram) {
             return;
         }
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = engine::live::Cancel::new();
         self.spp_prefetching = Some((next, cancel.clone()));
         log(&format!("spp precompute {next}"));
         self.worker.send(Job::Spp {
             index: next,
             path: self.entries[next].path.clone(),
-            session: Some(session),
+            id,
             mode: settings.spp_key(&self.entries[next].path),
-            cancel,
+            cancel: cancel,
             prefetch: true,
             only: None,
         });
@@ -3907,26 +4077,26 @@ impl App {
     /// Selection in the grid (first click): load and fully develop the image in the background right away, so that the double click
     /// shows it without waiting and without a change in appearance.
     fn preload_selection(&mut self, n: usize) {
-        if crate::env::var_os("GRAINEO_NO_PREFETCH").is_some() || n >= self.entries.len() {
+        if engine::env::var_os("GRAINEO_NO_PREFETCH").is_some() || n >= self.entries.len() {
             return;
         }
         // the preload of the previous selection is obsolete
-        self.preload_cancel.store(true, Ordering::SeqCst);
-        self.preload_cancel = Arc::new(AtomicBool::new(false));
+        self.preload_cancel.cancel();
+        self.preload_cancel = engine::live::Cancel::new();
         if self.cache.iter().any(|(c, _)| *c == n) || self.current.as_ref().is_some_and(|c| c.index == n) || self.preload_running.contains(&n) {
             return;
         }
         self.ensure_entry(n);
         let e = &self.entries[n];
-        if image_kind::of(&e.path).editable() && developable_state(e.state) {
+        if engine::image_kind::of(&e.path).editable() && developable_state(e.state) {
             self.preload_running.push(n);
-            self.worker.send(Job::Prefetch { index: n, path: e.path.clone(), settings: e.settings.clone(), cancel: self.preload_cancel.clone() });
+            self.worker.send(Job::Prefetch { index: n, path: e.path.clone(), settings: e.settings.clone(), copy: e.copy.clone(), cancel: self.preload_cancel.clone() });
         }
     }
 
     /// New cancel flag for preloading image `n`.
-    fn prefetch_flag(&mut self, n: usize) -> Arc<AtomicBool> {
-        let flag = Arc::new(AtomicBool::new(false));
+    fn prefetch_flag(&mut self, n: usize) -> engine::live::Cancel {
+        let flag = engine::live::Cancel::new();
         self.prefetch_flags.retain(|(i, _)| *i != n);
         self.prefetch_flags.push((n, flag.clone()));
         flag
@@ -3939,7 +4109,7 @@ impl App {
         self.prefetch_flags.retain(|(n, flag)| {
             let k = keep(*n) || pool.contains(n);
             if !k {
-                flag.store(true, Ordering::SeqCst);
+                flag.cancel();
             }
             k
         });
@@ -3960,14 +4130,14 @@ impl App {
             if self.preload_running.contains(&n) {
                 return; // one preload at a time; this one reports back and continues the chain
             }
-            if !self.cache.iter().any(|(c, _)| *c == n) && image_kind::of(&self.entries[n].path).editable() && developable_state(self.entries[n].state) {
-                if !mem_budget::room_ahead("preloading the neighbour", mem_budget::OPEN_BYTES) {
+            if !self.cache.iter().any(|(c, _)| *c == n) && engine::image_kind::of(&self.entries[n].path).editable() && developable_state(self.entries[n].state) {
+                if !engine::mem_budget::room_ahead("preloading the neighbour", engine::mem_budget::OPEN_BYTES) {
                     return;
                 }
                 self.ensure_entry(n);
                 self.preload_running.push(n);
                 let cancel = self.prefetch_flag(n);
-                self.worker.send(Job::Prefetch { index: n, path: self.entries[n].path.clone(), settings: self.entries[n].settings.clone(), cancel });
+                self.worker.send(Job::Prefetch { index: n, path: self.entries[n].path.clone(), settings: self.entries[n].settings.clone(), copy: self.entries[n].copy.clone(), cancel: cancel });
                 return;
             }
         }
@@ -3983,7 +4153,7 @@ impl App {
 
     fn try_hold(&mut self, index: usize) {
         let e = &self.entries[index];
-        if e.copy.is_some() || image_kind::of(&e.path) == image_kind::ImageKind::Foveon {
+        if e.copy.is_some() || engine::image_kind::of(&e.path) == engine::image_kind::ImageKind::Foveon {
             return;
         }
         let (path, image, stored, settings) = (e.path.clone(), e.image, e.stored, e.settings.clone());
@@ -4012,17 +4182,14 @@ impl App {
         }
         self.sidecars_pending.extend(jobs.iter().map(|j| j.0));
         let out = self.sidecars_ahead.clone();
-        let ctx = self.worker.ctx().clone();
-        std::thread::Builder::new()
-            .name("sidecars-ahead".into())
-            .spawn(move || {
-                for (image, path, copy) in jobs {
-                    let (settings, meta, stored) = sidecar::load_entry(&path, copy.as_deref());
-                    out.lock().unwrap().push((image, settings, meta, stored));
-                }
-                ctx.request_repaint();
-            })
-            .ok();
+        let ctx = self.egui_ctx.clone();
+        sysdirs::thread::background("sidecars-ahead", move || {
+            for (image, path, copy) in jobs {
+                let (settings, meta, stored) = sidecar::load_entry(&path, copy.as_deref());
+                out.lock().unwrap().push((image, settings, meta, stored));
+            }
+            ctx.request_repaint();
+        });
     }
 
     /// Sidecars read ahead: into the entries not read yet.
@@ -4076,7 +4243,7 @@ impl App {
             return;
         }
         self.exporting = true;
-        jobs::EXPORT_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+        engine::jobs::EXPORT_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
         self.export_status = crate::tr("Zielordner wird geprüft …").into();
         self.export_probe = Some(export_probe::ExportProbe::start(&self.egui_ctx, dir, indices));
     }
@@ -4084,7 +4251,7 @@ impl App {
     /// Once per frame: the write test of the export target is done -> the export goes on (or is refused).
     fn poll_export_probe(&mut self) {
         let Some(p) = &self.export_probe else { return };
-        if jobs::EXPORT_CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
+        if engine::jobs::EXPORT_CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
             self.export_probe = None;
             self.exporting = false;
             self.export_status = "Abgebrochen".into();
@@ -4136,8 +4303,9 @@ impl App {
                 .collect();
             self.export_items = items.iter().map(|(p, ..)| p.clone()).collect();
             self.export_failures.clear();
+            self.export_first_written = None;
             self.exporting = true;
-            jobs::EXPORT_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+            engine::jobs::EXPORT_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
             self.export_status = crate::tr("Export startet …").into();
             self.worker.send(Job::ExportOriginal { items, dir, sidecars: self.export_original_sidecars, names });
             return;
@@ -4160,14 +4328,15 @@ impl App {
                 }
                 st.output_filter = self.export_resize;
                 st.output_sharpen = if self.export_format.is_finished_image() { self.export_sharpen } else { Default::default() };
-                tone_eq_ui::without_mask(&mut st);
+                engine::output::without_tone_eq_mask(&mut st);
                 (self.entries[i].path.clone(), st, self.entries[i].image, self.entries[i].meta.clone())
             })
             .collect::<Vec<_>>();
         self.export_items = items.iter().map(|(p, ..)| p.clone()).collect();
         self.export_failures.clear();
+        self.export_first_written = None;
         self.exporting = true;
-        jobs::EXPORT_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+        engine::jobs::EXPORT_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
         self.export_status = crate::tr("Look-Profile werden geprüft …").into();
         self.profile_export = Some(film_profiles_ui::ExportCheck::new(&self.egui_ctx, Job::Export { items, format: self.export_format, engine: self.export_engine, dir, gain_map: self.export_gain_map, allow_missing_profiles: false, as_print: self.export_as_print, color_space: self.export_color_space, options: self.export_options.clone(), names }));
     }
@@ -4187,6 +4356,10 @@ impl App {
         let current = Settings { view: View::Developed, ..self.entries[index].settings.clone() };
         // a drag or a wheel swing of the tone equalizer's photo mode becomes one step once it ends
         if ctx.input(|i| i.pointer.any_down()) || tone_eq_ui::gesture_running() || color_adjust::gesture_running() || wb_adjust::gesture_running() {
+            return;
+        }
+        // a removal being filled becomes one step with its fill (undo then never computes it again)
+        if !remove_ui::settled(&current) {
             return;
         }
         let key = self.history_key(index);
@@ -4220,7 +4393,7 @@ impl App {
         let now = Settings { view: View::Developed, ..self.entries[index].settings.clone() };
         // a change not recorded yet (e.g. ⌘Z while typing in a field) becomes a step first
         if let Some((i, s)) = &self.committed {
-            if *i == index && *s != now {
+            if *i == index && *s != now && remove_ui::settled(&now) {
                 let before = s.clone();
                 self.history.record(&key, index, &before, &now);
                 self.committed = Some((index, now.clone()));
@@ -4298,14 +4471,16 @@ impl App {
     fn toggle_preview_full(&mut self, ctx: &egui::Context) {
         match self.preview_full.take() {
             Some((top, film, left, right, fullscreen)) => {
-                (self.show_top, self.show_filmstrip, self.show_left, self.show_right) = (top, film, left, right);
+                (self.show_top, self.show_filmstrip, self.show_right) = (top, film, right);
+                self.set_left_open(left);
                 if !fullscreen {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                 }
             }
             None => {
-                self.preview_full = Some((self.show_top, self.show_filmstrip, self.show_left, self.show_right, self.screen_mode > 0));
-                (self.show_top, self.show_filmstrip, self.show_left, self.show_right) = (false, false, false, false);
+                self.preview_full = Some((self.show_top, self.show_filmstrip, self.left_open(), self.show_right, self.screen_mode > 0));
+                (self.show_top, self.show_filmstrip, self.show_right) = (false, false, false);
+                self.set_left_open(false);
                 self.grid = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
             }
@@ -4315,14 +4490,7 @@ impl App {
     /// "Auto" (tone, ⌘U): determine the tone sliders from the preview – the same
     /// preview that is displayed. Undo works through the normal history.
     fn auto_tone_current(&mut self) {
-        let Some(c) = &self.current else { return };
-        history::hint(c.index, history::Hint::auto());
-        let (previews, cal) = (c.loaded.previews.clone(), c.loaded.cal.clone());
-        if let Some(doc) = &previews.foreign {
-            doc.auto_tone(&mut self.entries[c.index].settings);
-            return;
-        }
-        auto_tone(&previews, &cal, &mut self.entries[c.index].settings);
+        self.run_auto_task(engine::auto::AutoTask::Tone);
     }
 
     /// Execute a command from the Mac menu.
@@ -4332,8 +4500,13 @@ impl App {
         if self.in_grid() {
             self.sync_source(false);
         }
-        if crate::env::var_os("GRAINEO_NATIVE_KEYS").is_some() {
+        if engine::env::var_os("GRAINEO_NATIVE_KEYS").is_some() {
             log(&format!("menu command: {cmd:?}"));
+        }
+        // the browser: desktop functions are refused with their reason (browser.rs; the menu shows them greyed)
+        if let Some(why) = browser::refusal(cmd) {
+            self.status = why;
+            return;
         }
         let has = self.current.is_some();
         // the module Print only chooses what to print: deleting or removing from a collection does not belong there
@@ -4365,10 +4538,13 @@ impl App {
             UiLarger => prefs::step_scale(ctx, 1),
             UiSmaller => prefs::step_scale(ctx, -1),
             UiReset => prefs::step_scale(ctx, 0),
+            ClearBrowserData => browser::ask_clear(),
             Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             OpenFolder => {
                 file_dialog::folder(ctx, "ordner-oeffnen", |d| d);
             }
+            OpenRecent(i) => self.open_recent(i as usize),
+            ClearRecent => recent_folders::clear(),
             Import => self.lib.open_import(ctx),
             Lightroom => library_ui::request_lightroom(),
             Export => self.open_export(),
@@ -4495,6 +4671,8 @@ impl App {
             NewSmartCollection => self.lib.ask_new_collection(library::manage::SMART, None),
             NewCollectionSet => self.lib.ask_new_collection(library::manage::SET, None),
             ManageImports => self.lib.ask_imports_external(),
+            Activities => activity::toggle_list(),
+            BackgroundPause => bg_pause::toggle(),
             ArrangeKeywords => {
                 self.tab = Tab::Library;
                 self.lib.open_arrange(None);
@@ -4566,7 +4744,7 @@ impl App {
     fn apply_to_all(&mut self) {
         let Some(cur) = self.current.as_ref().map(|c| c.index) else { return };
         let s = develop::Settings { view: View::Developed, ..self.entries[cur].settings.clone() };
-        let targets: Vec<usize> = (0..self.entries.len()).filter(|&i| i != cur && image_kind::of(&self.entries[i].path).editable() && developable_state(self.entries[i].state)).collect();
+        let targets: Vec<usize> = (0..self.entries.len()).filter(|&i| i != cur && engine::image_kind::of(&self.entries[i].path).editable() && developable_state(self.entries[i].state)).collect();
         let cmd = history::Command::new(history::Hint::sync(&self.entries[cur].name, None));
         self.settings_command(&targets, cmd, move |_| s.clone());
     }
@@ -4849,7 +5027,7 @@ impl App {
         }
         // ⇧⌘U: white balance automatic, as the "WB" button of the auto row under the histogram (hist_block.rs)
         if shortcuts::pressed(ctx, "wb_auto") {
-            self.run_auto(hist_block::Auto::WhiteBalance, ctx.input(|i| i.time));
+            self.run_auto(engine::auto::Auto::WhiteBalance, ctx.input(|i| i.time));
         }
 
         // L (lights) is handled in every view: workspace.rs `workspace_shortcuts`
@@ -4963,7 +5141,7 @@ impl App {
         if RECENT.with(|z| z.get()) != latest {
             RECENT.with(|z| z.set(latest));
             if let Some(f) = app_file("module.txt") {
-                let _ = std::fs::write(f, latest);
+                let _ = sysdirs::vfs::write(f, latest);
             }
         }
     }
@@ -5096,7 +5274,7 @@ impl App {
                     h.exposure += 0.001 * (k + 1) as f64;
                     if self.hover_preset.as_ref() != Some(&h) {
                         stress::HOVER_SENT.fetch_add(1, Ordering::Relaxed);
-                        self.worker.send(Job::HoverRender { index: c.index, previews: c.loaded.previews.clone(), cal: c.loaded.cal.clone(), settings: h.clone(), supersede: true });
+                        self.worker.send(Job::HoverRender { index: c.index, id: c.loaded.previews.doc, stand: c.loaded.previews.stand, settings: h.clone(), supersede: true });
                         self.hover_preset = Some(h);
                         self.film_hover = true;
                     }
@@ -5122,7 +5300,7 @@ impl App {
                 if !busy || timeout {
                     let state = format!("current {a}, refining {refining}, loading {b}, detail {c}, render {d}, preparation {e}, spp_pending {f}, spp_due {g}, spp_early {h}, precompute {i}, SPP preview {j}", a = format!("{:?}", cur), refining = refining, b = format!("{:?}", self.loading), c = self.detail_pending, d = self.rendering, e = self.preparing, f = self.spp_pending.is_some(), g = format!("{:?}", self.spp_due), h = format!("{:?}", self.spp_early), i = format!("{:?}", self.spp_prefetching.as_ref().map(|(i, _)| *i)), j = self.current.as_ref().is_some_and(|c| c.loaded.previews.spp.is_some()));
                     // duplicate whole images, outdated jobs dropped, gates still held or awaited
-                    let planning = jobs::planning_report();
+                    let planning = engine::jobs::planning_report();
                     log(&planning);
                     eprintln!("{planning}");
                     if busy {
@@ -5299,11 +5477,11 @@ impl eframe::App for App {
         brush_wheel::filter(ctx, raw_input);
         // a click counts with the modifier keys held at the press (⌘/⇧-click, ⇧-frame), see click_mods.rs
         click_mods::complete(raw_input);
-        // the user is at work: background work stays at its usual pace (see `jobs::idle`)
+        // the user is at work: background work stays at its usual pace (see `pools::foreground::idle`)
         // (moving the pointer with a button held counts too: dragging a slider)
         let dragging = ctx.input(|i| i.pointer.any_down());
         if raw_input.events.iter().any(|e| matches!(e, egui::Event::Key { .. } | egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. } | egui::Event::Text(_)) || (dragging && matches!(e, egui::Event::PointerMoved(_)))) {
-            jobs::note_input();
+            pools::foreground::note_input();
         }
         test_image::native_keys(ctx); // Test hook: GRAINEO_NATIVE_KEYS (macOS menu shortcuts)
         test_image::log_keys(raw_input);
@@ -5364,6 +5542,19 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.frame_ui(ui, Some(_frame))
+    }
+
+    fn on_exit(&mut self) {
+        self.exit_ui()
+    }
+}
+
+impl App {
+    /// One frame of the interface (eframe's `ui`; the browser runner calls it without an eframe `Frame`).
+    /// `frame`: eframe's window (`None` in the browser: no window of eframe, colour management and geometry are the
+    /// browser's).
+    pub(crate) fn frame_ui(&mut self, ui: &mut egui::Ui, frame: Option<&eframe::Frame>) {
         ui_watchdog::frame_begin(ui.ctx()); // a UI thread that stops answering is reported with its stack
         surface_recovery::frame_begin(); // the window draws again after skipped frames (log)
         frame_watch::begin(ui.ctx()); // Test hook: frame times with GRAINEO_FRAME_LOG
@@ -5419,12 +5610,15 @@ impl eframe::App for App {
         // narrow window: collapse a side panel once when the window falls below the threshold
         if self.preview_full.is_none() {
             let dark = self.darkroom_active();
-            let (left, right) = if dark { (!self.darkroom.left_collapsed, self.darkroom_right_shown()) } else { (self.show_left, self.show_right) };
+            let (left, right) = if dark { (self.left.darkroom, self.darkroom_right_shown()) } else { (self.left_open(), self.show_right) };
             match self.narrow.step(ui.ctx().content_rect().width(), left, right) {
-                Some(narrow_window::Side::Left) if dark => self.darkroom.left_collapsed = true,
+                Some(narrow_window::Side::Left) if dark => {
+                    self.left.darkroom = false;
+                    self.panels_changed_by_the_app();
+                }
                 Some(narrow_window::Side::Right) if dark => self.darkroom.right_closed = true,
                 Some(narrow_window::Side::Left) => {
-                    self.show_left = false;
+                    self.set_left_open(false);
                     self.panels_changed_by_the_app();
                 }
                 Some(narrow_window::Side::Right) => {
@@ -5454,9 +5648,15 @@ impl eframe::App for App {
         }
         // develop settings that could not be saved: visible, and tried again every half minute
         activity::watch_unsaved(&mut self.notes);
+        // "open with" after an export that could not start the program (export_after.rs)
+        export_after::collect_faults(&mut self.notes);
         // Results of the system dialogs (run on a helper thread, see dateidialog.rs)
         if let Some(dir) = file_dialog::fetch_one("ordner-oeffnen") {
             self.open_folder(dir);
+        }
+        recent_folders::test_fill();
+        if let Some(i) = recent_folders::take_request() {
+            self.open_recent(i);
         }
         // a write target in an Apple Photos library or another program's package was refused in the dialog
         if let Some((p, why)) = file_dialog::take_refused() {
@@ -5471,10 +5671,12 @@ impl eframe::App for App {
             self.lib.import_store(&c, &opened);
             c.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
-        display_color::apply(_frame); // display is colour-managed (sRGB → monitor profile)
-        window_geometry::check(_frame, ui.ctx());
+        if let Some(frame) = frame {
+            display_color::apply(frame); // display is colour-managed (sRGB → monitor profile)
+            window_geometry::check(frame, ui.ctx());
+        }
         window_geometry::test_step(ui.ctx());
-        photo_display::frame(_frame, self.display.hdr_shown());
+        photo_display::frame(frame, self.display.hdr_shown());
         self.video_view = None;
         // the hover preview ended: its image goes too (a new hover never starts with an old picture)
         if self.hover_preset.is_none() {
@@ -5487,7 +5689,7 @@ impl eframe::App for App {
             self.rendered_for = None;
         }
         if let Some(current) = &self.current {
-            if current.loaded.previews.foreign.is_some() { rawdev::film_profiles::remember_reference(&mut self.entries[current.index].settings); }
+            if current.loaded.facts.is_some() { rawdev::film_profiles::remember_reference(&mut self.entries[current.index].settings); }
         }
         if let Some(export) = &mut self.profile_export {
             match export.step(&ctx) {
@@ -5504,14 +5706,14 @@ impl eframe::App for App {
         test_image::keys(&ctx); // Test hook: GRAINEO_KEYS
         // Test hook: GRAINEO_FULL_PREVIEW=1 switches on the fullscreen preview (F) once after 5 s
         static PREVIEW_TEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if crate::env::var_os("GRAINEO_FULL_PREVIEW").is_some() && self.current.is_some() && ctx.input(|i| i.time) > 5.0 && !PREVIEW_TEST.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        if engine::env::var_os("GRAINEO_FULL_PREVIEW").is_some() && self.current.is_some() && ctx.input(|i| i.time) > 5.0 && !PREVIEW_TEST.swap(true, std::sync::atomic::Ordering::Relaxed) {
             self.toggle_preview_full(&ctx);
         }
         // Test hook: GRAINEO_SENSOR_VIEW=raw|top|middle|bottom|chroma|clipping (only with GRAINEO_DATA_DIR) shows this
         // sensor view once the image is open (screenshots of the sensor views)
         static SENSOR_VIEW_TEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && self.current.is_some() && !SENSOR_VIEW_TEST.load(std::sync::atomic::Ordering::Relaxed) {
-            if let Ok(v) = crate::env::var("GRAINEO_SENSOR_VIEW") {
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some() && self.current.is_some() && !SENSOR_VIEW_TEST.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Ok(v) = engine::env::var("GRAINEO_SENSOR_VIEW") {
                 let view = match v.as_str() {
                     "raw" => Some(View::RawComposite),
                     "top" => Some(View::Layer(2)),
@@ -5532,11 +5734,18 @@ impl eframe::App for App {
         let status = if self.entries.is_empty() { crate::tr("Bereit").to_string() } else { crate::tr("Lade Ordner …").to_string() };
         self.brand.splash(&ctx, ready, &status);
         self.handle_results(&ctx);
+        self.after_core_restart();
         if let Some(c) = self.current.as_ref() {
             let base_pending = self.spp_pending.is_some() || self.spp_due.is_some() || self.spp_early == Some(c.index) || self.spp_counts.as_ref().is_some_and(|k| k.0 == c.index);
             if let Some(e) = self.entries.get(c.index) {
-                self.fill_prefetch.update(&c.loaded.previews, &c.loaded.cal, &e.settings, base_pending);
+                if let Some(job) = self.fill_prefetch.update(&c.loaded, &e.settings, base_pending) {
+                    self.worker.send(job);
+                }
             }
+        }
+        // RAW clipping maps the display asked for (raw_clip.rs)
+        for job in raw_clip::take_requests() {
+            self.worker.send(job);
         }
         zoom::demo(self, &ctx);
         // Prepare the library per frame (grid: its keys too), then the shared image source
@@ -5614,16 +5823,15 @@ impl eframe::App for App {
                     });
                     // Test hook: GRAINEO_GUIDES="v:x0,y0,x1,y1;h:…" or "quad:…" sets guide lines (guides_ui.rs);
                     // GRAINEO_GUIDES_VIEW="whole,nomargins" chooses the crop and the margins view
-                    if let Ok(v) = crate::env::var("GRAINEO_GUIDES") {
-                        let view = crate::env::var("GRAINEO_GUIDES_VIEW").unwrap_or_default();
+                    if let Ok(v) = engine::env::var("GRAINEO_GUIDES") {
+                        let view = engine::env::var("GRAINEO_GUIDES_VIEW").unwrap_or_default();
                         self.guides_ui.whole = view.contains("whole");
                         self.guides_ui.margins = !view.contains("nomargins");
                         let g = guides_ui::from_test_env(&v);
-                        self.guides_ui.quad_mode = g.quad.is_some();
                         self.set_guides(g);
                     }
                     // Test hook: GRAINEO_WIDE_ANGLE="amount,direction(h|v|b),left,right,top,bottom[,focal35]" sets the wide-angle correction
-                    if let (Ok(v), Some(c)) = (crate::env::var("GRAINEO_WIDE_ANGLE"), self.current.as_ref()) {
+                    if let (Ok(v), Some(c)) = (engine::env::var("GRAINEO_WIDE_ANGLE"), self.current.as_ref()) {
                         let ([fw, fh], cam, i) = (c.loaded.full_size, c.loaded.cal.orientation, c.index);
                         let exif = self.wide_ui.focal_of(&c.loaded);
                         let s = &mut self.entries[i].settings;
@@ -5631,7 +5839,7 @@ impl eframe::App for App {
                         geometry::fit_crop(s, fw, fh, cam, self.guides_ui.whole);
                     }
                     // Test hook: GRAINEO_PERSP="vertical,horizontal[,angle]" sets the perspective
-                    if let (Ok(v), Some(c)) = (crate::env::var("GRAINEO_PERSP"), self.current.as_ref()) {
+                    if let (Ok(v), Some(c)) = (engine::env::var("GRAINEO_PERSP"), self.current.as_ref()) {
                         let n: Vec<f32> = v.split(',').filter_map(|t| t.trim().parse().ok()).collect();
                         let ([fw, fh], cam, i) = (c.loaded.full_size, c.loaded.cal.orientation, c.index);
                         geometry::set_transform(&mut self.entries[i].settings, n.get(2).copied().unwrap_or(0.0), n.first().copied().unwrap_or(0.0), n.get(1).copied().unwrap_or(0.0), fw, fh, cam);
@@ -5642,15 +5850,15 @@ impl eframe::App for App {
                 Some("prefs") => prefs::open(),
                 // Test hook: GRAINEO_TAB=print opens the module Print (GRAINEO_PRINT_TEMPLATE=<built-in name>, GRAINEO_PRINT_PAGE=<n>)
                 Some("print") => {
-                    let name = crate::env::var("GRAINEO_PRINT_TEMPLATE").ok();
+                    let name = engine::env::var("GRAINEO_PRINT_TEMPLATE").ok();
                     self.open_print_room(None, name.as_deref());
                     self.print_room_test_hooks();
-                    if let Some(p) = crate::env::var("GRAINEO_PRINT_PAGE").ok().and_then(|v| v.parse::<usize>().ok()) {
+                    if let Some(p) = engine::env::var("GRAINEO_PRINT_PAGE").ok().and_then(|v| v.parse::<usize>().ok()) {
                         self.print_room.set_page(p.saturating_sub(1));
                     }
                 }
                 // Test hook: GRAINEO_ZOOM=<factor> magnifies beyond 100 % (e.g. 2 = 200 %)
-                Some("zoom") if self.one_to_one > 1.0 => self.set_zoom(self.one_to_one * crate::env::var("GRAINEO_ZOOM").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0), detail_plan::ZoomWay::Key),
+                Some("zoom") if self.one_to_one > 1.0 => self.set_zoom(self.one_to_one * engine::env::var("GRAINEO_ZOOM").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0), detail_plan::ZoomWay::Key),
                 Some("zoom") => self.test_open = Some("zoom"),
                 _ => {}
             }
@@ -5803,9 +6011,9 @@ impl eframe::App for App {
         // Edge strips as in Develop: a click collapses and expands the left or right side of the darkroom
         let darkroom_edges = darkroom && !full && !self.darkroom.image_only;
         if edges {
-            let (show, peek) = (self.show_left, self.peek[2]);
+            let (show, peek) = (self.left_open(), self.peek[2]);
             if edge_strip(ui, "edge-left", Edge::Left, show || peek) {
-                self.show_left = !show;
+                self.set_left_open(!show);
                 log("edge strip left toggled");
                 self.peek[2] = false;
                 self.peeks[2].reset();
@@ -5819,7 +6027,7 @@ impl eframe::App for App {
             }
         }
         if darkroom_edges {
-            if edge_strip(ui, "dk-edge-left", Edge::Left, !self.darkroom.left_collapsed) {
+            if edge_strip(ui, "dk-edge-left", Edge::Left, self.left.darkroom) {
                 self.darkroom_toggle_part(darkroom::Part::Left);
             }
             if edge_strip(ui, "dk-edge-right", Edge::Right, !self.darkroom.right_closed) {
@@ -5830,7 +6038,8 @@ impl eframe::App for App {
         // sources on the left, Info/Edit on the right
         // 1.7: panel widths – the ones dragged at the grips, narrowed in a small window (panel_width.rs)
         self.fit_panels(&ctx, darkroom, full);
-        if !darkroom && !full && lr::slide(&ctx, "sources", self.show_left || self.peek[2]) >= 0.999 {
+        self.left_follow_view(&ctx);
+        if !darkroom && !full && lr::slide(&ctx, "sources", self.left_open() || self.peek[2]) >= 0.999 {
             if let Some(r) = self.panel_rects[2] {
                 let cap = self.panel_cap(&ctx, panel_width::Panel::Left);
                 let y = egui::Rangef::new(r.top(), r.bottom() - bottom_gap as f32);
@@ -5863,7 +6072,7 @@ impl eframe::App for App {
                 egui::Panel::top("dk-filmlooks").show_separator_line(false).resizable(false).exact_size(strip_h + lr::GAP).frame(looks).show(ui, |ui| self.darkroom_look_strip(ui));
             }
         }
-        let t_sources = lr::slide(&ctx, "sources", !darkroom && (self.show_left || self.peek[2]));
+        let t_sources = lr::slide(&ctx, "sources", !darkroom && (self.left_open() || self.peek[2]));
         if !darkroom && t_sources > 0.001 {
             // 1.7: the left column holds one or two surfaces: the block "OFFENER ORDNER" while a folder is viewed, and the
             // library (BIBLIOTHEK, ORDNER, SAMMLUNGEN …), which then shrinks to its locked heading
@@ -5896,13 +6105,17 @@ impl eframe::App for App {
                         let inner = egui::Margin { left: 6, right: 6, top: 6, bottom: 6 };
                         lr::surface(egui::Margin::ZERO, inner).show(ui, |ui| {
                             ui.set_min_size(ui.available_size());
-                            lr::bounded(ui, |ui| self.lib.sources(ui));
+                            // without the catalogue the library's lists (BIBLIOTHEK, ORDNER, SAMMLUNGEN …) are empty
+                            // by construction: only the viewed folder's block above
+                            if library::db::CATALOG {
+                                lr::bounded(ui, |ui| self.lib.sources(ui));
+                            }
                         });
                     }
                     });
                 });
                 if collapse {
-                    self.show_left = false;
+                    self.set_left_open(false);
                     self.peek[2] = false;
                     self.peeks[2].reset();
                 }
@@ -5921,7 +6134,7 @@ impl eframe::App for App {
             let outer = egui::Margin { right: lr::GAP_I, bottom: bottom_gap, ..Default::default() };
             egui::Panel::left("sources-spine").show_separator_line(false).resizable(false).exact_size(lr::RAIL_W + lr::GAP).frame(lr::surface(outer, egui::Margin::symmetric(0, 8))).show(ui, |ui| {
                 if self.left_spine(ui) {
-                    self.show_left = true;
+                    self.set_left_open(true);
                 }
             });
             // taken at the start of the next frame (with the keys), not halfway through drawing Develop
@@ -6027,7 +6240,7 @@ impl eframe::App for App {
         if self.pending_wide.is_some() && !ctx.input(|i| i.pointer.any_down()) {
             if let Some((index, s)) = self.pending_wide.take() {
                 // only if it is still the current result of the image shown
-                let job = self.current.as_ref().filter(|c| c.index == index).and_then(|c| jobs::wide_job(index, &c.loaded, &s));
+                let job = self.current.as_ref().filter(|c| c.index == index).and_then(|c| engine::jobs::wide_job(index, &c.loaded, &s));
                 if let Some(job) = job.filter(|_| self.rendered_for.as_ref().is_some_and(|(i, r)| *i == index && *r == s)) {
                     self.worker.send(job);
                 }
@@ -6038,7 +6251,7 @@ impl eframe::App for App {
         {
             let now = ctx.input(|i| i.time);
             let down = ctx.input(|i| i.pointer.any_down());
-            let pinned = [self.show_top, self.show_filmstrip, self.show_left, self.show_right];
+            let pinned = [self.show_top, self.show_filmstrip, self.left_open(), self.show_right];
             let extent = [self.panel_rects[0].map_or(90.0, |r| r.height()), self.strip_height, sources_w + lr::GAP, right_w + lr::GAP + tool_rail::WIDTH];
             for k in 0..4 {
                 let strip = ctx.data_mut(|d| d.remove_temp::<Option<egui::Rect>>(egui::Id::new(("edge-rect", k)))).flatten();
@@ -6175,7 +6388,7 @@ impl eframe::App for App {
         preview_repair::maybe_start(&self.lib);
         edited_thumbs::tick(&self.lib);
         if let Some(e) = raw::lensfun::take_load_error() {
-            crate::log(&format!("lensfun: downloaded database unusable, using the built-in one: {e}"));
+            engine::log(&format!("lensfun: downloaded database unusable, using the built-in one: {e}"));
             self.status = crate::tr("Geladene lensfun-Daten fehlerhaft, mitgelieferte in Verwendung").to_string();
         }
         lens_matching::maybe_start(&self.lib);
@@ -6214,7 +6427,7 @@ impl eframe::App for App {
         }
 
         // Test mode: move to the next image automatically every N seconds (GRAINEO_AUTOTEST=seconds)
-        if let Some(secs) = crate::env::var("GRAINEO_AUTOTEST").ok().and_then(|v| v.parse::<f64>().ok()) {
+        if let Some(secs) = engine::env::var("GRAINEO_AUTOTEST").ok().and_then(|v| v.parse::<f64>().ok()) {
             if let Some(c) = self.current.as_ref().map(|c| c.index) {
                 if self.loading.is_none() && !self.rendering && now - self.view_changed_at > secs && c + 1 < self.entries.len() {
                     self.view_changed_at = now;
@@ -6224,15 +6437,18 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         let v = self.video_view.take();
-        self.video.draw(_frame, &ctx, v);
+        if let Some(frame) = frame {
+            self.video.draw(frame, &ctx, v);
+        }
         section_fuzz::observe(self, &ctx); // Test hook: GRAINEO_SECTION_FUZZ (what is on screen, end of the frame)
     }
 
     /// ⌘Q, Dock and closing the window: save, wait for pending library writes (window and ⌘Q show the wait before,
     /// see [`quit::hold_close`]; from the Dock up to [`quit::WRITES`]), then end within [`quit::LIMIT`] (with pending
     /// writes [`quit::WRITES_LIMIT`]) even if something hangs (see `quit.rs`).
-    fn on_exit(&mut self) {
-        let t = std::time::Instant::now();
+    /// End of the program (eframe's `on_exit`).
+    pub(crate) fn exit_ui(&mut self) {
+        let t = sysdirs::clock::Instant::now();
         log("quit: start");
         // an orderly end: the start marker of this session goes (see gpu_guard)
         gpu_guard::at_quit();
@@ -6255,12 +6471,21 @@ impl App {
         // mark "Ohne Grafikkarte" while there is no graphics card, see graphics_api::badge). The left side is
         // clipped before the tabs in a narrow window instead of overlapping them.
         let full = ui.max_rect();
-        let centre_x = ui.ctx().content_rect().center().x;
+        // the tabs centred in the window; in a narrow window (a large UI size, long words in French) they move right
+        // as far as the left group (logo, Import, Export, activity) needs, never under the switches on the right
+        // widths of the last frame: tabs, the left group as narrow as it gets (logo only), the right group
+        let widths_id = egui::Id::new("top-bar-widths");
+        let [tabs_w, left_w, right_w]: [f32; 3] = ui.ctx().data(|d| d.get_temp(widths_id)).unwrap_or([0.0; 3]);
+        let left_min = 16.0 + left_w.min(16.0 + 12.0 + 16.0 + 2.0 * (lr::HEADER_ICON_BUTTON + 6.0) + 12.0 + 28.0) + 16.0;
+        let right_min = 8.0 + right_w + 16.0;
+        let centre = ui.ctx().content_rect().center().x;
+        let centre_x = centre.max(full.left() + left_min + tabs_w / 2.0).min((full.right() - right_min - tabs_w / 2.0).max(centre));
         let tabs = self.module_bar(ui, full, centre_x);
         let right_rect = egui::Rect::from_min_max(egui::pos2(tabs.right() + 16.0, full.top()), egui::pos2(full.right() - 8.0, full.bottom()));
         let mut right = ui.new_child(egui::UiBuilder::new().max_rect(right_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
         right.set_clip_rect(right_rect.intersect(ui.clip_rect()));
         self.panel_buttons(&mut right);
+        let right_used = right.min_rect().width();
         let left_rect = egui::Rect::from_min_max(egui::pos2(full.left() + 16.0, full.top()), egui::pos2(tabs.left() - 16.0, full.bottom()));
         let mut left = ui.new_child(egui::UiBuilder::new().max_rect(left_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
         left.set_clip_rect(left_rect.intersect(ui.clip_rect()));
@@ -6271,8 +6496,16 @@ impl App {
             if menu::flyout_enabled() && self.menu.is_some() {
                 menu::menu_button(ui);
             }
-            self.brand.header(ui);
-            ui.add_space(16.0);
+            // a narrow window (large UI size, small screen): the logo without its name, so Import, Export and the
+            // activity symbol keep their place before the module tabs
+            let name = brand::Brand::name_width(ui);
+            let tools = 2.0 * (lr::HEADER_ICON_BUTTON + 6.0) + 12.0 + 28.0;
+            let room = ui.available_width();
+            let with_logo = room >= 16.0 + 16.0 + tools;
+            self.brand.header(ui, with_logo, room >= 16.0 + 12.0 + name + 16.0 + tools);
+            if with_logo {
+                ui.add_space(16.0);
+            }
             self.import_export_buttons(ui);
             // one status for all work (running, done, failed), right after Import/Export (fixed width, empty when idle)
             self.activity_status(ui);
@@ -6290,6 +6523,10 @@ impl App {
             }
             // no file or folder name here: the filmstrip header and the info box already show it
         }
+        let widths = [tabs.width(), left.min_rect().width(), right_used];
+        if widths.iter().zip([tabs_w, left_w, right_w]).any(|(a, b)| (a - b).abs() > 0.5) {
+            ui.ctx().data_mut(|d| d.insert_temp(widths_id, widths));
+        }
         ui.allocate_rect(full, egui::Sense::hover());
     }
 
@@ -6299,16 +6536,19 @@ impl App {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             // viewing a backup: importing is refused there, so the button is disabled, with the reason
-            let can_import = library::backup_view::active().is_none();
-            let r = lr::ghost_icon_button(ui, lr::Icon::TrayArrowDown, lr::HEADER_ICON_BUTTON, 20.0, false, can_import);
-            if can_import {
-                lr::tip_key(ui, &r, "Importieren …", "import");
-            } else {
-                lr::hover_tip(ui, &r, crate::tr("Gesperrt, solange du eine Sicherung ansiehst – erst zurück zur Bibliothek"));
-            }
-            if can_import && r.clicked() {
-                let ctx = ui.ctx().clone();
-                self.lib.open_import(&ctx);
+            // without the catalogue (`library::db::CATALOG`) there is nothing to import into: no button
+            if library::db::CATALOG {
+                let can_import = library::backup_view::active().is_none();
+                let r = lr::ghost_icon_button(ui, lr::Icon::TrayArrowDown, lr::HEADER_ICON_BUTTON, 20.0, false, can_import);
+                if can_import {
+                    lr::tip_key(ui, &r, "Importieren …", "import");
+                } else {
+                    lr::hover_tip(ui, &r, crate::tr("Gesperrt, solange du eine Sicherung ansiehst – erst zurück zur Bibliothek"));
+                }
+                if can_import && r.clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.lib.open_import(&ctx);
+                }
             }
             // nothing to export in an empty library: disabled, with the reason
             let can_export = self.lib.has_rows() || !self.entries.is_empty();
@@ -6358,7 +6598,7 @@ impl App {
             }
         }
         let mut clicked_key: Option<String> = None;
-        let sigma = self.current.as_ref().is_some_and(|c| c.loaded.previews.foreign.is_none());
+        let sigma = self.current.as_ref().is_some_and(|c| c.loaded.facts.is_none());
         self.update_preset_previews(ui.ctx(), sigma);
         // all presets of the library in fixed order (index = Quelle::Mitgeliefert), without film looks
         let lib: Vec<(&'static str, presets::Preset)> = presets::presets_library().into_iter().flat_map(|c| { let n = c.name; c.presets.into_iter().map(move |p| (n, p)) }).collect();
@@ -6449,7 +6689,7 @@ impl App {
             Some(h) => {
                 if self.hover_preset.as_ref() != Some(&h) {
                     if let Some(c) = &self.current {
-                        self.worker.send(Job::HoverRender { index: c.index, previews: c.loaded.previews.clone(), cal: c.loaded.cal.clone(), settings: h.clone(), supersede: true });
+                        self.worker.send(Job::HoverRender { index: c.index, id: c.loaded.previews.doc, stand: c.loaded.previews.stand, settings: h.clone(), supersede: true });
                     }
                     self.hover_preset = Some(h);
                 }
@@ -6563,7 +6803,7 @@ impl App {
         if let Some(t) = self.compare_strip_note() {
             ui.label(egui::RichText::new(t).small());
         } else if !library {
-            let rejected = self.entries.iter().filter(|e| e.meta.flag == sidecar::Flag::Reject).count();
+            let rejected = self.entries.iter().filter(|e| e.meta.flag == engine::meta::Flag::Reject).count();
             if rejected > 0 && n < 5000 && ui.small_button(crate::trf!("{rejected} abgelehnte löschen …", rejected = rejected)).clicked() {
                 self.confirm_delete = true;
             }
@@ -6785,7 +7025,7 @@ impl App {
                         let k = (img_area.width() / sz.x).min(img_area.height() / sz.y);
                         let ir = egui::Rect::from_center_size(img_area.center(), sz * k);
                         // rejected photos dimmed (translucent), as in the library
-                        let tint = if e.meta.flag == sidecar::Flag::Reject {
+                        let tint = if e.meta.flag == engine::meta::Flag::Reject {
                             Color32::WHITE.gamma_multiply(if recede { 0.25 } else { 0.3 })
                         } else if e.state == 1 || e.state == 2 {
                             Color32::from_gray(if recede { 90 } else { 110 })
@@ -7117,9 +7357,9 @@ impl App {
                         }
                         // flag: filled tick / cross
                         let f = match e.meta.flag {
-                            sidecar::Flag::Pick => 1,
-                            sidecar::Flag::Reject => -1,
-                            sidecar::Flag::None => 0,
+                            engine::meta::Flag::Pick => 1,
+                            engine::meta::Flag::Reject => -1,
+                            engine::meta::Flag::None => 0,
                         };
                         if f != 0 {
                             lr::paint_flag(&p, inner.right_bottom() + egui::vec2(-15.0, -15.0), 15.0, f, true, crate::lr::gray(0xe8));
@@ -7185,7 +7425,7 @@ impl App {
         }
         let ppp = ui.ctx().pixels_per_point();
         let z_max = (1.0 / (fit * ppp)).max(1.0);
-        let generation = self.open_generation.load(Ordering::SeqCst);
+        let generation = self.open_generation.get() as usize;
         let free = self.image_click_free(ui.ctx());
         let (_, mut zoom, mut pan) = self.offline_zoom;
         match self.navigation.click.answer(resp, generation, free, avail) {
@@ -7308,7 +7548,7 @@ impl App {
                 let large_fresh = large.is_some() && browse::large(&path, library::preview::large()) == Some(expected);
                 if let Some(t) = large.clone().filter(|_| large_fresh) {
                     // it shows exactly the current settings: it stays on screen when the image has loaded
-                    if self.loading == Some(i) && self.browse.hold.is_none() && image_kind::of(&path) != image_kind::ImageKind::Foveon {
+                    if self.loading == Some(i) && self.browse.hold.is_none() && engine::image_kind::of(&path) != engine::image_kind::ImageKind::Foveon {
                         self.browse.hold = Some((i, t.clone(), expected));
                     }
                     return Some((t, "large (current)"));
@@ -7323,7 +7563,7 @@ impl App {
                 // while an image is loading: the view graineo last developed of it – it looks like the image that
                 // follows (same development and crop); before an outdated large preview
                 if loading && (large.is_none() || developed_fresh) {
-                    if crate::env::var_os("GRAINEO_LOG").is_some() && self.browse.expected_logged != Some(i) {
+                    if engine::env::var_os("GRAINEO_LOG").is_some() && self.browse.expected_logged != Some(i) {
                         self.browse.expected_logged = Some(i);
                         log(&format!("fingerprint {i}: large texture {}, expected {expected:016x}, large {:?}, developed {:?}, stored {stored}, grey wanted {wanted_grey}", large.is_some(), browse::large(&path, library::preview::large()).map(|v| format!("{v:016x}")), browse::developed(image, owner).map(|v| format!("{v:016x}"))));
                     }
@@ -7336,7 +7576,7 @@ impl App {
                 // an outdated large preview (developed again only a while after an edit) may show the other kind: while
                 // the photo loads, the grid's preview stands in instead (it follows every edit at once)
                 if let Some(t) = large.filter(|_| !loading) {
-                    if crate::env::var_os("GRAINEO_LOG").is_some() && self.browse.expected_logged != Some(i) {
+                    if engine::env::var_os("GRAINEO_LOG").is_some() && self.browse.expected_logged != Some(i) {
                         self.browse.expected_logged = Some(i);
                         log(&format!("fingerprint {i}: expected {expected:016x}, large {:?}, developed {:?}, stored {stored}", browse::large(&path, library::preview::large()).map(|v| format!("{v:016x}")), browse::developed(image, owner).map(|v| format!("{v:016x}"))));
                     }
@@ -7456,7 +7696,7 @@ impl App {
             return;
         };
         let click_free = self.image_click_free(ui.ctx());
-        let generation = self.open_generation.load(Ordering::SeqCst);
+        let generation = self.open_generation.get() as usize;
         // the preview with preserved gamut or in HDR of exactly the render shown (photo texture), else the 8-bit preview
         let wide_id = self.current.as_ref().filter(|c| c.texture.as_ref().is_some_and(|t| t.id() == tex.id())).and_then(|c| {
             let rendered = self.rendered_for.as_ref().filter(|(i, _)| *i == c.index).map(|(_, s)| s);
@@ -7506,7 +7746,7 @@ impl App {
                     let res = std::sync::Arc::new(std::sync::Mutex::new(None));
                     self.faces_search = Some((image, res.clone()));
                     let c = ui.ctx().clone();
-                    std::thread::spawn(move || {
+                    sysdirs::thread::spawn(move || {
                         let r = match library::db::Db::standard() {
                             Ok(db) => library::people::check_image(&db, image),
                             Err(e) => Err(e.to_string()),
@@ -7538,7 +7778,7 @@ impl App {
         let [fw_px, fh_px] = c.loaded.full_size;
         let cam = c.loaded.cal.orientation;
         let frame = if self.crop_mode.is_some() {
-            self.guides_ui.view_frame(Frame::full_settings(&self.entries[c.index].settings, fw_px, fh_px, cam))
+            self.crop_view_frame(&self.entries[c.index].settings, [fw_px, fh_px], cam)
         } else {
             // a hovered preset or history step shows its own crop
             Frame::from_settings(self.hover_shown().map_or(&self.entries[c.index].settings, |(h, _)| h), fw_px, fh_px, cam)
@@ -7571,7 +7811,7 @@ impl App {
             (self.zoom, self.pan) = (z, p);
             self.view_changed_at = now;
         }
-        if crate::env::var_os("GRAINEO_ZOOM_TEST").is_some() {
+        if engine::env::var_os("GRAINEO_ZOOM_TEST").is_some() {
             // every frame (like a real gesture), so that zoom test ramps run smoothly and frame times can be measured
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
         }
@@ -7750,11 +7990,15 @@ impl App {
             self.browse.hold = None;
         }
         // merged photo: a single exposure held down in the tool "Zusammenfügen" is shown instead (hdr_paint.rs)
-        let peek = match (self.merge_info(), c.loaded.previews.foreign.as_ref()) {
-            (Some(mi), Some(doc)) => hdr_paint::peek_texture(ui.ctx(), doc, &mi, &self.entries[c.index].settings),
-            _ => None,
+        let peek = match self.merge_info() {
+            Some(mi) => hdr_paint::peek_texture(ui.ctx(), &self.worker, c.loaded.doc(), &mi, &self.entries[c.index].settings),
+            None => None,
         };
         let holding = holding.filter(|_| peek.is_none());
+        // a crop over the edge of the photo (or "Whole" with margins): the area outside is grey as in the export
+        if self.crop_mode.is_none() && !frame.inside() {
+            clipped.rect_filled(rect, 0.0, Color32::from_gray(engine::display_render::OUTSIDE_GRAY));
+        }
         match (holding.as_ref(), self.crop_mode.map(|_| Frame::from_settings(&self.entries[c.index].settings, fw_px, fh_px, c.loaded.cal.orientation).angle)) {
             (Some(t), _) => {
                 clipped.image(t.id(), rect, full_uv, image_tint);
@@ -7805,7 +8049,7 @@ impl App {
         // Detail at full resolution as soon as the preview is no longer sufficient when zooming
         let settings = &self.entries[c.index].settings;
         let photo_path = &self.entries[c.index].path;
-        let preview_res = c.loaded.previews.developed.lin.width as f32 / full_w;
+        let preview_res = c.loaded.previews.developed_size[0] as f32 / full_w;
         // screen pixels per image pixel: `rect` is the crop frame (its width `frame.w` in image pixels, upright), not the whole
         // sensor width – with a crop or an upright portrait photo `rect.width() / full_w` would be too small. Used for the
         // moment the full resolution is needed, the grain loupe factor and drawing.
@@ -7819,10 +8063,10 @@ impl App {
         let plan_zoomed_in = detail_view && plan_zoom > 1.05 && plan_scale > preview_res * 1.1;
         // merged photo, a single exposure held: its sharp crop (rendered ahead for every frame while the view rests)
         if zoomed_in {
-            if let (Some(mi), Some(doc)) = (self.merge_info(), c.loaded.previews.foreign.as_ref()) {
+            if let Some(mi) = self.merge_info() {
                 let region = hdr_paint::visible_region(rect, avail, &frame, [fw_px, fh_px]);
                 let resting = now - self.view_changed_at > 0.4 && !self.detail_pending;
-                if let Some((t, r)) = hdr_paint::peek_detail(ui.ctx(), doc, &mi, settings, region, [fw_px, fh_px], resting) {
+                if let Some((t, r)) = hdr_paint::peek_detail(ui.ctx(), &self.worker, c.loaded.doc(), &mi, settings, region, [fw_px, fh_px], resting) {
                     paint_src_quad(&clipped, t, [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32], &frame, rect, image_tint);
                 }
             }
@@ -7833,35 +8077,31 @@ impl App {
         // Full resolution only from Sigma's base if the image uses it: without it the
         // crop would have to re-render the whole image with our own processing – for seconds
         // under the session lock while the finished base waits for it. Until then the
-        // zoomed preview stays (with the small loading spinner). Rendering from the base holds no session lock any
-        // more; is the session locked nevertheless (own pipeline), the last known answer counts, not "base missing".
-        // `region`: a crop (a part of the base computed on its own serves it, `Session::spp_ready_for`); `None`: the
-        // whole image
+        // zoomed preview stays (with the small loading spinner). Which base is installed is a state the engine
+        // delivers with the previews (`Previews::base`), read without reaching into the session. `region`: a crop (a
+        // part of the base computed on its own serves it, `spp_parts`, the rule of `Session::spp_ready_for`); `None`:
+        // the whole image
+        let spp_parts = &self.spp_parts;
+        // what the whole image of these settings needs on top of what is there (`pools::need`, the one estimate); the
+        // browser's interface holds no documents: there a whole image of another format counts as not prepared
+        let whole_need = |c: &Current, settings: &Settings| match c.loaded.previews.foreign {
+            true => engine::doc_query::whole_need(c.loaded.doc(), settings)
+                .unwrap_or_else(|| pools::need::whole_image(pools::need::Way::Bayer { detail: true }, pools::gpu_allowed(), (c.loaded.full_size[0] * c.loaded.full_size[1]) as u64)),
+            false => pools::need::whole_image(pools::need::Way::Merrill, pools::gpu_allowed(), (c.loaded.full_size[0] * c.loaded.full_size[1]) as u64),
+        };
         let detail_ready = |c: &Current, settings: &Settings, region: Option<[usize; 4]>, gave_up: bool| {
-            match &c.loaded.session {
-                None => true,
-                Some(sess) => {
-                    !develop::Session::uses_spp(settings) || gave_up || {
-                        let key = develop::session::spp_key_hash(&settings.spp_key(photo_path));
-                        match sess.try_lock() {
-                            Ok(s) if region.is_some() && !s.has_spp_for(settings) => region.is_some_and(|r| s.spp_ready_for(settings, r)),
-                            Ok(s) => {
-                                let ready = s.has_spp_for(settings);
-                                c.spp_ready_cache.set(Some((key, ready)));
-                                ready
-                            }
-                            Err(_) => c.spp_ready_cache.get().is_some_and(|(k, ready)| k == key && ready),
-                        }
-                    }
-                }
-            }
+            !c.loaded.previews.sigma
+                || !develop::Session::uses_spp(settings)
+                || gave_up
+                || c.loaded.previews.base.fits(develop::session::spp_key_hash(&settings.spp_key(photo_path)))
+                || region.is_some_and(|r| spp_parts.iter().any(|(d, k, at)| *d == c.loaded.doc() && develop::session::window_serves(k, *at, photo_path, settings, c.loaded.full_size, r)))
         };
         let gave_up = self.refine_retries >= 2;
         // Settings rest since …; a whole image for other settings is no longer wanted (never mix old and new settings)
         if self.detail_settings_since.as_ref().is_none_or(|(s, _)| s != settings) {
             self.detail_settings_since = Some((settings.clone(), now));
             // a new settings state: crops and the whole image of the old one compute nothing more
-            self.edit_generation.fetch_add(1, Ordering::SeqCst);
+            self.edit_generation.bump();
         }
         if self.full_job.as_ref().is_some_and(|(s, _, _)| s != settings) {
             self.full_job = None;
@@ -7909,7 +8149,7 @@ impl App {
                 }
                 if let Some((dtex, dr, ds)) = &c.detail {
                     // the last sharp image stays until one of the new settings is there (`sharp_hold`)
-                    if ds == settings || sharp_hold::hold(sharp_hold::enabled(), false, contains(*dr, region), now < self.detail_blocked_until) {
+                    if ds == settings || engine::sharp_hold::hold(engine::sharp_hold::enabled(), false, contains(*dr, region), now < self.detail_blocked_until) {
                         dtex.paint(&clipped, &frame, rect, image_tint, display_scale);
                     }
                 }
@@ -7934,18 +8174,15 @@ impl App {
             let rest_idle = self.weak_rest.idle(now);
             let rest_room = || {
                 // what the whole image needs on top of what is there, plus Sigma's whole base where only parts are
-                let mut need = match &c.loaded.previews.foreign {
-                    Some(doc) => doc.whole_need(settings),
-                    None => pools::need::whole_image(pools::need::Way::Merrill, pools::gpu_allowed(), (fw_px * fh_px) as u64),
-                };
-                if c.loaded.previews.foreign.is_none() && !detail_ready(c, settings, None, gave_up) {
+                let mut need = whole_need(c, settings);
+                if !c.loaded.previews.foreign && !detail_ready(c, settings, None, gave_up) {
                     let way = if settings.spp_key(photo_path).prepared { pools::need::Way::Quattro } else { pools::need::Way::Merrill };
                     let base = pools::need::full_resolution(way, pools::gpu_allowed(), (fw_px * fh_px) as u64);
                     need.ram += base.ram;
                     need.card += base.card;
                 }
                 let quiet = self.loading.is_none() && self.spp_pending.is_none() && self.spp_window_pending.is_none() && self.spp_prefetching.is_none() && !self.rendering;
-                quiet && mem_budget::room(library::platform::info::memory_available_now(), need.ram) && library::platform::memory_pressure() == library::platform::Pressure::Normal && (need.card == 0 || pools::gpu_device::room(need.card))
+                quiet && engine::mem_budget::room(pools::platform::memory_available_now(), need.ram) && pools::platform::memory_pressure() == pools::platform::Pressure::Normal && (need.card == 0 || pools::gpu_device::room(need.card))
             };
             let whole_after_crop = detail_plan::whole_after_crop(&plan, &detail_plan::RestFacts { idle: rest_idle, room: &rest_room });
             if let Some(due) = detail_plan::rest_due_in(&plan, rest_idle) {
@@ -7962,9 +8199,11 @@ impl App {
                     now - self.view_changed_at,
                 ),
                 settings_rest: self.detail_settings_since.as_ref().map_or(0.0, |(_, t)| now - t),
-                tight_while_editing: sharp_hold::enabled(),
-                has_gain_map: c.loaded.previews.foreign.as_ref().is_some_and(|d| d.hdr().is_some()),
-                allow_full: self.tab != Tab::Sensor,
+                tight_while_editing: engine::sharp_hold::enabled(),
+                has_gain_map: c.loaded.facts.as_ref().is_some_and(|d| d.hdr_headroom.is_some()),
+                // the browser's computing core (4 GB address space) computes only crops at full resolution: the whole
+                // image next to the photo's base and preparation ran it out of memory
+                allow_full: self.tab != Tab::Sensor && !pools::platform::memory_is_address_space(),
                 whole_after_crop,
                 settings,
                 hover: hover_s.as_ref(),
@@ -7973,7 +8212,7 @@ impl App {
                 // the reach of the output stages between the base / detail stage and the crop
                 stage: self.stage_facts(c, settings, [fw_px, fh_px]),
                 kept: &kept,
-                half_possible: c.loaded.previews.foreign.as_ref().is_some_and(|d| d.half_possible()),
+                half_possible: c.loaded.previews.foreign && engine::doc_query::half_possible(c.loaded.doc()).unwrap_or(false),
                 view_scale: plan_scale,
                 half: c.detail_half.as_ref().map(|(_, s)| s),
                 detail: c.detail_for(factor).map(|(_, r, s)| detail_plan::Have { region: *r, settings: s }),
@@ -7996,33 +8235,34 @@ impl App {
                 }
                 detail_plan::Request::Later(s) => ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(s)),
                 detail_plan::Request::Half => {
-                    if let Some(doc) = c.loaded.previews.foreign.clone() {
+                    if c.loaded.previews.foreign {
                         self.detail_pending = true;
                         log(&format!("detail {}: half resolution (view {:.0} %, {:?})", c.index, plan_scale * 100.0, plan.class));
-                        let (generation, edit) = (self.open_generation.load(Ordering::SeqCst), jobs::EditStamp::current(&self.edit_generation));
-                        self.worker.send(Job::RenderHalf { index: c.index, foreign: doc, settings: settings.clone(), generation, current: self.open_generation.clone(), edit });
+                        let edit = engine::jobs::EditStamp::current(&self.edit_generation);
+                        let generation = engine::live::Generation::now(&self.open_generation);
+                        self.worker.send(Job::RenderHalf { index: c.index, id: c.loaded.doc(), settings: settings.clone(), generation, edit });
                     }
                 }
                 detail_plan::Request::RestBase => {
                     if !self.weak_rest.base_pending() && self.refine_retries < 2 {
-                        if let Some(session) = c.loaded.session.clone() {
+                        if c.loaded.previews.sigma {
                             let index = c.index;
                             let mode = settings.spp_key(photo_path);
                             log(&format!("detail {index}: whole SPP base for the rest (weak computer on mains power)"));
                             let cancel = self.weak_rest.start();
                             self.weak_rest.base_started(index);
-                            self.worker.send(Job::Spp { index, path: photo_path.to_path_buf(), session: Some(session), mode, cancel, prefetch: true, only: None });
+                            self.worker.send(Job::Spp { index, id: Some(c.loaded.doc()), path: photo_path.to_path_buf(), mode, cancel, prefetch: true, only: None });
                         }
                     }
                 }
                 detail_plan::Request::Region { hover, region, stage } => {
                     self.detail_pending = true;
                     log(&format!("detail {}: crop {region:?} ({:.1} MP, {:?}), stage {stage:?}", c.index, (region[2] * region[3]) as f64 / 1e6, plan.class));
-                    let (generation, edit) = (self.open_generation.load(Ordering::SeqCst), jobs::EditStamp::current(&self.edit_generation));
+                    let (generation, edit) = (self.open_generation.get() as usize, engine::jobs::EditStamp::current(&self.edit_generation));
                     if hover {
                         // hover crops land in `detail_hover` (8 bit, `RegionRendered`), never as wide photo textures
                         let rs = hover_s.clone().unwrap_or_else(|| settings.clone());
-                        self.worker.send(Job::RenderRegion { factor, index: c.index, session: c.loaded.session.clone(), foreign: c.loaded.previews.foreign.clone(), settings: rs, region, generation, current: self.open_generation.clone(), edit, part: None });
+                        self.worker.send(Job::RenderRegion { factor, index: c.index, id: c.loaded.doc(), settings: rs, region, generation: engine::live::Generation::at(generation, self.open_generation.clone()), edit, part: None });
                     } else {
                         // with preserved gamut where possible (`RenderDetailWide`), else the plain crop
                         let part = match stage { detail_plan::Extent::Rect(r) => Some(r), detail_plan::Extent::Whole => None };
@@ -8030,9 +8270,9 @@ impl App {
                     }
                 }
                 detail_plan::Request::Full { nearly_all, quiet } => {
-                    let edit = jobs::EditStamp::current(&self.edit_generation);
+                    let edit = engine::jobs::EditStamp::current(&self.edit_generation);
                     let edit = if quiet { edit.rest(self.weak_rest.start()) } else { edit };
-                    let generation = self.open_generation.load(Ordering::SeqCst);
+                    let generation = self.open_generation.get() as usize;
                     self.full_job = Some((settings.clone(), edit.sent(generation), now));
                     log(&format!(
                         "full resolution {}: whole image requested {}",
@@ -8069,7 +8309,7 @@ impl App {
                     let left_stale = c.detail_left.as_ref().is_none_or(|(_, r, ds)| c.detail_left_scale != factor || *ds != ls || *r != region && !contains(*r, region));
                     if left_stale && !stale && !self.detail_pending && now >= self.detail_blocked_until && now - self.view_changed_at > 0.25 {
                         self.detail_pending = true;
-                        self.worker.send(Job::RenderRegion { factor, index: c.index, session: c.loaded.session.clone(), foreign: c.loaded.previews.foreign.clone(), settings: ls.clone(), region, generation: self.open_generation.load(Ordering::SeqCst), current: self.open_generation.clone(), edit: jobs::EditStamp::current(&self.edit_generation), part: None });
+                        self.worker.send(Job::RenderRegion { factor, index: c.index, id: c.loaded.doc(), settings: ls.clone(), region, generation: engine::live::Generation::now(&self.open_generation), edit: engine::jobs::EditStamp::current(&self.edit_generation), part: None });
                     }
                     let left_detail = c.detail_left.as_ref().filter(|(_, _, ds)| *ds == ls).map(|(t, r, _)| (t.id(), [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32]));
                     self.darkroom.compare.draw(&painter, avail, rect, full_src, &frame, settings, left_detail, tint);
@@ -8087,23 +8327,21 @@ impl App {
             // a zoom finds it sharp (`detail_plan::idle_whole`)
             let plan = detail_plan::plan();
             if let Some(rest) = plan.idle_whole_rest.filter(|_| peek.is_none() && !self.darkroom.active) {
-                let ready = |s: &Settings| match &c.loaded.previews.foreign {
-                    Some(doc) => doc.full_ready(s),
-                    None => detail_ready(c, s, None, gave_up),
+                let ready = |s: &Settings| match c.loaded.previews.foreign {
+                    true => engine::doc_query::full_ready(c.loaded.doc(), s).unwrap_or(false),
+                    false => detail_ready(c, s, None, gave_up),
                 };
                 // room in memory as such (not the pressure veto of work ahead: this is the photo on screen, B1 of 09.12.2026)
                 // what the whole image needs on top of what is prepared (`pools::need`, the one estimate)
-                let need = match &c.loaded.previews.foreign {
-                    Some(doc) => doc.whole_need(settings),
-                    None => pools::need::whole_image(pools::need::Way::Merrill, pools::gpu_allowed(), (fw_px * fh_px) as u64),
-                };
-                let room = || mem_budget::room(library::platform::info::memory_available_now(), need.ram) && library::platform::memory_pressure() != library::platform::Pressure::Critical && (need.card == 0 || pools::gpu_device::room(need.card));
+                let need = whole_need(c, settings);
+                let room = || engine::mem_budget::room(pools::platform::memory_available_now(), need.ram) && pools::platform::memory_pressure() != pools::platform::Pressure::Critical && (need.card == 0 || pools::gpu_device::room(need.card));
                 let facts = detail_plan::IdleFacts {
                     full: [fw_px, fh_px],
                     since_view_change: now - self.view_changed_at,
                     settings_rest: self.detail_settings_since.as_ref().map_or(0.0, |(_, t)| now - t),
-                    allow_full: self.tab != Tab::Sensor,
-                    has_gain_map: c.loaded.previews.foreign.as_ref().is_some_and(|d| d.hdr().is_some()),
+                    // (the browser: see the planner above)
+                    allow_full: self.tab != Tab::Sensor && !pools::platform::memory_is_address_space(),
+                    has_gain_map: c.loaded.facts.as_ref().is_some_and(|d| d.hdr_headroom.is_some()),
                     hovering: self.hover_shown().is_some_and(|(h, _)| h != settings),
                     settings,
                     whole: c.detail.as_ref().map(|(_, r, s)| detail_plan::Have { region: *r, settings: s }),
@@ -8116,8 +8354,8 @@ impl App {
                     room: &room,
                 };
                 if detail_plan::idle_whole(&plan, &facts) {
-                    let edit = jobs::EditStamp::current(&self.edit_generation);
-                    let generation = self.open_generation.load(Ordering::SeqCst);
+                    let edit = engine::jobs::EditStamp::current(&self.edit_generation);
+                    let generation = self.open_generation.get() as usize;
                     self.full_job = Some((settings.clone(), edit.sent(generation), now));
                     log(&format!("full resolution {}: whole image prepared while fitted (view resting)", c.index));
                     self.worker.send(detail_job(c, settings, None, 1, generation, self.open_generation.clone(), edit, None));
@@ -8158,7 +8396,7 @@ impl App {
             }
         }
         // Sensor view (Bayer/X-Trans): overlays, mosaic, demosaic crop, values at the pointer
-        if self.tab == Tab::Sensor && c.loaded.previews.foreign.is_some() && self.sensor_raw.ready() && !self.show_camera_jpeg && !self.show_before {
+        if self.tab == Tab::Sensor && c.loaded.facts.is_some() && self.sensor_raw.ready() && !self.show_camera_jpeg && !self.show_before {
             let vis = rect.intersect(avail);
             let to_src = |p: egui::Pos2| {
                 let u = (p - rect.min) / rect.size();
@@ -8193,7 +8431,7 @@ impl App {
                 ui.ctx().data_mut(|d| d.remove_temp::<f64>(resp.id.with("sensor-pixel-tip").with("tipp-start")));
             }
         }
-        if self.tab == Tab::Sensor && c.loaded.previews.foreign.is_some() && !self.show_camera_jpeg && !self.show_before {
+        if self.tab == Tab::Sensor && c.loaded.facts.is_some() && !self.show_camera_jpeg && !self.show_before {
             let vis = rect.intersect(avail);
             let sensor_z = self.sensor_raw.zoom_image();
             let wanted = if self.sensor_raw.ready() && self.sensor_raw.an.contains(&sensor_raw::Overlay::Mosaic) && sensor_z < 3.99 { Some(8.0) } else if self.sensor_raw.ready() && sensor_z < 0.99 { Some(1.0) } else { None };
@@ -8248,7 +8486,7 @@ impl App {
                     let (x0, y0) = ((p[0] - r2).max(0.0).floor(), (p[1] - r2).max(0.0).floor());
                     let (x1, y1) = ((p[0] + r2).min(fw_px as f32).ceil(), (p[1] + r2).min(fh_px as f32).ceil());
                     let region = darkroom_loupe::source_region([x0,y0,x1,y1],[fw_px,fh_px]);
-                    self.worker.send(detail_job(c, settings, Some(region), 1, self.open_generation.load(Ordering::SeqCst), self.open_generation.clone(), jobs::EditStamp::current(&self.edit_generation), None));
+                    self.worker.send(detail_job(c, settings, Some(region), 1, self.open_generation.get() as usize, self.open_generation.clone(), engine::jobs::EditStamp::current(&self.edit_generation), None));
                 }
                 if ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
                     self.loupe_moved_at = now;
@@ -8281,8 +8519,10 @@ impl App {
         // 1.7: the info bar at the top left in the photo (info_bar.rs)
         self.info_bar_at = Some((rect, avail));
 
-        // the photo is shown: the loading spinner fades out
-        quiet_spinner(&mut self.quiet_spinners[0], ui.ctx(), &painter, rect.intersect(avail), false, None, now);
+        // the photo is shown: the loading spinner fades out – unless the picture for the current settings is still being
+        // computed (a slider change whose render takes long: nothing computes long without a sign, user 12.12.2026)
+        let edit_pending = self.rendering || self.preparing;
+        quiet_spinner(&mut self.quiet_spinners[0], ui.ctx(), &painter, rect.intersect(avail), edit_pending, None, now);
         // Full resolution still loading: a small, quiet spinner at the bottom left of the photo ([`spinner_spot`]) –
         // only after a longer wait (`work_step::show_after`),
         // faded in and out (the image getting sharper is the actual signal; short loads show nothing)
@@ -8300,7 +8540,7 @@ impl App {
             }
             // Test hook GRAINEO_SPINNER_TEST=1 (only with GRAINEO_DATA_DIR): the spinner on very light, mid-grey and
             // very dark patches and at its place on the image, for screenshots of its visibility and place
-            if crate::env::var_os("GRAINEO_SPINNER_TEST").is_some() && crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
+            if engine::env::var_os("GRAINEO_SPINNER_TEST").is_some() && engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
                 for (i, g) in [250u8, 128, 8].into_iter().enumerate() {
                     let c = area.left_top() + egui::vec2(18.0 + 40.0 * (i as f32 + 1.0), 18.0);
                     painter.rect_filled(egui::Rect::from_center_size(c, egui::vec2(36.0, 36.0)), 0.0, crate::lr::gray(g));
@@ -8373,47 +8613,44 @@ impl App {
             self.wb_picker = true;
             photo_modes::activated(photo_modes::Mode::WhiteBalance);
         }
-        let (wb_index, wb_doc) = (c.index, c.loaded.previews.foreign.clone());
+        let (wb_index, wb_doc) = (c.index, c.loaded.facts.clone());
         // test aid: the stand-in pointer of GRAINEO_ONIMAGE_TEST (W mode screenshots)
         let wb_test = self.wb_picker.then(|| on_image::test_pointer(rect)).flatten();
         if let Some(pos) = wb_test.or(resp.hover_pos()).filter(|p| rect.contains(*p) && self.crop_mode.is_none() && !(foreign_press && self.wb_picker)) {
             let u = (pos - rect.min) / rect.size();
-            let p = &c.loaded.previews.sensor;
-            if let Some((px, py)) = shown.pixel(pos, p.lin.width, p.lin.height) {
+            // the sensor preview's size (its pixels stay in the engine: the sample is measured there, `Job::WbProbe`)
+            let [sw, sh] = c.loaded.previews.sensor_size;
+            if let Some((px, py)) = (sw > 0).then(|| shown.pixel(pos, sw, sh)).flatten() {
                 self.readout = Some([u.x, u.y]);
                 if self.wb_picker {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
                     let index = c.index;
                     let s = &self.entries[index].settings;
-                    let lv = wb_picker::levels(&c.loaded);
                     self.wb_pick.follow(index);
                     let side = self.wb_pick.side();
-                    let lin = &p.lin;
-                    let sample = wb_picker::sample(&|x, y| lin.pixel(x, y), lin.width, lin.height, px, py, side, &lv);
                     // ⇧: this spot together with the samples taken before (⇧-click)
                     let shift = ui.input(|i| i.modifiers.shift);
-                    let mut all = if shift { self.wb_pick.taken.clone() } else { Vec::new() };
-                    all.push(sample.mean);
-                    let mean = wb_picker::combine(&all).unwrap_or(sample.mean);
-                    let outcome = if sample.verdict.usable() { wb_picker::outcome(&c.loaded, s, mean) } else { wb_picker::Outcome::None };
-                    let probe = wb_picker::Probe { sample, outcome, samples: all.len() };
-                    if crate::env::var_os("GRAINEO_LOG").is_some() && resp.clicked() {
-                        eprintln!("wb picker: preview {px},{py} of {}x{}, side {side}, {:?} → {:?}", lin.width, lin.height, probe.sample, probe.outcome);
+                    let request = engine::wb_probe::Request { at: [px, py], side, levels: wb_picker::levels(&c.loaded), taken: self.wb_pick.taken.clone(), shift, white_balance: s.white_balance.clone(), color_mode: s.color_mode.clone() };
+                    let key = wb_picker::Key { doc: c.loaded.doc(), stand: c.loaded.previews.stand, request };
+                    if let Some(job) = self.wb_pick.ask(&key, index) {
+                        self.worker.send(job);
                     }
-                    // the loupe: magnified image around the pointer with the sampled square and what a click sets
+                    if resp.clicked() {
+                        // applied once this spot is measured (now when it is, else when its answer arrives)
+                        self.wb_pick.click(key);
+                        wb_picker::apply_click(&mut self.wb_pick, &c.loaded, index, &mut self.entries[index].settings);
+                    }
+                    // the loupe: magnified image around the pointer with the sampled square and what a click sets (the
+                    // newest measurement of this photo; it follows the pointer within a frame or two)
                     // each preview pixel is one flat block: all four corners sample the texel's middle (sharp, no smoothing)
-                    wb_loupe = Some(wb_picker::paint_loupe(&painter, avail, pos, (px, py), (lin.width, lin.height), shown.axes(), side, &probe, |lp, r, x, y| {
-                        let uv = egui::pos2((x as f32 + 0.5) / lin.width as f32, (y as f32 + 0.5) / lin.height as f32);
-                        let mut mesh = egui::Mesh::with_texture(tex_id);
-                        mesh.add_rect_with_uv(r, egui::Rect::from_min_max(uv, uv), Color32::WHITE);
-                        lp.add(egui::Shape::mesh(mesh));
-                    }));
-                    if resp.clicked() && probe.sample.verdict.usable() && probe.outcome != wb_picker::Outcome::None {
-                        history::hint(index, history::Hint::white_balance_picker());
-                        wb_picker::apply(&probe.outcome, &mut self.entries[index].settings);
-                        // the mode stays on, as C does (wheel or drag fine-tune right after); a ⇧-click later adds
-                        // one more sample to the mean, a plain click starts over from this one
-                        self.wb_pick.taken = all;
+                    if let Some(answer) = self.wb_pick.shown(c.loaded.doc()) {
+                        let probe = wb_picker::Probe { sample: answer.sample, outcome: wb_picker::outcome(&c.loaded, &answer), samples: answer.samples };
+                        wb_loupe = Some(wb_picker::paint_loupe(&painter, avail, pos, (px, py), (sw, sh), shown.axes(), side, &probe, |lp, r, x, y| {
+                            let uv = egui::pos2((x as f32 + 0.5) / sw as f32, (y as f32 + 0.5) / sh as f32);
+                            let mut mesh = egui::Mesh::with_texture(tex_id);
+                            mesh.add_rect_with_uv(r, egui::Rect::from_min_max(uv, uv), Color32::WHITE);
+                            lp.add(egui::Shape::mesh(mesh));
+                        }));
                     }
                 }
             }
@@ -8431,7 +8668,7 @@ impl App {
             let s = &mut self.entries[index].settings;
             let crop = Frame::from_settings(s, fw, fh, cam);
             // a crop showing the margins of its correction ("Whole") keeps them (crop_bounds.rs)
-            let (c2, a2) = crop_bounds::constrain(Frame { angle, ..crop }, crop_bounds::shows_margins(&crop)).to_settings();
+            let (c2, a2) = crop_bounds::constrain(Frame { angle, ..crop }, crop_bounds::bounds(&crop, crop_bounds::shows_margins(&crop), false)).to_settings();
             s.crop = c2;
             s.crop_angle = a2;
             self.upright_msg = Some((crate::trf!("Begradigt: {a2}°", a2 = format!("{:+.2}", a2).de_comma()), ui.input(|i| i.time)));
@@ -8452,7 +8689,7 @@ impl App {
             badge(&painter, avail, text, None);
             // white balance on the photo (wb_adjust.rs): wheel and drag change the temperature, after W again the tint
             let pointer = wb_test.or(resp.hover_pos().or(resp.interact_pointer_pos())).filter(|p| rect.contains(*p) && avail.contains(*p) && !foreign_press);
-            wb_adjust::photo_mode(ui, &resp, &painter, avail, pointer, wb_loupe, wb_adjust::Kind::of(wb_doc.as_deref()), wb_index, &mut self.entries[wb_index].settings);
+            wb_adjust::photo_mode(ui, &resp, &painter, avail, pointer, wb_loupe, wb_adjust::Kind::of(wb_doc.as_ref()), wb_index, &mut self.entries[wb_index].settings);
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.wb_picker = false;
             }
@@ -8484,14 +8721,14 @@ impl App {
             tone_eq_ui::photo_mode(ui, &resp, &painter, avail, index, pointer, at, alive, &mut self.entries[index].settings);
             // colours on the photo (C, color_adjust.rs)
             let real = resp.hover_pos().or(resp.interact_pointer_pos()).filter(|p| plain && !foreign_press && rect.contains(*p) && avail.contains(*p));
-            let foreign_photo = self.current.as_ref().is_some_and(|c| c.loaded.previews.foreign.is_some());
+            let foreign_photo = self.current.as_ref().is_some_and(|c| c.loaded.facts.is_some());
             let e = &mut self.entries[index];
             color_adjust::photo_mode(ui, &resp, &painter, avail, &shown, index, (e.image, e.copy.as_deref()), real, alive, foreign_photo, &mut e.settings);
         }
         if self.crop_mode.is_none() && !self.compare && !self.show_before && !self.show_camera_jpeg && !self.measure && !self.wb_picker {
             let index=self.current.as_ref().unwrap().index;
             masks_ui::overlay(ui,&resp,&painter,rect,&frame,[fw_px as f32,fh_px as f32],&mut self.entries[index].settings.local,index);
-            { let st = &mut self.entries[index].settings; retouch_ui::overlay(ui,&resp,&painter,rect,&frame,[fw_px as f32,fh_px as f32],&mut st.spots,&mut st.red_eyes,index); remove_ui::overlay(ui,&resp,&painter,rect,&frame,[fw_px as f32,fh_px as f32],&mut st.removals,index); }
+            { let view = crate::photo_copy::view_of(self.entries[index].image, self.entries[index].copy.as_deref()); let st = &mut self.entries[index].settings; retouch_ui::overlay(ui,&resp,&painter,rect,&frame,[fw_px as f32,fh_px as f32],&mut st.spots,&mut st.red_eyes,index,view); remove_ui::overlay(ui,&resp,&painter,rect,&frame,[fw_px as f32,fh_px as f32],&mut st.removals,index); }
             if let Some(mi) = self.merge_info() { hdr_paint::overlay(ui,&resp,&painter,rect,&frame,[fw_px as f32,fh_px as f32],&mi,avail); }
         }
         // Navigator: the whole photo small at the bottom right while it is larger than the view (navigator.rs)
@@ -8574,16 +8811,17 @@ impl App {
         }
         let Some(c) = &self.current else { return };
 
-        let foreign = c.loaded.previews.foreign.clone();
+        let facts = c.loaded.facts.clone();
+        let doc_id = c.loaded.doc();
+        let lens_report = c.loaded.lens_report.clone();
         let wb_shot = c.loaded.cal.wb_name.clone();
-        let wb_names: Vec<String> = c.loaded.cal.wb_presets.iter().map(|p| p.name.clone()).collect();
+        let wb_names: Vec<String> = c.loaded.cal.wb_presets.clone();
         let index = c.index;
         let uses_spp = develop::Session::uses_spp(&self.entries[index].settings);
         // Sigma's sharpening needs the detail image of the SPP base (Merrill only)
         let sigma_sharp_ok = uses_spp && !c.loaded.cal.is_prepared();
-        let auto_src = (c.loaded.previews.clone(), c.loaded.cal.clone());
         // compact "Auto" in the headers of white balance and tone curve: the function of the auto row (run_auto)
-        let (wb_auto_tip, curve_auto_tip) = (self.auto_tip(hist_block::Auto::WhiteBalance), self.auto_tip(hist_block::Auto::Curve));
+        let (wb_auto_tip, curve_auto_tip) = (self.auto_tip(engine::auto::Auto::WhiteBalance), self.auto_tip(engine::auto::Auto::Curve));
         let binning_cal = c.loaded.cal.clone();
         let camera = c.loaded.cal.camera.clone();
         let long_edge = c.loaded.full_size[0].max(c.loaded.full_size[1]) as f32;
@@ -8597,13 +8835,10 @@ impl App {
             None
         };
         // camera and lens for the lens assignment (own profiles); none for finished images (JPEG, HEIC …)
-        let lens_ident = match &foreign {
+        let lens_ident = match &facts {
             Some(doc) if doc.finished => None,
-            Some(doc) => {
-                let (maker, model, lens) = doc.lens_identity();
-                Some(lens_assign::Identity::new(maker, model, lens))
-            }
-            None => Some(lens_assign::Identity::foveon(&c.loaded.cal.camera, &lens_path)),
+            Some(doc) => Some(engine::lens_identity::Identity::new(doc.maker.clone(), doc.model.clone(), doc.lens.clone())),
+            None => Some(engine::lens_identity::Identity::foveon(&c.loaded.cal.camera, &lens_path)),
         };
         let s = &mut self.entries[index].settings;
         if let Some((region, dx)) = hist_drag {
@@ -8619,7 +8854,7 @@ impl App {
             }
         }
         // the neutral values of this photo's sliders and resets (finished images: without noise reduction)
-        let d = crate::camera_defaults::neutral(foreign.as_ref().is_some_and(|f| f.finished));
+        let d = crate::camera_defaults::neutral(facts.as_ref().is_some_and(|f| f.finished));
         if s.view != View::Developed {
             ui.colored_label(Color32::YELLOW, crate::tr("Sensoransicht aktiv – Regler wirken erst wieder in der Entwicklung."));
             if ui.button(crate::tr("Zur Entwicklung")).clicked() {
@@ -8648,26 +8883,28 @@ impl App {
         tray.add(crate::favorites::TITLE, |ui, cx: &mut EditPass| {
             let this = &mut *cx.app;
             let s = &mut this.entries[index].settings;
-            crate::favorites::section(ui, s, foreign.as_deref());
+            crate::favorites::section(ui, s, facts.as_ref());
             // other cameras: the note about the initial values below it (it moves with it)
-            if foreign.is_some() {
+            if facts.is_some() {
                 raw_app::lightroom_hint(ui, s);
             }
         });
         // 1.7 (reordered tray): white balance, tone, presence; no category bands (sections move freely)
-        if let Some(doc) = &foreign {
+        if let Some(doc) = &facts {
             // Non-Sigma RAW: own sections (Lightroom-compatible sliders)
             tray.add("Weißabgleich", |ui, cx: &mut EditPass| {
                 let EditPass { app: this, auto } = cx;
                 let s = &mut this.entries[index].settings;
                 if raw_app::white_balance(ui, s, doc, &mut this.wb_picker, wb_auto_tip.clone()) {
-                    *auto = Some(hist_block::Auto::WhiteBalance);
+                    *auto = Some(engine::auto::Auto::WhiteBalance);
                 }
             });
             tray.add("Tonwert", |ui, cx: &mut EditPass| {
                 let this = &mut *cx.app;
                 let s = &mut this.entries[index].settings;
-                raw_app::tone(ui, s, doc);
+                if raw_app::tone(ui, s, doc) {
+                    this.run_auto_task(engine::auto::AutoTask::Tone);
+                }
             });
             tray.add("Präsenz", |ui, cx: &mut EditPass| {
                 let this = &mut *cx.app;
@@ -8687,7 +8924,7 @@ impl App {
                 let was = bp.off(Section::WhiteBalance);
                 let mut off = was;
                 let wb_summary = format!("{} · {}", signed2(s.wb_temp), signed2(s.wb_tint));
-                let wb_head = crate::sections::Section::new("Weißabgleich").changed(wb_changed).switch(&mut off).auto(hist_block::Auto::WhiteBalance, wb_auto_tip.clone()).show(ui, |ui| {
+                let wb_head = crate::sections::Section::new("Weißabgleich").changed(wb_changed).switch(&mut off).auto(engine::auto::Auto::WhiteBalance, wb_auto_tip.clone()).show(ui, |ui| {
                     let label = |n: &str| -> &'static str { match n {
                         "Auto" => crate::tr("Automatisch"),
                         "AutoLSP" => crate::tr("Automatisch (natürlich)"),
@@ -8744,7 +8981,7 @@ impl App {
                 });
                 let reset_wb = wb_head.reset;
                 if wb_head.action {
-                    *auto = Some(hist_block::Auto::WhiteBalance);
+                    *auto = Some(engine::auto::Auto::WhiteBalance);
                 }
                 section_switched(s, &mut bp, Section::WhiteBalance, was, off);
                 this.wb_picker = wb_picker;
@@ -8770,7 +9007,7 @@ impl App {
                 // Tone: "Automatisch" in the header (fixed place)
                 let was = bp.off(Section::Tone);
                 let mut off = was;
-                let tone_head = crate::sections::Section::new("Tonwert").changed(tone_changed).switch(&mut off).auto(hist_block::Auto::Tone, crate::sections::api::auto_tip(hist_block::Auto::Tone, "Tonwert automatisch")).show(ui, |ui| {
+                let tone_head = crate::sections::Section::new("Tonwert").changed(tone_changed).switch(&mut off).auto(engine::auto::Auto::Tone, crate::sections::api::auto_tip(engine::auto::Auto::Tone, "Tonwert automatisch")).show(ui, |ui| {
                     // With film, the film curve replaces Sigma's tone curve: contrast, highlights, shadows have no effect
                     // (the register dims them, slider_registry.rs)
                     for id in ["tone.exposure", "tone.contrast", "tone.highlights", "tone.shadows", "tone.fill_light"] {
@@ -8780,9 +9017,6 @@ impl App {
                     hdr_output_ui::section(ui, s, develop::HdrOutput::default_on());
                 });
                 let reset_tone = tone_head.reset;
-                if tone_head.action {
-                    auto_tone(&auto_src.0, &auto_src.1, s);
-                }
                 section_switched(s, &mut bp, Section::Tone, was, off);
                 if reset_tone {
                     s.exposure = d.exposure;
@@ -8794,6 +9028,10 @@ impl App {
                     s.hdr = d.hdr;
                 }
                 s.bypass = bp;
+                // "Automatisch": measured by the engine on the photo's previews (`Job::Auto`), as ⌘U
+                if tone_head.action {
+                    this.run_auto_task(engine::auto::AutoTask::Tone);
+                }
             });
             tray.add("Präsenz", |ui, cx: &mut EditPass| {
                 let this = &mut *cx.app;
@@ -8839,8 +9077,8 @@ impl App {
             let curve_changed = !s.tone_curve.is_identity() || s.tone_curve != d.tone_curve;
             let mut ch = this.curve_channel;
             let out_hist = this.current.as_ref().and_then(|c| c.out_hist.as_ref());
-            let curve_acted = !bp.curve;
-            let curve_head = crate::sections::Section::new("Gradationskurve").default_open(crate::env::var_os("GRAINEO_CURVE_OPEN").is_some()).changed(curve_changed).switch(&mut bp.curve).auto(hist_block::Auto::Curve, curve_auto_tip).show(ui, |ui| {
+            let mut curve_task: Option<bool> = None;
+            let curve_head = crate::sections::Section::new("Gradationskurve").default_open(engine::env::var_os("GRAINEO_CURVE_OPEN").is_some()).changed(curve_changed).switch(&mut bp.curve).auto(engine::auto::Auto::Curve, curve_auto_tip).show(ui, |ui| {
                 // R1: the label in the row of the segments
                 lr::labeled_segmented(ui, "Kanal", &mut ch, &[(0, "RGB"), (1, "Rot"), (2, "Grün"), (3, "Blau")], lr::SegRow { fill: true, ..lr::SegRow::DEFAULT });
                 ui.add_space(4.0);
@@ -8853,20 +9091,14 @@ impl App {
                         let b = lr::secondary_button(ui, None, "Auto (RGB)");
                         lr::tip_key(ui, &b, crate::tr("Je Kanal, gleicht Farbstiche aus"), "curve_auto_rgb");
                         // test aid (own data folder only): GRAINEO_CURVE_AUTO=brightness|rgb clicks the button once
-                        let hook = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_CURVE_AUTO").ok());
+                        let hook = engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var("GRAINEO_CURVE_AUTO").ok());
                         static AUTO_HOOK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                         let hook = hook.filter(|_| out_hist.is_some() && !AUTO_HOOK.swap(true, Ordering::Relaxed));
-                        if let Some(h) = out_hist {
-                            if hook.as_deref() == Some("rgb") {
-                                curve_auto::per_channel(&mut s.tone_curve, h, curve_acted);
-                            } else if hook.is_some() {
-                                curve_auto::brightness(&mut s.tone_curve, h, curve_acted);
-                            }
-                            if a.clicked() && curve_auto::brightness(&mut s.tone_curve, h, curve_acted) {
-                                ch = 0;
-                            }
-                            if b.clicked() {
-                                curve_auto::per_channel(&mut s.tone_curve, h, curve_acted);
+                        if out_hist.is_some() {
+                            if hook.as_deref() == Some("rgb") || b.clicked() {
+                                curve_task = Some(true);
+                            } else if hook.is_some() || a.clicked() {
+                                curve_task = Some(false);
                             }
                         }
                     });
@@ -8875,18 +9107,22 @@ impl App {
             let reset_curve = curve_head.reset;
             this.curve_channel = ch;
             if curve_head.action {
-                *auto = Some(hist_block::Auto::Curve);
+                *auto = Some(engine::auto::Auto::Curve);
             }
             if reset_curve {
                 s.tone_curve = d.tone_curve.clone();
             }
             s.bypass = bp;
+            // the curve's auto buttons run in the engine like the auto row (`Job::Auto`), one press = one ⌘Z
+            if let Some(rgb) = curve_task {
+                this.run_auto_task(engine::auto::AutoTask::Curve { rgb });
+            }
         });
 
         // Blown highlights (formerly "Farbstiche"): Sigma's neutral highlights, highlight colour and detail; the
         // reconstruction of other RAWs. Collapsed by default; not for finished images (nothing to reconstruct).
-        let recovery = foreign.as_ref().is_some_and(|doc| raw_app::recovery_available(doc));
-        if foreign.is_none() || recovery {
+        let recovery = facts.as_ref().is_some_and(|doc| doc.recovery_available());
+        if facts.is_none() || recovery {
             tray.add("Ausgebrannte Lichter", |ui, cx: &mut EditPass| {
                 let this = &mut *cx.app;
                 let s = &mut this.entries[index].settings;
@@ -8899,9 +9135,9 @@ impl App {
                 || s.raw.highlight_recovery != dr.highlight_recovery;
             let was = bp.off(Section::Highlights);
             let mut off = was;
-            let reset_casts = crate::sections::Section::new("Ausgebrannte Lichter").default_open(crate::env::var_os("GRAINEO_CASTS_OPEN").is_some()).changed(casts_changed).switch(&mut off).show(ui, |ui| {
+            let reset_casts = crate::sections::Section::new("Ausgebrannte Lichter").default_open(engine::env::var_os("GRAINEO_CASTS_OPEN").is_some()).changed(casts_changed).switch(&mut off).show(ui, |ui| {
                 if recovery {
-                    raw_app::recovery(ui, s, foreign.as_ref().is_some_and(|doc| doc.info.sensor == raw::Sensor::Linear));
+                    raw_app::recovery(ui, s, facts.as_ref().is_some_and(|doc| doc.sensor == raw::Sensor::Linear));
                 } else {
                     slider_registry::draw(ui, "highlights.neutralize", s, None);
                     crate::highlight_ui::sliders(ui, s, &lens_path);
@@ -8932,7 +9168,7 @@ impl App {
                     let smooth = develop::process::smooth_mixer(s);
                     if color_band::show(ui, &mut s.hsl, &mut s.hsl_width, smooth, &mut tab, index) {
                         // touched in 1.8: a process-2 edit takes the soft ranges (process.rs)
-                        develop::process::mixer_touched(s, foreign.is_some());
+                        develop::process::mixer_touched(s, facts.is_some());
                     }
                 }).reset;
                 this.hsl_tab = tab;
@@ -8958,7 +9194,7 @@ impl App {
                 harmony_ui::section(ui, s, index, &mut bp.harmony);
                 s.bypass = bp;
             });
-        } else if foreign.is_some() {
+        } else if facts.is_some() {
             // Black & white mix of other cameras: a section of its own since 1.7, as with Sigma
             tray.add("S/W-Mischung", |ui, cx: &mut EditPass| {
                 let this = &mut *cx.app;
@@ -9024,13 +9260,13 @@ impl App {
                 crate::grading_ui::body(ui, s, &d, index);
                 if crate::grading_ui::circle_view() {
                     lr::subheading(ui, "Alle Bereiche");
-                    slider_registry::draw(ui, "color_grading.balance", s, foreign.as_deref());
+                    slider_registry::draw(ui, "color_grading.balance", s, facts.as_ref());
                     crate::process_ui::grade_transition(ui, s);
                     if develop::process::modern(s) {
                         crate::process_ui::grade_fine_saturation(ui, &mut s.grade_fine);
                     }
                 } else {
-                    slider_registry::draw(ui, "color_grading.balance", s, foreign.as_deref());
+                    slider_registry::draw(ui, "color_grading.balance", s, facts.as_ref());
                     // process 2 only: brilliance and saturation per tonal range, transition of the masks (develop::color_balance)
                     if develop::process::modern(s) {
                         crate::process_ui::grade_fine(ui, &mut s.grade_fine);
@@ -9057,12 +9293,12 @@ impl App {
             let fx_changed = s.fade != 0.0 || s.vignette != 0.0 || s.grain_amount != 0.0 || crate::glow_ui::glow_changed(s);
             let reset_fx = crate::sections::Section::new("Effekte").changed(fx_changed).switch(&mut bp.effects).show(ui, |ui| {
                 // a single slider: no group of its own (R1), so it stands above the groups
-                slider_registry::draw(ui, "effects.fade", s, foreign.as_deref());
+                slider_registry::draw(ui, "effects.fade", s, facts.as_ref());
                 // the groups each with a switch of their own (user 03.12.2026), shown when the group is adjusted or off
                 let vignette_changed = s.vignette != 0.0 || s.vignette_mid != d.vignette_mid;
                 let (reset_vignette, _) = lr::subheading_switch(ui, "Vignette", vignette_changed, &mut bp.vignette, |ui| {
-                    slider_registry::draw(ui, "effects.vignette", s, foreign.as_deref());
-                    slider_registry::draw(ui, "effects.vignette_mid", s, foreign.as_deref());
+                    slider_registry::draw(ui, "effects.vignette", s, facts.as_ref());
+                    slider_registry::draw(ui, "effects.vignette_mid", s, facts.as_ref());
                 });
                 if reset_vignette {
                     s.vignette = 0.0;
@@ -9071,7 +9307,7 @@ impl App {
                 let grain_changed = s.grain_amount != 0.0 || s.grain_size != d.grain_size || s.grain_rough != d.grain_rough;
                 let (reset_grain, _) = lr::subheading_switch(ui, "Korn", grain_changed, &mut bp.grain, |ui| {
                     for id in ["effects.grain", "effects.grain_size", "effects.grain_rough"] {
-                        slider_registry::draw(ui, id, s, foreign.as_deref());
+                        slider_registry::draw(ui, id, s, facts.as_ref());
                     }
                 });
                 if reset_grain {
@@ -9106,8 +9342,8 @@ impl App {
         // classic channel mixer: choose an output channel, shares of the three layers in %.
         // Off by default (mainly for infrared conversions), can be enabled
         // under Preferences → Develop; an image with a mix always shows it so that it can be reset.
-        let layers_visible = { let s = &self.entries[index].settings; prefs::layer_mixer_on() || s.layer_matrix.is_some() || crate::env::var_os("GRAINEO_LAYERS_OPEN").is_some() };
-        if !monochrome && foreign.is_none() && layers_visible {
+        let layers_visible = { let s = &self.entries[index].settings; prefs::layer_mixer_on() || s.layer_matrix.is_some() || engine::env::var_os("GRAINEO_LAYERS_OPEN").is_some() };
+        if !monochrome && facts.is_none() && layers_visible {
             tray.add("Schichtmischer", |ui, cx: &mut EditPass| {
                 let this = &mut *cx.app;
                 let s = &mut this.entries[index].settings;
@@ -9116,7 +9352,7 @@ impl App {
             let layers_changed = s.layer_matrix.is_some();
             let row_id = egui::Id::unique("schichtmischer-ausgabe");
             let mut row: usize = ui.ctx().data(|dm| dm.get_temp(row_id)).unwrap_or(0);
-            let reset_layers = crate::sections::Section::new("Schichtmischer").default_open(crate::env::var_os("GRAINEO_LAYERS_OPEN").is_some()).changed(layers_changed).switch(&mut bp.layers).show(ui, |ui| {
+            let reset_layers = crate::sections::Section::new("Schichtmischer").default_open(engine::env::var_os("GRAINEO_LAYERS_OPEN").is_some()).changed(layers_changed).switch(&mut bp.layers).show(ui, |ui| {
                 ui.add_space(2.0);
                 let mut sel = layers::PRESETS.iter().position(|(_, m)| *m == s.layer_matrix).unwrap_or(usize::MAX);
                 if lr::choice(ui, "Vorgabe", &mut sel, &[(0, crate::tr("Kamera")), (1, crate::tr("Identität")), (2, "IR NRG"), (3, "R↔B")], "") {
@@ -9167,9 +9403,9 @@ impl App {
                 || s.raw.lens != d.raw.lens || s.raw.lens_distortion != d.raw.lens_distortion || s.raw.lens_vignette != d.raw.lens_vignette || s.raw.lens_ca != d.raw.lens_ca || s.raw.lens_image != d.raw.lens_image || s.raw.lens_profile != d.raw.lens_profile
                 || s.raw.lens_manual_distortion != d.raw.lens_manual_distortion || s.raw.lens_manual_ca_red != d.raw.lens_manual_ca_red || s.raw.lens_manual_ca_blue != d.raw.lens_manual_ca_blue;
             let mut lens_off = s.bypass.lens;
-            let reset_lens = crate::sections::Section::new("Objektivkorrekturen").default_open(crate::env::var_os("GRAINEO_LENS_OPEN").is_some()).changed(lens_changed || fringe_changed).switch(&mut lens_off).show(ui, |ui| {
-                if let Some(doc) = &foreign {
-                    raw_app::lens(ui, s, doc, lens_ident.as_ref());
+            let reset_lens = crate::sections::Section::new("Objektivkorrekturen").default_open(engine::env::var_os("GRAINEO_LENS_OPEN").is_some()).changed(lens_changed || fringe_changed).switch(&mut lens_off).show(ui, |ui| {
+                if let Some(f) = &facts {
+                    raw_app::lens(ui, s, f, lens_report.as_ref(), lens_ident.as_ref());
                 } else {
                     use develop::lens::CaMode;
                     // Sigma: the same layout (lens, profile line, switch, fine adjustment folded)
@@ -9250,7 +9486,7 @@ impl App {
                     s.defringe_purple_amount = d.defringe_purple_amount;
                     s.defringe_purple_hue = d.defringe_purple_hue;
                 }
-                slider_registry::draw(ui, "lens.defringe_purple", s, foreign.as_deref());
+                slider_registry::draw(ui, "lens.defringe_purple", s, facts.as_ref());
                 ui.add_enabled_ui(s.defringe_purple_amount > 0.0, |ui| {
                     lr::hue_range(ui, "Farbton", &mut s.defringe_purple_hue, d.defringe_purple_hue, develop::defringe::MIN_SPAN, purple, "Welche Farbtöne als violetter Saum gelten");
                 });
@@ -9259,7 +9495,7 @@ impl App {
                     s.defringe_green_hue = d.defringe_green_hue;
                 }
                 ui.push_id("defringe-green", |ui| {
-                    slider_registry::draw(ui, "lens.defringe_green", s, foreign.as_deref());
+                    slider_registry::draw(ui, "lens.defringe_green", s, facts.as_ref());
                     ui.add_enabled_ui(s.defringe_green_amount > 0.0, |ui| {
                         lr::hue_range(ui, "Farbton", &mut s.defringe_green_hue, d.defringe_green_hue, develop::defringe::MIN_SPAN, green, "Welche Farbtöne als grüner Saum gelten");
                     });
@@ -9294,7 +9530,7 @@ impl App {
             let this = &mut *cx.app;
             let s = &mut this.entries[index].settings;
             use develop::settings::Section;
-            let raw_nr = foreign.as_ref().map(|doc| doc.noise_possible());
+            let raw_nr = facts.as_ref().map(|doc| doc.noise_possible);
             let sharpen_changed = s.sharpening_differs(&d) || s.clarity != d.clarity || s.raw.texture != d.raw.texture;
             let was = s.bypass.off(Section::Sharpening);
             let mut off = was;
@@ -9304,11 +9540,12 @@ impl App {
                 long_edge,
                 sigma: raw_nr.is_none(),
                 texture: raw_nr.is_some(),
-                iso: match foreign.as_ref() {
-                    Some(doc) => doc.info.exif.iso.map(|v| v as f32),
+                iso: match facts.as_ref() {
+                    Some(doc) => doc.iso.map(|v| v as f32),
                     None => Some(binning_cal.iso as f32),
                 },
-                layers: foreign.as_ref().and_then(|doc| doc.known_profile(&doc.preview)).map(|p| p.sigma[1]),
+                // as known now (a finished image's noise model follows a noise reduction); the browser: from the opening
+                layers: facts.as_ref().and_then(|doc| engine::doc_query::noise_layers(doc_id).unwrap_or(doc.noise_layers)),
                 // the noise points are dragged as the sliders of the section "Rauschen" are: not while it is off or locked
                 noise_off: s.bypass.off(Section::Noise),
                 nr_locked: match raw_nr {
@@ -9323,7 +9560,7 @@ impl App {
                     crate::detail_graph::show(ui, s, &graph_photo);
                 }
                 if !curve || crate::detail_graph::show_sliders() {
-                    raw_app::clarity_texture(ui, s, foreign.as_deref());
+                    raw_app::clarity_texture(ui, s, facts.as_ref());
                 }
                 let sharp_row = ui.add_enabled_ui(sigma_sharp_ok, |ui| {
                     if raw_nr.is_some() {
@@ -9340,7 +9577,7 @@ impl App {
                 // 1.8 (user 02.12.2026): the graph is the control of clarity, texture and the amount of sharpening; their
                 // sliders only on request (menu ⋮ "Regler zusätzlich zeigen")
                 if !curve || crate::detail_graph::show_sliders() {
-                    slider_registry::draw(ui, "sharpening.amount", s, foreign.as_deref());
+                    slider_registry::draw(ui, "sharpening.amount", s, facts.as_ref());
                 }
                 // the extras of the sharpening in a fold, closed by default; close under the sharpening slider and with
                 // air below, so it reads as part of "Sharpening" and not as the head of "Lens Blur" (user 10.12.2026)
@@ -9368,10 +9605,10 @@ impl App {
             let this = &mut *cx.app;
             let s = &mut this.entries[index].settings;
             use develop::settings::Section;
-            let raw_nr = foreign.as_ref().map(|doc| doc.noise_possible());
+            let raw_nr = facts.as_ref().map(|doc| doc.noise_possible);
             let nr_changed = s.denoise != d.denoise || s.detail_fine != d.detail_fine || s.detail_structure != d.detail_structure || s.nr_luma != d.nr_luma || s.nr_chroma != d.nr_chroma || s.quattro_detail != d.quattro_detail || s.binning != binning_default
                 || s.raw.nr_luma != d.raw.nr_luma || s.raw.nr_luma_detail != d.raw.nr_luma_detail || s.raw.nr_color != d.raw.nr_color || s.raw.nr_color_detail != d.raw.nr_color_detail || s.raw.false_color != d.raw.false_color || s.raw.ai_denoise != d.raw.ai_denoise
-                || s.noise_brake != d.noise_brake;
+                || s.raw.foveon_noise != d.raw.foveon_noise || s.noise_brake != d.noise_brake;
             let was = s.bypass.off(Section::Noise);
             let mut off = was;
             let reset_nr = crate::sections::Section::new("Rauschen").changed(nr_changed).switch(&mut off).show(ui, |ui| {
@@ -9379,8 +9616,8 @@ impl App {
                     // marker of the path for the test matrix (test_matrix.rs; recorded only there)
                     lr::remember_section("Rauschminderung");
                     // finished images: no noise reduction of their own (already developed data), only the noise brake
-                    if possible || !foreign.as_ref().is_some_and(|doc| doc.finished) {
-                        raw_app::noise(ui, s, possible, foreign.as_ref().is_some_and(|d| d.info.sensor == raw::Sensor::XTrans), foreign.as_deref());
+                    if possible || !facts.as_ref().is_some_and(|doc| doc.finished) {
+                        raw_app::noise(ui, s, possible, facts.as_ref().is_some_and(|d| d.xtrans()), facts.as_ref());
                     }
                 } else {
                     // Sigma's "noise reduction" is also Sigma's detail level (base and detail layer,
@@ -9398,11 +9635,26 @@ impl App {
                     let locked = binning_ui::noise_sliders_locked(&binning_cal, &lens_path);
                     // Classic below ISO 400: no adjustable noise reduction in the processing (greyed out, with the reason)
                     let classic_low = binning_ui::classic_noise_locked(binning_cal.model, binning_cal.iso);
-                    let sliders = ui.add_enabled_ui(s.denoise && locked.is_none() && !classic_low, |ui| {
-                        slider_registry::draw(ui, "noise.luminance", s, None);
-                        slider_registry::draw(ui, "noise.color", s, None);
+                    // method: Sigma's sliders ("Standard") or the extended reduction (foveon_noise_ui.rs); in colour only
+                    let calibrated = develop::foveon_noise_model::for_photo(&lens_path);
+                    let extended = !s.monochrome && s.denoise && calibrated.is_some() && crate::foveon_noise_ui::mode(ui, s);
+                    let low_iso = calibrated.is_some_and(|(_, iso)| iso <= develop::foveon_wavelet::LOW_ISO);
+                    let sliders = ui.add_enabled_ui(s.denoise && (extended || (locked.is_none() && !classic_low)), |ui| {
+                        if extended {
+                            let r = ui.add_enabled_ui(!low_iso, |ui| {
+                                slider_registry::draw(ui, "noise.foveon_luma", s, None);
+                                slider_registry::draw(ui, "noise.foveon_color", s, None);
+                            });
+                            if low_iso {
+                                let r = ui.interact(r.response.rect, ui.id().with("foveon-noise-low"), egui::Sense::hover());
+                                lr::hover_tip(ui, &r, crate::tr("Bis ISO 200 bleibt das Foto wie bei Klassisch"));
+                            }
+                        } else {
+                            slider_registry::draw(ui, "noise.luminance", s, None);
+                            slider_registry::draw(ui, "noise.color", s, None);
+                        }
                     });
-                    if locked.is_some() || classic_low {
+                    if !extended && (locked.is_some() || classic_low) {
                         let r = ui.interact(sliders.response.rect, ui.id().with("nr-locked"), egui::Sense::hover());
                         let tip = match locked {
                             Some(lock) if !classic_low => binning_ui::noise_locked_tip(lock, s.nr_luma != 0.5 || s.nr_chroma != 0.5),
@@ -9414,13 +9666,16 @@ impl App {
                     binning_ui::detail_slider(ui, &binning_cal, &lens_path, s);
                     // Quattro at high ISO: binning per photo (binning_ui.rs)
                     binning_ui::switch(ui, &binning_cal, s);
-                    // neural denoising after Sigma's noise reduction (ai_denoise_ui.rs)
-                    crate::ai_denoise_ui::section_sigma(ui, s, &lens_path);
+                    // neural denoising after Sigma's noise reduction (ai_denoise_ui.rs); not with the extended reduction
+                    // (the two exclude each other, see `Settings::spp_key_class`)
+                    if !extended {
+                        crate::ai_denoise_ui::section_sigma(ui, s, &lens_path);
+                    }
                 }
                 // Noise brake as the last row (1.7, formerly under Shadows): it acts only when brightening (Sigma: Fill
-                // Light; other cameras: exposure, shadows or whites, rawdev::render::brake_active), dimmed until then
-                let (lifted, hint) = if foreign.is_some() {
-                    (s.exposure > 0.0 || s.shadow > 0.0 || s.raw.whites > 0.0, "Wie stark Rauschen beim Aufhellen mitwächst.")
+                // Light; other cameras: exposure, shadows, whites or Fill Light, rawdev::render::brake_active), dimmed until then
+                let (lifted, hint) = if facts.is_some() {
+                    (s.exposure > 0.0 || s.shadow > 0.0 || s.raw.whites > 0.0 || s.fill_light > 0.0, "Wie stark Rauschen beim Aufhellen mitwächst.")
                 } else {
                     (s.fill_light > 0.0, "")
                 };
@@ -9441,6 +9696,8 @@ impl App {
                 s.raw.nr_color_detail = d.raw.nr_color_detail;
                 s.raw.false_color = d.raw.false_color;
                 s.raw.ai_denoise = d.raw.ai_denoise;
+                s.raw.foveon_noise = d.raw.foveon_noise;
+                s.raw.foveon_noise_kept = d.raw.foveon_noise_kept;
                 s.noise_brake = d.noise_brake;
             }
         });
@@ -9482,8 +9739,8 @@ impl App {
                     let (w, h) = (p[0].abs_diff(q[0]).max(2), p[1].abs_diff(q[1]).max(2));
                     self.measure_rect = Some((index, [x, y, w, h]));
                     self.measure_start = None;
-                    if let Some(session) = c.loaded.session.clone() {
-                        self.worker.send(Job::Stats { index, session, rect: [x, y, w, h] });
+                    if c.loaded.previews.sigma {
+                        self.worker.send(Job::Stats { index, id: c.loaded.doc(), rect: [x, y, w, h] });
                     }
                 }
             }
@@ -9503,14 +9760,14 @@ impl App {
     fn toolbar_has_hdr(&self) -> bool {
         self.current.as_ref().is_some_and(|c| {
             let s = &self.entries[c.index].settings;
-            c.loaded.previews.foreign.as_ref().is_some_and(|d| s.hdr.effective(rawdev::export::hdr_auto(d), s.film.is_active()).is_some())
+            c.loaded.facts.as_ref().is_some_and(|d| s.hdr.effective(d.hdr_auto(), s.film.is_active()).is_some())
         })
     }
 
     /// The window can show HDR (EDR display and float surface).
     fn hdr_edr(&self) -> bool {
         // GRAINEO_EDR=0: behave as without an HDR display (screenshots of the overlay)
-        self.display.hdr_possible == Some(true) && photo_display::float_surface() && crate::env::var("GRAINEO_EDR").as_deref() != Ok("0")
+        self.display.hdr_possible == Some(true) && photo_display::float_surface() && engine::env::var("GRAINEO_EDR").as_deref() != Ok("0")
     }
 
     /// Sun button / shortcut: on an HDR display normal ↔ glowing, otherwise the overlay "Leuchtende Bereiche".
@@ -9522,8 +9779,8 @@ impl App {
         }
     }
 
-    fn toolbar_flag(&mut self, flag: sidecar::Flag, wanted: sidecar::Flag) {
-        let f = if flag == wanted { sidecar::Flag::None } else { wanted };
+    fn toolbar_flag(&mut self, flag: engine::meta::Flag, wanted: engine::meta::Flag) {
+        let f = if flag == wanted { engine::meta::Flag::None } else { wanted };
         self.rate(rating::Change::Flag(f.as_i8()), false);
     }
 
@@ -9532,8 +9789,8 @@ impl App {
         use toolbar_plan::Group;
         let resp = lr::more_button(ui);
         // test aid (own data folder only): GRAINEO_TOOLBAR_MORE=<s> opens this menu after s seconds (screenshots)
-        let test_open = crate::env::var_os("GRAINEO_DATA_DIR").is_some()
-            && crate::env::var("GRAINEO_TOOLBAR_MORE").ok().and_then(|v| v.parse::<f64>().ok()).is_some_and(|s| ui.input(|i| i.time) >= s);
+        let test_open = engine::env::var_os("GRAINEO_DATA_DIR").is_some()
+            && engine::env::var("GRAINEO_TOOLBAR_MORE").ok().and_then(|v| v.parse::<f64>().ok()).is_some_and(|s| ui.input(|i| i.time) >= s);
         // room above the button inside the window: a taller menu scrolls inside
         let max_height = resp.rect.top() - ui.ctx().content_rect().top() - 24.0;
         egui::Popup::menu(&resp).align(egui::RectAlign::TOP_START).open_memory(test_open.then_some(egui::containers::SetOpenCommand::Bool(true))).show(|ui| {
@@ -9547,11 +9804,11 @@ impl App {
             for g in hidden {
                 match g {
                     Group::Flag => {
-                        if item(ui, Some(lr::Icon::CheckCircle), None, crate::tr("Als Auswahl markieren"), &key("pick"), meta.flag == sidecar::Flag::Pick) {
-                            self.toolbar_flag(meta.flag, sidecar::Flag::Pick);
+                        if item(ui, Some(lr::Icon::CheckCircle), None, crate::tr("Als Auswahl markieren"), &key("pick"), meta.flag == engine::meta::Flag::Pick) {
+                            self.toolbar_flag(meta.flag, engine::meta::Flag::Pick);
                         }
-                        if item(ui, Some(lr::Icon::XCircle), None, crate::tr("Als abgelehnt markieren"), &key("reject"), meta.flag == sidecar::Flag::Reject) {
-                            self.toolbar_flag(meta.flag, sidecar::Flag::Reject);
+                        if item(ui, Some(lr::Icon::XCircle), None, crate::tr("Als abgelehnt markieren"), &key("reject"), meta.flag == engine::meta::Flag::Reject) {
+                            self.toolbar_flag(meta.flag, engine::meta::Flag::Reject);
                         }
                         // one switch per kind of rating (issue #9)
                         for k in auto_advance::Kind::ALL {
@@ -9737,7 +9994,7 @@ impl App {
         let (ow, oh) = crop.oriented();
         // the view: the whole rectified image (with "show margins" the bounding box of the corrected photo)
         let full_view = Frame::full_settings(s, fw, fh, c.loaded.cal.orientation);
-        let view_f = self.guides_ui.view_frame(full_view);
+        let view_f = self.crop_view_frame(s, [fw, fh], c.loaded.cal.orientation);
         // uprighted image ↔ screen (the whole image is fit, rotated back by the fine angle: the frame stays level)
         let view_rect = ViewTransform::new(rect.center(), crop.angle);
         let scr0 = |p: [f32; 2]| {
@@ -9770,8 +10027,11 @@ impl App {
         }
         painter.add(egui::Shape::mesh(mesh));
         let guide_view = guides_ui::View { scr: &scr, src: &src };
-        if self.guides_ui.shows_margins(&full_view) {
-            let area = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(|u| scr(view_f.to_ori(u)));
+        // grey outside the photo: the margins of a correction, a view grown for a crop over the edge, and during a ⌘-drag
+        // the part of the frame beyond the view (the view stays as it was until the release; crop_bounds.rs)
+        if self.guides_ui.shows_margins(&full_view) || view_f != full_view || !crop.inside() {
+            let reach = crop_bounds::view(view_f, &crop);
+            let area = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(|u| scr(reach.to_ori(u)));
             self.guides_ui.paint_margins(painter, &guide_view, &full_view, area);
         }
         let at = |u: [f32; 2]| scr(crop.to_ori(u));
@@ -9818,9 +10078,9 @@ impl App {
         };
         // Lines tool: an end point or corner of a guide lying on the frame wins over the frame's grip (crop_bounds.rs)
         let guides_tool = self.geo_tool == align::GeoTool::Guides;
-        let (guide_busy, quad_mode, guides_now) = (self.guides_ui.dragging(), self.guides_ui.quad_mode(), s.perspective_guides.clone());
+        let (guide_busy, guides_now) = (self.guides_ui.dragging(), s.perspective_guides.clone());
         let frame_grip = |p: egui::Pos2| -> Option<[f32; 2]> {
-            if guides_tool && (guide_busy || guides_ui::grip_at(quad_mode, &guide_view, &full_view, &guides_now, p)) {
+            if guides_tool && (guide_busy || guides_ui::grip_at(&guide_view, &full_view, &guides_now, p)) {
                 return None;
             }
             grip(p)
@@ -9856,9 +10116,11 @@ impl App {
             let frame_owns = self.crop_drag.is_some() || press_on_frame || (hovered_grip.is_some() && !resp.dragged());
             let guides = s.perspective_guides.clone();
             let cam = c.loaded.cal.orientation;
-            let lin = &c.loaded.previews.developed.lin;
+            let doc = c.loaded.doc();
             let seg_base = Frame::full(fw, fh, geometry::quarters(s, cam));
-            let new = self.guides_ui.overlay(ui, resp, frame_owns, painter, rect, &guide_view, &full_view, &guides, tex, [fw, fh], index, || develop::upright::detect(lin, &seg_base));
+            // edges of the developed preview, found by the engine (`Job::Edges`); snapping starts once they are there
+            let worker = &self.worker;
+            let new = self.guides_ui.overlay(ui, resp, frame_owns, painter, rect, &guide_view, &full_view, &guides, tex, [fw, fh], index, || worker.send(engine::jobs::Job::Edges { index, id: doc, base: seg_base }));
             if let Some(g) = new {
                 self.set_guides(g);
             }
@@ -9871,7 +10133,9 @@ impl App {
         // or dragging; with ⌘ held also without the tool selected. On the handles
         // of the frame, moving/resizing still applies.
         let cmd = ui.input(|i| i.modifiers.command);
-        let near_handle = hovered_grip.is_some();
+        // a press on a grip stays the grip's while the pointer leaves it (⌘ at a grip: over the edge, crop_bounds.rs)
+        let pressed_on_grip = ui.input(|i| i.pointer.any_down().then(|| i.pointer.press_origin()).flatten()).and_then(frame_grip).is_some();
+        let near_handle = hovered_grip.is_some() || pressed_on_grip;
         if !guides_tool && (self.straighten_from.is_some() || ((self.straighten || cmd) && self.crop_drag.is_none() && !near_handle)) {
             let text = if self.straighten_from.is_some() {
                 crate::tr("Zweiten Punkt anklicken (oder Maustaste loslassen) · Esc verwirft")
@@ -9910,7 +10174,7 @@ impl App {
                 if done && long {
                     // The angle is the slope of the line in the undistorted image (where the frame is unrotated)
                     let angle = align::line_angles(a, b);
-                    let next = crop_bounds::constrain(Frame { angle, ..crop }, self.guides_ui.whole);
+                    let next = crop_bounds::constrain(Frame { angle, ..crop }, crop_bounds::bounds(&crop, self.guides_ui.whole, false));
                     let (c2, a2) = next.to_settings();
                     let s = &mut self.entries[index].settings;
                     s.crop = c2;
@@ -9984,7 +10248,9 @@ impl App {
             CropDrag::Rotate { .. } => {}
         }
         let q = src(p);
-        let whole = self.guides_ui.whole;
+        // ⌘ (Ctrl) at a grip: over the edge of the photo; a crop already over it keeps its area (crop_bounds.rs)
+        let beyond = matches!(drag, CropDrag::Resize { .. }) && ui.input(|i| i.modifiers.command);
+        let bounds = crop_bounds::bounds(&drag.start(), self.guides_ui.whole, beyond);
         // ⌥ while resizing loosens a fixed ratio for this drag (the chosen format stays)
         let loose = matches!(drag, CropDrag::Resize { .. }) && ui.input(|i| i.modifiers.alt);
         let aspect = if loose { None } else { self.crop_aspect }.or_else(|| match drag {
@@ -10001,7 +10267,7 @@ impl App {
         }
         let next = match drag {
             // moving never changes size or format: up to the real edge of the image, then along it
-            CropDrag::Move { start, from } => crop_bounds::moved(start, start.cx + q[0] - from[0], start.cy + q[1] - from[1], whole),
+            CropDrag::Move { start, from } => crop_bounds::moved(start, start.cx + q[0] - from[0], start.cy + q[1] - from[1], bounds),
             CropDrag::Rotate { start, from, center } => {
                 // on screen around the centre of the frame: dragging clockwise rotates the image clockwise
                 let center = egui::pos2(center[0], center[1]);
@@ -10034,6 +10300,7 @@ impl App {
                         w = h * r;
                     }
                 }
+                crop_bounds::limit_area(&start, [sx, sy], &mut w, &mut h);
                 // new centre in the local frame, back to the source image
                 let cxl = if sx != 0.0 { fx + sx * w / 2.0 } else { 0.0 };
                 let cyl = if sy != 0.0 { fy + sy * h / 2.0 } else { 0.0 };
@@ -10042,11 +10309,12 @@ impl App {
                 Frame { cx: center[0], cy: center[1], w, h, ..start }
             }
         };
-        // "Whole" (margins part of the result): the frame may cover the whole corrected image, else only the photo
+        // "Whole" (margins part of the result): the frame may cover the whole corrected image, with ⌘ more, else only
+        // the photo
         let next = match drag {
             CropDrag::Move { .. } => next,
-            CropDrag::Resize { .. } => crop_bounds::constrain_resize(next, whole, aspect.is_some()),
-            CropDrag::Rotate { .. } => crop_bounds::constrain(next, whole),
+            CropDrag::Resize { .. } => crop_bounds::constrain_resize(next, bounds, aspect.is_some()),
+            CropDrag::Rotate { .. } => crop_bounds::constrain(next, bounds),
         };
         let (crop, angle) = next.to_settings();
         let s = &mut self.entries[index].settings;
@@ -10169,37 +10437,14 @@ impl App {
         // the crop turns with it (see `library_turn::turn_settings`)
         library_turn::turn_settings(&mut self.entries[i].settings, clockwise);
         let e = &self.entries[i];
-        self.develop_turn.record(e.image, before, browse::settings_fp(&e.settings), if clockwise { 1 } else { 3 });
+        self.develop_turn.record(e.image, before, engine::fingerprint::settings_fp(&e.settings), if clockwise { 1 } else { 3 });
     }
 
     /// Upright the open photo in `mode` (buttons of the Align tool, "Persp." of the auto row under the histogram):
     /// lines found in the developed preview set angle and perspective. Returns the feedback, also shown under the
     /// buttons, and whether it was set.
-    pub(crate) fn upright_current(&mut self, mode: develop::upright::Mode, now: f64) -> Option<(String, bool)> {
-        let c = self.current.as_ref()?;
-        let (index, [fw, fh]) = (c.index, c.loaded.full_size);
-        let cam = c.loaded.cal.orientation;
-        self.straighten = false;
-        let s = &self.entries[index].settings;
-        let base = Frame { angle: s.crop_angle, ..Frame::full_settings(s, fw, fh, cam) };
-        let t = std::time::Instant::now();
-        let segs = develop::upright::detect(&c.loaded.previews.developed.lin, &base);
-        let r = develop::upright::solve(&segs, &base, mode);
-        let ms = t.elapsed().as_secs_f64() * 1e3;
-        eprintln!("upright {mode:?}: {} lines, {ms:.0} ms → {r:?}", segs.len());
-        let (text, set) = match r {
-            Ok(u) => {
-                let s = &mut self.entries[index].settings;
-                // the automatic result replaces guide lines (they would otherwise override it)
-                s.perspective_guides = Default::default();
-                geometry::set_transform(s, u.angle, u.pv, u.ph, fw, fh, cam);
-                self.persp_grid_until = now + 1.2;
-                (upright_text(u.angle, u.pv, u.ph, u.lines), true)
-            }
-            Err(e) => (e.to_string(), false),
-        };
-        self.upright_msg = Some((text.clone(), now));
-        Some((text, set))
+    pub(crate) fn upright_current(&mut self, mode: develop::upright::Mode) {
+        self.run_auto_task(engine::auto::AutoTask::Upright(mode));
     }
 
     /// Set the aspect ratio and adapt the crop to it (centre stays).
@@ -10212,7 +10457,7 @@ impl App {
         let f = Frame::from_settings(&self.entries[i].settings, fw, fh, cam);
         let area = f.w * f.h;
         let w = (area * r).sqrt();
-        let f = crop_bounds::constrain(Frame { w, h: w / r, ..f }, self.guides_ui.whole);
+        let f = crop_bounds::constrain(Frame { w, h: w / r, ..f }, crop_bounds::bounds(&f, self.guides_ui.whole, false));
         let (crop, angle) = f.to_settings();
         self.entries[i].settings.crop = crop;
         self.entries[i].settings.crop_angle = angle;
@@ -10240,7 +10485,7 @@ impl App {
         let plan = self.film_previews.plan(index, &path, key, requested, fill, now);
         for (modes, background) in [(plan.front, false), (plan.back, true)] {
             if !modes.is_empty() {
-                self.worker.send(Job::FilmThumbs { index, previews: c.loaded.previews.clone(), cal: c.loaded.cal.clone(), settings: settings.clone(), key, modes, valid: self.film_previews.valid(), background });
+                self.worker.send(Job::FilmThumbs { index, id: c.loaded.doc(), settings: settings.clone(), modes, latest: engine::live::Latest::new(key, self.film_previews.valid()), background });
             }
         }
         if plan.busy || hold {
@@ -10264,9 +10509,13 @@ impl App {
         let mut wide_change: Option<wide_angle_ui::Change> = None;
         let guides_on = !s.perspective_guides.is_off();
         let mut guides_new: Option<develop::guides::Guides> = None;
-        let (mut g_margins, mut g_whole, mut g_quad) = (self.guides_ui.margins, self.guides_ui.whole, self.guides_ui.quad_mode);
+        let (mut g_margins, mut g_whole) = (self.guides_ui.margins, self.guides_ui.whole);
+        // the kind ("Art") is read from the photo's guides, never kept apart (guides_ui::is_quad, issue #28)
+        let mut g_quad = guides_ui::is_quad(&s.perspective_guides);
         let panel_now = ui.input(|i| i.time);
         let g_msg = self.guides_ui.msg.clone().filter(|(_, t)| panel_now - t < 6.0).map(|(m, _)| m);
+        // a hint from the panel itself (a role switch that would make a third line of one direction)
+        let mut g_note: Option<String> = None;
         let mut toggle = false;
         let mut cancel = false;
         let mut aspect: Option<Option<f32>> = None;
@@ -10280,7 +10529,7 @@ impl App {
         let mut persp_changed = false;
         let mut upright: Option<develop::upright::Mode> = None;
         // compact "Auto" of the Perspective tool: the function of the auto row (run_auto), its tooltip
-        let persp_auto_tip = self.auto_tip(hist_block::Auto::Perspective);
+        let persp_auto_tip = self.auto_tip(engine::auto::Auto::Perspective);
         let mut persp_auto = false;
         let straighten = self.straighten;
         let mut straighten_click = false;
@@ -10296,7 +10545,7 @@ impl App {
         let current_aspect = self.crop_aspect;
         let original_on = self.crop_memory.original;
         let reset_hit = lr::panel(ui, |ui| {
-            // Tools as an icon row, like the white balance presets; a click opens it and shows its settings below
+            // 1. the tools as one strip (card of its own); a click opens a tool and shows its settings below
             let tools = [GeoTool::Crop, GeoTool::Align, GeoTool::Perspective, GeoTool::Guides, GeoTool::Wide];
             let items = [
                 (lr::Icon::Crop, crate::tr("Freistellen"), crate::tr("Ausschnitt und Format (R)")),
@@ -10307,27 +10556,34 @@ impl App {
                 (lr::Icon::CornersOut, crate::tr("Weitwinkel"), crate::tr("Weitwinkel-Ausgleich: gedehnte Ränder stauchen")),
             ];
             let selected = active.then(|| tools.iter().position(|t| *t == tool)).flatten();
-            if let Some(i) = lr::icon_grid(ui, "geo-tool", &items, selected, 3) {
+            if let Some(i) = crop_panel_ui::tool_strip(ui, "geo-tool", &items, selected) {
                 open_tool = Some(tools[i]);
             }
-            ui.add_space(4.0);
             if !active {
                 ui.data_mut(|d| d.remove::<GeoTool>(egui::Id::new("geo-tool-shown")));
                 if changed {
                     let f = Frame::from_settings(s, fw, fh, cam);
                     let persp = if guides_on { crate::tr(" · Linien") } else if f.has_perspective() { crate::tr(" · Perspektive") } else { "" };
+                    ui.add_space(lr::ROW_GAP);
                     ui.label(egui::RichText::new(format!("{:.0} × {:.0} px · {}°{persp}", f.w, f.h, format!("{:+.1}", f.angle).de_comma())).small().color(lr::TEXT_DIM()));
                 }
                 return;
             }
+            // 2. the settings of the chosen tool, in groups (card of its own)
+            crate::sections::card::split(ui);
             let settings_top = ui.cursor().top();
-            match tool {
+            // a Ui of its own: the first heading of the card is the first item there (no gap above it)
+            ui.vertical(|ui| match tool {
                 GeoTool::Wide => {
                     wide_change = wide_angle_ui::panel(ui, &mut wide_state, &s.wide_angle, wide_exif, (ow, oh), &mut g_whole);
-                    ui.add_space(4.0);
                 }
                 GeoTool::Crop => {
-                    // Format as one menu row (`crop_format_menu`), landscape/portrait and lock next to it
+                    // the crop: format (landscape/portrait and lock in the same row) and the grid shown inside it
+                    if lr::subheading(ui, crate::tr("Zuschnitt")) {
+                        aspect = Some(None);
+                        original_pick = Some(false);
+                        raster = align::Raster::default();
+                    }
                     let landscape = current_aspect.map_or(original >= 1.0, |a| a >= 1.0);
                     let turn = |r: f32| if landscape || r == 1.0 { r } else { 1.0 / r };
                     let row = crop_format_menu::row(ui, current_aspect, original, original_on);
@@ -10357,26 +10613,19 @@ impl App {
                             }
                         });
                     }
-                    lr::labeled_segmented(ui, "Raster", &mut raster, &align::Raster::ALL, lr::SegRow { pad: 4.0, ..lr::SegRow::DEFAULT });
-                    ui.add_space(4.0);
-                    // Rotating and straightening belong to cropping: angle, draw line, 90° rotation
-                    angle_changed = lr::slider_hint(ui, "Winkel", &mut angle, -45.0..=45.0, 0.0, 0.05, "Winkel in Grad");
-                    ui.horizontal(|ui| {
-                        lr::field_label(ui, crate::tr("Drehen"));
-                        if lr::icon_button(ui, lr::Icon::RotCcw, false) {
-                            rotate90 = Some(false);
-                        }
-                        if lr::icon_button(ui, lr::Icon::RotCw, false) {
-                            rotate90 = Some(true);
-                        }
-                        if lr::icon_button_hint(ui, lr::Icon::Ruler, straighten, crate::tr("Horizont begradigen: Linie entlang einer Kante ziehen")) {
-                            straighten_free = true;
-                        }
-                    });
-                    ui.add_space(6.0);
+                    crop_panel_ui::labeled_menu(ui, "Raster", "crop-raster", &mut raster, &align::Raster::ALL);
+                    // rotating and straightening belong to cropping: angle, 90° turns, draw a line
+                    if lr::subheading(ui, crate::tr("Drehung")) {
+                        angle = 0.0;
+                        angle_changed = true;
+                    }
+                    angle_changed |= lr::slider_hint(ui, "Winkel", &mut angle, -45.0..=45.0, 0.0, 0.05, "Winkel in Grad");
+                    let r = crop_panel_ui::rotate_row(ui, Some(straighten));
+                    rotate90 = r.turn;
+                    straighten_free = r.line;
                 }
                 GeoTool::Align => {
-                    // Draw line: two clicks or drag; next to it automatic upright
+                    // draw a line (two clicks or drag), or straighten automatically
                     use develop::upright::Mode;
                     let items = [
                         (lr::Icon::Ruler, crate::tr("Linie"), crate::tr("Linie am Horizont ziehen")),
@@ -10386,77 +10635,82 @@ impl App {
                     ];
                     // Test hook: GRAINEO_UPRIGHT=auto|level|vertical runs that upright mode once (as its button would)
                     static UPRIGHT_TEST: std::sync::Once = std::sync::Once::new();
-                    if let Ok(m) = crate::env::var("GRAINEO_UPRIGHT") {
+                    if let Ok(m) = engine::env::var("GRAINEO_UPRIGHT") {
                         UPRIGHT_TEST.call_once(|| upright = Some(match m.as_str() { "level" => Mode::Level, "vertical" => Mode::Vertical, _ => Mode::Auto }));
                     }
-                    match lr::icon_grid(ui, "upright", &items, straighten.then_some(0), 4) {
+                    lr::subheading(ui, crate::tr("Aufrichten"));
+                    match crop_panel_ui::tool_strip(ui, "upright", &items, straighten.then_some(0)) {
                         Some(0) => straighten_click = true,
                         Some(1) => upright = Some(Mode::Auto),
                         Some(2) => upright = Some(Mode::Level),
                         Some(3) => upright = Some(Mode::Vertical),
                         _ => {}
                     }
-                    ui.add_space(2.0);
-                    angle_changed = lr::slider_hint(ui, "Winkel", &mut angle, -45.0..=45.0, 0.0, 0.05, "Winkel in Grad");
-                    ui.horizontal(|ui| {
-                        lr::field_label(ui, crate::tr("Drehen"));
-                        if lr::icon_button(ui, lr::Icon::RotCcw, false) {
-                            rotate90 = Some(false);
-                        }
-                        if lr::icon_button(ui, lr::Icon::RotCw, false) {
-                            rotate90 = Some(true);
-                        }
-                    });
-                    // fixed line for the feedback (no jumping)
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 16.0), egui::Sense::hover());
-                    if let Some(m) = &msg {
-                        ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, m, egui::TextStyle::Small.resolve(ui.style()), lr::TEXT_DIM());
+                    if lr::subheading(ui, crate::tr("Drehung")) {
+                        angle = 0.0;
+                        angle_changed = true;
                     }
+                    angle_changed |= lr::slider_hint(ui, "Winkel", &mut angle, -45.0..=45.0, 0.0, 0.05, "Winkel in Grad");
+                    rotate90 = crop_panel_ui::rotate_row(ui, None).turn;
+                    // fixed line for the feedback of the upright buttons at the end of the card (no jumping)
+                    crop_panel_ui::feedback_line(ui, msg.as_deref());
                 }
                 GeoTool::Perspective => {
-                    // no subheading "Perspektive": the selected tool button above already names it, and in a short panel
-                    // (large UI scale, small window) the heading pushed the second slider out of view
-                    // while guide lines decide the perspective, the sliders are locked (they cannot show a full homography)
-                    persp_auto = lr::auto_chip(ui, hist_block::Auto::Perspective, &persp_auto_tip);
+                    // "Auto" at the right end of the group's heading (no row of its own: in a short panel the second
+                    // slider stays in view); while guide lines decide the perspective, the sliders are locked (they
+                    // cannot show a full homography)
+                    let (reset, auto) = lr::subheading_with(ui, crate::tr("Stürzende Linien"), crop_panel_ui::AUTO_W, |ui| crop_panel_ui::auto_in_heading(ui, engine::auto::Auto::Perspective, &persp_auto_tip));
+                    persp_auto = auto;
                     let (hint_v, hint_h) = if guides_on { ("Von Linien bestimmt", "Von Linien bestimmt") } else { ("Perspektive senkrecht: stürzende Linien", "Perspektive waagerecht") };
                     ui.add_enabled_ui(!guides_on, |ui| {
+                        if reset && !guides_on {
+                            (pv, ph) = (0.0, 0.0);
+                            persp_changed = true;
+                        }
                         persp_changed |= lr::slider_hint(ui, "Senkrecht", &mut pv, -1.0..=1.0, 0.0, 0.01, hint_v);
                         persp_changed |= lr::slider_hint(ui, "Waagerecht", &mut ph, -1.0..=1.0, 0.0, 0.01, hint_h);
                     });
-                    ui.add_space(2.0);
                 }
                 GeoTool::Guides => {
                     let g = &s.perspective_guides;
-                    {
-                        let opts = [(false, "Linien"), (true, "Viereck")];
-                        if lr::labeled_segmented(ui, "Art", &mut g_quad, &opts, lr::SegRow { pad: 6.0, ..lr::SegRow::DEFAULT }) {
-                            let mut n = g.clone();
-                            if g_quad {
-                                n.lines.clear();
-                                n.quad = Some(guides_ui::default_quad());
-                            } else {
-                                n.quad = None;
-                            }
-                            guides_new = Some(n);
+                    // the lines (or the quadrilateral) drawn in the photo; resetting the group removes them
+                    let head = if g_quad { crate::tr("Hilfslinien").to_string() } else { crate::trf!("Linien {n}/4", n = g.lines.len()) };
+                    if lr::subheading(ui, &head) && guides_on {
+                        guides_new = Some(develop::guides::Guides::default());
+                    }
+                    let opts = [(false, "Linien"), (true, "Viereck")];
+                    if lr::labeled_segmented(ui, "Art", &mut g_quad, &opts, lr::SegRow { fill: true, ..lr::SegRow::DEFAULT }) {
+                        let mut n = g.clone();
+                        if g_quad {
+                            n.lines.clear();
+                            n.quad = Some(guides_ui::default_quad());
+                        } else {
+                            n.quad = None;
                         }
+                        guides_new = Some(n);
                     }
                     if !g_quad {
-                        lr::subheading(ui, &crate::trf!("Linien {n}/4", n = g.lines.len()));
                         for (k, l) in g.lines.iter().enumerate() {
                             ui.horizontal(|ui| {
                                 let role = match l.role {
                                     develop::guides::Role::Vertical => crate::tr("Senkrecht"),
                                     develop::guides::Role::Horizontal => crate::tr("Waagerecht"),
                                 };
-                                let r = ui.add(egui::Button::new(format!("{}  {}", k + 1, role)).frame(false));
+                                // the name as on the line in the photo (V1, V2, H1, H2: GitHub 30) in the label column,
+                                // the role as a button in the value column
+                                let name = guides_ui::line_name(&g.lines, k);
+                                crop_panel_ui::row_label(ui, &name);
+                                let r = ui.add(egui::Button::new(role).frame(false));
                                 lr::hover_tip(ui, &r, crate::tr("Rolle wechseln"));
                                 if r.clicked() {
-                                    let mut n = g.clone();
-                                    n.lines[k].role = n.lines[k].role.toggled();
-                                    guides_new = Some(n);
+                                    // never a third line of one direction: the hint below the list says why
+                                    match guides_ui::toggled(g, k) {
+                                        Ok(n) => guides_new = Some(n),
+                                        Err(hint) => g_note = Some(hint),
+                                    }
                                 }
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if lr::icon_button_hint(ui, lr::Icon::X, false, crate::tr("Linie entfernen")) {
+                                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), lr::CONTROL_H), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if lr::icon_button_hint(ui, lr::Icon::X, false, &crate::trf!("Linie {name} entfernen", name = name)) {
                                         let mut n = g.clone();
                                         n.lines.remove(k);
                                         guides_new = Some(n);
@@ -10465,7 +10719,16 @@ impl App {
                             });
                         }
                     }
-                    ui.add_space(4.0);
+                    if guides_on {
+                        ui.add_space(lr::ROW_GAP);
+                        if lr::secondary_button(ui, None, crate::tr("Linien löschen")).clicked() {
+                            guides_new = Some(develop::guides::Guides::default());
+                        }
+                    }
+                    // how strongly the lines straighten the photo
+                    if lr::subheading(ui, crate::tr("Korrektur")) && guides_on {
+                        guides_new = Some(develop::guides::Guides { amount: 1.0, aspect: 0.0, ..g.clone() });
+                    }
                     ui.add_enabled_ui(guides_on, |ui| {
                         let mut amount = g.amount as f64 * 100.0;
                         if lr::slider_hint(ui, "Stärke", &mut amount, 0.0..=100.0, 100.0, 1.0, "") {
@@ -10476,32 +10739,32 @@ impl App {
                             guides_new = Some(develop::guides::Guides { aspect: (aspect / 100.0) as f32, ..g.clone() });
                         }
                     });
+                    // what is shown and kept of the straightened photo
+                    if lr::subheading(ui, crate::tr("Ansicht")) {
+                        g_margins = true;
+                        if g_whole {
+                            g_whole = false;
+                            if guides_on {
+                                guides_new = Some(g.clone());
+                            }
+                        }
+                    }
                     lr::switch_label(ui, &mut g_margins, crate::tr("Ränder zeigen"));
                     let opts = [(false, "Größtes Rechteck"), (true, "Ganz")];
-                    if lr::labeled_segmented(ui, "Ausschnitt", &mut g_whole, &opts, lr::SegRow { pad: 6.0, ..lr::SegRow::DEFAULT }) && guides_on {
+                    if lr::labeled_segmented(ui, "Zuschnitt", &mut g_whole, &opts, lr::SegRow { fill: true, ..lr::SegRow::DEFAULT }) && guides_on {
                         guides_new = Some(g.clone());
                     }
-                    if guides_on && lr::secondary_button(ui, None, crate::tr("Linien löschen")).clicked() {
-                        guides_new = Some(develop::guides::Guides::default());
-                    }
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 16.0), egui::Sense::hover());
-                    if let Some(m) = &g_msg {
-                        ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, m, egui::TextStyle::Small.resolve(ui.style()), lr::TEXT_DIM());
-                    }
+                    // fixed line for the feedback at the end of the card (no jumping)
+                    crop_panel_ui::feedback_line(ui, g_msg.as_deref());
                 }
-            }
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                // 1.7: "Fertig" is the main button of this view (the export in the top bar is a plain symbol now),
-                // "Abbrechen" a secondary one; resetting is the symbol in the panel's head
-                let _ = &mut reset;
-                let b = lr::secondary_button(ui, None, "Abbrechen");
-                lr::hover_tip(ui, &b, "Freistellen verwerfen (Esc)");
-                cancel = b.clicked();
-                let b = lr::main_button(ui, "Fertig", true);
-                lr::hover_tip(ui, &b, "Freistellen übernehmen (↩)");
-                toggle = b.clicked();
             });
+            // 3. the footer (card of its own): 1.7: "Fertig" is the main button of this view (the export in the top
+            // bar is a plain symbol now), "Abbrechen" a secondary one; resetting is the symbol in the panel's head
+            let _ = &mut reset;
+            crate::sections::card::split(ui);
+            let foot = crop_panel_ui::footer(ui);
+            cancel = foot.cancel;
+            toggle = foot.done;
             // A short panel (large UI scale, small window) scrolls: when a tool is opened, bring its settings into
             // view, otherwise its lower sliders (e.g. the second perspective slider) stay hidden below the edge
             let shown_id = egui::Id::new("geo-tool-shown");
@@ -10531,7 +10794,9 @@ impl App {
         }
         self.guides_ui.margins = g_margins;
         self.guides_ui.whole = g_whole;
-        self.guides_ui.quad_mode = g_quad;
+        if let Some(note) = g_note {
+            self.guides_ui.msg = Some((note, panel_now));
+        }
         if persp_changed {
             let s = &mut self.entries[index].settings;
             let a = s.crop_angle;
@@ -10550,15 +10815,16 @@ impl App {
             self.straighten_drag = false;
         }
         if let Some(mode) = upright {
-            self.upright_current(mode, now);
+            self.upright_current(mode);
         }
         if persp_auto {
-            self.run_auto(hist_block::Auto::Perspective, now);
+            self.run_auto(engine::auto::Auto::Perspective, now);
         }
         if angle_changed {
             self.persp_grid_until = now + 0.8;
             let s = &self.entries[index].settings;
-            let f = crop_bounds::constrain(Frame { angle: angle as f32, ..Frame::from_settings(s, fw, fh, cam) }, self.guides_ui.whole);
+            let f = Frame::from_settings(s, fw, fh, cam);
+            let f = crop_bounds::constrain(Frame { angle: angle as f32, ..f }, crop_bounds::bounds(&f, self.guides_ui.whole, false));
             let (crop, a) = f.to_settings();
             let s = &mut self.entries[index].settings;
             s.crop = crop;
@@ -10602,8 +10868,8 @@ impl App {
         };
         let index = c.index;
         let path = self.entries[index].path.clone();
-        let Some(session) = c.loaded.session.clone() else {
-            if image_kind::of(&path) == image_kind::ImageKind::Raw {
+        let Some(session_id) = c.loaded.previews.sigma.then(|| c.loaded.doc()) else {
+            if engine::image_kind::of(&path) == engine::image_kind::ImageKind::Raw {
                 self.sensor_raw_sidebar(ui);
             } else {
                 ui.add_space(8.0);
@@ -10638,7 +10904,7 @@ impl App {
                 // seconds after the start (when the photo's own settings have been read)
                 static VIEW_ENV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                 if ui.input(|i| i.time) > 4.0 && !VIEW_ENV.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                    if let Ok(v) = crate::env::var("GRAINEO_SENSOR_VIEW") {
+                    if let Ok(v) = engine::env::var("GRAINEO_SENSOR_VIEW") {
                         s.view = match v.split(',').next().unwrap_or("") {
                             "top" => View::Layer(2),
                             "middle" => View::Layer(1),
@@ -10695,7 +10961,7 @@ impl App {
                 // Test hook for screenshots: GRAINEO_STAGE=<1…7>[d] selects a stage once (d = difference)
                 static STAGE_ENV: std::sync::Once = std::sync::Once::new();
                 STAGE_ENV.call_once(|| {
-                    if let Ok(v) = crate::env::var("GRAINEO_STAGE") {
+                    if let Ok(v) = engine::env::var("GRAINEO_STAGE") {
                         let n: usize = v.trim_end_matches('d').parse().unwrap_or(0);
                         if let Some(&stage) = n.checked_sub(1).and_then(|i| Stage::ALL.get(i)) {
                             s.view = View::Stage { stage, diff: v.ends_with('d'), gain: 3 };
@@ -10836,7 +11102,7 @@ impl App {
                         .color(lr::TEXT_DIM()),
                 );
                 // Test hook: GRAINEO_CAMF=<entry> opens the inspector directly
-                let auto = crate::env::var("GRAINEO_CAMF").ok().filter(|_| this.camf.index.is_none());
+                let auto = engine::env::var("GRAINEO_CAMF").ok().filter(|_| this.camf.index.is_none());
                 if let Some(name) = &auto {
                     this.camf.select(name);
                 }
@@ -10867,7 +11133,7 @@ impl App {
                 }
                 if let Some(dir) = file_dialog::fetch_one("schichten-speichern") {
                     this.layers_status = crate::tr("Wird gespeichert …").into();
-                    this.worker.send(Job::ExportLayers { session: session.clone(), dir, flat_field: this.layers_flat });
+                    this.worker.send(Job::ExportLayers { id: session_id, dir, flat_field: this.layers_flat });
                 }
                 if !this.layers_status.is_empty() {
                     ui.label(egui::RichText::new(crate::menu::i18n::tr_msg(&this.layers_status)).small());
@@ -10884,7 +11150,7 @@ impl App {
         if scope != self.scope {
             self.scope = scope;
             if let Some(f) = app_file("view.txt") {
-                let _ = std::fs::write(f, scope.key());
+                let _ = sysdirs::vfs::write(f, scope.key());
             }
             if let Some(c) = &mut self.current {
                 c.scope_tex = None;
@@ -10899,7 +11165,7 @@ impl App {
 fn app_file(name: &str) -> Option<PathBuf> {
     // same location as the library (test runs: GRAINEO_DATA_DIR)
     let dir = library::data_dir();
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = sysdirs::vfs::create_dir_all(&dir);
     Some(dir.join(name))
 }
 
@@ -10972,6 +11238,15 @@ enum CropDrag {
     Resize { side: [f32; 2], start: Frame },
 }
 
+impl CropDrag {
+    /// The crop when the drag started.
+    fn start(&self) -> Frame {
+        match self {
+            CropDrag::Move { start, .. } | CropDrag::Rotate { start, .. } | CropDrag::Resize { start, .. } => *start,
+        }
+    }
+}
+
 /// Rotate cursor (arc with two arrowheads) at `p`, curved around the frame centre `center`.
 fn rotate_cursor(painter: &egui::Painter, p: egui::Pos2, center: egui::Pos2) {
     // a small curved double arrow (about 16 pt) bulging away from the centre of the frame: a thin light line in a dark
@@ -11010,17 +11285,17 @@ fn rotate_cursor(painter: &egui::Painter, p: egui::Pos2, center: egui::Pos2) {
 /// pinch or scroll gesture) to `n` × 100 % within `s` seconds. While the hook is active, frames slower than 25 ms
 /// are logged ("zoom test frame"). Returns the new zoom and pan when a step is due.
 fn zoom_test_step(zoom: f32, pan: egui::Vec2, one: f32) -> Option<(f32, egui::Vec2)> {
-    type Ramp = (std::time::Instant, f32, f32, f64);
-    type Steps = (std::time::Instant, Vec<(String, f64)>, Option<Ramp>);
+    type Ramp = (sysdirs::clock::Instant, f32, f32, f64);
+    type Steps = (sysdirs::clock::Instant, Vec<(String, f64)>, Option<Ramp>);
     static STEPS: Mutex<Option<Steps>> = Mutex::new(None);
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return None;
     }
-    let spec = crate::env::var("GRAINEO_ZOOM_TEST").ok()?;
+    let spec = engine::env::var("GRAINEO_ZOOM_TEST").ok()?;
     let mut g = STEPS.lock().unwrap();
     let (start, list, ramp) = g.get_or_insert_with(|| {
         let list = spec.split(',').filter_map(|t| t.rsplit_once('@').and_then(|(k, s)| Some((k.trim().to_string(), s.trim().parse().ok()?)))).collect();
-        (std::time::Instant::now(), list, None)
+        (sysdirs::clock::Instant::now(), list, None)
     });
     let t = start.elapsed().as_secs_f64();
     if let Some((r0, from, to, dur)) = *ramp {
@@ -11044,7 +11319,7 @@ fn zoom_test_step(zoom: f32, pan: egui::Vec2, one: f32) -> Option<(f32, egui::Ve
         }
         ["pan", dx, dy] => Some((zoom, pan + egui::vec2(dx.parse().ok()?, dy.parse().ok()?))),
         ["ramp", n, s] => {
-            *ramp = Some((std::time::Instant::now(), zoom, (n.parse::<f32>().ok()? * one).max(1.0), s.parse().ok()?));
+            *ramp = Some((sysdirs::clock::Instant::now(), zoom, (n.parse::<f32>().ok()? * one).max(1.0), s.parse().ok()?));
             None
         }
         [n] => Some(((n.parse::<f32>().ok()? * one).max(1.0), pan)),
@@ -11055,12 +11330,12 @@ fn zoom_test_step(zoom: f32, pan: egui::Vec2, one: f32) -> Option<(f32, egui::Ve
 /// Test hook (with `GRAINEO_ZOOM_TEST`): logs frames slower than 25 ms – gap since the previous frame start and the
 /// share of the app's own frame code (the rest is painting, uploading textures and waiting for the display).
 fn zoom_test_frame(begin: bool, zoom: f32) {
-    type Last = (std::time::Instant, f64);
+    type Last = (sysdirs::clock::Instant, f64);
     static LAST: Mutex<Option<Last>> = Mutex::new(None);
-    if crate::env::var_os("GRAINEO_ZOOM_TEST").is_none() || crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    if engine::env::var_os("GRAINEO_ZOOM_TEST").is_none() || engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return;
     }
-    let now = std::time::Instant::now();
+    let now = sysdirs::clock::Instant::now();
     let mut g = LAST.lock().unwrap();
     if begin {
         if let Some((prev, ui_ms)) = *g {
@@ -11099,17 +11374,17 @@ const WIDE_FULL_MAX_PIXELS: usize = 45_000_000;
 /// The job for the sharp zoomed view: the whole image (`region = None`) or a crop; with preserved gamut where the
 /// photo and its settings have it (and at 100 %: `factor` 1), else the 8-bit jobs.
 /// `part`: only this part of the detail stage of another format (the planner's `detail_plan::Extent::Rect`).
-fn detail_job(c: &Current, settings: &Settings, region: Option<[usize; 4]>, factor: usize, generation: usize, current: Arc<AtomicUsize>, edit: jobs::EditStamp, part: Option<[usize; 4]>) -> Job {
+fn detail_job(c: &Current, settings: &Settings, region: Option<[usize; 4]>, factor: usize, generation: usize, current: engine::live::Counter, edit: engine::jobs::EditStamp, part: Option<[usize; 4]>) -> Job {
     let [fw, fh] = c.loaded.full_size;
-    let (index, session, foreign, settings) = (c.index, c.loaded.session.clone(), c.loaded.previews.foreign.clone(), settings.clone());
+    let (index, id, settings) = (c.index, c.loaded.doc(), settings.clone());
     // HDR on: the 8-bit jobs, whose results get their HDR version from the preview's gain map (`hdr_output_ui::DetailSrc`);
     // the preserved-gamut tiles have none and the zoomed view would lose EDR (the preview does the same, see `wide_job`)
-    let hdr = foreign.as_ref().is_some_and(|d| settings.hdr.effective(rawdev::export::hdr_auto(d), settings.film.is_active()).is_some());
-    let wide = !hdr && photo_display::wide_active() && factor == 1 && jobs::wide_detail_possible(&c.loaded, &settings) && (region.is_some() || fw * fh <= WIDE_FULL_MAX_PIXELS);
+    let hdr = c.loaded.facts.as_ref().is_some_and(|f| settings.hdr.effective(f.hdr_auto(), settings.film.is_active()).is_some());
+    let wide = !hdr && photo_display::wide_active() && factor == 1 && engine::jobs::wide_detail_possible(&c.loaded, &settings) && (region.is_some() || fw * fh <= WIDE_FULL_MAX_PIXELS);
     match region {
-        _ if wide => Job::RenderDetailWide { index, session, foreign, settings, region, generation, current, edit, part },
-        Some(region) => Job::RenderRegion { index, session, foreign, settings, region, factor, generation, current, edit, part },
-        None => Job::RenderFull { index, session, foreign, settings, generation, current, edit },
+        _ if wide => Job::RenderDetailWide { index, id, settings, region, generation: engine::live::Generation::at(generation, current), edit, part },
+        Some(region) => Job::RenderRegion { index, id, settings, region, factor, generation: engine::live::Generation::at(generation, current), edit, part },
+        None => Job::RenderFull { index, id, settings, generation: engine::live::Generation::at(generation, current), edit },
     }
 }
 
@@ -11437,24 +11712,6 @@ fn paint_src_quad_rotated(painter: &egui::Painter, tex: egui::TextureId, src: [f
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// Thumbnail with crop and rotation: first downscale (area average), then sample through the
-/// crop mapping. `rgb` shows the whole sensor image.
-pub(crate) fn frame_thumb(rgb: &[u8], w: usize, h: usize, frame: &Frame, edge: usize) -> ColorImage {
-    let small = downscale_rgb(rgb, w, h, edge * 2);
-    let [sw, sh] = small.size;
-    let k = (edge as f32 / frame.w.max(frame.h)).min(1.0);
-    let (tw, th) = (((frame.w * k).round() as usize).max(1), ((frame.h * k).round() as usize).max(1));
-    let mut pixels = Vec::with_capacity(tw * th);
-    for y in 0..th {
-        for x in 0..tw {
-            let p = frame.to_src([(x as f32 + 0.5) / tw as f32, (y as f32 + 0.5) / th as f32]);
-            let sx = ((p[0] / frame.sw * sw as f32) as usize).min(sw - 1);
-            let sy = ((p[1] / frame.sh * sh as f32) as usize).min(sh - 1);
-            pixels.push(small.pixels[sy * sw + sx]);
-        }
-    }
-    ColorImage::new([tw, th], pixels)
-}
 
 /// Reductions of a render result for the thumbnail and the stored previews (see `App::thumb_from_render`).
 struct ThumbJob {
@@ -11488,14 +11745,15 @@ impl ThumbJob {
     fn run(self) -> ThumbDone {
         let (rgb, w, h) = (&self.rgb, self.width, self.height);
         let view = match (&self.frame, self.store) {
-            (Some(frame), Some((settings, fp, own))) => Some((frame_thumb(rgb, w, h, frame, 1280), settings, fp, own)),
+            (Some(frame), Some((settings, fp, own))) => Some((render_display::color_image(engine::display_render::frame_thumb(rgb, w, h, frame, 1280)), settings, fp, own)),
             _ => None,
         };
         let view_rgb = view.as_ref().filter(|v| v.3).map(|v| color_image_to_rgb(&v.0));
         let thumb = match &self.frame {
-            Some(frame) => frame_thumb(rgb, w, h, frame, 400),
-            None => downscale_rgb(rgb, w, h, 400),
+            Some(frame) => engine::display_render::frame_thumb(rgb, w, h, frame, 400),
+            None => engine::display_render::downscale_rgb(rgb, w, h, 400),
         };
+        let thumb = render_display::color_image(thumb);
         ThumbDone { index: self.index, image: self.image, path: self.path, generation: self.generation, view, view_rgb, thumb }
     }
 }
@@ -11507,28 +11765,6 @@ fn color_image_to_rgb(ci: &ColorImage) -> image::RgbImage {
     image::RgbImage::from_raw(w as u32, h as u32, raw).unwrap_or_default()
 }
 
-/// Downscales an RGB image by area averaging to at most `edge` pixels on the long side.
-fn downscale_rgb(rgb: &[u8], w: usize, h: usize, edge: usize) -> ColorImage {
-    let f = w.max(h).div_ceil(edge).max(1);
-    let (tw, th) = (w / f, h / f);
-    let mut out = Vec::with_capacity(tw * th * 3);
-    for ty in 0..th {
-        for tx in 0..tw {
-            let mut acc = [0u32; 3];
-            for y in ty * f..ty * f + f {
-                for x in tx * f..tx * f + f {
-                    let i = (y * w + x) * 3;
-                    for c in 0..3 {
-                        acc[c] += rgb[i + c] as u32;
-                    }
-                }
-            }
-            let n = (f * f) as u32;
-            out.extend(acc.map(|a| (a / n) as u8));
-        }
-    }
-    ColorImage::from_rgb([tw, th], &out)
-}
 
 /// Subtle badge at the bottom right of the image area, optionally with a progress bar (0…1).
 fn badge(painter: &egui::Painter, area: egui::Rect, text: &str, progress: Option<f32>) -> egui::Rect {
@@ -11581,16 +11817,6 @@ mod badge_tests {
 
 /// Result of the automatic upright for the status: angle, vertical and horizontal perspective in the number format of
 /// the interface language ("-1,4° · senkrecht +0,12 …" in German).
-fn upright_text(angle: f32, pv: f32, ph: f32, lines: usize) -> String {
-    crate::trf!(
-        "{a}° · senkrecht {b} · waagerecht {c} ({d} Linien)",
-        a = format!("{angle:+.1}").de_comma(),
-        b = format!("{pv:+.2}").de_comma(),
-        c = format!("{ph:+.2}").de_comma(),
-        d = lines
-    )
-}
-
 #[cfg(test)]
 mod upright_text_tests {
     use crate::menu::i18n::{locale::TestLanguage, Language};
@@ -11598,27 +11824,17 @@ mod upright_text_tests {
     #[test]
     fn upright_text_uses_the_decimal_mark_of_the_language() {
         let _de = TestLanguage::set(Language::De);
-        let t = super::upright_text(-1.4, 0.12, -0.05, 17);
+        let t = super::show_text(&engine::auto::upright_text(-1.4, 0.12, -0.05, 17));
         assert!(t.starts_with("-1,4°"), "{t}");
         assert!(t.contains("+0,12") && t.contains("-0,05") && t.contains("17"), "{t}");
         assert!(!t.contains("1.4"), "{t}");
         drop(_de);
         let _en = TestLanguage::set(Language::En);
-        let t = super::upright_text(-1.4, 0.12, -0.05, 17);
+        let t = super::show_text(&engine::auto::upright_text(-1.4, 0.12, -0.05, 17));
         assert!(t.starts_with("-1.4°") && t.contains("+0.12"), "{t}");
     }
 }
 
-/// Histogram per channel of the photo as shown (only what the frame keeps: photo_point::ShownPixels).
-pub(crate) fn shown_histogram(px: &photo_point::ShownPixels) -> [Vec<u32>; 3] {
-    let mut h: [Vec<u32>; 3] = std::array::from_fn(|_| vec![0; 256]);
-    px.for_each(|_, p| {
-        h[0][p[0] as usize] += 1;
-        h[1][p[1] as usize] += 1;
-        h[2][p[2] as usize] += 1;
-    });
-    h
-}
 
 fn histogram(ui: &mut egui::Ui, h: &[Vec<u32>; 3], height: f32, sqrt: bool) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
@@ -11662,86 +11878,21 @@ fn contains(outer: [usize; 4], inner: [usize; 4]) -> bool {
     inner[0] >= outer[0] && inner[1] >= outer[1] && inner[0] + inner[2] <= outer[0] + outer[2] && inner[1] + inner[3] <= outer[1] + outer[3]
 }
 
-/// Shorten paths in the log to the file name: "open /Users/x/Photos/a.RAF: …" → "open a.RAF: …".
-/// A path starts at the start of a word with "/", a UNC prefix or a drive ("C:", then a separator); it runs over
-/// single spaces as long as the next word still holds a separator (folders with spaces: "/Users/x/My Photos/a.RAF")
-/// and ends before trailing punctuation, which stays.
-fn shorten_paths(msg: &str) -> String {
-    let is_sep = |c: char| c == '/' || c == '\\';
-    // a path starts at byte `i` of `msg`
-    let starts = |i: usize| -> bool {
-        let before_ok = msg[..i].chars().next_back().is_none_or(|c| c.is_whitespace() || "([\"'=:".contains(c));
-        let rest = &msg[i..];
-        let mut ch = rest.chars();
-        let drive = matches!((ch.next(), ch.next(), ch.next()), (Some(d), Some(':'), Some(s)) if d.is_ascii_alphabetic() && is_sep(s));
-        before_ok && (rest.starts_with('/') || rest.starts_with("\\\\") || drive)
-    };
-    let word_end = |i: usize| msg[i..].find(char::is_whitespace).map_or(msg.len(), |e| i + e);
-    let trim = |t: &str| t.trim_end_matches(|c| ":,;)]\"'".contains(c)).len();
-    let mut out = String::with_capacity(msg.len());
-    let mut i = 0;
-    while i < msg.len() {
-        if !starts(i) {
-            let c = msg[i..].chars().next().expect("inside the text");
-            out.push(c);
-            i += c.len_utf8();
-            continue;
-        }
-        let mut end = word_end(i);
-        // over single spaces while the next word is still part of the path (holds a separator, starts no new path)
-        while trim(&msg[i..end]) == end - i && msg[end..].starts_with(' ') && !msg[end + 1..].starts_with(char::is_whitespace) {
-            let next = end + 1;
-            let next_end = word_end(next);
-            if next_end == next || starts(next) || !msg[next..next_end].contains(is_sep) {
-                break;
-            }
-            end = next_end;
-        }
-        let token = &msg[i..end];
-        let core = &token[..trim(token)];
-        out.push_str(core.rsplit(is_sep).next().unwrap_or(""));
-        out.push_str(&token[core.len()..]);
-        i = end;
-    }
-    out
-}
 
 /// Trace log: with `GRAINEO_LOG` on stderr (complete), additionally in
 /// `~/Library/Logs/graineo/run.log` (recreated at every start, at most ≈ 2 MB) – so that
 /// a hang can be traced afterwards. The file on disk only contains file names,
 /// no folder paths; detailed (full paths) only with `GRAINEO_LOG` or in the test data folder.
-/// Lightroom start values of an image: Upright from Lightroom becomes our own straightening in the same mode
-/// (Lightroom's solution is not read). A virtual copy starts from its own Lightroom settings, if it has any.
-fn resolve_lr_start(loaded: &Loaded, copy: Option<&str>) -> Option<Settings> {
-    let own = copy.and_then(|k| loaded.previews.foreign.as_ref().and_then(|d| rawdev::lightroom::copy_settings(d, k)));
-    let mut lr_s = own.or_else(|| loaded.lr_start.clone())?;
-    if let Some(mode) = std::mem::take(&mut lr_s.raw.upright_from_lr).and_then(|m| match m {
-        1 | 4 => Some(develop::upright::Mode::Auto),
-        2 => Some(develop::upright::Mode::Level),
-        3 => Some(develop::upright::Mode::Vertical),
-        _ => None,
-    }) {
-        let ([fw, fh], cam) = (loaded.full_size, loaded.cal.orientation);
-        let base = Frame { angle: lr_s.crop_angle, ..Frame::full_settings(&lr_s, fw, fh, cam) };
-        let segs = develop::upright::detect(&loaded.previews.developed.lin, &base);
-        match develop::upright::solve(&segs, &base, mode) {
-            Ok(u) => geometry::set_transform(&mut lr_s, u.angle, u.pv, u.ph, fw, fh, cam),
-            Err(e) => log(&format!("Upright from Lightroom: {e}")),
-        }
-    }
-    Some(lr_s)
-}
-
 /// Test hook `GRAINEO_HOVER_TEST` (see `film_look::hover_test`): logs every change of what the large image shows
 /// (current state or hover preview), with the time since the first call.
 fn hover_test_log(shown: Option<String>) {
-    static LAST: Mutex<Option<(std::time::Instant, String)>> = Mutex::new(None);
-    if crate::env::var_os("GRAINEO_HOVER_TEST").is_none() || crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    static LAST: Mutex<Option<(sysdirs::clock::Instant, String)>> = Mutex::new(None);
+    if engine::env::var_os("GRAINEO_HOVER_TEST").is_none() || engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return;
     }
     let Some(shown) = shown else { return };
     let mut g = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let start = g.as_ref().map_or_else(std::time::Instant::now, |(t, _)| *t);
+    let start = g.as_ref().map_or_else(sysdirs::clock::Instant::now, |(t, _)| *t);
     if g.as_ref().is_none_or(|(_, s)| *s != shown) {
         log(&format!("hover test {:.3}s: image shows {shown}", start.elapsed().as_secs_f64()));
         *g = Some((start, shown));
@@ -11768,38 +11919,6 @@ fn close_popups_when_focus_lost(ctx: &egui::Context) {
     }
 }
 
-fn log(msg: &str) {
-    use std::io::Write;
-    static FILE: std::sync::OnceLock<Option<Mutex<(std::fs::File, usize)>>> = std::sync::OnceLock::new();
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 100_000_000;
-    if crate::env::var_os("GRAINEO_LOG").is_some() {
-        eprintln!("[{t}] {msg}");
-    }
-    let file = FILE.get_or_init(|| {
-        let (dir, name) = crash_log::folder()?;
-        std::fs::create_dir_all(&dir).ok()?;
-        // the previous run's log stays (a crash there is otherwise lost at the next start)
-        crash_log::keep_previous(&dir, name);
-        std::fs::File::create(dir.join(name)).ok().map(|f| Mutex::new((f, 0)))
-    });
-    if let Some(m) = file {
-        if let Ok(mut g) = m.lock() {
-            if g.1 < 2_000_000 {
-                // Unless explicitly enabled, the log only contains file names, no folders (they reveal names)
-                let verbose = crate::env::var_os("GRAINEO_LOG").is_some() || crate::env::var_os("GRAINEO_DATA_DIR").is_some();
-                let msg = if verbose {
-                    let home = sysdirs::home().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
-                    if home.len() > 1 { msg.replace(&home, "~") } else { msg.to_string() }
-                } else {
-                    shorten_paths(msg)
-                };
-                let line = format!("[{t}] {msg}\n");
-                g.1 += line.len();
-                let _ = g.0.write_all(line.as_bytes());
-            }
-        }
-    }
-}
 
 /// Apply the automatic look to `s` (SPP preview if the settings use it).
 /// A section switch of the Edit tray moved (`was` → `now`) while the tray works on the copy `bp` of the switches: apply it
@@ -11815,7 +11934,7 @@ struct SensorPass<'a> {
 
 struct EditPass<'a> {
     app: &'a mut App,
-    auto: Option<hist_block::Auto>,
+    auto: Option<engine::auto::Auto>,
 }
 
 fn section_switched(s: &mut Settings, bp: &mut develop::settings::Bypass, sec: develop::settings::Section, was: bool, now: bool) {
@@ -11832,25 +11951,12 @@ fn signed2(v: f32) -> String {
     if v < 0.0 { format!("−{t}") } else { format!("+{t}") }
 }
 
-fn auto_tone(previews: &jobs::Previews, cal: &develop::Calibration, s: &mut Settings) -> bool {
-    let preview = match &previews.spp {
-        Some(spp) if develop::Session::uses_spp(s) => spp,
-        _ => &previews.developed,
-    };
-    match develop::auto::auto_look(preview, cal, s) {
-        Some(x) => {
-            develop::auto_look::apply(&x, s);
-            true
-        }
-        None => false,
-    }
-}
-
 /// Shooting data as a two-column list (name dimmed, value on the right), values copyable.
-fn info_grid(ui: &mut egui::Ui, info: &[(String, String)]) {
+fn info_grid(ui: &mut egui::Ui, info: &[(String, engine::text::Text)]) {
     for (k, v) in info {
         // other cameras: the exposure comes from rawdev with a decimal point ("f/7.1")
-        let v = if k == "Belichtung" { v.de_comma() } else { crate::tr(v).to_string() };
+        // values of the computing core are texts (keys with arguments): translated here, nested parts on their own
+        let v = if k == "Belichtung" { v.untranslated().de_comma() } else { show_text(v) };
         lr::kv_row(ui, crate::tr(k), &v, false);
     }
 }
@@ -11903,30 +12009,6 @@ mod direction_tests {
     }
 }
 
-#[cfg(test)]
-mod log_tests {
-    use super::shorten_paths;
-
-    #[test]
-    fn log_names_only_file_names() {
-        assert_eq!(shorten_paths("öffnen /Users/name/Fotos/IMG_1.CR3: Kamera-RAW"), "öffnen IMG_1.CR3: Kamera-RAW");
-        assert_eq!(shorten_paths("export /Users/c/a.jpg: Metadaten ok"), "export a.jpg: Metadaten ok");
-        assert_eq!(shorten_paths("Fehler (/Volumes/nas/x/y.RAF)"), "Fehler (y.RAF)");
-        // Fractions and ratios stay
-        assert_eq!(shorten_paths("Zeile 3/4, Stufe 1/2"), "Zeile 3/4, Stufe 1/2");
-        assert_eq!(shorten_paths("ohne Pfad"), "ohne Pfad");
-        // folders with spaces and Windows paths: no folder name is left
-        assert_eq!(shorten_paths("focus /Users/x/Meine Fotos/a.CR3: 3 field(s)"), "focus a.CR3: 3 field(s)");
-        assert_eq!(shorten_paths("öffnen C:\\Users\\x\\Mein Ordner\\foto.raw: ok"), "öffnen foto.raw: ok");
-        assert_eq!(shorten_paths("Fehler (D:/Bilder/Neue Fotos/b.NEF)"), "Fehler (b.NEF)");
-        assert_eq!(shorten_paths("netz \\\\nas\\Fotos\\c.ARW fertig"), "netz c.ARW fertig");
-        // a file name with a space keeps its second word; two paths stay two
-        assert_eq!(shorten_paths("öffnen /a/b/Mein Foto.jpg"), "öffnen Mein Foto.jpg");
-        assert_eq!(shorten_paths("von /a/b.jpg nach /c/d.jpg"), "von b.jpg nach d.jpg");
-        assert_eq!(shorten_paths("kopiert /a/b.jpg /c/d.jpg"), "kopiert b.jpg d.jpg");
-        assert_eq!(shorten_paths("Verhältnis 16:9, Fläche 3/4"), "Verhältnis 16:9, Fläche 3/4");
-    }
-}
 
 /// Translate a template with values: `trf!("{n} Fotos", n = n)` (German like `format!`, English from `locales/en-ui.tsv`).
 #[macro_export]
@@ -11938,6 +12020,31 @@ macro_rules! trf {
 
 /// Short form for display texts: `crate::tr("Deutsch")` (see `i18n/ui.rs`).
 pub(crate) use menu::i18n::tr;
+
+/// A text of the computing core (`engine::text`) translated for display: key through `tr`, then its arguments.
+pub(crate) fn show_text(t: &engine::text::Text) -> String {
+    use engine::text::Text;
+    match t {
+        Text::Key { key, args } => {
+            // a plain value is translated like `trf!` does it (`menu::i18n::fill`), a nested text on its own
+            let shown: Vec<String> = args
+                .iter()
+                .map(|(_, v)| match v {
+                    Text::Message(m) => menu::i18n::fill("{v}", &[("v", m.as_str())]),
+                    other => show_text(other),
+                })
+                .collect();
+            let args: Vec<(&str, &str)> = args.iter().zip(&shown).map(|((k, _), v)| (k.as_ref(), v.as_str())).collect();
+            menu::i18n::fill_names(tr(key), &args)
+        }
+        Text::Message(m) => menu::i18n::tr_msg(m).into_owned(),
+        Text::Verbatim(s) => s.clone(),
+        Text::Decimals(s) => menu::i18n::DeComma::de_comma(s.as_str()),
+        Text::Number { value, digits } => menu::i18n::format::decimal(menu::i18n::language(), *value, *digits as usize),
+        Text::Parts(p) => p.iter().map(show_text).collect(),
+        Text::DateTime(iso) => crate::cell_info::capture_text(iso, menu::i18n::language()).unwrap_or_else(|| iso.clone()),
+    }
+}
 
 #[cfg(test)]
 mod view_tests {
@@ -11956,12 +12063,12 @@ mod view_tests {
         }
         let whole = Frame::from_settings(&Settings::default(), 1200, 600, 0);
         let rgb = std::sync::Arc::new(rgb);
-        let all = shown_histogram(&photo_point::ShownPixels::of(rgb.clone(), w, h, &whole));
+        let all = engine::display_render::shown_histogram(&engine::shown_pixels::ShownPixels::of(rgb.clone(), w, h, &whole));
         assert_eq!((all[0][0], all[0][230]), (100 * 100, 100 * 100));
         let s = Settings { crop: [0.775, 0.5, 0.45, 1.0], ..Settings::default() };
         let cropped = Frame::from_settings(&s, 1200, 600, 0);
         assert!(!cropped.is_identity());
-        let part = shown_histogram(&photo_point::ShownPixels::of(rgb, w, h, &cropped));
+        let part = engine::display_render::shown_histogram(&engine::shown_pixels::ShownPixels::of(rgb, w, h, &cropped));
         assert_eq!(part[0][0], 0, "no black after cropping to the white half");
         assert!(part[0][230] > 0);
     }
@@ -11999,7 +12106,7 @@ mod view_tests {
         let ms = |f: &mut dyn FnMut()| {
             let mut best = f64::MAX;
             for _ in 0..7 {
-                let t = std::time::Instant::now();
+                let t = sysdirs::clock::Instant::now();
                 f();
                 best = best.min(t.elapsed().as_secs_f64() * 1e3);
             }
@@ -12027,11 +12134,11 @@ mod view_tests {
                 });
             });
             let new_ui = ms(&mut || {
-                let px = photo_point::ShownPixels::of(rgb.clone(), w, h, &frame);
-                std::hint::black_box(shown_histogram(&px));
+                let px = engine::shown_pixels::ShownPixels::of(rgb.clone(), w, h, &frame);
+                std::hint::black_box(engine::display_render::shown_histogram(&px));
             });
-            let whole = photo_point::ShownPixels::of(rgb.clone(), w, h, &Frame::full(w, h, 0));
-            let shown = photo_point::ShownPixels::of(rgb.clone(), w, h, &frame);
+            let whole = engine::shown_pixels::ShownPixels::of(rgb.clone(), w, h, &Frame::full(w, h, 0));
+            let shown = engine::shown_pixels::ShownPixels::of(rgb.clone(), w, h, &frame);
             for (kind, label) in [(2u8, "waveform"), (1, "parade"), (3, "vectorscope")] {
                 let old_w = ms(&mut || {
                     std::hint::black_box(histogram_pin::scope_image(kind, &whole, 1));

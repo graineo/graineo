@@ -1433,11 +1433,11 @@ mod old_vs_new_timing {
         let view = View::whole(&image);
         for radius in [0.04f32, 0.01] {
             let m = Mask::Brush { points: points.clone(), radius, hardness: 0.6, flow: 0.2, density: 1.0, auto: None };
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let old = Prepared::new(&m, w, h).unwrap();
             let a: Vec<f32> = (0..w * h).into_par_iter().map(|i| old.sample(view.point(i % w, i / w), &[0.18; 3])).collect();
             let t_old = t.elapsed();
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let b = rasterize(image, &m).unwrap();
             let t_new = t.elapsed();
             let d = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
@@ -1470,7 +1470,7 @@ mod long_brush_tests {
         let mut ref_mask = Prepared::new(&mask, 6000, 4000).unwrap();
         ref_mask.tiles.clear();
         let fast = Prepared::new(&mask, 6000, 4000).unwrap();
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let expected: Vec<_> = (0..4000)
             .map(|i| {
                 ref_mask.sample(
@@ -1480,7 +1480,7 @@ mod long_brush_tests {
             })
             .collect();
         let slow_time = t.elapsed();
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let actual: Vec<_> = (0..4000)
             .map(|i| {
                 fast.sample(
@@ -1499,7 +1499,7 @@ mod long_brush_tests {
         );
         let data = vec![0.5; 6000 * 4000 * 3];
         let image = Image::new(6000, 4000, &data).unwrap();
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let weights = rasterize(image, &mask).unwrap();
         println!(
             "Long brush, 24 MP: {:.2?}, {} weights",

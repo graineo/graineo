@@ -14,7 +14,7 @@ pub fn render(doc:&RawDoc,s:&Settings,space:Space)->Result<Rgb16,String>{
  let st=doc.full_stage(s)?;let (w,h)=(st.w,st.h);
  let params=crate::render::Params::new(doc,s);let mask=st.mask(doc.lum());
  // dehaze / noise brake as in the sRGB path
- let prepared=crate::render::prepare(doc,&st.px,w,h,mask,s,doc.haze_for(s,w,h,[0,0,w,h]).as_ref(),doc.toneq_for(s,w,h,[0,0,w,h]).as_ref(),crate::render::brake_active(s).then(||st.brake_base().to_vec()));
+ let prepared=crate::render::prepare(doc,&st.px,w,h,mask,s,doc.haze_for(s,w,h,[0,0,w,h]).as_ref(),doc.fill_for(s,w,h,[0,0,w,h]).as_ref(),doc.toneq_for(s,w,h,[0,0,w,h]).as_ref(),crate::render::brake_active(s).then(||st.brake_base().to_vec()));
  let px:&[[f32;3]]=prepared.as_deref().unwrap_or(&st.px);
  let mut data=vec![0f32;w*h*3];
  data.par_chunks_mut(3).enumerate().for_each(|(i,p)|p.copy_from_slice(&params.pixel_extended(px[i],mask[i])));
@@ -104,7 +104,7 @@ pub fn render_preview_encoded(doc:&RawDoc,s:&Settings)->Result<Option<Wide>,Stri
 fn stage_wide_cpu(doc:&RawDoc,st:&crate::doc::Stage,s:&Settings,geo:Geo)->Result<Vec<f32>,String>{
  let (w,h)=(st.w,st.h);
  let params=crate::render::Params::new(doc,s);let mask=st.mask(doc.lum());
- let prepared=crate::render::prepare(doc,&st.px,w,h,mask,s,doc.haze_for(s,w,h,[0,0,w,h]).as_ref(),doc.toneq_for(s,w,h,[0,0,w,h]).as_ref(),crate::render::brake_active(s).then(||st.brake_base().to_vec()));
+ let prepared=crate::render::prepare(doc,&st.px,w,h,mask,s,doc.haze_for(s,w,h,[0,0,w,h]).as_ref(),doc.fill_for(s,w,h,[0,0,w,h]).as_ref(),doc.toneq_for(s,w,h,[0,0,w,h]).as_ref(),crate::render::brake_active(s).then(||st.brake_base().to_vec()));
  let px:&[[f32;3]]=prepared.as_deref().unwrap_or(&st.px);
  let mut data=vec![0f32;w*h*3];
  data.par_chunks_mut(3).enumerate().for_each(|(i,p)|p.copy_from_slice(&params.pixel_extended(px[i],mask[i])));
@@ -162,7 +162,8 @@ fn encoded_from(doc:&RawDoc,st:&crate::doc::Stage,origin:[usize;2],s:&Settings,r
  // noise brake as in the sRGB path (cropped dehaze analysis)
  let (cpx,cmk)=doc.region_input(st,origin,s,[ex,ey,ew,eh]);
  let haze=doc.haze_for(s,full[0],full[1],[ex,ey,ew,eh]);
- let toneq=doc.toneq_for(s,full[0],full[1],[ex,ey,ew,eh]);let prepared=crate::render::prepare(doc,&cpx,ew,eh,&cmk,s,haze.as_ref(),toneq.as_ref(),crate::render::brake_active(s).then(||st.brake_base_crop(ex-ox,ey-oy,ew,eh)));
+ let fill=doc.fill_for(s,full[0],full[1],[ex,ey,ew,eh]);
+ let toneq=doc.toneq_for(s,full[0],full[1],[ex,ey,ew,eh]);let prepared=crate::render::prepare(doc,&cpx,ew,eh,&cmk,s,haze.as_ref(),fill.as_ref(),toneq.as_ref(),crate::render::brake_active(s).then(||st.brake_base_crop(ex-ox,ey-oy,ew,eh)));
  let cpx:&[[f32;3]]=prepared.as_deref().unwrap_or(&cpx);
  let mut data=vec![0f32;ew*eh*3];
  data.par_chunks_mut(ew*3).enumerate().for_each(|(yy,row)|{
@@ -211,8 +212,8 @@ mod tests {
  /// (extended sRGB) as in the export – also for saturated and overexposed colors, which leave the sRGB cube.
  #[test]
  fn monochrome_look_is_gray_on_display_and_export(){
-  let dir=std::env::temp_dir().join(format!("graineo-mono-look-{}",std::process::id()));
-  std::fs::create_dir_all(&dir).unwrap();
+  let dir=sysdirs::temp_dir().join(format!("graineo-mono-look-{}",sysdirs::process::id()));
+  sysdirs::vfs::create_dir_all(&dir).unwrap();
   let path=dir.join("farben.tif");
   // stripes of saturated colors and a gray ramp
   let colors:[[u16;3];8]=[[0,65535,65535],[0,20000,65535],[65535,0,0],[0,65535,0],[65535,0,65535],[65535,65535,0],[5000,40000,52000],[65535,65535,65535]];
@@ -234,6 +235,6 @@ mod tests {
    // the colors really leave the sRGB cube without the look
    if exposure>1.5{s.raw.look="neutral".into();let n=render_preview_encoded(&doc,&s).unwrap().unwrap();assert!(n.rgb.iter().any(|v|*v>1.0||*v<0.0),"test colors stay inside sRGB");}
   }
-  let _=std::fs::remove_dir_all(&dir);
+  let _=sysdirs::vfs::remove_dir_all(&dir);
  }
 }

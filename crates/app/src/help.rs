@@ -84,7 +84,7 @@ static WHITE_BALANCE: Card = card("Welches Licht im Foto als neutral gilt.", "**
 static EXPOSURE: Card = card("", "Hier wird nicht einfach multipliziert: Die Lichter rollen auf der Kurve weich ab. Was der Sensor schon ausgebrannt hat, holt auch ein negativer Wert nicht zurück.", example_pair!("exposure", "Vorher", "+0,70 EV"));
 static CONTRAST: Card = card("Steilheit der S-förmigen Tonkurve der Kamera.", "+ trennt Hell und Dunkel stärker, Tiefen und Lichter laufen früher zu; − wirkt flacher und offener. Der Kontrastzuschlag des Farbmodus (z. B. Vivid) kommt hinzu.", example_pair!("contrast", "Vorher", "+1,0"));
 static HIGHLIGHTS: Card = card("Verschiebt das obere Ende der Tonkurve der Kamera.", "− dunkelt helle Bereiche ab und gibt Himmel und Wolken mehr Zeichnung, + hellt sie auf. Die Tiefen bleiben weitgehend unberührt.", example_pair!("highlights", "Vorher", "−1,0"));
-static SHADOWS: Card = card("Hebt oder senkt den Fuß der Tonkurve der Kamera.", "+ öffnet dunkle Bildteile gleichmäßig im ganzen Bild, − macht sie satter. Für dunkle Bereiche neben hellen (Gegenlicht) ist Fill Light meist besser.", example_pair!("shadows", "Vorher", "+1,5"));
+static SHADOWS: Card = card("Hebt oder senkt den Fuß der Tonkurve der Kamera.", "+ öffnet dunkle Bildteile maßvoll im ganzen Bild, − macht sie satter. Dunkle Bereiche neben hellen (Gegenlicht, Innenraum mit Fenster) hebt Fill Light kräftiger an; Feinarbeit je Helligkeitszone macht der Tonwert-Equalizer.", example_pair!("shadows", "Vorher", "+1,5"));
 // ── Histogram, scopes, edit sections (replace the former hover texts) ──
 pub static HISTOGRAM: Card = card(
     "Verteilung der Helligkeit im Bild, Rot, Grün und Blau getrennt.",
@@ -461,6 +461,11 @@ pub static SENSOR_VIEWS: Card = card(
     "• **Entwickeltes Bild** – normale Entwicklung mit allen Reglern\n• **Obere Schicht** – fast panchromatisch, rauscht am wenigsten; Basis für Top-Layer-Monochrom\n• **Mittlere Schicht** – Schwerpunkt Grün\n• **Untere Schicht** – Schwerpunkt Rot und Infrarot; meistes Rauschen, größte Diffusionsunschärfe\n• **Alle drei roh als R/G/B** – unten Rot, Mitte Grün, oben Blau, ohne Farbmatrix: so „sieht“ der Sensor\n• **Farbanteil der Schichten** – jede Schicht durch die hellste geteilt, ohne Helligkeit\n• **Raw-Clipping je Schicht** – gesättigte Stellen: rot = unten, grün = Mitte, blau = oben, Mischfarben = mehrere\n\n### Tipp\n„Helligkeit“ ändert nur die Anzeige. Bei beschädigten Dateien zeigt „Gerettete Bereiche zeigen“ geschätzte Zeilen gelb und grau gefüllte schraffiert.",
     None,
 );
+pub static FOVEON_NOISE: Card = card(
+    "Klassisch oder Wavelet.",
+    "**Klassisch**: das bewährte Verfahren mit den gewohnten Reglern **Luminanz** und **Farbe**.\n\n**Wavelet**: trennt Luminanz- und Farbrauschen in mehreren Stufen, entfernt Streifen und Einzelpunkte; gedacht für hohe ISO, bei niedriger ISO ändert es kaum etwas. Wie stark das Rauschen ist, ermittelt graineo aus der Kamera und der ISO des Fotos; die Regler bestimmen nur, wie viel davon entfernt wird:\n• **Luminanz** – glättet das Korn; weniger lässt mehr Textur\n• **Farbe** – entfernt farbige Flecken\n\nBis ISO 200 bleibt das Foto wie bei Klassisch, darüber wächst die Wirkung bis ISO 400 an. Für Merrill und Quattro; ältere Sigma-Kameras nur Klassisch.",
+    None,
+);
 pub static SIGMA_DETAIL: Card = card(
     "Entrauscht und schärft in Grund- und Detailebene.",
     "Zerlegt das Bild in Grund- und Detailebene, entrauscht und schärft dabei – das ergibt den typischen Foveon-Eindruck, abgestimmt auf das Aussehen von SIGMA Photo Pro in der Grundeinstellung. Ausgeschaltet wird das Bild deutlich weicher. Luminanz und Farbe regeln das Rauschen.\n\nDie Regler **Feindetail** und **Struktur** ersetzen diesen Schalter (Merrill, Quattro, Classic).",
@@ -516,7 +521,7 @@ static COLOR_CASTS: Card = card(
     "• **Lichter neutral** (nur Foveon) – nur in fast gesättigten hellen Stellen\n• **Lichter-Farbe** und **Lichter-Detail** (Merrill, Quattro) – Farbe und Zeichnung in rekonstruierten Lichtern\n• **Rekonstruktion** (RAW) – Standard ergänzt aus den Nachbarfarben, Große Flächen für Himmel, Sonne und Lampen\n\nHelligkeit und kräftige Farben bleiben. Der Schalter im Kopf schaltet den Abschnitt vorübergehend ab.",
     None,
 );
-static FILL_LIGHT: Card = card("", "Eine sehr weich gerechnete Helligkeitskarte zeigt, wo das Bild in dunkler Umgebung liegt; dort wird angehoben – für R, G und B gleich, die Farben bleiben. Ideal bei Gegenlicht und Innenräumen mit hellem Fenster; − drückt dunkle Bereiche weiter ab. Gerechnet wie das Fill Light der Kamera-Software (Retinex-Verfahren).", example_pair!("fill_light", "Vorher", "+1,0"));
+static FILL_LIGHT: Card = card("", "Hebt dunkle Bereiche neben hellen kräftig an – Gegenlicht, Innenraum mit hellem Fenster; die Lichter bleiben. Eine sehr weiche Helligkeitskarte zeigt, wo das Bild in dunkler Umgebung liegt; dort wird angehoben, für R, G und B gleich, die Farben bleiben. − drückt dunkle Bereiche weiter ab. Tiefen wirkt dagegen maßvoll im ganzen Bild, der Tonwert-Equalizer für Feinarbeit je Helligkeitszone.", example_pair!("fill_light", "Vorher", "+1,0"));
 static HIGHLIGHTS_NEUTRAL: Card = card("", "Beim Foveon-Sensor läuft die oberste Schicht zuerst voll. Nähert sie sich der Sättigung (ab etwa 60 % ihres Höchstwerts), stimmen die Farbverhältnisse nicht mehr, und helle Stellen bekommen einen Farbstich. Der Regler zieht diese Stellen gleitend zu Grau; dunklere Bildteile bleiben unberührt.", None);
 static CLARITY: Card = card("", "Wirkt mit großem Radius (etwa 0,8 % der Bildbreite) nur auf die Helligkeit und schont Tiefen und Lichter. Gut für Holz, Rinde, Fell und Wolken; − macht weicher.", example_pair!("clarity", "Vorher", "+0,80"));
 static VIBRANCE: Card = card("", "Bereits kräftige Farben werden kaum noch angehoben und laufen daher seltener aus als mit Sättigung. Negative Werte nehmen umgekehrt kräftige Farben stärker zurück.", example_pair!("vibrance", "Vorher", "+0,60"));
@@ -556,7 +561,7 @@ static HUE: Card = card("", "Der Bereich ist auf der Spur hell markiert; Ziehen 
 // ── Crop & straighten ──
 pub static CROP_ALIGN: Card = card(
     "Freistellen, Ausrichten und Perspektive.",
-    "• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht; in Entwickeln auch mit der rechten Maustaste eine Linie ziehen\n• **Perspektive** – stürzende Linien mit Reglern entzerren\n• **Linien** – bis zu vier Kanten nachziehen, die senkrecht oder waagerecht sein sollen. Die Rolle (V/H) folgt dem Winkel, ein Klick auf die Linie wechselt sie. Eine Linie dreht, zwei gleiche richten eine Achse, zwei und zwei entzerren ganz. **Viereck**: vier Ecken auf ein Rechteck im Motiv legen. **Stärke** unter 100 % lässt Türme leicht zusammenlaufen. **Ränder zeigen** zeigt das ganze entzerrte Bild; Ausschnitt **Ganz** füllt die Ränder grau. Solange Linien gesetzt sind, sind die Perspektive-Regler gesperrt.\n\n**Histogramm** – zählt nur den freigestellten Ausschnitt, auch während der Rahmen gezogen wird (angeheftet sichtbar); gedrehte Ecken außerhalb des Fotos zählen nicht.\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⇧ beim Ziehen eines Linienendes: an erkannte Kante einrasten · ⌘ Linie im Freistellen · A Ausrichten · ⌥ beim Ziehen eines Reglers: Feinarbeit · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen",
+    "• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht; in Entwickeln auch mit der rechten Maustaste eine Linie ziehen\n• **Perspektive** – stürzende Linien mit Reglern entzerren\n• **Linien** – bis zu vier Kanten nachziehen, die senkrecht oder waagerecht sein sollen. Die Rolle (V/H) folgt dem Winkel, ein Klick auf die Linie wechselt sie. Eine Linie dreht, zwei gleiche richten eine Achse, zwei und zwei entzerren ganz. **Viereck**: vier Ecken auf ein Rechteck im Motiv legen. **Stärke** unter 100 % lässt Türme leicht zusammenlaufen. **Ränder zeigen** zeigt das ganze entzerrte Bild; Ausschnitt **Ganz** füllt die Ränder grau. Solange Linien gesetzt sind, sind die Perspektive-Regler gesperrt.\n\n**Histogramm** – zählt nur den freigestellten Ausschnitt, auch während der Rahmen gezogen wird (angeheftet sichtbar); gedrehte Ecken außerhalb des Fotos zählen nicht.\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⌘ beim Ziehen eines Griffs: über den Bildrand hinaus (außerhalb grau) · ⇧ beim Ziehen eines Linienendes: an erkannte Kante einrasten · ⌘ Linie im Freistellen · A Ausrichten · ⌥ beim Ziehen eines Reglers: Feinarbeit · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen",
     None,
 );
 static PERSPECTIVE_V: Card = card("", "Entzerrt um die Bildmitte, als wäre die Kamera nicht nach oben oder unten gekippt. Der Ausschnitt bleibt so groß wie möglich ohne leere Ecken.\n\n### Tipp\nGebäude von unten: nach links ziehen, bis die Kanten parallel stehen. „Senkrecht“ über den Reglern macht das automatisch.", None);
@@ -835,7 +840,7 @@ pub fn card_open(ctx: &egui::Context) -> bool {
 pub fn question_mark(ui: &egui::Ui, center: egui::Pos2, id: egui::Id, show: bool, title: &str, hint: &str, card: &Card, controls: &str) {
     let open_id = egui::Id::unique("hilfe-offen");
     let mut open = ui.ctx().data(|d| d.get_temp::<egui::Id>(open_id)) == Some(id);
-    if !open && crate::env::help_open_test(title, |w| crate::tr(w).to_string()) {
+    if !open && engine::env::help_open_test(title, |w| crate::tr(w).to_string()) {
         ui.ctx().data_mut(|d| d.insert_temp(open_id, id));
         open = true;
     }
@@ -888,7 +893,7 @@ pub fn close_card(ctx: &egui::Context) {
 pub fn card_at(ui: &egui::Ui, anchor: egui::Rect, id: egui::Id, title: &str, card: &Card, controls: &str) {
     let open_id = egui::Id::unique("hilfe-offen");
     let mut open = ui.ctx().data(|d| d.get_temp::<egui::Id>(open_id)) == Some(id);
-    if !open && crate::env::help_open_test(title, |w| crate::tr(w).to_string()) {
+    if !open && engine::env::help_open_test(title, |w| crate::tr(w).to_string()) {
         open_card(ui.ctx(), id);
         open = true;
     }
@@ -918,7 +923,7 @@ fn card_below(ui: &egui::Ui, rect: egui::Rect, id: egui::Id, title: &str, hint: 
 /// Test hook for screenshots (`GRAINEO_HELP_CARD=<slider or section title>`): the card in the top left corner of
 /// the window, also for controls that are not visible right now.
 pub fn test_card(ctx: &egui::Context) {
-    let Some(name) = crate::env::help_card_test() else { return };
+    let Some(name) = engine::env::help_card_test() else { return };
     let Some(card) = for_slider(&name, "").or_else(|| for_section(&name)) else { return };
     egui::Area::new(egui::Id::new("hilfe-testkarte")).order(egui::Order::Foreground).fixed_pos(egui::pos2(330.0, 90.0)).show(ctx, |ui| {
         card_frame(ui).show(ui, |ui| show_card(ui, &name, "", card, ""));
@@ -1034,7 +1039,7 @@ pub fn notice_mark(ui: &mut egui::Ui, salt: &str, heading: &str, items: &[Notice
     let open_id = egui::Id::unique("hilfe-offen");
     let id = egui::Id::unique(("zustand-marke", salt));
     let mut open = ui.ctx().data(|d| d.get_temp::<egui::Id>(open_id)) == Some(id);
-    if !open && !items.is_empty() && crate::env::help_open_test("!", |w| crate::tr(w).to_string()) {
+    if !open && !items.is_empty() && engine::env::help_open_test("!", |w| crate::tr(w).to_string()) {
         ui.ctx().data_mut(|d| d.insert_temp(open_id, id));
         open = true;
     }

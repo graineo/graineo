@@ -67,6 +67,8 @@ pub struct Stage {
     companions: develop::companions::Companions,
     /// base layer for the noise brake (interleaved RGB) – computed on demand
     brake_base: std::sync::OnceLock<Vec<f32>>,
+    /// Fill Light analysis of this stage (`crate::fill_light::Grid`) – computed on demand, for its weights and scale
+    fill: Mutex<Option<Arc<crate::fill_light::Grid>>>,
     /// GPU output renders of this stage so far, and the stage kept on the GPU from the second one on (slider moves on
     /// the preview; a stage rendered only once – preloading, thumbnails – does not occupy GPU memory)
     gpu_renders: std::sync::atomic::AtomicU32,
@@ -85,6 +87,7 @@ impl Stage {
             grid: std::sync::OnceLock::new(),
             companions: develop::companions::Companions::new(),
             brake_base: std::sync::OnceLock::new(),
+            fill: Mutex::new(None),
             gpu_renders: std::sync::atomic::AtomicU32::new(0),
             gpu_resident: Mutex::new(None),
         }
@@ -139,7 +142,7 @@ impl Stage {
             return None;
         }
         let rows = crate::gpu::band_rows(rw, 0)?.min(BAND_PIXELS / rw).max(16);
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let (mut enc, mut floats) = (Vec::new(), Vec::new());
         for y0 in (y..y + rh).step_by(rows) {
             let band = [x, y0, rw, rows.min(y + rh - y0)];
@@ -176,6 +179,21 @@ impl Stage {
     /// linear camera RGB, white = 1 before the exposure.
     pub fn toneq(&self, t: &develop::tone_eq::ToneEq) -> Arc<develop::tone_eq::Grid> {
         self.companions.toneq(self.picture(), 1.0, t)
+    }
+
+    /// Fill Light analysis of the whole stage for luminance weights `lum` and the scale `scale`
+    /// ([`crate::fill_light::Grid::of`]), kept for the next call with the same values.
+    pub fn fill_grid(&self, lum: [f32; 3], scale: f32) -> Arc<crate::fill_light::Grid> {
+        let mut g = self.fill.lock().unwrap_or_else(|e| e.into_inner());
+        match g.as_ref() {
+            Some(grid) if grid.fits(lum, scale) => grid.clone(),
+            _ => {
+                let _t = crate::timings::Stage::new("CPU Fill-Light-Karte");
+                let grid = Arc::new(crate::fill_light::Grid::of(&self.px, self.w, self.h, lum, scale));
+                *g = Some(grid.clone());
+                grid
+            }
+        }
     }
 
     /// Base layer of the stage for the noise brake (see `develop::lift::base_layer`).
@@ -587,30 +605,39 @@ pub struct Merged {
     pub pending: bool,
 }
 
-pub(crate) use library::preview::exif_quarters as quarters;
+pub(crate) use photo_meta::orientation::exif_quarters as quarters;
 
 /// Non-Sigma RAW (extension)?
 pub fn is_raw(p: &Path) -> bool {
-    library::is_raw_extension(p.extension().and_then(|e| e.to_str()).unwrap_or(""))
+    photo_meta::formats::is_raw_extension(p.extension().and_then(|e| e.to_str()).unwrap_or(""))
 }
 
 /// Finished image (JPEG, HEIC, TIFF, PNG) that can be edited here?
 pub fn is_image(p: &Path) -> bool {
-    library::is_finished_image_extension(p.extension().and_then(|e| e.to_str()).unwrap_or(""))
+    crate::host::get().is_finished_image_extension(p.extension().and_then(|e| e.to_str()).unwrap_or(""))
 }
 
 /// lensfun for finished images: found profile and why it applies (or not) automatically.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LensStatus {
     pub profile: Option<String>,
-    pub reason: &'static str,
+    pub reason: String,
     pub default_on: bool,
+}
+
+/// What the lens tools show of the correction in use once it is determined (it is computed with the development):
+/// the source ("Kamera", "lensfun" …, `None` = no correction) and the source per part (geometry incl. lateral colour,
+/// vignetting).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LensReport {
+    pub source: Option<String>,
+    pub parts: (Option<String>, Option<String>),
 }
 
 /// HDR gain map as a factor map at preview size: log2(HDR/SDR) of the luminance per pixel. The
 /// development acts on the SDR image; the display on an EDR screen multiplies the
 /// developed (linear) image by 2^(map · k), k = available/maximum headroom (≤ 1).
-#[derive(Debug)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct HdrMap {
     pub w: usize,
     pub h: usize,
@@ -636,7 +663,7 @@ pub(crate) struct SourceHdr {
 
 impl SourceHdr {
     fn lazy(path: &Path, w: usize, h: usize) -> SourceHdr {
-        SourceHdr { from: library::imageio_common::may_have_gain_map(path).then(|| (path.to_path_buf(), w, h)), map: Default::default() }
+        SourceHdr { from: photo_meta::image::may_have_gain_map(path).then(|| (path.to_path_buf(), w, h)), map: Default::default() }
     }
 
     fn get(&self) -> Option<Arc<HdrMap>> {
@@ -664,8 +691,8 @@ impl RawDoc {
 
 impl HdrMap {
     fn read(path: &Path, w: usize, h: usize) -> Option<HdrMap> {
-        let info = library::imageio::hdr_info(path)?;
-        let gm = library::imageio::gain_map(path)?;
+        let info = crate::host::get().image_hdr_info(path)?;
+        let gm = crate::host::get().image_gain_map(path)?;
         // the map comes from the file (or the system's reader): no map of size 0 or shorter than its size says
         if gm.w == 0 || gm.h == 0 || gm.log2.len() < gm.w * gm.h || !gm.alternate_headroom.is_finite() {
             return None;
@@ -705,7 +732,7 @@ pub fn is_editable(p: &Path) -> bool {
 /// Info for a finished image: linear sRGB as "camera RGB" (matrix XYZ → sRGB, white balance
 /// neutral), so that the same chain (white balance by the DNG method, working space) applies.
 fn info_for_image(path: &Path, w: usize, h: usize, o: u32) -> raw::Info {
-    let e = library::imageio::properties(path).unwrap_or_default();
+    let e = crate::host::get().image_properties(path).unwrap_or_default();
     let xyz_srgb = color::inv(&color::srgb_to_xyz_d65()).expect("sRGB");
     let format = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_uppercase();
     raw::Info {
@@ -827,7 +854,7 @@ impl RawDoc {
         // a merged photo has no file of its own (library file without a file on disk): the recipe decides, not the
         // disk – a file that got onto its path (an export into the folder of the sources) is never taken for it.
         // The library is asked only for a path that is not there or carries the name of a merged photo.
-        if !path.exists() || library::merge::has_merge_name(path) {
+        if !path.exists() || photo_meta::merge::has_merge_name(path) {
             if let Some(src) = crate::merged::lookup(path) {
                 return Self::open_merged(path, src, keep_going);
             }
@@ -850,7 +877,7 @@ impl RawDoc {
                 }
             }
         }
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let f = match raw::RawFile::open(path) {
             Ok(f) => f,
             // a file graineo cannot decode (Nikon High Efficiency, implausible decoder result, a camera the decoder does
@@ -952,21 +979,21 @@ impl RawDoc {
         // `GRAINEO_JPEG_FULL_OPEN=1`: decoded whole as before (comparisons).
         let mut read = None;
         if reduced && std::env::var_os("GRAINEO_JPEG_FULL_OPEN").is_none() {
-            if let Some(bytes) = library::imageio::read_encoded(path) {
+            if let Some(bytes) = sysdirs::vfs::read(path).ok().map(Arc::new) {
                 read = Some(bytes.clone());
                 // at least twice the preview edge: most of the reduction stays the linear averaging of `downscale`
                 // (DCT scaling alone averages in the encoded values; measured: ΔE00 p99 ≈ 2 at the preview's edges)
-                if let Some(r) = library::imageio::linear_reduced_from(&bytes, 2 * PREVIEW_EDGE) {
-                    let o = library::imageio::properties(path).and_then(|e| e.orientation).unwrap_or(1);
+                if let Some(r) = crate::host::get().image_linear_reduced_from(&bytes, 2 * PREVIEW_EDGE) {
+                    let o = crate::host::get().image_properties(path).and_then(|e| e.orientation).unwrap_or(1);
                     return Ok(Self::image_doc(path, r.full, o, (&r.px, r.size), None, Some(bytes)));
                 }
             }
         }
         // not reducible: decoded whole, from the bytes already read where the decoder takes them (not read twice)
-        let from_bytes = read.as_deref().and_then(|b| library::imageio::linear_full_from(b)).map(|(w, h, px)| (w, h, px, library::imageio::properties(path).and_then(|e| e.orientation).unwrap_or(1)));
+        let from_bytes = read.as_deref().and_then(|b| crate::host::get().image_linear_full_from(b)).map(|(w, h, px)| (w, h, px, crate::host::get().image_properties(path).and_then(|e| e.orientation).unwrap_or(1)));
         let (w, h, px, o) = match from_bytes {
             Some(d) => d,
-            None => library::imageio::linear_full(path).ok_or_else(|| format!("{}: Bild nicht lesbar", path.display()))?,
+            None => crate::host::get().image_linear_full(path).ok_or_else(|| format!("{}: Bild nicht lesbar", path.display()))?,
         };
         // the noise model only once a noise reduction is set ([`Self::stage_profile`])
         let full = Arc::new(Stage::new(px, w, h, None));
@@ -1376,10 +1403,8 @@ impl RawDoc {
     /// Was this document opened for the engine the settings call for (`RawAdjust::engine`)? If not, the app opens the
     /// photo again. An automatic fallback whose version was pinned afterwards still fits.
     pub fn engine_fits(&self, s: &Settings) -> bool {
-        if self.finished || s.raw.engine == self.engine_request {
-            return true;
-        }
-        self.engine_request.is_none() && self.apple.as_ref().is_some_and(|a| a.reason == apple::Reason::Fallback && s.raw.engine.as_deref() == Some(a.pin_value().as_str()))
+        let pin = self.apple.as_ref().map(|a| (a.reason == apple::Reason::Fallback, a.pin_value()));
+        crate::facts::engine_fits(self.finished, &self.engine_request, pin.as_ref().map(|(f, p)| (*f, p.as_str())), s)
     }
 
     /// Is the decoded whole image of a finished image held (opened whole, or decoded since)?
@@ -1475,22 +1500,21 @@ impl RawDoc {
 
     /// (Kelvin, tint) of the chosen white balance (for the sliders).
     pub fn temp_tint(&self, s: &Settings) -> (f32, f32) {
-        let r = &s.raw;
-        match r.wb_mode.as_str() {
-            "custom" => (r.temperature, r.tint),
-            "auto" if self.apple.is_some() => self.as_shot,
-            "auto" => crate::wb::temp_from_neutral(&self.info, self.auto_neutral).unwrap_or(self.as_shot),
-            v => crate::wb::preset(v).unwrap_or(self.as_shot),
+        crate::facts::temp_tint(s, self.as_shot, self.auto_temp_tint())
+    }
+
+    /// (Kelvin, tint) of the automatic white balance (Apple path: the engine balanced already, as shot).
+    pub fn auto_temp_tint(&self) -> (f32, f32) {
+        if self.apple.is_some() {
+            return self.as_shot;
         }
+        crate::wb::temp_from_neutral(&self.info, self.auto_neutral).unwrap_or(self.as_shot)
     }
 
     /// Effective look name (or `None` = neutral). An unedited photo (`""`) starts neutral: the camera look
     /// ([`Self::auto_look`]) is applied only when it is chosen, then it is stored by name.
     pub fn look_name(&self, s: &Settings) -> Option<String> {
-        match s.raw.look.as_str() {
-            "" | "neutral" | crate::learn::LINEAR_LOOK => None,
-            n => Some(n.to_string()),
-        }
+        crate::facts::look_name(s)
     }
 
     /// The learned look that is the standard of this shot's camera and style (switched on), with its strength.
@@ -1501,10 +1525,10 @@ impl RawDoc {
     }
 
     pub fn learned_look(&self) -> Option<(Arc<raw::looks::Look>, f32)> {
-        if self.finished || self.plain.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.plain.load(std::sync::atomic::Ordering::Relaxed) {
             return None;
         }
-        crate::learn::active(self.learn_key.as_deref()?)
+        crate::facts::learned_active(self.finished, self.learn_key.as_deref())
     }
 
     pub(crate) fn look_for(&self, s: &Settings) -> Option<Arc<raw::looks::Look>> {
@@ -1652,7 +1676,7 @@ impl RawDoc {
         } else {
             "Aus: ob die Kamera schon korrigiert hat, steht nicht in der Datei – bei sichtbarer Verzeichnung einschalten"
         };
-        LensStatus { profile, reason, default_on: false }
+        LensStatus { profile, reason: reason.into(), default_on: false }
     }
 
     /// Source of the lens profile for the UI (without recomputing, if already known).
@@ -1679,6 +1703,14 @@ impl RawDoc {
         g.as_ref().map(|(_, c, _)| (c.as_ref().and_then(|c| c.geometry.as_ref().map(|p| p.source.clone())), c.as_ref().and_then(|c| c.vignette.as_ref().map(|p| p.source.clone()))))
     }
 
+    /// [`LensReport`] once the correction is determined (`None` = not yet, or busy right now). One rule with
+    /// [`Self::lens_source_known`] and [`Self::lens_parts_known`].
+    pub fn lens_report(&self) -> Option<LensReport> {
+        let source = self.lens_source_known()?;
+        let parts = self.lens_parts_known()?;
+        Some(LensReport { source: source.map(str::to_string), parts })
+    }
+
     fn file_or_reopen(&self) -> Option<std::sync::MutexGuard<'_, Option<raw::RawFile>>> {
         if self.finished || self.apple.is_some() {
             return None;
@@ -1694,12 +1726,12 @@ impl RawDoc {
 
     fn detail(&self, base: &Stage, key: DetailKey, full: bool) -> Stage {
         let log = std::env::var_os("GRAINEO_LOG").is_some();
-        let mut t = std::time::Instant::now();
+        let mut t = sysdirs::clock::Instant::now();
         let mut lap_time = |name: &str| {
             if log {
                 eprintln!("rawdev detail {}×{} {name}: {:.0?}", base.w, base.h, t.elapsed());
             }
-            t = std::time::Instant::now();
+            t = sysdirs::clock::Instant::now();
         };
         let (w, h) = (base.w, base.h);
         // full resolution: all three steps on the GPU (CPU remains reference and fallback)
@@ -1787,6 +1819,32 @@ impl RawDoc {
     /// preview, crops, export and the GPU), resampled to the rectangle.
     pub fn haze_for(&self, s: &Settings, w: usize, h: usize, region: [usize; 4]) -> Option<develop::dehaze::HazeField> {
         (s.dehaze != 0.0).then(|| self.preview_stage(s).haze().resample(w, h, region))
+    }
+
+    /// Fill Light for a rectangle of a stage of size `w × h`: always from the preview stage (one analysis for preview,
+    /// crops, export and the GPU, [`crate::fill_light`]). `None` when the slider is at 0.
+    pub fn fill_for(&self, s: &Settings, w: usize, h: usize, region: [usize; 4]) -> Option<crate::fill_light::FillField> {
+        if s.fill_light == 0.0 {
+            return None;
+        }
+        let grid = self.preview_stage(s).fill_grid(self.lum(), self.fill_scale(s));
+        Some(crate::fill_light::FillField::new(grid, s.fill_light, [w, h], region))
+    }
+
+    /// Fill Light of `px` (`w × h`) as a whole image of its own (where no preview stage stands behind it).
+    pub(crate) fn fill_of(&self, px: &[[f32; 3]], w: usize, h: usize, s: &Settings) -> crate::fill_light::FillField {
+        let grid = std::sync::Arc::new(crate::fill_light::Grid::of(px, w, h, self.lum(), self.fill_scale(s)));
+        crate::fill_light::FillField::new(grid, s.fill_light, [w, h], [0, 0, w, h])
+    }
+
+    /// Camera RGB → counts of the Fill Light map: middle gray of the standard development at the map's middle level.
+    fn fill_scale(&self, s: &Settings) -> f32 {
+        crate::fill_light::scale_for(self.base_ev_for(s))
+    }
+
+    /// Fill Light for the GPU output stage of a whole stage of `w × h` pixels ([`crate::fill_light::FillField::pack`]).
+    fn gpu_fill(&self, s: &Settings, w: usize, h: usize) -> Option<Vec<f32>> {
+        self.fill_for(s, w, h, [0, 0, w, h]).map(|f| f.pack())
     }
 
     /// Tone equalizer mask for a rectangle of a stage of size `w × h`: always from the preview stage (one analysis for
@@ -1967,9 +2025,9 @@ impl RawDoc {
         }
         if self.finished {
             // from the file read on opening where there is one (the same decoder, the same values), else from disk
-            let (w, h, px) = match self.encoded.as_deref().and_then(|b| library::imageio::linear_full_from(b)) {
+            let (w, h, px) = match self.encoded.as_deref().and_then(|b| crate::host::get().image_linear_full_from(b)) {
                 Some(d) => d,
-                None => library::imageio::linear_full(&self.path).map(|(w, h, px, _)| (w, h, px)).ok_or("Bild nicht lesbar")?,
+                None => crate::host::get().image_linear_full(&self.path).map(|(w, h, px, _)| (w, h, px)).ok_or("Bild nicht lesbar")?,
             };
             let st = Arc::new(Stage::new(px, w, h, None));
             *self.full.lock().unwrap() = Some(st.clone());
@@ -2164,9 +2222,10 @@ impl RawDoc {
             s
         };
         let haze = self.haze_for(s, st.w, st.h, [0, 0, st.w, st.h]);
+        let fill = self.fill_for(s, st.w, st.h, [0, 0, st.w, st.h]);
         let toneq = self.toneq_for(s, st.w, st.h, [0, 0, st.w, st.h]);
         let base = crate::render::brake_active(s).then(|| st.brake_base().to_vec());
-        crate::render::render_finished_haze(self, &st.px, st.w, st.h, mask, s, geo, haze.as_ref(), toneq.as_ref(), base)
+        crate::render::render_finished_haze(self, &st.px, st.w, st.h, mask, s, geo, haze.as_ref(), fill.as_ref(), toneq.as_ref(), base)
     }
 
     /// Histogram of the tone equalizer's zone brightness over the preview (bins of `develop::tone_eq::hist_bin`), for
@@ -2194,7 +2253,8 @@ impl RawDoc {
         let mask = st.mask(self.lum());
         let haze = self.haze_for(&before, st.w, st.h, [0, 0, st.w, st.h]);
         let base = crate::render::brake_active(&before).then(|| st.brake_base().to_vec());
-        let prepared = crate::render::prepare(self, &st.px, st.w, st.h, mask, &before, haze.as_ref(), None, base);
+        let fill = self.fill_for(&before, st.w, st.h, [0, 0, st.w, st.h]);
+        let prepared = crate::render::prepare(self, &st.px, st.w, st.h, mask, &before, haze.as_ref(), fill.as_ref(), None, base);
         let px: &[[f32; 3]] = prepared.as_deref().unwrap_or(&st.px);
         let m = develop::tone_eq::Mask::resample(st.toneq(&s.tone_eq), st.w, st.h, [0, 0, st.w, st.h]);
         let t = develop::tone_eq::Apply::new(&s.tone_eq, &m, self.base_ev_for(s) + s.exposure as f32, false);
@@ -2245,16 +2305,7 @@ impl RawDoc {
     /// areas), and settings whose output reads nothing of the whole stage: no Shadows/Highlights (their brightness map
     /// is made of the whole stage), no noise brake, no film, no local adjustments.
     pub fn part_possible(&self, s: &Settings) -> bool {
-        let key = self.detail_key(s);
-        let eff = self.effective_settings(s);
-        let e = &*eff;
-        self.apple.is_none()
-            && self.merged.is_none()
-            && key.ai == 0
-            && !key.hl
-            && (self.finished || matches!(self.info.sensor, raw::Sensor::Bayer | raw::Sensor::XTrans))
-            && !e.film.is_active()
-            && !develop::local::active(e)
+        crate::facts::part_possible(&crate::facts::PartFacts::of(self), s)
     }
 
     /// Does the graphics card compute the detail stage (then the whole stage is about as fast as a part on the
@@ -2277,7 +2328,7 @@ impl RawDoc {
         if let Some((_, b, st)) = self.parts.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|(k, b, _)| *k == key && contains(*b, need)) {
             return Ok((st.clone(), *b));
         }
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let [fw, fh] = self.full_size;
         let lens = if key.lens.is_some() { self.correction(key).0.filter(|k| (k.width, k.height) == (fw, fh)) } else { None };
         let keep = self.keep_luminance(key);
@@ -2397,9 +2448,10 @@ impl RawDoc {
         let (px, mk) = self.region_input(st, origin, s, [ex, ey, ew, eh]);
         let geo = Geo { full_w: full[0], full_h: full[1], off_x: ex, off_y: ey, scale: 1.0, camera: self.orientation, detail: self.detail_for(s, None) };
         let haze = self.haze_for(s, full[0], full[1], [ex, ey, ew, eh]);
+        let fill = self.fill_for(s, full[0], full[1], [ex, ey, ew, eh]);
         let toneq = self.toneq_for(s, full[0], full[1], [ex, ey, ew, eh]);
         let base = crate::render::brake_active(s).then(|| st.brake_base_crop(ex - ox, ey - oy, ew, eh));
-        let img = crate::render::render_finished_haze(self, &px, ew, eh, &mk, s, geo, haze.as_ref(), toneq.as_ref(), base);
+        let img = crate::render::render_finished_haze(self, &px, ew, eh, &mk, s, geo, haze.as_ref(), fill.as_ref(), toneq.as_ref(), base);
         if (ex, ey, ew, eh) == (x, y, w, h) { img } else { crop_rgb(&img, x - ex, y - ey, w, h) }
     }
 
@@ -2494,7 +2546,7 @@ impl RawDoc {
         let developed = self.stage_developed(st, se, kind, self.look_on_card(se))?;
         let mut img = match developed {
             crate::gpu::Developed::Card(image) => {
-                let t = std::time::Instant::now();
+                let t = sysdirs::clock::Instant::now();
                 let done = develop::look::apply_on_card(&image, se, geo, tail);
                 crate::timings::lap("Ausgabe: Look-Kette auf der Karte", t.elapsed());
                 return done;
@@ -2517,7 +2569,7 @@ impl RawDoc {
                 img
             }
         };
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         if se.raw.texture != 0.0 && !develop::process::modern(se) {
             crate::render::structure(&mut img, se.raw.texture, geo.scale);
         }
@@ -2533,9 +2585,10 @@ impl RawDoc {
         if !self.gpu_output_possible() {
             return None;
         }
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let mut od = crate::render::Params::new(self, se).gpu_data(self.lum())?;
         od.haze = self.gpu_haze(se);
+        od.fill = self.gpu_fill(se, st.w, st.h);
         od.toneq = self.gpu_toneq(se, st.w, st.h);
         od.kind = kind;
         od.keep = keep;
@@ -2545,7 +2598,7 @@ impl RawDoc {
         // image pixels only (as `render::full_resolution`): not the downscaled preview stage
         od.false_color = self.false_color_strength(se, (self.full_size[0] as f32 / st.w as f32 - 1.0).abs() <= 1e-3);
         crate::timings::lap("Ausgabe: Parameter und Tabellen (CPU)", t.elapsed());
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let developed = st.gpu_output(&od);
         crate::timings::lap("Ausgabe: GPU gesamt", t.elapsed());
         developed
@@ -2651,6 +2704,7 @@ impl RawDoc {
         let out_data = |w: usize, h: usize| {
             let mut o = crate::render::Params::new(self, se).gpu_data(self.lum())?;
             o.haze = self.gpu_haze(se);
+            o.fill = self.gpu_fill(se, w, h);
             o.toneq = self.gpu_toneq(se, w, h);
             o.kind = kind;
             o.keep = keep;
@@ -2660,7 +2714,7 @@ impl RawDoc {
         // the detail stage of this state is still on the GPU (only output sliders moved since): output kernels only
         if let Some(r) = self.full_resident(key) {
             let Some(od) = out_data(r.w, r.h) else { return Ok(None) };
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let developed = crate::gpu::output_resident(&r, &od);
             crate::timings::lap("GPU Ausgabe auf gehaltener Detailstufe", t.elapsed());
             if let Some(d) = developed {
@@ -2718,7 +2772,7 @@ impl RawDoc {
         let r = self.full_resident(self.detail_key(s))?;
         let (inner, ext) = Self::region_extent(se, [r.w, r.h], region);
         let od = self.region_out_data(se, [r.w, r.h], kind, keep)?;
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let developed = crate::gpu::output_resident_region(&r, Some(ext), &od)?;
         crate::timings::lap("GPU Ausgabe Ausschnitt auf gehaltener Detailstufe", t.elapsed());
         Some(RegionOutput { developed, inner, ext, geo: self.region_geo(se, [r.w, r.h], ext) })
@@ -2736,7 +2790,7 @@ impl RawDoc {
         let full = [st.w, st.h];
         let (inner, ext) = Self::region_extent(se, full, region);
         let od = self.region_out_data(se, full, kind, keep)?;
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let developed = st.output_on_card(ext, &od, keep)?;
         crate::timings::lap("GPU Ausgabe Ausschnitt (hochgeladen)", t.elapsed());
         Some(RegionOutput { developed, inner, ext, geo: self.region_geo(se, full, ext) })
@@ -2753,6 +2807,7 @@ impl RawDoc {
     fn region_out_data(&self, se: &Settings, full: [usize; 2], kind: crate::gpu::OutKind, keep: bool) -> Option<crate::gpu::OutputData> {
         let mut od = crate::render::Params::new(self, se).gpu_data(self.lum())?;
         od.haze = self.gpu_haze(se);
+        od.fill = self.gpu_fill(se, full[0], full[1]);
         od.toneq = self.gpu_toneq(se, full[0], full[1]);
         od.kind = kind;
         od.keep = keep;
@@ -2812,6 +2867,11 @@ impl RawDoc {
 
     /// Disabled sections set to default (like [`Settings::effective`], plus own fields).
     pub fn effective_settings<'a>(&self, s: &'a Settings) -> std::borrow::Cow<'a, Settings> {
+        Self::effective_of(s)
+    }
+
+    /// [`Self::effective_settings`] (the same for every document).
+    pub fn effective_of(s: &Settings) -> std::borrow::Cow<'_, Settings> {
         if !s.bypass.any() && !s.tone_eq_mask {
             return std::borrow::Cow::Borrowed(s);
         }
@@ -3157,8 +3217,8 @@ mod auto_tone_tests {
     /// too dark. Photos without the offset, or without Lightroom start values, are unchanged.
     #[test]
     fn auto_tone_measures_with_the_rendered_base_exposure() {
-        let dir = std::env::temp_dir().join(format!("graineo-auto-tone-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-auto-tone-{}-{}", sysdirs::process::id(), sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).unwrap().as_nanos()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let png = dir.join("grey.jpg");
         // a dark grey with some structure: the automatic exposure is well inside its ±2.5 EV range
         let img = image::RgbImage::from_fn(96, 64, |x, y| {
@@ -3182,7 +3242,7 @@ mod auto_tone_tests {
             let with = auto(&doc, true);
             assert!((with - plain - offset as f64).abs() < 0.051, "offset {offset}: {plain} → {with}");
         }
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
     }
 }
 

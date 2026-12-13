@@ -11,7 +11,7 @@
 
 use pools::{GpuDevice, GpuError, GpuImage, GpuStage, HostImage};
 
-use crate::gpu_kernels::{read_f32, Kernels};
+use crate::gpu_kernels::Kernels;
 
 const ENTRIES: [&str; 10] = ["fill_luma", "fill_down", "fill_binomial", "fill_blend", "fill_dev2", "fill_spread", "reduce_sum", "fill_final", "haze_cells", "tone_cells"];
 
@@ -265,14 +265,30 @@ pub fn run_rgb(stage: &dyn GpuStage, data: &[f32], w: usize, h: usize) -> Option
         return None;
     }
     let input_bytes = GpuImage::bytes_for(w as u32, h as u32, 3, pools::GpuFormat::F32);
-    crate::gpu_kernels::on_card(stage.name(), input_bytes + stage.footprint(w as u32, h as u32, 3), input_bytes, w * h, |dev| {
-        let up = GpuImage::upload_f32(dev, w as u32, h as u32, 3, data, 0)?;
-        let out = {
-            let _t = pools::gpu_timing::Span::start(stage.name());
-            stage.run_gpu(dev, &up)?
-        };
-        read_f32(dev, &out.buffer, out.width as usize * out.height as usize * out.channels as usize)
-    })
+    // the kernels and the upload before the card's turn, the wait for the read back after it (`on_card_staged`): an
+    // analysis computed ahead never keeps a slider's render waiting for host work
+    crate::gpu_kernels::on_card_staged(
+        stage.name(),
+        input_bytes + stage.footprint(w as u32, h as u32, 3),
+        input_bytes,
+        w * h,
+        |dev| {
+            kernels()?;
+            GpuImage::upload_f32(dev, w as u32, h as u32, 3, data, 0)
+        },
+        |dev, up| {
+            let out = {
+                let _t = pools::gpu_timing::Span::start(stage.name());
+                stage.run_gpu(dev, &up)?
+            };
+            let values = out.width as usize * out.height as usize * out.channels as usize;
+            Ok((pools::read_buffer(dev, &out.buffer, 0, values as u64 * 4, pools::GpuFormat::F32), up, out))
+        },
+        |dev, (readback, _up, _out)| {
+            let _t = pools::gpu_timing::Span::start("read back");
+            readback.wait_f32(dev, pools::gpu_stage::PATIENCE)
+        },
+    )
 }
 
 /// Test scene for the analyses (linear RGB around 1).

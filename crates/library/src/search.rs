@@ -20,7 +20,7 @@
 //! [`crate::search_fields`]; inside, only the English base form is used.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 use rusqlite::params;
 
@@ -1264,7 +1264,7 @@ mod tests {
     /// 1.9 (E6): many changed files update the index incrementally (no rebuild), new photos go in, all are found.
     #[test]
     fn incremental_update_many() {
-        let base = std::env::temp_dir().join(format!("graineo-search-inc-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let base = std::env::temp_dir().join(format!("graineo-search-inc-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&base).unwrap();
         let db = Db::open(&base.join("library.sqlite")).unwrap();
         let c = &db.conn;

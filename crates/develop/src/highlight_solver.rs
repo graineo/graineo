@@ -565,7 +565,7 @@ impl Grid {
     pub(crate) fn solve(self, b: &[f32], u: &mut [f32], max_iter: usize, tol: f64) -> (Vec<u32>, usize, bool) {
         let n = self.len();
         let cells = self.cells;
-        let t0 = std::time::Instant::now();
+        let t0 = sysdirs::clock::Instant::now();
         if n >= MULTIGRID_FROM {
             let mg = Multigrid::build(self.fine);
             let t_mg = t0.elapsed();

@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use eframe::egui;
 
-use crate::image_kind::{self, ImageKind};
+use engine::image_kind::{self, ImageKind};
 use crate::{lr, App};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -46,7 +46,7 @@ impl App {
     pub(crate) fn test_matrix(&mut self, ctx: &egui::Context) {
         let mut g = STATE.lock().unwrap();
         if g.is_none() {
-            let Ok(folder) = crate::env::var("GRAINEO_MATRIX") else { return };
+            let Ok(folder) = engine::env::var("GRAINEO_MATRIX") else { return };
             lr::remember_sections_on();
             *g = Some(Snapshot { phase: Phase::Start, target: 0, shortcuts: Vec::new(), since: 0.0, checks: 0, error: Vec::new(), folder, photos: 0 });
         }
@@ -82,7 +82,7 @@ impl App {
             st.phase = Phase::Slow;
             st.target = 0;
             st.since = now;
-            crate::log(&format!("matrix: {n} images"));
+            engine::log(&format!("matrix: {n} images"));
             return;
         }
         // settled? active image = target, loaded (or not editable), some quiet
@@ -100,8 +100,8 @@ impl App {
         }
         // check
         let e = &self.entries[st.target];
-        let kind = image_kind::of(&e.path);
-        let route = self.current.as_ref().filter(|c| c.index == st.target).map(|c| if c.loaded.previews.foreign.is_some() { "allgemein" } else { "Sigma" });
+        let kind = engine::image_kind::of(&e.path);
+        let route = self.current.as_ref().filter(|c| c.index == st.target).map(|c| if c.loaded.facts.is_some() { "allgemein" } else { "Sigma" });
         let sigma_group = sections.iter().any(|a| a == "Rauschen & Foveon-Detail");
         let raw_group = sections.iter().any(|a| a == "Rauschminderung");
         let profile = sections.iter().find(|a| a.starts_with("Profil: ")).cloned().unwrap_or_default();
@@ -113,11 +113,11 @@ impl App {
         };
         let groups: Vec<&str> = sections.iter().filter(|a| ["Rauschen & Foveon-Detail", "Rauschminderung", "Details", "Objektivkorrekturen", "Profilkorrektur", "S/W-Mischung"].contains(&a.as_str())).map(String::as_str).collect();
         st.checks += 1;
-        crate::log(&format!(
+        engine::log(&format!(
             "matrix [{:?}] {}: file {} → sliders {} · {} · groups {:?} – {}",
             st.phase,
             e.name,
-            kind.name(),
+            kind.name_key(),
             route.unwrap_or("none"),
             profile,
             groups,
@@ -128,7 +128,7 @@ impl App {
         }
         // Screenshots: first X3F and first non-X3F (slow pass)
         if st.phase == Phase::Slow && st.photos < 2 {
-            let first_of = |a: ImageKind| self.entries.iter().position(|e| image_kind::of(&e.path) == a);
+            let first_of = |a: ImageKind| self.entries.iter().position(|e| engine::image_kind::of(&e.path) == a);
             if Some(st.target) == first_of(ImageKind::Foveon) || Some(st.target) == first_of(ImageKind::Raw) {
                 crate::test_image::add(ctx, format!("{}/matrix_{}.png", st.folder, e.name));
                 st.photos += 1;
@@ -159,7 +159,7 @@ impl App {
             }
             Phase::Raster | Phase::Start | Phase::Done => {
                 st.phase = Phase::Done;
-                crate::log(&format!("matrix: {} checks, {} errors {:?}", st.checks, st.error.len(), st.error));
+                engine::log(&format!("matrix: {} checks, {} errors {:?}", st.checks, st.error.len(), st.error));
             }
         }
         st.since = now;

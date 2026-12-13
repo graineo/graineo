@@ -20,6 +20,7 @@
 //! geometry yields one deterministic member of the native result
 //! family, not a byte-identical native reference.
 
+use crate::wasm_fma::cr_offset::Fma as _;
 use crate::control::{Control, Error, Result};
 
 /// graineo addition: where the patch fits of [`correct_with`] run (chosen by the way of computing,
@@ -63,13 +64,13 @@ fn worker_patches(size: u32, rect: [i32; 4], height: usize, thread: usize) -> Ve
     };
     let mut patches = Vec::with_capacity((rows * cols) as usize);
     for py in 0..rows {
-        let mut yy = (py as f32).mul_add(size_f, rect[1] as f32) + row_start as f32;
+        let mut yy = (py as f32).fma(size_f, rect[1] as f32) + row_start as f32;
         if thread != 0 {
-            yy = (py as f32).mul_add(size_f, row_start as f32);
+            yy = (py as f32).fma(size_f, row_start as f32);
         }
         let y0 = yy as u32 as usize;
         for px in 0..cols {
-            let x0 = ((px as f32).mul_add(size_f, rect[0] as f32)) as u32 as usize;
+            let x0 = ((px as f32).fma(size_f, rect[0] as f32)) as u32 as usize;
             patches.push((y0, x0, px));
         }
     }
@@ -130,14 +131,14 @@ fn daxpy(n: usize, a: f64, x: &[f64], x_offset: usize, y: &mut [f64], y_offset: 
         return;
     }
     for i in 0..n {
-        y[y_offset + i] = a.mul_add(x[x_offset + i], y[y_offset + i]);
+        y[y_offset + i] = a.fma(x[x_offset + i], y[y_offset + i]);
     }
 }
 
 fn ddot(n: usize, x: &[f64], x_offset: usize, y: &[f64], y_offset: usize) -> f64 {
     let mut sum = 0.0;
     for i in 0..n {
-        sum = x[x_offset + i].mul_add(y[y_offset + i], sum);
+        sum = x[x_offset + i].fma(y[y_offset + i], sum);
     }
     sum
 }
@@ -167,11 +168,11 @@ fn dnrm2(n: usize, x: &[f64], x_offset: usize) -> f64 {
                 let r = scale / value;
                 // The native fma rounds `ssq*r` before fusing with r:
                 // `ssq = fma(ssq*r, r, 1)`, not `fma(ssq, r*r, 1)`.
-                ssq = (ssq * r).mul_add(r, 1.0);
+                ssq = (ssq * r).fma(r, 1.0);
                 scale = value;
             } else {
                 let r = value / scale;
-                ssq = r.mul_add(r, ssq);
+                ssq = r.fma(r, ssq);
             }
         }
     }
@@ -192,8 +193,8 @@ fn dswap(n: usize, x: &mut [f64], x_offset: usize, y: &mut [f64], y_offset: usiz
 
 fn drot(n: usize, x: &mut [f64], x_offset: usize, y: &mut [f64], y_offset: usize, c: f64, s: f64) {
     for i in 0..n {
-        let t = c.mul_add(x[x_offset + i], s * y[y_offset + i]);
-        y[y_offset + i] = c.mul_add(y[y_offset + i], -s * x[x_offset + i]);
+        let t = c.fma(x[x_offset + i], s * y[y_offset + i]);
+        y[y_offset + i] = c.fma(y[y_offset + i], -s * x[x_offset + i]);
         x[x_offset + i] = t;
     }
 }
@@ -208,7 +209,7 @@ fn drotg(a: f64, b: f64) -> (f64, f64, f64, f64) {
     } else {
         let x = a / scale;
         let y = b / scale;
-        let mut r = scale * x.mul_add(x, y * y).sqrt();
+        let mut r = scale * x.fma(x, y * y).sqrt();
         if roe < 0.0 {
             r = -r;
         }
@@ -510,17 +511,17 @@ fn dsvdc(
             let emm1 = e[mn - 2] / scale;
             let sl = s[l - 1] / scale;
             let el = e[l - 1] / scale;
-            let b = (smm1 + sm).mul_add(smm1 - sm, emm1 * emm1) * 0.5;
+            let b = (smm1 + sm).fma(smm1 - sm, emm1 * emm1) * 0.5;
             let c = (sm * emm1) * (sm * emm1);
             let mut shift = 0.0_f64;
             if b != 0.0 || c != 0.0 {
-                shift = b.mul_add(b, c).sqrt();
+                shift = b.fma(b, c).sqrt();
                 if b < 0.0 {
                     shift = -shift;
                 }
                 shift = c / (b + shift);
             }
-            let mut f = (sl + sm).mul_add(sl - sm, -shift);
+            let mut f = (sl + sm).fma(sl - sm, -shift);
             let mut g = sl * el;
 
             // Chase zeros.
@@ -531,8 +532,8 @@ fn dsvdc(
                 if k != l {
                     e[k - 2] = f;
                 }
-                f = cs.mul_add(s[k - 1], sn * e[k - 1]);
-                e[k - 1] = cs.mul_add(e[k - 1], -sn * s[k - 1]);
+                f = cs.fma(s[k - 1], sn * e[k - 1]);
+                e[k - 1] = cs.fma(e[k - 1], -sn * s[k - 1]);
                 g = sn * s[k];
                 s[k] = cs * s[k];
                 if wantv {
@@ -542,8 +543,8 @@ fn dsvdc(
                 let (cs, sn, r, _) = drotg(f, g);
                 f = r;
                 s[k - 1] = f;
-                f = cs.mul_add(e[k - 1], sn * s[k]);
-                s[k] = (-sn).mul_add(e[k - 1], cs * s[k]);
+                f = cs.fma(e[k - 1], sn * s[k]);
+                s[k] = (-sn).fma(e[k - 1], cs * s[k]);
                 g = sn * e[k];
                 e[k] = cs * e[k];
                 if wantu && k < m {
@@ -601,7 +602,7 @@ fn dsvdc(
 /// floats (row-major), matching the native Pixmap layouts. The
 /// native's strict scratch capacity (`16*(area*terms+terms*terms)`
 /// bytes) is not reproduced because this port allocates exactly.
-fn calculate_pinv(basis: &[f32], terms: usize, area: usize) -> Result<Vec<f32>> {
+pub(crate) fn calculate_pinv(basis: &[f32], terms: usize, area: usize) -> Result<Vec<f32>> {
     if area < terms || terms == 0 || terms > 6 {
         return Err(Error::InvalidData("invalid Merrill offset basis"));
     }
@@ -641,7 +642,7 @@ fn calculate_pinv(basis: &[f32], terms: usize, area: usize) -> Result<Vec<f32>> 
                 } else {
                     0.0
                 };
-                sum = (v[j + k * n] * reciprocal).mul_add(u[i + k * m], sum);
+                sum = (v[j + k * n] * reciprocal).fma(u[i + k * m], sum);
             }
             inverse[j * m + i] = sum;
         }
@@ -660,7 +661,7 @@ fn calculate_pinv(basis: &[f32], terms: usize, area: usize) -> Result<Vec<f32>> 
 /// For n < 54 the rows are `[x, y, 1]`; for 54 <= n < 152 they are
 /// `[x*x, y*y, x*y, x, y, 1]`. The native generic n >= 152 branch
 /// (10 cubic terms) is never selected by the fixed sizes.
-fn polynomial_basis(n: u32) -> (usize, Vec<f32>) {
+pub(crate) fn polynomial_basis(n: u32) -> (usize, Vec<f32>) {
     let terms: usize = if n < 54 { 3 } else { 6 };
     let n = n as usize;
     let mut basis = vec![0.0_f32; n * n * terms];
@@ -725,16 +726,16 @@ fn run_patches(
     };
     let mut stats = OffsetStats::default();
     for py in 0..rows {
-        let mut yy = (py as f32).mul_add(size_f, rect[1] as f32) + row_start as f32;
+        let mut yy = (py as f32).fma(size_f, rect[1] as f32) + row_start as f32;
         if thread != 0 {
-            yy = (py as f32).mul_add(size_f, row_start as f32);
+            yy = (py as f32).fma(size_f, row_start as f32);
         }
         let y0 = yy as u32 as usize;
         for px in 0..cols {
             control.check()?;
             // The ordinary dispatcher passes x_multiplier 0, so the
             // native column term drops out of x0.
-            let x0 = ((px as f32).mul_add(size_f, rect[0] as f32)) as u32 as usize;
+            let x0 = ((px as f32).fma(size_f, rect[0] as f32)) as u32 as usize;
             let mut coef = [[0.0_f32; 3]; 10];
             for k in 0..terms {
                 for x in 0..n {
@@ -742,7 +743,7 @@ fn run_patches(
                         let weight = inverse[k * (n * n) + x * n + y];
                         let base = (y0 + y) * row_stride + 3 * (x0 + x);
                         for c in 0..3 {
-                            coef[k][c] = weight.mul_add(data[base + c], coef[k][c]);
+                            coef[k][c] = weight.fma(data[base + c], coef[k][c]);
                         }
                     }
                 }
@@ -754,7 +755,7 @@ fn run_patches(
                     let mut fit = [0.0_f32; 3];
                     for k in 0..terms {
                         for c in 0..3 {
-                            fit[c] = basis[(x * n + y) * terms + k].mul_add(coef[k][c], fit[c]);
+                            fit[c] = basis[(x * n + y) * terms + k].fma(coef[k][c], fit[c]);
                         }
                     }
                     let base = (y0 + y) * row_stride + 3 * (x0 + x);
@@ -787,11 +788,11 @@ fn run_patches(
                         d[c] = f64::from(residual[(y * n + x) * 3 + c]) - mean[c];
                     }
                     for c in 0..3 {
-                        var[c] = d[c].mul_add(d[c], var[c]);
+                        var[c] = d[c].fma(d[c], var[c]);
                     }
-                    cov[0] = d[0].mul_add(d[1], cov[0]);
-                    cov[1] = d[0].mul_add(d[2], cov[1]);
-                    cov[2] = d[1].mul_add(d[2], cov[2]);
+                    cov[0] = d[0].fma(d[1], cov[0]);
+                    cov[1] = d[0].fma(d[2], cov[1]);
+                    cov[2] = d[1].fma(d[2], cov[2]);
                 }
             }
             let rg = cov[0].abs() / (var[0].sqrt() * var[1].sqrt());
@@ -820,7 +821,7 @@ fn run_patches(
                 let mut sum = [0.0_f32; 3];
                 let mut count = 0.0_f32;
                 for x in 0..n {
-                    if (px as f32).mul_add(size_f, x as f32) < x_limit as f32 {
+                    if (px as f32).fma(size_f, x as f32) < x_limit as f32 {
                         for c in 0..3 {
                             sum[c] += residual[(y * n + x) * 3 + c];
                         }
@@ -885,7 +886,7 @@ fn run_patches_parallel(
                         let mut fit = [0.0_f32; 3];
                         for k in 0..terms {
                             for c in 0..3 {
-                                fit[c] = basis[(x * n + y) * terms + k].mul_add(coef[k][c], fit[c]);
+                                fit[c] = basis[(x * n + y) * terms + k].fma(coef[k][c], fit[c]);
                             }
                         }
                         let base = (y0 + y) * row_stride + 3 * (x0 + x);
@@ -911,11 +912,11 @@ fn run_patches_parallel(
                             d[c] = f64::from(residual[(y * n + x) * 3 + c]) - mean[c];
                         }
                         for c in 0..3 {
-                            var[c] = d[c].mul_add(d[c], var[c]);
+                            var[c] = d[c].fma(d[c], var[c]);
                         }
-                        cov[0] = d[0].mul_add(d[1], cov[0]);
-                        cov[1] = d[0].mul_add(d[2], cov[1]);
-                        cov[2] = d[1].mul_add(d[2], cov[2]);
+                        cov[0] = d[0].fma(d[1], cov[0]);
+                        cov[1] = d[0].fma(d[2], cov[1]);
+                        cov[2] = d[1].fma(d[2], cov[2]);
                     }
                 }
                 let rg = cov[0].abs() / (var[0].sqrt() * var[1].sqrt());
@@ -938,7 +939,7 @@ fn run_patches_parallel(
                     let mut sum = [0.0_f32; 3];
                     let mut count = 0.0_f32;
                     for x in 0..n {
-                        if (px as f32).mul_add(size_f, x as f32) < x_limit as f32 {
+                        if (px as f32).fma(size_f, x as f32) < x_limit as f32 {
                             for c in 0..3 {
                                 sum[c] += residual[(y * n + x) * 3 + c];
                             }
@@ -970,7 +971,7 @@ fn patch_coefficients<const T: usize>(data: &[f32], row_stride: usize, inverse: 
             for (k, sum) in sums.iter_mut().enumerate() {
                 let weight = inverse[k * area + index];
                 for c in 0..3 {
-                    sum[c] = weight.mul_add(d[c], sum[c]);
+                    sum[c] = weight.fma(d[c], sum[c]);
                 }
             }
         }
@@ -989,7 +990,7 @@ fn patch_coefficients_any(data: &[f32], row_stride: usize, inverse: &[f32], term
                 let weight = inverse[k * (n * n) + x * n + y];
                 let base = (y0 + y) * row_stride + 3 * (x0 + x);
                 for c in 0..3 {
-                    coef[k][c] = weight.mul_add(data[base + c], coef[k][c]);
+                    coef[k][c] = weight.fma(data[base + c], coef[k][c]);
                 }
             }
         }

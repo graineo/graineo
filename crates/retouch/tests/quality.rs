@@ -206,8 +206,10 @@ fn invalid_inputs_empty_mask_hdr_and_iteration_limit() {
         img,
         &mask,
         Source { dx: 15, dy: 0 },
+        // the reference solver: the multigrid one solves a mask this small exactly in one step (coarsest level)
         Options {
             max_iterations: 1,
+            solver: Solver::ConjugateGradient,
             ..Options::default()
         },
     )
@@ -283,4 +285,55 @@ fn benchmark_24mp() {
             times[2] * 1000.
         );
     }
+}
+#[test]
+fn multigrid_matches_the_reference_solver() {
+    // Textured image (values 0…1); a disc and a long brush stroke. Both solvers stop at relative residual 1e-7;
+    // the healed pixels must agree within one step of 16 bits (1/65535), the finest output the app writes.
+    let data = image(700, 500, |x, y| {
+        let (fx, fy) = (x as f32, y as f32);
+        [
+            0.4 + 0.3 * (fx * 0.031).sin() * (fy * 0.017).cos(),
+            0.5 + 0.2 * ((fx + fy) * 0.05).sin(),
+            0.3 + 0.1 * ((fx * 0.2).sin() + (fy * 0.13).cos()),
+        ]
+    });
+    let img = Image::new(700, 500, &data).unwrap();
+    let masks = [
+        (Mask::circle([200., 250.], 120., 0.7).unwrap(), Source { dx: 300, dy: 0 }),
+        (Mask::brush(&[[80., 60.], [300., 120.], [600., 90.]], 30., 0.6).unwrap(), Source { dx: 0, dy: 300 }),
+    ];
+    for (mask, source) in &masks {
+        let run = |solver| compute(img, mask, *source, Options { solver, max_iterations: 5000, ..Options::default() }).unwrap();
+        let (mg, cg) = (run(Solver::Multigrid), run(Solver::ConjugateGradient));
+        assert!(mg.report.converged && cg.report.converged);
+        let diff = max_error(mg.rgb(), cg.rgb());
+        eprintln!("multigrid {} / cg {} iterations, max difference {diff:e}", mg.report.iterations, cg.report.iterations);
+        assert!(diff < 1.0 / 65535.0, "{diff}");
+        assert!(mg.report.iterations * 10 < cg.report.iterations);
+    }
+}
+#[test]
+fn automatic_source_avoids_a_cloud_inside_a_matching_border() {
+    // blue sky darkening to the right: every vertical shift matches the border exactly. A small cloud sits right in
+    // the middle of the source the border alone would choose first (report 1.9.3-test.1: white edge in the healed
+    // circle); the source must lie in clear sky.
+    let (w, h) = (200, 200);
+    let (cx, cy) = (100.0f32, 120.0f32);
+    let cloud = [cx, cy - 64.0];
+    let data = image(w, h, |x, y| {
+        let sky = [0.25 - x as f32 * 0.0005, 0.45 - x as f32 * 0.0005, 0.85];
+        let d = (x as f32 - cloud[0]).hypot(y as f32 - cloud[1]);
+        let a = (1.0 - d / 6.0).clamp(0.0, 1.0);
+        [sky[0] + (0.95 - sky[0]) * a, sky[1] + (0.95 - sky[1]) * a, sky[2] + (0.97 - sky[2]) * a]
+    });
+    let img = Image::new(w, h, &data).unwrap();
+    let mask = Mask::circle([cx, cy], 10.0, 0.7).unwrap();
+    let found = find_source(img, &mask, Search { radius: 64, step: 4 }).unwrap();
+    let (sx, sy) = (cx + found.source.dx as f32, cy + found.source.dy as f32);
+    assert!((sx - cloud[0]).hypot(sy - cloud[1]) > 10.0 + 6.0, "source {:?} takes the cloud", found.source);
+    // and the healed spot stays sky
+    let patch = compute(img, &mask, found.source, Options::default()).unwrap();
+    let out = patch.apply(img).unwrap();
+    assert!(max_error(&out, &data) < 0.02, "healed sky changed by {}", max_error(&out, &data));
 }

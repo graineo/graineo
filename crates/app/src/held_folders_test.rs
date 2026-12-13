@@ -11,7 +11,7 @@ use eframe::App as _;
 use std::path::Path;
 
 fn png(p: &Path, shade: u8) {
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    sysdirs::vfs::create_dir_all(p.parent().unwrap()).unwrap();
     image::RgbImage::from_pixel(40 + shade as u32 % 7, 30, image::Rgb([shade, 90, 255 - shade])).save(p).unwrap();
 }
 
@@ -40,10 +40,10 @@ fn last_import(b: &LibraryView, dir: &Path) -> Vec<String> {
 
 #[test]
 fn lightroom_folders_are_asked_once() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let _app_lock = crate::ui_test::app_lock();
-    let base = std::env::temp_dir().join(format!("graineo-held-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = sysdirs::temp_dir().join(format!("graineo-held-{}", sysdirs::process::id()));
+    let _ = sysdirs::vfs::remove_dir_all(&base);
     let lr = base.join("Bilder");
     png(&lr.join("2024/a.png"), 10);
     png(&lr.join("2024/b.png"), 20);
@@ -75,13 +75,13 @@ fn lightroom_folders_are_asked_once() {
         let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
         a.handle_results(&ctx);
         a.sync_source(false);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(10));
     };
     let until = |a: &mut App, frame: &mut dyn FnMut(&mut App), what: &str, done: &dyn Fn(&App) -> bool| {
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while !done(a) {
             frame(a);
-            assert!(std::time::Instant::now() < deadline, "{what}: timeout");
+            assert!(sysdirs::clock::Instant::now() < deadline, "{what}: timeout");
         }
         for _ in 0..3 {
             frame(a);
@@ -146,8 +146,8 @@ fn lightroom_folders_are_asked_once() {
     // after the decision: a small new folder comes in by itself, a large one waits and is asked
     png(&lr.join("2025/n.png"), 80);
     for i in 0..(library::held_folders::THRESHOLD + 1) {
-        std::fs::create_dir_all(lr.join("Scan")).unwrap();
-        std::fs::copy(lr.join("2025/n.png"), lr.join(format!("Scan/s{i}.png"))).unwrap();
+        sysdirs::vfs::create_dir_all(lr.join("Scan")).unwrap();
+        sysdirs::vfs::copy(lr.join("2025/n.png"), lr.join(format!("Scan/s{i}.png"))).unwrap();
     }
     a.lib.start_job(&ctx, "sync", None);
     until(&mut a, &mut frame, "large folder asked", &|a| idle(a) && a.lib.held_question().is_some());
@@ -163,5 +163,5 @@ fn lightroom_folders_are_asked_once() {
     // leave no waiting folder behind for other window tests of the same data folder
     library::db::Db::standard().unwrap().set_info("held_folders", "[]").unwrap();
     a.lib.held_refresh();
-    let _ = std::fs::remove_dir_all(&base);
+    let _ = sysdirs::vfs::remove_dir_all(&base);
 }

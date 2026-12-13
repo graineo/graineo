@@ -23,7 +23,7 @@ pub enum CaMode {
 }
 
 /// For the base key: mode and sliders in tenths (SPP step 0.1).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CaKey {
     pub mode: CaMode,
     /// Profile amount ×10 (0 … 20, default 10)
@@ -87,7 +87,7 @@ pub fn find_profile(id: &str) -> Option<LensProfile> {
         return None;
     }
     for dir in database_dirs() {
-        if let Ok(data) = std::fs::read(dir.join(format!("{id}.lpi"))) {
+        if let Ok(data) = sysdirs::vfs::read(dir.join(format!("{id}.lpi"))) {
             if let Some(p) = decode_lpi(&data).and_then(|t| parse_profile(&t)) {
                 return Some(p);
             }
@@ -309,7 +309,7 @@ pub fn shot_from_props(props: &x3f::PropList) -> Option<LensShot> {
 /// Read the PROP list without loading the whole file (header, directory, PROP: a few KB).
 pub fn read_props(path: &Path) -> Option<x3f::PropList> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).ok()?;
+    let mut f = sysdirs::vfs::File::open(path).ok()?;
     let size = f.metadata().ok()?.len();
     let mut read_at = |off: u64, len: usize| -> Option<Vec<u8>> {
         if off.checked_add(len as u64)? > size || len > 4 << 20 {
@@ -479,7 +479,8 @@ fn in_background(path: PathBuf, f: fn(PathBuf)) {
         }
     }
     let done = Done(path.clone());
-    let spawned = std::thread::Builder::new().name("lens-lookup".into()).spawn(move || {
+    // natively a thread; the browser's interface module runs it after a frame (short: one file's properties)
+    sysdirs::thread::background("lens-lookup", move || {
         let done = done;
         f(done.0.clone());
         drop(done);
@@ -487,8 +488,6 @@ fn in_background(path: PathBuf, f: fn(PathBuf)) {
             w();
         }
     });
-    // a thread that could not start drops its closure, and with it `done`: the path is free again
-    drop(spawned);
 }
 
 fn read_foveon_lens(path: &Path) -> Option<FoveonLens> {
@@ -507,7 +506,7 @@ fn read_foveon_lens(path: &Path) -> Option<FoveonLens> {
 
 /// What the base is corrected with ([`crate::SppKey::lens`]): the effective profile assignment (the photo's own or a
 /// default rule: `"id@version"`, `"lensfun:…"`, `"lcp:…"`; `None` = automatic by lens name) and the strengths in percent.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct GeoKey {
     pub pin: Option<String>,
     pub distortion: u16,
@@ -581,7 +580,7 @@ pub fn geometry_source(path: &Path, key: &GeoKey) -> Option<String> {
 pub fn correct_base(path: &Path, key: &GeoKey, mut lin: crate::Linear) -> crate::Linear {
     let (w, h) = (lin.width, lin.height);
     let Some(c) = geometry_correction(path, key, w, h) else { return lin };
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     // the card when it may and can (`geometry_gpu::Lens`), else the processor
     let stage = crate::geometry_gpu::Lens { correction: &c, grid: c.grid(crate::geometry_gpu::LENS_GRID_STEP) };
     let host = pools::HostImage { width: w as u32, height: h as u32, channels: 3, data: std::mem::take(&mut lin.data) };

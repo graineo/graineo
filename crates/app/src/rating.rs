@@ -32,11 +32,13 @@ pub struct Writer {
     /// Image → still pending jobs (while any exist, the rating in memory applies, not the file)
     pending: Arc<Mutex<HashMap<i64, usize>>>,
     db_path: Option<PathBuf>,
+    /// no thread could be started: every job runs at the next frame instead (`sysdirs::thread::background`)
+    inline: bool,
 }
 
 impl Writer {
     pub fn new(db_path: Option<PathBuf>) -> Self {
-        Writer { tx: None, error: Arc::default(), pending: Arc::default(), db_path }
+        Writer { tx: None, error: Arc::default(), pending: Arc::default(), db_path, inline: false }
     }
 
     pub fn send(&mut self, a: Task) {
@@ -50,39 +52,29 @@ impl Writer {
                 *o.entry(*b).or_default() += 1;
             }
         }
-        if self.tx.is_none() {
+        if self.tx.is_none() && !self.inline {
             let (tx, rx) = mpsc::channel::<Task>();
             let (error, pending, path) = (self.error.clone(), self.pending.clone(), self.db_path.clone());
-            let _ = std::thread::Builder::new().name("bewertung".into()).spawn(move || {
+            let spawned = sysdirs::thread::Builder::new().name("bewertung".into()).spawn(move || {
                 let mut db: Option<library::db::Db> = None;
                 for a in rx {
-                    let images: Vec<i64> = match &a {
-                        Task::Library { values, .. } => values.iter().map(|w| w.0).collect(),
-                        Task::File { image, .. } => vec![*image],
-                    };
-                    // a panic in one job must not end the thread (all later ratings would be lost)
-                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| execute(a, &mut db, path.as_deref()))).unwrap_or_else(|_| {
-                        db = None;
-                        Err(crate::tr("Bewertung nicht gespeichert (interner Fehler)").to_string())
-                    });
-                    if let Err(e) = r {
-                        error.lock().unwrap_or_else(|x| x.into_inner()).push(e);
-                    }
-                    let mut o = pending.lock().unwrap_or_else(|x| x.into_inner());
-                    for b in images {
-                        if let Some(n) = o.get_mut(&b) {
-                            *n -= 1;
-                            if *n == 0 {
-                                o.remove(&b);
-                            }
-                        }
-                    }
+                    run_one(a, &mut db, path.as_deref(), &error, &pending);
                 }
             });
-            self.tx = Some(tx);
+            match spawned {
+                Ok(_) => self.tx = Some(tx),
+                // no threads (the browser's interface module, which writes sidecars to memory): after this frame
+                Err(_) => self.inline = true,
+            }
         }
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(a);
+        match &self.tx {
+            Some(tx) => {
+                let _ = tx.send(a);
+            }
+            None => {
+                let (error, pending, path) = (self.error.clone(), self.pending.clone(), self.db_path.clone());
+                sysdirs::thread::background("bewertung", move || run_one(a, &mut None, path.as_deref(), &error, &pending));
+            }
         }
     }
 
@@ -99,6 +91,31 @@ impl Writer {
     /// Error messages since the last pickup.
     pub fn error(&self) -> Vec<String> {
         std::mem::take(&mut *self.error.lock().unwrap())
+    }
+}
+
+/// One job in key order: written, its error kept for the status line, its image no longer pending.
+fn run_one(a: Task, db: &mut Option<library::db::Db>, path: Option<&std::path::Path>, error: &Mutex<Vec<String>>, pending: &Mutex<HashMap<i64, usize>>) {
+    let images: Vec<i64> = match &a {
+        Task::Library { values, .. } => values.iter().map(|w| w.0).collect(),
+        Task::File { image, .. } => vec![*image],
+    };
+    // a panic in one job must not end the thread (all later ratings would be lost)
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| execute(a, db, path))).unwrap_or_else(|_| {
+        *db = None;
+        Err(crate::tr("Bewertung nicht gespeichert (interner Fehler)").to_string())
+    });
+    if let Err(e) = r {
+        error.lock().unwrap_or_else(|x| x.into_inner()).push(e);
+    }
+    let mut o = pending.lock().unwrap_or_else(|x| x.into_inner());
+    for b in images {
+        if let Some(n) = o.get_mut(&b) {
+            *n -= 1;
+            if *n == 0 {
+                o.remove(&b);
+            }
+        }
     }
 }
 
@@ -300,7 +317,7 @@ impl App {
         };
         let new = self.lib.rate_images(&target, s, m, e);
         self.turn_undo.other_action();
-        crate::log(&format!("rate {a:?}: images {target:?}"));
+        engine::log(&format!("rate {a:?}: images {target:?}"));
         self.adopt_values(&new);
         if let Some(t) = feedback(a, &new) {
             self.status = t;
@@ -331,16 +348,16 @@ impl App {
         };
         match crate::auto_advance::next(&flags, from, goal) {
             crate::auto_advance::Outcome::To(n) => {
-                crate::log(&format!("auto advance: {a:?} {from} -> {n} of {}", flags.len()));
+                engine::log(&format!("auto advance: {a:?} {from} -> {n} of {}", flags.len()));
                 if self.in_grid() {
                     self.lib.step_external(n as isize - from as isize);
                 } else {
                     self.step_to(n);
                 }
             }
-            crate::auto_advance::Outcome::End => crate::log(&format!("auto advance: {a:?} at the end ({from})")),
+            crate::auto_advance::Outcome::End => engine::log(&format!("auto advance: {a:?} at the end ({from})")),
             crate::auto_advance::Outcome::NoneLeft { any_before } => {
-                crate::log(&format!("auto advance: {a:?} none undecided after {from}"));
+                engine::log(&format!("auto advance: {a:?} none undecided after {from}"));
                 self.status = crate::auto_advance::none_left_text(any_before);
             }
         }
@@ -351,7 +368,7 @@ impl App {
         let w: HashMap<i64, (u8, i8, u8)> = values.iter().map(|&(b, s, m, e)| (b, (s, m, e))).collect();
         for e in self.entries.iter_mut() {
             if let Some(&(s, m, l)) = w.get(&e.image) {
-                e.meta = sidecar::Meta { rating: s, flag: sidecar::Flag::from_i8(m), label: l };
+                e.meta = engine::meta::Meta { rating: s, flag: engine::meta::Flag::from_i8(m), label: l };
             }
         }
     }
@@ -407,7 +424,7 @@ impl App {
     pub(crate) fn test_sequence(&mut self, ctx: &egui::Context) {
         let mut g = TEST_SEQUENCE.lock().unwrap();
         if g.is_none() {
-            let Ok(v) = crate::env::var("GRAINEO_REJECT") else { return };
+            let Ok(v) = engine::env::var("GRAINEO_REJECT") else { return };
             let (n, ms) = v.split_once('@').map_or((v.as_str(), "20"), |(a, b)| (a, b));
             *g = Some(TestSequence { n: n.trim().parse().unwrap_or(10), interval: ms.trim().parse::<f64>().unwrap_or(20.0) / 1000.0, start: None, sent: 0, expected: Vec::new(), last: None, finished: false });
         }
@@ -431,7 +448,7 @@ impl App {
                     let e = &self.entries[i];
                     (e.image, e.path.clone(), e.format.clone(), e.copy.clone())
                 }).collect();
-                crate::log(&format!("ablehnen-test: start at image {a}, {} steps ← X every {:.0} ms, {}", t.expected.len(), t.interval * 1000.0, if self.in_grid() { crate::tr("Raster") } else { crate::tr("Einzelbild") }));
+                engine::log(&format!("ablehnen-test: start at image {a}, {} steps ← X every {:.0} ms, {}", t.expected.len(), t.interval * 1000.0, if self.in_grid() { crate::tr("Raster") } else { crate::tr("Einzelbild") }));
                 t.start = Some(now);
                 now
             }
@@ -447,7 +464,7 @@ impl App {
             new += 1;
         }
         if new > 1 {
-            crate::log(&format!("ablehnen-test: {new} keys in one frame"));
+            engine::log(&format!("ablehnen-test: {new} keys in one frame"));
         }
         if t.sent < 2 * t.expected.len() {
             return;
@@ -459,7 +476,7 @@ impl App {
         }
         t.finished = true;
         let n = t.expected.len();
-        let storage = t.expected.iter().filter(|(b, ..)| self.entries.iter().any(|e| e.image == *b && e.meta.flag == sidecar::Flag::Reject)).count();
+        let storage = t.expected.iter().filter(|(b, ..)| self.entries.iter().any(|e| e.image == *b && e.meta.flag == engine::meta::Flag::Reject)).count();
         // persistent: database (library) or sidecar (browse folder)
         let db = library::db::Db::open(&library::db_path()).ok();
         let persistent = t
@@ -478,7 +495,7 @@ impl App {
                 in_db || in_file
             })
             .count();
-        crate::log(&format!("ablehnen-test: {n} expected, {storage} rejected in memory, {persistent} persistent (database/sidecar) – {}", if storage == n && persistent == n { "OK" } else { crate::tr("FEHLER") }));
+        engine::log(&format!("ablehnen-test: {n} expected, {storage} rejected in memory, {persistent} persistent (database/sidecar) – {}", if storage == n && persistent == n { "OK" } else { crate::tr("FEHLER") }));
     }
 }
 

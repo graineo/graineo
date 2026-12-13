@@ -188,14 +188,14 @@ pub fn jpeg_icc(space: graineo_color::Space) -> std::io::Result<Option<Vec<u8>>>
 /// Write `bytes` as the whole file `path`, flushed to disk ([`finish_file`]).
 pub fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut file = std::io::BufWriter::new(sysdirs::vfs::File::create(path)?);
     file.write_all(bytes)?;
     finish_file(file)
 }
 
 /// Write out the buffer and report errors (full disk, network drive gone): dropping a `BufWriter` swallows the
 /// error of its last write, and the export would report a truncated JPEG as saved.
-pub fn finish_file(mut w: std::io::BufWriter<std::fs::File>) -> std::io::Result<()> {
+pub fn finish_file(mut w: std::io::BufWriter<sysdirs::vfs::File>) -> std::io::Result<()> {
     use std::io::Write;
     w.flush()?;
     w.into_inner().map_err(|e| e.into_error())?.sync_all()
@@ -204,7 +204,7 @@ pub fn finish_file(mut w: std::io::BufWriter<std::fs::File>) -> std::io::Result<
 /// 16-bit TIFF (sRGB, with embedded ICC profile if available).
 pub fn write_tiff16(img: &Rgb16, path: &Path) -> std::io::Result<()> {
     let bytes: Vec<u8> = img.data.iter().flat_map(|v| v.to_le_bytes()).collect();
-    tiffw::write(std::io::BufWriter::new(std::fs::File::create(path)?), tiff16_tags(img.width, img.height), &bytes)
+    tiffw::write(std::io::BufWriter::new(sysdirs::vfs::File::create(path)?), tiff16_tags(img.width, img.height), &bytes)
 }
 
 /// JPEG dimensions (1 … 65,535 pixels), else the error the export shows. JPEG stores dimensions in 16 bits: a cast
@@ -248,7 +248,7 @@ pub fn write_tiff16_with(img: &Rgb16, path: &Path, icc: Option<Vec<u8>>, c: tiff
     let bytes: Vec<u8> = img.data.iter().flat_map(|v| v.to_le_bytes()).collect();
     let (strips, mut tags) = tiffw::strips(&bytes, img.width, 3, tiffw::Samples::U16, c);
     tags.extend(tiff16_image_tags(img.width, img.height, icc));
-    tiffw::write_ifd(std::io::BufWriter::new(std::fs::File::create(path)?), tiffw::Ifd { tags, strips, ..Default::default() })
+    tiffw::write_ifd(std::io::BufWriter::new(sysdirs::vfs::File::create(path)?), tiffw::Ifd { tags, strips, ..Default::default() })
 }
 
 /// 32-bit floating-point TIFF (RGB, linear ICC profile, optional compression with floating-point predictor).
@@ -271,7 +271,7 @@ pub fn write_tiff_float(img: &crate::Linear, path: &Path, icc: Option<Vec<u8>>, 
     if let Some(icc) = icc {
         tags.push((34675, Undefined(icc)));
     }
-    tiffw::write_ifd(std::io::BufWriter::new(std::fs::File::create(path)?), tiffw::Ifd { tags, strips, ..Default::default() })
+    tiffw::write_ifd(std::io::BufWriter::new(sysdirs::vfs::File::create(path)?), tiffw::Ifd { tags, strips, ..Default::default() })
 }
 
 /// ICC profile embedded in a finished image encoded in `space`.
@@ -317,7 +317,7 @@ pub fn export_scene(session: &mut Session, s: &Settings, format: Format, spp: bo
                 attrs.push(("capDate", d.clone()));
             }
             let sample = if half { crate::exr::Sample::Half } else { crate::exr::Sample::Float };
-            let w = std::io::BufWriter::new(std::fs::File::create(path)?);
+            let w = std::io::BufWriter::new(sysdirs::vfs::File::create(path)?);
             crate::exr::write(w, scene.width, scene.height, &scene.data, sample, opts.linear_space.chromaticities(), &attrs.iter().map(|(k, v)| (*k, v.clone())).collect::<Vec<_>>())
         }
         _ => Err(std::io::Error::other("kein Gleitkommaformat")),
@@ -577,29 +577,29 @@ mod jpeg_size_tests {
     use super::*;
     #[test]
     fn jpeg_rejects_overflow_and_empty_images_before_creating_file() {
-        let dir = std::env::temp_dir().join(format!("graineo-jpeg-audit-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        std::fs::create_dir(&dir).unwrap();
-        let p = dir.join("keep.jpg"); std::fs::write(&p, b"existing-file").unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-jpeg-audit-{}-{}", sysdirs::process::id(), sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).unwrap().as_nanos()));
+        sysdirs::vfs::create_dir(&dir).unwrap();
+        let p = dir.join("keep.jpg"); sysdirs::vfs::write(&p, b"existing-file").unwrap();
         for (width, height) in [(65536, 1), (65537, 1), (1, 65537), (0, 1), (1, 0)] {
             let img = Rgb16 { width, height, data: Vec::new() };
             assert_eq!(write_jpeg(&img, &p, 92).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
-            assert_eq!(std::fs::read(&p).unwrap(), b"existing-file");
+            assert_eq!(sysdirs::vfs::read(&p).unwrap(), b"existing-file");
             let missing = dir.join("missing.jpg");
             assert!(write_jpeg(&img, &missing, 92).is_err());
             assert!(!missing.exists());
         }
         let img = Rgb16 { width: 2, height: 2, data: vec![20000; 12] };
         write_jpeg(&img, &dir.join("valid.jpg"), 92).unwrap();
-        assert!(std::fs::read(dir.join("valid.jpg")).unwrap().starts_with(&[0xff, 0xd8]));
-        std::fs::remove_dir_all(dir).unwrap();
+        assert!(sysdirs::vfs::read(dir.join("valid.jpg")).unwrap().starts_with(&[0xff, 0xd8]));
+        sysdirs::vfs::remove_dir_all(dir).unwrap();
     }
 
     /// The file on disk is the complete JPEG (written out and checked, not left to the `BufWriter` drop),
     /// byte for byte the same as an encoding in memory; also for the wide-gamut writer.
     #[test]
     fn jpeg_file_is_complete_and_unchanged() {
-        let dir = std::env::temp_dir().join(format!("graineo-jpeg-flush-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-jpeg-flush-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let img = Rgb16 { width: 300, height: 200, data: (0..300 * 200 * 3).map(|i| (i * 37 % 65536) as u16).collect() };
         let p = dir.join("a.jpg");
         write_jpeg(&img, &p, 92).unwrap();
@@ -609,11 +609,11 @@ mod jpeg_size_tests {
             enc.add_icc_profile(&icc).unwrap();
         }
         enc.encode(&img.to_rgb8(), 300, 200, jpeg_encoder::ColorType::Rgb).unwrap();
-        assert_eq!(std::fs::read(&p).unwrap(), mem);
+        assert_eq!(sysdirs::vfs::read(&p).unwrap(), mem);
         let q = dir.join("p3.jpg");
         color::write_jpeg(&img, &q, 92, graineo_color::Space::DisplayP3).unwrap();
-        assert!(std::fs::read(&q).unwrap().ends_with(&[0xff, 0xd9]));
-        std::fs::remove_dir_all(dir).unwrap();
+        assert!(sysdirs::vfs::read(&q).unwrap().ends_with(&[0xff, 0xd9]));
+        sysdirs::vfs::remove_dir_all(dir).unwrap();
     }
 }
 

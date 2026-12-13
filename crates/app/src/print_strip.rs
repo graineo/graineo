@@ -290,7 +290,7 @@ impl App {
         }
         let order = self.print_room.order.clone();
         // GRAINEO_PRINT_ORIENTATION=portrait|landscape: as if switched by hand (no suggestion afterwards)
-        match crate::env::var("GRAINEO_PRINT_ORIENTATION").as_deref() {
+        match engine::env::var("GRAINEO_PRINT_ORIENTATION").as_deref() {
             Ok("portrait") => {
                 self.print_room.t.set_orientation(print::template::Orientation::Portrait);
                 self.print_room.orientation_manual = true;
@@ -301,10 +301,10 @@ impl App {
             }
             _ => {}
         }
-        if crate::env::var("GRAINEO_PRINT_ALL").is_ok_and(|v| v == "1") {
+        if engine::env::var("GRAINEO_PRINT_ALL").is_ok_and(|v| v == "1") {
             self.print_room.sel.select_all(&order);
         }
-        if let Ok(v) = crate::env::var("GRAINEO_PRINT_SELECT") {
+        if let Ok(v) = engine::env::var("GRAINEO_PRINT_SELECT") {
             let mut pos: Vec<usize> = Vec::new();
             for part in v.split(',') {
                 let (a, b) = part.split_once('-').unwrap_or((part, part));
@@ -316,7 +316,7 @@ impl App {
             self.print_room.sel = Selection::of_library(&ids, ids.first().copied());
         }
         // GRAINEO_PRINT_CELLS="4:2,1:-": view position 2 fixed to cell 4, cell 1 kept empty (cells from 1, across pages)
-        if let Ok(v) = crate::env::var("GRAINEO_PRINT_CELLS") {
+        if let Ok(v) = engine::env::var("GRAINEO_PRINT_CELLS") {
             for part in v.split(',') {
                 let Some((c, p)) = part.split_once(':') else { continue };
                 let Ok(c) = c.trim().parse::<usize>() else { continue };
@@ -326,7 +326,7 @@ impl App {
             }
         }
         // GRAINEO_PRINT_ICC=<file>[,relative]: colour managed through this printer profile
-        if let Ok(v) = crate::env::var("GRAINEO_PRINT_ICC") {
+        if let Ok(v) = engine::env::var("GRAINEO_PRINT_ICC") {
             let (path, rel) = v.split_once(',').map_or((v.as_str(), false), |(p, r)| (p, r == "relative"));
             let c = &mut self.print_room.t.job.color;
             c.mode = print::template::ColorMode::Profile;
@@ -334,30 +334,30 @@ impl App {
             c.intent = if rel { print::template::Intent::Relative } else { print::template::Intent::Perceptual };
         }
         // GRAINEO_PRINT_PROOF="on,paper,gamut": the soft proof's switches
-        if let Ok(v) = crate::env::var("GRAINEO_PRINT_PROOF") {
+        if let Ok(v) = engine::env::var("GRAINEO_PRINT_PROOF") {
             let sp = &mut self.print_room.proof;
             sp.on = v.contains("on");
             sp.paper_white = v.contains("paper");
             sp.gamut = v.contains("gamut");
         }
         // GRAINEO_PRINT_ZOOM="1|2[,dx,dy]": the page at 1:1 or 2:1, shifted by dx, dy points
-        if let Ok(v) = crate::env::var("GRAINEO_PRINT_ZOOM") {
+        if let Ok(v) = engine::env::var("GRAINEO_PRINT_ZOOM") {
             let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
             self.print_room.zoom = p.first().is_some_and(|z| *z >= 1.0);
             self.print_room.zoom2 = p.first().is_some_and(|z| *z >= 2.0);
             self.print_room.pan = Vec2::new(p.get(1).copied().unwrap_or(0.0), p.get(2).copied().unwrap_or(0.0));
         }
         // GRAINEO_PRINT_SHARPEN="off|low|standard|high[,matte]" and GRAINEO_PRINT_PPI=<n>: output sharpening, resolution
-        if let Ok(v) = crate::env::var("GRAINEO_PRINT_SHARPEN") {
+        if let Ok(v) = engine::env::var("GRAINEO_PRINT_SHARPEN") {
             use print::template::SharpenAmount as A;
             let s = &mut self.print_room.t.job.sharpen;
             s.amount = if v.starts_with("off") { A::Off } else if v.starts_with("low") { A::Low } else if v.starts_with("high") { A::High } else { A::Standard };
             s.media = if v.contains("matte") { print::template::Media::Matte } else { print::template::Media::Glossy };
         }
-        if let Some(ppi) = crate::env::var("GRAINEO_PRINT_PPI").ok().and_then(|v| v.parse().ok()) {
+        if let Some(ppi) = engine::env::var("GRAINEO_PRINT_PPI").ok().and_then(|v| v.parse().ok()) {
             self.print_room.t.job.ppi = ppi;
         }
-        match crate::env::var("GRAINEO_PRINT_STRIP").as_deref() {
+        match engine::env::var("GRAINEO_PRINT_STRIP").as_deref() {
             Ok("selection") => self.print_room.show_all = false,
             Ok("all") => self.print_room.show_all = true,
             _ => {}
@@ -620,7 +620,7 @@ impl App {
                 let Some(e) = self.entries.get(pos) else { continue };
                 let (image, file) = (e.image, e.file);
                 let marks = crate::strip_marks::Marks { rating: e.meta.rating, flag: e.meta.flag.as_i8(), label: e.meta.label, quick: self.lib.in_quick(image) };
-                let printable = crate::developable_state(e.state) && crate::image_kind::of(&e.path).editable();
+                let printable = crate::developable_state(e.state) && engine::image_kind::of(&e.path).editable();
                 let r = Rect::from_min_size(origin + egui::vec2(layout.x(c), 0.0), egui::vec2(layout.width(c), cell_h));
                 let resp = ui.interact(r, ui.scope_id().with(("print-strip", image)), if printable { egui::Sense::click_and_drag() } else { egui::Sense::click() });
                 // dragged onto a cell of the page: the photo is fixed to that cell (print_room.rs)
@@ -943,7 +943,7 @@ mod tests {
     fn large_view_is_cheap_and_virtualised() {
         let n = 50_000usize;
         let order: Vec<i64> = (0..n as i64).map(|i| i * 3 + 7).collect();
-        let t0 = std::time::Instant::now();
+        let t0 = sysdirs::clock::Instant::now();
         let chosen: Vec<i64> = order[30_000..30_005].to_vec();
         let s = Selection::of_library(&chosen, Some(order[30_002]));
         let pos = print_positions(&order, &s, |_| true);
@@ -958,7 +958,7 @@ mod tests {
         assert!(visible.len() < 40, "only the visible cells: {}", visible.len());
         assert!(ms < 100.0, "{ms:.1} ms");
         // ⌘A on all 50 000 and the print list from it: still cheap
-        let t1 = std::time::Instant::now();
+        let t1 = sysdirs::clock::Instant::now();
         let mut all = s.clone();
         all.select_all(&order);
         assert_eq!(print_positions(&order, &all, |_| true).len(), n);

@@ -6,8 +6,13 @@
 //! from `crates/develop` – this crate only holds the glue and the sliders that exist only for RAWs.
 
 pub mod ai_denoise;
+pub mod ai_denoise_gpu;
+/// What rawdev takes from the photo library (feature `library`), or stand-ins without it
+pub mod foveon_focal;
+pub mod host;
 pub mod doc;
 pub mod export;
+pub mod facts;
 pub mod false_color;
 mod full_card;
 pub mod calibration;
@@ -18,6 +23,8 @@ pub mod linear_highlights;
 pub mod looks;
 pub mod look_lut;
 pub mod lightroom;
+// develop settings as Camera Raw settings for the library's sidecars (native app only: needs the library)
+#[cfg(any(feature = "library", test))]
 pub mod crs_out;
 pub mod merged;
 pub mod foveon_frames;
@@ -28,9 +35,11 @@ pub mod wb;
 pub mod wb_pick;
 pub mod timings;
 
-pub use doc::{apple, is_editable, is_image, is_raw, RawDoc, Stage};
+pub use facts::RawFacts;
+pub use doc::{apple, is_editable, is_image, is_raw, LensReport, LensStatus, RawDoc, Stage};
 
 pub mod film_profiles;
+pub mod fill_light;
 
 pub mod color;
 

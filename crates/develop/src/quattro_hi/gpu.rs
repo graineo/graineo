@@ -41,7 +41,7 @@ impl Exec {
 }
 
 /// May the chain use the graphics card at all? (setting "Grafikkarte verwenden", device not lost, card answered)
-fn allowed() -> bool {
+pub(super) fn allowed() -> bool {
     pools::gpu_allowed() && !GAVE_UP.load(Ordering::Relaxed)
 }
 
@@ -359,7 +359,7 @@ impl Card {
             }
             let index = self.queue.submit([encoder.finish()])?;
             if timed {
-                let started = std::time::Instant::now();
+                let started = sysdirs::clock::Instant::now();
                 let _ = pools::gpu_queue::poll_until(&self.device, &index, PATIENCE, "quattro range filter (timing)");
                 longest = longest.max(started.elapsed().as_secs_f64());
             }

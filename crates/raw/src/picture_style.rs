@@ -156,10 +156,10 @@ pub fn simulate_io(bytes: usize) {
     if let Some((lat, mbps)) = *sim {
         // the latency overlaps between readers, the transfer shares one line
         static LINE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        std::thread::sleep(std::time::Duration::from_secs_f64(lat / 1000.0));
+        sysdirs::thread::sleep(std::time::Duration::from_secs_f64(lat / 1000.0));
         if mbps > 0.0 && bytes > 0 {
             let _g = LINE.lock().unwrap_or_else(|e| e.into_inner());
-            std::thread::sleep(std::time::Duration::from_secs_f64(bytes as f64 / (mbps * 1e6)));
+            sysdirs::thread::sleep(std::time::Duration::from_secs_f64(bytes as f64 / (mbps * 1e6)));
         }
     }
 }
@@ -186,7 +186,7 @@ pub(crate) struct Source {
     pub(crate) truncated: bool,
 }
 
-pub(crate) fn read_range(f: &mut std::fs::File, off: u64, len: usize) -> Option<Vec<u8>> {
+pub(crate) fn read_range(f: &mut sysdirs::vfs::File, off: u64, len: usize) -> Option<Vec<u8>> {
     let mut v = vec![0u8; len];
     io(f.seek(SeekFrom::Start(off)))?;
     let mut n = 0;
@@ -245,7 +245,7 @@ impl Source {
     /// Like [`Self::load`] with only `head` bytes (and as much of a RAF's JPEG), never the whole file. `None` also when
     /// a structure [`Self::load`] would find in its larger head is not in this one (CR3 boxes, the JPEG's EXIF).
     pub(crate) fn load_head(path: &Path, head: usize) -> Option<Self> {
-        let mut f = io(std::fs::File::open(path))?;
+        let mut f = io(sysdirs::vfs::File::open(path))?;
         let header = read_range(&mut f, 0, head.min(HEAD))?;
         if header.starts_with(b"FUJIFILMCCD-RAW") {
             let off = u32::from_be_bytes(header.get(84..88)?.try_into().ok()?) as u64;
@@ -275,7 +275,7 @@ impl Source {
     }
 
     pub(crate) fn load(path: &Path, full: bool) -> Option<Self> {
-        let mut f = io(std::fs::File::open(path))?;
+        let mut f = io(sysdirs::vfs::File::open(path))?;
         let length = io(f.metadata())?.len();
         let header = read_range(&mut f, 0, HEAD)?;
         if header.starts_with(b"FUJIFILMCCD-RAW") {
@@ -1003,7 +1003,7 @@ mod tests {
         let Some(dir) = std::env::var_os("GRAINEO_TEST_STYLE_DIR") else { return };
         let mut small = 0;
         let mut files = 0;
-        for e in std::fs::read_dir(dir).unwrap().flatten() {
+        for e in sysdirs::vfs::read_dir(dir).unwrap().flatten() {
             let p = e.path();
             files += 1;
             let large = read_large(&p);

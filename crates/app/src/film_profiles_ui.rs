@@ -42,7 +42,7 @@ fn work(ctx: &egui::Context, f: impl FnOnce(&Storage) -> Report + Send + 'static
         JOBS.fetch_add(1, Ordering::SeqCst);
     }
     let ctx = ctx.clone();
-    std::thread::spawn(move || {
+    sysdirs::thread::background("film-profiles", move || {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let a = Storage::standard();
         let mut report = f(&a);
@@ -362,27 +362,32 @@ pub fn missing_card(ui: &mut egui::Ui, s: &develop::Settings) {
 }
 
 pub struct ExportCheck {
-    job: Option<crate::jobs::Job>,
+    job: Option<engine::jobs::Job>,
     outcome: std::sync::Arc<Mutex<Option<Vec<String>>>>,
 }
 pub enum ExportStep {
     Waiting,
     Aborted,
-    Done(crate::jobs::Job),
+    Done(engine::jobs::Job),
 }
 impl ExportCheck {
-    pub fn new(ctx: &egui::Context, job: crate::jobs::Job) -> Self {
+    pub fn new(ctx: &egui::Context, job: engine::jobs::Job) -> Self {
         let settings = match &job {
-            crate::jobs::Job::Export { items, .. } => items
+            engine::jobs::Job::Export { items, .. } => items
                 .iter()
                 .map(|(_, s, _, _)| s.clone())
                 .collect::<Vec<_>>(),
             _ => unreachable!(),
         };
+        // nothing to check (no film look without its film): answered at once, no helper thread (the browser's
+        // interface has none)
+        if !settings.iter().any(|s| s.raw.look.starts_with("film:") && !s.film.is_active()) {
+            return Self { job: Some(job), outcome: std::sync::Arc::new(Mutex::new(Some(Vec::new()))) };
+        }
         let outcome = std::sync::Arc::new(Mutex::new(None));
         let result = outcome.clone();
         let ctx = ctx.clone();
-        std::thread::spawn(move || {
+        sysdirs::thread::spawn(move || {
             let mut cache = std::collections::HashMap::new();
             let mut errors = Vec::new();
             for s in settings {
@@ -439,7 +444,7 @@ impl ExportCheck {
         match response {
             dialog::Answer::Primary => {
                 let mut job = self.job.take().unwrap();
-                if let crate::jobs::Job::Export {
+                if let engine::jobs::Job::Export {
                     allow_missing_profiles,
                     ..
                 } = &mut job
@@ -489,13 +494,13 @@ mod missing_tests {
     }
     #[test]
     fn export_query_counts_and_enter_does_not_confirm() {
-        use crate::jobs::Job;
+        use engine::jobs::Job;
         let ctx = egui::Context::default();
         let job = Job::Export {
             items: vec![],
             format: develop::export::Format::Jpeg { quality: 90 },
             engine: develop::export::Engine::Own,
-            dir: std::env::temp_dir(),
+            dir: sysdirs::temp_dir(),
             gain_map: false,
             allow_missing_profiles: false,
             as_print: false,
@@ -512,6 +517,14 @@ mod missing_tests {
         let _ = crate::ui_test::run(&ctx, Default::default(), |_| {
             outcome = export.step(&ctx);
         });
+        // the count is shown; nothing is decided without a key
+        let output = crate::ui_test::run(&ctx, Default::default(), |_| {
+            outcome = export.step(&ctx);
+        });
+        assert!(matches!(outcome, ExportStep::Waiting));
+        assert!(export.job.is_some());
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape,egui::epaint::Shape::Text(t) if t.galley.text().contains("3 betroffene Fotos"))));
+        // ↩ never confirms the destructive "Trotzdem exportieren": its default is the safe "Abbrechen" (GitHub 32)
         let enter = egui::RawInput {
             events: vec![egui::Event::Key {
                 key: egui::Key::Enter,
@@ -522,23 +535,7 @@ mod missing_tests {
             }],
             ..Default::default()
         };
-        let output = crate::ui_test::run(&ctx, enter, |_| {
-            outcome = export.step(&ctx);
-        });
-        assert!(matches!(outcome, ExportStep::Waiting));
-        assert!(export.job.is_some());
-        assert!(output.shapes.iter().any(|s| matches!(&s.shape,egui::epaint::Shape::Text(t) if t.galley.text().contains("3 betroffene Fotos"))));
-        let escape = egui::RawInput {
-            events: vec![egui::Event::Key {
-                key: egui::Key::Escape,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Default::default(),
-            }],
-            ..Default::default()
-        };
-        let _ = crate::ui_test::run(&ctx, escape, |_| {
+        let _ = crate::ui_test::run(&ctx, enter, |_| {
             outcome = export.step(&ctx);
         });
         assert!(matches!(outcome, ExportStep::Aborted));
@@ -554,26 +551,26 @@ mod missing_tests {
         );
         assert_eq!(copied.raw, s.raw);
         let root = std::path::PathBuf::from(
-            crate::env::var_os("GRAINEO_DATA_DIR").expect("scratch data folder required"),
+            engine::env::var_os("GRAINEO_DATA_DIR").expect("scratch data folder required"),
         )
         .join(format!(
             "film-reference-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            sysdirs::clock::now()
+                .duration_since(sysdirs::clock::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&root).unwrap();
+        sysdirs::vfs::create_dir_all(&root).unwrap();
         let original = root.join("sample.png");
         image::RgbImage::from_pixel(64, 48, image::Rgb([128, 90, 60]))
             .save(&original)
             .unwrap();
-        let bytes = std::fs::read(&original).unwrap();
+        let bytes = sysdirs::vfs::read(&original).unwrap();
         crate::raw_app::save_settings(
             &original,
             None,
             &copied,
-            &crate::sidecar::Meta::default(),
+            &engine::meta::Meta::default(),
         )
         .unwrap();
         let (loaded, _, stored) = crate::raw_app::load_settings(&original, None);
@@ -581,7 +578,7 @@ mod missing_tests {
         assert_eq!(loaded.raw, copied.raw);
         let doc = rawdev::RawDoc::open(&original, &|| true).unwrap().unwrap();
         let target = root.join("existing.jpg");
-        std::fs::write(&target, b"must remain").unwrap();
+        sysdirs::vfs::write(&target, b"must remain").unwrap();
         assert!(
             rawdev::export::export(
                 &doc,
@@ -591,8 +588,8 @@ mod missing_tests {
             )
             .is_err()
         );
-        assert_eq!(std::fs::read(&target).unwrap(), b"must remain");
-        assert_eq!(std::fs::read(&original).unwrap(), bytes);
+        assert_eq!(sysdirs::vfs::read(&target).unwrap(), b"must remain");
+        assert_eq!(sysdirs::vfs::read(&original).unwrap(), bytes);
         let confirmed = rawdev::film_profiles::for_export(&loaded, true).unwrap();
         rawdev::export::export(
             &doc,

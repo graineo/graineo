@@ -17,6 +17,8 @@
 //! Not yet included: defect clusters, highlight reconstruction.
 //! Sigma's sharpness slider acts on the SPP base ([`sharpness`]).
 
+use x3f_core::wasm_fma::output::Fma as _;
+
 pub mod analysis;
 pub mod analysis_gpu;
 pub mod companions;
@@ -33,6 +35,9 @@ pub mod color_balance;
 pub mod output_sharpen;
 pub mod upscale;
 pub mod foveon_texture;
+pub mod foveon_noise_model;
+pub mod foveon_wavelet;
+mod foveon_wavelet_gpu;
 pub mod damaged;
 pub mod defects;
 pub mod defringe;
@@ -75,6 +80,7 @@ pub mod look;
 pub mod local;
 pub mod mask_grading;
 pub mod spots;
+pub mod removal_memo;
 pub mod matrix;
 pub mod mono;
 pub mod quattro_cache;
@@ -122,7 +128,7 @@ pub mod wide_angle;
 use rayon::prelude::*;
 use x3f::RawImage;
 
-pub use calib::Calibration;
+pub use calib::{CalFacts, Calibration};
 /// Test switch for the alternative Merrill parts (see `x3f_core::merrill_new`).
 pub use x3f_core::merrill_new;
 pub use curve::ToneCurve;
@@ -132,7 +138,7 @@ pub use spp::SppEngine;
 pub use settings::{Binning, GradeFine, HdrOutput, HighlightRecovery, HighlightSliders, NoiseBrake, OwnKey, Settings, SppKey, View, NR_OFF, TEXTURE_NEUTRAL};
 
 /// Linear camera image: three planes, black = 0, sensor saturation = 1.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Linear {
     pub width: usize,
     pub height: usize,
@@ -314,6 +320,7 @@ pub fn linearize_scaled(raw: &RawImage, cal: &Calibration, factor: usize) -> Lin
 }
 
 /// Fully developed image, sRGB-encoded, 16 bit per channel.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Rgb16 {
     pub width: usize,
     pub height: usize,
@@ -898,6 +905,35 @@ pub fn gpu_output_wide(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibr
     gpu_output_as(counts, region, cal, s, mode_matrix, fill_map, haze, toneq, Out::Wide { fine }, keep)
 }
 
+/// The zone histogram (and zone map) of the tone equalizer graph for an output computed on the card: the same zone
+/// brightness per pixel as the processor path counts in its loop ([`render_counts_impl`]: counts, dehaze, the mask), in
+/// a pass of its own (whole counts only).
+fn counts_zone_pass(counts: &Linear, cal: &Calibration, s: &Settings, mode_matrix: &Mat3, haze: Option<&dehaze::HazeField>, toneq: Option<&tone_eq::Mask>, sink: &tone_eq::HistSink) {
+    let (w, h) = (counts.width, counts.height);
+    let inv = mode_matrix.inverse().unwrap_or(Mat3::IDENTITY);
+    let haze_own;
+    let haze_field = match (haze.or(counts.haze.as_deref()), s.dehaze != 0.0) {
+        (_, false) => None,
+        (Some(f), true) => Some(f),
+        (None, true) => {
+            haze_own = companions::haze(companions::Picture::of(counts));
+            Some(&haze_own)
+        }
+    };
+    let dz = haze_field.and_then(|f| f.at(s.dehaze, s.sky_protect, haze_norm(&cal.output_matrix(s).mul(&inv), [1.0; 3], cal.max_count())));
+    let mask = tone_eq::mask_for(toneq.or(counts.toneq.as_ref()), &counts.data, w, h, cal.max_count(), &s.tone_eq);
+    let teq = tone_eq::Apply::new(&s.tone_eq, &mask, (s.exposure + quattro_exposure_offset(cal, s)) as f32, false);
+    let data = &counts.data;
+    sink.add_image(&teq, w, h, |x, y| {
+        let i = (y * w + x) * 3;
+        let p = [data[i], data[i + 1], data[i + 2]];
+        match &dz {
+            Some(dz) => dz.pixel(y * w + x, p),
+            None => p,
+        }
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn gpu_output_as(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration, s: &Settings, mode_matrix: &Mat3, fill_map: Option<&[f32]>, haze: Option<&dehaze::HazeField>, toneq: Option<&tone_eq::Mask>, mode_out: Out, keep: bool) -> Option<sigma_out_gpu::Output> {
     if !sigma_out_gpu::enabled() || counts.mono || s.view != View::Developed {
@@ -914,12 +950,22 @@ fn gpu_output_as(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration,
     let lifted = lift::from_env().is_some() && std::env::var_os("GRAINEO_NO_DISK_CACHE").is_some();
     // the tone equalizer without its mask view and without a zone histogram to collect (the panel's histogram is
     // counted by the processor path); the own highlight-control form (test switch) stays on the processor
-    let teq_card = !tone_eq::wanted(s) || (!s.tone_eq_mask && tone_eq::collector().is_none());
+    // the tone equalizer's mask view stays on the processor; a zone histogram for the panel's graph is counted beside the
+    // card in its own pass ([`counts_zone_pass`]), so an open graph never sends the whole output to the processor
+    let teq_card = !tone_eq::wanted(s) || !s.tone_eq_mask;
     let hc_own = s.highlight_neutralize > 0.0 && x3f_core::merrill_new::active("hc");
     if sharp || brake || lifted || !teq_card || hc_own || s.spp_defringe.prepare().is_some() {
+        sigma_out_gpu::note_processor(if sharp { "sharpness" } else if brake { "noise brake" } else if lifted { "lift" } else if !teq_card { "tone equalizer mask view" } else if hc_own { "highlight control (test form)" } else { "fringe correction" });
         return None;
     }
     if s.fill_light != 0.0 && fill.is_none() {
+        sigma_out_gpu::note_processor("fill light map missing");
+        return None;
+    }
+    let zone_sink = tone_eq::collector().filter(|_| tone_eq::wanted(s));
+    if zone_sink.is_some() && region.is_some() {
+        // a crop never collects the graph's histogram (only the preview render does): as before, on the processor
+        sigma_out_gpu::note_processor("zone histogram of a crop");
         return None;
     }
     let tone = output_tone(cal, s, mode);
@@ -952,8 +998,10 @@ fn gpu_output_as(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration,
         })
         .flatten();
     if teq.as_ref().is_some_and(|v| v[tone_eq::PACK_EXTRA] != 0.0 || v[tone_eq::PACK_DETAIL_ON] != 0.0) {
+        sigma_out_gpu::note_processor("tone equalizer detail");
         return None;
     }
+
     let neutralize = s.highlight_neutralize.clamp(0.0, 1.0);
     let sat = cal.saturation as f32;
     let level_div: [f32; 3] = std::array::from_fn(|c| 1.0 / ((cal.count_scale * cal.wb_gain[c]) as f32 * sat).max(1e-6));
@@ -1009,7 +1057,12 @@ fn gpu_output_as(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration,
         tone,
         classic: classic_plan,
     };
-    sigma_out_gpu::run(counts, region, fill, &plan, keep)
+    let out = sigma_out_gpu::run(counts, region, fill, &plan, keep)?;
+    // only once the card made the output (a failure goes to the processor path, which counts the zones in its loop)
+    if let Some(sink) = &zone_sink {
+        counts_zone_pass(counts, cal, s, mode_matrix, haze, toneq, sink);
+    }
+    Some(out)
 }
 
 /// Quattro: the count at which bright colours beyond the output range are brought into it by desaturating towards
@@ -1380,7 +1433,7 @@ fn apply_presence(rgb: [f32; 3], saturation: f32, vibrance: f32) -> [f32; 3] {
 
 /// Output matrix after the tone curve in Q12 as in SPP, only for Adobe RGB shots.
 fn output_q12(cal: &Calibration) -> Option<[i32; 9]> {
-    cal.output_to_srgb.map(|m| m.0.map(|v| v.mul_add(4096.0, 0.5) as i32))
+    cal.output_to_srgb.map(|m| m.0.map(|v| v.fma(4096.0, 0.5) as i32))
 }
 
 /// Tone curve, optional output matrix (Q12), gamma for one pixel.
@@ -1543,9 +1596,9 @@ pub fn layer_histograms(lin: &Linear, bins: usize) -> [Vec<u32>; 3] {
 pub fn srgb_icc() -> Option<Vec<u8>> {
     if cfg!(windows) {
         let win = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Windows".into());
-        std::fs::read(win.join("System32\\spool\\drivers\\color\\sRGB Color Space Profile.icm")).ok()
+        sysdirs::vfs::read(win.join("System32\\spool\\drivers\\color\\sRGB Color Space Profile.icm")).ok()
     } else {
-        std::fs::read("/System/Library/ColorSync/Profiles/sRGB Profile.icc").ok()
+        sysdirs::vfs::read("/System/Library/ColorSync/Profiles/sRGB Profile.icc").ok()
     }
 }
 
@@ -1734,7 +1787,7 @@ pub fn install_gpu_hooks() {
                 let class = if resident { pools::gpu_ledger::Class::Resident } else { pools::gpu_ledger::Class::Pool };
                 Some(Box::new(dev.ledger.book_anyway(class, bytes)))
             },
-            keep_result: sigma_out_gpu::enabled,
+            keep_result: sigma_out_gpu::keeps_base_on_card,
         });
         // the Merrill tile noise reduction computes on the process's device, so its result stays there for the
         // Sigma output stage (`sigma_out_gpu::adopt`)
@@ -1763,5 +1816,6 @@ pub fn register_gpu_warm_up() {
         &analysis_gpu::WARM,
         &denoise_gpu::WARM,
         &resize_gpu::WARM,
+        &foveon_wavelet_gpu::WARM,
     ]);
 }

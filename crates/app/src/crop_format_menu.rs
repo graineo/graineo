@@ -6,6 +6,9 @@
 use crate::crop_formats;
 use crate::lr;
 
+/// Width of the landscape/portrait toggle (`lr::orientation_toggle`).
+const ORIENTATION_W: f32 = 48.0;
+
 /// Built-in ratios in landscape form with their labels.
 pub const BUILT_IN: [(f32, &str); 9] =
     [(1.0, "1:1"), (5.0 / 4.0, "5:4"), (4.0 / 3.0, "4:3"), (7.0 / 6.0, "7:6"), (7.0 / 5.0, "7:5"), (3.0 / 2.0, "3:2"), (16.0 / 9.0, "16:9"), (21.0 / 9.0, "21:9"), (65.0 / 24.0, "65:24 (XPan)")];
@@ -89,8 +92,13 @@ pub fn row(ui: &mut egui::Ui, current: Option<f32>, original: f32, original_on: 
         _ => shown_label(current, original, original_on, &own_pairs, landscape),
     };
     ui.horizontal(|ui| {
-        lr::field_label(ui, crate::tr("Format"));
-        lr::combo("crop-format").selected_text(egui::RichText::new(label).color(lr::TEXT_STRONG())).width(96.0).height(f32::INFINITY).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
+        crate::crop_panel_ui::row_label(ui, crate::tr("Format"));
+        // the menu fills the value column up to landscape/portrait and the lock at the right edge; all three as high
+        // as a segmented choice
+        let gap = ui.spacing().item_spacing.x;
+        let combo_w = (ui.available_width() - ORIENTATION_W - lr::CONTROL_H - 2.0 * gap).max(72.0);
+        ui.spacing_mut().interact_size.y = lr::CONTROL_H;
+        lr::combo("crop-format").selected_text(egui::RichText::new(label).color(lr::TEXT_STRONG())).width(combo_w).height(f32::INFINITY).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
             ui.set_min_width(170.0);
             if lr::menu_item_checked(ui, original_on && current.is_some(), crate::tr("Original"), "", true) {
                 out.pick = Some(Pick::Preset { ratio: Some(norm(original)), original: true });
@@ -158,7 +166,7 @@ pub fn row(ui: &mut egui::Ui, current: Option<f32>, original: f32, original_on: 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let locked = current.is_some();
             let (icon, tip) = if locked { (lr::Icon::Lock, crate::tr("Format gesperrt – klicken zum Freigeben")) } else { (lr::Icon::LockOpen, crate::tr("Format frei – klicken zum Sperren")) };
-            out.lock = lr::icon_button_hint(ui, icon, locked, tip);
+            out.lock = lr::icon_button_sized(ui, icon, locked, tip, egui::vec2(lr::CONTROL_H, lr::CONTROL_H), 16.0);
             let mut l = landscape;
             out.flip = lr::orientation_toggle(ui, &mut l);
         });

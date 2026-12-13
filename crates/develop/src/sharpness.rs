@@ -13,7 +13,7 @@
 //! image and the base amount come from the base (CAMF `SharpenAmount`).
 
 /// Detail image "L" for an image ([`crate::Linear`]): one value per pixel.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct SharpDetail {
     /// High-pass of the luminance (fixed point ×4) (detail image of the base)
     pub l: Vec<i16>,

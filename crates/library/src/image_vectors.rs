@@ -13,7 +13,8 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use crate::db::Db;
 use crate::module::Definition;
@@ -116,11 +117,13 @@ impl VectorModel {
     }
 
     /// Condition "this file has a vector of the model" (SQL on `file d`); `real`: a failed marker does not count.
+    /// Correlated (one primary-key lookup per file): an `IN (SELECT …)` list is built anew on every execution of a
+    /// statement, which made the per-file checks quadratic (a library of 41 000 photos hung for minutes).
     fn has_vector_sql_of(self, real: bool) -> String {
-        let usable = if real { format!(" AND vec <> zeroblob({})", self.dim() * 4) } else { String::new() };
+        let usable = if real { format!(" AND v.vec <> zeroblob({})", self.dim() * 4) } else { String::new() };
         match self.table_model() {
-            None => format!("d.id IN (SELECT file FROM image_vector WHERE 1{usable})"),
-            Some(repo) => format!("d.id IN (SELECT file FROM image_vector_model WHERE model = '{}'{usable})", repo.replace('\'', "''")),
+            None => format!("EXISTS (SELECT 1 FROM image_vector v WHERE v.file = d.id{usable})"),
+            Some(repo) => format!("EXISTS (SELECT 1 FROM image_vector_model v WHERE v.file = d.id AND v.model = '{}'{usable})", repo.replace('\'', "''")),
         }
     }
 
@@ -223,8 +226,14 @@ pub fn usable_share(db: &Db, m: VectorModel) -> Option<f64> {
     (total > 0).then(|| done as f64 / total as f64)
 }
 
-/// Of these files, the ones still without a vector of the model (eligible ones only).
+/// Of these files, the ones still without a vector of the model (eligible ones only). A long list asks the library
+/// once for all eligible files without a vector (40 000 photos and more); a short one looks each file up.
 pub fn missing_among(db: &Db, m: VectorModel, files: &[i64]) -> Vec<i64> {
+    if files.len() > 256 {
+        let sql = format!("SELECT d.id FROM file d WHERE {ELIGIBLE} AND NOT {}", m.has_vector_sql());
+        let open: Option<std::collections::HashSet<i64>> = db.conn.prepare(&sql).and_then(|mut st| st.query_map([], |r| r.get(0)).map(|rows| rows.flatten().collect())).ok();
+        return open.map(|open| files.iter().copied().filter(|f| open.contains(f)).collect()).unwrap_or_default();
+    }
     let sql = format!("SELECT d.id FROM file d WHERE d.id = ?1 AND {ELIGIBLE} AND NOT {}", m.has_vector_sql());
     let Ok(mut st) = db.conn.prepare_cached(&sql) else { return Vec::new() };
     files.iter().copied().filter(|f| st.exists([f]).unwrap_or(false)).collect()
@@ -239,8 +248,9 @@ pub(crate) fn item(r: &rusqlite::Row) -> rusqlite::Result<Item> {
     Ok((r.get(0)?, PathBuf::from(r.get::<_, String>(1)?), r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
 }
 
-/// Next photos without a vector: from the whole library, or from `files`.
-fn next_batch(db: &Db, m: VectorModel, files: Option<&[i64]>, retry_failed: bool, max: usize) -> Result<Vec<Item>, String> {
+/// Next photos without a vector: from the whole library, or from `files` starting at `*pos` (moved past the files
+/// looked at: a long list is walked once, not from its start for every batch).
+fn next_batch(db: &Db, m: VectorModel, files: Option<&[i64]>, retry_failed: bool, max: usize, pos: &mut usize) -> Result<Vec<Item>, String> {
     let e = |e: rusqlite::Error| e.to_string();
     match files {
         None => {
@@ -253,13 +263,11 @@ fn next_batch(db: &Db, m: VectorModel, files: Option<&[i64]>, retry_failed: bool
             let sql = format!("SELECT {ITEM_COLUMNS} WHERE d.id = ?1 AND {ELIGIBLE} AND NOT {}", m.has_vector_sql_of(retry_failed));
             let mut st = db.conn.prepare_cached(&sql).map_err(e)?;
             let mut out = Vec::new();
-            for f in list {
-                if out.len() >= max {
-                    break;
-                }
-                if let Ok(x) = st.query_row([f], item) {
+            while *pos < list.len() && out.len() < max {
+                if let Ok(x) = st.query_row([list[*pos]], item) {
                     out.push(x);
                 }
+                *pos += 1;
             }
             Ok(out)
         }
@@ -315,12 +323,15 @@ pub struct Run<'a> {
     pub report: &'a dyn Fn(i64),
     /// foreground list only: read files with a failed marker once more (the user asked for this photo)
     pub retry_failed: bool,
+    /// part of the aesthetic scoring on this lane: obeys its pause mark and says when it waits for its turn
+    /// ([`crate::aesthetic::status`]); `None`: search vectors
+    pub scoring: Option<crate::aesthetic::status::Lane>,
 }
 
 impl<'a> Run<'a> {
     /// Foreground run for a list of files: no waiting, no throttle.
     pub fn files(files: &'a [i64], cancel: &'a AtomicBool, report: &'a dyn Fn(i64)) -> Run<'a> {
-        Run { files: Some(files), cancel, background: false, throttle: 0.0, report, retry_failed: false }
+        Run { files: Some(files), cancel, background: false, throttle: 0.0, report, retry_failed: false, scoring: None }
     }
 }
 
@@ -345,20 +356,31 @@ pub fn run(db: &Db, m: VectorModel, opt: &Run) -> Result<Outcome, String> {
     let (mut from_cache, mut from_file) = (0usize, 0usize);
     // a retried file that fails again keeps its marker: try each one only once in this run
     let mut retried: Vec<i64> = Vec::new();
+    let mut pos = 0;
     loop {
         if opt.cancel.load(Ordering::Relaxed) {
+            return Ok(out);
+        }
+        // the pause of the aesthetic scoring (between two batches; nothing is lost)
+        if opt.scoring.is_some() && !crate::aesthetic::status::hold(opt.cancel) {
             return Ok(out);
         }
         if opt.background {
             // its turn in the upkeep, and never beside a foreground run of "Beste Fotos"
             while crate::upkeep::may_run(crate::upkeep::Chore::Vectors).is_err() || crate::aesthetic::job::foreground_running() {
+                if let Some(l) = opt.scoring {
+                    crate::aesthetic::status::set_waiting(l, true);
+                }
                 if opt.cancel.load(Ordering::Relaxed) {
                     return Ok(out);
                 }
                 std::thread::sleep(Duration::from_secs(2));
             }
+            if let Some(l) = opt.scoring {
+                crate::aesthetic::status::set_waiting(l, false);
+            }
         }
-        let mut list = next_batch(db, m, opt.files, opt.retry_failed, batch + retried.len())?;
+        let mut list = next_batch(db, m, opt.files, opt.retry_failed, batch + retried.len(), &mut pos)?;
         list.retain(|x| !retried.contains(&x.0));
         list.truncate(batch);
         if opt.retry_failed {
@@ -431,12 +453,20 @@ pub fn run(db: &Db, m: VectorModel, opt: &Run) -> Result<Outcome, String> {
 /// turn of [`crate::upkeep::Chore::Vectors`], 20 ms pause per photo as before. Returns: vectors computed.
 pub fn background_clip(db: &Db) -> i64 {
     static NEVER: AtomicBool = AtomicBool::new(false);
+    // the open work of the chore (the activity list names it with its number, also while paused)
+    let missing = || progress_of(db, VectorModel::ClipB32).map_or(0, |(d, t)| (t - d).max(0) as usize);
     let n = if VectorModel::ClipB32.folder().is_some() {
+        let open = missing();
+        crate::upkeep::report_open(crate::upkeep::Chore::Vectors, open);
+        let report = |n: i64| crate::upkeep::report_open(crate::upkeep::Chore::Vectors, open.saturating_sub(n.max(0) as usize));
         // ~20 ms pause per photo of ~40 ms work: half of the time computes
-        run(db, VectorModel::ClipB32, &Run { files: None, cancel: &NEVER, background: true, throttle: 0.5, report: &|_| {}, retry_failed: false }).map(|o| o.computed).unwrap_or_else(|e| {
+        let n = run(db, VectorModel::ClipB32, &Run { files: None, cancel: &NEVER, background: true, throttle: 0.5, report: &report, retry_failed: false, scoring: None }).map(|o| o.computed).unwrap_or_else(|e| {
             eprintln!("vectors {CLIP_B32}: {e}");
             0
-        })
+        });
+        // photos left for a later round (on an import target) stay counted
+        crate::upkeep::report_open(crate::upkeep::Chore::Vectors, if open > 0 { missing() } else { 0 });
+        n
     } else {
         0
     };
@@ -453,7 +483,12 @@ pub fn background_l14(db: &Db) -> i64 {
     if !crate::aesthetic::wants_l14(db) {
         return 0;
     }
-    let opt = Run { files: None, cancel: &NEVER, background: true, throttle: 2.0, report: &|_| {}, retry_failed: false };
+    use crate::aesthetic::status::{self, Doing, Lane};
+    let (done, total) = progress_of(db, VectorModel::ClipL14).map_or((0, 0), |(d, t)| (d.max(0) as usize, t.max(0) as usize));
+    // the activity list names this round only while there is something to read in
+    let _work = (done < total).then(|| status::begin(Lane::Background, crate::aesthetic::ScorerKind::Improved, Doing::Reading, done, total));
+    let report = |n: i64| status::progress(Lane::Background, crate::aesthetic::job::Progress { done: done + n as usize, total: total.max(done + n as usize) });
+    let opt = Run { files: None, cancel: &NEVER, background: true, throttle: 2.0, report: &report, retry_failed: false, scoring: Some(Lane::Background) };
     let n = crate::linalg::with_quiet(|| run(db, VectorModel::ClipL14, &opt)).map(|o| o.computed).unwrap_or_else(|e| {
         eprintln!("vectors {}: {e}", VectorModel::ClipL14.key());
         0

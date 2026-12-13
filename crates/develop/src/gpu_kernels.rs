@@ -178,6 +178,41 @@ pub fn on_card<T>(name: &'static str, bytes: u64, largest: u64, pixels: usize, f
     }
 }
 
+/// [`on_card`] for a job whose host-side work is large (a whole image to upload and to read back): `prepare` (kernels,
+/// upload) runs before the card's turn is taken, `run` (encode and submit, start the read back) with the turn, and
+/// `finish` (wait for the read back, copy out) after it is given back. So a job of low purpose (an analysis computed
+/// ahead in the background) keeps the slider's render waiting only for its submission, never for memory copies or a
+/// shader build that can take seconds on a loaded computer (user report 12.12.2026: colour mixer without a new picture
+/// for 10 s, a fill light map computed ahead held the card for 45 s mostly while uploading).
+pub fn on_card_staged<P, R, T>(
+    name: &'static str,
+    bytes: u64,
+    largest: u64,
+    pixels: usize,
+    prepare: impl FnOnce(&'static GpuDevice) -> Result<P, GpuError>,
+    run: impl FnOnce(&'static GpuDevice, P) -> Result<R, GpuError>,
+    finish: impl FnOnce(&'static GpuDevice, R) -> Result<T, GpuError>,
+) -> Option<T> {
+    if !pools::gpu_allowed() {
+        return None;
+    }
+    let dev = pools::shared_gpu().ok()?;
+    if !dev.fits(bytes, largest, pixels) {
+        return None;
+    }
+    let report = |e: GpuError| {
+        if !matches!(e, GpuError::Unavailable | GpuError::TooLarge) {
+            eprintln!("{name}: GPU failed, the processor computes: {e:?}");
+        }
+    };
+    let prepared = prepare(dev).map_err(report).ok()?;
+    let submitted = {
+        let _turn = pools::card::turn(name)?;
+        run(dev, prepared).map_err(report).ok()?
+    };
+    finish(dev, submitted).map_err(report).ok()
+}
+
 /// Test: `source` (with [`HEADER`]) parses, validates and translates for Metal, D3D12 (HLSL) and Vulkan (SPIR-V).
 #[cfg(test)]
 pub fn assert_translates(source: &str) {
@@ -189,4 +224,36 @@ pub fn assert_translates(source: &str) {
     naga::back::hlsl::Writer::new(&mut hlsl, &opts, &Default::default()).write(&module, &info, None).unwrap_or_else(|e| panic!("HLSL: {e:?}"));
     naga::back::spv::write_vec(&module, &info, &Default::default(), None).unwrap_or_else(|e| panic!("SPIR-V: {e:?}"));
     naga::back::msl::write_string(&module, &info, &Default::default(), &Default::default()).unwrap_or_else(|e| panic!("MSL: {e:?}"));
+}
+
+#[cfg(test)]
+mod staged_tests {
+    /// `on_card_staged`: only the submission holds the card's turn; preparing (upload) and finishing (wait for the read
+    /// back) run without it, so a job of higher purpose is never kept waiting for host work.
+    #[test]
+    fn only_the_submission_holds_the_turn() {
+        let held = pools::card::held_here;
+        let r = super::on_card_staged(
+            "staged test",
+            1 << 10,
+            1 << 10,
+            16,
+            |_| {
+                assert!(!held(), "prepare runs without the turn");
+                Ok(1)
+            },
+            |_, p| {
+                assert!(held(), "run holds the turn");
+                Ok(p + 1)
+            },
+            |_, p| {
+                assert!(!held(), "finish runs without the turn");
+                Ok(p + 1)
+            },
+        );
+        // without a card the stage is skipped (the processor computes); with one all three steps ran in order
+        if pools::shared_gpu().is_ok() && pools::gpu_allowed() {
+            assert_eq!(r, Some(3));
+        }
+    }
 }

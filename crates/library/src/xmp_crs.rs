@@ -124,7 +124,7 @@ pub fn apply(text: &str, crs: Option<&Crs>) -> Result<String, String> {
         }
         tag.push_str(&format!("\n   {MARKER}=\"1\""));
         for (k, v) in &c.attrs {
-            tag.push_str(&format!("\n   crs:{k}=\"{}\"", esc(v)));
+            tag.push_str(&format!("\n   crs:{k}=\"{}\"", esc_attr(v)));
         }
         // a rotation made in graineo: only where no foreign orientation stands
         if let Some(o) = c.orientation.filter(|_| !tag.contains("tiff:Orientation=") && !body.contains("<tiff:Orientation>")) {
@@ -144,9 +144,7 @@ pub fn apply(text: &str, crs: Option<&Crs>) -> Result<String, String> {
     Ok(format!("{}{tag}>{body}</rdf:Description>{rest}", &text[..d]))
 }
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
+use photo_meta::xml_text::{escape_attr as esc_attr, escape_text as esc};
 
 /// The description's tag without its `crs:Name="…"` attributes (the namespace declaration stays).
 fn remove_crs_attrs(tag: &str) -> String {

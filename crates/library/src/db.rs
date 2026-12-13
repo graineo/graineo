@@ -14,6 +14,15 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 pub type Result<T> = rusqlite::Result<T>;
 
+/// This build has the catalogue (feature `catalog`, the desktop app). Without it ([`Db::open`], [`Db::read_only`])
+/// refuse every library file: the browser build only views folders and never creates `library.sqlite`.
+pub const CATALOG: bool = cfg!(feature = "catalog");
+
+/// The error of [`Db::open`] / [`Db::read_only`] in a build without the catalogue.
+fn no_catalog() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN), Some("no library catalogue in this build".into()))
+}
+
 /// Is the call running on the main thread (UI)?
 /// Longest wait of a connection opened on the main thread for a lock (WAL: readers never wait for writers, so this only
 /// bounds the rare checkpoint moment and any write left on the UI thread; writes belong in the background writer).
@@ -617,11 +626,11 @@ pub enum MigrationStep {
 }
 
 /// Current step and rough progress (0 … 1) of a running migration; `None` when none is running.
-static PROGRESS: std::sync::Mutex<Option<(MigrationStep, f32, std::time::Instant)>> = std::sync::Mutex::new(None);
+static PROGRESS: std::sync::Mutex<Option<(MigrationStep, f32, sysdirs::clock::Instant)>> = std::sync::Mutex::new(None);
 
 fn progress(step: MigrationStep, fraction: f32) {
     let mut g = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
-    let t0 = g.map(|(_, _, t)| t).unwrap_or_else(std::time::Instant::now);
+    let t0 = g.map(|(_, _, t)| t).unwrap_or_else(sysdirs::clock::Instant::now);
     eprintln!("library migration: {step:?} {:.0} % after {} ms", fraction * 100.0, t0.elapsed().as_millis());
     *g = Some((step, fraction, t0));
 }
@@ -806,7 +815,7 @@ fn migration_error(msg: String) -> rusqlite::Error {
 /// before the commit.
 fn migrate_from_legacy(conn: Connection, path: &Path, from: i32) -> Result<Db> {
     use legacy_names::sql as old;
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     conn.pragma_update(None, "foreign_keys", "OFF")?;
     let r = (|| -> Result<Vec<(String, i64)>> {
         progress(MigrationStep::Convert, 0.25);
@@ -991,6 +1000,9 @@ impl Db {
     /// Opens an existing library read-only: no migration, no writing (e.g. for an export
     /// running next to the open app). An older library is rejected instead of rebuilt.
     pub fn read_only(path: &Path) -> Result<Db> {
+        if !CATALOG {
+            return Err(no_catalog());
+        }
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         conn.pragma_update(None, "query_only", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
@@ -1006,6 +1018,9 @@ impl Db {
 
     /// Opens (or creates) the database and brings the schema up to date.
     pub fn open(path: &Path) -> Result<Db> {
+        if !CATALOG {
+            return Err(no_catalog());
+        }
         if let Some(d) = path.parent() {
             let _ = std::fs::create_dir_all(d);
         }
@@ -1113,7 +1128,9 @@ impl Db {
         // later transactions of this connection: write lock right away (see above)
         let mut conn = conn;
         conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
-        Ok(Db { conn, path: path.to_path_buf() })
+        let db = Db { conn, path: path.to_path_buf() };
+        crate::text_repair::run_once(&db);
+        Ok(db)
     }
 
     /// Default database (see [`crate::db_path`]).
@@ -1819,21 +1836,7 @@ impl Db {
     }
 }
 
-/// EXIF orientation from Lightroom's text (`AB` = normal, `BC` = 90° right, `CD` = 180°,
-/// `DA` = 90° left; mirrored: `BA`, `CB`, `DC`, `AD`).
-pub fn orientation_from_lightroom(o: &str) -> Option<i64> {
-    Some(match o {
-        "AB" => 1,
-        "BA" => 2,
-        "CD" => 3,
-        "DC" => 4,
-        "CB" => 5,
-        "BC" => 6,
-        "AD" => 7,
-        "DA" => 8,
-        _ => return None,
-    })
-}
+pub use photo_meta::lightroom::orientation_from_lightroom;
 
 #[cfg(test)]
 mod migration_guard_tests {
@@ -1865,7 +1868,7 @@ mod migration_guard_tests {
     /// names stay. An older version writing the German suffix again is switched at the next start (no marker).
     #[test]
     fn fixed_lens_suffix_becomes_english() {
-        let p = std::env::temp_dir().join(format!("graineo-fixed-lens-{}-{}.sqlite", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let p = std::env::temp_dir().join(format!("graineo-fixed-lens-{}-{}.sqlite", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let db = Db::open(&p).unwrap();
         db.conn
             .execute_batch(&format!(
@@ -1890,7 +1893,7 @@ mod migration_guard_tests {
         db.conn.execute("UPDATE file SET lens = 'SIGMA 30mm f/2.8 (fest)' WHERE id = 1", []).unwrap();
         FIXED_LENS_CHECKED.lock().unwrap().clear();
         db.conn.execute_batch("BEGIN IMMEDIATE;").unwrap();
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let other = Db::open(&p).unwrap();
         assert!(t.elapsed() < std::time::Duration::from_secs(2));
         db.conn.execute_batch("COMMIT;").unwrap();
@@ -1909,7 +1912,7 @@ mod migration_guard_tests {
     /// lock, and the WAL does not grow.
     #[test]
     fn open_with_current_schema_does_not_write() {
-        let p = std::env::temp_dir().join(format!("graineo-open-ro-{}-{}.sqlite", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let p = std::env::temp_dir().join(format!("graineo-open-ro-{}-{}.sqlite", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         drop(Db::open(&p).unwrap());
         let holder = Db::open(&p).unwrap();
         holder.conn.execute_batch("BEGIN IMMEDIATE; INSERT INTO info(name, value) VALUES('test', '1');").unwrap();
@@ -1931,7 +1934,7 @@ mod migration_guard_tests {
     }
 
     fn tmp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("graineo-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!("graineo-{name}-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -2090,7 +2093,7 @@ mod migration_guard_tests {
     /// The count of names to review reads only the suspicious faces (partial index), not the whole face table.
     #[test]
     fn review_count_uses_the_partial_index() {
-        let p = std::env::temp_dir().join(format!("graineo-review-index-{}-{}.sqlite", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let p = std::env::temp_dir().join(format!("graineo-review-index-{}-{}.sqlite", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let db = Db::open(&p).unwrap();
         let plan: Vec<String> = db
             .conn
@@ -2108,7 +2111,7 @@ mod migration_guard_tests {
 
     #[test]
     fn recent_import_ignores_the_silent_sync() {
-        let p = std::env::temp_dir().join(format!("graineo-recent-{}-{}.sqlite", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let p = std::env::temp_dir().join(format!("graineo-recent-{}-{}.sqlite", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let db = Db::open(&p).unwrap();
         let root = db.create_root("/tmp/graineo-recent/", "recent", "own", None).unwrap();
         let folder = db.create_folder(root, "", None).unwrap();
@@ -2152,7 +2155,7 @@ mod migration_guard_tests {
             assert_eq!(count(&c, "PRAGMA user_version"), 19);
             legacy_names::sql::TABLES.iter().map(|(o, _)| (o.to_string(), count(&c, &format!("SELECT count(*) FROM {o}")))).collect()
         };
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let db = Db::open(&p).unwrap();
         let ms = t.elapsed().as_millis();
         for ((old, n), (_, new)) in before.iter().zip(legacy_names::sql::TABLES) {
@@ -2171,7 +2174,7 @@ mod migration_guard_tests {
     /// incompatible one is refused with a clear message and left byte for byte as it was (also its WAL).
     #[test]
     fn newer_library_is_refused_unless_compatible() {
-        let dir = std::env::temp_dir().join(format!("graineo-newer-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!("graineo-newer-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("library.sqlite");
         drop(Db::open(&p).unwrap());
@@ -2202,7 +2205,7 @@ mod migration_guard_tests {
     /// A file that is no SQLite database (damaged, foreign) is refused, never overwritten by a new empty library.
     #[test]
     fn damaged_library_is_not_replaced() {
-        let dir = std::env::temp_dir().join(format!("graineo-damaged-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!("graineo-damaged-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("library.sqlite");
         let junk = b"this is not a database, but it must stay as it is ......................................................".repeat(50);

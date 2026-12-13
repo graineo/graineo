@@ -53,10 +53,10 @@ fn words() -> library::label_names::Words {
 /// Test aid for screenshots: `GRAINEO_LABEL_NAMES="workflow"` or `"custom:Kunde|Druck||Archiv|…"` sets the names
 /// for this run without storing them.
 fn apply_test_preset() {
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return;
     }
-    let Ok(v) = crate::env::var("GRAINEO_LABEL_NAMES") else { return };
+    let Ok(v) = engine::env::var("GRAINEO_LABEL_NAMES") else { return };
     let mut n = LabelNames::default();
     if v == "workflow" {
         n.set = Set::Workflow;
@@ -142,8 +142,8 @@ pub fn cells<R>(ui: &mut egui::Ui, id_salt: &str, draw: impl FnOnce(&mut egui::U
 /// of a label row / shows the tooltip of cell n, from s seconds on (default 4). Rows: `info`, `toolbar`, `filter`,
 /// `strip`, `import`.
 fn test_spec(kind: &str, row: &str) -> Option<String> {
-    crate::env::var_os("GRAINEO_DATA_DIR")?;
-    let spec = crate::env::var("GRAINEO_LABEL_TEST").ok()?;
+    engine::env::var_os("GRAINEO_DATA_DIR")?;
+    let spec = engine::env::var("GRAINEO_LABEL_TEST").ok()?;
     spec.split(';').find_map(|part| {
         let v = part.strip_prefix(kind)?.strip_prefix('=')?;
         let (v, at) = v.split_once('@').map_or((v, 4.0), |(v, s)| (v, s.parse().unwrap_or(4.0)));
@@ -154,8 +154,8 @@ fn test_spec(kind: &str, row: &str) -> Option<String> {
 
 /// Seconds since the first label row was drawn (about the start of the window).
 fn seconds() -> f64 {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+    static START: std::sync::OnceLock<sysdirs::clock::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(sysdirs::clock::Instant::now).elapsed().as_secs_f64()
 }
 
 fn test_menu(row: &str) -> bool {
@@ -177,7 +177,7 @@ static SAVE: Mutex<()> = Mutex::new(());
 /// database).
 fn save(n: LabelNames) {
     library::label_names::set_active(n);
-    std::thread::spawn(|| {
+    sysdirs::thread::spawn(|| {
         let _g = SAVE.lock().unwrap_or_else(|e| e.into_inner());
         let newest = library::label_names::active();
         match library::db::Db::standard() {

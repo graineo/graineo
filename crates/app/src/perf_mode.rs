@@ -226,16 +226,16 @@ impl Default for Tuning {
     }
 }
 
-/// Measured kinds of work.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Work {
-    /// Sigma's exact base (`quattro`: Quattro, otherwise Merrill)
-    SigmaBase { quattro: bool },
-    /// full resolution of another RAW
-    RawFull { xtrans: bool },
+use engine::perf_probe::Work;
+
+/// Reference times and names of the measured kinds of work.
+trait WorkRef {
+    fn reference(self, gpu: bool, t: &Tuning) -> f64;
+    fn slot(self) -> usize;
+    fn english(self) -> &'static str;
 }
 
-impl Work {
+impl WorkRef for Work {
     fn reference(self, gpu: bool, t: &Tuning) -> f64 {
         let i = match self {
             Work::SigmaBase { quattro: false } => 0,
@@ -256,7 +256,7 @@ impl Work {
     fn english(self) -> &'static str {
         match self {
             Work::SigmaBase { quattro: false } => "Merrill base",
-            Work::SigmaBase { quattro: true } => "Quattro base",
+            Work::SigmaBase { quattro: true } => "Quattro/Classic base",
             Work::RawFull { xtrans: false } => "Bayer full resolution",
             Work::RawFull { xtrans: true } => "X-Trans full resolution",
         }
@@ -284,7 +284,7 @@ pub struct Sample {
     pub gpu: bool,
     /// `None`: left out (with the reason)
     pub factor: Option<f64>,
-    pub skipped: Option<&'static str>,
+    pub skipped: Option<String>,
 }
 
 #[derive(Default)]
@@ -378,14 +378,14 @@ pub fn power() -> Power {
 }
 
 fn test_run() -> bool {
-    crate::env::var_os("GRAINEO_DATA_DIR").is_some()
+    engine::env::var_os("GRAINEO_DATA_DIR").is_some()
 }
 
 /// Hardware id: processor, cores, memory (no serial number, no name). New hardware → measurements start over.
 fn hardware_id() -> String {
     let cpu = hardware_cpu();
     let mem = pools::physical_memory().map_or(0, |m| (m as f64 / 1e9).round() as u64);
-    format!("{cpu}|{}|{}|{mem}", library::platform::info::physical_cores().unwrap_or(0), std::env::consts::ARCH)
+    format!("{cpu}|{}|{}|{mem}", pools::platform::physical_cores().unwrap_or(0), std::env::consts::ARCH)
 }
 
 fn hardware_cpu() -> String {
@@ -412,7 +412,7 @@ fn load() -> State {
             tuning = t;
         }
     }
-    let choice = crate::env::var("GRAINEO_PERF_MODE")
+    let choice = engine::env::var("GRAINEO_PERF_MODE")
         .ok()
         .filter(|_| test_run())
         .and_then(|v| Choice::from_key(&v))
@@ -424,12 +424,13 @@ fn load() -> State {
         // other computer or other compute path: measure anew
         profile = Profile { hardware: hw, compute_path: path, ..Default::default() };
     }
-    let hardware_factor = crate::env::var("GRAINEO_PERF_HW_FACTOR")
+    let hardware_factor = engine::env::var("GRAINEO_PERF_HW_FACTOR")
         .ok()
         .filter(|_| test_run())
         .and_then(|v| v.parse().ok())
-        .unwrap_or_else(|| hardware_factor(library::platform::info::performance_cores(), cfg!(target_arch = "x86_64"), &tuning));
-    let small = pools::physical_memory().is_some_and(|m| (m as f64) <= tuning.small_memory_gb * 1e9);
+        .unwrap_or_else(|| hardware_factor(pools::platform::performance_cores(), cfg!(target_arch = "x86_64"), &tuning));
+    // the browser's computing core has 4 GB of address space whatever the computer has: plan as with little memory
+    let small = pools::platform::memory_is_address_space() || pools::physical_memory().is_some_and(|m| (m as f64) <= tuning.small_memory_gb * 1e9);
     SMALL_MEMORY.store(if small { 2 } else { 1 }, Ordering::Relaxed);
     let s = State { choice, tuning, profile, hardware_factor, ..Default::default() };
     let (tier, _) = effective(&s);
@@ -495,11 +496,17 @@ pub fn init() {
         s.announced = Some((e.0, kind(e.1)));
         e
     };
-    crate::log(&format!("operating mode: {} ({})", tier.key(), cause.english()));
+    engine::log(&format!("operating mode: {} ({})", tier.key(), cause.english()));
+    // the pixel scorer plans how many photos it computes at once by the same class and saving state
+    library::aesthetic::parallel::set_conditions(|| library::aesthetic::parallel::Conditions {
+        weak: class() == crate::detail_plan::Class::Weak,
+        saving: saving().is_some(),
+        memory_short: memory_short(),
+    });
     if cfg!(test) {
         return;
     }
-    let _ = std::thread::Builder::new().name("system-state".into()).spawn(watch_system);
+    let _ = sysdirs::thread::Builder::new().name("system-state".into()).spawn(watch_system);
 }
 
 /// The computer class of a tier (pure, tests): "Genau" computes for a strong computer, "Sparsam" for a weak one.
@@ -512,6 +519,12 @@ pub fn class_of(tier: Tier) -> crate::detail_plan::Class {
 
 /// The computer class the planner decides for (cheap: one atomic read).
 pub fn class() -> crate::detail_plan::Class {
+    // the browser's computing core (4 GB address space): a photo on screen with its base and its whole image at full
+    // resolution already takes most of it – the browser's class (no base ahead, one neighbour preloaded in the direction
+    // of travel; with more, the core ran out of memory while zoomed, 07.12.2026)
+    if pools::platform::memory_is_address_space() {
+        return crate::detail_plan::Class::Browser;
+    }
     class_of(match TIER.load(Ordering::Relaxed) {
         2 => Tier::Saving,
         1 => Tier::Exact,
@@ -593,7 +606,7 @@ fn update(s: &mut State, announce: bool) {
     if s.announced != Some(now) {
         let tier_changed = s.announced.is_none_or(|(t, _)| t != tier);
         s.announced = Some(now);
-        crate::log(&format!("operating mode now {} ({})", tier.key(), cause.english()));
+        engine::log(&format!("operating mode now {} ({})", tier.key(), cause.english()));
         if announce && tier_changed {
             CHANGED.store(true, Ordering::Relaxed);
         }
@@ -616,47 +629,10 @@ fn save(s: &State) {
     }
 }
 
-/// Load of the computer while a job ran: processor ticks of the whole system and of the own process at the start.
-pub struct Probe {
-    start: std::time::Instant,
-    ticks: Option<(u64, u64)>,
-    own: Option<f64>,
-}
-
-impl Probe {
-    pub fn start() -> Probe {
-        Probe { start: std::time::Instant::now(), ticks: library::platform::info::system_cpu_ticks(), own: library::platform::cpu_seconds() }
-    }
-
-    /// Seconds since the start.
-    pub fn seconds(&self) -> f64 {
-        self.start.elapsed().as_secs_f64()
-    }
-
-    /// Share of the whole processor other programs kept busy meanwhile (system busy minus the own process).
-    pub fn foreign_load(&self) -> Option<f64> {
-        let wall = self.seconds();
-        let busy = self.ticks.zip(library::platform::info::system_cpu_ticks()).and_then(|(a, b)| library::platform::info::busy_share(a, b))?;
-        let own = self.own.zip(library::platform::cpu_seconds()).map(|(a, b)| b - a)?;
-        let logical = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
-        (wall > 0.0).then(|| (busy - own / (wall * logical)).clamp(0.0, 1.0))
-    }
-}
-
-/// Test hook `GRAINEO_PERF_SLOW=<factor>` (only with `GRAINEO_DATA_DIR`): a measured job takes this much longer (the
-/// job waits the difference), to try the automatic choice without a slow computer.
-pub fn simulate_slow(seconds: f64) {
-    if !test_run() {
-        return;
-    }
-    if let Some(f) = crate::env::var("GRAINEO_PERF_SLOW").ok().and_then(|v| v.parse::<f64>().ok()).filter(|f| *f > 1.0) {
-        std::thread::sleep(std::time::Duration::from_secs_f64(seconds * (f - 1.0)));
-    }
-}
-
-/// A measured job finished (worker thread): `seconds` of computing (without waiting at a gate); `skip` names why the
+/// A measured job finished (reported by the engine, `JobResult::Measured`): `seconds` of computing (without waiting at a gate); `skip` names why the
 /// job is not comparable (cache hit, part of the work done before). Updates the measured tier.
-pub fn record(work: Work, megapixels: f64, seconds: f64, gpu: bool, skip: Option<&'static str>, foreign_load: Option<f64>) {
+pub fn record(m: engine::perf_probe::Measured) {
+    let engine::perf_probe::Measured { work, megapixels, seconds, gpu, skip, foreign_load } = m;
     if megapixels <= 0.1 || seconds <= 0.0 {
         return;
     }
@@ -665,25 +641,25 @@ pub fn record(work: Work, megapixels: f64, seconds: f64, gpu: bool, skip: Option
     let skipped = if skip.is_some() {
         skip
     } else if first_gpu {
-        Some("first GPU job of the session")
+        Some("first GPU job of the session".to_string())
     } else if foreign_load.is_some_and(|l| l > s.tuning.max_foreign_load) {
-        Some("other programs busy")
+        Some("other programs busy".to_string())
     } else {
         None
     };
     let factor = seconds / (work.reference(gpu, &s.tuning) * megapixels);
-    s.recent.push_back(Sample { work: work.english(), megapixels, seconds, gpu, factor: skipped.is_none().then_some(factor), skipped });
+    s.recent.push_back(Sample { work: work.english(), megapixels, seconds, gpu, factor: skipped.is_none().then_some(factor), skipped: skipped.clone() });
     while s.recent.len() > 12 {
         s.recent.pop_front();
     }
-    crate::log(&format!(
+    engine::log(&format!(
         "operating mode: {} {:.1} MP in {:.2} s ({}), factor {:.2}{}",
         work.english(),
         megapixels,
         seconds,
         if gpu { "GPU" } else { "processor" },
         factor,
-        skipped.map(|r| format!(", not counted: {r}")).unwrap_or_default()
+        skipped.as_deref().map(|r| format!(", not counted: {r}")).unwrap_or_default()
     ));
     if skipped.is_some() {
         return;
@@ -702,12 +678,12 @@ pub fn record(work: Work, megapixels: f64, seconds: f64, gpu: bool, skip: Option
 /// order. Memory pressure "Warn" (frequent on a 16-GB Mac) is no cause: it only saves memory ([`memory_short`]: nothing
 /// ahead, fewer photos kept), the photo on screen keeps the class it has – its base comes at once, a cache hit too
 /// (check of 09.12.2026, B1: every Sigma photo waited 2 s under "Warn").
-pub fn temporary_cause(on_battery: bool, low_power: bool, thermal: Option<&str>, pressure: library::platform::Pressure) -> Option<Cause> {
+pub fn temporary_cause(on_battery: bool, low_power: bool, thermal: Option<&str>, pressure: pools::platform::Pressure) -> Option<Cause> {
     if low_power {
         Some(Cause::LowPower)
     } else if matches!(thermal, Some("serious" | "critical")) {
         Some(Cause::Thermal)
-    } else if pressure == library::platform::Pressure::Critical {
+    } else if pressure == pools::platform::Pressure::Critical {
         Some(Cause::Memory)
     } else if on_battery {
         Some(Cause::Battery)
@@ -717,7 +693,7 @@ pub fn temporary_cause(on_battery: bool, low_power: bool, thermal: Option<&str>,
 }
 
 /// The temporary cause to apply: the one seen now, else the last one seen within `hold` (pure, tests).
-fn held(seen: Option<Cause>, last: &mut Option<(Cause, std::time::Instant)>, now: std::time::Instant, hold: std::time::Duration) -> Option<Cause> {
+fn held(seen: Option<Cause>, last: &mut Option<(Cause, sysdirs::clock::Instant)>, now: sysdirs::clock::Instant, hold: std::time::Duration) -> Option<Cause> {
     if let Some(c) = seen {
         *last = Some((c, now));
         return Some(c);
@@ -733,29 +709,29 @@ fn held(seen: Option<Cause>, last: &mut Option<(Cause, std::time::Instant)>, now
 
 /// Watches power, heat and memory (background thread, lowest priority): memory every 5 s, power and heat every 30 s.
 fn watch_system() {
-    library::platform::set_priority(library::platform::Priority::Background);
-    let fake = crate::env::var("GRAINEO_PERF_FAKE").ok().filter(|_| test_run()).unwrap_or_default();
+    pools::platform::set_priority(pools::platform::Priority::Background);
+    let fake = engine::env::var("GRAINEO_PERF_FAKE").ok().filter(|_| test_run()).unwrap_or_default();
     let mut power = (false, false, None::<String>);
     let mut n = 0u64;
     // a temporary cause stays at least this long after it was last seen (memory pressure comes and goes within
     // seconds; the mode must not flip back and forth, each flip would be announced)
     let hold = std::time::Duration::from_secs(60);
-    let mut last_seen: Option<(Cause, std::time::Instant)> = None;
-    let mut last_short: Option<std::time::Instant> = None;
+    let mut last_seen: Option<(Cause, sysdirs::clock::Instant)> = None;
+    let mut last_short: Option<sysdirs::clock::Instant> = None;
     loop {
         if n % 6 == 0 {
             let (p, low, thermal) = library::platform::info::power_state();
             power = (p.source == library::platform::info::PowerSource::Battery, low.unwrap_or(false), thermal);
         }
         n += 1;
-        let pressure = library::platform::memory_pressure();
+        let pressure = pools::platform::memory_pressure();
         let battery = power.0 || fake.contains("battery");
         let low = power.1 || fake.contains("lowpower");
         POWER.store(if low { 1 } else if battery { 2 } else { 0 }, Ordering::Relaxed);
         let thermal = if fake.contains("thermal") { Some("serious") } else { power.2.as_deref() };
-        let pressure = if fake.contains("pressure") { library::platform::Pressure::Warn } else { pressure };
-        let now = std::time::Instant::now();
-        if pressure != library::platform::Pressure::Normal {
+        let pressure = if fake.contains("pressure") { pools::platform::Pressure::Warn } else { pressure };
+        let now = sysdirs::clock::Instant::now();
+        if pressure != pools::platform::Pressure::Normal {
             last_short = Some(now);
         }
         let short = last_short.is_some_and(|t| now.duration_since(t) < hold);
@@ -773,7 +749,7 @@ fn watch_system() {
                 crate::log(&format!("saving state: {}", cause.map_or_else(|| "none (background work as usual)".to_string(), Cause::english)));
             }
         }
-        std::thread::sleep(std::time::Duration::from_secs(5));
+        sysdirs::thread::sleep(std::time::Duration::from_secs(5));
     }
 }
 
@@ -794,7 +770,7 @@ pub fn report() -> Vec<(String, String)> {
     for r in &s.recent {
         v.push((
             "job".into(),
-            format!("{} {:.1} MP {:.2} s {}{}", r.work, r.megapixels, r.seconds, if r.gpu { "GPU" } else { "CPU" }, match (r.factor, r.skipped) {
+            format!("{} {:.1} MP {:.2} s {}{}", r.work, r.megapixels, r.seconds, if r.gpu { "GPU" } else { "CPU" }, match (r.factor, r.skipped.as_deref()) {
                 (Some(f), _) => format!(", factor {f:.2}"),
                 (None, Some(why)) => format!(", not counted ({why})"),
                 _ => String::new(),
@@ -873,7 +849,7 @@ mod tests {
 
     #[test]
     fn temporary_causes() {
-        use library::platform::Pressure;
+        use pools::platform::Pressure;
         assert_eq!(temporary_cause(false, false, Some("nominal"), Pressure::Normal), None);
         assert_eq!(temporary_cause(true, false, Some("nominal"), Pressure::Normal), Some(Cause::Battery));
         assert_eq!(temporary_cause(true, true, Some("nominal"), Pressure::Normal), Some(Cause::LowPower));
@@ -885,7 +861,7 @@ mod tests {
 
     #[test]
     fn temporary_cause_is_held_for_a_while() {
-        let t0 = std::time::Instant::now();
+        let t0 = sysdirs::clock::Instant::now();
         let hold = std::time::Duration::from_secs(60);
         let mut last = None;
         assert_eq!(held(Some(Cause::Memory), &mut last, t0, hold), Some(Cause::Memory));

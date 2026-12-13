@@ -151,7 +151,7 @@ static PENDING: Mutex<BTreeMap<&'static str, Value>> = Mutex::new(BTreeMap::new(
 /// Writes `v` to `settings.json` on a helper thread (the interface never waits for the file).
 pub(crate) fn save(key: &'static str, v: Value) {
     PENDING.lock().unwrap_or_else(|e| e.into_inner()).insert(key, v);
-    std::thread::spawn(|| {
+    sysdirs::thread::background("ui-memory", || {
         let mut p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
         for (k, v) in std::mem::take(&mut *p) {
             library::settings::set(k, v);

@@ -41,8 +41,8 @@ fn state() -> std::sync::MutexGuard<'static, State> {
 /// Test aid (own data folder only): `GRAINEO_GRADING_TEST="wheels;shape=triad;select=1;start=2@4"` – view, shape,
 /// chosen point, a start point clicked after s seconds; opens the section. Nothing is stored.
 fn test_spec() -> Option<String> {
-    crate::env::var_os("GRAINEO_DATA_DIR")?;
-    crate::env::var("GRAINEO_GRADING_TEST").ok()
+    engine::env::var_os("GRAINEO_DATA_DIR")?;
+    engine::env::var("GRAINEO_GRADING_TEST").ok()
 }
 
 fn test_part(key: &str) -> Option<String> {
@@ -264,14 +264,14 @@ fn test_start() -> Option<usize> {
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let v = test_part("start")?;
     let (n, at) = v.split_once('@').map_or((v.as_str(), 0.0), |(n, a)| (n, a.parse().unwrap_or(0.0)));
-    let start = *TEST_T0.get_or_init(std::time::Instant::now);
+    let start = *TEST_T0.get_or_init(sysdirs::clock::Instant::now);
     if start.elapsed().as_secs_f64() < at || DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
     n.parse().ok().filter(|i: &usize| *i < STARTS.len())
 }
 
-static TEST_T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+static TEST_T0: std::sync::OnceLock<sysdirs::clock::Instant> = std::sync::OnceLock::new();
 
 /// Two-tone chips of the start points (shadows colour left, highlights colour right).
 fn start_chips(ui: &mut egui::Ui, process: u8) -> Option<usize> {

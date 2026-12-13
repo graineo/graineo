@@ -53,7 +53,7 @@ impl RawDoc {
             Some(b) => b,
             None => {
                 let bytes = self.encoded.as_deref().ok_or("half resolution: file not held")?;
-                let r = library::imageio::linear_scaled_from(bytes, HALF).ok_or("half resolution: not decodable at 1/2")?;
+                let r = crate::host::get().image_linear_scaled_from(bytes, HALF).ok_or("half resolution: not decodable at 1/2")?;
                 // the noise profile follows from the image's model when a noise reduction is set (`stage_profile`)
                 let st = Arc::new(Stage::new(r.px, r.size[0], r.size[1], None));
                 self.half.0.lock().unwrap_or_else(|e| e.into_inner()).0 = Some(st.clone());

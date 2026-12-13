@@ -12,15 +12,20 @@
 //! - The quiet background: [`maintain`] (learns anew by the rule of [`personal::due`], catches up on scores) and
 //!   [`pixels::background`] (TOPIQ, only while chosen), run by the app's vector round in the turn of the upkeep's
 //!   vector chore.
+//! - [`status`]: what runs right now (the app's activity list) and the one pause mark all scoring loops obey.
 
 pub mod choice;
 pub mod disagreement;
 pub mod improved;
 pub mod job;
+pub mod parallel;
 pub mod personal;
 pub mod pixels;
+pub mod status;
 pub mod store;
 pub mod topiq;
+pub mod topiq_engine;
+pub mod topiq_gpu;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -61,6 +66,10 @@ pub trait AestheticScorer: Send + Sync {
     /// Raw values for previews (only for [`ScorerInput::Pixels`]).
     fn score_pixels(&self, _img: &[&image::RgbImage]) -> Vec<f32> {
         Vec::new()
+    }
+    /// Does this scorer compute on the graphics card (pixel scorers; the scheduler plans its threads by it)?
+    fn on_card(&self) -> bool {
+        false
     }
     /// `aesthetic_score.source`: what the value is based on.
     fn source(&self) -> String {
@@ -161,7 +170,7 @@ pub fn scorer(db: &Db, kind: ScorerKind) -> Result<Box<dyn AestheticScorer>, Una
             Some(s) => Ok(Box::new(s)),
             None => Err(Unavailable::ModuleMissing),
         },
-        ScorerKind::Topiq => match topiq::TopiqIaa::installed() {
+        ScorerKind::Topiq => match topiq_engine::TopiqScorer::installed() {
             Some(s) => Ok(Box::new(s)),
             None => Err(Unavailable::ModuleMissing),
         },

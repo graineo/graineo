@@ -251,8 +251,8 @@ pub fn paint(ui: &egui::Ui, id: egui::Id, display: Rect, marks: Option<Rect>, pl
 /// Test aid (own data folder only): `GRAINEO_HIST_TEST="photo=<u>,<v>"` stands for the pointer on the photo at u,v
 /// (fractions of the shown image), `"hist=<t>"` for the pointer in the display at t (0–1 of its width or height).
 pub fn test_pointer() -> Option<TestPointer> {
-    crate::env::var_os("GRAINEO_DATA_DIR")?;
-    parse_test(&crate::env::var("GRAINEO_HIST_TEST").ok()?)
+    engine::env::var_os("GRAINEO_DATA_DIR")?;
+    parse_test(&engine::env::var("GRAINEO_HIST_TEST").ok()?)
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

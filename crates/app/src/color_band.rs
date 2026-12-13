@@ -19,11 +19,12 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 use eframe::egui::{self, Color32, Stroke};
 
 use develop::Settings;
+use engine::hue_hist::{hue_chroma, hue_histogram, premix_key};
 
 use crate::lr;
 
@@ -32,15 +33,11 @@ pub const NODES: usize = 8;
 /// Left edge of the band in hue degrees: red is not cut in half, magenta lies before the right edge.
 const START_HUE: f32 = -30.0;
 /// Bins of the hue histogram (5° each).
-pub const HIST_BINS: usize = 72;
+const HIST_BINS: usize = engine::hue_hist::BINS;
 /// Heights (pt): band, histogram strip, value row.
 const BAND_H: f32 = 112.0;
 const HIST_H: f32 = 16.0;
 const VALUE_H: f32 = 24.0;
-/// Pixels with less chroma (max − min of the 8-bit channels, as a fraction) do not count in the histogram.
-const MIN_CHROMA: f32 = 0.06;
-/// Most pixels sampled for the histogram (every n-th pixel beyond that).
-const HIST_SAMPLES: usize = 120_000;
 /// Keyboard steps.
 const KEY_STEP: f32 = 0.01;
 const BIG_STEP: f32 = 0.1;
@@ -133,33 +130,6 @@ pub fn parse_value(t: &str) -> Option<f32> {
 pub fn value_text(v: f32) -> String {
     use crate::menu::i18n::DeComma;
     lr::slider_value_text(v as f64, 2, true, false).de_comma()
-}
-
-/// HSV hue (degrees) and chroma (0 … 1) of an 8-bit colour.
-pub fn hue_chroma(c: [u8; 3]) -> (f32, f32) {
-    let f = c.map(|v| v as f32 / 255.0);
-    let (h, _, _) = develop::look::rgb_to_hsv(f);
-    let chroma = f[0].max(f[1]).max(f[2]) - f[0].min(f[1]).min(f[2]);
-    (h, chroma)
-}
-
-/// Hue histogram (pixels with some colour) of an 8-bit RGB image, normalised to a maximum of 1 (all zero for a grey image).
-pub fn hue_histogram(rgb: &[u8]) -> [f32; HIST_BINS] {
-    let mut h = [0f32; HIST_BINS];
-    let n = rgb.len() / 3;
-    let stride = (n / HIST_SAMPLES).max(1);
-    for i in (0..n).step_by(stride) {
-        let (hue, chroma) = hue_chroma([rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2]]);
-        if chroma >= MIN_CHROMA {
-            let b = ((hue.rem_euclid(360.0) / 360.0 * HIST_BINS as f32) as usize).min(HIST_BINS - 1);
-            h[b] += 1.0;
-        }
-    }
-    let max = h.iter().fold(0f32, |a, b| a.max(*b));
-    if max > 0.0 {
-        h.iter_mut().for_each(|v| *v /= max);
-    }
-    h
 }
 
 /// Colour of the band at hue `hue` for value `v` of property `tab` (0 hue, 1 saturation, 2 luminance): what a range
@@ -274,7 +244,7 @@ pub fn photo_pointer(ctx: &egui::Context, image: i64, copy: Option<&str>, uv: Op
         let (w, h, px) = crate::photo_copy::view_of(image, copy)?;
         crate::scope_pointer::mean(w, h, &px, u, v, span).map(|m| m.map(|c| c.round().clamp(0.0, 255.0) as u8))
     });
-    let hue = colour.map(hue_chroma).filter(|(_, c)| *c >= MIN_CHROMA).map(|(h, _)| h);
+    let hue = colour.map(hue_chroma).filter(|(_, c)| *c >= engine::hue_hist::MIN_CHROMA).map(|(h, _)| h);
     let before = st.pointer.map(|p| p.0);
     st.pointer = hue.map(|h| (h, pass));
     if PICKING.load(Ordering::Relaxed) && uv.is_some() {
@@ -295,17 +265,8 @@ pub fn photo_pointer(ctx: &egui::Context, image: i64, copy: Option<&str>, uv: Op
 // ---------------------------------------------------------------------------------------------------------------
 // histogram of the colours before the mixer (computed by the render worker, jobs.rs)
 
-/// The settings that decide the colours entering the mixer: all but the mixer values themselves. The histogram is
-/// computed again only when these change (another white balance, exposure …) or another photo comes, never while a
-/// point is dragged; so the strip stays calm and shows the photo's colours before the mixer.
-pub fn premix_key(s: &Settings) -> Settings {
-    let mut k = s.clone();
-    k.hsl = [[0.0; 3]; NODES];
-    k
-}
-
-/// Is the band on screen (drawn in the last two seconds)? Asked by the render worker.
-pub fn wanted() -> bool {
+/// Is the band on screen (drawn in the last two seconds)?
+fn wanted() -> bool {
     let d = DRAWN_MS.load(Ordering::Relaxed);
     d != 0 && clock().saturating_sub(d) < 2000
 }
@@ -337,35 +298,40 @@ pub fn needs_render(index: usize) -> bool {
     true
 }
 
-/// Render worker: histogram of the colours before the mixer for photo `index`. `rgb` is the image just rendered
-/// with `settings`; when the mixer is neutral it already is the image before the mixer, else `render_premix` renders
-/// the photo once with the mixer neutral (only when something before the mixer changed).
-pub fn collect(index: usize, settings: &Settings, rgb: &[u8], render_premix: impl FnOnce(&Settings) -> Vec<u8>) {
-    if !wanted() {
-        return;
+/// What the preview render of photo `index` with `settings` should collect for the band (asked when the render is
+/// sent; the worker answers with the histogram, [`arrived`]): nothing while the band is hidden or its histogram is
+/// current; the histogram of the picture as rendered when the mixer is neutral; else the colours before the mixer,
+/// which cost a second render – right away only for a photo without a histogram, otherwise once the settings have
+/// rested (`needs_render`), not for every step of a slider.
+pub fn request(index: usize, settings: &Settings) -> engine::hue_hist::Want {
+    use engine::hue_hist::Want;
+    // ⌥ on a slider: the render shows its picture, not the photo (slider_reveal.rs)
+    if !wanted() || !settings.reveal.is_off() {
+        return Want::None;
     }
     let key = premix_key(settings);
     if !needs(index, &key) {
-        return;
+        return Want::None;
     }
-    let hist = if key.hsl == settings.hsl {
-        hue_histogram(rgb)
-    } else {
-        // the colours before the mixer cost a second render: right away only for a photo without a histogram,
-        // otherwise once the settings have rested (`needs_render`), not for every step of a slider
-        {
-            let mut st = state();
-            let first = !st.hist.as_ref().is_some_and(|(i, ..)| *i == index);
-            if !first && st.settled != Some(index) {
-                st.stale = Some((index, clock()));
-                return;
-            }
-            st.settled = None;
-            st.stale = None;
-        }
-        hue_histogram(&render_premix(&key))
-    };
-    store(index, key, hist);
+    if key.hsl == settings.hsl {
+        return Want::AsRendered;
+    }
+    let mut st = state();
+    let first = !st.hist.as_ref().is_some_and(|(i, ..)| *i == index);
+    if !first && st.settled != Some(index) {
+        st.stale = Some((index, clock()));
+        return Want::None;
+    }
+    st.settled = None;
+    st.stale = None;
+    Want::BeforeMixer
+}
+
+/// The histogram a render collected for photo `index` ([`request`]).
+pub fn arrived(index: usize, key: Settings, hist: Vec<f32>) {
+    if let Ok(h) = <[f32; HIST_BINS]>::try_from(hist) {
+        store(index, key, h);
+    }
 }
 
 /// The stored histogram of photo `index` (whatever the settings, so it never blinks while dragging).
@@ -390,8 +356,8 @@ struct TestAid {
 fn test_aid() -> Option<&'static TestAid> {
     static T: std::sync::OnceLock<Option<TestAid>> = std::sync::OnceLock::new();
     T.get_or_init(|| {
-        crate::env::var_os("GRAINEO_DATA_DIR")?;
-        let v = crate::env::var("GRAINEO_COLOR_BAND_TEST").ok()?;
+        engine::env::var_os("GRAINEO_DATA_DIR")?;
+        let v = engine::env::var("GRAINEO_COLOR_BAND_TEST").ok()?;
         let mut t = TestAid { tab: None, set: Vec::new(), width: Vec::new(), select: None, pointer: None, pick: false };
         for part in v.split(';') {
             let (k, val) = part.split_once('=').unwrap_or((part, ""));
@@ -844,7 +810,7 @@ mod tests {
     fn drawing_the_band_returns() {
         let _state = state_lock();
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        sysdirs::thread::spawn(move || {
             let ctx = egui::Context::default();
             let s = develop::Settings::default();
             let (mut hsl, mut width) = (s.hsl, s.hsl_width);
@@ -907,20 +873,26 @@ mod tests {
             renders.fetch_add(1, Ordering::Relaxed);
             rgb.clone()
         };
+        // the round trip of a render: asked when sending, collected by the worker, stored on arrival
+        let collect = |index: usize, s: &Settings, rgb: &[u8], count: &dyn Fn(&Settings) -> Vec<u8>| {
+            if let Some((k, h)) = engine::hue_hist::collect(request(index, s), s, rgb, count) {
+                arrived(index, k, h);
+            }
+        };
         let mut s = Settings::default();
         s.hsl[2][1] = 0.5;
         let index = 987_654;
-        collect(index, &s, &rgb, count);
+        collect(index, &s, &rgb, &count);
         assert_eq!(renders.load(Ordering::Relaxed), 1, "first histogram of the photo: right away");
         for k in 0..10 {
             s.exposure = 0.05 * (k + 1) as f64;
-            collect(index, &s, &rgb, count);
+            collect(index, &s, &rgb, &count);
         }
         assert_eq!(renders.load(Ordering::Relaxed), 1, "dragging a slider before the mixer: no render per step");
         assert!(!needs_render(index), "not before the rest");
-        std::thread::sleep(std::time::Duration::from_millis(SETTLE_MS + 20));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(SETTLE_MS + 20));
         assert!(needs_render(index), "after the rest: render once more (stale {:?})", state().stale);
-        collect(index, &s, &rgb, count);
+        collect(index, &s, &rgb, &count);
         assert_eq!(renders.load(Ordering::Relaxed), 2, "after the rest: once");
         assert!(!needs(index, &premix_key(&s)));
     }

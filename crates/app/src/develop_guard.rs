@@ -91,7 +91,7 @@ pub fn check_value(v: Option<&serde_json::Value>) -> Result<(), String> {
 fn verdict(s: Stored) -> Result<(), String> {
     match s {
         Stored::Foreign(why) => {
-            crate::log(&format!("stored development not readable ({why}): not overwritten"));
+            engine::log(&format!("stored development not readable ({why}): not overwritten"));
             Err(newer_text())
         }
         _ => Ok(()),
@@ -173,9 +173,9 @@ mod tests {
     /// virtual copy), Sigma X3F outside the library. The library paths: `library_store_tests`.
     #[test]
     fn saving_never_overwrites_a_development_of_a_newer_version() {
-        use crate::sidecar::Meta;
-        let root = std::env::temp_dir().join(format!("graineo-newer-dev-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        std::fs::create_dir_all(&root).unwrap();
+        use engine::meta::Meta;
+        let root = sysdirs::temp_dir().join(format!("graineo-newer-dev-{}-{}", sysdirs::process::id(), sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).unwrap().as_nanos()));
+        sysdirs::vfs::create_dir_all(&root).unwrap();
         let unknown = with_unknown_mask_field();
         let changed = Settings { exposure: 1.2, ..Default::default() };
 
@@ -207,7 +207,7 @@ mod tests {
 
         // Sigma X3F outside the library (sidecar `NAME.xmp`): neither replaced nor removed
         let x3f = root.join("SDIM0001.X3F");
-        std::fs::write(&x3f, b"not a real X3F").unwrap();
+        sysdirs::vfs::write(&x3f, b"not a real X3F").unwrap();
         let sp = crate::sidecar::sidecar_path(&x3f);
         library::xmp::write_develop(&sp, Some(&unknown)).unwrap();
         let (shown, _) = crate::sidecar::load(&x3f);
@@ -215,6 +215,6 @@ mod tests {
         assert_eq!(library::xmp::read_develop(&sp).unwrap().as_deref(), Some(unknown.as_str()), "not removed");
         assert_eq!(crate::sidecar::save(&x3f, &changed, &Meta::default()).unwrap_err(), newer_text());
         assert_eq!(library::xmp::read_develop(&sp).unwrap().as_deref(), Some(unknown.as_str()));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = sysdirs::vfs::remove_dir_all(&root);
     }
 }

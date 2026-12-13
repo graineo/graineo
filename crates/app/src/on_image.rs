@@ -10,7 +10,8 @@
 //! A gesture (one drag, or one wheel swing that ends [`SWING_END`] after its last notch) is one step of the history:
 //! the history waits while [`Gestures::running`].
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use eframe::egui::{self, Color32, Stroke};
 
@@ -224,8 +225,8 @@ pub fn parse_test(v: &str) -> TestAid {
 pub fn test_aid() -> Option<&'static TestAid> {
     static AID: std::sync::OnceLock<Option<TestAid>> = std::sync::OnceLock::new();
     AID.get_or_init(|| {
-        crate::env::var_os("GRAINEO_DATA_DIR")?;
-        crate::env::var("GRAINEO_ONIMAGE_TEST").ok().map(|v| parse_test(&v))
+        engine::env::var_os("GRAINEO_DATA_DIR")?;
+        engine::env::var("GRAINEO_ONIMAGE_TEST").ok().map(|v| parse_test(&v))
     })
     .as_ref()
 }

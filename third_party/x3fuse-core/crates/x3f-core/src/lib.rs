@@ -38,6 +38,8 @@ use x3f_sys as sys;
 pub use x3f_sys::MergeFrame;
 /// graineo addition: test switch for the alternative Merrill parts.
 pub use x3f_sys::merrill_new;
+/// graineo addition: multiply-add of the processing path (see `x3f_sys::wasm_fma`).
+pub use x3f_sys::wasm_fma;
 // graineo addition: highlight reconstruction registered by the application
 pub use x3f_sys::{HighlightCapture, HighlightHook, HighlightInput, HighlightWeight};
 // graineo addition: graphics card chosen by the application

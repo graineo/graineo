@@ -6,7 +6,7 @@ use crate::menu::i18n::DeComma as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::{Instant, SystemTime};
+use sysdirs::clock::{Instant, SystemTime};
 
 /// Is the Photos library included?
 pub fn an() -> bool {
@@ -63,7 +63,7 @@ pub fn take_outdated_previews() -> Vec<u64> {
 /// Most recent change of the Photos library database (with WAL).
 fn db_version(m: &std::path::Path) -> Option<SystemTime> {
     let d = m.join("database");
-    ["Photos.sqlite", "Photos.sqlite-wal"].iter().filter_map(|n| std::fs::metadata(d.join(n)).ok()?.modified().ok()).max()
+    ["Photos.sqlite", "Photos.sqlite-wal"].iter().filter_map(|n| sysdirs::vfs::metadata(d.join(n)).ok()?.modified().ok()).max()
 }
 
 /// Changes in the Photos library were noticed, but the sync has not started yet (the database was changed a moment ago:
@@ -93,8 +93,8 @@ fn quiet_for(state_key: Option<SystemTime>) -> u64 {
 /// changed, and then sync.
 pub fn update(ctx: &eframe::egui::Context) {
     // Test hook: GRAINEO_APPLE_SYNC=1 syncs even with folder sync disabled
-    let forced = crate::env::var_os("GRAINEO_APPLE_SYNC").is_some();
-    if (crate::env::var_os("GRAINEO_LIBRARY_NO_SYNC").is_some() && !forced) || RUNNING.load(Ordering::Relaxed) {
+    let forced = engine::env::var_os("GRAINEO_APPLE_SYNC").is_some();
+    if (engine::env::var_os("GRAINEO_LIBRARY_NO_SYNC").is_some() && !forced) || RUNNING.load(Ordering::Relaxed) {
         return;
     }
     {
@@ -172,7 +172,7 @@ fn sync_with(ctx: &eframe::egui::Context, m: PathBuf, state_key: Option<SystemTi
     PENDING.store(false, Ordering::Relaxed);
     CHECK.lock().unwrap().message = crate::tr("Apple Fotos wird abgeglichen …").to_string();
     let ctx = ctx.clone();
-    std::thread::spawn(move || {
+    sysdirs::thread::spawn(move || {
         // the marker goes back also if the sync panics (otherwise no further sync until the app restarts)
         struct Done;
         impl Drop for Done {
@@ -188,7 +188,7 @@ fn sync_with(ctx: &eframe::egui::Context, m: PathBuf, state_key: Option<SystemTi
             if b.held_back.is_none() {
                 let keys = library::apple_photos::outdated_preview_keys(db);
                 if !keys.is_empty() {
-                    crate::log(&format!("apple-photos: {} previews of photos cropped in Apple Photos renewed", keys.len()));
+                    engine::log(&format!("apple-photos: {} previews of photos cropped in Apple Photos renewed", keys.len()));
                     OUTDATED_PREVIEWS.lock().unwrap_or_else(|e| e.into_inner()).extend(keys);
                     RELOAD.store(true, Ordering::Relaxed);
                 }
@@ -210,10 +210,10 @@ fn sync_with(ctx: &eframe::egui::Context, m: PathBuf, state_key: Option<SystemTi
         };
         match &g {
             Some(Ok(g)) => {
-                crate::log(&format!("apple-photos: faces {g:?}"));
+                engine::log(&format!("apple-photos: faces {g:?}"));
                 text.push_str(&crate::trf!(" · {a} Gesichter von {p} Personen", a = g.total, p = g.people));
             }
-            Some(Err(e)) => crate::log(&format!("apple-photos: faces: {e}")),
+            Some(Err(e)) => engine::log(&format!("apple-photos: faces: {e}")),
             None => {}
         }
         // Apple's unnamed groups: clear ones are assigned to the matching person, unclear ones become suggestions
@@ -221,11 +221,11 @@ fn sync_with(ctx: &eframe::egui::Context, m: PathBuf, state_key: Option<SystemTi
         let groups = match (&db, &g) {
             (Ok(db), Some(Ok(_))) => {
                 // nobody waits for it: the rest of this thread runs on the efficiency cores
-                library::platform::background_priority();
+                pools::platform::background_priority();
                 let r = library::apple_groups::read_groups(&m).and_then(|groups| library::apple_groups::run(db, &groups, &library::apple_groups::Rules::default()));
                 match &r {
-                    Ok(r) => crate::log(&format!("apple-photos: groups {r:?}")),
-                    Err(e) => crate::log(&format!("apple-photos: groups: {e}")),
+                    Ok(r) => engine::log(&format!("apple-photos: groups {r:?}")),
+                    Err(e) => engine::log(&format!("apple-photos: groups: {e}")),
                 }
                 r.ok()
             }
@@ -235,7 +235,7 @@ fn sync_with(ctx: &eframe::egui::Context, m: PathBuf, state_key: Option<SystemTi
             text.push_str(&crate::trf!(" · {a} Gesichter aus Apple-Gruppen zugeordnet", a = r.assigned_faces));
         }
         let faces_changed = matches!(&g, Some(Ok(g)) if g.new + g.connected + g.removed > 0) || groups.is_some_and(|r| r.assigned_faces + r.suggested_faces > 0);
-        crate::log(&format!("apple-photos: {text}"));
+        engine::log(&format!("apple-photos: {text}"));
         {
             let mut p = CHECK.lock().unwrap();
             p.message = text;
@@ -243,8 +243,8 @@ fn sync_with(ctx: &eframe::egui::Context, m: PathBuf, state_key: Option<SystemTi
                 p.state_key = state_key;
             }
         }
-        if r.as_ref().is_ok_and(|b| b.new > 0 || b.removed > 0 || b.state_changed > 0) || faces_changed || NAMES.lock().unwrap().is_none() {
-            *NAMES.lock().unwrap() = None;
+        if r.as_ref().is_ok_and(|b| b.new > 0 || b.removed > 0 || b.state_changed > 0) || faces_changed || !library::apple_originals::names_known() {
+            library::apple_originals::forget_names();
             RELOAD.store(true, Ordering::Relaxed);
         }
         RUNNING.store(false, Ordering::SeqCst);
@@ -252,78 +252,12 @@ fn sync_with(ctx: &eframe::egui::Context, m: PathBuf, state_key: Option<SystemTi
     });
 }
 
-static NAMES: Mutex<Option<std::collections::HashMap<i64, String>>> = Mutex::new(None);
+// Originals and original names live in `library::apple_originals` (the engine reads them through its host); the
+// PhotoKit fetcher is installed there at start (`install_fetcher`).
+pub use library::apple_originals::{cache_status, clear_cache, original, original_name};
 
-/// Original name of a photo from Apple Photos (e.g. `IMG_1234.HEIC`) instead of the identifier.
-pub fn original_name(file: i64) -> Option<String> {
-    let mut g = NAMES.lock().unwrap();
-    g.get_or_insert_with(library::apple_photos::read_names).get(&file).cloned()
-}
-
-/// Maximum size of the cache for originals from Apple Photos (2 GB).
-const CACHE_MAX: u64 = 2 * 1024 * 1024 * 1024;
-
-/// Folder of the working copies (originals from Apple Photos for editing); can be emptied at any time.
-pub fn cache() -> PathBuf {
-    library::cache_folder().parent().map(|p| p.join("apple-photos-originals")).unwrap_or_else(|| PathBuf::from("/tmp/graineo-apple-photos-originals"))
-}
-
-/// Used space and number of working copies.
-pub fn cache_status() -> (u64, usize) {
-    std::fs::read_dir(cache()).map(|rd| rd.flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).fold((0, 0), |(b, n), m| (b + m.len(), n + 1))).unwrap_or((0, 0))
-}
-
-/// Remove all working copies (own temporary files; the original stays in Apple Photos).
-pub fn clear_cache() {
-    let _ = std::fs::remove_dir_all(cache());
-}
-
-/// Remove the oldest working copies until the cache is below the maximum size.
-fn prune() {
-    let Ok(rd) = std::fs::read_dir(cache()) else { return };
-    let mut v: Vec<(SystemTime, u64, PathBuf)> = rd.flatten().filter_map(|e| { let m = e.metadata().ok()?; m.is_file().then(|| (m.accessed().or_else(|_| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH), m.len(), e.path())) }).collect();
-    let mut total: u64 = v.iter().map(|x| x.1).sum();
-    v.sort_by_key(|x| x.0);
-    for (_, n, p) in v {
-        if total <= CACHE_MAX {
-            break;
-        }
-        if std::fs::remove_file(&p).is_ok() {
-            total -= n;
-        }
-    }
-}
-
-/// Readable file for a photo from Apple Photos: the original in the Photos library if it is stored locally there,
-/// otherwise a working copy in the cache (via PhotoKit, downloaded from iCloud if necessary).
-pub fn original(path: &std::path::Path) -> Result<PathBuf, String> {
-    if path.is_file() {
-        return Ok(path.to_path_buf());
-    }
-    let uuid = library::apple_photos::uuid_from_path(path).ok_or("keine Kennung")?;
-    let name = path.file_name().ok_or("kein Dateiname")?;
-    let target = cache().join(name);
-    if target.is_file() {
-        return Ok(target);
-    }
-    std::fs::create_dir_all(cache()).map_err(|e| e.to_string())?;
-    // Test hook: GRAINEO_NO_PHOTOKIT=1 – test runs never query Apple Photos (no dialog, no iCloud download)
-    if crate::env::var_os("GRAINEO_NO_PHOTOKIT").is_some() {
-        return Err("PhotoKit in Testläufen abgeschaltet".into());
-    }
+/// Install the PhotoKit fetch of originals in the library (once, at start; nothing to do off the Mac).
+pub fn install_fetcher() {
     #[cfg(target_os = "macos")]
-    {
-        crate::log(&format!("apple-photos: fetching original {uuid}"));
-        let part = cache().join(format!(".{uuid}.laden"));
-        let _ = std::fs::remove_file(&part);
-        crate::photokit::write_original(&uuid, &part)?;
-        std::fs::rename(&part, &target).map_err(|e| e.to_string())?;
-        prune();
-        Ok(target)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = uuid;
-        Err(crate::tr("Apple Fotos gibt es nur auf dem Mac").into())
-    }
+    library::apple_originals::set_fetcher(crate::photokit::write_original);
 }

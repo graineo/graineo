@@ -21,6 +21,8 @@ serde = { version = "1", features = ["derive"], optional = true }
 
 [lints.rust]
 dead_code = "allow"
+# graineo web version: unfused multiply-add on wasm32 (src/wasm_fma.rs), set with RUSTFLAGS
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(graineo_wasm_fast_fma)", "cfg(graineo_wasm_fma_select)", "cfg(graineo_wasm_unfused, values(any()))"] }
 
 [lints.clippy]
 all = "allow"

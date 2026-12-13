@@ -2,6 +2,8 @@
 //! taskbar show it. Needs the resource compiler of MinGW (`x86_64-w64-mingw32-windres`, comes with
 //! `brew install mingw-w64`, see scripts/bundle-windows.sh); without it the program builds without a symbol.
 //! Other systems: nothing to do (macOS takes the symbol from the app bundle).
+// build scripts run on the build machine: std::fs is right here (platform facades are for the app code)
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::path::PathBuf;
 use std::process::Command;

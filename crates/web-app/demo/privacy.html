@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<!--
+  Privacy notice of the browser version, served as /privacy. Self-contained: no script, no font, image or style sheet
+  from anywhere (same CSP and COEP as the app). English and German in one file: English by default, German at
+  /privacy#de (the app links that address when its interface is German; the switch at the top works without script).
+  Keep in step with the section "graineo in the web browser (graineo.app)" of the privacy notice in the repository.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>graineo – Privacy (browser version)</title>
+<style>
+  :root { color-scheme: dark light; --bg: #111; --fg: #e6e6e6; --dim: #9a9a9a; --rule: #333; --link: #e6e6e6; }
+  @media (prefers-color-scheme: light) { :root { --bg: #fafafa; --fg: #1a1a1a; --dim: #555; --rule: #ccc; --link: #1a1a1a; } }
+  html { background: var(--bg); color: var(--fg); }
+  body { margin: 0 auto; max-width: 46rem; padding: 2.5rem 1.25rem 4rem;
+    font: 15px/1.6 "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  nav { display: flex; gap: 1.25rem; font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); }
+  nav .brand { margin-right: auto; text-transform: none; letter-spacing: 0; color: var(--fg); font-weight: 600; }
+  a { color: var(--link); text-underline-offset: 3px; }
+  h1 { font-size: 22px; font-weight: 600; margin: 2rem 0 0.25rem; }
+  h2 { font-size: 13px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim);
+    margin: 2rem 0 0.5rem; padding-bottom: 0.35rem; border-bottom: 1px solid var(--rule); }
+  p { margin: 0.5rem 0; }
+  .dim { color: var(--dim); font-size: 13px; }
+  /* German only at #de, English otherwise (no script: :target and :has) */
+  section { scroll-margin-top: 4rem; }
+  #de { display: none; }
+  #de:target { display: block; }
+  body:has(#de:target) #en { display: none; }
+</style>
+</head>
+<body>
+<nav><span class="brand">graineo</span><a href="#en" hreflang="en">English</a><a href="#de" hreflang="de">Deutsch</a></nav>
+
+<section id="en" lang="en">
+<h1>Privacy – graineo in the web browser</h1>
+<p class="dim">graineo.app</p>
+
+<p>The browser version runs entirely in your browser. Your photos are read from the folder or files you choose and are
+never uploaded; exported files are saved by your browser as downloads.</p>
+
+<h2>What is loaded</h2>
+<p>Only graineo's own program files (HTML, JavaScript, WebAssembly) and, when you use them, film data and language
+files – all from graineo.app. The page's security policy does not allow it to send data to any other server, and
+graineo.app accepts no uploads.</p>
+
+<h2>What is stored in your browser</h2>
+<p>Settings, your edits (XMP copies per folder), export templates and the folders you allowed graineo to open, in the
+browser's storage for graineo.app (Origin Private File System, IndexedDB), plus the usual browser cache of the program
+files. No cookies, no account, no tracking. To remove everything, delete the site data of graineo.app in your
+browser's settings.</p>
+
+<h2>Hosting</h2>
+<p>graineo.app is served by Cloudflare (Cloudflare Workers) on graineo's behalf. As with any website, Cloudflare
+processes your IP address, the time, the requested file and your browser's identifier to deliver the files and protect
+the service. graineo receives no personal data from this and keeps no access logs of its own. How long Cloudflare keeps
+these data is governed by <a href="https://www.cloudflare.com/privacypolicy/" rel="noopener noreferrer">Cloudflare's
+privacy policy</a>; transfers outside the EU are covered by Cloudflare's data processing terms.</p>
+
+<h2>Download counter</h2>
+<p>When your browser downloads graineo's program package (on the first visit, or after its cache was cleared),
+graineo.app counts this once with the version, the time, the country (derived by Cloudflare from the connection) and
+the compression used. No IP address, no browser identifier, no referring page, no cookie and no other identifier is
+recorded. Visits served from the browser cache are not counted. The counts are kept in Cloudflare's Workers Analytics
+Engine; graineo looks at them only as totals per day, version and country. There is no analytics script, no
+advertising and no fingerprinting.</p>
+
+<h2>Legal basis</h2>
+<p>Art. 6(1)(f) GDPR – the legitimate interest in delivering the browser version securely and reliably and in knowing
+how often each version is used.</p>
+
+<h2>Source code</h2>
+<p>The program files of each version are built from the public source named in
+<a href="pkg/SOURCE.txt">pkg/SOURCE.txt</a> (GPL-3.0); the licences of graineo and of the components built into it are listed in
+<a href="pkg/licenses/THIRD_PARTY.md">pkg/licenses/THIRD_PARTY.md</a>.</p>
+
+<h2>Contact</h2>
+<p>Questions about privacy go to the project at
+<a href="https://github.com/graineo/graineo/issues" rel="noopener noreferrer">github.com/graineo/graineo</a>.
+Issues there are public; please do not post personal data. The privacy notice of the desktop app is
+<a href="https://github.com/graineo/graineo/blob/main/docs/privacy.md" rel="noopener noreferrer">in the repository</a>.</p>
+</section>
+
+<section id="de" lang="de">
+<h1>Datenschutz – graineo im Browser</h1>
+<p class="dim">graineo.app</p>
+
+<p>Die Browser-Fassung läuft vollständig in deinem Browser. Deine Fotos werden aus dem Ordner oder den Dateien
+gelesen, die du auswählst, und nie hochgeladen; Exporte speichert dein Browser als Download.</p>
+
+<h2>Was geladen wird</h2>
+<p>Nur graineos eigene Programmdateien (HTML, JavaScript, WebAssembly) und bei Bedarf Filmdaten und Sprachdateien –
+alles von graineo.app. Die Sicherheitsrichtlinie der Seite erlaubt kein Senden an andere Server, und graineo.app nimmt
+keine Uploads an.</p>
+
+<h2>Was in deinem Browser gespeichert wird</h2>
+<p>Einstellungen, deine Bearbeitungen (XMP-Kopien je Ordner), Export-Vorlagen und die Ordner, die du freigegeben hast
+– im Speicher des Browsers für graineo.app (Origin Private File System, IndexedDB), dazu der übliche Browser-Cache der
+Programmdateien. Keine Cookies, kein Konto, kein Tracking. Alles entfernen: in den Browser-Einstellungen die
+Website-Daten von graineo.app löschen.</p>
+
+<h2>Hosting</h2>
+<p>graineo.app wird im Auftrag von graineo über Cloudflare (Cloudflare Workers) ausgeliefert. Wie bei jeder Website
+verarbeitet Cloudflare dabei deine IP-Adresse, die Uhrzeit, die angefragte Datei und die Kennung deines Browsers, um
+die Dateien auszuliefern und den Dienst zu schützen. graineo erhält daraus keine personenbezogenen Daten und führt
+keine eigenen Zugriffsprotokolle. Wie lange Cloudflare diese Daten speichert, richtet sich nach der
+<a href="https://www.cloudflare.com/de-de/privacypolicy/" rel="noopener noreferrer">Datenschutzerklärung von
+Cloudflare</a>; Übermittlungen außerhalb der EU sind durch die Auftragsverarbeitungsbedingungen von Cloudflare
+abgedeckt.</p>
+
+<h2>Download-Zähler</h2>
+<p>Lädt dein Browser das Programmpaket von graineo (beim ersten Besuch oder nachdem sein Cache geleert wurde), zählt
+graineo.app das einmal mit Fassung, Uhrzeit, Land (von Cloudflare aus der Verbindung abgeleitet) und der verwendeten
+Kompression. Keine IP-Adresse, keine Browserkennung, keine verweisende Seite, kein Cookie und keine sonstige Kennung
+wird gespeichert. Besuche aus dem Browser-Cache werden nicht gezählt. Die Zählungen liegen in Cloudflares Workers
+Analytics Engine; graineo sieht sie nur als Summen je Tag, Fassung und Land. Es gibt kein Analyse-Skript, keine
+Werbung und kein Fingerprinting.</p>
+
+<h2>Rechtsgrundlage</h2>
+<p>Art. 6 Abs. 1 lit. f DSGVO – berechtigtes Interesse an einer sicheren, funktionsfähigen Auslieferung der
+Browser-Fassung und daran, wie oft jede Fassung genutzt wird.</p>
+
+<h2>Quellcode</h2>
+<p>Die Programmdateien jeder Fassung sind aus dem öffentlichen Quellcode gebaut, den
+<a href="pkg/SOURCE.txt">pkg/SOURCE.txt</a> nennt (GPL-3.0); die Lizenzen von graineo und der eingebauten
+Bestandteile nennt <a href="pkg/licenses/THIRD_PARTY.md">pkg/licenses/THIRD_PARTY.md</a>.</p>
+
+<h2>Kontakt</h2>
+<p>Fragen zum Datenschutz an das Projekt unter
+<a href="https://github.com/graineo/graineo/issues" rel="noopener noreferrer">github.com/graineo/graineo</a>.
+Die Issues dort sind öffentlich; bitte keine persönlichen Daten hineinschreiben. Die Datenschutzhinweise der
+Desktop-App stehen <a href="https://github.com/graineo/graineo/blob/main/docs/privacy.md" rel="noopener noreferrer">im
+Repository</a>.</p>
+</section>
+</body>
+</html>

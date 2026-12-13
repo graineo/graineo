@@ -28,8 +28,9 @@
 //!   `fmemopen(buf, size, "rb")` allocates a heap-side `MemFile`
 //!   cursor and returns a `*mut FILE` aliasing it; `fread` / `fseek`
 //!   / `ftell` / `fgetc` / `fclose` walk that cursor. `fopen(path)`
-//!   still returns NULL — there's no host filesystem on
-//!   `wasm32-unknown-unknown` — but the buffer-based reader path
+//!   (graineo) reads the whole file through a file source set by the
+//!   host (`set_file_source`, else `std::fs::read`, which works on
+//!   WASI) into the same kind of cursor; the buffer-based reader path
 //!   (`x3f-core::Reader::from_bytes`) goes through `fmemopen` and
 //!   works fully at runtime. The MemFile owns a copy of the input
 //!   bytes so the FILE* stays valid past the caller's borrow.
@@ -215,14 +216,39 @@ mod wasm_shim {
 
     // ----- File I/O: MemFile cursor over an in-memory byte buffer ----
 
-    /// `fopen(path, mode)` — always NULL on wasm32-unknown-unknown.
-    /// The browser/runtime has no host filesystem; consumers must use
-    /// `fmemopen` (or higher up, `Reader::from_bytes`) to feed data in.
+    /// Where `fopen` gets the bytes of a path on wasm32 (graineo): set once by the host program (the browser
+    /// version hands over the bytes of the files the user picked); without it `std::fs::read` (works on WASI,
+    /// fails on wasm32-unknown-unknown).
+    static FILE_SOURCE: std::sync::OnceLock<fn(&std::path::Path) -> Option<Vec<u8>>> = std::sync::OnceLock::new();
+
+    /// Set the file source of `fopen` (once; later calls are ignored).
+    pub fn set_file_source(source: fn(&std::path::Path) -> Option<Vec<u8>>) {
+        let _ = FILE_SOURCE.set(source);
+    }
+
+    /// `fopen(path, mode)` — read-only: the whole file is read through the file source
+    /// ([`set_file_source`], else `std::fs::read`) into a `MemFile`, as `fmemopen` does. Write modes return NULL.
     ///
     /// # Safety
     /// Caller-provided pointers must be NUL-terminated strings or NULL.
-    pub unsafe extern "C" fn fopen(_path: *const c_char, _mode: *const c_char) -> *mut FILE {
-        core::ptr::null_mut()
+    pub unsafe extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> *mut FILE {
+        if path.is_null() {
+            return core::ptr::null_mut();
+        }
+        if !mode.is_null() {
+            let m = unsafe { CStr::from_ptr(mode) }.to_bytes();
+            if m.iter().any(|&c| c == b'w' || c == b'a' || c == b'+') {
+                return core::ptr::null_mut();
+            }
+        }
+        let Ok(p) = unsafe { CStr::from_ptr(path) }.to_str() else { return core::ptr::null_mut() };
+        let p = std::path::Path::new(p);
+        let data = match FILE_SOURCE.get() {
+            Some(source) => source(p),
+            None => std::fs::read(p).ok(),
+        };
+        let Some(data) = data else { return core::ptr::null_mut() };
+        Box::into_raw(Box::new(MemFile { data, pos: 0, eof: false })) as *mut FILE
     }
 
     /// `fdopen(fd, mode)` — always NULL. There are no fds on wasm32.

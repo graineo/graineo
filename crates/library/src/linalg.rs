@@ -12,6 +12,8 @@
 
 use std::cell::Cell;
 
+use pools::platform::Priority;
+
 #[cfg(target_os = "macos")]
 #[link(name = "Accelerate", kind = "framework")]
 extern "C" {
@@ -34,6 +36,37 @@ pub enum Backend {
 thread_local! {
     static BACKEND: Cell<Backend> = const { Cell::new(Backend::Native) };
     static QUIET: Cell<bool> = const { Cell::new(false) };
+    static THREADS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Run `f` with the portable backend's products on a pool of exactly `n` threads (1 = on the calling thread), for work
+/// the user started and waits for: the pool's threads run with utility priority (performance cores, not the
+/// background mode of Windows and macOS). Used by the foreground run of the pixel scorer, which computes several
+/// photos at once, each with a share of the cores ([`crate::aesthetic::pixels`]), and for measurements; overrides
+/// [`with_quiet`]. No effect on Accelerate.
+pub fn with_threads<R>(n: usize, f: impl FnOnce() -> R) -> R {
+    struct Restore(usize);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            THREADS.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(THREADS.with(|c| c.replace(n.clamp(1, 64))));
+    f()
+}
+
+/// Measurement: time spent in [`sgemm`] (all threads together, see [`gemm_time`]).
+static GEMM_TIMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static GEMM_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Measurement: count the time spent in matrix products from now on (`true`) or stop counting.
+pub fn measure_gemm(on: bool) {
+    GEMM_TIMING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Measurement: time spent in matrix products while [`measure_gemm`] was on, and reset to zero.
+pub fn take_gemm_time() -> std::time::Duration {
+    std::time::Duration::from_nanos(GEMM_NANOS.swap(0, std::sync::atomic::Ordering::Relaxed))
 }
 
 /// Threads of the quiet pool ([`with_quiet`]).
@@ -89,26 +122,41 @@ pub fn threads() -> usize {
 
 fn pool() -> &'static rayon::ThreadPool {
     static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
-    POOL.get_or_init(|| build_pool(threads(), "graineo-linalg"))
+    POOL.get_or_init(|| build_pool(threads(), "graineo-linalg", Priority::Background))
 }
 
 fn quiet_pool() -> &'static rayon::ThreadPool {
     static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
-    POOL.get_or_init(|| build_pool(QUIET_THREADS, "graineo-linalg-quiet"))
+    POOL.get_or_init(|| build_pool(QUIET_THREADS, "graineo-linalg-quiet", Priority::Background))
 }
 
-fn build_pool(n: usize, name: &'static str) -> rayon::ThreadPool {
+fn build_pool(n: usize, name: &'static str, priority: Priority) -> rayon::ThreadPool {
     rayon::ThreadPoolBuilder::new()
         .num_threads(n)
         .thread_name(move |i| format!("{name}-{i}"))
-        .start_handler(|_| crate::platform::background_priority())
+        .start_handler(move |_| pools::platform::set_priority(priority))
         .build()
         .expect("linalg thread pool")
 }
 
-/// Threads and pool of the calling thread (quiet or normal).
+/// Pool of exactly `n` threads ([`with_threads`]), made on first use and kept for the process.
+fn sized_pool(n: usize) -> &'static rayon::ThreadPool {
+    static POOLS: std::sync::Mutex<Vec<(usize, &'static rayon::ThreadPool)>> = std::sync::Mutex::new(Vec::new());
+    let mut pools = POOLS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, p)) = pools.iter().find(|(k, _)| *k == n) {
+        return p;
+    }
+    let p: &'static rayon::ThreadPool = Box::leak(Box::new(build_pool(n, "graineo-linalg-n", Priority::Utility)));
+    pools.push((n, p));
+    p
+}
+
+/// Threads and pool of the calling thread ([`with_threads`], quiet or normal).
 fn active_pool() -> (usize, &'static rayon::ThreadPool) {
-    if quiet() {
+    let n = THREADS.with(|c| c.get());
+    if n > 0 {
+        (n, sized_pool(n))
+    } else if quiet() {
         (QUIET_THREADS.min(threads()), quiet_pool())
     } else {
         (threads(), pool())
@@ -130,6 +178,7 @@ pub fn sgemm(ta: bool, tb: bool, m: usize, n: usize, k: usize, a: &[f32], lda: u
     let (br, bc) = if tb { (n, k) } else { (k, n) };
     assert!(ac <= lda && bc <= ldb && n <= ldc);
     assert!(a.len() >= need(ar, ac, lda) && b.len() >= need(br, bc, ldb) && c.len() >= need(m, n, ldc), "matrix does not match its shape");
+    let timed = GEMM_TIMING.load(std::sync::atomic::Ordering::Relaxed).then(sysdirs::clock::Instant::now);
     match backend() {
         #[cfg(target_os = "macos")]
         Backend::Native => unsafe {
@@ -138,6 +187,9 @@ pub fn sgemm(ta: bool, tb: bool, m: usize, n: usize, k: usize, a: &[f32], lda: u
         },
         Backend::Naive => naive(ta, tb, m, n, k, a, lda, b, ldb, c, ldc),
         _ => portable(ta, tb, m, n, k, a, lda, b, ldb, c, ldc),
+    }
+    if let Some(t) = timed {
+        GEMM_NANOS.fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
     }
 }
 

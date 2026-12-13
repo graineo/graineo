@@ -49,6 +49,15 @@ fn read_at(f: &File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
         }
         Ok(())
     }
+    // Browser (WebAssembly): no positioned reads; seek and read (moves the file position, the search models are not
+    // used there in parallel)
+    #[cfg(target_family = "wasm")]
+    {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut g = f;
+        g.seek(SeekFrom::Start(offset))?;
+        g.read_exact(buf)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -875,7 +884,7 @@ mod tests {
 
     #[test]
     fn f16_conversion_is_lossless_for_small_tensors_and_rounds_matrices() {
-        let dir = std::env::temp_dir().join(format!("graineo-xlmr-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!("graineo-xlmr-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir(&dir).unwrap();
         let (src, dst) = (dir.join("a.safetensors"), dir.join("b.safetensors"));
         // one big matrix (2^20 values) → F16, a bias → F32, the pooler is dropped
@@ -910,7 +919,7 @@ mod tests {
 
     #[test]
     fn broken_model_files_are_errors() {
-        let dir = std::env::temp_dir().join(format!("graineo-xlmr-bad-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!("graineo-xlmr-bad-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir(&dir).unwrap();
         let p = dir.join("m.safetensors");
         for (shape, offsets) in [("[2]", "[0,4]"), ("[1]", "[4,0]"), ("[1]", "[0,400]")] {
@@ -938,7 +947,7 @@ mod tests {
     #[ignore]
     fn convert_model() {
         let dir = std::path::PathBuf::from(std::env::var_os("GRAINEO_MCLIP_DIR").expect("GRAINEO_MCLIP_DIR"));
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         convert_f16(&dir.join(MODEL_F32), &dir.join(MODEL_F16)).unwrap();
         let p = dir.join(MODEL_F16);
         eprintln!("{} Bytes, SHA-256 {}, {:?}", std::fs::metadata(&p).unwrap().len(), crate::relocate::sha256(&p).unwrap(), t.elapsed());
@@ -965,7 +974,7 @@ mod tests {
         }
         eprintln!("Tokenizer: {} sentences, {wrong} deviating", all.len() + r["embed"].as_array().unwrap().len());
         let file = std::env::var_os("GRAINEO_MCLIP_FILE").map(std::path::PathBuf::from);
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let enc = match file {
             Some(f) => MclipEncoder::load_files(tok, &dir.join(f)).unwrap(),
             None => MclipEncoder::load(&dir).unwrap(),
@@ -974,7 +983,7 @@ mod tests {
         let mut min = 1.0f32;
         let mut sum = 0.0;
         let list = r["embed"].as_array().unwrap();
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         for e in list {
             let want: Vec<f32> = e["vec"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
             let got = enc.embed(e["text"].as_str().unwrap());

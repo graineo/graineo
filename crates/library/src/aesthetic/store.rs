@@ -26,8 +26,18 @@ pub fn save(db: &Db, scorer: &str, version: &str, source: &str, values: &[(i64, 
     tx.commit().map_err(e)
 }
 
-/// Of these files, the ones without a value of `scorer` in `version`.
+/// Of these files, the ones without a value of `scorer` in `version`. A long list reads the scored files of the
+/// scorer once (one query, for libraries of 40 000 photos and more); a short one looks each file up.
 pub fn missing_among(db: &Db, scorer: &str, version: &str, files: &[i64]) -> Vec<i64> {
+    if files.len() > 256 {
+        let scored: Option<std::collections::HashSet<i64>> = db
+            .conn
+            .prepare_cached("SELECT file FROM aesthetic_score WHERE scorer = ?1 AND version = ?2")
+            .and_then(|mut st| st.query_map([scorer, version], |r| r.get(0)).map(|rows| rows.flatten().collect()))
+            .ok();
+        let Some(scored) = scored else { return files.to_vec() };
+        return files.iter().copied().filter(|f| !scored.contains(f)).collect();
+    }
     let Ok(mut st) = db.conn.prepare_cached("SELECT 1 FROM aesthetic_score WHERE file = ?1 AND scorer = ?2 AND version = ?3") else { return files.to_vec() };
     files.iter().copied().filter(|f| !st.exists(rusqlite::params![f, scorer, version]).unwrap_or(false)).collect()
 }
@@ -179,6 +189,10 @@ mod tests {
         assert_eq!(count(&db, "s"), 2);
         assert_eq!(missing_among(&db, "s", "v2", &[10, 11]), vec![10, 11]);
         assert!(missing_among(&db, "s", "v1", &[10, 11]).is_empty());
+        // a long list takes the one-query way: the same answer
+        let long: Vec<i64> = (0..300).map(|i| if i % 2 == 0 { 10 } else { 100 + i }).collect();
+        let want: Vec<i64> = long.iter().copied().filter(|f| *f != 10).collect();
+        assert_eq!(missing_among(&db, "s", "v1", &long), want);
         let r = Ranks::load(&db, "s");
         assert_eq!((r.get(10), r.get(11)), (Some(0), Some(100)));
         db.conn.execute_batch("PRAGMA foreign_keys = ON; DELETE FROM file WHERE id = 10;").unwrap();

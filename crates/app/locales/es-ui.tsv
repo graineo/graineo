@@ -383,7 +383,7 @@ Hilft, wenn Neutrales nach der Temperatur noch grünlich oder rosa wirkt – etw
 Verschiebt das obere Ende der Tonkurve der Kamera.	Desplaza el extremo superior de la curva de tonos de la cámara.
 − dunkelt helle Bereiche ab und gibt Himmel und Wolken mehr Zeichnung, + hellt sie auf. Die Tiefen bleiben weitgehend unberührt.	− oscurece las zonas claras y da más detalle a cielos y nubes; + las aclara. Las sombras apenas cambian.
 Hebt oder senkt den Fuß der Tonkurve der Kamera.	Sube o baja el pie de la curva de tonos de la cámara.
-+ öffnet dunkle Bildteile gleichmäßig im ganzen Bild, − macht sie satter. Für dunkle Bereiche neben hellen (Gegenlicht) ist Fill Light meist besser.	+ aclara las zonas oscuras de forma uniforme en toda la imagen; − las hace más densas. Para zonas oscuras junto a otras claras (contraluz), Fill Light suele ser mejor.
++ öffnet dunkle Bildteile maßvoll im ganzen Bild, − macht sie satter. Dunkle Bereiche neben hellen (Gegenlicht, Innenraum mit Fenster) hebt Fill Light kräftiger an; Feinarbeit je Helligkeitszone macht der Tonwert-Equalizer.	+ abre moderadamente las zonas oscuras en toda la imagen, − las hace más profundas. Fill Light levanta con más fuerza las zonas oscuras junto a las claras (contraluz, interior con ventana); el ecualizador de tonos hace el trabajo fino por zona de luminosidad.
 Kamera oder Film.	Cámara o película.
 Welcher Film belichtet wird.	Qué película se expone.
 Worauf das Negativ kopiert wird.	Sobre qué se copia el negativo.
@@ -458,7 +458,7 @@ Rauschminderung auf dem demosaikierten Bild mit einem aus dem Bild geschätzten 
 Reglerpakete anwenden.	Aplicar conjuntos de ajustes.
 Reserve bis zur Sättigung („expose to the right“).	Margen hasta la saturación («expose to the right»).
 Wie viele Blendenstufen die hellsten 0,1 % jeder Schicht noch von der Sättigung entfernt sind. Beim Foveon begrenzt meist die obere Schicht.	A cuántos pasos de la saturación queda todavía el 0,1 % más claro de cada capa. En Foveon, la que suele limitar es la capa superior.
-Eine sehr weich gerechnete Helligkeitskarte zeigt, wo das Bild in dunkler Umgebung liegt; dort wird angehoben – für R, G und B gleich, die Farben bleiben. Ideal bei Gegenlicht und Innenräumen mit hellem Fenster; − drückt dunkle Bereiche weiter ab. Gerechnet wie das Fill Light der Kamera-Software (Retinex-Verfahren).	Un mapa de brillo muy suavizado indica dónde la imagen está en un entorno oscuro; allí se eleva, igual para R, G y B, de modo que los colores se mantienen. Ideal con contraluz e interiores con una ventana luminosa; − oscurece aún más las zonas oscuras. Calculado como el Fill Light del software de la cámara (método Retinex).
+Hebt dunkle Bereiche neben hellen kräftig an – Gegenlicht, Innenraum mit hellem Fenster; die Lichter bleiben. Eine sehr weiche Helligkeitskarte zeigt, wo das Bild in dunkler Umgebung liegt; dort wird angehoben, für R, G und B gleich, die Farben bleiben. − drückt dunkle Bereiche weiter ab. Tiefen wirkt dagegen maßvoll im ganzen Bild, der Tonwert-Equalizer für Feinarbeit je Helligkeitszone.	Levanta con fuerza las zonas oscuras junto a las claras: contraluz, interior con ventana luminosa; las altas luces se mantienen. Un mapa de luminosidad muy suave indica dónde la imagen está en un entorno oscuro; ahí se levanta, igual para R, G y B, así que los colores se mantienen. − oscurece aún más las zonas oscuras. Sombras, en cambio, actúa con moderación en toda la imagen, y el ecualizador de tonos sirve para el trabajo fino por zona de luminosidad.
 Beim Foveon-Sensor läuft die oberste Schicht zuerst voll. Nähert sie sich der Sättigung (ab etwa 60 % ihres Höchstwerts), stimmen die Farbverhältnisse nicht mehr, und helle Stellen bekommen einen Farbstich. Der Regler zieht diese Stellen gleitend zu Grau; dunklere Bildteile bleiben unberührt.	En el sensor Foveon la capa superior se llena primero. Al acercarse a la saturación (desde un 60 % de su máximo), las proporciones de color dejan de ser correctas y las zonas claras adquieren una dominante. El regulador lleva gradualmente esas zonas hacia el gris; las partes más oscuras no cambian.
 Wirkt mit großem Radius (etwa 0,8 % der Bildbreite) nur auf die Helligkeit und schont Tiefen und Lichter. Gut für Holz, Rinde, Fell und Wolken; − macht weicher.	Actúa con un radio grande (aprox. 0,8 % del ancho de la imagen) solo sobre el brillo y respeta sombras e iluminaciones. Útil para madera, corteza, pelaje y nubes; − suaviza.
 Bereits kräftige Farben werden kaum noch angehoben und laufen daher seltener aus als mit Sättigung. Negative Werte nehmen umgekehrt kräftige Farben stärker zurück.	Los colores ya intensos apenas aumentan, por lo que se saturan en exceso menos que con Saturación. A la inversa, los valores negativos reducen más los colores intensos.
@@ -783,7 +783,6 @@ Volle Foveon-Verarbeitung wie in der Vorschau – ≈ 1–3 s pro Foto.	Procesam
 Eigene, schnellere Rauschunterdrückung – minimal anders, ≈ 1 s pro Foto.	Reducción de ruido propia y más rápida, con un resultado mínimamente distinto: ≈ 1 s por imagen.
 Speichern in	Guardar en
 – noch kein Ordner –	– aún sin carpeta –
-Danach im Finder zeigen	Mostrar después en el Finder
 Welche Fotos?	¿Qué imágenes?
 Dieses Foto	Esta imagen
 Alle ({all})	Todas ({all})
@@ -2495,7 +2494,6 @@ Aufnehmen abgeschlossen	Añadido completado
 Import abgeschlossen	Importación completada
 Strg+	Ctrl+
 Alt+	Alt+
-Umschalt+	Mayús+
 Aus Lightroom übernehmen …	Importar desde Lightroom…
 Erneut übernehmen	Importar de nuevo
 Aus Lightroom übernehmen	Importar desde Lightroom
@@ -3287,7 +3285,6 @@ Fill Light hebt dunkle Bildteile samt Rauschen an.\n• **Aus** – Rauschen wä
 Belichtung, Tiefen und Weiß heben dunkle Bildteile samt Rauschen an.\n• **Aus** – Rauschen wächst mit\n• **Farbe** – Farbrauschen wächst nicht mit; Schärfe und Korn bleiben\n• **Farbe + Korn** – dämpft zusätzlich das Helligkeitskorn; dort etwas weicher\n\n### Tipp\nDer Export dauert damit etwa doppelt so lange; die Vorschau bleibt schnell.	Exposición, sombras y blancos aclaran las partes oscuras de la imagen junto con su ruido.\n• **Desactivado** – el ruido también aumenta\n• **Color** – el ruido de color no aumenta; enfoque y grano se mantienen\n• **Color + grano** – atenúa además el grano de luminosidad; ahí algo más suave\n\n### Consejo\nLa exportación tarda aproximadamente el doble; la vista previa sigue siendo rápida.
 Schätzt eine Dunstfarbe für das ganze Bild und nimmt sie dort heraus, wo das Bild unbunt oder dunstfarbig ist. Kräftige Farben, Weiß und tiefe Schatten bleiben, es entsteht kein Farbstich.\n• **+** – entfernt Dunst\n• **−** – legt einen Schleier in der Dunstfarbe darüber\n\n### Himmel schützen\nSchont die dichtesten Dunstbereiche (Himmel, Ferne): 0 = keine Schonung, 1 = starke.	Estima un color de neblina para toda la imagen y lo retira donde la imagen es neutra o del color de la neblina. Los colores intensos, el blanco y las sombras profundas se mantienen; no aparece ninguna dominante.\n• **+** – elimina la neblina\n• **−** – añade un velo del color de la neblina\n\n### Proteger cielo\nRespeta la neblina más densa (cielo, lejanía): 0 = sin protección, 1 = fuerte.
 • **Lichter neutral** (nur Foveon) – nur in fast gesättigten hellen Stellen\n• **Lichter-Farbe** und **Lichter-Detail** (Merrill, Quattro) – Farbe und Zeichnung in rekonstruierten Lichtern\n• **Rekonstruktion** (RAW) – Standard ergänzt aus den Nachbarfarben, Große Flächen für Himmel, Sonne und Lampen\n\nHelligkeit und kräftige Farben bleiben. Der Schalter im Kopf schaltet den Abschnitt vorübergehend ab.	• **Iluminaciones neutras** (solo Foveon) – solo en zonas claras casi saturadas\n• **Color de iluminaciones** y **Detalle de iluminaciones** (Merrill, Quattro) – color y detalle en las iluminaciones reconstruidas\n• **Reconstrucción** (RAW) – Estándar completa a partir de los colores vecinos, Áreas grandes para cielo, sol y lámparas\n\nEl brillo y los colores intensos se mantienen. El interruptor de la cabecera desactiva temporalmente la sección.
-
 Se conservan el brillo y los colores intensos. El interruptor del encabezado desactiva el control temporalmente.
 Eine sanfte S-Kurve gibt den Mitteltönen Kontrast; mit den Kanälen Rot, Grün und Blau lassen sich Farbstiche formen.\n\n### Tasten\nKlicken setzt einen Punkt · Ziehen verschiebt · Doppelklick entfernt	Una curva en S suave da contraste a los medios tonos; con los canales rojo, verde y azul se pueden moldear dominantes de color.\n\n### Teclas\nClic añade un punto · arrastrar mueve · doble clic elimina
 Der Foveon misst an jedem Pixel drei Schichten: oben vor allem Blau, Mitte Grün, unten Rot. Für Schwarzweiß werden sie direkt gewichtet addiert – in voller Auflösung, zusammen immer 100 %.\n• **Viel „Unten“** – wie ein Rotfilter: blauer Himmel wird dunkel\n• **Dreieck** – Ecke = nur diese Schicht, Seitenmitte = zwei je zur Hälfte, Mitte = alle gleich\n\n### Tasten\n⌥ beim Ziehen: ohne Einrasten · Doppelklick: Mitte	El Foveon mide tres capas en cada píxel: arriba sobre todo azul, en medio verde, abajo rojo. Para blanco y negro se suman directamente con ponderación, a resolución completa y siempre sumando 100 %.\n• **Mucho “Inferior”** – como un filtro rojo: el cielo azul se oscurece\n• **Triángulo** – vértice = solo esa capa, centro de un lado = dos a partes iguales, centro = todas por igual\n\n### Teclas\n⌥ al arrastrar: sin imán · doble clic: centro
@@ -4127,44 +4124,24 @@ Zur Auswahl springen	Ir a la selección
 zur Auswahl springen (aktives Foto in die Mitte des Rasters)	ir a la selección (foto activa al centro de la cuadrícula)
 {a} bestätigt · {b} offen	{a} confirmadas · {b} pendientes
 Offene Vorschläge dieser Person prüfen	Revisar las sugerencias pendientes de esta persona
-
-
 Defekt	Defecto
-
 Hineinzoomen	Ampliar
-
 Neutrale Ansicht – {a}, ohne Look	Vista neutra – {a}, sin look
-
 Nur zum Vergleichen – ändert die Entwicklung nicht.	Solo para comparar: no cambia el revelado.
-
 Standard (RCD)	Estándar (RCD)
-
 Standard (Markesteijn 3)	Estándar (Markesteijn 3)
-
 Demosaik-Verfahren	Métodos de interpolación
-
 Diese Kamera: Bayer – passend: RCD	Esta cámara: Bayer – adecuado: RCD
-
 Diese Kamera: X-Trans – passend: Markesteijn	Esta cámara: X-Trans – adecuado: Markesteijn
-
 Demosaik berechnet aus den Farbfilterwerten ein vollständiges Farbbild.	La interpolación reconstruye una imagen en color a partir de los filtros del sensor.
-
 RCD eignet sich für Bayer, Markesteijn für X-Trans. Markesteijn 3 ist genauer, Markesteijn 1 schneller; bilinear ist einfach und kann Farbsäume zeigen. Standard verwendet RCD für Bayer und Markesteijn 3 für X-Trans. Die neutrale Ansicht dient nur dem Vergleich und ändert die Entwicklung nicht. Unterschiede erkennt man bei 200–400 % an feinen kontrastreichen Strukturen, Gittern und Schrift; die Überlagerung Moiré hilft dabei.	RCD es para Bayer y Markesteijn para X-Trans. Markesteijn 3 es más preciso, Markesteijn 1 más rápido; bilineal es sencillo y puede producir franjas de color. El estándar es RCD en Bayer y Markesteijn 3 en X-Trans. La vista neutra solo sirve para comparar y no modifica el revelado. Las diferencias se ven al 200–400 % en estructuras finas y contrastadas, cuadrículas y letras; la superposición de moiré ayuda.
-
 RCD ist für Bayer-Sensoren. Diese Kamera hat X-Trans.	RCD es para sensores Bayer. Esta cámara tiene X-Trans.
-
 Markesteijn ist für X-Trans-Sensoren. Diese Kamera hat Bayer.	Markesteijn es para sensores X-Trans. Esta cámara tiene Bayer.
-
 Standardverfahren für diesen Sensor	Método estándar para este sensor
-
 RCD: Standard bei Bayer	RCD: estándar para Bayer
-
 3 Durchgänge, genauer, Standard bei X-Trans	3 pasadas, más preciso, estándar para X-Trans
-
 1 Durchgang, schneller	1 pasada, más rápido
-
 Einfach, weicher, Farbsäume an Kanten	Sencillo, más suave, franjas de color en los bordes
-
 Defekt: {a}	Defecto: {a}
 # Duplikate bereinigen, Nicht in der Bibliothek
 Ordner in deinen Stammordnern, deren Fotos die Bibliothek noch nicht kennt.	Carpetas dentro de tus carpetas raíz cuyas fotos aún no están en la biblioteca.
@@ -6032,7 +6009,6 @@ Bildstile: {d} von {n} gelesen	Estilos de imagen: {d} de {n} leídos
 Die Zahlen dieser Kamera sind vorläufig, bis ihre Auswahl ganz gelesen ist; Lernen geht danach	Las cifras de esta cámara son provisionales hasta leer toda su selección; después se puede aprender
 Die Bildstile dieser Kamera werden noch gelesen ({d} von {n}); gelernt wird mit der ganzen Auswahl	Los estilos de imagen de esta cámara aún se están leyendo ({d} de {n}); el aprendizaje usa toda la selección
 Als Stapel bündeln	Agrupar como pila
-Serien werden gesucht … sie erscheinen links unter „Serien“	Buscando series … aparecen a la izquierda en «Series»
 Noch keine Serien oder Stapel	Aún no hay series ni pilas
 Erst ein Foto auswählen	Selecciona primero una foto
 Das Foto liegt in keiner Serie und keinem Stapel	La foto no está en ninguna serie ni pila
@@ -7258,7 +7234,7 @@ Linien löschen	Borrar líneas
 Linien widersprechen sich	Las líneas se contradicen
 Korrektur begrenzt	Corrección limitada
  · Linien	 · Líneas
-• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht; in Entwickeln auch mit der rechten Maustaste eine Linie ziehen\n• **Perspektive** – stürzende Linien mit Reglern entzerren\n• **Linien** – bis zu vier Kanten nachziehen, die senkrecht oder waagerecht sein sollen. Die Rolle (V/H) folgt dem Winkel, ein Klick auf die Linie wechselt sie. Eine Linie dreht, zwei gleiche richten eine Achse, zwei und zwei entzerren ganz. **Viereck**: vier Ecken auf ein Rechteck im Motiv legen. **Stärke** unter 100 % lässt Türme leicht zusammenlaufen. **Ränder zeigen** zeigt das ganze entzerrte Bild; Ausschnitt **Ganz** füllt die Ränder grau. Solange Linien gesetzt sind, sind die Perspektive-Regler gesperrt.\n\n**Histogramm** – zählt nur den freigestellten Ausschnitt, auch während der Rahmen gezogen wird (angeheftet sichtbar); gedrehte Ecken außerhalb des Fotos zählen nicht.\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⇧ beim Ziehen eines Linienendes: an erkannte Kante einrasten · ⌘ Linie im Freistellen · A Ausrichten · ⌥ beim Ziehen eines Reglers: Feinarbeit · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen	• **Recortar** – elegir formato (el candado mantiene la proporción), arrastrar el marco; arrastrar fuera gira\n• **Enderezar** – hacer clic en dos puntos del horizonte, o Auto, Horizontal, Vertical; en Revelar también arrastrar una línea con el botón derecho\n• **Perspectiva** – corregir líneas convergentes con reguladores\n• **Líneas** – trazar hasta cuatro bordes que deben ser verticales u horizontales. La función (V/H) sigue al ángulo; un clic en la línea la cambia. Una línea gira, dos iguales enderezan un eje, dos y dos corrigen por completo. **Rectángulo**: colocar cuatro esquinas sobre un rectángulo del motivo. **Intensidad** por debajo del 100 % deja que las torres converjan un poco. **Mostrar bordes** muestra toda la imagen corregida; el recorte **Completo** rellena los bordes de gris. Mientras haya líneas, los reguladores de perspectiva están bloqueados.\n\n**Histograma** – cuenta solo la parte recortada, también mientras se arrastra el marco (visible si está anclado); las esquinas giradas fuera de la foto no cuentan.\n\nCancelar restaura todo como antes de abrir.\n\n### Teclas\n⇧ al arrastrar una esquina: mantener proporción · ⇧ al arrastrar el extremo de una línea: ajustar a un borde detectado · ⌘ línea en Recortar · A Enderezar · ⌥ al arrastrar un regulador: ajuste fino · doble clic en el marco o Intro: aplicar · Esc descartar línea
+• **Freistellen** – Format wählen (Schloss hält das Seitenverhältnis), Rahmen ziehen; außerhalb ziehen dreht\n• **Ausrichten** – zwei Punkte am Horizont anklicken oder Auto, Waagerecht, Senkrecht; in Entwickeln auch mit der rechten Maustaste eine Linie ziehen\n• **Perspektive** – stürzende Linien mit Reglern entzerren\n• **Linien** – bis zu vier Kanten nachziehen, die senkrecht oder waagerecht sein sollen. Die Rolle (V/H) folgt dem Winkel, ein Klick auf die Linie wechselt sie. Eine Linie dreht, zwei gleiche richten eine Achse, zwei und zwei entzerren ganz. **Viereck**: vier Ecken auf ein Rechteck im Motiv legen. **Stärke** unter 100 % lässt Türme leicht zusammenlaufen. **Ränder zeigen** zeigt das ganze entzerrte Bild; Ausschnitt **Ganz** füllt die Ränder grau. Solange Linien gesetzt sind, sind die Perspektive-Regler gesperrt.\n\n**Histogramm** – zählt nur den freigestellten Ausschnitt, auch während der Rahmen gezogen wird (angeheftet sichtbar); gedrehte Ecken außerhalb des Fotos zählen nicht.\n\nAbbrechen stellt alles wie vor dem Öffnen her.\n\n### Tasten\n⇧ beim Ziehen einer Ecke: Seitenverhältnis halten · ⌘ beim Ziehen eines Griffs: über den Bildrand hinaus (außerhalb grau) · ⇧ beim Ziehen eines Linienendes: an erkannte Kante einrasten · ⌘ Linie im Freistellen · A Ausrichten · ⌥ beim Ziehen eines Reglers: Feinarbeit · Doppelklick in den Rahmen oder Enter: übernehmen · Esc Linie verwerfen	• **Recortar** – elegir formato (el candado mantiene la proporción), arrastrar el marco; arrastrar fuera gira\n• **Enderezar** – hacer clic en dos puntos del horizonte, o Auto, Horizontal, Vertical; en Revelar también arrastrar una línea con el botón derecho\n• **Perspectiva** – corregir líneas convergentes con reguladores\n• **Líneas** – trazar hasta cuatro bordes que deben ser verticales u horizontales. La función (V/H) sigue al ángulo; un clic en la línea la cambia. Una línea gira, dos iguales enderezan un eje, dos y dos corrigen por completo. **Rectángulo**: colocar cuatro esquinas sobre un rectángulo del motivo. **Intensidad** por debajo del 100 % deja que las torres converjan un poco. **Mostrar bordes** muestra toda la imagen corregida; el recorte **Completo** rellena los bordes de gris. Mientras haya líneas, los reguladores de perspectiva están bloqueados.\n\n**Histograma** – cuenta solo la parte recortada, también mientras se arrastra el marco (visible si está anclado); las esquinas giradas fuera de la foto no cuentan.\n\nCancelar restaura todo como antes de abrir.\n\n### Teclas\n⇧ al arrastrar una esquina: mantener proporción · ⌘ al arrastrar un tirador: más allá del borde de la foto (gris por fuera) · ⇧ al arrastrar el extremo de una línea: ajustar a un borde detectado · ⌘ línea en Recortar · A Enderezar · ⌥ al arrastrar un regulador: ajuste fino · doble clic en el marco o Intro: aplicar · Esc descartar línea
 Diashow	Presentación
 Keine Fotos für die Diashow	No hay fotos para la presentación
 Weiter abspielen	Reanudar
@@ -7287,8 +7263,6 @@ Der letzte Start von graineo ist im Grafiktreiber abgebrochen. graineo nutzt jet
 Einstellungen → Entwickeln → Leistung → Grafikschnittstelle	Ajustes → Revelar → Rendimiento → Interfaz gráfica
 Die Grafikkarte wurde zweimal an einem Tag zurückgesetzt, während graineo lief. Zur Sicherheit rechnet graineo jetzt nur auf dem Prozessor; das Fenster nutzt die Grafikkarte weiter.	La tarjeta gráfica se reinició dos veces en un mismo día mientras graineo estaba en marcha. Por seguridad, graineo calcula ahora solo con el procesador; la ventana sigue usando la tarjeta gráfica.
 Im Dateimanager zeigen	Mostrar en el gestor de archivos
-Danach im Explorer zeigen	Mostrar después en el Explorador
-Danach im Dateimanager zeigen	Mostrar después en el gestor de archivos
 Bericht im Explorer zeigen	Mostrar informe en el Explorador
 Bericht im Dateimanager zeigen	Mostrar informe en el gestor de archivos
 Einen verschobenen oder umbenannten Ordner wieder verknüpfen.	Volver a vincular una carpeta movida o renombrada.
@@ -7781,7 +7755,6 @@ Weißabgleich am Bild (Klick: neutral setzen; Mausrad oder Ziehen ändert, ⇧ f
 {n} ungesichtet	{n} por revisar
 {n} Serien sind fertig erkannt und warten nur auf deine Sichtung (Foto → Serie sichten). Die Zahl sinkt mit jeder gesichteten Serie.	{n} series ya detectadas que solo esperan tu revisión (Foto → Revisar serie). El número baja con cada serie revisada.
 Offline-Kopien: noch {a}	Copias sin conexión: faltan {a}
-Vorschauen: noch {a} · Offline-Kopien: noch {b}	Vistas previas: faltan {a} · copias sin conexión: faltan {b}
 Der Graph zeigt, wie das Bild von grob bis fein verändert wird.	El gráfico muestra cómo se modifica la imagen de lo grueso a lo fino.
 Ganz nach oben	Arriba del todo
 An den Standardplatz	A su lugar predeterminado
@@ -7854,6 +7827,9 @@ Automatisch: der Tonbereich, der im Foto überwiegt, wird der aktive Punkt; die 
 Farbtonung: nur die Stärke ändern (Farbton bleibt)	Gradación de color: cambiar solo la intensidad (el tono se mantiene)
 ⌘-Ziehen am Farbrad	⌘ + arrastrar en una rueda de color
 Strg-Ziehen am Farbrad	Ctrl + arrastrar en una rueda de color
+⌘-Ziehen an einem Griff des Rahmens	⌘ + arrastrar un tirador del marco
+Strg-Ziehen an einem Griff des Rahmens	Ctrl + arrastrar un tirador del marco
+Freistellen: Rahmen über den Bildrand hinaus ziehen (Fläche außerhalb grau)	Recortar: arrastrar el marco más allá del borde de la foto (zona exterior en gris)
 Farbtonung: nur den Farbton ändern (Stärke bleibt)	Gradación de color: cambiar solo el tono (la intensidad se mantiene)
 Mono	Mono
 Frei: jeder Punkt für sich	Libre: cada punto por separado
@@ -7995,14 +7971,8 @@ Import verwerfen?	¿Descartar la importación?
 Schon Kopiertes bleibt in der Bibliothek, der Rest wird nicht importiert.	Lo ya copiado se queda en la biblioteca, el resto no se importa.
 Weiter importieren	Seguir importando
 Import fertig	Importación terminada
-IMPORT	IMPORTACIÓN
-Geht dort weiter, wo der Import stehen blieb	Continúa donde se detuvo la importación
 Verwerfen …	Descartar …
-Schon Kopiertes bleibt in der Bibliothek	Lo ya copiado se queda en la biblioteca
-Hält nach dem aktuellen Foto an	Se detiene tras la foto actual
 Abbrechen …	Cancelar …
-Kopiertes bleibt in der Bibliothek	Lo copiado se queda en la biblioteca
-WARTET	EN ESPERA
 Aus der Warteschlange nehmen	Quitar de la cola
 Ergebnis zeigen	Mostrar resultado
 Import wartet auf die Karte	Importación esperando la tarjeta
@@ -8255,7 +8225,7 @@ keine nutzbare Grafikkarte	ninguna tarjeta gráfica utilizable
 Grafikkarte über 20 s belegt	tarjeta gráfica ocupada más de 20 s
 zu wenig Grafikspeicher für dieses Foto	memoria gráfica insuficiente para esta foto
 Fehler der Grafikkarte	error de la tarjeta gráfica
-kein Kartenweg für dieses Format	sin cálculo en tarjeta gráfica para este formato
+mit dem gewählten Verfahren ohne Grafikkartenweg	sin cálculo en tarjeta gráfica con el método elegido
 Ästhetik {a} von 100 · {c}	Estética {a} de 100 · {c}
 Der persönliche Bewerter lernt aus deinen Fotos mit 3 Sternen oder mehr und markierten Fotos. Einstellungen → Bibliothek → Ästhetik	El evaluador personal aprende de tus fotos con 3 estrellas o más y de las marcadas. Ajustes → Biblioteca → Estética
 {k} verwenden	Usar {k}
@@ -8486,7 +8456,138 @@ Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurüc
 Größe der Details, die geschärft werden, in Pixeln des ganzen Bildes. Bei Foveon-Fotos klein halten; größere Werte bilden an harten Kanten schneller Säume.\n\n### Tipp\n⌥ beim Ziehen zeigt das Foto in Graustufen: so sieht man das Schärfen ohne Farbe, am besten in 100 %.	Tamaño de los detalles que se enfocan, en píxeles de la imagen completa. Mantenlo pequeño en fotos Foveon; valores mayores forman antes halos en los bordes duros.\n\n### Consejo\n⌥ al arrastrar muestra la foto en escala de grises: el enfoque sin color, mejor al 100 %.
 Bei 0 wird überall geschärft. Höhere Werte beschränken das Schärfen auf deutliche Helligkeitskanten; glatte Flächen und ihr Rauschen bleiben ruhig.\n\n### Tipp\n⌥ beim Ziehen zeigt die Maske: Weiß wird geschärft, Schwarz bleibt unberührt.	Con 0 se enfoca todo. Valores más altos limitan el enfoque a bordes de luminosidad claros; las superficies lisas y su ruido quedan tranquilas.\n\n### Consejo\n⌥ al arrastrar muestra la máscara: lo blanco se enfoca, lo negro queda intacto.
 Schärft je Detailgröße nur, was über dem gemessenen Rauschen des Fotos liegt; gilt auch für „Objektiv-Unschärfe“.\n\n### Tipp\n⌥ beim Ziehen zeigt weiß die Details über der Schwelle (sie werden geschärft), schwarz das Rauschen darunter.	Enfoca, por tamaño de detalle, solo lo que está por encima del ruido medido de la foto; también se aplica a «Desenfoque del objetivo».\n\n### Consejo\n⌥ al arrastrar muestra en blanco los detalles por encima del umbral (se enfocan) y en negro el ruido por debajo.
+Browser-Speicher voll – Bearbeitungen werden nicht mehr gesichert	Almacenamiento del navegador lleno – las ediciones ya no se guardan
+XMP konnte nicht in den Ordner geschrieben werden – im Browser gesichert	No se pudo escribir el XMP en la carpeta – guardado en el navegador
+Speichern im Browser fehlgeschlagen	Error al guardar en el navegador
+XMP werden jetzt auch in „{f}“ geschrieben	Los XMP ahora también se escriben en «{f}»
+Im Browser gespeicherte Daten löschen?	¿Eliminar los datos guardados en el navegador?
+Einstellungen und alle im Browser gesicherten Bearbeitungen und Bewertungen werden gelöscht. XMP-Dateien in deinen Ordnern bleiben unverändert. Danach lädt die Seite neu.	Se eliminan los ajustes y todas las ediciones y valoraciones guardadas en el navegador. Los archivos XMP de tus carpetas no cambian. Después la página se recarga.
+Im Browser gespeicherte Daten löschen …	Eliminar datos guardados en el navegador…
+XMP neben die Fotos schreiben	Escribir XMP junto a las fotos
+Bearbeitungen und Bewertungen zusätzlich als NAME.xmp in den Ordner schreiben (Chrome, Edge; fragt einmal nach Schreibzugriff). Aus: nur im Browser gesichert	Escribir también las ediciones y valoraciones en la carpeta como NOMBRE.xmp (Chrome, Edge; pide una vez acceso de escritura). Desactivado: solo se guarda en el navegador
+XMP herunterladen (ZIP)	Descargar XMP (ZIP)
+Im Browser nicht verfügbar	No disponible en el navegador
+Drucken: im Browser nicht verfügbar	Imprimir: no disponible en el navegador
+Filmdaten werden geladen … {s} s	Cargando datos de película … {s} s
+Filmdaten konnten nicht geladen werden – Seite neu laden	No se pudieron cargar los datos de película – recarga la página
+Downloads des Browsers	Descargas del navegador
 Entwicklung auch als Camera-Raw-Einstellungen in die XMP schreiben	Escribir también el revelado como ajustes de Camera Raw en el XMP
 Für Lightroom und Camera Raw: Grundeinstellungen, Farbe, Details, Effekte, Freistellen. Fremde Werte bleiben.	Para Lightroom y Camera Raw: ajustes básicos, color, detalle, efectos, recorte. Se conservan los valores de otras aplicaciones.
 Erst Begleitdateien einschalten.	Activa primero los archivos sidecar.
 Export konnte nicht starten	La exportación no pudo iniciarse
+Zu groß für den Browser	Demasiado grande para el navegador
+zu groß für den Browser	demasiado grande para el navegador
+Datei zu groß für den Browser	Archivo demasiado grande para el navegador
+Dieses Foto hat {mp} MP; im Browser lassen sich fertige Bilder bis {limit} MP öffnen (Arbeitsspeicher des Browsers). Die Desktop-App öffnet es.	Esta foto tiene {mp} MP; el navegador abre imágenes terminadas de hasta {limit} MP (memoria del navegador). La aplicación de escritorio la abre.
+Rechenkern wird neu gestartet …	Reiniciando el motor de cálculo …
+Rechenkern neu gestartet – Bearbeitungen sind erhalten	Motor de cálculo reiniciado – tus ediciones se conservan
+Version {a} · Vorschau im Browser	Versión {a} · vista previa en el navegador
+Quellcode: github.com/graineo/graineo	Código fuente: github.com/graineo/graineo
+Datenschutz	Privacidad
+Quellcode	Código fuente
+Symbole: DejaVu Sans (Bitstream-Vera-Lizenz)	Símbolos: DejaVu Sans (licencia Bitstream Vera)
+Höchstens zwei senkrechte Linien	Como máximo dos líneas verticales
+Höchstens zwei waagerechte Linien	Como máximo dos líneas horizontales
+Linie {name} entfernen	Quitar línea {name}
+Werte werden gelesen …	Leyendo valores…
+{d} Tage {h} h	{d} días {h} h
+Ästhetik: {k} lernt aus deinen Sternen	Estética: {k} aprende de tus estrellas
+Beste Fotos: Fotos einlesen für {k}	Mejores fotos: leyendo fotos para {k}
+Beste Fotos: bewerten mit {k}	Mejores fotos: valorando con {k}
+Ästhetik im Hintergrund: Fotos einlesen für {k}	Estética en segundo plano: leyendo fotos para {k}
+Ästhetik im Hintergrund: bewerten mit {k}	Estética en segundo plano: valorando con {k}
+noch etwa {t}	quedan unos {t}
+pausiert	en pausa
+wartet auf andere Hintergrundarbeit	esperando a otro trabajo en segundo plano
+Pausieren	Pausar
+Rechner ausgelastet – Hintergrundarbeit läuft langsamer	Ordenador ocupado: el trabajo en segundo plano va más lento
+Prozessor zu {p} % belegt	procesador ocupado al {p} %
+Bewertung pausiert	Valoración en pausa
+Aktivitäten	Actividades
+Nichts läuft	Nada en curso
+Aktivitäten zeigen (laufende Arbeit, Fehler, Importe)	Mostrar actividades (trabajo en curso, errores, importaciones)
+Zuschnitt	Recorte
+Drehung	Rotación
+Aufrichten	Enderezar
+Stürzende Linien	Líneas convergentes
+Fotos gleichzeitig	Fotos a la vez
+Nach Rechner: ein Foto je Leistungskern, mit Akku, Stromsparmodus oder im Modus „Sparsam“ die Hälfte · jetzt: {n}	Según el equipo: una foto por núcleo de rendimiento, la mitad con batería, en modo de bajo consumo o en el modo «Ahorro» · ahora: {n}
+Ein Foto nach dem anderen (am leisesten)	Una foto tras otra (lo más silencioso)
+So viele Fotos zugleich; jedes braucht etwa 80 MB Speicher	Tantas fotos a la vez; cada una necesita unos 80 MB de memoria
+gilt für „Bewerten“ in „Beste Fotos“	se aplica a «Evaluar» en «Mejores fotos»
+Mit Grafikkarte rechnet TOPIQ dort (Einstellung „Grafikkarte verwenden“); diese Zahl gilt dann nicht. Im Hintergrund bewertet graineo immer nur ein Foto zugleich.	Con tarjeta gráfica, TOPIQ calcula en ella (ajuste «Usar la tarjeta gráfica»); entonces este número no se aplica. En segundo plano, graineo evalúa siempre una sola foto a la vez.
+Danach	Después
+Nichts	Nada
+Öffnen mit …	Abrir con …
+Nach dem Export nichts weiter tun	No hacer nada más tras la exportación
+Nach dem Export den Zielordner zeigen	Mostrar la carpeta de destino tras la exportación
+Nach dem Export das erste Bild mit einem Programm öffnen	Abrir la primera imagen con una aplicación tras la exportación
+Programm zum Öffnen wählen	Elegir la aplicación para abrir
+Programme	Aplicaciones
+Programm wählen, das das erste exportierte Bild öffnet	Elegir la aplicación que abre la primera imagen exportada
+– noch kein Programm –	– ninguna aplicación aún –
+„{a}“ ist nicht mehr da. Unter „Danach“ im Export ein anderes Programm wählen.	«{a}» ya no está. Elige otra aplicación en «Después» de la exportación.
+Das exportierte Bild ist nicht mehr da.	La imagen exportada ya no está.
+„{a}“ enthält keinen Befehl zum Starten.	«{a}» no contiene ningún comando de inicio.
+Öffnen mit „{a}“ fehlgeschlagen	No se pudo abrir con «{a}»
+Export: kein Programm zum Öffnen	Exportación: ninguna aplicación para abrir
+Unter „Danach“ im Export ein Programm wählen.	Elige una aplicación en «Después» de la exportación.
+Das bewährte Verfahren mit den gewohnten Reglern	El método probado con los controles habituales
+Trennt Luminanz- und Farbrauschen in mehreren Stufen, entfernt Streifen und Einzelpunkte	Separa el ruido de luminancia y de color en varias escalas, elimina franjas y puntos aislados
+Wavelet	Wavelet
+Klassisch oder Wavelet.	Clásico o Wavelet.
+**Klassisch**: das bewährte Verfahren mit den gewohnten Reglern **Luminanz** und **Farbe**.\n\n**Wavelet**: trennt Luminanz- und Farbrauschen in mehreren Stufen, entfernt Streifen und Einzelpunkte; gedacht für hohe ISO, bei niedriger ISO ändert es kaum etwas. Wie stark das Rauschen ist, ermittelt graineo aus der Kamera und der ISO des Fotos; die Regler bestimmen nur, wie viel davon entfernt wird:\n• **Luminanz** – glättet das Korn; weniger lässt mehr Textur\n• **Farbe** – entfernt farbige Flecken\n\nBis ISO 200 bleibt das Foto wie bei Klassisch, darüber wächst die Wirkung bis ISO 400 an. Für Merrill und Quattro; ältere Sigma-Kameras nur Klassisch.	**Clásico**: el método probado con los controles habituales **Luminancia** y **Color**.\n\n**Wavelet**: separa el ruido de luminancia y de color en varias escalas, elimina franjas y puntos aislados; pensado para ISO alto, con ISO bajo apenas cambia nada. graineo determina la intensidad del ruido a partir de la cámara y del ISO de la foto; los controles solo fijan cuánto se elimina:\n• **Luminancia** – suaviza el grano; menos conserva más textura\n• **Color** – elimina manchas de color\n\nHasta ISO 200 la foto queda como con Clásico; por encima, el efecto crece hasta ISO 400. Para Merrill y Quattro; las cámaras Sigma más antiguas solo Clásico.
+Bis ISO 200 bleibt das Foto wie bei Klassisch	Hasta ISO 200 la foto queda como con Clásico
+Zuletzt angesehen	Carpetas recientes
+Ordner nicht mehr in der Liste	La carpeta ya no está en la lista
+Ordner nicht erreichbar	Carpeta no accesible
+Ordner „{name}“ wartet auf den laufenden Vorgang	La carpeta «{name}» espera a la operación en curso
+„{name}“ wird hinzugefügt, sobald der laufende Vorgang fertig ist	«{name}» se añadirá en cuanto termine la operación en curso
+Laufwerk nicht angeschlossen	Unidad no conectada
+Verschobene Dateien suchen …	Buscar archivos movidos…
+Ordner werden gelesen: {a} Ordner, {b} neue Fotos …	Leyendo carpetas: {a} carpetas, {b} fotos nuevas…
+Begleitdateien neuer Fotos lesen …	Leyendo archivos auxiliares de fotos nuevas…
+Begleitdateien neuer Fotos lesen … {a} von {b}	Leyendo archivos auxiliares de fotos nuevas… {a} de {b}
+Glättet das Korn	Suaviza el grano
+Entfernt farbige Flecken	Elimina las manchas de color
+Szene	Escena
+Szene wird erkannt …	Reconociendo la escena …
+Kleine Bereiche werden genauer berechnet …	Calculando con más detalle las zonas pequeñas …
+Vegetation	Vegetación
+Wasser	Agua
+Berge & Fels	Montañas y roca
+Boden natürlich	Suelo natural
+Boden gebaut	Suelo construido
+Gebäude	Edificios
+Fahrzeuge	Vehículos
+Kleidung	Ropa
+{g} gefunden	{g} encontrado
+Nicht erkannt: {g}	No reconocido: {g}
+{g} erkannt (Szenenklassen)	{g} reconocido (clases de escena)
+Modul {m} nicht geladen	Módulo {m} no cargado
+Bäume, Gras, Pflanzen und Felder auswählen (Szenenklassen, ändert keine Pixel)	Seleccionar árboles, hierba, plantas y campos (clases de escena, no cambia píxeles)
+Wasser, Meer, Flüsse und Seen auswählen (Szenenklassen, ändert keine Pixel)	Seleccionar agua, mar, ríos y lagos (clases de escena, no cambia píxeles)
+Berge, Hügel und Fels auswählen (Szenenklassen, ändert keine Pixel)	Seleccionar montañas, colinas y roca (clases de escena, no cambia píxeles)
+Erde, Sand und unbefestigte Wege auswählen (Szenenklassen, ändert keine Pixel)	Seleccionar tierra, arena y caminos sin pavimentar (clases de escena, no cambia píxeles)
+Straßen, Gehwege, Böden und Stege auswählen (Szenenklassen, ändert keine Pixel)	Seleccionar carreteras, aceras, suelos y muelles (clases de escena, no cambia píxeles)
+Gebäude, Mauern, Brücken und Türme auswählen (Szenenklassen, ändert keine Pixel)	Seleccionar edificios, muros, puentes y torres (clases de escena, no cambia píxeles)
+Autos, Boote, Busse und Fahrräder auswählen (Szenenklassen, ändert keine Pixel)	Seleccionar coches, barcos, autobuses y bicicletas (clases de escena, no cambia píxeles)
+Kleidung auswählen (Szenenklassen, ändert keine Pixel)	Seleccionar ropa (clases de escena, no cambia píxeles)
+Erkennt Vegetation, Wasser, Berge, Boden, Gebäude, Fahrzeuge und Kleidung im Foto.	Reconoce vegetación, agua, montañas, suelo, edificios, vehículos y ropa en la foto.
+Das Modell wird nicht von graineo bereitgestellt, sondern auf deinen Wunsch von der Originalquelle geladen ({s}). Ohne das Modell gibt es die Szenen-Masken nicht; alle anderen Masken bleiben.	graineo no proporciona el modelo: se descarga de su fuente original a petición tuya ({s}). Sin él no hay máscaras de escena; las demás máscaras siguen disponibles.
+Verstanden, laden	Entendido, cargar
+Szenenklassen (OneFormer, nicht kommerziell)	Clases de escena (OneFormer, no comercial)
+Masken: Vegetation, Wasser, Berge, Boden, Gebäude … automatisch auswählen (nur nicht-kommerziell)	Máscaras: seleccionar automáticamente vegetación, agua, montañas, suelo, edificios … (solo no comercial)
+MIT (Gewichte), ADE20K (Trainingsdaten, nur nicht-kommerziell)	MIT (pesos), ADE20K (datos de entrenamiento, solo no comercial)
+Die Gewichte stehen unter der MIT-Lizenz. Trainiert wurden sie auf ADE20K; dessen Bedingungen erlauben nur nicht-kommerzielle Nutzung.	Los pesos están bajo la licencia MIT. Se entrenaron con ADE20K, cuyas condiciones solo permiten el uso no comercial.
+„{name}“ wird schon hinzugefügt	«{name}» ya se está añadiendo
+Hintergrundarbeit pausiert	Trabajo en segundo plano en pausa
+Suchvektoren: noch {n}	Vectores de búsqueda: quedan {n}
+Wartet	En espera
+Pausiert	En pausa
+{w}: pausiert	{w}: en pausa
+Hintergrundarbeit fortsetzen	Reanudar trabajo en segundo plano
+Hintergrundarbeit anhalten – Importe, Export und was du ansiehst laufen weiter	Pausar trabajo en segundo plano: importaciones, exportación y lo que ves siguen
+{n} Tage	{n} días
+Wartet auf {w}	Esperando a {w}
+HDR Reihe {k} von {n} · {a}	HDR serie {k} de {n} · {a}

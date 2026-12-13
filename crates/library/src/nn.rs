@@ -1,4 +1,4 @@
-//! Small building blocks of neural networks on the CPU, for graineo's own model implementations (TOPIQ today).
+//! Small building blocks of neural networks on the CPU, for graineo's own model implementations (TOPIQ, OneFormer).
 //! Matrix products go through [`crate::linalg`] (Accelerate on macOS, `matrixmultiply` elsewhere).
 //!
 //! Layout: activations are row-major `[tokens × channels]`; a feature map of `h × w` pixels is the same with
@@ -105,14 +105,31 @@ impl MultiHead<'_> {
 }
 
 /// 3×3 convolution with padding 1 and stride 1 on a feature map `[h·w × cin]`; weight `[cout × cin × 3 × 3]`.
+/// Computed in bands of rows, so the im2col buffer stays small on large maps.
 pub fn conv3x3(x: &[f32], h: usize, w: usize, cin: usize, weight: &[f32], bias: &[f32], cout: usize) -> Vec<f32> {
     assert_eq!(x.len(), h * w * cin);
     // im2col: one row per pixel, columns in the weight's order (channel, ky, kx)
     let k = cin * 9;
-    let mut cols = vec![0f32; h * w * k];
-    for y in 0..h {
+    let band = (1 << 22) / (w * k).max(1);
+    let band = band.clamp(1, h.max(1));
+    let mut out = Vec::with_capacity(h * w * cout);
+    let mut y0 = 0;
+    while y0 < h {
+        let y1 = (y0 + band).min(h);
+        let cols = im2col3x3(x, h, w, cin, y0, y1);
+        out.extend(linear(&cols, (y1 - y0) * w, weight, cout, k, Some(bias)));
+        y0 = y1;
+    }
+    out
+}
+
+/// im2col rows of the pixels in rows `y0..y1` for a 3×3 convolution with padding 1.
+fn im2col3x3(x: &[f32], h: usize, w: usize, cin: usize, y0: usize, y1: usize) -> Vec<f32> {
+    let k = cin * 9;
+    let mut cols = vec![0f32; (y1 - y0) * w * k];
+    for y in y0..y1 {
         for xx in 0..w {
-            let row = &mut cols[(y * w + xx) * k..(y * w + xx + 1) * k];
+            let row = &mut cols[((y - y0) * w + xx) * k..((y - y0) * w + xx + 1) * k];
             for ky in 0..3 {
                 let sy = y as isize + ky as isize - 1;
                 if sy < 0 || sy >= h as isize {
@@ -131,7 +148,131 @@ pub fn conv3x3(x: &[f32], h: usize, w: usize, cin: usize, weight: &[f32], bias: 
             }
         }
     }
-    linear(&cols, h * w, weight, cout, k, Some(bias))
+    cols
+}
+
+pub fn relu(v: &mut [f32]) {
+    v.iter_mut().for_each(|x| *x = x.max(0.0));
+}
+
+/// Group normalization (`nn.GroupNorm`) of a feature map `[n × c]` (`n` pixels): channels in `groups` equal groups,
+/// each normalized over all its pixels and channels, then scaled per channel.
+pub fn group_norm(x: &mut [f32], c: usize, groups: usize, g: &[f32], b: &[f32], eps: f32) {
+    let n = x.len() / c;
+    let per = c / groups;
+    for gi in 0..groups {
+        let (c0, c1) = (gi * per, (gi + 1) * per);
+        let (mut sum, mut sq) = (0f64, 0f64);
+        for p in 0..n {
+            for &v in &x[p * c + c0..p * c + c1] {
+                sum += v as f64;
+                sq += (v as f64) * (v as f64);
+            }
+        }
+        let m = (n * per) as f64;
+        let mean = sum / m;
+        let inv = 1.0 / ((sq / m - mean * mean).max(0.0) + eps as f64).sqrt();
+        for p in 0..n {
+            for ch in c0..c1 {
+                let v = &mut x[p * c + ch];
+                *v = ((*v as f64 - mean) * inv) as f32 * g[ch] + b[ch];
+            }
+        }
+    }
+}
+
+/// Bilinear resampling of a feature map `[h·w × c]` to `oh × ow`, as `F.interpolate(mode='bilinear',
+/// align_corners=False)` without antialiasing (also when shrinking).
+pub fn resize_bilinear(x: &[f32], h: usize, w: usize, c: usize, oh: usize, ow: usize) -> Vec<f32> {
+    let axis = |o: usize, n: usize, i: usize| -> (usize, usize, f32) {
+        let s = ((i as f32 + 0.5) * n as f32 / o as f32 - 0.5).max(0.0);
+        let i0 = (s as usize).min(n - 1);
+        let i1 = (i0 + 1).min(n - 1);
+        (i0, i1, s - i0 as f32)
+    };
+    let mut out = vec![0f32; oh * ow * c];
+    for y in 0..oh {
+        let (y0, y1, ty) = axis(oh, h, y);
+        for xx in 0..ow {
+            let (x0, x1, tx) = axis(ow, w, xx);
+            let o = &mut out[(y * ow + xx) * c..][..c];
+            let (a, bb, cc, d) = (&x[(y0 * w + x0) * c..][..c], &x[(y0 * w + x1) * c..][..c], &x[(y1 * w + x0) * c..][..c], &x[(y1 * w + x1) * c..][..c]);
+            for i in 0..c {
+                let top = a[i] + (bb[i] - a[i]) * tx;
+                let bot = cc[i] + (d[i] - cc[i]) * tx;
+                o[i] = top + (bot - top) * ty;
+            }
+        }
+    }
+    out
+}
+
+/// Scaled dot-product attention of `heads` heads on separate `q` `[nq × d]`, `k` and `v` `[nk × d]`; `blocked`
+/// (`[nq × nk]`, the same for every head): `true` = the query may not look at this key (`attn_mask` of
+/// `nn.MultiheadAttention` as booleans). Returns the context `[nq × d]`.
+#[allow(clippy::too_many_arguments)]
+pub fn attend_blocked(q: &[f32], nq: usize, k: &[f32], v: &[f32], nk: usize, d: usize, heads: usize, blocked: Option<&[bool]>) -> Vec<f32> {
+    let hd = d / heads;
+    let scale = 1.0 / (hd as f32).sqrt();
+    let mut ctx = vec![0f32; nq * d];
+    let mut s = vec![0f32; nq * nk];
+    let mut out = vec![0f32; nq * hd];
+    for h in 0..heads {
+        crate::linalg::sgemm(false, true, nq, nk, hd, &q[h * hd..], d, &k[h * hd..], d, &mut s, nk);
+        match blocked {
+            Some(m) => s.iter_mut().zip(m).for_each(|(x, &b)| *x = if b { f32::NEG_INFINITY } else { *x * scale }),
+            None => s.iter_mut().for_each(|x| *x *= scale),
+        }
+        softmax_rows(&mut s, nk);
+        crate::linalg::sgemm(false, false, nq, hd, nk, &s, nk, &v[h * hd..], d, &mut out, hd);
+        for i in 0..nq {
+            ctx[i * d + h * hd..i * d + (h + 1) * hd].copy_from_slice(&out[i * hd..(i + 1) * hd]);
+        }
+    }
+    ctx
+}
+
+/// One level of a multi-scale feature map for [`deformable_sample`]: `[h·w × d]` values, row-major.
+pub struct Level<'a> {
+    pub values: &'a [f32],
+    pub h: usize,
+    pub w: usize,
+}
+
+/// Multi-scale deformable attention (Deformable DETR), the sampling part: per query and head, the sum over levels
+/// and points of `weight · value(location)`, the value read bilinearly (`grid_sample`, `align_corners=False`, zeros
+/// outside). `locations` `[nq × heads × levels × points × 2]` (x, y normalised 0..1), `weights`
+/// `[nq × heads × levels × points]`. Returns `[nq × d]` (heads side by side, `d / heads` channels each).
+pub fn deformable_sample(levels: &[Level], d: usize, heads: usize, points: usize, locations: &[f32], weights: &[f32]) -> Vec<f32> {
+    let hd = d / heads;
+    let nl = levels.len();
+    let nq = weights.len() / (heads * nl * points);
+    let mut out = vec![0f32; nq * d];
+    for q in 0..nq {
+        for h in 0..heads {
+            let o = &mut out[q * d + h * hd..][..hd];
+            for (l, lv) in levels.iter().enumerate() {
+                for p in 0..points {
+                    let i = ((q * heads + h) * nl + l) * points + p;
+                    let a = weights[i];
+                    let px = locations[2 * i] * lv.w as f32 - 0.5;
+                    let py = locations[2 * i + 1] * lv.h as f32 - 0.5;
+                    let (x0, y0) = (px.floor(), py.floor());
+                    let (tx, ty) = (px - x0, py - y0);
+                    for (dy, dx, f) in [(0, 0, (1.0 - tx) * (1.0 - ty)), (0, 1, tx * (1.0 - ty)), (1, 0, (1.0 - tx) * ty), (1, 1, tx * ty)] {
+                        let (xx, yy) = (x0 as isize + dx, y0 as isize + dy);
+                        if xx < 0 || yy < 0 || xx >= lv.w as isize || yy >= lv.h as isize || f == 0.0 {
+                            continue;
+                        }
+                        let src = &lv.values[(yy as usize * lv.w + xx as usize) * d + h * hd..][..hd];
+                        let k = a * f;
+                        o.iter_mut().zip(src).for_each(|(v, s)| *v += k * s);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Mean over blocks of `f × f` pixels: `[h·w × c]` → `[(h/f)·(w/f) × c]` (adaptive average pooling when the size

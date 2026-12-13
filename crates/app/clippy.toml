@@ -1,0 +1,35 @@
+# Platform facades (web version, phase 1): files, time and threads only through sysdirs::{vfs, clock, thread}, so a
+# browser build can swap them in one place. Checked by scripts/check-web.sh (clippy, only these two lints).
+disallowed-methods = [
+    { path = "std::fs::read", reason = "use sysdirs::vfs" },
+    { path = "std::fs::read_to_string", reason = "use sysdirs::vfs" },
+    { path = "std::fs::write", reason = "use sysdirs::vfs" },
+    { path = "std::fs::read_dir", reason = "use sysdirs::vfs" },
+    { path = "std::fs::metadata", reason = "use sysdirs::vfs" },
+    { path = "std::fs::symlink_metadata", reason = "use sysdirs::vfs" },
+    { path = "std::fs::exists", reason = "use sysdirs::vfs" },
+    { path = "std::fs::create_dir", reason = "use sysdirs::vfs" },
+    { path = "std::fs::create_dir_all", reason = "use sysdirs::vfs" },
+    { path = "std::fs::remove_file", reason = "use sysdirs::vfs" },
+    { path = "std::fs::remove_dir", reason = "use sysdirs::vfs" },
+    { path = "std::fs::remove_dir_all", reason = "use sysdirs::vfs" },
+    { path = "std::fs::rename", reason = "use sysdirs::vfs" },
+    { path = "std::fs::copy", reason = "use sysdirs::vfs" },
+    { path = "std::fs::hard_link", reason = "use sysdirs::vfs" },
+    { path = "std::fs::canonicalize", reason = "use sysdirs::vfs" },
+    { path = "std::fs::read_link", reason = "use sysdirs::vfs" },
+    { path = "std::fs::set_permissions", reason = "use sysdirs::vfs" },
+    { path = "std::time::SystemTime::now", reason = "use sysdirs::clock::now" },
+    { path = "std::thread::spawn", reason = "use sysdirs::thread" },
+    { path = "std::thread::sleep", reason = "use sysdirs::thread" },
+    { path = "std::thread::scope", reason = "use sysdirs::thread" },
+    { path = "std::process::id", reason = "use sysdirs::process::id" },
+    { path = "std::env::temp_dir", reason = "use sysdirs::temp_dir" },
+]
+disallowed-types = [
+    { path = "std::fs::File", reason = "use sysdirs::vfs::File" },
+    { path = "std::fs::OpenOptions", reason = "use sysdirs::vfs::OpenOptions" },
+    { path = "std::time::Instant", reason = "use sysdirs::clock::Instant" },
+    { path = "std::thread::Builder", reason = "use sysdirs::thread::Builder" },
+    { path = "std::process::Command", reason = "use sysdirs::process::Command" },
+]

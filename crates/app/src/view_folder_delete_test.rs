@@ -11,7 +11,7 @@ use eframe::App as _;
 use std::sync::atomic::Ordering;
 
 fn on_disk(dir: &std::path::Path) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".png")).collect();
+    let mut v: Vec<String> = sysdirs::vfs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".png")).collect();
     v.sort();
     v
 }
@@ -24,14 +24,14 @@ fn shown(a: &App) -> Vec<String> {
 
 #[test]
 fn deleting_in_a_viewed_folder_keeps_the_list_true_to_disk() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let _app_lock = crate::ui_test::app_lock();
-    let base = std::env::temp_dir().join(format!("graineo-view-delete-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = sysdirs::temp_dir().join(format!("graineo-view-delete-{}", sysdirs::process::id()));
+    let _ = sysdirs::vfs::remove_dir_all(&base);
     let dir = base.join("photos");
     let bin = base.join("trash");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::create_dir_all(&bin).unwrap();
+    sysdirs::vfs::create_dir_all(&dir).unwrap();
+    sysdirs::vfs::create_dir_all(&bin).unwrap();
     for i in 0..32 {
         image::RgbImage::from_pixel(48, 32, image::Rgb([40 + i as u8 * 5, 120, 70])).save(dir.join(format!("p{i:02}.png"))).unwrap();
     }
@@ -49,17 +49,17 @@ fn deleting_in_a_viewed_folder_keeps_the_list_true_to_disk() {
         a.raw_input_hook(&ctx, &mut input);
         let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
         a.handle_results(&ctx);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(10));
     };
     // run frames until the deletion is through: a deletion without errors ends without a result window (nothing to
     // click), only a notice in the status
     let settle = |a: &mut App, frame: &mut dyn FnMut(&mut App, Vec<egui::Event>), what: &str| {
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         let mut started = false;
         while a.confirm_delete {
             started |= a.delete_done_reload;
             frame(a, Vec::new());
-            assert!(std::time::Instant::now() < deadline, "{what}: deletion did not finish (a result window waiting for a click?)");
+            assert!(sysdirs::clock::Instant::now() < deadline, "{what}: deletion did not finish (a result window waiting for a click?)");
         }
         assert!(started, "{what}: the question was not answered");
         for _ in 0..5 {
@@ -67,10 +67,10 @@ fn deleting_in_a_viewed_folder_keeps_the_list_true_to_disk() {
         }
     };
     let wait = |a: &mut App, frame: &mut dyn FnMut(&mut App, Vec<egui::Event>), n: usize, what: &str| {
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.entries.len() != n {
             frame(a, Vec::new());
-            assert!(std::time::Instant::now() < deadline, "{what}: {} photos instead of {n}", a.entries.len());
+            assert!(sysdirs::clock::Instant::now() < deadline, "{what}: {} photos instead of {n}", a.entries.len());
         }
     };
     let id_of = |a: &App, name: &str| a.entries.iter().find(|e| e.path.file_name().is_some_and(|n| n == name)).map(|e| e.image).unwrap();
@@ -135,5 +135,5 @@ fn deleting_in_a_viewed_folder_keeps_the_list_true_to_disk() {
 
     crate::delete::TEST_CONFIRM.store(false, Ordering::SeqCst);
     *crate::delete::TEST_TRASH.lock().unwrap() = None;
-    let _ = std::fs::remove_dir_all(&base);
+    let _ = sysdirs::vfs::remove_dir_all(&base);
 }

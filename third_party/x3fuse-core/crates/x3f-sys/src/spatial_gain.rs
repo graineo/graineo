@@ -22,6 +22,7 @@
 //! to the C version.
 #![allow(clippy::missing_safety_doc)]
 
+use crate::wasm_fma::process::Fma as _;
 use std::ffi::CStr;
 use std::mem;
 use std::ptr;
@@ -62,7 +63,7 @@ impl MerrillSpatialTable {
         for (x, y) in self.values.iter_mut().zip(other.values) {
             let low = (f64::from(*x) * a) as f32;
             *x = if fused {
-                (b as f32).mul_add(y, low)
+                (b as f32).fma(y, low)
             } else {
                 low + (f64::from(y) * b) as f32
             };
@@ -127,7 +128,7 @@ impl MerrillSpatialRow {
             for x in 0..table.cols {
                 let a = table.values[low * table.cols + x];
                 let b = table.values[high * table.cols + x];
-                result.rows[c].push(fraction.mul_add(b - a, a));
+                result.rows[c].push(fraction.fma(b - a, a));
             }
             result.span[c] = cols as f64 / (table.cols - 1) as f64;
             result.edge[c] = result.span[c];
@@ -293,7 +294,7 @@ fn merrill_cra_weights(aperture: f32, cra: f32) -> (&'static str, f64, f64) {
     let q = 0.5 / f64::from(aperture);
     let phi = |a: f64, b: f64, low: f32| {
         ((q + a).min(b) + f64::from(((a - q) as f32).max(low)))
-            .mul_add(0.5, 0.0)
+            .fma(0.5, 0.0)
             .atan()
     };
     let p50 = phi(

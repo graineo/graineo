@@ -33,7 +33,7 @@ fn add(paths: &[std::path::PathBuf]) -> (bool, String) {
             Ok(raw::dcp::Added::New(o)) => added.push(o),
             Ok(raw::dcp::Added::Duplicate(o)) => twins.push(o),
             Err(e) => {
-                crate::log(&format!("camera profile not added: {}: {e}", p.display()));
+                engine::log(&format!("camera profile not added: {}: {e}", p.display()));
                 bad.push(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
             }
         }
@@ -80,7 +80,7 @@ pub fn settings_group(ui: &mut egui::Ui) {
             lr::hover_tip(ui, &r, crate::tr("Ordner der eigenen Kameraprofile zeigen"));
             if r.clicked() {
                 if let Some(d) = raw::dcp::own_dir() {
-                    let _ = std::fs::create_dir_all(&d);
+                    let _ = sysdirs::vfs::create_dir_all(&d);
                     crate::system::open(&d);
                 }
             }
@@ -102,7 +102,7 @@ pub fn settings_group(ui: &mut egui::Ui) {
         }
     });
     if let Some(o) = trash.filter(|o| raw::dcp::is_own(&o.path)) {
-        st.message = Some(match trash::delete(&o.path) {
+        st.message = Some(match crate::system::trash::delete(&o.path) {
             Ok(()) => (true, crate::trf!("„{a}“ liegt im Papierkorb", a = o.name)),
             Err(e) => (false, e.to_string()),
         });

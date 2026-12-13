@@ -2,18 +2,16 @@
 //! window OBJEKTIVE (all of them draw from thread-local state, see `lens_assign`).
 
 use super::*;
-use crate::lens_assign::{self, Applied, Choice, Identity, Request, Scope};
+use crate::lens_assign::{self, Applied, Choice, Request, Scope};
+use engine::lens_identity::Identity;
 
 impl App {
     /// Camera and lens of the open photo; `None` for finished images (JPEG, HEIC …: no own profile) and when nothing is open.
     pub(crate) fn lens_identity(&self) -> Option<(usize, Identity)> {
         let c = self.current.as_ref()?;
-        match &c.loaded.previews.foreign {
+        match &c.loaded.facts {
             Some(doc) if doc.finished => None,
-            Some(doc) => {
-                let (maker, model, lens) = doc.lens_identity();
-                Some((c.index, Identity::new(maker, model, lens)))
-            }
+            Some(doc) => Some((c.index, Identity::new(doc.maker.clone(), doc.model.clone(), doc.lens.clone()))),
             None => Some((c.index, Identity::foveon(&c.loaded.cal.camera, &self.entries[c.index].path))),
         }
     }

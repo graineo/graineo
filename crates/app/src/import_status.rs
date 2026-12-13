@@ -12,7 +12,8 @@
 //! `GRAINEO_IMPORT_RESUME` (screenshots of other views stay without an import).
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use super::*;
 use library::import_service::{self as svc, Event, Halt, OrderView, Service, Status as St, Wait};
@@ -131,9 +132,9 @@ fn keep_staged(id: &str, candidates: &[Candidate]) -> HashMap<PathBuf, PathBuf> 
     let mut out = HashMap::new();
     for k in candidates {
         let Some(p) = thumbs::staged(&k.path) else { continue };
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = sysdirs::vfs::create_dir_all(&dir);
         let to = dir.join(p.file_name().unwrap_or_default());
-        if std::fs::hard_link(&p, &to).is_ok() || std::fs::copy(&p, &to).is_ok() {
+        if sysdirs::vfs::hard_link(&p, &to).is_ok() || sysdirs::vfs::copy(&p, &to).is_ok() {
             out.insert(k.path.clone(), to);
         }
     }
@@ -142,10 +143,10 @@ fn keep_staged(id: &str, candidates: &[Candidate]) -> HashMap<PathBuf, PathBuf> 
 
 /// Staged thumbnails of orders that ended long ago (own cache files).
 fn tidy_staged() {
-    for e in std::fs::read_dir(thumbs::staging_folder()).into_iter().flatten().flatten() {
+    for e in sysdirs::vfs::read_dir(thumbs::staging_folder()).into_iter().flatten().flatten() {
         let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d > Duration::from_secs(24 * 3600));
         if old && e.file_name().to_string_lossy().starts_with("order-") {
-            let _ = std::fs::remove_dir_all(e.path());
+            let _ = sysdirs::vfs::remove_dir_all(e.path());
         }
     }
 }
@@ -153,10 +154,10 @@ fn tidy_staged() {
 /// Test aids of the service, only with `GRAINEO_DATA_DIR` (see AGENTS.md).
 fn hooks() -> svc::Hooks {
     let mut h = svc::Hooks::default();
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return h;
     }
-    let var = |k: &str| crate::env::var(k).ok();
+    let var = |k: &str| engine::env::var(k).ok();
     h.slow_ms = var("GRAINEO_IMPORT_SLOW_MS").and_then(|v| v.parse().ok()).unwrap_or(0);
     h.full_after = var("GRAINEO_IMPORT_FULL_AFTER").and_then(|v| v.parse().ok());
     h.crash = var("GRAINEO_IMPORT_CRASH").and_then(|v| v.split_once('@').and_then(|(p, n)| Some((p.to_string(), n.parse().ok()?))));
@@ -175,20 +176,24 @@ impl LibraryView {
     /// Every frame: start the service once, take its events, reload while batches come in, the result window and the
     /// questions.
     pub(crate) fn import_service_frame(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        // the import enters photos into the catalogue: without it (browser) there is no service
+        if !library::db::CATALOG {
+            return;
+        }
         if self.import_status.service.is_none() && library::backup_view::active().is_none() {
-            let test = crate::env::var_os("GRAINEO_DATA_DIR").is_some();
+            let test = engine::env::var_os("GRAINEO_DATA_DIR").is_some();
             let c2 = ctx.clone();
             let system = |d: &[PathBuf]| crate::delete::to_trash_files(d);
             let dispose: svc::Dispose = Arc::new(move |files: &[PathBuf], root: Option<&Path>| ci::dispose_originals(files, root, &library::network_trash::is_network, &system));
             // test aid (only with GRAINEO_DATA_DIR): GRAINEO_IMPORT_FAIL=<text> lets entering into the library fail
-            let fail = test.then(|| crate::env::var("GRAINEO_IMPORT_FAIL").ok()).flatten();
+            let fail = test.then(|| engine::env::var("GRAINEO_IMPORT_FAIL").ok()).flatten();
             let open: Arc<dyn Fn() -> Result<Db, String> + Send + Sync> = Arc::new(move || match &fail {
                 Some(x) => Err(x.clone()),
                 None => Db::standard().map_err(|e| e.to_string()),
             });
-            let dir = if test && crate::env::var_os("GRAINEO_IMPORT_RESUME").is_none() {
+            let dir = if test && engine::env::var_os("GRAINEO_IMPORT_RESUME").is_none() {
                 // a fresh folder per test run: journals of earlier test runs are not taken up
-                library::import_journal::folder().join(format!("test-{}", std::process::id()))
+                library::import_journal::folder().join(format!("test-{}", sysdirs::process::id()))
             } else {
                 library::import_journal::folder()
             };
@@ -197,10 +202,10 @@ impl LibraryView {
             self.import_status.service = Some(Service::start(cfg));
             self.import_status.started_at = Some(Instant::now());
             // results not looked at before the last quit (test runs only with GRAINEO_IMPORT_RESUME, like the journals)
-            if !test || crate::env::var_os("GRAINEO_IMPORT_RESUME").is_some() {
+            if !test || engine::env::var_os("GRAINEO_IMPORT_RESUME").is_some() {
                 self.import_status.notes = load_notes();
             }
-            std::thread::Builder::new().name("import-staging".into()).spawn(tidy_staged).ok();
+            sysdirs::thread::Builder::new().name("import-staging".into()).spawn(tidy_staged).ok();
         }
         let Some(s) = self.import_status.service.clone() else { return };
         self.import_status.snapshot = s.snapshot();
@@ -293,7 +298,7 @@ impl LibraryView {
             let (files, images) = (e.files.clone(), e.images.clone());
             let out = self.import_status.presets.clone();
             let (id, ctx2) = (id.to_string(), ctx.clone());
-            std::thread::Builder::new()
+            sysdirs::thread::Builder::new()
                 .name("import-preset".into())
                 .spawn(move || {
                     let changed = apply::apply(&p, jpeg, &files, &images);
@@ -339,7 +344,7 @@ impl LibraryView {
             Ask::Cancel(id) => (id, crate::tr("Import abbrechen?"), crate::tr("Kopiertes bleibt in der Bibliothek, der Rest wird nicht importiert."), crate::tr("Abbrechen")),
             Ask::Dismiss(id) => (id, crate::tr("Import verwerfen?"), crate::tr("Schon Kopiertes bleibt in der Bibliothek, der Rest wird nicht importiert."), crate::tr("Verwerfen")),
         };
-        let answer = dialog::show(ctx, "import-frage", title, 380.0, |ui| dialog::text(ui, text), Buttons { cancel: crate::tr("Weiter importieren"), primary: Some((button, dialog::Style::Destructive, true)) });
+        let answer = dialog::show(ctx, "import-frage", title, 380.0, |ui| dialog::text(ui, text), Buttons { cancel: crate::tr("Weiter importieren"), primary: Some((button, dialog::Style::Destructive, true)), enter: crate::dialog::Enter::Auto });
         let answer = match self.import_list_answer() {
             Some(a) => a,
             None => answer,
@@ -373,7 +378,7 @@ impl LibraryView {
                 ui.set_min_height(160.0);
                 (eject, twins) = result_view(ui, &note.finished);
             },
-            Buttons { cancel: crate::tr("Schließen"), primary: Some((crate::tr("Zuletzt importiert zeigen"), dialog::Style::Normal, true)) },
+            Buttons { cancel: crate::tr("Schließen"), primary: Some((crate::tr("Zuletzt importiert zeigen"), dialog::Style::Normal, true)), enter: crate::dialog::Enter::Auto },
             dialog::Closing::EscOnly,
         );
         if eject {
@@ -431,47 +436,47 @@ impl LibraryView {
         };
         if let Some(o) = snap.current() {
             shown_any = true;
-            ui.label(egui::RichText::new(crate::tr("IMPORT")).small().color(lr::SUBHEAD_LABEL()));
+            // one row like every other work: "Import" with the count, its bar and the time still to go; the tooltip only
+            // what the row does not show (why it waits or stopped, where from and to); symbol buttons at its end
             let fraction = if o.bytes_total > 0 { o.bytes as f32 / o.bytes_total as f32 } else { o.copied as f32 / o.photos.max(1) as f32 };
-            dialog::progress(ui, Some(fraction), &order_text(o));
-            small(ui, &route_text(o), lr::TEXT_DIM());
-            ui.horizontal(|ui| {
-                match &o.status {
-                    St::Halted(_) => {
-                        if tip_button(ui, crate::tr("Fortsetzen"), crate::tr("Geht dort weiter, wo der Import stehen blieb")) {
-                            s.resume(&o.id);
-                        }
-                        if tip_button(ui, crate::tr("Verwerfen …"), crate::tr("Schon Kopiertes bleibt in der Bibliothek")) {
-                            self.import_status.ask = Some(Ask::Dismiss(o.id.clone()));
-                            close = true;
-                        }
+            let tip = match &o.status {
+                St::Waiting(_) | St::Halted(Halt::TargetFull | Halt::Library) => format!("{} · {}", order_text(o), route_text(o)),
+                _ => route_text(o),
+            };
+            let rest = matches!(o.status, St::Running).then(|| remaining_secs(o).map(remaining_time)).flatten();
+            let mut row = crate::activity_row::Row::new(crate::tr("Import")).of(o.copied, o.photos).rest(rest);
+            row.fraction = Some(fraction.clamp(0.0, 1.0));
+            row = match &o.status {
+                St::Halted(_) => row.paused().tip(tip),
+                St::Waiting(_) => row.waiting(tip),
+                _ => row.tip(tip),
+            };
+            match &o.status {
+                St::Halted(_) => match crate::activity_row::show(ui, &row, &[(lr::Icon::Play, crate::tr("Fortsetzen")), (lr::Icon::X, crate::tr("Verwerfen …"))]) {
+                    Some(0) => s.resume(&o.id),
+                    Some(_) => {
+                        self.import_status.ask = Some(Ask::Dismiss(o.id.clone()));
+                        close = true;
                     }
-                    _ => {
-                        if tip_button(ui, crate::tr("Anhalten"), crate::tr("Hält nach dem aktuellen Foto an")) {
-                            s.pause(&o.id);
-                        }
-                        if tip_button(ui, crate::tr("Abbrechen …"), crate::tr("Kopiertes bleibt in der Bibliothek")) {
-                            self.import_status.ask = Some(Ask::Cancel(o.id.clone()));
-                            close = true;
-                        }
+                    None => {}
+                },
+                _ => match crate::activity_row::show(ui, &row, &[(lr::Icon::Pause, crate::tr("Anhalten")), (lr::Icon::X, crate::tr("Abbrechen …"))]) {
+                    Some(0) => s.pause(&o.id),
+                    Some(_) => {
+                        self.import_status.ask = Some(Ask::Cancel(o.id.clone()));
+                        close = true;
                     }
-                }
-            });
+                    None => {}
+                },
+            }
         }
         let queued: Vec<OrderView> = snap.queued().cloned().collect();
-        if !queued.is_empty() {
-            if shown_any {
-                ui.separator();
-            }
+        for o in &queued {
             shown_any = true;
-            ui.label(egui::RichText::new(crate::tr("WARTET")).small().color(lr::SUBHEAD_LABEL()));
-            for o in &queued {
-                ui.horizontal(|ui| {
-                    small(ui, &format!("{} · {}", dialog::count(o.photos, crate::tr("Foto"), crate::tr("Fotos")), o.source_name), lr::TEXT());
-                    if o.copied == 0 && tip_button(ui, crate::tr("Entfernen"), crate::tr("Aus der Warteschlange nehmen")) {
-                        s.remove(&o.id);
-                    }
-                });
+            let row = crate::activity_row::Row::new(crate::tr("Import")).left(o.photos).waiting(format!("{} · {}", crate::tr("Startet nach dem laufenden Import."), o.source_name));
+            let buttons: &[(lr::Icon, &str)] = if o.copied == 0 { &[(lr::Icon::X, crate::tr("Aus der Warteschlange nehmen"))] } else { &[] };
+            if crate::activity_row::show(ui, &row, buttons).is_some() {
+                s.remove(&o.id);
             }
         }
         if !self.import_status.notes.is_empty() {
@@ -489,7 +494,7 @@ impl LibraryView {
                     if lr::secondary_button_sized(ui, None, crate::tr("Ergebnis zeigen"), 0.0, 20.0).clicked() {
                         open = Some(i);
                     }
-                    if lr::secondary_button_sized(ui, None, crate::tr("Schließen"), 0.0, 20.0).clicked() {
+                    if lr::icon_button_sized(ui, lr::Icon::X, false, crate::tr("Schließen"), egui::vec2(22.0, 20.0), 13.0) {
                         forget = Some(i);
                     }
                 });
@@ -529,10 +534,10 @@ impl LibraryView {
     /// remove=<i>@<s>;result@<s>;list@<s>"` presses the buttons of the activity list or the question like a click
     /// (seconds after the service started).
     fn import_list_test(&mut self, ctx: &egui::Context, s: &Service) {
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
             return;
         }
-        let Ok(v) = crate::env::var("GRAINEO_IMPORT_LIST_TEST") else { return };
+        let Ok(v) = engine::env::var("GRAINEO_IMPORT_LIST_TEST") else { return };
         let t = self.import_status.started_at.map_or(0.0, |t| t.elapsed().as_secs_f64());
         ctx.request_repaint_after(Duration::from_millis(200));
         for step in v.split(';') {
@@ -542,7 +547,7 @@ impl LibraryView {
                 continue;
             }
             self.import_status.test_done.push(step.to_string());
-            crate::log(&format!("import test: {what}"));
+            engine::log(&format!("import test: {what}"));
             eprintln!("import test: {what}");
             let current = self.import_status.snapshot.current().map(|o| o.id.clone());
             match what.split_once('=').map_or((what, ""), |(a, b)| (a, b)) {
@@ -565,10 +570,10 @@ impl LibraryView {
 
     /// Test aid: an answer to the question pressed by `GRAINEO_IMPORT_LIST_TEST` (`confirm@<s>` / `keep@<s>`).
     fn import_list_answer(&mut self) -> Option<Answer> {
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
             return None;
         }
-        let v = crate::env::var("GRAINEO_IMPORT_LIST_TEST").ok()?;
+        let v = engine::env::var("GRAINEO_IMPORT_LIST_TEST").ok()?;
         let t = self.import_status.started_at.map_or(0.0, |t| t.elapsed().as_secs_f64());
         for (key, a) in [("confirm", Answer::Primary), ("keep", Answer::Cancel)] {
             for step in v.split(';').filter(|s| s.starts_with(key)) {
@@ -659,12 +664,6 @@ fn verdict_color(v: dialog::Verdict) -> Color32 {
 }
 
 /// A secondary button with a short tooltip.
-fn tip_button(ui: &mut egui::Ui, label: &str, tip: &str) -> bool {
-    let r = lr::secondary_button_sized(ui, None, label, 0.0, 20.0);
-    lr::hover_tip(ui, &r, tip);
-    r.clicked()
-}
-
 fn dot(ui: &mut egui::Ui, c: Color32) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
     ui.painter().circle_filled(r.center(), 3.5, c);

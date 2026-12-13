@@ -13,7 +13,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 /// How long idle buffers stay for the next job (a series of exports or slider steps reuses them; afterwards the
 /// memory book gives them back).

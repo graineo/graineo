@@ -415,7 +415,7 @@ mod tests {
         eprintln!("SD10 {w}×{h} sat={sat:?} f/{aperture} {time}s stored neutral={:?}", k.color.neutral);
         for short in [true, false] {
             let e = Input { image: &img, w, h, post_polynomial: pp, saturation: sat, aperture, time, correction: 0.0, matrix: k.color.m_raw, iso_factor: 1.0, drift, short };
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let (n, z) = compute(&e).unwrap();
             eprintln!("SD10 older auto neutral (kurz={short}): {n:?} ({:.1} ms)\n  {z:?}", t.elapsed().as_secs_f64() * 1000.0);
             assert!(n.iter().all(|v| v.is_finite() && (0.7..=1.1).contains(v)), "{n:?}");

@@ -8,6 +8,7 @@
 //!   and drop it on the same thread; the state ends with the thread).
 //! - Linux: `systemd-inhibit --what=sleep:idle … tail --pid=<pid> -f /dev/null` (ends with graineo); without systemd
 //!   nothing.
+//! - Browser (WebAssembly): nothing (the value only carries the reason for the trace).
 //!
 //! Test aid (only with `GRAINEO_DATA_DIR`): `GRAINEO_KEEP_AWAKE_TRACE=1` writes `keep-awake on/off <reason>` to stderr.
 
@@ -53,6 +54,10 @@ impl KeepAwake {
         {
             KeepAwake { reason: reason.to_string(), child: None }
         }
+        #[cfg(target_family = "wasm")]
+        {
+            KeepAwake { reason: reason.to_string() }
+        }
     }
 
     /// Keep awake; `reason` is what the system shows (e.g. in `pmset -g assertions`) and the trace names.
@@ -85,6 +90,11 @@ impl KeepAwake {
                 .ok();
             KeepAwake { reason: reason.to_string(), child }
         }
+        // the browser keeps no system awake
+        #[cfg(target_family = "wasm")]
+        {
+            KeepAwake { reason: reason.to_string() }
+        }
     }
 
     /// Is the computer kept awake?
@@ -100,6 +110,10 @@ impl KeepAwake {
         #[cfg(all(unix, not(target_os = "macos")))]
         {
             self.child.is_some()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            false
         }
     }
 }

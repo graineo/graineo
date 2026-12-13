@@ -9,11 +9,11 @@ use eframe::App as _;
 
 #[test]
 fn refresh_by_shortcut_and_on_focus() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let _app_lock = crate::ui_test::app_lock();
-    let dir = std::env::temp_dir().join(format!("graineo-view-refresh-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = sysdirs::temp_dir().join(format!("graineo-view-refresh-{}", sysdirs::process::id()));
+    let _ = sysdirs::vfs::remove_dir_all(&dir);
+    sysdirs::vfs::create_dir_all(&dir).unwrap();
     let png = |name: &str| image::RgbImage::from_pixel(64, 48, image::Rgb([90, 120, 70])).save(dir.join(name)).unwrap();
     png("a.png");
     png("b.png");
@@ -29,13 +29,13 @@ fn refresh_by_shortcut_and_on_focus() {
         a.raw_input_hook(&ctx, &mut input);
         let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
         a.handle_results(&ctx);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(10));
     };
     let wait = |a: &mut App, frame: &mut dyn FnMut(&mut App, Vec<egui::Event>, bool), n: usize, what: &str| {
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.entries.len() != n {
             frame(a, Vec::new(), true);
-            assert!(std::time::Instant::now() < deadline, "{what}: {} photos instead of {n}", a.entries.len());
+            assert!(sysdirs::clock::Instant::now() < deadline, "{what}: {} photos instead of {n}", a.entries.len());
         }
     };
 
@@ -62,5 +62,5 @@ fn refresh_by_shortcut_and_on_focus() {
         frame(&mut a, Vec::new(), true);
     }
     assert_eq!(a.entries.len(), 4);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = sysdirs::vfs::remove_dir_all(&dir);
 }

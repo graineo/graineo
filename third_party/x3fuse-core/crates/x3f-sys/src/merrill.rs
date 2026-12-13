@@ -1,6 +1,7 @@
 //! Reconstructed Merrill tone and RGB16 output math, verified against SPP's
 //! supplied ARM64 library. This does not reconstruct its upstream image filters.
 
+use crate::wasm_fma::merrill::Fma as _;
 use crate::control::{Error, Result};
 use crate::Control;
 
@@ -45,7 +46,7 @@ pub(crate) fn color_dq_noise_scale(
         let lo = iso_rows[upper - 1];
         let hi = iso_rows[upper];
         let weight = (iso - lo[0]) / (hi[0] - lo[0]);
-        (lo[7] as f64).mul_add(1.0 - weight as f64, (weight * hi[7]) as f64) as f32
+        (lo[7] as f64).fma(1.0 - weight as f64, (weight * hi[7]) as f64) as f32
     };
     // The native fallback has 1.0 in column 7 for each of its five rows.
     let multiplier = match slider_rows {
@@ -178,7 +179,7 @@ fn generate_merrill_tone_curve(
         end *= (highlight / 8.0).exp2();
     }
     let inv_gamma = 1.0 / if settings.alternate { 2.4 } else { 2.2 };
-    let domain = |x: f64| x.powf(inv_gamma).mul_add(end - start, start);
+    let domain = |x: f64| x.powf(inv_gamma).fma(end - start, start);
     let sigmoid = |x: f64, k: f64| 1.0 / (1.0 + (-k * x).exp());
     let mut curve = vec![0.0_f32; n + 1];
     if p.breakpoint < 1.0 {
@@ -220,7 +221,7 @@ fn generate_merrill_tone_curve(
         for sample in &mut curve[..=stop] {
             *sample = ((*sample - base) / range)
                 .powf(exponent)
-                .mul_add(range, base);
+                .fma(range, base);
         }
     }
     if settings.alternate && highlight != 0.0 {
@@ -241,7 +242,7 @@ fn generate_merrill_tone_curve(
         for sample in &mut curve[begin..] {
             *sample = ((*sample - base) / range)
                 .powf(exponent)
-                .mul_add(range, base);
+                .fma(range, base);
         }
     }
 
@@ -286,7 +287,7 @@ fn quantize_tone_curve(curve: &[f32], scale: f64) -> Vec<u16> {
     let n = curve.len() - 1;
     let mut lut = vec![0; LUT_SIZE];
     for i in 0..n {
-        lut[i] = (curve[i] as f64).mul_add(scale, 0.5).clamp(0.0, 65535.0) as u16;
+        lut[i] = (curve[i] as f64).fma(scale, 0.5).clamp(0.0, 65535.0) as u16;
     }
     // The native builder normalizes with sample n, but repeats sample n-1.
     let tail = lut[n - 1];
@@ -373,7 +374,7 @@ fn generate_quattro_tone_curve(
     let (k1, k2) = (p.steepness * contrast, p.steepness2 * contrast);
     let domain = |x: f64| {
         x.powf(1.0 / 2.2222222222222223)
-            .mul_add(p.end - p.start, p.start)
+            .fma(p.end - p.start, p.start)
     };
     let sigmoid = |x: f64, k: f64| 1.0 / (1.0 + (-k * x).exp());
     let mut curve = vec![0.0_f32; n + 1];
@@ -414,8 +415,8 @@ fn generate_quattro_tone_curve(
         let base = curve[i * 4];
         let delta = (pair[1] - pair[0]) * 0.25;
         curve[i * 4 + 1] = base + delta;
-        curve[i * 4 + 2] = delta.mul_add(2.0, base);
-        curve[i * 4 + 3] = delta.mul_add(3.0, base);
+        curve[i * 4 + 2] = delta.fma(2.0, base);
+        curve[i * 4 + 3] = delta.fma(3.0, base);
         curve[i * 4 + 4] = pair[1];
     }
     curve[quarter_n * 4 + 1..].fill(quarter[quarter_n]);
@@ -455,9 +456,9 @@ pub(crate) fn generate_gamma_lut(native_target: u32) -> Vec<u16> {
             let encoded = if value < threshold {
                 slope * value
             } else {
-                (1.0 + offset).mul_add(value.powf(power), -offset)
+                (1.0 + offset).fma(value.powf(power), -offset)
             };
-            encoded.mul_add(65535.0, 0.5) as u16
+            encoded.fma(65535.0, 0.5) as u16
         })
         .collect()
 }
@@ -483,7 +484,7 @@ impl RenderLuts {
         }
         let mut fixed = [0; 9];
         for (dest, value) in fixed.iter_mut().zip(output_matrix) {
-            let scaled = value.mul_add(4096.0, 0.5);
+            let scaled = value.fma(4096.0, 0.5);
             if !scaled.is_finite() || scaled < i32::MIN as f64 || scaled > i32::MAX as f64 {
                 return Err(Error::InvalidData("invalid color mode output matrix"));
             }
@@ -505,7 +506,7 @@ impl RenderLuts {
     ) -> Result<Self> {
         let mut fixed = [0; 9];
         for (dest, value) in fixed.iter_mut().zip(output_matrix) {
-            let scaled = value.mul_add(4096.0, 0.5);
+            let scaled = value.fma(4096.0, 0.5);
             if !scaled.is_finite() || scaled < i32::MIN as f64 || scaled > i32::MAX as f64 {
                 return Err(Error::InvalidData("invalid Merrill output matrix"));
             }
@@ -970,7 +971,7 @@ fn de_casteljau_impl(work: &mut [f32], t: f32) -> f32 {
     let omt = 1.0 - t;
     for level in 1..work.len() {
         for j in (level..work.len()).rev() {
-            work[j] = omt.mul_add(work[j - 1], t * work[j]);
+            work[j] = omt.fma(work[j - 1], t * work[j]);
         }
     }
     work[work.len() - 1]
@@ -1005,7 +1006,7 @@ mod simd_dispatch_tests {
         let omt = 1.0 - t;
         for level in 1..work.len() {
             for j in (level..work.len()).rev() {
-                work[j] = omt.mul_add(work[j - 1], t * work[j]);
+                work[j] = omt.fma(work[j - 1], t * work[j]);
             }
         }
         work[work.len() - 1]

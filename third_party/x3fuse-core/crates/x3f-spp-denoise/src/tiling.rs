@@ -351,7 +351,7 @@ impl TileLayout {
                 }
             }
         };
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(x3f_rayon)]
         {
             use rayon::prelude::*;
             result
@@ -359,7 +359,7 @@ impl TileLayout {
                 .enumerate()
                 .for_each(fill);
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(not(x3f_rayon))]
         result.chunks_mut(self.samples).enumerate().for_each(fill);
         Ok(result)
     }
@@ -489,12 +489,12 @@ impl TileLayout {
             }
         };
         let destination = &mut destination[..stride * self.size[1]];
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(x3f_rayon)]
         {
             use rayon::prelude::*;
             destination.par_chunks_mut(stride).enumerate().for_each(row);
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(not(x3f_rayon))]
         destination.chunks_mut(stride).enumerate().for_each(row);
         Ok(())
     }

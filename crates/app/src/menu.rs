@@ -41,6 +41,9 @@ pub enum Cmd {
     /// ⌘Q: through the window's close request, so pending library writes are waited for visibly (quit.rs)
     Quit,
     OpenFolder,
+    /// File → "Zuletzt angesehen": folder n of the list (`recent_folders.rs`), and "Liste leeren"
+    OpenRecent(u8),
+    ClearRecent,
     Import,
     Lightroom,
     Export,
@@ -140,6 +143,12 @@ pub enum Cmd {
     UiLarger,
     UiSmaller,
     UiReset,
+    /// browser only: "Im Browser gespeicherte Daten löschen …" (browser.rs)
+    ClearBrowserData,
+    /// Window → "Aktivitäten" (⌥⌘A): the activity list of the top bar, also when nothing runs (`activity.rs`)
+    Activities,
+    /// Window → "Hintergrundarbeit anhalten" (check mark while paused, `bg_pause.rs`)
+    BackgroundPause,
 }
 
 impl Cmd {
@@ -183,17 +192,19 @@ enum Entry {
     Check(Cmd),
     Separator,
     Sub(Text, &'static [Entry]),
+    /// File → "Zuletzt angesehen": a submenu filled from `recent_folders.rs` (folders, rule, "Liste leeren")
+    Recent,
     Minimize,
     Maximize,
 }
 
 /// The menu tree of the in-window menu (Windows, Linux, web): the entries of the macOS menu bar (`AppMenu::install`),
-/// with About, Updates, Settings and Quit where a PC expects them (Help, Edit, File).
+/// with About, Updates and Settings where a PC expects them (Help, Edit); Quit is [`IN_WINDOW_MENU_END`].
 const IN_WINDOW_MENU: &[(Text, &[Entry])] = {
     use Cmd::*;
     use Entry::{Action as A, Check as C, Separator as S};
     &[
-        (Text::NativeFile, &[A(Import), A(Lightroom), A(OpenFolder), S, A(Export), A(Print), A(ContactPrint), S, A(ShowInFinder), A(ShowInLibrary), S, A(RemoveFromCollection), A(TrashSelected), A(DeleteRejected), S, A(Quit)]),
+        (Text::NativeFile, &[A(Import), A(Lightroom), A(OpenFolder), Entry::Recent, S, A(Export), A(Print), A(ContactPrint), S, A(ShowInFinder), A(ShowInLibrary), S, A(RemoveFromCollection), A(TrashSelected), A(DeleteRejected), S, A(ClearBrowserData)]),
         (Text::NativeEdit, &[A(Undo), A(Redo), S, A(SelectAll), A(SelectNone), S, A(CopyPhoto), S, A(CopySettings), A(PasteSettings), A(TransferSettings), A(ApplyToAll), A(ResetSettings), S, A(CopyMetadata), A(PasteMetadata), S, A(Settings)]),
         (Text::NativeLibrary, &[A(NewCollection), A(NewSmartCollection), A(NewCollectionSet), S, A(ManageImports), A(ArrangeKeywords)]),
         (Text::NativePhoto, &[A(AutoTone), S, A(Crop), A(RotateLeft), A(RotateRight), S, A(VirtualCopy), A(MergeHdr), A(RereadMetadata), S, A(StackReview), A(StackGroup), A(StackDissolve), A(StackToggleAll), A(StackAcceptAll), S, A(LensRoom), A(CameraLooks), S, A(Pick), A(Reject), A(Unflag), C(AutoAdvance)]),
@@ -205,10 +216,14 @@ const IN_WINDOW_MENU: &[(Text, &[Entry])] = {
                 S, A(Panels), A(Lights), A(FullPreview), A(Slideshow), S, A(UiLarger), A(UiSmaller), A(UiReset),
             ],
         ),
-        (Text::NativeWindow, &[Entry::Minimize, Entry::Maximize]),
+        (Text::NativeWindow, &[A(Activities), C(BackgroundPause), S, Entry::Minimize, Entry::Maximize]),
         (Text::NativeHelp, &[A(Shortcuts), S, A(ReportBug), A(PerfReport), A(ShowLogs), S, A(Support), S, A(CheckUpdates), A(About)]),
     ]
 };
+
+/// Direct commands at the bottom of the main column of the in-window menu, below the menus and set apart by a rule:
+/// one click, no submenu. Quit stands only here (hidden in the browser, `browser::hidden`).
+const IN_WINDOW_MENU_END: &[Entry] = &[Entry::Action(Cmd::Quit)];
 
 /// Whether this build shows the in-window flyout menu: always off the Mac; on the Mac only as a test aid
 /// (`GRAINEO_MENU_FLYOUT=1` together with `GRAINEO_DATA_DIR`, for screenshots of the flyout).
@@ -217,7 +232,14 @@ pub fn flyout_enabled() -> bool {
         return true;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_MENU_FLYOUT").as_deref() == Ok("1"))
+    *ON.get_or_init(|| engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var("GRAINEO_MENU_FLYOUT").as_deref() == Ok("1"))
+}
+
+/// Test aid `GRAINEO_PC_KEYS=1` (with `GRAINEO_DATA_DIR`): shortcuts spelled as on Windows and Linux on a Mac
+/// ([`crate::shortcuts::mac_keys`]).
+pub fn pc_keys_test() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var("GRAINEO_PC_KEYS").as_deref() == Ok("1"))
 }
 
 /// The ☰ button of the top bar with its flyout (only where [`flyout_enabled`]).
@@ -232,6 +254,7 @@ fn label(cmd: Cmd) -> (String, String) {
         Cmd::UiLarger => (crate::tr("Oberfläche vergrößern").to_string(), shortcut("ui_larger")),
         Cmd::UiSmaller => (crate::tr("Oberfläche verkleinern").to_string(), shortcut("ui_smaller")),
         Cmd::UiReset => (crate::tr("Oberfläche auf 100 %").to_string(), shortcut("ui_reset")),
+        Cmd::ClearBrowserData => (crate::tr("Im Browser gespeicherte Daten löschen …").to_string(), String::new()),
         _ => match ACTIONS.iter().find(|a| a.0 == cmd) {
             Some((_, key, id, _)) => (i18n::text(*key).to_string(), id.map(shortcut).unwrap_or_default()),
             None => (format!("{cmd:?}"), String::new()),
@@ -244,6 +267,7 @@ fn checked(cmd: Cmd) -> bool {
         Cmd::GamutWarning => crate::proof::warning(),
         Cmd::Navigator => crate::navigator::enabled(),
         Cmd::AutoAdvance => crate::auto_advance::enabled(),
+        Cmd::BackgroundPause => crate::bg_pause::paused(),
         c => c.proof() == Some(crate::proof::current()),
     }
 }
@@ -255,10 +279,13 @@ pub struct AppMenu {
     labels: Vec<Label>,
     /// entries with a check mark (colour proof, gamut warning, navigator) and the state last shown in them
     checks: Vec<(muda::CheckMenuItem, Cmd)>,
-    checks_shown: Cell<Option<(u8, bool, bool, bool)>>,
+    checks_shown: Cell<Option<(u8, bool, bool, bool, bool)>>,
     language: Cell<Language>,
     route: u64,
     ctx: egui::Context,
+    /// File → "Zuletzt angesehen" and the list version / language it shows ([`recent_menu`])
+    recent: Submenu,
+    recent_shown: Cell<Option<(u64, Language)>>,
 }
 
 #[cfg(target_os = "macos")]
@@ -694,6 +721,8 @@ const ACTIONS: &[(Cmd, Text, Option<&str>, Option<&str>)] = &[
     (Cmd::NewCollectionSet, Text::MenuNewCollectionSet, None, Some("folder.badge.plus")),
     (Cmd::JumpToSelection, Text::MenuJumpToSelection, Some("jump_to_selection"), Some("scope")),
     (Cmd::ManageImports, Text::MenuManageImports, None, Some("tray.full")),
+    (Cmd::Activities, Text::MenuActivities, Some(crate::activity::SHORTCUT), Some("waveform.path.ecg")),
+    (Cmd::BackgroundPause, Text::MenuBackgroundPause, None, None),
     (Cmd::ArrangeKeywords, Text::MenuArrangeKeywords, Some("arrange_keywords"), Some("tag")),
     (Cmd::ProofFull, Text::MenuProofFull, None, None),
     (Cmd::ProofSrgb, Text::MenuProofSrgb, None, None),
@@ -747,8 +776,8 @@ fn deliver(router: &Router, id: &muda::MenuId) {
         .as_ref()
         .and_then(|r| r.ids.get(id).map(|cmd| (*cmd, r.tx.clone(), r.ctx.clone())));
     if let Some((cmd, tx, ctx)) = target {
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var_os("GRAINEO_NATIVE_KEYS").is_some() {
-            crate::log(&format!("menu delivers: {cmd:?}"));
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var_os("GRAINEO_NATIVE_KEYS").is_some() {
+            engine::log(&format!("menu delivers: {cmd:?}"));
         }
         let _ = tx.send(cmd);
         ctx.request_repaint();
@@ -872,15 +901,19 @@ impl AppMenu {
                 &item(Cmd::Quit),
             ],
         )
-        .map_err(|e| crate::log(&format!("menu bar: {e}"))).ok()?;
+        .map_err(|e| engine::log(&format!("menu bar: {e}"))).ok()?;
         labels
             .borrow_mut()
             .push(Label::Group(app.clone(), Text::NativeApp));
+        // File → "Zuletzt angesehen": filled in `poll` from the list (`recent_menu`)
+        let recent = Submenu::new(i18n::text_in(language, Text::MenuRecent), true);
+        labels.borrow_mut().push(Label::Group(recent.clone(), Text::MenuRecent));
         // the way in first: import photos, import from Lightroom, then only view a folder
         let file_items: Vec<Box<dyn muda::IsMenuItem>> = vec![
             Box::new(item(Cmd::Import)),
             Box::new(item(Cmd::Lightroom)),
             Box::new(item(Cmd::OpenFolder)),
+            Box::new(recent.clone()),
             Box::new(PredefinedMenuItem::separator()),
             Box::new(item(Cmd::Export)),
             Box::new(item(Cmd::Print)),
@@ -895,7 +928,7 @@ impl AppMenu {
         ];
         let file_refs: Vec<&dyn muda::IsMenuItem> = file_items.iter().map(|b| b.as_ref()).collect();
         let file = Submenu::with_items(i18n::text_in(language, Text::NativeFile), true, &file_refs)
-        .map_err(|e| crate::log(&format!("menu bar: {e}"))).ok()?;
+        .map_err(|e| engine::log(&format!("menu bar: {e}"))).ok()?;
         labels
             .borrow_mut()
             .push(Label::Group(file.clone(), Text::NativeFile));
@@ -924,7 +957,7 @@ impl AppMenu {
                 &item(Cmd::PasteMetadata),
             ],
         )
-        .map_err(|e| crate::log(&format!("menu bar: {e}"))).ok()?;
+        .map_err(|e| engine::log(&format!("menu bar: {e}"))).ok()?;
         labels
             .borrow_mut()
             .push(Label::Group(edit.clone(), Text::NativeEdit));
@@ -940,7 +973,7 @@ impl AppMenu {
                 &item(Cmd::ArrangeKeywords),
             ],
         )
-        .map_err(|e| crate::log(&format!("menu bar: {e}"))).ok()?;
+        .map_err(|e| engine::log(&format!("menu bar: {e}"))).ok()?;
         labels
             .borrow_mut()
             .push(Label::Group(library_menu.clone(), Text::NativeLibrary));
@@ -973,7 +1006,7 @@ impl AppMenu {
                 &check(Cmd::AutoAdvance),
             ],
         )
-        .map_err(|e| crate::log(&format!("menu bar: {e}"))).ok()?;
+        .map_err(|e| engine::log(&format!("menu bar: {e}"))).ok()?;
         labels
             .borrow_mut()
             .push(Label::Group(photo.clone(), Text::NativePhoto));
@@ -992,7 +1025,7 @@ impl AppMenu {
                 &check(Cmd::GamutWarning),
             ],
         )
-        .map_err(|e| crate::log(&format!("menu bar: {e}"))).ok()?;
+        .map_err(|e| engine::log(&format!("menu bar: {e}"))).ok()?;
         labels.borrow_mut().push(Label::Group(proof_menu.clone(), Text::MenuProof));
         let view = Submenu::with_items(
             i18n::text_in(language, Text::NativeView),
@@ -1023,7 +1056,7 @@ impl AppMenu {
                 &item(Cmd::Slideshow),
             ],
         )
-        .map_err(|e| crate::log(&format!("menu bar: {e}"))).ok()?;
+        .map_err(|e| engine::log(&format!("menu bar: {e}"))).ok()?;
         labels
             .borrow_mut()
             .push(Label::Group(view.clone(), Text::NativeView));
@@ -1044,10 +1077,13 @@ impl AppMenu {
                 ),
             ],
         )
-        .map_err(|e| crate::log(&format!("menu bar: {e}"))).ok()?;
-        // full screen and "bring all to front"
+        .map_err(|e| engine::log(&format!("menu bar: {e}"))).ok()?;
+        // full screen, the activity list and "bring all to front"
         {
             let _ = window.append_items(&[
+                &PredefinedMenuItem::separator(),
+                &item(Cmd::Activities),
+                &check(Cmd::BackgroundPause),
                 &PredefinedMenuItem::separator(),
                 &native(
                     PredefinedMenuItem::fullscreen(Some(i18n::text_in(
@@ -1071,7 +1107,7 @@ impl AppMenu {
             true,
             &[&item(Cmd::Shortcuts), &PredefinedMenuItem::separator(), &item(Cmd::ReportBug), &item(Cmd::PerfReport), &item(Cmd::ShowLogs)],
         )
-        .map_err(|e| crate::log(&format!("menu bar: {e}"))).ok()?;
+        .map_err(|e| engine::log(&format!("menu bar: {e}"))).ok()?;
         // quiet entry, only once a support address is set (support.rs)
         if crate::support::enabled() {
             let _ = help.append_items(&[&PredefinedMenuItem::separator(), &item(Cmd::Support)]);
@@ -1082,7 +1118,7 @@ impl AppMenu {
 
         let menu = Menu::new();
         for s in [&app, &file, &edit, &library_menu, &photo, &view, &window, &help] {
-            menu.append(s).map_err(|e| crate::log(&format!("menu bar: {e}"))).ok()?;
+            menu.append(s).map_err(|e| engine::log(&format!("menu bar: {e}"))).ok()?;
         }
         menu.init_for_nsapp();
         window.set_as_windows_menu_for_nsapp();
@@ -1113,6 +1149,11 @@ impl AppMenu {
             }
         }
         set_symbols(&menu, &icons, &single_keys);
+        // the fixed ids of the entries of "Zuletzt angesehen" (the submenu is rebuilt, the ids stay)
+        for i in 0..crate::recent_folders::MAX {
+            items.push((recent_id(Some(i)), Cmd::OpenRecent(i as u8)));
+        }
+        items.push((recent_id(None), Cmd::ClearRecent));
         let ids = items.iter().cloned().chain(check_ids.into_inner()).collect();
         let route = connect(ctx, tx, ids);
         Some(Self {
@@ -1124,7 +1165,33 @@ impl AppMenu {
             language: Cell::new(language),
             route,
             ctx: ctx.clone(),
+            recent,
+            recent_shown: Cell::new(None),
         })
+    }
+
+    /// Fill File → "Zuletzt angesehen" again when the list, the reachability of its folders or the language changed:
+    /// name and shortened path of each folder, an unreachable one marked (macOS menus have no tooltips), a rule and
+    /// "Liste leeren" (greyed while the list is empty).
+    fn recent_menu(&self, language: Language) {
+        let key = (crate::recent_folders::version(), language);
+        if self.recent_shown.get() == Some(key) {
+            return;
+        }
+        self.recent_shown.set(Some(key));
+        while self.recent.remove_at(0).is_some() {}
+        let list = crate::recent_folders::entries();
+        for (i, p) in list.iter().enumerate() {
+            let mut title = format!("{}  —  {}", crate::recent_folders::name(p), crate::recent_folders::short_path(p));
+            if !crate::recent_folders::known_reachable(p) {
+                title = format!("{title}  ({})", crate::recent_folders::offline_tip());
+            }
+            let _ = self.recent.append(&MenuItem::with_id(recent_id(Some(i)), title, true, None));
+        }
+        if !list.is_empty() {
+            let _ = self.recent.append(&PredefinedMenuItem::separator());
+        }
+        let _ = self.recent.append(&MenuItem::with_id(recent_id(None), i18n::text_in(language, Text::MenuClearRecent), !list.is_empty(), None));
     }
 
     pub fn poll(&self) -> Vec<Cmd> {
@@ -1132,8 +1199,8 @@ impl AppMenu {
         let language = i18n::language();
         // Own-window screenshot aid: About does not require loading a full photo in Grid.
         let about_id = egui::Id::unique("i18n-native-about-opened");
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_some()
-            && crate::env::var("GRAINEO_I18N_TEST_ABOUT").as_deref() == Ok("1")
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some()
+            && engine::env::var("GRAINEO_I18N_TEST_ABOUT").as_deref() == Ok("1")
             && !self
                 .ctx
                 .data(|d| d.get_temp::<bool>(about_id).unwrap_or(false))
@@ -1150,7 +1217,7 @@ impl AppMenu {
                 label.apply(language);
             }
         }
-        if test_changed && crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
+        if test_changed && engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
             let failures = self
                 .labels
                 .iter()
@@ -1181,12 +1248,17 @@ impl AppMenu {
             eprintln!("i18n-native: language={language:?} labels={} failures={failures} settings-events={settings}",self.labels.len());
             return commands;
         }
+        // the drives of the listed folders checked in the background now and then (a menu opening tells nobody)
+        if let Some(p) = crate::recent_folders::entries().first() {
+            crate::recent_folders::reachable(p, &self.ctx);
+        }
+        self.recent_menu(language);
         let mut commands: Vec<Cmd> = self.rx.try_iter().collect();
         // test aid: the flyout of the other platforms on the Mac ([`flyout_enabled`])
         if flyout_enabled() {
             commands.extend(flyout::take_clicked(&self.ctx));
         }
-        self.sync_checks(commands.iter().any(|c| c.proof().is_some() || matches!(c, Cmd::GamutWarning | Cmd::Navigator | Cmd::AutoAdvance)));
+        self.sync_checks(commands.iter().any(|c| c.proof().is_some() || matches!(c, Cmd::GamutWarning | Cmd::Navigator | Cmd::AutoAdvance | Cmd::BackgroundPause)));
         commands
     }
 
@@ -1194,7 +1266,7 @@ impl AppMenu {
     /// settings); `force`: a check entry was clicked (the system toggled its mark by itself).
     pub fn sync_checks(&self, force: bool) {
         let (proof, warning) = crate::proof::display_key();
-        let key = (proof, warning, crate::navigator::enabled(), crate::auto_advance::enabled());
+        let key = (proof, warning, crate::navigator::enabled(), crate::auto_advance::enabled(), crate::bg_pause::paused());
         if !force && self.checks_shown.get() == Some(key) {
             return;
         }
@@ -1204,12 +1276,22 @@ impl AppMenu {
                 Cmd::GamutWarning => crate::proof::warning(),
                 Cmd::Navigator => crate::navigator::enabled(),
                 Cmd::AutoAdvance => crate::auto_advance::enabled(),
+                Cmd::BackgroundPause => crate::bg_pause::paused(),
                 c => c.proof() == Some(current),
             };
             item.set_checked(on);
         }
         self.checks_shown.set(if force { None } else { Some(key) });
     }
+}
+
+/// Stable id of an entry of File → "Zuletzt angesehen" (`None`: "Liste leeren").
+#[cfg(target_os = "macos")]
+fn recent_id(i: Option<usize>) -> muda::MenuId {
+    muda::MenuId::new(match i {
+        Some(i) => format!("graineo:recent-{i}"),
+        None => "graineo:recent-clear".to_string(),
+    })
 }
 
 /// SF Symbols by stable Rust item identity and matching NSMenu position, never by title.

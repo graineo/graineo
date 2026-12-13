@@ -89,7 +89,7 @@ pub(crate) fn tiny_dng(path: &Path, k: f64, seconds: f64, second_of_day: u32, se
         (50778, Short(vec![21])),
     ];
     let ifd = Ifd { tags, strips: vec![data], sub_ifds: Vec::new(), exif: Some(Box::new(exif)) };
-    develop::tiffw::write_ifd(std::io::BufWriter::new(std::fs::File::create(path).unwrap()), ifd).unwrap();
+    develop::tiffw::write_ifd(std::io::BufWriter::new(sysdirs::vfs::File::create(path).unwrap()), ifd).unwrap();
 }
 
 
@@ -294,8 +294,8 @@ fn batch_names() -> Vec<String> {
 fn batch_templates() -> &'static PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("graineo-hdr-stress-{}", std::process::id())).join("template-batch");
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-hdr-stress-{}", sysdirs::process::id())).join("template-batch");
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         for (i, name) in batch_names().iter().enumerate() {
             let ev = (i % 3) as f64 * 2.0 - 2.0;
             tiny_dng(&dir.join(name), 2f64.powf(ev), 0.01 * 2f64.powf(ev), 100 + 300 * (i / 3) as u32 + (i % 3) as u32, 50 + i as u64);
@@ -312,8 +312,8 @@ fn frame_paths(dir: &Path) -> Vec<PathBuf> {
 fn templates() -> &'static PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("graineo-hdr-stress-{}", std::process::id())).join("template");
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-hdr-stress-{}", sysdirs::process::id())).join("template");
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         for (i, p) in frame_paths(&dir).iter().enumerate() {
             let ev = i as f64 - 3.0;
             tiny_dng(p, 2f64.powf(ev), 0.01 * 2f64.powf(ev), 10 + i as u32, i as u64 + 1);
@@ -332,9 +332,9 @@ impl Lab {
     fn open(verbose: bool, from: &Path, names: &[String]) -> Lab {
         let n = FOLDER.fetch_add(1, Ordering::SeqCst);
         let dir = templates().parent().unwrap().join(format!("q{n}"));
-        std::fs::create_dir_all(&dir).unwrap();
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         for name in names {
-            std::fs::copy(from.join(name), dir.join(name)).unwrap();
+            sysdirs::vfs::copy(from.join(name), dir.join(name)).unwrap();
         }
         let frames = {
             let db = Db::open(&library::db_path()).unwrap();
@@ -391,11 +391,11 @@ impl Lab {
 
     /// Frames until nothing moves any more (jobs waiting at a point stay there).
     fn settle(&mut self) {
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let mut quiet = 0;
         // jobs that run but wait for a lock a stopped job holds never get further: no progress for a while counts as quiet
         let mut last = (crate::hdr_ui::gate::jobs(), rawdev::merged::generation());
-        let mut since = std::time::Instant::now();
+        let mut since = sysdirs::clock::Instant::now();
         while quiet < 3 {
             self.frame();
             if self.busy() {
@@ -404,13 +404,13 @@ impl Lab {
                 let only_jobs = !self.a.lib.db_writer.busy() && !self.a.lib.loader.busy() && self.a.loading.is_none() && !rawdev::merged::cache_busy() && crate::hdr_live::test_waiting() == 0;
                 if now != last || !only_jobs {
                     last = now;
-                    since = std::time::Instant::now();
+                    since = sysdirs::clock::Instant::now();
                 } else if since.elapsed() > std::time::Duration::from_millis(250) && !now.0.iter().all(|j| j.at.is_none()) {
                     // (only a job held at a point can hold what the others wait for; while every job runs, a long
                     // pause is the machine being busy – under load a thread can wait for its core longer than that)
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(1));
+                sysdirs::thread::sleep(std::time::Duration::from_millis(1));
             } else {
                 quiet += 1;
             }
@@ -443,7 +443,7 @@ impl Lab {
     fn recipe(&self) -> Option<(library::merge::Recipe, String)> {
         let db = self.db();
         let r = library::merge::recipe(&db.conn, self.hdr?)?;
-        let key = r.cache_key(&db.conn);
+        let key = library::merge::cache_key(&r, &db.conn);
         Some((r, key))
     }
 
@@ -454,7 +454,7 @@ impl Lab {
     }
 
     fn shown_hdr(&self) -> bool {
-        self.a.shown_merged().is_some_and(|(_, d)| d.merged.as_ref().is_some_and(|m| Some(m.source.file) == self.hdr))
+        self.a.shown_merged().is_some_and(|(_, m)| Some(m.source.file) == self.hdr)
     }
 
     fn click(&mut self, what: &str, arg: Option<usize>) {
@@ -591,7 +591,7 @@ impl Lab {
                     return;
                 }
                 let p = &self.frames[k].2;
-                if std::fs::rename(p, p.with_extension("away")).is_ok() {
+                if sysdirs::vfs::rename(p, p.with_extension("away")).is_ok() {
                     self.gone.push(k);
                     if self.hdr.is_some_and(|f| !gate::jobs().iter().filter(|j| j.file == f).collect::<Vec<_>>().is_empty()) {
                         // a job that reads the frames now fails: creating → the photo goes, a change → out of date
@@ -603,15 +603,15 @@ impl Lab {
             Act::SourceBack => {
                 for k in std::mem::take(&mut self.gone) {
                     let p = &self.frames[k].2;
-                    let _ = std::fs::rename(p.with_extension("away"), p);
+                    let _ = sysdirs::vfs::rename(p.with_extension("away"), p);
                 }
                 for k in std::mem::take(&mut self.broken) {
-                    let _ = std::fs::copy(&frame_paths(templates())[k], &self.frames[k].2);
+                    let _ = sysdirs::vfs::copy(&frame_paths(templates())[k], &self.frames[k].2);
                 }
             }
             Act::SourceBroken(k) => {
                 let k = k % 7;
-                if !self.gone.contains(&k) && !self.broken.contains(&k) && std::fs::write(&self.frames[k].2, b"not a raw file").is_ok() {
+                if !self.gone.contains(&k) && !self.broken.contains(&k) && sysdirs::vfs::write(&self.frames[k].2, b"not a raw file").is_ok() {
                     self.broken.push(k);
                     self.ever_broken = true;
                     if self.hdr.is_some_and(crate::hdr_ui::job_alive) {
@@ -711,10 +711,10 @@ impl Lab {
     fn before_the_end(&mut self) {
         self.a.save_current();
         library::store::flush(std::time::Duration::from_secs(10));
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         while self.a.lib.db_writer.busy() && t.elapsed() < std::time::Duration::from_secs(10) {
             self.frame();
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(1));
         }
         self.killed_unfinished = library::merge::unfinished(&self.db().conn).iter().map(|u| u.file).collect();
         if let Some(f) = self.hdr {
@@ -728,7 +728,7 @@ impl Lab {
     /// Does the merged photo `file` have a result that can be shown (the preview of its stored recipe is in the cache)?
     fn has_result(&self, file: i64) -> bool {
         let db = self.db();
-        library::merge::recipe(&db.conn, file).is_some_and(|r| rawdev::merged::preview_cached(&r.cache_key(&db.conn)))
+        library::merge::recipe(&db.conn, file).is_some_and(|r| rawdev::merged::preview_cached(&library::merge::cache_key(&r, &db.conn)))
     }
 
     fn has_work(&self, file: i64) -> bool {
@@ -742,9 +742,9 @@ impl Lab {
         self.before_the_end();
         crate::hdr_ui::test_end_session();
         gate::set(false);
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         while (!gate::jobs().is_empty() || gate::busy() > 0 || !rawdev::merged::jobs().is_empty() || rawdev::merged::cache_busy()) && t.elapsed() < std::time::Duration::from_secs(20) {
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(1));
         }
         if t.elapsed() >= std::time::Duration::from_secs(20) {
             self.note("quit: jobs did not end".into());
@@ -802,7 +802,7 @@ impl Lab {
     fn finish_jobs(&mut self) {
         use crate::hdr_ui::gate;
         gate::set(false);
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         loop {
             self.settle();
             if gate::jobs().is_empty() && rawdev::merged::jobs().is_empty() && !self.busy() {
@@ -1027,9 +1027,9 @@ impl Lab {
         // (the tile of a job arrives beside the job: it may be stored a moment before the job's files are – seed
         // 96200251, where the picture stored was the one of the job's own result)
         if !self.had_result && library::preview::has_any_developed(file) {
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             while !rawdev::merged::has_cached(file) && t.elapsed() < std::time::Duration::from_secs(1) {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                sysdirs::thread::sleep(std::time::Duration::from_millis(10));
             }
             self.had_result |= rawdev::merged::has_cached(file);
         }
@@ -1110,8 +1110,7 @@ impl Lab {
             return Ok(());
         }
         let Some(info) = self.a.merge_info() else { return Err("the merged photo is shown, the tool does not know it".into()) };
-        let (_, doc) = self.a.shown_merged().unwrap();
-        let m = doc.merged.clone().unwrap();
+        let m = self.a.shown_merged().unwrap().1.clone();
         if info.sources.len() != m.source.sources.len() {
             return Err("list of the tool and photo shown differ".into());
         }
@@ -1233,19 +1232,19 @@ impl Lab {
         let want = rawdev::merged::read_preview(&fresh.key).ok_or("fresh merge not readable")?;
         let want_full = rawdev::merged::read_full(&fresh.key).ok_or("fresh merge not readable")?;
         while rawdev::merged::cache_busy() {
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(1));
         }
         rawdev::merged::forget_file(fresh.file);
         let differs = |a: &[[f32; 3]], b: &[[f32; 3]]| a.len() != b.len() || pixels_differ(a, b);
         if self.verbose {
             let maxd = |a: &[[f32; 3]], b: &[[f32; 3]]| a.iter().zip(b).map(|(x, y)| (0..3).map(|c| (x[c] - y[c]).abs()).fold(0f32, f32::max)).fold(0f32, f32::max);
             let cached = rawdev::merged::read_preview(&key);
-            let shown = self.a.shown_merged().map(|(_, d)| (d.merged.as_ref().map(|m| m.source.key.clone()), maxd(&d.preview.px, &want.px), d.preview.px.len()));
+            let shown = self.a.test_shown_merged_doc().map(|(_, d)| (d.merged.as_ref().map(|m| m.source.key.clone()), maxd(&d.preview.px, &want.px), d.preview.px.len()));
             eprintln!("      oracle: key {key} cache-vs-fresh {:?} shown-vs-fresh {:?} fresh len {} sources {:?}", cached.map(|c| maxd(&c.px, &want.px)), shown, want.px.len(), recipe.sources.iter().map(|s| s.file).collect::<Vec<_>>());
         }
         let stale_or_gone = self.a.merge_info().is_none_or(|i| i.stale || i.pending) || self.interrupted;
         if self.shown_hdr() && !stale_or_gone {
-            let (_, doc) = self.a.shown_merged().unwrap();
+            let (_, doc) = self.a.test_shown_merged_doc().unwrap();
             if doc.merged.as_ref().is_some_and(|m| m.source.key == key) && differs(&doc.preview.px, &want.px) {
                 let maxd = doc.preview.px.iter().zip(&want.px).map(|(x, y)| (0..3).map(|c| (x[c] - y[c]).abs()).fold(0f32, f32::max)).fold(0f32, f32::max);
                 let cache = rawdev::merged::read_preview(&key).map(|c| c.px.iter().zip(&want.px).map(|(x, y)| (0..3).map(|c| (x[c] - y[c]).abs()).fold(0f32, f32::max)).fold(0f32, f32::max));
@@ -1274,14 +1273,14 @@ impl Lab {
         self.step(905, Act::Wait(2))?;
         self.step(906, Act::Wait(7))?;
         // (the cache is tidied beside the app: a moment for it on a busy computer)
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         while t.elapsed() < std::time::Duration::from_secs(5) {
             let (results, bases) = cache_keys(file);
             if !(results.iter().any(|k| *k != key) || results.len() > 1 || bases.len() > 1) {
                 break;
             }
             self.frame();
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(20));
         }
         let (results, bases) = cache_keys(file);
         if results.iter().any(|k| *k != key) || results.len() > 1 || bases.len() > 1 {
@@ -1294,10 +1293,10 @@ impl Lab {
     fn close(mut self) {
         crate::hdr_ui::gate::set(false);
         self.act(Act::SourceBack);
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         while (!crate::hdr_ui::gate::jobs().is_empty() || crate::hdr_ui::gate::busy() > 0) && t.elapsed() < std::time::Duration::from_secs(20) {
             self.frame();
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(2));
         }
         rawdev::merged::set_live(None);
         library::store::flush(std::time::Duration::from_secs(10));
@@ -1311,7 +1310,7 @@ impl Lab {
         if let Ok(root) = db.conn.query_row("SELECT id FROM root_folder WHERE path = ?1", [format!("{}/", dir.display())], |r| r.get::<_, i64>(0)) {
             let _ = library::manage::remove_folder(&db, root, "");
         }
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
     }
 }
 
@@ -1327,7 +1326,7 @@ fn pixels_differ(a: &[[f32; 3]], b: &[[f32; 3]]) -> bool {
 fn cache_keys(file: i64) -> (Vec<String>, Vec<String>) {
     let prefix = library::merge::key_prefix(file);
     let (mut results, mut bases) = (Vec::new(), Vec::new());
-    for e in std::fs::read_dir(rawdev::merged::cache_dir()).into_iter().flatten().flatten() {
+    for e in sysdirs::vfs::read_dir(rawdev::merged::cache_dir()).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         if !name.starts_with(&prefix) || name.len() < prefix.len() + 16 || name.ends_with(".tmp") {
             continue;
@@ -1353,7 +1352,7 @@ fn new_session() {
     super::test_new_session();
     rawdev::merged::set_live(None);
     while rawdev::merged::cache_busy() {
-        std::thread::sleep(std::time::Duration::from_millis(1));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 
@@ -1426,7 +1425,7 @@ fn shorten(acts: &[Act], why: &str) -> Vec<Act> {
 }
 
 fn with_lab_lock<T>(f: impl FnOnce() -> T) -> T {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     crate::hdr_ui::clock::set_virtual(true);
     let r = f();
@@ -1445,11 +1444,11 @@ fn random_sequences_keep_the_states_together() {
     let one: Option<u64> = std::env::var("GRAINEO_HDR_STRESS_SEED").ok().and_then(|s| s.parse().ok());
     with_lab_lock(|| {
         let seeds: Vec<u64> = one.map_or_else(|| (first..first + count).collect(), |s| vec![s]);
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let mut failures = Vec::new();
         for seed in &seeds {
             let acts = sequence(*seed, steps);
-            let t1 = std::time::Instant::now();
+            let t1 = sysdirs::clock::Instant::now();
             let r = run(&acts, one.is_some());
             if std::env::var_os("GRAINEO_HDR_STRESS_TIMES").is_some() {
                 eprintln!("seed {seed}: {:.2} s", t1.elapsed().as_secs_f32());
@@ -2132,7 +2131,7 @@ impl Batch {
             }
             if let Some(j) = computing.iter().find(|j| Some(&j.file) == files.get(c)).filter(|_| files.len() > 1) {
                 let want = format!("{} von {}", c + 1, files.len());
-                if !crate::hdr_ui::activities().iter().any(|a| a.contains(&want)) {
+                if !crate::hdr_ui::activities().iter().any(|a| a.0.contains(&want)) {
                     return Err(format!("the title bar does not say \"Reihe {want}\" for the merge of {}: {:?}", j.file, crate::hdr_ui::activities()));
                 }
             }
@@ -2241,7 +2240,7 @@ impl Batch {
             compared = true;
             let db = self.lab.db();
             let Some(recipe) = library::merge::recipe(&db.conn, file) else { continue };
-            let key = recipe.cache_key(&db.conn);
+            let key = library::merge::cache_key(&recipe, &db.conn);
             drop(db);
             let settings = rawdev::merged::parse_settings(&recipe.settings).map_err(|e| e.to_string())?;
             let sources: Vec<PathBuf> = recipe.sources.iter().map(|s| self.lab.frames.iter().find(|f| f.0 == s.file).unwrap().2.clone()).collect();
@@ -2250,7 +2249,7 @@ impl Batch {
             rawdev::merged::compute(&fresh, &cancel, &|_, _| {}, &mut |_, _| {})?;
             let want = rawdev::merged::read_preview(&fresh.key).ok_or("fresh merge not readable")?;
             while rawdev::merged::cache_busy() {
-                std::thread::sleep(std::time::Duration::from_millis(1));
+                sysdirs::thread::sleep(std::time::Duration::from_millis(1));
             }
             rawdev::merged::forget_file(fresh.file);
             let differs = |a: &[[f32; 3]], b: &[[f32; 3]]| a.len() != b.len() || pixels_differ(a, b);
@@ -2349,7 +2348,7 @@ fn random_batch_sequences_keep_the_states_together() {
     let one: Option<u64> = std::env::var("GRAINEO_HDR_STRESS_BATCH_SEED").ok().and_then(|s| s.parse().ok());
     with_lab_lock(|| {
         let seeds: Vec<u64> = one.map_or_else(|| (first..first + count).collect(), |s| vec![s]);
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let mut failures = Vec::new();
         for seed in &seeds {
             let acts = bsequence(*seed, steps);
@@ -2531,9 +2530,9 @@ fn a_waiting_job_leaves_at_once_when_cancelled() {
     let held = crate::hdr_ui::turn::take(4_713_001, &flag).expect("free");
     let cancel = Arc::new(AtomicBool::new(false));
     let c2 = cancel.clone();
-    let t = std::thread::spawn(move || crate::hdr_ui::turn::take(4_713_002, &c2).is_some());
+    let t = sysdirs::thread::spawn(move || crate::hdr_ui::turn::take(4_713_002, &c2).is_some());
     while !crate::hdr_ui::turn::queue().contains(&4_713_002) {
-        std::thread::sleep(std::time::Duration::from_millis(1));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(1));
     }
     assert!(rawdev::merged::busy_files().contains(&4_713_002), "a waiting job counts as busy (cache files are not removed under it)");
     cancel.store(true, Ordering::SeqCst);
@@ -2545,21 +2544,21 @@ fn a_waiting_job_leaves_at_once_when_cancelled() {
     let mut threads = Vec::new();
     for k in 0..3i64 {
         let o = order.clone();
-        threads.push(std::thread::spawn(move || {
+        threads.push(sysdirs::thread::spawn(move || {
             let f = AtomicBool::new(false);
             let turn = crate::hdr_ui::turn::take(4_713_010 + k, &f);
             o.lock().unwrap().push(k);
             drop(turn);
         }));
         while crate::hdr_ui::turn::queue().len() < k as usize + 1 {
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
     drop(held);
     threads.into_iter().for_each(|t| t.join().unwrap());
     assert_eq!(*order.lock().unwrap(), vec![0, 1, 2]);
     // a panic while holding the turn frees it
-    let _ = std::thread::spawn(|| {
+    let _ = sysdirs::thread::spawn(|| {
         let f = AtomicBool::new(false);
         let _turn = crate::hdr_ui::turn::take(4_713_020, &f);
         panic!("test");
@@ -2777,7 +2776,7 @@ fn a_damaged_result_is_computed_again() {
     use Act::*;
     passes_then(&[Create(0b0011100), JobsFinish, Wait(70), Photo(0), Wait(7)], &|lab| {
         let (path, key) = (lab.hdr_path.clone().ok_or("no merged photo")?, lab.recipe().ok_or("no recipe")?.1);
-        std::fs::write(rawdev::merged::full_result_path(&key), b"damaged").map_err(|e| e.to_string())?;
+        sysdirs::vfs::write(rawdev::merged::full_result_path(&key), b"damaged").map_err(|e| e.to_string())?;
         if rawdev::merged::read_full(&key).is_some() {
             return Err("the damaged file reads".into());
         }

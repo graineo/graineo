@@ -57,7 +57,7 @@ struct Entry {
     prepared_bytes: AtomicUsize,
     tiles: Mutex<Option<x3f_core::SppTileCache>>,
     /// the finished preparation (for its copy on the card), when it was used last and whether by work ahead
-    used: Mutex<Option<(std::sync::Weak<Prepared>, std::time::Instant, bool)>>,
+    used: Mutex<Option<(std::sync::Weak<Prepared>, sysdirs::clock::Instant, bool)>>,
 }
 
 impl Entry {
@@ -72,7 +72,7 @@ fn cache() -> &'static Mutex<Vec<Arc<Entry>>> {
 }
 
 fn canonical(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    sysdirs::vfs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// The cache entry of a photo for this way of computing (created if missing), now the most recently used.
@@ -276,7 +276,7 @@ pub fn prepared(path: &Path, reader: &mut x3f_core::Reader, engine: crate::spp::
         let mut ran = false;
         let r = e.slot.get_or_compute(|| {
             ran = true;
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let from_session = load_raw(reader, &file)?;
             let t_raw = t.elapsed();
             let source = reader.spp_source(engine, Some(crate::merrill_highlights::hook), cancel).map_err(|err| err.to_string())?;
@@ -289,7 +289,7 @@ pub fn prepared(path: &Path, reader: &mut x3f_core::Reader, engine: crate::spp::
         });
         match r {
             Ok(prepared) => {
-                *e.used.lock().unwrap_or_else(|e| e.into_inner()) = Some((Arc::downgrade(&prepared), std::time::Instant::now(), pools::card::ahead()));
+                *e.used.lock().unwrap_or_else(|e| e.into_inner()) = Some((Arc::downgrade(&prepared), sysdirs::clock::Instant::now(), pools::card::ahead()));
                 CardOwner::register();
                 trim(&mut cache().lock().unwrap_or_else(|e| e.into_inner()));
                 return Ok(Kept { prepared, computed: ran, entry: e });

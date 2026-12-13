@@ -3,7 +3,7 @@
 //! waits for its submit before the span ends.
 
 use std::sync::OnceLock;
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 /// Is the stage timing on (read once)?
 pub fn enabled() -> bool {
@@ -14,7 +14,7 @@ pub fn enabled() -> bool {
 /// Wall clock in ms (modulo 10^8), the clock of the app's trace log (`GRAINEO_LOG`), so GPU waits and app events
 /// line up in one log.
 pub fn stamp() -> u128 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() % 100_000_000)
+    sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() % 100_000_000)
 }
 
 /// Measures one stage while it lives (nothing when the timing is off).

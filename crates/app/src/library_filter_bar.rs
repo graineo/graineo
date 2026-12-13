@@ -183,7 +183,9 @@ impl LibraryView {
         let reset_w = if !chips.is_empty() || self.filtering() { 2.0 + lr::ICON_BUTTON } else { 0.0 };
         let (with_play, without) = (8.0 + fw + 8.0 + reset_w + 2.0 + lr::ICON_BUTTON + PLAY_W + 6.0 + VIEW_W, 8.0 + fw + 8.0 + reset_w + VIEW_W);
         let show_play = width - with_play >= SEARCH_MIN.min(cap);
-        let search_w = if show_play { cap.min(width - with_play) } else { cap.min(width - without).max(SEARCH_MIN / 2.0) };
+        // at the narrowest (a large UI size with both panels open) the field shrinks to its magnifier, never under the
+        // view switch (⌘F still opens it)
+        let search_w = if show_play { cap.min(width - with_play) } else { cap.min(width - without).max(CTRL_H) };
         // search field
         let search = at(row1.left(), search_w);
         self.search_field(&mut child(ui, search), id, search.width());
@@ -233,8 +235,9 @@ impl LibraryView {
         let region = egui::Rect::from_min_max(egui::pos2(chips_left, cy - CHIP_H / 2.0), egui::pos2(chips_right.max(chips_left), cy + CHIP_H / 2.0));
         self.row1_chips(ui, region, &chips, id);
         // ⇧F (and the button): row 2 with the metadata columns below it
-        // empty library: nothing to filter, only the search and the FILTER button
-        if self.columns_open && !self.library_is_empty() {
+        // empty library: nothing to filter, only the search and the FILTER button; the metadata columns come from the
+        // catalogue: without it (`library::db::CATALOG`) no row 2
+        if self.columns_open && library::db::CATALOG && !self.library_is_empty() {
             self.quick_row(ui, width);
             self.best_line(ui, width);
             self.facets_panel(ui);
@@ -290,10 +293,15 @@ impl LibraryView {
         ui.painter().circle_stroke(loupe, 4.0, lf);
         ui.painter().line_segment([loupe + egui::vec2(3.0, 3.0), loupe + egui::vec2(6.5, 6.5)], lf);
         // "?" right-aligned inside the field: syntax and suggestions explained in a card
+        // (a field shrunk to its magnifier in a very narrow bar keeps only the magnifier and the text: no "?", no ×)
+        let narrow = field_w < 84.0;
         let help = egui::Rect::from_center_size(egui::pos2(frame.right() - 4.0 - 8.0, frame.center().y), egui::vec2(16.0, 16.0));
-        let mut help_ui = ui.new_child(egui::UiBuilder::new().max_rect(help).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        crate::help::info(&mut help_ui, "suche", "Suche", &crate::help::SEARCH);
-        let input = egui::Rect::from_min_max(frame.min + egui::vec2(24.0, 2.0), frame.max - egui::vec2(if empty { 24.0 } else { 42.0 }, 2.0));
+        if !narrow {
+            let mut help_ui = ui.new_child(egui::UiBuilder::new().max_rect(help).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            crate::help::info(&mut help_ui, "suche", "Suche", &crate::help::SEARCH);
+        }
+        let right_pad = if narrow { 2.0 } else if empty { 24.0 } else { 42.0 };
+        let input = egui::Rect::from_min_max(frame.min + egui::vec2(24.0, 2.0), egui::pos2((frame.max.x - right_pad).max(frame.min.x + 26.0), frame.max.y - 2.0));
         let r = ui.put(
             input,
             egui::TextEdit::singleline(&mut self.filter.text)
@@ -315,7 +323,7 @@ impl LibraryView {
             search_motion::busy_strip(ui.painter(), frame, ui.input(|i| i.time));
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
         }
-        if !empty {
+        if !empty && !narrow {
             let cross = egui::Rect::from_center_size(egui::pos2(help.left() - 11.0, frame.center().y), egui::vec2(18.0, 18.0));
             let resp = ui.interact(cross, id.with("leeren"), egui::Sense::click());
             lr::paint_icon(ui.painter(), egui::Rect::from_center_size(cross.center(), egui::vec2(11.0, 11.0)), lr::Icon::X, if resp.hovered() { lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
@@ -521,9 +529,7 @@ impl LibraryView {
                 shown = format!("{}…", shown.chars().take(n.saturating_sub(2)).collect::<String>().trim_end());
             }
             let resp = paint(ui, &mut x, &shown, None, true, ("quelle", 0), true);
-            if shown != text {
-                lr::hover_tip(ui, &resp, &text);
-            }
+            lr::truncated_tip(ui, &resp, &text, shown != text, None);
             if resp.clicked() {
                 self.leave_special_source();
             }
@@ -556,10 +562,12 @@ impl LibraryView {
         // searching inside a folder, collection or keyword: where the search runs, a click switches
         if !self.filter.text.trim().is_empty() && matches!(self.source, Source::Folder(..) | Source::Collection(_) | Source::Keyword(_)) {
             let name = self.source_name();
-            let short: String = if name.chars().count() > 18 { format!("{}…", name.chars().take(17).collect::<String>()) } else { name };
+            let shortened = self.search_in_source && name.chars().count() > 18;
+            let short: String = if name.chars().count() > 18 { format!("{}…", name.chars().take(17).collect::<String>()) } else { name.clone() };
             let text = if self.search_in_source { crate::menu::i18n::fill_names(crate::tr("Nur in „{a}“"), &[("a", &short)]) } else { crate::tr("Gesamte Bibliothek").to_string() };
             let r = paint(ui, &mut x, &text, None, false, ("wo", 0), false);
-            lr::hover_tip(ui, &r, if self.search_in_source { crate::tr("Sucht nur hier · Klick: in der gesamten Bibliothek suchen") } else { crate::tr("Sucht in der gesamten Bibliothek · Klick: nur hier suchen") });
+            let tip = if self.search_in_source { crate::tr("Sucht nur hier · Klick: in der gesamten Bibliothek suchen") } else { crate::tr("Sucht in der gesamten Bibliothek · Klick: nur hier suchen") };
+            lr::truncated_tip(ui, &r, &name, shortened, Some(tip));
             if r.clicked() {
                 self.search_in_source = !self.search_in_source;
                 self.refilter = true;
@@ -1241,7 +1249,7 @@ mod tests {
     /// 1.9.1 the release of that click counted as a click outside the new chooser and closed it in its first frame.
     #[test]
     fn more_field_entry_opens_the_chooser() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
         let ctx = egui::Context::default();
         lr::apply_theme(&ctx);
         let mut library = LibraryView::new(&ctx);
@@ -1295,7 +1303,7 @@ mod tests {
     /// from narrow to wide windows.
     #[test]
     fn quick_row_groups_do_not_overlap() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
         let ctx = egui::Context::default();
         lr::apply_theme(&ctx);
         let mut library = LibraryView::new(&ctx);

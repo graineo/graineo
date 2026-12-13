@@ -14,6 +14,7 @@
 use std::path::Path;
 
 use graineo_color::Space;
+#[cfg(not(target_arch = "wasm32"))]
 use libwebp_sys as sys;
 
 use crate::Rgb16;
@@ -23,10 +24,13 @@ pub const MAX_SIDE: usize = 16383;
 
 /// Lossless preset level (libwebp 0–9). Level 2 is ~3× faster than level 6 at 4–6 % larger files on 12–26 MP photos;
 /// levels 6–9 gain < 0.5 % for 2–8× the time, level 3 is ~2× faster at ±1 % size (bench below).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const LOSSLESS_LEVEL: i32 = 2;
 /// Lossy method (libwebp 0–6).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const LOSSY_METHOD: i32 = 4;
 /// Let libwebp use its helper thread: measured no gain for lossless or lossy (same bytes, same time), so off.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const THREADS: bool = false;
 
 /// Settings of a WebP file.
@@ -37,109 +41,123 @@ pub struct Params {
     pub lossless: bool,
 }
 
-/// Owns a `WebPPicture` and frees it on every path.
-struct Picture(sys::WebPPicture);
+/// The libwebp encoder (C); WebAssembly builds (probe of a browser version) have no C compiler for it.
+#[cfg(not(target_arch = "wasm32"))]
+mod libwebp_encoder {
+    use super::*;
 
-impl Drop for Picture {
-    fn drop(&mut self) {
-        // SAFETY: the picture was initialised by `WebPPictureInitInternal`; freeing an empty picture is allowed.
-        unsafe { sys::WebPPictureFree(&mut self.0) }
-    }
-}
+    /// Owns a `WebPPicture` and frees it on every path.
+    struct Picture(sys::WebPPicture);
 
-/// Owns a `WebPMemoryWriter` and frees its buffer.
-struct Writer(sys::WebPMemoryWriter);
-
-impl Drop for Writer {
-    fn drop(&mut self) {
-        // SAFETY: the writer was initialised by `WebPMemoryWriterInit`.
-        unsafe { sys::WebPMemoryWriterClear(&mut self.0) }
-    }
-}
-
-fn error_text(e: sys::WebPEncodingError) -> &'static str {
-    use sys::WebPEncodingError as E;
-    match e {
-        E::VP8_ENC_ERROR_OUT_OF_MEMORY | E::VP8_ENC_ERROR_BITSTREAM_OUT_OF_MEMORY => "out of memory",
-        E::VP8_ENC_ERROR_BAD_DIMENSION => "image too large (at most 16383 × 16383 pixels)",
-        E::VP8_ENC_ERROR_PARTITION0_OVERFLOW | E::VP8_ENC_ERROR_PARTITION_OVERFLOW => "partition overflow",
-        E::VP8_ENC_ERROR_FILE_TOO_BIG => "file too large (4 GB)",
-        _ => "encoder failed",
-    }
-}
-
-/// The bare bitstream (a plain RIFF file with one `VP8 ` or `VP8L` chunk) of `rgb` (8-bit RGB).
-fn encode_bitstream(rgb: &[u8], width: usize, height: usize, p: Params) -> std::io::Result<Vec<u8>> {
-    encode_bitstream_tuned(rgb, width, height, p, Tuning::DEFAULT)
-}
-
-/// Encoder effort: the lossless preset level (0–9), the lossy method (0–6) and whether libwebp may use a second thread.
-#[derive(Clone, Copy, Debug)]
-struct Tuning {
-    lossless_level: i32,
-    lossy_method: i32,
-    threads: bool,
-}
-
-impl Tuning {
-    const DEFAULT: Tuning = Tuning { lossless_level: LOSSLESS_LEVEL, lossy_method: LOSSY_METHOD, threads: THREADS };
-}
-
-fn encode_bitstream_tuned(rgb: &[u8], width: usize, height: usize, p: Params, t: Tuning) -> std::io::Result<Vec<u8>> {
-    let err = |t: &str| std::io::Error::other(format!("WebP: {t}"));
-    if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE || rgb.len() != width * height * 3 {
-        return Err(err("bad buffer size"));
-    }
-    // SAFETY: all libwebp structs are initialised by their init functions before use; `rgb` holds width × height × 3
-    // bytes (checked by the caller) and outlives the import, which copies it; the memory writer's buffer is copied
-    // out before the writer is dropped.
-    unsafe {
-        let mut config = std::mem::MaybeUninit::<sys::WebPConfig>::uninit();
-        if sys::WebPConfigInitInternal(config.as_mut_ptr(), sys::WebPPreset::WEBP_PRESET_DEFAULT, 75.0, sys::WEBP_ENCODER_ABI_VERSION as _) == 0 {
-            return Err(err("encoder version mismatch"));
+    impl Drop for Picture {
+        fn drop(&mut self) {
+            // SAFETY: the picture was initialised by `WebPPictureInitInternal`; freeing an empty picture is allowed.
+            unsafe { sys::WebPPictureFree(&mut self.0) }
         }
-        let mut config = config.assume_init();
-        if p.lossless {
-            if sys::WebPConfigLosslessPreset(&mut config, t.lossless_level) == 0 {
-                return Err(err("lossless preset"));
+    }
+
+    /// Owns a `WebPMemoryWriter` and frees its buffer.
+    struct Writer(sys::WebPMemoryWriter);
+
+    impl Drop for Writer {
+        fn drop(&mut self) {
+            // SAFETY: the writer was initialised by `WebPMemoryWriterInit`.
+            unsafe { sys::WebPMemoryWriterClear(&mut self.0) }
+        }
+    }
+
+    fn error_text(e: sys::WebPEncodingError) -> &'static str {
+        use sys::WebPEncodingError as E;
+        match e {
+            E::VP8_ENC_ERROR_OUT_OF_MEMORY | E::VP8_ENC_ERROR_BITSTREAM_OUT_OF_MEMORY => "out of memory",
+            E::VP8_ENC_ERROR_BAD_DIMENSION => "image too large (at most 16383 × 16383 pixels)",
+            E::VP8_ENC_ERROR_PARTITION0_OVERFLOW | E::VP8_ENC_ERROR_PARTITION_OVERFLOW => "partition overflow",
+            E::VP8_ENC_ERROR_FILE_TOO_BIG => "file too large (4 GB)",
+            _ => "encoder failed",
+        }
+    }
+
+    /// The bare bitstream (a plain RIFF file with one `VP8 ` or `VP8L` chunk) of `rgb` (8-bit RGB).
+    pub(super) fn encode_bitstream(rgb: &[u8], width: usize, height: usize, p: Params) -> std::io::Result<Vec<u8>> {
+        encode_bitstream_tuned(rgb, width, height, p, Tuning::DEFAULT)
+    }
+
+    /// Encoder effort: the lossless preset level (0–9), the lossy method (0–6) and whether libwebp may use a second thread.
+    #[derive(Clone, Copy, Debug)]
+    pub(super) struct Tuning {
+        pub(super) lossless_level: i32,
+        pub(super) lossy_method: i32,
+        pub(super) threads: bool,
+    }
+
+    impl Tuning {
+        const DEFAULT: Tuning = Tuning { lossless_level: LOSSLESS_LEVEL, lossy_method: LOSSY_METHOD, threads: THREADS };
+    }
+
+    pub(super) fn encode_bitstream_tuned(rgb: &[u8], width: usize, height: usize, p: Params, t: Tuning) -> std::io::Result<Vec<u8>> {
+        let err = |t: &str| std::io::Error::other(format!("WebP: {t}"));
+        if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE || rgb.len() != width * height * 3 {
+            return Err(err("bad buffer size"));
+        }
+        // SAFETY: all libwebp structs are initialised by their init functions before use; `rgb` holds width × height × 3
+        // bytes (checked by the caller) and outlives the import, which copies it; the memory writer's buffer is copied
+        // out before the writer is dropped.
+        unsafe {
+            let mut config = std::mem::MaybeUninit::<sys::WebPConfig>::uninit();
+            if sys::WebPConfigInitInternal(config.as_mut_ptr(), sys::WebPPreset::WEBP_PRESET_DEFAULT, 75.0, sys::WEBP_ENCODER_ABI_VERSION as _) == 0 {
+                return Err(err("encoder version mismatch"));
             }
-            // keep the RGB values exactly (no near-lossless preprocessing)
-            config.exact = 1;
-        } else {
-            config.quality = p.quality.clamp(1, 100) as f32;
-            config.method = t.lossy_method;
-            config.use_sharp_yuv = 1;
+            let mut config = config.assume_init();
+            if p.lossless {
+                if sys::WebPConfigLosslessPreset(&mut config, t.lossless_level) == 0 {
+                    return Err(err("lossless preset"));
+                }
+                // keep the RGB values exactly (no near-lossless preprocessing)
+                config.exact = 1;
+            } else {
+                config.quality = p.quality.clamp(1, 100) as f32;
+                config.method = t.lossy_method;
+                config.use_sharp_yuv = 1;
+            }
+            config.thread_level = t.threads as _;
+            if sys::WebPValidateConfig(&config) == 0 {
+                return Err(err("invalid settings"));
+            }
+            let mut pic = std::mem::MaybeUninit::<sys::WebPPicture>::uninit();
+            if sys::WebPPictureInitInternal(pic.as_mut_ptr(), sys::WEBP_ENCODER_ABI_VERSION as _) == 0 {
+                return Err(err("encoder version mismatch"));
+            }
+            let mut pic = Picture(pic.assume_init());
+            // ARGB input for both modes: libwebp applies `use_sharp_yuv` only when it converts ARGB to YUV itself
+            // (with YUV input the setting was silently ignored, measured: same bytes with and without it)
+            pic.0.use_argb = 1;
+            pic.0.width = width as _;
+            pic.0.height = height as _;
+            let mut writer = std::mem::MaybeUninit::<sys::WebPMemoryWriter>::uninit();
+            sys::WebPMemoryWriterInit(writer.as_mut_ptr());
+            let mut writer = Writer(writer.assume_init());
+            pic.0.writer = Some(sys::WebPMemoryWrite);
+            pic.0.custom_ptr = (&mut writer.0 as *mut sys::WebPMemoryWriter).cast();
+            if sys::WebPPictureImportRGB(&mut pic.0, rgb.as_ptr(), (width * 3) as _) == 0 {
+                return Err(err(error_text(pic.0.error_code)));
+            }
+            if sys::WebPEncode(&config, &mut pic.0) == 0 {
+                return Err(err(error_text(pic.0.error_code)));
+            }
+            if writer.0.mem.is_null() || writer.0.size == 0 {
+                return Err(err("empty output"));
+            }
+            Ok(std::slice::from_raw_parts(writer.0.mem, writer.0.size).to_vec())
         }
-        config.thread_level = t.threads as _;
-        if sys::WebPValidateConfig(&config) == 0 {
-            return Err(err("invalid settings"));
-        }
-        let mut pic = std::mem::MaybeUninit::<sys::WebPPicture>::uninit();
-        if sys::WebPPictureInitInternal(pic.as_mut_ptr(), sys::WEBP_ENCODER_ABI_VERSION as _) == 0 {
-            return Err(err("encoder version mismatch"));
-        }
-        let mut pic = Picture(pic.assume_init());
-        // ARGB input for both modes: libwebp applies `use_sharp_yuv` only when it converts ARGB to YUV itself
-        // (with YUV input the setting was silently ignored, measured: same bytes with and without it)
-        pic.0.use_argb = 1;
-        pic.0.width = width as _;
-        pic.0.height = height as _;
-        let mut writer = std::mem::MaybeUninit::<sys::WebPMemoryWriter>::uninit();
-        sys::WebPMemoryWriterInit(writer.as_mut_ptr());
-        let mut writer = Writer(writer.assume_init());
-        pic.0.writer = Some(sys::WebPMemoryWrite);
-        pic.0.custom_ptr = (&mut writer.0 as *mut sys::WebPMemoryWriter).cast();
-        if sys::WebPPictureImportRGB(&mut pic.0, rgb.as_ptr(), (width * 3) as _) == 0 {
-            return Err(err(error_text(pic.0.error_code)));
-        }
-        if sys::WebPEncode(&config, &mut pic.0) == 0 {
-            return Err(err(error_text(pic.0.error_code)));
-        }
-        if writer.0.mem.is_null() || writer.0.size == 0 {
-            return Err(err("empty output"));
-        }
-        Ok(std::slice::from_raw_parts(writer.0.mem, writer.0.size).to_vec())
     }
+}
+#[cfg(not(target_arch = "wasm32"))]
+use libwebp_encoder::*;
+
+/// WebAssembly: no WebP export yet (libwebp is C).
+#[cfg(target_arch = "wasm32")]
+fn encode_bitstream(_rgb: &[u8], _width: usize, _height: usize, _p: Params) -> std::io::Result<Vec<u8>> {
+    Err(std::io::Error::other("WebP: not available in this build"))
 }
 
 /// One RIFF chunk: FourCC, little-endian size, body, padding to an even length.
@@ -214,7 +232,7 @@ pub fn encode(img: &Rgb16, space: Space, p: Params) -> std::io::Result<Vec<u8>> 
 /// Writes `img` (samples in `space`) as a WebP file.
 pub fn write(img: &Rgb16, path: &Path, space: Space, p: Params) -> std::io::Result<()> {
     let bytes = encode(img, space, p)?;
-    let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut file = std::io::BufWriter::new(sysdirs::vfs::File::create(path)?);
     std::io::Write::write_all(&mut file, &bytes)?;
     crate::export::finish_file(file)
 }
@@ -307,7 +325,7 @@ mod tests {
             let rgb = img.into_raw();
             println!("{path} {w}x{h}");
             let run = |p: Params, t: Tuning| {
-                let start = std::time::Instant::now();
+                let start = sysdirs::clock::Instant::now();
                 let bytes = encode_bitstream_tuned(&rgb, w, h, p, t).unwrap();
                 (start.elapsed().as_secs_f64(), bytes)
             };

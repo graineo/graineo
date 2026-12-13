@@ -27,7 +27,8 @@
 
 use std::cell::Cell;
 use std::sync::{Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use crate::Intent;
 
@@ -67,6 +68,21 @@ thread_local! {
     /// the outermost turn of this thread: its purpose, its name, and whether it holds the card (`false` after a wait
     /// for the card ran out while yielding)
     static OUTER: Cell<Option<(Purpose, &'static str, bool)>> = const { Cell::new(None) };
+    /// since when this thread holds the card without a break (measurement: `gpu timing: turn … held …`)
+    static HELD_SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// A hold of the card this long is written to stderr with `GRAINEO_GPU_TIMING=1` (who keeps others waiting).
+const LOG_HOLD: Duration = Duration::from_millis(250);
+
+/// With `GRAINEO_GPU_TIMING=1`: a long hold of the card that ends now (release or yield).
+fn log_hold(what: &str, p: Purpose) {
+    if let Some(since) = HELD_SINCE.with(|h| h.take()) {
+        let held = since.elapsed();
+        if held >= LOG_HOLD && crate::gpu_timing::enabled() {
+            eprintln!("[{}] gpu timing: turn {what} {p:?} held {:.1} ms (thread {})", crate::gpu_timing::stamp(), held.as_secs_f64() * 1e3, std::thread::current().name().unwrap_or("?"));
+        }
+    }
 }
 
 /// The purpose of this thread's GPU jobs.
@@ -200,6 +216,7 @@ pub fn turn_as(p: Purpose, what: &'static str) -> Option<Turn> {
         return None;
     }
     HELD.with(|h| h.set(1));
+    HELD_SINCE.with(|h| h.set(Some(Instant::now())));
     crate::compute_path::note_card(p);
     OUTER.with(|o| o.set(Some((p, what, true))));
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((what, p));
@@ -254,8 +271,13 @@ pub fn between_slices() -> Result<(), String> {
     }
     let t = Instant::now();
     lock(card()).yielded += 1;
+    log_hold(what, p);
     release();
-    if !acquire(p, PATIENCE) {
+    let got = acquire(p, PATIENCE);
+    if got {
+        HELD_SINCE.with(|h| h.set(Some(Instant::now())));
+    }
+    if !got {
         // the higher job hangs: go on without the turn (the queue itself is shared safely)
         eprintln!("gpu: {what} did not get the card back within {} s", PATIENCE.as_secs());
         OUTER.with(|o| o.set(Some((p, what, false))));
@@ -268,7 +290,8 @@ impl Drop for Turn {
     fn drop(&mut self) {
         if self.outer {
             HELD.with(|h| h.set(0));
-            if let Some((_, _, true)) = OUTER.with(|o| o.take()) {
+            if let Some((p, what, true)) = OUTER.with(|o| o.take()) {
+                log_hold(what, p);
                 release();
             }
             report_memory();
@@ -289,6 +312,11 @@ fn report_memory() {
 pub fn stats() -> (u64, u64) {
     let s = lock(card());
     (s.granted, s.yielded)
+}
+
+/// Does this thread hold the card's turn right now?
+pub fn held_here() -> bool {
+    HELD.with(Cell::get) > 0
 }
 
 /// Waiting jobs per purpose (index = `Purpose as usize`) and whether the card is held.

@@ -25,7 +25,7 @@ struct Scan {
     generation: u64,
     /// number of photos in the list when the search started
     rows: usize,
-    at: Option<std::time::Instant>,
+    at: Option<sysdirs::clock::Instant>,
 }
 
 #[derive(Default)]
@@ -35,7 +35,7 @@ struct RunState {
     total: usize,
     outcome: Option<Outcome>,
     /// start of the run (for "running for … · about … left")
-    started: Option<std::time::Instant>,
+    started: Option<sysdirs::clock::Instant>,
 }
 
 enum Ask {
@@ -285,7 +285,7 @@ impl LibraryView {
         }
         let scan = self.pairs.scan.clone();
         let ctx = ctx.clone();
-        crate::threads::spawn(crate::threads::Lane::Back, move || {
+        engine::threads::spawn(engine::threads::Lane::Back, move || {
             let r = Db::read_only(&library::db_path()).map_err(|e| e.to_string()).and_then(|db| pairs::find(&db));
             let mut s = scan.lock().unwrap();
             match r {
@@ -298,7 +298,7 @@ impl LibraryView {
             }
             s.running = false;
             s.generation += 1;
-            s.at = Some(std::time::Instant::now());
+            s.at = Some(sysdirs::clock::Instant::now());
             ctx.request_repaint();
         });
     }
@@ -321,7 +321,7 @@ impl LibraryView {
         }
         // test aid: GRAINEO_PAIRS=open|confirm|review opens the view (and the question) after the first search
         if !self.pairs.test_done && at.is_some() {
-            if let Ok(v) = crate::env::var("GRAINEO_PAIRS") {
+            if let Ok(v) = engine::env::var("GRAINEO_PAIRS") {
                 self.pairs.test_done = true;
                 crate::people_ui::close();
                 self.pairs.open = true;
@@ -846,7 +846,7 @@ impl LibraryView {
                         let running = dialog::Running { since: started.map(|t| t.elapsed()).unwrap_or_default(), fraction: f, ..Default::default() };
                         ui.label(egui::RichText::new(running.timing()).small().color(lr::TEXT_DIM()));
                     },
-                    Buttons { cancel: crate::tr("Abbrechen"), primary: None },
+                    Buttons::stop(crate::tr("Abbrechen")),
                 );
                 if a == Answer::Cancel {
                     self.pairs.cancel.store(true, Ordering::Relaxed);
@@ -881,17 +881,17 @@ impl LibraryView {
     fn pairs_start_run(&mut self, ctx: &egui::Context, chosen: Vec<Pair>) {
         {
             let mut r = self.pairs.run.lock().unwrap();
-            *r = RunState { running: true, done: 0, total: chosen.len(), outcome: None, started: Some(std::time::Instant::now()) };
+            *r = RunState { running: true, done: 0, total: chosen.len(), outcome: None, started: Some(sysdirs::clock::Instant::now()) };
         }
         self.pairs.cancel.store(false, Ordering::Relaxed);
         let (run, cancel, ctx) = (self.pairs.run.clone(), self.pairs.cancel.clone(), ctx.clone());
         let opt = pairs::Options { disposal: if self.pairs.permanent { Disposal::Permanent } else { Disposal::Trash }, transfer: self.pairs.transfer };
         // the user waits in the dialog: normal priority (mostly waiting for the disk and the Trash, little computing)
-        crate::threads::spawn(crate::threads::Lane::Front, move || {
+        engine::threads::spawn(engine::threads::Lane::Front, move || {
             let outcome = match Db::standard() {
                 Ok(db) => {
                     // the system Trash for local files; blocks and network drives: library::trash_batch (shared with Duplikate)
-                    let local = |files: &[PathBuf]| trash::delete_all(files).map_err(|e| e.to_string());
+                    let local = |files: &[PathBuf]| crate::system::trash::delete_all(files).map_err(|e| e.to_string());
                     let dispose = |db: &Db, files: &[PathBuf]| -> Result<usize, String> { pairs::dispose(db, files, opt.disposal, &local) };
                     let progress = |done: usize, total: usize| {
                         let mut r = run.lock().unwrap();
@@ -907,7 +907,7 @@ impl LibraryView {
                 }
                 Err(e) => Outcome { errors: vec![e.to_string()], ..Default::default() },
             };
-            crate::log(&format!("raw-jpeg: removed {}, transferred {}, skipped {}, errors {}", outcome.removed, outcome.transferred, outcome.skipped.len(), outcome.errors.len()));
+            engine::log(&format!("raw-jpeg: removed {}, transferred {}, skipped {}, errors {}", outcome.removed, outcome.transferred, outcome.skipped.len(), outcome.errors.len()));
             let mut r = run.lock().unwrap();
             r.running = false;
             r.outcome = Some(outcome);

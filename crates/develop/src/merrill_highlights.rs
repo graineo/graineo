@@ -79,7 +79,7 @@ pub fn hook(input: &mut x3f_core::HighlightInput<'_>) -> Capture {
     if !crate::highlight_rebuild::enabled_merrill() {
         return None;
     }
-    let t0 = std::time::Instant::now();
+    let t0 = sysdirs::clock::Instant::now();
     let [left, top, right, bottom] = input.valid;
     let (w, h) = (right + 1 - left, bottom + 1 - top);
     if w < 4 || h < 4 {

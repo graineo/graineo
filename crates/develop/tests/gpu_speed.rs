@@ -3,7 +3,7 @@
 //! drag or a series of exports. Skipped without a GPU.
 
 use develop::look_gpu::Pixels;
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 fn picture(w: usize, h: usize) -> Vec<f32> {
     (0..w * h * 3).map(|i| ((i * 7919) % 1000) as f32 / 1000.0 * 0.8 + 0.1).collect()
@@ -65,7 +65,7 @@ fn drawing_waits_beside_a_look_job() {
     }
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let s2 = stop.clone();
-    let job = std::thread::spawn(move || {
+    let job = sysdirs::thread::spawn(move || {
         let t = Instant::now();
         while !s2.load(std::sync::atomic::Ordering::Relaxed) {
             let mut img = src.clone();
@@ -82,7 +82,7 @@ fn drawing_waits_beside_a_look_job() {
         let i = queue.submit([enc.finish()]);
         let _ = device.poll(wgpu::PollType::Wait { submission_index: i, timeout: None });
         waits.push(t.elapsed().as_secs_f64() * 1000.0);
-        std::thread::sleep(std::time::Duration::from_millis(16));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(16));
     }
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = job.join();

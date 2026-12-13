@@ -89,7 +89,7 @@ fn state() -> &'static State {
 
 /// Start proof from the settings (default: full gamut); test hook `GRAINEO_PROOF=<key>[,warning]`.
 pub fn start() -> Proof {
-    if let Ok(v) = crate::env::var("GRAINEO_PROOF") {
+    if let Ok(v) = engine::env::var("GRAINEO_PROOF") {
         return v.split(',').next().and_then(Proof::from_key).unwrap_or(Proof::Full);
     }
     if cfg!(test) {
@@ -112,7 +112,7 @@ pub fn warning() -> bool {
     // test hook: warning switched on from the start
     static TEST: OnceLock<()> = OnceLock::new();
     TEST.get_or_init(|| {
-        if crate::env::var("GRAINEO_PROOF").is_ok_and(|v| v.split(',').any(|p| p == "warning")) {
+        if engine::env::var("GRAINEO_PROOF").is_ok_and(|v| v.split(',').any(|p| p == "warning")) {
             s.warning.store(true, Ordering::Relaxed);
         }
     });
@@ -255,9 +255,9 @@ mod tests {
         let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use eframe::egui::{self, Pos2, Rect, Vec2};
         use eframe::App as _;
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let folder = std::env::temp_dir().join(format!("graineo-proof-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let folder = sysdirs::temp_dir().join(format!("graineo-proof-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&folder).unwrap();
         image::RgbImage::from_pixel(1200, 800, image::Rgb([200, 40, 30])).save(folder.join("rot.png")).unwrap();
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -265,7 +265,7 @@ mod tests {
         let mut a = crate::App::new(&cc);
         a.open_folder_inner(folder.clone());
         a.to_single_image();
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         let mut clock = 0.0;
         let mut frame = |a: &mut crate::App| {
             clock += 0.5;
@@ -273,19 +273,19 @@ mod tests {
             a.raw_input_hook(&ctx, &mut input);
             let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
             a.handle_results(&ctx);
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(20));
         };
         // settle: until no job is running any more and a few frames in a row send nothing. Quiet frames alone were not
         // enough: opening the photo could still be running (slow under parallel tests), and its result then started the
         // render jobs in the middle of the switching below
         let mut quiet = 0;
         while quiet < 8 {
-            let before = crate::jobs::SENT.with(|c| c.get());
+            let before = engine::jobs::SENT.with(|c| c.get());
             frame(&mut a);
-            quiet = if crate::jobs::SENT.with(|c| c.get()) == before && a.worker.running() == 0 { quiet + 1 } else { 0 };
-            assert!(std::time::Instant::now() < deadline, "app does not settle");
+            quiet = if engine::jobs::SENT.with(|c| c.get()) == before && a.worker.running() == 0 { quiet + 1 } else { 0 };
+            assert!(sysdirs::clock::Instant::now() < deadline, "app does not settle");
         }
-        let before = crate::jobs::SENT.with(|c| c.get());
+        let before = engine::jobs::SENT.with(|c| c.get());
         let gen = generation();
         for cmd in [crate::menu::Cmd::ProofToggle, crate::menu::Cmd::GamutWarning, crate::menu::Cmd::ProofAdobe, crate::menu::Cmd::GamutWarning, crate::menu::Cmd::ProofFull] {
             a.run_cmd(cmd, &ctx);
@@ -293,7 +293,7 @@ mod tests {
         }
         assert!(generation() > gen);
         assert_eq!(current(), Proof::Full);
-        assert_eq!(crate::jobs::SENT.with(|c| c.get()), before, "switching the proof sent a job");
-        let _ = std::fs::remove_dir_all(folder);
+        assert_eq!(engine::jobs::SENT.with(|c| c.get()), before, "switching the proof sent a job");
+        let _ = sysdirs::vfs::remove_dir_all(folder);
     }
 }

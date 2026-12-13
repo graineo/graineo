@@ -27,6 +27,7 @@
 //!   recovery, and `convert_data`.
 #![allow(clippy::missing_safety_doc)]
 
+use crate::wasm_fma::process::Fma as _;
 use crate::Control;
 
 use std::ffi::CStr;
@@ -4067,7 +4068,7 @@ impl MerrillRender {
     fn render(&self, input: [f64; 3]) -> [u16; 3] {
         let output = std::array::from_fn(|c| {
             let row = &self.matrix[c * 3..c * 3 + 3];
-            row[2].mul_add(input[2], row[0].mul_add(input[0], row[1] * input[1]))
+            row[2].fma(input[2], row[0].fma(input[0], row[1] * input[1]))
         });
         let output = self.color_dq.apply(output);
         // shortcut: neutral residual gain with the native color-residual
@@ -4521,7 +4522,7 @@ fn merrill_output_matrix(
         let (r, c) = (i / 3, i % 3);
         let mut value = 0.0;
         for k in 0..3 {
-            value = target[3 * r + k].mul_add(inverse[3 * k + c], value);
+            value = target[3 * r + k].fma(inverse[3 * k + c], value);
         }
         value
     }))
@@ -7496,7 +7497,7 @@ mod tests {
         let q12 = |encoding, source| {
             merrill_output_matrix(encoding, source)
                 .unwrap()
-                .map(|v| v.mul_add(4096.0, 0.5) as i32)
+                .map(|v| v.fma(4096.0, 0.5) as i32)
         };
         // Native 3x3 inverse call and Stage4 right-multiply.
         assert_eq!(

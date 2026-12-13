@@ -728,7 +728,7 @@ mod tests {
             let factors: Vec<Px> = (0..w * h).map(|i| [0.05 + 0.04 * noise(7 * i), 0.08 + 0.05 * noise(7 * i + 1), 0.1 + 0.05 * noise(7 * i + 2)]).collect();
             let curve = weight_curve(0.3);
             for _ in 0..3 {
-                let t = std::time::Instant::now();
+                let t = sysdirs::clock::Instant::now();
                 let mut cells = vec![[0f32; 3]; w * h];
                 cells.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
                     let ri = r as isize;
@@ -738,7 +738,7 @@ mod tests {
                     }
                 });
                 let a = t.elapsed();
-                let t = std::time::Instant::now();
+                let t = sysdirs::clock::Instant::now();
                 let blocks = range_filter(&img, &factors, w, h, r, &curve);
                 let b = t.elapsed();
                 assert!(cells.iter().zip(&blocks).all(|(p, q)| p.map(f32::to_bits) == q.map(f32::to_bits)));

@@ -20,7 +20,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -244,8 +244,8 @@ fn placeholder_stats(f: &[&Frame]) -> serde_json::Value {
 
 impl GridBench {
     pub fn from_env() -> Option<GridBench> {
-        crate::env::var_os("GRAINEO_DATA_DIR")?;
-        let v = crate::env::var("GRAINEO_GRID_BENCH").ok()?;
+        engine::env::var_os("GRAINEO_DATA_DIR")?;
+        let v = engine::env::var("GRAINEO_GRID_BENCH").ok()?;
         Some(GridBench::new(Config::parse(&v)))
     }
 
@@ -405,11 +405,11 @@ impl GridBench {
             t.push_str(&format!("{:.1}\t{}\t{:.0}\t{}\t{}\t{:.2}\t{:.3}\n", f.t_ms, f.step, f.y, f.visible, f.with_image, f.interval_ms, f.build_ms));
         }
         if let Some(p) = self.cfg.out.parent() {
-            let _ = std::fs::create_dir_all(p);
+            let _ = sysdirs::vfs::create_dir_all(p);
         }
-        let _ = std::fs::write(&tsv, t);
-        let _ = std::fs::write(&self.cfg.out, serde_json::to_string_pretty(&json).unwrap_or_default());
-        crate::log(&line);
+        let _ = sysdirs::vfs::write(&tsv, t);
+        let _ = sysdirs::vfs::write(&self.cfg.out, serde_json::to_string_pretty(&json).unwrap_or_default());
+        engine::log(&line);
         true
     }
 
@@ -505,7 +505,7 @@ mod tests {
 
     #[test]
     fn measures_a_tiny_program() {
-        let out = std::env::temp_dir().join(format!("grid-bench-test-{}.json", std::process::id()));
+        let out = sysdirs::temp_dir().join(format!("grid-bench-test-{}.json", sysdirs::process::id()));
         let c = Config::parse(&format!("out={};start=0;speeds=10;secs=0.04;jumps=0;dwell=0.02;timeout=1", out.display()));
         let mut b = GridBench::new(c);
         let t0 = Instant::now();
@@ -546,7 +546,7 @@ mod tests {
         assert_eq!(j["jump_summary"]["ms_to_complete"]["median"], 10.0);
         assert_eq!(j["scroll"][0]["tiles_appeared_empty_pct"], 100.0);
         assert!(out.exists() && out.with_extension("frames.tsv").exists());
-        let _ = std::fs::remove_file(out.with_extension("frames.tsv"));
-        let _ = std::fs::remove_file(&out);
+        let _ = sysdirs::vfs::remove_file(out.with_extension("frames.tsv"));
+        let _ = sysdirs::vfs::remove_file(&out);
     }
 }

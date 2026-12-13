@@ -57,7 +57,7 @@ fn key(source: &Path) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     source.hash(&mut h);
-    let m = std::fs::metadata(source).ok();
+    let m = sysdirs::vfs::metadata(source).ok();
     m.as_ref().map(|m| m.len()).hash(&mut h);
     m.and_then(|m| m.modified().ok()).hash(&mut h);
     h.finish()
@@ -65,10 +65,10 @@ fn key(source: &Path) -> u64 {
 
 /// Empty the staging folder (own files of the app; only when no import is running).
 pub(super) fn clear_staging() {
-    if let Ok(rd) = std::fs::read_dir(staging_folder()) {
+    if let Ok(rd) = sysdirs::vfs::read_dir(staging_folder()) {
         for e in rd.flatten() {
             if e.path().extension().is_some_and(|x| x == "jpg") {
-                let _ = std::fs::remove_file(e.path());
+                let _ = sysdirs::vfs::remove_file(e.path());
             }
         }
     }
@@ -79,7 +79,7 @@ fn to_color_image(img: &image::RgbImage) -> egui::ColorImage {
 }
 
 fn worker(name: String, stack: Stack, finished: Done, ctx: egui::Context, job: fn(&Path, &str) -> Option<egui::ColorImage>) {
-    std::thread::Builder::new()
+    sysdirs::thread::Builder::new()
         .name(name)
         .spawn(move || {
             library::preview::low_priority_thread();
@@ -117,16 +117,16 @@ fn thumb_job(path: &Path, format: &str) -> Option<egui::ColorImage> {
     };
     if level <= 1024 {
         let dir = staging_folder();
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = sysdirs::vfs::create_dir_all(&dir);
         let target = dir.join(format!("{:016x}-{level}.jpg", key(path)));
         if !target.exists() {
             let part = target.with_extension("teil");
-            if let Ok(f) = std::fs::File::create(&part) {
+            if let Ok(f) = sysdirs::vfs::File::create(&part) {
                 let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(f), 88);
                 if enc.encode_image(&img).is_ok() {
-                    let _ = std::fs::rename(&part, &target);
+                    let _ = sysdirs::vfs::rename(&part, &target);
                 } else {
-                    let _ = std::fs::remove_file(&part);
+                    let _ = sysdirs::vfs::remove_file(&part);
                 }
             }
         }

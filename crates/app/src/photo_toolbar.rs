@@ -221,11 +221,11 @@ impl App {
     fn toolbar_flags(&mut self, ui: &mut egui::Ui, i: usize) {
         let flag = self.entries[i].meta.flag;
         let (t_pick, t_rej) = (lr::with_shortcut("Als Auswahl markieren", "pick"), lr::with_shortcut("Als abgelehnt markieren", "reject"));
-        let cells = [(Cell::Flag(1), flag == crate::sidecar::Flag::Pick, t_pick.as_str()), (Cell::Flag(-1), flag == crate::sidecar::Flag::Reject, t_rej.as_str())];
+        let cells = [(Cell::Flag(1), flag == engine::meta::Flag::Pick, t_pick.as_str()), (Cell::Flag(-1), flag == engine::meta::Flag::Reject, t_rej.as_str())];
         ui.spacing_mut().item_spacing.x = lr::BAR_CELL_GAP;
         match lr::bar_cells(ui, "markierung", &cells, &[], lr::BAR_CELL, CellOn::Fill).0 {
-            Some(0) => self.toolbar_flag(flag, crate::sidecar::Flag::Pick),
-            Some(_) => self.toolbar_flag(flag, crate::sidecar::Flag::Reject),
+            Some(0) => self.toolbar_flag(flag, engine::meta::Flag::Pick),
+            Some(_) => self.toolbar_flag(flag, engine::meta::Flag::Reject),
             None => {}
         }
         // a switch, not a choice: marked like the overlays (auto_advance.rs)
@@ -256,7 +256,7 @@ impl App {
         let cells: Vec<_> = (1..=5u8)
             .map(|n| {
                 let set = n <= rating;
-                (Cell::Text(if set { "★" } else { "☆" }, 14.0, if set { lr::STAR_GOLD() } else { lr::STAR_OFF() }), false, tips[n as usize - 1].as_str())
+                (Cell::Star(set), false, tips[n as usize - 1].as_str())
             })
             .collect();
         if let Some(k) = lr::bar_cells(ui, "sterne", &cells, &[], STAR_CELL, CellOn::Fill).0 {

@@ -123,7 +123,7 @@ fn normal_job_cost() {
     }
     let mut times: Vec<f64> = (0..500)
         .map(|i| {
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let (_, ok) = g.job(i);
             assert!(ok);
             t.elapsed().as_secs_f64() * 1e6

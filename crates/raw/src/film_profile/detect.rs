@@ -5,7 +5,7 @@
 
 use super::{cube, manager, read_profile, FilmProfile};
 use std::collections::HashSet;
-use std::fs;
+use sysdirs::vfs as fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -215,7 +215,7 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("graineo-look-detect-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let d = sysdirs::temp_dir().join(format!("graineo-look-detect-{name}-{}-{}", sysdirs::process::id(), sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).unwrap().as_nanos()));
         fs::create_dir_all(&d).unwrap();
         d
     }

@@ -1053,7 +1053,7 @@ mod tests {
         let offset: [f64; 3] = std::array::from_fn(|c| if drift.len() >= 12 { (drift[1 + 2 * c] + drift[7 + 2 * c]) / 2.0 } else { 0.0 });
         eprintln!("SD10 {w}×{h} sat={sat:?} offset={offset:?} stored neutral={:?}", k.color.neutral);
         let e = Input { image: &img, w, h, saturation: sat, post_polynomial: pp, bv: 8.0, flash: false, matrix: k.color.m_raw, iso_factor: 1.0, offset, short: true };
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let n = neutral_point(&e);
         eprintln!("SD10 auto neutral: {n:?} ({:.1} ms)", t.elapsed().as_secs_f64() * 1000.0);
         assert!(n.iter().all(|v| v.is_finite() && (0.7..=1.1).contains(v)), "{n:?}");

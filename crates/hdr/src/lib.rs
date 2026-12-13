@@ -77,7 +77,7 @@ pub fn profile<T>(label: &str, f: impl FnOnce() -> T) -> T {
     if std::env::var_os("GRAINEO_HDR_PROFILE").is_none() {
         return f();
     }
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let r = f();
     eprintln!("hdr-profile {label} {:.3}", t.elapsed().as_secs_f64());
     r
@@ -398,7 +398,7 @@ pub fn plan_with_alignment(fs: Vec<frames::Frame>, settings: &Settings, ctl: &Co
     let wb = fr.info.wb.unwrap_or([1.0; 3]);
     let (w, h) = (fr.w, fr.h);
     let mut warnings = Vec::new();
-    let t_align = std::time::Instant::now();
+    let t_align = sysdirs::clock::Instant::now();
     // alignment on the log-clamped proxies, scaled by the expected exposure ratio
     let mut warps = vec![align::Warp::default(); n];
     let mut rejected: Vec<usize> = Vec::new();
@@ -471,7 +471,7 @@ pub fn plan_with_alignment(fs: Vec<frames::Frame>, settings: &Settings, ctl: &Co
         }
     }
     ctl.report(0.85);
-    let t_exposure = std::time::Instant::now();
+    let t_exposure = sysdirs::clock::Instant::now();
     let (k, steps) = exposure::factors(&fs, &warps, &order, reference);
     let (layer, layer_steps) = exposure::layer_factors(&fs, &warps, &order, reference, &steps);
     log_layer_factors(&fs, &order, &k, &steps, layer.as_deref(), &layer_steps);
@@ -494,7 +494,7 @@ pub fn plan_with_alignment(fs: Vec<frames::Frame>, settings: &Settings, ctl: &Co
     }
     // noise model per frame on the raw mosaic: physically one line for all colours; in white-balanced green units
     // a_g = wb_g · a, b_g = wb_g² · b
-    let t_noise = std::time::Instant::now();
+    let t_noise = sysdirs::clock::Instant::now();
     let noise: Vec<(f32, f32)> = fs
         .iter()
         .map(|f| {

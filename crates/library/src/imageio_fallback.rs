@@ -219,15 +219,7 @@ fn linear_scaled_with(bytes: &[u8], pick: impl Fn(usize, usize) -> Option<usize>
 }
 
 /// A JPEG decoded at a reduced size ([`linear_reduced_from`]).
-pub struct Reduced {
-    /// size of the whole image
-    pub full: [usize; 2],
-    /// the DCT scale (2, 4 or 8)
-    pub scale: usize,
-    /// size of `px`
-    pub size: [usize; 2],
-    pub px: Vec<[f32; 3]>,
-}
+pub use photo_meta::image::Reduced;
 
 /// Write metadata into an exported file: without ImageIO with the own writer (shooting data from
 /// `fields.shot`; the original itself is not read here, see [`crate::export_meta::write`]).

@@ -99,7 +99,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("a.png");
         std::fs::write(&p, b"x").unwrap();
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let r = thumb_with(&p, "PNG", 64, Duration::from_millis(200), hangs);
         assert!(t.elapsed() < Duration::from_secs(2));
         assert!(r.as_ref().is_err_and(|e| failed_for_good(e)), "{r:?}");

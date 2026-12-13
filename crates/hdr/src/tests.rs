@@ -487,8 +487,8 @@ fn aperture_missing_in_single_frames() {
 #[test]
 fn store_roundtrip() {
     let px: Vec<[f32; 3]> = (0..1000).map(|i| [i as f32 * 0.01, 0.18, 40.0 / (1 + i) as f32]).collect();
-    let dir = std::env::temp_dir().join(format!("hdr-store-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = sysdirs::temp_dir().join(format!("hdr-store-{}", sysdirs::process::id()));
+    sysdirs::vfs::create_dir_all(&dir).unwrap();
     let p = dir.join("x.hdrc");
     let nm = raw::noise::NoiseModel { a: [1e-4; 3], b: [1e-8; 3] };
     store::write(&p, &Merged { px: px.clone(), w: 50, h: 20, noise: nm }).unwrap();
@@ -500,14 +500,14 @@ fn store_roundtrip() {
             assert!((a[c] - b[c]).abs() <= a[c].abs() * 1e-3 + 1e-7, "{a:?} {b:?}");
         }
     }
-    std::fs::remove_dir_all(&dir).ok();
+    sysdirs::vfs::remove_dir_all(&dir).ok();
 }
 
 /// Values beyond the half-float range are stored as the largest finite value, never as `inf` or NaN.
 #[test]
 fn store_clamps_to_the_half_range() {
-    let dir = std::env::temp_dir().join(format!("hdr-store-clamp-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = sysdirs::temp_dir().join(format!("hdr-store-clamp-{}", sysdirs::process::id()));
+    sysdirs::vfs::create_dir_all(&dir).unwrap();
     let p = dir.join("x.hdrc");
     let nm = raw::noise::NoiseModel { a: [1e-4; 3], b: [1e-8; 3] };
     let px = vec![[65504.0, 65519.9, 65520.0], [70000.0, 1e9, f32::MAX], [f32::INFINITY, f32::NEG_INFINITY, -1e9], [f32::NAN, 60000.0, 0.18]];
@@ -519,19 +519,19 @@ fn store_clamps_to_the_half_range() {
     assert_eq!(back.px[2], [store::MAX_VALUE, -store::MAX_VALUE, -store::MAX_VALUE]);
     assert_eq!(back.px[3][0], 0.0);
     assert!((back.px[3][1] - 60000.0).abs() < 32.0 && (back.px[3][2] - 0.18).abs() < 1e-4, "{:?}", back.px[3]);
-    std::fs::remove_dir_all(&dir).ok();
+    sysdirs::vfs::remove_dir_all(&dir).ok();
 }
 
 /// Writers of the same file use temporary files of their own: written at the same time every result is complete, and
 /// neither a success nor a failure leaves a temporary file behind.
 #[test]
 fn store_writers_do_not_share_a_temporary_file() {
-    let dir = std::env::temp_dir().join(format!("hdr-store-tmp-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = sysdirs::temp_dir().join(format!("hdr-store-tmp-{}", sysdirs::process::id()));
+    sysdirs::vfs::create_dir_all(&dir).unwrap();
     let p = dir.join("f1-0123456789abcdef-preview.hdrc");
     let nm = raw::noise::NoiseModel { a: [1e-4; 3], b: [1e-8; 3] };
     let m = Merged { px: (0..200_000).map(|i| [(i % 977) as f32 * 0.01, 0.18, (i % 31) as f32]).collect(), w: 500, h: 400, noise: nm };
-    std::thread::scope(|s| {
+    sysdirs::thread::scope(|s| {
         for _ in 0..6 {
             s.spawn(|| {
                 for _ in 0..4 {
@@ -544,26 +544,26 @@ fn store_writers_do_not_share_a_temporary_file() {
     });
     // a failing write (the target is a directory: the rename fails) removes its temporary file
     let blocked = dir.join("f2-0123456789abcdef.hdrc");
-    std::fs::create_dir_all(blocked.join("x")).unwrap();
+    sysdirs::vfs::create_dir_all(blocked.join("x")).unwrap();
     assert!(store::write(&blocked, &Merged { px: vec![[0.5; 3]; 4], w: 2, h: 2, noise: nm }).is_err());
-    let names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    let names: Vec<String> = sysdirs::vfs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
     assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
     assert_eq!(names.len(), 2, "{names:?}");
-    std::fs::remove_dir_all(&dir).ok();
+    sysdirs::vfs::remove_dir_all(&dir).ok();
 }
 
 /// Temporary files of interrupted writers go once they are old; young ones (a writer may be at work) and everything
 /// that is no temporary file stay.
 #[test]
 fn stale_temporary_files_are_removed() {
-    let dir = std::env::temp_dir().join(format!("hdr-store-stale-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let dir = sysdirs::temp_dir().join(format!("hdr-store-stale-{}", sysdirs::process::id()));
+    sysdirs::vfs::create_dir_all(&dir).unwrap();
+    let old = sysdirs::clock::now() - std::time::Duration::from_secs(3600);
     let make = |name: &str, aged: bool| {
         let p = dir.join(name);
-        std::fs::write(&p, [0u8; 100]).unwrap();
+        sysdirs::vfs::write(&p, [0u8; 100]).unwrap();
         if aged {
-            std::fs::File::options().write(true).open(&p).unwrap().set_modified(old).unwrap();
+            sysdirs::vfs::File::options().write(true).open(&p).unwrap().set_modified(old).unwrap();
         }
         p
     };
@@ -574,7 +574,7 @@ fn stale_temporary_files_are_removed() {
     assert!(kept.iter().all(|p| p.exists()));
     assert_eq!(store::remove_stale_tmp(&dir, store::STALE_TMP_AGE), 0);
     assert_eq!(store::remove_stale_tmp(&dir.join("missing"), store::STALE_TMP_AGE), 0);
-    std::fs::remove_dir_all(&dir).ok();
+    sysdirs::vfs::remove_dir_all(&dir).ok();
 }
 
 /// A damaged cache file never asks for more memory than its data: a header naming a huge image is refused or ends as
@@ -582,17 +582,17 @@ fn stale_temporary_files_are_removed() {
 #[test]
 fn store_reader_is_bounded() {
     use std::io::Write;
-    let dir = std::env::temp_dir().join(format!("hdr-store-bound-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = sysdirs::temp_dir().join(format!("hdr-store-bound-{}", sysdirs::process::id()));
+    sysdirs::vfs::create_dir_all(&dir).unwrap();
     let p = dir.join("x.hdrc");
     let nm = raw::noise::NoiseModel { a: [1e-4; 3], b: [1e-8; 3] };
     store::write(&p, &Merged { px: vec![[0.5; 3]; 200], w: 20, h: 10, noise: nm }).unwrap();
-    let good = std::fs::read(&p).unwrap();
+    let good = sysdirs::vfs::read(&p).unwrap();
     let with_size = |w: u32, h: u32| {
         let mut d = good.clone();
         d[8..12].copy_from_slice(&w.to_le_bytes());
         d[12..16].copy_from_slice(&h.to_le_bytes());
-        std::fs::File::create(&p).unwrap().write_all(&d).unwrap();
+        sysdirs::vfs::File::create(&p).unwrap().write_all(&d).unwrap();
         store::read(&p).map(|m| (m.w, m.h))
     };
     assert!(with_size(65535, 65535).is_err(), "more than the reader accepts");
@@ -608,7 +608,7 @@ fn store_reader_is_bounded() {
     assert!(((back.px[0][0] + back.px[1][0]) / 2.0 - 0.001).abs() < 2e-6, "the mean is kept");
     assert_eq!(frames::planar_clip(&[&[]]), [0.97; 3]);
     assert_eq!(frames::planar_clip(&[]), [0.97; 3]);
-    std::fs::remove_dir_all(&dir).ok();
+    sysdirs::vfs::remove_dir_all(&dir).ok();
 }
 
 /// A moving object: the dark and bright frames see it elsewhere than the reference. Without ghost handling it leaves

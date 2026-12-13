@@ -30,13 +30,13 @@ pub enum Kind<'a> {
     /// Sigma: relative temperature and tint −1 … +1
     Sigma,
     /// another camera's RAW: Kelvin and tint
-    Raw(&'a rawdev::RawDoc),
+    Raw(&'a rawdev::RawFacts),
     /// a finished image (JPEG …): relative −100 … +100
-    Finished(&'a rawdev::RawDoc),
+    Finished(&'a rawdev::RawFacts),
 }
 
 impl<'a> Kind<'a> {
-    pub fn of(doc: Option<&'a rawdev::RawDoc>) -> Self {
+    pub fn of(doc: Option<&'a rawdev::RawFacts>) -> Self {
         match doc {
             None => Kind::Sigma,
             Some(d) if d.finished => Kind::Finished(d),
@@ -156,7 +156,7 @@ static TINT: AtomicBool = AtomicBool::new(false);
 pub fn cycle(on: bool) -> bool {
     let (on, tint) = next(on, TINT.load(Ordering::Relaxed));
     TINT.store(tint, Ordering::Relaxed);
-    crate::log(&format!("white balance photo mode {}", if !on { "off" } else if tint { "tint" } else { "temperature" }));
+    engine::log(&format!("white balance photo mode {}", if !on { "off" } else if tint { "tint" } else { "temperature" }));
     on
 }
 

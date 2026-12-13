@@ -9,14 +9,14 @@ use eframe::App as _;
 
 #[test]
 fn people_photo_is_current_and_develop_leads_back() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     // the app tests share the library of the data folder: the photos are added and the grid's photo set while no other
     // app test runs (it flickered when another test's App changed the active photo between setup and check)
     let _app_lock = crate::ui_test::app_lock();
-    let root = std::env::temp_dir().join(format!("graineo-people-develop-{}", std::process::id()));
+    let root = sysdirs::temp_dir().join(format!("graineo-people-develop-{}", sysdirs::process::id()));
     let (dir_a, dir_b) = (root.join("A"), root.join("B"));
-    std::fs::create_dir_all(&dir_a).unwrap();
-    std::fs::create_dir_all(&dir_b).unwrap();
+    sysdirs::vfs::create_dir_all(&dir_a).unwrap();
+    sysdirs::vfs::create_dir_all(&dir_b).unwrap();
     for (dir, name, c) in [(&dir_a, "a.png", [150u8, 90, 60]), (&dir_a, "b.png", [60, 150, 90]), (&dir_b, "face.png", [90, 60, 150])] {
         image::RgbImage::from_pixel(800, 600, image::Rgb(c)).save(dir.join(name)).unwrap();
     }
@@ -53,13 +53,13 @@ fn people_photo_is_current_and_develop_leads_back() {
         a.raw_input_hook(&ctx, &mut input);
         let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
         a.handle_results(&ctx);
-        std::thread::sleep(std::time::Duration::from_millis(15));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(15));
     };
     let wait = |a: &mut App, frame: &mut dyn FnMut(&mut App, Vec<egui::Event>), step: &str, until: &dyn Fn(&App) -> bool| {
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while !until(a) {
             frame(a, Vec::new());
-            assert!(std::time::Instant::now() < deadline, "{step}: timeout (people open {}, chosen {:?}, focus {:?}, focus in people {:?})", crate::people_ui::is_open(), crate::people_ui::chosen_for_test(), a.lib.people_focus(), crate::people_ui::focus_image());
+            assert!(sysdirs::clock::Instant::now() < deadline, "{step}: timeout (people open {}, chosen {:?}, focus {:?}, focus in people {:?})", crate::people_ui::is_open(), crate::people_ui::chosen_for_test(), a.lib.people_focus(), crate::people_ui::focus_image());
         }
     };
     let key = |k: egui::Key| vec![egui::Event::Key { key: k, physical_key: Some(k), pressed: true, repeat: false, modifiers: Default::default() }];
@@ -116,5 +116,5 @@ fn people_photo_is_current_and_develop_leads_back() {
     assert_eq!(a.tool_tab, workspace::ToolTab::Edit);
     a.to_grid();
     assert!(crate::people_ui::is_open());
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = sysdirs::vfs::remove_dir_all(&root);
 }

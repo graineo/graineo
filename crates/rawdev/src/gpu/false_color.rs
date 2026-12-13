@@ -25,11 +25,11 @@ pub fn suppress(data: &mut [u16], w: usize, h: usize, strength: f32) -> Option<(
     if data.len() != n * 3 || w < 16 || h < 16 || (n * 3 * 2) as u64 > g.max_buffer || (n * 4) as u64 > g.max_buffer || !pools::gpu_fits_memory(n) {
         return None;
     }
-    let t0 = std::time::Instant::now();
+    let t0 = sysdirs::clock::Instant::now();
     let packed = g.packed_u16_buffer(data);
     let mut l = Run::new(g, w, h);
     crate::timings::lap("GPU Hochladen (Falschfarben)", t0.elapsed());
-    l.started = std::time::Instant::now();
+    l.started = sysdirs::clock::Instant::now();
     kernels(g, &mut l, &packed, w, h, strength, false);
     let out = l.finish_u16(&packed, n)?;
     data.copy_from_slice(&out);

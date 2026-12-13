@@ -355,7 +355,7 @@ impl App {
         let already = self.darkroom.recipes.hover_sent.as_ref().is_some_and(|(s, _)| *s == wanted);
         if !busy && !already {
             if let Some(c) = &self.current {
-                self.worker.send(crate::jobs::Job::HoverRender { index: c.index, previews: c.loaded.previews.clone(), cal: c.loaded.cal.clone(), settings: wanted.clone(), supersede: true });
+                self.worker.send(engine::jobs::Job::HoverRender { index: c.index, id: c.loaded.previews.doc, stand: c.loaded.previews.stand, settings: wanted.clone(), supersede: true });
             }
             self.darkroom.recipes.hover_sent = Some((wanted, now));
         }

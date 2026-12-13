@@ -8,7 +8,7 @@
 
 use super::*;
 use std::hash::{Hash, Hasher};
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 /// Time per phase of a build (ms), for the log.
 #[derive(Clone, Copy, Debug, Default)]

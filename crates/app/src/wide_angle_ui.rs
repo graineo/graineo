@@ -24,43 +24,14 @@ pub struct WideUi {
     entry: Option<String>,
 }
 
-/// 35 mm equivalent focal length of a Sigma file: the X3F property `FLEQ35MM`; the sd Quattro (H) write none, there
-/// the real focal length (PROP list or EXIF, `develop::lens::foveon_lens`) times the crop factor of the camera
-/// (lensfun, else 1.5 for the sd Quattro and 1.35 for the sd Quattro H). Reads the file: only off the UI thread.
-pub(crate) fn sigma_focal35(p: &x3f::PropList, path: &std::path::Path) -> Option<f32> {
-    let ok = |v: f32| (v.is_finite() && v > 0.0).then_some(v);
-    if let Some(v) = p.get("FLEQ35MM").and_then(|v| v.trim().replace(',', ".").parse::<f32>().ok()).and_then(ok) {
-        return Some(v);
-    }
-    let id = develop::lens::foveon_lens(path)?;
-    let f = id.focal.and_then(ok)?;
-    let crop = raw::lensfun::Database::try_active().and_then(|db| db.camera("SIGMA", &id.model).map(|c| c.crop)).filter(|c| *c > 0.0).unwrap_or_else(|| sigma_crop(&id.model));
-    Some(f * crop)
-}
-
-/// Crop factor of a Sigma camera without lensfun data: the sd Quattro H (APS-H) 1.35, other Foveon cameras with an
-/// APS-C sensor 1.5.
-fn sigma_crop(model: &str) -> f32 {
-    let m = model.to_ascii_lowercase();
-    if m.contains("quattro h") { 1.35 } else { 1.5 }
-}
-
-/// 35 mm equivalent focal length of another photo: EXIF FocalLengthIn35mmFilm, else the real focal length times the
-/// crop factor of the camera (lensfun database).
-pub(crate) fn other_focal35(doc: &rawdev::RawDoc) -> Option<f32> {
-    if let Some(f) = library::exif_header::read(&doc.path).and_then(|h| h.focal_length_35mm).filter(|f| *f > 0) {
-        return Some(f as f32);
-    }
-    let f = doc.info.exif.focal_length.filter(|f| f.is_finite() && *f > 0.0)?;
-    let db = raw::lensfun::Database::try_active()?;
-    let crop = db.camera(&doc.info.maker, &doc.info.model)?.crop;
-    (crop > 0.0).then_some(f * crop)
-}
+// The 35 mm focal length of a Sigma file is computed in the engine (`rawdev::foveon_focal`).
+#[cfg(test)]
+use rawdev::foveon_focal::{sigma_crop, sigma_focal35};
 
 impl WideUi {
     /// Field of view of the loaded photo as a 35 mm equivalent focal length (read with the photo, see
-    /// [`crate::jobs::Loaded::focal35`]; the UI thread reads no file).
-    pub fn focal_of(&mut self, loaded: &crate::jobs::Loaded) -> Option<f32> {
+    /// [`engine::docs::Loaded::focal35`]; the UI thread reads no file).
+    pub fn focal_of(&mut self, loaded: &engine::docs::Loaded) -> Option<f32> {
         if self.focal.as_ref().is_none_or(|(p, _)| *p != loaded.path) {
             self.focal = Some((loaded.path.clone(), loaded.focal35));
             self.entry = None;
@@ -83,6 +54,12 @@ pub fn panel(ui: &mut egui::Ui, st: &mut WideUi, w: &WideAngle, exif: Option<f32
     let mut refit = false;
     // the field of view: stored one first (it may have been typed), else the one from the file
     let focal = Some(w.focal35).filter(|f| *f > 0.0).or(exif);
+    let mut moved = false;
+    // the correction itself: switch, field of view, direction, strength and the crop after it
+    if lr::subheading(ui, crate::tr("Korrektur")) {
+        (n.amount, n.direction) = (0.0, Direction::default());
+        refit = true;
+    }
     let mut on = n.on;
     let r = lr::switch_label(ui, &mut on, "Weitwinkel-Ausgleich");
     lr::hover_tip(ui, &r, crate::tr("Ausgleich ein- oder ausschalten; die Werte bleiben"));
@@ -95,7 +72,7 @@ pub fn panel(ui: &mut egui::Ui, st: &mut WideUi, w: &WideAngle, exif: Option<f32
     }
     // focal length (35 mm equivalent): from the file, or typed when the file has none
     ui.horizontal(|ui| {
-        lr::field_label(ui, crate::tr("Brennweite"));
+        crate::crop_panel_ui::row_label(ui, crate::tr("Brennweite"));
         let shown = focal.map_or(String::new(), |f| format!("{f:.0}"));
         let text = st.entry.get_or_insert_with(|| shown.clone());
         let resp = lr::edit_field(ui, egui::TextEdit::singleline(text).desired_width(44.0).hint_text("–"));
@@ -122,15 +99,19 @@ pub fn panel(ui: &mut egui::Ui, st: &mut WideUi, w: &WideAngle, exif: Option<f32
         // explain the lock (no slider without a field of view)
         ui.label(egui::RichText::new(crate::tr("Bildwinkel unbekannt: Brennweite (KB) eingeben")).small().color(lr::TEXT_DIM()));
     }
-    let mut moved = false;
     ui.add_enabled_ui(known, |ui| {
         let opts = [(Direction::Horizontal, "Waagerecht"), (Direction::Vertical, "Senkrecht"), (Direction::Both, "Beides")];
-        moved |= lr::labeled_segmented(ui, "Richtung", &mut n.direction, &opts, lr::SegRow { pad: 6.0, ..lr::SegRow::DEFAULT });
+        moved |= crate::crop_panel_ui::labeled_menu(ui, "Richtung", "wide-direction", &mut n.direction, &opts);
         let mut amount = n.amount as f64 * 100.0;
         if lr::slider_hint(ui, "Stärke", &mut amount, 0.0..=100.0, 0.0, 1.0, STRENGTH_HINT) {
             n.amount = (amount / 100.0) as f32;
             moved = true;
         }
+        let opts = [(false, "Größtes Rechteck"), (true, "Ganz")];
+        if lr::labeled_segmented(ui, "Zuschnitt", whole, &opts, lr::SegRow { fill: true, ..lr::SegRow::DEFAULT }) {
+            refit = true;
+        }
+        // per side: compress further towards that edge
         if lr::subheading(ui, crate::tr("Ränder")) {
             (n.left, n.right, n.top, n.bottom) = (0.0, 0.0, 0.0, 0.0);
             moved = true;
@@ -141,10 +122,6 @@ pub fn panel(ui: &mut egui::Ui, st: &mut WideUi, w: &WideAngle, exif: Option<f32
                 *v = (x / 100.0) as f32;
                 moved = true;
             }
-        }
-        let opts = [(false, "Größtes Rechteck"), (true, "Ganz")];
-        if lr::labeled_segmented(ui, "Ausschnitt", whole, &opts, lr::SegRow { pad: 6.0, ..lr::SegRow::DEFAULT }) {
-            refit = true;
         }
     });
     if moved {

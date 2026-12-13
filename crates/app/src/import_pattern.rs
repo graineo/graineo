@@ -63,7 +63,9 @@ pub(super) fn show(ui: &mut egui::Ui, by_date: &mut bool, pattern: &mut String, 
         }
         let w = ui.available_width();
         ui.horizontal(|ui| {
-            let reset_w = 76.0;
+            // the button's real width (French "Par défaut" is longer than "Standard"): the field takes the rest
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let reset_w = (ui.painter().layout_no_wrap(crate::tr("Standard").to_string(), font, lr::TEXT()).size().x + 20.0).max(76.0);
             let mut shown = if pattern.trim().is_empty() { fp::DEFAULT.to_string() } else { pattern.clone() };
             let edit = egui::TextEdit::singleline(&mut shown).id(field_id()).font(egui::FontId::monospace(11.0)).desired_width(w - reset_w - lr::ITEM_GAP - 8.0);
             let r = lr::text_field(ui, edit);

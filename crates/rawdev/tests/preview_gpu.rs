@@ -102,6 +102,7 @@ fn preview_gpu_matches_cpu_and_is_fast() {
             s.raw.tint = 5.0;
         }),
         ("Dunst", |s, k| s.dehaze = 0.2 + 0.05 * k as f32),
+        ("Fill Light", |s, k| s.fill_light = 0.5 + 0.1 * k as f32),
         ("Belichtung + Rauschbremse", |s, k| {
             s.noise_brake = develop::NoiseBrake::ColorGrain;
             s.exposure = 1.0 + 0.05 * k;

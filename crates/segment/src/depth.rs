@@ -10,7 +10,9 @@
 use std::path::Path;
 
 use image::RgbImage;
-use tract_onnx::prelude::*;
+
+use crate::model_cache;
+use crate::runtime::{Input, Options, Tensor};
 
 /// File of the module (name in the module folder).
 pub const MODEL: &str = "model.onnx";
@@ -26,11 +28,6 @@ pub struct Estimate {
     pub disparity: Vec<f32>,
 }
 
-fn err(e: impl std::fmt::Display) -> String {
-    // with the chain of causes (tract reports which node and why)
-    format!("{e:#}")
-}
-
 /// Size of the model input for an image of `w × h`: short side `short`, both sides multiples of 14.
 pub fn input_size(w: u32, h: u32, short: u32) -> (u32, u32) {
     let s = short as f32 / w.min(h).max(1) as f32;
@@ -44,21 +41,12 @@ pub fn input_size(w: u32, h: u32, short: u32) -> (u32, u32) {
 pub fn estimate_steps(dir: &Path, img: &RgbImage, short: u32, step: &mut dyn FnMut(crate::Step) -> bool) -> Result<Estimate, String> {
     let (w, h) = input_size(img.width(), img.height(), short);
     let small = image::imageops::resize(img, w, h, image::imageops::FilterType::CatmullRom);
-    if !step(crate::Step::Load) {
+    // the export annotates shapes with symbols (batch, height, width) that would not unify with the fixed input
+    let (inputs, options) = ([Input::Shape(vec![1, 3, h as usize, w as usize])], Options { lenient: true });
+    if !model_cache::contains(&dir.join(MODEL), &inputs, options) && !step(crate::Step::Load) {
         return Err(crate::CANCELLED.into());
     }
-    // the export annotates shapes with symbols (batch, height, width) that would not unify with the fixed input
-    let plan = tract_onnx::onnx()
-        .with_ignore_output_shapes(true)
-        .with_ignore_value_info(true)
-        .model_for_path(dir.join(MODEL))
-        .map_err(err)?
-        .with_input_fact(0, f32::fact([1, 3, h as usize, w as usize]).into())
-        .map_err(err)?
-        .into_optimized()
-        .map_err(err)?
-        .into_runnable()
-        .map_err(err)?;
+    let model = model_cache::get(&dir.join(MODEL), &inputs, options)?;
     if !step(crate::Step::Run) {
         return Err(crate::CANCELLED.into());
     }
@@ -72,12 +60,11 @@ pub fn estimate_steps(dir: &Path, img: &RgbImage, short: u32, step: &mut dyn FnM
             data[c * wu * hu + i] = (p[c] as f32 / 255.0 - MEAN[c]) / STD[c];
         }
     }
-    let input = tract_ndarray::Array4::from_shape_vec((1, 3, hu, wu), data).map_err(err)?;
-    let out = plan.run(tvec!(input.into_tensor().into())).map_err(err)?;
-    let v = out[0].to_plain_array_view::<f32>().map_err(err)?;
-    let disparity: Vec<f32> = v.iter().copied().collect();
+    let out = model.run(vec![Tensor::new([1, 3, hu, wu], data)?])?;
+    let Some(out) = out.into_iter().next() else { return Err("model without output".into()) };
+    let disparity = out.data;
     if disparity.len() != wu * hu {
-        return Err(format!("unexpected model output {:?}", v.shape()));
+        return Err(format!("unexpected model output {:?}", out.shape));
     }
     if disparity.iter().any(|x| !x.is_finite()) {
         return Err("model output not finite".into());

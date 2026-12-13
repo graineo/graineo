@@ -1,0 +1,4 @@
+# WebAssembly in the browser (probe of a web version): getrandom takes its randomness from the JS crypto API.
+# Applies only to that target; native builds are unchanged.
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="wasm_js"']

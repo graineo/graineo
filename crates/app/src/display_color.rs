@@ -33,7 +33,7 @@ enum Mode {
 #[cfg(target_os = "macos")]
 fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
-    *MODE.get_or_init(|| match crate::env::var("GRAINEO_DISPLAY").as_deref() {
+    *MODE.get_or_init(|| match engine::env::var("GRAINEO_DISPLAY").as_deref() {
         Ok("native") => Mode::Native,
         _ => Mode::Srgb,
     })
@@ -43,7 +43,7 @@ fn mode() -> Mode {
 pub fn apply(frame: &eframe::Frame) {
     #[cfg(target_os = "macos")]
     mac::apply(frame, mode());
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_family = "wasm")))]
     crate::display_profile::apply(frame);
 }
 
@@ -95,7 +95,7 @@ mod mac {
         let state = format!("pixel format {}, colour space {name}, EDR {}", { let f: usize = unsafe { msg_send![&*layer, pixelFormat] }; f }, layer.wantsExtendedDynamicRangeContent());
         if let Ok(mut g) = SHOWN.lock() {
             if g.as_deref() != Some(state.as_str()) {
-                crate::log(&format!("display layer: {state}"));
+                engine::log(&format!("display layer: {state}"));
                 *g = Some(state);
             }
         }

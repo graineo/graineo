@@ -102,7 +102,7 @@ pub fn encode(img: &Rgb16, space: Space, p: Params) -> std::io::Result<Vec<u8>> 
 /// Writes `img` (samples in `space`) as a JPEG XL file.
 pub fn write(img: &Rgb16, path: &Path, space: Space, p: Params) -> std::io::Result<()> {
     let bytes = encode(img, space, p)?;
-    let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut file = std::io::BufWriter::new(sysdirs::vfs::File::create(path)?);
     std::io::Write::write_all(&mut file, &bytes)?;
     crate::export::finish_file(file)
 }

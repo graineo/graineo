@@ -121,9 +121,16 @@ fn preferred_languages() -> Vec<String> {
     buffer.truncate(len as usize);
     split_multi_string(&buffer)
 }
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", windows, all(target_arch = "wasm32", target_os = "unknown"))))]
 fn preferred_languages() -> Vec<String> {
     posix_languages(|k| std::env::var(k).ok())
+}
+/// Browser build: the browser's languages (`navigator.languages` of the interface worker), e.g. `["ja", "en-US"]`.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn preferred_languages() -> Vec<String> {
+    let navigator = js_sys::Reflect::get(&js_sys::global(), &"navigator".into()).unwrap_or_default();
+    let languages = js_sys::Reflect::get(&navigator, &"languages".into()).unwrap_or_default();
+    js_sys::Array::from(&languages).iter().filter_map(|l| l.as_string()).collect()
 }
 /// Splits a Windows multi-string (names separated by NUL, ended by two NULs) into its names.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
@@ -136,7 +143,7 @@ fn split_multi_string(buffer: &[u16]) -> Vec<String> {
 }
 /// Language list after POSIX rules: `LANGUAGE` (list separated by ':') is only honored when a
 /// locale is set and it is not "C"/"POSIX"; then `LC_ALL`, `LC_MESSAGES`, `LANG` (first one set).
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(any(target_os = "macos", all(target_arch = "wasm32", target_os = "unknown")), allow(dead_code))]
 fn posix_languages(var: impl Fn(&str) -> Option<String>) -> Vec<String> {
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
         .into_iter()
@@ -308,12 +315,12 @@ mod tests {
 /// No OS input automation: changes only our own viewport and our own UI preference.
 pub fn test_frame(ctx: &eframe::egui::Context) -> bool {
     use eframe::egui;
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return false;
     }
     let size_id = egui::Id::unique("i18n-test-window-size");
     if !ctx.data(|d| d.get_temp::<bool>(size_id).unwrap_or(false)) {
-        if let Ok(value) = crate::env::var("GRAINEO_I18N_TEST_SIZE") {
+        if let Ok(value) = engine::env::var("GRAINEO_I18N_TEST_SIZE") {
             if let Some((w, h)) = value
                 .split_once('x')
                 .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
@@ -327,7 +334,7 @@ pub fn test_frame(ctx: &eframe::egui::Context) -> bool {
             }
         }
     }
-    if crate::env::var("GRAINEO_I18N_TEST_SWITCH").as_deref() != Ok("1") {
+    if engine::env::var("GRAINEO_I18N_TEST_SWITCH").as_deref() != Ok("1") {
         return false;
     }
     let now = ctx.input(|i| i.time);

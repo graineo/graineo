@@ -1,5 +1,6 @@
 //! Small chart, updated only from background responses.
-use crate::{jobs::Job, lr, App};
+use engine::jobs::Job;
+use crate::{lr, App};
 use eframe::egui;
 #[derive(Default)]
 pub struct Curve {

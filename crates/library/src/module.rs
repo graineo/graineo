@@ -485,6 +485,44 @@ pub const AI_DENOISE: Definition = Definition {
     class: LicenseClass::Open,
 };
 
+/// Terms of the scene classes module: the weights are MIT, but they were learned on ADE20K, whose terms of use
+/// (MIT CSAIL) allow non-commercial research and education only. graineo treats the module as non-commercial.
+pub const SCENE_CLASSES_NC_TERMS: NonCommercial = NonCommercial {
+    name: "MIT (Gewichte), ADE20K (Trainingsdaten, nur nicht-kommerziell)",
+    url: "https://groups.csail.mit.edu/vision/datasets/ADE20K/terms/",
+    summary: "Die Gewichte stehen unter der MIT-Lizenz. Trainiert wurden sie auf ADE20K; dessen Bedingungen erlauben nur nicht-kommerzielle Nutzung.",
+    source: "https://huggingface.co/shi-labs/oneformer_ade20k_swin_tiny",
+    attribution: "OneFormer (J. Jain, J. Li, M. Chiu, A. Hassani, N. Orlov, H. Shi), CVPR 2023, https://github.com/SHI-Labs/OneFormer, MIT; weights shi-labs/oneformer_ade20k_swin_tiny, trained on ADE20K (B. Zhou et al., MIT CSAIL); converted locally to Safetensors by graineo",
+};
+
+/// Optional scene classes for masks (vegetation, water, mountains, ground, buildings …): OneFormer with a Swin-T
+/// backbone, trained on ADE20K (150 classes). The checkpoint comes only from the authors' Hugging Face repository at
+/// a pinned revision; at installation it is turned into Safetensors locally ([`crate::pth`], no pickle is run), the
+/// checkpoint is removed. graineo never hosts or ships the file or the conversion.
+pub const SCENE_CLASSES: Definition = Definition {
+    id: "scene-classes",
+    name: "Szenenklassen (OneFormer, nicht kommerziell)",
+    repo: "shi-labs/oneformer_ade20k_swin_tiny",
+    revision: "05f2812b1eccf9909b3897777450f8d68148cafc",
+    files: &[
+        f("pytorch_model.bin", SCENE_CLASSES_SOURCE, 203389501, "909b07dbf4129c2bbb8df4498e35dcd46f305e3ec45329d3ff6d4f0360de27f3"),
+        f("README.md", "README.md", 3744, "728e7588013101171a2b209d5dbcc38be413cf6775e2377ddee9e0b117f73774"),
+    ],
+    license: "MIT (code and weights: SHI-Labs/OneFormer, model card shi-labs/oneformer_ade20k_swin_tiny); trained on ADE20K, whose terms allow non-commercial research and education only; network implemented by graineo after the paper",
+    purpose: "Masken: Vegetation, Wasser, Berge, Boden, Gebäude … automatisch auswählen (nur nicht-kommerziell)",
+    derived: Some(&Derived { from: SCENE_CLASSES_SOURCE, target: crate::oneformer::FILE, size: 203_032_076, sha256: "07f8e63e6f6a07cd59cea0157315f49c73e413984aef58ee2903d7dc21e021b0", make: convert_oneformer }),
+    info: None,
+    class: LicenseClass::NonCommercial(&SCENE_CLASSES_NC_TERMS),
+};
+
+/// The downloaded checkpoint in the module folder (consumed at installation).
+const SCENE_CLASSES_SOURCE: &str = "oneformer_ade20k_swin_tiny.bin";
+
+/// Checkpoint → Safetensors with the tensors the network needs (deterministic).
+fn convert_oneformer(src: &Path, out: &Path) -> Result<(), String> {
+    crate::pth::to_safetensors(src, out, &crate::oneformer::is_needed)
+}
+
 /// File of the installed denoising network in the module folder.
 pub const AI_DENOISE_MODEL: &str = "model_linear.onnx";
 
@@ -538,7 +576,7 @@ pub(crate) fn zip_entry(z: &[u8], suffix: &str, limit: usize) -> Result<Vec<u8>,
     Err(format!("zip: {suffix} not found"))
 }
 
-pub const ALL: [&Definition; 10] = [&TEXT, &MCLIP, &IMAGE, &CLIP_L14, &TOPIQ_IAA, &MOBILESAM, &LAMA, &DEPTH, &DEPTH_BASE, &AI_DENOISE];
+pub const ALL: [&Definition; 11] = [&TEXT, &MCLIP, &IMAGE, &CLIP_L14, &TOPIQ_IAA, &MOBILESAM, &LAMA, &DEPTH, &DEPTH_BASE, &SCENE_CLASSES, &AI_DENOISE];
 
 /// Modules not offered for download (Settings → Modules lists them only once installed, so they can be
 /// removed; the tools that need them stay hidden without the files). Empty: LaMa was withheld for a short
@@ -791,7 +829,7 @@ pub fn install(d: &Definition, progress: &dyn Fn(u64, u64, &str), cancel: &Atomi
             .spawn()
             .map_err(|e| format!("curl: {e}"))?;
         let mut last_size = std::fs::metadata(&part).map_or(0, |m| m.len());
-        let mut last_progress = std::time::Instant::now();
+        let mut last_progress = sysdirs::clock::Instant::now();
         loop {
             if let Some(st) = kind.try_wait().map_err(|e| e.to_string())? {
                 if !st.success() {
@@ -814,7 +852,7 @@ pub fn install(d: &Definition, progress: &dyn Fn(u64, u64, &str), cancel: &Atomi
             }
             if now != last_size {
                 last_size = now;
-                last_progress = std::time::Instant::now();
+                last_progress = sysdirs::clock::Instant::now();
             } else if last_progress.elapsed() > std::time::Duration::from_secs(120) {
                 let _ = kind.kill();
                 let _ = kind.wait();
@@ -926,7 +964,7 @@ mod integrity_tests {
     use super::*;
     #[test]
     fn same_size_damaged_modules_are_not_skipped() {
-        let dir = std::env::temp_dir().join(format!("graineo-module-audit-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!("graineo-module-audit-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir(&dir).unwrap(); let p = dir.join("model");
         assert!(!existing_checked(&p, 4, None).unwrap());
         std::fs::write(&p, b"good").unwrap();
@@ -940,7 +978,7 @@ mod integrity_tests {
 
     #[test]
     fn download_with_wrong_checksum_is_discarded() {
-        let dir = std::env::temp_dir().join(format!("graineo-module-hash-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!("graineo-module-hash-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir(&dir).unwrap();
         let p = dir.join("model.part");
         std::fs::write(&p, b"good").unwrap();

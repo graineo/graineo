@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::db::Db;
-use crate::platform::Priority;
+use pools::platform::Priority;
 
 /// Files per committed block.
 const BLOCK: usize = 64;
@@ -85,14 +85,14 @@ pub fn run(db: &Db, max: usize, cancel: &AtomicBool, pace: &dyn Fn() -> Pace, pr
     let mut any_exif = false;
     for chunk in open.chunks(BLOCK) {
         let p = pace();
-        crate::platform::set_priority(p.priority);
+        pools::platform::set_priority(p.priority);
         let read: Vec<Read> = std::thread::scope(|sc| {
             let parts: Vec<_> = chunk
                 .chunks(chunk.len().div_ceil(p.threads.max(1)).max(1))
                 .map(|part| {
                     sc.spawn(move || {
                         // reader threads take the pace of this block themselves (Windows does not pass it on)
-                        crate::platform::set_priority(p.priority);
+                        pools::platform::set_priority(p.priority);
                         part.iter().map(read_one).collect::<Vec<_>>()
                     })
                 })
@@ -168,7 +168,7 @@ mod tests {
     /// open for a later run; a second pass finds nothing left.
     #[test]
     fn one_pass_fills_all_three() {
-        let d = std::env::temp_dir().join(format!("graineo-header-pass-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let d = std::env::temp_dir().join(format!("graineo-header-pass-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&d).unwrap();
         let db = Db::open(&d.join("library.sqlite")).unwrap();
         let root = db.create_root(&format!("{}/", d.display()), "t", "own", None).unwrap();

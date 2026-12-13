@@ -9,11 +9,11 @@ use eframe::App as _;
 
 #[test]
 fn escape_during_a_section_drag_stays_in_the_darkroom() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let _app_lock = crate::ui_test::app_lock();
-    let dir = std::env::temp_dir().join(format!("graineo-darkroom-esc-drag-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = sysdirs::temp_dir().join(format!("graineo-darkroom-esc-drag-{}", sysdirs::process::id()));
+    let _ = sysdirs::vfs::remove_dir_all(&dir);
+    sysdirs::vfs::create_dir_all(&dir).unwrap();
     image::RgbImage::from_pixel(600, 400, image::Rgb([140, 100, 70])).save(dir.join("p.png")).unwrap();
     {
         let db = library::db::Db::open(&library::db_path()).unwrap();
@@ -30,14 +30,14 @@ fn escape_during_a_section_drag_stays_in_the_darkroom() {
         a.raw_input_hook(&ctx, &mut input);
         let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
         a.handle_results(&ctx);
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(5));
     };
     a.open_folder_inner(dir.clone());
     a.tab = Tab::Develop;
-    let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+    let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
     while a.current.as_ref().is_none_or(|c| c.texture.is_none()) {
         frame(&mut a, vec![]);
-        assert!(std::time::Instant::now() < deadline, "photo not loaded");
+        assert!(sysdirs::clock::Instant::now() < deadline, "photo not loaded");
     }
     a.enter_darkroom();
     a.darkroom.tool = crate::darkroom_panel::Tool::Print;
@@ -68,5 +68,5 @@ fn escape_during_a_section_drag_stays_in_the_darkroom() {
     }
     assert!(!crate::sections::interact::running(), "the drag has ended");
     assert!(crate::section_dock::layout(tray).floating.is_empty(), "cancelled: not detached");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = sysdirs::vfs::remove_dir_all(&dir);
 }

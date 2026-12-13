@@ -397,7 +397,8 @@ fn kamera_look(cc: vec3<f32>) -> vec3<f32> {
 // 54 noise brake on, 55/56 exponents of luminance/colour detail, 57 exposure slider (EV), 58 factor of the base
 // layer (1 or 2), 59/60 its width/height, 61 offset of the camera look in d, 88 narrow shadows/highlights zones (process 3).
 // 42 contrast of a finished image (with 93), 93 finished image: contrast around middle gray instead of the tone curve
-// (render.rs contrast_finished), 94 input a holds only the rectangle the kernel covers (a window of the stage, see `at`).
+// (render.rs contrast_finished), 94 input a holds only the rectangle the kernel covers (a window of the stage, see `at`),
+// 95 offset of the Fill Light field in d (0 = off, see `fill_gain`).
 // a = RGB (camera), b = map (grid; for the _teq entry points the packed tone equalizer), c = tone curve, d = standard look + camera look, e = noise-brake base layer,
 // f = output
 
@@ -663,6 +664,39 @@ fn dehaze(px: vec3<f32>) -> vec3<f32> {
     return c / nm;
 }
 
+// ---- Fill Light (rawdev/src/fill_light.rs FillField::factor, develop/src/filllight.rs FillGrid::log_gain) ----
+// d at o = p[95]: gw, gh, grid position = x·d[o+2] + d[o+3] and y·d[o+4] + d[o+5], scale to counts, luminance weights
+// (3), curve s and k, then a and c (gw·gh each). Gain factor of the camera pixel `cam0` at stage position x, y.
+fn fill_gain(x: i32, y: i32, cam0: vec3<f32>) -> f32 {
+    let o = u32(p[95]);
+    let gw = i32(d[o]);
+    let gh = i32(d[o + 1u]);
+    let fx = clamp(f32(x) * d[o + 2u] + d[o + 3u], 0.0, f32(gw - 1));
+    let fy = clamp(f32(y) * d[o + 4u] + d[o + 5u], 0.0, f32(gh - 1));
+    let x0 = i32(fx);
+    let y0 = i32(fy);
+    let tx = fx - f32(x0);
+    let ty = fy - f32(y0);
+    let x1 = min(x0 + 1, gw - 1);
+    let y1 = min(y0 + 1, gh - 1);
+    let oa = o + 12u;
+    let oc = oa + u32(gw * gh);
+    let i00 = u32(y0 * gw + x0);
+    let i01 = u32(y0 * gw + x1);
+    let i10 = u32(y1 * gw + x0);
+    let i11 = u32(y1 * gw + x1);
+    let ga = (d[oa + i00] * (1.0 - tx) + d[oa + i01] * tx) * (1.0 - ty) + (d[oa + i10] * (1.0 - tx) + d[oa + i11] * tx) * ty;
+    let gc = (d[oc + i00] * (1.0 - tx) + d[oc + i01] * tx) * (1.0 - ty) + (d[oc + i10] * (1.0 - tx) + d[oc + i11] * tx) * ty;
+    let yl = d[o + 6u] * (d[o + 7u] * cam0.x + d[o + 8u] * cam0.y + d[o + 9u] * cam0.z);
+    let l = 1024.0 * log(clamp(yl, 0.0, 32767.0) + 30.0);
+    // only the lifting part (fill_light.rs FillField::factor); the darkening side (s < 0) starts with a soft ramp
+    // (fill_light.rs soft_ramp, width 512)
+    var g = max(clamp(ga * l + gc, -32767.0, 32767.0), 0.0);
+    if (d[o + 10u] < 0.0) { g = select(g - 256.0, g * g / 1024.0, g < 512.0); }
+    // tanh saturates long before ±20 (kept in range for the card's tanh)
+    return exp(d[o + 10u] * tanh(clamp(d[o + 11u] * g, -20.0, 20.0)));
+}
+
 fn scene_m(cam: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(
         p[24] * cam.x + p[25] * cam.y + p[26] * cam.z,
@@ -678,6 +712,9 @@ fn scene_pixel(x: i32, y: i32, w: i32, h: i32, src: u32, teq: bool) -> vec3<f32>
     let brake = p[54] > 0.0;
     var base = vec3<f32>(0.0);
     if (brake) { base = brake_base(x, y, w); }
+    // Fill Light gain of the pixel before dehaze (render.rs prepare); applied after the noise brake
+    var fill = 1.0;
+    if (p[95] > 0.0) { fill = fill_gain(x, y, cam0); }
     // dehaze (develop/src/dehaze.rs Dehaze::pixel): global, no map
     if (p[43] > 0.0) {
         cam = dehaze(cam);
@@ -710,6 +747,7 @@ fn scene_pixel(x: i32, y: i32, w: i32, h: i32, src: u32, teq: bool) -> vec3<f32>
         var lift = max(p[57], 0.0) + max(equalizer(log2(yb / MITTELGRAU), mk), 0.0);
         // process 4: Shadows/Highlights through the tone equalizer count too (render.rs prepare)
         if (teq) { lift += teq_brake_ev(x, y, cam); }
+        lift += max(log2(fill), 0.0);
         let gb = exp2(lift);
         if (gb > 1.0) {
             let dl = cam - base;
@@ -720,6 +758,7 @@ fn scene_pixel(x: i32, y: i32, w: i32, h: i32, src: u32, teq: bool) -> vec3<f32>
             cam = q / gb;
         }
     }
+    cam = cam * fill;
     // tone equalizer of process 3 with its Shadows/Highlights (render.rs prepare, tone_eq.rs Apply::gain): after
     // dehaze and noise brake, on the camera RGB. `teq` is a constant of the entry point (aus_pixel/aus_szene: false,
     // aus_pixel_teq/aus_szene_teq: true), so the kernels of processes 1 and 2 keep exactly their arithmetic

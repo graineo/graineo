@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use library::header_pass::Pace;
-use library::platform::Priority;
+use pools::platform::Priority;
 
 /// "Jetzt fertig rechnen" was pressed for the running post-processing.
 static FAST: AtomicBool = AtomicBool::new(false);
@@ -37,7 +37,7 @@ pub fn on_mains() -> bool {
 
 /// The pace for the next block (see the module comment).
 pub fn pace() -> Pace {
-    pace_for(on_mains(), fast_requested(), crate::jobs::idle())
+    pace_for(on_mains(), fast_requested(), pools::foreground::idle())
 }
 
 fn pace_for(mains: bool, requested: bool, idle: bool) -> Pace {
@@ -131,6 +131,7 @@ pub fn wait_text(w: library::upkeep::Wait) -> &'static str {
         Wait::Earlier(c) | Wait::Turn(c) => name(c),
         Wait::ImportTarget => crate::tr("Import"),
         Wait::Quiet => crate::tr("Netzteil"),
+        Wait::User => crate::tr("Fortsetzen"),
     }
 }
 
@@ -155,6 +156,26 @@ pub fn status_line() -> Option<String> {
     }
 }
 
+/// [`status_line`] as a task of the activity list, with its row: "Aufnahmedaten" with "3 200 / 25 000" and its bar,
+/// "Wartet" with the reason as the tooltip; "Suchindex" without a number.
+pub fn status_task() -> Option<crate::activity::Task> {
+    use crate::activity::{Rank, Task};
+    use crate::activity_row::Row;
+    use library::upkeep::Chore;
+    let text = status_line()?;
+    let st = library::upkeep::status()?;
+    let p = &st.progress;
+    let mut row = match st.chore? {
+        Chore::Header => Row::new(crate::tr("Aufnahmedaten")).of(p.done, p.total),
+        _ => Row::new(crate::tr("Suchindex")),
+    };
+    row = match st.waiting {
+        Some(w) => row.waiting(crate::trf!("Wartet auf {w}", w = wait_text(w))),
+        None => row.tip(text.clone()),
+    };
+    Some(Task::new(Rank::Library, text).with_row(row))
+}
+
 /// The tail of a status line: "· 40 % · noch etwa 3 min" when reliable, else "· läuft seit 12 s".
 pub fn progress_tail(fraction: Option<f32>, active: Duration) -> String {
     let f = fraction.filter(|f| *f > 0.0 && *f < 1.0);
@@ -167,7 +188,7 @@ pub fn progress_tail(fraction: Option<f32>, active: Duration) -> String {
 
 /// Tooltip of the button "Jetzt fertig rechnen", and whether it can be pressed (`Sperre erklären`).
 pub fn button_state() -> (bool, &'static str) {
-    if fast_requested() || (on_mains() && crate::jobs::idle()) {
+    if fast_requested() || (on_mains() && pools::foreground::idle()) {
         (false, crate::tr("Läuft schon mit voller Geschwindigkeit"))
     } else {
         (true, crate::tr("Jetzt fertig rechnen (mehr Kerne, Lüfter möglich)"))
@@ -223,7 +244,8 @@ pub fn follow_power(faces_open: usize, mass_previews: bool) {
     });
 }
 
-/// "Ruhig: Massenarbeit pausiert (Akku)" while quiet mode holds back mass work.
+/// "Ruhig: Massenarbeit pausiert (Akku)" while quiet mode holds back mass work (not while the user paused all of it:
+/// that line is the stronger reason, `bg_pause.rs`).
 pub fn quiet_line() -> Option<String> {
-    library::upkeep::quiet_pauses().then(|| crate::tr("Ruhig: Massenarbeit pausiert (Akku)").to_string())
+    (!library::upkeep::paused() && library::upkeep::quiet_pauses()).then(|| crate::tr("Ruhig: Massenarbeit pausiert (Akku)").to_string())
 }

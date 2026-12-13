@@ -12,7 +12,7 @@
 //! prints upload, computation and download times.
 
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 /// Workgroup size of every kernel (1D, see `look_gpu_common.wgsl`).
 const WG: u32 = 256;
@@ -323,6 +323,9 @@ impl Gpu {
 
 thread_local! {
     static CPU_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// a buffer of the job running on this thread failed: its later batches record nothing either (reset by
+    /// [`Job::start`])
+    static JOB_FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Runs `f` with the GPU path switched off on this thread (comparisons and tests).
@@ -405,6 +408,8 @@ pub(crate) struct Batch<'a> {
     created: Instant,
     /// threads recorded since the last submit (see [`PACER`])
     units: u64,
+    /// a parameter buffer failed: nothing more is recorded (see [`Batch::dispatch`])
+    failed: bool,
 }
 
 /// Card time per thread of the look stage, learnt from its slices (`pools::gpu_budget`).
@@ -412,7 +417,7 @@ static PACER: pools::gpu_budget::SlicePacer = pools::gpu_budget::SlicePacer::new
 
 impl<'a> Batch<'a> {
     fn new(g: &'a Gpu) -> Self {
-        Batch { g, enc: g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look stage") }), keep: Vec::new(), pending: Vec::new(), created: Instant::now(), units: 0 }
+        Batch { g, enc: g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look stage") }), keep: Vec::new(), pending: Vec::new(), created: Instant::now(), units: 0, failed: false }
     }
 
     /// One kernel over `threads` threads with the buffers in `slots` (slot number, buffer); free slots get dummies.
@@ -428,7 +433,16 @@ impl<'a> Batch<'a> {
     }
 
     fn dispatch(&mut self, entry: &'static str, p: Params, (gx, gy): (u32, u32), slots: &[(usize, &wgpu::Buffer)]) {
-        let pbuf = pools::buffer_init(&self.g.device, Some("look params"), bytemuck::cast_slice(&p.0), wgpu::BufferUsages::UNIFORM);
+        // after a failed buffer nothing more is recorded: the job is lost anyway (its read sees the error) and every
+        // further dispatch would bind invalid objects again
+        if self.failed || JOB_FAILED.with(|f| f.get()) {
+            return;
+        }
+        let Some(pbuf) = pools::try_buffer_init(&self.g.device, Some("look params"), bytemuck::cast_slice(&p.0), wgpu::BufferUsages::UNIFORM) else {
+            self.failed = true;
+            JOB_FAILED.with(|f| f.set(true));
+            return;
+        };
         let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: pbuf.as_entire_binding() }];
         for s in 0..SLOTS {
             let b = slots.iter().find(|(k, _)| *k == s).map_or(&self.g.dummies[s], |(_, b)| *b);
@@ -552,11 +566,7 @@ fn blur(b: &mut Batch, buf: &mut wgpu::Buffer, tmp: &mut wgpu::Buffer, w: usize,
     true
 }
 
-/// Pixels of the look stage: 16-bit encoded sRGB or encoded floats (3 per pixel).
-pub enum Pixels<'a> {
-    U16(&'a mut [u16]),
-    F32(&'a mut [f32]),
-}
+pub use crate::local_contrast::Pixels;
 
 /// Holds the GPU for one job and checks it afterwards.
 struct Job {
@@ -565,7 +575,8 @@ struct Job {
     /// resting buffers of other owners make room first and a card too small for it is never asked
     _booking: pools::gpu_ledger::Booking,
     errors: u64,
-    scope: Option<wgpu::ErrorScopeGuard>,
+    /// out-of-memory and validation errors of this job: one verdict instead of a cascade (`pools::gpu_scope`)
+    scope: Option<pools::gpu_scope::JobScope>,
     t: Instant,
     ok: bool,
 }
@@ -591,7 +602,8 @@ impl Job {
         let booking = pools::gpu_ledger::process_book().book(pools::gpu_ledger::Class::Work, (pixels as u64).saturating_mul(pools::GPU_BYTES_PER_PIXEL))?;
         let guard = pools::card::turn("look stage")?;
         let errors = pools::gpu_errors();
-        let scope = Some(g.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory));
+        JOB_FAILED.with(|f| f.set(false));
+        let scope = Some(pools::gpu_scope::JobScope::open(&g.device, "look stage"));
         Some((Job { g, _booking: booking, errors, scope, t: Instant::now(), ok: false }, guard))
     }
 
@@ -640,8 +652,7 @@ impl Job {
         let sl = rb.slice(..);
         self.lap("computed");
         if let Some(scope) = self.scope.take() {
-            if let Some(e) = pollster::block_on(scope.pop()) {
-                eprintln!("look stage on the GPU failed, the processor computes: {e}");
+            if !scope.close() {
                 return false;
             }
         }

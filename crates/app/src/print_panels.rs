@@ -92,7 +92,7 @@ impl App {
                 self.print_save_template(&name, true);
             }
             if let Some(p) = remove {
-                match trash::delete(&p) {
+                match crate::system::trash::delete(&p) {
                     Ok(()) => self.print_room.user.retain(|(q, _)| *q != p),
                     Err(e) => {
                         self.print_room.message = crate::trf!("Vorlage nicht entfernt: {e}", e = e);
@@ -224,15 +224,19 @@ impl App {
     }
 
     pub(super) fn print_right(&mut self, ui: &mut egui::Ui, l: &Layout) {
-        // the footer is a card of its own below the sections' cards (one card gap above it)
-        let footer_h = 92.0;
+        // the footer is a fixed card of its own at the bottom of the panel, one card gap below the sections' cards
+        // (they scroll under it) and ending where every panel ends, one gap above the filmstrip: its height is the
+        // card measured in the last frame, so the card never grows past the panel's bottom
+        let footer_id = ui.id().with("print-footer-h");
+        let card_h: f32 = ui.ctx().data(|d| d.get_temp(footer_id)).unwrap_or(80.0);
+        let footer_h = card_h + crate::sections::card::gap();
         let avail = ui.available_rect_before_wrap();
         let top = Rect::from_min_max(avail.min, Pos2::new(avail.max.x, avail.max.y - footer_h));
         let foot = Rect::from_min_max(Pos2::new(avail.min.x, avail.max.y - footer_h), avail.max);
         let busy = self.print_room.busy();
         let mut settings_ui = ui.new_child(egui::UiBuilder::new().max_rect(top).layout(egui::Layout::top_down(egui::Align::Min)));
         // Test hook (own data folder): GRAINEO_SIDEBAR_SCROLL=<pt> scrolls the settings, as in Develop
-        let scroll = crate::env::var_os("GRAINEO_DATA_DIR").and(crate::env::var("GRAINEO_SIDEBAR_SCROLL").ok()).and_then(|v| v.parse::<f32>().ok()).filter(|_| ui.input(|i| i.time) < 8.0);
+        let scroll = engine::env::var_os("GRAINEO_DATA_DIR").and(engine::env::var("GRAINEO_SIDEBAR_SCROLL").ok()).and_then(|v| v.parse::<f32>().ok()).filter(|_| ui.input(|i| i.time) < 8.0);
         let out = settings_ui.add_enabled_ui(!busy, |ui| {
             // the tray's scroll area as every tray's (sections::host); its fades and need below (the footer counts)
             crate::sections::host::TrayHost::new(ui).id_salt("print-settings").offset(scroll).no_sticky().bare().show(ui, |ui| (crate::section_dock::scope(ui, PANEL_RIGHT, |ui| self.print_settings(ui, l)), false))
@@ -244,7 +248,13 @@ impl App {
         let bar = out.inner.content_size.y > out.inner.inner_rect.height() + 0.5;
         let foot = Rect::from_min_max(Pos2::new(foot.left(), foot.top() + crate::sections::card::gap()), Pos2::new(foot.right() - if bar { lr::SCROLL_BAND } else { 0.0 }, foot.bottom()));
         let mut f = ui.new_child(egui::UiBuilder::new().max_rect(foot).layout(egui::Layout::top_down(egui::Align::Min)));
+        let top_y = f.cursor().top();
         crate::sections::card::card(&mut f, |ui| self.print_footer(ui, l));
+        let measured = f.cursor().top() - top_y - crate::sections::card::gap();
+        if (measured - card_h).abs() > 0.5 {
+            ui.ctx().data_mut(|d| d.insert_temp(footer_id, measured));
+            ui.ctx().request_repaint();
+        }
         ui.allocate_rect(avail, egui::Sense::hover());
     }
 
@@ -391,7 +401,9 @@ impl App {
         let can = !busy && !l.pages.is_empty() && !l.notes.contains(&Note::NoRoom);
         let mut go = None;
         let mut cancel = false;
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // one row as high as the buttons (a plain right-to-left layout would take all the height below it)
+        let row = egui::vec2(ui.available_width(), 24.0);
+        ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if busy {
                 lr::main_button(ui, crate::tr("Rechnet …"), false);
                 cancel = lr::secondary_button(ui, None, "Abbrechen").clicked();

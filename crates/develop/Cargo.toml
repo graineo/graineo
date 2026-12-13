@@ -8,10 +8,12 @@ license.workspace = true
 [dependencies]
 sysdirs = { path = "../sysdirs" }
 graineo-color = { path = "../color" }
-masks = { path = "../masks" }
+masks = { path = "../masks", default-features = false }
 # output sharpening of the export (unsharp mask shared with printing)
 print = { path = "../print" }
 retouch = { path = "../retouch" }
+# memo of healed removals (removal_memo.rs): content keys
+sha2 = "0.11"
 x3f = { path = "../x3f" }
 # lens profiles (lensfun, Adobe LCP, own) for distortion and vignetting of Foveon photos (lens.rs)
 raw = { path = "../raw" }
@@ -19,15 +21,12 @@ lensprof = { path = "../lensprof" }
 rayon = "1"
 # run-time choice of AVX2+FMA on x86_64 for hot loops (MIT OR Apache-2.0)
 pools = { path = "../pools" }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 # Downscaling on export (size limit), without image formats
 image = { version = "0.25", default-features = false }
 jpeg-encoder = "0.6"
 # JPEG XL export, pure Rust (BSD-3-Clause OR Apache-2.0); pinned exactly: young crate, its output is checked by the tests
 jixel = { version = "=0.5.10", default-features = false, features = ["neon", "sse", "avx"] }
-# WebP output: libwebp 1.6.0 (BSD-3-Clause, vendored C sources compiled with `cc`, also for Windows MinGW) through
-# the raw bindings of libwebp-sys (MIT); the safe wrapper lives in `webp.rs`
-libwebp-sys = { version = "=0.14.5", default-features = false }
 # Disk cache of the SPP base (diskcache.rs): lossless packing, checksums, free space measurement
 flate2 = "1"
 crc32fast = "1"
@@ -42,9 +41,11 @@ spektrafilm-gpu = { path = "../../third_party/spektrafilm-rs/crates/spektrafilm-
 spektrafilm-math = { path = "../../third_party/spektrafilm-rs/crates/spektrafilm-math" }
 # Film simulation: parameter override for testing (GRAINEO_FILM_PARAMS), in the tree via spektrafilm anyway
 serde_json = "1"
-legacy_names = { path = "../legacy_names" }
+legacy_names = { path = "../legacy_names", default-features = false }
 # export scaling (resize_gpu.rs) and Quattro preparation (window filters) on the GPU; same wgpu as film simulation, masks and rawdev
-wgpu = { version = "31", features = ["wgsl"] }
+# wgpu without its WebGPU backend (default features minus "webgpu", same backends natively). WebAssembly builds
+# compile the GPU paths too, but have no device: `pools::gpu_allowed` is false there, the processor computes.
+wgpu = { version = "31", default-features = false, features = ["std", "dx12", "metal", "gles", "vulkan", "wgsl"] }
 pollster = "0.4"
 bytemuck = "1.25"
 
@@ -74,6 +75,16 @@ jxl-oxide = { version = "=0.12.6", features = ["moxcms"] }
 tiff = "0.9"
 # reference decoder for the parallel JPEG test (already in the tree through gainmap)
 jpeg-decoder = "0.3"
+
+# WebP output: libwebp 1.6.0 (BSD-3-Clause, vendored C sources compiled with `cc`, also for Windows MinGW) through
+# the raw bindings of libwebp-sys (MIT); the safe wrapper lives in `webp.rs`. Not on WebAssembly (C code).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+libwebp-sys = { version = "=0.14.5", default-features = false }
+
+# Browser (wasm32-unknown-unknown): random numbers of the film grain (rand → getrandom) from the JS crypto API,
+# together with `--cfg getrandom_backend="wasm_js"` in .cargo/config.toml
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }

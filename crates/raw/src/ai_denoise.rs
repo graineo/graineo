@@ -32,13 +32,29 @@ struct Map {
     d: Vec<f32>,
 }
 
-enum Op {
+/// One layer of the network; `input`/`output` are slots (tensors), numbered by [`Net::slots`]. Public so other
+/// engines (the graphics card, `rawdev::ai_denoise_gpu`) can compute the same layers.
+pub enum Op {
     /// k×k convolution, stride 1, padding k/2, optional fused LeakyRelu; `wt` is `cout × (cin·k·k)` row-major
     Conv { input: usize, output: usize, cin: usize, cout: usize, k: usize, wt: Vec<f32>, bias: Vec<f32>, leaky: Option<f32> },
+    /// 2×2 max pooling, stride 2
     MaxPool { input: usize, output: usize },
     /// 2×2 transposed convolution, stride 2; `wt` is `(cout·4) × cin` (row = output channel and sub-position)
     Up { input: usize, output: usize, cin: usize, cout: usize, wt: Vec<f32>, bias: Vec<f32> },
+    /// concatenation along the channels, in this order
     Concat { inputs: Vec<usize>, output: usize },
+}
+
+/// One way to run a tile through the network: the processor ([`Net`], the reference) or another engine.
+pub trait TileEngine: Sync {
+    /// `x` is planar RGB (`3 × h × w`, `h` and `w` multiples of 16); planar RGB of the same size back.
+    fn run_tile(&self, x: &[f32], h: usize, w: usize) -> Result<Vec<f32>, String>;
+}
+
+impl TileEngine for Net {
+    fn run_tile(&self, x: &[f32], h: usize, w: usize) -> Result<Vec<f32>, String> {
+        self.run(x, h, w)
+    }
 }
 
 /// A loaded UtNet2 (or any network of the same operators): ready to run tiles.
@@ -54,9 +70,19 @@ pub struct Net {
 }
 
 impl Net {
+    /// The layers in the order they run.
+    pub fn ops(&self) -> &[Op] {
+        &self.ops
+    }
+
+    /// Number of slots (tensors) and the slots of the input and the output.
+    pub fn slots(&self) -> (usize, usize, usize) {
+        (self.slots, self.input, self.output)
+    }
+
     /// Load an ONNX file of this operator set.
     pub fn load(path: &std::path::Path) -> Result<Net, String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let bytes = sysdirs::vfs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         Net::new(&faces::onnx::parse(&bytes)?)
     }
 
@@ -403,7 +429,11 @@ fn seam(p: usize, base: usize, end: usize, before: bool, after: bool) -> f32 {
 }
 
 /// Brightness of a tile: the network's output scale is arbitrary (it was trained with a gain match), so the output is
-/// scaled to the input's mean – one gain per channel: the noise is zero-mean in linear light, so the noisy tile's
+/// scaled to the input's mean. Measured against ONNX Runtime (12.12.2026, same raw values as [`Net::run`] to
+/// 1·10⁻⁶): the published weights map linear input x to about −3.1·10⁹·x per channel (negative, the same for input
+/// levels 0.01 … 10, offset ≤ 5 % of the mean), so raw outputs around −10⁹ are the model, not an executor fault, and
+/// the gain is negative. After this match the tile is the denoised scene (synthetic test: 40 dB against 30.5 dB noisy).
+/// One gain per channel: the noise is zero-mean in linear light, so the noisy tile's
 /// channel means are those of the clean scene. One gain for all channels (the reference implementation;
 /// `GRAINEO_AI_GAIN=joint` for measurements) leaves a slight green cast (a* −1.5 … −2 in the mid tones, measured).
 fn gain_match(input: &[f32], out: &mut [f32], plane: usize) {
@@ -424,7 +454,7 @@ pub type Progress<'a> = &'a (dyn Fn(usize, usize) + Sync);
 /// Denoise a whole image. `px` is the stage (white-balanced camera RGB, interleaved), `to_model` converts it to the
 /// network's linear Rec.2020, `from_model` back. Returns the denoised stage at full strength (same space as `px`).
 /// `None` when `keep_going` turned false (checked before every tile).
-pub fn denoise(net: &Net, px: &[[f32; 3]], w: usize, h: usize, to_model: &M3, from_model: &M3, progress: Progress, keep_going: &dyn Fn() -> bool) -> Result<Option<Vec<[f32; 3]>>, String> {
+pub fn denoise(net: &dyn TileEngine, px: &[[f32; 3]], w: usize, h: usize, to_model: &M3, from_model: &M3, progress: Progress, keep_going: &dyn Fn() -> bool) -> Result<Option<Vec<[f32; 3]>>, String> {
     if px.len() != w * h || w == 0 || h == 0 {
         return Err("image size".into());
     }
@@ -436,55 +466,85 @@ pub fn denoise(net: &Net, px: &[[f32; 3]], w: usize, h: usize, to_model: &M3, fr
     let tp = t * t;
     let mut done = 0;
     progress(0, total);
-    for ty in 0..rows {
-        for tx in 0..cols {
-            if !keep_going() {
-                return Ok(None);
+    // the tile in the network's space (planar, mirrored border) …
+    let prepare = |i: usize| {
+        let (ty, tx) = (i / cols, i % cols);
+        let (yb, xb) = (ty * step, tx * step);
+        let mut tile = vec![0f32; 3 * tp];
+        let (r_plane, rest) = tile.split_at_mut(tp);
+        let (g_plane, b_plane) = rest.split_at_mut(tp);
+        r_plane.par_chunks_mut(t).zip(g_plane.par_chunks_mut(t)).zip(b_plane.par_chunks_mut(t)).enumerate().for_each(|(dy, ((r, g), b))| {
+            let sy = mirror(yb as isize - OVERLAP as isize + dy as isize, h);
+            for dx in 0..t {
+                let sx = mirror(xb as isize - OVERLAP as isize + dx as isize, w);
+                let c = crate::color::mulv(to_model, px[sy * w + sx]);
+                r[dx] = c[0];
+                g[dx] = c[1];
+                b[dx] = c[2];
             }
-            let (yb, xb) = (ty * step, tx * step);
-            let (ye, xe) = ((yb + step).min(h), (xb + step).min(w));
-            // tile with mirrored border, in the network's space, planar
-            let mut tile = vec![0f32; 3 * tp];
-            let (r_plane, rest) = tile.split_at_mut(tp);
-            let (g_plane, b_plane) = rest.split_at_mut(tp);
-            r_plane.par_chunks_mut(t).zip(g_plane.par_chunks_mut(t)).zip(b_plane.par_chunks_mut(t)).enumerate().for_each(|(dy, ((r, g), b))| {
-                let sy = mirror(yb as isize - OVERLAP as isize + dy as isize, h);
-                for dx in 0..t {
-                    let sx = mirror(xb as isize - OVERLAP as isize + dx as isize, w);
-                    let c = crate::color::mulv(to_model, px[sy * w + sx]);
-                    r[dx] = c[0];
-                    g[dx] = c[1];
-                    b[dx] = c[2];
-                }
-            });
-            let mut res = net.run(&tile, t, t)?;
-            gain_match(&tile, &mut res, tp);
-            // blend into the output: the tile's span plus the overlap into its neighbours
-            let (has_top, has_bot, has_left, has_right) = (ty > 0, ty + 1 < rows, tx > 0, tx + 1 < cols);
-            let y0 = if has_top { yb - OVERLAP } else { yb };
-            let y1 = if has_bot { (ye + OVERLAP).min(h) } else { ye };
-            let x0 = if has_left { xb - OVERLAP } else { xb };
-            let x1 = if has_right { (xe + OVERLAP).min(w) } else { xe };
-            let res = &res;
-            out[y0 * w..y1 * w].par_chunks_mut(w).enumerate().for_each(|(i, row)| {
-                let y = y0 + i;
-                let wy = seam(y, yb, ye, has_top, has_bot);
-                let my = y + OVERLAP - yb;
-                for x in x0..x1 {
-                    let wgt = wy * seam(x, xb, xe, has_left, has_right);
-                    let mx = x + OVERLAP - xb;
-                    let k = my * t + mx;
-                    let c = crate::color::mulv(from_model, [res[k], res[tp + k], res[2 * tp + k]]);
-                    let o = &mut row[x];
-                    o[0] += wgt * c[0];
-                    o[1] += wgt * c[1];
-                    o[2] += wgt * c[2];
-                }
-            });
+        });
+        tile
+    };
+    // … and its result blended into the output: the tile's span plus the overlap into its neighbours
+    let blend = |out: &mut [[f32; 3]], i: usize, tile: &[f32], mut res: Vec<f32>| {
+        let (ty, tx) = (i / cols, i % cols);
+        let (yb, xb) = (ty * step, tx * step);
+        let (ye, xe) = ((yb + step).min(h), (xb + step).min(w));
+        gain_match(tile, &mut res, tp);
+        let (has_top, has_bot, has_left, has_right) = (ty > 0, ty + 1 < rows, tx > 0, tx + 1 < cols);
+        let y0 = if has_top { yb - OVERLAP } else { yb };
+        let y1 = if has_bot { (ye + OVERLAP).min(h) } else { ye };
+        let x0 = if has_left { xb - OVERLAP } else { xb };
+        let x1 = if has_right { (xe + OVERLAP).min(w) } else { xe };
+        let res = &res;
+        out[y0 * w..y1 * w].par_chunks_mut(w).enumerate().for_each(|(k, row)| {
+            let y = y0 + k;
+            let wy = seam(y, yb, ye, has_top, has_bot);
+            let my = y + OVERLAP - yb;
+            for x in x0..x1 {
+                let wgt = wy * seam(x, xb, xe, has_left, has_right);
+                let mx = x + OVERLAP - xb;
+                let k = my * t + mx;
+                let c = crate::color::mulv(from_model, [res[k], res[tp + k], res[2 * tp + k]]);
+                let o = &mut row[x];
+                o[0] += wgt * c[0];
+                o[1] += wgt * c[1];
+                o[2] += wgt * c[2];
+            }
+        });
+    };
+    // while the network computes tile i, the processor prepares tile i + 1 and blends tile i − 1 (an engine on the
+    // graphics card then never waits for the processor between two tiles); the sums are the same as one after another
+    let mut current = prepare(0);
+    let mut previous: Option<(usize, Vec<f32>, Vec<f32>)> = None;
+    for i in 0..total {
+        if !keep_going() {
+            return Ok(None);
+        }
+        let (res, (next, ())) = rayon::join(
+            || net.run_tile(&current, t, t),
+            || {
+                rayon::join(
+                    || (i + 1 < total).then(|| prepare(i + 1)),
+                    || {
+                        if let Some((j, tile, res)) = previous.take() {
+                            blend(&mut out, j, &tile, res);
+                        }
+                    },
+                )
+            },
+        );
+        let res = res?;
+        if i > 0 {
             done += 1;
             progress(done, total);
         }
+        previous = Some((i, std::mem::replace(&mut current, next.unwrap_or_default()), res));
     }
+    if let Some((j, tile, res)) = previous.take() {
+        blend(&mut out, j, &tile, res);
+    }
+    progress(total, total);
     Ok(Some(out))
 }
 

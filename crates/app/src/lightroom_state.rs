@@ -61,7 +61,7 @@ impl LrState {
 /// Newest handover protocol in `dir` (name `lr-handover-<unix seconds>.txt`, JSON at the top).
 /// `duration_ms` of the newest sync protocol in `dir` (`sync-<unix seconds>.json`).
 pub fn newest_sync_duration(dir: &std::path::Path) -> Option<std::time::Duration> {
-    let path = std::fs::read_dir(dir)
+    let path = sysdirs::vfs::read_dir(dir)
         .ok()?
         .flatten()
         .filter_map(|e| {
@@ -71,12 +71,12 @@ pub fn newest_sync_duration(dir: &std::path::Path) -> Option<std::time::Duration
         })
         .max_by_key(|(t, _)| *t)?
         .1;
-    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&sysdirs::vfs::read_to_string(path).ok()?).ok()?;
     Some(std::time::Duration::from_millis(v["sync"]["duration_ms"].as_u64()?))
 }
 
 pub fn newest_handover(dir: &std::path::Path) -> Option<Handover> {
-    let (time, path) = std::fs::read_dir(dir)
+    let (time, path) = sysdirs::vfs::read_dir(dir)
         .ok()?
         .flatten()
         .filter_map(|e| {
@@ -85,7 +85,7 @@ pub fn newest_handover(dir: &std::path::Path) -> Option<Handover> {
             Some((t, e.path()))
         })
         .max_by_key(|(t, _)| *t)?;
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = sysdirs::vfs::read_to_string(path).ok()?;
     let v: serde_json::Value = serde_json::Deserializer::from_str(&text).into_iter().next()?.ok()?;
     let n = |k: &str| v[k].as_u64().unwrap_or(0) as usize;
     Some(Handover { time, taken: if v["edited"].is_u64() { n("edited") } else { n("written") + n("already") }, cancelled: v["cancelled"] == true, unreachable: n("unreachable") })
@@ -182,7 +182,7 @@ pub fn default_set_name(catalog: &std::path::Path) -> String {
 /// never look there, only at `GRAINEO_LR_SEARCH_DIR` if given: a test run must never suggest (and one click then
 /// import) the user's real catalog with its real root folders.
 pub fn search_dir() -> Option<PathBuf> {
-    search_dir_from(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), crate::env::var_os("GRAINEO_LR_SEARCH_DIR").map(PathBuf::from), sysdirs::home())
+    search_dir_from(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), engine::env::var_os("GRAINEO_LR_SEARCH_DIR").map(PathBuf::from), sysdirs::home())
 }
 
 fn search_dir_from(test_run: bool, test_dir: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
@@ -238,28 +238,28 @@ mod tests {
     #[test]
     fn failure_in_plain_words() {
         let _l = crate::menu::i18n::locale::TestLanguage::set(crate::menu::i18n::Language::De);
-        let d = std::env::temp_dir().join(format!("graineo-lrfail-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+        let d = sysdirs::temp_dir().join(format!("graineo-lrfail-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&d).unwrap();
         let k = d.join("Kaputt.lrcat");
-        std::fs::write(&k, b"x").unwrap();
+        sysdirs::vfs::write(&k, b"x").unwrap();
         assert_eq!(failure_text("Katalog nicht lesbar: file is not a database", &k), "Diese Datei ist kein Lightroom-Katalog oder ist beschädigt.");
         assert!(failure_text(&format!("{}: …", library::lightroom::OTHER_CATALOG), &k).starts_with("Die Bibliothek wurde aus einem anderen Lightroom-Katalog übernommen."));
         assert_eq!(failure_text("x", Path::new("/Volumes/NAS/LR/K.lrcat")), "„K.lrcat“ ist nicht da. Ist das Laufwerk verbunden?");
         assert!(failure_text("x", &d.join("weg.lrcat")).starts_with("„weg.lrcat“ ist nicht da."));
         assert_eq!(default_set_name(Path::new("/a/Lightroom Catalog-v13.lrcat")), "Lightroom Catalog-v13");
-        let _ = std::fs::remove_dir_all(&d);
+        let _ = sysdirs::vfs::remove_dir_all(&d);
     }
 
     #[test]
     fn newest_protocol_is_read() {
-        let d = std::env::temp_dir().join(format!("graineo-lrstate-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("lr-handover-100.txt"), "{\"written\": 1}\n").unwrap();
-        std::fs::write(d.join("lr-handover-200.txt"), "{\n  \"written\": 5,\n  \"already\": 7,\n  \"cancelled\": true\n}\nFehler: x\n").unwrap();
-        std::fs::write(d.join("lightroom-300.json"), "{}").unwrap();
+        let d = sysdirs::temp_dir().join(format!("graineo-lrstate-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&d);
+        sysdirs::vfs::create_dir_all(&d).unwrap();
+        sysdirs::vfs::write(d.join("lr-handover-100.txt"), "{\"written\": 1}\n").unwrap();
+        sysdirs::vfs::write(d.join("lr-handover-200.txt"), "{\n  \"written\": 5,\n  \"already\": 7,\n  \"cancelled\": true\n}\nFehler: x\n").unwrap();
+        sysdirs::vfs::write(d.join("lightroom-300.json"), "{}").unwrap();
         let h = newest_handover(&d).unwrap();
         assert_eq!(h, Handover { time: 200, taken: 12, cancelled: true, unreachable: 0 });
-        let _ = std::fs::remove_dir_all(&d);
+        let _ = sysdirs::vfs::remove_dir_all(&d);
     }
 }

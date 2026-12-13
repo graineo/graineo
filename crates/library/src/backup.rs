@@ -179,7 +179,7 @@ pub fn claim_second_catch_up(db: &Db) -> bool {
 pub fn catch_up_second(db: &Db) -> Result<SecondCopy, String> {
     crate::backup_view::refuse()?;
     SECOND_TRIED.store(crate::now(), std::sync::atomic::Ordering::Relaxed);
-    crate::platform::background_priority();
+    pools::platform::background_priority();
     let newest = list(&target(db)).into_iter().find(|p| is_packed(p) && is_daily_backup(&p.file_name().unwrap_or_default().to_string_lossy()));
     match newest {
         Some(p) => copy_to_second(db, &p),
@@ -479,7 +479,7 @@ fn drop_superseded(packed: &Path) {
 pub fn create_backup(db: &Db) -> Result<(PathBuf, u64), String> {
     // viewing a backup: its copy is never backed up (and the real backups are not cleaned up from there)
     crate::backup_view::refuse()?;
-    crate::platform::background_priority();
+    pools::platform::background_priority();
     let dir = target(db);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // leftovers of backups cut off by quitting (made again now)
@@ -553,7 +553,7 @@ const ACTION_KEEP_SECS: u64 = 7 * 86_400;
 /// newest of each kind always stays. Checked and packed like the daily backup.
 pub fn create_action_backup(db: &Db, kind: &str) -> Result<(PathBuf, u64), String> {
     crate::backup_view::refuse()?;
-    crate::platform::background_priority();
+    pools::platform::background_priority();
     let kind: String = kind.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
     let dir = target(db).join(ACTION_DIR);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -576,7 +576,7 @@ pub fn create_action_backup(db: &Db, kind: &str) -> Result<(PathBuf, u64), Strin
 fn prune_actions(dir: &Path, kind: &str, newest: &Path) {
     let prefix = format!("library-before-{kind}-");
     let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let now = std::time::SystemTime::now();
+    let now = sysdirs::clock::now();
     for p in rd.flatten().map(|e| e.path()) {
         let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         // only this kind: "library-before-merge-2026-…" (a kind continuing with a letter is another kind)
@@ -649,7 +649,7 @@ pub fn check_backup(p: &Path) -> Result<BackupInfo, String> {
     }
     static NR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nr = NR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = std::env::temp_dir().join(format!("graineo-sicherung-pruefen-{}-{nr}.sqlite", std::process::id()));
+    let tmp = sysdirs::process::temp_dir().join(format!("graineo-sicherung-pruefen-{}-{nr}.sqlite", std::process::id()));
     let r = unpack(p, &tmp).and_then(|_| check_backup_file(&tmp));
     let _ = std::fs::remove_file(&tmp);
     r
@@ -997,7 +997,7 @@ mod tests {
     static TEST_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     fn tmp() -> PathBuf {
-        let d = std::env::temp_dir().join(format!("graineo-sich-{}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(), TEST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let d = sysdirs::process::temp_dir().join(format!("graineo-sich-{}-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(), TEST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         std::fs::create_dir_all(&d).unwrap();
         d
     }
@@ -1208,7 +1208,7 @@ mod tests {
         assert_eq!(list(&d.join("backups")), vec![daily.clone()], "not counted as a daily backup");
         assert_eq!(check_backup(&a).unwrap().images, 2);
         // older than 7 days: removed with the next backup of the same kind, another kind stays
-        let old = |p: &Path| std::fs::File::options().write(true).open(p).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86_400)).unwrap();
+        let old = |p: &Path| std::fs::File::options().write(true).open(p).unwrap().set_modified(sysdirs::clock::now() - std::time::Duration::from_secs(8 * 86_400)).unwrap();
         old(&a);
         let (other, _) = create_action_backup(&db, "delete-keywords").unwrap();
         old(&other);
@@ -1498,7 +1498,7 @@ mod tests {
         assert_eq!(backup_parts("library-macmini-2026-10-30.sqlite.zst"), Some((Some("macmini"), "2026-10-30")));
         assert_eq!(backup_parts("library-2026-10-30.sqlite"), Some((None, "2026-10-30")));
         assert_eq!(backup_parts("library-Mac-2026-10-30.sqlite"), None);
-        let d = std::env::temp_dir().join(format!("graineo-sicherung-zwei-{}", std::process::id()));
+        let d = sysdirs::process::temp_dir().join(format!("graineo-sicherung-zwei-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         for day in 1..=9 {
@@ -1520,7 +1520,7 @@ mod tests {
         for no in ["library-vor-0.36.0-20261030-114030.sqlite", "library-vor-0.9.1.sqlite", "library-rebuild.sqlite", "library-2026-10-30.sqlite-wal", "library-2026-1-30.sqlite", "x-2026-10-30.sqlite", "library-2026-10-30.zst", "library-2026-10-30.sqlite.zst.tmp"] {
             assert!(!is_daily_backup(no), "{no}");
         }
-        let d = std::env::temp_dir().join(format!("graineo-sicherung-rotation-{}", std::process::id()));
+        let d = sysdirs::process::temp_dir().join(format!("graineo-sicherung-rotation-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         for n in ["library-vor-0.9.1.sqlite", "library-vor-0.36.0-20261030-114030.sqlite", "library-2026-10-01.sqlite", "library-2026-10-02.sqlite"] {

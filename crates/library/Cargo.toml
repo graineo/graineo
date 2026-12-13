@@ -5,10 +5,22 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 
+[features]
+# the SQLite catalogue (library.sqlite): without it `Db::open` refuses and the app only views folders (browser build,
+# the web-version plan phase 2)
+default = ["catalog", "heic"]
+catalog = []
+# HEIC/HEIF decoding outside macOS (heif_lib.rs, crate heifer). Off in the browser build: no HEVC decoder in the web
+# version (patent pools, the web-version plan "decisions"; guarded by scripts/check-web.sh). Without it every
+# HEIF file is an unknown format to the fallback reader.
+heic = ["dep:heifer"]
+
 [dependencies]
 sysdirs = { path = "../sysdirs" }
+# plain photo data shared with the engine (formats, image properties, gain maps, EXIF dates, Lightroom codes)
+photo_meta = { path = "../photo_meta" }
 # names of graineo 1.0 (German) and their translation: library migration, old files and settings
-legacy_names = { path = "../legacy_names" }
+legacy_names = { path = "../legacy_names", features = ["db"] }
 # bundled SQLite (the one shipped with macOS is too old for rusqlite 0.41)
 rusqlite = { version = "0.41.0", features = ["bundled", "backup"] }
 serde_json = "1"
@@ -21,11 +33,20 @@ jpeg-decoder = "0.3"
 gainmap = { path = "../gainmap" }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 x3f = { path = "../x3f" }
+# shared preview pixels (rotation, downscaling JPEG decode: raw::rgb8)
+raw = { path = "../raw" }
 faces = { path = "../faces" }
 rayon = "1"
 # matrix products of the search encoders on Windows/Linux (pure Rust SIMD, MIT/Apache-2.0)
 matrixmultiply = { version = "0.3", default-features = false, features = ["std"] }
 pools = { path = "../pools" }
+# TOPIQ-IAA on the graphics card (aesthetic::topiq_gpu): the network block on the shared device of `pools`
+nn_gpu = { path = "../nn_gpu" }
+# same wgpu as pools, masks and rawdev (without its WebGPU backend; WebAssembly builds compile it but have no device:
+# `pools::gpu_allowed` is false)
+wgpu = { version = "31", default-features = false, features = ["std", "dx12", "metal", "gles", "vulkan", "wgsl"] }
+pollster = "0.4"
+bytemuck = "1.25"
 unicode-normalization = "0.1"
 # M-CLIP text model: weights stored as F16 (MIT/Apache-2.0); grapheme clusters for the
 # SentencePiece normalizer (MIT/Apache-2.0)
@@ -35,7 +56,7 @@ libc = "0.2"
 # HEIC/HEIF outside macOS in pure Rust (heif_lib.rs; MIT/Apache-2.0, decoder only, no unsafe, no shipped libraries);
 # the HEVC decoder is bit-exact (MD5 SEI verified) incl. 4:2:2/4:4:4 and 10 bit. ICC/nclx colour through the app's
 # colour management. Pinned; only the `heic` feature (no encoder, AVIF or `image` integration)
-heifer = { version = "=1.2.0", default-features = false, features = ["heic"] }
+heifer = { version = "=1.2.0", default-features = false, features = ["heic"], optional = true }
 graineo-color = { path = "../color" }
 # checksum when moving across drives (copy → verify → delete)
 sha2 = "0.11"
@@ -56,6 +77,16 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage"] }
 objc2-image-capture-core = { version = "0.3", default-features = false, features = ["std", "block2", "libc", "objc2-core-graphics", "ICCameraDevice", "ICCameraFile", "ICCameraFolder", "ICCameraItem", "ICDevice", "ICDeviceBrowser", "ImageCaptureConstants"] }
 
+# system trash for exports that replace a file (engine_host::trash); none in the browser build
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+trash = "5"
+
+# browser build: SQLite is still linked (it is never opened there, feature `catalog` is off) until the catalogue
+# modules leave that build (the web-version plan, phase 2 step 2); its host services (clock, randomness) come from
+# the wasm-bindgen hooks of rusqlite's own wasm backend
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+sqlite-wasm-rs = { version = "0.6.2", default-features = false, features = ["wasm-bindgen"] }
+
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 # outside macOS the library reads PNG/TIFF itself (on the Mac via ImageIO)
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff"] }
@@ -64,8 +95,15 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 # Win32_System_* beyond threading/file system: system facts for the performance report (platform::info)
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Ioctl", "Win32_System_IO"] }
 
+# timing of the HEIF decoder (needs it)
+[[example]]
+name = "heic_probe"
+required-features = ["heic"]
+
 [dev-dependencies]
 fuzzkit = { path = "../fuzzkit" }
+# the TOPIQ shader (aesthetic/topiq_gpu.wgsl) is checked to translate for Metal, D3D12 (HLSL) and Vulkan (SPIR-V)
+naga = { version = "31", features = ["wgsl-in", "hlsl-out", "spv-out", "msl-out"] }
 # tests write PNG files with transparency (imageio alpha test)
 image = { version = "0.25", default-features = false, features = ["png"] }
 # JPEG XL metadata tests: the encoder of the export and a reference decoder (both in the tree through develop/rawler)

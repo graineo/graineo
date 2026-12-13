@@ -72,8 +72,14 @@ pub struct Values {
 ///   in the system's temporary folder (where tests put their copies).
 /// - otherwise (the installed app): always.
 ///
+/// - the browser version: its interface module keeps sidecars in memory ([`sysdirs::vfs::IN_MEMORY`]); the page stores
+///   them in the browser and, when allowed, writes them into the chosen folder. The computing core never writes one.
+///
 /// A sidecar not written is skipped quietly; the library keeps everything anyway.
 pub fn writes_allowed(p: &Path) -> bool {
+    if cfg!(target_family = "wasm") {
+        return sysdirs::vfs::IN_MEMORY;
+    }
     allowed_by(std::env::var("GRAINEO_NO_XMP").ok().as_deref(), std::env::var_os("GRAINEO_DATA_DIR").as_deref().map(Path::new), p)
 }
 
@@ -104,7 +110,7 @@ fn allowed_by(no_xmp: Option<&str>, data: Option<&Path>, p: &Path) -> bool {
     };
     // comparison only: without the Windows `\\?\` prefix on both sides (a folder that does not exist yet has none)
     let folder = sysdirs::simplify(&canon(p.parent().unwrap_or(p)));
-    [data.to_path_buf(), std::env::temp_dir()].iter().any(|allowed| folder.starts_with(sysdirs::simplify(&canon(allowed))))
+    [data.to_path_buf(), sysdirs::process::temp_dir()].iter().any(|allowed| folder.starts_with(sysdirs::simplify(&canon(allowed))))
 }
 
 /// XMP path of an image. `raw_beside`: there is a same-named RAW in the folder (only relevant for non-RAW).
@@ -130,7 +136,7 @@ pub fn path_to(p: &Path) -> PathBuf {
     if crate::is_raw(format) {
         return path(p, format, false);
     }
-    let siblings: Vec<PathBuf> = p.parent().and_then(|d| std::fs::read_dir(d).ok()).map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).collect()).unwrap_or_default();
+    let siblings: Vec<PathBuf> = p.parent().and_then(|d| Some(sysdirs::vfs::list_dir(d).ok()?.into_iter().map(|(n, _)| d.join(n)).collect())).unwrap_or_default();
     path_to_listed(p, &siblings)
 }
 
@@ -149,13 +155,7 @@ pub fn path_to_listed(p: &Path, siblings: &[PathBuf]) -> PathBuf {
     path(p, format, raw_beside)
 }
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
-
-fn unescape(s: &str) -> String {
-    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
-}
+use photo_meta::xml_text::{escape_attr as esc_attr, escape_text as esc, unescape};
 
 /// Result of reading.
 #[derive(Debug, PartialEq)]
@@ -228,18 +228,12 @@ pub(crate) const MAX_SIDECAR_BYTES: u64 = 32 * 1024 * 1024;
 
 /// `read_to_string` with [`MAX_SIDECAR_BYTES`] as ceiling; a larger file gives `InvalidData`.
 pub(crate) fn read_limited(p: &Path) -> std::io::Result<String> {
-    use std::io::Read;
-    let mut text = String::new();
-    std::fs::File::open(p)?.take(MAX_SIDECAR_BYTES + 1).read_to_string(&mut text)?;
-    if text.len() as u64 > MAX_SIDECAR_BYTES {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "sidecar too large"));
-    }
-    Ok(text)
+    sysdirs::vfs::read_to_string_limited(p, MAX_SIDECAR_BYTES)
 }
 
 pub fn read(p: &Path) -> ReadResult {
     let Ok(text) = read_limited(p) else {
-        return if p.exists() { ReadResult::Broken } else { ReadResult::Missing };
+        return if sysdirs::vfs::exists(p).unwrap_or(false) { ReadResult::Broken } else { ReadResult::Missing };
     };
     match read_text(&text) {
         Some(w) => ReadResult::Ok(w),
@@ -397,7 +391,7 @@ pub fn insert_into(old: &str, w: &Values) -> Option<String> {
         if !old.contains("xmlns:exif=") && !tag.contains("xmlns:exif=") {
             tag.push_str("\n    xmlns:exif=\"http://ns.adobe.com/exif/1.0/\"");
         }
-        tag.push_str(&format!("\n   exif:DateTimeOriginal=\"{}\"\n   graineo:OriginalDateTime=\"{}\"", esc(new), esc(orig)));
+        tag.push_str(&format!("\n   exif:DateTimeOriginal=\"{}\"\n   graineo:OriginalDateTime=\"{}\"", esc_attr(new), esc_attr(orig)));
     }
     for a in OUR_ATTRS {
         tag = without_attr(&tag, a);
@@ -409,7 +403,7 @@ pub fn insert_into(old: &str, w: &Values) -> Option<String> {
     }
     tag.push_str(&format!("\n   xmp:Rating=\"{}\"", rating_value(w)));
     if w.label > 0 {
-        tag.push_str(&format!("\n   xmp:Label=\"{}\"", esc(crate::label_names::active().xmp_text(w.label))));
+        tag.push_str(&format!("\n   xmp:Label=\"{}\"", esc_attr(crate::label_names::active().xmp_text(w.label))));
     }
     tag.push_str(&format!("\n   graineo:Flag=\"{}\"", w.flag));
     if let Some(t) = w.rating_time {
@@ -494,7 +488,7 @@ pub fn insert_into(old: &str, w: &Values) -> Option<String> {
             // MWG: center and size, normalized
             new.push_str(&format!(
                 "      <rdf:li>\n       <rdf:Description mwg-rs:Name=\"{}\" mwg-rs:Type=\"Face\">\n        <mwg-rs:Area stArea:x=\"{:.6}\" stArea:y=\"{:.6}\" stArea:w=\"{:.6}\" stArea:h=\"{:.6}\" stArea:unit=\"normalized\"/>\n       </rdf:Description>\n      </rdf:li>\n",
-                esc(&r.name),
+                esc_attr(&r.name),
                 (r.x + r.b / 2.0).clamp(0.0, 1.0),
                 (r.y + r.h / 2.0).clamp(0.0, 1.0),
                 r.b.clamp(0.0, 1.0),
@@ -514,7 +508,7 @@ pub fn set_texts(p: &Path, texts: &[(&str, Option<&str>)]) -> Result<(), String>
     if !writes_allowed(p) {
         return Ok(());
     }
-    let old = match std::fs::read_to_string(p) {
+    let old = match sysdirs::vfs::read_to_string(p) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => new_file(),
         Err(e) => return Err(format!("{}: {e}", p.display())),
@@ -634,7 +628,7 @@ pub fn write(p: &Path, w: &Values) -> Result<(), String> {
     if !writes_allowed(p) {
         return Ok(());
     }
-    let old = match std::fs::read(p) {
+    let old = match sysdirs::vfs::read(p) {
         // not UTF-8 is content (damaged or foreign): set aside below like an unreadable packet
         Ok(t) => String::from_utf8(t).ok(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -645,11 +639,11 @@ pub fn write(p: &Path, w: &Values) -> Result<(), String> {
     let text = match old.as_deref().and_then(|a| insert_into(a, w)) {
         Some(t) => t,
         None => {
-            if p.exists() {
+            if sysdirs::vfs::exists(p).unwrap_or(false) {
                 // not readable: lose nothing
                 let name = p.file_name().unwrap_or_default().to_string_lossy();
                 let safe = p.with_file_name(format!(".{name}.defekt-{}", crate::now()));
-                std::fs::rename(p, &safe).map_err(|e| format!("{}: {e}", p.display()))?;
+                sysdirs::vfs::rename(p, &safe).map_err(|e| format!("{}: {e}", p.display()))?;
             }
             insert_into(&new_file(), w).ok_or("Vorlage")?
         }
@@ -764,7 +758,7 @@ pub fn jpeg_xmp(p: &Path) -> Option<String> {
 
 /// Whole text of the XMP file (for the `crs:` fields of other programs), if present.
 pub fn text(p: &Path) -> Option<String> {
-    std::fs::read_to_string(p).ok().filter(|t| t.contains("rdf:Description"))
+    sysdirs::vfs::read_to_string(p).ok().filter(|t| t.contains("rdf:Description"))
 }
 
 /// Write develop settings into `graineo:DevelopSettings` (`None` = remove). Everything
@@ -774,7 +768,7 @@ pub fn write_develop(p: &Path, json: Option<&str>) -> Result<(), String> {
     if !writes_allowed(p) {
         return Ok(());
     }
-    let old = match std::fs::read_to_string(p) {
+    let old = match sysdirs::vfs::read_to_string(p) {
         Ok(t) => Some(t),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("{}: {e}", p.display())),
@@ -901,7 +895,7 @@ pub fn write_lightroom(p: &Path, lr: &Lightroom, copies_json: Option<&str>) -> R
     if !writes_allowed(p) {
         return Ok(());
     }
-    let old = match std::fs::read_to_string(p) {
+    let old = match sysdirs::vfs::read_to_string(p) {
         Ok(t) => Some(t),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("{}: {e}", p.display())),
@@ -934,13 +928,13 @@ pub fn lightroom_into(base: &str, lr: &Lightroom, copies_json: Option<&str>) -> 
         tag.push_str(&format!("\n    xmlns:graineo=\"{NS}\""));
     }
     if let Some(o) = &lr.orientation {
-        tag.push_str(&format!("\n   graineo:LightroomOrientation=\"{}\"", esc(o)));
+        tag.push_str(&format!("\n   graineo:LightroomOrientation=\"{}\"", esc_attr(o)));
     }
     if lr.edited {
         tag.push_str("\n   graineo:LightroomEdited=\"1\"");
     }
     if let Some(f) = &lr.file {
-        tag.push_str(&format!("\n   graineo:LightroomFile=\"{}\"", esc(f)));
+        tag.push_str(&format!("\n   graineo:LightroomFile=\"{}\"", esc_attr(f)));
     }
     let (body, rest) = if itself {
         (String::new(), &base[day_end + 1..])
@@ -966,6 +960,33 @@ pub fn lightroom_into(base: &str, lr: &Lightroom, copies_json: Option<&str>) -> 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn line_breaks_as_character_references() {
+        // some asset managers write line breaks as references, also CRLF
+        let x = |d: &str| format!("<x:xmpmeta><rdf:RDF><rdf:Description><dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">{d}</rdf:li></rdf:Alt></dc:description></rdf:Description></rdf:RDF></x:xmpmeta>");
+        for d in ["Cattle&#xA;Kingdom", "Cattle&#10;Kingdom", "Cattle&#xD;&#xA;Kingdom", "Cattle\r\nKingdom"] {
+            assert_eq!(named_text(&x(d), "dc:description").as_deref(), Some("Cattle\nKingdom"), "{d}");
+        }
+        // escaped once more: the reference stays as text
+        assert_eq!(named_text(&x("a&amp;#xA;b"), "dc:description").as_deref(), Some("a&#xA;b"));
+        // as attribute
+        let a = "<rdf:Description photoshop:Headline=\"one&#xA;two\"/>";
+        assert_eq!(named_text(a, "photoshop:Headline").as_deref(), Some("one\ntwo"));
+    }
+
+    #[test]
+    fn multiline_round_trip() {
+        let v = "Zeile 1\nZeile 2\n\tTab & x";
+        let t = set_texts_in(&new_file(), &[("dc:description", Some(v)), ("photoshop:Headline", Some(v))]).unwrap();
+        assert_eq!(named_text(&t, "dc:description").as_deref(), Some(v.trim()));
+        assert_eq!(named_text(&t, "photoshop:Headline").as_deref(), Some(v.trim()));
+        // in an attribute the breaks must be references (raw ones would become spaces in XML parsers)
+        let attr = format!("<rdf:Description xmp:Label=\"{}\"/>", esc_attr(v));
+        assert!(!attr.contains('\n'), "{attr}");
+        assert_eq!(named_text(&attr, "xmp:Label").as_deref(), Some(v));
+    }
+
     /// Rejected without stars: `xmp:Rating="-1"` (XMP convention), read back as rejected with 0 stars; with stars the
     /// stars stay and `graineo:Flag` carries the rejection.
     #[test]

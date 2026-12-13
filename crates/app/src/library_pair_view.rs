@@ -580,10 +580,10 @@ impl LibraryView {
         self.in_background(library::pair_version::adopt_jpeg_marks, |b, _, r| match r {
             Ok(0) => {}
             Ok(n) => {
-                crate::log(&format!("pairs: marks of {n} camera JPEG(s) taken over by their RAW"));
+                engine::log(&format!("pairs: marks of {n} camera JPEG(s) taken over by their RAW"));
                 b.reload();
             }
-            Err(e) => crate::log(&format!("pairs: taking over camera JPEG marks failed: {e}")),
+            Err(e) => engine::log(&format!("pairs: taking over camera JPEG marks failed: {e}")),
         });
     }
 }

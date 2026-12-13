@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/color", "crates/x3f", "crates/develop", "crates/graineo-dev", "crates/app", "crates/raw", "crates/library", "crates/rawdev", "crates/sensor_view", "crates/retouch", "crates/masks", "crates/faces", "crates/segment", "crates/sysdirs", "crates/pools", "crates/lensprof", "crates/legacy_names", "crates/print", "crates/remote", "crates/hdr", "crates/fuzzkit", "crates/gainmap"]
+members = ["crates/color", "crates/x3f", "crates/develop", "crates/graineo-dev", "crates/app", "crates/raw", "crates/library", "crates/rawdev", "crates/sensor_view", "crates/retouch", "crates/masks", "crates/faces", "crates/segment", "crates/sysdirs", "crates/pools", "crates/nn_gpu", "crates/lensprof", "crates/legacy_names", "crates/photo_meta", "crates/print", "crates/remote", "crates/hdr", "crates/fuzzkit", "crates/gainmap", "crates/web-probe", "crates/engine", "crates/web-app"]
 exclude = ["third_party"]
 
 [workspace.package]
 edition = "2021"
-version = "1.9.2"
+version = "1.9.3"
 license = "GPL-3.0-only"
 
 [profile.release]
@@ -14,12 +14,25 @@ lto = "thin"
 codegen-units = 1
 debug = 1
 
+# WebAssembly packages of the web version (crates/web-probe/scripts/build-web.sh): the release settings without debug
+# info. Fat LTO was measured (04.12.2026) and gave no gain in V8 (SPP tile CPU time rather 5-10 % higher), so thin.
+# Not used by native builds.
+[profile.web]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+debug = 0
+panic = "abort"
+
 # egui-wgpu with a float (wide-gamut) window surface and the photo shader of the display, see
 # third_party/egui-wgpu/MODIFICATIONS.md
+# eframe: its browser painter built against the same wgpu 31 as egui-wgpu (the desktop part is unchanged), see
+# third_party/eframe/MODIFICATIONS.md
 # wgpu-hal: Metal command buffers that end with an error are counted instead of counting as done, see
 # third_party/wgpu-hal/MODIFICATIONS.md
 # rawler 0.8.0 plus camera descriptions it lacks (Canon EOS R1), see third_party/rawler/MODIFICATIONS.md
 [patch.crates-io]
 rawler = { path = "third_party/rawler" }
 egui-wgpu = { path = "third_party/egui-wgpu" }
+eframe = { path = "third_party/eframe" }
 wgpu-hal = { path = "third_party/wgpu-hal" }

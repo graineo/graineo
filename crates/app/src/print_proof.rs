@@ -158,7 +158,7 @@ impl App {
                     }
                 }
                 // test hook (own data folder only): GRAINEO_PRINT_PRINTER=<model> chooses that printer
-                if let Some(m) = crate::env::var_os("GRAINEO_DATA_DIR").and(crate::env::var("GRAINEO_PRINT_PRINTER").ok()) {
+                if let Some(m) = engine::env::var_os("GRAINEO_DATA_DIR").and(engine::env::var("GRAINEO_PRINT_PRINTER").ok()) {
                     self.print_room.t.job.color.printer = Some(m);
                 }
                 let sp = &mut self.print_room.proof;
@@ -172,8 +172,8 @@ impl App {
             let (tx, rx) = mpsc::channel();
             sp.listed_rx = Some(rx);
             let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                library::platform::set_priority(library::platform::Priority::Background);
+            sysdirs::thread::spawn(move || {
+                pools::platform::set_priority(pools::platform::Priority::Background);
                 let v = print::icc::printer_profiles(&print::icc::profile_folders())
                     .into_iter()
                     .map(|p| Listed { model: print::icc::model_of(&p.path, &p.name), name: p.name, path: p.path.display().to_string() })
@@ -241,11 +241,11 @@ impl App {
                             sp.error = None;
                             match done.tile {
                                 Some((x, y)) => {
-                                    crate::log(&format!("print: page {} tile {x},{y} at 1:1 in {:.2} s", page + 1, p.seconds));
+                                    engine::log(&format!("print: page {} tile {x},{y} at 1:1 in {:.2} s", page + 1, p.seconds));
                                     sp.tiles.insert(done.key, shown);
                                 }
                                 None => {
-                                    crate::log(&format!("print: sharp page {} at {fit_ppi:.0} ppi{} in {:.2} s", page + 1, if profile.is_some() { " (soft proof)" } else { "" }, p.seconds));
+                                    engine::log(&format!("print: sharp page {} at {fit_ppi:.0} ppi{} in {:.2} s", page + 1, if profile.is_some() { " (soft proof)" } else { "" }, p.seconds));
                                     sp.shown = Some(shown);
                                 }
                             }
@@ -364,11 +364,11 @@ impl App {
             _ => (fit_ppi, None),
         };
         let ctx = ctx.clone();
-        std::thread::Builder::new()
+        sysdirs::thread::Builder::new()
             .name("print-page-view".into())
             .spawn(move || {
-                library::platform::set_priority(library::platform::Priority::UserInitiated);
-                let t0 = std::time::Instant::now();
+                pools::platform::set_priority(pools::platform::Priority::UserInitiated);
+                let t0 = sysdirs::clock::Instant::now();
                 let r = (|| -> Result<Page, String> {
                     let space = crate::print_job::space(&req.template);
                     let proof = match &profile {
@@ -418,8 +418,8 @@ impl App {
         // test hook (own data folder only): GRAINEO_PRINT_REVEAL=<s> asks for the printer choice once after s seconds
         let now = ui.input(|i| i.time);
         static TEST_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        let test = crate::env::var_os("GRAINEO_DATA_DIR").is_some()
-            && crate::env::var("GRAINEO_PRINT_REVEAL").ok().and_then(|v| v.parse::<f64>().ok()).is_some_and(|t| now >= t)
+        let test = engine::env::var_os("GRAINEO_DATA_DIR").is_some()
+            && engine::env::var("GRAINEO_PRINT_REVEAL").ok().and_then(|v| v.parse::<f64>().ok()).is_some_and(|t| now >= t)
             && !TEST_DONE.swap(true, std::sync::atomic::Ordering::Relaxed);
         if test {
             super::panels::reveal_color(now);
@@ -430,9 +430,14 @@ impl App {
             if r.clicked() {
                 super::panels::reveal_color(now);
             }
-            ui.add_space(6.0);
-            let hint = ui.label(egui::RichText::new(crate::tr("Druckerprofil wählen")).color(lr::TEXT_DIM()).small());
-            lr::hover_tip(ui, &hint, "Softproof braucht ein Druckerprofil: Klick zeigt die Wahl unter Ausgabe → Drucker");
+            // the hint only where it fits whole (a narrow window, a large UI size): the switch's tooltip says the same
+            let hint_text = egui::RichText::new(crate::tr("Druckerprofil wählen")).color(lr::TEXT_DIM()).small();
+            let hint_w = egui::WidgetText::from(hint_text.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small).size().x;
+            if ui.available_width() >= hint_w + 6.0 {
+                ui.add_space(6.0);
+                let hint = ui.label(hint_text);
+                lr::hover_tip(ui, &hint, "Softproof braucht ein Druckerprofil: Klick zeigt die Wahl unter Ausgabe → Drucker");
+            }
         }
         if sp.on && available {
             ui.add_space(10.0);
@@ -445,11 +450,17 @@ impl App {
         if let Some(e) = &sp.error {
             ui.add_space(10.0);
             let text = if sp.proofing { crate::trf!("Softproof nicht möglich: {e}", e = e) } else { crate::trf!("Seite nicht berechenbar: {e}", e = e) };
-            ui.label(egui::RichText::new(text).color(lr::TEXT_DIM()).small());
-        } else if sp.computing() {
+            // the bar under the page has a fixed width: a long state is shortened ("…", whole on hover), never cut
+            ui.add(egui::Label::new(egui::RichText::new(text).color(lr::TEXT_DIM()).small()).truncate());
+        } else if sp.computing() && ui.available_width() > 10.0 + 11.0 {
             ui.add_space(10.0);
-            ui.add(egui::Spinner::new().size(11.0));
-            ui.label(egui::RichText::new(if sp.proofing { crate::tr("Softproof wird berechnet …") } else { crate::tr("Seite wird scharf berechnet …") }).color(lr::TEXT_DIM()).small());
+            let spin = ui.add(egui::Spinner::new().size(11.0));
+            // no room left for the words: the spinner alone, the state in its tooltip
+            if ui.available_width() < 60.0 {
+                lr::hover_tip(ui, &spin, if sp.proofing { crate::tr("Softproof wird berechnet …") } else { crate::tr("Seite wird scharf berechnet …") });
+                return;
+            }
+            ui.add(egui::Label::new(egui::RichText::new(if sp.proofing { crate::tr("Softproof wird berechnet …") } else { crate::tr("Seite wird scharf berechnet …") }).color(lr::TEXT_DIM()).small()).truncate());
         }
     }
 }

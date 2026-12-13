@@ -907,7 +907,7 @@ pub unsafe fn load_raw_decoded(
     }
     let tru = unsafe { alloc::<x3f_true_t>(1) }?;
     if let Err(error) = unsafe { allocate_image(&mut (*tru).x3rgb16, id.rows, id.columns, 3) } {
-        unsafe { libc::free(tru.cast()) };
+        unsafe { crate::sysabi::free(tru.cast()) };
         return Err(error);
     }
     let area = unsafe { &mut (*tru).x3rgb16 };
@@ -915,8 +915,8 @@ pub unsafe fn load_raw_decoded(
     let samples = unsafe { std::slice::from_raw_parts_mut(area.data, rows * stride) };
     if !fill(samples, columns, rows, stride) {
         unsafe {
-            libc::free(area.buf);
-            libc::free(tru.cast());
+            crate::sysabi::free(area.buf);
+            crate::sysabi::free(tru.cast());
         }
         return Ok(false);
     }

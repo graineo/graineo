@@ -88,10 +88,10 @@ pub fn suggest(conn: &Connection) -> R<Vec<Suggestion>> {
 /// Like [`suggest`], with the time of each stage (reading, the four kinds) for measurements.
 pub fn suggest_timed(conn: &Connection) -> R<(Vec<Suggestion>, Vec<(&'static str, std::time::Duration)>)> {
     let mut times: Vec<(&'static str, std::time::Duration)> = Vec::new();
-    let mut t = std::time::Instant::now();
+    let mut t = sysdirs::clock::Instant::now();
     let mut lap = |name: &'static str, times: &mut Vec<(&'static str, std::time::Duration)>| {
         times.push((name, t.elapsed()));
-        t = std::time::Instant::now();
+        t = sysdirs::clock::Instant::now();
     };
     let nodes: HashMap<i64, Node> = {
         let mut st = conn.prepare("SELECT id, name, parent, person FROM keyword").map_err(f)?;
@@ -301,7 +301,7 @@ mod tests {
     fn measure() {
         let Ok(path) = std::env::var("GRAINEO_SUGGEST_DB") else { return };
         let c = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        let all = std::time::Instant::now();
+        let all = sysdirs::clock::Instant::now();
         let (s, times) = suggest_timed(&c).unwrap();
         println!("total {:?}", all.elapsed());
         for (n, d) in &times {

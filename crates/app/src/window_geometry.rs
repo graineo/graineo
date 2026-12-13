@@ -83,7 +83,7 @@ mod mac {
                     // change and at most once in a row (the nudge itself counts again only after it has settled)
                     let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                     if a.0 >= 10 && a.1 == 0 && !full {
-                        crate::log(&format!(
+                        engine::log(&format!(
                             "window geometry: surface {:.0}x{:.0}, screen {:.0}x{:.0} px, visible {:.0}x{:.0} px apart – window nudged",
                             drawable.width, drawable.height, screen.x as f64 * ppp, screen.y as f64 * ppp, visible[0], visible[1]
                         ));
@@ -112,7 +112,7 @@ mod mac {
         );
         if let Ok(mut g) = LAST.lock() {
             if *g != state {
-                crate::log(&format!("window geometry: {state}"));
+                engine::log(&format!("window geometry: {state}"));
                 *g = state;
             }
         }
@@ -138,10 +138,10 @@ static SKEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 /// wrong size (the check must nudge the window).
 pub fn test_step(ctx: &eframe::egui::Context) {
     use eframe::egui::ViewportCommand as C;
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return;
     }
-    let Ok(plan) = crate::env::var("GRAINEO_WINDOW_TEST") else { return };
+    let Ok(plan) = engine::env::var("GRAINEO_WINDOW_TEST") else { return };
     static DONE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let now = ctx.input(|i| i.time);
     let done = DONE.load(std::sync::atomic::Ordering::Relaxed);

@@ -220,8 +220,9 @@ pub fn active(s: &Settings) -> bool {
 }
 
 /// Blend one removal into `lin` (linear RGB, `w × h`): the patch, resampled to its region, is the source of a Poisson
-/// heal of the circle. `false`: patch missing or region outside.
-fn apply_removal(lin: &mut Vec<f32>, w: usize, h: usize, r: &Removal) -> bool {
+/// heal of the circle. `false`: patch missing or region outside. The healed samples are remembered
+/// ([`crate::removal_memo`]): a rendering with the same samples in the region heals again without solving.
+fn apply_removal(lin: &mut [f32], w: usize, h: usize, r: &Removal) -> bool {
     let Some(p) = patch(&r.patch) else { return false };
     let x0 = (r.region[0] * w as f32).round().max(0.0) as usize;
     let y0 = (r.region[1] * h as f32).round().max(0.0) as usize;
@@ -230,6 +231,31 @@ fn apply_removal(lin: &mut Vec<f32>, w: usize, h: usize, r: &Removal) -> bool {
     if rw < 8 || rh < 8 {
         return false;
     }
+    let region = [x0, y0, rw, rh];
+    let key = crate::removal_memo::key(lin, w, h, region, r);
+    let healed = match crate::removal_memo::get(&key) {
+        Some(known) => known,
+        None => {
+            let fresh = heal_removal(lin, [w, h], region, r, &p).map(std::sync::Arc::new);
+            crate::removal_memo::put(key, fresh.clone());
+            fresh
+        }
+    };
+    let Some(healed) = healed else { return false };
+    let [hx, hy, hw, hh] = healed.rect;
+    for y in 0..hh {
+        let i = ((hy + y) * w + hx) * 3;
+        lin[i..i + hw * 3].copy_from_slice(&healed.rgb[y * hw * 3..(y + 1) * hw * 3]);
+    }
+    true
+}
+
+/// The Poisson heal of removal `r` with fill `p` over `region` (x, y, w, h in pixels) of `lin` (linear RGB, `w`
+/// pixels wide): the samples it changes (the marking's bounds; everything else in the region stays bit for bit), or
+/// `None` when the marking lies at the border or the solver fails (the image stays as it is).
+fn heal_removal(lin: &[f32], [w, h]: [usize; 2], region: [usize; 4], r: &Removal, p: &Patch) -> Option<crate::removal_memo::Healed> {
+    crate::removal_memo::count_solve();
+    let [x0, y0, rw, rh] = region;
     // working image: the region on the left, the resampled patch on the right
     let ww = 2 * rw;
     let mut work = vec![0.0f32; ww * rh * 3];
@@ -255,27 +281,23 @@ fn apply_removal(lin: &mut Vec<f32>, w: usize, h: usize, r: &Removal) -> bool {
     let mask = if r.strokes.is_empty() {
         let (cx, cy) = (r.center[0] * w as f32 - x0 as f32, r.center[1] * h as f32 - y0 as f32);
         let radius = (r.radius * w as f32).max(2.0);
-        let Ok(mask) = retouch::Mask::circle([cx, cy], radius, 0.6) else { return false };
-        mask
+        retouch::Mask::circle([cx, cy], radius, 0.6).ok()?
     } else {
-        let Some(mask) = painted_mask(&r.strokes, [w as f32, h as f32], [x0, y0], rw, rh) else { return false };
-        mask
+        painted_mask(&r.strokes, [w as f32, h as f32], [x0, y0], rw, rh)?
     };
-    let Ok(image) = retouch::Image::new(ww, rh, &work) else { return false };
+    let image = retouch::Image::new(ww, rh, &work).ok()?;
     let options = retouch::Options { method: retouch::Method::Heal, ..Default::default() };
-    let out = match retouch::compute(image, &mask, retouch::Source { dx: rw as i32, dy: 0 }, options).and_then(|q| q.apply(image)) {
-        Ok(o) => o,
-        // too close to the border of the image: left out like a spot
-        Err(_) => return false,
-    };
-    for y in 0..rh {
-        for x in 0..rw {
-            let i = ((y0 + y) * w + x0 + x) * 3;
-            let o = (y * ww + x) * 3;
-            lin[i..i + 3].copy_from_slice(&out[o..o + 3]);
-        }
+    // too close to the border of the image: left out like a spot
+    let healed = retouch::compute(image, &mask, retouch::Source { dx: rw as i32, dy: 0 }, options).ok()?;
+    // the solve writes only the mask's bounds; outside them the region keeps its samples bit for bit. Only the left
+    // half (the region) goes back into the photo.
+    let [mx, my, mw, mh] = healed.bounds();
+    let keep = rw.saturating_sub(mx).min(mw);
+    let mut rgb = Vec::with_capacity(keep * mh * 3);
+    for row in healed.rgb().chunks_exact(mw * 3) {
+        rgb.extend_from_slice(&row[..keep * 3]);
     }
-    true
+    Some(crate::removal_memo::Healed { rect: [x0 + mx, y0 + my, keep, mh], rgb })
 }
 
 /// The mask of painted strokes inside the region `at` (pixels, `rw × rh`), in region coordinates. It keeps one pixel
@@ -427,6 +449,27 @@ fn apply_linear(lin_ref: &mut Vec<f32>, w: usize, h: usize, s: &Settings) -> boo
     changed
 }
 
+/// An automatic source for a new heal or clone spot at `center` with `radius` (fraction of the image width), chosen on
+/// the shown image (`rgb`, 8-bit RGB, `w × h`, the whole unturned image like the spot coordinates): a nearby place
+/// whose border matches and that carries no structure of its own into the circle ([`retouch::find_source`]: no cloud
+/// edge for a spot in blue sky). `None`: image too small or no place found (the caller keeps its simple choice).
+pub fn suggest_source(rgb: &[u8], w: usize, h: usize, center: [f32; 2], radius: f32) -> Option<[f32; 2]> {
+    if w < 16 || h < 16 || rgb.len() != w * h * 3 {
+        return None;
+    }
+    let r = (radius * w as f32).max(2.0);
+    // linear light: differences weigh as in the healing
+    let lut: Vec<f32> = (0..256u16).map(|v| to_linear(v * 257)).collect();
+    let data: Vec<f32> = rgb.iter().map(|&v| lut[v as usize]).collect();
+    let image = retouch::Image::new(w, h, &data).ok()?;
+    let mask = retouch::Mask::circle([center[0] * w as f32, center[1] * h as f32], r, 0.6).ok()?;
+    // search up to eight radii away (at least 24 px), about 40 steps per axis
+    let reach = (r * 8.0).max(24.0).min(w.max(h) as f32) as u32;
+    let step = (reach / 20).max(1);
+    let found = retouch::find_source(image, &mask, retouch::Search { radius: reach, step }).ok()?;
+    Some([center[0] + found.source.dx as f32 / w as f32, center[1] + found.source.dy as f32 / h as f32])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,6 +529,11 @@ mod tests {
         set_patch_provider(|id| match id {
             "sha256:test-patch" => Some(std::sync::Arc::new(Patch { width: 8, height: 8, rgb: vec![150; 8 * 8 * 3] })),
             "sha256:golden-patch" => Some(std::sync::Arc::new(Patch { width: 8, height: 8, rgb: (0..8 * 8 * 3).map(|i| (100 + i % 97) as u8).collect() })),
+            // fills of the memo tests (own names: the memo is shared by all tests)
+            id if id.starts_with("sha256:memo-") => {
+                let k = id.len() as usize * 7 + id.bytes().last().unwrap_or(0) as usize;
+                Some(std::sync::Arc::new(Patch { width: 16, height: 16, rgb: (0..16 * 16 * 3).map(|i| (60 + (i * 13 + k) % 150) as u8).collect() }))
+            }
             _ => None,
         });
     }
@@ -500,11 +548,14 @@ mod tests {
         set_test_patch();
         let mut img = removal_test_image();
         apply(&mut img, &Settings { removals: vec![r], ..Settings::default() });
-        // golden value of 1.6.3 (same image, same patch, the rendering before painted removals existed)
+        // golden value of 1.6.3 (same image, same patch, the rendering before painted removals existed); renewed in 1.9.3
+        // for the multigrid solver of the healing (`retouch::poisson`): 2 of 48 000 samples differ by 1 of 65535 from
+        // 1.6.3 (both solvers stop at relative residual 1e-7, values on a rounding edge flip); with
+        // `Solver::ConjugateGradient` the value of 1.6.3 (0xb5304668a7420fb0) still comes out
         assert_eq!(digest(&img.data), CIRCLE_GOLDEN, "{:#x}", digest(&img.data));
     }
 
-    const CIRCLE_GOLDEN: u64 = 0xb5304668a7420fb0;
+    const CIRCLE_GOLDEN: u64 = 0xb01f329f8e505330;
 
     #[test]
     fn painted_removal_round_trip_and_render() {
@@ -529,6 +580,93 @@ mod tests {
         assert!((v - expect).abs() < 4000, "{v} vs {expect}");
         let far = (5 * 160 + 5) * 3;
         assert_eq!(img.data[far], removal_test_image().data[far]);
+    }
+
+    /// A painted removal around `x`, `y` (pixels of a 320 × 200 image) with fill `id`, region twice its extent.
+    fn memo_removal(x: f32, y: f32, id: &str) -> Removal {
+        let (w, h) = (320.0, 200.0);
+        let mut r = Removal::painted(vec![Stroke { points: vec![[(x - 15.0) / w, y / h], [(x + 15.0) / w, (y + 6.0) / h]], radius: 10.0 / w, erase: false }]);
+        r.region = [(x - 40.0) / w, (y - 40.0) / h, 80.0 / w, 80.0 / h];
+        r.patch = id.into();
+        r
+    }
+
+    fn memo_image() -> Rgb16 {
+        let mut img = test_image(320, 200);
+        for (i, v) in img.data.iter_mut().enumerate() {
+            *v = v.wrapping_add(((i * 2654435761) % 1500) as u16);
+        }
+        img
+    }
+
+    fn render(removals: &[Removal]) -> Vec<u16> {
+        let mut img = memo_image();
+        apply(&mut img, &Settings { removals: removals.to_vec(), ..Settings::default() });
+        img.data
+    }
+
+    /// Removing objects one after another (issue #29): the model input of each removal is the photo developed with
+    /// all earlier ones. Each removal is healed once (n solves for n removals, not n(n+1)/2), and every rendering is
+    /// bit for bit the one that heals everything anew.
+    #[test]
+    fn removals_in_a_row_heal_each_removal_once_and_render_as_computed_anew() {
+        set_test_patch();
+        let spots = [(100.0, 80.0), (120.0, 95.0), (110.0, 120.0), (210.0, 90.0), (125.0, 100.0)];
+        let mut removals: Vec<Removal> = Vec::new();
+        let mut fills = 0;
+        let mut solved = 0;
+        let counted = |f: &mut dyn FnMut() -> Vec<u16>, solved: &mut u64| {
+            let before = crate::removal_memo::solves();
+            let out = f();
+            *solved += crate::removal_memo::solves() - before;
+            out
+        };
+        for (n, &(x, y)) in spots.iter().enumerate() {
+            // the model input: the photo with all removals so far (an artificial fill instead of the model)
+            let input = counted(&mut || render(&removals), &mut solved);
+            assert_eq!(input, crate::removal_memo::without(|| render(&removals)), "model input of removal {n}");
+            fills += 1;
+            removals.push(memo_removal(x, y, &format!("sha256:memo-row-{n}")));
+        }
+        let shown = counted(&mut || render(&removals), &mut solved);
+        assert_eq!(fills, spots.len());
+        // input renderings heal removals 0 … n−2 once each, the last rendering heals the last removal
+        assert_eq!(solved, spots.len() as u64, "solves for {} removals in a row", spots.len());
+        // the comparison without the memo solves everything again for every rendering
+        let before = crate::removal_memo::solves();
+        let fresh = crate::removal_memo::without(|| render(&removals));
+        assert_eq!(crate::removal_memo::solves() - before, spots.len() as u64);
+        assert_eq!(shown, fresh, "display and export equal computing everything anew");
+        // rendering again solves nothing
+        let before = crate::removal_memo::solves();
+        assert_eq!(render(&removals), fresh);
+        assert_eq!(crate::removal_memo::solves() - before, 0);
+    }
+
+    /// Taking back or deleting a removal in the middle: the later ones whose region it touched are healed anew, the
+    /// result equals computing everything anew; another development of the photo heals everything anew.
+    #[test]
+    fn deleting_a_removal_in_the_middle_recomputes_from_there() {
+        set_test_patch();
+        let all: Vec<Removal> = [(100.0, 80.0), (120.0, 95.0), (240.0, 120.0), (110.0, 110.0)].iter().enumerate().map(|(n, &(x, y))| memo_removal(x, y, &format!("sha256:memo-mid-{n}"))).collect();
+        let _ = render(&all);
+        let mut fewer = all.clone();
+        fewer.remove(1);
+        let before = crate::removal_memo::solves();
+        let shown = render(&fewer);
+        // removal 0 and the far one (2) are unchanged; only the last, which overlaps the deleted one, is healed anew
+        assert_eq!(crate::removal_memo::solves() - before, 1);
+        assert_eq!(shown, crate::removal_memo::without(|| render(&fewer)));
+        // undo (all four again): everything known
+        let before = crate::removal_memo::solves();
+        assert_eq!(render(&all), crate::removal_memo::without(|| render(&all)));
+        assert_eq!(crate::removal_memo::solves() - before - all.len() as u64, 0, "only the comparison solved");
+        // a brighter development: other samples, healed anew
+        let mut img = memo_image();
+        img.data.iter_mut().for_each(|v| *v = v.saturating_add(900));
+        let before = crate::removal_memo::solves();
+        apply(&mut img, &Settings { removals: all.clone(), ..Settings::default() });
+        assert_eq!(crate::removal_memo::solves() - before, all.len() as u64);
     }
 
     #[test]

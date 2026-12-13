@@ -1,6 +1,6 @@
 //! Small 3×3 matrix helper (row-major).
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Mat3(pub [f64; 9]);
 
 impl Mat3 {

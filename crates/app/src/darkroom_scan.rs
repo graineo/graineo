@@ -1,5 +1,6 @@
 //! Scan automation from the whole preview image, never separately from zoomed crops.
-use crate::{jobs::Job, App};
+use engine::jobs::Job;
+use crate::{App};
 use std::hash::{Hash, Hasher};
 #[derive(Default)]
 pub struct Scan {
@@ -26,7 +27,7 @@ impl App {
                 .previews
                 .spp
                 .as_ref()
-                .and_then(|p| p.spp.as_ref().map(|v| &v.0))
+                .and_then(|k| k.as_ref())
         )
         .hash(&mut h);
         serde_json::to_string(&settings)
@@ -63,8 +64,7 @@ impl App {
                 key,
                 image: self.entries[c.index].image,
                 path: self.entries[c.index].path.clone(),
-                previews: c.loaded.previews.clone(),
-                cal: c.loaded.cal.clone(),
+                id: c.loaded.doc(),
                 settings,
             });
         }

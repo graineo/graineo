@@ -20,7 +20,6 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use super::{AestheticScorer, ScorerInput};
 use crate::nn::{self, MultiHead};
 use crate::semantic::Tensor;
 
@@ -38,16 +37,16 @@ pub const SIDE: usize = 384;
 /// Shorter side of the preview the scorer asks for (the input is resized to 384×384 anyway).
 pub const PREVIEW_SIDE: u32 = 512;
 
-const DIMS: [usize; 4] = [128, 256, 512, 1024];
-const HEADS: [usize; 4] = [4, 8, 16, 32];
-const DEPTHS: [usize; 4] = [2, 2, 18, 2];
-const WINDOW: usize = 12;
-const PATCH: usize = 4;
-const INTER: usize = 512;
-const INTER_HEADS: usize = 8;
-const FEED: usize = 2048;
+pub(crate) const DIMS: [usize; 4] = [128, 256, 512, 1024];
+pub(crate) const HEADS: [usize; 4] = [4, 8, 16, 32];
+pub(crate) const DEPTHS: [usize; 4] = [2, 2, 18, 2];
+pub(crate) const WINDOW: usize = 12;
+pub(crate) const PATCH: usize = 4;
+pub(crate) const INTER: usize = 512;
+pub(crate) const INTER_HEADS: usize = 8;
+pub(crate) const FEED: usize = 2048;
 const CLASSES: usize = 10;
-const EPS: f32 = 1e-5;
+pub(crate) const EPS: f32 = 1e-5;
 const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const STD: [f32; 3] = [0.229, 0.224, 0.225];
 
@@ -138,11 +137,11 @@ fn expected() -> Vec<(String, Vec<usize>)> {
 }
 
 /// Channels of the four backbone features (outputs of the stages, after patch merging).
-const FEATURES: [usize; 4] = [256, 512, 1024, 1024];
+pub(crate) const FEATURES: [usize; 4] = [256, 512, 1024, 1024];
 /// Side of the four features.
-const FEATURE_SIDES: [usize; 4] = [48, 24, 12, 12];
+pub(crate) const FEATURE_SIDES: [usize; 4] = [48, 24, 12, 12];
 /// Side of the token grid of the heads (the coarsest feature).
-const GRID: usize = 12;
+pub(crate) const GRID: usize = 12;
 
 /// The loaded TOPIQ-IAA network.
 pub struct TopiqIaa {
@@ -188,17 +187,28 @@ impl TopiqIaa {
         Ok(TopiqIaa { t, bias, pos })
     }
 
-    /// The network of the installed module (`None`: module not installed or file unreadable).
-    pub fn installed() -> Option<TopiqIaa> {
-        if !crate::module::usable(&crate::module::TOPIQ_IAA) {
-            return None;
-        }
-        let file = crate::module::folder(&crate::module::TOPIQ_IAA).join(FILE);
-        Self::load(&file).map_err(|e| eprintln!("aesthetic topiq: {e}")).ok()
-    }
-
     fn w(&self, name: &str) -> &[f32] {
         &self.t[name].data
+    }
+
+    /// A weight tensor of the network by its checkpoint name (the card path uploads them).
+    pub(crate) fn tensor(&self, name: &str) -> &[f32] {
+        self.w(name)
+    }
+
+    /// Relative position bias of backbone block `block` (counted over all stages) `[heads × N × N]`.
+    pub(crate) fn rel_bias(&self, block: usize) -> &[f32] {
+        &self.bias[block]
+    }
+
+    /// Position embedding of the heads `[144 × 512]`.
+    pub(crate) fn pos(&self) -> &[f32] {
+        &self.pos
+    }
+
+    /// The small end of the heads (score MLP), for a computation of the rest elsewhere (the card).
+    pub(crate) fn tail(&self) -> Tail {
+        Tail(self.t.iter().filter(|(n, _)| n.starts_with("score_linear.")).map(|(n, t)| (n.clone(), t.data.clone())).collect())
     }
 
     /// Network input from an image: resized to 384×384 (antialiased bilinear, aspect not kept, as trained), ImageNet
@@ -229,23 +239,12 @@ impl TopiqIaa {
 
     // ─────────────────────────────────────────── backbone (Swin-B)
 
-    fn backbone(&self, input: &[f32]) -> Vec<Vec<f32>> {
+    /// The four backbone features of a prepared input (public for measurements, see `tests/topiq_speed.rs`).
+    pub fn backbone(&self, input: &[f32]) -> Vec<Vec<f32>> {
         // patch embedding: 4×4 patches → 128 channels (weight order: channel, y, x) + layer norm
         let side = SIDE / PATCH;
         let k = 3 * PATCH * PATCH;
-        let mut patches = vec![0f32; side * side * k];
-        for py in 0..side {
-            for px in 0..side {
-                let row = &mut patches[(py * side + px) * k..][..k];
-                for c in 0..3 {
-                    for dy in 0..PATCH {
-                        for dx in 0..PATCH {
-                            row[(c * PATCH + dy) * PATCH + dx] = input[c * SIDE * SIDE + (py * PATCH + dy) * SIDE + px * PATCH + dx];
-                        }
-                    }
-                }
-            }
-        }
+        let patches = patches(input);
         let mut x = nn::linear(&patches, side * side, self.w("semantic_model.patch_embed.proj.weight"), DIMS[0], k, Some(self.w("semantic_model.patch_embed.proj.bias")));
         nn::layer_norm(&mut x, DIMS[0], self.w("semantic_model.patch_embed.norm.weight"), self.w("semantic_model.patch_embed.norm.bias"), EPS);
         let mut feats = Vec::with_capacity(4);
@@ -280,42 +279,32 @@ impl TopiqIaa {
         let mut ctx = vec![0f32; l * c];
         let mut gathered = vec![0f32; n * 3 * c];
         let mut bias = vec![0f32; heads * n * n];
-        let mut idx = vec![0usize; n];
-        // regions of the shifted grid (the windows at the end mix wrapped-around pixels, which must not attend
-        // to each other)
-        let region = |q: usize| if q < r - ws { 0 } else if q < r - shift { 1 } else { 2 };
-        for wy in 0..nw {
-            for wx in 0..nw {
-                let mut ids = vec![0u8; n];
-                for i in 0..ws {
-                    for j in 0..ws {
-                        let (sy, sx) = (wy * ws + i, wx * ws + j);
-                        // the shifted grid at (sy, sx) holds the pixel (sy + shift, sx + shift), wrapped
-                        idx[i * ws + j] = ((sy + shift) % r) * r + (sx + shift) % r;
-                        ids[i * ws + j] = if shift > 0 { (3 * region(sy) + region(sx)) as u8 } else { 0 };
-                    }
-                }
-                for (t, &o) in idx.iter().enumerate() {
-                    gathered[t * 3 * c..(t + 1) * 3 * c].copy_from_slice(&qkv[o * 3 * c..(o + 1) * 3 * c]);
-                }
-                let mixed = ids.iter().any(|&v| v != ids[0]);
-                let bias_ref: &[f32] = if mixed {
-                    for h in 0..heads {
-                        for a in 0..n {
-                            for bb in 0..n {
-                                let m = if ids[a] != ids[bb] { -100.0 } else { 0.0 };
-                                bias[(h * n + a) * n + bb] = rel[(h * n + a) * n + bb] + m;
-                            }
+        let (tokens, regions) = window_tokens(r, ws, shift);
+        for w in 0..nw * nw {
+            let idx = &tokens[w * n..(w + 1) * n];
+            let ids = &regions[w * n..(w + 1) * n];
+            for (t, &o) in idx.iter().enumerate() {
+                let o = o as usize;
+                gathered[t * 3 * c..(t + 1) * 3 * c].copy_from_slice(&qkv[o * 3 * c..(o + 1) * 3 * c]);
+            }
+            let mixed = ids.iter().any(|&v| v != ids[0]);
+            let bias_ref: &[f32] = if mixed {
+                for h in 0..heads {
+                    for a in 0..n {
+                        for bb in 0..n {
+                            let m = if ids[a] != ids[bb] { -100.0 } else { 0.0 };
+                            bias[(h * n + a) * n + bb] = rel[(h * n + a) * n + bb] + m;
                         }
                     }
-                    &bias
-                } else {
-                    rel
-                };
-                let out = nn::attend(&gathered, n, &gathered[c..], &gathered[2 * c..], n, c, 3 * c, heads, Some(bias_ref));
-                for (t, &o) in idx.iter().enumerate() {
-                    ctx[o * c..(o + 1) * c].copy_from_slice(&out[t * c..(t + 1) * c]);
                 }
+                &bias
+            } else {
+                rel
+            };
+            let out = nn::attend(&gathered, n, &gathered[c..], &gathered[2 * c..], n, c, 3 * c, heads, Some(bias_ref));
+            for (t, &o) in idx.iter().enumerate() {
+                let o = o as usize;
+                ctx[o * c..(o + 1) * c].copy_from_slice(&out[t * c..(t + 1) * c]);
             }
         }
         let proj = nn::linear(&ctx, l, self.w(&p("attn.proj.weight")), c, c, Some(self.w(&p("attn.proj.bias"))));
@@ -350,7 +339,8 @@ impl TopiqIaa {
 
     // ─────────────────────────────────────────── TOPIQ heads
 
-    fn heads(&self, feats: &[Vec<f32>]) -> Vec<f32> {
+    /// The distribution over the ratings from the four backbone features (public for measurements).
+    pub fn heads(&self, feats: &[Vec<f32>]) -> Vec<f32> {
         let n = GRID * GRID;
         let mut tokens: Vec<Vec<f32>> = Vec::with_capacity(4);
         for i in (0..4).rev() {
@@ -390,20 +380,7 @@ impl TopiqIaa {
             self.decoder(&mut query, kv, &format!("attn_blks.{}.layers.0", i - 1));
         }
         self.encoder(&mut query, "attn_pool");
-        let mut f = vec![0f32; INTER];
-        for t in 0..n {
-            f.iter_mut().zip(&query[t * INTER..(t + 1) * INTER]).for_each(|(a, b)| *a += b);
-        }
-        f.iter_mut().for_each(|a| *a /= n as f32);
-        nn::layer_norm(&mut f, INTER, self.w("score_linear.0.weight"), self.w("score_linear.0.bias"), EPS);
-        let mut f = nn::linear(&f, 1, self.w("score_linear.1.weight"), INTER, INTER, Some(self.w("score_linear.1.bias")));
-        nn::gelu(&mut f);
-        nn::layer_norm(&mut f, INTER, self.w("score_linear.3.weight"), self.w("score_linear.3.bias"), EPS);
-        let mut f = nn::linear(&f, 1, self.w("score_linear.4.weight"), INTER, INTER, Some(self.w("score_linear.4.bias")));
-        nn::gelu(&mut f);
-        let mut logits = nn::linear(&f, 1, self.w("score_linear.6.weight"), CLASSES, INTER, Some(self.w("score_linear.6.bias")));
-        nn::softmax_rows(&mut logits, CLASSES);
-        logits
+        mean_and_score(&query, |n| self.w(n))
     }
 
     fn attention(&self, p: &str, a: &str) -> MultiHead<'_> {
@@ -449,8 +426,85 @@ impl TopiqIaa {
     }
 }
 
+/// The input cut into 4×4 patches, one row of `3·4·4` values (channel, y, x: the order of the patch embedding's
+/// weight) per patch, patches row by row: `[96² × 48]`.
+pub fn patches(input: &[f32]) -> Vec<f32> {
+    let side = SIDE / PATCH;
+    let k = 3 * PATCH * PATCH;
+    let mut patches = vec![0f32; side * side * k];
+    for py in 0..side {
+        for px in 0..side {
+            let row = &mut patches[(py * side + px) * k..][..k];
+            for c in 0..3 {
+                for dy in 0..PATCH {
+                    for dx in 0..PATCH {
+                        row[(c * PATCH + dy) * PATCH + dx] = input[c * SIDE * SIDE + (py * PATCH + dy) * SIDE + px * PATCH + dx];
+                    }
+                }
+            }
+        }
+    }
+    patches
+}
+
+/// The end of the heads: mean over the 144 tokens of the last self-attention, layer norm, MLP to the 10 ratings,
+/// softmax. `w` gives a tensor by its name.
+fn mean_and_score<'a>(query: &[f32], w: impl Fn(&str) -> &'a [f32]) -> Vec<f32> {
+    let n = query.len() / INTER;
+    let mut f = vec![0f32; INTER];
+    for t in 0..n {
+        f.iter_mut().zip(&query[t * INTER..(t + 1) * INTER]).for_each(|(a, b)| *a += b);
+    }
+    f.iter_mut().for_each(|a| *a /= n as f32);
+    nn::layer_norm(&mut f, INTER, w("score_linear.0.weight"), w("score_linear.0.bias"), EPS);
+    let mut f = nn::linear(&f, 1, w("score_linear.1.weight"), INTER, INTER, Some(w("score_linear.1.bias")));
+    nn::gelu(&mut f);
+    nn::layer_norm(&mut f, INTER, w("score_linear.3.weight"), w("score_linear.3.bias"), EPS);
+    let mut f = nn::linear(&f, 1, w("score_linear.4.weight"), INTER, INTER, Some(w("score_linear.4.bias")));
+    nn::gelu(&mut f);
+    let mut logits = nn::linear(&f, 1, w("score_linear.6.weight"), CLASSES, INTER, Some(w("score_linear.6.bias")));
+    nn::softmax_rows(&mut logits, CLASSES);
+    logits
+}
+
+/// The weights of [`mean_and_score`], kept apart from the network (the card path computes everything before it).
+pub(crate) struct Tail(HashMap<String, Vec<f32>>);
+
+impl Tail {
+    /// Distribution over the ratings from the output of the last self-attention `[144 × 512]`.
+    pub(crate) fn distribution(&self, query: &[f32]) -> Vec<f32> {
+        mean_and_score(query, |n| &self.0[n])
+    }
+}
+
+/// The tokens of every window of a stage with side `r`, window side `ws` and shift `shift`: for window `w` (row by row)
+/// and its token `t`, `tokens[w·ws² + t]` is the token of the stage it holds, `regions[…]` the region of the shifted grid
+/// (tokens of different regions must not attend to each other: the windows at the end mix wrapped-around pixels; all 0
+/// without shift).
+pub(crate) fn window_tokens(r: usize, ws: usize, shift: usize) -> (Vec<u32>, Vec<u32>) {
+    let n = ws * ws;
+    let nw = r / ws;
+    let region = |q: usize| if q < r - ws { 0 } else if q < r - shift { 1 } else { 2 };
+    let mut tokens = vec![0u32; nw * nw * n];
+    let mut regions = vec![0u32; nw * nw * n];
+    for wy in 0..nw {
+        for wx in 0..nw {
+            let w = wy * nw + wx;
+            for i in 0..ws {
+                for j in 0..ws {
+                    let (sy, sx) = (wy * ws + i, wx * ws + j);
+                    // the shifted grid at (sy, sx) holds the pixel (sy + shift, sx + shift), wrapped
+                    tokens[w * n + i * ws + j] = (((sy + shift) % r) * r + (sx + shift) % r) as u32;
+                    regions[w * n + i * ws + j] = if shift > 0 { (3 * region(sy) + region(sx)) as u32 } else { 0 };
+                }
+            }
+        }
+    }
+    (tokens, regions)
+}
+
 /// Side of the token grid in a backbone stage (96, 48, 24, 12).
-fn stage_side(s: usize) -> usize {
+pub(crate) fn stage_side(s: usize) -> usize {
     SIDE / PATCH >> s
 }
 
@@ -475,21 +529,6 @@ fn relative_bias(table: &[f32], ws: usize, heads: usize) -> Vec<f32> {
 /// Mean of a distribution over the ratings 1–10.
 pub fn mean_rating(dist: &[f32]) -> f32 {
     dist.iter().enumerate().map(|(k, p)| (k + 1) as f32 * p).sum()
-}
-
-impl AestheticScorer for TopiqIaa {
-    fn id(&self) -> String {
-        ID.into()
-    }
-    fn version(&self) -> String {
-        VERSION.into()
-    }
-    fn input(&self) -> ScorerInput {
-        ScorerInput::Pixels { side: PREVIEW_SIDE }
-    }
-    fn score_pixels(&self, img: &[&image::RgbImage]) -> Vec<f32> {
-        img.iter().map(|i| self.score(i)).collect()
-    }
 }
 
 #[cfg(test)]

@@ -26,7 +26,8 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 /// When repeated trouble moves on (tuning values, see [`after_loss`]).
 #[derive(Clone, Copy, Debug)]
@@ -374,6 +375,15 @@ pub fn note_error(source: &str, message: &str, n: u64) {
             let line = format!("gpu card: error #{n} ({source}): {message}; {}; this job computes on the processor", facts(s));
             record(s, Kind::Error, line);
         });
+    }
+}
+
+/// The budget lowered by out-of-memory errors rose again after a quiet while (`gpu_ledger::Ledger::recover`).
+pub fn note_budget_recovered(budget: u64) {
+    let line = format!("gpu card: no out-of-memory error for a while; budget raised to {} MB", budget >> 20);
+    eprintln!("{line}");
+    if let Some(log) = LOG.get() {
+        log(&line);
     }
 }
 

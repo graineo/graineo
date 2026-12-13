@@ -7,8 +7,8 @@ use std::sync::Arc;
 fn library(tag: &str) -> LibraryView {
     let ctx = egui::Context::default();
     let mut b = LibraryView::new(&ctx);
-    let dir = std::env::temp_dir().join(format!("graineo-filter-notice-{tag}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = sysdirs::temp_dir().join(format!("graineo-filter-notice-{tag}-{}", sysdirs::process::id()));
+    sysdirs::vfs::create_dir_all(&dir).unwrap();
     // a database makes the view count as loaded (no "Bibliothek wird geladen …")
     b.db = Some(Db::open(&dir.join("library.sqlite")).unwrap());
     b.loader.first_done = true;
@@ -27,7 +27,7 @@ fn library(tag: &str) -> LibraryView {
 
 #[test]
 fn view_settings_are_no_filter() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let mut b = library("settings");
     // RAW+JPEG stacks and photos/videos are settings of the view: nothing is reported as a filter
@@ -42,7 +42,7 @@ fn view_settings_are_no_filter() {
 
 #[test]
 fn filter_hiding_everything_is_described_and_cleared() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let mut b = library("hide");
     b.stack = true;
@@ -64,7 +64,7 @@ fn filter_hiding_everything_is_described_and_cleared() {
 
 #[test]
 fn search_counts_as_filter_and_a_partial_hit_is_no_empty_state() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let mut b = library("partial");
     b.stack = true;
@@ -86,7 +86,7 @@ fn search_counts_as_filter_and_a_partial_hit_is_no_empty_state() {
 /// button's cycle filters the grid's list, labels count as filters, "Alle Filter aufheben" clears all of it.
 #[test]
 fn strip_filter_shares_the_library_state() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let mut b = library("strip");
     assert!(!b.any_filter());

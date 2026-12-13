@@ -64,6 +64,7 @@ impl Place {
 }
 
 /// The loaded table.
+#[derive(Default)]
 pub struct Places {
     lat: Vec<i32>,
     lon: Vec<i32>,
@@ -78,12 +79,17 @@ pub struct Places {
 
 const MAGIC: &[u8; 4] = b"GNP1";
 const UNIT: f64 = 1e5;
+/// The place table; only with the catalogue, whose work alone looks places up (header pass, backfill, rereading
+/// metadata). Without it (browser build) the table is empty: 2 MB less to download, every lookup answers `None`.
+#[cfg(feature = "catalog")]
 static DATA: &[u8] = include_bytes!("../data/places.bin.zst");
+#[cfg(not(feature = "catalog"))]
+static DATA: &[u8] = &[];
 
 /// The built-in table, decoded on first use (about 2 MB in memory, a few milliseconds).
 pub fn builtin() -> &'static Places {
     static P: OnceLock<Places> = OnceLock::new();
-    P.get_or_init(|| Places::from_compressed(DATA).expect("built-in place data"))
+    P.get_or_init(|| if DATA.is_empty() { Places::default() } else { Places::from_compressed(DATA).expect("built-in place data") })
 }
 
 /// Name of a position with the built-in data; `None` without a place within [`MAX_DISTANCE_KM`] or for an
@@ -656,7 +662,7 @@ mod tests {
 
     #[test]
     fn backfill_names_files_from_the_database() {
-        let d = std::env::temp_dir().join(format!("graineo-places-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let d = std::env::temp_dir().join(format!("graineo-places-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&d).unwrap();
         let db = Db::open(&d.join("library.sqlite")).unwrap();
         let root = db.create_root(&format!("{}/", d.display()), "t", "own", None).unwrap();
@@ -697,7 +703,7 @@ mod tests {
     /// roots changed or the pause passed – not at every start.
     #[test]
     fn unreadable_files_are_retried_sparingly() {
-        let d = std::env::temp_dir().join(format!("graineo-places-retry-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let d = std::env::temp_dir().join(format!("graineo-places-retry-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let photos = d.join("photos");
         std::fs::create_dir_all(&photos).unwrap();
         let db = Db::open(&d.join("library.sqlite")).unwrap();

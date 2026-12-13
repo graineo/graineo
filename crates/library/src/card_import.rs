@@ -54,7 +54,7 @@ pub fn cards() -> Vec<PathBuf> {
 
 /// Today's date (local time) as `YYYY-MM-DD`.
 pub fn today() -> String {
-    local_date(std::time::SystemTime::now())
+    local_date(sysdirs::clock::now())
 }
 
 fn local_date(t: std::time::SystemTime) -> String {
@@ -699,7 +699,7 @@ fn wait_for(there: &dyn Fn() -> bool, cancel: &AtomicBool, waiting: &mut dyn FnM
     if there() {
         return Some(0);
     }
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     waiting(true);
     while !there() {
         if cancel.load(Ordering::Relaxed) {
@@ -725,7 +725,7 @@ fn copy_photos(
     progress: &dyn Fn(State),
 ) -> Report {
     use crate::import_source::is_camera;
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let mut b = Report::default();
     if let Err(e) = crate::backup_view::refuse() {
         b.error.push(e);
@@ -750,10 +750,10 @@ fn copy_photos(
     let once: u64 = list.iter().map(|k| k.size).sum();
     let state = std::cell::Cell::new(State { file: 0, files: groups.len(), bytes: 0, bytes_total: once * if backup.is_some() { 2 } else { 1 }, ..Default::default() });
     // report at most about 20 times per second
-    let reported = std::cell::Cell::new(std::time::Instant::now());
+    let reported = std::cell::Cell::new(sysdirs::clock::Instant::now());
     let notify = |always: bool| {
         if always || reported.get().elapsed().as_millis() >= 50 {
-            reported.set(std::time::Instant::now());
+            reported.set(sysdirs::clock::Instant::now());
             progress(state.get());
         }
     };
@@ -1655,7 +1655,7 @@ mod tests {
     /// Placing a partial copy: never over an existing file (next free name), the partial file never stays behind.
     #[test]
     fn place_never_overwrites_and_cleans_up() {
-        let d = std::env::temp_dir().join(format!("graineo-place-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let d = std::env::temp_dir().join(format!("graineo-place-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("A.JPG"), b"other").unwrap();
         let part = d.join(".A.JPG.copying");
@@ -1671,7 +1671,7 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("graineo-card-import-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let d = std::env::temp_dir().join(format!("graineo-card-import-{name}-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&d).unwrap();
         d
     }

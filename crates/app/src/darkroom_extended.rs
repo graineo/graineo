@@ -16,8 +16,8 @@ fn slider(
 }
 impl App {
     pub(crate) fn darkroom_extended_panel(&mut self, ui: &mut egui::Ui, index: usize) {
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_some()
-            && crate::env::var("GRAINEO_DARKROOM_TEST_ADVANCED").as_deref() == Ok("1")
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some()
+            && engine::env::var("GRAINEO_DARKROOM_TEST_ADVANCED").as_deref() == Ok("1")
         {
             let rect =
                 egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 400.));

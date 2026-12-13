@@ -28,12 +28,13 @@ fn parts_with_companions_from_the_preview() {
     }
     pools::set_gpu_allowed(false);
     let scratch = std::env::var_os("GRAINEO_TEST_SCRATCH").map(PathBuf::from);
-    let cases: [(&str, fn(&mut Settings)); 7] = [
+    let cases: [(&str, fn(&mut Settings)); 8] = [
         ("shadows +60 highlights -60", |s| (s.shadow, s.highlight) = (0.6, -0.6)),
         // older processes: shadows/highlights through the luminance map (its smooth part from the preview)
         ("shadows/highlights, process 1", |s| (s.process, s.shadow, s.highlight) = (develop::process::LEGACY, 0.6, -0.6)),
         ("shadows/highlights, process 2", |s| (s.process, s.shadow, s.highlight) = (develop::process::MODERN, 0.6, -0.6)),
         ("dehaze 40", |s| s.dehaze = 0.4),
+        ("fill light +1", |s| s.fill_light = 1.0),
         ("tone equalizer +1 EV", |s| s.tone_eq.amount = 1.0),
         ("noise brake, exposure +1", |s| (s.noise_brake, s.exposure) = (develop::NoiseBrake::ColorGrain, 1.0)),
         ("all together", |s| {

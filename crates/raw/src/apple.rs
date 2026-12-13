@@ -56,7 +56,7 @@ impl Params {
 }
 
 /// What the engine says about a file.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Probe {
     /// decoder versions offered for this file, in the engine's order
     pub versions: Vec<String>,
@@ -421,7 +421,7 @@ impl Engine {
 mod mac {
     use std::ffi::{c_void, CString};
     use std::path::{Path, PathBuf};
-    use std::time::Instant;
+    use sysdirs::clock::Instant;
 
     use objc2::encode::{Encode, Encoding};
     use objc2::rc::{autoreleasepool, Retained};
@@ -719,7 +719,7 @@ mod tests {
             assert!(r.is_err() || cfg!(not(target_os = "macos")), "the panic comes through (or there is no engine)");
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        sysdirs::thread::spawn(move || {
             let _ = tx.send(with_shared(Path::new("/nonexistent/graineo-test/a.NEF"), |_| 7).ok());
         });
         let got = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("an engine is free again (no deadlock)");
@@ -835,16 +835,16 @@ mod tests {
             Err(Error::NotAvailable) => assert!(!cfg!(target_os = "macos")),
             other => panic!("{other:?}"),
         }
-        let dir = std::env::temp_dir().join(format!("graineo-apple-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-apple-test-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let x3f = dir.join("SDIM0001.X3F");
-        std::fs::write(&x3f, b"FOVb").unwrap();
+        sysdirs::vfs::write(&x3f, b"FOVb").unwrap();
         assert!(matches!(probe(&x3f), Err(Error::Unsupported(_) | Error::NotAvailable)));
         // not an image at all
         let txt = dir.join("notes.dng");
-        std::fs::write(&txt, b"not a raw file").unwrap();
+        sysdirs::vfs::write(&txt, b"not a raw file").unwrap();
         assert!(matches!(render(&txt, &Params::default()), Err(Error::Unsupported(_) | Error::NotAvailable)), "{:?}", render(&txt, &Params::default()).err());
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
     }
 
     /// The public test RAWs (Fuji RAF Bayer and X-Trans, Canon CR3, DNG): probe and render a small preview and a crop.

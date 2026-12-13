@@ -33,9 +33,11 @@ const L14_COVERAGE: f64 = 0.95;
 /// Image model the personal scorer learns on: CLIP ViT-L/14 once (almost) every photo has its vector (it ranks a
 /// little better, measured AUC 0.74 against 0.71, and the vector is there anyway for improved-aesthetic), else that
 /// of the active search stage. Each model has its own weights and values (the scorer ID carries the model).
+/// The coverage is read at most once a minute: counting the usable vectors reads all of them (the app asks for the
+/// scorer's ID on the UI thread).
 pub fn base_model(db: &Db) -> VectorModel {
     let l14 = VectorModel::ClipL14;
-    let covered = crate::module::usable(&crate::module::CLIP_L14) && crate::image_vectors::usable_share(db, l14).is_some_and(|s| s >= L14_COVERAGE);
+    let covered = crate::module::usable(&crate::module::CLIP_L14) && l14_covered(db);
     if covered {
         l14
     } else {
@@ -51,6 +53,45 @@ pub fn scorer_id(m: VectorModel) -> String {
 pub fn rated(db: &Db) -> (usize, usize) {
     let q = "SELECT count(*), count(DISTINCT d.folder) FROM file d WHERE d.id IN (SELECT file FROM image WHERE stars >= 3 OR flag = 1)";
     db.conn.query_row(q, [], |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)? as usize))).unwrap_or((0, 0))
+}
+
+/// Is (almost) every photo covered by a usable L/14 vector? Counting reads all vectors (0.7 s for 30 000 of them),
+/// and the app asks for the scorer's ID on the UI thread: the answer is kept, after a minute it is counted anew on
+/// a thread of its own while the kept one still answers; only the very first question counts at once.
+fn l14_covered(db: &Db) -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+    type Kept = Option<(std::path::PathBuf, sysdirs::clock::Instant, bool)>;
+    static KEPT: Mutex<Kept> = Mutex::new(None);
+    static COUNTING: AtomicBool = AtomicBool::new(false);
+    fn count(db: &Db) -> bool {
+        crate::image_vectors::usable_share(db, VectorModel::ClipL14).is_some_and(|s| s >= L14_COVERAGE)
+    }
+    let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|k| k.0 == db.path).map(|k| (k.1.elapsed().as_secs() < 60, k.2));
+    match kept {
+        Some((true, v)) => v,
+        Some((false, v)) => {
+            if !COUNTING.swap(true, Ordering::SeqCst) {
+                let path = db.path.clone();
+                let started = sysdirs::thread::spawn_named("aesthetic-coverage", move || {
+                    if let Ok(db) = Db::read_only(&path) {
+                        let v = count(&db);
+                        *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, sysdirs::clock::Instant::now(), v));
+                    }
+                    COUNTING.store(false, Ordering::SeqCst);
+                });
+                if started.is_err() {
+                    COUNTING.store(false, Ordering::SeqCst);
+                }
+            }
+            v
+        }
+        None => {
+            let v = count(db);
+            *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some((db.path.clone(), sysdirs::clock::Instant::now(), v));
+            v
+        }
+    }
 }
 
 /// The learned scorer of a model (`None`: never learned).
@@ -123,6 +164,8 @@ struct Sample {
 
 /// Learn the scorer of model `m` from the ratings, store it and compute all its values anew.
 pub fn train(db: &Db, m: VectorModel) -> Result<Learned, String> {
+    // the activity list names it (background round and "Neu lernen" alike); a foreground run keeps its own line
+    let _learning = super::status::begin(super::status::Lane::Background, super::ScorerKind::Personal, super::status::Doing::Learning, 0, 0);
     let vectors = m.load(db)?;
     let real: HashMap<i64, &[f32]> = vectors.entries().filter(|(_, v)| !is_failed(v)).collect();
     // files: (folder, best stars, picked, rejected)

@@ -425,7 +425,7 @@ mod tests {
     use super::*;
 
     fn tmp_db() -> Db {
-        let d = std::env::temp_dir().join(format!("graineo-mask-raster-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let d = std::env::temp_dir().join(format!("graineo-mask-raster-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&d).unwrap();
         Db::open(&d.join("library.sqlite")).unwrap()
     }

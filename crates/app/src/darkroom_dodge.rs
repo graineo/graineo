@@ -46,11 +46,12 @@ impl App {
         let mut b = masks_ui::editing_state(&ctx, index);
         let count = self.entries[index].settings.local.as_ref().map_or(0, |d| d.layers.len());
         let mut new_mask = false;
-        // one row: kind and the button (the button never breaks into a line of its own)
+        // one row: kind and the button (the button never breaks into a line of its own; in a narrow panel it keeps
+        // only its symbol instead of running out of the panel)
         ui.horizontal(|ui| {
             lr::segmented_pad(ui, &mut self.darkroom.dodge.kind, &[(0, crate::tr("Pinsel")), (1, crate::tr("Verlauf"))], 9.0);
             ui.add_space(4.0);
-            let b = lr::secondary_button(ui, Some(lr::Icon::Plus), "Neue Maske");
+            let b = lr::secondary_button_fit(ui, lr::Icon::Plus, "Neue Maske");
             lr::hover_tip(ui, &b, "Neue Maske zum Abwedeln oder Nachbelichten anlegen");
             if b.clicked() {
                 new_mask = true;
@@ -115,9 +116,9 @@ mod tests {
     use egui::{Pos2, Rect, Vec2};
 
     fn app_with_image(name: &str) -> (egui::Context, App) {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let folder = std::env::temp_dir().join(format!("graineo-dk-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let folder = sysdirs::temp_dir().join(format!("graineo-dk-{name}-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&folder).unwrap();
         image::RgbImage::from_pixel(1800, 1200, image::Rgb([110, 80, 60])).save(folder.join("sample.png")).unwrap();
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -125,12 +126,12 @@ mod tests {
         let mut a = App::new(&cc);
         a.open_folder_inner(folder);
         a.to_single_image();
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.current.as_ref().is_none_or(|c| c.texture.is_none()) || a.loading.is_some() {
             a.handle_results(&ctx);
             a.schedule(0.0);
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            assert!(sysdirs::clock::Instant::now() < deadline);
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         (ctx, a)
     }

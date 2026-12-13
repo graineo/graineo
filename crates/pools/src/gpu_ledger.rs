@@ -34,7 +34,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 /// How long a resting buffer stays unused before the book gives it back. A series of slider steps or exports reuses
 /// it; a photo looked at for longer than this pays one new allocation (tens of milliseconds) at its next change.
@@ -49,6 +50,14 @@ pub const NATIVE_SHARE: f64 = 0.75;
 
 /// A learnt budget never goes below this (previews and small jobs stay on the card).
 pub const FLOOR: u64 = 128 << 20;
+
+/// A budget lowered by out-of-memory errors comes back step by step: after this long without another one it rises by
+/// [`RECOVER_STEP`] of the gap to the card's budget. Out-of-memory errors are often passing (another program or the
+/// window held card memory for a while); a budget that only ever fell left a small card at its floor for the rest of
+/// the session (it fell 705 → 528 → 396 MB on a 2 GB card and never rose again).
+pub const RECOVER_AFTER: Duration = Duration::from_secs(120);
+/// Share of the gap a step gives back (one quarter: four quiet periods bring back about two thirds of it).
+pub const RECOVER_STEP: u64 = 4;
 
 /// Budget of a compute device when it opens: `native` is the card's own budget as the native API reports it
 /// ([`crate::gpu_device::card_memory`]). Integrated cards share the physical memory (a share of it, as before);
@@ -151,6 +160,8 @@ struct Inner {
     budget: AtomicU64,
     /// lowered by out-of-memory errors (`u64::MAX`: nothing learnt), see [`Ledger::learn_out_of_memory`]
     learnt: AtomicU64,
+    /// the last out-of-memory error or recovery step (see [`RECOVER_AFTER`])
+    learnt_at: Mutex<Option<Instant>>,
     used: [AtomicU64; CLASSES],
     owners: Mutex<Owners>,
     /// one eviction round at a time (an owner's `evict` may book again)
@@ -204,6 +215,7 @@ impl Ledger {
         Ledger(Arc::new(Inner {
             budget: AtomicU64::new(budget),
             learnt: AtomicU64::new(u64::MAX),
+            learnt_at: Mutex::new(None),
             used: Default::default(),
             owners: Mutex::new(Vec::new()),
             evicting: Mutex::new(()),
@@ -238,8 +250,29 @@ impl Ledger {
         let at = self.used().saturating_add(tried).min(before);
         let lowered = (at / 4 * 3).max(FLOOR).min(before);
         self.0.learnt.fetch_min(lowered, Ordering::AcqRel);
+        *self.0.learnt_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         self.release(Release::All, "out of card memory");
         lowered
+    }
+
+    /// After [`RECOVER_AFTER`] without an out-of-memory error, a lowered budget rises by [`RECOVER_STEP`] of the gap
+    /// (asked by the sweeper; `now` for tests). The new budget when it rose.
+    pub fn recover(&self, now: Instant) -> Option<u64> {
+        let card = self.0.budget.load(Ordering::Relaxed);
+        let learnt = self.0.learnt.load(Ordering::Relaxed);
+        if learnt >= card {
+            return None;
+        }
+        let mut at = self.0.learnt_at.lock().unwrap_or_else(|e| e.into_inner());
+        if at.is_some_and(|t| now.saturating_duration_since(t) < RECOVER_AFTER) {
+            return None;
+        }
+        *at = Some(now);
+        // the last step closes the gap (below 1/16 of the card it is not worth another wait)
+        let gap = card - learnt;
+        let raised = if gap <= card / 16 { u64::MAX } else { learnt + (gap / RECOVER_STEP).max(1) };
+        self.0.learnt.store(raised, Ordering::Relaxed);
+        Some(self.budget())
     }
 
     /// Bytes booked in all classes.
@@ -266,10 +299,13 @@ impl Ledger {
         drop(o);
         self.0.sweeping.call_once(|| {
             let book = Arc::downgrade(&self.0);
-            let _ = std::thread::Builder::new().name("gpu memory sweeper".into()).spawn(move || loop {
-                std::thread::sleep(KEEP / 4);
+            let _ = sysdirs::thread::Builder::new().name("gpu memory sweeper".into()).spawn(move || loop {
+                sysdirs::thread::sleep(KEEP / 4);
                 let Some(inner) = book.upgrade() else { return };
                 let ledger = Ledger(inner);
+                if let Some(b) = ledger.recover(Instant::now()) {
+                    crate::gpu_health::note_budget_recovered(b);
+                }
                 if ledger.release(Release::Unused(KEEP), "unused 20 s") == 0 {
                     ledger.log_if_changed();
                 }
@@ -471,6 +507,32 @@ fn relieve_on(ledger: &Ledger, level: Relief) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lowered_budget_recovers_step_by_step() {
+        let book = super::Ledger::new(2048 << 20);
+        let t0 = sysdirs::clock::Instant::now();
+        let low = book.learn_out_of_memory(800 << 20);
+        assert_eq!(low, 600 << 20);
+        assert_eq!(book.recover(t0), None, "not right after the error");
+        let mut t = t0;
+        let mut last = low;
+        for _ in 0..20 {
+            t += super::RECOVER_AFTER + std::time::Duration::from_secs(1);
+            match book.recover(t) {
+                Some(b) => {
+                    assert!(b > last);
+                    last = b;
+                }
+                None => break,
+            }
+        }
+        assert_eq!(book.budget(), 2048 << 20, "back at the card's budget");
+        // a new error lowers it again, and the wait starts anew
+        book.learn_out_of_memory(400 << 20);
+        assert!(book.budget() < 2048 << 20);
+        assert_eq!(book.recover(sysdirs::clock::Instant::now()), None);
+    }
+
     use super::*;
 
     struct Owner {

@@ -20,13 +20,13 @@
 
 /// The value of test hook `name` (`None`: not set, or no data folder of its own).
 pub fn var(name: &str) -> Option<String> {
-    crate::env::var_os("GRAINEO_DATA_DIR")?;
-    crate::env::var(name).ok()
+    engine::env::var_os("GRAINEO_DATA_DIR")?;
+    engine::env::var(name).ok()
 }
 
 /// Is test hook `name` set (with a data folder of its own)?
 pub fn on(name: &str) -> bool {
-    crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var_os(name).is_some()
+    engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var_os(name).is_some()
 }
 
 /// A switch `name=0|1` (`None`: not set or another value).

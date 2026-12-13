@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use raw::learn_look::{self as ll, Coverage, Origin};
@@ -55,8 +55,8 @@ impl<T: Send + 'static> Job<T> {
         let out = Arc::new(Mutex::new(None));
         let (c, p, o) = (cancel.clone(), progress.clone(), out.clone());
         let what = name.to_string();
-        let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
-            library::platform::background_priority();
+        let spawned = sysdirs::thread::Builder::new().name(name.into()).spawn(move || {
+            pools::platform::background_priority();
             pools::set_intent(pools::Intent::Idle);
             let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
             let keep_going = || !c.load(Ordering::Relaxed);
@@ -67,7 +67,7 @@ impl<T: Send + 'static> Job<T> {
                 Err(_) => work(&keep_going, &report),
             }))
             .unwrap_or_else(|_| {
-                crate::log(&format!("{what}: panic"));
+                engine::log(&format!("{what}: panic"));
                 None
             });
             *o.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
@@ -1615,7 +1615,7 @@ fn compare_ui(ui: &mut egui::Ui, w: &mut Window) {
             w.compare.job = Some((p.clone(), Job::start("camera-looks-view", 2, move |keep_going, _| match learn::views(&path, keep_going) {
                 Ok(v) => v,
                 Err(e) => {
-                    crate::log(&format!("camera looks view {}: {e}", path.display()));
+                    engine::log(&format!("camera looks view {}: {e}", path.display()));
                     None
                 }
             })));
@@ -1890,10 +1890,10 @@ fn strip_ui(ui: &mut egui::Ui, w: &mut Window, strip: &[(PathBuf, Option<PathBuf
 /// screenshots (modes neutral, current, new, camera; `adaptive` ticks "adaptive einbeziehen").
 pub fn test_hook(cands: impl FnOnce() -> Vec<Candidate>) {
     static DONE: AtomicBool = AtomicBool::new(false);
-    if DONE.load(Ordering::Relaxed) || crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    if DONE.load(Ordering::Relaxed) || engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return;
     }
-    let Ok(v) = crate::env::var("GRAINEO_LEARN_LOOK") else {
+    let Ok(v) = engine::env::var("GRAINEO_LEARN_LOOK") else {
         DONE.store(true, Ordering::Relaxed);
         return;
     };
@@ -1933,11 +1933,11 @@ pub fn auto_learn() {
 
 fn test_view(w: &mut Window) {
     static DONE: AtomicBool = AtomicBool::new(false);
-    if DONE.load(Ordering::Relaxed) || crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    if DONE.load(Ordering::Relaxed) || engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return;
     }
     DONE.store(true, Ordering::Relaxed);
-    let Ok(v) = crate::env::var("GRAINEO_LEARN_LOOK_VIEW") else { return };
+    let Ok(v) = engine::env::var("GRAINEO_LEARN_LOOK_VIEW") else { return };
     let mode = |s: &str| match s {
         "neutral" => Some(Mode::Neutral),
         "current" => Some(Mode::Current),
@@ -2024,6 +2024,6 @@ mod tests {
 impl crate::App {
     /// Learned-look key (`camera/style`) of the photo on screen, if it is a RAW with a learnable picture style.
     pub(crate) fn current_learn_key(&self) -> Option<String> {
-        self.current.as_ref()?.loaded.previews.foreign.as_ref()?.learn_key.clone()
+        self.current.as_ref()?.loaded.facts.as_ref()?.learn_key.clone()
     }
 }

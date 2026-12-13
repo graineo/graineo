@@ -149,5 +149,9 @@ graineo (GPL-3.0-only) on 2026-10-27; used by `crates/develop/src/film.rs`.
     `blas-src`, `accelerate-src` and `openblas-src` dependencies are gone from both crates. `vforce.rs` links the
     Accelerate framework itself for `vvpow`. On Apple Silicon the result is bit-identical to the former Accelerate
     call (same summation order), so numpy parity on macOS is unchanged. Test `gemm::tests`.
+17. **WebAssembly** (2026-12-03, probe of a browser version): wasm32 takes the plain Rust matrix product of item 16
+    (no BLAS on any platform since then; until the merge of 16, wasm32 used the former Windows loop).
+    The workspace `wgpu` dependency (`Cargo.toml`) takes wgpu's default features minus `webgpu` (same backends
+    natively): the WebGPU backend's browser types are not `Send` in a wasm build with threads.
 
 Not changed: spectral computation, curves and measurement data of the profiles, calibration, parameter defaults.

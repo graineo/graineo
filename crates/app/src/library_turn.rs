@@ -15,7 +15,8 @@
 
 use eframe::egui::{self, Color32, Pos2, Rect, TextureId, Vec2};
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use crate::App;
 use develop::Settings;
@@ -252,7 +253,7 @@ pub fn paint_image(painter: &egui::Painter, id: TextureId, rect: Rect, quarters:
 
 /// Work of the ordered helper thread: save a turn, then turn the photo's previews.
 enum Job {
-    Save(std::path::PathBuf, Option<String>, Settings, crate::sidecar::Meta),
+    Save(std::path::PathBuf, Option<String>, Settings, engine::meta::Meta),
     Previews(PreviewTurn),
     /// a turn in Develop: the open photo is rendered anyway, only its large level is turned
     Large(LargeTurn),
@@ -304,14 +305,14 @@ fn writer() -> &'static std::sync::mpsc::Sender<Job> {
     static W: std::sync::OnceLock<std::sync::mpsc::Sender<Job>> = std::sync::OnceLock::new();
     W.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<Job>();
-        std::thread::Builder::new()
+        sysdirs::thread::Builder::new()
             .name("turn-writer".into())
             .spawn(move || {
                 for job in rx {
                     match job {
                         Job::Save(path, copy, s, meta) => {
                             if let Err(e) = crate::sidecar::save_entry(&path, copy.as_deref(), &s, &meta) {
-                                crate::log(&format!("turn not saved: {e}"));
+                                engine::log(&format!("turn not saved: {e}"));
                             }
                         }
                         Job::Large(t) => turn_large(&t.cache, t.key, t.file, t.quarters),
@@ -321,7 +322,7 @@ fn writer() -> &'static std::sync::mpsc::Sender<Job> {
                             if small.is_some() {
                                 TURNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             }
-                            crate::log(&format!("turn by hand {}: {}", t.path.display(), if small.is_some() { "previews turned, nothing developed" } else { "no developed preview, developed" }));
+                            engine::log(&format!("turn by hand {}: {}", t.path.display(), if small.is_some() { "previews turned, nothing developed" } else { "no developed preview, developed" }));
                             TURNED.lock().unwrap_or_else(|e| e.into_inner()).push((t.image, small));
                             if let Some(c) = &t.ctx {
                                 c.request_repaint();
@@ -337,7 +338,7 @@ fn writer() -> &'static std::sync::mpsc::Sender<Job> {
 }
 
 /// Save one photo's settings through the same ordered background writer (the UI never waits for the database).
-pub(crate) fn save_background(path: std::path::PathBuf, copy: Option<String>, s: Settings, meta: crate::sidecar::Meta) {
+pub(crate) fn save_background(path: std::path::PathBuf, copy: Option<String>, s: Settings, meta: engine::meta::Meta) {
     send(Job::Save(path, copy, s, meta));
 }
 
@@ -365,7 +366,7 @@ pub(crate) fn turn_previews(t: &PreviewTurn) -> Option<image::RgbImage> {
     let (small, large) = (preview::small(), preview::large());
     let q = t.quarters;
     let before_fp = crate::browse::expected(&t.before.0, t.before.1, &t.path, None);
-    let after_fp = crate::browse::settings_fp(&t.after);
+    let after_fp = engine::fingerprint::settings_fp(&t.after);
     let large_current = crate::browse::large(&t.path, large) == Some(before_fp);
     preview::turn::turn_developed_level(t.file, small, q);
     if large_current {
@@ -480,7 +481,7 @@ impl App {
         let images: std::collections::HashSet<i64> = self.lib.target_images().into_iter().collect();
         let (mut targets, mut skipped) = (Vec::new(), 0usize);
         for (i, e) in self.entries.iter().enumerate().filter(|(_, e)| images.contains(&e.image)) {
-            if crate::image_kind::of(&e.path).editable() && crate::developable_state(e.state) {
+            if engine::image_kind::of(&e.path).editable() && crate::developable_state(e.state) {
                 targets.push(i);
             } else {
                 skipped += 1;
@@ -663,8 +664,8 @@ mod tests {
     fn a_turn_by_hand_turns_the_stored_previews_and_undo_turns_them_back() {
         use library::preview;
         let (small, large) = (preview::small(), preview::large());
-        let dir = std::env::temp_dir().join(format!("graineo-turn-app-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-turn-app-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let path = dir.join("A.DNG");
         let mut cache = preview::Cache::open(&dir.join("store"));
         cache.min_free = 0;
@@ -677,7 +678,7 @@ mod tests {
         assert!(preview::write_developed(file, small, &pic(512, 341)));
         assert!(cache.write_marked(key, large, &pic(2560, 1707)));
         assert!(cache.write(key, small, &pic(512, 341)));
-        crate::browse::set_large(&path, large, crate::browse::settings_fp(&s0));
+        crate::browse::set_large(&path, large, engine::fingerprint::settings_fp(&s0));
         let original = cache.read(key, large).unwrap();
         let job = |q: u8, before: &Settings, after: &Settings| PreviewTurn { image, file, key, path: path.clone(), quarters: q, before: (before.clone(), true), after: after.clone(), cache: cache.clone(), ctx: None };
 
@@ -686,7 +687,7 @@ mod tests {
         assert_eq!(preview::read_developed(file, small).unwrap().dimensions(), (341, 512));
         assert_eq!(cache.read(key, large).unwrap().dimensions(), (1707, 2560));
         assert!(cache.is_developed(key, large));
-        assert_eq!(crate::browse::large(&path, large), Some(crate::browse::settings_fp(&s1)), "the offline copy counts for the turned state");
+        assert_eq!(crate::browse::large(&path, large), Some(engine::fingerprint::settings_fp(&s1)), "the offline copy counts for the turned state");
         assert!(!cache.has(key, small), "the camera preview of the store no longer comes first");
 
         // ⌘Z: back to the state before
@@ -695,7 +696,7 @@ mod tests {
         assert_eq!(back.dimensions(), (2560, 1707));
         let diff = back.as_raw().iter().zip(original.as_raw()).map(|(a, b)| (*a as f64 - *b as f64).abs()).sum::<f64>() / back.as_raw().len() as f64;
         assert!(diff < 2.0, "{diff}");
-        assert_eq!(crate::browse::large(&path, large), Some(crate::browse::settings_fp(&s0)));
+        assert_eq!(crate::browse::large(&path, large), Some(engine::fingerprint::settings_fp(&s0)));
 
         // never developed by graineo, only a camera preview: developed instead
         let other = PreviewTurn { image: 9_100_004, file: 9_100_003, key: 78u64 << 56, path: dir.join("B.DNG"), ..job(1, &s0, &s1) };
@@ -703,7 +704,7 @@ mod tests {
         assert!(turn_previews(&other).is_none());
         assert_eq!(cache.read(78u64 << 56, small).unwrap().dimensions(), (512, 341), "the camera preview stays as it is");
         preview::remove_all_developed(file);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
     }
 
     /// A developed preview written just before a turn (the render that arrived right before ⌘R) is on disk before the
@@ -712,8 +713,8 @@ mod tests {
     fn a_render_stored_just_before_a_turn_is_turned_not_written_over_it() {
         use library::preview;
         let small = preview::small();
-        let dir = std::env::temp_dir().join(format!("graineo-turn-order-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-turn-order-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let mut cache = preview::Cache::open(&dir.join("store"));
         cache.min_free = 0;
         let (file, image) = (9_100_011, 9_100_012);
@@ -722,22 +723,22 @@ mod tests {
         turn_settings(&mut s1, true);
         // a slow write (the render's) queued first, the turn right after
         in_order(move || {
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(300));
             preview::write_developed(file, small, &image::RgbImage::new(512, 341));
         });
         send(Job::Previews(PreviewTurn { image, file, key: 79u64 << 56, path: dir.join("C.DNG"), quarters: 1, before: (s0, true), after: s1, cache: std::sync::Arc::new(cache), ctx: None }));
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let got = loop {
             if let Some(d) = take_turned(|i| i == image).pop() {
                 break d.1;
             }
             assert!(t.elapsed().as_secs() < 30, "turn not done");
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(20));
         };
         assert_eq!(got.expect("turned the written render").dimensions(), (341, 512));
         assert_eq!(preview::read_developed(file, small).unwrap().dimensions(), (341, 512));
         preview::remove_all_developed(file);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
     }
 
     /// Develop: turns before the render add up from the first state; another edit in between turns nothing.

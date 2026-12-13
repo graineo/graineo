@@ -5,14 +5,20 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 
+[features]
+# the ONNX runtime (tract) for click selection, depth and removal; off in the browser interface, where the models do
+# not run (src/runtime.rs answers "no ONNX runtime in this build") – it is a third of that package's code
+default = ["onnx"]
+onnx = ["dep:tract-onnx", "dep:tract-linalg"]
+
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
 # pure-Rust ONNX runtime for the click selection (MIT OR Apache-2.0); no native library, builds for every system
-tract-onnx = "0.23"
+tract-onnx = { version = "0.23", optional = true }
 # same crate tract already uses; the feature lets the model run on several cores (rayon is in the tree already)
-tract-linalg = { version = "0.23", features = ["multithread-mm"] }
+tract-linalg = { version = "0.23", features = ["multithread-mm"], optional = true }
 # label format of the segment maps of depth masks
-masks = { path = "../masks" }
+masks = { path = "../masks", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

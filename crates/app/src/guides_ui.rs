@@ -2,6 +2,10 @@
 //! perspective (see `develop::guides`). While a line is dragged the settings stay as they were (the image does not move
 //! under the pointer); on release the new guides are committed as one step (⌘Z). An end point moves that end, the
 //! line between them moves the whole line.
+//!
+//! At most two lines per direction (GitHub 30): a third vertical or horizontal line is never created – neither by
+//! drawing nor by switching a line's direction –, a short hint says why. Each line has a name (V1, V2, H1, H2) shown
+//! on the line and in the panel row that removes it.
 
 use develop::geometry::Frame;
 use develop::guides::{Guides, Line, Role, MAX_LINES};
@@ -41,9 +45,7 @@ pub struct GuidesUi {
     pub margins: bool,
     /// Crop after a change: the whole rectified image instead of the largest rectangle
     pub whole: bool,
-    /// Edit the quadrilateral instead of lines
-    pub quad_mode: bool,
-    /// Detected edges for snapping (photo index)
+    /// Detected edges for snapping (photo index); empty while the engine detects them (`Job::Edges`)
     segments: Option<(usize, Vec<Segment>)>,
     /// Short feedback below the list (text, time)
     pub msg: Option<(String, f64)>,
@@ -51,7 +53,7 @@ pub struct GuidesUi {
 
 impl Default for GuidesUi {
     fn default() -> Self {
-        Self { saved: None, drag: None, at: [0.0; 2], margins: true, whole: false, quad_mode: false, segments: None, msg: None }
+        Self { saved: None, drag: None, at: [0.0; 2], margins: true, whole: false, segments: None, msg: None }
     }
 }
 
@@ -71,6 +73,60 @@ fn dist_seg(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> (f32, egui::Pos2) {
     let t = if ab.length_sq() > 0.0 { ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
     let q = a + ab * t;
     (q.distance(p), q)
+}
+
+/// Most lines of one direction: two verticals and two horizontals (four in all, `MAX_LINES`).
+pub const PER_ROLE: usize = 2;
+const _: () = assert!(2 * PER_ROLE == MAX_LINES);
+
+/// Lines of `role` among `lines`, not counting line `except`.
+fn count(lines: &[Line], role: Role, except: Option<usize>) -> usize {
+    lines.iter().enumerate().filter(|(k, l)| l.role == role && Some(*k) != except).count()
+}
+
+/// May one more line of `role` be added (or line `except` take that direction)?
+pub fn role_free(lines: &[Line], role: Role, except: Option<usize>) -> bool {
+    count(lines, role, except) < PER_ROLE
+}
+
+/// Name of line `k`: its direction and its place among the lines of that direction ("V1", "V2", "H1", "H2").
+pub fn line_name(lines: &[Line], k: usize) -> String {
+    let role = lines[k].role;
+    let n = lines[..k].iter().filter(|l| l.role == role).count() + 1;
+    format!("{}{n}", if role == Role::Vertical { "V" } else { "H" })
+}
+
+/// The hint when a direction already has its two lines.
+pub fn full_hint(role: Role) -> String {
+    match role {
+        Role::Vertical => crate::tr("Höchstens zwei senkrechte Linien").to_string(),
+        Role::Horizontal => crate::tr("Höchstens zwei waagerechte Linien").to_string(),
+    }
+}
+
+/// Line `k` with the other direction, or the hint why not (that direction has its two lines already).
+pub fn toggled(guides: &Guides, k: usize) -> Result<Guides, String> {
+    let to = guides.lines[k].role.toggled();
+    if !role_free(&guides.lines, to, Some(k)) {
+        return Err(full_hint(to));
+    }
+    let mut g = guides.clone();
+    g.lines[k].role = to;
+    Ok(g)
+}
+
+/// `guides` with the new line `l`, or the hint why not (four lines, or its direction has two).
+pub fn with_line(guides: &Guides, l: Line) -> Result<Guides, String> {
+    if guides.lines.len() >= MAX_LINES {
+        return Err(crate::tr("4 Linien gesetzt").to_string());
+    }
+    if !role_free(&guides.lines, l.role, None) {
+        return Err(full_hint(l.role));
+    }
+    let mut g = guides.clone();
+    g.quad = None;
+    g.lines.push(l);
+    Ok(g)
 }
 
 fn line_color(role: Role) -> Color32 {
@@ -120,12 +176,14 @@ impl GuidesUi {
 
     /// The end point or corner of the guides under the screen point `p`, if any.
     fn grip_hit(&self, view: &View, frame: &Frame, guides: &Guides, p: egui::Pos2) -> Option<Drag> {
-        grip_hit(self.quad_mode, view, frame, guides, p)
+        grip_hit(view, frame, guides, p)
     }
 
-    /// Edits the quadrilateral instead of lines?
-    pub fn quad_mode(&self) -> bool {
-        self.quad_mode
+    /// Answer of `Job::Edges`: the edges of photo `index` to snap to (dropped when another photo was asked for since).
+    pub fn edges_found(&mut self, index: usize, segments: Vec<Segment>) {
+        if let Some((_, segs)) = self.segments.as_mut().filter(|(i, _)| *i == index) {
+            *segs = segments;
+        }
     }
 
     /// Is a guide being dragged right now?
@@ -136,7 +194,7 @@ impl GuidesUi {
     /// Draws the guides and handles the pointer. Returns new guides to commit (on release or a click on a line).
     /// `passive`: the pointer belongs to the crop frame this frame (a grip of it is hovered or dragged): only drawn.
     #[allow(clippy::too_many_arguments)]
-    pub fn overlay(&mut self, ui: &egui::Ui, resp: &egui::Response, passive: bool, painter: &egui::Painter, rect: egui::Rect, view: &View, frame: &Frame, guides: &Guides, tex: egui::TextureId, full: [usize; 2], index: usize, segments: impl FnOnce() -> Vec<Segment>) -> Option<Guides> {
+    pub fn overlay(&mut self, ui: &egui::Ui, resp: &egui::Response, passive: bool, painter: &egui::Painter, rect: egui::Rect, view: &View, frame: &Frame, guides: &Guides, tex: egui::TextureId, full: [usize; 2], index: usize, ask_segments: impl FnOnce()) -> Option<Guides> {
         let (ow, oh) = frame.oriented();
         let to_px = |p: [f32; 2]| [p[0] * ow, p[1] * oh];
         let to_n = |p: [f32; 2]| [p[0] / ow, p[1] / oh];
@@ -145,7 +203,8 @@ impl GuidesUi {
         let src_u = |q: egui::Pos2| frame.view_to_ori((view.src)(q));
         let shift = ui.input(|i| i.modifiers.shift);
         if shift && self.drag.is_some() && self.segments.as_ref().is_none_or(|(i, _)| *i != index) {
-            self.segments = Some((index, segments()));
+            self.segments = Some((index, Vec::new()));
+            ask_segments();
         }
         let snap = |p: egui::Pos2, segs: &Option<(usize, Vec<Segment>)>| -> egui::Pos2 {
             let Some((_, segs)) = segs.as_ref().filter(|_| shift) else { return p };
@@ -167,7 +226,7 @@ impl GuidesUi {
         // grips under the pointer
         let hit_grip = |p: egui::Pos2| self.grip_hit(view, frame, guides, p);
         let hit_line = |p: egui::Pos2| -> Option<usize> {
-            if self.quad_mode {
+            if is_quad(guides) {
                 return None;
             }
             guides.lines.iter().position(|l| dist_seg(p, scr_u(to_px(l.p0)), scr_u(to_px(l.p1))).0 < LINE_GRIP)
@@ -184,7 +243,7 @@ impl GuidesUi {
                 match hit_grip(o) {
                     Some(Drag::Line { line, .. }) => self.drag = Some(Drag::Line { line, from: src_u(o) }),
                     Some(d) => self.drag = Some(d),
-                    None if self.quad_mode => {}
+                    None if is_quad(guides) => {}
                     None if guides.lines.len() >= MAX_LINES => {
                         self.msg = Some((crate::tr("4 Linien gesetzt").to_string(), now));
                     }
@@ -197,9 +256,10 @@ impl GuidesUi {
             }
         } else if resp.clicked() {
             if let Some(k) = pointer.and_then(hit_line) {
-                let mut g = guides.clone();
-                g.lines[k].role = g.lines[k].role.toggled();
-                out = Some(g);
+                match toggled(guides, k) {
+                    Ok(g) => out = Some(g),
+                    Err(hint) => self.msg = Some((hint, now)),
+                }
             }
         }
         if let (Some(d), Some(p)) = (self.drag, pointer.filter(|_| resp.dragged() || resp.drag_stopped())) {
@@ -230,51 +290,59 @@ impl GuidesUi {
             }
             _ => {}
         }
-        let new_line = match self.drag {
+        let mut new_line = match self.drag {
             Some(Drag::New { a }) => {
                 let b = self.at;
                 ((b[0] - a[0]).hypot(b[1] - a[1]) > 0.02 * ow.max(oh)).then(|| Line { p0: to_n(a), p1: to_n(b), role: Role::by_angle(to_n(a), to_n(b), ow / oh) })
             }
             _ => None,
         };
+        // its direction has two lines already: drawn grey without a name, refused on release
+        let refused = new_line.is_some_and(|l| !role_free(&shown.lines, l.role, None));
+        if let Some(l) = new_line.filter(|_| refused) {
+            // say it while drawing, not only after the release
+            self.msg = Some((full_hint(l.role), now));
+        }
 
         // drawing
         let halo = egui::Stroke::new(3.5, Color32::from_black_alpha(130));
-        let draw_line = |l: &Line, hot: bool| {
+        let draw_line = |l: &Line, name: Option<String>, hot: bool| {
             let (a, b) = (scr_u(to_px(l.p0)), scr_u(to_px(l.p1)));
-            let c = line_color(l.role);
+            let c = if name.is_some() { line_color(l.role) } else { crate::lr::overlay(120) };
             painter.line_segment([a, b], halo);
             painter.line_segment([a, b], egui::Stroke::new(if hot { 2.5 } else { 1.5 }, c));
             for p in [a, b] {
                 painter.circle_filled(p, 5.0, Color32::from_black_alpha(150));
                 painter.circle_stroke(p, 4.0, egui::Stroke::new(1.5, c));
             }
-            // role mark in the middle: V / H
+            // name in the middle (V1, V2, H1, H2), on a dark plate so it reads over light and dark parts
+            let Some(t) = name else { return };
             let m = a.lerp(b, 0.5);
-            let t = if l.role == Role::Vertical { "V" } else { "H" };
-            let g = painter.layout_no_wrap(t.to_string(), egui::FontId::proportional(11.0), c);
+            // light text for both directions (blue on the dark plate read poorly); the plate's edge has the line's colour
+            let g = painter.layout_no_wrap(t, egui::FontId::proportional(11.0), crate::lr::overlay(235));
             let r = egui::Rect::from_center_size(m + egui::vec2(12.0, 0.0), g.size() + egui::vec2(6.0, 2.0));
-            painter.rect_filled(r, 0.0, Color32::from_black_alpha(160));
-            painter.galley(r.min + egui::vec2(3.0, 1.0), g, c);
+            painter.rect_filled(r, 0.0, Color32::from_black_alpha(170));
+            painter.rect_stroke(r, 0.0, egui::Stroke::new(1.0, c), egui::StrokeKind::Inside);
+            painter.galley(r.min + egui::vec2(3.0, 1.0), g, crate::lr::overlay(235));
         };
-        if self.quad_mode {
-            if let Some(q) = shown.quad {
-                let pts = q.map(|p| scr_u(to_px(p)));
-                painter.add(egui::Shape::closed_line(pts.to_vec(), halo));
-                painter.add(egui::Shape::closed_line(pts.to_vec(), egui::Stroke::new(1.5, crate::lr::BLUE())));
-                for (i, p) in pts.iter().enumerate() {
-                    let hot = matches!(self.drag, Some(Drag::Corner { i: k }) if k == i) || hovered_grip == Some(Drag::Corner { i });
-                    painter.rect_filled(egui::Rect::from_center_size(*p, egui::vec2(11.0, 11.0)), 0.0, Color32::from_black_alpha(150));
-                    painter.rect_stroke(egui::Rect::from_center_size(*p, egui::vec2(if hot { 11.0 } else { 9.0 }, if hot { 11.0 } else { 9.0 })), 0.0, egui::Stroke::new(1.5, crate::lr::overlay(235)), egui::StrokeKind::Inside);
-                }
+        if let Some(q) = shown.quad {
+            let pts = q.map(|p| scr_u(to_px(p)));
+            painter.add(egui::Shape::closed_line(pts.to_vec(), halo));
+            painter.add(egui::Shape::closed_line(pts.to_vec(), egui::Stroke::new(1.5, crate::lr::BLUE())));
+            for (i, p) in pts.iter().enumerate() {
+                let hot = matches!(self.drag, Some(Drag::Corner { i: k }) if k == i) || hovered_grip == Some(Drag::Corner { i });
+                painter.rect_filled(egui::Rect::from_center_size(*p, egui::vec2(11.0, 11.0)), 0.0, Color32::from_black_alpha(150));
+                painter.rect_stroke(egui::Rect::from_center_size(*p, egui::vec2(if hot { 11.0 } else { 9.0 }, if hot { 11.0 } else { 9.0 })), 0.0, egui::Stroke::new(1.5, crate::lr::overlay(235)), egui::StrokeKind::Inside);
             }
         } else {
             let hover_line = pointer.filter(|_| self.drag.is_none()).and_then(hit_line);
             for (k, l) in shown.lines.iter().enumerate() {
-                draw_line(l, hover_line == Some(k) || matches!(self.drag, Some(Drag::End { line, .. } | Drag::Line { line, .. }) if line == k));
+                draw_line(l, Some(line_name(&shown.lines, k)), hover_line == Some(k) || matches!(self.drag, Some(Drag::End { line, .. } | Drag::Line { line, .. }) if line == k));
             }
             if let Some(l) = &new_line {
-                draw_line(l, true);
+                let mut all = shown.lines.clone();
+                all.push(*l);
+                draw_line(l, (!refused).then(|| line_name(&all, all.len() - 1)), true);
             }
         }
         if passive {
@@ -302,11 +370,11 @@ impl GuidesUi {
         if resp.drag_stopped() {
             match self.drag.take() {
                 Some(Drag::New { .. }) => {
-                    if let Some(l) = new_line {
-                        let mut g = guides.clone();
-                        g.quad = None;
-                        g.lines.push(l);
-                        out = Some(g);
+                    if let Some(l) = new_line.take() {
+                        match with_line(guides, l) {
+                            Ok(g) => out = Some(g),
+                            Err(hint) => self.msg = Some((hint, now)),
+                        }
                     }
                 }
                 Some(Drag::End { .. } | Drag::Corner { .. }) => out = Some(shown),
@@ -353,12 +421,19 @@ impl GuidesUi {
     }
 }
 
-/// The end point or corner of the guides (lines, or the quadrilateral with `quad_mode`) under the screen point `p`.
-fn grip_hit(quad_mode: bool, view: &View, frame: &Frame, guides: &Guides, p: egui::Pos2) -> Option<Drag> {
+/// The kind of guides ("Art": Lines or Rectangle) is the photo's guides themselves: a quadrilateral means the
+/// Rectangle kind. No separate UI flag, so the marked kind and the guides that act can never disagree (issue #28: after
+/// "Linien löschen", Cancel or another photo a stale flag marked "Viereck" without a quadrilateral, nothing was drawn
+/// and a click on "Viereck" did nothing).
+pub fn is_quad(guides: &Guides) -> bool {
+    guides.quad.is_some()
+}
+
+/// The end point or corner of the guides (lines, or the quadrilateral) under the screen point `p`.
+fn grip_hit(view: &View, frame: &Frame, guides: &Guides, p: egui::Pos2) -> Option<Drag> {
     let (ow, oh) = frame.oriented();
     let scr = |n: [f32; 2]| (view.scr)(frame.ori_to_view([n[0] * ow, n[1] * oh]));
-    if quad_mode {
-        let q = guides.quad?;
+    if let Some(q) = guides.quad {
         return (0..4).find(|&i| scr(q[i]).distance(p) < GRIP).map(|i| Drag::Corner { i });
     }
     for (k, l) in guides.lines.iter().enumerate() {
@@ -373,8 +448,8 @@ fn grip_hit(quad_mode: bool, view: &View, frame: &Frame, guides: &Guides, p: egu
 }
 
 /// Does a press at `p` take a guide (an end point, a corner or a line lies there)? Guides lie on top of the crop frame.
-pub fn grip_at(quad_mode: bool, view: &View, frame: &Frame, guides: &Guides, p: egui::Pos2) -> bool {
-    grip_hit(quad_mode, view, frame, guides, p).is_some()
+pub fn grip_at(view: &View, frame: &Frame, guides: &Guides, p: egui::Pos2) -> bool {
+    grip_hit(view, frame, guides, p).is_some()
 }
 
 /// Test hook: `GRAINEO_GUIDES="v:x0,y0,x1,y1;h:…"` (normalised upright coordinates) or `"quad:x0,y0,…,x3,y3"`.
@@ -385,7 +460,12 @@ pub fn from_test_env(v: &str) -> Guides {
         let n: Vec<f32> = nums.split(',').filter_map(|t| t.trim().parse().ok()).collect();
         match (kind.trim(), n.len()) {
             ("quad", 8) => g.quad = Some([[n[0], n[1]], [n[2], n[3]], [n[4], n[5]], [n[6], n[7]]]),
-            ("v" | "h", 4) if g.lines.len() < MAX_LINES => g.lines.push(Line { p0: [n[0], n[1]], p1: [n[2], n[3]], role: if kind.trim() == "v" { Role::Vertical } else { Role::Horizontal } }),
+            ("v" | "h", 4) => {
+                let l = Line { p0: [n[0], n[1]], p1: [n[2], n[3]], role: if kind.trim() == "v" { Role::Vertical } else { Role::Horizontal } };
+                if g.lines.len() < MAX_LINES && role_free(&g.lines, l.role, None) {
+                    g.lines.push(l);
+                }
+            }
             ("aspect", 1) => g.aspect = n[0],
             ("amount", 1) => g.amount = n[0],
             _ => {}

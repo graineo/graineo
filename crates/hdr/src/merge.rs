@@ -356,7 +356,7 @@ pub fn full_banded(plan: &mut Plan, ctl: &Control, hook: Option<&DemosaicHook>, 
             None => (0..rows_in_band).map(|_| None).collect(),
         };
         let maps_ref = maps.as_ref();
-        let t_warp = std::time::Instant::now();
+        let t_warp = sysdirs::clock::Instant::now();
         all_rows.par_iter_mut().zip(sel_rows.par_iter_mut()).enumerate().for_each(|(yo, (arow, srow))| {
             let y = r.y + y_off + yo;
             for xo in 0..r.w {

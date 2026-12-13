@@ -235,6 +235,12 @@ pub fn change(f: impl FnOnce(&mut Arrangement) -> bool) -> bool {
     crate::sections::runtime::change_zones(view, true, f)
 }
 
+/// Tests: the drop field for a new zone on `side`, while a section is dragged.
+#[cfg(test)]
+pub fn drop_field_for_test(side: Side) -> Option<Rect> {
+    with(|rt| rt.field_rects.get(&side).copied())
+}
+
 /// "Standard wiederherstellen": the default arrangement of the shown view.
 pub fn reset() {
     let Some(view) = with(|rt| {

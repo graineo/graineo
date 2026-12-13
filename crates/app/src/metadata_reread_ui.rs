@@ -81,8 +81,8 @@ impl LibraryView {
         DONE.store(0, Ordering::Relaxed);
         TOTAL.store(files.len(), Ordering::Relaxed);
         CANCEL.store(false, Ordering::Relaxed);
-        std::thread::spawn(move || {
-            library::platform::background_priority();
+        sysdirs::thread::spawn(move || {
+            pools::platform::background_priority();
             let sidecars = Db::open(&path).map_err(|e| e.to_string()).and_then(|db| library::metadata_reread::with_sidecar(&db, &files, &CANCEL)).unwrap_or(0);
             RUNNING.store(false, Ordering::Relaxed);
             put(Finished::Checked { files, photos, sidecars }, &c);
@@ -96,8 +96,8 @@ impl LibraryView {
         DONE.store(0, Ordering::Relaxed);
         TOTAL.store(files.len(), Ordering::Relaxed);
         CANCEL.store(false, Ordering::Relaxed);
-        std::thread::spawn(move || {
-            library::platform::background_priority();
+        sysdirs::thread::spawn(move || {
+            pools::platform::background_priority();
             let r = Db::open(&path).map_err(|e| e.to_string()).and_then(|db| {
                 library::metadata_reread::run(&db, &files, sidecar, &CANCEL, &|d, _| {
                     DONE.store(d, Ordering::Relaxed);

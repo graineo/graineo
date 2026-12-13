@@ -13,7 +13,7 @@ static LAST: AtomicU64 = AtomicU64::new(0);
 /// Time of an action: milliseconds since 1970, strictly increasing within the session (two actions in the same
 /// millisecond keep their order). Steps of the develop history from an earlier session compare by their own time.
 pub fn tick() -> u64 {
-    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let ms = sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     let mut prev = LAST.load(Ordering::SeqCst);
     loop {
         let next = ms.max(prev + 1);
@@ -196,15 +196,15 @@ mod tests {
     /// A finished move journal of an earlier session is never touched. Needs `GRAINEO_DATA_DIR`.
     #[test]
     fn session_steps_in_develop_and_old_journals_untouched() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let folder = std::env::temp_dir().join(format!("graineo-undo-session-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let folder = sysdirs::temp_dir().join(format!("graineo-undo-session-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&folder).unwrap();
         image::RgbImage::from_pixel(64, 48, image::Rgb([90, 100, 120])).save(folder.join("b.png")).unwrap();
         // a finished move of an earlier session
         let journals = library::relocate::journal_folder();
-        std::fs::create_dir_all(&journals).unwrap();
+        sysdirs::vfs::create_dir_all(&journals).unwrap();
         let old = journals.join("1000.json");
-        std::fs::write(&old, r#"{"id":"1000","title":"alt","status":"done","message":"","kind":"","steps":[],"db":[]}"#).unwrap();
+        sysdirs::vfs::write(&old, r#"{"id":"1000","title":"alt","status":"done","message":"","kind":"","steps":[],"db":[]}"#).unwrap();
         assert!(library::relocate::journals().iter().any(|v| v.id == "1000" && v.status == "done"));
         let ctx = eframe::egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -219,12 +219,12 @@ mod tests {
         assert!(a.undo_candidates().iter().all(|c| c.0 != Stack::Library), "journals of earlier sessions do not count");
         a.open_folder_inner(folder.clone());
         a.to_single_image();
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.current.is_none() || a.loading.is_some() {
             a.handle_results(&ctx);
             a.schedule(0.0);
-            assert!(std::time::Instant::now() < deadline, "photo does not open");
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            assert!(sysdirs::clock::Instant::now() < deadline, "photo does not open");
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(!a.in_grid());
         let cur = a.current.as_ref().unwrap().index;
@@ -256,8 +256,8 @@ mod tests {
         let _ = a.lib.undo_external();
         assert!(a.undo_candidates().is_empty());
         assert!(library::relocate::journals().iter().any(|v| v.id == "1000" && v.status == "done"), "the old journal stays done");
-        let _ = std::fs::remove_file(&old);
-        let _ = std::fs::remove_dir_all(&folder);
+        let _ = sysdirs::vfs::remove_file(&old);
+        let _ = sysdirs::vfs::remove_dir_all(&folder);
     }
 
     /// The whole app: a slider step, then a command for several photos (reset), then another slider step. ⌘Z takes
@@ -265,9 +265,9 @@ mod tests {
     /// does them again in the order they were taken back. Needs `GRAINEO_DATA_DIR`.
     #[test]
     fn chain_of_slider_command_slider() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let folder = std::env::temp_dir().join(format!("graineo-undo-order-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let folder = sysdirs::temp_dir().join(format!("graineo-undo-order-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&folder).unwrap();
         image::RgbImage::from_pixel(64, 48, image::Rgb([110, 80, 60])).save(folder.join("a.png")).unwrap();
         let ctx = eframe::egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -275,12 +275,12 @@ mod tests {
         let mut a = crate::App::new(&cc);
         a.open_folder_inner(folder.clone());
         a.to_single_image();
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.current.is_none() || a.loading.is_some() {
             a.handle_results(&ctx);
             a.schedule(0.0);
-            assert!(std::time::Instant::now() < deadline, "photo does not open");
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            assert!(sysdirs::clock::Instant::now() < deadline, "photo does not open");
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         let cur = a.current.as_ref().unwrap().index;
         let ev = |a: &crate::App| a.entries[cur].settings.exposure;
@@ -306,6 +306,6 @@ mod tests {
         assert_eq!(step(&mut a, true), 0.3);
         assert_eq!(step(&mut a, true), 0.0, "the reset again");
         assert_eq!(step(&mut a, true), 0.7);
-        let _ = std::fs::remove_dir_all(&folder);
+        let _ = sysdirs::vfs::remove_dir_all(&folder);
     }
 }

@@ -6,7 +6,7 @@
 //! With `GRAINEO_FACETS_BENCH_DB=<copy of a library.sqlite>` the measurement also reads a real library (read-only).
 
 use super::*;
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 /// Small deterministic generator (no extra dependency).
 struct Lcg(u64);
@@ -453,11 +453,11 @@ fn facets_bench_under_load() {
     use std::sync::Arc;
     let s = synthetic(65_000, 42);
     let stop = Arc::new(AtomicBool::new(false));
-    let cores = std::thread::available_parallelism().map_or(8, |n| n.get());
+    let cores = sysdirs::thread::available_parallelism().map_or(8, |n| n.get());
     let load: Vec<_> = (0..cores * 2)
         .map(|_| {
             let stop = stop.clone();
-            std::thread::spawn(move || {
+            sysdirs::thread::spawn(move || {
                 let mut x = 1u64;
                 while !stop.load(Ordering::Relaxed) {
                     x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
@@ -466,12 +466,12 @@ fn facets_bench_under_load() {
             })
         })
         .collect();
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    for (name, p) in [("utility", library::platform::Priority::Utility), ("user-initiated", library::platform::Priority::UserInitiated), ("background", library::platform::Priority::Background)] {
+    sysdirs::thread::sleep(std::time::Duration::from_millis(200));
+    for (name, p) in [("utility", pools::platform::Priority::Utility), ("user-initiated", pools::platform::Priority::UserInitiated), ("background", pools::platform::Priority::Background)] {
         let (rows, keywords, assignments) = (&s.rows, &s.keywords, &s.assignments);
-        let took = std::thread::scope(|sc| {
+        let took = sysdirs::thread::scope(|sc| {
             sc.spawn(move || {
-                library::platform::set_priority(p);
+                pools::platform::set_priority(p);
                 let t = Instant::now();
                 let f = Facets::build(rows, keywords, assignments);
                 let _ = inputs_fingerprint(rows, keywords, assignments);

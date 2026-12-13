@@ -164,7 +164,7 @@ pub fn wait_for_parent() -> ParentWait {
 
 /// Wait until process `pid` has ended, at most `limit`.
 pub fn wait_for_pid(pid: i32, limit: std::time::Duration) -> ParentWait {
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     #[cfg(windows)]
     let ended = crate::update::wait_for_process(pid as u32, limit);
     #[cfg(not(windows))]

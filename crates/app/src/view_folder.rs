@@ -55,8 +55,7 @@ fn skipped(name: &str) -> bool {
 
 /// Entries of a folder: (name, is a folder), sorted; `None`: not readable.
 fn entries(dir: &Path) -> Option<Vec<(String, bool)>> {
-    let rd = std::fs::read_dir(dir).ok()?;
-    let mut v: Vec<(String, bool)> = rd.flatten().filter_map(|e| Some((e.file_name().to_str()?.to_string(), e.file_type().ok()?.is_dir()))).collect();
+    let mut v = sysdirs::vfs::list_dir(dir).ok()?;
     v.sort();
     Some(v)
 }
@@ -163,17 +162,17 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("graineo-view-folder-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        let d = sysdirs::temp_dir().join(format!("graineo-view-folder-{name}-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&d);
+        sysdirs::vfs::create_dir_all(&d).unwrap();
         d
     }
 
     fn files(d: &Path, names: &[&str]) {
         for f in names {
             let p = d.join(f);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, b"x").unwrap();
+            sysdirs::vfs::create_dir_all(p.parent().unwrap()).unwrap();
+            sysdirs::vfs::write(p, b"x").unwrap();
         }
     }
 
@@ -192,7 +191,7 @@ mod tests {
         let l = list(&d, false);
         assert_eq!(l.names, vec!["top.heic"]);
         assert_eq!((l.others, l.folders), (1, 2));
-        let _ = std::fs::remove_dir_all(d);
+        let _ = sysdirs::vfs::remove_dir_all(d);
     }
 
     /// An empty result says why.
@@ -200,17 +199,17 @@ mod tests {
     fn empty_result_names_the_reason() {
         let d = folder("leer");
         assert_eq!(list(&d, true).empty_reason().as_deref(), Some("Der Ordner ist leer."));
-        std::fs::create_dir_all(d.join("a/b")).unwrap();
-        std::fs::write(d.join("a/b/text.pdf"), b"x").unwrap();
+        sysdirs::vfs::create_dir_all(d.join("a/b")).unwrap();
+        sysdirs::vfs::write(d.join("a/b/text.pdf"), b"x").unwrap();
         let l = list(&d, true);
         assert_eq!((l.others, l.folders), (1, 2));
         assert!(l.empty_reason().unwrap().contains("1 andere Dateien in diesem Ordner und 2 Unterordnern"));
-        std::fs::remove_file(d.join("a/b/text.pdf")).unwrap();
+        sysdirs::vfs::remove_file(d.join("a/b/text.pdf")).unwrap();
         assert!(list(&d, true).empty_reason().unwrap().contains("auch nicht in den 2 Unterordnern"));
-        std::fs::write(d.join("a/b/x.jpg"), b"x").unwrap();
+        sysdirs::vfs::write(d.join("a/b/x.jpg"), b"x").unwrap();
         assert!(list(&d, false).empty_reason().unwrap().contains("Unterordner einbeziehen"), "only this folder: says where the photos are");
         assert!(list(&d.join("gibt-es-nicht"), true).unreadable);
-        let _ = std::fs::remove_dir_all(d);
+        let _ = sysdirs::vfs::remove_dir_all(d);
     }
 
     /// No depth limit any more: photos ten levels down are found.
@@ -218,12 +217,12 @@ mod tests {
     fn any_depth() {
         let d = folder("tief");
         let deep = d.join("1/2/3/4/5/6/7/8/9/10");
-        std::fs::create_dir_all(&deep).unwrap();
-        std::fs::write(deep.join("x.jpg"), b"x").unwrap();
+        sysdirs::vfs::create_dir_all(&deep).unwrap();
+        sysdirs::vfs::write(deep.join("x.jpg"), b"x").unwrap();
         let l = list(&d, true);
         assert_eq!(l.names, vec!["1/2/3/4/5/6/7/8/9/10/x.jpg"]);
         assert!(!l.truncated);
-        let _ = std::fs::remove_dir_all(d);
+        let _ = sysdirs::vfs::remove_dir_all(d);
     }
 
     /// More than [`MAX_FILES`] photos: the first ones are shown and it is said.
@@ -231,12 +230,12 @@ mod tests {
     fn limit_is_reported() {
         let d = folder("limit");
         let src = d.join("seed.jpg");
-        std::fs::write(&src, b"x").unwrap();
-        std::fs::create_dir_all(d.join("sub")).unwrap();
+        sysdirs::vfs::write(&src, b"x").unwrap();
+        sysdirs::vfs::create_dir_all(d.join("sub")).unwrap();
         for i in 0..MAX_FILES + 3 {
             let p = d.join("sub").join(format!("f{i:05}.jpg"));
-            if std::fs::hard_link(&src, &p).is_err() {
-                std::fs::write(&p, b"x").unwrap();
+            if sysdirs::vfs::hard_link(&src, &p).is_err() {
+                sysdirs::vfs::write(&p, b"x").unwrap();
             }
         }
         let l = list(&d, true);
@@ -249,7 +248,7 @@ mod tests {
         // a subfolder clicked in the tree is limited in the same way
         let l = list(&d.join("sub"), false);
         assert!(l.truncated && l.limit_note().is_some());
-        let _ = std::fs::remove_dir_all(d);
+        let _ = sysdirs::vfs::remove_dir_all(d);
     }
 
     /// The Windows Recycle Bin and system folder at the top of a drive are never looked into (any case).
@@ -261,7 +260,7 @@ mod tests {
         assert_eq!(l.names, vec!["DCIM/100CANON/IMG_0001.JPG", "top.jpg"]);
         let c = children(&d).unwrap();
         assert_eq!(c.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["DCIM"]);
-        let _ = std::fs::remove_dir_all(d);
+        let _ = sysdirs::vfs::remove_dir_all(d);
     }
 
     /// The tree reads one level: subfolders with their photo count and whether they have subfolders.
@@ -273,6 +272,6 @@ mod tests {
         assert_eq!(c, vec![Child { name: "A".into(), photos: 2, has_dirs: true }, Child { name: "B".into(), photos: 0, has_dirs: false }]);
         assert_eq!(children(&d.join("A")).unwrap(), vec![Child { name: "inner".into(), photos: 1, has_dirs: false }]);
         assert!(children(&d.join("missing")).is_none());
-        let _ = std::fs::remove_dir_all(d);
+        let _ = sysdirs::vfs::remove_dir_all(d);
     }
 }

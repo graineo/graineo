@@ -12,7 +12,8 @@
 //! writing only goes to the own database and the preview cache.
 
 pub mod reconcile;
-pub mod foreground;
+/// The foreground signal lives in `pools` (shared with the engine).
+pub use pools::foreground;
 pub mod header_pass;
 pub mod upkeep;
 pub mod folder_model;
@@ -25,6 +26,7 @@ pub mod size_repair;
 pub mod pairs;
 pub mod pair_version;
 pub mod apple_photos;
+pub mod apple_originals;
 pub mod sidecar;
 pub mod platform;
 pub mod watch;
@@ -38,12 +40,14 @@ pub mod manage;
 pub mod duplicates;
 pub mod series;
 pub mod merge;
+pub mod engine_host;
 pub mod export_link;
 pub mod series_quality;
 pub mod duplicate_cleanup;
 pub mod trash_batch;
 pub mod settings;
-pub mod label;
+/// Colour labels live in `photo_meta` (shared with the engine).
+pub use photo_meta::label;
 pub mod label_names;
 pub mod lens_use;
 pub mod exif;
@@ -53,6 +57,7 @@ pub mod meta_read;
 pub mod text_fields;
 #[cfg(test)]
 mod fuzz_tests;
+pub mod text_repair;
 pub mod textmeta;
 pub mod people;
 pub mod face_index;
@@ -63,6 +68,11 @@ pub mod apple_groups;
 pub mod imageio;
 pub mod imageio_common;
 pub mod tiff_check;
+#[cfg(feature = "heic")]
+pub mod heif_lib;
+// without the decoder (browser build): same interface, every HEIF file is an unknown format
+#[cfg(not(feature = "heic"))]
+#[path = "heif_lib_none.rs"]
 pub mod heif_lib;
 pub mod export_meta;
 pub mod card_import;
@@ -87,6 +97,9 @@ pub mod collection_order;
 pub mod semantic;
 pub mod linalg;
 pub mod nn;
+pub mod oneformer;
+pub mod oneformer_gpu;
+pub mod scene_classes;
 pub mod pth;
 // SigLIP 2 for the semantic search (stages "Ausgewogen" and "Beste Treffer")
 pub mod sentencepiece;
@@ -155,7 +168,7 @@ pub fn data_dir() -> PathBuf {
     if let Some(p) = test_binary_dir() {
         return p;
     }
-    sysdirs::app_data_dir().unwrap_or_else(std::env::temp_dir).join(APP)
+    sysdirs::app_data_dir().unwrap_or_else(sysdirs::temp_dir).join(APP)
 }
 
 /// Safety net for test runs without `GRAINEO_DATA_DIR`: a cargo test binary (`…/deps/…`) gets
@@ -269,7 +282,7 @@ pub fn cache_folder() -> PathBuf {
 fn cache_base() -> PathBuf {
     match std::env::var_os("GRAINEO_DATA_DIR").map(PathBuf::from).or_else(test_binary_dir) {
         Some(p) => p,
-        None => sysdirs::app_cache_dir(APP).unwrap_or_else(|| std::env::temp_dir().join(APP)),
+        None => sysdirs::app_cache_dir(APP).unwrap_or_else(|| sysdirs::process::temp_dir().join(APP)),
     }
 }
 
@@ -327,94 +340,11 @@ pub fn nfc(s: &str) -> String {
     s.nfc().collect()
 }
 
-/// Format identifier from the file extension (upper case, normalized). `None` = not an image/video.
-pub fn format_from_extension(name: &str) -> Option<&'static str> {
-    let ext = Path::new(name).extension()?.to_str()?;
-    extension_format(ext)
-}
-
-/// Format identifier of a bare extension ("orf", "ORI", "jpeg" …, any case). `None` = not an image/video.
-pub fn extension_format(ext: &str) -> Option<&'static str> {
-    EXTENSIONS.iter().find(|(e, _)| e.eq_ignore_ascii_case(ext)).map(|(_, f)| *f)
-}
-
-/// Every file extension graineo reads (lower case) with its format: the one list behind [`format_from_extension`]
-/// and everything derived from it (import, folder view, sync, editability in the app, the Explorer menu on Windows,
-/// the document types of the Mac bundle). RAW formats are those of [`is_raw`]; each of them is read by the RAW
-/// decoder (preview, metadata, development). Check a new entry with `scripts/format-check.sh` (docs: formats).
-pub const EXTENSIONS: &[(&str, &str)] = &[
-    ("x3f", "X3F"),
-    // sd Quattro H SFD bracket (seven exposures in one file): one photo, developed from the merge of its exposures
-    ("x3i", "X3I"),
-    ("cr3", "CR3"),
-    ("cr2", "CR2"),
-    ("crw", "CRW"),
-    ("raf", "RAF"),
-    ("dng", "DNG"),
-    ("arw", "ARW"),
-    ("srf", "ARW"),
-    ("sr2", "ARW"),
-    ("nef", "NEF"),
-    ("nrw", "NEF"),
-    ("orf", "ORF"),
-    // OM System / Olympus high-resolution shot: the single frame next to the composite, an ORF by content
-    ("ori", "ORF"),
-    ("rw2", "RW2"),
-    // Leica compacts built by Panasonic: RW2 by content
-    ("rwl", "RW2"),
-    // older Panasonic and Leica cameras (FZ50, LX1, Digilux 3 …): RW2 by content
-    ("raw", "RW2"),
-    ("pef", "PEF"),
-    ("srw", "SRW"),
-    ("mrw", "MRW"),
-    ("erf", "ERF"),
-    ("3fr", "3FR"),
-    ("fff", "3FR"),
-    ("iiq", "IIQ"),
-    ("mos", "MOS"),
-    ("dcr", "DCR"),
-    ("kdc", "KDC"),
-    ("mef", "MEF"),
-    ("jpg", "JPG"),
-    ("jpeg", "JPG"),
-    ("jpe", "JPG"),
-    ("heic", "HEIC"),
-    ("heif", "HEIC"),
-    ("hif", "HEIC"),
-    ("tif", "TIFF"),
-    ("tiff", "TIFF"),
-    ("png", "PNG"),
-    ("psd", "PSD"),
-    ("mov", "VIDEO"),
-    ("mp4", "VIDEO"),
-    ("m4v", "VIDEO"),
-    ("avi", "VIDEO"),
-    ("mts", "VIDEO"),
-];
-
-/// RAW formats (embedded preview via rawler or x3f).
-pub fn is_raw(format: &str) -> bool {
-    matches!(format, "X3F" | "X3I" | "CR3" | "CR2" | "CRW" | "RAF" | "DNG" | "ARW" | "NEF" | "ORF" | "RW2" | "PEF" | "SRW" | "MRW" | "ERF" | "3FR" | "IIQ" | "MOS" | "DCR" | "KDC" | "MEF")
-}
-
-/// Finished image formats the general path edits (JPEG, HEIC, TIFF, PNG).
-pub fn is_finished_image(format: &str) -> bool {
-    matches!(format, "JPG" | "HEIC" | "TIFF" | "PNG")
-}
-
-/// RAW of the general RAW path (every RAW except Sigma X3F), by extension (any case).
-pub fn is_raw_extension(ext: &str) -> bool {
-    extension_format(ext).is_some_and(|f| f != "X3F" && f != "X3I" && is_raw(f))
-}
-
-/// Finished image the general path edits, by extension (any case).
-pub fn is_finished_image_extension(ext: &str) -> bool {
-    extension_format(ext).is_some_and(is_finished_image)
-}
+pub use photo_meta::formats::{extension_format, format_from_extension, is_finished_image, is_finished_image_extension, is_raw, is_raw_extension, EXTENSIONS};
 
 /// Unix seconds now.
 pub fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+    sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 /// Free space on the volume of `p` (bytes).

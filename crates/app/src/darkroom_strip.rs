@@ -10,7 +10,7 @@ use develop::Settings;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, Stroke, TextureHandle, Vec2};
 
-use crate::jobs::Job;
+use engine::jobs::Job;
 use crate::{lr, App};
 
 /// What distinguishes the fields.
@@ -201,7 +201,7 @@ impl App {
                     st.computing = Some(key);
                     let Some(c) = self.current.as_ref() else { return };
                     let list = variants(&s, kind, &grade, multi, &pi.list);
-                    self.worker.send(Job::Variants { index, previews: c.loaded.previews.clone(), cal: c.loaded.cal.clone(), list, key });
+                    self.worker.send(Job::Variants { index, id: c.loaded.previews.doc, list, key });
                 } else {
                     ctx.request_repaint_after(std::time::Duration::from_millis(120));
                 }

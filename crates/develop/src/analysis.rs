@@ -9,7 +9,7 @@ use x3f::RawImage;
 use crate::{tiffw, Calibration};
 
 /// Statistics of one layer in a measuring spot (sensor units after black subtraction).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default)]
 pub struct LayerStats {
     pub mean: f64,
     /// Standard deviation of all values (includes image structure)
@@ -138,7 +138,7 @@ pub fn export_layers(raw: &RawImage, cal: &Calibration, dir: &Path, stem: &str, 
             (305, Ascii(format!("graineo – Foveon-Schicht {} (linear{})", names[c], if flat_field { ", flat-field" } else { ", roh" }))),
         ];
         let path = dir.join(format!("{stem}_{}.tif", names[c]));
-        tiffw::write(std::io::BufWriter::new(std::fs::File::create(&path)?), tags, &bytes)?;
+        tiffw::write(std::io::BufWriter::new(sysdirs::vfs::File::create(&path)?), tags, &bytes)?;
         out.push(path);
     }
     Ok(out)

@@ -14,12 +14,18 @@
 //!
 //! Sky: depth estimate + click selection (MobileSAM) + optionally a check with the search model SigLIP 2 Base when
 //! it is installed (`segment::sky`, `library::sky_check`).
+//!
+//! Scene classes (vegetation, water, mountains, ground, buildings …): the optional non-commercial module
+//! "Szenenklassen" (OneFormer, ADE20K, `library::oneformer`, groups in `library::scene_classes`), with a second,
+//! enlarged computation for small parts. The weights are soft (share of the group in the class scores).
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use develop::Settings;
 use egui::Ui;
 use masks::{DepthClass, DepthData, Document, Layer, Mask, RasterData, RasterSource};
+
+use library::scene_classes::Group;
 
 use crate::analysis_progress::{self as progress, Tool};
 use crate::lr;
@@ -36,14 +42,16 @@ pub const STANDARD: &str = "depth";
 pub enum What {
     Depth,
     Sky,
+    /// a group of the scene classes
+    Class(Group),
 }
 
 enum Out {
     /// segment map in the mask space, the number of segments, what the depth came from ("embedded", module id), and
     /// the nearness map (rank per pixel, same size)
     Depth(Arc<DepthData>, usize, &'static str, Arc<DepthData>),
-    /// sky weights in the mask space; `None`: no sky found
-    Sky(Option<Arc<RasterData>>, String),
+    /// weights of a scene part (sky or class group) in the mask space, and how it was found; `None`: not found
+    Scene(Option<Arc<RasterData>>, String),
 }
 
 struct Job {
@@ -77,6 +85,7 @@ fn may_store_depth(path: &Path) -> bool {
 pub fn modules(what: What, model: &str, path: &Path) -> Vec<&'static library::module::Definition> {
     match what {
         What::Sky => vec![&library::module::MOBILESAM, &library::module::DEPTH],
+        What::Class(_) => vec![&library::module::SCENE_CLASSES],
         What::Depth if model == STANDARD && may_store_depth(path) => Vec::new(),
         What::Depth if model == library::module::DEPTH_BASE.id && better_depth_available() => Vec::new(),
         What::Depth => vec![&library::module::DEPTH],
@@ -116,13 +125,15 @@ fn tool(what: What) -> &'static str {
     match what {
         What::Depth => "depth",
         What::Sky => "sky",
+        What::Class(_) => "classes",
     }
 }
 
 fn what_of(source: &RasterSource) -> Option<What> {
     match source {
         RasterSource::Depth { .. } => Some(What::Depth),
-        RasterSource::Scene { .. } => Some(What::Sky),
+        RasterSource::Scene { part } if part == "sky" => Some(What::Sky),
+        RasterSource::Scene { part } => Group::from_key(part).map(What::Class),
         _ => None,
     }
 }
@@ -145,7 +156,34 @@ pub fn depth_leaf() -> Mask {
 
 /// A new sky leaf (pending).
 pub fn sky_leaf() -> Mask {
-    Mask::Raster { raster: String::new(), source: RasterSource::Scene { part: "sky".into() }, feather: 0.002, range: None, edge: 0.0 }
+    scene_leaf("sky")
+}
+
+/// A new leaf of a scene class group (pending).
+pub fn class_leaf(g: Group) -> Mask {
+    scene_leaf(g.key())
+}
+
+fn scene_leaf(part: &str) -> Mask {
+    Mask::Raster { raster: String::new(), source: RasterSource::Scene { part: part.into() }, feather: 0.002, range: None, edge: 0.0 }
+}
+
+/// The leaf a new mask of `what` starts with.
+pub fn leaf(what: What) -> Mask {
+    match what {
+        What::Depth => depth_leaf(),
+        What::Sky => sky_leaf(),
+        What::Class(g) => class_leaf(g),
+    }
+}
+
+/// The progress tool of `what`.
+fn progress_tool(what: What) -> Tool {
+    match what {
+        What::Depth => Tool::Depth,
+        What::Sky => Tool::Sky,
+        What::Class(_) => Tool::Classes,
+    }
 }
 
 /// New layer with a pending leaf; `false`: 64 layers already.
@@ -154,7 +192,7 @@ pub fn new_layer(local: &mut Option<Document>, what: What) -> bool {
     if d.layers.len() >= 64 {
         return false;
     }
-    d.layers.push(Layer::new(if what == What::Depth { depth_leaf() } else { sky_leaf() }, masks::Adjustments::default()));
+    d.layers.push(Layer::new(leaf(what), masks::Adjustments::default()));
     d.settle_version();
     true
 }
@@ -169,14 +207,14 @@ pub fn start(ctx: &egui::Context, what: What, model: &str, path: &Path, settings
         *g = Some(Job { path: path.to_path_buf(), what, model: model.to_string(), result: None });
     }
     TRIED.lock().unwrap_or_else(|e| e.into_inner()).push((path.to_path_buf(), what));
-    let ticket = progress::begin(if what == What::Depth { Tool::Depth } else { Tool::Sky }, path, progress::DEVELOP);
+    let ticket = progress::begin(progress_tool(what), path, progress::DEVELOP);
     let (path, settings, ctx, model) = (path.to_path_buf(), settings.clone(), ctx.clone(), model.to_string());
     let failed_path = path.clone();
     let work = move || {
-        library::platform::set_priority(library::platform::Priority::UserInitiated);
+        pools::platform::set_priority(pools::platform::Priority::UserInitiated);
         let r = crate::subject_ui::guarded("depth/sky mask", || compute(&path, &settings, what, &model, &ticket).and_then(|o| persist(&path, o)));
         if let Err(e) = &r {
-            crate::log(&format!("depth/sky mask {}: {e}", path.display()));
+            engine::log(&format!("depth/sky mask {}: {e}", path.display()));
         }
         if let Some(j) = JOB.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|j| j.path == path) {
             j.result = Some(r);
@@ -259,7 +297,7 @@ fn compute(path: &Path, settings: &Settings, what: What, model: &str, ticket: &p
     if let Some(e) = crate::masks_ui::masks_test_opt("fail") {
         return Err(e);
     }
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     match what {
         What::Depth => {
             // measured depth stored in the photo first (only with the standard rule: "genauer" asks for the model)
@@ -272,19 +310,21 @@ fn compute(path: &Path, settings: &Settings, what: What, model: &str, ticket: &p
                     if ((a - b) / b).abs() < 0.02 {
                         let v = segment::resize(&e.disparity, e.width as usize, e.height as usize, u.mw as usize, u.mh as usize);
                         let (data, n, ranks) = segments(&u, segment::depth::nearness_ranks(&v), ticket)?;
-                        crate::log(&format!("depth mask {}: stored depth map {}×{}, {n} segments in {:.2} s", path.display(), e.width, e.height, t.elapsed().as_secs_f32()));
+                        engine::log(&format!("depth mask {}: stored depth map {}×{}, {n} segments in {:.2} s", path.display(), e.width, e.height, t.elapsed().as_secs_f32()));
                         return Ok(Out::Depth(data, n, "embedded", ranks));
                     }
                 }
             }
             let u = upright(path, settings)?;
             let developed = t.elapsed().as_secs_f32();
+            let loads = segment::model_cache::loads();
             let (e, used) = estimate(&u, model, ticket)?;
+            let loaded = model_load_note(loads);
             let v = u.back(&e.disparity, e.width as usize, e.height as usize);
             let estimated = t.elapsed().as_secs_f32();
             let (data, n, ranks) = segments(&u, segment::depth::nearness_ranks(&v), ticket)?;
-            crate::log(&format!(
-                "depth mask {}: {used}, develop {developed:.2} s, depth {:.2} s, {n} segments {:.2} s",
+            engine::log(&format!(
+                "depth mask {}: {used}, develop {developed:.2} s, depth {:.2} s ({loaded}), {n} segments {:.2} s",
                 path.display(),
                 estimated - developed,
                 t.elapsed().as_secs_f32() - estimated
@@ -301,14 +341,44 @@ fn compute(path: &Path, settings: &Settings, what: What, model: &str, ticket: &p
             let scorer = library::content_keywords::model_folder().and_then(|d| library::sky_check::Scorer::load(&d).ok());
             let score = scorer.as_ref().map(|s| move |crop: &image::RgbImage| s.sky(crop));
             let found = segment::sky::find(&sam, &u.image, Some(&depth), score.as_ref().map(|f| f as &dyn Fn(&image::RgbImage) -> f32), &mut ticket.model_step(progress::SKY))?;
-            crate::log(&format!("sky mask {}: {} in {:.2} s", path.display(), found.note, t.elapsed().as_secs_f32()));
+            engine::log(&format!("sky mask {}: {} in {:.2} s", path.display(), found.note, t.elapsed().as_secs_f32()));
             let checked = if scorer.is_some() { "checked" } else { "unchecked" };
-            Ok(Out::Sky(
+            Ok(Out::Scene(
                 found.weights.map(|w| Arc::new(RasterData::from_weights(u.mw, u.mh, &u.back(&w, u.uw as usize, u.uh as usize)))),
                 checked.into(),
             ))
         }
+        What::Class(g) => {
+            let u = upright(path, settings)?;
+            ticket.step(progress::LOAD)?;
+            let net = scene_network()?;
+            ticket.step(progress::CLASSES)?;
+            let a = library::scene_classes::analyse(&net, &u.image)?;
+            let w = library::scene_classes::group_weights(&net, &u.image, &a, g, &mut || ticket.step(progress::CLASSES_FINE).is_ok())?;
+            ticket.step(progress::CLASSES)?;
+            let found = w.iter().any(|v| *v > 0.5);
+            let way = if a.card { "card" } else { "processor" };
+            engine::log(&format!("scene class mask {} {}: found {found} in {:.2} s ({way})", path.display(), g.key(), t.elapsed().as_secs_f32()));
+            Ok(Out::Scene(found.then(|| Arc::new(RasterData::from_weights(u.mw, u.mh, &u.back(&w, u.uw as usize, u.uh as usize)))), library::module::SCENE_CLASSES.id.into()))
+        }
     }
+}
+
+/// The scene class network, loaded once and kept while the program runs (about 200 MB, and on the card one recording
+/// for the working size in use).
+fn scene_network() -> Result<Arc<library::scene_classes::SceneNet>, String> {
+    static NET: Mutex<Option<Arc<library::scene_classes::SceneNet>>> = Mutex::new(None);
+    let mut g = NET.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(n) = g.as_ref() {
+        return Ok(n.clone());
+    }
+    let d = &library::module::SCENE_CLASSES;
+    if !library::module::usable(d) {
+        return Err(crate::trf!("Modul {m} nicht geladen", m = crate::module_ask::names(&[d])));
+    }
+    let n = Arc::new(library::scene_classes::SceneNet::load(&library::module::folder(d).join(library::oneformer::FILE))?);
+    *g = Some(n.clone());
+    Ok(n)
 }
 
 fn basis(path: &Path, rule: &str, used: &str, w: u32, h: u32) -> serde_json::Value {
@@ -328,8 +398,8 @@ fn persist(path: &Path, out: Out) -> Result<Out, String> {
             b["kind"] = "ranks".into();
             library::mask_raster::put_depth(ranks.width, ranks.height, &ranks.data, &b, path).map_err(|e| crate::trf!("Auswahl nicht gespeichert: {e}", e = e))?;
         }
-        Out::Sky(Some(data), checked) => crate::subject_ui::store_now(data, path, &basis(path, "sky", checked, data.width, data.height))?,
-        Out::Sky(None, _) => {}
+        Out::Scene(Some(data), used) => crate::subject_ui::store_now(data, path, &basis(path, "scene", used, data.width, data.height))?,
+        Out::Scene(None, _) => {}
     }
     Ok(out)
 }
@@ -352,13 +422,21 @@ pub fn update(local: &mut Option<Document>, path: &Path) -> Option<crate::subjec
                 fill(local, What::Depth, Some(&model), &id, &ranks, &replace);
                 crate::subject_ui::set_message(path, crate::tr(if used == "embedded" { "Tiefe aus dem Foto gelesen" } else { "Tiefe geschätzt" }).to_string());
             }
-            Ok(Out::Sky(Some(data), _)) => {
+            Ok(Out::Scene(Some(data), _)) => {
                 let id = masks::raster::remember(data);
-                fill(local, What::Sky, None, &id, "", &replace);
-                crate::subject_ui::set_message(path, crate::tr("Himmel gefunden").to_string());
+                fill(local, what, None, &id, "", &replace);
+                let m = match what {
+                    What::Class(g) => crate::trf!("{g} gefunden", g = crate::tr(class_name(g))),
+                    _ => crate::tr("Himmel gefunden").to_string(),
+                };
+                crate::subject_ui::set_message(path, m);
             }
-            Ok(Out::Sky(None, _)) => {
-                crate::subject_ui::set_message(path, crate::tr("Kein Himmel erkannt").to_string());
+            Ok(Out::Scene(None, _)) => {
+                let m = match what {
+                    What::Class(g) => crate::trf!("Nicht erkannt: {g}", g = crate::tr(class_name(g))),
+                    _ => crate::tr("Kein Himmel erkannt").to_string(),
+                };
+                crate::subject_ui::set_message(path, m);
                 end_without_result(local, what, &replace);
             }
             Err(e) if e == NO_MODULE => {
@@ -374,7 +452,7 @@ pub fn update(local: &mut Option<Document>, path: &Path) -> Option<crate::subjec
             Err(e) => {
                 // a real failure: the masks panel shows it as a dialog with "Erneut versuchen" (the fresh layer comes back with it)
                 let removed = end_without_result(local, what, &replace);
-                let tool = if what == What::Depth { Tool::Depth } else { Tool::Sky };
+                let tool = progress_tool(what);
                 crate::subject_ui::set_failure(path, tool, &e, crate::subject_ui::Request::Scene(what, model), removed);
             }
         }
@@ -454,7 +532,7 @@ fn fill(local: &mut Option<Document>, what: What, model: Option<&str>, id: &str,
             if let Mask::Raster { raster, source, .. } = m {
                 let same = match source {
                     RasterSource::Depth { model: m, .. } => what == What::Depth && model.is_none_or(|x| x == m),
-                    RasterSource::Scene { .. } => what == What::Sky,
+                    RasterSource::Scene { .. } => what_of(source) == Some(what),
                     _ => false,
                 };
                 if same && (!masks::raster::present(raster, source) || replace.iter().any(|(r, _)| r == raster)) {
@@ -595,6 +673,8 @@ pub fn controls(ui: &mut Ui, part: &mut Mask, path: &Path) -> Option<crate::subj
             Some(_) => crate::tr("Tiefe geschätzt").to_string(),
             None => crate::tr("Tiefe berechnet").to_string(),
         }
+    } else if let What::Class(g) = what {
+        crate::trf!("{g} erkannt (Szenenklassen)", g = crate::tr(class_name(g)))
     } else {
         crate::tr("Himmel berechnet").to_string()
     };
@@ -765,6 +845,19 @@ fn segment_clicks(ui: &mut Ui, toggled: &mut Vec<u16>) {
 
 #[cfg(test)]
 mod tests {
+    /// Every scene class group can be stored in a mask leaf and comes back as the same group.
+    #[test]
+    fn scene_class_leaves_round_trip() {
+        for g in Group::ALL {
+            assert!(masks::raster::SCENE_PARTS.contains(&g.key()), "{g:?}");
+            let Mask::Raster { source, .. } = class_leaf(g) else { panic!() };
+            assert_eq!(what_of(&source), Some(What::Class(g)));
+        }
+        let Mask::Raster { source, .. } = sky_leaf() else { panic!() };
+        assert_eq!(what_of(&source), Some(What::Sky));
+        assert_eq!(modules(What::Class(Group::Water), STANDARD, Path::new("a.jpg")).iter().map(|d| d.id).collect::<Vec<_>>(), vec!["scene-classes"]);
+    }
+
     use super::*;
 
     /// A failed computation is shown as a failure with "Erneut versuchen" (the fresh layer comes back with it); a
@@ -905,4 +998,24 @@ mod tests {
         assert!(matches!(&local.as_ref().unwrap().layers[1].mask, Mask::Raster { raster, source: RasterSource::Depth { toggled, .. }, .. } if *raster == new && toggled.is_empty()));
         assert!(take_redo(path, What::Depth).is_empty());
     }
+}
+
+/// German name of a scene class group (translated where shown).
+pub fn class_name(g: Group) -> &'static str {
+    match g {
+        Group::Vegetation => "Vegetation",
+        Group::Water => "Wasser",
+        Group::Mountains => "Berge & Fels",
+        Group::GroundNatural => "Boden natürlich",
+        Group::GroundBuilt => "Boden gebaut",
+        Group::Buildings => "Gebäude",
+        Group::Vehicles => "Fahrzeuge",
+        Group::Clothing => "Kleidung",
+    }
+}
+
+/// "model kept" or "model loaded in … s" since the count `before` of [`segment::model_cache::loads`] (logs).
+pub fn model_load_note(before: (u64, u64)) -> String {
+    let now = segment::model_cache::loads();
+    if now.0 == before.0 { "model kept".into() } else { format!("model loaded in {:.2} s", (now.1 - before.1) as f32 / 1000.0) }
 }

@@ -10,6 +10,7 @@ use library::{db::Db, lightroom, lr_handover};
 
 #[test]
 fn handover_counts_what_is_not_taken() {
+    rawdev::host::set(std::sync::Arc::new(library::engine_host::LibraryHost));
     let cat = PathBuf::from(std::env::var("GRAINEO_LR_TEST_CATALOG_15").unwrap_or_else(|_| "/Users/Shared/graineo-lrtest/katalog-15-1/katalog-15-1.lrcat".into()));
     if !cat.is_file() {
         eprintln!("{} not there, skipped", cat.display());

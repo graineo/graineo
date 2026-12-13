@@ -1,5 +1,6 @@
 //! Bounded residual and diffusion kernels from the Merrill SPP pipeline.
 
+use crate::wasm_fma::residual::Fma as _;
 use crate::{Control, Error, Result};
 
 const PIXEL_MAX: f32 = f32::from_bits(0x46ff_fc00);
@@ -99,7 +100,7 @@ pub fn color_residual_mixing(
             let base = if residual_mixing < 1.0 {
                 let numerator = smooth[0] + smooth[1] + smooth[2] + epsilon;
                 let denominator = (source[0] + source[1] + source[2]).max(0.0) + epsilon;
-                residual_mixing.mul_add(
+                residual_mixing.fma(
                     f64::from(mono[mi]),
                     (1.0 - residual_mixing) * f64::from(numerator / denominator),
                 ) as f32
@@ -162,7 +163,7 @@ pub fn mono_residual_mixing(
                 let ratio = (f64::from(numerator + epsilon)
                     / (denominator.max(0.0) + f64::from(epsilon)))
                     as f32;
-                let mixed = residual_mixing.mul_add(
+                let mixed = residual_mixing.fma(
                     f64::from(output[oi]),
                     (1.0 - residual_mixing) * f64::from(ratio),
                 ) as f32;
@@ -298,8 +299,8 @@ pub fn generate_sharp_l(
                 lower_bound_zero(f64::from(rgb[ri + 2])),
             ];
             let weight = f64::from(weight);
-            let sum = channels[0].mul_add(weight, channels[1] * weight);
-            let sum = channels[2].mul_add(weight, sum);
+            let sum = channels[0].fma(weight, channels[1] * weight);
+            let sum = channels[2].fma(weight, sum);
             output[y * output_stride + x] = (sum as f32).min(SHARP_L_MAX);
         }
     }
@@ -377,7 +378,7 @@ pub fn sharpen(
             }
         }
     };
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(x3f_rayon)]
     {
         use rayon::prelude::*;
         rgb[..len]
@@ -389,7 +390,7 @@ pub fn sharpen(
                 Ok::<(), Error>(())
             })?;
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(not(x3f_rayon))]
     for (y, line) in rgb[..len].chunks_mut(rgb_stride).enumerate() {
         control.check()?;
         row(y, line);
@@ -422,11 +423,11 @@ fn diffuse(
             ];
             let scale = scale_at(center);
             let conduction =
-                differences.map(|difference| 1.0 / scale.mul_add(difference * difference, 1.0));
-            let change = conduction[0].mul_add(differences[0], differences[1] * conduction[1]);
-            let change = conduction[2].mul_add(differences[2], change);
-            let change = conduction[3].mul_add(differences[3], change);
-            image[i] = lambda.mul_add(change, center);
+                differences.map(|difference| 1.0 / scale.fma(difference * difference, 1.0));
+            let change = conduction[0].fma(differences[0], differences[1] * conduction[1]);
+            let change = conduction[2].fma(differences[2], change);
+            let change = conduction[3].fma(differences[3], change);
+            image[i] = lambda.fma(change, center);
         }
     }
     for y in 0..rows - 2 {
@@ -466,8 +467,8 @@ pub fn anisotropic_diffusion_mono_nm(
         return Err(Error::InvalidData("invalid SPP diffusion parameters"));
     }
     diffuse(image, stride, size, lambda, |value| {
-        let linear = noise_model[1].mul_add(value, noise_model[0]);
-        let model = (noise_model[2] * value).mul_add(value, linear);
+        let linear = noise_model[1].fma(value, noise_model[0]);
+        let model = (noise_model[2] * value).fma(value, linear);
         let reciprocal = 1.0 / model;
         reciprocal * reciprocal
     });
@@ -606,16 +607,16 @@ mod tests {
 
     fn inputs() -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
         let mono = (0..54)
-            .map(|i| (((i * 17 + 3) % 29) as f32).mul_add(0.071, 0.35))
+            .map(|i| (((i * 17 + 3) % 29) as f32).fma(0.071, 0.35))
             .collect();
         let mono2 = (0..54)
-            .map(|i| (((i * 11 + 5) % 31) as f32).mul_add(0.063, 0.22))
+            .map(|i| (((i * 11 + 5) % 31) as f32).fma(0.063, 0.22))
             .collect();
         let rgb = (0..138)
-            .map(|i| (((i * 13 + 7) % 41) as f32).mul_add(0.057, -0.2))
+            .map(|i| (((i * 13 + 7) % 41) as f32).fma(0.057, -0.2))
             .collect();
         let rgb2 = (0..138)
-            .map(|i| (((i * 19 + 2) % 37) as f32).mul_add(0.049, 0.15))
+            .map(|i| (((i * 19 + 2) % 37) as f32).fma(0.049, 0.15))
             .collect();
         (mono, mono2, rgb, rgb2)
     }

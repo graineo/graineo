@@ -21,7 +21,7 @@ pub fn suppress(img: &mut Rgb16, strength: f32) {
     if crate::gpu::false_color::suppress(&mut img.data, w, h, strength).is_some() {
         return;
     }
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     suppress_cpu(img, strength);
     crate::timings::lap("CPU Falschfarben", t.elapsed());
 }

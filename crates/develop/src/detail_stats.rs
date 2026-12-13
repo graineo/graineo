@@ -30,7 +30,7 @@ pub const MEASURE_EDGE: usize = 2400;
 const CACHE_ENTRIES: usize = 64;
 
 /// Which photo a rendering shows and whether it measures (canonical whole-image preview) or only reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DetailRef {
     pub source: u64,
     pub canonical: bool,
@@ -219,7 +219,7 @@ pub fn store(source: u64, s: &Settings, v: DetailStats) {
 }
 
 /// Canonical renderings that have started but not stored their value yet: (source, settings key) with start time.
-static PENDING: Mutex<Vec<((u64, u64), std::time::Instant)>> = Mutex::new(Vec::new());
+static PENDING: Mutex<Vec<((u64, u64), sysdirs::clock::Instant)>> = Mutex::new(Vec::new());
 static PENDING_CV: std::sync::Condvar = std::sync::Condvar::new();
 /// A canonical rendering that did not finish within this time (aborted, panicked) no longer counts as running.
 const PENDING_STALE: std::time::Duration = std::time::Duration::from_secs(20);
@@ -233,7 +233,7 @@ pub fn begin(source: u64, s: &Settings) {
     let key = (source, settings_key(s));
     let mut p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
     p.retain(|(k, t)| *k != key && t.elapsed() < PENDING_STALE);
-    p.push((key, std::time::Instant::now()));
+    p.push((key, sysdirs::clock::Instant::now()));
 }
 
 fn finish(key: (u64, u64)) {
@@ -245,7 +245,7 @@ fn finish(key: (u64, u64)) {
     }
 }
 
-fn pending(key: (u64, u64), p: &[((u64, u64), std::time::Instant)]) -> bool {
+fn pending(key: (u64, u64), p: &[((u64, u64), sysdirs::clock::Instant)]) -> bool {
     p.iter().any(|(k, t)| *k == key && t.elapsed() < PENDING_STALE)
 }
 
@@ -257,13 +257,13 @@ pub fn wait_ready(source: u64, s: &Settings, max: std::time::Duration) -> bool {
         return true;
     }
     let key = (source, settings_key(s));
-    let end = std::time::Instant::now() + max;
+    let end = sysdirs::clock::Instant::now() + max;
     let mut p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
     loop {
         if lookup_key(key.0, key.1).is_some() {
             return true;
         }
-        let now = std::time::Instant::now();
+        let now = sysdirs::clock::Instant::now();
         if !pending(key, &p) || now >= end {
             return false;
         }
@@ -416,15 +416,15 @@ mod tests {
     fn a_crop_waits_for_the_running_canonical_preview() {
         let src = source_id(std::path::Path::new("/test/detail-stats-wait.x3f"), 0);
         let s = Settings { sharpen: 1.0, sharpen_method: crate::detail_sharpen::Method::HaloFree, exposure: 0.21, ..Settings::default() };
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         assert!(!wait_ready(src, &s, std::time::Duration::from_secs(5)));
         assert!(t.elapsed() < std::time::Duration::from_secs(1), "nothing running: no wait");
         begin(src, &s);
         let (w, h) = (256, 192);
         let img = photo(w, h, 0.01);
         let s2 = s.clone();
-        let canonical = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(150));
+        let canonical = sysdirs::thread::spawn(move || {
+            sysdirs::thread::sleep(std::time::Duration::from_millis(150));
             resolve(&img, w, h, &s2, 2.0, DetailRef::measure(src))
         });
         assert!(wait_ready(src, &s, std::time::Duration::from_secs(5)));

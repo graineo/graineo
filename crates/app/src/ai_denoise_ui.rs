@@ -16,12 +16,12 @@ pub const STRENGTH_HINT: &str = "Anteil des KI-entrauschten Bildes";
 
 /// Is the stage offered in the panel? Yes, unless `GRAINEO_AI_DENOISE=0`.
 pub fn offered() -> bool {
-    crate::env::var_os("GRAINEO_AI_DENOISE").is_none_or(|v| v != "0")
+    engine::env::var_os("GRAINEO_AI_DENOISE").is_none_or(|v| v != "0")
 }
 
 /// Switch, strength and status line (fixed heights, nothing jumps). Only for RAWs graineo decodes itself.
-pub fn section(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&rawdev::RawDoc>) {
-    let Some(doc) = doc.filter(|d| rawdev::ai_denoise::applicable(d)) else { return };
+pub fn section(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&rawdev::RawFacts>) {
+    let Some(doc) = doc.filter(|d| d.ai_denoise_applicable()) else { return };
     if !offered() {
         return;
     }
@@ -31,7 +31,7 @@ pub fn section(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&rawdev::RawDoc>
     let state = match (&running, installed) {
         (Some(st), _) => crate::trf!("rechnet {p} %", p = percent_done(st)),
         (None, false) => crate::tr("Modul fehlt").to_string(),
-        (None, true) => doc.info.exif.iso.map(|i| format!("ISO {i}")).unwrap_or_default(),
+        (None, true) => doc.iso.map(|i| format!("ISO {i}")).unwrap_or_default(),
     };
     let mut on = p > 0;
     ui.add_enabled_ui(installed || on, |ui| {
@@ -173,19 +173,61 @@ pub struct Step {
     pub done: Option<String>,
 }
 
-/// One step of the develop view: start the computation for the photo on screen when it is wanted; tell whether one
-/// finished since the last call (then the view is rendered again, and "fertig" shows in the title bar). A
-/// computation cancelled by switching photos says nothing.
-pub fn step(doc: Option<&std::sync::Arc<rawdev::RawDoc>>, s: &Settings) -> Step {
+/// One step of the develop view: ask the engine to start the computation for the photo on screen when it is wanted
+/// (`Job::AiDenoise`, at most once per [`AskKey`]); tell whether one finished since the last call (then the view is
+/// rendered again, and "fertig" shows in the title bar). A computation cancelled by switching photos says nothing.
+pub fn step(worker: &engine::jobs::Worker<crate::photo_display::Received>, id: engine::DocId, facts: Option<&rawdev::RawFacts>, s: &Settings) -> Step {
     static SEEN: AtomicU64 = AtomicU64::new(0);
     static SEEN_DONE: AtomicU64 = AtomicU64::new(0);
-    if let Some(d) = doc {
-        if offered() {
-            rawdev::ai_denoise::prepare(d, s);
+    static ASKED: std::sync::Mutex<Option<AskKey>> = std::sync::Mutex::new(None);
+    if let Some(f) = facts {
+        let wanted = offered() && rawdev::ai_denoise::wanted(s, f.ai_denoise_applicable(), &f.path);
+        let key = AskKey { id: id.get(), releases: rawdev::ai_denoise::releases(), generation: rawdev::ai_denoise::generation() };
+        if ask(&mut ASKED.lock().unwrap_or_else(|e| e.into_inner()), key, wanted) {
+            worker.send(engine::jobs::Job::AiDenoise { id, settings: s.clone() });
         }
     }
     let g = rawdev::ai_denoise::generation();
     let rerender = SEEN.swap(g, Ordering::Relaxed) != g;
     let done = rawdev::ai_denoise::last_finished().filter(|f| SEEN_DONE.swap(f.seq, Ordering::Relaxed) != f.seq && f.complete).map(|f| crate::trf!("KI-Entrauschen fertig · {s} s", s = f.seconds.round().max(1.0) as u32));
     Step { rerender, done }
+}
+
+/// When the computation was last asked for: the photo, the releases (a release drops the result, ask again) and the
+/// finished computations (one finished: ask again, `prepare` then does nothing when it is there).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct AskKey {
+    pub id: u64,
+    pub releases: u64,
+    pub generation: u64,
+}
+
+/// Debounce of [`step`]: true once per key while the stage is wanted (`prepare` itself ignores repeats).
+fn ask(last: &mut Option<AskKey>, key: AskKey, wanted: bool) -> bool {
+    if !wanted {
+        *last = None;
+        return false;
+    }
+    if *last == Some(key) {
+        return false;
+    }
+    *last = Some(key);
+    true
+}
+
+#[cfg(test)]
+mod ask_tests {
+    use super::*;
+
+    #[test]
+    fn asks_once_per_state_and_again_after_a_release() {
+        let k = AskKey { id: 1, releases: 0, generation: 0 };
+        let mut last = None;
+        assert!(ask(&mut last, k, true));
+        assert!(!ask(&mut last, k, true), "same state: no second job");
+        assert!(ask(&mut last, AskKey { releases: 1, ..k }, true), "after a release");
+        assert!(ask(&mut last, AskKey { id: 2, ..k }, true), "another photo");
+        assert!(!ask(&mut last, k, false), "not wanted");
+        assert!(ask(&mut last, k, true), "wanted again (switch turned on)");
+    }
 }

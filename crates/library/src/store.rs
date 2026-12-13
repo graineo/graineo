@@ -123,7 +123,7 @@ pub fn rating(conn: &Connection, file: i64, copy: Option<&str>) -> Option<(u8, i
 
 // ─────────────────────────────────────────────── setting "sidecars next to the photos"
 
-static WRITE_CACHE: Mutex<Option<(std::time::Instant, bool)>> = Mutex::new(None);
+static WRITE_CACHE: Mutex<Option<(sysdirs::clock::Instant, bool)>> = Mutex::new(None);
 
 /// Write sidecars (XMP) next to the photos? Setting `writeSidecars` (default off); `GRAINEO_LIBRARY_SIDECARS=1/0` overrides it.
 pub fn write_sidecars() -> bool {
@@ -142,14 +142,14 @@ pub fn write_sidecars() -> bool {
         }
     }
     let v = crate::settings::value("writeSidecars").as_bool() == Some(true);
-    *c = Some((std::time::Instant::now(), v));
+    *c = Some((sysdirs::clock::Instant::now(), v));
     v
 }
 
 /// Switch writing sidecars on or off (the setting `writeSidecars`).
 pub fn set_write_sidecars(on: bool) -> R<()> {
     crate::settings::set_checked("writeSidecars", serde_json::Value::Bool(on))?;
-    *WRITE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), on));
+    *WRITE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((sysdirs::clock::Instant::now(), on));
     wake_writer();
     Ok(())
 }
@@ -407,7 +407,7 @@ static WRITER_STARTED: std::sync::Once = std::sync::Once::new();
 pub fn start_sidecar_writer(db_path: PathBuf, pause: fn()) {
     WRITER_STARTED.call_once(move || {
         let _ = std::thread::Builder::new().name("begleitdateien-schreiber".into()).spawn(move || {
-            crate::platform::background_priority();
+            pools::platform::background_priority();
             let mut db: Option<Db> = None;
             loop {
                 wait_wake(std::time::Duration::from_secs(30));
@@ -1108,7 +1108,7 @@ pub fn lr_touch(file: i64, copy: Option<&str>) -> Option<i64> {
     with_conn(|c| c.prepare_cached("SELECT lr_touch FROM image WHERE file = ?1 AND copy IS ?2").ok()?.query_row(params![file, copy], |r| r.get::<_, Option<i64>>(0)).optional().ok().flatten().flatten())
 }
 
-static HISTORY_CACHE: Mutex<Option<(std::time::Instant, bool)>> = Mutex::new(None);
+static HISTORY_CACHE: Mutex<Option<(sysdirs::clock::Instant, bool)>> = Mutex::new(None);
 
 /// Keep the develop history in the library? Setting `saveHistory` (default on). Off: the history lives only for the
 /// session, as before. Never while a backup is viewed.
@@ -1123,14 +1123,14 @@ pub fn save_history() -> bool {
         }
     }
     let v = crate::settings::value("saveHistory").as_bool() != Some(false);
-    *c = Some((std::time::Instant::now(), v));
+    *c = Some((sysdirs::clock::Instant::now(), v));
     v
 }
 
 /// Switch keeping the develop history on or off (setting `saveHistory`).
 pub fn set_save_history(on: bool) -> R<()> {
     crate::settings::set_checked("saveHistory", serde_json::Value::Bool(on))?;
-    *HISTORY_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), on));
+    *HISTORY_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((sysdirs::clock::Instant::now(), on));
     Ok(())
 }
 
@@ -1165,7 +1165,7 @@ pub fn set_meta(file: i64, copy: Option<&str>, m: (u8, i8, u8)) {
 
 /// Wait until every saved change has reached the library (quitting, tests). At most `max` long; `true`: all written.
 pub fn flush(max: std::time::Duration) -> bool {
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     while OPEN_JOBS.load(Ordering::SeqCst) > 0 {
         if t.elapsed() >= max {
             return false;
@@ -1249,17 +1249,17 @@ mod develop_scan_tests {
         c.execute_batch("COMMIT").unwrap();
         if std::env::var_os("OLD_STYLE").is_some() {
             // the former read: every text collected first
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let mut q = c.prepare("SELECT file, copy, settings FROM develop_state WHERE settings IS NOT NULL").unwrap();
             let all: Vec<(i64, String, Option<String>)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().filter_map(Result::ok).collect();
             println!("old style: {:?}, rows {}", t.elapsed(), all.len());
             return;
         }
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let mut n = 0usize;
         let s = develop_scan_in(&c, None, DEVELOP_BLOCK, |_, _, j| n += j.map_or(0, |j| j.len() & 1)).unwrap();
         println!("full: {:?}, keys {}", t.elapsed(), s.keys.len());
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let mut rows = 0usize;
         develop_scan_in(&c, s.newest, DEVELOP_BLOCK, |_, _, _| rows += 1).unwrap();
         println!("incremental: {:?}, rows read {rows}", t.elapsed());

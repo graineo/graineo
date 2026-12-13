@@ -45,7 +45,7 @@ pub fn x3f_shot(path: &Path) -> Result<ShotImage, String> {
     let saturation = if s.cal.saturation > 0.0 { (1.0 - black / s.cal.saturation).clamp(0.5, 1.0) as f32 } else { 1.0 };
     Ok(ShotImage {
         maker,
-        lens: library::exif::fixed_lens(&model).map(str::to_string),
+        lens: crate::host::get().fixed_lens(&model).map(str::to_string),
         model,
         focal_length: positive(props.get("FLENGTH")),
         aperture: positive(props.get("APERTURE")),

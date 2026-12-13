@@ -46,7 +46,6 @@ pub struct State {
     pub grain_check: bool,
     /// Image only: all side panels gone, only the top bar stays
     pub image_only: bool,
-    pub left_collapsed: bool,
     pub right_closed: bool,
     /// Info card open: profile ID of the film or paper
     pub(crate) map: Option<String>,
@@ -305,6 +304,19 @@ pub(crate) fn no_paper_text(f: &FilmSettings) -> String {
 
 /// Shown instead of an empty film list when the spektrafilm data were not found (paths are in the log).
 pub(crate) fn film_data_missing_hint(ui: &mut egui::Ui) {
+    // the browser: the film data come from the computing core when first needed (browser.rs)
+    if let Some(note) = crate::browser::film_data_note() {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.add(egui::Label::new(egui::RichText::new(note).color(lr::TEXT_DIM())).wrap());
+        });
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        ui.add_space(6.0);
+        return;
+    }
+    if crate::browser::ACTIVE {
+        return;
+    }
     if film::data_dir().is_none() {
         ui.add(egui::Label::new(egui::RichText::new(crate::tr("Filmdaten nicht gefunden – der Ordner „spektrafilm“ muss neben dem Programm liegen.")).color(lr::TEXT_DIM())).wrap());
         ui.add_space(6.0);
@@ -483,7 +495,7 @@ pub(crate) fn paper_row(ui: &mut egui::Ui, p: &film::StockInfo, card: Option<&In
 /// Section "Foveon" (Sigma-Analog): black-and-white film exposed directly from the three sensor layers, grain instead
 /// of sensor noise. Always shown with an active film (fixed place, no layout jump); greyed out with the reason as tooltip
 /// where it does not apply (other cameras, colour film).
-fn foveon_section(ui: &mut egui::Ui, s: &mut develop::Settings, cal: Option<&develop::Calibration>) {
+fn foveon_section(ui: &mut egui::Ui, s: &mut develop::Settings, cal: Option<&develop::CalFacts>) {
     let reason = develop::analog::unavailable_reason(cal, s);
     let grain_reason = develop::analog::grain_balance_reason(cal, s);
     let d = FilmSettings::default();
@@ -555,13 +567,13 @@ impl App {
     pub(crate) fn darkroom_toggle_part(&mut self, part: Part) {
         if self.darkroom.image_only {
             self.darkroom.image_only = false;
-            self.darkroom.left_collapsed = true;
+            self.left.darkroom = false;
             self.darkroom.right_closed = true;
             self.show_filmstrip = false;
         }
         match part {
             Part::Strip => self.show_filmstrip = !self.show_filmstrip,
-            Part::Left => self.darkroom.left_collapsed = !self.darkroom.left_collapsed,
+            Part::Left => self.left.darkroom = !self.left.darkroom,
             Part::Right => self.darkroom.right_closed = !self.darkroom.right_closed,
         }
     }
@@ -851,11 +863,15 @@ impl App {
         const COLUMN_GAP: f32 = 40.0;
         const SECTION_GAP: f32 = 14.0;
         let modal_w = (ctx.content_rect().width() - 80.0).clamp(640.0, 1040.0);
-        let left_w = ((modal_w - COLUMN_GAP) * 0.54).floor();
-        let right_w = modal_w - COLUMN_GAP - left_w - 16.0;
         let max_h = (ctx.content_rect().height() - 180.0).max(240.0);
         let title = card_title(&k);
         let a = dialog::show(ctx, "dk-karte", &title, modal_w, |ui| {
+            // the columns share the width the body really has (the dialog never gets wider than the window, and a
+            // scroll bar takes its part), so the right column never runs past the card's edge
+            let scroll = ui.spacing().scroll;
+            let body_w = ui.available_width() - (scroll.bar_width + scroll.bar_inner_margin + scroll.bar_outer_margin);
+            let left_w = ((body_w - COLUMN_GAP) * 0.54).floor();
+            let right_w = body_w - COLUMN_GAP - left_w - 16.0;
             egui::ScrollArea::vertical().id_salt("dk-karte-inhalt").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.allocate_ui_with_layout(Vec2::new(left_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -965,10 +981,14 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 for (i, rh) in k.characteristic_curves.iter().enumerate() {
                     let c = curve_color(i, k.characteristic_curves.len(), Some(i) == active, false);
+                    // the gap before an entry, not after the last one: a trailing gap at the end of a full line made
+                    // the column wider than its card (the heading below ran past it)
+                    if i > 0 {
+                        ui.add_space(6.0);
+                    }
                     let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
                     ui.painter().circle_filled(dot.center(), 3.5, c);
                     ui.label(egui::RichText::new(&rh.name).small().color(if Some(i) == active { crate::lr::TEXT_STRONG() } else { lr::TEXT_DIM() }));
-                    ui.add_space(6.0);
                 }
             });
             ui.label(egui::RichText::new(crate::tr("Belichtung (log, 0 = Mittelgrau) → Dichte")).small().color(lr::TEXT_DIM()));
@@ -1081,9 +1101,9 @@ mod window_tests {
     /// Whole window: enter the darkroom, toggles, select a film, leave.
     #[test]
     fn darkroom_in_full_window() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let folder = std::env::temp_dir().join(format!("graineo-dunkelkammer-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let folder = sysdirs::temp_dir().join(format!("graineo-dunkelkammer-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&folder).unwrap();
         image::RgbImage::from_pixel(1800, 1200, image::Rgb([110, 80, 60])).save(folder.join("sample.png")).unwrap();
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -1091,12 +1111,12 @@ mod window_tests {
         let mut a = App::new(&cc);
         a.open_folder_inner(folder);
         a.to_single_image();
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.current.as_ref().is_none_or(|c| c.texture.is_none()) || a.loading.is_some() {
             a.handle_results(&ctx);
             a.schedule(0.0);
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            assert!(sysdirs::clock::Instant::now() < deadline);
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         let mut clock = 10.0;
         let mut frame = |a: &mut App, events: Vec<egui::Event>| {
@@ -1143,9 +1163,9 @@ mod window_tests {
         assert!(!a.darkroom.image_only && a.strip_visibility().header());
         // F7 / F8 / F6 as in Develop
         frame(&mut a, vec![key_event(egui::Key::F7, egui::Modifiers::NONE)]);
-        assert!(a.darkroom.left_collapsed);
+        assert!(!a.left.darkroom);
         frame(&mut a, vec![key_event(egui::Key::F7, egui::Modifiers::NONE)]);
-        assert!(!a.darkroom.left_collapsed);
+        assert!(a.left.darkroom);
         frame(&mut a, vec![key_event(egui::Key::F8, egui::Modifiers::NONE)]);
         assert!(a.darkroom.right_closed);
         frame(&mut a, vec![key_event(egui::Key::F8, egui::Modifiers::NONE)]);
@@ -1153,12 +1173,12 @@ mod window_tests {
         // out of image only F7 brings the film list back alone
         frame(&mut a, vec![key_event(egui::Key::Tab, egui::Modifiers::SHIFT)]);
         frame(&mut a, vec![key_event(egui::Key::F7, egui::Modifiers::NONE)]);
-        assert!(!a.darkroom.image_only && !a.darkroom.left_collapsed && a.darkroom.right_closed && !a.show_filmstrip);
+        assert!(!a.darkroom.image_only && a.left.darkroom && a.darkroom.right_closed && !a.show_filmstrip);
         // the edge strips go the same way
         a.darkroom.image_only = true;
         a.darkroom_toggle_part(Part::Right);
-        assert!(!a.darkroom.image_only && !a.darkroom.right_closed && a.darkroom.left_collapsed);
-        (a.darkroom.left_collapsed, a.show_filmstrip) = (false, true);
+        assert!(!a.darkroom.image_only && !a.darkroom.right_closed && !a.left.darkroom);
+        (a.left.darkroom, a.show_filmstrip) = (true, true);
 
         // select a film: the same settings as in "Develop"
         if !develop::film::films().is_empty() {
@@ -1188,12 +1208,12 @@ mod window_tests {
     /// Compare in the whole window: without film, A | B with remember, swap, keep and restore.
     #[test]
     fn compare_in_full_window() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
         if develop::film::films().is_empty() {
             return;
         }
-        let folder = std::env::temp_dir().join(format!("graineo-dk-vergleich-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = sysdirs::temp_dir().join(format!("graineo-dk-vergleich-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&folder).unwrap();
         image::RgbImage::from_fn(1800, 1200, |x, y| image::Rgb([(x / 8) as u8, (y / 6) as u8, 90])).save(folder.join("sample.png")).unwrap();
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -1201,12 +1221,12 @@ mod window_tests {
         let mut a = App::new(&cc);
         a.open_folder_inner(folder);
         a.to_single_image();
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.current.as_ref().is_none_or(|c| c.texture.is_none()) || a.loading.is_some() {
             a.handle_results(&ctx);
             a.schedule(0.0);
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            assert!(sysdirs::clock::Instant::now() < deadline);
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         let mut clock = 10.0;
         let mut frame = |a: &mut App| {
@@ -1216,13 +1236,13 @@ mod window_tests {
             let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
         };
         let wait_until = |a: &mut App, frame: &mut dyn FnMut(&mut App), to: &dyn Fn(&App) -> bool| {
-            let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+            let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
             while !to(a) {
                 frame(a);
                 a.handle_results(&ctx);
                 a.schedule(0.0);
-                assert!(std::time::Instant::now() < deadline, "timeout waiting for the comparison");
-                std::thread::sleep(std::time::Duration::from_millis(15));
+                assert!(sysdirs::clock::Instant::now() < deadline, "timeout waiting for the comparison");
+                sysdirs::thread::sleep(std::time::Duration::from_millis(15));
             }
         };
         a.enter_darkroom();
@@ -1268,12 +1288,12 @@ mod window_tests {
     /// Test strip in the whole window: fields are rendered, the clicked value lands in the settings.
     #[test]
     fn test_strip_in_full_window() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
         if develop::film::films().is_empty() {
             return;
         }
-        let folder = std::env::temp_dir().join(format!("graineo-dk-streifen-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = sysdirs::temp_dir().join(format!("graineo-dk-streifen-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&folder).unwrap();
         image::RgbImage::from_fn(1800, 1200, |x, y| image::Rgb([(x / 8) as u8, (y / 6) as u8, 90])).save(folder.join("sample.png")).unwrap();
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -1281,12 +1301,12 @@ mod window_tests {
         let mut a = App::new(&cc);
         a.open_folder_inner(folder);
         a.to_single_image();
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.current.as_ref().is_none_or(|c| c.texture.is_none()) || a.loading.is_some() {
             a.handle_results(&ctx);
             a.schedule(0.0);
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            assert!(sysdirs::clock::Instant::now() < deadline);
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         let mut clock = 10.0;
         let mut frame = |a: &mut App| {
@@ -1301,18 +1321,18 @@ mod window_tests {
         a.darkroom.test_film("kodak_trix_400");
         frame(&mut a);
         frame(&mut a);
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.darkroom.probe.fields() < 7 {
             frame(&mut a);
             a.handle_results(&ctx);
             a.schedule(0.0);
-            assert!(std::time::Instant::now() < deadline, "test strip did not finish");
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            assert!(sysdirs::clock::Instant::now() < deadline, "test strip did not finish");
+            sysdirs::thread::sleep(std::time::Duration::from_millis(15));
         }
         assert_eq!(a.darkroom.probe.fields(), 7);
         // Grade row: the default paper (Multigrade) has seven grades
         a.darkroom.probe.kind = crate::darkroom_strip::Kind::Grad;
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         loop {
             frame(&mut a);
             a.handle_results(&ctx);
@@ -1320,13 +1340,13 @@ mod window_tests {
             if a.darkroom.probe.fields() == 7 && a.darkroom.probe.kind == crate::darkroom_strip::Kind::Grad {
                 break;
             }
-            assert!(std::time::Instant::now() < deadline, "grade strip did not finish");
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            assert!(sysdirs::clock::Instant::now() < deadline, "grade strip did not finish");
+            sysdirs::thread::sleep(std::time::Duration::from_millis(15));
         }
         // Paper row: the photo on every black & white paper
         let n_papers = develop::film::papers().iter().filter(|p| p.monochrome).count();
         a.darkroom.probe.kind = crate::darkroom_strip::Kind::Paper;
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         loop {
             frame(&mut a);
             a.handle_results(&ctx);
@@ -1334,17 +1354,17 @@ mod window_tests {
             if a.darkroom.probe.fields() == n_papers && a.darkroom.probe.kind == crate::darkroom_strip::Kind::Paper {
                 break;
             }
-            assert!(std::time::Instant::now() < deadline, "paper strip did not finish");
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            assert!(sysdirs::clock::Instant::now() < deadline, "paper strip did not finish");
+            sysdirs::thread::sleep(std::time::Duration::from_millis(15));
         }
     }
 
     /// Zone display in the whole window: after switching it on, the distribution of the finished image is available.
     #[test]
     fn zones_in_full_window() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let folder = std::env::temp_dir().join(format!("graineo-dk-zonen-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let folder = sysdirs::temp_dir().join(format!("graineo-dk-zonen-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&folder).unwrap();
         image::RgbImage::from_fn(1800, 1200, |x, y| image::Rgb([(x / 8) as u8, (y / 6) as u8, 90])).save(folder.join("sample.png")).unwrap();
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -1352,12 +1372,12 @@ mod window_tests {
         let mut a = App::new(&cc);
         a.open_folder_inner(folder);
         a.to_single_image();
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.current.as_ref().is_none_or(|c| c.texture.is_none()) || a.loading.is_some() {
             a.handle_results(&ctx);
             a.schedule(0.0);
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            assert!(sysdirs::clock::Instant::now() < deadline);
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         let mut clock = 10.0;
         let mut frame = |a: &mut App| {
@@ -1371,13 +1391,13 @@ mod window_tests {
         assert!(!a.darkroom.zones.an);
         a.darkroom.zones.an = true;
         a.rendered_for = None;
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.darkroom.zones.distribution().iter().sum::<f32>() < 99.0 {
             frame(&mut a);
             a.handle_results(&ctx);
             a.schedule(0.0);
-            assert!(std::time::Instant::now() < deadline, "no zone distribution");
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            assert!(sysdirs::clock::Instant::now() < deadline, "no zone distribution");
+            sysdirs::thread::sleep(std::time::Duration::from_millis(15));
         }
         frame(&mut a);
     }
@@ -1385,12 +1405,12 @@ mod window_tests {
     /// Live markers: with a film's info card open, the distribution of the photo is computed.
     #[test]
     fn live_marker_in_full_window() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
         if develop::film::films().is_empty() {
             return;
         }
-        let folder = std::env::temp_dir().join(format!("graineo-dk-marker-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = sysdirs::temp_dir().join(format!("graineo-dk-marker-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&folder).unwrap();
         image::RgbImage::from_fn(1800, 1200, |x, y| image::Rgb([(x / 8) as u8, (y / 6) as u8, 90])).save(folder.join("sample.png")).unwrap();
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
@@ -1398,12 +1418,12 @@ mod window_tests {
         let mut a = App::new(&cc);
         a.open_folder_inner(folder);
         a.to_single_image();
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.current.as_ref().is_none_or(|c| c.texture.is_none()) || a.loading.is_some() {
             a.handle_results(&ctx);
             a.schedule(0.0);
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            assert!(sysdirs::clock::Instant::now() < deadline);
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
         let mut clock = 10.0;
         let mut frame = |a: &mut App| {
@@ -1415,13 +1435,13 @@ mod window_tests {
         a.enter_darkroom();
         frame(&mut a);
         a.darkroom.test_card("kodak_trix_400");
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while a.darkroom.marker.filled() == 0 {
             frame(&mut a);
             a.handle_results(&ctx);
             a.schedule(0.0);
-            assert!(std::time::Instant::now() < deadline, "no scene distribution");
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            assert!(sysdirs::clock::Instant::now() < deadline, "no scene distribution");
+            sysdirs::thread::sleep(std::time::Duration::from_millis(15));
         }
         frame(&mut a);
     }

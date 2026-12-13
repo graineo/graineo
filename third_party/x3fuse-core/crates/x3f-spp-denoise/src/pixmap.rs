@@ -5,6 +5,7 @@
 //! Each image slice must hold `(rows - 1) * stride + columns * channels` samples.
 //! Invalid layouts and parameters return an error before any write.
 
+use crate::wasm_fma::bilateral::Fma as _;
 use crate::{Error, Result};
 
 fn plane_len(size: [usize; 2], stride: usize, channels: usize) -> Option<usize> {
@@ -285,13 +286,13 @@ fn walk_kernel_map_runs(
 }
 
 // The shared per-pixel arithmetic of both native RGB bilateral filter overloads.
-pub(super) struct Window<'a> {
-    pub(super) source: &'a [f32],
-    pub(super) stride: usize,
-    pub(super) height: u32,
-    pub(super) model: &'a [[f64; 3]; 3],
-    pub(super) scale: f64,
-    pub(super) lut: &'a [f32; 2048],
+pub(crate) struct Window<'a> {
+    pub(crate) source: &'a [f32],
+    pub(crate) stride: usize,
+    pub(crate) height: u32,
+    pub(crate) model: &'a [[f64; 3]; 3],
+    pub(crate) scale: f64,
+    pub(crate) lut: &'a [f32; 2048],
 }
 
 impl Window<'_> {
@@ -299,7 +300,11 @@ impl Window<'_> {
     // is used. Rows run from y - r to min(y + r, height - 1); a window that
     // starts above row 0 keeps the source pixel. The half-width alternates
     // r and r - skip per row. Callers check every read before the first write.
-    pub(super) fn filter(&self, x: u32, y: u32, r: u32, skip: u32) -> [f32; 3] {
+    pub(crate) fn filter(&self, x: u32, y: u32, r: u32, skip: u32) -> [f32; 3] {
+        // graineo addition: the Relaxed SIMD web package uses its SIMD form (crate::web_simd::bilateral).
+        #[cfg(all(x3f_web_simd, target_feature = "relaxed-simd", not(graineo_wasm_scalar_bilateral)))]
+        return crate::web_simd::bilateral::filter(self, x, y, r, skip);
+        #[allow(unreachable_code)]
         let (source, stride, model) = (self.source, self.stride, self.model);
         let center = y as usize * stride + 3 * x as usize;
         let p: [f32; 3] = source[center..center + 3].try_into().unwrap();
@@ -324,8 +329,8 @@ impl Window<'_> {
                 let i = yy as usize * stride + 3 * xx as usize;
                 let q: [f32; 3] = source[i..i + 3].try_into().unwrap();
                 let d: [f64; 3] = std::array::from_fn(|c| f64::from(q[c]) - pd[c]);
-                let e = (d[0] * d[0]).mul_add(inv[0], inv[1] * (d[1] * d[1]));
-                let e = (d[2] * d[2]).mul_add(inv[2], e);
+                let e = (d[0] * d[0]).fma(inv[0], inv[1] * (d[1] * d[1]));
+                let e = (d[2] * d[2]).fma(inv[2], e);
                 // Round to an integer with the 1.5 * 2^52 bias. Bits 11 to 31
                 // must be clear. The native ignores the upper word.
                 let bits = ((e + f64::from_bits(0x3e50_1b2b_29a4_692b)) + 6_755_399_441_055_744.0)
@@ -334,7 +339,7 @@ impl Window<'_> {
                     let weight = self.lut[(bits & 0x7ff) as usize];
                     sum += weight;
                     for c in 0..3 {
-                        acc[c] = q[c].mul_add(weight, acc[c]);
+                        acc[c] = q[c].fma(weight, acc[c]);
                     }
                 }
                 xx += 1 + skip;
@@ -1286,3 +1291,4 @@ mod tests {
         bilateral_filter_rgb(&mut src, 18, &mut destination, 18, [6, 5], &[1; 8], &params).unwrap();
     }
 }
+

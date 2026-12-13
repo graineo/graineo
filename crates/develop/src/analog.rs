@@ -25,20 +25,20 @@ mod data;
 
 use std::sync::Mutex;
 
-use crate::calib::Model;
+use crate::calib::{CameraClass, Model};
 use crate::layers::LayerMatrix;
 use crate::matrix::Mat3;
 use crate::{Calibration, Settings};
 
 /// Spectral data of the layers exist for this camera (Merrill generation, measured on the SD1 Merrill).
-pub fn camera_supported(cal: &Calibration) -> bool {
+pub fn camera_supported(cal: &(impl CameraClass + ?Sized)) -> bool {
     // (non-Sigma RAWs carry a placeholder calibration with `Model::Dp`: check the camera name as well)
-    matches!(cal.model, Model::Dp | Model::Sd1) && (cal.camera.contains("Merrill") || cal.camera.starts_with("SIGMA SD1"))
+    matches!(cal.model(), Model::Dp | Model::Sd1) && (cal.camera().contains("Merrill") || cal.camera().starts_with("SIGMA SD1"))
 }
 
 /// Why exposing from the layers is not available for this photo and film (`None` = available).
 /// German text, used as translation key.
-pub fn unavailable_reason(cal: Option<&Calibration>, s: &Settings) -> Option<&'static str> {
+pub fn unavailable_reason<C: CameraClass + ?Sized>(cal: Option<&C>, s: &Settings) -> Option<&'static str> {
     match cal {
         Some(cal) if camera_supported(cal) => {}
         _ => return Some("Nur für Sigma-Merrill-Fotos: Für andere Kameras fehlen gemessene Empfindlichkeiten der Sensorschichten."),
@@ -54,7 +54,7 @@ pub fn unavailable_reason(cal: Option<&Calibration>, s: &Settings) -> Option<&'s
 
 /// Why the grain balance is not available for this photo (`None` = available): Merrill only (noise table), any film.
 /// German text, used as translation key.
-pub fn grain_balance_reason(cal: Option<&Calibration>, s: &Settings) -> Option<&'static str> {
+pub fn grain_balance_reason<C: CameraClass + ?Sized>(cal: Option<&C>, s: &Settings) -> Option<&'static str> {
     match cal {
         Some(cal) if camera_supported(cal) => {}
         _ => return Some("Nur für Sigma-Merrill-Fotos: Für andere Kameras fehlt die Rauschmessung."),
@@ -66,7 +66,7 @@ pub fn grain_balance_reason(cal: Option<&Calibration>, s: &Settings) -> Option<&
 }
 
 /// Is the film exposed from the layers for these settings?
-pub fn applies(cal: &Calibration, s: &Settings) -> bool {
+pub fn applies(cal: &(impl CameraClass + ?Sized), s: &Settings) -> bool {
     s.film.is_active() && s.film.layer_exposure && s.view == crate::View::Developed && unavailable_reason(Some(cal), s).is_none()
 }
 
@@ -80,11 +80,11 @@ pub struct Weights {
 }
 
 /// Weights for these settings (`None` if [`applies`] is false).
-pub fn weights(cal: &Calibration, s: &Settings) -> Option<Weights> {
+pub fn weights(cal: &(impl CameraClass + ?Sized), s: &Settings) -> Option<Weights> {
     if !applies(cal, s) {
         return None;
     }
-    weights_for(&s.film.stock, &crate::film::effective_filter(&s.film), cal.iso, s.exposure, NOISE_WEIGHT)
+    weights_for(&s.film.stock, &crate::film::effective_filter(&s.film), cal.iso(), s.exposure, NOISE_WEIGHT)
 }
 
 /// Weight of the noise in the fit. Measured on DP2 Merrill photos (ISO 100 … 3200): after Sigma's processing the noise

@@ -11,7 +11,7 @@ use eframe::App as _;
 use std::path::{Path, PathBuf};
 
 fn raw_dir() -> Option<PathBuf> {
-    let p = crate::env::var_os("GRAINEO_TEST_RAW_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testbilder/signature-edits"));
+    let p = engine::env::var_os("GRAINEO_TEST_RAW_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testbilder/signature-edits"));
     p.is_dir().then_some(p)
 }
 
@@ -39,20 +39,20 @@ fn mean(img: &image::RgbImage) -> [f32; 3] {
 
 #[test]
 fn results_never_land_on_another_photo_after_a_list_change() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let Some(src) = raw_dir() else {
         eprintln!("skipped: no test RAWs");
         return;
     };
-    let root = std::env::temp_dir().join(format!("graineo-list-switch-{}", std::process::id()));
+    let root = sysdirs::temp_dir().join(format!("graineo-list-switch-{}", sysdirs::process::id()));
     let (dir_a, dir_b) = (root.join("A"), root.join("B"));
-    std::fs::create_dir_all(&dir_a).unwrap();
-    std::fs::create_dir_all(&dir_b).unwrap();
+    sysdirs::vfs::create_dir_all(&dir_a).unwrap();
+    sysdirs::vfs::create_dir_all(&dir_b).unwrap();
     // different photos, same positions in both lists
     for (dir, names) in [(&dir_a, ["01-P1060804.dng", "05-DSC05627.ARW", "09-DSC_9514.NEF"]), (&dir_b, ["07-DSC03768.ARW", "08-DSC00866.ARW", "12-AM403348.ARW"])] {
         for n in names {
             if !dir.join(n).exists() {
-                std::fs::copy(src.join(n), dir.join(n)).unwrap();
+                sysdirs::vfs::copy(src.join(n), dir.join(n)).unwrap();
             }
         }
     }
@@ -72,13 +72,13 @@ fn results_never_land_on_another_photo_after_a_list_change() {
         let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
         a.handle_results(&ctx);
         check(a, step);
-        std::thread::sleep(std::time::Duration::from_millis(15));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(15));
     };
     let wait = |a: &mut App, frame: &mut dyn FnMut(&mut App, &str), step: &str, until: &dyn Fn(&App) -> bool| {
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while !until(a) {
             frame(a, step);
-            assert!(std::time::Instant::now() < deadline, "{step}: timeout (loading {:?}, current {:?}, texture {}, not developable {:?}, status {}, tab grid {})", a.loading, a.current.as_ref().map(|c| c.index), a.current.as_ref().is_some_and(|c| c.texture.is_some()), a.not_developable, a.status, a.in_grid());
+            assert!(sysdirs::clock::Instant::now() < deadline, "{step}: timeout (loading {:?}, current {:?}, texture {}, not developable {:?}, status {}, tab grid {})", a.loading, a.current.as_ref().map(|c| c.index), a.current.as_ref().is_some_and(|c| c.texture.is_some()), a.not_developable, a.status, a.in_grid());
         }
     };
     let shown = |name: &'static str| move |a: &App| a.loading.is_none() && a.current.as_ref().is_some_and(|c| c.texture.is_some() && a.entries[c.index].path.ends_with(name));
@@ -135,18 +135,18 @@ fn results_never_land_on_another_photo_after_a_list_change() {
 /// the loaded photo, settings and preview of the first one at the same place.
 #[test]
 fn viewed_folders_keep_their_photos_apart() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let Some(src) = raw_dir() else {
         eprintln!("skipped: no test RAWs");
         return;
     };
-    let root = std::env::temp_dir().join(format!("graineo-viewed-{}", std::process::id()));
+    let root = sysdirs::temp_dir().join(format!("graineo-viewed-{}", sysdirs::process::id()));
     let (dir_c, dir_d) = (root.join("C"), root.join("D"));
     for (dir, names) in [(&dir_c, ["05-DSC05627.ARW", "09-DSC_9514.NEF"]), (&dir_d, ["07-DSC03768.ARW", "12-AM403348.ARW"])] {
-        std::fs::create_dir_all(dir).unwrap();
+        sysdirs::vfs::create_dir_all(dir).unwrap();
         for n in names {
             if !dir.join(n).exists() {
-                std::fs::copy(src.join(n), dir.join(n)).unwrap();
+                sysdirs::vfs::copy(src.join(n), dir.join(n)).unwrap();
             }
         }
     }
@@ -162,17 +162,17 @@ fn viewed_folders_keep_their_photos_apart() {
         let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
         a.handle_results(&ctx);
         check(a, step);
-        std::thread::sleep(std::time::Duration::from_millis(15));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(15));
     };
     a.open_folder_inner(dir_c.clone());
     a.to_single_image();
     let i = a.entries.iter().position(|e| e.path.ends_with("09-DSC_9514.NEF")).unwrap();
     a.lib.set_active(a.entries[i].image);
     a.select(i, false);
-    let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+    let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
     while a.current.as_ref().is_none_or(|c| c.texture.is_none() || !a.entries[c.index].path.ends_with("09-DSC_9514.NEF")) {
         frame(&mut a, "C open");
-        assert!(std::time::Instant::now() < deadline, "C: timeout");
+        assert!(sysdirs::clock::Instant::now() < deadline, "C: timeout");
     }
     let ids_c: Vec<i64> = a.entries.iter().map(|e| e.image).collect();
     a.open_folder_inner(dir_d.clone());

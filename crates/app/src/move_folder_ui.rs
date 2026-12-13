@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 use eframe::egui;
 use library::db::Db;
@@ -112,7 +112,7 @@ pub fn dispose(list: &[PathBuf], root: &Path) -> Result<(), String> {
     if network {
         library::network_trash::discard(root, list, &library::card_import::today()).map(|_| ())
     } else {
-        trash::delete_all(list).map_err(|e| e.to_string())
+        crate::system::trash::delete_all(list).map_err(|e| e.to_string())
     }
 }
 
@@ -126,7 +126,7 @@ static RESUMED: Mutex<Option<Vec<String>>> = Mutex::new(None);
 /// waits for it ([`wait_for_resume`]), the messages come as a dialog ([`take_resumed`]).
 pub fn resume_at_start() {
     if let Some(j) = move_job::load_open() {
-        crate::log(&format!("move job: paused – {} ({} of {} folders)", j.title, j.dirs_done(), j.dirs.len()));
+        engine::log(&format!("move job: paused – {} ({} of {} folders)", j.title, j.dirs_done(), j.dirs.len()));
     }
     let open = library::relocate::journals().into_iter().any(|v| {
         (v.kind == move_folder::KIND && matches!(v.status.as_str(), "running" | "planned" | "rolling_back" | "cleanup"))
@@ -136,7 +136,7 @@ pub fn resume_at_start() {
         return;
     }
     RESUMING.store(true, Ordering::SeqCst);
-    std::thread::Builder::new()
+    sysdirs::thread::Builder::new()
         .name("wiederaufnahme".into())
         .spawn(|| {
             struct Done;
@@ -158,11 +158,11 @@ pub fn resume_at_start() {
                 Err(_) => vec![crate::tr("Wiederaufnahme abgebrochen (interner Fehler)").to_string()],
             };
             for m in &messages {
-                crate::log(&format!("resume: {m}"));
+                engine::log(&format!("resume: {m}"));
             }
             *RESUMED.lock().unwrap_or_else(|e| e.into_inner()) = Some(messages);
         })
-        .map_err(|e| crate::log(&format!("resume: thread not started: {e}")))
+        .map_err(|e| engine::log(&format!("resume: thread not started: {e}")))
         .ok();
 }
 
@@ -174,7 +174,7 @@ pub fn resuming() -> bool {
 /// For background jobs that touch the library (sync): wait until the resumption at startup is done.
 pub fn wait_for_resume() {
     while resuming() {
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(200));
     }
 }
 
@@ -228,7 +228,7 @@ impl MoveFolder {
         self.planning = Some(slot.clone());
         self.request = Some((folder, dest.clone(), contents));
         let c = ctx.clone();
-        std::thread::Builder::new()
+        sysdirs::thread::Builder::new()
             .name("move-folder-plan".into())
             .spawn(move || {
                 let r = (|| -> Result<Confirm, String> {
@@ -252,10 +252,10 @@ impl MoveFolder {
 
     /// Test aid, see the module description.
     fn test_hook(&mut self, ctx: &egui::Context, cache: Option<Arc<Cache>>, folder_of: &dyn Fn(&Path) -> Option<i64>) {
-        if self.test_started || crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+        if self.test_started || engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
             return;
         }
-        let Ok(spec) = crate::env::var("GRAINEO_MOVE_TEST") else { return };
+        let Ok(spec) = engine::env::var("GRAINEO_MOVE_TEST") else { return };
         let mut folder = None;
         let mut dest = None;
         for part in spec.split(';') {
@@ -319,7 +319,7 @@ impl MoveFolder {
                 |ui| {
                     dialog::progress(ui, None, crate::tr("Ordner und Ziel werden verglichen …"));
                 },
-                Buttons { cancel: crate::tr("Abbrechen"), primary: None },
+                Buttons::stop(crate::tr("Abbrechen")),
             );
             if answer == Answer::Cancel {
                 self.planning = None;
@@ -487,7 +487,7 @@ impl MoveFolder {
         self.cancel.store(false, Ordering::SeqCst);
         self.run = Some((run.clone(), plan.clone()));
         let (cancel, c) = (self.cancel.clone(), ctx.clone());
-        std::thread::Builder::new()
+        sysdirs::thread::Builder::new()
             .name("move-folder".into())
             .spawn(move || {
                 let r2 = run.clone();
@@ -501,7 +501,7 @@ impl MoveFolder {
                     let db = Db::standard().map_err(|e| e.to_string())?;
                     let cache = cache.unwrap_or_else(|| Arc::new(Cache::standard()));
                     let out = move_folder::execute(&db, &plan, Some(&cache), &cancel, &progress, &dispose)?;
-                    crate::log(&format!("move folder: {} files renamed → {}", out.files, plan.target.display()));
+                    engine::log(&format!("move folder: {} files renamed → {}", out.files, plan.target.display()));
                     Ok(out)
                 })();
                 run.lock().unwrap().result = Some(result);
@@ -541,7 +541,7 @@ impl MoveFolder {
                 }
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
             },
-            Buttons { cancel: crate::tr("Abbrechen"), primary: None },
+            Buttons::stop(crate::tr("Abbrechen")),
         );
         if answer == Answer::Cancel && matches!(p.phase, Phase::Prepare | Phase::Copy) {
             self.cancel.store(true, Ordering::SeqCst);
@@ -559,7 +559,7 @@ impl MoveFolder {
         self.show_paused = false;
         self.job_run = Some((run.clone(), job.clone()));
         let (cancel, c) = (self.cancel.clone(), ctx.clone());
-        std::thread::Builder::new()
+        sysdirs::thread::Builder::new()
             .name("move-job".into())
             .spawn(move || {
                 let awake = library::platform::KeepAwake::new();
@@ -583,7 +583,7 @@ impl MoveFolder {
                     let space = move_job::space_of(&cache);
                     let t = Instant::now();
                     let stop = move_job::run(&db, &mut job, &cache, &cancel, &progress, &dispose, &space)?;
-                    crate::log(&format!(
+                    engine::log(&format!(
                         "move job: {:?} after {:.0} s, awake {} – {} of {} folders, {} copied ({:.1} MB), {} present, {} merged, {} conflicts → {}",
                         stop,
                         t.elapsed().as_secs_f64(),
@@ -692,7 +692,7 @@ impl MoveFolder {
                 dialog::hint(ui, crate::tr("Der Mac bleibt wach, solange das Verschieben läuft. Anhalten geht jederzeit; fortsetzen später, auch nach einem Neustart."));
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
             },
-            Buttons { cancel: crate::tr("Anhalten"), primary: None },
+            Buttons::stop(crate::tr("Anhalten")),
         );
         if answer == Answer::Cancel && !pausing {
             self.cancel.store(true, Ordering::SeqCst);
@@ -727,7 +727,7 @@ impl MoveFolder {
                     self.stopping = Some(slot.clone());
                     let c = ctx.clone();
                     let mut j = job;
-                    std::thread::Builder::new()
+                    sysdirs::thread::Builder::new()
                         .name("move-job-stop".into())
                         .spawn(move || {
                             let r = (|| {
@@ -780,7 +780,7 @@ impl MoveFolder {
                     stop_clicked = true;
                 }
             },
-            Buttons { cancel: crate::tr("Später"), primary: Some((crate::tr("Fortsetzen"), dialog::Style::Normal, !sync_running)) },
+            Buttons { cancel: crate::tr("Später"), primary: Some((crate::tr("Fortsetzen"), dialog::Style::Normal, !sync_running)), enter: crate::dialog::Enter::Auto },
         );
         if stop_clicked {
             self.confirm_stop = true;

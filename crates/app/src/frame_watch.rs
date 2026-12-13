@@ -3,7 +3,7 @@
 //! own frame code and the slow parts of it ([`section`]). Only for measurements – it costs nothing otherwise.
 
 use std::sync::Mutex;
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 /// Frames further apart than this are reported (ms).
 const REPORT_MS: f64 = 50.0;
@@ -30,7 +30,7 @@ struct State {
 /// `GRAINEO_FRAME_LOG=seconds`: one log line per second with all frames (code time and gap), for typing measurements.
 fn per_second() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::env::var("GRAINEO_FRAME_LOG").as_deref() == Ok("seconds"))
+    *ON.get_or_init(|| engine::env::var("GRAINEO_FRAME_LOG").as_deref() == Ok("seconds"))
 }
 
 fn second_report(s: &mut State, now: Instant, gap: f64) {
@@ -45,7 +45,7 @@ fn second_report(s: &mut State, now: Instant, gap: f64) {
         w.sort_by(|a, b| a.total_cmp(b));
         w.get(((w.len().max(1) - 1) as f64 * 0.95).round() as usize).copied().unwrap_or(0.0)
     };
-    crate::log(&format!(
+    engine::log(&format!(
         "frames/s: {} frames, code max {:.1} ms p95 {:.1} ms, {} over 16 ms; gap max {:.1} ms p95 {:.1} ms, {} over 25 ms",
         gaps.len(),
         max(codes),
@@ -62,7 +62,7 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::env::var_os("GRAINEO_FRAME_LOG").is_some() && crate::env::var_os("GRAINEO_DATA_DIR").is_some())
+    *ON.get_or_init(|| engine::env::var_os("GRAINEO_FRAME_LOG").is_some() && engine::env::var_os("GRAINEO_DATA_DIR").is_some())
 }
 
 /// Start of a frame (beginning of the app's frame code).
@@ -89,7 +89,7 @@ pub fn begin(ctx: &eframe::egui::Context) {
         if gap > REPORT_MS {
             s.slow += 1;
             let parts: Vec<String> = s.prev_sections.iter().map(|(n, ms)| format!("{n} {ms:.0}")).collect();
-            crate::log(&format!(
+            engine::log(&format!(
                 "frame: {gap:.0} ms since the previous frame (its frame code {:.0} ms{}{}) – {} of {} frames slow, longest {:.0} ms",
                 s.code_ms,
                 if parts.is_empty() { "" } else { ": " },
@@ -150,7 +150,7 @@ impl Drop for Section {
 /// while nothing happens.
 pub fn repaint_causes(ctx: &eframe::egui::Context) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| crate::env::var_os("GRAINEO_REPAINT_LOG").is_some() && crate::env::var_os("GRAINEO_DATA_DIR").is_some()) {
+    if !*ON.get_or_init(|| engine::env::var_os("GRAINEO_REPAINT_LOG").is_some() && engine::env::var_os("GRAINEO_DATA_DIR").is_some()) {
         return;
     }
     type Tally = (Instant, u64, std::collections::BTreeMap<String, u64>);
@@ -165,7 +165,7 @@ pub fn repaint_causes(ctx: &eframe::egui::Context) {
         let mut list: Vec<_> = causes.iter().collect();
         list.sort_by(|a, b| b.1.cmp(a.1));
         let text: Vec<String> = list.iter().take(8).map(|(k, n)| format!("{k} ×{n}")).collect();
-        crate::log(&format!("repaint: {frames} frames in {:.1} s – {}", since.elapsed().as_secs_f64(), text.join(", ")));
+        engine::log(&format!("repaint: {frames} frames in {:.1} s – {}", since.elapsed().as_secs_f64(), text.join(", ")));
         *g = None;
     }
 }

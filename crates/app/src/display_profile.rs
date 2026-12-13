@@ -12,8 +12,11 @@
 //! A worker thread looks the profile up every [`POLL`] and right away when the window moves to another monitor
 //! (Windows; the monitor key comes from the UI thread), so a slow D-Bus answer never stalls a frame. A monitor profile
 //! that cannot be read (LUT-only, broken) counts as none and is logged once.
+//!
+//! The browser has no monitor profiles to read and no threads for the worker: the page stays sRGB (the browser
+//! converts itself).
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_family = "wasm")))]
 pub use imp::*;
 
 /// Where the profile in use comes from (shown in the settings).
@@ -41,7 +44,7 @@ pub fn set_chosen_file(path: Option<&std::path::Path>) {
     library::settings::set(SETTING, serde_json::json!(path.map(|p| p.display().to_string()).unwrap_or_default()));
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_family = "wasm")))]
 mod imp {
     use super::Source;
     use graineo_color::display::DisplayTransform;
@@ -136,9 +139,9 @@ mod imp {
 }
 
 /// `GRAINEO_DISPLAY=native`: no colour management (measurements).
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_family = "wasm")))]
 fn off() -> bool {
-    crate::env::var("GRAINEO_DISPLAY").as_deref() == Ok("native")
+    engine::env::var("GRAINEO_DISPLAY").as_deref() == Ok("native")
 }
 
 #[cfg(windows)]

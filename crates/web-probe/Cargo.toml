@@ -1,0 +1,16 @@
+[package]
+name = "web-probe"
+description = "Headless measurement program of the browser probe: develops one photo with the engine crates (no library, no GPU) and prints times per stage, peak memory and checksums; the same program runs natively, under a WASI runtime and in a browser worker"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+develop = { path = "../develop", default-features = false }
+rawdev = { path = "../rawdev", default-features = false }
+raw = { path = "../raw" }
+pools = { path = "../pools" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

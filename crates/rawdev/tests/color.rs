@@ -6,6 +6,7 @@ fn scratch(name:&str)->std::path::PathBuf{
 }
 #[test]
 fn input_iccs_are_respected_by_native_loader_and_wide_export(){
+    rawdev::host::set(std::sync::Arc::new(library::engine_host::LibraryHost));
  let dir=scratch("icc");
  for space in Space::ALL{
   let data:Vec<u16>=(0..32*24).flat_map(|i|match (i/8)%4{0=>[65535,0,0],1=>[0,65535,0],2=>[0,0,65535],_=>[32768;3]}).collect();
@@ -40,6 +41,7 @@ fn input_iccs_are_respected_by_native_loader_and_wide_export(){
 }
 #[test]
 fn srgb_export_is_byte_identical_to_original(){
+    rawdev::host::set(std::sync::Arc::new(library::engine_host::LibraryHost));
  let dir=scratch("compat");let image=Rgb16{width:16,height:16,data:vec![23000;16*16*3]};
  let a=dir.join("old.tif");let b=dir.join("new.tif");
  develop::export::write_tiff16(&image,&a).unwrap();develop::export::color::write_tiff16(&image,&b,Space::Srgb).unwrap();assert_eq!(std::fs::read(a).unwrap(),std::fs::read(b).unwrap());
@@ -51,6 +53,7 @@ fn srgb_export_is_byte_identical_to_original(){
 /// both agree up to rounding (Display P3 → back to sRGB against `render_full`).
 #[test]
 fn wide_path_matches_srgb_path_for_in_gamut_colors(){
+    rawdev::host::set(std::sync::Arc::new(library::engine_host::LibraryHost));
  let dir=scratch("parity");
  let data:Vec<u16>=(0..96*64).flat_map(|i|{let (x,y)=(i%96,i/96);[(30000+x*120+y*30) as u16,(34000+y*140) as u16,(41000-x*90) as u16]}).collect();
  let path=dir.join("quelle.tif");
@@ -78,6 +81,7 @@ fn wide_path_matches_srgb_path_for_in_gamut_colors(){
 /// computed in Display P3 the values stay valid (finite).
 #[test]
 fn wide_preview_and_region_match_srgb_path_for_in_gamut_colors(){
+    rawdev::host::set(std::sync::Arc::new(library::engine_host::LibraryHost));
  let dir=scratch("parity-vorschau");
  let data:Vec<u16>=(0..96*64).flat_map(|i|{let (x,y)=(i%96,i/96);[(30000+x*120+y*30) as u16,(34000+y*140) as u16,(41000-x*90) as u16]}).collect();
  let path=dir.join("quelle.tif");

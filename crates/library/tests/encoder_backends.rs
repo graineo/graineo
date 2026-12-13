@@ -40,7 +40,7 @@ fn backends() -> Vec<Backend> {
 fn compare(name: &str, n: usize, embed: &dyn Fn(&[image::RgbImage]) -> Vec<Vec<f32>>) {
     // macOS keeps background threads on the efficiency cores; measure the kernels on the performance cores
     // (Windows/Linux only lower the priority, they do not restrict the cores)
-    library::platform::background_as_utility(true);
+    pools::platform::background_as_utility(true);
     let imgs: Vec<image::RgbImage> = (0..n as u32).map(|i| photo(i + 1, 512, 341)).collect();
     let mut first: Option<Vec<Vec<f32>>> = None;
     for be in backends() {

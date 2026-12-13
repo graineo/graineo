@@ -68,7 +68,7 @@ fn weights() -> &'static Mutex<Vec<(PathBuf, Option<Arc<Weight>>)>> {
 
 /// Remembers the weight of `path` (`None`: developed with the rebuild on, nothing rebuilt).
 pub fn remember(path: &Path, w: Option<Weight>) {
-    let file = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let file = sysdirs::vfs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut m = weights().lock().unwrap_or_else(|e| e.into_inner());
     m.retain(|(p, _)| *p != file);
     // a few photos (a weight is one float per pixel)
@@ -80,7 +80,7 @@ pub fn remember(path: &Path, w: Option<Weight>) {
 
 /// The weight of `path`: `Some(None)` = known, nothing rebuilt; `None` = unknown (not developed in this session).
 pub fn weight(path: &Path) -> Option<Option<Arc<Weight>>> {
-    let file = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let file = sysdirs::vfs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     weights().lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(p, _)| *p == file).map(|(_, w)| w.clone())
 }
 
@@ -99,7 +99,7 @@ fn bases() -> &'static Mutex<Option<(BaseKey, Arc<crate::Linear>)>> {
 
 /// The base (sliders in the middle) of `path` under `key`, kept for the next slider move (one photo).
 pub fn base(path: &Path, key: &crate::SppKey, compute: impl FnOnce() -> Result<crate::Linear, String>) -> Result<Arc<crate::Linear>, String> {
-    let k = (std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()), key.clone());
+    let k = (sysdirs::vfs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()), key.clone());
     if let Some((bk, lin)) = bases().lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         if *bk == k {
             return Ok(lin.clone());

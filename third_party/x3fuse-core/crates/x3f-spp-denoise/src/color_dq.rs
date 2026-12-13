@@ -1,5 +1,6 @@
 //! Merrill ColorDQ lookup tables (moved here from `x3f-sys`'s `merrill` module; the tile step uses them).
 
+use crate::wasm_fma::merrill::Fma as _;
 use crate::{Error, Result};
 
 /// Tanh LUT as the native one, with the tile step's fixed B={0.8,0.8,0.8}.
@@ -38,7 +39,7 @@ impl ColorDq {
                 0.0
             };
             for (table, strength) in tables.iter_mut().zip(strengths) {
-                table[i] = ((strength * window).mul_add((0.8 * i as f64 / strength).tanh(), 0.5)
+                table[i] = ((strength * window).fma((0.8 * i as f64 / strength).tanh(), 0.5)
                     as i32) as i16;
             }
         }

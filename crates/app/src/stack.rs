@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 use library::preview;
 use develop::Settings;
@@ -67,7 +67,7 @@ fn progress_file() -> PathBuf {
 fn load_done() -> HashSet<i64> {
     let file = progress_file();
     // a run of an earlier version left its progress under the old name (nothing is deleted)
-    let text = std::fs::read_to_string(&file).or_else(|_| std::fs::read_to_string(preview::developed_folder().join(legacy_names::app::STACK_STATE_FILE.0)));
+    let text = sysdirs::vfs::read_to_string(&file).or_else(|_| sysdirs::vfs::read_to_string(preview::developed_folder().join(legacy_names::app::STACK_STATE_FILE.0)));
     let Ok(t) = text else { return HashSet::new() };
     let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&t) else { return HashSet::new() };
     legacy_names::rename_keys(&mut v, legacy_names::app::STACK_STATE_KEYS);
@@ -80,7 +80,7 @@ fn load_done() -> HashSet<i64> {
 fn save_done(f: &HashSet<i64>) {
     let mut ids: Vec<i64> = f.iter().copied().collect();
     ids.sort_unstable();
-    let _ = std::fs::create_dir_all(preview::developed_folder());
+    let _ = sysdirs::vfs::create_dir_all(preview::developed_folder());
     let _ = library::files::write_atomic(&progress_file(), serde_json::json!({"version": VERSION, "done": ids}).to_string().as_bytes());
 }
 
@@ -116,7 +116,7 @@ fn tasks(db: &library::db::Db) -> Result<Vec<RerenderTask>, String> {
 
 /// Stems (lower case) of the RAW files in a folder (for the sidecar name of a JPEG next to a RAW).
 fn raw_stems_in(dir: &Path) -> HashSet<String> {
-    std::fs::read_dir(dir)
+    sysdirs::vfs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
                 .filter_map(|e| {
@@ -198,7 +198,7 @@ pub fn start(from_scratch: bool) {
         *st = Snapshot { running: true, start: Some(Instant::now()), message: crate::tr("Aufgaben werden ermittelt …").to_string(), ..Default::default() };
     }
     CANCEL.store(false, Ordering::SeqCst);
-    std::thread::spawn(move || {
+    sysdirs::thread::spawn(move || {
         lower_priority();
         let finish = |message: String| {
             let mut st = STATE.lock().unwrap();
@@ -218,8 +218,8 @@ pub fn start(from_scratch: bool) {
         let mut done = if from_scratch { HashSet::new() } else { load_done() };
         let mut pending: Vec<&RerenderTask> = all.iter().filter(|a| !done.contains(&a.file)).collect();
         // Test hook (only with GRAINEO_DATA_DIR): GRAINEO_STACK_N=<count> renders only that many photos
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
-            if let Some(n) = crate::env::var("GRAINEO_STACK_N").ok().and_then(|v| v.parse::<usize>().ok()) {
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
+            if let Some(n) = engine::env::var("GRAINEO_STACK_N").ok().and_then(|v| v.parse::<usize>().ok()) {
                 pending.truncate(n);
             }
         }
@@ -234,7 +234,7 @@ pub fn start(from_scratch: bool) {
         let next_index = std::sync::atomic::AtomicUsize::new(0);
         let done_mutex = Mutex::new(done);
         // three workers: reading (e.g. from the NAS) and developing overlap this way
-        std::thread::scope(|sc| {
+        sysdirs::thread::scope(|sc| {
             for _ in 0..3 {
                 sc.spawn(|| {
                     lower_priority();
@@ -260,7 +260,7 @@ pub fn start(from_scratch: bool) {
                             }
                             Ok(false) => STATE.lock().unwrap().skipped += 1,
                             Err(e) => {
-                                crate::log(&format!("stapel: {} – {e}", a.path.display()));
+                                engine::log(&format!("stapel: {} – {e}", a.path.display()));
                                 STATE.lock().unwrap().error += 1;
                             }
                         }
@@ -296,7 +296,7 @@ fn lower_priority() {}
 /// Test hook: with `GRAINEO_STACK_N=<count>` and `GRAINEO_DATA_DIR` the batch starts once by itself (from the beginning).
 pub fn test_helper() {
     static STARTED: AtomicBool = AtomicBool::new(false);
-    if crate::env::var_os("GRAINEO_STACK_N").is_some() && crate::env::var_os("GRAINEO_DATA_DIR").is_some() && !STARTED.swap(true, Ordering::SeqCst) {
+    if engine::env::var_os("GRAINEO_STACK_N").is_some() && engine::env::var_os("GRAINEO_DATA_DIR").is_some() && !STARTED.swap(true, Ordering::SeqCst) {
         start(true);
     }
 }

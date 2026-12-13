@@ -337,10 +337,10 @@ pub fn start(ctx: &egui::Context, path: &Path, settings: &Settings) {
     let (path, settings, ctx) = (path.to_path_buf(), settings.clone(), ctx.clone());
     let failed = path.clone();
     let work = move || {
-        library::platform::set_priority(library::platform::Priority::UserInitiated);
+        pools::platform::set_priority(pools::platform::Priority::UserInitiated);
         let r = crate::subject_ui::guarded("person parts", || compute(&path, &settings, &ticket));
         if let Err(e) = &r {
-            crate::log(&format!("person parts {}: {e}", path.display()));
+            engine::log(&format!("person parts {}: {e}", path.display()));
         }
         if let Some(j) = JOB.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|j| j.0 == path) {
             j.1 = Some(r);
@@ -378,7 +378,7 @@ fn landmarks(_: &image::RgbImage) -> Result<Vec<Face>, String> {
 
 /// Develop the photo in the mask space (without local corrections), find the faces upright and build all parts.
 fn compute(path: &Path, settings: &Settings, ticket: &progress::Ticket) -> Result<Found, String> {
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let s = Settings { local: None, ..settings.clone() };
     let (img, camera) = crate::large_preview::render_mask_space(path, &s)?;
     let (w, h) = (img.width, img.height);
@@ -395,7 +395,7 @@ fn compute(path: &Path, settings: &Settings, ticket: &progress::Ticket) -> Resul
     });
     let developed = t.elapsed().as_secs_f32();
     ticket.step(progress::FACES)?;
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let found = landmarks(&upright)?;
     let person = if found.is_empty() || segment::available(segment::Kind::Person) == segment::Support::None {
         None
@@ -435,7 +435,7 @@ fn compute(path: &Path, settings: &Settings, ticket: &progress::Ticket) -> Resul
         let id = masks::raster::remember(data);
         ids.push((part, Some(id)));
     }
-    crate::log(&format!("person parts {}: {} faces, develop {developed:.2} s, analysis {analysed:.2} s", path.display(), found.len()));
+    engine::log(&format!("person parts {}: {} faces, develop {developed:.2} s, analysis {analysed:.2} s", path.display(), found.len()));
     Ok(Found { path: path.to_path_buf(), ids, faces: found.len() })
 }
 

@@ -67,6 +67,7 @@ fn purpose(d: &Definition) -> String {
         "mobilesam" => crate::tr("Findet das Objekt unter einem Klick im Bild.").to_string(),
         "lama" => crate::tr("Füllt markierte Bereiche mit passendem Inhalt.").to_string(),
         "clip-l14" => crate::tr("Bewertet Fotos nach allgemeinem Geschmack (improved-aesthetic), ohne eigene Sterne.").to_string(),
+        "scene-classes" => crate::tr("Erkennt Vegetation, Wasser, Berge, Boden, Gebäude, Fahrzeuge und Kleidung im Foto.").to_string(),
         "topiq-iaa" => crate::tr("Bewertet Fotos nach den Pixeln der Vorschau (TOPIQ-IAA, gelernt an AVA-Bewertungen).").to_string(),
         _ => crate::tr(d.purpose).to_string(),
     }
@@ -189,7 +190,13 @@ pub fn show(ctx: &egui::Context, owner: &str) -> Event {
                         dialog::warning(ui, crate::tr("Nur für nicht-kommerzielle Nutzung"));
                         dialog::text(ui, &crate::trf!("Lizenz: {l}. {s}", l = t.name, s = crate::tr(t.summary)));
                         ui.hyperlink_to(crate::tr("Lizenztext lesen"), t.url);
-                        dialog::hint(ui, &crate::trf!("Das Modell wird nicht von graineo bereitgestellt, sondern auf deinen Wunsch von der Originalquelle geladen ({s}). Alle Funktionen gibt es auch mit dem freien Modell.", s = library::module::source_label(d)));
+                        // an optional module without a free alternative says so (scene classes); the others name it
+                        let note = if d.id == library::module::SCENE_CLASSES.id {
+                            crate::trf!("Das Modell wird nicht von graineo bereitgestellt, sondern auf deinen Wunsch von der Originalquelle geladen ({s}). Ohne das Modell gibt es die Szenen-Masken nicht; alle anderen Masken bleiben.", s = library::module::source_label(d))
+                        } else {
+                            crate::trf!("Das Modell wird nicht von graineo bereitgestellt, sondern auf deinen Wunsch von der Originalquelle geladen ({s}). Alle Funktionen gibt es auch mit dem freien Modell.", s = library::module::source_label(d))
+                        };
+                        dialog::hint(ui, &note);
                     }
                     if !unconfirmed.is_empty() {
                         ui.add_space(4.0);
@@ -205,12 +212,16 @@ pub fn show(ctx: &egui::Context, owner: &str) -> Event {
                     crate::tr("Erneut versuchen")
                 } else if loading {
                     crate::tr("Lädt …")
+                } else if !unconfirmed.is_empty() {
+                    // the user's own confirmation of the licence notice
+                    crate::tr("Verstanden, laden")
                 } else {
                     crate::tr("Laden")
                 },
                 dialog::Style::Normal,
                 !loading && (unconfirmed.is_empty() || a.ticked),
             )),
+            enter: dialog::Enter::Auto,
         },
     );
     a.ticked = ticked;
@@ -224,7 +235,7 @@ pub fn show(ctx: &egui::Context, owner: &str) -> Event {
         dialog::Answer::Primary if !loading => {
             for d in &unconfirmed {
                 if let Err(e) = library::module::confirm_non_commercial(d, env!("CARGO_PKG_VERSION")) {
-                    crate::log(&format!("non-commercial confirmation not stored: {e}"));
+                    engine::log(&format!("non-commercial confirmation not stored: {e}"));
                     a.phase = Phase::Failed(e);
                     return Event::None;
                 }
@@ -258,14 +269,14 @@ fn test_pressed() -> bool {
 /// "Laden" path (the same code as the button). `cancel@<s>` takes "Abbrechen".
 fn test_press(a: crate::dialog::Answer, owner: &'static str) -> crate::dialog::Answer {
     use crate::dialog::Answer;
-    static SHOWN: Mutex<Option<(&'static str, std::time::Instant)>> = Mutex::new(None);
-    if a != Answer::Open || crate::env::var_os("GRAINEO_DATA_DIR").is_none() || FIRED.load(std::sync::atomic::Ordering::SeqCst) {
+    static SHOWN: Mutex<Option<(&'static str, sysdirs::clock::Instant)>> = Mutex::new(None);
+    if a != Answer::Open || engine::env::var_os("GRAINEO_DATA_DIR").is_none() || FIRED.load(std::sync::atomic::Ordering::SeqCst) {
         return a;
     }
-    let Ok(v) = crate::env::var("GRAINEO_MODULE_ASK") else { return a };
+    let Ok(v) = engine::env::var("GRAINEO_MODULE_ASK") else { return a };
     let Some((what, at)) = v.split_once('@') else { return a };
     let Ok(at) = at.parse::<f32>() else { return a };
-    let t = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert((owner, std::time::Instant::now())).1;
+    let t = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert((owner, sysdirs::clock::Instant::now())).1;
     if t.elapsed().as_secs_f32() < at {
         return a;
     }

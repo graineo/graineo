@@ -225,15 +225,7 @@ pub const MAX_FILE_BYTES: u64 = 8 << 20;
 
 /// Reads a regular file of at most [`MAX_FILE_BYTES`]; None for anything else.
 fn read_bounded(path: &Path) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let f = std::fs::File::open(path).ok()?;
-    let meta = f.metadata().ok()?;
-    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
-        return None;
-    }
-    let mut b = Vec::with_capacity(meta.len() as usize);
-    f.take(MAX_FILE_BYTES + 1).read_to_end(&mut b).ok()?;
-    (b.len() as u64 <= MAX_FILE_BYTES).then_some(b)
+    sysdirs::vfs::read_bounded(path, MAX_FILE_BYTES)
 }
 
 /// The value stored in the settings (`cameraProfile`) for an installed profile: its file name only. It is resolved
@@ -335,7 +327,7 @@ fn dcp_files(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let Ok(rd) = sysdirs::vfs::read_dir(&d) else { continue };
         for e in rd.flatten() {
             let p = e.path();
             if p.is_dir() {
@@ -375,7 +367,7 @@ pub fn installed_for(camera: &str) -> Vec<(String, PathBuf)> {
         }
     }
     out.sort();
-    out.dedup_by(|a, b| a.0 == b.0 && std::fs::read(&a.1).ok() == std::fs::read(&b.1).ok());
+    out.dedup_by(|a, b| a.0 == b.0 && sysdirs::vfs::read(&a.1).ok() == sysdirs::vfs::read(&b.1).ok());
     out
 }
 
@@ -442,16 +434,16 @@ pub enum Added {
 /// The source is only read. A file with the same content already there is reported, not copied again; a different
 /// file of the same name gets a free name (" 2", " 3" …). Err: why the file is not usable.
 pub fn add_own(src: &Path) -> Result<Added, String> {
-    let bytes = std::fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    let bytes = sysdirs::vfs::read(src).map_err(|e| format!("{}: {e}", src.display()))?;
     let pr = Profile::parse(&bytes).ok_or_else(|| "not a readable camera profile (DCP)".to_string())?;
     if pr.camera.trim().is_empty() {
         return Err("camera profile without camera model".into());
     }
     let dir = own_dir().ok_or("no data folder")?;
-    if let Some(same) = own_profiles().into_iter().find(|o| std::fs::read(&o.path).ok().as_deref() == Some(bytes.as_slice())) {
+    if let Some(same) = own_profiles().into_iter().find(|o| sysdirs::vfs::read(&o.path).ok().as_deref() == Some(bytes.as_slice())) {
         return Ok(Added::Duplicate(same));
     }
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    sysdirs::vfs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let stem = src.file_stem().and_then(|s| s.to_str()).filter(|s| !s.trim().is_empty()).unwrap_or("profile");
     let mut target = dir.join(format!("{stem}.dcp"));
     let mut n = 2;
@@ -460,8 +452,8 @@ pub fn add_own(src: &Path) -> Result<Added, String> {
         n += 1;
     }
     let tmp = target.with_extension("dcp.part");
-    std::fs::write(&tmp, &bytes).and_then(|_| std::fs::rename(&tmp, &target)).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
+    sysdirs::vfs::write(&tmp, &bytes).and_then(|_| sysdirs::vfs::rename(&tmp, &target)).map_err(|e| {
+        let _ = sysdirs::vfs::remove_file(&tmp);
         e.to_string()
     })?;
     refresh();
@@ -795,26 +787,26 @@ mod tests {
     #[test]
     fn own_folder_add_list_duplicate() {
         // cargo test programs get their own temp data folder (sysdirs::test_program_dir); use a unique camera
-        let cam = format!("Synthetic Cam {}", std::process::id());
-        let dir = std::env::temp_dir().join(format!("graineo-dcp-src-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let cam = format!("Synthetic Cam {}", sysdirs::process::id());
+        let dir = sysdirs::temp_dir().join(format!("graineo-dcp-src-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let src = dir.join("My Profile.dcp");
-        std::fs::write(&src, synthetic(&cam, "Mine", 3.0)).unwrap();
+        sysdirs::vfs::write(&src, synthetic(&cam, "Mine", 3.0)).unwrap();
         let Added::New(a) = add_own(&src).unwrap() else { panic!("expected new") };
         assert!(is_own(&a.path));
         assert_eq!(a.camera, cam);
         assert!(matches!(add_own(&src).unwrap(), Added::Duplicate(_)));
         // same name, other content: a free name
-        std::fs::write(&src, synthetic(&cam, "Mine 2", 4.0)).unwrap();
+        sysdirs::vfs::write(&src, synthetic(&cam, "Mine 2", 4.0)).unwrap();
         let Added::New(b) = add_own(&src).unwrap() else { panic!("expected new") };
         assert_ne!(a.path, b.path);
         assert_eq!(installed_for(&cam).len(), 2);
         assert!(own_profiles().iter().any(|o| o.name == "Mine"));
         let bad = dir.join("bad.dcp");
-        std::fs::write(&bad, b"nope").unwrap();
+        sysdirs::vfs::write(&bad, b"nope").unwrap();
         assert!(add_own(&bad).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_file(&a.path);
-        let _ = std::fs::remove_file(&b.path);
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
+        let _ = sysdirs::vfs::remove_file(&a.path);
+        let _ = sysdirs::vfs::remove_file(&b.path);
     }
 }

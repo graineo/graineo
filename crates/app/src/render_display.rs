@@ -1,101 +1,53 @@
-//! Everything the window derives from a finished 8-bit render of the open photo, prepared on the worker that
-//! rendered it: the RGBA image for the texture, the clipping mask (J), the pixels the photo shows through its frame
-//! (histogram, scopes, probes), the histogram and the small live thumbnail. The UI thread only uploads textures
-//! (`App::apply_rendered`); before, these steps took 28–40 ms of it per slider step.
+//! Pictures of the engine (`engine::pixels::Pixels`, also the parts of `engine::display_render::DisplayRender`) as
+//! texture images of the interface.
 
-use std::sync::Arc;
-
-use develop::geometry::Frame;
-use egui::{Color32, ColorImage};
-
-use crate::photo_point::ShownPixels;
-
-/// Edge of the live thumbnail shown in the grid and filmstrip while a slider is dragged (`App::live_thumb`).
-pub const LIVE_THUMB_EDGE: usize = 512;
-
-/// A render of the open photo, ready for the display.
-pub struct DisplayRender {
-    pub width: usize,
-    pub height: usize,
-    /// the render itself (8-bit RGB of the whole unturned frame), shared with ⌘C, the floating grounds and the scopes
-    pub rgb: Arc<Vec<u8>>,
-    /// the RGBA image of the photo texture
-    pub image: ColorImage,
-    /// clipping mask: blown highlights red, crushed shadows blue
-    pub clip: ColorImage,
-    /// what the photo shows: upright, straightened, cropped
-    pub shown: ShownPixels,
-    /// histogram per channel of `shown`
-    pub hist: [Vec<u32>; 3],
-    /// the live thumbnail through the frame, only for a render asked for while a slider is dragged (otherwise the
-    /// thumbnail is reduced from the render in the background, `App::thumb_from_render`)
-    pub thumb: Option<ColorImage>,
+/// A picture of the engine as a texture image (`Color32` is premultiplied RGBA like `Pixels`; one plain copy of the
+/// bytes, since `Color32` is aligned to 4).
+pub fn color_image(p: engine::pixels::Pixels) -> egui::ColorImage {
+    let size = p.size;
+    egui::ColorImage { size, source_size: egui::vec2(size[0] as f32, size[1] as f32), pixels: bytemuck::pod_collect_to_vec(&p.rgba) }
 }
 
-impl DisplayRender {
-    /// Prepares a render of `width` × `height` taken through `frame` (on the worker, never on the UI thread) with the
-    /// picture of a slider dragged with ⌥ in effect for its settings (`reveal`, [`develop::reveal::effective`]); `live_thumb`: with the live thumbnail. A slider dragged with ⌥ whose picture is
-    /// a mapping of the finished pixels ([`develop::reveal::display_rgb8`]) changes the photo texture only: histogram,
-    /// scopes and the clipping mask keep the real picture.
-    pub fn build(rgb: Vec<u8>, width: usize, height: usize, frame: &Frame, live_thumb: bool, reveal: develop::reveal::Reveal) -> Self {
-        let rgb = Arc::new(rgb);
-        // independent of each other, so side by side: each takes 2–10 ms on a preview, one after the other they added
-        // 17–26 ms between a slider step and the picture (side by side 11–16 ms)
-        let ((shown, hist), (clip, (image, thumb))) = rayon::join(
-            || {
-                let shown = ShownPixels::of(rgb.clone(), width, height, frame);
-                let hist = crate::shown_histogram(&shown);
-                (shown, hist)
-            },
-            || {
-                rayon::join(
-                    || clipping_mask(&rgb, width, height),
-                    || rayon::join(|| ColorImage::from_rgb([width, height], develop::reveal::display_rgb8(reveal, &rgb).as_deref().unwrap_or(&rgb)), || live_thumb.then(|| crate::frame_thumb(&rgb, width, height, frame, LIVE_THUMB_EDGE))),
-                )
-            },
-        );
-        DisplayRender { width, height, rgb, image, clip, shown, hist, thumb }
-    }
-}
-
-/// Clipping mask as in common photo apps (J): blown highlights red, crushed shadows blue.
-pub fn clipping_mask(rgb: &[u8], width: usize, height: usize) -> ColorImage {
-    let pixels = rgb
-        .chunks_exact(3)
-        .map(|p| {
-            if p.iter().any(|&v| v >= 254) {
-                Color32::from_rgb(255, 40, 40)
-            } else if p.iter().all(|&v| v <= 1) {
-                Color32::from_rgb(40, 90, 255)
-            } else {
-                Color32::TRANSPARENT
-            }
-        })
-        .collect();
-    ColorImage { size: [width, height], source_size: egui::vec2(width as f32, height as f32), pixels }
+/// As [`color_image`] for a borrowed picture.
+pub fn pixels_image(p: &engine::pixels::Pixels) -> egui::ColorImage {
+    color_image(p.clone())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod pixels_tests {
+    use engine::pixels::Pixels;
 
+    /// Through `Pixels` (and serde) a picture gives the same `ColorImage` as built directly.
     #[test]
-    fn prepared_render_matches_the_direct_steps() {
-        let (w, h) = (37, 23);
-        let rgb: Vec<u8> = (0..w * h * 3).map(|i| ((i * 7919) % 256) as u8).collect();
-        let frame = Frame::from_settings(&develop::Settings::default(), w, h, 1);
-        let d = DisplayRender::build(rgb.clone(), w, h, &frame, true, develop::reveal::Reveal::Off);
-        assert_eq!(d.image.pixels, ColorImage::from_rgb([w, h], &rgb).pixels);
-        assert_eq!(d.clip.pixels.iter().filter(|c| **c == Color32::from_rgb(255, 40, 40)).count(), rgb.chunks_exact(3).filter(|p| p.iter().any(|&v| v >= 254)).count());
-        assert_eq!(d.hist[1].iter().sum::<u32>() as usize, w * h);
-        assert_eq!(*d.rgb, rgb);
-        assert!(d.thumb.is_some());
-        assert!(DisplayRender::build(rgb.clone(), w, h, &frame, false, develop::reveal::Reveal::Off).thumb.is_none());
-        // ⌥ on exposure: the texture shows the clipped pixels only, histogram and mask stay those of the photo
-        let r = DisplayRender::build(rgb.clone(), w, h, &frame, false, develop::reveal::Reveal::HighlightClip);
-        assert_eq!(r.hist, d.hist);
-        assert_eq!(r.clip.pixels, d.clip.pixels);
-        assert!(r.image.pixels.iter().all(|c| [c.r(), c.g(), c.b()].iter().all(|&v| v == 0 || v == 255)));
-        assert_ne!(r.image.pixels, d.image.pixels);
+    fn same_color_image_as_built_directly() {
+        let rgb: Vec<u8> = (0..5 * 3 * 3).map(|i| (i * 17 % 256) as u8).collect();
+        let p = Pixels::from_rgb([5, 3], &rgb);
+        let p: Pixels = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(super::pixels_image(&p), egui::ColorImage::from_rgb([5, 3], &rgb));
+        let colors = [egui::Color32::TRANSPARENT, egui::Color32::from_rgba_unmultiplied(200, 100, 50, 200)];
+        let img = egui::ColorImage { size: [2, 1], source_size: egui::vec2(2.0, 1.0), pixels: colors.to_vec() };
+        let p = Pixels { size: [2, 1], rgba: colors.iter().flat_map(|c| c.to_array()).collect() };
+        assert_eq!(super::pixels_image(&p), img);
+    }
+
+    /// The display render's pictures give the textures the window built before (opaque RGB, clipping colours).
+    #[test]
+    fn display_render_pictures_as_textures() {
+        let (w, h) = (6, 2);
+        let rgb: Vec<u8> = (0..w * h * 3).map(|i| [0u8, 255, 128, 1][i % 4]).collect();
+        let frame = develop::geometry::Frame::from_settings(&develop::Settings::default(), w, h, 1);
+        let d = engine::display_render::DisplayRender::build(rgb.clone(), w, h, &frame, true, develop::reveal::Reveal::Off);
+        assert_eq!(super::color_image(d.image), egui::ColorImage::from_rgb([w, h], &rgb));
+        let clip = super::color_image(d.clip);
+        for (p, c) in rgb.chunks_exact(3).zip(&clip.pixels) {
+            let want = if p.iter().any(|&v| v >= 254) {
+                egui::Color32::from_rgb(255, 40, 40)
+            } else if p.iter().all(|&v| v <= 1) {
+                egui::Color32::from_rgb(40, 90, 255)
+            } else {
+                egui::Color32::TRANSPARENT
+            };
+            assert_eq!(*c, want);
+        }
     }
 }

@@ -138,17 +138,17 @@ pub(super) struct SeriesView {
     /// [`crate::series_job::rows_generation`] the rows were last read for
     rows_seen: u64,
     /// test aid `GRAINEO_SERIES_TEST="compare=…"`: photos to compare and since when it waits
-    test_compare: Option<(std::time::Instant, Vec<i64>)>,
+    test_compare: Option<(sysdirs::clock::Instant, Vec<i64>)>,
     /// test aid `GRAINEO_SERIES_TEST="expand@<s>;accept@<s>;acceptgo@<s>"`: steps due at these seconds after the
     /// stacks came (open the first series shown, ask "Alle ungesichteten übernehmen …", take over without asking)
-    test_steps: Vec<(std::time::Instant, String)>,
+    test_steps: Vec<(sysdirs::clock::Instant, String)>,
     /// stack (id) opened by ⌥←/→ only in memory: it closes again as soon as the active photo leaves it
     pub(super) peek: Option<i64>,
     /// ⌥←/→ went into this stack (id): after the next filtering its first (forward) or last member becomes active;
     /// `from`: the step started on this tile (the cover) – then its neighbour in file order becomes active
     pub(super) enter: Option<Enter>,
     /// a stack was opened or closed: the filmstrip keeps the stack where it stands (taken by the app)
-    pub(super) strip_keep: Option<std::time::Instant>,
+    pub(super) strip_keep: Option<sysdirs::clock::Instant>,
 }
 
 /// An open / closed state written in the background ([`SeriesView::pending`]).
@@ -376,7 +376,7 @@ impl LibraryView {
         if rows != self.series.rows_seen {
             self.series.rows_seen = rows;
             if self.db.is_some() {
-                crate::log("library: reload after the series job read shooting data");
+                engine::log("library: reload after the series job read shooting data");
                 self.reload();
             }
         }
@@ -422,7 +422,7 @@ impl LibraryView {
         self.series.seen = Some(g);
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = self.quick_ctx.clone();
-        let started = std::thread::Builder::new()
+        let started = sysdirs::thread::Builder::new()
             .name("serien-laden".into())
             .spawn(move || {
                 let v = Db::read_only(&path).map_err(|e| e.to_string()).and_then(|db| ser::load(&db.conn));
@@ -430,7 +430,7 @@ impl LibraryView {
                     Ok(v) => {
                         let _ = tx.send(v);
                     }
-                    Err(e) => crate::log(&format!("series: loading failed: {e}")),
+                    Err(e) => engine::log(&format!("series: loading failed: {e}")),
                 }
                 if let Some(c) = ctx {
                     c.request_repaint();
@@ -762,7 +762,7 @@ impl LibraryView {
         // an earlier peek of another stack is closed by `series_peek_check` (the active photo left it)
         self.series.peek = Some(id);
         self.series.enter = Some(Enter { stack: id, forward, from: own.then_some(image) });
-        self.series.strip_keep = Some(std::time::Instant::now());
+        self.series.strip_keep = Some(sysdirs::clock::Instant::now());
         self.refilter = true;
         true
     }
@@ -780,7 +780,7 @@ impl LibraryView {
         self.series.peek = None;
         if let Some(s) = self.series.stacks.iter_mut().find(|s| s.id == id) {
             s.collapsed = true;
-            self.series.strip_keep = Some(std::time::Instant::now());
+            self.series.strip_keep = Some(sysdirs::clock::Instant::now());
             self.refilter = true;
         }
     }
@@ -994,7 +994,7 @@ impl LibraryView {
     pub(super) fn series_toggle_all(&mut self) {
         let collapse = self.series_all() == SeriesAll::Collapse;
         self.series.peek = None;
-        self.series.strip_keep = Some(std::time::Instant::now());
+        self.series.strip_keep = Some(sysdirs::clock::Instant::now());
         if self.source == Source::Series {
             // only this view's own state: the stacks it shows
             let shown: Vec<i64> = self.series.marks.values().map(|m| self.series.stacks[m.stack].id).collect();
@@ -1047,7 +1047,7 @@ impl LibraryView {
                 let now_collapsed = self.series.marks.values().any(|m| m.stack == k && m.collapsed);
                 // a stack opened by ⌥←/→ becomes an ordinary one (its state is written now)
                 self.series.peek = None;
-                self.series.strip_keep = Some(std::time::Instant::now());
+                self.series.strip_keep = Some(sysdirs::clock::Instant::now());
                 let (id, c, top) = (self.series.stacks[k].id, !now_collapsed, self.series.stacks[k].top());
                 // collapsing: the tile left is the cover – it becomes the active photo, but only when the active photo
                 // was in this stack (QA 5: closing another series by its number made its cover active)
@@ -1289,22 +1289,6 @@ impl LibraryView {
         }
     }
 
-    /// Once ever (first start with the series detection): when it begins searching and there are no series yet, a
-    /// quiet line in the status bar says where they will appear. No dialog.
-    pub(super) fn series_first_hint(&mut self, actions: &mut Vec<Action>) {
-        const KEY: &str = "seriesSearchHintShown";
-        static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if DONE.load(std::sync::atomic::Ordering::Relaxed) || !self.series.stacks.is_empty() || crate::series_job::progress().0 == crate::series_job::Phase::Idle {
-            return;
-        }
-        DONE.store(true, std::sync::atomic::Ordering::Relaxed);
-        if library::settings::value(KEY).as_bool().unwrap_or(false) {
-            return;
-        }
-        library::settings::set(KEY, serde_json::json!(true));
-        actions.push(Action::Status(crate::tr("Serien werden gesucht … sie erscheinen links unter „Serien“").into()));
-    }
-
     /// Middle of the grid for the source "Serien" while there are none: the state of the detection and the ways in.
     pub(super) fn series_empty(&mut self, ui: &mut egui::Ui) {
         let now = crate::series_job::row_state();
@@ -1372,10 +1356,10 @@ impl LibraryView {
     /// Test aid `GRAINEO_SERIES_TEST` (only with `GRAINEO_DATA_DIR`), once the stacks are there:
     /// `collapse` / `expand` (all stacks collapsed / expanded), `source` (source "Serien"), `review[:light|:duel]` (review of the first series).
     fn series_test(&mut self) {
-        if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
             return;
         }
-        let Ok(spec) = crate::env::var("GRAINEO_SERIES_TEST") else { return };
+        let Ok(spec) = engine::env::var("GRAINEO_SERIES_TEST") else { return };
         for part in spec.split(';') {
             match part.trim() {
                 // stored like a click (a reload keeps it)
@@ -1398,12 +1382,12 @@ impl LibraryView {
                 // (the start restores the last active photo meanwhile)
                 p if ["expand@", "accept@", "acceptgo@", "best@", "finish@"].iter().any(|k| p.starts_with(k)) => {
                     if let Some((step, s)) = p.split_once('@').and_then(|(a, b)| Some((a.to_string(), b.parse::<f64>().ok()?))) {
-                        self.series.test_steps.push((std::time::Instant::now() + std::time::Duration::from_secs_f64(s), step));
+                        self.series.test_steps.push((sysdirs::clock::Instant::now() + std::time::Duration::from_secs_f64(s), step));
                     }
                 }
                 p if p.starts_with("compare=") => {
                     let ids: Vec<i64> = p["compare=".len()..].split('+').filter_map(|t| t.trim().parse().ok()).collect();
-                    self.series.test_compare = Some((std::time::Instant::now(), ids));
+                    self.series.test_compare = Some((sysdirs::clock::Instant::now(), ids));
                 }
                 _ => {}
             }
@@ -1417,21 +1401,21 @@ impl LibraryView {
     /// load, also while there are no series yet (the user watching the search: measurements of its priority).
     fn series_test_view(&mut self) {
         static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if DONE.load(std::sync::atomic::Ordering::Relaxed) || self.first_loading() || self.rows.is_empty() || crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+        if DONE.load(std::sync::atomic::Ordering::Relaxed) || self.first_loading() || self.rows.is_empty() || engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
             return;
         }
         DONE.store(true, std::sync::atomic::Ordering::Relaxed);
-        if crate::env::var("GRAINEO_SERIES_TEST").is_ok_and(|v| v.split(';').any(|p| p.trim() == "view")) {
+        if engine::env::var("GRAINEO_SERIES_TEST").is_ok_and(|v| v.split(';').any(|p| p.trim() == "view")) {
             self.enter_special_source();
             self.source = Source::Series;
             self.refilter = true;
-            crate::log("series test: view \"Serien\" opened");
+            engine::log("series test: view \"Serien\" opened");
         }
     }
 
     /// Due steps of the test aid (see [`SeriesView::test_steps`]); they act as the button or the number would.
     fn series_test_steps(&mut self) {
-        let now = std::time::Instant::now();
+        let now = sysdirs::clock::Instant::now();
         let due: Vec<String> = self.series.test_steps.iter().filter(|(t, _)| *t <= now).map(|(_, s)| s.clone()).collect();
         if due.is_empty() {
             return;
@@ -1445,18 +1429,18 @@ impl LibraryView {
                         self.active = Some(b);
                         self.series_command(StackCmd::Toggle, b, &mut Vec::new());
                         let ids: Vec<i64> = self.series.stacks.iter().map(|s| s.id).collect();
-                        crate::log(&format!("series test: expanded the series of {b} (open {:?}, stacks {ids:?})", self.series.view_open));
+                        engine::log(&format!("series test: expanded the series of {b} (open {:?}, stacks {ids:?})", self.series.view_open));
                         self.series.test_steps.push((now + std::time::Duration::from_secs(3), "report".into()));
                     }
                 }
                 "report" => {
                     let ids: Vec<i64> = self.series.stacks.iter().map(|s| s.id).collect();
                     let open = self.series.marks.values().filter(|m| !m.collapsed).count();
-                    crate::log(&format!("series test: open {:?}, stacks {ids:?}, {open} open tiles, source {:?}", self.series.view_open, self.source == Source::Series));
+                    engine::log(&format!("series test: open {:?}, stacks {ids:?}, {open} open tiles, source {:?}", self.series.view_open, self.source == Source::Series));
                 }
                 "accept" => {
                     self.series_accept_request(&mut Vec::new());
-                    crate::log("series test: asked to accept the open series");
+                    engine::log("series test: asked to accept the open series");
                 }
                 // in the comparison: "best" chooses its last photo as ↩ would, "finish" is ⌘↩ (the button "Weiter");
                 // the series' cover and state are logged 3 s later
@@ -1467,7 +1451,7 @@ impl LibraryView {
                         "best" => c.pending.extend(last.map(crate::photo_compare::Cmd::Best)),
                         _ => c.pending.push(crate::photo_compare::Cmd::Finish),
                     }
-                    crate::log(&format!("series test: {step} in the comparison of stack {id:?} (last photo {last:?}, suggestion {suggestion:?})"));
+                    engine::log(&format!("series test: {step} in the comparison of stack {id:?} (last photo {last:?}, suggestion {suggestion:?})"));
                     if let Some(id) = id {
                         self.series.test_steps.push((now + std::time::Duration::from_secs(3), format!("cover:{id}")));
                     }
@@ -1475,11 +1459,11 @@ impl LibraryView {
                 p if p.starts_with("cover:") => {
                     let id: i64 = p["cover:".len()..].parse().unwrap_or(0);
                     let s = self.series.stacks.iter().find(|s| s.id == id);
-                    crate::log(&format!("series test: stack {id} cover {:?} by user {:?} reviewed {:?}", s.map(|s| s.top()), s.map(|s| s.cover_by_user), s.map(|s| s.reviewed.is_some())));
+                    engine::log(&format!("series test: stack {id} cover {:?} by user {:?} reviewed {:?}", s.map(|s| s.top()), s.map(|s| s.cover_by_user), s.map(|s| s.reviewed.is_some())));
                 }
                 _ => {
                     let ids: Vec<i64> = self.open_series_shown().into_iter().map(|k| self.series.stacks[k].id).collect();
-                    crate::log(&format!("series test: accepting {} open series", ids.len()));
+                    engine::log(&format!("series test: accepting {} open series", ids.len()));
                     self.series.accept_ask = None;
                     self.series_accept(ids);
                 }
@@ -2543,9 +2527,9 @@ mod tests {
 
     #[test]
     fn menu_commands_without_series() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let dir = std::env::temp_dir().join(format!("graineo-series-menu-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let dir = sysdirs::temp_dir().join(format!("graineo-series-menu-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         for i in 0..3 {
             image::RgbImage::from_pixel(24, 16, image::Rgb([60, 100, 80])).save(dir.join(format!("image-{i}.png"))).unwrap();
         }
@@ -2568,6 +2552,6 @@ mod tests {
         let a = library.stack_menu_command(StackMenu::Review);
         assert!(status(&a).is_none(), "{:?}", status(&a));
         assert_eq!(library.take_compare_request(), Some(super::CompareRequest::default()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
     }
 }

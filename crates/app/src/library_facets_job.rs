@@ -64,13 +64,13 @@ pub fn read_assignments(db: &Db) -> HashMap<i64, Vec<i64>> {
 }
 
 /// Priority of the build thread: someone waits for it, or it runs ahead of time.
-fn priority(urgent: bool) -> library::platform::Priority {
+fn priority(urgent: bool) -> pools::platform::Priority {
     // not BACKGROUND: a thread at the very back starves behind the preview work of a freshly opened library (3.8 s
     // for ~100 ms of computing); UTILITY still keeps clear of the UI thread
     if urgent {
-        library::platform::Priority::UserInitiated
+        pools::platform::Priority::UserInitiated
     } else {
-        library::platform::Priority::Utility
+        pools::platform::Priority::Utility
     }
 }
 
@@ -83,22 +83,22 @@ impl FacetsJob {
         let previous_fingerprint = previous.as_ref().map(|f| f.fingerprint);
         let urgent = Arc::new(AtomicBool::new(urgent));
         let hurry = urgent.clone();
-        std::thread::Builder::new()
+        sysdirs::thread::Builder::new()
             .name("filter-spalten".into())
             .spawn(move || {
                 let mut raised = hurry.load(Ordering::Relaxed);
-                library::platform::set_priority(priority(raised));
+                pools::platform::set_priority(priority(raised));
                 // between the phases: the panel was opened meanwhile
                 let mut check = || {
                     if !raised && hurry.load(Ordering::Relaxed) {
                         raised = true;
-                        library::platform::set_priority(priority(true));
+                        pools::platform::set_priority(priority(true));
                     }
                 };
-                let t = std::time::Instant::now();
+                let t = sysdirs::clock::Instant::now();
                 // test aid: makes the loading state of the filter bar visible (screenshots)
-                if let Some(ms) = crate::env::var("GRAINEO_FACETS_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
-                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                if let Some(ms) = engine::env::var("GRAINEO_FACETS_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+                    sysdirs::thread::sleep(std::time::Duration::from_millis(ms));
                 }
                 check();
                 let assignments = match source {
@@ -108,17 +108,17 @@ impl FacetsJob {
                 };
                 let reading = t.elapsed().as_secs_f64() * 1000.0;
                 check();
-                let t_check = std::time::Instant::now();
+                let t_check = sysdirs::clock::Instant::now();
                 let fingerprint = inputs_fingerprint(&rows, &keywords, &assignments);
                 let checking = t_check.elapsed().as_secs_f64() * 1000.0;
                 let outcome = if previous_fingerprint == Some(fingerprint) {
-                    crate::log(&format!("library: column filters unchanged, kept ({:.0} ms: reading {reading:.0}, check {checking:.0}; {} photos)", t.elapsed().as_secs_f64() * 1000.0, rows.len()));
+                    engine::log(&format!("library: column filters unchanged, kept ({:.0} ms: reading {reading:.0}, check {checking:.0}; {} photos)", t.elapsed().as_secs_f64() * 1000.0, rows.len()));
                     Outcome::Unchanged
                 } else {
                     check();
                     let (mut built, p) = Facets::build_timed(&rows, &keywords, &assignments);
                     built.fingerprint = fingerprint;
-                    crate::log(&format!(
+                    engine::log(&format!(
                         "library: column filters built in {:.0} ms (reading {reading:.0}, check {checking:.0}, rows {:.0}, keywords {:.0}, numbers {:.0}; {} photos, priority {})",
                         t.elapsed().as_secs_f64() * 1000.0,
                         p.rows,
@@ -164,12 +164,12 @@ mod tests {
     use super::*;
 
     fn wait(job: &mut FacetsJob) -> Option<Box<Facets>> {
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         while t.elapsed().as_secs() < 20 {
             match job.poll() {
                 Poll::Ready(f) => return Some(f),
                 Poll::Lost | Poll::Unchanged => return None,
-                Poll::Pending => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Poll::Pending => sysdirs::thread::sleep(std::time::Duration::from_millis(5)),
             }
         }
         None
@@ -178,7 +178,7 @@ mod tests {
     #[test]
     fn job_builds_in_background_and_restores_the_selection() {
         let rows = Arc::new(crate::library_filter::tests::test_rows(2000));
-        let started = std::time::Instant::now();
+        let started = sysdirs::clock::Instant::now();
         let mut job = FacetsJob::start(rows.clone(), Vec::new(), Assignments::Known(HashMap::new()), (vec![(0, "Canon".to_string())], Vec::new()), None, false, None).expect("thread");
         // starting returns at once (the build is not done in the caller)
         assert!(started.elapsed().as_millis() < 500);
@@ -195,8 +195,8 @@ mod tests {
 
     #[test]
     fn job_reads_assignments_from_the_database() {
-        let dir = std::env::temp_dir().join(format!("graineo-facets-job-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-facets-job-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let path = dir.join("library.sqlite");
         let db = Db::open(&path).unwrap();
         db.conn.execute("PRAGMA foreign_keys = OFF", []).ok();
@@ -208,17 +208,17 @@ mod tests {
         let mut job = FacetsJob::start(Arc::new(Vec::new()), Vec::new(), Assignments::FromDb(path), Default::default(), None, false, None).expect("thread");
         assert!(!job.selection_active());
         assert!(wait(&mut job).is_some());
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
     }
 
     fn result(job: &mut FacetsJob) -> Option<Option<Box<Facets>>> {
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         while t.elapsed().as_secs() < 20 {
             match job.poll() {
                 Poll::Ready(f) => return Some(Some(f)),
                 Poll::Unchanged => return Some(None),
                 Poll::Lost => return None,
-                Poll::Pending => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Poll::Pending => sysdirs::thread::sleep(std::time::Duration::from_millis(5)),
             }
         }
         None

@@ -59,16 +59,16 @@ pub fn write(path: &Path, m: &Merged) -> std::io::Result<()> {
     }
     let tmp = tmp_path(path);
     let done = (|| {
-        let f = std::fs::File::create(&tmp)?;
+        let f = sysdirs::vfs::File::create(&tmp)?;
         let mut f = std::io::BufWriter::new(f);
         f.write_all(&head)?;
         let mut z = ZlibEncoder::new(f, Compression::fast());
         z.write_all(&planes)?;
         z.finish()?.flush()?;
-        std::fs::rename(&tmp, path)
+        sysdirs::vfs::rename(&tmp, path)
     })();
     if done.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = sysdirs::vfs::remove_file(&tmp);
     }
     done
 }
@@ -82,7 +82,7 @@ fn tmp_path(path: &Path) -> std::path::PathBuf {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut name = path.file_stem().unwrap_or_default().to_os_string();
-    name.push(format!(".{}-{n}.{TMP_EXTENSION}", std::process::id()));
+    name.push(format!(".{}-{n}.{TMP_EXTENSION}", sysdirs::process::id()));
     path.with_file_name(name)
 }
 
@@ -93,8 +93,8 @@ pub const STALE_TMP_AGE: std::time::Duration = std::time::Duration::from_secs(60
 /// Remove the temporary files of [`write`] in `dir` that were last written more than `older_than` ago. Returns the
 /// bytes freed.
 pub fn remove_stale_tmp(dir: &Path, older_than: std::time::Duration) -> u64 {
-    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
-    let now = std::time::SystemTime::now();
+    let Ok(rd) = sysdirs::vfs::read_dir(dir) else { return 0 };
+    let now = sysdirs::clock::now();
     let mut freed = 0;
     for e in rd.flatten() {
         let path = e.path();
@@ -104,7 +104,7 @@ pub fn remove_stale_tmp(dir: &Path, older_than: std::time::Duration) -> u64 {
         let Ok(m) = e.metadata() else { continue };
         // a time that cannot be read, or one in the future, never counts as old
         let stale = m.is_file() && m.modified().ok().and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age > older_than);
-        if stale && std::fs::remove_file(&path).is_ok() {
+        if stale && sysdirs::vfs::remove_file(&path).is_ok() {
             freed += m.len();
         }
     }
@@ -114,7 +114,7 @@ pub fn remove_stale_tmp(dir: &Path, older_than: std::time::Duration) -> u64 {
 /// Read a result written by [`write`].
 pub fn read(path: &Path) -> std::io::Result<Merged> {
     let bad = |s: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, s.to_string());
-    let mut f = std::io::BufReader::new(std::fs::File::open(path)?);
+    let mut f = std::io::BufReader::new(sysdirs::vfs::File::open(path)?);
     let mut head = [0u8; 8 + 8 + 24];
     f.read_exact(&mut head)?;
     if &head[..8] != MAGIC {

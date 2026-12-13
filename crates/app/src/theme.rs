@@ -54,7 +54,7 @@ fn file() -> Option<std::path::PathBuf> {
 /// Load the saved appearance (at startup). Default: Dark. `GRAINEO_THEME=dark|medium|light|system`
 /// overrides it for test runs (screenshots) without saving.
 pub fn load(ctx: &egui::Context) {
-    let saved = std::env::var("GRAINEO_THEME").ok().or_else(|| file().and_then(|p| std::fs::read_to_string(p).ok()));
+    let saved = std::env::var("GRAINEO_THEME").ok().or_else(|| file().and_then(|p| sysdirs::vfs::read_to_string(p).ok()));
     let a = saved.as_deref().map(str::trim).and_then(Appearance::from_key).unwrap_or(Appearance::Dark);
     set(ctx, a);
 }
@@ -83,7 +83,7 @@ pub fn choose(ctx: &egui::Context, a: Appearance) {
     }
     set(ctx, a);
     if let Some(p) = file() {
-        let _ = std::fs::write(p, format!("{}\n", a.key()));
+        let _ = sysdirs::vfs::write(p, format!("{}\n", a.key()));
     }
 }
 

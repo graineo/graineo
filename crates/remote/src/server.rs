@@ -189,7 +189,7 @@ pub(crate) fn start(opts: Options, hooks: Arc<dyn Hooks>, stop: Arc<AtomicBool>)
                 while !s.load(Ordering::SeqCst) {
                     match srv.recv_timeout(Duration::from_millis(500)) {
                         Ok(Some(rq)) => {
-                            library::platform::set_priority(library::platform::Priority::Utility);
+                            pools::platform::set_priority(pools::platform::Priority::Utility);
                             handle(&st, rq);
                         }
                         Ok(None) => {}
@@ -758,7 +758,7 @@ fn after_save(st: &State, mut job: AfterSave) {
         let (tx, rx) = std::sync::mpsc::sync_channel::<AfterSave>(QUEUE);
         let hooks = st.hooks.clone();
         let spawned = std::thread::Builder::new().name("remote-after-save".into()).spawn(move || {
-            library::platform::background_priority();
+            pools::platform::background_priority();
             while let Ok(j) = rx.recv() {
                 let preview = hooks.render(&j.path, &j.settings, 1280).ok().map(Arc::new);
                 hooks.changed(Change::Develop { image: j.image, file: j.file, copy: j.copy, preview });

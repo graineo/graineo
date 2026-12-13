@@ -82,7 +82,7 @@ pub fn cycle(ctx: &egui::Context, index: usize) {
     let prop = next(m.as_ref().filter(|m| m.index == index).map(|m| m.prop));
     *m = prop.map(|prop| Mode { index, pass: ctx.cumulative_pass_nr(), prop, gestures: Gestures::default() });
     drop(m);
-    crate::log(&format!("colour photo mode {}", prop.map_or("off".to_string(), |p| PROPS[p].to_string())));
+    engine::log(&format!("colour photo mode {}", prop.map_or("off".to_string(), |p| PROPS[p].to_string())));
     if prop.is_some() {
         crate::photo_modes::activated(crate::photo_modes::Mode::Colour);
     }
@@ -98,7 +98,7 @@ pub fn end_quiet() -> bool {
 pub fn end() -> bool {
     let was = mode().take().is_some();
     if was {
-        crate::log("colour photo mode off (Esc)");
+        engine::log("colour photo mode off (Esc)");
     }
     was
 }
@@ -180,7 +180,7 @@ pub fn photo_mode(ui: &egui::Ui, resp: &egui::Response, painter: &egui::Painter,
     let Some(m) = guard.as_mut() else { return };
     if !alive || m.index != index || ctx.cumulative_pass_nr().saturating_sub(m.pass) > 2 {
         *guard = None;
-        crate::log("colour photo mode off (view or photo changed)");
+        engine::log("colour photo mode off (view or photo changed)");
         return;
     }
     m.pass = ctx.cumulative_pass_nr();
@@ -190,7 +190,7 @@ pub fn photo_mode(ui: &egui::Ui, resp: &egui::Response, painter: &egui::Painter,
         let (w, h, px) = crate::photo_copy::view_of(view.0, view.1)?;
         mean_colour(w, h, &px, u, v)
     });
-    let hue = colour.map(color_band::hue_chroma).filter(|(_, c)| *c >= MIN_CHROMA).map(|(h, _)| h);
+    let hue = colour.map(engine::hue_hist::hue_chroma).filter(|(_, c)| *c >= MIN_CHROMA).map(|(h, _)| h);
     let smooth = develop::process::smooth_mixer(s);
     let under = hue.map(|h| affected(h, &s.hsl_width, smooth));
     let prop = m.prop;
@@ -309,7 +309,7 @@ mod tests {
             assert_eq!(color_band::NAMES[affected(125.0, &w, smooth)], "Grün");
         }
         // an orange pixel of a photo
-        let (h, c) = color_band::hue_chroma([220, 120, 40]);
+        let (h, c) = engine::hue_hist::hue_chroma([220, 120, 40]);
         assert!(c > MIN_CHROMA);
         assert_eq!(color_band::NAMES[affected(h, &w, true)], "Orange");
     }

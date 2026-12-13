@@ -510,7 +510,7 @@ mod tests {
     fn parallel_cold_apply_never_deadlocks() {
         use rayon::prelude::*;
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        sysdirs::thread::spawn(move || {
             for k in 0..3 {
                 let mut s = Settings::default();
                 s.grade_shadows = [200.0 + k as f32, 0.6];
@@ -560,7 +560,7 @@ mod tests {
         s.grade_midtones = [40.0, 0.3];
         s.grade_highlights = [45.0, 0.4];
         let g = Grade::new(&s).unwrap();
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let mut acc = 0.0;
         for i in 0..1_000_000 {
             let v = (i % 997) as f32 / 997.0;
@@ -568,7 +568,7 @@ mod tests {
         }
         eprintln!("grade pixel: {:.1} ns ({acc})", t.elapsed().as_nanos() as f64 / 1e6);
         let _ = g.apply([0.5; 3]);
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         for i in 0..1_000_000 {
             let v = (i % 997) as f32 / 997.0;
             acc += g.apply([v, v * 0.8, 1.0 - v])[0];

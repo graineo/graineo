@@ -65,7 +65,7 @@ fn color_mode(name: Option<&str>) -> Option<ColorMode> {
 
 /// The file with its camera data (directory, embedded JPEG, properties, CAMF), without the RAW section.
 fn open_meta(path: &Path) -> Result<Reader, String> {
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let mut r = Reader::open(path).map_err(|e| e.to_string())?;
     let t_open = t.elapsed();
     // The embedded JPEG provides the EXIF colour space, by which the source matrix is chosen (as in SPP).
@@ -82,7 +82,7 @@ fn open_meta(path: &Path) -> Result<Reader, String> {
 /// The file with its camera data and the decoded RAW section (developing with x3fuse-core's own output).
 fn open(path: &Path) -> Result<Reader, String> {
     let mut r = open_meta(path)?;
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     r.load_raw().map_err(|e| e.to_string())?;
     if std::env::var_os("X3F_SPP_TIMING").is_some() {
         eprintln!("SPP decode RAW: {:.0?}", t.elapsed());
@@ -264,6 +264,7 @@ pub fn window_possible(_path: &Path, key: &crate::SppKey) -> bool {
     !key.prepared
         && !key.mono
         && key.ai == 0
+        && key.wavelet.is_none()
         && key.lens.is_none()
         && !(key.highlight.on && !key.highlight.is_default())
         && std::env::var_os("GRAINEO_CHROMA_BM3D").is_none()
@@ -353,7 +354,7 @@ fn working_key_with(path: &Path, key: &crate::SppKey, test: Option<&str>, cancel
         let (a, b) = v.split_once(',').map_or((v.as_str(), ""), |(a, b)| (a, b));
         Some((a.parse::<f32>().ok()?, b == "y"))
     }) {
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let control = x3f_core::Control::new(cancel)
             .with_denoise_backend(if key.engine == SppEngine::Fast { x3f_core::DenoiseBackend::Auto } else { x3f_core::DenoiseBackend::Cpu });
         let info = x3f_core::chroma_bm3d_rgb(&mut data, w.width, w.height, strength, guided, control)
@@ -513,7 +514,7 @@ struct NoiseCacheOwner;
 
 impl pools::gpu_ledger::Evict for NoiseCacheOwner {
     fn resting(&self) -> Vec<pools::gpu_ledger::Resting> {
-        x3f_core::spp_gpu_cached().map(|(bytes, used)| vec![pools::gpu_ledger::Resting { id: 0, used, ahead: false, bytes, costly: false }]).unwrap_or_default()
+        x3f_core::spp_gpu_cached().map(|(bytes, used)| vec![pools::gpu_ledger::Resting { id: 0, used: sysdirs::clock::from_std(used), ahead: false, bytes, costly: false }]).unwrap_or_default()
     }
 
     fn evict(&self, _: u64) -> u64 {

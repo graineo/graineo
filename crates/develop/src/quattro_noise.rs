@@ -795,10 +795,10 @@ mod tests {
         for (w, h, level) in [(2712, 1808, 0), (1356, 904, 1)] {
             let pre = noisy(w, h, 5);
             let fraction = vec![0f32; w * h];
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let out = region_filter(&pre, &fraction, w, h, &MODEL, [1.2, 1.0, 0.9], &PARAMETER, 14336.0, level);
             let fast = t.elapsed();
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let sample = region_filter_exact(&pre[..w * 64], &fraction[..w * 64], w, 64, &MODEL, [1.2, 1.0, 0.9], &PARAMETER, 14336.0, level);
             let exact = t.elapsed().as_secs_f64() * h as f64 / 64.0;
             eprintln!("level {level}: {:.0} ms (single-thread exact form, extrapolated: {:.0} ms) {}", fast.as_secs_f64() * 1e3, exact * 1e3, out.len() + sample.len());

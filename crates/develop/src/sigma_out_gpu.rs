@@ -153,6 +153,28 @@ pub fn enabled() -> bool {
     pools::gpu_allowed() && !SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) && pools::exec::stage(pools::Stage::SigmaOut)
 }
 
+/// With `GRAINEO_GPU_TIMING=1`: why the output of this render stays on the processor although the card is allowed,
+/// once per change of the reason (`gpu timing: sigma output on the processor: <reason>`).
+pub(crate) fn note_processor(reason: &'static str) {
+    static LAST: std::sync::Mutex<&str> = std::sync::Mutex::new("");
+    if !pools::gpu_timing::enabled() {
+        return;
+    }
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if *last != reason {
+        *last = reason;
+        eprintln!("[{}] gpu timing: sigma output on the processor: {reason}", pools::gpu_timing::stamp());
+    }
+}
+
+/// Does the Merrill noise reduction leave its result on the card for this stage (`x3f_base::gpu_host::keep_result`)?
+/// Only with the measuring switch `GRAINEO_SIGMA_OUT_GPU=1`: by default (stage on the card since 1.9.3) the base is read
+/// back as before and its counts go up once and stay resident here, so no ring of whole-base results is kept on the
+/// card (unified memory on a 16 GB Mac; owner check `tests/gpu_memory_owner.rs`).
+pub(crate) fn keeps_base_on_card() -> bool {
+    enabled() && std::env::var("GRAINEO_SIGMA_OUT_GPU").as_deref() == Ok("1")
+}
+
 static SUSPENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Switches this stage alone to the processor (`true`) or back, at run time: measurements of the previous path
@@ -215,7 +237,7 @@ struct Entry {
     adopted: bool,
     buffer: wgpu::Buffer,
     bytes: u64,
-    used: std::time::Instant,
+    used: sysdirs::clock::Instant,
     /// last used by work ahead (a neighbour photo, `pools::card::ahead`)
     ahead: bool,
     /// its bytes in the memory book
@@ -305,7 +327,7 @@ fn resident_i16(dev: &GpuDevice, values: &[i16], keep: bool) -> Result<wgpu::Buf
 fn resident_words(dev: &GpuDevice, id: Identity, values: &[u32], pixels: usize, keep: bool) -> Result<wgpu::Buffer, GpuError> {
     let mut kept = RESIDENT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(e) = kept.iter_mut().find(|e| e.id == id) {
-        e.used = std::time::Instant::now();
+        e.used = sysdirs::clock::Instant::now();
         e.ahead = pools::card::ahead();
         return Ok(e.buffer.clone());
     }
@@ -321,7 +343,7 @@ fn resident_words(dev: &GpuDevice, id: Identity, values: &[u32], pixels: usize, 
     };
     if keep {
         trim(&mut kept);
-        kept.push(Entry { id, adopted: false, buffer: buffer.clone(), bytes, used: std::time::Instant::now(), ahead: pools::card::ahead(), _booking: book(dev, bytes) });
+        kept.push(Entry { id, adopted: false, buffer: buffer.clone(), bytes, used: sysdirs::clock::Instant::now(), ahead: pools::card::ahead(), _booking: book(dev, bytes) });
     }
     Ok(buffer)
 }
@@ -341,7 +363,7 @@ pub fn adopt(values: &[f32], buffer: wgpu::Buffer) {
     let mut kept = RESIDENT.lock().unwrap_or_else(|e| e.into_inner());
     kept.retain(|e| e.id != id && !e.adopted);
     trim(&mut kept);
-    kept.push(Entry { id, adopted: true, buffer, bytes, used: std::time::Instant::now(), ahead: pools::card::ahead(), _booking: book(dev, bytes) });
+    kept.push(Entry { id, adopted: true, buffer, bytes, used: sysdirs::clock::Instant::now(), ahead: pools::card::ahead(), _booking: book(dev, bytes) });
 }
 
 /// Drops every image kept on the card (after a GPU error their contents are unknown). Resting images otherwise go

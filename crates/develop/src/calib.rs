@@ -260,7 +260,7 @@ fn fcblue_matrix(dp: bool) -> Mat3 {
 }
 
 /// Camera-model-dependent constants of the Merrill generation.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Model {
     /// DP1/DP2/DP3 Merrill: counts = (raw − black) · 2 · WB
     Dp,
@@ -637,6 +637,114 @@ pub struct Calibration {
     pub binning: usize,
     /// Image area before binning (`None` = not binned)
     pub unbinned: Option<[usize; 2]>,
+}
+
+/// What the interface reads of a photo's camera data ([`Calibration::facts`]): plain values, no tables. The calibration
+/// itself stays with the engine; the interface gets these with the opening (the web-version plan, Phase 2).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CalFacts {
+    pub camera: String,
+    pub model: Model,
+    /// `CaptureISO / SensorISO` times `SensorISO` (Quattro capture ISO)
+    pub quattro_iso: f64,
+    pub iso: f64,
+    pub wb_name: String,
+    /// names of the white balance presets
+    pub wb_presets: Vec<String>,
+    /// names of the colour modes in the order of [`COLOR_MODES`]
+    pub modes: Vec<String>,
+    pub orientation: u8,
+    pub binning: usize,
+    pub full_size: [usize; 2],
+}
+
+impl CalFacts {
+    pub fn is_quattro(&self) -> bool {
+        self.model.is_quattro()
+    }
+    pub fn is_classic(&self) -> bool {
+        self.model == Model::Classic
+    }
+    pub fn is_prepared(&self) -> bool {
+        self.model.is_prepared()
+    }
+    pub fn full_size(&self) -> [usize; 2] {
+        self.full_size
+    }
+}
+
+/// Camera class and capture ISO, from the calibration or its [`CalFacts`] (rules that need nothing else).
+pub trait CameraClass {
+    fn model(&self) -> Model;
+    /// Quattro capture ISO (`CaptureISO / SensorISO · SensorISO`)
+    fn quattro_iso(&self) -> f64;
+    /// camera name
+    fn camera(&self) -> &str;
+    /// ISO of the shot
+    fn iso(&self) -> f64;
+}
+
+impl CameraClass for Calibration {
+    fn model(&self) -> Model {
+        self.model
+    }
+    fn quattro_iso(&self) -> f64 {
+        self.iso_gain * self.sensor_iso
+    }
+    fn camera(&self) -> &str {
+        &self.camera
+    }
+    fn iso(&self) -> f64 {
+        self.iso
+    }
+}
+
+impl<T: CameraClass> CameraClass for std::sync::Arc<T> {
+    fn model(&self) -> Model {
+        (**self).model()
+    }
+    fn quattro_iso(&self) -> f64 {
+        (**self).quattro_iso()
+    }
+    fn camera(&self) -> &str {
+        (**self).camera()
+    }
+    fn iso(&self) -> f64 {
+        (**self).iso()
+    }
+}
+
+impl CameraClass for CalFacts {
+    fn model(&self) -> Model {
+        self.model
+    }
+    fn quattro_iso(&self) -> f64 {
+        self.quattro_iso
+    }
+    fn camera(&self) -> &str {
+        &self.camera
+    }
+    fn iso(&self) -> f64 {
+        self.iso
+    }
+}
+
+impl Calibration {
+    /// The plain values the interface reads ([`CalFacts`]).
+    pub fn facts(&self) -> CalFacts {
+        CalFacts {
+            camera: self.camera.clone(),
+            model: self.model,
+            quattro_iso: self.iso_gain * self.sensor_iso,
+            iso: self.iso,
+            wb_name: self.wb_name.clone(),
+            wb_presets: self.wb_presets.iter().map(|p| p.name.clone()).collect(),
+            modes: self.modes.iter().map(|m| m.name.clone()).collect(),
+            orientation: self.orientation,
+            binning: self.binning,
+            full_size: self.full_size(),
+        }
+    }
 }
 
 impl Calibration {

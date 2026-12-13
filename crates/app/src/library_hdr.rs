@@ -319,7 +319,7 @@ impl LibraryView {
                 for p in &prepared {
                     match create_merge(db, p) {
                         Ok((c, change, key, name)) => {
-                            let base_key = library::merge::recipe(&db.conn, c.file).map(|r| r.cache_key_for(&db.conn, &serde_json::to_string(&p.settings.base()).unwrap_or_default())).unwrap_or_default();
+                            let base_key = library::merge::recipe(&db.conn, c.file).map(|r| library::merge::cache_key_for(&r, &db.conn, &serde_json::to_string(&p.settings.base()).unwrap_or_default())).unwrap_or_default();
                             made.push((crate::hdr_batch::Item { src: rawdev::merged::MergedSource::new(c.file, p.paths.clone(), p.settings.clone(), key, base_key), name, undo: change }, c.image, p.stacked()))
                         }
                         Err(_) => failed += 1,
@@ -695,7 +695,7 @@ impl LibraryView {
         };
         let json = serde_json::to_string(&save).unwrap_or_default();
         self.in_background(
-            move |db| rawdev::merged::check_recipe(db, file).and_then(|()| library::merge::set_settings(db, file, &json)),
+            move |db| check_recipe(db, file).and_then(|()| library::merge::set_settings(db, file, &json)),
             move |_b, actions, r| match r {
                 Ok(_) => {
                     crate::hdr_paint::recipe_changed();
@@ -737,7 +737,7 @@ impl LibraryView {
         let ticket = crate::hdr_ui::ticket();
         crate::hdr_live::asked(file);
         self.in_background(
-            move |db| rawdev::merged::check_recipe(db, file).and_then(|()| library::merge::set_sources(db, file, &sources, &json)),
+            move |db| check_recipe(db, file).and_then(|()| library::merge::set_sources(db, file, &sources, &json)),
             move |_b, actions, r| match r {
                 Ok(_) => {
                     crate::hdr_paint::recipe_changed();
@@ -836,7 +836,7 @@ fn create_merge(db: &library::db::Db, p: &Prepared) -> Result<(library::merge::C
     // unfinished until its first result is there: found at the next start when the app ends before
     library::merge::note_unfinished(&tx, c.file, change.as_ref())?;
     let recipe = library::merge::recipe(&tx, c.file).ok_or_else(|| crate::tr("Rezept fehlt").to_string())?;
-    let key = recipe.cache_key(&tx);
+    let key = library::merge::cache_key(&recipe, &tx);
     let name: String = tx.query_row("SELECT name FROM file WHERE id = ?1", [c.file], |r| r.get(0)).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     UNFINISHED.lock().unwrap_or_else(|e| e.into_inner()).push(c.file);
@@ -911,7 +911,7 @@ pub(crate) fn settle_unfinished(db: &Db) -> Result<Settled, String> {
                 out.removed.push(file);
             }
             Err(e) => {
-                crate::log(&format!("hdr: unfinished merge {file} not removed: {e}"));
+                engine::log(&format!("hdr: unfinished merge {file} not removed: {e}"));
                 out.kept.push(file);
             }
         }
@@ -946,4 +946,14 @@ mod tests;
 /// Random sequences of actions on a merged photo, checked after every step (`hdr_stress_test.rs`).
 #[cfg(test)]
 #[path = "hdr_stress_test.rs"]
-mod stress;
+pub(crate) mod stress;
+
+/// Is the stored recipe of `file` usable (readable settings, at least two sources)? Asked before new settings are
+/// stored over it.
+fn check_recipe(db: &library::db::Db, file: i64) -> Result<(), String> {
+    let r = library::merge::recipe(&db.conn, file).ok_or_else(|| format!("{}: sources", rawdev::merged::UNREADABLE))?;
+    if r.sources.len() < hdr::MIN_FRAMES {
+        return Err(format!("{}: {} sources", rawdev::merged::UNREADABLE, r.sources.len()));
+    }
+    rawdev::merged::parse_settings(&r.settings).map(|_| ())
+}

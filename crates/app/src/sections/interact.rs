@@ -81,7 +81,7 @@ pub fn frame(ctx: &egui::Context) {
         (out, next)
     });
     for line in &out.log {
-        crate::log(line);
+        engine::log(line);
     }
     for c in out.commands {
         crate::sections::runtime::apply(c);

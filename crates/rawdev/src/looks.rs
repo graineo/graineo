@@ -55,12 +55,12 @@ pub fn own() -> OwnLooks {
 /// The look files `<dir>/<camera>/<style>.x3look` whose key is valid, not in `learned` and whose file is a valid look.
 fn scan(dir: &Path, learned: &HashSet<String>) -> Vec<(String, Arc<Look>)> {
     let mut out = Vec::new();
-    for cam in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+    for cam in sysdirs::vfs::read_dir(dir).into_iter().flatten().flatten() {
         let Some(camera) = cam.file_name().to_str().map(str::to_string) else { continue };
         if !cam.path().is_dir() {
             continue;
         }
-        for f in std::fs::read_dir(cam.path()).into_iter().flatten().flatten() {
+        for f in sysdirs::vfs::read_dir(cam.path()).into_iter().flatten().flatten() {
             let p = f.path();
             if p.extension().and_then(|e| e.to_str()) != Some("x3look") {
                 continue;
@@ -138,8 +138,8 @@ mod tests {
     fn write(dir: &Path, key: &str, l: &Look) -> PathBuf {
         let p = learn::look_path(key);
         assert!(p.starts_with(dir));
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(&p, l.to_bytes().unwrap()).unwrap();
+        sysdirs::vfs::create_dir_all(p.parent().unwrap()).unwrap();
+        sysdirs::vfs::write(&p, l.to_bytes().unwrap()).unwrap();
         p
     }
 
@@ -148,8 +148,8 @@ mod tests {
     #[test]
     fn own_looks_are_found_first_and_broken_files_change_nothing() {
         let _s = learn::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let d = std::env::temp_dir().join(format!("graineo-own-looks-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = sysdirs::temp_dir().join(format!("graineo-own-looks-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&d);
         learn::set_dir(Some(d.clone()));
         let bundled = Look::names()[0];
         let bundled_look = Look::built_in(bundled).unwrap();
@@ -161,13 +161,13 @@ mod tests {
         write(&d, bundled, &look(bundled, 0.03));
         // broken files: cut, wrong magic, empty; a file in `replaced/`; a file with an invalid name
         let cut = write(&d, "eos-rp/user3-pc", &look("eos-rp/user3-pc", 0.01));
-        let bytes = std::fs::read(&cut).unwrap();
-        std::fs::write(&cut, &bytes[..bytes.len() - 7]).unwrap();
-        std::fs::write(d.join("eos-rp").join("junk.x3look"), b"not a look").unwrap();
-        std::fs::write(d.join("eos-rp").join("empty.x3look"), b"").unwrap();
-        std::fs::create_dir_all(d.join("eos-rp").join("replaced")).unwrap();
-        std::fs::write(d.join("eos-rp").join("replaced").join("user9-1.x3look"), look("eos-rp/user9", 0.0).to_bytes().unwrap()).unwrap();
-        std::fs::write(d.join("eos-rp").join(".hidden.x3look"), look("eos-rp/x", 0.0).to_bytes().unwrap()).unwrap();
+        let bytes = sysdirs::vfs::read(&cut).unwrap();
+        sysdirs::vfs::write(&cut, &bytes[..bytes.len() - 7]).unwrap();
+        sysdirs::vfs::write(d.join("eos-rp").join("junk.x3look"), b"not a look").unwrap();
+        sysdirs::vfs::write(d.join("eos-rp").join("empty.x3look"), b"").unwrap();
+        sysdirs::vfs::create_dir_all(d.join("eos-rp").join("replaced")).unwrap();
+        sysdirs::vfs::write(d.join("eos-rp").join("replaced").join("user9-1.x3look"), look("eos-rp/user9", 0.0).to_bytes().unwrap()).unwrap();
+        sysdirs::vfs::write(d.join("eos-rp").join(".hidden.x3look"), look("eos-rp/x", 0.0).to_bytes().unwrap()).unwrap();
         learn::set_dir(Some(d.clone()));
 
         let found = own();
@@ -194,7 +194,7 @@ mod tests {
         // installing moves the own file to `replaced/`
         learn::install("eos-rp/user1-pc", &look("eos-rp/user1-pc", 0.05)).unwrap();
         assert!(source("eos-rp/user1-pc").is_none());
-        assert_eq!(std::fs::read_dir(d.join("eos-rp").join("replaced")).unwrap().count(), 2);
+        assert_eq!(sysdirs::vfs::read_dir(d.join("eos-rp").join("replaced")).unwrap().count(), 2);
         assert!(learn::active("eos-rp/user1-pc").is_some());
 
         // unreadable / missing folder: no own looks, bundled ones as before
@@ -202,7 +202,7 @@ mod tests {
         assert!(own().is_empty());
         assert_eq!(source(bundled), Some(Source::Bundled));
         learn::set_dir(None);
-        let _ = std::fs::remove_dir_all(&d);
+        let _ = sysdirs::vfs::remove_dir_all(&d);
     }
 
     /// A damaged `learned.json` does not turn own looks into learned ones (the recovered state takes only files that
@@ -210,19 +210,19 @@ mod tests {
     #[test]
     fn damaged_state_keeps_own_looks_own() {
         let _s = learn::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let d = std::env::temp_dir().join(format!("graineo-own-looks-state-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = sysdirs::temp_dir().join(format!("graineo-own-looks-state-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&d);
         learn::set_dir(Some(d.clone()));
         write(&d, "cam/user1", &look("cam/user1", 0.01));
         let n = 3;
         let learned = Look::from_table("cam/std", r#"{"learned":true}"#, n, vec![[0.01; 3]; n * n * n]).unwrap();
         write(&d, "cam/std", &learned);
-        std::fs::write(d.join("learned.json"), b"{broken").unwrap();
+        sysdirs::vfs::write(d.join("learned.json"), b"{broken").unwrap();
         learn::set_dir(Some(d.clone()));
         assert_eq!(learn::read_state().looks.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), ["cam/std"]);
         assert!(learn::active("cam/std").is_some() && learn::active("cam/user1").is_none());
         assert_eq!(own().iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["cam/user1"]);
         learn::set_dir(None);
-        let _ = std::fs::remove_dir_all(&d);
+        let _ = sysdirs::vfs::remove_dir_all(&d);
     }
 }

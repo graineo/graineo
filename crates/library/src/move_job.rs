@@ -697,7 +697,7 @@ fn target_rows(conn: &rusqlite::Connection, root_path: &str, rel: &str) -> Resul
 }
 
 fn write_test(dest: &Path) -> Result<(), String> {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let nanos = sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let p = dest.join(format!(".graineo-write-test-{}-{nanos:x}", std::process::id()));
     match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
         Ok(_) => {
@@ -1069,7 +1069,7 @@ fn prepare_photo(cache: &Cache, row: &Row, path: &Path, offline: bool) -> (bool,
 pub fn run(db: &Db, job: &mut Job, cache: &Cache, cancel: &AtomicBool, progress: &(dyn Fn(&Progress) + Sync), dispose: Dispose, space: Space) -> Result<Stop, String> {
     crate::backup_view::refuse()?;
     let _g = RunningGuard::new()?;
-    let t0 = std::time::Instant::now();
+    let t0 = sysdirs::clock::Instant::now();
     job.status = "running".into();
     job.message.clear();
     job.save()?;
@@ -1098,7 +1098,7 @@ pub fn run(db: &Db, job: &mut Job, cache: &Cache, cancel: &AtomicBool, progress:
             scope.spawn(move || {
                 let Ok(pdb) = Db::open(&db_path) else { return };
                 // a few photos at a time (decoding, developing); low priority keeps the app smooth
-                let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(PREVIEW_THREADS).thread_name(|i| format!("move-previews-{i}")).start_handler(|_| crate::platform::background_priority()).build() else { return };
+                let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(PREVIEW_THREADS).thread_name(|i| format!("move-previews-{i}")).start_handler(|_| pools::platform::background_priority()).build() else { return };
                 for i in first..pjob.dirs.len() {
                     while i >= at.load(Ordering::SeqCst) + AHEAD && !quit.load(Ordering::SeqCst) {
                         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -1700,7 +1700,7 @@ mod merge_tests {
     /// copies) – they live only in the library; before 0.108 they went with the source row (ON DELETE CASCADE).
     #[test]
     fn merge_keeps_develop_settings() {
-        let p = std::env::temp_dir().join(format!("graineo-merge-dev-{}-{}.sqlite", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let p = std::env::temp_dir().join(format!("graineo-merge-dev-{}-{}.sqlite", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let db = Db::open(&p).unwrap();
         let root = db.create_root("/tmp/graineo-merge/", "m", "own", None).unwrap();
         let a = db.create_folder(root, "a/", None).unwrap();
@@ -1734,7 +1734,7 @@ mod merge_tests {
     /// A virtual copy of the same name at the target: the moved one gets a free name and keeps its own develop state.
     #[test]
     fn merge_renames_copy_of_same_name() {
-        let p = std::env::temp_dir().join(format!("graineo-merge-copy-{}-{}.sqlite", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let p = std::env::temp_dir().join(format!("graineo-merge-copy-{}-{}.sqlite", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let db = Db::open(&p).unwrap();
         let root = db.create_root("/tmp/graineo-merge/", "m", "own", None).unwrap();
         let a = db.create_folder(root, "a/", None).unwrap();
@@ -1771,7 +1771,7 @@ mod merge_tests {
     /// names the kept row (before, it kept the deleted one and the merge could not be computed again).
     #[test]
     fn merge_rewrites_the_sources_of_merged_photos() {
-        let p = std::env::temp_dir().join(format!("graineo-merge-hdr-{}-{}.sqlite", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let p = std::env::temp_dir().join(format!("graineo-merge-hdr-{}-{}.sqlite", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let db = Db::open(&p).unwrap();
         let root = db.create_root("/tmp/graineo-merge/", "m", "own", None).unwrap();
         let a = db.create_folder(root, "a/", None).unwrap();
@@ -1789,7 +1789,7 @@ mod merge_tests {
         tx.commit().unwrap();
         let r = crate::merge::recipe(&db.conn, c.file).unwrap();
         assert_eq!(r.sources.iter().map(|s| s.file).collect::<Vec<_>>(), vec![t1, s2]);
-        assert_eq!(r.source_paths(&db.conn)[0], PathBuf::from("/tmp/graineo-merge/b/x1.CR2"));
+        assert_eq!(crate::merge::source_paths(&r, &db.conn)[0], PathBuf::from("/tmp/graineo-merge/b/x1.CR2"));
         drop(db);
         for x in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{x}", p.display()));

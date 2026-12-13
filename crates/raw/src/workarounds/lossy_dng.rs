@@ -504,12 +504,12 @@ mod tests {
         let (w, h) = (301, 203); // not a multiple of the tile size: edge tiles are padded
         let src = picture(w, h);
         let dng = write_test_dng(&src, w, h, 64, 95);
-        let dir = std::env::temp_dir().join(format!("graineo-lossy-dng-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-lossy-dng-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let path = dir.join("lossy.dng");
-        std::fs::write(&path, &dng).unwrap();
+        sysdirs::vfs::write(&path, &dng).unwrap();
         if let Some(out) = std::env::var_os("GRAINEO_LOSSY_DNG_OUT") {
-            std::fs::write(out, &dng).unwrap();
+            sysdirs::vfs::write(out, &dng).unwrap();
         }
         // rawler alone refuses the file (the case this module exists for)
         let source = RawSource::new(&path).unwrap();
@@ -538,10 +538,10 @@ mod tests {
         assert_eq!((prev.width() as usize, prev.height() as usize), (w, h));
         // the same picture as Compression 34892 gives the same pixels
         let path2 = dir.join("lossy-34892.dng");
-        std::fs::write(&path2, write_test_dng_with(&src, w, h, 64, 95, COMPRESSION_LOSSY_JPEG)).unwrap();
+        sysdirs::vfs::write(&path2, write_test_dng_with(&src, w, h, 64, 95, COMPRESSION_LOSSY_JPEG)).unwrap();
         let g = crate::RawFile::open(&path2).unwrap();
         assert_eq!(g.raw_data().as_slice(), f.raw_data().as_slice());
-        std::fs::remove_dir_all(&dir).ok();
+        sysdirs::vfs::remove_dir_all(&dir).ok();
     }
 
     /// CIE L*a*b* (D65) of a linear sRGB value.
@@ -569,12 +569,12 @@ mod tests {
     fn upstream_gap_lossy_dng() {
         let (w, h) = (192, 128);
         let src = picture(w, h);
-        let dir = std::env::temp_dir().join(format!("graineo-gap-lossy-dng-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-gap-lossy-dng-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let mut obsolete = 0;
         for compression in [COMPRESSION_JPEG, COMPRESSION_LOSSY_JPEG] {
             let path = dir.join(format!("lossy-{compression}.dng"));
-            std::fs::write(&path, write_test_dng_with(&src, w, h, 64, 95, compression)).unwrap();
+            sysdirs::vfs::write(&path, write_test_dng_with(&src, w, h, 64, 95, compression)).unwrap();
             let source = RawSource::new(&path).unwrap();
             let dec = rawler::get_decoder(&source).unwrap();
             assert!(detect(&*dec, &source), "compression {compression}: not detected as lossy DNG");
@@ -607,7 +607,7 @@ mod tests {
                 eprintln!("upstream gap still open (lossy_dng, compression {compression}): mean ΔE76 {mean:.2}");
             }
         }
-        std::fs::remove_dir_all(&dir).ok();
+        sysdirs::vfs::remove_dir_all(&dir).ok();
         assert!(obsolete < 2, "workaround obsolete: remove crates/raw/src/workarounds/lossy_dng.rs (rawler reads both lossy DNG variants with the same colors); update crates/raw/UPSTREAM-GAPS.md");
     }
 

@@ -200,7 +200,7 @@ fn grain_image(w: usize, h: usize, corner_px: f32, k: f32) -> ColorImage {
 
 impl Brand {
     pub fn new() -> Self {
-        Self { logo: None, wordmark: None, grain: None, fade_from: None, done: crate::env::var_os("GRAINEO_NO_SPLASH").is_some(), about: false, licenses: false, hold: None }
+        Self { logo: None, wordmark: None, grain: None, fade_from: None, done: engine::env::var_os("GRAINEO_NO_SPLASH").is_some(), about: false, licenses: false, hold: None }
     }
 
     /// The start card with a progress block, shown as long as it is called every frame (no fading, a click does not
@@ -217,7 +217,7 @@ impl Brand {
         self.fade_from = None;
         self.about = true;
         // test aid for screenshots: open the licence card right away
-        self.licenses = crate::env::var_os("GRAINEO_LICENSES").is_some();
+        self.licenses = engine::env::var_os("GRAINEO_LICENSES").is_some();
     }
 
     fn logo(&mut self, ctx: &egui::Context) -> Option<TextureHandle> {
@@ -228,11 +228,23 @@ impl Brand {
     }
 
     /// Logo and name at the top left of the bar.
-    pub fn header(&mut self, ui: &mut egui::Ui) {
+    /// `with_logo`/`with_name`: in a narrow top bar the name goes first, then the logo (Import, Export and the activity
+    /// symbol keep their place).
+    pub fn header(&mut self, ui: &mut egui::Ui, with_logo: bool, with_name: bool) {
+        if !with_logo {
+            return;
+        }
         if let Some(t) = self.logo(ui.ctx()) {
             ui.add(egui::Image::new((t.id(), egui::vec2(16.0, 16.0))));
         }
-        ui.label(egui::RichText::new("graineo").font(lr::brand(15.0)).color(lr::TEXT_STRONG()));
+        if with_name {
+            ui.label(egui::RichText::new("graineo").font(lr::brand(15.0)).color(lr::TEXT_STRONG()));
+        }
+    }
+
+    /// Width of the name beside the logo in the top bar.
+    pub fn name_width(ui: &egui::Ui) -> f32 {
+        ui.painter().layout_no_wrap("graineo".into(), lr::brand(15.0), lr::TEXT_STRONG()).size().x
     }
 
     /// Splash window: centred, borderless, fades out once the app is ready (`ready`) and
@@ -342,11 +354,14 @@ impl Brand {
         p.galley(egui::pos2(cx - line2.size().x / 2.0, y2), line2, a(crate::lr::gray(0xc4)));
         // splash and About window: only the version; About adds a quiet text button to the licence card
         let _ = status;
-        let version = crate::trf!("Version {a}", a = env!("CARGO_PKG_VERSION"));
+        // the browser version is a preview (the web-version plan): it says so wherever its version is shown
+        let version = if crate::browser::ACTIVE { crate::trf!("Version {a} · Vorschau im Browser", a = env!("CARGO_PKG_VERSION")) } else { crate::trf!("Version {a}", a = env!("CARGO_PKG_VERSION")) };
         let mut job = egui::text::LayoutJob::simple(version, egui::FontId::proportional(12.0 * k), a(crate::lr::gray(0x78)), (size.x - 96.0 * k).max(1.0));
         job.halign = egui::Align::Center;
         let body = p.layout_job(job);
-        let version_top = rect.bottom() - 30.0 * k - body.size().y - if self.about { 30.0 * k } else { 0.0 };
+        // browser start screen: room for the privacy link under the version, as in About
+        let web_start = crate::browser::ACTIVE && !self.about && self.hold.is_none();
+        let version_top = rect.bottom() - 30.0 * k - body.size().y - if self.about || web_start { 30.0 * k } else { 0.0 };
         p.galley(egui::pos2(cx, version_top), body.clone(), a(crate::lr::gray(0x78)));
         let mut over_button = false;
         // start screen: a thin quiet line under the version while the GPU paths are being warmed up
@@ -405,7 +420,23 @@ impl Brand {
                                 crate::support::open();
                             }
                         }
+                        // browser: privacy notice and source code of the page
+                        if crate::browser::ACTIVE {
+                            ui.add_space(14.0);
+                            over_button |= web_links(ui, true);
+                        }
                     });
+                });
+        }
+        // browser start screen: the page's privacy notice (below the warm-up line)
+        if web_start && self.fade_from.is_none() {
+            let top = version_top + body.size().y + 20.0 * k;
+            egui::Area::new(egui::Id::new("brand-privacy-link"))
+                .order(egui::Order::Tooltip)
+                .fixed_pos(egui::pos2(cx, top))
+                .pivot(egui::Align2::CENTER_TOP)
+                .show(ctx, |ui| {
+                    over_button |= web_links(ui, false);
                 });
         }
         if self.licenses {
@@ -449,22 +480,32 @@ impl Brand {
                         egui::ScrollArea::vertical().max_height((rect.height() - 96.0).max(120.0)).show(ui, |ui| {
                             head(ui, &crate::tr("Lizenz"));
                             line(ui, &crate::tr("graineo steht unter der GPL-3.0."));
+                            // the page delivers the program as WebAssembly: where its source is (GPL-3.0, section 6)
+                            if crate::browser::ACTIVE {
+                                let r = lr::link_text(ui, egui::RichText::new(crate::tr("Quellcode: github.com/graineo/graineo")).size(10.5), crate::lr::gray(0xb0));
+                                if r.clicked() {
+                                    crate::browser::open_link(crate::browser::SOURCE_URL);
+                                }
+                            }
                             head(ui, &crate::tr("Bausteine"));
                             line(ui, "x3fuse-core (Apache 2.0)");
                             line(ui, &crate::tr("Film: spektrafilm, A. Volpato (GPL-3.0)"));
                             line(ui, &crate::tr("Filmdaten: CC BY-SA 4.0"));
                             line(ui, &crate::tr("RAW-Dekodierung: rawler (LGPL-2.1)"));
-                            // built in on Windows and Linux (macOS decodes HEIC itself)
-                            #[cfg(not(target_os = "macos"))]
+                            // built in on Windows and Linux (macOS decodes HEIC itself); never in the browser build
+                            #[cfg(all(not(target_os = "macos"), feature = "heic"))]
                             line(ui, &crate::tr("HEIC-Dekodierung: heifer (MIT/Apache-2.0)"));
                             line(ui, "This product includes DNG technology under license by Adobe Systems Incorporated.");
                             line(ui, "This product includes Gain Map technology under license by Adobe.");
                             line(ui, &crate::tr("Objektivdaten: lensfun (CC BY-SA 3.0)"));
-                            line(ui, &crate::tr("Ortsnamen: GeoNames (geonames.org), CC BY 4.0 (creativecommons.org/licenses/by/4.0)"));
-                            line(ui, &crate::tr("Gesichter finden: YuNet, Shiqi Yu (MIT)"));
-                            line(ui, &crate::tr("Tiefe (Modul): Depth Anything V2 Small, L. Yang et al. (Apache-2.0)"));
+                            // place names, faces and the depth module are not part of the browser version
+                            if !crate::browser::ACTIVE {
+                                line(ui, &crate::tr("Ortsnamen: GeoNames (geonames.org), CC BY 4.0 (creativecommons.org/licenses/by/4.0)"));
+                                line(ui, &crate::tr("Gesichter finden: YuNet, Shiqi Yu (MIT)"));
+                                line(ui, &crate::tr("Tiefe (Modul): Depth Anything V2 Small, L. Yang et al. (Apache-2.0)"));
+                            }
                             // optional non-commercial modules: never shipped, attribution as their licence asks
-                            for d in library::module::ALL.iter().filter(|d| library::module::non_commercial(d).is_some()) {
+                            for d in library::module::ALL.iter().filter(|d| !crate::browser::ACTIVE && library::module::non_commercial(d).is_some()) {
                                 if let Some(t) = library::module::non_commercial(d) {
                                     line(ui, &crate::trf!("Optional, nicht mitgeliefert, nur nicht-kommerziell: {a}", a = t.attribution));
                                 }
@@ -473,6 +514,7 @@ impl Brand {
                             head(ui, &crate::tr("Schriften und Symbole"));
                             line(ui, "IBM Plex Mono, IBM Plex Sans, Syne (OFL)");
                             line(ui, "Phosphor (MIT)");
+                            line(ui, &crate::tr("Symbole: DejaVu Sans (Bitstream-Vera-Lizenz)"));
                             head(ui, &crate::tr("Marken"));
                             line(ui, &crate::tr("Foveon und Sigma sind Marken der Sigma Corporation; graineo ist nicht mit Sigma verbunden."));
                             ui.add_space(4.0);
@@ -485,4 +527,23 @@ impl Brand {
                     });
             });
     }
+}
+
+/// Browser only: quiet links of the start screen and the About window – the page's privacy notice and, in About
+/// (`source`), the source code. Returns: whether the pointer is over one (a click there does not close the card).
+fn web_links(ui: &mut egui::Ui, source: bool) -> bool {
+    let mut over = false;
+    let mut link = |ui: &mut egui::Ui, text: &str, url: &str| {
+        let r = lr::link_text(ui, egui::RichText::new(text).size(11.0), crate::lr::gray(0xa0));
+        over |= r.hovered() || r.contains_pointer();
+        if r.clicked() {
+            crate::browser::open_link(url);
+        }
+    };
+    link(ui, &crate::tr("Datenschutz"), crate::browser::privacy_page());
+    if source {
+        ui.add_space(14.0);
+        link(ui, &crate::tr("Quellcode"), crate::browser::SOURCE_URL);
+    }
+    over
 }

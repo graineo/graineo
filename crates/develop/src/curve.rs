@@ -250,7 +250,7 @@ mod tests {
         let img = || crate::Rgb16 { width: w, height: h, data: (0..w * h * 3).map(|i| ((i * 7919) % 65536) as u16).collect() };
         let geo = crate::look::Geo::full(w, h);
         let s_curve = ToneCurve { rgb: vec![[0.0, 0.0], [0.25, 0.19], [0.75, 0.83], [1.0, 1.0]], ..Default::default() };
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         for _ in 0..20 {
             std::hint::black_box(CurveLut::new(&s_curve));
         }
@@ -263,7 +263,7 @@ mod tests {
             let mut best = std::time::Duration::MAX;
             for _ in 0..5 {
                 let mut a = img();
-                let t = std::time::Instant::now();
+                let t = sysdirs::clock::Instant::now();
                 crate::look::apply(&mut a, &s, geo);
                 best = best.min(t.elapsed());
             }

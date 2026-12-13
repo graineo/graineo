@@ -6,10 +6,14 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+# platform facades (files, time, threads): sysdirs::{vfs, clock, thread}
+sysdirs = { path = "../sysdirs" }
 rayon = "1"
 # parallel TRUE decoding (Apache-2.0, part of the vendored x3fuse-core)
 x3f-entropy = { path = "../../third_party/x3fuse-core/crates/x3f-entropy" }
 thiserror = "2"
+# the CAMF table crosses the engine interface as plain data
+serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 fuzzkit = { path = "../fuzzkit" }

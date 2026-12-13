@@ -30,8 +30,8 @@ static ATTEMPTS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 static REPORTS: AtomicU64 = AtomicU64::new(0);
 
 fn now_ms() -> u64 {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+    static START: std::sync::OnceLock<sysdirs::clock::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(sysdirs::clock::Instant::now).elapsed().as_millis() as u64
 }
 
 /// Status of the surface without the frame (for the pure decision).
@@ -159,7 +159,7 @@ pub fn on_status(status: &wgpu::CurrentSurfaceTexture) -> SurfaceErrorAction {
                     retry.unwrap_or_default().as_millis()
                 ),
             };
-            crate::log(&format!("display: surface {s:?} (#{n}): {what}"));
+            engine::log(&format!("display: surface {s:?} (#{n}): {what}"));
         }
     }
     match action {
@@ -176,10 +176,10 @@ pub fn on_status(status: &wgpu::CurrentSurfaceTexture) -> SurfaceErrorAction {
 /// window draws again after …" for `timeout`) – also when the app is idle and nothing else asks for a frame.
 pub fn test_surface_status(ctx: &eframe::egui::Context) {
     use eframe::egui_wgpu::{TEST_SURFACE_OCCLUDED, TEST_SURFACE_STATUS, TEST_SURFACE_TIMEOUT, TEST_SURFACE_VALIDATION};
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return;
     }
-    let Ok(v) = crate::env::var("GRAINEO_SURFACE_TEST") else { return };
+    let Ok(v) = engine::env::var("GRAINEO_SURFACE_TEST") else { return };
     static DONE: Mutex<Vec<u32>> = Mutex::new(Vec::new());
     let now = ctx.input(|i| i.time);
     let mut next: Option<f64> = None;
@@ -201,7 +201,7 @@ pub fn test_surface_status(ctx: &eframe::egui::Context) {
         }
         if now >= t {
             done.push(i as u32);
-            crate::log(&format!("test: surface {} in the next frame ({t} s)", kind.trim()));
+            engine::log(&format!("test: surface {} in the next frame ({t} s)", kind.trim()));
             // applies to the paint of this very frame (after its frame code); asks for no further frame
             TEST_SURFACE_STATUS.store(code, Ordering::Relaxed);
         } else {

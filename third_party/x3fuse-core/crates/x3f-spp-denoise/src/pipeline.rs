@@ -1,5 +1,6 @@
 //! Neutral color-export tile orchestration from the native tile processor.
 
+use crate::wasm_fma::denoise::Fma as _;
 use std::ops::Range;
 
 use crate::color_dq::ColorDq;
@@ -653,8 +654,8 @@ impl Pipeline {
                 let p = [f64::from(raw[i]), f64::from(raw[i + 1]), f64::from(raw[i + 2])];
                 let q = self.matrix.map(|row| {
                     let value = row[1] * p[1];
-                    let value = row[0].mul_add(p[0], value);
-                    row[2].mul_add(p[2], value)
+                    let value = row[0].fma(p[0], value);
+                    row[2].fma(p[2], value)
                 });
                 let j = y * smooth_stride + x * 3;
                 b[j..j + 3].copy_from_slice(&self.color_dq.apply(q));
@@ -803,8 +804,8 @@ fn make_luminance(
         for x in 0..size[0] {
             let i = y * rgb_stride + x * 3;
             let value = rgb[i + 1] * weights[1];
-            let value = rgb[i].mul_add(weights[0], value);
-            mono[y * mono_stride + x] = rgb[i + 2].mul_add(weights[2], value);
+            let value = rgb[i].fma(weights[0], value);
+            mono[y * mono_stride + x] = rgb[i + 2].fma(weights[2], value);
         }
     }
 }
@@ -845,8 +846,8 @@ fn apply_matrix_color_dq(
             ];
             let q = matrix.map(|row| {
                 let value = row[1] * p[1];
-                let value = row[0].mul_add(p[0], value);
-                row[2].mul_add(p[2], value)
+                let value = row[0].fma(p[0], value);
+                row[2].fma(p[2], value)
             });
             rgb[i..i + 3].copy_from_slice(&color_dq.apply(q));
         }

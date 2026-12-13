@@ -18,7 +18,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use rawdev::learn::{self, Candidate, ScanCache, Scanned};
 
@@ -189,7 +190,7 @@ fn plan(s: &mut State, cands: &[Candidate]) {
     // must not hold up the window)
     let mut seen = HashSet::new();
     let probe: Vec<PathBuf> = sample.iter().filter(|c| seen.insert(c.folder.clone())).take(8).map(|c| c.path.clone()).collect();
-    let _ = std::thread::Builder::new().name("bildstile-ort".into()).spawn(move || {
+    let _ = sysdirs::thread::Builder::new().name("bildstile-ort".into()).spawn(move || {
         let network = probe.iter().any(|p| library::network_trash::is_network(p));
         let mut s = lock();
         if s.plan_key == key {
@@ -217,8 +218,9 @@ fn readers(mode: Mode, network: bool) -> usize {
 }
 
 /// May the idle-time reading go on? (No input for a while, not saving energy.)
+/// Reading ahead also waits while the user paused the background work (the one gate, `library::upkeep::gate`).
 fn ahead_allowed() -> bool {
-    since_start() >= IDLE_START && crate::jobs::idle() && crate::perf_mode::power() == crate::perf_mode::Power::Mains
+    library::upkeep::gate().is_ok() && since_start() >= IDLE_START && pools::foreground::idle() && crate::perf_mode::power() == crate::perf_mode::Power::Mains
 }
 
 fn start_readers() {
@@ -226,7 +228,7 @@ fn start_readers() {
         return;
     }
     for n in 0..MAX_READERS {
-        let _ = std::thread::Builder::new().name(format!("bildstile-{n}")).spawn(move || reader(n));
+        let _ = sysdirs::thread::Builder::new().name(format!("bildstile-{n}")).spawn(move || reader(n));
     }
 }
 
@@ -250,9 +252,9 @@ fn reader(n: usize) {
             }
         };
         // the window: the user waits (a network drive is slowed down at the lowest priority); ahead: lowest
-        let want = if mode == Mode::Window { library::platform::Priority::Utility } else { library::platform::Priority::Background };
+        let want = if mode == Mode::Window { pools::platform::Priority::Utility } else { pools::platform::Priority::Background };
         if priority != Some(want) {
-            library::platform::set_priority(want);
+            pools::platform::set_priority(want);
             priority = Some(want);
         }
         let before = cache().lock().unwrap_or_else(|e| e.into_inner()).knows(&cand.path);
@@ -280,7 +282,7 @@ fn reader(n: usize) {
         s.dirty = true;
         GENERATION.fetch_add(1, Ordering::Relaxed);
         if finished {
-            crate::log(&format!("picture styles: {} photos of the sample read", s.sample.len()));
+            engine::log(&format!("picture styles: {} photos of the sample read", s.sample.len()));
         }
     }
 }
@@ -395,7 +397,7 @@ pub fn ahead(photos: usize, cands: impl FnOnce() -> Vec<Candidate>) {
     s.dirty = true;
     let left = s.queue.len();
     if left > 0 {
-        crate::log(&format!("picture styles: {left} of {} photos to read ahead in idle time", s.sample.len()));
+        engine::log(&format!("picture styles: {left} of {} photos to read ahead in idle time", s.sample.len()));
     }
     state().1.notify_all();
 }

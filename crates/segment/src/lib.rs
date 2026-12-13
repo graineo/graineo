@@ -8,6 +8,8 @@
 pub mod depth;
 pub mod embedded;
 pub mod inpaint;
+pub mod model_cache;
+pub mod runtime;
 pub mod sam;
 pub mod segments;
 pub mod sky;

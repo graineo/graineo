@@ -22,6 +22,7 @@
 //! Every kernel is checked bit for bit against the native library through
 //! a native harness (fixture `tests/fixtures/spp-mono-desp-sharp-native.txt`).
 
+use crate::wasm_fma::mono::Fma as _;
 use crate::{Error, Result};
 
 /// `0.35_f32` as the native literal (0x3eb33333).
@@ -196,7 +197,7 @@ fn sharpen_limit(iso: f32) -> f32 {
         3
     };
     let (x0, x1) = (ISO_KNOTS[i - 1], ISO_KNOTS[i]);
-    LIMITS[i].mul_add(iso - x0, LIMITS[i - 1] * (x1 - iso)) / (x1 - x0)
+    LIMITS[i].fma(iso - x0, LIMITS[i - 1] * (x1 - iso)) / (x1 - x0)
 }
 
 /// Fill one band of the 16-bit sharpness plane from the mono plane.
@@ -274,7 +275,7 @@ pub fn sharpen_bnw(
             let lower = -scaled * BOUND;
             let t = if t > lower { t } else { lower };
             let t = if upper < t { upper } else { t };
-            let q = t.mul_add(4.0, 0.5);
+            let q = t.fma(4.0, 0.5);
             let q = if q > SHARP_MAX { SHARP_MAX } else { q };
             out[x] = q as i32 as i16;
         }

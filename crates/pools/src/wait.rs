@@ -5,7 +5,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 /// What is being waited for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,7 +73,7 @@ fn test_delay() -> Option<Duration> {
 pub fn enter_setup(label: &'static str) -> Mark {
     let mark = enter(Wait::GpuSetup(label));
     if let Some(d) = test_delay() {
-        std::thread::sleep(d);
+        sysdirs::thread::sleep(d);
     }
     mark
 }
@@ -83,7 +84,7 @@ pub fn gpu_setup<'a, T>(cell: &'a OnceLock<T>, label: &'static str, init: impl F
     cell.get_or_init(|| {
         let _mark = enter(Wait::GpuSetup(label));
         if let Some(d) = test_delay() {
-            std::thread::sleep(d);
+            sysdirs::thread::sleep(d);
         }
         init()
     })

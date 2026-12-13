@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 use eframe::egui;
 use egui::Color32;
@@ -25,6 +25,8 @@ pub enum Tool {
     Remove,
     Depth,
     Sky,
+    /// scene classes (vegetation, water … with the optional module)
+    Classes,
     /// the image the colour pipette samples (development before the masks)
     Sample,
     /// parts of people (face landmarks)
@@ -41,6 +43,7 @@ impl Tool {
             Tool::Remove => "Füllung",
             Tool::Depth => "Tiefe",
             Tool::Sky => "Himmel",
+            Tool::Classes => "Szene",
             Tool::Sample => "Farbprobe",
             Tool::Parts => "Personen-Teile",
         }
@@ -58,6 +61,8 @@ pub const DECODE: &str = "Auswahl wird berechnet …";
 pub const FILL: &str = "Bereich wird gefüllt …";
 pub const DEPTH: &str = "Tiefe wird geschätzt …";
 pub const SKY: &str = "Himmel wird gesucht …";
+pub const CLASSES: &str = "Szene wird erkannt …";
+pub const CLASSES_FINE: &str = "Kleine Bereiche werden genauer berechnet …";
 pub const SEGMENTS: &str = "Segmente werden gebildet …";
 const CANCELLING: &str = "Wird abgebrochen (nach diesem Schritt) …";
 /// Message of a cancelled job.
@@ -240,7 +245,7 @@ pub fn status_line(ui: &mut egui::Ui, path: &Path, tools: &[Tool], idle: Option<
 
 /// Hint at the top edge of the image while a job runs for the photo shown: spinner, tool and step with seconds.
 pub fn image_hint(ui: &egui::Ui, painter: &egui::Painter, area: egui::Rect, path: &Path) {
-    let Some(s) = current(path, &[Tool::Subject, Tool::Person, Tool::Click, Tool::Remove, Tool::Depth, Tool::Sky, Tool::Sample, Tool::Parts]) else { return };
+    let Some(s) = current(path, &[Tool::Subject, Tool::Person, Tool::Click, Tool::Remove, Tool::Depth, Tool::Sky, Tool::Classes, Tool::Sample, Tool::Parts]) else { return };
     let t = format!("{} · {}", crate::tr(s.tool.name()), text(&s));
     let galley = painter.layout_no_wrap(t, egui::FontId::proportional(12.5), Color32::from_white_alpha(235));
     let pad = egui::vec2(10.0, 6.0);

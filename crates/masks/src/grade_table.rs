@@ -18,6 +18,7 @@ impl GradeTable {
     pub fn n(&self) -> usize {
         self.n
     }
+    // read by the GPU path only
     pub(crate) fn data(&self) -> &[f32] {
         &self.data
     }

@@ -1424,13 +1424,13 @@ pub(crate) mod tests {
                 continue;
             }
             let mac = crate::imageio::properties(&p);
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let src = Src::open(&p).unwrap();
             let own = read_from(&src);
             let us = t.elapsed().as_secs_f64() * 1e6;
             let bytes = *src.read.borrow();
             // what the library stores (exif::read): ImageIO vs. the platform-independent path (with rawler fallback)
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let portable = crate::exif::read_portable(&p, format);
             let us_portable = t.elapsed().as_secs_f64() * 1e6;
             let stored = crate::exif::read(&p, format);

@@ -151,7 +151,7 @@ pub fn fill(_a: &[String]) -> Result<()> {
     let db = library::tool_guard::open_for_tool(false).map_err(anyhow::Error::msg)?;
     library::semantic::image_folder().context("image encoder missing")?;
     let never = std::sync::atomic::AtomicBool::new(false);
-    let opt = library::image_vectors::Run { files: None, cancel: &never, background: false, throttle: 0.0, report: &|_| {}, retry_failed: false };
+    let opt = library::image_vectors::Run { files: None, cancel: &never, background: false, throttle: 0.0, report: &|_| {}, retry_failed: false, scoring: None };
     let n = library::image_vectors::run(&db, library::image_vectors::VectorModel::ClipB32, &opt).map_err(anyhow::Error::msg)?.computed;
     println!("{n} vectors computed");
     Ok(())

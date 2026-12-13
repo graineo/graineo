@@ -145,7 +145,7 @@ pub(super) struct Index {
 #[derive(Default)]
 pub(super) struct Shared {
     pub index: Option<Arc<Index>>,
-    pub built_for: Option<usize>,
+    pub built_for: Option<u64>,
     pub running: bool,
     /// last list and what it was made for (ranked once per change, not in every frame)
     cache: Option<(String, Vec<Suggestion>)>,
@@ -324,14 +324,15 @@ fn fixed_values(id: &str) -> Vec<(String, String)> {
 impl LibraryView {
     /// Make sure the index fits the loaded library (starts the background build; never waits).
     pub(super) fn suggest_index(&mut self, ctx: &egui::Context) -> Option<Arc<Index>> {
-        let stamp = self.rows.len() ^ (self.keywords.len() << 20) ^ (self.collections.len() << 40);
+        // u64: the shifts overflow a 32-bit usize (browser build)
+        let stamp = self.rows.len() as u64 ^ ((self.keywords.len() as u64) << 20) ^ ((self.collections.len() as u64) << 40);
         let mut s = self.suggest.lock().unwrap();
         if s.built_for != Some(stamp) && !s.running && self.db.is_some() {
             s.running = true;
             s.built_for = Some(stamp);
             let shared = self.suggest.clone();
             let ctx = ctx.clone();
-            crate::threads::spawn(crate::threads::Lane::Ahead, move || {
+            engine::threads::spawn(engine::threads::Lane::Ahead, move || {
                 let index = Db::read_only(&library::db_path()).ok().map(|db| Arc::new(build(&db)));
                 let mut s = shared.lock().unwrap();
                 if index.is_some() {
@@ -629,7 +630,7 @@ mod tests {
     }
 
     fn library_with(entries: Vec<Entry>) -> (egui::Context, LibraryView) {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
         let ctx = egui::Context::default();
         let library = LibraryView::new(&ctx);
         {

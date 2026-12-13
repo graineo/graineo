@@ -35,7 +35,7 @@ pub enum Reason {
     Memory,
     /// the card reported an error; the processor computed the work again
     GpuError,
-    /// none of the stages of this photo has a graphics card path
+    /// with the chosen method no stage of this photo has a graphics card path (e.g. the reference path for Sigma)
     NoCardStage,
 }
 

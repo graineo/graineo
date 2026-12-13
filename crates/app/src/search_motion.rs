@@ -4,7 +4,8 @@
 //! - while a newer search is pending, the shown results are dimmed softly (they stay in place, nothing jumps);
 //! - with "Reduce motion" of the system only a short cross-fade of the whole grid, no stagger.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 /// Fade-in of one row.
 const ROW_FADE: f32 = 0.14;

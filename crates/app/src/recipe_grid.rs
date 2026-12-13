@@ -1,7 +1,7 @@
 //! Image grid for film recipes; the same background renderer as for the contact sheet.
 use crate::darkroom_recipes::Source;
+use engine::jobs::{ContactTarget, Job};
 use crate::{
-    jobs::{Job, ContactTarget},
     lr,
     presets::Scope,
     App,
@@ -302,8 +302,7 @@ impl App {
         v.task = Some(Task { id, keys });
         self.worker.send(Job::Contact {
             index,
-            previews: c.loaded.previews.clone(),
-            cal: c.loaded.cal.clone(),
+            id: c.loaded.doc(),
             rows: rows,
             key: id,
             target,

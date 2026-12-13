@@ -11,7 +11,7 @@
 
 use eframe::egui;
 use std::sync::Mutex;
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 /// Size factor per wheel notch.
 pub const SIZE_STEP: f32 = 1.1;

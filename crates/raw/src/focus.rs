@@ -107,7 +107,7 @@ const HEAD: usize = 4 << 20;
 // file → TIFF data
 
 fn load(path: &Path, head: usize) -> Option<Source> {
-    let mut f = std::fs::File::open(path).ok()?;
+    let mut f = sysdirs::vfs::File::open(path).ok()?;
     let length = f.metadata().ok()?.len() as usize;
     let header = read_range(&mut f, 0, head.min(length))?;
     if header.starts_with(b"FUJIFILMCCD-RAW") {
@@ -158,7 +158,7 @@ fn zeroed(len: usize) -> Option<Vec<u8>> {
 /// TIFF-like file (CR2, ARW, DNG) larger than the head: a zero-filled buffer of the file's size (at most
 /// [`SPARSE_MAX`]; the memory is only committed where written) into which IFD0, the Exif IFD, their values and the
 /// makernote / DNG private data are read – never the image data.
-fn tiff_sparse(f: &mut std::fs::File, header: Vec<u8>, length: usize) -> Option<Vec<u8>> {
+fn tiff_sparse(f: &mut sysdirs::vfs::File, header: Vec<u8>, length: usize) -> Option<Vec<u8>> {
     let length = length.min(SPARSE_MAX).max(header.len());
     let mut s = Sparse { have: header.len(), d: zeroed(length)?, f };
     s.d[..header.len()].copy_from_slice(&header);
@@ -175,7 +175,7 @@ struct Sparse<'f> {
     d: Vec<u8>,
     /// bytes from the start already read
     have: usize,
-    f: &'f mut std::fs::File,
+    f: &'f mut sysdirs::vfs::File,
 }
 
 impl Sparse<'_> {
@@ -234,7 +234,7 @@ impl Sparse<'_> {
 }
 
 /// HEIF/HEIC: the Exif item (meta → iinf/iloc); data starts with the offset of the TIFF header.
-fn heif(f: &mut std::fs::File, header: Vec<u8>) -> Option<Source> {
+fn heif(f: &mut sysdirs::vfs::File, header: Vec<u8>) -> Option<Source> {
     let item = heif_exif_item(&header).and_then(|(off, len)| {
         let len = len.min(4 << 20);
         match header.get(off..off.checked_add(len)?) {

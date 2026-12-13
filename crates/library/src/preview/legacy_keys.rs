@@ -61,7 +61,7 @@ pub fn adopt(cache: &Cache, photos: impl IntoIterator<Item = Photo>) -> (usize, 
     if done(cache) {
         return (0, 0);
     }
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let mut by_key: HashMap<u64, Vec<u32>> = HashMap::new();
     for &(k, l) in cache.state.lock().unwrap().files.keys() {
         by_key.entry(k).or_default().push(l);

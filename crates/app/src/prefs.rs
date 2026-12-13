@@ -55,7 +55,7 @@ fn net_bin_reload() {
     if NET_BIN_RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
-    std::thread::spawn(|| {
+    sysdirs::thread::background("prefs", || {
         let mut v = Vec::new();
         if let Ok(db) = library::db::Db::standard() {
             for st in db.roots().unwrap_or_default() {
@@ -77,7 +77,7 @@ fn net_bin_reload() {
 fn net_bin_action(empty: bool) {
     let roots: Vec<String> = NET_BIN.lock().unwrap().clone().unwrap_or_default().into_iter().map(|(p, _, _)| p).collect();
     *NET_BIN.lock().unwrap() = None;
-    std::thread::spawn(move || {
+    sysdirs::thread::background("prefs", move || {
         let (mut n, mut messages) = (0usize, Vec::<String>::new());
         for st in &roots {
             let p = std::path::Path::new(st);
@@ -130,8 +130,8 @@ fn state_new() {
     if STATE_RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
-    std::thread::spawn(|| {
-        let t = std::time::Instant::now();
+    sysdirs::thread::background("prefs", || {
+        let t = sysdirs::clock::Instant::now();
         let mut z = State::default();
         if let Ok(db) = library::db::Db::standard() {
             z.lr_catalog = library::lightroom_catalog(&db).map(|p| p.display().to_string()).unwrap_or_else(|| crate::tr("nicht gewählt").to_string());
@@ -139,7 +139,7 @@ fn state_new() {
             z.backups = library::backup::list(&target).len();
             z.backup_target = target.display().to_string();
             z.backup_target2 = library::backup::second_target(&db).map(|p| p.display().to_string()).unwrap_or_default();
-            let with_size = |v: Vec<std::path::PathBuf>| v.into_iter().map(|p| { let n = std::fs::metadata(&p).map_or(0, |m| m.len()); (p, n) }).collect::<Vec<_>>();
+            let with_size = |v: Vec<std::path::PathBuf>| v.into_iter().map(|p| { let n = sysdirs::vfs::metadata(&p).map_or(0, |m| m.len()); (p, n) }).collect::<Vec<_>>();
             z.backup_list = with_size(library::backup::list(&target));
             if let Some(t2) = library::backup::second_target(&db).filter(|t| t.is_dir()) {
                 z.backup_list.extend(with_size(library::backup::list(&t2)));
@@ -155,15 +155,15 @@ fn state_new() {
             (d.id, st, g)
         }).collect();
         z.adobe = library::module::adobe_lcp().map(|p| p.display().to_string());
-        z.own_profiles = std::fs::read_dir(library::data_dir().join("lens-profiles/own")).map(|r| r.count()).unwrap_or(0);
-        z.own_list = std::fs::read_dir(library::data_dir().join("lens-profiles/own"))
+        z.own_profiles = sysdirs::vfs::read_dir(library::data_dir().join("lens-profiles/own")).map(|r| r.count()).unwrap_or(0);
+        z.own_list = sysdirs::vfs::read_dir(library::data_dir().join("lens-profiles/own"))
             .map(|r| {
                 let mut v: Vec<(std::path::PathBuf, String)> = r
                     .flatten()
                     .map(|e| e.path())
                     .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("json"))
                     .map(|p| {
-                        let name = std::fs::read_to_string(&p)
+                        let name = sysdirs::vfs::read_to_string(&p)
                             .ok()
                             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
                             .and_then(|mut j| {
@@ -179,7 +179,7 @@ fn state_new() {
             })
             .unwrap_or_default();
         z.duration_ms = t.elapsed().as_millis();
-        if crate::env::var_os("GRAINEO_LOG").is_some() {
+        if engine::env::var_os("GRAINEO_LOG").is_some() {
             eprintln!("settings: state determined in {} ms", z.duration_ms);
         }
         *STATE.lock().unwrap() = Some(z);
@@ -199,10 +199,10 @@ fn state(ui: &egui::Ui) -> Option<State> {
 
 /// Write a database setting in the background (the UI never waits for the DB).
 fn set_db(k: &'static str, v: String) {
-    std::thread::spawn(move || {
+    sysdirs::thread::background("prefs", move || {
         // never silently lost: the error shows under the backup section (the view re-reads the stored value)
         if let Err(e) = library::db::Db::standard().and_then(|db| db.set_info(k, &v)) {
-            crate::log(&format!("setting {k} not saved: {e}"));
+            engine::log(&format!("setting {k} not saved: {e}"));
             *RESTORE_MESSAGE.lock().unwrap_or_else(|x| x.into_inner()) = crate::trf!("Einstellung nicht gespeichert: {e}", e = e);
         }
         *STATE.lock().unwrap_or_else(|x| x.into_inner()) = None;
@@ -228,7 +228,7 @@ struct Work {
     /// States determined again after the end
     state_new: bool,
     /// start (for "running for …" where other buttons wait for it)
-    started: std::time::Instant,
+    started: sysdirs::clock::Instant,
 }
 
 const SECTIONS: [&str; 12] = ["Allgemein", "Oberfläche", "Bibliothek", "Entwickeln", "Export", "Objektive", "Suche", "Module", "Speicher", "Looks", "Browser", "Kamera-Standards"];
@@ -236,11 +236,27 @@ const SECTIONS: [&str; 12] = ["Allgemein", "Oberfläche", "Bibliothek", "Entwick
 const SYMBOL_NR: [usize; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 2, 9, usize::MAX];
 /// Order of the sections in the list (indices into [`SECTIONS`]; the index stays the section's identity)
 const ORDER: [usize; 12] = [0, 1, 2, 3, 11, 4, 5, 6, 7, 8, 9, 10];
+/// Is section `i` there in this build? The browser has no library catalogue, no downloadable modules, no caches of
+/// its own on disk and no browser access to a running app (`browser.rs`): those sections are left out.
+fn section_shown(i: usize) -> bool {
+    !crate::browser::ACTIVE || !matches!(SECTIONS[i], "Bibliothek" | "Suche" | "Module" | "Speicher" | "Browser")
+}
+
 /// Width of the section list: the longest name in every language at [`NAV_FONT`] plus icon and marks (checked by a test)
 const NAV_WIDTH: f32 = 168.0;
 const NAV_FONT: f32 = 12.0;
 /// Width of the scrolling content right of the list
 const CONTENT_WIDTH: f32 = 700.0;
+/// Narrowest content: rows put their controls below the name ([`lr::split_row`]) instead of beside it.
+const CONTENT_MIN: f32 = 340.0;
+
+/// Width of the content in this window: [`CONTENT_WIDTH`], narrower when the window (a large UI size, a small
+/// screen) has no room for it, so the settings window never reaches past the window's edges.
+fn content_width(ctx: &egui::Context) -> f32 {
+    // window frame (2 × 14) and its border, the gap between list and content
+    let room = ctx.content_rect().width() - NAV_WIDTH - 12.0 - 2.0 * 14.0 - 16.0;
+    room.clamp(CONTENT_MIN, CONTENT_WIDTH)
+}
 
 /// UI sizes (scales everything evenly: font, spacing, icons). Older saved values 0.9 / 1.0 / 1.15 stay valid.
 const STEPS: [f32; 7] = [0.9, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0];
@@ -253,11 +269,11 @@ fn scale_file() -> Option<std::path::PathBuf> {
 pub fn apply_scale(ctx: &egui::Context) {
     // egui's own ⌘+/⌘− off: ⌘+/⌘− zoom the photo, the UI steps are ⇧⌘+/⇧⌘− in `scale_shortcuts` (fixed steps, saved)
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
-    let f = scale_file().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| t.trim().parse::<f32>().ok()).unwrap_or(1.0);
+    let f = scale_file().and_then(|p| sysdirs::vfs::read_to_string(p).ok()).and_then(|t| t.trim().parse::<f32>().ok()).unwrap_or(1.0);
     if STEPS.iter().any(|v| (*v - f).abs() < 1e-3) {
         ctx.set_zoom_factor(f);
     }
-    let r = readability_file().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let r = readability_file().and_then(|p| sysdirs::vfs::read_to_string(p).ok()).unwrap_or_default();
     let on = |key: &str| r.lines().any(|l| l.trim() == format!("{key}=1"));
     if on("sans") || on("contrast") {
         lr::set_readability(ctx, on("sans"), on("contrast"));
@@ -275,7 +291,7 @@ fn save_readability(ctx: &egui::Context, sans: bool, contrast: bool) {
     }
     lr::set_readability(ctx, sans, contrast);
     if let Some(p) = readability_file() {
-        let _ = std::fs::write(p, format!("sans={}\ncontrast={}\n", sans as u8, contrast as u8));
+        let _ = sysdirs::vfs::write(p, format!("sans={}\ncontrast={}\n", sans as u8, contrast as u8));
     }
 }
 
@@ -286,7 +302,7 @@ pub fn set_scale(ctx: &egui::Context, z: f32) {
     }
     ctx.set_zoom_factor(z);
     if let Some(p) = scale_file() {
-        let _ = std::fs::write(p, format!("{z}"));
+        let _ = sysdirs::vfs::write(p, format!("{z}"));
     }
     ctx.request_repaint();
 }
@@ -336,8 +352,8 @@ pub fn open_section(name: &str) {
         SECTION.store(i, Ordering::Relaxed);
     }
     // test aid for screenshots: GRAINEO_PREFS_SEARCH=<text> fills the search field (only in test runs)
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
-        if let Ok(q) = crate::env::var("GRAINEO_PREFS_SEARCH") {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
+        if let Ok(q) = engine::env::var("GRAINEO_PREFS_SEARCH") {
             *QUERY.lock().unwrap() = q;
         }
     }
@@ -367,7 +383,7 @@ fn folder_size(p: &std::path::Path) -> u64 {
     let mut n = 0;
     let mut stack = vec![p.to_path_buf()];
     while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let Ok(rd) = sysdirs::vfs::read_dir(&d) else { continue };
         for e in rd.flatten() {
             match e.file_type() {
                 Ok(t) if t.is_dir() => stack.push(e.path()),
@@ -507,18 +523,19 @@ fn show_window(ctx:&egui::Context,open:&mut bool,area:&mut usize) {
     });
     // 1.7: the title on the left as in the other dialogs (export, import, shortcuts), closing with ✕ on the right
     let mut close = false;
+    let content_w = content_width(ctx);
     egui::Window::new(i18n::text(Text::PrefsTitle))
         .id(egui::Id::unique("app-preferences"))
         .order(egui::Order::Foreground)
         .title_bar(false)
         .collapsible(false)
         .resizable(false)
-        .default_width(NAV_WIDTH + 12.0 + CONTENT_WIDTH)
+        .default_width(NAV_WIDTH + 12.0 + content_w)
         .constrain_to(ctx.content_rect())
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .frame(egui::Frame::window(&ctx.global_style()).inner_margin(egui::Margin::symmetric(14, 10)).corner_radius(0.0))
         .show(ctx, |ui| {
-            ui.set_width(NAV_WIDTH + 12.0 + CONTENT_WIDTH);
+            ui.set_width(NAV_WIDTH + 12.0 + content_w);
             ui.horizontal(|ui| {
                 ui.set_height(28.0);
                 ui.label(egui::RichText::new(i18n::text(Text::PrefsTitle)).font(lr::semibold(15.0)).color(lr::TEXT_STRONG()));
@@ -550,7 +567,7 @@ fn show_window(ctx:&egui::Context,open:&mut bool,area:&mut usize) {
                 // while searching: number of hits on the right, sections without hits dimmed
                 let list = egui::Rect::from_min_max(column.min + egui::vec2(0.0, lr::BAR_H + 8.0), column.max);
                 ui.painter().rect_filled(list, 0.0, crate::lr::gray(0x1a));
-                for (row, &i) in ORDER.iter().enumerate() {
+                for (row, &i) in ORDER.iter().filter(|&&i| section_shown(i)).enumerate() {
                     let r = egui::Rect::from_min_size(list.min + egui::vec2(0.0, row as f32 * 30.0), egui::vec2(NAV_WIDTH, 28.0));
                     let resp = ui.interact(r, egui::Id::unique(("prefs-nav", i)), egui::Sense::click());
                     let on = i == chosen && !searching;
@@ -578,7 +595,7 @@ fn show_window(ctx:&egui::Context,open:&mut bool,area:&mut usize) {
                     }
                 }
                 ui.add_space(12.0);
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(CONTENT_WIDTH, height), egui::Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(content_w, height), egui::Sense::hover());
                 ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)))
             }).inner;
             // the zero spacing above only joins the two columns; the content keeps the app's gap between elements
@@ -588,7 +605,7 @@ fn show_window(ctx:&egui::Context,open:&mut bool,area:&mut usize) {
             if !query.is_empty() {
                 // search mode: every matching row of every section, as real controls
                 egui::ScrollArea::vertical().id_salt("prefs-search").auto_shrink([false; 2]).show(&mut kind, |ui| {
-                    ui.set_width(CONTENT_WIDTH - 20.0);
+                    ui.set_width(content_w - 20.0);
                     ui.spacing_mut().item_spacing.y = 4.0;
                     let n = search::run(ui, &query, |ui, i| section(ui, ctx, i));
                     if n == 0 {
@@ -600,13 +617,13 @@ fn show_window(ctx:&egui::Context,open:&mut bool,area:&mut usize) {
             }
             let mut area = egui::ScrollArea::vertical().id_salt(("prefs", chosen)).auto_shrink([false; 2]);
             // test aid for screenshots: GRAINEO_PREFS_SCROLL=<points> scrolls the page (only in test runs)
-            if crate::env::var_os("GRAINEO_DATA_DIR").is_some() {
-                if let Some(y) = crate::env::var("GRAINEO_PREFS_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()) {
+            if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
+                if let Some(y) = engine::env::var("GRAINEO_PREFS_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()) {
                     area = area.vertical_scroll_offset(y);
                 }
             }
             area.show(&mut kind, |ui| crate::sticky::scope(ui, |ui| {
-                ui.set_width(CONTENT_WIDTH - 20.0);
+                ui.set_width(content_w - 20.0);
                 ui.spacing_mut().item_spacing.y = 4.0;
                 // A long value (path, model name, translation) never widens the page
                 lr::bounded(ui, |ui| section(ui, ctx, chosen))
@@ -680,11 +697,11 @@ fn searchable(ui: &mut egui::Ui, name: &str, description: Option<&str>, draw: im
 }
 
 fn row_body(ui: &mut egui::Ui, name: &str, description: Option<&str>, right: impl FnOnce(&mut egui::Ui)) {
-    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+    // the controls move below the name when they do not fit beside it, never over it (Issue #35)
+    lr::split_row(ui, 28.0, NAME_WIDTH, |ui| {
         let (r, _) = ui.allocate_exact_size(egui::vec2(NAME_WIDTH, 24.0), egui::Sense::hover());
-        ui.painter().with_clip_rect(r).text(r.left_center(), egui::Align2::LEFT_CENTER, crate::tr(name), egui::FontId::proportional(lr::UI_SIZE), lr::TEXT());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
-    });
+        ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).text(r.left_center(), egui::Align2::LEFT_CENTER, crate::tr(name), egui::FontId::proportional(lr::UI_SIZE), lr::TEXT());
+    }, right);
     if let Some(b) = description {
         ui.allocate_ui_with_layout(egui::vec2(ui.available_width(),30.0),egui::Layout::top_down(egui::Align::Min),|ui| {
             ui.add(egui::Label::new(egui::RichText::new(crate::menu::i18n::tr_msg(b)).small().color(lr::TEXT_DIM())).wrap());
@@ -706,10 +723,11 @@ fn slider_row(ui: &mut egui::Ui, name: &str, description: Option<&str>, value: &
 /// Row whose name is longer than the name column: name on the left, controls on the right.
 fn row_wide(ui: &mut egui::Ui, name: &str, right: impl FnOnce(&mut egui::Ui)) {
     searchable(ui, name, None, |ui| {
-        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        let font = egui::FontId::proportional(lr::UI_SIZE);
+        let width = ui.painter().layout_no_wrap(name.to_string(), font, lr::TEXT()).size().x;
+        lr::split_row(ui, 28.0, width, |ui| {
             ui.label(egui::RichText::new(name).color(lr::TEXT()));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
-        });
+        }, right);
     });
 }
 
@@ -768,9 +786,10 @@ pub(super) fn path_text(ui: &mut egui::Ui, p: &str, width: f32) {
 
 
 /// Actions right-aligned at the end of the group.
+/// Wraps onto further lines (right-aligned) when the buttons are wider than the group.
 fn actions(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(2.0);
-    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.0), egui::Layout::right_to_left(egui::Align::Center), content);
+    lr::split_row(ui, 28.0, 0.0, |_| {}, content);
 }
 
 /// Question before switching sidecars on: number of sidecars written once (`None`: no question open).
@@ -791,17 +810,17 @@ fn sidecar_question(ctx: &egui::Context) {
         crate::dialog::Answer::Cancel => *SIDECAR_QUESTION.lock().unwrap() = None,
         crate::dialog::Answer::Primary => {
             *SIDECAR_QUESTION.lock().unwrap() = None;
-            std::thread::spawn(|| {
+            sysdirs::thread::background("prefs", || {
                 let r = library::store::set_write_sidecars(true).and_then(|_| library::db::Db::standard().map_err(|e| e.to_string()).and_then(|db| {
                     let n = library::store::queue_all(&db)?;
                     // smart collections as a visible copy in the root folder (written only while the option is on)
                     if let Err(e) = library::collection_file::write_if_enabled(&db) {
-                        crate::log(&format!("collections.json: {e}"));
+                        engine::log(&format!("collections.json: {e}"));
                     }
                     Ok(n)
                 }));
                 if let Err(e) = r {
-                    crate::log(&format!("writeSidecars: {e}"));
+                    engine::log(&format!("writeSidecars: {e}"));
                 }
             });
         }
@@ -881,7 +900,7 @@ fn restore_question(ctx: &egui::Context) {
         crate::dialog::Answer::Cancel => *RESTORE_QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = None,
         crate::dialog::Answer::Primary => {
             *RESTORE_QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            std::thread::spawn(move || {
+            sysdirs::thread::background("prefs", move || {
                 let m = match library::backup::schedule_restore(&library::real_db_path(), &p) {
                     Ok(i) => crate::trf!("Wird beim nächsten Start wiederhergestellt ({n} Fotos) – graineo jetzt neu starten", n = i.images),
                     Err(e) => crate::trf!("Sicherung nicht verwendbar: {e}", e = e),
@@ -898,9 +917,11 @@ pub(crate) fn gpu_setting() -> bool {
     setting_bool("useGpu", true)
 }
 
-/// At start: hand the setting "Grafikkarte verwenden" to the computing crates (`GRAINEO_GPU=0` still wins).
+/// At start: hand the setting "Grafikkarte verwenden" to the computing crates (`GRAINEO_GPU=0` still wins; in the
+/// browser also to the computing core, `engine::switches`).
 pub fn apply_gpu_setting() {
     pools::set_gpu_allowed(gpu_setting());
+    engine::switches::publish();
 }
 
 /// Hidden setting "Sigma exact" (`sigmaEngine`: `"fast"` default, `"exact"`): the way Sigma bases are computed. No
@@ -918,6 +939,7 @@ pub(crate) fn sigma_exact_setting() -> bool {
 /// At start: hand the setting "Sigma: genau" to the development (`develop::spp::set_exact`).
 pub fn apply_sigma_engine() {
     develop::spp::set_exact(sigma_exact_setting());
+    engine::switches::publish();
 }
 
 /// Setting "HDR-Leuchtkraft automatisch an" (`hdrBrightnessDefault`, default off).
@@ -926,6 +948,7 @@ const HDR_DEFAULT: &str = "hdrBrightnessDefault";
 /// At start: hand the setting "HDR-Leuchtkraft automatisch an" to the development (`develop::HdrOutput::default_on`).
 pub fn apply_hdr_default() {
     develop::HdrOutput::set_default_on(setting_bool(HDR_DEFAULT, false));
+    engine::switches::publish();
 }
 
 fn setting_bool(k: &str, standard: bool) -> bool {
@@ -951,9 +974,9 @@ fn start_work(what: &str, f: impl FnOnce(Arc<AtomicBool>, &dyn Fn(f32, &str)) ->
     {
         let mut w = WORK.lock().unwrap();
         w.retain(|a| a.what != what && !(a.done && a.state_new && a.started.elapsed().as_secs() > 600));
-        w.push(Work { nr, what: what.into(), failed: false, progress: 0.0, text: "beginne …".into(), done: false, cancel: cancel.clone(), state_new: false, started: std::time::Instant::now() });
+        w.push(Work { nr, what: what.into(), failed: false, progress: 0.0, text: "beginne …".into(), done: false, cancel: cancel.clone(), state_new: false, started: sysdirs::clock::Instant::now() });
     }
-    std::thread::spawn(move || {
+    sysdirs::thread::background("prefs", move || {
         let report_to = |p: f32, t: &str| {
             if let Some(a) = WORK.lock().unwrap().iter_mut().find(|a| a.nr == nr) {
                 a.progress = p;
@@ -1039,7 +1062,7 @@ pub fn work_status() -> Option<String> {
 // ─────────────────────────────────────────────────────────── Pages
 
 /// Monitor profile: what is in use, choose an ICC file, back to the system's profile.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_family = "wasm")))]
 fn display_profile_row(ui: &mut egui::Ui) {
     use crate::display_profile::{self as dp, Source};
     if let Some(p) = crate::file_dialog::fetch_one("prefs-display-profile") {
@@ -1083,8 +1106,8 @@ fn interface_section(ui: &mut egui::Ui, ctx: &egui::Context) {
         });
         separator(ui);
         row(ui, &crate::tr("Erscheinungsbild"), None, |ui| crate::theme::combo(ui, ctx));
-        // Windows/Linux: monitor profile for the display (display_profile.rs); macOS converts itself
-        #[cfg(not(target_os = "macos"))]
+        // Windows/Linux: monitor profile for the display (display_profile.rs); macOS and the browser convert themselves
+        #[cfg(not(any(target_os = "macos", target_family = "wasm")))]
         {
             separator(ui);
             display_profile_row(ui);
@@ -1226,12 +1249,12 @@ fn library(ui: &mut egui::Ui) {
             if toggle(ui, &mut an) {
                 if an {
                     // switching on: ask first, with the number of sidecars written once now
-                    std::thread::spawn(|| {
+                    sysdirs::thread::background("prefs", || {
                         let n = library::db::Db::standard().map(|db| library::store::count_all(&db.conn)).unwrap_or(0);
                         *SIDECAR_QUESTION.lock().unwrap() = Some(n);
                     });
                 } else if let Err(e) = library::store::set_write_sidecars(false) {
-                    crate::log(&format!("writeSidecars: {e}"));
+                    engine::log(&format!("writeSidecars: {e}"));
                 }
             }
         });
@@ -1249,7 +1272,7 @@ fn library(ui: &mut egui::Ui) {
             if r.inner {
                 match library::xmp_crs::set_enabled(on) {
                     Ok(()) => {
-                        std::thread::spawn(|| {
+                        sysdirs::thread::background("crs-queue", || {
                             if let Err(e) = library::db::Db::standard().map_err(|e| e.to_string()).and_then(|db| library::store::queue_all(&db)) {
                                 crate::log(&format!("writeCameraRawSettings: {e}"));
                             }
@@ -1267,7 +1290,7 @@ fn library(ui: &mut egui::Ui) {
             let mut an = library::store::save_history();
             if toggle(ui, &mut an) {
                 if let Err(e) = library::store::set_save_history(an) {
-                    crate::log(&format!("saveHistory: {e}"));
+                    engine::log(&format!("saveHistory: {e}"));
                 }
             }
         });
@@ -1322,10 +1345,10 @@ fn library(ui: &mut egui::Ui) {
                     if ui.selectable_label(now == k, name(k)).clicked() && now != k {
                         library::settings::set("stackCollapse", serde_json::json!(k));
                         let mode = k.to_string();
-                        std::thread::spawn(move || {
+                        sysdirs::thread::background("prefs", move || {
                             if let Ok(db) = library::db::Db::standard() {
                                 if let Err(e) = library::series::apply_collapse_setting(&db, &mode) {
-                                    crate::log(&format!("stackCollapse: {e}"));
+                                    engine::log(&format!("stackCollapse: {e}"));
                                 }
                             }
                             crate::series_job::changed();
@@ -1513,14 +1536,14 @@ pub fn set_offline_photo_count(n: usize) {
 /// Offline copies that show the development: keys of all photos concerned (set by the library view), counted in the
 /// background at most every 10 s while the settings show them ([`developed_counter`]).
 static DEVELOP_KEYS: Mutex<Option<Arc<Vec<u64>>>> = Mutex::new(None);
-static DEVELOPED: Mutex<Option<(usize, usize, std::time::Instant)>> = Mutex::new(None);
+static DEVELOPED: Mutex<Option<(usize, usize, sysdirs::clock::Instant)>> = Mutex::new(None);
 static COUNTING: AtomicBool = AtomicBool::new(false);
 
 pub fn set_offline_develop_keys(keys: Vec<u64>) {
     *DEVELOP_KEYS.lock().unwrap() = Some(Arc::new(keys));
     // count anew on the next look
     if let Some(d) = DEVELOPED.lock().unwrap().as_mut() {
-        d.2 = std::time::Instant::now() - std::time::Duration::from_secs(60);
+        d.2 = sysdirs::clock::Instant::now() - std::time::Duration::from_secs(60);
     }
 }
 
@@ -1530,12 +1553,12 @@ fn developed_counter(cache: &Arc<library::preview::Cache>) -> Option<(usize, usi
     if due && !COUNTING.swap(true, Ordering::SeqCst) {
         let keys = DEVELOP_KEYS.lock().unwrap().clone();
         let cache = cache.clone();
-        std::thread::spawn(move || {
-            library::platform::background_priority();
+        sysdirs::thread::background("prefs", move || {
+            pools::platform::background_priority();
             let level = library::preview::large();
             let keys = keys.unwrap_or_default();
             let n = keys.iter().filter(|k| cache.is_developed(**k, level)).count();
-            *DEVELOPED.lock().unwrap() = Some((n, keys.len(), std::time::Instant::now()));
+            *DEVELOPED.lock().unwrap() = Some((n, keys.len(), sysdirs::clock::Instant::now()));
             COUNTING.store(false, Ordering::SeqCst);
         });
     }
@@ -1642,6 +1665,7 @@ fn develop_section(ui: &mut egui::Ui) {
             let mut on = develop::HdrOutput::default_on();
             if toggle(ui, &mut on) {
                 develop::HdrOutput::set_default_on(on);
+                engine::switches::publish();
                 library::settings::set(HDR_DEFAULT, json!(on));
             }
         });
@@ -1875,17 +1899,40 @@ fn export(ui: &mut egui::Ui) {
             }
         });
         separator(ui);
-        row(ui, crate::system::show_after_label(), None, |ui| {
-            let mut r = e["reveal"].as_bool().unwrap_or(true);
-            if toggle(ui, &mut r) {
-                e["reveal"] = json!(r);
-            }
-        });
-        separator(ui);
+        // after the export: nothing, show the folder, or open the first image with a program (export_after.rs)
+        if !crate::browser::ACTIVE {
+            export_after_rows(ui, &mut e);
+            separator(ui);
+        }
         crate::keyword_export::settings_rows(ui);
     });
     if e != before {
         library::settings::set("export", e);
+    }
+}
+
+/// Rows "Danach" and "Programm" of the export defaults, read from and written into the settings value `e`.
+fn export_after_rows(ui: &mut egui::Ui, e: &mut serde_json::Value) {
+    use crate::export_after::{After, AfterExport};
+    const DIALOG: &str = "prefs-export-open-with";
+    let mut a = AfterExport::from_settings(e);
+    let before = a.clone();
+    row(ui, crate::tr("Danach"), None, |ui| {
+        let options = AfterExport::options();
+        if lr::segmented_tips(ui, &mut a.after, &options, &AfterExport::tips(), 8.0) && a.after == After::OpenWith && a.program.is_none() {
+            crate::export_after::pick_program(ui.ctx(), DIALOG);
+        }
+    });
+    if a.after == After::OpenWith {
+        separator(ui);
+        row(ui, crate::tr("Programm"), None, |ui| crate::export_after::program_controls(ui, &a, DIALOG, true));
+    }
+    if let Some(p) = crate::file_dialog::fetch_one(DIALOG) {
+        a.program = Some(p);
+        a.after = After::OpenWith;
+    }
+    if a != before {
+        a.write_settings(e);
     }
 }
 
@@ -1896,7 +1943,7 @@ fn lenses_section(ui: &mut egui::Ui) {
             Some(z) => {
                 if lr::secondary_button(ui, None, crate::system::show_label()).clicked() {
                     let p = library::data_dir().join("lens-profiles/own");
-                    let _ = std::fs::create_dir_all(&p);
+                    let _ = sysdirs::vfs::create_dir_all(&p);
                     crate::system::open(&p);
                 }
                 value(ui, &format!("{}", z.own_profiles), if z.own_profiles > 0 { Signal::Green } else { Signal::Gray });
@@ -1908,7 +1955,7 @@ fn lenses_section(ui: &mut egui::Ui) {
                 separator(ui);
                 row(ui, name, Some(crate::tr("Wirkt vor allen anderen Profilen; im Papierkorb wiederherstellbar")), |ui| {
                     if lr::secondary_button(ui, None, "In den Papierkorb").clicked() {
-                        let _ = trash::delete(path);
+                        let _ = crate::system::trash::delete(path);
                         state_new();
                     }
                 });
@@ -1951,6 +1998,24 @@ fn lenses_section(ui: &mut egui::Ui) {
 /// State of "Objektivprofile aktualisieren": (running, text of the last result, failed).
 static LENSFUN_UPDATE: std::sync::Mutex<Option<(bool, String, bool)>> = std::sync::Mutex::new(None);
 
+/// Test hook (own data folder only, for screenshots): `GRAINEO_LENSFUN_TEST=loaded` shows the result line of a
+/// successful "Objektivprofile aktualisieren" for the database in use, `running` the state while it loads. The state
+/// "geladen" itself comes from a copy of `crates/raw/data/lensfun-db.xml.gz` in `<DATA>/lens-profiles/`.
+fn lensfun_test_hook(active: &raw::lensfun::Database) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
+        return;
+    }
+    let Ok(mode) = engine::env::var("GRAINEO_LENSFUN_TEST") else { return };
+    ONCE.call_once(|| {
+        let state = match mode.as_str() {
+            "running" => (true, String::new(), false),
+            _ => (false, crate::trf!("Geladen: {s} · {c} Kameras, {l} Objektive", s = lensfun_state(&active.commit, &active.date), c = active.cameras.len(), l = active.lenses.len()), false),
+        };
+        *LENSFUN_UPDATE.lock().unwrap() = Some(state);
+    });
+}
+
 /// "17.11.2026 · 37238fc" for a lensfun commit and date.
 fn lensfun_state(commit: &str, date: &str) -> String {
     let d: Vec<&str> = date.split('-').collect();
@@ -1974,62 +2039,70 @@ fn lensfun_rows(ui: &mut egui::Ui) {
         value(ui, &state, if downloaded { Signal::Gray } else { Signal::Green });
     });
     separator(ui);
+    lensfun_test_hook(&active);
     let (running, message, failed) = LENSFUN_UPDATE.lock().unwrap().clone().unwrap_or((false, String::new(), false));
-    row(ui, crate::tr("lensfun geladen"), Some(crate::tr("Lädt nur auf Klick den neuesten Stand der lensfun-Datenbank aus dem lensfun-Projekt, prüft ihn und nutzt ihn statt der mitgelieferten")), |ui| {
-        let r = ui.add_enabled_ui(!running, |ui| lr::secondary_button(ui, None, "Objektivprofile aktualisieren")).inner;
-        lr::hover_tip(ui, &r, "Neueste lensfun-Daten laden");
-        if r.clicked() {
-            *LENSFUN_UPDATE.lock().unwrap() = Some((true, String::new(), false));
-            let ctx = ui.ctx().clone();
-            std::thread::Builder::new()
-                .name("lensfun-update".into())
-                .spawn(move || {
-                    let (text, failed) = match raw::lensfun_update::update() {
-                        Ok(raw::lensfun_update::Outcome::Installed { commit, date, cameras, lenses }) => {
-                            (crate::trf!("Geladen: {s} · {c} Kameras, {l} Objektive", s = lensfun_state(&commit, &date), c = cameras, l = lenses), false)
-                        }
-                        Ok(raw::lensfun_update::Outcome::Current { .. }) => (crate::tr("Schon aktuell").to_string(), false),
-                        Err(e) => {
-                            crate::log(&format!("lensfun update: {e}"));
-                            (crate::trf!("Fehlgeschlagen: {e}", e = e), true)
-                        }
-                    };
-                    *LENSFUN_UPDATE.lock().unwrap() = Some((false, text, failed));
-                    ctx.request_repaint();
-                })
-                .ok();
-        }
-        if downloaded {
-            let r = lr::secondary_button(ui, None, "Zurück auf mitgelieferte");
-            lr::hover_tip(ui, &r, "Geladene Daten entfernen");
-            if r.clicked() && !running {
-                // removing the file and reloading run off the UI thread
+    let name = crate::tr("lensfun geladen");
+    let description = Some(crate::tr("Lädt nur auf Klick den neuesten Stand der lensfun-Datenbank aus dem lensfun-Projekt, prüft ihn und nutzt ihn statt der mitgelieferten"));
+    // the buttons on their own line under the state: beside it they did not fit (Issue #35)
+    searchable(ui, name, description, |ui| {
+        row_body(ui, name, description, |ui| {
+            if running {
+                crate::dialog::pending(ui, crate::tr("lädt …"));
+            } else if downloaded {
+                value(ui, &crate::trf!("{s} · in Verwendung", s = lensfun_state(&active.commit, &active.date)), Signal::Green);
+            } else {
+                value(ui, crate::tr("keine"), Signal::Gray);
+            }
+        });
+        actions(ui, |ui| {
+            let r = ui.add_enabled_ui(!running, |ui| lr::secondary_button(ui, None, "Objektivprofile aktualisieren")).inner;
+            lr::hover_tip(ui, &r, "Neueste lensfun-Daten laden");
+            if r.clicked() {
                 *LENSFUN_UPDATE.lock().unwrap() = Some((true, String::new(), false));
                 let ctx = ui.ctx().clone();
-                std::thread::Builder::new()
-                    .name("lensfun-revert".into())
+                sysdirs::thread::Builder::new()
+                    .name("lensfun-update".into())
                     .spawn(move || {
-                        let (text, failed) = match raw::lensfun_update::revert() {
-                            Ok(()) => (crate::tr("Mitgelieferte Datenbank in Verwendung").to_string(), false),
-                            Err(e) => (crate::trf!("Fehlgeschlagen: {e}", e = e), true),
+                        let (text, failed) = match raw::lensfun_update::update() {
+                            Ok(raw::lensfun_update::Outcome::Installed { commit, date, cameras, lenses }) => {
+                                (crate::trf!("Geladen: {s} · {c} Kameras, {l} Objektive", s = lensfun_state(&commit, &date), c = cameras, l = lenses), false)
+                            }
+                            Ok(raw::lensfun_update::Outcome::Current { .. }) => (crate::tr("Schon aktuell").to_string(), false),
+                            Err(e) => {
+                                engine::log(&format!("lensfun update: {e}"));
+                                (crate::trf!("Fehlgeschlagen: {e}", e = e), true)
+                            }
                         };
                         *LENSFUN_UPDATE.lock().unwrap() = Some((false, text, failed));
                         ctx.request_repaint();
                     })
                     .ok();
             }
-        }
-        if running {
-            crate::dialog::pending(ui, crate::tr("lädt …"));
-        } else if downloaded {
-            value(ui, &crate::trf!("{s} · in Verwendung", s = lensfun_state(&active.commit, &active.date)), Signal::Green);
-        } else {
-            value(ui, crate::tr("keine"), Signal::Gray);
+            if downloaded {
+                let r = lr::secondary_button(ui, None, "Zurück auf mitgelieferte");
+                lr::hover_tip(ui, &r, "Geladene Daten entfernen");
+                if r.clicked() && !running {
+                    // removing the file and reloading run off the UI thread
+                    *LENSFUN_UPDATE.lock().unwrap() = Some((true, String::new(), false));
+                    let ctx = ui.ctx().clone();
+                    sysdirs::thread::Builder::new()
+                        .name("lensfun-revert".into())
+                        .spawn(move || {
+                            let (text, failed) = match raw::lensfun_update::revert() {
+                                Ok(()) => (crate::tr("Mitgelieferte Datenbank in Verwendung").to_string(), false),
+                                Err(e) => (crate::trf!("Fehlgeschlagen: {e}", e = e), true),
+                            };
+                            *LENSFUN_UPDATE.lock().unwrap() = Some((false, text, failed));
+                            ctx.request_repaint();
+                        })
+                        .ok();
+                }
+            }
+        });
+        if !message.is_empty() {
+            ui.label(egui::RichText::new(&message).small().color(if failed { crate::lr::STATE_ERROR() } else { lr::TEXT_DIM() }));
         }
     });
-    if !message.is_empty() {
-        ui.label(egui::RichText::new(&message).small().color(if failed { crate::lr::STATE_ERROR() } else { lr::TEXT_DIM() }));
-    }
 }
 
 /// Search words of the stage cards of the search model: names of the stages (German and English) and terms.
@@ -2124,7 +2197,7 @@ fn non_commercial_dialog(ctx: &egui::Context) {
             *CONFIRM_NC.lock().unwrap() = None;
             match library::module::confirm_non_commercial(d, env!("CARGO_PKG_VERSION")) {
                 Ok(()) => install_module(ctx, id),
-                Err(e) => crate::log(&format!("non-commercial confirmation not stored: {e}")),
+                Err(e) => engine::log(&format!("non-commercial confirmation not stored: {e}")),
             }
         }
         crate::dialog::Answer::Cancel => *CONFIRM_NC.lock().unwrap() = None,
@@ -2172,7 +2245,7 @@ fn module(ui: &mut egui::Ui, ctx: &egui::Context) {
     // test hook (screenshots, own data folder only): GRAINEO_MODULE_CONFIRM=<module id> opens the confirmation once
     static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !ASKED.swap(true, Ordering::Relaxed) {
-        if let Ok(id) = crate::env::var("GRAINEO_MODULE_CONFIRM") {
+        if let Ok(id) = engine::env::var("GRAINEO_MODULE_CONFIRM") {
             if let Some(d) = library::module::ALL.iter().find(|d| d.id == id) {
                 *CONFIRM_NC.lock().unwrap() = Some((d.id, false));
             }

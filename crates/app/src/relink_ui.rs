@@ -72,7 +72,7 @@ impl Relink {
         let slot: Slot<Plan> = Arc::new(Mutex::new(None));
         self.planning = Some((old, target.clone(), slot.clone()));
         let c = ctx.clone();
-        std::thread::Builder::new()
+        sysdirs::thread::Builder::new()
             .name("relink-plan".into())
             .spawn(move || {
                 let r = Db::standard().map_err(|e| e.to_string()).and_then(|db| relink::plan(&db, folder, &target));
@@ -84,10 +84,10 @@ impl Relink {
 
     /// Test aid, see the module description.
     fn test_hook(&mut self, ctx: &egui::Context, folder_of: &dyn Fn(&Path) -> Option<i64>) {
-        if self.test_started || crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+        if self.test_started || engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
             return;
         }
-        let Ok(spec) = crate::env::var("GRAINEO_RELINK_TEST") else { return };
+        let Ok(spec) = engine::env::var("GRAINEO_RELINK_TEST") else { return };
         let (mut folder, mut dest) = (None, None);
         for part in spec.split(';') {
             match part.split_once('=') {
@@ -152,7 +152,7 @@ impl Relink {
                         ui.add_space(4.0);
                         dialog::progress(ui, None, crate::tr("Fotos werden verglichen …"));
                     },
-                    Buttons { cancel: crate::tr("Abbrechen"), primary: None },
+                    Buttons::stop(crate::tr("Abbrechen")),
                 );
                 // cancelling only drops the result: the comparison only reads
                 if answer == Answer::Cancel {
@@ -232,13 +232,13 @@ impl Relink {
         let slot: Slot<Outcome> = Arc::new(Mutex::new(None));
         self.run = Some((plan.clone(), slot.clone()));
         let c = ctx.clone();
-        std::thread::Builder::new()
+        sysdirs::thread::Builder::new()
             .name("relink".into())
             .spawn(move || {
-                let t = std::time::Instant::now();
+                let t = sysdirs::clock::Instant::now();
                 let r = Db::standard().map_err(|e| e.to_string()).and_then(|db| relink::execute(&db, &plan, cache.as_deref()));
                 if let Ok(o) = &r {
-                    crate::log(&format!("relink: {} → {}: {} found, {} not found, {} previews moved in {:.2} s", plan.old.display(), plan.target.display(), o.found, o.not_found, o.previews_moved, t.elapsed().as_secs_f64()));
+                    engine::log(&format!("relink: {} → {}: {} found, {} not found, {} previews moved in {:.2} s", plan.old.display(), plan.target.display(), o.found, o.not_found, o.previews_moved, t.elapsed().as_secs_f64()));
                 }
                 *slot.lock().unwrap() = Some(r);
                 c.request_repaint();
@@ -251,7 +251,7 @@ impl Relink {
         let r = slot.lock().unwrap().take();
         let Some(r) = r else {
             let title = crate::trf!("„{a}“ wird neu verknüpft", a = folder_name(&plan.old));
-            dialog::show(ctx, "ordner-suchen-lauf", &title, dialog::WIDTH, |ui| dialog::progress(ui, None, crate::tr("Die Bibliothek wird umgestellt …")), Buttons { cancel: crate::tr("Bitte warten"), primary: None });
+            dialog::show(ctx, "ordner-suchen-lauf", &title, dialog::WIDTH, |ui| dialog::progress(ui, None, crate::tr("Die Bibliothek wird umgestellt …")), Buttons::stop(crate::tr("Bitte warten")));
             ctx.request_repaint_after(std::time::Duration::from_millis(150));
             return None;
         };

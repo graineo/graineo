@@ -16,7 +16,7 @@ thread_local!(static LAST: RefCell<HashMap<String, String>> = RefCell::new(HashM
 /// Is the hook on?
 pub fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_SECTION_ORDER").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var("GRAINEO_SECTION_ORDER").is_ok_and(|v| v.trim() == "1"))
 }
 
 /// Print `line` under `id` when it differs from the last one printed there.

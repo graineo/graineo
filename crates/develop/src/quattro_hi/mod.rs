@@ -53,18 +53,18 @@ pub fn timing() -> bool {
 }
 
 /// Stopwatch for [`timing`]: every [`Clock::lap`] prints the time since the previous one.
-pub struct Clock(std::time::Instant);
+pub struct Clock(sysdirs::clock::Instant);
 
 impl Clock {
     pub fn start() -> Self {
-        Self(std::time::Instant::now())
+        Self(sysdirs::clock::Instant::now())
     }
 
     pub fn lap(&mut self, step: &str) {
         if timing() {
             eprintln!("quattro timing: {step:<40} {:>8.1} ms   (largest memory so far {:.2} GB)", self.0.elapsed().as_secs_f64() * 1e3, peak_memory() as f64 / 1e9);
         }
-        self.0 = std::time::Instant::now();
+        self.0 = sysdirs::clock::Instant::now();
     }
 }
 
@@ -551,7 +551,7 @@ fn dump<'a>(path: &str, w: usize, h: usize, values: impl Iterator<Item = &'a f32
     for v in values {
         bytes.extend_from_slice(&v.to_le_bytes());
     }
-    if let Err(e) = std::fs::write(path, bytes) {
+    if let Err(e) = sysdirs::vfs::write(path, bytes) {
         eprintln!("Quattro high-ISO chain: {path}: {e}");
     }
 }

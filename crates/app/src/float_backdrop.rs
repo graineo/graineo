@@ -17,7 +17,7 @@
 //! fills once the viewer has placed the photo, so the blur never lags a frame behind a zoom or pan.
 
 use std::cell::RefCell;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use egui::{Color32, Pos2, Rect};
@@ -62,7 +62,7 @@ struct Local {
     alpha_prev: Vec<(Rect, f32)>,
     alpha_now: Vec<(Rect, f32)>,
     /// start of the last frame (smoothing step)
-    frame_at: Option<std::time::Instant>,
+    frame_at: Option<sysdirs::clock::Instant>,
     frame_dt: f32,
     /// reserved slots: layer, shape index, rectangle, corner radius
     slots: Vec<(egui::LayerId, egui::layers::ShapeIdx, Rect, f32, f32)>,
@@ -73,43 +73,44 @@ struct Local {
 
 thread_local!(static LOCAL: RefCell<Local> = RefCell::new(Local::default()));
 
-/// Job for the blur thread: photo, generation, width, height, RGB.
+/// Job for the blur: photo, generation, width, height, RGB.
 type Job = (usize, u64, usize, usize, Arc<Vec<u8>>);
 static JOB: Mutex<Option<Job>> = Mutex::new(None);
-static WAKE: Condvar = Condvar::new();
 static DONE: Mutex<Option<Blurred>> = Mutex::new(None);
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static STARTED: std::sync::Once = std::sync::Once::new();
+/// A blur is queued or running: it takes the newest job until none is left (one at a time).
+static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Duration of the last blur in microseconds (measurement, `GRAINEO_LOG`).
 pub static LAST_BLUR_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// A new preview of photo `index` is on screen: make its blurred copy (off the frame; a newer request replaces one
-/// still waiting).
+/// A new preview of photo `index` is on screen: make its blurred copy (off the frame: natively a thread, in the browser
+/// after the frame; a newer request replaces one still waiting).
 pub fn request(ctx: &egui::Context, index: usize, width: usize, height: usize, rgb: Arc<Vec<u8>>) {
     if width == 0 || height == 0 || rgb.len() < width * height * 3 {
         return;
     }
-    STARTED.call_once(|| {
-        let ctx = ctx.clone();
-        let _ = std::thread::Builder::new().name("float-blur".into()).spawn(move || loop {
-            let job = {
-                let mut j = JOB.lock().unwrap_or_else(|e| e.into_inner());
-                while j.is_none() {
-                    j = WAKE.wait(j).unwrap_or_else(|e| e.into_inner());
-                }
-                j.take()
-            };
-            let Some((index, generation, w, h, px)) = job else { continue };
-            let t = std::time::Instant::now();
-            let image = blurred(w, h, &px);
-            LAST_BLUR_US.store(t.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
-            *DONE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Blurred { index, generation, image: Some(image) });
-            ctx.request_repaint();
-        });
-    });
     let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     *JOB.lock().unwrap_or_else(|e| e.into_inner()) = Some((index, generation, width, height, rgb));
-    WAKE.notify_one();
+    if RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let ctx = ctx.clone();
+    sysdirs::thread::background("float-blur", move || loop {
+        let job = JOB.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let Some((index, generation, w, h, px)) = job else {
+            RUNNING.store(false, std::sync::atomic::Ordering::Release);
+            // a request between the last look and the flag: take it too
+            if JOB.lock().unwrap_or_else(|e| e.into_inner()).is_some() && !RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                continue;
+            }
+            return;
+        };
+        let t = sysdirs::clock::Instant::now();
+        let image = blurred(w, h, &px);
+        LAST_BLUR_US.store(t.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+        *DONE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Blurred { index, generation, image: Some(image) });
+        ctx.request_repaint();
+    });
 }
 
 /// The blurred copy of `rgb` (`w` × `h`): box-averaged down to [`BLUR_EDGE`], then three box passes per axis.
@@ -203,7 +204,7 @@ pub fn clear_mapping() {
     LOCAL.with(|l| {
         let mut l = l.borrow_mut();
         l.mapping = None;
-        let now = std::time::Instant::now();
+        let now = sysdirs::clock::Instant::now();
         l.frame_dt = l.frame_at.map_or(0.0, |t| (now - t).as_secs_f32().min(0.25));
         l.frame_at = Some(now);
         l.alpha_prev = std::mem::take(&mut l.alpha_now);
@@ -224,7 +225,7 @@ pub fn place_faded(slot: (egui::LayerId, egui::layers::ShapeIdx), rect: Rect, ra
 pub fn flush(ctx: &egui::Context) {
     let slots = LOCAL.with(|l| std::mem::take(&mut l.borrow_mut().slots));
     let n = slots.len();
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     for (layer, idx, rect, radius, opacity) in slots {
         let mut painter = ctx.layer_painter(layer).with_clip_rect(rect.expand(1.0));
         painter.multiply_opacity(opacity);
@@ -239,14 +240,14 @@ pub fn flush(ctx: &egui::Context) {
     let (us, n) = (us + paint_us, n + paint_n);
     // measurement (own data folder only): GRAINEO_FLOAT_TIMING=1 writes the cost of every frame's grounds and of the
     // last blur to stderr
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var_os("GRAINEO_FLOAT_TIMING").is_some() && n > 0 {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var_os("GRAINEO_FLOAT_TIMING").is_some() && n > 0 {
         eprintln!("float-timing surfaces {n} flush_us {us:.0} blur_us {}", LAST_BLUR_US.load(std::sync::atomic::Ordering::Relaxed));
     }
 }
 
 /// Paint a surface right away (surfaces drawn after the viewer, e.g. the mini equalizer).
 pub fn paint(painter: &egui::Painter, rect: Rect, radius: f32) {
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     for s in shapes(painter.ctx(), rect, radius) {
         painter.add(s);
     }

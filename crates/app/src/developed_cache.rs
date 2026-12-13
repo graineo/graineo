@@ -28,19 +28,19 @@ pub fn store(image_id: i64, owner: u64, view: &ColorImage, fingerprint: u64) {
     for p in &view.pixels {
         rgb.extend_from_slice(&[p.r(), p.g(), p.b()]);
     }
-    std::thread::spawn(move || {
+    sysdirs::thread::background("developed-cache", move || {
         let Some(image_rgb) = image::RgbImage::from_raw(w, h, rgb) else { return };
         let target = path(image_id);
-        let _ = std::fs::create_dir_all(folder());
+        let _ = sysdirs::vfs::create_dir_all(folder());
         let part = target.with_extension("teil");
-        let Ok(file) = std::fs::File::create(&part) else { return };
+        let Ok(file) = sysdirs::vfs::File::create(&part) else { return };
         let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 88);
         if enc.encode_image(&image_rgb).is_ok() {
-            if std::fs::rename(&part, &target).is_ok() {
+            if sysdirs::vfs::rename(&part, &target).is_ok() {
                 crate::browse::set_developed(image_id, owner, fingerprint);
             }
         } else {
-            let _ = std::fs::remove_file(&part);
+            let _ = sysdirs::vfs::remove_file(&part);
         }
     });
 }
@@ -48,7 +48,7 @@ pub fn store(image_id: i64, owner: u64, view: &ColorImage, fingerprint: u64) {
 /// Drop the stored view of an image (a pure cache; the next render stores it again).
 pub fn discard(image_id: i64) {
     if image_id > 0 {
-        let _ = std::fs::remove_file(path(image_id));
+        let _ = sysdirs::vfs::remove_file(path(image_id));
     }
 }
 

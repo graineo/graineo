@@ -7,7 +7,8 @@
 //!    below it ONE grey explanation line (with live number); whatever does not apply is disabled with a reason
 //! 4. Separator, below it the **buttons** right-aligned, same height: "Cancel" on the left, the main
 //!    action on the right. Destructive action outlined in red and named after the action ("Move to Trash").
-//!    ↩ = main action (not for destructive ones), Esc always cancels; hints small and grey.
+//!    ↩ = the default button ([`Enter`]): the main action, or the safe "Cancel"/"Close" when the main action is
+//!    destructive or there is none; never a button that stops running work. Esc always cancels; hints small and grey.
 //!
 //! The dialog dims the background and is modal. Variants: confirmation, destructive
 //! confirmation, input/selection, progress ([`progress`]), result ([`outcome`]).
@@ -34,22 +35,64 @@ pub enum Style {
     Destructive,
 }
 
+/// Which button ↩ triggers (GitHub 32: every dialog can be answered with one key).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Enter {
+    /// the most likely answer: an active normal main action; otherwise the safe cancel/close button (a destructive main
+    /// action never takes ↩, the dialog's way out does); nothing while a normal main action is disabled
+    Auto,
+    /// no default: the only button stops running work, which a stray ↩ must never do
+    Off,
+}
+
 /// Buttons bottom right. `primary = None`: only one button (e.g. "Close" as `cancel`).
 pub struct Buttons<'a> {
     pub cancel: &'a str,
     pub primary: Option<(&'a str, Style, bool)>,
+    pub enter: Enter,
 }
 
 impl<'a> Buttons<'a> {
     pub fn confirm(primary: &'a str, active: bool) -> Self {
-        Buttons { cancel: i18n::text(Text::Cancel), primary: Some((primary, Style::Normal, active)) }
+        Buttons { cancel: i18n::text(Text::Cancel), primary: Some((primary, Style::Normal, active)), enter: Enter::Auto }
     }
     pub fn destructive(primary: &'a str, active: bool) -> Self {
-        Buttons { cancel: i18n::text(Text::Cancel), primary: Some((primary, Style::Destructive, active)) }
+        Buttons { cancel: i18n::text(Text::Cancel), primary: Some((primary, Style::Destructive, active)), enter: Enter::Auto }
     }
     pub fn close() -> Self {
-        Buttons { cancel: i18n::text(Text::Close), primary: None }
+        Buttons { cancel: i18n::text(Text::Close), primary: None, enter: Enter::Auto }
     }
+    /// Only one button that stops running work ("Abbrechen", "Anhalten"): no ↩ default.
+    pub fn stop(cancel: &'a str) -> Self {
+        Buttons { cancel, primary: None, enter: Enter::Off }
+    }
+
+    /// The answer ↩ gives (`None`: ↩ does nothing).
+    pub fn default_answer(&self) -> Option<Answer> {
+        if self.enter == Enter::Off {
+            return None;
+        }
+        match self.primary {
+            Some((_, Style::Normal, true)) => Some(Answer::Primary),
+            // a disabled main action: ↩ must not silently cancel instead
+            Some((_, Style::Normal, false)) => None,
+            // destructive: the safe way out is the default, as long as the action could be taken (while it runs or
+            // is locked the cancel button may stop something)
+            Some((_, Style::Destructive, active)) => (active && !self.cancel.is_empty()).then_some(Answer::Cancel),
+            None => (!self.cancel.is_empty()).then_some(Answer::Cancel),
+        }
+    }
+}
+
+/// Did the user press ↩ for the topmost modal dialog this frame? Shared by every modal window so the rule is the same
+/// everywhere: only the topmost modal, not while a popup (combo box) is open, and not while a text field keeps the
+/// keyboard (a multi-line field takes ↩ as a new line; a single-line field has already given up the focus when ↩ ends
+/// its input, so ↩ there confirms the dialog). Consumes the key, so nothing below the dialog sees it.
+pub fn enter_pressed<T>(ctx: &egui::Context, modal: &egui::ModalResponse<T>) -> bool {
+    if !modal.is_top_modal || modal.any_popup_open || ctx.egui_wants_keyboard_input() {
+        return false;
+    }
+    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
 }
 
 /// What the user did.
@@ -94,6 +137,7 @@ fn show_inner(ctx: &egui::Context, id: &str, title: &str, width: f32, content: i
     let max_h = max_dialog_height(ctx);
     let frame = crate::lr::window_frame(MARGIN);
     let mut answer = Answer::Open;
+    let width = fit_width(ctx, width);
     let r = egui::Modal::new(egui::Id::unique(("dialog", id))).frame(frame).backdrop_color(Color32::from_black_alpha(150)).show(ctx, |ui| {
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = 6.0;
@@ -122,7 +166,7 @@ fn show_inner(ctx: &egui::Context, id: &str, title: &str, width: f32, content: i
     if !r.is_top_modal {
         return (answer, extra_clicked);
     }
-    // Esc always cancels; ↩ only for a non-destructive main action (and not while typing multi-line)
+    // Esc always cancels; ↩ gives the default answer (`Buttons::default_answer`, not while typing multi-line)
     let close = match closing {
         Closing::Anywhere => r.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Escape)),
         Closing::EscOnly => !r.any_popup_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)),
@@ -132,10 +176,8 @@ fn show_inner(ctx: &egui::Context, id: &str, title: &str, width: f32, content: i
         answer = Answer::Cancel;
     }
     if answer == Answer::Open {
-        if let Some((_, Style::Normal, true)) = buttons.primary {
-            if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
-                answer = Answer::Primary;
-            }
+        if let Some(a) = buttons.default_answer().filter(|_| enter_pressed(ctx, &r)) {
+            answer = a;
         }
     }
     (answer, extra_clicked)
@@ -160,6 +202,12 @@ fn max_dialog_height(ctx: &egui::Context) -> f32 {
     (ctx.content_rect().height() - 2.0 * SCREEN_GAP - 2.0 * MARGIN).max(160.0)
 }
 
+/// Width of a dialog's content: as asked, never wider than the window (a large UI size, a small screen; the dialog's
+/// rows then wrap or shorten instead of reaching past the window's edges).
+pub fn fit_width(ctx: &egui::Context, width: f32) -> f32 {
+    width.min((ctx.content_rect().width() - 2.0 * SCREEN_GAP - 2.0 * MARGIN).max(240.0))
+}
+
 /// Like [`show`] for long dialogs: the body scrolls when the window is too low, the footer (`footer_h` high) and the
 /// buttons always stay at the bottom; the dialog is never higher than the window. ↩ triggers the main action only
 /// when no text field had the keyboard (in a text field ↩ just confirms the field).
@@ -168,6 +216,7 @@ pub fn show_scrolling(ctx: &egui::Context, id: &str, title: &str, width: f32, fo
     let max_h = max_dialog_height(ctx);
     let frame = crate::lr::window_frame(MARGIN);
     let mut answer = Answer::Open;
+    let width = fit_width(ctx, width);
     let r = egui::Modal::new(egui::Id::unique(("dialog", id))).frame(frame).backdrop_color(Color32::from_black_alpha(150)).show(ctx, |ui| {
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = 6.0;
@@ -201,10 +250,8 @@ pub fn show_scrolling(ctx: &egui::Context, id: &str, title: &str, width: f32, fo
         answer = Answer::Cancel;
     }
     if answer == Answer::Open && !typing {
-        if let Some((_, Style::Normal, true)) = buttons.primary {
-            if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
-                answer = Answer::Primary;
-            }
+        if let Some(a) = buttons.default_answer().filter(|_| enter_pressed(ctx, &r)) {
+            answer = a;
         }
     }
     answer
@@ -212,6 +259,7 @@ pub fn show_scrolling(ctx: &egui::Context, id: &str, title: &str, width: f32, fo
 
 fn button_row(ui: &mut egui::Ui, k: &Buttons) -> Answer {
     let mut a = Answer::Open;
+    let default = k.default_answer();
     ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), BUTTON_H), egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         if let Some((text, style, active)) = k.primary {
@@ -226,17 +274,21 @@ fn button_row(ui: &mut egui::Ui, k: &Buttons) -> Answer {
             if clicked {
                 a = Answer::Primary;
             }
-            if style == Style::Normal && active {
+            if default == Some(Answer::Primary) {
                 ui.label(egui::RichText::new("↩").small().color(lr::TEXT_DIM()));
             }
         }
         if k.cancel.is_empty() {
             return;
         }
-        if ui.add(egui::Button::new(crate::tr(k.cancel)).min_size(egui::vec2(90.0, BUTTON_H)).corner_radius(0.0).fill(Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0, crate::lr::FIELD_STROKE()))).clicked() {
+        // the default cancel button (↩) has a brighter frame: the safe answer is marked like the main action's ↩
+        let cancel_default = default == Some(Answer::Cancel);
+        let stroke = if cancel_default { egui::Stroke::new(1.0, lr::TEXT_DIM()) } else { egui::Stroke::new(1.0, crate::lr::FIELD_STROKE()) };
+        if ui.add(egui::Button::new(crate::tr(k.cancel)).min_size(egui::vec2(90.0, BUTTON_H)).corner_radius(0.0).fill(Color32::TRANSPARENT).stroke(stroke)).clicked() {
             a = Answer::Cancel;
         }
-        ui.label(egui::RichText::new(crate::tr("Esc")).small().color(lr::TEXT_DIM()));
+        let keys = if cancel_default { format!("{} ↩", crate::tr("Esc")) } else { crate::tr("Esc").to_string() };
+        ui.label(egui::RichText::new(keys).small().color(lr::TEXT_DIM()));
     });
     a
 }
@@ -565,6 +617,67 @@ mod tests {
             // the buttons sit below the footer: footer + buttons must end above the window's lower edge
             assert!(footer.bottom() + BUTTON_H < 720.0, "{footer:?}");
         }
+    }
+
+    /// GitHub 32: the default button of every kind of dialog. ↩ takes the main action, or the safe way out when the
+    /// main action is destructive or missing; never a disabled action and never a button that stops running work.
+    #[test]
+    fn default_button_per_kind() {
+        assert_eq!(Buttons::confirm("OK", true).default_answer(), Some(Answer::Primary));
+        assert_eq!(Buttons::confirm("OK", false).default_answer(), None);
+        assert_eq!(Buttons::destructive("Löschen", true).default_answer(), Some(Answer::Cancel));
+        assert_eq!(Buttons::destructive("Löschen", false).default_answer(), None);
+        assert_eq!(Buttons::close().default_answer(), Some(Answer::Cancel));
+        assert_eq!(Buttons::stop("Abbrechen").default_answer(), None);
+        assert_eq!(Buttons { cancel: "", primary: Some(("Fertig", Style::Normal, true)), enter: Enter::Auto }.default_answer(), Some(Answer::Primary));
+        assert_eq!(Buttons { cancel: "", primary: Some(("Weg", Style::Destructive, true)), enter: Enter::Auto }.default_answer(), None);
+    }
+
+    fn plain(ctx: &egui::Context, events: Vec<egui::Event>, buttons: fn() -> Buttons<'static>, multiline: bool) -> Answer {
+        let mut answer = Answer::Open;
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
+        let mut text = String::new();
+        let _ = crate::ui_test::run(ctx, egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+            answer = show(
+                ui.ctx(),
+                "test-plain",
+                "Test",
+                WIDTH,
+                |ui| {
+                    if multiline {
+                        let r = ui.add(egui::TextEdit::multiline(&mut text));
+                        r.request_focus();
+                    }
+                },
+                buttons(),
+            );
+        });
+        answer
+    }
+
+    /// ↩ in a plain dialog: main action, close, the safe button of a destructive one, nothing for a running job and
+    /// nothing while a multi-line field keeps the keyboard.
+    #[test]
+    fn enter_answers_the_default_button() {
+        let enter = || vec![key(egui::Key::Enter)];
+        for (buttons, want) in [
+            (Buttons::close as fn() -> Buttons<'static>, Answer::Cancel),
+            (|| Buttons::confirm("OK", true), Answer::Primary),
+            (|| Buttons::destructive("Löschen", true), Answer::Cancel),
+            (|| Buttons::stop("Abbrechen"), Answer::Open),
+        ] {
+            let ctx = egui::Context::default();
+            plain(&ctx, vec![], buttons, false);
+            assert_eq!(plain(&ctx, enter(), buttons, false), want);
+        }
+        let ctx = egui::Context::default();
+        plain(&ctx, vec![], || Buttons::confirm("OK", true), true);
+        plain(&ctx, vec![], || Buttons::confirm("OK", true), true);
+        assert_eq!(plain(&ctx, enter(), || Buttons::confirm("OK", true), true), Answer::Open);
+        // Esc cancels even a running job's dialog
+        let ctx = egui::Context::default();
+        plain(&ctx, vec![], || Buttons::stop("Abbrechen"), false);
+        assert_eq!(plain(&ctx, vec![key(egui::Key::Escape)], || Buttons::stop("Abbrechen"), false), Answer::Cancel);
     }
 
     /// ↩ triggers the main action, Esc cancels; ↩ in a text field only confirms the field.

@@ -23,7 +23,7 @@ const GRAD_MIN: f32 = 0.08;
 const TOLERANCE: f32 = 22.5;
 
 /// Straight edge in the upright image (full resolution, before perspective).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Segment {
     pub p0: [f32; 2],
     pub p1: [f32; 2],
@@ -31,7 +31,7 @@ pub struct Segment {
 }
 
 /// What "upright" should do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Mode {
     /// Only the angle (horizon/horizontals)
     Level,

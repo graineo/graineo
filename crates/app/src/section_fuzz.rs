@@ -71,10 +71,10 @@ struct Config {
 fn config() -> Option<&'static Config> {
     static C: std::sync::OnceLock<Option<Config>> = std::sync::OnceLock::new();
     C.get_or_init(|| {
-        let data = crate::env::var("GRAINEO_DATA_DIR").ok()?;
-        let spec = crate::env::var("GRAINEO_SECTION_FUZZ").ok()?;
-        let mut c = Config { seed: 1, steps: 300, plan: false, upto: None, hold: false, shots: 0, out: PathBuf::from(&data).join("section-fuzz"), restart: crate::env::var("GRAINEO_SECTION_FUZZ_RESTART").as_deref() == Ok("1") };
-        if let Ok(o) = crate::env::var("GRAINEO_SECTION_FUZZ_OUT") {
+        let data = engine::env::var("GRAINEO_DATA_DIR").ok()?;
+        let spec = engine::env::var("GRAINEO_SECTION_FUZZ").ok()?;
+        let mut c = Config { seed: 1, steps: 300, plan: false, upto: None, hold: false, shots: 0, out: PathBuf::from(&data).join("section-fuzz"), restart: engine::env::var("GRAINEO_SECTION_FUZZ_RESTART").as_deref() == Ok("1") };
+        if let Ok(o) = engine::env::var("GRAINEO_SECTION_FUZZ_OUT") {
             c.out = PathBuf::from(o);
         }
         for part in spec.split(';').map(str::trim).filter(|p| !p.is_empty()) {
@@ -94,7 +94,7 @@ fn config() -> Option<&'static Config> {
                 _ => {}
             }
         }
-        let _ = std::fs::create_dir_all(&c.out);
+        let _ = sysdirs::vfs::create_dir_all(&c.out);
         Some(c)
     })
     .as_ref()
@@ -540,7 +540,7 @@ struct State {
     sig: u64,
     still: u32,
     obs: Option<Obs>,
-    last_obs_t: Option<std::time::Instant>,
+    last_obs_t: Option<sysdirs::clock::Instant>,
     pointer: Pos2,
     /// a drag: where it started, the bottoms of the panels then
     drag_from: Pos2,
@@ -558,7 +558,7 @@ struct State {
     lists: HashMap<String, Vec<String>>,
     resumed: Option<Snapshot>,
     shot_this_step: bool,
-    started: std::time::Instant,
+    started: sysdirs::clock::Instant,
 }
 
 thread_local!(static ST: RefCell<Option<State>> = const { RefCell::new(None) });
@@ -566,7 +566,7 @@ thread_local!(static ST: RefCell<Option<State>> = const { RefCell::new(None) });
 fn log_line(line: &str) {
     eprintln!("section-fuzz {line}");
     if let Some(c) = config() {
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(c.out.join(format!("steps-{}.log", tag(c)))) {
+        if let Ok(mut f) = sysdirs::vfs::OpenOptions::new().create(true).append(true).open(c.out.join(format!("steps-{}.log", tag(c)))) {
             let _ = writeln!(f, "{line}");
         }
     }
@@ -601,12 +601,12 @@ fn new_state(c: &Config) -> State {
         lists: HashMap::new(),
         resumed: None,
         shot_this_step: false,
-        started: std::time::Instant::now(),
+        started: sysdirs::clock::Instant::now(),
     };
     // a restart: go on where the run before it stopped
     let resume = c.out.join(format!("resume-{}.json", tag(c)));
-    if let Some(s) = std::fs::read(&resume).ok().and_then(|b| serde_json::from_slice::<Snapshot>(&b).ok()) {
-        let _ = std::fs::rename(&resume, c.out.join(format!("resume-{}.used.json", tag(c))));
+    if let Some(s) = sysdirs::vfs::read(&resume).ok().and_then(|b| serde_json::from_slice::<Snapshot>(&b).ok()) {
+        let _ = sysdirs::vfs::rename(&resume, c.out.join(format!("resume-{}.used.json", tag(c))));
         st.step = s.step;
         st.rng = Rng(s.rng);
         st.plan_pos = s.plan_pos;
@@ -627,10 +627,10 @@ pub fn beat(ctx: &egui::Context) {
     if !on() {
         return;
     }
-    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    static LAST: std::sync::Mutex<Option<sysdirs::clock::Instant>> = std::sync::Mutex::new(None);
     let mut l = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if l.is_none_or(|t| t.elapsed().as_secs_f64() > 0.5) {
-        *l = Some(std::time::Instant::now());
+        *l = Some(sysdirs::clock::Instant::now());
         let hidden = ctx.input(|i| i.viewport().visible() == Some(false));
         eprintln!("section-fuzz beat loop hidden={}", hidden as u8);
     }
@@ -644,7 +644,7 @@ pub fn observe(app: &App, ctx: &egui::Context) {
     ST.with(|s| {
         let mut s = s.borrow_mut();
         let st = s.get_or_insert_with(|| new_state(_c));
-        let now = std::time::Instant::now();
+        let now = sysdirs::clock::Instant::now();
         if let Some(prev) = st.last_obs_t {
             let gap = now.duration_since(prev).as_secs_f64();
             let hidden = ctx.input(|i| i.viewport().visible() == Some(false));
@@ -655,7 +655,7 @@ pub fn observe(app: &App, ctx: &egui::Context) {
         }
         st.last_obs_t = Some(now);
         {
-            static BEAT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+            static BEAT: std::sync::Mutex<Option<sysdirs::clock::Instant>> = std::sync::Mutex::new(None);
             let mut b = BEAT.lock().unwrap_or_else(|e| e.into_inner());
             if b.is_none_or(|t| t.elapsed().as_secs_f64() > 0.5) {
                 *b = Some(now);
@@ -753,7 +753,7 @@ pub fn input(app: &mut App, ctx: &egui::Context, raw: &mut egui::RawInput) {
                         let snap = snapshot(st, &o);
                         let path = c.out.join(format!("resume-{}.json", tag(c)));
                         if let Ok(b) = serde_json::to_vec_pretty(&snap) {
-                            let _ = std::fs::write(&path, b);
+                            let _ = sysdirs::vfs::write(&path, b);
                         }
                         log_line("restart");
                         st.phase = Phase::Done;
@@ -769,7 +769,7 @@ pub fn input(app: &mut App, ctx: &egui::Context, raw: &mut egui::RawInput) {
         }
     });
     for (what, call) in calls {
-        crate::log(&format!("section fuzz: {what}"));
+        engine::log(&format!("section fuzz: {what}"));
         call(app);
     }
     if let Some(p) = shot {
@@ -1337,7 +1337,7 @@ fn finding(st: &mut State, o: Option<&Obs>, kind: &str, text: &str) {
     let ctx = o.map(|o| format!(" [{} {} {} photo={:?} {}]", o.view, o.tool, o.kind, o.photo, if o.mono { "bw" } else { "color" })).unwrap_or_default();
     let line = format!("FINDING {} step {} {kind}: {text}{ctx}", tag(c), st.step);
     log_line(&line);
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(c.out.join("findings.txt")) {
+    if let Ok(mut f) = sysdirs::vfs::OpenOptions::new().create(true).append(true).open(c.out.join("findings.txt")) {
         let _ = writeln!(f, "{line}");
     }
     st.shot_this_step = true;

@@ -62,15 +62,15 @@ struct Run {
 impl Run {
     /// The app with `photo` (a copy of it; a synthetic photo when `None`) open in Develop → Edit.
     fn new(name: &str, photo: Option<&std::path::Path>) -> Self {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
         let lock = crate::ui_test::app_lock();
-        let dir = std::env::temp_dir().join(format!("graineo-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-{name}-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         let file = dir.join(photo.and_then(|p| p.file_name()).unwrap_or("p.png".as_ref()));
         match photo {
             Some(p) => {
-                std::fs::copy(p, &file).unwrap();
+                sysdirs::vfs::copy(p, &file).unwrap();
             }
             None => image::RgbImage::from_fn(600, 400, |x, y| image::Rgb([(x / 3) as u8, (y / 2) as u8, 90])).save(&file).unwrap(),
         }
@@ -84,13 +84,13 @@ impl Run {
         app.open_folder_inner(dir.clone());
         let mut r = Run { ctx, app, time: 10.0, height: 900.0, panel: Panel::Edit, dir, _lock: lock };
         // the photo of this run (the library of the test program may still list those of earlier runs)
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         let i = loop {
             r.frame(vec![]);
             if let Some(i) = r.app.entries.iter().position(|e| e.path == file) {
                 break i;
             }
-            assert!(std::time::Instant::now() < deadline, "photo not listed");
+            assert!(sysdirs::clock::Instant::now() < deadline, "photo not listed");
         };
         r.app.to_single_image();
         r.app.lib.set_active(r.app.entries[i].image);
@@ -98,11 +98,11 @@ impl Run {
         r.app.tab = crate::Tab::Develop;
         r.app.choose_tool(crate::workspace::ToolTab::Edit);
         // a RAW takes long to develop while other programs build (Sigma: the exact base)
-        let deadline = std::time::Instant::now() + 3 * crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + 3 * crate::ui_test::WAIT;
         while r.app.current.as_ref().is_none_or(|c| c.texture.is_none() || r.app.entries[c.index].path != file) || r.app.loading.is_some() {
             r.frame(vec![]);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            assert!(std::time::Instant::now() < deadline, "photo not loaded: current {:?}, loading {}", r.app.current.as_ref().map(|c| (c.index, c.texture.is_some())), r.app.loading.is_some());
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
+            assert!(sysdirs::clock::Instant::now() < deadline, "photo not loaded: current {:?}, loading {}", r.app.current.as_ref().map(|c| (c.index, c.texture.is_some())), r.app.loading.is_some());
         }
         crate::panel_zones::reset();
         crate::section_dock::change(TRAY, |l| *l = Default::default());
@@ -112,15 +112,15 @@ impl Run {
     /// The app in the library's grid with folders and collections enough that its left panel scrolls: `folders`
     /// synthetic folders added as roots of their own (one row each in "Ordner"), `collections` collections.
     fn library(name: &str, folders: usize, collections: usize) -> Self {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
         let lock = crate::ui_test::app_lock();
-        let dir = std::env::temp_dir().join(format!("graineo-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = sysdirs::temp_dir().join(format!("graineo-{name}-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
         {
             let db = library::db::Db::open(&library::db_path()).unwrap();
             for f in 0..folders {
                 let sub = dir.join(format!("folder-{f:02}"));
-                std::fs::create_dir_all(&sub).unwrap();
+                sysdirs::vfs::create_dir_all(&sub).unwrap();
                 image::RgbImage::from_pixel(40, 30, image::Rgb([(f * 9) as u8, 90, 160])).save(sub.join("p.png")).unwrap();
                 library::reconcile::add_root(&db, &sub, &|_| {}).unwrap();
             }
@@ -135,15 +135,15 @@ impl Run {
         let mut r = Run { ctx, app, time: 10.0, height: 900.0, panel: Panel::LibraryLeft, dir, _lock: lock };
         crate::panel_zones::reset();
         // loaded: all headers drawn, the lowest at the same place for a while
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         let (mut last, mut calm) = (None, 0);
         while calm < 60 {
             r.frame(vec![]);
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(5));
             let now = (r.slots().len() == LEFT_SECTIONS.len()).then(|| r.shown().content);
             calm = if now.is_some() && now == last { calm + 1 } else { 0 };
             last = now;
-            assert!(std::time::Instant::now() < deadline, "library's left panel not loaded: {:?}", r.slots());
+            assert!(sysdirs::clock::Instant::now() < deadline, "library's left panel not loaded: {:?}", r.slots());
         }
         r
     }
@@ -261,7 +261,7 @@ impl Drop for Run {
         }
         crate::panel_zones::reset();
         crate::section_dock::change(TRAY, |l| *l = Default::default());
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = sysdirs::vfs::remove_dir_all(&self.dir);
     }
 }
 
@@ -315,8 +315,8 @@ fn head_moved(rec: &[(Shown, Option<f32>)]) -> Vec<String> {
 
 /// The photos of the table: Sigma and Fuji from `GRAINEO_TEST_PANEL_PHOTOS`, else one synthetic photo.
 fn photos() -> Vec<Option<std::path::PathBuf>> {
-    let Some(dir) = crate::env::var_os("GRAINEO_TEST_PANEL_PHOTOS").map(std::path::PathBuf::from) else { return vec![None] };
-    let mut found: Vec<std::path::PathBuf> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("x3f") || e.eq_ignore_ascii_case("raf"))).collect();
+    let Some(dir) = engine::env::var_os("GRAINEO_TEST_PANEL_PHOTOS").map(std::path::PathBuf::from) else { return vec![None] };
+    let mut found: Vec<std::path::PathBuf> = sysdirs::vfs::read_dir(&dir).unwrap().filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("x3f") || e.eq_ignore_ascii_case("raf"))).collect();
     found.sort();
     assert!(!found.is_empty(), "no X3F/RAF in {dir:?}");
     found.into_iter().map(Some).collect()
@@ -339,7 +339,7 @@ fn heights(chrome: f32, content_a: f32, content_b: Option<f32>) -> Vec<f32> {
 fn solo_switches_never_make_the_edit_tray_tremble() {
     let mut cases = 0;
     let mut bad = Vec::new();
-    let quick = crate::env::var_os("GRAINEO_TEST_PANEL_PHOTOS").is_none();
+    let quick = engine::env::var_os("GRAINEO_TEST_PANEL_PHOTOS").is_none();
     for photo in photos() {
         let name = photo.as_ref().map_or("synthetic".to_string(), |p| p.file_name().unwrap().to_string_lossy().to_string());
         let mut r = Run::new("solo-scroll", photo.as_deref());

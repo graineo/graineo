@@ -11,7 +11,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use eframe::egui;
 use library::db::Row;
@@ -136,7 +137,7 @@ impl ViewTree {
         }
         self.loading.insert(rel.to_string());
         let (tx, rel, ctx) = (self.tx.clone(), rel.to_string(), ctx.cloned());
-        let _ = std::thread::Builder::new().name("ansehen-baum".into()).spawn(move || {
+        sysdirs::thread::background("view-folder-tree", move || {
             let _ = tx.send((rel, view_folder::children(&dir)));
             if let Some(c) = ctx {
                 c.request_repaint();
@@ -165,7 +166,7 @@ pub(super) fn viewed_rows(dir: &Path, names: &[String], ids: &HashMap<PathBuf, i
             library::xmp::ReadResult::Ok(w) => w,
             _ => library::xmp::Values::default(),
         };
-        let m = std::fs::metadata(&path).ok();
+        let m = sysdirs::vfs::metadata(&path).ok();
         let basis = Row {
             image: 0,
             file: 0,
@@ -181,7 +182,7 @@ pub(super) fn viewed_rows(dir: &Path, names: &[String], ids: &HashMap<PathBuf, i
             capture: None,
             run: None,
             size: m.as_ref().map(|m| m.len() as i64),
-            mtime: m.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64),
+            mtime: m.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(sysdirs::clock::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64),
             width: None,
             height: None,
             orientation: None,
@@ -235,7 +236,7 @@ impl LibraryView {
         // search and column filters apply to the library: in a foreign folder they would
         // silently hide everything (no keywords, no capture dates in the database)
         if self.filter != Filter::default() || self.facets.as_ref().is_some_and(|f| f.active()) {
-            crate::log("view folder: filter reset");
+            engine::log("view folder: filter reset");
             self.filter = Filter::default();
             if let Some(f) = &mut self.facets {
                 f.reset();
@@ -276,7 +277,7 @@ impl LibraryView {
             return;
         }
         let (tx, rx) = channel();
-        let _ = std::thread::Builder::new().name("view-folder-list".into()).spawn(move || {
+        sysdirs::thread::background("view-folder-list", move || {
             let _ = tx.send(job());
             if let Some(c) = ctx {
                 c.request_repaint();
@@ -411,7 +412,7 @@ impl LibraryView {
         if foreground {
             let _ = tx.send(job());
         } else {
-            let _ = std::thread::Builder::new().name("ansehen-aktualisieren".into()).spawn(move || {
+            let _ = sysdirs::thread::Builder::new().name("ansehen-aktualisieren".into()).spawn(move || {
                 let _ = tx.send(job());
                 if let Some(c) = ctx {
                     c.request_repaint();
@@ -563,17 +564,29 @@ impl LibraryView {
                         sub = !sub;
                         subfolders = Some(sub);
                     }
+                    // browser: sidecars are kept in the browser; next to the photos only with write access (browser.rs)
+                    if crate::browser::ACTIVE {
+                        let on = crate::browser::sidecars_in_folder();
+                        if check_item(ui, on, crate::tr("XMP neben die Fotos schreiben"), crate::tr("Bearbeitungen und Bewertungen zusätzlich als NAME.xmp in den Ordner schreiben (Chrome, Edge; fragt einmal nach Schreibzugriff). Aus: nur im Browser gesichert")) {
+                            crate::browser::set_sidecars_in_folder(!on);
+                        }
+                        let folder = tree.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        if lr::menu_item(ui, crate::tr("XMP herunterladen (ZIP)"), "", true) {
+                            crate::browser::download_sidecars(&folder);
+                        }
+                    }
                     ui.separator();
                     if lr::menu_item(ui, crate::tr("Ordner neu einlesen"), &crate::shortcuts::display("refresh_folder"), true) {
                         refresh = true;
                     }
                     // while the button below names the selection, the whole folder is here
-                    if !pick.is_empty() && lr::menu_item(ui, crate::tr("Ganzen Ordner zur Bibliothek hinzufügen …"), "", true) {
+                    if library::db::CATALOG && !pick.is_empty() && lr::menu_item(ui, crate::tr("Ganzen Ordner zur Bibliothek hinzufügen …"), "", true) {
                         add = true;
                     }
                 });
                 lr::hover_tip(ui, &row.menu, crate::tr("Ordneroptionen"));
-                lr::hover_tip(ui, &row.close, crate::tr("Ordner nicht mehr ansehen – zurück zu „Alle Fotos“"));
+                // without the catalogue (browser) there is no "Alle Fotos" to go back to
+                lr::hover_tip(ui, &row.close, if library::db::CATALOG { crate::tr("Ordner nicht mehr ansehen – zurück zu „Alle Fotos“") } else { crate::tr("Ordner schließen") });
                 close |= row.close.clicked();
                 if row.triangle {
                     if tree_open {
@@ -615,7 +628,7 @@ impl LibraryView {
             ui.add_space(4.0);
             let (total, new) = (self.view_tree.as_ref().map(|t| t.root_count), self.view_new_count());
             let total = total.map_or_else(String::new, |(n, cut)| if cut { format!("{}+", super::thousands(n)) } else { super::thousands(n) });
-            let r = summary_row(ui, &total, new, only_new_now, pick.len());
+            let r = summary_row(ui, &total, new, only_new_now, pick.len(), library::db::CATALOG);
             if r.filter {
                 only_new = Some(!only_new_now);
             }
@@ -760,8 +773,9 @@ struct SummaryRow {
 
 /// The block's second row (1.9 proposal): "n Fotos · m neu" at the left, "m neu" switches the filter "Nicht in der
 /// Bibliothek" (shown on [`lr::ICON_BTN_ON`] while on); at the right the way in "+ Aufnehmen" ("+ k aufnehmen" for a
-/// selection of `picked` photos). Everything already in the library: only "n Fotos · alle in der Bibliothek".
-fn summary_row(ui: &mut egui::Ui, total: &str, new: usize, filter_on: bool, picked: usize) -> SummaryRow {
+/// selection of `picked` photos). Everything already in the library: only "n Fotos · alle in der Bibliothek". Without a
+/// `library` (the browser has no catalogue): only "n Fotos".
+fn summary_row(ui: &mut egui::Ui, total: &str, new: usize, filter_on: bool, picked: usize, library: bool) -> SummaryRow {
     let w = ui.available_width();
     let (outer, _) = ui.allocate_exact_size(egui::vec2(w, 26.0), egui::Sense::hover());
     let rect = outer.shrink2(egui::vec2(8.0, 0.0));
@@ -772,6 +786,9 @@ fn summary_row(ui: &mut egui::Ui, total: &str, new: usize, filter_on: bool, pick
     let cg = p.layout_no_wrap(count, font.clone(), lr::TEXT_DIM());
     let x0 = rect.left() + 6.0;
     p.galley(egui::pos2(x0, rect.center().y - cg.size().y / 2.0), cg.clone(), lr::TEXT_DIM());
+    if !library {
+        return out;
+    }
     let mut x = x0 + cg.size().x;
     let dot = p.layout_no_wrap(" · ".to_string(), font.clone(), lr::TEXT_DIM());
     p.galley(egui::pos2(x, rect.center().y - dot.size().y / 2.0), dot.clone(), lr::TEXT_DIM());
@@ -795,7 +812,12 @@ fn summary_row(ui: &mut egui::Ui, total: &str, new: usize, filter_on: bool, pick
     lr::hover_tip(ui, &r, crate::tr("Nur Fotos zeigen, die nicht in der Bibliothek sind"));
     out.filter = r.clicked();
     // the way in at the right end of the row
-    let text = if picked == 0 { crate::tr("+ Aufnehmen").to_string() } else { crate::trf!("+ {n} aufnehmen", n = picked) };
+    let mut text = if picked == 0 { crate::tr("+ Aufnehmen").to_string() } else { crate::trf!("+ {n} aufnehmen", n = picked) };
+    // never over "m neu" (longer words in French, a narrow panel): then only "+" (or "+ k"), the tooltip says the rest
+    let button_w = p.layout_no_wrap(text.clone(), egui::TextStyle::Button.resolve(ui.style()), lr::TEXT()).size().x + 20.0;
+    if rect.right() - button_w < chip.right() + 8.0 {
+        text = if picked == 0 { "+".to_string() } else { format!("+ {picked}") };
+    }
     let b = ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| lr::secondary_button(ui, None, &text)).inner;
     if picked == 0 {
         lr::hover_tip(ui, &b, crate::tr("Öffnet den Import mit diesem Ordner"));
@@ -828,8 +850,8 @@ fn test_refresh_due() -> bool {
     static START: std::sync::OnceLock<Option<(Instant, f64)>> = std::sync::OnceLock::new();
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let Some((t0, s)) = *START.get_or_init(|| {
-        let s: f64 = crate::env::var("GRAINEO_VIEW_REFRESH_TEST").ok()?.parse().ok()?;
-        crate::env::var_os("GRAINEO_DATA_DIR").map(|_| (Instant::now(), s))
+        let s: f64 = engine::env::var("GRAINEO_VIEW_REFRESH_TEST").ok()?.parse().ok()?;
+        engine::env::var_os("GRAINEO_DATA_DIR").map(|_| (Instant::now(), s))
     }) else {
         return false;
     };
@@ -888,7 +910,7 @@ mod tests {
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn png(p: &Path) {
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        sysdirs::vfs::create_dir_all(p.parent().unwrap()).unwrap();
         image::RgbImage::from_pixel(24, 16, image::Rgb([60, 100, 80])).save(p).unwrap();
     }
 
@@ -901,10 +923,10 @@ mod tests {
     /// stays; "Schließen" removes the section.
     #[test]
     fn tree_select_switch_refresh_close() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let root = std::env::temp_dir().join(format!("graineo-view-tree-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = sysdirs::temp_dir().join(format!("graineo-view-tree-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&root);
         for f in ["top.png", "A/a1.png", "A/deep/er/d.png", "B/b.png"] {
             png(&root.join(f));
         }
@@ -943,7 +965,7 @@ mod tests {
         b.set_active(d_id);
         // refresh: one new, one removed, the active photo stays
         png(&root.join("A/neu.png"));
-        std::fs::remove_file(root.join("A/a1.png")).unwrap();
+        sysdirs::vfs::remove_file(root.join("A/a1.png")).unwrap();
         b.refresh_viewed(true);
         let mut actions = Vec::new();
         b.view_poll(&ctx, &mut actions);
@@ -966,17 +988,17 @@ mod tests {
         assert!(b.view_tree.is_none());
         assert!(b.rows.iter().all(|z| z.folder != VIEW_FOLDER));
         assert!(texts(&frame(&mut b, 1.0)).is_empty(), "no section without a viewed folder");
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = sysdirs::vfs::remove_dir_all(&root);
     }
 
     /// A slow drive (simulated, 1.5 s per listing): opening returns at once, the block and the grid say that the folder
     /// is being read, the rows come later and the file opened becomes active.
     #[test]
     fn slow_drive_lists_in_the_background() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let root = std::env::temp_dir().join(format!("{}{}", crate::test_delay::SLOW_MARK, std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = sysdirs::temp_dir().join(format!("{}{}", crate::test_delay::SLOW_MARK, sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&root);
         for f in ["a.png", "b.png"] {
             png(&root.join(f));
         }
@@ -1000,29 +1022,29 @@ mod tests {
             let t = Instant::now();
             b.view_poll(&ctx, &mut actions);
             assert!(t.elapsed() < Duration::from_millis(200), "a frame waited for the drive");
-            std::thread::sleep(Duration::from_millis(20));
+            sysdirs::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(viewed_names(&b), vec!["a.png", "b.png"]);
         let active = b.active.and_then(|a| b.rows.iter().find(|z| z.image == a)).map(|z| z.name.clone());
         assert_eq!(active.as_deref(), Some("b.png"), "the file opened is active");
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = sysdirs::vfs::remove_dir_all(&root);
     }
 
     /// More than 5000 photos: the first 5000 are shown and the block "OFFENER ORDNER" says so; a subfolder that is
     /// small shows everything and no note.
     #[test]
     fn limit_shown_in_the_open_folder_block() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let root = std::env::temp_dir().join(format!("graineo-view-limit-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = sysdirs::temp_dir().join(format!("graineo-view-limit-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&root);
         let seed = root.join("klein/seed.png");
         png(&seed);
-        std::fs::create_dir_all(root.join("viele")).unwrap();
+        sysdirs::vfs::create_dir_all(root.join("viele")).unwrap();
         for i in 0..view_folder::MAX_FILES + 2 {
             let p = root.join("viele").join(format!("f{i:05}.png"));
-            if std::fs::hard_link(&seed, &p).is_err() {
-                std::fs::copy(&seed, &p).unwrap();
+            if sysdirs::vfs::hard_link(&seed, &p).is_err() {
+                sysdirs::vfs::copy(&seed, &p).unwrap();
             }
         }
         library::settings::set(SUBFOLDERS_KEY, serde_json::json!(true));
@@ -1049,7 +1071,7 @@ mod tests {
         b.view_select("viele");
         let all = texts(&frame(&mut b, 2.0));
         assert_eq!(all.iter().filter(|t| **t == note).count(), 1, "per folder clicked: {all:?}");
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = sysdirs::vfs::remove_dir_all(&root);
     }
 
     /// The quick collection cannot hold photos of a viewed folder (no library entry): B, the badge and a drop say
@@ -1057,10 +1079,10 @@ mod tests {
     /// ("FOREIGN KEY constraint failed") and the mark vanished again.
     #[test]
     fn quick_collection_refused_while_viewing() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let root = std::env::temp_dir().join(format!("graineo-view-quick-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = sysdirs::temp_dir().join(format!("graineo-view-quick-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&root);
         png(&root.join("a.png"));
         let ctx = egui::Context::default();
         let mut b = LibraryView::new(&ctx);
@@ -1073,7 +1095,7 @@ mod tests {
         assert_eq!(b.drop_on_quick(vec![id]), crate::tr(super::super::QUICK_REFUSED));
         assert!(!b.in_quick(id));
         assert_eq!((b.manage.undo.len(), b.loader.quick_sent), (undo_before, sent_before), "no undo step, nothing sent to the writer");
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = sysdirs::vfs::remove_dir_all(&root);
     }
 
     /// Finding for the report (not changed here): collections and keywords refuse photos of a viewed folder only
@@ -1081,10 +1103,10 @@ mod tests {
     #[test]
     fn library_only_functions_fail_in_the_database_for_viewed_photos() {
         let db = library::db::Db::open(&library::db_path()).unwrap();
-        let c = library::manage::create_collection(&db, library::manage::COLLECTION, &format!("probe-{}", std::process::id()), None, None).unwrap();
+        let c = library::manage::create_collection(&db, library::manage::COLLECTION, &format!("probe-{}", sysdirs::process::id()), None, None).unwrap();
         let viewed = view_id();
         assert!(library::manage::add_to_collection(&db, c, &[viewed]).is_err());
-        let kw = match library::keywords::resolve(&db, &format!("probe{}", std::process::id()), true).unwrap() {
+        let kw = match library::keywords::resolve(&db, &format!("probe{}", sysdirs::process::id()), true).unwrap() {
             library::keywords::Resolved::Existing(k) | library::keywords::Resolved::Created(k) => k,
             _ => unreachable!(),
         };
@@ -1097,7 +1119,7 @@ mod tests {
         let removed = library::manage::remove_photos(&db, &[viewed]).map(|s| s.is_empty());
         let copy = library::sync::create_copy(&db, viewed, None);
         let stack = library::series::create(&db, &[viewed, other], viewed).map(|_| ());
-        let moved = library::relocate::plan_files(&db, &[viewed], &std::env::temp_dir(), Some("x")).map(|o| o.steps.len());
+        let moved = library::relocate::plan_files(&db, &[viewed], &sysdirs::temp_dir(), Some("x")).map(|o| o.steps.len());
         eprintln!("viewed photo against the library: time {time:?}, remove {removed:?}, copy {copy:?}, stack {stack:?}, move {moved:?}");
         assert_eq!(time, Ok(0));
         assert_eq!(removed, Ok(true));
@@ -1119,14 +1141,18 @@ mod tests {
         let ctx = egui::Context::default();
         lr::apply_theme(&ctx);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(264.0, 200.0));
-        let row = |new: usize, on: bool, picked: usize| -> String {
+        let row_in = |new: usize, on: bool, picked: usize, library: bool| -> String {
             let out = crate::ui_test::run(&ctx, egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |root| {
                 egui::CentralPanel::default().show(root, |ui| {
-                    summary_row(ui, "4", new, on, picked);
+                    summary_row(ui, "4", new, on, picked, library);
                 });
             });
             texts(&out).join(" | ")
         };
+        let row = |new: usize, on: bool, picked: usize| row_in(new, on, picked, true);
+        // without a library (browser): the count only – no "neu", no way into a library
+        let all = row_in(4, false, 2, false);
+        assert!(all.contains(&crate::trf!("{n} Fotos", n = "4")) && !all.contains(&crate::trf!("{n} neu", n = 4)) && !all.contains(&crate::trf!("+ {n} aufnehmen", n = 2)) && !all.contains(crate::tr("alle in der Bibliothek")), "{all}");
         let all = row(4, false, 0);
         assert!(all.contains(&crate::trf!("{n} neu", n = 4)) && all.contains(crate::tr("+ Aufnehmen")), "{all}");
         let all = row(4, false, 3);

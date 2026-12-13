@@ -25,6 +25,12 @@ fn merrill_gpu_is_visually_indistinguishable() {
             let s = develop::Settings { nr_luma: luma, nr_chroma: chroma, ..Default::default() };
             let (reference, _) = develop::spp::render_full(&path, &s, develop::SppEngine::Reference).expect("reference");
             let (test, used_gpu) = develop::spp::render_full(&path, &s, develop::SppEngine::Fast).expect("graphics card");
+            if !used_gpu && !binds_whole_image(reference.width * reference.height) {
+                // the kernels bind the whole sensor image; devices with small storage bindings (lavapipe: 128 MiB)
+                // refuse it up front and compute on the processor
+                eprintln!("{}: image larger than a storage binding of this device, Merrill card way not applicable", path.display());
+                break;
+            }
             assert!(used_gpu, "{}: the graphics card did not compute", path.display());
             let r = compare(&reference, &test).expect("comparison");
             let verdict = r.verdict(&LIMITS);
@@ -35,4 +41,10 @@ fn merrill_gpu_is_visually_indistinguishable() {
         }
     }
     assert!(failed.is_empty(), "visible differences:\n{}", failed.join("\n"));
+}
+
+/// Can the shared device bind an RGB f32 image of `pixels` whole (as the Merrill kernels do)?
+fn binds_whole_image(pixels: usize) -> bool {
+    let bytes = (pixels * 3 * 4) as u64;
+    pools::gpu_device::shared().map_or(true, |d| bytes <= u64::from(d.limits.max_storage_buffer_binding_size))
 }

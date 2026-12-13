@@ -2,6 +2,7 @@
 //! a measuring instrument (near-black, IBM Plex Mono, small caps, tick scales): sliders with name/track/value, histogram with
 //! clipping triangles, section headers, shortcut overview.
 
+use crate::hist_block::AutoUi as _;
 use eframe::egui;
 use egui::{Color32, Stroke};
 
@@ -1156,16 +1157,26 @@ fn load_fonts(ctx: &egui::Context) {
         ("plex-sans", &include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf")[..]),
         ("plex-sans-medium", &include_bytes!("../assets/fonts/IBMPlexSans-Medium.ttf")[..]),
         ("phosphor", &include_bytes!("../assets/fonts/Phosphor-Light.ttf")[..]),
-        // Japanese glyphs (Plex Mono has none): IBM Plex Sans JP Regular (SIL OFL), last in every chain
-        ("plex-jp", &include_bytes!("../assets/fonts/IBMPlexSansJP-Regular.ttf")[..]),
         // font of the brand (SIL OFL): only for the name "graineo" (top left, see brand.rs)
         ("syne", &include_bytes!("../assets/fonts/Syne-Medium.ttf")[..]),
+        // symbols Plex and egui's fonts lack (★ ⌘ ⌥ ⇧ ⋯ ▸ …), a small subset of DejaVu Sans (scripts/make-symbol-font.sh)
+        ("symbols", &include_bytes!("../assets/fonts/DejaVuSans-Symbols.ttf")[..]),
     ];
     for (name, bytes) in plex {
         defs.font_data.insert(name.to_string(), std::sync::Arc::new(FontData::from_static(bytes)));
     }
+    // Japanese glyphs (Plex Mono has none): IBM Plex Sans JP Regular (SIL OFL), last in every chain. The browser build
+    // has it once Japanese was chosen (web_assets; web_runner::asset loads the fonts again when it arrives).
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    let japanese: Option<&'static [u8]> = Some(include_bytes!("../assets/fonts/IBMPlexSansJP-Regular.ttf"));
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    let japanese = crate::web_assets::loaded(crate::web_assets::JAPANESE_FONT);
+    if let Some(bytes) = japanese {
+        defs.font_data.insert("plex-jp".to_string(), std::sync::Arc::new(FontData::from_static(bytes)));
+    }
+    let jp = japanese.map(|_| "plex-jp".to_string());
     let mut sf = Vec::new();
-    if let Ok(bytes) = std::fs::read("/System/Library/Fonts/SFNS.ttf") {
+    if let Ok(bytes) = sysdirs::vfs::read("/System/Library/Fonts/SFNS.ttf") {
         let mut data = FontData::from_owned(bytes);
         data.tweak.coords = VariationCoords::new([("wght", 440.0)]);
         defs.font_data.insert("sf".to_string(), std::sync::Arc::new(data));
@@ -1175,21 +1186,23 @@ fn load_fonts(ctx: &egui::Context) {
     if cfg!(windows) {
         let fonts = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Windows".into()).join("Fonts");
         for (name, file) in [("segoe", "segoeui.ttf"), ("segoe-symbol", "seguisym.ttf")] {
-            if let Ok(bytes) = std::fs::read(fonts.join(file)) {
+            if let Ok(bytes) = sysdirs::vfs::read(fonts.join(file)) {
                 defs.font_data.insert(name.to_string(), std::sync::Arc::new(FontData::from_owned(bytes)));
                 sf.push(name.to_string());
             }
         }
     }
-    // Plex first, then SF and the egui default for glyphs Plex lacks (arrows, symbols)
-    let chain = |first: &str| -> Vec<String> { std::iter::once(first.to_string()).chain(sf.iter().cloned()).chain(defaults.iter().cloned()).chain(std::iter::once("plex-jp".to_string())).collect() };
+    // Plex first, then SF and the egui default for glyphs Plex lacks (arrows, symbols); the symbol subset only after the
+    // system fonts, so macOS and Windows draw them as before and the browser and Linux get them instead of empty boxes
+    sf.push("symbols".to_string());
+    let chain = |first: &str| -> Vec<String> { std::iter::once(first.to_string()).chain(sf.iter().cloned()).chain(defaults.iter().cloned()).chain(jp.clone()).collect() };
     let (regular, medium) = if sans_font() { ("plex-sans", "plex-sans-medium") } else { ("plex", "plex-medium") };
     defs.families.insert(FontFamily::Proportional, chain(regular));
     defs.families.insert(FontFamily::Monospace, chain("plex"));
     defs.families.insert(FontFamily::Name("semibold".into()), chain(medium));
     defs.families.insert(FontFamily::Name("icons".into()), vec!["phosphor".to_string()]);
     defs.families.insert(FontFamily::Name("brand".into()), chain("syne"));
-    defs.families.insert(FontFamily::Name("sans".into()), sf.iter().cloned().chain(defaults.iter().cloned()).chain(std::iter::once("plex-jp".to_string())).collect());
+    defs.families.insert(FontFamily::Name("sans".into()), sf.iter().cloned().chain(defaults.iter().cloned()).chain(jp.clone()).collect());
     ctx.set_fonts(defs);
 }
 
@@ -1525,6 +1538,14 @@ pub fn slider_plain_log_f32(ui: &mut egui::Ui, label: &str, value: &mut f32, ran
 
 /// [`slider`] that takes nothing but its steps (a setting that exists only at these values, e.g. Sigma's five noise
 /// steps): a tick on the track at every step, ⌥ does not refine, typed values snap to the nearest step.
+/// [`slider_detents`] with a tooltip ([`slider_hint`]).
+pub fn slider_detents_hint(ui: &mut egui::Ui, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, default: f64, step: f64, hint: &str) -> bool {
+    SLIDER_DETENTS.with(|c| c.set(true));
+    let changed = slider_hint(ui, label, value, range, default, step, hint);
+    SLIDER_DETENTS.with(|c| c.set(false));
+    changed
+}
+
 pub fn slider_detents(ui: &mut egui::Ui, label: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, default: f64, step: f64) -> bool {
     SLIDER_DETENTS.with(|c| c.set(true));
     let changed = slider(ui, label, value, range, default, step);
@@ -2044,7 +2065,7 @@ pub fn subheading_fold(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui
     subheading_gap(ui);
     let id = ui.scope_id().with(("subheading-fold", text));
     // test hook (own data folder only): `GRAINEO_OPEN_SECTIONS="Feineinstellung,…"` opens it at first sight
-    let first = crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_OPEN_SECTIONS").is_ok_and(|v| v.split(',').any(|t| t.trim() == text));
+    let first = engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var("GRAINEO_OPEN_SECTIONS").is_ok_and(|v| v.split(',').any(|t| t.trim() == text));
     let mut open: bool = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(first);
     let alt = ui.input(|i| i.modifiers.alt);
     let shown = if alt { crate::trf!("{text} zurücksetzen", text = crate::tr(text)) } else { text.to_string() };
@@ -2347,13 +2368,30 @@ pub fn secondary_button_min(ui: &mut egui::Ui, icon: Option<Icon>, text: &str, m
     secondary_button_sized(ui, icon, text, min_w, 24.0)
 }
 
+/// [`secondary_button`] that never runs out of its row: when its caption does not fit the room left, only the symbol
+/// shows (the caller's tooltip still names it). Without a symbol it is the plain button.
+pub fn secondary_button_fit(ui: &mut egui::Ui, icon: Icon, text: &str) -> egui::Response {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let full = ui.painter().layout_no_wrap(crate::tr(text).to_string(), font, TEXT()).size().x + 20.0 + 18.0;
+    if full <= ui.available_width() + 0.5 {
+        secondary_button(ui, Some(icon), text)
+    } else {
+        secondary_button_sized(ui, Some(icon), "", 0.0, 24.0)
+    }
+}
+
 /// [`secondary_button_min`] with its own height (e.g. [`CONTROL_H`] in a panel row). Disabled (`ui.is_enabled()`
 /// false): the frame stays, symbol and text greyed, no hover.
 pub fn secondary_button_sized(ui: &mut egui::Ui, icon: Option<Icon>, text: &str, min_w: f32, h: f32) -> egui::Response {
     let text = crate::tr(text);
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, TEXT());
-    let icon_w = if icon.is_some() { 18.0 } else { 0.0 };
+    // symbol alone (no caption): only the symbol's own 12 pt, so it sits in the middle
+    let icon_w = match icon {
+        Some(_) if text.is_empty() => 12.0,
+        Some(_) => 18.0,
+        None => 0.0,
+    };
     let content = galley.size().x + 20.0 + icon_w;
     let size = egui::vec2(content.max(min_w), h);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
@@ -2853,9 +2891,7 @@ fn switch_with(ui: &mut egui::Ui, on: &mut bool, label: &str, panel: bool) -> eg
     let col = if !en { TEXT_DIM() } else if resp.hovered() { TEXT_STRONG() } else if panel { SLIDER_NAME() } else { TEXT() };
     let g = ui.painter().layout_job(job(col, w + 0.5));
     ui.painter().galley(egui::pos2(sw.right() + 8.0, rect.center().y - g.size().y / 2.0), g, col);
-    if natural > room + 0.5 {
-        hover_tip(ui, &resp, &text);
-    }
+    truncated_tip(ui, &resp, &text, natural > room + 0.5, None);
     resp
 }
 
@@ -2866,11 +2902,17 @@ pub fn field_label(ui: &mut egui::Ui, text: &str) {
 
 /// [`field_label`] with its own width: a block whose longest label is wider than 96 keeps one value column.
 pub fn field_label_w(ui: &mut egui::Ui, text: &str, width: f32) {
+    field_label_sized(ui, text, width, 20.0);
+}
+
+/// [`field_label_w`] `height` high, the name centred in it: in a row of controls [`CONTROL_H`] high the name stands on
+/// their middle (a 20 pt label at the top of such a row sat 3 pt high).
+pub fn field_label_sized(ui: &mut egui::Ui, text: &str, width: f32, height: f32) {
     // left-aligned like the slider names, fixed width for a clean column
     // a longer label widens its column instead of running under the control next to it
     let at = ui.cursor().min;
-    let r = label_name(ui.painter(), egui::pos2(at.x, at.y + 10.0), text, if ui.is_enabled() { SLIDER_NAME() } else { DIMMED() });
-    ui.allocate_exact_size(egui::vec2(width.max(r.width() + 10.0), 20.0), egui::Sense::hover());
+    let r = label_name(ui.painter(), egui::pos2(at.x, at.y + height / 2.0), text, if ui.is_enabled() { SLIDER_NAME() } else { DIMMED() });
+    ui.allocate_exact_size(egui::vec2(width.max(r.width() + 10.0), height), egui::Sense::hover());
 }
 
 /// Options of a [`labeled_segmented`] row.
@@ -2912,7 +2954,8 @@ pub fn labeled_segmented<T: PartialEq + Clone>(ui: &mut egui::Ui, label: &str, v
     let room = visible_width(ui);
     if seg_row_fits(label_col, &text_w, room) {
         ui.horizontal(|ui| {
-            field_label_w(ui, label, row.label_w);
+            // the name on the middle of the segments
+            field_label_sized(ui, label, row.label_w, CONTROL_H);
             if row.fill {
                 segmented_full_tips(ui, value, options, row.tips).0
             } else {
@@ -2952,14 +2995,44 @@ pub fn list_item(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response 
         painter.rect_filled(rect, 0.0, gray(0x38));
     }
     let color = if active || resp.hovered() { TEXT_STRONG() } else { TEXT() };
-    let galley = painter.layout_no_wrap(text.to_owned(), egui::TextStyle::Body.resolve(ui.style()), color);
     let text_rect = rect.shrink2(egui::vec2(8.0, 0.0));
-    painter.with_clip_rect(text_rect).galley(egui::pos2(text_rect.left(), text_rect.center().y - galley.size().y / 2.0), galley.clone(), color);
-    if galley.size().x > text_rect.width() {
-        hover_tip(ui, &resp, text);
-    }
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    // too long for the row (long words in Spanish, a narrow panel): shortened with "…", whole in the tooltip
+    let galley = elided_line(painter, text, font, color, text_rect.width());
+    let shortened = galley.elided;
+    painter.with_clip_rect(text_rect).galley(egui::pos2(text_rect.left(), text_rect.center().y - galley.size().y / 2.0), galley, color);
+    truncated_tip(ui, &resp, text, shortened, None);
     resp
 }
+
+/// One line of `text` that ends in "…" when it is wider than `max_width` (`galley.elided` tells whether it was
+/// shortened); pass that to [`truncated_tip`] so the full wording shows on hover.
+pub fn elided_line(painter: &egui::Painter, text: &str, font: egui::FontId, color: Color32, max_width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping { max_width: max_width.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    painter.layout_job(job)
+}
+
+/// Text of the tooltip of an element whose label may be shortened: the full label only when it was shortened; an
+/// element that has its own tooltip `tip` (already translated) keeps it, with the full label as first line in front.
+pub fn truncated_tip_text(full: &str, shortened: bool, tip: Option<&str>) -> Option<String> {
+    match (shortened, tip) {
+        (true, Some(t)) => Some(format!("{full}\n{t}")),
+        (true, None) => Some(full.to_owned()),
+        (false, Some(t)) => Some(t.to_owned()),
+        (false, None) => None,
+    }
+}
+
+/// Tooltip of an element with a label that may end in "…" (list rows, filter columns, chips): see
+/// [`truncated_tip_text`]. Nothing when the label shows in full and there is no own tooltip.
+pub fn truncated_tip(ui: &egui::Ui, resp: &egui::Response, full: &str, shortened: bool, tip: Option<&str>) {
+    if let Some(t) = truncated_tip_text(full, shortened, tip) {
+        hover_tip(ui, resp, &t);
+    }
+}
+
+pub use crate::split_row::{split_row, split_row_auto};
 
 /// Keep a vertical section inside its available width even if a child requests more space.
 /// Only the child's height is transferred to the parent; painting and pointer input are clipped.
@@ -2998,16 +3071,6 @@ pub fn take_sections() -> Vec<String> {
 
 thread_local!(static RECORDED_SECTIONS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) });
 
-/// The compact automatic button of a section header as a row of its own, at the right edge (a tool without a section
-/// header, e.g. Perspective in Crop). Returns whether it was clicked.
-pub fn auto_chip(ui: &mut egui::Ui, auto: crate::hist_block::Auto, tip: &str) -> bool {
-    let text_w = ui.painter().layout_no_wrap(crate::tr("Auto").to_string(), egui::FontId::proportional(SUBHEAD_SIZE + 1.0), TEXT()).size().x;
-    let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), SWITCH_CELL.y), egui::Sense::hover());
-    let w = text_w + 28.0;
-    let r = egui::Rect::from_min_size(egui::pos2(row.right() - w, row.top()), egui::vec2(w, SWITCH_CELL.y));
-    crate::sections::head::auto_chip_at(ui, r, ui.id().with(("auto-chip", auto.title())), auto, tip).clicked()
-}
-
 /// The size choice S/M/L of a display as a block of a menu (histogram block, detail graph): a dim title, the three
 /// sizes with a checked circle for the chosen one, and a dim line on the double click. Returns the size chosen.
 pub fn size_menu(ui: &mut egui::Ui, step: usize, enabled: bool) -> Option<usize> {
@@ -3029,7 +3092,7 @@ pub fn size_menu(ui: &mut egui::Ui, step: usize, enabled: bool) -> Option<usize>
 pub fn fold_summary(ui: &mut egui::Ui, id_salt: &str, text: &str, summary: &str, changed: bool, add: impl FnOnce(&mut egui::Ui)) {
     subheading_gap(ui);
     let id = ui.scope_id().with(("fold-summary", id_salt));
-    let first = crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_OPEN_SECTIONS").is_ok_and(|v| v.split(',').any(|t| t.trim() == text || t.trim() == id_salt));
+    let first = engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var("GRAINEO_OPEN_SECTIONS").is_ok_and(|v| v.split(',').any(|t| t.trim() == text || t.trim() == id_salt));
     let memory_key = format!("fold/{id_salt}");
     let mut open: bool = crate::sections::runtime::is_open(&memory_key).unwrap_or(first);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), SUBHEAD_HEIGHT), egui::Sense::hover());
@@ -3141,18 +3204,8 @@ pub fn histogram(ui: &mut egui::Ui, h: &[Vec<u32>; 3], show_clipping: bool) -> H
     histogram_h(ui, h, show_clipping, HISTOGRAM_H, None)
 }
 
-/// Histogram of a photo with HDR on: the SDR part (pixels of the HDR rendition up to SDR white, 256 bins as usual)
-/// and the part above white, in stops up to the headroom.
-pub struct HdrHistogram {
-    pub sdr: [Vec<u32>; 3],
-    /// [`HDR_BINS_PER_EV`] bins per stop above SDR white; the last one also holds everything at the headroom limit
-    pub above: [Vec<u32>; 3],
-    /// headroom in stops (the slider "HDR-Leuchtkraft")
-    pub headroom: f32,
-}
+use engine::hdr_preview::HdrHistogram;
 
-/// Bins per stop above SDR white: with [`HDR_WIDTH_PER_EV`] a bin is as wide as one of the 256 SDR bins.
-pub const HDR_BINS_PER_EV: usize = 32;
 /// Width of one stop above SDR white as a fraction of the SDR part: +2 EV take a fifth of the whole width. The sRGB
 /// scale gives the last stop below white about a quarter of the SDR part; half of that keeps the part above white
 /// compact (at most 3 EV = 27 %) and still readable.
@@ -3305,7 +3358,7 @@ pub(crate) const SCOPE_ROWS: usize = 128;
 
 /// Waveform or RGB parade of the photo as shown (8 bit) as an image (column = column of the shown photo,
 /// height = tone value, brightness = frequency). One pass over the pixels, a few ms.
-pub fn scope_image(px: &crate::photo_point::ShownPixels, scope: Scope) -> egui::ColorImage {
+pub fn scope_image(px: &engine::shown_pixels::ShownPixels, scope: Scope) -> egui::ColorImage {
     let (cols, rows) = (SCOPE_COLS, SCOPE_ROWS);
     let parade = scope == Scope::Parade;
     let rgb_wave = scope == Scope::RgbWaveform;
@@ -3539,10 +3592,10 @@ pub fn color_wheel_with(ui: &mut egui::Ui, label: &str, value: &mut [f32; 2], si
 /// Test hook (own data folder only): `GRAINEO_WHEEL_TEST="<label>=<hue>,<sat>@<s>;…"` sets the wheel `label` to that
 /// value once per step, s seconds after start, as a drag would (layout checks while the value changes).
 fn wheel_test(ui: &egui::Ui, label: &str, value: &mut [f32; 2]) {
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_none() {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return;
     }
-    let Ok(spec) = crate::env::var("GRAINEO_WHEEL_TEST") else { return };
+    let Ok(spec) = engine::env::var("GRAINEO_WHEEL_TEST") else { return };
     let now = ui.input(|i| i.time);
     for (n, step) in spec.split(';').enumerate() {
         let Some((name, rest)) = step.split_once('=') else { continue };
@@ -3758,7 +3811,7 @@ pub fn tone_curve(ui: &mut egui::Ui, curve: &mut develop::ToneCurve, channel: us
     painter.add(egui::Shape::line(samples(&work), Stroke::new(1.6, color)));
     // while a point is dragged: guide lines through it to both axes and its values input → output next to it
     // test aid (own data folder only): GRAINEO_CURVE_GUIDE=<point> shows the guides of that point as while dragging
-    let guide_test = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_CURVE_GUIDE").ok()).and_then(|v| v.parse::<usize>().ok());
+    let guide_test = engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var("GRAINEO_CURVE_GUIDE").ok()).and_then(|v| v.parse::<usize>().ok());
     if let Some(p) = drag.or(guide_test).and_then(|i| work.get(i)).copied() {
         let at = to_screen(p);
         let guide = Stroke::new(1.0, color.gamma_multiply(0.55));
@@ -3934,6 +3987,15 @@ pub enum Icon {
     Question,
     /// Edit panel: paste settings, grip of a section, detach / put back a section
     Clipboard,
+    /// Masks: tiles of the scene classes
+    Tree,
+    Waves,
+    Mountains,
+    Path,
+    RoadHorizon,
+    Buildings,
+    Car,
+    TShirt,
     DotsSixVertical,
     ArrowSquareOut,
     /// Phosphor "arrow-circle-up": move an edit to the current process version (Edit tray header, menus)
@@ -3946,6 +4008,8 @@ pub enum Icon {
     DotsNine,
     /// Phosphor "list": the menu button of the web build (top bar)
     List,
+    /// Phosphor "pulse": the activity status of the top bar while nothing runs (`activity.rs`)
+    Pulse,
 }
 
 impl Icon {
@@ -4037,6 +4101,15 @@ impl Icon {
             Icon::DotsThree => '\u{e1fe}',
             Icon::DotsNine => '\u{e1fc}',
             Icon::List => '\u{e2f0}',
+            Icon::Tree => '\u{e6da}',
+            Icon::Waves => '\u{e6de}',
+            Icon::Mountains => '\u{e7ae}',
+            Icon::Path => '\u{e39c}',
+            Icon::RoadHorizon => '\u{e838}',
+            Icon::Buildings => '\u{e102}',
+            Icon::Car => '\u{e112}',
+            Icon::TShirt => '\u{e670}',
+            Icon::Pulse => '\u{e000}',
             Icon::DotsThreeVertical => '\u{e208}',
             Icon::Plus => '\u{e3d4}',
             Icon::Intersect => '\u{e2d2}',
@@ -4490,8 +4563,8 @@ pub fn paint_star_filled(painter: &egui::Painter, c: egui::Pos2, r: f32, color: 
 fn test_hover(id: &str, i: usize) -> bool {
     static SPEC: std::sync::OnceLock<Option<(String, usize)>> = std::sync::OnceLock::new();
     SPEC.get_or_init(|| {
-        crate::env::var_os("GRAINEO_DATA_DIR")?;
-        let v = crate::env::var("GRAINEO_TILE_HOVER").ok()?;
+        engine::env::var_os("GRAINEO_DATA_DIR")?;
+        let v = engine::env::var("GRAINEO_TILE_HOVER").ok()?;
         let (g, n) = v.rsplit_once(':')?;
         Some((g.to_string(), n.trim().parse().ok()?))
     })
@@ -4617,6 +4690,8 @@ pub enum Cell<'a> {
     Flag(i8),
     /// Color swatch (active: white ring instead of a fill)
     Color(Color32),
+    /// A rating star ([`paint_rating_star`]: filled when set); drawn like the stars of grid and Info (same shape and colour)
+    Star(bool),
 }
 
 /// Group of equally wide cells in a frame like the search field (height [`BAR_H`]). Active cells
@@ -4704,6 +4779,7 @@ pub fn cell_group_enabled(ui: &mut egui::Ui, salt: &str, cells: &[(Cell, bool, &
             Cell::Text(t, size_pt, c) => {
                 painter.text(r.center(), egui::Align2::CENTER_CENTER, *t, egui::FontId::proportional(*size_pt), if on { *c } else { CELL_DISABLED() });
             }
+            Cell::Star(set) => paint_rating_star(painter, r.center(), 13.0, *set, resp.hovered()),
             Cell::Color(c) => {
                 let swatch = egui::Rect::from_center_size(r.center(), egui::vec2(13.0, 13.0));
                 painter.rect_filled(swatch, 0.0, *c);
@@ -4765,6 +4841,7 @@ pub fn seg_cells(ui: &mut egui::Ui, salt: &str, cells: &[(Cell, bool, &str)], wi
             Cell::Text(t, size_pt, c) => {
                 painter.text(r.center(), egui::Align2::CENTER_CENTER, *t, egui::FontId::proportional(*size_pt), fg(*c));
             }
+            Cell::Star(set) => paint_rating_star(painter, r.center(), 13.0, *set, hot),
             Cell::Color(c) => {
                 let swatch = egui::Rect::from_center_size(r.center(), egui::vec2(12.0, 12.0));
                 painter.rect_filled(swatch, 2.0, *c);
@@ -4827,6 +4904,7 @@ pub fn bar_cells(ui: &mut egui::Ui, salt: &str, cells: &[(Cell, bool, &str)], en
             Cell::Text(t, size_pt, c) => {
                 painter.text(r.center(), egui::Align2::CENTER_CENTER, *t, egui::FontId::proportional(*size_pt), if on { *c } else { dimmed(DIMMED()) });
             }
+            Cell::Star(set) => paint_rating_star(painter, r.center(), 13.0, *set, hot),
             Cell::Color(c) => {
                 let swatch = egui::Rect::from_center_size(r.center(), egui::vec2(12.0, 12.0));
                 painter.rect_filled(swatch, 0.0, *c);
@@ -5377,6 +5455,28 @@ pub fn icon_select(
 
 #[cfg(test)]
 mod tests {
+    /// A shortened label is detected (`elided`) and only then gives a tooltip; an own tooltip gets the full label in
+    /// front instead of a second tooltip.
+    #[test]
+    fn truncated_tip_only_when_shortened() {
+        let ctx = egui::Context::default();
+        let mut long = false;
+        let mut short = true;
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let p = ui.painter();
+            let font = egui::FontId::proportional(11.5);
+            let text = "Canon RF 24-105mm F4-7.1 IS STM with a very long name";
+            long = super::elided_line(p, text, font.clone(), egui::Color32::WHITE, 60.0).elided;
+            short = super::elided_line(p, text, font, egui::Color32::WHITE, 2000.0).elided;
+        });
+        assert!(long);
+        assert!(!short);
+        assert_eq!(super::truncated_tip_text("Lens", false, None), None);
+        assert_eq!(super::truncated_tip_text("Lens", true, None).as_deref(), Some("Lens"));
+        assert_eq!(super::truncated_tip_text("Lens", false, Some("Tip")).as_deref(), Some("Tip"));
+        assert_eq!(super::truncated_tip_text("Lens", true, Some("Tip")).as_deref(), Some("Lens\nTip"));
+    }
+
     /// A section dragged by its header with real pointer events keeps its press while its box closes and is let go in
     /// its new place (1.8.0-test.4: the closing box was drawn in a child ui with another id, the press was lost the
     /// moment the box began to close: no copy at the pointer, no drop, the gap stayed open).
@@ -6297,6 +6397,11 @@ pub fn slide(ctx: &egui::Context, id: &str, shown: bool) -> f32 {
         ctx.request_repaint();
     }
     1.0 - (1.0 - t).powi(3)
+}
+
+/// Puts the [`slide`] with this `id` at its end at once (no glide), e.g. when a view change brings another panel state.
+pub fn slide_jump(ctx: &egui::Context, id: &str, shown: bool) {
+    ctx.animate_bool_with_time(egui::Id::new(("lr-slide", id)), shown, 0.0);
 }
 
 /// Content of a sliding panel: laid out at its full size and clipped, so it glides in instead of squeezing.

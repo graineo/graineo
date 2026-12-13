@@ -883,6 +883,14 @@ pub fn supports(noise: &NoiseParams) -> bool {
     noise.alpha.is_finite() && !x3f_base::merrill_new::active("ca")
 }
 
+/// graineo addition: can this device bind an image of `floats` f32 whole (the kernels, the preparation and the cropping
+/// bind the image as one storage buffer)?
+pub fn fits_binding(device: &wgpu::Device, floats: usize) -> bool {
+    let bytes = (floats.max(1) * 4) as u64;
+    let limits = device.limits();
+    bytes <= limits.max_buffer_size && bytes <= u64::from(limits.max_storage_buffer_binding_size)
+}
+
 /// Name of the GPU adapter or error message (for diagnostics and the measuring tool).
 pub fn adapter() -> std::result::Result<String, String> {
     let name = {
@@ -1022,8 +1030,10 @@ pub fn upload_prepared(data: &[f32]) -> Result<CardImage> {
     ctx.check()?;
     ctx.begin_job();
     let bytes = (data.len().max(1) * 4) as u64;
-    if bytes > ctx.device.limits().max_buffer_size {
-        return Err(gpu_error("prepared image larger than a buffer"));
+    // the preparation and the cropping bind the kept image whole: it must also fit one storage binding (software
+    // renderers allow 128 MiB, less than a Merrill image); larger images are prepared on the processor
+    if !fits_binding(&ctx.device, data.len()) {
+        return Err(gpu_error("prepared image larger than a buffer binding"));
     }
     let buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("SPP prepared image (kept)"),
@@ -1123,6 +1133,11 @@ fn run(
         );
     }
     ctx.check()?;
+    // graineo: the kernels bind the whole image; a device with smaller storage bindings (software renderers: 128 MiB)
+    // is refused here instead of raising invalid bind groups for every tile
+    if !fits_binding(&ctx.device, len) {
+        return Err(gpu_error("image larger than a storage buffer binding of this device"));
+    }
     ctx.begin_job();
     let view = pipeline.gpu_view();
     let p = view.params;

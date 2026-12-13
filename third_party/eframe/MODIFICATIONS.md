@@ -1,0 +1,9 @@
+# Changes relative to eframe 0.37.0 (MIT OR Apache-2.0)
+
+Made for graineo (December 2026). Everything else is unchanged.
+
+- `Cargo.toml` (10.12.2026): the browser's `wgpu` dependency (only for `wasm32`) is wgpu 31 instead of 30, the same
+  version graineo's egui-wgpu is built against (`third_party/egui-wgpu/MODIFICATIONS.md`); with two wgpu versions the
+  browser painter (`src/web/web_painter_wgpu.rs`) did not compile. The desktop build does not use this dependency.
+- `src/web/web_painter_wgpu.rs` (10.12.2026): the depth texture's descriptor names `texture_binding_view_dimension: None`
+  (new field in wgpu 31, as in egui-wgpu).

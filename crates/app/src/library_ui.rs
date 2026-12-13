@@ -5,6 +5,7 @@
 //! Ratings apply immediately (grid, filmstrip); [`crate::rating::Writer`] writes the database and
 //! sidecars in the background in key order.
 
+use crate::hist_block::AutoUi as _;
 use crate::sections::Section;
 use crate::menu::i18n::DeComma as _;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -105,13 +106,7 @@ thread_local! {
 
 /// Tooltip of a tree row: `tip` (translated), with the full name in front when the row is shortened.
 fn row_tip(ui: &egui::Ui, resp: &egui::Response, name: &str, tip: Option<&str>) {
-    let elided = ROW_ELIDED.with(|c| c.get());
-    match (elided, tip) {
-        (true, Some(t)) => lr::hover_tip(ui, resp, &format!("{name}\n{}", crate::tr(t))),
-        (true, None) => lr::hover_tip(ui, resp, name),
-        (false, Some(t)) => lr::hover_tip(ui, resp, t),
-        (false, None) => {}
-    }
+    lr::truncated_tip(ui, resp, name, ROW_ELIDED.with(|c| c.get()), tip.map(crate::tr));
 }
 /// Field table of the search card.
 pub fn search_field_table(ui: &mut egui::Ui) {
@@ -196,7 +191,7 @@ pub enum Action {
     CopySettings(i64),
     /// paste the copied settings onto the selection (context menu)
     PasteSettings,
-    /// "Auto anwenden ▸" on the selection (context menu; bit i = `hist_block::Auto::ALL[i]`, auto_multi.rs)
+    /// "Auto anwenden ▸" on the selection (context menu; bit i = `engine::auto::Auto::ALL[i]`, auto_multi.rs)
     Auto(u8),
     /// move the selection to the current process version (context menu, `develop::process`)
     UpdateProcess,
@@ -501,14 +496,16 @@ struct Work {
     /// the run has committed new capture dates (columns and filters should already show them)
     interim: bool,
     /// start of the running job (for "running for …" in dialogs that wait for it)
-    started: Option<std::time::Instant>,
+    started: Option<sysdirs::clock::Instant>,
     /// duration of the last run of the same kind (sync), for the waiting hint when the share is not known
     last: Option<std::time::Duration>,
     /// start of the current phase and the time it yielded to the foreground since (remaining time over active time)
-    phase_started: Option<std::time::Instant>,
+    phase_started: Option<sysdirs::clock::Instant>,
     yielded: std::time::Duration,
     /// stops this job between its steps: the view goes away, or a job of the user replaces an automatic one (E9)
     cancel: Arc<AtomicBool>,
+    /// the folder a running "folder" job adds ("+" of the same folder or one inside it joins it)
+    folder: Option<PathBuf>,
 }
 
 impl Work {
@@ -554,13 +551,13 @@ pub fn running_job() -> Option<crate::dialog::Running> {
 /// queues and the activity list into the log every s seconds.
 fn preview_trace_due() -> bool {
     static EVERY: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
-    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-    let Some(every) = *EVERY.get_or_init(|| crate::env::var_os("GRAINEO_DATA_DIR").and(crate::env::var("GRAINEO_PREVIEW_TRACE").ok()).and_then(|v| v.parse().ok())) else { return false };
+    static LAST: Mutex<Option<sysdirs::clock::Instant>> = Mutex::new(None);
+    let Some(every) = *EVERY.get_or_init(|| engine::env::var_os("GRAINEO_DATA_DIR").and(engine::env::var("GRAINEO_PREVIEW_TRACE").ok()).and_then(|v| v.parse().ok())) else { return false };
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if last.is_some_and(|t| t.elapsed().as_secs_f64() < every) {
         return false;
     }
-    *last = Some(std::time::Instant::now());
+    *last = Some(sysdirs::clock::Instant::now());
     true
 }
 
@@ -581,11 +578,11 @@ static GRID_COMPLETE_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::
 /// Tidy away previews of levels no longer in use (background thread, lowest priority; stops when the levels change
 /// again – the change then tidies once more).
 fn tidy_previews(cache: &preview::Cache, why: &str) {
-    library::platform::background_priority();
+    pools::platform::background_priority();
     let (small, large) = (preview::small(), preview::large());
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let (derived, removed) = cache.tidy_levels(small, large, &|| (preview::small(), preview::large()) == (small, large));
-    crate::log(&format!("previews tidied ({why}): {derived} derived from larger levels, {removed} of other levels removed, {:.1} s", t.elapsed().as_secs_f64()));
+    engine::log(&format!("previews tidied ({why}): {derived} derived from larger levels, {removed} of other levels removed, {:.1} s", t.elapsed().as_secs_f64()));
 }
 
 /// What the sections of the Info tray share while they are drawn (`LibraryView::right`, `sections::dispatch`): the
@@ -603,7 +600,7 @@ pub struct LibraryView {
     pub grid_requested: Option<bool>,
     db: Option<Db>,
     /// last interim reload during a run
-    interim_loaded: Option<std::time::Instant>,
+    interim_loaded: Option<sysdirs::clock::Instant>,
     /// the search index was missing at the last look ([`INDEX_MISSING`]): when it is there, the search runs again
     index_was_missing: bool,
     /// write ratings in the background (database, sidecars)
@@ -661,7 +658,7 @@ pub struct LibraryView {
     /// flat list of the visible keyword rows (depth, index), rebuilt on change
     last_run: Option<i64>,
     /// counts of the catalog entries (recent, archived, missing, not connected), with time, number of rows and last run
-    catalog_counts: Option<(std::time::Instant, usize, Option<i64>, [usize; 3])>,
+    catalog_counts: Option<(sysdirs::clock::Instant, usize, Option<i64>, [usize; 3])>,
     source: Source,
     source_ids: Option<HashSet<i64>>,
     filter: Filter,
@@ -690,7 +687,7 @@ pub struct LibraryView {
     review_n: usize,
     /// number of name suggestions
     suggestion_n: usize,
-    review_checked: Option<std::time::Instant>,
+    review_checked: Option<sysdirs::clock::Instant>,
     /// the people view changed names: re-read the photos when it is left
     people_stale: bool,
     /// counts of names to review and suggestions, made in the background (see `people_maintenance`)
@@ -700,16 +697,16 @@ pub struct LibraryView {
     /// a face run or suggestion refresh is running in the background
     people_active: Arc<AtomicBool>,
     /// end of the last background run, and when the open work was first seen (waiting time before a new run)
-    people_ended: Arc<Mutex<Option<std::time::Instant>>>,
-    people_waiting_since: Option<std::time::Instant>,
+    people_ended: Arc<Mutex<Option<sysdirs::clock::Instant>>>,
+    people_waiting_since: Option<sysdirs::clock::Instant>,
     /// background face work is switched on (then the open work is shown in the status line)
     people_follow: bool,
     people_counting: Arc<AtomicBool>,
     /// files whose sidecar write waits for their location (`library::location`), and when it was counted
     pending_sidecars: usize,
-    pending_checked: Option<std::time::Instant>,
+    pending_checked: Option<sysdirs::clock::Instant>,
     /// start face detection no earlier than this point in time (after program start)
-    people_not_before: Option<std::time::Instant>,
+    people_not_before: Option<sysdirs::clock::Instant>,
     sort_order: SortOrder,
     /// the sort order was chosen by the user for the viewed folder (only then is the whole folder read for the capture
     /// times: reading thousands of headers is not done for the default order)
@@ -829,6 +826,8 @@ pub struct LibraryView {
     manage_message: Option<String>,
     /// folders chosen with "+" in FOLDERS, added one after the other once no other job runs (library_views.rs)
     queued_folders: Vec<PathBuf>,
+    /// a folder just queued behind a running job: one status line (library_views.rs)
+    queued_notice: Option<String>,
     /// active image (image ID)
     active: Option<i64>,
     pub loupe: bool,
@@ -868,6 +867,8 @@ pub struct LibraryView {
     job_stop: Arc<AtomicBool>,
     /// a job of the user that replaced an automatic one (E9): starts as soon as that one has stopped
     pending_job: Option<(&'static str, Option<PathBuf>)>,
+    /// an automatic sync asked for while the user paused the background work: starts once they resume
+    sync_deferred: Option<&'static str>,
     pub lr_window: bool,
     /// state of the Lightroom dialog (catalog, last import, last handover) – read when opening and after each run
     lr_state: Option<crate::lightroom_state::LrState>,
@@ -881,7 +882,7 @@ pub struct LibraryView {
     lr_found: Arc<Mutex<Option<Vec<PathBuf>>>>,
     lr_search_started: bool,
     /// Lightroom has the catalog open (catalog, open, looked at)
-    lr_in_use: Option<(PathBuf, bool, std::time::Instant)>,
+    lr_in_use: Option<(PathBuf, bool, sysdirs::clock::Instant)>,
     /// collection set the catalog's collections go into (`None`: not set yet, the catalog's name)
     lr_set_name: Option<String>,
     /// confirmation "Rebuild library?" open
@@ -928,13 +929,13 @@ pub struct LibraryView {
     /// regenerating previews in the background (cleanup running)
     preview_cleanup: Arc<AtomicBool>,
     /// creation time (measurement of the grid previews)
-    opened_at: std::time::Instant,
+    opened_at: sysdirs::clock::Instant,
     grid_y: f32,
     /// direction the grid is scrolling in (1 down, -1 up, 0 still or jumped): thumbnails are requested from the
     /// leading edge on
     scroll_dir: i8,
     /// last frame the grid moved (the direction counts a moment longer: inertia and set positions skip frames)
-    scroll_moved: Option<std::time::Instant>,
+    scroll_moved: Option<sysdirs::clock::Instant>,
     grid_remembered: Option<GridState>,
     grid_back_y: Option<f32>,
     /// back from single image view: keep this photo at the same height on screen for a few frames,
@@ -949,7 +950,7 @@ pub struct LibraryView {
     /// counts source changes; the filmstrip then also jumps to the start
     pub source_nr: u64,
     /// test aid scrolling: start, frames, longest frame (ms)
-    measurement: Option<(std::time::Instant, u64, f64)>,
+    measurement: Option<(sysdirs::clock::Instant, u64, f64)>,
     /// test aid GRAINEO_GRID_SCROLL_TEST: scrolling at a fixed speed with measurement
     scroll_test: Option<crate::grid_scroll_test::ScrollTest>,
     /// test aid GRAINEO_GRID_BENCH: scrolling and jumping program with per-frame measurement (grid_bench.rs)
@@ -973,14 +974,14 @@ pub struct LibraryView {
     time_result: Arc<Mutex<Option<Result<library::time_correction::Report, String>>>>,
     watcher: Option<library::watch::Watcher>,
     watched: Vec<PathBuf>,
-    last_auto_sync: Option<std::time::Instant>,
-    changed_since: Option<std::time::Instant>,
+    last_auto_sync: Option<sysdirs::clock::Instant>,
+    changed_since: Option<sysdirs::clock::Instant>,
     /// root folders with changes since `changed_since` (FSEvents); `None` in it: unknown where → all
     changed_roots: HashSet<Option<PathBuf>>,
     /// last check whether the daily full sync is due
-    full_checked: Option<std::time::Instant>,
-    last_round: std::time::Instant,
-    net_round: std::time::Instant,
+    full_checked: Option<sysdirs::clock::Instant>,
+    last_round: sysdirs::clock::Instant,
+    net_round: sysdirs::clock::Instant,
     reachable: HashMap<i64, bool>,
     /// root folders the last sync found unreachable (see [`sync_changed_nothing`] and the mount check in `maintenance`)
     offline_roots: HashSet<i64>,
@@ -1004,7 +1005,7 @@ pub struct LibraryView {
     /// relevance values and strictness of the semantic part (semantic_ui.rs)
     sem_view: crate::semantic_ui::View,
     vector_job: Arc<AtomicBool>,
-    vector_round: Option<std::time::Instant>,
+    vector_round: Option<sysdirs::clock::Instant>,
     /// `library::search_model::round` at the last check (stage switched: reload the search state)
     search_model_round: u64,
     /// `library::semantic::text_model_round` at the last check (switching the text model)
@@ -1065,7 +1066,7 @@ fn file_name(p: &std::path::Path) -> String {
 /// selection; in a test run also a folder or file on the command line).
 fn foreground_start() -> bool {
     ["GRAINEO_LIBRARY_TEST", "GRAINEO_IMAGE", "GRAINEO_SELECTION"].iter().any(|k| std::env::var_os(k).is_some())
-        || (started_with_path() && crate::env::var_os("GRAINEO_DATA_DIR").is_some())
+        || (started_with_path() && engine::env::var_os("GRAINEO_DATA_DIR").is_some())
 }
 
 /// Started with a folder or file (Explorer menu "Mit graineo ansehen", "Öffnen mit", command line): only the first
@@ -1135,14 +1136,14 @@ fn row_key(folder_paths: &HashMap<i64, String>, z: &Row) -> u64 {
 /// interim reloads during a sync – for measuring frame times.
 fn reload_test_due() -> bool {
     static EVERY: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
-    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    static LAST: Mutex<Option<sysdirs::clock::Instant>> = Mutex::new(None);
     let every = EVERY.get_or_init(|| {
-        crate::env::var_os("GRAINEO_DATA_DIR")?;
-        crate::env::var("GRAINEO_RELOAD_TEST").ok()?.parse::<f64>().ok().filter(|s| *s > 0.0)
+        engine::env::var_os("GRAINEO_DATA_DIR")?;
+        engine::env::var("GRAINEO_RELOAD_TEST").ok()?.parse::<f64>().ok().filter(|s| *s > 0.0)
     });
     let Some(every) = every else { return false };
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let now = std::time::Instant::now();
+    let now = sysdirs::clock::Instant::now();
     match *last {
         Some(t) if (now - t).as_secs_f64() < *every => false,
         None => {
@@ -1151,7 +1152,7 @@ fn reload_test_due() -> bool {
         }
         _ => {
             *last = Some(now);
-            crate::log("reload test: re-reading library");
+            engine::log("reload test: re-reading library");
             true
         }
     }
@@ -1172,16 +1173,19 @@ fn move_selection(rows: &[(i64, bool)]) -> (Vec<i64>, usize) {
 
 impl LibraryView {
     pub fn new(ctx: &egui::Context) -> Self {
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         // one-time: English file and folder names (old location → new location)
-        for m in library::migrate() {
-            crate::log(&format!("umbenannt: {m}"));
+        let catalog = library::db::CATALOG;
+        if catalog {
+            for m in library::migrate() {
+                engine::log(&format!("umbenannt: {m}"));
+            }
         }
         let mut b = Self {
             export_requested: false,
             grid_requested: None,
             db: None,
-            writer: crate::rating::Writer::new(Some(library::db_path())),
+            writer: crate::rating::Writer::new(catalog.then(library::db_path)),
             rating_undo: Vec::new(),
             rating_at: Vec::new(),
             moves: Vec::new(),
@@ -1318,6 +1322,7 @@ impl LibraryView {
             compare_hints: HashMap::new(),
             manage_message: None,
             queued_folders: Vec::new(),
+            queued_notice: None,
             active: None,
             loupe: false,
             cell_size: 180.0,
@@ -1342,6 +1347,7 @@ impl LibraryView {
             work: Arc::new(Mutex::new(Work::default())),
             job_stop: Arc::default(),
             pending_job: None,
+            sync_deferred: None,
             lr_window: false,
             lr_state: None,
             lr_check: Arc::new(Mutex::new(None)),
@@ -1368,7 +1374,7 @@ impl LibraryView {
             large_requested: None,
             stored_requested: Vec::new(),
             preview_cleanup: Arc::new(AtomicBool::new(false)),
-            opened_at: std::time::Instant::now(),
+            opened_at: sysdirs::clock::Instant::now(),
             grid_y: 0.0,
             scroll_dir: 0,
             scroll_moved: None,
@@ -1406,8 +1412,8 @@ impl LibraryView {
             changed_since: None,
             changed_roots: HashSet::new(),
             full_checked: None,
-            last_round: std::time::Instant::now(),
-            net_round: std::time::Instant::now(),
+            last_round: sysdirs::clock::Instant::now(),
+            net_round: sysdirs::clock::Instant::now(),
             reachable: HashMap::new(),
             offline_roots: HashSet::new(),
             tree_volumes: Vec::new(),
@@ -1432,10 +1438,13 @@ impl LibraryView {
         };
         // folder and file moves interrupted at the last run: finish or revert them in the background; the first sync
         // waits for it
-        crate::move_folder_ui::resume_at_start();
-        match Db::standard() {
-            Ok(db) => b.db = Some(ui_connection(db)),
-            Err(e) => b.error = Some(crate::trf!("Bibliothek nicht zu öffnen: {e}", e = e)),
+        // Without the catalogue the view only shows folders ("Ordner ansehen"): no database, nothing to resume.
+        if catalog {
+            crate::move_folder_ui::resume_at_start();
+            match Db::standard() {
+                Ok(db) => b.db = Some(ui_connection(db)),
+                Err(e) => b.error = Some(crate::trf!("Bibliothek nicht zu öffnen: {e}", e = e)),
+            }
         }
         // restore from a backup carried out at this start (see `library::backup::apply_pending_restore`)
         if let Some(r) = library::backup::take_restore_message() {
@@ -1459,10 +1468,10 @@ impl LibraryView {
         crate::prefs::register_previews(cache.clone());
         // offline copies of RAWs show the development (standard development for unedited photos), not the camera JPEG
         preview::set_developer(Box::new(|path, level| {
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let (r, tm) = crate::large_preview::render_offline_timed(path, level);
             match &r {
-                Ok(img) => crate::log(&format!(
+                Ok(img) => engine::log(&format!(
                     "offline copy {}: {}×{} in {:.1} s (waited {:.1} s for paging/opening, read {:.1} s, developed {:.1} s)",
                     path.display(),
                     img.width(),
@@ -1472,13 +1481,19 @@ impl LibraryView {
                     tm.open,
                     tm.develop
                 )),
-                Err(e) => crate::log(&format!("offline copy {}: {e}", path.display())),
+                Err(e) => engine::log(&format!("offline copy {}: {e}", path.display())),
             }
             r
         }));
         // 4 threads: an offline copy in the background occupies one for its whole development (two while idle), the
         // others decode visible tiles and the large previews ahead while paging
-        b.generator = Some(Generator::new(cache, 4, Box::new(move |visible| if visible { c.request_repaint() } else { c.request_repaint_after(std::time::Duration::from_secs(1)) })));
+        let wake: Box<dyn Fn(bool) + Send + Sync> = Box::new(move |visible| if visible { c.request_repaint() } else { c.request_repaint_after(std::time::Duration::from_secs(1)) });
+        // the browser's interface worker has no threads: the engine reads the previews (`Job::PreviewLoad`)
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        let generator = Generator::with_maker(cache, std::sync::Arc::new(crate::preview_maker::EngineMaker), wake);
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        let generator = Generator::new(cache, 4, wake);
+        b.generator = Some(generator);
         // the window shows at once; the rows follow from the background (test runs and a path on the command line:
         // right away)
         if b.loader.foreground || started_with_path() {
@@ -1486,7 +1501,7 @@ impl LibraryView {
         } else {
             b.reload();
         }
-        crate::log(&format!("library: opened in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0));
+        engine::log(&format!("library: opened in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0));
         b
     }
 
@@ -1498,7 +1513,7 @@ impl LibraryView {
         self.restore_view();
         self.test_filter(&ctx);
         self.start_ms = self.opened_at.elapsed().as_secs_f64() * 1000.0;
-        crate::log(&format!("library: {} images ready after {:.0} ms", self.rows.len(), self.start_ms));
+        engine::log(&format!("library: {} images ready after {:.0} ms", self.rows.len(), self.start_ms));
         if let Some(cache) = self.generator.as_ref().map(|g| g.cache().clone()) {
             crate::series_job::start(cache);
         }
@@ -1509,7 +1524,7 @@ impl LibraryView {
                 |db| library::merge::repair(db),
                 |b, _, r| {
                     if let Ok(n @ 1..) = r {
-                        crate::log(&format!("library: {n} merged photos set back to virtual"));
+                        engine::log(&format!("library: {n} merged photos set back to virtual"));
                         b.reload();
                     }
                 },
@@ -1523,14 +1538,14 @@ impl LibraryView {
         INDEX_MISSING.store(without_index && !self.rows.is_empty(), Ordering::Relaxed);
         if self.db.is_some() && !self.rows.is_empty() && without_index {
             self.start_job(&ctx, "index", None);
-        } else if self.db.is_some() && !self.rows.is_empty() && crate::env::var_os("GRAINEO_LIBRARY_NO_SYNC").is_none() {
+        } else if self.db.is_some() && !self.rows.is_empty() && engine::env::var_os("GRAINEO_LIBRARY_NO_SYNC").is_none() {
             self.start_job(&ctx, "sync", None);
         }
     }
 
     /// Test aid `GRAINEO_LIBRARY_TEST="source=all;search=beach;columns=1;lens=EF20-35mm f/2.8L;aperture=1-4;folder=2024/;collection=Name;cell=240;active=12;sort=stars;loupe=1;quick=1;select=1+2;compare=1"`.
     fn test_filter(&mut self, ctx: &egui::Context) {
-        let Ok(spec) = crate::env::var("GRAINEO_LIBRARY_TEST") else { return };
+        let Ok(spec) = engine::env::var("GRAINEO_LIBRARY_TEST") else { return };
         // photos of a folder opened from the command line: picked once that folder is shown (`view_open`)
         if self.view_tree.is_none() && started_with_path() && (spec.contains("pick=") || spec.contains("onlynew=")) {
             *VIEW_TEST_PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(spec);
@@ -1571,6 +1586,8 @@ impl LibraryView {
                     }
                 }
                 "hdr" => self.filter.hdr = v == "1",
+                // "+" in FOLDERS as a click (with GRAINEO_FILE_DIALOG_RESULT the chosen folder; large-tree measurements)
+                "addfolder" if v == "1" => crate::file_dialog::folder(ctx, library_views::ADD_FOLDER, |d| d),
                 "kind" => self.kind = v.parse().unwrap_or(0).min(2),
                 "date" => {
                     for n in [4, 7] {
@@ -1839,7 +1856,7 @@ impl LibraryView {
         if tidy {
             running.store(true, Ordering::SeqCst);
         }
-        std::thread::spawn(move || {
+        sysdirs::thread::background("preview-protection", move || {
             let on_this_mac: Vec<bool> = places.iter().map(|p| p.is_empty() || library::platform::on_startup_volume(Path::new(p))).collect();
             let (mut other, mut unreachable) = (HashSet::new(), HashSet::new());
             let (mut offline_files, mut local_files) = (HashSet::new(), HashSet::new());
@@ -1865,7 +1882,7 @@ impl LibraryView {
                 let small = preview::small();
                 let n: usize = local_files.into_iter().filter(|f| !offline_files.contains(f)).map(|f| preview::remove_developed_large(f, small)).sum();
                 if n > 0 {
-                    crate::log(&format!("previews: {n} developed large previews of photos on this Mac removed"));
+                    engine::log(&format!("previews: {n} developed large previews of photos on this Mac removed"));
                 }
                 running.store(false, Ordering::SeqCst);
             }
@@ -1910,10 +1927,10 @@ impl LibraryView {
         let cache = e.cache().clone();
         let done = self.preview_cleanup.clone();
         done.store(true, Ordering::SeqCst);
-        std::thread::spawn(move || {
+        sysdirs::thread::background("previews-tidy", move || {
             if regenerate {
                 let n = cache.clear_unprotected();
-                crate::log(&format!("previews: {n} removed (to be regenerated)"));
+                engine::log(&format!("previews: {n} removed (to be regenerated)"));
             } else {
                 tidy_previews(&cache, "Stufen geändert");
             }
@@ -2448,7 +2465,7 @@ impl LibraryView {
             self.list_version += 1;
             // a new search result: the grid opens like a curtain (search_motion.rs)
             if self.motion.pending {
-                self.motion.start(std::time::Instant::now());
+                self.motion.start(sysdirs::clock::Instant::now());
             }
         }
         self.motion.pending = false;
@@ -2512,7 +2529,7 @@ impl LibraryView {
                     self.vectors_running = true;
                     let target = self.vectors.clone();
                     let c = ctx.clone();
-                    std::thread::spawn(move || {
+                    sysdirs::thread::spawn(move || {
                         let r = Db::standard().map_err(|e| e.to_string()).and_then(|db| Vectors::load(&db));
                         *target.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
                         c.request_repaint();
@@ -2544,7 +2561,7 @@ impl LibraryView {
         self.similar_state = Some((file, SimilarState::Computing));
         let target = self.similar_result.clone();
         let c = ctx.clone();
-        std::thread::spawn(move || {
+        sysdirs::thread::spawn(move || {
             let r = (|| {
                 let db = Db::standard().map_err(|e| e.to_string())?;
                 let _ = dir;
@@ -2791,10 +2808,10 @@ impl LibraryView {
             return crate::tr("HDR · virtuell").to_string();
         }
         let name_of = |b: i64| self.index.get(&b).map(|&i| library::merge::shown_name(&self.rows[i].name, self.rows[i].status as i64)).unwrap_or_default();
-        let kind = match crate::image_kind::from_extension(z.format.as_str()) {
-            crate::image_kind::ImageKind::Foveon => crate::trf!("{a} · Foveon-RAW", a = z.format.as_str()),
-            crate::image_kind::ImageKind::Raw => format!("{} · RAW", z.format.as_str()),
-            crate::image_kind::ImageKind::Done if z.format == "JPG" => "JPEG".to_string(),
+        let kind = match engine::image_kind::from_extension(z.format.as_str()) {
+            engine::image_kind::ImageKind::Foveon => crate::trf!("{a} · Foveon-RAW", a = z.format.as_str()),
+            engine::image_kind::ImageKind::Raw => format!("{} · RAW", z.format.as_str()),
+            engine::image_kind::ImageKind::Done if z.format == "JPG" => "JPEG".to_string(),
             _ => z.format.as_str().to_string(),
         };
         if let Some(r) = z.jpeg_for {
@@ -2869,7 +2886,7 @@ impl LibraryView {
             c[1] += usize::from(z.status == 1);
             c[2] += usize::from(z.status == 2);
         }
-        self.catalog_counts = Some((std::time::Instant::now(), self.rows.len(), self.last_run, c));
+        self.catalog_counts = Some((sysdirs::clock::Instant::now(), self.rows.len(), self.last_run, c));
         c
     }
 
@@ -2877,7 +2894,7 @@ impl LibraryView {
     fn results(&mut self, ctx: &egui::Context) {
         let Some(e) = &self.generator else { return };
         // a second offline copy only while nothing happens (paging and editing keep the processor)
-        e.set_heavy_limit(if crate::jobs::idle() { 2 } else { 1 });
+        e.set_heavy_limit(if pools::foreground::idle() { 2 } else { 1 });
         // the priority list of the upkeep (E4): previews first, the chores after them wait (`library::upkeep`)
         {
             let (small, offline) = e.open_split();
@@ -2888,17 +2905,17 @@ impl LibraryView {
         // catch-up for a large backlog (new library, large import): faster while nobody works, quiet again below it
         // (only on mains power: quiet mode on battery, E7)
         let mass = e.open_set() >= BULK_PREVIEWS;
-        e.set_bulk(crate::jobs::idle() && mass && crate::upkeep::on_mains());
+        e.set_bulk(pools::foreground::idle() && mass && crate::upkeep::on_mains());
         crate::upkeep::follow_power(self.people_work.lock().unwrap_or_else(|e| e.into_inner()).photos, mass);
         if preview_trace_due() {
             let tasks: Vec<String> = self.activities().into_iter().map(|t| t.text).collect();
-            crate::log(&format!(
+            engine::log(&format!(
                 "preview trace: {} | grid developed {} turned {} | {} | idle {}",
                 e.trace_line(),
-                crate::jobs::THUMBS_RENDERED.load(Ordering::Relaxed),
+                engine::jobs::THUMBS_RENDERED.load(Ordering::Relaxed),
                 crate::library_turn::TURNS.load(Ordering::Relaxed),
                 tasks.join(" ; "),
-                crate::jobs::idle()
+                pools::foreground::idle()
             ));
         }
         self.queue.extend(e.fetch());
@@ -2965,7 +2982,7 @@ impl LibraryView {
                     tx.commit().map_err(|e| e.to_string())
                 },
                 move |_, _, r| match r {
-                    Err(e) => crate::log(&format!("library: {n} completions (size, date, camera) not written: {e}")),
+                    Err(e) => engine::log(&format!("library: {n} completions (size, date, camera) not written: {e}")),
                     // a capture time read only with the preview (import in place): the series job groups that day
                     // again (before, a bracket stayed split until some later change: GX7 _01 + _02 a series, _03 alone)
                     Ok(_) if dated => crate::series_job::poke(),
@@ -3036,7 +3053,7 @@ impl LibraryView {
         let round = ROUND.fetch_add(1, Ordering::SeqCst) + 1;
         let (cache, generator) = (e.cache().clone(), e.clone());
         let (rows, folders, row_keys, visible) = (self.rows.clone(), self.folder_paths.clone(), self.row_keys.clone(), self.visible.clone());
-        std::thread::spawn(move || {
+        sysdirs::thread::background("preview-order", move || {
             let key_at = |i: usize| match row_keys.get(i) {
                 Some(&(file, key)) if file == rows[i].file => key,
                 _ => row_key(&folders, &rows[i]),
@@ -3088,13 +3105,21 @@ impl LibraryView {
             };
             crate::prefs::set_offline_develop_keys(keys);
         });
-        let on = crate::env::var("GRAINEO_PREVIEW_BACKGROUND").map_or(true, |v| v != "0") && library::settings::value("previewsBackground").as_bool().unwrap_or(true);
+        let on = engine::env::var("GRAINEO_PREVIEW_BACKGROUND").map_or(true, |v| v != "0") && library::settings::value("previewsBackground").as_bool().unwrap_or(true);
         e.background_on(on && !self.rows.is_empty());
     }
 
     // ───────────────────────────────────────────── Background work
 
     fn start_job(&mut self, ctx: &egui::Context, kind: &'static str, arg: Option<PathBuf>) {
+        // an automatic sync waits for the end of the user's pause of the background work (the one gate,
+        // `library::upkeep::gate`); a full sync asked for meanwhile wins over a plain one
+        if automatic(kind) && library::upkeep::gate().is_err() {
+            if self.sync_deferred != Some("sync_full") {
+                self.sync_deferred = Some(kind);
+            }
+            return;
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut a = self.work.lock().unwrap_or_else(|e| e.into_inner());
@@ -3102,14 +3127,15 @@ impl LibraryView {
                 // a job of the user replaces an automatic sync or its post-processing (E9): that one stops at its next
                 // step and this job starts right after it (`start_pending`); everything else waits as before
                 if a.preemptible() && !automatic(kind) {
-                    crate::log(&format!("library job {}: stopped for the user's job {kind}", a.kind));
+                    engine::log(&format!("library job {}: stopped for the user's job {kind}", a.kind));
                     a.cancel.store(true, Ordering::Relaxed);
                     self.pending_job = Some((kind, arg));
                 }
                 return;
             }
-            let now = Some(std::time::Instant::now());
-            *a = Work { running: true, kind, message: crate::tr("Beginne …").into(), started: now, phase_started: now, cancel: cancel.clone(), ..Work::default() };
+            let now = Some(sysdirs::clock::Instant::now());
+            let folder = if kind == "folder" { arg.clone() } else { None };
+            *a = Work { running: true, kind, message: crate::tr("Beginne …").into(), started: now, phase_started: now, cancel: cancel.clone(), folder, ..Work::default() };
         }
         let work = self.work.clone();
         let stop = cancel;
@@ -3124,14 +3150,14 @@ impl LibraryView {
         let lr_options = library::lightroom::Options { collection_set: self.lr_set_name.clone().filter(|n| !n.trim().is_empty()) };
         let running = JobRunning::new(&stop);
         let previews = self.preview_cache();
-        std::thread::spawn(move || {
+        sysdirs::thread::spawn(move || {
             let _running = running;
-            let started = std::time::Instant::now();
+            let started = sysdirs::clock::Instant::now();
             let stopped = || stop.load(Ordering::Relaxed);
             // the walk over the disk runs at "utility" also for automatic syncs: it costs little processor time and
             // holds no lock, but "background" throttles its disk access on macOS (decision E2, 1.9.0). It yields
             // briefly while the foreground computes (`sync_pause`); the expensive post-processing sets its own pace
-            library::platform::set_priority(library::platform::Priority::Utility);
+            pools::platform::set_priority(pools::platform::Priority::Utility);
             let step = |fraction: Option<f32>, s: &str| {
                 let mut a = work.lock().unwrap_or_else(|e| e.into_inner());
                 a.message = s.to_string();
@@ -3172,7 +3198,7 @@ impl LibraryView {
                 match kind {
                     "lightroom" => {
                         let k = arg.ok_or_else(|| crate::tr("Kein Lightroom-Katalog gewählt").to_string())?;
-                        let t = std::time::Instant::now();
+                        let t = sysdirs::clock::Instant::now();
                         let b = library::lightroom::import_with(&db, &k, &lr_options, &report)?;
                         // turned in Lightroom since the last import: the stored previews turn along (nothing is made again)
                         if let Some(cache) = &previews {
@@ -3198,13 +3224,27 @@ impl LibraryView {
                     }
                     "folder" => {
                         let o = arg.ok_or(crate::tr("kein Ordner"))?;
-                        crate::log(&format!("add folder: start {}", o.display()));
+                        engine::log(&format!("add folder: start {}", o.display()));
                         // a folder that is gone (or a drive that is not connected) is not added as a root folder
                         if !o.is_dir() {
                             return Err(missing_folder_reason(&o));
                         }
-                        let (_, a, added) = library::reconcile::add_folder(&db, &o, &report).inspect_err(|e| crate::log(&format!("add folder: failed: {e}")))?;
-                        crate::log(&format!("add folder: done, {} new, {} existing, {} subfolders ({} new)", added.new, added.existing, added.subfolders, added.new_subfolders));
+                        // each step in the log (with the time since the start), and the photos written so far come into
+                        // the grid while the walk goes on (`check_work` reloads at most every 30 s): before, a large
+                        // tree showed nothing for minutes and the job looked hung (176 168 photos, Windows)
+                        let logged = std::cell::RefCell::new(String::new());
+                        let folder_step = |s: &str| {
+                            report(s);
+                            work.lock().unwrap_or_else(|e| e.into_inner()).interim = true;
+                            let mut l = logged.borrow_mut();
+                            let head = s.split([':', '…']).next().unwrap_or(s);
+                            if !l.starts_with(head) {
+                                engine::log(&format!("add folder: {s} ({} ms)", started.elapsed().as_millis()));
+                                *l = s.to_string();
+                            }
+                        };
+                        let (_, a, added) = library::reconcile::add_folder(&db, &o, &folder_step).inspect_err(|e| engine::log(&format!("add folder: failed: {e}")))?;
+                        engine::log(&format!("add folder: done, {} new, {} existing, {} subfolders ({} new)", added.new, added.existing, added.subfolders, added.new_subfolders));
                         // "+" counts as an import ("Zuletzt importiert", folder model F6): `add_folder` marks its run
                         Ok(serde_json::json!({"kind": "folder", "folder": o, "sync": a.json(), "added": added.json()}))
                     }
@@ -3212,7 +3252,7 @@ impl LibraryView {
                     // the answer to the question for held folders (held_folders_ui.rs)
                     "held" => held_folders_ui::run_answer(&db, &report),
                     "check" => {
-                        let t = std::time::Instant::now();
+                        let t = sysdirs::clock::Instant::now();
                         let a = library::reconcile::run(&db, None, &library::reconcile::Options { depth: library::reconcile::Depth::Full, write_now: None, progress: &sync_text, count: &sync_count, pause: &|| {}, ask_large: true, stop: Some(&stop) })?;
                         Ok(serde_json::json!({"kind": "check", "sync": a.json(), "duration_ms": t.elapsed().as_millis()}))
                     }
@@ -3220,7 +3260,7 @@ impl LibraryView {
                         let target = db.path.with_file_name("library-rebuild.sqlite");
                         let w = library::backup::roots_file(&db.path);
                         let k = db.info("lightroom_catalog").map(PathBuf::from);
-                        let t = std::time::Instant::now();
+                        let t = sysdirs::clock::Instant::now();
                         let mut v = library::backup::rebuild(&target, &w, k, &report)?;
                         v["kind"] = "rebuild".into();
                         v["file"] = serde_json::json!(target);
@@ -3243,14 +3283,14 @@ impl LibraryView {
                 library::upkeep::wake(matches!(kind, "index" | "lightroom" | "check"));
             }
             if stopped() {
-                crate::log(&format!("library job {kind}: stopped after {} ms (view gone)", started.elapsed().as_millis()));
+                engine::log(&format!("library job {kind}: stopped after {} ms (view gone)", started.elapsed().as_millis()));
             }
             // report as a file (for "Show report")
             if let Ok(v) = &outcome {
                 let dir = library::data_dir().join("reports");
-                let _ = std::fs::create_dir_all(&dir);
+                let _ = sysdirs::vfs::create_dir_all(&dir);
                 let name = format!("{}-{}.json", v["kind"].as_str().unwrap_or("run"), library::now());
-                let _ = std::fs::write(dir.join(name), serde_json::to_string_pretty(v).unwrap_or_default());
+                let _ = sysdirs::vfs::write(dir.join(name), serde_json::to_string_pretty(v).unwrap_or_default());
             }
             let mut a = work.lock().unwrap_or_else(|e| e.into_inner());
             a.running = false;
@@ -3261,6 +3301,11 @@ impl LibraryView {
 
     /// The user's job that replaced an automatic one (E9) starts once that one has ended.
     fn start_pending(&mut self, ctx: &egui::Context) {
+        if self.sync_deferred.is_some() && library::upkeep::gate().is_ok() {
+            if let Some(kind) = self.sync_deferred.take() {
+                self.start_job(ctx, kind, None);
+            }
+        }
         if self.pending_job.is_some() && !self.work.lock().unwrap_or_else(|e| e.into_inner()).running {
             if let Some((kind, arg)) = self.pending_job.take() {
                 self.start_job(ctx, kind, arg);
@@ -3281,7 +3326,7 @@ impl LibraryView {
         };
         // the upkeep thread finished a post-processing that committed capture dates: load once more
         if crate::upkeep::take_done_with_changes() && finished.is_none() {
-            crate::log("library: reload after the post-processing");
+            engine::log("library: reload after the post-processing");
             self.reload();
         }
         // a Lightroom run that could not read the catalog: the dialog shows it (with the path and the reason) and
@@ -3296,8 +3341,8 @@ impl LibraryView {
         // interim state of the capture dates (the grid sorts by them): reload at most every 30 s – each load reads the
         // whole library; the end of the run reloads anyway
         if interim && finished.is_none() && self.interim_loaded.is_none_or(|t| t.elapsed().as_secs() >= 30) {
-            self.interim_loaded = Some(std::time::Instant::now());
-            crate::log(&format!("library: interim reload during job {kind}"));
+            self.interim_loaded = Some(sysdirs::clock::Instant::now());
+            engine::log(&format!("library: interim reload during job {kind}"));
             // the list follows when the load is adopted (`adopt_load` filters again)
             self.reload();
         }
@@ -3392,7 +3437,7 @@ impl LibraryView {
             }
             // "+" in FOLDERS: always a window, also when it failed, with the reason
             Err(e) if kind == "folder" => {
-                crate::log(&format!("add folder: failed: {e}"));
+                engine::log(&format!("add folder: failed: {e}"));
                 let reason = if e.contains("locked") || e.contains("busy") { crate::tr("Die Bibliothek war gerade belegt. Bitte den Ordner noch einmal hinzufügen.").to_string() } else { crate::menu::i18n::tr_msg(&e).into_owned() };
                 self.dialog = Some(Dialog::Error(crate::trf!("Ordner nicht hinzugefügt: {e}", e = reason)));
                 Some(Action::Status(crate::tr("Ordner nicht hinzugefügt").into()))
@@ -3870,6 +3915,9 @@ impl LibraryView {
         }
         self.start_pending(ctx);
         self.take_added_folders(ctx);
+        if let Some(t) = self.queued_notice.take() {
+            actions.push(Action::Status(t));
+        }
         for f in self.writer.error() {
             actions.push(Action::Status(f));
         }
@@ -4198,9 +4246,9 @@ impl LibraryView {
             let d = r.done;
             self.reload();
             // sync the root folder: photos still missing, new ones in the folder
-            if let Some(p) = r.sync_root.filter(|_| crate::env::var_os("GRAINEO_LIBRARY_NO_SYNC").is_none()) {
+            if let Some(p) = r.sync_root.filter(|_| engine::env::var_os("GRAINEO_LIBRARY_NO_SYNC").is_none()) {
                 if self.work.lock().unwrap_or_else(|e| e.into_inner()).running {
-                    self.changed_since.get_or_insert(std::time::Instant::now());
+                    self.changed_since.get_or_insert(sysdirs::clock::Instant::now());
                     self.changed_roots.insert(Some(p));
                 } else {
                     self.start_job(ctx, "sync", Some(p));
@@ -4790,22 +4838,29 @@ impl LibraryView {
         });
         ui.add_space(18.0);
         // small tiles: symbol and a short title, the explanation only in the tooltip (user 07.12.2026)
-        let tiles = [
-            (lr::Icon::TrayArrowDown, crate::tr("Importieren"), "Von Karte, Kamera oder aus einem Ordner. Die Fotos bleiben, werden kopiert oder verschoben.", "import"),
-            (lr::Icon::Images, crate::tr("Aus Lightroom"), "Fotos, Sterne, Sammlungen und Bearbeitungen übernehmen. Der Katalog wird nur gelesen.", ""),
-            (lr::Icon::FolderOpen, crate::tr("Ordner ansehen"), "Fotos durchblättern, ohne Import. Verändert nichts.", "open_folder"),
-        ];
+        // (tile, action): the first two need the catalogue; without it (`library::db::CATALOG`) only viewing a folder is
+        // left
+        let tiles: Vec<_> = [
+            ((lr::Icon::TrayArrowDown, crate::tr("Importieren"), "Von Karte, Kamera oder aus einem Ordner. Die Fotos bleiben, werden kopiert oder verschoben.", "import"), Some(0)),
+            ((lr::Icon::Images, crate::tr("Aus Lightroom"), "Fotos, Sterne, Sammlungen und Bearbeitungen übernehmen. Der Katalog wird nur gelesen.", ""), Some(1)),
+            ((lr::Icon::FolderOpen, crate::tr("Ordner ansehen"), "Fotos durchblättern, ohne Import. Verändert nichts.", "open_folder"), None),
+        ]
+        .into_iter()
+        .filter(|(_, action)| library::db::CATALOG || action.is_none())
+        .map(|((icon, title, tip, key), action)| (icon, title, tip, key, action.unwrap_or(2)))
+        .collect();
+        let n = tiles.len() as f32;
         let gap = 12.0;
         let (w, h) = (120.0, 76.0);
         let mut clicked = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            ui.add_space(((ui.available_width() - 3.0 * w - 2.0 * gap) / 2.0).max(0.0));
-            for (i, (icon, title, tip, key)) in tiles.iter().enumerate() {
+            ui.add_space(((ui.available_width() - n * w - (n - 1.0) * gap) / 2.0).max(0.0));
+            for (i, (icon, title, tip, key, action)) in tiles.iter().enumerate() {
                 let (rect, r) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
                 let p = ui.painter();
                 // test aid (screenshots): GRAINEO_TILE_HOVER=<n> shows tile n as hovered
-                let forced = crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_TILE_HOVER").ok().and_then(|v| v.parse::<usize>().ok()) == Some(i);
+                let forced = engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var("GRAINEO_TILE_HOVER").ok().and_then(|v| v.parse::<usize>().ok()) == Some(i);
                 let hot = r.hovered() || forced;
                 // the symbol in the app's blue marks the tile as clickable, on hover a blue frame and a lighter ground
                 p.rect_filled(rect, lr::RADIUS_TILE, if hot { crate::lr::gray(0x2a) } else { lr::GROUP_FILL() });
@@ -4816,7 +4871,7 @@ impl LibraryView {
                 p.galley(egui::pos2(rect.center().x - g.size().x / 2.0, rect.top() + 48.0), g, lr::TEXT());
                 lr::tip_key(ui, &r, tip, key);
                 if r.clicked() {
-                    clicked = Some(i);
+                    clicked = Some(*action);
                 }
             }
         });
@@ -4826,9 +4881,17 @@ impl LibraryView {
             Some(2) => crate::file_dialog::folder(&ctx, "ordner-oeffnen", |d| d),
             _ => {}
         }
+        recent_folder_links(ui);
         ui.add_space(16.0);
         ui.vertical_centered(|ui| {
             ui.label(egui::RichText::new(crate::tr("Ordner und Fotos kannst du auch hierher ziehen.")).small().color(lr::TEXT_DIM()));
+            // browser: the page's privacy notice as a quiet link under the hint
+            if crate::browser::ACTIVE {
+                ui.add_space(4.0);
+                if lr::link_text(ui, egui::RichText::new(crate::tr("Datenschutz")).small(), lr::TEXT_DIM()).clicked() {
+                    crate::browser::open_link(crate::browser::privacy_page());
+                }
+            }
             // Apple Photos: a quiet line, no tile, only when a Photos library exists; asking for access only after
             // the click (in the settings)
             #[cfg(target_os = "macos")]
@@ -4914,14 +4977,14 @@ impl LibraryView {
                 }
                 dialog::text(ui, crate::tr("Mit „Später“ wird nichts geladen; die Frage kommt beim nächsten Start wieder. Abschalten: Einstellungen → Entwickeln → Personen → „Gesichter automatisch erkennen“."));
             },
-            dialog::Buttons { cancel: "Später", primary: Some(("Laden", dialog::Style::Normal, true)) },
+            dialog::Buttons { cancel: "Später", primary: Some(("Laden", dialog::Style::Normal, true)), enter: dialog::Enter::Auto },
         );
         // Test aid `GRAINEO_FACE_RUN=allow`: 3 s after the dialog appeared, take the "Laden" path (same code as the
         // button below, no separate route). `GRAINEO_FACE_RUN=1` only opens the dialog.
-        static SHOWN: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+        static SHOWN: Mutex<Option<sysdirs::clock::Instant>> = Mutex::new(None);
         static FIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        let a = if matches!(a, dialog::Answer::Open) && crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_FACE_RUN").is_ok_and(|v| v == "allow") && !FIRED.load(Ordering::SeqCst) {
-            let t = *SHOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(std::time::Instant::now);
+        let a = if matches!(a, dialog::Answer::Open) && engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var("GRAINEO_FACE_RUN").is_ok_and(|v| v == "allow") && !FIRED.load(Ordering::SeqCst) {
+            let t = *SHOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(sysdirs::clock::Instant::now);
             if t.elapsed().as_secs() >= 3 {
                 FIRED.store(true, Ordering::SeqCst); // once: after a failure the dialog stays for the screenshot
                 dialog::Answer::Primary
@@ -5000,7 +5063,7 @@ impl LibraryView {
                     }
                     // optional copy in the root folder (only with "write sidecars"); the library is the main store
                     if let Err(e) = library::collection_file::write_if_enabled(db) {
-                        crate::log(&format!("Smart-Sammlungen nicht in Datei geschrieben: {e}"));
+                        engine::log(&format!("Smart-Sammlungen nicht in Datei geschrieben: {e}"));
                     }
                     Ok(id)
                 },
@@ -5240,8 +5303,17 @@ impl LibraryView {
                 v.push(Task::new(if automatic(a.kind) { Rank::Library } else { Rank::Started }, t));
             }
         }
-        if let Some(t) = crate::upkeep::status_line() {
-            v.push(Task::new(Rank::Library, t));
+        // folders chosen with "+" while a job runs: listed as waiting, so a second "+" is not taken for a click that
+        // did nothing (it waited silently before)
+        v.extend(self.queued_folders.iter().map(|f| {
+            let name = f.file_name().map_or_else(|| f.display().to_string(), |n| n.to_string_lossy().into_owned());
+            Task::new(Rank::Started, crate::trf!("Ordner „{name}“ wartet auf den laufenden Vorgang", name = name))
+        }));
+        // paused by the user: one row per kind with its open work instead of the rows below (`bg_pause.rs`)
+        let paused = crate::bg_pause::paused();
+        v.extend(crate::bg_pause::waiting_tasks());
+        if let Some(t) = crate::upkeep::status_task().filter(|_| !paused) {
+            v.push(t);
         }
         if let Some(t) = crate::upkeep::quiet_line() {
             v.push(Task::new(Rank::Library, t));
@@ -5264,8 +5336,21 @@ impl LibraryView {
         } else if let Some(f) = library::people::last_download_failure().filter(|_| !library::people::model_present() && !self.people_active.load(Ordering::SeqCst)) {
             // the cause of the last failed download stays in the bar until the next attempt
             v.push(Task::new(Rank::FaceModel, Self::face_download_failure_text(&f)));
+        } else if paused {
+            // the row of `bg_pause::waiting_tasks` says it
         } else if !st.is_empty() {
-            v.push(Task::new(Rank::Faces, crate::menu::i18n::tr_msg(&st).into_owned()));
+            let t = crate::menu::i18n::tr_msg(&st).into_owned();
+            // "Gesichter: wartet auf Vorschauen": the row says "Wartet" with what is open, the reason is its tooltip
+            let open = library::upkeep::open(library::upkeep::Chore::Faces);
+            let mut row = crate::activity_row::Row::from_text(&t);
+            // the status set while it waits for its turn (`faces_turn`); compared in the shown language
+            if st.starts_with(&crate::trf!("Gesichter: wartet auf {w}", w = "")) {
+                row = crate::activity_row::Row::new(crate::tr("Gesichter")).waiting(t.clone());
+                if open > 0 {
+                    row = row.left(open);
+                }
+            }
+            v.push(Task::new(Rank::Faces, t).with_row(row));
         } else if self.people_follow {
             // open work that has not started yet (waiting time, or other work first): says what is still to do
             let w = *self.people_work.lock().unwrap_or_else(|e| e.into_inner());
@@ -5278,11 +5363,15 @@ impl LibraryView {
         if let Some(t) = crate::apple_photos_ui::status() {
             v.push(Task::new(Rank::Library, t));
         }
-        if let Some(t) = crate::series_job::status() {
+        if let Some(t) = crate::series_job::status().filter(|_| !paused) {
             v.push(Task::new(Rank::Series, t));
         }
+        let vectors = library::upkeep::open(library::upkeep::Chore::Vectors);
+        if vectors > 0 && !paused {
+            v.push(Task::new(Rank::Vectors, crate::trf!("Suchvektoren: noch {n}", n = thousands(vectors))).with_row(crate::activity_row::Row::new(crate::tr("Suchvektoren")).left(vectors)));
+        }
         if let Some(t) = crate::style_scan::status() {
-            v.push(Task::new(Rank::Library, t));
+            v.push(crate::bg_pause::mark(Task::new(Rank::Library, t)));
         }
         // previews of the photos visible in the grid that are still missing (what the user is looking at)
         let level = preview::small();
@@ -5294,23 +5383,26 @@ impl LibraryView {
             let (small, offline) = e.open_split();
             if e.cache().paused() && small + offline > 0 {
                 // never a silent stop: the title bar says why nothing moves (also outside the grid's bottom bar)
-                v.push(Task::new(Rank::Previews, crate::trf!("Vorschauen pausiert: weniger als {a} GB frei", a = e.cache().min_free >> 30)));
-            } else if small + offline > 0 && e.background_running() {
+                let t = crate::trf!("Vorschauen pausiert: weniger als {a} GB frei", a = e.cache().min_free >> 30);
+                v.push(Task::new(Rank::Previews, t.clone()).with_row(crate::activity_row::Row::new(crate::tr("Vorschauen")).left(small + offline).waiting(t)));
+            } else if small + offline > 0 && e.background_running() && !paused {
                 // offline copies (a development per RAW on another drive) are named apart: they take most of the time
                 // (tester feedback 1.7.0: an hour for 5000 photos on an external SSD, without saying why)
-                let text = match (small, offline) {
-                    (0, o) => crate::trf!("Offline-Kopien: noch {a}", a = thousands(o)),
-                    (s, 0) => crate::trf!("Vorschauen: noch {a}", a = thousands(s)),
-                    (s, o) => crate::trf!("Vorschauen: noch {a} · Offline-Kopien: noch {b}", a = thousands(s), b = thousands(o)),
-                };
-                v.push(Task::new(Rank::Previews, text));
+                if small > 0 {
+                    let row = crate::activity_row::Row::new(crate::tr("Vorschauen")).left(small);
+                    v.push(Task::new(Rank::Previews, crate::trf!("Vorschauen: noch {a}", a = thousands(small))).with_row(row));
+                }
+                if offline > 0 {
+                    let row = crate::activity_row::Row::new(crate::tr("Offline-Kopien")).left(offline);
+                    v.push(Task::new(Rank::Previews, crate::trf!("Offline-Kopien: noch {a}", a = thousands(offline))).with_row(row));
+                }
             }
         }
         v
     }
 
     fn raster(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let t0 = std::time::Instant::now();
+        let t0 = sysdirs::clock::Instant::now();
         self.heal_visible();
         // a viewed folder: the band below the navigation says so in every view (view_folder_band.rs)
         // "View folder" without photos: the reason below the header row (which keeps its place)
@@ -5326,7 +5418,7 @@ impl LibraryView {
             self.best_empty(ui);
         }
         // first start / empty library: a calm hint with the way in instead of an empty middle
-        if self.library_is_empty() && self.db.is_some() && !self.refilter && !self.first_loading() && !matches!(self.source, Source::Browse(_)) {
+        if self.library_is_empty() && (self.db.is_some() || !library::db::CATALOG) && !self.refilter && !self.first_loading() && !matches!(self.source, Source::Browse(_)) {
             self.library_empty(ui);
         }
         // a filter hides everything: centred in the empty grid, below the status row (library_filter_bar.rs)
@@ -5399,13 +5491,13 @@ impl LibraryView {
         self.test_cells.clear();
         let mut area = egui::ScrollArea::vertical().id_salt("bib-raster").auto_shrink([false; 2]);
         // test aid: GRAINEO_LIBRARY_SCROLL=<points per frame> scrolls by itself and measures
-        if let Some(px) = crate::env::var("GRAINEO_LIBRARY_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()) {
+        if let Some(px) = engine::env::var("GRAINEO_LIBRARY_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()) {
             area = area.vertical_scroll_offset(self.grid_y + px);
             self.scroll_measure(ui.ctx());
         }
         let mut scroll_test_y = None;
         if let Some(t) = self.scroll_test.as_mut() {
-            scroll_test_y = t.offset(std::time::Instant::now(), self.opened_at.elapsed().as_secs_f32(), !self.visible.is_empty());
+            scroll_test_y = t.offset(sysdirs::clock::Instant::now(), self.opened_at.elapsed().as_secs_f32(), !self.visible.is_empty());
             if let Some(y) = scroll_test_y {
                 area = area.vertical_scroll_offset(y);
             }
@@ -5433,7 +5525,7 @@ impl LibraryView {
         // grid row of a position in the list (after the hits, the separator row comes first)
         let row_of = |pos: usize| if pos < n1 { pos / columns } else { r1 + 1 + (pos - n1) / columns };
         if let Some(b) = self.grid_bench.as_mut() {
-            let before = crate::grid_bench::Before { now: std::time::Instant::now(), since_open: self.opened_at.elapsed().as_secs_f32(), ready: !self.visible.is_empty() && self.sem_from.is_none(), pitch, rows: rows_n, view_h: self.grid_view_h };
+            let before = crate::grid_bench::Before { now: sysdirs::clock::Instant::now(), since_open: self.opened_at.elapsed().as_secs_f32(), ready: !self.visible.is_empty() && self.sem_from.is_none(), pitch, rows: rows_n, view_h: self.grid_view_h };
             if let Some(y) = b.offset(before) {
                 area = area.vertical_scroll_offset(y);
             }
@@ -5507,7 +5599,7 @@ impl LibraryView {
             area = area.vertical_scroll_offset(y);
         }
         // Opacity of the rows (curtain after a new result, dimmed while a newer search is pending)
-        let (now, outdated) = (std::time::Instant::now(), self.search_job.outdated_since());
+        let (now, outdated) = (sysdirs::clock::Instant::now(), self.search_job.outdated_since());
         let grid_y = self.grid_y;
         let out = crate::grid_jump::show_rows(area, ui, layout, rows_n, |ui, range| {
             for order in range {
@@ -5614,7 +5706,7 @@ impl LibraryView {
             self.scroll_dir = 0;
         } else if dy.abs() > 0.5 {
             self.scroll_dir = if dy > 0.0 { 1 } else { -1 };
-            self.scroll_moved = Some(std::time::Instant::now());
+            self.scroll_moved = Some(sysdirs::clock::Instant::now());
         } else if self.scroll_moved.is_none_or(|t| t.elapsed().as_millis() > 200) {
             self.scroll_dir = 0;
         }
@@ -5622,8 +5714,8 @@ impl LibraryView {
             let large = preview::large();
             let tiles: Vec<(i64, bool)> = shown.iter().map(|&i| self.rows[i].file).map(|f| (f, self.textures.contains_key(&(f, level)) || self.textures.contains_key(&(f, large)))).collect();
             let bytes: u64 = self.textures.values().map(|(t, _)| t.size()[0] as u64 * t.size()[1] as u64 * 4).sum();
-            if let Some(report) = t.frame(std::time::Instant::now(), &tiles, bytes, self.textures.len(), wanted, self.grid_y) {
-                crate::log(&format!("{report}; level {level} px, cell {:.0} pt × {:.1} = {:.0} px, {columns} columns", cell, ui.ctx().pixels_per_point(), cell * ui.ctx().pixels_per_point()));
+            if let Some(report) = t.frame(sysdirs::clock::Instant::now(), &tiles, bytes, self.textures.len(), wanted, self.grid_y) {
+                engine::log(&format!("{report}; level {level} px, cell {:.0} pt × {:.1} = {:.0} px, {columns} columns", cell, ui.ctx().pixels_per_point(), cell * ui.ctx().pixels_per_point()));
                 self.scroll_test = None;
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -5728,12 +5820,12 @@ impl LibraryView {
         // measurement: time from opening the library until the grid shows its first tiles (once per run)
         static GRID_FIRST_LOGGED: AtomicBool = AtomicBool::new(false);
         if !shown.is_empty() && !GRID_FIRST_LOGGED.swap(true, Ordering::Relaxed) {
-            crate::log(&format!("grid: first {} tiles after {:.0} ms", shown.len(), self.opened_at.elapsed().as_secs_f64() * 1000.0));
+            engine::log(&format!("grid: first {} tiles after {:.0} ms", shown.len(), self.opened_at.elapsed().as_secs_f64() * 1000.0));
         }
         // measurement: time from opening the library until all visible tiles have their preview (once per run)
         if !shown.is_empty() && !GRID_COMPLETE_LOGGED.load(std::sync::atomic::Ordering::Relaxed) && shown.iter().all(|&i| self.textures.contains_key(&(self.rows[i].file, level))) {
             GRID_COMPLETE_LOGGED.store(true, std::sync::atomic::Ordering::Relaxed);
-            crate::log(&format!("grid: all {} visible previews after {:.0} ms", shown.len(), self.opened_at.elapsed().as_secs_f64() * 1000.0));
+            engine::log(&format!("grid: all {} visible previews after {:.0} ms", shown.len(), self.opened_at.elapsed().as_secs_f64() * 1000.0));
         }
         // measurement: draw time per visible image (moving average)
         if !shown.is_empty() {
@@ -5744,7 +5836,7 @@ impl LibraryView {
 
     /// GRAINEO_GRID_BENCH: hands the frame to the bench (tiles inside the view and whether they show their thumbnail).
     #[allow(clippy::too_many_arguments)]
-    fn grid_bench_frame(&mut self, ctx: &egui::Context, shown: &[usize], layout: crate::grid_jump::Rows, row_of: &dyn Fn(usize) -> usize, cell: f32, view_h: f32, t0: std::time::Instant, level: u32) {
+    fn grid_bench_frame(&mut self, ctx: &egui::Context, shown: &[usize], layout: crate::grid_jump::Rows, row_of: &dyn Fn(usize) -> usize, cell: f32, view_h: f32, t0: sysdirs::clock::Instant, level: u32) {
         let (y, large) = (self.grid_y, preview::large());
         let first = shown.first().and_then(|f| self.visible.iter().position(|i| i == f)).unwrap_or(0);
         let mut tiles = Vec::with_capacity(shown.len());
@@ -5763,7 +5855,7 @@ impl LibraryView {
         }
         let Some(b) = self.grid_bench.as_mut() else { return };
         b.info = format!("{} photos, {} columns, cell {:.0} pt × {:.1} = {:.0} px, thumbnails {level} px, view {:.0} pt high", self.visible.len(), self.columns, cell, ctx.pixels_per_point(), cell * ctx.pixels_per_point(), view_h);
-        let drawn = crate::grid_bench::Drawn { now: std::time::Instant::now(), tiles: &tiles, row_span: (span.0.min(span.1), span.1), y, build_ms: t0.elapsed().as_secs_f64() * 1000.0 };
+        let drawn = crate::grid_bench::Drawn { now: sysdirs::clock::Instant::now(), tiles: &tiles, row_span: (span.0.min(span.1), span.1), y, build_ms: t0.elapsed().as_secs_f64() * 1000.0 };
         if b.frame(drawn) {
             self.grid_bench = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -5771,13 +5863,13 @@ impl LibraryView {
     }
 
     fn scroll_measure(&mut self, ctx: &egui::Context) {
-        let now = std::time::Instant::now();
+        let now = sysdirs::clock::Instant::now();
         let m = self.measurement.get_or_insert((now, 0, 0.0));
         m.1 += 1;
         m.2 = m.2.max(ctx.input(|i| i.unstable_dt) as f64 * 1000.0);
         let duration = now.duration_since(m.0).as_secs_f64();
         if duration >= 3.0 {
-            crate::log(&format!(
+            engine::log(&format!(
                 "grid measurement: {:.0} frames/s, longest {:.1} ms, drawing {:.3} ms per tile, y {:.0}, textures {}",
                 m.1 as f64 / duration,
                 m.2,
@@ -6258,7 +6350,7 @@ impl LibraryView {
                             }
                             first = false;
                             for (k, v) in group {
-                                let r = lr::kv_row(ui, crate::tr(k), crate::tr(v), false);
+                                let r = lr::kv_row(ui, crate::tr(k), &crate::menu::i18n::tr_msg(v), false);
                                 if k == "Startwerte" {
                                     lr::hover_tip(ui, &r, "SIGMA Photo Pro speichert seine Einstellungen in der X3F-Datei. Weil du dieses Foto in graineo noch nicht bearbeitet hast, startet graineo mit diesen Werten.\nDeine eigenen Änderungen überschreiben sie; Zurücksetzen stellt neutral.");
                                 }
@@ -6267,72 +6359,75 @@ impl LibraryView {
                     });
                 });
             }
-            tray.add("KI", |ui: &mut egui::Ui, cx: &mut InfoPass| {
-                let this = &mut *cx.lib;
-                let mut search_word: Option<String> = None;
-                Section::new("KI").show(ui, |ui| {
-                    match &ai {
-                        None => {
-                            ui.label(egui::RichText::new(crate::tr("Keine KI-Beschreibung")).color(lr::TEXT_DIM()));
-                        }
-                        Some(k) => {
-                            let q = k.quality.map_or("–", |q| ["Ausschuss", "mittel", "gut"][q as usize % 3]);
-                            lr::kv_row(ui, crate::tr("Qualität"), crate::tr(q), false);
-                            lr::kv_row(ui, crate::tr("Technik"), &k.technical.map_or("–".into(), |v| format!("{v:.1}").de_comma()), false);
-                            lr::kv_row(ui, crate::tr("Aussortieren"), &k.delete.map_or("–".into(), |v| format!("{v:.1}").de_comma()), false);
-                            ui.add_space(4.0);
-                            for t in [&k.scene, &k.reason].into_iter().flatten() {
-                                highlighted(ui, t, &words);
-                                ui.add_space(3.0);
+            // AI keywords and captions live in the catalogue: without it no section
+            if library::db::CATALOG {
+                tray.add("KI", |ui: &mut egui::Ui, cx: &mut InfoPass| {
+                    let this = &mut *cx.lib;
+                    let mut search_word: Option<String> = None;
+                    Section::new("KI").show(ui, |ui| {
+                        match &ai {
+                            None => {
+                                ui.label(egui::RichText::new(crate::tr("Keine KI-Beschreibung")).color(lr::TEXT_DIM()));
                             }
-                            let chips: Vec<String> = if k.keywords.is_empty() { ai_kw.iter().map(|(_, s)| s.rsplit(" › ").next().unwrap_or(s).to_string()).collect() } else { k.keywords.clone() };
-                            if let Some(w) = chips_row(ui, &chips) {
-                                search_word = Some(w);
+                            Some(k) => {
+                                let q = k.quality.map_or("–", |q| ["Ausschuss", "mittel", "gut"][q as usize % 3]);
+                                lr::kv_row(ui, crate::tr("Qualität"), crate::tr(q), false);
+                                lr::kv_row(ui, crate::tr("Technik"), &k.technical.map_or("–".into(), |v| format!("{v:.1}").de_comma()), false);
+                                lr::kv_row(ui, crate::tr("Aussortieren"), &k.delete.map_or("–".into(), |v| format!("{v:.1}").de_comma()), false);
+                                ui.add_space(4.0);
+                                for t in [&k.scene, &k.reason].into_iter().flatten() {
+                                    highlighted(ui, t, &words);
+                                    ui.add_space(3.0);
+                                }
+                                let chips: Vec<String> = if k.keywords.is_empty() { ai_kw.iter().map(|(_, s)| s.rsplit(" › ").next().unwrap_or(s).to_string()).collect() } else { k.keywords.clone() };
+                                if let Some(w) = chips_row(ui, &chips) {
+                                    search_word = Some(w);
+                                }
+                                if k.nonsense {
+                                    ui.label(egui::RichText::new(crate::tr("KI-Beschreibung als unsicher markiert")).small().color(lr::TEXT_DIM()));
+                                }
+                                ui.label(egui::RichText::new(k.model.clone().unwrap_or_default()).small().color(crate::lr::gray(0x9a)));
                             }
-                            if k.nonsense {
-                                ui.label(egui::RichText::new(crate::tr("KI-Beschreibung als unsicher markiert")).small().color(lr::TEXT_DIM()));
+                        }
+                        ui.add_space(2.0);
+                        let state = this.similar_state.as_ref().map(|(_, s)| s.clone());
+                        let waiting = matches!(state, Some(SimilarState::Load | SimilarState::Computing));
+                        let viewed = view_folder_guard::viewed(z.image);
+                        let r = ui.add_enabled_ui(!waiting && !viewed, |ui| lr::secondary_button(ui, None, "Ähnliche Fotos")).inner;
+                        if viewed {
+                            view_folder_guard::why_tip(ui, &r);
+                        }
+                        if r.clicked() {
+                            this.show_similar(ui.ctx());
+                        }
+                        // status right here, not down in the status bar
+                        match state {
+                            Some(SimilarState::Load) => {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.add(egui::Spinner::new().size(11.0));
+                                    ui.label(egui::RichText::new(crate::tr("Bildvektoren werden geladen …")).small().color(lr::TEXT_DIM()));
+                                });
                             }
-                            ui.label(egui::RichText::new(k.model.clone().unwrap_or_default()).small().color(crate::lr::gray(0x9a)));
+                            Some(SimilarState::Computing) => {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.add(egui::Spinner::new().size(11.0));
+                                    ui.label(egui::RichText::new(crate::tr("Bildvektor für dieses Foto wird berechnet …")).small().color(lr::TEXT_DIM()));
+                                });
+                            }
+                            Some(SimilarState::Error(e)) => {
+                                ui.add(egui::Label::new(egui::RichText::new(crate::menu::i18n::tr_msg(&e)).small().color(lr::TEXT_DIM())).wrap());
+                            }
+                            None => {}
                         }
-                    }
-                    ui.add_space(2.0);
-                    let state = this.similar_state.as_ref().map(|(_, s)| s.clone());
-                    let waiting = matches!(state, Some(SimilarState::Load | SimilarState::Computing));
-                    let viewed = view_folder_guard::viewed(z.image);
-                    let r = ui.add_enabled_ui(!waiting && !viewed, |ui| lr::secondary_button(ui, None, "Ähnliche Fotos")).inner;
-                    if viewed {
-                        view_folder_guard::why_tip(ui, &r);
-                    }
-                    if r.clicked() {
-                        this.show_similar(ui.ctx());
-                    }
-                    // status right here, not down in the status bar
-                    match state {
-                        Some(SimilarState::Load) => {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.add(egui::Spinner::new().size(11.0));
-                                ui.label(egui::RichText::new(crate::tr("Bildvektoren werden geladen …")).small().color(lr::TEXT_DIM()));
-                            });
-                        }
-                        Some(SimilarState::Computing) => {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.add(egui::Spinner::new().size(11.0));
-                                ui.label(egui::RichText::new(crate::tr("Bildvektor für dieses Foto wird berechnet …")).small().color(lr::TEXT_DIM()));
-                            });
-                        }
-                        Some(SimilarState::Error(e)) => {
-                            ui.add(egui::Label::new(egui::RichText::new(crate::menu::i18n::tr_msg(&e)).small().color(lr::TEXT_DIM())).wrap());
-                        }
-                        None => {}
+                    });
+                    if let Some(w) = search_word {
+                        let q = if w.contains(' ') { format!("\"{w}\"") } else { w };
+                        let t = this.filter.text.trim().to_string();
+                        this.filter.text = if t.is_empty() { q } else { format!("{t} {q}") };
+                        this.refilter = true;
                     }
                 });
-                if let Some(w) = search_word {
-                    let q = if w.contains(' ') { format!("\"{w}\"") } else { w };
-                    let t = this.filter.text.trim().to_string();
-                    this.filter.text = if t.is_empty() { q } else { format!("{t} {q}") };
-                    this.refilter = true;
-                }
-            });
+            }
             if !faces.is_empty() {
                 tray.add("Personen", |ui: &mut egui::Ui, cx: &mut InfoPass| {
                     let this = &mut *cx.lib;
@@ -6379,204 +6474,207 @@ impl LibraryView {
                     }
                 });
             }
-            tray.add("Stichwörter", |ui: &mut egui::Ui, cx: &mut InfoPass| {
-                let InfoPass { lib: this, actions } = cx;
-                let mut kw_remove: Option<(i64, String)> = None;
-                let mut content_answer: Option<content_keywords_ui::Answer> = None;
-                // chosen keyword (id) or typed text (resolved in the background)
-                let mut kw_add: Option<(Option<i64>, String)> = None;
-                // a viewed folder: keywords go into the sidecars; a selection mixing it with library photos is refused
-                let viewed_target = this.viewed_targets(&this.target());
-                let kw_refused = viewed_target.is_err();
-                Section::new("Stichwörter").menu_block(metadata_copy_ui::keywords_menu).show(ui, |ui| {
-                    if kw_refused {
-                        ui.label(egui::RichText::new(crate::tr(view_folder_guard::NEEDS_LIBRARY)).small().color(lr::TEXT_DIM()));
-                        ui.disable();
-                    }
-                    let n = this.target().len();
-                    if n > 1 {
-                        ui.label(egui::RichText::new(crate::trf!("Änderungen gelten für {n} Fotos", n = n)).small().color(lr::TEXT_DIM()));
-                    }
-                    if keywords.is_empty() && ai_kw.is_empty() && !kw_refused {
-                        ui.label(egui::RichText::new(crate::tr("Keine")).color(lr::TEXT_DIM()));
-                    }
-                    // keyword chips with × to remove; keywords that are also words of the AI description come
-                    // after them, dimmed (a keyword added here that the AI also named must not disappear)
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                        for ((id, s), dim) in keywords.iter().map(|s| (s, false)).chain(ai_kw.iter().map(|s| (s, true))) {
-                            if chip_remove(ui, s, dim) {
-                                kw_remove = Some((*id, s.clone()));
-                            }
+            // keywords and collections live in the catalogue: without it (`library::db::CATALOG`) no sections
+            if library::db::CATALOG {
+                tray.add("Stichwörter", |ui: &mut egui::Ui, cx: &mut InfoPass| {
+                    let InfoPass { lib: this, actions } = cx;
+                    let mut kw_remove: Option<(i64, String)> = None;
+                    let mut content_answer: Option<content_keywords_ui::Answer> = None;
+                    // chosen keyword (id) or typed text (resolved in the background)
+                    let mut kw_add: Option<(Option<i64>, String)> = None;
+                    // a viewed folder: keywords go into the sidecars; a selection mixing it with library photos is refused
+                    let viewed_target = this.viewed_targets(&this.target());
+                    let kw_refused = viewed_target.is_err();
+                    Section::new("Stichwörter").menu_block(metadata_copy_ui::keywords_menu).show(ui, |ui| {
+                        if kw_refused {
+                            ui.label(egui::RichText::new(crate::tr(view_folder_guard::NEEDS_LIBRARY)).small().color(lr::TEXT_DIM()));
+                            ui.disable();
                         }
-                    });
-                    // suggestions from the picture content (shown photo only)
-                    // (they become library keywords: not for a viewed photo)
-                    if !view_folder_guard::viewed(z.image) {
-                        content_answer = this.content_ideas_row(ui, z.image);
-                    }
-                    // add with completion ("Orte > Italien > Rom" for hierarchy). The suggestions depend on the focus
-                    // at the start of the frame: a click on a suggestion takes the focus from the field in this frame
-                    // (egui), and the list must still be there to receive that click.
-                    let id = egui::Id::unique("library-keyword-input");
-                    let focused = ui.memory(|m| m.has_focus(id));
-                    let t = search::fold_text(this.kw_input.trim());
-                    // a name in several branches ("Paris" below places and people) is not taken from the typed text alone:
-                    // all of them come first in the list and one has to be chosen
-                    let same_name = if t.contains(['>', '›', '|']) { 0 } else { this.keywords.iter().filter(|s| search::fold_text(&s.name) == t).count() };
-                    let suggestions: Vec<(i64, String)> = if focused && (t.chars().count() >= 2 || same_name > 1) {
-                        let mut v: Vec<&Keyword> = this.keywords.iter().filter(|s| search::fold_text(&s.name).starts_with(t.as_str())).collect();
-                        v.sort_by(|a, b| (search::fold_text(&b.name) == t).cmp(&(search::fold_text(&a.name) == t)).then(b.count.cmp(&a.count)));
-                        v.into_iter().take(same_name.max(6)).map(|s| (s.id, this.kw_path(s.id))).collect()
-                    } else {
-                        Vec::new()
-                    };
-                    // ↓/↑ choose a suggestion, ↩ takes it (or the typed text when none is chosen)
-                    if suggestions.is_empty() {
-                        this.kw_pick = 0;
-                    } else {
-                        ui.input_mut(|i| {
-                            if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
-                                this.kw_pick = (this.kw_pick + 1).min(suggestions.len());
-                            }
-                            if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
-                                this.kw_pick = this.kw_pick.saturating_sub(1);
-                            }
-                        });
-                        this.kw_pick = this.kw_pick.min(suggestions.len());
-                    }
-                    let r = crate::lr::quiet_field(ui, &mut this.kw_input, id, crate::tr("Stichwort hinzufügen"), ui.available_width() - 4.0, 28.0, lr::UI_SIZE, true);
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !this.kw_input.trim().is_empty() {
-                        match suggestions.get(this.kw_pick.wrapping_sub(1)) {
-                            Some((id, path)) => kw_add = Some((Some(*id), path.replace('|', " › "))),
-                            None if same_name > 1 => {
-                                // ambiguous: the field keeps the text, a suggestion has to be chosen
-                                ui.memory_mut(|m| m.request_focus(id));
-                            }
-                            None => kw_add = Some((None, this.kw_input.trim().to_string())),
+                        let n = this.target().len();
+                        if n > 1 {
+                            ui.label(egui::RichText::new(crate::trf!("Änderungen gelten für {n} Fotos", n = n)).small().color(lr::TEXT_DIM()));
                         }
-                    }
-                    if same_name > 1 && this.kw_pick == 0 {
-                        ui.label(egui::RichText::new(crate::trf!("„{a}“ gibt es mehrfach – bitte wählen", a = this.kw_input.trim())).small().color(lr::TEXT_DIM()));
-                    }
-                    for (n, (kid, path)) in suggestions.iter().enumerate() {
-                        if lr::list_item(ui, &path.replace('|', " › "), this.kw_pick == n + 1).clicked() {
-                            kw_add = Some((Some(*kid), path.replace('|', " › ")));
+                        if keywords.is_empty() && ai_kw.is_empty() && !kw_refused {
+                            ui.label(egui::RichText::new(crate::tr("Keine")).color(lr::TEXT_DIM()));
                         }
-                    }
-                    if kw_add.is_some() {
-                        // the field stays ready for the next keyword
-                        this.kw_input.clear();
-                        this.kw_pick = 0;
-                        ui.memory_mut(|m| m.request_focus(id));
-                    }
-                    // keyword sets: one click sets or removes the keyword
-                    if !this.kw_sets.is_empty() {
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            lr::field_label(ui, crate::tr("Satz"));
-                            let names: Vec<String> = this.kw_sets.iter().map(|x| x.0.clone()).collect();
-                            crate::lr::combo("bib-sw-satz").selected_text(names.get(this.kw_set).cloned().unwrap_or_default()).width(150.0).height(f32::INFINITY).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
-                                lr::list_menu(ui, "bib-sw-satz", names.len(), |ui, f| {
-                                    for (i, n) in names.iter().enumerate().filter(|(_, n)| f.shows(n)) {
-                                        if ui.selectable_value(&mut this.kw_set, i, n).clicked() || f.take_enter() {
-                                            this.kw_set = i;
-                                            ui.close();
-                                        }
-                                    }
-                                });
-                            });
-                        });
-                        let set_words = this.kw_sets.get(this.kw_set).map(|x| x.1.clone()).unwrap_or_default();
+                        // keyword chips with × to remove; keywords that are also words of the AI description come
+                        // after them, dimmed (a keyword added here that the AI also named must not disappear)
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                            for w in &set_words {
-                                // the keyword of the photo this set word means: the same path, or for a plain name the same leaf
-                                let segs = library::keywords::split_typed(w);
-                                let leaf = segs.last().cloned().unwrap_or_default();
-                                let shown = segs.join(library::keywords::SHOWN_SEPARATOR);
-                                let have = keywords.iter().find(|(_, p)| search::fold_text(p) == search::fold_text(&shown) || segs.len() == 1 && search::fold_text(p.rsplit(" › ").next().unwrap_or(p)) == search::fold_text(&leaf));
-                                if ui.selectable_label(have.is_some(), &leaf).clicked() {
-                                    match have {
-                                        Some(h) => kw_remove = Some(h.clone()),
-                                        None => kw_add = Some((None, w.clone())),
-                                    }
+                            for ((id, s), dim) in keywords.iter().map(|s| (s, false)).chain(ai_kw.iter().map(|s| (s, true))) {
+                                if chip_remove(ui, s, dim) {
+                                    kw_remove = Some((*id, s.clone()));
                                 }
                             }
                         });
-                    }
-                    ui.add_space(6.0);
-                    if ui.add_enabled(!keywords.is_empty(), egui::Button::new(crate::tr("Als Stichwortsatz sichern …")).small()).clicked() {
-                        let n = crate::trf!("Satz {a}", a = this.kw_sets.len() + 1);
-                        this.kw_set_dialog = Some((n, keywords.iter().map(|(_, s)| s.replace(" › ", "|")).collect()));
-                    }
-                });
-                if kw_refused {
-                    (kw_add, kw_remove, content_answer) = (None, None, None);
-                }
-                if let Some(a) = content_answer {
-                    this.content_ideas_answer(z.image, a);
-                }
-                if let (Ok(Some(sidecars)), true) = (&viewed_target, kw_add.is_some() || kw_remove.is_some()) {
-                    let label = match (&kw_add, &kw_remove) {
-                        (Some((_, t)), _) => crate::trf!("Stichwort „{a}“ zugewiesen", a = t),
-                        (None, Some((_, t))) => crate::trf!("Stichwort „{a}“ entfernt", a = t),
-                        _ => String::new(),
-                    };
-                    let add = kw_add.take().map(|(id, t)| id.map_or(t, |id| this.kw_path(id)));
-                    this.change_viewed_keywords(sidecars.clone(), add, kw_remove.take().map(|x| x.1), label);
-                }
-                if kw_add.is_some() || kw_remove.is_some() {
-                    this.forget_content_ideas();
-                    let target = this.target();
-                    let label = match (&kw_add, &kw_remove) {
-                        (Some((_, t)), _) => crate::trf!("Stichwort „{a}“ zugewiesen", a = t),
-                        (None, Some((_, t))) => crate::trf!("Stichwort „{a}“ entfernt", a = t),
-                        _ => String::new(),
-                    };
-                    // database and sidecars in the background, by id (exactly the keyword meant); ⌘Z takes it back
-                    this.in_background(
-                        move |db| {
-                            let mut add = Vec::new();
-                            match kw_add {
-                                Some((Some(id), _)) => add.push(id),
-                                Some((None, text)) => match library::keywords::resolve(db, &text, true)? {
-                                    library::keywords::Resolved::Existing(id) | library::keywords::Resolved::Created(id) => add.push(id),
-                                    library::keywords::Resolved::Missing => {}
-                                    library::keywords::Resolved::Ambiguous(paths) => return Err(library::keywords::ambiguous_message(&text, &paths)),
-                                },
-                                None => {}
+                        // suggestions from the picture content (shown photo only)
+                        // (they become library keywords: not for a viewed photo)
+                        if !view_folder_guard::viewed(z.image) {
+                            content_answer = this.content_ideas_row(ui, z.image);
+                        }
+                        // add with completion ("Orte > Italien > Rom" for hierarchy). The suggestions depend on the focus
+                        // at the start of the frame: a click on a suggestion takes the focus from the field in this frame
+                        // (egui), and the list must still be there to receive that click.
+                        let id = egui::Id::unique("library-keyword-input");
+                        let focused = ui.memory(|m| m.has_focus(id));
+                        let t = search::fold_text(this.kw_input.trim());
+                        // a name in several branches ("Paris" below places and people) is not taken from the typed text alone:
+                        // all of them come first in the list and one has to be chosen
+                        let same_name = if t.contains(['>', '›', '|']) { 0 } else { this.keywords.iter().filter(|s| search::fold_text(&s.name) == t).count() };
+                        let suggestions: Vec<(i64, String)> = if focused && (t.chars().count() >= 2 || same_name > 1) {
+                            let mut v: Vec<&Keyword> = this.keywords.iter().filter(|s| search::fold_text(&s.name).starts_with(t.as_str())).collect();
+                            v.sort_by(|a, b| (search::fold_text(&b.name) == t).cmp(&(search::fold_text(&a.name) == t)).then(b.count.cmp(&a.count)));
+                            v.into_iter().take(same_name.max(6)).map(|s| (s.id, this.kw_path(s.id))).collect()
+                        } else {
+                            Vec::new()
+                        };
+                        // ↓/↑ choose a suggestion, ↩ takes it (or the typed text when none is chosen)
+                        if suggestions.is_empty() {
+                            this.kw_pick = 0;
+                        } else {
+                            ui.input_mut(|i| {
+                                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                                    this.kw_pick = (this.kw_pick + 1).min(suggestions.len());
+                                }
+                                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                                    this.kw_pick = this.kw_pick.saturating_sub(1);
+                                }
+                            });
+                            this.kw_pick = this.kw_pick.min(suggestions.len());
+                        }
+                        let r = crate::lr::quiet_field(ui, &mut this.kw_input, id, crate::tr("Stichwort hinzufügen"), ui.available_width() - 4.0, 28.0, lr::UI_SIZE, true);
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !this.kw_input.trim().is_empty() {
+                            match suggestions.get(this.kw_pick.wrapping_sub(1)) {
+                                Some((id, path)) => kw_add = Some((Some(*id), path.replace('|', " › "))),
+                                None if same_name > 1 => {
+                                    // ambiguous: the field keeps the text, a suggestion has to be chosen
+                                    ui.memory_mut(|m| m.request_focus(id));
+                                }
+                                None => kw_add = Some((None, this.kw_input.trim().to_string())),
                             }
-                            let remove: Vec<i64> = kw_remove.into_iter().map(|x| x.0).collect();
-                            library::keywords::change(db, &target, &add, &remove)
-                        },
-                        move |b, actions, r| {
-                            match r {
-                                Ok((n, snap)) => {
-                                    let text = crate::trf!("{a} ({n} Begleitdatei(en) geschrieben)", a = label, n = n);
-                                    actions.push(Action::Status(library_manage::keyword_status(&text, &snap)));
-                                    if !snap.is_empty() {
-                                        b.manage.push(library_manage::Undo::Snap { label, snap, keywords: true, smart: false });
+                        }
+                        if same_name > 1 && this.kw_pick == 0 {
+                            ui.label(egui::RichText::new(crate::trf!("„{a}“ gibt es mehrfach – bitte wählen", a = this.kw_input.trim())).small().color(lr::TEXT_DIM()));
+                        }
+                        for (n, (kid, path)) in suggestions.iter().enumerate() {
+                            if lr::list_item(ui, &path.replace('|', " › "), this.kw_pick == n + 1).clicked() {
+                                kw_add = Some((Some(*kid), path.replace('|', " › ")));
+                            }
+                        }
+                        if kw_add.is_some() {
+                            // the field stays ready for the next keyword
+                            this.kw_input.clear();
+                            this.kw_pick = 0;
+                            ui.memory_mut(|m| m.request_focus(id));
+                        }
+                        // keyword sets: one click sets or removes the keyword
+                        if !this.kw_sets.is_empty() {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                lr::field_label(ui, crate::tr("Satz"));
+                                let names: Vec<String> = this.kw_sets.iter().map(|x| x.0.clone()).collect();
+                                crate::lr::combo("bib-sw-satz").selected_text(names.get(this.kw_set).cloned().unwrap_or_default()).width(150.0).height(f32::INFINITY).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
+                                    lr::list_menu(ui, "bib-sw-satz", names.len(), |ui, f| {
+                                        for (i, n) in names.iter().enumerate().filter(|(_, n)| f.shows(n)) {
+                                            if ui.selectable_value(&mut this.kw_set, i, n).clicked() || f.take_enter() {
+                                                this.kw_set = i;
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                });
+                            });
+                            let set_words = this.kw_sets.get(this.kw_set).map(|x| x.1.clone()).unwrap_or_default();
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                                for w in &set_words {
+                                    // the keyword of the photo this set word means: the same path, or for a plain name the same leaf
+                                    let segs = library::keywords::split_typed(w);
+                                    let leaf = segs.last().cloned().unwrap_or_default();
+                                    let shown = segs.join(library::keywords::SHOWN_SEPARATOR);
+                                    let have = keywords.iter().find(|(_, p)| search::fold_text(p) == search::fold_text(&shown) || segs.len() == 1 && search::fold_text(p.rsplit(" › ").next().unwrap_or(p)) == search::fold_text(&leaf));
+                                    if ui.selectable_label(have.is_some(), &leaf).clicked() {
+                                        match have {
+                                            Some(h) => kw_remove = Some(h.clone()),
+                                            None => kw_add = Some((None, w.clone())),
+                                        }
                                     }
                                 }
-                                Err(e) => actions.push(Action::Status(crate::trf!("Stichwörter: {e}", e = e))),
-                            }
-                            b.reload_keywords();
-                        },
-                    );
-                }
-            });
-            tray.add("Sammlungen", |ui: &mut egui::Ui, cx: &mut InfoPass| {
-                let _ = cx;
-                Section::new("Sammlungen").show(ui, |ui| {
-                    if collections.is_empty() {
-                        ui.label(egui::RichText::new(crate::tr("Keine")).color(lr::TEXT_DIM()));
+                            });
+                        }
+                        ui.add_space(6.0);
+                        if ui.add_enabled(!keywords.is_empty(), egui::Button::new(crate::tr("Als Stichwortsatz sichern …")).small()).clicked() {
+                            let n = crate::trf!("Satz {a}", a = this.kw_sets.len() + 1);
+                            this.kw_set_dialog = Some((n, keywords.iter().map(|(_, s)| s.replace(" › ", "|")).collect()));
+                        }
+                    });
+                    if kw_refused {
+                        (kw_add, kw_remove, content_answer) = (None, None, None);
                     }
-                    for s in collections {
-                        ui.label(s);
+                    if let Some(a) = content_answer {
+                        this.content_ideas_answer(z.image, a);
+                    }
+                    if let (Ok(Some(sidecars)), true) = (&viewed_target, kw_add.is_some() || kw_remove.is_some()) {
+                        let label = match (&kw_add, &kw_remove) {
+                            (Some((_, t)), _) => crate::trf!("Stichwort „{a}“ zugewiesen", a = t),
+                            (None, Some((_, t))) => crate::trf!("Stichwort „{a}“ entfernt", a = t),
+                            _ => String::new(),
+                        };
+                        let add = kw_add.take().map(|(id, t)| id.map_or(t, |id| this.kw_path(id)));
+                        this.change_viewed_keywords(sidecars.clone(), add, kw_remove.take().map(|x| x.1), label);
+                    }
+                    if kw_add.is_some() || kw_remove.is_some() {
+                        this.forget_content_ideas();
+                        let target = this.target();
+                        let label = match (&kw_add, &kw_remove) {
+                            (Some((_, t)), _) => crate::trf!("Stichwort „{a}“ zugewiesen", a = t),
+                            (None, Some((_, t))) => crate::trf!("Stichwort „{a}“ entfernt", a = t),
+                            _ => String::new(),
+                        };
+                        // database and sidecars in the background, by id (exactly the keyword meant); ⌘Z takes it back
+                        this.in_background(
+                            move |db| {
+                                let mut add = Vec::new();
+                                match kw_add {
+                                    Some((Some(id), _)) => add.push(id),
+                                    Some((None, text)) => match library::keywords::resolve(db, &text, true)? {
+                                        library::keywords::Resolved::Existing(id) | library::keywords::Resolved::Created(id) => add.push(id),
+                                        library::keywords::Resolved::Missing => {}
+                                        library::keywords::Resolved::Ambiguous(paths) => return Err(library::keywords::ambiguous_message(&text, &paths)),
+                                    },
+                                    None => {}
+                                }
+                                let remove: Vec<i64> = kw_remove.into_iter().map(|x| x.0).collect();
+                                library::keywords::change(db, &target, &add, &remove)
+                            },
+                            move |b, actions, r| {
+                                match r {
+                                    Ok((n, snap)) => {
+                                        let text = crate::trf!("{a} ({n} Begleitdatei(en) geschrieben)", a = label, n = n);
+                                        actions.push(Action::Status(library_manage::keyword_status(&text, &snap)));
+                                        if !snap.is_empty() {
+                                            b.manage.push(library_manage::Undo::Snap { label, snap, keywords: true, smart: false });
+                                        }
+                                    }
+                                    Err(e) => actions.push(Action::Status(crate::trf!("Stichwörter: {e}", e = e))),
+                                }
+                                b.reload_keywords();
+                            },
+                        );
                     }
                 });
-            });
+                tray.add("Sammlungen", |ui: &mut egui::Ui, cx: &mut InfoPass| {
+                    let _ = cx;
+                    Section::new("Sammlungen").show(ui, |ui| {
+                        if collections.is_empty() {
+                            ui.label(egui::RichText::new(crate::tr("Keine")).color(lr::TEXT_DIM()));
+                        }
+                        for s in collections {
+                            ui.label(s);
+                        }
+                    });
+                });
+            }
             let mut cx = InfoPass { lib: self, actions };
             tray.run(ui, &mut cx);
             });
@@ -6633,7 +6731,7 @@ impl LibraryView {
                 crate::dialog::Answer::Primary => {
                     self.missing_confirm = false;
                     let result = self.missing_result.clone();
-                    std::thread::spawn(move || {
+                    sysdirs::thread::spawn(move || {
                         let r = Db::open(&library::db_path()).map_err(|e| e.to_string()).and_then(|db| db.remove_images(&ids, &[]).map_err(|e| e.to_string()));
                         *result.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
                     });
@@ -6665,7 +6763,7 @@ impl LibraryView {
         let ctx = self.quick_ctx.clone();
         let tx = self.quick_tx.get_or_insert_with(|| {
             let (tx, rx) = std::sync::mpsc::channel::<QuickJob>();
-            std::thread::spawn(move || {
+            sysdirs::thread::spawn(move || {
                 while let Ok(a) = rx.recv() {
                     let new_collection = matches!(a, QuickJob::Save(_));
                     let r = Db::open(&library::db_path()).map_err(|e| e.to_string()).and_then(|db| {
@@ -6898,7 +6996,7 @@ impl LibraryView {
         if st.catalog.is_none() && !self.lr_search_started {
             self.lr_search_started = true;
             let (found, c) = (self.lr_found.clone(), ctx.clone());
-            std::thread::spawn(move || {
+            sysdirs::thread::spawn(move || {
                 let v = crate::lightroom_state::search_dir().map(|d| library::lightroom::find_catalogs(&d)).unwrap_or_default();
                 *found.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
                 c.request_repaint();
@@ -6912,7 +7010,7 @@ impl LibraryView {
         if let Some(k) = st.catalog.as_ref().filter(|_| st.catalog_found) {
             let stale = self.lr_in_use.as_ref().is_none_or(|(p, _, t)| p != k || t.elapsed().as_secs() >= 2);
             if stale {
-                self.lr_in_use = Some((k.clone(), library::lightroom::catalog_in_use(k), std::time::Instant::now()));
+                self.lr_in_use = Some((k.clone(), library::lightroom::catalog_in_use(k), sysdirs::clock::Instant::now()));
             }
             ctx.request_repaint_after(std::time::Duration::from_secs(2));
         }
@@ -7105,6 +7203,7 @@ impl LibraryView {
                     Step::Wait if !lr_running => Some((crate::tr("Prüfen"), dialog::Style::Normal, false)),
                     Step::Wait | Step::Done => None,
                 },
+                enter: dialog::Enter::Auto,
             },
         );
         // still unset (no catalog known yet): stays unset, so the catalog's name comes in as soon as there is one
@@ -7151,9 +7250,9 @@ impl LibraryView {
         }
         if show_report {
             // reading the folder (many reports, slow disk) stays out of the drawing thread
-            std::thread::spawn(|| {
+            sysdirs::thread::spawn(|| {
                 let dir = library::data_dir().join("reports");
-                let newest = std::fs::read_dir(&dir).ok().and_then(|rd| rd.flatten().map(|e| e.path()).max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok()));
+                let newest = sysdirs::vfs::read_dir(&dir).ok().and_then(|rd| rd.flatten().map(|e| e.path()).max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok()));
                 if let Some(p) = newest {
                     crate::system::show(p);
                 }
@@ -7180,8 +7279,8 @@ impl LibraryView {
         self.lr_failed = None;
         *self.lr_check.lock().unwrap_or_else(|e| e.into_inner()) = Some((catalog.clone(), crate::lightroom_state::Check::Running));
         let (slot, c) = (self.lr_check.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            library::platform::set_priority(library::platform::Priority::Utility);
+        sysdirs::thread::spawn(move || {
+            pools::platform::set_priority(pools::platform::Priority::Utility);
             let r = Db::read_only(&library::db_path()).map_err(|e| e.to_string()).and_then(|db| library::lightroom::preview(&db, &catalog));
             let v = match r {
                 Ok(p) => crate::lightroom_state::Check::Done(p),
@@ -7348,7 +7447,7 @@ fn lightroom_handover(db: &Db, catalog: &std::path::Path, step: &dyn Fn(Option<f
 /// Library file of the reference frame of merged photo `file` (recipe: the chosen reference, else the middle frame;
 /// read at most twice a second).
 fn merge_reference_file(file: i64) -> Option<i64> {
-    static CACHE: std::sync::Mutex<Option<(i64, std::time::Instant, Option<i64>)>> = std::sync::Mutex::new(None);
+    static CACHE: std::sync::Mutex<Option<(i64, sysdirs::clock::Instant, Option<i64>)>> = std::sync::Mutex::new(None);
     let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((f, t, v)) = g.as_ref() {
         if *f == file && t.elapsed() < std::time::Duration::from_millis(500) {
@@ -7359,7 +7458,7 @@ fn merge_reference_file(file: i64) -> Option<i64> {
         let reference = serde_json::from_str::<hdr::Settings>(&r.settings).ok().and_then(|s| s.reference).unwrap_or(r.sources.len() / 2);
         r.sources.get(reference.min(r.sources.len().saturating_sub(1))).map(|s| s.file)
     });
-    *g = Some((file, std::time::Instant::now(), v));
+    *g = Some((file, sysdirs::clock::Instant::now(), v));
     v
 }
 
@@ -7660,7 +7759,7 @@ pub(super) enum CardStyle {
 
 pub(super) fn card_style() -> CardStyle {
     static STYLE: std::sync::OnceLock<CardStyle> = std::sync::OnceLock::new();
-    *STYLE.get_or_init(|| if crate::env::var("GRAINEO_CARD_STYLE").is_ok_and(|v| v == "panel") { CardStyle::Panel } else { CardStyle::Plain })
+    *STYLE.get_or_init(|| if engine::env::var("GRAINEO_CARD_STYLE").is_ok_and(|v| v == "panel") { CardStyle::Panel } else { CardStyle::Plain })
 }
 
 /// The look of one cell: its fill (none = the ground shows), the colour under the photo, the frame of the active
@@ -7825,7 +7924,7 @@ pub enum Menu {
     CopyMetadata,
     PasteMetadata,
     /// "Auto anwenden ▸": automatic settings of the auto row on the selection, each photo measured on itself (bit i =
-    /// `hist_block::Auto::ALL[i]`)
+    /// `engine::auto::Auto::ALL[i]`)
     Auto(u8),
     UpdateProcess,
     /// remove from the library (database only, the files stay)
@@ -7847,7 +7946,7 @@ pub enum Menu {
 /// Submenu "Auto anwenden ▸" of the photo menu: the four settings of the auto row, then all four in its order.
 fn auto_menu(ui: &mut egui::Ui) -> Option<Menu> {
     let mut auto = None;
-    for (i, a) in crate::hist_block::Auto::ALL.into_iter().enumerate() {
+    for (i, a) in engine::auto::Auto::ALL.into_iter().enumerate() {
         if lr::menu_item(ui, crate::tr(a.area()), "", true) {
             auto = Some(Menu::Auto(1 << i));
         }
@@ -7887,12 +7986,20 @@ fn photo_menu(ui: &mut egui::Ui, browse: Option<view_folder_library::BrowseMenu>
     }
     // `in_quick == None`: a photo of a viewed folder, entries that need the library are greyed with the reason
     let library = in_quick.is_some();
+    // the browser leaves out what has no meaning without a library and a file system (browser.rs); a group whose
+    // entries are all left out loses its separator too
+    let shown = |m: &Menu| !crate::browser::hidden_entry(*m);
     let mut item = |ui: &mut egui::Ui, m: Menu, text: &str, key: String, enabled: bool| {
+        if !shown(&m) {
+            return;
+        }
         let refused = !library && m.needs_library();
         // a merged photo is no file: the file commands are greyed with the reason
         let no_file = merged && matches!(m, Menu::Rename | Menu::Move | Menu::Finder);
-        let why = if refused { crate::tr(view_folder_guard::NEEDS_LIBRARY) } else if no_file { crate::tr(NOT_A_FILE) } else { "" };
-        if lr::menu_item_why(ui, text, &key, enabled && !refused && !no_file, why) {
+        // the browser: desktop functions greyed with their reason (browser.rs)
+        let desktop = crate::browser::desktop_only_entry(m);
+        let why = if desktop { crate::tr(crate::browser::UNAVAILABLE) } else if refused { crate::tr(view_folder_guard::NEEDS_LIBRARY) } else if no_file { crate::tr(NOT_A_FILE) } else { "" };
+        if lr::menu_item_why(ui, text, &key, enabled && !refused && !no_file && !desktop, why) {
             chosen = Some(m);
         }
     };
@@ -7918,7 +8025,9 @@ fn photo_menu(ui: &mut egui::Ui, browse: Option<view_folder_library::BrowseMenu>
     if lr::menu_item(ui, crate::tr("Mit diesem Foto vergleichen"), "", true) {
         compare = Some(Menu::CompareWith);
     }
-    ui.separator();
+    if [Menu::Quick, Menu::VirtualCopy].iter().any(shown) {
+        ui.separator();
+    }
     // `None`: a photo of a viewed folder, the quick collection cannot hold it (greyed)
     let quick = if in_quick == Some(true) { crate::tr("Aus der Schnellsammlung entfernen") } else { crate::tr("Zur Schnellsammlung hinzufügen") };
     item(ui, Menu::Quick, quick, display("quick"), true);
@@ -7932,14 +8041,18 @@ fn photo_menu(ui: &mut egui::Ui, browse: Option<view_folder_library::BrowseMenu>
     let auto = ui.menu_button(crate::tr("Auto anwenden"), auto_menu).inner.flatten();
     // only while one of the photos has an older process version; otherwise greyed with the reason
     let update = lr::menu_item_why(ui, &crate::process_ui::update_label(), "", update_why.is_none(), update_why.as_deref().unwrap_or("")).then_some(Menu::UpdateProcess);
-    ui.separator();
+    if [Menu::Similar, Menu::Time, Menu::Reread].iter().any(shown) {
+        ui.separator();
+    }
     item(ui, Menu::Similar, crate::tr("Ähnliche Fotos"), String::new(), true);
     if selected >= 2 {
         item(ui, Menu::Best, crate::tr("Beste Fotos der Auswahl …"), String::new(), true);
     }
     item(ui, Menu::Time, crate::tr("Aufnahmezeit bearbeiten …"), String::new(), true);
     item(ui, Menu::Reread, crate::tr("Metadaten neu einlesen …"), String::new(), true);
-    ui.separator();
+    if [Menu::Rename, Menu::Move, Menu::Finder].iter().any(shown) {
+        ui.separator();
+    }
     item(ui, Menu::Rename, crate::tr("Umbenennen …"), String::new(), present);
     item(ui, Menu::Move, crate::tr("Verschieben nach …"), String::new(), present);
     // in a viewed folder "In der Bibliothek zeigen" at the top does the same (not offered twice)
@@ -7947,7 +8060,9 @@ fn photo_menu(ui: &mut egui::Ui, browse: Option<view_folder_library::BrowseMenu>
         item(ui, Menu::ShowFolder, crate::tr("Im Bibliotheksordner zeigen"), display("show_in_library_folder"), true);
     }
     item(ui, Menu::Finder, crate::system::show_label(), display("show_in_finder"), present);
-    ui.separator();
+    if [Menu::RemoveFromLibrary, Menu::Delete].iter().any(shown) {
+        ui.separator();
+    }
     if let Some(name) = collection {
         item(ui, Menu::RemoveFromCollection, &crate::trf!("Aus „{a}“ entfernen", a = name), "⌫".into(), true);
     }
@@ -7966,7 +8081,7 @@ fn kw_sets_file() -> PathBuf {
 
 fn load_kw_sets() -> Vec<(String, Vec<String>)> {
     let p = kw_sets_file();
-    let v: serde_json::Value = match std::fs::read_to_string(&p) {
+    let v: serde_json::Value = match sysdirs::vfs::read_to_string(&p) {
         Ok(t) => serde_json::from_str(&t).unwrap_or_else(|_| {
             // keep the broken file instead of overwriting it with the next save
             let _ = library::files::set_aside_broken(&p);
@@ -7983,7 +8098,7 @@ fn load_kw_sets() -> Vec<(String, Vec<String>)> {
 fn save_kw_sets(s: &[(String, Vec<String>)]) {
     let v = serde_json::json!({"keywordSets": s.iter().map(|(n, k)| serde_json::json!({"name": n, "keywords": k})).collect::<Vec<_>>()});
     let p = kw_sets_file();
-    if std::fs::read_to_string(&p).is_ok_and(|t| serde_json::from_str::<serde_json::Value>(&t).is_err()) {
+    if sysdirs::vfs::read_to_string(&p).is_ok_and(|t| serde_json::from_str::<serde_json::Value>(&t).is_err()) {
         let _ = library::files::set_aside_broken(&p);
     }
     let _ = library::files::write_atomic(&p, serde_json::to_string_pretty(&v).unwrap_or_default().as_bytes());
@@ -8029,6 +8144,10 @@ impl LibraryView {
     fn menu(&mut self, m: Menu, ctx: &egui::Context, actions: &mut Vec<Action>) {
         let Some(&i) = self.active.and_then(|a| self.index.get(&a)) else { return };
         let z = self.rows[i].clone();
+        if crate::browser::desktop_only_entry(m) {
+            actions.push(Action::Status(crate::tr(crate::browser::UNAVAILABLE).to_string()));
+            return;
+        }
         if m.needs_library() {
             let mut target = self.target();
             target.push(z.image);
@@ -8206,7 +8325,7 @@ impl LibraryView {
         }
         self.dup_running = true;
         let target = self.dup.clone();
-        std::thread::spawn(move || {
+        sysdirs::thread::spawn(move || {
             let r = Db::standard().ok().and_then(|db| {
                 let v = Vectors::load(&db).ok();
                 library::duplicates::find(&db, v.as_ref()).ok()
@@ -8359,7 +8478,7 @@ impl LibraryView {
                 let (files, kind) = (files.clone(), *kind);
                 let outcome = self.time_result.clone();
                 let c = ctx.clone();
-                std::thread::spawn(move || {
+                sysdirs::thread::spawn(move || {
                     let e = Db::standard().map_err(|e| e.to_string()).and_then(|db| {
                         let sidecar = library::reconcile::write_allowed(&db);
                         match (kind, offset) {
@@ -8400,7 +8519,7 @@ impl LibraryView {
     /// Start face detection in the background (once per program start, unless switched off) and refresh the number of
     /// names to review.
     fn people_maintenance(&mut self, ctx: &egui::Context) {
-        let now = std::time::Instant::now();
+        let now = sysdirs::clock::Instant::now();
         if library::people::download_progress().is_some() || library::people::download_done_within(6) {
             ctx.request_repaint_after(std::time::Duration::from_millis(400));
         }
@@ -8418,7 +8537,7 @@ impl LibraryView {
         if self.db.is_some() && self.review_checked.is_none_or(|t| now.duration_since(t).as_secs() >= 10) && !self.people_counting.swap(true, Ordering::SeqCst) {
             self.review_checked = Some(now);
             let (out, running, c, work) = (self.people_counts.clone(), self.people_counting.clone(), ctx.clone(), self.people_work.clone());
-            let spawned = std::thread::Builder::new().name("people-counts".into()).spawn(move || {
+            let spawned = sysdirs::thread::Builder::new().name("people-counts".into()).spawn(move || {
                 library::preview::low_priority_thread();
                 // one read-only connection for the whole session instead of opening the library every 10 s
                 static COUNT_DB: Mutex<Option<Db>> = Mutex::new(None);
@@ -8440,8 +8559,8 @@ impl LibraryView {
                 self.people_counting.store(false, Ordering::SeqCst);
             }
         }
-        let forced = crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var_os("GRAINEO_FACE_RUN").is_some();
-        let env_ok = forced || (crate::env::var_os("GRAINEO_LIBRARY_NO_SYNC").is_none() && crate::env::var_os("GRAINEO_FACE_OFF").is_none());
+        let forced = engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var_os("GRAINEO_FACE_RUN").is_some();
+        let env_ok = forced || (engine::env::var_os("GRAINEO_LIBRARY_NO_SYNC").is_none() && engine::env::var_os("GRAINEO_FACE_OFF").is_none());
         let allowed = env_ok && (forced || library::people::automatic_enabled());
         self.people_follow = allowed;
         // faces wait for the sync, not for its post-processing (fix e, 1.9.0): that only reads headers and texts
@@ -8494,7 +8613,7 @@ impl LibraryView {
     /// After the first run: run again when there is open work – new photos without face search (from an import or the
     /// Apple Photos sync), or suggestions that are out of date after confirmations. A waiting time first, so that a series
     /// of confirmations does not start a computation each time.
-    fn people_follow_up(&mut self, ctx: &egui::Context, now: std::time::Instant) {
+    fn people_follow_up(&mut self, ctx: &egui::Context, now: sysdirs::clock::Instant) {
         // while someone answers in the people view, the suggestions stay as they are (they would change under their hands)
         if crate::people_ui::active_within(120) {
             ctx.request_repaint_after(std::time::Duration::from_secs(10));
@@ -8522,8 +8641,8 @@ impl LibraryView {
         let (status, cancel, c) = (self.people_status.clone(), self.people_cancel.clone(), ctx.clone());
         let (active, ended) = (self.people_active.clone(), self.people_ended.clone());
         active.store(true, Ordering::SeqCst);
-        let _ = std::thread::Builder::new().name("people-once".into()).spawn(move || {
-            library::platform::background_priority();
+        let _ = sysdirs::thread::Builder::new().name("people-once".into()).spawn(move || {
+            pools::platform::background_priority();
             let report = |t: String| {
                 *status.lock().unwrap_or_else(|e| e.into_inner()) = t;
                 c.request_repaint();
@@ -8531,18 +8650,22 @@ impl LibraryView {
             if let Ok(db) = library::db::Db::standard() {
                 if library::people::once_pending(&db) {
                     for n in library::people::once_after_update(&db, &cancel, &report) {
-                        crate::log(&n);
+                        engine::log(&n);
                     }
                 }
             }
             active.store(false, Ordering::SeqCst);
-            *ended.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+            *ended.lock().unwrap_or_else(|e| e.into_inner()) = Some(sysdirs::clock::Instant::now());
             report(String::new());
         });
     }
 
     /// Background thread: `search` = face search of the open photos (then suggestions), otherwise only the suggestions.
     fn spawn_people_work(&mut self, ctx: &egui::Context, search: bool) {
+        // catalogue work (vectors, people): none without the catalogue (browser)
+        if !library::db::CATALOG {
+            return;
+        }
         // The search needs the face model: if it is not there yet, ask before the first download.
         if search && !library::people::model_present() && !library::people::download_allowed() {
             // only when there are photos to search (an empty library needs no model); later the follow-up asks
@@ -8556,7 +8679,7 @@ impl LibraryView {
         let (active, ended) = (self.people_active.clone(), self.people_ended.clone());
         active.store(true, Ordering::SeqCst);
         report_start(&status, &c, search);
-        std::thread::spawn(move || {
+        sysdirs::thread::spawn(move || {
             let report = |t: String| {
                 *status.lock().unwrap_or_else(|e| e.into_inner()) = t;
                 c.request_repaint();
@@ -8565,20 +8688,20 @@ impl LibraryView {
                 if search {
                     // the one-time steps after an update first, logged at once (the search after them can take long)
                     for n in library::people::once_after_update(&db, &cancel, &report) {
-                        crate::log(&n);
+                        engine::log(&n);
                     }
                     match library::people::run(&db, &cancel, &report) {
                         Ok(b) => {
                             for n in &b.notes {
-                                crate::log(n);
+                                engine::log(n);
                             }
-                            crate::log(&format!("faces: {} photos scanned, {} faces, {} errors", b.images, b.faces, b.error));
+                            engine::log(&format!("faces: {} photos scanned, {} faces, {} errors", b.images, b.faces, b.error));
                         }
                         Err(e) => {
-                            crate::log(&format!("Gesichter: {e}"));
+                            engine::log(&format!("Gesichter: {e}"));
                             library::upkeep::done(library::upkeep::Chore::Faces);
                             active.store(false, Ordering::SeqCst);
-                            *ended.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+                            *ended.lock().unwrap_or_else(|e| e.into_inner()) = Some(sysdirs::clock::Instant::now());
                             // a failed model download gets its cause in plain words (the technical line is in the log above)
                             match library::people::last_download_failure() {
                                 Some(f) if !library::people::model_present() => {
@@ -8593,14 +8716,14 @@ impl LibraryView {
                         }
                     }
                 } else {
-                    library::platform::background_priority();
+                    pools::platform::background_priority();
                     let r = library::people::assign(&db.conn, &library::people::Thresholds::default());
-                    crate::log(&format!("people: suggestions recomputed: {r:?}"));
+                    engine::log(&format!("people: suggestions recomputed: {r:?}"));
                 }
             }
             library::upkeep::done(library::upkeep::Chore::Faces);
             active.store(false, Ordering::SeqCst);
-            *ended.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+            *ended.lock().unwrap_or_else(|e| e.into_inner()) = Some(sysdirs::clock::Instant::now());
             report(String::new());
         });
     }
@@ -8609,7 +8732,7 @@ impl LibraryView {
         self.people_maintenance(ctx);
         // waiting sidecar writes (cheap count, read only)
         if self.pending_checked.is_none_or(|t| t.elapsed().as_secs() >= 3) {
-            self.pending_checked = Some(std::time::Instant::now());
+            self.pending_checked = Some(sysdirs::clock::Instant::now());
             self.pending_sidecars = self.db.as_ref().map_or(0, |db| library::store::sidecars_waiting(&db.conn));
         }
         self.update_not_in_catalog(ctx);
@@ -8617,10 +8740,10 @@ impl LibraryView {
             self.dup_running = false;
             self.build_dup_order();
         }
-        if crate::env::var_os("GRAINEO_LIBRARY_NO_SYNC").is_some() {
+        if engine::env::var_os("GRAINEO_LIBRARY_NO_SYNC").is_some() {
             return;
         }
-        let now = std::time::Instant::now();
+        let now = sysdirs::clock::Instant::now();
         // watchers for all local, reachable root folders
         let local_roots: Vec<PathBuf> = self.roots.iter().filter(|s| s.origin != library::apple_photos::ORIGIN).map(|s| PathBuf::from(&s.path)).filter(|p| crate::path_check::folder_exists(p) && library::watch::local(p)).collect();
         if local_roots != self.watched {
@@ -8652,7 +8775,7 @@ impl LibraryView {
         }
         // once a day a full sync (every file's size and time), only while the user is away: the quick sync does not
         // notice files overwritten in place in an otherwise unchanged folder
-        if self.full_checked.is_none_or(|t| now.duration_since(t).as_secs() >= 60) && crate::jobs::idle() && !self.work.lock().unwrap_or_else(|e| e.into_inner()).running && !library::move_folder::busy() {
+        if self.full_checked.is_none_or(|t| now.duration_since(t).as_secs() >= 60) && pools::foreground::idle() && !self.work.lock().unwrap_or_else(|e| e.into_inner()).running && !library::move_folder::busy() {
             self.full_checked = Some(now);
             if self.db.as_ref().is_some_and(library::reconcile::full_due) {
                 self.start_job(ctx, "sync_full", None);
@@ -8707,7 +8830,7 @@ impl LibraryView {
             if self.db.as_ref().is_some_and(library::backup::due) && self.backup_status.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
                 *self.backup_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(crate::tr("läuft").into());
                 let st = self.backup_status.clone();
-                std::thread::spawn(move || {
+                sysdirs::thread::spawn(move || {
                     let r = Db::standard().map_err(|e| e.to_string()).and_then(|db| {
                         let r = library::backup::create_backup(&db);
                         // after a successful backup only: rasters of bitmap masks that nothing names any more (own
@@ -8715,8 +8838,8 @@ impl LibraryView {
                         if r.is_ok() {
                             match library::mask_raster::sweep(&db, library::now(), 500, &[library::data_dir().join("presets.json")]) {
                                 Ok(0) => {}
-                                Ok(n) => crate::log(&format!("mask rasters: {n} unused removed")),
-                                Err(e) => crate::log(&format!("mask rasters: clean-up skipped: {e}")),
+                                Ok(n) => engine::log(&format!("mask rasters: {n} unused removed")),
+                                Err(e) => engine::log(&format!("mask rasters: clean-up skipped: {e}")),
                             }
                         }
                         r
@@ -8728,7 +8851,7 @@ impl LibraryView {
                 });
             } else if self.db.as_ref().is_some_and(library::backup::claim_second_catch_up) {
                 // the second target (NAS) was not reachable at the daily backup: caught up once it is back
-                std::thread::spawn(move || {
+                sysdirs::thread::spawn(move || {
                     let r = Db::standard().map_err(|e| e.to_string()).and_then(|db| library::backup::catch_up_second(&db));
                     crate::log(&format!("second backup target, catching up: {r:?}"));
                 });
@@ -8849,7 +8972,7 @@ impl LibraryView {
                 let mut a = self.work.lock().unwrap_or_else(|e| e.into_inner());
                 a.running = true;
                 (a.kind, a.message, a.fraction) = ("sync", format!("Abgleich {root} …"), Some(0.42));
-                a.started = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(75));
+                a.started = sysdirs::clock::Instant::now().checked_sub(std::time::Duration::from_secs(75));
             }
             "card" => self.open_import(ctx),
             "rename" => {
@@ -8948,14 +9071,14 @@ impl LibraryView {
             if !self.sem_loading {
                 self.sem_loading = true;
                 let target = self.semantic.clone();
-                std::thread::spawn(move || {
+                sysdirs::thread::spawn(move || {
                     let r = (|| -> Result<std::sync::Arc<SemState>, String> {
                         let db = Db::standard().map_err(|e| e.to_string())?;
                         // vectors and encoder of the active stage (library::search_model)
                         let stage = library::search_model::active();
                         let enc = library::search_model::QueryEncoder::load(stage)?;
                         let (mut image, text) = library::search_model::load_vectors(&db, stage)?;
-                        if let Some(n) = crate::env::var("GRAINEO_SEM_FAKE").ok().and_then(|v| v.parse::<usize>().ok()) {
+                        if let Some(n) = engine::env::var("GRAINEO_SEM_FAKE").ok().and_then(|v| v.parse::<usize>().ok()) {
                             image.pad_for_test(n);
                         }
                         Ok(std::sync::Arc::new(SemState { enc, image, text }))
@@ -8973,6 +9096,10 @@ impl LibraryView {
 
     /// Per frame: take over finished semantics, image/text vectors for new photos in the background.
     fn semantic_maintenance(&mut self, ctx: &egui::Context) {
+        // catalogue work (vectors, people): none without the catalogue (browser)
+        if !library::db::CATALOG {
+            return;
+        }
         self.semantic_poll(ctx);
         if self.sem_loading && self.semantic.try_lock().is_ok_and(|g| g.is_some()) {
             self.sem_loading = false;
@@ -9014,8 +9141,8 @@ impl LibraryView {
         // vectors for photos without a vector (image encoder) or AI descriptions without a text vector
         let due = self.vector_round.is_none_or(|t| t.elapsed().as_secs() > 600);
         let on = library::settings::value("imageEncoderBackground").as_bool().unwrap_or(true);
-        if due && on && !self.vector_job.load(std::sync::atomic::Ordering::Relaxed) && crate::env::var_os("GRAINEO_LIBRARY_NO_SYNC").is_none() {
-            self.vector_round = Some(std::time::Instant::now());
+        if due && on && !self.vector_job.load(std::sync::atomic::Ordering::Relaxed) && engine::env::var_os("GRAINEO_LIBRARY_NO_SYNC").is_none() {
+            self.vector_round = Some(sysdirs::clock::Instant::now());
             let (image_dir, text_model) = (library::semantic::image_folder(), library::semantic::description_model());
             // the aesthetic scores are kept in the same round (learning anew, scoring vectors without a value)
             if !vector_round_needed(image_dir.is_some(), text_model.is_some(), library::search_model::due().is_some()) && !library::aesthetic::background() {
@@ -9024,9 +9151,9 @@ impl LibraryView {
             let run = self.vector_job.clone();
             run.store(true, std::sync::atomic::Ordering::Relaxed);
             let sem = self.semantic.clone();
-            std::thread::spawn(move || {
+            sysdirs::thread::spawn(move || {
                 // low priority (efficiency cores)
-                library::platform::background_priority();
+                pools::platform::background_priority();
                 let n = backfill_vectors(image_dir, text_model);
                 // vectors of an active SigLIP stage for new photos (library::search_model)
                 library::search_model::start(|| {});
@@ -9034,7 +9161,7 @@ impl LibraryView {
                     // re-read the loaded vectors on the next search
                     *sem.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 }
-                crate::log(&format!("vectors: {n} recomputed"));
+                engine::log(&format!("vectors: {n} recomputed"));
                 run.store(false, std::sync::atomic::Ordering::Relaxed);
             });
         }
@@ -9064,7 +9191,7 @@ fn backfill_vectors(image_dir: Option<PathBuf>, text_model: Option<library::sema
     // TOPIQ on the pixels of the previews only while it is the chosen scorer (quiet: duty cycle, small linalg pool)
     let scored = library::aesthetic::maintain(&db) + library::aesthetic::pixels::background(&db);
     if scored > 0 {
-        crate::log(&format!("aesthetic: {scored} values"));
+        engine::log(&format!("aesthetic: {scored} values"));
     }
     if let Some(model) = text_model {
         // description vectors (standard model if installed; crates/library: semantic_backfill)
@@ -9753,7 +9880,9 @@ impl LibraryView {
                 self.set_active(b);
             }
         }
-        crate::log(&format!("view folder {}: {} files, {} visible", dir.display(), self.viewed.as_ref().map_or(0, |a| a.1.len()), self.visible.len()));
+        // while the listing still runs in the background the counts are those before it (0 for a new folder)
+        let listing = if self.view_listing_since().is_some() { " (listing in the background)" } else { "" };
+        engine::log(&format!("view folder {}: {} files, {} visible{listing}", dir.display(), self.viewed.as_ref().map_or(0, |a| a.1.len()), self.visible.len()));
     }
 
     /// The visible photo at path `a` (a stack's camera JPEG also finds its RAW). Compared by [`library::path_key`]:
@@ -9832,7 +9961,7 @@ impl LibraryView {
         if exists {
             q
         } else {
-            crate::log("library: remembered source no longer exists, showing all photos");
+            engine::log("library: remembered source no longer exists, showing all photos");
             Source::All
         }
     }
@@ -9901,9 +10030,9 @@ mod media_library_tests {
 
     #[test]
     fn arrow_extension_keeps_main_photo_and_steps_from_head() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let dir = std::env::temp_dir().join(format!("graineo-selection-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let dir = sysdirs::temp_dir().join(format!("graineo-selection-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         for i in 0..6 {
             image::RgbImage::from_pixel(24, 16, image::Rgb([60, 100, 80])).save(dir.join(format!("image-{i}.png"))).unwrap();
         }
@@ -9933,9 +10062,9 @@ mod media_library_tests {
 
     #[test]
     fn shift_drag_on_a_photo_adds_to_selection() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let dir = std::env::temp_dir().join(format!("graineo-band-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let dir = sysdirs::temp_dir().join(format!("graineo-band-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         for i in 0..3 {
             image::RgbImage::from_pixel(24, 16, image::Rgb([60, 100, 80])).save(dir.join(format!("image-{i}.png"))).unwrap();
         }
@@ -9975,9 +10104,9 @@ mod media_library_tests {
 
     #[test]
     fn grid_shift_drag_selects_and_plain_drag_keeps_payload() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let dir = std::env::temp_dir().join(format!("graineo-drag-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let dir = sysdirs::temp_dir().join(format!("graineo-drag-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         for i in 0..3 {
             image::RgbImage::from_pixel(24, 16, image::Rgb([60, 100, 80])).save(dir.join(format!("image-{i}.png"))).unwrap();
         }
@@ -10029,11 +10158,11 @@ mod media_library_tests {
     #[test]
     fn grid_return_and_clickable_header() {
         assert!(
-            crate::env::var_os("GRAINEO_DATA_DIR").is_some(),
+            engine::env::var_os("GRAINEO_DATA_DIR").is_some(),
             "UI tests need their own data folder"
         );
-        let dir = std::env::temp_dir().join(format!("graineo-grid-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = sysdirs::temp_dir().join(format!("graineo-grid-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         for i in 0..12 {
             image::RgbImage::from_pixel(24, 16, image::Rgb([60, 100, 80]))
                 .save(dir.join(format!("image-{i:02}.png")))
@@ -10219,7 +10348,7 @@ mod media_library_tests {
         let row_y = (6 / b.columns) as f32 * b.grid_cell;
         assert_ne!(b.columns, columns, "test needs a changed column count");
         assert!((row_y - b.grid_y - dy).abs() < 1.0 || b.grid_y == 0.0 && row_y < dy + 1.0, "photo moved on screen: before {dy}, now {} (grid_y {}, pitch {}, columns {} -> {})", row_y - b.grid_y, b.grid_y, b.grid_cell, columns, b.columns);
-        std::fs::remove_dir_all(dir).unwrap();
+        sysdirs::vfs::remove_dir_all(dir).unwrap();
     }
 
     /// User report (1.3.2): a short collection in the grid, a photo opened, "All photos" chosen, back to the grid: the
@@ -10228,9 +10357,9 @@ mod media_library_tests {
     /// unrelated place.
     #[test]
     fn list_switch_lands_on_the_active_photo_and_stays() {
-        assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let dir = std::env::temp_dir().join(format!("graineo-list-jump-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+        let dir = sysdirs::temp_dir().join(format!("graineo-list-jump-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
         for i in 0..600 {
             image::RgbImage::from_pixel(8, 6, image::Rgb([60, 100, 80])).save(dir.join(format!("p-{i:04}.png"))).unwrap();
         }
@@ -10288,7 +10417,7 @@ mod media_library_tests {
             ys.push(b.grid_y);
         }
         assert!(ys.iter().all(|&y| y == 0.0), "list change in the grid must stay at the start: {:?}", &ys[..10]);
-        std::fs::remove_dir_all(dir).unwrap();
+        sysdirs::vfs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -10567,5 +10696,53 @@ mod open_path_tests {
         assert!(!same_photo_path(r"C:\Fotos\R/IMG_2.JPG", &target));
         let mac = library::path_key("/Users/x/R/IMG_1.JPG");
         assert!(same_photo_path("/Users/x/R/IMG_1.JPG", &mac));
+    }
+}
+
+/// Start screen: the last folders of "Zuletzt angesehen" as links under the tiles (only when there are any;
+/// `recent_folders.rs`). Name as a link, the shortened path grey beside it; a folder whose drive is not connected
+/// greyed with the reason as tooltip (a click still asks, and the app says why it cannot open).
+fn recent_folder_links(ui: &mut egui::Ui) {
+    let list = crate::recent_folders::entries();
+    if list.is_empty() {
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    ui.add_space(16.0);
+    ui.vertical_centered(|ui| {
+        let g = lr::caps_spaced(ui.painter(), crate::tr("Zuletzt angesehen"), egui::FontId::proportional(lr::SUBHEAD_SIZE), lr::SUBHEAD_LABEL(), lr::SUBHEAD_SPACING);
+        let (rect, _) = ui.allocate_exact_size(g.size(), egui::Sense::hover());
+        ui.painter().galley(rect.min, g, lr::SUBHEAD_LABEL());
+    });
+    ui.add_space(4.0);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let small = egui::TextStyle::Small.resolve(ui.style());
+    let rows: Vec<(String, String, bool)> = list
+        .iter()
+        .take(crate::recent_folders::START_SCREEN)
+        .map(|p| (crate::recent_folders::name(p), crate::recent_folders::short_path(p), crate::recent_folders::reachable(p, &ctx)))
+        .collect();
+    // one column, centred as a block, the names flush left
+    let width = rows
+        .iter()
+        .map(|(n, path, _)| ctx.fonts_mut(|f| f.layout_no_wrap(n.clone(), font.clone(), lr::TEXT()).size().x + 12.0 + f.layout_no_wrap(path.clone(), small.clone(), lr::TEXT()).size().x))
+        .fold(0.0_f32, f32::max)
+        .min(ui.available_width() - 40.0);
+    for (i, (name, path, ok)) in rows.into_iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let color = if ok { lr::BLUE_TEXT() } else { lr::CELL_DISABLED() };
+            let r = lr::link_text(ui, egui::RichText::new(&name), color);
+            ui.add(egui::Label::new(egui::RichText::new(&path).small().color(if ok { lr::TEXT_DIM() } else { lr::CELL_DISABLED() })).truncate());
+            if ok {
+                lr::hover_tip(ui, &r, &path);
+            } else {
+                lr::hover_tip(ui, &r, crate::recent_folders::offline_tip());
+            }
+            if r.clicked() {
+                crate::recent_folders::request(i);
+            }
+        });
     }
 }

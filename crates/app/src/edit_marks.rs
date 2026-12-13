@@ -26,7 +26,7 @@ struct State {
     /// `marks`
     noted: HashMap<(i64, String), Option<bool>>,
     running: bool,
-    last: Option<std::time::Instant>,
+    last: Option<sysdirs::clock::Instant>,
     /// edited photos and copies read from the library: `(file, copy)` → film simulation active
     edited: HashMap<(i64, String), bool>,
     /// newest `settings_time` read (`None`: nothing read yet, the next read is a full one)
@@ -76,15 +76,15 @@ pub fn refresh(ctx: &egui::Context) {
             return false;
         }
         s.running = true;
-        s.last = Some(std::time::Instant::now());
+        s.last = Some(sysdirs::clock::Instant::now());
         true
     });
     if !start {
         return;
     }
     let ctx = ctx.clone();
-    let spawned = std::thread::Builder::new().name("edit-marks".into()).spawn(move || {
-        library::platform::background_priority();
+    sysdirs::thread::background("edit-marks", move || {
+        pools::platform::background_priority();
         let (mut edited, since) = with(|s| (std::mem::take(&mut s.edited), s.since));
         let mut changed: Vec<((i64, String), Option<bool>)> = Vec::new();
         let scan = library::store::develop_scan(since, |file, copy, json| changed.push(((file, copy.to_string()), json.and_then(mark_of))));
@@ -108,9 +108,6 @@ pub fn refresh(ctx: &egui::Context) {
         }
         ctx.request_repaint();
     });
-    if spawned.is_err() {
-        with(|s| s.running = false);
-    }
 }
 
 /// A photo loaded in this session leaves the list: its state as of now (`Some(film)`: edited).

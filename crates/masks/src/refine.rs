@@ -415,7 +415,7 @@ mod tests {
                 let (x, y) = ((k % w) as f32, (k / w) as f32);
                 if mask == 0 { x / w as f32 } else { (1.0 - ((x - 3000.0).hypot(y - 2000.0) - 800.0) / 200.0).clamp(0.0, 1.0) }
             }).collect();
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             if std::env::var("GRAINEO_REFINE_NONE").is_ok() {
                 // inputs only (the baseline of the memory measurement)
                 std::hint::black_box(&mut wt);

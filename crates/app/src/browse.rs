@@ -29,10 +29,6 @@ pub const FULL_DWELL: f64 = 1.5;
 /// Large previews decoded ahead in the direction of travel.
 pub const LARGE_AHEAD: isize = 3;
 
-/// Revision of the development: raise it when the rendering changes visibly, so that stored previews no longer
-/// count as current (their fingerprints stop matching).
-const REVISION: u64 = 1;
-
 /// State of paging (part of the app).
 #[derive(Default)]
 pub struct Browse {
@@ -101,40 +97,20 @@ impl Browse {
     /// Log the view state when it changes (with `GRAINEO_LOG`: one line per visible change of the image).
     pub fn log_view(&mut self, index: usize, kind: &'static str, tex: egui::TextureId, since_select: Option<f64>) {
         let now = Some((index, kind, tex));
-        if self.shown != now && crate::env::var_os("GRAINEO_LOG").is_some() {
+        if self.shown != now && engine::env::var_os("GRAINEO_LOG").is_some() {
             self.shown = now;
-            crate::log(&format!("view {index}: {kind}{}", since_select.map(|t| format!(" after {:.0} ms", t * 1000.0)).unwrap_or_default()));
+            engine::log(&format!("view {index}: {kind}{}", since_select.map(|t| format!(" after {:.0} ms", t * 1000.0)).unwrap_or_default()));
         }
     }
-}
-
-fn fnv(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in bytes {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h
 }
 
 fn normalized(s: &Settings) -> Settings {
     Settings { view: View::Developed, ..s.clone() }
 }
 
-/// Fingerprint of the standard development of an unedited photo (Lightroom initial values or the defaults).
-fn start_fp() -> u64 {
-    fnv(b"start") ^ REVISION.wrapping_mul(0x9e37_79b9_7f4a_7c15)
-}
-
-/// Fingerprint of settings (the defaults count as the standard development).
-pub fn settings_fp(s: &Settings) -> u64 {
-    let n = normalized(s);
-    if n == normalized(&Settings::default()) {
-        return start_fp();
-    }
-    let json = serde_json::to_string(&n).unwrap_or_default();
-    fnv(json.as_bytes()) ^ REVISION.wrapping_mul(0x9e37_79b9_7f4a_7c15)
-}
+// Fingerprints of settings: one rule with the engine (`engine::fingerprint`).
+use engine::fingerprint::{fnv, start_fp};
+use engine::fingerprint::settings_fp;
 
 /// Fingerprint the entry shows with these settings: an unedited photo (nothing stored) with the defaults or exactly the
 /// initial values applied on opening gets the standard development – the same as its offline copy.
@@ -223,17 +199,17 @@ fn read(name: String) -> Option<Stamp> {
     if let Some(v) = m.get(&name) {
         return *v;
     }
-    let v = std::fs::read_to_string(folder(&name).join(&name)).ok().and_then(|t| parse_stamp(&t));
+    let v = sysdirs::vfs::read_to_string(folder(&name).join(&name)).ok().and_then(|t| parse_stamp(&t));
     m.insert(name, v);
     v
 }
 
 fn write(name: String, stamp: Stamp) {
     let dir = folder(&name);
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = sysdirs::vfs::create_dir_all(&dir);
     let target = dir.join(&name);
     let part = target.with_extension("part");
-    if std::fs::write(&part, format_stamp(stamp)).is_ok() && std::fs::rename(&part, &target).is_ok() {
+    if sysdirs::vfs::write(&part, format_stamp(stamp)).is_ok() && sysdirs::vfs::rename(&part, &target).is_ok() {
         CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(name, Some(stamp));
     }
 }
@@ -283,7 +259,7 @@ pub fn turn_developed(image: i64, before: u64, after: u64, turn: impl FnOnce() -
 }
 
 fn forget(name: String) {
-    let _ = std::fs::remove_file(folder(&name).join(&name));
+    let _ = sysdirs::vfs::remove_file(folder(&name).join(&name));
     CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(name, None);
 }
 

@@ -245,7 +245,7 @@ pub(crate) mod check {
     /// Classic sample files of the measurement folder (empty when the folder is not there).
     pub fn classic_files() -> Vec<PathBuf> {
         let dir = classic_dir();
-        let Ok(rd) = std::fs::read_dir(&dir) else { return vec![] };
+        let Ok(rd) = sysdirs::vfs::read_dir(&dir) else { return vec![] };
         let mut v: Vec<PathBuf> = rd
             .flatten()
             .map(|e| e.path())

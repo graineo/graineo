@@ -94,7 +94,7 @@ impl App {
     pub(crate) fn darkroom_panels(&mut self, ui: &mut egui::Ui, bottom_gap: i8) {
         let ctx = ui.ctx().clone();
         let prev = self.darkroom.column_rects;
-        let left_open = lr::slide(&ctx, "dk-left", !self.darkroom.image_only && !self.darkroom.left_collapsed) >= 0.999;
+        let left_open = lr::slide(&ctx, "dk-left", !self.darkroom.image_only && self.left.darkroom) >= 0.999;
         if let Some(r) = prev[0].filter(|_| left_open) {
             let cap = self.panel_cap(&ctx, crate::panel_width::Panel::Film);
             let y = egui::Rangef::new(r.top(), r.bottom() - bottom_gap as f32);
@@ -143,7 +143,7 @@ impl App {
             }).response.rect;
             self.darkroom.column_rects[1] = Some(r);
         }
-        let t_left = lr::slide(&ctx, "dk-left", !self.darkroom.image_only && !self.darkroom.left_collapsed);
+        let t_left = lr::slide(&ctx, "dk-left", !self.darkroom.image_only && self.left.darkroom);
         if t_left > 0.001 {
             let outer = egui::Margin { right: lr::GAP_I, bottom: bottom_gap, ..Default::default() };
             let r = egui::Panel::left("dk-links").show_separator_line(false).resizable(false).exact_size((left_w + lr::GAP) * t_left).frame(egui::Frame::new().outer_margin(outer)).show(ui, |ui| {
@@ -152,7 +152,7 @@ impl App {
                     // 1.9 proposal: the title band "FILM" on the window's ground (left_band.rs), the cards below it
                     let (collapse, below) = self.left_band(ui, "Film", t_left >= 0.999, crate::left_band::TOP, crate::left_band::HEIGHT + crate::sections::card::gap());
                     if collapse {
-                        self.darkroom.left_collapsed = true;
+                        self.left.darkroom = false;
                     }
                     ui.scope_builder(egui::UiBuilder::new().max_rect(below).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
                         // 1.7: while a folder is viewed (⌘O) its block stands as a surface of its own above the panel
@@ -187,7 +187,7 @@ impl App {
             let outer = egui::Margin { right: lr::GAP_I, bottom: bottom_gap, ..Default::default() };
             egui::Panel::left("dk-spine").show_separator_line(false).resizable(false).exact_size(lr::RAIL_W + lr::GAP).frame(lr::surface(outer, egui::Margin::symmetric(0, 8))).show(ui, |ui| {
                 if ui.vertical_centered(crate::left_spine::open_button).inner {
-                    self.darkroom.left_collapsed = false;
+                    self.left.darkroom = true;
                 }
             });
         }
@@ -418,7 +418,7 @@ impl App {
                 set_film(&mut h, Some(id));
                 if self.hover_preset.as_ref() != Some(&h) {
                     if let Some(c) = &self.current {
-                        self.worker.send(crate::jobs::Job::HoverRender { index: c.index, previews: c.loaded.previews.clone(), cal: c.loaded.cal.clone(), settings: h.clone(), supersede: true });
+                        self.worker.send(engine::jobs::Job::HoverRender { index: c.index, id: c.loaded.previews.doc, stand: c.loaded.previews.stand, settings: h.clone(), supersede: true });
                     }
                     self.hover_preset = Some(h);
                 }

@@ -611,7 +611,7 @@ impl App {
         if !s.was_fullscreen {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
         }
-        crate::log(&format!("slideshow: {} photos, {} slides", self.slideshow.photos.len(), self.slideshow.slides.len()));
+        engine::log(&format!("slideshow: {} photos, {} slides", self.slideshow.photos.len(), self.slideshow.slides.len()));
     }
 
     /// End the slideshow; the single view (or the grid) shows the last photo seen.
@@ -761,7 +761,7 @@ impl App {
                 let Some(tx) = self.slideshow.tx.clone() else { continue };
                 let source = self.lib.preview_source(&[p.file]);
                 let file = p.file;
-                crate::threads::spawn(crate::threads::Lane::Ahead, move || {
+                engine::threads::spawn(engine::threads::Lane::Ahead, move || {
                     let img = library::preview::read_developed(file, library::preview::small()).or_else(|| {
                         let (cache, keys) = source?;
                         cache.read(keys.first().copied().flatten()?, library::preview::small())
@@ -816,7 +816,7 @@ impl App {
             self.slideshow.sharp_busy = None;
             match d.result {
                 Ok(img) => {
-                    crate::log(&format!("slideshow sharp: {} {}x{} (level {}) in {} ms", d.name, img.width(), img.height(), d.level, d.ms));
+                    engine::log(&format!("slideshow sharp: {} {}x{} (level {}) in {} ms", d.name, img.width(), img.height(), d.level, d.ms));
                     let size = [img.width() as usize, img.height() as usize];
                     let tex = ctx.load_texture(format!("slideshow-sharp-{}", d.image), egui::ColorImage::from_rgb(size, img.as_raw()), egui::TextureOptions::LINEAR);
                     let s = &mut self.slideshow;
@@ -826,7 +826,7 @@ impl App {
                     }
                 }
                 Err(e) => {
-                    crate::log(&format!("slideshow sharp: {} failed: {e}", d.name));
+                    engine::log(&format!("slideshow sharp: {} failed: {e}", d.name));
                     self.slideshow.sharp_failed.insert(d.image);
                 }
             }
@@ -840,7 +840,7 @@ impl App {
             return;
         }
         // test hook GRAINEO_SLIDESHOW_SHARP=0: previews only (comparison screenshots)
-        if self.slideshow.sharp_busy.is_some() || self.slideshow.slides.is_empty() || crate::env::var("GRAINEO_SLIDESHOW_SHARP").is_ok_and(|v| v == "0") {
+        if self.slideshow.sharp_busy.is_some() || self.slideshow.slides.is_empty() || engine::env::var("GRAINEO_SLIDESHOW_SHARP").is_ok_and(|v| v == "0") {
             return;
         }
         // in order: the current slide, the one asked for, the next
@@ -881,7 +881,7 @@ impl App {
             }
             self.ensure_entry(p.pos);
             let e = &self.entries[p.pos];
-            let fingerprint = crate::browse::settings_fp(&e.settings);
+            let fingerprint = engine::fingerprint::settings_fp(&e.settings);
             // a version a little smaller than measured (within the Ken Burns reserve) is kept: no second render
             if let Some(x) = self.slideshow.sharp.get(&p.image) {
                 if x.level * 100 >= need * 92 && x.fingerprint == fingerprint {
@@ -922,9 +922,9 @@ impl App {
             self.slideshow.sharp_busy = Some((p.image, need));
             let (image, name, ctx2) = (p.image, p.name.clone(), ctx.clone());
             // the photo on screen as a render the user waits for, the next one as work for the next moments
-            let lane = if current { crate::threads::Lane::Front } else { crate::threads::Lane::Ahead };
-            crate::threads::spawn(lane, move || {
-                let t0 = std::time::Instant::now();
+            let lane = if current { engine::threads::Lane::Front } else { engine::threads::Lane::Ahead };
+            engine::threads::spawn(lane, move || {
+                let t0 = sysdirs::clock::Instant::now();
                 let result = crate::photo_copy::develop_level(&path, &settings, stored, need);
                 let ms = t0.elapsed().as_millis();
                 let keep = result.as_ref().ok().cloned();
@@ -934,8 +934,8 @@ impl App {
                 if let (Some(img), Some(t)) = (keep, target) {
                     // a thread of its own (the background pool may be busy with offline copies for minutes), "utility":
                     // one JPEG of ≈ 1 MB; at background priority it took 10–20 s and was often lost when the show ended
-                    let _ = std::thread::Builder::new().name("slideshow-store".into()).spawn(move || {
-                        library::platform::set_priority(library::platform::Priority::Utility);
+                    let _ = sysdirs::thread::Builder::new().name("slideshow-store".into()).spawn(move || {
+                        pools::platform::set_priority(pools::platform::Priority::Utility);
                         crate::stored_view::store(&t, img);
                     });
                 }
@@ -1341,7 +1341,7 @@ impl App {
         let s = &mut self.slideshow;
         if s.test_start.is_none() {
             s.test_start = Some(now);
-            s.test = crate::env::var("GRAINEO_SLIDESHOW_TEST")
+            s.test = engine::env::var("GRAINEO_SLIDESHOW_TEST")
                 .ok()
                 .map(|v| v.split(';').filter_map(|p| p.split_once('@').and_then(|(c, t)| Some((c.trim().to_string(), t.trim().parse::<f64>().ok()?)))).collect())
                 .unwrap_or_default();
@@ -1350,7 +1350,7 @@ impl App {
         let due: Vec<String> = s.test.iter().filter(|(_, t)| now - start >= *t).map(|(c, _)| c.clone()).collect();
         s.test.retain(|(_, t)| now - start < *t);
         for c in due {
-            crate::log(&format!("slideshow test: {c}"));
+            engine::log(&format!("slideshow test: {c}"));
             match c.as_str() {
                 "info" => self.slideshow.opts.info = !self.slideshow.opts.info,
                 "next" => self.slideshow_go(1),
@@ -1390,7 +1390,7 @@ impl App {
         if DONE.with(|d| d.get()) {
             return;
         }
-        let Some(after) = crate::env::var("GRAINEO_SLIDESHOW").ok().and_then(|v| v.trim().parse::<f64>().ok()) else {
+        let Some(after) = engine::env::var("GRAINEO_SLIDESHOW").ok().and_then(|v| v.trim().parse::<f64>().ok()) else {
             DONE.with(|d| d.set(true));
             return;
         };

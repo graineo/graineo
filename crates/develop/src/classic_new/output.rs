@@ -797,7 +797,7 @@ mod tests {
         let mode = props.get("CM_DESC").unwrap_or("Standard").trim().to_string();
         let codes = crate::classic_new::run(&x, &camf, &props, &wb, &mode, 0).unwrap();
         let a = Output::new(&camf, &props, &wb, &mode, false, &Slider::default(), &codes).unwrap();
-        let mut dec = tiff::decoder::Decoder::new(std::fs::File::open(&tif).unwrap()).unwrap();
+        let mut dec = tiff::decoder::Decoder::new(sysdirs::vfs::File::open(&tif).unwrap()).unwrap();
         let (tw, th) = dec.dimensions().unwrap();
         let tiff::decoder::DecodingResult::U16(spp) = dec.read_image().unwrap() else { panic!("not a 16-bit TIFF") };
         let [x0, y0, x1, y1] = codes.crop;

@@ -195,11 +195,11 @@ pub fn from_catalog(text: &str) -> Option<Values> {
         _ => return None,
     };
     let rest = &text[start + l.i..];
-    if let Some(i) = rest.find(&format!("\n{} = ", library::lr_develop::AS_SHOT_KEY)) {
+    if let Some(i) = rest.find(&format!("\n{} = ", photo_meta::lightroom::AS_SHOT_KEY)) {
         if let Some(j) = rest[i..].find('{') {
             let mut r = Lua { b: rest[i + j..].as_bytes(), i: 0, depth: 0 };
             if let Some(v @ Value::Table(_)) = r.value() {
-                w.insert(library::lr_develop::AS_SHOT_KEY.to_string(), v);
+                w.insert(photo_meta::lightroom::AS_SHOT_KEY.to_string(), v);
             }
         }
     }
@@ -221,7 +221,7 @@ pub fn from_xmp(text: &str) -> Values {
         let after = &r[n_end..];
         if let Some(v) = after.strip_prefix("=\"") {
             if let Some(e) = v.find('"') {
-                w.insert(name.to_string(), Value::Text(v[..e].replace("&amp;", "&").replace("&quot;", "\"")));
+                w.insert(name.to_string(), Value::Text(photo_meta::xml_text::unescape(&v[..e])));
             }
         } else if let Some(after) = after.strip_prefix('>') {
             // element: Seq/Bag with rdf:li or plain text
@@ -522,7 +522,7 @@ pub fn to_settings(w: &Values, b: &ImageContext, base: &Settings) -> Settings {
         // they are carried over as a distance from it onto our as-shot value; without it they stay absolute.
         (_, Some(t), tint) => {
             let lr = (t as f32, tint.unwrap_or(0.0) as f32);
-            let reference = match w.get(library::lr_develop::AS_SHOT_KEY) {
+            let reference = match w.get(photo_meta::lightroom::AS_SHOT_KEY) {
                 Some(Value::Table(r)) => {
                     let n = |k: &str| r.get(k).and_then(Value::number).filter(|v| v.is_finite());
                     n("Temperature").zip(n("Tint")).map(|(k, g)| (k as f32, g as f32))
@@ -796,17 +796,17 @@ pub fn crop(r: [f32; 4], angle: f32, q: u8) -> ([f32; 4], f32) {
 }
 
 fn start_values_on() -> bool {
-    library::settings::value("lightroomStartValues").as_bool() != Some(false)
+    crate::host::get().setting("lightroomStartValues").as_bool() != Some(false)
 }
 
 /// Lightroom data in the sidecar of the image (taken over once from the catalog, [`library::lr_handover`]).
 /// Photo of the library: from the library (the main store, [`library::store`]); otherwise from the sidecar next to it.
-fn sidecar_lightroom(doc: &crate::RawDoc) -> library::xmp::Lightroom {
-    library::store::lightroom_for(&doc.logical_path, None)
+fn sidecar_lightroom(doc: &crate::RawDoc) -> crate::host::LightroomData {
+    crate::host::get().lightroom_for(&doc.logical_path, None)
 }
 
 fn set_orientation(doc: &mut crate::RawDoc, code: Option<&str>) {
-    if let Some(exif) = code.and_then(library::db::orientation_from_lightroom) {
+    if let Some(exif) = code.and_then(photo_meta::lightroom::orientation_from_lightroom) {
         doc.orientation = crate::doc::quarters(exif as u16);
     }
 }
@@ -831,7 +831,7 @@ pub fn apply_orientation_from_catalog(doc: &mut crate::RawDoc, catalog: &std::pa
     if !start_values_on() {
         return;
     }
-    let Ok(e) = library::lr_develop::read(catalog, &doc.logical_path) else { return };
+    let Ok(e) = crate::host::get().catalog_entries(catalog, &doc.logical_path) else { return };
     let code = e.into_iter().find(|e| e.copy.is_none()).and_then(|e| e.orientation);
     set_orientation(doc, code.as_deref());
 }
@@ -840,7 +840,7 @@ pub fn apply_orientation_from_catalog(doc: &mut crate::RawDoc, catalog: &std::pa
 pub fn is_lightroom_export(path_: &std::path::Path) -> bool {
     use std::io::Read;
     let mut head = vec![0u8; 256 * 1024];
-    let n = std::fs::File::open(path_).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
+    let n = sysdirs::vfs::File::open(path_).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
     let t = String::from_utf8_lossy(&head[..n]);
     t.match_indices("CreatorTool").any(|(i, _)| t[i..(i + 120).min(t.len())].contains("Lightroom"))
         || t.contains("Adobe Photoshop Lightroom")
@@ -857,7 +857,7 @@ pub fn initial_settings(doc: &crate::RawDoc) -> Option<Settings> {
 /// none (then those of the original apply, [`initial_settings`]).
 pub fn copy_settings(doc: &crate::RawDoc, copy: &str) -> Option<Settings> {
     // library or sidecar ([`library::store::lightroom_for`]; the copies belong to the photo the data was taken over for)
-    let own = || -> Option<String> { library::store::lightroom_for(&doc.logical_path, Some(copy)).develop };
+    let own = || -> Option<String> { crate::host::get().lightroom_for(&doc.logical_path, Some(copy)).develop };
     if !start_values_on() {
         return None;
     }
@@ -872,14 +872,14 @@ pub fn settings_from_text(doc: &crate::RawDoc, text: &str) -> Option<Settings> {
 
 /// Like [`initial_settings`], straight from a catalog (read only) – for measuring tools and to check the handover.
 pub fn initial_settings_from_catalog(doc: &crate::RawDoc, catalog: &std::path::Path) -> Option<Settings> {
-    start_settings(doc, || library::lr_develop::read(catalog, &doc.logical_path).ok()?.into_iter().find(|e| e.copy.is_none()).map(|e| e.text))
+    start_settings(doc, || crate::host::get().catalog_entries(catalog, &doc.logical_path).ok()?.into_iter().find(|e| e.copy.is_none()).map(|e| e.text))
 }
 
 fn start_settings(doc: &crate::RawDoc, lightroom_text: impl FnOnce() -> Option<String>) -> Option<Settings> {
     let short = raw::picture_style::camera_short(&doc.info.maker, &doc.info.model);
     let img = ImageContext { camera_short: &short, looks: &doc.looks, orientation: doc.orientation, finished: doc.finished, size: doc.full_size, as_shot: own_as_shot(doc) };
     // finished images: can be disabled (setting "apply Lightroom edits to JPEGs"); a reference export already carries its edits
-    if doc.finished && (library::settings::value("lightroomJpegEdits").as_bool() == Some(false) || is_lightroom_export(&doc.path)) {
+    if doc.finished && (crate::host::get().setting("lightroomJpegEdits").as_bool() == Some(false) || is_lightroom_export(&doc.path)) {
         return None;
     }
     let lightroom_values = || -> Option<Values> {
@@ -889,7 +889,7 @@ fn start_settings(doc: &crate::RawDoc, lightroom_text: impl FnOnce() -> Option<S
         self::from_catalog(&lightroom_text()?)
     };
     let values = lightroom_values().filter(|v| !v.is_empty()).or_else(|| {
-        let t = library::xmp::text(&library::xmp::path_to(&doc.logical_path))?;
+        let t = crate::host::get().sidecar_text(&doc.logical_path)?;
         t.contains("crs:").then(|| from_xmp(&t))
     })?;
     if values.is_empty() {
@@ -1003,7 +1003,7 @@ mod tests {
     /// White balance with Lightroom's as-shot reference (line appended at the handover): relative to our as-shot value.
     #[test]
     fn white_balance_relative_to_lightrooms_as_shot() {
-        let text = |wb: &str, k: i32, t: i32| library::lr_develop::with_as_shot(&format!("s = {{ Temperature = {k},\nTint = {t},\nWhiteBalance = \"{wb}\" }}\n"), 8000.0, 1.0);
+        let text = |wb: &str, k: i32, t: i32| photo_meta::lightroom::with_as_shot(&format!("s = {{ Temperature = {k},\nTint = {t},\nWhiteBalance = \"{wb}\" }}\n"), 8000.0, 1.0);
         let leica_q = Some(crate::wb::OwnAsShot { kelvin: 17173.0, tint: 8.4, exact: true });
         let b = ImageContext { camera_short: "q", looks: &[], orientation: 0, finished: false, size: [600, 400], as_shot: leica_q };
         let wb = |text: &str, b: &ImageContext| {
@@ -1020,7 +1020,7 @@ mod tests {
         // without our as-shot value (finished image, system engine) or without the reference: absolute, as before
         let none = ImageContext { as_shot: None, ..b };
         assert_eq!(wb(&text("Custom", 9000, 1), &none), ("custom".into(), 9000.0, 1.0));
-        let plain = library::lr_develop::without_as_shot(&text("Custom", 9000, 1)).to_string();
+        let plain = photo_meta::lightroom::without_as_shot(&text("Custom", 9000, 1)).to_string();
         assert_eq!(wb(&plain, &b), ("custom".into(), 9000.0, 1.0));
         // the reference line is no Lightroom setting: the rest of the text reads the same
         assert_eq!(from_catalog(&text("Custom", 9000, 1)).unwrap().len(), 4);

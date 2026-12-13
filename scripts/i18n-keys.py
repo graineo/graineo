@@ -6,12 +6,14 @@ Usage:
   i18n-keys.py --import numbers.tsv keys.txt   appends "number<TAB>English" lines as entries to en-ui.tsv
   i18n-keys.py --missing         counts missing entries (English)
   i18n-keys.py --languages       counts missing entries per language (en, ja, fr, es; exit 1 if any)
-Keys: all tr(…)/trf!(…) texts, all German texts in help.rs, shortcuts.rs and extension_texts.rs, and the raw texts at the
+Keys: all tr(…)/trf!(…) texts, the texts of the engine (key(…)/text!(…)/Text::of(…)), all German texts in help.rs, shortcuts.rs and extension_texts.rs, and the raw texts at the
 call sites of the translating helper functions in lr.rs/dialog.rs.
 """
 import re, sys, pathlib
 root = pathlib.Path(__file__).resolve().parents[1]
 src = root / 'crates/app/src'
+# texts of the computing core: keys marked with engine::text::key(…), text!(…) or Text::of(…)
+engine_src = root / 'crates/engine/src'
 LANGS = ['en', 'ja', 'fr', 'es']
 tsv = root / 'crates/app/locales/en-ui.tsv'
 LEX = r"//[^\n]*|/\*.*?\*/|(?:b?r(?P<h>\#*)\"(?P<raw>.*?)\"(?P=h))|(?:b?\"(?P<s>(?:\\.|[^\"\\])*)\")|'(?:\\u\{[0-9a-fA-F]+\}|\\.|[^\\'])'"
@@ -63,8 +65,8 @@ def placeholders_only(t): return re.fullmatch(r'(\{[a-z0-9_:.]*\}|[\s·–—,.:
 HELPER_FILES = {'help.rs', 'shortcuts.rs', 'extension_texts.rs'}
 def source_keys():
     keys = {}
-    for p in sorted(src.rglob('*.rs')):
-        rel = p.relative_to(src).as_posix()
+    for p in sorted(src.rglob('*.rs')) + sorted(engine_src.rglob('*.rs')):
+        rel = p.relative_to(src if src in p.parents else engine_src).as_posix()
         if rel.startswith('i18n/') or p.name in ('ui_test.rs', 'prefs_i18n.rs'): continue
         s = p.read_text(); ts = tests(s)
         for m in lex.finditer(s):
@@ -72,7 +74,7 @@ def source_keys():
             if any(x <= m.start() < y for x, y in ts): continue
             t = entesc(m.group('s')) if m.group('s') is not None else m.group('raw')
             before = s[max(0, m.start() - 24):m.start()]
-            in_tr = re.search(r'(?:\btr|\btrf!)\s*\(\s*$', before) is not None
+            in_tr = re.search(r'(?:\btr|\btrf!|\btext!|\bkey|\bText::of)\s*\(\s*$', before) is not None
             if in_tr or (p.name in HELPER_FILES and is_german(t) and not placeholders_only(t)):
                 if is_german(t) and not placeholders_only(t): keys.setdefault(t, rel)
     return keys

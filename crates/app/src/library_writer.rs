@@ -45,7 +45,7 @@ impl Writer {
                 Err(e) => Err(e.to_string()),
             };
             if let Err(e) = &r {
-                crate::log(&format!("library: write failed: {e}"));
+                engine::log(&format!("library: write failed: {e}"));
             }
             Box::new(move |b: &mut LibraryView, actions: &mut Vec<Action>| done(b, actions, r))
         });
@@ -66,7 +66,7 @@ impl Writer {
                 }
                 Some(Err(e)) => {
                     // the thread has ended: start a new one and hand the job to it
-                    crate::log("library: writer thread gone, starting a new one");
+                    engine::log("library: writer thread gone, starting a new one");
                     a = e.0;
                     self.tx = None;
                 }
@@ -74,7 +74,7 @@ impl Writer {
             }
         }
         self.unfinished.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        crate::log("library: writer thread not started, job not carried out");
+        engine::log("library: writer thread not started, job not carried out");
     }
 
     /// Start the writer thread (again).
@@ -84,14 +84,14 @@ impl Writer {
         let (tx_done, rx_done) = channel::<Done>();
         let ctx = self.ctx.clone();
         let unfinished = self.unfinished.clone();
-        std::thread::Builder::new()
+        sysdirs::thread::Builder::new()
             .name("bibliothek-schreiber".into())
             .spawn(move || {
                 let db = Db::open(&db_path).map_err(|e| e.to_string());
                 for a in rx {
                     // a panic in one job ends neither the thread nor the count of open jobs; the view shows it
                     let f = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| a(db.as_ref().map_err(|e| e.as_str())))).unwrap_or_else(|_| -> Done {
-                        crate::log("library: write job crashed");
+                        engine::log("library: write job crashed");
                         Box::new(|b: &mut LibraryView, _: &mut Vec<Action>| b.error = Some(crate::tr("Eine Änderung konnte nicht in die Bibliothek geschrieben werden (interner Fehler).").to_string()))
                     });
                     unfinished.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);

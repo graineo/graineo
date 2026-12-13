@@ -22,6 +22,12 @@ pub fn free_bytes(p: &Path) -> Option<u64> {
     Some(s.f_bavail as u64 * s.f_bsize as u64)
 }
 
+/// Browser (WebAssembly): the storage quota is not a volume; unknown.
+#[cfg(target_family = "wasm")]
+pub fn free_bytes(_p: &Path) -> Option<u64> {
+    None
+}
+
 #[cfg(windows)]
 pub fn free_bytes(p: &Path) -> Option<u64> {
     let w = wide(p);
@@ -41,6 +47,12 @@ pub fn total_bytes(p: &Path) -> Option<u64> {
         return None;
     }
     Some(s.f_blocks as u64 * s.f_bsize as u64)
+}
+
+/// Browser (WebAssembly): no volume; unknown.
+#[cfg(target_family = "wasm")]
+pub fn total_bytes(_p: &Path) -> Option<u64> {
+    None
 }
 
 #[cfg(windows)]
@@ -78,7 +90,7 @@ pub fn local(p: &Path) -> bool {
     !matches!(kind, 0 | 1 | 4)
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(any(all(unix, not(target_os = "macos")), target_family = "wasm"))]
 pub fn local(_p: &Path) -> bool {
     true
 }
@@ -88,6 +100,12 @@ pub fn local(_p: &Path) -> bool {
 pub fn device(p: &Path) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata(p).ok().map(|m| m.dev())
+}
+
+/// Browser (WebAssembly): no volumes; every path counts as its own (copy instead of rename across folders).
+#[cfg(target_family = "wasm")]
+pub fn device(_p: &Path) -> Option<u64> {
+    None
 }
 
 #[cfg(windows)]
@@ -145,6 +163,12 @@ pub fn on_startup_volume(p: &Path) -> bool {
     {
         let root = device(Path::new("/"));
         p.ancestors().find_map(device).map_or(true, |d| Some(d) == root)
+    }
+    // Browser: only the folders the user chose, all local to the browser
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = p;
+        true
     }
 }
 
@@ -218,6 +242,7 @@ pub struct LocalTime {
     pub offset_val: i64,
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub fn local_time(s: i64) -> LocalTime {
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     #[cfg(unix)]
@@ -240,6 +265,25 @@ pub fn local_time(s: i64) -> LocalTime {
     LocalTime { year: tm.tm_year + 1900, month: (tm.tm_mon + 1) as u32, tag: tm.tm_mday as u32, hour: tm.tm_hour as u32, minute: tm.tm_min as u32, second: tm.tm_sec as u32, offset_val }
 }
 
+/// Browser (WebAssembly): no time zone data in the program; UTC for now (the browser's offset comes with the
+/// runner of the web version, phase 2).
+#[cfg(target_family = "wasm")]
+pub fn local_time(s: i64) -> LocalTime {
+    let days = s.div_euclid(86400);
+    let secs = s.rem_euclid(86400);
+    // civil date from days since 1970-01-01 (proleptic Gregorian calendar)
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let year = (yoe + era * 400 + i64::from(month <= 2)) as i32;
+    LocalTime { year, month, tag: day, hour: (secs / 3600) as u32, minute: (secs / 60 % 60) as u32, second: (secs % 60) as u32, offset_val: 0 }
+}
+
 /// Days since 1970-01-01 (proleptic Gregorian calendar).
 #[cfg(windows)]
 fn days(j: i32, m: i32, t: i32) -> i64 {
@@ -258,6 +302,11 @@ pub fn pointer(target: &Path, link: &Path) -> std::io::Result<()> {
     {
         std::os::unix::fs::symlink(target, link)
     }
+    // Browser: no links in the chosen folders; a copy
+    #[cfg(target_family = "wasm")]
+    {
+        std::fs::copy(target, link).map(|_| ())
+    }
     #[cfg(windows)]
     {
         std::os::windows::fs::symlink_file(target, link).or_else(|_| std::fs::hard_link(target, link)).or_else(|_| std::fs::copy(target, link).map(|_| ()))
@@ -265,200 +314,7 @@ pub fn pointer(target: &Path, link: &Path) -> std::io::Result<()> {
 }
 
 
-/// Move this thread to the very back (macOS: QOS_CLASS_BACKGROUND, efficiency cores; Windows: background mode and
-/// EcoQoS; Linux: nice 10 and idle disk priority).
-pub fn background_priority() {
-    set_priority(Priority::Background);
-}
-
-/// Priority classes of the app's threads (macOS: quality of service).
-/// - `UserInitiated`: what the user is waiting for (opening, rendering, zooming, export on request).
-/// - `Utility`: work for the near future that the user may soon need (preloading the neighbour, visible tiles).
-/// - `Background`: work nobody waits for (offline copies, large previews, faces, checks). Only this class keeps a
-///   thread on the efficiency cores and throttles its disk and network access; `Utility` still runs on the
-///   performance cores.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Priority {
-    UserInitiated,
-    Utility,
-    Background,
-}
-
-/// Tests only ([`background_as_utility`]): how many tests ask for `Background` to be set as `Utility` (several tests
-/// of one process may lift and lower it independently).
-static BACKGROUND_AS_UTILITY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Tests only: from now on [`set_priority`] sets `Utility` where `Background` is asked for (`false`: as usual again);
-/// threads take it on their next [`set_priority`], the workers of [`background_pool`] at once. Background threads
-/// stay on the efficiency cores, and the system's own background work (malware scan of fresh builds, Spotlight)
-/// can take those few cores for minutes: the threads then get no processor time at all, although nothing waits
-/// for anything (seen on a machine with two efficiency cores: a background thread got 0.02 s of computing in 11 s,
-/// a utility thread at the same moment 9.2 s). A lock-up test that measures processor time would take that for a
-/// lock-up, and a test with background work does not finish while the computer is busy with builds.
-/// Counted: every `true` needs its `false`; the pool stays lifted while any test still asks for it.
-pub fn background_as_utility(on: bool) {
-    use std::sync::atomic::Ordering::SeqCst;
-    if on {
-        BACKGROUND_AS_UTILITY.fetch_add(1, SeqCst);
-    } else {
-        let _ = BACKGROUND_AS_UTILITY.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1));
-    }
-    background_pool().broadcast(|_| background_priority());
-}
-
-/// Set the priority of the calling thread (it may be raised or lowered again later).
-pub fn set_priority(p: Priority) {
-    let p = if p == Priority::Background && BACKGROUND_AS_UTILITY.load(std::sync::atomic::Ordering::Relaxed) > 0 { Priority::Utility } else { p };
-    #[cfg(target_os = "macos")]
-    {
-        extern "C" {
-            fn pthread_set_qos_class_self_np(qos: u32, rel: i32) -> i32;
-        }
-        let qos = match p {
-            Priority::UserInitiated => 0x19,
-            Priority::Utility => 0x11,
-            Priority::Background => 0x09,
-        };
-        // SAFETY: affects only the own thread
-        unsafe {
-            pthread_set_qos_class_self_np(qos, 0);
-        }
-    }
-    #[cfg(windows)]
-    windows_priority(p);
-    #[cfg(target_os = "linux")]
-    linux_priority(p);
-}
-
-/// Windows (decision E11, 1.9.0): thread priority; `Background` additionally enters the background mode of the thread
-/// (`THREAD_MODE_BACKGROUND_BEGIN`: low disk and memory priority, the counterpart of the macOS background QoS) and
-/// asks for EcoQoS (power throttling: efficiency cores / low clock where the system has them). Leaving `Background`
-/// ends both again.
-#[cfg(windows)]
-fn windows_priority(p: Priority) {
-    use std::cell::Cell;
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, SetThreadInformation, SetThreadPriority, ThreadPowerThrottling, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END, THREAD_POWER_THROTTLING_CURRENT_VERSION,
-        THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
-    };
-    thread_local! {
-        static IN_BACKGROUND: Cell<bool> = const { Cell::new(false) };
-    }
-    let background = p == Priority::Background;
-    if IN_BACKGROUND.with(Cell::get) == background && background {
-        return;
-    }
-    // SAFETY: pseudo handle of the own thread; the state struct lives during the call
-    unsafe {
-        let me = GetCurrentThread();
-        if IN_BACKGROUND.with(Cell::get) && !background {
-            SetThreadPriority(me, THREAD_MODE_BACKGROUND_END);
-        }
-        let state = THREAD_POWER_THROTTLING_STATE {
-            Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
-            ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
-            StateMask: if background { THREAD_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
-        };
-        SetThreadInformation(me, ThreadPowerThrottling, &state as *const _ as *const core::ffi::c_void, std::mem::size_of::<THREAD_POWER_THROTTLING_STATE>() as u32);
-        if background {
-            // also sets the lowest scheduling priority
-            SetThreadPriority(me, THREAD_MODE_BACKGROUND_BEGIN);
-        } else {
-            SetThreadPriority(me, if p == Priority::Utility { THREAD_PRIORITY_BELOW_NORMAL } else { THREAD_PRIORITY_NORMAL });
-        }
-    }
-    IN_BACKGROUND.with(|c| c.set(background));
-}
-
-/// Linux (decision E11, 1.9.0): nice value of the thread (`setpriority` with the thread id: 0 / 5 / 10) and its disk
-/// priority (`ioprio_set`: best effort / best effort low / idle). Without the right to raise priorities
-/// (`RLIMIT_NICE`) a thread lowered once stays lowered; that only errs on the quiet side.
-#[cfg(target_os = "linux")]
-fn linux_priority(p: Priority) {
-    const IOPRIO_CLASS_SHIFT: i32 = 13;
-    const IOPRIO_CLASS_BE: i32 = 2;
-    const IOPRIO_CLASS_IDLE: i32 = 3;
-    const IOPRIO_WHO_PROCESS: i32 = 1;
-    let (nice, io) = match p {
-        Priority::UserInitiated => (0, (IOPRIO_CLASS_BE << IOPRIO_CLASS_SHIFT) | 4),
-        Priority::Utility => (5, (IOPRIO_CLASS_BE << IOPRIO_CLASS_SHIFT) | 6),
-        Priority::Background => (10, IOPRIO_CLASS_IDLE << IOPRIO_CLASS_SHIFT),
-    };
-    // SAFETY: plain system calls on the own thread id
-    unsafe {
-        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
-        libc::setpriority(libc::PRIO_PROCESS, tid, nice);
-        libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, tid as libc::c_int, io);
-    }
-}
-
-/// Number of efficiency cores (macOS on Apple silicon; 0 where there are none or it is unknown).
-pub fn efficiency_cores() -> usize {
-    #[cfg(target_os = "macos")]
-    {
-        let mut n: libc::c_int = 0;
-        let mut len = std::mem::size_of::<libc::c_int>();
-        // SAFETY: name is a C string, output buffer has the given length
-        let r = unsafe { libc::sysctlbyname(c"hw.perflevel1.logicalcpu".as_ptr(), &mut n as *mut _ as *mut libc::c_void, &mut len, std::ptr::null_mut(), 0) };
-        if r == 0 && n > 0 {
-            return n as usize;
-        }
-    }
-    0
-}
-
-/// Threads of the shared background pool: as many as there are efficiency cores (2–4), otherwise 2. Background work
-/// runs there with [`Priority::Background`], so more threads would only wait for the same few cores.
-pub fn background_threads() -> usize {
-    efficiency_cores().clamp(2, 4)
-}
-
-/// Threads for the work the user is waiting for (global compute pool of the app): one per physical core. Measured: two
-/// fewer (leaving the efficiency cores to the background pool) made paging through RAWs noticeably slower (the next
-/// image was preloaded less often in time). The two pools do not compete: background work pauses while the user works
-/// (`jobs::wait_for_foreground` in the app) and runs with the lowest priority, which the scheduler gives way at once.
-///
-/// Hyper-threads do not count: the computing is SIMD-heavy and gains little from a second thread on the same core,
-/// but twice the threads keep every core busy and the fan loud (Intel and most Windows computers). On Apple silicon
-/// physical and logical cores are the same. Never more than the system lets this process use.
-pub fn foreground_threads() -> usize {
-    threads_for(info::physical_cores(), std::thread::available_parallelism().map(|n| n.get()).ok())
-}
-
-/// [`foreground_threads`] from the physical cores and the logical ones the process may use (pure, for tests).
-pub fn threads_for(physical: Option<usize>, logical: Option<usize>) -> usize {
-    let n = match (physical, logical) {
-        (Some(p), Some(l)) => p.min(l),
-        (Some(p), None) => p,
-        (None, Some(l)) => l,
-        (None, None) => 4,
-    };
-    n.max(2)
-}
-
-/// Processor time (user + system, seconds) this process has used so far; for measurements and lock-up checks.
-pub fn cpu_seconds() -> Option<f64> {
-    #[cfg(unix)]
-    {
-        let mut u: libc::rusage = unsafe { std::mem::zeroed() };
-        let r = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
-        let t = |v: libc::timeval| v.tv_sec as f64 + v.tv_usec as f64 / 1e6;
-        (r == 0).then(|| t(u.ru_utime) + t(u.ru_stime))
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::FILETIME;
-        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
-        let (mut created, mut exited, mut kernel, mut user): (FILETIME, FILETIME, FILETIME, FILETIME) = Default::default();
-        // SAFETY: pseudo handle of the own process, four output values
-        let ok = unsafe { GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user) } != 0;
-        // 100-ns units
-        let v = |f: FILETIME| (((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64) as f64 / 1e7;
-        ok.then(|| v(kernel) + v(user))
-    }
-    #[cfg(not(any(unix, windows)))]
-    None
-}
+pub use pools::platform::cpu_seconds;
 
 /// Bytes this process has written to disk so far (macOS: as the system counts them for its "disk writes" reports);
 /// for measurements. `None` elsewhere.
@@ -471,40 +327,6 @@ pub fn disk_bytes_written() -> Option<u64> {
     }
     #[cfg(not(target_os = "macos"))]
     None
-}
-
-/// The one shared pool for work nobody waits for (offline copies, large previews after an edit, face search,
-/// previews during a move): [`background_threads`] threads with [`Priority::Background`] – on macOS they stay on
-/// the efficiency cores, so they neither slow down the work in front nor spin up the fans.
-///
-/// Hand work to it with [`background_run`], not with `install` directly.
-pub fn background_pool() -> &'static rayon::ThreadPool {
-    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
-    POOL.get_or_init(|| {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(background_threads())
-            .thread_name(|i| format!("hintergrund-{i}"))
-            .start_handler(|_| {
-                pools::mark(pools::Pool::Background);
-                background_priority();
-            })
-            .build()
-            .expect("background thread pool")
-    })
-}
-
-/// Run `f` in the background pool – one piece of work at a time ([`pools::Turn`]).
-///
-/// Several threads handing work to the small pool at once let its workers, while waiting for the parallel parts of
-/// one photo, pick up the next photo on top of it: the photos then ran nested on the two efficiency cores, each one
-/// holding its memory, and the first one finished only after all stacked ones (seen with offline copies of Quattro
-/// files: 8 copies in 305 s at 58 s of processor time, once not within 10 minutes). Callers from outside the pool
-/// (plain threads, workers of other pools) wait here for their turn; a worker of the pool runs `f` at once.
-pub fn background_run<R: Send>(f: impl FnOnce() -> R + Send) -> R {
-    static TURN: pools::Turn = pools::Turn::new(pools::Pool::Background);
-    static LISTED: std::sync::Once = std::sync::Once::new();
-    LISTED.call_once(|| pools::register(TURN.gate()));
-    TURN.run(background_pool(), f)
 }
 
 /// When the operating system last started, in seconds since 1970 (`None` if unknown). Tells a restart of the whole
@@ -525,7 +347,7 @@ pub fn boot_time() -> Option<u64> {
         // milliseconds since the start, sleep and hibernation included (a "shut down" with fast startup keeps counting,
         // a restart after a blue screen starts at zero)
         let up = unsafe { GetTickCount64() } / 1000;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+        let now = sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
         now.checked_sub(up)
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -577,7 +399,7 @@ mod tests {
     /// The start of the system lies in the past (and after 2000); the shutdown time of Windows converts from FILETIME.
     #[test]
     fn boot_time_and_filetime() {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let now = sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
         if cfg!(any(unix, windows)) {
             let b = boot_time().expect("boot time");
             assert!(b > 946_684_800 && b <= now, "{b}");
@@ -586,38 +408,6 @@ mod tests {
         // 2026-11-25 00:00:00 UTC
         assert_eq!(filetime_to_unix(116_444_736_000_000_000 + 1_795_564_800 * 10_000_000), Some(1_795_564_800));
         assert_eq!(filetime_to_unix(5), None);
-    }
-
-    /// Tests lift the background pool to utility and back; its workers follow at once.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn background_pool_can_run_as_utility_for_tests() {
-        extern "C" {
-            fn qos_class_self() -> u32;
-        }
-        // SAFETY: reads the calling thread's class
-        let qos = || background_pool().broadcast(|_| unsafe { qos_class_self() });
-        assert!(qos().iter().all(|&q| q == 0x09), "background");
-        background_as_utility(true);
-        let lifted = qos();
-        background_as_utility(false);
-        assert!(lifted.iter().all(|&q| q == 0x11), "utility while lifted: {lifted:x?}");
-        assert!(qos().iter().all(|&q| q == 0x09), "background again");
-    }
-
-    #[test]
-    fn threads_follow_physical_cores() {
-        // Intel with hyper-threading: 4 cores, 8 logical → 4
-        assert_eq!(threads_for(Some(4), Some(8)), 4);
-        // Apple silicon: physical = logical
-        assert_eq!(threads_for(Some(10), Some(10)), 10);
-        // the process may use fewer (container, affinity) → those
-        assert_eq!(threads_for(Some(8), Some(3)), 3);
-        // unknown physical cores: the logical ones as before
-        assert_eq!(threads_for(None, Some(6)), 6);
-        assert_eq!(threads_for(None, None), 4);
-        assert_eq!(threads_for(Some(1), Some(1)), 2);
-        assert!(foreground_threads() >= 2);
     }
 
     #[test]
@@ -653,45 +443,3 @@ mod tests {
     }
 }
 
-/// Memory pressure of the system (macOS: `kern.memorystatus_vm_pressure_level`; other systems: always `Normal`).
-/// Test hook `GRAINEO_FAKE_PRESSURE=warn|critical` (only with `GRAINEO_DATA_DIR`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Pressure {
-    Normal,
-    Warn,
-    Critical,
-}
-
-pub fn memory_pressure() -> Pressure {
-    if std::env::var_os("GRAINEO_DATA_DIR").is_some() {
-        match std::env::var("GRAINEO_FAKE_PRESSURE").as_deref() {
-            Ok("warn") => return Pressure::Warn,
-            Ok("critical") => return Pressure::Critical,
-            _ => {}
-        }
-    }
-    memory_pressure_system()
-}
-
-#[cfg(target_os = "macos")]
-fn memory_pressure_system() -> Pressure {
-    let mut level: libc::c_int = 0;
-    let mut size = std::mem::size_of::<libc::c_int>();
-    // SAFETY: valid name, output into an int of the stated size
-    let rc = unsafe {
-        libc::sysctlbyname(c"kern.memorystatus_vm_pressure_level".as_ptr(), (&mut level as *mut libc::c_int).cast(), &mut size, std::ptr::null_mut(), 0)
-    };
-    if rc != 0 {
-        return Pressure::Normal;
-    }
-    match level {
-        2 => Pressure::Warn,
-        4 => Pressure::Critical,
-        _ => Pressure::Normal,
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn memory_pressure_system() -> Pressure {
-    Pressure::Normal
-}

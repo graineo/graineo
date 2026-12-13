@@ -22,92 +22,64 @@ fn e(x: rusqlite::Error) -> String {
 /// `file.status` of a merged photo without a file on disk.
 pub const STATUS_VIRTUAL: i64 = 3;
 
-/// One source photo of a merge, as it was when the merge was created.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Source {
-    pub file: i64,
-    /// absolute path at creation time (the file id is authoritative; the path is the fallback when it is gone)
-    pub path: String,
-    pub size: Option<i64>,
-    pub mtime: Option<i64>,
+pub use photo_meta::merge::{Recipe, Source};
+
+/// Current paths of the sources (where the library has them now), in source order. A source whose library row is
+/// gone or holds another photo by now ([`source_row`]) keeps the path it had.
+pub fn source_paths(r: &Recipe, c: &Connection) -> Vec<PathBuf> {
+    r.sources.iter().map(|s| source_row(s, c).map_or_else(|| PathBuf::from(&s.path), |r| r.0)).collect()
 }
 
-/// Recipe of a merged photo.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Recipe {
-    pub file: i64,
-    pub kind: String,
-    pub sources: Vec<Source>,
-    /// JSON of the merge settings (`hdr::Settings`)
-    pub settings: String,
-    pub algo: u32,
-    pub state: String,
-    pub created: i64,
+/// Key of the computed result: changes when a source file, the settings or the algorithm change. It starts with
+/// [`key_prefix`] of the merged file, so every merged photo has cache files of its own: two merges of the same
+/// frames never share (and never remove) each other's result, and the files of one photo can be listed.
+pub fn cache_key(r: &Recipe, c: &Connection) -> String {
+    cache_key_for(r, c, &r.settings)
 }
 
-impl Recipe {
-    /// Current paths of the sources (where the library has them now), in source order. A source whose library row is
-    /// gone or holds another photo by now ([`Source::row`]) keeps the path it had.
-    pub fn source_paths(&self, c: &Connection) -> Vec<PathBuf> {
-        self.sources.iter().map(|s| s.row(c).map_or_else(|| PathBuf::from(&s.path), |r| r.0)).collect()
-    }
-
-    /// Key of the computed result: changes when a source file, the settings or the algorithm change. It starts with
-    /// [`key_prefix`] of the merged file, so every merged photo has cache files of its own: two merges of the same
-    /// frames never share (and never remove) each other's result, and the files of one photo can be listed.
-    pub fn cache_key(&self, c: &Connection) -> String {
-        self.cache_key_for(c, &self.settings)
-    }
-
-    /// [`Self::cache_key`] for other settings of the same sources (the merge without its areas, an area hidden for a
-    /// comparison).
-    pub fn cache_key_for(&self, c: &Connection, settings: &str) -> String {
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        let mut eat = |b: &[u8]| {
-            for x in b {
-                h ^= *x as u64;
-                h = h.wrapping_mul(0x0000_0100_0000_01b3);
-            }
-        };
-        eat(self.kind.as_bytes());
-        eat(pixel_settings(settings).as_bytes());
-        eat(&self.algo.to_le_bytes());
-        for s in &self.sources {
-            // size and modification time as stored now (a changed source changes the key)
-            let (size, mtime) = s.row(c).map_or((s.size, s.mtime), |r| (r.1, r.2));
-            eat(&s.file.to_le_bytes());
-            eat(&size.unwrap_or(-1).to_le_bytes());
-            eat(&mtime.unwrap_or(-1).to_le_bytes());
+/// [`cache_key`] for other settings of the same sources (the merge without its areas, an area hidden for a
+/// comparison).
+pub fn cache_key_for(r: &Recipe, c: &Connection, settings: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |b: &[u8]| {
+        for x in b {
+            h ^= *x as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
         }
-        format!("{}{h:016x}", key_prefix(self.file))
+    };
+    eat(r.kind.as_bytes());
+    eat(pixel_settings(settings).as_bytes());
+    eat(&r.algo.to_le_bytes());
+    for s in &r.sources {
+        // size and modification time as stored now (a changed source changes the key)
+        let (size, mtime) = source_row(s, c).map_or((s.size, s.mtime), |r| (r.1, r.2));
+        eat(&s.file.to_le_bytes());
+        eat(&size.unwrap_or(-1).to_le_bytes());
+        eat(&mtime.unwrap_or(-1).to_le_bytes());
     }
+    format!("{}{h:016x}", key_prefix(r.file))
 }
 
-/// Start of every cache key of the merged file `file` (see [`Recipe::cache_key`]).
-pub fn key_prefix(file: i64) -> String {
-    format!("f{file}-")
-}
+pub use photo_meta::merge::{has_merge_name, key_prefix};
 
-impl Source {
-    /// The library row of this source as it is now: path, size, modification time. `None` when the row is gone or
-    /// belongs to another photo by now (file ids are given again after the row with the highest id was deleted): the
-    /// row counts only while its name is the stored one, or size and modification time both are (a renamed or moved
-    /// source keeps those, a source changed in place keeps its name).
-    pub fn row(&self, c: &Connection) -> Option<(PathBuf, Option<i64>, Option<i64>)> {
-        let (path, name, size, mtime): (String, String, Option<i64>, Option<i64>) = c
-            .query_row(
-                "SELECT s.path || o.path || d.name, d.name, d.size, d.mtime FROM file d JOIN folder o ON o.id = d.folder JOIN root_folder s ON s.id = o.root WHERE d.id = ?1",
-                [self.file],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()
-            .ok()
-            .flatten()?;
-        let stored = Path::new(&self.path).file_name().map(|n| crate::nfc(&n.to_string_lossy()));
-        let same_name = stored.is_some_and(|n| n.to_lowercase() == crate::nfc(&name).to_lowercase());
-        let same_data = size.is_some() && mtime.is_some() && size == self.size && mtime == self.mtime;
-        (same_name || same_data).then(|| (PathBuf::from(path), size, mtime))
-    }
+/// The library row of the source `s` as it is now: path, size, modification time. `None` when the row is gone or
+/// belongs to another photo by now (file ids are given again after the row with the highest id was deleted): the
+/// row counts only while its name is the stored one, or size and modification time both are (a renamed or moved
+/// source keeps those, a source changed in place keeps its name).
+pub fn source_row(s: &Source, c: &Connection) -> Option<(PathBuf, Option<i64>, Option<i64>)> {
+    let (path, name, size, mtime): (String, String, Option<i64>, Option<i64>) = c
+        .query_row(
+            "SELECT s.path || o.path || d.name, d.name, d.size, d.mtime FROM file d JOIN folder o ON o.id = d.folder JOIN root_folder s ON s.id = o.root WHERE d.id = ?1",
+            [s.file],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .ok()
+        .flatten()?;
+    let stored = Path::new(&s.path).file_name().map(|n| crate::nfc(&n.to_string_lossy()));
+    let same_name = stored.is_some_and(|n| n.to_lowercase() == crate::nfc(&name).to_lowercase());
+    let same_data = size.is_some() && mtime.is_some() && size == s.size && mtime == s.mtime;
+    (same_name || same_data).then(|| (PathBuf::from(path), size, mtime))
 }
 
 /// Keys of the merge settings that do not change the pixels (the automatic tone of a linear merge only sets develop
@@ -160,8 +132,8 @@ pub fn recipe_for_path(path: &Path) -> Option<(Recipe, Vec<PathBuf>, String)> {
     crate::store::with_conn(|c| {
         let (file, _) = crate::store::locate_in(c, path)?;
         let r = recipe(c, file)?;
-        let paths = r.source_paths(c);
-        let key = r.cache_key(c);
+        let paths = source_paths(&r, c);
+        let key = cache_key(&r, c);
         Some((r, paths, key))
     })
 }
@@ -170,7 +142,7 @@ pub fn recipe_for_path(path: &Path) -> Option<(Recipe, Vec<PathBuf>, String)> {
 pub fn recipe_of_file(file: i64) -> Option<(Recipe, Vec<PathBuf>)> {
     crate::store::with_conn(|c| {
         let r = recipe(c, file)?;
-        let paths = r.source_paths(c);
+        let paths = source_paths(&r, c);
         Some((r, paths))
     })
 }
@@ -180,7 +152,7 @@ pub fn recipe_of_file(file: i64) -> Option<(Recipe, Vec<PathBuf>)> {
 pub fn keys_for(file: i64, settings: &[&str]) -> Option<Vec<String>> {
     crate::store::with_conn(|c| {
         let r = recipe(c, file)?;
-        Some(settings.iter().map(|s| r.cache_key_for(c, s)).collect())
+        Some(settings.iter().map(|s| cache_key_for(&r, c, s)).collect())
     })
 }
 
@@ -190,18 +162,10 @@ pub fn all_virtual() -> Option<Vec<(i64, Vec<PathBuf>)>> {
     crate::store::with_conn(|c| {
         let mut st = c.prepare("SELECT file FROM merge WHERE state = 'virtual' ORDER BY file").ok()?;
         let files: Vec<i64> = st.query_map([], |r| r.get(0)).ok()?.collect::<rusqlite::Result<_>>().ok()?;
-        Some(files.into_iter().map(|f| (f, recipe(c, f).map(|r| r.source_paths(c)).unwrap_or_default())).collect())
+        Some(files.into_iter().map(|f| (f, recipe(c, f).map(|r| source_paths(&r, c)).unwrap_or_default())).collect())
     })
 }
 
-/// Can `path` be the path of a merged photo by its name (`<stem>-HDR.dng`, `<stem>-HDR-<n>.dng`, as [`create`] names
-/// them)? Asked before the library is, so opening an ordinary photo never looks into it.
-pub fn has_merge_name(path: &Path) -> bool {
-    let dng = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dng"));
-    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    let numbered = stem.rsplit_once("-HDR-").is_some_and(|(head, n)| !head.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    dng && (stem.strip_suffix("-HDR").is_some_and(|head| !head.is_empty()) || numbered)
-}
 
 /// Is `path` the path a merged photo without a file is addressed by (thread's read connection)? Nothing may be
 /// written there: a real file at that path would be taken for the merged photo.
@@ -358,7 +322,7 @@ pub fn set_settings(db: &Db, file: i64, settings: &str) -> R<String> {
         return Err("kein zusammengefügtes Foto".into());
     }
     db.conn.execute("UPDATE merge SET settings = ?2 WHERE file = ?1", params![file, settings]).map_err(e)?;
-    recipe(&db.conn, file).map(|r| r.cache_key(&db.conn)).ok_or_else(|| "Rezept fehlt".to_string())
+    recipe(&db.conn, file).map(|r| cache_key(&r, &db.conn)).ok_or_else(|| "Rezept fehlt".to_string())
 }
 
 /// Change the sources and settings of a merged photo together (a frame taken in or left out; the indices in the
@@ -375,7 +339,7 @@ pub fn set_sources(db: &Db, file: i64, sources: &[i64], settings: &str) -> R<Str
     for &f in sources {
         // a source kept keeps its record – while its row still is that photo ([`Source::row`]: a file id may belong
         // to another photo by now); a new one is taken as it is now
-        if let Some(s) = old.sources.iter().find(|s| s.file == f && s.row(&db.conn).is_some()) {
+        if let Some(s) = old.sources.iter().find(|s| s.file == f && source_row(s, &db.conn).is_some()) {
             src.push(s.clone());
             continue;
         }
@@ -386,7 +350,7 @@ pub fn set_sources(db: &Db, file: i64, sources: &[i64], settings: &str) -> R<Str
     db.conn
         .execute("UPDATE merge SET sources = ?2, settings = ?3 WHERE file = ?1", params![file, serde_json::to_string(&src).map_err(|x| x.to_string())?, settings])
         .map_err(e)?;
-    recipe(&db.conn, file).map(|r| r.cache_key(&db.conn)).ok_or_else(|| "Rezept fehlt".to_string())
+    recipe(&db.conn, file).map(|r| cache_key(&r, &db.conn)).ok_or_else(|| "Rezept fehlt".to_string())
 }
 
 /// Remove a merged photo again (undo of [`create`]): its file row with image, edits and recipe. Only virtual files.
@@ -495,7 +459,7 @@ pub fn using_source(c: &Connection, file: i64) -> Vec<i64> {
     let Ok(mut st) = c.prepare_cached("SELECT file, sources FROM merge ORDER BY file") else { return Vec::new() };
     let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) else { return Vec::new() };
     let rows: Vec<(i64, String)> = rows.flatten().collect();
-    rows.into_iter().filter(|(_, json)| serde_json::from_str::<Vec<Source>>(json).is_ok_and(|v| v.iter().any(|s| s.file == file && s.row(c).is_some()))).map(|(f, _)| f).collect()
+    rows.into_iter().filter(|(_, json)| serde_json::from_str::<Vec<Source>>(json).is_ok_and(|v| v.iter().any(|s| s.file == file && source_row(s, c).is_some()))).map(|(f, _)| f).collect()
 }
 
 /// Number of merged photos that have at least one of `files` as a source.
@@ -505,7 +469,7 @@ pub fn count_using(c: &Connection, files: &[i64]) -> usize {
     let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) else { return 0 };
     let rows: Vec<(i64, String)> = rows.flatten().collect();
     rows.into_iter()
-        .filter(|(f, json)| !want.contains(f) && serde_json::from_str::<Vec<Source>>(json).is_ok_and(|v| v.iter().any(|s| want.contains(&s.file) && s.row(c).is_some())))
+        .filter(|(f, json)| !want.contains(f) && serde_json::from_str::<Vec<Source>>(json).is_ok_and(|v| v.iter().any(|s| want.contains(&s.file) && source_row(s, c).is_some())))
         .count()
 }
 
@@ -665,7 +629,7 @@ pub fn copy_from(src: &Connection, db: &Db) -> R<Copied> {
         // every source by the path the previous library has for it now
         let mut new_sources = Vec::with_capacity(sources.len());
         for s in &sources {
-            let path = s.row(src).map_or_else(|| s.path.clone(), |r| r.0.to_string_lossy().to_string());
+            let path = source_row(s, src).map_or_else(|| s.path.clone(), |r| r.0.to_string_lossy().to_string());
             let Some(id) = locate(&tx, &path) else { break };
             let (size, mtime): (Option<i64>, Option<i64>) = tx.query_row("SELECT size, mtime FROM file WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?;
             new_sources.push(Source { file: id, path: crate::nfc(&path), size, mtime });
@@ -712,7 +676,7 @@ pub fn made_from(c: &Connection, files: &[i64]) -> Vec<i64> {
     rows.into_iter()
         .filter(|(_, json)| {
             let sources = serde_json::from_str::<Vec<Source>>(json).unwrap_or_default();
-            if sources.iter().any(|s| s.row(c).is_none()) {
+            if sources.iter().any(|s| source_row(s, c).is_none()) {
                 return false;
             }
             let mut got: Vec<i64> = sources.into_iter().map(|s| s.file).collect();
@@ -769,7 +733,7 @@ mod tests {
     }
 
     fn rand_seed() -> i64 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos() as i64
+        sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos() as i64
     }
 
     /// B6 of the third audit: an ordinary photo that comes into the library after a merged photo was removed never
@@ -873,11 +837,11 @@ mod tests {
         assert_eq!(shown_name("IMG_2.dng", 0), "IMG_2.dng");
         let r = recipe(&db.conn, c.file).unwrap();
         assert_eq!(r.sources.iter().map(|s| s.file).collect::<Vec<_>>(), vec![1, 2, 3]);
-        assert_eq!(r.source_paths(&db.conn)[0], PathBuf::from("/fotos/reihe/IMG_1.CR2"));
+        assert_eq!(source_paths(&r, &db.conn)[0], PathBuf::from("/fotos/reihe/IMG_1.CR2"));
         // the key changes with a source and with the settings
-        let k = r.cache_key(&db.conn);
+        let k = cache_key(&r, &db.conn);
         db.conn.execute("UPDATE file SET mtime = 99 WHERE id = 2", []).unwrap();
-        assert_ne!(k, r.cache_key(&db.conn));
+        assert_ne!(k, cache_key(&r, &db.conn));
         // a second merge of the same reference gets its own name
         let c2 = create(&db, "hdr", &[1, 2], 1, "{}", 1).unwrap();
         let n2: String = db.conn.query_row("SELECT name FROM file WHERE id = ?1", [c2.file], |r| r.get(0)).unwrap();
@@ -920,7 +884,7 @@ mod tests {
     fn new_settings_give_a_new_key() {
         let (db, dir) = library();
         let c = create(&db, "hdr", &[1, 2, 3], 1, r#"{"reference":1}"#, 2).unwrap();
-        let k1 = recipe(&db.conn, c.file).unwrap().cache_key(&db.conn);
+        let k1 = cache_key(&recipe(&db.conn, c.file).unwrap(), &db.conn);
         let k2 = set_settings(&db, c.file, r#"{"reference":1,"paint":[{"frame":0,"radius":0.03,"points":[[0.5,0.5]]}]}"#).unwrap();
         assert_ne!(k1, k2);
         assert_eq!(recipe(&db.conn, c.file).unwrap().settings.contains("paint"), true);
@@ -938,21 +902,21 @@ mod tests {
         let old = r#"{"reference":1,"align":true,"ghost":"standard"}"#;
         let c = create(&db, "hdr", &[1, 2, 3], 1, old, 2).unwrap();
         let r = recipe(&db.conn, c.file).unwrap();
-        let k_old = r.cache_key(&db.conn);
-        assert_eq!(k_old, r.cache_key_for(&db.conn, old));
+        let k_old = cache_key(&r, &db.conn);
+        assert_eq!(k_old, cache_key_for(&r, &db.conn, old));
         let a = r#"{"reference":1,"align":true,"ghost":"standard","auto_tone":{"strength":0.5}}"#;
         let b = r#"{"reference":1,"align":true,"ghost":"standard","auto_tone":{"strength":0.8,"applied":[0.1,-0.3,0.2,0.0,0.0]}}"#;
-        assert_eq!(r.cache_key_for(&db.conn, a), r.cache_key_for(&db.conn, b));
+        assert_eq!(cache_key_for(&r, &db.conn, a), cache_key_for(&r, &db.conn, b));
         // the automatic tone coming into a recipe for the first time keeps the key (the result stays in the cache)
-        assert_eq!(k_old, r.cache_key_for(&db.conn, a), "without and with the automatic tone");
+        assert_eq!(k_old, cache_key_for(&r, &db.conn, a), "without and with the automatic tone");
         // the order of the keys and white space do not matter
-        assert_eq!(k_old, r.cache_key_for(&db.conn, r#"{ "ghost": "standard", "align": true, "reference": 1 }"#));
-        assert_ne!(k_old, r.cache_key_for(&db.conn, r#"{"reference":1,"align":true,"ghost":"fine"}"#));
+        assert_eq!(k_old, cache_key_for(&r, &db.conn, r#"{ "ghost": "standard", "align": true, "reference": 1 }"#));
+        assert_ne!(k_old, cache_key_for(&r, &db.conn, r#"{"reference":1,"align":true,"ghost":"fine"}"#));
         let k_new = set_settings(&db, c.file, a).unwrap();
         assert_eq!(k_new, set_settings(&db, c.file, b).unwrap(), "a new strength computes nothing again");
         let f1 = r#"{"reference":1,"output":"fusion"}"#;
         let f2 = r#"{"reference":1,"output":"fusion","fusion_strength":0.7}"#;
-        assert_ne!(r.cache_key_for(&db.conn, f1), r.cache_key_for(&db.conn, f2), "the fusion strength changes the pixels");
+        assert_ne!(cache_key_for(&r, &db.conn, f1), cache_key_for(&r, &db.conn, f2), "the fusion strength changes the pixels");
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -960,14 +924,14 @@ mod tests {
     fn sources_change_together_with_the_settings() {
         let (db, dir) = library();
         let c = create(&db, "hdr", &[1, 2], 1, r#"{"reference":1}"#, 2).unwrap();
-        let k1 = recipe(&db.conn, c.file).unwrap().cache_key(&db.conn);
+        let k1 = cache_key(&recipe(&db.conn, c.file).unwrap(), &db.conn);
         let k2 = set_sources(&db, c.file, &[1, 2, 3], r#"{"reference":1}"#).unwrap();
         assert_ne!(k1, k2, "another frame gives another result");
         let r = recipe(&db.conn, c.file).unwrap();
         assert_eq!(r.sources.iter().map(|s| s.file).collect::<Vec<_>>(), vec![1, 2, 3]);
         assert_eq!(r.sources[2].path, "/fotos/reihe/IMG_3.CR2");
         // the key of other settings of the same sources (merge without areas) differs from the shown one
-        assert_ne!(r.cache_key_for(&db.conn, "{}"), r.cache_key(&db.conn));
+        assert_ne!(cache_key_for(&r, &db.conn, "{}"), cache_key(&r, &db.conn));
         assert!(set_sources(&db, c.file, &[1], "{}").is_err(), "at least two");
         assert!(set_sources(&db, 1, &[1, 2], "{}").is_err(), "an ordinary photo has no recipe");
         std::fs::remove_dir_all(dir).ok();
@@ -1007,7 +971,7 @@ mod tests {
         let (db, dir) = library();
         let a = create(&db, "hdr", &[1, 2, 3], 1, r#"{"reference":1}"#, 2).unwrap();
         let b = create(&db, "hdr", &[1, 2, 3], 1, r#"{"reference":1}"#, 2).unwrap();
-        let (ka, kb) = (recipe(&db.conn, a.file).unwrap().cache_key(&db.conn), recipe(&db.conn, b.file).unwrap().cache_key(&db.conn));
+        let (ka, kb) = (cache_key(&recipe(&db.conn, a.file).unwrap(), &db.conn), cache_key(&recipe(&db.conn, b.file).unwrap(), &db.conn));
         assert_ne!(ka, kb);
         assert!(ka.starts_with(&key_prefix(a.file)) && kb.starts_with(&key_prefix(b.file)), "{ka} {kb}");
         assert_eq!(ka.len(), key_prefix(a.file).len() + 16);
@@ -1021,8 +985,8 @@ mod tests {
     fn a_reused_file_id_is_not_the_source() {
         let (db, dir) = library();
         let c = create(&db, "hdr", &[1, 2, 3], 1, "{}", 2).unwrap();
-        let paths = |db: &Db| recipe(&db.conn, c.file).unwrap().source_paths(&db.conn);
-        let key = |db: &Db| recipe(&db.conn, c.file).unwrap().cache_key(&db.conn);
+        let paths = |db: &Db| source_paths(&recipe(&db.conn, c.file).unwrap(), &db.conn);
+        let key = |db: &Db| cache_key(&recipe(&db.conn, c.file).unwrap(), &db.conn);
         let k0 = key(&db);
         // renamed in the library: same data, other name – still the source, at its new path
         db.conn.execute("UPDATE file SET name = 'Abend_3.CR2' WHERE id = 3", []).unwrap();
@@ -1037,7 +1001,7 @@ mod tests {
         db.conn.execute("DELETE FROM file WHERE id = 3", []).unwrap();
         db.conn.execute("INSERT INTO file(id, folder, name, format, size, mtime) VALUES(3, 1, 'Katze.JPG', 'JPG', 7, 8)", []).unwrap();
         assert_eq!(paths(&db)[2], PathBuf::from("/fotos/reihe/IMG_3.CR2"), "the stored path, not the other photo");
-        assert_eq!(recipe(&db.conn, c.file).unwrap().sources[2].row(&db.conn), None);
+        assert_eq!(source_row(&recipe(&db.conn, c.file).unwrap().sources[2], &db.conn), None);
         // … and the other photo is no frame of that merge: not "made from these", not "used by a merge", and a change
         // of the frames that names the id takes the photo as it is now, not the record of the deleted one
         assert!(made_from(&db.conn, &[1, 2, 3]).is_empty(), "the photo with the reused id is not a frame of the merge");
@@ -1137,14 +1101,14 @@ mod tests {
         tx.commit().unwrap();
         let r = recipe(&db.conn, c.file).unwrap();
         assert_eq!(r.sources.iter().map(|s| s.file).collect::<Vec<_>>(), vec![21, 22, 23]);
-        assert_eq!(r.source_paths(&db.conn), vec![PathBuf::from("/fotos/ziel/IMG_1.CR2"), PathBuf::from("/fotos/ziel/IMG_2.CR2"), PathBuf::from("/fotos/ziel/IMG_3.CR2")]);
+        assert_eq!(source_paths(&r, &db.conn), vec![PathBuf::from("/fotos/ziel/IMG_1.CR2"), PathBuf::from("/fotos/ziel/IMG_2.CR2"), PathBuf::from("/fotos/ziel/IMG_3.CR2")]);
         assert_eq!(r.sources[0].path, "/fotos/ziel/IMG_1.CR2");
         assert_eq!(file_path(&db.conn, c.file), Some(PathBuf::from("/fotos/ziel/IMG_2-HDR.dng")));
         // moved rows that keep their id and get another name: the record follows, the row still counts
         db.conn.execute("UPDATE file SET name = 'IMG_2 (2).CR2', size = 500, mtime = 600 WHERE id = 22", []).unwrap();
-        assert_eq!(recipe(&db.conn, c.file).unwrap().sources[1].row(&db.conn), None, "other name and other data: not taken for the source");
+        assert_eq!(source_row(&recipe(&db.conn, c.file).unwrap().sources[1], &db.conn), None, "other name and other data: not taken for the source");
         assert_eq!(refresh_sources(&db.conn, &[22]).unwrap(), 1);
-        assert_eq!(recipe(&db.conn, c.file).unwrap().source_paths(&db.conn)[1], PathBuf::from("/fotos/ziel/IMG_2 (2).CR2"));
+        assert_eq!(source_paths(&recipe(&db.conn, c.file).unwrap(), &db.conn)[1], PathBuf::from("/fotos/ziel/IMG_2 (2).CR2"));
         std::fs::remove_dir_all(dir).ok();
     }
 

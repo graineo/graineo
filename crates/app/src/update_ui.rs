@@ -65,18 +65,18 @@ fn start(ctx: &egui::Context) {
         return;
     }
     for p in update::leftovers() {
-        match trash::delete(&p) {
-            Ok(()) => crate::log(&format!("update: removed {}", p.display())),
-            Err(e) => crate::log(&format!("update: {} not removed: {e}", p.display())),
+        match crate::system::trash::delete(&p) {
+            Ok(()) => engine::log(&format!("update: removed {}", p.display())),
+            Err(e) => engine::log(&format!("update: {} not removed: {e}", p.display())),
         }
     }
     match update::outcome(&update::current_version(), &dispose) {
         update::Outcome::Started(v) => {
-            crate::log(&format!("update: {v} started, confirming in {} s", update::CONFIRM_AFTER));
+            engine::log(&format!("update: {v} started, confirming in {} s", update::CONFIRM_AFTER));
             CONFIRM.store(true, Ordering::SeqCst);
         }
         update::Outcome::RolledBack(v) => {
-            crate::log(&format!("update: {v} did not start, previous version restored"));
+            engine::log(&format!("update: {v} did not start, previous version restored"));
             set(Phase::Failed { text: crate::trf!("graineo {v} ließ sich nicht starten. Die bisherige Version wurde wiederhergestellt; {v} wird nicht mehr automatisch angeboten.", v = v), page: true });
             return;
         }
@@ -89,13 +89,13 @@ fn start(ctx: &egui::Context) {
 
 /// Where a replaced app goes: the trash (never deleted for good); test runs keep it in their data folder.
 fn dispose(p: &std::path::Path) -> Result<(), String> {
-    if let Some(d) = crate::env::var_os("GRAINEO_DATA_DIR") {
+    if let Some(d) = engine::env::var_os("GRAINEO_DATA_DIR") {
         let dir = std::path::PathBuf::from(d).join("updates/trash");
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        return std::fs::rename(p, dir.join(format!("{n}-{}", p.file_name().unwrap_or_default().to_string_lossy()))).map_err(|e| e.to_string());
+        sysdirs::vfs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let n = sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        return sysdirs::vfs::rename(p, dir.join(format!("{n}-{}", p.file_name().unwrap_or_default().to_string_lossy()))).map_err(|e| e.to_string());
     }
-    trash::delete(p).map_err(|e| e.to_string())
+    crate::system::trash::delete(p).map_err(|e| e.to_string())
 }
 
 /// After an installation: once this version has run for a moment, confirm its start (the relaunch
@@ -110,9 +110,9 @@ fn confirm(ctx: &egui::Context) {
     }
     CONFIRM.store(false, Ordering::SeqCst);
     let ctx = ctx.clone();
-    std::thread::spawn(move || {
+    sysdirs::thread::spawn(move || {
         if let Some(v) = update::confirm_start(&update::current_version(), &dispose) {
-            crate::log(&format!("update: {v} confirmed, previous app to the trash"));
+            engine::log(&format!("update: {v} confirmed, previous app to the trash"));
             STATE.lock().unwrap_or_else(|e| e.into_inner()).toast = Some(crate::trf!("graineo {v} ist installiert.", v = v));
             ctx.request_repaint();
         }
@@ -135,6 +135,9 @@ const NOTICE_DELAY: f64 = 0.3;
 
 /// "Nach Updates suchen …" in the menu: [`check_now`] with the feedback window ([`Notice`]).
 pub fn check_from_menu(ctx: &egui::Context) {
+    if cfg!(target_family = "wasm") {
+        return;
+    }
     let phase = STATE.lock().unwrap_or_else(|e| e.into_inner()).phase.clone();
     match phase {
         // the card already shows the update or its installation
@@ -169,7 +172,7 @@ fn notice(ctx: &egui::Context) {
         if std::env::var_os("GRAINEO_DATA_DIR").is_none() {
             return;
         }
-        let Ok(v) = crate::env::var("GRAINEO_UPDATE_NOTICE") else { return };
+        let Ok(v) = engine::env::var("GRAINEO_UPDATE_NOTICE") else { return };
         let n = match v.trim() {
             "check" => return check_from_menu(ctx),
             "searching" => Notice::Searching { since: f64::NEG_INFINITY },
@@ -211,7 +214,7 @@ fn notice(ctx: &egui::Context) {
                 crate::tr("graineo ist aktuell"),
                 320.0,
                 |ui| crate::dialog::text(ui, &crate::trf!("Version {v} ist die neueste.", v = v)),
-                crate::dialog::Buttons { cancel: "", primary: Some((crate::tr("OK"), crate::dialog::Style::Normal, true)) },
+                crate::dialog::Buttons { cancel: "", primary: Some((crate::tr("OK"), crate::dialog::Style::Normal, true)), enter: crate::dialog::Enter::Auto },
             );
             if a != crate::dialog::Answer::Open {
                 close();
@@ -227,7 +230,7 @@ fn notice(ctx: &egui::Context) {
                     crate::dialog::text(ui, &reason);
                     crate::dialog::hint(ui, &detail);
                 },
-                crate::dialog::Buttons { cancel: "", primary: Some((crate::tr("OK"), crate::dialog::Style::Normal, true)) },
+                crate::dialog::Buttons { cancel: "", primary: Some((crate::tr("OK"), crate::dialog::Style::Normal, true)), enter: crate::dialog::Enter::Auto },
                 Some(crate::tr("Erneut versuchen")),
             );
             if again {
@@ -278,9 +281,13 @@ fn when(t: i64) -> String {
 }
 
 fn spawn_check(ctx: &egui::Context, manual: bool) {
+    // the web version is updated by the page itself (menu entry and settings row are hidden there)
+    if cfg!(target_family = "wasm") {
+        return;
+    }
     set(Phase::Checking);
     let ctx = ctx.clone();
-    std::thread::spawn(move || {
+    sysdirs::thread::spawn(move || {
         let r = update::check();
         let now = ctx.input(|i| i.time);
         let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -298,7 +305,7 @@ fn spawn_check(ctx: &egui::Context, manual: bool) {
         let manual = manual || waiting;
         match r {
             Ok(Check::Available(m)) => {
-                crate::log(&format!("update: {} available", m.version));
+                engine::log(&format!("update: {} available", m.version));
                 let skipped = update::skipped_version().as_deref() == Some(m.version.as_str());
                 if skipped && !manual {
                     st.phase = Phase::Idle;
@@ -306,14 +313,14 @@ fn spawn_check(ctx: &egui::Context, manual: bool) {
                     st.hidden = false;
                     st.line.clear();
                     let manual = update::self_update_problem().map(|e| {
-                        crate::log(&format!("update: no automatic installation here: {e}"));
+                        engine::log(&format!("update: no automatic installation here: {e}"));
                         reason(&e)
                     });
                     st.phase = Phase::Available { m, since: now, manual };
                 }
             }
             Ok(Check::UpToDate { current, latest }) => {
-                crate::log(&format!("update: up to date ({current}, latest {latest})"));
+                engine::log(&format!("update: up to date ({current}, latest {latest})"));
                 st.line = crate::trf!("graineo {v} ist aktuell.", v = current);
                 if manual && !waiting {
                     st.toast = Some(st.line.clone());
@@ -322,7 +329,7 @@ fn spawn_check(ctx: &egui::Context, manual: bool) {
             }
             Err(e) => {
                 // automatic checks fail silently (log only)
-                crate::log(&format!("update check failed: {e}"));
+                engine::log(&format!("update check failed: {e}"));
                 st.line = crate::trf!("Update-Prüfung fehlgeschlagen: {e}", e = e);
                 if manual && !waiting {
                     st.toast = Some(st.line.clone());
@@ -339,26 +346,26 @@ fn install(ctx: &egui::Context, m: Manifest) {
     CANCEL.store(false, Ordering::SeqCst);
     set(Phase::Downloading { m: m.clone(), done: 0, total: 0 });
     let ctx = ctx.clone();
-    std::thread::spawn(move || {
+    sysdirs::thread::spawn(move || {
         let result = run_install(&ctx, &m);
         match result {
             Ok(done) => {
-                crate::log(&format!("update: installed {}, restarting {}; previous kept at {:?}; warnings {:?}", m.version, done.relaunch.display(), done.previous, done.warnings));
+                engine::log(&format!("update: installed {}, restarting {}; previous kept at {:?}; warnings {:?}", m.version, done.relaunch.display(), done.previous, done.warnings));
                 match update::relaunch(&done) {
                     Ok(()) => set(Phase::Restarting),
                     Err(e) => set(Phase::Failed { text: crate::trf!("Installiert; bitte graineo neu starten ({e}).", e = e), page: false }),
                 }
             }
             Err(e @ (InstallError::NotWritable(_) | InstallError::NotInstalled)) => {
-                crate::log(&format!("update: {e}"));
+                engine::log(&format!("update: {e}"));
                 set(Phase::Failed { text: reason(&e), page: true });
             }
             Err(InstallError::NotMoved) => {
-                crate::log("update: app runs from a disk image or a translocated copy");
+                engine::log("update: app runs from a disk image or a translocated copy");
                 set(Phase::Failed { text: crate::tr("graineo läuft noch aus dem Disk-Image oder aus dem Download-Ordner. Beende graineo, zieh die App in den Ordner „Programme“ und starte sie von dort; dann klappt das Update.").to_string(), page: false });
             }
             Err(InstallError::NoSpace { need, free }) => {
-                crate::log(&format!("update: not enough space ({need} needed, {free} free)"));
+                engine::log(&format!("update: not enough space ({need} needed, {free} free)"));
                 let text = if need > 0 {
                     crate::trf!("Nicht genug freier Speicher: nötig sind {a}, frei sind {b}. Die bisherige Version bleibt.", a = crate::dialog::size(need), b = crate::dialog::size(free))
                 } else {
@@ -367,14 +374,14 @@ fn install(ctx: &egui::Context, m: Manifest) {
                 set(Phase::Failed { text, page: false });
             }
             Err(InstallError::Blocked) => {
-                crate::log("update: macOS refused to change the app (App Management)");
+                engine::log("update: macOS refused to change the app (App Management)");
                 set(Phase::Failed { text: crate::tr("macOS hat das Ersetzen der App verhindert. Erlaube graineo unter Systemeinstellungen → Datenschutz & Sicherheit → App-Verwaltung und versuche es erneut, oder ersetze die App von Hand.").to_string(), page: true });
             }
             Err(InstallError::Busy) => {
                 set(Phase::Failed { text: crate::tr("Ein anderes graineo-Fenster installiert gerade ein Update.").to_string(), page: false });
             }
             Err(InstallError::Failed(e)) => {
-                crate::log(&format!("update: failed: {e}"));
+                engine::log(&format!("update: failed: {e}"));
                 let text = if e == "cancelled" { crate::tr("Update abgebrochen.").to_string() } else { crate::trf!("Update fehlgeschlagen: {e}. Die bisherige Version bleibt.", e = friendly(&e)) };
                 set(Phase::Failed { text, page: e != "cancelled" });
             }
@@ -428,7 +435,7 @@ fn run_install(ctx: &egui::Context, m: &Manifest) -> Result<update::Installed, I
         update::check_space(&dir, size.saturating_mul(update::UNPACKED_FACTOR))?;
     }
     let downloads = update::downloads_dir();
-    let _ = std::fs::create_dir_all(&downloads);
+    let _ = sysdirs::vfs::create_dir_all(&downloads);
     update::check_space(&downloads, size)?;
     let progress = |done: u64, total: u64| {
         set(Phase::Downloading { m: m.clone(), done, total });
@@ -440,26 +447,26 @@ fn run_install(ctx: &egui::Context, m: &Manifest) -> Result<update::Installed, I
     #[cfg(target_os = "macos")]
     {
         let team = update::required_team(&bundle);
-        crate::log(&format!("update: required signing team: {}", team.as_deref().unwrap_or("none (ad hoc)")));
+        engine::log(&format!("update: required signing team: {}", team.as_deref().unwrap_or("none (ad hoc)")));
         update::install_macos(&zip, &bundle, &m.version, &update::current_version(), team.as_deref()).inspect_err(|_| {
-            let _ = std::fs::remove_file(&zip); // own download
+            let _ = sysdirs::vfs::remove_file(&zip); // own download
         })
     }
     #[cfg(target_os = "linux")]
     {
         // menu entry and icon of install.sh; test runs with their own data folder leave the real ones alone, except
         // with GRAINEO_UPDATE_TEST_DESKTOP=1 and a test server (throwaway test account, e.g. a container)
-        let test_desktop = crate::env::var("GRAINEO_UPDATE_TEST_DESKTOP").is_ok_and(|v| v == "1") && update::source_url().1;
-        let data = if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && !test_desktop { None } else { sysdirs::app_data_dir() };
+        let test_desktop = engine::env::var("GRAINEO_UPDATE_TEST_DESKTOP").is_ok_and(|v| v == "1") && update::source_url().1;
+        let data = if engine::env::var_os("GRAINEO_DATA_DIR").is_some() && !test_desktop { None } else { sysdirs::app_data_dir() };
         update::install_linux(&zip, &dir, key, &m.version, &update::current_version(), data.as_deref()).inspect_err(|_| {
-            let _ = std::fs::remove_file(&zip); // own download
+            let _ = sysdirs::vfs::remove_file(&zip); // own download
         })
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let exe = std::env::current_exe().map_err(|_| InstallError::NotInstalled)?;
         update::install_windows(&zip, &exe).inspect_err(|_| {
-            let _ = std::fs::remove_file(&zip);
+            let _ = sysdirs::vfs::remove_file(&zip);
         })
     }
 }
@@ -503,10 +510,10 @@ pub fn frame(ctx: &egui::Context, bottom: f32) -> Option<String> {
     }
     // Test hook: install without a click
     if let Phase::Available { m, since, manual: None } = &phase {
-        if let (Ok(v), true) = (crate::env::var("GRAINEO_UPDATE_AUTOINSTALL"), update::source_url().1) {
+        if let (Ok(v), true) = (engine::env::var("GRAINEO_UPDATE_AUTOINSTALL"), update::source_url().1) {
             let delay = v.trim().parse::<f64>().unwrap_or(0.0);
             if ctx.input(|i| i.time) - since >= delay {
-                crate::log("update: test hook GRAINEO_UPDATE_AUTOINSTALL");
+                engine::log("update: test hook GRAINEO_UPDATE_AUTOINSTALL");
                 install(ctx, m.clone());
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_millis(200));

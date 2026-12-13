@@ -7,7 +7,7 @@ pub mod format;
 mod keys;
 pub mod locale;
 mod ui;
-pub use ui::{audit_image, de, german_or, search_forms, DeComma, fill, fill_de, fill_names, plural, spell_modifiers, tr, tr_every, tr_msg};
+pub use ui::{audit_image, de, german_or, search_forms, DeComma, fill, fill_de, fill_names, pc_modifier_names, plural, spell_modifiers, tr, tr_every, tr_msg};
 use fluent_bundle::{concurrent::FluentBundle, FluentArgs, FluentResource};
 pub use keys::Text;
 pub use locale::{generation, language, Choice};
@@ -158,8 +158,8 @@ fn diagnose(message: &str) {
     }
 }
 fn pseudo_enabled() -> bool {
-    crate::env::var_os("GRAINEO_DATA_DIR").is_some()
-        && crate::env::var("GRAINEO_I18N_PSEUDO").as_deref() == Ok("1")
+    engine::env::var_os("GRAINEO_DATA_DIR").is_some()
+        && engine::env::var("GRAINEO_I18N_PSEUDO").as_deref() == Ok("1")
 }
 fn pseudo_text(text: &str) -> Cow<'_, str> {
     // Fluent applies this only to literal text, not file names or other argument values.

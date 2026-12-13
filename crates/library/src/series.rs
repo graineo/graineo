@@ -941,7 +941,7 @@ pub fn regroup_with_progress(db: &Db, force: bool, cancel: &dyn Fn() -> bool, pr
 /// them, a bracket fell apart into pieces (QA 1.5.0-test.5: garden 2 + 2 + 2, sunset 4 + 3 for two minutes after an
 /// import). `None`: group every day as it is (the caller gave up waiting).
 pub fn regroup_ready(db: &Db, force: bool, cancel: &dyn Fn() -> bool, progress: &dyn Fn(usize, usize), waiting: Option<&HashSet<i64>>) -> R<Stats> {
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let conn = &db.conn;
     let days = load_days(conn)?;
     let mut stats = Stats { days: days.len(), ..Stats::default() };
@@ -1757,7 +1757,7 @@ mod tests {
         // 20 000 intervalometer frames 1 s apart: once a stack overflow (one link split off per recursion level)
         let items: Vec<Item> = (1..=20_000).map(|i| it(i, i)).collect();
         let run = move || {
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let g = group(&items, &no_sim, &HashSet::new());
             (g, t.elapsed())
         };

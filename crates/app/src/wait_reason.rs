@@ -8,7 +8,8 @@
 //! (`work_step`), in this order; last the dwell of the operating mode (`work_step::waiting`).
 
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use eframe::egui;
 
@@ -172,7 +173,7 @@ fn memory_critical() -> bool {
     match *last {
         Some((t, v)) if t.elapsed() < Duration::from_secs(2) => v,
         _ => {
-            let v = library::platform::memory_pressure() == library::platform::Pressure::Critical;
+            let v = pools::platform::memory_pressure() == pools::platform::Pressure::Critical;
             *last = Some((Instant::now(), v));
             v
         }
@@ -191,7 +192,7 @@ static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
 /// Test hook (only with `GRAINEO_DATA_DIR`): `GRAINEO_WAIT_LINE=0` shows the line at once instead of after 2 s.
 fn show_after() -> Duration {
     // by default the spinner itself appears only after a long wait (`work_step::show_after`): the line with it
-    if crate::env::var_os("GRAINEO_DATA_DIR").is_some() && crate::env::var("GRAINEO_WAIT_LINE").is_ok_and(|v| v == "0") || crate::work_step::indicator() == crate::work_step::Indicator::Long {
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var("GRAINEO_WAIT_LINE").is_ok_and(|v| v == "0") || crate::work_step::indicator() == crate::work_step::Indicator::Long {
         Duration::ZERO
     } else {
         SHOW_AFTER
@@ -238,8 +239,12 @@ pub fn line(ui: &egui::Ui, spinner: egui::Rect) {
         return;
     };
     let font = egui::FontId::proportional(lr::UI_SIZE - 1.0);
-    let galley = ctx.fonts_mut(|f| f.layout_no_wrap(reason.line(), font, lr::TEXT()));
     let pad = egui::vec2(8.0, 4.0);
+    // never past the photo's area (a narrow centre, a large UI size): shortened with "…", the tooltip says it all
+    let room = (ui.clip_rect().right() - spinner.right() - lr::GAP - 2.0 * pad.x - 4.0).max(40.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(reason.line(), font, lr::TEXT());
+    job.wrap = egui::text::TextWrapping { max_width: room, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    let galley = ctx.fonts_mut(|f| f.layout_job(job));
     let size = galley.size() + 2.0 * pad;
     let rect = egui::Rect::from_min_size(egui::pos2(spinner.right() + lr::GAP, spinner.center().y - size.y / 2.0), size);
     let p = ui.painter();

@@ -15,7 +15,8 @@ use lensprof::own::RevisionAction;
 use lensprof::{exchange, OwnProfile};
 
 use crate::dialog::{self, Answer, Buttons};
-use crate::lens_assign::{self, Choice, Identity};
+use crate::lens_assign::{self, Choice};
+use engine::lens_identity::Identity;
 use crate::lr;
 
 const EXPORT: &str = "objektive-export";
@@ -58,7 +59,7 @@ thread_local! {
 pub fn open(ctx: &egui::Context) {
     let (tx, rx) = channel();
     let c = ctx.clone();
-    std::thread::Builder::new()
+    sysdirs::thread::Builder::new()
         .name("objektive-liste".into())
         .spawn(move || {
             let _ = tx.send(library::lens_use::lenses());
@@ -87,7 +88,7 @@ pub fn open(ctx: &egui::Context) {
 /// Test hook: select the first own profile (`GRAINEO_LENSES_SELECT=profile`) or the first lens (`lens`).
 pub fn select_test() {
     Z.with(|z| {
-        if let (Some(r), Ok(w)) = (z.borrow_mut().as_mut(), crate::env::var("GRAINEO_LENSES_SELECT")) {
+        if let (Some(r), Ok(w)) = (z.borrow_mut().as_mut(), engine::env::var("GRAINEO_LENSES_SELECT")) {
             match w.as_str() {
                 "profile" => {
                     if let Some(p) = lensprof::store::list().first() {
@@ -231,7 +232,7 @@ pub fn ui(ctx: &egui::Context) {
                 let (tx, rx) = channel();
                 let (idc, c) = (id.clone(), ctx.clone());
                 r.usage_rx = Some((id.clone(), rx));
-                std::thread::Builder::new()
+                sysdirs::thread::Builder::new()
                     .name("objektive-nutzung".into())
                     .spawn(move || {
                         let _ = tx.send(library::lens_use::photos_using(&idc));
@@ -244,12 +245,16 @@ pub fn ui(ctx: &egui::Context) {
         let mut add = false;
         let mut import = false;
         let frame = crate::lr::window_frame(16.0);
+        // never wider than the window (a large UI size): the list gives way, the buttons move under the title
+        let width = crate::dialog::fit_width(ctx, W);
+        let list_w = LIST_W.min(width * 0.42);
         let modal = egui::Modal::new(egui::Id::unique(("dialog", "objektive"))).frame(frame).backdrop_color(Color32::from_black_alpha(150)).show(ctx, |ui| {
-            ui.set_width(W);
+            ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 6.0;
-            ui.horizontal(|ui| {
+            lr::split_row_auto(ui, 28.0, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(crate::tr("OBJEKTIVE")).font(lr::semibold(15.0)).color(crate::lr::gray(0xee))));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            }, |ui| {
+                {
                     if ui.add(egui::Button::new(crate::tr("Schließen")).min_size(egui::vec2(90.0, 26.0)).corner_radius(0.0).fill(Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0, lr::FIELD_STROKE()))).clicked() {
                         close = true;
                     }
@@ -259,12 +264,12 @@ pub fn ui(ctx: &egui::Context) {
                     if ui.add(egui::Button::new(crate::tr("Importieren …")).min_size(egui::vec2(100.0, 26.0)).corner_radius(0.0).fill(Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0, lr::FIELD_STROKE()))).clicked() {
                         import = true;
                     }
-                });
+                }
             });
             ui.separator();
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
-                ui.allocate_ui_with_layout(egui::vec2(LIST_W, H), egui::Layout::top_down(egui::Align::Min), |ui| list(ui, r));
+                ui.allocate_ui_with_layout(egui::vec2(list_w, H), egui::Layout::top_down(egui::Align::Min), |ui| list(ui, r, list_w));
                 let (line, _) = ui.allocate_exact_size(egui::vec2(1.0, H), egui::Sense::hover());
                 ui.painter().rect_filled(line, 0.0, crate::lr::gray(0x3a));
                 let w = ui.available_width();
@@ -273,7 +278,7 @@ pub fn ui(ctx: &egui::Context) {
             ui.separator();
             // one fixed line for the result of the last action
             let (ok, text) = r.message.clone().unwrap_or((true, String::new()));
-            ui.add_sized([W, 16.0], egui::Label::new(egui::RichText::new(text).small().color(if ok { lr::TEXT_DIM() } else { Color32::from_rgb(0xe0, 0x5c, 0x50) })).truncate());
+            ui.add_sized([width, 16.0], egui::Label::new(egui::RichText::new(text).small().color(if ok { lr::TEXT_DIM() } else { Color32::from_rgb(0xe0, 0x5c, 0x50) })).truncate());
         });
         let top = modal.is_top_modal;
         if top && (modal.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Escape))) && r.ask.is_none() && r.rename.is_none() {
@@ -333,19 +338,19 @@ pub fn ui(ctx: &egui::Context) {
 /// "Profil fehlt" and nothing is rewritten.
 fn trash_profile(id: &str) -> Result<(), String> {
     let path = lensprof::store::path_of(id).ok_or("kein gültiger Profilname")?;
-    trash::delete(&path).map_err(|e| e.to_string())?;
+    crate::system::trash::delete(&path).map_err(|e| e.to_string())?;
     if let Some(h) = lensprof::history::dir(id).filter(|d| d.exists()) {
-        let _ = trash::delete(&h);
+        let _ = crate::system::trash::delete(&h);
     }
     lensprof::store::bump_generation();
     Ok(())
 }
 
-fn list(ui: &mut egui::Ui, r: &mut Room) {
-    lr::edit_field(ui, egui::TextEdit::singleline(&mut r.filter).hint_text(crate::tr("Suchen …")).desired_width(LIST_W));
+fn list(ui: &mut egui::Ui, r: &mut Room, list_w: f32) {
+    lr::edit_field(ui, egui::TextEdit::singleline(&mut r.filter).hint_text(crate::tr("Suchen …")).desired_width(list_w));
     let f = r.filter.trim().to_lowercase();
     egui::ScrollArea::vertical().id_salt("objektive-liste").max_height(H - 30.0).auto_shrink([false, false]).show(ui, |ui| {
-        ui.set_width(LIST_W - 8.0);
+        ui.set_width(list_w - 8.0);
         caption(ui, "Eigene Profile");
         let profiles = lensprof::store::list();
         let shown: Vec<&Arc<OwnProfile>> = profiles.iter().filter(|p| f.is_empty() || p.name.to_lowercase().contains(&f) || p.model.to_lowercase().contains(&f)).collect();

@@ -38,7 +38,7 @@ cp third_party/x3fuse-core/LICENSE "$TMP/graineo/licenses/Apache-2.0-x3fuse-core
 cp third_party/x3fuse-core/NOTICE "$TMP/graineo/licenses/NOTICE-x3fuse-core.txt"
 cp third_party/x3fuse-core/MODIFICATIONS.md "$TMP/graineo/licenses/MODIFICATIONS-x3fuse-core.md"
 cp third_party/egui-wgpu/LICENSE-MIT "$TMP/graineo/licenses/MIT-egui-wgpu.txt"
-cp crates/app/assets/fonts/OFL-*.txt crates/app/assets/fonts/LICENSE-Phosphor.txt "$TMP/graineo/licenses/"
+cp crates/app/assets/fonts/OFL-*.txt crates/app/assets/fonts/LICENSE-*.txt "$TMP/graineo/licenses/"
 # Film simulation: profiles (including the own B&W films), spectral LUTs, filters; develop::film looks for them
 # next to the executable under spektrafilm/
 mkdir -p "$TMP/graineo/spektrafilm"

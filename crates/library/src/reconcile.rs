@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 use rusqlite::params;
 use serde_json::json;
@@ -342,6 +342,8 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
     let mut lr_clean: HashSet<i64> = HashSet::new();
     let t_list = Instant::now();
     let mut paused = std::time::Duration::ZERO;
+    // new photos found so far (the progress of a root folder never listed before, whose size nobody knows yet)
+    let mut found_new = 0usize;
     // the Photos library is synced by `apple_photos::reconcile` (many originals are only in iCloud)
     for s in stems {
         if o.stopped() {
@@ -407,6 +409,8 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
         let known_prefixes: HashSet<&str> = folder.keys().flat_map(|k| k.match_indices('/').map(move |(i, _)| &k[..=i])).collect();
         let lr_held_before = held.len();
         let last = last_scan.remove(&s.id).unwrap_or_default();
+        // never listed before (a folder just added): its size is unknown, the progress says counts instead of a share
+        let first_walk = last.is_empty();
         let mut visited: HashSet<String> = HashSet::new();
         let mut scanned: HashSet<String> = HashSet::new();
         // folders that could not be listed this time (network hiccup, rights): what is below them is unknown, not missing
@@ -427,10 +431,15 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
             if last_count.elapsed().as_millis() >= 250 {
                 last_count = Instant::now();
                 (o.count)(done.min(total), total);
+                // a root folder listed for the first time ("+" on a large tree): no share can be known, so the counts
+                // say that it moves (before, the text stayed on "Abgleich …" for the whole walk)
+                if first_walk {
+                    progress(&format!("Ordner werden gelesen: {} Ordner, {} neue Fotos …", done - done_before, found_new));
+                }
             }
             let abs = root_dir.join(&rel);
             // time of the folder before listing it: a change during the listing makes the next run look again
-            let now_ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as i128);
+            let now_ns = sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as i128);
             let mtime_ns = std::fs::metadata(&abs).ok().and_then(|m| folder_mtime(&m, now_ns));
             let rd = match std::fs::read_dir(&abs) {
                 Ok(rd) => rd,
@@ -596,6 +605,7 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
                     None => {
                         let format = crate::format_from_extension(name).unwrap_or("ANDERE");
                         steps.push(Step::New(Box::new(NewFile { root: s.id, rel: rel.clone(), folder: folder_id, name: name.clone(), format, size, mtime })));
+                        found_new += 1;
                     }
                 }
             }
@@ -668,7 +678,9 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
     progress("Verschobene Dateien suchen …");
     let unsettled = unsettled_new(db);
     let mut candidates = new_files.clone();
-    candidates.extend(unsettled.iter().filter(|u| !new_files.iter().any(|n| n.0 == u.0)).cloned());
+    let ids_new: HashSet<i64> = new_files.iter().map(|n| n.0).collect();
+    candidates.extend(unsettled.iter().filter(|u| !ids_new.contains(&u.0)).cloned());
+    drop(ids_new);
     let relinked_ids = relink(db, &missing_items, &candidates, &mut b).map_err(error)?;
     if stem_only.is_none() && admit.is_empty() {
         let _ = db.set_info(UNSETTLED_KEY, "");
@@ -678,7 +690,15 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
     // (`crate::sidecar_import::run`). Writing sidecars happens in the background writer, if switched on.
     // the orientation of new photos at once from their header (a few KB, as Lightroom does on import): the library
     // shows them upright from the first moment, whatever the order of the upkeep (`crate::header_pass` reads the rest)
-    read_orientation(db, &fresh_ids(&new_files, &relinked_ids));
+    // Only for a batch of ordinary size: on a large tree this read every new file once more before the job could end
+    // (a header each, 0.4 ms per file on an SSD, far more on a hard disk or network drive – minutes without progress
+    // for 176 168 photos), and the header pass of the upkeep reads the same headers right after the job anyway
+    // (it stores the orientation as well). Beyond [`ORIENTATION_NOW`] new files the upkeep does it.
+    let fresh_now = fresh_ids(&new_files, &relinked_ids);
+    if fresh_now.len() <= ORIENTATION_NOW {
+        read_orientation(db, &fresh_now);
+    }
+    drop(fresh_now);
     progress("Begleitdateien neuer Fotos lesen …");
     let mut fresh: Vec<i64> = new_files.iter().map(|(id, _, _)| *id).filter(|id| !relinked_ids.contains(id)).collect();
     // new files of a stopped run whose sidecars were not read yet
@@ -686,7 +706,12 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
         db.conn.query_row("SELECT xmp_read IS NULL FROM file WHERE id=?1", [id], |r| r.get::<_, bool>(0)).unwrap_or(false)
     }).collect();
     fresh.extend(late);
-    for chunk in fresh.chunks(BLOCK) {
+    let mut last_said = Instant::now();
+    for (k, chunk) in fresh.chunks(BLOCK).enumerate() {
+        if last_said.elapsed().as_millis() >= 250 {
+            last_said = Instant::now();
+            progress(&format!("Begleitdateien neuer Fotos lesen … {} von {}", k * BLOCK, fresh.len()));
+        }
         match crate::sidecar_import::import_files(db, chunk) {
             Ok(r) => {
                 b.from_sidecar += r.taken;
@@ -766,6 +791,10 @@ fn unsettled_new(db: &Db) -> Vec<(i64, i64, String)> {
 
 /// Write block: so many changes per transaction that the lock lasts only milliseconds.
 const BLOCK: usize = 500;
+
+/// Most new files of a run whose orientation is read from their header before the run ends (photos of a card or a
+/// folder of ordinary size show upright from the first moment); more are left to the header pass of the upkeep.
+const ORIENTATION_NOW: usize = 2000;
 
 /// Change from the run over the disk; written afterwards in short blocks ([`write_steps`]).
 enum Step {
@@ -1209,7 +1238,7 @@ mod tests {
 
     /// Folder with 2 photos on top and subfolders `Sub1` (2 photos), `Sub1/Deep` (1) and `Sub2/Empty/Inner` (1).
     fn tree(name: &str) -> (PathBuf, Db, PathBuf) {
-        let base = std::env::temp_dir().join(format!("graineo-addfolder-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let base = std::env::temp_dir().join(format!("graineo-addfolder-{name}-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let top = base.join("Testbilder");
         std::fs::create_dir_all(&top).unwrap();
         for f in ["A.JPG", "B.JPG"] {
@@ -1364,7 +1393,7 @@ mod tests {
     }
 
     fn h1_setup(name: &str) -> (PathBuf, Db, i64, PathBuf) {
-        let base = std::env::temp_dir().join(format!("graineo-h1-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let base = std::env::temp_dir().join(format!("graineo-h1-{name}-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let photos = base.join("Fotos");
         std::fs::create_dir_all(photos.join("Urlaub")).unwrap();
         std::fs::write(photos.join("Urlaub/A.JPG"), vec![1u8; 70_000]).unwrap();
@@ -1419,7 +1448,7 @@ mod tests {
     #[test]
     fn stopped_sync_saves_and_continues() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        let base = std::env::temp_dir().join(format!("graineo-stop-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let base = std::env::temp_dir().join(format!("graineo-stop-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let photos = base.join("Fotos");
         std::fs::create_dir_all(&photos).unwrap();
         let db = Db::open(&base.join("library.sqlite")).unwrap();
@@ -1431,7 +1460,7 @@ mod tests {
             std::fs::write(d.join("B.JPG"), vec![i as u8; 2000]).unwrap();
         }
         // folder times a little in the past (a folder changed just now is never trusted as unchanged)
-        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let past = sysdirs::clock::now() - std::time::Duration::from_secs(3600);
         for e in std::fs::read_dir(&photos).unwrap().flatten().map(|e| e.path()).chain([photos.clone()]) {
             std::fs::File::open(&e).unwrap().set_modified(past).unwrap();
         }
@@ -1520,7 +1549,7 @@ mod tests {
     /// stands upright by the file's own orientation from the start.
     #[test]
     fn new_photo_gets_orientation_at_once() {
-        let base = std::env::temp_dir().join(format!("graineo-orient-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let base = std::env::temp_dir().join(format!("graineo-orient-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let photos = base.join("Fotos");
         std::fs::create_dir_all(&photos).unwrap();
         jpeg_rotated(&photos.join("HOCH.JPG"));

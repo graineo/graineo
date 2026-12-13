@@ -64,8 +64,8 @@ pub struct Prepared {
 /// chain evaluates their steps ([`counts_with_sliders`]; the middle is the camera's setting). Below that ISO, with the
 /// full chain off and for multi-shot files (X3I) the noise reduction is that of the preparation and the sliders have
 /// no steps to choose from.
-pub fn noise_sliders_adjustable(cal: &Calibration, path: &Path) -> bool {
-    noise_sliders_rule(cal.model, cal.iso_gain * cal.sensor_iso, full_chain_enabled(), x3f::x3i::is_x3i(path))
+pub fn noise_sliders_adjustable(cal: &impl crate::calib::CameraClass, path: &Path) -> bool {
+    noise_sliders_rule(cal.model(), cal.quattro_iso(), full_chain_enabled(), x3f::x3i::is_x3i(path))
 }
 
 /// The rule of [`noise_sliders_adjustable`]: `full_chain` = the full chain is on, `multi_shot` = an X3I file.
@@ -139,7 +139,7 @@ pub fn is_quattro(path: &Path) -> bool {
     let mut head = [0u8; 8];
     // an X3I (SFD bracket of the sd Quattro H) counts through its first frame
     if x3f::x3i::is_x3i(path) {
-        return std::fs::File::open(path)
+        return sysdirs::vfs::File::open(path)
             .and_then(|mut f| {
                 use std::io::Seek;
                 f.seek(std::io::SeekFrom::Start(x3f::x3i::HEADER_LEN))?;
@@ -149,7 +149,7 @@ pub fn is_quattro(path: &Path) -> bool {
             && &head[0..4] == b"FOVb"
             && u32::from_le_bytes([head[4], head[5], head[6], head[7]]) >= 0x4_0000;
     }
-    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok()
+    sysdirs::vfs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok()
         && &head[0..4] == b"FOVb"
         && u32::from_le_bytes([head[4], head[5], head[6], head[7]]) >= 0x4_0000
 }
@@ -164,40 +164,58 @@ pub fn is_prepared(path: &Path) -> bool {
     is_quattro(path) || is_classic(path)
 }
 
-/// [`is_classic`], remembered per path (asked on the UI thread when a photo opens). Only files that could be read
-/// are remembered.
-pub fn is_classic_cached(path: &Path) -> bool {
-    static KNOWN: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
-    if let Some(&(_, c)) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(q, _)| q == path) {
+/// Camera class of a file as the base key needs it: preprocessed via x3fuse-core (Quattro or Classic) and Classic.
+type Class = (bool, bool);
+
+/// Classes known per path: read from the file ([`is_prepared_cached`], [`is_classic_cached`]) or told by whoever
+/// opened the photo ([`remember_class`]). Only files that could be read are remembered (an unreachable file is asked
+/// again later).
+static CLASSES: Mutex<Vec<(PathBuf, Class)>> = Mutex::new(Vec::new());
+
+fn class_cached(path: &Path) -> Class {
+    if let Some(&(_, c)) = CLASSES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(q, _)| q == path) {
         return c;
     }
-    let c = is_classic(path);
+    let classic = is_classic(path);
+    let c = (classic || is_quattro(path), classic);
     if path.is_file() {
-        let mut k = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-        if k.len() >= 256 {
-            k.drain(..128);
-        }
-        k.push((path.to_path_buf(), c));
+        remember(path, c);
     }
     c
 }
 
-/// [`is_prepared`], remembered per path (the base key asks for it often, also on the UI thread). Only files that
-/// could be read are remembered (an unreachable file is asked again later).
+fn remember(path: &Path, c: Class) {
+    let mut k = CLASSES.lock().unwrap_or_else(|e| e.into_inner());
+    k.retain(|(q, _)| q != path);
+    if k.len() >= 256 {
+        k.drain(..128);
+    }
+    k.push((path.to_path_buf(), c));
+}
+
+/// The class of the photo at `path`, known from opening it (`model` of its calibration): the base key
+/// ([`crate::Settings::spp_key`]) then names the right class without reading the file. Needed where the caller cannot
+/// read files itself (the browser's interface module: its file calls are unsupported, every Sigma photo counted as
+/// Merrill there); natively it confirms what reading the file gives.
+pub fn remember_class(path: &Path, model: crate::calib::Model) {
+    remember(path, (model.is_prepared(), model == crate::calib::Model::Classic));
+}
+
+/// Is the class of the file known without reading it now (read before or told by [`remember_class`])? The base key
+/// of a photo whose class is not known names the Merrill class; a base must not start on such a key (the browser's
+/// interface, before the photo opened: its base came under the wrong key and was computed a second time).
+pub fn class_known(path: &Path) -> bool {
+    CLASSES.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(q, _)| q == path)
+}
+
+/// [`is_classic`], remembered per path (asked on the UI thread when a photo opens).
+pub fn is_classic_cached(path: &Path) -> bool {
+    class_cached(path).1
+}
+
+/// [`is_prepared`], remembered per path (the base key asks for it often, also on the UI thread).
 pub fn is_prepared_cached(path: &Path) -> bool {
-    static KNOWN: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
-    if let Some(&(_, p)) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(q, _)| q == path) {
-        return p;
-    }
-    let p = is_prepared(path);
-    if path.is_file() {
-        let mut k = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-        if k.len() >= 256 {
-            k.drain(..128);
-        }
-        k.push((path.to_path_buf(), p));
-    }
-    p
+    class_cached(path).0
 }
 
 /// Is the preprocessing of a file running right now (front, quick or full)? For measurements.
@@ -211,7 +229,7 @@ pub fn forget(path: &Path) {
 }
 
 fn canonical(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    sysdirs::vfs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// State of the own highlight rebuild ([`crate::highlight_rebuild`]) for a photo.
@@ -278,7 +296,7 @@ fn remember_highlights(file: &Path, p: &Prepared) {
 /// next to the disk cache (a base read from the cache runs no preparation). `None` while unknown (never computes or
 /// waits); [`is_preparing`] tells whether it is being computed.
 pub fn highlight_state(path: &Path) -> Option<HighlightState> {
-    let file = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let file = sysdirs::vfs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if let Some(p) = crate::quattro_cache::finished_full(&file) {
         return Some(HighlightState::of(&p));
     }
@@ -484,7 +502,7 @@ fn prepare(path: &Path, kind: crate::quattro_cache::Kind) -> Result<Prepared, St
         Kind::Full(e) => e,
         _ => crate::quattro_hi::gpu::Exec::Processor,
     };
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let file = X3fFile::open(path).map_err(|e| e.to_string())?;
     let camf = file.camf().map_err(|e| e.to_string())?;
     let sd_quattro_h = camf.matrix("CAMERAID").ok().and_then(|m| m.as_f64().first().copied()) == Some(41.0);
@@ -629,7 +647,7 @@ fn prepare(path: &Path, kind: crate::quattro_cache::Kind) -> Result<Prepared, St
     let peaks = replacement.is_some() || top_clip.is_some();
     // own rebuild of a clipped top layer from the valid lower layers (opt-in, `crate::highlight_rebuild`); where it
     // ran, the cells with a clipped top pixel keep their rebuilt colour (no neutral cells)
-    let t_hl = std::time::Instant::now();
+    let t_hl = sysdirs::clock::Instant::now();
     let mut sat_before = sat_before;
     let mut rebuilt_sat = None;
     let rebuilt = (!file.is_classic() && replacement.is_none() && !x3i && crate::highlight_rebuild::enabled_quattro())
@@ -700,7 +718,7 @@ fn prepare(path: &Path, kind: crate::quattro_cache::Kind) -> Result<Prepared, St
     let mut sliders = None;
     let mut full_source: Option<Arc<crate::quattro_hi::Inputs>> = None;
     if stage1 {
-        let t1 = std::time::Instant::now();
+        let t1 = sysdirs::clock::Instant::now();
         let s1 = stage1_params(&camf, &props, sd_quattro_h);
         let capture_iso = (crate::calib::quattro_iso_gain(&camf) * camf.matrix("SensorISO").ok().and_then(|m| m.as_f64().first().copied()).unwrap_or(100.0)) as f32;
         let params = crate::quattro_nr::Params { gains: s1.gains, capture_iso, binned: false, bin: 1, var_scale: if hi { crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_S1_VAR").ok().and_then(|v| v.parse().ok()).unwrap_or(HIGH_STAGE1_VAR) } else { 1.0 }, step: crate::quattro_nr::DEFAULT_STEP, white: s1.white, exec };
@@ -2088,7 +2106,7 @@ fn classic_chain(file: &X3fFile, camf: &x3f::Camf, props: &PropList, cal: &mut C
         drop_chain_only(cal);
         return None;
     }
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let mode = cal.camera_mode.clone();
     // the chain also hands out the high-pass of its detail step (sharpness slider)
     let run = || crate::classic_new::run(file, camf, props, &cal.wb_name, &mode, file.header_rotation().unwrap_or(0) as u32);
@@ -2239,7 +2257,7 @@ pub fn counts_hl(p: &Prepared, mode: Option<&str>, binning: crate::Binning, hl: 
     let pl = &raw.planes;
     let colour_stage = cal.model.is_quattro() && cal.sensor_iso > 0.0 && crate::quattro_hi::developer_switch("GRAINEO_RAWBLEND").map_or(true, |v| v != "0");
     if let Some(grid) = p.grid.as_deref().filter(|g| n <= 1 && colour_stage && g.width * 2 <= w && g.height * 2 <= h) {
-        let t0 = std::time::Instant::now();
+        let t0 = sysdirs::clock::Instant::now();
         let card = Some(CardTop { exec: p.exec, top: &pl[2], black: black[2] });
         let (data, resident) = grid_counts(cal, mode, grid, w, h, hl, card, |i| (pl[2][i] as f32 - black[2]) * g[2]);
         if std::env::var_os("GRAINEO_QUATTRO_LOG").is_some() {
@@ -2394,7 +2412,7 @@ pub fn counts_with_sliders_hl(p: &Prepared, mode: Option<&str>, binning: crate::
 /// (luminance, colour; −1 = off, 2 = middle) and the detail step `detail` (−3 … 3, 0 = middle), converted to the
 /// counts of [`counts`], with the buffer on the card that holds exactly these counts (see [`adopt_resident`]).
 fn full_counts(cal: &Calibration, f: &crate::quattro_hi::Inputs, mode: Option<&str>, nr: (i8, i8), detail: i8, bin: usize) -> (Linear, Option<wgpu::Buffer>) {
-    let t0 = std::time::Instant::now();
+    let t0 = sysdirs::clock::Instant::now();
     let (luma, chroma) = (nr.0.clamp(-1, 4), nr.1.clamp(-1, 4));
     // white balance of the counts in units of the chain, normalised to the middle layer
     let gains: [f32; 3] = std::array::from_fn(|c| ((cal.wb_gain[c] / cal.wb_gain[1]) * f64::from(f.unit[1] / f.unit[c])) as f32);
@@ -2777,9 +2795,9 @@ pub struct GridColour {
 /// Binning factor (neighbouring pixels averaged, processed and output at 1/n of the width and height):
 /// `Auto` as in the camera maker's software = sd Quattro / sd Quattro H from capture ISO 800 / 1600 / 6400 → 2 / 3 / 4,
 /// dp Quattro never; `On` the same steps for the dp Quattro too (own addition); `Off` and other cameras: 1.
-pub fn binning_factor(cal: &Calibration, setting: crate::Binning) -> usize {
+pub fn binning_factor(cal: &impl crate::calib::CameraClass, setting: crate::Binning) -> usize {
     use crate::Binning;
-    let camera = match cal.model {
+    let camera = match cal.model() {
         crate::calib::Model::SdQuattro => setting != Binning::Off,
         crate::calib::Model::DpQuattro => setting == Binning::On,
         _ => false,
@@ -2787,7 +2805,7 @@ pub fn binning_factor(cal: &Calibration, setting: crate::Binning) -> usize {
     if !camera || !binning_enabled() || std::env::var("GRAINEO_BINNING").is_ok_and(|v| v == "0") {
         return 1;
     }
-    binning_for_iso(cal.iso_gain * cal.sensor_iso)
+    binning_for_iso(cal.quattro_iso())
 }
 
 /// Binning factor by capture ISO (thresholds 800 / 1600 / 6400 as in the camera maker's software).
@@ -2814,14 +2832,14 @@ pub fn binning_enabled() -> bool {
 }
 
 /// Binning factor for these settings (see [`binning_factor`]).
-pub fn binning_for(cal: &Calibration, s: &crate::Settings) -> usize {
+pub fn binning_for(cal: &impl crate::calib::CameraClass, s: &crate::Settings) -> usize {
     binning_factor(cal, s.binning)
 }
 
 /// Can this image be binned at all (sd Quattro / sd Quattro H, dp Quattro with `On`)? Whether it takes effect
 /// also depends on the capture ISO ([`binning_iso_factor`]).
-pub fn binning_camera(cal: &Calibration) -> Option<BinningCamera> {
-    match cal.model {
+pub fn binning_camera(cal: &impl crate::calib::CameraClass) -> Option<BinningCamera> {
+    match cal.model() {
         crate::calib::Model::SdQuattro => Some(BinningCamera::Sd),
         crate::calib::Model::DpQuattro => Some(BinningCamera::Dp),
         _ => None,
@@ -2836,8 +2854,8 @@ pub enum BinningCamera {
 }
 
 /// Factor the capture ISO of this image calls for (1 below ISO 800), regardless of the setting.
-pub fn binning_iso_factor(cal: &Calibration) -> usize {
-    binning_for_iso(cal.iso_gain * cal.sensor_iso)
+pub fn binning_iso_factor(cal: &impl crate::calib::CameraClass) -> usize {
+    binning_for_iso(cal.quattro_iso())
 }
 
 /// Raw image binned `n × n` (block mean, rounded; remainder rows/columns dropped) for the own pipeline and the

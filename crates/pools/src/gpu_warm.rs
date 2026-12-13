@@ -17,7 +17,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 /// The kind of photo a path serves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

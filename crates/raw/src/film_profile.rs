@@ -416,12 +416,12 @@ fn adobe_origin(path: &Path) -> bool {
 /// Read the header data of a profile file (only the start and end of the file, the large table stays unread).
 pub fn read_profile(path: &Path) -> Option<FilmProfile> {
     if adobe_origin(path) { return None; }
-    let meta = std::fs::symlink_metadata(path).ok()?;
+    let meta = sysdirs::vfs::symlink_metadata(path).ok()?;
     if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > manager::MAX_FILE {
         return None;
     }
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("cube")) { return cube::profile(path); }
-    let mut f = std::fs::File::open(path).ok()?;
+    let mut f = sysdirs::vfs::File::open(path).ok()?;
     let length = f.metadata().ok()?.len();
     let mut header = vec![0u8; 6000.min(length as usize)];
     f.read_exact(&mut header).ok()?;
@@ -658,7 +658,7 @@ mod tests {
         else {
             return;
         };
-        let t = std::fs::read_to_string(&p.path).unwrap();
+        let t = sysdirs::vfs::read_to_string(&p.path).unwrap();
         let i = t.find(" crs:Table_").unwrap();
         let rest = &t[i + 1..];
         let a = rest.find("=\"").unwrap() + 2;

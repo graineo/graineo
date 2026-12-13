@@ -3,7 +3,7 @@
 use super::{FilmProfile, Look, read_profile};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{self, OpenOptions};
+use sysdirs::vfs::{self as fs, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{
@@ -429,8 +429,8 @@ impl Storage {
     }
 }
 fn now_millis() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    sysdirs::clock::now()
+        .duration_since(sysdirs::clock::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos()
 }
@@ -558,7 +558,7 @@ fn write_atomic(p: &Path, b: &[u8]) -> Result<(), String> {
     safe_folder(parent)?;
     let tmp = parent.join(format!(
         "settings-film-{}-{}.tmp",
-        std::process::id(),
+        sysdirs::process::id(),
         now_millis()
     ));
     let mut out = OpenOptions::new()

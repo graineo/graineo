@@ -58,8 +58,8 @@ pub fn ensure(ctx: &egui::Context, index: usize, path: &Path, s: &Settings) {
     let (path, settings, ctx) = (path.to_path_buf(), Settings { local: None, ..s.clone() }, ctx.clone());
     let failed = path.clone();
     let work = move || {
-        library::platform::set_priority(library::platform::Priority::UserInitiated);
-        let t = std::time::Instant::now();
+        pools::platform::set_priority(pools::platform::Priority::UserInitiated);
+        let t = sysdirs::clock::Instant::now();
         let r = crate::subject_ui::guarded("mask sample", || {
             let (img, captured) = develop::local::capture(SIDE, || crate::large_preview::render_mask_space(&path, &settings));
             img?;
@@ -70,10 +70,10 @@ pub fn ensure(ctx: &egui::Context, index: usize, path: &Path, s: &Settings) {
             e.busy = false;
             match r {
                 Ok(c) => {
-                    crate::log(&format!("mask sample {}: {}×{} in {:.2} s", path.display(), c.width, c.height, t.elapsed().as_secs_f32()));
+                    engine::log(&format!("mask sample {}: {}×{} in {:.2} s", path.display(), c.width, c.height, t.elapsed().as_secs_f32()));
                     e.image = Some(Arc::new(c));
                 }
-                Err(err) => crate::log(&format!("mask sample {}: {err}", path.display())),
+                Err(err) => engine::log(&format!("mask sample {}: {err}", path.display())),
             }
         }
         drop(g);

@@ -12,7 +12,8 @@
 use super::*;
 use library::cache_limit as limit;
 use library::storage_usage::{self as su, Clear, Kind};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 /// One count with what belongs to it.
 #[derive(Clone)]
@@ -51,7 +52,7 @@ pub(super) fn places() -> su::Places {
             v
         })
         .unwrap_or_default();
-    su::Places::standard(develop::diskcache::dir(), rawdev::merged::cache_dir(), crate::apple_photos_ui::cache(), backups)
+    su::Places::standard(develop::diskcache::dir(), rawdev::merged::cache_dir(), library::apple_originals::cache(), backups)
 }
 
 /// Count again soon (after emptying or trimming); the old values stay on screen until then.
@@ -72,7 +73,7 @@ fn test_hook() -> &'static TestHook {
     static HOOK: std::sync::OnceLock<TestHook> = std::sync::OnceLock::new();
     HOOK.get_or_init(|| {
         let mut h = TestHook::default();
-        let Some(spec) = crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_STORAGE_TEST").ok()) else { return h };
+        let Some(spec) = engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var("GRAINEO_STORAGE_TEST").ok()) else { return h };
         for part in spec.split(';') {
             match part.split_once('=') {
                 Some(("delay", v)) => h.delay_ms = v.parse().unwrap_or(0),
@@ -94,11 +95,11 @@ fn snapshot(ui: &egui::Ui) -> Option<Snapshot> {
     let stale = s.as_ref().is_none_or(|s| s.1.elapsed() > Duration::from_secs(20));
     if stale && !COUNTING.swap(true, Ordering::SeqCst) {
         let cache = PREVIEW_CACHE.lock().unwrap().clone();
-        std::thread::spawn(move || {
-            library::platform::background_priority();
+        sysdirs::thread::spawn(move || {
+            pools::platform::background_priority();
             let delay = test_hook().delay_ms;
             if delay > 0 {
-                std::thread::sleep(Duration::from_millis(delay));
+                sysdirs::thread::sleep(Duration::from_millis(delay));
             }
             let usage = su::count(&places(), cache.as_deref());
             let (plan_auto, plan_manual, reaches) = cache.as_deref().map_or((0, 0, true), |c| super::cache_limit_ui::plans(c, &usage));
@@ -159,7 +160,7 @@ fn clear(k: Kind) -> u64 {
             b.saturating_sub(develop::diskcache::stats().0)
         }
         Kind::Merges => rawdev::merged::clear_cache(),
-        Kind::ApplePhotos => su::clear_folder(&crate::apple_photos_ui::cache()),
+        Kind::ApplePhotos => su::clear_folder(&library::apple_originals::cache()),
         _ => 0,
     }
 }
@@ -171,8 +172,8 @@ fn start_clear(k: Kind) {
     }
     *c = Some((k, Instant::now()));
     *ASK.lock().unwrap() = None;
-    std::thread::spawn(move || {
-        library::platform::background_priority();
+    sysdirs::thread::spawn(move || {
+        pools::platform::background_priority();
         let freed = clear(k);
         crate::log(&format!("storage: {} emptied by hand, {freed} bytes", k.spec().id));
         *CLEARED.lock().unwrap() = crate::trf!("{n} geleert: {a} frei geworden", n = crate::tr(k.spec().name), a = gb(freed));
@@ -287,7 +288,7 @@ pub(super) fn overview(ui: &mut egui::Ui) {
     if known.is_none() {
         static LOOKING: AtomicBool = AtomicBool::new(false);
         if !LOOKING.swap(true, Ordering::SeqCst) {
-            std::thread::spawn(|| {
+            sysdirs::thread::spawn(|| {
                 let p = places();
                 *PLACES.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(p);
             });

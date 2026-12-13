@@ -1,5 +1,6 @@
 //! Native noise settings for a full-size color export with neutral noise sliders.
 
+use crate::wasm_fma::denoise::Fma as _;
 use crate::{Error, Result};
 
 // Native noise-parameter setup: ordinary HI fallback tables.
@@ -269,10 +270,10 @@ impl NoiseParams {
         let lo = iso_rows[upper - 1];
         let hi = iso_rows[upper];
         let t = (self.iso - lo[0]) / (hi[0] - lo[0]);
-        let value = |c| f64::from(lo[c]).mul_add(1. - f64::from(t), f64::from(t * hi[c]));
+        let value = |c| f64::from(lo[c]).fma(1. - f64::from(t), f64::from(t * hi[c]));
         self.despeckle = value(1) as f32;
         self.scale = value(2) as f32;
-        self.filter_size = value(3).mul_add(2., 1.) as u32;
+        self.filter_size = value(3).fma(2., 1.) as u32;
         self.noise_scaling = value(4) as f32;
         self.color_dq_scale = value(7) as f32;
         self.mixing = value(9) as f32;
@@ -287,7 +288,7 @@ impl NoiseParams {
         let hi = additional[upper];
         let capture = capture_iso.clamp(additional[0][0], additional.last().unwrap()[0]);
         let t = (capture - lo[0]) / (hi[0] - lo[0]);
-        let value = |c| (1. - t).mul_add(lo[c], t * hi[c]);
+        let value = |c| (1. - t).fma(lo[c], t * hi[c]);
         self.rcps_threshold = value(1);
         self.rcps_map_threshold = value(2);
         // graineo addition: luminance step `il` and colour step `ic` each select a
@@ -337,26 +338,26 @@ impl NoiseParams {
             / f64::from_bits(0xc010a2b23f3bab72);
         // Colour slider: end points "weak" (step 0) and "strong" (step 4), in between
         // linear in quarter steps; the blend `alpha` only on steps 0 and 1.
-        let alpha_low = log_iso.mul_add(0.8 - 0.65, 0.8);
+        let alpha_low = log_iso.fma(0.8 - 0.65, 0.8);
         self.alpha = match ic {
             0 => alpha_low as f32,
             1 => (1. + alpha_low) as f32 / 2.,
             _ => 1.,
         };
-        let locality_high = log_iso.mul_add(0.1, 0.2);
-        let strength_high = log_iso.mul_add(-0.25, 0.7);
-        let strength_low = log_iso.mul_add(f64::from_bits(0x3fb99999999999a0), 0.8);
-        let decay_low = log_iso.mul_add(f64::from_bits(0xbf9eb851eb851ec0), 0.95);
+        let locality_high = log_iso.fma(0.1, 0.2);
+        let strength_high = log_iso.fma(-0.25, 0.7);
+        let strength_low = log_iso.fma(f64::from_bits(0x3fb99999999999a0), 0.8);
+        let decay_low = log_iso.fma(f64::from_bits(0xbf9eb851eb851ec0), 0.95);
         let between = |low: f64, high: f64| match ic {
             0 => low,
             4 => high,
-            _ => (high - low).mul_add([0., 0.25, 0.5, 0.75][ic], low),
+            _ => (high - low).fma([0., 0.25, 0.5, 0.75][ic], low),
         };
         self.locality = between(1., locality_high) as f32;
         self.edge_strength = (between(strength_low, strength_high) as f32).clamp(0., 0.99);
         self.decay = (between(decay_low, 0.95) as f32).clamp(0., 1.);
         let raw_scale = self.scale;
-        self.scale = ((f64::from(raw_scale).mul_add(8., 0.5) as i32) as f32 * 0.125).max(0.375);
+        self.scale = ((f64::from(raw_scale).fma(8., 0.5) as i32) as f32 * 0.125).max(0.375);
         if self.scale == 1. && raw_scale < 0.984375 {
             self.scale = 0.875;
         }
@@ -468,7 +469,7 @@ pub fn estimated_iso(
             numerator = if k < (n & !3) {
                 numerator + ratios[k] * weights[k]
             } else {
-                ratios[k].mul_add(weights[k], numerator)
+                ratios[k].fma(weights[k], numerator)
             };
             denominator += weights[k];
         }

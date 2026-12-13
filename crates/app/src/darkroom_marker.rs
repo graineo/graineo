@@ -12,7 +12,7 @@ use develop::Settings;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect};
 
-use crate::jobs::Job;
+use engine::jobs::Job;
 use crate::App;
 
 /// The first bin starts at −8 stops, each bin is half a stop wide.
@@ -95,7 +95,7 @@ impl App {
             return;
         }
         m.computing = Some(key);
-        self.worker.send(Job::SceneDistribution { index: c.index, previews: c.loaded.previews.clone(), cal: c.loaded.cal.clone(), settings: e.settings.clone(), key });
+        self.worker.send(Job::SceneDistribution { index: c.index, id: c.loaded.previews.doc, settings: e.settings.clone(), key });
     }
 
     /// Shift of the curve by film exposure and push in stops (for the live marker).

@@ -28,6 +28,7 @@ pub const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
 pub const SKY_PROTECT_DEFAULT: f32 = 0.3;
 
 /// Analysis grid: block means of the image in its own units.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Grid {
     w: usize,
     h: usize,
@@ -35,7 +36,7 @@ struct Grid {
 }
 
 /// Global numbers of one white balance (white-normalised units).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Estimate {
     /// haze colour
     pub a: [f32; 3],
@@ -48,7 +49,7 @@ pub struct Estimate {
 }
 
 /// Dehaze analysis of one image (whole image; crops and rescaled versions share it).
-#[derive(Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct HazeField {
     pub width: usize,
     pub height: usize,
@@ -538,16 +539,16 @@ mod bench {
         let (w, h) = (2048, 1365);
         let d: Vec<f32> = (0..w * h * 3).map(|i| ((i * 7919) % 1000) as f32 / 3000.0).collect();
         let f = super::HazeField::analyze(&d, w, h, 1.0);
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let dz = f.at(0.5, 0.3, [1.0; 3]).unwrap();
         eprintln!("estimate {:?}", t.elapsed());
         let mut px: Vec<[f32; 3]> = d.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
         for _ in 0..3 {
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             px.par_iter_mut().enumerate().for_each(|(k, p)| *p = dz.pixel(k, *p));
             eprintln!("pixels {:?}", t.elapsed());
         }
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let mut acc = 0f32;
         for (k, p) in px.iter().enumerate().take(1_000_000) {
             acc += dz.pixel(k, *p)[1];

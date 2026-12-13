@@ -26,7 +26,7 @@ pub fn write(p: &OwnProfile) -> std::io::Result<PathBuf> {
 }
 
 pub fn read(id: &str, version: u32) -> Option<OwnProfile> {
-    let t = std::fs::read_to_string(path(id, version)?).ok()?;
+    let t = sysdirs::vfs::read_to_string(path(id, version)?).ok()?;
     let mut p = OwnProfile::from_json(&t, id).ok()?;
     p.version = version;
     Some(p)
@@ -35,7 +35,7 @@ pub fn read(id: &str, version: u32) -> Option<OwnProfile> {
 /// Versions with a snapshot, ascending.
 pub fn versions(id: &str) -> Vec<u32> {
     let mut v: Vec<u32> = dir(id)
-        .and_then(|d| std::fs::read_dir(d).ok())
+        .and_then(|d| sysdirs::vfs::read_dir(d).ok())
         .map(|rd| rd.flatten().filter_map(|e| e.path().file_stem()?.to_str()?.parse().ok()).collect())
         .unwrap_or_default();
     v.sort_unstable();

@@ -33,6 +33,8 @@ pub fn descriptions(db: &Db, model: TextModel) -> usize {
     let mut n = 0;
     set(Some((model, done, total)));
     loop {
+        // the user's pause of the background work: wait before the next batch
+        crate::upkeep::wait_while_paused(&|| false);
         if description_model() != Some(model) {
             break;
         }
@@ -40,7 +42,7 @@ pub fn descriptions(db: &Db, model: TextModel) -> usize {
         if list.is_empty() {
             break;
         }
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let texts: Vec<&str> = list.iter().map(|(_, s)| s.as_str()).collect();
         let vectors = enc.embed_batch(&texts);
         for ((file, _), v) in list.iter().zip(&vectors) {

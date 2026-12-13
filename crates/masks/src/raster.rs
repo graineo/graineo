@@ -60,7 +60,7 @@ pub enum RasterSource {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         band: Option<DepthBand>,
     },
-    /// a part of the scene found automatically ("sky"); needs document version 4
+    /// a part of the scene found automatically ([`SCENE_PARTS`]: "sky", "vegetation" …); needs document version 4
     Scene { part: String },
 }
 
@@ -165,8 +165,9 @@ pub fn segment_selected(label: u16, classes: &[DepthClass], toggled: &[u16]) -> 
     split_label(label).is_some_and(|(c, id)| classes.contains(&c) != toggled.contains(&id))
 }
 
-/// Parts of a scene that [`RasterSource::Scene`] knows.
-pub const SCENE_PARTS: &[&str] = &["sky"];
+/// Parts of a scene that [`RasterSource::Scene`] knows: the sky (own way) and the scene classes of the optional
+/// module (`library::scene_classes::Group::key`).
+pub const SCENE_PARTS: &[&str] = &["sky", "vegetation", "water", "mountains", "ground_natural", "ground_built", "buildings", "vehicles", "clothing"];
 
 /// Parts of people that the system's face landmarks give (no hair, body skin or clothing: those need a face-parsing
 /// model).

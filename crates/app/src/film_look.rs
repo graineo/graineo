@@ -42,7 +42,7 @@ impl State {
         app_file("profile-browser.json").map_or_else(Self::default, |p| Self::from_file(&p))
     }
     fn from_file(p: &Path) -> Self {
-        match std::fs::read(p) {
+        match sysdirs::vfs::read(p) {
             Ok(b) => serde_json::from_slice::<Self>(&b)
                 .ok()
                 .filter(|s| s.version == 1)
@@ -71,17 +71,17 @@ impl State {
 }
 fn write_atomic(p: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
-    if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+    if sysdirs::vfs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(crate::tr("Auswahlzustand ist eine Verknüpfung").into());
     }
     let parent = p.parent().ok_or(crate::tr("Ordner fehlt"))?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let stamp = sysdirs::clock::now()
+        .duration_since(sysdirs::clock::UNIX_EPOCH)
         .map_err(|e| e.to_string())?
         .as_nanos();
-    let tmp = parent.join(format!("browser-state-{}-{stamp}.tmp", std::process::id()));
+    let tmp = parent.join(format!("browser-state-{}-{stamp}.tmp", sysdirs::process::id()));
     let result = (|| {
-        let mut f = std::fs::OpenOptions::new()
+        let mut f = sysdirs::vfs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&tmp)
@@ -89,10 +89,10 @@ fn write_atomic(p: &Path, bytes: &[u8]) -> Result<(), String> {
         f.write_all(bytes)
             .and_then(|_| f.sync_all())
             .map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, p).map_err(|e| e.to_string())
+        sysdirs::vfs::rename(&tmp, p).map_err(|e| e.to_string())
     })();
     if result.is_err() {
-        let _ = std::fs::remove_file(tmp);
+        let _ = sysdirs::vfs::remove_file(tmp);
     }
     result
 }
@@ -103,13 +103,13 @@ pub fn load_favorites() -> HashSet<String> {
     }
 }
 fn favorites_from(p: &Path, old: &Path) -> HashSet<String> {
-    if let Some(v) = std::fs::read(p)
+    if let Some(v) = sysdirs::vfs::read(p)
         .ok()
         .and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok())
     {
         return v.into_iter().collect();
     }
-    std::fs::read_to_string(old)
+    sysdirs::vfs::read_to_string(old)
         .ok()
         .map(|s| {
             s.lines()
@@ -126,7 +126,7 @@ fn save_favorites(v: &HashSet<String>) -> Result<(), String> {
 }
 fn favorites_to_file(p: &Path, v: &HashSet<String>) -> Result<(), String> {
     if p.exists() {
-        let b = std::fs::read(p).map_err(|e| e.to_string())?;
+        let b = sysdirs::vfs::read(p).map_err(|e| e.to_string())?;
         serde_json::from_slice::<Vec<String>>(&b)
             .map_err(|_| crate::tr("Defekte Favoriten bleiben unangetastet").to_string())?;
     }
@@ -206,7 +206,7 @@ impl Choice {
 }
 
 /// Name of the film or look the settings show (as in the "Selected look" card).
-pub(crate) fn current_look_name(s: &Settings, doc: Option<&rawdev::RawDoc>, camera_mode: &str) -> String {
+pub(crate) fn current_look_name(s: &Settings, doc: Option<&rawdev::RawFacts>, camera_mode: &str) -> String {
     if s.film.is_active() {
         film_card(s).1
     } else {
@@ -249,10 +249,10 @@ fn is_linear_key(key: &str) -> bool {
     key == format!("look:{}", rawdev::learn::LINEAR_LOOK) || key == format!("sigma:{}", develop::settings::LINEAR_MODE)
 }
 /// Tile key of Sigma's black and white (apart from `sigma:<mode>`, the colour modes).
-pub(crate) const SIGMA_MONO_KEY: &str = "sigma-mono";
+use engine::film_tiles::SIGMA_MONO_KEY;
 fn look_groups(
     s: &Settings,
-    doc: Option<&rawdev::RawDoc>,
+    doc: Option<&rawdev::RawFacts>,
     camera_mode: &str,
     modes: &[String],
 ) -> Vec<Group> {
@@ -365,7 +365,7 @@ fn film_card(s: &Settings) -> (String, String, String) {
 }
 fn look_card(
     s: &Settings,
-    doc: Option<&rawdev::RawDoc>,
+    doc: Option<&rawdev::RawFacts>,
     camera_mode: &str,
 ) -> (String, String, String) {
     let mut base = s.clone();
@@ -594,9 +594,8 @@ impl App {
     pub(super) fn profile_row(&mut self, ui: &mut egui::Ui) {
         let Some(c) = &self.current else { return };
         let s = self.entries[c.index].settings.clone();
-        let (foreign, camera_mode) = (c.loaded.previews.foreign.clone(), c.loaded.camera_mode.clone());
         // 1.7 (design): the name of the film or look alone, the row's label says what it is
-        let name = if s.film.is_active() { film_card(&s).1 } else { look_card(&s, foreign.as_deref(), &camera_mode).1 };
+        let name = if s.film.is_active() { film_card(&s).1 } else { look_card(&s, c.loaded.facts.as_ref(), &c.loaded.camera_mode).1 };
         // as high as the other controls of the tray (user, 30.11.2026); the whole row is the click area
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), lr::CONTROL_H), egui::Sense::click());
         let p = ui.painter();
@@ -633,12 +632,7 @@ impl App {
     pub(super) fn profile_amount_ui(&mut self, ui: &mut egui::Ui) {
         let Some(c) = &self.current else { return };
         let s = &mut self.entries[c.index].settings;
-        let raw_look = c
-            .loaded
-            .previews
-            .foreign
-            .as_ref()
-            .is_some_and(|doc| doc.look_name(s).is_some());
+        let raw_look = c.loaded.facts.as_ref().is_some_and(|doc| doc.look_name(s).is_some());
         let adjustable = develop::profile::adjustable_names(s, &c.loaded.camera_mode) || raw_look;
         let mut v = if adjustable { s.profile_amount as f64 * 100. } else { 100. };
         let changed = ui
@@ -692,8 +686,8 @@ impl App {
         };
         let index = c.index;
         let camera_mode = c.loaded.camera_mode.clone();
-        let modes: Vec<String> = c.loaded.cal.modes.iter().map(|m| m.name.clone()).collect();
-        let foreign = c.loaded.previews.foreign.clone();
+        let modes: Vec<String> = c.loaded.cal.modes.clone();
+        let facts = c.loaded.facts.clone();
         let s = self.entries[index].settings.clone();
         ui.add_space(4.);
         let mut state_changed = false;
@@ -702,11 +696,11 @@ impl App {
         let presentation = if film_an {
             film_card(&s)
         } else {
-            look_card(&s, foreign.as_deref(), &camera_mode)
+            look_card(&s, facts.as_ref(), &camera_mode)
         };
         let mut look_settings = s.clone();
         look_settings.film.active = false;
-        let look_ready = foreign.is_none() || rawdev::film_profiles::missing(&look_settings).is_none();
+        let look_ready = facts.is_none() || rawdev::film_profiles::missing(&look_settings).is_none();
         let note = (!film_an && !look_ready).then(|| crate::tr("Nicht verfügbar"));
         self.look_compare.panel_frame = ui.ctx().cumulative_frame_nr();
         // the LUT belongs to the shown look: its symbol sits in the head (locked without an exportable look)
@@ -727,7 +721,7 @@ impl App {
         self.profile_amount_ui(ui);
         // 1.7: the calibration of other cameras (primaries of the profile) below the intensity, collapsed; 1.8: with
         // the colour chart correction, for every photo
-        if crate::raw_app::calibration(ui, &mut self.entries[index].settings, foreign.is_some()) {
+        if crate::raw_app::calibration(ui, &mut self.entries[index].settings, facts.is_some()) {
             self.open_chart_dialog(ui.ctx());
         }
         ui.add_space((12. - spacing).max(0.));
@@ -740,7 +734,7 @@ impl App {
         ui.add_space(10. - 14. - spacing);
         if compare_clicked {
             if self.look_compare.on {
-                crate::log("look comparison: switched off");
+                engine::log("look comparison: switched off");
                 self.end_look_compare();
             } else {
                 self.start_look_compare();
@@ -757,7 +751,7 @@ impl App {
         }
         crate::darkroom::film_data_missing_hint(ui);
         // Order: camera or Sigma, film looks (grid), plain films (collapsed), look packs
-        let mut groups = look_groups(&s, foreign.as_deref(), &camera_mode, &modes);
+        let mut groups = look_groups(&s, facts.as_ref(), &camera_mode, &modes);
         // camera group and camera profiles (DCP) come before the films
         let after_camera = groups.iter().take_while(|g| !g.package).count();
         for (n, g) in film_groups().into_iter().enumerate() {
@@ -839,7 +833,7 @@ impl App {
         }
         // own looks (.cube, look profiles) only apply to RAW photos: a visible way in besides dropping them on the
         // window; the chosen files go through the same question and result as a drop (look_drop.rs)
-        if foreign.is_some() {
+        if facts.is_some() {
             ui.add_space(8.);
             let r = crate::lr::secondary_button(ui, None, "Looks hinzufügen …");
             crate::lr::hover_tip(ui, &r, crate::tr("3D-LUTs (.cube) oder Look-Profile (.xmp) wählen; ziehen aufs Fenster geht auch"));
@@ -853,7 +847,7 @@ impl App {
         }
         match (picking, picked) {
             (true, Some((key, name, choice))) => {
-                crate::log(&format!("look comparison: tile {key} picked/removed"));
+                engine::log(&format!("look comparison: tile {key} picked/removed"));
                 self.toggle_compare_pick(crate::compare_view::Pick { key, name, choice });
             }
             (_, picked) => {
@@ -868,7 +862,7 @@ impl App {
         }
         if !self.look_compare.test_done {
             self.look_compare.test_done = true;
-            if let Some(keys) = crate::env::var("GRAINEO_LOOK_COMPARE").ok().filter(|_| crate::env::var_os("GRAINEO_DATA_DIR").is_some()) {
+            if let Some(keys) = engine::env::var("GRAINEO_LOOK_COMPARE").ok().filter(|_| engine::env::var_os("GRAINEO_DATA_DIR").is_some()) {
                 // test hook: keys of the tiles (as in GRAINEO_HOVER_TEST), comma separated
                 for k in keys.split(',').map(str::trim) {
                     if let Some(e) = groups.iter().flat_map(|g| g.entries.iter()).find(|e| e.key == k) {
@@ -880,9 +874,9 @@ impl App {
                 }
             }
             // test hook: GRAINEO_LOOK_APPLY=<tile key or film look name> puts this look on the photo
-            if let Some(k) = crate::env::var("GRAINEO_LOOK_APPLY").ok().filter(|_| crate::env::var_os("GRAINEO_DATA_DIR").is_some()) {
+            if let Some(k) = engine::env::var("GRAINEO_LOOK_APPLY").ok().filter(|_| engine::env::var_os("GRAINEO_DATA_DIR").is_some()) {
                 // `sigma-mono` also on a photo in colour (where the tile is not offered): sets it to black and white
-                let mono = (k == SIGMA_MONO_KEY && foreign.is_none()).then_some(Choice::SigmaMono);
+                let mono = (k == SIGMA_MONO_KEY && facts.is_none()).then_some(Choice::SigmaMono);
                 let choice = mono.or_else(|| groups.iter().flat_map(|g| g.entries.iter()).find(|e| e.key == k).map(|e| e.choice.clone())).or_else(|| {
                     self.darkroom.recipes.images.entries.iter().find(|e| recipe_key(e.source) == k || e.name == k).map(|e| Choice::Recipe(e.film.clone()))
                 });
@@ -892,13 +886,13 @@ impl App {
             }
         }
         // test hook: GRAINEO_LOOK_LUT=1 opens the dialog "Look als LUT speichern" (after GRAINEO_LOOK_APPLY)
-        if !self.darkroom.lut.hook_done && crate::env::var_os("GRAINEO_LOOK_LUT").is_some() && crate::env::var_os("GRAINEO_DATA_DIR").is_some() && self.look_compare.test_done {
+        if !self.darkroom.lut.hook_done && engine::env::var_os("GRAINEO_LOOK_LUT").is_some() && engine::env::var_os("GRAINEO_DATA_DIR").is_some() && self.look_compare.test_done {
             self.darkroom.lut.hook_done = true;
             self.film_look_lut_open();
         }
         // learned look of this camera and style, and the window to learn one (at the bottom of the look panel)
-        if !film_an && crate::learn_look_ui::panel_section(ui, foreign.as_deref()) {
-            crate::camera_looks_ui::open(self.lib.learn_candidates(), foreign.as_ref().and_then(|d| d.learn_key.clone()));
+        if !film_an && crate::learn_look_ui::panel_section(ui, facts.as_ref()) {
+            crate::camera_looks_ui::open(self.lib.learn_candidates(), facts.as_ref().and_then(|d| d.learn_key.clone()));
         }
         // during the look comparison hovering shows nothing in the image (the fields are the preview)
         if self.look_compare.on {
@@ -924,8 +918,8 @@ impl App {
                     if let Some(c) = &self.current {
                         self.worker.send(Job::HoverRender {
                             index: c.index,
-                            previews: c.loaded.previews.clone(),
-                            cal: c.loaded.cal.clone(),
+                            id: c.loaded.doc(),
+                            stand: c.loaded.previews.stand,
                             settings: h.clone(),
                             supersede: true,
                         });
@@ -965,10 +959,10 @@ fn recipe_key(q: crate::darkroom_recipes::Source) -> String {
 /// pretends that the tile with this key is hovered from the given second on (`-`: pointer between or outside the
 /// tiles), for measuring fast hover sequences without mouse control. `None`: the hook does not decide.
 fn hover_test(groups: &[Group], s: &Settings) -> Option<Option<Settings>> {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    crate::env::var_os("GRAINEO_DATA_DIR")?;
-    let spec = crate::env::var("GRAINEO_HOVER_TEST").ok()?;
-    let t = START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64();
+    static START: std::sync::OnceLock<sysdirs::clock::Instant> = std::sync::OnceLock::new();
+    engine::env::var_os("GRAINEO_DATA_DIR")?;
+    let spec = engine::env::var("GRAINEO_HOVER_TEST").ok()?;
+    let t = START.get_or_init(sysdirs::clock::Instant::now).elapsed().as_secs_f64();
     let key = spec
         .split(',')
         .filter_map(|p| p.split_once('@'))

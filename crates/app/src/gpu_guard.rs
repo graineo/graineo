@@ -63,10 +63,10 @@ fn lost_times(mut times: Vec<u64>, now: u64) -> Vec<u64> {
 /// switches "Grafikkarte verwenden" off and the next start says so. Returns the earlier losses of that day.
 pub fn note_device_lost(now: u64) -> Vec<u64> {
     let path = crate::app_file(LOST_FILE);
-    let before: Vec<u64> = path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let before: Vec<u64> = path.as_ref().and_then(|p| sysdirs::vfs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let times = lost_times(before, now);
     if let (Some(p), Ok(json)) = (path, serde_json::to_vec(&times)) {
-        let _ = std::fs::write(p, json);
+        let _ = sysdirs::vfs::write(p, json);
     }
     if times.len() >= 2 && gpu_on() {
         library::settings::set("useGpu", serde_json::json!(false));
@@ -93,7 +93,7 @@ pub fn system_crashed_with_gpu(marker: Option<Marker>, boot: Option<u64>, clean_
 }
 
 fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 fn marker_path() -> Option<std::path::PathBuf> {
@@ -102,20 +102,20 @@ fn marker_path() -> Option<std::path::PathBuf> {
 
 fn write_marker(m: Marker) {
     if let (Some(p), Ok(json)) = (marker_path(), serde_json::to_vec(&m)) {
-        let _ = std::fs::write(p, json);
+        let _ = sysdirs::vfs::write(p, json);
     }
 }
 
 /// May the graphics card compute (setting, `GRAINEO_GPU=0`, not without graphics card)?
 fn gpu_on() -> bool {
-    crate::prefs::gpu_setting() && crate::env::var("GRAINEO_GPU").as_deref() != Ok("0") && !pools::software_render()
+    crate::prefs::gpu_setting() && engine::env::var("GRAINEO_GPU").as_deref() != Ok("0") && !pools::software_render()
 }
 
 /// Test hook (only with `GRAINEO_DATA_DIR`): `GRAINEO_TEST_BOOT_TIME=<seconds since 1970>|now` pretends the system
 /// started then (`now`: just now, i.e. after every earlier marker).
 fn test_boot_time() -> Option<u64> {
-    crate::env::var_os("GRAINEO_DATA_DIR")?;
-    match crate::env::var("GRAINEO_TEST_BOOT_TIME").ok()?.trim() {
+    engine::env::var_os("GRAINEO_DATA_DIR")?;
+    match engine::env::var("GRAINEO_TEST_BOOT_TIME").ok()?.trim() {
         "now" => Some(now()),
         v => v.parse().ok(),
     }
@@ -127,10 +127,10 @@ pub fn at_start() {
     if !ACTIVE {
         return;
     }
-    let previous = marker_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<Marker>(&b).ok());
+    let previous = marker_path().and_then(|p| sysdirs::vfs::read(p).ok()).and_then(|b| serde_json::from_slice::<Marker>(&b).ok());
     let boot = test_boot_time().or_else(library::platform::boot_time);
     if system_crashed_with_gpu(previous, boot, library::platform::last_clean_shutdown()) {
-        crate::log(&format!("gpu guard: the computer started again (boot {boot:?}) after the session of {:?} that computed on the graphics card; this session computes on the processor", previous.map(|m| m.started)));
+        engine::log(&format!("gpu guard: the computer started again (boot {boot:?}) after the session of {:?} that computed on the graphics card; this session computes on the processor", previous.map(|m| m.started)));
         library::settings::set("useGpu", serde_json::json!(false));
         library::settings::set(OFF_BY_KEY, serde_json::json!("guard: the computer started again after a session that computed on the graphics card"));
         NOTICE.store(true, Ordering::Relaxed);
@@ -146,7 +146,7 @@ pub fn at_start() {
 /// Clean quit: the session ended in order.
 pub fn at_quit() {
     if let Some(p) = marker_path().filter(|_| ACTIVE) {
-        let _ = std::fs::remove_file(p);
+        let _ = sysdirs::vfs::remove_file(p);
     }
 }
 
@@ -157,7 +157,7 @@ pub fn set_gpu(on: bool) {
     library::settings::set(OFF_BY_KEY, serde_json::json!(if on { "" } else { "user" }));
     crate::prefs::apply_gpu_setting();
     if ACTIVE && gpu_on() {
-        let started = marker_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<Marker>(&b).ok()).map_or_else(now, |m| m.started);
+        let started = marker_path().and_then(|p| sysdirs::vfs::read(p).ok()).and_then(|b| serde_json::from_slice::<Marker>(&b).ok()).map_or_else(now, |m| m.started);
         write_marker(Marker { started, gpu: true });
     }
 }
@@ -190,7 +190,7 @@ pub fn show_notice(ctx: &egui::Context) {
     );
     if again {
         set_gpu(true);
-        crate::log("gpu guard: graphics card switched on again from the notice");
+        engine::log("gpu guard: graphics card switched on again from the notice");
     }
     if again || answer != crate::dialog::Answer::Open {
         NOTICE.store(false, Ordering::Relaxed);
@@ -215,8 +215,8 @@ fn skip_warm_up(windows: bool, vendor: u32, integrated: bool) -> bool {
 static FIRST_OPENED: std::sync::OnceLock<pools::WarmFormat> = std::sync::OnceLock::new();
 
 /// Note the kind of a photo being opened (only the first one counts). Cheap; called on every photo change.
-pub fn note_opened(kind: crate::image_kind::ImageKind) {
-    use crate::image_kind::ImageKind;
+pub fn note_opened(kind: engine::image_kind::ImageKind) {
+    use engine::image_kind::ImageKind;
     let format = match kind {
         ImageKind::Foveon => pools::WarmFormat::Sigma,
         ImageKind::Raw | ImageKind::Done => pools::WarmFormat::Mosaic,
@@ -231,21 +231,25 @@ pub fn note_opened(kind: crate::image_kind::ImageKind) {
 /// while a photo is being opened or preloaded ([`warm_up_pause`]), and the paths of the first photo's format go next
 /// as soon as one is opened ([`note_opened`]).
 pub fn warm_up_later() {
+    // the browser computes without a card (`pools::gpu_allowed`) and its interface module has no threads
+    if cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
+        return;
+    }
     develop::register_gpu_warm_up();
     rawdev::register_gpu_warm_up();
     masks::register_gpu_warm_up();
-    let _ = std::thread::Builder::new().name("gpu-warm-up".into()).spawn(|| {
-        library::platform::background_priority();
+    let _ = sysdirs::thread::Builder::new().name("gpu-warm-up".into()).spawn(|| {
+        pools::platform::background_priority();
         // its test jobs on the card go after every job a view or an export waits for (`pools::card`)
         pools::set_intent(pools::Intent::Idle);
         if let Some(&(vendor, integrated)) = WINDOW_ADAPTER.get() {
             if skip_warm_up(cfg!(windows), vendor, integrated) {
-                crate::log("gpu warm-up: skipped (integrated Intel GPU under Windows; devices are created by the first photo)");
+                engine::log("gpu warm-up: skipped (integrated Intel GPU under Windows; devices are created by the first photo)");
                 return;
             }
         }
         if !pools::gpu_allowed() {
-            crate::log("gpu warm-up: skipped (graphics card switched off)");
+            engine::log("gpu warm-up: skipped (graphics card switched off)");
             return;
         }
         crate::log("gpu warm-up: started");
@@ -255,10 +259,10 @@ pub fn warm_up_later() {
         // 1.9.0-test.1 while the photo on screen waited behind it (its wide-gamut job sat at the gate `RENDER_WIDE`
         // behind a job blocked in `rawdev::gpu::gpu()`). So they are made at the priority of near-future work, and
         // the thread goes back to the background afterwards.
-        library::platform::set_priority(library::platform::Priority::Utility);
-        let t = std::time::Instant::now();
+        pools::platform::set_priority(pools::platform::Priority::Utility);
+        let t = sysdirs::clock::Instant::now();
         let n = pools::gpu_warm::run(&|| FIRST_OPENED.get().copied(), &warm_up_pause);
-        library::platform::background_priority();
+        pools::platform::background_priority();
         crate::log(&format!("gpu warm-up: {n} paths in {:.1} s (first: {:?})", t.elapsed().as_secs_f64(), FIRST_OPENED.get()));
     });
 }
@@ -271,14 +275,14 @@ pub fn warm_up_later() {
 fn warm_up_pause() {
     static DELAY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let delay = *DELAY.get_or_init(|| {
-        crate::env::var_os("GRAINEO_DATA_DIR").and_then(|_| crate::env::var("GRAINEO_GPU_WARM_DELAY_MS").ok()).and_then(|v| v.parse().ok()).unwrap_or(0)
+        engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var("GRAINEO_GPU_WARM_DELAY_MS").ok()).and_then(|v| v.parse().ok()).unwrap_or(0)
     });
     if delay > 0 {
-        std::thread::sleep(std::time::Duration::from_millis(delay));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(delay));
     }
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     while library::foreground::computing() && t.elapsed() < std::time::Duration::from_secs(20) {
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
 

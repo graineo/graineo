@@ -52,10 +52,10 @@ fn run_with(mode: Mode, ui: bool) {
     // the big run: several folders on one drive
     let src = dir.join("ext");
     make(&src, new.div_ceil(per), per, "n", &jpeg);
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let k = scan(&open().unwrap(), &src);
     eprintln!("big import: scanned {} in {:?}", k.len(), t.elapsed());
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let opt = Options {
         mode,
         source: Some(src.clone()),

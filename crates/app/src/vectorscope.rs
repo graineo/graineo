@@ -264,10 +264,10 @@ pub fn target_point(i: usize) -> (f32, f32) {
     (cb * 0.75, cr * 0.75)
 }
 
-/// The scope image of the photo as shown (8 bit, photo_point::ShownPixels): hue as angle, saturation as distance from the centre, brightness =
+/// The scope image of the photo as shown (8 bit, engine::shown_pixels::ShownPixels): hue as angle, saturation as distance from the centre, brightness =
 /// number of pixels (logarithmic, so that a few pixels stay visible), tinted with their own hue. `zoom` enlarges the
 /// centre (saturation × zoom); points beyond the square are left out.
-pub fn image(px: &crate::photo_point::ShownPixels, zoom: u8) -> egui::ColorImage {
+pub fn image(px: &engine::shown_pixels::ShownPixels, zoom: u8) -> egui::ColorImage {
     let z = zoom.max(1);
     let comp = compressed();
     let mut counts = vec![0u32; N * N];
@@ -529,7 +529,7 @@ pub fn pixel_text(cb: f32, cr: f32) -> String {
 
 /// GRAINEO_VECTORSCOPE_POINTER="cb,cr": readout at this point without a pointer (screenshots).
 fn test_pointer() -> Option<(f32, f32)> {
-    let s = crate::env::var("GRAINEO_VECTORSCOPE_POINTER").ok()?;
+    let s = engine::env::var("GRAINEO_VECTORSCOPE_POINTER").ok()?;
     let (a, b) = s.split_once(',')?;
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
 }
@@ -642,7 +642,7 @@ mod tests {
             let (x, y) = ((i % N) as f32 + 0.5, (i / N) as f32 + 0.5);
             ((x - N as f32 / 2.0).hypot(y - N as f32 / 2.0)) / (N as f32 / 2.0)
         };
-        let px = crate::photo_point::ShownPixels::plain(1, 1, px.to_vec());
+        let px = engine::shown_pixels::ShownPixels::plain(1, 1, px.to_vec());
         let d1 = find(&image(&px, 1));
         let d4 = find(&image(&px, 4));
         assert!(d1 > 0.0 && d1 < 0.5, "{d1}");

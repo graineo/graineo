@@ -65,7 +65,7 @@ pub fn preview(path: &Path, max: u32) -> Result<RgbImage, String> {
         }
     }
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let tmp = std::env::temp_dir().join(format!("{TMP_PREFIX}{}-{}", std::process::id(), COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let tmp = sysdirs::process::temp_dir().join(format!("{TMP_PREFIX}{}-{}", std::process::id(), COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
     let r = run_quick_look(&tmp, path, max);
     let image = std::fs::read_dir(&tmp).ok().and_then(|rd| rd.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "png")));
@@ -107,12 +107,12 @@ fn run_quick_look(out: &Path, path: &Path, max: u32) -> std::io::Result<std::pro
         .stderr(std::process::Stdio::null())
         .process_group(0)
         .spawn()?;
-    let end = std::time::Instant::now() + QUICK_LOOK_LIMIT;
+    let end = sysdirs::clock::Instant::now() + QUICK_LOOK_LIMIT;
     loop {
         if let Some(st) = child.try_wait()? {
             return Ok(st);
         }
-        if std::time::Instant::now() > end {
+        if sysdirs::clock::Instant::now() > end {
             // the whole group (qlmanage and anything it started), then the process itself
             unsafe {
                 libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
@@ -149,7 +149,7 @@ pub fn cleanup_orphans() -> usize {
         }
     }
     // output folders of app processes that no longer run
-    if let Ok(rd) = std::fs::read_dir(std::env::temp_dir()) {
+    if let Ok(rd) = std::fs::read_dir(sysdirs::process::temp_dir()) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             let Some(app) = name.strip_prefix(TMP_PREFIX).and_then(|r| r.split('-').next()).and_then(|p| p.parse::<u32>().ok()) else { continue };

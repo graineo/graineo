@@ -82,7 +82,7 @@ pub enum Reason {
 pub const FALLBACK_SETTING: &str = "appleRawFallback";
 
 fn fallback_prefers_newest() -> bool {
-    library::settings::value(FALLBACK_SETTING).as_str() == Some("newest")
+    crate::host::get().setting(FALLBACK_SETTING).as_str() == Some("newest")
 }
 
 /// White balance handed to the engine: (Kelvin, tint), the engine uses the same temperature scale and tint sign as
@@ -110,7 +110,7 @@ fn white_key(w: Option<(f32, f32)>) -> Option<(i32, i32)> {
 pub const LINEAR_OFFSET_EV: f32 = 0.06;
 
 /// Times of the engine for the UI (milliseconds).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Times {
     pub preview: Option<f64>,
     pub full: Option<f64>,
@@ -264,7 +264,7 @@ pub fn params(version: &str, white: Option<(f32, f32)>, max_edge: Option<usize>)
 /// Render through a shared engine into a stage (RGB, linear Rec. 2020; negative and non-finite values to 0), with a
 /// noise profile estimated from the image (as for finished images: there is no mosaic to measure).
 fn render_stage(path: &Path, p: &Params, full: bool) -> Result<(Stage, f64), String> {
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let r = engine::with_shared(path, |e| e.render(path, p)).and_then(|r| r).map_err(|e| e.to_string())?;
     let px: Vec<[f32; 3]> = r.rgba.chunks_exact(4).map(|q| [q[0], q[1], q[2]].map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 })).collect();
     let profile = raw::noise::image_noise_model(&px, r.width, r.height).map(|m| raw::noise::image_profile(m, 1.0));
@@ -287,7 +287,7 @@ pub(crate) fn open(path: &Path, s: &Settings, requested: Option<&str>, reason: R
     if !available() {
         return Err(engine::Error::NotAvailable.to_string());
     }
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let probe = engine::with_shared(path, |e| e.probe(path)).and_then(|r| r).map_err(|e| e.to_string())?;
     remember_support(path, &probe);
     let (used, pinned_missing) = match requested {
@@ -315,8 +315,8 @@ fn remember_support(path: &Path, probe: &Probe) {
 }
 
 #[cfg(target_os = "macos")]
-fn file_properties(path: &Path) -> library::imageio::Properties {
-    library::imageio::properties(path).unwrap_or_default()
+fn file_properties(path: &Path) -> photo_meta::image::Properties {
+    crate::host::get().image_properties(path).unwrap_or_default()
 }
 
 /// Key of the support question for a file: maker, model, size, format (from the file header via the system's image
@@ -348,7 +348,7 @@ const SUPPORT_SETTING: &str = "appleRawSupport";
 fn with_support<R>(f: impl FnOnce(&mut engine::SupportCache) -> R) -> R {
     let mut g = support_cache().lock().unwrap_or_else(|e| e.into_inner());
     let c = g.get_or_insert_with(|| {
-        let v = library::settings::value(SUPPORT_SETTING);
+        let v = crate::host::get().setting(SUPPORT_SETTING);
         let stored = v.get("system").and_then(|x| x.as_str()).unwrap_or("").to_string();
         let entries = v.get("files").and_then(|x| x.as_object()).map(|m| {
             m.iter().map(|(k, a)| (k.clone(), a.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default())).collect::<Vec<_>>()
@@ -366,7 +366,7 @@ pub fn support_note(key: String, result: &Result<Probe, engine::Error>) {
             let files: serde_json::Map<String, serde_json::Value> = c.entries().map(|(k, v)| (k.clone(), serde_json::json!(v))).collect();
             serde_json::json!({ "system": c.system(), "files": files })
         });
-        std::thread::spawn(move || library::settings::set(SUPPORT_SETTING, v));
+        sysdirs::thread::spawn(move || crate::host::get().set_setting(SUPPORT_SETTING, v));
     }
 }
 
@@ -382,7 +382,7 @@ fn assemble(path: &Path, dev: Arc<AppleDev>, preview: Arc<Stage>) -> RawDoc {
     #[cfg(target_os = "macos")]
     let e = file_properties(path);
     #[cfg(not(target_os = "macos"))]
-    let e = library::imageio::Properties::default();
+    let e = photo_meta::image::Properties::default();
     let xyz_rec2020 = color::inv(&color::rec2020_to_xyz_d65()).expect("Rec. 2020");
     let [w, h] = dev.probe.native;
     let maker = e.maker.clone().unwrap_or_default();

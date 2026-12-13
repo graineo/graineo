@@ -1,5 +1,6 @@
 //! Camera Color Modes resolved from the loaded CAMF and property sections.
 
+use crate::wasm_fma::process::Fma as _;
 use std::ffi::CStr;
 use std::ptr;
 use std::str::FromStr;
@@ -168,12 +169,12 @@ impl ColorModeCalibration {
         if let Some(c) = mode.creative_matrix {
             cc = std::array::from_fn(|i| {
                 let (r, column) = (i / 3, i % 3);
-                (0..3).fold(0.0, |v, k| cc[r * 3 + k].mul_add(c[k * 3 + column], v))
+                (0..3).fold(0.0, |v, k| cc[r * 3 + k].fma(c[k * 3 + column], v))
             });
         }
         let offset = std::array::from_fn(|r| {
             (0..3).fold(0.0, |v, c| {
-                cc[r * 3 + c].mul_add(self.wb_gain[c] * self.count_offset[c], v)
+                cc[r * 3 + c].fma(self.wb_gain[c] * self.count_offset[c], v)
             })
         });
         let matrix =
@@ -746,7 +747,7 @@ mod tests {
         let (matrix, offset) = calibration.render_matrix(&params);
         let input = [0.25, 0.5, 0.75];
         let output = std::array::from_fn::<_, 3, _>(|r| {
-            (0..3).fold(offset[r], |v, c| matrix[r * 3 + c].mul_add(input[c], v))
+            (0..3).fold(offset[r], |v, c| matrix[r * 3 + c].fma(input[c], v))
         });
         assert_eq!(output, [1328.0, 5688.0, 4808.0]);
     }

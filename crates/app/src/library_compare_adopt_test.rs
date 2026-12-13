@@ -6,14 +6,14 @@ use super::*;
 
 /// A library with one series of three photos (empty files stand in for the RAWs); returns folder, database, images.
 fn library_with_series(tag: &str) -> (PathBuf, Db, [i64; 3]) {
-    let dir = std::env::temp_dir().join(format!("graineo-adopt-{tag}-{}-{}", std::process::id(), library::now()));
-    std::fs::create_dir_all(dir.join("serie")).unwrap();
+    let dir = sysdirs::temp_dir().join(format!("graineo-adopt-{tag}-{}-{}", sysdirs::process::id(), library::now()));
+    sysdirs::vfs::create_dir_all(dir.join("serie")).unwrap();
     let db = Db::open(&dir.join("library.sqlite")).unwrap();
     let root = db.create_root(&format!("{}/", dir.display()), "test", "own", None).unwrap();
     let folder = db.create_folder(root, "serie/", None).unwrap();
     let run = db.new_run("sync", "").unwrap();
     let add = |name: &str, second: u32| -> i64 {
-        std::fs::write(dir.join("serie").join(name), b"").unwrap();
+        sysdirs::vfs::write(dir.join("serie").join(name), b"").unwrap();
         db.conn
             .execute(
                 &format!(
@@ -34,7 +34,7 @@ fn library_with_series(tag: &str) -> (PathBuf, Db, [i64; 3]) {
 
 /// Carry out the background writes of the view and read the rows again.
 fn settle(b: &mut LibraryView, ctx: &egui::Context) -> Vec<Action> {
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let mut actions = Vec::new();
     loop {
         let done = b.db_writer.fetch(ctx);
@@ -46,7 +46,7 @@ fn settle(b: &mut LibraryView, ctx: &egui::Context) -> Vec<Action> {
             break;
         }
         assert!(t.elapsed() < std::time::Duration::from_secs(10), "library writes not finished");
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(5));
     }
     b.reload_now();
     actions
@@ -54,7 +54,7 @@ fn settle(b: &mut LibraryView, ctx: &egui::Context) -> Vec<Action> {
 
 #[test]
 fn adopting_sets_flags_and_cover_and_one_undo_takes_all_back() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let (dir, db, [a, b_img, c]) = library_with_series("undo");
     // the second photo carries stars: they must stay
@@ -71,10 +71,10 @@ fn adopting_sets_flags_and_cover_and_one_undo_takes_all_back() {
     let cover = |db: &Db| library::series::get(&db.conn, stack).unwrap().unwrap().top();
     let state = |db: &Db| -> Vec<(i64, i64)> { [a, b_img, c].iter().map(|i| db.conn.query_row("SELECT flag, stars FROM image WHERE id = ?1", [*i], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()).collect() };
     let wait_for = |want: &[(i64, i64)], what: &str| {
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         while state(&db) != want {
             assert!(t.elapsed() < std::time::Duration::from_secs(5), "{what}: {:?}", state(&db));
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
         }
     };
     assert_eq!(cover(&db), a);
@@ -107,14 +107,14 @@ fn adopting_sets_flags_and_cover_and_one_undo_takes_all_back() {
     assert_eq!(state(&db), [(0, 0), (0, 3), (0, 0)]);
     assert!(actions.iter().all(|x| !matches!(x, Action::Status(s) if s.contains("abgelehnt"))));
     drop(b);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = sysdirs::vfs::remove_dir_all(&dir);
 }
 
 /// A tournament of a free selection (no series compared as a whole) whose winner lies in a series with photos that did
 /// not play: the winner still becomes the cover of its series, and ⌘Z brings the old cover back (QA 10, N-A5).
 #[test]
 fn the_winner_becomes_cover_of_its_series_also_when_not_all_of_it_played() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let (dir, db, [a, b_img, c]) = library_with_series("partial");
     let ctx = egui::Context::default();
@@ -138,5 +138,5 @@ fn the_winner_becomes_cover_of_its_series_also_when_not_all_of_it_played() {
     settle(&mut b, &ctx);
     assert_eq!(cover(&db), a, "one ⌘Z brings the old cover back");
     drop(b);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = sysdirs::vfs::remove_dir_all(&dir);
 }

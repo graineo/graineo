@@ -16,14 +16,14 @@ use crate::container::u32_at;
 use crate::error::{corrupt, Error, Result};
 use crate::huffman::{decode_true_stream, TrueHuffman};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum MatrixData {
     Int(Vec<i32>),
     UInt(Vec<u32>),
     Float(Vec<f64>),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CamfMatrix {
     /// Dimensions from outer to inner, e.g. `[("R", 3), ("C", 3)]`.
     pub dims: Vec<(String, usize)>,
@@ -57,14 +57,14 @@ impl CamfMatrix {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum CamfEntry {
     Text(String),
     Properties(Vec<(String, String)>),
     Matrix(CamfMatrix),
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Camf {
     /// Entries in file order.
     pub order: Vec<String>,

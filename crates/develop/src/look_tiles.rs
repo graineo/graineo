@@ -36,7 +36,7 @@ pub fn run(img: &mut Rgb16, s: &Settings, geo: Geo) -> bool {
         }
         return false;
     };
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let tiles: Vec<[usize; 4]> = (0..h).step_by(edge).flat_map(|y| (0..w).step_by(edge).map(move |x| [x, y, edge.min(w - x), edge.min(h - y)])).collect();
     let mut out = vec![0u16; img.data.len()];
     for &[x, y, tw, th] in &tiles {

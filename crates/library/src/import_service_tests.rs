@@ -22,7 +22,7 @@ fn content(seed: u8, len: usize) -> Vec<u8> {
 }
 
 fn fixture(name: &str) -> Fx {
-    let dir = std::env::temp_dir().join(format!("graineo-import-service-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let dir = std::env::temp_dir().join(format!("graineo-import-service-{name}-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     let card = dir.join("Karte");
     let d = card.join("DCIM/100TEST");
     std::fs::create_dir_all(&d).unwrap();

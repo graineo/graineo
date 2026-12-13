@@ -95,11 +95,11 @@ static SHIFT_NOTICE: AtomicBool = AtomicBool::new(false);
 static STARTED_AT: Mutex<Option<f64>> = Mutex::new(None);
 
 fn test_on() -> bool {
-    crate::env::var_os("GRAINEO_DATA_DIR").is_some()
+    engine::env::var_os("GRAINEO_DATA_DIR").is_some()
 }
 
 fn countdown() -> f64 {
-    test_on().then(|| crate::env::var("GRAINEO_GRAPHICS_TRIAL").ok()?.parse::<f64>().ok()).flatten().unwrap_or(SECONDS)
+    test_on().then(|| engine::env::var("GRAINEO_GRAPHICS_TRIAL").ok()?.parse::<f64>().ok()).flatten().unwrap_or(SECONDS)
 }
 
 /// Test hook `GRAINEO_GRAPHICS_TRIAL_ANSWER=keep|back@<s>`: answers like the button, s seconds after the question.
@@ -107,7 +107,7 @@ fn test_answer(elapsed: f64) -> Option<crate::dialog::Answer> {
     if !test_on() {
         return None;
     }
-    let v = crate::env::var("GRAINEO_GRAPHICS_TRIAL_ANSWER").ok()?;
+    let v = engine::env::var("GRAINEO_GRAPHICS_TRIAL_ANSWER").ok()?;
     let (what, at) = v.split_once('@')?;
     (elapsed >= at.trim().parse::<f64>().ok()?).then_some(())?;
     match what.trim() {
@@ -119,7 +119,7 @@ fn test_answer(elapsed: f64) -> Option<crate::dialog::Answer> {
 
 /// Is Shift held right now (before the window exists)?
 fn shift_held() -> bool {
-    if test_on() && crate::env::var("GRAINEO_START_SHIFT").as_deref() == Ok("1") {
+    if test_on() && engine::env::var("GRAINEO_START_SHIFT").as_deref() == Ok("1") {
         return true;
     }
     #[cfg(windows)]
@@ -198,7 +198,7 @@ pub fn show(ctx: &egui::Context) {
     }
     let new = crate::tr(crate::graphics_api::label(&t.new)).to_string();
     let back = crate::trf!("Zurück zu {api}", api = crate::tr(crate::graphics_api::label(&t.previous)));
-    let buttons = crate::dialog::Buttons { cancel: &back, primary: Some((crate::tr("Behalten"), crate::dialog::Style::Normal, true)) };
+    let buttons = crate::dialog::Buttons { cancel: &back, primary: Some((crate::tr("Behalten"), crate::dialog::Style::Normal, true)), enter: crate::dialog::Enter::Auto };
     let answer = crate::dialog::show_closing(
         ctx,
         "graphics-trial",

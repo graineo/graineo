@@ -23,6 +23,7 @@
 //! the noise parameters as `f64` and rounded to `f32`; its rows come
 //! from the worker pool as an inclusive band `[first, last]`.
 
+use crate::wasm_fma::mono::Fma as _;
 use crate::{Error, Result};
 
 /// `32767.0`, the native clamp (`0x46fffe00`).
@@ -118,21 +119,21 @@ pub fn sigma_hn(
             let mut c = [rgb[0], rgb[1], rgb[2]];
             if blend {
                 let [r, g, b] = c.map(f64::from);
-                let detector = ab.mul_add(b, ar.mul_add(r, ag * g));
-                let gray = bb.mul_add(b, br.mul_add(r, bg * g));
+                let detector = ab.fma(b, ar.fma(r, ag * g));
+                let gray = bb.fma(b, br.fma(r, bg * g));
                 let ramp = (detector - params.highlight_start) / params.highlight_range;
                 let ramp = if ramp > 1.0 { 1.0 } else { ramp };
                 let ramp = if ramp < 0.0 { 0.0 } else { ramp };
                 let rest = 1.0 - ramp;
                 let pulled = gray * ramp;
                 c = [r, g, b].map(|value| {
-                    let desaturated = value.mul_add(rest, pulled) as f32;
+                    let desaturated = value.fma(rest, pulled) as f32;
                     let kept = (value * keep) as f32;
                     kept + (f64::from(desaturated) * mix) as f32
                 });
             }
             let [r, g, b] = c.map(clamp_pixel);
-            *out = wb.mul_add(b, wr.mul_add(r, wg * g));
+            *out = wb.fma(b, wr.fma(r, wg * g));
         }
     }
     Ok(())
@@ -279,8 +280,8 @@ mod tests {
         let mut output = [SENTINEL; 2];
         sigma_hn(&mut output, 2, &input, 6, 2, 0, 0, &params).unwrap();
         let [wr, wg, wb] = params.color_mixing;
-        assert_eq!(output[0], wb.mul_add(100.0, wr.mul_add(32767.0, 0.0)));
-        assert_eq!(output[1], wb.mul_add(3.0, wr.mul_add(1.0, wg * 2.0)));
+        assert_eq!(output[0], wb.fma(100.0, wr.fma(32767.0, 0.0)));
+        assert_eq!(output[1], wb.fma(3.0, wr.fma(1.0, wg * 2.0)));
     }
 
     #[test]

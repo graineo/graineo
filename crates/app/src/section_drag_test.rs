@@ -10,11 +10,11 @@ use eframe::App as _;
 
 #[test]
 fn section_back_from_a_zone_lands_at_the_gap() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let _app_lock = crate::ui_test::app_lock();
-    let dir = std::env::temp_dir().join(format!("graineo-section-drag-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = sysdirs::temp_dir().join(format!("graineo-section-drag-{}", sysdirs::process::id()));
+    let _ = sysdirs::vfs::remove_dir_all(&dir);
+    sysdirs::vfs::create_dir_all(&dir).unwrap();
     image::RgbImage::from_pixel(600, 400, image::Rgb([140, 100, 70])).save(dir.join("p.png")).unwrap();
     {
         let db = library::db::Db::open(&library::db_path()).unwrap();
@@ -26,20 +26,20 @@ fn section_back_from_a_zone_lands_at_the_gap() {
     let mut time = 10.0;
     let mut frame = |a: &mut App, events: Vec<egui::Event>| {
         time += 0.05;
-        let mut input = egui::RawInput { time: Some(time), events, focused: true, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(1512.0, 900.0))), ..Default::default() };
+        let mut input = egui::RawInput { time: Some(time), events, focused: true, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(1512.0, 1300.0))), ..Default::default() };
         input.viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { focused: Some(true), ..Default::default() });
         a.raw_input_hook(&ctx, &mut input);
         let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
         a.handle_results(&ctx);
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(5));
     };
     a.open_folder_inner(dir.clone());
     a.tab = Tab::Develop;
     a.choose_tool(crate::workspace::ToolTab::Edit);
-    let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+    let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
     while a.current.as_ref().is_none_or(|c| c.texture.is_none()) {
         frame(&mut a, vec![]);
-        assert!(std::time::Instant::now() < deadline, "photo not loaded");
+        assert!(sysdirs::clock::Instant::now() < deadline, "photo not loaded");
     }
     // the app tests share the data folder: start from the default arrangement and order
     clean_layout();
@@ -52,17 +52,33 @@ fn section_back_from_a_zone_lands_at_the_gap() {
     let (tray, slots, _) = crate::section_dock::tray_for_test("edit");
     let tray = tray.expect("Edit tray drawn");
     assert!(slots.len() >= 3 && !slots.iter().any(|s| s.0 == "white_balance"));
-    // the target: the upper part of the header of a later section on screen → right before it
-    let t = slots.iter().rposition(|s| s.1 + 6.0 < 850.0).filter(|i| *i > 0).expect("a second section on screen");
-    let target = slots[t].0.clone();
-    let to = egui::pos2(tray.center().x, slots[t].1 + 6.0);
     let from = egui::pos2(head.left() + 40.0, head.top() + 12.0);
     let btn = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    // (a tall window, as the test below: with Tone open, a 900 pt window shows only one header above the drop field)
+    // pick up and hold over the photo (no gap opens in the tray yet): the drop field for a new zone opens at the
+    // bottom of the right side
+    let over = egui::pos2((head.right() + tray.left()) / 2.0, 400.0);
     frame(&mut a, vec![egui::Event::PointerMoved(from)]);
     frame(&mut a, vec![btn(from, true)]);
     for i in 1..=12 {
-        let p = from + (to - from) * (i as f32 / 12.0);
-        frame(&mut a, vec![egui::Event::PointerMoved(p)]);
+        frame(&mut a, vec![egui::Event::PointerMoved(from + (over - from) * (i as f32 / 12.0))]);
+    }
+    for _ in 0..20 {
+        frame(&mut a, vec![egui::Event::PointerMoved(over)]);
+    }
+    // the target: the upper part of the header of the lowest later section above the drop field (and the screen
+    // bottom) → right before it. Not a fixed screen height: how far down a header lies depends on the sections above
+    // (Tone grew with Fill Light for every photo kind, 1.9.2, and pushed "presence" into the drop field).
+    let bottom = crate::panel_zones::drop_field_for_test(Side::Right).map_or(850.0, |f| f.top() - crate::lr::GAP);
+    // The gap is judged on the slots as drawn (with the gap open): coming from above, a gap first opens before the
+    // section above the target and pushes the target down by one gap – aim at the target's header where it is drawn
+    // then, as the user's pointer would follow it.
+    let shift = crate::sections::card::slot_gap() + 6.0;
+    let t = slots.iter().rposition(|s| s.1 + shift < bottom).filter(|i| *i > 0).expect("a second section on screen");
+    let target = slots[t].0.clone();
+    let to = egui::pos2(tray.center().x, slots[t].1 + shift);
+    for i in 1..=12 {
+        frame(&mut a, vec![egui::Event::PointerMoved(over + (to - over) * (i as f32 / 12.0))]);
     }
     for _ in 0..10 {
         frame(&mut a, vec![egui::Event::PointerMoved(to)]);
@@ -78,7 +94,7 @@ fn section_back_from_a_zone_lands_at_the_gap() {
     let i = order.iter().position(|k| k == "white_balance").expect("white balance shown once");
     assert_eq!(order.iter().filter(|k| *k == "white_balance").count(), 1);
     assert_eq!(order.get(i + 1), Some(&target), "it lands where it was let go: {order:?}");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = sysdirs::vfs::remove_dir_all(&dir);
 }
 
 /// Every card of the Edit tray stands apart (no ground over another one) and the fill lies below all of them.
@@ -100,11 +116,11 @@ fn check_cards(step: &str) {
 /// drawn last in code order (a section shown higher up) was drawn down to the bottom and hid every section below it.
 #[test]
 fn sections_back_from_the_left_stay_visible_and_the_fill_takes_the_end() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let _app_lock = crate::ui_test::app_lock();
-    let dir = std::env::temp_dir().join(format!("graineo-section-fill-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = sysdirs::temp_dir().join(format!("graineo-section-fill-{}", sysdirs::process::id()));
+    let _ = sysdirs::vfs::remove_dir_all(&dir);
+    sysdirs::vfs::create_dir_all(&dir).unwrap();
     image::RgbImage::from_pixel(600, 400, image::Rgb([140, 100, 70])).save(dir.join("p.png")).unwrap();
     {
         let db = library::db::Db::open(&library::db_path()).unwrap();
@@ -121,15 +137,15 @@ fn sections_back_from_the_left_stay_visible_and_the_fill_takes_the_end() {
         a.raw_input_hook(&ctx, &mut input);
         let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
         a.handle_results(&ctx);
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(5));
     };
     a.open_folder_inner(dir.clone());
     a.tab = Tab::Develop;
     a.choose_tool(crate::workspace::ToolTab::Edit);
-    let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+    let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
     while a.current.as_ref().is_none_or(|c| c.texture.is_none()) {
         frame(&mut a, vec![]);
-        assert!(std::time::Instant::now() < deadline, "photo not loaded");
+        assert!(sysdirs::clock::Instant::now() < deadline, "photo not loaded");
     }
     // the app tests share the data folder: start from the default arrangement and order
     clean_layout();
@@ -210,7 +226,7 @@ fn sections_back_from_the_left_stay_visible_and_the_fill_takes_the_end() {
     assert_eq!(order.last().map(String::as_str), Some("tone_equalizer"), "{order:?}");
     check_cards("re-sorted onto the fill");
     clean_layout();
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = sysdirs::vfs::remove_dir_all(&dir);
 }
 
 /// Default zones and order of the Edit tray (the next test finds what it expects).
@@ -224,11 +240,11 @@ fn clean_layout() {
 /// content, the zones another 6 pt between them). Two neighbouring cards are always exactly one card gap apart.
 #[test]
 fn a_zone_below_the_tray_starts_one_card_gap_below_its_last_card() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let _app_lock = crate::ui_test::app_lock();
-    let dir = std::env::temp_dir().join(format!("graineo-section-zone-gap-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = sysdirs::temp_dir().join(format!("graineo-section-zone-gap-{}", sysdirs::process::id()));
+    let _ = sysdirs::vfs::remove_dir_all(&dir);
+    sysdirs::vfs::create_dir_all(&dir).unwrap();
     image::RgbImage::from_pixel(600, 400, image::Rgb([140, 100, 70])).save(dir.join("p.png")).unwrap();
     {
         let db = library::db::Db::open(&library::db_path()).unwrap();
@@ -245,15 +261,15 @@ fn a_zone_below_the_tray_starts_one_card_gap_below_its_last_card() {
         a.raw_input_hook(&ctx, &mut input);
         let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
         a.handle_results(&ctx);
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(5));
     };
     a.open_folder_inner(dir.clone());
     a.tab = Tab::Develop;
     a.choose_tool(crate::workspace::ToolTab::Edit);
-    let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+    let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
     while a.current.as_ref().is_none_or(|c| c.texture.is_none()) {
         frame(&mut a);
-        assert!(std::time::Instant::now() < deadline, "photo not loaded");
+        assert!(sysdirs::clock::Instant::now() < deadline, "photo not loaded");
     }
     clean_layout();
     assert!(crate::panel_zones::change(|z| z.move_to("edit/presence", Target::NewZone(Side::Right))));
@@ -274,7 +290,7 @@ fn a_zone_below_the_tray_starts_one_card_gap_below_its_last_card() {
         assert!((w[0].2 - (crate::sections::card::HEAD_H + gap)).abs() < 0.5, "a closed card and one gap: {w:?}");
     }
     clean_layout();
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = sysdirs::vfs::remove_dir_all(&dir);
 }
 
 /// S7/S8: in a further zone the first pass after switching views placed the slots one card gap too close (the gap was
@@ -283,11 +299,11 @@ fn a_zone_below_the_tray_starts_one_card_gap_below_its_last_card() {
 /// apart – all closed, and with the upper one open (its height unknown when the lower one is placed).
 #[test]
 fn the_cards_of_a_zone_stand_one_gap_apart_from_the_first_pass_on() {
-    assert!(crate::env::var_os("GRAINEO_DATA_DIR").is_some());
+    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
     let _app_lock = crate::ui_test::app_lock();
-    let dir = std::env::temp_dir().join(format!("graineo-section-zone-first-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = sysdirs::temp_dir().join(format!("graineo-section-zone-first-{}", sysdirs::process::id()));
+    let _ = sysdirs::vfs::remove_dir_all(&dir);
+    sysdirs::vfs::create_dir_all(&dir).unwrap();
     image::RgbImage::from_pixel(600, 400, image::Rgb([140, 100, 70])).save(dir.join("p.png")).unwrap();
     {
         let db = library::db::Db::open(&library::db_path()).unwrap();
@@ -304,15 +320,15 @@ fn the_cards_of_a_zone_stand_one_gap_apart_from_the_first_pass_on() {
         a.raw_input_hook(&ctx, &mut input);
         let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
         a.handle_results(&ctx);
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        sysdirs::thread::sleep(std::time::Duration::from_millis(5));
     };
     a.open_folder_inner(dir.clone());
     a.tab = Tab::Develop;
     a.choose_tool(crate::workspace::ToolTab::Edit);
-    let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+    let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
     while a.current.as_ref().is_none_or(|c| c.texture.is_none()) {
         frame(&mut a);
-        assert!(std::time::Instant::now() < deadline, "photo not loaded");
+        assert!(sysdirs::clock::Instant::now() < deadline, "photo not loaded");
     }
     clean_layout();
     // the tone curve is drawn after the white balance in the tray's code: in the zone it stands above it
@@ -363,5 +379,5 @@ fn the_cards_of_a_zone_stand_one_gap_apart_from_the_first_pass_on() {
     assert!(seen > 10, "the zone's sections were drawn again ({seen} frames)");
     crate::sections::runtime::set_open("edit/tone_curve", false);
     clean_layout();
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = sysdirs::vfs::remove_dir_all(&dir);
 }

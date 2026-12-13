@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
-use crate::image_kind::ImageKind;
+use engine::image_kind::ImageKind;
 use crate::presets::{self, Preset, Scope};
 
 /// The presets offered: (group, preset) – the looks of the library, own looks, the film recipes.
@@ -69,7 +69,7 @@ pub(super) fn combo(ui: &mut egui::Ui, name: &mut String, width: f32) -> egui::R
 
 /// Does the preset apply to this photo?
 fn applies(path: &Path, jpeg: bool) -> bool {
-    match crate::image_kind::of(path) {
+    match engine::image_kind::of(path) {
         ImageKind::Foveon | ImageKind::Raw => true,
         ImageKind::Done => jpeg,
         ImageKind::Other => false,
@@ -92,7 +92,7 @@ pub(super) fn apply(p: &Preset, jpeg: bool, files: &[(PathBuf, i64)], images: &[
         }
         match crate::sidecar::save_entry(path, None, &new, &meta) {
             Ok(()) => out.push((*image, *file, path.clone(), develop::Settings { view: develop::View::Developed, ..new })),
-            Err(e) => crate::log(&format!("import: preset \"{}\" not applied to {}: {e}", p.name, path.display())),
+            Err(e) => engine::log(&format!("import: preset \"{}\" not applied to {}: {e}", p.name, path.display())),
         }
     }
     out

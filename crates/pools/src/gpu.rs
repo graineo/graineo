@@ -48,6 +48,14 @@ pub fn lost() -> bool {
 
 /// May the GPU be used?
 pub fn gpu_allowed() -> bool {
+    // WebAssembly builds (the browser's interface and its computing core) have no GPU computing paths. Both
+    // sides must answer the same here: the interface builds the Sigma base keys from it (`develop::spp::preferred_engine`)
+    // and the core checks with it whether an installed base fits the settings. With the interface saying "allowed"
+    // (its window draws with WebGPU) and the core "not allowed", no base ever fitted in the core and every crop came
+    // from the own pipeline without Sigma's noise reduction.
+    if cfg!(target_arch = "wasm32") {
+        return false;
+    }
     if SOFTWARE.load(Ordering::Relaxed) || NO_SAFE_ADAPTER.load(Ordering::Relaxed) || lost() {
         return false;
     }
@@ -156,6 +164,10 @@ pub const GPU_BYTES_PER_PIXEL: u64 = 44;
 
 /// Physical memory of the machine in bytes (`None` if unknown).
 pub fn physical_memory() -> Option<u64> {
+    // the browser's computing core: its address space is all it has (caches size themselves from this)
+    if let Some(space) = crate::platform::memory_space() {
+        return Some(space);
+    }
     static MEM: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *MEM.get_or_init(read_physical_memory)
 }
@@ -265,22 +277,36 @@ pub unsafe fn trusted_shader(device: &wgpu::Device, label: &str, source: &str) -
 /// cannot be mapped (out of GPU memory, lost device: "Buffer with '' label is invalid"). The failure is counted
 /// as a GPU error ([`gpu_error`]); the job sees it in [`gpu_errors`] and computes on the processor.
 pub fn buffer_init(device: &wgpu::Device, label: Option<&str>, contents: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    match filled_buffer(device, label, contents, usage) {
+        Ok(b) | Err(b) => b,
+    }
+}
+
+/// [`buffer_init`] for a job that records many commands: `None` when the buffer failed (counted as a GPU error once),
+/// so the job stops recording at once instead of binding the failed buffer again and again (each use of it raised an
+/// error of its own: "Buffer … is invalid", "BindGroup … is invalid").
+pub fn try_buffer_init(device: &wgpu::Device, label: Option<&str>, contents: &[u8], usage: wgpu::BufferUsages) -> Option<wgpu::Buffer> {
+    filled_buffer(device, label, contents, usage).ok()
+}
+
+/// The filled buffer, or `Err` with the buffer that could not be filled (error counted).
+fn filled_buffer(device: &wgpu::Device, label: Option<&str>, contents: &[u8], usage: wgpu::BufferUsages) -> Result<wgpu::Buffer, wgpu::Buffer> {
     let align = wgpu::COPY_BUFFER_ALIGNMENT;
     let size = ((contents.len() as u64).div_ceil(align) * align).max(align);
     let buffer = device.create_buffer(&wgpu::BufferDescriptor { label, size, usage, mapped_at_creation: true });
     if test_alloc_failure() {
         gpu_error("test (GRAINEO_GPU_FAIL=alloc)", "buffer could not be mapped (simulated out of memory)");
-        return buffer;
+        return Err(buffer);
     }
     match buffer.slice(..).get_mapped_range_mut() {
         Ok(mut m) => m.slice(..contents.len()).copy_from_slice(contents),
         Err(e) => {
             gpu_error("buffer", &format!("buffer of {size} bytes could not be filled: {e:?}"));
-            return buffer;
+            return Err(buffer);
         }
     }
     buffer.unmap();
-    buffer
+    Ok(buffer)
 }
 
 /// Test hook `GRAINEO_GPU_FAIL` (only with `GRAINEO_DATA_DIR`, or in a cargo test program), comma-separated:
@@ -344,7 +370,8 @@ fn test_discard_hook() {
 /// The timed and one-shot faults of [`test_hook`], asked when a job asks for room ([`gpu_fits_memory`]) and when it
 /// takes the card's turn ([`crate::card::turn`]).
 pub(crate) fn test_faults() {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+use sysdirs::clock::Instant;
     static NEXT: std::sync::Mutex<Option<Option<Instant>>> = std::sync::Mutex::new(None);
     let due = {
         let mut n = NEXT.lock().unwrap_or_else(|e| e.into_inner());
