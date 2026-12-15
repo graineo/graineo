@@ -6,9 +6,48 @@
 pub const PAD: f32 = 2.0;
 /// Gap between two cells.
 pub const GAP: f32 = 3.0;
-/// Band below every photo for the colour label line (1 pt gap + 2 pt line), part of `meta_h`, always kept so the
-/// line never touches the photo and the cell keeps its height.
-pub const LABEL_BAND: f32 = 3.0;
+/// Gap between the photo and the colour label line (points).
+pub const LABEL_GAP: f32 = 2.0;
+/// Thickness of the colour label line (points).
+pub const LABEL_THICK: f32 = 3.0;
+
+/// Test aid `GRAINEO_STRIP_LINE="gap=<pt>;thick=<pt>"` (only with `GRAINEO_DATA_DIR`): gap and thickness of the label
+/// line for this run, to compare variants in screenshots.
+fn line_override() -> (f32, f32) {
+    static V: std::sync::OnceLock<(f32, f32)> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        let (mut gap, mut thick) = (LABEL_GAP, LABEL_THICK);
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
+            if let Ok(spec) = engine::env::var("GRAINEO_STRIP_LINE") {
+                for part in spec.split(';') {
+                    match part.split_once('=') {
+                        Some(("gap", v)) => gap = v.parse().unwrap_or(gap),
+                        Some(("thick", v)) => thick = v.parse().unwrap_or(thick),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        (gap, thick)
+    })
+}
+
+/// Gap between photo and label line in this run.
+pub fn label_gap() -> f32 {
+    line_override().0
+}
+
+/// Thickness of the label line in this run.
+pub fn label_thick() -> f32 {
+    line_override().1
+}
+
+/// Band below every photo for the colour label line (gap + line), part of `meta_h`, always kept so the line never
+/// touches the photo and the cell keeps its height.
+pub fn label_band() -> f32 {
+    label_gap() + label_thick()
+}
+
 /// Thumbnail height from which the info bar below the photo appears (switch "Infos im Filmstreifen").
 pub const BAR_FROM: f32 = 36.0;
 /// Narrowest and widest cell (relative to the height): panoramas and odd crops stay usable.
@@ -39,8 +78,8 @@ pub fn bar_icon(h: f32) -> Option<f32> {
 pub fn metrics(h: f32, info: bool) -> (f32, f32) {
     let t = (h - 2.0 * PAD).max(16.0);
     match bar_icon(h).filter(|_| info) {
-        Some(px) => (t - LABEL_BAND - (px + 5.0), LABEL_BAND + px + 5.0),
-        None => (t - LABEL_BAND, LABEL_BAND),
+        Some(px) => (t - label_band() - (px + 5.0), label_band() + px + 5.0),
+        None => (t - label_band(), label_band()),
     }
 }
 
@@ -163,15 +202,15 @@ mod tests {
 
     #[test]
     fn metrics_bar_only_with_the_switch() {
-        assert_eq!(metrics(52.0, false), (45.0, LABEL_BAND));
-        assert_eq!(metrics(300.0, false).1, LABEL_BAND);
+        assert_eq!(metrics(52.0, false), (52.0 - 2.0 * PAD - label_band(), label_band()));
+        assert_eq!(metrics(300.0, false).1, label_band());
         // too low for the bar
-        assert_eq!(metrics(40.0, true).1, LABEL_BAND);
+        assert_eq!(metrics(40.0, true).1, label_band());
         // the bar grows with the strip, 8 … 12 pt symbols, and the cell keeps its height
         let (t, m) = metrics(80.0, true);
-        assert_eq!(m, LABEL_BAND + 8.0 + 5.0);
+        assert_eq!(m, label_band() + 8.0 + 5.0);
         assert_eq!(t + m + 2.0 * PAD, 80.0);
-        assert_eq!(metrics(300.0, true).1, LABEL_BAND + 12.0 + 5.0);
+        assert_eq!(metrics(300.0, true).1, label_band() + 12.0 + 5.0);
         let mut prev = 0.0;
         for h in (50..380).map(|h| h as f32) {
             let m = metrics(h, true).1;
@@ -191,7 +230,7 @@ mod tests {
     #[test]
     fn positions_and_visible_range() {
         let a = [1.5, 0.75, 1.0, 1.5];
-        let l = Layout::new(a.iter().copied(), 50.0 + 2.0 * PAD + LABEL_BAND);
+        let l = Layout::new(a.iter().copied(), 50.0 + 2.0 * PAD + label_band());
         assert_eq!(l.len(), 4);
         assert_eq!(l.width(0), 75.0 + 2.0 * PAD);
         assert_eq!(l.width(1), 37.5 + 2.0 * PAD);

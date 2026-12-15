@@ -110,7 +110,7 @@ impl App {
         let Some(main) = self.main_photo() else { return };
         let (targets, _) = self.transfer_targets(main);
         if targets.is_empty() {
-            self.status = crate::tr("Zum Übertragen weitere Fotos auswählen (Haupt-Foto + Auswahl)").to_string();
+            self.status = crate::tr("Keine weiteren Fotos gewählt").to_string();
             return;
         }
         if needs_confirmation(targets.len()) {

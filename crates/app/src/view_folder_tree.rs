@@ -426,6 +426,7 @@ impl LibraryView {
     /// the window gets the focus back.
     pub(super) fn view_poll(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         self.view_poll_listing();
+        self.view_twins_poll();
         let Some(tree) = &mut self.view_tree else { return };
         tree.take_children();
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
@@ -499,7 +500,7 @@ impl LibraryView {
     }
 
     /// The block "OFFENER ORDNER" at the top of the left panel (1.7), a surface of its own while a folder is viewed
-    /// (⌘O): header with "?" (what works here); the folder row with name, the
+    /// (⌘O): header with help in its menu; the folder row with name, the
     /// menu ⋯ ("Unterordner einbeziehen", "Bewertungen als XMP", "Ordner neu einlesen") and ✕ (close); below it the
     /// subfolders when opened, the limit note, and "Zur Bibliothek hinzufügen …". The path is the folder row's tooltip.
     /// It replaces the former section "ANGESEHEN" and the band below the top bar.
@@ -516,33 +517,11 @@ impl LibraryView {
         let pick = self.view_add_selection();
         let (mut add_pick, mut only_new) = (false, None::<bool>);
         let only_new_now = self.view_only_new();
-        let open_id = ui.scope_id().with("open-folder-open");
-        let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(true);
-        // header: caret and title (a click folds the block), "?" at the right (the panel's collapse button sits in the
-        // panel's title band, left_band.rs)
-        let w = ui.available_width();
-        let (head, _) = ui.allocate_exact_size(egui::vec2(w, lr::SECTION_HEAD_H), egui::Sense::hover());
-        {
-            let p = ui.painter();
-            let caret = if open { lr::Icon::CaretDown } else { lr::Icon::CaretRight };
-            lr::paint_icon(p, egui::Rect::from_center_size(egui::pos2(head.left() + 12.0 + 5.5, head.center().y), egui::vec2(11.0, 11.0)), caret, lr::TEXT_DIM());
-            let g = lr::caps(p, crate::tr("Offener Ordner"), lr::semibold(11.5), lr::TEXT_STRONG());
-            p.galley(egui::pos2(head.left() + 28.0, head.center().y - g.size().y / 2.0), g, lr::TEXT_STRONG());
-        }
-        let buttons = egui::Rect::from_min_max(egui::pos2(head.right() - 4.0 - lr::ICON_BUTTON, head.top()), egui::pos2(head.right() - 4.0, head.bottom()));
-        // caret and title fold the block; the "?" at the right has its own area (no click area under it)
-        let fold = egui::Rect::from_min_max(head.min, egui::pos2(buttons.left() - lr::ITEM_GAP, head.bottom()));
-        let head_resp = ui.interact(fold, ui.id().with("open-folder-head"), egui::Sense::click());
-        // a child that does not move the block's cursor (the header row is already allocated in full)
-        let mut b = ui.new_child(egui::UiBuilder::new().max_rect(buttons).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        b.allocate_ui_with_layout(egui::vec2(lr::ICON_BUTTON, lr::ICON_BUTTON), egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
-            crate::help::info(ui, "ordner-ansehen", "Ordner ansehen", &crate::help::VIEW_FOLDER);
-        });
-        if head_resp.clicked() {
-            open = !open;
-            ui.data_mut(|d| d.insert_temp(open_id, open));
-        }
-        if open {
+        let help_id = egui::Id::unique("open-folder-help");
+        let anchor = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), lr::SECTION_HEAD_H));
+        let section = crate::sections::Section::local("library-open-folder", "Offener Ordner")
+            .card().menu_entries(&["Hilfe zu diesem Abschnitt"]);
+        let response = section.show(ui, |ui| {
             let note = self.viewed_listing.as_ref().and_then(Listing::limit_note);
             let reading = self.view_listing_since();
             if let Some(tree) = &mut self.view_tree {
@@ -558,7 +537,10 @@ impl LibraryView {
                     }
                 });
                 egui::Popup::menu(&row.menu).show(|ui| {
+                    // a fixed width: the rows take the width they are given (`check_item`) and the notes wrap, so
+                    // without a limit the menu grew to the popup's full width
                     ui.set_min_width(220.0);
+                    ui.set_max_width(MENU_W);
                     let mut sub = include_subfolders();
                     if check_item(ui, sub, crate::tr("Unterordner einbeziehen"), crate::tr("Aus: nur die Fotos direkt im gewählten Ordner")) {
                         sub = !sub;
@@ -571,9 +553,7 @@ impl LibraryView {
                             crate::browser::set_sidecars_in_folder(!on);
                         }
                         let folder = tree.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        if lr::menu_item(ui, crate::tr("XMP herunterladen (ZIP)"), "", true) {
-                            crate::browser::download_sidecars(&folder);
-                        }
+                        crate::browser_backup_menu::items(ui, &folder, on);
                     }
                     ui.separator();
                     if lr::menu_item(ui, crate::tr("Ordner neu einlesen"), &crate::shortcuts::display("refresh_folder"), true) {
@@ -637,7 +617,11 @@ impl LibraryView {
             } else if r.add {
                 add_pick = true;
             }
+        });
+        if response.menu_entry == Some(0) {
+            crate::help::open_card(ui.ctx(), help_id);
         }
+        crate::help::card_at(ui, anchor, help_id, "Ordner ansehen", &crate::help::VIEW_FOLDER, "");
         if let Some(v) = only_new {
             self.set_view_only_new(v);
         }
@@ -724,12 +708,12 @@ fn photo_count(names: &[String]) -> usize {
     names.iter().map(|n| n.rsplit_once('.').map_or(n.as_str(), |(stem, _)| stem).to_lowercase()).collect::<HashSet<_>>().len()
 }
 
-/// The folder row (1.7 design): 28 high, 8 in from the block's edges, on [`lr::HOVER_FILL`] while its photos are
+/// The folder row (1.7 design): 28 high, on [`lr::HOVER_FILL`] while its photos are
 /// shown; a triangle when it has subfolders (`open`), folder symbol, name, count, ⋯ and ✕ (24 × 24 each).
 fn folder_row(ui: &mut egui::Ui, name: &str, active: bool, open: Option<bool>) -> FolderRow {
     let w = ui.available_width();
     let (outer, _) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::hover());
-    let rect = outer.shrink2(egui::vec2(8.0, 0.0));
+    let rect = outer;
     let resp = ui.interact(rect, ui.scope_id().with("open-folder-row"), egui::Sense::click());
     let close_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - 2.0 - 12.0, rect.center().y), egui::vec2(24.0, 24.0));
     let menu_rect = close_rect.translate(egui::vec2(-24.0, 0.0));
@@ -778,13 +762,13 @@ struct SummaryRow {
 fn summary_row(ui: &mut egui::Ui, total: &str, new: usize, filter_on: bool, picked: usize, library: bool) -> SummaryRow {
     let w = ui.available_width();
     let (outer, _) = ui.allocate_exact_size(egui::vec2(w, 26.0), egui::Sense::hover());
-    let rect = outer.shrink2(egui::vec2(8.0, 0.0));
+    let rect = outer;
     let font = egui::TextStyle::Body.resolve(ui.style());
     let mut out = SummaryRow { filter: false, add: false };
     let count = crate::trf!("{n} Fotos", n = total);
     let p = ui.painter().clone();
     let cg = p.layout_no_wrap(count, font.clone(), lr::TEXT_DIM());
-    let x0 = rect.left() + 6.0;
+    let x0 = rect.left() + 8.0;
     p.galley(egui::pos2(x0, rect.center().y - cg.size().y / 2.0), cg.clone(), lr::TEXT_DIM());
     if !library {
         return out;
@@ -820,7 +804,7 @@ fn summary_row(ui: &mut egui::Ui, total: &str, new: usize, filter_on: bool, pick
     }
     let b = ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| lr::secondary_button(ui, None, &text)).inner;
     if picked == 0 {
-        lr::hover_tip(ui, &b, crate::tr("Öffnet den Import mit diesem Ordner"));
+        lr::hover_tip(ui, &b, crate::tr("Zur Bibliothek hinzufügen, an Ort und Stelle: öffnet den Import mit diesem Ordner"));
     } else {
         lr::hover_tip(ui, &b, crate::tr("Öffnet den Import mit den ausgewählten Fotos; der Rest des Ordners bleibt draußen"));
     }
@@ -829,6 +813,9 @@ fn summary_row(ui: &mut egui::Ui, total: &str, new: usize, filter_on: bool, pick
 }
 
 /// A menu row with a check mark in front when `on` (the options of the folder menu); the tooltip explains it.
+/// Widest the folder row's menu gets (its notes wrap).
+const MENU_W: f32 = 300.0;
+
 fn check_item(ui: &mut egui::Ui, on: bool, label: &str, tip: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(200.0), 28.0), egui::Sense::click());
     let p = ui.painter();

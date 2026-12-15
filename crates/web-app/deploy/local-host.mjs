@@ -3,10 +3,14 @@
 // (exact path match, index.html for "/", ETag + 304, default Cache-Control, `_headers` only on responses that do
 // not come from the Worker, run_worker_first patterns from wrangler.toml). Not emulated: Cloudflare's own on-the-fly
 // compression of the directly served text files, TLS, HTTP/2.
+// "auto-trailing-slash": /name serves name.html, /name.html redirects to /name (307), as Cloudflare does.
+//
+// The stage has the site under / and the web app under /app/ (stage.mjs); the Worker runs first only for /app/pkg/* and
+// /app/v/* (run_worker_first of wrangler.toml). `_headers` blocks all matching a path are added, like on Cloudflare.
+//
 // The download counter gets a stand-in STATS binding (Workers Analytics Engine): every data point the Worker writes
 // is appended as one JSON line to the stats file, which smoke.mjs --stats reads. Requests carry a made-up `cf` object
 // (country DE plus fields the counter must not take: city, ASN, coordinates) to show that only the country is kept.
-// "auto-trailing-slash": /name serves name.html, /name.html redirects to /name (307), as Cloudflare does.
 //
 // usage: node local-host.mjs <stage dir> [port] [--stats <file>]
 //   port     default 8792
@@ -50,6 +54,9 @@ const ASSETS = {
   async fetch(req) {
     const url = new URL(req.url);
     let rel = decodeURIComponent(url.pathname);
+    if (!rel.endsWith('/') && !isFile(path.join(pub, rel)) && isFile(path.join(pub, rel, 'index.html'))) {
+      return new Response(null, { status: 307, headers: { Location: rel + '/' } }); // /app -> /app/
+    }
     if (rel.endsWith('/')) rel += 'index.html';
     else if (/\.html$/.test(rel) && isFile(path.join(pub, rel))) {
       return new Response(null, { status: 307, headers: { Location: rel.endsWith('/index.html') ? rel.slice(0, -10) : rel.slice(0, -5) } });

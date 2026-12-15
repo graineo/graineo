@@ -855,7 +855,7 @@ pub fn panel(ui: &mut egui::Ui, info: &Info) -> Option<i64> {
     let mut restore = false;
     if !info.in_step && info.busy {
         // why ticks and stars do nothing now
-        ui.label(egui::RichText::new(crate::tr("Die Aufnahmen werden neu berechnet – ändern geht gleich wieder")).small().color(lr::TEXT_DIM()));
+        ui.label(egui::RichText::new(crate::tr("Rechnet …")).small().color(lr::TEXT_DIM()));
     } else if !info.in_step {
         // nothing computes: the list is the one of the picture shown, the recipe holds another one
         ui.add(egui::Label::new(egui::RichText::new(crate::tr("Die geänderte Auswahl der Aufnahmen ist nicht berechnet. Die Liste zeigt die Aufnahmen des Bildes.")).small().color(lr::TEXT_DIM())).wrap());
@@ -884,7 +884,7 @@ pub fn panel(ui: &mut egui::Ui, info: &Info) -> Option<i64> {
             ("reference", Some(i)) if info.in_step && i < n && i != reference => new_reference = Some(i),
             ("take", Some(j)) if info.in_step => take_in = info.candidates.get(j).map(|c| c.file),
             ("drop", Some(file)) if info.in_step => take_in = Some(file as i64),
-            ("drop", Some(_)) => crate::hdr_live::say(crate::tr("Die Aufnahmen werden neu berechnet – ändern geht gleich wieder")),
+            ("drop", Some(_)) => crate::hdr_live::say(crate::tr("Rechnet …")),
             ("reference" | "take", _) => {}
             // "Abbrechen" and "Neu berechnen" exist only while a job runs / the photo is out of date
             ("cancel", _) => {
@@ -947,12 +947,13 @@ pub fn panel(ui: &mut egui::Ui, info: &Info) -> Option<i64> {
         for (a, b) in [(r.left_top(), r.right_top()), (r.right_top(), r.right_bottom()), (r.right_bottom(), r.left_bottom()), (r.left_bottom(), r.left_top())] {
             p.extend(egui::Shape::dashed_line(&[a, b], stroke, 4.0, 3.0));
         }
-        p.text(r.center(), egui::Align2::CENTER_CENTER, crate::tr("Foto aus dem Filmstreifen hierher ziehen"), egui::TextStyle::Small.resolve(ui.style()), if over { crate::lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
+        // the dashed frame is the drop target; the way to fill it is in the tooltip
+        lr::hover_tip(ui, &resp, crate::tr("Foto aus dem Filmstreifen hierher ziehen"));
         if let Some(d) = resp.dnd_release_payload::<crate::library_ui::PhotoDrag>() {
             if info.in_step {
                 take_in = Some(d.file);
             } else {
-                crate::hdr_live::say(crate::tr("Die Aufnahmen werden neu berechnet – ändern geht gleich wieder"));
+                crate::hdr_live::say(crate::tr("Rechnet …"));
             }
         }
     }
@@ -2034,6 +2035,8 @@ mod job_tests {
     /// pictures cross as plain data. A synthetic bracket of three tiny DNGs, merged into the cache first.
     #[test]
     fn peek_jobs_equal_former_renders() {
+        // The ticket and merge cache are shared with the full-app HDR stress tests.
+        let _app_lock = crate::ui_test::app_lock();
         let dir = sysdirs::temp_dir().join(format!("graineo-hdr-peek-job-{}", sysdirs::process::id()));
         sysdirs::vfs::create_dir_all(&dir).unwrap();
         let sources: Vec<PathBuf> = (0..3).map(|i| dir.join(format!("P{i:04}.dng"))).collect();

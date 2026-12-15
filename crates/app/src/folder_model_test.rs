@@ -154,7 +154,7 @@ fn every_way_into_the_folder_model() {
         // click where the "+" stands now: a library reload arriving between reading its place and the click moves the
         // tree above it (FOLDERS header lower or higher), and the click went beside it – slower under load. So: the
         // library idle and the "+" at the same place in two frames in a row
-        let at = || ctx.read_response(egui::Id::unique("bib-ordner-plus")).expect("the + of FOLDERS is drawn").rect;
+        let at = || ctx.read_response(egui::Id::unique(("lr-section-local", "library-folders")).with("head-plus")).expect("the + of FOLDERS is drawn").rect;
         let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         let mut last = at();
         loop {
@@ -255,10 +255,9 @@ fn every_way_into_the_folder_model() {
     let (_, p) = a.lib.whole_question().unwrap();
     assert_eq!((p.photos, p.folders), (3, 2), "x3, x4 and Ordner/y1 in two folders");
     a.lib.answer_whole(false);
-    for _ in 0..20 {
-        frame(&mut a);
-    }
-    assert!(idle(&a) && outcome(&a.lib).is_none());
+    // Wait for the actual background jobs, not a fixed number of frames: under load they can still be running.
+    until(&mut a, &mut frame, "idle after cancelling", &|a| idle(a));
+    assert!(outcome(&a.lib).is_none());
     assert_eq!(in_library(&downloads).0.len(), 3, "nothing taken in after \"Abbrechen\"");
     plus(&mut a, &mut frame, &downloads);
     until(&mut a, &mut frame, "question again", &|a| a.lib.whole_question().is_some());

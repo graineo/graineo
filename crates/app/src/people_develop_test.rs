@@ -113,7 +113,7 @@ fn people_photo_is_current_and_develop_leads_back() {
     // 4. the editing tools of the rail open it in Develop as well
     a.choose_tool(workspace::ToolTab::Edit);
     assert!(!a.in_grid() && a.lib.people_pending());
-    assert_eq!(a.tool_tab, workspace::ToolTab::Edit);
+    assert_eq!(a.current_tool(), workspace::ToolTab::Edit);
     a.to_grid();
     assert!(crate::people_ui::is_open());
     let _ = sysdirs::vfs::remove_dir_all(&root);

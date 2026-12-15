@@ -25,15 +25,16 @@ pub struct Spec {
     pub max: f32,
 }
 
-/// Left panel of the library and Develop: "Nicht in der Bibliothek" with its sign and count needs about 200.
-pub const LEFT: Spec = Spec { min: 220.0, std: 264.0, max: 380.0 };
-/// Film list and print column of the darkroom (without the 44-pt rail): the film head (FILM | Aus | Datenblatt |
-/// Abgestimmt) needs about 236 plus the margins, "ABWEDELN / NACHBELICHTEN" about 245.
-pub const DARKROOM: Spec = Spec { min: 264.0, std: 300.0, max: 380.0 };
-/// Edit panel and the trays of the rail: for now only wider (narrower once the width-sensitive places are reworked).
-pub const EDIT: Spec = Spec { min: 320.0, std: 320.0, max: 420.0 };
-/// Info panel of the library: likewise only wider for now.
-pub const INFO: Spec = Spec { min: 300.0, std: 300.0, max: 420.0 };
+/// Smallest width of a side panel.
+pub const PANEL_MIN: f32 = 200.0;
+
+/// The left fach of every area (Photos, Develop, darkroom, Print): one width for all of them, so the left side does not
+/// jump when the area changes.
+pub const LEFT: Spec = Spec { min: PANEL_MIN, std: 264.0, max: 380.0 };
+/// The right panel of every area that has one (Info in the grid, the editing panels, the darkroom's fach ABZUG): one
+/// width, so the photo does not move when the area, the view or the tool changes. (Print has only the 120-pt page
+/// overview on the right, which is a different thing.)
+pub const RIGHT: Spec = Spec { min: PANEL_MIN, std: 320.0, max: 420.0 };
 
 /// Narrowest photo area the panels leave in a small window. The photo toolbar below the photo keeps its fixed parts
 /// down to this width – view (5 cells), "MEHR", the zoom percentage and the notice place, plus its zone gaps and
@@ -47,52 +48,42 @@ const HIT_W: f32 = 10.0;
 /// Hover time before the mark appears (seconds).
 const HOVER_DELAY: f64 = 0.15;
 
-/// The panels with an adjustable width.
+/// The panels with an adjustable width: one on each side, the same in all areas.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Panel {
     Left,
-    Edit,
-    Info,
-    Film,
-    Print,
+    Right,
 }
 
 impl Panel {
     pub fn spec(self) -> Spec {
         match self {
             Panel::Left => LEFT,
-            Panel::Edit => EDIT,
-            Panel::Info => INFO,
-            Panel::Film | Panel::Print => DARKROOM,
+            Panel::Right => RIGHT,
         }
     }
 
     fn key(self) -> &'static str {
         match self {
             Panel::Left => "left",
-            Panel::Edit => "edit",
-            Panel::Info => "info",
-            Panel::Film => "darkroomFilm",
-            Panel::Print => "darkroomPrint",
+            Panel::Right => "right",
         }
     }
 }
 
-const ALL: [Panel; 5] = [Panel::Left, Panel::Edit, Panel::Info, Panel::Film, Panel::Print];
+const ALL: [Panel; 2] = [Panel::Left, Panel::Right];
 
-/// The widths the user chose (stored).
+/// The widths the user chose (stored). Older versions kept one width per area (`edit`, `info`, `darkroomFilm`): the
+/// ones of the Photos area (`left`, `edit`) are taken over, the others are dropped.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Widths {
     pub left: f32,
-    pub edit: f32,
-    pub info: f32,
-    pub film: f32,
-    pub print: f32,
+    pub right: f32,
 }
 
 impl Default for Widths {
     fn default() -> Self {
-        Widths { left: LEFT.std, edit: EDIT.std, info: INFO.std, film: DARKROOM.std, print: DARKROOM.std }
+        Widths { left: LEFT.std, right: RIGHT.std }
     }
 }
 
@@ -100,20 +91,14 @@ impl Widths {
     pub fn get(&self, p: Panel) -> f32 {
         match p {
             Panel::Left => self.left,
-            Panel::Edit => self.edit,
-            Panel::Info => self.info,
-            Panel::Film => self.film,
-            Panel::Print => self.print,
+            Panel::Right => self.right,
         }
     }
 
     pub fn get_mut(&mut self, p: Panel) -> &mut f32 {
         match p {
             Panel::Left => &mut self.left,
-            Panel::Edit => &mut self.edit,
-            Panel::Info => &mut self.info,
-            Panel::Film => &mut self.film,
-            Panel::Print => &mut self.print,
+            Panel::Right => &mut self.right,
         }
     }
 
@@ -129,13 +114,21 @@ impl Widths {
     pub fn from_json(v: &Value) -> Self {
         let mut w = Widths::default();
         for p in ALL {
-            if let Some(x) = v.get(p.key()).and_then(Value::as_f64).filter(|x| x.is_finite()) {
+            // `edit` is the old name of the right width
+            let old = (p == Panel::Right).then_some("edit");
+            let x = std::iter::once(p.key()).chain(old).find_map(|k| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite()));
+            if let Some(x) = x {
                 let s = p.spec();
                 *w.get_mut(p) = (x as f32).clamp(s.min, s.max);
             }
         }
         w
     }
+}
+
+/// Parse a test-only width without changing the remembered value.
+fn test_width(value: Option<&str>, spec: Spec) -> Option<f32> {
+    value?.parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| v.clamp(spec.min, spec.max))
 }
 
 /// Widths that leave the photo at least [`PHOTO_MIN`] of `room` (window width minus everything that is neither a
@@ -149,7 +142,12 @@ pub fn fit(panels: &[(f32, f32)], room: f32) -> Vec<f32> {
         return panels.iter().map(|p| p.0).collect();
     }
     let k = (over / spare).min(1.0);
-    panels.iter().map(|p| (p.0 - (p.0 - p.1).max(0.0) * k).round()).collect()
+    panels.iter().map(|p| (p.0 - (p.0 - p.1).max(0.0) * k).floor()).collect()
+}
+
+/// Whether the centre and all requested panels fit at their minimum widths.
+pub fn can_fit(panels: &[(f32, f32)], room: f32) -> bool {
+    room >= PHOTO_MIN + panels.iter().map(|p| p.1).sum::<f32>()
 }
 
 /// New width while dragging (pure, tested): `start` width at the start of the drag, `moved` pointer travel towards
@@ -212,7 +210,7 @@ fn mark_colour(dragged: bool, flash: bool) -> egui::Color32 {
     }
 }
 
-/// Test hook `GRAINEO_GRIP_SHOW="edit=hover,strip=drag"` (with `GRAINEO_DATA_DIR`): shows the mark of these grips as
+/// Test hook `GRAINEO_GRIP_SHOW="right=hover,strip=drag"` (with `GRAINEO_DATA_DIR`): shows the mark of these grips as
 /// hovered or dragged without the pointer (screenshots). `Some(true)` = dragged.
 fn forced_mark(key: &str) -> Option<bool> {
     if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
@@ -342,11 +340,12 @@ impl crate::App {
         let mut v = Vec::new();
         if darkroom {
             if !self.darkroom.image_only {
-                if self.left.darkroom {
-                    v.push(Panel::Film);
+                if self.area_left_open() {
+                    v.push(Panel::Left);
                 }
-                if self.darkroom_right_shown() {
-                    v.push(Panel::Print);
+                // Print has the page overview on the right, not a panel of this width
+                if !self.print_room.open && self.darkroom_right_shown() {
+                    v.push(Panel::Right);
                 }
             }
         } else {
@@ -354,22 +353,21 @@ impl crate::App {
                 v.push(Panel::Left);
             }
             if self.show_right || self.peek[3] {
-                v.push(if self.in_grid() { Panel::Info } else { Panel::Edit });
+                v.push(Panel::Right);
             }
         }
         v
     }
 
     /// Window width minus everything that is neither a panel nor the photo: edge strips, gaps, rails and spine.
-    fn panel_room(&self, ctx: &egui::Context, darkroom: bool) -> f32 {
-        let shown = self.panels_shown(darkroom);
+    fn panel_room_for(&self, ctx: &egui::Context, darkroom: bool, shown: &[Panel]) -> f32 {
         let g = lr::GAP;
         let fixed = if darkroom {
-            // 1.7: film list on the left; on the right the tray joins its rail (one surface), as in Develop
-            let left = if shown.contains(&Panel::Film) { g } else { 0.0 };
-            2.0 * g + left + lr::RAIL_W + g
+            // P5a: a rail on the left (the fach beside it), on the right one fach without rail
+            let left = crate::rail_labels::width() + g + if shown.contains(&Panel::Left) { g } else { 0.0 };
+            2.0 * g + left + g
         } else {
-            let left = if shown.contains(&Panel::Left) { g } else { lr::RAIL_W + g };
+            let left = crate::rail_labels::width() + g + if shown.contains(&Panel::Left) { g } else { 0.0 };
             // with the tool panel open it joins the rail (one surface): one gap before it either way
             let right = g;
             2.0 * g + left + lr::RAIL_W + right
@@ -377,15 +375,48 @@ impl crate::App {
         ctx.content_rect().width() - fixed
     }
 
+    fn panel_room(&self, ctx: &egui::Context, darkroom: bool) -> f32 {
+        self.panel_room_for(ctx, darkroom, &self.panels_shown(darkroom))
+    }
+
+    /// Check the minimum widths before opening a panel, leaving the other panels unchanged.
+    pub(crate) fn can_open_panel(&self, panel: Panel) -> bool {
+        let darkroom = self.area_view().is_area();
+        let mut shown = self.panels_shown(darkroom);
+        if shown.contains(&panel) { return true; }
+        shown.push(panel);
+        let panels: Vec<_> = shown.iter().map(|p| (self.panel_widths.get(*p), p.spec().min)).collect();
+        can_fit(&panels, self.panel_room_for(&self.egui_ctx, darkroom, &shown))
+    }
+
+    pub(crate) fn request_panel_space(&mut self, panel: Panel) -> bool {
+        if self.can_open_panel(panel) { return true; }
+        self.notes.done(crate::tr("Nicht genug Platz").to_string(), self.egui_ctx.input(|i| i.time));
+        false
+    }
+
     /// Once per frame before the panels: the widths to draw with ([`fit`]).
     pub(crate) fn fit_panels(&mut self, ctx: &egui::Context, darkroom: bool, full: bool) {
+        crate::layout_probe::begin_frame(if self.print_room.open { "print" } else if darkroom { "darkroom" } else if self.in_grid() { "photos-grid" } else { "photos-single" });
         if RESET.swap(false, std::sync::atomic::Ordering::Relaxed) {
             self.panel_widths = Widths::default();
         }
         let mut now = self.panel_widths;
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
+            if let Some(width) = test_width(engine::env::var("GRAINEO_LEFT_WIDTH").ok().as_deref(), LEFT) { now.left = width; }
+            if let Some(width) = test_width(engine::env::var("GRAINEO_RIGHT_WIDTH").ok().as_deref(), RIGHT) { now.right = width; }
+        }
         if !full {
             let shown = self.panels_shown(darkroom);
-            let list: Vec<(f32, f32)> = shown.iter().map(|p| (self.panel_widths.get(*p), p.spec().min)).collect();
+            let list: Vec<(f32, f32)> = shown.iter().map(|p| (now.get(*p), p.spec().min)).collect();
+            // Native windows cannot be resized below the space occupied by open panels and the centre.
+            let fixed = ctx.content_rect().width() - self.panel_room_for(ctx, darkroom, &shown);
+            let minimum = (PHOTO_MIN + fixed + list.iter().map(|p| p.1).sum::<f32>()).max(900.0);
+            let id = egui::Id::new("side-panels-min-window");
+            if ctx.data(|d| d.get_temp::<f32>(id)) != Some(minimum) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(minimum, 600.0)));
+                ctx.data_mut(|d| d.insert_temp(id, minimum));
+            }
             for (p, w) in shown.iter().zip(fit(&list, self.panel_room(ctx, darkroom))) {
                 *now.get_mut(*p) = w;
             }
@@ -395,7 +426,7 @@ impl crate::App {
 
     /// The widest panel `p` may get now, the other panels as they are drawn.
     pub(crate) fn panel_cap(&self, ctx: &egui::Context, p: Panel) -> f32 {
-        let darkroom = matches!(p, Panel::Film | Panel::Print);
+        let darkroom = self.area_view().is_area();
         let others: f32 = self.panels_shown(darkroom).iter().filter(|q| **q != p).map(|q| self.panel_now.get(*q)).sum();
         self.panel_room(ctx, darkroom) - PHOTO_MIN - others
     }
@@ -406,12 +437,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_width_is_clamped_and_rejects_bad_values() {
+        assert_eq!(test_width(Some("200"), LEFT), Some(200.0));
+        assert_eq!(test_width(Some("300"), LEFT), Some(300.0));
+        assert_eq!(test_width(Some("999"), LEFT), Some(LEFT.max));
+        assert_eq!(test_width(Some("NaN"), LEFT), None);
+        assert_eq!(test_width(None, LEFT), None);
+    }
+
+    #[test]
     fn widths_round_trip_and_clamp() {
-        let w = Widths { left: 300.0, edit: 400.0, info: 360.0, film: 270.0, print: 380.0 };
+        let w = Widths { left: 300.0, right: 400.0 };
         assert_eq!(Widths::from_json(&w.to_json()), w);
         assert_eq!(Widths::from_json(&Value::Null), Widths::default());
-        let broken = Widths::from_json(&json!({ "left": 10, "edit": 9999, "info": "x", "darkroomFilm": 290 }));
-        assert_eq!(broken, Widths { left: LEFT.min, edit: EDIT.max, info: INFO.std, film: 290.0, print: DARKROOM.std });
+        let broken = Widths::from_json(&json!({ "left": 10, "edit": 9999, "info": 250, "darkroomFilm": 290 }));
+        // the old per-area widths are dropped, `edit` is the right width
+        assert_eq!(broken, Widths { left: LEFT.min, right: RIGHT.max });
+        assert_eq!(Widths::from_json(&json!({ "left": 300, "right": 350, "edit": 400 })), Widths { left: 300.0, right: 350.0 });
     }
 
     #[test]
@@ -420,8 +462,8 @@ mod tests {
         assert_eq!(dragged_width(LEFT, 264.0, 6.0, true), (270.0, false), "⌥ drags freely");
         assert_eq!(dragged_width(LEFT, 264.0, 20.0, false), (284.0, false));
         assert_eq!(dragged_width(LEFT, 264.0, -500.0, false), (LEFT.min, false));
-        assert_eq!(dragged_width(EDIT, 320.0, -50.0, false), (320.0, false), "the edit panel is not narrower yet");
-        assert_eq!(dragged_width(EDIT, 320.0, 500.0, false), (420.0, false));
+        assert_eq!(dragged_width(RIGHT, 320.0, -50.0, false), (270.0, false));
+        assert_eq!(dragged_width(RIGHT, 320.0, 500.0, false), (420.0, false));
     }
 
     /// The mark is short and rounded, in the middle of the gap, standing for side panels, lying for the filmstrip.
@@ -453,6 +495,47 @@ mod tests {
         assert_eq!(w, vec![270.0, 370.0]);
         // tiny: both at their minimum, not below
         assert_eq!(fit(&[(300.0, 220.0), (400.0, 320.0)], 600.0), vec![220.0, 320.0]);
+    }
+
+    #[test]
+    fn width_table_keeps_centre_and_panel_minimums() {
+        for left in [false, true] {
+            for right in [false, true] {
+                let panels: Vec<_> = [(left, 300.0), (right, 420.0)].into_iter()
+                    .filter_map(|(open, wanted)| open.then_some((wanted, PANEL_MIN))).collect();
+                for room in (300..=1600).step_by(7) {
+                    let room = room as f32;
+                    let widths = fit(&panels, room);
+                    assert!(widths.iter().all(|w| *w >= PANEL_MIN));
+                    if can_fit(&panels, room) {
+                        assert!(widths.iter().sum::<f32>() + PHOTO_MIN <= room);
+                    } else {
+                        assert!(room < PHOTO_MIN + panels.len() as f32 * PANEL_MIN);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn opening_a_side_without_room_is_rejected() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let _lock = crate::ui_test::app_lock();
+        let mut app = crate::App::new(&cc);
+        app.tab = crate::Tab::Develop;
+        app.set_left_open(false);
+        app.set_right_open(true);
+        let run = |width: f32, app: &mut crate::App| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 800.0))), ..Default::default() };
+            let _ = crate::ui_test::run(&ctx, input, |_| { app.set_left_open(true); });
+        };
+        run(700.0, &mut app);
+        assert!(!app.left_open());
+        assert!(app.show_right);
+        run(1000.0, &mut app);
+        assert!(app.left_open());
+        assert!(app.show_right);
     }
 
     #[test]

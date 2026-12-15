@@ -252,14 +252,14 @@ impl Drop for Session {
 
 impl Session {
     pub fn open(path: impl AsRef<Path>) -> x3f::Result<Self> {
-        Self::open_binned(path, crate::Binning::Auto)
+        Self::open_binned(path, crate::Binning::Auto, crate::RenderVariant::Standard)
     }
 
     /// Open for the settings of the photo: binning (Quattro at high ISO, see
     /// [`crate::quattro::binning_factor`]). A binned session has the small size throughout (raw data, calibration,
     /// [`Self::size`], Sigma's base); another binning needs another session ([`Self::fits_binning`]).
     pub fn open_for(path: impl AsRef<Path>, s: &Settings) -> x3f::Result<Self> {
-        Self::open_binned(path, s.binning)
+        Self::open_binned(path, s.binning, s.variant)
     }
 
     /// Does this session have the binning these settings call for? Otherwise reopen with [`Self::open_for`].
@@ -267,7 +267,7 @@ impl Session {
         self.cal.binning == crate::quattro::binning_for(&self.cal, s)
     }
 
-    fn open_binned(path: impl AsRef<Path>, binning: crate::Binning) -> x3f::Result<Self> {
+    fn open_binned(path: impl AsRef<Path>, binning: crate::Binning, variant: crate::RenderVariant) -> x3f::Result<Self> {
         install_decode_purpose();
         if crate::quattro::is_prepared(path.as_ref()) {
             // Quattro: decoding, preprocessing and upsampling via x3fuse-core. The own pipeline (first picture,
@@ -276,9 +276,9 @@ impl Session {
             // x3fuse-core result) and replaces the picture when it is ready (`GRAINEO_QUATTRO_OPEN_STAGE1=1`: wait
             // for it as before)
             let q = if std::env::var("GRAINEO_QUATTRO_OPEN_STAGE1").is_ok_and(|x| x == "1") {
-                crate::quattro::prepared(path.as_ref(), crate::spp::preferred_engine())
+                crate::quattro::prepared_for(path.as_ref(), crate::spp::preferred_engine(), variant)
             } else {
-                crate::quattro::prepared_quick(path.as_ref())
+                crate::quattro::prepared_quick_for(path.as_ref(), variant)
             }
             .map_err(x3f::Error::Unsupported)?;
             let n = crate::quattro::binning_factor(&q.cal, binning);

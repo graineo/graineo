@@ -6,7 +6,7 @@
 //!   slideshow and the switch Raster | Vergleichen. A special source ("Ähnlich zu …", "Duplikate") and, while
 //!   searching in a folder, where the search runs, stay as chips in front in either state.
 //! - Row 2 ([`lr::FILTER_ROW2_H`], no rule above it), opened and closed by the button or ⇧F: flags, minimum stars,
-//!   labels, kind (photos / videos / both, RAW+JPEG, HDR), at the right sort order and direction.
+//!   labels, kind (photos / videos / both), file type (RAW / JPEG / all), RAW+JPEG, HDR, at the right sort order and direction.
 //! - Below row 2, while open: the metadata columns of the app (camera, lens, ISO, format … with search and counts).
 //! - The bottom bar of the grid ([`LibraryView::bottom_bar`]): place and count, preview size, turn.
 
@@ -18,9 +18,6 @@ pub(crate) const SEARCH_W: f32 = 180.0;
 const SEARCH_MIN: f32 = 96.0;
 /// Width of the slideshow button left of the view switch.
 const PLAY_W: f32 = lr::ICON_BUTTON;
-/// Width of the view switch (two text cells, see [`LibraryView::view_switch`]).
-pub(crate) const VIEW_W: f32 = VIEW_CELLS[0] + VIEW_CELLS[1] + 4.0;
-pub(crate) const VIEW_CELLS: [f32; 2] = [61.0, 98.0];
 /// Height of a control in the rows of the filter block (design 28).
 pub(crate) const CTRL_H: f32 = 28.0;
 /// Width reserved for the sort order (dropdown and direction) at the right of row 2.
@@ -34,12 +31,15 @@ const STAR_CELLS: [f32; 5] = [22.0; 5];
 const LABEL_CELLS: [f32; 5] = [22.0; 5];
 const KIND_CELLS: [f32; 3] = [28.0; 3];
 const STACK_CELLS: [f32; 2] = [28.0, 38.0];
+/// File type: RAW, JPEG, other, all (text cells; "Andere"/"Alle" translated, so a little wider).
+const FILE_CELLS: [f32; 4] = [38.0, 40.0, 56.0, 50.0];
 /// Widths of the quick-filter groups in row 2 (cells plus the padding of the group).
-const QUICK_GROUPS: [f32; 5] = [
+const QUICK_GROUPS: [f32; 6] = [
     lr::seg_cells_width(&FLAG_CELLS),
     lr::seg_cells_width(&STAR_CELLS),
     lr::seg_cells_width(&LABEL_CELLS),
     lr::seg_cells_width(&KIND_CELLS),
+    lr::seg_cells_width(&FILE_CELLS),
     lr::seg_cells_width(&STACK_CELLS),
 ];
 /// Gap between the groups of row 2.
@@ -147,6 +147,7 @@ pub(super) enum ChipAct {
     Stars,
     Label(u8),
     Hdr,
+    FileType,
     Column(&'static str),
 }
 
@@ -181,7 +182,8 @@ impl LibraryView {
         let cap = SEARCH_W.min(width * 0.4);
         // the "Beste Fotos" button goes with the slideshow button; "reset" stands there only while something filters
         let reset_w = if !chips.is_empty() || self.filtering() { 2.0 + lr::ICON_BUTTON } else { 0.0 };
-        let (with_play, without) = (8.0 + fw + 8.0 + reset_w + 2.0 + lr::ICON_BUTTON + PLAY_W + 6.0 + VIEW_W, 8.0 + fw + 8.0 + reset_w + VIEW_W);
+        let view_w = lr::seg_cells_width(&self.view_switch_cells(ui));
+        let (with_play, without) = (8.0 + fw + 8.0 + reset_w + 2.0 + lr::ICON_BUTTON + PLAY_W + 6.0 + view_w, 8.0 + fw + 8.0 + reset_w + view_w);
         let show_play = width - with_play >= SEARCH_MIN.min(cap);
         // at the narrowest (a large UI size with both panels open) the field shrinks to its magnifier, never under the
         // view switch (⌘F still opens it)
@@ -193,7 +195,7 @@ impl LibraryView {
         let button = at(search.right() + 8.0, fw);
         self.filter_button(&mut child(ui, button), button, &chips);
         // right end: view switch, slideshow, reset (only while something filters)
-        let view = at(row1.right() - VIEW_W, VIEW_W);
+        let view = at(row1.right() - view_w, view_w);
         if self.view_switch(&mut child(ui, view), false) == Some(true) {
             // one photo of a series: the whole series (as N); a selection: as it is
             self.request_compare(self.button_series(), None);
@@ -216,7 +218,7 @@ impl LibraryView {
             });
             if viewing {
                 let probe = ui.interact(best, ui.id().with("best-needs-library"), egui::Sense::hover());
-                lr::hover_tip(ui, &probe, crate::tr(QUICK_REFUSED));
+                lr::hover_tip(ui, &probe, &super::view_folder_guard::reason());
             }
         }
         let play = if show_play { best } else { play };
@@ -235,12 +237,16 @@ impl LibraryView {
         let region = egui::Rect::from_min_max(egui::pos2(chips_left, cy - CHIP_H / 2.0), egui::pos2(chips_right.max(chips_left), cy + CHIP_H / 2.0));
         self.row1_chips(ui, region, &chips, id);
         // ⇧F (and the button): row 2 with the metadata columns below it
-        // empty library: nothing to filter, only the search and the FILTER button; the metadata columns come from the
-        // catalogue: without it (`library::db::CATALOG`) no row 2
-        if self.columns_open && library::db::CATALOG && !self.library_is_empty() {
+        // empty library: nothing to filter, only the search and the FILTER button. A viewed folder counts (issue #46:
+        // with only a viewed folder and an empty library the filters did not open at all). The quick filters and the
+        // sort order work on the rows shown; the metadata columns come from the catalogue: without it
+        // (`library::db::CATALOG`, the browser version) row 2 alone
+        if self.columns_open && !self.rows.is_empty() {
             self.quick_row(ui, width);
             self.best_line(ui, width);
-            self.facets_panel(ui);
+            if library::db::CATALOG {
+                self.facets_panel(ui);
+            }
             ui.add_space(4.0);
         } else if self.source == Source::Best {
             // "Beste Fotos" keeps its line also with FILTER closed: the scorer, Top N and why nothing shows
@@ -402,6 +408,14 @@ impl LibraryView {
         if self.filter.hdr {
             out.push(FilterChip { text: crate::tr("Nur HDR").to_string(), value: None, swatch: None, act: ChipAct::Hdr });
         }
+        if self.filter.file_type != FILE_ALL {
+            let t = match self.filter.file_type {
+                FILE_RAW => "RAW",
+                FILE_JPEG => "JPEG",
+                _ => crate::tr("Andere"),
+            };
+            out.push(FilterChip { text: format!("{}: {t}", crate::tr("Dateityp")), value: Some(t.to_string()), swatch: None, act: ChipAct::FileType });
+        }
         for (title, values) in self.filter_columns() {
             out.push(FilterChip { text: format!("{}: {values}", crate::tr(title)), value: Some(values), swatch: None, act: ChipAct::Column(title) });
         }
@@ -425,6 +439,7 @@ impl LibraryView {
             out.push(match c.act {
                 ChipAct::Label(_) => Part::new(crate::tr("Etikett"), Some(c.text)),
                 ChipAct::Column(title) => Part::new(crate::tr(title), c.value),
+                ChipAct::FileType => Part::new(crate::tr("Dateityp"), c.value),
                 _ => Part::new(c.text, None),
             });
         }
@@ -437,6 +452,7 @@ impl LibraryView {
             ChipAct::Stars => self.filter.stars_min = 0,
             ChipAct::Label(n) => self.filter.labels &= !(1 << n),
             ChipAct::Hdr => self.filter.hdr = false,
+            ChipAct::FileType => self.filter.file_type = FILE_ALL,
             ChipAct::Column(title) => {
                 if let Some(f) = &mut self.facets {
                     f.reset_column(title);
@@ -661,6 +677,7 @@ impl LibraryView {
                 1 => self.star_group(ui),
                 2 => self.label_group(ui),
                 3 => self.kind_group(ui),
+                4 => self.file_type_group(ui),
                 _ => self.stack_group(ui),
             });
         }
@@ -784,6 +801,32 @@ impl LibraryView {
                 library::settings::set("libraryKind", serde_json::json!(self.kind));
                 self.refilter = true;
             }
+        }
+    }
+
+    /// File type: only RAWs, only JPEGs, only the other image files (HEIC, TIFF, PNG …), or all (exactly one;
+    /// Issue #46). The tooltips carry the counts of the source; "JPEG" and "other" also show the camera files of
+    /// RAW+JPEG pairs.
+    fn file_type_group(&mut self, ui: &mut egui::Ui) {
+        let [all, raw, jpeg, other] = self.file_type_counts;
+        let tips = [
+            crate::trf!("Nur RAW-Dateien ({n})", n = raw),
+            crate::trf!("Nur JPEG-Dateien ({n})", n = jpeg),
+            crate::trf!("Nur andere Bilddateien wie HEIC, TIFF, PNG ({n})", n = other),
+            crate::trf!("Alle Dateitypen ({n})", n = all),
+        ];
+        let t = self.filter.file_type;
+        let cells = [
+            (lr::Cell::Text("RAW", 10.5, lr::TEXT_DIM()), t == FILE_RAW, tips[0].as_str()),
+            (lr::Cell::Text("JPEG", 10.5, lr::TEXT_DIM()), t == FILE_JPEG, tips[1].as_str()),
+            (lr::Cell::Text(crate::tr("Andere"), 10.5, lr::TEXT_DIM()), t == FILE_OTHER, tips[2].as_str()),
+            (lr::Cell::Text(crate::tr("Alle"), 10.5, lr::TEXT_DIM()), t == FILE_ALL, tips[3].as_str()),
+        ];
+        if let Some(i) = lr::seg_cells(ui, "bib-dateityp", &cells, &FILE_CELLS, CTRL_H) {
+            let new = [FILE_RAW, FILE_JPEG, FILE_OTHER, FILE_ALL][i];
+            // a second click on RAW, JPEG or other shows all again
+            self.filter.file_type = if new == t { FILE_ALL } else { new };
+            self.refilter = true;
         }
     }
 
@@ -996,6 +1039,9 @@ impl LibraryView {
         if self.filter.hdr {
             return Err(crate::tr("Der HDR-Filter lässt sich nicht als Regel sichern").to_string());
         }
+        if self.filter.file_type != FILE_ALL {
+            return Err(crate::tr("Der Dateityp-Filter lässt sich nicht als Regel sichern").to_string());
+        }
         let text = rule_text(&self.filter.text);
         if !text.is_empty() {
             parts.push(text);
@@ -1181,9 +1227,10 @@ mod tests {
                 }
             }
         }
-        // wide: one line of the design height; the narrow centre of a small window: two lines
+        // wide: one line of the design height; the narrow centre of a small window: the groups wrap onto
+        // several lines (three since the file-type group has four cells)
         assert_eq!(quick_layout(900.0).2, lr::FILTER_ROW2_H);
-        assert_eq!(quick_layout(400.0).2, 2.0 * lr::FILTER_ROW2_H);
+        assert_eq!(quick_layout(400.0).2, 3.0 * lr::FILTER_ROW2_H);
         // a little too narrow for the full sort order: the compact one keeps the row one line (1280-pt window)
         let groups: f32 = QUICK_GROUPS.iter().sum::<f32>() + GROUP_GAP * (QUICK_GROUPS.len() - 1) as f32;
         let (_, _, h, sw) = quick_layout(groups + 16.0 + SORT_W - 20.0);
@@ -1213,6 +1260,54 @@ mod tests {
         assert!(!f.attributes_match(0, 2, 0, true), "the other attributes still count");
         f.clear_attributes();
         assert!(!f.hdr && !f.attributes_active());
+    }
+
+    /// File type filter (Issue #46): RAW, JPEG, other image files, all; videos only with "all"; it counts as a filter.
+    /// The formats come from the real extension table (jpg/jpeg/JPG are one format).
+    #[test]
+    fn file_type_filter() {
+        let fmt = |name: &str| library::format_from_extension(name).unwrap_or("WEBP");
+        let table = [
+            ("a.jpg", FILE_JPEG),
+            ("a.jpeg", FILE_JPEG),
+            ("A.JPG", FILE_JPEG),
+            ("a.jpe", FILE_JPEG),
+            ("a.heic", FILE_OTHER),
+            ("a.HIF", FILE_OTHER),
+            ("a.tiff", FILE_OTHER),
+            ("a.tif", FILE_OTHER),
+            ("a.png", FILE_OTHER),
+            ("a.webp", FILE_OTHER),
+            ("a.X3F", FILE_RAW),
+            ("a.CR3", FILE_RAW),
+            ("a.dng", FILE_RAW),
+            ("a.NEF", FILE_RAW),
+        ];
+        for (name, class) in table {
+            let f = fmt(name);
+            assert_eq!(file_type_class(f), Some(class), "{name} ({f})");
+            for t in [FILE_ALL, FILE_RAW, FILE_JPEG, FILE_OTHER] {
+                assert_eq!(file_type_matches(t, f), t == FILE_ALL || t == class, "{name} type {t}");
+            }
+        }
+        assert_eq!(file_type_class("JPEG"), Some(FILE_JPEG));
+        assert_eq!(file_type_class("JXL"), Some(FILE_OTHER));
+        assert_eq!(file_type_class("VIDEO"), None);
+        for t in [FILE_RAW, FILE_JPEG, FILE_OTHER] {
+            assert!(!file_type_matches(t, "VIDEO"));
+        }
+        assert!(file_type_matches(FILE_ALL, "VIDEO"));
+        // RAW+JPEG pair shown as one photo: the RAW stands for it, its camera JPEG only shows under "JPEG"
+        for (t, raw, half) in [(FILE_ALL, true, false), (FILE_RAW, true, false), (FILE_JPEG, false, true), (FILE_OTHER, false, false)] {
+            assert_eq!([file_type_shows(t, "CR3", false), file_type_shows(t, "JPG", true)], [raw, half], "pair, type {t}");
+        }
+        // pairs shown as two photos: the JPEG half is a JPEG like any other
+        assert!(file_type_shows(FILE_ALL, "JPG", false) && file_type_shows(FILE_JPEG, "JPG", false));
+        let mut f = Filter::default();
+        f.file_type = FILE_RAW;
+        assert!(f.attributes_active());
+        f.clear_attributes();
+        assert_eq!(f.file_type, FILE_ALL);
     }
 
     /// The quick filters become rule terms the search understands, with the same meaning.
@@ -1323,8 +1418,8 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            // flags, stars, labels, kind, RAW+JPEG/HDR (the dropdown may add its own frame)
-            assert!(groups.len() >= 5, "missing groups at width {width}: {groups:?}");
+            // flags, stars, labels, kind, file type, RAW+JPEG/HDR (the dropdown may add its own frame)
+            assert!(groups.len() >= 6, "missing groups at width {width}: {groups:?}");
             for (i, first) in groups.iter().enumerate() {
                 assert!(first.right() <= width as f32 + 0.1, "outside at width {width}: {first:?}");
                 for second in &groups[i + 1..] {

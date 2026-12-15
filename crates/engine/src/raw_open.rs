@@ -73,8 +73,8 @@ pub fn register_raw(copy: &Path, photo: &Path) {
     }
 }
 
-/// Marker of the error for a finished image too large for the browser's computing core ([`too_large_for_browser`]).
-pub const TOO_LARGE_FOR_BROWSER: &str = "image too large for the browser";
+/// Marker of the error for an image too large for the browser's computing core ([`too_large_for_browser`]).
+pub const TOO_LARGE_FOR_BROWSER: &str = raw::TOO_LARGE_FOR_BROWSER;
 /// Largest finished image the browser's core opens (megapixels): its memory is a fixed address space of 4 GB, and a
 /// finished image is decoded whole there to linear floating point (12 bytes per pixel) next to its file and the stages
 /// of the preview; the export needs the whole image once more. Measured (11.12.2026, high-water mark of the core's

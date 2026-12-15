@@ -92,14 +92,6 @@ pub(super) fn general(ui: &mut egui::Ui) {
     });
     default_apps(ui);
     explorer_menu(ui);
-    group(ui, crate::tr("Mitteilungen"), |ui| {
-        row(ui, crate::tr("Mitteilung, wenn ein Import fertig ist"), Some(crate::tr("Nur wenn graineo nicht im Vordergrund ist.")), |ui| {
-            let mut on = crate::system_notice::enabled();
-            if toggle(ui, &mut on) {
-                library::settings::set("importNotify", serde_json::json!(on));
-            }
-        });
-    });
     // the web version is updated by the page itself: no update check there
     if cfg!(target_family = "wasm") {
         return;
@@ -114,7 +106,7 @@ pub(super) fn general(ui: &mut egui::Ui) {
         });
         separator(ui);
         let line = crate::update_ui::line();
-        row(ui, crate::tr("Neue Version"), Some(&line), |ui| {
+        row_notice(ui, crate::tr("Neue Version"), Some(&line), |ui| {
             if crate::update_ui::checking() {
                 ui.spinner();
             } else if lr::secondary_button(ui, None, "Jetzt nach Updates suchen").clicked() {
@@ -237,6 +229,9 @@ pub(super) fn area_label(index: usize) -> &'static str {
     if index == 11 {
         return crate::tr("Kamera-Standards");
     }
+    if index == 12 {
+        return crate::tr("Import");
+    }
     keys.get(index).map(|&key| i18n::text(key)).unwrap_or("")
 }
 
@@ -342,7 +337,7 @@ mod language_state_tests {
             .collect::<Vec<_>>();
         let before = files(&dir);
         let history = app.history.snapshot();
-        let tabs = (app.tab, app.tool_tab);
+        let tabs = (app.tab, app.current_tool());
         for choice in [i18n::Choice::En, i18n::Choice::Ja, i18n::Choice::Fr, i18n::Choice::Es, i18n::Choice::De] {
             i18n::locale::choose(choice).unwrap();
             // Drawing the settings example must not run a photo action or alter selection.
@@ -359,7 +354,7 @@ mod language_state_tests {
             );
             assert!(!output.shapes.is_empty());
             assert_eq!(app.current.as_ref().unwrap().index, current);
-            assert!((app.tab, app.tool_tab) == tabs);
+            assert!((app.tab, app.current_tool()) == tabs);
             assert_eq!(
                 app.entries
                     .iter()

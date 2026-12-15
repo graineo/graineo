@@ -222,11 +222,12 @@ fn first(rows: &[Row]) -> usize {
     rows.iter().position(selectable).unwrap_or(0)
 }
 
-/// The ☰ button (left of the logo in the top bar, fixed size: the bar never jumps) and, while open, the flyout columns.
-pub(super) fn menu_button(ui: &mut egui::Ui) {
+/// The ☰ button at the head of the left rail: the flyout opens to the right of the rail, level with the button.
+pub(super) fn rail_menu_button(ui: &mut egui::Ui) {
+    let (size, beside) = (lr::RAIL_BUTTON.y, true);
     let ctx = ui.ctx().clone();
     let mut s = load(&ctx);
-    let r = lr::ghost_icon_button(ui, lr::Icon::List, lr::HEADER_ICON_BUTTON, 20.0, s.open, true);
+    let r = lr::ghost_icon_button(ui, lr::Icon::List, size, 20.0, s.open, true);
     if !s.open {
         lr::hover_tip(ui, &r, crate::tr("Menü"));
     }
@@ -236,13 +237,13 @@ pub(super) fn menu_button(ui: &mut egui::Ui) {
         s.keys.clear();
     }
     if s.open {
-        flyout(&ctx, r.rect, &mut s);
+        flyout(&ctx, r.rect, beside, &mut s);
     }
     s.keys.clear();
     store(&ctx, s);
 }
 
-fn flyout(ctx: &egui::Context, button: egui::Rect, s: &mut State) {
+fn flyout(ctx: &egui::Context, button: egui::Rect, beside: bool, s: &mut State) {
     if s.path.is_empty() {
         s.path.push(0);
     }
@@ -274,7 +275,8 @@ fn flyout(ctx: &egui::Context, button: egui::Rect, s: &mut State) {
     }
     let mut rects = Vec::new();
     let mut clicked = None::<(usize, usize)>;
-    let mut at = egui::pos2(button.left(), button.bottom() + 4.0);
+    // below the button in a bar, right of the rail (its edge and the gap) beside it
+    let mut at = if beside { egui::pos2(button.center().x + crate::rail_labels::width() / 2.0 + lr::GAP, button.top()) } else { egui::pos2(button.left(), button.bottom() + 4.0) };
     let mut level = 0;
     // columns 0..=last with their highlighted row, then the submenu of the last highlighted row as a preview
     loop {

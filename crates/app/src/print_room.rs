@@ -1,10 +1,11 @@
-//! The module Print (fourth module of the top bar, after Darkroom): the top bar as in every module; left the
-//! templates and the pages, right the sections Seite, Bild, Ausgabe and Text (`print_panels.rs`); in the middle the page
-//! preview ("Seite 1 von N", from the library's previews, laid out exactly as printed, with the soft proof of
-//! `print_proof.rs`); below, across the whole width, the filmstrip of the library's current view ([`strip`]): the photos
-//! printed are the library's selection in view order, and photos dragged onto a cell stay fixed there. Printing renders
-//! the pages in full quality in the background ([`crate::print_job`]) and hands the PDF to the system's print dialog
-//! ([`crate::print_dialog`]) or writes it to a file.
+//! The area Print (rail point after Darkroom); left the rail of
+//! the area and the fach DRUCKEN (tabs Layout, Bild, Ausgabe, `print_panels.rs`, `print_host.rs`); in the middle the
+//! page preview ("Seite 1 von N", from the library's previews, laid out exactly as printed, with the soft proof of
+//! `print_proof.rs`); right, with two pages or more, the page overview (`print_pages.rs`); below, across the whole
+//! width, the filmstrip of the library's current view ([`strip`]): the photos printed are the library's selection in
+//! view order, and photos dragged onto a cell stay fixed there. Printing renders the pages in full quality in the
+//! background ([`crate::print_job`]) and hands the PDF to the system's print dialog ([`crate::print_dialog`]) or
+//! writes it to a file.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -23,6 +24,12 @@ mod strip;
 mod panels;
 #[path = "print_proof.rs"]
 mod proof;
+#[path = "print_size_ui.rs"]
+mod size_ui;
+#[path = "print_host.rs"]
+mod host;
+#[path = "print_pages.rs"]
+mod pages;
 
 /// The sheet in the preview: real paper, the same in every theme (content like the photos, not a surface of the app).
 const PAPER_WHITE: Color32 = Color32::from_gray(0xf4);
@@ -30,8 +37,6 @@ const PAPER_BLACK: Color32 = Color32::from_gray(0x08);
 
 /// Key of the last settings in `settings.json`.
 const LAST_KEY: &str = "printLast";
-const LEFT_W: f32 = 250.0;
-const RIGHT_W: f32 = 320.0;
 
 /// A photo dragged onto a cell: from the filmstrip (`from` = `None`) or from another cell of the page.
 #[derive(Clone, Copy, Debug)]
@@ -80,8 +85,20 @@ pub(crate) struct PrintRoom {
     running: Option<crate::print_job::Running>,
     message: String,
     message_is_error: bool,
+    /// the tab of the fach DRUCKEN
+    tab: panels::PrintTab,
+    /// the left fach is closed (F7, the rail's arrow)
+    pub(crate) left_closed: bool,
+    /// where the left fach was drawn last frame (its width grip)
+    left_rect: Option<Rect>,
+    /// the page overview on the right (print_pages.rs)
+    pages: pages::PagesState,
+    /// test hook `GRAINEO_PRINT_MENU=template`: open the template menu once
+    test_menu: Option<String>,
     /// name typed for "Als Vorlage sichern"
     naming: Option<String>,
+    /// an own template (its file) being renamed, and the name typed
+    renaming: Option<(PathBuf, String)>,
     /// a template of this name (or file name) exists: waiting for "replace?"
     replacing: Option<String>,
     /// shift of the visible part per photo (fill), only while the room is open
@@ -95,6 +112,8 @@ pub(crate) struct PrintRoom {
     orientation_manual: bool,
     /// suggest the sheet orientation from the photos with the next layout (once: on opening, on choosing a template)
     suggest_orientation: bool,
+    /// width / height of the first print photo at the last layout (orientation of a print size chosen)
+    first_aspect: Option<f64>,
     /// running file output: chosen file
     pending_output: Option<Output>,
     /// image ids of the view in view order (the strip's positions), rebuilt when the view changes
@@ -136,6 +155,11 @@ pub(crate) struct PrintRoom {
 }
 
 impl PrintRoom {
+    /// Width / height of the main print photo (the first one), once laid out.
+    pub(crate) fn main_aspect(&self) -> Option<f64> {
+        self.first_aspect
+    }
+
     /// Is a job running?
     pub fn busy(&self) -> bool {
         self.running.is_some()
@@ -188,28 +212,37 @@ fn fmt1(v: f64) -> String {
 
 /// Text field for a length in mm.
 fn mm_field(ui: &mut egui::Ui, value: &mut f64, range: std::ops::RangeInclusive<f64>) -> bool {
-    lr::text_field_sized(ui, [70.0, 20.0], lr::localized(egui::DragValue::new(value).range(range).clamp_existing_to_range(false).speed(0.5).min_decimals(1).max_decimals(1).suffix(" mm"))).changed()
+    lr::text_field_sized(ui, [70.0, lr::CONTROL_H], lr::localized(egui::DragValue::new(value).range(range).clamp_existing_to_range(false).speed(0.5).min_decimals(1).max_decimals(1).suffix(" mm"))).changed()
 }
 
-/// Row: name on the left, control on the right.
-fn row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.horizontal(|ui| {
-        ui.set_min_height(22.0);
-        ui.label(egui::RichText::new(label).color(lr::SLIDER_NAME()));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add).inner
-    })
-    .inner
+/// Row: name on the left, control on the right (below the name when the fach is too narrow for both).
+fn row<R: Default>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let mut out = R::default();
+    lr::split_row_auto(
+        ui,
+        lr::CONTROL_H,
+        |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(label).color(lr::SLIDER_NAME())).wrap());
+        },
+        |ui| out = add(ui),
+    );
+    out
 }
 
 fn switch_row(ui: &mut egui::Ui, label: &str, on: &mut bool, tip: &str) -> bool {
     let before = *on;
-    let r = ui.horizontal(|ui| {
-        ui.set_min_height(22.0);
-        let l = ui.label(egui::RichText::new(label).color(lr::SLIDER_NAME()));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| lr::switch(ui, on));
-        l
-    });
-    lr::hover_tip(ui, &r.inner, tip);
+    let mut name = None;
+    lr::split_row_auto(
+        ui,
+        lr::CONTROL_H,
+        |ui| name = Some(ui.add(egui::Label::new(egui::RichText::new(label).color(lr::SLIDER_NAME())).wrap())),
+        |ui| {
+            lr::switch(ui, on);
+        },
+    );
+    if let Some(name) = name {
+        lr::hover_tip(ui, &name, tip);
+    }
     before != *on
 }
 
@@ -441,6 +474,7 @@ impl App {
         }
         let (specs, missing) = self.print_specs();
         let room = &mut self.print_room;
+        room.first_aspect = specs.first().map(|s| s.width as f64 / s.height.max(1) as f64);
         if room.suggest_orientation && !specs.is_empty() {
             // a first suggestion, never a decision: only a template with several photos per sheet, only until the
             // orientation is switched by hand
@@ -629,19 +663,25 @@ impl App {
         let typing = ctx.egui_wants_keyboard_input();
         let modal = ctx.memory(|m| m.top_modal_layer().is_some());
         if !typing && !modal && !crate::print_dialog::page_setup_open() {
-            // Esc only ends typing a template name; the module stays (it is left through the top bar or its keys)
+            // Esc only ends typing a template name; the module stays (it is left through the rail or its keys)
             if (self.print_room.naming.is_some() || self.print_room.replacing.is_some()) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
                 self.print_room.naming = None;
                 self.print_room.replacing = None;
             }
             if !self.print_room.busy() {
-                for (key, m) in [("grid", 0), ("single_photo_d", 1), ("darkroom", 2)] {
+                for (key, single) in [("grid", Some(false)), ("single_photo_d", Some(true)), ("darkroom", None)] {
                     if crate::shortcuts::pressed(&ctx, key) {
-                        self.switch_module(m);
+                        match single {
+                            Some(single) => { self.show_photos(single); }
+                            None => { self.switch_area(crate::area_nav::Area::Darkroom); }
+                        }
                         return;
                     }
                 }
             }
+        }
+        if !typing && !modal && !crate::print_dialog::page_setup_open() {
+            self.print_panel_keys(&ctx);
         }
         if !typing && !modal && !crate::print_dialog::page_setup_open() && !self.print_room.busy() {
             self.print_strip_keys(&ctx);
@@ -699,13 +739,16 @@ impl App {
         }
         self.print_room.page = self.print_room.page.min(pages - 1);
 
-        // the top bar of every module (module tabs, Import/Export); the panels below on the window ground
+        // the panels on the window ground
         lr::paint_window_ground(&ctx);
+        // the same window edge as in Photos and the darkroom: a gap on every side (the left side must not jump when the
+        // area changes)
+        crate::edge_strip(ui, "edge-top", crate::Edge::Top, false);
+        crate::edge_strip(ui, "dk-edge-left", crate::Edge::Left, false);
+        crate::edge_strip(ui, "dk-edge-right", crate::Edge::Right, false);
         crate::section_dock::begin_frame(&ctx);
-        // 1.7, panels made of zones (panel_zones.rs), as in Develop: each side panel is its home zone (the trays
-        // print-left and print-right); a section dragged out of it can open a second zone below it
+        // 1.7, panels made of zones (panel_zones.rs): the left fach is the home zone of the left side
         crate::panel_zones::begin_frame(Some(crate::panel_zones::View::Print));
-        egui::Panel::top("top").show_separator_line(false).resizable(false).exact_size(lr::HEADER_H).frame(egui::Frame::new()).show(ui, |ui| self.top_bar(ui));
         if !self.print_room.open {
             return;
         }
@@ -716,16 +759,23 @@ impl App {
         egui::Panel::bottom("print-strip").show_separator_line(false).resizable(false).exact_size(strip::STRIP_H + lr::GAP).frame(lr::surface(outer, egui::Margin::symmetric(8, 3))).show(ui, |ui| {
             action = self.print_strip(ui, &l);
         });
-        // 1.8: the side panels have no ground, their sections are cards on the window's ground (sections/card.rs)
-        use crate::panel_zones::Side;
-        let left_frame = egui::Frame::new().outer_margin(egui::Margin { left: lr::GAP_I, bottom: lr::GAP_I, ..Default::default() });
-        egui::Panel::left("print-left").show_separator_line(false).resizable(false).exact_size(LEFT_W + lr::GAP).frame(left_frame).show(ui, |ui| {
-            zone_panel(ui, Side::Left, |ui| self.print_left(ui, &l));
-        });
-        let right_frame = egui::Frame::new().outer_margin(egui::Margin { right: lr::GAP_I, bottom: lr::GAP_I, ..Default::default() });
-        egui::Panel::right("print-right").show_separator_line(false).resizable(false).exact_size(RIGHT_W + lr::GAP).frame(right_frame).show(ui, |ui| {
-            zone_panel(ui, Side::Right, |ui| self.print_right(ui, &l));
-        });
+        // P5a: the rail of the area with its fach on the left, the page overview on the right (only with several pages),
+        // never a Develop tray; the fächer are cards on the window's ground (area_tray.rs)
+        let pages_open = self.print_pages_open(&ctx, pages);
+        let t_pages = lr::slide(&ctx, "print-pages", pages_open);
+        self.print_left_panels(ui, &l, pages::WIDTH * t_pages);
+        if t_pages > 0.001 {
+            let outer = egui::Margin { left: lr::GAP_I, bottom: lr::GAP_I as i8, ..Default::default() };
+            egui::Panel::right("print-pages").show_separator_line(false).resizable(false).exact_size(pages::WIDTH * t_pages + lr::GAP).frame(egui::Frame::new().outer_margin(outer)).show(ui, |ui| {
+                let full = ui.available_rect_before_wrap();
+                ui.allocate_rect(full, egui::Sense::hover());
+                if t_pages >= 0.999 {
+                    let inner = Rect::from_min_max(egui::pos2(full.left() + lr::GAP, full.top()), full.max);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)), |ui| self.print_pages_panel(ui, &l));
+                }
+            });
+        }
+        crate::layout_probe::note("center", ui.available_rect_before_wrap());
         egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(lr::IMAGE_BG()).outer_margin(egui::Margin { left: lr::GAP_I, right: lr::GAP_I, bottom: lr::GAP_I, ..Default::default() })).show(ui, |ui| self.print_preview(ui, &l));
         // thumbnails of the visible cells and of the page shown, asked for once (they arrive in the background)
         let wanted = std::mem::take(&mut self.print_room.wanted);
@@ -1025,7 +1075,7 @@ impl App {
         } else if l.notes.contains(&Note::NoRoom) {
             painter.text(page_rect.center(), egui::Align2::CENTER_CENTER, crate::tr("Kein Platz für eine Zelle: Ränder oder Abstände verkleinern"), egui::FontId::proportional(13.0), crate::lr::gray(0x60));
         } else if self.print_room.photos.is_empty() {
-            painter.text(page_rect.center(), egui::Align2::CENTER_CENTER, crate::tr("Wähle Fotos im Filmstreifen"), egui::FontId::proportional(13.0), crate::lr::gray(0x60));
+            painter.text(page_rect.center(), egui::Align2::CENTER_CENTER, crate::tr("Keine Fotos"), egui::FontId::proportional(13.0), crate::lr::gray(0x60));
         }
         ui.set_clip_rect(outer_clip);
         if let Some(at) = cell_toggle {
@@ -1066,21 +1116,6 @@ impl App {
         }
         let _ = (amount_name, media_name);
     }
-}
-
-/// A side panel of the room made of zones (`panel_zones`, the same code as Develop's right panel): the home zone holds
-/// what `home` draws; a second zone, the drop field while a section is dragged or a zone closing lie below it. With more
-/// than the home zone each part paints its own surface (the panel's frame is then transparent).
-fn zone_panel(ui: &mut egui::Ui, side: crate::panel_zones::Side, home: impl FnOnce(&mut egui::Ui)) {
-    use crate::panel_zones as zones;
-    let full = ui.max_rect();
-    let parts = zones::layout(ui.ctx(), side, full);
-    for (i, z) in parts.iter().enumerate().skip(1) {
-        zones::zone_surface(ui, side, i, *z);
-    }
-    zones::register(side, 0, parts[0], parts[0], ui.layer_id());
-    let b = egui::UiBuilder::new().max_rect(parts[0]).layout(egui::Layout::top_down(egui::Align::Min));
-    ui.scope_builder(b, home);
 }
 
 /// The template's photos fixed to cells as indices into the print list (photos no longer in it are left out; a cell
@@ -1153,9 +1188,7 @@ impl App {
                     release = true;
                     ui.close();
                 }
-                if image.is_none() && !fixed {
-                    ui.label(egui::RichText::new(crate::tr("Foto aus dem Filmstreifen hierher ziehen")).color(lr::TEXT_DIM()));
-                }
+
             });
             if clear {
                 set_cell(&mut self.print_room.t, *cell, None, None);

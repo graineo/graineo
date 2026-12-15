@@ -33,7 +33,7 @@ pub mod lensfun;
 pub mod lensfun_update;
 pub mod lens;
 pub mod workarounds;
-pub use workarounds::decoder_guard::MAX_RAW_PIXELS;
+pub use workarounds::decoder_guard::{MAX_RAW_PIXELS, TOO_LARGE_FOR_BROWSER};
 use workarounds::decoder_guard::{check_dimensions, decode_rawler};
 use workarounds::nikon_he::is_nikon_he_refusal;
 use workarounds::value_maps::apply_value_maps;
@@ -618,6 +618,23 @@ pub fn srgb_oetf(v: f32) -> f32 {
     }
 }
 
+/// Name of a lens as the RAW decoder resolves it from the makernote's lens ID with its lens database ("Nikon AF-S
+/// Nikkor 50mm f/1.4G"): the maker once, `None` when the database gives no model. The one name both the open photo
+/// (`Exif::lens_db`) and the library's index use for RAWs that carry no EXIF lens name.
+pub fn lens_db_name(l: &rawler::lens::LensDescription) -> Option<String> {
+    lens_full_name(&l.lens_make, &l.lens_model)
+}
+
+/// [`lens_db_name`] from the two parts of the database entry.
+pub fn lens_full_name(make: &str, model: &str) -> Option<String> {
+    let (make, model) = (make.trim(), model.trim());
+    if model.is_empty() {
+        return None;
+    }
+    let name = if make.is_empty() || model.to_ascii_lowercase().starts_with(&make.to_ascii_lowercase()) { model.to_string() } else { format!("{make} {model}") };
+    Some(name).filter(|n| !n.is_empty())
+}
+
 /// Camera name for display: manufacturer once, even if the model already starts with it
 /// ("SIGMA" + "SIGMA fp" → "Sigma fp", "Sigma" + "Sigma BF" → "Sigma BF", "Canon" + "Canon EOS RP" →
 /// "Canon EOS RP", "SONY" + "ILCE-7M3" → "SONY ILCE-7M3").
@@ -935,7 +952,7 @@ fn make_info(dec: &dyn Decoder, img: &RawImage, meta: Option<&rawler::decoders::
                 distance: e.subject_distance.as_ref().and_then(r2f).filter(|d| *d > 0.0),
                 lens_maker: e.lens_make.clone(),
                 lens: e.lens_model.clone(),
-                lens_db: m.lens.as_ref().map(|l| format!("{} {}", l.lens_make, l.lens_model)),
+                lens_db: m.lens.as_ref().and_then(lens_db_name),
                 capture_date: e.date_time_original.clone(),
                 serial_number: e.serial_number.clone(),
             }
@@ -1041,6 +1058,19 @@ fn make_info(dec: &dyn Decoder, img: &RawImage, meta: Option<&rawler::decoders::
         calibration,
         analog_balance,
         fuji_dr: None,
+    }
+}
+
+#[cfg(test)]
+mod lens_name_tests {
+    use super::lens_full_name;
+
+    #[test]
+    fn maker_stands_once() {
+        assert_eq!(lens_full_name("Nikon", "AF-S Nikkor 50mm f/1.4G").as_deref(), Some("Nikon AF-S Nikkor 50mm f/1.4G"));
+        assert_eq!(lens_full_name("Sigma", "Sigma 50mm F1.4 DG HSM | A").as_deref(), Some("Sigma 50mm F1.4 DG HSM | A"));
+        assert_eq!(lens_full_name("", " 18.3mm F2.8 ").as_deref(), Some("18.3mm F2.8"));
+        assert_eq!(lens_full_name("Pentax", "  "), None);
     }
 }
 

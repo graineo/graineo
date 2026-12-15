@@ -379,6 +379,7 @@ impl Lab {
     /// document being opened or swapped in, cache files being written)?
     fn busy(&self) -> bool {
         self.a.lib.db_writer.busy()
+            || crate::hdr_batch::test_starting()
             || self.a.lib.loader.busy()
             || !self.a.lib.loader.then.is_empty()
             || crate::hdr_ui::gate::busy() > 0
@@ -401,7 +402,7 @@ impl Lab {
             if self.busy() {
                 quiet = 0;
                 let now = (crate::hdr_ui::gate::jobs(), rawdev::merged::generation());
-                let only_jobs = !self.a.lib.db_writer.busy() && !self.a.lib.loader.busy() && self.a.loading.is_none() && !rawdev::merged::cache_busy() && crate::hdr_live::test_waiting() == 0;
+                let only_jobs = !self.a.lib.db_writer.busy() && !crate::hdr_batch::test_starting() && !self.a.lib.loader.busy() && self.a.loading.is_none() && !rawdev::merged::cache_busy() && crate::hdr_live::test_waiting() == 0;
                 if now != last || !only_jobs {
                     last = now;
                     since = sysdirs::clock::Instant::now();
@@ -414,10 +415,8 @@ impl Lab {
             } else {
                 quiet += 1;
             }
-            if t.elapsed() > std::time::Duration::from_secs(20) {
-                self.note("settle: timeout".into());
-                break;
-            }
+            // Never compare the next action with a model observed while the previous action is still running.
+            assert!(t.elapsed() < crate::ui_test::WAIT, "settle: background work did not finish");
         }
     }
 

@@ -174,7 +174,7 @@ impl App {
 
     /// Every frame: request fields when the settings have been idle briefly and something changed.
     pub(crate) fn darkroom_strip_update(&mut self, ctx: &egui::Context) {
-        if !self.darkroom_active() || self.darkroom.image_only || (self.darkroom.right_closed || self.darkroom.tool != crate::darkroom_panel::Tool::Print) && !crate::panel_zones::in_zone("darkroom-print", "abzug") && crate::section_dock::layout("darkroom-print").floating("abzug").is_none() {
+        if !self.darkroom_active() || self.darkroom.image_only || self.darkroom.right_closed || self.darkroom.tool != crate::darkroom_panel::RightTab::Paper {
             return;
         }
         let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
@@ -228,18 +228,22 @@ impl App {
         let (grade, multi) = (pi.grade.clone(), pi.multi);
         let has_grade = grade.len() > 1;
         let kind = self.darkroom.probe.kind;
-        ui.horizontal(|ui| {
-            let mut a = kind;
-            let mut opt: Vec<(Kind, &str)> = vec![(Kind::Brightness, "Helligkeit"), (Kind::Preflash, "Vorbelichtung")];
-            if has_grade {
-                opt.push((Kind::Grad, "Papiergrad"));
+        // the kind of the strip is a menu (four values)
+        let mut a = kind;
+        let mut opt: Vec<(Kind, &str)> = vec![(Kind::Brightness, "Helligkeit"), (Kind::Preflash, "Vorbelichtung")];
+        if has_grade {
+            opt.push((Kind::Grad, "Papiergrad"));
+        }
+        if pi.list.len() > 1 {
+            opt.push((Kind::Paper, "Papier"));
+        }
+        let shown = opt.iter().find(|o| o.0 == a).map_or("", |o| crate::tr(o.1));
+        lr::combo("dk-probe-kind").width(ui.available_width() - 8.0).selected_text(shown).show_ui(ui, |ui| {
+            for (k, name) in &opt {
+                ui.selectable_value(&mut a, *k, crate::tr(name));
             }
-            if pi.list.len() > 1 {
-                opt.push((Kind::Paper, "Papier"));
-            }
-            lr::segmented_pad(ui, &mut a, &opt, 6.0);
-            self.darkroom.probe.kind = a;
         });
+        self.darkroom.probe.kind = a;
         let kind = self.darkroom.probe.kind;
         let s = &self.entries[index].settings;
         let fields: Vec<(String, f32)> = match kind {

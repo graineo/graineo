@@ -4,7 +4,6 @@
 //! sensor a view of the single image. Multi-selection: slider movements apply relatively to
 //! all selected images ([`crate::multi_edit`]).
 
-use crate::sections::Section;
 use eframe::egui;
 use egui::Color32;
 
@@ -25,20 +24,27 @@ pub enum ToolTab {
     Masks,
     /// retouching: heal, clone, red eyes, remove objects
     Retouch,
-    /// Presets, navigator, history
-    Presets,
     /// Sensor view (measurements, calibration data)
     Sensor,
     /// virtual copies of the photo
     Versions,
     /// merged (HDR) photo: ghost level, "Quelle malen"
     Merge,
+    /// Global activity tray
+    Activity,
+    /// Global fach VERLAUF: the steps of the open photo, the last imports and exports (`history_tray.rs`)
+    History,
 }
 
 impl ToolTab {
     /// Belongs to editing the image (loads the active image, also in the grid)?
     pub fn editing(self) -> bool {
-        self != ToolTab::Info
+        self != ToolTab::Info && !self.is_task()
+    }
+
+    /// A tray of the task group (activity, export …): global, never a mode, works without a photo.
+    pub fn is_task(self) -> bool {
+        crate::tool_table::get(self).group == crate::tool_table::Group::Tasks
     }
 }
 
@@ -73,7 +79,7 @@ impl App {
                 if !matches!(tool, ToolTab::Crop | ToolTab::Sensor | ToolTab::Info) {
                     self.tool_open = Some(tool);
                 } else if tool == ToolTab::Info {
-                    self.tool_tab = ToolTab::Info;
+                    self.choose_tool(ToolTab::Info);
                 }
                 if darkroom {
                     self.darkroom.active = true;
@@ -110,9 +116,19 @@ impl App {
             return;
         }
         self.to_grid();
+        self.show_library_fach();
         if changed {
             self.lib.grid_to_start();
         }
+    }
+
+    /// The left side of the view drawn now shows the library (BIBLIOTHEK, ORDNER, SAMMLUNGEN), open. Every way that
+    /// means "the library" (a source clicked in Develop, the library button of an area, "show folder") ends here, so
+    /// the fach the grid remembered (Verlauf, Aktivität) never comes back instead.
+    pub(crate) fn show_library_fach(&mut self) {
+        let view = self.placement_view();
+        self.placement.view_mut(view).select_library();
+        self.set_left_open(true);
     }
 
     /// Switch to the grid (G, Esc).
@@ -145,8 +161,7 @@ impl App {
         self.lib.restore_grid();
         // left from the people view with "Foto öffnen": back to it as it was
         self.lib.resume_people();
-        self.tool_tab = ToolTab::Info;
-        self.show_right = true;
+        self.set_right_open(true);
         self.navigation.finish();
     }
 
@@ -172,14 +187,9 @@ impl App {
             self.show_before = false;
             self.show_camera_jpeg = false;
             self.navigation.finish();
-            // Whoever is already editing (Edit, Film & Look, Presets, Masks, Retouch, Versions) stays in their tool;
-            // from Info (and everything that exists only in single image view) it goes to "Edit"
-            if !matches!(self.tool_tab, ToolTab::Edit | ToolTab::FilmLook | ToolTab::Masks | ToolTab::Retouch | ToolTab::Presets | ToolTab::Versions | ToolTab::Merge) {
-                self.tool_tab = ToolTab::Edit;
-            }
-            self.show_right = true;
+            self.set_right_open(true);
         }
-        if self.tab == Tab::Library || self.tab == Tab::Export {
+        if self.tab == Tab::Library {
             self.tab = Tab::Develop;
         }
         self.sync_source(false);
@@ -188,18 +198,16 @@ impl App {
     /// Workspace keys that apply in both views (I, E, ⌘⇧E); in the grid additionally
     /// G (stays) and Esc.
     pub(crate) fn workspace_shortcuts(&mut self, ctx: &egui::Context) {
+        if crate::film_look::dropdown::is_open(ctx) { return; }
         if ctx.egui_wants_keyboard_input() || self.lib.import_open() || ctx.memory(|m| m.top_modal_layer().is_some()) || (self.in_grid() && crate::people_ui::is_open()) {
             return;
         }
         let p = |k: egui::Key| ctx.input(|i| i.key_pressed(k) && !i.modifiers.command && !i.modifiers.alt);
         // Panels as in common photo apps (in the library and single image; the darkroom has its own Tab/F6–F8 in darkroom.rs):
-        // Tab = side panels, ⇧Tab = all panels, F5–F8 individually
+        // Tab = side panels, ⇧Tab = all panels, F6–F8 individually
         let darkroom = self.darkroom_active();
         if let Some(shift) = self.tab_pressed.take_if(|_| !darkroom) {
             self.toggle_panels(shift);
-        }
-        if !darkroom && p(egui::Key::F5) {
-            self.show_top = !self.show_top;
         }
         if !darkroom && p(egui::Key::F6) {
             self.show_filmstrip = !self.show_filmstrip;
@@ -208,7 +216,7 @@ impl App {
             self.set_left_open(!self.left_open());
         }
         if !darkroom && p(egui::Key::F8) {
-            self.show_right = !self.show_right;
+            self.set_right_open(!self.show_right);
         }
         // F: the whole app full screen (macOS full-screen mode) on/off – in every view, without switching the view
         if crate::shortcuts::pressed(ctx, "full_screen") {
@@ -227,12 +235,10 @@ impl App {
         let p = |k: egui::Key| ctx.input(|i| i.key_pressed(k));
         if crate::shortcuts::pressed(ctx, "tab_info") || (self.in_grid() && crate::shortcuts::pressed(ctx, "tab_info_grid")) {
             self.navigation.finish();
-            self.tool_tab = ToolTab::Info;
-            self.show_right = true;
+            self.choose_tool(ToolTab::Info);
         }
         if crate::shortcuts::pressed(ctx, "tab_edit") {
-            self.tool_tab = ToolTab::Edit;
-            self.show_right = true;
+            self.choose_tool(ToolTab::Edit);
         }
         // ⇧⌘F / ⌥⌘F: Show in Finder / Show in library folder (active image)
         if crate::shortcuts::pressed(ctx, "show_in_finder") {
@@ -278,9 +284,9 @@ impl App {
 
     /// Right panel: header (tool name, quick actions) and content of the selected tool; the
     /// tool is selected by the icon bar at the right edge ([`App::tool_rail`]).
-    pub(crate) fn right_panel(&mut self, ui: &mut egui::Ui) -> Vec<library_ui::Action> {
+    pub(crate) fn tool_tray(&mut self, ui: &mut egui::Ui, side: crate::panel_zones::Side, active: ToolTab) -> Vec<library_ui::Action> {
+        let _fach = crate::sections::api::FachTitle::set(crate::tr(crate::tool_table::get(active).title));
         ui.add_space(4.0);
-        let active = self.tool_rail_active();
         // 1.8: the tray's header lies on the window's ground above its cards, flush with their titles
         crate::sections::card::inset(ui, |ui| {
             self.tool_header(ui, active);
@@ -288,7 +294,7 @@ impl App {
             // in single image view the sliders only affect the shown photo: no hint there
             // (editing tools: the band "Selection: n photos" below the histogram, see multi_edit.rs)
             let n = if self.in_grid() && !self.in_people() { self.selection_count() } else { 0 };
-            let text = if n > 1 && !active.editing() { crate::trf!("{n} Fotos ausgewählt", n = n) } else { String::new() };
+            let text = if n > 1 && active == ToolTab::Info { crate::trf!("{n} Fotos ausgewählt", n = n) } else { String::new() };
             if !text.is_empty() {
                 ui.add(egui::Label::new(egui::RichText::new(crate::menu::i18n::tr_msg(&text)).small().color(crate::lr::ui_accent(Color32::from_rgb(0xe0, 0xc0, 0x70)))).truncate());
             }
@@ -296,6 +302,14 @@ impl App {
         // 1.7 (design): no tray has a rule under its header (correction 3: also Info, Sensor, Versions …)
         ui.add_space(4.0);
         match active {
+            ToolTab::Activity => {
+                self.activity_panel(ui, side);
+                Vec::new()
+            }
+            ToolTab::History => {
+                self.history_tray(ui, side);
+                Vec::new()
+            }
             ToolTab::Info => {
                 self.update_file_details();
                 // the library's own scroll bar
@@ -304,10 +318,10 @@ impl App {
                 if let Some(e) = self.active_entry().and_then(|i| self.entries.get(i)) {
                     crate::backup_view_ui::info_section(ui, &e.path, e.copy.as_deref());
                 }
-                self.lib.info(ui, grid)
+                self.lib.info(ui, grid, side)
             }
             _ => {
-                self.edit_panel(ui);
+                self.edit_panel(ui, side, active);
                 Vec::new()
             }
         }
@@ -334,41 +348,21 @@ impl App {
         }
     }
 
-    /// The Presets tray (a tray as well: its sections can be re-sorted, moved into zones and detached): navigator,
-    /// presets, history, in the order they are shown (`sections::dispatch`).
-    fn presets_tray(&mut self, ui: &mut egui::Ui) {
-        crate::section_dock::scope(ui, "presets", |ui| {
-            let mut tray = crate::sections::dispatch::Tray::<App>::new();
-            if !self.in_grid() {
-                tray.add("Navigator", |ui, this: &mut App| {
-                    Section::new("Navigator").show(ui, |ui| this.navigator(ui));
-                });
-            }
-            // the history after the presets in the default order: a hovered step reaches their hover preview in the
-            // next frame
-            tray.add("Vorgaben", |ui, this: &mut App| this.left_panel_lists(ui));
-            tray.add("Verlauf", |ui, this: &mut App| this.history_section(ui));
-            tray.run(ui, self);
-        });
-    }
-
     /// The trays not drawn this frame whose sections are on screen elsewhere – moved into a zone of a side panel
     /// (`panel_zones`) or detached as floating fields while Develop is active (design) – are drawn invisibly: only those
     /// sections show (`section_dock::fields_only`; a tray calls only those, `sections::dispatch`).
     pub(crate) fn tray_passes(&mut self, ui: &mut egui::Ui) {
         use crate::sections::host;
-        let with_fields: &[&str] = if !self.in_grid() && self.show_right { &["edit", "presets"] } else { &[] };
+        let with_fields: &[&str] = if !self.in_grid() && self.show_right { &["edit"] } else { &[] };
         for tray in host::away_trays(with_fields, crate::panel_zones::tray_was_drawn) {
             match tray.as_str() {
                 "edit" if self.current.is_some() => host::hidden(ui, |ui| self.develop_controls(ui, ToolTab::Edit)),
-                // only its sections in zones and fields are called (`sections::dispatch`): its preview tiles are not
-                // computed for a tray nobody sees
-                "presets" if self.current.is_some() => host::hidden(ui, |ui| self.presets_tray(ui)),
                 "info" => {
                     self.update_file_details();
                     let grid = self.in_grid();
                     let mut actions = Vec::new();
-                    host::hidden(ui, |ui| actions = self.lib.info(ui, grid));
+                    let side = self.placement.view(self.placement_view()).side(ToolTab::Info);
+                    host::hidden(ui, |ui| actions = self.lib.info(ui, grid, side));
                     self.library_actions(actions);
                 }
                 _ => {}
@@ -376,10 +370,10 @@ impl App {
         }
     }
 
-    /// Content of the editing tool panels (also in the grid): Edit, Film & Look, Masks, Crop,
-    /// Presets (with navigator and history) – the tool rail selects the panel.
-    fn edit_panel(&mut self, ui: &mut egui::Ui) {
-        if self.tab == Tab::Sensor {
+    /// Content of the editing tool panels (also in the grid): Edit, Film & Look, Masks, Crop –
+    /// the tool rail selects the panel.
+    fn edit_panel(&mut self, ui: &mut egui::Ui, side: crate::panel_zones::Side, tool: ToolTab) {
+        if side == crate::panel_zones::Side::Right && self.tab == Tab::Sensor {
             self.controls(ui);
             return;
         }
@@ -389,22 +383,22 @@ impl App {
             let loaded = self.current.as_ref().map(|c| c.index);
             let active = self.active_entry();
             let kind = |i: Option<usize>| i.and_then(|i| self.entries.get(i)).map(|e| engine::image_kind::of(&e.path));
-            let shown = matches!(self.tool_rail_active(), ToolTab::Edit | ToolTab::Masks | ToolTab::Retouch) && (active == loaded || kind(active) == kind(loaded));
-            self.pinned_histogram(ui, shown, active == loaded);
+            let shown = matches!(tool, ToolTab::Edit | ToolTab::Masks | ToolTab::Retouch) && (active == loaded || kind(active) == kind(loaded));
+            self.pinned_histogram(ui, side, shown, active == loaded);
             // the masks card of the Masks tool below it, pinned the same way (tray_pin.rs)
-            let masks = shown && self.tool_rail_active() == ToolTab::Masks;
-            self.pinned_masks(ui, masks, active == loaded);
+            let masks = shown && tool == ToolTab::Masks;
+            self.pinned_masks(ui, side, masks, active == loaded);
         }
         // copy / paste / reset sit in the tray's header since 1.7 (edit_footer.rs, tool_rail.rs `tool_header`)
         // Test hook: GRAINEO_SIDEBAR_SCROLL=<points> scrolls the Edit panel on the first draw (for screenshots)
         let ready = self.current.is_some() && self.loading.is_none();
         // placeholder frames (photo opened again, another photo loading) keep the scroll position (scroll_hold.rs); the
         // tray's scroll area as every tray's (sections::host), its content lays out its own column of cards
-        crate::sections::host::TrayHost::new(ui).id_salt("bearbeiten").max_width().test_scroll(ui, "edit", ready).hold("edit").own_column().home(crate::panel_zones::Side::Right, 0.0).show(ui, |ui| ((), self.edit_panel_content(ui)));
+        crate::sections::host::TrayHost::new(ui).id_salt("bearbeiten").max_width().test_scroll(ui, "edit", ready).hold(if side == crate::panel_zones::Side::Left { "left-tool" } else { "edit" }).own_column().home(side, 0.0).show(ui, |ui| ((), self.edit_panel_content(ui, tool)));
     }
 
     /// Scrolled content of the Edit panel; returns true while only a placeholder stands in for the controls.
-    fn edit_panel_content(&mut self, ui: &mut egui::Ui) -> bool {
+    fn edit_panel_content(&mut self, ui: &mut egui::Ui, tool: ToolTab) -> bool {
         let mut transient = false;
         // 1.8: every section a card, the rest (histogram, look row, a tool's own controls) on cards of its own
         crate::sticky::scope(ui, |ui| crate::sections::card::column_filled(ui, |ui| {
@@ -444,20 +438,17 @@ impl App {
                     transient = true;
                     return;
                 }
-                let part = self.tool_rail_active();
-                ui.add_enabled_ui(false, |ui| self.develop_controls(ui, part));
+                ui.add_enabled_ui(false, |ui| self.develop_controls(ui, tool));
                 return;
             }
             // tools without the histogram: the band "Selection: n photos" at the top
-            if matches!(self.tool_rail_active(), ToolTab::Crop | ToolTab::Versions | ToolTab::Presets | ToolTab::FilmLook) {
+            if matches!(tool, ToolTab::Crop | ToolTab::Versions) {
                 self.multi_band_slot(ui);
             }
-            match self.tool_rail_active() {
+            match tool {
                 ToolTab::Crop => self.crop_panel(ui),
                 ToolTab::Versions => self.versions_panel(ui),
                 ToolTab::Merge => self.merge_panel(ui),
-                // a tray as well: its sections can be re-sorted, moved into zones and detached (section_dock.rs)
-                ToolTab::Presets => self.presets_tray(ui),
                 part => self.develop_controls(ui, part),
             }
         }));
@@ -467,7 +458,8 @@ impl App {
     /// Test hook: `GRAINEO_SET_EV=<EV>` changes the exposure of the active image by this value
     /// 3 s after opening (like a slider; checks saving and multi-selection).
     pub(crate) fn test_helpers(&mut self, ctx: &egui::Context) {
-        // Test hook (own data folder only): GRAINEO_LEFT_TEST="close@6;open@9;reveal=presets/history@12" closes and
+        crate::export_summary::test_step(self, ctx);
+        // Test hook (own data folder only): GRAINEO_LEFT_TEST="close@6;open@9;reveal=info/keywords@12" closes and
         // opens the left panel as its chevron does, or opens it as the symbol of a moved section does (once each)
         if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
             if let Ok(plan) = engine::env::var("GRAINEO_LEFT_TEST") {
@@ -568,7 +560,7 @@ impl App {
                                 _ => develop::export::Format::Jpeg { quality: 92 },
                             };
                         }
-                        self.show_export = true
+                        self.open_export()
                     }
                     // all photos of the shown grid (at most nine) in the HDR dialog
                     "hdr" => crate::hdr_ui::ask(self.lib.hdr_test_candidates()),
@@ -729,7 +721,7 @@ impl App {
 
     pub(crate) fn show_in_folder(&mut self) {
         if let Some(b) = self.active_entry().and_then(|i| self.entries.get(i)).map(|e| e.image) {
-            self.set_left_open(true);
+            self.show_library_fach();
             self.lib.show_folder(b);
         }
     }
@@ -739,9 +731,14 @@ impl App {
     /// without losing the first version) and is opened in single image view right away.
     pub(crate) fn create_virtual_copy(&mut self, image: Option<i64>) {
         let Some(source) = image.or_else(|| self.active_entry().and_then(|i| self.entries.get(i)).map(|e| e.image)) else { return };
-        // a virtual copy lives in the library: refused for a photo of a viewed folder (before: "keine Bibliothek" error)
+        // a virtual copy lives in the library: refused in the browser (no library at all) and for a photo of a viewed
+        // folder (before: "keine Bibliothek" error)
+        if let Some(why) = crate::web_limits::reason(crate::web_limits::Feature::VirtualCopy) {
+            self.status = why;
+            return;
+        }
         if crate::library_ui::needs_library(&[source]) {
-            self.status = crate::tr(crate::library_ui::view_folder_guard::NEEDS_LIBRARY).to_string();
+            self.status = crate::library_ui::view_folder_guard::reason();
             return;
         }
         let single = !self.in_grid();
@@ -865,11 +862,13 @@ impl App {
         for a in actions {
             match a {
                 library_ui::Action::Develop => self.to_single_image(),
-                library_ui::Action::Selection => { self.navigation.finish(); self.tool_tab = ToolTab::Info; self.show_right = true; }
+                // the selection changed: the sync above is all it needs (a click in the library changes no fach)
+                library_ui::Action::Selection => {}
                 library_ui::Action::Export => self.open_export(),
                 library_ui::Action::Print => self.open_print_room(None, None),
                 library_ui::Action::Rated(w) => self.adopt_values(&w),
                 library_ui::Action::Status(t) => self.status = t,
+                library_ui::Action::ActivityDone { text, target } => self.notes.complete(text, self.egui_ctx.input(|i| i.time), target),
                 library_ui::Action::VirtualCopy(b) => self.create_virtual_copy(Some(b)),
                 library_ui::Action::Delete => self.request_delete(),
                 library_ui::Action::CopyCreated(source, r) => self.copy_done(source, r),
@@ -894,7 +893,7 @@ impl App {
                     if !self.in_grid() {
                         self.to_grid();
                     }
-                    self.set_left_open(true);
+                    self.show_library_fach();
                     self.lib.show_folder(image);
                 }
                 // import with a preset: previews in the background, with their own key (a multi-edit does not cancel them)
@@ -921,25 +920,77 @@ mod tests {
     use eframe::App as _;
 
     #[test]
-    fn double_click_in_grid_keeps_selected_tool() {
-        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
+    fn each_view_keeps_its_selected_tool() {
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let _app_lock = crate::ui_test::app_lock();
         let mut app = App::new(&cc);
-        for (before, after) in [
-            (ToolTab::Presets, ToolTab::Presets),
-            (ToolTab::FilmLook, ToolTab::FilmLook),
-            (ToolTab::Masks, ToolTab::Masks),
-            (ToolTab::Retouch, ToolTab::Retouch),
-            (ToolTab::Versions, ToolTab::Versions),
-            (ToolTab::Edit, ToolTab::Edit),
-            (ToolTab::Info, ToolTab::Edit),
-        ] {
-            app.tab = Tab::Library;
-            app.tool_tab = before;
-            app.to_single_image();
-            assert_eq!(app.tool_tab, after, "from {before:?}");
-        }
+        app.tab = Tab::Develop;
+        app.choose_tool(ToolTab::Versions);
+        app.tab = Tab::Library;
+        app.choose_tool(ToolTab::Info);
+        app.to_single_image();
+        assert_eq!(app.current_tool(), ToolTab::Versions);
+        app.to_grid();
+        assert_eq!(app.current_tool(), ToolTab::Info);
     }
+    #[test]
+    fn choosing_a_tool_opens_only_its_assigned_side() {
+        use crate::panel_zones::Side;
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let _app_lock = crate::ui_test::app_lock();
+        let mut app = App::new(&cc);
+        app.tab = Tab::Develop;
+        app.set_left_open(false);
+        app.show_right = false;
+        app.choose_tool(ToolTab::FilmLook);
+        assert!(app.left_open());
+        assert!(!app.show_right);
+        assert_eq!(app.placement.view(app.placement_view()).left_tool(), Some(ToolTab::FilmLook));
+        app.choose_tool(ToolTab::Info);
+        assert!(app.show_right);
+        assert_eq!(app.placement.view(app.placement_view()).right_tool(), ToolTab::Info);
+        assert_eq!(app.placement.view(app.placement_view()).left_tool(), Some(ToolTab::FilmLook));
+        assert_eq!(app.placement.view(app.placement_view()).side(ToolTab::Info), Side::Right);
+    }
+
+    #[test]
+    fn grid_tracks_both_open_tool_sides() {
+        use crate::panel_zones::Side;
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let _app_lock = crate::ui_test::app_lock();
+        let mut app = App::new(&cc);
+        app.tab = Tab::Library;
+        let view = app.placement_view();
+        let state = app.placement.view_mut(view);
+        assert!(state.move_to(ToolTab::Info, Side::Left));
+        state.select(ToolTab::Info);
+        state.select(ToolTab::Edit);
+        state.select(ToolTab::Info);
+        app.show_right = true;
+        assert!(app.editing_tool_open());
+        app.show_right = false;
+        assert!(!app.editing_tool_open());
+    }
+
+    #[test]
+    fn sensor_stays_on_the_right_when_edit_is_on_the_left() {
+        use crate::panel_zones::Side;
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let _app_lock = crate::ui_test::app_lock();
+        let mut app = App::new(&cc);
+        app.tab = Tab::Develop;
+        let view = app.placement_view();
+        assert!(app.placement.view_mut(view).move_to(ToolTab::Edit, Side::Left));
+        app.choose_tool(ToolTab::Sensor);
+        assert!(app.tab == Tab::Sensor);
+        assert_eq!(app.tool_rail_active(), ToolTab::Sensor);
+        app.choose_tool(ToolTab::Sensor);
+        assert!(app.tab == Tab::Develop);
+        assert_eq!(app.placement.view(view).side(app.tool_rail_active()), Side::Right);
+    }
+
 }

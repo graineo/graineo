@@ -67,7 +67,6 @@ Bild	imagen
 Importieren …	Importar…
 Fehlende Fotos	Fotos que faltan
 Nicht verbunden	No conectado
-Noch keine Ordner	Aún no hay carpetas
 Ordner umbenennen …	Renombrar carpeta…
 Im Finder zeigen	Mostrar en el Finder
 Suche: Wörter, kamera:, objektiv:, blende:<=4 …	Buscar: palabras, camera:, lens:, aperture:<=4…
@@ -83,7 +82,6 @@ Filter aus	Filtro desactivado
 Stichwortsatz mit 1 Stichwort sichern	Guardar 1 palabra clave como conjunto
 Stichwortsatz mit {a} Stichwörtern sichern	Guardar {a} palabras clave como conjunto
 Stichwort	Palabra clave
-Ein Satz setzt diese Stichwörter später mit einem Klick auf die ausgewählten Fotos.	Un conjunto permite aplicar después estas palabras clave a las fotos seleccionadas con un solo clic.
 Sichern	Guardar
 Smart-Sammlung mit {a} sichern	Guardar colección inteligente con {a}
 Treffer	resultado
@@ -216,7 +214,6 @@ Tonkurven-Parameter je Farbmodus (S-Kurve: Skala, Start, Ende, Steilheit, Knickp
 Abgedeckte Sensorbereiche: liefern den Schwarzwert (Dunkelrauschen) je Schicht.	Áreas cubiertas del sensor: aportan el nivel de negro (ruido oscuro) por capa.
 Sensorbereich, der tatsächlich zum Bild gehört (links, oben, rechts, unten).	Área del sensor que pertenece realmente a la imagen (izquierda, arriba, derecha, abajo).
 Liste bekannter Defektpixel aus der Werkskalibrierung (werden ersetzt).	Lista de píxeles defectuosos conocidos de la calibración de fábrica (se reemplazan).
-Defekte Pixelgruppen (z. B. für das Kamera-JPEG).	Grupos de píxeles defectuosos (p. ej. para el JPEG de cámara).
 Rauschmodell je ISO-Stufe: Parameter der Sigma-Rauschunterdrückung (Spalten = Stärken, Radien, Schwellen).	Modelo de ruido por paso de ISO: parámetros de la reducción de ruido de Sigma (columnas = intensidades, radios, umbrales).
 Modell des Farbrauschens: wie stark das Rauschen je Schicht von der Helligkeit abhängt.	Modelo del ruido de color: cuánto depende del brillo el ruido de cada capa.
 Stärke von Sigmas Farbrausch-Dämpfung (ColorDQ) je Schicht.	Intensidad de la atenuación del ruido de color de Sigma (ColorDQ) por capa.
@@ -232,11 +229,9 @@ Histogramm, das die Kamera für die Belichtungsanzeige berechnet hat.	Histograma
 Aufnahmedaten, wie die Kamera sie für die Verarbeitung festhält.	Datos de captura tal como los guarda la cámara para el procesado.
 CAMF wird gelesen …	Leyendo CAMF…
 {a} Einträge – Sigmas Kalibrier- und Aufnahmedaten in dieser Datei. Karten erscheinen als Heatmap.	{a} entradas: datos de calibración y captura de Sigma en este archivo. Los mapas se muestran como mapa de calor.
-Suchen (z. B. SpatialGain, WB, Noise) …	Buscar (p. ej. SpatialGain, WB, Noise)…
 Links einen Eintrag wählen.	Elige una entrada a la izquierda.
 Ebene	Capa
 1 Foto exportieren	Exportar 1 imagen
-{a} exportieren	Exportar {a}
 Exportieren	Exportar
 nachgerüstet	incorporado después
 Gut für	Ideal para
@@ -246,7 +241,6 @@ Dunkelkammer	Cuarto oscuro
 Ein Foto, großes Bild	Una foto en grande
 VERGLEICHEN	COMPARAR
 Vorher/Nachher oder Film A gegen Film B	Antes/después o película A frente a película B
-FILMLOOKS	LOOKS DE PELÍCULA
 Gespeicherte Filmlooks als Bildraster	Looks de película guardados en una cuadrícula
 Nur Bild: alle Leisten ausblenden · Tab	Solo imagen: ocultar todas las barras · Tab
 Miniaturen: Fotoleiste unten · F6	Miniaturas: tira de fotos abajo · F6
@@ -295,7 +289,6 @@ Minuten	Minutos
 Raster	Cuadrícula
 Abzug	Copia
 SCHLIESSEN	CERRAR
-EXPORTIEREN …	EXPORTAR…
 EINPASSEN	AJUSTAR
 Felder vergrößern · ⌘ + Mausrad oder Zusammenziehen	Ampliar celdas · ⌘ + rueda del ratón o pellizco
 GRÖSSE	TAMAÑO
@@ -310,27 +303,11 @@ SPEICHERN …	GUARDAR…
 Farb-LUT	LUT de color
 Filmrand	Borde de película
 Papierweiß	Blanco del papel
-Filmlook geladen.	Look de película cargado.
 Ohne Film gibt es nichts zu speichern.	Sin película no hay nada que guardar.
 Gelöscht: {a}	Eliminado: {a}
-Filmlook exportieren	Exportar look de película
-graineo-Filmlook	Look de película de graineo
-Filmlook exportiert.	Look de película exportado.
 Export fehlgeschlagen: {e}	Error al exportar: {e}
-Filmlook importieren	Importar look de película
-Die Datei ist zu groß für einen Filmlook.	El archivo es demasiado grande para un look de película.
-Der Film dieses Filmlooks ist hier nicht vorhanden.	La película de este look no está disponible aquí.
-Filmlook löschen?	¿Eliminar el look de película?
-„{name}“ wird aus den Filmlooks gelöscht. Das lässt sich nicht rückgängig machen.	«{name}» se eliminará de los looks de película. Esta acción no se puede deshacer.
 Löschen	Eliminar
 Filmlooks	Looks de película
-Name des Filmlooks	Nombre del look de película
-FILMLOOK SPEICHERN	GUARDAR LOOK DE PELÍCULA
-UMBENENNEN	RENOMBRAR
-LÖSCHEN	ELIMINAR
-IMPORTIEREN …	IMPORTAR…
-ÜBERNEHMEN	APLICAR
-ABBRECHEN	CANCELAR
 Probestreifen	Tira de prueba
 Film mit Papier wählen	Elegir película con papel
 Helligkeit	Brillo
@@ -419,7 +396,7 @@ Wie weit sich die Lichthöfe ausbreiten.	Hasta dónde se extienden las halacione
 Die ganze Bibliothek und feste Auswahlen.	Toda la biblioteca y las selecciones fijas.
 Die Ordner auf der Platte, genau wie sie sind.	Las carpetas del disco, tal como están.
 Sammlungen und Sammlungssätze aus Lightroom.	Colecciones y conjuntos de colecciones de Lightroom.
-Reihenfolge wie im importierten Katalog. Smart-Sammlungen (⚙) sind mit Namen übernommen; ihre Regeln wertet graineo noch nicht aus.	Mismo orden que en el catálogo importado. Las colecciones inteligentes (⚙) se importan con su nombre; graineo aún no evalúa sus reglas.
+Reihenfolge wie im importierten Katalog. Smart-Sammlungen (⚙) kommen mit Namen und Regel; die Regel steht beim Öffnen in der Titelzeile, nicht übersetzbare Regeln sind dort vermerkt.	Mismo orden que en el catálogo importado. Las colecciones inteligentes (⚙) se importan con nombre y regla; la regla aparece en la línea de título al abrirla y las reglas no convertibles se marcan allí.
 Sterne, Markierung und Farbetikett.	Estrellas, marca y etiqueta de color.
 Angaben zur Datei.	Datos del archivo.
 Aufnahmedaten aus dem Lightroom-Katalog bzw. der Datei selbst. „Zustand“ sagt, ob die Datei gerade erreichbar ist.	Datos de captura del catálogo de Lightroom o del propio archivo. «Estado» indica si el archivo está accesible en este momento.
@@ -676,11 +653,8 @@ Einstellungen kopiert – ⌘⇧V fügt sie ein	Ajustes copiados: ⌘⇧V para p
 ⌘/ Tastenkürzel	⌘/ Atajos de teclado
 Exportieren …	Exportar…
 Filter ändern nur die Schichtmischung, Tonungen nur das Color Grading – kombinierbar mit jedem Profil.	Los filtros solo cambian la mezcla de capas, y los virados, solo el color grading; se pueden combinar con cualquier perfil.
-Noch keine – unten benennen und mit + speichern.	Aún no hay ninguno: ponle nombre abajo y guárdalo con +.
 Rechtsklick: löschen	Clic derecho: eliminar
 Vorgabe löschen	Eliminar preajuste
-Neue Vorgabe …	Nuevo preajuste…
-Aktuelle Einstellungen als Vorgabe speichern (↩)	Guardar los ajustes actuales como preajuste (↩)
 Eigene Vorgabe	Preajuste propio
 {n} Änderung(en) – ⌘Z / ⌘⇧Z	{n} cambio(s) – ⌘Z / ⌘⇧Z
 {rejected} abgelehnte löschen …	Eliminar {rejected} rechazadas…
@@ -747,14 +721,12 @@ Perspektive senkrecht: stürzende Linien – negativ verbreitert oben (Blick nac
 Zurücksetzen	Restablecer
 Fertig	Listo
 R oder ↩	R o ↩
-Die Sensor-Ansicht gibt es für RAW-Dateien (X3F, Bayer, X-Trans) – ein fertiges Bild hat kein Sensormosaik mehr.	La vista de sensor solo está disponible para archivos RAW (X3F, Bayer, X-Trans): una imagen ya revelada no tiene mosaico de sensor.
 Entwickeltes Bild	Imagen revelada
 Alle drei roh als R/G/B	Las tres capas en bruto como R/G/B
 Reserve bis Sättigung	Margen hasta la saturación
 Messfeld aufziehen	Arrastrar campo de medición
 M – Rechteck im Bild aufziehen; gemessen wird auf den Rohdaten in voller Auflösung	M – arrastra un rectángulo en la imagen; se mide sobre los datos en bruto a resolución completa
 „Rauschen“ = Differenz waagerechter Nachbarn / √2 – unabhängig von Verläufen im Feld. Für saubere Werte eine gleichmäßige Fläche messen.	«Ruido» = diferencia entre vecinos horizontales / √2, independiente de los degradados del campo. Para obtener valores limpios, mide una zona uniforme.
-Noch kein Messfeld – z. B. Himmel oder eine graue Fläche aufziehen.	Aún no hay campo de medición: p. ej., arrastra sobre el cielo o una zona gris.
 Sigmas Werkskalibrierung in jeder Datei: Flat-Field-Karten, Farbmatrizen, Weißabgleich-Tabellen, Rauschmodelle, Defektpixel.	Calibración de fábrica de Sigma en cada archivo: mapas de campo plano, matrices de color, tablas de balance de blancos, modelos de ruido, píxeles defectuosos.
 CAMF-Inspektor öffnen …	Abrir inspector CAMF…
 Drei lineare 16-Bit-Graustufen-TIFFs (unten, Mitte, oben) in voller Auflösung – für eigene Mischungen, Analysen oder Astro-Stacking.	Tres TIFF lineales de 16 bits en escala de grises (inferior, media, superior) a resolución completa, para mezclas propias, análisis o apilado astronómico.
@@ -781,7 +753,6 @@ Papierrand und Filmrand aus der Dunkelkammer kommen mit in die Datei; das Papier
 Beste Qualität (empfohlen)	Mejor calidad (recomendado)
 Volle Foveon-Verarbeitung wie in der Vorschau – ≈ 1–3 s pro Foto.	Procesamiento Foveon completo, como en la vista previa: ≈ 1–3 s por imagen.
 Eigene, schnellere Rauschunterdrückung – minimal anders, ≈ 1 s pro Foto.	Reducción de ruido propia y más rápida, con un resultado mínimamente distinto: ≈ 1 s por imagen.
-Speichern in	Guardar en
 – noch kein Ordner –	– aún sin carpeta –
 Welche Fotos?	¿Qué imágenes?
 Dieses Foto	Esta imagen
@@ -809,11 +780,8 @@ Lokaler Weißwert	Nivel de blanco local
 Ältere lokale Helligkeit	Brillo local antiguo
 Verknüpfung der Teilmasken	Combinación de submáscaras
 Weitere nicht unterstützte Maskendaten	Otros datos de máscara no admitidos
-BIBLIOTHEK	BIBLIOTECA
 Bibliothek: Fotos finden und auswählen · G	Biblioteca: buscar y seleccionar fotos · G
-ENTWICKELN	REVELAR
 Entwickeln: das Foto digital entwickeln · D	Revelar: revelar la foto digitalmente · D
-DUNKELKAMMER	CUARTO OSCURO
 Dunkelkammer: Film entwickeln und auf Papier abziehen · ⇧D	Cuarto oscuro: revelar película y copiar en papel · ⇧D
 Ordner konnten nicht gemerkt werden: {e}	No se han podido recordar las carpetas: {e}
 Aufnehmen hat nicht geklappt:\n{e}\n\nDie Fotos auf der Platte sind unverändert. Du kannst es später noch einmal versuchen.	No se han podido añadir las fotos:\n{e}\n\nLas fotos del disco no se han modificado. Puedes volver a intentarlo más tarde.
@@ -826,9 +794,7 @@ Ausgeblendete wieder zeigen	Mostrar de nuevo las ocultas
 wird aufgenommen …	añadiendo…
 Ordner ansehen	Ver carpeta
 {n} von {N} Gruppen kopieren	Copiar {n} de {N} grupos
-Diese Gruppen überträgt „Einfügen“ (⇧⌘V) auf andere Fotos.	«Pegar» (⇧⌘V) aplica estos grupos a otras imágenes.
 Der vollständige Profilverweis wird mitkopiert.	También se copia la referencia completa del perfil.
-⌥⇧⌘C kopiert alles ohne diesen Dialog.	⌥⇧⌘C copia todo sin este diálogo.
 antwortet nicht	no responde
 wird ermittelt …	calculando…
 Wird nur gelesen.	Solo lectura.
@@ -955,11 +921,9 @@ JPEG wird aktualisiert …	Actualizando JPEG…
 JPEG nicht aktualisiert: {m}	No se ha actualizado el JPEG: {m}
 Bearbeiten · E	Editar · E
 Masken: lokale Korrekturen	Máscaras: ajustes locales
-Vorgaben & Verlauf	Preajustes e historial
 Info: Metadaten, Stichwörter, Bewertung · I	Info: metadatos, palabras clave, valoración · I
 BEARBEITEN	EDITAR
 MASKEN	MÁSCARAS
-VORGABEN & VERLAUF	PREAJUSTES E HISTORIAL
 S/W	B/N
 Neue virtuelle Kopie	Nueva copia virtual
 Eine virtuelle Kopie hat eigene Einstellungen (zum Beispiel einen anderen Film), die Datei bleibt dieselbe. Löschen: Kopie wählen, dann Entf.	Una copia virtual tiene ajustes propios (por ejemplo, otra película); el archivo sigue siendo el mismo. Para eliminarla, elige la copia y pulsa Supr.
@@ -1044,7 +1008,6 @@ Dunkelkammer ein/aus (dort: F6 Miniaturleiste, Tab nur Bild, Esc zurück)	Mostra
 Dunkelkammer: nächste Körnungs-Lupenstufe	Cuarto oscuro: siguiente nivel de lupa de grano
 Dunkelkammer: nächste Körnungs-Lupenstufe (US-Tastatur)	Cuarto oscuro: siguiente nivel de lupa de grano (teclado US)
 Dunkelkammer: vorherige Körnungs-Lupenstufe	Cuarto oscuro: nivel anterior de lupa de grano
-obere Leiste ein/aus	mostrar/ocultar barra superior
 Filmstreifen ein/aus	mostrar/ocultar tira de película
 linke Leiste ein/aus	mostrar/ocultar barra izquierda
 rechte Leiste ein/aus	mostrar/ocultar barra derecha
@@ -1077,7 +1040,6 @@ Histogramm ziehen	Arrastrar el histograma
 Tiefen / Belichtung / Lichter verstellen	ajustar sombras / exposición / iluminaciones
 Leertaste	Barra espaciadora
 {a} Tastenkürzel	{a} atajos de teclado
-Einzelne Buchstaben wirken, solange kein Eingabefeld den Fokus hat. Die Liste entsteht aus derselben Tabelle wie das Menü.	Las teclas de una sola letra funcionan mientras ningún campo de texto tenga el foco. La lista se genera a partir de la misma tabla que el menú.
 Bewertung nicht gespeichert: {e}	No se ha guardado la valoración: {e}
 Begleitdatei nicht geschrieben: {e}	No se ha escrito el archivo sidecar: {e}
 Farbetikett: Klick wechselt zur nächsten Farbe	Etiqueta de color: cada clic pasa al color siguiente
@@ -1120,7 +1082,6 @@ Film → Papier → Abzug	Película → Papel → Copia
 Probe · Lichtpunkte	Prueba · puntos de luz
 Rand & Rahmen	Borde y marco
 Papierrand	Borde del papel
-Aktuelle Einstellungen speichern	Guardar ajustes actuales
 Stärke der aktiven Wiedergabe	Intensidad del render activo
 Vorgaben	Preajustes
 Eigene	Propios
@@ -1693,7 +1654,6 @@ Form [{a}] · {b} Werte · Typ {c} · min {d} · max {e} · Mittel {f}	Forma [{a
 Zeile {y}, Spalte {x}: {a}	Fila {y}, columna {x}: {a}
 … {a} weitere Werte	… {a} valores más
 EIGEN	PROPIO
-VORGABE LÖSCHEN	ELIMINAR PREAJUSTE
 Prozess {a}	Proceso {a}
     Quelle: {a}	    Fuente: {a}
 Spektrale Empfindlichkeit: {a}	Sensibilidad espectral: {a}
@@ -1705,7 +1665,6 @@ Ausschnitt {mm} mm{suffix}	Recorte {mm} mm{suffix}
 Gespeichert: {name}	Guardado: {name}
 Lesen fehlgeschlagen: {e}	Error de lectura: {e}
 Importiert: {a}	Importado: {a}
-VORSCHAUEN {a}/{b}	PREVISUALIZACIONES {a}/{b}
 , {a} verschoben	, {a} movidos
  · Sammlung „{n}“ ({m})	 · Colección «{n}» ({m})
 {program} · Korrektur {a} EV	{program} · Corrección {a} EV
@@ -2361,7 +2320,6 @@ Foto nicht in der Bibliothek	La foto no está en la biblioteca
 Die Vorschau dieses Fotos ist nicht lesbar	No se puede leer la vista previa de esta foto
 Bildvektor für dieses Foto wird berechnet …	Calculando el vector de imagen de esta foto…
 Clipping-Warnung	Aviso de recorte
-Bibliothek war gerade belegt – der Vorgang wurde abgebrochen, der automatische Abgleich läuft später erneut	La biblioteca estaba ocupada; se canceló la tarea y la sincronización automática se repetirá más tarde
 Nachher	Después
 Vorher | Nachher	Antes | Después
 Kamera-JPEG	JPEG de la cámara
@@ -2457,7 +2415,6 @@ Fr	vie
 Sa	sáb
 Nach Datum	Por fecha
 Ohne Datum	Sin fecha
-Noch keine Fotos	Aún no hay fotos
  · {a} Gesichter von {p} Personen	 · {a} rostros de {p} personas
 Alle sehr wahrscheinlichen bestätigen	Confirmar todos los muy probables
 Benennen …	Nombrar…
@@ -2564,7 +2521,6 @@ Um Stunden verschieben	Desplazar por horas
 Ursprüngliche Zeit	Hora original
 Volle Auflösung.	Resolución completa.
 Wiederherstellen	Restaurar
-z. B. für eine andere Zeitzone	p. ej. para otra zona horaria
 Zeit nicht lesbar	Hora no legible
 Format	Formato
 HDR	HDR
@@ -2904,12 +2860,10 @@ Neu erzeugen …	Regenerar…
 Vorschauen dienen nur der Anzeige, nie dem Export.	Las vistas previas solo sirven para la visualización, nunca para exportar.
 Vorschauen neu erzeugen	Regenerar vistas previas
 Volle Auflösung	Resolución completa
-{a} übersprungen: Original nicht erreichbar	{a} omitidas: original no accesible
 {a}: Original nicht erreichbar – Löschen geht erst, wenn der Speicherort verbunden ist	{a}: original no accesible; no se puede borrar hasta que se conecte la ubicación
 Änderungen an {n} Fotos warten auf Speicherort	Cambios en {n} fotos a la espera de la ubicación
 Änderungen an 1 Foto warten auf Speicherort	Cambios en 1 foto a la espera de la ubicación
 Begleitdatei	Sidecar
-Dunkelkammer: Original nicht erreichbar	Cuarto oscuro: original no accesible
 Dunkelkammer: Original nicht erreichbar – geht wieder, sobald der Speicherort verbunden ist	Cuarto oscuro: original no accesible; volverá a funcionar cuando se conecte la ubicación
 Eingefügt; {a} übersprungen: Original nicht erreichbar	Pegado; {a} omitidas: original no accesible
 Original nicht erreichbar	Original no accesible
@@ -3135,7 +3089,6 @@ Standardentwicklung ↔ Aktuell (linke Seite wählbar)	Revelado predeterminado �
 Standardentwicklung | Aktuell nebeneinander	Revelado predeterminado | Actual lado a lado
 Esc beendet den Vergleich (Y)	Esc sale de la comparación (Y)
 Vorher · Esc beendet ({k})	Antes · Esc termina ({k})
-Klick auf ein Feld übernimmt den Look · Esc beendet	Haz clic en un campo para aplicar el look · Esc para salir
 Höchstens drei Looks im Vergleich – erst einen herausnehmen	Máximo tres looks en la comparación: quita uno primero
 Looks vergleichen	Comparar looks
 Looks zum Vergleichen anklicken (bis zu drei) · Esc beendet	Haz clic en los looks que quieras comparar (hasta tres) · Esc para salir
@@ -3217,7 +3170,6 @@ Export fertig · {a}	Exportación lista · {a}
 Export fehlgeschlagen	Error al exportar
 Export: {a} von {b} fehlgeschlagen	Exportación: han fallado {a} de {b}
 {c} (und {n} weitere)	{c} (y {n} más)
-Ziel: {d}	Destino: {d}
 Die Berechnung hat zu lange gedauert. graineo zeigt die eigene Entwicklung; beim nächsten Öffnen wird es erneut versucht.	El cálculo tardó demasiado. graineo muestra su propio revelado; lo intentará de nuevo la próxima vez que se abra la foto.
 Beschädigt · {a} % gerettet	Dañado · {a} % recuperado
 beschädigt – {a} % gerettet	dañado – {a} % recuperado
@@ -3633,12 +3585,10 @@ PAPIERE	PAPELES
 Farbe und Filter	Color y filtro
 ALLE PAPIERE ZEIGEN	MOSTRAR TODOS LOS PAPELES
 Vergleichen: ohne Film oder Film A gegen Film B	Comparar: sin película, o película A frente a película B
-Verwalten …	Gestionar…
-Als Filmlook speichern	Guardar como look de película
 Fertige Kombinationen aus Film, Papier und Abzug.	Combinaciones listas de película, papel y copia.
 Ein Klick auf die Zeile über dem Bild öffnet die Filmlooks; ein Klick auf einen Look wendet ihn an, die Leiste bleibt offen. „Speichern“ legt die aktuelle Kombination als neuen Look an, „Verwalten …“ benennt um, löscht oder tauscht Dateien aus.	Un clic en la fila sobre la imagen abre los looks de película; un clic en un look lo aplica y la barra sigue abierta. “Guardar” crea la combinación actual como nuevo look, “Gestionar…” renombra, elimina o intercambia archivos.
 Dein Foto wird wie ein Film entwickelt und auf Papier abgezogen:\n• **Links, Negativ** – Filmliste oder Regler\n• **Rechts, Abzug** – Papier, Helligkeit und Probestreifen, Abwedeln, Rand\n\nÜber dem Bild wählst du einen fertigen Filmlook. Unter dem Bild liegen Vergleichen, Zonen und Zoom.	Tu foto se revela como una película y se copia en papel:\n• **Izquierda, negativo** – lista de películas o reguladores\n• **Derecha, copia** – papel, brillo y tira de prueba, reservar/quemar, borde\n\nSobre la imagen eliges un look de película ya preparado. Bajo la imagen están comparar, zonas y zoom.
-Dunkelkammer ein/aus (dort: Tab nur Bild, Esc zurück)	Activar/desactivar el cuarto oscuro (allí: Tab solo imagen, Esc para volver)
+Dunkelkammer ein/aus (dort: Tab nur Bild)	Activar/desactivar el cuarto oscuro (allí: Tab solo imagen)
 geändert	cambiado
 Änderung als neuen Filmlook speichern	Guardar el cambio como nuevo look de película
 {name} Kopie	{name} copia
@@ -3702,18 +3652,14 @@ Schon in der Schnellsammlung	Ya está en la colección rápida
 {a} zur Schnellsammlung hinzugefügt	{a} añadidas a la colección rápida
 „{a}“ aus der Bibliothek entfernen?	¿Quitar “{a}” de la biblioteca?
 Die Dateien auf dem Datenträger bleiben unverändert. Aus der Bibliothek verschwinden, mit allen Unterordnern:	Los archivos del disco no se modifican. Desaparecerán de la biblioteca, con todas las subcarpetas:
-⌘Z holt alles zurück. Später wieder aufnehmen: Importieren … → An Ort und Stelle.	⌘Z lo recupera todo. Para volver a incorporarla más tarde: Importar… → En el mismo lugar.
-Der Abgleich nimmt den Ordner nicht wieder auf. ⌘Z holt alles zurück; Importieren … → An Ort und Stelle nimmt ihn später wieder auf.	La sincronización no volverá a incorporar la carpeta. ⌘Z lo recupera todo; Importar… → En el mismo lugar la incorpora de nuevo más tarde.
 „{a}“ aus der Bibliothek entfernt	“{a}” quitado de la biblioteca
 {a} aus der Bibliothek entfernen?	¿Quitar {a} de la biblioteca?
 Die Dateien bleiben unverändert und kommen nicht in den Papierkorb. Aus der Bibliothek verschwinden:	Los archivos no se modifican y no van a la papelera. Desaparecerán de la biblioteca:
-Der Abgleich nimmt die Fotos nicht wieder auf. ⌘Z holt alles zurück.	La sincronización no volverá a incorporar las fotos. ⌘Z lo recupera todo.
 Sammlungssatz erstellen	Crear conjunto de colecciones
 Smart-Sammlung erstellen	Crear colección inteligente
 Sammlung erstellen	Crear colección
 Keiner (oberste Ebene)	Ninguno (nivel superior)
 Im Sammlungssatz	En el conjunto de colecciones
-Regel (Suche, z. B. kamera:dp2 sterne>=3)	Regla (búsqueda, p. ej. kamera:dp2 sterne>=3)
 Ausgewählte Fotos aufnehmen ({a})	Incluir las fotos seleccionadas ({a})
 Erstellen	Crear
 „{a}“ erstellt	“{a}” creado
@@ -3726,7 +3672,6 @@ Die Sammlung wird gelöscht. Die Fotos bleiben in der Bibliothek, ihre Dateien u
 „{a}“ löschen?	¿Eliminar “{a}”?
 Die Person wird gelöscht; ihre Gesichter bleiben, aber ohne Namen. Die Fotos bleiben in der Bibliothek.	Se elimina la persona; sus rostros se conservan, pero sin nombre. Las fotos siguen en la biblioteca.
 Das Stichwort und alle darunter werden gelöscht und von den Fotos genommen. Die Fotos bleiben in der Bibliothek.	Se eliminan la palabra clave y todas las inferiores, y se quitan de las fotos. Las fotos siguen en la biblioteca.
-⌘Z holt alles zurück.	⌘Z lo recupera todo.
 „{a}“ gelöscht	“{a}” eliminado
 „{a}“ verschieben	Mover “{a}”
 Unter das Stichwort (filtern)	Bajo la palabra clave (filtrar)
@@ -3793,7 +3738,6 @@ in der Bibliothek	en la biblioteca
 In die Bibliothek aufnehmen	Añadir a la biblioteca
 Dieser Ordner ist noch nicht in der Bibliothek · {a}	Esta carpeta aún no está en la biblioteca · {a}
 NICHT IN DER BIBLIOTHEK	NO ESTÁ EN LA BIBLIOTECA
-Alles, was in deinen Stammordnern liegt, ist in der Bibliothek.	Todo lo que hay en tus carpetas raíz está en la biblioteca.
 {a} mit {b} ({c}) liegen in deinen Stammordnern, sind aber nicht in der Bibliothek.	{a} con {b} ({c}) están en tus carpetas raíz, pero no en la biblioteca.
 Aufnehmen legt nur Bibliothekseinträge an. Die Fotos auf der Platte bleiben unverändert. Doppelklick auf eine Zeile zeigt den Ordner.	Añadir solo crea entradas en la biblioteca. Las fotos del disco no cambian. Haz doble clic en una fila para mostrar la carpeta.
 In die Bibliothek aufgenommen: {a}	Añadido a la biblioteca: {a}
@@ -3868,7 +3812,6 @@ Womit verglichen wird	Con qué se compara
 Felder vergrößern (⌘ + Mausrad oder Zusammenziehen)	Ampliar campos (⌘ + rueda o pellizcar)
 Filmlooks schließen	Cerrar looks de película
 Filmlooks: fertige Kombinationen aus Film, Papier und Abzug	Looks de película: combinaciones de película, papel y copia
-Als neuen Filmlook speichern	Guardar como nuevo look de película
 Looks vergleichen (⌘-Klick auf Kacheln)	Comparar looks (⌘-clic en las miniaturas)
 bis {a}	hasta {a}
 über {a}	más de {a}
@@ -3895,9 +3838,6 @@ Nur abgelehnte	Solo rechazadas
 Suchen, auch nach Feldern wie iso:200	Buscar, también por campos como iso:200
 Eigene Einstellungen, dieselbe Datei	Ajustes propios, mismo archivo
 Info: Metadaten, Stichwörter, Bewertung	Información: metadatos, palabras clave, valoración
-Bibliothek: Fotos finden und auswählen	Biblioteca: buscar y elegir fotos
-Entwickeln: das Foto digital entwickeln	Revelar: revelar la foto digitalmente
-Dunkelkammer: Film entwickeln und auf Papier abziehen	Cuarto oscuro: revelar la película y positivar en papel
 Neue virtuelle Kopie, um einen anderen Film auszuprobieren	Nueva copia virtual para probar otra película
 Nur Bild: alle Leisten ausblenden	Solo imagen: ocultar todos los paneles
 Heiß	Calientes
@@ -4007,10 +3947,8 @@ Kein Foto nutzt dieses Profil zugewiesen. Es ist im Papierkorb wiederherstellbar
 „{a}“ liegt im Papierkorb	«{a}» está en la papelera
 kein gültiger Profilname	nombre de perfil no válido
 Suchen …	Buscar…
-Noch keine eigenen Profile. „Objektiv hinzufügen …“ vermisst das erste.	Aún no hay perfiles propios. «Añadir objetivo…» mide el primero.
 Objektive der Bibliothek	Objetivos de la biblioteca
 Die Bibliothek enthält keine Fotos mit Kameradaten.	La biblioteca no contiene fotos con datos de cámara.
-Wähle links ein Profil oder ein Objektiv.	Elige a la izquierda un perfil o un objetivo.
 Profil für Fotos dieses Objektivs	Perfil para las fotos de este objetivo
 Als Vorgabe setzen	Establecer como predeterminado
 Vorgabe gespeichert. Gilt für alle Fotos dieses Objektivs ohne eigene Zuweisung.	Predeterminado guardado. Se aplica a todas las fotos de este objetivo sin asignación propia.
@@ -4127,7 +4065,6 @@ Offene Vorschläge dieser Person prüfen	Revisar las sugerencias pendientes de e
 Defekt	Defecto
 Hineinzoomen	Ampliar
 Neutrale Ansicht – {a}, ohne Look	Vista neutra – {a}, sin look
-Nur zum Vergleichen – ändert die Entwicklung nicht.	Solo para comparar: no cambia el revelado.
 Standard (RCD)	Estándar (RCD)
 Standard (Markesteijn 3)	Estándar (Markesteijn 3)
 Demosaik-Verfahren	Métodos de interpolación
@@ -4305,7 +4242,6 @@ Ordner zur Bibliothek hinzufügen	Añadir carpeta a la biblioteca
 Es läuft schon eine Aufgabe der Bibliothek. Bitte danach den Ordner noch einmal hinzufügen.	Ya hay una tarea de la biblioteca en curso. Vuelve a añadir la carpeta después.
 In {n} Fotos eingefügt (⌘Z nimmt es zurück)	Pegado en {n} fotos (⌘Z lo deshace)
 Übertragen …	Transferir…
-Zum Übertragen weitere Fotos auswählen (Haupt-Foto + Auswahl)	Selecciona más fotos para transferir (foto principal + selección)
 Einstellungen von {a} auf {n} Fotos übertragen (⌘Z nimmt es zurück)	Ajustes de {a} transferidos a {n} fotos (⌘Z lo deshace)
 {t}; {k} übersprungen (Original nicht erreichbar oder nicht entwickelbar)	{t}; {k} omitidas (original no accesible o no revelable)
 Einstellungen von {a} übertragen	Transferir ajustes de {a}
@@ -4493,17 +4429,11 @@ Foveon-Basis rechnen	Cálculo de la base de Foveon
 Manuell: zieht	Manual: acerca
 Kamera-Modell	Modelo de cámara
 Objektiv-Modell	Modelo de objetivo
-Blendenzahl, z. B. <=2.8	Número f, p. ej. <=2.8
-Brennweite in mm, z. B. 20-35	Distancia focal en mm, p. ej. 20-35
-Empfindlichkeit, z. B. >=1600	Sensibilidad, p. ej. >=1600
 Belichtungszeit	Velocidad de obturación
-Belichtungszeit, z. B. <=1/60	Velocidad, p. ej. <=1/60
-Aufnahmedatum, z. B. >2020-05	Fecha de captura, p. ej. >2020-05
 Aufnahmejahr	Año de captura
 Monat über alle Jahre, 1–12	Mes en todos los años, 1–12
 Tag im Monat, 1–31	Día del mes, 1–31
 Wochentag	Día de la semana
-Wochentag, z. B. sa oder 6	Día de la semana, p. ej. sab o 6
 Tageszeit	Momento del día
 Morgen, tagsüber, Abend, Nacht oder Stunden	Mañana, día, tarde, noche u horas
 Stichwort und alle darunter	Palabra clave y sus subordinadas
@@ -4514,7 +4444,6 @@ Teil des Ordnerpfads	Parte de la ruta de la carpeta
 Bewertung 0–5	Valoración 0–5
 Farbetikett	Etiqueta de color
 markiert, abgelehnt oder ohne	marcada, rechazada o ninguna
-Dateiformat, z. B. X3F	Formato de archivo, p. ej. X3F
 Teil des Dateinamens	Parte del nombre de archivo
 gut, mittel oder Ausschuss	buena, media o descarte
 Hat	Con
@@ -4522,8 +4451,6 @@ hat Stichwörter oder Personen	con palabras clave o personas
 Ohne	Sin
 ohne Stichwörter oder Personen	sin palabras clave ni personas
 Geändert	Editada
-zuletzt geändert, z. B. <2d	última edición, p. ej. <2d
-aufgenommen in die Bibliothek, z. B. <1w	añadida a la biblioteca, p. ej. <1w
 Felder	Campos
 Grundform (Kurzform) · Zweitnamen – Erklärung. Alle Namen werden verstanden; eingefügt und gespeichert wird die Grundform.	Forma base (forma corta) · otros nombres – explicación. Se entienden todos los nombres; se inserta y guarda la forma base.
 Wochenende	Fin de semana
@@ -4556,8 +4483,6 @@ Freie Wörter suchen in Dateiname, Ordner, Stichwörtern, Personen, KI-Beschreib
 Tag (11–17 Uhr)	Día (11–17 h)
 Hoch	Vertical
 Quer	Horizontal
-Loslassen: Fotos und Ordner kommen in die Liste	Suelta para añadir las fotos y carpetas a la lista
-Fotos oder Ordner hierher ziehen oder über die Knöpfe oben hinzufügen	Arrastra fotos o carpetas aquí o añádelas con los botones de arriba
 ⇧-Ziehen	⇧-arrastrar
 Aufziehrahmen von überall (auch auf einem Foto): Fotos zur Auswahl hinzufügen	Marco de selección desde cualquier lugar (también sobre una foto): añadir fotos a la selección
 Belichtungskorrektur	Compensación de exposición
@@ -4628,7 +4553,6 @@ Look oder Film-Rezept für die importierten RAWs	Look o receta de película para
 auch für JPEG und HEIC	también para JPEG y HEIC
 Kein Etikett	Sin etiqueta
 Copyright	Copyright
-z. B. © 2026 Name	p. ej. © 2026 Nombre
 Hinzugefügt wird	Se añadirá
 nicht verfügbar	no disponible
 Keine neuen Looks	Ningún look nuevo
@@ -4639,8 +4563,6 @@ Wird hinzugefügt …	Añadiendo…
 Looks ansehen	Ver looks
 {a} hinzugefügt	{a} añadido(s)
 Inhalt von „{a}“ · {b}	Contenido de «{a}» · {b}
-Klicke auf einen Ordner, um seine Fotos zu sehen.	Haz clic en una carpeta para ver sus fotos.
-Keine Ordner mit Fotos.	No hay carpetas con fotos.
 schon in der Bibliothek	ya en la biblioteca
 liegt in einem Ordner der Bibliothek	está en una carpeta de la biblioteca
 als neuer Stammordner:	como nueva carpeta raíz:
@@ -4775,7 +4697,6 @@ Rauschminderung (Grafikkarte)	reducción de ruido (tarjeta gráfica)
 Rauschminderung (Prozessor)	reducción de ruido (procesador)
 Vorschau erzeugen	creando la vista previa
 Ordner verschieben · {a} von {b}	Moviendo carpeta · {a} de {b}
-Doppelklick auf eine Zeile zeigt den Ordner.	Doble clic en una fila para mostrar la carpeta.
 seit {n} s	desde hace {n} s
 Film berechnen	Cálculo de la película
 Bild entwickeln	Revelado de la imagen
@@ -4894,7 +4815,6 @@ Bibliothek wiederherstellen	Restaurar biblioteca
 Nicht wiederhergestellt, die Bibliothek ist unverändert: {e}	No restaurada, la biblioteca no ha cambiado: {e}
 {n} Fotos aus {a} wiederhergestellt; die bisherige Bibliothek liegt als {b}	{n} fotos restauradas desde {a}; la biblioteca anterior se conserva como {b}
 {n} Fotos aus {a} wiederhergestellt	{n} fotos restauradas desde {a}
-Bibliothek neu aufgebaut – graineo setzt sie beim nächsten Start ein (die alte bleibt daneben erhalten). Jetzt neu starten.	Biblioteca reconstruida – graineo la usará a partir del próximo inicio (la antigua se conserva al lado). Reinicia ahora.
 Neuaufbau nicht verwendbar: {e}	Reconstrucción no utilizable: {e}
 interner Fehler beim Speichern	error interno al guardar
 Nicht gespeichert: Schreiber beendet	No guardado: el proceso de escritura terminó
@@ -4914,7 +4834,6 @@ Ein anderes graineo-Fenster installiert gerade ein Update.	Otra ventana de grain
 graineo wurde unerwartet beendet	graineo se cerró inesperadamente
 Fehler melden	Informar de un problema
 Beim letzten Mal ist graineo abgestürzt. Hilf mit, den Fehler zu finden: Beschreibe kurz, was du gerade gemacht hast, und sende den Bericht über GitHub.	graineo se cerró inesperadamente la última vez. Ayuda a encontrar la causa: describe brevemente lo que estabas haciendo y envía el informe a través de GitHub.
-Beschreibe auf GitHub kurz, was passiert ist. Der Bericht unten wird dort eingefügt.	Describe brevemente en GitHub lo que ha pasado. El informe de abajo se inserta allí.
 Ohne Pfade, Dateinamen, Personennamen und Stichwörter. graineo sendet nichts selbst – du siehst den Bericht vorher im Browser und sendest ihn mit deinem GitHub-Konto.	Sin rutas, nombres de archivo, nombres de personas ni palabras clave. graineo no envía nada por sí mismo: primero ves el informe en el navegador y lo envías con tu cuenta de GitHub.
 Bericht wird erstellt …	Creando informe…
 Protokollzeilen anhängen	Adjuntar líneas del registro
@@ -5025,10 +4944,8 @@ Tabellen werden umgestellt …	Convirtiendo las tablas…
 Prüfung …	Comprobando…
 Das dauert beim ersten Start etwa eine halbe Minute. Deine Fotos werden nicht verändert; eine Sicherung bleibt erhalten.	El primer inicio tarda aproximadamente medio minuto. Tus fotos no se modifican; se conserva una copia de seguridad.
 Die Bibliothek konnte nicht umgestellt werden	No se pudo convertir la biblioteca
-Es wurde nichts verändert, deine Fotos und die Bibliothek sind unversehrt. Eine Sicherung der Bibliothek liegt hier:	No se cambió nada; tus fotos y la biblioteca están intactas. Hay una copia de seguridad de la biblioteca aquí:
 Meldung: {e}	Mensaje: {e}
 graineo beenden	Salir de graineo
-Es wurde nichts verändert, deine Fotos und die Bibliothek sind unversehrt.	No se cambió nada; tus fotos y la biblioteca están intactas.
 Relativ	Relativo
 Gleichsetzen	Igualar
 Einstellungen übertragen: {k} von {n}	Aplicando ajustes: {k} de {n}
@@ -5055,7 +4972,6 @@ gleichgesetzt (gleicher Wert)	con el mismo valor
 Auf {n} Fotos anwenden?	¿Aplicar a {n} fotos?
 Geändert am aktiven Foto: {a}	Cambiado en la foto activa: {a}
 Wird {how} auf {n} weitere Fotos übertragen.	Se aplicará {how} a {n} fotos más.
-Läuft im Hintergrund mit Fortschritt und lässt sich abbrechen; ⌘Z nimmt alles in einem Schritt zurück. Die Vorschauen folgen nach und nach.	Se ejecuta en segundo plano con progreso y se puede cancelar; ⌘Z lo deshace todo en un paso. Las vistas previas llegan poco a poco.
 Alles	Todo
 Aufnahmedaten	Datos de toma
 Keine Metadaten: nur Bild und Farbprofil	Sin metadatos: solo imagen y perfil de color
@@ -5069,7 +4985,6 @@ Wähle zuerst, wohin die Fotos kommen.	Elige primero adónde van las fotos.
 Neuer Ordner in der Bibliothek:	Carpeta nueva en la biblioteca:
 {a} kopieren	Copiar {a}
 {a} verschieben	Mover {a}
-Karte oder Kamera	Tarjeta o cámara
 {a} verschoben und geprüft ({b}, {c})	{a} movidos y verificados ({b}, {c})
 Bewertungen als Begleitdatei (XMP) neben die Fotos schreiben	Escribir las valoraciones junto a las fotos como archivos adjuntos (XMP)
 Zur Bibliothek hinzufügen …	Añadir a la biblioteca…
@@ -5083,10 +4998,7 @@ Der Katalog wird nur gelesen.	El catálogo solo se lee.
 Ordner nur ansehen	Solo ver una carpeta
 Fotos durchblättern, ohne Import.	Hojear fotos sin importar.
 Verändert nichts.	No cambia nada.
-Ordner und Fotos kannst du auch hierher ziehen.	También puedes arrastrar carpetas y fotos aquí.
-Du nutzt Apple Fotos? Bibliothek verbinden …	¿Usas Apple Fotos? Conectar la biblioteca…
 Öffnet Einstellungen › Bibliothek › Apple Fotos	Abre Ajustes › Biblioteca › Apple Fotos
-graineo liest deinen Lightroom-Katalog nur. Lightroom und deine Fotos bleiben unverändert.	graineo solo lee tu catálogo de Lightroom. Lightroom y tus fotos no cambian.
 In „{a}“ ist keiner.	No hay ninguno en «{a}».
 Sucht nach Katalogen …	Buscando catálogos…
 Lightroom ist geöffnet. Am besten vorher beenden, sonst fehlen die neuesten Änderungen.	Lightroom está abierto. Mejor ciérralo antes; si no, faltarán los últimos cambios.
@@ -5104,7 +5016,6 @@ Bearbeitungen: abgebrochen am {d} · {n} übernommen	Ediciones: cancelado el {d}
 Bearbeitungen: {n} übernommen · {d}	Ediciones: {n} transferidas · {d}
 Bearbeitungen: noch nicht übernommen	Ediciones: aún no transferidas
 „Prüfen“ liest den Katalog und zeigt, was kommt. Geschrieben wird erst beim Importieren; die Bearbeitungen kommen gleich mit.	«Comprobar» lee el catálogo y muestra lo que llegará. No se escribe nada hasta importar; las ediciones vienen incluidas.
-leer: ganz oben	vacío: en el nivel superior
 Die Sammlungen aus Lightroom kommen in diesen Sammlungssatz	Las colecciones de Lightroom van a este conjunto
 {n} Bearbeitungen übernommen	{n} ediciones transferidas
 Im Hintergrund fortsetzen	Seguir en segundo plano
@@ -5135,7 +5046,6 @@ Zum Bewerten zur Bibliothek hinzufügen oder den Schalter „Bewertungen als Beg
 Holt Fotos, Bewertungen, Stichwörter, Sammlungen, Gesichter und Bearbeitungen aus dem Lightroom-Katalog in die Bibliothek.	Trae fotos, valoraciones, palabras clave, colecciones, rostros y ediciones del catálogo de Lightroom a la biblioteca.
 Der Katalog wird nur gelesen; Lightroom und die Fotos bleiben unverändert.\n• **Prüfen** – liest den Katalog und zeigt, was kommt; geschrieben wird noch nichts\n• **Importieren** – schreibt in die Bibliothek; die Bearbeitungen kommen im selben Lauf mit\n• **Erneut prüfen** – holt spätere Änderungen aus Lightroom nach; was du seither in graineo geändert hast, bleibt\n• **Sammlungssatz** – die Sammlungen des Katalogs kommen in diesen Satz; leer: ganz oben\n• **Smart-Sammlungen** – kommen nur mit ihrem Namen\n\n### Tipp\nLightroom vorher beenden, sonst fehlen die neuesten Änderungen.	El catálogo solo se lee; Lightroom y las fotos no se modifican.\n• **Comprobar** – lee el catálogo y muestra lo que llegará; todavía no se escribe nada\n• **Importar** – escribe en la biblioteca; las ediciones llegan en la misma pasada\n• **Comprobar de nuevo** – recoge cambios posteriores de Lightroom; lo que hayas cambiado desde entonces en graineo se conserva\n• **Conjunto de colecciones** – las colecciones del catálogo van a este conjunto; vacío: en el nivel superior\n• **Colecciones inteligentes** – llegan solo con su nombre\n\n### Consejo\nCierra Lightroom antes; si no, faltarán los últimos cambios.
 Willkommen bei	Te damos la bienvenida a
-Gefunden in deinem Lightroom-Ordner:	Encontrado en tu carpeta de Lightroom:
 Noch nichts gewählt	Aún no se ha elegido nada
 Gesichtserkennung vorbereiten	Preparar el reconocimiento de rostros
 graineo lädt einmalig {a} MB für die Gesichtserkennung. Danach arbeitet sie ohne Internet.	graineo descarga una sola vez {a} MB para el reconocimiento de rostros. Después funciona sin internet.
@@ -5224,7 +5134,6 @@ Alle Verläufe löschen	Eliminar todos los historiales
 Jeder Schritt der Bearbeitung dieses Fotos, der neueste oben.	Cada paso de la edición de esta foto, el más reciente arriba.
 • **Klick** auf einen Schritt springt dorthin; das Bild zeigt seinen Stand. Es entsteht kein neuer Schritt\n• **▶** markiert den Schritt, der gerade gilt\n• **Gedimmte Schritte** liegen nach dem Zeiger und bleiben anklickbar. Die nächste Änderung verwirft sie; ⌘Z gleich danach holt sie zurück\n• **Überfahren** zeigt den Stand eines Schritts im Bild, ohne zu springen\n• **Original** springt zum Ausgangszustand, so wie graineo das Foto zuerst entwickelt hat\n• **(3×)** – Änderungen am selben Regler kurz hintereinander, zusammengefasst\n\nDer Verlauf steht in der Bibliothek auf diesem Rechner (Einstellungen → Bibliothek: „Verlauf speichern“).	• **Haz clic** en un paso para saltar a él; la imagen muestra su estado. No se crea ningún paso nuevo\n• **▶** marca el paso que se aplica ahora\n• **Los pasos atenuados** están después del puntero y siguen siendo clicables. El siguiente cambio los descarta; ⌘Z justo después los recupera\n• **Pasar el ratón** muestra el estado de un paso en la imagen sin saltar\n• **Original** salta al estado inicial, tal como graineo reveló la foto por primera vez\n• **(3×)**: cambios en el mismo control seguidos, agrupados\n\nEl historial se guarda en la biblioteca de este ordenador (Ajustes → Biblioteca: «Guardar historial»).
 {n} Schritte	{n} pasos
-Noch keine Änderungen	Aún no hay cambios
 gestern	ayer
 Aufklappen (⌥-Klick: mit allen Unterbegriffen)	Desplegar (⌥-clic: con todos los subtérminos)
 Zuklappen (⌥-Klick: mit allen Unterbegriffen)	Plegar (⌥-clic: con todos los subtérminos)
@@ -5233,7 +5142,6 @@ Zuklappen (⌥-Klick: mit allen Unterbegriffen)	Plegar (⌥-clic: con todos los 
 Stichwort „{a}“ zugewiesen	Palabra clave «{a}» asignada
 Stichwort „{a}“ entfernt	Palabra clave «{a}» eliminada
 {a} ({n} Begleitdatei(en) geschrieben)	{a} ({n} archivo(s) sidecar escritos)
-Vorher wird die Bibliothek gesichert.	Antes se hace una copia de seguridad de la biblioteca.
 „{a}“ in „{b}“ gelegt	“{a}” colocado en “{b}”
 „{a}“ auf die oberste Ebene gelegt	“{a}” movido al nivel superior
 {a} – dort gibt es schon eine mit diesem Namen	{a} – ya hay una con este nombre
@@ -5298,7 +5206,6 @@ Ziel „{a}“: {n}	Destino «{a}»: {n}
 {n} Stichwörter mit „{b}“ zusammengeführt	{n} palabras clave fusionadas con «{b}»
 Mit allen Unterbegriffen löschen ({n} Unterbegriffe; {p} verlieren Stichwörter)	Eliminar con todos los subtérminos ({n} subtérminos; {p} pierden palabras clave)
 Nur „{a}“ löschen; Unterbegriffe rücken eine Ebene hoch ({p} verlieren „{a}“)	Eliminar solo «{a}»; los subtérminos suben un nivel ({p} pierden «{a}»)
-Die Fotos bleiben in der Bibliothek. ⌘Z holt alles zurück.	Las fotos permanecen en la biblioteca. ⌘Z lo recupera todo.
 Stichwörter ordnen … (Bibliothek)	Ordenar palabras clave… (biblioteca)
 Stichwörter ordnen …	Ordenar palabras clave…
 Neuer Unterbegriff …	Nuevo subtérmino…
@@ -5341,7 +5248,6 @@ Marken aus Lightroom übernehmen?	¿Adoptar las marcas de Lightroom?
 Lightroom-Katalog wird gelesen …	Leyendo el catálogo de Lightroom…
 Alle Stichwörter, die Lightroom nicht exportiert, sind hier schon markiert.	Todas las palabras clave que Lightroom no exporta ya están marcadas aquí.
 {n} Stichwörter würden als „nicht exportieren“ markiert (mit allem darunter).	{n} palabras clave se marcarían como «no exportar» (con todo lo inferior).
-Der Katalog wird nur gelesen. ⌘Z holt alles zurück.	El catálogo solo se lee. ⌘Z lo recupera todo.
 Markieren	Marcar
 {n} Vorschläge anwenden?	¿Aplicar {n} sugerencias?
 {a} Stichwörter werden untergeordnet, {b} zusammengeführt; {c} betroffen.	{a} palabras clave se subordinan, {b} se fusionan; {c} afectadas.
@@ -5363,7 +5269,6 @@ Der Bericht ist eine Textdatei auf diesem Rechner, ohne Pfade, Datei-, Benutzer-
 Systemangaben	Datos del sistema
 Foto {a} von {b} · {c} · Lauf {d} von {e} · {f}	Foto {a} de {b} · {c} · pasada {d} de {e} · {f}
 Bitte währenddessen nicht mit graineo arbeiten; andere Programme verfälschen die Zeiten.	No trabajes con graineo mientras tanto; otros programas falsean los tiempos.
-Bericht gespeichert. Schick die Textdatei (und die JSON-Datei daneben) an die Entwickler, z. B. per E-Mail oder als Anhang eines GitHub-Issues.	Informe guardado. Envía el archivo de texto (y el archivo JSON que está al lado) a los desarrolladores, p. ej. por correo o adjunto a un issue de GitHub.
 Im Explorer zeigen	Mostrar en el Explorador
 Pfad kopieren	Copiar ruta
 Dateien wählen …	Elegir archivos…
@@ -5371,7 +5276,6 @@ Fotos werden gesucht …	Buscando fotos…
 Keine Fotos gefunden (X3F, RAF, CR2/CR3, ARW, NEF, DNG …, JPEG, HEIC).	No se encontraron fotos (X3F, RAF, CR2/CR3, ARW, NEF, DNG …, JPEG, HEIC).
 Je Kamerafamilie ein Foto aus {a} gefundenen.	Una foto por familia de cámaras, de {a} encontradas.
 {a} weitere Dateien nicht berücksichtigt (höchstens 10).	{a} archivos más no tenidos en cuenta (máximo 10).
-Wähle einen Ordner oder bis zu 10 Fotos: am besten je eines von jeder Kamera, die du nutzt (Merrill, Quattro, ältere Foveon, Fuji X-Trans, andere RAWs, JPEG/HEIC).	Elige una carpeta o hasta 10 fotos: idealmente una de cada cámara que uses (Merrill, Quattro, Foveon antiguas, Fuji X-Trans, otros RAW, JPEG/HEIC).
 Messung abgebrochen, kein Bericht geschrieben.	Medición detenida, no se escribió ningún informe.
 Ordner mit Fotos für den Leistungsbericht	Carpeta con fotos para el informe de rendimiento
 Fotos für den Leistungsbericht (bis zu 10)	Fotos para el informe de rendimiento (hasta 10)
@@ -5671,7 +5575,6 @@ Kein besserer Look gefunden: an den Kontrollfotos war keine Stufe deutlich besse
 Kontrolle ({a})	Control ({a})
 Training ({a})	Entrenamiento ({a})
 Neu	Nuevo
-Gemessen an denselben Kontrollfotos wie der bisherige Look.	Medido con las mismas fotos de control que el look anterior.
 ausgeschaltet (Look-Fach)	desactivado (panel de look)
 Mitgeliefert	Incluido
 Eingebaut	Integrado
@@ -5719,7 +5622,6 @@ graineo-Look	Look de graineo
 Look importieren	Importar look
 Geladen als Look von {a}	Cargado como look de {a}
 Nicht geladen: {a}	No cargado: {a}
-Hier erscheint der Vergleich eines Fotos: neutral, aktuell, neu gelernt und Kamera-JPEG.	Aquí aparece la comparación de una foto: neutro, actual, recién aprendido y JPEG de cámara.
 Entwicklung ohne kameraeigene Farbkorrektur: die Grundlage, auf der gelernt wird	Revelado sin corrección de color propia de la cámara: la base sobre la que se aprende
 Standardentwicklung, wie sie jetzt ist (mit eingeschaltetem gelernten Look)	Revelado estándar tal como es ahora (con un look aprendido activado)
 Grundlage mit dem neu gelernten Look (oder dem gelernten Look in Gebrauch)	Base con el look recién aprendido (o el look aprendido en uso)
@@ -5735,7 +5637,6 @@ eingebettete Vorschau	vista previa incrustada
 {a} · wird entwickelt …	{a} · revelando…
 Foto wird entwickelt …	Revelando la foto…
 Kein Foto zum Vergleichen	No hay foto para comparar
-Noch kein neuer Look: erst lernen	Todavía no hay look nuevo: primero aprende
 Kontrollfoto: nicht zum Lernen benutzt, daran wird gemessen	Foto de control: no se usa para aprender, sirve para medir
 Trainingsfoto: daraus wird gelernt	Foto de entrenamiento: se aprende de ella
 Foto, das zum Lernen dienen würde (Training oder Kontrolle entscheidet sich beim Lernen)	Foto que usaría el aprendizaje (entrenamiento o control se decide al aprender)
@@ -5827,7 +5728,6 @@ Ausfüllen	Rellenar
 Drehen und einpassen	Girar para encajar
 Druckdialog im Testlauf übersprungen	Diálogo de impresión omitido en la prueba
 Drucken	Imprimir
-Drucker …	Impresora…
 Drucker: {a}	Impresora: {a}
 ENTWURF	BORRADOR
 Ein Foto pro Seite wiederholen	Repetir una foto por página
@@ -5869,7 +5769,8 @@ ohne Schärfung	sin enfoque
 {name}: nicht mehr in der Liste	{name}: ya no está en la lista
 {n} Seiten gespeichert: {a} …	{n} páginas guardadas: {a} …
 {s}, vom Drucker verwaltet	{s}, gestionado por la impresora
-{w} × {h} px je Seite · {mb} MB	{w} × {h} px por página · {mb} MB
+{w} × {h} px · {mb} MB	{w} × {h} px · {mb} MB
+Seitengröße	Tamaño de página
 Zelle ganz füllen, Überstand abschneiden; im Bild ziehen verschiebt den Ausschnitt	Rellenar toda la celda y recortar lo que sobra; arrastrar en la foto mueve el recorte
 Foto um 90° drehen, wenn es dann größer wird	Girar la foto 90° si así queda más grande
 Jede Zelle einer Seite zeigt dasselbe Foto	Cada celda de una página muestra la misma foto
@@ -6115,7 +6016,6 @@ Griffe im Bild ziehen · Esc beendet	Arrastra los tiradores en la foto · Esc te
 Teil anklicken, um im Bild zu zeichnen	Haz clic en una parte para dibujar en la foto
 gewählte Maske löschen (im Werkzeug „Masken“, statt des Fotos)	eliminar la máscara seleccionada (en la herramienta Máscaras, en lugar de la foto)
 Werkzeug der Maske beenden (Pinsel, Griffe, Klick-Auswahl)	terminar la herramienta de máscara (pincel, tiradores, selección por clic)
-Wähle Fotos im Filmstreifen	Elige fotos en la tira de película
 Keine Fotos in der Ansicht	No hay fotos en la vista
 Keine Fotos ausgewählt: „Alle“ zeigt alle Fotos der Ansicht	No hay fotos seleccionadas: «Todas» muestra todas las fotos de la vista
 {a} (lässt sich nicht drucken)	{a} (no se puede imprimir)
@@ -6124,7 +6024,6 @@ Haupt-Foto aus der Auswahl nehmen (nichts wird gelöscht)	quitar la foto princip
 Nur die ausgewählten Fotos zeigen	Mostrar solo las fotos seleccionadas
 Alle Fotos der Ansicht zeigen	Mostrar todas las fotos de la vista
 Kante (%)	Borde (%)
-Noch keine Probe: Farbe im Bild anklicken	Aún no hay muestra: haz clic en un color de la foto
 Probe entfernen	Quitar muestra
 Toleranz	Tolerancia
 Weichheit	Suavidad
@@ -6437,9 +6336,7 @@ nicht möglich: graineos Dekodierung ergibt für diese Datei kein brauchbares Bi
 Ordner wählen und exportieren …	Elegir carpeta y exportar …
 Vorhandene Dateien überschreiben?	¿Sobrescribir archivos existentes?
 Dateien gleichen Namens im Zielordner werden durch den Export ersetzt ({n} Fotos). Die alten kommen in den Papierkorb.	Los archivos con el mismo nombre en la carpeta de destino se sustituyen ({n} imágenes). Los antiguos van a la papelera.
-Das Original eines Fotos wird nie ersetzt.	El original de una foto nunca se sustituye.
 Überschreiben	Sobrescribir
-Jahr/Tag der Aufnahme, z. B. 2026/2026-07-14	Año/día de la toma, p. ej. 2026/2026-07-14
 Name des Ordners, in dem das Original liegt	Nombre de la carpeta del original
 Zurück zum Originalnamen	Volver al nombre original
 Originalname	Nombre original
@@ -6752,7 +6649,6 @@ Aus diesen Aufnahmen gibt es schon ein HDR: {a}.	Ya existe un HDR de estas tomas
 Trotzdem neues HDR	Nuevo HDR de todos modos
 „{a}“ gehört nicht zur Auswahl. Zusammengefügt werden die {n} ausgewählten Fotos:	«{a}» no forma parte de la selección. Se fusionarán las {n} fotos seleccionadas:
 HDR nicht möglich	HDR no posible
-SFD-Aufnahme: graineo fügt ihre Belichtungen beim Entwickeln zusammen	Toma SFD: graineo fusiona sus exposiciones al revelarla
 Diese Ansicht zeigt jedes Foto einzeln	Esta vista muestra cada foto por separado
 Nur dieses Foto davon ist in der Ansicht sichtbar	Solo esta foto de la serie es visible en la vista
 Die verglichenen Serien bleiben aufgeklappt, solange der Vergleich offen ist	Las series comparadas permanecen desplegadas mientras la comparación esté abierta
@@ -6851,7 +6747,6 @@ HDR-Rezept nicht lesbar – es wird nicht überschrieben	La receta HDR no se pue
 HDR-Zwischenspeicher	Datos intermedios de HDR
 HDR-Fotos bleiben; ihr Bild wird beim Öffnen aus den Quellen neu berechnet	Las fotos HDR se conservan; su imagen se vuelve a calcular a partir de las fuentes al abrirlas
 Nicht aktuell – die Berechnung wurde abgebrochen	No actualizado: el cálculo se canceló
-Die Aufnahmen werden neu berechnet – ändern geht gleich wieder	Las tomas se están recalculando: enseguida se pueden volver a cambiar
 {a}: andere Kamera oder Sensorgröße	{a}: otra cámara u otro tamaño de sensor
 {n} Aufnahmen: mindestens {m} nötig	{n} tomas: se necesitan al menos {m}
 {n} Aufnahmen: höchstens {m} möglich	{n} tomas: {m} como máximo
@@ -7024,7 +6919,6 @@ Diese Gruppen gelten beim ersten Öffnen neuer, noch unbearbeiteter Fotos dieser
 Festlegen	Establecer
 Eigene Standardwerte · {n} Kameras	Valores predeterminados propios · {n} cámaras
 Noch keine Kamera eingetragen. In Bearbeiten über „⋮“ → „Als Kamera-Standard festlegen …“ die Werte des geöffneten Fotos als Standard seiner Kamera übernehmen.	Aún no hay ninguna cámara. En Editar, usa «⋮» → «Establecer como predeterminado de la cámara …» para tomar los valores de la foto abierta como predeterminados de su cámara.
-Gilt für neu geöffnete Fotos dieser Kamera und übersteuert für die enthaltenen Werte die Voreinstellungen unter „Entwickeln“. Bereits bearbeitete Fotos, Lightroom-Übernahmen und zusammengefügte Fotos bleiben, wie sie sind. JPEG, HEIC und TIFF (auch vom Handy) bekommen einen eigenen Standard je Kamera, getrennt von ihren RAWs.	Se aplica a las fotos de esta cámara que se abren por primera vez y, para los valores que contiene, sustituye las preferencias de «Revelar». Las fotos ya editadas, las importaciones de Lightroom y las fotos combinadas se quedan como están. JPEG, HEIC y TIFF (también del móvil) tienen su propio predeterminado por cámara, separado de sus RAW.
 Kamera unbekannt	Cámara desconocida
 {c} (JPEG/HEIC)	{c} (JPEG/HEIC)
 Kamera-Standard für {c}:	Predeterminado de cámara para {c}:
@@ -7049,7 +6943,6 @@ meist fotoabhängig	suele depender de la foto
 Übernimmt die angehakten Einstellungen dieses Fotos als Startwerte für neue, unbearbeitete Fotos der {c}.	Usa los ajustes marcados de esta foto como valores iniciales para fotos nuevas sin editar de la {c}.
 Für die {c} gibt es schon einen Standard. Angehakte Gruppen werden ersetzt, nicht angehakte bleiben wie bisher.	Ya existe un predeterminado para la {c}. Los grupos marcados se sustituyen; los no marcados se mantienen.
 Die angehakten Gruppen gelten als Startwerte für neue Fotos der {c}.	Los grupos marcados son los valores iniciales para fotos nuevas de la {c}.
-Werte ändern: ein Foto der Kamera öffnen, Regler stellen, erneut festlegen.	Para cambiar valores: abrir una foto de esta cámara, ajustar los controles y volver a establecer.
 Unverändert	Sin cambios
 Startwert	Valor inicial
 Kamera noch nicht unterstützt	Cámara aún no compatible
@@ -7192,7 +7085,6 @@ Schatten-Tönung	Matiz de sombras
 Neben dem Original	Junto al original
 Alle Fotos in einen gewählten Ordner	Todas las imágenes en una carpeta elegida
 Jedes Foto in den Ordner seines Originals (mit Unterordner aus „Erweitert“)	Cada imagen en la carpeta de su original (con la subcarpeta de «Avanzado»)
-Eigener Name mit Platzhaltern, z. B. Export/{date:YYYY}	Nombre propio con marcadores, p. ej. Export/{date:YYYY}
 Platzhalter wie im Dateinamen: {date}, {date:YYYY}, {camera}, {title}, {n}; / trennt Ordner	Marcadores como en el nombre de archivo: {date}, {date:YYYY}, {camera}, {title}, {n}; / separa carpetas
 Unterordner „{a}“	Subcarpeta «{a}»
 Ordner der Vorlage {why}: {a} – Ziel bleibt {b}	Carpeta de la plantilla {why}: {a} – el destino sigue siendo {b}
@@ -7200,7 +7092,6 @@ ist kein erlaubtes Ziel	no es un destino permitido
 nicht erreichbar	no accesible
 Name, Ziel, Format und Größe als Vorlage sichern	Guardar nombre, destino, formato y tamaño como plantilla
 Horizont begradigen (A · in Entwickeln auch mit rechter Maustaste ziehen)	Nivelar el horizonte (A · en Revelar también arrastrando con el botón derecho)
-Gewählte Ordner, alle Dateitypen	Carpetas elegidas, todos los tipos de archivo
 • **Glättung** – wie groß die Flächen der Maske sind (Prozent der langen Bildkante). Mehr: ruhiger, Details behalten ihren Kontrast; weniger: wirkt eher wie eine Kurve.\n• **Kanten** – wie eng die Maske Kanten folgt. Höher: weniger Lichthöfe an Kanten, aber feine Strukturen trennen sich stärker.\n\n• **Belichtung** – verschiebt die Maske gegenüber den Zonen: Plus ordnet das Foto helleren Zonen zu.\n• **Kontrast** – spreizt die Maske um −4 EV: über 1 verteilt ein flaches Foto auf mehr Zonen, unter 1 fasst einen großen Umfang zusammen.\n• **Anpassen** – setzt Belichtung und Kontrast so, dass 5 % bis 95 % der Maskenhelligkeit auf −7,5 bis −0,5 EV liegen.\n\nDie Maske wird je Einstellung einmal für das ganze Bild berechnet.	• **Suavizado** – tamaño de las áreas de la máscara (porcentaje del lado largo). Más: más tranquilo, los detalles conservan su contraste; menos: actúa más como una curva.\n• **Bordes** – precisión con que la máscara sigue los bordes. Más alto: menos halos en los bordes, pero las estructuras finas se separan más.\n\n• **Exposición** – desplaza la máscara respecto a las zonas: más lleva la foto a zonas más claras.\n• **Contraste** – expande la máscara alrededor de −4 EV: por encima de 1 una foto plana ocupa más zonas, por debajo de 1 se comprime un rango amplio.\n• **Ajustar** – fija exposición y contraste para que del 5 % al 95 % del brillo de la máscara quede entre −7,5 y −0,5 EV.\n\nLa máscara se calcula una vez por ajuste para toda la imagen.
 • **Ausgleich nach rechts** – hellt Schatten und Mitteltöne auf. Lichter ab einer Blende unter Weiß bleiben garantiert unverändert, nichts wird neu ausgefressen.\n• **Ausgleich nach links** – dunkelt Lichter und Mitteltöne ab. Die tiefen Schatten bleiben garantiert unverändert.\n\nEine Maske, die Flächen glättet und an Kanten stehen bleibt, sorgt dafür, dass ganze Flächen (ein Gesicht im Gegenlicht) gemeinsam heller werden – ohne Lichthöfe an den Kanten.\n### Grafik\nNeun Zonen von −8 EV (fast Schwarz, links) bis 0 EV (Weiß, rechts), dahinter das Histogramm des Fotos in derselben Zonenhelligkeit. Die goldene Linie zeigt, was insgesamt wirkt: die Grundform des Ausgleichs (gestrichelt) plus die Zonen. Die Grafik ändert nur die Zonen; Nachbarn bleiben stehen, dazwischen verläuft die Linie so weich, wie gerechnet wird. Gesetzte Zonen können den Schutz des Ausgleichs aufheben. Fährt der Zeiger über das Foto, ist die Zone des Pixels darunter hell hinterlegt; eine Linie steht an seiner genauen Zonenhelligkeit, mit dem Wert in EV.\n### Bedienung\nErst ein Klick wählt einen Punkt (gold); das Mausrad scrollt immer nur die Leiste · Ziehen: Zone heller/dunkler, mit ⌥ fein, rastet bei 0; die Nachbarn gehen zur Hälfte mit, ⌘ nur dieser Punkt · ↑/↓ ±0,05, mit ⇧ ±0,25, mit ⌥ ±0,01 · ←/→ Nachbarzone · Doppelklick auf den Punkt: 0 · Doppelklick auf die Werte darunter: eintippen · Esc oder Klick außerhalb: Auswahl beenden\n### Am Bild\n**Tonwerte am Bild einstellen** (Knopf neben „Maske“, T) ändert die Zonen direkt am Foto · Mausrad mit Rasten: Zone unter dem Zeiger heller/dunkler, mit ⇧ fein · Klicken und senkrecht Ziehen: ebenso, die Zone gilt vom Drücken an, mit ⇧ oder ⌥ fein · zwei Finger auf dem Trackpad: Bild verschieben und zoomen wie immer · ein Zug oder ein Rad-Schwung ist ein Schritt für ⌘Z · Esc, T oder der Knopf beenden. Ist die Grafik nicht ganz zu sehen, zeigt ein kleiner Equalizer unten links im Foto die Zonen.\n### Maske\n**Glättung** und **Kanten** stellen die Maske ein, **Maske** zeigt sie im Foto als Graustufen. **Belichtung** und **Kontrast** der Maske verteilen die Helligkeiten des Fotos auf die neun Zonen; **Anpassen** setzt beide so, dass der Helligkeitsumfang des Fotos die Zonen −8 … 0 EV ausfüllt.	• **Equilibrio a la derecha** – aclara sombras y medios tonos. Las luces desde un paso por debajo del blanco quedan garantizadas sin cambios, no se quema nada nuevo.\n• **Equilibrio a la izquierda** – oscurece luces y medios tonos. Las sombras profundas quedan garantizadas sin cambios.\n\nUna máscara que suaviza superficies y se detiene en los bordes hace que superficies enteras (una cara a contraluz) se aclaren juntas, sin halos en los bordes.\n### Gráfico\nNueve zonas de −8 EV (casi negro, izquierda) a 0 EV (blanco, derecha) y, detrás, el histograma de la foto en la misma luminosidad de zona. La línea dorada muestra el efecto total: la forma base del Equilibrio (discontinua) más las zonas. El gráfico solo cambia las zonas; las vecinas no se mueven y entre ellas la línea es tan suave como el cálculo. Las zonas ajustadas pueden anular la protección del Equilibrio. Cuando el puntero pasa sobre la foto, la zona del píxel que hay debajo se resalta; una línea marca su luminosidad de zona exacta, con el valor en EV.\n### Controles\nSolo un clic elige un punto (dorado); la rueda siempre desplaza solo el panel · Arrastrar: zona más clara/oscura, con ⌥ fino, se detiene en 0; los vecinos siguen a la mitad, ⌘ solo este punto · ↑/↓ ±0,05, con ⇧ ±0,25, con ⌥ ±0,01 · ←/→ zona vecina · Doble clic en el punto: 0 · Doble clic en los valores de abajo: escribirlo · Esc o clic fuera: terminar la selección\n### En la foto\n**Ajustar tonos en la foto** (botón junto a «Máscara», T) cambia las zonas directamente en la foto · Rueda con muescas: aclarar/oscurecer la zona bajo el puntero, más fino con ⇧ · Hacer clic y arrastrar en vertical: lo mismo, la zona se fija al pulsar, más fino con ⇧ o ⌥ · Dos dedos en el trackpad: desplazar y hacer zoom como siempre · Un arrastre o un giro de rueda es un paso de ⌘Z · Esc, T o el botón lo terminan. Si el gráfico no se ve entero, un pequeño ecualizador abajo a la izquierda de la foto muestra las zonas.\n### Máscara\n**Suavizado** y **Bordes** ajustan la máscara, **Máscara** la muestra en la foto en escala de grises. La **Exposición** y el **Contraste** de la máscara reparten los brillos de la foto entre las nueve zonas; **Ajustar** fija ambos para que el rango de brillo de la foto llene las zonas −8 … 0 EV.
 Gradationskurve: Auto (Helligkeit)	Curva tonal: Auto (brillo)
@@ -7488,15 +7379,12 @@ Behandlung: Farbe	Tratamiento: color
 Behandlung: Schwarzweiß	Tratamiento: blanco y negro
 Himmel schützen	Proteger cielo
 Dichten Dunst und Himmel schonen	Respeta la neblina densa y el cielo
-DRUCKEN	IMPRIMIR
-Drucken: Fotos auf Papier oder in ein PDF bringen	Imprimir: llevar fotos al papel o a un PDF
 Drucken (Modul Drucken)	Imprimir (módulo Imprimir)
 Als PDF sichern	Guardar como PDF
 Seiten in voller Qualität als PDF-Datei sichern	Guardar las páginas en calidad completa como archivo PDF
 Als JPEG sichern …	Guardar como JPEG…
 Als TIFF sichern …	Guardar como TIFF…
 Seiten	Páginas
-Noch keine Seite	Aún no hay página
 Seite {a} zeigen	Mostrar la página {a}
 Blatt	Hoja
 Bildunterschrift	Pie de foto
@@ -7915,7 +7803,6 @@ aus graineo · {a}	desde graineo · {a}
 graineo lädt einmalig {s} für „{t}“. Danach arbeitet es ohne Internet.	graineo descarga una sola vez {s} para «{t}». Después funciona sin internet.
 graineo lädt einmalig die Module {m} ({s}) für „{t}“. Danach arbeiten sie ohne Internet.	graineo descarga una sola vez los módulos {m} ({s}) para «{t}». Después funcionan sin internet.
 „{t}“ konnte nicht berechnet werden	No se pudo calcular «{t}»
-„Erneut versuchen“ startet die Berechnung noch einmal; die Maske bleibt dabei erhalten.	«Reintentar» vuelve a iniciar el cálculo; la máscara se conserva.
 Serien gesucht · {n} ungesichtet	Series buscadas · {n} sin revisar
 Serien gesucht · keine ungesichtet	Series buscadas · ninguna sin revisar
 Alle ungesichteten übernehmen …	Aceptar todas sin revisar …
@@ -8099,7 +7986,6 @@ lernt …	aprendiendo …
 gelernt aus {a} Fotos · {b} · {c}	aprendido de {a} fotos · {b} · {c}
 Treffsicherheit (AUC, nach Ordnern geprüft): {a}. Sortierhilfe: bringt Kandidaten nach oben, innerhalb einer Serie oft unsicher.	Precisión (AUC, comprobada por carpeta): {a}. Ayuda para ordenar: sube candidatas, a menudo insegura dentro de una serie.
 noch nicht gelernt · {a} von {b} guten Fotos	aún no aprendido · {a} de {b} fotos buenas
-Rang 0–100, z. B. >=80	rango 0–100, p. ej. >=80
 Persönlich	Personal
 Persönlich (lernt aus deinen Sternen)	Personal (aprende de tus estrellas)
 lernt noch	aún aprendiendo
@@ -8242,15 +8128,10 @@ Persönlich, sobald gelernt, sonst Allgemein · jetzt: {k}	Personal una vez apre
 Persönlich, sobald gelernt, sonst Allgemein	Personal una vez aprendido, si no General
 TOPIQ verwenden	Usar TOPIQ
 Ästhetik Persönlich	Estética Personal
-Rang 0–100 nach Persönlich, z. B. >=75	rango 0–100 según Personal, p. ej. >=75
 Ästhetik Allgemein	Estética General
-Rang 0–100 nach Allgemein, z. B. >=75	rango 0–100 según General, p. ej. >=75
 Ästhetik TOPIQ	Estética TOPIQ
-Rang 0–100 nach TOPIQ, z. B. >=75	rango 0–100 según TOPIQ, p. ej. >=75
 Ästhetik, mindestens einer	Estética, al menos uno
-höchster Rang der Bewerter, z. B. >=80	rango más alto de los evaluadores, p. ej. >=80
 Ästhetik, alle	Estética, todos
-niedrigster Rang, alle Bewerter mit Werten, z. B. >=60	rango más bajo, todos los evaluadores con valores, p. ej. >=60
 nach	según
 mindestens einer	al menos uno
 Allgemein (improved-aesthetic, gelernt an Bewertungen vieler Menschen)	General (improved-aesthetic, aprendido de las valoraciones de muchas personas)
@@ -8298,7 +8179,6 @@ Kein Feld gefunden	Ningún campo encontrado
 Angezeigt	Mostrados
 Zurück zum Satz „{p}“	Volver al conjunto «{p}»
 Fenster schließen	Cerrar ventana
-z. B. Vorname Name	p. ej. Nombre Apellido
 Aus der Datei gelesen; eine Änderung gilt in graineo und im Export	Leído del archivo; un cambio se aplica en graineo y en la exportación
 {f} gesetzt	{f} establecido
 {f} für {n} Fotos gesetzt	{f} establecido para {n} fotos
@@ -8438,7 +8318,6 @@ Ohne Antwort kehrt graineo in {s} s zur vorigen Einstellung zurück.	Sin respues
 Grafikschnittstelle auf Automatisch zurückgesetzt (⇧ beim Start)	Interfaz gráfica restablecida a Automático (⇧ al iniciar)
 keine Grafikkarte mehr nutzbar, bis zum Neustart	ya no se puede usar la tarjeta gráfica hasta reiniciar
 Grafikkarte kurz ausgefallen, danach neu gestartet	la tarjeta gráfica falló brevemente y se reinició
-Grafikkarte wiederholt ausgefallen – graineo rechnet bis zum Neustart auf dem Prozessor (langsamer)	La tarjeta gráfica falló varias veces – graineo calcula en el procesador hasta reiniciar (más lento)
 Automatisch übertragen: an – jede Änderung gilt für alle {n} ausgewählten Fotos	Sincronización automática: activada – cada cambio se aplica a las {n} fotos seleccionadas
 Automatisch auf {n} übertragen	Sincronizar automáticamente con {n}
 Auf {n} übertragen	Sincronizando con {n}
@@ -8465,9 +8344,9 @@ Einstellungen und alle im Browser gesicherten Bearbeitungen und Bewertungen werd
 Im Browser gespeicherte Daten löschen …	Eliminar datos guardados en el navegador…
 XMP neben die Fotos schreiben	Escribir XMP junto a las fotos
 Bearbeitungen und Bewertungen zusätzlich als NAME.xmp in den Ordner schreiben (Chrome, Edge; fragt einmal nach Schreibzugriff). Aus: nur im Browser gesichert	Escribir también las ediciones y valoraciones en la carpeta como NOMBRE.xmp (Chrome, Edge; pide una vez acceso de escritura). Desactivado: solo se guarda en el navegador
-XMP herunterladen (ZIP)	Descargar XMP (ZIP)
 Im Browser nicht verfügbar	No disponible en el navegador
 Drucken: im Browser nicht verfügbar	Imprimir: no disponible en el navegador
+Dunkelkammer: im Browser nicht verfügbar	Cuarto oscuro: no disponible en el navegador
 Filmdaten werden geladen … {s} s	Cargando datos de película … {s} s
 Filmdaten konnten nicht geladen werden – Seite neu laden	No se pudieron cargar los datos de película – recarga la página
 Downloads des Browsers	Descargas del navegador
@@ -8478,11 +8357,12 @@ Export konnte nicht starten	La exportación no pudo iniciarse
 Zu groß für den Browser	Demasiado grande para el navegador
 zu groß für den Browser	demasiado grande para el navegador
 Datei zu groß für den Browser	Archivo demasiado grande para el navegador
-Dieses Foto hat {mp} MP; im Browser lassen sich fertige Bilder bis {limit} MP öffnen (Arbeitsspeicher des Browsers). Die Desktop-App öffnet es.	Esta foto tiene {mp} MP; el navegador abre imágenes terminadas de hasta {limit} MP (memoria del navegador). La aplicación de escritorio la abre.
+Dieses Foto hat {mp} MP; im Browser lassen sich Fotos bis {limit} MP öffnen (Arbeitsspeicher des Browsers). Die Desktop-App öffnet es.	Esta foto tiene {mp} MP; el navegador abre fotos de hasta {limit} MP (memoria del navegador). La aplicación de escritorio la abre.
 Rechenkern wird neu gestartet …	Reiniciando el motor de cálculo …
 Rechenkern neu gestartet – Bearbeitungen sind erhalten	Motor de cálculo reiniciado – tus ediciones se conservan
 Version {a} · Vorschau im Browser	Versión {a} · vista previa en el navegador
-Quellcode: github.com/graineo/graineo	Código fuente: github.com/graineo/graineo
+Quellcode dieser Fassung	Código fuente de esta versión
+Lizenztexte	Textos de las licencias
 Datenschutz	Privacidad
 Quellcode	Código fuente
 Symbole: DejaVu Sans (Bitstream-Vera-Lizenz)	Símbolos: DejaVu Sans (licencia Bitstream Vera)
@@ -8591,3 +8471,658 @@ Hintergrundarbeit anhalten – Importe, Export und was du ansiehst laufen weiter
 {n} Tage	{n} días
 Wartet auf {w}	Esperando a {w}
 HDR Reihe {k} von {n} · {a}	HDR serie {k} de {n} · {a}
+Kameranamen · {n} Kameras	Nombres de cámaras · {n} cámaras
+Ordnernamen der Gruppen	Nombres de carpeta de los grupos
+Muster {p}	Patrón {p}
+Zu wenig Platz am Ziel	No hay espacio suficiente en el destino
+Ordner der zweiten Kopie gerade nicht erreichbar	La carpeta de la segunda copia no está accesible ahora
+{a} ohne Kameramodell: Ordner „Unknown“	{a} sin modelo de cámara: carpeta «Unknown»
+{a} ohne Aufnahmedatum: abgelegt nach Dateidatum	{a} sin fecha de captura: se colocan por la fecha del archivo
+Kameras	Cámaras
+neuer Ordner	carpeta nueva
+neue Ordner	carpetas nuevas
+ · frei {a}	 · {a} libres
+Hinweis	Nota
+Unbekannte Kamera	Cámara desconocida
+Name der neuen Vorlage	Nombre de la nueva plantilla
+↩ speichert, Esc bricht ab	↩ guarda, Esc cancela
+Als Vorlage speichern …	Guardar como plantilla …
+Vorlage aktualisieren	Actualizar plantilla
+Vorlage löschen	Eliminar plantilla
+… und {a} weitere Ordner	… y {a} carpetas más
+{a} mit angehängter Nummer (Name schon vorhanden)	{a} con un número añadido (nombre ya existente)
+{a} ohne Aufnahmedatum: nach Dateidatum abgelegt	{a} sin fecha de captura: colocadas por la fecha del archivo
+Sensor-Gruppe	Grupo de sensor
+Hersteller	Fabricante
+Kamera (aus der Datei)	Cámara (según el archivo)
+Ordnername {Camera}	Nombre de carpeta {Camera}
+Gruppe {Sensor}	Grupo {Sensor}
+Ordnername	Nombre de carpeta
+Bayer	Bayer
+X-Trans	X-Trans
+Name fehlt	Falta el nombre
+„Standard“ ist schon vergeben	«Estándar» ya está en uso
+Diesen Namen gibt es schon	Este nombre ya existe
+Ordner zeigen	Mostrar carpetas
+↩ übernimmt; „/“ legt eine weitere Ebene an	↩ aplica; «/» añade otro nivel
+Was vor dem Import eine Entscheidung braucht	Lo que requiere una decisión antes de importar
+Wohin die Fotos je Kamera kommen	Adónde van las fotos de cada cámara
+Import-Vorlage: Modus, Ziel, Ordnermuster, zweite Kopie und „Beim Import anwenden“	Plantilla de importación: modo, destino, patrón de carpetas, segunda copia y «Aplicar al importar»
+Felder weichen von der Vorlage ab; „Vorlage aktualisieren“ im Menü übernimmt sie	Hay campos distintos de la plantilla; «Actualizar plantilla» en el menú los guarda
+Zuordnen	Asignar
+Übernahme fehlgeschlagen: {e}	Error al importar: {e}
+Hinweis schließen; Zuordnen geht weiter in Einstellungen → Bibliothek	Cerrar el aviso; la asignación sigue en Ajustes → Biblioteca
+Capture-One-Katalog übernehmen	Importar catálogo de Capture One
+Capture One schreibt gerade. Bitte Capture One beenden.	Capture One está escribiendo. Cierra Capture One.
+Der Katalog hat sich beim Lesen geändert. Bitte Capture One beenden und erneut versuchen.	El catálogo cambió durante la lectura. Cierra Capture One e inténtalo de nuevo.
+Das ist kein Capture-One-Katalog.	No es un catálogo de Capture One.
+Diese Capture-One-Version kennt graineo noch nicht.	graineo aún no conoce esta versión de Capture One.
+Der Katalog ist nicht erreichbar.	El catálogo no está accesible.
+Capture-One-Katalog	Catálogo de Capture One
+{a} übernehmen	Importar {a}
+Angehalten	En pausa
+Läuft im Hintergrund weiter; Anhalten und Abbrechen in der Aktivitätsliste.	Sigue en segundo plano; pausar y cancelar en la lista de actividades.
+Offene Farben lassen sich jederzeit zuordnen: Einstellungen → Bibliothek → Fremdbestand.	Los colores abiertos se pueden asignar en cualquier momento: Ajustes → Biblioteca → Otros programas.
+Ziel für die Originale aus dem Katalog	Destino de los originales del catálogo
+Capture-One-Katalog wählen	Elegir catálogo de Capture One
+Schon da	Ya presentes
+{a} schon in der Bibliothek: werden abgeglichen, nicht doppelt angelegt	{a} ya en la biblioteca: se concilian, sin duplicar
+Vorhandene graineo-Werte bleiben, Leeres wird gefüllt. Bei jeder Wiederholung gilt die Abgleichregel wie bei Lightroom.	Los valores de graineo se mantienen y se rellena lo vacío. Cada repetición sigue la misma regla que Lightroom.
+Verwaltet	Gestionadas
+{a} im Katalog · {b}	{a} en el catálogo · {b}
+Originale	originales
+Geprüft kopieren	Copiar verificado
+Im Katalog lassen	Dejar en el catálogo
+Auslassen	Omitir
+Kein Ziel	Sin destino
+frei {a}	{a} libres
+Dateiorte	Ubicaciones
+{a} nicht am alten Ort · {b} wiedergefunden	{a} no están en su sitio · {b} encontradas
+Verschobene Ordner verwenden	Usar carpetas movidas
+{a} nicht gefunden: im Bericht, nicht aufgenommen	{a} no encontradas: en el informe, no añadidas
+{a} als Sammlungen (Satz „Capture One“)	{a} como colecciones (conjunto «Capture One»)
+Album	álbum
+Alben	álbumes
+Nur wo das Foto in graineo noch keinen hat; bei Wiederholung gilt die Abgleichregel	Solo donde la foto aún no tiene en graineo; las repeticiones siguen la regla de conciliación
+{a} als virtuelle Kopien	{a} como copias virtuales
+Variante	variante
+Varianten	Variantes
+Bearbeitungen werden nicht übernommen; deine Fassungen in Capture One bleiben unberührt. Kein Rückgängig – eine Wiederholung gleicht ab.	Las ediciones no se importan; tus versiones en Capture One no cambian. Sin deshacer: repetir concilia.
+Katalog übernehmen: {a} · {d} von {n}	Importando catálogo: {a} · {d} de {n}
+Katalog übernehmen	Importar catálogo
+Etiketten zuordnen: {d} von {n}	Asignando etiquetas: {d} de {n}
+Etiketten zuordnen	Asignar etiquetas
+Katalog übernehmen:	Importando catálogo:
+Etiketten zuordnen:	Asignando etiquetas:
+Alle Zuordnungen	Todas las asignaciones
+{z} – fasst {a} zusammen	{z} – combina {a}
+{z} – fasst {a} und {b} zusammen	{z} – combina {a} y {b}
+{a} (Vorschlag)	{a} (sugerencia)
+Antwort vergessen	Olvidar respuesta
+Einem graineo-Etikett zuordnen, als Stichwort behalten, nur am Foto merken oder ignorieren	Asignar a una etiqueta de graineo, guardar como palabra clave, solo recordar en la foto o ignorar
+Vorschlag: die nächste graineo-Farbe. Ohne Wahl bleibt die Farbe offen.	Sugerencia: el color de graineo más cercano. Sin elección, el color queda abierto.
+eindeutig	inequívoco
+beantwortet	respondido
+noch keine Antwort	sin respuesta aún
+{z} fasst {a} zusammen	{z} combina {a}
+graineo-Etiketten nach {p} benennen	Nombrar las etiquetas de graineo como en {p}
+Stellt die Etikettnamen auf „Eigene“ mit den Namen dieses Programms	Pone los nombres de etiqueta en «Propios» con los nombres de este programa
+Alle Antworten für dieses Programm vergessen; offene Farben werden wieder gefragt	Olvidar todas las respuestas de este programa; se vuelve a preguntar por los colores abiertos
+Zuordnungen ausblenden	Ocultar asignaciones
+Pink	Rosa
+Braun	Marrón
+Nur merken	Solo recordar
+Ignorieren	Ignorar
+offen	abierto
+{a} erkannt, zugeordnet	{a} reconocidos, asignados
+1 Farbe ohne Entsprechung	1 color sin equivalente
+{n} Farben ohne Entsprechung	{n} colores sin equivalente
+{a} · {b} zugeordnet	{a} · {b} asignados
+1 Etikett braucht eine Zuordnung	1 etiqueta necesita asignación
+{n} Etiketten brauchen eine Zuordnung	{n} etiquetas necesitan asignación
+{a} aus {p}	{a} de {p}
+Konflikt	conflicto
+{n} Etiketten offen	{n} etiquetas abiertas
+{n} schon da	{n} ya presentes
+{n} ausgelassen	{n} omitidas
+{n} fehlgeschlagen	{n} fallidas
+{n} nicht erreicht	{n} no alcanzadas
+{n} nicht gefunden	{n} no encontradas
+Smart-Alben nicht übernommen: {a}	Álbumes inteligentes no importados: {a}
+Konflikt: {a} ({b})	Conflicto: {a} ({b})
+… und {n} weitere Konflikte	… y {n} conflictos más
+Nicht gefunden: {a}	No encontrada: {a}
+… und {n} weitere nicht gefunden	… y {n} más no encontradas
+{a} im Papierkorb, nicht gezählt	{a} en la papelera, sin contar
+{a} weitere Varianten	{a} variantes más
+ohne {a}	sin {a}
+{a} mit Farbe, {b} ohne	{a} con color, {b} sin
+{a} Smart-Alben werden nur genannt	{a} álbumes inteligentes solo se mencionan
+{a} referenziert	{a} referenciadas
+{a} im Katalog verwaltet	{a} gestionadas en el catálogo
+{a} nicht am alten Ort	{a} no están en su sitio
+Fremdbestand	Otros programas
+Fremdetiketten zuordnen	Asignar etiquetas de otros programas
+Zuordnen …	Asignar…
+Liest die Etiketten …	Leyendo las etiquetas…
+Keine Etiketten anderer Programme in der Bibliothek.	No hay etiquetas de otros programas en la biblioteca.
+Auf {a} anwenden	Aplicar a {a}
+Ändert nur Fotos, deren Etikett noch aus der Zuordnung stammt; von Hand gesetzte bleiben. ⌘Z nimmt es zurück.	Solo cambia fotos cuya etiqueta aún viene de la asignación; las puestas a mano se mantienen. ⌘Z lo deshace.
+{a} mit Pink wurden früher Lila	{a} con rosa pasaron antes a lila
+Auf {a} setzen	Cambiar a {a}
+Lila lassen	Dejar lila
+Die Fotos behalten Lila; die Frage kommt nicht wieder	Las fotos se quedan en lila; la pregunta no vuelve
+Fremde Begleitdateien anpassen	Ajustar archivos auxiliares de otros programas
+{d} von {n}	{d} de {n}
+Aus: In Begleitdateien anderer Programme schreibt graineo nur eigene Felder; Bewertung, Etikett und Stichwörter dort bleiben unverändert.	Desactivado: en archivos auxiliares de otros programas graineo solo escribe sus propios campos; valoración, etiqueta y palabras clave no cambian.
+Ziel wählen …	Elegir destino…
+1 Foto mit Pink wurde früher Lila	1 foto con rosa pasó antes a lila
+Foto mit offenem Etikett	foto con etiqueta abierta
+Fotos mit offenem Etikett	fotos con etiqueta abierta
+{a} weitere ausgelassen	{a} más omitidas
+Keine Autos gewählt (Rechtsklick: wählen)	Ningún automático elegido (clic derecho: elegir)
+Gewählte Autos anwenden: {list} (Rechtsklick: wählen)	Aplicar automáticos elegidos: {list} (clic derecho: elegir)
+Mit AUTO anwenden	Aplicar con AUTO
+Überlagerung der Maske: aus, nur beim Malen, automatisch beim Formen oder immer	Superposición de la máscara: desactivada, solo al pintar, automática al dar forma o siempre
+Zelle	Celda
+Einheit	Unidad
+Beim Malen	Al pintar
+Format hochkant	Formato vertical
+Format quer	Formato horizontal
+Zentimeter	Centímetros
+Millimeter	Milímetros
+Zoll	Pulgadas
+Dieses Format aus der Liste nehmen	Quitar este formato de la lista
+Format sichern	Guardar formato
+Format in die Liste aufnehmen, für alle Vorlagen	Añadir el formato a la lista, para todas las plantillas
+Eigenes Format 18 × 24 auf A4	Formato propio 18 × 24 en A4
+Größe des Fotos auf dem Papier; das Foto füllt sie, der Überstand wird abgeschnitten (im Bild ziehen verschiebt den Ausschnitt)	Tamaño de la foto en el papel; la foto lo llena y se recorta lo que sobra (arrastrar en la imagen mueve el recorte)
+{n} Farbe	{n} color
+{n} Farben	{n} colores
+Aus Capture One	Desde Capture One
+Fotos, Sterne, Etiketten, Stichwörter und Alben übernehmen. Der Katalog wird nur gelesen.	Importar fotos, valoraciones, etiquetas, palabras clave y álbumes. El catálogo solo se lee.
+Zurücknehmen: {t}	Deshacer auto: {t}
+Auto zurückgenommen: {name}	Auto deshecho: {name}
+Dateityp	Tipo de archivo
+Nur RAW-Dateien ({n})	Solo archivos RAW ({n})
+Nur JPEG-Dateien ({n})	Solo archivos JPEG ({n})
+Nur andere Bilddateien wie HEIC, TIFF, PNG ({n})	Solo otros archivos de imagen como HEIC, TIFF, PNG ({n})
+Alle Dateitypen ({n})	Todos los tipos de archivo ({n})
+Andere	Otros
+Der Dateityp-Filter lässt sich nicht als Regel sichern	El filtro de tipo de archivo no se puede guardar como regla
+Rechnet … – ein Klick wirkt erst, wenn die Automatik fertig ist	Calculando … – un clic funciona cuando termine el ajuste automático
+Nur angesehen: eingeschränkte Funktionen, nichts wird in die Bibliothek aufgenommen. „+ Aufnehmen“ fügt den Ordner an Ort und Stelle hinzu, ✕ schließt ihn	Solo visto: funciones limitadas, nada se añade a la biblioteca. «+ Añadir» añade la carpeta en su sitio, ✕ la cierra
+Zur Bibliothek hinzufügen, an Ort und Stelle: öffnet den Import mit diesem Ordner	Añadir a la biblioteca, en su sitio: abre la importación con esta carpeta
+Ordner zur Bibliothek hinzufügen – bleibt an Ort und Stelle	Añadir carpeta a la biblioteca – se queda donde está
+Einmalig ansehen, eingeschränkt: nichts wird in die Bibliothek aufgenommen. Verändert nichts.	Ver una vez, limitado: nada se añade a la biblioteca. No cambia nada.
+Apple Fotos trennen?	¿Desconectar Fotos de Apple?
+Die Fotos aus Apple Fotos werden in graineo ausgeblendet. Ihre Daten bleiben erhalten; Wiedereinschalten zeigt alles sofort wieder.	Las fotos de Fotos de Apple se ocultan en graineo. Sus datos se conservan; al volver a activarlo, todo aparece de inmediato.
+Nur ausblenden	Solo ocultar
+Aus graineo entfernen …	Quitar de graineo …
+Aus graineo entfernen?	¿Quitar de graineo?
+{n} aus Apple Fotos verlieren in graineo Bearbeitungen, Sterne, Etiketten und Stichwörter. Apple Fotos selbst bleibt unverändert.	{n} de Fotos de Apple pierden en graineo sus ediciones, estrellas, etiquetas y palabras clave. Fotos de Apple no cambia.
+Apple Fotos aus graineo entfernen: {d} von {n}	Quitando Fotos de Apple de graineo: {d} de {n}
+Apple Fotos aus graineo entfernen	Quitando Fotos de Apple de graineo
+
+Auf die andere Seite	Mover al otro lado
+
+
+
+Werkzeug „Info“ öffnen	Abrir herramienta Información
+Werkzeug „Bearbeiten“ öffnen	Abrir herramienta Editar
+
+Look zurücksetzen	Restablecer el look
+
+Nicht genug Platz	No hay espacio suficiente
+
+Filmlooks Farbe	Looks de película en color
+
+Filmlooks S/W	Looks de película en B/N
+
+Eigene Looks	Tus looks
+
+Alle Looks anzeigen …	Mostrar todos los looks …
+
+Aktivität	Actividad
+
+Erledigt	Terminadas
+
+vor {a}	hace {a}
+
+Erledigte Aufgaben leeren	Borrar tareas terminadas
+
+Zeigt laufende und abgeschlossene Aufgaben.	Muestra las tareas en curso y terminadas.
+
+Hintergrundarbeit lässt sich pausieren; Import und Export laufen weiter.	Se pueden pausar las tareas en segundo plano; las importaciones y exportaciones continúan.
+
+1 Hintergrundaufgabe	1 tarea en segundo plano
+
+Hintergrund: {n} Aufgaben	Segundo plano: {n} tareas
+
+Bewertung abgeschlossen · {a}	Evaluación terminada · {a}
+
+Übernahme fehlgeschlagen	Error de importación
+
+Apple Fotos: Entfernen nach {a} abgebrochen	Apple Fotos: eliminación detenida tras {a}
+
+Apple Fotos: {a} aus graineo entfernt	Apple Fotos: {a} eliminadas de graineo
+
+Apple-Fotos-Entfernen fehlgeschlagen	No se pudieron eliminar las entradas de Apple Fotos
+Gespeichert im Browser und als XMP im Ordner	Guardado en el navegador y como XMP en la carpeta
+Nur in diesem Browser gespeichert	Guardado solo en este navegador
+Bearbeitungen, Bewertungen und virtuelle Kopien bleiben in diesem Browser erhalten. Der Browser kann seinen Speicher löschen (Websitedaten löschen, wenig Platz, privates Fenster): „Sicherung herunterladen“ sichert sie als ZIP	Las ediciones, valoraciones y copias virtuales se quedan en este navegador. El navegador puede borrar su almacenamiento (datos del sitio borrados, poco espacio, ventana privada): «Descargar copia de seguridad» las guarda como ZIP
+Sicherung herunterladen (ZIP)	Descargar copia de seguridad (ZIP)
+Sicherung wiederherstellen …	Restaurar copia de seguridad …
+Sicherung konnte nicht gelesen werden	No se pudo leer la copia de seguridad
+Browser-Speicher gesperrt (privates Fenster oder Einstellungen des Browsers) – Bearbeitungen gelten nur bis zum Neuladen	Almacenamiento del navegador bloqueado (ventana privada o ajustes del navegador): las ediciones solo duran hasta recargar
+Sicherung wiederhergestellt: {n} XMP-Dateien	Copia de seguridad restaurada: {n} archivos XMP
+Im Browser nicht verfügbar: Masken aus der Bildanalyse brauchen Module der Desktop-App	No disponible en el navegador: las máscaras del análisis de imagen necesitan módulos de la aplicación de escritorio
+Im Browser nicht verfügbar: virtuelle Kopien brauchen die Bibliothek der Desktop-App	No disponible en el navegador: las copias virtuales necesitan la biblioteca de la aplicación de escritorio
+Im Browser nicht verfügbar: die HDR-Fassung gibt es nur in der Desktop-App	No disponible en el navegador: la versión HDR solo está en la aplicación de escritorio
+Im Browser nicht verfügbar: die Bibliothek gibt es nur in der Desktop-App	No disponible en el navegador: la biblioteca solo está en la aplicación de escritorio
+Bearbeitungen werden im Browser gesichert – der Browser wird gebeten, sie dauerhaft zu behalten	Las ediciones se guardan en el navegador – se pide al navegador que las conserve de forma permanente
+Der Browser behält die Bearbeitungen dauerhaft	El navegador conserva las ediciones de forma permanente
+Der Browser kann die Bearbeitungen bei Platzmangel löschen – „Sicherung herunterladen“ im Ordnermenü sichert sie	El navegador puede borrar las ediciones si falta espacio – «Descargar copia de seguridad» en el menú de la carpeta las guarda
+Dauerhaft gespeichert	Guardado de forma permanente
+Der Browser hat zugesagt, diesen Speicher nicht von selbst zu löschen (Websitedaten löschen löscht ihn trotzdem)	El navegador se ha comprometido a no borrar este almacenamiento por sí mismo (borrar los datos del sitio lo elimina igualmente)
+Nicht dauerhaft: Browser kann löschen	No permanente: el navegador puede borrarlo
+Der Browser hat dauerhaftes Speichern nicht zugesagt und kann den Speicher bei Platzmangel löschen: Sicherung herunterladen	El navegador no ha concedido el almacenamiento permanente y puede borrarlo si falta espacio: descarga una copia de seguridad
+Vorschau groß	Vista previa grande
+Vorschau klein	Vista previa pequeña
+Ohne Vorschau: spart Rechenzeit	Sin vista previa: ahorra tiempo de cálculo
+Vergleichen ist nur mit Vorschau verfügbar	La comparación solo está disponible con vistas previas
+Liste	Lista
+Film wird geladen … ({mb} MB)	Cargando película … ({mb} MB)
+Film konnte nicht geladen werden – keine Verbindung zum Server?	No se pudo cargar la película: ¿sin conexión con el servidor?
+{n} Fotos gefunden	{n} fotos encontradas
+Ordner als Quelle wählen	Elegir carpeta de origen
+Kameranamen	Nombres de cámaras
+Wähle einen passenden Modus für diese Quelle	Elige un modo adecuado para esta fuente
+keine Mitteilung	sin aviso
+Schnellimport ist eingereiht	La importación rápida está en cola
+{a} von „{q}“ nach „{z}“ verschieben?	¿Mover {a} de «{q}» a «{z}»?
+{a} gefunden · {b} neu · {c} schon da	{a} encontradas · {b} nuevas · {c} ya están
+Keine neuen Fotos	No hay fotos nuevas
+Mit Vorlage importieren ({n})	Importar con plantilla ({n})
+Mit Vorlage importieren	Importar con plantilla
+Wähle eine Quelle	Elige un origen
+Ziel wird geprüft …	Comprobando el destino …
+Neue Fotos hinzufügen, wo sie liegen	Añadir las fotos nuevas donde están
+Neue Fotos geprüft kopieren	Copiar las fotos nuevas con verificación
+Neue Fotos verschieben (mit Rückfrage)	Mover las fotos nuevas (con confirmación)
+Fotos verschieben?	¿Mover las fotos?
+Dieser Import	Esta importación
+Modus	Modo
+Fortschritt, Anhalten und Abbrechen im Fach Aktivität	Progreso, pausa y cancelación en el panel Actividad
+Alle neuen Fotos der Quelle mit der Vorlage importieren, ohne Fenster	Importar todas las fotos nuevas del origen con la plantilla, sin ventana
+Das Import-Fenster mit dieser Quelle öffnen	Abrir la ventana de importación con este origen
+Sichten …	Revisar …
+Importieren ({n})	Importar ({n})
+Unterordner nach Kamera und Datum	subcarpetas por cámara y fecha
+Unterordner, zweite Kopie und Metadaten: Sichten …	Subcarpetas, segunda copia y metadatos: Revisar …
+Kein Ordner gewählt	Ninguna carpeta elegida
+{b} neu · {c} schon da	{b} nuevas · {c} ya están
+Ein Import läuft – Aktivität ›	Hay una importación en curso – Actividad ›
+Mitteilung am Ende	Avisar al terminar
+verlustfrei	sin pérdida
+JPEG XL {a}	JPEG XL {a}
+WebP {a}	WebP {a}
+DNG linear	DNG lineal
+Sensorebenen	Capas del sensor
+kurze Kante {n} px	lado corto {n} px
+gerade eben	ahora mismo
+vor {n} Min.	hace {n} min
+Dieser Export	Esta exportación
+Warteschlange	Cola
+Noch keine Vorlagen – im Export-Dialog sichern.	Aún no hay plantillas: guarda una en el diálogo de exportación.
+Eigene Einstellungen	Ajustes propios
+Zielordner wählen …	Elegir carpeta de destino …
+Feinheiten …	Detalles …
+Export-Dialog: Format, Größe, Dateiname und mehr	Diálogo de exportación: formato, tamaño, nombre de archivo y más
+Export fortsetzen	Reanudar exportación
+Export pausieren	Pausar exportación
+Export nach dem aktuellen Foto anhalten; Wartende starten nicht	Pausar la exportación tras la foto actual; las exportaciones en espera no empiezan
+Alle abbrechen	Cancelar todo
+Wartet · Ziel: {d}	En espera · destino: {d}
+Nichts in der Warteschlange	Nada en la cola
+{a} fehlgeschlagen	{a} fallidas
+fehlgeschlagen	fallido
+Verlauf leeren	Borrar historial
+Export pausiert	Exportación en pausa
+{n} in der Warteschlange	{n} en la cola
+In die Warteschlange	Añadir a la cola
+Ändern ▸	Cambiar ▸
+Ersetzen durch	Sustituir por
+Platzhalter suchen	Buscar marcadores
+{p} einfügen	Insertar {p}
+Muster ist leer	El patrón está vacío
+{n} Fotos bekämen denselben Namen → Nummer wird angehängt	{n} fotos tendrían el mismo nombre → se añade un número
+{c} werden durch _ ersetzt	{c} se sustituyen por _
+Jahr kurz	Año corto
+Monatsname	Nombre del mes
+Uhrzeit	Hora
+Datum kompakt	Fecha compacta
+„_mono“ bei S/W	«_mono» en B/N
+Platzhalter	Marcador
+Mit Platzhaltern bearbeiten	Editar con marcadores
+Als Text bearbeiten	Editar como texto
+ohne Aufnahmedatum	sin fecha de captura
+ohne Kameranamen	sin nombre de cámara
+Von einer Karte wird immer kopiert	Desde una tarjeta siempre se copia
+{a} (geändert)	{a} (modificada)
+Als neue Vorlage sichern …	Guardar como plantilla nueva…
+Vorlage „{a}“ aktualisieren	Actualizar la plantilla «{a}»
+Keine Quelle	Sin origen
+Andere Quelle …	Otro origen…
+Vorgabe „{a}“	Ajuste «{a}»
+Kameranamen …	Nombres de cámara…
+Ziel „{p}“ ist nicht erreichbar.	No se puede acceder al destino «{p}».
+Noch kein Ziel gewählt.	Aún no se ha elegido destino.
+Ziel: {a} frei, {b} nötig.	Destino: {a} libres, {b} necesarios.
+{a} ohne Aufnahmedatum: nach Dateidatum abgelegt.	{a} sin fecha de captura: archivadas por fecha del archivo.
+{a} ohne Kameramodell: Ordner „Unknown“.	{a} sin modelo de cámara: carpeta «Unknown».
+Ein Import läuft. Dieser startet danach.	Hay una importación en curso. Esta empezará después.
+Neue	Nuevas
+Alle Typen	Todos los tipos
+{a} von {b} Typen	{a} de {b} tipos
+{a} vermutlich da	{a} probablemente ya están
+{a} identisch	{a} idénticas
+Lightroom-Katalog …	Catálogo de Lightroom…
+Capture-One-Katalog …	Catálogo de Capture One…
+Ordner oder Fotos auch hierher ziehen.	También puedes arrastrar carpetas o fotos aquí.
+Kopieren wählen	Elegir Copiar
+Anderes Ziel …	Otro destino…
+Ohne zweite Kopie	Sin segunda copia
+Unterordner …	Subcarpetas…
+Von der Kamera wird immer kopiert.	Las fotos de una cámara siempre se copian.
+Von einer Karte wird immer kopiert.	Las fotos de una tarjeta siempre se copian.
+Vorlagen verwalten	Gestionar plantillas
+Unterordner bearbeiten …	Editar subcarpetas…
+Karte auswerfen	Expulsar la tarjeta
+Keine zweite Kopie	Sin segunda copia
+Fotos, Bewertungen und Entwicklungen aus einem Lightroom-Katalog übernehmen (eigenes Fenster)	Adoptar fotos, valoraciones y revelados de un catálogo de Lightroom (ventana propia)
+Fotos und Bewertungen aus einem Capture-One-Katalog übernehmen (eigenes Fenster)	Adoptar fotos y valoraciones de un catálogo de Capture One (ventana propia)
+Dateitypen der Quelle: abgewählte Dateien werden weder gezeigt noch importiert	Tipos de archivo del origen: los desmarcados no se muestran ni se importan
+Schon da: gleicher Inhalt in der Bibliothek, egal unter welchem Namen; vermutlich da: gleiche Größe und Name oder Aufnahmezeit wie ein Foto auf einem nicht verbundenen Laufwerk; identisch: bytegleiche Kopien in dieser Quelle	Ya están: mismo contenido en la biblioteca, sea cual sea el nombre; probablemente: mismo tamaño y nombre u hora de captura que una foto en una unidad desconectada; idénticas: copias idénticas byte a byte en este origen
+Import-Vorlage: Modus, Ziel, Unterordner, zweite Kopie und was beim Import angewandt wird	Plantilla de importación: modo, destino, subcarpetas, segunda copia y lo que se aplica al importar
+Ordnernamen je Kamera für die Platzhalter „Kamera“ und „Sensor“	Nombres de carpeta por cámara para los marcadores «Cámara» y «Sensor»
+Ersetzen, wenn geändert	Reemplazar si ha cambiado
+Für wiederholte Exporte in denselben Ordner: nur Fotos, deren Entwicklung sich seit dem letzten Export geändert hat, werden neu geschrieben (alte in den Papierkorb)	Para exportaciones repetidas a la misma carpeta: solo se vuelven a escribir las fotos cuyo revelado cambió desde la última exportación (las antiguas van a la papelera)
+{n} gibt es schon → ersetzt, wenn geändert	{n} ya existen → se reemplazan si han cambiado
+Läuft · {n} wartet	En curso · {n} en espera
+Auswahl · {a}	Selección · {a}
+Gefilterte · {a}	Filtradas · {a}
+Alle · {a}	Todas · {a}
+Jedes Foto in den Ordner seines Originals	Cada foto en la carpeta de su original
+Export · {a}	Exportar · {a}
+gezeigte Fassung	versión mostrada
+Bei Paaren: {a}	Pares: {a}
+gleicher Name: {a}	mismo nombre: {a}
+Ändern: Paare, gleiche Namen, Nummer	Cambiar: pares, nombres iguales, número
+Original · unverändert	Original · sin cambios
+Lange Kante {n} px	Lado largo {n} px
+Kurze Kante {n} px	Lado corto {n} px
+geschärft	enfocada
+Dateigröße begrenzt	tamaño de archivo limitado
+nach Datum	por fecha
+nach Ordner	por carpeta
+{a} Originale nicht erreichbar (offline) – werden übersprungen	{a} originales no accesibles (sin conexión): se omitirán
+Noch kein Zielordner gewählt	Aún no se ha elegido carpeta de destino
+Zielordner nicht beschreibbar: {e}	Carpeta de destino no escribible: {e}
+Ein Export läuft – dieser kommt in die Warteschlange und startet danach.	Hay una exportación en curso: esta se pone en cola y empieza después.
+Keine Fotos	Sin fotos
+Miniatur aus der Vorschau; Größe geschätzt an einer Probe.	Miniatura de la vista previa; tamaño estimado con una muestra.
+Orig.	Orig.
+{a} Kopie {n}	{a} copia {n}
+Mit letzten Einstellungen exportieren (ohne Fenster)	Exportar con los ajustes anteriores (sin ventana)
+Zum Teilen	Para compartir
+Weiterbearbeiten	Para seguir editando
+Export-Fenster: Format, Größe, Dateiname und mehr	Ventana de exportación: formato, tamaño, nombre y más
+Geschätzte Gesamtgröße, an einer Probe des ersten Fotos	Tamaño total estimado, a partir de una muestra de la primera foto
+Warten auf den Export …	Esperando la exportación …
+Export läuft	Exportación en curso
+{a} von {b} Fotos exportiert, {n} Aufträge warten.	{a} de {b} fotos exportadas, {n} trabajos en espera.
+{a} von {b} Fotos exportiert.	{a} de {b} fotos exportadas.
+{n} Aufträge warten.	{n} trabajos en espera.
+Die Warteschlange bleibt beim Beenden nicht erhalten; Fertiges bleibt.	La cola no se conserva al salir; lo terminado se queda.
+Weiter exportieren	Seguir exportando
+Warten und beenden	Esperar y salir
+{a} von {b} Fotos exportiert, 1 Auftrag wartet.	{a} de {b} fotos exportadas, 1 trabajo en espera.
+1 Auftrag wartet.	1 trabajo en espera.
+Ansehen	Ver
+wird gelesen …	leyendo…
+Im Import-Fenster mit dieser Quelle öffnen	Abrir la ventana de importación con este origen
+Mitteilung, wenn fertig	Avisar al terminar
+1 Auftrag	1 encargo
+{n} Aufträge	{n} encargos
+Alle Fotos der Ansicht	Todas las fotos de la vista
+Alle Fotos, die der Filter zeigt	Todas las fotos que muestra el filtro
+Die gewählten Fotos, ohne Auswahl das aktive	Las fotos seleccionadas; sin selección, la activa
+Anderer Ordner …	Otra carpeta…
+Ausgabegröße des ersten Fotos	Tamaño de salida de la primera foto
+Breite und Höhe als Rahmen; kleinere Fotos werden nicht vergrößert.	Ancho y alto como marco; las fotos más pequeñas no se amplían.
+Lange Kante: Hoch- wie Querformat; kleinere Fotos werden nicht vergrößert.	Lado largo: vertical y horizontal por igual; las fotos más pequeñas no se amplían.
+Kurze Kante: Hoch- wie Querformat; kleinere Fotos werden nicht vergrößert.	Lado corto: vertical y horizontal por igual; las fotos más pequeñas no se amplían.
+DNG Kameraprofil	DNG perfil de cámara
+Dateiname bearbeiten	Editar nombre de archivo
+Dreht mit dem Hochformat	Gira con el formato vertical
+Druck	Impresión
+Entwurf	Borrador
+GPS mitschreiben	Incluir GPS
+Geschätzte Größe einer Datei, an einer Probe des ersten Fotos	Tamaño estimado de un archivo, a partir de una prueba de la primera foto
+Laufwerk „{a}“ ist nicht verbunden	La unidad «{a}» no está conectada
+Maß	Medida
+Web	Web
+Raw	Raw
+Zum Weiterbearbeiten: DNG oder OpenEXR	Para seguir editando: DNG u OpenEXR
+ergibt	da
+je Foto	por foto
+nach der Warteschlange	después de la cola
+nach „{a}“	después de «{a}»
+volle Auflösung	resolución completa
+hochgerechnet	ampliado
+unkomprimiert	sin comprimir
+„{k}“ entfernen (Klick)	Quitar «{k}» (clic)
++ hinzufügen	+ añadir
+2. Kopie nicht erreichbar	Segunda copia no accesible
+Alle gezeigten Fotos wählen	Seleccionar todas las fotos mostradas
+an Ort und Stelle	en su sitio
+Auch Fotos, die schon in der Bibliothek sind, und bytegleiche Kopien	También fotos que ya están en la biblioteca y copias idénticas byte a byte
+Capture One …	Capture One …
+Diese Art geht hier nicht	Este modo no es posible aquí
+Je Kamera …	Por cámara …
+Karte „{n}“	Tarjeta «{n}»
+Kein Foto wählen	No seleccionar ninguna foto
+Kopieren braucht einen Ordner für die Fotos.	Copiar necesita una carpeta para las fotos.
+Lightroom …	Lightroom …
+Mitteilung	Aviso
+Noch kein Zielordner	Aún no hay carpeta de destino
+Nur Fotos, die noch nicht in der Bibliothek sind	Solo fotos que aún no están en la biblioteca
+Ohne Aufnahmedatum	Sin fecha de captura
+Ohne Kameramodell	Sin modelo de cámara
+Systemmitteilung, wenn der Import fertig ist und graineo nicht vorn ist	Aviso del sistema cuando la importación termina y graineo no está delante
+Verschieben braucht einen Ordner für die Fotos.	Mover necesita una carpeta para las fotos.
+von {b} gewählt	de {b} seleccionadas
+Was die gewählten Fotos brauchen, gegen den freien Platz im Ziel	Lo que necesitan las fotos elegidas frente al espacio libre en el destino
+Zu wenig Platz im Ziel	Poco espacio en el destino
+{n} seit Export geändert	{n} modificadas desde la exportación
+Diese Fotos in der Bibliothek zeigen	Mostrar estas fotos en la biblioteca
+Nur Geänderte erneut exportieren	Exportar de nuevo solo las modificadas
+{n} noch nicht exportiert	{n} sin exportar todavía
+Klick wählt die Fotos dieses Exports, ein zweiter Klick zeigt den Zielordner	Un clic selecciona las fotos de esta exportación, un segundo clic muestra la carpeta de destino
+Fotos dieses Exports nicht mehr bekannt	Ya no se conocen las fotos de esta exportación
+Erneut exportieren	Exportar de nuevo
+Letzte Ziele	Destinos recientes
+Aus den Favoriten nehmen	Quitar de favoritos
+Ordner als Favorit merken	Guardar carpeta como favorita
+An Ort und Stelle aufgenommen	Añadidas en su sitio
+{n} geprüft kopiert	{n} copiadas y verificadas
+Nichts kopiert	No se copió nada
+Fehler – Karte nicht löschen	Errores: no borres la tarjeta
+Geprüft kopiert	Copiado y verificado
+Karte kann formatiert werden	La tarjeta se puede formatear
+Zweite Kopie fehlt	Falta la segunda copia
+Fotos dieses Imports zeigen	Mostrar las fotos de esta importación
+Seit Export geändert	Modificadas desde la exportación
+Noch nicht exportiert	Sin exportar todavía
+{n} seit Export geändert – Klick zeigt diese Fotos in der Bibliothek	{n} modificadas desde la exportación – un clic muestra estas fotos en la biblioteca
+{n} noch nicht exportiert – Klick zeigt diese Fotos in der Bibliothek	{n} aún sin exportar – un clic muestra estas fotos en la biblioteca
+Geänderte zeigen	Mostrar las modificadas
+Noch nicht exportierte zeigen	Mostrar las aún sin exportar
+Geänderte exportieren	Exportar modificadas
+Zu wenig Platz: {a} frei, {b} nötig	Espacio insuficiente: {a} libres, {b} necesarios
+Zweite Kopie nicht erreichbar	Segunda copia no accesible
+Eigenes …	Personalizado…
+{a} ohne Datum	{a} sin fecha
+{a} ohne Aufnahmedatum: sie werden nach Dateidatum abgelegt.	{a} sin fecha de captura: se archivan por la fecha del archivo.
+{a} ohne Modell	{a} sin modelo
+{a} ohne Kameramodell: sie kommen in den Ordner „Unknown“.	{a} sin modelo de cámara: van a la carpeta «Unknown».
+Weicht von der Vorlage ab	Difiere de la plantilla
+Weniger	Menos
+Mehr …	Más…
+Raw (DNG, EXR)	Raw (DNG, EXR)
+Fotos wählen: dieses Foto, Auswahl, Gefilterte oder Alle	Elegir fotos: esta foto, selección, filtradas o todas
+je Datei	por archivo
+Vorlage: Format, Größe, Dateiname, Ziel, Metadaten, Foveon und Danach	Plantilla: formato, tamaño, nombre de archivo, destino, metadatos, Foveon y después
+Ein anderer Import läuft; dieser startet danach	Hay otra importación en curso; esta empieza después
+Jahr / Datum	Año / Fecha
+Jahr / Monat	Año / Mes
+Kamera / Datum	Cámara / Fecha
+Neue Fotos später	Fotos nuevas más tarde
+Neue Fotos später aufnehmen	Añadir fotos nuevas más tarde
+Eigenes Muster …	Patrón propio…
+Unterordner mit Platzhaltern selbst zusammenstellen	Componer las subcarpetas con marcadores de posición
+Quelle wählen: Karte, Kamera, Ordner oder Katalog	Elegir origen: tarjeta, cámara, carpeta o catálogo
+PNG	PNG
+WebP	WebP
+JXL	JXL
+JPEG XL	JPEG XL
+DNG · EXR	DNG · EXR
+Zu groß für den Browser: {mp} MP, Grenze {limit} MP	Demasiado grande para el navegador: {mp} MP, límite {limit} MP
+kein Rand	sin borde
+ohne Film	sin película
+Dunkelkammer: Film, Entwicklung, Korn	Cuarto oscuro: película, revelado, grano
+Layout	Disposición
+Seite einrichten …	Configurar página…
+{n} Foto	{n} foto
+{n} Seite	{n} página
+{n} Seiten	{n} páginas
+Drucken: Layout, Bild, Ausgabe	Imprimir: disposición, imagen, salida
+Die Einstellungen weichen von der Vorlage ab	Los ajustes difieren de la plantilla
+Alle Texte auf dem Blatt ein- oder ausschalten	Activar o desactivar todo el texto de la hoja
+Film nur in der App	Película solo en la app
+Als Rezept speichern	Guardar como receta
+Name des Rezepts	Nombre de la receta
+Rezept geladen.	Receta cargada.
+Rezept exportieren	Exportar receta
+graineo-Rezept	Receta de graineo
+Rezept exportiert.	Receta exportada.
+Rezept importieren	Importar receta
+Die Datei ist zu groß für ein Rezept.	El archivo es demasiado grande para una receta.
+Der Film dieses Rezepts ist hier nicht vorhanden.	La película de esta receta no está disponible aquí.
+Rezept löschen?	¿Eliminar la receta?
+„{name}“ wird aus den Rezepten gelöscht. Das lässt sich nicht rückgängig machen.	«{name}» se eliminará de las recetas. No se puede deshacer.
+Rezept importieren …	Importar receta …
+Rezepte verwalten …	Administrar recetas …
+Als Rezept sichern …	Guardar como receta …
+Rezepte	Recetas
+Histogramm ausblenden	Ocultar histograma
+Histogramm zeigen	Mostrar histograma
+Abzug zurücksetzen	Restablecer la copia
+Film zurücksetzen	Restablecer la película
+Alles zurücksetzen	Restablecer todo
+Als LUT sichern …	Guardar como LUT …
+Gradation	Gradación
+Kein Foto offen	Ninguna foto abierta
+Mit Vorlage exportieren	Exportar con plantilla
+Aktuelle Einstellungen als Vorgabe sichern	Guardar los ajustes actuales como preajuste
+Vorgaben gelten der Entwicklung	Los preajustes se aplican al revelado
+Neue Vorgabe	Nuevo preajuste
+↩ sichern · Esc	↩ guardar · Esc
+Vorgabe umbenennen	Renombrar preajuste
+Alle zeigen	Mostrar todo
+Weniger zeigen	Mostrar menos
+Zum Original springen	Volver al original
+Exporte	Exportaciones
+Änderungen	Cambios
+VERLAUF	HISTORIAL
+Verlauf: Änderungen, Importe, Exporte	Historial: cambios, importaciones, exportaciones
+Nur bei geöffnetem Foto	Solo con una foto abierta
+{tool}: nur bei geöffnetem Foto	{tool}: solo con una foto abierta
+Über graineo	Acerca de graineo
+Dunkelkammer: nur bei geöffnetem Foto	Cuarto oscuro: requiere una foto abierta
+Fotos: Bibliothek, Ordner, Sammlungen	Fotos: biblioteca, carpetas, colecciones
+Fotos: zurück zum Einzelbild	Fotos: volver a la imagen individual
+Fotos: zurück zum Raster	Fotos: volver a la cuadrícula
+Schienenpunkte beschriften	Rotular los puntos de la barra
+Zurück zu Personen: dieselbe Person, dasselbe Gesicht	Volver a Personas: la misma persona, la misma cara
+Filminfo	Información de la película
+Keine Kamera-Standards	Sin ajustes predeterminados
+Gilt für neu geöffnete Fotos der Kamera. Bereits bearbeitete Fotos bleiben, wie sie sind.	Se aplica a las fotos de esta cámara que se abran después. Las fotos ya editadas no cambian.
+Kein neuer Look	Sin look nuevo
+Defekte Pixelgruppen (für das Kamera-JPEG).	Grupos de píxeles defectuosos (para el JPEG de la cámara).
+Keine Exporte	Sin exportaciones
+Jahr/Tag der Aufnahme	Año/día de la toma
+Eigener Name mit Platzhaltern	Nombre propio con marcadores
+Keine Fotos im Umfang	Ninguna foto en el ámbito
+graineo liest den Katalog nur.	graineo solo lee el catálogo.
+Katalogdatei (.cocatalog) – Capture One vorher beenden	Archivo de catálogo (.cocatalog): cierra Capture One antes
+SFD-Aufnahme	Toma SFD
+Keine Änderungen	Sin cambios
+Keine Fotos gewählt	Ninguna foto seleccionada
+Keine Kameras	Sin cámaras
+Gilt nur für neue Importe. Vorhandene Ordner werden nie umbenannt oder verschoben.	Solo se aplica a las nuevas importaciones. Las carpetas existentes nunca se renombran ni se mueven.
+Keine Importe	Sin importaciones
+Keine Profile	Sin perfiles
+Keine eigenen Profile	Sin perfiles propios
+Fotos hierher ziehen	Arrastra fotos aquí
+Später wieder aufnehmen: Importieren … → An Ort und Stelle.	Para añadirla de nuevo: Importar … → En su sitio.
+Der Abgleich nimmt den Ordner nicht wieder auf. Importieren … → An Ort und Stelle nimmt ihn später wieder auf.	La sincronización no vuelve a añadir la carpeta. Importar … → En su sitio la añade más tarde.
+Suchausdruck	Expresión de búsqueda
+Die Fotos bleiben in der Bibliothek.	Las fotos permanecen en la biblioteca.
+Bibliothek belegt – abgebrochen	Biblioteca ocupada: cancelado
+Keine Ordner	Sin carpetas
+Apple-Fotos-Bibliothek verbinden …	Conectar la biblioteca de Fotos de Apple …
+graineo liest den Lightroom-Katalog nur.	graineo solo lee el catálogo de Lightroom.
+Gefunden:	Encontrado:
+Bibliothek neu aufgebaut – gilt ab dem nächsten Start. Die alte bleibt erhalten.	Biblioteca reconstruida: se aplica en el próximo inicio. La anterior se conserva.
+Grafikkarte ausgefallen – Prozessor rechnet bis zum Neustart	Tarjeta gráfica caída: el procesador calcula hasta reiniciar
+Kein Messfeld	Sin zona de medición
+Ein Messfeld im Bild aufziehen.	Arrastra una zona de medición en la imagen.
+Keine Probe	Sin muestra
+Farbe im Bild anklicken	Haz clic en un color de la imagen
+Nichts offen	Nada pendiente
+Bericht gespeichert.	Informe guardado.
+Ordner oder bis zu 10 Fotos	Carpeta o hasta 10 fotos
+Blendenzahl	Número f
+Brennweite in mm	Distancia focal en mm
+Empfindlichkeit	Sensibilidad
+Verschlusszeit	Velocidad de obturación
+Tag der Woche	Día de la semana
+Dateiformat	Formato de archivo
+Rang 0–100	Rango 0–100
+Rang 0–100 nach Persönlich	Rango 0–100 según Personal
+Rang 0–100 nach Allgemein	Rango 0–100 según General
+Rang 0–100 nach TOPIQ	Rango 0–100 según TOPIQ
+höchster Rang der Bewerter	rango más alto de los evaluadores
+niedrigster Rang, alle Bewerter mit Werten	rango más bajo, todos los evaluadores con valores
+zuletzt geändert	última modificación
+aufgenommen in die Bibliothek	añadido a la biblioteca
+Keine weiteren Fotos gewählt	Ninguna otra foto seleccionada
+Einzelne Buchstaben wirken nur ohne aktives Eingabefeld.	Las letras sueltas solo funcionan sin un campo de entrada activo.
+Nichts verändert. Sicherung der Bibliothek:	No se cambió nada. Copia de seguridad de la biblioteca:
+Nichts verändert.	No se cambió nada.
+
+Fach mit Reitern	Panel con pestañas
+SIGMA · 38 neu	SIGMA · 38 nuevas
+mit GPS	con GPS
+ohne GPS	sin GPS
+lange Kante	lado largo
+kurze Kante	lado corto
+Pakete	Paquetes
+Foveon 2003	Foveon 2003
+Auto-Weißabgleich wie die Kamera, Farbglättung aus, anderer Detailfilter	Balance de blancos automático como la cámara, suavizado de color desactivado, otro filtro de detalle
+Foveon · Look	Foveon · look
+Look für Foveon-Kameras	Look para cámaras Foveon
+Für neue Fotos aller Foveon-Kameras. Foveon 2003: bei SD9 bis DP2 Auto-Weißabgleich wie die Kamera, Farbglättung aus, anderer Detailfilter; bei Merrill und Quattro wärmerer Weißpunkt, mehr Farbtrennung. Je Foto änderbar im Look-Fach	Para fotos nuevas de todas las cámaras Foveon. Foveon 2003: en SD9 a DP2 balance de blancos automático como la cámara, suavizado de color desactivado, otro filtro de detalle; en Merrill y Quattro punto blanco más cálido, más separación de color. Se puede cambiar por foto en el panel Look
+Wärmerer Weißpunkt, mehr Farbtrennung	Punto blanco más cálido, más separación de color

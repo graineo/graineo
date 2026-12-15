@@ -132,7 +132,7 @@ impl LibraryView {
 
     /// "Zeigen": the duplicates view, searched anew, only with the groups of these photos.
     pub(super) fn show_twins(&mut self, images: Vec<i64>) {
-        self.import = None;
+        self.import.close_window();
         self.dialog = None;
         self.dupes_only(Some(images.into_iter().collect()));
         *self.dup.lock().unwrap_or_else(|e| e.into_inner()) = None;

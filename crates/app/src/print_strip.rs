@@ -325,6 +325,10 @@ impl App {
                 self.print_room.t.cells.push(print::template::CellPhoto { cell: c.max(1) - 1, image });
             }
         }
+        // GRAINEO_PRINT_SIZE="180x240[@landscape]"|cell: the print size of the section Bild (print_size_ui.rs)
+        if let Some(size) = super::size_ui::test_size() {
+            self.print_room.t.image.size = size;
+        }
         // GRAINEO_PRINT_ICC=<file>[,relative]: colour managed through this printer profile
         if let Ok(v) = engine::env::var("GRAINEO_PRINT_ICC") {
             let (path, rel) = v.split_once(',').map_or((v.as_str(), false), |(p, r)| (p, r == "relative"));
@@ -357,6 +361,18 @@ impl App {
         if let Some(ppi) = engine::env::var("GRAINEO_PRINT_PPI").ok().and_then(|v| v.parse().ok()) {
             self.print_room.t.job.ppi = ppi;
         }
+        // GRAINEO_PRINT_TAB=layout|image|output: the tab of the fach DRUCKEN; GRAINEO_PRINT_OPEN=<part key>,…: opens parts
+        // (paper, margins, grid, sheet, size, stroke, text, exif, printer, color, quality); GRAINEO_PRINT_MENU=template:
+        // the template menu stands open
+        if let Some(t) = engine::env::var("GRAINEO_PRINT_TAB").ok().and_then(|v| super::panels::PrintTab::from_key(v.trim())) {
+            self.print_room.tab = t;
+        }
+        if let Ok(keys) = engine::env::var("GRAINEO_PRINT_OPEN") {
+            for key in keys.split(',').map(str::trim).filter(|k| !k.is_empty()) {
+                crate::sections::runtime::set_open(&format!("local/{}-{key}", super::panels::AREA), true);
+            }
+        }
+        self.print_room.test_menu = engine::env::var("GRAINEO_PRINT_MENU").ok();
         match engine::env::var("GRAINEO_PRINT_STRIP").as_deref() {
             Ok("selection") => self.print_room.show_all = false,
             Ok("all") => self.print_room.show_all = true,
@@ -648,7 +664,8 @@ impl App {
                         let ir = Rect::from_center_size(img_area.center(), sz * k);
                         crate::library_turn::paint_image(ui.painter(), t.id(), ir, q, tint);
                         // the same marks as in the main filmstrip (strip_marks.rs)
-                        crate::strip_marks::paint_label(ui.painter(), ir, e.meta.label);
+                        let ground = if resp.hovered() && !is_sel { crate::lr::gray(0x3c) } else { Color32::TRANSPARENT };
+                        crate::strip_marks::paint_label(ui.painter(), ir, e.meta.label, ground);
                     }
                     None => {
                         wanted.push(image);
@@ -656,9 +673,9 @@ impl App {
                     }
                 }
                 // info bar below the photo (as in the main filmstrip, strip_marks.rs)
-                if let Some(px) = filmstrip_layout::bar_icon(cells_h).filter(|_| self.strip_info && layout.meta_h > filmstrip_layout::LABEL_BAND) {
+                if let Some(px) = filmstrip_layout::bar_icon(cells_h).filter(|_| self.strip_info && layout.meta_h > filmstrip_layout::label_band()) {
                     let bottom = r.top() + pad + layout.thumb_h;
-                    let bar = Rect::from_min_max(egui::pos2(r.left() + pad + 2.0, bottom + filmstrip_layout::LABEL_BAND), egui::pos2(r.right() - pad - 2.0, bottom + layout.meta_h));
+                    let bar = Rect::from_min_max(egui::pos2(r.left() + pad + 2.0, bottom + filmstrip_layout::label_band()), egui::pos2(r.right() - pad - 2.0, bottom + layout.meta_h));
                     crate::strip_marks::paint_bar(ui.painter(), bar, px, marks, is_sel || resp.hovered(), false);
                 }
                 // thin mark below the photos on the page shown

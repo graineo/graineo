@@ -1,4 +1,4 @@
-//! `graineo-dev classic-output FILE OUT.tif [--no-header] [--new-form|--old-form] [--wb NAME] [--mode NAME] [--sharpness S]`:
+//! `graineo-dev classic-output FILE OUT.tif [--no-header] [--new-form|--old-form] [--variant 2003] [--wb NAME] [--mode NAME] [--sharpness S]`:
 //! the new Classic chain to the linear codes, then the new output step
 //! (`develop::classic_new::output`) to a 16-bit sRGB TIFF of the active area, rotated as the
 //! file header says. The sliders come from the file (`x3f::sppa`) unless `--no-header` is given
@@ -31,8 +31,9 @@ pub fn run(file: &str, args: &[String]) -> Result<()> {
         .unwrap_or_else(|| props.get("WB_DESC").unwrap_or("Auto").trim().to_string());
     let mode = value("--mode").unwrap_or_else(|| props.get("CM_DESC").unwrap_or("Standard").trim().to_string());
     let rot = x.header_rotation().unwrap_or(0) as u32;
+    let variant = if value("--variant").as_deref() == Some("2003") { develop::RenderVariant::Foveon2003 } else { develop::RenderVariant::Standard };
     let t = std::time::Instant::now();
-    let codes = detail::with_sharpness(slider.sharpness, || develop::classic_new::run(&x, &camf, &props, &wb, &mode, rot)).map_err(anyhow::Error::msg)?;
+    let codes = detail::with_sharpness(slider.sharpness, || develop::classic_new::run_variant(&x, &camf, &props, &wb, &mode, rot, variant)).map_err(anyhow::Error::msg)?;
     let t_chain = t.elapsed();
     let mut opt = output::Options::for_camera(&props);
     if flag("--new-form") {
@@ -41,7 +42,7 @@ pub fn run(file: &str, args: &[String]) -> Result<()> {
     if flag("--old-form") {
         opt.new_form = false;
     }
-    let a = output::Output::with_options(&camf, &props, &wb, &mode, false, &slider, &codes, opt).map_err(anyhow::Error::msg)?;
+    let a = output::Output::with_variant(&camf, &props, &mode, false, &slider, &codes, opt, variant);
     let [x0, y0, x1, y1] = codes.crop;
     let (w, h) = (x1 - x0, y1 - y0);
     let mut px = vec![0u16; w * h * 3];

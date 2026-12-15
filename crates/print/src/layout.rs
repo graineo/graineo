@@ -267,7 +267,12 @@ pub fn layout_fixed(t: &Template, photos: &[PhotoSpec], unprintable: Option<Marg
     let (cols, rows) = (g.columns.max(1), g.rows.max(1));
     let (max_w, max_h) = max_cell(content.w, content.h, cols, rows, g.gap_mm);
     let pick = |want: f64, max: f64| if want > 0.0 && want <= max + 1e-9 { want } else { max };
-    let (cw, ch) = (pick(g.cell_mm[0], max_w), pick(g.cell_mm[1], max_h));
+    let (mut cw, mut ch) = (pick(g.cell_mm[0], max_w), pick(g.cell_mm[1], max_h));
+    // a print size too large for the content: smaller, but in its own aspect ratio (18 × 24 stays 3 : 4)
+    if t.image.size.is_some() && (g.cell_mm[0] > max_w + 1e-9 || g.cell_mm[1] > max_h + 1e-9) {
+        let k = (max_w / g.cell_mm[0]).min(max_h / g.cell_mm[1]);
+        (cw, ch) = (g.cell_mm[0] * k, g.cell_mm[1] * k);
+    }
     if (g.cell_mm[0] > max_w + 1e-9) || (g.cell_mm[1] > max_h + 1e-9) {
         notes.push(Note::CellReduced);
     }
@@ -540,6 +545,46 @@ mod tests {
         assert_eq!(p.image, p.cell);
     }
 
+    /// A print size of one's own (18 × 24 cm on A4): the cell takes exactly that size, centred in the content, the
+    /// photo fills it (2:3 upright into 3:4: full height, sides cut), a photo of the other orientation is turned when
+    /// that cuts less away; with a size too large the cell shrinks and says so.
+    #[test]
+    fn print_size_cuts_the_photo_to_that_size() {
+        use crate::print_size::PrintSize;
+        let t = named("Eigenes Format 18 × 24 auf A4");
+        let l = layout(&t, &[photo(4000, 6000)], None, "");
+        let p = &l.pages[0].photos[0];
+        assert!((p.cell.w - 180.0).abs() < 1e-9 && (p.cell.h - 240.0).abs() < 1e-9, "{:?}", p.cell);
+        assert!((p.cell.x - 15.0).abs() < 1e-9 && (p.cell.y - 28.5).abs() < 1e-9, "centred on A4: {:?}", p.cell);
+        assert_eq!(p.image, p.cell, "fills the cell");
+        // 2:3 into the wider 3:4: the whole width, the height cut to (2/3) / (3/4) = 8/9, centred
+        assert!((p.crop[2] - p.crop[0] - 1.0).abs() < 1e-9, "{:?}", p.crop);
+        assert!(((p.crop[3] - p.crop[1]) - 8.0 / 9.0).abs() < 1e-9, "{:?}", p.crop);
+        // a landscape photo stays as taken (never a turned print): its sides are cut
+        let q = &layout(&t, &[photo(6000, 4000)], None, "").pages[0].photos[0];
+        assert!(!q.turned && (q.crop[3] - q.crop[1] - 1.0).abs() < 1e-9 && q.crop[2] - q.crop[0] < 0.6, "{:?}", q.crop);
+        // landscape size
+        let mut t2 = t.clone();
+        t2.image.size = Some(PrintSize::new(180.0, 240.0, Orientation::Landscape));
+        t2.paper.orientation = Orientation::Landscape;
+        let c = layout(&t2, &[photo(6000, 4000)], None, "").pages[0].photos[0].cell;
+        assert!((c.w - 240.0).abs() < 1e-9 && (c.h - 180.0).abs() < 1e-9, "{c:?}");
+        // larger than the content: as large as possible, noted
+        let mut t3 = t.clone();
+        t3.image.size = Some(PrintSize::new(300.0, 400.0, Orientation::Portrait));
+        let l3 = layout(&t3, &[photo(4000, 6000)], None, "");
+        assert!(l3.notes.contains(&Note::CellReduced));
+        let c3 = l3.pages[0].photos[0].cell;
+        assert!((c3.w / c3.h - 0.75).abs() < 1e-9 && (c3.w - 190.0).abs() < 1e-9, "aspect kept: {c3:?}");
+        // landscape 18 × 24 on portrait A4 (content 190 wide): 190 × 142.5
+        let mut t4 = t.clone();
+        t4.image.size = Some(PrintSize::new(180.0, 240.0, Orientation::Landscape));
+        let c4 = layout(&t4, &[photo(6000, 4000)], None, "").pages[0].photos[0].cell;
+        assert!((c4.w - 190.0).abs() < 1e-9 && (c4.h - 142.5).abs() < 1e-9, "{c4:?}");
+        // the template itself keeps its own cell size (nothing of it is overwritten)
+        assert_eq!(t.grid.cell_mm, [0.0, 0.0]);
+    }
+
     #[test]
     fn grid_cells_fill_the_content_and_pages_break() {
         let t = named("Kontaktbogen A4 5 × 6");
@@ -643,7 +688,7 @@ mod tests {
         assert_eq!(px(329.0, 360.0), 4663);
     }
 
-    /// Layout checksums: twelve fixed inputs (paper × grid × photo sizes) → hash of the layout. A deliberate change
+    /// Layout checksums: thirteen fixed inputs (paper × grid × photo sizes) → hash of the layout. A deliberate change
     /// rewrites `tests/layout-reference.txt` (with `GRAINEO_PRINT_WRITE_REFERENCE=1`) and says why in the commit.
     #[test]
     fn layout_checksums() {
@@ -669,7 +714,7 @@ mod tests {
         t.grid = crate::template::Grid { rows: 3, columns: 2, gap_mm: [4.0, 7.0], cell_mm: [80.0, 60.0] };
         t.image.repeat_one_per_page = true;
         cases.push(("frei 200 × 250, Zellmaß, wiederholen".into(), t, mixed[..3].to_vec(), None));
-        assert_eq!(cases.len(), 12);
+        assert_eq!(cases.len(), 13);
         let mut lines = Vec::new();
         for (name, t, photos, unprintable) in &cases {
             let l = layout(t, photos, *unprintable, "2026-11-17 · test");

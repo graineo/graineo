@@ -26,7 +26,9 @@ pub fn section(ui: &mut egui::Ui, s: &mut Settings, auto_source: bool) {
     if s.hdr.on.is_none() && engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var("GRAINEO_HDR_ON").as_deref() == Ok("1") {
         s.hdr.on = Some(true);
     }
-    let mut on = s.hdr.is_on(auto_source, film);
+    // the browser version has no HDR rendition: the row stays (no jump), off and greyed with the reason
+    let missing = crate::web_limits::reason(crate::web_limits::Feature::HdrOutput);
+    let mut on = s.hdr.is_on(auto_source, film) && missing.is_none();
     // automatic and off because of the film look: the switch is shown greyed, the reason in its tooltip
     let film_off = s.hdr.on.is_none() && auto_source && film;
     // one slider row "HDR-Leuchtkraft", track and value field like every slider; the switch has its own cell right
@@ -34,19 +36,28 @@ pub fn section(ui: &mut egui::Ui, s: &mut Settings, auto_source: bool) {
     let top = ui.cursor().top();
     let left = ui.cursor().left();
     let cell = lr::slider_switch_cell(ui.painter(), left, top, "HDR-Leuchtkraft", true);
+    let separate = cell.right() + 60.0 + lr::ITEM_GAP > left + ui.available_width();
+    let mut separate_response = None;
+    if separate {
+        separate_response = Some(ui.add_enabled_ui(!film_off && missing.is_none(), |ui| lr::switch_text(ui, &mut on, "HDR-Leuchtkraft")).inner);
+    }
     ui.add_enabled_ui(on, |ui| {
         let mut v = s.hdr.headroom as f64;
         // the row with its switch cell; as a favourite the register draws the slider alone ("tone.hdr_headroom")
-        if crate::slider_registry::at_origin(ui, "tone.hdr_headroom", |ui| lr::slider_hint_switch(ui, "HDR-Leuchtkraft", &mut v, 0.0..=HdrOutput::MAX_HEADROOM as f64, HdrOutput::DEFAULT_HEADROOM as f64, 0.1, GLOW_HINT, cell)) {
+        if crate::slider_registry::at_origin(ui, "tone.hdr_headroom", |ui| if separate { lr::slider_hint(ui, "HDR", &mut v, 0.0..=HdrOutput::MAX_HEADROOM as f64, HdrOutput::DEFAULT_HEADROOM as f64, 0.1, GLOW_HINT) } else { lr::slider_hint_switch(ui, "HDR-Leuchtkraft", &mut v, 0.0..=HdrOutput::MAX_HEADROOM as f64, HdrOutput::DEFAULT_HEADROOM as f64, 0.1, GLOW_HINT, cell) }) {
             s.hdr.headroom = v as f32;
             if ui.input(|i| i.pointer.any_down()) {
                 ui.ctx().data_mut(|d| d.insert_temp(drag_id(), true));
             }
         }
     });
-    let resp = lr::switch_cell(ui, cell, ui.scope_id().with("hdr-switch"), on, !film_off);
+    let resp = separate_response.unwrap_or_else(|| lr::switch_cell(ui, cell, ui.scope_id().with("hdr-switch"), on, !film_off && missing.is_none()));
+    if let Some(why) = missing {
+        lr::hover_tip(ui, &resp, &why);
+        return;
+    }
     if resp.clicked() {
-        on = !on;
+        if !separate { on = !on; }
         s.hdr.on = Some(on);
     }
     let tip = if film_off { crate::tr("HDR aus bei Film-Look – klicken zum Einschalten") } else if on { crate::tr("HDR ausschalten") } else { crate::tr("HDR einschalten") };

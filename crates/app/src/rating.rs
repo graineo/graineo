@@ -196,7 +196,7 @@ impl App {
     /// Arrows and rating keys in event order (before all other
     /// shortcuts, which then no longer see these keys). Applies in the grid and single image.
     pub(crate) fn shortcuts_ordered(&mut self, ctx: &egui::Context) {
-        if self.lib.import_open() || ctx.egui_wants_keyboard_input() || self.show_export || self.show_shortcuts {
+        if self.lib.import_open() || self.lib.catalog_window_open() || ctx.egui_wants_keyboard_input() || self.show_export || self.show_shortcuts {
             return;
         }
         // people view: only stars, flags, labels and B (on the chosen face's photo); arrows, ↩ … belong to the view

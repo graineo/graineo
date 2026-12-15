@@ -136,16 +136,32 @@ impl Ticket {
         fn e(e: impl ToString) -> String {
             e.to_string()
         }
-        let rows = db.rows().map_err(e)?;
+        let mut rows = db.rows().map_err(e)?;
         let folder_paths = db.folder_paths().map_err(e)?;
-        let roots = db.roots().map_err(e)?;
-        let folder = db.folder().map_err(e)?;
+        let mut roots = db.roots().map_err(e)?;
+        let mut folder = db.folder().map_err(e)?;
+        let shown = crate::apple_photos_ui::shown();
+        // "Bibliothek von Apple Fotos verbinden" off (issue #47): its photos stay in the database (switching on shows
+        // them again at once) but are not part of the shown library – no source, no rows, so no search, filter or count;
+        // the counts read from the database (collections, keywords) leave them out with `shown`
+        let mut hidden_images: HashSet<i64> = HashSet::new();
+        if shown != library::db::Shown::All {
+            let apple: HashSet<i64> = roots.iter().filter(|s| s.origin == library::apple_photos::ORIGIN).map(|s| s.id).collect();
+            if !apple.is_empty() {
+                let folders: HashSet<i64> = folder.iter().filter(|o| apple.contains(&o.root)).map(|o| o.id).collect();
+                hidden_images.extend(rows.iter().filter(|z| folders.contains(&z.folder)).map(|z| z.image));
+                rows.retain(|z| !folders.contains(&z.folder));
+                folder.retain(|o| !apple.contains(&o.root));
+                roots.retain(|s| !apple.contains(&s.id));
+            }
+        }
         let selections = library::folder_model::selection_folders(db);
-        let collections = db.collections().map_err(e)?;
-        let keywords = db.keywords().map_err(e)?;
+        let collections = db.collections_shown(shown).map_err(e)?;
+        let keywords = db.keywords_shown(shown).map_err(e)?;
         let last_run = db.last_import();
         let quick_id = db.quick_id();
-        let quick = (quick_id, quick_id.map(|id| db.images_of_collection(id).unwrap_or_default().into_iter().collect()).unwrap_or_default());
+        // hidden photos stay in the quick collection (in the database) but neither count nor show
+        let quick = (quick_id, quick_id.map(|id| db.images_of_collection(id).unwrap_or_default().into_iter().filter(|b| !hidden_images.contains(b)).collect()).unwrap_or_default());
         let facet_keywords = self.facets.then(|| super::library_facets_job::read_assignments(db));
         let pair_jpeg = library::pair_version::jpeg_shown(&db.conn).unwrap_or_default();
         let keys: Vec<(i64, u64)> = rows.iter().map(|z| (z.file, super::row_key(&folder_paths, z))).collect();
@@ -193,7 +209,7 @@ pub(super) struct Loader {
     /// a load newer than this number is wanted (None: nothing wanted)
     wanted: Option<u64>,
     /// number of the load shown
-    applied: u64,
+    pub(super) applied: u64,
     running: Option<Receiver<Result<Loaded, String>>>,
     /// callbacks waiting for a load newer than the number
     pub(super) then: Vec<(u64, Then)>,
@@ -538,5 +554,47 @@ mod reassigned_tests {
         assert_eq!(r, [(2, 0xa2), (3, 0xa3)].into_iter().collect());
         assert!(reassigned_files(&old, &old, &held).is_empty());
         assert!(reassigned_files(&old, &new, &HashSet::new()).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod apple_photos_tests {
+    use super::*;
+
+    /// Issue #47: with "Bibliothek von Apple Fotos verbinden" off the Photos library is no source and its photos are
+    /// no rows (search, filters, counts follow); its data stays in the database and is back once it is on again.
+    #[test]
+    fn apple_photos_hidden_while_off() {
+        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+        let dir = sysdirs::temp_dir().join(format!("graineo-apple-off-{}", sysdirs::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("library.sqlite")).unwrap();
+        for (path, origin, name) in [("/a/", "own", "a.jpg"), ("/apple/", library::apple_photos::ORIGIN, "b.heic")] {
+            db.conn.execute("INSERT INTO root_folder(path, name, origin) VALUES(?1, 'x', ?2)", [path, origin]).unwrap();
+            let s = db.conn.last_insert_rowid();
+            db.conn.execute("INSERT INTO folder(root, path) VALUES(?1, '')", [s]).unwrap();
+            let o = db.conn.last_insert_rowid();
+            db.conn.execute("INSERT INTO file(folder, name, format, status) VALUES(?1, ?2, 'JPG', 0)", (o, name)).unwrap();
+            let f = db.conn.last_insert_rowid();
+            db.conn.execute("INSERT INTO image(file) VALUES(?1)", [f]).unwrap();
+        }
+        // a collection and the quick collection with both photos: their counts follow the setting too
+        let both = db.create_collection("Both").unwrap();
+        db.add_to_collection(both, &[1, 2]).unwrap();
+        db.quick_set(&[1, 2], true).unwrap();
+        let ticket = Ticket { counter: Arc::default(), facets: false, settled: 0, quick_sent: None, previews: None };
+        let was = crate::apple_photos_ui::an();
+        let mut seen = Vec::new();
+        for on in [false, true] {
+            library::settings::set("applePhotos", serde_json::json!(on));
+            let l = ticket.load(&db).unwrap();
+            let in_both = l.collections.iter().find(|c| c.id == both).map(|c| c.count);
+            seen.push((l.rows.len(), l.roots.iter().any(|s| s.origin == library::apple_photos::ORIGIN), in_both, l.quick.1.len()));
+        }
+        library::settings::set("applePhotos", serde_json::json!(was));
+        assert_eq!(seen, vec![(1, false, Some(1), 1), (2, true, Some(2), 2)]);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

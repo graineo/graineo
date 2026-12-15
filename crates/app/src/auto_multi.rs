@@ -361,7 +361,7 @@ impl App {
         if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
             eprintln!("hist auto {:?}: {text}", r.autos);
         }
-        self.notes.done(text, now);
+        self.notes.complete(text, now, None);
     }
 }
 

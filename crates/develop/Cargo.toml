@@ -15,6 +15,7 @@ retouch = { path = "../retouch" }
 # memo of healed removals (removal_memo.rs): content keys
 sha2 = "0.11"
 x3f = { path = "../x3f" }
+photo_meta = { path = "../photo_meta" }
 # lens profiles (lensfun, Adobe LCP, own) for distortion and vignetting of Foveon photos (lens.rs)
 raw = { path = "../raw" }
 lensprof = { path = "../lensprof" }

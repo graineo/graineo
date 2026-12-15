@@ -552,7 +552,7 @@ fn start_load(z: &mut State, ctx: &egui::Context) {
     // normal priority: the person waits for it
     let _ = sysdirs::thread::Builder::new().name("people-index".into()).spawn(move || {
         let t = sysdirs::clock::Instant::now();
-        let r = Db::read_only(&path).or_else(|_| Db::open(&path)).map_err(|e| e.to_string()).and_then(|db| fx::load(&db.conn).map(|ix| (ix, fx::fingerprint(&db.conn))));
+        let r = Db::read_only(&path).or_else(|_| Db::open(&path)).map_err(|e| e.to_string()).and_then(|db| fx::load_shown(&db.conn, crate::apple_photos_ui::shown()).map(|ix| (ix, fx::fingerprint(&db.conn))));
         if measuring() {
             engine::log(&format!("people-measure: face index loaded in {:.0} ms ({} faces)", t.elapsed().as_secs_f64() * 1000.0, r.as_ref().map_or(0, |x| x.0.faces.len())));
         }

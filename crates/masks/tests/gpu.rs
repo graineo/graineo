@@ -165,3 +165,38 @@ fn gpu_brush_density_and_auto_mask() {
     println!("GPU/CPU brush with density and auto mask: max={max:.9}");
     assert!(max < 0.00005);
 }
+
+/// Blacks lifted on a dark noise field with negative channels (high-ISO shadows): the card computes the same
+/// noise-robust gain as the processor (`blacks_scale`).
+#[test]
+#[ignore = "Explicit GPU check"]
+fn gpu_blacks_noise() {
+    let (w, h) = (256usize, 192usize);
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut uniform = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as f32 / (1u64 << 53) as f32
+    };
+    let data: Vec<f32> = (0..w * h * 3).map(|_| 0.0015 + 0.004 * (uniform() - 0.5)).collect();
+    let im = Image::new(w, h, &data).unwrap();
+    for blacks in [0.5f32, 1.0, -0.5] {
+        let d = Document {
+            version: 4,
+            layers: vec![Layer {
+                mask: Mask::Radial { center: [0.5, 0.5], radii: [0.6, 0.5], angle: 0.0, feather: 0.3 },
+                adjustments: Adjustments { blacks, ..Default::default() },
+                name: None,
+                enabled: true,
+                amount: 1.0,
+                refine: 0.0,
+            }],
+        };
+        let cpu = apply(im, &d).unwrap();
+        let gpu = gpu::apply(im, &d).unwrap().expect("GPU must be available for this explicit check");
+        let max = cpu.iter().zip(&gpu).map(|(a, b)| (a - b).abs() / a.abs().max(1e-3)).fold(0.0, f32::max);
+        println!("blacks {blacks}: GPU/CPU max rel {max:.2e}");
+        assert!(max < 1e-3, "blacks {blacks}: {max}");
+    }
+}

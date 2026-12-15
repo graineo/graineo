@@ -143,7 +143,7 @@ fn migrate_and_check(n: i64) -> (PathBuf, u128) {
     let db = Db::open(&p).unwrap();
     let ms = t.elapsed().as_millis();
     let c = &db.conn;
-    assert_eq!(one(c, "PRAGMA user_version"), 23);
+    assert_eq!(one(c, "PRAGMA user_version"), i64::from(crate::db::VERSION));
     assert_eq!(one(c, "SELECT CAST(value AS INTEGER) FROM info WHERE name = 'schema_compatible'"), 23, "older versions must not open it (they would reuse ids)");
     for t in ["file", "image"] {
         assert!(table_sql(c, t).contains("AUTOINCREMENT"), "{t}: {}", table_sql(c, t));
@@ -173,7 +173,7 @@ fn migrate_and_check(n: i64) -> (PathBuf, u128) {
     drop(db);
     assert_eq!(migration_needed(&p), None);
     let db = Db::open(&p).unwrap();
-    assert_eq!(one(&db.conn, "PRAGMA user_version"), 23);
+    assert_eq!(one(&db.conn, "PRAGMA user_version"), i64::from(crate::db::VERSION));
     eprintln!("schema 22 → 23 with {n} photos: {ms} ms including backup ({} rows in image_keyword)", one(&db.conn, "SELECT count(*) FROM image_keyword"));
     drop(db);
     (dir, ms)
@@ -231,7 +231,7 @@ fn interrupted_id_migration_leaves_the_old_library() {
         assert_eq!(one(&c, "SELECT count(*) FROM info WHERE name = 'merge_last_file_id' AND value = '640'"), 1);
     }
     let db = Db::open(&p).unwrap();
-    assert_eq!(one(&db.conn, "PRAGMA user_version"), 23);
+    assert_eq!(one(&db.conn, "PRAGMA user_version"), i64::from(crate::db::VERSION));
     assert_eq!(contents(&db.conn), before);
     drop(db);
     let _ = std::fs::remove_dir_all(dir);
@@ -250,7 +250,7 @@ fn schema_21_library_reaches_23() {
         contents(&c)
     };
     let db = Db::open(&p).unwrap();
-    assert_eq!(one(&db.conn, "PRAGMA user_version"), 23);
+    assert_eq!(one(&db.conn, "PRAGMA user_version"), i64::from(crate::db::VERSION));
     assert!(table_sql(&db.conn, "image").contains("AUTOINCREMENT"));
     let after: Vec<_> = contents(&db.conn).into_iter().filter(|(t, ..)| t != "import_origin").collect();
     assert_eq!(after, before);

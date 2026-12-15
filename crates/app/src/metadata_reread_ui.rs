@@ -132,6 +132,7 @@ impl LibraryView {
                     self.reload();
                     self.reload_keywords();
                 }
+                actions.push(Action::ActivityDone { text: line.clone(), target: None });
                 actions.push(Action::Status(line));
             }
             Some(Finished::Done(Err(e))) => self.dialog = Some(Dialog::Error(e)),

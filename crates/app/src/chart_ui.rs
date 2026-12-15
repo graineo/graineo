@@ -213,7 +213,7 @@ fn error_text(e: &str) -> String {
 }
 
 fn body(ui: &mut egui::Ui, st: &mut State) {
-    crate::dialog::text(ui, crate::tr("Ziehe die vier Ecken des Rasters auf die äußeren Ecken der 24 Felder, „Dark Skin“ oben links. Gemessen wird die Mitte jedes Feldes."));
+    ui.horizontal(|ui| crate::help::info(ui, "color-chart", "Farbtafel einmessen", &crate::help::COLOR_CHART));
     ui.add_space(6.0);
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 16.0;

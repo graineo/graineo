@@ -255,6 +255,7 @@ struct PlanFile {
     format: String,
     tag: String,
     partial: Option<String>,
+    body: Option<crate::camera_names::Body>,
 }
 
 /// A drive the order needs (source root, target, second copy) as it was when queued.
@@ -334,7 +335,7 @@ impl OrderData {
         let network = camera.is_none() && !crate::platform::local(&root);
         let plan_file = |k: &Candidate| {
             let rel = k.path.strip_prefix(&root).map(|r| crate::slash_path(&r.to_string_lossy())).unwrap_or_else(|_| k.path.to_string_lossy().into_owned());
-            PlanFile { rel, size: k.size, mtime: k.mtime, format: k.format.clone(), tag: k.tag.clone(), partial: k.partial.clone() }
+            PlanFile { rel, size: k.size, mtime: k.mtime, format: k.format.clone(), tag: k.tag.clone(), partial: k.partial.clone(), body: k.body.clone() }
         };
         let mut plan = Vec::new();
         let mut groups = Vec::new();
@@ -380,7 +381,7 @@ impl OrderData {
                        "name": self.source_name, "camera": self.camera, "network": self.network},
             "target": place(&self.target),
             "backup": self.backup.as_ref().map(place),
-            "plan": self.plan.iter().map(|f| json!([f.rel, f.size, f.mtime, f.format, f.tag, f.partial])).collect::<Vec<_>>(),
+            "plan": self.plan.iter().map(|f| json!([f.rel, f.size, f.mtime, f.format, f.tag, f.partial, f.body.as_ref().map(crate::camera_names::Body::to_json)])).collect::<Vec<_>>(),
             "groups": self.groups,
             "known": self.known.iter().map(|(p, s, h)| json!([p.to_string_lossy(), s, h])).collect::<Vec<_>>(),
         })
@@ -392,7 +393,7 @@ impl OrderData {
         let plan = v["plan"]
             .as_array()?
             .iter()
-            .filter_map(|e| Some(PlanFile { rel: e[0].as_str()?.to_string(), size: e[1].as_u64()?, mtime: e[2].as_i64(), format: e[3].as_str()?.to_string(), tag: e[4].as_str().unwrap_or("").to_string(), partial: e[5].as_str().map(str::to_string) }))
+            .filter_map(|e| Some(PlanFile { rel: e[0].as_str()?.to_string(), size: e[1].as_u64()?, mtime: e[2].as_i64(), format: e[3].as_str()?.to_string(), tag: e[4].as_str().unwrap_or("").to_string(), partial: e[5].as_str().map(str::to_string), body: crate::camera_names::Body::from_json(&e[6]) }))
             .collect();
         let groups = v["groups"].as_array()?.iter().map(|g| g.as_array().map(|a| a.iter().filter_map(|i| i.as_u64().map(|x| x as usize)).collect()).unwrap_or_default()).collect();
         Some(OrderData {
@@ -417,7 +418,7 @@ impl OrderData {
             .iter()
             .map(|p| {
                 let path = if Path::new(&p.rel).is_absolute() { PathBuf::from(&p.rel) } else { self.source.path.join(&p.rel) };
-                Candidate { path, size: p.size, format: p.format.clone(), tag: p.tag.clone(), mtime: p.mtime, partial: p.partial.clone(), ..Default::default() }
+                Candidate { path, size: p.size, format: p.format.clone(), tag: p.tag.clone(), mtime: p.mtime, partial: p.partial.clone(), body: p.body.clone(), ..Default::default() }
             })
             .collect()
     }
@@ -928,7 +929,7 @@ impl Run<'_> {
 
     fn candidate(&self, i: usize) -> Candidate {
         let p = &self.d.plan[i];
-        Candidate { path: self.file(i), size: p.size, format: p.format.clone(), tag: p.tag.clone(), mtime: p.mtime, partial: p.partial.clone(), ..Default::default() }
+        Candidate { path: self.file(i), size: p.size, format: p.format.clone(), tag: p.tag.clone(), mtime: p.mtime, partial: p.partial.clone(), body: p.body.clone(), ..Default::default() }
     }
 
     fn go(&mut self, fresh: bool, generation: u64, skip_first: bool) -> End {
@@ -938,8 +939,8 @@ impl Run<'_> {
         hold(&self.id, &held);
         // resuming: partial copies of an ended process go at once
         if !fresh {
-            let at = steps::Placement { target: &target, by_date: d.options.by_date, pattern: &d.options.folder_pattern, backup: d.options.backup.as_deref(), camera: None };
-            let dirs: HashSet<PathBuf> = d.plan.iter().map(|p| at.dir(&target, &p.tag)).collect();
+            let at = steps::Placement { target: &target, by_date: d.options.by_date, pattern: &d.options.folder_pattern, backup: d.options.backup.as_deref(), camera: None, cameras: &d.options.cameras };
+            let dirs: HashSet<PathBuf> = (0..d.plan.len()).map(|i| at.dir(&target, &self.candidate(i))).collect();
             for dir in dirs {
                 ci::tidy_side_files_now(&dir);
             }
@@ -1147,7 +1148,7 @@ impl Run<'_> {
                     return Err(self.halt(Halt::TargetFull));
                 }
                 let camera = d.camera.as_deref().and_then(crate::import_source::active);
-                let at = steps::Placement { target: &target, by_date: d.options.by_date, pattern: &d.options.folder_pattern, backup: d.options.backup.as_deref(), camera: camera.as_deref() };
+                let at = steps::Placement { target: &target, by_date: d.options.by_date, pattern: &d.options.folder_pattern, backup: d.options.backup.as_deref(), camera: camera.as_deref(), cameras: &d.options.cameras };
                 let refs: Vec<&Candidate> = cands.iter().collect();
                 let base = self.view_bytes();
                 let mut last = Instant::now();
@@ -1553,6 +1554,19 @@ impl Run<'_> {
             return End::Died;
         }
         let outcome = self.outcome(cancelled, &known);
+        if let Some(run) = outcome.run {
+            // every photo of a copy is written and compared with its source, the second copy included, before it counts
+            // as copied (`card_import`); what failed or was cancelled is no copy
+            let copied = outcome.copy_file.copied;
+            let safety = crate::import_runs::Safety {
+                mode: d.options.mode.key().to_string(),
+                verified: copied,
+                second_copy: d.options.backup.is_some(),
+                second_verified: if d.options.backup.is_some() { copied } else { 0 },
+                errors: outcome.copy_file.error.len() + usize::from(cancelled),
+            };
+            crate::import_runs::record_safety(&self.db, run, &safety);
+        }
         self.event(Event::Finished { id: self.id.clone(), outcome: Box::new(outcome), extra: d.extra.clone(), source: d.options.source.clone(), source_name: d.source_name.clone() });
         End::Finished
     }

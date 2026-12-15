@@ -41,6 +41,8 @@ pub fn apply_standard(path: &std::path::Path, s: &mut Settings) {
     if develop::quattro::is_prepared(path) {
         s.binning = standard();
     }
+    // the older Foveon cameras: the start look of the preferences (`foveon_look`)
+    crate::foveon_look::apply_standard(path, s);
 }
 
 /// Neutral value of the switch for this photo (reset of the section): the default for cameras with binning.
@@ -141,7 +143,7 @@ pub fn detail_slider(ui: &mut egui::Ui, cal: &CalFacts, path: &std::path::Path, 
 /// as unedited while it is the default for new photos ([`standard`]), so an untouched Quattro photo with the default
 /// "Aus" carries no mark.
 pub fn edited(s: &Settings) -> bool {
-    edited_with(s, || standard())
+    edited_with(&crate::foveon_look::without_standard(s), || standard())
 }
 
 fn edited_with(s: &Settings, standard: impl FnOnce() -> Binning) -> bool {

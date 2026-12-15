@@ -40,6 +40,8 @@ pub struct Candidate {
     pub partial: Option<String>,
     /// modification time of the file (seconds; `None` for a camera)
     pub mtime: Option<i64>,
+    /// the camera as the file names it (read with the capture date; folder pattern `{Camera}` …)
+    pub body: Option<crate::camera_names::Body>,
 }
 
 /// Modification time of a file in seconds.
@@ -212,20 +214,25 @@ pub fn complete(db: &Db, out: &mut [Candidate], progress: &(dyn Fn(usize, usize)
     let total = out.len();
     let read_result = std::sync::atomic::AtomicUsize::new(0);
     let read = |k: &Candidate| {
-        let a = crate::exif::read(&k.path, &k.format).and_then(|a| a.capture);
+        let e = crate::exif::read(&k.path, &k.format);
+        let body = e.as_ref().map(|e| crate::camera_names::Body::new(e.maker.as_deref(), e.camera.as_deref(), None));
+        let a = e.and_then(|a| a.capture);
         let s = if need(k, a.as_deref()) { crate::reconcile::partial_sum(&k.path) } else { None };
         progress(read_result.fetch_add(1, Ordering::Relaxed) + 1, total);
-        (a, s)
+        (a, s, body)
     };
     let pool = rayon::ThreadPoolBuilder::new().num_threads(4).start_handler(|_| crate::preview::low_priority_thread()).build().ok();
-    let read_all: Vec<(Option<String>, Option<String>)> = match &pool {
+    let read_all: Vec<(Option<String>, Option<String>, Option<crate::camera_names::Body>)> = match &pool {
         Some(pool) => pool.install(|| {
             use rayon::prelude::*;
             out.par_iter().map(read).collect()
         }),
         None => out.iter().map(read).collect(),
     };
-    for (k, (a, s)) in out.iter_mut().zip(read_all) {
+    for (k, (a, s, body)) in out.iter_mut().zip(read_all) {
+        if body.is_some() {
+            k.body = body;
+        }
         if let Some(t) = a.as_deref().and_then(|a| a.get(..10)) {
             k.tag = t.to_string();
         }
@@ -654,7 +661,7 @@ pub fn photos(candidates: &[Candidate]) -> Vec<Vec<&Candidate>> {
 /// Copy only: the source is only read. Moving needs the library (originals go only once their copies are entered,
 /// see [`dispose_entered`]), so it runs through [`run_import`].
 pub fn import_with(candidates: &[Candidate], target: &Path, by_date: bool, backup: Option<&Path>, cancel: &AtomicBool, progress: &dyn Fn(State)) -> Report {
-    copy_photos(candidates, target, by_date, "", backup, false, None, cancel, progress)
+    copy_photos(candidates, target, by_date, "", &crate::camera_names::Table::default(), backup, false, None, cancel, progress)
 }
 
 /// Is every place this photo needs reachable (source folder, target, backup)?
@@ -718,6 +725,7 @@ fn copy_photos(
     target: &Path,
     by_date: bool,
     pattern: &str,
+    cameras: &crate::camera_names::Table,
     backup: Option<&Path>,
     moving: bool,
     src: Option<&dyn crate::import_source::Source>,
@@ -762,7 +770,7 @@ fn copy_photos(
         f(&mut s);
         state.set(s);
     };
-    let at = steps::Placement { target, by_date, pattern, backup, camera: src };
+    let at = steps::Placement { target, by_date, pattern, backup, camera: src, cameras };
     'photos: for (i, group) in groups.iter().enumerate() {
         set(&|s| s.file = i);
         notify(true);
@@ -949,6 +957,9 @@ pub struct Options {
     pub by_date: bool,
     /// folder pattern for `by_date` ([`crate::folder_pattern`]; empty = default)
     pub folder_pattern: String,
+    /// camera names for `{Camera}`/`{Sensor}` ([`crate::camera_names`]), as they were when the import started (kept in
+    /// the journal: resuming puts the rest where the first part went)
+    pub cameras: crate::camera_names::Table,
     pub backup: Option<PathBuf>,
     pub collection: CollectionTarget,
     /// name of a collection set (e.g. "Importe") into which a *new* collection is placed; created if needed
@@ -987,7 +998,7 @@ impl Options {
             CollectionTarget::New(n) => serde_json::json!({"new": n}),
         };
         serde_json::json!({
-            "mode": self.mode.key(), "source": self.source, "target": self.target, "by_date": self.by_date, "folder_pattern": self.folder_pattern, "backup": self.backup,
+            "mode": self.mode.key(), "source": self.source, "target": self.target, "by_date": self.by_date, "folder_pattern": self.folder_pattern, "cameras": self.cameras.to_json(), "backup": self.backup,
             "collection": collection, "parent": self.parent_name, "keywords": self.keywords, "stars": self.stars, "label": self.label,
             "copyright": self.copyright, "creator": self.creator, "fence": self.fence, "overwrite": self.overwrite_existing,
             "folders": self.folders, "files": self.files,
@@ -1010,6 +1021,7 @@ impl Options {
             target: path("target"),
             by_date: v["by_date"].as_bool().unwrap_or(true),
             folder_pattern: v["folder_pattern"].as_str().unwrap_or("").to_string(),
+            cameras: crate::camera_names::Table::from_json(&v["cameras"]),
             backup: path("backup"),
             collection,
             parent_name: v["parent"].as_str().map(str::to_string),
@@ -1406,7 +1418,7 @@ fn import_core(
             e.catalog_error = Some("kein Zielordner gewählt".into());
             return e;
         };
-        e.copy_file = copy_photos(candidates, target, opt.by_date, &opt.folder_pattern, opt.backup.as_deref(), opt.mode == Mode::MoveFiles, src, cancel, &progress);
+        e.copy_file = copy_photos(candidates, target, opt.by_date, &opt.folder_pattern, &opt.cameras, opt.backup.as_deref(), opt.mode == Mode::MoveFiles, src, cancel, &progress);
     } else if only_there {
         e.copy_file.duplicate = candidates.len();
     }

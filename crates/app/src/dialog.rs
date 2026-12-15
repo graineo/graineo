@@ -20,7 +20,7 @@ use crate::lr;
 use crate::menu::i18n::{self,Text};
 
 pub const WIDTH: f32 = 440.0;
-const MARGIN: f32 = 20.0;
+pub(crate) const MARGIN: f32 = 20.0;
 const BUTTON_H: f32 = 26.0;
 #[allow(non_snake_case)]
 fn RED() -> Color32 {
@@ -195,7 +195,7 @@ pub enum Part {
 }
 
 /// Space between a dialog and the window edge.
-const SCREEN_GAP: f32 = 24.0;
+pub(crate) const SCREEN_GAP: f32 = 24.0;
 
 /// Highest a dialog's inner area may be: the window less a gap on both sides.
 fn max_dialog_height(ctx: &egui::Context) -> f32 {
@@ -502,9 +502,7 @@ pub fn count(n: usize, one: &str, many: &str) -> String {
 // ───────────────────────────────────────────── App dialogs
 
 impl crate::App {
-    /// Export dialog: title with count; two columns when the window is wide enough, the body scrolls, the footer
-    /// (name preview, conflicts, progress) and "Export" (↩) stay at the bottom.
-    /// The export dialog and its follow-up steps (folder, "overwrite?"), the same in every module.
+    /// The export window (`export_window`) and its follow-up steps (folder, "overwrite?"), the same in every module.
     pub(crate) fn export_windows(&mut self, ctx: &egui::Context) {
         if self.show_export {
             self.export_dialog(ctx);
@@ -513,55 +511,6 @@ impl crate::App {
         self.export_naming_step(ctx);
     }
 
-    pub(crate) fn export_dialog(&mut self, ctx: &egui::Context) {
-        let n = self.export_count;
-        let title = if n == 1 { crate::tr("1 Foto exportieren").to_string() } else { crate::trf!("{a} exportieren", a = count(n, crate::tr("Foto"), crate::tr("Fotos"))) };
-        // an earlier target inside an Apple Photos library or another program's package is never suggested
-        if self.export_dir.as_deref().is_some_and(|d| library::write_target::check(d).is_err()) {
-            self.export_dir = None;
-        }
-        // without a folder the main button chooses one first, then exports
-        let can = !self.exporting && self.export_names_ui.pick.is_none();
-        let label = if self.export_target_dir().is_none() { crate::tr("Ordner wählen und exportieren …") } else { crate::tr("Exportieren") };
-        let width = (ctx.content_rect().width() - 2.0 * SCREEN_GAP - 2.0 * MARGIN).clamp(340.0, 940.0);
-        let two_columns = width >= crate::export_ui::TWO_COLUMNS_MIN;
-        let mut scope = crate::export_ui::Scope::default();
-        let a = show_scrolling(
-            ctx,
-            "export",
-            &title,
-            width,
-            crate::export_ui::STATUS_H,
-            |ui, part| match part {
-                Part::Body => scope = self.export_body(ui, two_columns),
-                Part::Footer => self.export_status_lines(ui, &scope),
-                // a fixed block at the right end of the title row, filled from the left
-                Part::Header => {
-                    let w = ui.available_width().min(470.0);
-                    ui.allocate_ui_with_layout(egui::vec2(w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.set_min_width(w);
-                        ui.label(egui::RichText::new(crate::tr("Vorlage")).color(lr::TEXT_DIM()));
-                        self.export_template_controls(ui);
-                    });
-                }
-            },
-            Buttons::confirm(label, can && n > 0),
-        );
-        let items = scope.items;
-        self.export_count = items.len();
-        match a {
-            Answer::Primary if !items.is_empty() => {
-                if self.export_requested(ctx, items) {
-                    self.show_export = false;
-                }
-            }
-            Answer::Cancel => {
-                self.show_export = false;
-                self.export_names_ui.pick = None;
-            }
-            _ => {}
-        }
-    }
 }
 
 #[cfg(test)]

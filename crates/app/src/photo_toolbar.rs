@@ -86,7 +86,15 @@ impl App {
         // the three zones need two more gaps than the plan counts
         // an edit on an older process version offers the update in "MEHR" (process_ui.rs), so the button stays then
         let outdated = develop::process::outdated(&self.entries[i].settings);
+        // the way back to the people view (the photo was opened from it) leads the left side; an active colour proof or
+        // gamut warning is a short note beside the condition mark (both used to stand in the top bar)
+        let people_label = (!self.in_grid() && self.lib.people_pending()).then(|| crate::tr("← Personen").to_string());
+        let people_w = people_label.as_ref().map_or(0.0, |t| ui.painter().layout_no_wrap(t.clone(), egui::TextStyle::Button.resolve(ui.style()), lr::TEXT()).size().x + 20.0 + GROUP_GAP);
+        let proof_note = crate::proof::note().map(|n| n.to_string());
+        let proof_w = proof_note.as_ref().map_or(0.0, |t| ui.painter().layout_no_wrap(t.clone(), egui::TextStyle::Body.resolve(ui.style()), lr::TEXT()).size().x + GROUP_GAP);
         let mut fixed = vec![zoom_group_width(true), NOTICE_W];
+        if people_w > 0.0 { fixed.push(people_w - GROUP_GAP); }
+        if proof_w > 0.0 { fixed.push(proof_w - GROUP_GAP); }
         if outdated {
             fixed.push(toolbar_plan::MORE_W);
         }
@@ -99,6 +107,15 @@ impl App {
 
         // left: view, flag, stars, labels
         let mut x = bar.left();
+        if let Some(label) = &people_label {
+            let rect = place(x, people_w - GROUP_GAP);
+            let b = ui.put(rect, egui::Button::new(label.as_str()));
+            lr::tip_key(ui, &b, "Zurück zu Personen: dieselbe Person, dasselbe Gesicht", "grid_esc");
+            if b.clicked() {
+                self.to_grid();
+            }
+            x += people_w;
+        }
         for g in [Group::View, Group::Flag, Group::Stars, Group::Labels] {
             if !has(g) {
                 continue;
@@ -125,6 +142,12 @@ impl App {
             group(self, ui, place(right, w), loaded, &mut |app, ui| app.toolbar_rotate(ui));
         }
         right -= GROUP_GAP + NOTICE_W;
+        if let Some(note) = &proof_note {
+            let w = proof_w - GROUP_GAP;
+            right -= GROUP_GAP + w;
+            let rect = place(right, w);
+            ui.put(rect, egui::Label::new(egui::RichText::new(note.as_str()).color(lr::TEXT())).wrap_mode(egui::TextWrapMode::Extend));
+        }
         let notices: Vec<help::NoticeItem> = self.photo_notices(i).into_iter().map(|n| help::NoticeItem { title: n.title, text: n.detail, layers: n.layers }).collect();
         let name = self.entries[i].name.clone();
         group(self, ui, place(right, NOTICE_W), true, &mut |_, ui| {

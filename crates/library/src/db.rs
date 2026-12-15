@@ -47,7 +47,9 @@ fn main_thread() -> bool {
 /// it; `crate::import_steps`). Only adds a table: versions with schema 20 or 21 may still open it, and the step needs
 /// neither a backup nor a migration window. 23: `file` and `image` give their ids with `AUTOINCREMENT` (an id is
 /// never given twice, `crate::id_sequence`): both tables rebuilt, ids unchanged (backup before, migration window).
-pub const VERSION: i32 = 23;
+/// 24: tables `foreign_origin`, `foreign_label`, `foreign_label_map`, `foreign_state` (photos and labels from other programs,
+/// `crate::foreign_store`). Only adds tables: versions with schema 23 may still open it, no backup, no migration window.
+pub const VERSION: i32 = 24;
 /// The last schema step that changes data (a backup first, the migration window): later steps only add tables.
 const LAST_DATA_MIGRATION: i32 = 23;
 /// Oldest schema version that may open this library safely (stored in `info.schema_compatible`). 23: older
@@ -371,6 +373,50 @@ CREATE TABLE IF NOT EXISTS import_origin (
     PRIMARY KEY (volume, rel, size, mtime)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS import_origin_file ON import_origin(file);
+-- photos taken over from another program's catalog or sidecar (schema 24, `crate::foreign_store`): where a photo came
+-- from, for importing again without duplicates. `catalog_id` '' = no catalog (a sidecar).
+CREATE TABLE IF NOT EXISTS foreign_origin (
+    image_id    INTEGER NOT NULL REFERENCES image(id) ON DELETE CASCADE,
+    program     TEXT NOT NULL,           -- `foreign_label_map::Program::key`
+    catalog_id  TEXT NOT NULL DEFAULT '',
+    source_key  TEXT NOT NULL,           -- the program's key of the photo (variant id, item id, sidecar path)
+    source_kind TEXT NOT NULL,           -- 'catalog' | 'sidecar' | 'embedded'
+    run         INTEGER,                 -- run(id) of the import that saw it last
+    seen_at     INTEGER NOT NULL,        -- Unix seconds
+    PRIMARY KEY (image_id, program, catalog_id),
+    UNIQUE (program, catalog_id, source_key)
+) WITHOUT ROWID;
+-- the label a photo has in another program, kept as the program stores it (never lost), with what graineo made of
+-- it (schema 24, `crate::foreign_label_map`, `crate::foreign_store`)
+CREATE TABLE IF NOT EXISTS foreign_label (
+    image_id    INTEGER NOT NULL REFERENCES image(id) ON DELETE CASCADE,
+    program     TEXT NOT NULL,
+    catalog_id  TEXT NOT NULL DEFAULT '',
+    native      TEXT NOT NULL,           -- raw text or number of the program
+    canonical   TEXT,                    -- colour key ('red', 'pink' …) when it names one
+    applied     INTEGER,                 -- graineo label 0–5 last applied from it; NULL = none applied
+    state       TEXT NOT NULL,           -- 'mapped' | 'ambiguous' | 'unmapped' | 'kept_as_keyword' | 'ignored'
+    updated_at  INTEGER NOT NULL,
+    PRIMARY KEY (image_id, program, catalog_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS foreign_label_native ON foreign_label(program, native);
+-- the values of a photo in another program's catalog at the last import (schema 24, `crate::foreign_import`): the base
+-- of the three-way rule "the foreign value only if the graineo value is unchanged since then" (JSON: stars, flag,
+-- label, keywords)
+CREATE TABLE IF NOT EXISTS foreign_state (
+    image_id    INTEGER NOT NULL REFERENCES image(id) ON DELETE CASCADE,
+    program     TEXT NOT NULL,
+    catalog_id  TEXT NOT NULL DEFAULT '',
+    value       TEXT NOT NULL,
+    PRIMARY KEY (image_id, program, catalog_id)
+) WITHOUT ROWID;
+-- the user's choice per foreign label value (schema 24): `native` normalized (`foreign_label_map::saved_key`)
+CREATE TABLE IF NOT EXISTS foreign_label_map (
+    program     TEXT NOT NULL,
+    native      TEXT NOT NULL,
+    target      INTEGER NOT NULL,        -- graineo label 0–5
+    PRIMARY KEY (program, native)
+) WITHOUT ROWID;
 -- files moved by "Move to …" in jobs (`crate::move_job`): the Lightroom import keeps their folder
 CREATE TABLE IF NOT EXISTS moved_files (
     file     INTEGER PRIMARY KEY REFERENCES file(id) ON DELETE CASCADE,
@@ -480,6 +526,37 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_vocab USING fts5vocab(search_word, 'ro
 pub struct Db {
     pub conn: Connection,
     pub path: PathBuf,
+}
+
+/// Which photos the counts of collections and keywords include ([`Db::collections_shown`], [`Db::keywords_shown`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// every present photo
+    All,
+    /// without the photos of the Photos library (folders of root folders with origin [`crate::apple_photos::ORIGIN`]):
+    /// the library hides them while "connect the Photos library" is off
+    WithoutApplePhotos,
+}
+
+impl Shown {
+    /// The library's choice: without the Photos library's photos unless they are shown (`applePhotos` on).
+    pub fn apple_photos(on: bool) -> Self {
+        if on {
+            Shown::All
+        } else {
+            Shown::WithoutApplePhotos
+        }
+    }
+
+    /// SQL selecting the IDs of the hidden folders (few rows: the folders of the Photos library's root, so the
+    /// `NOT IN` set is built once per query and stays cheap for 100 000 photos).
+    pub(crate) fn hidden_folders_sql(self) -> String {
+        match self {
+            Shown::All => "SELECT NULL WHERE 0".to_string(),
+            // the origin is a constant without quotes, so it can stand in the SQL text
+            Shown::WithoutApplePhotos => format!("SELECT o.id FROM folder o JOIN root_folder r ON r.id = o.root WHERE r.origin = '{}'", crate::apple_photos::ORIGIN),
+        }
+    }
 }
 
 /// One row of the grid (everything grid and filters need; ~44,000 of them in memory).
@@ -1225,13 +1302,25 @@ impl Db {
         rows.collect()
     }
 
+    /// All collections; their counts include every present photo (also those of the Photos library).
     pub fn collections(&self) -> Result<Vec<Collection>> {
-        let mut st = self.conn.prepare(
-            "SELECT s.id, s.name, s.parent, s.kind, (SELECT count(*) FROM collection_image sb JOIN image b ON b.id = sb.image JOIN file d ON d.id = b.file WHERE sb.collection = s.id AND d.status <> 4), s.search, s.translatable,
-                    coalesce(s.rules, '') LIKE '%finddupes2%', o.position, coalesce(s.rules, '') = ?1
+        self.collections_shown(Shown::All)
+    }
+
+    /// All collections; their counts only include the photos `shown` lets through (the library hides the Photos
+    /// library's photos while it is switched off, issue #47).
+    pub fn collections_shown(&self, shown: Shown) -> Result<Vec<Collection>> {
+        let sql = format!(
+            "WITH hidden(folder) AS ({hidden})
+             SELECT s.id, s.name, s.parent, s.kind,
+                    (SELECT count(*) FROM collection_image sb JOIN image b ON b.id = sb.image JOIN file d ON d.id = b.file
+                     WHERE sb.collection = s.id AND d.status <> 4 AND d.folder NOT IN hidden),
+                    s.search, s.translatable, coalesce(s.rules, '') LIKE '%finddupes2%', o.position, coalesce(s.rules, '') = ?1
              FROM collection s LEFT JOIN collection_order o ON o.collection = s.id AND o.parent IS s.parent
              ORDER BY s.name COLLATE NOCASE",
-        )?;
+            hidden = shown.hidden_folders_sql()
+        );
+        let mut st = self.conn.prepare(&sql)?;
         let rows = st.query_map([crate::apple_photos::COLLECTION_MARKER], |r| {
             Ok(Collection {
                 id: r.get(0)?,
@@ -1249,13 +1338,23 @@ impl Db {
         rows.collect()
     }
 
+    /// All keywords; their counts include every present photo (also those of the Photos library).
     pub fn keywords(&self) -> Result<Vec<Keyword>> {
+        self.keywords_shown(Shown::All)
+    }
+
+    /// All keywords; their counts only include the photos `shown` lets through (issue #47).
+    pub fn keywords_shown(&self, shown: Shown) -> Result<Vec<Keyword>> {
         // count per keyword: images whose file is not marked missing (status 4). Counted here in one pass over the
         // assignments (~60 ms for 340 000) instead of a correlated subquery per keyword (two lookups per assignment,
         // ~0.3 s for 11 000 keywords)
         let mut live: HashSet<i64> = HashSet::new();
         {
-            let mut st = self.conn.prepare("SELECT b.id FROM image b JOIN file d ON d.id = b.file WHERE d.status <> 4")?;
+            let sql = format!(
+                "WITH hidden(folder) AS ({}) SELECT b.id FROM image b JOIN file d ON d.id = b.file WHERE d.status <> 4 AND d.folder NOT IN hidden",
+                shown.hidden_folders_sql()
+            );
+            let mut st = self.conn.prepare(&sql)?;
             for id in st.query_map([], |r| r.get::<_, i64>(0))? {
                 live.insert(id?);
             }

@@ -13,8 +13,16 @@ pub fn an() -> bool {
     library::settings::value("applePhotos").as_bool().unwrap_or(false)
 }
 
+/// Which photos the counts read from the database include (collections, keywords): without the Photos library's
+/// photos while it is switched off, like the rows of the library (`library_load`, issue #47).
+pub fn shown() -> library::db::Shown {
+    library::db::Shown::apple_photos(an())
+}
+
 pub fn set(an: bool) {
     library::settings::set("applePhotos", serde_json::json!(an));
+    // the library shows or hides the Photos library's photos at once (issue #47, `library_load`)
+    request_reload();
     if an {
         CHECK.lock().unwrap().state_key = None; // sync right away
     }
@@ -45,6 +53,11 @@ pub fn message() -> String {
 
 pub fn running() -> bool {
     RUNNING.load(Ordering::Relaxed)
+}
+
+/// The library re-reads itself (the Photos library was shown, hidden or removed).
+pub fn request_reload() {
+    RELOAD.store(true, Ordering::Relaxed);
 }
 
 /// `true` once after a sync (then re-read the library).

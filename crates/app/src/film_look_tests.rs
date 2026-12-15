@@ -30,6 +30,7 @@ fn draw(state: &mut State, group: &Group) -> (usize, egui::FullOutput) {
                 group_ui(
                     ui,
                     state,
+                    LookView::Large,
                     group,
                     "look:film:SYNTHETIC-87",
                     &Settings::default(),
@@ -139,14 +140,14 @@ fn sigma_black_and_white_offers_the_colour_modes() {
     let mono = Settings { monochrome: true, ..Settings::default() };
     let groups = look_groups(&mono, None, "Standard", &modes);
     let keys: Vec<_> = groups[0].entries.iter().map(|e| e.key.as_str()).collect();
-    assert_eq!(keys, [SIGMA_MONO_KEY, "sigma:", "sigma:Neutral", "sigma:Vivid", "sigma:Linear"]);
+    assert_eq!(keys, [SIGMA_MONO_KEY, "sigma:", "sigma:Neutral", "sigma:Vivid", "sigma:Linear", FOVEON_2003_KEY]);
     assert!(matches!(groups[0].entries[0].choice, Choice::SigmaMono));
-    assert!(groups[0].entries[1..].iter().all(|e| matches!(e.choice, Choice::Sigma(_))));
+    assert!(groups[0].entries[1..5].iter().all(|e| matches!(e.choice, Choice::Sigma(_))));
     assert_eq!(look_card(&mono, None, "Standard").0, SIGMA_MONO_KEY, "black and white is the selected tile");
-    // in colour: only the colour modes, as before
+    // in colour: the colour modes and the look "Foveon 2003"
     let colour = look_groups(&Settings::default(), None, "Standard", &modes);
     let keys: Vec<_> = colour[0].entries.iter().map(|e| e.key.as_str()).collect();
-    assert_eq!(keys, ["sigma:", "sigma:Neutral", "sigma:Vivid", "sigma:Linear"]);
+    assert_eq!(keys, ["sigma:", "sigma:Neutral", "sigma:Vivid", "sigma:Linear", FOVEON_2003_KEY]);
     assert_eq!(look_card(&Settings::default(), None, "Standard").0, "sigma:");
 }
 /// "Linear (Szene)": RAW look and Sigma mode set their start values (no noise reduction or sharpening); the white
@@ -276,6 +277,7 @@ fn pack_header_click_toggles_without_jumping() {
                 let result = group_ui(
                     ui,
                     &mut state,
+                    LookView::Large,
                     &group,
                     "",
                     &Settings::default(),
@@ -419,7 +421,7 @@ fn look_header_has_fixed_height() {
             },
             |ui| {
                 let presentation = (String::new(), title.to_string(), "Schwarzweiß · Ilford Multigrade IV RC".to_string());
-                look_header(ui, &presentation, None, &HashMap::new(), false, Ok(()));
+                look_header(ui, &presentation, None, &HashMap::new(), false, true);
                 y = ui.cursor().top();
             },
         );
@@ -430,4 +432,95 @@ fn look_header_has_fixed_height() {
     assert_eq!(short, long);
     // two name rows, subline and spacing: clearly more than the 24 pt of the buttons
     assert!(short > 40., "{short}");
+}
+
+#[test]
+fn look_header_text_stays_clear_of_compare_at_test_widths() {
+    for width in [200.0, 300.0] {
+        let ctx = egui::Context::default();
+        let mut left = 0.0;
+        let mut right = 0.0;
+        let output = crate::ui_test::run(&ctx, egui::RawInput::default(), |ui| {
+            ui.set_width(width);
+            left = ui.cursor().left();
+            right = left + ui.available_width();
+            let presentation = (String::new(), "A very long film look name with several words".into(), "Colour · standard paper".into());
+            look_header(ui, &presentation, Some("Not available"), &HashMap::new(), false, true);
+        });
+        let text: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.pos.x > left + 60.0 => Some(t),
+            _ => None,
+        }).collect();
+        assert!(!text.is_empty());
+        for t in text {
+            assert!(t.pos.x + t.galley.size().x <= right - lr::DRAWN_ICON_BUTTON.x - 7.0, "text overlaps compare at {width} pt");
+        }
+    }
+}
+
+#[test]
+fn look_view_setting_round_trip_and_default() {
+    assert_eq!(LookView::from_value(&serde_json::Value::Null), DEFAULT_LOOK_VIEW);
+    assert_eq!(LookView::from_value(&serde_json::json!("unknown")), DEFAULT_LOOK_VIEW);
+    assert_eq!(LookView::from_value(&serde_json::json!("roll")), LookView::List);
+    for view in LookView::ALL {
+        library::settings::set_checked("lookView", serde_json::json!(view.key())).unwrap();
+        assert_eq!(LookView::from_value(&library::settings::value("lookView")), view);
+    }
+}
+
+#[test]
+fn compact_columns_fit_both_panel_widths() {
+    assert_eq!(compact_columns(200.0), 2);
+    assert_eq!(compact_columns(300.0), 4);
+    for width in [140.0, 200.0, 230.0, 300.0] {
+        let cols = compact_columns(width);
+        assert!((width - 6.0 * (cols - 1) as f32) / cols as f32 >= 64.0);
+    }
+}
+
+#[test]
+fn list_does_not_request_previews() {
+    for view in [LookView::List] {
+        assert!(!view.previews());
+        for width in [200.0, 300.0] {
+            let ctx = egui::Context::default();
+            let mut state = State::default();
+            let group = group();
+            state.search = "Look 087".into();
+            let mut requested = Vec::new();
+            crate::ui_test::run(&ctx, egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 400.0))), ..Default::default() }, |ui| {
+                let action = group_ui(ui, &mut state, view, &group, "", &Settings::default(), &HashMap::new(), &HashSet::new(), &mut requested, &|_| None);
+                assert!(action.hover.is_none());
+            });
+            assert!(requested.is_empty());
+        }
+    }
+}
+/// "Foveon 2003": offered on every Sigma photo; it sets the variant in the camera's colour mode, a colour mode or black
+/// and white takes the standard development back; the card and the stored settings name it. (`look_card` of a RAW photo
+/// answers from its own facts before it looks at the variant, so a variant that came along by pasting is never shown.)
+#[test]
+fn foveon_2003_look() {
+    use develop::RenderVariant;
+    let modes = vec!["Neutral".to_string(), "Vivid".to_string()];
+    let keys = |classic| look_groups_for(&Settings::default(), None, "Standard", &modes, classic)[0].entries.iter().map(|e| e.key.clone()).collect::<Vec<_>>();
+    for classic in [false, true] {
+        assert_eq!(keys(classic).last().map(String::as_str), Some(FOVEON_2003_KEY));
+    }
+    let vivid = Settings { color_mode: Some("Vivid".into()), monochrome: true, profile_amount: 0.4, ..Settings::default() };
+    let s = Choice::Foveon2003 { classic: false }.apply(&vivid);
+    assert_eq!(s.variant, RenderVariant::Foveon2003);
+    assert!(s.color_mode.is_none() && !s.monochrome && !s.film.active);
+    assert_eq!(s.profile_amount, Settings::default().profile_amount, "a new look starts at full intensity");
+    assert_eq!(look_card(&s, None, "Standard").0, FOVEON_2003_KEY);
+    assert_eq!(look_card(&s, None, "Standard").2, crate::tr("Foveon · Look"));
+    for back in [Choice::Sigma("Neutral".into()), Choice::Sigma(String::new()), Choice::SigmaMono] {
+        assert_eq!(back.apply(&s).variant, RenderVariant::Standard);
+    }
+    // the tooltip names what it changes, one line, and differs between the older cameras and Merrill/Quattro
+    let tip = |classic| look_groups_for(&Settings::default(), None, "Standard", &modes, classic)[0].entries.last().and_then(entry_tip).unwrap();
+    assert!(!tip(true).contains('\n') && !tip(false).contains('\n') && tip(true) != tip(false));
+    let first = &look_groups_for(&Settings::default(), None, "Standard", &modes, false)[0].entries[0];
+    assert!(entry_tip(first).is_none());
 }

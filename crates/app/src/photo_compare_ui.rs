@@ -1560,7 +1560,10 @@ impl App {
         let shown: Vec<i64> = if single_ref { c.reference.into_iter().chain(c.candidate()).collect() } else { c.fields.clone() };
         let n = if single_ref { 1 } else { shown.len().max(1) };
         if shown.is_empty() {
-            ui.painter().text(area.center(), egui::Align2::CENTER_CENTER, crate::tr("Im Filmstreifen Fotos mit ⌘-Klick auswählen"), egui::FontId::proportional(13.0), lr::TEXT_DIM());
+            ui.painter().text(area.center(), egui::Align2::CENTER_CENTER, crate::tr("Keine Fotos gewählt"), egui::FontId::proportional(13.0), lr::TEXT_DIM());
+            // the way to pick photos stays reachable as a tooltip
+            let hover = ui.interact(area, ui.id().with("compare-empty"), egui::Sense::hover());
+            lr::hover_tip(ui, &hover, crate::tr("Im Filmstreifen Fotos mit ⌘-Klick auswählen"));
             return;
         }
         if tournament {

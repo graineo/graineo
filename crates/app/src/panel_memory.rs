@@ -10,8 +10,7 @@
 //! mouse button is held, on a background thread so the UI never waits for the file. Up to 1.9.2 `left` was one bool
 //! for all views; it is read as the start value of the grid and the photo view.
 //!
-//! Not remembered: the panels hidden by the full preview (F) and the automatic collapse of a narrow window; both
-//! are temporary states, the file keeps the user's own choice. Unit tests build apps in parallel with one shared
+//! The panels hidden by the full preview (F) are not remembered; the file keeps the user's own choice. Unit tests build apps in parallel with one shared
 //! settings file, so the memory is off in tests (the panels start open there, as before).
 
 use serde_json::{json, Value};
@@ -95,20 +94,32 @@ fn save(v: Value) {
 }
 
 impl crate::App {
+    pub(crate) fn panel_snapshot(&self) -> LeftPanel {
+        LeftPanel { grid: self.placement.view(crate::tool_placement::View::Library).left_open(), photo: self.placement.view(crate::tool_placement::View::Develop).left_open(), darkroom: self.darkroom_left_open }
+    }
+
     /// At startup: open or close the side panels as at the end of the last session (before the test hooks).
     pub(crate) fn restore_panels(&mut self) {
         if cfg!(test) {
             return;
         }
-        let p = merged((self.left, self.show_right), &library::settings::value(KEY));
-        (self.left, self.show_right) = p;
-        self.panels_saved = Some(p);
+        let p = merged((self.panel_snapshot(), self.show_right), &library::settings::value(KEY));
+        self.darkroom_left_open = p.0.darkroom;
+        self.show_right = p.1;
+        let saved_placement = library::settings::value(crate::tool_placement::KEY);
+        self.placement = crate::tool_placement::Placement::from_json(&saved_placement, &library::settings::value(KEY), &library::settings::value(crate::ui_memory::KEY));
+        if saved_placement.is_null() || saved_placement.get("v").and_then(serde_json::Value::as_u64) == Some(1) {
+            crate::ui_memory::save(crate::tool_placement::KEY, self.placement.to_json());
+        }
+        self.placement_saved = Some(self.placement.clone());
+        self.panels_saved = Some((self.panel_snapshot(), self.show_right));
     }
 
-    /// The narrow window closed a panel by itself: not a choice of the user, so it is not written.
+    /// A test hook changed panels temporarily; keep those changes out of settings.
     pub(crate) fn panels_changed_by_the_app(&mut self) {
         if self.panels_saved.is_some() {
-            self.panels_saved = Some((self.left, self.show_right));
+            self.panels_saved = Some((self.panel_snapshot(), self.show_right));
+            self.placement_saved = Some(self.placement.clone());
         }
     }
 
@@ -120,13 +131,21 @@ impl crate::App {
 
     /// Is the left panel open in the view shown now?
     pub(crate) fn left_open(&self) -> bool {
-        self.left.open(self.left_view())
+        self.placement.view(self.placement_view()).left_open()
     }
 
     /// Open or close the left panel of the view shown now (the other view keeps its own state).
     pub(crate) fn set_left_open(&mut self, open: bool) {
-        let view = self.left_view();
-        self.left.set(view, open);
+        if open && !self.left_open() && !self.request_panel_space(crate::panel_width::Panel::Left) { return; }
+        let view = self.placement_view();
+        self.placement.view_mut(view).set_left_open(open);
+    }
+
+    /// Open or close the right panel, checking space only when it is opened.
+    pub(crate) fn set_right_open(&mut self, open: bool) {
+        let panel = crate::panel_width::Panel::Right;
+        if open && !self.show_right && !self.request_panel_space(panel) { return; }
+        self.show_right = open;
     }
 
     /// Before the left panel is drawn: when the view changed since the last frame (double click into a photo, Esc/G
@@ -155,14 +174,14 @@ impl crate::App {
         }
         if self.right_held_empty && (self.show_right || !empty) {
             // opened by the user, or photos arrived
-            self.show_right = true;
+            self.set_right_open(true);
             self.right_held_empty = false;
         }
     }
 
     /// Once per frame: write the panels when they changed (not during the full preview, not while the mouse is down).
     pub(crate) fn remember_panels(&mut self, ctx: &eframe::egui::Context) {
-        let p = (self.left, self.show_right || self.right_held_empty);
+        let p = (self.panel_snapshot(), self.show_right || self.right_held_empty);
         if self.panels_saved.is_none() || self.panels_saved == Some(p) || self.preview_full.is_some() || ctx.input(|i| i.pointer.any_down()) {
             return;
         }

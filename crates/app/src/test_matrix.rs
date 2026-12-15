@@ -77,7 +77,7 @@ impl App {
         if st.phase == Phase::Start {
             self.lib.set_active(self.entries[0].image);
             self.to_single_image();
-            self.tool_tab = crate::workspace::ToolTab::Edit;
+            self.set_current_tool(crate::workspace::ToolTab::Edit);
             self.show_right = true;
             st.phase = Phase::Slow;
             st.target = 0;

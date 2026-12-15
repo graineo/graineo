@@ -62,6 +62,57 @@ def is_german(t):
     if t.startswith(('http', '/', '~', '.')): return False
     return True
 def placeholders_only(t): return re.fullmatch(r'(\{[a-z0-9_:.]*\}|[\s·–—,.:;()/%|+\-×]|\d)*', t) is not None
+# Zero-based arguments translated by the UI building blocks. Arrays contain translation keys.
+TRANSLATING_CALLS = {
+    'summary_row': (1,), 'token': (1,), 'segmented_locked': (2, 3),
+    'card_row': (1,), 'folder_field': (2, 3),
+    'notice_bar': (4,), 'CardHead::new': (1,),
+    'ChoiceTile::new': (1, 2), 'ReceiptCol::new': (0,),
+    # These accept already translated values or structured items; their constructors are handled above.
+    'path_preview': (), 'group_card': (), 'side_value': (), 'choice_tiles': (), 'receipt': (),
+}
+CALL = re.compile(r'(?<![\w])(?:lr::)?(' + '|'.join(re.escape(n) for n in TRANSLATING_CALLS) + r')\s*\(')
+TOKEN = re.compile(LEX + r'|[()\[\]{},]', re.S)
+
+def helper_keys(s, spans):
+    # Walk tokens instead of splitting on commas in expressions, arrays, strings or closures.
+    lexical = [m.span() for m in lex.finditer(s)]
+    for call in CALL.finditer(s):
+        if any(a <= call.start() < b for a, b in spans) or any(a <= call.start() < b for a, b in lexical): continue
+        depth, arg, start = 0, 0, call.end()
+        for tok in TOKEN.finditer(s, start):
+            c = tok.group()
+            if len(c) != 1: continue
+            if c in '([{': depth += 1
+            elif c in ')]}':
+                if depth == 0:
+                    end = tok.start()
+                    if arg in TRANSLATING_CALLS[call.group(1)]:
+                        yield from literal_args(s[start:end])
+                    if call.group(1) == 'ChoiceTile::new':
+                        chain = s[tok.end():].split('\n', 1)[0]
+                        for method in re.finditer(r'\.(?:tip|locked)\s*\(\s*(?:Some\s*\(\s*)?("(?:\\.|[^"\\])*")', chain):
+                            yield from literal_args(method.group(1))
+                    break
+                depth -= 1
+            elif c == ',' and depth == 0:
+                if arg in TRANSLATING_CALLS[call.group(1)]:
+                    yield from literal_args(s[start:tok.start()])
+                arg += 1
+                start = tok.end()
+
+def literal_args(arg):
+    arg = arg.strip()
+    # Direct literals and literals in literal arrays; do not extract IDs or nested expressions.
+    if arg.startswith('&[') or arg.startswith('['):
+        for match in lex.finditer(arg):
+            if match.group('s') is not None: yield entesc(match.group('s'))
+            elif match.group('raw') is not None: yield match.group('raw')
+    else:
+        match = lex.fullmatch(arg)
+        if match and match.group('s') is not None: yield entesc(match.group('s'))
+        elif match and match.group('raw') is not None: yield match.group('raw')
+
 HELPER_FILES = {'help.rs', 'shortcuts.rs', 'extension_texts.rs'}
 def source_keys():
     keys = {}
@@ -69,6 +120,8 @@ def source_keys():
         rel = p.relative_to(src if src in p.parents else engine_src).as_posix()
         if rel.startswith('i18n/') or p.name in ('ui_test.rs', 'prefs_i18n.rs'): continue
         s = p.read_text(); ts = tests(s)
+        for t in helper_keys(s, ts):
+            if re.search(r'[A-Za-zÄÖÜäöüß]', t) and not placeholders_only(t): keys.setdefault(t, rel)
         for m in lex.finditer(s):
             if not (m.group('s') is not None or m.group('raw') is not None): continue
             if any(x <= m.start() < y for x, y in ts): continue

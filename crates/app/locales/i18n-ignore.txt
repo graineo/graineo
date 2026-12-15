@@ -57,9 +57,16 @@ perf_measure.rs:Falschfarben gesamt
 perf_measure.rs:Falschfarben
 prefs_search.rs:Größe der Oberfläche
 prefs_search.rs:zoom skalierung scale scaling schriftgröße font size groß klein bigger smaller
+prefs_search.rs:import kamera kameras camera cameras kameranamen camera names ordner folder ordnername folder name gruppe group sensor foveon bayer x-trans muster pattern
 prefs_search.rs:lüfter lüftung leise laut fan quiet noise akku battery strom energie sparsam power performance leistung
 prefs_search.rs:trash löschen delete nas netzwerk network smb
 prefs.rs:modell model stufe stage clip siglip semantisch semantic bedeutung meaning ki ai 
 prefs_search.rs:kamera kameras camera cameras standard standards default defaults startwerte start values vorgabe vorgaben preset presets objektiv lens rauschen noise schärfen sharpen profil profile
 grading_ui.rs:Blaugrün/Orange
 grading_ui.rs:Kühl entsättigt
+film_look.rs:schwarzweiß
+look_roll.rs:porträt
+look_roll.rs:natürlich
+widget_gallery.rs:Fotos / 2026 / 2026-12-14
+widget_gallery.rs:Sammlung „Reise“
+widget_gallery.rs:© A. Muster · 3 Stichwörter

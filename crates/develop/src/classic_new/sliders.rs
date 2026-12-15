@@ -12,15 +12,16 @@ use x3f::X3fFile;
 use crate::{Calibration, Linear};
 
 /// Linear image of the chain on `path` with slider steps `nr` (luminance, colour; −1 … 4, 2 =
-/// middle), converted with the preparation's calibration `cal` for a `w × h` active area. `None`
-/// where the chain or the conversion is not available.
-pub fn linear(path: &Path, cal: &Calibration, w: usize, h: usize, nr: (i8, i8)) -> Option<Linear> {
+/// middle), converted with the preparation's calibration `cal` for a `w × h` active area, in the form of `variant` of the
+/// development (the chain steps the look "Foveon 2003" changes must stay there with the sliders away from the middle).
+/// `None` where the chain or the conversion is not available.
+pub fn linear(path: &Path, cal: &Calibration, w: usize, h: usize, nr: (i8, i8), variant: crate::RenderVariant) -> Option<Linear> {
     let (luma, chroma) = (f64::from(nr.0.clamp(-1, 4)) / 4.0, f64::from(nr.1.clamp(-1, 4)) / 4.0);
     let file = X3fFile::open(path).ok()?;
     let camf = file.camf().ok()?;
     let props = file.properties().ok()?;
     let mode = cal.camera_mode.clone();
-    let run = || super::run(&file, &camf, &props, &cal.wb_name, &mode, file.header_rotation().unwrap_or(0) as u32);
+    let run = || super::run_variant(&file, &camf, &props, &cal.wb_name, &mode, file.header_rotation().unwrap_or(0) as u32, variant);
     let (result, high_pass) = super::region::with_noise_sliders(luma, chroma, || super::detail::with_high_pass(run));
     let codes = result.ok()?;
     let [x0, y0, x1, y1] = codes.crop;

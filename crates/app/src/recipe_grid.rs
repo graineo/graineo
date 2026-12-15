@@ -7,7 +7,7 @@ use crate::{
     App,
 };
 use develop::{film::FilmSettings, Settings};
-use egui::{Color32, Pos2, Rect, Stroke, TextureHandle, Vec2};
+use egui::{Pos2, Rect, Stroke, TextureHandle, Vec2};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 
@@ -163,10 +163,7 @@ impl Previews {
 }
 impl App {
     /// Only requested by the open recipe book or the visible preset list.
-    pub(crate) fn update_recipe_previews(&mut self, ctx: &egui::Context) {
-        let Some(index) = self.current.as_ref().map(|c| c.index) else {
-            return;
-        };
+    pub(crate) fn recipe_entries(&mut self) -> Vec<Entry> {
         let mut items = Vec::new();
         for (i, p) in self
             .presets
@@ -200,6 +197,11 @@ impl App {
                 key: 0,
             });
         }
+        items
+    }
+
+    pub(crate) fn update_recipe_previews(&mut self, ctx: &egui::Context) {
+        let items = self.recipe_entries();
         self.maintain_previews(ctx, items, ContactTarget::Recipes);
     }
 
@@ -312,7 +314,8 @@ impl App {
 
 /// Equally sized image fields; names always take two lines, film names one.
 /// Card grid of the darkroom recipe book and the presets (user ones first, marked as "OWN");
-/// `show_card` selects the entries. "Film & Look" uses the plain tiles of [`lr::tile_grid`].
+/// `show_card` selects the entries; `menu` fills the context menu of an own preset. "Film & Look" uses the plain tiles
+/// of [`lr::tile_grid`].
 pub fn raster(
     ui: &mut egui::Ui,
     v: &Previews,
@@ -321,6 +324,7 @@ pub fn raster(
     target_width: f32,
     scroll: bool,
     hover: &mut Option<Source>,
+    menu: &mut dyn FnMut(&mut egui::Ui, Source),
 ) -> Option<(Source, bool)> {
     let items: Vec<_> = v.entries.iter().filter(|e| show_card(e)).collect();
     if items.is_empty() {
@@ -343,6 +347,10 @@ pub fn raster(
                 }
                 if r.clicked() || r.double_clicked() {
                     action = Some((e.source, r.double_clicked()));
+                }
+                // the user's own presets: rename, delete
+                if matches!(e.source, Source::Own(_)) {
+                    r.context_menu(|ui| menu(ui, e.source));
                 }
             }
         });
@@ -435,48 +443,6 @@ fn card(ui: &mut egui::Ui, v: &Previews, e: &Entry, selection: Option<Source>, w
             r.scroll_to_me(None);
         }
     r
-}
-
-/// Size of a card in the look strip (image and one line of text).
-pub fn line_card_size(v: &Previews, width: f32) -> (f32, f32) {
-    (width, width / v.aspect_ratio.max(0.1) + 24.0)
-}
-
-/// One row of look cards with a single-line name. `filter`: 0 all, 1 black and white, 2 colour.
-/// Returns the clicked look and the hovered one.
-pub fn line(ui: &mut egui::Ui, v: &Previews, width: f32, filter: u8, current: &FilmSettings) -> (Option<Source>, Option<(Source, FilmSettings)>) {
-    let (width, height) = line_card_size(v, width);
-    let mut chosen = None;
-    let mut hovered = None;
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        for e in v.entries.iter().filter(|e| filter == 0 || (filter == 1) == (e.group == 0)) {
-            let (rect, r) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
-            let p = ui.painter_at(rect);
-            let selected = e.film == *current;
-            p.rect_filled(rect, 0.0, crate::lr::gray(if selected { 48 } else { 25 }));
-            let image = Rect::from_min_max(rect.min + Vec2::splat(3.0), Pos2::new(rect.right() - 3.0, rect.bottom() - 22.0));
-            if let Some(t) = v.cache.get(&e.key) {
-                let size = t.size_vec2();
-                let scale = (image.width() / size.x).min(image.height() / size.y);
-                p.image(t.id(), Rect::from_center_size(image.center(), size * scale), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-            } else {
-                p.text(image.center(), egui::Align2::CENTER_CENTER, "…", lr::semibold(12.0), lr::TEXT_DIM());
-            }
-            let mut job = egui::text::LayoutJob::simple_singleline(e.name.clone(), egui::FontId::proportional(11.0), lr::TEXT());
-            job.wrap = egui::text::TextWrapping { max_width: width - 10.0, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-            let g = p.layout_job(job);
-            p.galley(Pos2::new(rect.left() + 5.0, rect.bottom() - 18.0), g, lr::TEXT());
-            p.rect_stroke(rect, 0.0, Stroke::new(if selected { 1.5 } else { 1.0 }, crate::lr::gray(if selected { 210 } else if r.hovered() { 115 } else { 46 })), egui::StrokeKind::Inside);
-            if r.hovered() {
-                hovered = Some((e.source, e.film.clone()));
-            }
-            if r.clicked() {
-                chosen = Some(e.source);
-            }
-        }
-    });
-    (chosen, hovered)
 }
 
 /// Second line of a film look: the film, own looks marked as "CUSTOM".

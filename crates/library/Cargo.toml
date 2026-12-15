@@ -21,6 +21,8 @@ sysdirs = { path = "../sysdirs" }
 photo_meta = { path = "../photo_meta" }
 # names of graineo 1.0 (German) and their translation: library migration, old files and settings
 legacy_names = { path = "../legacy_names", features = ["db"] }
+# readers of other programs' catalogs and sidecars (Capture One, DxO, Nikon, XMP), taken over by `foreign_import`
+foreign_catalog = { path = "../foreign_catalog" }
 # bundled SQLite (the one shipped with macOS is too old for rusqlite 0.41)
 rusqlite = { version = "0.41.0", features = ["bundled", "backup"] }
 serde_json = "1"
@@ -101,6 +103,7 @@ name = "heic_probe"
 required-features = ["heic"]
 
 [dev-dependencies]
+tiff = "0.11"
 fuzzkit = { path = "../fuzzkit" }
 # the TOPIQ shader (aesthetic/topiq_gpu.wgsl) is checked to translate for Metal, D3D12 (HLSL) and Vulkan (SPIR-V)
 naga = { version = "31", features = ["wgsl-in", "hlsl-out", "spv-out", "msl-out"] }

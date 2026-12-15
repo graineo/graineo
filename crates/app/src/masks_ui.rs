@@ -396,9 +396,10 @@ fn part_settings(ui: &mut Ui, s: &mut State, part: &mut Mask, path: &std::path::
 fn color_samples(ui: &mut Ui, samples: &mut Vec<[f32; 3]>) {
     let h = 22.0;
     let w = lr::visible_width(ui);
-    let (row, _) = ui.allocate_exact_size(egui::vec2(w, h + 4.0), egui::Sense::hover());
+    let (row, row_resp) = ui.allocate_exact_size(egui::vec2(w, h + 4.0), egui::Sense::hover());
     if samples.is_empty() {
-        ui.painter().text(row.left_center() + egui::vec2(lr::TEXT_INSET, 0.0), egui::Align2::LEFT_CENTER, crate::tr("Noch keine Probe: Farbe im Bild anklicken"), egui::FontId::proportional(11.0), lr::TEXT_DIM());
+        ui.painter().text(row.left_center() + egui::vec2(lr::TEXT_INSET, 0.0), egui::Align2::LEFT_CENTER, crate::tr("Keine Probe"), egui::FontId::proportional(11.0), lr::TEXT_DIM());
+        lr::hover_tip(ui, &row_resp, crate::tr("Farbe im Bild anklicken"));
         return;
     }
     let mut remove = None;
@@ -1020,39 +1021,43 @@ fn banded(layer: Option<&Layer>, part: usize) -> bool {
 
 /// What the image does with the pointer right now (one fixed line, empty when nothing is armed).
 fn tool_line(ui: &mut Ui, s: &State, layer: Option<&Layer>) {
-    let text = if s.click && s.click_new {
-        crate::tr("Klick-Auswahl: Objekt anklicken oder Rahmen ziehen – neue Maske · Esc beendet")
+    let (text, tip) = if s.click && s.click_new {
+        (crate::tr("Klick-Auswahl"), crate::tr("Klick-Auswahl: Objekt anklicken oder Rahmen ziehen – neue Maske · Esc beendet"))
     } else if s.click && s.click_part.is_some() {
-        crate::tr("Klick-Auswahl: Objekt anklicken oder Rahmen ziehen – neuer Teil · Esc beendet")
+        (crate::tr("Klick-Auswahl"), crate::tr("Klick-Auswahl: Objekt anklicken oder Rahmen ziehen – neuer Teil · Esc beendet"))
     } else if s.click {
-        crate::tr("Klick-Auswahl: Klick ergänzt, ⌥-Klick nimmt heraus, Ziehen setzt den Rahmen")
+        (crate::tr("Klick-Auswahl"), crate::tr("Klick-Auswahl: Klick ergänzt, ⌥-Klick nimmt heraus, Ziehen setzt den Rahmen"))
     } else if s.draw {
-        crate::tr("Im Bild zeichnen: Pinsel malt, Verlauf und Ellipse ziehen · Esc beendet")
+        (crate::tr("Im Bild zeichnen"), crate::tr("Im Bild zeichnen: Pinsel malt, Verlauf und Ellipse ziehen · Esc beendet"))
     } else if s.armed && s.tool == PartTool::Pipette && s.pick.is_some() {
-        crate::tr("Pipette: Bild wird für die Probe entwickelt …")
+        (crate::tr("Pipette: Bild wird für die Probe entwickelt …"), "")
     } else if s.armed && s.tool == PartTool::Pipette {
-        crate::tr("Pipette: Farbe anklicken · ⇧ dazu · ⌥ weg")
+        (crate::tr("Pipette"), crate::tr("Pipette: Farbe anklicken · ⇧ dazu · ⌥ weg"))
     } else if s.armed && s.tool == PartTool::Brush {
-        crate::tr("Pinsel malt · ⌥ radiert · ⇧-Klick Linie")
+        (crate::tr("Pinsel"), crate::tr("Pinsel malt · ⌥ radiert · ⇧-Klick Linie"))
     } else if s.armed && s.tool == PartTool::Segments && banded(layer, s.part) {
-        crate::tr("Tiefe: Klick wählt die Tiefe dort · Esc beendet")
+        (crate::tr("Tiefe"), crate::tr("Tiefe: Klick wählt die Tiefe dort · Esc beendet"))
     } else if s.armed && s.tool == PartTool::Segments {
-        crate::tr("Tiefe: Klick nimmt ein Segment dazu oder weg · Esc beendet")
+        (crate::tr("Tiefe"), crate::tr("Tiefe: Klick nimmt ein Segment dazu oder weg · Esc beendet"))
     } else if s.armed && s.tool == PartTool::Shape && s.fresh {
-        crate::tr("Im Bild ziehen, um die Form zu setzen · Esc beendet")
+        (crate::tr("Form"), crate::tr("Im Bild ziehen, um die Form zu setzen · Esc beendet"))
     } else if s.armed && s.tool == PartTool::Shape {
-        crate::tr("Griffe im Bild ziehen · Esc beendet")
+        (crate::tr("Form"), crate::tr("Griffe im Bild ziehen · Esc beendet"))
     } else if s.tool == PartTool::Brush || s.tool == PartTool::Shape || s.tool == PartTool::Pipette || s.tool == PartTool::Segments {
-        crate::tr("Teil anklicken, um im Bild zu zeichnen")
+        (crate::tr("Teil anklicken, um im Bild zu zeichnen"), "")
     } else {
-        ""
+        ("", "")
     };
     // one line (18 pt); a text longer than the tray wraps instead of being cut off (it says what the pointer does)
     let w = lr::visible_width(ui);
     let font = egui::FontId::proportional(10.5);
     let galley = ui.painter().layout(text.to_string(), font, lr::BLUE_TEXT(), w - lr::TEXT_INSET - 2.0);
     let h = (galley.size().y + 4.0).max(18.0);
-    let (r, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+    // the pointer keys of the mode (Esc, modifiers) are in the tooltip, the line names the mode
+    if !tip.is_empty() {
+        lr::hover_tip(ui, &resp, tip);
+    }
     if !text.is_empty() {
         ui.painter().galley(egui::pos2(r.left() + lr::TEXT_INSET, r.center().y - galley.size().y / 2.0), galley, lr::BLUE_TEXT());
     }
@@ -1075,7 +1080,6 @@ fn failure_dialog(ui: &Ui, s: &mut State, local: &mut Option<Document>, path: &s
             if !f.cause.is_empty() {
                 dialog::text(ui, &f.cause);
             }
-            dialog::hint(ui, crate::tr("„Erneut versuchen“ startet die Berechnung noch einmal; die Maske bleibt dabei erhalten."));
         },
         dialog::Buttons { cancel: crate::tr("Schließen"), primary: Some((crate::tr("Erneut versuchen"), dialog::Style::Normal, true)), enter: dialog::Enter::Auto },
     );
@@ -1333,13 +1337,14 @@ pub fn head(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std:
         set_visibility(ui.ctx(), v);
         set_overlay_mode(ui.ctx(), mode);
     }
-    // test hook: GRAINEO_MASKS_TEST=…;show=off|auto|always (default for tests: always, as the screenshots before)
+    // test hook: GRAINEO_MASKS_TEST=…;show=off|painting|auto|always (default for tests: always, as the screenshots before)
     let test_show = egui::Id::unique("mask_overlay_test_show");
     if masks_test().is_ok() && !ui.ctx().data(|d| d.get_temp::<bool>(test_show).unwrap_or(false)) {
         ui.ctx().data_mut(|d| d.insert_temp(test_show, true));
         let v = match masks_test_opt("show").as_deref() {
             Some("off") => Visibility::Off,
             Some("auto") => Visibility::Auto,
+            Some("painting") => Visibility::Painting,
             _ => Visibility::Always,
         };
         set_visibility(ui.ctx(), v);
@@ -1356,7 +1361,7 @@ pub fn head(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std:
         let labels: Vec<String> = Visibility::ALL.iter().map(|v| crate::tr(v.label()).to_string()).collect();
         let options: Vec<(Visibility, &str)> = Visibility::ALL.iter().zip(&labels).map(|(v, l)| (*v, l.as_str())).collect();
         let r = ui.scope(|ui| lr::segmented_pad(ui, &mut v, &options, 6.0));
-        lr::tip_key(ui, &r.response, crate::tr("Überlagerung der Maske: aus, automatisch beim Formen oder immer"), "mask_overlay");
+        lr::tip_key(ui, &r.response, crate::tr("Überlagerung der Maske: aus, nur beim Malen, automatisch beim Formen oder immer"), "mask_overlay");
         if r.inner {
             set_visibility(ui.ctx(), v);
         }
@@ -1455,7 +1460,7 @@ impl crate::App {
     /// Before the tray's scroll area (after the pinned display): the masks card, pinned above the scroll area when the
     /// setting is on and it fits. `shown`: the Masks tool shows this photo's masks; `enabled`: the photo is the active
     /// one (while another of the same kind loads it stays in place, locked like the rest of the tray).
-    pub(crate) fn pinned_masks(&mut self, ui: &mut Ui, shown: bool, enabled: bool) {
+    pub(crate) fn pinned_masks(&mut self, ui: &mut Ui, side: crate::panel_zones::Side, shown: bool, enabled: bool) {
         crate::tray_pin::clear_drawn::<bool>(ui.ctx(), BLOCK);
         if !shown || !PIN.on() {
             return;
@@ -1467,7 +1472,7 @@ impl crate::App {
         }
         let path = self.entries[index].path.clone();
         let local = &mut self.entries[index].settings.local;
-        let request = crate::tray_pin::above_scroll(ui, |ui| ui.add_enabled_ui(enabled, |ui| head(ui, local, index, &path, room)).inner);
+        let request = crate::tray_pin::above_scroll(ui, side, |ui| ui.add_enabled_ui(enabled, |ui| head(ui, local, index, &path, room)).inner);
         self.start_mask_request(ui.ctx(), index, &path, request);
         crate::tray_pin::note_drawn(ui.ctx(), BLOCK, true);
     }
@@ -2018,7 +2023,9 @@ pub fn overlay(
     let shown_once = std::mem::take(&mut s.weights);
     let shaping = held == Held::Shape || s.grab.is_some() || s.start.is_some() || s.over_handle || s.hover == Some(s.selected) || shown_once;
     let now = ui.input(|i| i.time);
-    let activity = Activity { painting: acting && tool == PartTool::Brush, shaping, effect_held: held == Held::Effect, since_shaping: since_shaping(ui.ctx(), shaping, now) };
+    // drawing right now: a brush stroke, or a new shape dragged out (not a handle moved)
+    let stroking = (acting && tool == PartTool::Brush && s.stroke_part.is_some()) || (acting && tool == PartTool::Shape && s.grab.is_none() && s.start.is_some() && (s.draw || s.fresh));
+    let activity = Activity { painting: acting && tool == PartTool::Brush, stroking, shaping, effect_held: held == Held::Effect, since_shaping: since_shaping(ui.ctx(), shaping, now) };
     let choice = visibility(ui.ctx());
     let opacity = overlay_visible(choice, activity);
     if opacity > 0.0 && s.hover.is_none_or(|h| h == s.selected) {
@@ -3319,10 +3326,10 @@ fn set_overlay_mode(ctx: &Context, m: Overlay) {
     ctx.data_mut(|d| d.insert_temp(overlay_id(), m));
 }
 
-/// ⇧O: Automatisch → Immer with red → the next kinds → Aus → Automatisch.
+/// ⇧O: Automatisch → Immer with red → the next kinds → Aus → Automatisch (from "Beim Malen" also to Automatisch).
 fn next_overlay(v: Visibility, mode: Overlay) -> (Visibility, Overlay) {
     match v {
-        Visibility::Off => (Visibility::Auto, Overlay::Red),
+        Visibility::Off | Visibility::Painting => (Visibility::Auto, Overlay::Red),
         Visibility::Auto => (Visibility::Always, Overlay::Red),
         Visibility::Always => {
             let i = Overlay::ALL.iter().position(|m| *m == mode).unwrap_or(0);

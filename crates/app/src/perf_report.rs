@@ -260,7 +260,7 @@ pub fn frame(ctx: &egui::Context) {
                     dialog::hint(ui, crate::tr("Bitte währenddessen nicht mit graineo arbeiten; andere Programme verfälschen die Zeiten."));
                 }
                 Phase::Done { text } => {
-                    dialog::outcome(ui, dialog::Verdict::Green, crate::tr("Bericht gespeichert. Schick die Textdatei (und die JSON-Datei daneben) an die Entwickler, z. B. per E-Mail oder als Anhang eines GitHub-Issues."), &[]);
+                    dialog::outcome(ui, dialog::Verdict::Green, crate::tr("Bericht gespeichert."), &[]);
                     let w = ui.available_width();
                     crate::prefs::path_text(ui, &text.to_string_lossy(), w);
                     ui.add_space(4.0);
@@ -303,7 +303,7 @@ pub fn frame(ctx: &egui::Context) {
                             }
                             dialog::hint(ui, &note);
                         }
-                        _ => dialog::hint(ui, crate::tr("Wähle einen Ordner oder bis zu 10 Fotos: am besten je eines von jeder Kamera, die du nutzt (Merrill, Quattro, ältere Foveon, Fuji X-Trans, andere RAWs, JPEG/HEIC).")),
+                        _ => dialog::hint(ui, crate::tr("Ordner oder bis zu 10 Fotos")),
                     }
                     match &phase {
                         Phase::Cancelled => dialog::warning(ui, crate::tr("Messung abgebrochen, kein Bericht geschrieben.")),

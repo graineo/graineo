@@ -262,10 +262,24 @@ impl Default for FilmSettings {
     }
 }
 
+/// Is the film simulation offered at all in this build? The single source for this question. The browser version
+/// (WebAssembly) has no film for now: its computing core runs on the processor only and the first full film
+/// computation takes ~14 s (decision 15.12.2026; it returns with GPU computing in the browser). The desktop app
+/// always has it.
+pub const fn film_available() -> bool {
+    !cfg!(target_arch = "wasm32")
+}
+
 impl FilmSettings {
-    /// Is the film simulation active (switched on and a film selected)?
+    /// Is the film simulation active (switched on and a film selected)? Always `false` where [`film_available`] is
+    /// not true: such a build shows and computes the photo without film, while the stored film settings stay as
+    /// they are in the photo's data (nothing is overwritten or discarded).
     pub fn is_active(&self) -> bool {
-        self.active && !self.stock.is_empty()
+        film_available() && self.active && !self.stock.is_empty()
+    }
+    /// A film look is stored in these settings, but this build cannot show it ([`film_available`]).
+    pub fn stored_but_unavailable(&self) -> bool {
+        !film_available() && self.active && !self.stock.is_empty()
     }
 }
 

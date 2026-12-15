@@ -39,9 +39,13 @@ pub(crate) const F_NEUTRALIZE: u32 = 1024;
 pub(crate) const F_CLASSIC: u32 = 2048;
 /// the wide-gamut output (`RowOut::Wide`): extended sRGB-encoded floats, 3 per pixel ([`GpuFormat::F32`])
 pub(crate) const F_WIDE: u32 = 4096;
+/// the look "Foveon 2003" of Merrill and Quattro ([`crate::foveon_2003`]), between the colour remap and the saturation
+pub(crate) const F_FOVEON_2003: u32 = 8192;
 
 /// Number of parameter values (layout in `sigma_out_gpu.wgsl`).
-const PARAMS: usize = 105;
+const PARAMS: usize = 114;
+/// First parameter of the look "Foveon 2003" ([`crate::foveon_2003::PACKED`] values).
+const LOOK_2003: usize = 105;
 
 /// What one rendering asks of the kernel (built in [`crate::gpu_output`]).
 pub(crate) struct Plan<'a> {
@@ -70,6 +74,8 @@ pub(crate) struct Plan<'a> {
     pub tone: std::sync::Arc<Vec<u16>>,
     /// Classic output step instead of the tone table (with [`F_CLASSIC`])
     pub classic: Option<ClassicPlan<'a>>,
+    /// the look "Foveon 2003" of Merrill and Quattro (with [`F_FOVEON_2003`])
+    pub look_2003: Option<crate::foveon_2003::Look>,
 }
 
 /// Sigma's Classic output step ([`crate::classic_new::output`]) of one rendering: after the steps up to the Fill Light
@@ -140,9 +146,12 @@ impl Plan<'_> {
             }
             p[92..101].copy_from_slice(&t.space);
             p[101] = f32::from_bits(c.magnitude as u32);
-            p[102] = f32::from_bits(u32::from(c.high_pass.is_some()) | (u32::from(t.gamma.is_some()) << 1));
+            p[102] = f32::from_bits(u32::from(c.high_pass.is_some()) | (u32::from(t.gamma.is_some()) << 1) | (u32::from(t.form_2003) << 2));
             p[103] = t.gamma.map_or(1.0, |g| 1.0 / g);
             // p[104] stays 0: the shader's `rounded_mul` ORs it into products (see there)
+        }
+        if let Some(look) = &self.look_2003 {
+            p[LOOK_2003..LOOK_2003 + crate::foveon_2003::PACKED].copy_from_slice(&look.pack());
         }
         p
     }

@@ -153,12 +153,13 @@ pub fn show(ui: &mut egui::Ui, row: &Row, buttons: &[(lr::Icon, &str)]) -> Optio
     let mut clicked = None;
     let dim = row.state != State::Running;
     let top = ui.cursor().top();
+    let left = ui.cursor().left();
+    let right = left + ui.available_width();
     ui.add_space(3.0);
-    let line = ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = lr::ITEM_GAP;
-        let name_color = if dim { lr::TEXT_DIM() } else { lr::TEXT() };
+    let name_color = if dim { lr::TEXT_DIM() } else { lr::TEXT() };
+    lr::split_row_auto(ui, 20.0, |ui| {
         ui.add(egui::Label::new(egui::RichText::new(&row.name).color(name_color)).truncate());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    }, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             for (i, (icon, tip)) in buttons.iter().enumerate().rev() {
                 if lr::icon_button_sized(ui, *icon, false, tip, egui::vec2(22.0, 20.0), 13.0) {
@@ -187,7 +188,6 @@ pub fn show(ui: &mut egui::Ui, row: &Row, buttons: &[(lr::Icon, &str)]) -> Optio
                     ui.label(egui::RichText::new(r).small().color(lr::TEXT_DIM()));
                 }
             }
-        });
     });
     if let Some(f) = row.fraction {
         ui.add_space(3.0);
@@ -203,7 +203,7 @@ pub fn show(ui: &mut egui::Ui, row: &Row, buttons: &[(lr::Icon, &str)]) -> Optio
     let tip = row.tip.as_deref().map(|t| t.strip_prefix(&format!("{}: ", row.name)).unwrap_or(t));
     if let Some(t) = tip.filter(|t| !t.is_empty()) {
         // the row's reason: over the name and count (the buttons have their own tips)
-        let area = egui::Rect::from_min_max(egui::pos2(line.response.rect.left(), top), egui::pos2(line.response.rect.right() - 24.0 * buttons.len() as f32, bottom));
+        let area = egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2((right - 24.0 * buttons.len() as f32).max(left), bottom));
         let r = ui.interact(area, ui.id().with(("activity-row", &row.name, top as i32)), egui::Sense::hover());
         crate::ui_overlap::cover(ui.layer_id(), r.id);
         lr::hover_tip(ui, &r, t);
@@ -220,6 +220,28 @@ pub fn show(ui: &mut egui::Ui, row: &Row, buttons: &[(lr::Icon, &str)]) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrow_row_keeps_name_and_count_separate() {
+        for width in [200.0, 300.0] {
+            let ctx = egui::Context::default();
+            let mut out = None;
+            for _ in 0..4 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0))), ..Default::default() };
+                out = Some(crate::ui_test::run(&ctx, input, |ui| {
+                    ui.set_width(width);
+                    show(ui, &Row::new("Import").of(48, 120), &[(lr::Icon::Pause, "Pause"), (lr::Icon::X, "Cancel")]);
+                }));
+            }
+            let out = out.unwrap();
+            let text: Vec<_> = out.shapes.iter().filter_map(|s| match &s.shape { egui::Shape::Text(t) => Some(t), _ => None }).collect();
+            let name = text.iter().find(|t| t.galley.text() == "Import").unwrap();
+            let count = text.iter().find(|t| t.galley.text().contains("48 / 120")).unwrap();
+            if (name.pos.y - count.pos.y).abs() < 15.0 {
+                assert!(name.pos.x + name.galley.size().x + 4.0 <= count.pos.x);
+            }
+        }
+    }
 
     #[test]
     fn rows_from_plain_texts() {

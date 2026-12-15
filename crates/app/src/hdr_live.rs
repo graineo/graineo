@@ -319,6 +319,8 @@ mod job_tests {
     /// resolution; pixels taken once (a second job finds nothing).
     #[test]
     fn merge_pixels_job_equals_former_build() {
+        // Delivered merge pixels are process-wide and may share file IDs with a full-app test.
+        let _app_lock = crate::ui_test::app_lock();
         let dir = sysdirs::temp_dir().join(format!("graineo-hdr-live-job-{}", sysdirs::process::id()));
         sysdirs::vfs::create_dir_all(&dir).unwrap();
         let reference = dir.join("R0001.dng");
@@ -386,6 +388,7 @@ mod job_tests {
     /// A newer result of the same photo replaces what was left of an older one; discarding leaves nothing.
     #[test]
     fn delivered_pixels_follow_the_newest_result() {
+        let _app_lock = crate::ui_test::app_lock();
         let noise = raw::noise::NoiseModel { a: [0.0; 3], b: [0.0; 3] };
         let m = || Arc::new(hdr::Merged { px: vec![[0.5; 3]; 4], w: 2, h: 2, noise });
         rawdev::merged::deliver(9001, "a", Some(m()), Some(m()));

@@ -101,6 +101,11 @@ impl Backlog {
         }
     }
 
+    /// Is this preview still open work (queued, not yet made)?
+    pub fn is_open(&self, key: u64, level: u32) -> bool {
+        self.open.contains(&(key, level))
+    }
+
     /// Open work: (grid previews, offline copies).
     pub fn open(&self) -> (usize, usize) {
         (self.open.len() - self.open_heavy, self.open_heavy)

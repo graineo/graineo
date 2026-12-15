@@ -63,11 +63,10 @@ JPEG · Kamera-JPEG zu {a}	JPEG · JPEG de l'appareil pour {a}
 kein Ordner	aucun dossier
 Suchindex fertig ({a} Fotos, {b} ms)	Index de recherche prêt ({a} images, {b} ms)
 Rückgängig: Bewertung ({a} {b})	Annuler : note ({a} {b})
-Bild	image
+Bild	Image
 Importieren …	Importer…
 Fehlende Fotos	Photos manquantes
 Nicht verbunden	Non connecté
-Noch keine Ordner	Aucun dossier pour l'instant
 Ordner umbenennen …	Renommer le dossier…
 Im Finder zeigen	Afficher dans le Finder
 Suche: Wörter, kamera:, objektiv:, blende:<=4 …	Recherche : mots, camera:, objektiv:, blende:<=4…
@@ -83,7 +82,6 @@ Filter aus	Filtre désactivé
 Stichwortsatz mit 1 Stichwort sichern	Enregistrer le jeu de mots-clés avec 1 mot-clé
 Stichwortsatz mit {a} Stichwörtern sichern	Enregistrer le jeu de mots-clés avec {a} mots-clés
 Stichwort	Mot-clé
-Ein Satz setzt diese Stichwörter später mit einem Klick auf die ausgewählten Fotos.	Un jeu applique ensuite ces mots-clés aux photos sélectionnées en un clic.
 Sichern	Enregistrer
 Smart-Sammlung mit {a} sichern	Enregistrer la collection dynamique avec {a}
 Treffer	résultat
@@ -216,7 +214,6 @@ Tonkurven-Parameter je Farbmodus (S-Kurve: Skala, Start, Ende, Steilheit, Knickp
 Abgedeckte Sensorbereiche: liefern den Schwarzwert (Dunkelrauschen) je Schicht.	Zones de capteur masquées : elles fournissent le niveau de noir (bruit d'obscurité) par couche.
 Sensorbereich, der tatsächlich zum Bild gehört (links, oben, rechts, unten).	Zone du capteur appartenant réellement à l'image (gauche, haut, droite, bas).
 Liste bekannter Defektpixel aus der Werkskalibrierung (werden ersetzt).	Liste de pixels défectueux connus issue du calibrage d'usine (ils sont remplacés).
-Defekte Pixelgruppen (z. B. für das Kamera-JPEG).	Groupes de pixels défectueux (p. ex. pour le JPEG de l'appareil).
 Rauschmodell je ISO-Stufe: Parameter der Sigma-Rauschunterdrückung (Spalten = Stärken, Radien, Schwellen).	Modèle de bruit par palier ISO : paramètres de la réduction de bruit de Sigma (colonnes = intensités, rayons, seuils).
 Modell des Farbrauschens: wie stark das Rauschen je Schicht von der Helligkeit abhängt.	Modèle du bruit chromatique : dépendance du bruit à la luminosité, par couche.
 Stärke von Sigmas Farbrausch-Dämpfung (ColorDQ) je Schicht.	Intensité de l'atténuation du bruit chromatique de Sigma (ColorDQ) par couche.
@@ -232,11 +229,9 @@ Histogramm, das die Kamera für die Belichtungsanzeige berechnet hat.	Histogramm
 Aufnahmedaten, wie die Kamera sie für die Verarbeitung festhält.	Données de prise de vue telles que l'appareil les conserve pour le traitement.
 CAMF wird gelesen …	Lecture de CAMF…
 {a} Einträge – Sigmas Kalibrier- und Aufnahmedaten in dieser Datei. Karten erscheinen als Heatmap.	{a} entrées – données de calibrage et de prise de vue de Sigma dans ce fichier. Les cartes s'affichent en carte thermique.
-Suchen (z. B. SpatialGain, WB, Noise) …	Rechercher (p. ex. SpatialGain, WB, Noise)…
 Links einen Eintrag wählen.	Choisir une entrée à gauche.
 Ebene	Plan
 1 Foto exportieren	Exporter 1 image
-{a} exportieren	Exporter {a}
 Exportieren	Exporter
 nachgerüstet	ajouté après coup
 Gut für	Convient à
@@ -246,7 +241,6 @@ Dunkelkammer	Chambre noire
 Ein Foto, großes Bild	Une photo en grand
 VERGLEICHEN	COMPARER
 Vorher/Nachher oder Film A gegen Film B	Avant/après ou film A contre film B
-FILMLOOKS	LOOKS FILM
 Gespeicherte Filmlooks als Bildraster	Looks film enregistrés sous forme de grille d'images
 Nur Bild: alle Leisten ausblenden · Tab	Image seule : masquer tous les panneaux · Tab
 Miniaturen: Fotoleiste unten · F6	Miniatures : bande de photos en bas · F6
@@ -295,7 +289,6 @@ Minuten	Minutes
 Raster	Grille
 Abzug	Tirage
 SCHLIESSEN	FERMER
-EXPORTIEREN …	EXPORTER…
 EINPASSEN	AJUSTER
 Felder vergrößern · ⌘ + Mausrad oder Zusammenziehen	Agrandir les cases · ⌘ + molette ou pincement
 GRÖSSE	TAILLE
@@ -310,27 +303,11 @@ SPEICHERN …	ENREGISTRER…
 Farb-LUT	LUT couleur
 Filmrand	Bord du film
 Papierweiß	Blanc du papier
-Filmlook geladen.	Look film chargé.
 Ohne Film gibt es nichts zu speichern.	Sans film, il n'y a rien à enregistrer.
 Gelöscht: {a}	Supprimé : {a}
-Filmlook exportieren	Exporter le look film
-graineo-Filmlook	Look film graineo
-Filmlook exportiert.	Look film exporté.
 Export fehlgeschlagen: {e}	Échec de l'export : {e}
-Filmlook importieren	Importer un look film
-Die Datei ist zu groß für einen Filmlook.	Le film utilisé par ce look n'est pas disponible ici.
-Der Film dieses Filmlooks ist hier nicht vorhanden.	Le film de ce look film n'est pas disponible ici.
-Filmlook löschen?	Supprimer le look film ?
-„{name}“ wird aus den Filmlooks gelöscht. Das lässt sich nicht rückgängig machen.	« {name} » sera supprimé des looks film. Cette action est irréversible.
 Löschen	Supprimer
 Filmlooks	Looks film
-Name des Filmlooks	Nom du look film
-FILMLOOK SPEICHERN	ENREGISTRER LE LOOK FILM
-UMBENENNEN	RENOMMER
-LÖSCHEN	SUPPRIMER
-IMPORTIEREN …	IMPORTER…
-ÜBERNEHMEN	APPLIQUER
-ABBRECHEN	ANNULER
 Probestreifen	Bande d'essai
 Film mit Papier wählen	Choisir un film avec papier
 Helligkeit	Luminosité
@@ -419,7 +396,7 @@ Wie weit sich die Lichthöfe ausbreiten.	Étendue de propagation des halos.
 Die ganze Bibliothek und feste Auswahlen.	Toute la bibliothèque et les sélections fixes.
 Die Ordner auf der Platte, genau wie sie sind.	Les dossiers sur le disque, tels quels.
 Sammlungen und Sammlungssätze aus Lightroom.	Collections et ensembles de collections issus de Lightroom.
-Reihenfolge wie im importierten Katalog. Smart-Sammlungen (⚙) sind mit Namen übernommen; ihre Regeln wertet graineo noch nicht aus.	Ordre du catalogue importé. Les collections dynamiques (⚙) sont reprises par leur nom ; graineo n'évalue pas encore leurs règles.
+Reihenfolge wie im importierten Katalog. Smart-Sammlungen (⚙) kommen mit Namen und Regel; die Regel steht beim Öffnen in der Titelzeile, nicht übersetzbare Regeln sind dort vermerkt.	Ordre du catalogue importé. Les collections dynamiques (⚙) sont reprises avec leur nom et leur règle ; la règle s'affiche dans la ligne de titre à l'ouverture, les règles non convertibles y sont signalées.
 Sterne, Markierung und Farbetikett.	Ordre du catalogue importé. Les collections dynamiques (⚙) sont importées avec leur nom ; graineo n'évalue pas encore leurs règles.
 Angaben zur Datei.	Informations sur le fichier.
 Aufnahmedaten aus dem Lightroom-Katalog bzw. der Datei selbst. „Zustand“ sagt, ob die Datei gerade erreichbar ist.	Données de prise de vue issues du catalogue Lightroom ou du fichier lui-même. « État » indique si le fichier est actuellement accessible.
@@ -676,11 +653,8 @@ Einstellungen kopiert – ⌘⇧V fügt sie ein	Réglages copiés – ⌘⇧V po
 ⌘/ Tastenkürzel	⌘/ Raccourcis clavier
 Exportieren …	Exporter…
 Filter ändern nur die Schichtmischung, Tonungen nur das Color Grading – kombinierbar mit jedem Profil.	Les filtres ne modifient que le mixage des couches, les virages que l'étalonnage des couleurs – combinables avec tout profil.
-Noch keine – unten benennen und mit + speichern.	Aucun pour l'instant – nommer ci-dessous et enregistrer avec +.
 Rechtsklick: löschen	Clic droit : supprimer
 Vorgabe löschen	Supprimer le préréglage
-Neue Vorgabe …	Nouveau préréglage…
-Aktuelle Einstellungen als Vorgabe speichern (↩)	Enregistrer les réglages actuels comme préréglage (↩)
 Eigene Vorgabe	Préréglage personnalisé
 {n} Änderung(en) – ⌘Z / ⌘⇧Z	{n} modification(s) – ⌘Z / ⌘⇧Z
 {rejected} abgelehnte löschen …	Supprimer {rejected} rejetée(s)…
@@ -747,14 +721,12 @@ Perspektive senkrecht: stürzende Linien – negativ verbreitert oben (Blick nac
 Zurücksetzen	Réinitialiser
 Fertig	Terminé
 R oder ↩	R ou ↩
-Die Sensor-Ansicht gibt es für RAW-Dateien (X3F, Bayer, X-Trans) – ein fertiges Bild hat kein Sensormosaik mehr.	La vue capteur existe pour les fichiers RAW (X3F, Bayer, X-Trans) – une image finale n'a plus de mosaïque de capteur.
 Entwickeltes Bild	Image développée
 Alle drei roh als R/G/B	Les trois couches brutes en R/V/B
 Reserve bis Sättigung	Marge avant saturation
 Messfeld aufziehen	Tracer la zone de mesure
 M – Rechteck im Bild aufziehen; gemessen wird auf den Rohdaten in voller Auflösung	M – tracer un rectangle dans l'image ; mesure sur les données brutes en pleine résolution
 „Rauschen“ = Differenz waagerechter Nachbarn / √2 – unabhängig von Verläufen im Feld. Für saubere Werte eine gleichmäßige Fläche messen.	« Bruit » = différence des voisins horizontaux / √2 – indépendante des dégradés dans la zone. Pour des valeurs propres, mesurer une surface uniforme.
-Noch kein Messfeld – z. B. Himmel oder eine graue Fläche aufziehen.	Aucune zone de mesure – tracez-en une, p. ex. sur le ciel ou une surface grise.
 Sigmas Werkskalibrierung in jeder Datei: Flat-Field-Karten, Farbmatrizen, Weißabgleich-Tabellen, Rauschmodelle, Defektpixel.	Calibrage d'usine de Sigma dans chaque fichier : cartes de champ plat, matrices de couleur, tables de balance des blancs, modèles de bruit, pixels défectueux.
 CAMF-Inspektor öffnen …	Ouvrir l'inspecteur CAMF…
 Drei lineare 16-Bit-Graustufen-TIFFs (unten, Mitte, oben) in voller Auflösung – für eigene Mischungen, Analysen oder Astro-Stacking.	Trois TIFF linéaires en niveaux de gris 16 bits (bas, milieu, haut) en pleine résolution – pour vos propres mixages, analyses ou empilement astro.
@@ -781,7 +753,6 @@ Papierrand und Filmrand aus der Dunkelkammer kommen mit in die Datei; das Papier
 Beste Qualität (empfohlen)	Meilleure qualité (recommandé)
 Volle Foveon-Verarbeitung wie in der Vorschau – ≈ 1–3 s pro Foto.	Traitement Foveon complet comme dans l'aperçu – ≈ 1–3 s par image.
 Eigene, schnellere Rauschunterdrückung – minimal anders, ≈ 1 s pro Foto.	Réduction du bruit de graineo, plus rapide – légèrement différente, ≈ 1 s par image.
-Speichern in	Enregistrer dans
 – noch kein Ordner –	– pas encore de dossier –
 Welche Fotos?	Quelles images ?
 Dieses Foto	Cette image
@@ -809,11 +780,8 @@ Lokaler Weißwert	Blanc local
 Ältere lokale Helligkeit	Ancienne luminosité locale
 Verknüpfung der Teilmasken	Combinaison des sous-masques
 Weitere nicht unterstützte Maskendaten	Autres données de masque non prises en charge
-BIBLIOTHEK	BIBLIOTHÈQUE
 Bibliothek: Fotos finden und auswählen · G	Bibliothèque : trouver et sélectionner des photos · G
-ENTWICKELN	DÉVELOPPEMENT
 Entwickeln: das Foto digital entwickeln · D	Développement : développer la photo numériquement · D
-DUNKELKAMMER	CHAMBRE NOIRE
 Dunkelkammer: Film entwickeln und auf Papier abziehen · ⇧D	Chambre noire : développer le film et tirer sur papier · ⇧D
 Ordner konnten nicht gemerkt werden: {e}	Impossible de mémoriser les dossiers : {e}
 Aufnehmen hat nicht geklappt:\n{e}\n\nDie Fotos auf der Platte sind unverändert. Du kannst es später noch einmal versuchen.	L'ajout a échoué :\n{e}\n\nLes photos sur le disque sont inchangées. Vous pourrez réessayer plus tard.
@@ -826,9 +794,7 @@ Ausgeblendete wieder zeigen	Réafficher les éléments masqués
 wird aufgenommen …	ajout en cours…
 Ordner ansehen	Voir le dossier
 {n} von {N} Gruppen kopieren	Copier {n} groupes sur {N}
-Diese Gruppen überträgt „Einfügen“ (⇧⌘V) auf andere Fotos.	« Coller » (⇧⌘V) applique ces groupes à d'autres images.
 Der vollständige Profilverweis wird mitkopiert.	La référence complète du profil est également copiée.
-⌥⇧⌘C kopiert alles ohne diesen Dialog.	⌥⇧⌘C copie tout sans cette boîte de dialogue.
 antwortet nicht	ne répond pas
 wird ermittelt …	calcul en cours…
 Wird nur gelesen.	Lecture seule.
@@ -955,11 +921,9 @@ JPEG wird aktualisiert …	Mise à jour du JPEG…
 JPEG nicht aktualisiert: {m}	JPEG non mis à jour : {m}
 Bearbeiten · E	Retouche · E
 Masken: lokale Korrekturen	Masques : corrections locales
-Vorgaben & Verlauf	Préréglages et historique
 Info: Metadaten, Stichwörter, Bewertung · I	Infos : métadonnées, mots-clés, note · I
-BEARBEITEN	RETOUCHE
+BEARBEITEN	MODIFIER
 MASKEN	MASQUES
-VORGABEN & VERLAUF	PRÉRÉGLAGES ET HISTORIQUE
 S/W	N&B
 Neue virtuelle Kopie	Nouvelle copie virtuelle
 Eine virtuelle Kopie hat eigene Einstellungen (zum Beispiel einen anderen Film), die Datei bleibt dieselbe. Löschen: Kopie wählen, dann Entf.	Une copie virtuelle a ses propres réglages (par exemple un autre film), le fichier reste le même. Supprimer : choisir la copie, puis Suppr.
@@ -1044,7 +1008,6 @@ Dunkelkammer ein/aus (dort: F6 Miniaturleiste, Tab nur Bild, Esc zurück)	Affich
 Dunkelkammer: nächste Körnungs-Lupenstufe	Chambre noire : niveau suivant de la loupe de grain
 Dunkelkammer: nächste Körnungs-Lupenstufe (US-Tastatur)	Chambre noire : niveau suivant de la loupe de grain (clavier US)
 Dunkelkammer: vorherige Körnungs-Lupenstufe	Chambre noire : niveau précédent de la loupe de grain
-obere Leiste ein/aus	afficher/masquer la barre du haut
 Filmstreifen ein/aus	afficher/masquer la bande de film
 linke Leiste ein/aus	afficher/masquer la barre de gauche
 rechte Leiste ein/aus	afficher/masquer la barre de droite
@@ -1077,7 +1040,6 @@ Histogramm ziehen	Faire glisser dans l'histogramme
 Tiefen / Belichtung / Lichter verstellen	régler ombres / exposition / hautes lumières
 Leertaste	Barre d'espace
 {a} Tastenkürzel	{a} raccourcis clavier
-Einzelne Buchstaben wirken, solange kein Eingabefeld den Fokus hat. Die Liste entsteht aus derselben Tabelle wie das Menü.	Les raccourcis à une lettre fonctionnent tant qu'aucun champ de saisie n'est actif. La liste provient du même tableau que le menu.
 Bewertung nicht gespeichert: {e}	Note non enregistrée : {e}
 Begleitdatei nicht geschrieben: {e}	Impossible d'écrire le fichier annexe : {e}
 Farbetikett: Klick wechselt zur nächsten Farbe	Étiquette de couleur : un clic passe à la couleur suivante
@@ -1120,7 +1082,6 @@ Film → Papier → Abzug	Film → Papier → Tirage
 Probe · Lichtpunkte	Essai · points lumineux
 Rand & Rahmen	Bord et cadre
 Papierrand	Bord du papier
-Aktuelle Einstellungen speichern	Enregistrer les réglages actuels
 Stärke der aktiven Wiedergabe	Intensité du rendu actif
 Vorgaben	Préréglages
 Eigene	Personnels
@@ -1693,7 +1654,6 @@ Form [{a}] · {b} Werte · Typ {c} · min {d} · max {e} · Mittel {f}	Forme [{a
 Zeile {y}, Spalte {x}: {a}	Ligne {y}, colonne {x} : {a}
 … {a} weitere Werte	… {a} autres valeurs
 EIGEN	PERSO
-VORGABE LÖSCHEN	SUPPRIMER LE PRÉRÉGLAGE
 Prozess {a}	Procédé {a}
     Quelle: {a}	    Source : {a}
 Spektrale Empfindlichkeit: {a}	Sensibilité spectrale : {a}
@@ -1705,7 +1665,6 @@ Ausschnitt {mm} mm{suffix}	Cadrage {mm} mm{suffix}
 Gespeichert: {name}	Enregistré : {name}
 Lesen fehlgeschlagen: {e}	Échec de la lecture : {e}
 Importiert: {a}	Importé : {a}
-VORSCHAUEN {a}/{b}	APERÇUS {a}/{b}
 , {a} verschoben	, {a} déplacé(s)
  · Sammlung „{n}“ ({m})	 · Collection « {n} » ({m})
 {program} · Korrektur {a} EV	{program} · Correction {a} IL
@@ -2361,7 +2320,6 @@ Foto nicht in der Bibliothek	Photo absente de la bibliothèque
 Die Vorschau dieses Fotos ist nicht lesbar	L'aperçu de cette photo est illisible
 Bildvektor für dieses Foto wird berechnet …	Calcul du vecteur d'image de cette photo…
 Clipping-Warnung	Avertissement d'écrêtage
-Bibliothek war gerade belegt – der Vorgang wurde abgebrochen, der automatische Abgleich läuft später erneut	La bibliothèque était occupée – l'opération a été interrompue, la synchronisation automatique reprendra plus tard
 Nachher	Après
 Vorher | Nachher	Avant | Après
 Kamera-JPEG	JPEG de l'appareil
@@ -2457,7 +2415,6 @@ Fr	Ve
 Sa	Sa
 Nach Datum	Par date
 Ohne Datum	Sans date
-Noch keine Fotos	Pas encore de photos
  · {a} Gesichter von {p} Personen	 · {a} visages de {p} personnes
 Alle sehr wahrscheinlichen bestätigen	Confirmer toutes les correspondances très probables
 Benennen …	Nommer…
@@ -2564,7 +2521,6 @@ Um Stunden verschieben	Décaler en heures
 Ursprüngliche Zeit	Heure d'origine
 Volle Auflösung.	Pleine résolution.
 Wiederherstellen	Restaurer
-z. B. für eine andere Zeitzone	p. ex. pour un autre fuseau horaire
 Zeit nicht lesbar	Heure illisible
 Format	Format
 HDR	HDR
@@ -2904,12 +2860,10 @@ Neu erzeugen …	Régénérer…
 Vorschauen dienen nur der Anzeige, nie dem Export.	Les aperçus servent uniquement à l'affichage, jamais à l'export.
 Vorschauen neu erzeugen	Régénérer les aperçus
 Volle Auflösung	Pleine résolution
-{a} übersprungen: Original nicht erreichbar	{a} ignorée(s) : original inaccessible
 {a}: Original nicht erreichbar – Löschen geht erst, wenn der Speicherort verbunden ist	{a} : original inaccessible – la suppression ne sera possible qu'une fois l'emplacement connecté
 Änderungen an {n} Fotos warten auf Speicherort	Modifications de {n} photos en attente de l'emplacement
 Änderungen an 1 Foto warten auf Speicherort	Modifications d'1 photo en attente de l'emplacement
 Begleitdatei	Fichier annexe
-Dunkelkammer: Original nicht erreichbar	Chambre noire : original inaccessible
 Dunkelkammer: Original nicht erreichbar – geht wieder, sobald der Speicherort verbunden ist	Chambre noire : original inaccessible – de nouveau disponible dès que l'emplacement est connecté
 Eingefügt; {a} übersprungen: Original nicht erreichbar	Collé ; {a} ignorée(s) : original inaccessible
 Original nicht erreichbar	Original inaccessible
@@ -3135,7 +3089,6 @@ Standardentwicklung ↔ Aktuell (linke Seite wählbar)	Rendu par défaut ↔ Act
 Standardentwicklung | Aktuell nebeneinander	Rendu par défaut | Actuel côte à côte
 Esc beendet den Vergleich (Y)	Échap quitte la comparaison (Y)
 Vorher · Esc beendet ({k})	Avant · Échap termine ({k})
-Klick auf ein Feld übernimmt den Look · Esc beendet	Cliquer sur une case applique le look · Échap pour quitter
 Höchstens drei Looks im Vergleich – erst einen herausnehmen	Trois looks au maximum dans la comparaison – en retirer un d'abord
 Looks vergleichen	Comparer les looks
 Looks zum Vergleichen anklicken (bis zu drei) · Esc beendet	Cliquer sur les looks à comparer (jusqu'à trois) · Échap pour quitter
@@ -3217,7 +3170,6 @@ Export fertig · {a}	Export terminé · {a}
 Export fehlgeschlagen	Échec de l'export
 Export: {a} von {b} fehlgeschlagen	Export : {a} sur {b} en échec
 {c} (und {n} weitere)	{c} (et {n} autres)
-Ziel: {d}	Destination : {d}
 Die Berechnung hat zu lange gedauert. graineo zeigt die eigene Entwicklung; beim nächsten Öffnen wird es erneut versucht.	Le calcul a pris trop de temps. graineo affiche son propre développement ; une nouvelle tentative aura lieu à la prochaine ouverture.
 Beschädigt · {a} % gerettet	Endommagé · {a} % récupéré
 beschädigt – {a} % gerettet	endommagé – {a} % récupéré
@@ -3633,12 +3585,10 @@ PAPIERE	PAPIERS
 Farbe und Filter	Couleur et filtre
 ALLE PAPIERE ZEIGEN	AFFICHER TOUS LES PAPIERS
 Vergleichen: ohne Film oder Film A gegen Film B	Comparer : sans film ou film A contre film B
-Verwalten …	Gérer…
-Als Filmlook speichern	Enregistrer comme look de film
 Fertige Kombinationen aus Film, Papier und Abzug.	Combinaisons toutes faites de film, papier et tirage.
 Ein Klick auf die Zeile über dem Bild öffnet die Filmlooks; ein Klick auf einen Look wendet ihn an, die Leiste bleibt offen. „Speichern“ legt die aktuelle Kombination als neuen Look an, „Verwalten …“ benennt um, löscht oder tauscht Dateien aus.	Un clic sur la ligne au-dessus de l'image ouvre les looks de film ; un clic sur un look l'applique, la barre reste ouverte. « Enregistrer » crée un nouveau look à partir de la combinaison actuelle, « Gérer… » renomme, supprime ou échange des fichiers.
 Dein Foto wird wie ein Film entwickelt und auf Papier abgezogen:\n• **Links, Negativ** – Filmliste oder Regler\n• **Rechts, Abzug** – Papier, Helligkeit und Probestreifen, Abwedeln, Rand\n\nÜber dem Bild wählst du einen fertigen Filmlook. Unter dem Bild liegen Vergleichen, Zonen und Zoom.	Votre photo est développée comme un film et tirée sur papier :\n• **À gauche, négatif** – liste des films ou curseurs\n• **À droite, tirage** – papier, luminosité et bande d'essai, masquage, bord\n\nAu-dessus de l'image, vous choisissez un look de film tout fait. Sous l'image se trouvent Comparer, Zones et Zoom.
-Dunkelkammer ein/aus (dort: Tab nur Bild, Esc zurück)	Ouvrir/fermer la chambre noire (à l'intérieur : Tab image seule, Échap pour revenir)
+Dunkelkammer ein/aus (dort: Tab nur Bild)	Ouvrir/fermer la chambre noire (à l'intérieur : Tab image seule)
 geändert	modifié
 Änderung als neuen Filmlook speichern	Enregistrer la modification comme nouveau look de film
 {name} Kopie	{name} copie
@@ -3702,18 +3652,14 @@ Schon in der Schnellsammlung	Déjà dans la collection rapide
 {a} zur Schnellsammlung hinzugefügt	{a} ajouté à la collection rapide
 „{a}“ aus der Bibliothek entfernen?	Retirer « {a} » de la bibliothèque ?
 Die Dateien auf dem Datenträger bleiben unverändert. Aus der Bibliothek verschwinden, mit allen Unterordnern:	Les fichiers sur le disque restent inchangés. Seront retirés de la bibliothèque, avec tous les sous-dossiers :
-⌘Z holt alles zurück. Später wieder aufnehmen: Importieren … → An Ort und Stelle.	⌘Z rétablit tout. Pour le rajouter plus tard : Importer… → Sur place.
-Der Abgleich nimmt den Ordner nicht wieder auf. ⌘Z holt alles zurück; Importieren … → An Ort und Stelle nimmt ihn später wieder auf.	La synchronisation ne réintègre pas le dossier. ⌘Z rétablit tout ; Importer… → Sur place permet de le réintégrer plus tard.
 „{a}“ aus der Bibliothek entfernt	« {a} » retiré de la bibliothèque
 {a} aus der Bibliothek entfernen?	Retirer {a} de la bibliothèque ?
 Die Dateien bleiben unverändert und kommen nicht in den Papierkorb. Aus der Bibliothek verschwinden:	Les fichiers restent inchangés et ne sont pas placés dans la corbeille. Seront retirés de la bibliothèque :
-Der Abgleich nimmt die Fotos nicht wieder auf. ⌘Z holt alles zurück.	La synchronisation ne réintègre pas les photos. ⌘Z rétablit tout.
 Sammlungssatz erstellen	Créer un ensemble de collections
 Smart-Sammlung erstellen	Créer une collection intelligente
 Sammlung erstellen	Créer une collection
 Keiner (oberste Ebene)	Aucun (niveau supérieur)
 Im Sammlungssatz	Dans l'ensemble de collections
-Regel (Suche, z. B. kamera:dp2 sterne>=3)	Règle (recherche, par ex. kamera:dp2 sterne>=3)
 Ausgewählte Fotos aufnehmen ({a})	Inclure les photos sélectionnées ({a})
 Erstellen	Créer
 „{a}“ erstellt	« {a} » créé
@@ -3726,7 +3672,6 @@ Die Sammlung wird gelöscht. Die Fotos bleiben in der Bibliothek, ihre Dateien u
 „{a}“ löschen?	Supprimer « {a} » ?
 Die Person wird gelöscht; ihre Gesichter bleiben, aber ohne Namen. Die Fotos bleiben in der Bibliothek.	La personne sera supprimée ; ses visages restent, mais sans nom. Les photos restent dans la bibliothèque.
 Das Stichwort und alle darunter werden gelöscht und von den Fotos genommen. Die Fotos bleiben in der Bibliothek.	Le mot-clé et tous ses mots-clés subordonnés seront supprimés et retirés des photos. Les photos restent dans la bibliothèque.
-⌘Z holt alles zurück.	⌘Z rétablit tout.
 „{a}“ gelöscht	« {a} » supprimé
 „{a}“ verschieben	Déplacer « {a} »
 Unter das Stichwort (filtern)	Sous le mot-clé (filtrer)
@@ -3793,7 +3738,6 @@ in der Bibliothek	dans la bibliothèque
 In die Bibliothek aufnehmen	Ajouter à la bibliothèque
 Dieser Ordner ist noch nicht in der Bibliothek · {a}	Ce dossier n'est pas encore dans la bibliothèque · {a}
 NICHT IN DER BIBLIOTHEK	HORS BIBLIOTHÈQUE
-Alles, was in deinen Stammordnern liegt, ist in der Bibliothek.	Tout ce qui se trouve dans vos dossiers racines est dans la bibliothèque.
 {a} mit {b} ({c}) liegen in deinen Stammordnern, sind aber nicht in der Bibliothek.	{a} avec {b} ({c}) se trouvent dans vos dossiers racines mais pas dans la bibliothèque.
 Aufnehmen legt nur Bibliothekseinträge an. Die Fotos auf der Platte bleiben unverändert. Doppelklick auf eine Zeile zeigt den Ordner.	L'ajout ne crée que des entrées de bibliothèque. Les photos sur le disque restent inchangées. Un double-clic sur une ligne affiche le dossier.
 In die Bibliothek aufgenommen: {a}	Ajouté à la bibliothèque : {a}
@@ -3868,7 +3812,6 @@ Womit verglichen wird	Comparer avec
 Felder vergrößern (⌘ + Mausrad oder Zusammenziehen)	Agrandir les cases (⌘ + molette ou pincement)
 Filmlooks schließen	Fermer les looks film
 Filmlooks: fertige Kombinationen aus Film, Papier und Abzug	Looks film : combinaisons toutes faites de film, papier et tirage
-Als neuen Filmlook speichern	Enregistrer comme nouveau look film
 Looks vergleichen (⌘-Klick auf Kacheln)	Comparer les looks (⌘-clic sur les vignettes)
 bis {a}	jusqu’à {a}
 über {a}	plus de {a}
@@ -3895,9 +3838,6 @@ Nur abgelehnte	Rejetées uniquement
 Suchen, auch nach Feldern wie iso:200	Rechercher, y compris par champ, p. ex. iso:200
 Eigene Einstellungen, dieselbe Datei	Réglages distincts, même fichier
 Info: Metadaten, Stichwörter, Bewertung	Infos : métadonnées, mots-clés, note
-Bibliothek: Fotos finden und auswählen	Bibliothèque : trouver et sélectionner des photos
-Entwickeln: das Foto digital entwickeln	Développement : développer la photo numériquement
-Dunkelkammer: Film entwickeln und auf Papier abziehen	Chambre noire : développer le film et le tirer sur papier
 Neue virtuelle Kopie, um einen anderen Film auszuprobieren	Nouvelle copie virtuelle pour essayer un autre film
 Nur Bild: alle Leisten ausblenden	Image seule : masquer tous les panneaux
 Heiß	Chauds
@@ -4007,10 +3947,8 @@ Kein Foto nutzt dieses Profil zugewiesen. Es ist im Papierkorb wiederherstellbar
 „{a}“ liegt im Papierkorb	« {a} » est dans la corbeille
 kein gültiger Profilname	nom de profil non valide
 Suchen …	Rechercher…
-Noch keine eigenen Profile. „Objektiv hinzufügen …“ vermisst das erste.	Pas encore de profils personnalisés. « Ajouter un objectif… » permet de mesurer le premier.
 Objektive der Bibliothek	Objectifs de la bibliothèque
 Die Bibliothek enthält keine Fotos mit Kameradaten.	La bibliothèque ne contient aucune photo avec des données d'appareil.
-Wähle links ein Profil oder ein Objektiv.	Choisissez un profil ou un objectif à gauche.
 Profil für Fotos dieses Objektivs	Profil pour les photos de cet objectif
 Als Vorgabe setzen	Définir par défaut
 Vorgabe gespeichert. Gilt für alle Fotos dieses Objektivs ohne eigene Zuweisung.	Valeur par défaut enregistrée. Elle s'applique à toutes les photos de cet objectif sans attribution propre.
@@ -4127,7 +4065,6 @@ Offene Vorschläge dieser Person prüfen	Vérifier les suggestions en attente de
 Defekt	Défaut
 Hineinzoomen	Zoom avant
 Neutrale Ansicht – {a}, ohne Look	Vue neutre – {a}, sans look
-Nur zum Vergleichen – ändert die Entwicklung nicht.	Comparaison uniquement – ne modifie pas le développement.
 Standard (RCD)	Standard (RCD)
 Standard (Markesteijn 3)	Standard (Markesteijn 3)
 Demosaik-Verfahren	Méthodes de dématriçage
@@ -4305,7 +4242,6 @@ Ordner zur Bibliothek hinzufügen	Ajouter un dossier à la bibliothèque
 Es läuft schon eine Aufgabe der Bibliothek. Bitte danach den Ordner noch einmal hinzufügen.	Une tâche de la bibliothèque est déjà en cours. Ajoutez à nouveau le dossier une fois celle-ci terminée.
 In {n} Fotos eingefügt (⌘Z nimmt es zurück)	Collé dans {n} photos (⌘Z pour annuler)
 Übertragen …	Transférer…
-Zum Übertragen weitere Fotos auswählen (Haupt-Foto + Auswahl)	Sélectionnez d'autres photos pour le transfert (photo principale + sélection)
 Einstellungen von {a} auf {n} Fotos übertragen (⌘Z nimmt es zurück)	Réglages de {a} transférés à {n} photos (⌘Z pour annuler)
 {t}; {k} übersprungen (Original nicht erreichbar oder nicht entwickelbar)	{t} ; {k} ignorées (original inaccessible ou non développable)
 Einstellungen von {a} übertragen	Transférer les réglages de {a}
@@ -4493,17 +4429,11 @@ Foveon-Basis rechnen	Calcul de la base Foveon
 Manuell: zieht	Manuel : tire
 Kamera-Modell	Modèle d’appareil
 Objektiv-Modell	Modèle d’objectif
-Blendenzahl, z. B. <=2.8	Ouverture, p. ex. <=2.8
-Brennweite in mm, z. B. 20-35	Focale en mm, p. ex. 20-35
-Empfindlichkeit, z. B. >=1600	Sensibilité, p. ex. >=1600
 Belichtungszeit	Vitesse d’obturation
-Belichtungszeit, z. B. <=1/60	Vitesse, p. ex. <=1/60
-Aufnahmedatum, z. B. >2020-05	Date de prise de vue, p. ex. >2020-05
 Aufnahmejahr	Année de prise de vue
 Monat über alle Jahre, 1–12	Mois toutes années confondues, 1–12
 Tag im Monat, 1–31	Jour du mois, 1–31
 Wochentag	Jour de la semaine
-Wochentag, z. B. sa oder 6	Jour de la semaine, p. ex. sam ou 6
 Tageszeit	Moment de la journée
 Morgen, tagsüber, Abend, Nacht oder Stunden	Matin, journée, soir, nuit ou heures
 Stichwort und alle darunter	Mot-clé et tous ses sous-mots-clés
@@ -4514,7 +4444,6 @@ Teil des Ordnerpfads	Partie du chemin du dossier
 Bewertung 0–5	Note 0–5
 Farbetikett	Étiquette de couleur
 markiert, abgelehnt oder ohne	retenue, rejetée ou sans
-Dateiformat, z. B. X3F	Format de fichier, p. ex. X3F
 Teil des Dateinamens	Partie du nom de fichier
 gut, mittel oder Ausschuss	bonne, moyenne ou rebut
 Hat	Avec
@@ -4522,8 +4451,6 @@ hat Stichwörter oder Personen	avec mots-clés ou personnes
 Ohne	Sans
 ohne Stichwörter oder Personen	sans mots-clés ni personnes
 Geändert	Modifiée
-zuletzt geändert, z. B. <2d	dernière modification, p. ex. <2d
-aufgenommen in die Bibliothek, z. B. <1w	ajoutée à la bibliothèque, p. ex. <1w
 Felder	Champs
 Grundform (Kurzform) · Zweitnamen – Erklärung. Alle Namen werden verstanden; eingefügt und gespeichert wird die Grundform.	Forme de base (forme courte) · autres noms – explication. Tous les noms sont compris ; la forme de base est insérée et enregistrée.
 Wochenende	Week-end
@@ -4556,8 +4483,6 @@ Freie Wörter suchen in Dateiname, Ordner, Stichwörtern, Personen, KI-Beschreib
 Tag (11–17 Uhr)	Journée (11 h–17 h)
 Hoch	Portrait
 Quer	Paysage
-Loslassen: Fotos und Ordner kommen in die Liste	Relâchez : les photos et dossiers sont ajoutés à la liste
-Fotos oder Ordner hierher ziehen oder über die Knöpfe oben hinzufügen	Glissez des photos ou des dossiers ici ou ajoutez-les avec les boutons ci-dessus
 ⇧-Ziehen	⇧-glisser
 Aufziehrahmen von überall (auch auf einem Foto): Fotos zur Auswahl hinzufügen	Cadre de sélection depuis n’importe où (même sur une photo) : ajoute des photos à la sélection
 Belichtungskorrektur	Correction d’exposition
@@ -4628,7 +4553,6 @@ Look oder Film-Rezept für die importierten RAWs	Look ou recette de film pour le
 auch für JPEG und HEIC	aussi pour JPEG et HEIC
 Kein Etikett	Aucune étiquette
 Copyright	Copyright
-z. B. © 2026 Name	p. ex. © 2026 Nom
 Hinzugefügt wird	Sera ajouté
 nicht verfügbar	non disponible
 Keine neuen Looks	Aucun nouveau look
@@ -4639,8 +4563,6 @@ Wird hinzugefügt …	Ajout en cours…
 Looks ansehen	Voir les looks
 {a} hinzugefügt	{a} ajouté(s)
 Inhalt von „{a}“ · {b}	Contenu de « {a} » · {b}
-Klicke auf einen Ordner, um seine Fotos zu sehen.	Cliquez sur un dossier pour voir ses photos.
-Keine Ordner mit Fotos.	Aucun dossier avec des photos.
 schon in der Bibliothek	déjà dans la bibliothèque
 liegt in einem Ordner der Bibliothek	se trouve dans un dossier de la bibliothèque
 als neuer Stammordner:	comme nouveau dossier racine :
@@ -4775,7 +4697,6 @@ Rauschminderung (Grafikkarte)	réduction du bruit (carte graphique)
 Rauschminderung (Prozessor)	réduction du bruit (processeur)
 Vorschau erzeugen	création de l’aperçu
 Ordner verschieben · {a} von {b}	Déplacement du dossier · {a} sur {b}
-Doppelklick auf eine Zeile zeigt den Ordner.	Double-cliquez sur une ligne pour afficher le dossier.
 seit {n} s	depuis {n} s
 Film berechnen	Calcul du film
 Bild entwickeln	Développement de l’image
@@ -4894,7 +4815,6 @@ Bibliothek wiederherstellen	Restaurer la bibliothèque
 Nicht wiederhergestellt, die Bibliothek ist unverändert: {e}	Non restaurée, la bibliothèque est inchangée : {e}
 {n} Fotos aus {a} wiederhergestellt; die bisherige Bibliothek liegt als {b}	{n} photos restaurées depuis {a} ; l’ancienne bibliothèque est conservée sous {b}
 {n} Fotos aus {a} wiederhergestellt	{n} photos restaurées depuis {a}
-Bibliothek neu aufgebaut – graineo setzt sie beim nächsten Start ein (die alte bleibt daneben erhalten). Jetzt neu starten.	Bibliothèque reconstruite – graineo la met en place au prochain démarrage (l’ancienne est conservée à côté). Redémarrez maintenant.
 Neuaufbau nicht verwendbar: {e}	Reconstruction inutilisable : {e}
 interner Fehler beim Speichern	erreur interne lors de l’enregistrement
 Nicht gespeichert: Schreiber beendet	Non enregistré : processus d’écriture terminé
@@ -4914,7 +4834,6 @@ Ein anderes graineo-Fenster installiert gerade ein Update.	Une autre fenêtre de
 graineo wurde unerwartet beendet	graineo s’est fermé de façon inattendue
 Fehler melden	Signaler un problème
 Beim letzten Mal ist graineo abgestürzt. Hilf mit, den Fehler zu finden: Beschreibe kurz, was du gerade gemacht hast, und sende den Bericht über GitHub.	graineo a planté lors de la dernière utilisation. Aidez-nous à trouver la cause : décrivez brièvement ce que vous faisiez et envoyez le rapport via GitHub.
-Beschreibe auf GitHub kurz, was passiert ist. Der Bericht unten wird dort eingefügt.	Décrivez brièvement sur GitHub ce qui s’est passé. Le rapport ci-dessous y est inséré.
 Ohne Pfade, Dateinamen, Personennamen und Stichwörter. graineo sendet nichts selbst – du siehst den Bericht vorher im Browser und sendest ihn mit deinem GitHub-Konto.	Sans chemins, noms de fichiers, noms de personnes ni mots-clés. graineo n’envoie rien lui-même – vous voyez d’abord le rapport dans le navigateur et l’envoyez avec votre compte GitHub.
 Bericht wird erstellt …	Création du rapport…
 Protokollzeilen anhängen	Joindre les lignes du journal
@@ -5025,10 +4944,8 @@ Tabellen werden umgestellt …	Conversion des tables…
 Prüfung …	Vérification…
 Das dauert beim ersten Start etwa eine halbe Minute. Deine Fotos werden nicht verändert; eine Sicherung bleibt erhalten.	Le premier démarrage prend environ une demi-minute. Tes photos ne sont pas modifiées ; une sauvegarde est conservée.
 Die Bibliothek konnte nicht umgestellt werden	La bibliothèque n’a pas pu être convertie
-Es wurde nichts verändert, deine Fotos und die Bibliothek sind unversehrt. Eine Sicherung der Bibliothek liegt hier:	Rien n’a été modifié ; tes photos et la bibliothèque sont intactes. Une sauvegarde de la bibliothèque se trouve ici :
 Meldung: {e}	Message : {e}
 graineo beenden	Quitter graineo
-Es wurde nichts verändert, deine Fotos und die Bibliothek sind unversehrt.	Rien n’a été modifié ; tes photos et la bibliothèque sont intactes.
 Relativ	Relatif
 Gleichsetzen	Égaliser
 Einstellungen übertragen: {k} von {n}	Application des réglages : {k} sur {n}
@@ -5055,7 +4972,6 @@ gleichgesetzt (gleicher Wert)	à valeur égale (même valeur)
 Auf {n} Fotos anwenden?	Appliquer à {n} photos ?
 Geändert am aktiven Foto: {a}	Modifié sur la photo active : {a}
 Wird {how} auf {n} weitere Fotos übertragen.	Sera appliqué {how} à {n} autres photos.
-Läuft im Hintergrund mit Fortschritt und lässt sich abbrechen; ⌘Z nimmt alles in einem Schritt zurück. Die Vorschauen folgen nach und nach.	S’exécute en arrière-plan avec progression et peut être annulé ; ⌘Z annule tout en une seule fois. Les aperçus suivent peu à peu.
 Alles	Tout
 Aufnahmedaten	Données de prise de vue
 Keine Metadaten: nur Bild und Farbprofil	Aucune métadonnée : image et profil couleur uniquement
@@ -5069,7 +4985,6 @@ Wähle zuerst, wohin die Fotos kommen.	Choisissez d’abord où vont les photos.
 Neuer Ordner in der Bibliothek:	Nouveau dossier dans la bibliothèque :
 {a} kopieren	Copier {a}
 {a} verschieben	Déplacer {a}
-Karte oder Kamera	Carte ou appareil
 {a} verschoben und geprüft ({b}, {c})	{a} déplacés et vérifiés ({b}, {c})
 Bewertungen als Begleitdatei (XMP) neben die Fotos schreiben	Écrire les notes à côté des photos en fichiers annexes (XMP)
 Zur Bibliothek hinzufügen …	Ajouter à la bibliothèque…
@@ -5083,10 +4998,7 @@ Der Katalog wird nur gelesen.	Le catalogue est seulement lu.
 Ordner nur ansehen	Seulement afficher un dossier
 Fotos durchblättern, ohne Import.	Parcourir des photos sans importer.
 Verändert nichts.	Ne modifie rien.
-Ordner und Fotos kannst du auch hierher ziehen.	Vous pouvez aussi glisser des dossiers et des photos ici.
-Du nutzt Apple Fotos? Bibliothek verbinden …	Vous utilisez Apple Photos ? Connecter la bibliothèque…
 Öffnet Einstellungen › Bibliothek › Apple Fotos	Ouvre Réglages › Bibliothèque › Apple Photos
-graineo liest deinen Lightroom-Katalog nur. Lightroom und deine Fotos bleiben unverändert.	graineo ne fait que lire votre catalogue Lightroom. Lightroom et vos photos restent inchangés.
 In „{a}“ ist keiner.	Aucun dans « {a} ».
 Sucht nach Katalogen …	Recherche de catalogues…
 Lightroom ist geöffnet. Am besten vorher beenden, sonst fehlen die neuesten Änderungen.	Lightroom est ouvert. Mieux vaut le quitter d’abord, sinon les dernières modifications manqueront.
@@ -5104,7 +5016,6 @@ Bearbeitungen: abgebrochen am {d} · {n} übernommen	Retouches : interrompu le 
 Bearbeitungen: {n} übernommen · {d}	Retouches : {n} reprises · {d}
 Bearbeitungen: noch nicht übernommen	Retouches : pas encore reprises
 „Prüfen“ liest den Katalog und zeigt, was kommt. Geschrieben wird erst beim Importieren; die Bearbeitungen kommen gleich mit.	« Vérifier » lit le catalogue et montre ce qui arrivera. Rien n’est écrit avant l’import ; les retouches suivent.
-leer: ganz oben	vide : au premier niveau
 Die Sammlungen aus Lightroom kommen in diesen Sammlungssatz	Les collections de Lightroom vont dans cet ensemble
 {n} Bearbeitungen übernommen	{n} retouches reprises
 Im Hintergrund fortsetzen	Continuer en arrière-plan
@@ -5135,7 +5046,6 @@ Zum Bewerten zur Bibliothek hinzufügen oder den Schalter „Bewertungen als Beg
 Holt Fotos, Bewertungen, Stichwörter, Sammlungen, Gesichter und Bearbeitungen aus dem Lightroom-Katalog in die Bibliothek.	Importe photos, notes, mots-clés, collections, visages et retouches du catalogue Lightroom dans la bibliothèque.
 Der Katalog wird nur gelesen; Lightroom und die Fotos bleiben unverändert.\n• **Prüfen** – liest den Katalog und zeigt, was kommt; geschrieben wird noch nichts\n• **Importieren** – schreibt in die Bibliothek; die Bearbeitungen kommen im selben Lauf mit\n• **Erneut prüfen** – holt spätere Änderungen aus Lightroom nach; was du seither in graineo geändert hast, bleibt\n• **Sammlungssatz** – die Sammlungen des Katalogs kommen in diesen Satz; leer: ganz oben\n• **Smart-Sammlungen** – kommen nur mit ihrem Namen\n\n### Tipp\nLightroom vorher beenden, sonst fehlen die neuesten Änderungen.	Le catalogue est seulement lu ; Lightroom et les photos restent inchangés.\n• **Vérifier** – lit le catalogue et montre ce qui arrivera ; rien n’est encore écrit\n• **Importer** – écrit dans la bibliothèque ; les retouches suivent dans le même passage\n• **Vérifier à nouveau** – récupère les modifications ultérieures de Lightroom ; ce que vous avez modifié depuis dans graineo est conservé\n• **Ensemble de collections** – les collections du catalogue vont dans cet ensemble ; vide : au premier niveau\n• **Collections intelligentes** – reprises avec leur nom seulement\n\n### Astuce\nQuittez d’abord Lightroom, sinon les dernières modifications manqueront.
 Willkommen bei	Bienvenue dans
-Gefunden in deinem Lightroom-Ordner:	Trouvé dans votre dossier Lightroom :
 Noch nichts gewählt	Rien de choisi pour l’instant
 Gesichtserkennung vorbereiten	Préparer la reconnaissance des visages
 graineo lädt einmalig {a} MB für die Gesichtserkennung. Danach arbeitet sie ohne Internet.	graineo télécharge une seule fois {a} Mo pour la reconnaissance des visages. Ensuite, elle fonctionne sans internet.
@@ -5224,7 +5134,6 @@ Alle Verläufe löschen	Supprimer tous les historiques
 Jeder Schritt der Bearbeitung dieses Fotos, der neueste oben.	Chaque étape de la retouche de cette photo, la plus récente en haut.
 • **Klick** auf einen Schritt springt dorthin; das Bild zeigt seinen Stand. Es entsteht kein neuer Schritt\n• **▶** markiert den Schritt, der gerade gilt\n• **Gedimmte Schritte** liegen nach dem Zeiger und bleiben anklickbar. Die nächste Änderung verwirft sie; ⌘Z gleich danach holt sie zurück\n• **Überfahren** zeigt den Stand eines Schritts im Bild, ohne zu springen\n• **Original** springt zum Ausgangszustand, so wie graineo das Foto zuerst entwickelt hat\n• **(3×)** – Änderungen am selben Regler kurz hintereinander, zusammengefasst\n\nDer Verlauf steht in der Bibliothek auf diesem Rechner (Einstellungen → Bibliothek: „Verlauf speichern“).	• **Cliquer** sur une étape y saute ; l’image montre son état. Aucune nouvelle étape n’est créée\n• **▶** marque l’étape qui s’applique actuellement\n• **Les étapes estompées** suivent le pointeur et restent cliquables. La modification suivante les abandonne ; ⌘Z juste après les rétablit\n• **Le survol** montre l’état d’une étape dans l’image sans y sauter\n• **Original** saute à l’état initial, tel que graineo a développé la photo la première fois\n• **(3×)** – modifications du même curseur coup sur coup, regroupées\n\nL’historique est conservé dans la bibliothèque de cet ordinateur (Réglages → Bibliothèque : « Conserver l’historique »).
 {n} Schritte	{n} étapes
-Noch keine Änderungen	Aucune modification pour l’instant
 gestern	hier
 Aufklappen (⌥-Klick: mit allen Unterbegriffen)	Déplier (⌥-clic : avec tous les sous-termes)
 Zuklappen (⌥-Klick: mit allen Unterbegriffen)	Replier (⌥-clic : avec tous les sous-termes)
@@ -5233,7 +5142,6 @@ Zuklappen (⌥-Klick: mit allen Unterbegriffen)	Replier (⌥-clic : avec tous le
 Stichwort „{a}“ zugewiesen	Mot-clé « {a} » attribué
 Stichwort „{a}“ entfernt	Mot-clé « {a} » retiré
 {a} ({n} Begleitdatei(en) geschrieben)	{a} ({n} fichier(s) annexe(s) écrit(s))
-Vorher wird die Bibliothek gesichert.	La bibliothèque est d’abord sauvegardée.
 „{a}“ in „{b}“ gelegt	« {a} » placé dans « {b} »
 „{a}“ auf die oberste Ebene gelegt	« {a} » placé au niveau supérieur
 {a} – dort gibt es schon eine mit diesem Namen	{a} – il y en a déjà une portant ce nom
@@ -5298,7 +5206,6 @@ Ziel „{a}“: {n}	Cible « {a} » : {n}
 {n} Stichwörter mit „{b}“ zusammengeführt	{n} mots-clés fusionnés avec « {b} »
 Mit allen Unterbegriffen löschen ({n} Unterbegriffe; {p} verlieren Stichwörter)	Supprimer avec tous les sous-termes ({n} sous-termes ; {p} perdent des mots-clés)
 Nur „{a}“ löschen; Unterbegriffe rücken eine Ebene hoch ({p} verlieren „{a}“)	Supprimer seulement « {a} » ; les sous-termes remontent d’un niveau ({p} perdent « {a} »)
-Die Fotos bleiben in der Bibliothek. ⌘Z holt alles zurück.	Les photos restent dans la bibliothèque. ⌘Z rétablit tout.
 Stichwörter ordnen … (Bibliothek)	Organiser les mots-clés… (bibliothèque)
 Stichwörter ordnen …	Organiser les mots-clés…
 Neuer Unterbegriff …	Nouveau sous-terme…
@@ -5341,7 +5248,6 @@ Marken aus Lightroom übernehmen?	Reprendre les marques de Lightroom ?
 Lightroom-Katalog wird gelesen …	Lecture du catalogue Lightroom…
 Alle Stichwörter, die Lightroom nicht exportiert, sind hier schon markiert.	Tous les mots-clés que Lightroom n’exporte pas sont déjà marqués ici.
 {n} Stichwörter würden als „nicht exportieren“ markiert (mit allem darunter).	{n} mots-clés seraient marqués « ne pas exporter » (avec tout ce qui est dessous).
-Der Katalog wird nur gelesen. ⌘Z holt alles zurück.	Le catalogue est seulement lu. ⌘Z rétablit tout.
 Markieren	Marquer
 {n} Vorschläge anwenden?	Appliquer {n} suggestions ?
 {a} Stichwörter werden untergeordnet, {b} zusammengeführt; {c} betroffen.	{a} mots-clés subordonnés, {b} fusionnés ; {c} concernées.
@@ -5363,7 +5269,6 @@ Der Bericht ist eine Textdatei auf diesem Rechner, ohne Pfade, Datei-, Benutzer-
 Systemangaben	Informations système
 Foto {a} von {b} · {c} · Lauf {d} von {e} · {f}	Photo {a} sur {b} · {c} · passe {d} sur {e} · {f}
 Bitte währenddessen nicht mit graineo arbeiten; andere Programme verfälschen die Zeiten.	Évite de travailler avec graineo pendant ce temps ; d’autres programmes faussent les durées.
-Bericht gespeichert. Schick die Textdatei (und die JSON-Datei daneben) an die Entwickler, z. B. per E-Mail oder als Anhang eines GitHub-Issues.	Rapport enregistré. Envoie le fichier texte (et le fichier JSON à côté) aux développeurs, par exemple par e-mail ou en pièce jointe d’un ticket GitHub.
 Im Explorer zeigen	Afficher dans l’Explorateur
 Pfad kopieren	Copier le chemin
 Dateien wählen …	Choisir des fichiers…
@@ -5371,7 +5276,6 @@ Fotos werden gesucht …	Recherche des photos…
 Keine Fotos gefunden (X3F, RAF, CR2/CR3, ARW, NEF, DNG …, JPEG, HEIC).	Aucune photo trouvée (X3F, RAF, CR2/CR3, ARW, NEF, DNG …, JPEG, HEIC).
 Je Kamerafamilie ein Foto aus {a} gefundenen.	Une photo par famille d’appareils, parmi {a} trouvées.
 {a} weitere Dateien nicht berücksichtigt (höchstens 10).	{a} autres fichiers ignorés (10 au maximum).
-Wähle einen Ordner oder bis zu 10 Fotos: am besten je eines von jeder Kamera, die du nutzt (Merrill, Quattro, ältere Foveon, Fuji X-Trans, andere RAWs, JPEG/HEIC).	Choisis un dossier ou jusqu’à 10 photos : idéalement une de chaque appareil que tu utilises (Merrill, Quattro, anciens Foveon, Fuji X-Trans, autres RAW, JPEG/HEIC).
 Messung abgebrochen, kein Bericht geschrieben.	Mesure arrêtée, aucun rapport écrit.
 Ordner mit Fotos für den Leistungsbericht	Dossier de photos pour le rapport de performances
 Fotos für den Leistungsbericht (bis zu 10)	Photos pour le rapport de performances (jusqu’à 10)
@@ -5649,7 +5553,7 @@ Mit aktuellen Fotos neu lernen: das Ergebnis wird an denselben Kontrollfotos geg
 Look aus RAW und Kamera-JPEG dieser Fotos lernen (leise im Hintergrund, jederzeit abbrechbar)	Apprendre un look à partir du RAW et du JPEG de l'appareil de ces photos (discrètement en arrière-plan, annulable à tout moment)
 adaptive einbeziehen	inclure les adaptatifs
 Auch Fotos mit adaptiven Kamera-Einstellungen nutzen (DR Auto, Schattenkorrektur, Auto-Optimierung …); sie passen das Kamera-JPEG an die Szene an, daher sonst ausgelassen	Utiliser aussi les photos avec des réglages adaptatifs (DR Auto, correction des ombres, optimisation auto …) ; ils adaptent le JPEG de l'appareil à la scène et sont donc écartés sinon
-Ausrichtung	Alignement
+Ausrichtung	Orientation
 Paare	Paires
 Matrix	Matrice
 Kurven	Courbes
@@ -5671,7 +5575,6 @@ Kein besserer Look gefunden: an den Kontrollfotos war keine Stufe deutlich besse
 Kontrolle ({a})	Contrôle ({a})
 Training ({a})	Entraînement ({a})
 Neu	Nouveau
-Gemessen an denselben Kontrollfotos wie der bisherige Look.	Mesuré sur les mêmes photos de contrôle que l'ancien look.
 ausgeschaltet (Look-Fach)	désactivé (panneau Look)
 Mitgeliefert	Fourni
 Eingebaut	Intégré
@@ -5719,7 +5622,6 @@ graineo-Look	Look graineo
 Look importieren	Importer un look
 Geladen als Look von {a}	Chargé comme look de {a}
 Nicht geladen: {a}	Non chargé : {a}
-Hier erscheint der Vergleich eines Fotos: neutral, aktuell, neu gelernt und Kamera-JPEG.	La comparaison d'une photo s'affiche ici : neutre, actuel, nouvellement appris et JPEG de l'appareil.
 Entwicklung ohne kameraeigene Farbkorrektur: die Grundlage, auf der gelernt wird	Développement sans correction de couleur propre à l'appareil : la base de l'apprentissage
 Standardentwicklung, wie sie jetzt ist (mit eingeschaltetem gelernten Look)	Développement standard tel qu'il est maintenant (avec un look appris activé)
 Grundlage mit dem neu gelernten Look (oder dem gelernten Look in Gebrauch)	Base avec le look nouvellement appris (ou le look appris utilisé)
@@ -5735,7 +5637,6 @@ eingebettete Vorschau	aperçu intégré
 {a} · wird entwickelt …	{a} · développement en cours…
 Foto wird entwickelt …	Développement de la photo…
 Kein Foto zum Vergleichen	Aucune photo à comparer
-Noch kein neuer Look: erst lernen	Pas encore de nouveau look : apprenez d'abord
 Kontrollfoto: nicht zum Lernen benutzt, daran wird gemessen	Photo de contrôle : non utilisée pour l'apprentissage, sert à la mesure
 Trainingsfoto: daraus wird gelernt	Photo d'entraînement : sert à l'apprentissage
 Foto, das zum Lernen dienen würde (Training oder Kontrolle entscheidet sich beim Lernen)	Photo que l'apprentissage utiliserait (entraînement ou contrôle décidé lors de l'apprentissage)
@@ -5827,7 +5728,6 @@ Ausfüllen	Remplir
 Drehen und einpassen	Faire pivoter pour ajuster
 Druckdialog im Testlauf übersprungen	Boîte de dialogue d'impression ignorée en test
 Drucken	Imprimer
-Drucker …	Imprimante…
 Drucker: {a}	Imprimante : {a}
 ENTWURF	BROUILLON
 Ein Foto pro Seite wiederholen	Répéter une photo par page
@@ -5869,7 +5769,8 @@ ohne Schärfung	sans accentuation
 {name}: nicht mehr in der Liste	{name} : n'est plus dans la liste
 {n} Seiten gespeichert: {a} …	{n} pages enregistrées : {a} …
 {s}, vom Drucker verwaltet	{s}, géré par l'imprimante
-{w} × {h} px je Seite · {mb} MB	{w} × {h} px par page · {mb} Mo
+{w} × {h} px · {mb} MB	{w} × {h} px · {mb} Mo
+Seitengröße	Taille de page
 Zelle ganz füllen, Überstand abschneiden; im Bild ziehen verschiebt den Ausschnitt	Remplir toute la cellule et rogner le surplus ; faire glisser dans la photo déplace le cadrage
 Foto um 90° drehen, wenn es dann größer wird	Faire pivoter la photo de 90° si elle devient ainsi plus grande
 Jede Zelle einer Seite zeigt dasselbe Foto	Chaque cellule d'une page montre la même photo
@@ -6115,7 +6016,6 @@ Griffe im Bild ziehen · Esc beendet	Faites glisser les poignées sur la photo �
 Teil anklicken, um im Bild zu zeichnen	Cliquez sur une partie pour dessiner sur la photo
 gewählte Maske löschen (im Werkzeug „Masken“, statt des Fotos)	supprimer le masque sélectionné (dans l'outil Masques, au lieu de la photo)
 Werkzeug der Maske beenden (Pinsel, Griffe, Klick-Auswahl)	terminer l'outil du masque (pinceau, poignées, sélection par clic)
-Wähle Fotos im Filmstreifen	Choisissez des photos dans le film fixe
 Keine Fotos in der Ansicht	Aucune photo dans la vue
 Keine Fotos ausgewählt: „Alle“ zeigt alle Fotos der Ansicht	Aucune photo sélectionnée : « Toutes » affiche toutes les photos de la vue
 {a} (lässt sich nicht drucken)	{a} (impossible à imprimer)
@@ -6124,7 +6024,6 @@ Haupt-Foto aus der Auswahl nehmen (nichts wird gelöscht)	retirer la photo princ
 Nur die ausgewählten Fotos zeigen	Afficher uniquement les photos sélectionnées
 Alle Fotos der Ansicht zeigen	Afficher toutes les photos de la vue
 Kante (%)	Bord (%)
-Noch keine Probe: Farbe im Bild anklicken	Pas encore d’échantillon : cliquez sur une couleur de la photo
 Probe entfernen	Retirer l’échantillon
 Toleranz	Tolérance
 Weichheit	Douceur
@@ -6437,9 +6336,7 @@ nicht möglich: graineos Dekodierung ergibt für diese Datei kein brauchbares Bi
 Ordner wählen und exportieren …	Choisir le dossier et exporter …
 Vorhandene Dateien überschreiben?	Écraser les fichiers existants ?
 Dateien gleichen Namens im Zielordner werden durch den Export ersetzt ({n} Fotos). Die alten kommen in den Papierkorb.	Les fichiers du même nom dans le dossier cible sont remplacés ({n} images). Les anciens vont à la corbeille.
-Das Original eines Fotos wird nie ersetzt.	L’original d’une photo n’est jamais remplacé.
 Überschreiben	Écraser
-Jahr/Tag der Aufnahme, z. B. 2026/2026-07-14	Année/jour de prise de vue, p. ex. 2026/2026-07-14
 Name des Ordners, in dem das Original liegt	Nom du dossier de l’original
 Zurück zum Originalnamen	Revenir au nom d’origine
 Originalname	Nom d’origine
@@ -6752,7 +6649,6 @@ Aus diesen Aufnahmen gibt es schon ein HDR: {a}.	Il existe déjà un HDR de ces 
 Trotzdem neues HDR	Nouveau HDR quand même
 „{a}“ gehört nicht zur Auswahl. Zusammengefügt werden die {n} ausgewählten Fotos:	« {a} » ne fait pas partie de la sélection. Les {n} photos sélectionnées seront fusionnées :
 HDR nicht möglich	HDR impossible
-SFD-Aufnahme: graineo fügt ihre Belichtungen beim Entwickeln zusammen	Prise SFD : graineo fusionne ses expositions au développement
 Diese Ansicht zeigt jedes Foto einzeln	Cette vue affiche chaque photo séparément
 Nur dieses Foto davon ist in der Ansicht sichtbar	Seule cette photo de la série est visible dans la vue
 Die verglichenen Serien bleiben aufgeklappt, solange der Vergleich offen ist	Les séries comparées restent dépliées tant que la comparaison est ouverte
@@ -6851,7 +6747,6 @@ HDR-Rezept nicht lesbar – es wird nicht überschrieben	Recette HDR illisible �
 HDR-Zwischenspeicher	Fichiers intermédiaires HDR
 HDR-Fotos bleiben; ihr Bild wird beim Öffnen aus den Quellen neu berechnet	Les photos HDR restent ; leur image est recalculée à partir des sources à l’ouverture
 Nicht aktuell – die Berechnung wurde abgebrochen	Pas à jour – le calcul a été annulé
-Die Aufnahmen werden neu berechnet – ändern geht gleich wieder	Les prises de vue sont recalculées – modification possible dans un instant
 {a}: andere Kamera oder Sensorgröße	{a} : autre appareil ou autre taille de capteur
 {n} Aufnahmen: mindestens {m} nötig	{n} prises de vue : au moins {m} nécessaires
 {n} Aufnahmen: höchstens {m} möglich	{n} prises de vue : {m} au maximum
@@ -7024,7 +6919,6 @@ Diese Gruppen gelten beim ersten Öffnen neuer, noch unbearbeiteter Fotos dieser
 Festlegen	Définir
 Eigene Standardwerte · {n} Kameras	Réglages par défaut propres · {n} appareils
 Noch keine Kamera eingetragen. In Bearbeiten über „⋮“ → „Als Kamera-Standard festlegen …“ die Werte des geöffneten Fotos als Standard seiner Kamera übernehmen.	Aucun appareil pour l'instant. Dans Développer, « ⋮ » → « Définir comme réglage par défaut de l'appareil … » reprend les valeurs de la photo ouverte comme réglage par défaut de son appareil.
-Gilt für neu geöffnete Fotos dieser Kamera und übersteuert für die enthaltenen Werte die Voreinstellungen unter „Entwickeln“. Bereits bearbeitete Fotos, Lightroom-Übernahmen und zusammengefügte Fotos bleiben, wie sie sind. JPEG, HEIC und TIFF (auch vom Handy) bekommen einen eigenen Standard je Kamera, getrennt von ihren RAWs.	S'applique aux photos nouvellement ouvertes de cet appareil et, pour les valeurs qu'il contient, remplace les préférences sous « Développer ». Les photos déjà retouchées, les reprises de Lightroom et les photos fusionnées restent telles quelles. Les JPEG, HEIC et TIFF (y compris ceux d'un smartphone) ont leur propre réglage par défaut par appareil, séparé de ses RAW.
 Kamera unbekannt	Appareil inconnu
 {c} (JPEG/HEIC)	{c} (JPEG/HEIC)
 Kamera-Standard für {c}:	Réglage par défaut de l'appareil pour {c} :
@@ -7049,7 +6943,6 @@ meist fotoabhängig	dépend généralement de la photo
 Übernimmt die angehakten Einstellungen dieses Fotos als Startwerte für neue, unbearbeitete Fotos der {c}.	Utilise les réglages cochés de cette photo comme valeurs de départ pour les nouvelles photos non retouchées du {c}.
 Für die {c} gibt es schon einen Standard. Angehakte Gruppen werden ersetzt, nicht angehakte bleiben wie bisher.	Un réglage par défaut existe déjà pour le {c}. Les groupes cochés sont remplacés, les autres restent inchangés.
 Die angehakten Gruppen gelten als Startwerte für neue Fotos der {c}.	Les groupes cochés servent de valeurs de départ pour les nouvelles photos du {c}.
-Werte ändern: ein Foto der Kamera öffnen, Regler stellen, erneut festlegen.	Pour modifier les valeurs : ouvrir une photo de cet appareil, régler les curseurs, puis redéfinir.
 Unverändert	Inchangé
 Startwert	Valeur de départ
 Kamera noch nicht unterstützt	Appareil pas encore pris en charge
@@ -7192,7 +7085,6 @@ Schatten-Tönung	Teinte des ombres
 Neben dem Original	À côté de l'original
 Alle Fotos in einen gewählten Ordner	Toutes les images dans un dossier choisi
 Jedes Foto in den Ordner seines Originals (mit Unterordner aus „Erweitert“)	Chaque image dans le dossier de son original (avec le sous-dossier de « Avancé »)
-Eigener Name mit Platzhaltern, z. B. Export/{date:YYYY}	Nom personnalisé avec variables, p. ex. Export/{date:YYYY}
 Platzhalter wie im Dateinamen: {date}, {date:YYYY}, {camera}, {title}, {n}; / trennt Ordner	Variables comme dans le nom de fichier : {date}, {date:YYYY}, {camera}, {title}, {n} ; / sépare les dossiers
 Unterordner „{a}“	Sous-dossier « {a} »
 Ordner der Vorlage {why}: {a} – Ziel bleibt {b}	Dossier du modèle {why} : {a} – la destination reste {b}
@@ -7200,7 +7092,6 @@ ist kein erlaubtes Ziel	n'est pas une destination autorisée
 nicht erreichbar	inaccessible
 Name, Ziel, Format und Größe als Vorlage sichern	Enregistrer nom, destination, format et taille comme modèle
 Horizont begradigen (A · in Entwickeln auch mit rechter Maustaste ziehen)	Redresser l'horizon (A · dans Développer aussi en glissant avec le bouton droit)
-Gewählte Ordner, alle Dateitypen	Dossiers choisis, tous les types de fichiers
 • **Glättung** – wie groß die Flächen der Maske sind (Prozent der langen Bildkante). Mehr: ruhiger, Details behalten ihren Kontrast; weniger: wirkt eher wie eine Kurve.\n• **Kanten** – wie eng die Maske Kanten folgt. Höher: weniger Lichthöfe an Kanten, aber feine Strukturen trennen sich stärker.\n\n• **Belichtung** – verschiebt die Maske gegenüber den Zonen: Plus ordnet das Foto helleren Zonen zu.\n• **Kontrast** – spreizt die Maske um −4 EV: über 1 verteilt ein flaches Foto auf mehr Zonen, unter 1 fasst einen großen Umfang zusammen.\n• **Anpassen** – setzt Belichtung und Kontrast so, dass 5 % bis 95 % der Maskenhelligkeit auf −7,5 bis −0,5 EV liegen.\n\nDie Maske wird je Einstellung einmal für das ganze Bild berechnet.	• **Lissage** – taille des zones du masque (pourcentage du grand côté). Plus : plus calme, les détails gardent leur contraste ; moins : agit plutôt comme une courbe.\n• **Contours** – précision avec laquelle le masque suit les bords. Plus haut : moins de halos, mais les structures fines se séparent davantage.\n\n• **Exposition** – décale le masque par rapport aux zones : plus place la photo dans des zones plus claires.\n• **Contraste** – étale le masque autour de −4 EV : au-dessus de 1 une photo plate couvre plus de zones, en dessous de 1 une grande plage est resserrée.\n• **Ajuster** – règle exposition et contraste pour que 5 % à 95 % de la luminosité du masque se situent entre −7,5 et −0,5 EV.\n\nLe masque est calculé une fois par réglage pour toute l'image.
 • **Ausgleich nach rechts** – hellt Schatten und Mitteltöne auf. Lichter ab einer Blende unter Weiß bleiben garantiert unverändert, nichts wird neu ausgefressen.\n• **Ausgleich nach links** – dunkelt Lichter und Mitteltöne ab. Die tiefen Schatten bleiben garantiert unverändert.\n\nEine Maske, die Flächen glättet und an Kanten stehen bleibt, sorgt dafür, dass ganze Flächen (ein Gesicht im Gegenlicht) gemeinsam heller werden – ohne Lichthöfe an den Kanten.\n### Grafik\nNeun Zonen von −8 EV (fast Schwarz, links) bis 0 EV (Weiß, rechts), dahinter das Histogramm des Fotos in derselben Zonenhelligkeit. Die goldene Linie zeigt, was insgesamt wirkt: die Grundform des Ausgleichs (gestrichelt) plus die Zonen. Die Grafik ändert nur die Zonen; Nachbarn bleiben stehen, dazwischen verläuft die Linie so weich, wie gerechnet wird. Gesetzte Zonen können den Schutz des Ausgleichs aufheben. Fährt der Zeiger über das Foto, ist die Zone des Pixels darunter hell hinterlegt; eine Linie steht an seiner genauen Zonenhelligkeit, mit dem Wert in EV.\n### Bedienung\nErst ein Klick wählt einen Punkt (gold); das Mausrad scrollt immer nur die Leiste · Ziehen: Zone heller/dunkler, mit ⌥ fein, rastet bei 0; die Nachbarn gehen zur Hälfte mit, ⌘ nur dieser Punkt · ↑/↓ ±0,05, mit ⇧ ±0,25, mit ⌥ ±0,01 · ←/→ Nachbarzone · Doppelklick auf den Punkt: 0 · Doppelklick auf die Werte darunter: eintippen · Esc oder Klick außerhalb: Auswahl beenden\n### Am Bild\n**Tonwerte am Bild einstellen** (Knopf neben „Maske“, T) ändert die Zonen direkt am Foto · Mausrad mit Rasten: Zone unter dem Zeiger heller/dunkler, mit ⇧ fein · Klicken und senkrecht Ziehen: ebenso, die Zone gilt vom Drücken an, mit ⇧ oder ⌥ fein · zwei Finger auf dem Trackpad: Bild verschieben und zoomen wie immer · ein Zug oder ein Rad-Schwung ist ein Schritt für ⌘Z · Esc, T oder der Knopf beenden. Ist die Grafik nicht ganz zu sehen, zeigt ein kleiner Equalizer unten links im Foto die Zonen.\n### Maske\n**Glättung** und **Kanten** stellen die Maske ein, **Maske** zeigt sie im Foto als Graustufen. **Belichtung** und **Kontrast** der Maske verteilen die Helligkeiten des Fotos auf die neun Zonen; **Anpassen** setzt beide so, dass der Helligkeitsumfang des Fotos die Zonen −8 … 0 EV ausfüllt.	• **Équilibre vers la droite** – éclaircit les ombres et les tons moyens. Les hautes lumières à partir d’un diaph sous le blanc restent garanties inchangées, rien de nouveau n’est brûlé.\n• **Équilibre vers la gauche** – assombrit les hautes lumières et les tons moyens. Les ombres profondes restent garanties inchangées.\n\nUn masque qui lisse les surfaces et s’arrête aux bords fait s’éclaircir ensemble des surfaces entières (un visage à contre-jour) – sans halos sur les bords.\n### Graphique\nNeuf zones de −8 EV (presque noir, à gauche) à 0 EV (blanc, à droite), derrière elles l’histogramme de la photo dans la même luminosité de zone. La ligne dorée montre l’effet total : la forme de base de l’Équilibre (en pointillés) plus les zones. Le graphique ne modifie que les zones ; les voisines ne bougent pas, et entre elles la ligne est aussi douce que le calcul. Les zones réglées peuvent lever la protection de l’Équilibre. Lorsque le pointeur survole la photo, la zone du pixel situé dessous est mise en évidence ; une ligne marque sa luminosité de zone exacte, avec la valeur en EV.\n### Commandes\nSeul un clic choisit un point (doré) ; la molette fait toujours défiler le panneau · Glisser : zone plus claire/plus sombre, avec ⌥ fin, s’arrête à 0 ; les voisins suivent à moitié, ⌘ ce point seul · ↑/↓ ±0,05, avec ⇧ ±0,25, avec ⌥ ±0,01 · ←/→ zone voisine · Double-clic sur le point : 0 · Double-clic sur les valeurs dessous : les saisir · Échap ou clic à l’extérieur : fin de la sélection\n### Sur la photo\n**Régler les tons sur la photo** (bouton à côté de « Masque », T) modifie les zones directement sur la photo · Molette à crans : éclaircir/assombrir la zone sous le pointeur, plus fin avec ⇧ · Cliquer et glisser verticalement : idem, la zone est fixée à l’appui, plus fin avec ⇧ ou ⌥ · Deux doigts sur le trackpad : déplacer et zoomer comme d’habitude · Un glissement ou un mouvement de molette = une étape de ⌘Z · Échap, T ou le bouton y mettent fin. Si le graphique n’est pas entièrement visible, un petit égaliseur en bas à gauche de la photo montre les zones.\n### Masque\n**Lissage** et **Contours** règlent le masque, **Masque** l’affiche dans la photo en niveaux de gris. L'**Exposition** et le **Contraste** du masque répartissent les luminosités de la photo sur les neuf zones ; **Ajuster** règle les deux pour que la plage de luminosité de la photo remplisse les zones −8 … 0 EV.
 Gradationskurve: Auto (Helligkeit)	Courbe des tonalités : Auto (luminosité)
@@ -7488,15 +7379,12 @@ Behandlung: Farbe	Traitement : couleur
 Behandlung: Schwarzweiß	Traitement : noir et blanc
 Himmel schützen	Protéger le ciel
 Dichten Dunst und Himmel schonen	Ménage le voile dense et le ciel
-DRUCKEN	IMPRIMER
-Drucken: Fotos auf Papier oder in ein PDF bringen	Imprimer : mettre les photos sur papier ou dans un PDF
 Drucken (Modul Drucken)	Imprimer (module Imprimer)
 Als PDF sichern	Enregistrer en PDF
 Seiten in voller Qualität als PDF-Datei sichern	Enregistrer les pages en pleine qualité dans un fichier PDF
 Als JPEG sichern …	Enregistrer en JPEG…
 Als TIFF sichern …	Enregistrer en TIFF…
 Seiten	Pages
-Noch keine Seite	Pas encore de page
 Seite {a} zeigen	Afficher la page {a}
 Blatt	Feuille
 Bildunterschrift	Légende
@@ -7915,7 +7803,6 @@ aus graineo · {a}	depuis graineo · {a}
 graineo lädt einmalig {s} für „{t}“. Danach arbeitet es ohne Internet.	graineo télécharge une seule fois {s} pour « {t} ». Ensuite, tout fonctionne sans Internet.
 graineo lädt einmalig die Module {m} ({s}) für „{t}“. Danach arbeiten sie ohne Internet.	graineo télécharge une seule fois les modules {m} ({s}) pour « {t} ». Ensuite, ils fonctionnent sans Internet.
 „{t}“ konnte nicht berechnet werden	« {t} » n'a pas pu être calculé
-„Erneut versuchen“ startet die Berechnung noch einmal; die Maske bleibt dabei erhalten.	« Réessayer » relance le calcul ; le masque est conservé.
 Serien gesucht · {n} ungesichtet	Séries recherchées · {n} à passer en revue
 Serien gesucht · keine ungesichtet	Séries recherchées · aucune à passer en revue
 Alle ungesichteten übernehmen …	Tout accepter …
@@ -8099,7 +7986,6 @@ lernt …	apprentissage …
 gelernt aus {a} Fotos · {b} · {c}	appris de {a} photos · {b} · {c}
 Treffsicherheit (AUC, nach Ordnern geprüft): {a}. Sortierhilfe: bringt Kandidaten nach oben, innerhalb einer Serie oft unsicher.	Précision (AUC, vérifiée par dossier) : {a}. Aide au tri : fait remonter les candidates, souvent incertaine au sein d’une série.
 noch nicht gelernt · {a} von {b} guten Fotos	pas encore appris · {a} sur {b} bonnes photos
-Rang 0–100, z. B. >=80	rang 0–100, p. ex. >=80
 Persönlich	Personnel
 Persönlich (lernt aus deinen Sternen)	Personnel (apprend de vos étoiles)
 lernt noch	apprend encore
@@ -8242,15 +8128,10 @@ Persönlich, sobald gelernt, sonst Allgemein · jetzt: {k}	Personnel une fois ap
 Persönlich, sobald gelernt, sonst Allgemein	Personnel une fois appris, sinon Général
 TOPIQ verwenden	Utiliser TOPIQ
 Ästhetik Persönlich	Esthétique Personnel
-Rang 0–100 nach Persönlich, z. B. >=75	rang 0–100 selon Personnel, p. ex. >=75
 Ästhetik Allgemein	Esthétique Général
-Rang 0–100 nach Allgemein, z. B. >=75	rang 0–100 selon Général, p. ex. >=75
 Ästhetik TOPIQ	Esthétique TOPIQ
-Rang 0–100 nach TOPIQ, z. B. >=75	rang 0–100 selon TOPIQ, p. ex. >=75
 Ästhetik, mindestens einer	Esthétique, au moins un
-höchster Rang der Bewerter, z. B. >=80	rang le plus élevé des évaluateurs, p. ex. >=80
 Ästhetik, alle	Esthétique, tous
-niedrigster Rang, alle Bewerter mit Werten, z. B. >=60	rang le plus bas, tous les évaluateurs avec valeurs, p. ex. >=60
 nach	selon
 mindestens einer	au moins un
 Allgemein (improved-aesthetic, gelernt an Bewertungen vieler Menschen)	Général (improved-aesthetic, appris des notes de nombreuses personnes)
@@ -8298,7 +8179,6 @@ Kein Feld gefunden	Aucun champ trouvé
 Angezeigt	Affichés
 Zurück zum Satz „{p}“	Revenir au jeu « {p} »
 Fenster schließen	Fermer la fenêtre
-z. B. Vorname Name	p. ex. Prénom Nom
 Aus der Datei gelesen; eine Änderung gilt in graineo und im Export	Lu dans le fichier ; une modification vaut dans graineo et à l’export
 {f} gesetzt	{f} défini
 {f} für {n} Fotos gesetzt	{f} défini pour {n} photos
@@ -8438,7 +8318,6 @@ Ohne Antwort kehrt graineo in {s} s zur vorigen Einstellung zurück.	Sans répon
 Grafikschnittstelle auf Automatisch zurückgesetzt (⇧ beim Start)	Interface graphique rétablie sur Automatique (⇧ au démarrage)
 keine Grafikkarte mehr nutzbar, bis zum Neustart	plus de carte graphique utilisable jusqu'au redémarrage
 Grafikkarte kurz ausgefallen, danach neu gestartet	carte graphique brièvement en panne, puis redémarrée
-Grafikkarte wiederholt ausgefallen – graineo rechnet bis zum Neustart auf dem Prozessor (langsamer)	La carte graphique a échoué à plusieurs reprises – graineo calcule sur le processeur jusqu'au redémarrage (plus lent)
 Automatisch übertragen: an – jede Änderung gilt für alle {n} ausgewählten Fotos	Synchronisation auto : activée – chaque modification s’applique aux {n} photos sélectionnées
 Automatisch auf {n} übertragen	Synchroniser automatiquement sur {n}
 Auf {n} übertragen	Synchronisé sur {n}
@@ -8465,9 +8344,9 @@ Einstellungen und alle im Browser gesicherten Bearbeitungen und Bewertungen werd
 Im Browser gespeicherte Daten löschen …	Supprimer les données enregistrées dans le navigateur…
 XMP neben die Fotos schreiben	Écrire les XMP à côté des photos
 Bearbeitungen und Bewertungen zusätzlich als NAME.xmp in den Ordner schreiben (Chrome, Edge; fragt einmal nach Schreibzugriff). Aus: nur im Browser gesichert	Écrire aussi les modifications et notes dans le dossier sous NOM.xmp (Chrome, Edge ; demande une fois l’accès en écriture). Désactivé : enregistré seulement dans le navigateur
-XMP herunterladen (ZIP)	Télécharger les XMP (ZIP)
 Im Browser nicht verfügbar	Non disponible dans le navigateur
 Drucken: im Browser nicht verfügbar	Imprimer : non disponible dans le navigateur
+Dunkelkammer: im Browser nicht verfügbar	Chambre noire : non disponible dans le navigateur
 Filmdaten werden geladen … {s} s	Chargement des données de film … {s} s
 Filmdaten konnten nicht geladen werden – Seite neu laden	Impossible de charger les données de film – rechargez la page
 Downloads des Browsers	Téléchargements du navigateur
@@ -8478,11 +8357,12 @@ Export konnte nicht starten	L’exportation n’a pas pu démarrer
 Zu groß für den Browser	Trop grande pour le navigateur
 zu groß für den Browser	trop grande pour le navigateur
 Datei zu groß für den Browser	Fichier trop grand pour le navigateur
-Dieses Foto hat {mp} MP; im Browser lassen sich fertige Bilder bis {limit} MP öffnen (Arbeitsspeicher des Browsers). Die Desktop-App öffnet es.	Cette photo fait {mp} MP ; le navigateur ouvre les images finies jusqu’à {limit} MP (mémoire du navigateur). L’application de bureau l’ouvre.
+Dieses Foto hat {mp} MP; im Browser lassen sich Fotos bis {limit} MP öffnen (Arbeitsspeicher des Browsers). Die Desktop-App öffnet es.	Cette photo fait {mp} MP ; le navigateur ouvre les photos jusqu’à {limit} MP (mémoire du navigateur). L’application de bureau l’ouvre.
 Rechenkern wird neu gestartet …	Redémarrage du moteur de calcul …
 Rechenkern neu gestartet – Bearbeitungen sind erhalten	Moteur de calcul redémarré – vos retouches sont conservées
 Version {a} · Vorschau im Browser	Version {a} · aperçu dans le navigateur
-Quellcode: github.com/graineo/graineo	Code source : github.com/graineo/graineo
+Quellcode dieser Fassung	Code source de cette version
+Lizenztexte	Textes des licences
 Datenschutz	Confidentialité
 Quellcode	Code source
 Symbole: DejaVu Sans (Bitstream-Vera-Lizenz)	Symboles : DejaVu Sans (licence Bitstream Vera)
@@ -8591,3 +8471,658 @@ Hintergrundarbeit anhalten – Importe, Export und was du ansiehst laufen weiter
 {n} Tage	{n} jours
 Wartet auf {w}	En attente de {w}
 HDR Reihe {k} von {n} · {a}	HDR série {k} sur {n} · {a}
+Kameranamen · {n} Kameras	Noms des appareils · {n} appareils
+Ordnernamen der Gruppen	Noms de dossier des groupes
+Muster {p}	Modèle {p}
+Zu wenig Platz am Ziel	Pas assez de place à la destination
+Ordner der zweiten Kopie gerade nicht erreichbar	Dossier de la seconde copie inaccessible pour le moment
+{a} ohne Kameramodell: Ordner „Unknown“	{a} sans modèle d’appareil : dossier « Unknown »
+{a} ohne Aufnahmedatum: abgelegt nach Dateidatum	{a} sans date de prise de vue : classées par date du fichier
+Kameras	Appareils
+neuer Ordner	nouveau dossier
+neue Ordner	nouveaux dossiers
+ · frei {a}	 · {a} libres
+Hinweis	Remarque
+Unbekannte Kamera	Appareil inconnu
+Name der neuen Vorlage	Nom du nouveau modèle
+↩ speichert, Esc bricht ab	↩ enregistre, Échap annule
+Als Vorlage speichern …	Enregistrer comme modèle …
+Vorlage aktualisieren	Mettre à jour le modèle
+Vorlage löschen	Supprimer le modèle
+… und {a} weitere Ordner	… et {a} autres dossiers
+{a} mit angehängter Nummer (Name schon vorhanden)	{a} avec un numéro ajouté (nom déjà pris)
+{a} ohne Aufnahmedatum: nach Dateidatum abgelegt	{a} sans date de prise de vue : classées par date du fichier
+Sensor-Gruppe	Groupe de capteur
+Hersteller	Fabricant
+Kamera (aus der Datei)	Appareil (d’après le fichier)
+Ordnername {Camera}	Nom de dossier {Camera}
+Gruppe {Sensor}	Groupe {Sensor}
+Ordnername	Nom de dossier
+Bayer	Bayer
+X-Trans	X-Trans
+Name fehlt	Nom manquant
+„Standard“ ist schon vergeben	« Par défaut » est déjà pris
+Diesen Namen gibt es schon	Ce nom existe déjà
+Ordner zeigen	Voir les dossiers
+↩ übernimmt; „/“ legt eine weitere Ebene an	↩ applique ; « / » ajoute un niveau
+Was vor dem Import eine Entscheidung braucht	Ce qui demande une décision avant l’import
+Wohin die Fotos je Kamera kommen	Où vont les photos de chaque appareil
+Import-Vorlage: Modus, Ziel, Ordnermuster, zweite Kopie und „Beim Import anwenden“	Modèle d’import : mode, destination, modèle de dossiers, seconde copie et « Appliquer à l’import »
+Felder weichen von der Vorlage ab; „Vorlage aktualisieren“ im Menü übernimmt sie	Des champs diffèrent du modèle ; « Mettre à jour le modèle » dans le menu les enregistre
+Zuordnen	Associer
+Übernahme fehlgeschlagen: {e}	Reprise échouée : {e}
+Hinweis schließen; Zuordnen geht weiter in Einstellungen → Bibliothek	Fermer l'avis ; l'association reste dans Réglages → Bibliothèque
+Capture-One-Katalog übernehmen	Reprendre un catalogue Capture One
+Capture One schreibt gerade. Bitte Capture One beenden.	Capture One est en train d'écrire. Quittez Capture One.
+Der Katalog hat sich beim Lesen geändert. Bitte Capture One beenden und erneut versuchen.	Le catalogue a changé pendant la lecture. Quittez Capture One et réessayez.
+Das ist kein Capture-One-Katalog.	Ce n'est pas un catalogue Capture One.
+Diese Capture-One-Version kennt graineo noch nicht.	graineo ne connaît pas encore cette version de Capture One.
+Der Katalog ist nicht erreichbar.	Le catalogue est inaccessible.
+Capture-One-Katalog	Catalogue Capture One
+{a} übernehmen	Reprendre {a}
+Angehalten	En pause
+Läuft im Hintergrund weiter; Anhalten und Abbrechen in der Aktivitätsliste.	Continue en arrière-plan ; pause et annulation dans la liste d'activités.
+Offene Farben lassen sich jederzeit zuordnen: Einstellungen → Bibliothek → Fremdbestand.	Les couleurs ouvertes s'associent à tout moment : Réglages → Bibliothèque → Autres logiciels.
+Ziel für die Originale aus dem Katalog	Destination des originaux du catalogue
+Capture-One-Katalog wählen	Choisir un catalogue Capture One
+Schon da	Déjà présentes
+{a} schon in der Bibliothek: werden abgeglichen, nicht doppelt angelegt	{a} déjà dans la bibliothèque : synchronisées, pas en double
+Vorhandene graineo-Werte bleiben, Leeres wird gefüllt. Bei jeder Wiederholung gilt die Abgleichregel wie bei Lightroom.	Les valeurs graineo existantes restent, les vides sont remplies. Chaque répétition suit la même règle que Lightroom.
+Verwaltet	Gérées
+{a} im Katalog · {b}	{a} dans le catalogue · {b}
+Originale	originaux
+Geprüft kopieren	Copier avec vérification
+Im Katalog lassen	Laisser dans le catalogue
+Auslassen	Ignorer
+Kein Ziel	Aucune destination
+frei {a}	{a} libres
+Dateiorte	Emplacements
+{a} nicht am alten Ort · {b} wiedergefunden	{a} absentes de leur emplacement · {b} retrouvées
+Verschobene Ordner verwenden	Utiliser les dossiers déplacés
+{a} nicht gefunden: im Bericht, nicht aufgenommen	{a} introuvables : dans le rapport, non ajoutées
+{a} als Sammlungen (Satz „Capture One“)	{a} comme collections (ensemble « Capture One »)
+Album	album
+Alben	albums
+Nur wo das Foto in graineo noch keinen hat; bei Wiederholung gilt die Abgleichregel	Seulement si la photo n'en a pas encore dans graineo ; les répétitions suivent la règle de synchronisation
+{a} als virtuelle Kopien	{a} comme copies virtuelles
+Variante	variante
+Varianten	Variantes
+Bearbeitungen werden nicht übernommen; deine Fassungen in Capture One bleiben unberührt. Kein Rückgängig – eine Wiederholung gleicht ab.	Les retouches ne sont pas reprises ; vos versions dans Capture One restent intactes. Pas d'annulation – une répétition synchronise.
+Katalog übernehmen: {a} · {d} von {n}	Reprise du catalogue : {a} · {d} sur {n}
+Katalog übernehmen	Reprise du catalogue
+Etiketten zuordnen: {d} von {n}	Association des libellés : {d} sur {n}
+Etiketten zuordnen	Associer les libellés
+Katalog übernehmen:	Reprise du catalogue :
+Etiketten zuordnen:	Association des libellés :
+Alle Zuordnungen	Toutes les associations
+{z} – fasst {a} zusammen	{z} – regroupe {a}
+{z} – fasst {a} und {b} zusammen	{z} – regroupe {a} et {b}
+{a} (Vorschlag)	{a} (suggestion)
+Antwort vergessen	Oublier la réponse
+Einem graineo-Etikett zuordnen, als Stichwort behalten, nur am Foto merken oder ignorieren	Associer à un libellé graineo, garder comme mot-clé, garder seulement sur la photo ou ignorer
+Vorschlag: die nächste graineo-Farbe. Ohne Wahl bleibt die Farbe offen.	Suggestion : la couleur graineo la plus proche. Sans choix, la couleur reste ouverte.
+eindeutig	univoque
+beantwortet	répondu
+noch keine Antwort	pas encore de réponse
+{z} fasst {a} zusammen	{z} regroupe {a}
+graineo-Etiketten nach {p} benennen	Nommer les libellés graineo comme dans {p}
+Stellt die Etikettnamen auf „Eigene“ mit den Namen dieses Programms	Passe les noms des libellés sur « Personnalisés » avec les noms de ce logiciel
+Alle Antworten für dieses Programm vergessen; offene Farben werden wieder gefragt	Oublier toutes les réponses pour ce logiciel ; les couleurs ouvertes sont redemandées
+Zuordnungen ausblenden	Masquer les associations
+Pink	Rose
+Braun	Marron
+Nur merken	Garder seulement
+Ignorieren	Ignorer
+offen	ouvert
+{a} erkannt, zugeordnet	{a} reconnues, associées
+1 Farbe ohne Entsprechung	1 couleur sans correspondance
+{n} Farben ohne Entsprechung	{n} couleurs sans correspondance
+{a} · {b} zugeordnet	{a} · {b} associées
+1 Etikett braucht eine Zuordnung	1 libellé à associer
+{n} Etiketten brauchen eine Zuordnung	{n} libellés à associer
+{a} aus {p}	{a} de {p}
+Konflikt	conflit
+{n} Etiketten offen	{n} libellés ouverts
+{n} schon da	{n} déjà présentes
+{n} ausgelassen	{n} ignorées
+{n} fehlgeschlagen	{n} en échec
+{n} nicht erreicht	{n} non atteintes
+{n} nicht gefunden	{n} introuvables
+Smart-Alben nicht übernommen: {a}	Albums intelligents non repris : {a}
+Konflikt: {a} ({b})	Conflit : {a} ({b})
+… und {n} weitere Konflikte	… et {n} autres conflits
+Nicht gefunden: {a}	Introuvable : {a}
+… und {n} weitere nicht gefunden	… et {n} autres introuvables
+{a} im Papierkorb, nicht gezählt	{a} dans la corbeille, non comptées
+{a} weitere Varianten	{a} autres variantes
+ohne {a}	sans {a}
+{a} mit Farbe, {b} ohne	{a} avec couleur, {b} sans
+{a} Smart-Alben werden nur genannt	{a} albums intelligents sont seulement cités
+{a} referenziert	{a} référencées
+{a} im Katalog verwaltet	{a} gérées dans le catalogue
+{a} nicht am alten Ort	{a} absentes de leur emplacement
+Fremdbestand	Autres logiciels
+Fremdetiketten zuordnen	Associer les libellés d'autres logiciels
+Zuordnen …	Associer…
+Liest die Etiketten …	Lecture des libellés…
+Keine Etiketten anderer Programme in der Bibliothek.	Aucun libellé d'autres logiciels dans la bibliothèque.
+Auf {a} anwenden	Appliquer à {a}
+Ändert nur Fotos, deren Etikett noch aus der Zuordnung stammt; von Hand gesetzte bleiben. ⌘Z nimmt es zurück.	Ne modifie que les photos dont le libellé vient encore de l'association ; ceux définis à la main restent. ⌘Z annule.
+{a} mit Pink wurden früher Lila	{a} avec du rose étaient devenues violettes
+Auf {a} setzen	Mettre sur {a}
+Lila lassen	Laisser violet
+Die Fotos behalten Lila; die Frage kommt nicht wieder	Les photos restent violettes ; la question ne revient pas
+Fremde Begleitdateien anpassen	Adapter les fichiers annexes d'autres logiciels
+{d} von {n}	{d} sur {n}
+Aus: In Begleitdateien anderer Programme schreibt graineo nur eigene Felder; Bewertung, Etikett und Stichwörter dort bleiben unverändert.	Désactivé : dans les fichiers annexes d’autres logiciels, graineo n’écrit que ses propres champs ; note, libellé et mots-clés y restent inchangés.
+Ziel wählen …	Choisir la destination…
+1 Foto mit Pink wurde früher Lila	1 photo avec du rose était devenue violette
+Foto mit offenem Etikett	photo avec libellé ouvert
+Fotos mit offenem Etikett	photos avec libellé ouvert
+{a} weitere ausgelassen	{a} autres ignorées
+Keine Autos gewählt (Rechtsklick: wählen)	Aucun réglage auto choisi (clic droit : choisir)
+Gewählte Autos anwenden: {list} (Rechtsklick: wählen)	Appliquer les réglages auto choisis : {list} (clic droit : choisir)
+Mit AUTO anwenden	Appliquer avec AUTO
+Überlagerung der Maske: aus, nur beim Malen, automatisch beim Formen oder immer	Superposition du masque : désactivée, seulement en peignant, automatique pendant le façonnage ou toujours
+Zelle	Cellule
+Einheit	Unité
+Beim Malen	En peignant
+Format hochkant	Format vertical
+Format quer	Format horizontal
+Zentimeter	Centimètres
+Millimeter	Millimètres
+Zoll	Pouces
+Dieses Format aus der Liste nehmen	Retirer ce format de la liste
+Format sichern	Enregistrer le format
+Format in die Liste aufnehmen, für alle Vorlagen	Ajouter le format à la liste, pour tous les modèles
+Eigenes Format 18 × 24 auf A4	Format personnalisé 18 × 24 sur A4
+Größe des Fotos auf dem Papier; das Foto füllt sie, der Überstand wird abgeschnitten (im Bild ziehen verschiebt den Ausschnitt)	Taille de la photo sur le papier ; la photo la remplit, le surplus est rogné (faire glisser dans l’image déplace le cadrage)
+{n} Farbe	{n} couleur
+{n} Farben	{n} couleurs
+Aus Capture One	Depuis Capture One
+Fotos, Sterne, Etiketten, Stichwörter und Alben übernehmen. Der Katalog wird nur gelesen.	Reprendre photos, notes, étiquettes, mots-clés et albums. Le catalogue est seulement lu.
+Zurücknehmen: {t}	Annuler l’auto : {t}
+Auto zurückgenommen: {name}	Auto annulé : {name}
+Dateityp	Type de fichier
+Nur RAW-Dateien ({n})	Fichiers RAW uniquement ({n})
+Nur JPEG-Dateien ({n})	Fichiers JPEG uniquement ({n})
+Nur andere Bilddateien wie HEIC, TIFF, PNG ({n})	Autres fichiers image uniquement (HEIC, TIFF, PNG…) ({n})
+Alle Dateitypen ({n})	Tous les types de fichiers ({n})
+Andere	Autres
+Der Dateityp-Filter lässt sich nicht als Regel sichern	Le filtre de type de fichier ne peut pas être enregistré comme règle
+Rechnet … – ein Klick wirkt erst, wenn die Automatik fertig ist	Calcul … – un clic n’agit qu’une fois le réglage automatique terminé
+Nur angesehen: eingeschränkte Funktionen, nichts wird in die Bibliothek aufgenommen. „+ Aufnehmen“ fügt den Ordner an Ort und Stelle hinzu, ✕ schließt ihn	Seulement consulté : fonctions limitées, rien n’est ajouté à la bibliothèque. « + Ajouter » ajoute le dossier sur place, ✕ le ferme
+Zur Bibliothek hinzufügen, an Ort und Stelle: öffnet den Import mit diesem Ordner	Ajouter à la bibliothèque, sur place : ouvre l’import avec ce dossier
+Ordner zur Bibliothek hinzufügen – bleibt an Ort und Stelle	Ajouter le dossier à la bibliothèque – il reste à sa place
+Einmalig ansehen, eingeschränkt: nichts wird in die Bibliothek aufgenommen. Verändert nichts.	Consulter une fois, limité : rien n’est ajouté à la bibliothèque. Ne modifie rien.
+Apple Fotos trennen?	Déconnecter Apple Photos ?
+Die Fotos aus Apple Fotos werden in graineo ausgeblendet. Ihre Daten bleiben erhalten; Wiedereinschalten zeigt alles sofort wieder.	Les photos d’Apple Photos sont masquées dans graineo. Leurs données sont conservées ; en réactivant, tout réapparaît aussitôt.
+Nur ausblenden	Masquer seulement
+Aus graineo entfernen …	Retirer de graineo …
+Aus graineo entfernen?	Retirer de graineo ?
+{n} aus Apple Fotos verlieren in graineo Bearbeitungen, Sterne, Etiketten und Stichwörter. Apple Fotos selbst bleibt unverändert.	{n} d’Apple Photos perdent dans graineo leurs retouches, étoiles, étiquettes et mots-clés. Apple Photos reste inchangé.
+Apple Fotos aus graineo entfernen: {d} von {n}	Retrait d’Apple Photos de graineo : {d} sur {n}
+Apple Fotos aus graineo entfernen	Retrait d’Apple Photos de graineo
+
+Auf die andere Seite	Déplacer de l’autre côté
+
+
+
+Werkzeug „Info“ öffnen	Ouvrir l’outil Infos
+Werkzeug „Bearbeiten“ öffnen	Ouvrir l’outil Retouche
+
+Look zurücksetzen	Réinitialiser le look
+
+Nicht genug Platz	Espace insuffisant
+
+Filmlooks Farbe	Looks de film couleur
+
+Filmlooks S/W	Looks de film N&B
+
+Eigene Looks	Vos looks
+
+Alle Looks anzeigen …	Afficher tous les looks …
+
+Aktivität	Activité
+
+Erledigt	Terminées
+
+vor {a}	il y a {a}
+
+Erledigte Aufgaben leeren	Effacer les tâches terminées
+
+Zeigt laufende und abgeschlossene Aufgaben.	Affiche les tâches en cours et terminées.
+
+Hintergrundarbeit lässt sich pausieren; Import und Export laufen weiter.	Les tâches en arrière-plan peuvent être mises en pause ; les imports et exports continuent.
+
+1 Hintergrundaufgabe	1 tâche en arrière-plan
+
+Hintergrund: {n} Aufgaben	Arrière-plan : {n} tâches
+
+Bewertung abgeschlossen · {a}	Évaluation terminée · {a}
+
+Übernahme fehlgeschlagen	Importation échouée
+
+Apple Fotos: Entfernen nach {a} abgebrochen	Apple Photos : suppression arrêtée après {a}
+
+Apple Fotos: {a} aus graineo entfernt	Apple Photos : {a} retirées de graineo
+
+Apple-Fotos-Entfernen fehlgeschlagen	Échec du retrait des entrées Apple Photos
+Gespeichert im Browser und als XMP im Ordner	Enregistré dans le navigateur et en XMP dans le dossier
+Nur in diesem Browser gespeichert	Enregistré uniquement dans ce navigateur
+Bearbeitungen, Bewertungen und virtuelle Kopien bleiben in diesem Browser erhalten. Der Browser kann seinen Speicher löschen (Websitedaten löschen, wenig Platz, privates Fenster): „Sicherung herunterladen“ sichert sie als ZIP	Les retouches, notes et copies virtuelles restent dans ce navigateur. Le navigateur peut effacer son stockage (données de site supprimées, peu d’espace, fenêtre privée) : « Télécharger la sauvegarde » les enregistre en ZIP
+Sicherung herunterladen (ZIP)	Télécharger la sauvegarde (ZIP)
+Sicherung wiederherstellen …	Restaurer une sauvegarde …
+Sicherung konnte nicht gelesen werden	Impossible de lire la sauvegarde
+Browser-Speicher gesperrt (privates Fenster oder Einstellungen des Browsers) – Bearbeitungen gelten nur bis zum Neuladen	Stockage du navigateur bloqué (fenêtre privée ou réglages du navigateur) – les retouches ne durent que jusqu’au rechargement
+Sicherung wiederhergestellt: {n} XMP-Dateien	Sauvegarde restaurée : {n} fichiers XMP
+Im Browser nicht verfügbar: Masken aus der Bildanalyse brauchen Module der Desktop-App	Non disponible dans le navigateur : les masques issus de l’analyse d’image nécessitent des modules de l’application de bureau
+Im Browser nicht verfügbar: virtuelle Kopien brauchen die Bibliothek der Desktop-App	Non disponible dans le navigateur : les copies virtuelles nécessitent la bibliothèque de l’application de bureau
+Im Browser nicht verfügbar: die HDR-Fassung gibt es nur in der Desktop-App	Non disponible dans le navigateur : la version HDR n’existe que dans l’application de bureau
+Im Browser nicht verfügbar: die Bibliothek gibt es nur in der Desktop-App	Non disponible dans le navigateur : la bibliothèque n’existe que dans l’application de bureau
+Bearbeitungen werden im Browser gesichert – der Browser wird gebeten, sie dauerhaft zu behalten	Les modifications sont conservées dans le navigateur – le navigateur est invité à les garder durablement
+Der Browser behält die Bearbeitungen dauerhaft	Le navigateur conserve les modifications durablement
+Der Browser kann die Bearbeitungen bei Platzmangel löschen – „Sicherung herunterladen“ im Ordnermenü sichert sie	Le navigateur peut supprimer les modifications en cas de manque de place – « Télécharger la sauvegarde » dans le menu du dossier les sauvegarde
+Dauerhaft gespeichert	Stocké durablement
+Der Browser hat zugesagt, diesen Speicher nicht von selbst zu löschen (Websitedaten löschen löscht ihn trotzdem)	Le navigateur s’est engagé à ne pas effacer ce stockage de lui-même (effacer les données du site le supprime quand même)
+Nicht dauerhaft: Browser kann löschen	Non durable : le navigateur peut l’effacer
+Der Browser hat dauerhaftes Speichern nicht zugesagt und kann den Speicher bei Platzmangel löschen: Sicherung herunterladen	Le navigateur n’a pas accordé le stockage durable et peut l’effacer en cas de manque de place : téléchargez une sauvegarde
+Vorschau groß	Grande vue
+Vorschau klein	Petite vue
+Ohne Vorschau: spart Rechenzeit	Sans aperçu : économise du temps de calcul
+Vergleichen ist nur mit Vorschau verfügbar	La comparaison nécessite les aperçus
+Liste	Liste
+Film wird geladen … ({mb} MB)	Chargement du film … ({mb} Mo)
+Film konnte nicht geladen werden – keine Verbindung zum Server?	Impossible de charger le film – pas de connexion au serveur ?
+{n} Fotos gefunden	{n} photos trouvées
+Ordner als Quelle wählen	Choisir un dossier source
+Kameranamen	Noms des appareils
+Wähle einen passenden Modus für diese Quelle	Choisissez un mode adapté à cette source
+keine Mitteilung	pas de notification
+Schnellimport ist eingereiht	L’importation rapide est en file d’attente
+{a} von „{q}“ nach „{z}“ verschieben?	Déplacer {a} de « {q} » vers « {z} » ?
+{a} gefunden · {b} neu · {c} schon da	{a} trouvées · {b} nouvelles · {c} déjà là
+Keine neuen Fotos	Aucune nouvelle photo
+Mit Vorlage importieren ({n})	Importer avec le modèle ({n})
+Mit Vorlage importieren	Importer avec le modèle
+Wähle eine Quelle	Choisissez une source
+Ziel wird geprüft …	Vérification de la destination …
+Neue Fotos hinzufügen, wo sie liegen	Ajouter les nouvelles photos sur place
+Neue Fotos geprüft kopieren	Copier les nouvelles photos avec vérification
+Neue Fotos verschieben (mit Rückfrage)	Déplacer les nouvelles photos (avec confirmation)
+Fotos verschieben?	Déplacer les photos ?
+Dieser Import	Cette importation
+Modus	Mode
+Fortschritt, Anhalten und Abbrechen im Fach Aktivität	Progression, pause et annulation dans le panneau Activité
+Alle neuen Fotos der Quelle mit der Vorlage importieren, ohne Fenster	Importer toutes les nouvelles photos de la source avec le modèle, sans fenêtre
+Das Import-Fenster mit dieser Quelle öffnen	Ouvrir la fenêtre d’importation avec cette source
+Sichten …	Examiner …
+Importieren ({n})	Importer ({n})
+Unterordner nach Kamera und Datum	sous-dossiers par appareil et date
+Unterordner, zweite Kopie und Metadaten: Sichten …	Sous-dossiers, deuxième copie et métadonnées : Examiner …
+Kein Ordner gewählt	Aucun dossier choisi
+{b} neu · {c} schon da	{b} nouvelles · {c} déjà là
+Ein Import läuft – Aktivität ›	Une importation est en cours – Activité ›
+Mitteilung am Ende	Notifier à la fin
+verlustfrei	sans perte
+JPEG XL {a}	JPEG XL {a}
+WebP {a}	WebP {a}
+DNG linear	DNG linéaire
+Sensorebenen	Couches du capteur
+kurze Kante {n} px	petit côté {n} px
+gerade eben	à l'instant
+vor {n} Min.	il y a {n} min
+Dieser Export	Cet export
+Warteschlange	File d'attente
+Noch keine Vorlagen – im Export-Dialog sichern.	Aucun modèle – enregistrez-en un dans la boîte d'export.
+Eigene Einstellungen	Réglages personnels
+Zielordner wählen …	Choisir le dossier de destination …
+Feinheiten …	Détails …
+Export-Dialog: Format, Größe, Dateiname und mehr	Boîte d'export : format, taille, nom de fichier et plus
+Export fortsetzen	Reprendre l'export
+Export pausieren	Mettre l'export en pause
+Export nach dem aktuellen Foto anhalten; Wartende starten nicht	Mettre l'export en pause après la photo en cours ; les exports en attente ne démarrent pas
+Alle abbrechen	Tout annuler
+Wartet · Ziel: {d}	En attente · destination : {d}
+Nichts in der Warteschlange	Rien dans la file d'attente
+{a} fehlgeschlagen	{a} en échec
+fehlgeschlagen	échoué
+Verlauf leeren	Effacer l'historique
+Export pausiert	Export en pause
+{n} in der Warteschlange	{n} dans la file d'attente
+In die Warteschlange	Ajouter à la file d'attente
+Ändern ▸	Modifier ▸
+Ersetzen durch	Remplacer par
+Platzhalter suchen	Rechercher des balises
+{p} einfügen	Insérer {p}
+Muster ist leer	Le modèle est vide
+{n} Fotos bekämen denselben Namen → Nummer wird angehängt	{n} photos auraient le même nom → un numéro est ajouté
+{c} werden durch _ ersetzt	{c} sont remplacés par _
+Jahr kurz	Année courte
+Monatsname	Nom du mois
+Uhrzeit	Heure
+Datum kompakt	Date compacte
+„_mono“ bei S/W	« _mono » en N&B
+Platzhalter	Balise
+Mit Platzhaltern bearbeiten	Modifier avec des balises
+Als Text bearbeiten	Modifier comme texte
+ohne Aufnahmedatum	sans date de prise de vue
+ohne Kameranamen	sans nom d’appareil
+Von einer Karte wird immer kopiert	Depuis une carte, on copie toujours
+{a} (geändert)	{a} (modifié)
+Als neue Vorlage sichern …	Enregistrer comme nouveau modèle…
+Vorlage „{a}“ aktualisieren	Mettre à jour le modèle « {a} »
+Keine Quelle	Aucune source
+Andere Quelle …	Autre source…
+Vorgabe „{a}“	Préréglage « {a} »
+Kameranamen …	Noms d’appareil…
+Ziel „{p}“ ist nicht erreichbar.	La destination « {p} » est inaccessible.
+Noch kein Ziel gewählt.	Aucune destination choisie.
+Ziel: {a} frei, {b} nötig.	Destination : {a} libres, {b} nécessaires.
+{a} ohne Aufnahmedatum: nach Dateidatum abgelegt.	{a} sans date de prise de vue : classées par date du fichier.
+{a} ohne Kameramodell: Ordner „Unknown“.	{a} sans modèle d’appareil : dossier « Unknown ».
+Ein Import läuft. Dieser startet danach.	Une importation est en cours. Celle-ci démarrera ensuite.
+Neue	Nouvelles
+Alle Typen	Tous les types
+{a} von {b} Typen	{a} types sur {b}
+{a} vermutlich da	{a} probablement présentes
+{a} identisch	{a} identiques
+Lightroom-Katalog …	Catalogue Lightroom…
+Capture-One-Katalog …	Catalogue Capture One…
+Ordner oder Fotos auch hierher ziehen.	Vous pouvez aussi glisser des dossiers ou des photos ici.
+Kopieren wählen	Choisir Copier
+Anderes Ziel …	Autre destination…
+Ohne zweite Kopie	Sans seconde copie
+Unterordner …	Sous-dossiers…
+Von der Kamera wird immer kopiert.	Les photos d’un appareil sont toujours copiées.
+Von einer Karte wird immer kopiert.	Les photos d’une carte sont toujours copiées.
+Vorlagen verwalten	Gérer les modèles
+Unterordner bearbeiten …	Modifier les sous-dossiers…
+Karte auswerfen	Éjecter la carte
+Keine zweite Kopie	Pas de seconde copie
+Fotos, Bewertungen und Entwicklungen aus einem Lightroom-Katalog übernehmen (eigenes Fenster)	Reprendre photos, notes et développements d’un catalogue Lightroom (fenêtre dédiée)
+Fotos und Bewertungen aus einem Capture-One-Katalog übernehmen (eigenes Fenster)	Reprendre photos et notes d’un catalogue Capture One (fenêtre dédiée)
+Dateitypen der Quelle: abgewählte Dateien werden weder gezeigt noch importiert	Types de fichiers de la source : les fichiers désélectionnés ne sont ni affichés ni importés
+Schon da: gleicher Inhalt in der Bibliothek, egal unter welchem Namen; vermutlich da: gleiche Größe und Name oder Aufnahmezeit wie ein Foto auf einem nicht verbundenen Laufwerk; identisch: bytegleiche Kopien in dieser Quelle	Déjà présentes : même contenu dans la bibliothèque, quel que soit le nom ; probablement : même taille et nom ou heure de prise de vue qu’une photo sur un disque déconnecté ; identiques : copies identiques octet par octet dans cette source
+Import-Vorlage: Modus, Ziel, Unterordner, zweite Kopie und was beim Import angewandt wird	Modèle d’importation : mode, destination, sous-dossiers, seconde copie et ce qui est appliqué à l’importation
+Ordnernamen je Kamera für die Platzhalter „Kamera“ und „Sensor“	Noms de dossier par appareil pour les balises « Appareil » et « Capteur »
+Ersetzen, wenn geändert	Remplacer si modifié
+Für wiederholte Exporte in denselben Ordner: nur Fotos, deren Entwicklung sich seit dem letzten Export geändert hat, werden neu geschrieben (alte in den Papierkorb)	Pour les exports répétés dans le même dossier : seules les photos dont le développement a changé depuis le dernier export sont réécrites (les anciennes vont à la corbeille)
+{n} gibt es schon → ersetzt, wenn geändert	{n} existent déjà → remplacés si modifiés
+Läuft · {n} wartet	En cours · {n} en attente
+Auswahl · {a}	Sélection · {a}
+Gefilterte · {a}	Filtrées · {a}
+Alle · {a}	Toutes · {a}
+Jedes Foto in den Ordner seines Originals	Chaque photo dans le dossier de son original
+Export · {a}	Export · {a}
+gezeigte Fassung	version affichée
+Bei Paaren: {a}	Paires : {a}
+gleicher Name: {a}	même nom : {a}
+Ändern: Paare, gleiche Namen, Nummer	Modifier : paires, noms identiques, numéro
+Original · unverändert	Original · inchangé
+Lange Kante {n} px	Grand côté {n} px
+Kurze Kante {n} px	Petit côté {n} px
+geschärft	accentuée
+Dateigröße begrenzt	taille de fichier limitée
+nach Datum	par date
+nach Ordner	par dossier
+{a} Originale nicht erreichbar (offline) – werden übersprungen	{a} originaux inaccessibles (hors ligne) – seront ignorés
+Noch kein Zielordner gewählt	Aucun dossier cible choisi
+Zielordner nicht beschreibbar: {e}	Dossier cible non inscriptible : {e}
+Ein Export läuft – dieser kommt in die Warteschlange und startet danach.	Un export est en cours – celui-ci rejoint la file et démarre ensuite.
+Keine Fotos	Aucune photo
+Miniatur aus der Vorschau; Größe geschätzt an einer Probe.	Vignette de l’aperçu ; taille estimée sur un échantillon.
+Orig.	Orig.
+{a} Kopie {n}	{a} copie {n}
+Mit letzten Einstellungen exportieren (ohne Fenster)	Exporter avec les réglages précédents (sans fenêtre)
+Zum Teilen	Pour partager
+Weiterbearbeiten	Pour retoucher
+Export-Fenster: Format, Größe, Dateiname und mehr	Fenêtre d’export : format, taille, nom de fichier et plus
+Geschätzte Gesamtgröße, an einer Probe des ersten Fotos	Taille totale estimée, d’après un échantillon de la première photo
+Warten auf den Export …	En attente de l’export …
+Export läuft	Export en cours
+{a} von {b} Fotos exportiert, {n} Aufträge warten.	{a} sur {b} photos exportées, {n} tâches en attente.
+{a} von {b} Fotos exportiert.	{a} sur {b} photos exportées.
+{n} Aufträge warten.	{n} tâches en attente.
+Die Warteschlange bleibt beim Beenden nicht erhalten; Fertiges bleibt.	La file n’est pas conservée à la fermeture ; ce qui est fini reste.
+Weiter exportieren	Continuer l’export
+Warten und beenden	Attendre et quitter
+{a} von {b} Fotos exportiert, 1 Auftrag wartet.	{a} sur {b} photos exportées, 1 tâche en attente.
+1 Auftrag wartet.	1 tâche en attente.
+Ansehen	Voir
+wird gelesen …	lecture…
+Im Import-Fenster mit dieser Quelle öffnen	Ouvrir la fenêtre d’importation avec cette source
+Mitteilung, wenn fertig	Notifier une fois terminé
+1 Auftrag	1 tâche
+{n} Aufträge	{n} tâches
+Alle Fotos der Ansicht	Toutes les photos de la vue
+Alle Fotos, die der Filter zeigt	Toutes les photos affichées par le filtre
+Die gewählten Fotos, ohne Auswahl das aktive	Les photos sélectionnées, sans sélection la photo active
+Anderer Ordner …	Autre dossier…
+Ausgabegröße des ersten Fotos	Taille de sortie de la première photo
+Breite und Höhe als Rahmen; kleinere Fotos werden nicht vergrößert.	Largeur et hauteur comme cadre ; les photos plus petites ne sont pas agrandies.
+Lange Kante: Hoch- wie Querformat; kleinere Fotos werden nicht vergrößert.	Grand côté : portrait comme paysage ; les photos plus petites ne sont pas agrandies.
+Kurze Kante: Hoch- wie Querformat; kleinere Fotos werden nicht vergrößert.	Petit côté : portrait comme paysage ; les photos plus petites ne sont pas agrandies.
+DNG Kameraprofil	DNG profil appareil
+Dateiname bearbeiten	Modifier le nom de fichier
+Dreht mit dem Hochformat	Pivote avec le portrait
+Druck	Impression
+Entwurf	Brouillon
+GPS mitschreiben	Inclure le GPS
+Geschätzte Größe einer Datei, an einer Probe des ersten Fotos	Taille estimée d’un fichier, d’après un essai sur la première photo
+Laufwerk „{a}“ ist nicht verbunden	Le disque « {a} » n’est pas connecté
+Maß	Mesure
+Web	Web
+Raw	Raw
+Zum Weiterbearbeiten: DNG oder OpenEXR	Pour retoucher ensuite : DNG ou OpenEXR
+ergibt	donne
+je Foto	par photo
+nach der Warteschlange	après la file d’attente
+nach „{a}“	après « {a} »
+volle Auflösung	pleine résolution
+hochgerechnet	agrandi
+unkomprimiert	non compressé
+„{k}“ entfernen (Klick)	Retirer « {k} » (clic)
++ hinzufügen	+ ajouter
+2. Kopie nicht erreichbar	Seconde copie inaccessible
+Alle gezeigten Fotos wählen	Sélectionner toutes les photos affichées
+an Ort und Stelle	sur place
+Auch Fotos, die schon in der Bibliothek sind, und bytegleiche Kopien	Aussi les photos déjà dans la bibliothèque et les copies identiques à l’octet près
+Capture One …	Capture One …
+Diese Art geht hier nicht	Ce mode n’est pas possible ici
+Je Kamera …	Par appareil …
+Karte „{n}“	Carte « {n} »
+Kein Foto wählen	Ne sélectionner aucune photo
+Kopieren braucht einen Ordner für die Fotos.	La copie a besoin d’un dossier pour les photos.
+Lightroom …	Lightroom …
+Mitteilung	Notification
+Noch kein Zielordner	Pas encore de dossier de destination
+Nur Fotos, die noch nicht in der Bibliothek sind	Uniquement les photos pas encore dans la bibliothèque
+Ohne Aufnahmedatum	Sans date de prise de vue
+Ohne Kameramodell	Sans modèle d’appareil
+Systemmitteilung, wenn der Import fertig ist und graineo nicht vorn ist	Notification système quand l’import est terminé et que graineo n’est pas au premier plan
+Verschieben braucht einen Ordner für die Fotos.	Le déplacement a besoin d’un dossier pour les photos.
+von {b} gewählt	sur {b} sélectionnées
+Was die gewählten Fotos brauchen, gegen den freien Platz im Ziel	Ce dont les photos choisies ont besoin, face à l’espace libre de la destination
+Zu wenig Platz im Ziel	Pas assez d’espace à la destination
+{n} seit Export geändert	{n} modifiées depuis l’export
+Diese Fotos in der Bibliothek zeigen	Afficher ces photos dans la bibliothèque
+Nur Geänderte erneut exportieren	Exporter à nouveau seulement les modifiées
+{n} noch nicht exportiert	{n} pas encore exportées
+Klick wählt die Fotos dieses Exports, ein zweiter Klick zeigt den Zielordner	Un clic sélectionne les photos de cet export, un second clic affiche le dossier de destination
+Fotos dieses Exports nicht mehr bekannt	Les photos de cet export ne sont plus connues
+Erneut exportieren	Exporter à nouveau
+Letzte Ziele	Dernières destinations
+Aus den Favoriten nehmen	Retirer des favoris
+Ordner als Favorit merken	Enregistrer le dossier en favori
+An Ort und Stelle aufgenommen	Ajoutées sur place
+{n} geprüft kopiert	{n} copiées et vérifiées
+Nichts kopiert	Rien de copié
+Fehler – Karte nicht löschen	Erreurs : ne pas effacer la carte
+Geprüft kopiert	Copié et vérifié
+Karte kann formatiert werden	La carte peut être formatée
+Zweite Kopie fehlt	Seconde copie manquante
+Fotos dieses Imports zeigen	Afficher les photos de cet import
+Seit Export geändert	Modifiées depuis l’export
+Noch nicht exportiert	Pas encore exportées
+{n} seit Export geändert – Klick zeigt diese Fotos in der Bibliothek	{n} modifiées depuis l’export – un clic affiche ces photos dans la bibliothèque
+{n} noch nicht exportiert – Klick zeigt diese Fotos in der Bibliothek	{n} pas encore exportées – un clic affiche ces photos dans la bibliothèque
+Geänderte zeigen	Afficher les modifiées
+Noch nicht exportierte zeigen	Afficher les non exportées
+Geänderte exportieren	Exporter les modifiées
+Zu wenig Platz: {a} frei, {b} nötig	Pas assez de place : {a} libres, {b} nécessaires
+Zweite Kopie nicht erreichbar	Seconde copie inaccessible
+Eigenes …	Personnalisé…
+{a} ohne Datum	{a} sans date
+{a} ohne Aufnahmedatum: sie werden nach Dateidatum abgelegt.	{a} sans date de prise de vue : classées selon la date du fichier.
+{a} ohne Modell	{a} sans modèle
+{a} ohne Kameramodell: sie kommen in den Ordner „Unknown“.	{a} sans modèle d’appareil : elles vont dans le dossier « Unknown ».
+Weicht von der Vorlage ab	Diffère du modèle
+Weniger	Moins
+Mehr …	Plus…
+Raw (DNG, EXR)	Raw (DNG, EXR)
+Fotos wählen: dieses Foto, Auswahl, Gefilterte oder Alle	Choisir les photos : cette photo, sélection, filtrées ou toutes
+je Datei	par fichier
+Vorlage: Format, Größe, Dateiname, Ziel, Metadaten, Foveon und Danach	Modèle : format, taille, nom de fichier, destination, métadonnées, Foveon et ensuite
+Ein anderer Import läuft; dieser startet danach	Un autre import est en cours ; celui-ci démarre ensuite
+Jahr / Datum	Année / Date
+Jahr / Monat	Année / Mois
+Kamera / Datum	Appareil / Date
+Neue Fotos später	Nouvelles photos plus tard
+Neue Fotos später aufnehmen	Ajouter plus tard les nouvelles photos
+Eigenes Muster …	Modèle personnalisé…
+Unterordner mit Platzhaltern selbst zusammenstellen	Composer soi-même les sous-dossiers avec des variables
+Quelle wählen: Karte, Kamera, Ordner oder Katalog	Choisir la source : carte, appareil, dossier ou catalogue
+PNG	PNG
+WebP	WebP
+JXL	JXL
+JPEG XL	JPEG XL
+DNG · EXR	DNG · EXR
+Zu groß für den Browser: {mp} MP, Grenze {limit} MP	Trop grande pour le navigateur : {mp} MP, limite {limit} MP
+kein Rand	pas de bordure
+ohne Film	sans pellicule
+Dunkelkammer: Film, Entwicklung, Korn	Chambre noire : pellicule, développement, grain
+Layout	Mise en page
+Seite einrichten …	Réglages de page…
+{n} Foto	{n} photo
+{n} Seite	{n} page
+{n} Seiten	{n} pages
+Drucken: Layout, Bild, Ausgabe	Impression : mise en page, image, sortie
+Die Einstellungen weichen von der Vorlage ab	Les réglages diffèrent du modèle
+Alle Texte auf dem Blatt ein- oder ausschalten	Activer ou désactiver tout le texte de la feuille
+Film nur in der App	Film uniquement dans l’appli
+Als Rezept speichern	Enregistrer comme recette
+Name des Rezepts	Nom de la recette
+Rezept geladen.	Recette chargée.
+Rezept exportieren	Exporter la recette
+graineo-Rezept	Recette graineo
+Rezept exportiert.	Recette exportée.
+Rezept importieren	Importer une recette
+Die Datei ist zu groß für ein Rezept.	Le fichier est trop volumineux pour une recette.
+Der Film dieses Rezepts ist hier nicht vorhanden.	Le film de cette recette n’est pas disponible ici.
+Rezept löschen?	Supprimer la recette ?
+„{name}“ wird aus den Rezepten gelöscht. Das lässt sich nicht rückgängig machen.	« {name} » sera supprimée des recettes. Cette action est irréversible.
+Rezept importieren …	Importer une recette …
+Rezepte verwalten …	Gérer les recettes …
+Als Rezept sichern …	Enregistrer comme recette …
+Rezepte	Recettes
+Histogramm ausblenden	Masquer l’histogramme
+Histogramm zeigen	Afficher l’histogramme
+Abzug zurücksetzen	Réinitialiser le tirage
+Film zurücksetzen	Réinitialiser le film
+Alles zurücksetzen	Tout réinitialiser
+Als LUT sichern …	Enregistrer comme LUT …
+Gradation	Gradation
+Kein Foto offen	Aucune photo ouverte
+Mit Vorlage exportieren	Exporter avec un modèle
+Aktuelle Einstellungen als Vorgabe sichern	Enregistrer les réglages actuels comme préréglage
+Vorgaben gelten der Entwicklung	Les préréglages s'appliquent au développement
+Neue Vorgabe	Nouveau préréglage
+↩ sichern · Esc	↩ enregistrer · Échap
+Vorgabe umbenennen	Renommer le préréglage
+Alle zeigen	Tout afficher
+Weniger zeigen	Afficher moins
+Zum Original springen	Revenir à l'original
+Exporte	Exports
+Änderungen	Modifications
+VERLAUF	HISTORIQUE
+Verlauf: Änderungen, Importe, Exporte	Historique : modifications, imports, exports
+Nur bei geöffnetem Foto	Seulement avec une photo ouverte
+{tool}: nur bei geöffnetem Foto	{tool} : seulement avec une photo ouverte
+Über graineo	À propos de graineo
+Dunkelkammer: nur bei geöffnetem Foto	Chambre noire : nécessite une photo ouverte
+Fotos: Bibliothek, Ordner, Sammlungen	Photos : bibliothèque, dossiers, collections
+Fotos: zurück zum Einzelbild	Photos : retour à l’image seule
+Fotos: zurück zum Raster	Photos : retour à la grille
+Schienenpunkte beschriften	Libeller les points de la barre
+Zurück zu Personen: dieselbe Person, dasselbe Gesicht	Retour à Personnes : la même personne, le même visage
+Filminfo	Infos sur la pellicule
+Keine Kamera-Standards	Aucun réglage par défaut
+Gilt für neu geöffnete Fotos der Kamera. Bereits bearbeitete Fotos bleiben, wie sie sind.	S'applique aux photos de cet appareil ouvertes ensuite. Les photos déjà retouchées restent inchangées.
+Kein neuer Look	Aucun nouveau look
+Defekte Pixelgruppen (für das Kamera-JPEG).	Groupes de pixels défectueux (pour le JPEG de l'appareil).
+Keine Exporte	Aucun export
+Jahr/Tag der Aufnahme	Année/jour de la prise de vue
+Eigener Name mit Platzhaltern	Nom personnalisé avec variables
+Keine Fotos im Umfang	Aucune photo dans la portée
+graineo liest den Katalog nur.	graineo lit seulement le catalogue.
+Katalogdatei (.cocatalog) – Capture One vorher beenden	Fichier de catalogue (.cocatalog) – quitter d'abord Capture One
+SFD-Aufnahme	Prise SFD
+Keine Änderungen	Aucune modification
+Keine Fotos gewählt	Aucune photo sélectionnée
+Keine Kameras	Aucun appareil
+Gilt nur für neue Importe. Vorhandene Ordner werden nie umbenannt oder verschoben.	Ne s'applique qu'aux nouveaux imports. Les dossiers existants ne sont jamais renommés ni déplacés.
+Keine Importe	Aucun import
+Keine Profile	Aucun profil
+Keine eigenen Profile	Aucun profil personnel
+Fotos hierher ziehen	Glissez des photos ici
+Später wieder aufnehmen: Importieren … → An Ort und Stelle.	Pour le rajouter plus tard : Importer … → Sur place.
+Der Abgleich nimmt den Ordner nicht wieder auf. Importieren … → An Ort und Stelle nimmt ihn später wieder auf.	La synchronisation ne reprend pas le dossier. Importer … → Sur place le reprend plus tard.
+Suchausdruck	Expression de recherche
+Die Fotos bleiben in der Bibliothek.	Les photos restent dans la photothèque.
+Bibliothek belegt – abgebrochen	Photothèque occupée – annulé
+Keine Ordner	Aucun dossier
+Apple-Fotos-Bibliothek verbinden …	Connecter la photothèque Apple Photos …
+graineo liest den Lightroom-Katalog nur.	graineo lit seulement le catalogue Lightroom.
+Gefunden:	Trouvé :
+Bibliothek neu aufgebaut – gilt ab dem nächsten Start. Die alte bleibt erhalten.	Photothèque reconstruite – effective au prochain démarrage. L'ancienne est conservée.
+Grafikkarte ausgefallen – Prozessor rechnet bis zum Neustart	Carte graphique en panne – le processeur calcule jusqu'au redémarrage
+Kein Messfeld	Aucune zone de mesure
+Ein Messfeld im Bild aufziehen.	Tracez une zone de mesure dans l'image.
+Keine Probe	Aucun échantillon
+Farbe im Bild anklicken	Cliquez sur une couleur dans l'image
+Nichts offen	Rien d'ouvert
+Bericht gespeichert.	Rapport enregistré.
+Ordner oder bis zu 10 Fotos	Dossier ou jusqu'à 10 photos
+Blendenzahl	Ouverture
+Brennweite in mm	Focale en mm
+Empfindlichkeit	Sensibilité
+Verschlusszeit	Vitesse d'obturation
+Tag der Woche	Jour de la semaine
+Dateiformat	Format de fichier
+Rang 0–100	Rang 0–100
+Rang 0–100 nach Persönlich	Rang 0–100 selon Personnel
+Rang 0–100 nach Allgemein	Rang 0–100 selon Général
+Rang 0–100 nach TOPIQ	Rang 0–100 selon TOPIQ
+höchster Rang der Bewerter	rang le plus élevé des évaluateurs
+niedrigster Rang, alle Bewerter mit Werten	rang le plus bas, tous les évaluateurs avec des valeurs
+zuletzt geändert	dernière modification
+aufgenommen in die Bibliothek	ajouté à la photothèque
+Keine weiteren Fotos gewählt	Aucune autre photo sélectionnée
+Einzelne Buchstaben wirken nur ohne aktives Eingabefeld.	Les lettres seules ne fonctionnent que sans champ de saisie actif.
+Nichts verändert. Sicherung der Bibliothek:	Rien n'a été modifié. Sauvegarde de la photothèque :
+Nichts verändert.	Rien n'a été modifié.
+
+Fach mit Reitern	Panneau à onglets
+SIGMA · 38 neu	SIGMA · 38 nouvelles
+mit GPS	avec GPS
+ohne GPS	sans GPS
+lange Kante	grand côté
+kurze Kante	petit côté
+Pakete	Paquets
+Foveon 2003	Foveon 2003
+Auto-Weißabgleich wie die Kamera, Farbglättung aus, anderer Detailfilter	Balance des blancs auto comme l'appareil, lissage des couleurs désactivé, autre filtre de détail
+Foveon · Look	Foveon · look
+Look für Foveon-Kameras	Look des appareils Foveon
+Für neue Fotos aller Foveon-Kameras. Foveon 2003: bei SD9 bis DP2 Auto-Weißabgleich wie die Kamera, Farbglättung aus, anderer Detailfilter; bei Merrill und Quattro wärmerer Weißpunkt, mehr Farbtrennung. Je Foto änderbar im Look-Fach	Pour les nouvelles photos de tous les appareils Foveon. Foveon 2003 : sur SD9 à DP2 balance des blancs auto comme l'appareil, lissage des couleurs désactivé, autre filtre de détail ; sur Merrill et Quattro point blanc plus chaud, plus de séparation des couleurs. Modifiable par photo dans le panneau Look
+Wärmerer Weißpunkt, mehr Farbtrennung	Point blanc plus chaud, plus de séparation des couleurs

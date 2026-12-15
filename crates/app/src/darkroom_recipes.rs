@@ -6,6 +6,9 @@
 
 use eframe::egui;
 
+use develop::film::FilmSettings;
+
+use crate::area_tray::{PartOptions, Parts};
 use crate::presets::{self, Preset, Scope};
 use crate::{dialog, lr, App};
 
@@ -24,16 +27,15 @@ pub enum Action {
     Rename(usize, String),
     Delete(usize),
     Export(Source),
-    Import,
 }
+
+/// Pause on a row before its preview is requested (seconds).
+const HOVER_DELAY: f64 = 0.13;
 
 /// State of the recipe book.
 #[derive(Default)]
 pub struct Recipes {
-    pub opened: bool,
     pub images: crate::recipe_grid::Previews,
-    /// Input field "Recipe name" for saving
-    pub name: String,
     pub selection: Option<Source>,
     /// Rename in progress: new name
     rename: Option<String>,
@@ -45,34 +47,21 @@ pub struct Recipes {
     pub export_text: Option<String>,
     /// Built-in film recipes (fetched once from the library)
     bundled: Vec<Preset>,
-    /// Look drawer below the handle open
-    pub drawer: bool,
-    /// Name of the look last applied, per photo (for "changed" in the handle)
+    /// Name of the recipe last applied, per photo (for "changed" in the state line of the fach ABZUG)
     pub applied: std::collections::HashMap<i64, String>,
-    /// "Save as film look": name in the dialog
+    /// "Save as recipe": name in the dialog
     pub save_name: Option<String>,
-    /// Look strip: 0 all, 1 black and white, 2 colour
+    /// Filter of the list: 0 all, 1 black and white, 2 colour
     pub filter: u8,
     /// Hover preview of a card: look under the pointer and since when
     pub hover_since: Option<(Source, f64)>,
     /// Hover preview job on its way: only one at a time, the newest wish follows when it is back
     pub hover_sent: Option<(develop::Settings, f64)>,
-    /// A hover preview of the strip is shown
+    /// A hover preview of the list is shown
     pub look_hover: bool,
-    /// Card width of the look strip (remembered in the settings)
-    card_width: Option<f32>,
 }
 
 impl Recipes {
-    pub(crate) fn card_w(&self) -> f32 {
-        self.card_width.unwrap_or_else(|| library::settings::value("filmLookCardWidth").as_f64().map_or(190.0, |v| v as f32))
-    }
-
-    pub(crate) fn set_card_w(&mut self, w: f32) {
-        self.card_width = Some(w);
-        library::settings::set("filmLookCardWidth", serde_json::json!(w));
-    }
-
     pub(crate) fn built_in(&mut self) -> &[Preset] {
         if self.bundled.is_empty() {
             self.bundled = presets::library().into_iter().find(|c| c.name == "Film-Rezepte").map(|c| c.presets).unwrap_or_default();
@@ -109,7 +98,7 @@ impl App {
                 if let (Some(f), Some(name)) = (film, name) {
                     self.darkroom.recipes.applied.insert(self.entries[index].image, name);
                     self.entries[index].settings.film = f;
-                    self.darkroom.recipes.message = crate::tr("Filmlook geladen.").into();
+                    self.darkroom.recipes.message = crate::tr("Rezept geladen.").into();
                 }
             }
             Action::Save(name) => {
@@ -157,7 +146,7 @@ impl App {
                     self.darkroom.recipes.message = crate::trf!("Gelöscht: {a}", a = p.name);
                 }
             }
-            Action::Export(_) | Action::Import => {}
+            Action::Export(_) => {}
         }
     }
 
@@ -174,7 +163,7 @@ impl App {
         let Some(p) = self.darkroom_recipe_of(q) else { return };
         let file = format!("{}.graineo-recipe.json", p.name.replace(['/', ':'], "-"));
         self.darkroom.recipes.export_text = Some(presets::recipe_json(&p));
-        crate::file_dialog::save(ctx, "dk-rezept-export", move |d| d.set_title(crate::tr("Filmlook exportieren")).set_file_name(file).add_filter(crate::tr("graineo-Filmlook"), &["json"]));
+        crate::file_dialog::save(ctx, "dk-rezept-export", move |d| d.set_title(crate::tr("Rezept exportieren")).set_file_name(file).add_filter(crate::tr("graineo-Rezept"), &["json"]));
     }
 
     /// Pick up the results of the darkroom file dialogs (every frame; recipes).
@@ -182,7 +171,7 @@ impl App {
         if let Some(path) = crate::file_dialog::fetch_one("dk-rezept-export") {
             if let Some(text) = self.darkroom.recipes.export_text.take() {
                 self.darkroom.recipes.message = match sysdirs::vfs::write(&path, text) {
-                    Ok(()) => crate::tr("Filmlook exportiert.").into(),
+                    Ok(()) => crate::tr("Rezept exportiert.").into(),
                     Err(e) => crate::trf!("Export fehlgeschlagen: {e}", e = e),
                 };
             }
@@ -193,14 +182,14 @@ impl App {
     }
 
     /// Import a single recipe file (file dialog). Recipes with the same name stay, the new one gets "(2)".
-    fn darkroom_recipe_import(&mut self, ctx: &egui::Context) {
-        crate::file_dialog::file(ctx, "dk-rezept-import", |d| d.set_title(crate::tr("Filmlook importieren")).add_filter(crate::tr("graineo-Filmlook"), &["json"]));
+    pub(crate) fn darkroom_recipe_import(&mut self, ctx: &egui::Context) {
+        crate::file_dialog::file(ctx, "dk-rezept-import", |d| d.set_title(crate::tr("Rezept importieren")).add_filter(crate::tr("graineo-Rezept"), &["json"]));
     }
 
     fn darkroom_recipe_import_from(&mut self, path: std::path::PathBuf) {
         // A recipe is a few KB; do not even read larger files
         let text = match sysdirs::vfs::metadata(&path) {
-            Ok(m) if m.len() > presets::RECIPE_MAX_BYTES => Err(crate::tr("Die Datei ist zu groß für einen Filmlook.").to_string()),
+            Ok(m) if m.len() > presets::RECIPE_MAX_BYTES => Err(crate::tr("Die Datei ist zu groß für ein Rezept.").to_string()),
             _ => sysdirs::vfs::read_to_string(&path).map_err(|e| crate::trf!("Lesen fehlgeschlagen: {e}", e = e)),
         };
         match text.and_then(|t| presets::read_recipe(&t)) {
@@ -212,7 +201,7 @@ impl App {
                     n += 1;
                 }
                 if develop::film::stock(&p.settings.film.stock).is_none() {
-                    self.darkroom.recipes.message = crate::tr("Der Film dieses Filmlooks ist hier nicht vorhanden.").into();
+                    self.darkroom.recipes.message = crate::tr("Der Film dieses Rezepts ist hier nicht vorhanden.").into();
                     return;
                 }
                 self.darkroom.recipes.message = crate::trf!("Importiert: {a}", a = p.name);
@@ -224,16 +213,14 @@ impl App {
         }
     }
 
-    /// The recipe book (dialog) and the delete confirmation.
-    pub(crate) fn darkroom_recipes_window(&mut self, ctx: &egui::Context) {
-        if !self.darkroom.recipes.opened || !self.darkroom_active() {
-            return;
-        }
-        self.update_recipe_previews(ctx);
-        // Delete: confirmation above the recipe book
+    /// Tab "Rezepte" of the right fach ABZUG: save the current film settings, the recipes as lists (own, then built-in)
+    /// filtered by black and white / colour; a click loads one, hovering one previews it in the large image, the menu ⋮
+    /// of an own row renames, exports or deletes it. The work is `darkroom_run_recipe`.
+    pub(crate) fn darkroom_recipes_tab(&mut self, ui: &mut egui::Ui, index: usize, parts: &Parts) {
+        let ctx = ui.ctx().clone();
         if let Some(i) = self.darkroom.recipes.delete {
             let name = self.presets.get(i).map(|p| p.name.clone()).unwrap_or_default();
-            match dialog::show(ctx, "dk-rezept-loeschen", crate::tr("Filmlook löschen?"), 420.0, |ui| dialog::text(ui, &crate::trf!("„{name}“ wird aus den Filmlooks gelöscht. Das lässt sich nicht rückgängig machen.", name = name)), dialog::Buttons::destructive(crate::tr("Löschen"), true)) {
+            match dialog::show(&ctx, "dk-rezept-loeschen", crate::tr("Rezept löschen?"), 420.0, |ui| dialog::text(ui, &crate::trf!("„{name}“ wird aus den Rezepten gelöscht. Das lässt sich nicht rückgängig machen.", name = name)), dialog::Buttons::destructive(crate::tr("Löschen"), true)) {
                 dialog::Answer::Primary => {
                     self.darkroom.recipes.delete = None;
                     self.darkroom_run_recipe(Action::Delete(i));
@@ -241,115 +228,152 @@ impl App {
                 dialog::Answer::Cancel => self.darkroom.recipes.delete = None,
                 dialog::Answer::Open => {}
             }
-            return;
         }
-        let own_presets: Vec<(usize, String, String)> = self.presets.iter().enumerate().filter(|(_, p)| p.scope == Scope::Film).map(|(i, p)| (i, p.name.clone(), film_name(p))).collect();
-        let film_an = self.current.as_ref().and_then(|c| self.entries.get(c.index)).is_some_and(|e| e.settings.film.is_active());
+        let film_on = self.entries[index].settings.film.is_active();
+        let applied = self.darkroom.recipes.applied.get(&self.entries[index].image).cloned();
+        if ui.add_enabled_ui(film_on, |ui| lr::secondary_button(ui, Some(lr::Icon::Plus), "Als Rezept sichern …")).inner.clicked() {
+            self.darkroom_save_recipe_dialog(index);
+        }
+        let mut filter = self.darkroom.recipes.filter;
+        lr::segmented_pad(ui, &mut filter, &[(0u8, crate::tr("Alle")), (1, crate::tr("S/W")), (2, crate::tr("Farbe"))], 6.0);
+        self.darkroom.recipes.filter = filter;
+        let shown = |film: &FilmSettings| filter == 0 || (filter == 1) == develop::film::stock(&film.stock).is_some_and(|s| s.monochrome);
+        let own: Vec<(usize, String, String, FilmSettings)> = self.presets.iter().enumerate().filter(|(_, p)| p.scope == Scope::Film).map(|(i, p)| (i, p.name.clone(), film_name(p), p.film_recipe())).filter(|e| shown(&e.3)).collect();
+        let built_in: Vec<(usize, String, String, FilmSettings)> = self.darkroom.recipes.built_in().iter().enumerate().map(|(i, p)| (i, crate::tr(&p.name).to_string(), film_name(p), p.film_recipe())).filter(|e| shown(&e.3)).collect();
         let mut action: Option<Action> = None;
-        let has_selection = self.darkroom.recipes.selection.is_some();
-        let st = &mut self.darkroom.recipes;
-        let a = dialog::show(
-            ctx,
-            "dk-rezepte",
-            crate::tr("Filmlooks"),
-            (ctx.content_rect().width()-90.0).max(300.0),
-            |ui| {
-                // Save
-                lr::subheading(ui, "Aktuelle Einstellungen speichern");
-                ui.horizontal(|ui| {
-                    crate::lr::edit_field(ui, egui::TextEdit::singleline(&mut st.name).hint_text(crate::tr("Name des Filmlooks")).desired_width(300.0));
-                    let ok = film_an && !st.name.trim().is_empty();
-                    if ui.add_enabled_ui(ok, |ui| crate::lr::secondary_button(ui, None, "FILMLOOK SPEICHERN")).inner.clicked() {
-                        action = Some(Action::Save(st.name.clone()));
-                    }
-                });
-                ui.add_space(8.0);
-                let (finished, all) = st.images.progress();
-                let mut card_w = st.card_w();
-                ui.allocate_ui(egui::vec2(ui.available_width(), 20.0), |ui| {
-                    ui.horizontal(|ui| {
-                        if finished < all { ui.label(crate::trf!("VORSCHAUEN {a}/{b}", a = finished, b = all)); }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if crate::lr::slider_add_sized(ui, [120.0, 18.0], egui::Slider::new(&mut card_w, crate::darkroom_layout::CARD_RANGE).show_value(false)).changed() {
-                                st.set_card_w(card_w);
+        let mut hovered: Option<(Source, FilmSettings)> = None;
+        if !own.is_empty() {
+            parts.part(ui, "own", "Eigene", PartOptions { open_at_start: true, ..Default::default() }, |ui| {
+                for (i, name, film, settings) in &own {
+                    let source = Source::Own(*i);
+                    let renaming = self.darkroom.recipes.selection == Some(source) && self.darkroom.recipes.rename.is_some();
+                    if renaming {
+                        let mut commit = false;
+                        if let Some(text) = self.darkroom.recipes.rename.as_mut() {
+                            let r = lr::edit_field(ui, egui::TextEdit::singleline(text).desired_width(ui.available_width()));
+                            commit = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if r.lost_focus() && !commit {
+                                self.darkroom.recipes.rename = None;
                             }
-                            ui.label(egui::RichText::new(crate::tr("GRÖSSE")).color(lr::TEXT_DIM()));
+                        }
+                        if commit {
+                            let text = self.darkroom.recipes.rename.take().unwrap_or_default();
+                            action = Some(Action::Rename(*i, text));
+                        }
+                        continue;
+                    }
+                    let w = ui.available_width();
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        let row = ui.allocate_ui(egui::vec2((w - 26.0).max(40.0), 0.0), |ui| lr::list_item(ui, name, applied.as_deref() == Some(name.as_str()))).inner;
+                        lr::hover_tip(ui, &row, film);
+                        if row.hovered() {
+                            hovered = Some((source, settings.clone()));
+                        }
+                        if row.clicked() {
+                            action = Some(Action::Load(source));
+                        }
+                        let more = lr::ghost_icon_button(ui, lr::Icon::DotsThreeVertical, 22.0, 14.0, false, true);
+                        lr::hover_tip(ui, &more, crate::tr("Weitere Aktionen"));
+                        egui::Popup::menu(&more).align(egui::RectAlign::BOTTOM_END).show(|ui| {
+                            if lr::menu_item(ui, crate::tr("Umbenennen …"), "", true) {
+                                self.darkroom.recipes.selection = Some(source);
+                                self.darkroom.recipes.rename = Some(name.clone());
+                            }
+                            if lr::menu_item(ui, crate::tr("Exportieren …"), "", true) {
+                                action = Some(Action::Export(source));
+                            }
+                            if lr::menu_item(ui, crate::tr("Löschen"), "", true) {
+                                self.darkroom.recipes.delete = Some(*i);
+                            }
                         });
                     });
-                });
-                let height = (ctx.content_rect().height() - 400.0).max(100.0);
-                egui::ScrollArea::vertical().id_salt("recipe-grid").max_height(height).min_scrolled_height(height).auto_shrink([false,false]).show(ui, |ui| {
-                    if let Some((q,duplicate)) = crate::recipe_grid::raster(ui,&st.images,&|_| true,st.selection,card_w,false,&mut None) {
-                        st.selection=Some(q);st.rename=None;
-                        if duplicate { action=Some(Action::Load(q)); }
-                    }
-                });
-                ui.add_space(8.0);
-                // Actions for the selected recipe
-                let q = st.selection;
-                let own_idx = if let Some(Source::Own(i)) = q { Some(i) } else { None };
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled_ui(own_idx.is_some(), |ui| crate::lr::secondary_button(ui, None, "UMBENENNEN")).inner.clicked() {
-                        let old = own_idx.and_then(|i| own_presets.iter().find(|e| e.0 == i)).map(|e| e.1.clone()).unwrap_or_default();
-                        st.rename = Some(old);
-                    }
-                    if ui.add_enabled_ui(own_idx.is_some(), |ui| crate::lr::secondary_button(ui, None, "LÖSCHEN")).inner.clicked() {
-                        st.delete = own_idx;
-                    }
-                    if ui.add_enabled_ui(q.is_some(), |ui| crate::lr::secondary_button(ui, None, "EXPORTIEREN …")).inner.clicked() {
-                        action = q.map(Action::Export);
-                    }
-                    if crate::lr::secondary_button(ui, None, "IMPORTIEREN …").clicked() {
-                        action = Some(Action::Import);
-                    }
-                });
-                ui.allocate_ui(egui::vec2(ui.available_width(), 28.0), |ui| {
-                if let (Some(new_preset), Some(i)) = (st.rename.as_mut(), own_idx) {
-                    ui.horizontal(|ui| {
-                        crate::lr::edit_field(ui, egui::TextEdit::singleline(new_preset).desired_width(300.0));
-                        if crate::lr::secondary_button(ui, None, "ÜBERNEHMEN").clicked() {
-                            action = Some(Action::Rename(i, new_preset.clone()));
-                        }
-                        if crate::lr::secondary_button(ui, None, "ABBRECHEN").clicked() {
-                            action = Some(Action::Rename(usize::MAX, String::new()));
-                        }
-                    });
                 }
-                }
-                );
-                ui.add_sized([ui.available_width(),18.0],egui::Label::new(egui::RichText::new(crate::menu::i18n::tr_msg(&st.message)).small().color(lr::TEXT_DIM())).truncate());
-            },
-            dialog::Buttons::confirm(crate::tr("Anwenden"), has_selection),
-        );
-        if a == dialog::Answer::Cancel {
-            self.darkroom.recipes.opened = false;
+            });
         }
-        // "Apply" (↩) and double click load the selected film look and close the window,
-        // otherwise it covers the image and you cannot see that something happened.
-        let action = match (a, action, self.darkroom.recipes.selection) {
-            (dialog::Answer::Primary, None, Some(q)) => Some(Action::Load(q)),
-            (_, action, _) => action,
-        };
-        match action {
-            Some(Action::Export(q)) => self.darkroom_recipe_export(ctx, q),
-            Some(Action::Import) => self.darkroom_recipe_import(ctx),
-            Some(Action::Rename(usize::MAX, _)) => self.darkroom.recipes.rename = None,
-            Some(Action::Rename(i, n)) => {
-                self.darkroom.recipes.rename = None;
-                self.darkroom_run_recipe(Action::Rename(i, n));
-            }
-            Some(Action::Save(n)) => {
-                self.darkroom_run_recipe(Action::Save(n));
-                if self.darkroom.recipes.message.starts_with("Gespeichert") {
-                    self.darkroom.recipes.name.clear();
+        if !built_in.is_empty() {
+            parts.part(ui, "built_in", "Eingebaut", PartOptions { open_at_start: true, ..Default::default() }, |ui| {
+                for (i, name, film, settings) in &built_in {
+                    let row = lr::list_item(ui, name, applied.as_deref() == Some(name.as_str()));
+                    lr::hover_tip(ui, &row, film);
+                    if row.hovered() {
+                        hovered = Some((Source::BuiltIn(*i), settings.clone()));
+                    }
+                    if row.clicked() {
+                        action = Some(Action::Load(Source::BuiltIn(*i)));
+                    }
                 }
-            }
+            });
+        }
+        if !self.darkroom.recipes.message.is_empty() {
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(egui::RichText::new(crate::menu::i18n::tr_msg(&self.darkroom.recipes.message)).small().color(lr::TEXT_DIM())).wrap());
+        }
+        match action {
+            Some(Action::Export(q)) => self.darkroom_recipe_export(&ctx, q),
+            Some(Action::Rename(i, name)) => self.darkroom_run_recipe(Action::Rename(i, name)),
             Some(Action::Load(q)) => {
                 self.darkroom_run_recipe(Action::Load(q));
-                self.darkroom.recipes.opened = false;
+                self.darkroom_end_look_hover();
             }
             Some(a) => self.darkroom_run_recipe(a),
-            None => {}
+            None => self.darkroom_look_hover(&ctx, index, hovered),
+        }
+    }
+
+    /// Asks for the name of a new recipe (the dialog of [`Self::darkroom_save_dialog`]), suggested from the state.
+    pub(crate) fn darkroom_save_recipe_dialog(&mut self, index: usize) {
+        let state = self.darkroom_look_state(index);
+        self.darkroom.recipes.save_name = Some(self.darkroom_suggested_name(index, &state));
+    }
+
+    /// Hover preview in the large image: after a short delay and with at most one job on its way, so fast
+    /// movements never pile up. Settings stay untouched until a click.
+    pub(crate) fn darkroom_look_hover(&mut self, ctx: &egui::Context, index: usize, hovered: Option<(Source, FilmSettings)>) {
+        let Some((source, film)) = hovered else {
+            self.darkroom_end_look_hover();
+            return;
+        };
+        let now = ctx.input(|i| i.time);
+        let since = match self.darkroom.recipes.hover_since {
+            Some((q, t)) if q == source => t,
+            _ => {
+                self.darkroom.recipes.hover_since = Some((source, now));
+                now
+            }
+        };
+        if now - since < HOVER_DELAY {
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+            return;
+        }
+        let mut wanted = self.entries[index].settings.clone();
+        wanted.film = film;
+        // never a hover preview from a fast preview too rough to be shown
+        if self.derived_waits(&wanted) {
+            return;
+        }
+        self.hover_preset = Some(wanted.clone());
+        self.darkroom.recipes.look_hover = true;
+        // the job on its way counts as done when its image has arrived (or it has been lost for a while)
+        let shown = self.hover_shown().map(|(s, _)| s.clone());
+        let busy = self.darkroom.recipes.hover_sent.as_ref().is_some_and(|(s, t)| shown.as_ref() != Some(s) && now - t < 4.0);
+        let already = self.darkroom.recipes.hover_sent.as_ref().is_some_and(|(s, _)| *s == wanted);
+        if !busy && !already {
+            if let Some(c) = &self.current {
+                self.worker.send(engine::jobs::Job::HoverRender { index: c.index, id: c.loaded.previews.doc, stand: c.loaded.previews.stand, settings: wanted.clone(), supersede: true });
+            }
+            self.darkroom.recipes.hover_sent = Some((wanted, now));
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(60));
+    }
+
+    /// Back to the current state at once.
+    pub(crate) fn darkroom_end_look_hover(&mut self) {
+        self.darkroom.recipes.hover_since = None;
+        self.darkroom.recipes.hover_sent = None;
+        if self.darkroom.recipes.look_hover {
+            self.darkroom.recipes.look_hover = false;
+            self.hover_preset = None;
         }
     }
 }
@@ -428,8 +452,8 @@ mod tests {
         let mut time = 0.0;
         for language in crate::menu::i18n::Language::ALL {
             let _guard = crate::menu::i18n::locale::TestLanguage::set(language);
-            for tool in [ToolTab::Info, ToolTab::Edit, ToolTab::FilmLook, ToolTab::Crop, ToolTab::Masks, ToolTab::Retouch, ToolTab::Presets, ToolTab::Sensor, ToolTab::Versions] {
-                app.tool_tab = tool;
+            for tool in [ToolTab::Info, ToolTab::Edit, ToolTab::FilmLook, ToolTab::Crop, ToolTab::Masks, ToolTab::Retouch, ToolTab::Sensor, ToolTab::Versions] {
+                app.set_current_tool(tool);
                 for _ in 0..2 {
                     time += 0.5;
                     let input = egui::RawInput { time: Some(time), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 900.0))), ..Default::default() };
@@ -493,7 +517,7 @@ mod tests {
     }
 
     #[test]
-    fn drawer_recognizes_applies_and_closes() {
+    fn state_recognizes_applied_recipe_and_esc_stays() {
         use crate::darkroom_layout::LookState;
         let (ctx, mut a) = app_with_image("drawer");
         let mut clock = 0.0;
@@ -504,25 +528,23 @@ mod tests {
         let index = a.current.as_ref().unwrap().index;
         assert!(matches!(a.darkroom_look_state(index), LookState::Combination));
 
-        // open, apply: the drawer closes and the handle knows the look
-        a.darkroom.recipes.drawer = true;
+        // apply: the state line of the fach ABZUG knows the recipe
+        a.darkroom.tool = crate::darkroom_panel::RightTab::Recipes;
         frame_step(&ctx, &mut a, &mut clock);
         a.darkroom_run_recipe(Action::Load(Source::BuiltIn(0)));
-        a.darkroom.recipes.drawer = false;
         let applied = a.entries[index].settings.film.clone();
         assert!(matches!(a.darkroom_look_state(index), LookState::Exact(_)));
         a.entries[index].settings.film.grain = applied.grain + 0.25;
         assert!(matches!(a.darkroom_look_state(index), LookState::Changed(_)));
 
-        // Esc closes without a change
+        // Esc changes nothing and never leaves the darkroom
         let before = a.entries[index].settings.film.clone();
-        a.darkroom.recipes.drawer = true;
         clock += 0.5;
         let mut input = egui::RawInput { time: Some(clock), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0))), ..Default::default() };
         input.events.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
         a.raw_input_hook(&ctx, &mut input);
         let _ = crate::ui_test::run(&ctx, input, |ui| a.ui(ui, &mut eframe::Frame::_new_kittest()));
-        assert!(!a.darkroom.recipes.drawer && a.darkroom_active(), "Esc closes only the drawer");
+        assert!(a.darkroom_active(), "Esc never leaves the darkroom");
         assert_eq!(a.entries[index].settings.film, before);
 
         // saving a changed look creates a new one and never overwrites
@@ -581,8 +603,8 @@ mod tests {
         assert!(a.entries[i].settings.film.is_active());
         assert!(a.darkroom.recipes.built_in().len() >= 6);
 
-        // dialog draws (open, with delete confirmation) without crashing
-        a.darkroom.recipes.opened = true;
+        // the tab draws (with the delete confirmation) without crashing
+        a.darkroom.tool = crate::darkroom_panel::RightTab::Recipes;
         a.darkroom.recipes.selection = Some(Source::Own(pos));
         frame_step(&ctx, &mut a, &mut clock);
         a.darkroom.recipes.delete = Some(pos);
@@ -604,60 +626,5 @@ mod tests {
         assert!(!a.presets.iter().any(|p| p.name == new_preset));
         assert_eq!(a.darkroom.recipes.selection, None);
         assert!(a.tab == Tab::Develop);
-    }
-}
-
-#[cfg(test)]
-mod grid_window_tests {
-    use super::*;
-    use eframe::App as _;
-    #[test]
-    fn grid_fills_click_marks_double_click_loads_and_reopen_uses_cache() {
-        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());
-        let folder=sysdirs::temp_dir().join(format!("graineo-recipe-grid-{}",sysdirs::process::id()));
-        sysdirs::vfs::create_dir_all(&folder).unwrap();
-        image::RgbImage::from_fn(300,200,|x,y| image::Rgb([(x/2) as u8,y as u8,90])).save(folder.join("sample.png")).unwrap();
-        let _app_lock = crate::ui_test::app_lock();
-        let ctx=egui::Context::default();let cc=eframe::CreationContext::_new_kittest(ctx.clone());let mut app=App::new(&cc);
-        app.open_folder_inner(folder);app.to_single_image();
-        let deadline=sysdirs::clock::Instant::now()+std::time::Duration::from_secs(15);
-        while app.current.as_ref().is_none_or(|c| c.texture.is_none()) || app.loading.is_some() {
-            app.handle_results(&ctx);app.schedule(0.0);
-            assert!(sysdirs::clock::Instant::now()<deadline);sysdirs::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        app.enter_darkroom();app.darkroom.test_film("kodak_trix_400");
-        let own=app.presets.len();
-        app.presets.push(presets::recipe("AAA Eigenes Rasterrezept",&develop::film::FilmSettings {active:true,stock:"ilford_hp5_plus".into(),..Default::default()}));
-        let q=Source::Own(own);let mut time=10.0;
-        let mut frame=|a:&mut App, events:Vec<egui::Event>| {
-            time+=0.05;
-            let mut input=egui::RawInput {time:Some(time),screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1400.0,1000.0))),events,..Default::default()};
-            a.raw_input_hook(&ctx,&mut input);
-            crate::ui_test::run(&ctx,input,|ui|a.ui(ui,&mut eframe::Frame::_new_kittest()))
-        };
-        frame(&mut app,vec![]);frame(&mut app,vec![]);app.darkroom.recipes.opened=true;
-        let deadline=sysdirs::clock::Instant::now()+std::time::Duration::from_secs(60);
-        loop {
-            app.handle_results(&ctx);frame(&mut app,vec![]);
-            let (done,total)=app.darkroom.recipes.images.progress();
-            if done==total && total>5 {break;}
-            assert!(sysdirs::clock::Instant::now()<deadline,"grid not finished: {done}/{total}");
-            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let id=egui::Id::unique(("recipe-card",q,190usize));
-        let rect=ctx.read_response(id).expect("user recipe visible").rect;
-        assert!(rect.left()>=0.0 && rect.right()<=1400.0 && rect.top()>=0.0 && rect.bottom()<=1000.0);
-        let pos=rect.center();let click=|pressed|egui::Event::PointerButton {pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE};
-        let i=app.current.as_ref().unwrap().index;let before=app.entries[i].settings.film.clone();
-        frame(&mut app,vec![egui::Event::PointerMoved(pos),click(true)]);frame(&mut app,vec![click(false)]);
-        assert_eq!(app.darkroom.recipes.selection,Some(q));assert_eq!(app.entries[i].settings.film,before,"a click only selects");
-        frame(&mut app,vec![click(true)]);frame(&mut app,vec![click(false)]);
-        assert_eq!(app.entries[i].settings.film.stock,"ilford_hp5_plus","double click loads");
-        assert!(!app.darkroom.recipes.opened,"double click closes the window");
-        app.darkroom.recipes.opened=true;frame(&mut app,vec![]);
-        let finished=app.darkroom.recipes.images.progress();
-        app.darkroom.recipes.opened=false;frame(&mut app,vec![]);
-        app.darkroom.recipes.opened=true;frame(&mut app,vec![]);
-        assert_eq!(app.darkroom.recipes.images.progress(),finished,"reopening is filled immediately");
     }
 }

@@ -506,12 +506,14 @@ impl Facets {
             v.truncate(5000);
             self.numbers[k] = v;
         }
-        // number lists: always all rows in ascending order (a row with 0 hits stays dimmed in its place, nothing jumps)
+        // number lists in ascending order, only rows with hits in the photos shown (forum feedback 1.9.4: a folder
+        // chosen, values of other folders are no choice); a selected row stays (dimmed with 0) so it can be deselected
         for r in 0..4 {
             let mut v: Vec<(u32, usize)> = (0..self.bands[r].len() as u32).map(|i| (i, band_counts[r].get(&i).copied().unwrap_or(0))).collect();
             if band_seen[r] || self.band_selection[r].contains(&NO_VALUE) {
                 v.push((NO_VALUE, band_counts[r].get(&NO_VALUE).copied().unwrap_or(0)));
             }
+            v.retain(|(i, n)| *n > 0 || self.band_selection[r].contains(i));
             self.band_numbers[r] = v;
         }
         out
@@ -1095,6 +1097,53 @@ pub(crate) mod tests {
         for (i, z) in rows.iter().enumerate() {
             assert_eq!(f.bands[0][f.band_rows[i][0] as usize].text, format!("f/{}", z.aperture.unwrap()));
         }
+    }
+
+    /// A folder chosen (the basis is part of the rows): every list shows only values with photos in it, also the
+    /// number lists; a selected value without hits stays so it can be deselected (forum feedback 1.9.4).
+    #[test]
+    fn values_without_hits_in_the_shown_photos_are_hidden() {
+        let mut rows: Vec<Row> = (0..6).map(|i| row(35.0, 0.01, 100, if i < 3 { 2.8 } else { 8.0 })).collect();
+        for (i, r) in rows.iter_mut().enumerate() {
+            r.camera = Some(if i < 3 { "Canon" } else { "Sony" }.to_string());
+        }
+        let mut f = Facets::build(&rows, &[], &HashMap::new());
+        // "folder" 1: the first three photos
+        let folder: Vec<usize> = vec![0, 1, 2];
+        assert_eq!(f.apply(&rows, &folder).len(), 3);
+        let cameras: Vec<String> = f.numbers[0].iter().map(|(w, _)| f.name(0, *w)).collect();
+        assert_eq!(cameras, ["Canon"]);
+        let f8 = f.bands[0].iter().position(|b| b.text == "f/8").unwrap() as u32;
+        assert_eq!(f.band_numbers[0].len(), 1, "f/8 has no photo in this folder: {:?}", f.band_numbers[0]);
+        assert!(f.band_numbers[0][0].0 != f8 && f.band_numbers[0][0].1 == 3);
+        // f/8 chosen in another folder, then back: it stays (0, dimmed) so it can be deselected
+        f.band_selection[0].insert(f8);
+        assert!(f.apply(&rows, &folder).is_empty());
+        let shown: Vec<(u32, usize)> = f.band_numbers[0].clone();
+        assert!(shown.contains(&(f8, 0)), "{shown:?}");
+        // all photos: both values again
+        f.band_selection[0].clear();
+        f.apply(&rows, &(0..6).collect::<Vec<_>>());
+        assert_eq!(f.band_numbers[0].len(), 2);
+        assert_eq!(f.numbers[0].len(), 2);
+    }
+
+    /// Photos without a lens name are found in the lens column as the choice "(ohne)" with their count, last in the
+    /// list, like the camera column; choosing it shows exactly those photos.
+    #[test]
+    fn lens_column_offers_none_for_photos_without_a_name() {
+        let mut rows: Vec<Row> = (0..5).map(|i| row(35.0, 0.01, 100, 2.8)).collect();
+        for (i, r) in rows.iter_mut().enumerate() {
+            r.image = i as i64 + 1;
+            r.lens = [Some("Zeta 50mm"), Some("Alpha 35mm"), None, None, None][i].map(str::to_string);
+        }
+        let mut f = Facets::build(&rows, &[], &HashMap::new());
+        let all: Vec<usize> = (0..rows.len()).collect();
+        f.apply(&rows, &all);
+        let shown: Vec<(String, usize)> = f.numbers[1].iter().map(|(w, n)| (f.name(1, *w), *n)).collect();
+        assert_eq!(shown, [("Alpha 35mm".to_string(), 1), ("Zeta 50mm".to_string(), 1), (crate::tr("(ohne)").to_string(), 3)]);
+        f.selection[1].insert(NO_VALUE);
+        assert_eq!(f.apply(&rows, &all), vec![2, 3, 4]);
     }
 
     fn row(focal: f64, time: f64, iso: u32, aperture: f64) -> Row {

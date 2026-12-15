@@ -9,6 +9,7 @@
 //! | `GRAINEO_SECTION_SOLO=0\|1`, `GRAINEO_SECTION_ARROWS=0\|1` | `sections::runtime` | solo mode / carets for this run |
 //! | `GRAINEO_SECTION_MENU="<title>[@<s>]"`, `"row:<title>"`, `"switch:<title>"` | `sections::head` | a header's menu ⋯ opened, its row or switch shown as under the pointer |
 //! | `GRAINEO_SECTION_DRAG="<key>@x,y[@start[@release]]"` | `sections::interact` | a header held without the mouse, through the one drag machine |
+//! | `GRAINEO_TOOL_DRAG="<key>@x,y[@start[@release]]"` | `sections::interact` | a tool held without the mouse, through the same machine |
 //! | `GRAINEO_SECTION_CARD="gap=<pt>,round=0\|1"` | `sections::card` | the look of the cards |
 //! | `GRAINEO_CARD_TRACE=1` | `sections::card` | every card of a column to stderr |
 //! | `GRAINEO_PANEL_HEIGHT=1` | `sections::host`, `scroll_hold` | content heights of trays and fields to stderr |

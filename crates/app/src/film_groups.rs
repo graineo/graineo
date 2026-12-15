@@ -1,8 +1,9 @@
 //! Collapsible groups of a film list (1.7): black & white, colour negative, slide and cine films, one foldable group
 //! each. The same building block heads the film list of the darkroom and the packs of the "Look" tool.
 //!
-//! - **Head**: caret at the far left, title in small spaced capitals with the count ("SCHWARZWEISS-FILME · 18"); the
-//!   body is indented flush with the title ([`lr::fold_body`] with [`lr::FOLD_INDENT`]).
+//! - **Head**: caret at the far left, title in small spaced capitals with the count ("SCHWARZWEISS-FILME · 18"); in the
+//!   darkroom the body is indented flush with the title ([`lr::fold_body`] with [`lr::FOLD_INDENT`]); the Look tray
+//!   draws its rows and tiles at the full width of the panel, flush with the head.
 //! - **State** ([`Memory`]): a group the user opened or closed keeps that state (stored in `settings.json` under the
 //!   given key); a group never touched is open only while it holds the chosen film.
 //! - The callers draw (and ask for tile previews of) the rows of open groups only.

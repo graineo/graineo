@@ -26,6 +26,7 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("Erscheinungsbild", "dark mode light mode dunkel hell dunkelmodus theme thema farben colors colours appearance"),
     ("Größe der Oberfläche", "zoom skalierung scale scaling schriftgröße font size groß klein bigger smaller"),
     ("Schrift", "font typeface schriftart sans mono"),
+    ("Schienenpunkte beschriften", "rail schiene labels beschriftung text names namen sidebar leiste"),
     ("Kontrast", "contrast lesbarkeit readability barrierefrei accessibility"),
     ("Solo-Modus", "solo accordion akkordeon abschnitt section einklappen aufklappen collapse expand andere others"),
     ("Abschnitte mit Pfeil", "arrow caret pfeil dreieck triangle abschnitt section einklappen aufklappen collapse expand"),
@@ -127,7 +128,7 @@ struct Pass {
     group: String,
     /// last heading drawn (section, group)
     heading: Option<(usize, String)>,
-    hits: [usize; 12],
+    hits: [usize; 13],
     /// a matching row is being drawn: rows inside it are drawn normally
     inside: bool,
     rows: usize,
@@ -142,9 +143,9 @@ thread_local! {
 }
 
 /// Hits per section of the last pass (the list on the left is drawn before the pass).
-static HITS: Mutex<[usize; 12]> = Mutex::new([0; 12]);
+static HITS: Mutex<[usize; 13]> = Mutex::new([0; 13]);
 
-pub(super) fn hits() -> [usize; 12] {
+pub(super) fn hits() -> [usize; 13] {
     *HITS.lock().unwrap()
 }
 
@@ -247,13 +248,14 @@ pub(super) fn done(t: &egui::Ui) {
 }
 
 /// Sections without rows of [`super::row`] (own list layouts): searched as one block each (see [`block`]).
-pub(super) const BLOCK_SECTIONS: [usize; 2] = [9, 11];
+pub(super) const BLOCK_SECTIONS: [usize; 3] = [9, 11, 12];
 
 /// Search words of the block sections (German and English together, search data only).
 fn section_words(section: usize) -> &'static str {
     match section {
         9 => "film filme filmprofil filmprofile profile profiles look looks filmsimulation film simulation negativ negative papier paper schwarzweiss black white farbfilm color film import importieren eigene own",
         11 => "kamera kameras camera cameras standard standards default defaults startwerte start values vorgabe vorgaben preset presets objektiv lens rauschen noise schärfen sharpen profil profile",
+        12 => "import kamera kameras camera cameras kameranamen camera names ordner folder ordnername folder name gruppe group sensor foveon bayer x-trans muster pattern",
         _ => "",
     }
 }
@@ -292,7 +294,7 @@ pub(super) fn run(ui: &mut egui::Ui, query: &str, mut draw: impl FnMut(&mut egui
             section: 0,
             group: String::new(),
             heading: None,
-            hits: [0; 12],
+            hits: [0; 13],
             inside: false,
             rows: 0,
             slot: None,

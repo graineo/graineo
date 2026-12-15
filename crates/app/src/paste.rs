@@ -117,6 +117,8 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
     if on("Lokale Korrekturen") { s.local = src.local.as_ref().and_then(|d| d.for_other_photo().0); }
     if on("Profil") {
         s.color_mode = src.color_mode.clone();
+        // the look "Foveon 2003" is a variant of the development
+        s.variant = src.variant;
         s.profile_amount = src.profile_amount;
         s.raw.look = src.raw.look.clone();
         s.raw.look_name = src.raw.look_name.clone();
@@ -315,10 +317,8 @@ pub fn dialog(ctx: &egui::Context, open: &mut bool, groups: &mut Groups, warning
         &title,
         700.0,
         |ui| {
-            dialog::text(ui, crate::tr("Diese Gruppen überträgt „Einfügen“ (⇧⌘V) auf andere Fotos."));
             if groups.0[index("Profil")] { if let Some(w) = warning { dialog::text(ui, w); dialog::hint(ui, crate::tr("Der vollständige Profilverweis wird mitkopiert.")); } }
             group_choice(ui, "kopieren-gruppen", groups);
-            dialog::hint(ui, crate::tr("⌥⇧⌘C kopiert alles ohne diesen Dialog."));
         },
         dialog::Buttons::confirm(crate::tr("Kopieren"), n > 0),
     );
@@ -348,6 +348,20 @@ mod tests {
         // a preset (look scope) as well
         let p = crate::presets::Preset { name: "x".into(), settings: src.clone(), scope: Default::default(), hint: String::new() };
         assert_eq!(p.apply(&dst).wide_angle.focal35, 24.0);
+    }
+
+    /// The look "Foveon 2003" (variant of the development) and its intensity travel with the group "Profil", nothing
+    /// else carries them. Every Foveon class reads the variant its own way (a RAW photo never shows it).
+    #[test]
+    fn foveon_look_travels_with_the_profile() {
+        let src = Settings { variant: develop::RenderVariant::Foveon2003, profile_amount: 0.6, exposure: 0.5, ..Settings::default() };
+        let out = merge(&Settings::default(), &src, &Groups::from_names(["Profil"]));
+        assert_eq!((out.variant, out.profile_amount, out.exposure), (develop::RenderVariant::Foveon2003, 0.6, 0.0));
+        let other = merge(&Settings::default(), &src, &Groups::from_names(["Tonwert"]));
+        assert_eq!(other.variant, develop::RenderVariant::Standard);
+        // the standard comes across as well: pasting a photo without the look takes it off
+        let back = merge(&src, &Settings::default(), &Groups::from_names(["Profil"]));
+        assert_eq!(back.variant, develop::RenderVariant::Standard);
     }
 
     /// Every value of "Basic" and "Colour casts" travels with copy/paste: with all groups and section by section.

@@ -139,7 +139,9 @@ fn import_reconcile_repeatable() {
     assert_eq!((s, m, e, lr.as_str()), (5, 1, 3, "Grün"));
     assert_eq!(count_rows(&db, "SELECT label FROM image WHERE lr_id=1002"), 3); // Good to Use → green
     assert_eq!(count_rows(&db, "SELECT flag FROM image WHERE lr_id=1002"), -1);
-    assert_eq!(count_rows(&db, "SELECT label FROM image WHERE lr_id=1003"), 5); // Pink → purple
+    // Pink is between red and purple: never mapped silently (1.9.4), the text stays
+    assert_eq!(count_rows(&db, "SELECT label FROM image WHERE lr_id=1003"), 0);
+    assert_eq!(b.unknown_labels.get("Pink"), Some(&1));
     let copy: String = db.conn.query_row("SELECT copy FROM image WHERE lr_id=1001", [], |r| r.get(0)).unwrap();
     assert_eq!(copy, "Kopie 1");
     assert_eq!(count_rows(&db, "SELECT count(DISTINCT file) FROM image WHERE lr_id IN (1000,1001)"), 1);
@@ -484,9 +486,9 @@ fn m3_move_sidecars_import() {
     assert_eq!((w.stars, w.flag, w.label), (5, 1, 3));
     assert!(w.keywords.contains(&"Orte|Italien|Rom".to_string()) && w.keywords.contains(&"Personen|Anna".to_string()));
     assert_eq!(sidecar::read_copies(w.copies_json.as_deref()).len(), 1);
-    // foreign fields stay
+    // a sidecar of another program (Camera Raw) keeps its fields; graineo adds only its own (`writeForeignSidecars` off)
     let heic_xmp = std::fs::read_to_string(u.join("IMG_3.xmp")).unwrap();
-    assert!(heic_xmp.contains("crs:Exposure2012=\"+0.35\"") && heic_xmp.contains("xmp:Rating=\"2\""));
+    assert!(heic_xmp.contains("crs:Exposure2012=\"+0.35\"") && heic_xmp.contains("graineo:Flag=") && !heic_xmp.contains("xmp:Rating="));
     // X3F: its own sidecar was read into the library and written back
     let x3f_id = count_rows(&db, "SELECT id FROM file WHERE format='X3F'");
     let x3f_dev = store::get(&db.conn, x3f_id, None).unwrap().settings;

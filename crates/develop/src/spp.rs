@@ -395,7 +395,7 @@ fn before_texture(path: &Path, key: &crate::SppKey, cancel: &std::sync::atomic::
     type Entry = (std::path::PathBuf, crate::SppKey, std::sync::Weak<crate::quattro::Prepared>, std::sync::Arc<crate::Linear>);
     static KEPT: std::sync::Mutex<Option<Entry>> = std::sync::Mutex::new(None);
     let k0 = crate::SppKey { texture: crate::TEXTURE_NEUTRAL, ..key.clone() };
-    let q = crate::quattro::prepared(path, key.engine)?;
+    let q = crate::quattro::prepared_for(path, key.engine, key.variant)?;
     let hit = KEPT.lock().unwrap().as_ref().filter(|(p, k, prep, _)| p == path && *k == k0 && std::sync::Weak::as_ptr(prep) == std::sync::Arc::as_ptr(&q)).map(|e| e.3.clone());
     let base = match hit {
         Some(b) => b,
@@ -416,7 +416,7 @@ fn quattro_working_nr_base(path: &Path, key: &crate::SppKey, cancel: &std::sync:
 }
 
 fn quattro_working_nr_base_in(path: &Path, key: &crate::SppKey, cancel: &std::sync::atomic::AtomicBool) -> Result<crate::Linear, String> {
-    let q = crate::quattro::prepared(path, key.engine)?;
+    let q = crate::quattro::prepared_for(path, key.engine, key.variant)?;
     if key.neutral_noise() {
         return finished(cancel, crate::quattro::counts_hl(&q, key.mode.as_deref(), key.binning, key.highlight));
     }
@@ -429,7 +429,7 @@ fn quattro_working_nr_base_in(path: &Path, key: &crate::SppKey, cancel: &std::sy
     // Classic: the chain again with the sliders (they act in its range-based reconstruction)
     if q.classic.is_some() {
         let [sw, sh] = q.stored_size.unwrap_or([q.raw.columns, q.raw.rows]);
-        let mut lin = crate::classic_new::sliders::linear(path, &q.cal, sw, sh, key.nr).ok_or("Classic-Kette mit Reglern nicht verfügbar")?;
+        let mut lin = crate::classic_new::sliders::linear(path, &q.cal, sw, sh, key.nr, key.variant).ok_or("Classic-Kette mit Reglern nicht verfügbar")?;
         // reduced resolution with non-square pixels: to the output size like the prepared image
         if q.stored_size.is_some() {
             lin = crate::quattro::resample_linear(&lin, q.raw.columns, q.raw.rows);

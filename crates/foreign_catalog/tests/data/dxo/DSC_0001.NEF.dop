@@ -1,0 +1,55 @@
+Sidecar = {
+Date = "2026-12-13T10:00:00.0000000Z",
+Software = "synthetic fixture (PhotoLab-style)",
+Source = {
+CafId = "C0000000",
+Items = {
+{
+Albums = "",
+ColorLabel = "Orange",
+CreationDate = "2026-12-13T10:00:00.0000000Z",
+IPTC = {
+}
+,
+Keywords = {
+"Natur",
+"Natur|Regen",
+}
+,
+ModificationDate = "2026-12-13T10:00:00.0000000Z",
+Name = "DSC_0001.NEF",
+Orientation = 1,
+OutputItems = {
+}
+,
+ProcessingStatus = 1,
+Rating = 3,
+Settings = {
+Base = {
+HSLHueSlices = {
+{
+Hue = 0,
+Label = "Red",
+}
+,
+}
+,
+}
+,
+Overrides = {
+}
+,
+Version = "21.0",
+}
+,
+ShouldProcess = 2,
+Uuid = "19CEB618-BE48-5E93-8E5B-0B94D2873B54",
+}
+,
+}
+,
+Uuid = "EB3E3C90-C14D-50F6-9BA7-5DE81ACC7F15",
+}
+,
+Version = "21.0",
+}

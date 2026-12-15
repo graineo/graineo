@@ -119,6 +119,7 @@ onmessage = async (e) => {
   if (!started && !m.took) { early.push(e); return; }
   if (m.ev) { guard('event', () => ui.event(JSON.stringify(m.ev))); request(); return; }
   if (m.frame) { guard('engine frame', () => ui.engine_frame(new Uint8Array(m.frame))); request(); return; }
+  if (m.filmFetch) { guard('film', () => ui.film_fetch(JSON.stringify(m.filmFetch))); request(); return; }
   if (m.storeEvent) { guard('storage', () => ui.store_event(JSON.stringify(m.storeEvent))); request(); return; }
   if (m.pickCancelled) { guard('folder', () => ui.folder_cancelled()); request(); return; }
   if (m.mounted) { guard('folder', () => ui.folder_mounted(JSON.stringify(m.mounted))); request(); return; }

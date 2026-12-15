@@ -12,6 +12,8 @@ use crate::db::Db;
 #[derive(Debug, Default, Clone)]
 pub struct Capture {
     pub camera: Option<String>,
+    /// EXIF Make (import by camera, [`crate::camera_names`])
+    pub maker: Option<String>,
     pub lens: Option<String>,
     pub aperture: Option<f64>,
     pub focal: Option<f64>,
@@ -52,11 +54,15 @@ fn read_own(path: &Path, format: &str) -> Option<Capture> {
         let Some(e) = e else {
             return size.map(|(w, h)| Capture { width: Some(w), height: Some(h), ..Capture::default() });
         };
+        // the lens as the development names it (PROP of the SD cameras, EXIF LensModel of the sd Quattro); the fixed
+        // lenses of the DP cameras come from the table by camera name (`add_fixed_lens`)
+        let lens = photo_meta::sigma_lens::read_foveon_lens_with(path, Some(&e)).and_then(|l| l.lens);
         return Some(Capture {
             width: size.map(|s| s.0),
             height: size.map(|s| s.1),
             camera: e.model,
-            lens: None,
+            maker: e.make,
+            lens,
             aperture: e.f_number,
             focal: e.focal_length,
             iso: e.iso.map(|v| v as i64),
@@ -87,9 +93,21 @@ fn complete_from_header(e: Option<crate::imageio::Properties>, path: &Path, form
 }
 
 fn capture_of(e: crate::imageio::Properties, path: &Path, format: &str) -> Capture {
-    let lens = e.lens.or_else(|| if format == "NEF" { nikon_lens(path) } else { None });
-    let lens = lens.or_else(|| fixed_lens_of(e.maker.as_deref().unwrap_or(""), e.camera.as_deref()?).map(str::to_string));
-    Capture { camera: e.camera, lens, aperture: e.aperture, focal: e.focal, iso: e.iso, time: e.time, capture: e.capture, width: None, height: None, orientation: e.orientation.filter(|o| (1..=8).contains(o)) }
+    // EXIF name, then the table of fixed-lens cameras (no file access), then the lens ID of the makernote
+    let lens = e.lens.or_else(|| fixed_lens_of(e.maker.as_deref().unwrap_or(""), e.camera.as_deref()?).map(str::to_string));
+    let lens = lens.or_else(|| if crate::is_raw(format) { makernote_lens(path) } else { None });
+    Capture { camera: e.camera, maker: e.maker, lens, aperture: e.aperture, focal: e.focal, iso: e.iso, time: e.time, capture: e.capture, width: None, height: None, orientation: e.orientation.filter(|o| (1..=8).contains(o)) }
+}
+
+/// Body serial number (EXIF BodySerialNumber) from the file header; only read when the import's folder pattern uses
+/// `{Serial}` ([`crate::folder_pattern::uses_serial`]).
+pub fn serial(path: &Path, format: &str) -> Option<String> {
+    let s = if format == "X3F" || format == "X3I" {
+        [true, false].into_iter().find_map(|large| x3f::exif::parse_jpeg_exif(&x3f::read_embedded_jpeg_up_to(path, large, 128 * 1024).ok()?)?.serial)
+    } else {
+        crate::exif_header::read(path)?.texts.body_serial
+    };
+    s.map(|s| s.trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string()).filter(|s| !s.is_empty())
 }
 
 /// [`read`] with the platform-independent header reader also on the Mac (comparison with ImageIO, tests).
@@ -163,10 +181,10 @@ fn rawler_properties(path: &Path) -> Option<crate::imageio::Properties> {
     })
 }
 
-/// Nikon DSLRs (F mount) and some Coolpix write no EXIF lens name; the lens is only coded in the makernote
-/// (lens data with the lens ID). The RAW reader resolves it with its lens database, e.g. "Nikon AF-S Nikkor 50mm
-/// f/1.4G". Only the metadata is read, not the sensor data.
-fn nikon_lens(path: &Path) -> Option<String> {
+/// Many RAWs carry no EXIF lens name: Nikon DSLRs (F mount), older Canon, Pentax, Olympus, Panasonic MFT, Sony A mount
+/// write only a lens ID in the makernote. The RAW reader resolves it with its lens database, e.g. "Nikon AF-S Nikkor
+/// 50mm f/1.4G" (`raw::lens_db_name`, the name of the open photo too). Only the metadata is read, not the sensor data.
+fn makernote_lens(path: &Path) -> Option<String> {
     #[cfg(target_os = "macos")]
     let meta = {
         use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -177,9 +195,7 @@ fn nikon_lens(path: &Path) -> Option<String> {
     // elsewhere only the start of the file (network drives); the makernote lies in the first megabyte
     #[cfg(not(target_os = "macos"))]
     let meta = rawler_metadata(path)?;
-    let l = meta.lens?;
-    let name = if l.lens_model.to_ascii_lowercase().starts_with(&l.lens_make.to_ascii_lowercase()) { l.lens_model } else { format!("{} {}", l.lens_make, l.lens_model) };
-    Some(name.trim().to_string()).filter(|s| !s.is_empty())
+    raw::lens_db_name(&meta.lens?)
 }
 
 fn date(s: &str) -> Option<String> {

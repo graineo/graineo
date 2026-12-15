@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:sdc="http://ns.nikon.com/sdc/1.0/" xmlns:ast="http://ns.nikon.com/asteroid/1.0/"
+ sdc:appname="synthetic fixture" sdc:appversion="0.0">
+ <ast:XMLPackets><rdf:Seq><rdf:li>PHg6eG1wbWV0YSB4bWxuczp4PSJhZG9iZTpuczptZXRhLyI+PHJkZjpSREYgeG1sbnM6cmRmPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5LzAyLzIyLXJkZi1zeW50YXgtbnMjIj4KPHJkZjpEZXNjcmlwdGlvbiByZGY6YWJvdXQ9IiIgeG1sbnM6eG1wPSJodHRwOi8vbnMuYWRvYmUuY29tL3hhcC8xLjAvIiB4bXA6UmF0aW5nPSIxIiB4bXA6TGFiZWw9IjciLz4KPC9yZGY6UkRGPjwveDp4bXBtZXRhPg==</rdf:li></rdf:Seq></ast:XMLPackets>
+</rdf:Description>
+<rdf:Description rdf:about="" xmlns:mdat="http://ns.nikon.com/mdat/1.0/">
+ <mdat:rating>1</mdat:rating>
+ <mdat:label>7</mdat:label>
+</rdf:Description></rdf:RDF></x:xmpmeta>

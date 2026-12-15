@@ -499,14 +499,14 @@ fn wb_summary(doc: &rawdev::RawFacts, s: &Settings) -> String {
 /// "White balance" section for RAWs and finished images: the preset list with the picker, temperature and tint
 /// folded under "Feineinstellung". `wb_picker`: color picker active. `auto_tip`: tooltip of the automatic button in
 /// the header. Returns whether that button was clicked.
-pub fn white_balance(ui: &mut egui::Ui, s: &mut Settings, doc: &rawdev::RawFacts, wb_picker: &mut bool, auto_tip: String) -> bool {
+pub fn white_balance(ui: &mut egui::Ui, s: &mut Settings, doc: &rawdev::RawFacts, wb_picker: &mut bool, auto_tip: String, auto: crate::sections::head::AutoChip) -> bool {
     use develop::settings::Section;
     let dr = develop::settings::RawAdjust::default();
     let changed = s.raw.wb_mode != dr.wb_mode;
     let was = s.bypass.off(Section::WhiteBalance);
     let mut off = was;
     let summary = wb_summary(doc, s);
-    let head = crate::sections::Section::new("Weißabgleich").changed(changed).switch(&mut off).auto(engine::auto::Auto::WhiteBalance, auto_tip).show(ui, |ui| {
+    let head = crate::sections::Section::new("Weißabgleich").changed(changed).switch(&mut off).auto(engine::auto::Auto::WhiteBalance, auto_tip).auto_state(auto).show(ui, |ui| {
         // Finished images: only "As Shot" and "Auto" (illuminant presets make no sense there)
         let wb: Vec<&(&str, lr::Icon, &str)> = WB.iter().filter(|w| !doc.finished || matches!(w.0, "as_shot" | "auto")).collect();
         let items: Vec<(lr::Icon, &str)> = wb.iter().map(|(_, i, n)| (*i, *n)).collect();
@@ -539,7 +539,7 @@ pub fn white_balance(ui: &mut egui::Ui, s: &mut Settings, doc: &rawdev::RawFacts
 
 /// "Tone" section for RAWs and finished images, "Automatisch" in its header. Returns whether that button was clicked
 /// (the caller runs the automatic tone as a job).
-pub fn tone(ui: &mut egui::Ui, s: &mut Settings, doc: &rawdev::RawFacts) -> bool {
+pub fn tone(ui: &mut egui::Ui, s: &mut Settings, doc: &rawdev::RawFacts, auto_tip: String, auto: crate::sections::head::AutoChip) -> bool {
     use develop::settings::Section;
     let d = Settings::default();
     let changed = s.exposure != d.exposure
@@ -552,7 +552,7 @@ pub fn tone(ui: &mut egui::Ui, s: &mut Settings, doc: &rawdev::RawFacts) -> bool
         || s.hdr != d.hdr;
     let was = s.bypass.off(Section::Tone);
     let mut off = was;
-    let head = crate::sections::Section::new("Tonwert").changed(changed).switch(&mut off).auto(engine::auto::Auto::Tone, crate::sections::api::auto_tip(engine::auto::Auto::Tone, "Tonwert automatisch")).show(ui, |ui| {
+    let head = crate::sections::Section::new("Tonwert").changed(changed).switch(&mut off).auto(engine::auto::Auto::Tone, auto_tip).auto_state(auto).show(ui, |ui| {
         for id in ["tone.exposure", "tone.contrast", "tone.highlights", "tone.shadows", "tone.whites", "tone.blacks", "tone.fill_light"] {
             crate::slider_registry::draw(ui, id, s, Some(doc));
         }
@@ -633,7 +633,7 @@ pub fn calibration(ui: &mut egui::Ui, s: &mut Settings, sliders: bool) -> bool {
     let mut off = s.bypass.calibration;
     let calib_changed = s.raw.calibration.iter().any(|v| *v != 0.0) || s.chart.is_some();
     let mut measure = false;
-    let reset_calib = crate::sections::Section::new("Kalibrierung").changed(calib_changed).switch(&mut off).show(ui, |ui| {
+    let reset_calib = crate::sections::Section::local("look-calibration", "Kalibrierung").card().changed(calib_changed).switch(&mut off).show(ui, |ui| {
         if sliders {
             calibration_sliders(ui, s);
         }

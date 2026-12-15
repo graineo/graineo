@@ -749,7 +749,8 @@ impl crate::App {
         Section::new("Pipeline").show(ui, |ui| {
             let before = (self.apple.pipeline, self.apple.steps, self.apple.pin.clone());
             let mut new_engine: Option<Option<String>> = None;
-            ui.horizontal(|ui| {
+            // wraps below the label when the panel is narrow (a plain row grew past the panel and widened the section)
+            ui.horizontal_wrapped(|ui| {
                 crate::lr::field_label_w(ui, "Entwicklung", LABEL_COL);
                 let current = if dev.is_some() { EngineSel::Apple } else { EngineSel::Graineo };
                 let graineo_tip = match &graineo_blocked {
@@ -802,7 +803,7 @@ impl crate::App {
                     let resp = ui
                         .scope(|ui| {
                             crate::lr::field_style(ui);
-                            crate::lr::combo("apple-raw-version").width((ui.available_width() - 28.0).clamp(60.0, 130.0)).selected_text(shown).show_ui(ui, |ui| {
+                            crate::lr::combo("apple-raw-version").width((crate::lr::visible_width(ui) - 44.0).clamp(60.0, 130.0)).selected_text(shown).show_ui(ui, |ui| {
                                 if dev.is_none() {
                                     ui.selectable_value(&mut pin, None, newest_text);
                                 }
@@ -894,7 +895,10 @@ impl crate::App {
                             ui.add(egui::Label::new(job).truncate());
                         });
                         let color = if warn { crate::lr::STATE_ERROR() } else { crate::lr::TEXT() };
-                        let r = ui.add(egui::Label::new(egui::RichText::new(&text).color(color)).truncate());
+                        let room = (crate::lr::visible_width(ui) - 4.0).max(20.0);
+                        let r = ui.allocate_ui_with_layout(egui::vec2(room, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(egui::RichText::new(&text).color(color)).truncate())
+                        }).inner;
                         crate::lr::hover_tip(ui, &r, &text);
                     });
                 }

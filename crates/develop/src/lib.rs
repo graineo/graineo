@@ -35,6 +35,7 @@ pub mod color_balance;
 pub mod output_sharpen;
 pub mod upscale;
 pub mod foveon_texture;
+pub mod foveon_2003;
 pub mod foveon_noise_model;
 pub mod foveon_wavelet;
 mod foveon_wavelet_gpu;
@@ -135,7 +136,7 @@ pub use curve::ToneCurve;
 use matrix::Mat3;
 pub use session::Session;
 pub use spp::SppEngine;
-pub use settings::{Binning, GradeFine, HdrOutput, HighlightRecovery, HighlightSliders, NoiseBrake, OwnKey, Settings, SppKey, View, NR_OFF, TEXTURE_NEUTRAL};
+pub use settings::{Binning, RenderVariant, GradeFine, HdrOutput, HighlightRecovery, HighlightSliders, NoiseBrake, OwnKey, Settings, SppKey, View, NR_OFF, TEXTURE_NEUTRAL};
 
 /// Linear camera image: three planes, black = 0, sensor saturation = 1.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -467,6 +468,8 @@ fn render_impl(lin: &Linear, cal: &Calibration, s: &Settings, fill_map: Option<&
     let presence = s.saturation != 0.0 || s.vibrance != 0.0;
     // SPP fringe correction (hue band desaturation, before colour adjustments)
     let spp_fringe = s.spp_defringe.prepare();
+    // look "Foveon 2003" of Merrill and Quattro: output stage only (see [`foveon_2003`])
+    let look_2003 = foveon_2003::Look::for_photo(cal, s).filter(|_| !matches!(mode_out, Out::Scene(_)));
     // Merrill (data straight from the sensor, not prepared): layers at their clip level glide to neutral
     // ([`glide_clipped`]); Quattro and Classic handle their highlights while being prepared
     let clip_glide = !cal.is_prepared() && layer_m.is_none() && analog_l.is_none();
@@ -546,6 +549,9 @@ fn render_impl(lin: &Linear, cal: &Calibration, s: &Settings, fill_map: Option<&
             }
             if let Some(fr) = &spp_fringe {
                 rgb = fr.apply(rgb);
+            }
+            if let Some(look) = &look_2003 {
+                rgb = look.pixel(rgb, max_count);
             }
             if presence {
                 rgb = apply_presence(rgb, s.saturation, s.vibrance);
@@ -655,6 +661,8 @@ fn render_counts_impl(
     // SPP fringe correction: in SPP after sharpening, before colour adjustments, Fill Light and tone
     // curve; it only changes saturation (not hue or V), so the Fill Light gain before it does not matter
     let spp_fringe = s.spp_defringe.prepare();
+    // look "Foveon 2003" of Merrill and Quattro: output stage only (see [`foveon_2003`])
+    let look_2003 = foveon_2003::Look::for_photo(cal, s).filter(|_| !matches!(mode_out, Out::Scene(_)));
     let mix = s.normalized_mix();
     let fill = fill_map.filter(|_| s.fill_light != 0.0).map(|map| (map, filllight::FillLightCurve::new(s.fill_light)));
     let ev = 1.0f32; // exposure is in the tone curve
@@ -681,7 +689,7 @@ fn render_counts_impl(
     let src_data: &[f32] = lifted.as_deref().unwrap_or(&counts.data);
     // Classic sharpness in a downscaled preview (the counts carry only a marker with the scale, no
     // full-resolution high-pass): a high-pass of the preview's own linear codes
-    let classic_preview_hp: Option<Vec<i16>> = classic_new_from.as_ref().and_then(|(_, m_from, hp, magnitude)| classic_preview_high_pass(counts, src_data, &to_cam, ratio, m_from, *hp, *magnitude));
+    let classic_preview_hp: Option<Vec<i16>> = classic_new_from.as_ref().and_then(|(_, m_from, hp, magnitude)| classic_preview_high_pass(counts, src_data, &to_cam, ratio, m_from, *hp, *magnitude, s.variant));
     // Dehaze: analysis handed in or attached to the counts (full base and its crops), else computed for this whole image
     let haze_own;
     let haze_field = match (haze.or(counts.haze.as_deref()), s.dehaze != 0.0) {
@@ -797,6 +805,9 @@ fn render_counts_impl(
             if let Some(fr) = &spp_fringe {
                 rgb = fr.apply(rgb);
             }
+            if let Some(look) = &look_2003 {
+                rgb = look.pixel(rgb, max_count);
+            }
             if presence {
                 rgb = apply_presence(rgb, s.saturation, s.vibrance);
             }
@@ -856,13 +867,14 @@ fn classic_output<'a>(counts: &'a Linear, cal: &Calibration, s: &Settings, mode:
     // high-pass of their own, [`classic_preview_high_pass`])
     let hp = counts.detail.as_deref().filter(|d| d.is_classic_high_pass() && d.l.len() == counts.width * counts.height).map(|d| d.l.as_slice());
     let magnitude = classic_new::detail::magnitude(sharpness::quantize(s.sigma_sharpness));
-    Some((basis.output(&slider, false), m, hp.filter(|_| magnitude != 1 << 14), magnitude))
+    Some((basis.output(&slider, false, s.variant), m, hp.filter(|_| magnitude != 1 << 14), magnitude))
 }
 
 /// Classic sharpness in a downscaled preview (the counts carry only a marker with the scale, no full-resolution
 /// high-pass): a high-pass of the preview's own linear codes. `None` where the chain's high-pass fits or the sharpness
 /// is neutral.
-fn classic_preview_high_pass(counts: &Linear, src: &[f32], to_cam: &[f32; 9], ratio: [f32; 3], m_from: &[f32; 9], chain_hp: Option<&[i16]>, magnitude: i32) -> Option<Vec<i16>> {
+#[allow(clippy::too_many_arguments)]
+fn classic_preview_high_pass(counts: &Linear, src: &[f32], to_cam: &[f32; 9], ratio: [f32; 3], m_from: &[f32; 9], chain_hp: Option<&[i16]>, magnitude: i32, variant: RenderVariant) -> Option<Vec<i16>> {
     if chain_hp.is_some() || magnitude == 1 << 14 {
         return None;
     }
@@ -879,7 +891,7 @@ fn classic_preview_high_pass(counts: &Linear, src: &[f32], to_cam: &[f32; 9], ra
             std::array::from_fn(|r| m_from[r * 3] * v[0] + m_from[r * 3 + 1] * v[1] + m_from[r * 3 + 2] * v[2])
         })
         .collect();
-    Some(classic_new::detail::preview_high_pass(&codes, counts.width, counts.height, d.scale))
+    Some(classic_new::detail::preview_high_pass(&codes, counts.width, counts.height, d.scale, variant))
 }
 
 /// Sigma's output stage of [`render_counts`] / [`render_counts_fine_with_haze`] on the graphics card
@@ -974,6 +986,8 @@ fn gpu_output_as(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration,
     let (remap, _) = output_remap(cal, s, &inv, false);
     let gamut = gamut_white(cal, s, mode_out, &tone, max_count);
     let presence = s.saturation != 0.0 || s.vibrance != 0.0;
+    // the look "Foveon 2003" of Merrill and Quattro (output stage only, as on the processor)
+    let look_2003 = foveon_2003::Look::for_photo(cal, s);
     // dehaze: analysis attached to the counts (base and preview) or computed for them, as in `render_counts_impl`
     let dehaze = (s.dehaze != 0.0)
         .then(|| {
@@ -1020,10 +1034,11 @@ fn gpu_output_as(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration,
         | flag(dehaze.is_some(), sigma_out_gpu::F_DEHAZE)
         | flag(teq.is_some(), sigma_out_gpu::F_TEQ)
         | flag(neutralize > 0.0 && !s.monochrome, sigma_out_gpu::F_NEUTRALIZE)
-        | flag(wide, sigma_out_gpu::F_WIDE);
+        | flag(wide, sigma_out_gpu::F_WIDE)
+        | flag(look_2003.is_some(), sigma_out_gpu::F_FOVEON_2003);
     // Classic: the chain's output step instead of the tone table (tables and fine alike, as on the processor)
     let classic_plan = classic.then(|| classic_output(counts, cal, s, &mode)).flatten().map(|(output, from_counts, hp, magnitude)| {
-        let own = classic_preview_high_pass(counts, &counts.data, &inv.to_f32(), cal.wb_ratio(s).map(|r| r as f32), &from_counts, hp, magnitude);
+        let own = classic_preview_high_pass(counts, &counts.data, &inv.to_f32(), cal.wb_ratio(s).map(|r| r as f32), &from_counts, hp, magnitude, s.variant);
         let high_pass = match (hp, own) {
             (Some(h), _) => Some(sigma_out_gpu::HighPass::Chain(h)),
             (None, Some(o)) => Some(sigma_out_gpu::HighPass::Own(o)),
@@ -1056,6 +1071,7 @@ fn gpu_output_as(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration,
         tone_eq: teq,
         tone,
         classic: classic_plan,
+        look_2003,
     };
     let out = sigma_out_gpu::run(counts, region, fill, &plan, keep)?;
     // only once the card made the output (a failure goes to the processor path, which counts the zones in its loop)

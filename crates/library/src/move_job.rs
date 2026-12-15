@@ -1619,6 +1619,9 @@ pub(crate) fn merge_rows(tx: &rusqlite::Transaction, s: i64, t: i64) -> Result<(
                 tx.execute("UPDATE image SET lr_id = NULL WHERE id = ?1", [si]).map_err(f)?;
                 tx.execute("UPDATE image SET lr_id = ?2, lr_state = (SELECT lr_state FROM image WHERE id = ?1) WHERE id = ?3", params![si, l, ti]).map_err(f)?;
             }
+            // where the photo came from in other programs and its foreign labels move over (a row `t` has for the same
+            // program and catalog wins; the rest of `s` goes with it below)
+            crate::foreign_store::move_rows(tx, si, ti)?;
             tx.execute("DELETE FROM image WHERE id = ?1", [si]).map_err(f)?;
         }
         _ => {}
@@ -1725,6 +1728,45 @@ mod merge_tests {
         // the histories go with the develop states
         let steps: i64 = db.conn.query_row("SELECT count(*) FROM develop_step WHERE file = ?1", [t], |r| r.get(0)).unwrap();
         assert_eq!(steps, 2);
+        drop(db);
+        for x in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{x}", p.display()));
+        }
+    }
+
+    /// Merging rows takes the photo's foreign origin and labels along (schema 24): before, they were deleted with the
+    /// source row (ON DELETE CASCADE) and a new import of the catalog made a duplicate.
+    #[test]
+    fn merge_keeps_foreign_rows() {
+        let p = std::env::temp_dir().join(format!("graineo-merge-foreign-{}-{}.sqlite", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let db = Db::open(&p).unwrap();
+        let root = db.create_root("/tmp/graineo-merge/", "m", "own", None).unwrap();
+        let a = db.create_folder(root, "a/", None).unwrap();
+        let b = db.create_folder(root, "b/", None).unwrap();
+        let file = |folder: i64| {
+            db.conn.execute("INSERT INTO file(folder, name, format) VALUES(?1, 'x.jpg', 'JPG')", [folder]).unwrap();
+            let d = db.conn.last_insert_rowid();
+            db.conn.execute("INSERT INTO image(file) VALUES(?1)", [d]).unwrap();
+            (d, db.conn.last_insert_rowid())
+        };
+        let ((s, si), (t, ti)) = (file(a), file(b));
+        db.conn
+            .execute_batch(&format!(
+                "INSERT INTO foreign_origin(image_id, program, catalog_id, source_key, source_kind, seen_at) VALUES({si}, 'capture_one', 'C', 'k1', 'catalog', 1), ({si}, 'dxo', '', 's1', 'sidecar', 1), ({ti}, 'dxo', '', 's2', 'sidecar', 1);
+                 INSERT INTO foreign_label(image_id, program, catalog_id, native, state, updated_at) VALUES({si}, 'capture_one', 'C', '6', 'ambiguous', 1);
+                 INSERT INTO foreign_state(image_id, program, catalog_id, value) VALUES({si}, 'capture_one', 'C', '{{}}');"
+            ))
+            .unwrap();
+        let tx = db.conn.unchecked_transaction().unwrap();
+        merge_rows(&tx, s, t).unwrap();
+        tx.commit().unwrap();
+        let rows = |sql: &str| db.conn.query_row(sql, [ti], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(rows("SELECT count(*) FROM foreign_origin WHERE image_id = ?1 AND program = 'capture_one' AND source_key = 'k1'"), 1);
+        assert_eq!(rows("SELECT count(*) FROM foreign_origin WHERE image_id = ?1 AND program = 'dxo'"), 1, "the target keeps its own row");
+        assert_eq!(rows("SELECT count(*) FROM foreign_label WHERE image_id = ?1"), 1);
+        assert_eq!(rows("SELECT count(*) FROM foreign_state WHERE image_id = ?1"), 1);
+        let left: i64 = db.conn.query_row("SELECT count(*) FROM foreign_origin WHERE image_id = ?1", [si], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
         drop(db);
         for x in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{x}", p.display()));

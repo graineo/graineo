@@ -19,6 +19,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 /// "Abbrechen" next to the export progress: the export stops before the next photo (the one being written is finished).
 pub static EXPORT_CANCEL: AtomicBool = AtomicBool::new(false);
+/// "Pausieren" of the export queue (owner: the app's `export_queue`): the running export holds before its next photo
+/// until it is resumed or cancelled (the photo being written is finished first).
+pub static EXPORT_PAUSE: AtomicBool = AtomicBool::new(false);
+
+/// Called by an export before each photo: waits while the export is paused; returns at once when it is cancelled.
+pub fn export_hold_while_paused() {
+    while EXPORT_PAUSE.load(Ordering::SeqCst) && !EXPORT_CANCEL.load(Ordering::SeqCst) {
+        sysdirs::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
 /// Previews re-rendered after a multi-selection edit (measurements, load tests).
 pub static THUMBS_RENDERED: AtomicU64 = AtomicU64::new(0);
 use std::sync::{Arc, Mutex};
@@ -1342,6 +1352,11 @@ fn sigma_preview<'a>(previews: &'a Previews, settings: &Settings) -> &'a Arc<Pre
     }
 }
 
+/// Long side (pixels) of the preview under the pointer in the browser's core ([`Job::HoverRender`] with `supersede`):
+/// 784 × 522 for the 2352-pixel preview, about a seventh of the film's work at full preview size (measured 15.12.2026:
+/// 1.2 s against 12.3 s in the unoptimised core).
+const BROWSER_HOVER_EDGE: usize = 800;
+
 /// The film tiles of `Job::FilmThumbs` ([`crate::film_tiles::compute`]), each answer as [`JobResult::FilmThumbs`].
 #[allow(clippy::too_many_arguments)]
 fn film_thumbs(index: usize, previews: &Previews, cal: &develop::Calibration, settings: &Settings, latest: &crate::live::Latest, modes: &[String], background: bool, send: &dyn Fn(JobResult)) {
@@ -2267,12 +2282,20 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
                 send(JobResult::HoverSuperseded { index, settings });
                 return;
             };
+            // the browser's core computes on the processor (a film at 2.8 MP took 12 s and kept the look chosen
+            // meanwhile waiting at the gates): the pointer's preview is a smaller image there
+            let edge = (supersede && pools::platform::memory_is_address_space()).then_some(BROWSER_HOVER_EDGE);
             if let Some(doc) = &previews.foreign {
-                let img = doc.render_preview(&settings);
+                let img = match edge {
+                    Some(edge) => doc.render_stage(&doc.small(&settings, edge), &settings),
+                    None => doc.render_preview(&settings),
+                };
                 send(JobResult::HoverRendered { index, settings, width: img.width, height: img.height, rgb: img.to_rgb8() });
                 return;
             }
-            let img = developed_preview(&previews, &settings).render(&cal, &settings);
+            let preview = developed_preview(&previews, &settings);
+            let small = edge.and_then(|edge| preview.scaled(&cal, edge));
+            let img = small.as_ref().unwrap_or(preview).render(&cal, &settings);
             send(JobResult::HoverRendered { index, settings, width: img.width, height: img.height, rgb: img.to_rgb8() });
         }
         Job::FilmThumbs { index, id, settings, modes, latest, background } => {
@@ -2450,6 +2473,7 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
             let mut errors = 0;
             let mut skipped = 0;
             for (i, (path, image, pair)) in items.into_iter().enumerate() {
+                export_hold_while_paused();
                 if EXPORT_CANCEL.load(Ordering::SeqCst) {
                     send(JobResult::ExportProgress { done: total, total, message: crate::text!("abgebrochen nach {i} von {total}", i = i, total = total), failed: None, written: None });
                     return;
@@ -2471,7 +2495,8 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
                     Ok(p) if target_dir.is_absolute() && names.get(i).is_some_and(|r| r.is_absolute()) => host.check_write_target(&target_dir).map(|_| p),
                     other => other,
                 };
-                if names.collision == crate::export_names::Collision::Skip {
+                // originals never change: "overwrite if changed" keeps an existing copy like "skip"
+                if matches!(names.collision, crate::export_names::Collision::Skip | crate::export_names::Collision::OverwriteIfChanged) {
                     if let Ok(p) = &photo {
                         if sysdirs::vfs::symlink_metadata(target_dir.join(&p.name)).is_ok() {
                             skipped += 1;

@@ -369,6 +369,21 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     r
 }
 
+/// A tool's own section as a card of the column of cards it is drawn in ([`column`], [`column_filled`]), like the
+/// sections of the Edit panel: its own ground, one gap to the next, header with arrow, title and menu ⋯. `open` is its
+/// start state, `changed` puts the change dot on it (reset by double click, ⌥-click or the menu); returns whether it was
+/// reset. The parts of the area fächer (`area_tray`).
+pub fn local_section_card(ui: &mut Ui, salt: &str, title: &str, open: bool, changed: bool, add: impl FnOnce(&mut Ui)) -> bool {
+    crate::sections::Section::local(salt, title).default_open(open).changed(changed).card().show(ui, add).reset
+}
+
+thread_local!(static LOCAL_FLAT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// Is a tool's own section drawn now a flush part of a full-height card? (No fach draws one any more since 1.9.4: always false.)
+pub fn local_flat() -> bool {
+    LOCAL_FLAT.with(|c| c.get())
+}
+
 /// `add` with the content [`PAD`] in from both sides of `ui`'s available width (a tray's header on the window's
 /// ground, flush with the titles of its cards).
 pub fn inset<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {

@@ -88,8 +88,6 @@ pub fn frame(ctx: &egui::Context) {
         |ui| {
             if crashed {
                 dialog::text(ui, crate::tr("Beim letzten Mal ist graineo abgestürzt. Hilf mit, den Fehler zu finden: Beschreibe kurz, was du gerade gemacht hast, und sende den Bericht über GitHub."));
-            } else {
-                dialog::text(ui, crate::tr("Beschreibe auf GitHub kurz, was passiert ist. Der Bericht unten wird dort eingefügt."));
             }
             dialog::hint(ui, crate::tr("Ohne Pfade, Dateinamen, Personennamen und Stichwörter. graineo sendet nichts selbst – du siehst den Bericht vorher im Browser und sendest ihn mit deinem GitHub-Konto."));
             ui.add_space(4.0);

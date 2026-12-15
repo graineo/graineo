@@ -19,12 +19,50 @@ use crate::{rl, Error, Result};
 /// sizes come from damaged or hostile headers and would allocate gigabytes before failing.
 pub const MAX_RAW_PIXELS: usize = 400_000_000;
 
-/// Reads the header only (`dummy` decode, no pixel data) and refuses sizes above [`MAX_RAW_PIXELS`].
+/// Marker of the error for an image too large for the browser's computing core (the engine and the interface search for
+/// it in the error text: size and limit in megapixels follow, `engine::raw_open::too_large_for_browser`).
+pub const TOO_LARGE_FOR_BROWSER: &str = "image too large for the browser";
+
+/// Largest sensor raster (megapixels) a RAW file may have in the browser's computing core (WebAssembly: a fixed address
+/// space of 4 GB). Estimated, not measured with a file of that size: the finished image of the same core takes 0.88 GiB
+/// plus 0.030 GiB per megapixel at the export (`engine::raw_open::BROWSER_MAX_MP`, measured); a RAW holds its file and
+/// its decoded sensor data on top (about 6 bytes per pixel), so 0.88 + 0.040 × 65 = 3.5 GiB, which leaves room for the
+/// grid's previews. Measured fine: Foveon up to the sd Quattro H (about 26 MP per layer).
+#[cfg(target_arch = "wasm32")]
+const BROWSER_MAX_RAW_MP: u64 = 65;
+
+/// Refuses a raster of `width` × `height` pixels above `limit_mp` megapixels with the [`TOO_LARGE_FOR_BROWSER`] error.
+pub(crate) fn check_browser_limit(width: usize, height: usize, limit_mp: u64) -> Result<()> {
+    let mp = (width as u64 * height as u64).div_ceil(1_000_000);
+    if mp > limit_mp {
+        return Err(Error::Rawler(format!("{TOO_LARGE_FOR_BROWSER}: {mp} MP, limit {limit_mp} MP")));
+    }
+    Ok(())
+}
+
+/// Reads the header only (`dummy` decode, no pixel data) and refuses sizes above [`MAX_RAW_PIXELS`] (and, in the
+/// browser's core, above its memory: [`BROWSER_MAX_RAW_MP`]).
 pub(crate) fn check_dimensions(decoder: &dyn rawler::decoders::Decoder, source: &RawSource, params: &RawDecodeParams) -> Result<()> {
     let probe = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decoder.raw_image(source, params, true))).map_err(|_| Error::Rawler("panic in the decoder".into()))?.map_err(rl)?;
     match probe.width.checked_mul(probe.height) {
-        Some(n) if n > 0 && n <= MAX_RAW_PIXELS => Ok(()),
-        _ => Err(Error::Rawler(format!("implausible image size {}×{}", probe.width, probe.height))),
+        Some(n) if n > 0 && n <= MAX_RAW_PIXELS => {}
+        _ => return Err(Error::Rawler(format!("implausible image size {}×{}", probe.width, probe.height))),
+    }
+    #[cfg(target_arch = "wasm32")]
+    check_browser_limit(probe.width, probe.height, BROWSER_MAX_RAW_MP)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The error names size and limit in the form the interface's message reads.
+    #[test]
+    fn browser_limit_error_carries_size_and_limit() {
+        assert!(check_browser_limit(8000, 8000, 65).is_ok(), "64 MP is within the limit");
+        let e = check_browser_limit(10_000, 10_000, 65).unwrap_err().to_string();
+        assert!(e.contains(TOO_LARGE_FOR_BROWSER) && e.ends_with("100 MP, limit 65 MP"), "{e}");
     }
 }
 

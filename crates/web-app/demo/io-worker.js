@@ -46,17 +46,57 @@ function setFilm(m) {
     files.set(rel, { size });
     for (let i = rel.indexOf('/'); i > 0; i = rel.indexOf('/', i + 1)) dirs.add(rel.slice(0, i));
   }
-  film = { base: m.base, files, dirs };
+  film = { base: m.base, files, dirs, fail: m.fail || '' };
 }
 // a film file as far as this worker uses a File: fetched whole on the first read (the server sends it compressed;
-// a range request would bypass that), then sliced in memory
+// a range request would bypass that), then sliced in memory. A failed request is tried again twice (after 1 and 3 s);
+// the page hears of every fetch (`filmFetch`: start, done, failed) so the interface can say that a film is loading and
+// offer to try again ([`retryFilm`]). Later reads of the same file come from memory, later visits from the HTTP cache
+// (hashed names, immutable).
+const filmFailed = new Set();
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+async function fetchFilm(rel) {
+  const url = film.base + rel.split('/').map(encodeURIComponent).join('/');
+  let last = null;
+  for (const wait of [0, 1000, 3000]) {
+    if (wait) await sleepMs(wait);
+    if (film.fail && rel.startsWith(film.fail)) { last = 'test: ?filmfail'; continue; }
+    try {
+      const r = await fetch(url);
+      if (r.ok) return await r.blob();
+      last = `HTTP ${r.status}`;
+    } catch (x) { last = String(x); }
+  }
+  throw new Error(last);
+}
 function filmFile(rel, size) {
   let blob = null;
-  const whole = () => (blob ||= fetch(film.base + rel.split('/').map(encodeURIComponent).join('/')).then((r) => {
-    if (!r.ok) { blob = null; throw EIO; }
-    return r.blob();
-  }));
-  return { size, slice: (a, b) => ({ arrayBuffer: async () => (await whole()).slice(a, b).arrayBuffer() }) };
+  // after a failure the file stays failed (no new request for every tile) until the interface asks to try again
+  const whole = () => (filmFailed.has(rel) ? Promise.reject(EIO) : blob ||= (() => {
+    postMessage({ filmFetch: { state: 'start', file: rel, size } });
+    return fetchFilm(rel).then((b) => {
+      filmFailed.delete(rel);
+      postMessage({ filmFetch: { state: 'done', file: rel, size } });
+      return b;
+    }, (x) => {
+      blob = null;
+      filmFailed.add(rel);
+      postMessage({ filmFetch: { state: 'failed', file: rel, size, msg: String(x && x.message || x) } });
+      throw EIO;
+    });
+  })());
+  return { size, slice: (a, b) => ({ arrayBuffer: async () => (await whole()).slice(a, b).arrayBuffer() }), whole };
+}
+// "Erneut versuchen" of the interface: fetch the files that failed again (the next render then reads them from memory)
+function retryFilm() {
+  film.fail = '';
+  for (const rel of [...filmFailed]) {
+    const f = film && film.files.get(rel);
+    if (!f) continue;
+    filmFailed.delete(rel);
+    f.file ||= filmFile(rel, f.size);
+    f.file.whole().catch(() => {});
+  }
 }
 function lookupFilm(path) {
   if (!film || !(path === '/film' || path.startsWith('/film/'))) return undefined;
@@ -485,6 +525,57 @@ async function zipSidecars(folder) {
   postMessage({ download: { name: `${folder}-xmp.zip`, bytes } }, [bytes.buffer]);
 }
 
+// "Sicherung wiederherstellen …": a backup (the ZIP of [zipSidecars], or single .xmp files) chosen on the page goes
+// into the browser's copies of the folder's sidecars; the folder is then read again, so the interface loads them like
+// sidecars kept from an earlier visit. Only names ending in .xmp, relative paths without '..'; entries stored or
+// deflated (a ZIP repacked by another program).
+async function unzip(bytes) {
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let end = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) if (v.getUint32(i, true) === 0x06054b50) { end = i; break; }
+  if (end < 0) throw new Error('not a ZIP file');
+  const n = v.getUint16(end + 10, true);
+  let at = v.getUint32(end + 16, true);
+  const out = [];
+  const dec = new TextDecoder();
+  for (let k = 0; k < n; k++) {
+    if (v.getUint32(at, true) !== 0x02014b50) throw new Error('damaged ZIP file');
+    const method = v.getUint16(at + 10, true), size = v.getUint32(at + 20, true);
+    const nameLen = v.getUint16(at + 28, true), extra = v.getUint16(at + 30, true), comment = v.getUint16(at + 32, true);
+    const local = v.getUint32(at + 42, true);
+    const name = dec.decode(bytes.subarray(at + 46, at + 46 + nameLen));
+    at += 46 + nameLen + extra + comment;
+    const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
+    const raw = bytes.subarray(start, start + size);
+    let data;
+    if (method === 0) data = raw;
+    else if (method === 8) data = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    else continue;
+    out.push([name, dec.decode(data)]);
+  }
+  return out;
+}
+async function restoreBackup(r) {
+  await storeChain;
+  const root = [...roots.values()].reverse().find((x) => x.folder === r.folder);
+  if (!root) throw new Error('folder not open');
+  const entries = [];
+  for (const f of r.files) {
+    if (/\.zip$/i.test(f.name)) entries.push(...await unzip(new Uint8Array(await f.arrayBuffer())));
+    else if (isXmp(f.name)) entries.push([f.name, await f.text()]);
+  }
+  let n = 0;
+  for (const [rel, text] of entries) {
+    const [sub, name] = splitRel(rel);
+    if (!isXmp(name) || sub.split('/').some((p) => p === '.' || p === '..' || p.startsWith('.'))) continue;
+    await writeText(await subDir(await storeDir(['sidecars', root.key], true), sub, true), name, text);
+    n++;
+  }
+  postMessage({ restored: { folder: r.folder, count: n } });
+  // read the folder again: its sidecars now include the restored ones (the newer of folder and browser copy)
+  if (n) await mount(root.source);
+}
+
 // The core a port belongs to: a restarted core (main.js, engineStopped) gets a new memory, new ports and an empty
 // file table; the ports of the old one are closed, an answer still under way for it never touches the new memory.
 let coreGen = 0;
@@ -600,7 +691,7 @@ async function mount(m) {
   // write access (chosen with "XMP neben die Fotos schreiben"): sidecars also go into the folder itself
   const writable = !!m.handle && (await m.handle.queryPermission({ mode: 'readwrite' }).catch(() => 'denied')) === 'granted';
   const key = await folderKey(folder, m.handle);
-  roots.set(id, { folder, key, files: map, dirs, handle: m.handle || null, writable });
+  roots.set(id, { folder, key, files: map, dirs, handle: m.handle || null, writable, source: m });
   const sidecars = await sidecarsOf(key, xmp);
   postMessage({ mounted: { root: `/web/${id}/${folder}`, folder: m.name, files: files.map((f) => f.name), skipped, sidecars, writable, canWrite: !!m.handle, capped: capped ? MAX_ENTRIES : 0 } });
 }
@@ -610,6 +701,7 @@ onmessage = (e) => {
   if (m.mem) newCore(m.core || 1, m.mem);
   if (m.port) serve(m.port, m.ctl);
   if (m.film) setFilm(m.film);
+  if (m.filmRetry) retryFilm();
   if (m.mount) mount(m.mount).catch((x) => postMessage({ error: 'Ordner lesen: ' + x }));
   if (m.loadStore) loadStore().then((store) => postMessage({ store }));
   if (m.persist) persist(m.persist);
@@ -617,4 +709,5 @@ onmessage = (e) => {
   if (m.grant) grantWrite(m.grant).catch((x) => storeFail('folder', x));
   if (m.clearStore) clearStore();
   if (m.zipSidecars) zipSidecars(m.zipSidecars).catch((x) => storeFail('zip', x));
+  if (m.restore) restoreBackup(m.restore).catch((x) => storeFail('restore', x));
 };

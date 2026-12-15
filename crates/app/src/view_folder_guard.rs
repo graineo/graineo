@@ -16,6 +16,12 @@ use super::{LibraryView, Menu, QUICK_REFUSED};
 /// The reason, the same everywhere (tooltip, status line; the quick collection uses it too).
 pub const NEEDS_LIBRARY: &str = QUICK_REFUSED;
 
+/// The reason, translated: in the browser version, which has no library at all, that the library is only in the
+/// desktop app (`web_limits`); on the desktop "Erst zur Bibliothek hinzufügen".
+pub fn reason() -> String {
+    crate::web_limits::reason(crate::web_limits::Feature::Library).unwrap_or_else(|| crate::tr(NEEDS_LIBRARY).to_string())
+}
+
 /// Is this the ID of a photo of a viewed folder? Only `view_id` hands out negative IDs; library IDs are row IDs
 /// (> 0).
 pub fn viewed(image: i64) -> bool {
@@ -31,7 +37,7 @@ pub fn needs_library(images: &[i64]) -> bool {
 /// itself).
 pub fn why_tip(ui: &egui::Ui, resp: &egui::Response) {
     let probe = ui.interact(resp.rect, resp.id.with("needs-library"), egui::Sense::hover());
-    crate::lr::hover_tip(ui, &probe, crate::tr(NEEDS_LIBRARY));
+    crate::lr::hover_tip(ui, &probe, &reason());
 }
 
 impl Menu {
@@ -47,7 +53,7 @@ impl Menu {
 impl LibraryView {
     /// The reason if a command needing the library is refused for these photos (`None`: it may go ahead).
     pub(super) fn refuse_viewed(&self, images: &[i64]) -> Option<String> {
-        needs_library(images).then(|| crate::tr(NEEDS_LIBRARY).to_string())
+        needs_library(images).then(reason)
     }
 }
 

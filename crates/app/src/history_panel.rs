@@ -1,6 +1,6 @@
 //! Section "Verlauf" in the tool "Presets & History": the steps of the open photo, newest on top, in a list of fixed
-//! height. A click jumps to a step (no new step; the later ones stay dimmed and clickable until the next change),
-//! hovering shows the step's state in the image (the hover preview of the presets), "Original" jumps to the start
+//! maximum height. A click jumps to a step (no new step; the later ones stay dimmed and clickable until the next change),
+//! hovering shows the step's state in the image (reported to `hover_preview.rs`), "Original" jumps to the start
 //! state. The history itself: `history.rs`.
 
 use crate::sections::Section;
@@ -23,7 +23,7 @@ enum MenuAction {
 static VERSION_DIALOG: Mutex<Option<(history::Key, usize, String)>> = Mutex::new(None);
 static DELETE_DIALOG: Mutex<Option<history::Key>> = Mutex::new(None);
 
-/// Height of one row and number of rows the list always takes (it scrolls inside; nothing below moves).
+/// Height of one row and the maximum number of rows visible at once.
 const ROW_H: f32 = 20.0;
 const ROWS: f32 = 10.0;
 
@@ -50,8 +50,11 @@ fn AFTER() -> Color32 {
 }
 
 impl App {
-    /// The section "Verlauf" (drawn after the presets: a hovered step reaches their hover preview in the next frame).
-    pub(crate) fn history_section(&mut self, ui: &mut egui::Ui) {
+    /// The section "Verlauf" (its hovered step is reported to the hover preview, whichever section is drawn first).
+    ///
+    /// `card`: the section ÄNDERUNGEN of the fach VERLAUF (a card of its own with its menu ⋮: back to the original, delete
+    /// the photo's history); otherwise the section "Verlauf" of the tray "Vorgaben & Verlauf" (until that is gone).
+    pub(crate) fn history_section(&mut self, ui: &mut egui::Ui, card: bool) {
         let open = self.current.as_ref().map(|c| c.index);
         let key = open.map(|i| self.history_key(i));
         let in_library = key.as_ref().and_then(|k| self.history.get(k)).is_some_and(|p| p.in_library());
@@ -71,7 +74,16 @@ impl App {
         let mut jump: Option<usize> = None;
         let mut hovered: Option<usize> = None;
         let mut action: Option<MenuAction> = None;
-        Section::new("Verlauf").show(ui, |ui| {
+        let section = if card {
+            let section = Section::local("history-edits", "Änderungen").card().menu_entries(&["Zum Original springen", "Verlauf dieses Fotos löschen …"]);
+            match self.history_tray.edits_start {
+                Some(open) => section.default_open(open),
+                None => section,
+            }
+        } else {
+            Section::new("Verlauf")
+        };
+        let response = section.show(ui, |ui| {
             // one row of CONTROL_H: the count and the button centred on one line, the button flush right; the
             // section's "?" card sits in its header (help::for_section, R4)
             let w = ui.available_width();
@@ -80,7 +92,7 @@ impl App {
                 let n = rows.len().saturating_sub(1);
                 ui.label(egui::RichText::new(crate::trf!("{n} Schritte", n = n)).small().color(lr::TEXT_DIM()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let r = ui.add_enabled_ui(cursor > 0 && !rows.is_empty(), |ui| lr::secondary_button_sized(ui, Some(lr::Icon::ArrowCounterClockwise), "Original", 0.0, lr::CONTROL_H)).inner;
+                    let r = ui.add_enabled_ui(cursor > 0 && !rows.is_empty(), |ui| lr::secondary_button_sized(ui, (w > 230.0).then_some(lr::Icon::ArrowCounterClockwise), "Original", 0.0, lr::CONTROL_H)).inner;
                     lr::hover_tip(ui, &r, crate::tr("Zum Original springen (die Schritte bleiben im Verlauf)"));
                     if r.clicked() {
                         jump = Some(0);
@@ -88,11 +100,12 @@ impl App {
                 });
             });
             let height = ROW_H * ROWS;
-            egui::ScrollArea::vertical().id_salt("verlauf-liste").auto_shrink([false, false]).max_height(height).min_scrolled_height(height).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(("verlauf-liste", card)).auto_shrink([false, true]).max_height(height).min_scrolled_height(0.0).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if rows.is_empty() {
                     ui.add_space(4.0);
-                    ui.label(egui::RichText::new(crate::tr("Noch keine Änderungen")).small().color(lr::TEXT_DIM()));
+                    let text = if open.is_some() { crate::tr("Keine Änderungen") } else { crate::tr("Kein Foto offen") };
+                    ui.label(egui::RichText::new(text).small().color(lr::TEXT_DIM()));
                 }
                 for row in &rows {
                     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), egui::Sense::click());
@@ -150,6 +163,12 @@ impl App {
                 lightroom_rows(ui, &lr_steps);
             });
         });
+        // the menu ⋮ of the card
+        match response.menu_entry {
+            Some(0) if cursor > 0 && !rows.is_empty() => jump = Some(0),
+            Some(1) if key.is_some() => action = Some(MenuAction::Delete),
+            _ => {}
+        }
         let Some((index, key)) = open.zip(key) else {
             self.history.set_hover(&history::Key { path: Default::default(), copy: None }, None, &Settings::default());
             return;
@@ -181,7 +200,10 @@ impl App {
         if let Some(target) = jump {
             self.history_jump(index, &key, &current, target);
         } else {
+            // the hovered step reports its state; `hover_preview.rs` shows it in the photo
             self.history.set_hover(&key, hovered, &current);
+            let state = self.history.take_hover();
+            self.report_hover(crate::hover_preview::HoverSource::HistoryStep, state);
         }
     }
 
@@ -255,7 +277,7 @@ impl App {
         let source = self.entries[index].image;
         // versions are virtual copies in the library: refused for a photo of a viewed folder
         if crate::library_ui::needs_library(&[source]) {
-            self.status = crate::tr(crate::library_ui::view_folder_guard::NEEDS_LIBRARY).to_string();
+            self.status = crate::library_ui::view_folder_guard::reason();
             return;
         }
         let from = match &self.entries[index].copy {

@@ -107,9 +107,9 @@ pub const AUTO_W: f32 = 56.0;
 
 /// The compact automatic button of a section header inside the right end of a group heading (`lr::subheading_with`
 /// with [`AUTO_W`]), so it needs no row of its own. Returns whether it was clicked.
-pub fn auto_in_heading(ui: &mut egui::Ui, auto: engine::auto::Auto, tip: &str) -> bool {
+pub fn auto_in_heading(ui: &mut egui::Ui, auto: engine::auto::Auto, state: crate::sections::head::AutoChip, tip: &str) -> bool {
     let (r, _) = ui.allocate_exact_size(egui::vec2(AUTO_W, ui.available_height()), egui::Sense::hover());
-    crate::sections::head::auto_chip_at(ui, r, ui.scope_id().with("heading-auto-chip"), auto, tip).clicked()
+    crate::sections::head::auto_chip_at(ui, r, ui.scope_id().with("heading-auto-chip"), auto, state, tip).clicked() && state != crate::sections::head::AutoChip::Busy
 }
 
 /// What the rotate row asked for.

@@ -106,27 +106,10 @@ impl LibraryView {
 
     // ───────────────────────────────────────────── Folders: "+"
 
-    /// "+" in a section header at the right (Collections, Folders): returns the response.
-    pub(super) fn header_plus(ui: &mut egui::Ui, header_top: f32, header_right: f32, id: &str, tip: &str) -> egui::Response {
-        let plus = egui::Rect::from_center_size(egui::pos2(header_right - 14.0, header_top + 14.0), egui::vec2(22.0, 22.0));
-        let resp = ui.interact(plus, egui::Id::unique(id), egui::Sense::click());
-        let c = plus.center();
-        if resp.hovered() {
-            ui.painter().rect_filled(plus, 0.0, crate::lr::gray(0x36));
-        }
-        let stroke = egui::Stroke::new(1.4, if resp.hovered() { crate::lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
-        ui.painter().line_segment([c - egui::vec2(5.0, 0.0), c + egui::vec2(5.0, 0.0)], stroke);
-        ui.painter().line_segment([c - egui::vec2(0.0, 5.0), c + egui::vec2(0.0, 5.0)], stroke);
-        lr::hover_tip(ui, &resp, tip);
-        resp
-    }
-
     /// "+" of the FOLDERS section: choose a folder (system dialog off the UI thread); [`Self::take_added_folders`] picks
     /// up the choice every frame and adds it in the background.
-    pub(super) fn add_folder_button(&mut self, ui: &mut egui::Ui, header_top: f32, header_right: f32) {
-        if Self::header_plus(ui, header_top, header_right, "bib-ordner-plus", "Ordner zur Bibliothek hinzufügen").clicked() {
-            crate::file_dialog::folder(ui.ctx(), ADD_FOLDER, |d| d.set_title(crate::tr("Ordner zur Bibliothek hinzufügen")));
-        }
+    pub(super) fn choose_folder_to_add(&mut self, ctx: &egui::Context) {
+        crate::file_dialog::folder(ctx, ADD_FOLDER, |d| d.set_title(crate::tr("Ordner zur Bibliothek hinzufügen")));
     }
 
     /// Per frame (also while the left panel is not drawn): the folder chosen with "+" goes into the queue, and the next

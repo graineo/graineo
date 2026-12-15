@@ -1,5 +1,5 @@
 //! New fine sliders stay grouped in the section that is closed by default.
-use crate::sections::Section;
+use crate::area_tray::{PartOptions, Parts};
 use crate::{help, lr, App};
 use eframe::egui;
 fn slider(
@@ -15,20 +15,10 @@ fn slider(
     }
 }
 impl App {
-    pub(crate) fn darkroom_extended_panel(&mut self, ui: &mut egui::Ui, index: usize) {
-        if engine::env::var_os("GRAINEO_DATA_DIR").is_some()
-            && engine::env::var("GRAINEO_DARKROOM_TEST_ADVANCED").as_deref() == Ok("1")
-        {
-            let rect =
-                egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 400.));
-            ui.scroll_to_rect(rect, Some(egui::Align::Min));
-        }
-        let initial = *self.darkroom.advanced_open.get_or_insert_with(|| {
-            library::settings::value("darkroomAdvanced")
-                .as_bool()
-                .unwrap_or(false)
-        });
-        Section::new("Erweitert").default_open(initial).show(ui, |ui| {
+    /// The last section of the fach DUNKELKAMMER, closed at the start: the rare values (lens chain, halation type,
+    /// diffusion, pre-flash, scan output, curve).
+    pub(crate) fn darkroom_extended_parts(&mut self, ui: &mut egui::Ui, parts: &Parts, index: usize) {
+        parts.part(ui, "erweitert", "Mehr", PartOptions::default(), |ui| {
             let f = &mut self.entries[index].settings.film;
             subgroup(ui, "Objektiv", |ui| help::info(ui, "optics", crate::tr("Schärfe-Kette"), &help::FILM_OPTICS));
             crate::lr::combo("film-optics").width(ui.available_width() - 8.0)
@@ -166,12 +156,6 @@ impl App {
                 self.darkroom_lut_open();
             }
         });
-        if let Some(open) = crate::sections::api::open_now("Erweitert") {
-            if open != initial {
-                self.darkroom.advanced_open = Some(open);
-                library::settings::set("darkroomAdvanced", serde_json::json!(open));
-            }
-        }
     }
 }
 

@@ -237,9 +237,9 @@ impl App {
         self.open_print_room(film.filter(|f| f.is_active()), Some(print::template::CONTACT_SHEET_TEMPLATE));
     }
 
-    /// Does the sheet or the recipe book cover the image area (then the photo info box stays away)?
+    /// Does the paper comparison cover the image area (then the photo info box stays away)?
     pub(crate) fn darkroom_covers_image(&self) -> bool {
-        self.darkroom_active() && (self.darkroom.contact.an || self.darkroom.recipes.opened)
+        self.darkroom_active() && self.darkroom.contact.an
     }
 
     /// Every frame: request rows when the settings have been idle briefly and something changed.
@@ -670,8 +670,8 @@ mod window_tests {
         frame(&mut a, vec![press(egui::Key::Escape)]);
         assert!(!a.darkroom.contact.an, "Esc closes the sheet");
         assert!(a.darkroom_active(), "the darkroom stays open");
-        // a second Esc leaves the darkroom
+        // a second Esc has nothing left to close: the darkroom is never left by Esc
         frame(&mut a, vec![key_event(egui::Key::Escape)]);
-        assert!(!a.darkroom.active);
+        assert!(a.darkroom.active);
     }
 }

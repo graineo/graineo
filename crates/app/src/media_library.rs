@@ -1,7 +1,7 @@
 //! Workspace navigation. A single click on the photo zooms at once (speculatively, no wait for the double-click
 //! window); a second click within that window takes the zoom back to the view before it and runs the double click
 //! (to the grid). Dragging never counts as a click.
-use crate::{lr, masks_ui, App};
+use crate::{masks_ui, App};
 use eframe::egui::{self, Context, Pos2, Response};
 
 pub struct Navigation {
@@ -144,67 +144,6 @@ impl App {
             && !crate::color_adjust::on()
             && !crate::color_band::picking(ctx)
     }
-    /// Module tabs in the middle of the top bar, in the same place in every state: Library · Develop · Darkroom
-    /// (in workflow order), centred on `centre_x` within `bar`. The active area is highlighted. Returns the rectangle
-    /// the tabs take.
-    pub(crate) fn module_bar(&mut self, ui: &mut egui::Ui, bar: egui::Rect, centre_x: f32) -> egui::Rect {
-        let has_image = self.has_photo();
-        // original on an unreachable location: the darkroom needs it (Develop shows the preview with a notice)
-        let unreachable = self.active_unreachable();
-        let printing = self.print_room.open;
-        let darkroom = self.darkroom_active() && !printing;
-        let media_library = self.in_grid() && !printing;
-        let (t_lib, t_dev, t_dark) = (lr::with_shortcut("Bibliothek: Fotos finden und auswählen", "grid"), lr::with_shortcut("Entwickeln: das Foto digital entwickeln", "single_photo_d"), lr::with_shortcut("Dunkelkammer: Film entwickeln und auf Papier abziehen", "darkroom"));
-        let t_print = lr::with_shortcut("Drucken: Fotos auf Papier oder in ein PDF bringen", "print");
-        let bar_entries = [
-            lr::BarEntry { text: crate::tr("BIBLIOTHEK"), active: media_library, enabled: true, hover_tip: t_lib.as_str() },
-            lr::BarEntry { text: crate::tr("ENTWICKELN"), active: !media_library && !darkroom && !printing, enabled: has_image, hover_tip: t_dev.as_str() },
-            lr::BarEntry {
-                text: crate::tr("DUNKELKAMMER"),
-                active: darkroom,
-                enabled: has_image && !unreachable,
-                hover_tip: if unreachable { crate::tr("Dunkelkammer: Original nicht erreichbar") } else { t_dark.as_str() },
-            },
-            lr::BarEntry {
-                text: crate::tr("DRUCKEN"),
-                active: printing,
-                enabled: !crate::browser::desktop_only(crate::menu::Cmd::Print),
-                hover_tip: if crate::browser::desktop_only(crate::menu::Cmd::Print) { crate::tr("Drucken: im Browser nicht verfügbar") } else { t_print.as_str() },
-            },
-        ];
-        let accent = lr::GOLD();
-        let (clicked, area) = lr::module_tabs(ui, bar, centre_x, &bar_entries, accent);
-        if let Some(c) = clicked {
-            self.switch_module(c);
-        }
-        area
-    }
-    /// Go to module `m` of the top bar (0 Library, 1 Develop, 2 Darkroom, 3 Print): Print is a module like the others,
-    /// leaving it goes to the module asked for (its state stays for the next visit).
-    pub(crate) fn switch_module(&mut self, m: usize) {
-        let printing = self.print_room.open;
-        if m == 3 {
-            if !printing {
-                self.open_print_room(None, None);
-            }
-            return;
-        }
-        if printing {
-            if self.print_room.busy() {
-                // a running job keeps the module (its progress and cancel button are there)
-                return;
-            }
-            self.close_print_room();
-        }
-        let (lib, dark) = (self.in_grid(), self.darkroom_active());
-        match m {
-            0 if !lib => self.to_grid(),
-            1 if lib => self.to_single_image(),
-            1 if dark => self.leave_darkroom(),
-            2 if !dark => self.enter_darkroom(),
-            _ => {}
-        }
-    }
     /// Is the original of the active photo on a location that is not reachable right now?
     pub(crate) fn active_unreachable(&self) -> bool {
         self.active_entry().and_then(|i| self.entries.get(i)).is_some_and(|e| e.state == 2)
@@ -340,7 +279,7 @@ mod workspace_tests {
         let mut a = App::new(&cc);
         a.open_folder_inner(dir.clone());
         assert!(a.in_grid());
-        assert_eq!(a.tool_tab, ToolTab::Info);
+        assert_eq!(a.current_tool(), ToolTab::Info);
         a.lib.set_active(a.entries[1].image);
         assert_eq!(a.selection(), vec![1]);
         a.zoom = 4.0;
@@ -348,7 +287,7 @@ mod workspace_tests {
         a.to_single_image();
         assert_eq!(a.zoom, 1.0);
         assert_eq!(a.pan, egui::Vec2::ZERO);
-        assert_eq!(a.tool_tab, ToolTab::Edit);
+        assert_eq!(a.current_tool(), ToolTab::Edit);
         // Test the real viewer module with a synthetic photo, including
         // coordinate zoom and return. The events stay in the egui test context.
         let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
@@ -427,7 +366,7 @@ mod workspace_tests {
         assert_eq!((a.zoom, a.pan), (1.0, egui::Vec2::ZERO), "the double click takes the speculative zoom back");
         assert!(!a.navigation.zoom.active());
         assert_eq!(a.zoom, 1.0);
-        assert_eq!(a.tool_tab, ToolTab::Info);
+        assert_eq!(a.current_tool(), ToolTab::Info);
         a.to_single_image();
         // All active tools block image navigation.
         assert!(a.image_click_free(&ctx));
@@ -445,7 +384,7 @@ mod workspace_tests {
         a.loupe = false;
         a.to_grid();
         assert!(a.in_grid());
-        assert_eq!(a.tool_tab, ToolTab::Info);
+        assert_eq!(a.current_tool(), ToolTab::Info);
         assert_eq!(a.lib.active_image(), Some(a.entries[1].image));
         // A previously loaded/loading photo must not be added to the grid selection.
         a.lib.set_active(a.entries[2].image);
@@ -531,7 +470,7 @@ mod unreachable_tests {
         a.export_scope = 2;
         let mut items = Vec::new();
         let _ = crate::ui_test::run(&ctx, egui::RawInput::default(), |root| {
-            egui::CentralPanel::default().show(root, |ui| items = a.export_controls(ui, true));
+            egui::CentralPanel::default().show(root, |ui| items = a.export_controls(ui));
         });
         assert_eq!(items, vec![0]);
         // single image without original: preview (here 4000 × 3000) fitted, a click zooms to one preview pixel per screen pixel

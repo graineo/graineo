@@ -177,6 +177,23 @@ fn twins_are_taken_in_and_named() {
 }
 
 #[test]
+fn known_by_content_finds_copies_outside_the_library() {
+    let b = base("f5b");
+    let lib = b.join("Bibliothek");
+    let content = vec![7u8; 200_000];
+    photo(&lib.join("orig.jpg"), &content);
+    photo(&b.join("src/copy.jpg"), &content);
+    photo(&b.join("src/own.jpg"), &[8u8; 200_000]);
+    photo(&b.join("src/small.jpg"), b"x");
+    let db = Db::open(&b.join("library.sqlite")).unwrap();
+    own_root(&db, &lib);
+    let files = vec![(b.join("src/copy.jpg"), 200_000), (b.join("src/own.jpg"), 200_000), (b.join("src/small.jpg"), 1)];
+    let known = known_by_content(&db, &files);
+    assert_eq!(known, HashSet::from([b.join("src/copy.jpg")]));
+    let _ = std::fs::remove_dir_all(&b);
+}
+
+#[test]
 fn plus_counts_as_last_import() {
     let b = base("f6");
     let top = b.join("Neu");

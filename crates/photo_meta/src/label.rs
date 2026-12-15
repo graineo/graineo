@@ -40,8 +40,8 @@ pub fn from_lightroom(text: &str) -> Option<u8> {
         "approved" | "genehmigt" => 3,
         "review" | "überprüfen" => 4,
         "to do" | "zu erledigen" => 5,
-        // custom set: "Pink" – closest Lightroom color
-        "pink" | "rosa" => 5,
+        // "Pink"/"Rosa" (custom sets) is no longer taken as purple: between red and purple, never mapped silently
+        // (since 1.9.4, `library::foreign_label_map`); the text is kept
         _ => return None,
     })
 }
@@ -52,9 +52,11 @@ mod tests {
 
     #[test]
     fn catalog_values() {
-        for (t, f) in [("Rot", 1), ("Red", 1), ("Gelb", 2), ("Grün", 3), ("Green", 3), ("Blau", 4), ("Blue", 4), ("Good to Use", 3), ("To Delete", 1), ("Retouching Needed", 4), ("Color Correction Needed", 2), ("Pink", 5), ("None", 0), ("", 0), ("Yellow", 2)] {
+        for (t, f) in [("Rot", 1), ("Red", 1), ("Gelb", 2), ("Grün", 3), ("Green", 3), ("Blau", 4), ("Blue", 4), ("Good to Use", 3), ("To Delete", 1), ("Retouching Needed", 4), ("Color Correction Needed", 2), ("None", 0), ("", 0), ("Yellow", 2)] {
             assert_eq!(from_lightroom(t), Some(f), "{t}");
         }
         assert_eq!(from_lightroom("Irgendwas"), None);
+        assert_eq!(from_lightroom("Pink"), None);
+        assert_eq!(from_lightroom("rosa"), None);
     }
 }

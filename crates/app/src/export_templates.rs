@@ -50,11 +50,23 @@ pub struct Template {
     /// the program for "open with"; `None`: the current program stays
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_with: Option<String>,
+    /// metadata level; `None` (templates before 1.9.4): left as it is
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<develop::export::Metadata>,
+    /// write the location; `None` (templates before 1.9.4): left as it is
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gps: Option<bool>,
+    /// quality of the Sigma development; `None` (templates before 1.9.4): left as it is
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<develop::export::Engine>,
+    /// output sharpening; `None` (templates before 1.9.4): left as it is
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharpen: Option<develop::output_sharpen::OutputSharpen>,
 }
 
 impl Template {
     pub fn new(name: &str, naming: Naming) -> Template {
-        Template { format: FORMAT.into(), version: VERSION, name: name.trim().to_string(), naming, file_format: None, original: false, color_space: None, limit_size: None, size: None, resize: None, file_size_limit: None, dir: None, after: None, open_with: None }
+        Template { format: FORMAT.into(), version: VERSION, name: name.trim().to_string(), naming, file_format: None, original: false, color_space: None, limit_size: None, size: None, resize: None, file_size_limit: None, dir: None, after: None, open_with: None, metadata: None, gps: None, engine: None, sharpen: None }
     }
 
     pub fn from_json(text: &str) -> Result<Template, String> {

@@ -231,15 +231,15 @@ struct Work {
     started: sysdirs::clock::Instant,
 }
 
-const SECTIONS: [&str; 12] = ["Allgemein", "Oberfläche", "Bibliothek", "Entwickeln", "Export", "Objektive", "Suche", "Module", "Speicher", "Looks", "Browser", "Kamera-Standards"];
+const SECTIONS: [&str; 13] = ["Allgemein", "Oberfläche", "Bibliothek", "Entwickeln", "Export", "Objektive", "Suche", "Module", "Speicher", "Looks", "Browser", "Kamera-Standards", "Import"];
 /// Icon per section (number in [`symbol`]; `usize::MAX` = Phosphor camera)
-const SYMBOL_NR: [usize; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 2, 9, usize::MAX];
+const SYMBOL_NR: [usize; 13] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 2, 9, usize::MAX, 8];
 /// Order of the sections in the list (indices into [`SECTIONS`]; the index stays the section's identity)
-const ORDER: [usize; 12] = [0, 1, 2, 3, 11, 4, 5, 6, 7, 8, 9, 10];
+const ORDER: [usize; 13] = [0, 1, 2, 12, 3, 11, 4, 5, 6, 7, 8, 9, 10];
 /// Is section `i` there in this build? The browser has no library catalogue, no downloadable modules, no caches of
 /// its own on disk and no browser access to a running app (`browser.rs`): those sections are left out.
 fn section_shown(i: usize) -> bool {
-    !crate::browser::ACTIVE || !matches!(SECTIONS[i], "Bibliothek" | "Suche" | "Module" | "Speicher" | "Browser")
+    !crate::browser::ACTIVE || !matches!(SECTIONS[i], "Bibliothek" | "Suche" | "Module" | "Speicher" | "Browser" | "Import")
 }
 
 /// Width of the section list: the longest name in every language at [`NAV_FONT`] plus icon and marks (checked by a test)
@@ -358,6 +358,11 @@ pub fn open_section(name: &str) {
         }
     }
     open();
+}
+
+/// End the search of the settings (the chosen section shows again).
+pub fn end_search() {
+    QUERY.lock().unwrap().clear();
 }
 
 /// Open the settings at one row: the section `name` and the search for `row` (translated row name), so the row stands
@@ -648,6 +653,7 @@ fn section(ui: &mut egui::Ui, ctx: &egui::Context, i: usize) {
         9 => crate::film_profiles_ui::settings(ui),
         10 => crate::remote_access::settings_page(ui),
         11 => crate::camera_defaults::settings_page(ui),
+        12 => crate::import_cameras_ui::settings_page(ui),
         _ => storage_section(ui),
     }
 }
@@ -679,9 +685,14 @@ pub(crate) fn group(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut eg
     });
 }
 
-/// Row: name on the left (fixed width), control on the right, optionally a grey line below.
+/// Row: name on the left, control on the right, description in a tooltip.
 pub(crate) fn row(ui: &mut egui::Ui, name: &str, description: Option<&str>, right: impl FnOnce(&mut egui::Ui)) {
-    searchable(ui, name, description, |ui| row_body(ui, name, description, right));
+    searchable(ui, name, description, |ui| row_body(ui, name, description, false, right));
+}
+
+/// A row whose status or consequential warning must remain visible.
+fn row_notice(ui: &mut egui::Ui, name: &str, description: Option<&str>, right: impl FnOnce(&mut egui::Ui)) {
+    searchable(ui, name, description, |ui| row_body(ui, name, description, true, right));
 }
 
 /// Draw a row as usual, or – while the settings are searched – only if it matches, then into the results.
@@ -696,13 +707,16 @@ fn searchable(ui: &mut egui::Ui, name: &str, description: Option<&str>, draw: im
     }
 }
 
-fn row_body(ui: &mut egui::Ui, name: &str, description: Option<&str>, right: impl FnOnce(&mut egui::Ui)) {
+fn row_body(ui: &mut egui::Ui, name: &str, description: Option<&str>, visible_notice: bool, right: impl FnOnce(&mut egui::Ui)) {
     // the controls move below the name when they do not fit beside it, never over it (Issue #35)
     lr::split_row(ui, 28.0, NAME_WIDTH, |ui| {
-        let (r, _) = ui.allocate_exact_size(egui::vec2(NAME_WIDTH, 24.0), egui::Sense::hover());
+        let (r, response) = ui.allocate_exact_size(egui::vec2(NAME_WIDTH.min(ui.available_width()), 24.0), egui::Sense::hover());
+        if let Some(text) = description {
+            lr::hover_tip(ui, &response, &crate::menu::i18n::tr_msg(text));
+        }
         ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).text(r.left_center(), egui::Align2::LEFT_CENTER, crate::tr(name), egui::FontId::proportional(lr::UI_SIZE), lr::TEXT());
     }, right);
-    if let Some(b) = description {
+    if let Some(b) = description.filter(|_| visible_notice) {
         ui.allocate_ui_with_layout(egui::vec2(ui.available_width(),30.0),egui::Layout::top_down(egui::Align::Min),|ui| {
             ui.add(egui::Label::new(egui::RichText::new(crate::menu::i18n::tr_msg(b)).small().color(lr::TEXT_DIM())).wrap());
         });
@@ -720,8 +734,13 @@ fn slider_row(ui: &mut egui::Ui, name: &str, description: Option<&str>, value: &
     changed
 }
 
+/// Is the settings search drawing its results (blocks that are no rows stay out)?
+pub(crate) fn searching(ui: &egui::Ui) -> bool {
+    search::active(ui)
+}
+
 /// Row whose name is longer than the name column: name on the left, controls on the right.
-fn row_wide(ui: &mut egui::Ui, name: &str, right: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn row_wide(ui: &mut egui::Ui, name: &str, right: impl FnOnce(&mut egui::Ui)) {
     searchable(ui, name, None, |ui| {
         let font = egui::FontId::proportional(lr::UI_SIZE);
         let width = ui.painter().layout_no_wrap(name.to_string(), font, lr::TEXT()).size().x;
@@ -1135,6 +1154,8 @@ fn interface_section(ui: &mut egui::Ui, ctx: &egui::Context) {
             save_readability(ctx, lr::sans_font(), hc);
         });
         separator(ui);
+        row(ui, &crate::tr("Schienenpunkte beschriften"), None, crate::rail_labels::switch);
+        separator(ui);
         // the widths dragged at the grips of the side panels, back to the default without knowing the double click
         row(ui, &crate::tr("Leistenbreiten"), Some(&crate::tr("Ziehen an der Kante zum Foto ändert die Breite einer Leiste")), |ui| {
             let b = lr::secondary_button(ui, None, "Zurücksetzen");
@@ -1204,7 +1225,9 @@ fn library(ui: &mut egui::Ui) {
             match &z {
                 Some(z) => {
                     let name = std::path::Path::new(&z.lr_catalog).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| crate::tr("Kein Katalog gewählt").to_string());
-                    ui.add_sized([300.0, 20.0], egui::Label::new(egui::RichText::new(name).monospace().small().color(lr::TEXT_DIM())).truncate());
+                    ui.allocate_ui_with_layout(egui::vec2(300.0, 20.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(name).monospace().small().color(lr::TEXT_DIM())).truncate());
+                    });
                 }
                 None => determining(ui),
             }
@@ -1222,13 +1245,18 @@ fn library(ui: &mut egui::Ui) {
             let mut an = crate::apple_photos_ui::an();
             ui.add_enabled_ui(m.is_some(), |ui| {
                 if toggle(ui, &mut an) {
-                    crate::apple_photos_ui::set(an);
+                    // switching off asks first: hide only, or remove graineo's rows (issue #47)
+                    if an {
+                        crate::apple_photos_ui::set(true);
+                    } else {
+                        crate::apple_photos_off::request_off();
+                    }
                 }
             });
         });
         if crate::apple_photos_ui::an() && m.is_some() {
             separator(ui);
-            row(ui, crate::tr("Abgleich"), Some(&crate::apple_photos_ui::message()), |ui| {
+            row_notice(ui, crate::tr("Abgleich"), Some(&crate::apple_photos_ui::message()), |ui| {
                 if crate::apple_photos_ui::running() {
                     ui.spinner();
                 } else if lr::secondary_button(ui, None, "Jetzt abgleichen").clicked() {
@@ -1284,6 +1312,7 @@ fn library(ui: &mut egui::Ui) {
         });
         sidecar_question(ui.ctx());
         restore_question(ui.ctx());
+        crate::apple_photos_off::question(ui.ctx());
         separator(ui);
         // develop history (steps of every photo): kept in the library, may be switched off and deleted
         row(ui, crate::tr("Verlauf speichern"), Some(crate::tr("Schritte jeder Bearbeitung, nur in der Bibliothek auf diesem Rechner. Aus: nur bis zum Beenden.")), |ui| {
@@ -1311,6 +1340,8 @@ fn library(ui: &mut egui::Ui) {
                     let db = library::db::Db::standard().map_err(|e| e.to_string())?;
                     let r = library::sidecar_import::run(&db, &|d, t| report(if t > 0 { d as f32 / t as f32 } else { 1.0 }, &crate::trf!("{d} von {t}", d = d, t = t)), &cancel)?;
                     library::sidecar_import::save_protocol(&r);
+                    // labels of other programs read now may need an answer: the notice band counts again
+                    crate::foreign_ui_jobs::poke();
                     Ok(crate::trf!("{a} übernommen · {b} gelesen", a = r.taken, b = r.sidecars))
                 });
             }
@@ -1319,6 +1350,7 @@ fn library(ui: &mut egui::Ui) {
         show_blocked(ui, &["einlesen"], false);
     });
     crate::label_names_ui::prefs_group(ui);
+    crate::foreign_ui_prefs::prefs_group(ui);
     // series and stacks (library_series.rs, series_job.rs): detection, collapsing, what ⇧X does in the review
     group(ui, crate::tr("Serien und Stapel"), |ui| {
         row(ui, crate::tr("Serien automatisch erkennen"), Some(crate::tr("Fotos derselben Kamera, kurz nacheinander und mit gleichem Motiv, leise im Hintergrund.")), |ui| {
@@ -1648,6 +1680,10 @@ fn develop_section(ui: &mut egui::Ui) {
             if toggle(ui, &mut on) {
                 crate::camera_defaults::set_lens_default(on);
             }
+        });
+        separator(ui);
+        row(ui, crate::tr("Look für Foveon-Kameras"), Some(crate::tr("Für neue Fotos aller Foveon-Kameras. Foveon 2003: bei SD9 bis DP2 Auto-Weißabgleich wie die Kamera, Farbglättung aus, anderer Detailfilter; bei Merrill und Quattro wärmerer Weißpunkt, mehr Farbtrennung. Je Foto änderbar im Look-Fach")), |ui| {
+            crate::foveon_look::prefs_switch(ui);
         });
         separator(ui);
         // a slider of the panels (name, value in the value column, track and knob; double-click: 0)
@@ -2045,7 +2081,7 @@ fn lensfun_rows(ui: &mut egui::Ui) {
     let description = Some(crate::tr("Lädt nur auf Klick den neuesten Stand der lensfun-Datenbank aus dem lensfun-Projekt, prüft ihn und nutzt ihn statt der mitgelieferten"));
     // the buttons on their own line under the state: beside it they did not fit (Issue #35)
     searchable(ui, name, description, |ui| {
-        row_body(ui, name, description, |ui| {
+        row_body(ui, name, description, false, |ui| {
             if running {
                 crate::dialog::pending(ui, crate::tr("lädt …"));
             } else if downloaded {
@@ -2440,7 +2476,14 @@ fn model_row_body(ui: &mut egui::Ui, ctx: &egui::Context, d: &'static library::m
         } else if let Some(t) = library::module::non_commercial(d) {
             // visibly marked: only for non-commercial use, licence and link
             let note = crate::trf!("Nur für nicht-kommerzielle Nutzung · {l}", l = t.name);
-            let r = ui.add(dim(note, crate::lr::STATE_WARN()));
+            // the note shortens (tooltip has it in full) so the licence link stays inside the row
+            let link = crate::tr("Lizenz");
+            let link_w = ui.painter().layout_no_wrap(link.to_string(), egui::FontId::proportional(lr::UI_SIZE * 0.85), lr::TEXT()).size().x;
+            let note_w = (ui.available_width() - link_w - ui.spacing().item_spacing.x - 2.0).max(40.0);
+            let r = ui.scope(|ui| {
+                ui.set_max_width(note_w);
+                ui.add(dim(note, crate::lr::STATE_WARN()))
+            }).inner;
             let confirmed = library::module::confirmation(d).is_some();
             lr::hover_tip(ui, &r, &crate::trf!("{p}. Lizenz: {l} · Quelle: {r} · nicht von graineo bereitgestellt{c}", p = crate::tr(d.purpose), l = d.license, r = library::module::source_label(d), c = if confirmed { crate::tr(" · nicht-kommerzielle Nutzung bestätigt").to_string() } else { String::new() }));
             ui.hyperlink_to(egui::RichText::new(crate::tr("Lizenz")).small(), t.url);

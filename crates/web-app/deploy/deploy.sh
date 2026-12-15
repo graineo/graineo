@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Delivery of the browser version to Cloudflare (Worker + static assets). See CHECKLIST.md before a real upload.
 #
-#   deploy.sh check [--out DIR] [--demo DIR] [--keep-from DIR] [--browser] [--compare]
+#   deploy.sh check [--out DIR] [--demo DIR] [--site DIR] [--keep-from DIR] [--browser] [--compare]
 #       dry run, uploads nothing: puts the stage together (stage.mjs: file list, sizes, checks against the delivery
 #       rules), serves it with the local stand-in (local-host.mjs, 127.0.0.1) and checks headers and packages
-#       (smoke.mjs), including the download counter (a stand-in STATS binding; data points in <out>/local-stats.jsonl).
+#       (smoke.mjs): the site under /, the app under /app/, including the download counter (a stand-in STATS binding;
+#       data points in <out>/local-stats.jsonl).
 #       --browser also starts the page in headless Chrome (PUPPETEER_DIR); --compare checks the same
 #       requests against demo/server.py. Default --out: a temporary folder (removed afterwards).
+#       Web Analytics (Cloudflare, cookieless, site and app) runs as "Automatic setup": Cloudflare inserts the script at the
+#       edge, there is no token and no snippet. The checks make sure no file names the hosts and the /app/ CSP allows them.
+#       The insertion itself can only be checked on the real host.
 #   deploy.sh preview|stable --out DIR
 #       uploads a checked stage folder with wrangler (preview: preview.graineo.app, stable: graineo.app). Asks before
 #       uploading. Needs a Cloudflare login of the person running it (wrangler login); keep the stage folder: it is the
@@ -18,6 +22,7 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 DEMO=$HERE/../demo
+SITE=
 cmd=${1:-}
 shift || true
 
@@ -36,6 +41,7 @@ case "$cmd" in
       case "$1" in
         --out) out=$2; shift 2 ;;
         --demo) DEMO=$2; shift 2 ;;
+        --site) SITE=$2; shift 2 ;;
         --keep-from) keep=$2; shift 2 ;;
         --browser) browser=--browser; shift ;;
         --compare) compare=1; shift ;;
@@ -46,7 +52,7 @@ case "$cmd" in
     pids=()
     cleanup() { for p in "${pids[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done; [ -n "$tmp" ] && rm -rf "$tmp"; }
     trap cleanup EXIT
-    node "$HERE/stage.mjs" --out "$out" --demo "$DEMO" ${keep:+--keep-from "$keep"}
+    node "$HERE/stage.mjs" --out "$out" --demo "$DEMO" ${SITE:+--site "$SITE"} ${keep:+--keep-from "$keep"}
     port=$(( 20000 + RANDOM % 20000 ))
     stats=$out/local-stats.jsonl   # next to public/, never uploaded
     node "$HERE/local-host.mjs" "$out" "$port" --stats "$stats" & pids+=($!)
@@ -77,6 +83,11 @@ case "$cmd" in
     [ "$cmd" = preview ] && { env_args=(--env preview); target=https://preview.graineo.app/; }
     echo "upload stage $out to $target ($cmd)?"
     node -e 'const r=require(process.argv[1]); console.log(`  version ${r.source.version}, ${r.files.length} files, source ${r.source.url}`); r.warnings.forEach((w)=>console.log("  warning: "+w))' "$out/stage.json"
+    if [ "$cmd" = stable ] && node -e 'process.exit(require(process.argv[1]).impressumPlaceholder ? 0 : 1)' "$out/stage.json"; then
+      echo "  The legal notice (impressum) is still a placeholder."
+      read -r -p "Impressum noch Platzhalter, trotzdem? type 'placeholder' to continue: " ok
+      [ "$ok" = placeholder ] || die "cancelled: fill in site-web-entwurf/impressum.html first"
+    fi
     read -r -p "type 'upload' to continue: " answer
     [ "$answer" = upload ] || die "cancelled"
     (cd "$out" && wrangler deploy --dry-run ${env_args[@]+"${env_args[@]}"} >/dev/null) || die "wrangler rejects the configuration"
@@ -100,7 +111,7 @@ case "$cmd" in
     ;;
 
   *)
-    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

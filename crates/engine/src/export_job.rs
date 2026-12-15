@@ -168,6 +168,7 @@ fn develop_all<'s>(b: &'s Batch, scope: &'s sysdirs::thread::Scope<'s, '_>, hand
     let mut meta_overhead: Option<u64> = None;
     let mut ahead: Option<Ahead<'s>> = None;
     for (i, (path, settings, image, meta)) in b.items.iter().enumerate() {
+        crate::jobs::export_hold_while_paused();
         if EXPORT_CANCEL.load(Ordering::SeqCst) {
             hand(Step::Cancelled { at: i });
             return;
@@ -351,12 +352,12 @@ fn target(b: &Batch, i: usize, path: &Path, source: &Path, stem: &str, s: &Setti
     let virtual_photo = |p: &Path| host.is_reserved_path(p);
     let reserved = virtual_photo(&out);
     let taken = reserved || sysdirs::vfs::symlink_metadata(&out).is_ok();
-    if taken && b.names.collision == crate::export_names::Collision::Skip {
+    if b.names.skips(i, taken) {
         return Ok(Target::Skip(out));
     }
     // "Overwrite" (asked before the export): the existing file is replaced once the new one is finished – never the
     // original of this photo itself (JPEG/TIFF exported into its own folder).
-    let replace = taken && !reserved && b.names.collision == crate::export_names::Collision::Overwrite && !crate::jobs::same_file(&out, path) && !crate::jobs::same_file(&out, source) && host.export_may_replace(&out, image);
+    let replace = taken && !reserved && b.names.collision.replaces() && !crate::jobs::same_file(&out, path) && !crate::jobs::same_file(&out, source) && host.export_may_replace(&out, image);
     // Existing files do not belong to the export job: in particular, for JPEG/TIFF in the original folder the
     // destination can be the original itself. Instead of overwriting, the new file gets a free name ("Name-2.jpg").
     let name = if replace { out } else { crate::jobs::free_target_name_where(&out, &virtual_photo).map_err(|reason| crate::text!("Fehler bei {stem}: {reason}", stem = stem, reason = reason))? };

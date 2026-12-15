@@ -31,6 +31,12 @@ pub struct Split {
     shadowed: HashSet<i64>,
     /// "Nicht in der Bibliothek": only the photos without an entry (for the session, like the folder's sort order)
     pub only_new: bool,
+    /// names of viewed photos whose content is in the library at another place (not new, "Aufnehmen" would skip them)
+    twins: HashSet<String>,
+    /// what [`twins`](Self::twins) was computed for: folder, number of photos without an entry, library load
+    twins_key: Option<(PathBuf, usize, u64)>,
+    /// the running comparison (background): its key and the names it found
+    twins_rx: Option<(Option<(PathBuf, usize, u64)>, std::sync::mpsc::Receiver<HashSet<String>>)>,
 }
 
 /// The extra entry of a photo's context menu while a folder is viewed.
@@ -46,7 +52,7 @@ impl Split {
     /// Is the row shown while the folder is viewed?
     pub fn shows(&self, z: &Row) -> bool {
         if z.folder == VIEW_FOLDER {
-            !self.shadowed.contains(&z.file)
+            !self.shadowed.contains(&z.file) && !(self.only_new && self.twins.contains(&z.name))
         } else {
             !self.only_new && self.folders.contains(&z.folder)
         }
@@ -118,6 +124,51 @@ impl LibraryView {
         if changed {
             self.refilter = true;
         }
+        self.view_twins_start();
+    }
+
+    /// Compare the photos without an entry with the library by content (background; a copy imported elsewhere is not
+    /// "new"). Restarted when the folder, those photos or the library changed.
+    fn view_twins_start(&mut self) {
+        let Some(dir) = self.view_tree.as_ref().map(|t| t.shown_dir()) else { return };
+        let files: Vec<(String, u64)> = self.rows.iter().filter(|z| z.folder == VIEW_FOLDER && z.copy.is_none() && !self.view_lib.shadowed.contains(&z.file)).filter_map(|z| z.size.map(|s| (z.name.clone(), s as u64))).collect();
+        let key = (dir.clone(), files.len(), self.loader.applied);
+        if self.view_lib.twins_key.as_ref() == Some(&key) || self.view_lib.twins_rx.as_ref().is_some_and(|(k, _)| k.as_ref() == Some(&key)) {
+            return;
+        }
+        if files.is_empty() || !library::db::CATALOG {
+            self.view_lib.twins_key = Some(key);
+            self.view_lib.twins.clear();
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = self.quick_ctx.clone();
+        sysdirs::thread::background("view-folder-twins", move || {
+            let found = library::db::Db::read_only(&library::db_path())
+                .map(|db| {
+                    let paths: Vec<(PathBuf, u64)> = files.iter().map(|(n, s)| (dir.join(n), *s)).collect();
+                    library::folder_model::known_by_content(&db, &paths).into_iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect()
+                })
+                .unwrap_or_default();
+            let _ = tx.send(found);
+            if let Some(c) = ctx {
+                c.request_repaint();
+            }
+        });
+        self.view_lib.twins_rx = Some((Some(key), rx));
+    }
+
+    /// Take the finished comparison (every frame while the viewed folder is open).
+    pub(super) fn view_twins_poll(&mut self) {
+        let Some((key, rx)) = &self.view_lib.twins_rx else { return };
+        let Ok(found) = rx.try_recv() else { return };
+        let key = key.clone();
+        self.view_lib.twins_rx = None;
+        if found != self.view_lib.twins {
+            self.view_lib.twins = found;
+            self.refilter = true;
+        }
+        self.view_lib.twins_key = key;
     }
 
     /// Is the row shown in the viewed folder (`Source::Browse`)?
@@ -138,7 +189,7 @@ impl LibraryView {
     /// How many photos of the viewed folder have no library entry (each file once).
     pub fn view_new_count(&self) -> usize {
         let mut seen: HashSet<i64> = HashSet::new();
-        self.rows.iter().filter(|z| z.folder == VIEW_FOLDER && !self.view_lib.shadowed.contains(&z.file) && seen.insert(z.file)).count()
+        self.rows.iter().filter(|z| z.folder == VIEW_FOLDER && !self.view_lib.shadowed.contains(&z.file) && !self.view_lib.twins.contains(&z.name) && seen.insert(z.file)).count()
     }
 
     /// "Alle" / "Nicht in der Bibliothek".

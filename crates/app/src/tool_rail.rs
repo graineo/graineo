@@ -17,33 +17,48 @@ pub const WIDTH: f32 = lr::RAIL_W;
 pub const HEAD_SKIP: f32 = 42.0;
 
 impl App {
-    /// Width of the tool panel left of the rail (without gaps): the library with its Info panel is a little narrower
-    /// than Develop with its editing panels ([`lr::INFO_W`], [`lr::EDIT_W`]); within one view the width stays, so
-    /// switching tools never moves the photo or the grid.
+    /// Width of the tool panel left of the rail (without gaps): one width for the library's Info panel, Develop's editing
+    /// panels and the darkroom's fach, so switching tools, views or areas never moves the photo or the grid.
     pub(crate) fn right_panel_width(&self) -> f32 {
-        if self.in_grid() { self.panel_now.info } else { self.panel_now.edit }
+        self.panel_now.right
     }
 
     /// Active tool: the open crop mode and the sensor view take precedence.
     pub(crate) fn tool_rail_active(&self) -> ToolTab {
+        let right = self.placement.view(self.placement_view()).right_tool();
         if self.crop_mode.is_some() {
             ToolTab::Crop
-        } else if self.tab == Tab::Sensor && self.tool_tab != ToolTab::Info {
+        } else if self.tab == Tab::Sensor && right != ToolTab::Info && !right.is_task() {
             ToolTab::Sensor
-        } else if self.in_people() {
+        } else if self.in_people() && !right.is_task() && !matches!(right, ToolTab::FilmLook | ToolTab::History) {
             // people view: Info (the editing tools open the chosen face's photo in Develop)
-            ToolTab::Info
-        } else if self.tool_tab == ToolTab::Merge && self.merge_info().is_none() {
-            // the photo is not a merged one (any more): the tool has nothing to show
-            ToolTab::Edit
+            if self.placement.view(self.placement_view()).side(ToolTab::Info) == crate::panel_zones::Side::Right { ToolTab::Info } else { right }
+        } else if right == ToolTab::Merge && self.merge_info().is_none() {
+            // The photo is not merged any more: use a tool still assigned to this side.
+            self.placement.view(self.placement_view()).right_fallback()
         } else {
-            self.tool_tab
+            right
         }
     }
 
     /// Select a tool (click in the rail).
     pub(crate) fn choose_tool(&mut self, w: ToolTab) {
-        self.show_right = true;
+        let view = self.placement_view();
+        // the library grid holds no fach of the open photo (the look): no click, key or menu chooses it there
+        if !self.placement.view(view).accepts(w) { return; }
+        if self.placement.view(view).side(w) == crate::panel_zones::Side::Left {
+            if !self.left_open() && !self.request_panel_space(crate::panel_width::Panel::Left) { return; }
+            if self.in_people() && !matches!(w, ToolTab::Info | ToolTab::FilmLook | ToolTab::History) && !w.is_task() {
+                self.to_single_image();
+                self.choose_tool(w);
+                return;
+            }
+            if w == ToolTab::Info { self.navigation.finish(); }
+            self.placement.view_mut(view).select(w);
+            return;
+        }
+        self.set_right_open(true);
+        if !self.show_right { return; }
         match w {
             ToolTab::Crop => {
                 if self.in_grid() {
@@ -56,7 +71,7 @@ impl App {
             // Masks and retouching are drawn into the image: in the grid the active photo opens in single image view
             ToolTab::Masks | ToolTab::Retouch if self.in_grid() => {
                 self.to_single_image();
-                self.tool_tab = w;
+                self.set_current_tool(w);
             }
             ToolTab::Sensor => {
                 if self.crop_mode.is_some() {
@@ -65,12 +80,16 @@ impl App {
                 if self.in_grid() {
                     self.to_single_image();
                 }
-                if self.tab == Tab::Sensor && self.tool_tab == ToolTab::Info {
-                    // from Info back to the sensor view (do not switch it off)
+                let view = self.placement_view();
+                if self.tab == Tab::Sensor && self.placement.view(view).right_tool() == ToolTab::Info {
+                    // From Info back to the sensor view (do not switch it off).
                 } else {
                     self.tab = if self.tab == Tab::Sensor { Tab::Develop } else { Tab::Sensor };
                 }
-                self.tool_tab = ToolTab::Edit;
+                let view = self.placement_view();
+                let state = self.placement.view(view);
+                let anchor = if self.tab == Tab::Sensor { state.sensor_anchor() } else { state.right_fallback() };
+                self.placement.view_mut(view).select(anchor);
             }
             _ => {
                 if self.crop_mode.is_some() {
@@ -80,22 +99,22 @@ impl App {
                     self.navigation.finish();
                 } else {
                     self.wb_picker = false;
-                    if self.tab == Tab::Sensor {
+                    if self.tab == Tab::Sensor && !w.is_task() {
                         self.tab = Tab::Develop;
                     }
                     if w != ToolTab::FilmLook {
                         self.profile_browser = false;
                     }
                 }
-                self.tool_tab = w;
+                self.set_current_tool(w);
                 // people view: an editing tool works on the chosen face's photo, in Develop
-                if w != ToolTab::Info && self.in_people() {
+                if !matches!(w, ToolTab::Info | ToolTab::FilmLook | ToolTab::History) && !w.is_task() && self.in_people() {
                     self.to_single_image();
-                    self.tool_tab = w;
+                    self.set_current_tool(w);
                 }
                 if matches!(w, ToolTab::Masks | ToolTab::Retouch) && self.in_grid() {
                     self.to_single_image();
-                    self.tool_tab = w;
+                    self.set_current_tool(w);
                 }
             }
         }
@@ -130,6 +149,7 @@ impl App {
             let (icon, tip) = if panel_open { (lr::Icon::CaretRight, "Leiste einklappen") } else { (lr::Icon::CaretLeft, "Leiste ausklappen") };
             let r = lr::ghost_icon_button(ui, icon, lr::RAIL_BUTTON.y, lr::CHEVRON_GLYPH, false, true);
             lr::tip_key(ui, &r, tip, "f8");
+            crate::sections::interact::tool_fixed_button(crate::panel_zones::Side::Right, "toggle", r.rect);
             r.clicked()
         }).inner;
         if toggle {
@@ -137,45 +157,36 @@ impl App {
                 self.show_right = false;
                 self.peek[3] = false;
             } else {
-                self.show_right = true;
+                self.set_right_open(true);
             }
         }
         ui.add_space((HEAD_SKIP - 6.0 - lr::RAIL_BUTTON.y).max(0.0));
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            let (t_info, t_edit, t_crop) = (lr::with_shortcut("Info: Metadaten, Stichwörter, Bewertung", "tab_info"), lr::with_shortcut("Bearbeiten", "tab_edit"), lr::with_shortcut("Freistellen & Ausrichten", "crop"));
-            let t_retouch = lr::with_shortcut("Retusche: Heilen, Klonen, rote Augen, Objekte entfernen", crate::shortcuts::RETOUCH);
-            // the merge tool exists for merged photos only
-            let mut tools: Vec<(ToolTab, lr::Icon, &str)> = vec![(ToolTab::Crop, lr::Icon::Crop, t_crop.as_str()), (ToolTab::Masks, lr::Icon::Mask, crate::tr("Masken: lokale Korrekturen")), (ToolTab::Retouch, lr::Icon::Bandaids, t_retouch.as_str())];
-            if self.merge_info().is_some() {
-                tools.push((ToolTab::Merge, lr::Icon::Images, crate::tr("Zusammenfügen: Quelle malen, Bewegung")));
-            }
-            let groups: [&[(ToolTab, lr::Icon, &str)]; 4] = [
-                &[(ToolTab::Info, lr::Icon::Info, t_info.as_str())],
-                &[(ToolTab::Edit, lr::Icon::Sliders, t_edit.as_str()), (ToolTab::FilmLook, lr::Icon::Film, crate::tr("Look"))],
-                tools.as_slice(),
-                &[(ToolTab::Presets, lr::Icon::Sparkle, crate::tr("Vorgaben & Verlauf")), (ToolTab::Versions, lr::Icon::Stack, crate::tr("Versionen: virtuelle Kopien"))],
-            ];
-            for (n, g) in groups.iter().enumerate() {
-                if n > 0 {
+            let tools = self.placement.view(self.placement_view()).tools(crate::panel_zones::Side::Right).to_vec();
+            let mut last_group = None;
+            for w in tools {
+                if w == ToolTab::Sensor || crate::tool_table::get(w).group == crate::tool_table::Group::Tasks || (w == ToolTab::Merge && self.merge_info().is_none()) { continue; }
+                let group = match w {
+                    ToolTab::Info => 0,
+                    ToolTab::Edit | ToolTab::FilmLook => 1,
+                    ToolTab::Crop | ToolTab::Masks | ToolTab::Retouch | ToolTab::Merge => 2,
+                    _ => 3,
+                };
+                if last_group.is_some_and(|previous| previous != group) {
                     ui.add_space(4.0);
                     let (r, _) = ui.allocate_exact_size(egui::vec2(24.0, 1.0), egui::Sense::hover());
                     ui.painter().rect_filled(r, 0.0, lr::RULE());
                     ui.add_space(4.0);
                 }
-                for (w, icon, tip) in g.iter() {
-                    // the comparison draws in the centre: tools that draw into the image wait until it ends
-                    let blocked = compare_blocks && matches!(w, ToolTab::Crop | ToolTab::Masks | ToolTab::Retouch | ToolTab::Merge);
-                    let tip = if blocked { blocked_tip.as_str() } else { *tip };
-                    let on = active == *w && panel_open;
-                    let (clicked, rect) = lr::tool_rail_button_marked(ui, *icon, on, has_image && !blocked, marks.has(*w), tip);
-                    if on {
-                        self.rail_active_rect = Some(rect);
-                    }
-                    if clicked && !blocked {
-                        chosen = Some(*w);
-                    }
-                }
+                last_group = Some(group);
+                let tool_tip = crate::tool_table::tooltip(w);
+                let blocked = compare_blocks && matches!(w, ToolTab::Crop | ToolTab::Masks | ToolTab::Retouch | ToolTab::Merge);
+                let tip = if blocked { blocked_tip.as_str() } else { tool_tip.as_str() };
+                let on = active == w && panel_open;
+                let (clicked, rect) = self.rail_tool_button(ui, w, crate::panel_zones::Side::Right, on, has_image && !blocked, marks.has(w), tip);
+                if on { self.rail_active_rect = Some(rect); }
+                if clicked && !blocked { chosen = Some(w); }
             }
         });
         // bottom: Sensor; in a low window (large UI size) right below the tools instead of over them
@@ -183,12 +194,18 @@ impl App {
         let layout = if low { egui::Layout::top_down(egui::Align::Center) } else { egui::Layout::bottom_up(egui::Align::Center) };
         ui.with_layout(layout, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
+            let tasks = self.placement.view(self.placement_view()).tools(crate::panel_zones::Side::Right).iter().any(|t| crate::tool_table::get(*t).group == crate::tool_table::Group::Tasks);
+            if low && tasks {
+                Self::task_rail_rule(ui);
+                if let Some(w) = self.task_rail_buttons(ui, crate::panel_zones::Side::Right, Some(active), panel_open, false) { chosen = Some(w); }
+            }
             ui.add_space(6.0);
-            let t_sensor = lr::with_shortcut("Sensor-Ansicht", "sensor_field");
+            let t_sensor = crate::tool_table::tooltip(ToolTab::Sensor);
             let tip = if compare_blocks { blocked_tip.as_str() } else { t_sensor.as_str() };
-            for (w, icon, tip, enabled) in [(ToolTab::Sensor, lr::Icon::Aperture, tip, has_image && !compare_blocks)] {
+            for (w, icon, tip, enabled) in [(ToolTab::Sensor, crate::tool_table::get(ToolTab::Sensor).icon, tip, has_image && !compare_blocks)] {
                 let on = active == w && panel_open;
                 let (clicked, rect) = lr::tool_rail_button_rect(ui, icon, on, enabled, tip);
+                crate::sections::interact::tool_fixed_button(crate::panel_zones::Side::Right, "sensor", rect);
                 if on {
                     self.rail_active_rect = Some(rect);
                 }
@@ -196,11 +213,15 @@ impl App {
                     chosen = Some(w);
                 }
             }
+            if !low && tasks {
+                if let Some(w) = self.task_rail_buttons(ui, crate::panel_zones::Side::Right, Some(active), panel_open, true) { chosen = Some(w); }
+                Self::task_rail_rule(ui);
+            }
         });
         if let Some(w) = chosen {
             // a panel tool clicked again closes its panel (as in the design); tools that are modes in the photo (crop,
             // masks, retouch, sensor) keep their own behaviour
-            if w == active && panel_open && matches!(w, ToolTab::Info | ToolTab::Edit | ToolTab::FilmLook | ToolTab::Presets | ToolTab::Versions) {
+            if w == active && panel_open && (matches!(w, ToolTab::Info | ToolTab::Edit | ToolTab::FilmLook | ToolTab::History | ToolTab::Versions) || w.is_task()) {
                 self.show_right = false;
             } else {
                 self.choose_tool(w);
@@ -210,19 +231,7 @@ impl App {
 
     /// Header of the right panel: tool name.
     pub(crate) fn tool_header(&mut self, ui: &mut egui::Ui, w: ToolTab) {
-        let title = match w {
-            ToolTab::Info => crate::tr("INFO"),
-            ToolTab::Edit => crate::tr("BEARBEITEN"),
-            ToolTab::FilmLook => crate::tr("Look"),
-            // short: the tabs below name Freistellen/Ausrichten/Perspektive/Linien; the long title ran under the buttons
-            ToolTab::Crop => crate::tr("Freistellen"),
-            ToolTab::Masks => crate::tr("MASKEN"),
-            ToolTab::Retouch => crate::tr("RETUSCHE"),
-            ToolTab::Presets => crate::tr("VORGABEN & VERLAUF"),
-            ToolTab::Sensor => crate::tr("SENSOR"),
-            ToolTab::Versions => crate::tr("VERSIONEN"),
-            ToolTab::Merge => crate::tr("ZUSAMMENFÜGEN"),
-        };
+        let title = crate::tr(crate::tool_table::get(w).title);
         // The former row "Auto · B&W · Reset" was removed: everything appeared twice –
         // "Auto" under Tone, color/black & white under Treatment, Reset at the bottom (⌥⇧⌘R).
         // copy, paste, reset all (1.7: in the header, design) for the editing trays
@@ -239,6 +248,24 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 if quick {
                     self.edit_head_buttons(ui, quick_enabled, w == ToolTab::Edit);
+                }
+                if w == ToolTab::FilmLook && self.current.is_some() {
+                    self.look_head_buttons(ui, quick_enabled);
+                }
+                if w == ToolTab::Activity {
+                    let more = lr::ghost_icon_button(ui, lr::Icon::DotsThreeVertical, lr::ICON_BUTTON, 15.0, false, true);
+                    lr::hover_tip(ui, &more, crate::tr("Weitere Aktionen"));
+                    egui::Popup::menu(&more).align(egui::RectAlign::BOTTOM_END).show(|ui| {
+                        if self.lib.import_note().is_some() && lr::menu_item(ui, crate::tr("Ergebnis zeigen"), "", true) { self.lib.import_note_open(); }
+                        if lr::menu_item(ui, crate::tr("Erledigte Aufgaben leeren"), "", true) { self.notes.history.clear(); }
+                    });
+                    let paused = crate::bg_pause::paused();
+                    let icon = if paused { lr::Icon::Play } else { lr::Icon::Pause };
+                    let tip = if paused { crate::tr("Hintergrundarbeit fortsetzen") } else { crate::tr("Hintergrundarbeit anhalten – Importe, Export und was du ansiehst laufen weiter") };
+                    let pause = lr::ghost_icon_button(ui, icon, lr::ICON_BUTTON, 15.0, paused, true);
+                    lr::hover_tip(ui, &pause, tip);
+                    if pause.clicked() { crate::bg_pause::toggle(); }
+                    crate::help::info(ui, "activity-help", crate::tr("Aktivität"), &crate::help::ACTIVITY);
                 }
                 // INFO: copy and paste the metadata (metadata_copy_ui.rs), as BEARBEITEN does with the settings
                 if w == ToolTab::Info && !self.in_people() {
@@ -322,7 +349,7 @@ impl App {
             ui.add_space(8.0);
             // not gold: the one main button of the window is "Export"
             ui.horizontal(|ui| {
-                let r = crate::lr::secondary_button(ui, None, "Neue virtuelle Kopie");
+                let r = crate::web_limits::greyed(ui, crate::web_limits::Feature::VirtualCopy, |ui| crate::lr::secondary_button(ui, None, "Neue virtuelle Kopie"));
                 crate::lr::tip_key(ui, &r, "Eigene Einstellungen, dieselbe Datei", "virtual_copy");
                 if r.clicked() {
                     new_copy = true;

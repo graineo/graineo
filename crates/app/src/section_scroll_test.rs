@@ -44,9 +44,15 @@ enum Panel {
     LibraryLeft,
 }
 
-/// The model's key of section `title` of the library's left panel (it lies in no tray).
+/// The model's key of section `title` of the library's left panel (its own cards, `Section::local`).
 fn left_key(title: &str) -> String {
-    format!("panel/{}", crate::sections::registry::key_of(title))
+    let salt = match title {
+        "Bibliothek" => "library-library",
+        "Nach Datum" => "library-date",
+        "Ordner" => "library-folders",
+        _ => "library-collections",
+    };
+    format!("local/{salt}")
 }
 
 struct Run {

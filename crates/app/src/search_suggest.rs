@@ -73,15 +73,15 @@ pub fn field_text(id: &str) -> (&'static str, &'static str) {
     match id {
         "camera" => (crate::tr("Kamera"), crate::tr("Kamera-Modell")),
         "lens" => (crate::tr("Objektiv"), crate::tr("Objektiv-Modell")),
-        "aperture" => (crate::tr("Blende"), crate::tr("Blendenzahl, z. B. <=2.8")),
-        "focal" => (crate::tr("Brennweite"), crate::tr("Brennweite in mm, z. B. 20-35")),
-        "iso" => ("ISO", crate::tr("Empfindlichkeit, z. B. >=1600")),
-        "shutter" => (crate::tr("Belichtungszeit"), crate::tr("Belichtungszeit, z. B. <=1/60")),
-        "date" => (crate::tr("Datum"), crate::tr("Aufnahmedatum, z. B. >2020-05")),
+        "aperture" => (crate::tr("Blende"), crate::tr("Blendenzahl")),
+        "focal" => (crate::tr("Brennweite"), crate::tr("Brennweite in mm")),
+        "iso" => ("ISO", crate::tr("Empfindlichkeit")),
+        "shutter" => (crate::tr("Belichtungszeit"), crate::tr("Verschlusszeit")),
+        "date" => (crate::tr("Datum"), crate::tr("Aufnahmedatum")),
         "year" => (crate::tr("Jahr"), crate::tr("Aufnahmejahr")),
         "month" => (crate::tr("Monat"), crate::tr("Monat über alle Jahre, 1–12")),
         "day" => (crate::tr("Tag im Monat"), crate::tr("Tag im Monat, 1–31")),
-        "weekday" => (crate::tr("Wochentag"), crate::tr("Wochentag, z. B. sa oder 6")),
+        "weekday" => (crate::tr("Wochentag"), crate::tr("Tag der Woche")),
         "time" => (crate::tr("Tageszeit"), crate::tr("Morgen, tagsüber, Abend, Nacht oder Stunden")),
         "keyword" => (crate::tr("Stichwort"), crate::tr("Stichwort und alle darunter")),
         "person" => (crate::tr("Person"), crate::tr("Erkannte Person oder Personen-Stichwort")),
@@ -91,19 +91,19 @@ pub fn field_text(id: &str) -> (&'static str, &'static str) {
         "rating" => (crate::tr("Sterne"), crate::tr("Bewertung 0–5")),
         "label" => (crate::tr("Etikett"), crate::tr("Farbetikett")),
         "flag" => (crate::tr("Markierung"), crate::tr("markiert, abgelehnt oder ohne")),
-        "format" => (crate::tr("Format"), crate::tr("Dateiformat, z. B. X3F")),
+        "format" => (crate::tr("Format"), crate::tr("Dateiformat")),
         "name" => (crate::tr("Dateiname"), crate::tr("Teil des Dateinamens")),
-        "aesthetic" => (crate::tr("Ästhetik"), crate::tr("Rang 0–100, z. B. >=80")),
-        "aesthetic.personal" => (crate::tr("Ästhetik Persönlich"), crate::tr("Rang 0–100 nach Persönlich, z. B. >=75")),
-        "aesthetic.general" => (crate::tr("Ästhetik Allgemein"), crate::tr("Rang 0–100 nach Allgemein, z. B. >=75")),
-        "aesthetic.topiq" => (crate::tr("Ästhetik TOPIQ"), crate::tr("Rang 0–100 nach TOPIQ, z. B. >=75")),
-        "aesthetic.any" => (crate::tr("Ästhetik, mindestens einer"), crate::tr("höchster Rang der Bewerter, z. B. >=80")),
-        "aesthetic.all" => (crate::tr("Ästhetik, alle"), crate::tr("niedrigster Rang, alle Bewerter mit Werten, z. B. >=60")),
+        "aesthetic" => (crate::tr("Ästhetik"), crate::tr("Rang 0–100")),
+        "aesthetic.personal" => (crate::tr("Ästhetik Persönlich"), crate::tr("Rang 0–100 nach Persönlich")),
+        "aesthetic.general" => (crate::tr("Ästhetik Allgemein"), crate::tr("Rang 0–100 nach Allgemein")),
+        "aesthetic.topiq" => (crate::tr("Ästhetik TOPIQ"), crate::tr("Rang 0–100 nach TOPIQ")),
+        "aesthetic.any" => (crate::tr("Ästhetik, mindestens einer"), crate::tr("höchster Rang der Bewerter")),
+        "aesthetic.all" => (crate::tr("Ästhetik, alle"), crate::tr("niedrigster Rang, alle Bewerter mit Werten")),
         "ai" => (crate::tr("KI-Qualität"), crate::tr("gut, mittel oder Ausschuss")),
         "has" => (crate::tr("Hat"), crate::tr("hat Stichwörter oder Personen")),
         "no" => (crate::tr("Ohne"), crate::tr("ohne Stichwörter oder Personen")),
-        "edited" => (crate::tr("Geändert"), crate::tr("zuletzt geändert, z. B. <2d")),
-        "imported" => (crate::tr("Importiert"), crate::tr("aufgenommen in die Bibliothek, z. B. <1w")),
+        "edited" => (crate::tr("Geändert"), crate::tr("zuletzt geändert")),
+        "imported" => (crate::tr("Importiert"), crate::tr("aufgenommen in die Bibliothek")),
         _ => ("", ""),
     }
 }
@@ -506,7 +506,6 @@ pub(super) fn row(ui: &mut egui::Ui, s: &Suggestion, active: bool) -> egui::Resp
 pub fn field_table(ui: &mut egui::Ui) {
     ui.add_space(6.0);
     ui.label(egui::RichText::new(crate::tr("Felder")).font(lr::semibold(11.0)).color(crate::lr::gray(0xe0)));
-    ui.label(egui::RichText::new(crate::tr("Grundform (Kurzform) · Zweitnamen – Erklärung. Alle Namen werden verstanden; eingefügt und gespeichert wird die Grundform.")).size(10.5).color(lr::TEXT_DIM()));
     ui.add_space(2.0);
     egui::ScrollArea::vertical().id_salt("suche-felder").max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
         for d in &search_fields::FIELD_DEFS {
@@ -564,16 +563,6 @@ mod tests {
             }
             for d in &library::search_fields::FIELD_DEFS {
                 let explanation = field_text(d.id).1;
-                // "z. B. <=2.8", "e.g. sat or 6", "例: 土 または 6"
-                for marker in ["z. B. ", "e.g. ", "p. ex. ", "p. ej. ", "例: ", "例："] {
-                    if let Some(rest) = explanation.split(marker).nth(1) {
-                        let example = rest.split_whitespace().next().unwrap_or("").trim_end_matches(['）', ')']);
-                        let q = format!("{}:{example}", d.id);
-                        if !understood(&q) {
-                            bad.push(q);
-                        }
-                    }
-                }
                 // value lists ("picked, rejected or unflagged"); for the time of day the last item says "or hours"
                 if matches!(d.id, "flag" | "ai" | "time") {
                     let mut items = split(&explanation);

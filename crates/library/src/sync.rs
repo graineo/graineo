@@ -150,6 +150,8 @@ pub fn db_values(db: &Db, file: i64) -> R<Option<(i64, Values)>> {
             description: crate::text_fields::get(&db.conn, o.id, crate::meta_fields::FieldId::Description),
             creator: crate::text_fields::get(&db.conn, o.id, crate::meta_fields::FieldId::Creator),
             extra_texts: crate::text_fields::sidecar_extras(&db.conn, o.id),
+            label_text: None,
+            label_unmapped: false,
         },
     )))
 }
@@ -195,7 +197,7 @@ pub(crate) fn write_one(db: &Db, file: i64, path: &Path, format: &str, raw_besid
     if let (Some(k), Some(a)) = (w.copies_json.clone(), old) {
         w.copies_json = merge_copies(&k, a.copies_json.as_deref());
     }
-    sidecar::write(path, format, raw_beside, &w)?;
+    sidecar::write_library(path, format, raw_beside, &w)?;
     Ok(())
 }
 
@@ -272,12 +274,12 @@ pub fn reconcile_file_read(db: &Db, file: i64, path: &Path, format: &str, raw: b
             file_outdated = true;
             e.in_file.push("Bewertung");
         }
-    } else if (w.stars, w.flag, w.label) != (db_vals.stars, db_vals.flag, db_vals.label) {
+    } else if (w.stars, w.flag, w.label_over(db_vals.label)) != (db_vals.stars, db_vals.flag, db_vals.label) {
         let t_file = w.rating_time.or(mtime).unwrap_or(0);
         let t_db = db_vals.rating_time.unwrap_or(0);
         if t_file >= t_db {
             db.conn
-                .execute("UPDATE image SET stars=?2, flag=?3, label=?4, rating_time=?5 WHERE id=?1", params![orig, w.stars, w.flag, w.label, t_file])
+                .execute("UPDATE image SET stars=?2, flag=?3, label=?4, rating_time=?5 WHERE id=?1", params![orig, w.stars, w.flag, w.label_over(db_vals.label), t_file])
                 .map_err(f)?;
             e.from_file.push("Bewertung");
         } else {
@@ -350,21 +352,26 @@ pub fn reconcile_file_read(db: &Db, file: i64, path: &Path, format: &str, raw: b
     Ok(e)
 }
 
+/// A name for a new virtual copy of `file`: `wanted` if given and free, else the first free "Kopie N".
+pub(crate) fn free_copy_name(conn: &rusqlite::Connection, file: i64, wanted: Option<&str>) -> R<String> {
+    let names: Vec<String> = {
+        let mut st = conn.prepare("SELECT copy FROM image WHERE file=?1 AND copy IS NOT NULL").map_err(f)?;
+        let r = st.query_map([file], |r| r.get(0)).map_err(f)?.flatten().collect();
+        r
+    };
+    Ok(match wanted {
+        Some(n) if !n.trim().is_empty() && !names.iter().any(|x| x == n.trim()) => n.trim().to_string(),
+        _ => (1..).map(|i| format!("Kopie {i}")).find(|n| !names.contains(n)).unwrap_or_default(),
+    })
+}
+
 /// Create a virtual copy (values from the original, name "Kopie N" or as given). Returns: image ID.
 /// The copy belongs where its original belongs: the same import ("Zuletzt importiert") and the same collections
 /// (also the quick collection), so it is shown in the view it was made in and can be opened there.
 pub fn create_copy(db: &Db, image: i64, name: Option<&str>) -> R<i64> {
     let (file, stars, mark, et, run): (i64, i64, i64, i64, Option<i64>) =
         db.conn.query_row("SELECT file, stars, flag, label, run FROM image WHERE id=?1", [image], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map_err(f)?;
-    let names: Vec<String> = {
-        let mut st = db.conn.prepare("SELECT copy FROM image WHERE file=?1 AND copy IS NOT NULL").map_err(f)?;
-        let r = st.query_map([file], |r| r.get(0)).map_err(f)?.flatten().collect();
-        r
-    };
-    let name = match name {
-        Some(n) if !n.trim().is_empty() && !names.iter().any(|x| x == n.trim()) => n.trim().to_string(),
-        _ => (1..).map(|i| format!("Kopie {i}")).find(|n| !names.contains(n)).unwrap_or_default(),
-    };
+    let name = free_copy_name(&db.conn, file, name)?;
     let t = crate::now();
     crate::location::note_before_change(db, &[file]);
     db.conn

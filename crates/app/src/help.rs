@@ -51,6 +51,12 @@ const fn card(short: &'static str, text: &'static str, example: Option<Example>)
     Card { short, text, example, extra: None }
 }
 
+pub static ACTIVITY: Card = card(
+    "Zeigt laufende und abgeschlossene Aufgaben.",
+    "Hintergrundarbeit lässt sich pausieren; Import und Export laufen weiter.",
+    None,
+);
+
 // ── Merged photos (tool "Zusammenfügen") ──
 pub static HDR_FRAMES: Card = card(
     "Die Aufnahmen der Belichtungsreihe, nach Belichtung geordnet.",
@@ -220,7 +226,7 @@ static LIB_FOLDERS: Card = card(
 );
 static LIB_COLLECTIONS: Card = card(
     "Sammlungen und Sammlungssätze aus Lightroom.",
-    "Reihenfolge wie im importierten Katalog. Smart-Sammlungen (⚙) sind mit Namen übernommen; ihre Regeln wertet graineo noch nicht aus.",
+    "Reihenfolge wie im importierten Katalog. Smart-Sammlungen (⚙) kommen mit Namen und Regel; die Regel steht beim Öffnen in der Titelzeile, nicht übersetzbare Regeln sind dort vermerkt.",
     None,
 );
 static LIB_KEYWORDS: Card = card(
@@ -370,6 +376,13 @@ pub static DUPLICATES: Card = card(
 pub static VIEW_FOLDER: Card = card(
     "Der Ordner ist nur geöffnet, nicht in der Bibliothek. Die Fotos selbst verändert graineo nie.",
     "### Was gespeichert wird\n• **Entwickeln** – jede Änderung an den Reglern (auch virtuelle Kopien) wird als Begleitdatei NAME.xmp neben dem Foto gespeichert\n• **Bewerten und Metadaten** (Sterne, Markierung, Etikett, Stichwörter, Titel, Beschreibung, Urheber, Ort …) – ebenfalls immer in die Begleitdatei NAME.xmp, auch mit „Metadaten einfügen“\n\n### Was hier geht\n• Ansehen, Entwickeln, Exportieren\n• Filtern nach Sternen, Markierung und Etikett (Werte aus vorhandenen XMP)\n• Suchen nach Dateinamen\n\n### Erst nach dem Hinzufügen\nSpaltenfilter (Kamera, Objektiv, Datum …), Suche nach Inhalt, Stichwörtern und Orten, Sammlungen, Personen, Duplikate und Serien. Beim Hinzufügen übernimmt die Bibliothek Bewertungen und Entwicklungen aus den XMP.\n\n### Ordnerbaum\nLinks im Block „Offener Ordner“ zeigt ein Klick auf einen Ordner seine Fotos. Im Menü ⋯ am Ordner: „Unterordner einbeziehen“ (aus: nur die Fotos direkt darin) und **Ordner neu einlesen**; neu eingelesen wird leise auch, wenn du zu graineo zurückkehrst.\n\n### Verlassen\n**✕** am Ordner oder per Rechtsklick auf den Ordner. Solange er offen ist, ist die Bibliothek links gesperrt. **Zur Bibliothek hinzufügen …** öffnet den Import mit diesem Ordner.\n\n### Nur einige Fotos aufnehmen\nFotos auswählen (⌘- oder ⇧-Klick), dann **Auswahl zur Bibliothek hinzufügen …** im Kontextmenü oder unten im Block: nur diese Fotos kommen in die Bibliothek, der Rest des Ordners bleibt draußen, auch bei späteren Abgleichen und für neue Dateien darin. Weitere Fotos fügst du später genauso hinzu. Aufgenommene Fotos bleiben hier an ihrem Platz, tragen die Marke der Bibliothek und haben Bewertungen und Entwicklung aus der Bibliothek; **Nicht in der Bibliothek** zeigt nur den Rest.",
+    None,
+);
+
+/// Measuring the placement of a 24-patch color chart.
+pub static COLOR_CHART: Card = card(
+    "",
+    "Ziehe die vier Ecken des Rasters auf die äußeren Ecken der 24 Felder, „Dark Skin“ oben links. Gemessen wird die Mitte jedes Feldes.",
     None,
 );
 

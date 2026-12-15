@@ -248,7 +248,7 @@ impl App {
 
     /// Before the scroll area of the trays: the shortcut, and the pinned display above the scroll area when it is on
     /// and fits. `with_display`: the tray shows the display (Edit, Masks), `enabled`: its photo is the active one.
-    pub(crate) fn pinned_histogram(&mut self, ui: &mut egui::Ui, with_display: bool, enabled: bool) {
+    pub(crate) fn pinned_histogram(&mut self, ui: &mut egui::Ui, side: crate::panel_zones::Side, with_display: bool, enabled: bool) {
         if crate::shortcuts::pressed(ui.ctx(), SHORTCUT) {
             set_pinned(!pinned());
         }
@@ -257,7 +257,7 @@ impl App {
             return;
         }
         let Some(h) = pinned_height(ui.available_height(), display_height()) else { return };
-        let drag = crate::tray_pin::above_scroll(ui, |ui| ui.add_enabled_ui(enabled, |ui| self.histogram_head(ui, h)).inner);
+        let drag = crate::tray_pin::above_scroll(ui, side, |ui| ui.add_enabled_ui(enabled, |ui| self.histogram_head(ui, h, true)).inner);
         crate::tray_pin::note_drawn(ui.ctx(), BLOCK, Drawn(drag));
     }
 
@@ -267,7 +267,13 @@ impl App {
         if let Some(Drawn(drag)) = crate::tray_pin::take_drawn::<Drawn>(ui.ctx(), BLOCK) {
             return drag;
         }
-        self.histogram_head(ui, display_height())
+        self.histogram_head(ui, display_height(), true)
+    }
+
+    /// The display of the darkroom's print fach: the histogram of the print as shown (the rendering the centre shows),
+    /// without pin and auto row. A drag in it changes nothing (the print is made from a developed photo).
+    pub(crate) fn darkroom_histogram(&mut self, ui: &mut egui::Ui) {
+        let _ = self.histogram_head(ui, display_height(), false);
     }
 
     /// Compute the image of the selected display again from the photo as shown (kind or zoom changed, or none yet);
@@ -281,13 +287,13 @@ impl App {
     }
 
     /// Head row (kind, size, pin), display of `h` points and, in the Edit tray, the auto row (hist_block.rs).
-    fn histogram_head(&mut self, ui: &mut egui::Ui, h: f32) -> Option<(lr::HistRegion, f32)> {
+    fn histogram_head(&mut self, ui: &mut egui::Ui, h: f32, full: bool) -> Option<(lr::HistRegion, f32)> {
         self.current.as_ref()?;
         let mut hist_drag = None;
         // histogram, RGB parade, waveform or vectorscope – chosen in the head row, all the same height so nothing
         // jumps when switching
         let mut sel = self.dev_scope.min(3);
-        crate::hist_block::head_row(ui, &mut sel);
+        crate::hist_block::head_row_with(ui, &mut sel, full);
         ui.add_space(crate::hist_block::SPACE);
         let c = self.current.as_ref()?;
         let index = c.index;
@@ -379,7 +385,7 @@ impl App {
             self.paint_readout(ui, display, readout_at, readout_plot, probe.map(|p| p.0), sel == 1);
         }
         ui.add_space(crate::hist_block::SPACE);
-        if self.tool_rail_active() == crate::workspace::ToolTab::Edit {
+        if full && self.tool_rail_active() == crate::workspace::ToolTab::Edit {
             self.auto_row(ui);
         }
         ui.add_space(6.0);

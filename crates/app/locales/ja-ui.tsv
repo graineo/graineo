@@ -67,7 +67,6 @@ Bild	画像
 Importieren …	読み込み…
 Fehlende Fotos	見つからない写真
 Nicht verbunden	未接続
-Noch keine Ordner	フォルダはまだありません
 Ordner umbenennen …	フォルダ名を変更…
 Im Finder zeigen	Finderで表示
 Suche: Wörter, kamera:, objektiv:, blende:<=4 …	検索: 単語、camera:、lens:、aperture:<=4…
@@ -83,7 +82,6 @@ Filter aus	フィルターオフ
 Stichwortsatz mit 1 Stichwort sichern	キーワード1個をキーワードセットとして保存
 Stichwortsatz mit {a} Stichwörtern sichern	キーワード{a}個をキーワードセットとして保存
 Stichwort	キーワード
-Ein Satz setzt diese Stichwörter später mit einem Klick auf die ausgewählten Fotos.	セットを使うと、これらのキーワードを後からワンクリックで選択中の写真に付けられます。
 Sichern	保存
 Smart-Sammlung mit {a} sichern	スマートコレクションとして保存（{a}）
 Treffer	件一致
@@ -216,7 +214,6 @@ Tonkurven-Parameter je Farbmodus (S-Kurve: Skala, Start, Ende, Steilheit, Knickp
 Abgedeckte Sensorbereiche: liefern den Schwarzwert (Dunkelrauschen) je Schicht.	遮光されたセンサー領域: レイヤーごとの黒レベル（暗電流ノイズ）を求めるのに使います。
 Sensorbereich, der tatsächlich zum Bild gehört (links, oben, rechts, unten).	実際に画像に属するセンサー領域（左、上、右、下）。
 Liste bekannter Defektpixel aus der Werkskalibrierung (werden ersetzt).	工場キャリブレーションによる既知の欠陥ピクセルのリスト（置き換えられます）。
-Defekte Pixelgruppen (z. B. für das Kamera-JPEG).	欠陥ピクセルのグループ（例: カメラJPEG用）。
 Rauschmodell je ISO-Stufe: Parameter der Sigma-Rauschunterdrückung (Spalten = Stärken, Radien, Schwellen).	ISO段階ごとのノイズモデル: Sigmaのノイズ低減のパラメータ（列 = 強さ、半径、しきい値）。
 Modell des Farbrauschens: wie stark das Rauschen je Schicht von der Helligkeit abhängt.	カラーノイズのモデル: レイヤーごとのノイズが明るさにどれだけ依存するか。
 Stärke von Sigmas Farbrausch-Dämpfung (ColorDQ) je Schicht.	レイヤーごとのSigmaのカラーノイズ抑制（ColorDQ）の強さ。
@@ -232,11 +229,9 @@ Histogramm, das die Kamera für die Belichtungsanzeige berechnet hat.	カメラ�
 Aufnahmedaten, wie die Kamera sie für die Verarbeitung festhält.	カメラが処理用に保持している撮影データ。
 CAMF wird gelesen …	CAMFを読み込み中…
 {a} Einträge – Sigmas Kalibrier- und Aufnahmedaten in dieser Datei. Karten erscheinen als Heatmap.	{a}項目 – このファイル内のSigmaのキャリブレーションデータと撮影データ。マップはヒートマップで表示されます。
-Suchen (z. B. SpatialGain, WB, Noise) …	検索（例: SpatialGain、WB、Noise）…
 Links einen Eintrag wählen.	左で項目を選択してください。
 Ebene	レイヤー
 1 Foto exportieren	1枚を書き出し
-{a} exportieren	{a}を書き出し
 Exportieren	書き出し
 nachgerüstet	後付け
 Gut für	適した用途
@@ -246,7 +241,6 @@ Dunkelkammer	暗室
 Ein Foto, großes Bild	1枚の写真を大きく表示
 VERGLEICHEN	比較
 Vorher/Nachher oder Film A gegen Film B	補正前/補正後、またはフィルムAとフィルムBの比較
-FILMLOOKS	フィルムルック
 Gespeicherte Filmlooks als Bildraster	保存したフィルムルックを画像グリッドで表示
 Nur Bild: alle Leisten ausblenden · Tab	画像のみ: すべてのバーを隠す · Tab
 Miniaturen: Fotoleiste unten · F6	サムネール: 下部の写真バー · F6
@@ -295,7 +289,6 @@ Minuten	分
 Raster	グリッド
 Abzug	プリント
 SCHLIESSEN	閉じる
-EXPORTIEREN …	書き出し…
 EINPASSEN	全体表示
 Felder vergrößern · ⌘ + Mausrad oder Zusammenziehen	セルを拡大 · ⌘ + マウスホイールまたはピンチ
 GRÖSSE	サイズ
@@ -310,27 +303,11 @@ SPEICHERN …	保存…
 Farb-LUT	カラーLUT
 Filmrand	フィルムの縁
 Papierweiß	ペーパーホワイト
-Filmlook geladen.	フィルムルックを読み込みました。
 Ohne Film gibt es nichts zu speichern.	フィルムが選択されていないため、保存するものがありません。
 Gelöscht: {a}	削除しました: {a}
-Filmlook exportieren	フィルムルックを書き出し
-graineo-Filmlook	graineo フィルムルック
-Filmlook exportiert.	フィルムルックを書き出しました。
 Export fehlgeschlagen: {e}	書き出しに失敗しました: {e}
-Filmlook importieren	フィルムルックを読み込み
-Die Datei ist zu groß für einen Filmlook.	ファイルがフィルムルックとしては大きすぎます。
-Der Film dieses Filmlooks ist hier nicht vorhanden.	このフィルムルックのフィルムはここにはありません。
-Filmlook löschen?	フィルムルックを削除しますか?
-„{name}“ wird aus den Filmlooks gelöscht. Das lässt sich nicht rückgängig machen.	「{name}」をフィルムルックから削除します。この操作は取り消せません。
 Löschen	削除
 Filmlooks	フィルムルック
-Name des Filmlooks	フィルムルック名
-FILMLOOK SPEICHERN	フィルムルックを保存
-UMBENENNEN	名前を変更
-LÖSCHEN	削除
-IMPORTIEREN …	読み込み…
-ÜBERNEHMEN	適用
-ABBRECHEN	キャンセル
 Probestreifen	テストストリップ
 Film mit Papier wählen	ペーパー付きでフィルムを選択
 Helligkeit	明るさ
@@ -419,7 +396,7 @@ Wie weit sich die Lichthöfe ausbreiten.	ハレーションの広がり。
 Die ganze Bibliothek und feste Auswahlen.	ライブラリ全体と固定の選択。
 Die Ordner auf der Platte, genau wie sie sind.	ディスク上のフォルダをそのまま表示。
 Sammlungen und Sammlungssätze aus Lightroom.	Lightroomのコレクションとコレクションセット。
-Reihenfolge wie im importierten Katalog. Smart-Sammlungen (⚙) sind mit Namen übernommen; ihre Regeln wertet graineo noch nicht aus.	読み込んだカタログと同じ順序。スマートコレクション（⚙）は名前のみ取り込まれ、条件はgraineoではまだ評価されません。
+Reihenfolge wie im importierten Katalog. Smart-Sammlungen (⚙) kommen mit Namen und Regel; die Regel steht beim Öffnen in der Titelzeile, nicht übersetzbare Regeln sind dort vermerkt.	読み込んだカタログと同じ順序。スマートコレクション（⚙）は名前と条件を取り込みます。開くとタイトル行に条件が表示され、変換できない条件はそこに記されます。
 Sterne, Markierung und Farbetikett.	スター、フラグ、カラーラベル。
 Angaben zur Datei.	ファイル情報。
 Aufnahmedaten aus dem Lightroom-Katalog bzw. der Datei selbst. „Zustand“ sagt, ob die Datei gerade erreichbar ist.	Lightroomカタログまたはファイル自体の撮影データ。「状態」は、ファイルに現在アクセスできるかを示します。
@@ -676,11 +653,8 @@ Einstellungen kopiert – ⌘⇧V fügt sie ein	設定をコピーしました �
 ⌘/ Tastenkürzel	⌘/ キーボードショートカット
 Exportieren …	書き出し…
 Filter ändern nur die Schichtmischung, Tonungen nur das Color Grading – kombinierbar mit jedem Profil.	フィルターはレイヤーミックスだけ、調色はカラーグレーディングだけを変更します。どのプロファイルとも組み合わせられます。
-Noch keine – unten benennen und mit + speichern.	まだありません – 下で名前を付けて＋で保存。
 Rechtsklick: löschen	右クリック：削除
 Vorgabe löschen	プリセットを削除
-Neue Vorgabe …	新規プリセット…
-Aktuelle Einstellungen als Vorgabe speichern (↩)	現在の設定をプリセットとして保存（↩）
 Eigene Vorgabe	カスタムプリセット
 {n} Änderung(en) – ⌘Z / ⌘⇧Z	{n}件の変更 – ⌘Z / ⌘⇧Z
 {rejected} abgelehnte löschen …	除外した{rejected}枚を削除…
@@ -747,14 +721,12 @@ Perspektive senkrecht: stürzende Linien – negativ verbreitert oben (Blick nac
 Zurücksetzen	リセット
 Fertig	完了
 R oder ↩	R または ↩
-Die Sensor-Ansicht gibt es für RAW-Dateien (X3F, Bayer, X-Trans) – ein fertiges Bild hat kein Sensormosaik mehr.	センサー表示はRAWファイル（X3F、Bayer、X-Trans）用です – 仕上がった画像にはセンサーモザイクがありません。
 Entwickeltes Bild	現像済み画像
 Alle drei roh als R/G/B	3層すべてをR/G/Bとして生で表示
 Reserve bis Sättigung	飽和までの余裕
 Messfeld aufziehen	測定範囲をドラッグ
 M – Rechteck im Bild aufziehen; gemessen wird auf den Rohdaten in voller Auflösung	M – 画像上で長方形をドラッグ。測定は最大解像度のRAWデータで行います
 „Rauschen“ = Differenz waagerechter Nachbarn / √2 – unabhängig von Verläufen im Feld. Für saubere Werte eine gleichmäßige Fläche messen.	「ノイズ」＝水平方向の隣接差 / √2 – 領域内のグラデーションに依存しません。正確な値には均一な面を測定してください。
-Noch kein Messfeld – z. B. Himmel oder eine graue Fläche aufziehen.	測定範囲がまだありません – 例：空やグレーの面をドラッグ。
 Sigmas Werkskalibrierung in jeder Datei: Flat-Field-Karten, Farbmatrizen, Weißabgleich-Tabellen, Rauschmodelle, Defektpixel.	すべてのファイルに入っているSigmaの工場キャリブレーション：フラットフィールドマップ、カラーマトリクス、ホワイトバランステーブル、ノイズモデル、欠陥ピクセル。
 CAMF-Inspektor öffnen …	CAMFインスペクターを開く…
 Drei lineare 16-Bit-Graustufen-TIFFs (unten, Mitte, oben) in voller Auflösung – für eigene Mischungen, Analysen oder Astro-Stacking.	16ビットのリニアグレースケールTIFF 3枚（下・中・上）を最大解像度で – 独自のミックス、解析、天体スタックに。
@@ -781,7 +753,6 @@ Papierrand und Filmrand aus der Dunkelkammer kommen mit in die Datei; das Papier
 Beste Qualität (empfohlen)	最高画質（推奨）
 Volle Foveon-Verarbeitung wie in der Vorschau – ≈ 1–3 s pro Foto.	プレビューと同じFoveonのフル処理 – 1枚あたり約1～3秒。
 Eigene, schnellere Rauschunterdrückung – minimal anders, ≈ 1 s pro Foto.	graineo独自の高速ノイズ低減 – 結果はわずかに異なります。1枚あたり約1秒。
-Speichern in	保存先
 – noch kein Ordner –	– フォルダ未選択 –
 Welche Fotos?	対象の画像
 Dieses Foto	この画像
@@ -809,11 +780,8 @@ Lokaler Weißwert	ローカル白レベル
 Ältere lokale Helligkeit	旧ローカル明るさ
 Verknüpfung der Teilmasken	サブマスクの結合
 Weitere nicht unterstützte Maskendaten	その他の未対応マスクデータ
-BIBLIOTHEK	ライブラリ
 Bibliothek: Fotos finden und auswählen · G	ライブラリ：写真を探して選択 · G
-ENTWICKELN	現像
 Entwickeln: das Foto digital entwickeln · D	現像：写真をデジタルで現像 · D
-DUNKELKAMMER	暗室
 Dunkelkammer: Film entwickeln und auf Papier abziehen · ⇧D	暗室：フィルムを現像してペーパーにプリント · ⇧D
 Ordner konnten nicht gemerkt werden: {e}	フォルダを記憶できませんでした：{e}
 Aufnehmen hat nicht geklappt:\n{e}\n\nDie Fotos auf der Platte sind unverändert. Du kannst es später noch einmal versuchen.	追加に失敗しました：\n{e}\n\nディスク上の写真は変更されていません。後でもう一度お試しください。
@@ -826,9 +794,7 @@ Ausgeblendete wieder zeigen	非表示を再表示
 wird aufgenommen …	追加中…
 Ordner ansehen	フォルダを開く
 {n} von {N} Gruppen kopieren	{N}グループ中{n}グループをコピー
-Diese Gruppen überträgt „Einfügen“ (⇧⌘V) auf andere Fotos.	「ペースト」（⇧⌘V）でこれらのグループを他の画像に適用します。
 Der vollständige Profilverweis wird mitkopiert.	プロファイルの参照情報全体も一緒にコピーされます。
-⌥⇧⌘C kopiert alles ohne diesen Dialog.	⌥⇧⌘Cでは、このダイアログを表示せずにすべてコピーします。
 antwortet nicht	応答なし
 wird ermittelt …	算出中…
 Wird nur gelesen.	読み取り専用。
@@ -955,11 +921,9 @@ JPEG wird aktualisiert …	JPEGを更新中…
 JPEG nicht aktualisiert: {m}	JPEGを更新できませんでした：{m}
 Bearbeiten · E	編集 · E
 Masken: lokale Korrekturen	マスク：ローカル補正
-Vorgaben & Verlauf	プリセットと履歴
 Info: Metadaten, Stichwörter, Bewertung · I	情報：メタデータ、キーワード、評価 · I
 BEARBEITEN	編集
 MASKEN	マスク
-VORGABEN & VERLAUF	プリセットと履歴
 S/W	白黒
 Neue virtuelle Kopie	新規仮想コピー
 Eine virtuelle Kopie hat eigene Einstellungen (zum Beispiel einen anderen Film), die Datei bleibt dieselbe. Löschen: Kopie wählen, dann Entf.	仮想コピーは独自の設定（例：別のフィルム）を持ち、ファイルは同じままです。削除：コピーを選択して Delete。
@@ -1044,7 +1008,6 @@ Dunkelkammer ein/aus (dort: F6 Miniaturleiste, Tab nur Bild, Esc zurück)	暗室
 Dunkelkammer: nächste Körnungs-Lupenstufe	暗室：粒子ルーペの次の段階
 Dunkelkammer: nächste Körnungs-Lupenstufe (US-Tastatur)	暗室：粒子ルーペの次の段階（USキーボード）
 Dunkelkammer: vorherige Körnungs-Lupenstufe	暗室：粒子ルーペの前の段階
-obere Leiste ein/aus	上部パネルの表示/非表示
 Filmstreifen ein/aus	フィルムストリップの表示/非表示
 linke Leiste ein/aus	左パネルの表示/非表示
 rechte Leiste ein/aus	右パネルの表示/非表示
@@ -1077,7 +1040,6 @@ Histogramm ziehen	ヒストグラムをドラッグ
 Tiefen / Belichtung / Lichter verstellen	シャドウ / 露光量 / ハイライトを調整
 Leertaste	スペース
 {a} Tastenkürzel	{a}件のキーボードショートカット
-Einzelne Buchstaben wirken, solange kein Eingabefeld den Fokus hat. Die Liste entsteht aus derselben Tabelle wie das Menü.	文字キーは、入力欄にフォーカスがない間だけ動作します。一覧はメニューと同じ表から作られます。
 Bewertung nicht gespeichert: {e}	評価を保存できませんでした：{e}
 Begleitdatei nicht geschrieben: {e}	サイドカーファイルを書き込めませんでした：{e}
 Farbetikett: Klick wechselt zur nächsten Farbe	カラーラベル：クリックで次の色へ
@@ -1120,7 +1082,6 @@ Film → Papier → Abzug	フィルム → ペーパー → プリント
 Probe · Lichtpunkte	テスト · 光点
 Rand & Rahmen	余白とフレーム
 Papierrand	ペーパーの余白
-Aktuelle Einstellungen speichern	現在の設定を保存
 Stärke der aktiven Wiedergabe	有効なレンダリングの強さ
 Vorgaben	プリセット
 Eigene	カスタム
@@ -1693,7 +1654,6 @@ Form [{a}] · {b} Werte · Typ {c} · min {d} · max {e} · Mittel {f}	形状 [{
 Zeile {y}, Spalte {x}: {a}	行 {y}、列 {x}: {a}
 … {a} weitere Werte	… ほか{a}個の値
 EIGEN	カスタム
-VORGABE LÖSCHEN	プリセットを削除
 Prozess {a}	プロセス {a}
     Quelle: {a}	    出典: {a}
 Spektrale Empfindlichkeit: {a}	分光感度: {a}
@@ -1705,7 +1665,6 @@ Ausschnitt {mm} mm{suffix}	切り抜き {mm} mm{suffix}
 Gespeichert: {name}	保存しました: {name}
 Lesen fehlgeschlagen: {e}	読み込みに失敗しました: {e}
 Importiert: {a}	読み込みました: {a}
-VORSCHAUEN {a}/{b}	プレビュー {a}/{b}
 , {a} verschoben	、{a}件を移動
  · Sammlung „{n}“ ({m})	 · コレクション「{n}」({m})
 {program} · Korrektur {a} EV	{program} · 補正 {a} EV
@@ -2361,7 +2320,6 @@ Foto nicht in der Bibliothek	写真がライブラリにありません
 Die Vorschau dieses Fotos ist nicht lesbar	この写真のプレビューを読み込めません
 Bildvektor für dieses Foto wird berechnet …	この写真の画像ベクトルを計算中…
 Clipping-Warnung	クリッピング警告
-Bibliothek war gerade belegt – der Vorgang wurde abgebrochen, der automatische Abgleich läuft später erneut	ライブラリが使用中だったため処理を中止しました。自動同期は後で再実行されます
 Nachher	補正後
 Vorher | Nachher	補正前 | 補正後
 Kamera-JPEG	カメラJPEG
@@ -2457,7 +2415,6 @@ Fr	金
 Sa	土
 Nach Datum	日付順
 Ohne Datum	日付なし
-Noch keine Fotos	写真はまだありません
  · {a} Gesichter von {p} Personen	 · {p}人の顔{a}件
 Alle sehr wahrscheinlichen bestätigen	可能性が非常に高いものをすべて確定
 Benennen …	名前を付ける…
@@ -2564,7 +2521,6 @@ Um Stunden verschieben	時間単位でずらす
 Ursprüngliche Zeit	元の時刻
 Volle Auflösung.	フル解像度。
 Wiederherstellen	元に戻す
-z. B. für eine andere Zeitzone	例：別のタイムゾーン用
 Zeit nicht lesbar	時刻を読み取れません
 Format	フォーマット
 HDR	HDR
@@ -2904,12 +2860,10 @@ Neu erzeugen …	再生成…
 Vorschauen dienen nur der Anzeige, nie dem Export.	プレビューは表示専用で、書き出しには使われません。
 Vorschauen neu erzeugen	プレビューを再生成
 Volle Auflösung	フル解像度
-{a} übersprungen: Original nicht erreichbar	{a} 件をスキップ：オリジナルにアクセスできません
 {a}: Original nicht erreichbar – Löschen geht erst, wenn der Speicherort verbunden ist	{a}：オリジナルにアクセスできません。保存場所が接続されるまで削除できません
 Änderungen an {n} Fotos warten auf Speicherort	{n} 枚の写真の変更が保存場所の接続待ち
 Änderungen an 1 Foto warten auf Speicherort	1 枚の写真の変更が保存場所の接続待ち
 Begleitdatei	サイドカー
-Dunkelkammer: Original nicht erreichbar	暗室：オリジナルにアクセスできません
 Dunkelkammer: Original nicht erreichbar – geht wieder, sobald der Speicherort verbunden ist	暗室：オリジナルにアクセスできません。保存場所が接続されると再び使えます
 Eingefügt; {a} übersprungen: Original nicht erreichbar	ペーストしました。{a} 件をスキップ：オリジナルにアクセスできません
 Original nicht erreichbar	オリジナルにアクセスできません
@@ -3135,7 +3089,6 @@ Standardentwicklung ↔ Aktuell (linke Seite wählbar)	標準現像 ↔ 現在�
 Standardentwicklung | Aktuell nebeneinander	標準現像 | 現在を並べて表示
 Esc beendet den Vergleich (Y)	Esc で比較を終了 (Y)
 Vorher · Esc beendet ({k})	補正前 · Esc で終了 ({k})
-Klick auf ein Feld übernimmt den Look · Esc beendet	枠をクリックでそのルックを適用 · Escで終了
 Höchstens drei Looks im Vergleich – erst einen herausnehmen	比較できるルックは最大3つです。先に1つ外してください
 Looks vergleichen	ルックを比較
 Looks zum Vergleichen anklicken (bis zu drei) · Esc beendet	比較するルックをクリック（最大3つ） · Escで終了
@@ -3217,7 +3170,6 @@ Export fertig · {a}	書き出し完了 · {a}
 Export fehlgeschlagen	書き出しに失敗しました
 Export: {a} von {b} fehlgeschlagen	書き出し: {b} 件中 {a} 件が失敗
 {c} (und {n} weitere)	{c}（ほか {n} 件）
-Ziel: {d}	保存先: {d}
 Die Berechnung hat zu lange gedauert. graineo zeigt die eigene Entwicklung; beim nächsten Öffnen wird es erneut versucht.	計算に時間がかかりすぎたため、graineo 独自の現像を表示しています。次回開いたときに再試行します。
 Beschädigt · {a} % gerettet	破損 · {a} % 復元
 beschädigt – {a} % gerettet	破損 – {a} % 復元
@@ -3633,12 +3585,10 @@ PAPIERE	ペーパー
 Farbe und Filter	色とフィルター
 ALLE PAPIERE ZEIGEN	すべてのペーパーを表示
 Vergleichen: ohne Film oder Film A gegen Film B	比較: フィルムなし、またはフィルム A 対フィルム B
-Verwalten …	管理…
-Als Filmlook speichern	フィルムルックとして保存
 Fertige Kombinationen aus Film, Papier und Abzug.	フィルム、ペーパー、プリントの完成済みの組み合わせ。
 Ein Klick auf die Zeile über dem Bild öffnet die Filmlooks; ein Klick auf einen Look wendet ihn an, die Leiste bleibt offen. „Speichern“ legt die aktuelle Kombination als neuen Look an, „Verwalten …“ benennt um, löscht oder tauscht Dateien aus.	画像上の行をクリックするとフィルムルックが開きます。ルックをクリックすると適用され、バーは開いたままです。「保存」で現在の組み合わせを新しいルックとして作成し、「管理…」で名前変更、削除、ファイルの入れ替えができます。
 Dein Foto wird wie ein Film entwickelt und auf Papier abgezogen:\n• **Links, Negativ** – Filmliste oder Regler\n• **Rechts, Abzug** – Papier, Helligkeit und Probestreifen, Abwedeln, Rand\n\nÜber dem Bild wählst du einen fertigen Filmlook. Unter dem Bild liegen Vergleichen, Zonen und Zoom.	写真をフィルムのように現像し、ペーパーにプリントします。\n• **左、ネガ** – フィルムリストまたはスライダー\n• **右、プリント** – ペーパー、明るさとテストストリップ、覆い焼き、縁\n\n画像の上で完成済みのフィルムルックを選べます。画像の下には比較、ゾーン、ズームがあります。
-Dunkelkammer ein/aus (dort: Tab nur Bild, Esc zurück)	暗室のオン/オフ（暗室内: Tab で画像のみ、Esc で戻る）
+Dunkelkammer ein/aus (dort: Tab nur Bild)	暗室のオン/オフ（暗室内: Tab で画像のみ）
 geändert	変更済み
 Änderung als neuen Filmlook speichern	変更を新しいフィルムルックとして保存
 {name} Kopie	{name} のコピー
@@ -3702,18 +3652,14 @@ Schon in der Schnellsammlung	すでにクイックコレクションにありま
 {a} zur Schnellsammlung hinzugefügt	{a} をクイックコレクションに追加しました
 „{a}“ aus der Bibliothek entfernen?	「{a}」をライブラリから削除しますか?
 Die Dateien auf dem Datenträger bleiben unverändert. Aus der Bibliothek verschwinden, mit allen Unterordnern:	ディスク上のファイルは変更されません。サブフォルダも含め、次の項目がライブラリから削除されます:
-⌘Z holt alles zurück. Später wieder aufnehmen: Importieren … → An Ort und Stelle.	⌘Z ですべて元に戻せます。後で追加し直すには「読み込み… → その場所で」を使います。
-Der Abgleich nimmt den Ordner nicht wieder auf. ⌘Z holt alles zurück; Importieren … → An Ort und Stelle nimmt ihn später wieder auf.	同期でこのフォルダが再び追加されることはありません。⌘Z ですべて元に戻せます。後で追加し直すには「読み込み… → その場所で」を使います。
 „{a}“ aus der Bibliothek entfernt	「{a}」をライブラリから削除しました
 {a} aus der Bibliothek entfernen?	{a} をライブラリから削除しますか?
 Die Dateien bleiben unverändert und kommen nicht in den Papierkorb. Aus der Bibliothek verschwinden:	ファイルは変更されず、ゴミ箱にも入りません。次の項目がライブラリから削除されます:
-Der Abgleich nimmt die Fotos nicht wieder auf. ⌘Z holt alles zurück.	同期でこれらの写真が再び追加されることはありません。⌘Z ですべて元に戻せます。
 Sammlungssatz erstellen	コレクションセットを作成
 Smart-Sammlung erstellen	スマートコレクションを作成
 Sammlung erstellen	コレクションを作成
 Keiner (oberste Ebene)	なし（最上位）
 Im Sammlungssatz	コレクションセット内
-Regel (Suche, z. B. kamera:dp2 sterne>=3)	ルール（検索、例: kamera:dp2 sterne>=3）
 Ausgewählte Fotos aufnehmen ({a})	選択した写真を含める（{a}）
 Erstellen	作成
 „{a}“ erstellt	「{a}」を作成しました
@@ -3726,7 +3672,6 @@ Die Sammlung wird gelöscht. Die Fotos bleiben in der Bibliothek, ihre Dateien u
 „{a}“ löschen?	「{a}」を削除しますか?
 Die Person wird gelöscht; ihre Gesichter bleiben, aber ohne Namen. Die Fotos bleiben in der Bibliothek.	人物が削除されます。顔は残りますが、名前は外れます。写真はライブラリに残ります。
 Das Stichwort und alle darunter werden gelöscht und von den Fotos genommen. Die Fotos bleiben in der Bibliothek.	キーワードとその下位がすべて削除され、写真から外されます。写真はライブラリに残ります。
-⌘Z holt alles zurück.	⌘Z ですべて元に戻せます。
 „{a}“ gelöscht	「{a}」を削除しました
 „{a}“ verschieben	「{a}」を移動
 Unter das Stichwort (filtern)	キーワードの下へ（絞り込み）
@@ -3793,7 +3738,6 @@ in der Bibliothek	ライブラリ内
 In die Bibliothek aufnehmen	ライブラリに追加
 Dieser Ordner ist noch nicht in der Bibliothek · {a}	このフォルダはまだライブラリにありません · {a}
 NICHT IN DER BIBLIOTHEK	ライブラリにありません
-Alles, was in deinen Stammordnern liegt, ist in der Bibliothek.	ルートフォルダ内のものはすべてライブラリに入っています。
 {a} mit {b} ({c}) liegen in deinen Stammordnern, sind aber nicht in der Bibliothek.	ルートフォルダ内の {a}（{b}、{c}）は、まだライブラリに入っていません。
 Aufnehmen legt nur Bibliothekseinträge an. Die Fotos auf der Platte bleiben unverändert. Doppelklick auf eine Zeile zeigt den Ordner.	追加しても、作られるのはライブラリの項目だけです。ディスク上の写真は変更されません。行をダブルクリックするとフォルダを表示します。
 In die Bibliothek aufgenommen: {a}	ライブラリに追加しました: {a}
@@ -3868,7 +3812,6 @@ Womit verglichen wird	比較対象
 Felder vergrößern (⌘ + Mausrad oder Zusammenziehen)	フィールドを拡大（⌘ + ホイールまたはピンチ）
 Filmlooks schließen	フィルムルックを閉じる
 Filmlooks: fertige Kombinationen aus Film, Papier und Abzug	フィルムルック：フィルム、ペーパー、プリントの組み合わせ
-Als neuen Filmlook speichern	新しいフィルムルックとして保存
 Looks vergleichen (⌘-Klick auf Kacheln)	ルックを比較（タイルを⌘クリック）
 bis {a}	{a} まで
 über {a}	{a} 超
@@ -3895,9 +3838,6 @@ Nur abgelehnte	除外のみ
 Suchen, auch nach Feldern wie iso:200	検索（iso:200 などのフィールドも可）
 Eigene Einstellungen, dieselbe Datei	独自の設定、同じファイル
 Info: Metadaten, Stichwörter, Bewertung	情報：メタデータ、キーワード、評価
-Bibliothek: Fotos finden und auswählen	ライブラリ：写真を探して選ぶ
-Entwickeln: das Foto digital entwickeln	現像：写真をデジタル現像
-Dunkelkammer: Film entwickeln und auf Papier abziehen	暗室：フィルムを現像してペーパーにプリント
 Neue virtuelle Kopie, um einen anderen Film auszuprobieren	別のフィルムを試すための新しい仮想コピー
 Nur Bild: alle Leisten ausblenden	画像のみ：すべてのパネルを隠す
 Heiß	ホット
@@ -4007,10 +3947,8 @@ Kein Foto nutzt dieses Profil zugewiesen. Es ist im Papierkorb wiederherstellbar
 „{a}“ liegt im Papierkorb	「{a}」はゴミ箱にあります
 kein gültiger Profilname	プロファイル名が正しくありません
 Suchen …	検索…
-Noch keine eigenen Profile. „Objektiv hinzufügen …“ vermisst das erste.	カスタムプロファイルはまだありません。「レンズを追加…」で最初のものを測定します。
 Objektive der Bibliothek	ライブラリのレンズ
 Die Bibliothek enthält keine Fotos mit Kameradaten.	ライブラリにカメラデータのある写真がありません。
-Wähle links ein Profil oder ein Objektiv.	左でプロファイルまたはレンズを選んでください。
 Profil für Fotos dieses Objektivs	このレンズの写真のプロファイル
 Als Vorgabe setzen	既定に設定
 Vorgabe gespeichert. Gilt für alle Fotos dieses Objektivs ohne eigene Zuweisung.	既定を保存しました。個別の割り当てがないこのレンズの全写真に適用されます。
@@ -4127,7 +4065,6 @@ Offene Vorschläge dieser Person prüfen	この人の未処理の候補を確認
 Defekt	欠陥
 Hineinzoomen	拡大
 Neutrale Ansicht – {a}, ohne Look	ニュートラル表示 – {a}、ルックなし
-Nur zum Vergleichen – ändert die Entwicklung nicht.	比較専用です。現像には影響しません。
 Standard (RCD)	標準（RCD）
 Standard (Markesteijn 3)	標準（Markesteijn 3）
 Demosaik-Verfahren	デモザイク方式
@@ -4305,7 +4242,6 @@ Ordner zur Bibliothek hinzufügen	フォルダをライブラリに追加
 Es läuft schon eine Aufgabe der Bibliothek. Bitte danach den Ordner noch einmal hinzufügen.	ライブラリの処理がすでに実行中です。終了後にもう一度フォルダを追加してください。
 In {n} Fotos eingefügt (⌘Z nimmt es zurück)	{n} 枚にペーストしました（⌘Z で取り消し）
 Übertragen …	転送…
-Zum Übertragen weitere Fotos auswählen (Haupt-Foto + Auswahl)	転送先の写真をさらに選択してください（メイン写真 + 選択）
 Einstellungen von {a} auf {n} Fotos übertragen (⌘Z nimmt es zurück)	{a} の設定を {n} 枚に転送しました（⌘Z で取り消し）
 {t}; {k} übersprungen (Original nicht erreichbar oder nicht entwickelbar)	{t}。{k} 枚をスキップ（元ファイルにアクセスできないか、現像できません）
 Einstellungen von {a} übertragen	{a} の設定を転送
@@ -4493,17 +4429,11 @@ Foveon-Basis rechnen	Foveonベース計算
 Manuell: zieht	手動：
 Kamera-Modell	カメラ機種
 Objektiv-Modell	レンズモデル
-Blendenzahl, z. B. <=2.8	F値（例: <=2.8）
-Brennweite in mm, z. B. 20-35	焦点距離（mm、例: 20-35）
-Empfindlichkeit, z. B. >=1600	感度（例: >=1600）
 Belichtungszeit	シャッター速度
-Belichtungszeit, z. B. <=1/60	シャッター速度（例: <=1/60）
-Aufnahmedatum, z. B. >2020-05	撮影日（例: >2020-05）
 Aufnahmejahr	撮影年
 Monat über alle Jahre, 1–12	月（全年共通、1–12）
 Tag im Monat, 1–31	日にち（1–31）
 Wochentag	曜日
-Wochentag, z. B. sa oder 6	曜日（例: 土 または 6）
 Tageszeit	時間帯
 Morgen, tagsüber, Abend, Nacht oder Stunden	朝・昼・夕方・夜 または時刻
 Stichwort und alle darunter	キーワードとその下位すべて
@@ -4514,7 +4444,6 @@ Teil des Ordnerpfads	フォルダパスの一部
 Bewertung 0–5	評価 0–5
 Farbetikett	カラーラベル
 markiert, abgelehnt oder ohne	フラグ付き・除外・なし
-Dateiformat, z. B. X3F	ファイル形式（例: X3F）
 Teil des Dateinamens	ファイル名の一部
 gut, mittel oder Ausschuss	良・中・除外
 Hat	あり
@@ -4522,8 +4451,6 @@ hat Stichwörter oder Personen	キーワードまたは人物あり
 Ohne	なし
 ohne Stichwörter oder Personen	キーワードまたは人物なし
 Geändert	編集日
-zuletzt geändert, z. B. <2d	最終編集（例: <2d）
-aufgenommen in die Bibliothek, z. B. <1w	ライブラリへの追加（例: <1w）
 Felder	フィールド
 Grundform (Kurzform) · Zweitnamen – Erklärung. Alle Namen werden verstanden; eingefügt und gespeichert wird die Grundform.	基本形（短縮形）・別名 – 説明。どの名前も使えます。挿入・保存されるのは基本形です。
 Wochenende	週末
@@ -4556,8 +4483,6 @@ Freie Wörter suchen in Dateiname, Ordner, Stichwörtern, Personen, KI-Beschreib
 Tag (11–17 Uhr)	日中（11–17 時）
 Hoch	縦
 Quer	横
-Loslassen: Fotos und Ordner kommen in die Liste	ドロップすると写真とフォルダがリストに追加されます
-Fotos oder Ordner hierher ziehen oder über die Knöpfe oben hinzufügen	写真やフォルダをここにドラッグするか、上のボタンで追加します
 ⇧-Ziehen	⇧-ドラッグ
 Aufziehrahmen von überall (auch auf einem Foto): Fotos zur Auswahl hinzufügen	どこからでも選択枠（写真の上からも）：写真を選択に追加
 Belichtungskorrektur	露出補正
@@ -4628,7 +4553,6 @@ Look oder Film-Rezept für die importierten RAWs	読み込んだRAWに使うル�
 auch für JPEG und HEIC	JPEGとHEICにも
 Kein Etikett	ラベルなし
 Copyright	著作権
-z. B. © 2026 Name	例：© 2026 名前
 Hinzugefügt wird	追加されるもの
 nicht verfügbar	利用不可
 Keine neuen Looks	新しいルックはありません
@@ -4639,8 +4563,6 @@ Wird hinzugefügt …	追加中…
 Looks ansehen	ルックを表示
 {a} hinzugefügt	{a}を追加しました
 Inhalt von „{a}“ · {b}	「{a}」の内容 · {b}
-Klicke auf einen Ordner, um seine Fotos zu sehen.	フォルダをクリックすると写真が表示されます。
-Keine Ordner mit Fotos.	写真のあるフォルダはありません。
 schon in der Bibliothek	ライブラリに既存
 liegt in einem Ordner der Bibliothek	ライブラリのフォルダ内にあります
 als neuer Stammordner:	新しいルートフォルダとして：
@@ -4775,7 +4697,6 @@ Rauschminderung (Grafikkarte)	ノイズ低減（グラフィックスカード�
 Rauschminderung (Prozessor)	ノイズ低減（プロセッサ）
 Vorschau erzeugen	プレビューを作成中
 Ordner verschieben · {a} von {b}	フォルダを移動中 · {a}/{b}
-Doppelklick auf eine Zeile zeigt den Ordner.	行をダブルクリックするとフォルダを表示します。
 seit {n} s	{n} 秒前から
 Film berechnen	フィルム計算中
 Bild entwickeln	画像現像中
@@ -4894,7 +4815,6 @@ Bibliothek wiederherstellen	ライブラリを復元
 Nicht wiederhergestellt, die Bibliothek ist unverändert: {e}	復元されませんでした。ライブラリは変更されていません: {e}
 {n} Fotos aus {a} wiederhergestellt; die bisherige Bibliothek liegt als {b}	{a} から {n}枚の写真を復元しました。以前のライブラリは {b} として残っています
 {n} Fotos aus {a} wiederhergestellt	{a} から {n}枚の写真を復元しました
-Bibliothek neu aufgebaut – graineo setzt sie beim nächsten Start ein (die alte bleibt daneben erhalten). Jetzt neu starten.	ライブラリを再構築しました – 次回起動時に graineo が使用を開始します（古いものは隣に残ります）。今すぐ再起動してください。
 Neuaufbau nicht verwendbar: {e}	再構築を使用できません: {e}
 interner Fehler beim Speichern	保存中の内部エラー
 Nicht gespeichert: Schreiber beendet	保存できませんでした: 書き込み処理が終了しています
@@ -4914,7 +4834,6 @@ Ein anderes graineo-Fenster installiert gerade ein Update.	別の graineo ウイ
 graineo wurde unerwartet beendet	graineo が予期せず終了しました
 Fehler melden	問題を報告
 Beim letzten Mal ist graineo abgestürzt. Hilf mit, den Fehler zu finden: Beschreibe kurz, was du gerade gemacht hast, und sende den Bericht über GitHub.	前回 graineo がクラッシュしました。原因の特定にご協力ください。何をしていたかを簡単に書いて、GitHub から報告を送ってください。
-Beschreibe auf GitHub kurz, was passiert ist. Der Bericht unten wird dort eingefügt.	何が起きたかを GitHub で簡単に書いてください。下の報告がそこに挿入されます。
 Ohne Pfade, Dateinamen, Personennamen und Stichwörter. graineo sendet nichts selbst – du siehst den Bericht vorher im Browser und sendest ihn mit deinem GitHub-Konto.	パス、ファイル名、人物名、キーワードは含まれません。graineo が自動で送信することはありません。まずブラウザで報告を確認し、ご自身の GitHub アカウントで送信します。
 Bericht wird erstellt …	報告を作成中…
 Protokollzeilen anhängen	ログの行を添付
@@ -5025,10 +4944,8 @@ Tabellen werden umgestellt …	テーブルを変換しています…
 Prüfung …	検証しています…
 Das dauert beim ersten Start etwa eine halbe Minute. Deine Fotos werden nicht verändert; eine Sicherung bleibt erhalten.	初回起動には約30秒かかります。写真は変更されず、バックアップが残ります。
 Die Bibliothek konnte nicht umgestellt werden	ライブラリを変換できませんでした
-Es wurde nichts verändert, deine Fotos und die Bibliothek sind unversehrt. Eine Sicherung der Bibliothek liegt hier:	何も変更されていません。写真とライブラリは無事です。ライブラリのバックアップはここにあります:
 Meldung: {e}	メッセージ: {e}
 graineo beenden	graineo を終了
-Es wurde nichts verändert, deine Fotos und die Bibliothek sind unversehrt.	何も変更されていません。写真とライブラリは無事です。
 Relativ	相対
 Gleichsetzen	同じ値に
 Einstellungen übertragen: {k} von {n}	設定を適用中：{n} 枚中 {k} 枚
@@ -5055,7 +4972,6 @@ gleichgesetzt (gleicher Wert)	同じ値
 Auf {n} Fotos anwenden?	{n} 枚の写真に適用しますか？
 Geändert am aktiven Foto: {a}	アクティブな写真で変更：{a}
 Wird {how} auf {n} weitere Fotos übertragen.	{n} 枚のほかの写真に {how} で適用します。
-Läuft im Hintergrund mit Fortschritt und lässt sich abbrechen; ⌘Z nimmt alles in einem Schritt zurück. Die Vorschauen folgen nach und nach.	進行状況を表示しながらバックグラウンドで実行し、中止もできます。⌘Z ですべてを一度に元に戻せます。プレビューは順に更新されます。
 Alles	すべて
 Aufnahmedaten	撮影データ
 Keine Metadaten: nur Bild und Farbprofil	メタデータなし：画像とカラープロファイルのみ
@@ -5069,7 +4985,6 @@ Wähle zuerst, wohin die Fotos kommen.	まず写真の保存先を選んでく�
 Neuer Ordner in der Bibliothek:	ライブラリの新しいフォルダ:
 {a} kopieren	{a}をコピー
 {a} verschieben	{a}を移動
-Karte oder Kamera	カードまたはカメラ
 {a} verschoben und geprüft ({b}, {c})	{a}を移動して検証しました（{b}、{c}）
 Bewertungen als Begleitdatei (XMP) neben die Fotos schreiben	評価をサイドカーファイル（XMP）として写真の横に書き込む
 Zur Bibliothek hinzufügen …	ライブラリに追加…
@@ -5083,10 +4998,7 @@ Der Katalog wird nur gelesen.	カタログは読み取るだけです。
 Ordner nur ansehen	フォルダを見るだけ
 Fotos durchblättern, ohne Import.	読み込まずに写真を見る。
 Verändert nichts.	何も変更しません。
-Ordner und Fotos kannst du auch hierher ziehen.	フォルダや写真をここにドラッグすることもできます。
-Du nutzt Apple Fotos? Bibliothek verbinden …	Apple 写真をお使いですか？ライブラリを接続…
 Öffnet Einstellungen › Bibliothek › Apple Fotos	設定 › ライブラリ › Apple 写真 を開きます
-graineo liest deinen Lightroom-Katalog nur. Lightroom und deine Fotos bleiben unverändert.	graineo は Lightroom カタログを読み取るだけです。Lightroom と写真は変更されません。
 In „{a}“ ist keiner.	「{a}」にはありません。
 Sucht nach Katalogen …	カタログを探しています…
 Lightroom ist geöffnet. Am besten vorher beenden, sonst fehlen die neuesten Änderungen.	Lightroom が開いています。先に終了してください。そうしないと最新の変更が反映されません。
@@ -5104,7 +5016,6 @@ Bearbeitungen: abgebrochen am {d} · {n} übernommen	編集: {d} に中止 · {n
 Bearbeitungen: {n} übernommen · {d}	編集: {n} 件を引き継ぎ済み · {d}
 Bearbeitungen: noch nicht übernommen	編集: まだ引き継いでいません
 „Prüfen“ liest den Katalog und zeigt, was kommt. Geschrieben wird erst beim Importieren; die Bearbeitungen kommen gleich mit.	「確認」はカタログを読み取り、取り込まれる内容を表示します。書き込みは読み込み時のみで、編集内容も一緒に取り込まれます。
-leer: ganz oben	空欄: 最上位
 Die Sammlungen aus Lightroom kommen in diesen Sammlungssatz	Lightroom のコレクションはこのコレクションセットに入ります
 {n} Bearbeitungen übernommen	編集 {n} 件を引き継ぎました
 Im Hintergrund fortsetzen	バックグラウンドで続行
@@ -5135,7 +5046,6 @@ Zum Bewerten zur Bibliothek hinzufügen oder den Schalter „Bewertungen als Beg
 Holt Fotos, Bewertungen, Stichwörter, Sammlungen, Gesichter und Bearbeitungen aus dem Lightroom-Katalog in die Bibliothek.	Lightroomカタログから写真、評価、キーワード、コレクション、顔、編集内容をライブラリに取り込みます。
 Der Katalog wird nur gelesen; Lightroom und die Fotos bleiben unverändert.\n• **Prüfen** – liest den Katalog und zeigt, was kommt; geschrieben wird noch nichts\n• **Importieren** – schreibt in die Bibliothek; die Bearbeitungen kommen im selben Lauf mit\n• **Erneut prüfen** – holt spätere Änderungen aus Lightroom nach; was du seither in graineo geändert hast, bleibt\n• **Sammlungssatz** – die Sammlungen des Katalogs kommen in diesen Satz; leer: ganz oben\n• **Smart-Sammlungen** – kommen nur mit ihrem Namen\n\n### Tipp\nLightroom vorher beenden, sonst fehlen die neuesten Änderungen.	カタログは読み取るだけです。Lightroom と写真は変更されません。\n• **確認** – カタログを読み取り、取り込まれる内容を表示します。まだ何も書き込みません\n• **読み込み** – ライブラリに書き込みます。編集内容も同じ処理で取り込まれます\n• **再確認** – Lightroom でその後に加えた変更を取り込みます。それ以降に graineo で変更した内容は保持されます\n• **コレクションセット** – カタログのコレクションはこのセットに入ります。空欄: 最上位\n• **スマートコレクション** – 名前だけが取り込まれます\n\n### ヒント\n先に Lightroom を終了してください。そうしないと最新の変更が反映されません。
 Willkommen bei	ようこそ
-Gefunden in deinem Lightroom-Ordner:	Lightroom フォルダで見つかりました:
 Noch nichts gewählt	まだ選択されていません
 Gesichtserkennung vorbereiten	顔認識の準備
 graineo lädt einmalig {a} MB für die Gesichtserkennung. Danach arbeitet sie ohne Internet.	graineo は顔認識のために {a} MB を一度だけダウンロードします。その後はインターネットなしで動作します。
@@ -5224,7 +5134,6 @@ Alle Verläufe löschen	すべての履歴を削除
 Jeder Schritt der Bearbeitung dieses Fotos, der neueste oben.	この写真の編集の各ステップ。新しいものが上です。
 • **Klick** auf einen Schritt springt dorthin; das Bild zeigt seinen Stand. Es entsteht kein neuer Schritt\n• **▶** markiert den Schritt, der gerade gilt\n• **Gedimmte Schritte** liegen nach dem Zeiger und bleiben anklickbar. Die nächste Änderung verwirft sie; ⌘Z gleich danach holt sie zurück\n• **Überfahren** zeigt den Stand eines Schritts im Bild, ohne zu springen\n• **Original** springt zum Ausgangszustand, so wie graineo das Foto zuerst entwickelt hat\n• **(3×)** – Änderungen am selben Regler kurz hintereinander, zusammengefasst\n\nDer Verlauf steht in der Bibliothek auf diesem Rechner (Einstellungen → Bibliothek: „Verlauf speichern“).	• ステップを**クリック**するとそこへジャンプし、画像がその状態になります。新しいステップは作られません\n• **▶** は現在適用されているステップを示します\n• **薄く表示されたステップ**はポインタより後のもので、クリックできます。次の変更で破棄されますが、直後の⌘Zで元に戻せます\n• **マウスを重ねる**と、ジャンプせずにそのステップの状態を画像に表示します\n• **オリジナル**は、graineoが最初に現像した初期状態へジャンプします\n• **(3×)** – 同じスライダーへの連続した変更をまとめたもの\n\n履歴はこのコンピュータのライブラリに保存されます（設定 → ライブラリ:「履歴を保存」）。
 {n} Schritte	{n}ステップ
-Noch keine Änderungen	まだ変更はありません
 gestern	昨日
 Aufklappen (⌥-Klick: mit allen Unterbegriffen)	展開（⌥クリック：下位語すべて）
 Zuklappen (⌥-Klick: mit allen Unterbegriffen)	折りたたむ（⌥クリック：下位語すべて）
@@ -5233,7 +5142,6 @@ Zuklappen (⌥-Klick: mit allen Unterbegriffen)	折りたたむ（⌥クリッ�
 Stichwort „{a}“ zugewiesen	キーワード「{a}」を付与しました
 Stichwort „{a}“ entfernt	キーワード「{a}」を外しました
 {a} ({n} Begleitdatei(en) geschrieben)	{a}（サイドカー {n} 件を書き込み）
-Vorher wird die Bibliothek gesichert.	先にライブラリをバックアップします。
 „{a}“ in „{b}“ gelegt	「{a}」を「{b}」に入れました
 „{a}“ auf die oberste Ebene gelegt	「{a}」を最上位に移動しました
 {a} – dort gibt es schon eine mit diesem Namen	{a} – 同じ名前のものが既にあります
@@ -5298,7 +5206,6 @@ Ziel „{a}“: {n}	統合先「{a}」：{n}
 {n} Stichwörter mit „{b}“ zusammengeführt	{n} 件のキーワードを「{b}」に統合しました
 Mit allen Unterbegriffen löschen ({n} Unterbegriffe; {p} verlieren Stichwörter)	下位語ごと削除（下位語 {n} 件、{p} がキーワードを失います）
 Nur „{a}“ löschen; Unterbegriffe rücken eine Ebene hoch ({p} verlieren „{a}“)	「{a}」だけを削除し、下位語は1段上へ（{p} が「{a}」を失います）
-Die Fotos bleiben in der Bibliothek. ⌘Z holt alles zurück.	写真はライブラリに残ります。⌘Z ですべて元に戻せます。
 Stichwörter ordnen … (Bibliothek)	キーワードを整理…（ライブラリ）
 Stichwörter ordnen …	キーワードを整理…
 Neuer Unterbegriff …	新しい下位語…
@@ -5341,7 +5248,6 @@ Marken aus Lightroom übernehmen?	Lightroom のマークを取り込みますか
 Lightroom-Katalog wird gelesen …	Lightroom カタログを読み込み中…
 Alle Stichwörter, die Lightroom nicht exportiert, sind hier schon markiert.	Lightroom が書き出さないキーワードはすべてマーク済みです。
 {n} Stichwörter würden als „nicht exportieren“ markiert (mit allem darunter).	{n} 件のキーワードを「書き出さない」に設定します（下位も含む）。
-Der Katalog wird nur gelesen. ⌘Z holt alles zurück.	カタログは読み取りのみです。⌘Z ですべて元に戻せます。
 Markieren	マークする
 {n} Vorschläge anwenden?	{n} 件の提案を適用しますか？
 {a} Stichwörter werden untergeordnet, {b} zusammengeführt; {c} betroffen.	{a} 件を下位へ、{b} 件を統合。影響：{c}。
@@ -5363,7 +5269,6 @@ Der Bericht ist eine Textdatei auf diesem Rechner, ohne Pfade, Datei-, Benutzer-
 Systemangaben	システム情報
 Foto {a} von {b} · {c} · Lauf {d} von {e} · {f}	写真 {a}/{b} · {c} · {d}/{e} 回目 · {f}
 Bitte währenddessen nicht mit graineo arbeiten; andere Programme verfälschen die Zeiten.	計測中は graineo を操作しないでください。他のプログラムも時間に影響します。
-Bericht gespeichert. Schick die Textdatei (und die JSON-Datei daneben) an die Entwickler, z. B. per E-Mail oder als Anhang eines GitHub-Issues.	レポートを保存しました。テキストファイル（と隣の JSON ファイル）を、メールや GitHub の Issue への添付などで開発者に送ってください。
 Im Explorer zeigen	エクスプローラーで表示
 Pfad kopieren	パスをコピー
 Dateien wählen …	ファイルを選択…
@@ -5371,7 +5276,6 @@ Fotos werden gesucht …	写真を検索中…
 Keine Fotos gefunden (X3F, RAF, CR2/CR3, ARW, NEF, DNG …, JPEG, HEIC).	写真が見つかりません（X3F、RAF、CR2/CR3、ARW、NEF、DNG …、JPEG、HEIC）。
 Je Kamerafamilie ein Foto aus {a} gefundenen.	見つかった {a} 枚から、カメラ系統ごとに1枚。
 {a} weitere Dateien nicht berücksichtigt (höchstens 10).	ほか {a} ファイルは対象外（最大10）。
-Wähle einen Ordner oder bis zu 10 Fotos: am besten je eines von jeder Kamera, die du nutzt (Merrill, Quattro, ältere Foveon, Fuji X-Trans, andere RAWs, JPEG/HEIC).	フォルダか最大10枚の写真を選んでください。お使いの各カメラから1枚ずつが理想です（Merrill、Quattro、旧 Foveon、Fuji X-Trans、その他の RAW、JPEG/HEIC）。
 Messung abgebrochen, kein Bericht geschrieben.	計測を中止しました。レポートは作成されていません。
 Ordner mit Fotos für den Leistungsbericht	パフォーマンスレポート用の写真フォルダ
 Fotos für den Leistungsbericht (bis zu 10)	パフォーマンスレポート用の写真（最大10枚）
@@ -5671,7 +5575,6 @@ Kein besserer Look gefunden: an den Kontrollfotos war keine Stufe deutlich besse
 Kontrolle ({a})	検証（{a}）
 Training ({a})	学習用（{a}）
 Neu	新規
-Gemessen an denselben Kontrollfotos wie der bisherige Look.	以前のルックと同じ検証用写真で測定しました。
 ausgeschaltet (Look-Fach)	オフ（ルックパネル）
 Mitgeliefert	付属
 Eingebaut	内蔵
@@ -5719,7 +5622,6 @@ graineo-Look	graineo ルック
 Look importieren	ルックを読み込む
 Geladen als Look von {a}	{a} のルックとして読み込みました
 Nicht geladen: {a}	読み込めませんでした：{a}
-Hier erscheint der Vergleich eines Fotos: neutral, aktuell, neu gelernt und Kamera-JPEG.	ここに写真の比較が表示されます：ニュートラル、現在、新たに学習、カメラJPEG。
 Entwicklung ohne kameraeigene Farbkorrektur: die Grundlage, auf der gelernt wird	カメラ固有の色補正なしの現像：学習の土台
 Standardentwicklung, wie sie jetzt ist (mit eingeschaltetem gelernten Look)	現在の標準現像（オンの学習済みルックを含む）
 Grundlage mit dem neu gelernten Look (oder dem gelernten Look in Gebrauch)	土台に新しく学習したルック（または使用中の学習済みルック）を適用
@@ -5735,7 +5637,6 @@ eingebettete Vorschau	内蔵プレビュー
 {a} · wird entwickelt …	{a} · 現像中…
 Foto wird entwickelt …	写真を現像中…
 Kein Foto zum Vergleichen	比較する写真がありません
-Noch kein neuer Look: erst lernen	新しいルックはまだありません。先に学習してください
 Kontrollfoto: nicht zum Lernen benutzt, daran wird gemessen	検証用写真：学習には使わず、測定に使います
 Trainingsfoto: daraus wird gelernt	学習用写真：ここから学習します
 Foto, das zum Lernen dienen würde (Training oder Kontrolle entscheidet sich beim Lernen)	学習に使う写真（学習用か検証用かは学習時に決まります）
@@ -5827,7 +5728,6 @@ Ausfüllen	フィル
 Drehen und einpassen	回転して合わせる
 Druckdialog im Testlauf übersprungen	テスト実行のためプリントダイアログを省略しました
 Drucken	プリント
-Drucker …	プリンター…
 Drucker: {a}	プリンター: {a}
 ENTWURF	下書き
 Ein Foto pro Seite wiederholen	1ページに1枚の写真を繰り返す
@@ -5869,7 +5769,8 @@ ohne Schärfung	シャープなし
 {name}: nicht mehr in der Liste	{name}: リストにありません
 {n} Seiten gespeichert: {a} …	{n} ページを保存しました: {a} …
 {s}, vom Drucker verwaltet	{s}、プリンターで管理
-{w} × {h} px je Seite · {mb} MB	1ページ {w} × {h} px · {mb} MB
+{w} × {h} px · {mb} MB	{w} × {h} px · {mb} MB
+Seitengröße	ページサイズ
 Zelle ganz füllen, Überstand abschneiden; im Bild ziehen verschiebt den Ausschnitt	セル全体を埋め、はみ出しを切り取ります。写真内をドラッグすると切り抜き位置が動きます
 Foto um 90° drehen, wenn es dann größer wird	大きく配置できる場合は写真を90°回転します
 Jede Zelle einer Seite zeigt dasselbe Foto	ページのすべてのセルに同じ写真を配置します
@@ -6115,7 +6016,6 @@ Griffe im Bild ziehen · Esc beendet	写真上でハンドルをドラッグ · 
 Teil anklicken, um im Bild zu zeichnen	パーツをクリックして写真上に描画
 gewählte Maske löschen (im Werkzeug „Masken“, statt des Fotos)	選択したマスクを削除（「マスク」ツール内、写真の代わりに）
 Werkzeug der Maske beenden (Pinsel, Griffe, Klick-Auswahl)	マスクのツールを終了（ブラシ、ハンドル、クリック選択）
-Wähle Fotos im Filmstreifen	フィルムストリップで写真を選んでください
 Keine Fotos in der Ansicht	表示中の写真はありません
 Keine Fotos ausgewählt: „Alle“ zeigt alle Fotos der Ansicht	写真が選択されていません：「すべて」で表示中の全写真を表示します
 {a} (lässt sich nicht drucken)	{a}（印刷できません）
@@ -6124,7 +6024,6 @@ Haupt-Foto aus der Auswahl nehmen (nichts wird gelöscht)	メイン写真を選�
 Nur die ausgewählten Fotos zeigen	選択した写真だけを表示
 Alle Fotos der Ansicht zeigen	表示中のすべての写真を表示
 Kante (%)	エッジ (%)
-Noch keine Probe: Farbe im Bild anklicken	サンプルなし：写真の色をクリック
 Probe entfernen	サンプルを削除
 Toleranz	許容範囲
 Weichheit	柔らかさ
@@ -6437,9 +6336,7 @@ nicht möglich: graineos Dekodierung ergibt für diese Datei kein brauchbares Bi
 Ordner wählen und exportieren …	フォルダを選んで書き出す …
 Vorhandene Dateien überschreiben?	既存のファイルを上書きしますか？
 Dateien gleichen Namens im Zielordner werden durch den Export ersetzt ({n} Fotos). Die alten kommen in den Papierkorb.	書き出し先の同名ファイルを置き換えます（{n} 枚）。古いファイルはゴミ箱に入ります。
-Das Original eines Fotos wird nie ersetzt.	写真の元ファイルは置き換えません。
 Überschreiben	上書き
-Jahr/Tag der Aufnahme, z. B. 2026/2026-07-14	撮影年/日（例: 2026/2026-07-14）
 Name des Ordners, in dem das Original liegt	元ファイルのフォルダ名
 Zurück zum Originalnamen	元の名前に戻す
 Originalname	元の名前
@@ -6752,7 +6649,6 @@ Aus diesen Aufnahmen gibt es schon ein HDR: {a}.	これらの撮影からの HDR
 Trotzdem neues HDR	それでも新しい HDR
 „{a}“ gehört nicht zur Auswahl. Zusammengefügt werden die {n} ausgewählten Fotos:	「{a}」は選択に含まれていません。選択した {n} 枚の写真を合成します:
 HDR nicht möglich	HDR は不可
-SFD-Aufnahme: graineo fügt ihre Belichtungen beim Entwickeln zusammen	SFD 撮影: graineo が現像時に露出を合成します
 Diese Ansicht zeigt jedes Foto einzeln	この表示では各写真を個別に表示します
 Nur dieses Foto davon ist in der Ansicht sichtbar	この表示で見えているのはこの写真だけです
 Die verglichenen Serien bleiben aufgeklappt, solange der Vergleich offen ist	比較を開いている間、比較中のシリーズは展開されたままです
@@ -6851,7 +6747,6 @@ HDR-Rezept nicht lesbar – es wird nicht überschrieben	HDRレシピを読み�
 HDR-Zwischenspeicher	HDRの中間データ
 HDR-Fotos bleiben; ihr Bild wird beim Öffnen aus den Quellen neu berechnet	HDR写真は残ります。画像は開くときにソースから再計算されます
 Nicht aktuell – die Berechnung wurde abgebrochen	最新ではありません – 計算がキャンセルされました
-Die Aufnahmen werden neu berechnet – ändern geht gleich wieder	撮影データを再計算しています – まもなく変更できるようになります
 {a}: andere Kamera oder Sensorgröße	{a}: カメラまたはセンサーサイズが異なります
 {n} Aufnahmen: mindestens {m} nötig	{n}枚: 少なくとも{m}枚必要です
 {n} Aufnahmen: höchstens {m} möglich	{n}枚: 最大{m}枚までです
@@ -7024,7 +6919,6 @@ Diese Gruppen gelten beim ersten Öffnen neuer, noch unbearbeiteter Fotos dieser
 Festlegen	設定
 Eigene Standardwerte · {n} Kameras	独自の標準値 · {n}台のカメラ
 Noch keine Kamera eingetragen. In Bearbeiten über „⋮“ → „Als Kamera-Standard festlegen …“ die Werte des geöffneten Fotos als Standard seiner Kamera übernehmen.	まだカメラが登録されていません。編集で「⋮」→「カメラ標準として設定…」を選ぶと、開いている写真の値がそのカメラの標準になります。
-Gilt für neu geöffnete Fotos dieser Kamera und übersteuert für die enthaltenen Werte die Voreinstellungen unter „Entwickeln“. Bereits bearbeitete Fotos, Lightroom-Übernahmen und zusammengefügte Fotos bleiben, wie sie sind. JPEG, HEIC und TIFF (auch vom Handy) bekommen einen eigenen Standard je Kamera, getrennt von ihren RAWs.	このカメラで新しく開く写真に適用され、含まれる値については「現像」の設定より優先されます。編集済みの写真、Lightroom から引き継いだ写真、合成した写真はそのままです。JPEG・HEIC・TIFF（スマートフォンの写真も）には、RAW とは別にカメラごとの標準を設定できます。
 Kamera unbekannt	カメラ不明
 {c} (JPEG/HEIC)	{c} (JPEG/HEIC)
 Kamera-Standard für {c}:	{c} のカメラ標準：
@@ -7049,7 +6943,6 @@ meist fotoabhängig	通常は写真ごとに異なる
 Übernimmt die angehakten Einstellungen dieses Fotos als Startwerte für neue, unbearbeitete Fotos der {c}.	この写真のチェックした設定を、{c} の未編集の新しい写真の初期値として使います。
 Für die {c} gibt es schon einen Standard. Angehakte Gruppen werden ersetzt, nicht angehakte bleiben wie bisher.	{c} にはすでに標準があります。チェックしたグループは置き換えられ、チェックしていないグループはそのまま残ります。
 Die angehakten Gruppen gelten als Startwerte für neue Fotos der {c}.	チェックしたグループが {c} の新しい写真の初期値になります。
-Werte ändern: ein Foto der Kamera öffnen, Regler stellen, erneut festlegen.	値を変更するには：このカメラの写真を開き、スライダーを調整して、もう一度設定します。
 Unverändert	変更なし
 Startwert	初期値
 Kamera noch nicht unterstützt	カメラはまだ未対応です
@@ -7192,7 +7085,6 @@ Schatten-Tönung	シャドウの色かぶり
 Neben dem Original	元画像の横
 Alle Fotos in einen gewählten Ordner	すべての画像を選んだフォルダへ
 Jedes Foto in den Ordner seines Originals (mit Unterordner aus „Erweitert“)	各画像を元画像のフォルダへ（「詳細」のサブフォルダ付き）
-Eigener Name mit Platzhaltern, z. B. Export/{date:YYYY}	プレースホルダー付きの独自名（例: Export/{date:YYYY}）
 Platzhalter wie im Dateinamen: {date}, {date:YYYY}, {camera}, {title}, {n}; / trennt Ordner	ファイル名と同じプレースホルダー: {date}, {date:YYYY}, {camera}, {title}, {n}; / でフォルダを区切る
 Unterordner „{a}“	サブフォルダ「{a}」
 Ordner der Vorlage {why}: {a} – Ziel bleibt {b}	テンプレートのフォルダ{why}: {a} – 書き出し先は {b} のまま
@@ -7200,7 +7092,6 @@ ist kein erlaubtes Ziel	は使用できない書き出し先です
 nicht erreichbar	にアクセスできません
 Name, Ziel, Format und Größe als Vorlage sichern	名前・書き出し先・形式・サイズをテンプレートとして保存
 Horizont begradigen (A · in Entwickeln auch mit rechter Maustaste ziehen)	水平を補正 (A · 現像では右ボタンでドラッグも可)
-Gewählte Ordner, alle Dateitypen	選択したフォルダー、すべてのファイル形式
 • **Glättung** – wie groß die Flächen der Maske sind (Prozent der langen Bildkante). Mehr: ruhiger, Details behalten ihren Kontrast; weniger: wirkt eher wie eine Kurve.\n• **Kanten** – wie eng die Maske Kanten folgt. Höher: weniger Lichthöfe an Kanten, aber feine Strukturen trennen sich stärker.\n\n• **Belichtung** – verschiebt die Maske gegenüber den Zonen: Plus ordnet das Foto helleren Zonen zu.\n• **Kontrast** – spreizt die Maske um −4 EV: über 1 verteilt ein flaches Foto auf mehr Zonen, unter 1 fasst einen großen Umfang zusammen.\n• **Anpassen** – setzt Belichtung und Kontrast so, dass 5 % bis 95 % der Maskenhelligkeit auf −7,5 bis −0,5 EV liegen.\n\nDie Maske wird je Einstellung einmal für das ganze Bild berechnet.	• **スムージング** – マスク領域の大きさ（長辺に対する割合）。大きいほど落ち着き、ディテールのコントラストが保たれる。小さいほどカーブに近い効果。\n• **エッジ** – マスクがエッジにどれだけ沿うか。高いほどエッジのハローが減るが、細かな構造が分かれやすくなる。\n\n• **露出** – ゾーンに対してマスクをずらします。プラスで写真がより明るいゾーンに入ります。\n• **コントラスト** – −4 EV を中心にマスクを広げます。1 より大きいと平坦な写真がより多くのゾーンに広がり、1 未満では広い範囲がまとまります。\n• **合わせる** – マスクの明るさの 5 % ～ 95 % が −7.5 ～ −0.5 EV に来るよう露出とコントラストを設定します。\n\nマスクは設定ごとに画像全体で一度だけ計算されます。
 • **Ausgleich nach rechts** – hellt Schatten und Mitteltöne auf. Lichter ab einer Blende unter Weiß bleiben garantiert unverändert, nichts wird neu ausgefressen.\n• **Ausgleich nach links** – dunkelt Lichter und Mitteltöne ab. Die tiefen Schatten bleiben garantiert unverändert.\n\nEine Maske, die Flächen glättet und an Kanten stehen bleibt, sorgt dafür, dass ganze Flächen (ein Gesicht im Gegenlicht) gemeinsam heller werden – ohne Lichthöfe an den Kanten.\n### Grafik\nNeun Zonen von −8 EV (fast Schwarz, links) bis 0 EV (Weiß, rechts), dahinter das Histogramm des Fotos in derselben Zonenhelligkeit. Die goldene Linie zeigt, was insgesamt wirkt: die Grundform des Ausgleichs (gestrichelt) plus die Zonen. Die Grafik ändert nur die Zonen; Nachbarn bleiben stehen, dazwischen verläuft die Linie so weich, wie gerechnet wird. Gesetzte Zonen können den Schutz des Ausgleichs aufheben. Fährt der Zeiger über das Foto, ist die Zone des Pixels darunter hell hinterlegt; eine Linie steht an seiner genauen Zonenhelligkeit, mit dem Wert in EV.\n### Bedienung\nErst ein Klick wählt einen Punkt (gold); das Mausrad scrollt immer nur die Leiste · Ziehen: Zone heller/dunkler, mit ⌥ fein, rastet bei 0; die Nachbarn gehen zur Hälfte mit, ⌘ nur dieser Punkt · ↑/↓ ±0,05, mit ⇧ ±0,25, mit ⌥ ±0,01 · ←/→ Nachbarzone · Doppelklick auf den Punkt: 0 · Doppelklick auf die Werte darunter: eintippen · Esc oder Klick außerhalb: Auswahl beenden\n### Am Bild\n**Tonwerte am Bild einstellen** (Knopf neben „Maske“, T) ändert die Zonen direkt am Foto · Mausrad mit Rasten: Zone unter dem Zeiger heller/dunkler, mit ⇧ fein · Klicken und senkrecht Ziehen: ebenso, die Zone gilt vom Drücken an, mit ⇧ oder ⌥ fein · zwei Finger auf dem Trackpad: Bild verschieben und zoomen wie immer · ein Zug oder ein Rad-Schwung ist ein Schritt für ⌘Z · Esc, T oder der Knopf beenden. Ist die Grafik nicht ganz zu sehen, zeigt ein kleiner Equalizer unten links im Foto die Zonen.\n### Maske\n**Glättung** und **Kanten** stellen die Maske ein, **Maske** zeigt sie im Foto als Graustufen. **Belichtung** und **Kontrast** der Maske verteilen die Helligkeiten des Fotos auf die neun Zonen; **Anpassen** setzt beide so, dass der Helligkeitsumfang des Fotos die Zonen −8 … 0 EV ausfüllt.	• **バランスを右へ** – シャドウと中間調を明るくします。白から1段下より明るいハイライトは必ずそのまま残り、新たな白飛びは生じません。\n• **バランスを左へ** – ハイライトと中間調を暗くします。深いシャドウは必ずそのまま残ります。\n\n面を滑らかにしエッジで止まるマスクにより、面全体（逆光の顔など）がまとまって明るくなり、エッジにハロは出ません。\n### グラフ\n−8 EV（ほぼ黒、左）から 0 EV（白、右）までの9つのゾーン。背景には同じゾーン明るさでの写真のヒストグラム。金色の線は実際に効く合計（破線のバランスの基本形＋ゾーン）を示します。グラフで変わるのはゾーンだけで、隣のゾーンは動かず、間の線は計算どおりに滑らかにつながります。設定したゾーンはバランスの保護を上書きすることがあります。写真の上にポインターを置くと、その下のピクセルが属するゾーンが明るく表示され、正確なゾーン輝度の位置に線と EV 値が表示されます。\n### 操作\nクリックして初めて点を選択（金色）。マウスホイールは常にパネルをスクロールするだけ · ドラッグ：ゾーンを明るく/暗く、⌥ で微調整、0 で止まる。隣の点は半分だけ動き、⌘ でこの点のみ · ↑/↓ ±0.05、⇧ で ±0.25、⌥ で ±0.01 · ←/→ 隣のゾーン · 点をダブルクリック：0 · 下の値をダブルクリック：数値入力 · Esc または外側をクリック：選択を終了\n### 写真上で\n**写真上でトーンを調整**（「マスク」の隣のボタン、T）で写真上で直接ゾーンを変更できます · ノッチ付きマウスホイール：ポインター下のゾーンを明るく/暗く、⇧で微調整 · クリックして上下にドラッグ：同様、ゾーンは押した時点で固定、⇧または⌥で微調整 · トラックパッドの2本指：いつも通り移動とズーム · 1回のドラッグまたはホイール操作が⌘Zの1ステップ · Esc、Tまたはボタンで終了。グラフが完全に見えないときは、写真の左下に小さなイコライザーがゾーンを表示します。\n### マスク\n**スムージング** と **エッジ** でマスクを調整し、**マスク** で写真にグレースケールで表示します。 マスクの**露出**と**コントラスト**は写真の明るさを 9 つのゾーンに配分します。**合わせる**は写真の明るさの範囲が −8 … 0 EV のゾーンを満たすよう両方を設定します。
 Gradationskurve: Auto (Helligkeit)	トーンカーブ：自動（明るさ）
@@ -7488,15 +7379,12 @@ Behandlung: Farbe	処理：カラー
 Behandlung: Schwarzweiß	処理：モノクロ
 Himmel schützen	空を保護
 Dichten Dunst und Himmel schonen	濃いかすみと空を残す
-DRUCKEN	プリント
-Drucken: Fotos auf Papier oder in ein PDF bringen	プリント：写真を用紙またはPDFに出力
 Drucken (Modul Drucken)	プリント（プリントモジュール）
 Als PDF sichern	PDFとして保存
 Seiten in voller Qualität als PDF-Datei sichern	ページを最高品質でPDFファイルに保存
 Als JPEG sichern …	JPEGとして保存…
 Als TIFF sichern …	TIFFとして保存…
 Seiten	ページ
-Noch keine Seite	まだページがありません
 Seite {a} zeigen	{a}ページを表示
 Blatt	用紙
 Bildunterschrift	キャプション
@@ -7915,7 +7803,6 @@ aus graineo · {a}	graineoから · {a}
 graineo lädt einmalig {s} für „{t}“. Danach arbeitet es ohne Internet.	graineoは「{t}」のために{s}を一度だけダウンロードします。その後はインターネットなしで動作します。
 graineo lädt einmalig die Module {m} ({s}) für „{t}“. Danach arbeiten sie ohne Internet.	graineoは「{t}」のためにモジュール{m}（{s}）を一度だけダウンロードします。その後はインターネットなしで動作します。
 „{t}“ konnte nicht berechnet werden	「{t}」を計算できませんでした
-„Erneut versuchen“ startet die Berechnung noch einmal; die Maske bleibt dabei erhalten.	「再試行」で計算をもう一度開始します。マスクはそのまま残ります。
 Serien gesucht · {n} ungesichtet	シリーズ検索完了 · 未選別 {n}
 Serien gesucht · keine ungesichtet	シリーズ検索完了 · 未選別なし
 Alle ungesichteten übernehmen …	未選別をすべて確定 …
@@ -8099,7 +7986,6 @@ lernt …	学習中 …
 gelernt aus {a} Fotos · {b} · {c}	{a}枚から学習 · {b} · {c}
 Treffsicherheit (AUC, nach Ordnern geprüft): {a}. Sortierhilfe: bringt Kandidaten nach oben, innerhalb einer Serie oft unsicher.	精度（AUC、フォルダー単位で検証）: {a}。並べ替えの補助で、候補を上位に出します。シリーズ内では不確かなことがあります。
 noch nicht gelernt · {a} von {b} guten Fotos	未学習 · 良い写真 {a}/{b}
-Rang 0–100, z. B. >=80	順位 0–100、例: >=80
 Persönlich	個人
 Persönlich (lernt aus deinen Sternen)	個人（あなたの★から学習）
 lernt noch	学習中
@@ -8242,15 +8128,10 @@ Persönlich, sobald gelernt, sonst Allgemein · jetzt: {k}	学習済みなら個
 Persönlich, sobald gelernt, sonst Allgemein	学習済みなら個人、それ以外は一般
 TOPIQ verwenden	TOPIQ を使う
 Ästhetik Persönlich	美しさ 個人
-Rang 0–100 nach Persönlich, z. B. >=75	個人による順位 0–100、例: >=75
 Ästhetik Allgemein	美しさ 一般
-Rang 0–100 nach Allgemein, z. B. >=75	一般による順位 0–100、例: >=75
 Ästhetik TOPIQ	美しさ TOPIQ
-Rang 0–100 nach TOPIQ, z. B. >=75	TOPIQ による順位 0–100、例: >=75
 Ästhetik, mindestens einer	美しさ、いずれか
-höchster Rang der Bewerter, z. B. >=80	評価器の最高順位、例: >=80
 Ästhetik, alle	美しさ、すべて
-niedrigster Rang, alle Bewerter mit Werten, z. B. >=60	最低順位（値のある全評価器）、例: >=60
 nach	基準
 mindestens einer	いずれか
 Allgemein (improved-aesthetic, gelernt an Bewertungen vieler Menschen)	一般（improved-aesthetic、多くの人の評価から学習）
@@ -8298,7 +8179,6 @@ Kein Feld gefunden	項目が見つかりません
 Angezeigt	表示中
 Zurück zum Satz „{p}“	セット「{p}」に戻す
 Fenster schließen	ウィンドウを閉じる
-z. B. Vorname Name	例：名前 苗字
 Aus der Datei gelesen; eine Änderung gilt in graineo und im Export	ファイルから読み込み。変更は graineo と書き出しに反映されます
 {f} gesetzt	{f} を設定しました
 {f} für {n} Fotos gesetzt	{n} 枚の写真に {f} を設定しました
@@ -8438,7 +8318,6 @@ Ohne Antwort kehrt graineo in {s} s zur vorigen Einstellung zurück.	応答が�
 Grafikschnittstelle auf Automatisch zurückgesetzt (⇧ beim Start)	グラフィックインターフェースを「自動」に戻しました（起動時の ⇧）
 keine Grafikkarte mehr nutzbar, bis zum Neustart	再起動までグラフィックカードを使用できません
 Grafikkarte kurz ausgefallen, danach neu gestartet	グラフィックカードが一時的に停止し、再起動しました
-Grafikkarte wiederholt ausgefallen – graineo rechnet bis zum Neustart auf dem Prozessor (langsamer)	グラフィックカードが繰り返し停止しました – 再起動まで graineo はプロセッサーで計算します（低速）
 Automatisch übertragen: an – jede Änderung gilt für alle {n} ausgewählten Fotos	自動同期: オン – すべての変更が選択した {n} 枚の写真に適用されます
 Automatisch auf {n} übertragen	{n} 枚に自動同期
 Auf {n} übertragen	{n} 枚に同期中
@@ -8465,9 +8344,9 @@ Einstellungen und alle im Browser gesicherten Bearbeitungen und Bewertungen werd
 Im Browser gespeicherte Daten löschen …	ブラウザに保存されたデータを削除…
 XMP neben die Fotos schreiben	写真の横に XMP を書き込む
 Bearbeitungen und Bewertungen zusätzlich als NAME.xmp in den Ordner schreiben (Chrome, Edge; fragt einmal nach Schreibzugriff). Aus: nur im Browser gesichert	編集と評価を NAME.xmp としてフォルダにも書き込みます（Chrome、Edge。書き込みの許可を一度求めます）。オフ：ブラウザにのみ保存
-XMP herunterladen (ZIP)	XMP をダウンロード（ZIP）
 Im Browser nicht verfügbar	ブラウザでは利用できません
 Drucken: im Browser nicht verfügbar	印刷：ブラウザでは利用できません
+Dunkelkammer: im Browser nicht verfügbar	暗室：ブラウザでは利用できません
 Filmdaten werden geladen … {s} s	フィルムデータを読み込み中 … {s} 秒
 Filmdaten konnten nicht geladen werden – Seite neu laden	フィルムデータを読み込めませんでした – ページを再読み込みしてください
 Downloads des Browsers	ブラウザのダウンロード
@@ -8478,11 +8357,12 @@ Export konnte nicht starten	書き出しを開始できませんでした
 Zu groß für den Browser	ブラウザーには大きすぎます
 zu groß für den Browser	ブラウザーには大きすぎます
 Datei zu groß für den Browser	ファイルがブラウザーには大きすぎます
-Dieses Foto hat {mp} MP; im Browser lassen sich fertige Bilder bis {limit} MP öffnen (Arbeitsspeicher des Browsers). Die Desktop-App öffnet es.	この写真は {mp} MP です。ブラウザーで開ける完成画像は {limit} MP までです（ブラウザーのメモリ）。デスクトップアプリで開けます。
+Dieses Foto hat {mp} MP; im Browser lassen sich Fotos bis {limit} MP öffnen (Arbeitsspeicher des Browsers). Die Desktop-App öffnet es.	この写真は {mp} MP です。ブラウザーで開ける写真は {limit} MP までです（ブラウザーのメモリ）。デスクトップアプリで開けます。
 Rechenkern wird neu gestartet …	計算コアを再起動しています …
 Rechenkern neu gestartet – Bearbeitungen sind erhalten	計算コアを再起動しました – 編集は保持されています
 Version {a} · Vorschau im Browser	バージョン {a} · ブラウザープレビュー
-Quellcode: github.com/graineo/graineo	ソースコード: github.com/graineo/graineo
+Quellcode dieser Fassung	このバージョンのソースコード
+Lizenztexte	ライセンス全文
 Datenschutz	プライバシー
 Quellcode	ソースコード
 Symbole: DejaVu Sans (Bitstream-Vera-Lizenz)	記号: DejaVu Sans（Bitstream Vera ライセンス）
@@ -8591,3 +8471,658 @@ Hintergrundarbeit anhalten – Importe, Export und was du ansiehst laufen weiter
 {n} Tage	{n} 日
 Wartet auf {w}	{w} を待機中
 HDR Reihe {k} von {n} · {a}	HDR ブラケット {k}/{n} · {a}
+Kameranamen · {n} Kameras	カメラ名 · {n} 台
+Ordnernamen der Gruppen	グループのフォルダ名
+Muster {p}	パターン {p}
+Zu wenig Platz am Ziel	保存先の空き容量が足りません
+Ordner der zweiten Kopie gerade nicht erreichbar	2つ目のコピーのフォルダに今はアクセスできません
+{a} ohne Kameramodell: Ordner „Unknown“	カメラ機種なし {a}：フォルダ「Unknown」
+{a} ohne Aufnahmedatum: abgelegt nach Dateidatum	撮影日なし {a}：ファイルの日付で配置
+Kameras	カメラ
+neuer Ordner	新しいフォルダ
+neue Ordner	新しいフォルダ
+ · frei {a}	 · 空き {a}
+Hinweis	注意
+Unbekannte Kamera	不明なカメラ
+Name der neuen Vorlage	新しいテンプレートの名前
+↩ speichert, Esc bricht ab	↩ で保存、Esc で取消
+Als Vorlage speichern …	テンプレートとして保存 …
+Vorlage aktualisieren	テンプレートを更新
+Vorlage löschen	テンプレートを削除
+… und {a} weitere Ordner	… ほか {a} フォルダ
+{a} mit angehängter Nummer (Name schon vorhanden)	{a} に番号を付加（同名あり）
+{a} ohne Aufnahmedatum: nach Dateidatum abgelegt	撮影日なし {a}：ファイルの日付で配置済み
+Sensor-Gruppe	センサーグループ
+Hersteller	メーカー
+Kamera (aus der Datei)	カメラ（ファイルから）
+Ordnername {Camera}	フォルダ名 {Camera}
+Gruppe {Sensor}	グループ {Sensor}
+Ordnername	フォルダ名
+Bayer	Bayer
+X-Trans	X-Trans
+Name fehlt	名前がありません
+„Standard“ ist schon vergeben	「標準」は使用済みです
+Diesen Namen gibt es schon	この名前はすでにあります
+Ordner zeigen	フォルダを表示
+↩ übernimmt; „/“ legt eine weitere Ebene an	↩ で適用。「/」で階層を追加
+Was vor dem Import eine Entscheidung braucht	読み込み前に判断が必要なこと
+Wohin die Fotos je Kamera kommen	カメラごとの写真の行き先
+Import-Vorlage: Modus, Ziel, Ordnermuster, zweite Kopie und „Beim Import anwenden“	読み込みテンプレート：モード、保存先、フォルダパターン、2つ目のコピー、「読み込み時に適用」
+Felder weichen von der Vorlage ab; „Vorlage aktualisieren“ im Menü übernimmt sie	テンプレートと異なる項目があります。メニューの「テンプレートを更新」で保存します
+Zuordnen	割り当て
+Übernahme fehlgeschlagen: {e}	取り込みに失敗: {e}
+Hinweis schließen; Zuordnen geht weiter in Einstellungen → Bibliothek	通知を閉じる。割り当ては設定 → ライブラリでいつでも可能
+Capture-One-Katalog übernehmen	Capture One カタログを取り込む
+Capture One schreibt gerade. Bitte Capture One beenden.	Capture One が書き込み中です。Capture One を終了してください。
+Der Katalog hat sich beim Lesen geändert. Bitte Capture One beenden und erneut versuchen.	読み込み中にカタログが変更されました。Capture One を終了して再試行してください。
+Das ist kein Capture-One-Katalog.	Capture One カタログではありません。
+Diese Capture-One-Version kennt graineo noch nicht.	この Capture One のバージョンにはまだ対応していません。
+Der Katalog ist nicht erreichbar.	カタログにアクセスできません。
+Capture-One-Katalog	Capture One カタログ
+{a} übernehmen	{a}を取り込む
+Angehalten	一時停止中
+Läuft im Hintergrund weiter; Anhalten und Abbrechen in der Aktivitätsliste.	バックグラウンドで続行します。一時停止と中止はアクティビティ一覧で。
+Offene Farben lassen sich jederzeit zuordnen: Einstellungen → Bibliothek → Fremdbestand.	未割り当ての色はいつでも割り当てられます: 設定 → ライブラリ → 他のアプリ
+Ziel für die Originale aus dem Katalog	カタログ内オリジナルの保存先
+Capture-One-Katalog wählen	Capture One カタログを選択
+Schon da	既存
+{a} schon in der Bibliothek: werden abgeglichen, nicht doppelt angelegt	{a}はライブラリに既存: 照合され、重複しません
+Vorhandene graineo-Werte bleiben, Leeres wird gefüllt. Bei jeder Wiederholung gilt die Abgleichregel wie bei Lightroom.	既存の graineo の値は保持し、空欄のみ埋めます。繰り返し時は Lightroom と同じ照合ルールです。
+Verwaltet	管理
+{a} im Katalog · {b}	カタログ内に{a} · {b}
+Originale	オリジナル
+Geprüft kopieren	検証付きでコピー
+Im Katalog lassen	カタログ内のまま
+Auslassen	除外
+Kein Ziel	保存先なし
+frei {a}	空き {a}
+Dateiorte	ファイルの場所
+{a} nicht am alten Ort · {b} wiedergefunden	{a}件が元の場所にない · {b}件を再発見
+Verschobene Ordner verwenden	移動したフォルダーを使用
+{a} nicht gefunden: im Bericht, nicht aufgenommen	{a}件が見つかりません: レポートに記載、追加しません
+{a} als Sammlungen (Satz „Capture One“)	{a}をコレクションとして (セット「Capture One」)
+Album	アルバム
+Alben	アルバム
+Nur wo das Foto in graineo noch keinen hat; bei Wiederholung gilt die Abgleichregel	graineo でまだ未設定の場合のみ。繰り返し時は照合ルールに従います
+{a} als virtuelle Kopien	{a}を仮想コピーとして
+Variante	バリアント
+Varianten	バリアント
+Bearbeitungen werden nicht übernommen; deine Fassungen in Capture One bleiben unberührt. Kein Rückgängig – eine Wiederholung gleicht ab.	編集は取り込みません。Capture One のバージョンはそのままです。元に戻せません – 繰り返すと照合されます。
+Katalog übernehmen: {a} · {d} von {n}	カタログ取り込み: {a} · {d}/{n}
+Katalog übernehmen	カタログ取り込み
+Etiketten zuordnen: {d} von {n}	ラベルを割り当て中: {d}/{n}
+Etiketten zuordnen	ラベルを割り当て
+Katalog übernehmen:	カタログ取り込み:
+Etiketten zuordnen:	ラベルを割り当て中:
+Alle Zuordnungen	すべての割り当て
+{z} – fasst {a} zusammen	{z} – {a}とまとめる
+{z} – fasst {a} und {b} zusammen	{z} – {a}と{b}をまとめる
+{a} (Vorschlag)	{a} (提案)
+Antwort vergessen	回答を忘れる
+Einem graineo-Etikett zuordnen, als Stichwort behalten, nur am Foto merken oder ignorieren	graineo のラベルに割り当て、キーワードとして保持、写真にのみ記録、または無視
+Vorschlag: die nächste graineo-Farbe. Ohne Wahl bleibt die Farbe offen.	提案: 最も近い graineo の色。選択しなければ未割り当てのままです。
+eindeutig	一致
+beantwortet	回答済み
+noch keine Antwort	未回答
+{z} fasst {a} zusammen	{z}は{a}をまとめます
+graineo-Etiketten nach {p} benennen	graineo のラベルを{p}に合わせて命名
+Stellt die Etikettnamen auf „Eigene“ mit den Namen dieses Programms	ラベル名を「カスタム」にして、このアプリの名前を使います
+Alle Antworten für dieses Programm vergessen; offene Farben werden wieder gefragt	このアプリの回答をすべて忘れます。未割り当ての色は再度確認されます
+Zuordnungen ausblenden	割り当てを隠す
+Pink	ピンク
+Braun	茶
+Nur merken	記録のみ
+Ignorieren	無視
+offen	未割り当て
+{a} erkannt, zugeordnet	{a}を認識し割り当て済み
+1 Farbe ohne Entsprechung	対応のない色 1
+{n} Farben ohne Entsprechung	対応のない色 {n}
+{a} · {b} zugeordnet	{a} · {b}件割り当て済み
+1 Etikett braucht eine Zuordnung	割り当てが必要なラベル 1
+{n} Etiketten brauchen eine Zuordnung	割り当てが必要なラベル {n}
+{a} aus {p}	{p}から{a}
+Konflikt	競合
+{n} Etiketten offen	未割り当てラベル {n}
+{n} schon da	既存 {n}
+{n} ausgelassen	除外 {n}
+{n} fehlgeschlagen	失敗 {n}
+{n} nicht erreicht	未処理 {n}
+{n} nicht gefunden	見つからない {n}
+Smart-Alben nicht übernommen: {a}	スマートアルバムは取り込みません: {a}
+Konflikt: {a} ({b})	競合: {a} ({b})
+… und {n} weitere Konflikte	…ほか {n} 件の競合
+Nicht gefunden: {a}	見つかりません: {a}
+… und {n} weitere nicht gefunden	…ほか {n} 件が見つかりません
+{a} im Papierkorb, nicht gezählt	ゴミ箱に{a}件 (数えません)
+{a} weitere Varianten	追加バリアント {a}
+ohne {a}	なし {a}
+{a} mit Farbe, {b} ohne	色あり {a}、なし {b}
+{a} Smart-Alben werden nur genannt	スマートアルバム {a} は一覧のみ
+{a} referenziert	参照 {a}
+{a} im Katalog verwaltet	カタログ管理 {a}
+{a} nicht am alten Ort	元の場所にない {a}
+Fremdbestand	他のアプリ
+Fremdetiketten zuordnen	他アプリのラベルを割り当て
+Zuordnen …	割り当て…
+Liest die Etiketten …	ラベルを読み込み中…
+Keine Etiketten anderer Programme in der Bibliothek.	ライブラリに他アプリのラベルはありません。
+Auf {a} anwenden	{a}に適用
+Ändert nur Fotos, deren Etikett noch aus der Zuordnung stammt; von Hand gesetzte bleiben. ⌘Z nimmt es zurück.	ラベルが割り当て由来のままの写真だけを変更します。手動で設定したものは保持。⌘Z で元に戻せます。
+{a} mit Pink wurden früher Lila	ピンクの{a}は以前は紫になっていました
+Auf {a} setzen	{a}に設定
+Lila lassen	紫のまま
+Die Fotos behalten Lila; die Frage kommt nicht wieder	写真は紫のままです。この質問は再表示されません
+Fremde Begleitdateien anpassen	他アプリのサイドカーを調整
+{d} von {n}	{d}/{n}
+Aus: In Begleitdateien anderer Programme schreibt graineo nur eigene Felder; Bewertung, Etikett und Stichwörter dort bleiben unverändert.	オフ: 他アプリのサイドカーには graineo 独自の項目だけを書き込みます。評価、ラベル、キーワードは変更しません。
+Ziel wählen …	保存先を選択…
+1 Foto mit Pink wurde früher Lila	ピンクの写真 1 枚は以前は紫になっていました
+Foto mit offenem Etikett	枚（ラベル未割り当て）
+Fotos mit offenem Etikett	枚（ラベル未割り当て）
+{a} weitere ausgelassen	その他 {a} 件は除外
+Keine Autos gewählt (Rechtsklick: wählen)	自動補正が選ばれていません（右クリックで選択）
+Gewählte Autos anwenden: {list} (Rechtsklick: wählen)	選んだ自動補正を適用：{list}（右クリックで選択）
+Mit AUTO anwenden	AUTO で適用
+Überlagerung der Maske: aus, nur beim Malen, automatisch beim Formen oder immer	マスクのオーバーレイ：オフ、描画中のみ、形成中に自動、または常時
+Zelle	セル
+Einheit	単位
+Beim Malen	描画中
+Format hochkant	縦向き
+Format quer	横向き
+Zentimeter	センチメートル
+Millimeter	ミリメートル
+Zoll	インチ
+Dieses Format aus der Liste nehmen	このサイズをリストから削除
+Format sichern	サイズを保存
+Format in die Liste aufnehmen, für alle Vorlagen	サイズをリストに追加（すべてのテンプレートで使用）
+Eigenes Format 18 × 24 auf A4	カスタムサイズ 18 × 24（A4）
+Größe des Fotos auf dem Papier; das Foto füllt sie, der Überstand wird abgeschnitten (im Bild ziehen verschiebt den Ausschnitt)	用紙上の写真のサイズ。写真がサイズいっぱいに配置され、はみ出した部分は切り取られます（画像内をドラッグすると切り抜き位置を移動）
+{n} Farbe	{n} 色
+{n} Farben	{n} 色
+Aus Capture One	Capture One から
+Fotos, Sterne, Etiketten, Stichwörter und Alben übernehmen. Der Katalog wird nur gelesen.	写真、評価、ラベル、キーワード、アルバムを取り込みます。カタログは読み取るだけです。
+Zurücknehmen: {t}	自動を取り消す：{t}
+Auto zurückgenommen: {name}	自動を取り消し：{name}
+Dateityp	ファイルタイプ
+Nur RAW-Dateien ({n})	RAW ファイルのみ（{n}）
+Nur JPEG-Dateien ({n})	JPEG ファイルのみ（{n}）
+Nur andere Bilddateien wie HEIC, TIFF, PNG ({n})	HEIC・TIFF・PNG などその他の画像ファイルのみ（{n}）
+Alle Dateitypen ({n})	すべてのファイル形式（{n}）
+Andere	その他
+Der Dateityp-Filter lässt sich nicht als Regel sichern	ファイルタイプのフィルタはルールとして保存できません
+Rechnet … – ein Klick wirkt erst, wenn die Automatik fertig ist	計算中 … – 自動設定が終わるとクリックが効きます
+Nur angesehen: eingeschränkte Funktionen, nichts wird in die Bibliothek aufgenommen. „+ Aufnehmen“ fügt den Ordner an Ort und Stelle hinzu, ✕ schließt ihn	表示のみ：機能は限定され、ライブラリには何も追加されません。「+ 追加」でフォルダをその場所のまま追加、✕ で閉じます
+Zur Bibliothek hinzufügen, an Ort und Stelle: öffnet den Import mit diesem Ordner	その場所のままライブラリに追加：このフォルダで読み込みを開きます
+Ordner zur Bibliothek hinzufügen – bleibt an Ort und Stelle	フォルダをライブラリに追加 – 場所はそのまま
+Einmalig ansehen, eingeschränkt: nichts wird in die Bibliothek aufgenommen. Verändert nichts.	一度だけ表示（機能限定）：ライブラリには何も追加されません。何も変更しません。
+Apple Fotos trennen?	Apple 写真の接続を解除しますか？
+Die Fotos aus Apple Fotos werden in graineo ausgeblendet. Ihre Daten bleiben erhalten; Wiedereinschalten zeigt alles sofort wieder.	Apple 写真の写真は graineo で非表示になります。データは保持され、再びオンにするとすぐにすべて表示されます。
+Nur ausblenden	非表示のみ
+Aus graineo entfernen …	graineo から削除 …
+Aus graineo entfernen?	graineo から削除しますか？
+{n} aus Apple Fotos verlieren in graineo Bearbeitungen, Sterne, Etiketten und Stichwörter. Apple Fotos selbst bleibt unverändert.	Apple 写真の {n} は graineo での編集・星・ラベル・キーワードを失います。Apple 写真自体は変わりません。
+Apple Fotos aus graineo entfernen: {d} von {n}	Apple 写真を graineo から削除中：{d} / {n}
+Apple Fotos aus graineo entfernen	Apple 写真を graineo から削除
+
+Auf die andere Seite	反対側に移動
+
+
+
+Werkzeug „Info“ öffnen	情報ツールを開く
+Werkzeug „Bearbeiten“ öffnen	編集ツールを開く
+
+Look zurücksetzen	ルックをリセット
+
+Nicht genug Platz	スペースが足りません
+
+Filmlooks Farbe	カラーフィルムルック
+
+Filmlooks S/W	モノクロフィルムルック
+
+Eigene Looks	自分のルック
+
+Alle Looks anzeigen …	すべてのルックを表示 …
+
+Aktivität	アクティビティ
+
+Erledigt	完了
+
+vor {a}	{a}前
+
+Erledigte Aufgaben leeren	完了したタスクを消去
+
+Zeigt laufende und abgeschlossene Aufgaben.	実行中と完了したタスクを表示します。
+
+Hintergrundarbeit lässt sich pausieren; Import und Export laufen weiter.	バックグラウンド処理を一時停止できます。読み込みと書き出しは続行します。
+
+1 Hintergrundaufgabe	バックグラウンドタスク1件
+
+Hintergrund: {n} Aufgaben	バックグラウンド: {n}件のタスク
+
+Bewertung abgeschlossen · {a}	評価完了 · {a}
+
+Übernahme fehlgeschlagen	取り込みに失敗しました
+
+Apple Fotos: Entfernen nach {a} abgebrochen	Apple写真: {a}の後に削除を中止
+
+Apple Fotos: {a} aus graineo entfernt	Apple写真: graineoから{a}を削除
+
+Apple-Fotos-Entfernen fehlgeschlagen	Apple写真の項目を削除できませんでした
+Gespeichert im Browser und als XMP im Ordner	ブラウザとフォルダ内の XMP に保存
+Nur in diesem Browser gespeichert	このブラウザにのみ保存
+Bearbeitungen, Bewertungen und virtuelle Kopien bleiben in diesem Browser erhalten. Der Browser kann seinen Speicher löschen (Websitedaten löschen, wenig Platz, privates Fenster): „Sicherung herunterladen“ sichert sie als ZIP	編集、評価、仮想コピーはこのブラウザに保存されます。ブラウザは保存領域を消去することがあります（サイトデータの削除、空き容量不足、プライベートウィンドウ）。「バックアップをダウンロード」で ZIP として保存できます
+Sicherung herunterladen (ZIP)	バックアップをダウンロード（ZIP）
+Sicherung wiederherstellen …	バックアップを復元 …
+Sicherung konnte nicht gelesen werden	バックアップを読み込めませんでした
+Browser-Speicher gesperrt (privates Fenster oder Einstellungen des Browsers) – Bearbeitungen gelten nur bis zum Neuladen	ブラウザの保存領域がブロックされています（プライベートウィンドウまたはブラウザの設定）– 編集は再読み込みまで有効です
+Sicherung wiederhergestellt: {n} XMP-Dateien	バックアップを復元しました：XMP ファイル {n} 件
+Im Browser nicht verfügbar: Masken aus der Bildanalyse brauchen Module der Desktop-App	ブラウザでは利用できません：画像解析によるマスクにはデスクトップアプリのモジュールが必要です
+Im Browser nicht verfügbar: virtuelle Kopien brauchen die Bibliothek der Desktop-App	ブラウザでは利用できません：仮想コピーにはデスクトップアプリのライブラリが必要です
+Im Browser nicht verfügbar: die HDR-Fassung gibt es nur in der Desktop-App	ブラウザでは利用できません：HDR 版はデスクトップアプリのみです
+Im Browser nicht verfügbar: die Bibliothek gibt es nur in der Desktop-App	ブラウザでは利用できません：ライブラリはデスクトップアプリのみです
+Bearbeitungen werden im Browser gesichert – der Browser wird gebeten, sie dauerhaft zu behalten	編集はブラウザに保存されます – ブラウザに永続的な保持を依頼しています
+Der Browser behält die Bearbeitungen dauerhaft	ブラウザは編集を永続的に保持します
+Der Browser kann die Bearbeitungen bei Platzmangel löschen – „Sicherung herunterladen“ im Ordnermenü sichert sie	空き容量が不足するとブラウザが編集を削除することがあります – フォルダメニューの「バックアップをダウンロード」で保存できます
+Dauerhaft gespeichert	永続的に保存
+Der Browser hat zugesagt, diesen Speicher nicht von selbst zu löschen (Websitedaten löschen löscht ihn trotzdem)	ブラウザはこの保存領域を自動的に消去しないことに同意しました（サイトデータを消去すると削除されます）
+Nicht dauerhaft: Browser kann löschen	永続的ではありません：ブラウザが消去する場合があります
+Der Browser hat dauerhaftes Speichern nicht zugesagt und kann den Speicher bei Platzmangel löschen: Sicherung herunterladen	ブラウザは永続保存を許可しておらず、空き容量不足時に消去する場合があります：バックアップをダウンロードしてください
+Vorschau groß	大きいプレビュー
+Vorschau klein	小さいプレビュー
+Ohne Vorschau: spart Rechenzeit	プレビューなし：計算時間を節約
+Vergleichen ist nur mit Vorschau verfügbar	比較にはプレビューが必要です
+Liste	一覧
+Film wird geladen … ({mb} MB)	フィルムを読み込み中 …（{mb} MB）
+Film konnte nicht geladen werden – keine Verbindung zum Server?	フィルムを読み込めませんでした。サーバーに接続できない可能性があります。
+{n} Fotos gefunden	{n}枚の写真が見つかりました
+Ordner als Quelle wählen	読み込み元フォルダを選択
+Kameranamen	カメラ名
+Wähle einen passenden Modus für diese Quelle	この読み込み元に適したモードを選んでください
+keine Mitteilung	通知なし
+Schnellimport ist eingereiht	クイック読み込みは待機中です
+{a} von „{q}“ nach „{z}“ verschieben?	{a}を「{q}」から「{z}」へ移動しますか？
+{a} gefunden · {b} neu · {c} schon da	{a}件検出 · 新規{b} · 既存{c}
+Keine neuen Fotos	新しい写真はありません
+Mit Vorlage importieren ({n})	テンプレートで読み込む（{n}）
+Mit Vorlage importieren	テンプレートで読み込む
+Wähle eine Quelle	ソースを選択
+Ziel wird geprüft …	保存先を確認中 …
+Neue Fotos hinzufügen, wo sie liegen	新しい写真をその場で追加
+Neue Fotos geprüft kopieren	新しい写真を検証付きでコピー
+Neue Fotos verschieben (mit Rückfrage)	新しい写真を移動（確認あり）
+Fotos verschieben?	写真を移動しますか？
+Dieser Import	今回の読み込み
+Modus	モード
+Fortschritt, Anhalten und Abbrechen im Fach Aktivität	進行・一時停止・中止はアクティビティで
+Alle neuen Fotos der Quelle mit der Vorlage importieren, ohne Fenster	ソースの新しい写真をすべてテンプレートで読み込む（ウィンドウなし）
+Das Import-Fenster mit dieser Quelle öffnen	このソースで読み込みウィンドウを開く
+Sichten …	確認 …
+Importieren ({n})	読み込む（{n}）
+Unterordner nach Kamera und Datum	カメラと日付でサブフォルダ
+Unterordner, zweite Kopie und Metadaten: Sichten …	サブフォルダ・2つ目のコピー・メタデータ：確認 …
+Kein Ordner gewählt	フォルダ未選択
+{b} neu · {c} schon da	新規{b} · 既存{c}
+Ein Import läuft – Aktivität ›	読み込み中 – アクティビティ ›
+Mitteilung am Ende	終了時に通知
+verlustfrei	ロスレス
+JPEG XL {a}	JPEG XL {a}
+WebP {a}	WebP {a}
+DNG linear	リニアDNG
+Sensorebenen	センサーレイヤー
+kurze Kante {n} px	短辺 {n} px
+gerade eben	たった今
+vor {n} Min.	{n}分前
+Dieser Export	今回の書き出し
+Warteschlange	キュー
+Noch keine Vorlagen – im Export-Dialog sichern.	テンプレートはまだありません。書き出しダイアログで保存してください。
+Eigene Einstellungen	独自の設定
+Zielordner wählen …	書き出し先フォルダを選択 …
+Feinheiten …	詳細 …
+Export-Dialog: Format, Größe, Dateiname und mehr	書き出しダイアログ：形式、サイズ、ファイル名など
+Export fortsetzen	書き出しを再開
+Export pausieren	書き出しを一時停止
+Export nach dem aktuellen Foto anhalten; Wartende starten nicht	現在の写真の後で書き出しを一時停止。待機中の書き出しは開始しません
+Alle abbrechen	すべてキャンセル
+Wartet · Ziel: {d}	待機中 · 書き出し先：{d}
+Nichts in der Warteschlange	キューは空です
+{a} fehlgeschlagen	{a}件失敗
+fehlgeschlagen	失敗
+Verlauf leeren	履歴を消去
+Export pausiert	書き出し一時停止中
+{n} in der Warteschlange	キューに{n}件
+In die Warteschlange	キューに追加
+Ändern ▸	変更 ▸
+Ersetzen durch	置き換え
+Platzhalter suchen	プレースホルダーを検索
+{p} einfügen	{p} を挿入
+Muster ist leer	パターンが空です
+{n} Fotos bekämen denselben Namen → Nummer wird angehängt	{n} 枚の写真が同じ名前になります → 番号を付加
+{c} werden durch _ ersetzt	{c} は _ に置き換えられます
+Jahr kurz	年（2桁）
+Monatsname	月名
+Uhrzeit	時刻
+Datum kompakt	日付（短縮）
+„_mono“ bei S/W	白黒時「_mono」
+Platzhalter	プレースホルダー
+Mit Platzhaltern bearbeiten	プレースホルダーで編集
+Als Text bearbeiten	テキストとして編集
+ohne Aufnahmedatum	撮影日なし
+ohne Kameranamen	カメラ名なし
+Von einer Karte wird immer kopiert	カードからは常にコピーされます
+{a} (geändert)	{a}（変更あり）
+Als neue Vorlage sichern …	新しいテンプレートとして保存…
+Vorlage „{a}“ aktualisieren	テンプレート「{a}」を更新
+Keine Quelle	ソースなし
+Andere Quelle …	別のソース…
+Vorgabe „{a}“	プリセット「{a}」
+Kameranamen …	カメラ名…
+Ziel „{p}“ ist nicht erreichbar.	保存先「{p}」に接続できません。
+Noch kein Ziel gewählt.	保存先がまだ選ばれていません。
+Ziel: {a} frei, {b} nötig.	保存先：空き {a}、必要 {b}。
+{a} ohne Aufnahmedatum: nach Dateidatum abgelegt.	撮影日なし {a}：ファイルの日付で保存。
+{a} ohne Kameramodell: Ordner „Unknown“.	カメラ機種なし {a}：フォルダ「Unknown」。
+Ein Import läuft. Dieser startet danach.	読み込みが実行中です。この読み込みはその後に始まります。
+Neue	新規
+Alle Typen	すべての種類
+{a} von {b} Typen	{b} 種類中 {a}
+{a} vermutlich da	{a} 件はおそらく取り込み済み
+{a} identisch	{a} 件が同一
+Lightroom-Katalog …	Lightroom カタログ…
+Capture-One-Katalog …	Capture One カタログ…
+Ordner oder Fotos auch hierher ziehen.	フォルダや写真をここにドラッグすることもできます。
+Kopieren wählen	コピーを選択
+Anderes Ziel …	別の保存先…
+Ohne zweite Kopie	2つ目のコピーなし
+Unterordner …	サブフォルダ…
+Von der Kamera wird immer kopiert.	カメラからは常にコピーされます。
+Von einer Karte wird immer kopiert.	カードからは常にコピーされます。
+Vorlagen verwalten	テンプレートを管理
+Unterordner bearbeiten …	サブフォルダを編集…
+Karte auswerfen	カードを取り出す
+Keine zweite Kopie	2つ目のコピーなし
+Fotos, Bewertungen und Entwicklungen aus einem Lightroom-Katalog übernehmen (eigenes Fenster)	Lightroom カタログから写真・評価・現像を引き継ぐ（専用ウインドウ）
+Fotos und Bewertungen aus einem Capture-One-Katalog übernehmen (eigenes Fenster)	Capture One カタログから写真と評価を引き継ぐ（専用ウインドウ）
+Dateitypen der Quelle: abgewählte Dateien werden weder gezeigt noch importiert	ソースのファイル形式：選択解除したファイルは表示も読み込みもされません
+Schon da: gleicher Inhalt in der Bibliothek, egal unter welchem Namen; vermutlich da: gleiche Größe und Name oder Aufnahmezeit wie ein Foto auf einem nicht verbundenen Laufwerk; identisch: bytegleiche Kopien in dieser Quelle	取り込み済み：名前に関係なくライブラリに同じ内容あり。おそらく取り込み済み：未接続ドライブ上の写真とサイズと名前または撮影時刻が同じ。同一：このソース内のバイト単位で同一のコピー
+Import-Vorlage: Modus, Ziel, Unterordner, zweite Kopie und was beim Import angewandt wird	読み込みテンプレート：モード、保存先、サブフォルダ、2つ目のコピー、読み込み時に適用する内容
+Ordnernamen je Kamera für die Platzhalter „Kamera“ und „Sensor“	プレースホルダ「カメラ」「センサー」用のカメラごとのフォルダ名
+Ersetzen, wenn geändert	変更時に置き換え
+Für wiederholte Exporte in denselben Ordner: nur Fotos, deren Entwicklung sich seit dem letzten Export geändert hat, werden neu geschrieben (alte in den Papierkorb)	同じフォルダへの繰り返し書き出し用：前回の書き出し以降に現像が変わった写真だけを書き直します（古いファイルはゴミ箱へ）
+{n} gibt es schon → ersetzt, wenn geändert	{n}件は既存 → 変更時に置き換え
+Läuft · {n} wartet	実行中・{n}件待機
+Auswahl · {a}	選択・{a}
+Gefilterte · {a}	絞り込み・{a}
+Alle · {a}	すべて・{a}
+Jedes Foto in den Ordner seines Originals	各写真を元ファイルのフォルダへ
+Export · {a}	書き出し・{a}
+gezeigte Fassung	表示中の版
+Bei Paaren: {a}	ペア：{a}
+gleicher Name: {a}	同名：{a}
+Ändern: Paare, gleiche Namen, Nummer	変更：ペア、同名、番号
+Original · unverändert	オリジナル・無変更
+Lange Kante {n} px	長辺 {n} px
+Kurze Kante {n} px	短辺 {n} px
+geschärft	シャープ済み
+Dateigröße begrenzt	ファイルサイズ制限
+nach Datum	日付別
+nach Ordner	フォルダ別
+{a} Originale nicht erreichbar (offline) – werden übersprungen	{a}件のオリジナルに接続できません（オフライン）– スキップします
+Noch kein Zielordner gewählt	書き出し先フォルダが未選択です
+Zielordner nicht beschreibbar: {e}	書き出し先に書き込めません：{e}
+Ein Export läuft – dieser kommt in die Warteschlange und startet danach.	書き出し中です – これはキューに入り、その後に開始します。
+Keine Fotos	写真なし
+Miniatur aus der Vorschau; Größe geschätzt an einer Probe.	プレビューのサムネイル。サイズはサンプルから推定。
+Orig.	元
+{a} Kopie {n}	{a} コピー {n}
+Mit letzten Einstellungen exportieren (ohne Fenster)	前回の設定で書き出し（ウインドウなし）
+Zum Teilen	共有用
+Weiterbearbeiten	さらに編集用
+Export-Fenster: Format, Größe, Dateiname und mehr	書き出しウインドウ：形式、サイズ、ファイル名など
+Geschätzte Gesamtgröße, an einer Probe des ersten Fotos	推定合計サイズ（最初の写真のサンプルから）
+Warten auf den Export …	書き出しを待っています…
+Export läuft	書き出し中
+{a} von {b} Fotos exportiert, {n} Aufträge warten.	{b}枚中{a}枚を書き出し済み、{n}件の書き出しが待機中です。
+{a} von {b} Fotos exportiert.	{b}枚中{a}枚を書き出し済みです。
+{n} Aufträge warten.	{n}件の書き出しが待機中です。
+Die Warteschlange bleibt beim Beenden nicht erhalten; Fertiges bleibt.	終了するとキューは保持されません。書き出し済みのファイルは残ります。
+Weiter exportieren	書き出しを続ける
+Warten und beenden	待ってから終了
+{a} von {b} Fotos exportiert, 1 Auftrag wartet.	{b}枚中{a}枚を書き出し済み、1件の書き出しが待機中です。
+1 Auftrag wartet.	1件の書き出しが待機中です。
+Ansehen	表示
+wird gelesen …	読み込み中…
+Im Import-Fenster mit dieser Quelle öffnen	このソースで読み込みウインドウを開く
+Mitteilung, wenn fertig	完了したら通知
+1 Auftrag	1 件
+{n} Aufträge	{n} 件
+Alle Fotos der Ansicht	表示中のすべての写真
+Alle Fotos, die der Filter zeigt	フィルターで表示されているすべての写真
+Die gewählten Fotos, ohne Auswahl das aktive	選択した写真（選択がなければアクティブな写真）
+Anderer Ordner …	別のフォルダ…
+Ausgabegröße des ersten Fotos	最初の写真の出力サイズ
+Breite und Höhe als Rahmen; kleinere Fotos werden nicht vergrößert.	幅と高さを枠として指定。小さい写真は拡大しません。
+Lange Kante: Hoch- wie Querformat; kleinere Fotos werden nicht vergrößert.	長辺：縦横どちらも同じ。小さい写真は拡大しません。
+Kurze Kante: Hoch- wie Querformat; kleinere Fotos werden nicht vergrößert.	短辺：縦横どちらも同じ。小さい写真は拡大しません。
+DNG Kameraprofil	DNG カメラプロファイル
+Dateiname bearbeiten	ファイル名を編集
+Dreht mit dem Hochformat	縦位置に合わせて回転
+Druck	印刷
+Entwurf	下書き
+GPS mitschreiben	GPS を含める
+Geschätzte Größe einer Datei, an einer Probe des ersten Fotos	1 ファイルの推定サイズ（最初の写真で試算）
+Laufwerk „{a}“ ist nicht verbunden	ドライブ「{a}」が接続されていません
+Maß	基準
+Web	Web
+Raw	Raw
+Zum Weiterbearbeiten: DNG oder OpenEXR	さらに編集用：DNG または OpenEXR
+ergibt	結果
+je Foto	写真ごと
+nach der Warteschlange	キューの後
+nach „{a}“	「{a}」の後
+volle Auflösung	フル解像度
+hochgerechnet	拡大
+unkomprimiert	非圧縮
+„{k}“ entfernen (Klick)	「{k}」を外す（クリック）
++ hinzufügen	+ 追加
+2. Kopie nicht erreichbar	2つ目のコピー先に接続できません
+Alle gezeigten Fotos wählen	表示中の写真をすべて選択
+an Ort und Stelle	その場で
+Auch Fotos, die schon in der Bibliothek sind, und bytegleiche Kopien	ライブラリにある写真とバイト単位で同一のコピーも
+Capture One …	Capture One …
+Diese Art geht hier nicht	この方法はここでは使えません
+Je Kamera …	カメラごと …
+Karte „{n}“	カード「{n}」
+Kein Foto wählen	写真を選択しない
+Kopieren braucht einen Ordner für die Fotos.	コピーには写真用のフォルダーが必要です。
+Lightroom …	Lightroom …
+Mitteilung	通知
+Noch kein Zielordner	保存先フォルダーがまだありません
+Nur Fotos, die noch nicht in der Bibliothek sind	まだライブラリにない写真だけ
+Ohne Aufnahmedatum	撮影日なし
+Ohne Kameramodell	カメラ機種なし
+Systemmitteilung, wenn der Import fertig ist und graineo nicht vorn ist	読み込みが終わり、graineo が前面にないときにシステム通知
+Verschieben braucht einen Ordner für die Fotos.	移動には写真用のフォルダーが必要です。
+von {b} gewählt	/ {b} 枚を選択
+Was die gewählten Fotos brauchen, gegen den freien Platz im Ziel	選択した写真に必要な容量と保存先の空き容量
+Zu wenig Platz im Ziel	保存先の空き容量が足りません
+{n} seit Export geändert	書き出し後に {n} 枚を変更
+Diese Fotos in der Bibliothek zeigen	これらの写真をライブラリに表示
+Nur Geänderte erneut exportieren	変更した写真だけ再書き出し
+{n} noch nicht exportiert	{n} 枚は未書き出し
+Klick wählt die Fotos dieses Exports, ein zweiter Klick zeigt den Zielordner	クリックでこの書き出しの写真を選択、もう一度クリックで保存先フォルダを表示
+Fotos dieses Exports nicht mehr bekannt	この書き出しの写真は不明です
+Erneut exportieren	再書き出し
+Letzte Ziele	最近の保存先
+Aus den Favoriten nehmen	お気に入りから外す
+Ordner als Favorit merken	フォルダをお気に入りに登録
+An Ort und Stelle aufgenommen	元の場所のまま追加
+{n} geprüft kopiert	{n} 枚をコピー・検証済み
+Nichts kopiert	コピーなし
+Fehler – Karte nicht löschen	エラー: カードを消去しないでください
+Geprüft kopiert	コピー・検証済み
+Karte kann formatiert werden	カードを初期化できます
+Zweite Kopie fehlt	2 つ目のコピーなし
+Fotos dieses Imports zeigen	この読み込みの写真を表示
+Seit Export geändert	書き出し後に変更
+Noch nicht exportiert	未書き出し
+{n} seit Export geändert – Klick zeigt diese Fotos in der Bibliothek	書き出し後に {n} 枚を変更 – クリックでライブラリに表示
+{n} noch nicht exportiert – Klick zeigt diese Fotos in der Bibliothek	{n} 枚が未書き出し – クリックでライブラリに表示
+Geänderte zeigen	変更したものを表示
+Noch nicht exportierte zeigen	未書き出しを表示
+Geänderte exportieren	変更分を書き出し
+Zu wenig Platz: {a} frei, {b} nötig	空き容量が不足: 空き{a}、必要{b}
+Zweite Kopie nicht erreichbar	2つ目のコピー先に接続できません
+Eigenes …	カスタム…
+{a} ohne Datum	{a} 日付なし
+{a} ohne Aufnahmedatum: sie werden nach Dateidatum abgelegt.	{a} 撮影日なし: ファイルの日付で振り分けます。
+{a} ohne Modell	{a} モデルなし
+{a} ohne Kameramodell: sie kommen in den Ordner „Unknown“.	{a} カメラモデルなし: フォルダ「Unknown」に入ります。
+Weicht von der Vorlage ab	テンプレートと異なります
+Weniger	少なく表示
+Mehr …	もっと見る…
+Raw (DNG, EXR)	Raw (DNG, EXR)
+Fotos wählen: dieses Foto, Auswahl, Gefilterte oder Alle	写真を選択: この写真、選択中、絞り込み、すべて
+je Datei	1ファイルあたり
+Vorlage: Format, Größe, Dateiname, Ziel, Metadaten, Foveon und Danach	テンプレート: 形式、サイズ、ファイル名、保存先、メタデータ、Foveon、書き出し後の動作
+Ein anderer Import läuft; dieser startet danach	別のインポートが実行中です。このインポートはその後に開始します
+Jahr / Datum	年 / 日付
+Jahr / Monat	年 / 月
+Kamera / Datum	カメラ / 日付
+Neue Fotos später	新しい写真を後で
+Neue Fotos später aufnehmen	新しい写真を後で追加
+Eigenes Muster …	独自のパターン…
+Unterordner mit Platzhaltern selbst zusammenstellen	プレースホルダーでサブフォルダーを自分で組み立てる
+Quelle wählen: Karte, Kamera, Ordner oder Katalog	ソースを選択: カード、カメラ、フォルダー、カタログ
+PNG	PNG
+WebP	WebP
+JXL	JXL
+JPEG XL	JPEG XL
+DNG · EXR	DNG · EXR
+Zu groß für den Browser: {mp} MP, Grenze {limit} MP	ブラウザーには大きすぎます：{mp} MP（上限 {limit} MP）
+kein Rand	余白なし
+ohne Film	フィルムなし
+Dunkelkammer: Film, Entwicklung, Korn	暗室：フィルム、現像、粒子
+Layout	レイアウト
+Seite einrichten …	ページ設定…
+{n} Foto	{n} 枚の写真
+{n} Seite	{n} ページ
+{n} Seiten	{n} ページ
+Drucken: Layout, Bild, Ausgabe	印刷：レイアウト、画像、出力
+Die Einstellungen weichen von der Vorlage ab	設定がテンプレートと異なります
+Alle Texte auf dem Blatt ein- oder ausschalten	シート上のすべての文字のオン/オフ
+Film nur in der App	フィルムはアプリ版のみ
+Als Rezept speichern	レシピとして保存
+Name des Rezepts	レシピ名
+Rezept geladen.	レシピを読み込みました。
+Rezept exportieren	レシピを書き出す
+graineo-Rezept	graineoレシピ
+Rezept exportiert.	レシピを書き出しました。
+Rezept importieren	レシピを読み込む
+Die Datei ist zu groß für ein Rezept.	ファイルがレシピとしては大きすぎます。
+Der Film dieses Rezepts ist hier nicht vorhanden.	このレシピのフィルムはここにはありません。
+Rezept löschen?	レシピを削除しますか?
+„{name}“ wird aus den Rezepten gelöscht. Das lässt sich nicht rückgängig machen.	「{name}」をレシピから削除します。この操作は元に戻せません。
+Rezept importieren …	レシピを読み込む …
+Rezepte verwalten …	レシピを管理 …
+Als Rezept sichern …	レシピとして保存 …
+Rezepte	レシピ
+Histogramm ausblenden	ヒストグラムを隠す
+Histogramm zeigen	ヒストグラムを表示
+Abzug zurücksetzen	プリントをリセット
+Film zurücksetzen	フィルムをリセット
+Alles zurücksetzen	すべてリセット
+Als LUT sichern …	LUTとして保存 …
+Gradation	階調
+Kein Foto offen	開いている写真はありません
+Mit Vorlage exportieren	テンプレートで書き出す
+Aktuelle Einstellungen als Vorgabe sichern	現在の設定をプリセットとして保存
+Vorgaben gelten der Entwicklung	プリセットは現像に適用されます
+Neue Vorgabe	新規プリセット
+↩ sichern · Esc	↩ 保存 · Esc
+Vorgabe umbenennen	プリセット名を変更
+Alle zeigen	すべて表示
+Weniger zeigen	表示を減らす
+Zum Original springen	オリジナルに戻る
+Exporte	書き出し
+Änderungen	変更
+VERLAUF	履歴
+Verlauf: Änderungen, Importe, Exporte	履歴: 変更、読み込み、書き出し
+Nur bei geöffnetem Foto	写真を開いているときのみ
+{tool}: nur bei geöffnetem Foto	{tool}: 写真を開いているときのみ
+Über graineo	graineo について
+Dunkelkammer: nur bei geöffnetem Foto	暗室：写真を開いている時のみ
+Fotos: Bibliothek, Ordner, Sammlungen	写真：ライブラリ、フォルダ、コレクション
+Fotos: zurück zum Einzelbild	写真：単一画像に戻る
+Fotos: zurück zum Raster	写真：グリッドに戻る
+Schienenpunkte beschriften	レールの項目にラベルを付ける
+Zurück zu Personen: dieselbe Person, dasselbe Gesicht	人物に戻る：同じ人物、同じ顔
+Filminfo	フィルム情報
+Keine Kamera-Standards	カメラ標準なし
+Gilt für neu geöffnete Fotos der Kamera. Bereits bearbeitete Fotos bleiben, wie sie sind.	このカメラで新しく開く写真に適用されます。編集済みの写真は変わりません。
+Kein neuer Look	新しいルックなし
+Defekte Pixelgruppen (für das Kamera-JPEG).	欠陥ピクセルのグループ（カメラのJPEG用）。
+Keine Exporte	書き出しなし
+Jahr/Tag der Aufnahme	撮影年/日
+Eigener Name mit Platzhaltern	プレースホルダー付きの独自名
+Keine Fotos im Umfang	対象範囲に写真なし
+graineo liest den Katalog nur.	graineoはカタログを読み取るだけです。
+Katalogdatei (.cocatalog) – Capture One vorher beenden	カタログファイル（.cocatalog）– 先にCapture Oneを終了
+SFD-Aufnahme	SFD撮影
+Keine Änderungen	変更なし
+Keine Fotos gewählt	写真が選択されていません
+Keine Kameras	カメラなし
+Gilt nur für neue Importe. Vorhandene Ordner werden nie umbenannt oder verschoben.	新規の読み込みにのみ適用されます。既存のフォルダーの名前変更や移動は行いません。
+Keine Importe	読み込みなし
+Keine Profile	プロファイルなし
+Keine eigenen Profile	独自プロファイルなし
+Fotos hierher ziehen	写真をここにドラッグ
+Später wieder aufnehmen: Importieren … → An Ort und Stelle.	後で再び追加するには: 読み込み … → その場所のまま。
+Der Abgleich nimmt den Ordner nicht wieder auf. Importieren … → An Ort und Stelle nimmt ihn später wieder auf.	同期はこのフォルダーを再び追加しません。後で 読み込み … → その場所のまま で追加できます。
+Suchausdruck	検索式
+Die Fotos bleiben in der Bibliothek.	写真はライブラリに残ります。
+Bibliothek belegt – abgebrochen	ライブラリが使用中 – 中止しました
+Keine Ordner	フォルダーなし
+Apple-Fotos-Bibliothek verbinden …	Apple Fotoライブラリを接続 …
+graineo liest den Lightroom-Katalog nur.	graineoはLightroomカタログを読み取るだけです。
+Gefunden:	見つかりました:
+Bibliothek neu aufgebaut – gilt ab dem nächsten Start. Die alte bleibt erhalten.	ライブラリを再構築しました – 次回起動から有効です。古いものは残ります。
+Grafikkarte ausgefallen – Prozessor rechnet bis zum Neustart	グラフィックカードが停止 – 再起動までプロセッサーで計算します
+Kein Messfeld	測定領域なし
+Ein Messfeld im Bild aufziehen.	画像上で測定領域をドラッグして作成します。
+Keine Probe	サンプルなし
+Farbe im Bild anklicken	画像内の色をクリック
+Nichts offen	未処理なし
+Bericht gespeichert.	レポートを保存しました。
+Ordner oder bis zu 10 Fotos	フォルダーまたは最大10枚の写真
+Blendenzahl	F値
+Brennweite in mm	焦点距離（mm）
+Empfindlichkeit	感度
+Verschlusszeit	シャッタースピード
+Tag der Woche	曜日
+Dateiformat	ファイル形式
+Rang 0–100	順位 0–100
+Rang 0–100 nach Persönlich	「個人」による順位 0–100
+Rang 0–100 nach Allgemein	「一般」による順位 0–100
+Rang 0–100 nach TOPIQ	TOPIQによる順位 0–100
+höchster Rang der Bewerter	評価者の最高順位
+niedrigster Rang, alle Bewerter mit Werten	最低順位（値のあるすべての評価者）
+zuletzt geändert	最終変更
+aufgenommen in die Bibliothek	ライブラリに追加
+Keine weiteren Fotos gewählt	他の写真が選択されていません
+Einzelne Buchstaben wirken nur ohne aktives Eingabefeld.	単独の文字キーは、入力欄がアクティブでないときのみ機能します。
+Nichts verändert. Sicherung der Bibliothek:	変更はありません。ライブラリのバックアップ:
+Nichts verändert.	変更はありません。
+
+Fach mit Reitern	タブ付きパネル
+SIGMA · 38 neu	SIGMA · 新規38件
+mit GPS	GPSあり
+ohne GPS	GPSなし
+lange Kante	長辺
+kurze Kante	短辺
+Pakete	パッケージ
+Foveon 2003	Foveon 2003
+Auto-Weißabgleich wie die Kamera, Farbglättung aus, anderer Detailfilter	オートホワイトバランスはカメラ準拠、色の平滑化オフ、別のディテールフィルター
+Foveon · Look	Foveon · ルック
+Look für Foveon-Kameras	Foveonカメラのルック
+Für neue Fotos aller Foveon-Kameras. Foveon 2003: bei SD9 bis DP2 Auto-Weißabgleich wie die Kamera, Farbglättung aus, anderer Detailfilter; bei Merrill und Quattro wärmerer Weißpunkt, mehr Farbtrennung. Je Foto änderbar im Look-Fach	すべてのFoveonカメラの新しい写真用。Foveon 2003：SD9〜DP2ではオートホワイトバランスはカメラ準拠、色の平滑化オフ、別のディテールフィルター。MerrillとQuattroでは暖かいホワイトポイントと強い色分離。写真ごとにルックパネルで変更できます
+Wärmerer Weißpunkt, mehr Farbtrennung	暖かいホワイトポイント、強い色分離

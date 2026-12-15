@@ -427,6 +427,31 @@ pub fn content_twins(db: &Db, files: &[i64]) -> Result<Twins, String> {
     Ok(out)
 }
 
+/// Which of the files (path, size) outside the library have identical content in it (same size and partial checksum as
+/// a library file, [`crate::reconcile::partial_sum`]), wherever the library file lies. Read only: nothing is stored;
+/// a library file without a stored checksum is read from disk when reachable.
+pub fn known_by_content(db: &Db, files: &[(PathBuf, u64)]) -> HashSet<PathBuf> {
+    let mut out = HashSet::new();
+    let sizes: HashSet<u64> = files.iter().map(|f| f.1).collect();
+    let mut sums: HashMap<u64, HashSet<String>> = HashMap::new();
+    let Ok(mut st) = db.conn.prepare("SELECT r.path || o.path || d.name, d.partial_hash FROM file d JOIN folder o ON o.id = d.folder JOIN root_folder r ON r.id = o.root WHERE d.size = ?1 AND d.status IN (0, 1, 2)") else { return out };
+    for size in sizes {
+        let rows: Vec<(String, Option<String>)> = st.query_map([size as i64], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.flatten().collect()).unwrap_or_default();
+        let set = sums.entry(size).or_default();
+        for (path, sum) in rows {
+            if let Some(sum) = sum.or_else(|| crate::reconcile::partial_sum(Path::new(&path))) {
+                set.insert(sum);
+            }
+        }
+    }
+    for (path, size) in files {
+        if sums.get(size).is_some_and(|set| !set.is_empty()) && crate::reconcile::partial_sum(path).is_some_and(|s| sums[size].contains(&s)) {
+            out.insert(path.clone());
+        }
+    }
+    out
+}
+
 /// [`content_twins`] of the photos run `run` brought.
 pub fn twins_of_run(db: &Db, run: i64) -> Result<Twins, String> {
     let files: Vec<i64> = {

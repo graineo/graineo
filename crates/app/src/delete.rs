@@ -514,7 +514,7 @@ impl App {
             if e.error.is_empty() && e.skipped.is_empty() {
                 // straight into the status of the title bar: `self.status` is overwritten right away by "Lade …" of the
                 // photo that takes the deleted one's place
-                self.notes.done(done_text(&e), ctx.input(|i| i.time));
+                self.notes.complete(done_text(&e), ctx.input(|i| i.time), None);
                 self.confirm_delete = false;
                 self.delete_selection = None;
                 *z.lock().unwrap() = State::default();

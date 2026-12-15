@@ -11,6 +11,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+// the Sigma lens names are read in one place (`photo_meta`), shared with the library's index
+pub use photo_meta::sigma_lens::{interchangeable, lens_from_props, read_props, FoveonLens};
+use photo_meta::sigma_lens::read_foveon_lens;
+
 /// Mode of the CA correction (in SPP two mutually exclusive checkboxes "lens profile" and
 /// "manual"; no "both").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -306,36 +310,6 @@ pub fn shot_from_props(props: &x3f::PropList) -> Option<LensShot> {
     Some(LensShot { id, focal: num("FLENGTH"), fnumber: num("APERTURE"), distance: 0.0 })
 }
 
-/// Read the PROP list without loading the whole file (header, directory, PROP: a few KB).
-pub fn read_props(path: &Path) -> Option<x3f::PropList> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = sysdirs::vfs::File::open(path).ok()?;
-    let size = f.metadata().ok()?.len();
-    let mut read_at = |off: u64, len: usize| -> Option<Vec<u8>> {
-        if off.checked_add(len as u64)? > size || len > 4 << 20 {
-            return None;
-        }
-        f.seek(SeekFrom::Start(off)).ok()?;
-        let mut b = vec![0u8; len];
-        f.read_exact(&mut b).ok()?;
-        Some(b)
-    };
-    let le32 = |d: &[u8], o: usize| -> Option<u32> { Some(u32::from_le_bytes(d.get(o..o + 4)?.try_into().ok()?)) };
-    if read_at(0, 4)? != b"FOVb" {
-        return None;
-    }
-    let dir = u64::from(le32(&read_at(size.checked_sub(4)?, 4)?, 0)?);
-    let head = read_at(dir, 12)?;
-    if &head[0..4] != b"SECd" {
-        return None;
-    }
-    let count = (le32(&head, 8)? as usize).min(1000);
-    let table = read_at(dir + 12, count * 12)?;
-    let i = (0..count).find(|i| &table[i * 12 + 8..i * 12 + 12] == b"PROP")?;
-    let (off, len) = (le32(&table, i * 12)?, le32(&table, i * 12 + 4)?);
-    x3f::PropList::parse(&read_at(off.into(), len as usize)?).ok()
-}
-
 /// Finished correction for x3fuse-core (`None` = off or no profile available).
 pub fn correction(path: &Path, key: &CaKey) -> Option<x3f_core::SppCaCorrection> {
     let profile_scale = f32::from(key.profile) / 10.0;
@@ -362,44 +336,6 @@ pub fn profile_name(path: &Path) -> Option<String> {
 
 // ---------------------------------------------------------------------------------------------
 // Distortion and vignetting from a lens profile (lensfun, Adobe LCP, own profile), for every Foveon camera
-
-/// Lens of a Sigma shot as the lens profiles see it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct FoveonLens {
-    /// camera model as the file names it ("SIGMA SD1 Merrill", "SIGMA sd Quattro")
-    pub model: String,
-    /// name of an interchangeable lens; `None` for the compact cameras (fixed lens) and lenses without data
-    pub lens: Option<String>,
-    pub focal: Option<f32>,
-    pub aperture: Option<f32>,
-}
-
-/// Sigma's lens IDs (PROP `LENSMODEL` / MakerNote LensType of the SD cameras) with a known name. The IDs of the SA-mount
-/// "Global Vision" lenses as written by the SD1 Merrill (8010 confirmed by a sample file with focal range 24–105 and
-/// aperture range 4–22, 8015 by files with 24 mm and aperture range 1.4–16 – the only Sigma 24/1.4 with SA mount;
-/// 8005 and 8009 as listed in ExifTool's Sigma lens table). Other IDs are named from the focal
-/// and aperture range in the file ([`lens_from_props`]), which the fuzzy lensfun matching resolves just as well.
-const SD_LENS_IDS: &[(&str, &str)] = &[("8005", "SIGMA 35mm F1.4 DG HSM | A"), ("8009", "SIGMA 18-35mm F1.8 DC HSM | A"), ("8010", "SIGMA 24-105mm F4 DG OS HSM | A"), ("8015", "SIGMA 24mm F1.4 DG HSM | A")];
-
-/// Camera with an interchangeable lens (SD9 … SD1 Merrill, sd Quattro (H)); the DP compacts have a fixed lens.
-fn interchangeable(model: &str) -> bool {
-    model.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w.len() >= 2 && w[..2].eq_ignore_ascii_case("sd"))
-}
-
-/// Lens name from the PROP list of a Merrill/Classic SD camera: a known lens ID, else "SIGMA 50-100mm F1.8" from the
-/// focal and aperture range (`None` without a range).
-pub fn lens_from_props(props: &x3f::PropList) -> Option<String> {
-    let id = props.get("LENSMODEL").map(str::trim).unwrap_or("");
-    if let Some((_, n)) = SD_LENS_IDS.iter().find(|(k, _)| k.eq_ignore_ascii_case(id)) {
-        return Some(n.to_string());
-    }
-    let nums = |k: &str| -> Vec<f32> { props.get(k).map(|v| v.split(|c: char| !(c.is_ascii_digit() || c == '.')).filter_map(|t| t.parse().ok()).collect()).unwrap_or_default() };
-    let (f, a) = (nums("LENSFRANGE"), nums("LENSARANGE"));
-    let (f0, a0) = (*f.first()?, *a.first()?);
-    let f1 = f.get(1).copied().unwrap_or(f0);
-    let focal = if f1 > f0 { format!("{f0}-{f1}mm") } else { format!("{f0}mm") };
-    Some(format!("SIGMA {focal} F{a0}"))
-}
 
 /// Camera, lens, focal length and aperture of a Sigma X3F: from the PROP list (Merrill, Classic) or from the EXIF of
 /// the embedded JPEG (Quattro: EXIF LensModel). Reads a few KB; cached per file.
@@ -488,20 +424,6 @@ fn in_background(path: PathBuf, f: fn(PathBuf)) {
             w();
         }
     });
-}
-
-fn read_foveon_lens(path: &Path) -> Option<FoveonLens> {
-    if let Some(p) = read_props(path) {
-        let model = p.get("CAMMODEL").map(|m| m.trim().to_string()).filter(|m| !m.is_empty())?;
-        let num = |k: &str| p.get(k).and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && *v > 0.0);
-        let lens = interchangeable(&model).then(|| lens_from_props(&p)).flatten();
-        return Some(FoveonLens { model, lens, focal: num("FLENGTH"), aperture: num("APERTURE") });
-    }
-    let e = [true, false].into_iter().find_map(|large| x3f::exif::parse_jpeg_exif(&x3f::read_embedded_jpeg_up_to(path, large, 128 * 1024).ok()?))?;
-    let model = e.model.as_deref().map(str::trim).filter(|m| !m.is_empty())?;
-    let model = if model.to_ascii_uppercase().starts_with("SIGMA") { model.to_string() } else { format!("SIGMA {model}") };
-    let lens = e.lens_model.as_deref().map(str::trim).filter(|l| !l.is_empty() && interchangeable(&model)).map(str::to_string);
-    Some(FoveonLens { model, lens, focal: e.focal_length.map(|v| v as f32), aperture: e.f_number.map(|v| v as f32) })
 }
 
 /// What the base is corrected with ([`crate::SppKey::lens`]): the effective profile assignment (the photo's own or a

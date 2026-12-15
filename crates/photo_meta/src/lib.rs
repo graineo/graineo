@@ -16,5 +16,6 @@ pub mod lightroom;
 pub mod merge;
 pub mod meta_writer;
 pub mod orientation;
+pub mod sigma_lens;
 pub mod x3f_shot;
 pub mod xml_text;

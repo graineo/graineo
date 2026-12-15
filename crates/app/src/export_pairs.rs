@@ -11,7 +11,7 @@
 
 use eframe::egui;
 
-use crate::export_ui::{choice, row};
+use crate::export_ui::{choice, row_wide};
 use crate::App;
 
 /// Which files of a closed RAW+JPEG pair are exported.
@@ -36,7 +36,7 @@ impl App {
         if n == 0 {
             return;
         }
-        row(ui, crate::tr("Bei Paaren"), |ui| {
+        row_wide(ui, |ui| {
             let options = [
                 (PairExport::Shown, crate::tr("Gezeigte Fassung")),
                 (PairExport::Raw, "RAW"),

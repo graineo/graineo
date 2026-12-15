@@ -84,6 +84,7 @@ fn hitmap(s: Src, open: bool) -> HitMap {
         arrangement: m.arrangement(View::Develop),
         trays: vec![tray],
         zones: vec![ZoneHit { side: Side::Left, index: 1, surface: LEFT_ZONE, inner: LEFT_ZONE, items: zone_items }],
+        tool_rails: vec![],
         homes: vec![HOME],
         panels: vec![HOME, LEFT_HOME, LEFT_ZONE],
         new_zones: vec![(Side::Right, NEW_RIGHT), (Side::Left, NEW_LEFT)],
@@ -459,4 +460,29 @@ fn a_row_of_a_list_not_drawn_goes_nowhere() {
     let (n, out) = step(d, &input(false, egui::pos2(1150.0, 300.0), 1.2), &empty);
     assert_eq!(n, Drag::Idle);
     assert!(out.commands.is_empty() && out.effects.is_empty());
+}
+
+#[test]
+fn whole_tool_drops_only_on_the_other_rail_and_can_be_cancelled() {
+    let left = Rect::from_min_size(egui::pos2(5.0, 20.0), egui::vec2(48.0, 400.0));
+    let right = Rect::from_min_size(egui::pos2(950.0, 20.0), egui::vec2(48.0, 400.0));
+    let first = Rect::from_min_size(egui::pos2(10.0, 80.0), egui::vec2(36.0, 34.0));
+    let mut hit = hitmap(Src::Tray, true);
+    hit.tool_rails = vec![ToolRailHit { side: Side::Left, rect: left, tools: vec![("info".into(), first)], fixed: vec![] }, ToolRailHit { side: Side::Right, rect: right, tools: vec![], fixed: vec![] }];
+    let head = Rect::from_min_size(egui::pos2(955.0, 80.0), egui::vec2(36.0, 34.0));
+    let held = Held { tray: "tool".into(), key: "filmLook".into(), title: "Look".into(), source: Source::Tool { side: Side::Right, view: Some(View::Develop) }, head };
+    assert_eq!(hit.target(&held, head.center(), right.center()), Target::None);
+    assert_eq!(hit.target(&held, head.center(), first.center() - egui::vec2(0.0, 10.0)), Target::ToolRail { side: Side::Left, before: Some("info".into()) });
+    let start = press(Drag::Idle, held.clone(), head.center(), false);
+    let input = Input { down: true, pos: Some(left.center()), esc: false, lost: false, now: 1.0, force: true };
+    let (dragging, _) = step(start, &input, &hit);
+    let (idle, out) = step(dragging.clone(), &Input { down: false, ..input }, &hit);
+    assert_eq!(idle, Drag::Idle);
+    assert_eq!(out.tool_drop, Some(("filmLook".into(), Side::Left, None, Some(View::Develop))));
+    let (_, out) = step(dragging.clone(), &Input { esc: true, ..input }, &hit);
+    assert!(out.tool_drop.is_none());
+    let mut switched = hit.clone();
+    switched.view = Some(View::Library);
+    let (_, out) = step(dragging, &Input { down: false, ..input }, &switched);
+    assert!(out.tool_drop.is_none());
 }

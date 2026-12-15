@@ -27,6 +27,14 @@ mod crop_format;
 mod brush_wheel;
 mod strip_marks;
 mod label_names_ui;
+mod foreign_ui_banner;
+mod foreign_ui_catalog;
+mod foreign_ui_jobs;
+mod foreign_ui_mapping;
+mod foreign_ui_model;
+mod foreign_ui_prefs;
+mod foreign_ui_test;
+mod foreign_ui_thumbs;
 mod filter_notice;
 mod strip_filter;
 mod favorites;
@@ -35,6 +43,8 @@ mod slider_reveal;
 mod guides_ui;
 mod wide_angle_ui;
 mod ui_overlap;
+mod token_editor;
+mod widget_gallery;
 mod split_row;
 mod edit_footer;
 mod hist_readout;
@@ -46,12 +56,14 @@ mod section_order_trace;
 mod section_cycle;
 mod section_solo;
 mod section_fuzz;
+mod rail_labels;
 mod rail_marks;
 mod panel_zones;
 mod float_backdrop;
 mod assessment;
 mod panel_memory;
 mod camera_defaults;
+mod import_cameras_ui;
 mod chart_ui;
 mod theme;
 mod highlight_ui;
@@ -85,7 +97,6 @@ mod edge_peek;
 mod sticky;
 mod scroll_hold;
 
-mod narrow_window;
 mod default_app;
 mod photo_state;
 mod develop_guard;
@@ -100,6 +111,8 @@ mod view_folder;
 mod test_delay;
 mod open_request;
 mod browser;
+mod browser_backup_menu;
+mod web_limits;
 mod frame_watch;
 mod ui_watchdog;
 mod wake_trace;
@@ -117,6 +130,8 @@ mod library_turn;
 mod library_writer;
 mod quit;
 mod tool_rail;
+mod tool_table;
+mod tool_placement;
 mod mix_triangle;
 mod file_dialog;
 mod system;
@@ -136,6 +151,7 @@ mod darkroom_compare;
 mod darkroom_contact;
 mod path_check;
 mod darkroom_layout;
+mod darkroom_film_list;
 mod darkroom_panel;
 mod film_groups;
 mod panel_buttons;
@@ -144,6 +160,9 @@ mod photo_toolbar;
 mod info_bar;
 mod left_band;
 mod left_spine;
+mod layout_probe;
+mod left_host;
+mod rail_controls;
 mod darkroom_strip;
 mod darkroom_zones;
 mod darkroom_marker;
@@ -162,6 +181,7 @@ mod camf_view;
 mod multi_edit;
 mod multi_apply;
 mod auto_multi;
+mod auto_state;
 mod auto_sync;
 mod tone_eq_ui;
 mod on_image;
@@ -186,6 +206,9 @@ mod vectorscope;
 // develop history of the open photo (steps, cursor, kept in the library)
 mod history;
 mod history_panel;
+mod history_tray;
+mod look_presets;
+mod hover_preview;
 // ⌘Z / ⇧⌘Z: the most recent action of all kinds
 mod undo_order;
 #[cfg(test)]
@@ -211,6 +234,7 @@ mod hdr_live;
 mod hdr_ui;
 mod mask_list_ui;
 mod mask_overlay;
+mod auto_choice;
 mod mask_parts;
 mod masks_ui;
 mod mask_grading_ui;
@@ -229,6 +253,7 @@ mod prefs;
 mod prefs_aesthetic;
 // choice of the search model in stages, text model included (Settings → Search)
 mod prefs_search_model;
+mod apple_photos_off;
 mod apple_photos_ui;
 #[cfg(target_os = "macos")]
 mod photokit;
@@ -246,6 +271,7 @@ mod video_ui;
 mod film_profiles_ui;
 mod camera_profiles_ui;
 mod film_look;
+mod look_roll;
 mod compare_view;
 // Photo comparison in the centre of the library and of Develop (state, drawing)
 mod photo_compare;
@@ -269,7 +295,6 @@ mod autosave;
 #[cfg(test)] mod section_scroll_test;
 #[cfg(test)] mod section_head_test;
 #[cfg(test)] mod section_registry_test;
-#[cfg(test)] mod darkroom_esc_drag_test;
 mod stress;
 mod shortcuts;
 // ⌘C: photos to the clipboard
@@ -289,10 +314,24 @@ mod sensor_ui;
 mod delete;
 mod dialog;
 mod export_probe;
+mod export_queue;
+mod export_changed;
+mod export_history;
+mod export_history_ui;
+mod export_targets;
+mod export_run;
+mod export_summary;
+mod area_nav;
+mod area_tray;
 
 mod export_naming_ui;
 mod export_pairs;
 mod export_ui;
+mod export_window;
+mod export_window_list;
+mod export_window_preview;
+mod export_window_templates;
+mod export_stamps;
 mod export_templates;
 mod export_after;
 mod test_matrix;
@@ -302,6 +341,7 @@ mod rating;
 mod sidecar;
 mod retouch_ui;
 mod activity;
+mod activity_done;
 mod activity_row;
 mod bg_pause;
 mod scoring_activity;
@@ -320,6 +360,7 @@ mod keyword_export;
 mod test_image;
 mod update_ui;
 mod binning_ui;
+mod foveon_look;
 mod core_restart;
 mod crash_log;
 mod gpu_guard;
@@ -370,6 +411,11 @@ fn export_default(dir: &std::path::Path) -> Option<PathBuf> {
     #[allow(unreachable_code)]
     let d = dir.join("export");
     library::write_target::check(&d).is_ok().then_some(d)
+}
+
+/// Has the user chosen an export folder (kept in the settings)? Then opening a folder does not suggest another one.
+fn export_dir_chosen() -> bool {
+    library::settings::value("exportDir").as_str().is_some_and(|d| !d.is_empty())
 }
 
 /// Browser build (web version): the app is started by the runner in the UI worker (phase 2: egui-wgpu on an
@@ -533,6 +579,10 @@ fn main() -> eframe::Result {
 /// (not while a backup is viewed: nothing there reads or writes next to the photos)
 fn start_library_background() {
     library::sidecar_import::start_background_import(library::db_path(), || {
+        pools::foreground::wait(std::time::Duration::from_secs(30));
+    });
+    // once (1.9.4): keep the label texts of other programs' sidecars read before (`library::foreign_label_scan`)
+    library::foreign_label_scan::start(library::db_path(), || {
         pools::foreground::wait(std::time::Duration::from_secs(30));
     });
     // develop settings also as Camera Raw settings in the sidecars (option, `library::xmp_crs`): the mapping lives in rawdev
@@ -832,7 +882,6 @@ fn zoom_label(fit: bool, fit_pct: f32, pct: f32) -> String {
 enum Tab {
     Develop,
     Sensor,
-    Export,
     /// Library (bibliothek_ui.rs): catalog, folders, collections, grid, loupe
     Library,
 }
@@ -946,7 +995,10 @@ struct App {
     presets: Vec<presets::Preset>,
     /// own presets deleted in this session: (time, place in the list, preset); ⌘Z puts the newest back
     preset_undo: Vec<(u64, usize, presets::Preset)>,
-    new_preset_name: String,
+    /// what the fach VERLAUF keeps (`history_tray.rs`)
+    history_tray: history_tray::State,
+    /// the card VORGABEN of the fach Look (`look_presets.rs`)
+    look_presets: look_presets::State,
     /// Confirmation dialog "Delete rejected" open
     confirm_delete: bool,
     /// Figures for the delete dialog (determined once on opening): photos, bytes, camera JPEGs
@@ -1045,25 +1097,26 @@ struct App {
     info_bar_at: Option<(egui::Rect, egui::Rect)>,
     /// results of work: errors until closed, a short success for a few seconds (status in the title bar, activity.rs)
     notes: activity::Notes,
-    /// running export: the photos and the failures so far (for the result and "Try again")
-    export_items: Vec<PathBuf>,
+    /// running export: the failures so far (for the result and "Try again")
     export_failures: Vec<(Option<PathBuf>, String)>,
-    /// Individual panels as in common photo apps (F5 top, F6 filmstrip, F7 left, F8 right)
-    show_top: bool,
+    /// Individual panels as in common photo apps (F6 filmstrip, F7 left, F8 right)
+    /// the areas Photos / Darkroom / Print and the way between them (`area_nav.rs`)
+    area_nav: area_nav::AreaNav,
     show_filmstrip: bool,
     /// left panel open, per view (`panel_memory.rs`; read and written through `left_open`/`set_left_open`)
-    left: panel_memory::LeftPanel,
+    darkroom_left_open: bool,
+    placement: tool_placement::Placement,
+    placement_saved: Option<tool_placement::Placement>,
     /// the view the left panel was drawn for last (`left_follow_view`)
     left_drawn_view: Option<panel_memory::LeftView>,
-    /// Narrow window: automatic collapse of a side panel (once per crossing)
-    narrow: narrow_window::Auto,
+    /// Whether the right panel is open.
     show_right: bool,
     /// Lights out (L): 0 = normal, 1 = dimmed, 2 = off
     lights: u8,
     /// former screen mode (⇧F, removed; stays 0): 0 = normal, 1 = fullscreen with panels, 2 = fullscreen without
     screen_mode: u8,
     /// Fullscreen preview (F): only the image on black; remembered state to return to
-    preview_full: Option<(bool, bool, bool, bool, bool)>,
+    preview_full: Option<(bool, bool, bool, bool)>,
     /// Side panels as last written to the settings (`panel_memory.rs`); `None` = not remembered (tests)
     panels_saved: Option<panel_memory::Panels>,
     /// empty start: the right panel was checked once / is held closed until photos arrive (`panel_memory.rs`)
@@ -1079,6 +1132,8 @@ struct App {
     image_rect: Option<egui::Rect>,
     /// Preset preview in the navigator: requested settings and finished image
     hover_preset: Option<Settings>,
+    /// what the lists report for the hover preview this frame (`hover_preview.rs`)
+    hover_wish: hover_preview::HoverWish,
     /// Preset thumbnails (panel "Presets & History")
     preset_images: recipe_grid::Previews,
     hover_tex: Option<(Settings, TextureHandle)>,
@@ -1286,8 +1341,18 @@ struct App {
     /// file names, subfolders and existing files of the export (last used, kept in the settings)
     export_naming: engine::export_names::Naming,
     export_names_ui: export_naming_ui::State,
+    export_window: export_window::State,
     export_status: String,
+    /// an order of the export queue runs (write test, profile check or job); owner: `export_run.rs`
     exporting: bool,
+    /// exports waiting, the running order, pause (export_queue.rs)
+    export_queue: export_queue::ExportQueue,
+    /// finished exports, kept in the data folder (export_history.rs)
+    export_history: export_history::History,
+    /// which photos of the export tray's scope changed since their export (`export_changed.rs`)
+    export_marks: export_changed::Marks,
+    /// the export of the history whose row is open in the export tray (its `at`)
+    export_history_open: Option<u64>,
     /// Export dialog (⌘⇧E)
     show_export: bool,
     /// Scope: 0 this image/selection, 1 filtered, 2 all
@@ -1310,7 +1375,6 @@ struct App {
     /// zoom of the preview while the original is not reachable: (image, zoom relative to fitted, shift)
     offline_zoom: (i64, f32, egui::Vec2),
     /// Tab of the right panel (Info / Edit)
-    tool_tab: workspace::ToolTab,
     navigation: media_library::Navigation,
     /// last scroll input came from a trackpad (not a mouse wheel); egui smooths wheel steps over several frames
     scroll_trackpad: bool,
@@ -1322,6 +1386,8 @@ struct App {
     auto_multi: auto_multi::AutoMulti,
     /// auto row: the automatic setting of the open photo sent to the engine and not answered yet (`Job::Auto`)
     auto_pending: Option<(engine::DocId, engine::auto::AutoTask)>,
+    /// whether the automatic settings are on per photo (issue #42), for the session
+    auto_state: auto_state::Store,
     /// Key of the most recent job for new previews after a multi-image edit
     thumbnails_valid: engine::live::Counter,
     /// Photos whose preview should be re-rendered after a multi-image edit (image ID)
@@ -1439,7 +1505,8 @@ impl App {
             copy_from: None,
             presets: presets::load(),
             preset_undo: Vec::new(),
-            new_preset_name: String::new(),
+            history_tray: Default::default(),
+            look_presets: Default::default(),
             confirm_delete: false,
             delete_info: None,
             delete_missing: true,
@@ -1502,13 +1569,13 @@ impl App {
             info_bar_rect: None,
             info_bar_at: None,
             notes: activity::Notes::default(),
-            export_items: Vec::new(),
             export_failures: Vec::new(),
-            show_top: true,
+            area_nav: Default::default(),
             show_filmstrip: true,
-            left: Default::default(),
+            darkroom_left_open: true,
+            placement: Default::default(),
+            placement_saved: None,
             left_drawn_view: None,
-            narrow: if cfg!(test) { narrow_window::Auto::used_up() } else { Default::default() },
             show_right: true,
             lights: 0,
             screen_mode: 0,
@@ -1590,6 +1657,7 @@ impl App {
             crop_photo: None,
             crop_drag: None,
             hover_preset: None,
+            hover_wish: Default::default(),
             preset_images: Default::default(),
             hover_tex: None,
             preset_cursor: None,
@@ -1631,8 +1699,13 @@ impl App {
             export_dir: None,
             export_naming: serde_json::from_value(library::settings::value("exportNaming")).unwrap_or_default(),
             export_names_ui: Default::default(),
+            export_window: Default::default(),
             export_status: String::new(),
             exporting: false,
+            export_queue: Default::default(),
+            export_history: Default::default(),
+            export_marks: Default::default(),
+            export_history_open: None,
             show_export: false,
             export_scope: 0,
             export_progress: (0, 0),
@@ -1650,13 +1723,13 @@ impl App {
             not_developable: None,
             damaged: None,
             offline_zoom: (0, 1.0, egui::Vec2::ZERO),
-            tool_tab: workspace::ToolTab::Info,
             navigation: media_library::Navigation::new(ctx.clone()),
             scroll_trackpad: false,
             multi_base: None,
             multi: Default::default(),
             auto_multi: Default::default(),
             auto_pending: None,
+            auto_state: Default::default(),
             thumbnails_valid: engine::live::Counter::new(0),
             thumbnails_pending: std::collections::BTreeSet::new(),
             rough_views_checked: false,
@@ -1779,7 +1852,7 @@ impl App {
                 }
             }
             Ok("darkroom-tools") if engine::env::var_os("GRAINEO_DATA_DIR").is_some() => {
-                app.tab=Tab::Develop;app.darkroom.active=true;app.darkroom.advanced_open=Some(true);
+                app.tab=Tab::Develop;app.darkroom.active=true;app.darkroom.test_open=Some(vec!["erweitert".into()]);
                 app.darkroom.probe_light.an=engine::env::var("GRAINEO_DARKROOM_TEST_PROBE").as_deref()==Ok("1");
                 if let Ok(f)=engine::env::var("GRAINEO_DARKROOM_FILM"){app.darkroom.test_film(&f);}
             }
@@ -1790,8 +1863,9 @@ impl App {
                 if let Ok(f) = engine::env::var("GRAINEO_DARKROOM_FILM") { app.darkroom.test_film(&f); }
             }
             Ok("darkroom-border") => {
-                app.darkroom.tool = darkroom_panel::Tool::Print;
+                app.darkroom.tool = darkroom_panel::RightTab::Paper;
                 app.darkroom.test_scroll_border = true;
+                app.darkroom.test_open = Some(vec!["rand_rahmen".into()]);
                 app.tab = Tab::Develop;
                 app.darkroom.active = true;
                 app.darkroom.on_paper = engine::env::var("GRAINEO_DARKROOM_ON_PAPER").is_ok_and(|v| v == "1");
@@ -1802,7 +1876,7 @@ impl App {
                 }
             }
             Ok("darkroom-dodge") => {
-                app.darkroom.tool = darkroom_panel::Tool::Dodge;
+                app.darkroom.tool = darkroom_panel::RightTab::Dodge;
                 app.tab = Tab::Develop;
                 app.darkroom.active = true;
                 if let Ok(f) = engine::env::var("GRAINEO_DARKROOM_FILM") { app.darkroom.test_film(&f); }
@@ -1814,7 +1888,7 @@ impl App {
             Ok("darkroom-recipes") => {
                 app.tab = Tab::Develop;
                 app.darkroom.active = true;
-                app.darkroom.recipes.opened = true;
+                app.darkroom.tool = darkroom_panel::RightTab::Recipes;
                 if let Ok(f) = engine::env::var("GRAINEO_DARKROOM_FILM") { app.darkroom.test_film(&f); }
             }
             Ok("darkroom-contact") => {
@@ -1825,14 +1899,15 @@ impl App {
             }
             Ok("darkroom-card") => { app.tab = Tab::Develop; app.darkroom.active = true; app.darkroom.test_card("fujifilm_acros_100_ii"); }
             Ok("darkroom-paper") => { app.tab = Tab::Develop; app.darkroom.active = true; app.darkroom.test_card("ilford_multigrade_fb_classic"); }
-            Ok("info") => { app.tab = Tab::Develop; app.tool_tab = workspace::ToolTab::Info; }
-            Ok("edit") => { app.tab = Tab::Develop; app.tool_tab = workspace::ToolTab::Edit; }
+            Ok("info") => { app.tab = Tab::Develop; app.set_current_tool(workspace::ToolTab::Info); }
+            Ok("edit") => { app.tab = Tab::Develop; app.set_current_tool(workspace::ToolTab::Edit); }
             Ok("filmlook") => { app.tab = Tab::Develop; app.tool_open = Some(workspace::ToolTab::FilmLook); }
             Ok("masks") => { app.tab = Tab::Develop; app.tool_open = Some(workspace::ToolTab::Masks); }
             Ok("retouch") => { app.tab = Tab::Develop; app.tool_open = Some(workspace::ToolTab::Retouch); }
             Ok("versions") => { app.tab = Tab::Develop; app.tool_open = Some(workspace::ToolTab::Versions); }
             Ok("merge") => { app.tab = Tab::Develop; app.tool_open = Some(workspace::ToolTab::Merge); }
-            Ok("presets") => { app.tab = Tab::Develop; app.tool_open = Some(workspace::ToolTab::Presets); }
+            // "presets" is the old name of the fach (gone in 1.9.4: the steps are in VERLAUF)
+            Ok("history" | "presets") => { app.tab = Tab::Develop; app.tool_open = Some(workspace::ToolTab::History); }
             Ok("loupe") => {
                 app.tab = Tab::Library;
                 app.lib.loupe = true;
@@ -1849,17 +1924,25 @@ impl App {
             _ => {}
         }
         if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
-            if engine::env::var("GRAINEO_DARKROOM_LEFT").as_deref() == Ok("1") {
-                app.darkroom.tool = darkroom_panel::Tool::Negative;
+            let tool_key = engine::env::var("GRAINEO_DARKROOM_TOOL").unwrap_or_default();
+            if tool_key == "negative" {
+                // the left fach is the home fach of the darkroom
+                app.placement.view_mut(tool_placement::View::Darkroom).select_library();
+                app.darkroom_left_open = true;
             }
-            if let Some(t) = engine::env::var("GRAINEO_DARKROOM_TOOL").ok().and_then(|v| darkroom_panel::Tool::from_key(&v)) {
+            if let Some(t) = darkroom_panel::RightTab::from_key(&tool_key) {
                 app.darkroom.tool = t;
             }
-            app.darkroom.recipes.drawer = engine::env::var("GRAINEO_DARKROOM_DRAWER").is_ok_and(|v| v == "1");
+            if let Ok(keys) = engine::env::var("GRAINEO_DARKROOM_OPEN") {
+                let mut open = app.darkroom.test_open.take().unwrap_or_default();
+                open.extend(keys.split(',').map(|k| k.trim().to_string()).filter(|k| !k.is_empty()));
+                app.darkroom.test_open = Some(open);
+            }
         }
         if !app.in_grid() && engine::env::var("GRAINEO_TAB").as_deref() != Ok("info") {
-            app.tool_tab = workspace::ToolTab::Edit;
+            app.set_current_tool(workspace::ToolTab::Edit);
         }
+        app.test_tool_sides();
         app
     }
 
@@ -1896,7 +1979,10 @@ impl App {
                 recent_folders::record(&dir);
                 self.save_current();
                 self.lib.browse_folder(&dir, Some(&p));
-                self.export_dir = export_default(&dir);
+                // a chosen export folder stays; only without one the viewed folder's "export" is suggested
+                if !export_dir_chosen() {
+                    self.export_dir = export_default(&dir);
+                }
                 self.folder = Some(dir);
             }
             open_request::Opened::Missing(p) => log(&format!("open: not reachable: {}", p.display())),
@@ -1950,7 +2036,11 @@ impl App {
     fn open_folder_inner(&mut self, dir: PathBuf) {
         self.save_current();
         self.lib.browse_folder(&dir, None);
-        self.export_dir = export_default(&dir);
+        // a chosen export folder stays (before 1.9.4 opening a folder replaced it with "<folder>/export": a test
+        // export with exportDir set wrote next to the photos)
+        if !export_dir_chosen() {
+            self.export_dir = export_default(&dir);
+        }
         self.folder = Some(dir);
         self.sync_source(true);
         if !self.entries.is_empty() { self.status.clear(); }
@@ -2085,7 +2175,7 @@ impl App {
             }
         }
         // open the active image: in single view, in the grid for the "Edit" tab
-        if self.tab != Tab::Library || (self.tool_tab.editing() && self.show_right) {
+        if self.tab != Tab::Library || self.editing_tool_open() {
             if let Some(b) = self.lib.active_image() {
                 let shown = self.loading.or(self.current.as_ref().map(|c| c.index)).or(self.not_developable);
                 if shown.is_none_or(|i| self.entries.get(i).is_none_or(|e| e.image != b)) {
@@ -3529,48 +3619,7 @@ impl App {
                 JobResult::ExportTiming { line } => crate::timing_log::export(line),
                 JobResult::ExportProgress { done, total, message, failed, written } => {
                     let message = show_text(&message);
-                    self.export_progress = (done, total);
-                    self.export_status = format!("{done}/{total} {message}");
-                    if let Some(p) = failed {
-                        self.export_failures.push((Some(p).filter(|p| !p.as_os_str().is_empty()), message.clone()));
-                    }
-                    self.export_note_written(written);
-                    if done == total && self.exporting {
-                        self.exporting = false;
-                        // result in the status in the title bar: a short success, or an error that stays until closed
-                        let failures = std::mem::take(&mut self.export_failures);
-                        let photos = |n: usize| if n == 1 { crate::tr("1 Foto").to_string() } else { crate::trf!("{n} Fotos", n = n) };
-                        let cancelled = engine::jobs::EXPORT_CANCEL.load(std::sync::atomic::Ordering::SeqCst);
-                        let succeeded = !cancelled && failures.is_empty();
-                        if cancelled {
-                            self.notes.done(crate::trf!("Export {a}", a = crate::menu::i18n::tr_msg(&message)), ctx.input(|i| i.time));
-                        } else if failures.is_empty() {
-                            self.notes.done(crate::trf!("Export fertig · {a}", a = photos(total)), ctx.input(|i| i.time));
-                        } else {
-                            let all = failures.iter().any(|(p, _)| p.is_none()) || failures.len() >= total;
-                            let title = if all { crate::tr("Export fehlgeschlagen").to_string() } else { crate::trf!("Export: {a} von {b} fehlgeschlagen", a = failures.len(), b = total) };
-                            let retry: Vec<PathBuf> = if all { std::mem::take(&mut self.export_items) } else { failures.iter().filter_map(|(p, _)| p.clone()).collect() };
-                            // the usual cause in one plain sentence, otherwise the first message
-                            let denied = failures.iter().any(|(_, m)| m.contains("os error 13") || m.contains("os error 30") || m.contains("Permission denied"));
-                            let cause = if denied {
-                                crate::tr("Keine Schreibrechte im Zielordner.").to_string()
-                            } else if failures.len() > 1 {
-                                crate::trf!("{c} (und {n} weitere)", c = failures[0].1, n = failures.len() - 1)
-                            } else {
-                                failures[0].1.clone()
-                            };
-                            let dir = self.export_shown_dir();
-                            self.notes.fault(activity::Fault {
-                                title,
-                                cause,
-                                subject: dir.as_ref().map(|d| crate::trf!("{a} · Ziel: {d}", a = photos(failures.len()), d = d.display())).unwrap_or_default(),
-                                // no waiting for the drive here: a folder known to be gone is not offered
-                                reveal: dir.filter(|d| crate::path_check::peek(d, crate::path_check::Kind::Dir) != Some(false)),
-                                retry: (!retry.is_empty()).then_some(activity::Retry::Export(retry)),
-                            });
-                        }
-                        self.export_after_finished(ctx, succeeded);
-                    }
+                    self.export_progress_step(ctx, done, total, message, failed, written);
                 }
             }
         }
@@ -3739,7 +3788,7 @@ impl App {
         // neural denoising of the photo on screen: computed in the background, rendered again once it is there
         let ai = crate::ai_denoise_ui::step(&self.worker, c.loaded.handle.id(), c.loaded.facts.as_ref(), &self.entries[c.index].settings);
         if let Some(text) = ai.done {
-            self.notes.done(text, now);
+            self.notes.complete(text, now, None);
         }
         if ai.rerender {
             if let Some(c) = self.current.as_mut() {
@@ -4223,124 +4272,6 @@ impl App {
         self.lib.prefetch_large(&images);
     }
 
-    fn export(&mut self, indices: Vec<usize>) {
-        // "next to the original": the folder of the first photo is checked for writing; each photo's own folder is
-        // checked again in the job (the planned names are absolute there)
-        let beside = self.export_naming.beside;
-        let dir = if beside { indices.first().and_then(|&i| self.entries.get(i)).and_then(|e| e.path.parent().map(PathBuf::from)) } else { self.export_dir.clone() };
-        let Some(dir) = dir else { return };
-        // never into an Apple Photos library or another program's package (checked again right before writing)
-        if let Err(e) = library::write_target::check(&dir) {
-            self.notes.fault(activity::Fault { title: crate::tr("Export fehlgeschlagen").into(), cause: menu::i18n::tr_msg(&e).into_owned(), subject: dir.display().to_string(), reveal: None, retry: None });
-            if !beside {
-                self.export_dir = None;
-            }
-            return;
-        }
-        // writable? the message comes before the run, not as an error in the middle of it. The write test runs in
-        // the background (a hanging network drive must not freeze the window); `poll_export_probe` goes on.
-        if self.export_probe.is_some() {
-            return;
-        }
-        self.exporting = true;
-        engine::jobs::EXPORT_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
-        self.export_status = crate::tr("Zielordner wird geprüft …").into();
-        self.export_probe = Some(export_probe::ExportProbe::start(&self.egui_ctx, dir, indices));
-    }
-
-    /// Once per frame: the write test of the export target is done -> the export goes on (or is refused).
-    fn poll_export_probe(&mut self) {
-        let Some(p) = &self.export_probe else { return };
-        if engine::jobs::EXPORT_CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
-            self.export_probe = None;
-            self.exporting = false;
-            self.export_status = "Abgebrochen".into();
-            return;
-        }
-        match p.poll() {
-            export_probe::Poll::Waiting => {}
-            export_probe::Poll::Failed(e) => {
-                let dir = p.dir.clone();
-                self.export_probe = None;
-                self.exporting = false;
-                self.export_status.clear();
-                self.notes.fault(activity::Fault { title: crate::tr("Export fehlgeschlagen").into(), cause: menu::i18n::tr_msg(&e).into_owned(), subject: sysdirs::display_path(&dir), reveal: None, retry: None });
-                if !self.export_naming.beside {
-                    self.export_dir = None;
-                }
-            }
-            export_probe::Poll::Ready => {
-                let Some(p) = self.export_probe.take() else { return };
-                self.exporting = false;
-                self.export_status.clear();
-                self.export_after_probe(p.indices, p.dir);
-            }
-        }
-    }
-
-    fn export_after_probe(&mut self, indices: Vec<usize>, dir: PathBuf) {
-        // RAW+JPEG pairs: the files chosen in the dialog (export_pairs.rs); entries added for that go again afterwards
-        let keep = self.entries.len();
-        let indices = self.export_pair_items(indices);
-        self.export_after_probe_with(indices, dir);
-        self.entries.truncate(keep);
-    }
-
-    fn export_after_probe_with(&mut self, indices: Vec<usize>, dir: PathBuf) {
-        self.save_current();
-        // an export target inside a library folder (beside the original or elsewhere): each written file joins the
-        // library, stacked with its original (`library::export_link`, in the export job)
-        if self.export_original {
-            // the files unchanged: every reachable photo (also finished images and videos), with the stacked camera JPEG
-            let written = self.export_written(&indices);
-            let names = self.export_job_names(&written);
-            let items: Vec<(PathBuf, i64, Option<i64>)> = written
-                .into_iter()
-                .map(|i| {
-                    let e = &self.entries[i];
-                    (e.path.clone(), e.image, self.export_pair_companion(e.image))
-                })
-                .collect();
-            self.export_items = items.iter().map(|(p, ..)| p.clone()).collect();
-            self.export_failures.clear();
-            self.export_first_written = None;
-            self.exporting = true;
-            engine::jobs::EXPORT_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
-            self.export_status = crate::tr("Export startet …").into();
-            self.worker.send(Job::ExportOriginal { items, dir, sidecars: self.export_original_sidecars, names });
-            return;
-        }
-        for &i in &indices {
-            self.ensure_entry(i);
-        }
-        let written = self.export_written(&indices);
-        let names = self.export_job_names(&written);
-        let items = written
-            .into_iter()
-            .map(|i| {
-                let mut st = self.entries[i].settings.clone();
-                // The size limit only applies to finished images (JPEG/TIFF), DNG stays at full resolution
-                st.output_size = (self.export_limit_size && self.export_format.is_finished_image()).then_some(self.export_size);
-                // "2× hochrechnen" (finished images): doubling excludes the size limit
-                st.output_upscale = self.export_upscale && self.export_format.is_finished_image();
-                if st.output_upscale {
-                    st.output_size = None;
-                }
-                st.output_filter = self.export_resize;
-                st.output_sharpen = if self.export_format.is_finished_image() { self.export_sharpen } else { Default::default() };
-                engine::output::without_tone_eq_mask(&mut st);
-                (self.entries[i].path.clone(), st, self.entries[i].image, self.entries[i].meta.clone())
-            })
-            .collect::<Vec<_>>();
-        self.export_items = items.iter().map(|(p, ..)| p.clone()).collect();
-        self.export_failures.clear();
-        self.export_first_written = None;
-        self.exporting = true;
-        engine::jobs::EXPORT_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
-        self.export_status = crate::tr("Look-Profile werden geprüft …").into();
-        self.profile_export = Some(film_profiles_ui::ExportCheck::new(&self.egui_ctx, Job::Export { items, format: self.export_format, engine: self.export_engine, dir, gain_map: self.export_gain_map, allow_missing_profiles: false, as_print: self.export_as_print, color_space: self.export_color_space, options: self.export_options.clone(), names }));
-    }
-
     /// Identity of entry `i` in the develop history.
     fn history_key(&self, i: usize) -> history::Key {
         history::Key { path: self.entries[i].path.clone(), copy: self.entries[i].copy.clone() }
@@ -4470,16 +4401,16 @@ impl App {
     /// Fullscreen preview (F): only the image, on black, without panels.
     fn toggle_preview_full(&mut self, ctx: &egui::Context) {
         match self.preview_full.take() {
-            Some((top, film, left, right, fullscreen)) => {
-                (self.show_top, self.show_filmstrip, self.show_right) = (top, film, right);
+            Some((film, left, right, fullscreen)) => {
+                (self.show_filmstrip, self.show_right) = (film, right);
                 self.set_left_open(left);
                 if !fullscreen {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                 }
             }
             None => {
-                self.preview_full = Some((self.show_top, self.show_filmstrip, self.left_open(), self.show_right, self.screen_mode > 0));
-                (self.show_top, self.show_filmstrip, self.show_right) = (false, false, false);
+                self.preview_full = Some((self.show_filmstrip, self.left_open(), self.show_right, self.screen_mode > 0));
+                (self.show_filmstrip, self.show_right) = (false, false);
                 self.set_left_open(false);
                 self.grid = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
@@ -4490,7 +4421,7 @@ impl App {
     /// "Auto" (tone, ⌘U): determine the tone sliders from the preview – the same
     /// preview that is displayed. Undo works through the normal history.
     fn auto_tone_current(&mut self) {
-        self.run_auto_task(engine::auto::AutoTask::Tone);
+        self.section_auto(engine::auto::Auto::Tone, engine::auto::AutoTask::Tone);
     }
 
     /// Execute a command from the Mac menu.
@@ -4547,6 +4478,7 @@ impl App {
             ClearRecent => recent_folders::clear(),
             Import => self.lib.open_import(ctx),
             Lightroom => library_ui::request_lightroom(),
+            CaptureOne => library_ui::request_capture_one(),
             Export => self.open_export(),
             VirtualCopy => self.create_virtual_copy(None),
             MergeHdr => self.open_hdr(),
@@ -4623,21 +4555,17 @@ impl App {
                     self.lib.request_jump();
                 }
             }
-            Grid => self.to_grid(),
-            Loupe | Develop => self.to_single_image(),
+            Grid => { self.show_photos(false); }
+            Loupe | Develop => { self.show_photos(true); }
+            Darkroom => { self.switch_area(area_nav::Area::Darkroom); }
             Sensor => {
                 self.to_single_image();
-                self.tab = Tab::Sensor;
+                if self.tab != Tab::Sensor || self.tool_rail_active() == workspace::ToolTab::Info {
+                    self.choose_tool(workspace::ToolTab::Sensor);
+                }
             }
-            TabInfo => {
-                self.tool_tab = workspace::ToolTab::Info;
-                self.show_right = true;
-            }
-            TabEdit if self.in_people() => self.choose_tool(workspace::ToolTab::Edit),
-            TabEdit => {
-                self.tool_tab = workspace::ToolTab::Edit;
-                self.show_right = true;
-            }
+            TabInfo => self.choose_tool(workspace::ToolTab::Info),
+            TabEdit => self.choose_tool(workspace::ToolTab::Edit),
             ShowInFinder => self.show_in_finder(),
             ShowInLibrary => self.show_in_folder(),
             SelectAll => {
@@ -4673,13 +4601,22 @@ impl App {
             ManageImports => self.lib.ask_imports_external(),
             Activities => activity::toggle_list(),
             BackgroundPause => bg_pause::toggle(),
+            ResetToolLayout => {
+                if !self.darkroom_active() && !self.print_room.open {
+                    let view = self.placement_view();
+                    self.placement.reset(view);
+                }
+            }
+            ResetAllToolLayouts => self.placement.reset_all(),
+            ToolsAllRight => self.placement.all_right(),
+            MoveToolSide => self.move_current_tool_to_other_side(),
             ArrangeKeywords => {
                 self.tab = Tab::Library;
                 self.lib.open_arrange(None);
             }
             // in the module Print ⌘P is its main button
             Print if self.print_room.open => self.print_room_main_key(ctx),
-            Print => self.open_print_room(None, None),
+            Print => { self.switch_area(area_nav::Area::Print); }
             ContactPrint => self.open_contact_print(),
             LensRoom => lens_assign::request(lens_assign::Request::Room),
             CameraLooks => camera_looks_ui::open(self.lib.learn_candidates(), self.current_learn_key()),
@@ -4780,6 +4717,7 @@ impl App {
 
     /// Keyboard shortcuts as in common photo apps (only when no input field has focus).
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        if film_look::dropdown::is_open(ctx) { return; }
         self.end_wb_if_asked();
         let typing = ctx.memory(|m| m.focused().is_some()) && ctx.egui_wants_keyboard_input();
         if typing {
@@ -4894,8 +4832,7 @@ impl App {
             self.to_grid();
         }
         if !cmd && pressed(egui::Key::D) {
-            self.tool_tab = workspace::ToolTab::Edit;
-            self.show_right = true;
+            self.choose_tool(workspace::ToolTab::Edit);
         }
         if cmd && pressed(egui::Key::Z) {
             if shift {
@@ -4912,6 +4849,7 @@ impl App {
             self.show_shortcuts = !self.show_shortcuts;
         }
         if shortcuts::pressed(ctx, "export") { self.open_export(); }
+        if shortcuts::pressed(ctx, "export_last") { self.export_with_last(ctx); }
         if shortcuts::pressed(ctx, "merge_hdr") { self.open_hdr(); }
         if self.current.is_some() && self.tab == Tab::Develop {
             if shortcuts::pressed(ctx, "snapshot") { self.take_snapshot(); }
@@ -5372,97 +5310,6 @@ impl App {
         self.pan *= self.zoom / old;
         self.view_moved(way, self.now());
     }
-
-    /// Navigator: thumbnail with crop frame; clicking/dragging moves the visible area.
-    fn navigator(&mut self, ui: &mut egui::Ui) {
-        // Fixed height so nothing jumps when switching images; while the preview loads,
-        // the filmstrip thumbnail stands in its place.
-        const H: f32 = 150.0;
-        let w = ui.available_width();
-        let pending = self.loading.and_then(|i| self.entries[i].thumb.clone());
-        let hover = self.hover_shown().map(|(_, t)| t.clone());
-        let pending = hover.or(pending);
-        let tex = pending.or_else(|| self.current.as_ref().and_then(|c| c.texture.clone().or_else(|| self.entries[c.index].thumb.clone())));
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, H), egui::Sense::click_and_drag());
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, lr::PANEL_DARK());
-        let Some(tex) = tex else {
-            self.zoom_presets(ui);
-            return;
-        };
-        // The navigator shows the crop, in crop mode the whole image
-        let (full, frame) = match self.current.as_ref().filter(|_| self.loading.is_none()) {
-            Some(c) => {
-                let [fw, fh] = c.loaded.full_size;
-                let st = &self.entries[c.index].settings;
-                let cam = c.loaded.cal.orientation;
-                let f = if self.crop_mode.is_some() { Frame::full_settings(st, fw, fh, cam) } else { Frame::from_settings(st, fw, fh, cam) };
-                ([0.0, 0.0, fw as f32, fh as f32], f)
-            }
-            None => {
-                let t = tex.size_vec2();
-                ([0.0, 0.0, t.x, t.y], Frame::full(t.x as usize, t.y as usize, 0))
-            }
-        };
-        let s = egui::vec2(frame.w, frame.h);
-        let size = s * (w / s.x).min(H / s.y);
-        let img = egui::Rect::from_center_size(rect.center(), size);
-        // the preview with preserved gamut / in HDR of the render shown, if this is its 8-bit preview
-        let id = self.current.as_ref().filter(|c| self.loading.is_none() && c.texture.as_ref().is_some_and(|t| t.id() == tex.id())).and_then(|c| {
-            let rendered = self.rendered_for.as_ref().filter(|(i, _)| *i == c.index).map(|(_, s)| s);
-            self.display.preview_id(c.index, rendered)
-        });
-        paint_src_quad(&painter.with_clip_rect(img), id.map_or(tex.id(), |(id, _)| id), full, &frame, img, Color32::WHITE);
-        if self.zoom > 1.01 && self.fit_size.x > 0.0 {
-            let full = self.fit_size * self.zoom;
-            let view = self.view_size.max(egui::Vec2::splat(1.0));
-            let center = egui::vec2(0.5, 0.5) - self.pan / full;
-            let half = (view / full) * 0.5;
-            let r = egui::Rect::from_min_max(
-                img.min + (center - half).clamp(egui::Vec2::ZERO, egui::Vec2::splat(1.0)) * img.size(),
-                img.min + (center + half).clamp(egui::Vec2::ZERO, egui::Vec2::splat(1.0)) * img.size(),
-            );
-            painter.rect_stroke(r, 0.0, egui::Stroke::new(1.5, crate::lr::TEXT_STRONG()), egui::StrokeKind::Middle);
-            if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
-                let u = ((p - img.min) / img.size()).clamp(egui::Vec2::ZERO, egui::Vec2::splat(1.0));
-                self.pan = (egui::vec2(0.5, 0.5) - u) * full;
-                self.view_changed_at = self.now();
-            }
-        } else if resp.clicked() {
-            if let Some(p) = resp.interact_pointer_pos() {
-                let u = ((p - img.min) / img.size()).clamp(egui::Vec2::ZERO, egui::Vec2::splat(1.0));
-                self.zoom = self.click_zoom_target();
-                self.pan = (egui::vec2(0.5, 0.5) - u) * self.fit_size * self.zoom;
-                self.view_moved(detail_plan::ZoomWay::Navigator, self.now());
-            }
-        }
-        self.zoom_presets(ui);
-    }
-
-    fn zoom_presets(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
-        let steps = zoom::preset_steps(self.tab == Tab::Sensor);
-        let mut sel = if self.zoom <= 1.01 {
-            0
-        } else {
-            steps.iter().position(|f| (self.zoom - self.one_to_one * f).abs() < 0.01).map_or(usize::MAX, |p| p + 1)
-        };
-        let changed = if self.tab == Tab::Sensor {
-            let first = lr::segmented(ui, &mut sel, &[(0, "Einpassen"), (1, "100 %"), (2, "200 %"), (3, "400 %")]);
-            let second = lr::segmented(ui, &mut sel, &[(4, "800 %"), (5, "1600 %"), (6, "3200 %")]);
-            first || second
-        } else {
-            lr::segmented(ui, &mut sel, &[(0, "Einpassen"), (1, "100 %"), (2, "200 %"), (3, "400 %")])
-        };
-        if changed {
-            if sel == 0 {
-                self.set_zoom(1.0, detail_plan::ZoomWay::Menu);
-                self.pan = egui::Vec2::ZERO;
-            } else {
-                self.set_zoom(self.one_to_one * steps[sel - 1], detail_plan::ZoomWay::Menu);
-            }
-        }
-    }
 }
 
 impl eframe::App for App {
@@ -5588,7 +5435,7 @@ impl App {
         // device unnoticed): tell the user once, the processor computes on
         develop::spp::sync_gpu_lost();
         if pools::take_gpu_lost_notice() {
-            self.status = crate::tr("Grafikkarte wiederholt ausgefallen – graineo rechnet bis zum Neustart auf dem Prozessor (langsamer)").to_string();
+            self.status = crate::tr("Grafikkarte ausgefallen – Prozessor rechnet bis zum Neustart").to_string();
         }
         // after a crash of the computer while the graphics card computed: say once that the processor computes now
         gpu_guard::show_notice(ui.ctx());
@@ -5607,29 +5454,9 @@ impl App {
                 self.notes.done(t, now);
             }
         }
-        // narrow window: collapse a side panel once when the window falls below the threshold
-        if self.preview_full.is_none() {
-            let dark = self.darkroom_active();
-            let (left, right) = if dark { (self.left.darkroom, self.darkroom_right_shown()) } else { (self.left_open(), self.show_right) };
-            match self.narrow.step(ui.ctx().content_rect().width(), left, right) {
-                Some(narrow_window::Side::Left) if dark => {
-                    self.left.darkroom = false;
-                    self.panels_changed_by_the_app();
-                }
-                Some(narrow_window::Side::Right) if dark => self.darkroom.right_closed = true,
-                Some(narrow_window::Side::Left) => {
-                    self.set_left_open(false);
-                    self.panels_changed_by_the_app();
-                }
-                Some(narrow_window::Side::Right) => {
-                    self.show_right = false;
-                    self.panels_changed_by_the_app();
-                }
-                None => {}
-            }
-        }
         self.empty_start_panels(self.lib.empty_start());
         self.remember_panels(ui.ctx());
+        self.remember_tool_placement(ui.ctx());
         self.remember_interface(ui.ctx());
         // closing while changes are still on their way into the library: wait visibly (quit.rs)
         {
@@ -5641,7 +5468,9 @@ impl App {
             }
             let ctx = ui.ctx().clone();
             let import = self.lib.import_quit_info();
-            quit::hold_close(&ctx, pending, library::store::unsaved(), import, || self.save_current());
+            if !self.export_quit_held(&ctx) {
+                quit::hold_close(&ctx, pending, library::store::unsaved(), import, || self.save_current());
+            }
             // the open photo's change is saved shortly after it (not only when another photo opens or the app quits
             // through its own path: a quit from the Dock, a crash or a forced quit lost it, autosave.rs)
             self.autosave(&ctx);
@@ -5678,6 +5507,8 @@ impl App {
         window_geometry::test_step(ui.ctx());
         photo_display::frame(frame, self.display.hdr_shown());
         self.video_view = None;
+        // the lists reported their hovered rows last frame: one preview for the last report (`hover_preview.rs`)
+        self.resolve_hover(ui.ctx());
         // the hover preview ended: its image goes too (a new hover never starts with an old picture)
         if self.hover_preset.is_none() {
             self.hover_tex = None;
@@ -5691,16 +5522,11 @@ impl App {
         if let Some(current) = &self.current {
             if current.loaded.facts.is_some() { rawdev::film_profiles::remember_reference(&mut self.entries[current.index].settings); }
         }
-        if let Some(export) = &mut self.profile_export {
-            match export.step(&ctx) {
-                film_profiles_ui::ExportStep::Waiting => {},
-                film_profiles_ui::ExportStep::Aborted => { self.profile_export = None; self.exporting = false; self.export_status = "Abgebrochen".into(); },
-                film_profiles_ui::ExportStep::Done(job) => { self.profile_export = None; self.export_status = crate::tr("Export startet …").into(); self.worker.send(job); },
-            }
-        }
+        self.poll_export_profiles(&ctx);
         prefs::ui(&ctx); // Preferences (⌘,): disk cache
         self.lens_ui(&ctx); // lens assignment, assistant "Objektiv hinzufügen", window OBJEKTIVE
         self.chart_ui(&ctx); // "Farbtafel einmessen" (chart_ui.rs)
+        widget_gallery::show(&ctx); // Test hook: GRAINEO_WIDGET_GALLERY=1
         ui_overlap::step(&ctx); // Test hook: GRAINEO_UI_OVERLAP=1
         test_image::step(&ctx); // Test hook: GRAINEO_SCREENSHOT
         test_image::keys(&ctx); // Test hook: GRAINEO_KEYS
@@ -5803,7 +5629,7 @@ impl App {
         // no longer follows every search result – it stalled typing and the fade-in. Keys, menu commands and actions
         // of the grid and leaving it (workspace.rs) bring it up to date first.
         // (with the Edit tool open in the grid the active photo is developed: there it follows as before)
-        if !self.in_grid() || (self.tool_tab.editing() && self.show_right) || self.lib.compare_open() {
+        if !self.in_grid() || self.editing_tool_open() || self.lib.compare_open() {
             self.sync_source(false);
         }
         self.follow_lib_active();
@@ -5872,6 +5698,7 @@ impl App {
             self.run_cmd(cmd, &ctx);
         }
         self.zoom_shortcuts(&ctx);
+        self.area_test_hook(&ctx);
         self.print_room_poll(&ctx);
         if !self.print_room.open {
             self.darkroom_shortcuts(&ctx);
@@ -5895,7 +5722,9 @@ impl App {
             self.shortcuts(&ctx);
         }
 
-        // 1.7: the window ground behind all surfaces (the gaps and the top bar show it). Painted on the background
+        self.activity_tick(&ctx);
+
+        // 1.7: the window ground behind all surfaces (the gaps show it). Painted on the background
         // layer, so it comes before everything else drawn there.
         if !self.slideshow.open && !self.print_room.open {
             lr::paint_window_ground(&ctx);
@@ -5908,7 +5737,7 @@ impl App {
         }
         // the export dialog belongs to no module: drawn here once, before Print takes its own early return
         self.export_windows(&ctx);
-        // the module Print (print_room.rs): its own top bar, panels and filmstrip
+        // the area Print (print_room.rs): its own panels and filmstrip
         if self.print_room.open {
             self.print_room_ui(ui);
             section_fuzz::observe(self, &ctx); // Test hook: GRAINEO_SECTION_FUZZ
@@ -5925,27 +5754,14 @@ impl App {
         let edges = !full && !darkroom;
         // floating fields and their blurred ground (section_dock.rs, float_backdrop.rs): a new frame
         section_dock::begin_frame(&ctx);
+        self.apply_tool_drop();
         // panels made of zones: the view whose arrangement is shown (none in the darkroom and the full preview)
         panel_zones::begin_frame((!full).then(|| if darkroom { panel_zones::View::Darkroom } else if self.in_grid() { panel_zones::View::Library } else { panel_zones::View::Develop }));
+        panel_zones::set_left_home_tray(self.placement.view(self.area_view()).left_tool().is_some());
         float_backdrop::clear_mapping();
-        // the top edge strip only while the top bar is hidden (it is the gap above the panels then)
-        if edges && !self.show_top {
-            let (show, peek) = (self.show_top, self.peek[0]);
-            if edge_strip(ui, "edge-top", Edge::Top, show || peek) {
-                self.show_top = !show;
-                log("edge strip top toggled");
-                self.peek[0] = false;
-                self.peeks[0].reset();
-            }
-        }
-        if darkroom {
-            // same height as in Develop: narrow edge strip (without toggle) and the module bar in the
-            // same panel as elsewhere – so nothing jumps when switching and the panels look the same everywhere
-            // In the fullscreen preview (F) Develop has no edge strip either: the panel starts at the very top
-            egui::Panel::top("top").show_separator_line(false).resizable(false).exact_size(lr::HEADER_H).frame(egui::Frame::new()).show(ui, |ui| self.top_bar(ui));
-        } else if self.show_top || self.peek[0] {
-            let r = egui::Panel::top("top").show_separator_line(false).resizable(false).exact_size(lr::HEADER_H).frame(egui::Frame::new()).show(ui, |ui| self.top_bar(ui)).response.rect;
-            self.panel_rects[0] = Some(r);
+        // no top bar any more: the surfaces start under a gap of the window ground (not in the full preview)
+        if !full {
+            edge_strip(ui, "edge-top", Edge::Top, false);
         }
         // a folder only being viewed (⌘O): 1.7 the block "OFFENER ORDNER" at the top of the left panel (no band any more)
         // no status bar any more: image info in the image (I), messages and background work in the one status in the title bar,
@@ -6020,14 +5836,14 @@ impl App {
             }
             let (show, peek) = (self.show_right, self.peek[3]);
             if edge_strip(ui, "edge-right", Edge::Right, show || peek) {
-                self.show_right = !show;
+                self.set_right_open(!show);
                 log("edge strip right toggled");
                 self.peek[3] = false;
                 self.peeks[3].reset();
             }
         }
         if darkroom_edges {
-            if edge_strip(ui, "dk-edge-left", Edge::Left, self.left.darkroom) {
+            if edge_strip(ui, "dk-edge-left", Edge::Left, self.darkroom_left_open) {
                 self.darkroom_toggle_part(darkroom::Part::Left);
             }
             if edge_strip(ui, "dk-edge-right", Edge::Right, !self.darkroom.right_closed) {
@@ -6053,95 +5869,7 @@ impl App {
         } else {
             self.darkroom.column_rects = [None, None];
         }
-        self.darkroom.handle_rect = None;
-        if darkroom && !self.darkroom.image_only {
-            // handle and film-look strip form one surface above the photo (rounded as a whole, a gap below it)
-            let strip_h = self.darkroom_strip_animated(&ctx);
-            let strip = strip_h > 0.5;
-            let r = lr::RADIUS_SURFACE as u8;
-            let inner = egui::Margin::symmetric(8, 2);
-            let handle = if strip {
-                lr::surface(egui::Margin::ZERO, inner).corner_radius(egui::CornerRadius { nw: r, ne: r, sw: 0, se: 0 })
-            } else {
-                lr::surface(egui::Margin { bottom: lr::GAP_I, ..Default::default() }, inner)
-            };
-            let handle_h = darkroom_layout::HANDLE_H + if strip { 0.0 } else { lr::GAP };
-            egui::Panel::top("dk-griff").show_separator_line(false).resizable(false).exact_size(handle_h).frame(handle).show(ui, |ui| self.darkroom_handle(ui));
-            if strip {
-                let looks = lr::surface(egui::Margin { bottom: lr::GAP_I, ..Default::default() }, inner).corner_radius(egui::CornerRadius { nw: 0, ne: 0, sw: r, se: r });
-                egui::Panel::top("dk-filmlooks").show_separator_line(false).resizable(false).exact_size(strip_h + lr::GAP).frame(looks).show(ui, |ui| self.darkroom_look_strip(ui));
-            }
-        }
-        let t_sources = lr::slide(&ctx, "sources", !darkroom && (self.left_open() || self.peek[2]));
-        if !darkroom && t_sources > 0.001 {
-            // 1.7: the left column holds one or two surfaces: the block "OFFENER ORDNER" while a folder is viewed, and the
-            // library (BIBLIOTHEK, ORDNER, SAMMLUNGEN …), which then shrinks to its locked heading
-            let outer = egui::Margin { right: lr::GAP_I, bottom: bottom_gap, ..Default::default() };
-            let r = egui::Panel::left("quellen").show_separator_line(false).resizable(false).exact_size((sources_w + lr::GAP) * t_sources).frame(egui::Frame::new().outer_margin(outer)).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let mut collapse = false;
-                lr::slid(ui, egui::vec2(sources_w, 0.0), true, |ui| {
-                    // 1.7, panels made of zones (panel_zones.rs): the library is the home zone; further zones below it
-                    // hold sections moved out of a tray (by default the history in Develop)
-                    // 1.9: the title band on the window's ground (left_band.rs), the cards below it
-                    let (band_collapse, below) = self.left_band(ui, "Quelle", t_sources >= 0.999, crate::left_band::TOP_DEVELOP, crate::left_band::HEIGHT);
-                    collapse |= band_collapse;
-                    let zones = panel_zones::layout(ui.ctx(), panel_zones::Side::Left, below);
-                    for (i, z) in zones.iter().enumerate().skip(1) {
-                        panel_zones::zone_surface(ui, panel_zones::Side::Left, i, *z);
-                    }
-                    panel_zones::register(panel_zones::Side::Left, 0, zones[0], zones[0], ui.layer_id());
-                    let home = egui::UiBuilder::new().max_rect(zones[0]).layout(egui::Layout::top_down(egui::Align::Min));
-                    ui.scope_builder(home, |ui| {
-                    // 1.8 (user): while a folder is viewed the library stays open below its block (BIBLIOTHEK, ORDNER,
-                    // SAMMLUNGEN as in the library), no longer folded to a locked heading
-                    if self.lib.viewed_folder().is_some() {
-                        lr::surface(egui::Margin { bottom: lr::GAP_I, ..Default::default() }, egui::Margin { left: 0, right: 0, top: 8, bottom: 12 }).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            self.lib.open_folder_block(ui);
-                        });
-                    }
-                    {
-                        let inner = egui::Margin { left: 6, right: 6, top: 6, bottom: 6 };
-                        lr::surface(egui::Margin::ZERO, inner).show(ui, |ui| {
-                            ui.set_min_size(ui.available_size());
-                            // without the catalogue the library's lists (BIBLIOTHEK, ORDNER, SAMMLUNGEN …) are empty
-                            // by construction: only the viewed folder's block above
-                            if library::db::CATALOG {
-                                lr::bounded(ui, |ui| self.lib.sources(ui));
-                            }
-                        });
-                    }
-                    });
-                });
-                if collapse {
-                    self.set_left_open(false);
-                    self.peek[2] = false;
-                    self.peeks[2].reset();
-                }
-                if std::mem::take(&mut self.lib.export_requested) {
-                    self.open_export();
-                }
-                // taken at the start of the next frame (with the keys), not halfway through drawing Develop
-                if self.lib.grid_requested.is_some() {
-                    ui.ctx().request_repaint();
-                }
-            }).response.rect;
-            self.panel_rects[2] = Some(r);
-        } else if !darkroom && !full {
-            // 1.7: the collapsed left panel as a narrow spine (design): the button that opens it, below it the folder
-            // being viewed and the first sources of the library; a click opens the panel (the edge strip still peeks)
-            let outer = egui::Margin { right: lr::GAP_I, bottom: bottom_gap, ..Default::default() };
-            egui::Panel::left("sources-spine").show_separator_line(false).resizable(false).exact_size(lr::RAIL_W + lr::GAP).frame(lr::surface(outer, egui::Margin::symmetric(0, 8))).show(ui, |ui| {
-                if self.left_spine(ui) {
-                    self.set_left_open(true);
-                }
-            });
-            // taken at the start of the next frame (with the keys), not halfway through drawing Develop
-                if self.lib.grid_requested.is_some() {
-                    ui.ctx().request_repaint();
-                }
-        }
+        self.left_host(ui, darkroom, full, sources_w, bottom_gap);
         let t_tools = lr::slide(&ctx, "tools", !darkroom && (self.show_right || self.peek[3]));
         let mut right_w = self.right_panel_width();
         // 1.7: the tool rail stays when the tool panel is closed (a click on a tool opens it again); only the fullscreen
@@ -6163,9 +5891,11 @@ impl App {
                 .response
                 .rect;
             let rail = egui::Rect::from_min_max(egui::pos2(rail.right() - tool_rail::WIDTH, rail.top()), egui::pos2(rail.right(), rail.bottom() - bottom_gap as f32));
+            crate::layout_probe::note("right_rail", rail);
+            crate::sections::interact::tool_rail_seen(panel_zones::Side::Right, rail);
             // the grip of the tool panel: in the gap between photo and panel (the rail stays where it is)
             if panel_open {
-                let which = if self.in_grid() { panel_width::Panel::Info } else { panel_width::Panel::Edit };
+                let which = panel_width::Panel::Right;
                 let cap = self.panel_cap(&ctx, which);
                 let shown = self.panel_now.get(which);
                 let now = panel_width::grip(&ctx, which, rail.left(), -1.0, rail.y_range(), self.panel_widths.get_mut(which), shown, cap);
@@ -6212,8 +5942,10 @@ impl App {
                     }
                     panel_zones::register(panel_zones::Side::Right, 0, zones[0], zones[0], ui.layer_id());
                     let home = egui::UiBuilder::new().max_rect(zones[0]).layout(egui::Layout::top_down(egui::Align::Min));
-                    ui.scope_builder(home, |ui| actions = lr::bounded(ui, |ui| self.right_panel(ui)));
+                    let tool = self.tool_rail_active();
+                    ui.scope_builder(home, |ui| actions = lr::bounded(ui, |ui| self.tool_tray(ui, panel_zones::Side::Right, tool)));
                 }).response.rect;
+                crate::layout_probe::note("right", p);
                 self.panel_rects[3] = Some(p.union(rail));
                 self.library_actions(actions);
             }
@@ -6251,9 +5983,10 @@ impl App {
         {
             let now = ctx.input(|i| i.time);
             let down = ctx.input(|i| i.pointer.any_down());
-            let pinned = [self.show_top, self.show_filmstrip, self.left_open(), self.show_right];
-            let extent = [self.panel_rects[0].map_or(90.0, |r| r.height()), self.strip_height, sources_w + lr::GAP, right_w + lr::GAP + tool_rail::WIDTH];
-            for k in 0..4 {
+            let pinned = [true, self.show_filmstrip, self.left_open(), self.show_right];
+            let extent = [0.0, self.strip_height, sources_w + lr::GAP, right_w + lr::GAP + tool_rail::WIDTH];
+            // index 0 (the top edge) has no panel any more; the arrays keep their four slots
+            for k in 1..4 {
                 let strip = ctx.data_mut(|d| d.remove_temp::<Option<egui::Rect>>(egui::Id::new(("edge-rect", k)))).flatten();
                 let (Some(strip), true) = (strip, edges) else {
                     self.peeks[k] = Default::default();
@@ -6264,7 +5997,7 @@ impl App {
                 let on_strip = pointer.is_some_and(|p| strip.contains(p));
                 let in_zone = pointer.is_some_and(|p| zone.contains(p));
                 let open = self.peeks[k].step(edge_peek::Input { now, on_strip, in_zone, pinned: pinned[k], pointer_down: down });
-                self.peek[k] = open;
+                self.peek[k] = open && (k < 2 || self.can_open_panel(if k == 2 { panel_width::Panel::Left } else { panel_width::Panel::Right }));
                 if self.peeks[k].pending() {
                     ctx.request_repaint_after(std::time::Duration::from_millis(40));
                 }
@@ -6284,12 +6017,8 @@ impl App {
             egui::Panel::bottom("toolbar").show_separator_line(false).resizable(false).exact_size(h).frame(lr::surface(outer, egui::Margin::symmetric(4, 4))).show(ui, |ui| self.toolbar(ui));
         }
         // Sensor view (Bayer/X-Trans): operated in the "Sensor" tray of the tool rail, nothing above or below the image
+        crate::layout_probe::note("center", ui.available_rect_before_wrap());
         if raster {
-            // hovered preset/film: the cell of the selected photo already shows the effect
-            self.lib.hover_preview = self.current.as_ref().and_then(|c| {
-                let (_, t) = self.hover_shown()?;
-                Some((self.entries.get(c.index)?.image, t.clone()))
-            });
             let mut actions = Vec::new();
             if self.lib.compare_open() && !self.in_people() {
                 // the comparison instead of the grid (photo_compare_ui.rs)
@@ -6352,14 +6081,14 @@ impl App {
         }
         // pale way-back button in the corner while the top bar is hidden or the lights are dimmed
         self.way_back_button(&ctx);
-        let sheet_area = self.darkroom.column_rects.iter().flatten().chain(self.darkroom.handle_rect.iter()).fold(central, |a, b| a.union(*b));
+        // the paper comparison covers the image and the right fach; the left fach (index 0) stays where it is
+        let sheet_area = self.darkroom.column_rects[1].map_or(central, |r| central.union(r));
         self.darkroom_contact_draw(&ctx, sheet_area);
-        self.darkroom_drawer(&ctx);
+        self.darkroom_save_dialog(&ctx);
         self.darkroom_card(&ctx);
         self.darkroom_light_points(&ctx);
         self.darkroom_scan_update();
         self.darkroom_lut_dialog(&ctx);
-        self.darkroom_recipes_window(&ctx);
         let copy_source = self.copy_from.and_then(|i| self.entries.get(i)).map(|e| &e.settings).or(self.settings());
         let copy_warning = copy_source.and_then(rawdev::film_profiles::missing);
         self.settings_group_frame(&ctx);
@@ -6465,254 +6194,6 @@ impl App {
 }
 
 impl App {
-    fn top_bar(&mut self, ui: &mut egui::Ui) {
-        // 1.7 top bar (40 pt, no surface of its own): logo, name, Import and Export on the left; the module tabs
-        // centred in the window; the switches for side panels, full screen and lights on the right (left of them the
-        // mark "Ohne Grafikkarte" while there is no graphics card, see graphics_api::badge). The left side is
-        // clipped before the tabs in a narrow window instead of overlapping them.
-        let full = ui.max_rect();
-        // the tabs centred in the window; in a narrow window (a large UI size, long words in French) they move right
-        // as far as the left group (logo, Import, Export, activity) needs, never under the switches on the right
-        // widths of the last frame: tabs, the left group as narrow as it gets (logo only), the right group
-        let widths_id = egui::Id::new("top-bar-widths");
-        let [tabs_w, left_w, right_w]: [f32; 3] = ui.ctx().data(|d| d.get_temp(widths_id)).unwrap_or([0.0; 3]);
-        let left_min = 16.0 + left_w.min(16.0 + 12.0 + 16.0 + 2.0 * (lr::HEADER_ICON_BUTTON + 6.0) + 12.0 + 28.0) + 16.0;
-        let right_min = 8.0 + right_w + 16.0;
-        let centre = ui.ctx().content_rect().center().x;
-        let centre_x = centre.max(full.left() + left_min + tabs_w / 2.0).min((full.right() - right_min - tabs_w / 2.0).max(centre));
-        let tabs = self.module_bar(ui, full, centre_x);
-        let right_rect = egui::Rect::from_min_max(egui::pos2(tabs.right() + 16.0, full.top()), egui::pos2(full.right() - 8.0, full.bottom()));
-        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(right_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        right.set_clip_rect(right_rect.intersect(ui.clip_rect()));
-        self.panel_buttons(&mut right);
-        let right_used = right.min_rect().width();
-        let left_rect = egui::Rect::from_min_max(egui::pos2(full.left() + 16.0, full.top()), egui::pos2(tabs.left() - 16.0, full.bottom()));
-        let mut left = ui.new_child(egui::UiBuilder::new().max_rect(left_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        left.set_clip_rect(left_rect.intersect(ui.clip_rect()));
-        {
-            let ui = &mut left;
-            ui.spacing_mut().item_spacing.x = 12.0;
-            // Windows, Linux, web: the menu button left of the logo (no menu bar strip there)
-            if menu::flyout_enabled() && self.menu.is_some() {
-                menu::menu_button(ui);
-            }
-            // a narrow window (large UI size, small screen): the logo without its name, so Import, Export and the
-            // activity symbol keep their place before the module tabs
-            let name = brand::Brand::name_width(ui);
-            let tools = 2.0 * (lr::HEADER_ICON_BUTTON + 6.0) + 12.0 + 28.0;
-            let room = ui.available_width();
-            let with_logo = room >= 16.0 + 16.0 + tools;
-            self.brand.header(ui, with_logo, room >= 16.0 + 12.0 + name + 16.0 + tools);
-            if with_logo {
-                ui.add_space(16.0);
-            }
-            self.import_export_buttons(ui);
-            // one status for all work (running, done, failed), right after Import/Export (fixed width, empty when idle)
-            self.activity_status(ui);
-            // opened from the people view: the way back to it, at a fixed place (also Esc, G, double click)
-            if !self.in_grid() && self.lib.people_pending() {
-                let b = ui.button(crate::tr("← Personen"));
-                lr::tip_key(ui, &b, "Zurück zu Personen: dieselbe Person, dasselbe Gesicht", "grid_esc");
-                if b.clicked() {
-                    self.to_grid();
-                }
-            }
-            // active colour proof or gamut warning: short note (no explanation, no gold; the ?-card is in the settings)
-            if let Some(note) = proof::note() {
-                ui.label(egui::RichText::new(note).color(lr::TEXT()));
-            }
-            // no file or folder name here: the filmstrip header and the info box already show it
-        }
-        let widths = [tabs.width(), left.min_rect().width(), right_used];
-        if widths.iter().zip([tabs_w, left_w, right_w]).any(|(a, b)| (a - b).abs() > 0.5) {
-            ui.ctx().data_mut(|d| d.insert_temp(widths_id, widths));
-        }
-        ui.allocate_rect(full, egui::Sense::hover());
-    }
-
-    /// Import and Export as borderless icon buttons of the top bar (they replace the text buttons at the bottom of the
-    /// left panel): the same actions, the same locks with their reasons as tooltips.
-    fn import_export_buttons(&mut self, ui: &mut egui::Ui) {
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            // viewing a backup: importing is refused there, so the button is disabled, with the reason
-            // without the catalogue (`library::db::CATALOG`) there is nothing to import into: no button
-            if library::db::CATALOG {
-                let can_import = library::backup_view::active().is_none();
-                let r = lr::ghost_icon_button(ui, lr::Icon::TrayArrowDown, lr::HEADER_ICON_BUTTON, 20.0, false, can_import);
-                if can_import {
-                    lr::tip_key(ui, &r, "Importieren …", "import");
-                } else {
-                    lr::hover_tip(ui, &r, crate::tr("Gesperrt, solange du eine Sicherung ansiehst – erst zurück zur Bibliothek"));
-                }
-                if can_import && r.clicked() {
-                    let ctx = ui.ctx().clone();
-                    self.lib.open_import(&ctx);
-                }
-            }
-            // nothing to export in an empty library: disabled, with the reason
-            let can_export = self.lib.has_rows() || !self.entries.is_empty();
-            let r = lr::ghost_icon_button(ui, lr::Icon::Export, lr::HEADER_ICON_BUTTON, 20.0, false, can_export);
-            if can_export {
-                lr::tip_key(ui, &r, "Exportieren …", "export");
-            } else {
-                lr::hover_tip(ui, &r, crate::tr("Noch keine Fotos zum Exportieren"));
-            }
-            if can_export && r.clicked() {
-                self.open_export();
-            }
-        });
-    }
-
-    /// Left column: navigator and presets.
-    fn left_panel_lists(&mut self, ui: &mut egui::Ui) {
-        let mut apply: Option<Settings> = None;
-        let mut delete: Option<usize> = None;
-        let cur = self.settings().cloned();
-        // ↑/↓ moves to the previous/next preset after one has been clicked
-        let all: Vec<(String, presets::Preset)> = presets::presets_library()
-            .into_iter()
-            .flat_map(|c| c.presets.into_iter().map(move |p| (format!("{}/{}", c.name, p.name), p)))
-            .chain(self.presets.iter().filter(|p| p.scope != presets::Scope::Film).map(|p| (format!("Eigene/{}", p.name), p.clone())))
-            .collect();
-        let typing = ui.ctx().egui_wants_keyboard_input() || tone_eq_ui::keyboard_focus(ui.ctx()) || crate::detail_graph::keyboard_focus(ui.ctx());
-        let mut moved = false;
-        if let (Some(key), false, false) = (self.preset_cursor.clone(), typing, self.grid) {
-            let (up, down) = ui.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown)));
-            if up || down {
-                // only as long as the image still carries exactly this preset (afterwards changed by hand)
-                let still = |pos: usize| cur.as_ref().is_some_and(|c| all[pos].1.apply(c) == *c);
-                if let Some(pos) = all.iter().position(|(k, _)| *k == key).filter(|&p| still(p)) {
-                    let next = if down { (pos + 1).min(all.len() - 1) } else { pos.saturating_sub(1) };
-                    if next != pos {
-                        if let Some(c) = &cur {
-                            apply = Some(all[next].1.apply(c));
-                            if let Some(i) = self.current.as_ref().map(|c| c.index) {
-                                history::hint(i, history::Hint::preset(&all[next].1.name));
-                            }
-                        }
-                        self.preset_cursor = Some(all[next].0.clone());
-                        moved = true;
-                    }
-                }
-            }
-        }
-        let mut clicked_key: Option<String> = None;
-        let sigma = self.current.as_ref().is_some_and(|c| c.loaded.facts.is_none());
-        self.update_preset_previews(ui.ctx(), sigma);
-        // all presets of the library in fixed order (index = Quelle::Mitgeliefert), without film looks
-        let lib: Vec<(&'static str, presets::Preset)> = presets::presets_library().into_iter().flat_map(|c| { let n = c.name; c.presets.into_iter().map(move |p| (n, p)) }).collect();
-        let mut delete_own: Option<usize> = None;
-        // Hovering a preset: effect immediately in the large image or in the grid cell of the selected photo
-        let mut hovered_recipe: Option<darkroom_recipes::Source> = None;
-        // Preset the image currently carries (for highlighting in the grid)
-        let active: Option<darkroom_recipes::Source> = cur.as_ref().and_then(|c| {
-            let neutral = |p: &presets::Preset| p.scope == presets::Scope::Toning && p.settings.grade_shadows[1] == 0.0 && p.settings.grade_highlights[1] == 0.0 && p.settings.grade_midtones[1] == 0.0;
-            lib.iter().position(|(_, p)| !neutral(p) && p.apply(c) == *c).map(darkroom_recipes::Source::BuiltIn)
-                .or_else(|| self.presets.iter().position(|p| p.scope != presets::Scope::Film && p.apply(c) == *c).map(darkroom_recipes::Source::Own))
-        });
-        crate::sections::Section::new("Vorgaben").show(ui, |ui| {
-            let mut selected: Option<darkroom_recipes::Source> = None;
-            let mut groups: Vec<&'static str> = Vec::new();
-            for (n, _) in &lib {
-                if !groups.contains(n) { groups.push(*n); }
-            }
-            for (gi, name) in groups.iter().enumerate() {
-                let sigma_only = *name == "Foveon-Spezial";
-                if sigma_only && !sigma { continue; }
-                let count = lib.iter().filter(|(n, _)| n == name).count();
-                lr::subsection(ui, name, count, true, |ui| {
-                    if let Some((q, _)) = recipe_grid::raster(ui, &self.preset_images, &|e| e.group as usize == gi, active, 105.0, false, &mut hovered_recipe) {
-                        selected = Some(q);
-                    }
-                });
-            }
-            let own_count = self.presets.iter().filter(|p| p.scope != presets::Scope::Film).count();
-            lr::subsection(ui, "Eigene", own_count, true, |ui| {
-                if own_count == 0 {
-                    ui.label(egui::RichText::new(crate::tr("Noch keine – unten benennen und mit + speichern.")).small().color(lr::TEXT_DIM()));
-                } else if let Some((q, _)) = recipe_grid::raster(ui, &self.preset_images, &|e| e.group == 99, active, 105.0, false, &mut hovered_recipe) {
-                    selected = Some(q);
-                }
-                if let Some(darkroom_recipes::Source::Own(i)) = active {
-                    if ui.button(crate::tr("VORGABE LÖSCHEN")).clicked() {
-                        delete_own = Some(i);
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                let edit = crate::lr::edit_field(ui, egui::TextEdit::singleline(&mut self.new_preset_name).hint_text(crate::tr("Neue Vorgabe …")).desired_width(ui.available_width() - 40.0));
-                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let can = !self.new_preset_name.trim().is_empty() && self.current.is_some();
-                let plus = ui.add_enabled(can, egui::Button::new("+"));
-                lr::hover_tip(ui, &plus, crate::tr("Aktuelle Einstellungen als Vorgabe speichern (↩)"));
-                if plus.clicked() || (can && enter) {
-                    if let Some(s) = self.settings().cloned() {
-                        self.presets.push(presets::Preset {
-                            name: self.new_preset_name.trim().to_string(),
-                            settings: presets::own_preset_settings(Settings { view: View::Developed, ..s }),
-                            scope: presets::Scope::Look,
-                            hint: crate::tr("Eigene Vorgabe").into(),
-                        });
-                        presets::save(&self.presets);
-                        self.new_preset_name.clear();
-                    }
-                }
-            });
-            // a click applies the preset
-            if let (Some(q), Some(c)) = (selected, cur.as_ref()) {
-                let (key, preset) = match q {
-                    darkroom_recipes::Source::BuiltIn(i) => lib.get(i).map(|(n, p)| (format!("{}/{}", n, p.name), p.clone())),
-                    darkroom_recipes::Source::Own(i) => self.presets.get(i).map(|p| (format!("Eigene/{}", p.name), p.clone())),
-                }.unzip();
-                if let (Some(key), Some(p)) = (key, preset) {
-                    apply = Some(p.apply(c));
-                    clicked_key = Some(key);
-                    if let Some(i) = self.current.as_ref().map(|c| c.index) {
-                        history::hint(i, history::Hint::preset(&p.name));
-                    }
-                }
-            }
-        });
-        let hovered: Option<Settings> = match (hovered_recipe, cur.as_ref()) {
-            (Some(darkroom_recipes::Source::BuiltIn(i)), Some(c)) => lib.get(i).map(|(_, p)| p.apply(c)),
-            (Some(darkroom_recipes::Source::Own(i)), Some(c)) => self.presets.get(i).map(|p| p.apply(c)),
-            // a step hovered in the list "Verlauf" (last frame): its state as the preview
-            _ => self.history.take_hover(),
-        };
-        if let Some(i) = delete_own {
-            delete = Some(i);
-        }
-        // Request a preview as soon as another preset is hovered (never from a fast preview too rough to be shown)
-        let hovered = hovered.filter(|h| !self.derived_waits(h));
-        match hovered {
-            Some(h) => {
-                if self.hover_preset.as_ref() != Some(&h) {
-                    if let Some(c) = &self.current {
-                        self.worker.send(Job::HoverRender { index: c.index, id: c.loaded.previews.doc, stand: c.loaded.previews.stand, settings: h.clone(), supersede: true });
-                    }
-                    self.hover_preset = Some(h);
-                }
-            }
-            None => {
-                // If a film is being hovered (section "Film"), the preview belongs there
-                if !self.film_hover {
-                    self.hover_preset = None;
-                }
-            }
-        }
-        if let Some(k) = clicked_key {
-            self.preset_cursor = Some(k);
-        }
-        if let Some(i) = delete {
-            self.delete_own_preset(i);
-        }
-        if let (Some(s), Some(i)) = (apply, self.current.as_ref().map(|c| c.index)) {
-            self.entries[i].settings = s;
-            self.hover_preset = None;
-        }
-    }
-
     /// The collapsed filmstrip: its header alone (same height and layout, ⌃ in the place of ⌄), so toggling only
     /// shows or hides the thumbnails.
     fn filmstrip_collapsed(&mut self, ui: &mut egui::Ui) {
@@ -7036,7 +6517,7 @@ impl App {
                         };
                         library_turn::paint_image(ui.painter(), t.id(), ir, quarters, tint);
                         // colour label: always a thin line below the photo (strip_marks.rs)
-                        strip_marks::paint_label(ui.painter(), ir, e.meta.label);
+                        strip_marks::paint_label(ui.painter(), ir, e.meta.label, fill);
                         // merged photo (HDR): the same mark as in the grid
                         if e.state as i64 == library::merge::STATUS_VIRTUAL && thumb_h >= 40.0 {
                             hdr_live::paint_mark(ui.painter(), ir);
@@ -7112,7 +6593,7 @@ impl App {
                             if possible {
                                 lr::tip_key(ui, &badge, if inside { "Aus der Schnellsammlung entfernen" } else { "Zur Schnellsammlung hinzufügen" }, "quick");
                             } else {
-                                lr::hover_tip(ui, &badge, crate::tr(library_ui::QUICK_REFUSED));
+                                lr::hover_tip(ui, &badge, &library_ui::view_folder_guard::reason());
                             }
                             if badge.clicked() {
                                 quick_click = Some(i);
@@ -7127,8 +6608,8 @@ impl App {
                 }
                 // info bar below the photo (switch "Infos im Filmstreifen"): stars, flag, quick collection; its
                 // symbol size grows with the strip (filmstrip_layout::bar_icon)
-                if let Some(px) = filmstrip_layout::bar_icon(cells_h).filter(|_| self.strip_info && meta_h > filmstrip_layout::LABEL_BAND) {
-                    let bar = egui::Rect::from_min_max(egui::pos2(r.left() + pad + 2.0, img_area.bottom() + filmstrip_layout::LABEL_BAND), egui::pos2(r.right() - pad - 2.0, img_area.bottom() + meta_h));
+                if let Some(px) = filmstrip_layout::bar_icon(cells_h).filter(|_| self.strip_info && meta_h > filmstrip_layout::label_band()) {
+                    let bar = egui::Rect::from_min_max(egui::pos2(r.left() + pad + 2.0, img_area.bottom() + filmstrip_layout::label_band()), egui::pos2(r.right() - pad - 2.0, img_area.bottom() + meta_h));
                     let m = strip_marks::Marks { rating: e.meta.rating, flag: e.meta.flag.as_i8(), label: e.meta.label, quick: self.lib.in_quick(e.image) };
                     let possible = self.lib.quick_possible(e.image);
                     let offer = possible && !m.quick && resp.hovered();
@@ -8753,9 +8234,6 @@ impl App {
                 Tab::Develop => self.develop_controls(ui, workspace::ToolTab::Edit),
                 // the sensor's sections are a tray as well (section_dock.rs)
                 Tab::Sensor => section_dock::scope(ui, "sensor", |ui| self.sensor_controls(ui)),
-                Tab::Export => {
-                    self.export_controls(ui, false);
-                }
                 Tab::Library => {}
             }
             ((), false)
@@ -8773,12 +8251,7 @@ impl App {
             return;
         }
         // the tray's sections can be re-sorted, moved into zones and detached (section_dock.rs)
-        let panel = match split {
-            workspace::ToolTab::Edit => "edit",
-            workspace::ToolTab::Masks => "masks",
-            workspace::ToolTab::Retouch => "retouch",
-            _ => "other",
-        };
+        let panel = crate::tool_table::get(split).control_scope;
         section_dock::scope(ui, panel, |ui| self.develop_sections(ui, split));
         // the metadata of the file are in the Info panel ("Aufnahmedetails"), not repeated here
     }
@@ -8822,6 +8295,9 @@ impl App {
         let sigma_sharp_ok = uses_spp && !c.loaded.cal.is_prepared();
         // compact "Auto" in the headers of white balance and tone curve: the function of the auto row (run_auto)
         let (wb_auto_tip, curve_auto_tip) = (self.auto_tip(engine::auto::Auto::WhiteBalance), self.auto_tip(engine::auto::Auto::Curve));
+        // which automatic settings hold their values (the "Auto" buttons shown on, issue #42)
+        let [wb_auto_on, tone_auto_on, curve_auto_on, _] = engine::auto::Auto::ALL.map(|a| self.auto_chip(a));
+        let tone_auto_tip = if tone_auto_on == crate::sections::head::AutoChip::On { hist_block::auto_off_tip(engine::auto::Auto::Tone) } else { crate::sections::api::auto_tip(engine::auto::Auto::Tone, "Tonwert automatisch") };
         let binning_cal = c.loaded.cal.clone();
         let camera = c.loaded.cal.camera.clone();
         let long_edge = c.loaded.full_size[0].max(c.loaded.full_size[1]) as f32;
@@ -8895,15 +8371,15 @@ impl App {
             tray.add("Weißabgleich", |ui, cx: &mut EditPass| {
                 let EditPass { app: this, auto } = cx;
                 let s = &mut this.entries[index].settings;
-                if raw_app::white_balance(ui, s, doc, &mut this.wb_picker, wb_auto_tip.clone()) {
+                if raw_app::white_balance(ui, s, doc, &mut this.wb_picker, wb_auto_tip.clone(), wb_auto_on) {
                     *auto = Some(engine::auto::Auto::WhiteBalance);
                 }
             });
             tray.add("Tonwert", |ui, cx: &mut EditPass| {
                 let this = &mut *cx.app;
                 let s = &mut this.entries[index].settings;
-                if raw_app::tone(ui, s, doc) {
-                    this.run_auto_task(engine::auto::AutoTask::Tone);
+                if raw_app::tone(ui, s, doc, tone_auto_tip.clone(), tone_auto_on) {
+                    this.section_auto(engine::auto::Auto::Tone, engine::auto::AutoTask::Tone);
                 }
             });
             tray.add("Präsenz", |ui, cx: &mut EditPass| {
@@ -8924,7 +8400,7 @@ impl App {
                 let was = bp.off(Section::WhiteBalance);
                 let mut off = was;
                 let wb_summary = format!("{} · {}", signed2(s.wb_temp), signed2(s.wb_tint));
-                let wb_head = crate::sections::Section::new("Weißabgleich").changed(wb_changed).switch(&mut off).auto(engine::auto::Auto::WhiteBalance, wb_auto_tip.clone()).show(ui, |ui| {
+                let wb_head = crate::sections::Section::new("Weißabgleich").changed(wb_changed).switch(&mut off).auto(engine::auto::Auto::WhiteBalance, wb_auto_tip.clone()).auto_state(wb_auto_on).show(ui, |ui| {
                     let label = |n: &str| -> &'static str { match n {
                         "Auto" => crate::tr("Automatisch"),
                         "AutoLSP" => crate::tr("Automatisch (natürlich)"),
@@ -9007,7 +8483,7 @@ impl App {
                 // Tone: "Automatisch" in the header (fixed place)
                 let was = bp.off(Section::Tone);
                 let mut off = was;
-                let tone_head = crate::sections::Section::new("Tonwert").changed(tone_changed).switch(&mut off).auto(engine::auto::Auto::Tone, crate::sections::api::auto_tip(engine::auto::Auto::Tone, "Tonwert automatisch")).show(ui, |ui| {
+                let tone_head = crate::sections::Section::new("Tonwert").changed(tone_changed).switch(&mut off).auto(engine::auto::Auto::Tone, tone_auto_tip.clone()).auto_state(tone_auto_on).show(ui, |ui| {
                     // With film, the film curve replaces Sigma's tone curve: contrast, highlights, shadows have no effect
                     // (the register dims them, slider_registry.rs)
                     for id in ["tone.exposure", "tone.contrast", "tone.highlights", "tone.shadows", "tone.fill_light"] {
@@ -9030,7 +8506,7 @@ impl App {
                 s.bypass = bp;
                 // "Automatisch": measured by the engine on the photo's previews (`Job::Auto`), as ⌘U
                 if tone_head.action {
-                    this.run_auto_task(engine::auto::AutoTask::Tone);
+                    this.section_auto(engine::auto::Auto::Tone, engine::auto::AutoTask::Tone);
                 }
             });
             tray.add("Präsenz", |ui, cx: &mut EditPass| {
@@ -9078,7 +8554,7 @@ impl App {
             let mut ch = this.curve_channel;
             let out_hist = this.current.as_ref().and_then(|c| c.out_hist.as_ref());
             let mut curve_task: Option<bool> = None;
-            let curve_head = crate::sections::Section::new("Gradationskurve").default_open(engine::env::var_os("GRAINEO_CURVE_OPEN").is_some()).changed(curve_changed).switch(&mut bp.curve).auto(engine::auto::Auto::Curve, curve_auto_tip).show(ui, |ui| {
+            let curve_head = crate::sections::Section::new("Gradationskurve").default_open(engine::env::var_os("GRAINEO_CURVE_OPEN").is_some()).changed(curve_changed).switch(&mut bp.curve).auto(engine::auto::Auto::Curve, curve_auto_tip).auto_state(curve_auto_on).show(ui, |ui| {
                 // R1: the label in the row of the segments
                 lr::labeled_segmented(ui, "Kanal", &mut ch, &[(0, "RGB"), (1, "Rot"), (2, "Grün"), (3, "Blau")], lr::SegRow { fill: true, ..lr::SegRow::DEFAULT });
                 ui.add_space(4.0);
@@ -10530,6 +10006,7 @@ impl App {
         let mut upright: Option<develop::upright::Mode> = None;
         // compact "Auto" of the Perspective tool: the function of the auto row (run_auto), its tooltip
         let persp_auto_tip = self.auto_tip(engine::auto::Auto::Perspective);
+        let persp_auto_on = self.auto_chip(engine::auto::Auto::Perspective);
         let mut persp_auto = false;
         let straighten = self.straighten;
         let mut straighten_click = false;
@@ -10659,7 +10136,7 @@ impl App {
                     // "Auto" at the right end of the group's heading (no row of its own: in a short panel the second
                     // slider stays in view); while guide lines decide the perspective, the sliders are locked (they
                     // cannot show a full homography)
-                    let (reset, auto) = lr::subheading_with(ui, crate::tr("Stürzende Linien"), crop_panel_ui::AUTO_W, |ui| crop_panel_ui::auto_in_heading(ui, engine::auto::Auto::Perspective, &persp_auto_tip));
+                    let (reset, auto) = lr::subheading_with(ui, crate::tr("Stürzende Linien"), crop_panel_ui::AUTO_W, |ui| crop_panel_ui::auto_in_heading(ui, engine::auto::Auto::Perspective, persp_auto_on, &persp_auto_tip));
                     persp_auto = auto;
                     let (hint_v, hint_h) = if guides_on { ("Von Linien bestimmt", "Von Linien bestimmt") } else { ("Perspektive senkrecht: stürzende Linien", "Perspektive waagerecht") };
                     ui.add_enabled_ui(!guides_on, |ui| {
@@ -10873,7 +10350,7 @@ impl App {
                 self.sensor_raw_sidebar(ui);
             } else {
                 ui.add_space(8.0);
-                ui.label(egui::RichText::new(crate::tr("Die Sensor-Ansicht gibt es für RAW-Dateien (X3F, Bayer, X-Trans) – ein fertiges Bild hat kein Sensormosaik mehr.")).color(lr::TEXT_DIM()));
+                ui.label(egui::RichText::new(crate::tr("Nur für RAW-Dateien")).color(lr::TEXT_DIM()));
             }
             return;
         };
@@ -11084,7 +10561,8 @@ impl App {
                         );
                     }
                     _ => {
-                        ui.label(egui::RichText::new(crate::tr("Noch kein Messfeld – z. B. Himmel oder eine graue Fläche aufziehen.")).small().color(lr::TEXT_DIM()));
+                        let empty = ui.label(egui::RichText::new(crate::tr("Kein Messfeld")).small().color(lr::TEXT_DIM()));
+                        lr::hover_tip(ui, &empty, crate::tr("Ein Messfeld im Bild aufziehen."));
                     }
                 }
             });
@@ -11121,13 +10599,10 @@ impl App {
         tray.add("Schichten exportieren", |ui, cx: &mut SensorPass| {
             let this = &mut *cx.app;
             crate::sections::Section::new("Schichten exportieren").show(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(crate::tr("Drei lineare 16-Bit-Graustufen-TIFFs (unten, Mitte, oben) in voller Auflösung – für eigene Mischungen, Analysen oder Astro-Stacking."))
-                        .small()
-                        .color(lr::TEXT_DIM()),
-                );
                 crate::lr::checkbox(ui, &mut this.layers_flat, crate::tr("Flat-Field anwenden (Spatial Gain + Farbschatten)"));
-                if ui.button(crate::tr("Schichten speichern …")).clicked() {
+                let save = ui.button(crate::tr("Schichten speichern …"));
+                lr::hover_tip(ui, &save, crate::tr("Drei lineare 16-Bit-Graustufen-TIFFs (unten, Mitte, oben) in voller Auflösung – für eigene Mischungen, Analysen oder Astro-Stacking."));
+                if save.clicked() {
                     let start = path.parent().unwrap_or(std::path::Path::new("/")).to_path_buf();
                     file_dialog::target_folder(ui.ctx(), "schichten-speichern", move |d| d.set_directory(start));
                 }
@@ -11179,7 +10654,7 @@ enum Edge {
 
 /// Gap between the surfaces and the window edge (window ground, no surface of its own).
 /// 1.7 (user, 29.11.2026): no triangle and no click any more – the panels are shown and hidden with the
-/// buttons in the top bar and the module bar; only the distance to the window edge stays.
+/// buttons in the rail and the toolbars; only the distance to the window edge stays.
 /// Always returns false (nothing to toggle); the callers keep their toggle code for the old behaviour.
 fn edge_strip(ui: &mut egui::Ui, id: &str, edge: Edge, _shown: bool) -> bool {
     let frame = egui::Frame::new();

@@ -1,5 +1,5 @@
-//! The naming part of the export dialog: pattern field with placeholder chips, number, subfolders, existing files,
-//! live preview and export templates. The names themselves come from `export_names`.
+//! The naming part of the export window: file name (placeholder editor), number, subfolders, existing files, live
+//! preview and export templates. The names themselves come from `export_names`.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -10,8 +10,6 @@ use engine::export_names::{self as names, Collision, Info, JobNames, Naming, Pla
 use crate::export_templates::{self as templates, Template};
 use crate::lr;
 
-/// Date formats offered by the date chip (the format, an example is shown).
-const DATE_FORMATS: &[&str] = &["YYYY-MM-DD", "YYYYMMDD", "YYYY-MM-DD_hhmmss", "DD.MM.YYYY"];
 
 #[derive(Default)]
 pub struct State {
@@ -25,19 +23,32 @@ pub struct State {
     /// files of the plan that exist already (counted in the background: a network drive must not freeze the window)
     existing: Arc<Mutex<Option<(u64, usize)>>>,
     existing_key: u64,
-    templates: Option<Vec<(PathBuf, Template)>>,
-    chosen: Option<String>,
-    /// name being typed for "save as template"
-    typing: Option<String>,
-    /// a template of this name exists: replace?
-    replacing: Option<String>,
+    pub(crate) templates: Option<Vec<(PathBuf, Template)>>,
+    pub(crate) chosen: Option<String>,
     pub(crate) message: String,
     /// export waiting for the folder choice ("choose folder and export")
     pub pick: Option<Vec<usize>>,
     /// export waiting for "overwrite?"
     pub confirm: Option<Vec<usize>>,
-    /// "Advanced" of the export dialog opened (read from the settings once)
-    pub advanced: Option<bool>,
+}
+
+/// Groups of the export window that differ from the chosen template.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Differs {
+    pub format: bool,
+    pub size: bool,
+    pub name: bool,
+    pub target: bool,
+    pub metadata: bool,
+    pub foveon: bool,
+    pub after: bool,
+    pub collision: bool,
+}
+
+impl Differs {
+    pub fn any(&self) -> bool {
+        self.format || self.size || self.name || self.target || self.metadata || self.foveon || self.after || self.collision
+    }
 }
 
 /// File name of photo `k` as the job writes it ("add a number": the job numbers duplicates on its own, the preview
@@ -129,7 +140,7 @@ impl crate::App {
 
     /// The export button was pressed: without a folder the folder choice comes first, "overwrite" asks first.
     pub(crate) fn export_requested(&mut self, ctx: &egui::Context, items: Vec<usize>) -> bool {
-        if items.is_empty() || self.exporting {
+        if items.is_empty() {
             return false;
         }
         if self.export_target_dir().is_none() {
@@ -151,7 +162,7 @@ impl crate::App {
             self.set_export_dir(d);
             if let Some(items) = self.export_names_ui.pick.take() {
                 if self.export_requested(ctx, items) {
-                    self.show_export = false;
+                    self.close_export_window();
                 }
             }
         }
@@ -164,7 +175,6 @@ impl crate::App {
             crate::dialog::WIDTH,
             |ui| {
                 crate::dialog::text(ui, &crate::trf!("Dateien gleichen Namens im Zielordner werden durch den Export ersetzt ({n} Fotos). Die alten kommen in den Papierkorb.", n = n));
-                crate::dialog::hint(ui, crate::tr("Das Original eines Fotos wird nie ersetzt."));
             },
             crate::dialog::Buttons::destructive(crate::tr("Überschreiben"), true),
         );
@@ -172,7 +182,7 @@ impl crate::App {
             crate::dialog::Answer::Primary => {
                 self.export_names_ui.confirm = None;
                 self.export(items);
-                self.show_export = false;
+                self.close_export_window();
             }
             crate::dialog::Answer::Cancel => self.export_names_ui.confirm = None,
             crate::dialog::Answer::Open => {}
@@ -194,19 +204,13 @@ impl crate::App {
         }
     }
 
-    /// The folder shown after an export (reveal, messages): the chosen folder, or the first original's folder.
-    pub(crate) fn export_shown_dir(&self) -> Option<PathBuf> {
-        if self.export_naming.beside {
-            self.export_items.first().and_then(|p| p.parent()).map(PathBuf::from)
-        } else {
-            self.export_dir.clone()
-        }
-    }
-
     /// Main button label: without a folder it says that the folder choice comes first.
     pub(crate) fn export_button_label(&self, n: usize) -> String {
         if self.export_target_dir().is_none() {
             crate::tr("Ordner wählen und exportieren …").to_string()
+        } else if !self.export_queue.is_idle() {
+            // something runs or waits (also a paused queue): this one joins the queue
+            crate::tr("In die Warteschlange").to_string()
         } else if n == 1 {
             crate::tr("Exportieren").to_string()
         } else {
@@ -214,115 +218,75 @@ impl crate::App {
         }
     }
 
-    /// Saves changed naming rules; a chosen template no longer applies then.
+    /// Saves changed naming rules (a chosen template stays chosen; the window marks what differs from it).
     pub(crate) fn export_naming_commit(&mut self, before: &Naming) {
         if self.export_naming != *before {
             if let Ok(v) = serde_json::to_value(&self.export_naming) {
                 library::settings::set("exportNaming", v);
             }
-            self.export_names_ui.chosen = None;
         }
     }
 
-    /// Rows "Name" (pattern field with the placeholder chips in one row below it) and "Vorhanden".
-    pub(crate) fn export_name_rows(&mut self, ui: &mut egui::Ui, items: &[usize]) {
+    /// File name (relative to the target, or absolute "next to the original") of the k-th written photo of the last
+    /// [`Self::export_preview`].
+    pub(crate) fn export_name_at(&self, k: usize) -> Option<String> {
+        let collision = self.export_naming_effective().collision;
+        shown_name(&self.export_names_ui.plan, &self.export_names_ui.endings, collision, k)
+    }
+
+    /// [`Self::export_name_at`] of the first photo.
+    pub(crate) fn export_first_name(&self) -> Option<String> {
+        self.export_name_at(0)
+    }
+
+    /// Example photos for the placeholder editor: the first ones of `items` (what the placeholders read from them).
+    pub(crate) fn export_name_samples(&mut self, items: &[usize]) -> Vec<crate::token_editor::pattern::Sample> {
+        let naming = self.export_naming_effective();
+        let want_title = naming.uses("title");
+        items
+            .iter()
+            .take(12)
+            .map(|&i| {
+                let info = self.export_info(i, want_title, true);
+                let file = self.entries[i].path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let mut camera = library::folder_pattern::CameraVars::unknown();
+                if let Some(c) = info.camera {
+                    camera.camera = c;
+                }
+                crate::token_editor::pattern::Sample { file, capture: info.capture, camera, title: info.title, mono: info.mono }
+            })
+            .collect()
+    }
+
+    /// The file name with the placeholder editor (`token_editor`): edits go to the rules at once (the footer path
+    /// follows), "Fertig" returns true (the window closes the group).
+    pub(crate) fn export_name_editor(&mut self, ui: &mut egui::Ui, items: &[usize], editor: &mut crate::token_editor::TokenEditor) -> bool {
+        let samples = self.export_name_samples(items);
+        let ext = if self.export_original { None } else { Some(format!("{}.{}", self.export_format.name_suffix(), self.export_format.extension())) };
         let before = self.export_naming.clone();
-        row(ui, crate::tr("Muster"), |ui| {
-            let w = (ui.available_width() - 32.0).max(80.0);
-            let field = lr::edit_field(ui, egui::TextEdit::singleline(&mut self.export_naming.pattern).id_salt("export-name-pattern").desired_width(w).font(egui::TextStyle::Monospace));
-            // reset as a normal symbol button, as high as the field and centred beside it
-            let h = field.rect.height();
-            let changed = self.export_naming.pattern != names::DEFAULT_PATTERN;
-            let reset = ui.add_enabled_ui(changed, |ui| lr::icon_button_sized(ui, lr::Icon::ArrowCounterClockwise, false, crate::tr("Zurück zum Originalnamen ({name})"), egui::vec2(h, h), 14.0)).inner;
-            if reset {
-                self.export_naming.pattern = names::DEFAULT_PATTERN.into();
-            }
-        });
-        // the file name the pattern gives for the first photo, in plain text (the placeholders are hard to read)
-        let first = {
-            let _ = self.export_preview(ui.ctx(), items);
-            let collision = self.export_naming_effective().collision;
-            shown_name(&self.export_names_ui.plan, &self.export_names_ui.endings, collision, 0)
+        let outcome = editor.show(ui, &samples, ext.as_deref());
+        let stored = match &outcome {
+            crate::token_editor::Outcome::Done(p) => p.clone(),
+            crate::token_editor::Outcome::Open => editor.stored(),
         };
-        row(ui, crate::tr("Ergebnis"), |ui| {
-            let text = first.unwrap_or_else(|| "–".into());
-            ui.add(egui::Label::new(egui::RichText::new(text).color(lr::TEXT_DIM())).truncate());
-        });
-        let digits = names::number_digits(&self.export_naming.pattern);
-        let sample = items.first().and_then(|&i| self.lib.row_of_image(self.entries[i].image)).and_then(|r| r.capture.clone()).unwrap_or_else(|| "2026-07-14T09:05:00".into());
-        row(ui, crate::tr("Einfügen"), |ui| {
-            // small framed buttons in the style of the app's secondary buttons (they read as buttons, not as text)
-            const CHIP_H: f32 = 20.0;
-            ui.spacing_mut().item_spacing.x = crate::ui_overlap::GAP_CONTROLS;
-            // the four fixed chips and "Mehr" in one line: where their words are wide (Japanese) "Datum" leaves out
-            // its caret, so the last chip never runs past the column
-            let font = egui::TextStyle::Button.resolve(ui.style());
-            let fixed: f32 = ["Original", "Text", "Nr.", "Datum", "Mehr"].iter().enumerate().map(|(i, l)| ui.painter().layout_no_wrap(crate::tr(l).to_string(), font.clone(), lr::TEXT()).size().x + 20.0 + if i >= 3 { 18.0 } else { 0.0 }).sum();
-            let date_caret = fixed + 4.0 * crate::ui_overlap::GAP_CONTROLS <= ui.available_width();
-            let mut add: Option<String> = None;
-            let chip = |ui: &mut egui::Ui, label: &str, tip: &str| {
-                let r = lr::secondary_button_sized(ui, None, label, 0.0, CHIP_H);
-                lr::hover_tip(ui, &r, tip);
-                r.clicked()
-            };
-            if chip(ui, "Original", crate::tr("Originalname {name}")) {
-                add = Some("{name}".into());
-            }
-            if chip(ui, "Text", crate::tr("Eigener Text: im Feld überschreiben")) {
-                add = Some(crate::tr("Text").into());
-            }
-            if chip(ui, "Nr.", crate::tr("Laufende Nummer {n:3}")) {
-                add = Some(format!("{{n:{}}}", digits.unwrap_or(3)));
-            }
-            let date = lr::secondary_button_sized(ui, date_caret.then_some(lr::Icon::CaretDown), "Datum", 0.0, CHIP_H);
-            lr::hover_tip(ui, &date, crate::tr("Aufnahmedatum"));
-            egui::Popup::menu(&date).show(|ui| {
-                for f in DATE_FORMATS {
-                    let example = names::format_date(&sample, f).unwrap_or_default();
-                    if ui.button(format!("{example}    {f}")).clicked() {
-                        add = Some(if *f == names::DEFAULT_DATE { "{date}".into() } else { format!("{{date:{f}}}") });
-                        ui.close();
-                    }
-                }
-            });
-            // camera, title and black-and-white: as buttons when they fit, otherwise in a "more" menu (never a second line)
-            let font = egui::TextStyle::Button.resolve(ui.style());
-            let rest = [("Kamera", "{camera}", "{camera}"), ("Titel", crate::tr("Titel aus der Bibliothek, falls vorhanden"), "{title}"), ("S/W", crate::tr("„_mono“ bei Schwarzweiß"), "{mono}")];
-            let need: f32 = rest.iter().map(|(l, _, _)| ui.painter().layout_no_wrap(crate::tr(l).to_string(), font.clone(), lr::TEXT()).size().x + 20.0 + ui.spacing().item_spacing.x).sum();
-            if need <= ui.available_width() {
-                for (label, tip, value) in rest {
-                    if chip(ui, label, tip) {
-                        add = Some(value.into());
-                    }
-                }
-            } else {
-                let more = lr::secondary_button_sized(ui, Some(lr::Icon::CaretDown), "Mehr", 0.0, CHIP_H);
-                egui::Popup::menu(&more).show(|ui| {
-                    for (label, tip, value) in rest {
-                        let r = ui.button(crate::tr(label));
-                        lr::hover_tip(ui, &r, tip);
-                        if r.clicked() {
-                            add = Some(value.into());
-                            ui.close();
-                        }
-                    }
-                });
-            }
-            if let Some(a) = add {
-                let p = &mut self.export_naming.pattern;
-                let glue = !p.is_empty() && !p.ends_with(['_', '-', ' ', '.']) && a != "{mono}";
-                if glue {
-                    p.push('_');
-                }
-                p.push_str(&a);
-            }
-        });
+        if stored != self.export_naming.pattern {
+            self.export_naming.pattern = stored;
+        }
+        self.export_naming_commit(&before);
+        matches!(outcome, crate::token_editor::Outcome::Done(_))
+    }
+
+    /// Row "Wenn vorhanden": what happens with a name that is taken in the target folder.
+    pub(crate) fn export_collision_row(&mut self, ui: &mut egui::Ui) {
+        let before = self.export_naming.clone();
         row(ui, crate::tr("Wenn vorhanden"), |ui| {
             let mut options = vec![(Collision::Number, crate::tr("Nummer anhängen"))];
             let mut tips = vec![crate::tr("Name-2.jpg; nichts wird überschrieben")];
             if !self.export_original {
                 options.push((Collision::Overwrite, crate::tr("Ersetzen")));
                 tips.push(crate::tr("Ersetzt Dateien gleichen Namens (alte in den Papierkorb); wird vorher gefragt"));
+                options.push((Collision::OverwriteIfChanged, crate::tr("Ersetzen, wenn geändert")));
+                tips.push(crate::tr("Für wiederholte Exporte in denselben Ordner: nur Fotos, deren Entwicklung sich seit dem letzten Export geändert hat, werden neu geschrieben (alte in den Papierkorb)"));
             }
             options.push((Collision::Skip, crate::tr("Überspringen")));
             tips.push(crate::tr("Fotos, deren Datei es schon gibt, nicht exportieren"));
@@ -336,6 +300,12 @@ impl crate::App {
 
     /// Rows "Unterordner" and "Nummer" (start and digits; greyed out without a number in the pattern).
     pub(crate) fn export_numbering_rows(&mut self, ui: &mut egui::Ui) {
+        self.export_subfolder_rows(ui);
+        self.export_number_row(ui);
+    }
+
+    /// Rows "Unterordner" (none, by date, by folder, own) and the typed subfolder.
+    pub(crate) fn export_subfolder_rows(&mut self, ui: &mut egui::Ui) {
         let before = self.export_naming.clone();
         row(ui, crate::tr("Unterordner"), |ui| {
             crate::export_ui::choice(
@@ -343,7 +313,7 @@ impl crate::App {
                 "export-subfolder",
                 &mut self.export_naming.subfolder,
                 &[(Subfolder::None, crate::tr("Keine")), (Subfolder::Date, crate::tr("Nach Datum")), (Subfolder::Folder, crate::tr("Nach Ordner")), (Subfolder::Custom, crate::tr("Eigener"))],
-                &["", crate::tr("Jahr/Tag der Aufnahme, z. B. 2026/2026-07-14"), crate::tr("Name des Ordners, in dem das Original liegt"), crate::tr("Eigener Name mit Platzhaltern, z. B. Export/{date:YYYY}")],
+                &["", crate::tr("Jahr/Tag der Aufnahme"), crate::tr("Name des Ordners, in dem das Original liegt"), crate::tr("Eigener Name mit Platzhaltern")],
             );
         });
         // the typed subfolder: same placeholders as the name, "/" for nested folders (greyed out unless "Eigener")
@@ -352,6 +322,12 @@ impl crate::App {
             let r = lr::edit_field(ui, egui::TextEdit::singleline(&mut self.export_naming.subfolder_text).hint_text("Export/{date:YYYY}").desired_width(ui.available_width()));
             lr::hover_tip(ui, &r, crate::tr("Platzhalter wie im Dateinamen: {date}, {date:YYYY}, {camera}, {title}, {n}; / trennt Ordner"));
         });
+        self.export_naming_commit(&before);
+    }
+
+    /// Row "Nummer": start and digits (greyed out, in the window left out, without a number in the pattern).
+    pub(crate) fn export_number_row(&mut self, ui: &mut egui::Ui) {
+        let before = self.export_naming.clone();
         let digits = names::number_digits(&self.export_naming.pattern);
         crate::export_ui::row_if(ui, crate::tr("Nummer"), digits.is_some(), |ui| {
             ui.label(egui::RichText::new(crate::tr("Start")).color(lr::TEXT_DIM()));
@@ -426,120 +402,116 @@ impl crate::App {
                 Collision::Number => crate::trf!("{n} gibt es schon → bekommen eine Nummer", n = existing),
                 Collision::Overwrite => crate::trf!("{n} gibt es schon → werden ersetzt", n = existing),
                 Collision::Skip => crate::trf!("{n} gibt es schon → werden übersprungen", n = existing),
+                Collision::OverwriteIfChanged => crate::trf!("{n} gibt es schon → ersetzt, wenn geändert", n = existing),
             });
         }
         (preview, notes, existing > 0 && collision == Collision::Overwrite)
     }
 
-    /// Template controls (the dialog shows them in its title row): choose, save the current rules and format as a
-    /// template, put one into the trash.
-    pub(crate) fn export_template_controls(&mut self, ui: &mut egui::Ui) {
+    /// The saved templates (loaded once, again after a change).
+    pub(crate) fn export_template_list(&mut self) -> Vec<(PathBuf, Template)> {
+        self.export_names_ui.templates.get_or_insert_with(|| templates::load_all(&library::data_dir())).clone()
+    }
+
+    /// The current settings as a template named `name` (format, size, name, target, metadata, Foveon, afterwards; not
+    /// the scope – that belongs to the moment).
+    pub(crate) fn export_current_template(&self, name: &str) -> Template {
+        let mut t = Template::new(name, self.export_naming.clone());
+        t.original = self.export_original;
+        t.file_format = Some(self.export_format);
+        t.color_space = Some(self.export_color_space);
+        t.limit_size = Some(self.export_limit_size);
+        t.size = serde_json::to_value(self.export_size).ok();
+        t.resize = Some(self.export_resize.key().to_string());
+        t.file_size_limit = Some(self.export_options.file_size_limit);
+        t.dir = self.export_dir.as_ref().map(|d| d.to_string_lossy().into_owned());
+        t.after = Some(self.export_after.after);
+        t.open_with = self.export_after.program.as_ref().map(|p| p.to_string_lossy().into_owned());
+        t.metadata = Some(self.export_options.metadata);
+        t.gps = Some(self.export_options.gps);
+        t.engine = Some(self.export_engine);
+        t.sharpen = Some(self.export_sharpen);
+        t
+    }
+
+    /// Save the current settings as template `name` (`replace`: an existing one of that name is overwritten); it
+    /// becomes the chosen one. Returns false when a template of that name exists and `replace` is off.
+    pub(crate) fn export_template_save(&mut self, name: &str, replace: bool) -> bool {
         let dir = library::data_dir();
-        if self.export_names_ui.templates.is_none() {
-            self.export_names_ui.templates = Some(templates::load_all(&dir));
+        if !replace && templates::existing(&dir, name).is_some() {
+            return false;
         }
-        let list = self.export_names_ui.templates.clone().unwrap_or_default();
-        let mut apply: Option<Template> = None;
-        let mut save: Option<(String, bool)> = None;
-        let mut remove: Option<PathBuf> = None;
-        ui.horizontal(|ui| {
-            if let Some(name) = self.export_names_ui.replacing.clone() {
-                ui.label(egui::RichText::new(crate::trf!("„{a}“ gibt es schon.", a = name)).color(lr::TEXT()));
-                if crate::lr::secondary_button(ui, None, "Ersetzen").clicked() {
-                    self.export_names_ui.replacing = None;
-                    save = Some((name, true));
-                }
-                if crate::lr::secondary_button(ui, None, "Abbrechen").clicked() {
-                    self.export_names_ui.replacing = None;
-                }
-                return;
+        let t = self.export_current_template(name);
+        match templates::save(&dir, &t) {
+            Ok(_) => {
+                self.export_names_ui.templates = None;
+                self.export_names_ui.chosen = Some(t.name.clone());
+                self.export_names_ui.message.clear();
             }
-            if let Some(mut name) = self.export_names_ui.typing.clone() {
-                let r = lr::edit_field(ui, egui::TextEdit::singleline(&mut name).hint_text(crate::tr("Name der Vorlage")).desired_width((ui.available_width() - 150.0).clamp(80.0, 220.0)));
-                if self.export_names_ui.typing.as_deref() == Some("") && !r.has_focus() && name.is_empty() {
-                    r.request_focus();
-                }
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let ok = ui.add_enabled_ui(!name.trim().is_empty(), |ui| crate::lr::secondary_button(ui, None, "Sichern")).inner.clicked() || (enter && !name.trim().is_empty());
-                let cancel = crate::lr::secondary_button(ui, None, "Abbrechen").clicked();
-                if ok {
-                    self.export_names_ui.typing = None;
-                    save = Some((name.trim().to_string(), false));
-                } else if cancel {
-                    self.export_names_ui.typing = None;
-                } else {
-                    self.export_names_ui.typing = Some(name);
-                }
-                return;
-            }
-            let shown = self.export_names_ui.chosen.clone().unwrap_or_else(|| crate::tr("– keine –").into());
-            // the list takes the room the two buttons leave
-            let font = egui::TextStyle::Button.resolve(ui.style());
-            let buttons: f32 = [crate::tr("Sichern …"), crate::tr("Löschen")].iter().map(|t| ui.painter().layout_no_wrap(t.to_string(), font.clone(), lr::TEXT()).size().x + 20.0 + ui.spacing().item_spacing.x).sum();
-            let w = (ui.available_width() - buttons - 2.0 * ui.spacing().item_spacing.x + 12.0).clamp(60.0, 400.0);
-            crate::lr::combo("export-template").selected_text(shown).width(w).show_ui(ui, |ui| {
-                if list.is_empty() {
-                    ui.label(egui::RichText::new(crate::tr("Noch keine Vorlagen")).color(lr::TEXT_DIM()));
-                }
-                for (_, t) in &list {
-                    if ui.selectable_label(self.export_names_ui.chosen.as_deref() == Some(t.name.as_str()), &t.name).clicked() {
-                        apply = Some(t.clone());
-                    }
-                }
-            });
-            let r = lr::secondary_button(ui, None, "Sichern …");
-            lr::hover_tip(ui, &r, crate::tr("Name, Ziel, Format und Größe als Vorlage sichern"));
-            if r.clicked() {
-                self.export_names_ui.typing = Some(String::new());
-            }
-            let chosen_path = self.export_names_ui.chosen.as_ref().and_then(|c| list.iter().find(|(_, t)| &t.name == c)).map(|(p, _)| p.clone());
-            let r = ui.add_enabled_ui(chosen_path.is_some(), |ui| lr::secondary_button(ui, None, "Löschen")).inner;
-            lr::hover_tip(ui, &r, crate::tr("Vorlage in den Papierkorb legen"));
-            if r.clicked() {
-                remove = chosen_path;
-            }
-        });
-        if let Some(t) = apply {
-            self.export_apply_template(&t);
+            Err(e) => self.export_names_ui.message = crate::trf!("Vorlage nicht gesichert: {e}", e = e),
         }
-        if let Some((name, replace)) = save {
-            if !replace && templates::existing(&dir, &name).is_some() {
-                self.export_names_ui.replacing = Some(name);
-            } else {
-                let mut t = Template::new(&name, self.export_naming.clone());
-                t.original = self.export_original;
-                t.file_format = Some(self.export_format);
-                t.color_space = Some(self.export_color_space);
-                t.limit_size = Some(self.export_limit_size);
-                t.size = serde_json::to_value(self.export_size).ok();
-                t.resize = Some(self.export_resize.key().to_string());
-                t.file_size_limit = Some(self.export_options.file_size_limit);
-                t.dir = self.export_dir.as_ref().map(|d| d.to_string_lossy().into_owned());
-                t.after = Some(self.export_after.after);
-                t.open_with = self.export_after.program.as_ref().map(|p| p.to_string_lossy().into_owned());
-                match templates::save(&dir, &t) {
-                    Ok(_) => {
-                        self.export_names_ui.templates = None;
-                        self.export_names_ui.chosen = Some(t.name.clone());
-                        self.export_names_ui.message.clear();
-                    }
-                    Err(e) => self.export_names_ui.message = crate::trf!("Vorlage nicht gesichert: {e}", e = e),
-                }
-            }
-        }
-        if let Some(p) = remove {
-            match crate::system::trash::delete(&p) {
-                Ok(()) => {
-                    self.export_names_ui.templates = None;
+        true
+    }
+
+    /// Put the template file `path` into the trash (never deleted).
+    pub(crate) fn export_template_trash(&mut self, path: &std::path::Path, name: &str) {
+        match crate::system::trash::delete(path) {
+            Ok(()) => {
+                self.export_names_ui.templates = None;
+                if self.export_names_ui.chosen.as_deref() == Some(name) {
                     self.export_names_ui.chosen = None;
-                    self.export_names_ui.message.clear();
                 }
-                Err(e) => self.export_names_ui.message = crate::trf!("Vorlage nicht entfernt: {e}", e = e),
+                self.export_names_ui.message.clear();
+            }
+            Err(e) => self.export_names_ui.message = crate::trf!("Vorlage nicht entfernt: {e}", e = e),
+        }
+    }
+
+    /// Rename a template: saved under the new name, the old file into the trash.
+    pub(crate) fn export_template_rename(&mut self, path: &std::path::Path, t: &Template, name: &str) -> bool {
+        let dir = library::data_dir();
+        let name = name.trim();
+        if name.is_empty() || templates::existing(&dir, name).is_some() {
+            return false;
+        }
+        let mut renamed = t.clone();
+        renamed.name = name.to_string();
+        match templates::save(&dir, &renamed) {
+            Ok(_) => {
+                let chosen = self.export_names_ui.chosen.as_deref() == Some(t.name.as_str());
+                self.export_template_trash(path, &t.name);
+                if chosen {
+                    self.export_names_ui.chosen = Some(renamed.name);
+                }
+                true
+            }
+            Err(e) => {
+                self.export_names_ui.message = crate::trf!("Vorlage nicht gesichert: {e}", e = e);
+                true
             }
         }
     }
 
-    fn export_apply_template(&mut self, t: &Template) {
+    /// Which groups of the window differ from template `t` (the gold dot of the summary rows and the list).
+    pub(crate) fn export_differs(&self, t: &Template) -> Differs {
+        let now = self.export_current_template(&t.name);
+        let size_of = |x: &Template| x.output_size();
+        Differs {
+            format: now.original != t.original || (!t.original && (t.file_format.is_some_and(|f| Some(f) != now.file_format) || t.color_space.is_some_and(|c| Some(c) != now.color_space))),
+            size: t.limit_size.is_some_and(|l| Some(l) != now.limit_size)
+                || (now.limit_size == Some(true) && size_of(t).is_some_and(|s| Some(s) != size_of(&now)))
+                || t.resize.as_ref().is_some_and(|r| Some(r) != now.resize.as_ref())
+                || t.sharpen.is_some_and(|x| Some(x) != now.sharpen),
+            name: now.naming.pattern != t.naming.pattern || now.naming.start != t.naming.start,
+            target: t.dir.as_ref().is_some_and(|d| Some(d) != now.dir.as_ref()) || now.naming.beside != t.naming.beside || now.naming.subfolder != t.naming.subfolder || now.naming.subfolder_text != t.naming.subfolder_text,
+            metadata: t.metadata.is_some_and(|m| Some(m) != now.metadata) || t.gps.is_some_and(|g| Some(g) != now.gps),
+            foveon: t.engine.is_some_and(|e| Some(e) != now.engine),
+            after: t.after.is_some_and(|a| Some(a) != now.after),
+            collision: now.naming.collision != t.naming.collision,
+        }
+    }
+
+    pub(crate) fn export_apply_template(&mut self, t: &Template) {
         // the template's folder: taken when reachable, otherwise the current target stays and the message says so
         // (a template without a folder keeps the current one)
         let mut folder_note = None;
@@ -601,6 +573,28 @@ impl crate::App {
             self.export_options.file_size_limit = limit;
             if let Ok(v) = serde_json::to_value(&self.export_options) {
                 library::settings::set("exportOptions", v);
+            }
+        }
+        // metadata, GPS, Foveon, sharpening (templates before 1.9.4 have none: the current choice stays)
+        let options_before = self.export_options.clone();
+        if let Some(m) = t.metadata {
+            self.export_options.metadata = m;
+        }
+        if let Some(g) = t.gps {
+            self.export_options.gps = g;
+        }
+        if self.export_options != options_before {
+            if let Ok(v) = serde_json::to_value(&self.export_options) {
+                library::settings::set("exportOptions", v);
+            }
+        }
+        if let Some(e) = t.engine {
+            self.export_engine = e;
+        }
+        if let Some(x) = t.sharpen {
+            self.export_sharpen = x;
+            if let Ok(v) = serde_json::to_value(x) {
+                library::settings::set("exportSharpen", v);
             }
         }
         self.export_names_ui.chosen = Some(t.name.clone());

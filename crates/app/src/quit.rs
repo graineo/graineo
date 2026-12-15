@@ -272,6 +272,109 @@ fn hold_for_merge(ctx: &eframe::egui::Context) -> bool {
     true
 }
 
+/// What runs in the export queue when quitting is asked for (`export_run`).
+pub struct ExportRunning {
+    /// photos done and total of the running order (none: only waiting orders)
+    pub progress: Option<(usize, usize)>,
+    pub waiting: usize,
+}
+
+/// The answer of the export question this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportQuit {
+    /// no question: go on with the other checks
+    Pass,
+    /// the close is held (question open, or waiting for the exports)
+    Held,
+    /// "Abbrechen und beenden": the caller stops the exports, the window closes
+    CancelAndQuit,
+}
+
+/// Quitting while exports run or wait: `None` no question, `Some(false)` asked, `Some(true)` waiting to quit.
+static EXPORT_ASK: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+/// The user chose to quit despite the exports: do not ask again.
+static EXPORT_LET_GO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Before [`hold_close`]: the export queue is not kept across a restart, so a request to close while exports run or
+/// wait is held back and asked about (concept import/export, section 13): "Weiter exportieren" (Esc) keeps working,
+/// "Warten und beenden" quits once the queue is empty, "Abbrechen und beenden" stops them (the history notes it) and
+/// quits. Test aid `GRAINEO_QUIT_EXPORT=wait|cancel|keep` (with `GRAINEO_DATA_DIR`).
+pub fn hold_for_export(ctx: &eframe::egui::Context, running: Option<ExportRunning>) -> ExportQuit {
+    use eframe::egui;
+    use std::sync::atomic::Ordering;
+    let requested = ctx.input(|i| i.viewport().close_requested()) && !LET_GO.load(Ordering::SeqCst) && !EXPORT_LET_GO.load(Ordering::SeqCst);
+    let mut ask = EXPORT_ASK.lock().unwrap_or_else(|e| e.into_inner());
+    if requested && (ask.is_some() || running.is_some()) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        if ask.is_none() {
+            *ask = Some(false);
+            engine::log("quit: exports running or waiting, asking");
+        }
+    }
+    let Some(waiting) = *ask else { return ExportQuit::Pass };
+    let Some(run) = running else {
+        *ask = None;
+        if waiting {
+            engine::log("quit: exports done, quitting");
+            EXPORT_LET_GO.store(true, Ordering::SeqCst);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        return ExportQuit::Held;
+    };
+    drop(ask);
+    let title = if waiting { crate::tr("Warten auf den Export …") } else { crate::tr("Export läuft") };
+    let (answer, cancel_quit) = crate::dialog::show_extra(
+        ctx,
+        "beenden-export",
+        title,
+        560.0,
+        |ui| {
+            let line = match run.progress {
+                Some((done, total)) if run.waiting == 1 => crate::trf!("{a} von {b} Fotos exportiert, 1 Auftrag wartet.", a = done, b = total),
+                Some((done, total)) if run.waiting > 1 => crate::trf!("{a} von {b} Fotos exportiert, {n} Aufträge warten.", a = done, b = total, n = run.waiting),
+                Some((done, total)) => crate::trf!("{a} von {b} Fotos exportiert.", a = done, b = total),
+                None if run.waiting == 1 => crate::tr("1 Auftrag wartet.").to_string(),
+                None => crate::trf!("{n} Aufträge warten.", n = run.waiting),
+            };
+            crate::dialog::text(ui, &line);
+            if let Some((done, total)) = run.progress {
+                crate::dialog::progress(ui, Some(done as f32 / total.max(1) as f32), "");
+            }
+            crate::dialog::hint(ui, crate::tr("Die Warteschlange bleibt beim Beenden nicht erhalten; Fertiges bleibt."));
+        },
+        if waiting {
+            crate::dialog::Buttons { cancel: crate::tr("Weiter exportieren"), primary: None, enter: crate::dialog::Enter::Auto }
+        } else {
+            crate::dialog::Buttons { cancel: crate::tr("Weiter exportieren"), primary: Some((crate::tr("Warten und beenden"), crate::dialog::Style::Normal, true)), enter: crate::dialog::Enter::Auto }
+        },
+        Some(crate::tr("Abbrechen und beenden")),
+    );
+    let test = engine::env::var("GRAINEO_DATA_DIR").ok().and(engine::env::var("GRAINEO_QUIT_EXPORT").ok());
+    let (answer, cancel_quit) = match test.as_deref() {
+        Some("wait") => (crate::dialog::Answer::Primary, false),
+        Some("cancel") => (crate::dialog::Answer::Open, true),
+        Some("keep") => (crate::dialog::Answer::Cancel, false),
+        _ => (answer, cancel_quit),
+    };
+    if cancel_quit {
+        engine::log("quit: user cancels the exports and quits");
+        *EXPORT_ASK.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        EXPORT_LET_GO.store(true, Ordering::SeqCst);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        return ExportQuit::CancelAndQuit;
+    }
+    match answer {
+        crate::dialog::Answer::Primary => *EXPORT_ASK.lock().unwrap_or_else(|e| e.into_inner()) = Some(true),
+        crate::dialog::Answer::Cancel => {
+            engine::log("quit: user keeps exporting");
+            *EXPORT_ASK.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        crate::dialog::Answer::Open => {}
+    }
+    ctx.request_repaint_after(Duration::from_millis(200));
+    ExportQuit::Held
+}
+
 /// `on_exit` is waiting for library writes (the guard then waits as well, up to [`WRITES_LIMIT`]).
 pub static ON_EXIT_WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

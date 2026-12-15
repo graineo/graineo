@@ -1201,7 +1201,7 @@ impl App {
         let hint = match kind {
             Kind::BeforeAfter => crate::tr("Esc beendet den Vergleich (Y)").to_string(),
             Kind::Before => crate::trf!("Vorher · Esc beendet ({k})", k = crate::shortcuts::display("before")),
-            Kind::Looks => crate::tr("Klick auf ein Feld übernimmt den Look · Esc beendet").to_string(),
+            Kind::Looks => crate::tr("Looks").to_string(),
             Kind::Pipeline => crate::tr("Nur zum Vergleichen – ändert die Entwicklung nicht").to_string(),
         };
         if !peeking {

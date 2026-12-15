@@ -194,7 +194,8 @@ mod tests {
         assert_eq!(pending_count(&s.db.conn), 60, "the waiting ones stay queued");
     }
 
-    /// The library wins: a sidecar changed elsewhere is overwritten in our fields (foreign fields stay).
+    /// A sidecar of another program (here Lightroom, `crs:`) keeps its fields: graineo adds only its own
+    /// (`writeForeignSidecars` off, the default, 1.9.4); the library keeps its rating.
     #[test]
     fn library_wins_over_a_sidecar_changed_elsewhere() {
         let s = setup("wins");
@@ -203,8 +204,10 @@ mod tests {
         std::fs::write(s.root.join("a.xmp"), foreign).unwrap();
         rate(&s, 5);
         crate::store::write_queued(&s.db, 50, true, &|| {}).unwrap();
-        assert_eq!(xmp_of(&s).stars, 5);
-        assert!(std::fs::read_to_string(s.root.join("a.xmp")).unwrap().contains("crs:Exposure2012=\"+0.50\""), "foreign fields stay");
+        assert_eq!(xmp_of(&s).stars, 1, "the foreign rating stays");
+        let text = std::fs::read_to_string(s.root.join("a.xmp")).unwrap();
+        assert!(text.contains("crs:Exposure2012=\"+0.50\""), "foreign fields stay");
+        assert!(text.contains("graineo:Flag="), "own fields are written");
         let stars: i64 = s.db.conn.query_row("SELECT stars FROM image WHERE id=?1", [s.image], |r| r.get(0)).unwrap();
         assert_eq!(stars, 5);
     }
