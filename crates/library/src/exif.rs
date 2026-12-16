@@ -8,22 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rusqlite::params;
 
 use crate::db::Db;
-
-#[derive(Debug, Default, Clone)]
-pub struct Capture {
-    pub camera: Option<String>,
-    pub lens: Option<String>,
-    pub aperture: Option<f64>,
-    pub focal: Option<f64>,
-    pub iso: Option<i64>,
-    pub time: Option<f64>,
-    pub capture: Option<String>,
-    /// image size (unrotated); only read for X3F here, ImageIO formats get it with the preview
-    pub width: Option<u32>,
-    pub height: Option<u32>,
-    /// EXIF orientation 1–8 of the file
-    pub orientation: Option<u32>,
-}
+pub use raw::header::Capture;
+use raw::header::{capture_of, rawler_properties, read_own};
 
 pub fn read(path: &Path, format: &str) -> Option<Capture> {
     #[cfg(target_os = "macos")]
@@ -44,32 +30,6 @@ pub fn read_from(properties: Option<crate::imageio::Properties>, path: &Path, fo
     read_own(path, format)
 }
 
-fn read_own(path: &Path, format: &str) -> Option<Capture> {
-    if format == "X3F" || format == "X3I" {
-        // the small preview carries no EXIF data, the large one does: the large one first (saves one access on the NAS)
-        let size = x3f::read_image_size(path);
-        let e = [true, false].into_iter().find_map(|large| x3f::exif::parse_jpeg_exif(&x3f::read_embedded_jpeg_up_to(path, large, 128 * 1024).ok()?));
-        let Some(e) = e else {
-            return size.map(|(w, h)| Capture { width: Some(w), height: Some(h), ..Capture::default() });
-        };
-        return Some(Capture {
-            width: size.map(|s| s.0),
-            height: size.map(|s| s.1),
-            camera: e.model,
-            lens: None,
-            aperture: e.f_number,
-            focal: e.focal_length,
-            iso: e.iso.map(|v| v as i64),
-            time: e.exposure_time,
-            capture: e.date_time.as_deref().and_then(date),
-            orientation: e.orientation.map(u32::from).filter(|o| (1..=8).contains(o)),
-        });
-    }
-    // macOS: ImageIO (see `read`); elsewhere the own header reader (same fields, see `exif_header`)
-    let e = crate::exif_header::properties(path).or_else(|| crate::is_raw(format).then(|| rawler_properties(path)).flatten())?;
-    Some(capture_of(e, path, format))
-}
-
 /// ImageIO leaves fields empty for some RAWs (CR3: no ISO; Kodak KDC of the P880: nothing at all). Only then the
 /// own header reader (and for RAWs the decoder's metadata) fills the gaps; what ImageIO found stays.
 #[cfg(target_os = "macos")]
@@ -77,7 +37,7 @@ fn complete_from_header(e: Option<crate::imageio::Properties>, path: &Path, form
     if e.as_ref().is_some_and(|e| e.camera.is_some() && e.capture.is_some() && e.iso.is_some()) {
         return e;
     }
-    let Some(h) = crate::exif_header::properties(path).or_else(|| crate::is_raw(format).then(|| rawler_properties(path)).flatten()) else { return e };
+    let Some(h) = photo_meta::exif_header::properties(path).or_else(|| crate::is_raw(format).then(|| rawler_properties(path)).flatten()) else { return e };
     let Some(mut e) = e else { return Some(h) };
     macro_rules! fill {
         ($($f:ident),*) => { $( if e.$f.is_none() { e.$f = h.$f; } )* };
@@ -86,10 +46,15 @@ fn complete_from_header(e: Option<crate::imageio::Properties>, path: &Path, form
     Some(e)
 }
 
-fn capture_of(e: crate::imageio::Properties, path: &Path, format: &str) -> Capture {
-    let lens = e.lens.or_else(|| if format == "NEF" { nikon_lens(path) } else { None });
-    let lens = lens.or_else(|| fixed_lens_of(e.maker.as_deref().unwrap_or(""), e.camera.as_deref()?).map(str::to_string));
-    Capture { camera: e.camera, lens, aperture: e.aperture, focal: e.focal, iso: e.iso, time: e.time, capture: e.capture, width: None, height: None, orientation: e.orientation.filter(|o| (1..=8).contains(o)) }
+/// Body serial number (EXIF BodySerialNumber) from the file header; only read when the import's folder pattern uses
+/// `{Serial}` ([`crate::folder_pattern::uses_serial`]).
+pub fn serial(path: &Path, format: &str) -> Option<String> {
+    let s = if format == "X3F" || format == "X3I" {
+        [true, false].into_iter().find_map(|large| x3f::exif::parse_jpeg_exif(&x3f::read_embedded_jpeg_up_to(path, large, 128 * 1024).ok()?)?.serial)
+    } else {
+        crate::exif_header::read(path)?.texts.body_serial
+    };
+    s.map(|s| s.trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string()).filter(|s| !s.is_empty())
 }
 
 /// [`read`] with the platform-independent header reader also on the Mac (comparison with ImageIO, tests).
@@ -97,94 +62,12 @@ pub fn read_portable(path: &Path, format: &str) -> Option<Capture> {
     if format == "X3F" || format == "X3I" {
         return read(path, format);
     }
-    let e = crate::exif_header::properties(path).or_else(|| crate::is_raw(format).then(|| rawler_properties(path)).flatten())?;
+    let e = photo_meta::exif_header::properties(path).or_else(|| crate::is_raw(format).then(|| rawler_properties(path)).flatten())?;
     Some(capture_of(e, path, format))
 }
 
-/// [`read_portable`] with the image size from the header (pixel dimensions as stored, unrotated), for photos that
-/// are not in the library (a viewed folder). Reads only the file header (64–192 KiB for most formats).
-pub fn read_header(path: &Path, format: &str) -> Option<Capture> {
-    if format == "X3F" || format == "X3I" {
-        return read(path, format);
-    }
-    let e = crate::exif_header::properties(path).or_else(|| crate::is_raw(format).then(|| rawler_properties(path)).flatten())?;
-    let (width, height) = (e.width, e.height);
-    Some(Capture { width, height, ..capture_of(e, path, format) })
-}
-
-/// RAW decoder on the start of the file (formats the header reader does not know, e.g. CRW): metadata only, no
-/// sensor data, at most the first 6 MB (CRW: the whole file, its directory is at the end; a truncated CRW makes the
-/// decoder panic).
-fn rawler_metadata(path: &Path) -> Option<rawler::decoders::RawMetadata> {
-    use std::io::Read;
-    use std::panic::{catch_unwind, AssertUnwindSafe};
-    let crw = path.extension().and_then(|e| e.to_str()).and_then(crate::extension_format) == Some("CRW");
-    let limits: &[u64] = if crw { &[u64::MAX] } else { &[1 << 20, 6 << 20] };
-    for &limit in limits {
-        let mut b = Vec::new();
-        std::fs::File::open(path).ok()?.take(limit).read_to_end(&mut b).ok()?;
-        let whole = (b.len() as u64) < limit;
-        let src = rawler::rawsource::RawSource::new_from_shared_vec(std::sync::Arc::new(b)).with_path(path);
-        let meta = catch_unwind(AssertUnwindSafe(|| {
-            let dec = rawler::get_decoder(&src).ok()?;
-            dec.raw_metadata(&src, &rawler::decoders::RawDecodeParams::default()).ok()
-        }))
-        .ok()
-        .flatten();
-        if meta.is_some() || whole {
-            return meta;
-        }
-    }
-    None
-}
-
-fn ratio(r: rawler::formats::tiff::Rational) -> f64 {
-    if r.d == 0 { 0.0 } else { r.n as f64 / r.d as f64 }
-}
-
-fn rawler_properties(path: &Path) -> Option<crate::imageio::Properties> {
-    let m = rawler_metadata(path)?;
-    let x = &m.exif;
-    let pos = |v: Option<f64>| v.filter(|v| v.is_finite() && *v > 0.0);
-    let text = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
-    Some(crate::imageio::Properties {
-        width: None,
-        height: None,
-        orientation: x.orientation.map(u32::from).filter(|o| (1..=8).contains(o)),
-        capture: x.date_time_original.as_deref().or(x.create_date.as_deref()).and_then(crate::imageio_common::exif_date),
-        // cleaned-up names of the decoder: the model without the maker, as ImageIO's TIFF Model mostly has it
-        camera: text(&m.model),
-        maker: text(&m.make),
-        lens: x.lens_model.as_deref().and_then(text),
-        aperture: pos(x.fnumber.map(ratio)),
-        focal: pos(x.focal_length.map(ratio)),
-        iso: x.iso_speed_ratings.map(i64::from).or(x.iso_speed.map(i64::from)).filter(|v| *v > 0),
-        time: pos(x.exposure_time.map(ratio)),
-    })
-}
-
-/// Nikon DSLRs (F mount) and some Coolpix write no EXIF lens name; the lens is only coded in the makernote
-/// (lens data with the lens ID). The RAW reader resolves it with its lens database, e.g. "Nikon AF-S Nikkor 50mm
-/// f/1.4G". Only the metadata is read, not the sensor data.
-fn nikon_lens(path: &Path) -> Option<String> {
-    #[cfg(target_os = "macos")]
-    let meta = {
-        use std::panic::{catch_unwind, AssertUnwindSafe};
-        let src = rawler::rawsource::RawSource::new(path).ok()?;
-        let dec = catch_unwind(AssertUnwindSafe(|| rawler::get_decoder(&src))).ok()?.ok()?;
-        catch_unwind(AssertUnwindSafe(|| dec.raw_metadata(&src, &rawler::decoders::RawDecodeParams::default()))).ok()?.ok()?
-    };
-    // elsewhere only the start of the file (network drives); the makernote lies in the first megabyte
-    #[cfg(not(target_os = "macos"))]
-    let meta = rawler_metadata(path)?;
-    let l = meta.lens?;
-    let name = if l.lens_model.to_ascii_lowercase().starts_with(&l.lens_make.to_ascii_lowercase()) { l.lens_model } else { format!("{} {}", l.lens_make, l.lens_model) };
-    Some(name.trim().to_string()).filter(|s| !s.is_empty())
-}
-
-fn date(s: &str) -> Option<String> {
-    crate::imageio_common::exif_date(s)
-}
+/// The header data of a photo of a viewed folder (see [`raw::header::read_header`]).
+pub use raw::header::read_header;
 
 // cameras with a fixed lens: shared with the engine (export metadata without a library), `photo_meta::fixed_lens`
 pub use photo_meta::fixed_lens::{fixed_lens, fixed_lens_of};
@@ -380,7 +263,7 @@ mod tests {
                 let src = rawler::rawsource::RawSource::new(&p).unwrap();
                 rawler::get_decoder(&src).unwrap().raw_metadata(&src, &rawler::decoders::RawDecodeParams::default()).unwrap().lens.map(|l| l.lens_model)
             };
-            let start = rawler_metadata(&p).and_then(|m| m.lens).map(|l| l.lens_model);
+            let start = raw::header::rawler_metadata(&p).and_then(|m| m.lens).map(|l| l.lens_model);
             assert_eq!(start, whole, "{}", p.display());
         }
     }
@@ -400,6 +283,61 @@ mod tests {
         };
         let c = read(&p, "NEF").expect("readable");
         assert_eq!(c.lens.as_deref(), Some("Nikon AF-S Nikkor 50mm f/1.4G"), "{}", p.display());
+    }
+
+    /// A Pentax JPEG straight from the camera has only the lens ID in the makernote: the library names the lens like
+    /// the PEF of the same camera (K-mount database of the RAW decoder). A K/M lens, an unknown ID and a file that is
+    /// not from Pentax stay without a name.
+    #[test]
+    fn pentax_jpeg_lens_from_the_makernote() {
+        use crate::exif_header::tests::{jpeg_with, sample, sample_pentax, scratch};
+        let dir = scratch("pentax-jpeg");
+        let lens = |name: &str, bytes: Vec<u8>| {
+            let p = dir.join(name);
+            std::fs::write(&p, bytes).unwrap();
+            read_header(&p, "JPG").expect("readable").lens
+        };
+        for aoc in [false, true] {
+            assert_eq!(lens("a.jpg", jpeg_with(Some(&sample_pentax(aoc, 8, 200)))).as_deref(), Some("Pentax HD PENTAX-DA 16-85mm F3.5-5.6 ED DC WR"), "aoc {aoc}");
+            assert_eq!(lens("b.jpg", jpeg_with(Some(&sample_pentax(aoc, 1, 0)))), None, "K/M lens");
+            assert_eq!(lens("c.jpg", jpeg_with(Some(&sample_pentax(aoc, 99, 99)))), None, "unknown ID");
+        }
+        assert_eq!(lens("d.jpg", jpeg_with(Some(&sample(false)))).as_deref(), Some("RF24-105mm F4 L IS USM"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Pentax PEF and DNG of a folder (`GRAINEO_TEST_PENTAX_DIR`, skipped without it; the CC0 samples of raw.pixls.us):
+    /// the lens name from the makernote ID, the same for both containers (the DNG keeps the makernote as private
+    /// data). Compared with names ExifTool 13.65 shows for the same files.
+    #[test]
+    fn pentax_raw_lens_from_the_makernote() {
+        let Some(dir) = std::env::var_os("GRAINEO_TEST_PENTAX_DIR").map(std::path::PathBuf::from) else {
+            eprintln!("GRAINEO_TEST_PENTAX_DIR not set, skipped");
+            return;
+        };
+        let expect = [
+            ("Pentax_K-1_IMGP8550.PEF", "PEF", "Pentax smc PENTAX-DA 35mm F2.4 AL"),
+            ("Pentax_K-3_IMGP6917.PEF", "PEF", "Sigma 35mm F1.4 DG HSM"),
+            ("Pentax_K-5__MAR0544.PEF", "PEF", "Tamron SP AF 90mm F2.8 (172E)"),
+            ("Pentax_KP_IMGP0236.DNG", "DNG", "Pentax HD PENTAX-DA 16-85mm F3.5-5.6 ED DC WR"),
+            ("Pentax_K-70_IMGP6855.DNG", "DNG", "Pentax smc PENTAX-DA 18-135mm F3.5-5.6 ED AL [IF] DC WR"),
+            ("Pentax_K20D_RAW_Pentax_K20.DNG", "DNG", "Pentax smc PENTAX-DA* 50-135mm F2.8 ED [IF] SDM"),
+        ];
+        let mut checked = 0;
+        for (name, format, lens) in expect {
+            let p = dir.join(name);
+            if p.exists() {
+                assert_eq!(read(&p, format).and_then(|c| c.lens).as_deref(), Some(lens), "{name}");
+                checked += 1;
+            }
+        }
+        // no name to give: A series lens (K-01), no lens record at all (MX-1)
+        for (name, format) in [("Pentax_K-01__IGP2068.DNG", "DNG"), ("Pentax_MX-1_pentax_mx1_raw2.dng", "DNG")] {
+            if dir.join(name).exists() {
+                assert_eq!(read(&dir.join(name), format).and_then(|c| c.lens), None, "{name}");
+            }
+        }
+        eprintln!("{checked} Pentax samples checked");
     }
 
     /// The header reader for viewed folders: the shooting data and the pixel size from the file header.

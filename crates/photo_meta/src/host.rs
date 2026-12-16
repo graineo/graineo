@@ -145,7 +145,9 @@ pub trait Host: Send + Sync {
         None
     }
     /// May an export replace the existing file `target` of the photo `image` (it is that photo's own earlier export)?
-    fn export_may_replace(&self, target: &Path, image: i64) -> bool;
+    /// `beside`: the target was planned next to the original, not in an export folder the user chose; there nothing
+    /// outside the library is replaced (it may be another photo's original).
+    fn export_may_replace(&self, target: &Path, image: i64, beside: bool) -> bool;
     /// An export `written` into a folder of the library joins it, stacked with its original `image`; outside the
     /// library nothing happens.
     fn export_take_in(&self, written: &Path, image: i64) -> Result<(), String>;

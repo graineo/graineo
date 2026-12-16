@@ -6,7 +6,7 @@ use super::*;
 
 /// Height of a day's head row.
 const HEAD_H: f32 = 26.0;
-/// Height of the bar above the grid.
+/// Height of the head row of the large view.
 const BAR_H: f32 = 26.0;
 
 enum RowKind {
@@ -74,24 +74,19 @@ pub(super) fn cell_name(imp: &Import, c: &Cell) -> String {
     imp.cand[c.members[0]].path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// The grid (with its bar: date range, cell size). "RAW+JPG: nur RAW" is in the left column with the file types.
+/// The days shown ("Sa 02.05.2026 – Mo 04.05.2026"): the days that have a photo shown.
+pub(super) fn date_range(imp: &Import) -> String {
+    let shown: Vec<&Day> = imp.days.iter().filter(|d| d.cells.iter().any(|&ci| imp.cell_visible(ci))).collect();
+    match (shown.first(), shown.last()) {
+        (Some(a), Some(b)) if a.tag != b.tag => format!("{} – {}", day_label(&a.tag), day_label(&b.tag)),
+        (Some(a), _) => day_label(&a.tag),
+        _ => String::new(),
+    }
+}
+
+/// The grid in `height` points (the bar above it with "Neue · Alle", the filter and the size is the window's).
 pub(super) fn show(ui: &mut egui::Ui, imp: &mut Import, height: f32) {
-    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), BAR_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        // the days that have a photo shown (a day of photos already there is hidden with them)
-        let shown: Vec<&Day> = imp.days.iter().filter(|d| d.cells.iter().any(|&ci| imp.cell_visible(ci))).collect();
-        let range = match (shown.first(), shown.last()) {
-            (Some(a), Some(b)) if a.tag != b.tag => format!("{} – {}", day_label(&a.tag), day_label(&b.tag)),
-            (Some(a), _) => day_label(&a.tag),
-            _ => String::new(),
-        };
-        ui.label(egui::RichText::new(range.to_uppercase()).font(lr::semibold(11.0)).color(crate::lr::gray(0x9a)));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // the same size control as in the bottom bar of the library (1.7: was a plain egui slider)
-            super::side::size_control(ui, imp);
-        });
-    });
     let width = ui.available_width();
-    let height = height - BAR_H - 6.0;
     if imp.cand.is_empty() {
         egui::Frame::new().fill(lr::PANEL_DARK()).show(ui, |ui| {
             ui.set_min_size(egui::vec2(width, height));

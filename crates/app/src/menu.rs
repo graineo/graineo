@@ -46,6 +46,8 @@ pub enum Cmd {
     ClearRecent,
     Import,
     Lightroom,
+    /// File → "Aus Capture One importieren …": the import window's source "Capture-One-Katalog" (`foreign_ui_catalog.rs`)
+    CaptureOne,
     Export,
     /// ⌘P: the module Print with the selection (`print_room.rs`)
     Print,
@@ -94,6 +96,8 @@ pub enum Cmd {
     JumpToSelection,
     Loupe,
     Develop,
+    /// the area Darkroom (`area_nav.rs`)
+    Darkroom,
     Sensor,
     Compare,
     Before,
@@ -149,6 +153,10 @@ pub enum Cmd {
     Activities,
     /// Window → "Hintergrundarbeit anhalten" (check mark while paused, `bg_pause.rs`)
     BackgroundPause,
+    ResetToolLayout,
+    ResetAllToolLayouts,
+    ToolsAllRight,
+    MoveToolSide,
 }
 
 impl Cmd {
@@ -204,19 +212,19 @@ const IN_WINDOW_MENU: &[(Text, &[Entry])] = {
     use Cmd::*;
     use Entry::{Action as A, Check as C, Separator as S};
     &[
-        (Text::NativeFile, &[A(Import), A(Lightroom), A(OpenFolder), Entry::Recent, S, A(Export), A(Print), A(ContactPrint), S, A(ShowInFinder), A(ShowInLibrary), S, A(RemoveFromCollection), A(TrashSelected), A(DeleteRejected), S, A(ClearBrowserData)]),
+        (Text::NativeFile, &[A(Import), A(Lightroom), A(CaptureOne), A(OpenFolder), Entry::Recent, S, A(Export), A(Print), A(ContactPrint), S, A(ShowInFinder), A(ShowInLibrary), S, A(RemoveFromCollection), A(TrashSelected), A(DeleteRejected), S, A(ClearBrowserData)]),
         (Text::NativeEdit, &[A(Undo), A(Redo), S, A(SelectAll), A(SelectNone), S, A(CopyPhoto), S, A(CopySettings), A(PasteSettings), A(TransferSettings), A(ApplyToAll), A(ResetSettings), S, A(CopyMetadata), A(PasteMetadata), S, A(Settings)]),
         (Text::NativeLibrary, &[A(NewCollection), A(NewSmartCollection), A(NewCollectionSet), S, A(ManageImports), A(ArrangeKeywords)]),
         (Text::NativePhoto, &[A(AutoTone), S, A(Crop), A(RotateLeft), A(RotateRight), S, A(VirtualCopy), A(MergeHdr), A(RereadMetadata), S, A(StackReview), A(StackGroup), A(StackDissolve), A(StackToggleAll), A(StackAcceptAll), S, A(LensRoom), A(CameraLooks), S, A(Pick), A(Reject), A(Unflag), C(AutoAdvance)]),
         (
             Text::NativeView,
             &[
-                A(Grid), A(Develop), A(Sensor), S, A(TabInfo), A(TabEdit), S, A(Compare), A(Before), A(CameraJpeg), S, A(Clipping), A(Info), A(Loupe100), C(Navigator), A(JumpToSelection), S,
+                A(Grid), A(Develop), A(Darkroom), A(Sensor), S, A(TabInfo), A(TabEdit), S, A(Compare), A(Before), A(CameraJpeg), S, A(Clipping), A(Info), A(Loupe100), C(Navigator), A(JumpToSelection), S,
                 Entry::Sub(Text::MenuProof, &[C(ProofFull), C(ProofSrgb), C(ProofP3), C(ProofAdobe), C(ProofProPhoto), S, A(ProofToggle), C(GamutWarning)]),
                 S, A(Panels), A(Lights), A(FullPreview), A(Slideshow), S, A(UiLarger), A(UiSmaller), A(UiReset),
             ],
         ),
-        (Text::NativeWindow, &[A(Activities), C(BackgroundPause), S, Entry::Minimize, Entry::Maximize]),
+        (Text::NativeWindow, &[A(Activities), C(BackgroundPause), S, A(ResetToolLayout), A(ResetAllToolLayouts), A(ToolsAllRight), A(MoveToolSide), S, Entry::Minimize, Entry::Maximize]),
         (Text::NativeHelp, &[A(Shortcuts), S, A(ReportBug), A(PerfReport), A(ShowLogs), S, A(Support), S, A(CheckUpdates), A(About)]),
     ]
 };
@@ -243,8 +251,9 @@ pub fn pc_keys_test() -> bool {
 }
 
 /// The ☰ button of the top bar with its flyout (only where [`flyout_enabled`]).
-pub fn menu_button(ui: &mut egui::Ui) {
-    flyout::menu_button(ui);
+/// The ☰ button at the head of the left rail (Windows, Linux, web).
+pub fn rail_menu_button(ui: &mut egui::Ui) {
+    flyout::rail_menu_button(ui);
 }
 
 /// Label and shortcut text of a menu command in the in-window menu.
@@ -279,6 +288,9 @@ pub struct AppMenu {
     labels: Vec<Label>,
     /// entries with a check mark (colour proof, gamut warning, navigator) and the state last shown in them
     checks: Vec<(muda::CheckMenuItem, Cmd)>,
+    /// the plain entries and the area whose greying they show (`command_area`)
+    actions: Vec<(MenuItem, Cmd)>,
+    area_shown: Cell<Option<crate::area_nav::Area>>,
     checks_shown: Cell<Option<(u8, bool, bool, bool, bool)>>,
     language: Cell<Language>,
     route: u64,
@@ -446,6 +458,12 @@ fn consume_exact(i: &mut egui::InputState, k: &egui::KeyboardShortcut) -> bool {
 }
 
 /// Stable action specification: translated text never identifies an action or a symbol.
+/// Every command with a menu entry (the table of `command_area` is checked against all of them).
+#[cfg(test)]
+pub(crate) fn all_commands() -> Vec<Cmd> {
+    ACTIONS.iter().map(|a| a.0).collect()
+}
+
 const ACTIONS: &[(Cmd, Text, Option<&str>, Option<&str>)] = &[
     (Cmd::About, Text::MenuAbout, None, Some("info.circle")),
     (Cmd::Quit, Text::NativeQuit, Some("quit"), Some("power")),
@@ -469,6 +487,7 @@ const ACTIONS: &[(Cmd, Text, Option<&str>, Option<&str>)] = &[
         Some("square.and.arrow.down"),
     ),
     (Cmd::Lightroom, Text::MenuLightroom, None, Some("arrow.down.doc")),
+    (Cmd::CaptureOne, Text::MenuCaptureOne, None, Some("arrow.down.doc")),
     (
         Cmd::Export,
         Text::MenuExport,
@@ -638,6 +657,7 @@ const ACTIONS: &[(Cmd, Text, Option<&str>, Option<&str>)] = &[
         Some("single_photo"),
         Some("photo"),
     ),
+    (Cmd::Darkroom, Text::MenuDarkroom, Some("darkroom"), Some("testtube.2")),
     (Cmd::Sensor, Text::MenuSensor, None, Some("camera.aperture")),
     (
         Cmd::TabInfo,
@@ -723,6 +743,10 @@ const ACTIONS: &[(Cmd, Text, Option<&str>, Option<&str>)] = &[
     (Cmd::ManageImports, Text::MenuManageImports, None, Some("tray.full")),
     (Cmd::Activities, Text::MenuActivities, Some(crate::activity::SHORTCUT), Some("waveform.path.ecg")),
     (Cmd::BackgroundPause, Text::MenuBackgroundPause, None, None),
+    (Cmd::ResetToolLayout, Text::MenuResetToolLayout, None, None),
+    (Cmd::ResetAllToolLayouts, Text::MenuResetAllToolLayouts, None, None),
+    (Cmd::ToolsAllRight, Text::MenuToolsAllRight, None, None),
+    (Cmd::MoveToolSide, Text::MenuMoveToolSide, None, None),
     (Cmd::ArrangeKeywords, Text::MenuArrangeKeywords, Some("arrange_keywords"), Some("tag")),
     (Cmd::ProofFull, Text::MenuProofFull, None, None),
     (Cmd::ProofSrgb, Text::MenuProofSrgb, None, None),
@@ -825,6 +849,7 @@ impl AppMenu {
         let (tx, rx) = channel();
         let mut items: Vec<(muda::MenuId, Cmd)> = Vec::new();
         let checks: RefCell<Vec<(muda::CheckMenuItem, Cmd)>> = RefCell::new(Vec::new());
+        let action_items: RefCell<Vec<(MenuItem, Cmd)>> = RefCell::new(Vec::new());
         let check_ids: RefCell<Vec<(muda::MenuId, Cmd)>> = RefCell::new(Vec::new());
         // entries with a check mark: colour proof (one of five) and gamut warning
         let check = |cmd: Cmd| -> muda::CheckMenuItem {
@@ -854,6 +879,7 @@ impl AppMenu {
                 .borrow_mut()
                 .push(Label::Action(item.clone(), *key, *shortcut));
             items.push((item.id().clone(), cmd));
+            action_items.borrow_mut().push((item.clone(), cmd));
             item
         };
         let native = |item: PredefinedMenuItem, key: Text| -> PredefinedMenuItem {
@@ -912,6 +938,7 @@ impl AppMenu {
         let file_items: Vec<Box<dyn muda::IsMenuItem>> = vec![
             Box::new(item(Cmd::Import)),
             Box::new(item(Cmd::Lightroom)),
+            Box::new(item(Cmd::CaptureOne)),
             Box::new(item(Cmd::OpenFolder)),
             Box::new(recent.clone()),
             Box::new(PredefinedMenuItem::separator()),
@@ -1033,6 +1060,7 @@ impl AppMenu {
             &[
                 &item(Cmd::Grid),
                 &item(Cmd::Develop),
+                &item(Cmd::Darkroom),
                 &item(Cmd::Sensor),
                 &PredefinedMenuItem::separator(),
                 &item(Cmd::TabInfo),
@@ -1084,6 +1112,11 @@ impl AppMenu {
                 &PredefinedMenuItem::separator(),
                 &item(Cmd::Activities),
                 &check(Cmd::BackgroundPause),
+                &PredefinedMenuItem::separator(),
+                &item(Cmd::ResetToolLayout),
+                &item(Cmd::ResetAllToolLayouts),
+                &item(Cmd::ToolsAllRight),
+                &item(Cmd::MoveToolSide),
                 &PredefinedMenuItem::separator(),
                 &native(
                     PredefinedMenuItem::fullscreen(Some(i18n::text_in(
@@ -1161,6 +1194,8 @@ impl AppMenu {
             rx,
             labels: labels.into_inner(),
             checks: checks.into_inner(),
+            actions: action_items.into_inner(),
+            area_shown: Cell::new(None),
             checks_shown: Cell::new(None),
             language: Cell::new(language),
             route,
@@ -1253,6 +1288,7 @@ impl AppMenu {
             crate::recent_folders::reachable(p, &self.ctx);
         }
         self.recent_menu(language);
+        self.sync_area();
         let mut commands: Vec<Cmd> = self.rx.try_iter().collect();
         // test aid: the flyout of the other platforms on the Mac ([`flyout_enabled`])
         if flyout_enabled() {
@@ -1260,6 +1296,18 @@ impl AppMenu {
         }
         self.sync_checks(commands.iter().any(|c| c.proof().is_some() || matches!(c, Cmd::GamutWarning | Cmd::Navigator | Cmd::AutoAdvance | Cmd::BackgroundPause)));
         commands
+    }
+
+    /// Entries the area shown cannot use are greyed (and their keys inert), see `command_area`.
+    fn sync_area(&self) {
+        let area = crate::command_area::published();
+        if self.area_shown.get() == Some(area) {
+            return;
+        }
+        for (item, cmd) in &self.actions {
+            item.set_enabled(!crate::command_area::greyed(*cmd));
+        }
+        self.area_shown.set(Some(area));
     }
 
     /// Check marks of the colour proof and the gamut warning follow the state (also after ⌘Y, ⇧⌘Y and the

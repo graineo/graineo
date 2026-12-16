@@ -427,6 +427,18 @@ pub fn run(codes: &mut [i32], layers: &[i32], w: usize, h: usize, p: &Parameter)
     finish(codes, &c1, &c2, &mu, &intr, w, h, scale, p);
 }
 
+/// The overall gain of the step without its smoothing ("Foveon 2003" runs no edge-guided colour smoothing): the colour
+/// codes times the matrix gain the full step applies (`min(matrix gain, 7)` times the digital rest of the ISO factor),
+/// with the step's limits.
+pub fn gain_only(codes: &mut [i32], p: &Parameter) {
+    let f = p.matrix_gain.min(7.0) * p.iso_gain2;
+    codes.par_iter_mut().for_each(|c| {
+        let v = ((*c as f32) * f) as i32;
+        let v = v.min(24000);
+        *c = if v < -499 { -500 } else { v };
+    });
+}
+
 /// Last stage: back from the log domain and blend.
 fn finish(out: &mut [i32], c1: &[i32], c2: &[i32], mu: &[f32], weight: &[f32], w: usize, h: usize, scale: i32, p: &Parameter) {
     let sf = scale as f32;

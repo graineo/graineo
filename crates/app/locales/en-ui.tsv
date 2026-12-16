@@ -68,7 +68,6 @@ Importieren …	Import…
 Fehlende Fotos	Missing Photos
 Nicht verbunden	Not Connected
 Nicht in der Bibliothek	Not in Library
-Noch keine Ordner	No folders yet
 Ordner umbenennen …	Rename Folder…
 Im Finder zeigen	Show in Finder
 Suche: Wörter, kamera:, objektiv:, blende:<=4 …	Search: words, camera:, lens:, aperture:<=4…
@@ -84,7 +83,6 @@ Filter aus	Filter off
 Stichwortsatz mit 1 Stichwort sichern	Save keyword set with 1 keyword
 Stichwortsatz mit {a} Stichwörtern sichern	Save keyword set with {a} keywords
 Stichwort	Keyword
-Ein Satz setzt diese Stichwörter später mit einem Klick auf die ausgewählten Fotos.	A keyword set applies these keywords to the selected photos with one click.
 Sichern	Save
 Smart-Sammlung mit {a} sichern	Save smart collection with {a}
 Treffer	match
@@ -174,7 +172,7 @@ Letzter Lauf: {new} neu, {missing} fehlen, {conflicts} Konflikte	Last run: {new}
 Bericht im Finder zeigen	Show Report in Finder
 Schließen	Close
 Bibliothek neu aufbauen?	Rebuild library?
-Erzeugt die Bibliothek frisch aus Ordnern, Begleitdateien und Lightroom-Katalog. Die bisherige Datei bleibt daneben liegen.	Rebuilds the library from scratch using folders, sidecar files, and the Lightroom catalog. The previous file is kept alongside it.
+Erzeugt die Bibliothek frisch aus Ordnern, Begleitdateien und Lightroom-Katalog. Bearbeitungen, Stichwörter und Sammlungen kommen aus der bisherigen Bibliothek mit. Sie bleibt als Datei liegen, dazu entsteht eine Sicherung.	Rebuilds the library from scratch using folders, sidecar files, and the Lightroom catalog. Edits, keywords and collections are carried over from the previous library. It stays as a file, and a backup is made first.
 Neu aufbauen	Rebuild
 {a} (davon {b} neu, {c} virtuelle Kopien)	{a} (including {b} new, {c} virtual copies)
 Bewertungen	Ratings
@@ -218,7 +216,6 @@ Tonkurven-Parameter je Farbmodus (S-Kurve: Skala, Start, Ende, Steilheit, Knickp
 Abgedeckte Sensorbereiche: liefern den Schwarzwert (Dunkelrauschen) je Schicht.	Masked sensor areas: provide the black level (dark noise) for each layer.
 Sensorbereich, der tatsächlich zum Bild gehört (links, oben, rechts, unten).	Sensor area that actually belongs to the image (left, top, right, bottom).
 Liste bekannter Defektpixel aus der Werkskalibrierung (werden ersetzt).	List of known defective pixels from the factory calibration (these are replaced).
-Defekte Pixelgruppen (z. B. für das Kamera-JPEG).	Defective pixel groups (e.g. for the camera JPEG).
 Rauschmodell je ISO-Stufe: Parameter der Sigma-Rauschunterdrückung (Spalten = Stärken, Radien, Schwellen).	Noise model per ISO step: parameters of Sigma’s noise reduction (columns = strengths, radii, thresholds).
 Modell des Farbrauschens: wie stark das Rauschen je Schicht von der Helligkeit abhängt.	Color noise model: how strongly the noise per layer depends on brightness.
 Stärke von Sigmas Farbrausch-Dämpfung (ColorDQ) je Schicht.	Strength of Sigma’s color noise suppression (ColorDQ) per layer.
@@ -234,21 +231,18 @@ Histogramm, das die Kamera für die Belichtungsanzeige berechnet hat.	Histogram 
 Aufnahmedaten, wie die Kamera sie für die Verarbeitung festhält.	Capture data as the camera stores it for processing.
 CAMF wird gelesen …	Reading CAMF…
 {a} Einträge – Sigmas Kalibrier- und Aufnahmedaten in dieser Datei. Karten erscheinen als Heatmap.	{a} entries – Sigma’s calibration and capture data in this file. Maps appear as heatmaps.
-Suchen (z. B. SpatialGain, WB, Noise) …	Search (e.g. SpatialGain, WB, Noise)…
 Links einen Eintrag wählen.	Choose an entry on the left.
 Ebene	Layer
 1 Foto exportieren	Export 1 Photo
-{a} exportieren	Export {a}
 Exportieren	Export
 nachgerüstet	retrofitted
 Gut für	Good for
 Weniger geeignet	Less suitable
 Tipps für graineo	Tips for graineo
-Dunkelkammer	Darkroom
+Filmlabor	Film Lab
 Ein Foto, großes Bild	One photo, shown large
 VERGLEICHEN	COMPARE
 Vorher/Nachher oder Film A gegen Film B	Before/after or film A vs. film B
-FILMLOOKS	FILM LOOKS
 Gespeicherte Filmlooks als Bildraster	Saved film looks in a grid
 Nur Bild: alle Leisten ausblenden · Tab	Photo only: hide all panels · Tab
 Miniaturen: Fotoleiste unten · F6	Thumbnails: filmstrip at the bottom · F6
@@ -297,7 +291,6 @@ Minuten	Minutes
 Raster	Grid
 Abzug	Print
 SCHLIESSEN	CLOSE
-EXPORTIEREN …	EXPORT…
 EINPASSEN	FIT
 Felder vergrößern · ⌘ + Mausrad oder Zusammenziehen	Enlarge cells · ⌘ + scroll or pinch
 GRÖSSE	SIZE
@@ -312,27 +305,11 @@ SPEICHERN …	SAVE…
 Farb-LUT	Color LUT
 Filmrand	Film border
 Papierweiß	Paper white
-Filmlook geladen.	Film look loaded.
 Ohne Film gibt es nichts zu speichern.	Nothing to save without a film.
 Gelöscht: {a}	Deleted: {a}
-Filmlook exportieren	Export Film Look
-graineo-Filmlook	graineo film look
-Filmlook exportiert.	Film look exported.
 Export fehlgeschlagen: {e}	Export failed: {e}
-Filmlook importieren	Import Film Look
-Die Datei ist zu groß für einen Filmlook.	The file is too large for a film look.
-Der Film dieses Filmlooks ist hier nicht vorhanden.	The film used by this film look isn’t available here.
-Filmlook löschen?	Delete Film Look?
-„{name}“ wird aus den Filmlooks gelöscht. Das lässt sich nicht rückgängig machen.	“{name}” will be deleted from your film looks. This can’t be undone.
 Löschen	Delete
 Filmlooks	Film Looks
-Name des Filmlooks	Film look name
-FILMLOOK SPEICHERN	SAVE FILM LOOK
-UMBENENNEN	RENAME
-LÖSCHEN	DELETE
-IMPORTIEREN …	IMPORT…
-ÜBERNEHMEN	APPLY
-ABBRECHEN	CANCEL
 Probestreifen	Test strip
 Film mit Papier wählen	Choose film with paper
 Helligkeit	Brightness
@@ -406,7 +383,7 @@ Wie groß das Negativ wäre.	How large the negative would be.
 Die Simulation tut so, als wäre dein ganzes Bild auf ein Negativ dieser Größe belichtet: 35 mm = Kleinbild (24 × 36 mm), 6×6 = Mittelformat (6 × 6 cm), 4×5 = Großformat (4 × 5 Zoll). Kleinbild muss stark vergrößert werden – das Korn wirkt grob, besonders in 100 % (wie mit der Nase vor einem fast 2 m breiten Abzug). Mittelformat und Großformat haben mehr Fläche: feineres Korn und kleinere Lichthöfe im Verhältnis zum Bild. Die Auflösung der Merrill entspricht eher Mittelformat.	The simulation treats your whole image as if it were exposed onto a negative of this size: 35 mm = 35 mm format (24 × 36 mm), 6×6 = medium format (6 × 6 cm), 4×5 = large format (4 × 5 inches). 35 mm needs a lot of enlargement – the grain looks coarse, especially at 100 % (like pressing your nose against a print almost 2 m wide). Medium and large format have more area: finer grain and smaller halation relative to the image. The Merrill’s resolution is closer to medium format.
 Optionale Schwarz- und Weißpegel für den Direktscan.	Optional black and white levels for direct scanning.
 Filmkurve, Papierkurve und Gesamtausgabe.	Film curve, paper curve and overall output.
-Die Dunkelkammer ist der analoge Bereich von graineo.	The Darkroom is graineo’s analog workspace.
+Das Filmlabor ist der analoge Bereich von graineo.	The Film Lab is graineo’s analog workspace.
 Feinabstimmung der Grün- und Blautöne.	Fine-tuning for greens and blues.
 Look des Films: Datenblatt oder abgestimmt.	The film’s look: datasheet or tuned.
 Schwarzweißfilm auf Farbpapier.	Black & white film on color paper.
@@ -421,7 +398,7 @@ Wie weit sich die Lichthöfe ausbreiten.	How far the halos spread.
 Die ganze Bibliothek und feste Auswahlen.	The whole library and fixed selections.
 Die Ordner auf der Platte, genau wie sie sind.	The folders on disk, exactly as they are.
 Sammlungen und Sammlungssätze aus Lightroom.	Collections and collection sets from Lightroom.
-Reihenfolge wie im importierten Katalog. Smart-Sammlungen (⚙) sind mit Namen übernommen; ihre Regeln wertet graineo noch nicht aus.	Order as in the imported catalog. Smart collections (⚙) are imported by name only; graineo doesn’t evaluate their rules yet.
+Reihenfolge wie im importierten Katalog. Smart-Sammlungen (⚙) kommen mit Namen und Regel; die Regel steht beim Öffnen in der Titelzeile, nicht übersetzbare Regeln sind dort vermerkt.	Order as in the imported catalog. Smart collections (⚙) come with name and rule; the rule is shown in the title line when you open one, rules that can’t be converted are marked there.
 Sterne, Markierung und Farbetikett.	Stars, flag and color label.
 Angaben zur Datei.	File details.
 Aufnahmedaten aus dem Lightroom-Katalog bzw. der Datei selbst. „Zustand“ sagt, ob die Datei gerade erreichbar ist.	Capture data from the Lightroom catalog or the file itself. “State” shows whether the file is currently available.
@@ -565,7 +542,7 @@ S/W-Mischung (Sensorschichten)	B&W Mix (Sensor Layers)
 Filmmaterial	Film Stock
 Profil wählen	Choose profile
 Papier & Abzug	Paper & Print
-Belichtung & Dunkelkammer	Exposure & Darkroom
+Belichtung & Filmlabor	Exposure & Film Lab
 Korn & Lichthof	Grain & Halation
 Bewertung	Rating
 Metadaten	Metadata
@@ -681,11 +658,8 @@ Einstellungen kopiert – ⌘⇧V fügt sie ein	Settings copied – press ⌘⇧
 ⌘/ Tastenkürzel	⌘/ Keyboard shortcuts
 Exportieren …	Export…
 Filter ändern nur die Schichtmischung, Tonungen nur das Color Grading – kombinierbar mit jedem Profil.	Filters only change the layer mix, toning only the color grading – works with any profile.
-Noch keine – unten benennen und mit + speichern.	None yet – enter a name below and save with +.
 Rechtsklick: löschen	Right-click: delete
 Vorgabe löschen	Delete Preset
-Neue Vorgabe …	New Preset…
-Aktuelle Einstellungen als Vorgabe speichern (↩)	Save current settings as a preset (↩)
 Eigene Vorgabe	Custom preset
 {n} Änderung(en) – ⌘Z / ⌘⇧Z	{n} change(s) – ⌘Z / ⌘⇧Z
 {rejected} abgelehnte löschen …	Delete {rejected} rejected…
@@ -752,14 +726,12 @@ Perspektive senkrecht: stürzende Linien – negativ verbreitert oben (Blick nac
 Zurücksetzen	Reset
 Fertig	Done
 R oder ↩	R or ↩
-Die Sensor-Ansicht gibt es für RAW-Dateien (X3F, Bayer, X-Trans) – ein fertiges Bild hat kein Sensormosaik mehr.	Sensor view is only available for RAW files (X3F, Bayer, X-Trans) – a finished image no longer has a sensor mosaic.
 Entwickeltes Bild	Developed image
 Alle drei roh als R/G/B	All three layers raw as R/G/B
 Reserve bis Sättigung	Headroom to saturation
 Messfeld aufziehen	Draw Measurement Area
 M – Rechteck im Bild aufziehen; gemessen wird auf den Rohdaten in voller Auflösung	M – drag a rectangle in the image; measured on full-resolution raw data
 „Rauschen“ = Differenz waagerechter Nachbarn / √2 – unabhängig von Verläufen im Feld. Für saubere Werte eine gleichmäßige Fläche messen.	“Noise” = difference between horizontal neighbors / √2 – unaffected by gradients in the area. For clean values, measure an even area.
-Noch kein Messfeld – z. B. Himmel oder eine graue Fläche aufziehen.	No measurement area yet – e.g. drag over sky or a gray area.
 Sigmas Werkskalibrierung in jeder Datei: Flat-Field-Karten, Farbmatrizen, Weißabgleich-Tabellen, Rauschmodelle, Defektpixel.	Sigma’s factory calibration in every file: flat-field maps, color matrices, white balance tables, noise models, defective pixels.
 CAMF-Inspektor öffnen …	Open CAMF Inspector…
 Drei lineare 16-Bit-Graustufen-TIFFs (unten, Mitte, oben) in voller Auflösung – für eigene Mischungen, Analysen oder Astro-Stacking.	Three linear 16-bit grayscale TIFFs (bottom, middle, top) at full resolution – for your own mixes, analysis, or astro stacking.
@@ -782,11 +754,10 @@ HDR-Gain-Map behalten	Keep HDR gain map
 iPhone-/HDR-Fotos bleiben auf HDR-Bildschirmen hell, auch nach Drehung und Zuschnitt	iPhone/HDR photos stay bright on HDR displays, even after rotating and cropping
 Nur für JPEG/HEIC-Originale mit Gain-Map	Only for JPEG/HEIC originals with a gain map
 Als Abzug exportieren	Export as print
-Papierrand und Filmrand aus der Dunkelkammer kommen mit in die Datei; das Papierweiß folgt dem gewählten Papier	The paper border and film border from the Darkroom are included in the file; the paper white matches the chosen paper
+Papierrand und Filmrand aus dem Filmlabor kommen mit in die Datei; das Papierweiß folgt dem gewählten Papier	The paper border and film border from the Film Lab are included in the file; the paper white matches the chosen paper
 Beste Qualität (empfohlen)	Best quality (recommended)
 Volle Foveon-Verarbeitung wie in der Vorschau – ≈ 1–3 s pro Foto.	Full Foveon processing as in the preview – ≈ 1–3 s per photo.
 Eigene, schnellere Rauschunterdrückung – minimal anders, ≈ 1 s pro Foto.	graineo’s own faster noise reduction – slightly different, ≈ 1 s per photo.
-Speichern in	Save to
 – noch kein Ordner –	– no folder yet –
 Welche Fotos?	Which photos?
 Dieses Foto	This photo
@@ -814,12 +785,9 @@ Lokaler Weißwert	Local white level
 Ältere lokale Helligkeit	Legacy local brightness
 Verknüpfung der Teilmasken	Sub-mask combination
 Weitere nicht unterstützte Maskendaten	Other unsupported mask data
-BIBLIOTHEK	LIBRARY
 Bibliothek: Fotos finden und auswählen · G	Library: find and select photos · G
-ENTWICKELN	DEVELOP
 Entwickeln: das Foto digital entwickeln · D	Develop: develop the photo digitally · D
-DUNKELKAMMER	DARKROOM
-Dunkelkammer: Film entwickeln und auf Papier abziehen · ⇧D	Darkroom: develop film and print onto paper · ⇧D
+Filmlabor: Film entwickeln und auf Papier abziehen · ⇧D	Film Lab: develop film and print onto paper · ⇧D
 Ordner konnten nicht gemerkt werden: {e}	Couldn’t save the folder list: {e}
 Aufnehmen hat nicht geklappt:\n{e}\n\nDie Fotos auf der Platte sind unverändert. Du kannst es später noch einmal versuchen.	Couldn’t add photos:\n{e}\n\nThe photos on disk haven’t been changed. You can try again later.
 In die Bibliothek aufnehmen	Add to Library
@@ -828,7 +796,6 @@ Dieser Ordner ist noch nicht in der Bibliothek · {a}	This folder isn’t in the
 Aufnehmen	Add
 NICHT IN DER BIBLIOTHEK	NOT IN LIBRARY
 Suche nicht möglich: {f}	Search failed: {f}
-Alles, was in deinen Stammordnern liegt, ist in der Bibliothek.	Everything in your root folders is in the library.
 {a} mit {b} ({c}) liegen in deinen Stammordnern, sind aber nicht in der Bibliothek.	{a} with {b} ({c}) are in your root folders but not in the library.
 Alle wählen	Select All
 Neu suchen	Rescan
@@ -837,9 +804,7 @@ wird aufgenommen …	adding…
 Ordner ansehen	View folder
 Aufnehmen legt nur Bibliothekseinträge an. Die Fotos auf der Platte bleiben unverändert. Doppelklick auf eine Zeile zeigt den Ordner.	Adding only creates library entries. The photos on disk aren’t changed. Double-click a row to show the folder.
 {n} von {N} Gruppen kopieren	Copy {n} of {N} groups
-Diese Gruppen überträgt „Einfügen“ (⇧⌘V) auf andere Fotos.	“Paste” (⇧⌘V) applies these groups to other photos.
 Der vollständige Profilverweis wird mitkopiert.	The full profile reference is copied too.
-⌥⇧⌘C kopiert alles ohne diesen Dialog.	⌥⇧⌘C copies everything without this dialog.
 antwortet nicht	not responding
 wird ermittelt …	calculating…
 Wird nur gelesen.	Read-only.
@@ -966,11 +931,9 @@ JPEG wird aktualisiert …	Updating JPEG…
 JPEG nicht aktualisiert: {m}	Couldn’t update JPEG: {m}
 Bearbeiten · E	Edit · E
 Masken: lokale Korrekturen	Masks: local adjustments
-Vorgaben & Verlauf	Presets & History
 Info: Metadaten, Stichwörter, Bewertung · I	Info: metadata, keywords, rating · I
 BEARBEITEN	EDIT
 MASKEN	MASKS
-VORGABEN & VERLAUF	PRESETS & HISTORY
 S/W	B&W
 Neue virtuelle Kopie	New Virtual Copy
 Eine virtuelle Kopie hat eigene Einstellungen (zum Beispiel einen anderen Film), die Datei bleibt dieselbe. Löschen: Kopie wählen, dann Entf.	A virtual copy has its own settings (for example a different film) but uses the same file. To delete it, select the copy and press Delete.
@@ -1052,11 +1015,10 @@ Ausrichten: Linie am Horizont ziehen	Straighten: draw a line along the horizon
 90° nach rechts drehen	Rotate 90° right
 Werkzeugleiste unter dem Bild ein/aus	Toggle toolbar below the image
 Vorher | Nachher nebeneinander	Before | After side by side
-Dunkelkammer ein/aus (dort: F6 Miniaturleiste, Tab nur Bild, Esc zurück)	Toggle Darkroom (there: F6 thumbnail strip, Tab image only, Esc back)
-Dunkelkammer: nächste Körnungs-Lupenstufe	Darkroom: next grain loupe level
-Dunkelkammer: nächste Körnungs-Lupenstufe (US-Tastatur)	Darkroom: next grain loupe level (US keyboard)
-Dunkelkammer: vorherige Körnungs-Lupenstufe	Darkroom: previous grain loupe level
-obere Leiste ein/aus	toggle top bar
+Filmlabor ein/aus (dort: F6 Miniaturleiste, Tab nur Bild, Esc zurück)	Toggle Film Lab (there: F6 thumbnail strip, Tab image only, Esc back)
+Filmlabor: nächste Körnungs-Lupenstufe	Film Lab: next grain loupe level
+Filmlabor: nächste Körnungs-Lupenstufe (US-Tastatur)	Film Lab: next grain loupe level (US keyboard)
+Filmlabor: vorherige Körnungs-Lupenstufe	Film Lab: previous grain loupe level
 Filmstreifen ein/aus	toggle filmstrip
 linke Leiste ein/aus	toggle left panel
 rechte Leiste ein/aus	toggle right panel
@@ -1089,7 +1051,6 @@ Histogramm ziehen	Drag the histogram
 Tiefen / Belichtung / Lichter verstellen	adjust shadows / exposure / highlights
 Leertaste	Space
 {a} Tastenkürzel	{a} keyboard shortcuts
-Einzelne Buchstaben wirken, solange kein Eingabefeld den Fokus hat. Die Liste entsteht aus derselben Tabelle wie das Menü.	Single-letter shortcuts work as long as no text field has focus. The list is generated from the same table as the menu.
 Bewertung nicht gespeichert: {e}	Couldn’t save rating: {e}
 Begleitdatei nicht geschrieben: {e}	Couldn’t write sidecar file: {e}
 Farbetikett: Klick wechselt zur nächsten Farbe	Color label: click to cycle to the next color
@@ -1132,7 +1093,6 @@ Film → Papier → Abzug	Film → Paper → Print
 Probe · Lichtpunkte	Test · highlight points
 Rand & Rahmen	Border & Frame
 Papierrand	Paper Border
-Aktuelle Einstellungen speichern	Save Current Settings
 Stärke der aktiven Wiedergabe	Strength of the active rendering
 Vorgaben	Presets
 Eigene	Custom
@@ -1705,7 +1665,6 @@ Form [{a}] · {b} Werte · Typ {c} · min {d} · max {e} · Mittel {f}	Shape [{a
 Zeile {y}, Spalte {x}: {a}	Row {y}, column {x}: {a}
 … {a} weitere Werte	… {a} more values
 EIGEN	CUSTOM
-VORGABE LÖSCHEN	DELETE PRESET
 Prozess {a}	Process {a}
     Quelle: {a}	    Source: {a}
 Spektrale Empfindlichkeit: {a}	Spectral sensitivity: {a}
@@ -1717,7 +1676,6 @@ Ausschnitt {mm} mm{suffix}	Crop {mm} mm{suffix}
 Gespeichert: {name}	Saved: {name}
 Lesen fehlgeschlagen: {e}	Couldn’t read: {e}
 Importiert: {a}	Imported: {a}
-VORSCHAUEN {a}/{b}	PREVIEWS {a}/{b}
 , {a} verschoben	, {a} moved
  · Sammlung „{n}“ ({m})	 · Collection “{n}” ({m})
 {program} · Korrektur {a} EV	{program} · Correction {a} EV
@@ -2373,7 +2331,6 @@ Foto nicht in der Bibliothek	Photo not in the library
 Die Vorschau dieses Fotos ist nicht lesbar	Can’t read the preview of this photo
 Bildvektor für dieses Foto wird berechnet …	Computing the image vector for this photo…
 Clipping-Warnung	Clipping warning
-Bibliothek war gerade belegt – der Vorgang wurde abgebrochen, der automatische Abgleich läuft später erneut	Library was busy – the task was canceled; automatic sync will run again later
 Nachher	After
 Vorher | Nachher	Before | After
 Kamera-JPEG	Camera JPEG
@@ -2469,7 +2426,6 @@ Fr	Fri
 Sa	Sat
 Nach Datum	By Date
 Ohne Datum	No Date
-Noch keine Fotos	No photos yet
  · {a} Gesichter von {p} Personen	 · {a} faces of {p} people
 Alle sehr wahrscheinlichen bestätigen	Confirm All Very Likely Matches
 Benennen …	Name…
@@ -2565,7 +2521,7 @@ Kurze Kante	Short edge
 Lange Kante	Long edge
 nur bei sRGB	sRGB only
 ohne Aufnahmezeit	no capture time
-Papier- und Filmrand aus der Dunkelkammer mitnehmen	Include paper and film border from the darkroom
+Papier- und Filmrand aus dem Filmlabor mitnehmen	Include paper and film border from the Film Lab
 Raw aus graineos eigener Entwicklung, ohne Sigma-Profile.	Raw from graineo’s own processing, without Sigma profiles.
 Raw mit dem Farbmodus der Kamera als Kameraprofil; deine Regler kommen als XMP mit.	Raw with the camera’s color mode as camera profile; your settings are included as XMP.
 Richtige Aufnahmezeit (TT.MM.JJJJ hh:mm:ss)	Correct capture time (DD.MM.YYYY hh:mm:ss)
@@ -2576,7 +2532,6 @@ Um Stunden verschieben	Shift by hours
 Ursprüngliche Zeit	Original time
 Volle Auflösung.	Full resolution.
 Wiederherstellen	Restore
-z. B. für eine andere Zeitzone	e.g. for another time zone
 Zeit nicht lesbar	Can’t read time
 Format	Format
 HDR	HDR
@@ -2917,13 +2872,11 @@ Neu erzeugen …	Regenerate…
 Vorschauen dienen nur der Anzeige, nie dem Export.	Previews are only for display, never for export.
 Vorschauen neu erzeugen	Regenerate previews
 Volle Auflösung	Full resolution
-{a} übersprungen: Original nicht erreichbar	{a} skipped: original unavailable
 {a}: Original nicht erreichbar – Löschen geht erst, wenn der Speicherort verbunden ist	{a}: original unavailable – can be deleted once the location is connected
 Änderungen an {n} Fotos warten auf Speicherort	Changes to {n} photos waiting for their location
 Änderungen an 1 Foto warten auf Speicherort	Changes to 1 photo waiting for its location
 Begleitdatei	Sidecar
-Dunkelkammer: Original nicht erreichbar	Darkroom: original unavailable
-Dunkelkammer: Original nicht erreichbar – geht wieder, sobald der Speicherort verbunden ist	Darkroom: original unavailable – works again once the location is connected
+Filmlabor: Original nicht erreichbar – geht wieder, sobald der Speicherort verbunden ist	Film Lab: original unavailable – works again once the location is connected
 Eingefügt; {a} übersprungen: Original nicht erreichbar	Pasted; {a} skipped: original unavailable
 Original nicht erreichbar	Original unavailable
 Original nicht erreichbar – Löschen geht erst nach dem Verbinden	Original unavailable – can be deleted once the location is connected
@@ -3148,12 +3101,11 @@ Standardentwicklung ↔ Aktuell (linke Seite wählbar)	Default rendering ↔ Cur
 Standardentwicklung | Aktuell nebeneinander	Default rendering | Current side by side
 Esc beendet den Vergleich (Y)	Esc exits the comparison (Y)
 Vorher · Esc beendet ({k})	Before · Esc exits ({k})
-Klick auf ein Feld übernimmt den Look · Esc beendet	Click a pane to apply its look · Esc exits
 Höchstens drei Looks im Vergleich – erst einen herausnehmen	Up to three looks can be compared – remove one first
 Looks vergleichen	Compare looks
 Looks zum Vergleichen anklicken (bis zu drei) · Esc beendet	Click looks to compare (up to three) · Esc exits
 Looks nebeneinander vergleichen.	Compare looks side by side.
-In der Dunkelkammer bearbeiten	Edit in Darkroom
+Im Filmlabor bearbeiten	Edit in Film Lab
 Looks vergleichen · ⌘-Klick auf Kacheln	Compare looks · ⌘-click tiles
 Ausblenden	Hide
 Bibliothek wird geladen …	Loading library…
@@ -3231,7 +3183,6 @@ Export fertig · {a}	Export complete · {a}
 Export fehlgeschlagen	Export failed
 Export: {a} von {b} fehlgeschlagen	Export: {a} of {b} failed
 {c} (und {n} weitere)	{c} (and {n} more)
-Ziel: {d}	Destination: {d}
 Die Berechnung hat zu lange gedauert. graineo zeigt die eigene Entwicklung; beim nächsten Öffnen wird es erneut versucht.	Processing took too long. graineo shows its own rendering; it will try again the next time the photo is opened.
 Beschädigt · {a} % gerettet	Damaged · {a} % recovered
 beschädigt – {a} % gerettet	damaged – {a} % recovered
@@ -3282,7 +3233,7 @@ Hochfrequente Farbanteile nach dem Referenz-Demosaik (RCD bzw. Markesteijn 3). M
 • **Orange** – Helligkeitsabfall laut Profil (Kamera bzw. lensfun)\n• **Grünes Gitter** – Verzeichnung, wie die Korrektur sie aufheben würde	• **Orange** – brightness falloff according to the profile (camera or lensfun)\n• **Green grid** – distortion that the correction would remove
 ## Untere Zeile\nFlaggen, mindestens n Sterne, Farbetiketten, Art (Fotos, Videos), RAW+JPEG als ein Foto. Ein zweiter Klick nimmt einen Filter weg.\n\n## Oben rechts\n• **Trichter** – Metadaten-Spalten (Kamera, Objektiv, Blende …) mit Trefferzahlen\n• **Sortierung** – und ihre Richtung\n• **Chips** unter der Leiste – aktive Filter; einzeln entfernen, zurücksetzen oder als Smart-Sammlung sichern\n\n## Suche\nFreie Wörter suchen in Dateiname, Ordner, Stichwörtern, KI-Beschreibung, Bildtext, Sammlungen, Kamera und Objektiv – auch Wortformen und Teile („5436“ findet DP2M5436).\n\n### Suchsyntax\n• a b – beide · a | b – eines · -wort – ohne · "…" – genau diese Folge\n• objektiv:, kamera:, blende:<=2.8, brennweite:20-35, iso:>=1600, zeit:<=1/60, jahr:, datum:>2020-05, stichwort:, ordner:, sterne:>=3, format:, etikett:rot, ki:gut\n• ↓/↑ und ↩ übernehmen einen Vorschlag	## Bottom row\nFlags, at least n stars, color labels, kind (photos, videos), RAW+JPEG as one photo. A second click removes a filter.\n\n## Top right\n• **Funnel** – metadata columns (camera, lens, aperture…) with match counts\n• **Sort order** – and its direction\n• **Chips** below the bar – active filters; remove one by one, reset or save as a smart collection\n\n## Search\nPlain words search the file name, folder, keywords, AI description, caption, collections, camera and lens – also word forms and parts (“5436” finds DP2M5436).\n\n### Search syntax\n• a b – both · a | b – either · -word – without · "…" – exactly this sequence\n• lens:, camera:, aperture:<=2.8, focal:20-35, iso:>=1600, time:<=1/60, year:, date:>2020-05, keyword:, folder:, stars:>=3, format:, label:red, ai:good\n• ↓/↑ and ↩ take a suggestion
 • **Prüfen** – gleicht die Bibliothek mit den Ordnern ab: nimmt neue Fotos auf, meldet fehlende und nicht verbundene\n• **Neu aufbauen** – erzeugt die Bibliothek frisch aus Ordnern, Begleitdateien und Lightroom; die alte bleibt daneben liegen\n\nOhne Begleitdateien stecken die Bearbeitungen nur in der Bibliothek und ihren Sicherungen.	• **Check** – syncs the library with the folders: adds new photos, reports missing and disconnected ones\n• **Rebuild** – rebuilds the library from scratch from folders, sidecar files and Lightroom; the old one is kept alongside\n\nWithout sidecar files, edits exist only in the library and its backups.
-graineo speichert alles in der Bibliothek. Mit diesem Schalter steht zusätzlich eine Kopie als XMP neben dem Foto – für andere Programme, und sie wandert mit dem Foto mit. Die Originale bleiben unverändert.\n• **Begleitdateien einlesen** – holt Änderungen anderer Programme aus diesen Dateien in die Bibliothek\n• **Camera-Raw-Einstellungen** – schreibt die Entwicklung von RAWs zusätzlich so, dass Lightroom und Camera Raw sie lesen: Grundeinstellungen, Weißabgleich, Präsenz, Farbmischer, Schwarzweiß, Color Grading, Gradationskurve, Details, Objektiv, Effekte, Freistellen. Nicht übertragbar: Looks und Profile, Film, Dunkelkammer, Masken, Retusche, Perspektive und Sigma-Fotos. Werte, die ein anderes Programm geschrieben hat, bleiben unangetastet	graineo stores everything in the library. With this option on, a copy is also saved as XMP next to the photo – for other apps, and it travels with the photo. The originals stay unchanged.\n• **Read sidecar files** – brings changes made in other apps from these files into the library\n• **Camera Raw settings** – also writes the development of RAWs in a form Lightroom and Camera Raw read: basic tone, white balance, presence, colour mixer, black & white, color grading, tone curve, detail, lens, effects, crop. Not carried over: looks and profiles, film, darkroom, masks, retouching, perspective and Sigma photos. Values written by another app are left untouched
+graineo speichert alles in der Bibliothek. Mit diesem Schalter steht zusätzlich eine Kopie als XMP neben dem Foto – für andere Programme, und sie wandert mit dem Foto mit. Die Originale bleiben unverändert.\n• **Begleitdateien einlesen** – holt Änderungen anderer Programme aus diesen Dateien in die Bibliothek\n• **Camera-Raw-Einstellungen** – schreibt die Entwicklung von RAWs zusätzlich so, dass Lightroom und Camera Raw sie lesen: Grundeinstellungen, Weißabgleich, Präsenz, Farbmischer, Schwarzweiß, Color Grading, Gradationskurve, Details, Objektiv, Effekte, Freistellen. Nicht übertragbar: Looks und Profile, Film, Filmlabor, Masken, Retusche, Perspektive und Sigma-Fotos. Werte, die ein anderes Programm geschrieben hat, bleiben unangetastet	graineo stores everything in the library. With this option on, a copy is also saved as XMP next to the photo – for other apps, and it travels with the photo. The originals stay unchanged.\n• **Read sidecar files** – brings changes made in other apps from these files into the library\n• **Camera Raw settings** – also writes the development of RAWs in a form Lightroom and Camera Raw read: basic tone, white balance, presence, colour mixer, black & white, color grading, tone curve, detail, lens, effects, crop. Not carried over: looks and profiles, film, Film Lab, masks, retouching, perspective and Sigma photos. Values written by another app are left untouched
 Der Katalog wird nur gelesen; Lightroom und die Fotos bleiben unverändert.\n• **Erneut importieren** – holt spätere Änderungen aus Lightroom nach; was du seither in graineo geändert hast, bleibt\n• **Smart-Sammlungen** – kommen nur mit ihrem Namen	The catalog is only read; Lightroom and the photos stay unchanged.\n• **Import again** – picks up later changes from Lightroom; anything you’ve changed in graineo since then is kept\n• **Smart collections** – only their names are imported
 Übernommen werden Entwicklung, Freistellen und Drehung, Masken und virtuelle Kopien. Danach braucht graineo den Katalog nicht mehr.\n• Eigene Einstellungen aus graineo bleiben; schon übernommene Fotos werden übersprungen.\n• **Abbrechen** hält nach dem aktuellen Foto an; ein neuer Lauf macht dort weiter.\n• Fotos auf nicht verbundenen Laufwerken folgen beim nächsten Lauf.\n\n### Tipp\nDas Protokoll liegt im Ordner „reports“ der Bibliothek.	Develop settings, crop and rotation, masks and virtual copies are imported. After that, graineo no longer needs the catalog.\n• Your own graineo settings are kept; photos already imported are skipped.\n• **Cancel** stops after the current photo; the next run picks up from there.\n• Photos on disconnected drives are handled on the next run.\n\n### Tip\nThe log is in the library’s “reports” folder.
 ## Links\n• **Ansicht** – Aktuell, Standardentwicklung | Aktuell (Y), Standardentwicklung (\\), Kamera-JPEG (⇧R); ein Klick auf das Schild links wählt den Vergleich (Standardentwicklung, Lightroom-Start, Kamera-JPEG, Version)\n• **Sterne, Markieren, Ablehnen** – 1–5, P, X\n\n## Rechts\n• **Freistellen** (R), **Clipping** (J)\n• **HDR** – Fotos mit Gain-Map heller als Weiß (nur auf HDR-Bildschirmen)\n• **Info-Einblendung** (I)\n• **Gesichter** – Rahmen mit Namen; Klick auf das Schild benennt, „?“ = Vorschlag\n• **Drehen** (⌘R / ⇧⌘R), **Zoom** (− / Stufe / +)\n• **!** – Zustand des Fotos (z. B. beschädigt); ein Klick erklärt ihn\n\n### Tasten\nZ oder Leertaste: Einpassen ↔ 100 %. Klick ins Bild: 100 % an dieser Stelle.	## Left\n• **View** – Current, Default development | Current (Y), Default development (\\), Camera JPEG (⇧R); a click on the left tag chooses the comparison (Default development, Lightroom start, Camera JPEG, version)\n• **Stars, flag, reject** – 1–5, P, X\n\n## Right\n• **Crop** (R), **Clipping** (J)\n• **HDR** – photos with a gain map brighter than white (HDR displays only)\n• **Info overlay** (I)\n• **Faces** – frames with names; click the tag to name, “?” = suggestion\n• **Rotate** (⌘R / ⇧⌘R), **Zoom** (− / step / +)\n• **!** – condition of the photo (e.g. damaged); a click explains it\n\n### Keys\nZ or space: Fit ↔ 100 %. Click in the image: 100 % at that spot.
@@ -3637,7 +3588,7 @@ stark	strong
 Papiervergleich: ein Foto mit allen Papieren und Graden. Kontaktabzug: viele Fotos auf einem Blatt.	Paper comparison: one photo with all papers and grades. Contact print: many photos on one sheet.
 ## Papiervergleich\nJedes Feld zeigt dein Foto mit einem Papier (Zeile) und einem Grad (Spalte). Ein Klick übernimmt beides; die Ansicht bleibt offen. Bei Diafilm zeigt die Reihe die Empfindlichkeiten (EI).\n\n## Kontaktabzug\nEin Blatt mit Filmstreifen zu je sechs Bildern, mit Perforation und Bildnummern – aus den ausgewählten Fotos (mindestens zwei), sonst dem aktiven und den folgenden. Alle Fotos bekommen Film und Papier des Blatts; sie stehen in der Kopfzeile. „Exportieren …“ ist erst aktiv, wenn das ganze Blatt gerechnet ist, und speichert es als JPEG oder TIFF.\n\n### Tasten\nK öffnet die zuletzt benutzte der beiden Ansichten, K oder Esc schließt sie.	## Paper comparison\nEach cell shows your photo with one paper (row) and one grade (column). A click applies both; the view stays open. With slide film the row shows the speeds (EI).\n\n## Contact print\nA sheet with film strips of six frames each, with perforation and frame numbers – from the selected photos (at least two), otherwise the active one and the following ones. All photos get the film and paper of the sheet; they are named in the header. “Export…” becomes active only when the whole sheet is computed, and saves it as JPEG or TIFF.\n\n### Keys\nK opens the last used of the two views, K or Esc closes it.
 Dein Foto wird wie ein Film entwickelt und auf Papier abgezogen:\n• **1 · Negativ** (links) – Film, Entwicklung, Korn, Filter\n• **2 · Papier** (rechts) – Papier, Grad, Ton\n• **3 · Abzug** (unten) – Helligkeit, Probestreifen, Abwedeln\n\nDie Leiste wählt die Ansicht: Einzeln, Vergleichen, Papiervergleich, Kontaktabzug, Filmlooks. „Entwickeln“ führt zurück zur digitalen Entwicklung.	Your photo is developed like film and printed on paper:\n• **1 · Negative** (left) – film, development, grain, filter\n• **2 · Paper** (right) – paper, grade, tone\n• **3 · Print** (bottom) – brightness, test strip, dodge/burn\n\nThe bar selects the view: Single, Compare, Paper comparison, Contact print, Film looks. “Develop” takes you back to digital development.
-Papiervergleich oder Kontaktabzug der Dunkelkammer ein/aus (zuletzt benutzte Ansicht; Esc schließt zuerst die Ansicht)	Toggle Darkroom paper comparison or contact print (last used view; Esc closes the view first)
+Papiervergleich oder Kontaktabzug des Filmlabors ein/aus (zuletzt benutzte Ansicht; Esc schließt zuerst die Ansicht)	Toggle Film Lab paper comparison or contact print (last used view; Esc closes the view first)
 PAPIERVERGLEICH	PAPER COMPARISON
 Papiervergleich	Paper comparison
 Ein Foto mit allen Papieren und Graden · K	One photo with all papers and grades · K
@@ -3647,12 +3598,10 @@ PAPIERE	PAPERS
 Farbe und Filter	Color and filter
 ALLE PAPIERE ZEIGEN	SHOW ALL PAPERS
 Vergleichen: ohne Film oder Film A gegen Film B	Compare: without film or film A vs. film B
-Verwalten …	Manage…
-Als Filmlook speichern	Save as Film Look
 Fertige Kombinationen aus Film, Papier und Abzug.	Ready-made combinations of film, paper and print.
 Ein Klick auf die Zeile über dem Bild öffnet die Filmlooks; ein Klick auf einen Look wendet ihn an, die Leiste bleibt offen. „Speichern“ legt die aktuelle Kombination als neuen Look an, „Verwalten …“ benennt um, löscht oder tauscht Dateien aus.	Click the row above the image to open the film looks; clicking a look applies it, and the strip stays open. “Save” creates a new look from the current combination; “Manage…” renames, deletes, imports or exports files.
 Dein Foto wird wie ein Film entwickelt und auf Papier abgezogen:\n• **Links, Negativ** – Filmliste oder Regler\n• **Rechts, Abzug** – Papier, Helligkeit und Probestreifen, Abwedeln, Rand\n\nÜber dem Bild wählst du einen fertigen Filmlook. Unter dem Bild liegen Vergleichen, Zonen und Zoom.	Your photo is developed like film and printed on paper:\n• **Left, negative** – film list or sliders\n• **Right, print** – paper, brightness and test strip, dodge, border\n\nChoose a ready-made film look above the image. Compare, zones and zoom are below the image.
-Dunkelkammer ein/aus (dort: Tab nur Bild, Esc zurück)	Darkroom on/off (inside: Tab for image only, Esc to go back)
+Filmlabor ein/aus (dort: Tab nur Bild)	Film Lab on/off (inside: Tab for image only)
 geändert	changed
 Änderung als neuen Filmlook speichern	Save changes as a new film look
 {name} Kopie	{name} copy
@@ -3716,18 +3665,14 @@ Schon in der Schnellsammlung	Already in the Quick Collection
 {a} zur Schnellsammlung hinzugefügt	{a} added to the Quick Collection
 „{a}“ aus der Bibliothek entfernen?	Remove “{a}” from the library?
 Die Dateien auf dem Datenträger bleiben unverändert. Aus der Bibliothek verschwinden, mit allen Unterordnern:	The files on disk stay unchanged. Removed from the library, including all subfolders:
-⌘Z holt alles zurück. Später wieder aufnehmen: Importieren … → An Ort und Stelle.	⌘Z restores everything. To add it again later: Import… → In Place.
-Der Abgleich nimmt den Ordner nicht wieder auf. ⌘Z holt alles zurück; Importieren … → An Ort und Stelle nimmt ihn später wieder auf.	The sync won’t add the folder again. ⌘Z restores everything; Import… → In Place adds it back later.
 „{a}“ aus der Bibliothek entfernt	“{a}” removed from the library
 {a} aus der Bibliothek entfernen?	Remove {a} from the library?
 Die Dateien bleiben unverändert und kommen nicht in den Papierkorb. Aus der Bibliothek verschwinden:	The files stay unchanged and aren’t moved to the Trash. Removed from the library:
-Der Abgleich nimmt die Fotos nicht wieder auf. ⌘Z holt alles zurück.	The sync won’t add the photos again. ⌘Z restores everything.
 Sammlungssatz erstellen	Create Collection Set
 Smart-Sammlung erstellen	Create Smart Collection
 Sammlung erstellen	Create Collection
 Keiner (oberste Ebene)	None (top level)
 Im Sammlungssatz	In collection set
-Regel (Suche, z. B. kamera:dp2 sterne>=3)	Rule (search, e.g. kamera:dp2 sterne>=3)
 Ausgewählte Fotos aufnehmen ({a})	Include selected photos ({a})
 Erstellen	Create
 „{a}“ erstellt	“{a}” created
@@ -3740,7 +3685,6 @@ Die Sammlung wird gelöscht. Die Fotos bleiben in der Bibliothek, ihre Dateien u
 „{a}“ löschen?	Delete “{a}”?
 Die Person wird gelöscht; ihre Gesichter bleiben, aber ohne Namen. Die Fotos bleiben in der Bibliothek.	The person will be deleted; their faces remain, but unnamed. The photos stay in the library.
 Das Stichwort und alle darunter werden gelöscht und von den Fotos genommen. Die Fotos bleiben in der Bibliothek.	The keyword and all keywords below it will be deleted and removed from the photos. The photos stay in the library.
-⌘Z holt alles zurück.	⌘Z restores everything.
 „{a}“ gelöscht	“{a}” deleted
 „{a}“ verschieben	Move “{a}”
 Unter das Stichwort (filtern)	Below the keyword (filter)
@@ -3834,7 +3778,7 @@ Zeigt das Bild so, wie es in einem kleineren Farbraum aussähe – nur die Anzei
 Farbproof: Voller Umfang ↔ zuletzt gewählter Farbraum	Soft proof: full gamut ↔ last-used space
 Farbumfang-Warnung: Pixel außerhalb des Proof-Farbraums markieren	Gamut warning: highlight pixels outside the proof space
 Entwickeln zeigt die Farben ohne Beschneiden auf sRGB, wenn der Bildschirm mehr kann (MacBook Pro, EIZO): eingepasst, vergrößert, Lupe und Vergleich. Gilt für Foveon und alle anderen Formate, nicht für Film, Schwarzweiß und ältere Foveon-Kameras (DP1, DP2, SD15 …)	On wide-gamut displays (MacBook Pro, EIZO), Develop shows colors without clipping them to sRGB: fit, zoomed, loupe and compare. Applies to Foveon and all other formats, except film, black & white and older Foveon cameras (DP1, DP2, SD15…)
-• **Farbproof** – Ansicht → Farbproof: Voller Umfang, sRGB, Display P3, Adobe RGB oder ProPhoto. Farben außerhalb des gewählten Raums werden auf seinen Rand gesetzt. ⌘Y wechselt zwischen vollem Umfang und dem zuletzt gewählten Raum.\n• **Farbumfang-Warnung** – ⇧⌘Y färbt Bildpunkte magenta, die außerhalb des Proof-Raums liegen.\n\nGilt überall, wo Entwickeln das Foto zeigt: eingepasst, vergrößert, in der Lupe, im Navigator und beim Vergleichen, auch in der Dunkelkammer. Miniaturen (Bibliothek, Filmstreifen) sowie Film und Schwarzweiß sind sRGB-Bilder; sie liegen in jedem Proof-Raum, dort ändert der Proof nichts. Die Wahl gilt bis zum Beenden; hier stellst du ein, womit graineo startet.	• **Soft proof** – View → Soft Proof: full gamut, sRGB, Display P3, Adobe RGB or ProPhoto. Colors outside the chosen space are clipped to its edge. ⌘Y toggles between full gamut and the last-used space.\n• **Gamut warning** – ⇧⌘Y paints pixels that fall outside the proof space magenta.\n\nApplies wherever Develop shows the photo: fit to window, zoomed, in the loupe, in the navigator and when comparing, including the Darkroom. Thumbnails (Library, filmstrip), film and black & white are sRGB images; they fall inside every proof space, so proofing doesn’t change them. The setting lasts until you quit; here you choose what graineo starts with.
+• **Farbproof** – Ansicht → Farbproof: Voller Umfang, sRGB, Display P3, Adobe RGB oder ProPhoto. Farben außerhalb des gewählten Raums werden auf seinen Rand gesetzt. ⌘Y wechselt zwischen vollem Umfang und dem zuletzt gewählten Raum.\n• **Farbumfang-Warnung** – ⇧⌘Y färbt Bildpunkte magenta, die außerhalb des Proof-Raums liegen.\n\nGilt überall, wo Entwickeln das Foto zeigt: eingepasst, vergrößert, in der Lupe, im Navigator und beim Vergleichen, auch im Filmlabor. Miniaturen (Bibliothek, Filmstreifen) sowie Film und Schwarzweiß sind sRGB-Bilder; sie liegen in jedem Proof-Raum, dort ändert der Proof nichts. Die Wahl gilt bis zum Beenden; hier stellst du ein, womit graineo startet.	• **Soft proof** – View → Soft Proof: full gamut, sRGB, Display P3, Adobe RGB or ProPhoto. Colors outside the chosen space are clipped to its edge. ⌘Y toggles between full gamut and the last-used space.\n• **Gamut warning** – ⇧⌘Y paints pixels that fall outside the proof space magenta.\n\nApplies wherever Develop shows the photo: fit to window, zoomed, in the loupe, in the navigator and when comparing, including the Film Lab. Thumbnails (Library, filmstrip), film and black & white are sRGB images; they fall inside every proof space, so proofing doesn’t change them. The setting lasts until you quit; here you choose what graineo starts with.
 Automatisch (natürlich)	Auto (natural)
 ohne Wirkung unter ISO 800	no effect below ISO 800
 {w} × {h} · Binning ×{n}	{w} × {h} · binning ×{n}
@@ -3869,8 +3813,6 @@ Womit verglichen wird	What to compare against
 Felder vergrößern (⌘ + Mausrad oder Zusammenziehen)	Enlarge frames (⌘ + scroll wheel or pinch)
 Filmlooks schließen	Close film looks
 Filmlooks: fertige Kombinationen aus Film, Papier und Abzug	Film looks: ready-made combinations of film, paper and print
-Als neuen Filmlook speichern	Save as new film look
-Looks vergleichen (⌘-Klick auf Kacheln)	Compare looks (⌘-click tiles)
 bis {a}	up to {a}
 über {a}	over {a}
 Auswahl dieser Spalte aufheben	Clear this column’s selection
@@ -3896,9 +3838,6 @@ Nur abgelehnte	Rejects only
 Suchen, auch nach Feldern wie iso:200	Search, including fields like iso:200
 Eigene Einstellungen, dieselbe Datei	Separate settings, same file
 Info: Metadaten, Stichwörter, Bewertung	Info: metadata, keywords, rating
-Bibliothek: Fotos finden und auswählen	Library: find and select photos
-Entwickeln: das Foto digital entwickeln	Develop: develop the photo digitally
-Dunkelkammer: Film entwickeln und auf Papier abziehen	Darkroom: develop the film and print it on paper
 Neue virtuelle Kopie, um einen anderen Film auszuprobieren	New virtual copy to try another film
 Nur Bild: alle Leisten ausblenden	Image only: hide all panels
 Heiß	Hot
@@ -4008,10 +3947,8 @@ Kein Foto nutzt dieses Profil zugewiesen. Es ist im Papierkorb wiederherstellbar
 „{a}“ liegt im Papierkorb	“{a}” is in the Trash
 kein gültiger Profilname	not a valid profile name
 Suchen …	Search…
-Noch keine eigenen Profile. „Objektiv hinzufügen …“ vermisst das erste.	No custom profiles yet. Use “Add Lens…” to measure your first lens.
 Objektive der Bibliothek	Lenses in the library
 Die Bibliothek enthält keine Fotos mit Kameradaten.	The library has no photos with camera data.
-Wähle links ein Profil oder ein Objektiv.	Choose a profile or a lens on the left.
 Profil für Fotos dieses Objektivs	Profile for photos of this lens
 Als Vorgabe setzen	Set as Default
 Vorgabe gespeichert. Gilt für alle Fotos dieses Objektivs ohne eigene Zuweisung.	Default saved. It applies to all photos taken with this lens that don’t have their own assignment.
@@ -4128,7 +4065,6 @@ Offene Vorschläge dieser Person prüfen	Review open suggestions for this person
 Defekt	Defect
 Hineinzoomen	Zoom in
 Neutrale Ansicht – {a}, ohne Look	Neutral view – {a}, no look
-Nur zum Vergleichen – ändert die Entwicklung nicht.	For comparison only – doesn’t change processing.
 Standard (RCD)	Default (RCD)
 Standard (Markesteijn 3)	Default (Markesteijn 3)
 Demosaik-Verfahren	Demosaic methods
@@ -4305,7 +4241,6 @@ Wiederholt: Einstellungen ({n} Fotos)	Redone: settings ({n} photos)
 Ordner zur Bibliothek hinzufügen	Add Folder to Library
 In {n} Fotos eingefügt (⌘Z nimmt es zurück)	Pasted to {n} photos (⌘Z to undo)
 Übertragen …	Transfer…
-Zum Übertragen weitere Fotos auswählen (Haupt-Foto + Auswahl)	Select more photos to transfer to (main photo + selection)
 Einstellungen von {a} auf {n} Fotos übertragen (⌘Z nimmt es zurück)	Settings from {a} transferred to {n} photos (⌘Z to undo)
 {t}; {k} übersprungen (Original nicht erreichbar oder nicht entwickelbar)	{t}; {k} skipped (original unavailable or can’t be developed)
 Einstellungen von {a} übertragen	Transfer Settings from {a}
@@ -4493,17 +4428,11 @@ Foveon-Basis rechnen	Compute Foveon base
 Manuell: zieht	Manual: shifts
 Kamera-Modell	Camera model
 Objektiv-Modell	Lens model
-Blendenzahl, z. B. <=2.8	f-number, e.g. <=2.8
-Brennweite in mm, z. B. 20-35	Focal length in mm, e.g. 20-35
-Empfindlichkeit, z. B. >=1600	ISO sensitivity, e.g. >=1600
 Belichtungszeit	Shutter speed
-Belichtungszeit, z. B. <=1/60	Shutter speed, e.g. <=1/60
-Aufnahmedatum, z. B. >2020-05	Capture date, e.g. >2020-05
 Aufnahmejahr	Capture year
 Monat über alle Jahre, 1–12	Month across all years, 1–12
 Tag im Monat, 1–31	Day of the month, 1–31
 Wochentag	Weekday
-Wochentag, z. B. sa oder 6	Weekday, e.g. sat or 6
 Tageszeit	Time of day
 Morgen, tagsüber, Abend, Nacht oder Stunden	Morning, daytime, evening, night or hours
 Stichwort und alle darunter	Keyword and everything under it
@@ -4514,7 +4443,6 @@ Teil des Ordnerpfads	Part of the folder path
 Bewertung 0–5	Rating 0–5
 Farbetikett	Color label
 markiert, abgelehnt oder ohne	picked, rejected or unflagged
-Dateiformat, z. B. X3F	File format, e.g. X3F
 Teil des Dateinamens	Part of the file name
 gut, mittel oder Ausschuss	good, medium or reject
 Hat	Has
@@ -4522,8 +4450,6 @@ hat Stichwörter oder Personen	has keywords or people
 Ohne	Without
 ohne Stichwörter oder Personen	without keywords or people
 Geändert	Edited
-zuletzt geändert, z. B. <2d	last edited, e.g. <2d
-aufgenommen in die Bibliothek, z. B. <1w	added to the library, e.g. <1w
 Felder	Fields
 Grundform (Kurzform) · Zweitnamen – Erklärung. Alle Namen werden verstanden; eingefügt und gespeichert wird die Grundform.	Base form (short form) · aliases – explanation. All names are recognized; the base form is inserted and saved.
 Wochenende	Weekend
@@ -4556,8 +4482,6 @@ Freie Wörter suchen in Dateiname, Ordner, Stichwörtern, Personen, KI-Beschreib
 Tag (11–17 Uhr)	Day (11 am–5 pm)
 Hoch	Portrait
 Quer	Landscape
-Loslassen: Fotos und Ordner kommen in die Liste	Drop to add photos and folders to the list
-Fotos oder Ordner hierher ziehen oder über die Knöpfe oben hinzufügen	Drag photos or folders here or add them with the buttons above
 ⇧-Ziehen	⇧-drag
 Aufziehrahmen von überall (auch auf einem Foto): Fotos zur Auswahl hinzufügen	Drag a selection rectangle from anywhere (even on a photo): adds photos to the selection
 Belichtungskorrektur	Exposure compensation
@@ -4627,7 +4551,6 @@ Look oder Film-Rezept für die importierten RAWs	Look or film recipe for importe
 auch für JPEG und HEIC	also for JPEG and HEIC
 Kein Etikett	No label
 Copyright	Copyright
-z. B. © 2026 Name	e.g. © 2026 Name
 Hinzugefügt wird	To be added
 nicht verfügbar	not available
 Keine neuen Looks	No new looks
@@ -4638,8 +4561,6 @@ Wird hinzugefügt …	Adding…
 Looks ansehen	View looks
 {a} hinzugefügt	{a} added
 Inhalt von „{a}“ · {b}	Contents of “{a}” · {b}
-Klicke auf einen Ordner, um seine Fotos zu sehen.	Click a folder to see its photos.
-Keine Ordner mit Fotos.	No folders with photos.
 schon in der Bibliothek	already in the library
 liegt in einem Ordner der Bibliothek	is in a library folder
 als neuer Stammordner:	as a new root folder:
@@ -4774,7 +4695,6 @@ Rauschminderung (Grafikkarte)	noise reduction (GPU)
 Rauschminderung (Prozessor)	noise reduction (CPU)
 Vorschau erzeugen	generating preview
 Ordner verschieben · {a} von {b}	Moving folder · {a} of {b}
-Doppelklick auf eine Zeile zeigt den Ordner.	Double-click a row to show the folder.
 seit {n} s	for {n} s
 Film berechnen	Computing film
 Bild entwickeln	Developing image
@@ -4893,7 +4813,6 @@ Bibliothek wiederherstellen	Restore Library
 Nicht wiederhergestellt, die Bibliothek ist unverändert: {e}	Not restored; the library is unchanged: {e}
 {n} Fotos aus {a} wiederhergestellt; die bisherige Bibliothek liegt als {b}	{n} photos restored from {a}; the previous library is saved as {b}
 {n} Fotos aus {a} wiederhergestellt	{n} photos restored from {a}
-Bibliothek neu aufgebaut – graineo setzt sie beim nächsten Start ein (die alte bleibt daneben erhalten). Jetzt neu starten.	Library rebuilt – graineo will switch to it on next launch (the old one is kept alongside). Restart now.
 Neuaufbau nicht verwendbar: {e}	Rebuild can’t be used: {e}
 interner Fehler beim Speichern	internal error while saving
 Nicht gespeichert: Schreiber beendet	Not saved: writer stopped
@@ -4913,7 +4832,6 @@ Ein anderes graineo-Fenster installiert gerade ein Update.	Another graineo windo
 graineo wurde unerwartet beendet	graineo quit unexpectedly
 Fehler melden	Report a Problem
 Beim letzten Mal ist graineo abgestürzt. Hilf mit, den Fehler zu finden: Beschreibe kurz, was du gerade gemacht hast, und sende den Bericht über GitHub.	graineo crashed last time. Help us find the cause: briefly describe what you were doing and send the report via GitHub.
-Beschreibe auf GitHub kurz, was passiert ist. Der Bericht unten wird dort eingefügt.	Briefly describe what happened on GitHub. The report below will be included.
 Ohne Pfade, Dateinamen, Personennamen und Stichwörter. graineo sendet nichts selbst – du siehst den Bericht vorher im Browser und sendest ihn mit deinem GitHub-Konto.	No paths, file names, people’s names or keywords. graineo never sends anything on its own – you review the report in your browser first and submit it with your GitHub account.
 Bericht wird erstellt …	Creating report…
 Protokollzeilen anhängen	Attach log lines
@@ -5024,10 +4942,8 @@ Tabellen werden umgestellt …	Converting tables…
 Prüfung …	Checking…
 Das dauert beim ersten Start etwa eine halbe Minute. Deine Fotos werden nicht verändert; eine Sicherung bleibt erhalten.	The first start takes about half a minute. Your photos are not changed; a backup is kept.
 Die Bibliothek konnte nicht umgestellt werden	The library could not be converted
-Es wurde nichts verändert, deine Fotos und die Bibliothek sind unversehrt. Eine Sicherung der Bibliothek liegt hier:	Nothing was changed; your photos and the library are intact. A backup of the library is here:
 Meldung: {e}	Message: {e}
 graineo beenden	Quit graineo
-Es wurde nichts verändert, deine Fotos und die Bibliothek sind unversehrt.	Nothing was changed; your photos and the library are intact.
 Relativ	Relative
 Gleichsetzen	Equal
 Einstellungen übertragen: {k} von {n}	Applying settings: {k} of {n}
@@ -5054,7 +4970,6 @@ gleichgesetzt (gleicher Wert)	as equal values (the same value)
 Auf {n} Fotos anwenden?	Apply to {n} photos?
 Geändert am aktiven Foto: {a}	Changed on the active photo: {a}
 Wird {how} auf {n} weitere Fotos übertragen.	Will be applied {how} to {n} more photos.
-Läuft im Hintergrund mit Fortschritt und lässt sich abbrechen; ⌘Z nimmt alles in einem Schritt zurück. Die Vorschauen folgen nach und nach.	Runs in the background with progress and can be cancelled; ⌘Z undoes everything in one step. Previews follow gradually.
 Alles	All
 Aufnahmedaten	Shooting data
 Keine Metadaten: nur Bild und Farbprofil	No metadata: image and colour profile only
@@ -5068,7 +4983,6 @@ Wähle zuerst, wohin die Fotos kommen.	First choose where the photos go.
 Neuer Ordner in der Bibliothek:	New folder in the library:
 {a} kopieren	Copy {a}
 {a} verschieben	Move {a}
-Karte oder Kamera	Card or Camera
 {a} verschoben und geprüft ({b}, {c})	{a} moved and verified ({b}, {c})
 Bewertungen als Begleitdatei (XMP) neben die Fotos schreiben	Write ratings next to the photos as sidecar files (XMP)
 Zur Bibliothek hinzufügen …	Add to Library…
@@ -5082,10 +4996,7 @@ Der Katalog wird nur gelesen.	The catalog is only read.
 Ordner nur ansehen	Just View a Folder
 Fotos durchblättern, ohne Import.	Browse photos without importing.
 Verändert nichts.	Changes nothing.
-Ordner und Fotos kannst du auch hierher ziehen.	You can also drag folders and photos here.
-Du nutzt Apple Fotos? Bibliothek verbinden …	Using Apple Photos? Connect its library…
 Öffnet Einstellungen › Bibliothek › Apple Fotos	Opens Settings › Library › Apple Photos
-graineo liest deinen Lightroom-Katalog nur. Lightroom und deine Fotos bleiben unverändert.	graineo only reads your Lightroom catalog. Lightroom and your photos stay unchanged.
 In „{a}“ ist keiner.	There is none in “{a}”.
 Sucht nach Katalogen …	Looking for catalogs…
 Lightroom ist geöffnet. Am besten vorher beenden, sonst fehlen die neuesten Änderungen.	Lightroom is open. Best quit it first, or the latest changes will be missing.
@@ -5103,7 +5014,6 @@ Bearbeitungen: abgebrochen am {d} · {n} übernommen	Edits: cancelled on {d} · 
 Bearbeitungen: {n} übernommen · {d}	Edits: {n} transferred · {d}
 Bearbeitungen: noch nicht übernommen	Edits: not transferred yet
 „Prüfen“ liest den Katalog und zeigt, was kommt. Geschrieben wird erst beim Importieren; die Bearbeitungen kommen gleich mit.	“Check” reads the catalog and shows what will come. Nothing is written until you import; the edits come along.
-leer: ganz oben	empty: at the top level
 Die Sammlungen aus Lightroom kommen in diesen Sammlungssatz	The collections from Lightroom go into this collection set
 {n} Bearbeitungen übernommen	{n} edits transferred
 Im Hintergrund fortsetzen	Continue in Background
@@ -5134,7 +5044,6 @@ Zum Bewerten zur Bibliothek hinzufügen oder den Schalter „Bewertungen als Beg
 Holt Fotos, Bewertungen, Stichwörter, Sammlungen, Gesichter und Bearbeitungen aus dem Lightroom-Katalog in die Bibliothek.	Imports photos, ratings, keywords, collections, faces and edits from the Lightroom catalog into the library.
 Der Katalog wird nur gelesen; Lightroom und die Fotos bleiben unverändert.\n• **Prüfen** – liest den Katalog und zeigt, was kommt; geschrieben wird noch nichts\n• **Importieren** – schreibt in die Bibliothek; die Bearbeitungen kommen im selben Lauf mit\n• **Erneut prüfen** – holt spätere Änderungen aus Lightroom nach; was du seither in graineo geändert hast, bleibt\n• **Sammlungssatz** – die Sammlungen des Katalogs kommen in diesen Satz; leer: ganz oben\n• **Smart-Sammlungen** – kommen nur mit ihrem Namen\n\n### Tipp\nLightroom vorher beenden, sonst fehlen die neuesten Änderungen.	The catalog is only read; Lightroom and the photos stay unchanged.\n• **Check** – reads the catalog and shows what will come; nothing is written yet\n• **Import** – writes to the library; the edits come along in the same run\n• **Check Again** – picks up later changes from Lightroom; anything you’ve changed in graineo since then is kept\n• **Collection set** – the catalog’s collections go into this set; empty: at the top level\n• **Smart collections** – only their names are imported\n\n### Tip\nQuit Lightroom first, or the latest changes will be missing.
 Willkommen bei	Welcome to
-Gefunden in deinem Lightroom-Ordner:	Found in your Lightroom folder:
 Noch nichts gewählt	Nothing chosen yet
 Gesichtserkennung vorbereiten	Prepare face recognition
 graineo lädt einmalig {a} MB für die Gesichtserkennung. Danach arbeitet sie ohne Internet.	graineo downloads {a} MB once for face recognition. After that it works without internet.
@@ -5223,7 +5132,6 @@ Alle Verläufe löschen	Delete all histories
 Jeder Schritt der Bearbeitung dieses Fotos, der neueste oben.	Every step of this photo's edit, the newest on top.
 • **Klick** auf einen Schritt springt dorthin; das Bild zeigt seinen Stand. Es entsteht kein neuer Schritt\n• **▶** markiert den Schritt, der gerade gilt\n• **Gedimmte Schritte** liegen nach dem Zeiger und bleiben anklickbar. Die nächste Änderung verwirft sie; ⌘Z gleich danach holt sie zurück\n• **Überfahren** zeigt den Stand eines Schritts im Bild, ohne zu springen\n• **Original** springt zum Ausgangszustand, so wie graineo das Foto zuerst entwickelt hat\n• **(3×)** – Änderungen am selben Regler kurz hintereinander, zusammengefasst\n\nDer Verlauf steht in der Bibliothek auf diesem Rechner (Einstellungen → Bibliothek: „Verlauf speichern“).	• **Click** a step to jump to it; the image shows its state. No new step is added\n• **▶** marks the step that currently applies\n• **Dimmed steps** come after the pointer and stay clickable. The next change discards them; ⌘Z right after brings them back\n• **Hovering** shows a step's state in the image without jumping\n• **Original** jumps to the initial state, as graineo first developed the photo\n• **(3×)** – changes to the same slider in quick succession, combined\n\nThe history is kept in the library on this computer (Settings → Library: “Keep history”).
 {n} Schritte	{n} steps
-Noch keine Änderungen	No changes yet
 gestern	yesterday
 Aufklappen (⌥-Klick: mit allen Unterbegriffen)	Expand (⌥-click: with all subterms)
 Zuklappen (⌥-Klick: mit allen Unterbegriffen)	Collapse (⌥-click: with all subterms)
@@ -5232,7 +5140,6 @@ Zuklappen (⌥-Klick: mit allen Unterbegriffen)	Collapse (⌥-click: with all su
 Stichwort „{a}“ zugewiesen	Keyword “{a}” assigned
 Stichwort „{a}“ entfernt	Keyword “{a}” removed
 {a} ({n} Begleitdatei(en) geschrieben)	{a} ({n} sidecar file(s) written)
-Vorher wird die Bibliothek gesichert.	The library is backed up first.
 „{a}“ in „{b}“ gelegt	“{a}” put into “{b}”
 „{a}“ auf die oberste Ebene gelegt	“{a}” moved to the top level
 {a} – dort gibt es schon eine mit diesem Namen	{a} – one with this name is already there
@@ -5297,7 +5204,6 @@ Ziel „{a}“: {n}	Target “{a}”: {n}
 {n} Stichwörter mit „{b}“ zusammengeführt	{n} keywords merged into “{b}”
 Mit allen Unterbegriffen löschen ({n} Unterbegriffe; {p} verlieren Stichwörter)	Delete with all subterms ({n} subterms; {p} lose keywords)
 Nur „{a}“ löschen; Unterbegriffe rücken eine Ebene hoch ({p} verlieren „{a}“)	Delete only “{a}”; subterms move up one level ({p} lose “{a}”)
-Die Fotos bleiben in der Bibliothek. ⌘Z holt alles zurück.	The photos stay in the library. ⌘Z brings everything back.
 Stichwörter ordnen … (Bibliothek)	Arrange keywords… (library)
 Stichwörter ordnen …	Arrange keywords…
 Neuer Unterbegriff …	New subterm…
@@ -5340,7 +5246,6 @@ Marken aus Lightroom übernehmen?	Take over marks from Lightroom?
 Lightroom-Katalog wird gelesen …	Reading the Lightroom catalog…
 Alle Stichwörter, die Lightroom nicht exportiert, sind hier schon markiert.	All keywords Lightroom does not export are already marked here.
 {n} Stichwörter würden als „nicht exportieren“ markiert (mit allem darunter).	{n} keywords would be marked “do not export” (with everything below).
-Der Katalog wird nur gelesen. ⌘Z holt alles zurück.	The catalog is only read. ⌘Z brings everything back.
 Markieren	Mark
 {n} Vorschläge anwenden?	Apply {n} suggestions?
 {a} Stichwörter werden untergeordnet, {b} zusammengeführt; {c} betroffen.	{a} keywords put below another, {b} merged; {c} affected.
@@ -5362,7 +5267,6 @@ Der Bericht ist eine Textdatei auf diesem Rechner, ohne Pfade, Datei-, Benutzer-
 Systemangaben	System information
 Foto {a} von {b} · {c} · Lauf {d} von {e} · {f}	Photo {a} of {b} · {c} · run {d} of {e} · {f}
 Bitte währenddessen nicht mit graineo arbeiten; andere Programme verfälschen die Zeiten.	Please don’t work with graineo meanwhile; other programs distort the times.
-Bericht gespeichert. Schick die Textdatei (und die JSON-Datei daneben) an die Entwickler, z. B. per E-Mail oder als Anhang eines GitHub-Issues.	Report saved. Send the text file (and the JSON file next to it) to the developers, e.g. by e-mail or attached to a GitHub issue.
 Im Explorer zeigen	Show in Explorer
 Pfad kopieren	Copy Path
 Dateien wählen …	Choose Files…
@@ -5370,7 +5274,6 @@ Fotos werden gesucht …	Looking for photos…
 Keine Fotos gefunden (X3F, RAF, CR2/CR3, ARW, NEF, DNG …, JPEG, HEIC).	No photos found (X3F, RAF, CR2/CR3, ARW, NEF, DNG …, JPEG, HEIC).
 Je Kamerafamilie ein Foto aus {a} gefundenen.	One photo per camera family, out of {a} found.
 {a} weitere Dateien nicht berücksichtigt (höchstens 10).	{a} more files left out (at most 10).
-Wähle einen Ordner oder bis zu 10 Fotos: am besten je eines von jeder Kamera, die du nutzt (Merrill, Quattro, ältere Foveon, Fuji X-Trans, andere RAWs, JPEG/HEIC).	Choose a folder or up to 10 photos: ideally one from each camera you use (Merrill, Quattro, older Foveon, Fuji X-Trans, other RAWs, JPEG/HEIC).
 Messung abgebrochen, kein Bericht geschrieben.	Measurement stopped, no report written.
 Ordner mit Fotos für den Leistungsbericht	Folder with photos for the performance report
 Fotos für den Leistungsbericht (bis zu 10)	Photos for the performance report (up to 10)
@@ -5670,7 +5573,6 @@ Kein besserer Look gefunden: an den Kontrollfotos war keine Stufe deutlich besse
 Kontrolle ({a})	Check ({a})
 Training ({a})	Training ({a})
 Neu	New
-Gemessen an denselben Kontrollfotos wie der bisherige Look.	Measured on the same check photos as the previous look.
 ausgeschaltet (Look-Fach)	switched off (look panel)
 Mitgeliefert	Bundled
 Eingebaut	Built-in
@@ -5718,7 +5620,6 @@ graineo-Look	graineo look
 Look importieren	Import look
 Geladen als Look von {a}	Loaded as the look of {a}
 Nicht geladen: {a}	Not loaded: {a}
-Hier erscheint der Vergleich eines Fotos: neutral, aktuell, neu gelernt und Kamera-JPEG.	The comparison of a photo appears here: neutral, current, newly learned and camera JPEG.
 Entwicklung ohne kameraeigene Farbkorrektur: die Grundlage, auf der gelernt wird	Development without camera-specific colour correction: the basis learning works on
 Standardentwicklung, wie sie jetzt ist (mit eingeschaltetem gelernten Look)	Standard development as it is now (with a switched-on learned look)
 Grundlage mit dem neu gelernten Look (oder dem gelernten Look in Gebrauch)	Basis with the newly learned look (or the learned look in use)
@@ -5734,7 +5635,6 @@ eingebettete Vorschau	embedded preview
 {a} · wird entwickelt …	{a} · developing…
 Foto wird entwickelt …	Developing photo…
 Kein Foto zum Vergleichen	No photo to compare
-Noch kein neuer Look: erst lernen	No new look yet: learn first
 Kontrollfoto: nicht zum Lernen benutzt, daran wird gemessen	Check photo: not used for learning, measured on
 Trainingsfoto: daraus wird gelernt	Training photo: learned from
 Foto, das zum Lernen dienen würde (Training oder Kontrolle entscheidet sich beim Lernen)	Photo that learning would use (training or check is decided when learning)
@@ -5826,7 +5726,6 @@ Ausfüllen	Fill
 Drehen und einpassen	Rotate to fit
 Druckdialog im Testlauf übersprungen	Print dialog skipped in test run
 Drucken	Print
-Drucker …	Printer…
 Drucker: {a}	Printer: {a}
 ENTWURF	DRAFT
 Ein Foto pro Seite wiederholen	Repeat one photo per page
@@ -5844,7 +5743,7 @@ Mit aktuellen Einstellungen aktualisieren	Update with Current Settings
 Nicht gedruckt: {e}	Not printed: {e}
 PDF für den Druck geschrieben: {a}	Print PDF written: {a}
 PDF	PDF
-Rand der Dunkelkammer mitdrucken	Print the darkroom border
+Rand des Filmlabors mitdrucken	Print the Film Lab border
 Rechnet Seite {a} von {n} …	Rendering page {a} of {n}…
 Rechnet …	Rendering…
 Reihen × Spalten	Rows × columns
@@ -5868,7 +5767,8 @@ ohne Schärfung	no sharpening
 {name}: nicht mehr in der Liste	{name}: no longer in the list
 {n} Seiten gespeichert: {a} …	{n} pages saved: {a} …
 {s}, vom Drucker verwaltet	{s}, managed by printer
-{w} × {h} px je Seite · {mb} MB	{w} × {h} px per page · {mb} MB
+{w} × {h} px · {mb} MB	{w} × {h} px · {mb} MB
+Seitengröße	Page size
 Zelle ganz füllen, Überstand abschneiden; im Bild ziehen verschiebt den Ausschnitt	Fill the whole cell and crop the overhang; drag in the photo to move the crop
 Foto um 90° drehen, wenn es dann größer wird	Rotate the photo by 90° when it gets larger that way
 Jede Zelle einer Seite zeigt dasselbe Foto	Every cell of a page shows the same photo
@@ -5877,7 +5777,7 @@ Ränder, Zellen und Maße in der Vorschau (werden nicht gedruckt)	Margins, cells
 Unten in der Mitte	Bottom center
 Datum, Vorlage, Farbraum, Auflösung und Schärfung klein unten links	Date, template, color space, resolution and sharpening, small at the bottom left
 Kurze Linien im Rand an den Bildkanten	Short lines in the margin at the photo edges
-Papier- und Filmrand der Dunkelkammer gehören zum Bild; sonst macht das Seitenlayout den Rand	The darkroom's paper and film border belong to the photo; otherwise the page layout makes the border
+Papier- und Filmrand des Filmlabors gehören zum Bild; sonst macht das Seitenlayout den Rand	The Film Lab's paper and film border belong to the photo; otherwise the page layout makes the border
 Schnell: Bibliotheksvorschau statt voller Entwicklung, 150 ppi, ohne Schärfung, 8 Bit	Quick: library preview instead of full development, 150 ppi, no sharpening, 8 bit
 Seiten in voller Qualität rechnen und an den Druckdialog geben	Render the pages in full quality and hand them to the print dialog
 Nächste Seite	Next page
@@ -6114,7 +6014,6 @@ Griffe im Bild ziehen · Esc beendet	Drag the handles in the photo · Esc ends
 Teil anklicken, um im Bild zu zeichnen	Click a part to draw in the photo
 gewählte Maske löschen (im Werkzeug „Masken“, statt des Fotos)	delete the selected mask (in the Masks tool, instead of the photo)
 Werkzeug der Maske beenden (Pinsel, Griffe, Klick-Auswahl)	end the mask tool (brush, handles, click selection)
-Wähle Fotos im Filmstreifen	Choose photos in the filmstrip
 Keine Fotos in der Ansicht	No photos in the view
 Keine Fotos ausgewählt: „Alle“ zeigt alle Fotos der Ansicht	No photos selected: “All” shows all photos of the view
 {a} (lässt sich nicht drucken)	{a} (cannot be printed)
@@ -6123,7 +6022,6 @@ Haupt-Foto aus der Auswahl nehmen (nichts wird gelöscht)	remove the main photo 
 Nur die ausgewählten Fotos zeigen	Show only the selected photos
 Alle Fotos der Ansicht zeigen	Show all photos of the view
 Kante (%)	Edge (%)
-Noch keine Probe: Farbe im Bild anklicken	No sample yet: click a colour in the photo
 Probe entfernen	Remove sample
 Toleranz	Tolerance
 Weichheit	Softness
@@ -6302,7 +6200,7 @@ Bearbeitung aus neuerer Version – geschützt	edit from a newer version – pro
 Bearbeitung aus einer neueren Version	Edit from a newer version
 Diese Bearbeitung stammt aus einer neueren Version von graineo und wird nicht überschrieben. Diese Version kann sie nicht lesen und zeigt die Startwerte; Änderungen an diesem Foto werden nicht gespeichert, Sterne und Markierungen schon. Mit der neueren Version lässt sich die Bearbeitung wieder öffnen.	This edit comes from a newer version of graineo and will not be overwritten. This version cannot read it and shows the initial values; changes to this photo are not saved, ratings and flags are. The newer version opens the edit again.
 Der Ordner ist nur geöffnet, nicht in der Bibliothek. Die Fotos selbst verändert graineo nie.	This folder is only open, it is not in the library. graineo never changes the photos themselves.
-### Was gespeichert wird\n• **Entwickeln** – jede Änderung an den Reglern (auch virtuelle Kopien) wird als Begleitdatei NAME.xmp neben dem Foto gespeichert\n• **Bewerten und Metadaten** (Sterne, Markierung, Etikett, Stichwörter, Titel, Beschreibung, Urheber, Ort …) – ebenfalls immer in die Begleitdatei NAME.xmp, auch mit „Metadaten einfügen“\n\n### Was hier geht\n• Ansehen, Entwickeln, Exportieren\n• Filtern nach Sternen, Markierung und Etikett (Werte aus vorhandenen XMP)\n• Suchen nach Dateinamen\n\n### Erst nach dem Hinzufügen\nSpaltenfilter (Kamera, Objektiv, Datum …), Suche nach Inhalt, Stichwörtern und Orten, Sammlungen, Personen, Duplikate und Serien. Beim Hinzufügen übernimmt die Bibliothek Bewertungen und Entwicklungen aus den XMP.\n\n### Ordnerbaum\nLinks im Block „Offener Ordner“ zeigt ein Klick auf einen Ordner seine Fotos. Im Menü ⋯ am Ordner: „Unterordner einbeziehen“ (aus: nur die Fotos direkt darin) und **Ordner neu einlesen**; neu eingelesen wird leise auch, wenn du zu graineo zurückkehrst.\n\n### Verlassen\n**✕** am Ordner oder per Rechtsklick auf den Ordner. Solange er offen ist, ist die Bibliothek links gesperrt. **Zur Bibliothek hinzufügen …** öffnet den Import mit diesem Ordner.\n\n### Nur einige Fotos aufnehmen\nFotos auswählen (⌘- oder ⇧-Klick), dann **Auswahl zur Bibliothek hinzufügen …** im Kontextmenü oder unten im Block: nur diese Fotos kommen in die Bibliothek, der Rest des Ordners bleibt draußen, auch bei späteren Abgleichen und für neue Dateien darin. Weitere Fotos fügst du später genauso hinzu. Aufgenommene Fotos bleiben hier an ihrem Platz, tragen die Marke der Bibliothek und haben Bewertungen und Entwicklung aus der Bibliothek; **Nicht in der Bibliothek** zeigt nur den Rest.	### What is saved\n• **Develop** – every slider change (virtual copies too) is saved as a sidecar NAME.xmp next to the photo\n• **Rating and metadata** (stars, flag, label, keywords, title, description, creator, location …) – also always into the sidecar NAME.xmp, including “Paste metadata”\n\n### What works here\n• Viewing, developing, exporting\n• Filtering by stars, flag and label (values from existing XMP)\n• Searching by file name\n\n### Only after adding\nColumn filters (camera, lens, date …), search by content, keywords and places, collections, people, duplicates and series. When adding, the library takes over ratings and develop settings from the XMP.\n\n### Folder tree\nOn the left in the block “Open folder”, a click on a folder shows its photos. In the menu ⋯ on the folder: “Include subfolders” (off: only the photos directly in it) and **Reload folder**; it is also reloaded quietly when you return to graineo.\n\n### Leaving\n**✕** on the folder or right-click the folder. While it is open, the library on the left is locked. **Add to Library…** opens the import with this folder.\n\n### Taking in only some photos\nSelect photos (⌘- or ⇧-click), then **Add Selection to Library…** in the context menu or at the bottom of the block: only these photos join the library, the rest of the folder stays out, also in later syncs and for new files in it. Add more photos later the same way. Photos taken in stay here at their place, carry the library mark and have their ratings and development from the library; **Not in Library** shows only the rest.
+### Was gespeichert wird\n• **Entwickeln** – jede Änderung an den Reglern (auch virtuelle Kopien) wird als Begleitdatei NAME.xmp neben dem Foto gespeichert\n• **Bewerten und Metadaten** (Sterne, Markierung, Etikett, Stichwörter, Titel, Beschreibung, Urheber, Ort …) – ebenfalls immer in die Begleitdatei NAME.xmp, auch mit „Metadaten einfügen“\n\n### Was hier geht\n• Ansehen, Entwickeln, Exportieren\n• Filtern nach Sternen, Markierung und Etikett (Werte aus vorhandenen XMP)\n• Suchen nach Dateinamen\n\n### Erst nach dem Hinzufügen\nSpaltenfilter (Kamera, Objektiv, Datum …), Suche nach Inhalt, Stichwörtern und Orten, Sammlungen, Personen, Duplikate und Serien. Beim Hinzufügen übernimmt die Bibliothek Bewertungen und Entwicklungen aus den XMP.\n\n### Ordnerbaum\nLinks im Block „Ordner ansehen“ zeigt ein Klick auf einen Ordner seine Fotos. Im Menü ⋯ am Ordner: „Unterordner einbeziehen“ (aus: nur die Fotos direkt darin) und **Ordner neu einlesen**; neu eingelesen wird leise auch, wenn du zu graineo zurückkehrst.\n\n### Verlassen\n**✕** am Ordner oder per Rechtsklick auf den Ordner. Solange er offen ist, ist die Bibliothek links gesperrt. **Zur Bibliothek hinzufügen …** öffnet den Import mit diesem Ordner.\n\n### Nur einige Fotos aufnehmen\nFotos auswählen (⌘- oder ⇧-Klick), dann **Auswahl zur Bibliothek hinzufügen …** im Kontextmenü oder unten im Block: nur diese Fotos kommen in die Bibliothek, der Rest des Ordners bleibt draußen, auch bei späteren Abgleichen und für neue Dateien darin. Weitere Fotos fügst du später genauso hinzu. Aufgenommene Fotos bleiben hier an ihrem Platz, tragen die Marke der Bibliothek und haben Bewertungen und Entwicklung aus der Bibliothek; **Nicht in der Bibliothek** zeigt nur den Rest.	### What is saved\n• **Develop** – every slider change (virtual copies too) is saved as a sidecar NAME.xmp next to the photo\n• **Rating and metadata** (stars, flag, label, keywords, title, description, creator, location …) – also always into the sidecar NAME.xmp, including “Paste metadata”\n\n### What works here\n• Viewing, developing, exporting\n• Filtering by stars, flag and label (values from existing XMP)\n• Searching by file name\n\n### Only after adding\nColumn filters (camera, lens, date …), search by content, keywords and places, collections, people, duplicates and series. When adding, the library takes over ratings and develop settings from the XMP.\n\n### Folder tree\nOn the left in the block “View folder”, a click on a folder shows its photos. In the menu ⋯ on the folder: “Include subfolders” (off: only the photos directly in it) and **Reload folder**; it is also reloaded quietly when you return to graineo.\n\n### Leaving\n**✕** on the folder or right-click the folder. While it is open, the library on the left is locked. **Add to Library…** opens the import with this folder.\n\n### Taking in only some photos\nSelect photos (⌘- or ⇧-click), then **Add Selection to Library…** in the context menu or at the bottom of the block: only these photos join the library, the rest of the folder stays out, also in later syncs and for new files in it. Add more photos later the same way. Photos taken in stay here at their place, carry the library mark and have their ratings and development from the library; **Not in Library** shows only the rest.
 Ordner nicht mehr ansehen – zurück zu „Alle Fotos“	Stop viewing the folder – back to “All Photos”
 Öffnet den Import mit diesem Ordner	Opens the import with this folder
 Bewertungen als XMP	Ratings as XMP
@@ -6438,9 +6336,7 @@ nicht möglich: graineos Dekodierung ergibt für diese Datei kein brauchbares Bi
 Ordner wählen und exportieren …	Choose folder and export …
 Vorhandene Dateien überschreiben?	Overwrite existing files?
 Dateien gleichen Namens im Zielordner werden durch den Export ersetzt ({n} Fotos). Die alten kommen in den Papierkorb.	Files with the same name in the target folder are replaced by the export ({n} photos). The old ones go to the Trash.
-Das Original eines Fotos wird nie ersetzt.	A photo's original is never replaced.
 Überschreiben	Overwrite
-Jahr/Tag der Aufnahme, z. B. 2026/2026-07-14	Year/day of capture, e.g. 2026/2026-07-14
 Name des Ordners, in dem das Original liegt	Name of the folder the original is in
 Zurück zum Originalnamen	Back to the original name
 Originalname	Original name
@@ -6754,7 +6650,6 @@ Aus diesen Aufnahmen gibt es schon ein HDR: {a}.	There is already an HDR of thes
 Trotzdem neues HDR	New HDR anyway
 „{a}“ gehört nicht zur Auswahl. Zusammengefügt werden die {n} ausgewählten Fotos:	“{a}” is not part of the selection. The {n} selected photos will be merged:
 HDR nicht möglich	HDR not possible
-SFD-Aufnahme: graineo fügt ihre Belichtungen beim Entwickeln zusammen	SFD shot: graineo merges its exposures when developing it
 Diese Ansicht zeigt jedes Foto einzeln	This view shows every photo on its own
 Nur dieses Foto davon ist in der Ansicht sichtbar	Only this photo of it is visible in the view
 Die verglichenen Serien bleiben aufgeklappt, solange der Vergleich offen ist	The compared series stay expanded while the comparison is open
@@ -6853,7 +6748,6 @@ HDR-Rezept nicht lesbar – es wird nicht überschrieben	HDR recipe can’t be r
 HDR-Zwischenspeicher	HDR intermediates
 HDR-Fotos bleiben; ihr Bild wird beim Öffnen aus den Quellen neu berechnet	HDR photos stay; their image is computed again from the sources when opened
 Nicht aktuell – die Berechnung wurde abgebrochen	Out of date – the computation was cancelled
-Die Aufnahmen werden neu berechnet – ändern geht gleich wieder	The frames are being recomputed – changes are possible again in a moment
 {a}: andere Kamera oder Sensorgröße	{a}: different camera or sensor size
 {n} Aufnahmen: mindestens {m} nötig	{n} frames: at least {m} needed
 {n} Aufnahmen: höchstens {m} möglich	{n} frames: at most {m} possible
@@ -6988,9 +6882,9 @@ Nach dem Verkleinern auf die Ausgabegröße geschärft, Radius in Ausgabepixeln	
 Für Drucke auf mattem Papier: etwas größerer Radius, kräftiger	For prints on matte paper: slightly larger radius, stronger
 Für Drucke auf glänzendem Papier: feiner Radius	For prints on glossy paper: fine radius
 Hoch (Schärfe)	High
-Foto vergrößern (in der Dunkelkammer: Körnungs-Lupe)	Zoom in on the photo (in the darkroom: grain loupe)
+Foto vergrößern (im Filmlabor: Körnungs-Lupe)	Zoom in on the photo (in the Film Lab: grain loupe)
 Foto vergrößern (US-Tastatur)	Zoom in on the photo (US keyboard)
-Foto verkleinern (in der Dunkelkammer: Körnungs-Lupe)	Zoom out of the photo (in the darkroom: grain loupe)
+Foto verkleinern (im Filmlabor: Körnungs-Lupe)	Zoom out of the photo (in the Film Lab: grain loupe)
 Foto einpassen	Fit photo
 Oberfläche vergrößern (deutsche Tastatur)	Enlarge interface (German keyboard)
 Oberfläche verkleinern (deutsche Tastatur)	Reduce interface (German keyboard)
@@ -7025,7 +6919,6 @@ Diese Gruppen gelten beim ersten Öffnen neuer, noch unbearbeiteter Fotos dieser
 Festlegen	Set
 Eigene Standardwerte · {n} Kameras	Own defaults · {n} cameras
 Noch keine Kamera eingetragen. In Bearbeiten über „⋮“ → „Als Kamera-Standard festlegen …“ die Werte des geöffneten Fotos als Standard seiner Kamera übernehmen.	No camera yet. In Edit, use “⋮” → “Set as camera default …” to make the open photo's values the default for its camera.
-Gilt für neu geöffnete Fotos dieser Kamera und übersteuert für die enthaltenen Werte die Voreinstellungen unter „Entwickeln“. Bereits bearbeitete Fotos, Lightroom-Übernahmen und zusammengefügte Fotos bleiben, wie sie sind. JPEG, HEIC und TIFF (auch vom Handy) bekommen einen eigenen Standard je Kamera, getrennt von ihren RAWs.	Applies to newly opened photos from this camera and, for the values it contains, overrides the preferences under “Develop”. Photos already edited, Lightroom handovers and merged photos stay as they are. JPEG, HEIC and TIFF (also from phones) get a default of their own per camera, separate from its RAWs.
 Kamera unbekannt	Camera unknown
 {c} (JPEG/HEIC)	{c} (JPEG/HEIC)
 Kamera-Standard für {c}:	Camera default for {c}:
@@ -7050,7 +6943,6 @@ meist fotoabhängig	usually photo-specific
 Übernimmt die angehakten Einstellungen dieses Fotos als Startwerte für neue, unbearbeitete Fotos der {c}.	Uses the checked settings of this photo as start values for new, unedited photos from the {c}.
 Für die {c} gibt es schon einen Standard. Angehakte Gruppen werden ersetzt, nicht angehakte bleiben wie bisher.	There already is a default for the {c}. Checked groups are replaced, unchecked ones stay as before.
 Die angehakten Gruppen gelten als Startwerte für neue Fotos der {c}.	The checked groups are the start values for new photos from the {c}.
-Werte ändern: ein Foto der Kamera öffnen, Regler stellen, erneut festlegen.	To change values: open a photo from this camera, set the sliders, set the default again.
 Unverändert	Unchanged
 Startwert	Start value
 Kamera noch nicht unterstützt	Camera not supported yet
@@ -7076,7 +6968,6 @@ Nichts gefunden für „{q}“	Nothing found for “{q}”
 Der Programmordner von graineo ist für dich nicht beschreibbar ({p}). Lade das neue Paket von der Release-Seite und installiere es wie bisher.	The graineo program folder is not writable for you ({p}). Download the new package from the release page and install it as before.
 Diese graineo-Fassung stammt nicht aus dem Linux-Paket (install.sh oder entpackter Ordner). Lade die neue Version von der Release-Seite.	This copy of graineo does not come from the Linux package (install.sh or unpacked folder). Download the new version from the release page.
 das Paket passt nicht zu diesem Prozessor, es wurde verworfen	the package does not match this processor and was discarded
-Grafikkarte wiederholt ausgefallen – graineo rechnet bis zum Neustart auf dem Prozessor (langsamer)	Graphics card failed repeatedly – graineo computes on the processor until restart (slower)
 Farbe oder Schwarzweiß.	Color or black & white.
 **Schwarzweiß** entwickelt das Foto in Graustufen. Bei Sigma-Fotos mischt graineo dafür die Sensorschichten direkt (Abschnitt „S/W-Mischung“). Zurück auf **Farbe** stellt das farbige Bild wieder her.	**Black & white** develops the photo in grayscale. For Sigma photos graineo mixes the sensor layers directly (section “B&W Mix (Sensor Layers)”). Switching back to **Color** restores the color image.
 Welches Licht im Foto als neutral gilt.	Which light counts as neutral in the photo.
@@ -7193,7 +7084,6 @@ Schatten-Tönung	Shadow tint
 Neben dem Original	Next to the original
 Alle Fotos in einen gewählten Ordner	All photos into one chosen folder
 Jedes Foto in den Ordner seines Originals (mit Unterordner aus „Erweitert“)	Each photo into its original's folder (with the subfolder from “Advanced”)
-Eigener Name mit Platzhaltern, z. B. Export/{date:YYYY}	Custom name with placeholders, e.g. Export/{date:YYYY}
 Platzhalter wie im Dateinamen: {date}, {date:YYYY}, {camera}, {title}, {n}; / trennt Ordner	Placeholders as in the file name: {date}, {date:YYYY}, {camera}, {title}, {n}; / separates folders
 Unterordner „{a}“	Subfolder “{a}”
 Ordner der Vorlage {why}: {a} – Ziel bleibt {b}	Template folder {why}: {a} – target stays {b}
@@ -7201,7 +7091,6 @@ ist kein erlaubtes Ziel	is not an allowed target
 nicht erreichbar	not reachable
 Name, Ziel, Format und Größe als Vorlage sichern	Save name, target, format and size as a template
 Horizont begradigen (A · in Entwickeln auch mit rechter Maustaste ziehen)	Level the horizon (A · in Develop also by right-dragging)
-Gewählte Ordner, alle Dateitypen	Chosen folders, all file types
 • **Glättung** – wie groß die Flächen der Maske sind (Prozent der langen Bildkante). Mehr: ruhiger, Details behalten ihren Kontrast; weniger: wirkt eher wie eine Kurve.\n• **Kanten** – wie eng die Maske Kanten folgt. Höher: weniger Lichthöfe an Kanten, aber feine Strukturen trennen sich stärker.\n\n• **Belichtung** – verschiebt die Maske gegenüber den Zonen: Plus ordnet das Foto helleren Zonen zu.\n• **Kontrast** – spreizt die Maske um −4 EV: über 1 verteilt ein flaches Foto auf mehr Zonen, unter 1 fasst einen großen Umfang zusammen.\n• **Anpassen** – setzt Belichtung und Kontrast so, dass 5 % bis 95 % der Maskenhelligkeit auf −7,5 bis −0,5 EV liegen.\n\nDie Maske wird je Einstellung einmal für das ganze Bild berechnet.	• **Smoothing** – how large the mask areas are (percent of the long image edge). More: smoother, details keep their contrast; less: behaves more like a curve.\n• **Edges** – how closely the mask follows edges. Higher: fewer halos at edges, but fine textures get separated more.\n\n• **Exposure** – shifts the mask against the zones: plus moves the photo into brighter zones.\n• **Contrast** – spreads the mask around −4 EV: above 1 a flat photo covers more zones, below 1 a wide range is compressed.\n• **Fit** – sets exposure and contrast so that 5 % to 95 % of the mask brightness lie at −7.5 to −0.5 EV.\n\nThe mask is computed once per setting for the whole image.
 • **Ausgleich nach rechts** – hellt Schatten und Mitteltöne auf. Lichter ab einer Blende unter Weiß bleiben garantiert unverändert, nichts wird neu ausgefressen.\n• **Ausgleich nach links** – dunkelt Lichter und Mitteltöne ab. Die tiefen Schatten bleiben garantiert unverändert.\n\nEine Maske, die Flächen glättet und an Kanten stehen bleibt, sorgt dafür, dass ganze Flächen (ein Gesicht im Gegenlicht) gemeinsam heller werden – ohne Lichthöfe an den Kanten.\n### Grafik\nNeun Zonen von −8 EV (fast Schwarz, links) bis 0 EV (Weiß, rechts), dahinter das Histogramm des Fotos in derselben Zonenhelligkeit. Die goldene Linie zeigt, was insgesamt wirkt: die Grundform des Ausgleichs (gestrichelt) plus die Zonen. Die Grafik ändert nur die Zonen; Nachbarn bleiben stehen, dazwischen verläuft die Linie so weich, wie gerechnet wird. Gesetzte Zonen können den Schutz des Ausgleichs aufheben. Fährt der Zeiger über das Foto, ist die Zone des Pixels darunter hell hinterlegt; eine Linie steht an seiner genauen Zonenhelligkeit, mit dem Wert in EV.\n### Bedienung\nErst ein Klick wählt einen Punkt (gold); das Mausrad scrollt immer nur die Leiste · Ziehen: Zone heller/dunkler, mit ⌥ fein, rastet bei 0; die Nachbarn gehen zur Hälfte mit, ⌘ nur dieser Punkt · ↑/↓ ±0,05, mit ⇧ ±0,25, mit ⌥ ±0,01 · ←/→ Nachbarzone · Doppelklick auf den Punkt: 0 · Doppelklick auf die Werte darunter: eintippen · Esc oder Klick außerhalb: Auswahl beenden\n### Am Bild\n**Tonwerte am Bild einstellen** (Knopf neben „Maske“, T) ändert die Zonen direkt am Foto · Mausrad mit Rasten: Zone unter dem Zeiger heller/dunkler, mit ⇧ fein · Klicken und senkrecht Ziehen: ebenso, die Zone gilt vom Drücken an, mit ⇧ oder ⌥ fein · zwei Finger auf dem Trackpad: Bild verschieben und zoomen wie immer · ein Zug oder ein Rad-Schwung ist ein Schritt für ⌘Z · Esc, T oder der Knopf beenden. Ist die Grafik nicht ganz zu sehen, zeigt ein kleiner Equalizer unten links im Foto die Zonen.\n### Maske\n**Glättung** und **Kanten** stellen die Maske ein, **Maske** zeigt sie im Foto als Graustufen. **Belichtung** und **Kontrast** der Maske verteilen die Helligkeiten des Fotos auf die neun Zonen; **Anpassen** setzt beide so, dass der Helligkeitsumfang des Fotos die Zonen −8 … 0 EV ausfüllt.	• **Balance to the right** – brightens shadows and midtones. Highlights from one stop below white stay guaranteed unchanged, nothing new is blown out.\n• **Balance to the left** – darkens highlights and midtones. The deep shadows stay guaranteed unchanged.\n\nA mask that smooths surfaces and stops at edges makes whole surfaces (a face against the light) brighten together – without halos at the edges.\n### Graph\nNine zones from −8 EV (nearly black, left) to 0 EV (white, right), behind them the histogram of the photo in the same zone brightness. The gold line shows what acts in total: the base shape of Balance (dashed) plus the zones. The graph changes only the zones; neighbours stay put, and between them the line runs as smoothly as it is calculated. Zones you set can override the protection of Balance. When the pointer is over the photo, the zone of the pixel below it is lit; a line marks its exact zone brightness, with the value in EV.\n### Controls\nOnly a click selects a point (gold); the mouse wheel always just scrolls the panel · Drag: zone brighter/darker, with ⌥ fine, catches at 0; the neighbours follow by half, ⌘ only this point · ↑/↓ ±0.05, with ⇧ ±0.25, with ⌥ ±0.01 · ←/→ neighbouring zone · Double-click the point: 0 · Double-click the values below: type it · Esc or click outside: end the selection\n### On the photo\n**Adjust tones on the photo** (button next to “Mask”, T) changes the zones right on the photo · Notched mouse wheel: brighten/darken the zone under the pointer, finer with ⇧ · Click and drag vertically: the same, the zone is fixed when you press, finer with ⇧ or ⌥ · Two fingers on a trackpad: pan and zoom as usual · One drag or one wheel swing is one ⌘Z step · Esc, T or the button end it. When the graph is not fully visible, a small equalizer at the lower left of the photo shows the zones.\n### Mask\n**Smoothing** and **Edges** set the mask, **Mask** shows it in the photo in shades of grey. Mask **Exposure** and **Contrast** spread the photo's brightnesses over the nine zones; **Fit** sets both so that the photo's brightness range fills the zones −8 … 0 EV.
 Gradationskurve: Auto (Helligkeit)	Tone curve: Auto (brightness)
@@ -7281,7 +7170,6 @@ Tonwerte am Bild einstellen ein/aus (Tonwert-Equalizer: Mausrad oder Ziehen änd
 Leiste einklappen	Collapse panel
 Filmstreifen einklappen	Collapse filmstrip
 Offener Ordner · {a}	Open folder · {a}
-Offener Ordner	Open folder
 Zoomstufen	Zoom levels
 Nur bei Fotos mit HDR	Only for photos with HDR
 Filterzeile der Bibliothek auf-/zuklappen	Show/hide the library’s filter row
@@ -7488,15 +7376,12 @@ Behandlung: Farbe	Treatment: Color
 Behandlung: Schwarzweiß	Treatment: Black & White
 Himmel schützen	Protect sky
 Dichten Dunst und Himmel schonen	Spares dense haze and sky
-DRUCKEN	PRINT
-Drucken: Fotos auf Papier oder in ein PDF bringen	Print: put photos on paper or into a PDF
 Drucken (Modul Drucken)	Print (Print module)
 Als PDF sichern	Save as PDF
 Seiten in voller Qualität als PDF-Datei sichern	Save the pages in full quality as a PDF file
 Als JPEG sichern …	Save as JPEG…
 Als TIFF sichern …	Save as TIFF…
 Seiten	Pages
-Noch keine Seite	No page yet
 Seite {a} zeigen	Show page {a}
 Blatt	Sheet
 Bildunterschrift	Caption
@@ -7532,7 +7417,7 @@ Kontaktbogen A3+ 6 × 8	Contact sheet A3+ 6 × 8
 Kontaktbogen der ausgewählten Fotos mit diesem Film und Papier im Modul Drucken	Contact sheet of the selected photos with this film and paper in the Print module
 Alle Papiere und Gradationen nebeneinander	All papers and grades side by side
 Papiervergleich wird berechnet	Computing paper comparison
-Papiervergleich der Dunkelkammer ein/aus (Esc schließt zuerst)	Darkroom paper comparison on/off (Esc closes first)
+Papiervergleich des Filmlabors ein/aus (Esc schließt zuerst)	Film Lab paper comparison on/off (Esc closes first)
 Ein Foto auf allen Papieren und Gradationen.	One photo on all papers and grades.
 ## Papiervergleich\nJedes Feld zeigt dein Foto mit einem Papier (Zeile) und einem Grad (Spalte). Ein Klick übernimmt beides; der Bogen bleibt offen. Bei Diafilm zeigt die Reihe die Empfindlichkeiten (EI).\n\n### Tasten\nK öffnet den Papiervergleich, K oder Esc schließt ihn.\n\n## Kontaktbogen\n„Kontaktbogen …“ öffnet das Modul Drucken mit der Vorlage Kontaktbogen: die ausgewählten Fotos mit Film und Papier des aktiven Fotos.	## Paper comparison\nEach cell shows your photo with one paper (row) and one grade (column). A click applies both; the sheet stays open. With slide film the row shows the speeds (EI).\n\n### Keys\nK opens the paper comparison, K or Esc closes it.\n\n## Contact sheet\n“Contact sheet…” opens the Print module with the Contact sheet template: the selected photos with the film and paper of the active photo.
 Vorschau · wird verfeinert …	Preview · refining …
@@ -7911,7 +7796,6 @@ aus graineo · {a}	from graineo · {a}
 graineo lädt einmalig {s} für „{t}“. Danach arbeitet es ohne Internet.	graineo downloads {s} once for “{t}”. After that it works without the internet.
 graineo lädt einmalig die Module {m} ({s}) für „{t}“. Danach arbeiten sie ohne Internet.	graineo downloads the modules {m} ({s}) once for “{t}”. After that they work without the internet.
 „{t}“ konnte nicht berechnet werden	“{t}” could not be computed
-„Erneut versuchen“ startet die Berechnung noch einmal; die Maske bleibt dabei erhalten.	“Try again” starts the computation once more; the mask is kept.
 Serien gesucht · {n} ungesichtet	Series search done · {n} to review
 Serien gesucht · keine ungesichtet	Series search done · none to review
 Alle ungesichteten übernehmen …	Accept all unreviewed …
@@ -8098,7 +7982,6 @@ lernt …	learning …
 gelernt aus {a} Fotos · {b} · {c}	learned from {a} photos · {b} · {c}
 Treffsicherheit (AUC, nach Ordnern geprüft): {a}. Sortierhilfe: bringt Kandidaten nach oben, innerhalb einer Serie oft unsicher.	Accuracy (AUC, checked by folder): {a}. A sorting aid: brings candidates to the top, often unsure within a series.
 noch nicht gelernt · {a} von {b} guten Fotos	not learned yet · {a} of {b} good photos
-Rang 0–100, z. B. >=80	rank 0–100, e.g. >=80
 Persönlich	Personal
 Persönlich (lernt aus deinen Sternen)	Personal (learns from your stars)
 lernt noch	still learning
@@ -8239,15 +8122,10 @@ So viele Fotos zugleich; jedes braucht etwa 80 MB Speicher	This many photos at o
 gilt für „Bewerten“ in „Beste Fotos“	applies to “Score” in “Best Photos”
 Mit Grafikkarte rechnet TOPIQ dort (Einstellung „Grafikkarte verwenden“); diese Zahl gilt dann nicht. Im Hintergrund bewertet graineo immer nur ein Foto zugleich.	With a graphics card TOPIQ computes there (setting “Use graphics card”); this number does not apply then. In the background graineo always scores one photo at a time.
 Ästhetik Persönlich	Aesthetics Personal
-Rang 0–100 nach Persönlich, z. B. >=75	rank 0–100 by Personal, e.g. >=75
 Ästhetik Allgemein	Aesthetics General
-Rang 0–100 nach Allgemein, z. B. >=75	rank 0–100 by General, e.g. >=75
 Ästhetik TOPIQ	Aesthetics TOPIQ
-Rang 0–100 nach TOPIQ, z. B. >=75	rank 0–100 by TOPIQ, e.g. >=75
 Ästhetik, mindestens einer	Aesthetics, at least one
-höchster Rang der Bewerter, z. B. >=80	highest rank of the scorers, e.g. >=80
 Ästhetik, alle	Aesthetics, all
-niedrigster Rang, alle Bewerter mit Werten, z. B. >=60	lowest rank, all scorers with values, e.g. >=60
 nach	by
 mindestens einer	at least one
 Allgemein (improved-aesthetic, gelernt an Bewertungen vieler Menschen)	General (improved-aesthetic, learned from the ratings of many people)
@@ -8295,7 +8173,6 @@ Kein Feld gefunden	No field found
 Angezeigt	Shown
 Zurück zum Satz „{p}“	Back to the set “{p}”
 Fenster schließen	Close window
-z. B. Vorname Name	e.g. First Last
 Aus der Datei gelesen; eine Änderung gilt in graineo und im Export	Read from the file; a change applies in graineo and in the export
 {f} gesetzt	{f} set
 {f} für {n} Fotos gesetzt	{f} set for {n} photos
@@ -8459,9 +8336,9 @@ Einstellungen und alle im Browser gesicherten Bearbeitungen und Bewertungen werd
 Im Browser gespeicherte Daten löschen …	Delete Data Stored in the Browser…
 XMP neben die Fotos schreiben	Write XMP next to the photos
 Bearbeitungen und Bewertungen zusätzlich als NAME.xmp in den Ordner schreiben (Chrome, Edge; fragt einmal nach Schreibzugriff). Aus: nur im Browser gesichert	Also write edits and ratings to the folder as NAME.xmp (Chrome, Edge; asks once for write access). Off: saved in the browser only
-XMP herunterladen (ZIP)	Download XMP (ZIP)
 Im Browser nicht verfügbar	Not available in the browser
 Drucken: im Browser nicht verfügbar	Print: not available in the browser
+Filmlabor: im Browser nicht verfügbar	Film Lab: not available in the browser
 Filmdaten werden geladen … {s} s	Loading film data … {s} s
 Filmdaten konnten nicht geladen werden – Seite neu laden	Film data could not be loaded – reload the page
 Downloads des Browsers	The browser’s downloads
@@ -8472,11 +8349,12 @@ Export konnte nicht starten	The export could not start
 Zu groß für den Browser	Too large for the browser
 zu groß für den Browser	too large for the browser
 Datei zu groß für den Browser	File too large for the browser
-Dieses Foto hat {mp} MP; im Browser lassen sich fertige Bilder bis {limit} MP öffnen (Arbeitsspeicher des Browsers). Die Desktop-App öffnet es.	This photo has {mp} MP; the browser opens finished images up to {limit} MP (the browser’s memory). The desktop app opens it.
+Dieses Foto hat {mp} MP; im Browser lassen sich Fotos bis {limit} MP öffnen (Arbeitsspeicher des Browsers). Die Desktop-App öffnet es.	This photo has {mp} MP; the browser opens photos up to {limit} MP (the browser’s memory). The desktop app opens it.
 Rechenkern wird neu gestartet …	Restarting the computing core …
 Rechenkern neu gestartet – Bearbeitungen sind erhalten	Computing core restarted – your edits are kept
 Version {a} · Vorschau im Browser	Version {a} · browser preview
-Quellcode: github.com/graineo/graineo	Source code: github.com/graineo/graineo
+Quellcode dieser Fassung	Source code of this version
+Lizenztexte	Licence texts
 Datenschutz	Privacy
 Quellcode	Source code
 Symbole: DejaVu Sans (Bitstream-Vera-Lizenz)	Symbols: DejaVu Sans (Bitstream Vera licence)
@@ -8579,3 +8457,666 @@ Hintergrundarbeit anhalten – Importe, Export und was du ansiehst laufen weiter
 {n} Tage	{n} days
 Wartet auf {w}	Waiting for {w}
 HDR Reihe {k} von {n} · {a}	HDR bracket {k} of {n} · {a}
+Fremde Begleitdateien anpassen	Change sidecar files of other apps
+Aus: In Begleitdateien anderer Programme schreibt graineo nur eigene Felder; Bewertung, Etikett und Stichwörter dort bleiben unverändert.	Off: in sidecar files of other apps graineo writes only its own fields; rating, label and keywords there stay unchanged.
+Kameranamen · {n} Kameras	Camera names · {n} cameras
+Ordnernamen der Gruppen	Folder names of the groups
+Muster {p}	Pattern {p}
+Zu wenig Platz am Ziel	Not enough space at the target
+Ordner der zweiten Kopie gerade nicht erreichbar	Folder of the second copy not reachable right now
+{a} ohne Kameramodell: Ordner „Unknown“	{a} without a camera model: folder “Unknown”
+{a} ohne Aufnahmedatum: abgelegt nach Dateidatum	{a} without a capture date: placed by file date
+Kameras	Cameras
+neuer Ordner	new folder
+neue Ordner	new folders
+ · frei {a}	 · {a} free
+Hinweis	Note
+Unbekannte Kamera	Unknown camera
+Name der neuen Vorlage	Name of the new template
+↩ speichert, Esc bricht ab	↩ saves, Esc cancels
+Als Vorlage speichern …	Save as template …
+Vorlage aktualisieren	Update template
+Vorlage löschen	Delete template
+… und {a} weitere Ordner	… and {a} more folders
+{a} mit angehängter Nummer (Name schon vorhanden)	{a} with a number added (name already taken)
+{a} ohne Aufnahmedatum: nach Dateidatum abgelegt	{a} without a capture date: placed by file date
+Sensor-Gruppe	Sensor group
+Hersteller	Maker
+Kamera (aus der Datei)	Camera (from the file)
+Ordnername {Camera}	Folder name {Camera}
+Gruppe {Sensor}	Group {Sensor}
+Ordnername	Folder name
+Bayer	Bayer
+X-Trans	X-Trans
+Name fehlt	Name missing
+„Standard“ ist schon vergeben	“Standard” is taken
+Diesen Namen gibt es schon	This name exists already
+Ordner zeigen	Show folders
+↩ übernimmt; „/“ legt eine weitere Ebene an	↩ applies; “/” adds another level
+Was vor dem Import eine Entscheidung braucht	What needs a decision before the import
+Wohin die Fotos je Kamera kommen	Where the photos of each camera go
+Import-Vorlage: Modus, Ziel, Ordnermuster, zweite Kopie und „Beim Import anwenden“	Import template: mode, target, folder pattern, second copy and “Apply on import”
+Felder weichen von der Vorlage ab; „Vorlage aktualisieren“ im Menü übernimmt sie	Fields differ from the template; “Update template” in the menu saves them
+Zuordnen	Map
+Übernahme fehlgeschlagen: {e}	Takeover failed: {e}
+Hinweis schließen; Zuordnen geht weiter in Einstellungen → Bibliothek	Close the notice; mapping stays available in Settings → Library
+Capture-One-Katalog übernehmen	Take Over Capture One Catalog
+Capture One schreibt gerade. Bitte Capture One beenden.	Capture One is writing. Please quit Capture One.
+Der Katalog hat sich beim Lesen geändert. Bitte Capture One beenden und erneut versuchen.	The catalog changed while reading. Please quit Capture One and try again.
+Das ist kein Capture-One-Katalog.	This is not a Capture One catalog.
+Diese Capture-One-Version kennt graineo noch nicht.	graineo does not know this Capture One version yet.
+Der Katalog ist nicht erreichbar.	The catalog is not reachable.
+Capture-One-Katalog	Capture One catalog
+{a} übernehmen	Take over {a}
+Angehalten	Paused
+Läuft im Hintergrund weiter; Anhalten und Abbrechen in der Aktivitätsliste.	Continues in the background; pause and cancel in the activity list.
+Offene Farben lassen sich jederzeit zuordnen: Einstellungen → Bibliothek → Fremdbestand.	Open colors can be mapped any time: Settings → Library → Other apps.
+Ziel für die Originale aus dem Katalog	Destination for the catalog's originals
+Capture-One-Katalog wählen	Choose Capture One Catalog
+Schon da	Already there
+{a} schon in der Bibliothek: werden abgeglichen, nicht doppelt angelegt	{a} already in the library: reconciled, not added twice
+Vorhandene graineo-Werte bleiben, Leeres wird gefüllt. Bei jeder Wiederholung gilt die Abgleichregel wie bei Lightroom.	Existing graineo values stay, empty ones are filled. Every repeat follows the same reconcile rule as Lightroom.
+Verwaltet	Managed
+{a} im Katalog · {b}	{a} in the catalog · {b}
+Originale	originals
+Geprüft kopieren	Copy verified
+Im Katalog lassen	Leave in catalog
+Auslassen	Leave out
+Kein Ziel	No destination
+frei {a}	{a} free
+Dateiorte	File locations
+{a} nicht am alten Ort · {b} wiedergefunden	{a} not at their old place · {b} found again
+Verschobene Ordner verwenden	Use moved folders
+{a} nicht gefunden: im Bericht, nicht aufgenommen	{a} not found: in the report, not added
+{a} als Sammlungen (Satz „Capture One“)	{a} as collections (set “Capture One”)
+Album	album
+Alben	albums
+Nur wo das Foto in graineo noch keinen hat; bei Wiederholung gilt die Abgleichregel	Only where the photo has none in graineo yet; repeats follow the reconcile rule
+{a} als virtuelle Kopien	{a} as virtual copies
+Variante	variant
+Varianten	Variants
+Bearbeitungen werden nicht übernommen; deine Fassungen in Capture One bleiben unberührt. Kein Rückgängig – eine Wiederholung gleicht ab.	Edits are not taken over; your versions in Capture One stay untouched. No undo – repeating reconciles.
+Katalog übernehmen: {a} · {d} von {n}	Taking over catalog: {a} · {d} of {n}
+Katalog übernehmen	Catalog takeover
+Etiketten zuordnen: {d} von {n}	Mapping labels: {d} of {n}
+Etiketten zuordnen	Map labels
+Katalog übernehmen:	Taking over catalog:
+Etiketten zuordnen:	Mapping labels:
+Alle Zuordnungen	All mappings
+{z} – fasst {a} zusammen	{z} – combines {a}
+{z} – fasst {a} und {b} zusammen	{z} – combines {a} and {b}
+{a} (Vorschlag)	{a} (suggested)
+Antwort vergessen	Forget answer
+Einem graineo-Etikett zuordnen, als Stichwort behalten, nur am Foto merken oder ignorieren	Map to a graineo label, keep as keyword, only keep it on the photo, or ignore
+Vorschlag: die nächste graineo-Farbe. Ohne Wahl bleibt die Farbe offen.	Suggestion: the nearest graineo color. Without a choice the color stays open.
+eindeutig	clear
+beantwortet	answered
+noch keine Antwort	no answer yet
+{z} fasst {a} zusammen	{z} combines {a}
+graineo-Etiketten nach {p} benennen	Name graineo labels after {p}
+Stellt die Etikettnamen auf „Eigene“ mit den Namen dieses Programms	Sets the label names to “Custom” with this program's names
+Alle Antworten für dieses Programm vergessen; offene Farben werden wieder gefragt	Forget every answer for this program; open colors are asked again
+Zuordnungen ausblenden	Hide mappings
+Pink	Pink
+Braun	Brown
+Nur merken	Only keep
+Ignorieren	Ignore
+offen	open
+{a} erkannt, zugeordnet	{a} recognized, mapped
+1 Farbe ohne Entsprechung	1 color without a match
+{n} Farben ohne Entsprechung	{n} colors without a match
+{a} · {b} zugeordnet	{a} · {b} mapped
+1 Etikett braucht eine Zuordnung	1 label needs a mapping
+{n} Etiketten brauchen eine Zuordnung	{n} labels need a mapping
+{a} aus {p}	{a} from {p}
+Konflikt	conflict
+{n} Etiketten offen	{n} labels open
+{n} schon da	{n} already there
+{n} ausgelassen	{n} left out
+{n} fehlgeschlagen	{n} failed
+{n} nicht erreicht	{n} not reached
+{n} nicht gefunden	{n} not found
+Smart-Alben nicht übernommen: {a}	Smart albums not taken over: {a}
+Konflikt: {a} ({b})	Conflict: {a} ({b})
+… und {n} weitere Konflikte	… and {n} more conflicts
+Nicht gefunden: {a}	Not found: {a}
+… und {n} weitere nicht gefunden	… and {n} more not found
+{a} im Papierkorb, nicht gezählt	{a} in the trash, not counted
+{a} weitere Varianten	{a} further variants
+ohne {a}	none {a}
+{a} mit Farbe, {b} ohne	{a} with a color, {b} without
+{a} Smart-Alben werden nur genannt	{a} smart albums are only listed
+{a} referenziert	{a} referenced
+{a} im Katalog verwaltet	{a} managed in the catalog
+{a} nicht am alten Ort	{a} not at their old place
+Fremdbestand	Other apps
+Fremdetiketten zuordnen	Map labels of other apps
+Zuordnen …	Map…
+Liest die Etiketten …	Reading the labels…
+Keine Etiketten anderer Programme in der Bibliothek.	No labels of other apps in the library.
+Auf {a} anwenden	Apply to {a}
+Ändert nur Fotos, deren Etikett noch aus der Zuordnung stammt; von Hand gesetzte bleiben. ⌘Z nimmt es zurück.	Changes only photos whose label still comes from the mapping; labels set by hand stay. ⌘Z undoes it.
+{a} mit Pink wurden früher Lila	{a} with pink became purple before
+Auf {a} setzen	Set to {a}
+Lila lassen	Keep purple
+Die Fotos behalten Lila; die Frage kommt nicht wieder	The photos keep purple; the question does not come back
+{d} von {n}	{d} of {n}
+Ziel wählen …	Choose Destination…
+1 Foto mit Pink wurde früher Lila	1 photo with pink became purple before
+Foto mit offenem Etikett	photo with an open label
+Fotos mit offenem Etikett	photos with an open label
+{a} weitere ausgelassen	{a} others left out
+Keine Autos gewählt (Rechtsklick: wählen)	No autos chosen (right-click: choose)
+Gewählte Autos anwenden: {list} (Rechtsklick: wählen)	Apply chosen autos: {list} (right-click: choose)
+Mit AUTO anwenden	Apply with AUTO
+Überlagerung der Maske: aus, nur beim Malen, automatisch beim Formen oder immer	Mask overlay: off, only while painting, automatic while shaping, or always
+Zelle	Cell
+Einheit	Unit
+Beim Malen	While painting
+Format hochkant	Size upright
+Format quer	Size across
+Zentimeter	Centimetres
+Millimeter	Millimetres
+Zoll	Inches
+Dieses Format aus der Liste nehmen	Remove this size from the list
+Format sichern	Save size
+Format in die Liste aufnehmen, für alle Vorlagen	Add the size to the list, for all templates
+Eigenes Format 18 × 24 auf A4	Custom size 18 × 24 on A4
+Größe des Fotos auf dem Papier; das Foto füllt sie, der Überstand wird abgeschnitten (im Bild ziehen verschiebt den Ausschnitt)	Size of the photo on paper; the photo fills it and the overhang is cut off (drag in the image to move the crop)
+{n} Farbe	{n} color
+{n} Farben	{n} colors
+Aus Capture One	From Capture One
+Fotos, Sterne, Etiketten, Stichwörter und Alben übernehmen. Der Katalog wird nur gelesen.	Import photos, ratings, labels, keywords and albums. The catalog is only read.
+Zurücknehmen: {t}	Undo auto: {t}
+Auto zurückgenommen: {name}	Auto undone: {name}
+Dateityp	File type
+Nur RAW-Dateien ({n})	RAW files only ({n})
+Nur JPEG-Dateien ({n})	Only JPEG files ({n})
+Nur andere Bilddateien wie HEIC, TIFF, PNG ({n})	Only other image files such as HEIC, TIFF, PNG ({n})
+Alle Dateitypen ({n})	All file types ({n})
+Andere	Other
+Der Dateityp-Filter lässt sich nicht als Regel sichern	The file type filter cannot be saved as a rule
+Rechnet … – ein Klick wirkt erst, wenn die Automatik fertig ist	Computing … – a click works once the automatic setting is done
+Nur angesehen: eingeschränkte Funktionen, nichts wird in die Bibliothek aufgenommen. „+ Aufnehmen“ fügt den Ordner an Ort und Stelle hinzu, ✕ schließt ihn	Only viewed: limited functions, nothing is added to the library. “+ Add” adds the folder in place, ✕ closes it
+Zur Bibliothek hinzufügen, an Ort und Stelle: öffnet den Import mit diesem Ordner	Add to the library, in place: opens the import with this folder
+Ordner zur Bibliothek hinzufügen – bleibt an Ort und Stelle	Add folder to library – stays where it is
+Einmalig ansehen, eingeschränkt: nichts wird in die Bibliothek aufgenommen. Verändert nichts.	View once, limited: nothing is added to the library. Changes nothing.
+Apple Fotos trennen?	Disconnect Apple Photos?
+Die Fotos aus Apple Fotos werden in graineo ausgeblendet. Ihre Daten bleiben erhalten; Wiedereinschalten zeigt alles sofort wieder.	The photos from Apple Photos are hidden in graineo. Their data is kept; switching on again shows everything at once.
+Nur ausblenden	Hide only
+Aus graineo entfernen …	Remove from graineo …
+Aus graineo entfernen?	Remove from graineo?
+{n} aus Apple Fotos verlieren in graineo Bearbeitungen, Sterne, Etiketten und Stichwörter. Apple Fotos selbst bleibt unverändert.	{n} from Apple Photos lose their edits, ratings, labels and keywords in graineo. Apple Photos itself stays unchanged.
+Apple Fotos aus graineo entfernen: {d} von {n}	Removing Apple Photos from graineo: {d} of {n}
+Apple Fotos aus graineo entfernen	Removing Apple Photos from graineo
+
+Auf die andere Seite	Move to other side
+
+
+
+Werkzeug „Info“ öffnen	Open Info tool
+Werkzeug „Bearbeiten“ öffnen	Open Edit tool
+
+Look zurücksetzen	Reset look
+
+Nicht genug Platz	Not enough space
+
+Filmlooks Farbe	Color film looks
+
+Filmlooks S/W	B&W film looks
+
+Eigene Looks	Your looks
+
+Alle Looks anzeigen …	Show all looks …
+
+Aktivität	Activity
+
+Erledigt	Completed
+
+vor {a}	{a} ago
+
+Erledigte Aufgaben leeren	Clear completed tasks
+
+Zeigt laufende und abgeschlossene Aufgaben.	Shows running and completed tasks.
+
+Hintergrundarbeit lässt sich pausieren; Import und Export laufen weiter.	Background work can be paused; imports and exports continue.
+
+1 Hintergrundaufgabe	1 background task
+
+Hintergrund: {n} Aufgaben	Background: {n} tasks
+
+Bewertung abgeschlossen · {a}	Scoring complete · {a}
+
+Übernahme fehlgeschlagen	Import failed
+
+Apple Fotos: Entfernen nach {a} abgebrochen	Apple Photos: removal stopped after {a}
+
+Apple Fotos: {a} aus graineo entfernt	Apple Photos: {a} removed from graineo
+
+Apple-Fotos-Entfernen fehlgeschlagen	Removing Apple Photos entries failed
+Gespeichert im Browser und als XMP im Ordner	Kept in the browser and as XMP in the folder
+Nur in diesem Browser gespeichert	Kept only in this browser
+Bearbeitungen, Bewertungen und virtuelle Kopien bleiben in diesem Browser erhalten. Der Browser kann seinen Speicher löschen (Websitedaten löschen, wenig Platz, privates Fenster): „Sicherung herunterladen“ sichert sie als ZIP	Edits, ratings and virtual copies stay in this browser. The browser may clear its storage (site data deleted, low disk space, private window): “Download backup” saves them as a ZIP
+Sicherung herunterladen (ZIP)	Download backup (ZIP)
+Sicherung wiederherstellen …	Restore backup …
+Sicherung konnte nicht gelesen werden	Couldn’t read the backup
+Browser-Speicher gesperrt (privates Fenster oder Einstellungen des Browsers) – Bearbeitungen gelten nur bis zum Neuladen	Browser storage blocked (private window or browser settings) – edits last only until the page is reloaded
+Sicherung wiederhergestellt: {n} XMP-Dateien	Backup restored: {n} XMP files
+Im Browser nicht verfügbar: Masken aus der Bildanalyse brauchen Module der Desktop-App	Not available in the browser: masks from image analysis need modules of the desktop app
+Im Browser nicht verfügbar: virtuelle Kopien brauchen die Bibliothek der Desktop-App	Not available in the browser: virtual copies need the library of the desktop app
+Im Browser nicht verfügbar: die HDR-Fassung gibt es nur in der Desktop-App	Not available in the browser: the HDR rendition is only in the desktop app
+Im Browser nicht verfügbar: die Bibliothek gibt es nur in der Desktop-App	Not available in the browser: the library is only in the desktop app
+Bearbeitungen werden im Browser gesichert – der Browser wird gebeten, sie dauerhaft zu behalten	Edits are kept in the browser – asking the browser to keep them permanently
+Der Browser behält die Bearbeitungen dauerhaft	The browser keeps the edits permanently
+Der Browser kann die Bearbeitungen bei Platzmangel löschen – „Sicherung herunterladen“ im Ordnermenü sichert sie	The browser may delete the edits when space runs low – “Download backup” in the folder menu saves them
+Dauerhaft gespeichert	Stored permanently
+Der Browser hat zugesagt, diesen Speicher nicht von selbst zu löschen (Websitedaten löschen löscht ihn trotzdem)	The browser has agreed not to clear this storage by itself (clearing site data still deletes it)
+Nicht dauerhaft: Browser kann löschen	Not permanent: the browser may clear it
+Der Browser hat dauerhaftes Speichern nicht zugesagt und kann den Speicher bei Platzmangel löschen: Sicherung herunterladen	The browser has not granted permanent storage and may clear it when space runs low: download a backup
+Vorschau groß	Large preview
+Vorschau klein	Small preview
+Ohne Vorschau: spart Rechenzeit	No preview: saves processing time
+Liste	List
+Film wird geladen … ({mb} MB)	Loading film … ({mb} MB)
+Film konnte nicht geladen werden – keine Verbindung zum Server?	The film could not be loaded – no connection to the server?
+{n} Fotos gefunden	{n} photos found
+Ordner als Quelle wählen	Choose a source folder
+Kameranamen	Camera names
+Wähle einen passenden Modus für diese Quelle	Choose a suitable mode for this source
+keine Mitteilung	no notification
+Schnellimport ist eingereiht	Quick import is queued
+{a} von „{q}“ nach „{z}“ verschieben?	Move {a} from “{q}” to “{z}”?
+{a} gefunden · {b} neu · {c} schon da	{a} found · {b} new · {c} already there
+Keine neuen Fotos	No new photos
+Mit Vorlage importieren ({n})	Import with template ({n})
+Mit Vorlage importieren	Import with template
+Wähle eine Quelle	Choose a source
+Ziel wird geprüft …	Checking the target …
+Neue Fotos hinzufügen, wo sie liegen	Add new photos where they are
+Neue Fotos geprüft kopieren	Copy new photos, verified
+Neue Fotos verschieben (mit Rückfrage)	Move new photos (asks first)
+Fotos verschieben?	Move photos?
+Dieser Import	This import
+Modus	Mode
+Fortschritt, Anhalten und Abbrechen im Fach Aktivität	Progress, pause and cancel in the Activity tray
+Alle neuen Fotos der Quelle mit der Vorlage importieren, ohne Fenster	Import all new photos of the source with the template, without a window
+Das Import-Fenster mit dieser Quelle öffnen	Open the import window with this source
+Sichten …	Review …
+Importieren ({n})	Import ({n})
+Unterordner nach Kamera und Datum	subfolders by camera and date
+Unterordner, zweite Kopie und Metadaten: Sichten …	Subfolders, second copy and metadata: Review …
+Kein Ordner gewählt	No folder chosen
+{b} neu · {c} schon da	{b} new · {c} already there
+Ein Import läuft – Aktivität ›	An import is running – Activity ›
+Mitteilung am Ende	Notify when done
+verlustfrei	lossless
+JPEG XL {a}	JPEG XL {a}
+WebP {a}	WebP {a}
+DNG linear	Linear DNG
+Sensorebenen	Sensor layers
+kurze Kante {n} px	short edge {n} px
+gerade eben	just now
+vor {n} Min.	{n} min ago
+Dieser Export	This export
+Warteschlange	Queue
+Noch keine Vorlagen – im Export-Dialog sichern.	No templates yet – save one in the export dialog.
+Eigene Einstellungen	Own settings
+Zielordner wählen …	Choose destination folder …
+Feinheiten …	Details …
+Export-Dialog: Format, Größe, Dateiname und mehr	Export dialog: format, size, file name and more
+Export fortsetzen	Resume export
+Export pausieren	Pause export
+Export nach dem aktuellen Foto anhalten; Wartende starten nicht	Pause the export after the current photo; waiting exports do not start
+Alle abbrechen	Cancel all
+Wartet · Ziel: {d}	Waiting · destination: {d}
+Nichts in der Warteschlange	Nothing in the queue
+{a} fehlgeschlagen	{a} failed
+fehlgeschlagen	failed
+Verlauf leeren	Clear history
+Export pausiert	Export paused
+{n} in der Warteschlange	{n} in the queue
+In die Warteschlange	Add to queue
+Ändern ▸	Change ▸
+Ersetzen durch	Replace with
+Platzhalter suchen	Search placeholders
+{p} einfügen	Insert {p}
+Muster ist leer	Pattern is empty
+{n} Fotos bekämen denselben Namen → Nummer wird angehängt	{n} photos would get the same name → a number is added
+{c} werden durch _ ersetzt	{c} are replaced by _
+Jahr kurz	Year (short)
+Monatsname	Month name
+Uhrzeit	Time
+Datum kompakt	Date (compact)
+„_mono“ bei S/W	“_mono” for B&W
+Platzhalter	Placeholder
+Mit Platzhaltern bearbeiten	Edit with placeholders
+Als Text bearbeiten	Edit as text
+ohne Aufnahmedatum	no capture date
+ohne Kameranamen	no camera name
+Von einer Karte wird immer kopiert	Photos on a card are always copied
+{a} (geändert)	{a} (modified)
+Als neue Vorlage sichern …	Save as New Template…
+Vorlage „{a}“ aktualisieren	Update Template “{a}”
+Keine Quelle	No source
+Andere Quelle …	Other Source…
+Vorgabe „{a}“	Preset “{a}”
+Kameranamen …	Camera Names…
+Ziel „{p}“ ist nicht erreichbar.	Destination “{p}” cannot be reached.
+Noch kein Ziel gewählt.	No destination chosen yet.
+Ziel: {a} frei, {b} nötig.	Destination: {a} free, {b} needed.
+{a} ohne Aufnahmedatum: nach Dateidatum abgelegt.	{a} without capture date: filed by file date.
+{a} ohne Kameramodell: Ordner „Unknown“.	{a} without camera model: folder “Unknown”.
+Ein Import läuft. Dieser startet danach.	An import is running. This one starts after it.
+Neue	New
+Alle Typen	All types
+{a} von {b} Typen	{a} of {b} types
+{a} vermutlich da	{a} probably there
+{a} identisch	{a} identical
+Lightroom-Katalog …	Lightroom Catalog…
+Capture-One-Katalog …	Capture One Catalog…
+Ordner oder Fotos auch hierher ziehen.	You can also drag folders or photos here.
+Kopieren wählen	Choose Copy
+Anderes Ziel …	Other Destination…
+Ohne zweite Kopie	Without second copy
+Unterordner …	Subfolders…
+Von der Kamera wird immer kopiert.	Photos from a camera are always copied.
+Von einer Karte wird immer kopiert.	Photos on a card are always copied.
+Vorlagen verwalten	Manage templates
+Unterordner bearbeiten …	Edit Subfolders…
+Karte auswerfen	Eject card
+Keine zweite Kopie	No second copy
+Fotos, Bewertungen und Entwicklungen aus einem Lightroom-Katalog übernehmen (eigenes Fenster)	Take over photos, ratings and edits from a Lightroom catalog (own window)
+Fotos und Bewertungen aus einem Capture-One-Katalog übernehmen (eigenes Fenster)	Take over photos and ratings from a Capture One catalog (own window)
+Dateitypen der Quelle: abgewählte Dateien werden weder gezeigt noch importiert	File types of the source: deselected files are neither shown nor imported
+Schon da: gleicher Inhalt in der Bibliothek, egal unter welchem Namen; vermutlich da: gleiche Größe und Name oder Aufnahmezeit wie ein Foto auf einem nicht verbundenen Laufwerk; identisch: bytegleiche Kopien in dieser Quelle	Already there: same content in the library, whatever its name; probably there: same size and name or capture time as a photo on a disconnected drive; identical: byte-identical copies in this source
+Import-Vorlage: Modus, Ziel, Unterordner, zweite Kopie und was beim Import angewandt wird	Import template: mode, destination, subfolders, second copy and what is applied on import
+Ordnernamen je Kamera für die Platzhalter „Kamera“ und „Sensor“	Folder names per camera for the placeholders “Camera” and “Sensor”
+Ersetzen, wenn geändert	Replace if changed
+Für wiederholte Exporte in denselben Ordner: nur Fotos, deren Entwicklung sich seit dem letzten Export geändert hat, werden neu geschrieben (alte in den Papierkorb)	For repeated exports into the same folder: only photos whose development changed since the last export are written again (old files go to the trash)
+{n} gibt es schon → ersetzt, wenn geändert	{n} exist already → replaced if changed
+Läuft · {n} wartet	Running · {n} waiting
+Auswahl · {a}	Selection · {a}
+Gefilterte · {a}	Filtered · {a}
+Alle · {a}	All · {a}
+Jedes Foto in den Ordner seines Originals	Each photo into the folder of its original
+Export · {a}	Export · {a}
+gezeigte Fassung	shown version
+Bei Paaren: {a}	Pairs: {a}
+gleicher Name: {a}	same name: {a}
+Ändern: Paare, gleiche Namen, Nummer	Change: pairs, same names, number
+Original · unverändert	Original · unchanged
+Lange Kante {n} px	Long edge {n} px
+Kurze Kante {n} px	Short edge {n} px
+geschärft	sharpened
+Dateigröße begrenzt	file size limited
+nach Datum	by date
+nach Ordner	by folder
+{a} Originale nicht erreichbar (offline) – werden übersprungen	{a} originals not reachable (offline) – will be skipped
+Noch kein Zielordner gewählt	No target folder chosen yet
+Zielordner nicht beschreibbar: {e}	Target folder not writable: {e}
+Ein Export läuft – dieser kommt in die Warteschlange und startet danach.	An export is running – this one joins the queue and starts afterwards.
+Keine Fotos	No photos
+Miniatur aus der Vorschau; Größe geschätzt an einer Probe.	Thumbnail from the preview; size estimated from a sample.
+Orig.	Orig.
+{a} Kopie {n}	{a} copy {n}
+Mit letzten Einstellungen exportieren (ohne Fenster)	Export with previous settings (no window)
+Zum Teilen	For sharing
+Weiterbearbeiten	For further editing
+Export-Fenster: Format, Größe, Dateiname und mehr	Export window: format, size, file name and more
+Geschätzte Gesamtgröße, an einer Probe des ersten Fotos	Estimated total size, from a sample of the first photo
+Warten auf den Export …	Waiting for the export …
+Export läuft	Export running
+{a} von {b} Fotos exportiert, {n} Aufträge warten.	{a} of {b} photos exported, {n} jobs waiting.
+{a} von {b} Fotos exportiert.	{a} of {b} photos exported.
+{n} Aufträge warten.	{n} jobs waiting.
+Die Warteschlange bleibt beim Beenden nicht erhalten; Fertiges bleibt.	The queue is not kept when quitting; finished files stay.
+Weiter exportieren	Keep exporting
+Warten und beenden	Wait and quit
+{a} von {b} Fotos exportiert, 1 Auftrag wartet.	{a} of {b} photos exported, 1 job waiting.
+1 Auftrag wartet.	1 job waiting.
+Ansehen	View
+wird gelesen …	reading…
+Im Import-Fenster mit dieser Quelle öffnen	Open the import window with this source
+Mitteilung, wenn fertig	Notify when done
+1 Auftrag	1 order
+{n} Aufträge	{n} orders
+Alle Fotos der Ansicht	All photos of the view
+Alle Fotos, die der Filter zeigt	All photos the filter shows
+Die gewählten Fotos, ohne Auswahl das aktive	The selected photos, without a selection the active one
+Anderer Ordner …	Other folder…
+Ausgabegröße des ersten Fotos	Output size of the first photo
+Breite und Höhe als Rahmen; kleinere Fotos werden nicht vergrößert.	Width and height as a frame; smaller photos are not enlarged.
+Lange Kante: Hoch- wie Querformat; kleinere Fotos werden nicht vergrößert.	Long edge: portrait and landscape alike; smaller photos are not enlarged.
+Kurze Kante: Hoch- wie Querformat; kleinere Fotos werden nicht vergrößert.	Short edge: portrait and landscape alike; smaller photos are not enlarged.
+DNG Kameraprofil	DNG camera profile
+Dateiname bearbeiten	Edit file name
+Dreht mit dem Hochformat	Turns with portrait photos
+Druck	Print
+Entwurf	Draft
+GPS mitschreiben	Include GPS
+Geschätzte Größe einer Datei, an einer Probe des ersten Fotos	Estimated size of one file, from a probe of the first photo
+Laufwerk „{a}“ ist nicht verbunden	Drive “{a}” is not connected
+Maß	Measure
+Web	Web
+Raw	Raw
+Zum Weiterbearbeiten: DNG oder OpenEXR	To edit further: DNG or OpenEXR
+ergibt	gives
+je Foto	per photo
+nach der Warteschlange	after the queue
+nach „{a}“	after “{a}”
+volle Auflösung	full resolution
+hochgerechnet	upscaled
+unkomprimiert	uncompressed
+„{k}“ entfernen (Klick)	Remove “{k}” (click)
++ hinzufügen	+ add
+2. Kopie nicht erreichbar	Second copy not reachable
+Alle gezeigten Fotos wählen	Select all photos shown
+an Ort und Stelle	in place
+Auch Fotos, die schon in der Bibliothek sind, und bytegleiche Kopien	Also photos already in the library, and byte-identical copies
+Capture One …	Capture One …
+Diese Art geht hier nicht	This way is not possible here
+Je Kamera …	Per camera …
+Karte „{n}“	Card “{n}”
+Kein Foto wählen	Select no photo
+Kopieren braucht einen Ordner für die Fotos.	Copying needs a folder for the photos.
+Lightroom …	Lightroom …
+Mitteilung	Notification
+Noch kein Zielordner	No target folder yet
+Nur Fotos, die noch nicht in der Bibliothek sind	Only photos not yet in the library
+Ohne Aufnahmedatum	Without capture date
+Ohne Kameramodell	Without camera model
+Systemmitteilung, wenn der Import fertig ist und graineo nicht vorn ist	System notification when the import is done and graineo is not in front
+Verschieben braucht einen Ordner für die Fotos.	Moving needs a folder for the photos.
+von {b} gewählt	of {b} selected
+Was die gewählten Fotos brauchen, gegen den freien Platz im Ziel	What the selected photos need, against the free space at the target
+Zu wenig Platz im Ziel	Not enough space at the target
+{n} seit Export geändert	{n} changed since export
+Diese Fotos in der Bibliothek zeigen	Show these photos in the library
+Nur Geänderte erneut exportieren	Export only changed photos again
+{n} noch nicht exportiert	{n} not exported yet
+Klick wählt die Fotos dieses Exports, ein zweiter Klick zeigt den Zielordner	Click selects the photos of this export, a second click shows the destination folder
+Fotos dieses Exports nicht mehr bekannt	Photos of this export no longer known
+Erneut exportieren	Export again
+Letzte Ziele	Recent destinations
+Aus den Favoriten nehmen	Remove from favorites
+Ordner als Favorit merken	Save folder as a favorite
+An Ort und Stelle aufgenommen	Added in place
+{n} geprüft kopiert	{n} copied and verified
+Nichts kopiert	Nothing copied
+Fehler – Karte nicht löschen	Errors – do not wipe the card
+Geprüft kopiert	Copied and verified
+Karte kann formatiert werden	Card can be formatted
+Zweite Kopie fehlt	Second copy missing
+Fotos dieses Imports zeigen	Show the photos of this import
+Seit Export geändert	Changed Since Export
+Noch nicht exportiert	Not Exported Yet
+{n} seit Export geändert – Klick zeigt diese Fotos in der Bibliothek	{n} changed since export – click shows these photos in the library
+{n} noch nicht exportiert – Klick zeigt diese Fotos in der Bibliothek	{n} not exported yet – click shows these photos in the library
+Geänderte zeigen	Show changed
+Noch nicht exportierte zeigen	Show not yet exported
+Geänderte exportieren	Export changed
+Zu wenig Platz: {a} frei, {b} nötig	Not enough room: {a} free, {b} needed
+Zweite Kopie nicht erreichbar	Second copy not reachable
+Eigenes …	Custom…
+{a} ohne Datum	{a} without date
+{a} ohne Aufnahmedatum: sie werden nach Dateidatum abgelegt.	{a} without capture date: they are filed by file date.
+{a} ohne Modell	{a} no model
+{a} ohne Kameramodell: sie kommen in den Ordner „Unknown“.	{a} without camera model: they go to the folder “Unknown”.
+Weicht von der Vorlage ab	Differs from the template
+Weniger	Less
+Mehr …	More…
+Raw (DNG, EXR)	Raw (DNG, EXR)
+Fotos wählen: dieses Foto, Auswahl, Gefilterte oder Alle	Choose photos: this photo, selection, filtered or all
+je Datei	per file
+Vorlage: Format, Größe, Dateiname, Ziel, Metadaten, Foveon und Danach	Template: format, size, file name, target, metadata, Foveon and afterwards
+Ein anderer Import läuft; dieser startet danach	Another import is running; this one starts after it
+Jahr / Datum	Year / Date
+Jahr / Monat	Year / Month
+Kamera / Datum	Camera / Date
+Neue Fotos später	New photos later
+Neue Fotos später aufnehmen	Add new photos later
+Eigenes Muster …	Custom pattern…
+Unterordner mit Platzhaltern selbst zusammenstellen	Build the subfolders from placeholders yourself
+Quelle wählen: Karte, Kamera, Ordner oder Katalog	Choose source: card, camera, folder or catalog
+PNG	PNG
+WebP	WebP
+JXL	JXL
+JPEG XL	JPEG XL
+DNG · EXR	DNG · EXR
+Zu groß für den Browser: {mp} MP, Grenze {limit} MP	Too large for the browser: {mp} MP, limit {limit} MP
+kein Rand	no border
+ohne Film	no film
+Filmlabor: Film, Entwicklung, Korn	Film Lab: film, development, grain
+Layout	Layout
+Seite einrichten …	Page setup…
+{n} Foto	{n} photo
+{n} Seite	{n} page
+{n} Seiten	{n} pages
+Drucken: Layout, Bild, Ausgabe	Print: layout, image, output
+Die Einstellungen weichen von der Vorlage ab	The settings differ from the template
+Alle Texte auf dem Blatt ein- oder ausschalten	Turn all text on the sheet on or off
+Film nur in der App	Film only in the app
+Als Rezept speichern	Save as recipe
+Name des Rezepts	Recipe name
+Rezept geladen.	Recipe loaded.
+Rezept exportieren	Export recipe
+graineo-Rezept	graineo recipe
+Rezept exportiert.	Recipe exported.
+Rezept importieren	Import recipe
+Die Datei ist zu groß für ein Rezept.	The file is too large for a recipe.
+Der Film dieses Rezepts ist hier nicht vorhanden.	The film of this recipe isn’t available here.
+Rezept löschen?	Delete recipe?
+„{name}“ wird aus den Rezepten gelöscht. Das lässt sich nicht rückgängig machen.	“{name}” will be deleted from the recipes. This can’t be undone.
+Rezept importieren …	Import recipe …
+Rezepte verwalten …	Manage recipes …
+Als Rezept sichern …	Save as recipe …
+Rezepte	Recipes
+Histogramm ausblenden	Hide histogram
+Histogramm zeigen	Show histogram
+Abzug zurücksetzen	Reset print
+Film zurücksetzen	Reset film
+Alles zurücksetzen	Reset all
+Als LUT sichern …	Save as LUT …
+Gradation	Grade
+Kein Foto offen	No photo open
+Mit Vorlage exportieren	Export with template
+Aktuelle Einstellungen als Vorgabe sichern	Save current settings as a preset
+Vorgaben gelten der Entwicklung	Presets apply to the development
+Neue Vorgabe	New preset
+↩ sichern · Esc	↩ save · Esc
+Vorgabe umbenennen	Rename preset
+Alle zeigen	Show all
+Weniger zeigen	Show fewer
+Zum Original springen	Jump to the original
+Exporte	Exports
+Änderungen	Changes
+VERLAUF	HISTORY
+Verlauf: Änderungen, Importe, Exporte	History: changes, imports, exports
+Nur bei geöffnetem Foto	Only with an open photo
+{tool}: nur bei geöffnetem Foto	{tool}: only with an open photo
+Über graineo	About graineo
+Filmlabor: nur bei geöffnetem Foto	Film Lab: needs an open photo
+Fotos: Bibliothek, Ordner, Sammlungen	Photos: library, folders, collections
+Fotos: zurück zum Einzelbild	Photos: back to the single image
+Fotos: zurück zum Raster	Photos: back to the grid
+Schienenpunkte beschriften	Label the rail points
+Zurück zu Personen: dieselbe Person, dasselbe Gesicht	Back to People: the same person, the same face
+
+Fach mit Reitern	Tray with tabs
+SIGMA · 38 neu	SIGMA · 38 new
+Filminfo	Film info
+Keine Kamera-Standards	No camera defaults
+Gilt für neu geöffnete Fotos der Kamera. Bereits bearbeitete Fotos bleiben, wie sie sind.	Applies to newly opened photos from this camera. Photos already edited stay as they are.
+Kein neuer Look	No new look
+Defekte Pixelgruppen (für das Kamera-JPEG).	Defective pixel groups (for the camera JPEG).
+Keine Exporte	No exports
+Jahr/Tag der Aufnahme	Year/day of capture
+Eigener Name mit Platzhaltern	Custom name with placeholders
+Keine Fotos im Umfang	No photos in scope
+graineo liest den Katalog nur.	graineo only reads the catalog.
+Katalogdatei (.cocatalog) – Capture One vorher beenden	Catalog file (.cocatalog) – quit Capture One first
+SFD-Aufnahme	SFD capture
+Keine Änderungen	No changes
+Keine Fotos gewählt	No photos selected
+Keine Kameras	No cameras
+Gilt nur für neue Importe. Vorhandene Ordner werden nie umbenannt oder verschoben.	Applies to new imports only. Existing folders are never renamed or moved.
+Keine Importe	No imports
+Keine Profile	No profiles
+Keine eigenen Profile	No own profiles
+Fotos hierher ziehen	Drag photos here
+Später wieder aufnehmen: Importieren … → An Ort und Stelle.	To add again later: Import … → In place.
+Der Abgleich nimmt den Ordner nicht wieder auf. Importieren … → An Ort und Stelle nimmt ihn später wieder auf.	The sync does not add the folder again. Import … → In place adds it back later.
+Suchausdruck	Search expression
+Die Fotos bleiben in der Bibliothek.	The photos stay in the library.
+Bibliothek belegt – abgebrochen	Library busy – cancelled
+Keine Ordner	No folders
+Apple-Fotos-Bibliothek verbinden …	Connect Apple Photos library …
+graineo liest den Lightroom-Katalog nur.	graineo only reads the Lightroom catalog.
+Gefunden:	Found:
+Bibliothek neu aufgebaut – gilt ab dem nächsten Start. Die alte bleibt erhalten.	Library rebuilt – takes effect at the next start. The old one is kept.
+Grafikkarte ausgefallen – Prozessor rechnet bis zum Neustart	Graphics card failed – the processor computes until restart
+Kein Messfeld	No measuring field
+Ein Messfeld im Bild aufziehen.	Drag out a measuring field in the image.
+Keine Probe	No sample
+Farbe im Bild anklicken	Click a color in the image
+Nichts offen	Nothing open
+Bericht gespeichert.	Report saved.
+Ordner oder bis zu 10 Fotos	Folder or up to 10 photos
+Blendenzahl	f-number
+Brennweite in mm	Focal length in mm
+Empfindlichkeit	Sensitivity
+Verschlusszeit	Shutter speed
+Tag der Woche	Day of the week
+Dateiformat	File format
+Rang 0–100	Rank 0–100
+Rang 0–100 nach Persönlich	Rank 0–100 by Personal
+Rang 0–100 nach Allgemein	Rank 0–100 by General
+Rang 0–100 nach TOPIQ	Rank 0–100 by TOPIQ
+höchster Rang der Bewerter	highest rank of the scorers
+niedrigster Rang, alle Bewerter mit Werten	lowest rank, all scorers with values
+zuletzt geändert	last changed
+aufgenommen in die Bibliothek	added to the library
+Keine weiteren Fotos gewählt	No further photos selected
+Einzelne Buchstaben wirken nur ohne aktives Eingabefeld.	Single letters only work when no input field is active.
+Nichts verändert. Sicherung der Bibliothek:	Nothing changed. Library backup:
+Nichts verändert.	Nothing changed.
+mit GPS	with GPS
+ohne GPS	without GPS
+lange Kante	long edge
+kurze Kante	short edge
+Pakete	Packs
+Foveon 2003	Foveon 2003
+Foveon · Look	Foveon · look
+Look für Foveon-Kameras	Look for Foveon cameras
+Für neue Fotos aller Foveon-Kameras. Foveon 2003: wärmerer Weißpunkt, mehr Farbtrennung; bei SD9 bis DP2 außerdem Farbglättung aus, anderer Detailfilter. Je Foto änderbar im Look-Fach	For new photos of all Foveon cameras. Foveon 2003: a warmer white point, more colour separation; on SD9 to DP2 also colour smoothing off, different detail filter. Changeable per photo in the Look tray
+Wärmerer Weißpunkt, mehr Farbtrennung	Warmer white point, more colour separation
+Nur Dateifelder	File fields only
+Einstellungen waren unlesbar, gesichert als {n}	Settings were unreadable, backed up as {n}
+Bearbeitungen übernommen: {a} Fotos, {b} Entwicklungen, {c} Stichwörter	Edits carried over: {a} photos, {b} develop settings, {c} keywords
+Nicht übernommen: {a} Fotos, {b} Fehler – die bisherige Bibliothek bleibt als Datei und Sicherung erhalten	Not carried over: {a} photos, {b} errors – the previous library is kept as a file and as a backup
+Datei ist in einem anderen Programm geöffnet	File is open in another program
+Keine Berechtigung	No permission
+Papierkorb nicht möglich	Cannot move to Trash
+Film · relative Dichte	Film · relative density
+Papier · relative Dichte	Paper · relative density
+Gesamt · Ausgabe	Total · output

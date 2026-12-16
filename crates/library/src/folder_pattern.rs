@@ -11,6 +11,18 @@
 //! | `{DD}` | `02` |
 //! | `{MMM}` | `Mar` (English abbreviation: folder names must not change with the language of the interface) |
 //!
+//! and per camera (case does not matter; values from [`crate::camera_names`], filled per photo from its EXIF):
+//!
+//! | placeholder | value |
+//! |---|---|
+//! | `{Sensor}` | group of the camera's sensor (`Foveon`, `Bayer`, `X-Trans`, names editable) |
+//! | `{Camera}` | folder name of the camera (`DP2 Quattro`; a `/` in it adds a level, `RICOH/GR3X`) |
+//! | `{Make}` | maker, short (`SIGMA`, `NIKON`) |
+//! | `{Serial}` | body serial number (`NoSerial` when the file has none) |
+//!
+//! A photo without a camera model gets `Unknown` for camera, sensor and maker. Without these placeholders in the
+//! pattern nothing changes (the default has none).
+//!
 //! Anything else is kept as text. The result is always a safe relative path: characters not allowed in folder names on
 //! macOS or Windows become `_`, invisible characters and leading and trailing dots and spaces go (no hidden folders),
 //! empty parts, `.` and `..` are dropped. A pattern that leaves
@@ -24,6 +36,53 @@ pub const DEFAULT: &str = "{YYYY}/{YYYY}-{MM}-{DD}";
 /// The placeholders, in the order they are offered.
 pub const PLACEHOLDERS: [&str; 5] = ["{YYYY}", "{YY}", "{MM}", "{DD}", "{MMM}"];
 
+/// The placeholders per camera, in the order they are offered (accepted in any case).
+pub const CAMERA_PLACEHOLDERS: [&str; 4] = ["{Sensor}", "{Camera}", "{Make}", "{Serial}"];
+
+/// What a photo's camera puts into the pattern ([`crate::camera_names::Table::vars`]). `camera` and `sensor` may
+/// contain `/` (one more folder level); in `make` and `serial` a `/` becomes `_`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CameraVars {
+    pub make: String,
+    pub camera: String,
+    pub sensor: String,
+    pub serial: String,
+}
+
+impl CameraVars {
+    /// A photo whose camera is not known.
+    pub fn unknown() -> CameraVars {
+        use crate::camera_names::{NO_SERIAL, UNKNOWN};
+        CameraVars { make: UNKNOWN.into(), camera: UNKNOWN.into(), sensor: UNKNOWN.into(), serial: NO_SERIAL.into() }
+    }
+}
+
+/// Replace every `token` (ASCII) in `s` regardless of case.
+fn replace_ci(s: &str, token: &str, value: &str) -> String {
+    let lower = s.to_ascii_lowercase();
+    let t = token.to_ascii_lowercase();
+    let mut out = String::with_capacity(s.len());
+    let mut last = 0;
+    for (i, _) in lower.match_indices(&t) {
+        out.push_str(&s[last..i]);
+        out.push_str(value);
+        last = i + t.len();
+    }
+    out.push_str(&s[last..]);
+    out
+}
+
+/// Does `pattern` use one of the camera placeholders?
+pub fn uses_camera(pattern: &str) -> bool {
+    let p = effective(pattern).to_ascii_lowercase();
+    CAMERA_PLACEHOLDERS.iter().any(|t| p.contains(&t.to_ascii_lowercase()))
+}
+
+/// Does `pattern` use the serial number (read from the file only then)?
+pub fn uses_serial(pattern: &str) -> bool {
+    effective(pattern).to_ascii_lowercase().contains("{serial}")
+}
+
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// The pattern to use for `stored` (empty → [`DEFAULT`]).
@@ -35,8 +94,19 @@ pub fn effective(stored: &str) -> &str {
     }
 }
 
-/// Replace the placeholders of `pattern` for `day` (`YYYY-MM-DD`). `None` if `day` is not such a day.
-fn expand(pattern: &str, day: &str) -> Option<String> {
+/// Replace the placeholders of `pattern` for `day` (`YYYY-MM-DD`) and the camera. `None` if `day` is not such a day.
+/// The day first: a camera named `{YYYY}` stays that text.
+fn expand(pattern: &str, day: &str, cam: &CameraVars) -> Option<String> {
+    let dated = expand_day(pattern, day)?;
+    let flat = |v: &str| v.replace(['/', '\\'], "_");
+    let level = |v: &str| v.replace('\\', "/");
+    let s = replace_ci(&dated, "{sensor}", &level(&cam.sensor));
+    let s = replace_ci(&s, "{camera}", &level(&cam.camera));
+    let s = replace_ci(&s, "{make}", &flat(&cam.make));
+    Some(replace_ci(&s, "{serial}", &flat(&cam.serial)))
+}
+
+fn expand_day(pattern: &str, day: &str) -> Option<String> {
     if !crate::card_import::is_day(day) {
         return None;
     }
@@ -70,9 +140,14 @@ fn clean_part(part: &str) -> String {
     }
 }
 
-/// The folder parts for `pattern` and `day`, cleaned (never empty: falls back to the default).
+/// The folder parts for `pattern` and `day`, cleaned (never empty: falls back to the default); camera unknown.
 pub fn parts(pattern: &str, day: &str) -> Vec<String> {
-    let split = |p: &str| -> Vec<String> { expand(p, day).map(|e| e.split(['/', '\\']).map(clean_part).filter(|s| !s.is_empty()).collect()).unwrap_or_default() };
+    parts_for(pattern, day, &CameraVars::unknown())
+}
+
+/// The folder parts for `pattern`, `day` and the photo's camera, cleaned (never empty: falls back to the default).
+pub fn parts_for(pattern: &str, day: &str, cam: &CameraVars) -> Vec<String> {
+    let split = |p: &str| -> Vec<String> { expand(p, day, cam).map(|e| e.split(['/', '\\']).map(clean_part).filter(|s| !s.is_empty()).collect()).unwrap_or_default() };
     let p = split(effective(pattern));
     if p.is_empty() {
         split(DEFAULT)
@@ -86,6 +161,11 @@ pub fn apply(pattern: &str, day: &str) -> PathBuf {
     parts(pattern, day).iter().collect()
 }
 
+/// The relative folder for `pattern`, `day` and the camera (empty path if `day` is not a day).
+pub fn apply_for(pattern: &str, day: &str, cam: &CameraVars) -> PathBuf {
+    parts_for(pattern, day, cam).iter().collect()
+}
+
 /// Placeholder-like words `{…}` of `pattern` that are not placeholders (kept as text; the dialog marks them).
 pub fn unknown(pattern: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -93,7 +173,7 @@ pub fn unknown(pattern: &str) -> Vec<String> {
     while let Some(a) = rest.find('{') {
         let Some(b) = rest[a..].find('}') else { break };
         let word = &rest[a..a + b + 1];
-        if !PLACEHOLDERS.contains(&word) {
+        if !PLACEHOLDERS.contains(&word) && !CAMERA_PLACEHOLDERS.iter().any(|t| t.eq_ignore_ascii_case(word)) {
             out.push(word.to_string());
         }
         rest = &rest[a + b + 1..];
@@ -185,8 +265,44 @@ mod tests {
         assert_eq!(apply(DEFAULT, "2015-13-02"), PathBuf::new());
     }
 
+    fn cam(make: &str, camera: &str, sensor: &str, serial: &str) -> CameraVars {
+        CameraVars { make: make.into(), camera: camera.into(), sensor: sensor.into(), serial: serial.into() }
+    }
+
+    #[test]
+    fn camera_placeholders() {
+        let c = cam("SIGMA", "DP2Q", "FOVEON", "9300123");
+        let cases = [
+            ("{Sensor}/{Camera}/{YYYY}{MM}{DD}", "FOVEON/DP2Q/20261213"),
+            ("{sensor}/{CAMERA}/{yyyy}", "FOVEON/DP2Q/{yyyy}"),
+            ("{Make}-{Serial}", "SIGMA-9300123"),
+            ("{make}/{serial}/{DD}", "SIGMA/9300123/13"),
+        ];
+        for (p, want) in cases {
+            assert_eq!(apply_for(p, "2026-12-13", &c), PathBuf::from(want), "{p}");
+        }
+        // a level from the table, but never from maker or serial
+        let r = cam("RICOH/X", "RICOH/GR3X", "BAYER", "a/b");
+        assert_eq!(apply_for("{Sensor}/{Camera}/{Make}/{Serial}", "2026-12-13", &r), PathBuf::from("BAYER/RICOH/GR3X/RICOH_X/a_b"));
+        // no camera placeholder: the camera changes nothing
+        assert_eq!(apply_for(DEFAULT, "2026-12-13", &c), apply(DEFAULT, "2026-12-13"));
+        assert!(!uses_camera(DEFAULT) && !uses_camera(""));
+        assert!(uses_camera("{camera}/{YYYY}") && uses_serial("{SERIAL}") && !uses_serial("{Camera}"));
+    }
+
+    #[test]
+    fn camera_values_are_cleaned() {
+        let evil = cam("..", "../../etc", ".hidden", "a:b*");
+        assert_eq!(apply_for("{Camera}/{Make}/{Sensor}/{Serial}", "2026-12-13", &evil), PathBuf::from("etc/hidden/a_b_"));
+        // nothing usable left: the default
+        assert_eq!(apply_for("{Camera}", "2026-12-13", &cam("", "..", "", "")), PathBuf::from("2026/2026-12-13"));
+        assert_eq!(apply_for("{Camera}/{YYYY}", "2026-12-13", &CameraVars::unknown()), PathBuf::from("Unknown/2026"));
+        assert_eq!(apply_for("{Camera}", "2026-12-13", &cam("x", "{YYYY}", "", "")), PathBuf::from("{YYYY}"));
+    }
+
     #[test]
     fn unknown_words() {
+        assert!(unknown("{camera}/{Sensor}/{MAKE}/{Serial}").is_empty());
         assert_eq!(unknown("{YYYY}/{Kamera}-{MM}"), vec!["{Kamera}".to_string()]);
         assert!(unknown(DEFAULT).is_empty());
         assert!(unknown("{YYYY").is_empty());

@@ -1682,7 +1682,7 @@ impl crate::App {
                 let mut actions = Vec::new();
                 self.lib.show_merge(image, &mut actions);
                 self.library_actions(actions);
-                self.status = crate::tr("SFD-Aufnahme: graineo fügt ihre Belichtungen beim Entwickeln zusammen").to_string();
+                self.status = crate::tr("SFD-Aufnahme").to_string();
             }
             crate::library_ui::library_hdr::Pick::Merge(rows) => self.start_hdr_with(rows, None),
             crate::library_ui::library_hdr::Pick::Selection(rows, outside) => self.start_hdr_with(rows, Some(outside)),
@@ -1873,7 +1873,7 @@ impl crate::App {
                 Event::Done { text, file, created } => {
                     let a = self.lib.merge_job_ended(file, false);
                     self.library_actions(a);
-                    self.notes.done(text, now);
+                    self.notes.complete(text, now, None);
                     if created {
                         crate::hdr_live::created_done(file, now);
                     }
@@ -1900,7 +1900,7 @@ impl crate::App {
                         // (as a message that stays a moment: the status line is taken over at once by the photo opening
                         // in its place – QA 11, N-1)
                         if removed {
-                            self.notes.done(crate::tr("HDR abgebrochen und entfernt (Quellen bleiben)"), now);
+                            self.notes.complete(crate::tr("HDR abgebrochen und entfernt (Quellen bleiben)"), now, None);
                         } else {
                             self.status = text;
                         }

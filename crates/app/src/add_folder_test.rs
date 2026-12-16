@@ -101,7 +101,7 @@ fn add_folder_from_the_plus_while_viewing_and_a_job_runs() {
         for _ in 0..20 {
             frame(a);
         }
-        let r = ctx.read_response(egui::Id::unique("bib-ordner-plus")).expect("the + of FOLDERS is drawn").rect;
+        let r = ctx.read_response(egui::Id::unique(("lr-section-local", "library-folders")).with("head-plus")).expect("the + of FOLDERS is drawn").rect;
         let pos = r.center();
         events.borrow_mut().extend([egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }]);
         frame(a);

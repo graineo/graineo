@@ -53,10 +53,15 @@ pub fn generation_changed(ctx: &egui::Context) -> bool {
     })
 }
 
-/// Section in the look panel for a RAW: the learned look of its camera and style (switch, strength, reset) and the
-/// button that opens the window. Returns true when the window should open.
-pub fn panel_section(ui: &mut egui::Ui, doc: Option<&rawdev::RawFacts>) -> bool {
-    let Some(doc) = doc.filter(|d| !d.finished) else { return false };
+/// Does the photo offer the window of the camera looks (a RAW that is not a finished image)?
+pub fn available(doc: Option<&rawdev::RawFacts>) -> bool {
+    doc.is_some_and(|d| !d.finished)
+}
+
+/// Section in the look panel for a RAW: the learned look of its camera and style (switch, strength, reset). The button
+/// that opens the window of the camera looks sits in the footer of the list (`film_look::look_footer`).
+pub fn panel_section(ui: &mut egui::Ui, doc: Option<&rawdev::RawFacts>) {
+    let Some(doc) = doc.filter(|d| !d.finished) else { return };
     let camera_name = doc.picture_style.as_ref().map(|b| b.model.trim().to_string()).unwrap_or_default();
     if let Some(key) = &doc.learn_key {
         if let Some((e, meta)) = learn::entries().iter().find(|(e, _)| &e.key == key).cloned() {
@@ -93,8 +98,4 @@ pub fn panel_section(ui: &mut egui::Ui, doc: Option<&rawdev::RawFacts>) -> bool 
             }
         }
     }
-    ui.add_space(6.0);
-    let b = crate::lr::secondary_button(ui, None, "Kamera-Looks …");
-    lr::hover_tip(ui, &b, crate::tr("Looks der Kameras der Bibliothek: Übersicht, Vergleich mit dem Kamera-JPEG, Lernen aus RAW und Kamera-JPEG der eigenen Fotos, Fassungen und Teilen"));
-    b.clicked()
 }

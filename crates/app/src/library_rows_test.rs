@@ -44,7 +44,7 @@ fn invariant(b: &LibraryView, what: &str) {
 /// grid still has the old list; the next frame must not index past the end.
 #[test]
 fn viewed_folder_rows_vanish_before_the_next_filter_run() {
-    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let root = sysdirs::temp_dir().join(format!("graineo-rows-vanish-{}", sysdirs::process::id()));
     let _ = sysdirs::vfs::remove_dir_all(&root);

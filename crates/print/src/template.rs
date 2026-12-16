@@ -176,6 +176,10 @@ pub struct ImageOptions {
     /// one photo per page, in every cell
     pub repeat_one_per_page: bool,
     pub stroke: Stroke,
+    /// the photo in a fixed size on paper (e.g. 18 × 24 cm): the cells take that size and the photo fills them
+    /// ([`Template::effective`]); `None`: the cells follow paper, margins and grid
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<crate::print_size::PrintSize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -381,7 +385,7 @@ impl Template {
             printer: None,
             margins_mm: Margins::all(margin),
             grid: Grid { rows, columns, gap_mm: [gap, gap], cell_mm: [0.0, 0.0] },
-            image: ImageOptions { fill: false, rotate_to_fit: true, repeat_one_per_page: false, stroke: Stroke { on: false, width_pt: 0.5, color: Ink::Black } },
+            image: ImageOptions { fill: false, rotate_to_fit: true, repeat_one_per_page: false, stroke: Stroke { on: false, width_pt: 0.5, color: Ink::Black }, size: None },
             page: PageOptions {
                 background: Background::White,
                 page_numbers: false,
@@ -443,6 +447,14 @@ impl Template {
             t.page.photo_info.exif = Exif::default();
             t.page.page_numbers = false;
         }
+        // a print size: every cell in that size, the photo filling it (crop, movable as with "fill"), upright
+        if let Some(size) = t.image.size {
+            let (w, h) = size.size_mm();
+            t.grid.cell_mm = [w, h];
+            t.image.fill = true;
+            // the photo stays as taken: the orientation of the size (Hoch/Quer) decides, never a turned print
+            t.image.rotate_to_fit = false;
+        }
         t
     }
 
@@ -478,6 +490,7 @@ impl Template {
         for c in self.grid.cell_mm.iter_mut() {
             *c = pos(*c, 0.0, 2000.0);
         }
+        self.image.size = self.image.size.map(|s| s.sanitized());
         self.image.stroke.width_pt = pos(self.image.stroke.width_pt, 0.25, 10.0);
         self.page.photo_info.size_pt = pos(self.page.photo_info.size_pt, 6.0, 16.0);
         self.job.ppi = self.job.ppi.clamp(72, 1440);
@@ -515,6 +528,12 @@ pub fn builtin() -> Vec<Template> {
     t.image.fill = true;
     v.push(t);
     v.push(Template::base("13 × 18, 5 mm Rand", "photo-5x7", Portrait, 5.0, 1, 1, 0.0));
+    // a print size of one's own on a larger sheet: the photo cut to 18 × 24 cm, centred, crop marks to cut it out
+    let mut t = Template::base("Eigenes Format 18 × 24 auf A4", "iso-a4", Portrait, 10.0, 1, 1, 0.0);
+    t.image.size = Some(crate::print_size::PrintSize::new(180.0, 240.0, Portrait));
+    t.image.fill = true;
+    t.page.crop_marks = true;
+    v.push(t);
     v.push(Template::base("2 Fotos, A4", "iso-a4", Portrait, 10.0, 2, 1, 6.0));
     v.push(Template::base("4 Fotos, A4", "iso-a4", Portrait, 10.0, 2, 2, 6.0));
     let mut t = Template::base("Kontaktbogen A4 5 × 6", "iso-a4", Portrait, 10.0, 6, 5, 3.0);

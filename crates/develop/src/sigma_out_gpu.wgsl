@@ -28,6 +28,7 @@ const F_TEQ: u32 = 512u;
 const F_NEUTRALIZE: u32 = 1024u;
 const F_CLASSIC: u32 = 2048u;
 const F_WIDE: u32 = 4096u;
+const F_FOVEON_2003: u32 = 8192u;
 
 // ---- Classic output step (`classic_new::output`): constant tables after Sigma's gamma table (offsets of
 // `classic_new::output::gpu`), its three tone tables after Sigma's tone table ----
@@ -38,6 +39,7 @@ const C_GAMMA: u32 = 229504u;
 const C_INPUT: u32 = 295040u;
 const C_CURVE: u32 = 360576u;
 const C_BUCKETS: u32 = 361600u;
+const C_ENC2003: u32 = 365696u;
 
 fn c_root(i: i32) -> i32 { return bitcast<i32>(gamma[C_ROOT + (u32(i) & 0xffffu)]); }
 fn c_exponent(i: i32) -> i32 { return bitcast<i32>(gamma[C_EXPONENT + (u32(i) & 0xffffu)]); }
@@ -88,6 +90,37 @@ fn c_encode(y0: f32) -> u32 {
     return u32(min(x * 65535.0 + 0.5, 65535.0));
 }
 
+// `output::finish_2003`: the linear 13-bit matrix, the soft toe, the output curve table
+fn c_finish_2003(t: vec3<i32>) -> vec3<u32> {
+    var v: vec3<i32>;
+    for (var r = 0u; r < 3u; r++) {
+        v[r] = (bitcast<i32>(pu(83u + 3u * r + 2u)) * t.z + bitcast<i32>(pu(83u + 3u * r + 1u)) * t.y + bitcast<i32>(pu(83u + 3u * r)) * t.x + 0x1000) >> 13u;
+    }
+    if ((pu(102u) & 8u) != 0u) {
+        // the colour separation of the look on the linear output values (`classic_separate_pixel`)
+        let x = vec3<f32>(v) / 4096.0;
+        if (min(x.x, min(x.y, x.z)) >= 0.0) {
+            let g = vec3<f32>(p[114], p[115], p[116]);
+            var y: vec3<f32>;
+            if ((pu(102u) & 2u) != 0u) { y = l_separate_in(x, g, L_TO_XYZ_ADOBE, L_FROM_XYZ_ADOBE); } else { y = l_separate_in(x, g, L_TO_XYZ, L_FROM_XYZ); }
+            v = vec3<i32>(floor(y * 4096.0 + 0.5));
+        }
+    }
+    let top = max(v.x, max(v.y, v.z));
+    let width = max(512 - (top >> 1u), 32);
+    let limit = 512 - width;
+    var o: vec3<u32>;
+    for (var r = 0u; r < 3u; r++) {
+        var c = v[r];
+        if (c < limit) {
+            let q = c + 512 + width;
+            if (q < 0) { c = -width; } else { c = ((q * q) >> 11u) - width; }
+        }
+        o[r] = gamma[C_ENC2003 + u32(clamp(c, 0, 0x7fff))];
+    }
+    return o;
+}
+
 // `Output::pixel`: linear codes → 16-bit output
 fn c_pixel(lin: vec3<i32>) -> vec3<u32> {
     var t: vec3<i32>;
@@ -95,6 +128,7 @@ fn c_pixel(lin: vec3<i32>) -> vec3<u32> {
         let w = c_root(min(lin[c], 0x7fff));
         t[c] = i32(tone[65536u * (c + 1u) + (u32(w) & 0xffffu)]);
     }
+    if ((pu(102u) & 4u) != 0u) { return c_finish_2003(t); }
     var l: vec3<f32>;
     for (var r = 0u; r < 3u; r++) {
         let row = (bitcast<i32>(pu(83u + 3u * r + 2u)) * t.z + bitcast<i32>(pu(83u + 3u * r + 1u)) * t.y + bitcast<i32>(pu(83u + 3u * r)) * t.x + 0x800) >> 12u;
@@ -390,12 +424,83 @@ fn head(i: u32) -> Head {
     return Head(q * f, q, f, s);
 }
 
+// ---- The look "Foveon 2003" of Merrill and Quattro (`foveon_2003.rs`): parameters p[105..112] = gains (3), chroma gains of
+// the red, violet and green windows (3), weight of the green correction ----
+const L_TO_XYZ = mat3x3<f32>(vec3<f32>(0.4124564, 0.2126729, 0.0193339), vec3<f32>(0.3575761, 0.7151522, 0.119192), vec3<f32>(0.1804375, 0.072175, 0.9503041));
+const L_FROM_XYZ = mat3x3<f32>(vec3<f32>(3.2404548, -0.9692664, 0.05564342), vec3<f32>(-1.5371389, 1.8760109, -0.20402585), vec3<f32>(-0.49853155, 0.04155608, 1.0572252));
+const L_TO_XYZ_ADOBE = mat3x3<f32>(vec3<f32>(0.5767309, 0.2973769, 0.0270343), vec3<f32>(0.185554, 0.6273491, 0.0706872), vec3<f32>(0.1881852, 0.0752741, 0.9911085));
+const L_FROM_XYZ_ADOBE = mat3x3<f32>(vec3<f32>(2.041369, -0.9692661, 0.0134473), vec3<f32>(-0.5649465, 1.8760109, -0.1183897), vec3<f32>(-0.3446945, 0.041556, 1.0154096));
+const L_WHITE = vec3<f32>(0.95047, 1.0, 1.08883);
+fn lab_f(t: f32) -> f32 {
+    if (t > 216.0 / 24389.0) { return pow(t, 1.0 / 3.0); }
+    return (24389.0 / 27.0 * t + 16.0) / 116.0;
+}
+fn lab_f_inverse(f: f32) -> f32 {
+    if (f > 6.0 / 29.0) { return f * f * f; }
+    return 3.0 * (6.0 / 29.0) * (6.0 / 29.0) * (f - 4.0 / 29.0);
+}
+// raised-cosine window of +-35 degrees for an angle difference in degrees
+fn l_window(delta: f32) -> f32 {
+    let t = delta + 180.0;
+    let d = abs(t - 360.0 * floor(t / 360.0) - 180.0);
+    if (d < 35.0) { return 0.5 + 0.5 * cos(3.14159265 * d / 35.0); }
+    return 0.0;
+}
+// `separate_in`: hue-selective chroma gain with the chroma gains `g` (red, violet, green) in the colour space of the matrices
+fn l_separate_in(x: vec3<f32>, g: vec3<f32>, to_xyz: mat3x3<f32>, from_xyz: mat3x3<f32>) -> vec3<f32> {
+    let xyz = (to_xyz * x) / L_WHITE;
+    let fx = lab_f(xyz.x);
+    let fy = lab_f(xyz.y);
+    let fz = lab_f(xyz.z);
+    let a = 500.0 * (fx - fy);
+    let b = 200.0 * (fy - fz);
+    let chroma = sqrt(a * a + b * b);
+    if (chroma < 1e-4) { return x; }
+    var hue = degrees(atan2(b, a));
+    hue = hue - 360.0 * floor(hue / 360.0);
+    let weight = g.x * l_window(hue - 30.0) + g.y * l_window(hue - 320.0) + g.z * l_window(hue - 140.0);
+    let k = 1.0 + weight / (1.0 + (chroma / 70.0) * (chroma / 70.0));
+    let fx2 = fy + (fx - fy) * k;
+    let fz2 = fy - (fy - fz) * k;
+    let xyz2 = vec3<f32>(lab_f_inverse(fx2), lab_f_inverse(fy), lab_f_inverse(fz2)) * L_WHITE;
+    return from_xyz * xyz2;
+}
+fn l_separate(x: vec3<f32>) -> vec3<f32> {
+    return l_separate_in(x, vec3<f32>(p[108], p[109], p[110]), L_TO_XYZ, L_FROM_XYZ);
+}
+fn l_raise_green(x: vec3<f32>, weight: f32) -> vec3<f32> {
+    let red = 0.5293434 * x.x + 0.33019007 * x.y + 0.14057155 * x.z;
+    let green = 0.09835133 * x.x + 0.8733934 * x.y + 0.02814843 * x.z;
+    let r_root = pow(max(red, -0.008) + 0.008, 1.0 / 3.0);
+    let g_root = pow(max(green, -0.008) + 0.008, 1.0 / 3.0);
+    let d = (g_root - r_root) * 4096.0;
+    if (d <= 0.0) { return x; }
+    let raised = g_root + min(d, 200.0) * d * weight / 4096.0;
+    let delta = raised * raised * raised - 0.008 - green;
+    return x + vec3<f32>(-0.72768545, 1.2318428, -0.15327966) * delta;
+}
+// one pixel of counts; `p[6]` is the value of white
+fn foveon_2003_px(rgb: vec3<f32>) -> vec3<f32> {
+    let white = p[6];
+    let x0 = rgb / white;
+    // the gains act with an exponent that grows with the brightness (see `Look::pixel`)
+    let y = clamp(0.2126 * x0.x + 0.7152 * x0.y + 0.0722 * x0.z, 0.0, 1.2);
+    let e = p[112] + p[113] * sqrt(y);
+    var x = x0 * pow(vec3<f32>(p[105], p[106], p[107]), vec3<f32>(e));
+    if (min(x.x, min(x.y, x.z)) >= 0.0) {
+        if (p[108] != 0.0 || p[109] != 0.0 || p[110] != 0.0) { x = l_separate(x); }
+        if (p[111] != 0.0) { x = l_raise_green(x, p[111]); }
+    }
+    return x * white;
+}
+
 // The colour steps between the Fill Light factor and the tone curve: remap, presence, highlight neutralisation,
 // highlight gamut (counts in, counts out).
 fn colour_steps(rgb0: vec3<f32>, q: vec3<f32>, f: f32) -> vec3<f32> {
     let flags = pu(5u);
     var rgb = rgb0;
     if ((flags & F_REMAP) != 0u) { rgb = mat(14u, rgb); }
+    if ((flags & F_FOVEON_2003) != 0u) { rgb = foveon_2003_px(rgb); }
     if ((flags & F_PRESENCE) != 0u) { rgb = presence(rgb, p[9], p[10]); }
     if ((flags & F_NEUTRALIZE) != 0u) {
         // highlight neutralisation: sensor level from the counts back in camera space

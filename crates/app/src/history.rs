@@ -160,6 +160,10 @@ impl Hint {
     pub fn auto_of(what: &str) -> Self {
         Hint { kind: kind::AUTO, label: json!({ "k": "auto", "what": what }) }
     }
+    /// An automatic setting of one area taken back (its "Auto" clicked again while on, issue #42).
+    pub fn auto_off(what: &str) -> Self {
+        Hint { kind: kind::AUTO, label: json!({ "k": "auto_off", "what": what }) }
+    }
     /// Automatic tone of a merged photo set or taken back ([`crate::hdr_auto`]). The step carries what the recipe
     /// held before and after it – strength of the automatic tone and the output (`true` = fusion) – so that ⌘Z brings
     /// them back together with the sliders ([`History::merge_recipe_at_cursor`]).
@@ -1044,6 +1048,7 @@ const FIELDS: &[(&str, &str, bool)] = &[
     ("mix", "Schwarzweiß", false),
     ("gray_mix", "Schwarzweiß", false),
     ("color_mode", "Profil", false),
+    ("variant", "Profil", false),
     ("profile_amount", "Intensität", false),
     ("layer_matrix", "Schichtmischer", false),
     ("highlight_neutralize", "Lichter neutral", false),
@@ -1330,7 +1335,8 @@ pub fn step_name(s: &Step) -> String {
         }
         // several areas at once (library, "Auto anwenden ▸ Alle vier"): "Weißabgleich, Tonwerte", each part translated
         "auto" if !str_of("what").is_empty() => crate::trf!("Auto: {name}", name = str_of("what").split(", ").map(crate::tr).collect::<Vec<_>>().join(", ")),
-        "auto" => crate::tr("Auto").to_string(),
+"auto" => crate::tr("Auto").to_string(),
+        "auto_off" => crate::trf!("Auto zurückgenommen: {name}", name = crate::tr(&str_of("what"))),
         "merge_tone" => {
             let pair = |k: &str| l.get(k).and_then(Value::as_array).filter(|a| a.len() == 2).cloned();
             match (pair("o"), pair("s")) {

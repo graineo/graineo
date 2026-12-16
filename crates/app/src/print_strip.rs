@@ -325,6 +325,10 @@ impl App {
                 self.print_room.t.cells.push(print::template::CellPhoto { cell: c.max(1) - 1, image });
             }
         }
+        // GRAINEO_PRINT_SIZE="180x240[@landscape]"|cell: the print size of the section Bild (print_size_ui.rs)
+        if let Some(size) = super::size_ui::test_size() {
+            self.print_room.t.image.size = size;
+        }
         // GRAINEO_PRINT_ICC=<file>[,relative]: colour managed through this printer profile
         if let Ok(v) = engine::env::var("GRAINEO_PRINT_ICC") {
             let (path, rel) = v.split_once(',').map_or((v.as_str(), false), |(p, r)| (p, r == "relative"));
@@ -357,6 +361,18 @@ impl App {
         if let Some(ppi) = engine::env::var("GRAINEO_PRINT_PPI").ok().and_then(|v| v.parse().ok()) {
             self.print_room.t.job.ppi = ppi;
         }
+        // GRAINEO_PRINT_TAB=layout|image|output: the tab of the fach DRUCKEN; GRAINEO_PRINT_OPEN=<part key>,…: opens parts
+        // (paper, margins, grid, sheet, size, stroke, text, exif, printer, color, quality); GRAINEO_PRINT_MENU=template:
+        // the template menu stands open
+        if let Some(t) = engine::env::var("GRAINEO_PRINT_TAB").ok().and_then(|v| super::panels::PrintTab::from_key(v.trim())) {
+            self.print_room.tab = t;
+        }
+        if let Ok(keys) = engine::env::var("GRAINEO_PRINT_OPEN") {
+            for key in keys.split(',').map(str::trim).filter(|k| !k.is_empty()) {
+                crate::sections::runtime::set_open(&format!("local/{}-{key}", super::panels::AREA), true);
+            }
+        }
+        self.print_room.test_menu = engine::env::var("GRAINEO_PRINT_MENU").ok();
         match engine::env::var("GRAINEO_PRINT_STRIP").as_deref() {
             Ok("selection") => self.print_room.show_all = false,
             Ok("all") => self.print_room.show_all = true,
@@ -369,6 +385,9 @@ impl App {
     /// print list and the layout follow, the preview goes to the page of the main photo, the strip scrolls if `follow`.
     pub(super) fn print_selection_changed(&mut self, follow: Option<Follow>) {
         self.print_mark_changed(follow);
+        // a photo fixed to a cell is printed whether selected or not, so a change of the selection releases the fixings
+        // of photos that are not selected (else a photo dragged onto a cell once could never be taken out again)
+        super::release_unselected(&mut self.print_room.t, &self.print_room.sel.selected);
         let sel = &self.print_room.sel;
         let mut ids: Vec<i64> = Vec::with_capacity(sel.selected.len());
         for e in self.entries.iter_mut() {
@@ -648,7 +667,8 @@ impl App {
                         let ir = Rect::from_center_size(img_area.center(), sz * k);
                         crate::library_turn::paint_image(ui.painter(), t.id(), ir, q, tint);
                         // the same marks as in the main filmstrip (strip_marks.rs)
-                        crate::strip_marks::paint_label(ui.painter(), ir, e.meta.label);
+                        let ground = if resp.hovered() && !is_sel { crate::lr::gray(0x3c) } else { Color32::TRANSPARENT };
+                        crate::strip_marks::paint_label(ui.painter(), ir, e.meta.label, ground);
                     }
                     None => {
                         wanted.push(image);
@@ -656,9 +676,9 @@ impl App {
                     }
                 }
                 // info bar below the photo (as in the main filmstrip, strip_marks.rs)
-                if let Some(px) = filmstrip_layout::bar_icon(cells_h).filter(|_| self.strip_info && layout.meta_h > filmstrip_layout::LABEL_BAND) {
+                if let Some(px) = filmstrip_layout::bar_icon(cells_h).filter(|_| self.strip_info && layout.meta_h > filmstrip_layout::label_band()) {
                     let bottom = r.top() + pad + layout.thumb_h;
-                    let bar = Rect::from_min_max(egui::pos2(r.left() + pad + 2.0, bottom + filmstrip_layout::LABEL_BAND), egui::pos2(r.right() - pad - 2.0, bottom + layout.meta_h));
+                    let bar = Rect::from_min_max(egui::pos2(r.left() + pad + 2.0, bottom + filmstrip_layout::label_band()), egui::pos2(r.right() - pad - 2.0, bottom + layout.meta_h));
                     crate::strip_marks::paint_bar(ui.painter(), bar, px, marks, is_sel || resp.hovered(), false);
                 }
                 // thin mark below the photos on the page shown
@@ -702,6 +722,29 @@ mod tests {
         let mut v: Vec<i64> = s.selected.iter().copied().collect();
         v.sort();
         v
+    }
+
+    /// What the library hands over on opening is what Print shows – and one plain click takes it back to one photo, a
+    /// ⌘-click takes any photo out (the sunflower: a photo in the sheet that could not be taken out again).
+    #[test]
+    fn the_opening_selection_can_be_reset_and_every_photo_taken_out() {
+        let mut s = Selection::of_library(&[11, 12, 13], Some(12));
+        s.click(&ORDER, 2, false, false);
+        assert_eq!(sel(&s), vec![12], "a plain click: that photo alone");
+        let mut s = Selection::of_library(&[11, 12, 13], Some(12));
+        s.click(&ORDER, 3, true, false);
+        assert_eq!(sel(&s), vec![11, 12, 13].into_iter().filter(|&p| p != 13).collect::<Vec<_>>(), "the main photo's neighbour leaves");
+        for id in [11, 12, 13] {
+            let mut s = Selection::of_library(&[11, 12, 13], Some(12));
+            let pos = ORDER.iter().position(|&o| o == id).unwrap();
+            s.click(&ORDER, pos, true, false);
+            assert!(!s.selected.contains(&id), "{id} left by ⌘-click");
+            assert!(!s.positions(&ORDER).contains(&pos));
+        }
+        // taken all out: empty, nothing is printed and nothing stays hidden
+        let mut s = Selection::of_library(&[12], Some(12));
+        s.click(&ORDER, 2, true, false);
+        assert!(s.selected.is_empty() && s.positions(&ORDER).is_empty());
     }
 
     #[test]

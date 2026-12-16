@@ -120,12 +120,12 @@ impl Start {
                 ui.label(egui::RichText::new(crate::tr("Die Bibliothek konnte nicht umgestellt werden")).size(16.0));
                 ui.add_space(10.0);
                 if backup.exists() {
-                    ui.label(crate::tr("Es wurde nichts verändert, deine Fotos und die Bibliothek sind unversehrt. Eine Sicherung der Bibliothek liegt hier:"));
+                    ui.label(crate::tr("Nichts verändert. Sicherung der Bibliothek:"));
                     ui.add_space(4.0);
                     ui.label(egui::RichText::new(backup.display().to_string()).monospace());
                 } else {
                     // the backup itself failed: there is none, and nothing was touched
-                    ui.label(crate::tr("Es wurde nichts verändert, deine Fotos und die Bibliothek sind unversehrt."));
+                    ui.label(crate::tr("Nichts verändert."));
                 }
                 ui.add_space(10.0);
                 ui.label(egui::RichText::new(crate::trf!("Meldung: {e}", e = error)).weak());

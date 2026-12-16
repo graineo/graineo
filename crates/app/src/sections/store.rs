@@ -33,7 +33,7 @@ use serde_json::{json, Value};
 use super::model::{Arrangement, Floating, Layout, SectionsState, SideLayout, Side, View, Zone, HOME_W, MAX_W, MAX_ZONES, ZONE_W, item, valid_item};
 use super::registry;
 
-/// Key in `settings.json`: one layout per tray (`"edit"`, `"presets"` …).
+/// Key in `settings.json`: one layout per tray (`"edit"`, `"info"` …).
 pub const LAYOUT_KEY: &str = "sectionLayout";
 /// Key in `settings.json`: version of the section layout.
 pub const LAYOUT_VERSION_KEY: &str = "sectionLayoutVersion";
@@ -52,6 +52,10 @@ pub const ARROWS_KEY: &str = "sectionArrows";
 pub const FAVORITES_KEY: &str = "sliderFavorites";
 /// The darkroom's former tray "Rand" (1.7, before its section moved into "Abzug").
 pub const FORMER_BORDER_TRAY: &str = "darkroom-border";
+/// The former right tray "Presets" (navigator, history; gone in 1.9.4: the presets moved into the Look fach, the steps
+/// into the fach VERLAUF): its stored layout is neither read nor kept. Its zone items (`presets/history`) fall away
+/// when the zones are read (an unregistered tray).
+pub const FORMER_PRESETS_TRAY: &str = "presets";
 
 /// Keys of sections that were split or renamed (1.7, reordered Edit tray): a stored `basic` stands for white balance
 /// and tone, `details` for sharpening and noise. Keys folded from former titles (before they had a fixed key) map to
@@ -234,7 +238,7 @@ pub fn tray_to_value(l: &Layout) -> Value {
 /// The trays stored in `all` (the former tray "Rand" as `darkroom-print`).
 fn stored_trays(all: &Value) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for k in all.as_object().into_iter().flat_map(|o| o.keys()) {
+    for k in all.as_object().into_iter().flat_map(|o| o.keys()).filter(|k| *k != FORMER_PRESETS_TRAY) {
         let t = if k == FORMER_BORDER_TRAY { "darkroom-print" } else { k.as_str() };
         if !out.iter().any(|o| o == t) {
             out.push(t.to_string());
@@ -408,6 +412,9 @@ pub fn load(get: &dyn Fn(&'static str) -> Value) -> Loaded {
 /// (the other stored trays stay as they are).
 pub fn layouts_value<'a>(s: &SectionsState, base: Value, trays: impl IntoIterator<Item = &'a String>) -> Value {
     let mut v = if base.is_object() { base } else { json!({}) };
+    if let Some(o) = v.as_object_mut() {
+        o.remove(FORMER_PRESETS_TRAY);
+    }
     for t in trays {
         v[t.as_str()] = tray_to_value(&s.tray(t));
     }
@@ -573,7 +580,7 @@ mod tests {
             ),
             (
                 "test.7 user flow",
-                json!({ "sectionLayoutVersion": 2, "sectionLayout": { "edit": { "floating": [], "order": ["tone_equalizer", "white_balance", "noise", "sharpening", "tone", "presence", "tone_curve", "color_casts", "color_mixer", "skin_tones", "color_harmony", "color_grading", "effects", "lens"] }, "presets": { "floating": [], "order": [] } }, "panelZones": { "develop": { "left": { "w": 3.0, "zones": [] }, "right": { "w": 3.0, "zones": [{ "items": ["edit/noise"], "w": 2.0 }] } }, "v": 1 } }),
+                json!({ "sectionLayoutVersion": 2, "sectionLayout": { "edit": { "floating": [], "order": ["tone_equalizer", "white_balance", "noise", "sharpening", "tone", "presence", "tone_curve", "color_casts", "color_mixer", "skin_tones", "color_harmony", "color_grading", "effects", "lens"] }, "info": { "floating": [], "order": [] } }, "panelZones": { "develop": { "left": { "w": 3.0, "zones": [] }, "right": { "w": 3.0, "zones": [{ "items": ["edit/noise"], "w": 2.0 }] } }, "v": 1 } }),
             ),
             (
                 "test.7 darkroom print",
@@ -633,7 +640,7 @@ mod tests {
             r ^= r << 17;
             (r % n.max(1) as u64) as usize
         };
-        let trays = ["edit", "presets", "info", "darkroom-print", "print-right", "sensor"];
+        let trays = ["edit", "info", "darkroom-print", "darkroom-dodge", "sensor"];
         for n in 0..2_000 {
             let mut all = serde_json::Map::new();
             for tray in trays.iter().chain([&FORMER_BORDER_TRAY]) {
@@ -715,19 +722,20 @@ mod tests {
         s.apply(Command::MoveBefore { tray: "edit".into(), key: "noise".into(), before: Some("tone".into()), present: registry::default_order("edit") });
         s.apply(Command::Float { view: View::Develop, tray: "edit".into(), key: "lens".into(), offset: Some([-312.34, 40.06]) });
         s.apply(Command::ResizeField { tray: "edit".into(), key: "lens".into(), height: Some(240.4) });
-        let base = json!({ "presets": { "order": ["history"], "floating": [] }, "darkroom-border": { "pinned": ["rand_rahmen"] } });
+        let base = json!({ "info": { "order": ["rating"], "floating": [] }, "presets": { "order": ["history"], "floating": [] }, "darkroom-border": { "pinned": ["rand_rahmen"] } });
         let v = layouts_value(&s, base, ["edit".to_string()].iter());
-        assert_eq!(v["presets"], json!({ "order": ["history"], "floating": [] }), "other trays stay");
+        assert_eq!(v["info"], json!({ "order": ["rating"], "floating": [] }), "other trays stay");
+        assert!(v.get("presets").is_none(), "the former tray Presets (gone in 1.9.4) is not kept");
         let f = &v["edit"]["floating"][0];
         assert_eq!((f["section"].as_str(), f.get("collapsed"), f["h"].as_f64()), (Some("lens"), None, Some(240.0)), "no open state of its own");
         // positions to a tenth of a point
         assert!((f["x"].as_f64().unwrap() + 312.3).abs() < 1e-4 && (f["y"].as_f64().unwrap() - 40.1).abs() < 1e-4, "{f}");
         assert!(v["edit"].get("pinned").is_none());
-        s.apply(Command::MoveToZone { view: View::Print, item: "print-right/text".into(), target: Target::NewZone(Side::Left) });
+        s.apply(Command::MoveToZone { view: View::Print, item: "darkroom-dodge/abwedeln_nachbelichten".into(), target: Target::NewZone(Side::Left) });
         let z = zones_value(&s, json!({ "v": 1, "library": { "left": { "w": 3.0, "zones": [] } } }), [View::Print].iter());
         assert_eq!(z["v"], json!(1));
         assert_eq!(z["library"], json!({ "left": { "w": 3.0, "zones": [] } }));
-        assert_eq!(z["print"]["left"]["zones"][0]["items"], json!(["print-right/text"]));
+        assert_eq!(z["print"]["left"]["zones"][0]["items"], json!(["darkroom-dodge/abwedeln_nachbelichten"]));
     }
 
     // ---- formerly in section_dock (1.8.0-test.7)
@@ -743,6 +751,20 @@ mod tests {
         assert_eq!(l.order, keys(&["abzug", "rand_rahmen", "papier", "grad_und_papierton"]));
         assert_eq!(l.floating("rand_rahmen").and_then(|f| f.offset), Some([10.0, 20.0]));
         assert_eq!(tray_from_stored("darkroom-negative", &all), Layout::default());
+    }
+
+    /// The right tray Presets is gone (1.9.4): its stored layout and its zone items are read without error and left out,
+    /// everything else stays.
+    #[test]
+    fn the_former_presets_tray_is_dropped_when_loading() {
+        let l = load_json(json!({
+            "sectionLayoutVersion": LAYOUT_VERSION,
+            "sectionLayout": { "presets": { "order": ["history"], "floating": [{ "section": "history", "x": 1.0, "y": 2.0 }] }, "info": { "order": ["rating"], "floating": [] } },
+            "panelZones": { "v": 1, "develop": { "right": { "w": 3.0, "zones": [{ "items": ["presets/history", "edit/noise"], "w": 2.0 }] } } }
+        }));
+        assert!(!l.state.trays.contains_key("presets"));
+        assert!(l.state.trays.contains_key("info"));
+        assert_eq!(l.state.arrangement(View::Develop).right.zones, vec![Zone { w: 2.0, items: keys(&["edit/noise"]) }]);
     }
 
     #[test]
@@ -951,7 +973,7 @@ mod tests {
             r ^= r << 17;
             r
         };
-        let trays = ["edit", "presets", "info", "darkroom-print", "print-right"];
+        let trays = ["edit", "info", "darkroom-print", "darkroom-dodge"];
         for n in 0..500 {
             let mut s = SectionsState::default();
             for _ in 0..(next() % 60) {

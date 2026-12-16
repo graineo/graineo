@@ -1,5 +1,5 @@
 //! Remembers the rest of the interface across restarts (1.7, user 29.11.2026: "the app should remember all positions
-//! and states"): filmstrip, toolbar below the photo and top bar shown or hidden, the info bar's level (I), the lights
+//! and states"): filmstrip and toolbar below the photo shown or hidden, the info bar's level (I), the lights
 //! (L), the tool of the rail, the darkroom, and the window (size, place, maximised, full screen). One value
 //! `interfaceState` in `settings.json`, written only when it changed and no mouse button is held, on a background
 //! thread (as `panel_memory.rs`, which keeps the side panels, and `library_view_memory.rs`).
@@ -36,7 +36,6 @@ pub struct Window {
 pub struct State {
     pub filmstrip: bool,
     pub toolbar: bool,
-    pub top_bar: bool,
     pub info_level: u8,
     pub info_level_before: u8,
     pub lights: u8,
@@ -56,10 +55,11 @@ pub fn tool_key(t: ToolTab) -> &'static str {
         ToolTab::Crop => "crop",
         ToolTab::Masks => "masks",
         ToolTab::Retouch => "retouch",
-        ToolTab::Presets => "presets",
         ToolTab::Sensor => "sensor",
         ToolTab::Versions => "versions",
         ToolTab::Merge => "merge",
+        ToolTab::Activity => "activity",
+        ToolTab::History => "history",
     }
 }
 
@@ -71,10 +71,11 @@ pub fn tool_from_key(k: &str) -> Option<ToolTab> {
         "crop" => ToolTab::Crop,
         "masks" => ToolTab::Masks,
         "retouch" => ToolTab::Retouch,
-        "presets" => ToolTab::Presets,
         "sensor" => ToolTab::Sensor,
         "versions" => ToolTab::Versions,
         "merge" => ToolTab::Merge,
+        "activity" => ToolTab::Activity,
+        "history" => ToolTab::History,
         _ => return None,
     })
 }
@@ -84,7 +85,6 @@ impl State {
         let mut v = json!({
             "filmstrip": self.filmstrip,
             "toolbar": self.toolbar,
-            "topBar": self.top_bar,
             "infoLevel": self.info_level,
             "infoLevelBefore": self.info_level_before,
             "lights": self.lights,
@@ -113,10 +113,10 @@ impl State {
                 fullscreen: w.get("fullscreen").and_then(Value::as_bool).unwrap_or(false),
             })
         });
+        // (a `topBar` of older files is ignored: the top bar is gone)
         State {
             filmstrip: flag("filmstrip", self.filmstrip),
             toolbar: flag("toolbar", self.toolbar),
-            top_bar: flag("topBar", self.top_bar),
             info_level: small("infoLevel", 3, self.info_level),
             info_level_before: small("infoLevelBefore", 3, self.info_level_before),
             lights: small("lights", 2, self.lights),
@@ -134,7 +134,7 @@ pub fn start_window() -> Option<Window> {
     if cfg!(test) {
         return None;
     }
-    let base = State { filmstrip: true, toolbar: true, top_bar: true, info_level: 2, info_level_before: 0, lights: 0, tool: ToolTab::Info, darkroom: false, window: None, panel_widths: Default::default() };
+    let base = State { filmstrip: true, toolbar: true, info_level: 2, info_level_before: 0, lights: 0, tool: ToolTab::Info, darkroom: false, window: None, panel_widths: Default::default() };
     let w = base.merged(&library::settings::value(KEY)).window?;
     usable_window(w).then_some(w)
 }
@@ -182,11 +182,10 @@ impl crate::App {
         State {
             filmstrip: self.show_filmstrip,
             toolbar: self.show_toolbar,
-            top_bar: self.show_top,
             info_level: self.info_level,
             info_level_before: self.info_level_before,
             lights: self.lights,
-            tool: self.tool_tab,
+            tool: self.current_tool(),
             darkroom: self.tab == crate::Tab::Develop && self.darkroom.active,
             window,
             panel_widths: self.panel_widths,
@@ -201,11 +200,10 @@ impl crate::App {
         let base = State {
             filmstrip: self.show_filmstrip,
             toolbar: self.show_toolbar,
-            top_bar: self.show_top,
             info_level: self.info_level,
             info_level_before: self.info_level_before,
             lights: self.lights,
-            tool: self.tool_tab,
+            tool: self.current_tool(),
             darkroom: false,
             window: None,
             panel_widths: self.panel_widths,
@@ -213,13 +211,12 @@ impl crate::App {
         let s = base.merged(&library::settings::value(KEY));
         self.show_filmstrip = s.filmstrip;
         self.show_toolbar = s.toolbar;
-        self.show_top = s.top_bar;
         self.info_level = s.info_level;
         self.info_level_before = s.info_level_before;
         self.lights = s.lights;
         self.panel_widths = s.panel_widths;
         // the tool (and the darkroom) follow when the app starts in the single view (`workspace::restore_view`)
-        *RESTORE.lock().unwrap_or_else(|e| e.into_inner()) = Some((s.tool, s.darkroom));
+        *RESTORE.lock().unwrap_or_else(|e| e.into_inner()) = Some((self.placement.view(crate::tool_placement::View::Develop).current(), s.darkroom));
         self.interface_saved = Some(s);
     }
 
@@ -254,26 +251,25 @@ impl crate::App {
 mod tests {
     use super::*;
 
-    const BASE: State = State { filmstrip: true, toolbar: true, top_bar: true, info_level: 2, info_level_before: 0, lights: 0, tool: ToolTab::Info, darkroom: false, window: None, panel_widths: crate::panel_width::Widths { left: 264.0, edit: 320.0, info: 300.0, film: 300.0, print: 300.0 } };
+    const BASE: State = State { filmstrip: true, toolbar: true, info_level: 2, info_level_before: 0, lights: 0, tool: ToolTab::Info, darkroom: false, window: None, panel_widths: crate::panel_width::Widths { left: 264.0, right: 320.0 } };
 
     #[test]
     fn interface_round_trip_through_settings_text() {
         let s = State {
             filmstrip: false,
             toolbar: false,
-            top_bar: true,
             info_level: 3,
             info_level_before: 1,
             lights: 1,
             tool: ToolTab::FilmLook,
             darkroom: true,
             window: Some(Window { x: 120.0, y: 80.0, w: 1280.0, h: 800.0, maximized: false, fullscreen: false }),
-            panel_widths: crate::panel_width::Widths { left: 300.0, edit: 380.0, info: 300.0, film: 280.0, print: 320.0 },
+            panel_widths: crate::panel_width::Widths { left: 300.0, right: 380.0 },
         };
         let text = serde_json::to_string_pretty(&json!({ KEY: s.to_json() })).unwrap();
         let back: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(BASE.merged(&back[KEY]), s);
-        for t in [ToolTab::Info, ToolTab::Edit, ToolTab::FilmLook, ToolTab::Crop, ToolTab::Masks, ToolTab::Retouch, ToolTab::Presets, ToolTab::Sensor, ToolTab::Versions, ToolTab::Merge] {
+        for t in [ToolTab::Info, ToolTab::Edit, ToolTab::FilmLook, ToolTab::Crop, ToolTab::Masks, ToolTab::Retouch, ToolTab::Sensor, ToolTab::Versions, ToolTab::Merge] {
             assert_eq!(tool_from_key(tool_key(t)), Some(t));
         }
     }

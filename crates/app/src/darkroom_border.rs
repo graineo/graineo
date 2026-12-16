@@ -6,7 +6,7 @@
 //! - **On paper**: shows the photo with paper white (slightly tinted, never pure white, warm or cool
 //!   with paper tone) in darker surroundings. Display only: settings and export stay untouched.
 
-use crate::sections::Section;
+
 use develop::film::{self, FilmSettings, BorderFractions};
 use eframe::egui;
 use egui::{Color32, Rect, Vec2};
@@ -241,14 +241,14 @@ impl App {
     }
 
     /// "Border & frame" sliders on the right side.
-    pub(crate) fn darkroom_border_sliders(&mut self, ui: &mut egui::Ui, index: usize) {
+    pub(crate) fn darkroom_border_sliders(&mut self, ui: &mut egui::Ui, parts: &crate::area_tray::Parts, index: usize) {
         let d = FilmSettings::default();
         let f = &mut self.entries[index].settings.film;
         if !f.is_active() {
             return;
         }
         let changed = f.print_border != d.print_border || f.print_border_bottom != d.print_border_bottom || f.film_border != d.film_border || f.film_strip != d.film_strip || f.paper_white != d.paper_white;
-        if Section::new("Rand & Rahmen").changed(changed).show(ui, |ui| {
+        if parts.part(ui, "rand_rahmen", "Rand", crate::area_tray::PartOptions { modified: changed, ..Default::default() }, |ui| {
             let mut t = f.print_border as f64;
             if lr::slider(ui, "Papierrand", &mut t, 0.0..=15.0, 0.0, 0.1) {
                 f.print_border = t as f32;
@@ -263,7 +263,7 @@ impl App {
                 f.film_strip = style == 2;
             }
             lr::labeled_segmented(ui, "Papierweiß", &mut f.paper_white, &[(0, "Warm"), (1, "Neutral"), (2, "Creme")], lr::SegRow::DEFAULT);
-        }).reset {
+        }) {
             f.print_border = d.print_border;
             f.print_border_bottom = d.print_border_bottom;
             f.film_border = d.film_border;

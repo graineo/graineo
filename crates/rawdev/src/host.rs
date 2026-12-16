@@ -144,7 +144,7 @@ impl Host for NoLibrary {
     fn export_metadata_in_memory(&self, jpeg: &[u8], original: &Path, fields: &ExportFields) -> Option<Result<(Vec<u8>, String), String>> {
         Some(own_metadata(jpeg, original, fields))
     }
-    fn export_may_replace(&self, _target: &Path, _image: i64) -> bool {
+    fn export_may_replace(&self, _target: &Path, _image: i64, _beside: bool) -> bool {
         false
     }
     fn export_take_in(&self, _written: &Path, _image: i64) -> Result<(), String> {

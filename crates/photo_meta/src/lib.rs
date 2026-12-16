@@ -6,6 +6,7 @@
 //! library (browser version) and both sides keep one definition instead of a copy each.
 
 pub mod date;
+pub mod exif_header;
 pub mod export_meta;
 pub mod fixed_lens;
 pub mod formats;
@@ -16,5 +17,6 @@ pub mod lightroom;
 pub mod merge;
 pub mod meta_writer;
 pub mod orientation;
+pub mod sigma_lens;
 pub mod x3f_shot;
 pub mod xml_text;

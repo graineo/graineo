@@ -35,6 +35,8 @@ pub enum Source {
     /// a row of a list sorted by dragging (`Held::tray` names the list, `key` the row; the slider favourites,
     /// `model::FAVORITES_LIST`): it moves only within its list, a click on it does nothing here
     Row,
+    /// A whole tool on one of the rails.
+    Tool { side: Side, view: Option<View> },
 }
 
 /// The section a press is on: tray, key, where it lies, its title and its header as drawn.
@@ -81,6 +83,8 @@ pub enum Target {
     FieldPlace { at: Pos2, in_stack: bool },
     /// a row of a list right before that row (`None`: at the end)
     RowBefore(Option<String>),
+    /// Insert a tool on the opposite rail, before this tool (or at the end).
+    ToolRail { side: Side, before: Option<String> },
 }
 
 /// The drag of a section.
@@ -127,6 +131,8 @@ pub enum Effect {
 pub struct Out {
     pub commands: Vec<Command>,
     pub effects: Vec<Effect>,
+    /// A tool move, applied by the placement owner.
+    pub tool_drop: Option<(String, Side, Option<String>, Option<View>)>,
     /// lines for the log
     pub log: Vec<String>,
 }
@@ -153,6 +159,16 @@ pub struct ZoneHit {
     pub items: Vec<(String, Rect)>,
 }
 
+/// A rail and the tools drawn on it in visual order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolRailHit {
+    pub side: Side,
+    pub rect: Rect,
+    pub tools: Vec<(String, Rect)>,
+    /// Fixed buttons, reported for test geometry but not insertion targets.
+    pub fixed: Vec<(String, Rect)>,
+}
+
 /// The geometry drawn in the last frame, everything a drop is judged on (built per frame, never kept as state).
 #[derive(Clone, Debug, Default)]
 pub struct HitMap {
@@ -162,6 +178,7 @@ pub struct HitMap {
     /// trays drawn visibly
     pub trays: Vec<TrayHit>,
     pub zones: Vec<ZoneHit>,
+    pub tool_rails: Vec<ToolRailHit>,
     /// the home zones that are trays (a section let go there goes back into its tray); empty: everything counts
     pub homes: Vec<Rect>,
     /// every zone's surface, home zones included
@@ -230,7 +247,10 @@ impl HitMap {
         self.zones
             .iter()
             .find(|z| z.surface.contains(p))
-            .map(|z| (z.inner.left() + pad, z.inner.width() - 2.0 * pad - crate::lr::SCROLL_BAND))
+            .map(|z| {
+                let room = crate::panel_zones::content_room(z.side, z.inner);
+                (room.left() + pad, room.width() - 2.0 * pad)
+            })
             .or_else(|| self.new_zones.iter().find(|(_, r)| r.contains(p)).map(|(_, r)| (r.left() + pad, r.width() - 2.0 * pad)))
     }
 
@@ -243,6 +263,12 @@ impl HitMap {
 
     /// The target of `held` pressed at `at` with the pointer at `p`.
     pub fn target(&self, held: &Held, at: Pos2, p: Pos2) -> Target {
+        if let Source::Tool { side, view } = held.source {
+            if self.view != view { return Target::None; }
+            return self.tool_rails.iter().find(|r| r.side != side && r.rect.contains(p)).map_or(Target::None, |r| {
+                Target::ToolRail { side: r.side, before: r.tools.iter().find(|(_, rect)| p.y < rect.center().y).map(|(key, _)| key.clone()) }
+            });
+        }
         if held.source == Source::Row {
             // within its list only, judged on the rows as drawn; a list not drawn takes nothing
             return self.lists.iter().find(|(l, _)| *l == held.tray).map_or(Target::None, |(_, rows)| Target::RowBefore(drop_before(rows, &held.key, p.y)));
@@ -280,7 +306,7 @@ impl HitMap {
                         return Target::TrayBefore(drop_before(&t.slots, &held.key, p.y));
                     }
                 }
-                Source::Zone | Source::Row => {}
+                Source::Zone | Source::Row | Source::Tool { .. } => {}
             }
         }
         if held.field().is_none() && self.anchors.is_some() && self.over_photo(&held.tray, p) {
@@ -317,7 +343,11 @@ pub fn press(d: Drag, held: Held, at: Pos2, covered: bool) -> Drag {
 /// One frame of the drag.
 pub fn step(d: Drag, i: &Input, hit: &HitMap) -> (Drag, Out) {
     let mut out = Out::default();
-    let stop = i.esc || i.lost;
+    let view_changed = match &d {
+        Drag::Pressed { held, .. } | Drag::Dragging { held, .. } => matches!(held.source, Source::Tool { view, .. } if view != hit.view),
+        _ => false,
+    };
+    let stop = i.esc || i.lost || view_changed;
     let after_stop = if i.down && !i.lost { Drag::Cancelled } else { Drag::Idle };
     let next = match d {
         Drag::Idle => Drag::Idle,
@@ -332,7 +362,7 @@ pub fn step(d: Drag, i: &Input, hit: &HitMap) -> (Drag, Out) {
             if stop {
                 after_stop
             } else if !i.down {
-                if !covered && held.source != Source::Row {
+                if !covered && !matches!(held.source, Source::Row | Source::Tool { .. }) {
                     out.effects.push(Effect::Toggle { tray: held.tray, key: held.key });
                 }
                 Drag::Idle
@@ -352,13 +382,13 @@ pub fn step(d: Drag, i: &Input, hit: &HitMap) -> (Drag, Out) {
         Drag::Dragging { held, at, since, target, lifted, field } => {
             let p = i.pos;
             if stop {
-                if held.field().is_none() && held.source != Source::Row {
+                if held.field().is_none() && !matches!(held.source, Source::Row | Source::Tool { .. }) {
                     if let Some(p) = p {
                         // the copy glides back, nothing moves
                         out.effects.push(Effect::Settle { tray: held.tray.clone(), key: held.key.clone(), from: hit.ghost_rect(&held.tray, p, at - held.head.min, held.head.size()), title: held.title.clone() });
                     }
                 }
-                out.log.push(format!("section {}: drag cancelled ({})", held.item(), if i.esc { "Esc" } else { "focus lost" }));
+                out.log.push(format!("section {}: drag cancelled ({})", held.item(), if i.esc { "Esc" } else if view_changed { "view changed" } else { "focus lost" }));
                 after_stop
             } else {
                 let target = p.map_or(target, |p| hit.target(&held, at, p));
@@ -382,6 +412,12 @@ pub fn step(d: Drag, i: &Input, hit: &HitMap) -> (Drag, Out) {
 
 /// The held section let go over `target`: the commands and the glide of its copy.
 fn drop(held: &Held, at: Pos2, target: &Target, field: Option<(Pos2, bool)>, p: Option<Pos2>, hit: &HitMap, out: &mut Out) {
+    if let Source::Tool { view, .. } = held.source {
+        if let Target::ToolRail { side, before } = target {
+            out.tool_drop = Some((held.key.clone(), *side, before.clone(), view));
+        }
+        return;
+    }
     let (tray, key, it) = (held.tray.clone(), held.key.clone(), held.item());
     let view = hit.view.unwrap_or(View::Develop);
     let code = hit.tray(&tray).map(|t| t.code.clone()).unwrap_or_default();
@@ -443,6 +479,7 @@ fn drop(held: &Held, at: Pos2, target: &Target, field: Option<(Pos2, bool)>, p: 
             put = false;
             out.commands.push(Command::MoveField { tray: tray.clone(), key: key.clone(), offset: if *in_stack { None } else { hit.offset(*place) } });
         }
+        Target::ToolRail { .. } => unreachable!("only a tool can target a rail"),
         Target::RowBefore(before) => {
             put = false;
             if tray == FAVORITES_LIST {

@@ -34,7 +34,7 @@ pub enum Stack {
     Library,
     /// develop history of the open photo
     Photo,
-    /// own presets deleted ("VORGABE LÖSCHEN")
+    /// own presets deleted ("Löschen" in the context menu of an own tile)
     Preset,
 }
 
@@ -111,7 +111,7 @@ impl crate::App {
         }
     }
 
-    /// "VORGABE LÖSCHEN": take the own preset out of the list; ⌘Z puts it back.
+    /// "Löschen" in the context menu of an own tile: take the own preset out of the list; ⌘Z puts it back.
     pub(crate) fn delete_own_preset(&mut self, i: usize) {
         if i >= self.presets.len() {
             return;

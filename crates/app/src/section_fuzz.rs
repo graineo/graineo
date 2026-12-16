@@ -6,11 +6,11 @@
 //!   ⌘-click, ⌥-click and double click on a header; dragging a header within its tray (onto the upper part, middle or
 //!   lower part of another header, below the last one), into the other side panel ("Neuer Bereich" or an existing
 //!   zone), onto the photo (floating field) and back, Escape in the middle of a drag; scrolling a tray; dragging the
-//!   width grip of a panel; Color ↔ black & white (V). Switching the tool (Edit, Masks, Info, Presets, Film & Look,
+//!   width grip of a panel; Color ↔ black & white (V). Switching the tool (Edit, Masks, Info, Film & Look,
 //!   darkroom trays, Print), the photo, the solo mode and restarting the app go through the same functions as their
 //!   buttons (`choose_tool`, `select` …), not through pointer events.
 //! - `GRAINEO_SECTION_FUZZ=plan`: a fixed plan instead: every section of every tray opened and closed once (Edit, Masks,
-//!   Info, Presets, darkroom, Print), for each photo kind of the folder and in colour and black & white, then the user
+//!   Info, darkroom, Print), for each photo kind of the folder and in colour and black & white, then the user
 //!   flow of 1.8.0-test.6/7 (Noise and the tone equalizer to the left, back to the right, Noise to the very bottom).
 //! - More keys: `upto=<n>` stops after step n and keeps the window open (`hold=1`) – replaying a finding;
 //!   `shots=<n>` takes a screenshot after each of the last n steps before `upto`.
@@ -168,6 +168,8 @@ struct Obs {
     placeholders: Vec<(String, Rect)>,
     /// a wheel notch is still being smoothed out: the scroll areas go on moving
     scrolling: bool,
+    placement: serde_json::Value,
+    left_is_tray: bool,
 }
 
 impl Obs {
@@ -200,29 +202,25 @@ impl Obs {
 
 /// The trays the shown view draws (their sections must all be on screen).
 fn active_trays(app: &App) -> Vec<&'static str> {
-    if app.print_room.open {
-        return vec!["print-left", "print-right"];
+    if app.print_room.open { return Vec::new(); }
+    if app.current.is_none() || app.in_grid() { return Vec::new(); }
+    // the darkroom's fächer are fixed cards: they hold no sections to find
+    if app.darkroom_active() { return Vec::new(); }
+    let tray = |tool| match tool {
+        ToolTab::Edit => Some("edit"), ToolTab::Masks => Some("masks"), ToolTab::Retouch => Some("retouch"),
+        ToolTab::Info => Some("info"), ToolTab::Sensor => Some("sensor"),
+        _ => None,
+    };
+    let mut result = Vec::new();
+    if app.show_right || app.peek[3] {
+        if let Some(name) = tray(app.tool_rail_active()) { result.push(name); }
     }
-    if app.current.is_none() || app.in_grid() {
-        return Vec::new();
+    if app.left_open() || app.peek[2] {
+        if let Some(name) = app.placement.view(app.placement_view()).left_tool().and_then(tray) {
+            if !result.contains(&name) { result.push(name); }
+        }
     }
-    if app.darkroom_active() {
-        return vec![app.darkroom.tool.tray()];
-    }
-    if app.tab == Tab::Sensor {
-        return vec!["sensor"];
-    }
-    if app.tab != Tab::Develop || app.profile_browser {
-        return Vec::new();
-    }
-    match app.tool_rail_active() {
-        ToolTab::Edit => vec!["edit"],
-        ToolTab::Masks => vec!["masks"],
-        ToolTab::Retouch => vec!["retouch"],
-        ToolTab::Info => vec!["info"],
-        ToolTab::Presets => vec!["presets"],
-        _ => Vec::new(),
-    }
+    result
 }
 
 fn view_name(app: &App) -> String {
@@ -233,13 +231,13 @@ fn view_name(app: &App) -> String {
     } else if app.in_grid() {
         "library".into()
     } else {
-        match app.tab { Tab::Develop => "develop", Tab::Sensor => "sensor", Tab::Export => "export", Tab::Library => "library" }.into()
+        match app.tab { Tab::Develop => "develop", Tab::Sensor => "sensor", Tab::Library => "library" }.into()
     }
 }
 
 fn tool_name(app: &App) -> String {
     if app.darkroom_active() {
-        return app.darkroom.tool.tray().to_string();
+        return format!("darkroom-{:?}", app.darkroom.tool).to_lowercase();
     }
     if app.profile_browser {
         return "filmlook".into();
@@ -285,7 +283,7 @@ fn read_obs(app: &App, ctx: &egui::Context) -> Obs {
             }
         }
     }
-    let grip_keys: [&'static str; 5] =["left", "edit", "info", "darkroomFilm", "darkroomPrint"];
+    let grip_keys: [&'static str; 2] = ["left", "right"];
     let grips: Vec<(&'static str, Rect)> = grip_keys
         .iter()
         .filter_map(|k| {
@@ -307,8 +305,8 @@ fn read_obs(app: &App, ctx: &egui::Context) -> Obs {
         }
     }
     // the left panel's home (library sources, film list) is no tray: its own collapsible groups ("Sammlungen" …) are
-    // left out, except in Print where the left home is the tray "print-left"
-    if !app.print_room.open {
+    // left out, the fach DRUCKEN (fixed parts) included
+    if app.print_room.open || app.darkroom_active() || app.placement.view(app.placement_view()).left_tool().is_none() {
         if let Some(home) = zones.iter().find(|z| z.0 == Side::Left && z.1 == 0).map(|z| z.2) {
             heads.retain(|h| !home.contains(h.rect.center()));
         }
@@ -334,6 +332,8 @@ fn read_obs(app: &App, ctx: &egui::Context) -> Obs {
         grips,
         zone_items,
         placeholders: panel_zones::placeholders(),
+        placement: app.placement.to_json(),
+        left_is_tray: !app.darkroom_active() && app.placement.view(app.placement_view()).left_tool().is_some(),
     }
 }
 
@@ -376,6 +376,7 @@ enum Action {
     Mono,
     Width(&'static str, f32),
     Tool(ToolSel),
+    ToolDrag,
     Restart,
     /// fixed plan: open and close every section of the shown trays
     OpenEach,
@@ -388,9 +389,8 @@ enum ToolSel {
     Edit,
     Masks,
     Info,
-    Presets,
     Look,
-    Darkroom(crate::darkroom_panel::Tool),
+    Darkroom(crate::darkroom_panel::RightTab),
     Print,
 }
 
@@ -446,6 +446,7 @@ enum Expect {
     Restored(Box<Snapshot>),
     /// the tray of `key` reached it into view
     Reached(String),
+    ToolMoved { key: String, side: Side },
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -468,6 +469,8 @@ struct Snapshot {
     /// open state of the headers of the shown trays
     open: Vec<(String, bool)>,
     zones: Vec<String>,
+    #[serde(default)]
+    placement: serde_json::Value,
     findings: u32,
 }
 
@@ -488,6 +491,7 @@ fn snapshot(st: &State, o: &Obs) -> Snapshot {
         floating: o.trays.iter().map(|t| (t.name.clone(), t.floating.clone())).collect(),
         open,
         zones: o.zone_items.clone(),
+        placement: o.placement.clone(),
         findings: st.findings,
     }
 }
@@ -798,11 +802,10 @@ fn restore_ops(st: &mut State, s: &Snapshot) {
         "edit" => Some(ToolSel::Edit),
         "masks" => Some(ToolSel::Masks),
         "info" => Some(ToolSel::Info),
-        "presets" => Some(ToolSel::Presets),
         "filmlook" => Some(ToolSel::Look),
-        "darkroom-negative" => Some(ToolSel::Darkroom(crate::darkroom_panel::Tool::Negative)),
-        "darkroom-print" => Some(ToolSel::Darkroom(crate::darkroom_panel::Tool::Print)),
-        "darkroom-dodge" => Some(ToolSel::Darkroom(crate::darkroom_panel::Tool::Dodge)),
+        "darkroom-paper" => Some(ToolSel::Darkroom(crate::darkroom_panel::RightTab::Paper)),
+        "darkroom-dodge" => Some(ToolSel::Darkroom(crate::darkroom_panel::RightTab::Dodge)),
+        "darkroom-recipes" => Some(ToolSel::Darkroom(crate::darkroom_panel::RightTab::Recipes)),
         _ => None,
     };
     let tool = if s.view == "print" { Some(ToolSel::Print) } else { tool };
@@ -818,8 +821,8 @@ fn restore_ops(st: &mut State, s: &Snapshot) {
 // choosing the next step
 
 fn fixed_plan() -> Vec<Action> {
-    use crate::darkroom_panel::Tool as Dk;
-    let tools = [ToolSel::Edit, ToolSel::Masks, ToolSel::Info, ToolSel::Presets, ToolSel::Darkroom(Dk::Negative), ToolSel::Darkroom(Dk::Print), ToolSel::Darkroom(Dk::Dodge), ToolSel::Print];
+    use crate::darkroom_panel::RightTab as Dk;
+    let tools = [ToolSel::Edit, ToolSel::Masks, ToolSel::Info, ToolSel::Darkroom(Dk::Paper), ToolSel::Darkroom(Dk::Dodge), ToolSel::Darkroom(Dk::Recipes), ToolSel::Print];
     let mut p = Vec::new();
     for kind in ["sigma", "raw"] {
         for mono in [false, true] {
@@ -843,6 +846,7 @@ fn fixed_plan() -> Vec<Action> {
     p.push(Action::OpenEach);
     p.push(Action::PhotoKind("raw".into(), true));
     p.push(Action::OpenEach);
+    p.push(Action::ToolDrag);
     p.push(Action::Restart);
     p.push(Action::OpenEach);
     p
@@ -881,9 +885,11 @@ fn next_action(st: &mut State, o: &Obs, c: &Config) -> Action {
     if heads.is_empty() || roll >= 90 {
         // the context: tool, photo, colour, width, solo, restart
         let k = r.below(100);
-        return if k < 40 {
-            use crate::darkroom_panel::Tool as Dk;
-            let t = [ToolSel::Edit, ToolSel::Edit, ToolSel::Edit, ToolSel::Masks, ToolSel::Info, ToolSel::Presets, ToolSel::Look, ToolSel::Darkroom(Dk::Negative), ToolSel::Darkroom(Dk::Print), ToolSel::Darkroom(Dk::Dodge), ToolSel::Print];
+        return if k < 12 && !crate::sections::interact::tool_rails_for_test().is_empty() {
+            Action::ToolDrag
+        } else if k < 40 {
+            use crate::darkroom_panel::RightTab as Dk;
+            let t = [ToolSel::Edit, ToolSel::Edit, ToolSel::Edit, ToolSel::Masks, ToolSel::Info, ToolSel::Look, ToolSel::Darkroom(Dk::Paper), ToolSel::Darkroom(Dk::Dodge), ToolSel::Darkroom(Dk::Recipes), ToolSel::Print];
             Action::Tool(*r.pick(&t).unwrap())
         } else if k < 60 && o.photos > 1 {
             Action::Photo(r.below(o.photos))
@@ -971,7 +977,6 @@ fn tool_call(t: ToolSel) -> Box<dyn FnOnce(&mut App)> {
                     ToolSel::Edit => ToolTab::Edit,
                     ToolSel::Masks => ToolTab::Masks,
                     ToolSel::Info => ToolTab::Info,
-                    ToolSel::Presets => ToolTab::Presets,
                     _ => ToolTab::FilmLook,
                 };
                 if w == ToolTab::FilmLook {
@@ -1051,6 +1056,22 @@ fn plan_ops(st: &mut State, o: &Obs, a: &Action) {
             ops.push_back(Op::Release(Modifiers::NONE));
             ops.push_back(Op::Frames(3));
             ops.push_back(Op::Hover(PointTo::At(egui::pos2(o.screen.center().x, o.screen.top() + 4.0))));
+        }
+        Action::ToolDrag => {
+            let rails = crate::sections::interact::tool_rails_for_test();
+            let pair = rails.iter().find_map(|source| {
+                let target = rails.iter().find(|r| r.side != source.side && r.rect.is_positive())?;
+                let (key, rect) = source.tools.iter().find(|(key, _)| crate::ui_memory::tool_from_key(key).is_some_and(|t| crate::tool_table::get(t).allow_left))?;
+                Some((key.clone(), rect.center(), target.rect.center(), target.side))
+            });
+            if let Some((key, from, to, side)) = pair {
+                st.expect = Expect::ToolMoved { key, side };
+                ops.push_back(Op::Hover(PointTo::At(from)));
+                ops.push_back(Op::Press(PointTo::At(from), Modifiers::NONE));
+                for i in 1..=16 { ops.push_back(Op::Hover(PointTo::At(from.lerp(to, i as f32 / 16.0)))); }
+                ops.push_back(Op::Release(Modifiers::NONE));
+                ops.push_back(Op::Frames(5));
+            }
         }
         Action::Scroll { right, f, dy } => {
             let x = if *right { o.home(Side::Right).map(|r| r.center().x) } else { o.home(Side::Left).map(|r| r.center().x) };
@@ -1349,12 +1370,26 @@ fn check(st: &mut State, o: &Obs) {
     if let Err(e) = crate::sections::runtime::invariants() {
         finding(st, Some(o), "model", &format!("invariant broken: {e}"));
     }
+    for view in ["library", "develop"] {
+        let left = o.placement[view]["leftTools"].as_array();
+        let right = o.placement[view]["rightOrder"].as_array();
+        if let (Some(left), Some(right)) = (left, right) {
+            for tool in crate::tool_table::ALL {
+                let key = crate::ui_memory::tool_key(tool);
+                let l = left.iter().filter(|v| v.as_str() == Some(key)).count();
+                let r = right.iter().filter(|v| v.as_str() == Some(key)).count();
+                if l + r != 1 || (l > 0 && !crate::tool_table::get(tool).allow_left) {
+                    finding(st, Some(o), "tool-placement", &format!("{view}: {key} has left={l}, right={r}"));
+                }
+            }
+        }
+    }
     let known = o.known();
     // 1. every section of a shown tray exactly once; no known section twice
     let mut count: HashMap<&str, Vec<&Head>> = HashMap::new();
     for h in &o.heads {
         // the library panel on the left (its own collapsible groups, e.g. "Sammlungen") is no tray
-        let library = o.view != "print" && o.zones.iter().any(|z| z.0 == Side::Left && z.1 == 0 && z.2.contains(h.rect.center()));
+        let library = o.view != "print" && !o.left_is_tray && o.zones.iter().any(|z| z.0 == Side::Left && z.1 == 0 && z.2.contains(h.rect.center()));
         if known.contains(&h.key) && !library {
             count.entry(h.key.as_str()).or_default().push(h);
         }
@@ -1496,12 +1531,22 @@ fn check(st: &mut State, o: &Obs) {
                 }
             }
         }
+        Expect::ToolMoved { key, side } => {
+            let view = if o.view == "library" { "library" } else { "develop" };
+            let on_left = o.placement[view]["leftTools"].as_array().is_some_and(|items| items.iter().any(|v| v.as_str() == Some(&key)));
+            if on_left != (side == Side::Left) {
+                finding(st, Some(o), "tool-drag", &format!("tool {key} did not move to {}", side.key()));
+            }
+        }
         Expect::Reached(key) => {
             if o.head(&key).is_some_and(|h| !h.visible()) {
                 finding(st, Some(o), "unreachable", &format!("section {key} still out of view after scrolling"));
             }
         }
         Expect::Restored(snap) => {
+            if !snap.placement.is_null() && o.placement != snap.placement {
+                finding(st, Some(o), "restart", "tool placement changed after restart");
+            }
             for (tray, shown) in &snap.shown {
                 if let Some(t) = o.tray(tray) {
                     if t.shown != *shown {

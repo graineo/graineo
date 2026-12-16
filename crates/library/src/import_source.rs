@@ -197,6 +197,10 @@ pub fn of_path(p: &Path) -> Option<(Arc<dyn Source>, String)> {
 /// The photos of a source as import candidates (sorted by path; day by capture/creation time).
 pub fn list(src: &dyn Source) -> Result<Vec<Candidate>, String> {
     let id = src.id();
+    // a camera over USB: its files are not read before the download, the camera names itself ("Canon EOS R5"); the
+    // first word stands for the maker (folder pattern `{Camera}`, `{Make}`)
+    let name = src.name();
+    let body = (!name.trim().is_empty()).then(|| crate::camera_names::Body::new(name.split_whitespace().next(), Some(&name), None));
     let mut out: Vec<Candidate> = src
         .list()?
         .into_iter()
@@ -208,7 +212,7 @@ pub fn list(src: &dyn Source) -> Result<Vec<Candidate>, String> {
             let format = crate::format_from_extension(name)?;
             // a day folder name only from a well-formed date (it becomes a folder: no '/', '..' or other characters)
             let tag = f.created.as_deref().and_then(|c| c.get(..10)).filter(|t| ci::is_day(t)).map(str::to_string).unwrap_or_else(ci::today);
-            Some(Candidate { path: camera_path(&id, &f.rel), size: f.size, format: format.to_string(), tag, capture: f.created, ..Default::default() })
+            Some(Candidate { path: camera_path(&id, &f.rel), size: f.size, format: format.to_string(), tag, capture: f.created, body: body.clone(), ..Default::default() })
         })
         .collect();
     out.sort_by(|a, b| a.path.cmp(&b.path));

@@ -40,6 +40,11 @@ pub struct Values {
     pub stars: u8,
     pub flag: i8,
     pub label: u8,
+    /// when reading: the raw text of `xmp:Label` (trimmed, `None` without one); never written
+    pub label_text: Option<String>,
+    /// when reading: `xmp:Label` holds a text without a graineo label (custom name, "Pink" …): `label` is 0 then, and
+    /// the library keeps its own label ([`crate::sync::reconcile_file_read`]); the text goes to `foreign_label`
+    pub label_unmapped: bool,
     /// keywords as path ("A|B|C"); leaves for `dc:subject` are derived from them
     pub keywords: Vec<String>,
     /// Unix seconds of the last change per group (`None` = unknown)
@@ -63,6 +68,15 @@ pub struct Values {
     pub creator: Option<String>,
     /// the further texts set in graineo (XMP name, value; `crate::text_fields::sidecar_extras`)
     pub extra_texts: Vec<(&'static str, String)>,
+}
+
+impl Values {
+    /// The label a read sidecar sets on a photo whose label is `current`: its own, or – for a label text without a
+    /// graineo label ([`Values::label_unmapped`], e.g. "Pink" or a custom name of another program) – `current`: such a
+    /// text never changes or clears a label (it is kept as raw text in `foreign_label`, `crate::foreign_store`).
+    pub fn label_over(&self, current: u8) -> u8 {
+        if self.label_unmapped { current } else { self.label }
+    }
 }
 
 /// May graineo write a sidecar (XMP) at `p`? Test and development runs must never write next to the person's photos
@@ -255,7 +269,13 @@ pub fn read_text(text: &str) -> Option<Values> {
         w.flag = -1; // XMP convention: −1 = rejected
     }
     if let Some(l) = field(&text, "xmp:Label") {
-        w.label = crate::label_names::active().from_text(&l).unwrap_or(0);
+        // an unknown text is kept (never lost) and is no label change; see `crate::foreign_label_map` for what
+        // other programs' labels mean
+        match crate::label_names::active().from_text(&l) {
+            Some(n) => w.label = n,
+            None => w.label_unmapped = true,
+        }
+        w.label_text = Some(l.trim().to_string()).filter(|t| !t.is_empty());
     }
     if let Some(m) = own_field(&text, "Flag").and_then(|m| m.trim().parse::<i8>().ok()) {
         w.flag = m.clamp(-1, 1);
@@ -329,7 +349,7 @@ fn without_element(body: &str, name: &str) -> String {
     b
 }
 
-fn new_file() -> String {
+pub(crate) fn new_file() -> String {
     "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"graineo\">\n <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n  <rdf:Description rdf:about=\"\">\n  </rdf:Description>\n </rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>\n".to_string()
 }
 
@@ -371,6 +391,43 @@ pub(crate) fn description_end(text: &str) -> Option<usize> {
 /// `tag` without the attribute `name="…"` (with its leading whitespace).
 pub(crate) fn remove_attr(tag: &str, name: &str) -> String {
     without_attr(tag, name)
+}
+
+/// Our fields into the sidecar text `old`: all of them ([`insert_into`]), or, in a sidecar of another program that has
+/// to stay untouched (`keep_foreign`, [`crate::foreign_sidecar::keep_foreign`]), only the `graineo:` ones
+/// ([`insert_own_only`]).
+pub fn merge(old: &str, w: &Values, keep_foreign: bool) -> Option<String> {
+    if keep_foreign { insert_own_only(old, w) } else { insert_into(old, w) }
+}
+
+/// Our own (`graineo:`) fields into a sidecar of another program: the flag and the virtual copies. Every other field
+/// – rating, label, keywords, texts, faces, capture time – stays character for character; the times of our rating and
+/// keywords are not written either (they would claim the program's rating and keywords as graineo's).
+pub fn insert_own_only(old: &str, w: &Values) -> Option<String> {
+    let d = old.find("<rdf:Description")?;
+    let tag_end = d + old[d..].find('>')?;
+    let itself = old.as_bytes()[tag_end - 1] == b'/';
+    let mut tag = old[d..if itself { tag_end - 1 } else { tag_end }].to_string();
+    tag = without_attr(&without_attr(&tag, "graineo:Flag"), crate::foreign_sidecar::GUEST);
+    if !old.contains(&format!("xmlns:{}=", crate::XMP_PREFIX)) {
+        tag.push_str(&format!("\n    xmlns:{}=\"{NS}\"", crate::XMP_PREFIX));
+    }
+    // the mark keeps the file the other program's at the next write (`foreign_sidecar::owner`)
+    tag.push_str(&format!("\n   {}=\"True\"", crate::foreign_sidecar::GUEST));
+    tag.push_str(&format!("\n   graineo:Flag=\"{}\"", w.flag));
+    let (body, rest) = if itself {
+        (String::new(), &old[tag_end + 1..])
+    } else {
+        let e = tag_end + 1 + matching_end(&old[tag_end + 1..])?;
+        (old[tag_end + 1..e].to_string(), &old[e + "</rdf:Description>".len()..])
+    };
+    let mut body = without_element(&without_element(&body, "graineo:Flag"), "graineo:VirtualCopies");
+    if let Some(k) = &w.copies_json {
+        body = format!("{}\n   <graineo:VirtualCopies>{}</graineo:VirtualCopies>\n  ", body.trim_end(), esc(k));
+    } else if itself {
+        body = "\n  ".to_string();
+    }
+    Some(format!("{}{tag}>{body}</rdf:Description>{rest}", &old[..d]))
 }
 
 /// Insert our fields into the XMP text (everything else stays).
@@ -623,8 +680,19 @@ fn apply_texts(old: &str, tag: &mut String, body: &mut String, texts: &[(&str, O
 }
 
 /// Write (atomically). Foreign file: replace only our fields. Broken file: first back it up as
-/// `.NAME.xmp.broken-<time>`, then create it anew. Returns: error text.
+/// `.NAME.xmp.broken-<time>`, then create it anew. Returns: error text. For photos only viewed (their sidecar is their
+/// store); the library writes through [`write_library`].
 pub fn write(p: &Path, w: &Values) -> Result<(), String> {
+    write_with(p, w, false)
+}
+
+/// [`write`] for a photo of the library: a sidecar of another program keeps its fields unless the setting
+/// `writeForeignSidecars` allows changing them ([`crate::foreign_sidecar`]).
+pub fn write_library(p: &Path, w: &Values) -> Result<(), String> {
+    write_with(p, w, true)
+}
+
+fn write_with(p: &Path, w: &Values, guard_foreign: bool) -> Result<(), String> {
     if !writes_allowed(p) {
         return Ok(());
     }
@@ -636,7 +704,8 @@ pub fn write(p: &Path, w: &Values) -> Result<(), String> {
         // replace it with only our fields (before 0.108 it went to `.defekt-…` here)
         Err(e) => return Err(format!("{}: {e}", p.display())),
     };
-    let text = match old.as_deref().and_then(|a| insert_into(a, w)) {
+    let keep = |a: &str| guard_foreign && crate::foreign_sidecar::keep_foreign(a, crate::foreign_sidecar::write_foreign());
+    let text = match old.as_deref().and_then(|a| merge(a, w, keep(a))) {
         Some(t) => t,
         None => {
             if sysdirs::vfs::exists(p).unwrap_or(false) {
@@ -826,7 +895,8 @@ pub fn compose(old: Option<&str>, w: &Values, develop: Option<&str>, lr: &Lightr
         Some(_) => return Err("kein lesbares XMP".into()),
         None => new_file(),
     };
-    let t = insert_into(&base, w).ok_or("kein lesbares XMP")?;
+    let keep = crate::foreign_sidecar::keep_foreign(&base, crate::foreign_sidecar::write_foreign());
+    let t = merge(&base, w, keep).ok_or("kein lesbares XMP")?;
     let t = develop_into(&t, develop)?;
     lightroom_into(&t, lr, None)
 }
@@ -1200,7 +1270,7 @@ mod tests {
         let p = dir.join("a.xmp");
         std::fs::write(&p, &t).unwrap();
         let ReadResult::Ok(r) = read(&p) else { panic!() };
-        assert_eq!(r, Values { has_rating: true, has_keywords: true, ..w.clone() });
+        assert_eq!(r, Values { has_rating: true, has_keywords: true, label_text: Some("Yellow".into()), ..w.clone() });
         // writing twice: stable
         write(&p, &w).unwrap();
         let t2 = std::fs::read_to_string(&p).unwrap();

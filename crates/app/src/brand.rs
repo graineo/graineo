@@ -227,24 +227,17 @@ impl Brand {
         self.logo.clone()
     }
 
-    /// Logo and name at the top left of the bar.
-    /// `with_logo`/`with_name`: in a narrow top bar the name goes first, then the logo (Import, Export and the activity
-    /// symbol keep their place).
-    pub fn header(&mut self, ui: &mut egui::Ui, with_logo: bool, with_name: bool) {
-        if !with_logo {
-            return;
-        }
+    /// The small logo at the head of the left rail; a click opens "About graineo".
+    pub fn rail_logo(&mut self, ui: &mut egui::Ui) {
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(lr::RAIL_BUTTON.x, 28.0), egui::Sense::click());
         if let Some(t) = self.logo(ui.ctx()) {
-            ui.add(egui::Image::new((t.id(), egui::vec2(16.0, 16.0))));
+            let r = egui::Rect::from_center_size(rect.center(), egui::vec2(18.0, 18.0));
+            ui.painter().image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
         }
-        if with_name {
-            ui.label(egui::RichText::new("graineo").font(lr::brand(15.0)).color(lr::TEXT_STRONG()));
+        lr::hover_tip(ui, &resp, crate::tr("Über graineo"));
+        if resp.clicked() {
+            self.show_about();
         }
-    }
-
-    /// Width of the name beside the logo in the top bar.
-    pub fn name_width(ui: &egui::Ui) -> f32 {
-        ui.painter().layout_no_wrap("graineo".into(), lr::brand(15.0), lr::TEXT_STRONG()).size().x
     }
 
     /// Splash window: centred, borderless, fades out once the app is ready (`ready`) and
@@ -480,11 +473,13 @@ impl Brand {
                         egui::ScrollArea::vertical().max_height((rect.height() - 96.0).max(120.0)).show(ui, |ui| {
                             head(ui, &crate::tr("Lizenz"));
                             line(ui, &crate::tr("graineo steht unter der GPL-3.0."));
-                            // the page delivers the program as WebAssembly: where its source is (GPL-3.0, section 6)
-                            if crate::browser::ACTIVE {
-                                let r = lr::link_text(ui, egui::RichText::new(crate::tr("Quellcode: github.com/graineo/graineo")).size(10.5), crate::lr::gray(0xb0));
-                                if r.clicked() {
-                                    crate::browser::open_link(crate::browser::SOURCE_URL);
+                            // GPL-3.0, section 6: where the source of exactly this version is, and the licence texts
+                            for (text, url) in [
+                                (crate::tr("Quellcode dieser Fassung"), crate::browser::source_this_build()),
+                                (crate::tr("Lizenztexte"), crate::browser::license_texts()),
+                            ] {
+                                if lr::link_text(ui, egui::RichText::new(text.to_string()).size(10.5), crate::lr::gray(0xb0)).clicked() {
+                                    crate::browser::open_external(&url);
                                 }
                             }
                             head(ui, &crate::tr("Bausteine"));

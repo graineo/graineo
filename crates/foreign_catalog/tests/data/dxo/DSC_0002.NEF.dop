@@ -1,0 +1,93 @@
+Sidecar = {
+Date = "2026-12-13T10:00:00.0000000Z",
+Software = "synthetic fixture (PhotoLab-style)",
+Source = {
+CafId = "C0000000",
+Items = {
+{
+Albums = "Beste",
+ColorLabel = "Pink",
+CreationDate = "2026-12-13T10:00:00.0000000Z",
+IPTC = {
+}
+,
+Keywords = {
+}
+,
+ModificationDate = "2026-12-13T10:00:00.0000000Z",
+Name = "DSC_0002.NEF",
+Orientation = 1,
+OutputItems = {
+}
+,
+ProcessingStatus = 1,
+Rating = 5,
+Settings = {
+Base = {
+HSLHueSlices = {
+{
+Hue = 0,
+Label = "Red",
+}
+,
+}
+,
+}
+,
+Overrides = {
+}
+,
+Version = "21.0",
+}
+,
+ShouldProcess = 0,
+Uuid = "A57D11CE-47A3-5A1D-81F8-2BA375A50E8E",
+}
+,
+{
+Albums = "",
+ColorLabel = "Blue",
+CreationDate = "2026-12-13T10:00:00.0000000Z",
+IPTC = {
+}
+,
+Keywords = {
+}
+,
+ModificationDate = "2026-12-13T10:00:00.0000000Z",
+Name = "DSC_0002.NEF",
+Orientation = 1,
+OutputItems = {
+}
+,
+ProcessingStatus = 1,
+Rating = 1,
+Settings = {
+Base = {
+HSLHueSlices = {
+{
+Hue = 0,
+Label = "Red",
+}
+,
+}
+,
+}
+,
+Overrides = {
+}
+,
+Version = "21.0",
+}
+,
+ShouldProcess = 1,
+Uuid = "B943AB65-B06B-5834-BF13-E742A020B0AA",
+}
+,
+}
+,
+Uuid = "7AD289F3-050A-52D6-9064-13EB6E11DB3C",
+}
+,
+Version = "21.0",
+}

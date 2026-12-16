@@ -83,6 +83,8 @@ pub(super) enum Undo {
     Metadata { label: String, undo: library::metadata_copy::Undo },
     /// keywords or pasted metadata of viewed photos (view_folder_meta.rs): their sidecars before
     Viewed { label: String, images: Vec<i64>, before: Vec<library::viewed_meta::Before> },
+    /// labels set by answers about foreign labels (`foreign_ui_jobs.rs`): (photo, before, after)
+    ForeignLabels { label: String, program: library::foreign_label_map::Program, changes: Vec<library::foreign_questions::Change> },
 }
 
 #[derive(Default)]
@@ -135,6 +137,7 @@ impl Undo {
             Undo::Metadata { undo, .. } => undo.size(),
             Undo::Viewed { before, .. } => before.len(),
             Undo::Pair { before, .. } => before.len(),
+            Undo::ForeignLabels { changes, .. } => changes.len(),
             Undo::Texts { before, viewed, .. } => before.len() + viewed.len(),
         }
     }
@@ -501,7 +504,7 @@ impl LibraryView {
 
     pub(super) fn after_collections_changed(&mut self) {
         if let Some(db) = &self.db {
-            let list = db.collections().unwrap_or_default();
+            let list = db.collections_shown(crate::apple_photos_ui::shown()).unwrap_or_default();
             self.set_collections(list);
         }
         self.smart_counts.clear();
@@ -598,6 +601,19 @@ impl LibraryView {
         let Some(u) = self.manage.undo.pop() else { return false };
         let at = self.manage.undo_at.pop().unwrap_or_else(crate::undo_order::tick);
         match u {
+            Undo::ForeignLabels { label, program, changes } => {
+                self.in_background(
+                    move |db| library::foreign_questions::restore(db, program, &changes).map(|_| ()),
+                    move |b, _, r| {
+                        b.reload();
+                        crate::foreign_ui_jobs::poke();
+                        b.manage_message = Some(match r {
+                            Ok(()) => crate::trf!("Rückgängig: {a}", a = label),
+                            Err(e) => crate::trf!("Nicht gespeichert: {e}", e = e),
+                        });
+                    },
+                );
+            }
             Undo::Pair { label, before } => {
                 self.pair_put(&before);
                 self.manage_message = Some(crate::trf!("Rückgängig: {a}", a = label));
@@ -1007,7 +1023,7 @@ impl LibraryView {
         // photos of a viewed folder have no library entry: refused with the reason
         let images: Vec<i64> = images.into_iter().filter(|&b| self.quick_possible(b)).collect();
         if images.is_empty() {
-            return crate::tr(super::QUICK_REFUSED).into();
+            return super::view_folder_guard::reason();
         }
         let new: Vec<i64> = images.into_iter().filter(|b| !self.quick.contains(b)).collect();
         if new.is_empty() {
@@ -1122,9 +1138,9 @@ impl LibraryView {
                             Some(Err(e)) => dialog::warning(ui, e),
                         }
                         let hint = if rel.is_empty() {
-                            crate::tr("⌘Z holt alles zurück. Später wieder aufnehmen: Importieren … → An Ort und Stelle.")
+                            crate::tr("Später wieder aufnehmen: Importieren … → An Ort und Stelle.")
                         } else {
-                            crate::tr("Der Abgleich nimmt den Ordner nicht wieder auf. ⌘Z holt alles zurück; Importieren … → An Ort und Stelle nimmt ihn später wieder auf.")
+                            crate::tr("Der Abgleich nimmt den Ordner nicht wieder auf. Importieren … → An Ort und Stelle nimmt ihn später wieder auf.")
                         };
                         dialog::hint(ui, hint);
                     },
@@ -1186,7 +1202,7 @@ impl LibraryView {
                             Some(Ok(l)) => loss_lines(l).iter().for_each(|t| dialog::chip(ui, t)),
                             Some(Err(e)) => dialog::warning(ui, e),
                         }
-                        dialog::hint(ui, crate::tr("Der Abgleich nimmt die Fotos nicht wieder auf. ⌘Z holt alles zurück."));
+                        dialog::hint(ui, crate::tr("Der Abgleich nimmt die Fotos nicht wieder auf."));
                     },
                     Buttons::destructive(crate::tr("Entfernen"), ready),
                 );
@@ -1219,8 +1235,9 @@ impl LibraryView {
                         Self::set_choice(ui, "bib-neue-sammlung-satz", &sets, parent);
                         if *kind == manage::SMART {
                             ui.add_space(4.0);
-                            ui.label(egui::RichText::new(crate::tr("Regel (Suche, z. B. kamera:dp2 sterne>=3)")).small().color(lr::TEXT_DIM()));
-                            lr::edit_field(ui, egui::TextEdit::singleline(rule).desired_width(ui.available_width()));
+                            ui.label(egui::RichText::new(crate::tr("Regel")).small().color(lr::TEXT_DIM()));
+                            let rule_field = lr::edit_field(ui, egui::TextEdit::singleline(rule).desired_width(ui.available_width()));
+                            lr::hover_tip(ui, &rule_field, crate::tr("Suchausdruck"));
                         }
                         if *kind == manage::COLLECTION {
                             ui.add_space(4.0);
@@ -1332,15 +1349,10 @@ impl LibraryView {
                 };
                 // the paths: after a move the two may lie in different branches
                 let (a_path, b_path) = (self.kw_path(from).replace('|', " › "), self.kw_path(into).replace('|', " › "));
-                let large = a_kw.count >= library::keywords::BACKUP_FROM;
                 let a = dialog::show(ctx, "bib-stichwort-zusammenfuehren", &crate::trf!("„{a}“ mit „{b}“ zusammenführen?", a = a_kw.name, b = b_kw.name), dialog::WIDTH, |ui| {
                     dialog::text(ui, &crate::trf!("Alle Fotos mit „{a}“ bekommen „{b}“. „{a}“ verschwindet; Stichwörter darunter liegen danach unter „{b}“.", a = a_kw.name, b = b_kw.name));
                     dialog::chip(ui, &crate::trf!("„{a}“: {n}", a = a_path, n = crate::dialog::count(a_kw.count, crate::tr("Foto"), crate::tr("Fotos"))));
                     dialog::chip(ui, &crate::trf!("„{a}“: {n}", a = b_path, n = crate::dialog::count(b_kw.count, crate::tr("Foto"), crate::tr("Fotos"))));
-                    if large {
-                        dialog::hint(ui, crate::tr("Vorher wird die Bibliothek gesichert."));
-                    }
-                    dialog::hint(ui, crate::tr("⌘Z holt alles zurück."));
                 }, Buttons::confirm(crate::tr("Zusammenführen"), true));
                 match a {
                     Answer::Primary => {
@@ -1366,7 +1378,6 @@ impl LibraryView {
                     return;
                 };
                 let froms: Vec<Keyword> = from.iter().filter_map(|f| kw(*f)).collect();
-                let total: usize = froms.iter().map(|k| k.count).sum();
                 let a = dialog::show(ctx, "bib-stichwoerter-zusammenfuehren", &crate::trf!("{n} Stichwörter mit „{b}“ zusammenführen?", n = froms.len(), b = target.name), dialog::WIDTH, |ui| {
                     dialog::text(ui, &crate::trf!("Alle Fotos mit diesen Stichwörtern bekommen „{b}“. Die Stichwörter verschwinden; Begriffe darunter liegen danach unter „{b}“.", b = target.name));
                     for k in froms.iter().take(8) {
@@ -1376,10 +1387,6 @@ impl LibraryView {
                         dialog::hint(ui, &crate::trf!("und {n} weitere", n = froms.len() - 8));
                     }
                     dialog::chip(ui, &crate::trf!("Ziel „{a}“: {n}", a = self.kw_path(into).replace('|', " › "), n = crate::dialog::count(target.count, crate::tr("Foto"), crate::tr("Fotos"))));
-                    if total >= library::keywords::BACKUP_FROM {
-                        dialog::hint(ui, crate::tr("Vorher wird die Bibliothek gesichert."));
-                    }
-                    dialog::hint(ui, crate::tr("⌘Z holt alles zurück."));
                 }, Buttons::confirm(crate::tr("Zusammenführen"), !froms.is_empty()));
                 match a {
                     Answer::Primary => {
@@ -1418,7 +1425,7 @@ impl LibraryView {
                             }
                         }
                     }
-                    dialog::hint(ui, crate::tr("Der Katalog wird nur gelesen. ⌘Z holt alles zurück."));
+                    dialog::hint(ui, crate::tr("Der Katalog wird nur gelesen."));
                 }, Buttons::confirm(crate::tr("Markieren"), n));
                 match a {
                     Answer::Primary => {
@@ -1449,8 +1456,6 @@ impl LibraryView {
                     if items.len() > 6 {
                         dialog::hint(ui, &crate::trf!("und {n} weitere", n = items.len() - 6));
                     }
-                    dialog::hint(ui, crate::tr("Vorher wird die Bibliothek gesichert."));
-                    dialog::hint(ui, crate::tr("⌘Z holt alles zurück."));
                 }, Buttons::confirm(crate::tr("Anwenden"), ready));
                 match a {
                     Answer::Primary => {
@@ -1498,13 +1503,9 @@ impl LibraryView {
                             let own_text = crate::trf!("Nur „{a}“ löschen; Unterbegriffe rücken eine Ebene hoch ({p} verlieren „{a}“)", a = name, p = crate::dialog::count(*own, crate::tr("Foto"), crate::tr("Fotos")));
                             ui.radio_value(keep_children, false, all_text);
                             ui.radio_value(keep_children, true, own_text);
-                            let n = if *keep_children { *own } else { *all };
-                            if n >= library::keywords::BACKUP_FROM {
-                                dialog::hint(ui, crate::tr("Vorher wird die Bibliothek gesichert."));
-                            }
                         }
                     }
-                    dialog::hint(ui, crate::tr("Die Fotos bleiben in der Bibliothek. ⌘Z holt alles zurück."));
+                    dialog::hint(ui, crate::tr("Die Fotos bleiben in der Bibliothek."));
                 }, Buttons::destructive(crate::tr("Löschen"), ready));
                 match a {
                     Answer::Primary => {
@@ -1552,7 +1553,6 @@ impl LibraryView {
                         Some(Ok(t)) => dialog::chip(ui, t),
                         Some(Err(e)) => dialog::warning(ui, e),
                     }
-                    dialog::hint(ui, crate::tr("⌘Z holt alles zurück."));
                 }, Buttons::destructive(crate::tr("Löschen"), ready));
                 match a {
                     Answer::Primary => {
@@ -1678,7 +1678,6 @@ impl LibraryView {
                         }
                         dialog::hint(ui, crate::tr("Der Abgleich nimmt die Fotos nicht wieder auf."));
                     }
-                    dialog::hint(ui, crate::tr("⌘Z holt alles zurück."));
                 }, Buttons::destructive(if *entry_only { crate::tr("Eintrag löschen") } else { crate::tr("Entfernen") }, ready));
                 match a {
                     Answer::Primary => {

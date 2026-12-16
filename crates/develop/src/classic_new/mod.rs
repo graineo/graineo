@@ -23,8 +23,9 @@ pub mod correction;
 pub mod meta;
 pub mod tanh_table;
 pub mod conversion;
+pub mod variant;
 
-pub use chain::run;
+pub use chain::{run, run_variant};
 pub use meta::{Codes, Meta};
 
 thread_local! {
@@ -122,7 +123,9 @@ fn exposure_s(d: &calibration::Data, m: &Meta, k: &calibration::Calibration) -> 
     time
 }
 
-pub(crate) fn correction_new(img: &mut [i32], w: usize, h: usize, m: &Meta, wb: &str) -> Result<(), String> {
+/// The sensor correction with the automatic white balance. Returns whether the variant took the camera's stored neutral
+/// point where the standard estimates one from the image (`Codes::neutral_swapped`).
+pub(crate) fn correction_new(img: &mut [i32], w: usize, h: usize, m: &Meta, wb: &str, variant: crate::RenderVariant) -> Result<bool, String> {
     GRAY_MEAN.with(|g| g.set(None));
     let d = calibration::Data { camf: m.camf };
     let e = |gray| calibration::Input { camf: m.camf, props: m.props, wb, adobe: m.adobe, auto_neutral: AUTO_NEUTRAL.get(), gray_mean: gray };
@@ -132,7 +135,8 @@ pub(crate) fn correction_new(img: &mut [i32], w: usize, h: usize, m: &Meta, wb: 
     MONOCHROME.set(k0.color.degenerate);
     let skip = k0.skip;
     let (pre, inp) = correction::prepare(img, w, h, &d, &k0, skip)?;
-    let k0 = if auto_from_image(&k0) {
+    let swapped = auto_from_image(&k0) && variant::neutral_source(variant) == variant::NeutralSource::Stored;
+    let k0 = if auto_from_image(&k0) && variant::neutral_source(variant) == variant::NeutralSource::Image {
         // automatic white balance from the image; without a usable estimate the stored neutral point stays
         let new_e = auto_wb_input(img, w, h, &d, m, &k0, &pre.drift_raw);
         let x = if skip & 0x1000000 != 0 {
@@ -174,7 +178,8 @@ pub(crate) fn correction_new(img: &mut [i32], w: usize, h: usize, m: &Meta, wb: 
         k0
     };
     // sensor correction after dcraw (see `dcraw`)
-    dcraw::sensor(img, w, h, &d, &k, &pre.drift)
+    dcraw::sensor(img, w, h, &d, &k, &pre.drift)?;
+    Ok(swapped)
 }
 
 /// The highlight step for this image (`None` for a monochrome matrix): own fade into grey, see

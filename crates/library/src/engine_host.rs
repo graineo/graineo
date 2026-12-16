@@ -117,8 +117,8 @@ impl Host for LibraryHost {
     fn export_metadata_in_memory(&self, jpeg: &[u8], original: &Path, fields: &ExportFields) -> Option<Result<(Vec<u8>, String), String>> {
         crate::export_meta::jpeg_in_memory(jpeg, original, fields)
     }
-    fn export_may_replace(&self, target: &Path, image: i64) -> bool {
-        crate::export_link::may_replace(crate::db::Db::standard().ok().as_ref(), target, image)
+    fn export_may_replace(&self, target: &Path, image: i64, beside: bool) -> bool {
+        crate::export_link::may_replace(crate::db::Db::standard().ok().as_ref(), target, image, beside)
     }
     fn export_take_in(&self, written: &Path, image: i64) -> Result<(), String> {
         if image <= 0 || crate::backup_view::active().is_some() {
@@ -129,7 +129,7 @@ impl Host for LibraryHost {
     }
     fn trash(&self, target: &Path) -> Result<(), String> {
         #[cfg(not(target_family = "wasm"))]
-        let local = |files: &[PathBuf]| ::trash::delete_all(files).map_err(|e| e.to_string());
+        let local = |files: &[PathBuf]| crate::trash_retry::delete_all_text(files);
         #[cfg(target_family = "wasm")]
         let local = |_: &[PathBuf]| Err::<(), String>("no trash in the browser".into());
         let db = crate::db::Db::standard().ok();

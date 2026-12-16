@@ -235,8 +235,7 @@ impl App {
                     lr::subheading_with(ui, "Demosaik", 24.0, |ui| {
                         help::info(ui, "sensor-demosaik", "Demosaik-Verfahren", &help::SENSOR_DEMOSAIC);
                     });
-                    ui.add(egui::Label::new(egui::RichText::new(crate::tr("Nur zum Vergleichen – ändert die Entwicklung nicht.")).small().color(lr::TEXT_DIM())).wrap());
-                    ui.add_space(2.0);
+
                     let busy = this.sensor_raw.demosaic_running();
                     for (i, (_, name)) in DEMOSAIC.iter().enumerate().skip(1) {
                         let fits = this.demosaic_fits(i);

@@ -511,9 +511,9 @@ impl App {
             .collect()
     }
 
-    /// Is the band "Selection: n photos" shown? (grid, several photos selected, an editing tool)
+    /// Is the band "Selection: n photos" shown? (grid, several photos selected, an editing fach shown on either side)
     pub(crate) fn multi_band_shown(&self) -> bool {
-        self.in_grid() && !self.in_people() && self.tool_rail_active().editing() && self.selection_count() > 1 && self.current.is_some()
+        self.in_grid() && !self.in_people() && self.editing_tool_open() && self.selection_count() > 1 && self.current.is_some()
     }
 
     /// Place of the band (below the histogram, at the top for tools without one): fixed height in the list. When the
@@ -626,7 +626,6 @@ impl App {
             |ui| {
                 crate::dialog::text(ui, &crate::trf!("Geändert am aktiven Foto: {a}", a = list));
                 crate::dialog::text(ui, &crate::trf!("Wird {how} auf {n} weitere Fotos übertragen.", how = how, n = n));
-                crate::dialog::hint(ui, crate::tr("Läuft im Hintergrund mit Fortschritt und lässt sich abbrechen; ⌘Z nimmt alles in einem Schritt zurück. Die Vorschauen folgen nach und nach."));
             },
             crate::dialog::Buttons::confirm(crate::tr("Anwenden"), true),
         );

@@ -12,7 +12,7 @@ use crate::{lr, App};
 
 /// Does tray `t` get the quick actions? Trays where the photo is edited; not Info, Masks, Versions or Sensor.
 pub fn shown_in(t: ToolTab) -> bool {
-    matches!(t, ToolTab::Edit | ToolTab::FilmLook | ToolTab::Crop | ToolTab::Retouch | ToolTab::Presets | ToolTab::Merge)
+    matches!(t, ToolTab::Edit | ToolTab::Crop | ToolTab::Retouch | ToolTab::Merge)
 }
 
 impl App {
@@ -133,7 +133,7 @@ mod tests {
 
     #[test]
     fn footer_only_in_editing_trays() {
-        assert!(shown_in(ToolTab::Edit) && shown_in(ToolTab::FilmLook) && shown_in(ToolTab::Crop));
+        assert!(shown_in(ToolTab::Edit) && !shown_in(ToolTab::FilmLook) && shown_in(ToolTab::Crop));
         assert!(!shown_in(ToolTab::Info) && !shown_in(ToolTab::Masks) && !shown_in(ToolTab::Versions) && !shown_in(ToolTab::Sensor));
     }
 }

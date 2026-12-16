@@ -60,7 +60,8 @@ pub struct Options {
     pub sigma_tables: bool,
 }
 
-/// How much metadata an exported JPEG/TIFF/PNG carries. Never: serial numbers, names of people.
+/// How much metadata an exported JPEG/TIFF/PNG carries. Never: serial numbers, names of people. The own DNG
+/// (a raw format) writes the camera serial number and the original file name only at "All".
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Metadata {
@@ -94,6 +95,31 @@ pub enum Engine {
     /// our output stage: all sliders, colour and monochrome; with changed noise sliders
     /// our own pipeline
     Spp,
+}
+
+/// The pipeline an export of this Sigma photo really takes. The own pipeline knows nothing of the variant of a Classic
+/// camera (the look "Foveon 2003" is a complete chain of its own there), so such a photo goes through the Sigma base
+/// whatever engine was chosen; every other photo keeps the chosen one.
+pub fn engine_for(session: &Session, s: &Settings, engine: Engine) -> Engine {
+    resolve_engine(session.cal.is_classic(), s.variant, engine)
+}
+
+fn resolve_engine(classic: bool, variant: crate::RenderVariant, engine: Engine) -> Engine {
+    if classic && !variant.is_standard() { Engine::Spp } else { engine }
+}
+
+#[cfg(test)]
+mod engine_tests {
+    use super::*;
+    use crate::RenderVariant::{Foveon2003, Standard};
+
+    #[test]
+    fn only_a_classic_photo_with_the_look_leaves_the_own_pipeline() {
+        assert_eq!(resolve_engine(true, Foveon2003, Engine::Own), Engine::Spp);
+        assert_eq!(resolve_engine(true, Standard, Engine::Own), Engine::Own);
+        assert_eq!(resolve_engine(false, Foveon2003, Engine::Own), Engine::Own);
+        assert_eq!(resolve_engine(true, Foveon2003, Engine::Spp), Engine::Spp);
+    }
 }
 
 impl Format {
@@ -418,7 +444,7 @@ pub fn export_with(session: &mut Session, s: &Settings, format: Format, engine: 
 
 /// [`export_with`] with additional options.
 pub fn export_with_opts(session: &mut Session, s: &Settings, format: Format, engine: Engine, path: &Path, opts: &Options) -> std::io::Result<bool> {
-    let spp = engine == Engine::Spp && Session::uses_spp(s);
+    let spp = engine_for(session, s, engine) == Engine::Spp && Session::uses_spp(s);
     match format {
         Format::Tiff16 | Format::Png16 | Format::Jxl { .. } | Format::Webp { .. } | Format::Jpeg { .. } if !spp => {
             // TIFF/PNG: true 16-bit gradations (tone curve interpolated, exact gamma); JPEG and WebP are 8 bit
@@ -483,7 +509,7 @@ fn dng_parts(session: &mut Session, s: &Settings) -> (dng::ShotInfo, Option<tiff
 }
 
 pub fn export_opts(session: &mut Session, s: &Settings, format: Format, path: &Path, opts: &Options) -> std::io::Result<()> {
-    let dng_options = dng::DngOptions { float: opts.dng_float, embed_original: opts.dng_embed_original.then(|| session.path.clone()) };
+    let dng_options = dng::DngOptions { float: opts.dng_float, embed_original: opts.dng_embed_original.then(|| session.path.clone()), identifying: opts.metadata == Metadata::All };
     match format {
         // Black and white: true Foveon monochrome DNG with baked-in layer mix
         Format::DngProfiles | Format::Dng if s.monochrome => {

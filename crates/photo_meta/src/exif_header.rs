@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use crate::imageio_common::{exif_date, Properties};
+use crate::image::{exif_date, Properties};
 
 /// Size of one read from the file.
 const BLOCK: u64 = 64 * 1024;
@@ -42,6 +42,8 @@ pub struct Header {
     pub focal_length_35mm: Option<u32>,
     /// EXIF LensMake
     pub lens_make: Option<String>,
+    /// Pentax makernote LensRec: lens ID and sub-ID (K mount); the name comes from a lens database, see `raw::header`
+    pub pentax_lens_id: Option<(u8, u8)>,
     /// EXIF ExposureProgram (1 manual, 2 program, 3 aperture priority, 4 shutter priority …)
     pub exposure_program: Option<u16>,
     /// Descriptive texts and further shooting data for the Info panel (`meta_read`)
@@ -467,9 +469,9 @@ fn xmp_date(x: &[u8]) -> Option<String> {
 }
 
 fn exif_ifd(t: &Tiff, ifd: u32, h: &mut Header) {
-    let p = &mut h.props;
     let mut maker_note = None;
     for e in t.entries(ifd) {
+        let p = &mut h.props;
         match e.tag {
             0x829A => p.time = p.time.or(positive(t.number(&e))),
             0x829D => p.aperture = p.aperture.or(positive(t.number(&e))),
@@ -490,10 +492,43 @@ fn exif_ifd(t: &Tiff, ifd: u32, h: &mut Header) {
             _ => {}
         }
     }
+    if let Some(e) = maker_note.as_ref().filter(|_| h.props.lens.is_none()) {
+        h.pentax_lens_id = pentax_lens_id(t, e);
+    }
+    let p = &mut h.props;
     // older Nikon DSLRs (D300 …) write the ISO only into the makernote
     if let Some(e) = maker_note.filter(|_| p.iso.is_none() && p.maker.as_deref().is_some_and(|m| m.to_ascii_uppercase().starts_with("NIKON"))) {
         p.iso = nikon_iso(t, &e);
     }
+}
+
+/// Lens ID of a Pentax makernote (LensRec, tag 0x003f: type and sub-type of the K-mount lens). Two layouts: "PENTAX \0"
+/// + byte order + IFD (cameras since about 2007, offsets relative to the start of the makernote) and "AOC\0" +
+/// optional byte order + IFD (older bodies, offsets as in the EXIF block). Lens IDs 0 to 2 (no lens, K/M lens, A series) carry no name.
+fn pentax_lens_id(t: &Tiff, e: &Entry) -> Option<(u8, u8)> {
+    if e.ty != 7 || e.count < 10 {
+        return None;
+    }
+    let start = t.u32_of(&e.field) as u64;
+    let head = t.b.get(start, 10)?;
+    let entries = if head.starts_with(b"PENTAX \0") {
+        let inner = Tiff { b: t.b.sub(start)?, le: &head[8..10] == b"II" };
+        inner.entries(10).into_iter().map(|e| (inner.data(&e, 4), e)).collect::<Vec<_>>()
+    } else if head.starts_with(b"AOC\0") {
+        // an own byte-order mark ("MM" or "II") may follow; the offsets stay those of the EXIF block
+        let (le, skip) = match &head[4..6] {
+            b"II" => (true, 6),
+            b"MM" => (false, 6),
+            _ => (t.le, 4),
+        };
+        let inner = Tiff { b: t.b.sub(0)?, le };
+        inner.entries(u32::try_from(start + skip).ok()?).into_iter().map(|e| (inner.data(&e, 4), e)).collect::<Vec<_>>()
+    } else {
+        return None;
+    };
+    let (d, _) = entries.into_iter().find(|(_, e)| e.tag == 0x003F && matches!(e.ty, 1 | 7) && e.count >= 2)?;
+    let d = d?;
+    (d.len() >= 2 && d[0] > 2).then(|| (d[0], d[1]))
 }
 
 /// ISO from the Nikon makernote (type 3: "Nikon\0", version, own TIFF header at byte 10; tag 0x0002 = [0, ISO]).
@@ -1017,8 +1052,8 @@ fn heif(src: &Src, h: &mut Header) -> bool {
     ok
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests {
     use super::*;
 
     /// Builds a small big- or little-endian TIFF block with IFD0, EXIF and GPS IFD (test data).
@@ -1133,10 +1168,28 @@ pub(crate) mod tests {
         )
     }
 
+    /// Pentax JPEG block without EXIF lens name: a makernote with only the lens record (tag 0x003f = `id`, `sub`) in the
+    /// layout of newer bodies ("PENTAX \0", own byte order) or of older ones ("AOC\0", byte order of its own, offsets
+    /// of the EXIF block). 135 mm, f/4.
+    pub fn sample_pentax(aoc: bool, id: u8, sub: u8) -> Vec<u8> {
+        let t = TiffBuilder::new(false);
+        // the makernote's IFD: one entry, value inline (no offsets to get wrong), next-IFD 0
+        let ifd = |le: bool| {
+            let m = TiffBuilder::new(le);
+            [m.u16(1), m.u16(0x003F), m.u16(7), m.u32(4), vec![id, sub, 0, 0], m.u32(0)].concat()
+        };
+        let note = if aoc { [b"AOC\0MM".to_vec(), ifd(false)].concat() } else { [b"PENTAX \0II".to_vec(), ifd(true)].concat() };
+        t.build(
+            vec![t.ascii(0x010F, "RICOH IMAGING COMPANY, LTD."), t.ascii(0x0110, "PENTAX K-3")],
+            vec![t.rational(0x829D, &[(40, 10)]), t.rational(0x920A, &[(135, 1)]), (0x927C, 7, note.len() as u32, note)],
+            vec![],
+        )
+    }
+
     /// Smallest valid baseline JPEG (8 × 8 gray), with `exif` as APP1 segment when given.
     pub fn jpeg_with(exif: Option<&[u8]>) -> Vec<u8> {
         let mut plain = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new(&mut plain).encode(&[128u8; 64], 8, 8, image::ExtendedColorType::L8).unwrap();
+        ::image::codecs::jpeg::JpegEncoder::new(&mut plain).encode(&[128u8; 64], 8, 8, ::image::ExtendedColorType::L8).unwrap();
         let Some(exif) = exif else { return plain };
         let mut out = plain[..2].to_vec();
         let len = (2 + 6 + exif.len()) as u16;
@@ -1150,7 +1203,7 @@ pub(crate) mod tests {
 
     pub fn png_with(exif: &[u8]) -> Vec<u8> {
         let mut plain = Vec::new();
-        image::codecs::png::PngEncoder::new(&mut plain).write_image(&[128u8; 64], 8, 8, image::ExtendedColorType::L8).unwrap();
+        ::image::codecs::png::PngEncoder::new(&mut plain).write_image(&[128u8; 64], 8, 8, ::image::ExtendedColorType::L8).unwrap();
         // eXIf right after IHDR (8 signature + 25 IHDR)
         let mut out = plain[..33].to_vec();
         out.extend((exif.len() as u32).to_be_bytes());
@@ -1173,7 +1226,7 @@ pub(crate) mod tests {
         !c
     }
 
-    use image::ImageEncoder;
+    use ::image::ImageEncoder;
 
     pub fn scratch(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("graineo-exif-header-{}-{}", std::process::id(), name));
@@ -1345,114 +1398,21 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// Fields of the two readers that differ (numbers with a relative tolerance), as "field: ImageIO | own".
-    #[cfg(target_os = "macos")]
-    fn differences(a: &Properties, b: &Properties, ga: Option<(f64, f64)>, gb: Option<(f64, f64)>, with_size: bool) -> Vec<String> {
-        let mut out = Vec::new();
-        let num = |x: Option<f64>, y: Option<f64>| match (x, y) {
-            (Some(x), Some(y)) => (x - y).abs() <= 1e-6 * x.abs().max(y.abs()).max(1e-9),
-            (None, None) => true,
-            _ => false,
-        };
-        let mut t = |name: &str, x: &Option<String>, y: &Option<String>| {
-            if x != y {
-                out.push(format!("{name}: {x:?} | {y:?}"));
-            }
-        };
-        t("maker", &a.maker, &b.maker);
-        t("camera", &a.camera, &b.camera);
-        t("lens", &a.lens, &b.lens);
-        t("capture", &a.capture, &b.capture);
-        for (name, x, y) in [("aperture", a.aperture, b.aperture), ("focal", a.focal, b.focal), ("time", a.time, b.time), ("iso", a.iso.map(|v| v as f64), b.iso.map(|v| v as f64))] {
-            if !num(x, y) {
-                out.push(format!("{name}: {x:?} | {y:?}"));
-            }
-        }
-        if a.orientation.unwrap_or(1) != b.orientation.unwrap_or(1) {
-            out.push(format!("orientation: {:?} | {:?}", a.orientation, b.orientation));
-        }
-        if with_size && (a.width, a.height) != (b.width, b.height) {
-            out.push(format!("size: {:?}x{:?} | {:?}x{:?}", a.width, a.height, b.width, b.height));
-        }
-        if !(num(ga.map(|g| g.0), gb.map(|g| g.0)) && num(ga.map(|g| g.1), gb.map(|g| g.1))) {
-            out.push(format!("gps: {ga:?} | {gb:?}"));
-        }
-        out
-    }
-
-    /// Without any outside file: TIFF, JPEG and PNG made here give the same fields with ImageIO and the own reader
-    /// (including GPS and orientation; ImageIO is the reference the library uses on the Mac).
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn synthetic_files_agree_with_imageio() {
-        let d = scratch("imageio");
-        for le in [true, false] {
-            let exif = sample(le);
-            for (name, bytes) in [("t.tif", exif.clone()), ("t.jpg", jpeg_with(Some(&exif))), ("t.png", png_with(&exif))] {
-                let p = d.join(name);
-                std::fs::write(&p, &bytes).unwrap();
-                let Some(mac) = crate::imageio::properties(&p) else {
-                    // ImageIO does not take a TIFF without image data
-                    assert_eq!(name, "t.tif");
-                    continue;
-                };
-                let own = read(&p).unwrap();
-                let diff = differences(&mac, &own.props, crate::imageio::gps_position(&p), own.gps, name != "t.tif");
-                assert!(diff.is_empty(), "{name} le={le}: {diff:#?}");
-            }
-        }
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    /// Comparison with ImageIO on real files (`GRAINEO_TEST_EXIF_DIR`, a folder of free sample files; skipped
-    /// without it). Prints one line per file (differences, time and bytes read of the own reader); fails only when
-    /// the own reader finds nothing where ImageIO does.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn compare_with_imageio_on_sample_folder() {
-        let Some(dir) = std::env::var_os("GRAINEO_TEST_EXIF_DIR").map(std::path::PathBuf::from) else {
-            eprintln!("GRAINEO_TEST_EXIF_DIR not set, skipped");
-            return;
-        };
-        let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_file()).collect();
-        files.sort();
-        let mut missing = Vec::new();
-        for p in files {
-            let name = p.file_name().unwrap().to_string_lossy().to_string();
-            let format = crate::format_from_extension(&name).unwrap_or("?");
-            if format == "X3F" || format == "X3I" || format == "VIDEO" {
-                continue;
-            }
-            let mac = crate::imageio::properties(&p);
-            let t = sysdirs::clock::Instant::now();
-            let src = Src::open(&p).unwrap();
-            let own = read_from(&src);
-            let us = t.elapsed().as_secs_f64() * 1e6;
-            let bytes = *src.read.borrow();
-            // what the library stores (exif::read): ImageIO vs. the platform-independent path (with rawler fallback)
-            let t = sysdirs::clock::Instant::now();
-            let portable = crate::exif::read_portable(&p, format);
-            let us_portable = t.elapsed().as_secs_f64() * 1e6;
-            let stored = crate::exif::read(&p, format);
-            let mut diff = match (&mac, &own) {
-                (Some(m), Some(o)) => differences(m, &o.props, crate::imageio::gps_position(&p), o.gps, !crate::is_raw(format)),
-                (Some(_), None) => vec!["own reader: nothing".into()],
-                (None, Some(_)) => vec!["ImageIO: nothing".into()],
-                (None, None) => vec!["both: nothing".into()],
-            };
-            if mac.is_some() && own.is_none() {
-                missing.push(name.clone());
-            }
-            let c = |x: &Option<crate::exif::Capture>| x.as_ref().map(|c| (c.camera.clone(), c.lens.clone(), c.capture.clone(), c.aperture, c.focal, c.iso, c.time));
-            if c(&stored) != c(&portable) {
-                diff.push(format!("exif::read {:?} | portable {:?}", c(&stored), c(&portable)));
-            }
-            println!("{name}\t{format}\t{us:.0} µs\t{} KiB\tportable {us_portable:.0} µs\t{}", bytes / 1024, if diff.is_empty() { "same".into() } else { diff.join("; ") });
-        }
-        assert!(missing.is_empty(), "own reader found nothing: {missing:?}");
-    }
-
     /// A JPEG with the capture date only in its XMP packet (image editors without EXIF) gets that date.
+    /// The lens ID of a Pentax makernote (both layouts); IDs 0 to 2 (no lens, K/M lens, A series) and an EXIF lens name
+    /// leave it empty.
+    #[test]
+    fn pentax_makernote_lens_id() {
+        for aoc in [false, true] {
+            let h = read_jpeg_bytes(&jpeg_with(Some(&sample_pentax(aoc, 8, 200)))).expect("readable");
+            assert_eq!(h.pentax_lens_id, Some((8, 200)), "aoc {aoc}");
+            let h = read_jpeg_bytes(&jpeg_with(Some(&sample_pentax(aoc, 1, 0)))).expect("readable");
+            assert_eq!(h.pentax_lens_id, None, "K/M lens carries no name, aoc {aoc}");
+        }
+        let h = read_jpeg_bytes(&jpeg_with(Some(&sample(false)))).expect("readable");
+        assert_eq!(h.pentax_lens_id, None, "no makernote");
+    }
+
     #[test]
     fn jpeg_date_from_xmp_without_exif() {
         let xmp = b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta><rdf:Description xmp:CreateDate=\"2019-03-04T05:06:07\"/></x:xmpmeta>";

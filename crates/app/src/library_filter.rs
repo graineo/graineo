@@ -22,7 +22,7 @@ mod keyword_tree;
 
 #[path = "library_facets_build.rs"]
 mod facets_build;
-pub use facets_build::inputs_fingerprint;
+pub use facets_build::{inputs_fingerprint, Builder as FacetsBuilder};
 
 #[cfg(test)]
 #[path = "library_facets_bench.rs"]
@@ -98,11 +98,25 @@ impl Slot {
     fn from_slot_id(k: &str) -> Option<Slot> {
         SLOT_IDS.iter().position(|x| *x == k).map(|i| ALL_SLOTS[i])
     }
+    /// Can this column have values here? Keywords, people, aesthetic values and places come from the catalogue; the
+    /// browser version (only viewed folders, `crate::browser::ACTIVE`) has none, so it does not offer these columns.
+    /// The header data of the other columns is read from the files (`view_exif.rs`).
+    fn offered(self) -> bool {
+        self.offered_in(crate::browser::ACTIVE)
+    }
+    fn offered_in(self, browser: bool) -> bool {
+        !browser || !matches!(self, Slot::Cat(KEYWORD_COL | PERSON_COL | AESTHETIC_COL | PLACE_COL))
+    }
+}
+
+/// The columns offered here, in the order of [`ALL_SLOTS`].
+fn offered_slots() -> impl Iterator<Item = Slot> {
+    ALL_SLOTS.into_iter().filter(|s| s.offered())
 }
 
 /// The menu follows the currently displayed language; persisted IDs keep their stable order.
 fn sorted_slots() -> Vec<Slot> {
-    let mut slots = ALL_SLOTS.to_vec();
+    let mut slots: Vec<Slot> = offered_slots().collect();
     slots.sort_by_cached_key(|s| library::search::fold_text(crate::tr(s.title())));
     slots
 }
@@ -112,7 +126,7 @@ fn load_slots() -> Vec<Slot> {
     let mut v: Vec<Slot> = Vec::new();
     if let Some(a) = library::settings::value("metadata_columns").as_array() {
         for x in a {
-            if let Some(sl) = x.as_str().and_then(Slot::from_slot_id) {
+            if let Some(sl) = x.as_str().and_then(Slot::from_slot_id).filter(|s| s.offered()) {
                 if !v.contains(&sl) {
                     v.push(sl);
                 }
@@ -120,7 +134,7 @@ fn load_slots() -> Vec<Slot> {
         }
     }
     if v.is_empty() {
-        v = DEFAULT_SLOTS.to_vec();
+        v = DEFAULT_SLOTS.into_iter().filter(|s| s.offered()).collect();
     }
     v
 }
@@ -506,12 +520,14 @@ impl Facets {
             v.truncate(5000);
             self.numbers[k] = v;
         }
-        // number lists: always all rows in ascending order (a row with 0 hits stays dimmed in its place, nothing jumps)
+        // number lists in ascending order, only rows with hits in the photos shown (forum feedback 1.9.4: a folder
+        // chosen, values of other folders are no choice); a selected row stays (dimmed with 0) so it can be deselected
         for r in 0..4 {
             let mut v: Vec<(u32, usize)> = (0..self.bands[r].len() as u32).map(|i| (i, band_counts[r].get(&i).copied().unwrap_or(0))).collect();
             if band_seen[r] || self.band_selection[r].contains(&NO_VALUE) {
                 v.push((NO_VALUE, band_counts[r].get(&NO_VALUE).copied().unwrap_or(0)));
             }
+            v.retain(|(i, n)| *n > 0 || self.band_selection[r].contains(i));
             self.band_numbers[r] = v;
         }
         out
@@ -683,7 +699,7 @@ impl Facets {
     /// Fill at least `n` columns: fill missing ones with the first content not yet shown.
     fn fill_slots(&mut self, n: usize) {
         while self.slots.len() < n {
-            let Some(&free_slot) = ALL_SLOTS.iter().find(|s| !self.slots.contains(s)) else { break };
+            let Some(free_slot) = offered_slots().find(|s| !self.slots.contains(s)) else { break };
             self.slots.push(free_slot);
         }
     }
@@ -1097,6 +1113,53 @@ pub(crate) mod tests {
         }
     }
 
+    /// A folder chosen (the basis is part of the rows): every list shows only values with photos in it, also the
+    /// number lists; a selected value without hits stays so it can be deselected (forum feedback 1.9.4).
+    #[test]
+    fn values_without_hits_in_the_shown_photos_are_hidden() {
+        let mut rows: Vec<Row> = (0..6).map(|i| row(35.0, 0.01, 100, if i < 3 { 2.8 } else { 8.0 })).collect();
+        for (i, r) in rows.iter_mut().enumerate() {
+            r.camera = Some(if i < 3 { "Canon" } else { "Sony" }.to_string());
+        }
+        let mut f = Facets::build(&rows, &[], &HashMap::new());
+        // "folder" 1: the first three photos
+        let folder: Vec<usize> = vec![0, 1, 2];
+        assert_eq!(f.apply(&rows, &folder).len(), 3);
+        let cameras: Vec<String> = f.numbers[0].iter().map(|(w, _)| f.name(0, *w)).collect();
+        assert_eq!(cameras, ["Canon"]);
+        let f8 = f.bands[0].iter().position(|b| b.text == "f/8").unwrap() as u32;
+        assert_eq!(f.band_numbers[0].len(), 1, "f/8 has no photo in this folder: {:?}", f.band_numbers[0]);
+        assert!(f.band_numbers[0][0].0 != f8 && f.band_numbers[0][0].1 == 3);
+        // f/8 chosen in another folder, then back: it stays (0, dimmed) so it can be deselected
+        f.band_selection[0].insert(f8);
+        assert!(f.apply(&rows, &folder).is_empty());
+        let shown: Vec<(u32, usize)> = f.band_numbers[0].clone();
+        assert!(shown.contains(&(f8, 0)), "{shown:?}");
+        // all photos: both values again
+        f.band_selection[0].clear();
+        f.apply(&rows, &(0..6).collect::<Vec<_>>());
+        assert_eq!(f.band_numbers[0].len(), 2);
+        assert_eq!(f.numbers[0].len(), 2);
+    }
+
+    /// Photos without a lens name are found in the lens column as the choice "(ohne)" with their count, last in the
+    /// list, like the camera column; choosing it shows exactly those photos.
+    #[test]
+    fn lens_column_offers_none_for_photos_without_a_name() {
+        let mut rows: Vec<Row> = (0..5).map(|i| row(35.0, 0.01, 100, 2.8)).collect();
+        for (i, r) in rows.iter_mut().enumerate() {
+            r.image = i as i64 + 1;
+            r.lens = [Some("Zeta 50mm"), Some("Alpha 35mm"), None, None, None][i].map(str::to_string);
+        }
+        let mut f = Facets::build(&rows, &[], &HashMap::new());
+        let all: Vec<usize> = (0..rows.len()).collect();
+        f.apply(&rows, &all);
+        let shown: Vec<(String, usize)> = f.numbers[1].iter().map(|(w, n)| (f.name(1, *w), *n)).collect();
+        assert_eq!(shown, [("Alpha 35mm".to_string(), 1), ("Zeta 50mm".to_string(), 1), (crate::tr("(ohne)").to_string(), 3)]);
+        f.selection[1].insert(NO_VALUE);
+        assert_eq!(f.apply(&rows, &all), vec![2, 3, 4]);
+    }
+
     fn row(focal: f64, time: f64, iso: u32, aperture: f64) -> Row {
         Row {
             image: 1, file: 1, folder: 1, name: "a.jpg".into(), format: "JPG".into(), copy: None, stars: 0, flag: 0, label: 0, status: 0, camera: None, capture: None,
@@ -1182,7 +1245,7 @@ pub(crate) mod tests {
         assert_eq!(found, vec![0]);
         let db = library::db::Db::open(std::path::Path::new(":memory:")).unwrap();
         let folders = HashMap::new();
-        let context = library::search::Context { db: &db, rows: &rows, folder_paths: &folders };
+        let context = library::search::Context { db: Some(&db), rows: &rows, folder_paths: &folders };
         assert_eq!(library::search::evaluate(&context, &library::search::parse(&query)), vec![true, false, false, false]);
         assert_eq!(library::search::evaluate(&context, &library::search::parse("jahr:2021 monat:07")), vec![false, true, false, false]);
         let saved = facets.remember();
@@ -1208,7 +1271,7 @@ pub(crate) mod tests {
         assert_eq!(query, "weekday:6 time:evening");
         let db = library::db::Db::open(std::path::Path::new(":memory:")).unwrap();
         let folders = HashMap::new();
-        let context = library::search::Context { db: &db, rows: &rows, folder_paths: &folders };
+        let context = library::search::Context { db: Some(&db), rows: &rows, folder_paths: &folders };
         assert_eq!(library::search::evaluate(&context, &library::search::parse(&query)), vec![true, false, false]);
         assert_eq!(Slot::from_slot_id("weekday"), Some(Slot::Cat(WEEKDAY_COL)));
         assert_eq!(Slot::from_slot_id("time"), Some(Slot::Cat(TIME_COL)));
@@ -1223,6 +1286,18 @@ pub(crate) mod tests {
             assert_eq!(slots.len(), N + 4);
             assert!(keys.windows(2).all(|v| v[0] <= v[1]), "not sorted in {language:?}: {keys:?}");
         }
+    }
+
+    /// The browser version offers the columns whose values come from the files, not those of the catalogue; the
+    /// desktop offers all.
+    #[test]
+    fn browser_offers_the_file_columns_only() {
+        assert!(ALL_SLOTS.iter().all(|s| s.offered_in(false) && s.offered()));
+        let browser: Vec<&str> = ALL_SLOTS.iter().filter(|s| s.offered_in(true)).map(|s| s.slot_id()).collect();
+        assert_eq!(browser, ["camera", "lens", "year", "format", "label", "stars", "aperture", "focal_length", "iso", "shutter", "month", "day", "weekday", "time"]);
+        // its default columns: camera, lens, year, then the first one offered
+        let defaults: Vec<Slot> = DEFAULT_SLOTS.into_iter().filter(|s| s.offered_in(true)).collect();
+        assert_eq!(defaults, [Slot::Cat(0), Slot::Cat(1), Slot::Cat(2)]);
     }
 
     /// Lists: one row per occurring value, ascending; multiple and range selection give exact searches that
@@ -1277,6 +1352,33 @@ pub(crate) mod tests {
         assert_eq!(h.band_selection[3], BTreeSet::from([0, 3]));
     }
 
+    /// The camera column shows one display name for the spellings of one camera ("PENTAX K-1" from a JPEG, "Pentax K-1"
+    /// from a RAW); a rule saved from it and a rule saved earlier with the stored text both find the photos.
+    #[test]
+    fn camera_spellings_are_one_filter_value() {
+        let mut rows = vec![row(35.0, 0.01, 100, 2.0); 4];
+        for (i, (z, c)) in rows.iter_mut().zip(["PENTAX K-1", "Pentax K-1", "K-1", "NIKON D850"]).enumerate() {
+            z.camera = Some(c.into());
+            z.image = i as i64 + 1;
+        }
+        let mut f = Facets::build(&rows, &[], &HashMap::new());
+        let basis: Vec<usize> = (0..rows.len()).collect();
+        assert_eq!(f.apply(&rows, &basis).len(), 4);
+        let mut names: Vec<String> = f.numbers[0].iter().map(|(w, _)| f.name(0, *w)).collect();
+        names.sort();
+        assert_eq!(names, ["Nikon D850", "Pentax K-1"]);
+        f.choose_name(0, "Pentax K-1");
+        assert_eq!(f.apply(&rows, &basis), vec![0, 1, 2]);
+        let db = library::db::Db::open(std::path::Path::new(":memory:")).unwrap();
+        let folders = HashMap::new();
+        let context = library::search::Context { db: Some(&db), rows: &rows, folder_paths: &folders };
+        let find = |q: &str| library::search::evaluate(&context, &library::search::parse(q));
+        assert_eq!(find(&f.as_search().unwrap()), vec![true, true, true, false]);
+        // a smart collection saved with the stored text keeps finding its photos
+        assert_eq!(find("camera:=\"PENTAX K-1\""), vec![true, true, true, false]);
+        assert_eq!(find("camera:=\"nikon d850\""), vec![false, false, false, true]);
+    }
+
     /// Regression (review M2): the rule saved from the filter finds exactly the photos of the filter, not those whose
     /// camera/lens/keyword only contains the name ("Canon EOS R" and "Canon EOS R5").
     #[test]
@@ -1296,7 +1398,7 @@ pub(crate) mod tests {
         assert_eq!(q, "camera:=\"Canon EOS R\"");
         let db = library::db::Db::open(std::path::Path::new(":memory:")).unwrap();
         let folders = HashMap::new();
-        let context = library::search::Context { db: &db, rows: &rows, folder_paths: &folders };
+        let context = library::search::Context { db: Some(&db), rows: &rows, folder_paths: &folders };
         assert_eq!(library::search::evaluate(&context, &library::search::parse(&q)), vec![true, false, false, true]);
         // the old "contains" writing keeps working
         assert_eq!(library::search::evaluate(&context, &library::search::parse("camera:\"canon eos r\"")), vec![true, true, true, true]);
@@ -1321,7 +1423,7 @@ pub(crate) mod tests {
         assert_eq!(q, "camera:=\"A|B x\"");
         let db = library::db::Db::open(std::path::Path::new(":memory:")).unwrap();
         let folders = HashMap::new();
-        let context = library::search::Context { db: &db, rows: &rows, folder_paths: &folders };
+        let context = library::search::Context { db: Some(&db), rows: &rows, folder_paths: &folders };
         let parsed = library::search::parse(&format!("{q} year:2020"));
         assert_eq!(parsed.clauses.len(), 2, "no accidental or: {parsed:?}");
         assert_eq!(library::search::evaluate(&context, &library::search::parse(&q)), vec![true, false]);

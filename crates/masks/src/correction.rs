@@ -214,12 +214,8 @@ impl<'a> Extra<'a> {
     /// The steps of version 4 after contrast, on the corrected colour `q`.
     pub(crate) fn apply(&self, a: &Adjustments, q: &mut [f32; 3]) {
         if a.blacks != 0.0 {
-            // the global blacks curve on the corrected colour (one gain, hue kept)
-            let x = (crate::luma(q).max(1e-9) / crate::MID_GRAY).log2();
-            let g = crate::blacks_ev(a.blacks, x).exp2();
-            for v in q.iter_mut() {
-                *v *= g;
-            }
+            // the global blacks curve on the corrected colour, noise-robust like the global slider
+            *q = crate::blacks_scale(*q, crate::LUMA, 0.0, a.blacks);
         }
         if a.dehaze > 0.0 {
             let h = a.dehaze * VEIL_AMOUNT;

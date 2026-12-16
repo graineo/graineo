@@ -252,7 +252,7 @@ pub fn write_sidecar_from_library(db: &Db, file: i64, sync: bool) -> R<bool> {
             crate::xmp::compose(None, &w, orig.settings.as_deref(), &orig.lightroom)?
         }
     };
-    let text = camera_raw(db, file, &path, &format, text, &orig);
+    let text = camera_raw(db, file, &path, &format, text, &orig, old.as_deref());
     if old.as_deref() == Some(text.as_str()) {
         return Ok(false);
     }
@@ -286,12 +286,16 @@ pub fn sidecar_text(db: &Db, file: i64, old: Option<&str>) -> R<Option<String>> 
     let Some((w, orig)) = sidecar_values(db, file)? else { return Ok(None) };
     let text = crate::xmp::compose(old, &w, orig.settings.as_deref(), &orig.lightroom).or_else(|_| crate::xmp::compose(None, &w, orig.settings.as_deref(), &orig.lightroom))?;
     let (path, format) = crate::sync::file_info(db, file)?;
-    Ok(Some(camera_raw(db, file, &path, &format, text, &orig)))
+    Ok(Some(camera_raw(db, file, &path, &format, text, &orig, old)))
 }
 
 /// The sidecar text with the develop settings also as Camera Raw settings ([`crate::xmp_crs`]): written with the
-/// option on and own settings, our block removed otherwise; foreign `crs:` values always stay.
-fn camera_raw(db: &Db, file: i64, path: &Path, format: &str, text: String, orig: &Record) -> String {
+/// option on and own settings, our block removed otherwise; foreign `crs:` values always stay. A sidecar of another
+/// program (`old`) that has to stay untouched gets no Camera Raw settings ([`crate::foreign_sidecar`]).
+fn camera_raw(db: &Db, file: i64, path: &Path, format: &str, text: String, orig: &Record, old: Option<&str>) -> String {
+    if old.is_some_and(|o| crate::foreign_sidecar::keep_foreign(o, crate::foreign_sidecar::write_foreign())) {
+        return text;
+    }
     let crs = match orig.settings.as_deref().filter(|_| crate::xmp_crs::enabled()) {
         Some(settings) => {
             let orientation = db.conn.query_row("SELECT orientation FROM file WHERE id = ?1", [file], |r| r.get::<_, Option<i64>>(0)).ok().flatten();

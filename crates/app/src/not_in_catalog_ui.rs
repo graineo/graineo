@@ -354,19 +354,15 @@ impl LibraryView {
             crate::help::info(ui, "nicht-in-bibliothek", "Nicht in der Bibliothek", &crate::help::NOT_IN_LIBRARY);
         });
         ui.add_space(6.0);
-        // summary: one calm line ("13 Ordner · 41 Fotos · 1,2 GB"), the explanation dimmed below it
-        let (header, detail) = if let Some(f) = &self.not_in_catalog.error {
-            (crate::trf!("Suche nicht möglich: {f}", f = f), String::new())
+        // summary: one calm line ("13 Ordner · 41 Fotos · 1,2 GB")
+        let header = if let Some(f) = &self.not_in_catalog.error {
+            crate::trf!("Suche nicht möglich: {f}", f = f)
         } else if !self.not_in_catalog.searched {
-            let t = if progress.is_empty() { crate::tr("Stammordner werden durchsucht …").to_string() } else { crate::trf!("Stammordner werden durchsucht … {a}", a = progress_text(&progress)) };
-            (t, String::new())
+            if progress.is_empty() { crate::tr("Stammordner werden durchsucht …").to_string() } else { crate::trf!("Stammordner werden durchsucht … {a}", a = progress_text(&progress)) }
         } else if entries.is_empty() {
-            (crate::tr("Alles, was in deinen Stammordnern liegt, ist in der Bibliothek.").to_string(), String::new())
+            crate::tr("Nichts offen").to_string()
         } else {
-            (
-                format!("{} · {} · {}", folder_count(entries.len()), crate::dialog::count(photos, crate::tr("Foto"), crate::tr("Fotos")), crate::dialog::size(bytes)),
-                crate::tr("liegen in deinen Stammordnern, sind aber nicht in der Bibliothek.").to_string(),
-            )
+            format!("{} · {} · {}", folder_count(entries.len()), crate::dialog::count(photos, crate::tr("Foto"), crate::tr("Fotos")), crate::dialog::size(bytes))
         };
         ui.horizontal(|ui| {
             if running || waiting {
@@ -374,11 +370,8 @@ impl LibraryView {
             }
             ui.add(egui::Label::new(egui::RichText::new(header.clone()).font(lr::semibold(lr::UI_SIZE)).color(lr::TEXT())).truncate());
         });
-        // second line: explanation, refresh state, hidden folders – always one line (no jump when a search starts)
+        // A second line only for the refresh state or hidden folders.
         let mut info = Vec::new();
-        if !detail.is_empty() {
-            info.push(detail);
-        }
         if self.not_in_catalog.searched && running {
             info.push(if progress.is_empty() { crate::tr("wird aktualisiert …").to_string() } else { crate::trf!("wird aktualisiert … {a}", a = progress_text(&progress)) });
         }
@@ -390,8 +383,8 @@ impl LibraryView {
             info.push(crate::trf!("{a} früher aus der Bibliothek entfernt (wird nicht wieder angeboten)", a = folder_count(removed)));
         }
         let info = info.join(" · ");
-        let r = ui.add(egui::Label::new(egui::RichText::new(if info.is_empty() { " ".to_string() } else { info.clone() }).small().color(lr::TEXT_DIM())).truncate());
         if !info.is_empty() {
+            let r = ui.add(egui::Label::new(egui::RichText::new(&info).small().color(lr::TEXT_DIM())).truncate());
             lr::hover_tip(ui, &r, &info);
         }
         ui.add_space(10.0);
@@ -644,8 +637,6 @@ impl LibraryView {
         if let Some(e) = import_entry {
             self.import_folder(&ctx, e.path());
         }
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new(crate::tr("Doppelklick auf eine Zeile zeigt den Ordner.")).small().color(lr::TEXT_DIM()));
     }
 
     /// Text for the filmstrip header while the overview is shown (instead of "0 Bilder").

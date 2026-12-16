@@ -1,7 +1,7 @@
 //! Title band of the left panel (1.9): a row on the window's ground at the top of the left column, with the same font,
 //! height and baseline as the title of the right tray (`tool_rail::tool_header`, `darkroom_tray`), so both sides start
-//! their cards on one line: "QUELLE" in the library and Develop, "FILM" in the darkroom. At its right the chevron that
-//! collapses the column.
+//! their cards on one line: "QUELLE" in the library and Develop, "FILM" in the darkroom. The darkroom retains its
+//! collapse chevron; the library and Develop use the left rail's button.
 
 use eframe::egui;
 
@@ -17,16 +17,19 @@ pub const TOP: f32 = 6.0;
 pub const TOP_DEVELOP: f32 = 4.0;
 
 impl App {
-    /// The band at the top of `ui`'s rect: title and the collapse chevron. `top` is the air above the row and `skip` the
+    /// The band at the top of `ui`'s rect: title and, when enabled, the collapse chevron. `top` is the air above the row and `skip` the
     /// band's height, both those of the right tray beside it. Returns whether the chevron was clicked and the rect below
     /// the band (where the first card starts).
-    pub(crate) fn left_band(&mut self, ui: &mut egui::Ui, title: &str, collapse_enabled: bool, top: f32, skip: f32) -> (bool, egui::Rect) {
+    pub(crate) fn left_band(&mut self, ui: &mut egui::Ui, title: &str, collapse_enabled: bool, window_symbols: bool, top: f32, skip: f32) -> (bool, egui::Rect) {
         let full = ui.max_rect();
         let row = egui::Rect::from_min_size(egui::pos2(full.left(), full.top() + top), egui::vec2(full.width(), ROW_H));
         let left = row.left() + crate::sections::card::PAD;
         let buttons = egui::Rect::from_min_max(egui::pos2(left, row.top()), egui::pos2(row.right() - 4.0, row.bottom()));
         let mut collapse = false;
         let r = ui.scope_builder(egui::UiBuilder::new().max_rect(buttons).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+            if window_symbols {
+                self.source_head_symbols(ui);
+            }
             if collapse_enabled {
                 let r = lr::ghost_icon_button(ui, lr::Icon::CaretLeft, lr::ICON_BUTTON, lr::CHEVRON_GLYPH, false, true);
                 lr::tip_key(ui, &r, "Leiste einklappen", "f7");
@@ -34,7 +37,7 @@ impl App {
             }
             ui.min_rect()
         });
-        // the title gets the room left of the chevron, cut with "…"
+        // The title gets the room left of the controls, cut with "…"
         let room = (r.inner.left() - 6.0 - left).max(0.0);
         let mut job = egui::text::LayoutJob::default();
         job.append(&crate::tr(title).to_uppercase(), 0.0, egui::TextFormat { font_id: lr::semibold(11.5), color: lr::TEXT_STRONG(), extra_letter_spacing: 1.1, ..Default::default() });
@@ -42,6 +45,53 @@ impl App {
         let g = ui.painter().layout_job(job);
         ui.painter().galley(egui::pos2(left, row.center().y - g.size().y / 2.0), g, lr::TEXT_STRONG());
         (collapse, egui::Rect::from_min_max(egui::pos2(full.left(), full.top() + skip), full.max))
+    }
+
+    /// The symbols at the right end of the head QUELLE: Import (⇧⌘I) and Export (⇧⌘E). They only open the windows (the
+    /// way to both from the library's column); they are drawn right to left, so Export is placed first. A dot on the
+    /// import symbol says an inserted card holds new photos (`import_watch.rs`); a click then opens the window with
+    /// that card. The locks are those of the menu entries, with their reasons as tooltips.
+    fn source_head_symbols(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        // nothing to export in an empty library: disabled, with the reason
+        let can_export = self.lib.has_rows() || !self.entries.is_empty();
+        let r = lr::ghost_icon_button(ui, lr::Icon::Export, lr::ICON_BUTTON, 16.0, false, can_export);
+        if can_export {
+            lr::tip_key(ui, &r, "Exportieren …", "export");
+        } else {
+            lr::hover_tip(ui, &r, crate::tr("Noch keine Fotos zum Exportieren"));
+        }
+        if can_export && r.clicked() {
+            self.open_export();
+        }
+        // without the catalogue (`library::db::CATALOG`) there is nothing to import into: no symbol
+        if !library::db::CATALOG {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let news = self.lib.import_head_news(&ctx);
+        // viewing a backup: importing is refused there, so the symbol is disabled, with the reason
+        let can_import = library::backup_view::active().is_none();
+        let r = lr::ghost_icon_button(ui, lr::Icon::TrayArrowDown, lr::ICON_BUTTON, 16.0, false, can_import);
+        if !can_import {
+            lr::hover_tip(ui, &r, crate::tr("Gesperrt, solange du eine Sicherung ansiehst – erst zurück zur Bibliothek"));
+            return;
+        }
+        let tip = lr::with_shortcut("Importieren …", "import");
+        match &news {
+            Some((_, name, n)) => {
+                let line = format!("{name} · {}", crate::trf!("{n} neu", n = crate::dialog::number(*n)));
+                lr::hover_tip(ui, &r, &format!("{tip}\n{line}"));
+                ui.painter().circle_filled(r.rect.right_top() + egui::vec2(-6.0, 6.0), 2.5, lr::TEXT_DIM());
+            }
+            None => lr::hover_tip(ui, &r, &tip),
+        }
+        if r.clicked() {
+            match news {
+                Some((path, _, _)) => self.lib.import_open_source(&ctx, path),
+                None => self.lib.open_import(&ctx),
+            }
+        }
     }
 }
 

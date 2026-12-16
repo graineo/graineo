@@ -18,25 +18,38 @@ pub enum Poll {
 pub struct ExportProbe {
     rx: mpsc::Receiver<Result<(), String>>,
     started: Instant,
-    /// What the export goes on with once the target is confirmed.
-    pub indices: Vec<usize>,
     pub dir: PathBuf,
 }
 
 impl ExportProbe {
-    pub fn start(ctx: &egui::Context, dir: PathBuf, indices: Vec<usize>) -> Self {
+    pub fn start(ctx: &egui::Context, dir: PathBuf) -> Self {
         // browser: the downloads folder belongs to the engine worker (its files go to the browser's downloads);
         // nothing to test here, the interface has no threads and no files of its own
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         if dir == std::path::Path::new(crate::file_dialog::DOWNLOADS) {
             let (tx, rx) = mpsc::channel();
             let _ = tx.send(Ok(()));
-            return Self { rx, started: Instant::now(), indices, dir };
+            return Self { rx, started: Instant::now(), dir };
         }
-        Self::start_with(ctx, dir.clone(), indices, move |d| library::write_target::probe(d))
+        Self::start_with(ctx, dir.clone(), move |d| library::write_target::probe(d))
     }
 
-    fn start_with(ctx: &egui::Context, dir: PathBuf, indices: Vec<usize>, probe: impl FnOnce(&std::path::Path) -> Result<(), String> + Send + 'static) -> Self {
+    /// Like [`Self::start`] for the export window: a folder on a drive that is not connected (`/Volumes/NAS/…` without
+    /// `/Volumes/NAS`) fails at once with "Laufwerk „NAS“ ist nicht verbunden" – the export itself would report it
+    /// only when it starts. The other answers are the same.
+    pub fn start_before_export(ctx: &egui::Context, dir: PathBuf) -> Self {
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        return Self::start(ctx, dir);
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        Self::start_with(ctx, dir.clone(), move |d| {
+            if let Some(volume) = missing_volume(d) {
+                return Err(format!("Laufwerk „{a}“ ist nicht verbunden", a = volume));
+            }
+            library::write_target::probe(d)
+        })
+    }
+
+    fn start_with(ctx: &egui::Context, dir: PathBuf, probe: impl FnOnce(&std::path::Path) -> Result<(), String> + Send + 'static) -> Self {
         let (tx, rx) = mpsc::channel();
         let (d, ctx) = (dir.clone(), ctx.clone());
         let spawned = sysdirs::thread::Builder::new().name("export-probe".into()).spawn(move || {
@@ -44,7 +57,7 @@ impl ExportProbe {
             ctx.request_repaint();
         });
         let _ = spawned;
-        Self { rx, started: Instant::now(), indices, dir }
+        Self { rx, started: Instant::now(), dir }
     }
 
     pub fn poll(&self) -> Poll {
@@ -58,9 +71,30 @@ impl ExportProbe {
     }
 }
 
+/// The name of the drive of `dir` when it is not connected: the first folder below a mount root (`/Volumes`, `/mnt`,
+/// `/media`) that does not exist.
+fn missing_volume(dir: &std::path::Path) -> Option<String> {
+    let mut parts = dir.components();
+    let root = parts.next()?;
+    let mount = parts.next()?.as_os_str().to_str()?;
+    if !matches!(root, std::path::Component::RootDir) || !matches!(mount, "Volumes" | "mnt" | "media") {
+        return None;
+    }
+    let name = parts.next()?.as_os_str().to_string_lossy().into_owned();
+    let volume = std::path::Path::new("/").join(mount).join(&name);
+    sysdirs::vfs::metadata(&volume).is_err().then_some(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drive_that_is_not_connected_is_named() {
+        assert_eq!(missing_volume(std::path::Path::new("/Volumes/graineo-no-such-drive/Fotos/Export")).as_deref(), Some("graineo-no-such-drive"));
+        assert_eq!(missing_volume(std::path::Path::new("/Users/x/Bilder")), None);
+        assert_eq!(missing_volume(std::path::Path::new("/Volumes")), None);
+    }
 
     fn wait(p: &ExportProbe) -> Poll {
         for _ in 0..200 {
@@ -77,7 +111,7 @@ mod tests {
     fn slow_probe_does_not_block_the_caller() {
         let ctx = egui::Context::default();
         let t0 = Instant::now();
-        let p = ExportProbe::start_with(&ctx, PathBuf::from("/x"), vec![1], |_| {
+        let p = ExportProbe::start_with(&ctx, PathBuf::from("/x"), |_| {
             sysdirs::thread::sleep(Duration::from_millis(300));
             Ok(())
         });
@@ -89,7 +123,7 @@ mod tests {
     #[test]
     fn failure_is_reported() {
         let ctx = egui::Context::default();
-        let p = ExportProbe::start_with(&ctx, PathBuf::from("/x"), vec![], |_| Err("Zielordner nicht beschreibbar: /x".into()));
+        let p = ExportProbe::start_with(&ctx, PathBuf::from("/x"), |_| Err("Zielordner nicht beschreibbar: /x".into()));
         assert!(matches!(wait(&p), Poll::Failed(e) if e.contains("nicht beschreibbar")));
     }
 }

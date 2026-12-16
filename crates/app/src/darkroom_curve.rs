@@ -60,7 +60,7 @@ impl App {
             ));
         }
         for (j, c) in k.data.iter().enumerate() {
-            ui.label(egui::RichText::new(&c.name).small().color(colors[j.min(2)]));
+            ui.label(egui::RichText::new(series_label(&c.name)).small().color(colors[j.min(2)]));
         }
         if let Some(e) = &k.error {
             ui.label(crate::menu::i18n::tr_msg(e).into_owned());
@@ -69,5 +69,16 @@ impl App {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(60));
         }
+    }
+}
+
+/// Translated legend text of a curve series. The develop crate names the series in German (its keys);
+/// the literals here make them visible to the key scan and translate them at the display site.
+fn series_label(name: &str) -> String {
+    match name {
+        "Film · relative Dichte" => crate::tr("Film · relative Dichte").to_string(),
+        "Papier · relative Dichte" => crate::tr("Papier · relative Dichte").to_string(),
+        "Gesamt · Ausgabe" => crate::tr("Gesamt · Ausgabe").to_string(),
+        other => other.to_string(),
     }
 }

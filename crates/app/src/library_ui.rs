@@ -179,6 +179,8 @@ pub enum Action {
     /// ratings changed (image, stars, flag, label) → update the filmstrip
     Rated(Vec<crate::rating::Value>),
     Status(String),
+    /// A completed import for this session's activity history.
+    ActivityDone { text: String, target: Option<crate::activity_done::Target> },
     /// create a virtual copy of this image (the app takes over settings and opens the copy)
     VirtualCopy(i64),
     /// delete the selected photos (confirmation, trash)
@@ -203,11 +205,24 @@ pub enum Action {
     Redevelop(Vec<(i64, i64, PathBuf, develop::Settings)>),
 }
 
+/// Which photos of the export tray's scope a source of kind [`Source::ExportState`] shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ExportState {
+    /// developed again since their last export
+    Changed,
+    /// never exported
+    Never,
+}
+
 /// Image source on the left (catalog, folder, collection, keyword).
 #[derive(Clone, PartialEq, Debug)]
 enum Source {
     All,
     Recent,
+    /// the photos of one import (a click in the history of the import tray)
+    Run(i64),
+    /// photos by their state of export (a click in the export tray): `LibraryView::export_state_set`
+    ExportState(ExportState),
     /// file is really missing (folder reachable, file gone)
     Missing,
     /// volume not connected (file not reachable, not lost)
@@ -388,6 +403,39 @@ struct Filter {
     labels: u8,
     /// only merged (HDR) photos
     hdr: bool,
+    /// file type: [`FILE_ALL`], [`FILE_RAW`], [`FILE_JPEG`] or [`FILE_OTHER`] (HEIC, TIFF, PNG …; Issue #46)
+    file_type: u8,
+}
+
+/// File type filter (row 2 of the filter block): every file, only RAWs, only JPEGs, only the other image files.
+const FILE_ALL: u8 = 0;
+const FILE_RAW: u8 = 1;
+const FILE_JPEG: u8 = 2;
+const FILE_OTHER: u8 = 3;
+
+/// File type class of a stored format: [`FILE_RAW`], [`FILE_JPEG`], [`FILE_OTHER`] (HEIC, TIFF, PNG, WebP …) or
+/// `None` for videos (they belong to the photo/video switch).
+fn file_type_class(format: &str) -> Option<u8> {
+    if format == "VIDEO" {
+        None
+    } else if library::is_raw(format) {
+        Some(FILE_RAW)
+    } else if format.eq_ignore_ascii_case("JPG") || format.eq_ignore_ascii_case("JPEG") {
+        Some(FILE_JPEG)
+    } else {
+        Some(FILE_OTHER)
+    }
+}
+
+/// Does a file of `format` pass the file type filter `t`? Videos only pass "all".
+fn file_type_matches(t: u8, format: &str) -> bool {
+    t == FILE_ALL || file_type_class(format) == Some(t)
+}
+
+/// Is a row shown under the file type filter `t`? `stacked_half` = camera JPEG of a RAW+JPEG pair shown as one photo:
+/// the RAW stands for the pair, except when only JPEGs (or other image files) are asked for.
+fn file_type_shows(t: u8, format: &str, stacked_half: bool) -> bool {
+    file_type_matches(t, format) && (!stacked_half || matches!(t, FILE_JPEG | FILE_OTHER))
 }
 
 impl Filter {
@@ -405,7 +453,7 @@ impl Filter {
     }
 
     fn attributes_active(&self) -> bool {
-        self.flags != 0 || self.stars_min != 0 || self.labels != 0 || self.hdr
+        self.flags != 0 || self.stars_min != 0 || self.labels != 0 || self.hdr || self.file_type != FILE_ALL
     }
 
     fn clear_attributes(&mut self) {
@@ -413,6 +461,7 @@ impl Filter {
         self.stars_min = 0;
         self.labels = 0;
         self.hdr = false;
+        self.file_type = FILE_ALL;
     }
 }
 
@@ -616,6 +665,8 @@ pub struct LibraryView {
     last_was_rating: bool,
     /// show RAW+JPEG pairs as one image (setting `rawJpegStacks`, on by default)
     stack: bool,
+    /// Photos of the source per file type (all, RAW, JPEG, other image files), counted while filtering (Issue #46).
+    file_type_counts: [usize; 4],
     /// kind: 0 photos only (default), 1 videos only, 2 all (setting `libraryKind`)
     kind: u8,
     pub error: Option<String>,
@@ -664,6 +715,10 @@ pub struct LibraryView {
     filter: Filter,
     /// evaluated search query (text) and hits per row
     query_for: Option<String>,
+    /// whether `query_matches` was evaluated against the catalogue (not: viewed folder, browser version)
+    search_catalog_used: bool,
+    /// the last search asked for something only the catalogue knows, and there is none (hint in the field)
+    search_catalog_missing: bool,
     query: search::Query,
     query_matches: Option<Vec<bool>>,
     search_time_ms: f64,
@@ -842,7 +897,6 @@ pub struct LibraryView {
     generator: Option<Generator>,
     textures: HashMap<(i64, u32), (TextureHandle, u64)>,
     /// preview of a hovered preset or film for the selected photo (replaces its thumbnail in the grid)
-    pub hover_preview: Option<(i64, TextureHandle)>,
     clock: u64,
     requested: Vec<(i64, u32)>,
     /// files whose preview failed for good (damaged file; `preview::guarded_read`): the tile says so
@@ -870,6 +924,10 @@ pub struct LibraryView {
     /// an automatic sync asked for while the user paused the background work: starts once they resume
     sync_deferred: Option<&'static str>,
     pub lr_window: bool,
+    /// the window "Capture-One-Katalog übernehmen" (`foreign_ui_catalog.rs`)
+    pub foreign_catalog: Option<crate::foreign_ui_catalog::Window>,
+    /// the notice band of foreign labels (`foreign_ui_banner.rs`)
+    pub foreign_band: crate::foreign_ui_banner::Band,
     /// state of the Lightroom dialog (catalog, last import, last handover) – read when opening and after each run
     lr_state: Option<crate::lightroom_state::LrState>,
     /// "Prüfen" of the Lightroom dialog: (catalog, state of the read-only check)
@@ -987,9 +1045,16 @@ pub struct LibraryView {
     offline_roots: HashSet<i64>,
     /// volume answers (`path_check`, never waited for) the folder tree was built with: a changed answer rebuilds it
     tree_volumes: Vec<(PathBuf, Option<bool>)>,
-    import: Option<import_ui::Import>,
+    /// the one import session, shared by the import tray and the import window (`import_session.rs`)
+    import: import_ui::ImportSession,
     /// the import service: queue, runs, results (`import_status.rs`)
     import_status: import_ui::ImportStatus,
+    /// the lasting list of imports in the import tray (`import_runs_ui.rs`)
+    import_runs: import_ui::RunsCache,
+    /// the inserted memory cards and what is new on them (`import_watch.rs`)
+    import_watch: import_ui::ImportWatch,
+    /// the photos of `Source::ExportState`
+    export_state_set: HashSet<i64>,
     backup_status: Arc<Mutex<Option<String>>>,
     // semantic search
     semantic: Arc<Mutex<Option<Result<Arc<SemState>, String>>>>,
@@ -1030,6 +1095,13 @@ static LIGHTROOM_REQUEST: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 
 pub fn request_lightroom() {
     LIGHTROOM_REQUEST.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// File → "Aus Capture One importieren …": opens the Capture One catalog window in the next frame.
+static CAPTURE_ONE_REQUEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn request_capture_one() {
+    CAPTURE_ONE_REQUEST.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Maintenance from the settings (Library → Maintenance): "pruefen" (check the library) or "neuaufbau"
@@ -1191,6 +1263,7 @@ impl LibraryView {
             moves: Vec::new(),
             last_was_rating: false,
             stack: library::settings::value("rawJpegStacks").as_bool().unwrap_or(true),
+            file_type_counts: [0; 4],
             kind: library::settings::value("libraryKind").as_u64().map_or(0, |v| v.min(2) as u8),
             error: None,
             rows: Arc::new(Vec::new()),
@@ -1223,6 +1296,8 @@ impl LibraryView {
             source_ids: None,
             filter: Filter::default(),
             query_for: None,
+            search_catalog_used: true,
+            search_catalog_missing: false,
             query: search::Query::default(),
             query_matches: None,
             search_time_ms: 0.0,
@@ -1332,7 +1407,6 @@ impl LibraryView {
             active_settle: 0,
             generator: None,
             textures: HashMap::new(),
-            hover_preview: None,
             clock: 0,
             requested: Vec::new(),
             preview_failed: HashSet::new(),
@@ -1349,6 +1423,8 @@ impl LibraryView {
             pending_job: None,
             sync_deferred: None,
             lr_window: false,
+            foreign_catalog: None,
+            foreign_band: Default::default(),
             lr_state: None,
             lr_check: Arc::new(Mutex::new(None)),
             lr_failed: None,
@@ -1417,8 +1493,11 @@ impl LibraryView {
             reachable: HashMap::new(),
             offline_roots: HashSet::new(),
             tree_volumes: Vec::new(),
-            import: None,
+            import: Default::default(),
             import_status: Default::default(),
+            import_runs: Default::default(),
+            import_watch: Default::default(),
+            export_state_set: HashSet::new(),
             backup_status: Arc::new(Mutex::new(None)),
             semantic: Arc::new(Mutex::new(None)),
             sem_loading: false,
@@ -1547,7 +1626,7 @@ impl LibraryView {
     fn test_filter(&mut self, ctx: &egui::Context) {
         let Ok(spec) = engine::env::var("GRAINEO_LIBRARY_TEST") else { return };
         // photos of a folder opened from the command line: picked once that folder is shown (`view_open`)
-        if self.view_tree.is_none() && started_with_path() && (spec.contains("pick=") || spec.contains("onlynew=")) {
+        if self.view_tree.is_none() && started_with_path() && (spec.contains("pick=") || spec.contains("onlynew=") || spec.contains("filetype=")) {
             *VIEW_TEST_PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(spec);
             return;
         }
@@ -1586,6 +1665,7 @@ impl LibraryView {
                     }
                 }
                 "hdr" => self.filter.hdr = v == "1",
+                "filetype" => self.filter.file_type = match v { "raw" => FILE_RAW, "jpeg" => FILE_JPEG, "other" => FILE_OTHER, _ => FILE_ALL },
                 // "+" in FOLDERS as a click (with GRAINEO_FILE_DIALOG_RESULT the chosen folder; large-tree measurements)
                 "addfolder" if v == "1" => crate::file_dialog::folder(ctx, library_views::ADD_FOLDER, |d| d),
                 "kind" => self.kind = v.parse().unwrap_or(0).min(2),
@@ -1756,9 +1836,30 @@ impl LibraryView {
         if self.facets.is_some() || self.facets_job.is_some() {
             return;
         }
-        let Some(path) = self.db.as_ref().map(|d| d.path.clone()) else { return };
+        let Some(source) = self.facet_assignments() else { return };
         let remembered = self.facets_startup.take().unwrap_or_default();
-        self.start_facets((remembered, None), library_facets_job::Assignments::FromDb(path));
+        self.start_facets((remembered, None), source);
+    }
+
+    /// Where the column filters take the keyword assignments from: the library file; without the catalogue (the
+    /// browser version, only viewed folders) there are none, the columns come from the rows alone. `None`: the
+    /// library is not open yet.
+    fn facet_assignments(&self) -> Option<library_facets_job::Assignments> {
+        match &self.db {
+            Some(db) => Some(library_facets_job::Assignments::FromDb(db.path.clone())),
+            None if !library::db::CATALOG => Some(library_facets_job::Assignments::Known(HashMap::new())),
+            None => None,
+        }
+    }
+
+    /// The rows changed in a way the column filters read (a viewed folder's rows or header data): build them again,
+    /// keeping the selection. Nothing while they are not in use.
+    pub(super) fn rebuild_facets(&mut self) {
+        if let Some(g) = self.take_facets_state() {
+            if let Some(source) = self.facet_assignments() {
+                self.start_facets(g, source);
+            }
+        }
     }
 
     /// Start (or restart) the background build; the remembered selection is restored on the result, the previous
@@ -1797,8 +1898,9 @@ impl LibraryView {
         let Some(mut job) = self.facets_job.take() else { return };
         if job.rows_len != self.rows.len() {
             // the list changed meanwhile: build again for the current one
-            let source = library_facets_job::Assignments::FromDb(self.db.as_ref().map(|d| d.path.clone()).unwrap_or_default());
-            self.start_facets((job.remembered, job.previous), source);
+            if let Some(source) = self.facet_assignments() {
+                self.start_facets((job.remembered, job.previous), source);
+            }
             return;
         }
         let Some(mut f) = built.or_else(|| job.previous.take()) else {
@@ -2106,7 +2208,7 @@ impl LibraryView {
             self.date_row(ui, "", crate::tr("Ohne Datum").into(), self.without_date, 0, false);
         }
         if tree.is_empty() && self.without_date == 0 && !self.first_loading() {
-            ui.label(egui::RichText::new(crate::tr("Noch keine Fotos")).color(lr::TEXT_DIM()));
+            ui.label(egui::RichText::new(crate::tr("Keine Fotos")).color(lr::TEXT_DIM()));
         }
         self.date_tree = tree;
     }
@@ -2147,16 +2249,6 @@ impl LibraryView {
     /// Text search across the whole library although a folder/collection is selected?
     fn search_global(&self) -> bool {
         !self.search_in_source && !self.filter.text.trim().is_empty() && matches!(self.source, Source::Folder(..) | Source::Collection(_) | Source::Keyword(_))
-    }
-
-    /// A source chosen at the collapsed left panel's spine (1 "Alle Fotos", 2 "Schnellsammlung", 3 "Zuletzt importiert").
-    pub fn choose_spine_source(&mut self, k: usize) {
-        match k {
-            1 => self.show_source(Source::All),
-            2 => self.show_source(Source::Quick),
-            3 => self.show_source(Source::Recent),
-            _ => {}
-        }
     }
 
     /// A row of the left panel clicked: show `q` in the grid, also when it is the source already shown (from the
@@ -2213,10 +2305,17 @@ impl LibraryView {
         }
         self.query = done.query;
         self.query_matches = done.matches;
+        self.search_catalog_missing = done.catalog_missing;
         self.search_time_ms = done.ms;
         self.query_for = Some(done.text);
         self.refilter = true;
         self.motion.pending = true;
+    }
+
+    /// Does the search use the catalogue? Not in the browser version and not in a viewed folder: there the rows alone
+    /// are searched (name, header data read from the files, rating/label/flag), see `library::search::Context`.
+    pub(super) fn search_catalog(&self) -> bool {
+        library::db::CATALOG && !matches!(self.source, Source::Browse(_))
     }
 
     /// Only the search text was typed: the search follows in the background, the grid stays.
@@ -2234,7 +2333,7 @@ impl LibraryView {
 
     fn evaluate_query(&self, a: &search::Query) -> Option<Vec<bool>> {
         let db = self.db.as_ref()?;
-        let k = search::Context { db, rows: &self.rows, folder_paths: &self.folder_paths };
+        let k = search::Context { db: Some(db), rows: &self.rows, folder_paths: &self.folder_paths };
         Some(search::evaluate(&k, a))
     }
 
@@ -2251,16 +2350,22 @@ impl LibraryView {
         // re-evaluate the search query (full text + fields) only when the text changed
         // Evaluated in the background (search_job.rs); until the result is there, the last one stays
         let text = self.filter.text.trim().to_string();
+        // another kind of search (catalogue or rows alone): the result shown is not valid any more
+        let catalog = self.search_catalog();
+        if std::mem::replace(&mut self.search_catalog_used, catalog) != catalog {
+            self.query_for = None;
+        }
         if self.query_for.as_deref() != Some(text.as_str()) {
             if text.is_empty() {
+                self.search_catalog_missing = false;
                 self.search_job.cancel();
                 self.query = search::Query::default();
                 self.query_matches = None;
                 self.search_time_ms = 0.0;
                 self.query_for = Some(text);
             } else if std::mem::take(&mut self.search_job.sync_next) {
-                if let Some(db) = &self.db {
-                    let done = search_job::SearchJob::now(db, &text, &self.rows, &self.folder_paths);
+                if self.db.is_some() || !catalog {
+                    let done = search_job::SearchJob::now(self.db.as_ref().filter(|_| catalog), &text, &self.rows, &self.folder_paths);
                     self.take_search(done);
                 }
             } else {
@@ -2321,6 +2426,8 @@ impl LibraryView {
                 Source::All => z.folder != VIEW_FOLDER,
                 Source::Browse(_) => self.view_shows(z),
                 Source::Recent => run.is_some() && z.run == run,
+                Source::Run(r) => z.run == Some(*r),
+                Source::ExportState(_) => self.export_state_set.contains(&z.image),
                 Source::Missing => z.status == 1,
                 Source::Offline => z.status == 2,
                 Source::Duplicates => self.dup_order.contains_key(&z.file),
@@ -2337,6 +2444,7 @@ impl LibraryView {
         // RAW+JPEG together: the RAW stands for its pair (library_pair_view.rs); the pair is in the source and matches
         // the search when either half does (a collection may hold the shown JPEG)
         let partner = |z: &Row| -> Option<usize> { if self.stack && z.copy.is_none() { z.sidecar_jpeg.and_then(|j| self.index.get(&j).copied()) } else { None } };
+        let mut counts = [0usize; 4];
         for (i, z) in self.rows.iter().enumerate() {
             let jpeg_half = partner(z);
             let source_ok = source_of(z) || jpeg_half.is_some_and(|j| source_of(&self.rows[j]));
@@ -2359,7 +2467,13 @@ impl LibraryView {
             if (self.kind == 0 && z.format == "VIDEO") || (self.kind == 1 && z.format != "VIDEO") {
                 continue;
             }
-            if self.stack && z.jpeg_for.is_some() {
+            // file type: counted over the source (videos aside); a camera JPEG of a stack counts and shows as a JPEG
+            // of its own when only JPEGs are asked for (the RAW stands for the pair otherwise)
+            if let Some(class) = file_type_class(&z.format).filter(|_| source_ok) {
+                counts[0] += !(self.stack && z.jpeg_for.is_some()) as usize;
+                counts[class as usize] += 1;
+            }
+            if !file_type_shows(self.filter.file_type, &z.format, self.stack && z.jpeg_for.is_some()) {
                 continue;
             }
             let mark_ok = self.filter.attributes_match(z.flag, z.stars, z.label, z.status as i64 == library::merge::STATUS_VIRTUAL);
@@ -2378,6 +2492,7 @@ impl LibraryView {
             v.push(i);
         }
         drop(t_loop);
+        self.file_type_counts = counts;
         let t_order = crate::frame_watch::section("filter: columns");
         // column filters (count even when there is no selection – for the display)
         if let Some(f) = self.facets.as_mut().filter(|f| f.rows_len() == self.rows.len()) {
@@ -2656,7 +2771,7 @@ impl LibraryView {
             _ => t,
         };
         v.put(F::CaptureTime, z.capture.as_ref().map(|a| capture_date(a)).or_else(|| from_file("Aufnahme").map(exif_time)));
-        v.put(F::Camera, z.camera.clone().or_else(|| from_file("Kamera")));
+        v.put(F::Camera, z.camera.as_deref().map(raw::camera_label).or_else(|| from_file("Kamera")));
         // the lens by name (the X3F details name only the focal and aperture range: those stay below)
         let lens = z.lens.clone().or_else(|| from_file("Objektiv").filter(|o| !o.contains("mm · f/")));
         v.put(F::Lens, lens.map(|o| crate::cell_info::lens_label(&o)));
@@ -3261,6 +3376,12 @@ impl LibraryView {
                         let w = library::backup::roots_file(&db.path);
                         let k = db.info("lightroom_catalog").map(PathBuf::from);
                         let t = sysdirs::clock::Instant::now();
+                        // the previous library stays as it is; a packed backup before the rebuild as well (a damaged
+                        // library may refuse the check: then the file next to the rebuild is the safety)
+                        report(&crate::tr("Sicherung der Bibliothek"));
+                        if let Err(e) = library::backup::create_action_backup(&db, "rebuild") {
+                            engine::log(&format!("rebuild: no backup before the rebuild: {e}"));
+                        }
                         let mut v = library::backup::rebuild(&target, &w, k, &report)?;
                         v["kind"] = "rebuild".into();
                         v["file"] = serde_json::json!(target);
@@ -3445,7 +3566,7 @@ impl LibraryView {
             // "database is locked": another part wrote longer than the timeout; the sync catches up later
             // stopped for a job of the user (E9) or because the view goes away: nothing to report
             Err(e) if e == library::reconcile::STOPPED => None,
-            Err(e) if e.contains("locked") || e.contains("busy") => Some(Action::Status(crate::tr("Bibliothek war gerade belegt – der Vorgang wurde abgebrochen, der automatische Abgleich läuft später erneut").into())),
+            Err(e) if e.contains("locked") || e.contains("busy") => Some(Action::Status(crate::tr("Bibliothek belegt – abgebrochen").into())),
             Err(e) => Some(Action::Status(crate::trf!("Bibliothek: {e}", e = e))),
         }
     }
@@ -3830,6 +3951,31 @@ impl LibraryView {
     // ───────────────────────────────────────────── Keys
 
     /// ⌘A in the menu: select all visible photos.
+    /// Select exactly these photos (a click on an export of the history); those the library does not hold or the filters
+    /// hide stay out. Returns how many are selected.
+    pub fn select_images(&mut self, images: &HashSet<i64>) -> usize {
+        self.sel_ext = None;
+        let shown: Vec<i64> = self.visible.iter().map(|&i| self.rows[i].image).filter(|i| images.contains(i)).collect();
+        self.selection = if shown.len() > 1 { shown.iter().copied().collect() } else { HashSet::new() };
+        self.nothing_selected = shown.is_empty();
+        if let Some(&first) = shown.first() {
+            self.active = Some(first);
+            self.to_active = true;
+        }
+        shown.len()
+    }
+
+    /// Is the source the one of this state of export?
+    pub fn shows_export_state(&self, state: ExportState) -> bool {
+        self.source == Source::ExportState(state)
+    }
+
+    /// Show exactly these photos as a source of their own ("Seit Export geändert", "Noch nicht exportiert").
+    pub fn show_export_state(&mut self, state: ExportState, images: HashSet<i64>) {
+        self.export_state_set = images;
+        self.set_source(Source::ExportState(state));
+    }
+
     pub fn select_all(&mut self) {
         self.sel_ext = None;
         self.selection = self.visible.iter().map(|&i| self.rows[i].image).collect();
@@ -3925,6 +4071,9 @@ impl LibraryView {
         if LIGHTROOM_REQUEST.swap(false, std::sync::atomic::Ordering::Relaxed) {
             self.lr_window = true;
         }
+        if CAPTURE_ONE_REQUEST.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.foreign_catalog_open();
+        }
         *JOB_NOW.lock().unwrap_or_else(|e| e.into_inner()) = self.running_blocking();
         let request = MAINTENANCE_REQUEST.lock().unwrap_or_else(|e| e.into_inner()).take();
         match request {
@@ -3972,7 +4121,7 @@ impl LibraryView {
             self.reload();
         }
         // A finished background search replaces the shown result in one go
-        if let Some(done) = self.search_job.poll(ctx, &self.rows, &self.folder_paths) {
+        if let Some(done) = self.search_job.poll(ctx, &self.rows, &self.folder_paths, self.search_catalog()) {
             if self.filter.text.trim() == done.text {
                 self.take_search(done);
             }
@@ -3990,7 +4139,7 @@ impl LibraryView {
     }
 
     /// "Info" tab: rating, metadata, AI, keywords, collections.
-    pub fn info(&mut self, ui: &mut egui::Ui, in_grid: bool) -> Vec<Action> {
+    pub fn info(&mut self, ui: &mut egui::Ui, in_grid: bool, side: crate::panel_zones::Side) -> Vec<Action> {
         let mut actions = Vec::new();
         let _t = crate::frame_watch::section("library: info");
         if in_grid && crate::people_ui::is_open() {
@@ -4000,13 +4149,13 @@ impl LibraryView {
             // the library's own choice stays as it is (the grid finds it again when the people view closes)
             let kept = (self.active, std::mem::take(&mut self.selection), self.jump_request);
             self.active = shown;
-            self.right(ui, &mut actions, false);
+            self.right(ui, &mut actions, false, side);
             self.active = kept.0;
             self.selection = kept.1;
             self.jump_request = kept.2;
             return actions;
         }
-        self.right(ui, &mut actions, in_grid);
+        self.right(ui, &mut actions, in_grid, side);
         actions
     }
 
@@ -4145,6 +4294,7 @@ impl LibraryView {
         grid_ui.set_clip_rect(grid_ui.clip_rect().intersect(grid.expand2(egui::vec2(8.0, 0.0))));
         self.not_in_catalog_banner(&mut grid_ui);
         self.dupes_banner(&mut grid_ui);
+        self.foreign_band(&mut grid_ui);
         {
             let _t = crate::frame_watch::section("library: grid");
             self.raster(&mut grid_ui, &mut actions);
@@ -4197,6 +4347,7 @@ impl LibraryView {
     pub fn after(&mut self, ctx: &egui::Context) -> Vec<Action> {
         let mut actions = Vec::new();
         self.lr_dialog(ctx);
+        self.foreign_catalog_dialog(ctx);
         self.rebuild_dialog(ctx);
         self.missing_dialog(ctx);
         self.quick_dialogs(ctx);
@@ -4209,7 +4360,7 @@ impl LibraryView {
         self.pairs_dialogs(ctx, &mut actions);
         self.dupes_dialogs(ctx, &mut actions);
         self.series_dialogs(ctx, &mut actions);
-        self.best_poll(ctx);
+        self.best_poll(ctx, &mut actions);
         self.best_dialogs(ctx);
         self.series_accept_dialog(ctx);
         self.paint_drag(ctx);
@@ -4228,6 +4379,9 @@ impl LibraryView {
         }
         if let Some(d) = moved {
             self.reload();
+            if d.verdict != crate::dialog::Verdict::Red {
+                actions.push(Action::ActivityDone { text: format!("{} · {}", d.title, d.summary), target: None });
+            }
             self.dialog = Some(Dialog::Outcome { title: d.title, verdict: d.verdict, summary: d.summary, rows: d.rows, details: d.details });
         }
         if self.dialog.is_none() {
@@ -4453,13 +4607,13 @@ impl LibraryView {
     }
 
     fn left_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        // 1.7: Import and Export are icon buttons of the top bar (main.rs `import_export_buttons`); importing from
+        // Import and Export are icon buttons of the head QUELLE (left_band.rs); importing from
         // Lightroom is in the menu (File → Import from Lightroom …), on the tiles of the empty library and in the settings.
         let [n_recent, n_missing, n_offline] = self.catalog_counts();
         // the scroll area of every side panel (sections::host): a list of rows with sticky headers; it holds a header
         // clicked in solo mode in place and keeps its scroll bar while sections open and close; its fades and the need
         // of the home zone for the heights of the zones below (panel_zones.rs)
-        crate::sections::host::TrayHost::new(ui).id_salt("bib-links-scroll").max_width().list().hold("library-left").home(crate::panel_zones::Side::Left, 0.0).show(ui, |ui| {
+        crate::sections::host::TrayHost::new(ui).id_salt("bib-links-scroll").max_width().no_sticky().hold("library-left").home(crate::panel_zones::Side::Left, 0.0).show(ui, |ui| {
             self.collection_drag.content_top = ui.cursor().min.y;
             if let Some(f) = &self.error {
                 ui.label(egui::RichText::new(crate::menu::i18n::tr_msg(f)).color(crate::lr::STATE_ERROR()));
@@ -4468,8 +4622,8 @@ impl LibraryView {
             // with the first photo
             let empty = self.library_is_empty();
             let n_all = self.library_photo_count();
-            // a folder only being viewed (⌘O): the block "OFFENER ORDNER" above, this list is then not drawn (main.rs)
-            Section::new("Bibliothek").show(ui, |ui| {
+            // a folder only being viewed (⌘O): the block "ORDNER ANSEHEN" above, this list is then not drawn (main.rs)
+            Section::local("library-library", "Bibliothek").card().show(ui, |ui| {
                 for (q, icon, name, n) in [
                     (Source::All, lr::Icon::SquaresFour, crate::tr("Alle Fotos"), n_all),
                     (Source::Quick, lr::Icon::PlusCircle, crate::tr("Schnellsammlung +"), self.quick.len()),
@@ -4540,28 +4694,29 @@ impl LibraryView {
                 }
             });
             if !empty {
-                Section::new("Nach Datum").show(ui, |ui| self.date_list(ui));
+                Section::local("library-date", "Nach Datum").card().show(ui, |ui| self.date_list(ui));
             }
-            // "+" on the right of the ORDNER header: add a folder to the library (library_views.rs)
-            let (folders_top, folders_right) = (ui.cursor().min.y, ui.max_rect().right());
-            Section::new("Ordner").show(ui, |ui| {
+            // "+" in the header of ORDNER: add a folder to the library (library_views.rs)
+            let folders = Section::local("library-folders", "Ordner").card().plus(crate::tr("Ordner zur Bibliothek hinzufügen – bleibt an Ort und Stelle")).show(ui, |ui| {
                 // new folders waiting for the user's decision (held_folders_ui.rs)
                 self.held_row(ui);
                 self.folder_volumes(ui);
                 if self.root_rows.is_empty() && !self.first_loading() {
-                    ui.label(egui::RichText::new(crate::tr("Noch keine Ordner")).color(lr::TEXT_DIM()));
+                    ui.label(egui::RichText::new(crate::tr("Keine Ordner")).color(lr::TEXT_DIM()));
                 }
             });
-            self.add_folder_button(ui, folders_top, folders_right);
-            // "+" on the right of the SAMMLUNGEN header: create collection, smart collection, set
-            let header_top = ui.cursor().min.y;
-            let header_right = ui.max_rect().right();
-            // own order per level (collection_order_ui.rs), dragging (collection_drag.rs)
-            Section::new("Sammlungen").show(ui, |ui| self.collection_list(ui));
-            self.collections_header_menu(ui, egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), header_top), egui::pos2(header_right, header_top + 28.0)));
+            if folders.plus.is_some_and(|p| p.clicked) {
+                self.choose_folder_to_add(ui.ctx());
+            }
+            // "+" in the header of SAMMLUNGEN: create collection, smart collection, set; own order per level
+            // (collection_order_ui.rs), dragging (collection_drag.rs)
+            let collections = Section::local("library-collections", "Sammlungen").card().plus(crate::tr("Sammlung erstellen")).show(ui, |ui| self.collection_list(ui));
             self.remember_open_collections();
-            {
-                let resp = Self::header_plus(ui, header_top, header_right, "bib-sammlungen-plus", "Sammlung erstellen");
+            if let Some(plus) = collections.plus {
+                // right click on the header: sort by name
+                let header = egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), plus.rect.center().y - 15.0), egui::pos2(plus.rect.left() - 2.0, plus.rect.center().y + 15.0));
+                self.collections_header_menu(ui, header);
+                let Some(resp) = ui.ctx().read_response(plus.id) else { return ((), false) };
                 egui::Popup::menu(&resp).show(|ui| {
                     if lr::menu_item(ui, crate::tr("Sammlung erstellen …"), &crate::shortcuts::display("new_collection"), true) {
                         self.ask_new_collection(library::manage::COLLECTION, None);
@@ -4843,7 +4998,8 @@ impl LibraryView {
         let tiles: Vec<_> = [
             ((lr::Icon::TrayArrowDown, crate::tr("Importieren"), "Von Karte, Kamera oder aus einem Ordner. Die Fotos bleiben, werden kopiert oder verschoben.", "import"), Some(0)),
             ((lr::Icon::Images, crate::tr("Aus Lightroom"), "Fotos, Sterne, Sammlungen und Bearbeitungen übernehmen. Der Katalog wird nur gelesen.", ""), Some(1)),
-            ((lr::Icon::FolderOpen, crate::tr("Ordner ansehen"), "Fotos durchblättern, ohne Import. Verändert nichts.", "open_folder"), None),
+            ((lr::Icon::SquaresFour, crate::tr("Aus Capture One"), "Fotos, Sterne, Etiketten, Stichwörter und Alben übernehmen. Der Katalog wird nur gelesen.", ""), Some(3)),
+            ((lr::Icon::FolderOpen, crate::tr("Ordner ansehen"), "Einmalig ansehen, eingeschränkt: nichts wird in die Bibliothek aufgenommen. Verändert nichts.", "open_folder"), None),
         ]
         .into_iter()
         .filter(|(_, action)| library::db::CATALOG || action.is_none())
@@ -4851,7 +5007,9 @@ impl LibraryView {
         .collect();
         let n = tiles.len() as f32;
         let gap = 12.0;
-        let (w, h) = (120.0, 76.0);
+        // all tiles as wide as the widest title needs (long titles in other languages)
+        let widest = tiles.iter().map(|t| ui.painter().layout_no_wrap(t.1.to_string(), lr::semibold(12.5), lr::TEXT()).size().x).fold(0.0, f32::max);
+        let (w, h) = ((widest + 20.0).max(120.0), 76.0);
         let mut clicked = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
@@ -4878,16 +5036,15 @@ impl LibraryView {
         match clicked {
             Some(0) => self.open_import(&ctx),
             Some(1) => self.lr_window = true,
+            Some(3) => request_capture_one(),
             Some(2) => crate::file_dialog::folder(&ctx, "ordner-oeffnen", |d| d),
             _ => {}
         }
         recent_folder_links(ui);
         ui.add_space(16.0);
         ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new(crate::tr("Ordner und Fotos kannst du auch hierher ziehen.")).small().color(lr::TEXT_DIM()));
-            // browser: the page's privacy notice as a quiet link under the hint
+            // browser: the page's privacy notice as a quiet link
             if crate::browser::ACTIVE {
-                ui.add_space(4.0);
                 if lr::link_text(ui, egui::RichText::new(crate::tr("Datenschutz")).small(), lr::TEXT_DIM()).clicked() {
                     crate::browser::open_link(crate::browser::privacy_page());
                 }
@@ -4898,7 +5055,7 @@ impl LibraryView {
             if apple_photos_present() {
                 ui.add_space(4.0);
                 // the app's blue (switch, progress), as a clickable line with an arrow – not a button, not gold
-                let r = lr::link_text(ui, egui::RichText::new(format!("{}  →", crate::tr("Du nutzt Apple Fotos? Bibliothek verbinden …"))), lr::BLUE_TEXT());
+                let r = lr::link_text(ui, egui::RichText::new(format!("{}  →", crate::tr("Apple-Fotos-Bibliothek verbinden …"))), lr::BLUE_TEXT());
                 lr::hover_tip(ui, &r, "Öffnet Einstellungen › Bibliothek › Apple Fotos");
                 if r.clicked() {
                     crate::prefs::open_section("Bibliothek");
@@ -4920,7 +5077,6 @@ impl LibraryView {
             &title,
             dialog::WIDTH,
             |ui| {
-                dialog::text(ui, crate::tr("Ein Satz setzt diese Stichwörter später mit einem Klick auf die ausgewählten Fotos."));
                 dialog::input(ui, crate::tr("Name"), name);
                 ui.add_space(2.0);
                 dialog::chip(ui, &list);
@@ -5070,7 +5226,7 @@ impl LibraryView {
                 |b, actions, r| match r {
                     Ok(id) => {
                         if let Some(db) = &b.db {
-                            b.set_collections(db.collections().unwrap_or_default());
+                            b.set_collections(db.collections_shown(crate::apple_photos_ui::shown()).unwrap_or_default());
                         }
                         b.open_parents_of(id);
                         b.collection_drag.scroll_to = Some(id);
@@ -5097,6 +5253,9 @@ impl LibraryView {
         match &self.source {
             Source::All => crate::tr("Alle Fotos").into(),
             Source::Recent => crate::tr("Zuletzt importiert").into(),
+            Source::Run(_) => crate::tr("Import").into(),
+            Source::ExportState(ExportState::Changed) => crate::tr("Seit Export geändert").into(),
+            Source::ExportState(ExportState::Never) => crate::tr("Noch nicht exportiert").into(),
             Source::Missing => crate::tr("Fehlende Fotos").into(),
             Source::Offline => crate::tr("Nicht verbunden").into(),
             // the folder shown: a subfolder chosen in the tree of the viewed folder, otherwise the folder itself
@@ -5326,6 +5485,10 @@ impl LibraryView {
         // the second backup target was not reachable: said once, for a minute (caught up by itself)
         if let Some(dir) = library::backup::second_notice(std::time::Duration::from_secs(60)) {
             v.push(Task::new(Rank::Library, crate::trf!("Zweites Sicherungsziel nicht erreichbar ({d}) – wird nachgeholt", d = dir)));
+        }
+        // an unreadable settings.json was put aside (nothing lost): said once, for a minute
+        if let Some(name) = library::settings::set_aside_notice(std::time::Duration::from_secs(60)) {
+            v.push(Task::new(Rank::Library, crate::trf!("Einstellungen waren unlesbar, gesichert als {n}", n = name)));
         }
         let st = self.people_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some((got, total)) = library::people::download_progress() {
@@ -5649,10 +5812,7 @@ impl LibraryView {
                         let (rect, resp) = ui.allocate_exact_size(egui::vec2(cell, cell_h), egui::Sense::click_and_drag());
                         #[cfg(test)]
                         self.test_cells.push((z.image, rect));
-                        let tex = match &self.hover_preview {
-                            Some((b, t)) if *b == z.image => Some(t.clone()),
-                            _ => self.texture(z.file, level),
-                        };
+                        let tex = self.texture(z.file, level);
                         self.paint_series_ground(ui.painter(), rect, z.image, sp == 0, sp + 1 == columns);
                         let hit = self.paint_cell(ui, rect, &resp, &z, tex.as_ref(), pos + 1, &info);
                         let badge = hit.quick;
@@ -6143,7 +6303,7 @@ impl LibraryView {
             if possible {
                 lr::tip_key(ui, &matches, if inside { "Aus der Schnellsammlung entfernen" } else { "Zur Schnellsammlung hinzufügen" }, "quick");
             } else {
-                lr::hover_tip(ui, &matches, crate::tr(QUICK_REFUSED));
+                lr::hover_tip(ui, &matches, &view_folder_guard::reason());
             }
             let hovered = matches.hovered() && possible;
             let p = ui.painter();
@@ -6189,13 +6349,13 @@ impl LibraryView {
 
     /// The Info panel: in the grid the photo on top (design), then the sections rating, metadata, AI, people,
     /// keywords, collections – a tray like Edit (re-sorted, moved into zones, detached as floating fields).
-    fn right(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>, preview: bool) {
+    fn right(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>, preview: bool, side: crate::panel_zones::Side) {
         // content never wider than the panel (otherwise it grows to the left over the centre)
         // test hook GRAINEO_SIDEBAR_SCROLL also scrolls the info panel (screenshots of its lower sections)
         let ready = !self.rows.is_empty();
         // the tray's scroll area as every tray's (sections::host): never wider than its viewport, the bar's band always
         // kept free (no trembling), sections as cards (sections/card.rs)
-        crate::sections::host::TrayHost::new(ui).id_salt("bib-rechts-scroll").max_width().test_scroll(ui, "library-info", ready).home(crate::panel_zones::Side::Right, 0.0).show(ui, |ui| {
+        crate::sections::host::TrayHost::new(ui).id_salt("bib-rechts-scroll").max_width().test_scroll(ui, "library-info", ready).home(side, 0.0).show(ui, |ui| {
             let mut info = |ui: &mut egui::Ui| {
             let Some(&i) = self.active.and_then(|a| self.index.get(&a)) else {
                 Section::new("Metadaten").show(ui, |ui| {
@@ -6232,8 +6392,8 @@ impl LibraryView {
                 let InfoPass { lib: this, actions } = cx;
                 Section::new("Bewertung").show(ui, |ui| {
                     ui.scope(|ui| {
-                    ui.horizontal(|ui| {
-                        lr::field_label(ui, crate::tr("Sterne"));
+                    lr::split_row(ui, 28.0, 96.0, |ui| lr::field_label(ui, crate::tr("Sterne")), |ui| {
+                        ui.allocate_ui_with_layout(egui::vec2(110.0, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         for n in 1..=5u8 {
                             let on = z.stars >= n;
@@ -6244,9 +6404,9 @@ impl LibraryView {
                                 this.rate(Some(if z.stars == n { 0 } else { n }), None, None, actions);
                             }
                         }
+                        });
                     });
-                    ui.horizontal(|ui| {
-                        lr::field_label(ui, crate::tr("Markierung"));
+                    lr::split_row(ui, 28.0, 96.0, |ui| lr::field_label(ui, crate::tr("Markierung")), |ui| {
                         // Tick / circle / cross, the active one filled on a light ground
                         let tips = [lr::with_shortcut("Als Auswahl markieren", "pick"), lr::with_shortcut("Markierung aufheben", "unflag"), lr::with_shortcut("Ablehnen", "reject")];
                         let cells = [(lr::Cell::Flag(1), z.flag == 1, tips[0].as_str()), (lr::Cell::Flag(0), z.flag == 0, tips[1].as_str()), (lr::Cell::Flag(-1), z.flag == -1, tips[2].as_str())];
@@ -6257,8 +6417,7 @@ impl LibraryView {
                             }
                         }
                     });
-                    ui.horizontal(|ui| {
-                        lr::field_label(ui, crate::tr("Etikett"));
+                    lr::split_row(ui, 28.0, 96.0, |ui| lr::field_label(ui, crate::tr("Etikett")), |ui| {
                         // the same rectangular cells as the filter bar and the import window
                         let tips = crate::label_names_ui::tips(true);
                         let cells: Vec<_> = (1..=5u8).map(|e| {
@@ -6845,7 +7004,7 @@ impl LibraryView {
         // photos of a viewed folder: refused with the reason (before, the write failed and the mark vanished again)
         let target: Vec<i64> = target.iter().copied().filter(|&b| self.quick_possible(b)).collect();
         if target.is_empty() {
-            return Some(crate::tr(QUICK_REFUSED).to_string());
+            return Some(view_folder_guard::reason());
         }
         let target = target.as_slice();
         let add = !target.iter().all(|b| self.quick.contains(b));
@@ -7030,13 +7189,13 @@ impl LibraryView {
             crate::tr("Aus Lightroom importieren"),
             520.0,
             |ui| {
-                dialog::text(ui, crate::tr("graineo liest deinen Lightroom-Katalog nur. Lightroom und deine Fotos bleiben unverändert."));
+                dialog::text(ui, crate::tr("graineo liest den Lightroom-Katalog nur."));
                 ui.add_space(4.0);
                 // ── Catalog: the chosen (or found) catalog in its own field, the button to change it beside it
                 lr_section_head(ui, crate::tr("Katalog"), None);
                 match (&st.catalog, &suggestion) {
                     (Some(k), _) if !st.catalog_found => lr_status_row(ui, Some(dialog::Verdict::Red), &failure_text("", k), |_| {}),
-                    (None, Some(_)) => dialog::hint(ui, crate::tr("Gefunden in deinem Lightroom-Ordner:")),
+                    (None, Some(_)) => dialog::hint(ui, crate::tr("Gefunden:")),
                     _ => {}
                 }
                 let shown = st.catalog.as_ref().or(suggestion.as_ref()).map(|k| k.display().to_string());
@@ -7142,7 +7301,7 @@ impl LibraryView {
                     ui.add_enabled_ui(!lr_running, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new(crate::tr("Sammlungssatz")).color(lr::TEXT_DIM()));
-                            let r = crate::lr::edit_field(ui, egui::TextEdit::singleline(&mut set_name).hint_text(crate::tr("leer: ganz oben")).desired_width(240.0));
+                            let r = crate::lr::edit_field(ui, egui::TextEdit::singleline(&mut set_name).hint_text(crate::tr("Oberste Ebene")).desired_width(240.0));
                             lr::hover_tip(ui, &r, "Die Sammlungen aus Lightroom kommen in diesen Sammlungssatz");
                         });
                     });
@@ -7309,7 +7468,7 @@ impl LibraryView {
             crate::tr("Bibliothek neu aufbauen?"),
             crate::dialog::WIDTH,
             |ui| {
-                crate::dialog::text(ui, crate::tr("Erzeugt die Bibliothek frisch aus Ordnern, Begleitdateien und Lightroom-Katalog. Die bisherige Datei bleibt daneben liegen."));
+                crate::dialog::text(ui, crate::tr("Erzeugt die Bibliothek frisch aus Ordnern, Begleitdateien und Lightroom-Katalog. Bearbeitungen, Stichwörter und Sammlungen kommen aus der bisherigen Bibliothek mit. Sie bleibt als Datei liegen, dazu entsteht eine Sicherung."));
                 crate::dialog::chip(ui, &crate::trf!("heute {a}", a = crate::dialog::count(n, crate::tr("Foto"), crate::tr("Fotos"))));
                 if let Some(r) = &busy {
                     crate::dialog::blocked(ui, BLOCKED_WHY, r);
@@ -7608,12 +7767,21 @@ fn sync_outcome(title: &str, v: &serde_json::Value) -> Dialog {
     let n = |x: &serde_json::Value| thousands(x.as_u64().unwrap_or(0) as usize);
     let conflicts = a["conflicts"].as_array().map_or(0, |x| x.len());
     let missing = a["missing"].as_u64().unwrap_or(0);
-    let verdict = if conflicts > 0 || missing > 0 { crate::dialog::Verdict::Yellow } else { crate::dialog::Verdict::Green };
+    // a rebuild: what it took over from the previous library, and what it could not
+    let carried = &v["carried"];
+    let carry_trouble = carried["errors"].as_array().is_some_and(|e| !e.is_empty()) || carried["leftBehind"].as_u64().unwrap_or(0) > 0;
+    let verdict = if conflicts > 0 || missing > 0 || carry_trouble { crate::dialog::Verdict::Yellow } else { crate::dialog::Verdict::Green };
     let summary = crate::trf!("{new} neu, {missing} fehlen, {conflicts} Konflikte", new = n(&a["newly_added"]), missing = missing, conflicts = conflicts);
     let mut rows = vec![
         crate::trf!("Vorhanden: {n}", n = n(&a["existing"])),
         crate::trf!("Begleitdateien: {a} neu geschrieben · {b} aus Datei übernommen · {c} in Datei geschrieben", a = n(&a["sidecar_new"]), b = n(&a["from_sidecar"]), c = n(&a["in_sidecar"])),
     ];
+    if !carried.is_null() {
+        rows.push(crate::trf!("Bearbeitungen übernommen: {a} Fotos, {b} Entwicklungen, {c} Stichwörter", a = n(&carried["ratings"]), b = n(&carried["develop"]), c = n(&carried["keywords"])));
+        if carry_trouble {
+            rows.push(crate::trf!("Nicht übernommen: {a} Fotos, {b} Fehler – die bisherige Bibliothek bleibt als Datei und Sicherung erhalten", a = n(&carried["leftBehind"]), b = carried["errors"].as_array().map_or(0, |e| e.len())));
+        }
+    }
     if let Some(off) = a["offline"].as_array().filter(|l| !l.is_empty()) {
         rows.push(crate::trf!("Nicht verbunden: {n}", n = off.iter().filter_map(|o| o["path"].as_str()).collect::<Vec<_>>().join(", ")));
     }
@@ -8262,6 +8430,7 @@ impl LibraryView {
             move |db| plan(db).and_then(|mut v| library::relocate::execute_step(db, &mut v, &crate::move_folder_ui::dispose).map(|_| (v, ticket.load(db).ok()))),
             |b, actions, r| match r {
                 Ok((v, loaded)) => {
+                    actions.push(Action::ActivityDone { text: v.title.clone(), target: None });
                     actions.push(Action::Status(crate::trf!("{a} – ⌘Z macht es rückgängig", a = v.title)));
                     b.moves.push((crate::undo_order::tick(), v.id.clone()));
                     b.adopt_or_reload(loaded);
@@ -8437,7 +8606,6 @@ impl LibraryView {
                         1 => {
                             ui.horizontal(|ui| {
                                 crate::lr::text_field(ui, egui::DragValue::new(hours).range(-48..=48).clamp_existing_to_range(false).suffix(" h"));
-                                ui.label(egui::RichText::new(crate::tr("z. B. für eine andere Zeitzone")).small().color(lr::TEXT_DIM()));
                             });
                         }
                         _ => dialog::hint(ui, crate::tr("Korrigierte Fotos bekommen wieder die Zeit der Kamera.")),
@@ -8869,7 +9037,7 @@ impl LibraryView {
         match library::backup::schedule_restore(&db_path, &new) {
             Ok(_) => {
                 self.dialog = Some(sync_outcome(crate::tr("Bibliothek neu aufgebaut"), v));
-                Action::Status(crate::tr("Bibliothek neu aufgebaut – graineo setzt sie beim nächsten Start ein (die alte bleibt daneben erhalten). Jetzt neu starten.").into())
+                Action::Status(crate::tr("Bibliothek neu aufgebaut – gilt ab dem nächsten Start. Die alte bleibt erhalten.").into())
             }
             Err(e) => Action::Status(crate::trf!("Neuaufbau nicht verwendbar: {e}", e = e)),
         }
@@ -9219,6 +9387,9 @@ fn remember_source(q: &Source) {
     let t = match q {
         Source::All => "all".to_string(),
         Source::Recent => "recent".into(),
+        // a run id is only good for this session: remembered as the latest import
+        Source::Run(_) => "recent".into(),
+        Source::ExportState(_) => "all".into(),
         Source::Missing => "missing".into(),
         Source::Offline => "offline".into(),
         Source::Folder(s, p) => format!("folder:{s}:{p}"),
@@ -9419,7 +9590,7 @@ impl LibraryView {
     fn reload_keywords(&mut self) {
         self.forget_content_ideas();
         let Some(db) = &self.db else { return };
-        self.keywords = db.keywords().unwrap_or_default();
+        self.keywords = db.keywords_shown(crate::apple_photos_ui::shown()).unwrap_or_default();
         if let Some(g) = self.take_facets_state() {
             if let Some(path) = self.db.as_ref().map(|d| d.path.clone()) {
                 self.start_facets(g, library_facets_job::Assignments::FromDb(path));
@@ -9475,6 +9646,17 @@ impl LibraryView {
             Some(r) if r.image == image => Some(r),
             _ => self.rows.iter().find(|r| r.image == image),
         }
+    }
+
+    /// Labels changed by answers about foreign labels (`foreign_ui_jobs.rs`): one undo step, and the grid shows them.
+    pub(crate) fn push_foreign_undo(&mut self, label: String, program: library::foreign_label_map::Program, changes: Vec<library::foreign_questions::Change>) {
+        self.manage.push(library_manage::Undo::ForeignLabels { label, program, changes });
+        self.reload();
+    }
+
+    /// The root folder with the most photos that is reachable now.
+    pub(crate) fn largest_root(&self) -> Option<PathBuf> {
+        self.root_rows.iter().filter(|(s, _)| crate::path_check::folder_exists(Path::new(&s.path))).max_by_key(|(_, k)| self.nodes[*k].count).map(|(s, _)| PathBuf::from(&s.path))
     }
 
     /// Thumbnail of an image (from the library's preview cache), if already loaded.
@@ -9907,11 +10089,7 @@ impl LibraryView {
         // values read before (another folder of the tree and back, a refresh)
         self.view_exif_fill(dir);
         // column filters compute per row → rebuild (selection is kept via the names)
-        if let Some(g) = self.take_facets_state() {
-            if let Some(path) = self.db.as_ref().map(|d| d.path.clone()) {
-                self.start_facets(g, library_facets_job::Assignments::FromDb(path));
-            }
-        }
+        self.rebuild_facets();
         self.query_for = None;
         self.refilter = true;
     }
@@ -10158,7 +10336,7 @@ mod media_library_tests {
     #[test]
     fn grid_return_and_clickable_header() {
         assert!(
-            engine::env::var_os("GRAINEO_DATA_DIR").is_some(),
+            crate::test_data_guard::own_data(),
             "UI tests need their own data folder"
         );
         let dir = sysdirs::temp_dir().join(format!("graineo-grid-{}", sysdirs::process::id()));
@@ -10744,5 +10922,30 @@ fn recent_folder_links(ui: &mut egui::Ui) {
                 crate::recent_folders::request(i);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod narrow_source_row_tests {
+    use super::*;
+
+    #[test]
+    fn label_and_count_stay_apart_at_test_widths() {
+        for width in [200.0, 300.0] {
+            let ctx = egui::Context::default();
+            let mut left = 0.0;
+            let out = crate::ui_test::run(&ctx, egui::RawInput::default(), |ui| {
+                ui.set_width(width);
+                left = ui.cursor().left();
+                LibraryView::special_row(ui, lr::Icon::FolderDashed, "Nicht in der Bibliothek", Some(999999), false, false);
+            });
+            let text: Vec<_> = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.pos.x > left + 20.0 => Some(t),
+                _ => None,
+            }).collect();
+            let count = text.iter().find(|t| t.galley.text().contains("999")).expect("count");
+            let label = text.iter().find(|t| t.pos.x < count.pos.x).expect("source label");
+            assert!(label.pos.x + label.galley.size().x + 4.0 <= count.pos.x, "label overlaps count at {width} pt");
+        }
     }
 }

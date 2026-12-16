@@ -73,15 +73,15 @@ pub fn field_text(id: &str) -> (&'static str, &'static str) {
     match id {
         "camera" => (crate::tr("Kamera"), crate::tr("Kamera-Modell")),
         "lens" => (crate::tr("Objektiv"), crate::tr("Objektiv-Modell")),
-        "aperture" => (crate::tr("Blende"), crate::tr("Blendenzahl, z. B. <=2.8")),
-        "focal" => (crate::tr("Brennweite"), crate::tr("Brennweite in mm, z. B. 20-35")),
-        "iso" => ("ISO", crate::tr("Empfindlichkeit, z. B. >=1600")),
-        "shutter" => (crate::tr("Belichtungszeit"), crate::tr("Belichtungszeit, z. B. <=1/60")),
-        "date" => (crate::tr("Datum"), crate::tr("Aufnahmedatum, z. B. >2020-05")),
+        "aperture" => (crate::tr("Blende"), crate::tr("Blendenzahl")),
+        "focal" => (crate::tr("Brennweite"), crate::tr("Brennweite in mm")),
+        "iso" => ("ISO", crate::tr("Empfindlichkeit")),
+        "shutter" => (crate::tr("Belichtungszeit"), crate::tr("Verschlusszeit")),
+        "date" => (crate::tr("Datum"), crate::tr("Aufnahmedatum")),
         "year" => (crate::tr("Jahr"), crate::tr("Aufnahmejahr")),
         "month" => (crate::tr("Monat"), crate::tr("Monat über alle Jahre, 1–12")),
         "day" => (crate::tr("Tag im Monat"), crate::tr("Tag im Monat, 1–31")),
-        "weekday" => (crate::tr("Wochentag"), crate::tr("Wochentag, z. B. sa oder 6")),
+        "weekday" => (crate::tr("Wochentag"), crate::tr("Tag der Woche")),
         "time" => (crate::tr("Tageszeit"), crate::tr("Morgen, tagsüber, Abend, Nacht oder Stunden")),
         "keyword" => (crate::tr("Stichwort"), crate::tr("Stichwort und alle darunter")),
         "person" => (crate::tr("Person"), crate::tr("Erkannte Person oder Personen-Stichwort")),
@@ -91,19 +91,19 @@ pub fn field_text(id: &str) -> (&'static str, &'static str) {
         "rating" => (crate::tr("Sterne"), crate::tr("Bewertung 0–5")),
         "label" => (crate::tr("Etikett"), crate::tr("Farbetikett")),
         "flag" => (crate::tr("Markierung"), crate::tr("markiert, abgelehnt oder ohne")),
-        "format" => (crate::tr("Format"), crate::tr("Dateiformat, z. B. X3F")),
+        "format" => (crate::tr("Format"), crate::tr("Dateiformat")),
         "name" => (crate::tr("Dateiname"), crate::tr("Teil des Dateinamens")),
-        "aesthetic" => (crate::tr("Ästhetik"), crate::tr("Rang 0–100, z. B. >=80")),
-        "aesthetic.personal" => (crate::tr("Ästhetik Persönlich"), crate::tr("Rang 0–100 nach Persönlich, z. B. >=75")),
-        "aesthetic.general" => (crate::tr("Ästhetik Allgemein"), crate::tr("Rang 0–100 nach Allgemein, z. B. >=75")),
-        "aesthetic.topiq" => (crate::tr("Ästhetik TOPIQ"), crate::tr("Rang 0–100 nach TOPIQ, z. B. >=75")),
-        "aesthetic.any" => (crate::tr("Ästhetik, mindestens einer"), crate::tr("höchster Rang der Bewerter, z. B. >=80")),
-        "aesthetic.all" => (crate::tr("Ästhetik, alle"), crate::tr("niedrigster Rang, alle Bewerter mit Werten, z. B. >=60")),
+        "aesthetic" => (crate::tr("Ästhetik"), crate::tr("Rang 0–100")),
+        "aesthetic.personal" => (crate::tr("Ästhetik Persönlich"), crate::tr("Rang 0–100 nach Persönlich")),
+        "aesthetic.general" => (crate::tr("Ästhetik Allgemein"), crate::tr("Rang 0–100 nach Allgemein")),
+        "aesthetic.topiq" => (crate::tr("Ästhetik TOPIQ"), crate::tr("Rang 0–100 nach TOPIQ")),
+        "aesthetic.any" => (crate::tr("Ästhetik, mindestens einer"), crate::tr("höchster Rang der Bewerter")),
+        "aesthetic.all" => (crate::tr("Ästhetik, alle"), crate::tr("niedrigster Rang, alle Bewerter mit Werten")),
         "ai" => (crate::tr("KI-Qualität"), crate::tr("gut, mittel oder Ausschuss")),
         "has" => (crate::tr("Hat"), crate::tr("hat Stichwörter oder Personen")),
         "no" => (crate::tr("Ohne"), crate::tr("ohne Stichwörter oder Personen")),
-        "edited" => (crate::tr("Geändert"), crate::tr("zuletzt geändert, z. B. <2d")),
-        "imported" => (crate::tr("Importiert"), crate::tr("aufgenommen in die Bibliothek, z. B. <1w")),
+        "edited" => (crate::tr("Geändert"), crate::tr("zuletzt geändert")),
+        "imported" => (crate::tr("Importiert"), crate::tr("aufgenommen in die Bibliothek")),
         _ => ("", ""),
     }
 }
@@ -214,7 +214,16 @@ fn build(db: &Db) -> Index {
         &mut entries,
     );
     pairs("SELECT s.name, count(sb.image) FROM collection s LEFT JOIN collection_image sb ON sb.collection = s.id WHERE s.kind IN (0, 2, 3) GROUP BY s.id", Kind::Collection, &mut entries);
-    pairs("SELECT camera, count(*) FROM file WHERE camera IS NOT NULL AND status <> 4 GROUP BY camera", Kind::Camera, &mut entries);
+    // cameras by their display name: "PENTAX K-1" and "Pentax K-1" are one value (the search matches both spellings)
+    {
+        let mut cameras: Vec<Entry> = Vec::new();
+        pairs("SELECT camera, count(*) FROM file WHERE camera IS NOT NULL AND status <> 4 GROUP BY camera", Kind::Camera, &mut cameras);
+        let mut by_label: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        for e in cameras {
+            *by_label.entry(raw::camera_label(&e.name)).or_default() += e.count;
+        }
+        entries.extend(by_label.into_iter().map(|(n, c)| Entry::new(Kind::Camera, n, c)));
+    }
     pairs("SELECT lens, count(*) FROM file WHERE lens IS NOT NULL AND status <> 4 GROUP BY lens", Kind::Lens, &mut entries);
     // folders: the last part of the path (the root folder by its name), photos directly in it
     if let Ok(mut st) = db.conn.prepare("SELECT o.path, st.name, count(d.id) FROM folder o JOIN root_folder st ON st.id = o.root JOIN file d ON d.folder = o.id AND d.status <> 4 GROUP BY o.id") {
@@ -325,6 +334,9 @@ impl LibraryView {
     /// Make sure the index fits the loaded library (starts the background build; never waits).
     pub(super) fn suggest_index(&mut self, ctx: &egui::Context) -> Option<Arc<Index>> {
         // u64: the shifts overflow a 32-bit usize (browser build)
+        if !self.search_catalog() {
+            return None;
+        }
         let stamp = self.rows.len() as u64 ^ ((self.keywords.len() as u64) << 20) ^ ((self.collections.len() as u64) << 40);
         let mut s = self.suggest.lock().unwrap();
         if s.built_for != Some(stamp) && !s.running && self.db.is_some() {
@@ -332,7 +344,7 @@ impl LibraryView {
             s.built_for = Some(stamp);
             let shared = self.suggest.clone();
             let ctx = ctx.clone();
-            engine::threads::spawn(engine::threads::Lane::Ahead, move || {
+            crate::ui_threads::spawn(engine::threads::Lane::Ahead, move || {
                 let index = Db::read_only(&library::db_path()).ok().map(|db| Arc::new(build(&db)));
                 let mut s = shared.lock().unwrap();
                 if index.is_some() {
@@ -350,7 +362,7 @@ impl LibraryView {
         // names come from the index built in the background (never a query in the UI thread)
         let index = self.suggest_index(ctx);
         let key = format!(
-            "{}\u{0}{cursor}\u{0}{:?}\u{0}{}{}{}{}{}",
+            "{}\u{0}{cursor}\u{0}{:?}\u{0}{}{}{}{}{}{}",
             self.filter.text,
             index.as_ref().map(Arc::as_ptr),
             self.search_in_source,
@@ -358,6 +370,7 @@ impl LibraryView {
             self.facets.as_ref().is_some_and(|f| f.active()),
             self.source == Source::All,
             self.formats.len() + self.years.len(),
+            self.search_catalog(),
         );
         if let Some((k, list)) = &self.suggest.lock().unwrap().cache {
             if *k == key {
@@ -369,6 +382,19 @@ impl LibraryView {
         list
     }
 
+    /// Camera or lens names of the rows with how many photos carry them (no catalogue: the index is not there).
+    fn row_names(&self, kind: Kind, part: &str) -> Vec<(String, String, Option<usize>)> {
+        let mut count: HashMap<&str, usize> = HashMap::new();
+        for z in self.rows.iter() {
+            if let Some(n) = if kind == Kind::Camera { z.camera.as_deref() } else { z.lens.as_deref() } {
+                *count.entry(n).or_default() += 1;
+            }
+        }
+        let mut names: Vec<(&str, usize)> = count.into_iter().filter(|(n, _)| part.is_empty() || search::fold_text(n).contains(part)).collect();
+        names.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        names.into_iter().map(|(n, c)| (n.to_string(), n.to_string(), Some(c))).collect()
+    }
+
     fn suggestions_for(&self, index: Option<Arc<Index>>, cursor: usize) -> Vec<Suggestion> {
         let text = self.filter.text.clone();
         let Some(range) = search_fields::token_at(&text, cursor.min(text.len())) else { return Vec::new() };
@@ -378,6 +404,9 @@ impl LibraryView {
             None => ("", word),
         };
         let mut out: Vec<Suggestion> = Vec::new();
+        // without the catalogue (viewed folder, browser) only fields the rows can answer are offered
+        let catalog = self.search_catalog();
+        let usable = |d: &&FieldDef| catalog || !search::catalog_only(d.id);
         let field_row = |d: &FieldDef| {
             let (name, detail) = field_text(d.id);
             Suggestion { insert: format!("{not}{}:\"\"", d.id), range, back: 1, space: false, kind: None, text: name.to_string(), count: None, detail: Some(detail) }
@@ -385,14 +414,14 @@ impl LibraryView {
         // ":" or ":ca": all fields that start with it
         if let Some(prefix) = word.strip_prefix([':', '：']) {
             if !prefix.contains([':', '：']) {
-                out.extend(search_fields::fields_starting(prefix).into_iter().take(ROWS).map(|(d, _)| field_row(d)));
+                out.extend(search_fields::fields_starting(prefix).into_iter().filter(|(d, _)| usable(d)).take(ROWS).map(|(d, _)| field_row(d)));
             }
             return out;
         }
         let colon = word.find([':', '：']);
         if let Some(i) = colon {
             let (k, rest) = word.split_at(i);
-            let Some(def) = search_fields::field_def(k) else { return out };
+            let Some(def) = search_fields::field_def(k).filter(usable) else { return out };
             let rest = &rest[rest.chars().next().map_or(0, char::len_utf8)..];
             let in_quotes = rest.starts_with('"');
             let part = search::fold_text(rest.trim_matches('"'));
@@ -400,6 +429,7 @@ impl LibraryView {
             let values: Vec<(String, String, Option<usize>)> = match (Kind::of_field(def.id), def.id) {
                 (_, "format") => self.formats.iter().map(|(n, c)| (n.clone(), n.clone(), Some(*c))).collect(),
                 (_, "year") => self.years.keys().rev().map(|j| (j.to_string(), j.to_string(), None)).collect(),
+                (Some(kind @ (Kind::Camera | Kind::Lens)), _) if !catalog => self.row_names(kind, &part),
                 (Some(kind), _) => index.as_deref().map(|i| values(i, kind, &part)).unwrap_or_default().into_iter().map(|(n, c)| (n.clone(), n, Some(c))).collect(),
                 _ => fixed_values(def.id).into_iter().map(|(v, t)| (v, t, None)).collect(),
             };
@@ -412,7 +442,7 @@ impl LibraryView {
         let f = search::fold_text(word);
         if f.chars().count() >= 2 {
             // the start of a field name: at most two field rows, the names below keep their room
-            out.extend(search_fields::fields_starting(&f).into_iter().take(2).map(|(d, _)| field_row(d)));
+            out.extend(search_fields::fields_starting(&f).into_iter().filter(|(d, _)| usable(d)).take(2).map(|(d, _)| field_row(d)));
             // count only if it really matches the result: whole library, no further
             // words, no other filters – otherwise the number would promise photos that don't appear
             let count_valid = range.0 == 0
@@ -506,7 +536,6 @@ pub(super) fn row(ui: &mut egui::Ui, s: &Suggestion, active: bool) -> egui::Resp
 pub fn field_table(ui: &mut egui::Ui) {
     ui.add_space(6.0);
     ui.label(egui::RichText::new(crate::tr("Felder")).font(lr::semibold(11.0)).color(crate::lr::gray(0xe0)));
-    ui.label(egui::RichText::new(crate::tr("Grundform (Kurzform) · Zweitnamen – Erklärung. Alle Namen werden verstanden; eingefügt und gespeichert wird die Grundform.")).size(10.5).color(lr::TEXT_DIM()));
     ui.add_space(2.0);
     egui::ScrollArea::vertical().id_salt("suche-felder").max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
         for d in &search_fields::FIELD_DEFS {
@@ -564,16 +593,6 @@ mod tests {
             }
             for d in &library::search_fields::FIELD_DEFS {
                 let explanation = field_text(d.id).1;
-                // "z. B. <=2.8", "e.g. sat or 6", "例: 土 または 6"
-                for marker in ["z. B. ", "e.g. ", "p. ex. ", "p. ej. ", "例: ", "例："] {
-                    if let Some(rest) = explanation.split(marker).nth(1) {
-                        let example = rest.split_whitespace().next().unwrap_or("").trim_end_matches(['）', ')']);
-                        let q = format!("{}:{example}", d.id);
-                        if !understood(&q) {
-                            bad.push(q);
-                        }
-                    }
-                }
                 // value lists ("picked, rejected or unflagged"); for the time of day the last item says "or hours"
                 if matches!(d.id, "flag" | "ai" | "time") {
                     let mut items = split(&explanation);

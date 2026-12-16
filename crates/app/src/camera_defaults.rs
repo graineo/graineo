@@ -623,9 +623,7 @@ pub fn dialog_ui(ctx: &egui::Context) {
             dialog::Part::Header => {}
             dialog::Part::Body => {
                 dialog::text(ui, &head);
-                if edit.mode == Mode::Change {
-                    dialog::hint(ui, crate::tr("Werte ändern: ein Foto der Kamera öffnen, Regler stellen, erneut festlegen."));
-                }
+
                 ui.add_space(8.0);
                 for &i in &top {
                     row(ui, edit, i, false);
@@ -676,7 +674,9 @@ pub fn settings_page(ui: &mut egui::Ui) {
     crate::prefs::group(ui, &crate::trf!("Eigene Standardwerte · {n} Kameras", n = list.len()), |ui| {
         if list.is_empty() {
             ui.add_space(4.0);
-            ui.add(egui::Label::new(egui::RichText::new(crate::tr("Noch keine Kamera eingetragen. In Bearbeiten über „⋮“ → „Als Kamera-Standard festlegen …“ die Werte des geöffneten Fotos als Standard seiner Kamera übernehmen.")).color(lr::TEXT_DIM())).wrap());
+            let empty = ui.add(egui::Label::new(egui::RichText::new(crate::tr("Keine Kamera-Standards")).color(lr::TEXT_DIM())).wrap());
+            // the way to create one stays reachable as a tooltip
+            lr::hover_tip(ui, &empty, crate::tr("Noch keine Kamera eingetragen. In Bearbeiten über „⋮“ → „Als Kamera-Standard festlegen …“ die Werte des geöffneten Fotos als Standard seiner Kamera übernehmen."));
             ui.add_space(4.0);
         }
         let mut remove_cam = None;
@@ -710,8 +710,6 @@ pub fn settings_page(ui: &mut egui::Ui) {
             remove(&c);
         }
     });
-    ui.add_space(4.0);
-    ui.add(egui::Label::new(egui::RichText::new(crate::tr("Gilt für neu geöffnete Fotos dieser Kamera und übersteuert für die enthaltenen Werte die Voreinstellungen unter „Entwickeln“. Bereits bearbeitete Fotos, Lightroom-Übernahmen und zusammengefügte Fotos bleiben, wie sie sind. JPEG, HEIC und TIFF (auch vom Handy) bekommen einen eigenen Standard je Kamera, getrennt von ihren RAWs.")).small().color(lr::TEXT_DIM())).wrap());
 }
 
 /// Tooltip text of the mark "Camera default" in the Edit panel.
@@ -754,6 +752,19 @@ mod tests {
         assert_eq!(camera_key(" Canon ", " EOS  RP "), "Canon EOS RP");
         assert_eq!(camera_key("NIKON CORPORATION", "NIKON D300"), "NIKON D300");
         assert!(same("canon eos rp", "Canon EOS RP"));
+    }
+
+    /// The display name of a camera (`raw::camera_display`) never touches the key of the camera defaults: it stays on
+    /// the raw maker and model text of the file, so defaults saved before keep applying.
+    #[test]
+    fn key_ignores_the_display_name() {
+        let key = camera_key("RICOH IMAGING COMPANY, LTD.", "PENTAX K-1");
+        assert_eq!(key, "RICOH IMAGING COMPANY, LTD. PENTAX K-1");
+        assert_ne!(key, raw::camera_display("RICOH IMAGING COMPANY, LTD.", "PENTAX K-1"));
+        assert_eq!(camera_key("SONY", "ILCE-7M3"), "SONY ILCE-7M3");
+        let stored = Entry { camera: key.clone(), finished: false, groups: vec![], settings: Settings::default() };
+        assert!(stored.is(&Camera { name: key, finished: false }));
+        assert!(!stored.is(&Camera { name: "Pentax K-1".into(), finished: false }));
     }
 
     #[test]

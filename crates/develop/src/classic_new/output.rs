@@ -41,6 +41,7 @@ use std::sync::OnceLock;
 
 use super::detail;
 use super::calibration::Data;
+use crate::RenderVariant;
 
 /// Sliders of the output in Sigma's units (neutral: 0, colour adjustment `[1; 3]`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -107,10 +108,36 @@ impl Options {
     }
 }
 
+/// Form of the steps after the tone table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// saturation matrix (12 bit), gamma table with shoulder, colour management with the sampled output curve
+    Standard,
+    /// "Foveon 2003": saturation and the change of the colour space as one linear matrix (13 bit), a soft toe, the
+    /// output curve with a flat shoulder from a table ([`finish_2003`])
+    Foveon2003,
+}
+
+impl Form {
+    pub fn of(variant: RenderVariant) -> Self {
+        match variant {
+            RenderVariant::Standard => Form::Standard,
+            RenderVariant::Foveon2003 => Form::Foveon2003,
+        }
+    }
+}
+
 /// The finished output step for one image.
 pub struct Output {
     tone: [Vec<u16>; 3],
+    /// [`Form::Standard`]: saturation matrix in 12-bit fixed point; [`Form::Foveon2003`]: the whole linear matrix in 13 bit
     matrix: [i32; 9],
+    form: Form,
+    /// [`Form::Foveon2003`] at an intensity above 0: chroma gains of the colour separation, applied to the linear output
+    /// values after the matrix ([`finish_2003`])
+    separation: Option<[f32; 3]>,
+    /// the output values are linear Adobe RGB (else sRGB): picks the colour space of the separation
+    adobe: bool,
     gamma: &'static [u16],
     space: &'static ColorSpace,
     /// colour adjustment after the normalisation to the image mean (as used in the tone table)
@@ -127,7 +154,10 @@ pub struct OutputBasis {
     contrast_mode: f64,
     low_iso: bool,
     new_form: bool,
-    most_recent: std::sync::Mutex<Option<(Slider, bool, std::sync::Arc<Output>)>>,
+    /// did the chain take the camera's stored neutral point instead of an estimate from the image? Then it is already
+    /// warmer and the look adds no warmth ([`super::variant::warmth`])
+    neutral_swapped: bool,
+    most_recent: std::sync::Mutex<Option<(Slider, bool, RenderVariant, u32, std::sync::Arc<Output>)>>,
 }
 
 impl std::fmt::Debug for OutputBasis {
@@ -148,33 +178,49 @@ impl OutputBasis {
             contrast_mode: contrast_compensation(&d, mode),
             low_iso: iso <= 50.0,
             new_form: opt.new_form && !mode.trim().eq_ignore_ascii_case("Neutral"),
+            neutral_swapped: codes.neutral_swapped,
             most_recent: std::sync::Mutex::new(None),
         }
     }
 
-    /// The output for a slider state (`adobe`: Adobe RGB instead of sRGB); the last one is cached.
-    pub fn output(&self, slider: &Slider, adobe: bool) -> std::sync::Arc<Output> {
+    /// The output for a slider state (`adobe`: Adobe RGB instead of sRGB) in the form of the variant of the
+    /// development; the last one is cached.
+    ///
+    /// `amount` (0 … 1) is the intensity of the look "Foveon 2003": it scales the warmth and the colour separation that
+    /// the variant adds in the output step (0 = the variant's chain without them); other variants ignore it.
+    pub fn output(&self, slider: &Slider, adobe: bool, variant: RenderVariant, amount: f32) -> std::sync::Arc<Output> {
+        let amount = if variant == RenderVariant::Foveon2003 { amount.clamp(0.0, 1.0) } else { 0.0 };
         if let Ok(z) = self.most_recent.lock() {
-            if let Some((r, a, outp)) = z.as_ref() {
-                if r == slider && *a == adobe {
+            if let Some((r, a, v, t, outp)) = z.as_ref() {
+                if r == slider && *a == adobe && *v == variant && *t == amount.to_bits() {
                     return outp.clone();
                 }
             }
         }
-        let outp = std::sync::Arc::new(self.build(slider, adobe));
+        let outp = std::sync::Arc::new(self.build(slider, adobe, variant, amount));
         if let Ok(mut z) = self.most_recent.lock() {
-            *z = Some((*slider, adobe, outp.clone()));
+            *z = Some((*slider, adobe, variant, amount.to_bits(), outp.clone()));
         }
         outp
     }
 
-    fn build(&self, slider: &Slider, adobe: bool) -> Output {
+    fn build(&self, slider: &Slider, adobe: bool, variant: RenderVariant, amount: f32) -> Output {
         let mut g = slider.color_balance;
         if g != [1.0; 3] {
             g = gray_balance(g, self.mean);
         }
-        let tone = tone_curve(&Tone { exposure: slider.exposure, shadows: slider.shadows, contrast: slider.contrast + self.contrast_mode, highlights: slider.highlights, color: g }, self.low_iso, self.new_form);
-        Output { tone, matrix: saturation_matrix(slider.saturation), gamma: gamma_table(), space: if adobe { adobe_rgb() } else { srgb() }, amplification: g, contrast_mode: self.contrast_mode }
+        let tone = tone_curve_for(&Tone { exposure: slider.exposure, shadows: slider.shadows, contrast: slider.contrast + self.contrast_mode, highlights: slider.highlights, color: g }, self.low_iso, self.new_form, variant);
+        let space = if adobe { adobe_rgb() } else { srgb() };
+        let form = Form::of(variant);
+        // the look's warmth rides in the output matrix, as gains on the linear output values (exactly one step, the same
+        // on the processor and the card); the colour separation follows the matrix in `finish_2003`
+        let warm = if super::variant::warmth(variant, self.neutral_swapped) { crate::foveon_2003::classic_warm_gains(adobe, amount) } else { [1.0; 3] };
+        let matrix = match form {
+            Form::Standard => saturation_matrix(slider.saturation),
+            Form::Foveon2003 => matrix_2003(slider.saturation, space, warm),
+        };
+        let separation = (form == Form::Foveon2003 && amount > 0.0).then(|| crate::foveon_2003::classic_separation(amount));
+        Output { tone, matrix, form, separation, adobe, gamma: gamma_table(), space, amplification: g, contrast_mode: self.contrast_mode }
     }
 }
 
@@ -188,7 +234,13 @@ impl Output {
 
     #[allow(clippy::too_many_arguments)]
     pub fn with_options(camf: &x3f::Camf, props: &x3f::PropList, _wb: &str, mode: &str, adobe: bool, slider: &Slider, codes: &crate::classic_new::Codes, opt: Options) -> Result<Self, String> {
-        Ok(OutputBasis::new(camf, props, mode, codes, opt).build(slider, adobe))
+        Ok(OutputBasis::new(camf, props, mode, codes, opt).build(slider, adobe, RenderVariant::Standard, 0.0))
+    }
+
+    /// [`Self::with_options`] in the form of a variant of the development, at the intensity `amount` of its look.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_variant(camf: &x3f::Camf, props: &x3f::PropList, mode: &str, adobe: bool, slider: &Slider, codes: &crate::classic_new::Codes, opt: Options, variant: RenderVariant, amount: f32) -> Self {
+        OutputBasis::new(camf, props, mode, codes, opt).build(slider, adobe, variant, amount.clamp(0.0, 1.0))
     }
 
     /// One pixel with another sharpness than the chain ran with. `lin` are the chain's linear codes
@@ -219,6 +271,9 @@ impl Output {
             let w = wz[(l as u32 & 0xffff) as usize];
             i32::from(self.tone[c][w as u16 as usize])
         });
+        if self.form == Form::Foveon2003 {
+            return finish_2003(t, &self.matrix, self.separation.as_ref(), self.adobe);
+        }
         let m = &self.matrix;
         let row = |r: usize| m[r * 3 + 2].wrapping_mul(t[2]).wrapping_add(m[r * 3 + 1].wrapping_mul(t[1])).wrapping_add(m[r * 3].wrapping_mul(t[0])).wrapping_add(0x800) >> 12;
         let e = [0, 1, 2].map(|r| self.gamma[(row(r) as u32 & 0xffff) as usize]);
@@ -241,7 +296,9 @@ pub(crate) mod gpu {
     pub const CURVE: usize = INPUT + 65536;
     pub const CURVE_ENTRIES: usize = 1024;
     pub const BUCKETS: usize = CURVE + CURVE_ENTRIES;
-    pub const LEN: usize = BUCKETS + SEGMENT_BUCKETS;
+    /// The output curve of [`Form::Foveon2003`] ([`enc_2003`])
+    pub const ENC_2003: usize = BUCKETS + SEGMENT_BUCKETS;
+    pub const LEN: usize = ENC_2003 + ENC_2003_ENTRIES;
 
     /// The slider-independent tables: cube root, its inverse, the runs of the inverse ([`code_with_position`]), the
     /// gamma table, the ROMM decoding and the sampled sRGB curve with its segment starts.
@@ -257,6 +314,7 @@ pub(crate) mod gpu {
         debug_assert_eq!(curve.len(), CURVE_ENTRIES);
         t.extend(curve.iter().map(|&v| (v as f32).to_bits()));
         t.extend(start.0.iter().map(|&v| u32::from(v)));
+        t.extend(enc_2003().iter().map(|&v| u32::from(v)));
         debug_assert_eq!(t.len(), LEN);
         t
     }
@@ -268,6 +326,10 @@ pub(crate) mod gpu {
         pub matrix: [i32; 9],
         pub space: [f32; 9],
         pub gamma: Option<f32>,
+        /// [`Form::Foveon2003`]: `matrix` is the whole 13-bit matrix, the rest is [`finish_2003`]
+        pub form_2003: bool,
+        /// [`Form::Foveon2003`]: chroma gains of the colour separation (`None` = off); the space follows `gamma`
+        pub separation: Option<[f32; 3]>,
     }
 
     pub fn slice(o: &Output) -> Slice<'_> {
@@ -279,6 +341,8 @@ pub(crate) mod gpu {
                 OutputCurve::Gamma(g) => Some(g as f32),
                 OutputCurve::Table(..) => None,
             },
+            form_2003: o.form == Form::Foveon2003,
+            separation: o.separation,
         }
     }
 }
@@ -424,6 +488,13 @@ fn encode(v: f64) -> f64 {
 /// (4096 = 1.0, at most 0x4000); zero for negative cube-root codes. `low_iso`: ISO 50 or
 /// less (older form: highlight +0.8), `new_form` see [`Options`].
 pub fn tone_curve(t: &Tone, low_iso: bool, new_form: bool) -> [Vec<u16>; 3] {
+    tone_curve_for(t, low_iso, new_form, RenderVariant::Standard)
+}
+
+/// [`tone_curve`] for a variant of the development: "Foveon 2003" has a lower shoulder (`0.36 h + 0.65` times the
+/// fifth root of the value, instead of `0.44 h + 0.66` times its 4.5th root). The camera model additions (`low_iso`,
+/// `new_form`: SD15 and DP1x are +0.6 EV brighter) stay, so the look is no darker than the standard in the mid tones.
+pub fn tone_curve_for(t: &Tone, low_iso: bool, new_form: bool, variant: RenderVariant) -> [Vec<u16>; 3] {
     let expo = detail::exponent();
     let (mut exp_ev, mut con, mut hl) = (t.exposure, t.contrast, t.highlights);
     let sch;
@@ -452,13 +523,16 @@ pub fn tone_curve(t: &Tone, low_iso: bool, new_form: bool) -> [Vec<u16>; 3] {
     let gain = 0.18f64.powf(1.0 - con);
     let k = ENC_EXP * con;
     let n = 1.07f64.powf((1.5 * hl + 1.0).powf(4.0));
-    let s_par = 0.44 * hl + 0.66;
+    let (s_par, shoulder_exp) = match variant {
+        RenderVariant::Standard => (0.44 * hl + 0.66, 0.22),
+        RenderVariant::Foveon2003 => (0.36 * hl + 0.65, 0.20),
+    };
     let inv_n = 1.0 / n;
     // power section with shoulder; `assoc` selects one of two multiplication orders (bit-exact results)
     let power = |z: f64, assoc: bool| -> f64 {
         let y = z.powf(con) * gain;
         let m = if y <= 0.01 { 0.01 } else { y };
-        let mm = m.powf(0.22);
+        let mm = m.powf(shoulder_exp);
         let a = (mm * s_par).powf(n);
         let bb = y.powf(n);
         let r = (1.0 / (bb + a)).powf(inv_n);
@@ -523,6 +597,75 @@ pub fn saturation_matrix(s: f64) -> [i32; 9] {
     let d = 1.0 - (a + a);
     let m = [d, a, a, a, d, a, a, a, d];
     m.map(|v| (v * 4096.0 + 0.5) as i32)
+}
+
+/// The linear matrix of [`Form::Foveon2003`]: saturation (as [`saturation_matrix`], unrounded) and then the change
+/// from the working space to the output space, 13-bit fixed point.
+///
+/// `warm`: gains per output channel (the look's warmth; all ones for none), applied to the rows of the result.
+fn matrix_2003(saturation: f64, space: &ColorSpace, warm: [f64; 3]) -> [i32; 9] {
+    let a = saturation / -6.0;
+    let d = 1.0 - (a + a);
+    let sat = [d, a, a, a, d, a, a, a, d];
+    let mut m = super::calibration::mm(&space.m, &sat);
+    if warm != [1.0; 3] {
+        for (i, v) in m.iter_mut().enumerate() {
+            *v *= warm[i / 3];
+        }
+    }
+    m.map(|v| (v * 8192.0).round() as i32)
+}
+
+/// Entries of the output curve table of [`Form::Foveon2003`]: linear values 0 … 8 (4096 = 1.0).
+pub(crate) const ENC_2003_ENTRIES: usize = 0x8000;
+
+/// Output curve of [`Form::Foveon2003`]: linear output value (4096 = 1.0, index limited to 0 … 0x7fff) → 16-bit code.
+/// The sRGB curve (toe slope 12.923 up to 0.00304, then the 2.4 power) with a flat shoulder from 0.8 of the encoded
+/// range on (`e · 1.005 / (e³² + 1.005³²)^(1/32)`, white 1.0 → 0.981).
+pub(crate) fn enc_2003() -> &'static [u16] {
+    static T: OnceLock<Vec<u16>> = OnceLock::new();
+    T.get_or_init(|| {
+        const SHOULDER: f64 = 1.005;
+        (0..ENC_2003_ENTRIES)
+            .map(|i| {
+                let x = i as f64 / 4096.0;
+                let mut e = if x <= ENC_THRESHOLD { ENC_SLOPE * x } else { (x.powf(ENC_EXP) - ENC_B) / ENC_A };
+                if e > 0.8 {
+                    e = e * SHOULDER * (1.0 / (e.powi(32) + SHOULDER.powi(32))).powf(1.0 / 32.0);
+                }
+                (e.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16
+            })
+            .collect()
+    })
+}
+
+/// Steps after the tone table in [`Form::Foveon2003`]: the linear matrix (13 bit), the soft toe (channels well below
+/// the pixel's largest are bent on a parabola towards a small negative floor; continuous in value and slope), and the
+/// output curve table. With `separation` (chroma gains of the look "Foveon 2003", `adobe` = the values are linear Adobe
+/// RGB) the colour separation acts on the matrix result before the toe.
+#[inline]
+pub fn finish_2003(t: [i32; 3], m: &[i32; 9], separation: Option<&[f32; 3]>, adobe: bool) -> [u16; 3] {
+    let row = |r: usize| m[r * 3 + 2].wrapping_mul(t[2]).wrapping_add(m[r * 3 + 1].wrapping_mul(t[1])).wrapping_add(m[r * 3].wrapping_mul(t[0])).wrapping_add(0x1000) >> 13;
+    let mut v = [row(0), row(1), row(2)];
+    if let Some(g) = separation {
+        v = crate::foveon_2003::classic_separate_pixel(v, g, adobe);
+    }
+    let top = v[0].max(v[1]).max(v[2]);
+    let enc = enc_2003();
+    v.map(|c| enc[soft_toe(c, top).clamp(0, ENC_2003_ENTRIES as i32 - 1) as usize])
+}
+
+/// The soft toe of one channel `c` of a pixel whose largest channel is `top` (4096 = 1.0): values below `limit` follow
+/// a parabola that meets the straight line `c` at `limit` in value and slope and ends in a small negative floor.
+#[inline]
+fn soft_toe(c: i32, top: i32) -> i32 {
+    let width = (512 - (top >> 1)).max(32);
+    let limit = 512 - width;
+    if c >= limit {
+        return c;
+    }
+    let q = c + 512 + width;
+    if q < 0 { -width } else { ((q * q) >> 11) - width }
 }
 
 /// Encoding of the gamma table for a linear value (1.0 = white), shoulder included.
@@ -819,6 +962,24 @@ mod tests {
         assert!(mean < 0.5, "{mean}");
     }
 
+    /// The look "Foveon 2003" keeps the camera model additions of the tone table (SD15 and DP1x: +0.6 EV and more
+    /// contrast; ISO 50 and below: more highlight), so it is no darker than the standard in the shadows and mid tones;
+    /// only its flatter shoulder takes the highlights down a little (measured at 18 %: 0.99 of the standard, at 95 %:
+    /// 0.92 … 0.95).
+    #[test]
+    fn the_variant_is_no_darker_than_the_standard_in_the_mids() {
+        for (new_form, low_iso) in [(true, false), (false, false), (false, true)] {
+            let standard = tone_curve_for(&neutral(), low_iso, new_form, RenderVariant::Standard);
+            let variant = tone_curve_for(&neutral(), low_iso, new_form, RenderVariant::Foveon2003);
+            let at = |c: &[Vec<u16>; 3], x: f64| f64::from(c[1][detail::root()[(x * 4096.0) as usize] as usize]);
+            for x in [0.02, 0.05, 0.18] {
+                assert!(at(&variant, x) >= 0.99 * at(&standard, x), "new form {new_form}, low ISO {low_iso}, x {x}");
+            }
+            assert!(at(&variant, 0.95) < at(&standard, 0.95), "the shoulder is lower: new form {new_form}, low ISO {low_iso}");
+            assert!(at(&variant, 0.95) > 0.9 * at(&standard, 0.95));
+        }
+    }
+
     /// Exposure raises, the gains tilt the layers, contrast steepens around the middle.
     #[test]
     fn tone_table_sliders() {
@@ -885,6 +1046,173 @@ mod tests {
             assert!(o[0].abs_diff(o[1]) <= 40 && o[1].abs_diff(o[2]) <= 40, "{v}: {o:?}");
         }
         assert!(srgb().convert([65535; 3]).iter().all(|v| *v >= 65400));
+    }
+
+    /// "Foveon 2003" tone curve at its neutral slider position: lower than the standard in the lights, equal in the
+    /// shadows (values of the formula at the linear inputs 0.05 … 2.0).
+    #[test]
+    fn tone_curve_2003_values() {
+        let std = tone_curve_for(&neutral(), false, false, RenderVariant::Standard);
+        let y03 = tone_curve_for(&neutral(), false, false, RenderVariant::Foveon2003);
+        let at = |k: &[Vec<u16>; 3], x: f64| f64::from(k[1][detail::root()[(x * 4096.0) as usize] as usize]) / 4096.0;
+        for (x, standard, y2003) in [(0.05, 0.0300, 0.0300), (0.18, 0.1653, 0.1649), (0.5, 0.5013, 0.4908), (0.75, 0.6897, 0.6644), (1.0, 0.8255, 0.7851), (2.0, 1.134, 1.048)] {
+            assert!((at(&std, x) - standard).abs() < 0.004, "standard at {x}: {}", at(&std, x));
+            assert!((at(&y03, x) - y2003).abs() < 0.004, "2003 at {x}: {}", at(&y03, x));
+        }
+        // the camera model additions of the standard (newer form, ISO 50) are part of the variant as well
+        assert_ne!(tone_curve_for(&neutral(), true, true, RenderVariant::Foveon2003), y03);
+        assert_ne!(tone_curve_for(&neutral(), true, true, RenderVariant::Standard), std);
+    }
+
+    /// The output curve of the variant: sRGB with a flat shoulder (white 1.0 → 0.981), black at 0.
+    #[test]
+    fn output_curve_2003_shoulder() {
+        let t = enc_2003();
+        assert_eq!(t[0], 0);
+        assert!((f64::from(t[4096]) / 65535.0 - 0.981).abs() < 0.002, "{}", t[4096]);
+        assert!(t.windows(2).all(|w| w[1] >= w[0]), "monotone");
+        // below the shoulder the sRGB curve: 18 % grey → 0.4614
+        assert!((f64::from(t[(0.18 * 4096.0) as usize]) / 65535.0 - 0.4614).abs() < 0.002);
+        assert_eq!(t[0x7fff], 65535, "clipped far above white");
+    }
+
+    /// The soft toe is continuous in value and slope at its limit, bends only below it and stays above the floor.
+    #[test]
+    fn soft_toe_is_smooth() {
+        for top in [0, 100, 600, 4096, 16000] {
+            let width = (512 - (top >> 1)).max(32);
+            let limit = 512 - width;
+            assert_eq!(soft_toe(limit, top), limit);
+            for c in [limit + 1, limit + 50, 3000] {
+                assert_eq!(soft_toe(c, top), c, "straight above the limit");
+            }
+            // slope 1 at the limit (rounding: one code)
+            assert!((soft_toe(limit - 1, top) - (limit - 1)).abs() <= 1 && (soft_toe(limit - 8, top) - (limit - 8)).abs() <= 2, "top {top}");
+            let floor = soft_toe(-5000, top);
+            assert_eq!(floor, -width);
+            assert!(soft_toe(-width - 1, top) >= -width && soft_toe(0, top) >= -width);
+            // the parabola lies above its tangent (the straight line) and rises monotonically
+            assert!((limit - width..limit).all(|c| soft_toe(c, top) >= c - 1 && soft_toe(c + 1, top) >= soft_toe(c, top)), "monotone, top {top}");
+        }
+    }
+
+    /// Greys stay grey through the matrix, the toe and the curve (rows of the matrix sum to 1).
+    #[test]
+    fn grey_stays_grey_in_the_2003_output() {
+        let m = matrix_2003(0.0, srgb(), [1.0; 3]);
+        for r in 0..3 {
+            assert!((m[r * 3] + m[r * 3 + 1] + m[r * 3 + 2] - 8192).abs() <= 3, "row {r}: {m:?}");
+        }
+        for v in [300, 1200, 2900, 4096] {
+            let o = finish_2003([v; 3], &m, None, false);
+            assert!(o[0].abs_diff(o[1]) <= 40 && o[1].abs_diff(o[2]) <= 40, "{v}: {o:?}");
+        }
+        // saturation −2: all channels equal
+        let g = matrix_2003(-2.0, srgb(), [1.0; 3]);
+        let o = finish_2003([1000, 3000, 600], &g, None, false);
+        assert!(o[0].abs_diff(o[1]) <= 60 && o[1].abs_diff(o[2]) <= 60, "{o:?}");
+    }
+
+    fn test_basis(neutral_swapped: bool) -> OutputBasis {
+        OutputBasis { mean: [1000.0; 3], contrast_mode: 0.0, low_iso: false, new_form: false, neutral_swapped, most_recent: std::sync::Mutex::new(None) }
+    }
+
+    fn plain_slider() -> Slider {
+        Slider { exposure: 0.0, contrast: 0.0, shadows: 0.0, highlights: 0.0, saturation: 0.0, sharpness: 0.0, fill_light: 0.0, color_balance: [1.0; 3] }
+    }
+
+    /// CIELAB of a 16-bit output pixel (sRGB, or Adobe RGB with its gamma 2.2).
+    fn lab_of(px: [u16; 3], adobe: bool) -> [f64; 3] {
+        let lin = px.map(|v| {
+            let e = f64::from(v) / 65535.0;
+            if adobe {
+                e.powf(563.0 / 256.0)
+            } else if e <= 0.04045 {
+                e / 12.92
+            } else {
+                ((e + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        let m = if adobe {
+            [[0.5767309, 0.1855540, 0.1881852], [0.2973769, 0.6273491, 0.0752741], [0.0270343, 0.0706872, 0.9911085]]
+        } else {
+            [[0.4124564, 0.3575761, 0.1804375], [0.2126729, 0.7151522, 0.072175], [0.0193339, 0.119192, 0.9503041]]
+        };
+        let white = [0.95047, 1.0, 1.08883];
+        let f = |t: f64| if t > 216.0 / 24389.0 { t.cbrt() } else { (24389.0 / 27.0 * t + 16.0) / 116.0 };
+        let q: Vec<f64> = (0..3).map(|i| f((m[i][0] * lin[0] + m[i][1] * lin[1] + m[i][2] * lin[2]) / white[i])).collect();
+        [116.0 * q[1] - 16.0, 500.0 * (q[0] - q[1]), 200.0 * (q[1] - q[2])]
+    }
+
+    /// Intensity 0 is the variant's chain without additions: the matrix is the one of the form without warmth, and the
+    /// separation is off (the previous state of the variant).
+    #[test]
+    fn the_look_at_intensity_zero_adds_nothing() {
+        for adobe in [false, true] {
+            let basis = test_basis(false);
+            let o = basis.output(&plain_slider(), adobe, RenderVariant::Foveon2003, 0.0);
+            let space = if adobe { adobe_rgb() } else { srgb() };
+            assert_eq!(o.matrix, matrix_2003(0.0, space, [1.0; 3]));
+            assert!(o.separation.is_none());
+            // an amount above 0 changes the matrix (warmth) and switches the separation on
+            let o1 = basis.output(&plain_slider(), adobe, RenderVariant::Foveon2003, 1.0);
+            assert_ne!(o1.matrix, o.matrix);
+            assert!(o1.separation.is_some());
+            // the standard form ignores the amount
+            let s0 = basis.output(&plain_slider(), adobe, RenderVariant::Standard, 0.0);
+            let s1 = basis.output(&plain_slider(), adobe, RenderVariant::Standard, 1.0);
+            assert_eq!(s0.matrix, s1.matrix);
+            assert!(s1.separation.is_none());
+        }
+    }
+
+    /// Where the chain swapped the neutral point the look adds no warmth (the matrix stays), but the separation stays.
+    #[test]
+    fn a_swapped_neutral_point_takes_the_warmth_away() {
+        let (free, swapped) = (test_basis(false), test_basis(true));
+        let none = free.output(&plain_slider(), false, RenderVariant::Foveon2003, 0.0);
+        let with = swapped.output(&plain_slider(), false, RenderVariant::Foveon2003, 1.0);
+        assert_eq!(with.matrix, none.matrix);
+        assert!(with.separation.is_some());
+        assert_ne!(free.output(&plain_slider(), false, RenderVariant::Foveon2003, 1.0).matrix, none.matrix);
+    }
+
+    /// At full intensity a mid grey moves by about a* +0.8, b* +2.2 at the same lightness, in sRGB and in Adobe RGB
+    /// (the white point shift of the Merrill/Quattro look).
+    #[test]
+    fn the_warmth_moves_a_mid_grey_by_the_white_point_shift() {
+        for adobe in [false, true] {
+            let basis = test_basis(false);
+            let plain = basis.output(&plain_slider(), adobe, RenderVariant::Foveon2003, 0.0);
+            let warm = basis.output(&plain_slider(), adobe, RenderVariant::Foveon2003, 1.0);
+            // the code whose plain output is closest to a mid grey (L* 49.5, Y 0.18)
+            let code = (50..4000).min_by(|a, b| (lab_of(plain.pixel([*a; 3]), adobe)[0] - 49.5).abs().total_cmp(&(lab_of(plain.pixel([*b; 3]), adobe)[0] - 49.5).abs())).unwrap();
+            let (p, w) = (lab_of(plain.pixel([code; 3]), adobe), lab_of(warm.pixel([code; 3]), adobe));
+            assert!((w[1] - p[1] - 0.8).abs() < 0.15, "adobe {adobe}: a* {}", w[1] - p[1]);
+            assert!((w[2] - p[2] - 2.2).abs() < 0.3, "adobe {adobe}: b* {}", w[2] - p[2]);
+            assert!((w[0] - p[0]).abs() < 0.3, "adobe {adobe}: L* {}", w[0] - p[0]);
+        }
+    }
+
+    /// The intensity scales the warmth linearly: half the intensity gives half the grey shift.
+    #[test]
+    fn the_intensity_scales_the_warmth() {
+        let basis = test_basis(false);
+        let at = |t: f32| lab_of(basis.output(&plain_slider(), false, RenderVariant::Foveon2003, t).pixel([900; 3]), false);
+        let (a0, a5, a10) = (at(0.0), at(0.5), at(1.0));
+        assert!(((a5[2] - a0[2]) / (a10[2] - a0[2]) - 0.5).abs() < 0.08, "{a0:?} {a5:?} {a10:?}");
+    }
+
+    /// The separation raises the chroma of a red and leaves a grey alone.
+    #[test]
+    fn the_separation_raises_the_chroma_of_a_red_and_not_of_a_grey() {
+        let basis = test_basis(true); // no warmth: only the separation differs
+        let plain = basis.output(&plain_slider(), false, RenderVariant::Foveon2003, 0.0);
+        let full = basis.output(&plain_slider(), false, RenderVariant::Foveon2003, 1.0);
+        let red = [2400, 700, 600];
+        let (a, b) = (lab_of(plain.pixel(red), false), lab_of(full.pixel(red), false));
+        assert!(b[1].hypot(b[2]) > a[1].hypot(a[2]) * 1.02 && (a[0] - b[0]).abs() < 0.6, "{a:?} {b:?}");
+        assert_eq!(plain.pixel([900; 3]), full.pixel([900; 3]));
     }
 
     #[test]

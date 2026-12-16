@@ -405,6 +405,11 @@ fn kamera_look(cc: vec3<f32>) -> vec3<f32> {
 // exposure correction (EV) of the equalizer (render.rs Params::equalizer): xl = log2 luminance of the pixel relative
 // to middle gray, mk = luminance map
 fn equalizer(xl: f32, mk: f32) -> f32 {
+    return equalizer_without_blacks(xl, mk) + blacks_ev(xl);
+}
+
+// the equalizer without the blacks slider (blacks_scale applies it)
+fn equalizer_without_blacks(xl: f32, mk: f32) -> f32 {
     var ev = 0.0;
     if (p[9] != 0.0 || p[10] != 0.0) {
         let u = mk + p[8] - log2(MITTELGRAU);
@@ -421,12 +426,30 @@ fn equalizer(xl: f32, mk: f32) -> f32 {
         }
     }
     if (p[11] != 0.0) { ev += 1.1 * p[11] * sm(0.3, 2.8, xl); }
-    if (p[12] != 0.0) {
-        // blacks: soft black-point offset (render.rs blacks_ev)
-        let r = 0.12 * abs(p[12]) * exp2(-max(xl, -40.0)) * (1.0 - sm(-2.0, 1.0, xl));
-        if (p[12] < 0.0) { ev -= log2(1.0 + r); } else { ev += log2(0.5 * (1.0 + sqrt(1.0 + 4.0 * r))); }
-    }
     return ev;
+}
+
+// blacks: soft black-point offset (render.rs blacks_ev), slider p[12]
+fn blacks_ev(xl: f32) -> f32 {
+    if (p[12] == 0.0) { return 0.0; }
+    let r = 0.12 * abs(p[12]) * exp2(-max(xl, -40.0)) * (1.0 - sm(-2.0, 1.0, xl));
+    if (p[12] < 0.0) { return -log2(1.0 + r); }
+    return log2(0.5 * (1.0 + sqrt(1.0 + 4.0 * r)));
+}
+
+// gain of the equalizer on the scene pixel v with the noise-robust blacks (blacks.rs scale): ev0 = EV without blacks.
+// Lifted blacks amplify the colour of a pixel with a negative channel only like a pixel as bright as its noise.
+fn blacks_scale(v: vec3<f32>, ev0: f32) -> vec3<f32> {
+    let y = p[21] * v.x + p[22] * v.y + p[23] * v.z;
+    let neg = max(-min(v.x, min(v.y, v.z)), 0.0);
+    let k = ev0 + blacks_ev(log2(max(y, 1e-9) / MITTELGRAU));
+    if (p[12] <= 0.0 || neg == 0.0) {
+        if (k == 0.0) { return v; }
+        return v * exp2(k);
+    }
+    let gc = exp2(ev0 + blacks_ev(log2(max(max(y, 0.0) + neg, 1e-9) / MITTELGRAU)));
+    if (y <= 0.0) { return v * gc; }
+    return v * gc + vec3<f32>((exp2(k) - gc) * y);
 }
 
 // ---- tone equalizer (develop/src/tone_eq.rs Apply::gain, packed by Apply::pack) ----
@@ -768,9 +791,7 @@ fn scene_pixel(x: i32, y: i32, w: i32, h: i32, src: u32, teq: bool) -> vec3<f32>
     // scene: matrix, exposure, equalizer
     var v = scene_m(cam);
     let yl = max(p[21] * v.x + p[22] * v.y + p[23] * v.z, 1e-9);
-    let xl = log2(yl / MITTELGRAU);
-    let ev = equalizer(xl, mk);
-    if (ev != 0.0) { v = v * exp2(ev); }
+    v = blacks_scale(v, equalizer_without_blacks(log2(yl / MITTELGRAU), mk));
     // whites down: highlight roll (raw/src/tone.rs whites_roll), one gain on all channels
     if (p[63] > 0.0) {
         let mx = max(v.x, max(v.y, v.z));

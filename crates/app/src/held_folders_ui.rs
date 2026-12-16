@@ -163,7 +163,7 @@ impl LibraryView {
     pub(super) fn held_later(&mut self) {
         self.held.asking = None;
         // a write: never on the UI thread
-        engine::threads::spawn(engine::threads::Lane::Back, || {
+        crate::ui_threads::spawn(engine::threads::Lane::Back, || {
             if let Ok(db) = Db::standard() {
                 let _ = library::held_folders::later(&db);
             }

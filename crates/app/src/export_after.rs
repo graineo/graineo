@@ -234,22 +234,18 @@ impl crate::App {
     /// The export batch ended (`succeeded`: not stopped, no photo failed): show the folder, or open the first written
     /// file with the program. The folder is shown as before also after errors; a program is started only after a
     /// fully successful export (and only once per batch).
-    pub(crate) fn export_after_finished(&mut self, ctx: &egui::Context, succeeded: bool) {
+    pub(crate) fn export_after_finished(&mut self, ctx: &egui::Context, after: &AfterExport, dir: &Path, succeeded: bool) {
         let first = self.export_first_written.take();
         if crate::browser::ACTIVE {
             return;
         }
-        match self.export_after.after {
+        match after.after {
             After::Nothing => {}
-            After::Reveal => {
-                if let Some(d) = self.export_shown_dir() {
-                    crate::system::open(d);
-                }
-            }
+            After::Reveal => crate::system::open(dir),
             After::OpenWith => {
                 // nothing written (all skipped as existing): nothing to open
                 let (true, Some(file)) = (succeeded, first) else { return };
-                match self.export_after.program.clone() {
+                match after.program.clone() {
                     Some(program) => open_in_background(ctx, program, file),
                     None => self.notes.fault(Fault {
                         title: crate::tr("Export: kein Programm zum Öffnen").into(),

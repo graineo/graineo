@@ -1,4 +1,4 @@
-//! The system's print dialogs. macOS: page setup ("Drucker …") as a sheet on the window (`NSPageLayout`), printing
+//! The system's print dialogs. macOS: page setup ("Seite einrichten …") as a sheet on the window (`NSPageLayout`), printing
 //! of the finished PDF through PDFKit (`PDFDocument.printOperation(for:scalingMode:autoRotate:)` without scaling and
 //! without turning, so the millimetres of the layout stay exact), also as a sheet: neither blocks drawing.
 //! Windows and Linux: no own print dialog yet; the PDF is opened in the system's viewer and printed from there.

@@ -917,3 +917,48 @@ A maintenance release with a clearer activity list, faster AI features on the gr
 ### Fixes
 - Print: the footer of the right panel is clearly separated from the filmstrip.
 - Updated translations.
+
+## 1.10.0 · Tool Rails on Both Sides, New Import and Export, History, Film Lab, Foveon 2003
+
+A feature release: a reorganized interface with tools on both sides, redesigned import and export windows, a history of edits, imports and exports, and ratings and labels from other programs.
+
+### Interface
+- **Tool rails on both sides:** drag tools between the left and right rail or move them from the context menu; each view remembers its layout and open panels. All areas share one panel width per side, so nothing jumps when you switch.
+- **No top bar:** Photos, Look, Film Lab and Print are reached from the left rail; menus and shortcuts stay. Narrow windows no longer collapse panels on their own.
+- **The darkroom is now called Film Lab.** Recipes sit in the PRINT panel; the film strip above the photo is gone.
+- **Look panel:** films grouped by maker with short names, a list by default (large or small tiles on request), presets in the same panel, hover preview and compare in the list as well.
+- **New HISTORY panel:** edits of the photo, imports and exports in one place; a click shows the photos of a run.
+- **Activity panel** (⌥⌘A) for running and finished work; exports can be cancelled there.
+- **"AUTO" below the histogram is a button** (right-click picks which autos it applies); "Auto" in white balance, tone, curve and perspective shows whether it is in effect.
+- **Mask overlay "While painting":** red only while you paint.
+
+### Import
+- **New import window:** the source in the header, photos grouped by day, the mode and one expandable row per group on the right.
+- **Import by camera:** folder patterns with `{Sensor}`, `{Camera}`, `{Make}` and `{Serial}`, a table of camera names in Settings, and import templates.
+- **Ratings and labels from other programs:** Capture One catalogs (stars, colors, variants, keywords) and sidecar files of other programs (darktable `NAME.EXT.xmp`, Nikon "rejected"). Foreign labels are kept as they are, and other programs' sidecar files are left untouched.
+
+### Export
+- **New export window** with templates, recent and favorite destinations, a realistic size estimate, and "Replace if changed" for repeated exports into the same folder.
+- **Export queue:** a second export waits instead of being refused, and the queue can be paused. Quitting during an export asks first.
+- **Export with previous settings** (⌥⇧⌘E) without opening the window.
+- Exporting next to the original never overwrites someone else's file; DNG files no longer contain the serial number with "None" and "Shooting data".
+
+### Image
+- **New look "Foveon 2003"** for all Foveon cameras: warmer, with stronger color separation in reds, violets and greens.
+- **Raising Blacks no longer produces colored specks at high ISO,** in local adjustments as well.
+
+### Library
+- **Lens names** for all raw files and Sigma X3F (Pentax and Ricoh too), consistent camera names; existing photos are updated once in the background.
+- **File type filter:** RAW · JPEG · Other · All. Numeric filters list only values that have photos.
+- A viewed folder stays reachable from "All Photos"; turning off Apple Photos asks whether to hide or remove its photos.
+- Faster TIFF previews on other drives.
+- "Rebuild" keeps your edits and makes a backup first.
+
+### Print
+- Free picture size (for example one photo at 18 × 24 cm); portrait or landscape follows the photo.
+
+### Windows
+- Deleting rejected photos no longer fails with "Some operations were aborted".
+
+### Security
+- Catalog reading hardened and stricter permissions on created files; a damaged settings file is reported instead of silently reset.

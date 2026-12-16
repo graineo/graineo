@@ -109,6 +109,11 @@ fn key_text_for(path: &Path, key: &SppKey, version: u32) -> Option<String> {
     let ca = ca + "methods=graineo\n";
     // Binning setting other than automatic (Quattro at high ISO, see `quattro::binning_factor`)
     let ca = if key.binning.is_auto() { ca } else { ca + &format!("binning={:?}\n", key.binning) };
+    // Variant of the development other than the standard (only then, so existing entries stay valid)
+    // (only for Classic photos: the base keys of Merrill and Quattro stay as they were)
+    // `variant_rev=2`: bases of the variant stored before the noise sliders carried the variant (they were the standard's
+    // chain with the variant's output stage only) never count; the standard's entries are untouched.
+    let ca = if key.variant.is_standard() || !crate::quattro::is_classic_cached(&path) { ca } else { ca + &format!("variant={:?}\nvariant_rev=2\n", key.variant) };
     // Test switch for the alternative Merrill parts (only when set, so existing entries stay valid)
     // (only the parts that act in the base; the others act in the output stage)
     let new: Vec<&str> = x3f_core::merrill_new::active_parts().into_iter().filter(|t| ["outliers", "highlights", "ca", "noise"].contains(t)).collect();
@@ -833,6 +838,28 @@ mod tests {
         sysdirs::thread::sleep(std::time::Duration::from_millis(500));
         set_current_in(&CUR, &c);
         assert!(h.join().unwrap());
+    }
+
+    /// The variant of the development is part of the cache key; the standard leaves the key as it was.
+    #[test]
+    fn the_variant_changes_the_key_but_the_standard_does_not() {
+        let dir = sysdirs::temp_dir().join(format!("x3f-cache-vt-test-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("PHOTO.X3F");
+        sysdirs::vfs::write(&photo, b"not a real photo, only its path, size and time count").unwrap();
+        let photo = sysdirs::vfs::canonicalize(&photo).unwrap();
+        // a Quattro photo: the variant never reaches the key text
+        crate::quattro::remember_class(&photo, crate::calib::Model::DpQuattro);
+        let quattro = SppKey { prepared: true, variant: crate::RenderVariant::Foveon2003, ..SppKey::default() };
+        assert_eq!(key_text(&photo, &quattro).unwrap(), key_text(&photo, &SppKey { prepared: true, ..SppKey::default() }).unwrap());
+        crate::quattro::remember_class(&photo, crate::calib::Model::Classic);
+        let standard = SppKey { prepared: true, ..SppKey::default() };
+        let y2003 = SppKey { variant: crate::RenderVariant::Foveon2003, ..standard.clone() };
+        let (a, b) = (key_text(&photo, &standard).unwrap(), key_text(&photo, &y2003).unwrap());
+        assert!(!a.contains("variant"), "{a}");
+        assert!(b.contains("variant=Foveon2003"), "{b}");
+        assert_ne!(file_for(&photo, &a), file_for(&photo, &b));
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
     }
 
     /// Small base with detail image for the cache tests.

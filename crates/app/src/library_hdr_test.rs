@@ -223,7 +223,7 @@ fn case(source: &str, filt: Filt, expanded: bool, stack: bool, pick: &[usize], e
 
 #[test]
 fn the_new_merge_is_always_shown_and_active() {
-    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     for source in ["all", "recent", "folder", "collection", "quick", "keyword", "date", "series"] {
         for expanded in [true, false] {
@@ -252,7 +252,7 @@ fn the_new_merge_is_always_shown_and_active() {
 /// "HDR nicht angelegt", without a ⌘Z step and without a job.
 #[test]
 fn a_merge_that_cannot_be_created_leaves_nothing_behind() {
-    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let lib = library("atomic");
     let ctx = egui::Context::default();
@@ -280,7 +280,7 @@ fn a_merge_that_cannot_be_created_leaves_nothing_behind() {
 
 #[test]
 fn the_new_merge_joins_collection_and_keywords() {
-    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let lib = library("join");
     let ctx = egui::Context::default();
@@ -323,7 +323,7 @@ fn the_new_merge_joins_collection_and_keywords() {
 /// What the selection offers, and why a merge is refused (the note must name the reason).
 #[test]
 fn selections_and_refusals() {
-    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let lib = library("pick");
     let ctx = egui::Context::default();
@@ -383,7 +383,7 @@ fn selections_and_refusals() {
 /// Before the merge: photos that do not look like one bracket are asked about, a series or bracket never.
 #[test]
 fn doubtful_selections_are_asked_about() {
-    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let lib = library("doubt");
     let ctx = egui::Context::default();
@@ -443,7 +443,7 @@ fn bracket_doubt_rule() {
 /// merged photo or the same frames again unasked.
 #[test]
 fn the_pick_follows_the_selection_and_existing_merges() {
-    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let lib = library("pick-rule");
     let ctx = egui::Context::default();
@@ -510,7 +510,7 @@ fn the_pick_follows_the_selection_and_existing_merges() {
 /// photo once), the grouping leaves it alone from then on, and ⌘Z puts it back exactly.
 #[test]
 fn the_bracket_stays_a_bracket() {
-    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let lib = library("keep-bracket");
     let stack: i64 = lib.db.conn.query_row("SELECT stack FROM stack_image WHERE image = ?1", [lib.bracket[0]], |r| r.get(0)).unwrap();
@@ -556,7 +556,7 @@ fn the_bracket_stays_a_bracket() {
 /// its frames.
 #[test]
 fn a_merged_photo_in_the_selection_is_never_left_out_silently() {
-    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let lib = library("leaves-out");
     let ctx = egui::Context::default();
@@ -631,7 +631,7 @@ fn settle(b: &mut LibraryView, ctx: &egui::Context) -> Vec<Action> {
 /// step that brings it back.
 #[test]
 fn removing_a_merge_can_be_taken_back_and_work_is_asked_about() {
-    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let lib = library("remove");
     let ctx = egui::Context::default();
@@ -734,7 +734,7 @@ fn move_leaves_merged_photos_out() {
 /// steps ⌘Z reaches first.
 #[test]
 fn ratings_and_cover_of_a_tournament_are_one_undo() {
-    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let lib = library("adopt");
     let ctx = egui::Context::default();

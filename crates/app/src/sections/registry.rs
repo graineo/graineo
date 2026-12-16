@@ -41,10 +41,7 @@ pub struct SectionDef {
 /// The trays, in no particular order.
 pub static TRAYS: &[TrayDef] = &[
     TrayDef { name: "edit", movable: true },
-    TrayDef { name: "presets", movable: true },
     TrayDef { name: "info", movable: true },
-    TrayDef { name: "print-left", movable: true },
-    TrayDef { name: "print-right", movable: true },
     TrayDef { name: "darkroom-negative", movable: true },
     TrayDef { name: "darkroom-print", movable: true },
     TrayDef { name: "darkroom-dodge", movable: true },
@@ -94,10 +91,6 @@ pub static SECTIONS: &[SectionDef] = &[
     c("edit", "effects", "Effekte"),
     // calibration: Sigma, colour only
     c("edit", "layer_mixer", "Schichtmischer"),
-    // Develop → Presets (`workspace.rs`)
-    s("presets", "navigator", "Navigator"),
-    s("presets", "presets", "Vorgaben"),
-    s("presets", "history", "Verlauf"),
     // Info (library and Develop, `library_ui.rs`)
     s("info", "rating", "Bewertung"),
     // only for a RAW+JPEG pair (library_pair_view.rs)
@@ -127,13 +120,6 @@ pub static SECTIONS: &[SectionDef] = &[
     s("sensor", "rauschabstand_snr", "Rauschabstand (SNR)"),
     s("sensor", "legende", "Legende"),
     s("sensor", "kennzahlen", "Kennzahlen"),
-    // Print (`print_panels.rs`)
-    s("print-left", "vorlagen", "Vorlagen"),
-    s("print-left", "seiten", "Seiten"),
-    s("print-right", "seite", "Seite"),
-    s("print-right", "bild", "Bild"),
-    s("print-right", "ausgabe", "Ausgabe"),
-    s("print-right", "text", "Text"),
     // Darkroom (`darkroom_panel.rs`, `darkroom.rs`, `darkroom_extended.rs`, `darkroom_border.rs`)
     s("darkroom-negative", "sigma_analog", "Sigma-Analog"),
     s("darkroom-negative", "entwicklung", "Entwicklung"),
@@ -164,11 +150,58 @@ pub static PLAIN: &[(&str, bool)] = &[
 
 /// A tool's own groups (`Section::local`): their group, salt (open state `local/<salt>`) and start state.
 pub static LOCAL: &[(&str, &str, bool)] = &[
+    ("activity", "activity-running", true),
+    ("activity", "activity-background", true),
+    ("activity", "activity-errors", true),
+    ("activity", "activity-done", true),
+    // the library's fach (left): its lists are cards of the column
+    ("library", "library-open-folder", true),
+    ("library", "library-library", true),
+    ("library", "library-date", false),
+    ("library", "library-folders", true),
+    ("library", "library-collections", true),
+    // the fach VERLAUF (left, global): its three sections are cards of the column
+    ("history", "history-edits", true),
+    ("history", "history-imports", true),
+    ("history", "history-exports", true),
+    ("look", "look-look", true),
+    ("look", "look-presets", true),
+    ("look", "look-calibration", false),
     ("masks", "mask-exact", false),
     ("masks", "mask-light", true),
     ("masks", "mask-curve", false),
     ("masks", "mask-color", false),
     ("masks", "mask-details", false),
+    // the parts of the darkroom's fächer (`area_tray::Parts`, salt `<area>-<key>`): fixed cards, open state remembered
+    ("darkroom-left", "darkroom-sigma_analog", false),
+    ("darkroom-left", "darkroom-entwicklung", true),
+    ("darkroom-left", "darkroom-korn_lichthof", true),
+    ("darkroom-left", "darkroom-farbton", false),
+    ("darkroom-left", "darkroom-aufnahmefilter", false),
+    ("darkroom-left", "darkroom-erweitert", false),
+    ("darkroom-right", "darkroom-papier", false),
+    ("darkroom-right", "darkroom-grad_und_papierton", true),
+    ("darkroom-right", "darkroom-abzug", true),
+    ("darkroom-right", "darkroom-rand_rahmen", false),
+    ("darkroom-right", "darkroom-dodge_new", true),
+    ("darkroom-right", "darkroom-dodge_masks", true),
+    ("darkroom-right", "darkroom-own", true),
+    ("darkroom-right", "darkroom-built_in", true),
+    // the parts of the fach DRUCKEN (`area_tray::Parts`, salt `print-<key>`): fixed cards, open state remembered
+    ("print-layout", "print-paper", true),
+    ("print-layout", "print-margins", false),
+    ("print-layout", "print-grid", false),
+    ("print-layout", "print-sheet", false),
+    ("print-layout", "print-layout_more", false),
+    ("print-image", "print-size", true),
+    ("print-image", "print-stroke", false),
+    ("print-image", "print-text", false),
+    ("print-image", "print-exif", false),
+    ("print-image", "print-image_more", false),
+    ("print-output", "print-printer", true),
+    ("print-output", "print-color", false),
+    ("print-output", "print-quality", false),
+    ("print-output", "print-output_more", false),
 ];
 
 /// The start state of section `title`: in tray `tray` from [`SECTIONS`], outside the trays (`None`) from [`PLAIN`].
@@ -375,7 +408,7 @@ mod tests {
     fn the_movable_trays_are_the_registered_ones() {
         let from_list: Vec<&str> = TRAYS.iter().filter(|t| t.movable).map(|t| t.name).collect();
         // as before the register (`panel_zones::TRAYS` of 1.8.0-test.7)
-        assert_eq!(from_list, vec!["edit", "presets", "info", "print-left", "print-right", "darkroom-negative", "darkroom-print", "darkroom-dodge"]);
+        assert_eq!(from_list, vec!["edit", "info", "darkroom-negative", "darkroom-print", "darkroom-dodge"]);
         assert!(movable("edit") && !movable("sensor") && !movable("test-tray"));
     }
 
@@ -383,7 +416,7 @@ mod tests {
     fn titles_of_items() {
         assert_eq!(title_of("edit/noise"), "Rauschen");
         assert_eq!(title_of("darkroom-print/rand_rahmen"), "Rand & Rahmen");
-        assert_eq!(title_of("print-right/text"), "Text");
+        assert_eq!(title_of("darkroom-print/papier"), "Papier");
         assert_eq!(title_of("info/collections"), "Sammlungen");
         assert_eq!(title_of("edit/some_new_thing"), "some new thing");
         assert_eq!(title_of("sharpening"), "Details");

@@ -3,6 +3,7 @@
 a9854a13fddeb43f  1 Foto, A3, 15 mm Rand
 38f4878d3b1ceaa1  Randlos 10 × 15
 400056e55d2ce158  13 × 18, 5 mm Rand
+8578062f546673ff  Eigenes Format 18 × 24 auf A4
 bc1a25ae0d6500fb  2 Fotos, A4
 d1e694cefdf3b609  4 Fotos, A4
 414d326860f4828f  Kontaktbogen A4 5 × 6

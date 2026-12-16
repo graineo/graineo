@@ -15,7 +15,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let rows = db.rows()?;
     let folders = db.folder_paths()?;
     println!("library: {} rows read in {:.0} ms", rows.len(), t.elapsed().as_secs_f64() * 1000.0);
-    let k = Context { db: &db, rows: &rows, folder_paths: &folders };
+    let k = Context { db: Some(&db), rows: &rows, folder_paths: &folders };
     for q in &args[1..] {
         // twice: the first run fills the page cache, the second is what typing feels
         for round in 0..2 {

@@ -15,6 +15,7 @@ pub mod export;
 pub mod facts;
 pub mod false_color;
 mod full_card;
+pub mod blacks;
 pub mod calibration;
 pub mod gpu;
 pub mod lens_shots;

@@ -95,6 +95,7 @@ struct BestRun {
     cancel: Arc<AtomicBool>,
     progress: Arc<Mutex<(usize, usize)>>,
     done: Arc<AtomicBool>,
+    completed: Arc<Mutex<Option<usize>>>,
 }
 
 #[derive(Default)]
@@ -288,8 +289,8 @@ impl LibraryView {
         if self.best.run.is_some() {
             return;
         }
-        let run = BestRun { cancel: Arc::new(AtomicBool::new(false)), progress: Arc::new(Mutex::new((0, 0))), done: Arc::new(AtomicBool::new(false)) };
-        let (cancel, progress, done) = (run.cancel.clone(), run.progress.clone(), run.done.clone());
+        let run = BestRun { cancel: Arc::new(AtomicBool::new(false)), progress: Arc::new(Mutex::new((0, 0))), done: Arc::new(AtomicBool::new(false)), completed: Arc::new(Mutex::new(None)) };
+        let (cancel, progress, done, completed) = (run.cancel.clone(), run.progress.clone(), run.done.clone(), run.completed.clone());
         let files: Vec<i64> = self.best.scope.iter().copied().collect();
         let kind = self.best_kind();
         sysdirs::thread::spawn(move || {
@@ -297,7 +298,10 @@ impl LibraryView {
             if let Ok(db) = Db::standard() {
                 let r = library::aesthetic::job::run(&db, kind, &files, &cancel, &|p| *progress.lock().unwrap_or_else(|e| e.into_inner()) = (p.done, p.total));
                 match r {
-                    Ok(n) => engine::log(&format!("aesthetic: {n} values for the best photos view")),
+                    Ok(n) => {
+                        if !cancel.load(Ordering::Relaxed) { *completed.lock().unwrap_or_else(|e| e.into_inner()) = Some(n); }
+                        engine::log(&format!("aesthetic: {n} values for the best photos view"));
+                    }
                     Err(e) => engine::log(&format!("aesthetic: {e}")),
                 }
             }
@@ -307,7 +311,7 @@ impl LibraryView {
     }
 
     /// Per frame: a chosen folder's grid is there, a run ended, new values arrived, test steps.
-    pub(super) fn best_poll(&mut self, ctx: &egui::Context) {
+    pub(super) fn best_poll(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         self.best_test_steps();
         if self.best.pending && !self.refilter {
             self.best.pending = false;
@@ -318,6 +322,21 @@ impl LibraryView {
         self.refresh_row_ranks();
         if self.best.all_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        if let Some(r) = &self.best.run {
+            if r.done.load(Ordering::Relaxed) {
+                let completed = r.completed.lock().unwrap_or_else(|e| e.into_inner()).take();
+                self.best.run = None;
+                if let Some(n) = completed {
+                    actions.push(Action::ActivityDone { text: crate::trf!("Bewertung abgeschlossen · {a}", a = crate::dialog::count(n, crate::tr("Foto"), crate::tr("Fotos"))), target: None });
+                }
+                if self.source == Source::Best {
+                    self.best_reload_ranks();
+                    self.refilter = true;
+                }
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
         }
         if self.source != Source::Best {
             return;
@@ -332,15 +351,6 @@ impl LibraryView {
                         None => engine::log("aesthetic: the library could not be read for the best photos view"),
                     }
                 }
-            }
-        }
-        if let Some(r) = &self.best.run {
-            if r.done.load(Ordering::Relaxed) {
-                self.best.run = None;
-                self.best_reload_ranks();
-                self.refilter = true;
-            } else {
-                ctx.request_repaint_after(std::time::Duration::from_millis(250));
             }
         }
         if self.best.unavailable.is_some() && crate::prefs_aesthetic::learning() {
@@ -941,6 +951,27 @@ enum BestDrop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completed_scoring_is_reported_after_leaving_the_view() {
+        let _lock = crate::ui_test::app_lock();
+        let ctx = egui::Context::default();
+        let mut view = LibraryView::new(&ctx);
+        assert!(view.source != Source::Best);
+        view.best.run = Some(BestRun {
+            cancel: Arc::new(AtomicBool::new(false)),
+            progress: Arc::new(Mutex::new((3, 3))),
+            done: Arc::new(AtomicBool::new(true)),
+            completed: Arc::new(Mutex::new(Some(3))),
+        });
+        let mut actions = Vec::new();
+        view.best_poll(&ctx, &mut actions);
+        assert!(view.best.run.is_none());
+        assert!(matches!(actions.as_slice(), [Action::ActivityDone { text, target: None }] if text.contains('3')));
+        actions.clear();
+        view.best_poll(&ctx, &mut actions);
+        assert!(actions.is_empty());
+    }
 
     #[test]
     fn top_limits() {

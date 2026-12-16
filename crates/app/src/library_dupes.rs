@@ -218,7 +218,7 @@ impl LibraryView {
             l.made_for = Some(key);
         }
         let (load, ctx) = (self.dupes.load.clone(), ctx.clone());
-        engine::threads::spawn(engine::threads::Lane::Back, move || {
+        crate::ui_threads::spawn(engine::threads::Lane::Back, move || {
             let r = Db::read_only(&library::db_path()).map_err(|e| e.to_string()).and_then(|db| dc::plans(&db, &groups));
             let mut l = load.lock().unwrap();
             match r {
@@ -755,11 +755,11 @@ impl LibraryView {
         let (run, cancel, ctx) = (self.dupes.run.clone(), self.dupes.cancel.clone(), ctx.clone());
         let opt = dc::Options { transfer: self.dupes.transfer };
         // the user waits for it: not the lowest priority
-        engine::threads::spawn(engine::threads::Lane::Ahead, move || {
+        crate::ui_threads::spawn(engine::threads::Lane::Ahead, move || {
             let t0 = sysdirs::clock::Instant::now();
             let outcome = match Db::standard() {
                 Ok(db) => {
-                    let local = |files: &[PathBuf]| crate::system::trash::delete_all(files).map_err(|e| e.to_string());
+                    let local = |files: &[PathBuf]| library::trash_retry::delete_all_text(files);
                     let root_of = |p: &Path| library::pairs::root_of(&db, p);
                     let targets = library::trash_batch::Targets { local: &local, is_network: &library::network_trash::is_network, root_of: &root_of, day: library::card_import::today() };
                     let progress = |phase: Phase, done: usize, total: usize| {

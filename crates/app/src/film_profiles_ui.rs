@@ -195,74 +195,89 @@ pub fn frame(ctx: &egui::Context) -> bool {
 
 pub fn settings(ui: &mut egui::Ui) {
     let s = snapshot(ui.ctx());
-    lr::subheading(ui, "Looks");
-    ui.add_space(4.0);
     ui.add_enabled_ui(!s.running, |ui| {
-        let mut discover = s.options.discover;
-        if crate::lr::checkbox(ui, &mut discover, crate::tr("Adobe-Ordner automatisch durchsuchen")).changed() {
-            work(ui.ctx(), move |a| {
-                let mut o = a.options();
-                o.discover = discover;
-                outcome(a.write_options(&o))
+        crate::prefs::group(ui, crate::tr("Looks"), |ui| {
+            crate::prefs::row(ui, "Adobe-Ordner automatisch durchsuchen", None, |ui| {
+                let mut discover = s.options.discover;
+                if crate::prefs::toggle(ui, &mut discover) {
+                    work(ui.ctx(), move |a| {
+                        let mut o = a.options();
+                        o.discover = discover;
+                        outcome(a.write_options(&o))
+                    });
+                }
             });
-        }
-        ui.horizontal(|ui| {
-            if crate::lr::secondary_button(ui, None, "Ordner hinzufügen …").clicked() {
-                add_folder(ui.ctx());
-            }
-            if crate::lr::secondary_button(ui, None, "Jetzt neu suchen").clicked() {
-                work(ui.ctx(), |_| Report::default());
-            }
+            crate::prefs::separator(ui);
+            ui.horizontal_wrapped(|ui| {
+                if crate::lr::secondary_button(ui, None, "Ordner hinzufügen …").clicked() {
+                    add_folder(ui.ctx());
+                }
+                if crate::lr::secondary_button(ui, None, "Jetzt neu suchen").clicked() {
+                    work(ui.ctx(), |_| Report::default());
+                }
+                // a fixed slot: says when the sources are being read
+                if s.running {
+                    ui.label(egui::RichText::new(crate::tr("Wird gelesen …")).small().color(lr::TEXT_DIM()));
+                }
+            });
+            ui.add_space(2.0);
         });
-        ui.add_space(6.0);
         if s.loaded && s.packages.is_empty() {
-            ui.label(crate::tr("Keine Looks gefunden"));
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(crate::tr("Keine Looks gefunden")).color(lr::TEXT_DIM()));
         }
         // one row per source: path (full path as tooltip), state only when it says something, remove
-        for (path, available, automatic) in &s.folder {
-            row(ui, |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if !automatic && crate::lr::secondary_button_sized(ui, None, "Entfernen …", 0.0, 20.0).clicked() {
-                        *QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = Some(Question::Folder(path.clone()));
-                    }
-                    let state = if !available {
-                        crate::tr("nicht verfügbar")
-                    } else if *automatic {
-                        crate::tr("automatisch")
-                    } else {
-                        ""
-                    };
-                    if !state.is_empty() {
-                        ui.label(egui::RichText::new(state).small().color(lr::TEXT_DIM()));
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let r = ui.add(egui::Label::new(egui::RichText::new(path.display().to_string()).color(if *available { lr::TEXT() } else { lr::TEXT_DIM() })).truncate());
-                        lr::hover_tip(ui, &r, &path.display().to_string());
+        if !s.folder.is_empty() {
+            crate::prefs::group(ui, crate::tr("Quellen"), |ui| {
+                for (path, available, automatic) in &s.folder {
+                    row(ui, |ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if !automatic && crate::lr::secondary_button_sized(ui, None, "Entfernen …", 0.0, 20.0).clicked() {
+                                *QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = Some(Question::Folder(path.clone()));
+                            }
+                            let state = if !available {
+                                crate::tr("nicht verfügbar")
+                            } else if *automatic {
+                                crate::tr("automatisch")
+                            } else {
+                                ""
+                            };
+                            if !state.is_empty() {
+                                ui.label(egui::RichText::new(state).small().color(lr::TEXT_DIM()));
+                            }
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                let r = ui.add(egui::Label::new(egui::RichText::new(path.display().to_string()).color(if *available { lr::TEXT() } else { lr::TEXT_DIM() })).truncate());
+                                lr::hover_tip(ui, &r, &path.display().to_string());
+                            });
+                        });
                     });
-                });
+                }
             });
         }
-        // one row per package: shown, name, count, Finder
-        for package in &s.packages {
-            row(ui, |ui| {
-                let mut visible = package.visible;
-                let name = egui::RichText::new(&package.name).color(if package.available > 0 { lr::TEXT() } else { lr::TEXT_DIM() });
-                if crate::lr::checkbox(ui, &mut visible, name).changed() {
-                    let name = package.name.clone();
-                    if visible {
-                        work(ui.ctx(), move |a| outcome(a.show_package(&name, true)));
-                    } else {
-                        *QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = Some(Question::Package(name));
-                    }
+        // one row per package: shown, name, count
+        if !s.packages.is_empty() {
+            crate::prefs::group(ui, crate::tr("Pakete"), |ui| {
+                for package in &s.packages {
+                    row(ui, |ui| {
+                        let mut visible = package.visible;
+                        if crate::lr::switch_text(ui, &mut visible, &package.name).clicked() {
+                            let name = package.name.clone();
+                            if visible {
+                                work(ui.ctx(), move |a| outcome(a.show_package(&name, true)));
+                            } else {
+                                *QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = Some(Question::Package(name));
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let n = if package.available == package.count { dialog::number(package.count) } else { crate::trf!("{a} von {b}", a = package.available, b = package.count) };
+                            ui.label(egui::RichText::new(n).color(lr::TEXT_DIM()));
+                        });
+                    });
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let n = if package.available == package.count { dialog::number(package.count) } else { crate::trf!("{a} von {b}", a = package.available, b = package.count) };
-                    ui.label(egui::RichText::new(n).color(lr::TEXT_DIM()));
-                });
             });
         }
         if !s.options.hidden_profiles.is_empty() {
-            ui.collapsing(crate::tr("Ausgeblendete Profile"), |ui| {
+            crate::prefs::group(ui, crate::tr("Ausgeblendete Profile"), |ui| {
                 let mut ids: Vec<_> = s.options.hidden_profiles.iter().collect();
                 ids.sort();
                 for id in ids {
@@ -277,16 +292,13 @@ pub fn settings(ui: &mut egui::Ui) {
             });
         }
     });
-    // a fixed slot: says when the sources are being read
-    ui.add_space(6.0);
-    ui.label(egui::RichText::new(if s.running { crate::tr("Wird gelesen …") } else { "" }).small().color(lr::TEXT_DIM()));
 }
 
-/// A framed row of the look settings (same look for sources and packages).
+/// A row of the look settings (sources and packages) inside a settings group.
 fn row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().fill(lr::PANEL_DARK()).inner_margin(egui::Margin::symmetric(8, 5)).corner_radius(0.0).show(ui, |ui| {
+    ui.horizontal(|ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(add);
+        add(ui);
     });
 }
 

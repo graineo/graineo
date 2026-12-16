@@ -863,6 +863,13 @@ pub fn rebuild(target: &Path, roots_path: &Path, default_catalog: Option<PathBuf
                     Ok(c) => json!({ "copied": c.copied, "lost": c.lost }),
                     Err(e) => json!({ "error": e }),
                 };
+                // ratings, keywords, develop settings, virtual copies and collections exist only in the library
+                // (sidecars are optional): without this a rebuild would lose them
+                progress("Bearbeitungen übernehmen …");
+                report["carried"] = match rusqlite::Connection::open_with_flags(&previous, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
+                    Ok(src) => crate::rebuild_carry::carry_over(&src, &db.conn).json(),
+                    Err(x) => json!({ "errors": [format!("{}: {x}", previous.display())] }),
+                };
             }
             // the rebuilt library takes the running one's place (restore at the next start): ids it ever gave stay
             // given
@@ -1036,6 +1043,69 @@ mod tests {
         rusqlite::Connection::open(&bare).unwrap().execute_batch("CREATE TABLE t(x)").unwrap();
         assert_eq!(copy_rasters(&new, &bare).unwrap(), 0);
         drop(new);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Regression (integrity audit 1.10, H1): a rebuild without sidecars keeps ratings, keywords, develop settings
+    /// (with history), virtual copies and collections of the previous library; numbers before and after.
+    #[test]
+    fn rebuild_keeps_the_edits_of_the_previous_library() {
+        let d = tmp();
+        let previous = d.join("library.sqlite");
+        let photos = d.join("fotos");
+        std::fs::create_dir_all(&photos).unwrap();
+        for i in 0..3 {
+            std::fs::write(photos.join(format!("p{i}.jpg")), b"not really a jpeg").unwrap();
+        }
+        let before = {
+            let db = Db::open(&previous).unwrap();
+            let root = db.create_root(&format!("{}/", photos.display()), "fotos", "own", None).unwrap();
+            let folder = db.create_folder(root, "", None).unwrap();
+            let sql = |q: &str, p: &[&dyn rusqlite::ToSql]| db.conn.execute(q, p).unwrap();
+            let mut images = Vec::new();
+            for i in 0..3i64 {
+                sql("INSERT INTO file(folder, name, format) VALUES(?1, ?2, 'JPG')", &[&folder, &format!("p{i}.jpg")]);
+                let f = db.conn.last_insert_rowid();
+                sql("INSERT INTO image(file, stars, flag, label, rating_time, caption) VALUES(?1, ?2, 1, 3, 100, 'cap')", &[&f, &(i + 3)]);
+                images.push((f, db.conn.last_insert_rowid()));
+                sql("INSERT INTO develop_state(file, copy, settings, settings_time) VALUES(?1, '', ?2, 50)", &[&f, &format!("{{\"exposure\":{i}}}")]);
+                sql("INSERT INTO develop_step(file, copy, seq, time, kind, patch) VALUES(?1, '', 0, 50, 'start', '{}')", &[&f]);
+            }
+            // a virtual copy, a keyword tree, a collection
+            let (f0, i0) = images[0];
+            sql("INSERT INTO image(file, copy, stars) VALUES(?1, 'Copy 1', 2)", &[&f0]);
+            sql("INSERT INTO develop_state(file, copy, settings, settings_time) VALUES(?1, 'Copy 1', '{\"exposure\":9}', 60)", &[&f0]);
+            sql("INSERT INTO keyword(name) VALUES('Tiere')", &[]);
+            let parent = db.conn.last_insert_rowid();
+            sql("INSERT INTO keyword(name, parent) VALUES('Katze', ?1)", &[&parent]);
+            let kid = db.conn.last_insert_rowid();
+            sql("INSERT INTO image_keyword(image, keyword) VALUES(?1, ?2)", &[&i0, &kid]);
+            sql("INSERT INTO collection(name, kind) VALUES('Auswahl', 0)", &[]);
+            let c = db.conn.last_insert_rowid();
+            sql("INSERT INTO collection_image(collection, image, position) VALUES(?1, ?2, 1.0)", &[&c, &i0]);
+            write_roots(&db).unwrap();
+            let n = |q: &str| db.conn.query_row(q, [], |r| r.get::<_, i64>(0)).unwrap();
+            (n("SELECT COUNT(*) FROM develop_state"), n("SELECT COUNT(*) FROM image WHERE copy IS NOT NULL"), n("SELECT COUNT(*) FROM image_keyword"), n("SELECT COUNT(*) FROM collection_image"))
+        };
+        assert_eq!(before, (4, 1, 1, 1));
+        let target = d.join("library-rebuild.sqlite");
+        let report = rebuild(&target, &roots_file(&previous), None, &|_| {}).unwrap();
+        assert_eq!(report["carried"]["errors"], json!([]), "{report}");
+        let db = Db::open(&target).unwrap();
+        let n = |q: &str| db.conn.query_row(q, [], |r| r.get::<_, i64>(0)).unwrap();
+        let after = (n("SELECT COUNT(*) FROM develop_state"), n("SELECT COUNT(*) FROM image WHERE copy IS NOT NULL"), n("SELECT COUNT(*) FROM image_keyword"), n("SELECT COUNT(*) FROM collection_image"));
+        assert_eq!(after, before, "before/after {before:?} {after:?}");
+        assert_eq!(n("SELECT COUNT(*) FROM develop_step"), 3);
+        let (stars, flag, label, caption): (i64, i64, i64, String) = db
+            .conn
+            .query_row("SELECT i.stars, i.flag, i.label, i.caption FROM image i JOIN file d ON d.id = i.file WHERE d.name = 'p2.jpg' AND i.copy IS NULL", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap();
+        assert_eq!((stars, flag, label, caption.as_str()), (5, 1, 3, "cap"));
+        let settings: String = db.conn.query_row("SELECT s.settings FROM develop_state s JOIN file d ON d.id = s.file WHERE d.name = 'p0.jpg' AND s.copy = 'Copy 1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(settings, "{\"exposure\":9}");
+        let name: String = db.conn.query_row("SELECT k.name FROM image_keyword ik JOIN keyword k ON k.id = ik.keyword JOIN keyword p ON p.id = k.parent", [], |r| r.get(0)).unwrap();
+        assert_eq!(name, "Katze");
+        drop(db);
         std::fs::remove_dir_all(d).unwrap();
     }
 

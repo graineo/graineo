@@ -11,7 +11,7 @@
 use crate::menu::i18n::DeComma as _;
 use eframe::egui;
 
-use crate::darkroom::header;
+use crate::area_tray::{PartOptions, Parts};
 use crate::{lr, masks_ui, App};
 
 /// State of the section.
@@ -40,64 +40,68 @@ pub fn strength_text(ev: f32) -> String {
 }
 
 impl App {
-    /// "Dodge / Burn" section in the bottom panel.
-    pub(crate) fn darkroom_dodge_panel(&mut self, ui: &mut egui::Ui, index: usize) {
+    /// Tab Abwedeln of the fach ABZUG: the part Neu (kind, strength, new mask) and, with masks, the part Masken (choose,
+    /// draw, contour, remove, strength of the chosen one).
+    pub(crate) fn darkroom_dodge_panel(&mut self, ui: &mut egui::Ui, index: usize, parts: &Parts) {
         let ctx = ui.ctx().clone();
         let mut b = masks_ui::editing_state(&ctx, index);
         let count = self.entries[index].settings.local.as_ref().map_or(0, |d| d.layers.len());
         let mut new_mask = false;
-        // one row: kind and the button (the button never breaks into a line of its own; in a narrow panel it keeps
-        // only its symbol instead of running out of the panel)
-        ui.horizontal(|ui| {
-            lr::segmented_pad(ui, &mut self.darkroom.dodge.kind, &[(0, crate::tr("Pinsel")), (1, crate::tr("Verlauf"))], 9.0);
-            ui.add_space(4.0);
-            let b = lr::secondary_button_fit(ui, lr::Icon::Plus, "Neue Maske");
-            lr::hover_tip(ui, &b, "Neue Maske zum Abwedeln oder Nachbelichten anlegen");
-            if b.clicked() {
-                new_mask = true;
-            }
-        });
-        if count > 0 {
-            b.selected = b.selected.min(count - 1);
-            let mut remove = false;
-            ui.horizontal_wrapped(|ui| {
-                crate::lr::combo("dk-abw-maske").selected_text(crate::trf!("Maske {a}", a = b.selected + 1)).width(90.0).show_ui(ui, |ui| {
-                    for i in 0..count {
-                        ui.selectable_value(&mut b.selected, i, crate::trf!("Maske {a}", a = i + 1));
-                    }
-                });
-                let drawing = b.draw;
-                if ui.add(egui::Button::new(crate::tr("ZEICHNEN")).selected(drawing)).clicked() {
-                    b.draw = !drawing;
-                }
-                let k = b.contours;
-                if ui.add(egui::Button::new(crate::tr("KONTUR")).selected(k)).clicked() {
-                    b.contours = !k;
-                }
-                if crate::lr::secondary_button(ui, None, "ENTFERNEN").clicked() {
-                    remove = true;
+        parts.part(ui, "dodge_new", "Neu", PartOptions { open_at_start: true, ..Default::default() }, |ui| {
+            // one row: kind and the button (the button never breaks into a line of its own; in a narrow panel it keeps
+            // only its symbol instead of running out of the panel)
+            ui.horizontal(|ui| {
+                lr::segmented_pad(ui, &mut self.darkroom.dodge.kind, &[(0, crate::tr("Pinsel")), (1, crate::tr("Verlauf"))], 9.0);
+                ui.add_space(4.0);
+                let button = lr::secondary_button_fit(ui, lr::Icon::Plus, "Neue Maske");
+                lr::hover_tip(ui, &button, "Neue Maske zum Abwedeln oder Nachbelichten anlegen");
+                if button.clicked() {
+                    new_mask = true;
                 }
             });
-            if let Some(d) = self.entries[index].settings.local.as_mut() {
-                if remove && b.selected < d.layers.len() {
-                    d.layers.remove(b.selected);
-                    b.selected = b.selected.saturating_sub(1);
-                    b.draw = false;
-                }
-                if let Some(l) = d.layers.get_mut(b.selected) {
-                    let mut t = l.adjustments.exposure as f64;
-                    if lr::slider(ui, "Stärke", &mut t, -2.0..=2.0, 0.0, 0.05) {
-                        l.adjustments.exposure = t as f32;
-                    }
-                    ui.label(egui::RichText::new(strength_text(l.adjustments.exposure)).small().color(lr::TEXT_DIM()));
-                }
-            }
-        } else {
             let mut t = self.darkroom.dodge.strength as f64;
             if lr::slider(ui, "Stärke", &mut t, -2.0..=2.0, 0.5, 0.05) {
                 self.darkroom.dodge.strength = t as f32;
             }
             ui.label(egui::RichText::new(strength_text(self.darkroom.dodge.strength)).small().color(lr::TEXT_DIM()));
+        });
+        if count > 0 {
+            b.selected = b.selected.min(count - 1);
+            parts.part(ui, "dodge_masks", "Masken", PartOptions { open_at_start: true, ..Default::default() }, |ui| {
+                let mut remove = false;
+                ui.horizontal_wrapped(|ui| {
+                    crate::lr::combo("dk-abw-maske").selected_text(crate::trf!("Maske {a}", a = b.selected + 1)).width(90.0).show_ui(ui, |ui| {
+                        for i in 0..count {
+                            ui.selectable_value(&mut b.selected, i, crate::trf!("Maske {a}", a = i + 1));
+                        }
+                    });
+                    let drawing = b.draw;
+                    if ui.add(egui::Button::new(crate::tr("ZEICHNEN")).selected(drawing)).clicked() {
+                        b.draw = !drawing;
+                    }
+                    let k = b.contours;
+                    if ui.add(egui::Button::new(crate::tr("KONTUR")).selected(k)).clicked() {
+                        b.contours = !k;
+                    }
+                    if crate::lr::secondary_button(ui, None, "ENTFERNEN").clicked() {
+                        remove = true;
+                    }
+                });
+                if let Some(d) = self.entries[index].settings.local.as_mut() {
+                    if remove && b.selected < d.layers.len() {
+                        d.layers.remove(b.selected);
+                        b.selected = b.selected.saturating_sub(1);
+                        b.draw = false;
+                    }
+                    if let Some(l) = d.layers.get_mut(b.selected) {
+                        let mut t = l.adjustments.exposure as f64;
+                        if lr::slider(ui, "Stärke", &mut t, -2.0..=2.0, 0.0, 0.05) {
+                            l.adjustments.exposure = t as f32;
+                        }
+                        ui.label(egui::RichText::new(strength_text(l.adjustments.exposure)).small().color(lr::TEXT_DIM()));
+                    }
+                }
+            });
         }
         if new_mask {
             let (kind, ev) = (self.darkroom.dodge.kind, self.darkroom.dodge.strength);

@@ -1,7 +1,7 @@
 use graineo_color::{self as color,Space};
 use develop::{Rgb16,Settings};
 fn scratch(name:&str)->std::path::PathBuf{
- let root=std::env::var_os("GRAINEO_DATA_DIR").expect("isolated tests only");
+ let root=std::env::var_os("GRAINEO_DATA_DIR").map(std::path::PathBuf::from).or_else(sysdirs::test_program_dir).expect("isolated tests only");
  let dir=std::path::PathBuf::from(root).join(format!("color-{name}-{}",std::process::id()));std::fs::create_dir_all(&dir).unwrap();dir
 }
 #[test]

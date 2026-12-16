@@ -27,7 +27,7 @@ fn library(tag: &str) -> LibraryView {
 
 #[test]
 fn view_settings_are_no_filter() {
-    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let mut b = library("settings");
     // RAW+JPEG stacks and photos/videos are settings of the view: nothing is reported as a filter
@@ -42,7 +42,7 @@ fn view_settings_are_no_filter() {
 
 #[test]
 fn filter_hiding_everything_is_described_and_cleared() {
-    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let mut b = library("hide");
     b.stack = true;
@@ -64,7 +64,7 @@ fn filter_hiding_everything_is_described_and_cleared() {
 
 #[test]
 fn search_counts_as_filter_and_a_partial_hit_is_no_empty_state() {
-    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let mut b = library("partial");
     b.stack = true;
@@ -86,7 +86,7 @@ fn search_counts_as_filter_and_a_partial_hit_is_no_empty_state() {
 /// button's cycle filters the grid's list, labels count as filters, "Alle Filter aufheben" clears all of it.
 #[test]
 fn strip_filter_shares_the_library_state() {
-    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let mut b = library("strip");
     assert!(!b.any_filter());

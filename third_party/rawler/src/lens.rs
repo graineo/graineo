@@ -167,6 +167,11 @@ impl LensResolver {
     }
   }
 
+  /// Like [`Self::resolve`] without the warning when nothing is found (the caller tries again with more details).
+  pub fn resolve_quiet(&self) -> Option<&'static LensDescription> {
+    self.resolve_internal()
+  }
+
   /// Resolve to a final LensDescription
   ///
   /// Returns None, if resolver was unable to find a lens.

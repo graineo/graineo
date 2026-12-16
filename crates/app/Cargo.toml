@@ -28,6 +28,7 @@ x3f = { path = "../x3f" }
 develop = { path = "../develop", default-features = false }
 # Library: own database, Lightroom import, preview cache
 library = { path = "../library", default-features = false }
+foreign_catalog = { path = "../foreign_catalog" }
 # Develop non-Sigma RAWs (CR2/CR3/RAF/DNG/ARW)
 raw = { path = "../raw" }
 rawdev = { path = "../rawdev", default-features = false, features = ["library"] }

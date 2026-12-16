@@ -122,8 +122,10 @@ pub async fn start(canvas: web_sys::OffscreenCanvas, width: f32, height: f32, dp
     crate::browser::kept_data_files(kept);
     crate::browser::announce_sidecars_in_folder();
     // the film data live with the computing core (fetched by the page when first used): the catalogue is asked for the
-    // first time a film list is shown, not at start
-    develop::film::on_missing_catalog(ask_film_catalog);
+    // first time a film list is shown, not at start. The browser has no film for now (`film_available`): no catalogue
+    if develop::film::film_available() {
+        develop::film::on_missing_catalog(ask_film_catalog);
+    }
     // before the first job: every Cancel/Generation/Latest from now on lives on the shared table
     crate::web_cells::install(cells);
     let wire = Arc::new(engine::wire::Wire::new(Arc::new(PostTransport(post))));
@@ -277,6 +279,18 @@ pub fn folder_cancelled() {
     crate::file_dialog::cancel_folder();
 }
 
+/// A film file fetched on demand by the page (`{"state", "file", "size"}`, `crates/web-app/demo/io-worker.js`): the film
+/// lists say that a film is loading or offer to try again ([`crate::browser::film_fetch`]).
+#[wasm_bindgen]
+pub fn film_fetch(json: &str) {
+    crate::browser::film_fetch::report(json);
+    RUNNER.with(|r| {
+        if let Some(r) = r.borrow().as_ref() {
+            r.ctx.request_repaint();
+        }
+    });
+}
+
 /// A report of the page's storage (`{"error": …}` or `{"writable": folder}`, `crates/web-app/demo/io-worker.js`).
 #[wasm_bindgen]
 pub fn store_event(json: &str) {
@@ -318,6 +332,9 @@ struct Ev {
     dy: f32,
     #[serde(default)]
     mode: u32,
+    /// device of a wheel event decided by the page (wheel-kind.js): "wheel", "trackpad" or "" (unknown)
+    #[serde(default)]
+    src: String,
     #[serde(default)]
     key: String,
     #[serde(default)]
@@ -371,15 +388,13 @@ pub fn event(json: &str) {
             }
             "leave" => r.events.push(egui::Event::PointerGone),
             "wheel" => {
+                // the wheel carries the pointer position; the pointer may not have moved since a pointer leave (resize, focus)
+                r.events.push(egui::Event::PointerMoved(pos));
                 if e.ctrl {
                     r.events.push(egui::Event::Zoom((-e.dy / 200.0).exp()));
                 } else {
-                    let unit = match e.mode {
-                        1 => egui::MouseWheelUnit::Line,
-                        2 => egui::MouseWheelUnit::Page,
-                        _ => egui::MouseWheelUnit::Point,
-                    };
-                    r.events.push(egui::Event::MouseWheel { unit, delta: egui::vec2(-e.dx, -e.dy), modifiers: m, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown });
+                    let (unit, delta, source) = crate::web_wheel::wheel_event(e.mode, &e.src, egui::vec2(-e.dx, -e.dy));
+                    r.events.push(egui::Event::MouseWheel { unit, delta, modifiers: m, phase: egui::TouchPhase::Move, source });
                 }
             }
             "key" => {

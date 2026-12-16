@@ -132,3 +132,22 @@ fn missing_parts_do_not_wipe_earlier_values() {
     assert_eq!(count(&db, "SELECT count(*) FROM keyword WHERE lr_id IS NOT NULL"), keywords_before);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A foreign catalog is opened with the hardening switches: untrusted schema (no functions in views and triggers) and
+/// defensive mode; a view that calls a non-innocuous function fails cleanly instead of running it.
+#[test]
+fn foreign_catalog_is_opened_hardened() {
+    let d = tmp("hardened");
+    let path = d.join("c.lrcat");
+    {
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch("CREATE TABLE t(a); INSERT INTO t VALUES(1); CREATE VIEW v AS SELECT load_extension('x') AS a FROM t;").unwrap();
+    }
+    let c = lightroom::open_catalog(&path).unwrap();
+    let trusted: i64 = c.query_row("PRAGMA trusted_schema", [], |r| r.get(0)).unwrap();
+    assert_eq!(trusted, 0, "trusted_schema must be off");
+    // setting a switch returns its new value; a defensive connection reports it on
+    assert!(c.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true).unwrap());
+    assert!(c.query_row("SELECT a FROM v", [], |r| r.get::<_, i64>(0)).is_err(), "the view must not run");
+    assert_eq!(c.query_row("SELECT a FROM t", [], |r| r.get::<_, i64>(0)).unwrap(), 1, "plain reading still works");
+}

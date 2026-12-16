@@ -406,7 +406,13 @@ pub fn forget_all() {
 /// [`pools::BACKGROUND_GRACE`] and then computes it itself (the first result to finish is kept). The preprocessing
 /// works in parallel in the caller's pool; no lock is held while computing.
 pub fn prepared(path: &Path, engine: crate::spp::SppEngine) -> Result<Arc<Prepared>, String> {
-    prepared_kind(path, false, crate::quattro_hi::gpu::Exec::for_engine(engine))
+    prepared_for(path, engine, crate::RenderVariant::Standard)
+}
+
+/// [`prepared`] for a variant of the development ([`crate::RenderVariant`]; honoured for Classic photos only, every
+/// other file gets the standard preparation). Each variant is kept on its own.
+pub fn prepared_for(path: &Path, engine: crate::spp::SppEngine, variant: crate::RenderVariant) -> Result<Arc<Prepared>, String> {
+    prepared_kind(path, false, crate::quattro_hi::gpu::Exec::for_engine(engine), variant)
 }
 
 /// Quick preparation for the first picture: like [`prepared`], but without the first noise reduction stage
@@ -414,14 +420,21 @@ pub fn prepared(path: &Path, engine: crate::spp::SppEngine) -> Result<Arc<Prepar
 /// applies). Both build on one front ([`Front`]: x3fuse-core and the layers in the camera space are computed once).
 /// Where the stage does not apply, both are the same preparation.
 pub fn prepared_quick(path: &Path) -> Result<Arc<Prepared>, String> {
-    // the quick preparation has no graphics-card part (the way of computing does not matter)
-    prepared_kind(path, true, crate::quattro_hi::gpu::Exec::Processor)
+    prepared_quick_for(path, crate::RenderVariant::Standard)
 }
 
-fn prepared_kind(path: &Path, quick: bool, exec: crate::quattro_hi::gpu::Exec) -> Result<Arc<Prepared>, String> {
+/// [`prepared_quick`] for a variant of the development (see [`prepared_for`]).
+pub fn prepared_quick_for(path: &Path, variant: crate::RenderVariant) -> Result<Arc<Prepared>, String> {
+    // the quick preparation has no graphics-card part (the way of computing does not matter)
+    prepared_kind(path, true, crate::quattro_hi::gpu::Exec::Processor, variant)
+}
+
+fn prepared_kind(path: &Path, quick: bool, exec: crate::quattro_hi::gpu::Exec, variant: crate::RenderVariant) -> Result<Arc<Prepared>, String> {
     use crate::quattro_cache::Kind;
     crate::session::install_decode_purpose();
     let file = canonical(path);
+    // only the Classic chain has variants
+    let variant = if is_classic_cached(&file) { variant } else { crate::RenderVariant::Standard };
     // where the first stage does not apply (capture ISO, Classic), the quick and the full preparation are the same
     // (the quick opening and the Sigma base then share it)
     let kind = match (stage1_applies(&file), quick) {
@@ -430,8 +443,8 @@ fn prepared_kind(path: &Path, quick: bool, exec: crate::quattro_hi::gpu::Exec) -
         (true, false) => Kind::Full(exec),
     };
     loop {
-        let r = crate::quattro_cache::get(&file, kind, || {
-            let r = prepare(&file, kind).map(Arc::new);
+        let r = crate::quattro_cache::get(&file, variant, kind, || {
+            let r = prepare(&file, kind, variant).map(Arc::new);
             if let (false, Ok(p)) = (kind == Kind::Quick, &r) {
                 remember_highlights(&file, p);
             }
@@ -495,7 +508,7 @@ fn high_path(capture_iso: f64) -> bool {
     (STAGE1_MAX_ISO..top).contains(&capture_iso) && crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_HIGHPATH").map_or(true, |v| v != "0")
 }
 
-fn prepare(path: &Path, kind: crate::quattro_cache::Kind) -> Result<Prepared, String> {
+fn prepare(path: &Path, kind: crate::quattro_cache::Kind, variant: crate::RenderVariant) -> Result<Prepared, String> {
     use crate::quattro_cache::Kind;
     let quick = kind == Kind::Quick;
     let exec = match kind {
@@ -969,7 +982,7 @@ fn prepare(path: &Path, kind: crate::quattro_cache::Kind) -> Result<Prepared, St
         }
         let f = classic_highlights(&file, &camf, &mut planes, w, h, &cal);
         cal.rescale_layers(f);
-        classic = classic_chain(&file, &camf, &props, &mut cal, w, h);
+        classic = classic_chain(&file, &camf, &props, &mut cal, w, h, variant);
     } else if !x3i {
         // a merged bracket has its own treatment of clipped highlights (`crate::sfd`); its range is not one exposure's
         if grid_merge.is_none() {
@@ -2093,7 +2106,7 @@ fn narrow_peak(h: &[u32], first: usize, last: usize, min_count: u32) -> Option<f
 /// converted to the normalisation of [`crate::linearize`] through the inverse of the shot mode's
 /// conversion matrix ([`crate::classic_new::conversion`]), so that the output step gets back exactly the
 /// chain's codes. `None` (and the previous way) where the chain is not available.
-fn classic_chain(file: &X3fFile, camf: &x3f::Camf, props: &PropList, cal: &mut Calibration, w: usize, h: usize) -> Option<Arc<Linear>> {
+fn classic_chain(file: &X3fFile, camf: &x3f::Camf, props: &PropList, cal: &mut Calibration, w: usize, h: usize, variant: crate::RenderVariant) -> Option<Arc<Linear>> {
     // output stages that only work with the chain's result are dropped when it is not available
     let drop_chain_only = |cal: &mut Calibration| {
         for m in &mut cal.modes {
@@ -2109,7 +2122,7 @@ fn classic_chain(file: &X3fFile, camf: &x3f::Camf, props: &PropList, cal: &mut C
     let t = sysdirs::clock::Instant::now();
     let mode = cal.camera_mode.clone();
     // the chain also hands out the high-pass of its detail step (sharpness slider)
-    let run = || crate::classic_new::run(file, camf, props, &cal.wb_name, &mode, file.header_rotation().unwrap_or(0) as u32);
+    let run = || crate::classic_new::run_variant(file, camf, props, &cal.wb_name, &mode, file.header_rotation().unwrap_or(0) as u32, variant);
     let (result, high_pass) = crate::classic_new::detail::with_high_pass(run);
     let codes = match result {
         Ok(c) => c,
@@ -3272,7 +3285,7 @@ mod reduced_resolution_tests {
             if !path.is_file() {
                 continue;
             }
-            let p = prepare(&path, crate::quattro_cache::Kind::Only).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let p = prepare(&path, crate::quattro_cache::Kind::Only, crate::RenderVariant::Standard).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!([p.raw.columns, p.raw.rows], size, "{name}");
             let c = p.classic.as_ref().expect("Classic chain");
             assert_eq!([c.width, c.height], size, "{name}");

@@ -134,6 +134,11 @@ impl NewKind {
         }
     }
 
+    /// Is this kind computed by image analysis (a model or the system's analysis), not drawn or picked by value?
+    fn analysis(self) -> bool {
+        matches!(self, NewKind::Subject | NewKind::Background | NewKind::People | NewKind::Part(_) | NewKind::SkinSmooth) || self.request().is_some()
+    }
+
     /// Downloadable modules this kind needs for the photo at `path` that are not loaded yet (a click on the tile asks
     /// to load them, `crate::module_ask`).
     pub fn missing(self, path: &Path) -> Vec<&'static library::module::Definition> {
@@ -142,6 +147,12 @@ impl NewKind {
 
     /// Can the kind be created now? `Err`: why not (tooltip of the locked tile).
     pub fn possible(self, path: &Path) -> Result<(), &'static str> {
+        // the browser version has no analysis modules: every kind computed from the photo is locked with the reason
+        if self.analysis() {
+            if let Some(why) = crate::web_limits::reason_key(crate::web_limits::Feature::AnalysisMasks) {
+                return Err(why);
+            }
+        }
         match self {
             NewKind::Subject | NewKind::Background | NewKind::People => {
                 let k = if self == NewKind::People { segment::Kind::Person } else { segment::Kind::Subject };

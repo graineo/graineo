@@ -92,7 +92,7 @@ impl LibraryView {
                 journal::dismiss(&u);
                 *STATE.lock().unwrap_or_else(|e| e.into_inner()) = State::Done;
                 self.import_open_with(ctx, opt.source.clone(), Some(rest.into_iter().collect()));
-                if let Some(imp) = &mut self.import {
+                if let Some(imp) = self.import.window_mut() {
                     imp.mode = opt.mode;
                     imp.mode_automatic = false;
                     imp.target = opt.target.clone().or(imp.target.take());

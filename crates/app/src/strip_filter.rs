@@ -235,10 +235,13 @@ fn field(ctx: &egui::Context, lib: &mut LibraryView, anchor: egui::Rect) -> Opti
                 if b.clicked() && any {
                     lib.clear_filters();
                 }
-                let m = lr::secondary_button_sized(ui, None, "Mehr in der Bibliothek", 0.0, H);
-                lr::hover_tip(ui, &m, crate::tr("Alle Filter in der Bibliothek zeigen"));
-                if m.clicked() {
-                    action = Some(Action::MoreInLibrary);
+                // the browser version has no library to switch to: left out there
+                if crate::web_limits::available(crate::web_limits::Feature::Library) {
+                    let m = lr::secondary_button_sized(ui, None, "Mehr in der Bibliothek", 0.0, H);
+                    lr::hover_tip(ui, &m, crate::tr("Alle Filter in der Bibliothek zeigen"));
+                    if m.clicked() {
+                        action = Some(Action::MoreInLibrary);
+                    }
                 }
             });
         });

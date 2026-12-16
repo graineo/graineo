@@ -371,6 +371,16 @@ impl Params {
     /// exposure) and whites/blacks (`x`: log2 luminance of the pixel relative to middle gray).
     #[inline]
     fn equalizer(&self, x: f32, m: f32) -> f32 {
+        let mut ev = self.equalizer_without_blacks(x, m);
+        if self.blacks != 0.0 {
+            ev += blacks_ev(self.blacks, x);
+        }
+        ev
+    }
+
+    /// [`Self::equalizer`] without the blacks slider (which [`crate::blacks::scale`] applies noise-robustly).
+    #[inline]
+    fn equalizer_without_blacks(&self, x: f32, m: f32) -> f32 {
         let mut ev = 0.0;
         if self.shadows != 0.0 || self.highlights != 0.0 {
             // surroundings relative to middle gray (exposure included)
@@ -379,9 +389,6 @@ impl Params {
         }
         if self.whites != 0.0 {
             ev += 1.1 * self.whites * smoothstep(0.3, 2.8, x);
-        }
-        if self.blacks != 0.0 {
-            ev += blacks_ev(self.blacks, x);
         }
         ev
     }
@@ -404,13 +411,7 @@ impl Params {
         }
         let y = (self.lum[0] * v[0] + self.lum[1] * v[1] + self.lum[2] * v[2]).max(1e-9);
         let x = (y / raw::tone::MID_GRAY).log2();
-        let k = self.equalizer(x, m);
-        let mut v = if k == 0.0 {
-            v
-        } else {
-            let g = k.exp2();
-            [v[0] * g, v[1] * g, v[2] * g]
-        };
+        let mut v = crate::blacks::scale(v, self.lum, self.equalizer_without_blacks(x, m), self.blacks);
         // Whites down: also bring lights over white back under it (one gain, hue kept)
         if self.roll_reach > 0.0 {
             v = raw::tone::whites_roll(v, self.roll_reach, self.roll_white);

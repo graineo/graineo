@@ -43,7 +43,11 @@ fn own_xmp() -> String {
         ..Default::default()
     };
     let lr = Lightroom { develop: Some(DEVELOP_TEXT.into()), orientation: Some("AB".into()), edited: true, file: Some("IMG_1.CR2".into()) };
-    xmp::compose(Some(FOREIGN_XMP), &v, Some(r#"{"exposure":0.5,"wb":[1.0,1.0,1.0]}"#), &lr).expect("compose")
+    // our fields written into a foreign packet in full (as with "Fremde Begleitdateien anpassen" on; `compose` keeps a
+    // foreign packet's fields by default)
+    let t = xmp::insert_into(FOREIGN_XMP, &v).expect("insert");
+    let t = xmp::develop_into(&t, Some(r#"{"exposure":0.5,"wb":[1.0,1.0,1.0]}"#)).expect("develop");
+    xmp::lightroom_into(&t, &lr, None).expect("lightroom")
 }
 
 /// Everything that is done with the text of a sidecar found next to a photo (reading and merging our fields in).
@@ -60,6 +64,8 @@ fn exercise_xmp(d: &[u8]) {
     let _ = crate::sidecar::read_copies(Some(&t));
     let v = read.unwrap_or_default();
     let _ = xmp::insert_into(&t, &v);
+    let _ = xmp::insert_own_only(&t, &v);
+    let _ = crate::foreign_sidecar::owner(&t);
     let _ = xmp::develop_into(&t, Some("{\"a\":1}"));
     let _ = xmp::develop_into(&t, None);
     let lr = xmp::lightroom_from_text(&t);

@@ -1035,6 +1035,9 @@ fn develop_cmd(file: &str, out: &str, flags: &[String]) -> Result<()> {
             Some(("--shadow", v)) => s.shadow = num(v)?,
             Some(("--highlight", v)) => s.highlight = num(v)?,
             Some(("--mode", v)) => s.color_mode = Some(v.to_string()),
+            // the look "Foveon 2003" (variant of the development) and its intensity 0 … 100
+            Some(("--variant", v)) => s.variant = match v { "standard" => develop::RenderVariant::Standard, "foveon2003" => develop::RenderVariant::Foveon2003, _ => bail!("--variant=standard|foveon2003") },
+            Some(("--amount", v)) => s.profile_amount = (num(v)? / 100.0) as f32,
             Some(("--fill", v)) => s.fill_light = num(v)? as f32,
             Some(("--hl-colour", v)) => s.highlight_colour = num(v)? as f32 / 100.0,
             Some(("--hl-structure", v)) => s.highlight_structure = num(v)? as f32 / 100.0,

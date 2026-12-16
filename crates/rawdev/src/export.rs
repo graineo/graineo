@@ -448,7 +448,7 @@ fn export_camera_dng(doc: &RawDoc, s: &Settings, path: &Path, opts: &develop::ex
         ..Default::default()
     };
     shot.lens_model = i.exif.lens.clone();
-    let options = develop::dng::DngOptions { float: opts.dng_float, embed_original: None };
+    let options = develop::dng::DngOptions { float: opts.dng_float, embed_original: None, identifying: false };
     let meta = develop::dng::DngMeta { shot: &shot, xmp: None, preview: None, options: &options };
     develop::dng::write_camera_dng(&data, w, h, &color, format!("{} {}", i.maker.trim(), i.model.trim()).trim().to_string(), meta, path).map_err(|e| e.to_string())
 }
@@ -507,7 +507,7 @@ mod scene_tests {
         assert!(peak > 3.0);
         let color = develop::dng::CameraColor { matrices: vec![([0.9, 0.1, 0.0, 0.1, 0.8, 0.1, 0.0, 0.2, 0.7], 21)], neutral: [0.5, 1.0, 0.7], baseline_exposure: 0.0 };
         let shot = develop::dng::ShotInfo { model: "Test Cam".into(), maker: Some("TestMaker".into()), orientation: Some(6), ..Default::default() };
-        let options = develop::dng::DngOptions { float: true, embed_original: None };
+        let options = develop::dng::DngOptions { float: true, embed_original: None, identifying: false };
         let meta = develop::dng::DngMeta { shot: &shot, xmp: None, preview: None, options: &options };
         let dir = sysdirs::temp_dir().join(format!("scene-dng-{}", sysdirs::process::id()));
         sysdirs::vfs::create_dir_all(&dir).unwrap();

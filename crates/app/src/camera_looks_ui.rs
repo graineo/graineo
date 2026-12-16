@@ -1282,9 +1282,7 @@ fn result_ui(ui: &mut egui::Ui, w: &mut Window) {
             }
         });
     }
-    if r.renewing && o.refused.is_none() {
-        ui.label(egui::RichText::new(crate::tr("Gemessen an denselben Kontrollfotos wie der bisherige Look.")).small().color(lr::TEXT_DIM()));
-    }
+
     for wn in &r.learned.warnings {
         dialog::warning(ui, &warning_text(wn));
     }
@@ -1595,7 +1593,6 @@ fn compare_ui(ui: &mut egui::Ui, w: &mut Window) {
     // nothing of the comparison (toolbar, image) ever reaches into the side panels
     ui.set_clip_rect(ui.max_rect());
     let Some(key) = w.selected.clone().filter(|k| w.row(k).is_some()) else {
-        dialog::hint(ui, crate::tr("Hier erscheint der Vergleich eines Fotos: neutral, aktuell, neu gelernt und Kamera-JPEG."));
         return;
     };
     let strip = w.strip(&key);
@@ -1791,7 +1788,7 @@ fn images_ui(ui: &mut egui::Ui, w: &mut Window, key: &str, area: Rect) {
                 painter.image(t.id(), r, uv, Color32::WHITE);
             }
             None => {
-                painter.text(pr.center(), egui::Align2::CENTER_CENTER, crate::tr("Noch kein neuer Look: erst lernen"), egui::FontId::proportional(12.0), lr::TEXT_DIM());
+                painter.text(pr.center(), egui::Align2::CENTER_CENTER, crate::tr("Kein neuer Look"), egui::FontId::proportional(12.0), lr::TEXT_DIM());
             }
         }
     };

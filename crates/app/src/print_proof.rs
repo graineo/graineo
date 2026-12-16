@@ -430,14 +430,8 @@ impl App {
             if r.clicked() {
                 super::panels::reveal_color(now);
             }
-            // the hint only where it fits whole (a narrow window, a large UI size): the switch's tooltip says the same
-            let hint_text = egui::RichText::new(crate::tr("Druckerprofil wählen")).color(lr::TEXT_DIM()).small();
-            let hint_w = egui::WidgetText::from(hint_text.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small).size().x;
-            if ui.available_width() >= hint_w + 6.0 {
-                ui.add_space(6.0);
-                let hint = ui.label(hint_text);
-                lr::hover_tip(ui, &hint, "Softproof braucht ein Druckerprofil: Klick zeigt die Wahl unter Ausgabe → Drucker");
-            }
+            // no hint text beside the switch: it appeared only when the bar was wide enough (and the printer list was
+            // loaded); the tooltip of the switch says where the profile is chosen
         }
         if sp.on && available {
             ui.add_space(10.0);

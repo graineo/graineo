@@ -24,6 +24,9 @@ pub struct DngOptions {
     pub float: bool,
     /// Embed the original raw file (OriginalRawFileData)
     pub embed_original: Option<std::path::PathBuf>,
+    /// Write identifying data: the camera's serial number (CameraSerialNumber, BodySerialNumber) and the original
+    /// file name. Off by default; the export turns it on only for the metadata level "All".
+    pub identifying: bool,
 }
 
 /// Shot data for IFD0 and the EXIF IFD.
@@ -92,11 +95,11 @@ impl ShotInfo {
         }
     }
 
-    fn ifd0_tags(&self, tags: &mut Vec<(u16, tiffw::Value)>) {
+    fn ifd0_tags(&self, tags: &mut Vec<(u16, tiffw::Value)>, with_serial: bool) {
         if let Some(d) = &self.date {
             tags.push((306, Ascii(d.clone())));
         }
-        if let Some(s) = &self.serial {
+        if let Some(s) = self.serial.as_ref().filter(|_| with_serial) {
             tags.push((50735, Ascii(s.clone()))); // CameraSerialNumber
         }
         if let Some([f0, f1, a0, a1]) = self.lens_range {
@@ -104,7 +107,7 @@ impl ShotInfo {
         }
     }
 
-    fn exif_ifd(&self) -> Ifd {
+    fn exif_ifd(&self, with_serial: bool) -> Ifd {
         let mut t = vec![(36864, Undefined(b"0230".to_vec()))]; // ExifVersion
         if let Some(v) = self.exposure_time.filter(|v| *v > 0.0) {
             t.push((33434, Rational(vec![exposure_rational(v)])));
@@ -137,7 +140,7 @@ impl ShotInfo {
         if let Some(l) = &self.lens_model {
             t.push((42036, Ascii(l.clone()))); // LensModel
         }
-        if let Some(s) = &self.serial {
+        if let Some(s) = self.serial.as_ref().filter(|_| with_serial) {
             t.push((42033, Ascii(s.clone()))); // BodySerialNumber
         }
         Ifd { tags: t, ..Default::default() }
@@ -368,14 +371,16 @@ fn base_tags(width: usize, height: usize, spp: usize, unique: String, meta: &Dng
         (50707, Byte(if float { vec![1, 4, 0, 0] } else { vec![1, 1, 0, 0] })), // DNGBackwardVersion
         (50708, Ascii(unique)),                                           // UniqueCameraModel
     ];
-    meta.shot.ifd0_tags(&mut tags);
+    meta.shot.ifd0_tags(&mut tags, meta.options.identifying);
     if let Some(x) = meta.xmp {
         tags.push((700, Byte(x.as_bytes().to_vec()))); // XMLPacket (Lightroom settings)
     }
     if let Some(p) = &meta.options.embed_original {
         let file = sysdirs::vfs::read(p)?;
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        tags.push((50827, Ascii(name))); // OriginalRawFileName
+        if meta.options.identifying {
+            tags.push((50827, Ascii(name))); // OriginalRawFileName
+        }
         tags.push((50828, Undefined(original_raw_data(&file)))); // OriginalRawFileData
     }
     Ok(tags)
@@ -383,7 +388,7 @@ fn base_tags(width: usize, height: usize, spp: usize, unique: String, meta: &Dng
 
 fn finish(mut tags: Vec<(u16, tiffw::Value)>, enc: Encoded, meta: DngMeta, path: &Path) -> std::io::Result<()> {
     tags.extend(enc.tags);
-    let ifd = Ifd { tags, strips: enc.strips, sub_ifds: meta.preview.into_iter().collect(), exif: Some(Box::new(meta.shot.exif_ifd())) };
+    let ifd = Ifd { tags, strips: enc.strips, sub_ifds: meta.preview.into_iter().collect(), exif: Some(Box::new(meta.shot.exif_ifd(meta.options.identifying))) };
     // write next to the target and rename only when complete
     tiffw::write_ifd(std::io::BufWriter::new(sysdirs::vfs::File::create(path)?), ifd)
 }
@@ -446,6 +451,30 @@ mod tests {
         assert_eq!(px[4], 65535);
         let decode = |v: u16| (v as f64 - black as f64) / (65535.0 - black as f64) * 2.0;
         assert!((decode(px[2]) - 0.5).abs() < 1e-4 && (decode(px[3]) - 1.0).abs() < 1e-4);
+    }
+
+    /// Serial number and original file name only with `identifying` (metadata level "All"), never otherwise.
+    #[test]
+    fn serial_and_original_name_only_when_identifying() {
+        let shot = ShotInfo { model: "Cam".into(), serial: Some("SN-12345".into()), ..Default::default() };
+        let has = |tags: &[(u16, tiffw::Value)], id: u16| tags.iter().any(|t| t.0 == id);
+        for identifying in [false, true] {
+            let mut ifd0 = Vec::new();
+            shot.ifd0_tags(&mut ifd0, identifying);
+            assert_eq!(has(&ifd0, 50735), identifying, "CameraSerialNumber, identifying={identifying}");
+            assert_eq!(has(&shot.exif_ifd(identifying).tags, 42033), identifying, "BodySerialNumber, identifying={identifying}");
+            let dir = sysdirs::temp_dir().join(format!("dng-serial-{}-{identifying}", sysdirs::process::id()));
+            sysdirs::vfs::create_dir_all(&dir).unwrap();
+            let orig = dir.join("ORIGINAL_0001.X3F");
+            std::fs::write(&orig, [1u8, 2, 3, 4]).unwrap();
+            let options = DngOptions { float: false, embed_original: Some(orig), identifying };
+            let meta = DngMeta { shot: &shot, xmp: None, preview: None, options: &options };
+            let tags = base_tags(4, 4, 3, "Cam".into(), &meta, false).unwrap();
+            assert_eq!(has(&tags, 50735), identifying);
+            assert_eq!(has(&tags, 50827), identifying, "OriginalRawFileName, identifying={identifying}");
+            assert!(has(&tags, 50828), "the embedded original stays an explicit option");
+            sysdirs::vfs::remove_dir_all(&dir).ok();
+        }
     }
 
     #[test]

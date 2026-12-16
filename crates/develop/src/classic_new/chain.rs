@@ -19,7 +19,8 @@ use std::path::Path;
 use x3f::{Camf, PropList, X3fFile};
 
 use super::calibration::{self, ChromaKind, Data, Input, Calibration};
-use super::{chain_gpu, color, dcraw, detail, edge, region};
+use super::{chain_gpu, color, dcraw, detail, edge, region, variant};
+use crate::RenderVariant;
 use super::meta::{Codes, Meta};
 
 /// Writes an intermediate result (`GRAINEO_CLASSIC_DUMP`, little-endian `f32`, one file per step;
@@ -69,12 +70,17 @@ pub(crate) fn raw_values(file: &X3fFile) -> Result<(Vec<i32>, usize, usize), Str
 /// Runs the chain on the raw values of `file` for white balance `wb` and colour mode `mode`;
 /// `rotation` is the image's rotation in degrees (only the detail filter's axis order depends on it).
 pub fn run(file: &X3fFile, camf: &Camf, props: &PropList, wb: &str, mode: &str, rotation: u32) -> Result<Codes, String> {
+    run_variant(file, camf, props, wb, mode, rotation, RenderVariant::Standard)
+}
+
+/// [`run`] for a variant of the development ([`RenderVariant`]).
+pub fn run_variant(file: &X3fFile, camf: &Camf, props: &PropList, wb: &str, mode: &str, rotation: u32, variant: RenderVariant) -> Result<Codes, String> {
     let m = Meta { camf, props, adobe: file.exif().and_then(|e| e.color_space) == Some(0xFFFF) };
-    flow(file, &m, wb, mode, rotation)
+    flow(file, &m, wb, mode, rotation, variant)
 }
 
 /// The chain on one file.
-fn flow(file: &X3fFile, m: &Meta, wb: &str, mode: &str, rotation: u32) -> Result<Codes, String> {
+fn flow(file: &X3fFile, m: &Meta, wb: &str, mode: &str, rotation: u32, variant: RenderVariant) -> Result<Codes, String> {
     let dumpdir = std::env::var_os("GRAINEO_CLASSIC_DUMP").map(std::path::PathBuf::from);
     let dir = dumpdir.as_deref();
     let d = Data { camf: m.camf };
@@ -85,7 +91,7 @@ fn flow(file: &X3fFile, m: &Meta, wb: &str, mode: &str, rotation: u32) -> Result
     let e = |gray| Input { camf: m.camf, props: m.props, wb, adobe: m.adobe, auto_neutral: None, gray_mean: gray };
     let k0 = calibration::calc(&e(None))?;
     // sensor correction (also keeps the grey mean for incandescent light at high ISO)
-    super::correction_new(&mut img, w, h, m, wb)?;
+    let neutral_swapped = super::correction_new(&mut img, w, h, m, wb, variant)?;
     clock.step("sensor correction");
     dump(dir, "calibration.layers", &img);
     super::repair(&mut img, w, h, m);
@@ -123,17 +129,18 @@ fn flow(file: &X3fFile, m: &Meta, wb: &str, mode: &str, rotation: u32) -> Result
         dump(dir, "reconstruction.codes", &c);
         c
     } else {
-        low(img, w, h, &d, &k1, mode, dir, &mut clock)?
+        low(img, w, h, &d, &k1, mode, dir, &mut clock, variant)?
     };
     clock.step(if high { "reconstruction (range-based)" } else { "reconstruction (below ISO 400)" });
-    let r = end(codes, w, h, m, &d, rotation, dir);
+    let r = end(codes, w, h, m, &d, rotation, dir, variant).map(|c| Codes { neutral_swapped, ..c });
     clock.step("detail");
     r
 }
 
 /// Below ISO 400: chroma smoothing, colour, log-ratio reconstruction, large recursive chroma
 /// smoothing.
-fn low(mut img: Vec<i32>, w: usize, h: usize, d: &Data, k: &Calibration, mode: &str, dir: Option<&Path>, clock: &mut Clock) -> Result<Vec<i32>, String> {
+#[allow(clippy::too_many_arguments)]
+fn low(mut img: Vec<i32>, w: usize, h: usize, d: &Data, k: &Calibration, mode: &str, dir: Option<&Path>, clock: &mut Clock, variant: RenderVariant) -> Result<Vec<i32>, String> {
     for (file_kind, name) in [(ChromaKind::Small, "chroma.small-layers"), (ChromaKind::Large, "chroma.layers")] {
         if let Some(p) = k.chroma(d.camf, file_kind) {
             // the curve and the two smoothings after dcraw
@@ -157,8 +164,13 @@ fn low(mut img: Vec<i32>, w: usize, h: usize, d: &Data, k: &Calibration, mode: &
     let mut codes = f.codes;
     if p.edge {
         let kp = edge::parameter(d, k, f.green_sum);
-        edge::run(&mut codes, &f.layers, w, h, &kp);
-        clock.step("edge reconstruction");
+        if variant::edge_guided_colour(variant) {
+            edge::run(&mut codes, &f.layers, w, h, &kp);
+            clock.step("edge reconstruction");
+        } else {
+            edge::gain_only(&mut codes, &kp);
+            clock.step("matrix gain");
+        }
         dump(dir, "reconstruction.codes", &codes);
     }
     drop(f.layers);
@@ -183,7 +195,8 @@ fn low(mut img: Vec<i32>, w: usize, h: usize, d: &Data, k: &Calibration, mode: &
 
 /// Active area (keep area of the stored image minus the active area's corner) and the detail
 /// signal to the linear codes.
-fn end(codes: Vec<i32>, w: usize, h: usize, m: &Meta, d: &Data, rotation: u32, dir: Option<&Path>) -> Result<Codes, String> {
+#[allow(clippy::too_many_arguments)]
+fn end(codes: Vec<i32>, w: usize, h: usize, m: &Meta, d: &Data, rotation: u32, dir: Option<&Path>, variant: RenderVariant) -> Result<Codes, String> {
     let keep = d.values("KeepImageArea").filter(|v| v.len() >= 4).map_or([0.0; 4], |v| [v[0], v[1], v[2], v[3]]);
     let act = d.values("ActiveImageArea").filter(|v| v.len() >= 4).ok_or("ActiveImageArea missing")?;
     let crop = [(act[0] - keep[0]) as usize, (act[1] - keep[1]) as usize, (act[2] - keep[0] + 1.0) as usize, (act[3] - keep[1] + 1.0) as usize];
@@ -192,7 +205,7 @@ fn end(codes: Vec<i32>, w: usize, h: usize, m: &Meta, d: &Data, rotation: u32, d
     }
     let cross = matches!(rotation % 360, 90 | 270);
     let skip = d.integer("SkipStepFlags");
-    let lin = detail::run(&codes, w, h, crop, detail::green_parameter(d, m.capture_iso(), skip), cross);
+    let lin = detail::run(&codes, w, h, crop, detail::green_parameter(d, m.capture_iso(), skip, variant), cross, variant);
     dump(dir, "linear.codes", &lin);
-    Ok(Codes { width: w, height: h, crop, data: lin })
+    Ok(Codes { width: w, height: h, crop, data: lin, neutral_swapped: false })
 }

@@ -141,7 +141,7 @@ impl Side {
 pub enum View {
     Library,
     Develop,
-    /// the module Print: both home zones are trays (`print-left`, `print-right`)
+    /// the module Print: both home zones are trays
     Print,
     /// the darkroom: the film list is the left home zone, the tray of the active darkroom tool the right one
     /// (`darkroom-…`, darkroom_panel.rs)
@@ -854,7 +854,7 @@ mod tests {
     #[test]
     fn weights_and_resets() {
         let mut s = SectionsState::default();
-        s.apply(Command::MoveToZone { view: View::Print, item: "print-right/text".into(), target: Target::NewZone(Side::Left) });
+        s.apply(Command::MoveToZone { view: View::Print, item: "darkroom-print/rand_rahmen".into(), target: Target::NewZone(Side::Left) });
         assert!(s.apply(Command::SetZoneWeights { view: View::Print, side: Side::Left, weights: vec![1.0, 4.0] }));
         assert_eq!(s.arrangement(View::Print).left.weights(), vec![1.0, 4.0]);
         assert!(!s.apply(Command::SetZoneWeights { view: View::Print, side: Side::Left, weights: vec![f32::NAN, -1.0] }), "broken weights are ignored");
@@ -890,7 +890,7 @@ mod tests {
         }
     }
 
-    const TRAYS: [&str; 6] = ["edit", "presets", "info", "print-right", "darkroom-print", "sensor"];
+    const TRAYS: [&str; 5] = ["edit", "info", "darkroom-dodge", "darkroom-print", "sensor"];
 
     /// A random subsequence of the register order of `tray` (what a photo shows), sometimes with a key not registered.
     fn random_present(r: &mut Rng, tray: &str) -> Vec<String> {

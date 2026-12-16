@@ -21,6 +21,7 @@ use rayon::prelude::*;
 use std::sync::OnceLock;
 
 use super::calibration::Data;
+use crate::RenderVariant;
 
 /// Cube-root table, index = code as 16-bit value, value = root code (signed 16 bit).
 pub fn root() -> &'static [i16] {
@@ -69,28 +70,90 @@ pub fn exponent() -> &'static [i16] {
     })
 }
 
-/// Parameters of the middle-layer correction.
+/// Middle-layer correction of the detail step, in the cube-root domain.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GreenCorrection {
-    /// Weight times 16384 (0 = off).
-    pub strength: i32,
-    /// Upper limit of the smooth weight function (the table is scaled with half of it).
-    pub upper_limit: i32,
+pub enum GreenCorrection {
+    /// Standard: a smooth, tanh-shaped weight of both differences (middle over the first and the third layer),
+    /// scaled by a camera value.
+    Tanh {
+        /// weight times 16384 (0 = off)
+        strength: i32,
+        /// upper limit of the smooth weight function (the table is scaled with half of it)
+        upper_limit: i32,
+    },
+    /// "Foveon 2003": quadratic in the difference middle minus first layer, for every pixel (also where the
+    /// middle layer is below the first one, there with the lower limit).
+    Quadratic {
+        /// weight times 16384
+        weight: i32,
+        /// limits of the clamped difference
+        low: i32,
+        high: i32,
+    },
 }
 
 /// Reads the correction from the camera data (defaults when all three values are missing or zero).
-pub fn green_parameter(d: &Data, iso: f64, skip: u32) -> GreenCorrection {
+pub fn green_parameter(d: &Data, iso: f64, skip: u32, variant: RenderVariant) -> GreenCorrection {
     let mut weight = f64::from(d.number("GreenWeight"));
     let mut high = d.number("GreenHighLimit") as i32;
-    let low = d.number("GreenLowLimit") as i32;
+    let mut low = d.number("GreenLowLimit") as i32;
     if high == 0 && low == 0 && weight == 0.0 {
         weight = 0.001;
         high = 200;
+        low = -120;
     }
-    if skip & 2 != 0 || iso >= 3200.0 {
-        weight = 0.0;
+    match variant {
+        RenderVariant::Foveon2003 => GreenCorrection::Quadratic { weight: (weight * 16384.0) as i32, low, high },
+        RenderVariant::Standard => {
+            if skip & 2 != 0 || iso >= 3200.0 {
+                weight = 0.0;
+            }
+            GreenCorrection::Tanh { strength: (weight * 16384.0) as i32, upper_limit: high }
+        }
     }
-    GreenCorrection { strength: (weight * 16384.0) as i32, upper_limit: high }
+}
+
+/// The correction of one pixel's middle layer: the root codes of the three layers in, the amount to add out.
+struct GreenTable {
+    kind: GreenCorrection,
+    tanh: Vec<f32>,
+    tmax: f32,
+}
+
+impl GreenTable {
+    fn new(kind: GreenCorrection) -> Self {
+        let tanh = match kind {
+            GreenCorrection::Tanh { upper_limit, .. } => tanh_table(upper_limit),
+            GreenCorrection::Quadratic { .. } => Vec::new(),
+        };
+        let tmax = tanh.last().copied().unwrap_or(0.0);
+        Self { kind, tanh, tmax }
+    }
+
+    #[inline]
+    fn tt(&self, d: i32) -> f32 {
+        if d < 0 {
+            0.0
+        } else if d < 1000 {
+            self.tanh[d as usize]
+        } else {
+            self.tmax
+        }
+    }
+
+    #[inline]
+    fn amount(&self, rr: i32, gg: i32, bb: i32) -> i32 {
+        match self.kind {
+            GreenCorrection::Tanh { strength, .. } => {
+                let f = (self.tt(gg - rr) * self.tt(gg - bb)) as i32;
+                ((f.wrapping_mul(strength)) as u32 >> 14) as i32
+            }
+            GreenCorrection::Quadratic { weight, low, high } => {
+                let d = gg - rr;
+                (d.clamp(low, high).wrapping_mul(d).wrapping_mul(weight)) >> 14
+            }
+        }
+    }
 }
 
 fn tanh_table(high: i32) -> Vec<f32> {
@@ -98,12 +161,16 @@ fn tanh_table(high: i32) -> Vec<f32> {
     (0..1000).map(|i| (((f64::from(i) / 40.0 + -4.0).tanh() + 1.0) * half) as f32).collect()
 }
 
-/// Low-pass weights of the 5-tap filter for a scale factor (outer, inner, centre), sum 4096.
-fn weights(scale: f64) -> (i32, i32, i32) {
+/// Low-pass weights of the 5-tap filter for a scale factor (outer, inner, centre), sum 4096. Standard: binomial
+/// 1-4-6-4-1 at full scale; "Foveon 2003": 1-2-10-2-1 (the inner weight is not doubled).
+fn weights(scale: f64, variant: RenderVariant) -> (i32, i32, i32) {
     let r = (scale * 0.25).min(0.5);
     let r2 = -2.0 * r * r + r;
     let outer = (r * r * 4096.0 + 0.5) as i32;
-    let inner = ((r2 + r2) * 4096.0 + 0.5) as i32;
+    let inner = match variant {
+        RenderVariant::Standard => ((r2 + r2) * 4096.0 + 0.5) as i32,
+        RenderVariant::Foveon2003 => (r2 * 4096.0 + 0.5) as i32,
+    };
     let center = (inner + outer) * -2 + 4096;
     (outer, inner, center)
 }
@@ -138,8 +205,8 @@ fn low_pass(src: &[i16], w: usize, h: usize, k: (i32, i32, i32), vertical: bool)
 }
 
 /// High-pass of the mono image: image minus low-pass; `cross` swaps the order of the two axes.
-pub fn high_pass(mono: &mut [i16], w: usize, h: usize, scale: f64, cross: bool) {
-    let k = weights(scale);
+pub fn high_pass(mono: &mut [i16], w: usize, h: usize, scale: f64, cross: bool, variant: RenderVariant) {
+    let k = weights(scale, variant);
     let a = low_pass(mono, w, h, k, !cross);
     let b = low_pass(&a, w, h, k, cross);
     for (m, t) in mono.iter_mut().zip(&b) {
@@ -195,7 +262,7 @@ pub fn magnitude(sharpness: f64) -> i32 {
 /// minus the 1-4-6-4-1 low-pass) and weighted with `strength` (the preview passes `√(1/factor)`, as
 /// downscaled images are sharpened elsewhere). The output step adds it with the slider's amount
 /// minus 1 ([`super::output::Output::pixel_with_sharpness`]); sharpness 0 leaves the preview as it is.
-pub fn preview_high_pass(codes: &[[f32; 3]], w: usize, h: usize, strength: f32) -> Vec<i16> {
+pub fn preview_high_pass(codes: &[[f32; 3]], w: usize, h: usize, strength: f32, variant: RenderVariant) -> Vec<i16> {
     if w < 5 || h < 5 || codes.len() != w * h {
         return vec![0; w * h];
     }
@@ -208,7 +275,7 @@ pub fn preview_high_pass(codes: &[[f32; 3]], w: usize, h: usize, strength: f32) 
             wz[(s & 0xffff) as usize]
         })
         .collect();
-    high_pass(&mut mono, w, h, 1.0, false);
+    high_pass(&mut mono, w, h, 1.0, false, variant);
     mono.iter().map(|&v| (f32::from(v) * strength).round() as i16).collect()
 }
 
@@ -216,7 +283,7 @@ pub fn preview_high_pass(codes: &[[f32; 3]], w: usize, h: usize, strength: f32) 
 /// (left, top, right, bottom exclusive). Returns the linear codes with the detail added inside
 /// the active area (outside: only the round trip through both tables). The high-pass is weighted
 /// with the sharpness slider set by [`with_sharpness`] (neutral: amount 1.0).
-pub fn run(img: &[i32], w: usize, h: usize, crop: [usize; 4], green: GreenCorrection, cross: bool) -> Vec<i32> {
+pub fn run(img: &[i32], w: usize, h: usize, crop: [usize; 4], green: GreenCorrection, cross: bool, variant: RenderVariant) -> Vec<i32> {
     let k = magnitude(SHARPNESS.get());
     let wz = root();
     let ex = exponent();
@@ -228,17 +295,7 @@ pub fn run(img: &[i32], w: usize, h: usize, crop: [usize; 4], green: GreenCorrec
     });
     let (x0, y0, x1, y1) = (crop[0], crop[1], crop[2], crop[3]);
     let (cw, ch) = (x1 - x0, y1 - y0);
-    let tanh = tanh_table(green.upper_limit);
-    let tmax = tanh[999];
-    let tt = |d: i32| -> f32 {
-        if d < 0 {
-            0.0
-        } else if d < 1000 {
-            tanh[d as usize]
-        } else {
-            tmax
-        }
-    };
+    let green = GreenTable::new(green);
     let mut roots = vec![0i32; cw * ch * 3];
     let mut mono = vec![0i16; cw * ch];
     roots.par_chunks_mut(cw * 3).zip(mono.par_chunks_mut(cw)).enumerate().for_each(|(y, (roots, mono))| {
@@ -246,8 +303,7 @@ pub fn run(img: &[i32], w: usize, h: usize, crop: [usize; 4], green: GreenCorrec
             let p = ((y + y0) * w + x + x0) * 3;
             let (r, g, b) = (img[p] as i16 as i32, img[p + 1] as i16 as i32, img[p + 2] as i16 as i32);
             let (rr, gg, bb) = (i32::from(wz[idx(r)]), i32::from(wz[idx(g)]), i32::from(wz[idx(b)]));
-            let f = (tt(gg - rr) * tt(gg - bb)) as i32;
-            let corr = ((f.wrapping_mul(green.strength)) as u32 >> 14) as i32;
+            let corr = green.amount(rr, gg, bb);
             let q = x * 3;
             roots[q] = rr;
             roots[q + 1] = i32::from((gg + corr) as i16);
@@ -256,7 +312,7 @@ pub fn run(img: &[i32], w: usize, h: usize, crop: [usize; 4], green: GreenCorrec
             mono[x] = wz[(s & 0xffff) as usize];
         }
     });
-    high_pass(&mut mono, cw, ch, 1.0, cross);
+    high_pass(&mut mono, cw, ch, 1.0, cross, variant);
     let capture = HIGH_PASS.with_borrow(|h| h.is_some());
     let mut index = if capture { vec![0i16; cw * ch * 3] } else { Vec::new() };
     // rows of the active area in parallel (`out` rows y0 … y1, columns x0 … x1)
@@ -293,16 +349,54 @@ pub fn run(img: &[i32], w: usize, h: usize, crop: [usize; 4], green: GreenCorrec
 mod tests {
     use super::*;
 
+    /// The low-pass kernels: both sum to 4096; the standard is 1-4-6-4-1, "Foveon 2003" 1-2-10-2-1 with the weaker
+    /// high-pass (frequency response of the high-pass per axis at π/4, π/2, π: 0.27/0.75/1.00 and 0.20/0.50/0.50).
+    #[test]
+    fn kernels_and_response() {
+        let (std, y03) = (weights(1.0, RenderVariant::Standard), weights(1.0, RenderVariant::Foveon2003));
+        assert_eq!(std, (256, 1024, 1536));
+        assert_eq!(y03, (256, 512, 2560));
+        for (k, expected) in [(std, [0.271, 0.75, 1.0]), (y03, [0.198, 0.5, 0.5])] {
+            assert_eq!(2 * k.0 + 2 * k.1 + k.2, 4096);
+            for (w, e) in [std::f64::consts::FRAC_PI_4, std::f64::consts::FRAC_PI_2, std::f64::consts::PI].into_iter().zip(expected) {
+                let low = (f64::from(k.2) + 2.0 * f64::from(k.1) * w.cos() + 2.0 * f64::from(k.0) * (2.0 * w).cos()) / 4096.0;
+                assert!((1.0 - low - e).abs() < 0.005, "ω {w}: {}", 1.0 - low);
+            }
+        }
+        // smaller scale: the weights follow s², s − 2s²
+        assert_eq!(weights(0.5, RenderVariant::Foveon2003), (64, 384, 3200));
+    }
+
+    /// The middle-layer correction of "Foveon 2003" at the differences −300 … 300 (defaults: weight 16, limits −120/200).
+    #[test]
+    fn quadratic_green_term() {
+        let t = GreenTable::new(GreenCorrection::Quadratic { weight: 16, low: -120, high: 200 });
+        for (d, expected) in [(-300, 35), (-50, 2), (0, 0), (100, 9), (300, 58)] {
+            assert_eq!(t.amount(1000, 1000 + d, 700), expected, "d {d}");
+        }
+        // independent of the third layer, also where the middle layer is below the first
+        assert_eq!(t.amount(1000, 1100, 5000), t.amount(1000, 1100, 100));
+    }
+
+    /// The standard keeps its form: the tanh weight needs both differences positive.
+    #[test]
+    fn tanh_green_term_needs_both_differences() {
+        let t = GreenTable::new(GreenCorrection::Tanh { strength: 16, upper_limit: 200 });
+        assert_eq!(t.amount(1000, 900, 700), 0);
+        assert_eq!(t.amount(1000, 1300, 1400), 0);
+        assert!(t.amount(500, 1300, 500) > 0);
+    }
+
     /// The preview high-pass: zero on an even area, a signal at an edge, scaled with the given strength.
     #[test]
     fn preview_high_pass_marks_edges_only() {
         let (w, h) = (16, 12);
         let codes: Vec<[f32; 3]> = (0..w * h).map(|i| if i % w < 8 { [800.0; 3] } else { [3000.0; 3] }).collect();
-        let full = preview_high_pass(&codes, w, h, 1.0);
-        let half = preview_high_pass(&codes, w, h, 0.5);
+        let full = preview_high_pass(&codes, w, h, 1.0, RenderVariant::Standard);
+        let half = preview_high_pass(&codes, w, h, 0.5, RenderVariant::Standard);
         assert_eq!(full[5 * w + 2], 0, "even area");
         assert!(full[5 * w + 7] < 0 && full[5 * w + 8] > 0, "edge: {} {}", full[5 * w + 7], full[5 * w + 8]);
         assert!((f32::from(half[5 * w + 8]) - f32::from(full[5 * w + 8]) * 0.5).abs() <= 1.0);
-        assert!(preview_high_pass(&codes[..4], 2, 2, 1.0).iter().all(|v| *v == 0), "too small: nothing");
+        assert!(preview_high_pass(&codes[..4], 2, 2, 1.0, RenderVariant::Standard).iter().all(|v| *v == 0), "too small: nothing");
     }
 }

@@ -24,9 +24,12 @@ const RELOAD_EVERY: Duration = Duration::from_secs(15);
 const BIG_ORDER: usize = 2000;
 
 /// A finished order the user has not looked at yet.
+#[derive(Clone)]
 pub(super) struct Note {
     id: String,
     line: String,
+    time: String,
+    source: String,
     finished: Finished,
 }
 
@@ -45,7 +48,7 @@ impl Note {
     fn to_json(&self) -> serde_json::Value {
         let f = &self.finished;
         serde_json::json!({
-            "id": self.id, "line": self.line, "verdict": verdict_key(f.verdict), "summary": f.summary, "rows": f.rows,
+            "id": self.id, "line": self.line, "time": self.time, "source": self.source, "verdict": verdict_key(f.verdict), "summary": f.summary, "rows": f.rows,
             "details": f.details, "card": f.card, "twins": f.twins, "twins_new": f.twins_new,
         })
     }
@@ -67,7 +70,7 @@ impl Note {
             twins: v["twins"].as_array().map(|a| a.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default(),
             twins_new: v["twins_new"].as_u64().unwrap_or(0) as usize,
         };
-        Some(Note { id: v["id"].as_str()?.to_string(), line: v["line"].as_str()?.to_string(), finished })
+        Some(Note { id: v["id"].as_str()?.to_string(), line: v["line"].as_str()?.to_string(), time: v["time"].as_str().unwrap_or("").to_string(), source: v["source"].as_str().unwrap_or("").to_string(), finished })
     }
 }
 
@@ -94,6 +97,8 @@ pub(crate) struct ImportStatus {
     waiting: Vec<(String, PathBuf, PathBuf)>,
     reloaded: Option<Instant>,
     notes: Vec<Note>,
+    /// Completed results available for this session's activity history.
+    session_results: Vec<Note>,
     /// the result window (clicked in the title bar)
     shown: Option<Note>,
     ask: Option<Ask>,
@@ -204,6 +209,7 @@ impl LibraryView {
             // results not looked at before the last quit (test runs only with GRAINEO_IMPORT_RESUME, like the journals)
             if !test || engine::env::var_os("GRAINEO_IMPORT_RESUME").is_some() {
                 self.import_status.notes = load_notes();
+                self.import_status.session_results = library::settings::value("importHistory").as_array().map(|a| a.iter().filter_map(Note::from_json).collect()).unwrap_or_default();
             }
             sysdirs::thread::Builder::new().name("import-staging".into()).spawn(tidy_staged).ok();
         }
@@ -245,7 +251,10 @@ impl LibraryView {
                 note.finished.rows.push(row.clone());
                 self.import_status.save_notes();
             }
-            if let Some(f) = self.import.as_mut().and_then(|i| i.finished.as_mut()) {
+            if let Some(note) = self.import_status.session_results.iter_mut().find(|n| n.id == id) {
+                note.finished.rows.push(row.clone());
+            }
+            if let Some(f) = self.import.window_mut().and_then(|i| i.finished.as_mut()) {
                 f.rows.push(row);
             }
             if !redevelop.is_empty() {
@@ -288,7 +297,6 @@ impl LibraryView {
     }
 
     fn import_order_finished(&mut self, ctx: &egui::Context, id: &str, e: ci::Outcome, extra: serde_json::Value, source: Option<PathBuf>, source_name: String, actions: &mut Vec<Action>) {
-        let _ = actions;
         let mode = Mode::from_key(extra["mode"].as_str().unwrap_or("copy"));
         let errors = files_failed(&e.copy_file);
         crate::import_bench::run_finished(e.added, errors);
@@ -308,6 +316,7 @@ impl LibraryView {
                 .ok();
         }
         self.not_in_catalog.trigger_research();
+        self.import_runs.stale();
         if e.added > 0 {
             self.duplicates_stale();
         }
@@ -320,20 +329,29 @@ impl LibraryView {
                 self.reveal_after_reload(src);
             }
         }
-        let finished = finished_view(mode, source.as_deref(), &e, None);
+        let finished = finished_view(mode, source.as_deref(), &e, None, &extra);
         let line = notice_line(mode, &e, errors, extra["details"].as_bool().unwrap_or(false));
-        crate::system_notice::show(ctx, &line);
+        let seconds = sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let local = library::platform::local_time(seconds);
+        let time = format!("{:04}-{:02}-{:02} {:02}:{:02}", local.year, local.month, local.tag, local.hour, local.minute);
+        let note = Note { id: id.to_string(), line: line.clone(), time, source: source_name.clone(), finished: finished.clone() };
+        if !e.copy_file.cancelled {
+            self.import_status.session_results.push(note.clone());
+            if self.import_status.session_results.len() > 20 { self.import_status.session_results.remove(0); }
+            library::settings::set("importHistory", serde_json::Value::Array(self.import_status.session_results.iter().map(Note::to_json).collect()));
+            actions.push(Action::ActivityDone { text: line.clone(), target: Some(crate::activity_done::Target::Import(id.to_string())) });
+        }
+        crate::system_notice::show_if(ctx, &line, extra["notify"].as_bool().unwrap_or_else(crate::system_notice::enabled));
         if let Some(s) = self.import_status.service() {
             s.forget(id);
         }
         self.import_status.staged.remove(id);
         // the window of this order is open: it shows the result as before; otherwise a message in the title bar
-        let _ = source_name;
-        if let Some(imp) = self.import.as_mut().filter(|i| i.order.as_deref() == Some(id)) {
+        if let Some(imp) = self.import.window_mut().filter(|i| i.order.as_deref() == Some(id)) {
             imp.finished = Some(finished);
             return;
         }
-        self.import_status.notes.push(Note { id: id.to_string(), line, finished });
+        self.import_status.notes.push(note);
         self.import_status.save_notes();
     }
 
@@ -417,6 +435,11 @@ impl LibraryView {
     }
 
     /// Show the newest result (a click on the message in the title bar).
+    /// Stable key of the newest unread result, including across a restart.
+    pub(crate) fn import_note_id(&self) -> Option<&str> {
+        self.import_status.notes.last().map(|n| n.id.as_str())
+    }
+
     pub fn import_note_open(&mut self) {
         if let Some(n) = self.import_status.notes.pop() {
             self.import_status.shown = Some(n);
@@ -424,9 +447,19 @@ impl LibraryView {
         }
     }
 
+    pub(crate) fn show_session_import_result(&mut self, id: &str) {
+        if let Some(result) = self.import_status.session_results.iter().chain(self.import_status.notes.iter()).find(|n| n.id == id).cloned() {
+            self.import_status.shown = Some(result);
+            if let Some(i) = self.import_status.notes.iter().position(|n| n.id == id) {
+                self.import_status.notes.remove(i);
+                self.import_status.save_notes();
+            }
+        }
+    }
+
     /// The import lines of the activity list: the running or halted order with its buttons, the queue, the results.
     /// Returns whether the list should close.
-    pub fn import_list_ui(&mut self, ui: &mut egui::Ui) -> bool {
+    pub fn import_list_ui(&mut self, ui: &mut egui::Ui, include_results: bool) -> bool {
         let Some(s) = self.import_status.service.clone() else { return false };
         let snap = self.import_status.snapshot.clone();
         let mut close = false;
@@ -479,7 +512,7 @@ impl LibraryView {
                 s.remove(&o.id);
             }
         }
-        if !self.import_status.notes.is_empty() {
+        if include_results && !self.import_status.notes.is_empty() {
             if shown_any {
                 ui.separator();
             }
@@ -671,7 +704,15 @@ fn dot(ui: &mut egui::Ui, c: Color32) {
 
 /// Progress of the window's order in its middle column.
 pub(super) fn order_progress(ui: &mut egui::Ui, o: &OrderView) {
-    heading(ui, "Import läuft");
+    // a halted or waiting order (target full, library locked, card gone …) must not claim to run
+    heading(
+        ui,
+        match o.status {
+            St::Halted(_) => "Import angehalten",
+            St::Waiting(_) => "Import wartet",
+            _ => "Import läuft",
+        },
+    );
     ui.add_space(6.0);
     let waiting = !matches!(o.status, St::Running | St::Finished);
     if waiting {
@@ -706,4 +747,30 @@ pub(super) fn order_progress(ui: &mut egui::Ui, o: &OrderView) {
     }
     ui.label(egui::RichText::new(crate::tr("Fotos erscheinen laufend in der Bibliothek.")).color(lr::TEXT()));
     ui.ctx().request_repaint_after(Duration::from_millis(250));
+}
+
+#[cfg(test)]
+mod session_result_tests {
+    use super::*;
+
+    #[test]
+    fn session_import_result_can_be_reopened_and_marks_the_notice_read() {
+        let _lock = crate::ui_test::app_lock();
+        let ctx = egui::Context::default();
+        let mut view = LibraryView::new(&ctx);
+        let result = Note {
+            id: "test-order".into(),
+            line: "Imported 3".into(),
+            time: String::new(),
+            source: String::new(),
+            finished: Finished { verdict: dialog::Verdict::Green, summary: "Done".into(), rows: Vec::new(), details: Vec::new(), card: None, ejected: None, twins: Vec::new(), twins_new: 0 },
+        };
+        view.import_status.notes.push(result.clone());
+        view.import_status.session_results.push(result);
+        assert_eq!(view.import_note_id(), Some("test-order"));
+        view.show_session_import_result("test-order");
+        assert!(view.import_note_id().is_none());
+        assert_eq!(view.import_status.shown.as_ref().map(|n| n.id.as_str()), Some("test-order"));
+        assert_eq!(view.import_status.session_results.len(), 1);
+    }
 }

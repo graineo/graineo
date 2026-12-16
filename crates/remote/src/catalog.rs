@@ -166,7 +166,7 @@ fn source_filter(snap: &Snapshot, source: &str) -> Result<Option<Vec<bool>>, Str
             let cols = db.collections().map_err(|e| e.to_string())?;
             let c = cols.iter().find(|c| c.id == id).ok_or("unknown collection")?;
             if let Some(q) = c.search.as_deref().filter(|s| !s.trim().is_empty()) {
-                let ctx = library::search::Context { db, rows: &snap.rows, folder_paths: &snap.folder_paths };
+                let ctx = library::search::Context { db: Some(db), rows: &snap.rows, folder_paths: &snap.folder_paths };
                 return Ok(Some(library::search::evaluate(&ctx, &library::search::parse(q))));
             }
             Ok(Some(mask_of(db.images_of_collection(id).map_err(|e| e.to_string())?)))
@@ -198,7 +198,7 @@ pub fn images(q: &Query) -> Result<Value, String> {
     let text = q.text.trim();
     if !text.is_empty() {
         let hits = with_db(|db| {
-            let ctx = library::search::Context { db, rows: &snap.rows, folder_paths: &snap.folder_paths };
+            let ctx = library::search::Context { db: Some(db), rows: &snap.rows, folder_paths: &snap.folder_paths };
             Ok(library::search::evaluate(&ctx, &library::search::parse(text)))
         })?;
         for (k, h) in keep.iter_mut().zip(hits) {

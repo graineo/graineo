@@ -193,6 +193,9 @@ pub(crate) fn open(photos_library: &Path) -> Result<Connection, String> {
     let uri = format!("{}?mode=ro", crate::lightroom::file_uri(&db));
     let c = Connection::open_with_flags(uri, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|e| e.to_string())?;
     c.pragma_update(None, "query_only", true).map_err(|e| e.to_string())?;
+    // foreign file: no functions in views/triggers, no tampering with the schema (best effort)
+    let _ = c.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false);
+    let _ = c.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
     // Apple Photos is writing right now: wait briefly instead of failing
     c.pragma_update(None, "busy_timeout", 10_000).map_err(|e| e.to_string())?;
     Ok(c)

@@ -9,6 +9,8 @@
 //!   they live in `sysdirs::vfs::memory` and every change goes to the page), kept by the folder's name, and – with
 //!   "XMP neben die Fotos schreiben" (Chrome/Edge, write access granted) – also written into the folder itself.
 
+pub mod film_fetch;
+
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
@@ -20,7 +22,8 @@ pub const ACTIVE: bool = cfg!(all(target_arch = "wasm32", target_os = "unknown")
 pub const UNAVAILABLE: &str = "Im Browser nicht verfügbar";
 
 /// Menu commands of the desktop that have no counterpart in the browser: they need the library catalogue, the
-/// system (Finder, trash, quitting, updates, logs), a printer or the import from cards and Lightroom. In the browser
+/// system (Finder, trash, quitting, updates, logs), a printer, the darkroom (no film simulation in the browser) or the
+/// import from cards and Lightroom. In the browser
 /// they are greyed with [`UNAVAILABLE`] in the menu and refused with it in the status line (keys too).
 pub fn desktop_only(cmd: crate::menu::Cmd) -> bool {
     use crate::menu::Cmd::*;
@@ -29,8 +32,10 @@ pub fn desktop_only(cmd: crate::menu::Cmd) -> bool {
             cmd,
             Quit | Import
                 | Lightroom
+                | CaptureOne
                 | Print
                 | ContactPrint
+                | Darkroom
                 | ShowInFinder
                 | ShowInLibrary
                 | TrashSelected
@@ -67,6 +72,8 @@ pub fn hidden(cmd: crate::menu::Cmd) -> bool {
             cmd,
             Quit | Import
                 | Lightroom
+                | CaptureOne
+                | Darkroom
                 | ShowInFinder
                 | ShowInLibrary
                 | TrashSelected
@@ -128,13 +135,46 @@ pub fn take_requests() -> Vec<Value> {
     std::mem::take(&mut *TO_PAGE.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// The page's privacy notice on the same host (`crates/web-app/deploy`), linked from the start screen and About:
-/// English by default, the German text under `#de` (switched by CSS only, no language detection on the page).
+/// The privacy notice of the site on the same host (`crates/web-app/deploy`: the site lives under `/`, this app under
+/// `/app/`), linked from the start screen and About. One notice for site and app; an absolute path, so it does not
+/// depend on the app's own path.
 pub fn privacy_page() -> &'static str {
-    crate::menu::i18n::german_or("/privacy#de", "/privacy")
+    "/datenschutz"
 }
 /// Where the source code of this build is (GPL-3.0, section 6: the page delivers the program as WebAssembly).
 pub const SOURCE_URL: &str = "https://github.com/graineo/graineo";
+
+/// Token the page resolves to the source address of the delivered package (`manifest.source.url`, tag of this build).
+pub const SOURCE_THIS_BUILD: &str = "source:";
+
+/// Source code of this very version: in the browser the page resolves the package's own address, on the desktop it is
+/// the tag of the version in the public repository.
+pub fn source_this_build() -> String {
+    if ACTIVE {
+        SOURCE_THIS_BUILD.to_string()
+    } else {
+        format!("{SOURCE_URL}/tree/v{}", env!("CARGO_PKG_VERSION"))
+    }
+}
+
+/// The licence texts: in the browser the list that ships with the package (relative to the page), on the desktop the
+/// licence file of the repository at the tag of this version.
+pub fn license_texts() -> String {
+    if ACTIVE {
+        "pkg/licenses/THIRD_PARTY.md".to_string()
+    } else {
+        format!("{SOURCE_URL}/blob/v{}/LICENSE", env!("CARGO_PKG_VERSION"))
+    }
+}
+
+/// Open an address from the About window: a tab of the browser page, or the system browser on the desktop.
+pub fn open_external(url: &str) {
+    if ACTIVE {
+        open_link(url);
+    } else {
+        crate::system::open(url);
+    }
+}
 
 /// Open an address in a new tab of the browser (the interface runs in a worker and cannot open one itself); a relative
 /// address is resolved against the page. The page opens only `http(s)` addresses.
@@ -184,9 +224,39 @@ pub fn persist_file(path: &std::path::Path, bytes: Option<&[u8]>) {
         return;
     }
     let Some(p) = path.to_str().filter(|p| p.starts_with("/web/") && p.to_ascii_lowercase().ends_with(".xmp")) else { return };
+    if bytes.is_some() {
+        ask_persistence();
+    }
     match bytes {
         Some(b) => page(json!({ "persist": { "path": p, "text": String::from_utf8_lossy(b) } })),
         None => page(json!({ "persist": { "path": p, "remove": true } })),
+    }
+}
+
+/// Was the browser asked to keep its storage ([`ask_persistence`])?
+static PERSIST_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// What the browser says about keeping its storage: 0 = not known yet, 1 = kept (persistent), 2 = may be cleared.
+static PERSISTENT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// At the first edit kept in the browser: ask it once per visit to keep its storage (`navigator.storage.persist()`;
+/// Chrome and Edge decide by themselves, Firefox asks with a dialog), with one line in the status bar saying why.
+/// Without it the browser may clear the kept edits when disk space runs low. The answer comes back as a storage report
+/// (`{"persisted": bool, "asked": true}`, [`report`]).
+fn ask_persistence() {
+    use std::sync::atomic::Ordering;
+    if PERSISTENT.load(Ordering::Relaxed) == 1 || PERSIST_ASKED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    page(json!({ "persistStorage": true }));
+    *NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(crate::tr("Bearbeitungen werden im Browser gesichert – der Browser wird gebeten, sie dauerhaft zu behalten").to_string());
+}
+
+/// Does the browser keep its storage for good (`Some(true)`), may it clear it (`Some(false)`), or is it not known yet?
+pub fn persistent() -> Option<bool> {
+    match PERSISTENT.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
     }
 }
 
@@ -210,6 +280,12 @@ pub fn announce_sidecars_in_folder() {
 /// Download the browser's copies of the sidecars of `folder` as one ZIP (browsers without write access to folders).
 pub fn download_sidecars(folder: &str) {
     page(json!({ "zipSidecars": folder }));
+}
+
+/// "Sicherung wiederherstellen …": the page asks for the backup ZIP of [`download_sidecars`] (or .xmp files), puts it
+/// into the browser's copies of the sidecars of `folder` and reads the folder again (`io-worker.js`, `restoreBackup`).
+pub fn restore_backup(folder: &str) {
+    page(json!({ "restoreBackup": folder }));
 }
 
 /// Remove everything kept in the browser (settings, sidecar copies; never anything in a chosen folder); the page
@@ -301,8 +377,23 @@ pub fn report(json: &str) {
         match (what, name) {
             (_, "QuotaExceededError") => crate::tr("Browser-Speicher voll – Bearbeitungen werden nicht mehr gesichert").to_string(),
             ("folder", _) => crate::tr("XMP konnte nicht in den Ordner geschrieben werden – im Browser gesichert").to_string(),
+            ("restore", _) => crate::tr("Sicherung konnte nicht gelesen werden").to_string(),
+            (_, "SecurityError" | "InvalidStateError" | "NotAllowedError") => crate::tr("Browser-Speicher gesperrt (privates Fenster oder Einstellungen des Browsers) – Bearbeitungen gelten nur bis zum Neuladen").to_string(),
             _ => crate::tr("Speichern im Browser fehlgeschlagen").to_string(),
         }
+    } else if let Some(kept) = v.get("persisted").and_then(Value::as_bool) {
+        PERSISTENT.store(if kept { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
+        // only the answer to the question says something; the state at start is for the folder menu
+        if v.get("asked").and_then(Value::as_bool) != Some(true) {
+            return;
+        }
+        if kept {
+            crate::tr("Der Browser behält die Bearbeitungen dauerhaft").to_string()
+        } else {
+            crate::tr("Der Browser kann die Bearbeitungen bei Platzmangel löschen – „Sicherung herunterladen“ im Ordnermenü sichert sie").to_string()
+        }
+    } else if let Some(n) = v.get("restored").and_then(Value::as_u64) {
+        crate::trf!("Sicherung wiederhergestellt: {n} XMP-Dateien", n = n)
     } else if let Some(f) = v.get("writable").and_then(Value::as_str) {
         crate::trf!("XMP werden jetzt auch in „{f}“ geschrieben", f = f)
     } else {
@@ -333,6 +424,7 @@ mod tests {
         persist_file(std::path::Path::new("/web/1/A/x.xmp"), Some(b"x"));
         persist_settings("{}");
         download_sidecars("A");
+        restore_backup("A");
         assert!(take_requests().is_empty());
     }
 }

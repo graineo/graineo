@@ -1,8 +1,9 @@
 //! Collapsible groups of a film list (1.7): black & white, colour negative, slide and cine films, one foldable group
 //! each. The same building block heads the film list of the darkroom and the packs of the "Look" tool.
 //!
-//! - **Head**: caret at the far left, title in small spaced capitals with the count ("SCHWARZWEISS-FILME · 18"); the
-//!   body is indented flush with the title ([`lr::fold_body`] with [`lr::FOLD_INDENT`]).
+//! - **Head**: caret at the far left, title in small spaced capitals with the count ("SCHWARZWEISS-FILME · 18"); in the
+//!   darkroom the body is indented flush with the title ([`lr::fold_body`] with [`lr::FOLD_INDENT`]); the Look tray
+//!   draws its rows and tiles at the full width of the panel, flush with the head.
 //! - **State** ([`Memory`]): a group the user opened or closed keeps that state (stored in `settings.json` under the
 //!   given key); a group never touched is open only while it holds the chosen film.
 //! - The callers draw (and ask for tile previews of) the rows of open groups only.
@@ -37,6 +38,30 @@ pub fn head_text(title: &str, count: usize) -> String {
     format!("{} · {count}", crate::tr(title))
 }
 
+/// The head text in spaced capitals, fitted into `room`: first the letters move closer, then the title is cut
+/// ("…") – the count behind the last " · " always stays readable.
+fn fit_head(p: &egui::Painter, text: &str, color: egui::Color32, room: f32) -> std::sync::Arc<egui::Galley> {
+    let font = egui::FontId::proportional(lr::SUBHEAD_SIZE);
+    for spacing in [1.5, 1.0, 0.6] {
+        let g = lr::caps_spaced(p, text, font.clone(), color, spacing);
+        if g.size().x <= room {
+            return g;
+        }
+    }
+    let (title, count) = text.rsplit_once(" · ").map_or((text, ""), |(t, c)| (t, c));
+    let mut keep: Vec<char> = title.chars().collect();
+    while keep.len() > 1 {
+        keep.pop();
+        let cut: String = keep.iter().collect();
+        let shown = if count.is_empty() { format!("{}…", cut.trim_end()) } else { format!("{}… · {count}", cut.trim_end()) };
+        let g = lr::caps_spaced(p, &shown, font.clone(), color, 0.6);
+        if g.size().x <= room {
+            return g;
+        }
+    }
+    lr::caps_spaced(p, text, font, color, 0.6)
+}
+
 /// Paint a group head into `rect` (also used by the copy that sticks to the top of a scrolling list).
 pub fn paint_head(p: &egui::Painter, rect: egui::Rect, text: &str, open: bool, available: bool, hovered: bool) {
     let color = if !available {
@@ -50,7 +75,7 @@ pub fn paint_head(p: &egui::Painter, rect: egui::Rect, text: &str, open: bool, a
     };
     let title_x = lr::paint_fold_caret(p, rect.left(), rect.center().y, lr::FOLD_CARET_SIZE, open, color);
     let clip = p.with_clip_rect(rect.intersect(p.clip_rect()));
-    let g = lr::caps_spaced(&clip, text, egui::FontId::proportional(lr::SUBHEAD_SIZE), color, 1.5);
+    let g = fit_head(&clip, text, color, rect.right() - title_x - 4.0);
     clip.galley(egui::pos2(title_x, rect.center().y - g.size().y / 2.0), g, color);
 }
 

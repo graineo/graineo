@@ -361,6 +361,12 @@ pub(crate) fn test_new_session() {
     close();
 }
 
+/// Test: the library has reserved a batch but has not finished creating its photos yet.
+#[cfg(test)]
+pub(crate) fn test_starting() -> bool {
+    state().starting
+}
+
 /// Test: the files of the batch and the position of the one being computed.
 #[cfg(test)]
 pub(crate) fn test_state() -> (Vec<i64>, Option<usize>) {

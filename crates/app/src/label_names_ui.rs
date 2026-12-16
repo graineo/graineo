@@ -191,6 +191,11 @@ fn save(n: LabelNames) {
     });
 }
 
+/// Make `n` the active label names and store them (renaming after another program, `foreign_ui_prefs.rs`).
+pub fn save_names(n: LabelNames) {
+    save(n);
+}
+
 /// Settings → Library, group "Farbetiketten": the set and one field per colour.
 pub fn prefs_group(ui: &mut egui::Ui) {
     crate::prefs::group(ui, crate::tr(GROUP), |ui| {

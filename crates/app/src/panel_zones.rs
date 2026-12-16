@@ -4,7 +4,7 @@
 //! - **Home zone** (index 0 of a side): what the panel always showed – the library on the left, the active tool's tray
 //!   with the display block on the right. Its content is drawn by its own code, as before.
 //! - **A second zone** (at most [`MAX_ZONES`] per side including the home zone) holds sections taken out of a tray
-//!   (the movable trays of the register, `sections::registry`): an item is `"tray/key"` (`presets/history` …). The tray's code still
+//!   (the movable trays of the register, `sections::registry`): an item is `"tray/key"` (`info/keywords` …). The tray's code still
 //!   draws the section (`section_dock::place` gives it [`crate::section_dock::Placement::Zone`]); `sections::host::ZoneHost` sets it into the
 //!   zone at its slot, clipped to the zone and shifted by the zone's own scroll offset. A tray that is not shown (another
 //!   tool, panel closed) is drawn invisibly once at the end of the frame so its moved sections stay ([`App::tray_passes`]).
@@ -136,6 +136,7 @@ struct Split {
 #[derive(Default)]
 struct Rt {
     view: Option<View>,
+    left_home_tray: bool,
     frames: HashMap<(Side, usize), Frame>,
     frames_prev: HashMap<(Side, usize), Frame>,
     /// the view of `frames_prev`
@@ -201,13 +202,6 @@ fn test_hook_once() {
 /// The view shown this frame (`None`: darkroom, full preview).
 pub fn view() -> Option<View> {
     with(|rt| rt.view)
-}
-
-/// The sections moved into further zones of `side` in the view shown, top to bottom, with their titles (as last
-/// drawn, else the known name): the collapsed left panel shows a symbol for each.
-pub fn side_items(side: Side) -> Vec<(String, String)> {
-    let Some(a) = current() else { return Vec::new() };
-    a.side(side).zones.iter().flat_map(|z| z.items.iter()).filter(|it| valid_item(it)).map(|it| (it.clone(), with(|rt| rt.titles.get(it).cloned()).unwrap_or_else(|| crate::sections::registry::title_of(it)))).collect()
 }
 
 /// Open section `item` of a further zone and scroll it into view over the next frames (its height settles once open).
@@ -284,6 +278,11 @@ pub fn begin_frame(view: Option<View>) {
     });
 }
 
+/// Whether the left home currently shows a tool tray instead of the library.
+pub fn set_left_home_tray(active: bool) {
+    with(|rt| rt.left_home_tray = active);
+}
+
 /// Time of the soft opening and closing (test hook `anim=` may slow it down for screenshots).
 fn anim_time() -> f32 {
     test_hook().and_then(|t| t.anim).unwrap_or(ANIM)
@@ -294,7 +293,7 @@ fn anim_time() -> f32 {
 /// below stand as far apart as any two cards; user 03.12.2026, the gap there was 14 pt); else [`lr::GAP`] like the
 /// panel's other surfaces.
 fn zone_gap(view: View, side: Side) -> f32 {
-    if home_sides(view).contains(&side) {
+    if home_sides(view, with(|rt| rt.left_home_tray)).contains(&side) {
         crate::sections::card::gap()
     } else {
         lr::GAP
@@ -380,7 +379,7 @@ pub fn note_home(side: Side, top: f32, content: f32) {
         let Some(f) = rt.frames.get(&(side, 0)) else { return };
         // a tray: exactly down to its last card (a zone below starts one card gap further down); other homes keep a
         // little room below their last surface
-        let extra = if home_sides(view).contains(&side) { 0.0 } else { 8.0 };
+        let extra = if home_sides(view, rt.left_home_tray).contains(&side) { 0.0 } else { 8.0 };
         let need = ((top - f.surface.top()).max(0.0) + content + extra).ceil();
         rt.home_noted.insert(side);
         if rt.needs.insert((view, side, 0), need).is_none_or(|o| (o - need).abs() > 0.5) {
@@ -547,9 +546,10 @@ pub fn trays_to_pass() -> Vec<String> {
 }
 
 /// The sides whose home zone is a tray (a section dropped there goes back into its tray): the right one, in Print both.
-fn home_sides(view: View) -> &'static [Side] {
+fn home_sides(view: View, left_home_tray: bool) -> &'static [Side] {
     match view {
         View::Print => &[Side::Left, Side::Right],
+        View::Library | View::Develop if left_home_tray => &[Side::Left, Side::Right],
         _ => &[Side::Right],
     }
 }
@@ -571,7 +571,7 @@ fn note_hit(rt: &mut Rt, view: View, a: &Arrangement) {
             zones.push(ZoneHit { side, index: zi + 1, surface: f.surface, inner: f.inner, items });
         }
     }
-    let homes = home_sides(view).iter().filter_map(|s| rt.frames.get(&(*s, 0)).map(|f| f.surface)).collect();
+    let homes = home_sides(view, rt.left_home_tray).iter().filter_map(|s| rt.frames.get(&(*s, 0)).map(|f| f.surface)).collect();
     rt.hit = crate::sections::drag::HitMap {
         view: Some(view),
         arrangement: a.clone(),
@@ -633,7 +633,7 @@ pub fn end_frame(ctx: &egui::Context) {
                     None => {
                         // not drawn this frame (no photo, the section does not exist for it): its header, dimmed
                         let title = with(|rt| rt.titles.get(it).cloned()).unwrap_or_else(|| crate::sections::registry::title_of(it));
-                        let r = crate::sections::host::ZoneHost::placeholder(ctx, f, y, &title);
+                        let r = crate::sections::host::ZoneHost::placeholder(ctx, side, f, y, &title);
                         with(|rt| {
                             rt.heights.insert(it.clone(), r.height());
                             rt.slots.insert(it.clone(), r);
@@ -703,23 +703,57 @@ pub fn end_frame(ctx: &egui::Context) {
 
 /// The thin bar of a zone whose sections are higher than it: drag it to scroll. Returns the offset.
 fn scroll_bar(ui: &mut egui::Ui, id: (Side, usize), f: Frame, content: f32, off: f32, max: f32) -> f32 {
-    let track = Rect::from_min_max(egui::pos2(f.surface.right() - lr::SCROLL_BAND, f.inner.top()), egui::pos2(f.surface.right() - 1.0, f.inner.bottom()));
+    // 1 pt inside the zone's outer edge (the bar itself 1 pt further in)
+    let room = Rect::from_min_max(egui::pos2(f.surface.left() + 1.0, f.inner.top()), egui::pos2(f.surface.right() - 1.0, f.inner.bottom()));
+    edge_bar(ui, egui::Id::new(("zone-scroll", id.0.key(), id.1)), id.0, room, f.layer, f.inner.height(), content, off.clamp(0.0, max.max(0.0)))
+}
+
+/// `room` without the band of its scroll bar ([`lr::SCROLL_BAND`]): where the content of a scroll room of a side
+/// panel lies. The bar stands at the panel's inner edge, towards the photo – right in the left panel, left in the
+/// right one – so the content lies flush against the rail (user, 15.12.2026, replacing the outer edge of 14.12.).
+pub fn content_room(side: Side, room: Rect) -> Rect {
+    match side {
+        Side::Left => room.with_max_x(room.right() - lr::SCROLL_BAND),
+        Side::Right => room.with_min_x(room.left() + lr::SCROLL_BAND),
+    }
+}
+
+/// The band of the scroll bar of a scroll room `room` of `side` (the complement of [`content_room`]).
+fn bar_band(side: Side, room: Rect) -> Rect {
+    match side {
+        Side::Left => room.with_min_x(room.right() - lr::SCROLL_BAND),
+        Side::Right => room.with_max_x(room.left() + lr::SCROLL_BAND),
+    }
+}
+
+/// The thin scroll bar of a side panel's scroll room `room` (`view` high, holding `content`, scrolled by `off`) at
+/// its inner edge ([`bar_band`]), painted on `layer`, looking like egui's (`lr::style`: 2 pt, 6 pt under the pointer
+/// and while dragged): drag it to scroll. Returns the offset. Used where egui cannot put its bar – the zones and the
+/// trays of the left panel (egui's bar always stands at the right).
+pub fn edge_bar(ui: &mut egui::Ui, id: egui::Id, side: Side, room: Rect, layer: egui::LayerId, view: f32, content: f32, off: f32) -> f32 {
+    let max = (content - view).max(0.0);
+    let track = bar_band(side, room);
     // a track lower than the smallest thumb (or an empty content height) has no room for a bar: keep the offset
     if !(track.height() >= 16.0) || !(content > 0.0) {
-        return off.clamp(0.0, max.max(0.0));
+        return off.clamp(0.0, max);
     }
-    let len = (track.height() * f.inner.height() / content).clamp(16.0, track.height());
+    let len = (track.height() * view / content).clamp(16.0, track.height());
     let top = track.top() + (track.height() - len) * if max > 0.0 { off / max } else { 0.0 };
-    let r = ui.interact(track, egui::Id::new(("zone-scroll", id.0.key(), id.1)), egui::Sense::drag());
+    let r = ui.interact(track, id, egui::Sense::drag());
     let mut off = off;
     if r.dragged() && track.height() > len {
-        off = (off + r.drag_delta().y * max / (track.height() - len)).clamp(0.0, max.max(0.0));
+        off = (off + r.drag_delta().y * max / (track.height() - len)).clamp(0.0, max);
     }
     let wide = r.hovered() || r.dragged();
     let w = if wide { 6.0 } else { 2.0 };
-    let thumb = Rect::from_min_max(egui::pos2(track.right() - 1.0 - w, top), egui::pos2(track.right() - 1.0, top + len));
+    // 3 pt from the photo-side edge: the width grip of the panel reaches 2 pt into the panel
+    let x = match side {
+        Side::Left => egui::Rangef::new(track.right() - 3.0 - w, track.right() - 3.0),
+        Side::Right => egui::Rangef::new(track.left() + 3.0, track.left() + 3.0 + w),
+    };
+    let thumb = Rect::from_x_y_ranges(x, egui::Rangef::new(top, top + len));
     let alpha = if r.dragged() { 0.55 } else if wide { 0.4 } else { 0.25 };
-    ui.painter().clone().with_layer_id(f.layer).rect_filled(thumb, 1.0, lr::TEXT().gamma_multiply(alpha));
+    ui.painter().clone().with_layer_id(layer).rect_filled(thumb, 1.0, lr::TEXT().gamma_multiply(alpha));
     off
 }
 
@@ -821,7 +855,7 @@ fn drag_overlay(ctx: &egui::Context, a: &Arrangement) {
 }
 
 /// A dashed outline.
-fn dashed(p: &egui::Painter, r: Rect, c: egui::Color32) {
+pub(crate) fn dashed(p: &egui::Painter, r: Rect, c: egui::Color32) {
     let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
     p.extend(egui::Shape::dashed_line(&pts, egui::Stroke::new(1.0, c), 4.0, 3.0));
 }
@@ -839,8 +873,8 @@ struct TestHook {
     scroll: Vec<(Side, usize, f32)>,
 }
 
-/// Test hook (own data folder only, nothing is stored): `GRAINEO_PANELS_TEST="left=presets/history;right=edit/details,
-/// edit/lens;closed=presets/history;scroll=left1:120;anim=3;view=library"` – `left=`/`right=` gives that side a second
+/// Test hook (own data folder only, nothing is stored): `GRAINEO_PANELS_TEST="left=info/keywords;right=edit/details,
+/// edit/lens;closed=info/keywords;scroll=left1:120;anim=3;view=library"` – `left=`/`right=` gives that side a second
 /// zone with these sections, `std`/`none` the default (one zone per side); `closed=` starts these sections collapsed,
 /// `scroll=` scrolls a zone (side and frame index) by that many points, `anim=` sets the time of the soft opening and
 /// closing in seconds (screenshots of the animation running).
@@ -940,6 +974,15 @@ mod tests {
         v
     }
 
+    #[test]
+    fn left_home_is_a_tray_only_when_a_tool_is_shown() {
+        assert_eq!(home_sides(View::Develop, false), &[Side::Right]);
+        assert_eq!(home_sides(View::Develop, true), &[Side::Left, Side::Right]);
+        assert_eq!(home_sides(View::Library, true), &[Side::Left, Side::Right]);
+        assert_eq!(home_sides(View::Darkroom, true), &[Side::Right]);
+        assert_eq!(home_sides(View::Print, false), &[Side::Left, Side::Right]);
+    }
+
     /// A zone registered last frame counts for a tray drawn before its panel this frame (darkroom: the tray before the
     /// film list), in the same view only.
     #[test]
@@ -1011,18 +1054,18 @@ mod tests {
     fn moving_between_zones_sides_and_back_home() {
         let mut a = Arrangement::default();
         assert!(a.left.zones.is_empty() && a.right.zones.is_empty(), "one zone per side by default");
-        assert_eq!(a.zone_of("presets/history"), None, "the history stays in its tray by default");
+        assert_eq!(a.zone_of("info/keywords"), None, "the history stays in its tray by default");
         // a second zone on the left, then on the right
-        assert!(a.move_to("presets/history", Target::NewZone(Side::Left)));
+        assert!(a.move_to("info/keywords", Target::NewZone(Side::Left)));
         assert!(a.move_to("edit/details", Target::NewZone(Side::Right)));
         assert_eq!(a.zone_of("edit/details"), Some((Side::Right, 1)));
         // before the history in the left zone
         assert!(a.move_to("edit/details", Target::Zone { side: Side::Left, zone: 1, index: 0 }));
-        assert_eq!(a.left.zones[0].items, vec!["edit/details", "presets/history"]);
+        assert_eq!(a.left.zones[0].items, vec!["edit/details", "info/keywords"]);
         assert!(a.right.zones.is_empty(), "an emptied zone disappears");
         // re-sorting inside a zone: the index counts the others
         assert!(a.move_to("edit/details", Target::Zone { side: Side::Left, zone: 1, index: 1 }));
-        assert_eq!(a.left.zones[0].items, vec!["presets/history", "edit/details"]);
+        assert_eq!(a.left.zones[0].items, vec!["info/keywords", "edit/details"]);
         assert!(!a.move_to("edit/details", Target::Zone { side: Side::Left, zone: 1, index: 9 }), "same place: no change");
         // back into its tray
         assert!(a.move_to("edit/details", Target::Home));
@@ -1054,7 +1097,7 @@ mod tests {
     fn stored_and_read_back_the_same() {
         let mut a = Arrangement::default();
         a.move_to("edit/tone_curve", Target::NewZone(Side::Right));
-        a.move_to("presets/history", Target::NewZone(Side::Left));
+        a.move_to("info/keywords", Target::NewZone(Side::Left));
         a.left.home_w = 2.5;
         let v = all_to_value(&[(View::Develop, &a)]);
         assert_eq!(from_value(View::Develop, &v), a);
@@ -1081,10 +1124,10 @@ mod tests {
         // unknown, doubled, empty and wrongly typed parts are left out; weights out of range take the default
         let v = json!({"v": 1, "develop": {
             "left": {"w": -3, "zones": [
-                {"w": "x", "items": ["presets/history", "presets/history", 7, "nope/x", "edit/"]},
+                {"w": "x", "items": ["info/keywords", "info/keywords", 7, "nope/x", "edit/"]},
                 {"items": []},
                 "zone",
-                {"w": 1e9, "items": ["edit/details", "presets/history"]},
+                {"w": 1e9, "items": ["edit/details", "info/keywords"]},
                 {"items": ["edit/lens"]}
             ]},
             "right": {"zones": [{"items": ["edit/details"]}]}
@@ -1092,7 +1135,7 @@ mod tests {
         let a = from_value(View::Develop, &v);
         assert_eq!(a.left.home_w, HOME_W);
         // an older arrangement with three zones per side: the zones beyond the second go, their sections back home
-        assert_eq!(a.left.zones, vec![zone(&["presets/history"])], "at most two zones per side");
+        assert_eq!(a.left.zones, vec![zone(&["info/keywords"])], "at most two zones per side");
         assert_eq!(a.zone_of("edit/details"), None);
         assert_eq!(a.zone_of("edit/lens"), None);
         assert!(a.right.zones.is_empty(), "a section is never in two zones");
@@ -1102,18 +1145,18 @@ mod tests {
 
     #[test]
     fn the_test_hook_builds_an_arrangement() {
-        let t = parse_test("left=presets/history,edit/details;right=edit/lens;closed=presets/history;scroll=left1:120;anim=3").unwrap();
+        let t = parse_test("left=info/keywords,edit/details;right=edit/lens;closed=info/keywords;scroll=left1:120;anim=3").unwrap();
         assert_eq!(t.anim, Some(3.0));
         assert_eq!(t.view, View::Develop);
-        assert_eq!(t.arrangement.left.zones, vec![zone(&["presets/history", "edit/details"])]);
+        assert_eq!(t.arrangement.left.zones, vec![zone(&["info/keywords", "edit/details"])]);
         assert_eq!(t.arrangement.right.zones, vec![zone(&["edit/lens"])]);
-        assert_eq!(t.closed, vec!["presets/history"]);
+        assert_eq!(t.closed, vec!["info/keywords"]);
         assert_eq!(t.scroll, vec![(Side::Left, 1, 120.0)]);
         assert_eq!(parse_test("std").unwrap().arrangement, Arrangement::default());
         assert!(parse_test("none").unwrap().arrangement.left.zones.is_empty());
-        let p = parse_test("view=print;right=print-left/vorlagen").unwrap();
+        let p = parse_test("view=print;right=darkroom-print/papier").unwrap();
         assert_eq!(p.view, View::Print);
-        assert_eq!(p.arrangement.right.zones, vec![zone(&["print-left/vorlagen"])]);
+        assert_eq!(p.arrangement.right.zones, vec![zone(&["darkroom-print/papier"])]);
     }
 
     /// Print has its own arrangement, stored next to the others: sections of both print trays move like those of
@@ -1123,29 +1166,29 @@ mod tests {
         let d = Arrangement::default();
         assert!(d.left.zones.is_empty() && d.right.zones.is_empty());
         let mut a = d.clone();
-        assert!(a.move_to("print-right/ausgabe", Target::NewZone(Side::Left)));
-        assert!(a.move_to("print-left/seiten", Target::NewZone(Side::Right)));
-        assert!(a.move_to("print-right/text", Target::Zone { side: Side::Left, zone: 1, index: 0 }));
-        assert_eq!(a.left.zones, vec![zone(&["print-right/text", "print-right/ausgabe"])]);
+        assert!(a.move_to("darkroom-print/abzug", Target::NewZone(Side::Left)));
+        assert!(a.move_to("darkroom-print/papier", Target::NewZone(Side::Right)));
+        assert!(a.move_to("darkroom-print/rand_rahmen", Target::Zone { side: Side::Left, zone: 1, index: 0 }));
+        assert_eq!(a.left.zones, vec![zone(&["darkroom-print/rand_rahmen", "darkroom-print/abzug"])]);
         // never a third zone on a side
-        assert!(!a.move_to("print-right/bild", Target::NewZone(Side::Left)));
+        assert!(!a.move_to("darkroom-print/grad_und_papierton", Target::NewZone(Side::Left)));
         let mut dev = Arrangement::default();
-        assert!(dev.move_to("presets/history", Target::NewZone(Side::Left)));
+        assert!(dev.move_to("info/keywords", Target::NewZone(Side::Left)));
         let v = all_to_value(&[(View::Develop, &dev), (View::Print, &a)]);
         assert_eq!(from_value(View::Print, &v), a);
         assert_eq!(from_value(View::Develop, &v), dev);
         assert_eq!(from_value(View::Library, &v), Arrangement::default());
         // back home: the zone closes
-        assert!(a.move_to("print-left/seiten", Target::Home));
+        assert!(a.move_to("darkroom-print/papier", Target::Home));
         assert!(a.right.zones.is_empty());
         // missing, broken, of another version or with unknown sections: one zone per side
         assert_eq!(from_value(View::Print, &json!({"v": 1})), d);
         assert_eq!(from_value(View::Print, &json!({"v": 1, "print": "kaputt"})), d);
-        assert_eq!(from_value(View::Print, &json!({"v": 99, "print": {"left": {"zones": [{"items": ["print-left/seite"]}]}}})), d);
-        let v = json!({"v": 1, "print": {"left": {"w": -3, "zones": [{"w": "x", "items": ["unknown/x", "print-left/vorlagen", "print-left/vorlagen", 7]}]}, "right": 5}});
+        assert_eq!(from_value(View::Print, &json!({"v": 99, "print": {"left": {"zones": [{"items": ["darkroom-print/papier"]}]}}})), d);
+        let v = json!({"v": 1, "print": {"left": {"w": -3, "zones": [{"w": "x", "items": ["unknown/x", "darkroom-print/papier", "darkroom-print/papier", 7]}]}, "right": 5}});
         let r = from_value(View::Print, &v);
         assert_eq!(r.left.home_w, HOME_W);
-        assert_eq!(r.left.zones, vec![Zone { w: ZONE_W, items: vec!["print-left/vorlagen".into()] }]);
+        assert_eq!(r.left.zones, vec![Zone { w: ZONE_W, items: vec!["darkroom-print/papier".into()] }]);
         assert_eq!(r.right, d.right);
     }
 }

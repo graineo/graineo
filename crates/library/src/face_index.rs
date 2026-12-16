@@ -164,8 +164,18 @@ fn hidden(c: &Connection) -> std::collections::HashSet<i64> {
 
 /// Load all faces and people (in a background thread).
 pub fn load(c: &Connection) -> Result<FaceIndex, String> {
+    load_shown(c, crate::db::Shown::All)
+}
+
+/// Load the faces on the photos `shown` lets through and all people (in a background thread): while the Photos
+/// library is switched off, the faces on its photos neither show nor count (issue #47).
+pub fn load_shown(c: &Connection, shown: crate::db::Shown) -> Result<FaceIndex, String> {
     let hidden = hidden(c);
-    let mut st = c.prepare(SELECT).map_err(|e| e.to_string())?;
+    let sql = match shown {
+        crate::db::Shown::All => SELECT.to_string(),
+        _ => format!("{SELECT} WHERE d.folder NOT IN ({})", shown.hidden_folders_sql()),
+    };
+    let mut st = c.prepare(&sql).map_err(|e| e.to_string())?;
     let faces: Vec<Face> = st.query_map([], |r| row(r, &hidden)).map_err(|e| e.to_string())?.flatten().flatten().collect();
     let people = load_people(c, &hidden);
     let by_id = faces.iter().enumerate().map(|(i, f)| (f.id, i)).collect();

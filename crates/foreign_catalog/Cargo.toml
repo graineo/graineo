@@ -1,0 +1,17 @@
+[package]
+name = "foreign_catalog"
+description = "Read-only readers for photo metadata of other programs (Capture One, DxO PhotoLab, Nikon, XMP) into one neutral form"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+# Capture One catalogs are SQLite; same version and bundled build as the library crate
+rusqlite = { version = "0.41.0", features = ["bundled"] }
+# XMP packets (MIT/Apache-2.0, already used by crates/raw); no DTD, no entity expansion
+roxmltree = "0.21"
+# Nikon sidecars carry XMP packets as base64 (MIT/Apache-2.0, already used by crates/library)
+base64 = "0.23"
+
+[dev-dependencies]
+tempfile = "3"

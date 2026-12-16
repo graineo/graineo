@@ -55,7 +55,9 @@ fn sidecar_carries_camera_raw_settings_and_keeps_foreign_ones() {
 
     let two = std::fs::read_to_string(dir.join("IMG_2.xmp")).unwrap();
     assert!(two.contains("crs:Exposure2012=\"-1.30\"") && !two.contains("+0.50") && !two.contains("graineo:CameraRawSettings"), "foreign values stay:\n{two}");
-    assert!(two.contains("xmp:Rating=\"4\""), "our metadata is written beside them");
+    // Fremdbestand: a sidecar of another program stays untouched by default (setting `writeForeignSidecars` off):
+    // only graineo's own fields may be added, never the foreign rating/label/keywords
+    assert!(!two.contains("xmp:Rating=\"4\""), "foreign fields stay untouched by default:\n{two}");
     let three = std::fs::read_to_string(dir.join("IMG_3.xmp")).unwrap();
     assert!(!three.contains("crs:"), "finished images get none:\n{three}");
 

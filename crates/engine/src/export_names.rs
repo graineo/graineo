@@ -31,6 +31,17 @@ pub enum Collision {
     Overwrite,
     /// the photo is not exported
     Skip,
+    /// for repeated exports into the same folder: a photo whose development changed since its last export with the
+    /// same settings replaces its file (the old one goes to the trash), an unchanged one whose file exists is skipped
+    /// ([`JobNames::unchanged`], filled by the app from its export index)
+    OverwriteIfChanged,
+}
+
+impl Collision {
+    /// Does a taken name get replaced (the old file into the trash)?
+    pub fn replaces(self) -> bool {
+        matches!(self, Collision::Overwrite | Collision::OverwriteIfChanged)
+    }
 }
 
 /// Subfolders inside the export folder.
@@ -119,6 +130,9 @@ pub struct Plan {
 pub struct JobNames {
     pub names: Vec<PathBuf>,
     pub collision: Collision,
+    /// [`Collision::OverwriteIfChanged`]: per item, unchanged since its last export (its existing file is kept)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unchanged: Vec<bool>,
 }
 
 impl JobNames {
@@ -126,7 +140,17 @@ impl JobNames {
     /// next free name once the first file is written), the other modes keep the duplicates apart beforehand.
     pub fn from_plan(plan: &Plan, collision: Collision) -> JobNames {
         let names = plan.items.iter().map(|p| if collision == Collision::Number { p.base.clone() } else { p.unique.clone() }).collect();
-        JobNames { names, collision }
+        JobNames { names, collision, unchanged: Vec::new() }
+    }
+
+    /// Is item `i`, whose name is `taken` already, left out (skip, or unchanged with "overwrite if changed")?
+    pub fn skips(&self, i: usize, taken: bool) -> bool {
+        taken
+            && match self.collision {
+                Collision::Skip => true,
+                Collision::OverwriteIfChanged => self.unchanged.get(i).copied().unwrap_or(false),
+                Collision::Number | Collision::Overwrite => false,
+            }
     }
 
     /// Relative stem of item `i`, if planned.
@@ -494,6 +518,13 @@ mod tests {
         let p = plan(&Naming::default(), &[info(), info()], |_| ".jpg".into());
         assert_eq!(JobNames::from_plan(&p, Collision::Number).names, [PathBuf::from("IMG_0001"), PathBuf::from("IMG_0001")]);
         assert_eq!(JobNames::from_plan(&p, Collision::Skip).names, [PathBuf::from("IMG_0001"), PathBuf::from("IMG_0001-2")]);
+        assert_eq!(JobNames::from_plan(&p, Collision::OverwriteIfChanged).names, [PathBuf::from("IMG_0001"), PathBuf::from("IMG_0001-2")]);
+        let mut n = JobNames::from_plan(&p, Collision::OverwriteIfChanged);
+        n.unchanged = vec![true, false];
+        assert!(n.skips(0, true), "unchanged with a file: kept");
+        assert!(!n.skips(0, false), "unchanged without a file: written");
+        assert!(!n.skips(1, true), "changed: replaced");
+        assert!(Collision::OverwriteIfChanged.replaces() && !Collision::Skip.replaces());
     }
 
     #[test]

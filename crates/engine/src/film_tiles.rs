@@ -16,6 +16,9 @@ pub const EDGE: usize = 240;
 /// Tile key of Sigma's black and white.
 pub const SIGMA_MONO_KEY: &str = "sigma-mono";
 
+/// Tile key of the look "Foveon 2003" (older Foveon cameras): the colour parts of the variant on the base on hand.
+pub const FOVEON_2003_KEY: &str = "foveon-2003";
+
 /// Tiles computed so far: `(mode, RGB image upright)`; the last answer of a run has `end` set and no tiles. `key`: the
 /// state ([`crate::live::Latest::key`]) the tiles belong to.
 pub struct Tiles {
@@ -143,6 +146,11 @@ pub fn compute(previews: &Previews, cal: &develop::Calibration, settings: &Setti
             s.monochrome = true;
             s
         };
+        let foveon_2003 = || {
+            let mut s = colour("");
+            s.variant = develop::RenderVariant::Foveon2003;
+            s
+        };
         for m in modes {
             if !live() {
                 break;
@@ -150,6 +158,7 @@ pub fn compute(previews: &Previews, cal: &develop::Calibration, settings: &Setti
             let tile = match m.strip_prefix("sigma:") {
                 Some(mode) => Some(colour(mode)),
                 None if m == SIGMA_MONO_KEY => Some(mono()),
+                None if m == FOVEON_2003_KEY => Some(foveon_2003()),
                 None => None,
             };
             let preview = previews.developed_for(tile.as_ref().unwrap_or(settings));

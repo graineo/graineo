@@ -619,7 +619,9 @@ pub fn distance(a: &str, b: &str) -> usize {
 
 /// What the evaluation needs per row (prepared by the caller).
 pub struct Context<'a> {
-    pub db: &'a Db,
+    /// the catalogue; `None` (browser version, a viewed folder without catalogue entries): only what the rows
+    /// themselves hold is searched (name, camera, lens, format, folder, exposure, capture time, rating, label, flag)
+    pub db: Option<&'a Db>,
     pub rows: &'a [Row],
     /// folder path per folder ID (absolute)
     pub folder_paths: &'a HashMap<i64, String>,
@@ -867,6 +869,41 @@ fn images_with_keywords(db: &Db) -> HashSet<i64> {
     st.query_map([], |r| r.get::<_, i64>(0)).map(|r| r.flatten().collect()).unwrap_or_default()
 }
 
+/// Fields only the catalogue knows (keywords, people, places, albums, has/no, AI and aesthetic ranks, edit and import
+/// times): without a catalogue they find nothing.
+pub fn catalog_only(field: &str) -> bool {
+    matches!(canon(field), "keyword" | "person" | "place" | "album" | "has" | "no" | "ai" | "edited" | "imported") || canon(field).starts_with("aesthetic")
+}
+
+/// Does the query ask for something only the catalogue knows ([`catalog_only`])?
+pub fn needs_catalog(q: &Query) -> bool {
+    q.clauses.iter().flatten().any(|t| matches!(&t.kind, Kind::Field(f, _) if catalog_only(f)))
+}
+
+/// Does the query read values that come from a file's header (camera, lens, exposure, capture time) or free words
+/// (which also look into camera and lens)? Then a viewed folder's header data must be read before it is searched.
+pub fn needs_file_header(q: &Query) -> bool {
+    const FIELDS: [&str; 12] = ["camera", "lens", "aperture", "focal", "iso", "shutter", "date", "year", "month", "day", "weekday", "time"];
+    q.clauses.iter().flatten().any(|t| match &t.kind {
+        Kind::Word { .. } => true,
+        Kind::Field(f, _) => FIELDS.contains(&f.as_str()),
+    })
+}
+
+/// Free word without a catalogue: part of the file name, camera (stored and display name), lens, format or place.
+fn row_word_hits(rows: &[Row], text: &str) -> Vec<bool> {
+    let w = fold_text(text);
+    let w = w.trim();
+    let flat = only_alnum(text);
+    rows.iter()
+        .map(|z| {
+            let has = |s: &str| fold_text(s).contains(w);
+            (!w.is_empty() && (has(&z.name) || z.copy.as_deref().is_some_and(has) || z.camera.as_deref().is_some_and(|c| has(c) || has(&raw::camera_label(c))) || z.lens.as_deref().is_some_and(has) || has(&z.format) || z.place.as_deref().is_some_and(has)))
+                || (flat.chars().count() >= 3 && (only_alnum(&z.name).contains(&flat) || z.copy.as_deref().is_some_and(|c| only_alnum(c).contains(&flat))))
+        })
+        .collect()
+}
+
 /// Hits of a term (without NOT) as a bit field per row.
 fn eval_term(k: &Context, kind: &Kind, index: &HashMap<i64, usize>) -> Vec<bool> {
     let n = k.rows.len();
@@ -879,15 +916,18 @@ fn eval_term(k: &Context, kind: &Kind, index: &HashMap<i64, usize>) -> Vec<bool>
         }
         v
     };
+    // what only the catalogue knows finds nothing without it (the caller says so: [`needs_catalog`])
+    let in_catalog = |f: &dyn Fn(&Db) -> HashSet<i64>| k.db.map_or_else(|| vec![false; n], |db| from_set(f(db)));
     match kind {
         Kind::Word { text, phrase, prefix } => {
-            let mut v = from_set(word_matches(k.db, text, *phrase, *prefix));
+            let Some(db) = k.db else { return row_word_hits(k.rows, text) };
+            let mut v = from_set(word_matches(db, text, *phrase, *prefix));
             // plus the photos with a confirmed face of a person with this name: live, the full-text index may not know
             // a person confirmed a moment ago ("Christa", "Christa M.")
             let folded = fold_text(text);
             let folded = folded.trim();
             if folded.chars().count() >= 3 {
-                for b in person_images(k.db, folded, false) {
+                for b in person_images(db, folded, false) {
                     if let Some(&i) = index.get(&b) {
                         v[i] = true;
                     }
@@ -906,28 +946,27 @@ fn eval_term(k: &Context, kind: &Kind, index: &HashMap<i64, usize>) -> Vec<bool>
         }
         Kind::Field(f, cmp) => match f.as_str() {
             "keyword" => match text_of(cmp) {
-                Some((t, exact)) => from_set(keyword_images(k.db, t, exact)),
+                Some((t, exact)) => in_catalog(&|db| keyword_images(db, t, exact)),
                 None => vec![false; n],
             },
             "person" => match text_of(cmp) {
                 // photos with a confirmed face of this person (name contains … / equals … with `person:="…"`)
-                Some((t, exact)) => from_set(person_images(k.db, t, exact)),
+                Some((t, exact)) => in_catalog(&|db| person_images(db, t, exact)),
                 None => vec![false; n],
             },
             "place" => match text_of(cmp) {
-                Some((t, exact)) => from_set(place_images(k.db, t, exact)),
+                Some((t, exact)) => in_catalog(&|db| place_images(db, t, exact)),
                 None => vec![false; n],
             },
             "album" => match text_of(cmp) {
-                Some((t, exact)) => from_set(collection_images(k.db, t, exact)),
+                Some((t, exact)) => in_catalog(&|db| collection_images(db, t, exact)),
                 None => vec![false; n],
             },
             "no" | "has" => {
                 // "has:person" / "no:person": photos with/without a named (confirmed) face; any name of the person
                 // field counts ("personne", "人物" …)
                 let person = matches!(cmp, Cmp::Text(t) if crate::search::fold_text(t).starts_with("person") || crate::search_fields::field_id(t) == Some("person"));
-                let m = if person { images_with_people(k.db) } else { images_with_keywords(k.db) };
-                let v = from_set(m);
+                let v = in_catalog(&|db| if person { images_with_people(db) } else { images_with_keywords(db) });
                 if f == "no" {
                     v.into_iter().map(|x| !x).collect()
                 } else {
@@ -939,7 +978,8 @@ fn eval_term(k: &Context, kind: &Kind, index: &HashMap<i64, usize>) -> Vec<bool>
                 .iter()
                 .map(|z| match f.as_str() {
                     "lens" => text_ok(z.lens.as_deref(), cmp),
-                    "camera" => text_ok(z.camera.as_deref(), cmp),
+                    // the stored text or its display name ("PENTAX K-1" and "Pentax K-1" both find the camera)
+                    "camera" => text_ok(z.camera.as_deref(), cmp) || z.camera.as_deref().is_some_and(|c| text_ok(Some(&raw::camera_label(c)), cmp)),
                     "format" => text_ok(Some(z.format.as_str()), cmp),
                     "name" => text_ok(Some(&z.name), cmp) || text_ok(z.copy.as_deref(), cmp),
                     "folder" => text_ok(k.folder_paths.get(&z.folder).map(String::as_str), cmp),
@@ -1107,9 +1147,11 @@ pub fn evaluate_with(k: &Context, a: &Query, cancelled: &dyn Fn() -> bool) -> Op
     if plain.len() == clauses.len() && plain.len() >= 2 {
         let whole = fold_text(&plain.join(" "));
         if whole.chars().count() >= 3 {
-            for b in person_images(k.db, whole.trim(), false) {
-                if let Some(&i) = index.get(&b) {
-                    result[i] = true;
+            if let Some(db) = k.db {
+                for b in person_images(db, whole.trim(), false) {
+                    if let Some(&i) = index.get(&b) {
+                        result[i] = true;
+                    }
                 }
             }
         }
@@ -1385,7 +1427,7 @@ mod tests {
             .unwrap();
         let rows: Vec<Row> = (1..=3).map(|i| Row { image: i, file: i, folder: 1, name: format!("{i}.jpg"), format: "JPG".into(), ..Default::default() }).collect();
         let folders = HashMap::new();
-        let k = Context { db: &db, rows: &rows, folder_paths: &folders };
+        let k = Context { db: Some(&db), rows: &rows, folder_paths: &folders };
         assert_eq!(evaluate(&k, &parse("ort:rom")), vec![true, false, false], "only the place, not the keyword Rom-Reise");
         assert_eq!(evaluate(&k, &parse("ort:italien")), vec![true, false, false], "the parent place finds its children");
         assert_eq!(evaluate(&k, &parse("person:christa")), vec![false, true, false]);
@@ -1403,6 +1445,47 @@ mod tests {
         assert_eq!(evaluate(&k, &parse("keyword:\"Italien > Rom\"")), vec![true, false, false], "the end of a path");
         assert_eq!(evaluate(&k, &parse("keyword:=\"Italien > Rom\"")), vec![false, false, false], "exact = from the top");
         assert_eq!(evaluate(&k, &parse("keyword:=\"Orte > Italien\"")), vec![true, false, false], "with the children below");
+    }
+
+    /// Without a catalogue (browser, viewed folder) the rows alone are searched: name, camera, lens, year, exposure
+    /// find exactly their photos with the same syntax; what only the catalogue knows finds nothing and says so.
+    #[test]
+    fn rows_alone_without_catalogue() {
+        let mk = |i: i64, name: &str, cam: &str, lens: &str, cap: &str, iso: i64| Row {
+            image: i,
+            folder: -1,
+            name: name.into(),
+            format: "JPG".into(),
+            camera: Some(cam.into()),
+            lens: Some(lens.into()),
+            capture: Some(cap.into()),
+            iso: Some(iso),
+            focal: Some(35.0),
+            ..Default::default()
+        };
+        let rows = vec![
+            mk(1, "IMG_0001.jpg", "Canon EOS R5", "RF 35mm F1.8", "2021-05-01T10:00:00", 100),
+            mk(2, "DSCF1234.jpg", "FUJIFILM X100V", "Fujinon 23mm", "2022-07-02T11:00:00", 800),
+            mk(3, "IMG_0003.jpg", "Canon EOS R5", "RF 24-70mm", "2022-08-03T12:00:00", 3200),
+        ];
+        let folders = HashMap::new();
+        let k = Context { db: None, rows: &rows, folder_paths: &folders };
+        let find = |q: &str| evaluate(&k, &parse(q));
+        assert_eq!(find("dscf"), vec![false, true, false], "free word: file name");
+        assert_eq!(find("1234"), vec![false, true, false], "free word: part of the name");
+        assert_eq!(find("fujifilm"), vec![false, true, false], "free word: camera");
+        assert_eq!(find("camera:\"Canon EOS R5\""), vec![true, false, true]);
+        assert_eq!(find("camera:=\"Canon EOS R5\" lens:70mm"), vec![false, false, true]);
+        assert_eq!(find("year:2022"), vec![false, true, true]);
+        assert_eq!(find("iso:>=800"), vec![false, true, true]);
+        assert_eq!(find("-camera:canon"), vec![false, true, false]);
+        assert_eq!(find("name:img year:2021"), vec![true, false, false]);
+        assert_eq!(find("date:2022-07"), vec![false, true, false]);
+        // the catalogue's fields: no hit, and the caller can tell
+        assert_eq!(find("keyword:Rom"), vec![false; 3]);
+        assert!(needs_catalog(&parse("keyword:Rom")) && needs_catalog(&parse("camera:canon person:x")));
+        assert!(!needs_catalog(&parse("camera:canon iso:100 dscf")));
+        assert!(needs_file_header(&parse("camera:canon")) && needs_file_header(&parse("dscf")) && !needs_file_header(&parse("name:img rating:3")));
     }
 
     /// Every name of a field gives the same query (base form inside), quoted values can be negated,

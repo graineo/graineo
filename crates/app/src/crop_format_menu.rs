@@ -7,7 +7,7 @@ use crate::crop_formats;
 use crate::lr;
 
 /// Width of the landscape/portrait toggle (`lr::orientation_toggle`).
-const ORIENTATION_W: f32 = 48.0;
+const ORIENTATION_W: f32 = 56.0;
 
 /// Built-in ratios in landscape form with their labels.
 pub const BUILT_IN: [(f32, &str); 9] =
@@ -92,11 +92,15 @@ pub fn row(ui: &mut egui::Ui, current: Option<f32>, original: f32, original_on: 
         _ => shown_label(current, original, original_on, &own_pairs, landscape),
     };
     ui.horizontal(|ui| {
-        crate::crop_panel_ui::row_label(ui, crate::tr("Format"));
+        // a narrow tray: the label column gives up some room so menu, orientation and lock fit beside it
+        let label_w = if lr::visible_width(ui) < 260.0 { 70.0 } else { 96.0 };
+        lr::field_label_sized(ui, crate::tr("Format"), label_w, lr::CONTROL_H);
         // the menu fills the value column up to landscape/portrait and the lock at the right edge; all three as high
         // as a segmented choice
+        // tight gaps: in a narrow tray the three parts have to fit beside the label
+        ui.spacing_mut().item_spacing.x = 4.0;
         let gap = ui.spacing().item_spacing.x;
-        let combo_w = (ui.available_width() - ORIENTATION_W - lr::CONTROL_H - 2.0 * gap).max(72.0);
+        let combo_w = (lr::visible_width(ui) - ORIENTATION_W - lr::CONTROL_H - 2.0 * gap).max(40.0);
         ui.spacing_mut().interact_size.y = lr::CONTROL_H;
         lr::combo("crop-format").selected_text(egui::RichText::new(label).color(lr::TEXT_STRONG())).width(combo_w).height(f32::INFINITY).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
             ui.set_min_width(170.0);

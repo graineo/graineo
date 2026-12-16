@@ -11,6 +11,9 @@ pub struct Codes {
     pub crop: [usize; 4],
     /// interleaved RGB
     pub data: Vec<i32>,
+    /// the automatic white balance took the neutral point the camera stored, where the standard would have estimated
+    /// one from the image ([`super::variant::NeutralSource`]); the look "Foveon 2003" then adds no warmth
+    pub neutral_swapped: bool,
 }
 
 /// Camera data (CAMF), header properties and the colour space set in the camera.

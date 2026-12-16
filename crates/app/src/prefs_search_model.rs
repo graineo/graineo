@@ -213,8 +213,10 @@ fn card(ui: &mut egui::Ui, ctx: &egui::Context, s: Stage, facts: Option<&Facts>,
         // heading: name, recommendation, quality scale
         ui.horizontal(|ui| {
             let g = lr::caps(ui.painter(), crate::tr(i.title), lr::semibold(11.0), lr::TEXT());
-            let (r, _) = ui.allocate_exact_size(g.size(), egui::Sense::hover());
+            let (r, title_resp) = ui.allocate_exact_size(g.size(), egui::Sense::hover());
             ui.painter().galley(r.min, g, lr::TEXT());
+            // purpose and the prose facts are the tooltip of the title, the numbers stay on the card
+            lr::hover_tip(ui, &title_resp, &format!("{}\n\n{}: {}\n{}: {}\n{}: {}", crate::tr(i.purpose), crate::tr("Für wen"), crate::tr(i.for_whom), crate::tr("Stärken"), crate::tr(i.strengths), crate::tr("Schwächen"), crate::tr(i.weaknesses)));
             if s == sm::RECOMMENDED {
                 ui.add_space(6.0);
                 crate::dialog::chip(ui, crate::tr("Für die meisten"));
@@ -225,11 +227,6 @@ fn card(ui: &mut egui::Ui, ctx: &egui::Context, s: Stage, facts: Option<&Facts>,
                 ui.label(egui::RichText::new(crate::tr("Qualität")).small().color(lr::TEXT_DIM()));
             });
         });
-        ui.add(egui::Label::new(egui::RichText::new(crate::tr(i.purpose)).color(lr::TEXT())).wrap());
-        ui.add_space(2.0);
-        fact(ui, "Für wen", crate::tr(i.for_whom));
-        fact(ui, "Stärken", crate::tr(i.strengths));
-        fact(ui, "Schwächen", crate::tr(i.weaknesses));
         fact(ui, "Sprachen", crate::tr(i.languages));
         fact(ui, "Größe", &crate::trf!("Download {d} · Arbeitsspeicher {a} beim Suchen, {b} beim Einlesen", d = crate::dialog::size(s.download_bytes()), a = mb(i.memory_search_mb), b = mb(i.memory_read_mb)));
         let all = vectors.map_or(0, |v| v.1);

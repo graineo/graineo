@@ -36,7 +36,7 @@ fn explain(name: &str) -> Option<&'static str> {
         ("DarkShield", crate::tr("Abgedeckte Sensorbereiche: liefern den Schwarzwert (Dunkelrauschen) je Schicht.")),
         ("ActiveImageArea", crate::tr("Sensorbereich, der tatsächlich zum Bild gehört (links, oben, rechts, unten).")),
         ("BadPixels", crate::tr("Liste bekannter Defektpixel aus der Werkskalibrierung (werden ersetzt).")),
-        ("BadCluster", crate::tr("Defekte Pixelgruppen (z. B. für das Kamera-JPEG).")),
+        ("BadCluster", crate::tr("Defekte Pixelgruppen (für das Kamera-JPEG).")),
         ("BadnessTable", crate::tr("Schwellen, ab wann ein Pixel als defekt gilt (je ISO-Stufe).")),
         ("ISONoiseSettings", crate::tr("Rauschmodell je ISO-Stufe: Parameter der Sigma-Rauschunterdrückung (Spalten = Stärken, Radien, Schwellen).")),
         ("DenoisingSlidersStep", crate::tr("Was Sigmas Rauschregler je Stufe bewirken (5 Stufen × 13 Parameter).")),
@@ -110,7 +110,7 @@ impl CamfInspector {
                     .color(lr::TEXT_DIM()),
                 );
                 egui::Panel::left("camf-list").resizable(true).default_size(280.0).show(ui, |ui| {
-                    crate::lr::edit_field(ui, egui::TextEdit::singleline(&mut self.filter).hint_text(crate::tr("Suchen (z. B. SpatialGain, WB, Noise) …")).desired_width(f32::INFINITY));
+                    crate::lr::edit_field(ui, egui::TextEdit::singleline(&mut self.filter).hint_text(crate::tr("Suchen …")).desired_width(f32::INFINITY));
                     egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
                         let f = self.filter.to_lowercase();
                         for name in camf.order.iter().filter(|n| f.is_empty() || n.to_lowercase().contains(&f)) {

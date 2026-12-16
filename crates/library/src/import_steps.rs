@@ -33,16 +33,32 @@ pub struct Placement<'a> {
     pub backup: Option<&'a Path>,
     /// a camera as the source (files are fetched through it)
     pub camera: Option<&'a dyn crate::import_source::Source>,
+    /// camera names of the order (`{Camera}`, `{Sensor}` …; the table as it was when the import started)
+    pub cameras: &'a crate::camera_names::Table,
 }
 
 impl Placement<'_> {
-    /// The folder a file of day `tag` goes to below `base`.
-    pub fn dir(&self, base: &Path, tag: &str) -> PathBuf {
-        if self.by_date && crate::card_import::is_day(tag) {
-            base.join(crate::folder_pattern::apply(self.pattern, tag))
-        } else {
-            base.to_path_buf()
+    /// The folder the file `k` goes to below `base`: by its day and, when the pattern asks for it, its camera.
+    pub fn dir(&self, base: &Path, k: &Candidate) -> PathBuf {
+        if !(self.by_date && crate::card_import::is_day(&k.tag)) {
+            return base.to_path_buf();
         }
+        if !crate::folder_pattern::uses_camera(self.pattern) {
+            return base.join(crate::folder_pattern::apply(self.pattern, &k.tag));
+        }
+        base.join(crate::folder_pattern::apply_for(self.pattern, &k.tag, &self.vars(k)))
+    }
+
+    /// What the camera of `k` puts into the pattern; the serial number is read from the file only when the pattern
+    /// uses it and the scan did not bring it (a camera over USB has none to offer before the download).
+    pub fn vars(&self, k: &Candidate) -> crate::folder_pattern::CameraVars {
+        let mut body = k.body.clone();
+        if crate::folder_pattern::uses_serial(self.pattern) && body.as_ref().is_some_and(|b| b.serial.is_none()) && !crate::import_source::is_camera(&k.path) {
+            if let Some(b) = body.as_mut() {
+                b.serial = crate::exif::serial(&k.path, &k.format);
+            }
+        }
+        self.cameras.vars(body.as_ref(), &k.format)
     }
 }
 
@@ -82,7 +98,7 @@ pub fn copy_group(group: &[&Candidate], at: &Placement, bytes: &mut dyn FnMut(u6
     let mut g = GroupCopy::default();
     let mut done: u64 = 0;
     for k in group {
-        let dir = at.dir(at.target, &k.tag);
+        let dir = at.dir(at.target, k);
         let name = k.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let base = done;
         let mut b = |n: u64| bytes(base + n);
@@ -118,7 +134,7 @@ pub fn copy_group(group: &[&Candidate], at: &Placement, bytes: &mut dyn FnMut(u6
             }
         }
         if let Some(s) = at.backup {
-            let backup_dir = at.dir(s, &k.tag);
+            let backup_dir = at.dir(s, k);
             // second copy from the first one just verified (faster than reading the card a second time)
             let from = first.clone().unwrap_or_else(|| k.path.clone());
             let base = done;
@@ -258,7 +274,7 @@ pub fn register_batch(db: &Db, target: &Path, files: &[ToEnter], run: i64) -> Re
 }
 
 /// The root folder a copied folder `dir` belongs to, created if needed (`true`: created now). See [`register_batch`].
-fn root_for(db: &Db, target: &Path, dir: &Path) -> Result<(Root, bool), String> {
+pub(crate) fn root_for(db: &Db, target: &Path, dir: &Path) -> Result<(Root, bool), String> {
     if let Some(r) = db.root_to_path(dir) {
         return Ok((r, false));
     }

@@ -11,9 +11,6 @@ pub fn mosaic_pose(on: bool, previous: &mut Option<ViewPose>, current: ViewPose,
 pub fn maximum_factor(sensor: bool, darkroom: bool) -> f32 {
     if sensor { 32.0 } else if darkroom { 12.0 } else { 4.0 }
 }
-pub fn preset_steps(sensor: bool) -> &'static [f32] {
-    if sensor { &[1.0, 2.0, 4.0, 8.0, 16.0, 32.0] } else { &[1.0, 2.0, 4.0] }
-}
 
 pub const DURATION: f64 = 0.180;
 pub type ViewPose = (f32, Vec2);
@@ -273,8 +270,6 @@ mod tests {
         assert_eq!(maximum_factor(true, false), 32.0);
         assert_eq!(maximum_factor(false, false), 4.0);
         assert_eq!(maximum_factor(false, true), 12.0);
-        assert_eq!(preset_steps(true), &[1.0, 2.0, 4.0, 8.0, 16.0, 32.0]);
-        assert_eq!(preset_steps(false), &[1.0, 2.0, 4.0]);
     }
     fn view_frame() -> Frame {
         (1, Vec2::new(900.0, 600.0), Vec2::new(1000.0, 700.0), false)

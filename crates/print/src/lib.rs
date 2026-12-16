@@ -9,6 +9,7 @@
 pub mod icc;
 pub mod layout;
 pub mod output;
+pub mod print_size;
 pub mod raster;
 pub mod sharpen;
 pub mod template;

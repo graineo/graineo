@@ -10,7 +10,7 @@ const testRoute = (name) => (LOCAL ? q.get(name) : null);
 const canvas = document.getElementById('app');
 const msgEl = document.getElementById('msg');
 const T0 = performance.now();
-const demo = (window.__demo = { log: [], metrics: {}, exports: [], downloads: [], io: [], ready: false, t0: T0 });
+const demo = (window.__demo = { log: [], metrics: {}, exports: [], downloads: [], io: [], film: [], ready: false, t0: T0 });
 const log = (s) => { demo.log.push(`${((performance.now() - T0) / 1000).toFixed(2)} ${s}`); console.log(s); };
 const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const de = /^de\b/i.test(navigator.language || '');
@@ -89,7 +89,8 @@ async function startEngine(threads, module, head, url, film, testEnv) {
   if (film) {
     // the film data: a read-only tree of the I/O worker, fetched file by file when a film is used (io-worker.js)
     env.push('GRAINEO_FILM_DATA=/film');
-    ioWorker.postMessage({ film: { base: `pkg/${film.dir}/`, files: film.files } });
+    // test hook (?filmfail=<path prefix>, local only): fetches of those film files fail until the interface asks to try again
+    ioWorker.postMessage({ film: { base: `pkg/${film.dir}/`, files: film.files, fail: testRoute('filmfail') || '' } });
   }
   if (q.has('log')) env.push('GRAINEO_LOG=1'); // the engine's trace log in the page log (console)
   const base = { mem, module, args: ['engine-worker'], env, tidCounter, sleepCell, cmdCtl, cellBuf };
@@ -388,11 +389,56 @@ function pageOp(op) {
   if (op.persist) ioWorker.postMessage({ persist: op.persist });
   if (op.sidecars !== undefined) { writeSidecars = !!op.sidecars && !noPicker; ioWorker.postMessage({ inFolder: writeSidecars }); if (writeSidecars) requestWrite(false); else writeBtn.style.display = 'none'; }
   if (op.clearData) ioWorker.postMessage({ clearStore: true });
+  if (op.filmRetry) ioWorker.postMessage({ filmRetry: true });
   if (op.zipSidecars) ioWorker.postMessage({ zipSidecars: op.zipSidecars });
+  if (op.restoreBackup) chooseBackup(op.restoreBackup);
   if (op.openUrl) openLink(op.openUrl);
+  if (op.persistStorage) askPersistence();
 }
+// Keeping the browser's storage (crates/app/src/browser.rs, ask_persistence): at the first edit kept in the browser the
+// interface asks once to make the storage persistent (Chrome/Edge decide by themselves, Firefox shows a dialog); the
+// answer, and the state when a folder is mounted, go back to the folder menu ("Dauerhaft gespeichert").
+function reportPersistence(asked) {
+  if (!navigator.storage || !navigator.storage.persisted) return;
+  const call = asked && navigator.storage.persist ? navigator.storage.persist() : navigator.storage.persisted();
+  call.then((persisted) => { log(`storage persistent: ${persisted}${asked ? ' (asked)' : ''}`); toUi({ storeEvent: { persisted: !!persisted, asked } }); })
+    .catch((x) => log(`storage persist: ${x}`));
+}
+function askPersistence() { reportPersistence(true); }
+// "Sicherung wiederherstellen …": the browser's file dialog (inside the click on the app's menu item, which is still a
+// fresh user gesture) for the backup ZIP or .xmp files; the I/O worker puts them into the folder's copies and reads the
+// folder again (io-worker.js, restoreBackup)
+const backupInput = document.createElement('input');
+backupInput.type = 'file';
+backupInput.accept = '.zip,.xmp';
+backupInput.multiple = true;
+backupInput.style.display = 'none';
+document.body.append(backupInput);
+let backupFolder = null;
+function chooseBackup(folder) {
+  backupFolder = folder;
+  backupInput.value = '';
+  backupInput.click();
+}
+backupInput.addEventListener('change', () => {
+  const files = [...backupInput.files];
+  log(`restore backup into ${backupFolder}: ${files.map((f) => f.name).join(', ')}`);
+  if (files.length && backupFolder) ioWorker.postMessage({ restore: { folder: backupFolder, files } });
+});
 // a link of the interface (privacy notice, source code, support): a new tab, only http(s); relative to the page
 function openLink(url) {
+  // "source:" = the source of this very package (manifest.source.url); the tab opens at once (popup blockers), the
+  // address follows when the manifest is read
+  if (url === 'source:') {
+    const w = window.open('about:blank', '_blank');
+    if (!w) { log('link blocked by the browser: source code'); return; }
+    w.opener = null;
+    fetch('pkg/manifest.json', { cache: 'no-cache' }).then((r) => r.json()).then((m) => {
+      const s = m && m.source && m.source.url;
+      w.location.href = /^https:\/\//.test(s || '') ? s : 'pkg/SOURCE.txt';
+    }).catch(() => { w.location.href = 'pkg/SOURCE.txt'; });
+    return;
+  }
   let u;
   try { u = new URL(url, location.href); } catch (_) { return; }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return;
@@ -464,7 +510,14 @@ canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.point
 canvas.addEventListener('pointerup', (e) => ev({ t: 'up', b: e.button, ...pos(e), ...mods(e) }));
 canvas.addEventListener('pointerleave', () => ev({ t: 'leave' }));
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-canvas.addEventListener('wheel', (e) => { e.preventDefault(); ev({ t: 'wheel', dx: e.deltaX, dy: e.deltaY, mode: e.deltaMode, ...pos(e), ...mods(e) }); }, { passive: false });
+// the device of a wheel event (mouse wheel or trackpad): the browser does not say, wheel-kind.js decides (?wheelsrc=unknown, local
+// test route: send none, as before the interface knew it)
+const wheelState = window.graineoWheelKind.state();
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const src = testRoute('wheelsrc') === 'unknown' ? '' : window.graineoWheelKind.classify(wheelState, { dx: e.deltaX, dy: e.deltaY, mode: e.deltaMode, wdx: e.wheelDeltaX, wdy: e.wheelDeltaY, t: e.timeStamp });
+  ev({ t: 'wheel', dx: e.deltaX, dy: e.deltaY, mode: e.deltaMode, src, ...pos(e), ...mods(e) });
+}, { passive: false });
 const PREVENT = new Set(['o', 'e']);
 function key(e, down) {
   if (pickOpen()) { if (down && e.key === 'Escape') pickCancelled('Esc'); return; } // the panel has the keys
@@ -495,6 +548,7 @@ new ResizeObserver(() => ev({ t: 'resize', w: canvas.clientWidth, h: canvas.clie
       log(`folder ${m.mounted.folder}: ${m.mounted.files.length} photos, ${m.mounted.skipped.length} skipped${m.mounted.capped ? `, stopped after ${m.mounted.capped} entries` : ''}`);
       folderNote(m.mounted.capped ? (de ? `Mehr als ${m.mounted.capped.toLocaleString()} Dateien im Ordner und seinen Unterordnern: nur die ersten gelesen. Für alle Fotos einen Unterordner wählen.` : `More than ${m.mounted.capped.toLocaleString()} files in the folder and its subfolders: only the first were read. Choose a subfolder to see all photos.`) : null, m.mounted.capped ? 12000 : 0);
       toUi({ mounted: m.mounted });
+      reportPersistence(false);
     }
     if (m.iostat) { demo.io.push(m.iostat); log(`read ${m.iostat.name}: ${(m.iostat.bytes / 1e6).toFixed(1)} MB in ${m.iostat.ms.toFixed(0)} ms (${m.iostat.reads} reads)`); }
     if (m.error) log('io: ' + m.error);
@@ -502,6 +556,9 @@ new ResizeObserver(() => ev({ t: 'resize', w: canvas.clientWidth, h: canvas.clie
     if (m.store) storeLoaded(m.store);
     if (m.storeError) { log(`storage: ${m.storeError.what} ${m.storeError.name} ${m.storeError.msg}`); toUi({ storeEvent: { error: m.storeError } }); }
     if (m.writable) toUi({ storeEvent: { writable: m.writable.folder } });
+    if (m.restored) { log(`restored ${m.restored.count} sidecars into ${m.restored.folder}`); toUi({ storeEvent: { restored: m.restored.count } }); }
+    // a film file fetched on demand (io-worker.js): the interface says that a film is loading / failed (test: demo.film)
+    if (m.filmFetch) { demo.film.push(m.filmFetch); log(`film ${m.filmFetch.state} ${m.filmFetch.file}${m.filmFetch.msg ? ' ' + m.filmFetch.msg : ''}`); toUi({ filmFetch: m.filmFetch }); }
     if (m.cleared) { log('storage cleared'); location.reload(); }
   };
   // what the interface kept from earlier visits (settings, export templates), before it starts

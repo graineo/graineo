@@ -210,7 +210,7 @@ pub fn open_failed(error: &str) -> Notice {
                 crate::tr("Zu groß für den Browser"),
                 crate::tr("zu groß für den Browser"),
                 crate::tr("Datei zu groß für den Browser"),
-                crate::trf!("Dieses Foto hat {mp} MP; im Browser lassen sich fertige Bilder bis {limit} MP öffnen (Arbeitsspeicher des Browsers). Die Desktop-App öffnet es.", mp = mp, limit = limit),
+                crate::trf!("Dieses Foto hat {mp} MP; im Browser lassen sich Fotos bis {limit} MP öffnen (Arbeitsspeicher des Browsers). Die Desktop-App öffnet es.", mp = mp, limit = limit),
             )
         };
     }
@@ -251,6 +251,9 @@ pub fn unsupported_text(path: &Path) -> Option<String> {
         Spec::OpenFailed(t) if t.contains(raw::NIKON_HE) => Some(crate::tr("NEF-Kompression „Hohe Effizienz“ – noch nicht unterstützt").to_string()),
         Spec::Unreadable(t) if t.contains(raw::DAMAGED) => Some(crate::tr("Datei beschädigt oder unvollständig").to_string()),
         Spec::OpenFailed(t) if t.contains(raw::UNSUPPORTED_FORMAT) => Some(crate::tr("Format wird noch nicht unterstützt – Vorschau aus der Datei").to_string()),
+        Spec::OpenFailed(t) if engine::raw_open::too_large_for_browser(t).is_some() => {
+            engine::raw_open::too_large_for_browser(t).map(|(mp, limit)| crate::trf!("Zu groß für den Browser: {mp} MP, Grenze {limit} MP", mp = mp, limit = limit).to_string())
+        }
         Spec::OpenFailed(t) => raw::unknown_camera(t).map(|c| format!("{}\n{}", crate::trf!("Diese Kamera ({a}) wird noch nicht unterstützt.", a = c), unknown_camera_advice())),
         _ => None,
     })

@@ -36,6 +36,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use image::RgbImage;
 
 mod backlog;
+mod one_read;
 pub mod guarded_read;
 pub mod legacy_keys;
 pub mod turn;
@@ -1835,6 +1836,8 @@ fn produce(cache: &Cache, a: &Job, develop: bool) -> Result<(RgbImage, Option<Me
         if cache.is_unreadable(a.key) {
             return Err(guarded_read::final_error("failed before"));
         }
+        #[cfg(test)]
+        tests::count_read(&a.path);
         let r = test_read_hook(&a.path).and_then(|_| load_upright(&a.path, &a.format, a.level, a.orientation)).map(|(img, m)| (img, m, false));
         if let Err(e) = &r {
             if guarded_read::failed_for_good(e) {
@@ -1920,6 +1923,21 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
         }
         // whatever happens below (also a panic in a reader): "running" and the heavy counter are reset
         let mut guard = RunningMark { inn: &inn, key: (a.key, a.level), heavy: false };
+        // a background grid job of a file decoded whole (compressed TIFF) whose offline copy is still open makes both
+        // levels from one read (preview/one_read.rs)
+        let widened = {
+            let large_level = large();
+            let mut running = inn.running.lock().unwrap_or_else(|e| e.into_inner());
+            let open = inn.backlog.lock().unwrap_or_else(|e| e.into_inner()).is_open(a.key, large_level);
+            let w = one_read::widened_level(&a.format, a.level, large_level, visible, open, running.contains(&(a.key, large_level)));
+            if w.is_some() {
+                running.insert((a.key, large_level));
+                inn.running_back.lock().unwrap_or_else(|e| e.into_inner()).insert((a.key, large_level));
+            }
+            w
+        };
+        let _widened_guard = widened.map(|l| RunningMark { inn: &inn, key: (a.key, l), heavy: false });
+        let made = Job { level: widened.unwrap_or(a.level), ..a.clone() };
         // visible tiles soon (utility), the rest of the library at the lowest priority (efficiency cores); the gates
         // of the development serve them accordingly (soon / idle, never before the photo on screen)
         if visible {
@@ -1946,7 +1964,7 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
             let t = sysdirs::clock::Instant::now();
             let _reading = visible.then(|| ReadingMark::new(&inn));
             // a damaged photo may make a reader (image crate, X3F, ImageIO) panic: that photo fails, the worker lives on
-            let produced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| produce(&inn.cache, &a, !visible))).unwrap_or_else(|p| {
+            let produced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| produce(&inn.cache, &made, !visible))).unwrap_or_else(|p| {
                 let why = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default();
                 eprintln!("preview: reader crashed on {}: {why}", a.path.display());
                 inn.failed.lock().unwrap_or_else(|e| e.into_inner()).insert(a.key);
@@ -1984,6 +2002,7 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
         {
             let mut backlog = inn.backlog.lock().unwrap_or_else(|e| e.into_inner());
             backlog.done(a.key, a.level);
+            backlog.done(made.key, made.level);
             let small_level = small();
             if a.level != small_level && inn.cache.has(a.key, small_level) {
                 backlog.done(a.key, small_level);
@@ -2160,6 +2179,42 @@ mod tests {
         let d = std::env::temp_dir().join(format!("graineo-preview-{name}-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// Reads of originals per path in `produce` (tests run in parallel, each with its own files).
+    static READS: Mutex<Option<HashMap<PathBuf, usize>>> = Mutex::new(None);
+
+    pub(super) fn count_read(path: &Path) {
+        *READS.lock().unwrap().get_or_insert_with(HashMap::new).entry(path.to_path_buf()).or_default() += 1;
+    }
+
+    fn reads(path: &Path) -> usize {
+        READS.lock().unwrap().as_ref().and_then(|m| m.get(path).copied()).unwrap_or(0)
+    }
+
+    /// A TIFF on another drive needs the grid preview and the offline copy: the background makes both from one read
+    /// of the original (preview/one_read.rs) instead of inflating the whole file twice.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_tiff_is_read_once_for_both_levels() {
+        let d = tmp("tiff-one-read");
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("scan.tif");
+        std::fs::write(&path, crate::tiff_check::tests::tiff(1)).unwrap();
+        let cache = Arc::new(Cache::open(&d.join("cache")));
+        let g = Generator::new(cache.clone(), 1, Box::new(|_| {}));
+        let job = |level: u32| Job { file: 1, path: path.clone(), format: "TIFF".into(), key: 0xB001, level, orientation: None };
+        g.soon(vec![job(small()), job(large())]);
+        let t = sysdirs::clock::Instant::now();
+        while !(cache.has(0xB001, small()) && cache.has(0xB001, large()) && g.open_soon() == 0) && t.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(cache.has(0xB001, small()) && cache.has(0xB001, large()), "both levels made");
+        assert_eq!(reads(&path), 1, "the original was read once");
+        assert_eq!(g.inner.backlog.lock().unwrap().open(), (0, 0), "nothing left open");
+        drop(g);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A truncated TIFF (strips beyond the end of the file) fails at once instead of reaching ImageIO, the failure is

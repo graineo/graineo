@@ -14,10 +14,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 use crate::db::Db;
 use crate::store;
+use crate::foreign_label_map::Program;
+use crate::foreign_sidecar::Owner;
 use crate::xmp::{Lightroom, ReadResult};
 
 type R<T> = Result<T, String>;
@@ -30,6 +32,8 @@ struct Content {
     result: (ReadResult, Option<i64>),
     develop: Option<String>,
     lightroom: Lightroom,
+    /// written by another program: which one, and the sidecar's path (its foreign label is kept, `crate::foreign_store`)
+    foreign: Option<(Program, PathBuf)>,
 }
 
 /// File of the library to read.
@@ -61,6 +65,12 @@ impl Listings {
             })
             .as_ref()
     }
+
+    /// Is a file of this (lower-case) name in folder `dir`? `None`: the folder could not be listed.
+    pub(crate) fn has(&mut self, dir: &Path, lower_name: &str) -> Option<bool> {
+        let n = crate::nfc(lower_name).to_lowercase();
+        self.of(dir).map(|l| l.names.contains(&n))
+    }
 }
 
 fn raw_beside(path: &Path, format: &str, listing: Option<&Listing>) -> bool {
@@ -85,28 +95,40 @@ fn read_listed(it: &Item, dir: &Path, listing: Option<&Listing>) -> (bool, Optio
     let raw = raw_beside(&it.path, &it.format, listing);
     // a time in the future (clock of a NAS ahead) is capped to now: it must not win over later changes in the library
     let mtime = |p: &Path| std::fs::metadata(p).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| (d.as_secs() as i64).min(crate::now()));
-    let xp = crate::sidecar::path(&it.path, &it.format, raw);
+    let stem_form = crate::xmp::path(&it.path, &it.format, raw);
     // in the photo's folder: from the listing (no access per photo); elsewhere (Apple Photos) ask the disk
-    let present = if xp.parent() == Some(dir) {
-        let n = xp.file_name().map(|n| crate::nfc(&n.to_string_lossy()).to_lowercase()).unwrap_or_default();
-        listing.is_some_and(|l| l.names.contains(&n))
-    } else {
-        xp.exists()
+    let listed = |p: &Path| {
+        if p.parent() == Some(dir) {
+            let n = p.file_name().map(|n| crate::nfc(&n.to_string_lossy()).to_lowercase()).unwrap_or_default();
+            listing.is_some_and(|l| l.names.contains(&n))
+        } else {
+            p.exists()
+        }
     };
-    if !present {
+    // `NAME.xmp` first; `NAME.EXT.xmp` (darktable, Capture One) only when that is missing – never both
+    let Some(xp) = std::iter::once(stem_form.clone()).chain(crate::sidecar::ext_form(&it.path, &stem_form)).find(|p| listed(p)) else {
         return (raw, None);
-    }
+    };
     let text = match crate::xmp::read_limited(&xp) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (raw, None),
-        Err(_) => return (raw, Some(Content { result: (ReadResult::Broken, mtime(&xp)), develop: None, lightroom: Lightroom::default() })),
+        Err(_) => return (raw, Some(Content { result: (ReadResult::Broken, mtime(&xp)), develop: None, lightroom: Lightroom::default(), foreign: None })),
     };
     let m = mtime(&xp);
+    let foreign = match crate::foreign_sidecar::owner(&text) {
+        Owner::Foreign(p) => Some((p, xp.clone())),
+        Owner::Graineo => None,
+    };
     match crate::xmp::read_text(&text) {
-        None => (raw, Some(Content { result: (ReadResult::Broken, m), develop: None, lightroom: Lightroom::default() })),
+        None => (raw, Some(Content { result: (ReadResult::Broken, m), develop: None, lightroom: Lightroom::default(), foreign: None })),
         Some(w) => (
             raw,
-            Some(Content { result: (ReadResult::Ok(w), m), develop: crate::xmp::develop_from_text(&text), lightroom: crate::xmp::lightroom_from_text(&text).for_image(&it.path) }),
+            Some(Content {
+                result: (ReadResult::Ok(w), m),
+                develop: crate::xmp::develop_from_text(&text),
+                lightroom: crate::xmp::lightroom_from_text(&text).for_image(&it.path),
+                foreign,
+            }),
         ),
     }
 }
@@ -119,6 +141,20 @@ pub(crate) fn sidecar_values(path: &Path, format: &str, lists: &mut Listings) ->
     Some(c.and_then(|c| match c.result.0 {
         ReadResult::Ok(w) => Some(w),
         _ => None,
+    }))
+}
+
+/// The label text of the sidecar beside a photo when another program wrote it: (program, sidecar path, text).
+/// Outer `None`: the folder could not be listed right now; inner `None`: no foreign sidecar or no label in it.
+pub(crate) fn foreign_label_beside(path: &Path, format: &str, lists: &mut Listings) -> Option<Option<(Program, PathBuf, String)>> {
+    let it = Item { id: 0, path: path.to_path_buf(), format: format.to_string() };
+    let (_, c) = read_one(&it, lists)?;
+    Some(c.and_then(|c| {
+        let (program, sidecar) = c.foreign?;
+        match c.result.0 {
+            ReadResult::Ok(w) => w.label_text.map(|t| (program, sidecar, t)),
+            _ => None,
+        }
     }))
 }
 
@@ -135,7 +171,18 @@ fn apply(db: &Db, it: &Item, raw: bool, c: Content) -> R<Vec<&'static str>> {
         _ => Vec::new(),
     };
     let t_file = c.result.1.unwrap_or(0);
+    let foreign_label = match (&c.foreign, &c.result.0) {
+        (Some((program, sidecar)), ReadResult::Ok(w)) => w.label_text.clone().map(|t| (*program, sidecar.clone(), t, (!w.label_unmapped).then_some(w.label))),
+        _ => None,
+    };
     let e = crate::sync::reconcile_file_read(db, it.id, &it.path, &it.format, raw, false, c.result)?;
+    // the label text of another program's sidecar is kept as it is (never lost); `applied` only when this reading set it
+    if let Some((program, sidecar, text, label)) = foreign_label {
+        if let Some(image) = db.conn.query_row("SELECT id FROM image WHERE file=?1 AND copy IS NULL", [it.id], |r| r.get::<_, i64>(0)).optional().map_err(f)? {
+            let applied = label.filter(|_| e.from_file.contains(&"Bewertung"));
+            crate::foreign_store::record_sidecar_label(&db.conn, image, program, &sidecar.to_string_lossy(), &text, applied)?;
+        }
+    }
     taken.extend(e.from_file);
     // title, description, creator, copyright of the sidecar: only where the library has none (own values stay)
     if let Some(image) = db.conn.query_row("SELECT id FROM image WHERE file=?1 AND copy IS NULL", [it.id], |r| r.get::<_, i64>(0)).ok() {
@@ -189,10 +236,10 @@ fn items(db: &Db, sql: &str, p: impl rusqlite::Params) -> R<Vec<Item>> {
     Ok(r)
 }
 
-const ITEM_SQL: &str = "SELECT d.id, s.path || o.path || d.name, d.format FROM file d JOIN folder o ON o.id = d.folder JOIN root_folder s ON s.id = o.root";
+pub(crate) const ITEM_SQL: &str = "SELECT d.id, s.path || o.path || d.name, d.format FROM file d JOIN folder o ON o.id = d.folder JOIN root_folder s ON s.id = o.root";
 
 /// Root folders reachable right now (ids as SQL list).
-fn reachable_roots(db: &Db) -> R<String> {
+pub(crate) fn reachable_roots(db: &Db) -> R<String> {
     let mut st = db.conn.prepare("SELECT id, path FROM root_folder").map_err(f)?;
     let v: Vec<(i64, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(f)?.flatten().collect();
     Ok(v.into_iter().filter(|(_, p)| crate::location::root_reachable(p)).map(|(i, _)| i.to_string()).collect::<Vec<_>>().join(","))
@@ -214,6 +261,8 @@ pub struct Report {
     /// location not reachable: comes later
     pub unreachable: usize,
     pub errors: usize,
+    /// DxO/Nikon sidecars read beside the photos (`crate::foreign_beside`)
+    pub foreign: usize,
     pub cancelled: bool,
     pub duration_ms: u128,
     pub log: Vec<String>,
@@ -231,6 +280,7 @@ impl Report {
             "broken": self.broken,
             "unreachable": self.unreachable,
             "errors": self.errors,
+            "foreign": self.foreign,
             "cancelled": self.cancelled,
             "duration_ms": self.duration_ms,
         })
@@ -241,14 +291,24 @@ impl Report {
 /// files as read (`file.xmp_read`).
 fn block(db: &Db, list: &[Item], mark: bool, lists: &mut Listings, r: &mut Report) -> R<()> {
     let read: Vec<Option<(bool, Option<Content>)>> = list.iter().map(|it| read_one(it, lists)).collect();
+    let beside: Vec<Vec<crate::foreign_beside::Beside>> = list.iter().map(|it| crate::foreign_beside::read(&it.path, lists)).collect();
     let tx = db.conn.unchecked_transaction().map_err(f)?;
-    for (it, got) in list.iter().zip(read) {
+    for ((it, got), beside) in list.iter().zip(read).zip(beside) {
         let Some((raw, c)) = got else {
             // folder not readable right now: not marked, comes again when it is
             r.unreachable += 1;
             continue;
         };
         r.files += 1;
+        if !beside.is_empty() {
+            match crate::foreign_beside::record(&db.conn, it.id, &beside) {
+                Ok(n) => r.foreign += n,
+                Err(e) => {
+                    r.errors += 1;
+                    r.log.push(format!("Fehler: {}: {e}", it.path.display()));
+                }
+            }
+        }
         if let Some(c) = c {
             r.sidecars += 1;
             if matches!(c.result.0, ReadResult::Broken) {
@@ -534,6 +594,49 @@ mod tests {
         import_unread(&db, 100, &|| {}).unwrap();
         assert_eq!(crate::text_fields::get(&db.conn, image, FieldId::Creator).as_deref(), Some("Aus XMP"));
         assert_eq!(crate::text_fields::get(&db.conn, image, FieldId::Title).as_deref(), Some("Eigener Titel"), "own value stays");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn xmp_rating(n: u8) -> String {
+        format!("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmlns:darktable=\"http://darktable.sf.net/\" xmp:Rating=\"{n}\" darktable:xmp_version=\"5\"/></rdf:RDF></x:xmpmeta>")
+    }
+
+    /// `NAME.EXT.xmp` (darktable, Capture One) is read when `NAME.xmp` is missing; with both, `NAME.xmp` alone counts.
+    /// The writer then uses the existing `NAME.EXT.xmp` instead of creating a second file.
+    #[test]
+    fn ext_form_sidecar_read_when_stem_form_missing() {
+        let dir = std::env::temp_dir().join(format!("graineo-xmpext-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sub = dir.join("fotos");
+        std::fs::create_dir_all(&sub).unwrap();
+        for n in ["a.nef", "b.nef"] {
+            std::fs::write(sub.join(n), b"x").unwrap();
+        }
+        std::fs::write(sub.join("a.nef.xmp"), xmp_rating(4)).unwrap();
+        std::fs::write(sub.join("b.nef.xmp"), xmp_rating(5)).unwrap();
+        std::fs::write(sub.join("b.xmp"), xmp_rating(2)).unwrap();
+        let db = Db::open(&dir.join("library.sqlite")).unwrap();
+        let root = format!("{}/", sub.display());
+        db.conn.execute("INSERT INTO root_folder(path, name, origin) VALUES(?1, 'fotos', 'own')", [&root]).unwrap();
+        let s: i64 = db.conn.last_insert_rowid();
+        db.conn.execute("INSERT INTO folder(root, path) VALUES(?1, '')", [s]).unwrap();
+        let o: i64 = db.conn.last_insert_rowid();
+        let mut images = Vec::new();
+        for n in ["a.nef", "b.nef"] {
+            db.conn.execute("INSERT INTO file(folder, name, format, status) VALUES(?1, ?2, 'NEF', 0)", rusqlite::params![o, n]).unwrap();
+            let file = db.conn.last_insert_rowid();
+            db.conn.execute("INSERT INTO image(file) VALUES(?1)", [file]).unwrap();
+            images.push(db.conn.last_insert_rowid());
+        }
+        db.conn.execute("UPDATE file SET xmp_read = NULL", []).unwrap();
+        import_unread(&db, 100, &|| {}).unwrap();
+        let stars = |i: i64| db.conn.query_row("SELECT stars FROM image WHERE id = ?1", [i], |r| r.get::<_, Option<i64>>(0)).unwrap();
+        assert_eq!(stars(images[0]), Some(4), "NAME.EXT.xmp read when NAME.xmp is missing");
+        assert_eq!(stars(images[1]), Some(2), "NAME.xmp wins when both exist");
+        assert_eq!(crate::sidecar::path(&sub.join("a.nef"), "NEF", false), sub.join("a.nef.xmp"), "writer keeps the existing file");
+        assert_eq!(crate::sidecar::path(&sub.join("b.nef"), "NEF", false), sub.join("b.xmp"));
+        assert_eq!(crate::sidecar::path(&sub.join("c.nef"), "NEF", false), sub.join("c.xmp"), "new sidecars keep the NAME.xmp form");
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }

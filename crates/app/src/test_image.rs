@@ -18,6 +18,8 @@ struct Snapshot {
 static STATE: Mutex<Option<Snapshot>> = Mutex::new(None);
 
 pub fn step(ctx: &egui::Context) {
+    record(ctx);
+    dump_films();
     let Ok(spec) = engine::env::var("GRAINEO_SCREENSHOT") else {
         finish(ctx);
         return;
@@ -477,3 +479,99 @@ fn post_native_key(combo: &str) {
 
 #[cfg(not(target_os = "macos"))]
 fn post_native_key(_combo: &str) {}
+
+/// Test hook `GRAINEO_RECORD=<folder>@<fps>[:png]` (only with `GRAINEO_DATA_DIR`): writes the window image (like
+/// `GRAINEO_SCREENSHOT`, physical pixels) every 1/fps s as `f_<milliseconds since the first frame>.jpg` (`:png` for PNG),
+/// for the video tools in `tools/video`. The pointer is not part of the image. The window keeps redrawing while it
+/// records; a frame that is still being encoded makes the next one wait, so the real rate can stay below `fps`.
+fn record(ctx: &egui::Context) {
+    struct Rec {
+        start: sysdirs::clock::Instant,
+        folder: std::path::PathBuf,
+        interval: f64,
+        next: f64,
+        png: bool,
+        tx: std::sync::mpsc::SyncSender<(String, egui::ColorImage)>,
+    }
+    static REC: Mutex<Option<Option<Rec>>> = Mutex::new(None);
+    static WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
+        return;
+    }
+    let Ok(spec) = engine::env::var("GRAINEO_RECORD") else { return };
+    let mut g = REC.lock().unwrap();
+    let rec = g.get_or_insert_with(|| {
+        let (path, rest) = spec.rsplit_once('@')?;
+        let (fps, png) = match rest.split_once(':') {
+            Some((f, k)) => (f, k == "png"),
+            None => (rest, false),
+        };
+        let fps: f64 = fps.trim().parse().ok().filter(|f: &f64| *f > 0.0)?;
+        let folder = std::path::PathBuf::from(path.trim());
+        std::fs::create_dir_all(&folder).ok()?;
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(String, egui::ColorImage)>(6);
+        let _ = sysdirs::thread::Builder::new().name("record-writer".into()).spawn(move || {
+            for (p, img) in rx {
+                let [w, h] = img.size;
+                if p.ends_with(".png") {
+                    let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+                    if let Some(b) = image::RgbaImage::from_raw(w as u32, h as u32, rgba) {
+                        let _ = b.save(&p);
+                    }
+                } else {
+                    let rgb: Vec<u8> = img.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b()]).collect();
+                    if let Ok(f) = std::fs::File::create(&p) {
+                        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(f), 92);
+                        let _ = enc.encode(&rgb, w as u32, h as u32, image::ExtendedColorType::Rgb8);
+                    }
+                }
+            }
+        });
+        Some(Rec { start: sysdirs::clock::Instant::now(), folder, interval: 1.0 / fps, next: 0.0, png, tx })
+    });
+    let Some(rec) = rec else { return };
+    let t = rec.start.elapsed().as_secs_f64();
+    if t >= rec.next && !WAITING.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        rec.next = t + rec.interval;
+        let name = format!("{}/f_{:07}.{}", rec.folder.display(), (t * 1000.0) as u64, if rec.png { "png" } else { "jpg" });
+        let tx = rec.tx.clone();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+            let _ = tx.try_send((name, (*img).clone()));
+            WAITING.store(false, std::sync::atomic::Ordering::Relaxed);
+        })));
+    }
+    ctx.request_repaint_after(std::time::Duration::from_millis(10));
+}
+
+/// Test hook `GRAINEO_FILM_DUMP=<file.tsv>` (only with `GRAINEO_DATA_DIR`): writes the film list of the look tray once
+/// (group, maker, short name, cassette code, body colour, band colour, ISO, mono) for `tools/video` (film wall).
+fn dump_films() {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_none() || DONE.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let Ok(path) = engine::env::var("GRAINEO_FILM_DUMP") else { return };
+    if !develop::film::film_available() {
+        return;
+    }
+    DONE.store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut out = String::from("group\tmaker\tname\tcode\tbase\tband\tiso\tmono\n");
+    let hex = |c: egui::Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
+    let mut row = |group: &str, full: &str, mono: bool| {
+        let n = &crate::film_names::display_names(&[full])[0];
+        let st = crate::look_roll::style(full, mono);
+        out.push_str(&format!("{group}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", n.maker.unwrap_or(""), n.short, st.initials, hex(st.base), hex(st.band), st.iso.map(|i| i.to_string()).unwrap_or_default(), mono as u8));
+    };
+    for (cat, key, _) in crate::film_groups::GROUPS {
+        let mut films: Vec<_> = develop::film::films().iter().filter(|f| f.category == cat).collect();
+        films.sort_by_key(|f| f.name.to_lowercase());
+        for f in films {
+            row(key, &f.name, f.monochrome);
+        }
+    }
+    for p in raw::film_profile::visible_profiles().iter() {
+        row("looks", &p.name, false);
+    }
+    let _ = std::fs::write(&path, out);
+    engine::log(&format!("film dump: {path}"));
+}

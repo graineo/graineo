@@ -78,6 +78,8 @@ pub struct Outcome {
     pub apple: usize,
     pub skipped: Vec<String>,
     pub error: Vec<String>,
+    /// photos whose files could not go to the Trash: they stay in the library ("Erneut versuchen" deletes them again)
+    pub failed: Vec<i64>,
 }
 
 #[derive(Default)]
@@ -284,8 +286,14 @@ pub fn execute(p: Plan, with_jpegs: bool, remove_missing: bool, stack_jpegs: Vec
         // Network drive: no macOS Trash, the files move to the drive's trash folder (Settings → Storage)
         let network_root = path.parent().filter(|d| library::network_trash::is_network(d)).and_then(|d| db.as_ref().and_then(|db| db.root_to_path(d)));
         let outcome = match &network_root {
-            Some(st) => library::network_trash::discard(Path::new(&st.path), &files, &library::card_import::today()),
-            None => to_trash(&files),
+            Some(st) => library::network_trash::discard(Path::new(&st.path), &files, &library::card_import::today()).map_err(|x| {
+                engine::log(&format!("delete: {} to the network trash failed: {x}", path.display()));
+                x
+            }),
+            None => to_trash(&files).map_err(|f| {
+                engine::log(&format!("delete: {} not moved to the Trash after {} tries ({:?}): {}", path.display(), f.tries, f.kind, f.detail));
+                trash_reason(f.kind).to_string()
+            }),
         };
         match outcome {
             Ok(n) => {
@@ -303,7 +311,10 @@ pub fn execute(p: Plan, with_jpegs: bool, remove_missing: bool, stack_jpegs: Vec
                     jpeg_gone.insert(*b);
                 }
             }
-            Err(x) => e.error.push(format!("{}: {x}", path.display())),
+            Err(x) => {
+                e.error.push(format!("{}: {x}", file_name(path)));
+                e.failed.push(*b);
+            }
         }
     }
     // 2. missing files: entries only
@@ -358,23 +369,38 @@ pub fn execute(p: Plan, with_jpegs: bool, remove_missing: bool, stack_jpegs: Vec
     e
 }
 
-/// Files to the system Trash (macOS Trash, Windows Recycle Bin, freedesktop trash). Window tests move them into their
-/// own folder instead ([`TEST_TRASH`]), so a test never fills the user's Trash.
-fn to_trash(files: &[PathBuf]) -> Result<usize, String> {
+/// Files to the system Trash (macOS Trash, Windows Recycle Bin, freedesktop trash), with retries for passing locks
+/// (`library::trash_retry`; on Windows a file held open by another program makes the shell skip it). Window tests move
+/// them into their own folder instead ([`TEST_TRASH`]), so a test never fills the user's Trash.
+fn to_trash(files: &[PathBuf]) -> Result<usize, library::trash_retry::Failure> {
     #[cfg(test)]
     if let Some(dir) = TEST_TRASH.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        let fail = |detail: String| library::trash_retry::Failure { kind: library::trash_retry::Kind::Other, detail, tries: 1 };
         for f in files {
-            let name = f.file_name().ok_or_else(|| format!("{}: no file name", f.display()))?;
-            sysdirs::vfs::rename(f, dir.join(name)).map_err(|x| x.to_string())?;
+            let name = f.file_name().ok_or_else(|| fail(format!("{}: no file name", f.display())))?;
+            sysdirs::vfs::rename(f, dir.join(name)).map_err(|x| fail(x.to_string()))?;
         }
         return Ok(files.len());
     }
-    crate::system::trash::delete_all(files).map(|()| files.len()).map_err(|x| x.to_string())
+    library::trash_retry::delete_all(files).map(|()| files.len())
 }
 
 /// Originals of a moving import to the Trash ([`to_trash`]: a window test's own folder instead of the system Trash).
 pub(crate) fn to_trash_files(files: &[PathBuf]) -> Result<(), String> {
-    to_trash(files).map(|_| ())
+    to_trash(files).map(|_| ()).map_err(|f| f.detail)
+}
+
+/// Why a photo stayed, in the words of the interface (the technical text goes to the log).
+fn trash_reason(kind: library::trash_retry::Kind) -> &'static str {
+    match kind {
+        library::trash_retry::Kind::InUse => crate::tr("Datei ist in einem anderen Programm geöffnet"),
+        library::trash_retry::Kind::Denied => crate::tr("Keine Berechtigung"),
+        library::trash_retry::Kind::Other => crate::tr("Papierkorb nicht möglich"),
+    }
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
 }
 
 /// Window tests: the folder deleted files are moved to instead of the system Trash.
@@ -430,6 +456,14 @@ fn done_text(e: &Outcome) -> String {
 }
 
 static STATE: Mutex<Option<Arc<Mutex<State>>>> = Mutex::new(None);
+
+/// Photos being deleted right now: not opened or preloaded again until the run ends ([`App::release_for_delete`]).
+static HELD: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+
+/// Is this photo being deleted right now (do not open it)?
+pub fn held(image: i64) -> bool {
+    HELD.lock().map(|h| h.contains(&image)).unwrap_or(false)
+}
 
 /// Progress of the running deletion for the status: (photos done, photos total).
 static PROGRESS: (std::sync::atomic::AtomicUsize, std::sync::atomic::AtomicUsize) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
@@ -514,7 +548,7 @@ impl App {
             if e.error.is_empty() && e.skipped.is_empty() {
                 // straight into the status of the title bar: `self.status` is overwritten right away by "Lade …" of the
                 // photo that takes the deleted one's place
-                self.notes.done(done_text(&e), ctx.input(|i| i.time));
+                self.notes.complete(done_text(&e), ctx.input(|i| i.time), None);
                 self.confirm_delete = false;
                 self.delete_selection = None;
                 *z.lock().unwrap() = State::default();
@@ -536,7 +570,16 @@ impl App {
                 parts.push(crate::trf!("{a} übersprungen", a = dialog::number(e.skipped.len())));
             }
             let details: Vec<String> = e.error.iter().map(|f| crate::trf!("Fehler: {f}", f = f)).chain(e.skipped.iter().map(|u| crate::trf!("Übersprungen: {u}", u = u))).collect();
-            let a = dialog::show(ctx, "loeschen-ergebnis", &title, dialog::WIDTH, |ui| dialog::outcome(ui, verdict, &parts.join("\n"), &details), Buttons::close());
+            let buttons = if e.failed.is_empty() { Buttons::close() } else { Buttons { primary: Some((crate::tr("Erneut versuchen"), dialog::Style::Normal, true)), ..Buttons::close() } };
+            let a = dialog::show(ctx, "loeschen-ergebnis", &title, dialog::WIDTH, |ui| dialog::outcome(ui, verdict, &parts.join("\n"), &details), buttons);
+            if a == Answer::Primary && !e.failed.is_empty() {
+                // the same question again for the photos that stayed (they are still in the library)
+                engine::log(&format!("delete: retry for {} photo(s)", e.failed.len()));
+                *z.lock().unwrap() = State::default();
+                self.delete_selection = Some(e.failed.clone());
+                self.delete_info = None;
+                return;
+            }
             if a != Answer::Open {
                 self.confirm_delete = false;
                 self.delete_selection = None;
@@ -701,6 +744,8 @@ impl App {
                 let gone: std::collections::HashSet<i64> = p.disk.iter().map(|x| x.0).chain(p.missing.iter().copied()).chain(p.copies.iter().copied()).chain(p.apple.iter().map(|x| x.0)).collect();
                 let pos: Vec<usize> = self.entries.iter().enumerate().filter(|(_, e)| gone.contains(&e.image)).map(|(i, _)| i).collect();
                 self.delete_neighbor = pos.last().and_then(|&l| self.entries[l + 1..].iter().find(|e| !gone.contains(&e.image))).or_else(|| pos.first().and_then(|&f| self.entries[..f].iter().rev().find(|e| !gone.contains(&e.image)))).map(|e| e.image);
+                // graineo itself must not hold the files open while they go (Windows refuses to move an open file)
+                self.release_for_delete(&gone);
                 // Stack: camera JPEG entries of the on-disk images
                 let stack: Vec<(i64, i64)> = p.disk.iter().filter_map(|(b, ..)| Some((*b, self.lib.sidecar_jpeg_of(*b)?))).collect();
                 let z2 = z.clone();
@@ -713,6 +758,7 @@ impl App {
                     engine::log(&format!("delete: {e:?}"));
                     let loaded = library::db::Db::read_only(&library::db_path()).ok().and_then(|db| ticket.load(&db).ok());
                     let mut g = z2.lock().unwrap_or_else(|x| x.into_inner());
+                    HELD.lock().unwrap_or_else(|x| x.into_inner()).clear();
                     g.running = false;
                     g.loaded = loaded;
                     g.outcome = Some(e);
@@ -725,6 +771,35 @@ impl App {
                 self.delete_selection = None;
             }
             _ => {}
+        }
+    }
+
+    /// Let go of everything graineo holds of the photos about to be deleted: the open photo moves to its neighbour,
+    /// preloaded photos are dropped and their preloads cancelled, so no memory map or open file of the engine keeps a
+    /// file (on Windows the shell skips an open file: "Some operations were aborted"). Until the run ends these photos
+    /// are not opened again ([`held`]). Never waits: the engine lets go in the background, the Trash call retries.
+    fn release_for_delete(&mut self, gone: &std::collections::HashSet<i64>) {
+        *HELD.lock().unwrap_or_else(|x| x.into_inner()) = gone.iter().copied().collect();
+        self.save_if_unsaved();
+        let is_gone = |entries: &[crate::Entry], i: usize| entries.get(i).is_some_and(|e| gone.contains(&e.image));
+        if self.current.as_ref().is_some_and(|c| is_gone(&self.entries, c.index)) {
+            match self.delete_neighbor.and_then(|n| self.entries.iter().position(|e| e.image == n)) {
+                Some(n) => self.select(n, false),
+                None => {
+                    if let Some(c) = self.current.take() {
+                        self.shown_doc.clear();
+                        self.worker.send(engine::jobs::Job::release_and_forget(c.loaded, &self.shown_doc));
+                    }
+                }
+            }
+        }
+        let entries = std::mem::take(&mut self.entries);
+        self.cancel_prefetches(|n| !is_gone(&entries, n));
+        let (drop, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.cache).into_iter().partition(|(i, _)| is_gone(&entries, *i));
+        self.cache = keep;
+        self.entries = entries;
+        for (_, l) in drop {
+            self.worker.send(engine::jobs::Job::release_and_forget(l, &self.shown_doc));
         }
     }
 

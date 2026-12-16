@@ -615,8 +615,8 @@ mod library_tests {
         assert_eq!(state(1), 1, "only once");
         assert!(!reading_pending(&db.conn));
         let version: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 23, "no version step: 1.9.0 (schema 23) opens the library");
-        assert_eq!(crate::db::VERSION, 23);
+        assert_eq!(version, i64::from(crate::db::VERSION), "no version step of its own");
+        assert!(crate::db::SCHEMA_COMPATIBLE <= 23, "1.9.0 (schema 23) still opens the library");
         drop(db);
         let _ = std::fs::remove_dir_all(&d);
     }

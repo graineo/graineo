@@ -1,7 +1,9 @@
 use crate::RawImage;
 use crate::cfa::*;
 use crate::decoders::*;
+use crate::bits::Endian;
 use crate::formats::tiff::Entry;
+use crate::formats::tiff::IFD;
 use crate::formats::tiff::Rational;
 use crate::formats::tiff::Value;
 use crate::imgop::Dim2;
@@ -9,7 +11,9 @@ use crate::imgop::Point;
 use crate::imgop::Rect;
 use crate::imgop::matrix::*;
 use crate::imgop::xyz::*;
+use crate::formats::tiff::ifd::OffsetMode;
 use crate::tags::DngTag;
+use crate::tags::ExifTag;
 use crate::tags::TiffCommonTag;
 
 #[derive(Debug, Clone)]
@@ -19,6 +23,25 @@ pub struct DngDecoder<'a> {
 }
 
 impl<'a> DngDecoder<'a> {
+  /// The Pentax makernote of a DNG. The camera stores it as DNG private data in the root IFD ("PENTAX \0", byte
+  /// order, IFD; offsets relative to the start of the tag), older bodies in the EXIF makernote tag as in a PEF.
+  fn pentax_makernote(&self, file: &RawSource) -> Option<IFD> {
+    let root = self.tiff.root_ifd();
+    if let Some(e) = root.get_entry(DngTag::DNGPrivateData) {
+      let data = match &e.value {
+        Value::Undefined(d) | Value::Byte(d) => Some(d),
+        _ => None,
+      };
+      if let (Some(data), Some(offset)) = (data, e.offset()) {
+        if data.len() > 10 && data[0..6] == b"PENTAX"[..] {
+          let endian = if data[8..10] == b"II"[..] { Endian::Little } else { Endian::Big };
+          return IFD::new(&mut file.reader(), offset as u32 + 10, root.base, offset as i32, endian, &[]).ok();
+        }
+      }
+    }
+    self.tiff.find_first_ifd_with_tag(ExifTag::MakerNotes).and_then(|e| e.parse_makernote(&mut file.reader(), OffsetMode::Absolute, &[]).ok().flatten())
+  }
+
   pub fn new(_file: &RawSource, tiff: GenericTiffReader, rawloader: &'a RawLoader) -> Result<DngDecoder<'a>> {
     Ok(DngDecoder { tiff, rawloader })
   }
@@ -77,7 +100,7 @@ impl<'a> Decoder for DngDecoder<'a> {
     FormatDump::Dng(DngFormat { tiff: self.tiff.clone() })
   }
 
-  fn raw_metadata(&self, _file: &RawSource, _params: &RawDecodeParams) -> Result<RawMetadata> {
+  fn raw_metadata(&self, file: &RawSource, _params: &RawDecodeParams) -> Result<RawMetadata> {
     let raw = self.get_raw_ifd()?;
     let width = fetch_tiff_tag!(raw, TiffCommonTag::ImageWidth).force_usize(0);
     let height = fetch_tiff_tag!(raw, TiffCommonTag::ImageLength).force_usize(0);
@@ -88,6 +111,12 @@ impl<'a> Decoder for DngDecoder<'a> {
       cam.clean_model = known_cam.clean_model;
     }
     let exif = Exif::new(self.tiff.root_ifd())?;
+    // Pentax/Ricoh DNGs carry the same makernote as their PEFs: resolve the lens ID there when the EXIF has no name
+    if exif.lens_model.is_none() && matches!(cam.make.trim().to_ascii_uppercase().as_str(), "PENTAX" | "RICOH IMAGING COMPANY, LTD." | "RICOH") {
+      if let Some(lens) = self.pentax_makernote(file).and_then(|n| super::pef::lens_from_makernote(&n, &cam, &exif)) {
+        return Ok(RawMetadata::new_with_lens(&cam, exif, Some(lens.clone())));
+      }
+    }
     let mdata = RawMetadata::new(&cam, exif);
     Ok(mdata)
   }

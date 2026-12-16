@@ -162,6 +162,20 @@ mod tests {
         assert!(stands_in(&grey, &grey));
     }
 
+    /// The hover preview of the look "Foveon 2003" shows its colour parts on the base on hand: a base of the standard
+    /// stands in for the variant's key (Classic, whose variant has a base of its own) and the other way round; for
+    /// Merrill and Quattro the keys are the same anyway.
+    #[test]
+    fn the_base_on_hand_stands_in_for_the_look_in_the_hover() {
+        let plain = SppKey { prepared: true, ..SppKey::default() };
+        let look = SppKey { variant: develop::RenderVariant::Foveon2003, ..plain.clone() };
+        assert!(stands_in(&plain, &look) && stands_in(&look, &plain));
+        let slim = develop::Settings { variant: develop::RenderVariant::Foveon2003, ..Default::default() };
+        let path = std::path::Path::new("/nowhere/not-classic.X3F");
+        assert_eq!(slim.spp_key_at(path, true), develop::Settings::default().spp_key_at(path, true), "no other base to compute for the hover");
+        assert_eq!(slim.spp_key_at(path, false), develop::Settings::default().spp_key_at(path, false));
+    }
+
     /// Quick back and forth: while the settings change, no base starts; back to the base shown, nothing starts.
     #[test]
     fn back_and_forth_starts_nothing() {

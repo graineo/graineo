@@ -74,9 +74,21 @@ impl Store for FileStore {
     }
     fn set_aside(&self) -> Result<(), String> {
         let p = path();
-        let safe = p.with_file_name(format!("settings.json.defekt-{}", crate::now()));
-        sysdirs::vfs::rename(&p, &safe).map_err(|e| e.to_string())
+        let safe = p.with_file_name(format!("settings.json.broken-{}", crate::now()));
+        sysdirs::vfs::rename(&p, &safe).map_err(|e| e.to_string())?;
+        eprintln!("settings: unreadable settings.json put aside as {}", safe.display());
+        let name = safe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        *ASIDE_NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), name));
+        Ok(())
     }
+}
+
+/// An unreadable `settings.json` that was put aside, once per time it happens: (time, new file name).
+static ASIDE_NOTICE: Mutex<Option<(std::time::Instant, String)>> = Mutex::new(None);
+
+/// The name of the file an unreadable `settings.json` was put aside as, while the notice is fresh (`within`).
+pub fn set_aside_notice(within: std::time::Duration) -> Option<String> {
+    ASIDE_NOTICE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(t, _)| t.elapsed() < within).map(|(_, n)| n.clone())
 }
 
 /// Settings held in memory, seeded from a JSON text; every change hands the whole object as JSON to `on_change`

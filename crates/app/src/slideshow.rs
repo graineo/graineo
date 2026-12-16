@@ -761,7 +761,7 @@ impl App {
                 let Some(tx) = self.slideshow.tx.clone() else { continue };
                 let source = self.lib.preview_source(&[p.file]);
                 let file = p.file;
-                engine::threads::spawn(engine::threads::Lane::Ahead, move || {
+                crate::ui_threads::spawn(engine::threads::Lane::Ahead, move || {
                     let img = library::preview::read_developed(file, library::preview::small()).or_else(|| {
                         let (cache, keys) = source?;
                         cache.read(keys.first().copied().flatten()?, library::preview::small())
@@ -923,7 +923,7 @@ impl App {
             let (image, name, ctx2) = (p.image, p.name.clone(), ctx.clone());
             // the photo on screen as a render the user waits for, the next one as work for the next moments
             let lane = if current { engine::threads::Lane::Front } else { engine::threads::Lane::Ahead };
-            engine::threads::spawn(lane, move || {
+            crate::ui_threads::spawn(lane, move || {
                 let t0 = sysdirs::clock::Instant::now();
                 let result = crate::photo_copy::develop_level(&path, &settings, stored, need);
                 let ms = t0.elapsed().as_millis();
@@ -1120,7 +1120,7 @@ impl App {
                             t += &format!("  ·  {}", c.split('T').next().unwrap_or(c));
                         }
                         if let Some(c) = r.camera.as_deref() {
-                            t += &format!("  ·  {c}");
+                            t += &format!("  ·  {}", raw::camera_label(c));
                         }
                         if r.stars > 0 {
                             t += &format!("  ·  {}", "★".repeat(r.stars as usize));

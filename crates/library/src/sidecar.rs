@@ -64,8 +64,22 @@ pub fn copies_text(k: &[VirtualCopy]) -> Option<String> {
 }
 
 /// Location of the sidecar. `raw_beside`: RAW with the same name in the folder (see [`xmp::path`]).
+/// When `NAME.xmp` is missing but `NAME.EXT.xmp` exists (darktable, some Capture One setups), that file is the
+/// sidecar: it is read, and written with only our fields (a foreign file keeps its own), so no second file appears.
 pub fn path(image: &Path, format: &str, raw_beside: bool) -> PathBuf {
-    xmp::path(image, format, raw_beside)
+    let p = xmp::path(image, format, raw_beside);
+    match ext_form(image, &p) {
+        Some(e) if !p.exists() && e.is_file() => e,
+        _ => p,
+    }
+}
+
+/// The `NAME.EXT.xmp` form of the sidecar when `stem_form` is the `NAME.xmp` form (else `None`).
+pub(crate) fn ext_form(image: &Path, stem_form: &Path) -> Option<PathBuf> {
+    let mut n = image.file_name()?.to_os_string();
+    n.push(".xmp");
+    let e = image.with_file_name(n);
+    (e != stem_form && stem_form.parent() == image.parent()).then_some(e)
 }
 
 /// Read the sidecar (XMP) of an image, with the file's modification time.
@@ -79,6 +93,14 @@ pub fn read(image: &Path, format: &str, raw_beside: bool) -> (ReadResult, Option
 pub fn write(image: &Path, format: &str, raw_beside: bool, w: &Values) -> Result<PathBuf, String> {
     let p = path(image, format, raw_beside);
     xmp::write(&p, w)?;
+    Ok(p)
+}
+
+/// Write a sidecar of a photo of the library (only our fields; a sidecar of another program keeps its fields,
+/// [`xmp::write_library`]).
+pub fn write_library(image: &Path, format: &str, raw_beside: bool, w: &Values) -> Result<PathBuf, String> {
+    let p = path(image, format, raw_beside);
+    xmp::write_library(&p, w)?;
     Ok(p)
 }
 

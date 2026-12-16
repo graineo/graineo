@@ -379,6 +379,9 @@ pub fn open_catalog(path: &Path) -> rusqlite::Result<Connection> {
     let open = |suffix_part: &str| -> rusqlite::Result<Connection> {
         let conn = Connection::open_with_flags(format!("{uri}{suffix_part}"), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         conn.pragma_update(None, "query_only", 1)?;
+        // foreign file: no functions in views/triggers, no tampering with the schema (best effort)
+        let _ = conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false);
+        let _ = conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
         // PRAGMA instead of `busy_timeout()`: briefly busy (Lightroom is writing) means wait, not fail
         conn.pragma_update(None, "busy_timeout", 60_000)?;
         // forces actually reading the file (and thus the fallback below if the WAL is not readable)
@@ -1311,8 +1314,7 @@ pub fn import_with(db: &Db, catalog: &Path, opts: &Options, progress: &dyn Fn(&s
                     (0, Some(i.label_text.trim().to_string()))
                 }
             };
-            let lr_values = [i64::from(i.stars), i64::from(i.flag), i64::from(label)];
-            let state = format!("{},{},{}", lr_values[0], lr_values[1], lr_values[2]);
+            let mut lr_values = [i64::from(i.stars), i64::from(i.flag), i64::from(label)];
             let copy = if i.master.is_some() { Some(i.copy.clone().unwrap_or_else(|| "Kopie".into())) } else { None };
             let label_lr = (!i.label_text.is_empty()).then(|| i.label_text.clone());
             let existing = match find_lr.query_row([i.id], found).optional().map_err(error)? {
@@ -1320,6 +1322,14 @@ pub fn import_with(db: &Db, catalog: &Path, opts: &Options, progress: &dyn Fn(&s
                 None if copy.is_none() => find_orig.query_row([did], found).optional().map_err(error)?,
                 None => None,
             };
+            // a label text without a graineo colour (custom set, "Pink" since 1.9.4) says nothing about the label: an
+            // existing photo keeps its own one (an earlier version may have mapped "Pink" to purple; that stays)
+            if unknown_label.is_some() {
+                if let Some((_, _, _, own_label, ..)) = &existing {
+                    lr_values[2] = *own_label;
+                }
+            }
+            let state = format!("{},{},{}", lr_values[0], lr_values[1], lr_values[2]);
             // a virtual copy that existed at the last import and is missing now was removed in graineo: it stays removed
             if existing.is_none() && copy.is_some() && i.id <= known && !new_files.contains(&did) {
                 b.own_kept += 1;

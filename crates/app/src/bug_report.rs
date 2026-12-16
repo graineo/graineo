@@ -88,8 +88,6 @@ pub fn frame(ctx: &egui::Context) {
         |ui| {
             if crashed {
                 dialog::text(ui, crate::tr("Beim letzten Mal ist graineo abgestürzt. Hilf mit, den Fehler zu finden: Beschreibe kurz, was du gerade gemacht hast, und sende den Bericht über GitHub."));
-            } else {
-                dialog::text(ui, crate::tr("Beschreibe auf GitHub kurz, was passiert ist. Der Bericht unten wird dort eingefügt."));
             }
             dialog::hint(ui, crate::tr("Ohne Pfade, Dateinamen, Personennamen und Stichwörter. graineo sendet nichts selbst – du siehst den Bericht vorher im Browser und sendest ihn mit deinem GitHub-Konto."));
             ui.add_space(4.0);
@@ -728,19 +726,19 @@ mod tests {
         let nfd = "/Volumes/Fotos/Mu\u{308}ller/IMG_1.CR3 opened";
         let cases = [
             ("open /Users/anna/Pictures/Mein Trip Paris/IMG 1234.CR3: failed", "open ~/…/Datei.CR3: failed"),
-            ("lightroom: catalog /Volumes/Christians NAS/Lightroom/Familie Tiehs.lrcat opened", "lightroom: catalog …/Datei.lrcat opened"),
+            ("lightroom: catalog /Volumes/Example NAS/Lightroom/Family Example.lrcat opened", "lightroom: catalog …/Datei.lrcat opened"),
             ("C:\\Users\\Anna Schmidt\\Bilder\\x.jpg", "…/Datei.jpg"),
             ("read \\\\nas\\fotos\\Paris 2024\\a b.dng, retry", "read …/Datei.dng, retry"),
-            ("export to /Volumes/Christians NAS/Export Sommer", "export to …/…"),
+            ("export to /Volumes/Example NAS/Export Sommer", "export to …/…"),
             ("scan /Volumes/NAS/Fotos/Sommer Tag (12 files)", "scan …/… (12 files)"),
             ("file IMG_1234.CR3: no preview", "file Datei.CR3: no preview"),
             ("relative Paris Urlaub/Tag 1/notes ok", "relative Paris …/… …/… ok"),
             ("remote: pair from 192.168.178.23:51234 ok", "remote: pair from ‹ip› ok"),
             ("remote: client fe80::1c2b:3aff:fe4d:5e6f", "remote: client ‹ip›"),
             ("listening on 0.0.0.0:47820 and 127.0.0.1:5000", "listening on 0.0.0.0:47820 and 127.0.0.1:5000"),
-            ("mount smb://christians-nas.local/Fotos/Paris failed", "mount smb://… failed"),
+            ("mount smb://example-nas.local/Fotos/Paris failed", "mount smb://… failed"),
             ("mount afp://nas/Fotos", "mount afp://…"),
-            ("open http://christians-nas.local:5000/photo", "open http://‹host›/…"),
+            ("open http://example-nas.local:5000/photo", "open http://‹host›/…"),
             ("open https://192.168.1.5/x", "open https://‹host›/…"),
             ("download https://huggingface.co/a/b.onnx", "download https://huggingface.co/…"),
             ("paired Annas iPad (write)", "paired ‹…› (write)"),

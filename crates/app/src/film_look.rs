@@ -1,10 +1,76 @@
 //! Film/paper simulation and color looks have separate selection areas.
 //! Settings and computation stay the same as before this UI split.
-use super::{App, Job, Settings, app_file, film_profiles_ui, lr, mode_label, raw_app};
+use super::{App, Settings, app_file, film_profiles_ui, lr, mode_label, raw_app};
 use eframe::egui::{self, Color32, TextureHandle};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+
+#[path = "film_look_dropdown.rs"]
+pub(crate) mod dropdown;
+
+/// Presentation is shared by all photos and stored in settings.json.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LookView { Large, Small, List }
+const DEFAULT_LOOK_VIEW: LookView = LookView::List;
+impl LookView {
+    const ALL: [Self; 3] = [Self::Large, Self::Small, Self::List];
+    fn key(self) -> &'static str { match self { Self::Large => "large", Self::Small => "small", Self::List => "list" } }
+    fn from_value(value: &serde_json::Value) -> Self {
+        // "roll" (the former schematic view, test.N of 1.9.4) is now the list with small cassette icons
+        if value.as_str() == Some("roll") { return Self::List; }
+        Self::ALL.into_iter().find(|v| value.as_str() == Some(v.key())).unwrap_or(DEFAULT_LOOK_VIEW)
+    }
+    pub(crate) fn previews(self) -> bool { matches!(self, Self::Large | Self::Small) }
+    fn label(self) -> &'static str { match self { Self::Large => "Vorschau groß", Self::Small => "Vorschau klein", Self::List => "Liste" } }
+}
+/// Where a view choice lives: the look fach and the film list of the darkroom remember theirs separately
+/// (same three views, same chooser).
+#[derive(Clone, Copy)]
+pub(crate) enum ViewSlot { Look, DarkroomFilm }
+impl ViewSlot {
+    fn setting(self) -> &'static str { match self { Self::Look => "lookView", Self::DarkroomFilm => "darkroomFilmView" } }
+    fn env(self) -> &'static str { match self { Self::Look => "GRAINEO_LOOK_VIEW", Self::DarkroomFilm => "GRAINEO_DARKROOM_FILM_VIEW" } }
+    fn default_view(self) -> LookView { match self { Self::Look => DEFAULT_LOOK_VIEW, Self::DarkroomFilm => LookView::List } }
+    fn cell(self) -> &'static std::sync::Mutex<LookView> {
+        static VIEWS: std::sync::OnceLock<[std::sync::Mutex<LookView>; 2]> = std::sync::OnceLock::new();
+        let all = VIEWS.get_or_init(|| {
+            let load = |slot: ViewSlot| {
+                let value = library::settings::value(slot.setting());
+                std::sync::Mutex::new(if value.is_null() { slot.default_view() } else { LookView::from_value(&value) })
+            };
+            [load(Self::Look), load(Self::DarkroomFilm)]
+        });
+        &all[self as usize]
+    }
+    pub(crate) fn get(self) -> LookView {
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
+            if let Ok(value) = engine::env::var(self.env()) {
+                return LookView::from_value(&serde_json::json!(value));
+            }
+        }
+        *self.cell().lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub(crate) fn set(self, view: LookView) {
+        *self.cell().lock().unwrap_or_else(|e| e.into_inner()) = view;
+        library::settings::set(self.setting(), serde_json::json!(view.key()));
+    }
+}
+pub(crate) fn look_view() -> LookView { ViewSlot::Look.get() }
+fn set_look_view(view: LookView) { ViewSlot::Look.set(view) }
+impl LookView {
+    /// Compact chooser for narrow columns (the darkroom film list): the three views as a menu.
+    pub(crate) fn chooser(ui: &mut egui::Ui, slot: ViewSlot, salt: &str) {
+        let current = slot.get();
+        let mut picked = current;
+        lr::combo(salt).width(ui.available_width() - 8.0).selected_text(crate::tr(current.label())).show_ui(ui, |ui| {
+            for view in Self::ALL {
+                ui.selectable_value(&mut picked, view, crate::tr(view.label()));
+            }
+        });
+        if picked != current { slot.set(picked); }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -21,8 +87,12 @@ pub struct State {
     pub area: Area,
     #[serde(rename = "openLookPackages")]
     open_packages: HashSet<String>,
+    /// groups that are open unless the user closed them (camera, film looks, presets …); `open_packages` holds the
+    /// groups that are closed unless the user opened them (the packs of looks)
+    #[serde(rename = "closedLookGroups", default)]
+    closed_groups: HashSet<String>,
     #[serde(skip)]
-    search: String,
+    pub(crate) search: String,
     #[serde(skip)]
     save_allowed: bool,
 }
@@ -32,12 +102,37 @@ impl Default for State {
             version: 1,
             area: Area::Film,
             open_packages: HashSet::new(),
+            closed_groups: HashSet::new(),
             search: String::new(),
             save_allowed: true,
         }
     }
 }
 impl State {
+    /// Is the group open? `default_open`: how it stands until the user touches it.
+    pub(crate) fn group_open(&self, key: &str, default_open: bool) -> bool {
+        if default_open { !self.closed_groups.contains(key) } else { self.open_packages.contains(key) }
+    }
+    /// The user clicked the head of the group.
+    pub(crate) fn toggle_group(&mut self, key: &str, default_open: bool) {
+        let set = if default_open { &mut self.closed_groups } else { &mut self.open_packages };
+        if !set.remove(key) {
+            set.insert(key.to_string());
+        }
+    }
+    /// A head with a caret, title and count for any group of the Look fach (camera, film looks, packs, presets): the one
+    /// building block of all of them. A click folds the group and keeps that; while searching every group stays open.
+    /// Returns whether the group is open.
+    pub(crate) fn group_head(&mut self, ui: &mut egui::Ui, key: &str, title: &str, count: usize, default_open: bool, available: bool, sticky: bool) -> bool {
+        let searching = !self.search.trim().is_empty();
+        let open = searching || self.group_open(key, default_open);
+        if crate::film_groups::head(ui, key, &crate::film_groups::head_text(title, count), open, available, sticky) && !searching {
+            self.toggle_group(key, default_open);
+            self.save();
+            return !open;
+        }
+        open
+    }
     pub fn load() -> Self {
         app_file("profile-browser.json").map_or_else(Self::default, |p| Self::from_file(&p))
     }
@@ -150,6 +245,10 @@ pub(crate) enum Choice {
     Sigma(String),
     /// Sigma black and white (Foveon layers)
     SigmaMono,
+    /// "Foveon 2003": the variant of the development of that name, in the camera's colour mode; `classic`: the photo is
+    /// from an older Foveon camera (SD9 … DP2x), where it is a whole chain (Merrill and Quattro: the slim form, which has
+    /// an intensity)
+    Foveon2003 { classic: bool },
     /// film look (recipe): the whole film part
     Recipe(develop::film::FilmSettings),
     /// camera profile (DCP) at this path, on the neutral development
@@ -179,6 +278,8 @@ impl Choice {
             }
             Self::Sigma(m) => {
                 t.film.active = false;
+                // a colour mode takes the standard development back (the look "Foveon 2003" is a look of its own)
+                t.variant = develop::RenderVariant::Standard;
                 t.color_mode = if m.is_empty() { None } else { Some(m.clone()) };
                 t.monochrome = false;
                 // linear scene rendering: noise sliders off, Foveon sharpening at its minimum (unsharpened), no extra
@@ -193,6 +294,15 @@ impl Choice {
             Self::SigmaMono => {
                 t.film.active = false;
                 t.monochrome = true;
+                t.variant = develop::RenderVariant::Standard;
+            }
+            Self::Foveon2003 { .. } => {
+                t.film.active = false;
+                t.monochrome = false;
+                t.color_mode = None;
+                t.variant = develop::RenderVariant::Foveon2003;
+                // the intensity of an earlier film or look does not carry over
+                t.profile_amount = Settings::default().profile_amount;
             }
             Self::Recipe(f) => t.film = f.clone(),
             Self::CameraProfile(path) => {
@@ -221,6 +331,9 @@ struct Group {
 fn film_groups() -> Vec<Group> {
     use develop::film;
     let mut groups = Vec::new();
+    if !film::film_available() {
+        return groups;
+    }
     // the same groups and titles as the darkroom's film list (film_groups.rs)
     for (cat, _, title) in crate::film_groups::GROUPS {
         let mut films: Vec<_> = film::films().iter().filter(|f| f.category == cat).collect();
@@ -255,6 +368,25 @@ fn look_groups(
     doc: Option<&rawdev::RawFacts>,
     camera_mode: &str,
     modes: &[String],
+) -> Vec<Group> {
+    look_groups_for(s, doc, camera_mode, modes, false)
+}
+/// Tile key of the look "Foveon 2003" (older Foveon cameras).
+pub(crate) const FOVEON_2003_KEY: &str = engine::film_tiles::FOVEON_2003_KEY;
+/// Tooltip of the rows and tiles that need saying what they change.
+pub(crate) fn entry_tip(entry: &Entry) -> Option<&'static str> {
+    match entry.choice {
+        Choice::Foveon2003 { .. } => Some(crate::tr("Wärmerer Weißpunkt, mehr Farbtrennung")),
+        _ => None,
+    }
+}
+/// [`look_groups`]; `classic`: the photo is from an older Foveon camera (SD9 … DP2x), where "Foveon 2003" is a whole chain.
+pub(crate) fn look_groups_for(
+    s: &Settings,
+    doc: Option<&rawdev::RawFacts>,
+    camera_mode: &str,
+    modes: &[String],
+    classic: bool,
 ) -> Vec<Group> {
     let mut groups = Vec::new();
     if let Some(doc) = doc {
@@ -333,8 +465,10 @@ fn look_groups(
                 },
                 choice: Choice::Sigma(m.into()),
                 available: true,
-            }))
-            .collect();
+            }));
+        // the look "Foveon 2003" after the camera's colour modes (every Foveon camera has it)
+        let foveon_2003 = Entry { key: FOVEON_2003_KEY.into(), name: crate::tr("Foveon 2003").into(), choice: Choice::Foveon2003 { classic }, available: true };
+        let entries = entries.chain(std::iter::once(foveon_2003)).collect();
         groups.push(Group {
             name: crate::tr("Kamera").into(),
             entries,
@@ -380,6 +514,9 @@ fn look_card(
             crate::tr("Foveon · Sensorschichten").into(),
         );
     }
+    if s.variant == develop::RenderVariant::Foveon2003 {
+        return (FOVEON_2003_KEY.into(), crate::tr("Foveon 2003").into(), crate::tr("Foveon · Look").into());
+    }
     let m = s.color_mode.clone().unwrap_or_default();
     (
         format!("sigma:{m}"),
@@ -391,81 +528,52 @@ fn look_card(
         if s.is_linear() { crate::tr("Ohne Kurve, Look, Schärfen, Entrauschen") } else { crate::tr("Farbmodus der Kamera") }.into(),
     )
 }
-/// Head of the "Look" tool: thumbnail, name (up to two lines), subline and an optional dimmed note –
-/// pure information without a frame. On the right, top-aligned, the symbol buttons LUT, darkroom and look
-/// comparison (comparison at a fixed place on the far right). Fixed height (one row more only with a note), so
-/// nothing below jumps. `lut`: whether the shown look can be saved as a LUT, else why not.
-/// Returns: (LUT clicked, darkroom clicked, comparison clicked).
-fn look_header(
-    ui: &mut egui::Ui,
-    presentation: &(String, String, String),
-    note: Option<&str>,
-    thumbs: &HashMap<String, TextureHandle>,
-    compare_on: bool,
-    lut: Result<(), &str>,
-) -> (bool, bool, bool) {
-    const THUMB: egui::Vec2 = egui::vec2(60., 40.);
-    const BUTTONS_W: f32 = 26. * 3. + 4. * 2.;
+/// Head of the "Look" tool: the name (up to two lines), the subline (up to two lines) and an optional dimmed note, pure
+/// information without a frame. A small thumbnail stands left only when the look has a real preview (large and small
+/// views); without one the text uses the whole width. The height follows the text actually shown (no empty reserved
+/// rows); the tooltip carries the full text.
+fn look_header(ui: &mut egui::Ui, presentation: &(String, String, String), note: Option<&str>, thumbs: &HashMap<String, TextureHandle>) {
+    const THUMB: egui::Vec2 = egui::vec2(48., 32.);
     let (key, title, sub) = presentation;
     ui.add_space(4.);
-    // fixed height: room for two name rows and the subline (plus the note), whatever the name length
-    let row = |font: egui::FontId| ui.painter().layout_no_wrap("Ag".into(), font, crate::lr::TEXT_STRONG()).size().y;
-    let small_row = row(egui::FontId::proportional(10.));
-    let text_h = 2. * row(lr::semibold(lr::UI_SIZE)) + 2. + small_row + if note.is_some() { small_row + 1. } else { 0. };
-    let height = text_h.max(THUMB.y);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
-    let p = ui.painter();
-    let img = egui::Rect::from_min_size(rect.min, THUMB);
-    p.rect_filled(img, 3., lr::PANEL_DARK());
-    if let Some(t) = thumbs.get(key) {
-        let sz = t.size_vec2();
-        let k = (img.width() / sz.x).min(img.height() / sz.y);
-        p.image(
-            t.id(),
-            egui::Rect::from_center_size(img.center(), sz * k),
-            egui::Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)),
-            egui::Color32::WHITE,
-        );
-    } else {
-        p.text(img.center(), egui::Align2::CENTER_CENTER, if key.is_empty() { "—" } else { "…" }, lr::semibold(lr::UI_SIZE), lr::TEXT_DIM());
-    }
-    let x = img.right() + 10.;
-    let text_w = (rect.right() - BUTTONS_W - 8. - x).max(40.);
+    // The height follows the text that is really there (no reserved empty rows between the name and the strength row);
+    // the thumbnail, when there is one, sets the minimum.
+    let thumb = thumbs.get(key).filter(|_| !key.is_empty());
+    let text_x = if thumb.is_some() { THUMB.x + 10. } else { 0. };
+    let text_w = (ui.available_width() - text_x).max(40.);
     let line = |text: String, font: egui::FontId, color: Color32, rows: usize| {
         let mut job = egui::text::LayoutJob::simple(text, font, color, text_w);
         job.wrap.max_rows = rows;
         ui.painter().layout_job(job)
     };
+    let sub = sub.replace("Kodak Professional ", "Kodak ");
     let name = line(title.clone(), lr::semibold(lr::UI_SIZE), crate::lr::TEXT_STRONG(), 2);
-    let mut y = rect.top();
-    let (name_h, name_rows) = (name.size().y, name.rows.len());
-    p.galley(egui::pos2(x, y), name, crate::lr::TEXT_STRONG());
-    y += name_h + 2.;
-    // name and subline share three rows: a short name leaves the subline room for a second row
-    let sub_rows = 3usize.saturating_sub(name_rows).max(1);
-    for (text, rows) in [(sub.replace("Kodak Professional ", "Kodak "), sub_rows), (note.unwrap_or_default().to_string(), 1)] {
-        if text.is_empty() {
-            continue;
+    let mut lines = vec![name];
+    for (text, rows) in [(sub.clone(), 2), (note.unwrap_or_default().to_string(), 1)] {
+        if !text.is_empty() {
+            lines.push(line(text, egui::FontId::proportional(10.), lr::TEXT_DIM(), rows));
         }
-        let g = line(text, egui::FontId::proportional(10.), lr::TEXT_DIM(), rows);
-        let h = g.size().y;
-        p.galley(egui::pos2(x, y), g, lr::TEXT_DIM());
-        y += h + 1.;
     }
-    // symbol buttons: comparison on the far right (fixed place), darkroom to its left, the LUT of the shown look left
-    // of that (locked without an exportable look; the tooltip says why)
-    let step = egui::vec2(-(lr::DRAWN_ICON_BUTTON.x + 4.), 0.);
-    let compare_rect = egui::Rect::from_min_size(egui::pos2(rect.right() - lr::DRAWN_ICON_BUTTON.x, rect.top()), lr::DRAWN_ICON_BUTTON);
-    let darkroom_rect = compare_rect.translate(step);
-    let lut_rect = darkroom_rect.translate(step);
-    let lut_tip = match lut {
-        Ok(()) => crate::tr("Gewählten Look als 3D-LUT (.cube) speichern"),
-        Err(reason) => crate::tr(reason),
-    };
-    let lut_clicked = lr::drawn_icon_button_tip(ui, lut_rect, "film-look-lut", lr::DrawnIcon::Cube, false, lut.is_ok(), lut_tip);
-    let darkroom = lr::drawn_icon_button_at(ui, darkroom_rect, "film-look-darkroom", lr::DrawnIcon::Enlarger, false, crate::tr("In der Dunkelkammer bearbeiten"));
-    let compare = lr::drawn_icon_button_at(ui, compare_rect, "film-look-compare", lr::DrawnIcon::TwoFields, compare_on, crate::tr("Looks vergleichen (⌘-Klick auf Kacheln)"));
-    (lut_clicked, darkroom, compare)
+    let height = (lines.iter().map(|g| g.size().y).sum::<f32>() + 2. + lines.len().saturating_sub(2) as f32).max(if thumb.is_some() { THUMB.y } else { 0. });
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
+    let p = ui.painter();
+    let x = rect.left() + text_x;
+    if let Some(t) = thumb {
+        let img = egui::Rect::from_min_size(rect.min, THUMB);
+        p.rect_filled(img, 3., lr::PANEL_DARK());
+        let sz = t.size_vec2();
+        let k = (img.width() / sz.x).min(img.height() / sz.y);
+        p.image(t.id(), egui::Rect::from_center_size(img.center(), sz * k), egui::Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)), egui::Color32::WHITE);
+    }
+    let mut y = rect.top();
+    for (i, g) in lines.into_iter().enumerate() {
+        let h = g.size().y;
+        let color = if i == 0 { crate::lr::TEXT_STRONG() } else { lr::TEXT_DIM() };
+        p.galley(egui::pos2(x, y), g, color);
+        y += h + if i == 0 { 2. } else { 1. };
+    }
+    let full = if sub.is_empty() { title.clone() } else { format!("{title}\n{sub}") };
+    lr::hover_tip(ui, &response, &full);
 }
 /// Head of a collapsible group of tiles: the same building block as the darkroom's film groups (film_groups.rs), with
 /// the count after the title; it sticks to the top while the packs scroll.
@@ -482,9 +590,100 @@ struct LookAction {
     hide: Option<String>,
     state_dirty: bool,
 }
+/// Number of compact tiles that fit without shrinking below 64 points.
+pub(crate) fn compact_columns(width: f32) -> usize { (((width + 6.0) / 70.0).floor() as usize).clamp(1, 4) }
+
+fn list_rows(ui: &mut egui::Ui, names: &[crate::look_roll::Entry], selected: Option<usize>) -> crate::look_roll::ListResult { crate::look_roll::list_ex(ui, names, selected) }
+fn name_is_mono(name: &str) -> bool {
+    let name = name.to_lowercase();
+    ["mono", "schwarzweiß", "black and white", "tri-x", "t-max", "delta", "hp5", "fp4", "acros", "neopan", "apx", "scala", "fomapan", "kentmere", "pancro"].iter().any(|key| name.contains(key))
+}
+/// Display name of the film stock behind a choice (colour, code and ISO of the schematic cassette).
+fn choice_stock_name(choice: &Choice) -> Option<&'static str> {
+    match choice {
+        Choice::Film(id) => develop::film::stock(id).map(|s| s.name.as_str()),
+        Choice::Recipe(film) => develop::film::stock(&film.stock).map(|s| s.name.as_str()),
+        _ => None,
+    }
+}
+fn choice_is_mono(choice: &Choice) -> bool {
+    match choice {
+        Choice::SigmaMono => true,
+        Choice::Film(id) => develop::film::stock(id).is_some_and(|s| s.monochrome),
+        Choice::Recipe(film) => develop::film::stock(&film.stock).is_some_and(|s| s.monochrome),
+        _ => false,
+    }
+}
+fn tile_keys(ui: &mut egui::Ui, id: &str, result: &mut lr::ThumbGridResponse, count: usize) {
+    for (i, _) in &result.cells {
+        let focus = ui.scope_id().with((id, *i));
+        if !ui.memory(|m| m.has_focus(focus)) { continue; }
+        if ui.input(|inp| inp.key_pressed(egui::Key::Enter)) { result.clicked = Some(*i); }
+        let target = if ui.input(|inp| inp.key_pressed(egui::Key::ArrowDown)) { Some((*i + 1).min(count.saturating_sub(1))) }
+            else if ui.input(|inp| inp.key_pressed(egui::Key::ArrowUp)) { Some(i.saturating_sub(1)) } else { None };
+        if let Some(target) = target {
+            let target_id = ui.scope_id().with((id, target));
+            ui.memory_mut(|m| m.request_focus(target_id));
+        }
+    }
+}
+/// Display names of a group of plain films, and the maker line each run of films stands under.
+struct FilmLabels {
+    names: Vec<crate::film_names::FilmName>,
+    /// the maker where a run starts; all `None` when the group has one maker only
+    starts: Vec<Option<&'static str>>,
+}
+
+/// The films of one maker side by side (in the order the makers first appear). `None`: not a group of films only.
+fn film_labels(items: &mut Vec<&Entry>) -> Option<FilmLabels> {
+    if items.is_empty() || !items.iter().all(|e| matches!(e.choice, Choice::Film(_))) {
+        return None;
+    }
+    let names = crate::film_names::display_names(&items.iter().map(|e| e.name.as_str()).collect::<Vec<_>>());
+    let mut makers: Vec<Option<&'static str>> = Vec::new();
+    for n in &names {
+        if !makers.contains(&n.maker) {
+            makers.push(n.maker);
+        }
+    }
+    let rank = |i: usize| makers.iter().position(|m| *m == names[i].maker).unwrap_or(0);
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by(|&a, &b| rank(a).cmp(&rank(b)).then_with(|| crate::film_names::natural_cmp(&names[a].short, &names[b].short)));
+    let sorted_names: Vec<_> = order.iter().map(|&i| names[i].clone()).collect();
+    *items = order.iter().map(|&i| items[i]).collect();
+    let many = makers.len() > 1;
+    let starts = (0..sorted_names.len())
+        .map(|i| (many && (i == 0 || sorted_names[i - 1].maker != sorted_names[i].maker)).then(|| sorted_names[i].maker.unwrap_or("")))
+        .collect();
+    Some(FilmLabels { names: sorted_names, starts })
+}
+
+/// One group of the Look fach. The heads keep one rhythm (24 pt head + 5 pt spacing + 1 pt = 30 pt from head to head
+/// while folded); an open group leaves a little air after its last row instead.
 fn group_ui(
     ui: &mut egui::Ui,
     state: &mut State,
+    view: LookView,
+    g: &Group,
+    current: &str,
+    basis: &Settings,
+    thumbs: &HashMap<String, TextureHandle>,
+    favs: &HashSet<String>,
+    requested: &mut Vec<String>,
+    numbers: &dyn Fn(&str) -> Option<usize>,
+) -> LookAction {
+    let action = group_body(ui, state, view, g, current, basis, thumbs, favs, requested, numbers);
+    let searching = !state.search.trim().is_empty();
+    if searching || state.group_open(&g.name, !g.package) {
+        ui.add_space(8.0);
+    }
+    action
+}
+
+fn group_body(
+    ui: &mut egui::Ui,
+    state: &mut State,
+    view: LookView,
     g: &Group,
     current: &str,
     basis: &Settings,
@@ -508,52 +707,77 @@ fn group_ui(
     if items.is_empty() {
         return action;
     }
-    ui.add_space(4.);
-    let mut open = !g.package || !query.is_empty() || state.open_packages.contains(&g.name);
-    if g.package {
-        if package_header(
-            ui,
-            &g.name,
-            items.len(),
-            open,
-            items.iter().any(|e| e.available),
-        ) && query.is_empty()
-        {
-            if open {
-                state.open_packages.remove(&g.name);
-            } else {
-                state.open_packages.insert(g.name.clone());
-            }
-            open = !open;
-            action.state_dirty = true;
-        }
-    } else {
-        lr::category(ui, &g.name);
-    }
+    ui.add_space(1.);
+    // every group folds the same way; the packs start closed, the others open
+    let was_open = state.group_open(&g.name, !g.package);
+    let open = state.group_head(ui, &g.name, &g.name, items.len(), !g.package, items.iter().any(|e| e.available), true);
+    action.state_dirty = query.is_empty() && open != was_open;
     if !open {
         return action;
     }
+    // films: shortened names under a quiet line per maker (presentation only; the full name is the tooltip)
+    let mut items = items;
+    let labels = film_labels(&mut items);
+    if !view.previews() {
+        let names: Vec<_> = items
+            .iter()
+            .enumerate()
+            .map(|(i, e)| match &labels {
+                Some(l) => crate::look_roll::Entry {
+                    name: &l.names[i].short,
+                    film: choice_stock_name(&e.choice),
+                    available: e.available,
+                    mono: choice_is_mono(&e.choice),
+                    format: None,
+                    info: false,
+                    tip: Some(&e.name),
+                    mode: crate::look_roll::RowMode::Film,
+                    heading: l.starts[i],
+                },
+                None => crate::look_roll::Entry { name: &e.name, film: choice_stock_name(&e.choice), available: e.available, mono: choice_is_mono(&e.choice) || name_is_mono(&e.name), format: None, info: false, tip: entry_tip(e), mode: crate::look_roll::RowMode::Cassette, heading: None },
+            })
+            .collect();
+        let selected = items.iter().position(|e| e.key == current);
+        let r = list_rows(ui, &names, selected);
+        if let Some(i) = r.clicked {
+            action.chosen = Some(items[i].choice.apply(basis));
+            action.picked = Some((items[i].key.clone(), items[i].name.clone(), items[i].choice.clone()));
+        }
+        // the list shows no tiles, but the photo still previews the hovered look (like the tiles and the menu do)
+        if let Some(i) = r.hovered.filter(|i| selected != Some(*i)) {
+            action.hover = Some(items[i].choice.apply(basis));
+        }
+        return action;
+    }
+    let tile_names: Vec<String> = match &labels {
+        Some(l) => l.names.iter().map(|n| n.with_maker()).collect(),
+        None => items.iter().map(|e| e.name.clone()).collect(),
+    };
     let list: Vec<_> = items
         .iter()
-        .map(|e| (thumbs.get(&e.key).cloned(), e.name.as_str()))
+        .zip(&tile_names)
+        .map(|(e, name)| (thumbs.get(&e.key).cloned(), name.as_str()))
         .collect();
     let stars: Vec<_> = items.iter().map(|e| favs.contains(&e.key)).collect();
     let availability: Vec<_> = items.iter().map(|e| e.available).collect();
     let selected = items.iter().position(|e| e.key == current);
-    // the tiles of a collapsible group stand flush with its title (film_groups.rs)
-    let indent = if g.package { lr::FOLD_INDENT } else { 0.0 };
+    // the tiles of a group use the full width of the panel, flush with its head (film_groups.rs)
+    let columns = if view == LookView::Small { compact_columns(ui.available_width()) } else if ui.available_width() < 280.0 { 2 } else { 3 };
     let mut grid = None;
-    lr::fold_body(ui, indent, |ui| {
-        grid = Some(lr::thumb_grid_fav_available(
+    lr::fold_body(ui, 0.0, |ui| {
+        let id = crate::trf!("profil-{a}", a = g.name);
+        let mut result = lr::thumb_grid_fav_available(
             ui,
-            &crate::trf!("profil-{a}", a = g.name),
+            &id,
             &list,
             selected,
-            3,
+            columns,
             &stars,
             items.iter().all(|e| e.key.starts_with("look:film:")),
             &availability,
-        ));
+        );
+        tile_keys(ui, &id, &mut result, items.len());
+        grid = Some(result);
     });
     let Some(r) = grid else { return action };
     requested.extend(
@@ -572,6 +796,12 @@ fn group_ui(
         if is_linear_key(&items[*i].key) {
             let hover = ui.interact(*cell, ui.id().with(("linear-tip", &items[*i].key)), egui::Sense::hover());
             lr::hover_tip(ui, &hover, "Sensordaten ohne Kurve, Look, Schärfen, Entrauschen – flacher Ausgangspunkt");
+        } else if let Some(tip) = entry_tip(items[*i]) {
+            let hover = ui.interact(*cell, ui.id().with(("entry-tip", &items[*i].key)), egui::Sense::hover());
+            lr::hover_tip(ui, &hover, tip);
+        } else if view == LookView::Small {
+            let hover = ui.interact(*cell, ui.id().with(("small-tip", &items[*i].key)), egui::Sense::hover());
+            lr::hover_tip(ui, &hover, &items[*i].name);
         }
     }
     if let Some(i) = r.clicked {
@@ -590,7 +820,7 @@ fn group_ui(
     action
 }
 impl App {
-    /// A row in "Edit": current film or look; a click opens the "Look" tool (user 30.11.2026: formerly "Film & Look").
+    /// A row in "Edit": select a look without leaving the editing panel.
     pub(super) fn profile_row(&mut self, ui: &mut egui::Ui) {
         let Some(c) = &self.current else { return };
         let s = self.entries[c.index].settings.clone();
@@ -621,10 +851,8 @@ impl App {
         let g = p.layout_job(job);
         p.galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, lr::TEXT_STRONG());
         lr::hover_tip(ui, &resp, crate::tr("Look wählen"));
-        lr::paint_icon(p, egui::Rect::from_center_size(egui::pos2(rect.right() - 14.0, rect.center().y), egui::vec2(11.0, 11.0)), lr::Icon::CaretRight, lr::TEXT_DIM());
-        if resp.clicked() {
-            self.choose_tool(crate::workspace::ToolTab::FilmLook);
-        }
+        lr::paint_icon(p, egui::Rect::from_center_size(egui::pos2(rect.right() - 14.0, rect.center().y), egui::vec2(11.0, 11.0)), lr::Icon::CaretDown, lr::TEXT_DIM());
+        dropdown::show(self, ui, &resp);
         ui.add_space(8.0);
     }
 
@@ -633,7 +861,8 @@ impl App {
         let Some(c) = &self.current else { return };
         let s = &mut self.entries[c.index].settings;
         let raw_look = c.loaded.facts.as_ref().is_some_and(|doc| doc.look_name(s).is_some());
-        let adjustable = develop::profile::adjustable_names(s, &c.loaded.camera_mode) || raw_look;
+        let foveon_look = c.loaded.facts.is_none() && crate::foveon_look::has_intensity(s);
+        let adjustable = develop::profile::adjustable_names(s, &c.loaded.camera_mode) || raw_look || foveon_look;
         let mut v = if adjustable { s.profile_amount as f64 * 100. } else { 100. };
         let changed = ui
             .add_enabled_ui(adjustable, |ui| lr::slider_hint(ui, "Intensität", &mut v, 0.0..=100.0, 100., 1., "Stärke der aktiven Wiedergabe"))
@@ -646,29 +875,56 @@ impl App {
     /// the other sliders stay. The search filters by look and film name.
     /// Returns: (clicked, hovered) – clicked as (key, name, choice), hovered as finished settings.
     fn film_looks_ui(&mut self, ui: &mut egui::Ui, s: &Settings) -> (Option<(String, String, Choice)>, Option<Settings>) {
-        self.update_recipe_previews(ui.ctx());
+        let view = look_view();
+        if !develop::film::film_available() {
+            return (None, None);
+        }
+        if view.previews() { self.update_recipe_previews(ui.ctx()); }
+        let entries = if view.previews() { self.darkroom.recipes.images.entries.clone() } else { self.recipe_entries() };
         let query = self.profile_choice.search.trim().to_lowercase();
         let matches_filter = |e: &crate::recipe_grid::Entry| {
             query.is_empty() || format!("{} {}", e.name, e.film_name).to_lowercase().contains(&query)
         };
         let images = &self.darkroom.recipes.images;
-        let shown: Vec<_> = images.entries.iter().filter(|e| matches_filter(e)).collect();
+        let shown: Vec<_> = entries.iter().filter(|e| matches_filter(e)).collect();
         if shown.is_empty() {
             return (None, None);
         }
-        ui.add_space(4.);
-        lr::category(ui, crate::tr("Filmlooks"));
+        ui.add_space(1.);
+        if !self.profile_choice.group_head(ui, "Filmlooks", "Filmlooks", shown.len(), true, true, true) {
+            return (None, None);
+        }
         let selected = shown.iter().position(|e| s.film.is_active() && s.film == e.film);
+        if !view.previews() {
+            let names: Vec<_> = shown.iter().map(|e| { let stock = develop::film::stock(&e.film.stock); crate::look_roll::Entry { name: &e.name, film: stock.map(|s| s.name.as_str()), available: true, mono: stock.is_some_and(|s| s.monochrome), format: None, info: false, tip: None, mode: crate::look_roll::RowMode::Cassette, heading: None } }).collect();
+            let r = list_rows(ui, &names, selected);
+            let clicked = r.clicked.map(|i| shown[i]).map(|e| (recipe_key(e.source), e.name.clone(), Choice::Recipe(e.film.clone())));
+            let hover = r.hovered.filter(|i| selected != Some(*i)).map(|i| {
+                let mut t = s.clone();
+                t.film = shown[i].film.clone();
+                t
+            });
+            ui.add_space(8.0);
+            return (clicked, hover);
+        }
         let subs: Vec<String> = shown.iter().map(|e| crate::recipe_grid::sub_line(e)).collect();
         let tiles: Vec<_> = shown
             .iter()
             .zip(&subs)
             .map(|(e, sub)| lr::Tile { tex: images.texture(e), name: &e.name, sub, star: None, available: true })
             .collect();
-        let r = lr::tile_grid(ui, "film-looks", &tiles, selected, 3, false);
+        let columns = if view == LookView::Small { compact_columns(ui.available_width()) } else if ui.available_width() < 280.0 { 2 } else { 3 };
+        let mut r = lr::tile_grid(ui, "film-looks", &tiles, selected, columns, false);
+        tile_keys(ui, "film-looks", &mut r, shown.len());
         for (i, rect) in &r.rects {
             if let Some(n) = self.look_compare.number(&recipe_key(shown[*i].source)) {
                 crate::compare_view::pick_mark(ui.painter(), rect.min, n);
+            }
+        }
+        if view == LookView::Small {
+            for (i, cell) in &r.cells {
+                let hover = ui.interact(*cell, ui.id().with(("recipe-small-tip", i)), egui::Sense::hover());
+                lr::hover_tip(ui, &hover, &shown[*i].name);
             }
         }
         let clicked = r.clicked.map(|i| shown[i]).map(|e| (recipe_key(e.source), e.name.clone(), Choice::Recipe(e.film.clone())));
@@ -677,7 +933,47 @@ impl App {
             t.film = shown[i].film.clone();
             t
         });
+        ui.add_space(8.0);
         (clicked, hover)
+    }
+    /// Actions specific to the look panel, independent of the development settings menu.
+    pub(crate) fn look_head_buttons(&mut self, ui: &mut egui::Ui, enabled: bool) {
+        let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
+        let more = lr::ghost_icon_button(ui, lr::Icon::DotsThreeVertical, lr::ICON_BUTTON, 15.0, false, enabled);
+        lr::hover_tip(ui, &more, crate::tr("Weitere Aktionen"));
+        let reset = lr::ghost_icon_button(ui, lr::Icon::RotCcw, lr::ICON_BUTTON, 15.0, false, enabled);
+        lr::hover_tip(ui, &reset, crate::tr("Look zurücksetzen"));
+        let lut = self.look_lut_available();
+        let mut save_lut = false;
+        let mut darkroom = false;
+        egui::Popup::menu(&more).align(egui::RectAlign::BOTTOM_END).show(|ui| {
+            ui.menu_button(crate::tr("Darstellung"), |ui| {
+                for view in LookView::ALL {
+                    let response = ui.selectable_label(look_view() == view, crate::tr(view.label()));
+                    if view == LookView::List {
+                        lr::hover_tip(ui, &response, crate::tr("Ohne Vorschau: spart Rechenzeit"));
+                    }
+                    if response.clicked() { set_look_view(view); ui.close(); }
+                }
+            });
+            save_lut = lr::menu_item_icon_why(ui, lr::Icon::Export, crate::tr("Gewählten Look als 3D-LUT (.cube) speichern"), lut.is_ok(), lut.err().map(crate::tr).unwrap_or(""));
+            if !crate::browser::desktop_only(crate::menu::Cmd::Darkroom) {
+                darkroom = lr::menu_item_icon(ui, lr::Icon::Film, crate::tr("Im Filmlabor bearbeiten"), true);
+            }
+        });
+        if enabled && reset.clicked() {
+            let s = &mut self.entries[index].settings;
+            s.film.active = false;
+            s.raw.look.clear();
+            s.raw.camera_profile = None;
+            s.color_mode = None;
+            s.variant = develop::RenderVariant::Standard;
+            s.monochrome = false;
+            s.profile_amount = Settings::default().profile_amount;
+            crate::history::hint(index, crate::history::Hint::film(crate::tr("Look zurücksetzen"), true));
+        }
+        if enabled && save_lut { self.film_look_lut_open(); }
+        if enabled && darkroom { self.enter_darkroom(); }
     }
     pub(super) fn profile_browser_ui(&mut self, ui: &mut egui::Ui) {
         let Some(c) = &self.current else {
@@ -687,11 +983,13 @@ impl App {
         let index = c.index;
         let camera_mode = c.loaded.camera_mode.clone();
         let modes: Vec<String> = c.loaded.cal.modes.clone();
+        let classic = c.loaded.cal.is_classic();
         let facts = c.loaded.facts.clone();
         let s = self.entries[index].settings.clone();
         ui.add_space(4.);
         let mut state_changed = false;
-        let thumbs = self.profile_thumbs(ui, &[]);
+        let view = look_view();
+        let thumbs = if view.previews() { self.profile_thumbs(ui, &[]) } else { HashMap::new() };
         let film_an = s.film.is_active();
         let presentation = if film_an {
             film_card(&s)
@@ -703,252 +1001,294 @@ impl App {
         let look_ready = facts.is_none() || rawdev::film_profiles::missing(&look_settings).is_none();
         let note = (!film_an && !look_ready).then(|| crate::tr("Nicht verfügbar"));
         self.look_compare.panel_frame = ui.ctx().cumulative_frame_nr();
-        // the LUT belongs to the shown look: its symbol sits in the head (locked without an exportable look)
-        let lut = self.look_lut_available();
-        let (lut_clicked, darkroom_clicked, compare_clicked) = look_header(ui, &presentation, note, &thumbs, self.look_compare.on, lut);
-        if lut_clicked {
-            self.film_look_lut_open();
-        }
-        // Film sliders (paper, print, grain …) exist only in the darkroom
-        if darkroom_clicked {
-            self.enter_darkroom();
-            return;
-        }
-        // fixed grid (user 30.11.2026): head, 8, strength, 12, hairline, 8, search, 10, the first category; the "?" of
-        // the tool sits in its head (tool_rail.rs, R4)
-        let spacing = ui.spacing().item_spacing.y;
-        ui.add_space((8. - spacing).max(0.));
-        self.profile_amount_ui(ui);
-        // 1.7: the calibration of other cameras (primaries of the profile) below the intensity, collapsed; 1.8: with
-        // the colour chart correction, for every photo
+        // the section LOOK: the chosen look, its strength, the search and the groups of looks; below it the section
+        // VORGABEN (`look_presets.rs`) and the calibration, all cards of the column of the fach
+        crate::sections::Section::local("look-look", "Look").card().show(ui, |ui| {
+            look_header(ui, &presentation, note, &thumbs);
+            film_only_in_app_note(ui, &s);
+            // fixed grid (user 30.11.2026): head, 8, strength, 12, hairline, 8, search, 10, the first category; the "?" of
+            // the tool sits in its head (tool_rail.rs, R4)
+            let spacing = ui.spacing().item_spacing.y;
+            ui.add_space((8. - spacing).max(0.));
+            self.profile_amount_ui(ui);
+            let w = ui.available_width();
+            // the comparison button sits at the right end of the search row, so it never squeezes name or subline
+            let (row_left, row_top) = (ui.cursor().left(), ui.cursor().top());
+            lr::search_field_h(ui, &mut self.profile_choice.search, "film-look", crate::tr("Suchen"), w - lr::DRAWN_ICON_BUTTON.x - 4., lr::DRAWN_ICON_BUTTON.y);
+            let compare_rect = egui::Rect::from_min_size(egui::pos2(row_left + w - lr::DRAWN_ICON_BUTTON.x, row_top), lr::DRAWN_ICON_BUTTON);
+            let compare_clicked = lr::drawn_icon_button_at(ui, compare_rect, "film-look-compare", lr::DrawnIcon::TwoFields, self.look_compare.on, crate::tr("Vergleichen"));
+            // the first category brings 14 pt of its own above its band (lr::category): together 10 pt
+            ui.add_space(10. - 14. - spacing);
+            if compare_clicked {
+                if self.look_compare.on {
+                    engine::log("look comparison: switched off");
+                    self.end_look_compare();
+                } else {
+                    self.start_look_compare();
+                }
+            }
+            // ⌘-click on a tile: into the comparison even without the switch
+            let cmd = ui.input(|i| i.modifiers.command);
+            let picking = self.look_compare.on || cmd;
+            let mut picked: Option<(String, String, Choice)> = None;
+
+            let mut requested = Vec::new();
+            if !presentation.0.is_empty() && (film_an || look_ready) {
+                requested.push(presentation.0.clone());
+            }
+            crate::darkroom::film_data_missing_hint(ui);
+            // Order: camera or Sigma, film looks (grid), plain films (collapsed), look packs
+            let mut groups = look_groups_for(&s, facts.as_ref(), &camera_mode, &modes, classic);
+            // camera group and camera profiles (DCP) come before the films
+            let after_camera = groups.iter().take_while(|g| !g.package).count();
+            for (n, g) in film_groups().into_iter().enumerate() {
+                groups.insert(after_camera + n, g);
+            }
+            let mut apply = None;
+            let first_film_group = after_camera;
+            let favs = self.favorites.clone();
+            let favorites: Vec<_> = groups
+                .iter()
+                .flat_map(|g| g.entries.iter())
+                .filter(|e| favs.contains(&e.key))
+                .cloned()
+                .collect();
+            let mut first_film_group = first_film_group;
+            if !favorites.is_empty() {
+                first_film_group += 1;
+                groups.insert(
+                    0,
+                    Group {
+                        name: "Favoriten".into(),
+                        entries: favorites,
+                        package: false,
+                    },
+                );
+            }
+            let current = presentation.0.clone();
+            let (mut hovered, mut star) = (None, None);
+            for (gi, g) in groups.iter().enumerate() {
+                if gi == first_film_group {
+                    let (look_clicked, look_hovered) = self.film_looks_ui(ui, &s);
+                    if let Some((key, name, choice)) = look_clicked {
+                        apply = Some(choice.apply(&s));
+                        picked = Some((key, name, choice));
+                    }
+                    if look_hovered.is_some() {
+                        hovered = look_hovered;
+                    }
+                }
+                let picks = &self.look_compare;
+                let numbers = |k: &str| picks.number(k);
+                let action = group_ui(
+                    ui,
+                    &mut self.profile_choice,
+                    view,
+                    g,
+                    &current,
+                    &s,
+                    &thumbs,
+                    &favs,
+                    &mut requested,
+                    &numbers,
+                );
+                if let Some(t) = action.chosen {
+                    apply = Some(t);
+                }
+                if action.picked.is_some() {
+                    picked = action.picked;
+                }
+                if let Some(t) = action.hover {
+                    hovered = Some(t);
+                }
+                if let Some(k) = action.star_toggle {
+                    star = Some(k);
+                }
+                if let Some(id) = action.hide {
+                    film_profiles_ui::hide(ui.ctx(), id);
+                }
+                state_changed |= action.state_dirty;
+            }
+            if groups.iter().all(|g| {
+                !g.entries.iter().any(|e| {
+                    self.profile_choice.search.trim().is_empty()
+                        || format!("{} {}", g.name, e.name)
+                            .to_lowercase()
+                            .contains(&self.profile_choice.search.trim().to_lowercase())
+                })
+            }) {
+                ui.label(crate::tr("Keine Treffer"));
+            }
+            // own looks (.cube, look profiles) only apply to RAW photos: a visible way in besides dropping them on the
+            // window; the chosen files go through the same question and result as a drop (look_drop.rs)
+            // the learned look of this camera and style (its own block), then the footer with the two ways out of the list
+            if !film_an {
+                crate::learn_look_ui::panel_section(ui, facts.as_ref());
+            }
+            let camera_looks = !film_an && crate::learn_look_ui::available(facts.as_ref());
+            let (add_clicked, camera_clicked) = look_footer(ui, facts.is_some(), camera_looks);
+            if add_clicked {
+                film_profiles_ui::add_look_files(ui.ctx());
+            }
+            if camera_clicked {
+                crate::camera_looks_ui::open(self.lib.learn_candidates(), facts.as_ref().and_then(|d| d.learn_key.clone()));
+            }
+            if view.previews() { self.profile_thumbs(ui, &requested); }
+            if state_changed {
+                self.profile_choice.save();
+            }
+            match (picking, picked) {
+                (true, Some((key, name, choice))) => {
+                    engine::log(&format!("look comparison: tile {key} picked/removed"));
+                    self.toggle_compare_pick(crate::compare_view::Pick { key, name, choice });
+                }
+                (_, picked) => {
+                    if let Some(mut t) = apply {
+                        if let Some((_, name, choice)) = &picked {
+                            crate::history::hint(index, crate::history::Hint::film(name, !matches!(choice, Choice::Film(_) | Choice::Recipe(_))));
+                        }
+                        rawdev::film_profiles::remember_reference(&mut t);
+                        self.entries[index].settings = t;
+                    }
+                }
+            }
+            if !self.look_compare.test_done {
+                self.look_compare.test_done = true;
+                if let Some(keys) = engine::env::var("GRAINEO_LOOK_COMPARE").ok().filter(|_| view.previews() && engine::env::var_os("GRAINEO_DATA_DIR").is_some()) {
+                    // test hook: keys of the tiles (as in GRAINEO_HOVER_TEST), comma separated
+                    for k in keys.split(',').map(str::trim) {
+                        if let Some(e) = groups.iter().flat_map(|g| g.entries.iter()).find(|e| e.key == k) {
+                            self.toggle_compare_pick(crate::compare_view::Pick { key: e.key.clone(), name: e.name.clone(), choice: e.choice.clone() });
+                        } else if let Some(e) = self.darkroom.recipes.images.entries.iter().find(|e| recipe_key(e.source) == k || e.name == k) {
+                            let pick = crate::compare_view::Pick { key: recipe_key(e.source), name: e.name.clone(), choice: Choice::Recipe(e.film.clone()) };
+                            self.toggle_compare_pick(pick);
+                        }
+                    }
+                }
+                // test hook: GRAINEO_LOOK_APPLY=<tile key or film look name> puts this look on the photo
+                if let Some(k) = engine::env::var("GRAINEO_LOOK_APPLY").ok().filter(|_| engine::env::var_os("GRAINEO_DATA_DIR").is_some()) {
+                    // `sigma-mono` also on a photo in colour (where the tile is not offered): sets it to black and white
+                    let mono = (k == SIGMA_MONO_KEY && facts.is_none()).then_some(Choice::SigmaMono);
+                    let choice = mono.or_else(|| groups.iter().flat_map(|g| g.entries.iter()).find(|e| e.key == k).map(|e| e.choice.clone())).or_else(|| {
+                        self.darkroom.recipes.images.entries.iter().find(|e| recipe_key(e.source) == k || e.name == k).map(|e| Choice::Recipe(e.film.clone()))
+                    });
+                    if let Some(c) = choice {
+                        self.entries[index].settings = c.apply(&s);
+                    }
+                }
+            }
+            // test hook: GRAINEO_LOOK_LUT=1 opens the dialog "Look als LUT speichern" (after GRAINEO_LOOK_APPLY)
+            if !self.darkroom.lut.hook_done && engine::env::var_os("GRAINEO_LOOK_LUT").is_some() && engine::env::var_os("GRAINEO_DATA_DIR").is_some() && self.look_compare.test_done {
+                self.darkroom.lut.hook_done = true;
+                self.film_look_lut_open();
+            }
+            // during the look comparison hovering shows nothing in the image (the fields are the preview)
+            if self.look_compare.on {
+                hovered = None;
+            }
+            if let Some(k) = star {
+                if !self.favorites.remove(&k) {
+                    self.favorites.insert(k);
+                }
+                if let Err(e) = save_favorites(&self.favorites) {
+                    self.status = e;
+                }
+            }
+            if let Some(h) = hover_test(&groups, &s) {
+                hovered = h;
+            }
+            // never a hover preview from a fast preview too rough to be shown
+            let hovered = hovered.filter(|h| !self.derived_waits(h));
+            match hovered {
+                Some(h) => {
+                    self.film_hover_left = None;
+                    // the pointer must rest on a row for a moment before it is rendered: a fast sweep renders nothing
+                    let id = egui::Id::new("film-look-hover-pending");
+                    let now = ui.input(|i| i.time);
+                    let pending: Option<(Settings, f64)> = ui.ctx().data(|d| d.get_temp(id));
+                    let since = match pending { Some((p, t)) if p == h => t, _ => now };
+                    ui.ctx().data_mut(|d| d.insert_temp(id, (h.clone(), since)));
+                    if now - since < HOVER_DWELL {
+                        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(HOVER_DWELL - (now - since) + 0.01));
+                    } else {
+                        self.show_hover(h);
+                        self.film_hover = true;
+                    }
+                }
+                None => {
+                    ui.ctx().data_mut(|d| d.remove::<(Settings, f64)>(egui::Id::new("film-look-hover-pending")));
+                    // Back to the current state only after a short pause: moving quickly from tile to tile (through the gap
+                    // between them) keeps the last preview until the next one is rendered, without a flash of the current state.
+                    if self.film_hover && !dropdown::is_open(ui.ctx()) {
+                        let now = ui.input(|i| i.time);
+                        let left = *self.film_hover_left.get_or_insert(now);
+                        if now - left >= HOVER_LINGER {
+                            self.end_hover();
+                            self.film_hover_left = None;
+                        } else {
+                            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(HOVER_LINGER - (now - left) + 0.01));
+                        }
+                    }
+                }
+            }
+        });
+        self.look_presets_section(ui);
+        // 1.7: the calibration of other cameras (primaries of the profile), collapsed; 1.8: with the colour chart
+        // correction, for every photo
         if crate::raw_app::calibration(ui, &mut self.entries[index].settings, facts.is_some()) {
             self.open_chart_dialog(ui.ctx());
         }
-        ui.add_space((12. - spacing).max(0.));
-        let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.), egui::Sense::hover());
-        ui.painter().hline(line.x_range(), line.center().y, egui::Stroke::new(1., lr::RULE()));
-        ui.add_space((8. - spacing).max(0.));
-        let w = ui.available_width();
-        lr::search_field_h(ui, &mut self.profile_choice.search, "film-look", crate::tr("Suchen"), w, lr::DRAWN_ICON_BUTTON.y);
-        // the first category brings 14 pt of its own above its band (lr::category): together 10 pt
-        ui.add_space(10. - 14. - spacing);
-        if compare_clicked {
-            if self.look_compare.on {
-                engine::log("look comparison: switched off");
-                self.end_look_compare();
-            } else {
-                self.start_look_compare();
-            }
-        }
-        // ⌘-click on a tile: into the comparison even without the switch
-        let cmd = ui.input(|i| i.modifiers.command);
-        let picking = self.look_compare.on || cmd;
-        let mut picked: Option<(String, String, Choice)> = None;
+    }
+}
 
-        let mut requested = Vec::new();
-        if !presentation.0.is_empty() && (film_an || look_ready) {
-            requested.push(presentation.0.clone());
+/// The footer of the look list: the two buttons that lead out of it, in one calm row below the groups. Side by side at the
+/// same width when both captions fit, else one below the other at the full width; 14 pt of air above, 4 below.
+/// Returns (add looks clicked, camera looks clicked).
+fn look_footer(ui: &mut egui::Ui, add_looks: bool, camera_looks: bool) -> (bool, bool) {
+    if !add_looks && !camera_looks {
+        return (false, false);
+    }
+    let mut labels: Vec<&str> = Vec::new();
+    if add_looks {
+        labels.push("Looks hinzufügen …");
+    }
+    if camera_looks {
+        labels.push("Kamera-Looks …");
+    }
+    ui.add_space(14.0);
+    let responses = lr::secondary_button_row(ui, &labels);
+    let mut it = responses.into_iter();
+    let mut clicked = (false, false);
+    if add_looks {
+        if let Some(r) = it.next() {
+            lr::hover_tip(ui, &r, crate::tr("3D-LUTs (.cube) oder Look-Profile (.xmp) wählen; ziehen aufs Fenster geht auch"));
+            clicked.0 = r.clicked();
         }
-        crate::darkroom::film_data_missing_hint(ui);
-        // Order: camera or Sigma, film looks (grid), plain films (collapsed), look packs
-        let mut groups = look_groups(&s, facts.as_ref(), &camera_mode, &modes);
-        // camera group and camera profiles (DCP) come before the films
-        let after_camera = groups.iter().take_while(|g| !g.package).count();
-        for (n, g) in film_groups().into_iter().enumerate() {
-            groups.insert(after_camera + n, g);
+    }
+    if camera_looks {
+        if let Some(r) = it.next() {
+            lr::hover_tip(ui, &r, crate::tr("Looks der Kameras der Bibliothek: Übersicht, Vergleich mit dem Kamera-JPEG, Lernen aus RAW und Kamera-JPEG der eigenen Fotos, Fassungen und Teilen"));
+            clicked.1 = r.clicked();
         }
-        let mut apply = None;
-        let first_film_group = after_camera;
-        let favs = self.favorites.clone();
-        let favorites: Vec<_> = groups
-            .iter()
-            .flat_map(|g| g.entries.iter())
-            .filter(|e| favs.contains(&e.key))
-            .cloned()
-            .collect();
-        let mut first_film_group = first_film_group;
-        if !favorites.is_empty() {
-            first_film_group += 1;
-            groups.insert(
-                0,
-                Group {
-                    name: "Favoriten".into(),
-                    entries: favorites,
-                    package: false,
-                },
-            );
-        }
-        let current = presentation.0.clone();
-        let (mut hovered, mut star) = (None, None);
-        for (gi, g) in groups.iter().enumerate() {
-            if gi == first_film_group {
-                let (look_clicked, look_hovered) = self.film_looks_ui(ui, &s);
-                if let Some((key, name, choice)) = look_clicked {
-                    apply = Some(choice.apply(&s));
-                    picked = Some((key, name, choice));
-                }
-                if look_hovered.is_some() {
-                    hovered = look_hovered;
-                }
-            }
-            let picks = &self.look_compare;
-            let numbers = |k: &str| picks.number(k);
-            let action = group_ui(
-                ui,
-                &mut self.profile_choice,
-                g,
-                &current,
-                &s,
-                &thumbs,
-                &favs,
-                &mut requested,
-                &numbers,
-            );
-            if let Some(t) = action.chosen {
-                apply = Some(t);
-            }
-            if action.picked.is_some() {
-                picked = action.picked;
-            }
-            if let Some(t) = action.hover {
-                hovered = Some(t);
-            }
-            if let Some(k) = action.star_toggle {
-                star = Some(k);
-            }
-            if let Some(id) = action.hide {
-                film_profiles_ui::hide(ui.ctx(), id);
-            }
-            state_changed |= action.state_dirty;
-        }
-        if groups.iter().all(|g| {
-            !g.entries.iter().any(|e| {
-                self.profile_choice.search.trim().is_empty()
-                    || format!("{} {}", g.name, e.name)
-                        .to_lowercase()
-                        .contains(&self.profile_choice.search.trim().to_lowercase())
-            })
-        }) {
-            ui.label(crate::tr("Keine Treffer"));
-        }
-        // own looks (.cube, look profiles) only apply to RAW photos: a visible way in besides dropping them on the
-        // window; the chosen files go through the same question and result as a drop (look_drop.rs)
-        if facts.is_some() {
-            ui.add_space(8.);
-            let r = crate::lr::secondary_button(ui, None, "Looks hinzufügen …");
-            crate::lr::hover_tip(ui, &r, crate::tr("3D-LUTs (.cube) oder Look-Profile (.xmp) wählen; ziehen aufs Fenster geht auch"));
-            if r.clicked() {
-                film_profiles_ui::add_look_files(ui.ctx());
-            }
-        }
-        self.profile_thumbs(ui, &requested);
-        if state_changed {
-            self.profile_choice.save();
-        }
-        match (picking, picked) {
-            (true, Some((key, name, choice))) => {
-                engine::log(&format!("look comparison: tile {key} picked/removed"));
-                self.toggle_compare_pick(crate::compare_view::Pick { key, name, choice });
-            }
-            (_, picked) => {
-                if let Some(mut t) = apply {
-                    if let Some((_, name, choice)) = &picked {
-                        crate::history::hint(index, crate::history::Hint::film(name, !matches!(choice, Choice::Film(_) | Choice::Recipe(_))));
-                    }
-                    rawdev::film_profiles::remember_reference(&mut t);
-                    self.entries[index].settings = t;
-                }
-            }
-        }
-        if !self.look_compare.test_done {
-            self.look_compare.test_done = true;
-            if let Some(keys) = engine::env::var("GRAINEO_LOOK_COMPARE").ok().filter(|_| engine::env::var_os("GRAINEO_DATA_DIR").is_some()) {
-                // test hook: keys of the tiles (as in GRAINEO_HOVER_TEST), comma separated
-                for k in keys.split(',').map(str::trim) {
-                    if let Some(e) = groups.iter().flat_map(|g| g.entries.iter()).find(|e| e.key == k) {
-                        self.toggle_compare_pick(crate::compare_view::Pick { key: e.key.clone(), name: e.name.clone(), choice: e.choice.clone() });
-                    } else if let Some(e) = self.darkroom.recipes.images.entries.iter().find(|e| recipe_key(e.source) == k || e.name == k) {
-                        let pick = crate::compare_view::Pick { key: recipe_key(e.source), name: e.name.clone(), choice: Choice::Recipe(e.film.clone()) };
-                        self.toggle_compare_pick(pick);
-                    }
-                }
-            }
-            // test hook: GRAINEO_LOOK_APPLY=<tile key or film look name> puts this look on the photo
-            if let Some(k) = engine::env::var("GRAINEO_LOOK_APPLY").ok().filter(|_| engine::env::var_os("GRAINEO_DATA_DIR").is_some()) {
-                // `sigma-mono` also on a photo in colour (where the tile is not offered): sets it to black and white
-                let mono = (k == SIGMA_MONO_KEY && facts.is_none()).then_some(Choice::SigmaMono);
-                let choice = mono.or_else(|| groups.iter().flat_map(|g| g.entries.iter()).find(|e| e.key == k).map(|e| e.choice.clone())).or_else(|| {
-                    self.darkroom.recipes.images.entries.iter().find(|e| recipe_key(e.source) == k || e.name == k).map(|e| Choice::Recipe(e.film.clone()))
-                });
-                if let Some(c) = choice {
-                    self.entries[index].settings = c.apply(&s);
-                }
-            }
-        }
-        // test hook: GRAINEO_LOOK_LUT=1 opens the dialog "Look als LUT speichern" (after GRAINEO_LOOK_APPLY)
-        if !self.darkroom.lut.hook_done && engine::env::var_os("GRAINEO_LOOK_LUT").is_some() && engine::env::var_os("GRAINEO_DATA_DIR").is_some() && self.look_compare.test_done {
-            self.darkroom.lut.hook_done = true;
-            self.film_look_lut_open();
-        }
-        // learned look of this camera and style, and the window to learn one (at the bottom of the look panel)
-        if !film_an && crate::learn_look_ui::panel_section(ui, facts.as_ref()) {
-            crate::camera_looks_ui::open(self.lib.learn_candidates(), facts.as_ref().and_then(|d| d.learn_key.clone()));
-        }
-        // during the look comparison hovering shows nothing in the image (the fields are the preview)
-        if self.look_compare.on {
-            hovered = None;
-        }
-        if let Some(k) = star {
-            if !self.favorites.remove(&k) {
-                self.favorites.insert(k);
-            }
-            if let Err(e) = save_favorites(&self.favorites) {
-                self.status = e;
-            }
-        }
-        if let Some(h) = hover_test(&groups, &s) {
-            hovered = h;
-        }
-        // never a hover preview from a fast preview too rough to be shown
-        let hovered = hovered.filter(|h| !self.derived_waits(h));
-        match hovered {
-            Some(h) => {
-                self.film_hover_left = None;
-                if self.hover_preset.as_ref() != Some(&h) {
-                    if let Some(c) = &self.current {
-                        self.worker.send(Job::HoverRender {
-                            index: c.index,
-                            id: c.loaded.doc(),
-                            stand: c.loaded.previews.stand,
-                            settings: h.clone(),
-                            supersede: true,
-                        });
-                    }
-                    self.hover_preset = Some(h);
-                }
-                self.film_hover = true;
-            }
-            None => {
-                // Back to the current state only after a short pause: moving quickly from tile to tile (through the gap
-                // between them) keeps the last preview until the next one is rendered, without a flash of the current state.
-                if self.film_hover {
-                    let now = ui.input(|i| i.time);
-                    let left = *self.film_hover_left.get_or_insert(now);
-                    if now - left >= HOVER_LINGER {
-                        self.hover_preset = None;
-                        self.film_hover = false;
-                        self.film_hover_left = None;
-                    } else {
-                        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(HOVER_LINGER - (now - left) + 0.01));
-                    }
-                }
-            }
-        }
+    }
+    ui.add_space(4.0);
+    clicked
+}
+
+/// One line under the look header when the photo carries a film look that this build cannot show (the browser):
+/// the photo is shown without film, the stored look stays in its data ([`develop::film::film_available`]).
+fn film_only_in_app_note(ui: &mut egui::Ui, s: &Settings) {
+    if s.film.stored_but_unavailable() {
+        ui.add_space(4.);
+        ui.label(egui::RichText::new(crate::tr("Film nur in der App")).small().color(lr::TEXT_DIM()));
     }
 }
 
 /// Seconds the hover preview stays after the pointer left the tiles.
 const HOVER_LINGER: f64 = 0.22;
+
+/// Seconds the pointer must rest on a look before its preview is rendered.
+const HOVER_DWELL: f64 = 0.15;
 
 /// Key of a film look tile (for the comparison marks).
 fn recipe_key(q: crate::darkroom_recipes::Source) -> String {

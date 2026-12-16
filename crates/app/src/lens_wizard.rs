@@ -453,7 +453,7 @@ pub fn ui(ctx: &egui::Context) {
                 Phase::Lens => {
                     dialog::hint(ui, "Auch für manuelle Objektive und Adapter ohne Angabe in der Datei.");
                     ui.add_space(4.0);
-                    dialog::input(ui, "Name des Objektivs (zum Beispiel „Helios 44-2 58mm“)", &mut s.name);
+                    dialog::input(ui, "Name des Objektivs", &mut s.name);
                     ui.add_space(4.0);
                     ui.label(egui::RichText::new(crate::tr("Brennweite in mm (nur nötig, wenn die Datei keine nennt)")).small().color(lr::TEXT_DIM()));
                     lr::edit_field(ui, egui::TextEdit::singleline(&mut s.focal).desired_width(120.0));
@@ -531,8 +531,7 @@ pub fn ui(ctx: &egui::Context) {
                         if s.rows.is_empty() || hovering {
                             ui.add_space(if s.rows.is_empty() { 100.0 } else { 0.0 });
                             ui.vertical_centered(|ui| {
-                                let t = if hovering { crate::tr("Loslassen: Fotos und Ordner kommen in die Liste") } else { crate::tr("Fotos oder Ordner hierher ziehen oder über die Knöpfe oben hinzufügen") };
-                                ui.label(egui::RichText::new(t).small().color(if hovering { lr::TEXT() } else { lr::TEXT_DIM() }));
+                                ui.label(egui::RichText::new(crate::tr("Fotos hierher ziehen")).small().color(if hovering { lr::TEXT() } else { lr::TEXT_DIM() }));
                             });
                         }
                         for (i, r) in s.rows.iter_mut().enumerate() {

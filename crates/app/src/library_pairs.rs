@@ -285,7 +285,7 @@ impl LibraryView {
         }
         let scan = self.pairs.scan.clone();
         let ctx = ctx.clone();
-        engine::threads::spawn(engine::threads::Lane::Back, move || {
+        crate::ui_threads::spawn(engine::threads::Lane::Back, move || {
             let r = Db::read_only(&library::db_path()).map_err(|e| e.to_string()).and_then(|db| pairs::find(&db));
             let mut s = scan.lock().unwrap();
             match r {
@@ -887,11 +887,11 @@ impl LibraryView {
         let (run, cancel, ctx) = (self.pairs.run.clone(), self.pairs.cancel.clone(), ctx.clone());
         let opt = pairs::Options { disposal: if self.pairs.permanent { Disposal::Permanent } else { Disposal::Trash }, transfer: self.pairs.transfer };
         // the user waits in the dialog: normal priority (mostly waiting for the disk and the Trash, little computing)
-        engine::threads::spawn(engine::threads::Lane::Front, move || {
+        crate::ui_threads::spawn(engine::threads::Lane::Front, move || {
             let outcome = match Db::standard() {
                 Ok(db) => {
                     // the system Trash for local files; blocks and network drives: library::trash_batch (shared with Duplikate)
-                    let local = |files: &[PathBuf]| crate::system::trash::delete_all(files).map_err(|e| e.to_string());
+                    let local = |files: &[PathBuf]| library::trash_retry::delete_all_text(files);
                     let dispose = |db: &Db, files: &[PathBuf]| -> Result<usize, String> { pairs::dispose(db, files, opt.disposal, &local) };
                     let progress = |done: usize, total: usize| {
                         let mut r = run.lock().unwrap();

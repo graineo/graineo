@@ -90,12 +90,15 @@ pub fn take_in(db: &Db, exported: &Path, image: i64) -> R<Option<i64>> {
 /// wrote as an export of the same original (marked in `exported_file`). Every other file inside a folder of the
 /// library is an original (import, sync, Lightroom, camera JPEG of a RAW+JPEG pair, a file the sync has not seen yet)
 /// and is never replaced, whatever stack it is in: the export gets a free name instead. A target outside every
-/// folder of the library (an export folder chosen by the user): yes. Library not available: no.
-pub fn may_replace(db: Option<&Db>, target: &Path, image: i64) -> bool {
+/// folder of the library (an export folder chosen by the user): yes, unless the target was planned `beside` the
+/// original ("next to the original" in a folder the library does not know, e.g. a folder only looked at): there the
+/// file may be another photo's original (the camera JPEG of the RAW being exported), which graineo cannot tell
+/// from an earlier export, so nothing is replaced. Library not available: no.
+pub fn may_replace(db: Option<&Db>, target: &Path, image: i64, beside: bool) -> bool {
     let Some(db) = db else { return false };
     let Some(dir) = target.parent() else { return false };
     if place_of(db, dir).is_none() {
-        return true;
+        return !beside;
     }
     let Some(t) = db.image_to_path(target) else { return false };
     let marked: Option<i64> = db
@@ -277,29 +280,46 @@ mod tests {
         let b = l.db.image_to_path(&l.photos.join("B.JPG")).unwrap();
         crate::series::create(&l.db, &[raw, l.orig], raw).unwrap();
         // exporting the RAW as "A.JPG" next to it: the camera JPEG is in its stack, still never replaced
-        assert!(!may_replace(Some(&l.db), &l.photos.join("A.JPG"), raw), "camera JPEG in the same stack");
-        assert!(!may_replace(Some(&l.db), &l.photos.join("A.CR2"), raw), "its own original");
-        assert!(!may_replace(Some(&l.db), &l.photos.join("B.JPG"), raw), "another original");
-        assert!(!may_replace(Some(&l.db), &l.photos.join("new.jpg"), raw), "in a library folder, not seen by the sync yet");
+        assert!(!may_replace(Some(&l.db), &l.photos.join("A.JPG"), raw, false), "camera JPEG in the same stack");
+        assert!(!may_replace(Some(&l.db), &l.photos.join("A.CR2"), raw, false), "its own original");
+        assert!(!may_replace(Some(&l.db), &l.photos.join("B.JPG"), raw, false), "another original");
+        assert!(!may_replace(Some(&l.db), &l.photos.join("new.jpg"), raw, false), "in a library folder, not seen by the sync yet");
         // an export graineo wrote: replaceable by the next export of the same photo (also of its virtual copy)
         let out = l.photos.join("A-export.jpg");
         std::fs::write(&out, b"export").unwrap();
         take_in(&l.db, &out, raw).unwrap();
-        assert!(may_replace(Some(&l.db), &out, raw), "earlier export of the same photo");
+        assert!(may_replace(Some(&l.db), &out, raw, false), "earlier export of the same photo");
         let copy = crate::sync::create_copy(&l.db, raw, None).unwrap();
-        assert!(may_replace(Some(&l.db), &out, copy), "export of a virtual copy of the same photo");
-        assert!(!may_replace(Some(&l.db), &out, b), "the export of another photo");
+        assert!(may_replace(Some(&l.db), &out, copy, false), "export of a virtual copy of the same photo");
+        assert!(!may_replace(Some(&l.db), &out, b, false), "the export of another photo");
         // a file entered by the sync after the export noted it counts as export too
         let late = l.photos.join("A-late.jpg");
         std::fs::write(&late, b"export").unwrap();
         l.db.conn.execute("INSERT INTO export_link(path, image, created) VALUES(?1, ?2, ?3)", params![crate::nfc(&late.to_string_lossy()), raw, crate::now()]).unwrap();
         crate::reconcile::reconcile(&l.db, None, &|_| {}).unwrap();
-        assert!(may_replace(Some(&l.db), &late, raw));
+        assert!(may_replace(Some(&l.db), &late, raw, false));
         // outside every library folder: the user's export folder, replacing is allowed; no library: never
         let other = l.dir.join("elsewhere");
         std::fs::create_dir_all(&other).unwrap();
-        assert!(may_replace(Some(&l.db), &other.join("A.jpg"), raw));
-        assert!(!may_replace(None, &other.join("A.jpg"), raw));
+        assert!(may_replace(Some(&l.db), &other.join("A.jpg"), raw, false));
+        assert!(!may_replace(None, &other.join("A.jpg"), raw, false));
+        let _ = std::fs::remove_dir_all(&l.dir);
+    }
+
+    /// Regression (integrity audit 1.10, M2): "next to the original" in a folder the library does not know (only looked
+    /// at): the camera JPEG of a RAW+JPEG pair is never replaced by the export of the RAW, however it is named.
+    #[test]
+    fn beside_the_original_outside_the_library_replaces_nothing() {
+        let l = lib("beside");
+        let viewed = l.dir.join("viewed");
+        std::fs::create_dir_all(&viewed).unwrap();
+        std::fs::write(viewed.join("IMG_1.CR2"), b"raw").unwrap();
+        std::fs::write(viewed.join("IMG_1.JPG"), b"camera jpeg").unwrap();
+        let raw = l.orig;
+        assert!(!may_replace(Some(&l.db), &viewed.join("IMG_1.JPG"), raw, true), "camera JPEG beside its RAW");
+        assert!(!may_replace(Some(&l.db), &viewed.join("IMG_1.jpg"), raw, true), "also in another case");
+        // the export folder the user chose: unchanged, replacing stays allowed
+        assert!(may_replace(Some(&l.db), &viewed.join("IMG_1.JPG"), raw, false));
         let _ = std::fs::remove_dir_all(&l.dir);
     }
 

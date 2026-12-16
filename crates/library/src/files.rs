@@ -121,11 +121,11 @@ pub fn is_gone(p: &Path) -> bool {
     }
 }
 
-/// Put an unreadable file aside as `<name>.defekt-<time>` (never replacing anything) instead of overwriting it, so
+/// Put an unreadable file aside as `<name>.broken-<time>` (never replacing anything) instead of overwriting it, so
 /// nothing is lost. Returns the new path.
 pub fn set_aside_broken(p: &Path) -> std::io::Result<PathBuf> {
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let base = format!("{name}.defekt-{}", crate::now());
+    let base = format!("{name}.broken-{}", crate::now());
     let mut target = p.with_file_name(&base);
     let mut n = 2;
     while target.exists() {
@@ -478,7 +478,7 @@ mod tests {
         let p = d.join("presets.json");
         std::fs::write(&p, b"{kaputt").unwrap();
         let a = set_aside_broken(&p).unwrap();
-        assert!(!p.exists() && a.file_name().unwrap().to_string_lossy().starts_with("presets.json.defekt-"));
+        assert!(!p.exists() && a.file_name().unwrap().to_string_lossy().starts_with("presets.json.broken-"));
         std::fs::write(&p, b"{kaputt2").unwrap();
         let b = set_aside_broken(&p).unwrap();
         assert_ne!(a, b);

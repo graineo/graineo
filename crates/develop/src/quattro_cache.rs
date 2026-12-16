@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::quattro::{Front, Prepared};
 use crate::quattro_hi::gpu::Exec;
+use crate::RenderVariant;
 
 pub(crate) type Done = Result<Arc<Prepared>, String>;
 pub(crate) type FrontDone = Result<Arc<Front>, String>;
@@ -58,6 +59,9 @@ impl<T> Kept<T> {
 
 struct Photo {
     file: PathBuf,
+    /// variant of the development ([`RenderVariant`]); only Classic photos have another than the standard, each
+    /// variant is its own entry
+    variant: RenderVariant,
     front: Option<Kept<FrontDone>>,
     /// [`Kind::Quick`] or [`Kind::Only`]
     first: Option<Kept<Done>>,
@@ -128,12 +132,12 @@ fn trim(c: &mut Vec<Photo>) {
 
 /// The preparation `kind` of `file` (canonical path): kept, awaited, or computed by `compute` and kept. The photo
 /// becomes the most recently used.
-pub(crate) fn get(file: &Path, kind: Kind, compute: impl FnOnce() -> Done) -> Done {
+pub(crate) fn get(file: &Path, variant: RenderVariant, kind: Kind, compute: impl FnOnce() -> Done) -> Done {
     let slot = {
         let mut c = lock();
-        let photo = match c.iter().position(|p| p.file == file) {
+        let photo = match c.iter().position(|p| p.file == file && p.variant == variant) {
             Some(i) => c.remove(i),
-            None => Photo { file: file.to_path_buf(), front: None, first: None, full: Vec::new() },
+            None => Photo { file: file.to_path_buf(), variant, front: None, first: None, full: Vec::new() },
         };
         c.push(photo);
         let slot = c.last_mut().expect("just pushed").kept(kind).slot.clone();
@@ -142,7 +146,7 @@ pub(crate) fn get(file: &Path, kind: Kind, compute: impl FnOnce() -> Done) -> Do
     };
     let r = slot.get_or_compute(compute);
     let mut c = lock();
-    if let Some(p) = c.iter_mut().find(|p| p.file == file) {
+    if let Some(p) = c.iter_mut().find(|p| p.file == file && p.variant == variant) {
         p.settle(kind, &slot, &r);
     }
     trim(&mut c);
@@ -214,7 +218,7 @@ mod tests {
     fn a_photo_counts_once_with_all_its_results() {
         let mut c = Vec::new();
         for i in 0..3 {
-            let mut p = Photo { file: PathBuf::from(format!("/photo{i}")), front: None, first: None, full: Vec::new() };
+            let mut p = Photo { file: PathBuf::from(format!("/photo{i}")), variant: RenderVariant::Standard, front: None, first: None, full: Vec::new() };
             p.kept(Kind::Quick);
             p.kept(Kind::Full(Exec::Processor));
             p.kept(Kind::Full(Exec::GraphicsCard));
@@ -222,14 +226,14 @@ mod tests {
         }
         trim(&mut c);
         assert_eq!(c.len(), 3, "three photos with three results each stay");
-        c.push(Photo { file: PathBuf::from("/photo3"), front: None, first: None, full: Vec::new() });
+        c.push(Photo { file: PathBuf::from("/photo3"), variant: RenderVariant::Standard, front: None, first: None, full: Vec::new() });
         trim(&mut c);
         assert_eq!(c.iter().map(|p| p.file.to_string_lossy().into_owned()).collect::<Vec<_>>(), ["/photo1", "/photo2", "/photo3"]);
     }
 
     #[test]
     fn the_front_goes_once_quick_and_full_are_there() {
-        let mut p = Photo { file: PathBuf::from("/photo"), front: Some(Kept::new()), first: None, full: Vec::new() };
+        let mut p = Photo { file: PathBuf::from("/photo"), variant: RenderVariant::Standard, front: Some(Kept::new()), first: None, full: Vec::new() };
         let quick = p.kept(Kind::Quick).slot.clone();
         let full = p.kept(Kind::Full(Exec::Processor)).slot.clone();
         let failed: Done = Err("test".into());

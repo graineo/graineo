@@ -1,18 +1,28 @@
-//! Building the column filters (`Facets`) without waiting: the keyword assignments are read with a read-only
-//! connection of their own and the value lists are computed in a background thread (QoS UTILITY, USER_INITIATED while
-//! the filter panel waits for them); the UI takes the finished result in a later frame (`LibraryView::poll_facets`).
-//! Until then the filter bar shows its frame with a "loading" note. A library load that changed nothing the filters
-//! read (same rows, keywords and assignments: same [`inputs_fingerprint`]) keeps the previous filters.
+//! Building the column filters (`Facets`) without waiting. The keyword assignments are read with a read-only
+//! connection of their own and the value lists are computed
+//! - on a thread (QoS UTILITY, USER_INITIATED while the filter panel waits for them), or, where the interface has no
+//!   threads (the browser, `crate::ui_threads`),
+//! - in steps of the interface's own frames ([`Inline`]): a few milliseconds of each frame ([`FRAME_BUDGET`]) until
+//!   done, a frame asked for only while it works.
+//!
+//! Both run the same [`FacetsBuilder`]. The UI takes the finished result in a later frame
+//! (`LibraryView::poll_facets`); until then the filter bar shows its frame with a "loading" note. A library load that
+//! changed nothing the filters read (same rows, keywords and assignments: same [`inputs_fingerprint`]) keeps the
+//! previous filters.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
+use std::time::Duration;
 
 use library::db::{Db, Keyword, Row};
 
-use crate::library_filter::{inputs_fingerprint, Facets, Remembered};
+use crate::library_filter::{inputs_fingerprint, Facets, FacetsBuilder, Remembered};
+
+/// Time one frame gives the build where the interface has no threads (a frame stays under its 16 ms).
+pub const FRAME_BUDGET: Duration = Duration::from_millis(4);
 
 /// Where the keyword assignments (image → keyword IDs) come from.
 pub enum Assignments {
@@ -37,17 +47,69 @@ enum Outcome {
     Unchanged,
 }
 
+/// The build in the frames of the interface: first the check against the previous filters, then the builder's steps.
+struct Inline {
+    stage: Stage,
+    previous_fingerprint: Option<u64>,
+    started: sysdirs::clock::Instant,
+    ctx: Option<egui::Context>,
+}
+
+enum Stage {
+    /// nothing done yet: read the assignments, compare the fingerprint
+    Start { rows: Arc<Vec<Row>>, keywords: Vec<Keyword>, source: Assignments },
+    Building { builder: Box<FacetsBuilder>, fingerprint: u64 },
+    Finished,
+}
+
+impl Inline {
+    /// A step within `budget`; the finished outcome once there is one.
+    fn step(&mut self, budget: Duration) -> Option<Outcome> {
+        let stage = std::mem::replace(&mut self.stage, Stage::Finished);
+        match stage {
+            Stage::Start { rows, keywords, source } => {
+                let assignments = match source {
+                    Assignments::Known(k) => k,
+                    Assignments::FromDb(path) => Db::read_only(&path).map(|db| read_assignments(&db)).unwrap_or_default(),
+                };
+                let fingerprint = inputs_fingerprint(&rows, &keywords, &assignments);
+                if self.previous_fingerprint == Some(fingerprint) {
+                    engine::log(&format!("library: column filters unchanged, kept ({} photos)", rows.len()));
+                    return Some(Outcome::Unchanged);
+                }
+                self.stage = Stage::Building { builder: Box::new(FacetsBuilder::new(rows, keywords, assignments)), fingerprint };
+                None
+            }
+            Stage::Building { mut builder, fingerprint } => match builder.step(budget) {
+                Some((mut built, p)) => {
+                    built.fingerprint = fingerprint;
+                    engine::log(&format!("library: column filters built in {:.0} ms in frames (rows {:.0}, keywords {:.0}, numbers {:.0})", self.started.elapsed().as_secs_f64() * 1000.0, p.rows, p.keywords, p.numbers));
+                    Some(Outcome::Built(Box::new(built)))
+                }
+                None => {
+                    self.stage = Stage::Building { builder, fingerprint };
+                    None
+                }
+            },
+            Stage::Finished => None,
+        }
+    }
+}
+
+enum Run {
+    Thread { rx: Receiver<Outcome>, urgent: Arc<AtomicBool> },
+    Inline(Box<Inline>),
+}
+
 /// A running build of the column filters.
 pub struct FacetsJob {
-    rx: Receiver<Outcome>,
+    run: Run,
     /// the selection to restore on the new filters (empty: first build)
     pub remembered: Remembered,
     /// number of rows the job builds for; a result for another number is useless
     pub rows_len: usize,
     /// the filters before this build: taken again if nothing they were built from changed
     pub previous: Option<Box<Facets>>,
-    /// someone waits for the result (filter panel open): the thread raises its priority
-    urgent: Arc<AtomicBool>,
 }
 
 /// All keyword assignments of the library (one read, ~150 ms for 340 000).
@@ -75,9 +137,29 @@ fn priority(urgent: bool) -> pools::platform::Priority {
 }
 
 impl FacetsJob {
-    /// Start the build in a thread; `None` if no thread could be started. `ctx` is asked for a frame when done.
+    /// Start the build: in a thread, or in the frames of the interface where there are no threads; `None` if no
+    /// thread could be started. `ctx` is asked for a frame when done (in the frames: as long as it works).
     /// `previous`: the filters so far (kept if the inputs did not change); `urgent`: the filter panel waits.
     pub fn start(rows: Arc<Vec<Row>>, keywords: Vec<Keyword>, source: Assignments, remembered: Remembered, previous: Option<Box<Facets>>, urgent: bool, ctx: Option<egui::Context>) -> Option<Self> {
+        if crate::ui_threads::available() {
+            Self::start_thread(rows, keywords, source, remembered, previous, urgent, ctx)
+        } else {
+            Some(Self::start_inline(rows, keywords, source, remembered, previous, ctx))
+        }
+    }
+
+    /// The build in the frames of the interface (the browser's way; tests run it natively as well).
+    fn start_inline(rows: Arc<Vec<Row>>, keywords: Vec<Keyword>, source: Assignments, remembered: Remembered, previous: Option<Box<Facets>>, ctx: Option<egui::Context>) -> Self {
+        let rows_len = rows.len();
+        let previous_fingerprint = previous.as_ref().map(|f| f.fingerprint);
+        if let Some(c) = &ctx {
+            c.request_repaint();
+        }
+        let inline = Inline { stage: Stage::Start { rows, keywords, source }, previous_fingerprint, started: sysdirs::clock::Instant::now(), ctx };
+        Self { run: Run::Inline(Box::new(inline)), remembered, rows_len, previous }
+    }
+
+    fn start_thread(rows: Arc<Vec<Row>>, keywords: Vec<Keyword>, source: Assignments, remembered: Remembered, previous: Option<Box<Facets>>, urgent: bool, ctx: Option<egui::Context>) -> Option<Self> {
         let (tx, rx) = channel();
         let rows_len = rows.len();
         let previous_fingerprint = previous.as_ref().map(|f| f.fingerprint);
@@ -116,15 +198,15 @@ impl FacetsJob {
                     Outcome::Unchanged
                 } else {
                     check();
-                    let (mut built, p) = Facets::build_timed(&rows, &keywords, &assignments);
+                    let photos = rows.len();
+                    let (mut built, p) = FacetsBuilder::new(rows, keywords, assignments).finish();
                     built.fingerprint = fingerprint;
                     engine::log(&format!(
-                        "library: column filters built in {:.0} ms (reading {reading:.0}, check {checking:.0}, rows {:.0}, keywords {:.0}, numbers {:.0}; {} photos, priority {})",
+                        "library: column filters built in {:.0} ms (reading {reading:.0}, check {checking:.0}, rows {:.0}, keywords {:.0}, numbers {:.0}; {photos} photos, priority {})",
                         t.elapsed().as_secs_f64() * 1000.0,
                         p.rows,
                         p.keywords,
                         p.numbers,
-                        rows.len(),
                         if raised { "user-initiated" } else { "utility" }
                     ));
                     Outcome::Built(Box::new(built))
@@ -135,22 +217,37 @@ impl FacetsJob {
                 }
             })
             .ok()?;
-        Some(Self { rx, remembered, rows_len, previous, urgent })
+        Some(Self { run: Run::Thread { rx, urgent }, remembered, rows_len, previous })
     }
 
-    /// Is the result there? (every frame while the job runs; never blocks)
+    /// Is the result there? (every frame while the job runs; never blocks: in the frames of the interface it works a
+    /// few milliseconds and asks for the next frame)
     pub fn poll(&mut self) -> Poll {
-        match self.rx.try_recv() {
-            Ok(Outcome::Built(f)) => Poll::Ready(f),
-            Ok(Outcome::Unchanged) => Poll::Unchanged,
-            Err(TryRecvError::Empty) => Poll::Pending,
-            Err(TryRecvError::Disconnected) => Poll::Lost,
+        match &mut self.run {
+            Run::Thread { rx, .. } => match rx.try_recv() {
+                Ok(Outcome::Built(f)) => Poll::Ready(f),
+                Ok(Outcome::Unchanged) => Poll::Unchanged,
+                Err(TryRecvError::Empty) => Poll::Pending,
+                Err(TryRecvError::Disconnected) => Poll::Lost,
+            },
+            Run::Inline(inline) => match inline.step(FRAME_BUDGET) {
+                Some(Outcome::Built(f)) => Poll::Ready(f),
+                Some(Outcome::Unchanged) => Poll::Unchanged,
+                None => {
+                    if let Some(c) = &inline.ctx {
+                        c.request_repaint();
+                    }
+                    Poll::Pending
+                }
+            },
         }
     }
 
     /// Someone waits for the filters (the panel is open): the build continues at a higher priority.
     pub fn hurry(&self) {
-        self.urgent.store(true, Ordering::Relaxed);
+        if let Run::Thread { urgent, .. } = &self.run {
+            urgent.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Does the job restore a selection (the grid must wait for it, otherwise it would flash unfiltered)?
@@ -256,5 +353,57 @@ mod tests {
         let renamed = vec![kw(1, "Orte", None), kw(2, "Roma", Some(1))];
         let mut job = FacetsJob::start(rows.clone(), renamed, Assignments::Known(assignments()), Default::default(), Some(first), false, None).unwrap();
         assert!(result(&mut job).expect("result").is_some(), "rebuilt after a rename");
+    }
+
+    /// The build in the frames of the interface (the browser's way) gives the filters of the thread: the same values,
+    /// counts and selection; it needs more than one frame and asks for the next one only while it works.
+    #[test]
+    fn inline_job_gives_the_same_filters_as_the_thread() {
+        let rows = Arc::new(crate::library_filter::tests::test_rows(2000));
+        let remembered = || (vec![(0, "Canon".to_string())], Vec::new());
+        let mut thread = FacetsJob::start_thread(rows.clone(), Vec::new(), Assignments::Known(HashMap::new()), remembered(), None, false, None).expect("thread");
+        let mut inline = FacetsJob::start_inline(rows.clone(), Vec::new(), Assignments::Known(HashMap::new()), remembered(), None, None);
+        assert_eq!((inline.rows_len, inline.selection_active()), (2000, true));
+        let (mut polls, mut b) = (0, None);
+        let t = sysdirs::clock::Instant::now();
+        while b.is_none() && t.elapsed().as_secs() < 20 {
+            polls += 1;
+            match inline.poll() {
+                Poll::Ready(f) => b = Some(f),
+                Poll::Pending => {}
+                _ => panic!("built, not kept or lost"),
+            }
+        }
+        assert!(polls >= 2, "the first frame only checks the inputs");
+        let (mut a, mut b) = (wait(&mut thread).expect("thread result"), b.expect("frames result"));
+        a.restore(&thread.remembered);
+        b.restore(&inline.remembered);
+        assert_eq!((a.rows_len(), a.active()), (b.rows_len(), b.active()));
+        assert_eq!(a.fingerprint, b.fingerprint, "same inputs, same fingerprint");
+        let basis: Vec<usize> = (0..rows.len()).collect();
+        assert_eq!(a.apply(&rows, &basis), b.apply(&rows, &basis));
+        assert_eq!(a.numbers, b.numbers);
+    }
+
+    /// In the frames: unchanged inputs keep the previous filters (no rebuild), as with the thread.
+    #[test]
+    fn inline_job_keeps_unchanged_filters() {
+        let rows = Arc::new(crate::library_filter::tests::test_rows(300));
+        let mut first = FacetsJob::start_inline(rows.clone(), Vec::new(), Assignments::Known(HashMap::new()), Default::default(), None, None);
+        let built = loop {
+            if let Poll::Ready(f) = first.poll() {
+                break f;
+            }
+        };
+        assert_ne!(built.fingerprint, 0);
+        let mut second = FacetsJob::start_inline(rows.clone(), Vec::new(), Assignments::Known(HashMap::new()), Default::default(), Some(built), None);
+        assert!(loop {
+            match second.poll() {
+                Poll::Unchanged => break true,
+                Poll::Pending => {}
+                _ => break false,
+            }
+        });
+        assert!(second.previous.is_some());
     }
 }

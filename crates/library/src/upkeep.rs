@@ -411,6 +411,7 @@ fn post_process(s: &Shared, full_index: bool) -> Result<(), String> {
     let db = Db::standard().map_err(|e| e.to_string())?;
     pace();
     let _ = crate::metadata_reread::mark_empty_once(&db);
+    let _ = crate::metadata_reread::mark_lensless_once(&db);
     let _ = crate::metadata_reread::refresh_stale(&db, 100_000, stop);
     let known = crate::places::backfill_known(&db, 100_000, stop, &|_| {}).unwrap_or_default();
     let mut named = known.named;

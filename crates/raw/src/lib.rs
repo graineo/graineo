@@ -32,8 +32,10 @@ pub mod dcp;
 pub mod lensfun;
 pub mod lensfun_update;
 pub mod lens;
+mod camera_name;
+pub use camera_name::{camera_display, camera_label};
 pub mod workarounds;
-pub use workarounds::decoder_guard::MAX_RAW_PIXELS;
+pub use workarounds::decoder_guard::{MAX_RAW_PIXELS, TOO_LARGE_FOR_BROWSER};
 use workarounds::decoder_guard::{check_dimensions, decode_rawler};
 use workarounds::nikon_he::is_nikon_he_refusal;
 use workarounds::value_maps::apply_value_maps;
@@ -44,6 +46,7 @@ pub mod rcd;
 pub mod sharpness;
 pub mod sharpen_study;
 pub mod file_preview;
+pub mod header;
 pub mod rgb8;
 pub mod tone;
 /// System RAW engine of macOS (Core Image) for comparisons; stand-in without function elsewhere
@@ -618,29 +621,21 @@ pub fn srgb_oetf(v: f32) -> f32 {
     }
 }
 
-/// Camera name for display: manufacturer once, even if the model already starts with it
-/// ("SIGMA" + "SIGMA fp" → "Sigma fp", "Sigma" + "Sigma BF" → "Sigma BF", "Canon" + "Canon EOS RP" →
-/// "Canon EOS RP", "SONY" + "ILCE-7M3" → "SONY ILCE-7M3").
-pub fn camera_display(maker: &str, model: &str) -> String {
-    let (maker, model) = (maker.trim(), model.trim());
-    let first = maker.split_whitespace().next().unwrap_or("");
-    let rest = |m: &str| -> Option<String> {
-        let w = m.split_whitespace().next()?;
-        (!first.is_empty() && w.eq_ignore_ascii_case(first)).then(|| m[w.len()..].trim_start().to_string())
-    };
-    let name = match rest(model) {
-        Some(r) if !r.is_empty() => {
-            // the model carries the manufacturer: keep its spelling, only "SIGMA" is shown as "Sigma"
-            let w = &model[..model.len() - r.len()].trim_end().to_string();
-            let w = if w == "SIGMA" { "Sigma" } else { w.as_str() };
-            format!("{w} {r}")
-        }
-        Some(_) => model.to_string(),
-        _ if maker.is_empty() => model.to_string(),
-        _ if model.is_empty() => maker.to_string(),
-        _ => format!("{maker} {model}"),
-    };
-    name
+/// Name of a lens as the RAW decoder resolves it from the makernote's lens ID with its lens database ("Nikon AF-S
+/// Nikkor 50mm f/1.4G"): the maker once, `None` when the database gives no model. The one name both the open photo
+/// (`Exif::lens_db`) and the library's index use for RAWs that carry no EXIF lens name.
+pub fn lens_db_name(l: &rawler::lens::LensDescription) -> Option<String> {
+    lens_full_name(&l.lens_make, &l.lens_model)
+}
+
+/// [`lens_db_name`] from the two parts of the database entry.
+pub fn lens_full_name(make: &str, model: &str) -> Option<String> {
+    let (make, model) = (make.trim(), model.trim());
+    if model.is_empty() {
+        return None;
+    }
+    let name = if make.is_empty() || model.to_ascii_lowercase().starts_with(&make.to_ascii_lowercase()) { model.to_string() } else { format!("{make} {model}") };
+    Some(name).filter(|n| !n.is_empty())
 }
 
 /// Apply EXIF orientation (1…8) to a finished image.
@@ -935,7 +930,7 @@ fn make_info(dec: &dyn Decoder, img: &RawImage, meta: Option<&rawler::decoders::
                 distance: e.subject_distance.as_ref().and_then(r2f).filter(|d| *d > 0.0),
                 lens_maker: e.lens_make.clone(),
                 lens: e.lens_model.clone(),
-                lens_db: m.lens.as_ref().map(|l| format!("{} {}", l.lens_make, l.lens_model)),
+                lens_db: m.lens.as_ref().and_then(lens_db_name),
                 capture_date: e.date_time_original.clone(),
                 serial_number: e.serial_number.clone(),
             }
@@ -1045,6 +1040,19 @@ fn make_info(dec: &dyn Decoder, img: &RawImage, meta: Option<&rawler::decoders::
 }
 
 #[cfg(test)]
+mod lens_name_tests {
+    use super::lens_full_name;
+
+    #[test]
+    fn maker_stands_once() {
+        assert_eq!(lens_full_name("Nikon", "AF-S Nikkor 50mm f/1.4G").as_deref(), Some("Nikon AF-S Nikkor 50mm f/1.4G"));
+        assert_eq!(lens_full_name("Sigma", "Sigma 50mm F1.4 DG HSM | A").as_deref(), Some("Sigma 50mm F1.4 DG HSM | A"));
+        assert_eq!(lens_full_name("", " 18.3mm F2.8 ").as_deref(), Some("18.3mm F2.8"));
+        assert_eq!(lens_full_name("Pentax", "  "), None);
+    }
+}
+
+#[cfg(test)]
 mod plausibility_tests {
     use super::*;
 
@@ -1089,25 +1097,6 @@ mod unknown_illuminant_tests {
         let xyz = color::mulv(&c.camera_to_xyz_d50, neutral);
         let xy = color::xyz_to_xy(xyz);
         assert!((xy[0] - 0.3457).abs() < 0.002 && (xy[1] - 0.3585).abs() < 0.002, "{xy:?}");
-    }
-}
-
-#[cfg(test)]
-mod name_tests {
-    use super::camera_display;
-
-    #[test]
-    fn manufacturer_once() {
-        assert_eq!(camera_display("SIGMA", "SIGMA fp"), "Sigma fp");
-        assert_eq!(camera_display("Sigma", "Sigma BF"), "Sigma BF");
-        assert_eq!(camera_display("SIGMA", "SIGMA fp L"), "Sigma fp L");
-        assert_eq!(camera_display("Canon", "Canon EOS RP"), "Canon EOS RP");
-        assert_eq!(camera_display("Canon", "EOS RP"), "Canon EOS RP");
-        assert_eq!(camera_display("Fujifilm", "X100V"), "Fujifilm X100V");
-        assert_eq!(camera_display("RICOH", "RICOH GR III"), "RICOH GR III");
-        assert_eq!(camera_display("Sigma", "DP2 Merrill"), "Sigma DP2 Merrill");
-        assert_eq!(camera_display("Sigma", "Sigma"), "Sigma");
-        assert_eq!(camera_display("SIGMA", ""), "SIGMA");
     }
 }
 

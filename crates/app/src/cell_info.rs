@@ -148,7 +148,7 @@ pub fn text(field: Field, z: &Row, name: &str, lang: Language) -> Option<String>
         Field::Off => None,
         Field::Name => Some(name.to_string()).filter(|n| !n.is_empty()),
         Field::Date => capture_text(z.capture.as_deref()?, lang),
-        Field::Camera => z.camera.clone().filter(|c| !c.trim().is_empty()),
+        Field::Camera => z.camera.as_deref().filter(|c| !c.trim().is_empty()).map(raw::camera_label),
         Field::Lens => z.lens.as_deref().filter(|c| !c.trim().is_empty()).map(lens_label),
         Field::Exposure => exposure(z.focal, z.aperture, z.time, z.iso, lang),
         Field::Pixels => pixels(z.width?, z.height?, lang),

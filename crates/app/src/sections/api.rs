@@ -37,10 +37,17 @@ pub struct Section<'a> {
     local: Option<(&'static str, &'a str)>,
     changed: bool,
     off: Option<&'a mut bool>,
-    auto: Option<(Auto, String)>,
+    auto: Option<(Auto, String, super::head::AutoChip)>,
+    link: Option<(String, String)>,
+    value: Option<String>,
+    plus: Option<(lr::Icon, String)>,
     menu_entries: &'a [&'static str],
     menu_block: Option<fn(&mut egui::Ui)>,
     default_open: Option<bool>,
+    /// a tool's own section as a card of the column it is drawn in (the parts of the area fächer), not flush in a card
+    card: bool,
+    /// the body at the full width of the card, not indented under the title (a list that is built like the one of the card above)
+    flush_body: bool,
 }
 
 /// What happened in a section's header this frame.
@@ -50,15 +57,47 @@ pub struct SectionResponse {
     pub reset: bool,
     /// the automatic button was clicked ([`Section::auto`])
     pub action: bool,
+    /// the link of the header was clicked ([`Section::link`])
+    pub link: bool,
+    /// the "+" of the header ([`Section::plus`])
+    pub plus: Option<super::head::PlusButton>,
     /// the own menu entry chosen ([`Section::menu_entries`], its index)
     pub menu_entry: Option<usize>,
+}
+
+thread_local! {
+    /// Title of the fach (tool tray) being drawn, as shown in its head ([`FachTitle`]).
+    static FACH_TITLE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Names the fach drawn while it lives: a card of the fach that carries the fach's own title ("LOOK" in the fach
+/// "Look") drops its head, so the word is not said twice (user, 15.12.2026). The card stays open; the fach head
+/// holds the actions.
+pub struct FachTitle;
+
+impl FachTitle {
+    pub fn set(translated_title: &str) -> FachTitle {
+        FACH_TITLE.with(|t| *t.borrow_mut() = Some(translated_title.to_lowercase()));
+        FachTitle
+    }
+}
+
+impl Drop for FachTitle {
+    fn drop(&mut self) {
+        FACH_TITLE.with(|t| *t.borrow_mut() = None);
+    }
+}
+
+/// The card `title` repeats the title of the fach it stands in.
+fn repeats_fach_title(title: &str) -> bool {
+    FACH_TITLE.with(|t| t.borrow().as_deref().is_some_and(|f| f == crate::tr(lr::section_title(title)).to_lowercase()))
 }
 
 impl<'a> Section<'a> {
     /// A section titled `title` (German translation key): of the tray drawn now (re-sorted, moved, detached like every
     /// section there), or outside the trays (only open/closed).
     pub fn new(title: &'a str) -> Self {
-        Section { title, local: None, changed: false, off: None, auto: None, menu_entries: &[], menu_block: None, default_open: None }
+        Section { title, local: None, changed: false, off: None, auto: None, link: None, value: None, plus: None, menu_entries: &[], menu_block: None, default_open: None, card: false, flush_body: false }
     }
 
     /// A tool's own group (the corrections of a mask, titles that also occur in Edit): its open state under `salt`, its
@@ -85,7 +124,31 @@ impl<'a> Section<'a> {
     /// symbol when the header is narrow); `tip` its finished tooltip (with the shortcut, [`auto_tip`]). Clicked:
     /// [`SectionResponse::action`]. Not in a floating field (no room).
     pub fn auto(mut self, auto: Auto, tip: impl Into<String>) -> Self {
-        self.auto = Some((auto, tip.into()));
+        self.auto = Some((auto, tip.into(), super::head::AutoChip::Off));
+        self
+    }
+
+    /// State of the automatic button of [`Section::auto`] ([`App::auto_chip`](crate::App::auto_chip)): on = the
+    /// automatic values are in place (issue #42, `auto_state.rs`), a click restores the values from before; busy = an
+    /// automatic setting of the photo is being computed, a click is ignored and the button says so.
+    pub fn auto_state(mut self, state: super::head::AutoChip) -> Self {
+        if let Some(a) = self.auto.as_mut() {
+            a.2 = state;
+        }
+        self
+    }
+
+    /// A quiet link in the header, left of the menu ⋯ ("Alle ›"); `text` and `tip` are translated. Clicked:
+    /// [`SectionResponse::link`]. Left out where the header is too narrow.
+    pub fn link(mut self, text: impl Into<String>, tip: impl Into<String>) -> Self {
+        self.link = Some((text.into(), tip.into()));
+        self
+    }
+
+    /// The current value (translated text), shown dimmed at the right of the header while the section is closed;
+    /// cut with an ellipsis where the title needs the room, the tooltip has the whole text.
+    pub fn value(mut self, text: impl Into<String>) -> Self {
+        self.value = Some(text.into());
         self
     }
 
@@ -95,9 +158,36 @@ impl<'a> Section<'a> {
         self
     }
 
+    /// A "+" button in the header before the menu ⋮ (add a folder, create a collection); `tip` is translated. Its state:
+    /// [`SectionResponse::plus`]. Left out where the header is too narrow.
+    pub fn plus(self, tip: impl Into<String>) -> Self {
+        self.action_icon(lr::Icon::Plus, tip)
+    }
+
+    /// A symbol button in the header before the menu ⋮ (the "+" of the lists, "import" and "export" of the history); `tip`
+    /// is translated. Its state: [`SectionResponse::plus`] (the one button of a header). Left out where the header is
+    /// too narrow.
+    pub fn action_icon(mut self, icon: lr::Icon, tip: impl Into<String>) -> Self {
+        self.plus = Some((icon, tip.into()));
+        self
+    }
+
     /// An own block (e.g. a size choice) at the top of the menu ⋯.
     pub fn menu_block(mut self, draw: fn(&mut egui::Ui)) -> Self {
         self.menu_block = Some(draw);
+        self
+    }
+
+    /// A tool's own section ([`Section::local`]) is a card of the column of cards it is drawn in (`sections::card`), like
+    /// the sections of a tray, without being placed by a tray.
+    pub fn card(mut self) -> Self {
+        self.card = true;
+        self
+    }
+
+    /// The body at the full width of the card instead of under the title.
+    pub fn flush_body(mut self) -> Self {
+        self.flush_body = true;
         self
     }
 
@@ -113,7 +203,7 @@ impl<'a> Section<'a> {
         lr::remember_section(self.title);
         // a section of a tray drawn into a column of cards (`sections::card`): what stands above it that is no section
         // gets its card first; while it is drawn, sections inside its body are part of its card
-        let column = self.local.is_none() && crate::section_dock::in_scope() && crate::sections::card::active();
+        let column = (self.local.is_none() && crate::section_dock::in_scope() || self.local.is_some() && self.card) && crate::sections::card::active();
         if column {
             crate::sections::card::close_loose(ui);
         }
@@ -137,7 +227,7 @@ impl<'a> Section<'a> {
     fn placed<R>(&mut self, ui: &mut egui::Ui, column: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> SectionResponse {
         use crate::section_dock::Placement;
         match crate::section_dock::place(ui, self.title, self.local.is_some()) {
-            Placement::Plain => self.in_panel(ui, None, false, add),
+            Placement::Plain => self.in_panel(ui, None, column, add),
             Placement::Docked { key } => host::in_tray(ui, &key.clone(), |ui| self.in_panel(ui, Some(key), column, add)),
             Placement::Zone { key, side, zone } => self.in_zone(ui, &key, side, zone, add),
             Placement::Floating { key } => self.floating(ui, &key, add),
@@ -211,19 +301,34 @@ impl<'a> Section<'a> {
         }
         // 1.8: a card of its own (`sections::card`) in a column of cards or a zone; elsewhere the fine rule above it
         let card_ground = card.then(|| crate::sections::card::begin(ui, !zone));
+        if card && local.is_some() && !zone && self.off.is_none() && repeats_fach_title(title) {
+            // headless: the card repeats the title of its fach, so it has no head and is always open
+            ui.add_space(crate::sections::card::PAD);
+            super::context::body(|| lr::bounded(ui, |ui| add(ui)));
+            ui.add_space(crate::sections::card::BOTTOM);
+            if let Some(g) = card_ground {
+                crate::sections::card::end(ui, g, 1.0);
+            }
+            return SectionResponse::default();
+        }
         if !card && local.is_none() && dock.is_some() {
             rule_above(ui);
         }
         // the caret of the arrow variant: title and body one column further in
         let arrow = card && crate::sections::card::arrows();
+        // a part of a full-height card (Activity, Import, Export): flush like the library's sections
+        let flat = local.is_some() && crate::sections::card::local_flat();
+        let flush = self.flush_body;
         // Test hook (own data folder only): `GRAINEO_SECTIONS_OFF="Effekte,…"` keeps these sections switched off
         if let Some(o) = self.off.as_deref_mut() {
             if super::test_hooks::listed("GRAINEO_SECTIONS_OFF", &[title]) {
                 *o = true;
             }
         }
-        let auto = self.auto.as_ref().map(|(a, tip)| (*a, tip.as_str()));
-        let spec = HeadSpec { title, id, panel: &panel, dock: dock.as_deref(), zone, local: local.is_some(), card, arrow, changed: self.changed, auto, extra: MenuExtra { entries: self.menu_entries, block: self.menu_block } };
+        let auto = self.auto.as_ref().map(|(a, tip, on)| (*a, tip.as_str(), *on));
+        let link = self.link.as_ref().map(|(t, tip)| (t.as_str(), tip.as_str()));
+        let plus = self.plus.as_ref().map(|(i, t)| (*i, t.as_str()));
+        let spec = HeadSpec { title, id, panel: &panel, dock: dock.as_deref(), zone, local: local.is_some(), card, arrow, changed: self.changed, auto, link, value: self.value.as_deref(), plus, extra: MenuExtra { entries: self.menu_entries, block: self.menu_block } };
         let mut head = Head::layout(ui, &spec, self.off.as_deref().copied());
         if !zone {
             // opened in solo mode: the header stays where it was clicked while the sections above it close
@@ -305,7 +410,7 @@ impl<'a> Section<'a> {
                     ui.multiply_opacity(if dragged { 0.4 } else { lr::DIM_OPACITY() });
                 }
                 // the Edit sections (design): controls at the caret's edge; a tool's own groups (masks): under their title
-                if local.is_some() || arrow {
+                if !flush && ((local.is_some() && !flat) || arrow) {
                     ui.spacing_mut().indent = if arrow { crate::sections::card::ARROW_COL } else { head::HEAD_LEAD - lr::TEXT_INSET };
                     if arrow {
                         // only the indent: no guide line down the body
@@ -346,7 +451,7 @@ impl<'a> Section<'a> {
             let fade = dock.as_deref().map_or(0.0, crate::section_dock::fade_of);
             crate::sections::card::end(ui, g, 1.0 - fade);
         }
-        SectionResponse { reset, action: out.action, menu_entry: out.menu_entry }
+        SectionResponse { reset, action: out.action, link: out.link, plus: out.plus, menu_entry: out.menu_entry }
     }
 
     /// A section moved into a zone of a side panel (`panel_zones`): drawn by its tray's code as always, but into its
@@ -398,7 +503,7 @@ impl<'a> Section<'a> {
             Some(HeadCmd::Layout) => crate::panel_zones::reset(),
             _ => {}
         }
-        SectionResponse { reset: out.gesture.reset, action: false, menu_entry: out.menu_entry }
+        SectionResponse { reset: out.gesture.reset, action: false, link: false, plus: None, menu_entry: out.menu_entry }
     }
 }
 

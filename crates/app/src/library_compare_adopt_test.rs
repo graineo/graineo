@@ -54,7 +54,7 @@ fn settle(b: &mut LibraryView, ctx: &egui::Context) -> Vec<Action> {
 
 #[test]
 fn adopting_sets_flags_and_cover_and_one_undo_takes_all_back() {
-    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let (dir, db, [a, b_img, c]) = library_with_series("undo");
     // the second photo carries stars: they must stay
@@ -114,7 +114,7 @@ fn adopting_sets_flags_and_cover_and_one_undo_takes_all_back() {
 /// not play: the winner still becomes the cover of its series, and ⌘Z brings the old cover back (QA 10, N-A5).
 #[test]
 fn the_winner_becomes_cover_of_its_series_also_when_not_all_of_it_played() {
-    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let (dir, db, [a, b_img, c]) = library_with_series("partial");
     let ctx = egui::Context::default();

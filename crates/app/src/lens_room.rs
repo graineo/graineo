@@ -355,7 +355,7 @@ fn list(ui: &mut egui::Ui, r: &mut Room, list_w: f32) {
         let profiles = lensprof::store::list();
         let shown: Vec<&Arc<OwnProfile>> = profiles.iter().filter(|p| f.is_empty() || p.name.to_lowercase().contains(&f) || p.model.to_lowercase().contains(&f)).collect();
         if shown.is_empty() {
-            dim(ui, crate::tr("Noch keine eigenen Profile. „Objektiv hinzufügen …“ vermisst das erste."));
+            dim(ui, crate::tr("Keine eigenen Profile"));
         }
         for p in shown {
             let on = r.sel == Sel::Profile(p.id.clone());
@@ -393,9 +393,7 @@ fn list(ui: &mut egui::Ui, r: &mut Room, list_w: f32) {
 
 fn detail(ui: &mut egui::Ui, r: &mut Room) {
     match r.sel.clone() {
-        Sel::Nothing => {
-            dim(ui, crate::tr("Wähle links ein Profil oder ein Objektiv."));
-        }
+        Sel::Nothing => {}
         Sel::Profile(id) => profile_detail(ui, r, &id),
         Sel::Lens(i) => {
             let Some(row) = r.lenses.as_ref().and_then(|l| l.get(i)).cloned() else { return };

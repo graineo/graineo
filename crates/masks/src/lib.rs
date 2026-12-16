@@ -621,6 +621,47 @@ pub fn blacks_ev(s: f32, x: f32) -> f32 {
     }
 }
 
+/// Weight of the negative part of a pixel in the luminance its colour gain is computed from ([`blacks_scale`]).
+pub const BLACKS_NOISE_WEIGHT: f32 = 1.0;
+
+/// Pixel `v` (scene-linear, luminance weights `lum` summing to 1) times the gain `ev` (EV of everything but the
+/// blacks slider) plus the blacks slider `blacks` (−1 … +1), robust against colour noise.
+///
+/// Lifting the blacks ([`blacks_ev`]) is a gain that grows without bound towards black (≈ √(b / Y)). In the deep
+/// shadows of a high-ISO shot many pixels are pure noise: luminance near zero, single channels far from it (one up,
+/// one negative). The same gain on all three channels turned them into bright, strongly coloured dots. A real colour
+/// has no negative channel in the working space, so the negative part measures the noise of the pixel.
+///
+/// The luminance keeps the slider's curve exactly; the colour (difference of the channels to the luminance) gets the
+/// gain of a pixel as bright as its noise: `Y_c = max(Y, 0) + BLACKS_NOISE_WEIGHT · max(0, −min(R, G, B))`. Without a
+/// negative channel `Y_c = Y` and the result is the plain gain, bit for bit; pixels at or below black only get the
+/// colour gain. Lowering the blacks (≤ 0) stays a plain gain. Used by the global slider (`rawdev::blacks`) and the
+/// local corrections; the shaders `rawdev/gpu_out.wgsl` (`blacks_scale`) and `masks/gpu.wgsl` compute the same.
+#[inline]
+pub fn blacks_scale(v: [f32; 3], lum: [f32; 3], ev: f32, blacks: f32) -> [f32; 3] {
+    let y = lum[0] * v[0] + lum[1] * v[1] + lum[2] * v[2];
+    let gain = |y: f32| {
+        let x = (y.max(1e-9) / MID_GRAY).log2();
+        let k = if blacks != 0.0 { ev + blacks_ev(blacks, x) } else { ev };
+        if k == 0.0 { 1.0 } else { k.exp2() }
+    };
+    let neg = (-v[0].min(v[1]).min(v[2])).max(0.0);
+    if blacks <= 0.0 || neg == 0.0 {
+        let g = gain(y);
+        return if g == 1.0 { v } else { v.map(|c| c * g) };
+    }
+    // colour gain from the noise-robust luminance; the luminance itself follows the slider's curve
+    let gc = gain(y.max(0.0) + BLACKS_NOISE_WEIGHT * neg);
+    if y <= 0.0 {
+        return v.map(|c| c * gc);
+    }
+    let d = (gain(y) - gc) * y;
+    v.map(|c| c * gc + d)
+}
+
+/// Luminance weights of [`luma`] (Rec. 709), for [`blacks_scale`] in the local corrections.
+pub(crate) const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
+
 fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -635,7 +676,7 @@ pub(crate) fn falloff(d: f32, r: f32, feather: f32) -> f32 {
     }
 }
 pub(crate) fn luma(p: &[f32]) -> f32 {
-    0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]
+    LUMA[0] * p[0] + LUMA[1] * p[1] + LUMA[2] * p[2]
 }
 /// Most dabs of one stroke when a crop is rendered ([`Prepared::for_view`]): a sanity limit far above what painting
 /// produces (a stroke of 100 000 points with the smallest brush stays below it).
@@ -1512,4 +1553,66 @@ mod long_brush_tests {
 /// Hands this crate's GPU path to the warm-up list ([`pools::gpu_warm`]).
 pub fn register_gpu_warm_up() {
     pools::gpu_warm::register(&[&gpu::WARM]);
+}
+
+#[cfg(test)]
+mod blacks_scale_tests {
+    use super::*;
+
+    /// The plain gain of before (one gain from the pixel's own luminance).
+    fn old(v: [f32; 3], blacks: f32) -> [f32; 3] {
+        let x = (luma(&v).max(1e-9) / MID_GRAY).log2();
+        let g = blacks_ev(blacks, x).exp2();
+        v.map(|c| c * g)
+    }
+
+    /// The step of the local corrections (version 4 sliders) with only blacks set.
+    fn local(p: [f32; 3], blacks: f32) -> [f32; 3] {
+        let a = Adjustments { blacks, ..Default::default() };
+        let mut q = p;
+        correction::Extra::new(&a, None).apply(&a, &mut q);
+        q
+    }
+
+    /// Clean pixels (no negative channel), and any pixel with blacks ≤ 0: bit for bit as before.
+    #[test]
+    fn clean_pixels_bit_identical() {
+        for v in [[0.001f32, 0.0012, 0.0009], [0.02, 0.0, 0.004], [0.18, 0.18, 0.18], [0.5, 0.2, 0.05], [0.0, 0.0, 0.0], [3e-5, 1e-5, 2e-5], [2.0, 1.5, 0.7]] {
+            for b in [-1.0f32, -0.3, 0.2, 0.52, 1.0] {
+                assert_eq!(local(v, b), old(v, b), "{v:?} b {b}");
+            }
+        }
+        for v in [[0.004f32, -0.002, 0.001], [-0.001, -0.002, 0.003]] {
+            for b in [-1.0f32, -0.4] {
+                assert_eq!(local(v, b), old(v, b), "{v:?} b {b}");
+            }
+        }
+    }
+
+    /// Regression (12/2026): a dark noise field (high-ISO shadows) with blacks +50 in a local correction must not turn
+    /// single pixels into saturated dots; the old plain gain does (the test fails without the fix).
+    #[test]
+    fn noise_field_no_dots() {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut uniform = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f32 / (1u64 << 53) as f32
+        };
+        let mut gauss = || (0..12).map(|_| uniform()).sum::<f32>() - 6.0;
+        let field: Vec<[f32; 3]> = (0..100_000).map(|_| [0.0015 + 0.002 * gauss(), 0.0015 + 0.002 * gauss(), 0.0015 + 0.002 * gauss()]).collect();
+        let chroma = |p: [f32; 3]| p.iter().fold(0f32, |m, c| m.max((c - luma(&p)).abs()));
+        let stats = |f: &dyn Fn([f32; 3]) -> [f32; 3]| {
+            let mut c: Vec<f32> = field.iter().map(|p| chroma(f(*p))).collect();
+            c.sort_by(|a, b| a.total_cmp(b));
+            (c[c.len() / 2], c[c.len() * 999 / 1000], c[c.len() - 1])
+        };
+        let (m_new, p_new, max_new) = stats(&|p| local(p, 0.5));
+        let (m_old, _, max_old) = stats(&|p| old(p, 0.5));
+        println!("chroma median/p99.9/max: old {m_old:.4}/{max_old:.4}; new {m_new:.4}/{p_new:.4}/{max_new:.4}");
+        assert!(max_new < 12.0 * m_new, "dots: {max_new} vs median {m_new}");
+        assert!(p_new < 6.0 * m_new, "{p_new} vs median {m_new}");
+        assert!(max_old > 50.0 * m_old, "the old gain makes the dots: {max_old} vs {m_old}");
+    }
 }

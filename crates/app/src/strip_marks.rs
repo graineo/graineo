@@ -1,7 +1,7 @@
 //! Marks on the filmstrip thumbnails (main strip of Library/Develop/Darkroom and the print strip).
 //!
-//! - Colour label: always a thin line in the label colour below the photo (1 pt gap), as wide as the photo, on whole
-//!   pixels, in a band every cell keeps for it (`filmstrip_layout::LABEL_BAND`).
+//! - Colour label: always a line in the label colour below the photo (gap and thickness: `filmstrip_layout::label_gap` / `label_thick`), as wide as the photo, on whole
+//!   pixels, in a band every cell keeps for it (`filmstrip_layout::label_band`).
 //! - Info bar (switch in the strip header, shortcut `strip_info`, remembered): one row below the photo with the stars
 //!   on the left and flag and quick collection on the right, line symbols of one family growing with the strip
 //!   (8–12 pt). Its band is kept while the switch is on, so marking never changes the cell.
@@ -13,8 +13,6 @@ use crate::lr;
 
 /// Remembered state of the switch (in the open states of `sections::runtime`, `sectionOpen`).
 const MEMORY_KEY: &str = "filmstrip.info";
-/// Height of the label line (points, before snapping to pixels).
-const LABEL_LINE: f32 = 2.0;
 
 /// The remembered state of the switch (off when nothing is stored).
 pub fn remembered() -> bool {
@@ -32,18 +30,19 @@ pub fn header_button(ui: &mut egui::Ui, on: bool, h: f32) -> bool {
     lr::icon_button_sized(ui, lr::Icon::Info, on, &tip, egui::vec2(26.0, h), 14.0)
 }
 
-/// Label line below the photo rectangle `photo`: 1 pt gap, 2 pt line, as wide as the photo, on whole pixels, in the
-/// band `filmstrip_layout::LABEL_BAND` every cell keeps for it (0 = no label: nothing).
-pub fn paint_label(painter: &egui::Painter, photo: Rect, label: u8) {
+/// Label line below the photo rectangle `photo`: gap and line as in `filmstrip_layout`, as wide as the photo, on whole pixels, in the
+/// band `filmstrip_layout::label_band` every cell keeps for it (0 = no label: nothing). `ground`: fill of the cell behind the line (transparent = panel), the colour is lifted when
+/// it would stand out less than 3:1 on it.
+pub fn paint_label(painter: &egui::Painter, photo: Rect, label: u8, ground: Color32) {
     if label == 0 || photo.width() < 4.0 {
         return;
     }
     let ppp = painter.pixels_per_point();
     let snap = |v: f32| (v * ppp).round() / ppp;
     let px = |v: f32| (v * ppp).round().max(1.0) / ppp;
-    let top = snap(photo.bottom()) + px(1.0);
-    let r = Rect::from_min_max(egui::pos2(snap(photo.left()), top), egui::pos2(snap(photo.right()), top + px(LABEL_LINE)));
-    painter.rect_filled(r, 0.0, lr::LABEL(label));
+    let top = snap(photo.bottom()) + px(crate::filmstrip_layout::label_gap());
+    let r = Rect::from_min_max(egui::pos2(snap(photo.left()), top), egui::pos2(snap(photo.right()), top + px(crate::filmstrip_layout::label_thick())));
+    painter.rect_filled(r, 0.0, lr::label_on(label, ground));
 }
 
 /// What is set on a photo for the info bar and the hover text.

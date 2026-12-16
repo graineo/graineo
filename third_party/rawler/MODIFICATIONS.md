@@ -10,6 +10,14 @@ graineo through `[patch.crates-io]` in the workspace `Cargo.toml`. Changes:
 2. Removed `data/testdata/` (32 MB of sample files used only by rawler's own test suite; not needed to build).
 3. Removed the crates.io marker files `.cargo-ok` and `.cargo_vcs_info.json`.
 
+4. Pentax lens names (graineo): `src/decoders/pef.rs` resolves the lens from the makernote's lens record in
+   `lens_from_makernote` (now shared, with the focal length and f-number of the shot as a second try for third-party
+   lenses that share one ID); `src/decoders/dng.rs` uses it for Pentax and Ricoh DNG files, whose makernote is stored as DNG
+   private data (tag 0xC634, "PENTAX \0" layout) or in the EXIF makernote tag; `src/lens.rs` got `resolve_quiet`
+   (resolve without the warning). `data/lenses/k_mount/pentax.toml`: five entries appended (HD PENTAX-FA 43 mm, 77 mm and
+   31 mm Limited, HD PENTAX-DA Fisheye 10-17 mm, Irix 45 mm F1.4), ID-to-name facts from ExifTool's Pentax lens table
+   (`pentaxLensTypes`, 13.65); no code taken from it.
+
 Further cameras: add one more file under `data/cameras/<make>/` and list it here and in
 `crates/raw/UPSTREAM-GAPS.md`. This whole directory goes away once a rawler release knows all listed cameras
 (`raw::upstream_cameras` test).

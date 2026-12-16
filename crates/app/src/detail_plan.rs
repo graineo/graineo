@@ -355,10 +355,8 @@ pub enum ZoomWay {
     Click,
     /// Z / space, ⌘+ ⌘− ⌘0, the toolbar's − / + and percentage
     Key,
-    /// the zoom levels of the navigator ("Einpassen", "100 %" …)
+    /// the zoom levels of the toolbar's menu ("Einpassen", "100 %" …)
     Menu,
-    /// a click into the navigator thumbnail
-    Navigator,
     /// mouse wheel notches (egui smooths them over several frames)
     Wheel,
     /// trackpad pinch, ⌘ / ⌥ + scrolling
@@ -371,7 +369,7 @@ pub enum ZoomWay {
 /// once; a continuous gesture (wheel, pinch, drag) only once it rested [`SETTLED`] – nothing is computed for its
 /// intermediate steps, the enlarged preview and what is already computed stand in meanwhile.
 pub fn known_end(way: ZoomWay) -> bool {
-    matches!(way, ZoomWay::Click | ZoomWay::Key | ZoomWay::Menu | ZoomWay::Navigator)
+    matches!(way, ZoomWay::Click | ZoomWay::Key | ZoomWay::Menu)
 }
 
 /// Seconds the view counts as resting for [`Facts::since_view_change`]: `since` the last change; a way with a known
@@ -1099,7 +1097,7 @@ mod plan_tests {
     #[test]
     fn zoom_ways_ask_at_once_or_after_the_gesture() {
         let s = Settings::default();
-        let ways = [ZoomWay::Click, ZoomWay::Key, ZoomWay::Menu, ZoomWay::Navigator, ZoomWay::Wheel, ZoomWay::Pinch, ZoomWay::Drag];
+        let ways = [ZoomWay::Click, ZoomWay::Key, ZoomWay::Menu, ZoomWay::Wheel, ZoomWay::Pinch, ZoomWay::Drag];
         for class in CLASSES {
             for way in ways {
                 // the gesture goes on for 0.5 s (events every frame), then the view rests

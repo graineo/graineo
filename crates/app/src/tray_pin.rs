@@ -80,13 +80,14 @@ pub fn button(ui: &mut egui::Ui, rect: Rect, id: egui::Id, pin: &Pin, tip: &str,
 }
 
 /// The pinned block `add` as a card of its own above the tray's scroll area, as wide as the cards inside it.
-pub fn above_scroll<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.scope(|ui| {
-        ui.set_max_width((ui.available_width() - lr::SCROLL_BAND).max(0.0));
-        // a card of its own above the tray's cards (sections/card.rs)
-        crate::sections::card::card(ui, add)
-    })
-    .inner
+pub fn above_scroll<R>(ui: &mut egui::Ui, side: crate::panel_zones::Side, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    // the scroll bar's band lies towards the photo: right in a left panel, left in a right one
+    let margin = match side {
+        crate::panel_zones::Side::Left => egui::Margin { right: lr::SCROLL_BAND as i8, ..Default::default() },
+        crate::panel_zones::Side::Right => egui::Margin { left: lr::SCROLL_BAND as i8, ..Default::default() },
+    };
+    // a card of its own above the tray's cards (sections/card.rs)
+    egui::Frame::NONE.inner_margin(margin).show(ui, |ui| crate::sections::card::card(ui, add)).inner
 }
 
 /// Note for this frame that the block `name` was drawn pinned (with what its in-tray call needs, `T`).

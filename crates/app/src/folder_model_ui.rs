@@ -36,7 +36,7 @@ impl LibraryView {
         }
         let slot: Counted = Arc::new(Mutex::new(None));
         let (out, at, c) = (slot.clone(), dir.clone(), ctx.clone());
-        engine::threads::spawn(engine::threads::Lane::Back, move || {
+        crate::ui_threads::spawn(engine::threads::Lane::Back, move || {
             let r = Db::read_only(&library::db_path()).map_err(|e| e.to_string()).and_then(|db| library::folder_model::whole_folder_preview(&db, &at));
             *out.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, r));
             c.request_repaint();
@@ -132,7 +132,7 @@ impl LibraryView {
 
     /// "Zeigen": the duplicates view, searched anew, only with the groups of these photos.
     pub(super) fn show_twins(&mut self, images: Vec<i64>) {
-        self.import = None;
+        self.import.close_window();
         self.dialog = None;
         self.dupes_only(Some(images.into_iter().collect()));
         *self.dup.lock().unwrap_or_else(|e| e.into_inner()) = None;

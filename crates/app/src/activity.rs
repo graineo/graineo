@@ -76,6 +76,36 @@ impl Rank {
     }
 }
 
+/// The section that owns a task in the activity tray.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaskGroup { Import, Running, Background, Pause }
+
+fn task_group(rank: Rank) -> TaskGroup {
+    match rank {
+        Rank::Import | Rank::ImportHalted => TaskGroup::Import,
+        Rank::BackgroundPaused => TaskGroup::Pause,
+        _ if rank.tier() < 3 => TaskGroup::Running,
+        _ => TaskGroup::Background,
+    }
+}
+
+/// What the rail animates: only foreground and visible work pulse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RailSignal { Idle, Background, Running }
+
+pub(crate) fn rail_signal(tasks: &[Task]) -> RailSignal {
+    if tasks.iter().any(|t| t.rank.tier() < 3) { RailSignal::Running }
+    else if !tasks.is_empty() { RailSignal::Background }
+    else { RailSignal::Idle }
+}
+
+/// Alpha and requested repaint interval for the rail icon.
+pub(crate) fn rail_pulse(signal: RailSignal, time: f64) -> (f32, Option<std::time::Duration>) {
+    if signal != RailSignal::Running { return (1.0, None); }
+    let phase = time * std::f64::consts::TAU / 1.2;
+    (0.8 + 0.2 * (0.5 + 0.5 * phase.sin()) as f32, Some(std::time::Duration::from_millis(100)))
+}
+
 /// Shortcut of Window → Activities (`shortcuts.rs`): opens or closes the list behind the status.
 pub const SHORTCUT: &str = "activities";
 
@@ -337,8 +367,8 @@ impl App {
         // previews of the visible grid only count while the grid is shown
         let grid = self.in_grid();
         v.retain(|t| t.rank != Rank::Visible || grid);
-        if self.exporting && !self.export_status.is_empty() {
-            v.push(Task::new(Rank::Export, crate::trf!("Export: {a}", a = crate::menu::i18n::tr_msg(&self.export_status))));
+        if let Some(t) = self.export_task() {
+            v.push(t);
         }
         if let Some((done, total)) = self.multi.progress() {
             v.push(Task::new(Rank::Started, crate::trf!("Einstellungen übertragen: {k} von {n}", k = crate::library_ui::thousands(done), n = crate::library_ui::thousands(total))));
@@ -351,6 +381,8 @@ impl App {
             v.push(Task::new(Rank::Previews, crate::trf!("Vorschauen nach Bearbeitung: noch {n}", n = crate::library_ui::thousands(previews))));
         }
         v.extend(crate::scoring_activity::tasks());
+        v.extend(crate::foreign_ui_jobs::tasks());
+        v.extend(crate::apple_photos_off::tasks());
         v.extend(crate::bg_pause::task());
         if let Some(t) = crate::prefs::work_status() {
             v.push(Task::new(Rank::Settings, t));
@@ -411,267 +443,254 @@ impl App {
         v
     }
 
-    /// The status in the title bar (fixed width). Order: errors (red dot, stay until closed) → a short success (a few
-    /// seconds) → running work → the activity symbol (idle; with a dot while only quiet work runs). A click opens a
-    /// small window attached to it with the errors (cause, file, buttons) and the running work.
-    pub(crate) fn activity_status(&mut self, ui: &mut egui::Ui) {
-        crate::bg_pause::test_tick(ui.ctx());
-        let all = self.activities();
-        let tasks = top_tasks(&all, &mut self.notes.seen, sysdirs::clock::Instant::now());
-        let now = ui.input(|i| i.time);
-        // the series search: its display changes by itself (shown after a second of work, gone after the hold); a long
-        // search says once that it is over and how many series wait for review
-        if crate::series_job::display_active() {
-            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
-        }
+    /// Run once per frame, even when the activity tray is closed.
+    pub(crate) fn activity_tick(&mut self, ctx: &egui::Context) {
+        crate::bg_pause::test_tick(ctx);
+        let now = ctx.input(|i| i.time);
+        if crate::series_job::display_active() { ctx.request_repaint_after(std::time::Duration::from_secs(1)); }
         if crate::series_job::take_finished() {
             let n = self.lib.unreviewed_series();
             let text = if n > 0 { crate::trf!("Serien gesucht · {n} ungesichtet", n = crate::library_ui::thousands(n)) } else { crate::tr("Serien gesucht · keine ungesichtet").to_string() };
-            self.notes.done(text, now);
+            self.notes.complete(text, now, None);
         }
-        let done = self.notes.done.clone().filter(|(_, t)| now - t < DONE_SECS);
-        if done.is_none() {
-            self.notes.done = None;
-        } else {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
-        }
-        let faults = self.notes.faults.len();
-        // a finished import not looked at yet: stays until clicked (E3)
-        let import_note = self.lib.import_note();
-        // never wider than the room before the module tabs: in a narrow window a text that does not fit whole is left
-        // out (dot and tooltip only). Always clickable: idle, the symbol opens the list ("Nichts läuft"); then only the
-        // symbol takes clicks, the empty rest of the place stays part of the bar
-        let symbol_only = faults == 0 && import_note.is_none() && done.is_none() && tasks.is_empty();
-        let (rect, area) = ui.allocate_exact_size(egui::vec2(WIDTH.min(ui.available_width().max(0.0)), 18.0), if symbol_only { egui::Sense::hover() } else { egui::Sense::click() });
-        let resp = if symbol_only {
-            let hit = egui::Rect::from_min_max(egui::pos2(rect.left() - 4.0, rect.center().y - 12.0), egui::pos2(rect.left() + SYMBOL + 4.0, rect.center().y + 12.0));
-            let r = ui.interact(hit, ui.id().with("activity-symbol"), egui::Sense::click());
-            // the symbol's hit area lies over the place on purpose (a little larger than the symbol)
-            crate::ui_overlap::cover(ui.layer_id(), r.id);
-            r
-        } else {
-            area
-        };
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        child.set_clip_rect(rect.intersect(ui.clip_rect()));
-        child.spacing_mut().item_spacing.x = 6.0;
-        let hover = resp.hovered();
-        if faults > 0 {
-            // one error: its reason stays visible beside the title (shortened to the room there, all of it in the list)
-            // one error: its title (short); the reason in the tooltip and the list
-            let (label, full) = match self.notes.faults.as_slice() {
-                [f] if !f.cause.is_empty() => (short_text(&f.title), format!("{}: {}", f.title, f.cause)),
-                [f] => (short_text(&f.title), f.title.clone()),
-                _ => (crate::trf!("{a} Fehler", a = faults), self.notes.faults.iter().map(|f| f.title.clone()).collect::<Vec<_>>().join("\n")),
-            };
-            dot(&mut child, lr::STATE_ERROR());
-            fit_label(&mut child, label, if hover { crate::lr::TEXT_STRONG() } else { lr::TEXT() });
-            let mut tip = full;
-            if let Some(t) = short_summary(&tasks) {
-                work_after(&mut child, t, true);
-                tip.push('\n');
-                tip.push_str(&brief_texts(&tasks));
-            }
-            tip_closed(ui, &resp, &tip, self.notes.open);
-        } else if let Some((verdict, text)) = &import_note {
-            let c = match verdict {
-                crate::dialog::Verdict::Green => lr::STATE_OK(),
-                crate::dialog::Verdict::Yellow => lr::STATE_WARN(),
-                crate::dialog::Verdict::Red => lr::STATE_ERROR(),
-            };
-            dot(&mut child, c);
-            fit_label(&mut child, short_text(text), if hover { crate::lr::TEXT_STRONG() } else { lr::TEXT() });
-            let mut tip = text.clone();
-            if let Some(t) = short_summary(&tasks) {
-                tip.push('\n');
-                tip.push_str(&brief_texts(&tasks));
-                // quiet work (tier 3) without a spinner, like on its own
-                let spinner = tasks.first().is_some_and(|x| x.rank.tier() < 3);
-                work_after(&mut child, t, spinner);
-            }
-            tip_closed(ui, &resp, &tip, self.notes.open);
-        } else if let Some((text, since)) = &done {
-            // fades out during the last half second
-            let fade = ((DONE_SECS - (now - since)) / 0.5).clamp(0.0, 1.0) as f32;
-            dot(&mut child, lr::STATE_OK().gamma_multiply(fade));
-            fit_label(&mut child, short_text(text), lr::TEXT().gamma_multiply(fade));
-            // the place has a fixed width: a longer message is cut there, all of it in the tooltip
-            tip_closed(ui, &resp, text, self.notes.open);
-        } else if let Some(text) = short_summary(&tasks) {
-            // background only: a calm, dimmed line without a spinner; work of the user or of what is visible: spinner.
-            // The tooltip: the time still to go and the other work (and the step the computing job is at).
-            let background = tasks.first().is_some_and(|t| t.rank.tier() == 3);
-            let mut tip = running_tip(&tasks);
-            if background {
-                // the user's pause: the pause symbol in front, so the state reads at a glance
-                if tasks.first().is_some_and(|t| t.rank == Rank::BackgroundPaused) {
-                    let (r, _) = child.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                    lr::paint_icon(child.painter(), r, lr::Icon::Pause, lr::TEXT_DIM());
+        while let Some((result, cancelled)) = crate::apple_photos_off::take_activity_result() {
+            match result {
+                Ok(n) => {
+                    let photos = crate::dialog::count(n, crate::tr("Foto"), crate::tr("Fotos"));
+                    let text = if cancelled { crate::trf!("Apple Fotos: Entfernen nach {a} abgebrochen", a = photos) } else { crate::trf!("Apple Fotos: {a} aus graineo entfernt", a = photos) };
+                    self.notes.complete(text, now, None);
                 }
-                fit_label(&mut child, text, if hover { lr::TEXT_DIM() } else { lr::TEXT_DIM().gamma_multiply(0.75) });
-            } else {
-                calm_spinner(&mut child, 9.0, lr::TEXT_DIM().gamma_multiply(0.8));
-                fit_label(&mut child, text, if hover { crate::lr::TEXT_STRONG() } else { lr::TEXT() });
-                if let Some(step) = crate::work_step::describe() {
-                    tip.push('\n');
-                    tip.push_str(&step);
-                }
-            }
-            tip_closed(ui, &resp, &tip, self.notes.open);
-        } else {
-            // idle, or only quiet background work (as text only after QUIET_SHOWN_AFTER): the grey activity symbol,
-            // with a small static dot while quiet work runs (no spinner, no redraws); what runs is the tooltip
-            let quiet = !all.is_empty();
-            symbol(&mut child, hover, quiet, self.notes.open);
-            let mut tip = lr::with_shortcut("Aktivitäten", SHORTCUT);
-            if quiet {
-                tip.push('\n');
-                tip.push_str(&brief_texts(&all));
-            }
-            tip_closed(ui, &resp, &tip, self.notes.open);
-        }
-        if resp.clicked() {
-            // only an import result: the click opens it at once
-            if faults == 0 && all.is_empty() && import_note.is_some() {
-                self.lib.import_note_open();
-            } else {
-                self.notes.open = !self.notes.open;
+                Err(error) => self.notes.fault(Fault::new(crate::tr("Apple-Fotos-Entfernen fehlgeschlagen"), error)),
             }
         }
-        self.notes.open = requested_open(self.notes.open, LIST_REQUEST.swap(0, std::sync::atomic::Ordering::SeqCst));
-        let auto_text = self.auto_text();
-        // Test hook: GRAINEO_ACTIVITY_OPEN=1 opens the window as soon as there is an error, `=auto` as soon as an automatic
-        // setting for a selection runs, `=upkeep` as soon as the post-processing runs, `=scoring` as soon as the aesthetic
-        // scoring runs, `=pause` as soon as the background work is paused, `=work` as soon as three kinds of work run (screenshots)
+        while let Some(result) = crate::foreign_ui_jobs::take_activity_report() {
+            match result {
+                Ok(report) => self.notes.complete(crate::foreign_ui_model::result_line(&report), now, None),
+                Err(error) => self.notes.fault(Fault::new(crate::tr("Übernahme fehlgeschlagen"), error)),
+            }
+        }
+        let request = LIST_REQUEST.swap(0, std::sync::atomic::Ordering::SeqCst);
+        let all = self.activities();
         let test_open = engine::env::var("GRAINEO_ACTIVITY_OPEN").ok().map(|v| match v.as_str() {
-            "auto" => auto_text.is_some(),
+            "auto" => self.auto_text().is_some(),
             "upkeep" => self.lib.post_processing(),
             "scoring" => all.iter().any(|t| crate::scoring_activity::is_scoring(t.rank)),
             "pause" => crate::bg_pause::paused(),
             "work" => all.len() >= 3,
-            _ => faults > 0,
-        });
-        if test_open == Some(true) && engine::env::var_os("GRAINEO_DATA_DIR").is_some() && !self.notes.test_opened {
-            self.notes.test_opened = true;
-            self.notes.open = true;
+            _ => !self.notes.faults.is_empty(),
+        }) == Some(true) && engine::env::var_os("GRAINEO_DATA_DIR").is_some() && !self.notes.test_opened;
+        // the areas (darkroom, Print) have the Activity fach on their left rail like Photos
+        let view = self.area_view();
+        let state = self.placement.view(view);
+        let side = state.side(crate::workspace::ToolTab::Activity);
+        let visible = if side == crate::panel_zones::Side::Left {
+            let open = if view.is_area() { self.rail_left_open() } else { state.left_open() };
+            open && state.left_tool() == Some(crate::workspace::ToolTab::Activity)
+        } else {
+            self.show_right && state.right_tool() == crate::workspace::ToolTab::Activity
+        };
+        if test_open { self.notes.test_opened = true; }
+        if request == LIST_TOGGLE && visible && !test_open {
+            if side == crate::panel_zones::Side::Left { if view.is_area() { self.toggle_left_rail(); } else { self.set_left_open(false); } } else { self.set_right_open(false); }
+        } else if (request != 0 || test_open) && !visible {
+            if self.preview_full.is_some() { self.toggle_preview_full(ctx); }
+            if view.is_area() { self.choose_area_tool(Some(crate::workspace::ToolTab::Activity)); } else { self.choose_tool(crate::workspace::ToolTab::Activity); }
         }
-        let mut open = self.notes.open;
+    }
+}
+
+fn activity_section(ui: &mut egui::Ui, key: &'static str, title: &'static str, card: bool, add: impl FnOnce(&mut egui::Ui)) {
+    if card {
+        // a card of the column of the fach (`activity_panel`), like the sections of Info
+        crate::sections::Section::local(key, title).card().show(ui, add);
+    } else {
+        crate::sections::Section::local(key, title).default_open(true).show(ui, add);
+    }
+}
+
+impl App {
+    /// Activity rows are shared by the existing popup and the new tray.
+    fn activity_content(&mut self, ui: &mut egui::Ui, all: &[Task], include_import_results: bool) -> bool {
         let mut action = None;
         let mut close_list = false;
-        egui::Popup::from_response(&resp)
-            .open_bool(&mut open)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .align(egui::RectAlign::BOTTOM_START)
-            .width(LIST_WIDTH)
-            .show(|ui| {
-                ui.set_min_width(LIST_WIDTH);
-                ui.spacing_mut().item_spacing.y = 4.0;
-                // the head: title and one symbol button for all background work (`bg_pause.rs`)
-                crate::bg_pause::list_head(ui);
-                for (n, f) in self.notes.faults.iter().enumerate() {
-                    if n > 0 {
-                        ui.add_space(4.0);
-                        ui.separator();
-                    }
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        dot(ui, lr::STATE_ERROR());
-                        ui.label(egui::RichText::new(&f.title).font(lr::semibold(12.5)).color(crate::lr::gray(0xf0)));
-                    });
-                    if !f.cause.is_empty() {
-                        ui.add(egui::Label::new(egui::RichText::new(&f.cause).font(lr::sans(12.0)).color(lr::TEXT())).wrap());
-                    }
-                    if !f.subject.is_empty() {
-                        ui.add(egui::Label::new(egui::RichText::new(&f.subject).small().color(lr::TEXT_DIM())).wrap());
-                    }
-                    ui.add_space(2.0);
-                    ui.horizontal(|ui| {
-                        if f.retry.is_some() && crate::lr::secondary_button(ui, None, "Erneut versuchen").clicked() {
-                            action = Some(Click::Retry(n));
-                        }
-                        if f.reveal.is_some() && crate::lr::secondary_button(ui, None, crate::system::show_label()).clicked() {
-                            action = Some(Click::Reveal(n));
-                        }
-                        if crate::lr::secondary_button(ui, None, "Schließen").clicked() {
-                            action = Some(Click::Close(n));
-                        }
-                    });
-                }
-                // the imports of the service: rows with their buttons, the queue, results
-                let before = ui.min_rect().bottom();
-                if self.lib.import_list_ui(ui) {
-                    close_list = true;
-                }
-                // opened from the symbol, the menu or the shortcut while nothing runs: a calm line, never an empty box
-                if faults == 0 && all.is_empty() && ui.min_rect().bottom() <= before {
-                    ui.label(egui::RichText::new(crate::tr("Nichts läuft")).small().color(lr::TEXT_DIM()));
-                }
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for t in &all {
-                    // the pause of all background work is the head's button; the import service's orders are above
-                    if matches!(t.rank, Rank::BackgroundPaused | Rank::Import | Rank::ImportHalted) {
-                        continue;
-                    }
-                    let row = t.list_row();
-                    let cancel = [(lr::Icon::X, crate::tr("Abbrechen"))];
-                    // "Metadaten neu einlesen", automatic settings for a selection: cancellable (what is done stays, ⌘Z)
-                    if t.rank == Rank::Started && Some(&t.text) == reread_text().as_ref() {
-                        if crate::activity_row::show(ui, &row, &cancel).is_some() {
-                            action = Some(Click::CancelReread);
-                        }
-                    } else if t.rank == Rank::Started && Some(&t.text) == auto_text.as_ref() {
-                        if crate::activity_row::show(ui, &row, &cancel).is_some() {
-                            action = Some(Click::CancelAuto);
-                        }
-                    } else if matches!(t.rank, Rank::Library | Rank::Started) && self.lib.post_processing() && t.text.starts_with(crate::tr("Aufnahmedaten")) {
-                        // post-processing after a sync: "Jetzt fertig rechnen" (full pace, E3) while it can be pressed
-                        let (enabled, tip) = crate::upkeep::button_state();
-                        let buttons: &[(lr::Icon, &str)] = if enabled { &[(lr::Icon::Flash, tip)] } else { &[] };
-                        if crate::activity_row::show(ui, &row, buttons).is_some() {
-                            crate::upkeep::request_fast();
-                        }
-                    } else if crate::scoring_activity::is_scoring(t.rank) {
-                        crate::scoring_activity::list_row(ui, t);
-                    } else if t.rank == Rank::Merge {
-                        if crate::activity_row::show(ui, &row, &cancel).is_some() {
-                            action = Some(Click::CancelMerge);
-                        }
-                    } else {
-                        crate::activity_row::show(ui, &row, &[]);
-                    }
-                }
-            });
-        self.notes.open = open && !close_list;
-        match action {
-            Some(Click::Close(n)) => {
-                self.notes.faults.remove(n);
+        let auto_text = self.auto_text();
+        activity_section(ui, "activity-running", "Läuft", !include_import_results, |ui| {
+            if self.lib.import_list_ui(ui, include_import_results) { close_list = true; }
+            for t in all.iter().filter(|t| task_group(t.rank) == TaskGroup::Running) {
+                self.activity_task_row(ui, t, auto_text.as_ref(), &mut action, true);
             }
+            if all.iter().all(|t| !matches!(task_group(t.rank), TaskGroup::Running | TaskGroup::Import)) {
+                ui.label(egui::RichText::new(crate::tr("Nichts läuft")).small().color(lr::TEXT_DIM()));
+            }
+        });
+        if all.iter().any(|t| task_group(t.rank) == TaskGroup::Background) || crate::bg_pause::paused() {
+        activity_section(ui, "activity-background", "Hintergrund", !include_import_results, |ui| {
+            for t in all.iter().filter(|t| task_group(t.rank) == TaskGroup::Background) {
+                self.activity_task_row(ui, t, auto_text.as_ref(), &mut action, true);
+            }
+            if crate::bg_pause::paused() { ui.label(egui::RichText::new(crate::tr("Hintergrundarbeit pausiert")).small().color(lr::TEXT_DIM())); }
+        });
+        }
+        if !self.notes.faults.is_empty() {
+        activity_section(ui, "activity-errors", "Fehler", !include_import_results, |ui| {
+            for (n, f) in self.notes.faults.iter().enumerate() {
+                ui.label(egui::RichText::new(&f.title).font(lr::semibold(12.5)).color(lr::TEXT_STRONG()));
+                if !f.cause.is_empty() { ui.add(egui::Label::new(egui::RichText::new(&f.cause).font(lr::sans(12.0)).color(lr::TEXT())).wrap()); }
+                if !f.subject.is_empty() { ui.add(egui::Label::new(egui::RichText::new(&f.subject).small().color(lr::TEXT_DIM())).wrap()); }
+                ui.horizontal_wrapped(|ui| {
+                    if f.retry.is_some() && lr::secondary_button(ui, None, "Erneut versuchen").clicked() { action = Some(Click::Retry(n)); }
+                    if f.reveal.is_some() && lr::secondary_button(ui, None, crate::system::show_label()).clicked() { action = Some(Click::Reveal(n)); }
+                    if lr::secondary_button(ui, None, "Schließen").clicked() { action = Some(Click::Close(n)); }
+                });
+            }
+        });
+        }
+        if self.notes.history.entries().next().is_some() {
+        activity_section(ui, "activity-done", "Erledigt", !include_import_results, |ui| {
+            let entries: Vec<_> = self.notes.history.entries().rev().cloned().collect();
+            if !entries.is_empty() && lr::secondary_button(ui, None, "Leeren").clicked() { self.notes.history.clear(); }
+            for entry in entries {
+                ui.add(egui::Label::new(&entry.text).wrap());
+                let elapsed = (ui.input(|i| i.time) - entry.at).max(0.0) as u64;
+                ui.label(egui::RichText::new(crate::trf!("vor {a}", a = crate::dialog::duration(std::time::Duration::from_secs(elapsed.max(1))))).small().color(lr::TEXT_DIM()));
+                if let Some(target) = entry.target {
+                    if lr::secondary_button(ui, None, "Zeigen").clicked() {
+                        match target {
+                            crate::activity_done::Target::Import(id) => self.lib.show_session_import_result(&id),
+                            crate::activity_done::Target::Directory(path) => crate::system::show(&path),
+                        }
+                    }
+                }
+            }
+        });
+        }
+        let retry = matches!(&action, Some(Click::Retry(_)));
+        self.activity_apply_action(action);
+        close_list || retry
+    }
+
+    /// The darkroom and print room retain the original popup layout.
+    fn activity_legacy_content(&mut self, ui: &mut egui::Ui, all: &[Task]) -> bool {
+        let mut action = None;
+        let mut close_list = false;
+        let auto_text = self.auto_text();
+        ui.spacing_mut().item_spacing.y = 4.0;
+        for (n, f) in self.notes.faults.iter().enumerate() {
+            if n > 0 { ui.add_space(4.0); ui.separator(); }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                dot(ui, lr::STATE_ERROR());
+                ui.label(egui::RichText::new(&f.title).font(lr::semibold(12.5)).color(crate::lr::gray(0xf0)));
+            });
+            if !f.cause.is_empty() { ui.add(egui::Label::new(egui::RichText::new(&f.cause).font(lr::sans(12.0)).color(lr::TEXT())).wrap()); }
+            if !f.subject.is_empty() { ui.add(egui::Label::new(egui::RichText::new(&f.subject).small().color(lr::TEXT_DIM())).wrap()); }
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                if f.retry.is_some() && lr::secondary_button(ui, None, "Erneut versuchen").clicked() { action = Some(Click::Retry(n)); }
+                if f.reveal.is_some() && lr::secondary_button(ui, None, crate::system::show_label()).clicked() { action = Some(Click::Reveal(n)); }
+                if lr::secondary_button(ui, None, "Schließen").clicked() { action = Some(Click::Close(n)); }
+            });
+        }
+        let before = ui.min_rect().bottom();
+        if self.lib.import_list_ui(ui, true) { close_list = true; }
+        if self.notes.faults.is_empty() && all.is_empty() && ui.min_rect().bottom() <= before {
+            ui.label(egui::RichText::new(crate::tr("Nichts läuft")).small().color(lr::TEXT_DIM()));
+        }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for t in all.iter().filter(|t| !matches!(t.rank, Rank::BackgroundPaused | Rank::Import | Rank::ImportHalted)) {
+            self.activity_task_row(ui, t, auto_text.as_ref(), &mut action, false);
+        }
+        let retry = matches!(&action, Some(Click::Retry(_)));
+        self.activity_apply_action(action);
+        close_list || retry
+    }
+
+    /// The exports waiting in the queue, one row each: "Wartet · Ziel: …" and ✕ to take it out of the queue.
+    fn export_waiting_rows(&self, ui: &mut egui::Ui, action: &mut Option<Click>) {
+        for o in self.export_queue.waiting() {
+            let count = if o.count == 1 { crate::tr("1 Foto").to_string() } else { crate::trf!("{n} Fotos", n = o.count) };
+            let row = crate::activity_row::Row { count: Some(count), ..crate::activity_row::Row::new(o.label.clone()).waiting(crate::trf!("Wartet · Ziel: {d}", d = sysdirs::display_path(&o.dir))) };
+            if crate::activity_row::show(ui, &row, &[(lr::Icon::X, crate::tr("Aus der Warteschlange nehmen"))]).is_some() {
+                *action = Some(Click::CancelExportOrder(o.id));
+            }
+        }
+    }
+
+    fn activity_apply_action(&mut self, action: Option<Click>) {
+        match action {
+            Some(Click::Close(n)) => { self.notes.faults.remove(n); }
             Some(Click::CancelReread) => crate::library_ui::metadata_reread_ui::cancel(),
             Some(Click::CancelAuto) => self.auto_multi.cancel(),
-            Some(Click::CancelMerge) => {
-                crate::hdr_ui::cancel_all();
-                develop::sfd::cancel_all();
+            Some(Click::CancelExport) => self.export_cancel(None),
+            Some(Click::CancelExportOrder(id)) => self.export_cancel(Some(id)),
+            Some(Click::PauseExport(paused)) => {
+                self.export_queue.set_paused(paused);
+                self.export_start_next();
             }
-            Some(Click::Reveal(n)) => {
-                if let Some(p) = self.notes.faults[n].reveal.clone() {
-                    crate::system::show(&p);
-                }
-            }
+            Some(Click::CancelMerge) => { crate::hdr_ui::cancel_all(); develop::sfd::cancel_all(); }
+            Some(Click::Reveal(n)) => if let Some(p) = self.notes.faults[n].reveal.clone() { crate::system::show(&p); },
             Some(Click::Retry(n)) => {
                 let f = self.notes.faults.remove(n);
-                match f.retry {
-                    Some(Retry::Export(paths)) => {
-                        let indices: Vec<usize> = paths.iter().filter_map(|p| self.entries.iter().position(|e| e.path == *p)).collect();
-                        if !indices.is_empty() {
-                            self.export(indices);
-                        }
-                    }
-                    None => {}
+                if let Some(Retry::Export(paths)) = f.retry {
+                    let indices: Vec<_> = paths.iter().filter_map(|p| self.entries.iter().position(|e| e.path == *p)).collect();
+                    if !indices.is_empty() { self.export(indices); }
                 }
                 self.notes.open = false;
             }
             None => {}
         }
+    }
+
+    fn activity_task_row(&mut self, ui: &mut egui::Ui, task: &Task, auto_text: Option<&String>, action: &mut Option<Click>, export_cancel: bool) {
+        let row = task.list_row();
+        let cancel = [(lr::Icon::X, crate::tr("Abbrechen"))];
+        if task.rank == Rank::Export {
+            // the queue's pause and the running export's cancel (export_queue.rs)
+            let cancelling = engine::jobs::EXPORT_CANCEL.load(std::sync::atomic::Ordering::SeqCst);
+            let paused = self.export_queue.paused();
+            let pause = if paused { (lr::Icon::Play, crate::tr("Export fortsetzen")) } else { (lr::Icon::Pause, crate::tr("Export pausieren")) };
+            let buttons: Vec<(lr::Icon, &str)> = if !export_cancel { Vec::new() } else if cancelling { vec![pause] } else { vec![pause, cancel[0]] };
+            match crate::activity_row::show(ui, &row, &buttons) {
+                Some(0) => *action = Some(Click::PauseExport(!paused)),
+                Some(_) => *action = Some(Click::CancelExport),
+                None => {}
+            }
+            // the orders waiting behind it, each with ✕ (in the fach; the list of the popup has no buttons)
+            if export_cancel {
+                self.export_waiting_rows(ui, action);
+            }
+        } else if task.rank == Rank::Started && Some(&task.text) == reread_text().as_ref() {
+            if crate::activity_row::show(ui, &row, &cancel).is_some() { *action = Some(Click::CancelReread); }
+        } else if task.rank == Rank::Started && Some(&task.text) == auto_text {
+            if crate::activity_row::show(ui, &row, &cancel).is_some() { *action = Some(Click::CancelAuto); }
+        } else if matches!(task.rank, Rank::Library | Rank::Started) && self.lib.post_processing() && task.text.starts_with(crate::tr("Aufnahmedaten")) {
+            let (enabled, tip) = crate::upkeep::button_state();
+            let buttons: &[(lr::Icon, &str)] = if enabled { &[(lr::Icon::Flash, tip)] } else { &[] };
+            if crate::activity_row::show(ui, &row, buttons).is_some() { crate::upkeep::request_fast(); }
+        } else if crate::scoring_activity::is_scoring(task.rank) {
+            crate::scoring_activity::list_row(ui, task);
+        } else if crate::foreign_ui_jobs::is_ours(task) {
+            crate::foreign_ui_jobs::list_row(ui, task);
+        } else if crate::apple_photos_off::is_ours(task) {
+            crate::apple_photos_off::list_row(ui, task);
+        } else if task.rank == Rank::Merge {
+            if crate::activity_row::show(ui, &row, &cancel).is_some() { *action = Some(Click::CancelMerge); }
+        } else {
+            crate::activity_row::show(ui, &row, &[]);
+        }
+    }
+
+    pub(crate) fn activity_panel(&mut self, ui: &mut egui::Ui, side: crate::panel_zones::Side) {
+        let all = self.activities();
+        let import = self.lib.import_note_id().map(str::to_owned);
+        self.notes.mark_seen(import);
+        // the parts are cards of one column (as the sections of Info), one scroll bar for all of them
+        // with the quiet fill below the last card down to the bottom, as in Develop
+        let host = crate::sections::host::TrayHost::new(ui).id_salt(("activity-tray", side == crate::panel_zones::Side::Left)).no_sticky().home(side, 0.0);
+        host.show(ui, |ui| {
+            self.activity_content(ui, &all, false);
+            ((), false)
+        });
     }
 }
 
@@ -683,6 +702,11 @@ enum Click {
     CancelReread,
     /// cancel an automatic setting for a selection (auto_multi.rs)
     CancelAuto,
+    CancelExport,
+    /// take one waiting export out of the queue (its order id)
+    CancelExportOrder(u64),
+    /// pause (true) or resume the export queue
+    PauseExport(bool),
     Retry(usize),
     Reveal(usize),
     Close(usize),
@@ -795,6 +819,9 @@ pub fn watch_unsaved(notes: &mut Notes) {
 /// Results of work for the status in the title bar.
 #[derive(Default)]
 pub struct Notes {
+    pub(crate) history: crate::activity_done::History,
+    pub(crate) unseen_fault: bool,
+    seen_import: Option<String>,
     /// errors, oldest first; they stay until closed
     pub faults: Vec<Fault>,
     /// last success and when it came
@@ -807,13 +834,29 @@ pub struct Notes {
 }
 
 impl Notes {
+    pub(crate) fn unseen(&self, import: Option<&str>) -> bool {
+        self.unseen_fault || self.history.unseen() || import.is_some_and(|s| self.seen_import.as_deref() != Some(s))
+    }
+    pub(crate) fn mark_seen(&mut self, import: Option<String>) {
+        self.unseen_fault = false;
+        self.history.mark_seen();
+        self.seen_import = import;
+    }
+
     /// Record an error (an identical one is not repeated; at most 20 are kept).
     pub fn fault(&mut self, f: Fault) {
+        if !self.faults.contains(&f) { self.unseen_fault = true; }
         self.faults.retain(|x| *x != f);
         self.faults.push(f);
         if self.faults.len() > 20 {
             self.faults.remove(0);
         }
+    }
+
+    pub(crate) fn complete(&mut self, text: impl Into<String>, now: f64, target: Option<crate::activity_done::Target>) {
+        let text = text.into();
+        self.history.push(crate::activity_done::Entry { text: text.clone(), at: now, target });
+        self.done(text, now);
     }
 
     pub fn done(&mut self, text: impl Into<String>, now: f64) {
@@ -828,7 +871,8 @@ impl Notes {
             return;
         }
         let s = crate::menu::i18n::tr_msg(s).to_string();
-        if is_error(&s) {
+        // This summary accompanies a detailed error dialog; do not record a second, context-free fault.
+        if is_error(&s) && s != crate::tr("Ordner nicht hinzugefügt") {
             self.fault(Fault::from_message(&s));
         } else {
             self.done(s, now);
@@ -845,6 +889,123 @@ pub fn is_error(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_groups_and_pulse_follow_task_tiers() {
+        assert_eq!(task_group(Rank::Import), TaskGroup::Import);
+        assert_eq!(task_group(Rank::ImportHalted), TaskGroup::Import);
+        assert_eq!(task_group(Rank::Export), TaskGroup::Running);
+        assert_eq!(task_group(Rank::Photo), TaskGroup::Running);
+        assert_eq!(task_group(Rank::Previews), TaskGroup::Background);
+        assert_eq!(task_group(Rank::BackgroundPaused), TaskGroup::Pause);
+        let task = |rank| Task::new(rank, "test".into());
+        assert_eq!(rail_signal(&[]), RailSignal::Idle);
+        assert_eq!(rail_signal(&[task(Rank::Previews)]), RailSignal::Background);
+        assert_eq!(rail_signal(&[task(Rank::Previews), task(Rank::Export)]), RailSignal::Running);
+        assert_eq!(rail_signal(&[task(Rank::Photo)]), RailSignal::Running);
+        for signal in [RailSignal::Idle, RailSignal::Background] {
+            assert_eq!(rail_pulse(signal, 0.0), (1.0, None));
+        }
+        let (a, delay) = rail_pulse(RailSignal::Running, 0.0);
+        let (b, _) = rail_pulse(RailSignal::Running, 0.3);
+        assert_ne!(a, b);
+        assert_eq!(delay, Some(std::time::Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn seen_marker_clears_and_new_events_set_it_again() {
+        let mut notes = Notes::default();
+        assert!(!notes.unseen(None));
+        notes.fault(Fault::new("Error", "Reason"));
+        assert!(notes.unseen(None));
+        notes.mark_seen(None);
+        assert!(!notes.unseen(None));
+        assert_eq!(notes.faults.len(), 1);
+        notes.fault(Fault::new("Error", "Reason"));
+        assert!(!notes.unseen(None));
+        notes.complete("Export complete", 1.0, None);
+        assert!(notes.unseen(None));
+        notes.mark_seen(None);
+        assert!(!notes.unseen(None));
+        assert_eq!(notes.history.entries().count(), 1);
+        assert!(notes.unseen(Some("Earlier import")));
+        notes.mark_seen(Some("Earlier import".into()));
+        assert!(!notes.unseen(Some("Earlier import")));
+        assert!(notes.unseen(Some("Another import")));
+    }
+
+    #[test]
+    fn requested_activity_opens_on_either_side_and_respects_space() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let _lock = crate::ui_test::app_lock();
+        let mut app = App::new(&cc);
+        app.tab = crate::Tab::Develop;
+        app.set_left_open(false);
+        app.set_right_open(true);
+        let frame = |width: f32, app: &mut App| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 800.0))), ..Default::default() };
+            let _ = crate::ui_test::run(&ctx, input, |_| { open_list(); app.activity_tick(&ctx); });
+        };
+        frame(700.0, &mut app);
+        assert!(!app.left_open());
+        frame(1500.0, &mut app);
+        assert!(app.left_open());
+        assert_eq!(app.placement.view(app.placement_view()).left_tool(), Some(crate::workspace::ToolTab::Activity));
+        let view = app.placement_view();
+        assert!(app.placement.move_to(view, crate::workspace::ToolTab::Activity, crate::panel_zones::Side::Right));
+        app.set_right_open(false);
+        frame(1500.0, &mut app);
+        assert!(app.show_right);
+        assert_eq!(app.placement.view(app.placement_view()).right_tool(), crate::workspace::ToolTab::Activity);
+        assert!(app.current.is_none());
+    }
+
+    #[test]
+    fn export_cancel_action_uses_the_export_worker_flag() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let _lock = crate::ui_test::app_lock();
+        let mut app = App::new(&cc);
+        engine::jobs::EXPORT_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+        app.activity_apply_action(Some(Click::CancelExport));
+        assert!(engine::jobs::EXPORT_CANCEL.load(std::sync::atomic::Ordering::SeqCst));
+        engine::jobs::EXPORT_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[test]
+    fn print_room_opens_the_activity_fach_on_its_rail() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let _lock = crate::ui_test::app_lock();
+        let mut app = App::new(&cc);
+        app.print_room.open = true;
+        open_list();
+        app.activity_tick(&ctx);
+        assert_eq!(app.placement.view(crate::tool_placement::View::Print).left_tool(), Some(crate::workspace::ToolTab::Activity));
+    }
+
+    #[test]
+    fn activity_panel_draws_without_a_photo() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let _lock = crate::ui_test::app_lock();
+        let mut app = App::new(&cc);
+        for n in 0..12 { app.notes.fault(Fault::new(format!("Error {n}"), "Example")); }
+        for side in [crate::panel_zones::Side::Left, crate::panel_zones::Side::Right] {
+            let mut output = None;
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 250.0))), ..Default::default() };
+                output = Some(crate::ui_test::run(&ctx, input, |ui| {
+                    ui.set_width(200.0);
+                    app.activity_panel(ui, side);
+                }));
+            }
+            let output = output.unwrap();
+            assert!(!output.shapes.is_empty());
+        }
+        assert!(app.current.is_none());
+    }
 
     /// 1.7: the title bar shows a short word with the progress, the full text only in the tooltip.
     #[test]

@@ -201,7 +201,7 @@ mod tests {
         add_face(&db, b, Some(1), "suggested", &[1.0, 0.0, 0.0, 0.0]);
         let rows = db.rows().unwrap();
         let paths = db.folder_paths().unwrap();
-        let k = crate::search::Context { db: &db, rows: &rows, folder_paths: &paths };
+        let k = crate::search::Context { db: Some(&db), rows: &rows, folder_paths: &paths };
         let hits = |q: &str| -> Vec<i64> {
             let r = crate::search::evaluate(&k, &crate::search::parse(q));
             rows.iter().zip(r).filter(|(_, ok)| *ok).map(|(z, _)| z.image).collect()

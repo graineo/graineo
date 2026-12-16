@@ -17,6 +17,8 @@ pub(super) struct Done {
     pub query: search::Query,
     /// bit per row of the rows it was computed on (`None`: empty query)
     pub matches: Option<Vec<bool>>,
+    /// evaluated without the catalogue and asks for something only it knows (keyword, person …): finds nothing
+    pub catalog_missing: bool,
     /// identity of those rows (same `Arc`): a result for an older load is thrown away
     rows: usize,
     pub ms: f64,
@@ -75,7 +77,7 @@ impl SearchJob {
     }
 
     /// Per frame: hand over a finished result, start the wished evaluation after the pause. Never computes or waits.
-    pub fn poll(&mut self, ctx: &egui::Context, rows: &Arc<Vec<Row>>, folders: &Arc<HashMap<i64, String>>) -> Option<Done> {
+    pub fn poll(&mut self, ctx: &egui::Context, rows: &Arc<Vec<Row>>, folders: &Arc<HashMap<i64, String>>, catalog: bool) -> Option<Done> {
         let mut out = None;
         if let Some((id, done)) = self.slot.lock().unwrap().take() {
             if id == self.latest.load(Ordering::Relaxed) && done.rows == Arc::as_ptr(rows) as usize {
@@ -100,7 +102,7 @@ impl SearchJob {
         let id = self.latest.fetch_add(1, Ordering::Relaxed) + 1;
         self.running = Some((id, text.clone()));
         let (latest, slot, rows, folders, ctx) = (self.latest.clone(), self.slot.clone(), rows.clone(), folders.clone(), ctx.clone());
-        engine::threads::spawn(engine::threads::Lane::Front, move || {
+        crate::ui_threads::spawn(engine::threads::Lane::Front, move || {
             if latest.load(Ordering::Relaxed) != id {
                 return;
             }
@@ -108,10 +110,11 @@ impl SearchJob {
             let query = search::parse(&text);
             let matches = CONN.with(|c| {
                 let mut c = c.borrow_mut();
-                if c.is_none() {
+                // without the catalogue (a viewed folder, the browser version) the rows are searched alone
+                if c.is_none() && catalog {
                     *c = Db::read_only(&library::db_path()).ok();
                 }
-                let db = c.as_ref()?;
+                let db = if catalog { c.as_ref() } else { None };
                 let k = search::Context { db, rows: &rows, folder_paths: &folders };
                 search::evaluate_with(&k, &query, &|| latest.load(Ordering::Relaxed) != id)
             });
@@ -119,7 +122,8 @@ impl SearchJob {
             if latest.load(Ordering::Relaxed) != id {
                 return;
             }
-            let done = Done { text, query, matches: Some(matches), rows: Arc::as_ptr(&rows) as usize, ms: t.elapsed().as_secs_f64() * 1000.0 };
+            let catalog_missing = !catalog && search::needs_catalog(&query);
+            let done = Done { text, query, matches: Some(matches), catalog_missing, rows: Arc::as_ptr(&rows) as usize, ms: t.elapsed().as_secs_f64() * 1000.0 };
             *slot.lock().unwrap() = Some((id, done));
             ctx.request_repaint();
         });
@@ -150,12 +154,13 @@ impl SearchJob {
     }
 
     /// Evaluate right here (test hooks, a database without file): the same result as the background would give.
-    pub fn now(db: &Db, text: &str, rows: &Arc<Vec<Row>>, folders: &Arc<HashMap<i64, String>>) -> Done {
+    pub fn now(db: Option<&Db>, text: &str, rows: &Arc<Vec<Row>>, folders: &Arc<HashMap<i64, String>>) -> Done {
         let t = Instant::now();
         let query = search::parse(text);
         let k = search::Context { db, rows, folder_paths: folders };
         let matches = Some(search::evaluate(&k, &query));
-        Done { text: text.to_string(), query, matches, rows: Arc::as_ptr(rows) as usize, ms: t.elapsed().as_secs_f64() * 1000.0 }
+        let catalog_missing = db.is_none() && search::needs_catalog(&query);
+        Done { text: text.to_string(), query, matches, catalog_missing, rows: Arc::as_ptr(rows) as usize, ms: t.elapsed().as_secs_f64() * 1000.0 }
     }
 }
 
@@ -178,9 +183,9 @@ mod tests {
         // a result of an outdated evaluation is not taken
         let rows = Arc::new(Vec::new());
         let folders = Arc::new(HashMap::new());
-        *j.slot.lock().unwrap() = Some((first, Done { text: "rom".into(), query: Default::default(), matches: None, rows: Arc::as_ptr(&rows) as usize, ms: 0.0 }));
+        *j.slot.lock().unwrap() = Some((first, Done { text: "rom".into(), query: Default::default(), matches: None, catalog_missing: false, rows: Arc::as_ptr(&rows) as usize, ms: 0.0 }));
         let ctx = egui::Context::default();
-        assert!(j.poll(&ctx, &rows, &folders).is_none());
+        assert!(j.poll(&ctx, &rows, &folders, true).is_none());
         j.cancel();
         assert!(!j.busy() && j.outdated_since().is_none());
     }

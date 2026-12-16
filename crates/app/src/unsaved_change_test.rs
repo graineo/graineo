@@ -74,7 +74,7 @@ fn frame(a: &mut App, ctx: &egui::Context, time: &mut f64) {
 /// The photo stays open, the app ends without its own quit path (Dock, crash): the change is in the library.
 #[test]
 fn change_of_the_open_photo_survives_an_end_without_on_exit() {
-    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let (mut a, ctx, mut time, _, _) = open_photo("end");
     let image = a.entries[1].image;
@@ -95,7 +95,7 @@ fn change_of_the_open_photo_survives_an_end_without_on_exit() {
 /// its change is saved, not dropped with the old entry.
 #[test]
 fn change_survives_a_list_rebuild_without_the_open_photo() {
-    assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
     let _app_lock = crate::ui_test::app_lock();
     let (mut a, ctx, mut time, _, _) = open_photo("rebuild");
     let image = a.entries[1].image;

@@ -121,22 +121,48 @@ fn test_hover(title: &str, what: &str) -> bool {
     super::test_hooks::var("GRAINEO_SECTION_MENU").is_some_and(|v| v.strip_prefix(what).and_then(|r| r.strip_prefix(':')) == Some(title))
 }
 
+/// State of the compact automatic button of a section header.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum AutoChip {
+    #[default]
+    Off,
+    /// the automatic values are in place (issue #42)
+    On,
+    /// an automatic setting of the photo is being computed: a click does nothing, the button says so
+    Busy,
+}
+
 /// Paints the compact automatic button in `r` (symbol of `auto` and "Auto"; only the symbol when `r` is narrow) as in
-/// a section header, with tooltip `tip`.
-pub fn auto_chip_at(ui: &egui::Ui, r: Rect, id: egui::Id, auto: Auto, tip: &str) -> egui::Response {
+/// a section header, with tooltip `tip`. [`AutoChip::On`]: filled like a switched-on button (issue #42);
+/// [`AutoChip::Busy`]: a small spinner in place of the symbol, dimmed, tooltip "Rechnet …" (callers ignore the click).
+/// Same place and size in every state.
+pub fn auto_chip_at(ui: &egui::Ui, r: Rect, id: egui::Id, auto: Auto, state: AutoChip, tip: &str) -> egui::Response {
     // compact, quiet like the header's other buttons: no frame, the hover fill under the pointer
     let b = ui.interact(r, id, egui::Sense::click());
+    let busy = state == AutoChip::Busy;
     let p = ui.painter();
-    if b.hovered() {
+    if state == AutoChip::On {
+        p.rect_filled(r, lr::RADIUS_INNER, lr::ICON_BTN_ON());
+    } else if b.hovered() && !busy {
         p.rect_filled(r, lr::RADIUS_INNER, lr::HOVER_FILL());
     }
-    let ink = if b.hovered() { lr::TEXT_STRONG() } else { lr::TEXT_DIM() };
+    let ink = if busy {
+        lr::TEXT_DIM().gamma_multiply(0.6)
+    } else if state == AutoChip::On || b.hovered() {
+        lr::TEXT_STRONG()
+    } else {
+        lr::TEXT_DIM()
+    };
     let sym = Rect::from_center_size(egui::pos2(r.left() + 11.0, r.center().y), egui::vec2(12.0, 12.0));
-    crate::hist_block::paint_auto(p, sym, auto, ink);
+    if busy {
+        egui::Spinner::new().size(11.0).color(lr::TEXT_DIM()).paint_at(ui, sym);
+    } else {
+        crate::hist_block::paint_auto(p, sym, auto, ink);
+    }
     if r.width() > 24.0 {
         p.text(egui::pos2(sym.right() + 5.0, r.center().y), egui::Align2::LEFT_CENTER, crate::tr("Auto"), egui::FontId::proportional(lr::SUBHEAD_SIZE + 1.0), ink);
     }
-    lr::hover_tip(ui, &b, tip);
+    lr::hover_tip(ui, &b, if busy { crate::tr("Rechnet … – ein Klick wirkt erst, wenn die Automatik fertig ist") } else { tip });
     b
 }
 
@@ -432,6 +458,11 @@ pub fn gesture(g: GestureIn) -> Gesture {
 
 // --- the header row in a panel ----------------------------------------------------------------------
 
+/// Gap between the end of the title (and its marks) and the value of a closed header.
+const VALUE_GAP: f32 = 12.0;
+/// Narrowest room worth a value.
+const VALUE_MIN_W: f32 = 36.0;
+
 /// Where a header stands and what it carries (input of [`Head`]).
 pub struct HeadSpec<'a> {
     pub title: &'a str,
@@ -450,8 +481,14 @@ pub struct HeadSpec<'a> {
     /// the caret variant of the cards
     pub arrow: bool,
     pub changed: bool,
-    /// the compact automatic button and its tooltip
-    pub auto: Option<(Auto, &'a str)>,
+    /// the compact automatic button, its tooltip and whether it is on
+    pub auto: Option<(Auto, &'a str, AutoChip)>,
+    /// a quiet link left of the menu ⋯ ("Alle ›"): its text (translated) and tooltip
+    pub link: Option<(&'a str, &'a str)>,
+    /// the current value, shown dimmed and right-aligned in the header while the section is closed (translated)
+    pub value: Option<&'a str>,
+    /// a "+" button right before the menu ⋮ (library lists): its tooltip (translated)
+    pub plus: Option<(Icon, &'a str)>,
     pub extra: MenuExtra<'a>,
 }
 
@@ -466,10 +503,23 @@ pub struct HeadOutput {
     pub switched: bool,
     /// the automatic button was clicked
     pub action: bool,
+    /// the link of [`HeadSpec::link`] was clicked
+    pub link: bool,
+    /// the "+" of [`HeadSpec::plus`], where the header had room for it
+    pub plus: Option<PlusButton>,
     /// an own menu entry was chosen
     pub menu_entry: Option<usize>,
     /// a command of the menu ⋯ (or the right-click menu)
     pub cmd: Option<HeadCmd>,
+}
+
+/// The "+" button of a header ([`HeadSpec::plus`]): where it stands, its id (for a popup anchored on it) and whether it
+/// was clicked this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlusButton {
+    pub rect: Rect,
+    pub id: egui::Id,
+    pub clicked: bool,
 }
 
 /// The header row of a section in a tray, a zone or another panel: its rect, cells and responses.
@@ -480,6 +530,8 @@ pub struct Head {
     switch_cell: Option<Rect>,
     switch_look: Option<SwitchLook>,
     action_cell: Option<Rect>,
+    link_cell: Option<Rect>,
+    plus_cell: Option<Rect>,
     switch_resp: Option<egui::Response>,
     /// room kept free at the right for the cells
     reserve: f32,
@@ -529,6 +581,8 @@ impl Head {
         // after the title
         let with_menu = (s.dock.is_some() || s.zone || menu.paste || s.local) && room_for_buttons;
         let menu_rect = with_menu.then(|| Rect::from_center_size(cell(lr::DRAWN_ICON_BUTTON.x).center(), lr::DRAWN_ICON_BUTTON));
+        // the "+" of a list's header (folders, collections), next to the menu
+        let plus_cell = s.plus.filter(|_| room_for_buttons).map(|_| Rect::from_center_size(cell(lr::DRAWN_ICON_BUTTON.x).center(), lr::DRAWN_ICON_BUTTON));
         // untouched and on: the switch is not drawn, its cell stays reserved (no jump when it appears)
         let switch_look = switch_look(s.changed, off).filter(|_| room_for_buttons);
         let switch_cell = switch_look.map(|_| {
@@ -543,11 +597,16 @@ impl Head {
             let c = cell(w + 4.0);
             Rect::from_min_size(egui::pos2(c.left(), cy - lr::SWITCH_CELL.y / 2.0), egui::vec2(w, lr::SWITCH_CELL.y))
         });
+        // a quiet text link ("Alle ›") left of the cells, only where the title keeps room
+        let link_cell = s.link.filter(|_| room_for_buttons).map(|(text, _)| {
+            let w = ui.painter().layout_no_wrap(text.to_string(), egui::TextStyle::Small.resolve(ui.style()), lr::BLUE_TEXT()).size().x + 8.0;
+            cell(w)
+        });
         let reserve = rect.right() - right + 4.0;
         let hovered = ui.rect_contains_pointer(rect) || test_hover(s.title, "row");
         // a tool's own groups (masks) keep their title over their indented body
-        let lead = rect.left() + if s.local { HEAD_LEAD } else if s.arrow { crate::sections::card::ARROW_COL } else { 0.0 };
-        Head { rect, resp, menu_rect, switch_cell, switch_look, action_cell, switch_resp: None, reserve, hovered, buttons_hovered: false, with_menu, menu, help_card, lead, dot_rect: None }
+        let lead = rect.left() + if s.arrow { crate::sections::card::ARROW_COL } else if s.local && !crate::sections::card::local_flat() { HEAD_LEAD } else { 0.0 };
+        Head { rect, resp, menu_rect, switch_cell, switch_look, action_cell, link_cell, plus_cell, switch_resp: None, reserve, hovered, buttons_hovered: false, with_menu, menu, help_card, lead, dot_rect: None }
     }
 
     /// Read the header's buttons (switch, automatic button, menu ⋯ or the right-click menu) and gestures (click,
@@ -568,10 +627,27 @@ impl Head {
             self.buttons_hovered |= r.hovered();
             self.switch_resp = Some(r);
         }
-        if let (Some(r), Some((auto, tip))) = (self.action_cell, s.auto) {
-            let b = auto_chip_at(ui, r, id.with("head-action"), auto, tip);
+        if let (Some(r), Some((auto, tip, state))) = (self.action_cell, s.auto) {
+            let b = auto_chip_at(ui, r, id.with("head-action"), auto, state, tip);
             self.buttons_hovered |= b.hovered();
-            out.action = b.clicked();
+            // while an automatic setting is computed the click is ignored (the button shows why)
+            out.action = b.clicked() && state != AutoChip::Busy;
+        }
+        if let (Some(r), Some((text, tip))) = (self.link_cell, s.link) {
+            let b = ui.interact(r, id.with("head-link"), egui::Sense::click());
+            let color = if b.hovered() { lr::TEXT_STRONG() } else { lr::BLUE_TEXT() };
+            ui.painter().text(egui::pos2(r.right() - 4.0, r.center().y), egui::Align2::RIGHT_CENTER, text, egui::TextStyle::Small.resolve(ui.style()), color);
+            lr::hover_tip(ui, &b, tip);
+            self.buttons_hovered |= b.hovered();
+            out.link = b.clicked();
+        }
+        if let (Some(r), Some((icon, tip))) = (self.plus_cell, s.plus) {
+            let pid = id.with("head-plus");
+            let b = ui.interact(r, pid, egui::Sense::click());
+            lr::head_button_paint(ui.painter(), r, icon, b.hovered());
+            lr::hover_tip(ui, &b, tip);
+            self.buttons_hovered |= b.hovered();
+            out.plus = Some(PlusButton { rect: r, id: pid, clicked: b.clicked() });
         }
         if let Some(r) = self.menu_rect {
             let (cmd, chosen, b) = menu(ui, r, id.with("menu"), &self.resp, s.title, self.menu, s.extra, self.hovered);
@@ -681,6 +757,9 @@ impl Head {
         if is_off && after + 30.0 < rect.right() - self.reserve {
             after += paint_off_mark(&painter, after, cy, ping) + 6.0;
         }
+        if let (false, Some(value)) = (open, s.value.filter(|v| !v.is_empty())) {
+            self.paint_value(ui, s, value, after);
+        }
         if let (false, Some(card)) = (self.with_menu, self.help_card) {
             let q = egui::pos2(after + 6.0, cy);
             if q.x + 10.0 < rect.right() - self.reserve {
@@ -716,6 +795,30 @@ impl Head {
             }
             lr::switch_paint(&painter, Rect::from_center_size(c.center(), lr::SWITCH_SIZE), if is_off { 0.0 } else { 1.0 }, hot, true);
             lr::hover_tip(ui, r, if is_off { crate::tr("Abschnitt einschalten") } else { crate::tr("Abschnitt vorübergehend ausschalten") });
+        }
+    }
+
+    /// The current value of a closed section, dimmed and right-aligned left of the header cells. The title keeps its
+    /// room (`after` is where it and its marks end); the value is cut with an ellipsis, its tooltip has the whole text.
+    fn paint_value(&self, ui: &egui::Ui, s: &HeadSpec, value: &str, after: f32) {
+        let right = self.rect.right() - self.reserve;
+        let room = right - (after + VALUE_GAP);
+        if room < VALUE_MIN_W {
+            return;
+        }
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        let mut job = egui::text::LayoutJob::default();
+        job.append(value, 0.0, egui::TextFormat { font_id: font, color: lr::TEXT_DIM(), ..Default::default() });
+        job.wrap = egui::text::TextWrapping { max_width: room, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        let galley = ui.painter().layout_job(job);
+        let cut = galley.rows.first().is_some_and(|r| r.row.glyphs.len() < value.chars().count());
+        let w = galley.size().x;
+        let pos = egui::pos2(right - w, self.rect.center().y - galley.size().y / 2.0);
+        let area = Rect::from_min_size(pos, egui::vec2(w, galley.size().y)).expand2(egui::vec2(2.0, 4.0));
+        ui.painter().galley(pos, galley, lr::TEXT_DIM());
+        if cut {
+            let r = ui.interact(area, s.id.with("head-value"), egui::Sense::hover());
+            lr::hover_tip(ui, &r, value);
         }
     }
 
@@ -886,6 +989,37 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, 512);
+    }
+
+    /// Issue #42 follow-up: while an automatic setting is computed the "Auto" button keeps its place, shows a spinner
+    /// instead of its symbol and a click does nothing; otherwise the click goes through.
+    #[test]
+    fn busy_auto_button_ignores_the_click_visibly() {
+        let ctx = egui::Context::default();
+        lr::apply_theme(&ctx);
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 40.0));
+        let at = egui::pos2(20.0, 14.0);
+        for (state, want) in [(AutoChip::Busy, false), (AutoChip::Off, true)] {
+            let mut clicked = false;
+            let mut rect = Rect::NOTHING;
+            for (t, events) in [
+                (0.0, vec![egui::Event::PointerMoved(at)]),
+                (0.1, vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }]),
+                (0.15, vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]),
+            ] {
+                crate::ui_test::run(&ctx, egui::RawInput { screen_rect: Some(screen), time: Some(t), events, ..Default::default() }, |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        ui.horizontal(|ui| {
+                            let start = ui.cursor().min;
+                            clicked |= crate::crop_panel_ui::auto_in_heading(ui, Auto::Tone, state, "Tonwert automatisch");
+                            rect = Rect::from_min_size(start, egui::vec2(crate::crop_panel_ui::AUTO_W, 1.0));
+                        });
+                    });
+                });
+            }
+            assert_eq!(clicked, want, "{state:?}");
+            assert_eq!(rect.width(), crate::crop_panel_ui::AUTO_W, "same place in every state");
+        }
     }
 
     #[test]

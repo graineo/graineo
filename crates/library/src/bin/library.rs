@@ -406,7 +406,7 @@ fn main() {
             for q in &args[2..] {
                 let t = Instant::now();
                 let a = library::search::parse(q);
-                let k = library::search::Context { db: &db, rows: &rows, folder_paths: &paths };
+                let k = library::search::Context { db: Some(&db), rows: &rows, folder_paths: &paths };
                 let v = library::search::evaluate(&k, &a);
                 let ms = t.elapsed().as_secs_f64() * 1000.0;
                 let matches: Vec<String> = rows.iter().zip(&v).filter(|(_, ok)| **ok).map(|(z, _)| format!("{}{}", paths.get(&z.folder).cloned().unwrap_or_default().replace(&images, ""), z.name)).collect();

@@ -189,7 +189,8 @@ impl<'a> Decoder for PefDecoder<'a> {
 
   fn raw_metadata(&self, _file: &RawSource, _params: &RawDecodeParams) -> Result<RawMetadata> {
     let exif = Exif::new(self.tiff.root_ifd())?;
-    let mdata = RawMetadata::new_with_lens(&self.camera, exif, self.get_lens_description()?.cloned());
+    let lens = self.get_lens_description(&exif)?.cloned();
+    let mdata = RawMetadata::new_with_lens(&self.camera, exif, lens);
     Ok(mdata)
   }
 
@@ -226,27 +227,8 @@ impl<'a> PefDecoder<'a> {
   }
 
   /// Get lens description by analyzing TIFF tags and makernotes
-  fn get_lens_description(&self) -> Result<Option<&'static LensDescription>> {
-    if let Some(Entry {
-      value: Value::Byte(settings), ..
-    }) = self.makernote.get_entry(PefMakernote::LensRec)
-    {
-      let lens_id = (settings[0] as u32, settings[1] as u32);
-      debug!("LensRec tag: {:?}", lens_id);
-      if [0, 1, 2].contains(&lens_id.0) {
-        // 0 = M-42 or no lens
-        // 1 = K or M lens
-        // 2 = A Series lens
-        return Ok(None);
-      } else {
-        let resolver = LensResolver::new()
-          .with_camera(&self.camera)
-          .with_lens_id(lens_id)
-          .with_mounts(&["k-mount".into()]);
-        return Ok(resolver.resolve());
-      }
-    }
-    Ok(None)
+  fn get_lens_description(&self, exif: &Exif) -> Result<Option<&'static LensDescription>> {
+    Ok(lens_from_makernote(&self.makernote, &self.camera, exif))
   }
 
   fn decode_compressed(&self, src: &[u8], width: usize, height: usize, dummy: bool) -> Result<PixU16> {
@@ -515,4 +497,31 @@ pub enum PefMakernote {
   ToneCurves = 0x0403,
   UnknownBlock = 0x0405,
   PrintIM = 0x0e00,
+}
+
+/// Resolve the lens from the Pentax makernote's lens record (K mount database). Shared with the DNG decoder, since
+/// Pentax and Ricoh cameras write the same makernote into their DNG files.
+///
+/// Several third-party lenses share one ID (e.g. Sigma 3/255): then the focal length and f-number of the shot pick the
+/// entry whose ranges contain them, as ExifTool does with the lens' own focal range.
+pub(crate) fn lens_from_makernote(makernote: &IFD, camera: &Camera, exif: &Exif) -> Option<&'static LensDescription> {
+  if let Some(Entry {
+    value: Value::Byte(settings), ..
+  }) = makernote.get_entry(PefMakernote::LensRec)
+  {
+    if settings.len() < 2 {
+      return None;
+    }
+    let lens_id = (settings[0] as u32, settings[1] as u32);
+    debug!("LensRec tag: {:?}", lens_id);
+    if [0, 1, 2].contains(&lens_id.0) {
+      // 0 = M-42 or no lens
+      // 1 = K or M lens
+      // 2 = A Series lens
+      return None;
+    }
+    let resolver = LensResolver::new().with_camera(camera).with_lens_id(lens_id).with_mounts(&["k-mount".into()]);
+    return resolver.resolve_quiet().or_else(|| resolver.with_focal_len(exif.focal_length).with_aperture(exif.fnumber).resolve());
+  }
+  None
 }

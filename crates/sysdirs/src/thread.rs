@@ -21,6 +21,10 @@ pub type Thread = std::thread::Thread;
 pub type ThreadId = std::thread::ThreadId;
 pub use std::thread::{available_parallelism, current, panicking, park, park_timeout, yield_now};
 
+/// Can this build start threads? `false` in the browser's interface module: its work for the interface is an engine job
+/// (`engine::jobs`) or a step of the interface's frame.
+pub const AVAILABLE: bool = cfg!(not(no_threads));
+
 /// `std::thread::spawn`.
 ///
 /// Browser build: the UI never starts threads of its own (decision of the web version, phase 2): work that computes or

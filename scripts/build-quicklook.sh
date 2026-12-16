@@ -25,6 +25,11 @@ case "$TARGET" in
   *) echo "unknown target $TARGET" >&2; exit 1 ;;
 esac
 SRC=macos/quicklook
+# Command Line Tools 27.2 ship the Swift back-deployment libraries (libswiftCompatibility*.a) for arm64 only, so an
+# x86_64 extension does not link with them. The extensions use no Swift concurrency and nothing else these libraries
+# back-deploy, so the Intel slice is built without them.
+COMPAT=()
+[[ "$ARCH" == x86_64 ]] && COMPAT=(-runtime-compatibility-version none)
 VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
 IDENT="$(sign_identity)"
 UTI=com.sigmaphoto.photopro-x3f
@@ -37,7 +42,7 @@ build_appex() {
   rm -rf "$EX"
   mkdir -p "$EX/Contents/MacOS"
   swiftc -O -whole-module-optimization -parse-as-library -application-extension \
-    -target "$ARCH-apple-macos12.0" -module-name "$NAME" \
+    -target "$ARCH-apple-macos12.0" ${COMPAT[@]+"${COMPAT[@]}"} -module-name "$NAME" \
     -framework "$FW" -Xlinker -e -Xlinker _NSExtensionMain \
     -o "$EX/Contents/MacOS/$NAME" "$SRC/X3FQuickLook.swift" "$SRC/$MAIN"
   cat > "$EX/Contents/Info.plist" <<PLIST

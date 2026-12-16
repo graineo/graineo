@@ -110,28 +110,29 @@ pub const RETOUCH: &str = "tool_retouch";
 /// All shortcuts.
 pub const ALL: &[Shortcut] = &[
     // everywhere
-    t("tab_info", U, C, Key::I, "rechte Leiste: Reiter „Info“"),
-    t("tab_info_grid", R, N, Key::I, "rechte Leiste: Reiter „Info“"),
-    t("tab_edit", U, N, Key::E, "rechte Leiste: Reiter „Bearbeiten“"),
+    t("tab_info", U, C, Key::I, "Werkzeug „Info“ öffnen"),
+    t("tab_info_grid", R, N, Key::I, "Werkzeug „Info“ öffnen"),
+    t("tab_edit", U, N, Key::E, "Werkzeug „Bearbeiten“ öffnen"),
     t("export", U, CS, Key::E, "Exportieren (Dialog)"),
+    t("export_last", U, CSA, Key::E, "Mit letzten Einstellungen exportieren (ohne Fenster)"),
     t("print", U, C, Key::P, "Drucken (Modul Drucken)"),
     // the comparison keeps ⌘↩ for itself while it is open (it takes its keys first)
     t("slideshow", U, C, Key::Enter, "Diashow: Auswahl, sonst alle Fotos der Ansicht"),
     t("merge_hdr", U, CS, Key::H, "HDR zusammenfügen (Dialog)"),
     t("import", U, CS, Key::I, "Importieren (Speicherkarte oder Ordner)"),
     t("open_folder", U, C, Key::O, "Ordner ansehen, ohne zu importieren"),
-    // ⌘R turns the photo and F5 is the top bar: ⌥⌘R (Ctrl+Alt+R on Windows) reads a viewed folder again
+    // ⌘R turns the photo: ⌥⌘R (Ctrl+Alt+R on Windows) reads a viewed folder again
     t("refresh_folder", U, CA, Key::R, "angesehenen Ordner neu einlesen"),
     t("settings", U, C, Key::Comma, "Einstellungen"),
-    // the activity list behind the status in the top bar (activity.rs); also Window → Activities
+    // the activity list (the Activity fach, activity.rs); also Window → Activities
     t("activities", U, CA, Key::A, "Aktivitäten zeigen (laufende Arbeit, Fehler, Importe)"),
     // only while the settings are open (modal window); takes ⌘F before the library's search field
     t("prefs_search", U, C, Key::F, "Einstellungen durchsuchen"),
     t("overview", U, C, Key::K, "diese Übersicht"),
     // photo zoom in Develop and in the comparison (main.rs `zoom_shortcuts`); in the darkroom ⌘+ / ⌘− stay with the grain loupe
-    t("image_zoom_in", U, C, Key::Plus, "Foto vergrößern (in der Dunkelkammer: Körnungs-Lupe)"),
+    t("image_zoom_in", U, C, Key::Plus, "Foto vergrößern (im Filmlabor: Körnungs-Lupe)"),
     t("image_zoom_in_us", U, C, Key::Equals, "Foto vergrößern (US-Tastatur)"),
-    t("image_zoom_out", U, C, Key::Minus, "Foto verkleinern (in der Dunkelkammer: Körnungs-Lupe)"),
+    t("image_zoom_out", U, C, Key::Minus, "Foto verkleinern (im Filmlabor: Körnungs-Lupe)"),
     t("image_zoom_fit", U, C, Key::Num0, "Foto einpassen"),
     // UI size in steps 90 … 200 % (prefs.rs). With ⇧ the keys arrive differently per layout (German ⇧+ = *, ⇧- = _,
     // ⇧0 = =): without a logical key egui reports the physical one, so the German positions are listed as well
@@ -147,8 +148,8 @@ pub const ALL: &[Shortcut] = &[
     t("all_panels", U, S, Key::Tab, "alle Bedienfelder ein/aus"),
     ts("stars", U, N, &[Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5], "Sterne löschen / setzen (⇧: danach nächstes Foto)"),
     ts("label", U, N, &[Key::Num6, Key::Num7, Key::Num8, Key::Num9], "Farbetikett Rot / Gelb / Grün / Blau"),
-    t("pick", U, N, Key::P, "pick"),
-    t("reject", U, N, Key::X, "reject"),
+    t("pick", U, N, Key::P, "Als Auswahl markieren"),
+    t("reject", U, N, Key::X, "Als abgelehnt markieren"),
     t("unflag", U, N, Key::U, "Markierung aufheben"),
     // auto_advance.rs: after P/X to the next undecided photo, after stars and labels to the next one
     t("auto_advance", U, CA, Key::P, "Nach Markieren weiter ein/aus"),
@@ -250,7 +251,7 @@ pub const ALL: &[Shortcut] = &[
     t("grid", E, N, Key::G, "zurück ins Raster (auch Esc)"),
     t("compare_open", E, N, Key::N, "Vergleichen: die im Filmstreifen ausgewählten Fotos"),
     t("grid_esc", E, N, Key::Escape, "zurück ins Raster (wenn kein Werkzeug offen ist)"),
-    t("tab_edit_d", E, N, Key::D, "rechte Leiste: Reiter „Bearbeiten“"),
+    t("tab_edit_d", E, N, Key::D, "Werkzeug „Bearbeiten“ öffnen"),
     t("info_overlay", E, N, Key::I, "Infoleiste im Foto: 1 Zeile → 2 Zeilen → 4 Zeilen → aus"),
     t("pin_histogram", U, S, Key::H, "Histogramm oben festhalten (Bearbeiten, Masken) ein/aus"),
     t("spinner_info", U, A, Key::I, "Rechenanzeige: immer ↔ nur bei längerem Warten (Kreisel und Rechenschritt, auch ⌃⌥I)"),
@@ -316,12 +317,11 @@ pub const ALL: &[Shortcut] = &[
     t("compare", E, N, Key::Y, "Standardentwicklung | Aktuell nebeneinander"),
     t("snapshot", E, S, Key::Y, "Vergleich: jetzigen Stand als linke Seite festhalten"),
     t("swap_sides", E, A, Key::Y, "Vergleich: linke und rechte Seite tauschen"),
-    t("darkroom", E, S, Key::D, "Dunkelkammer ein/aus (dort: Tab nur Bild, Esc zurück)"),
-    t("dk_zoom_plus", E, C, Key::Plus, "Dunkelkammer: nächste Körnungs-Lupenstufe"),
-    t("dk_zoom_equals", E, C, Key::Equals, "Dunkelkammer: nächste Körnungs-Lupenstufe (US-Tastatur)"),
-    t("dk_zoom_minus", E, C, Key::Minus, "Dunkelkammer: vorherige Körnungs-Lupenstufe"),
-    t("dk_contact", E, N, Key::K, "Papiervergleich der Dunkelkammer ein/aus (Esc schließt zuerst)"),
-    t("f5", E, N, Key::F5, "obere Leiste ein/aus"),
+    t("darkroom", E, S, Key::D, "Filmlabor ein/aus (dort: Tab nur Bild)"),
+    t("dk_zoom_plus", E, C, Key::Plus, "Filmlabor: nächste Körnungs-Lupenstufe"),
+    t("dk_zoom_equals", E, C, Key::Equals, "Filmlabor: nächste Körnungs-Lupenstufe (US-Tastatur)"),
+    t("dk_zoom_minus", E, C, Key::Minus, "Filmlabor: vorherige Körnungs-Lupenstufe"),
+    t("dk_contact", E, N, Key::K, "Papiervergleich des Filmlabors ein/aus (Esc schließt zuerst)"),
     t("f6", E, N, Key::F6, "Filmstreifen ein/aus"),
     // the switch in the filmstrip header (strip_marks.rs); also in the library and the print room
     t("strip_info", U, CA, Key::I, "Infos im Filmstreifen ein/aus (Markierung, Sterne, Schnellsammlung auf den Miniaturen)"),
@@ -540,7 +540,7 @@ pub fn window(ctx: &egui::Context, open: &mut bool) {
     }
     let height = ctx.content_rect().height() * 0.7;
     let a = crate::dialog::show(ctx, "tasten", &crate::trf!("{a} Tastenkürzel", a = ALL.len()), 520.0, |ui| {
-        crate::dialog::text(ui, crate::tr("Einzelne Buchstaben wirken, solange kein Eingabefeld den Fokus hat. Die Liste entsteht aus derselben Tabelle wie das Menü."));
+        crate::dialog::text(ui, crate::tr("Einzelne Buchstaben wirken nur ohne aktives Eingabefeld."));
         egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
             for kx in [Context::Everywhere, Context::Raster, Context::Compare, Context::SingleImage, Context::Sensor, Context::PrintRoom, Context::Slideshow] {
                 ui.add_space(8.0);

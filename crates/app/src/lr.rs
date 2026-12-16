@@ -12,6 +12,10 @@ static SANS_FONT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 
 /// High contrast (Settings → Interface): brighter texts, clearer borders. Default off.
 pub fn high_contrast() -> bool {
+    #[cfg(test)]
+    if let Some((_, hc)) = TEST_THEME.with(|t| t.get()) {
+        return hc;
+    }
     HIGH_CONTRAST.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -44,12 +48,34 @@ thread_local! {
     static IMAGE_ZONE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests only: (theme, high contrast) of this thread instead of the global choice. Tests that walk through the
+    /// themes use it, because every other test that builds an `App` stores the loaded theme globally at the same time
+    /// (the palette test was red now and then in parallel runs).
+    static TEST_THEME: std::cell::Cell<Option<(u8, bool)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tests only: palette of this thread in theme `t` (0 dark, 1 medium, 2 light) and high contrast `hc`; `None` = global.
+#[cfg(test)]
+pub(crate) fn set_test_theme(v: Option<(u8, bool)>) {
+    TEST_THEME.with(|t| t.set(v));
+}
+
+fn theme_index() -> u8 {
+    #[cfg(test)]
+    if let Some((t, _)) = TEST_THEME.with(|t| t.get()) {
+        return t;
+    }
+    THEME.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Effective theme of the interface (the dark theme inside [`image_zone`]).
 pub fn theme() -> Theme {
     if IMAGE_ZONE.with(|z| z.get()) > 0 {
         return Theme::Dark;
     }
-    match THEME.load(std::sync::atomic::Ordering::Relaxed) {
+    match theme_index() {
         1 => Theme::Medium,
         2 => Theme::Light,
         _ => Theme::Dark,
@@ -58,7 +84,7 @@ pub fn theme() -> Theme {
 
 /// Theme chosen for the interface, ignoring the image zone.
 pub fn ui_theme() -> Theme {
-    match THEME.load(std::sync::atomic::Ordering::Relaxed) {
+    match theme_index() {
         1 => Theme::Medium,
         2 => Theme::Light,
         _ => Theme::Dark,
@@ -215,8 +241,6 @@ pub const RADIUS_INNER: f32 = 3.0;
 pub const RADIUS_TILE: f32 = 6.0;
 /// Gap between two surfaces and between a surface and the window edge.
 pub const GAP: f32 = 6.0;
-/// Height of the top bar (no surface of its own, lies on [`IMAGE_BG`]).
-pub const HEADER_H: f32 = 40.0;
 /// Height of the toolbar below the photo and of the bottom bar of the library.
 pub const TOOLBAR_H: f32 = 36.0;
 /// Heights of the two rows of the library's filter block.
@@ -224,9 +248,8 @@ pub const FILTER_ROW1_H: f32 = 40.0;
 pub const FILTER_ROW2_H: f32 = 36.0;
 /// Button of the tool rail (1.8: 7 pt of air to the hairline on its left and to the outer edge, [`RAIL_W`]).
 pub const RAIL_BUTTON: egui::Vec2 = egui::vec2(34.0, 34.0);
-/// Icon button in the bars; the import/export buttons of the top bar are a little larger.
+/// Icon button in the bars.
 pub const ICON_BUTTON: f32 = 28.0;
-pub const HEADER_ICON_BUTTON: f32 = 32.0;
 /// Height of a slider row and of a section header.
 pub const SLIDER_ROW_H: f32 = 36.0;
 pub const SECTION_HEAD_H: f32 = 32.0;
@@ -246,8 +269,6 @@ pub const LEFT_W: f32 = 264.0;
 pub const RAIL_W: f32 = 48.0;
 /// Glyph size of the panel chevrons (collapse/expand the left and right panel and the filmstrip): one size for all.
 pub const CHEVRON_GLYPH: f32 = 14.0;
-pub const EDIT_W: f32 = 320.0;
-pub const INFO_W: f32 = 300.0;
 /// Opacity of a floating surface in the design table: the panel colour at 68 % (see [`panel_float_alpha`]).
 pub const PANEL_FLOAT_ALPHA: f32 = 0.68;
 /// Backdrop blur of floating surfaces in the design (px). egui cannot blur what lies below a shape, so the app
@@ -311,9 +332,36 @@ pub fn paint_window_ground(ctx: &egui::Context) {
     ctx.layer_painter(egui::LayerId::background()).rect_filled(ctx.content_rect(), 0.0, IMAGE_BG());
 }
 
+// Building blocks of the import and export windows (concept import/export, step 1).
+mod path_preview;
+mod token_mark;
+pub use path_preview::{path_preview, PathPart};
+mod fold_card;
+mod head_menu;
+mod more_toggle;
+mod tab_row;
+pub use tab_row::tab_row;
+pub use fold_card::{fold_card, fold_cards, set_fold_open};
+pub use head_menu::{head_menu_button, head_menu_button_ex, HEAD_MENU_H};
+pub use more_toggle::{more_toggle, set_more};
+pub use token_mark::{token, token_colors, token_font, token_size, TokenGroup};
+// Building blocks of the card windows (design "Gestaltung Export- und Import-Fenster").
+mod card_palette;
+mod card_rows;
+mod history_row;
+mod line_icons;
+mod notice_bar;
+mod path_field;
+pub use card_palette::{CARD_FILL, CARD_FRAME, NOTICE_FILL, NOTICE_FRAME, SIDE_FILL, TILE_FILL, TILE_ON_FILL, TILE_ON_FRAME};
+pub use card_rows::{card_row, side_value};
+pub use history_row::{history_open, history_row, short_when, source_row, state_line, HistoryRow, Mark, StatePart};
+pub use line_icons::{line_icon, LineIcon};
+pub use notice_bar::{notice_line, NoticeKind, NOTICE_H};
+pub use path_field::{crumbs, folder_field, Crumbs, FolderField, FOLDER_FIELD_H};
+
 /// Color of a design token: `0xRRGGBB` for Dark and Medium (design table), Light given or derived from the dark value
 /// ([`ui_rgb`], the ladder of the light theme).
-fn token(dark: u32, medium: u32, light: Option<u32>) -> Color32 {
+fn design_token(dark: u32, medium: u32, light: Option<u32>) -> Color32 {
     let c = |v: u32| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
     match theme() {
         Theme::Dark => c(dark),
@@ -331,7 +379,7 @@ fn token(dark: u32, medium: u32, light: Option<u32>) -> Color32 {
 /// (1.21:1 instead of 1.12:1, contrast_tests).
 #[allow(non_snake_case)]
 pub fn IMAGE_BG() -> Color32 {
-    token(0x070708, 0x3a3b3d, Some(0xacadaf))
+    design_token(0x070708, 0x3a3b3d, Some(0xacadaf))
 }
 /// Surface of every bar and panel and of the section cards (`--panel`). Dark 1.8: #1d1e21 (was #1a1b1e); Light keeps
 /// the value derived from the former dark one (its ground went a step darker instead, #acadaf instead of #b5b6b8).
@@ -339,7 +387,7 @@ pub fn IMAGE_BG() -> Color32 {
 pub fn PANEL() -> Color32 {
     match theme() {
         Theme::Light => ui_rgb(0x1a, 0x1b, 0x1e),
-        _ => token(0x1d1e21, 0x4a4b4e, None),
+        _ => design_token(0x1d1e21, 0x4a4b4e, None),
     }
 }
 /// The empty fill below the last card of a right-hand tray (`crate::sections::card::column_filled`): like a card, quieter –
@@ -351,13 +399,13 @@ pub fn CARD_REST() -> Color32 {
 /// Ground of windows, menus and dialogs (`--window`).
 #[allow(non_snake_case)]
 pub fn WINDOW() -> Color32 {
-    token(0x26272a, 0x55565a, None)
+    design_token(0x26272a, 0x55565a, None)
 }
 /// Fill of a control under the pointer (`--hover-fill`). Light: one step lighter than the ladder value (#a9aaac), so
 /// category labels (4.5:1) and dimmed text (3:1) stay legible on a hovered row.
 #[allow(non_snake_case)]
 pub fn HOVER_FILL() -> Color32 {
-    token(0x303134, 0x5e5f63, Some(0xadaeb0))
+    design_token(0x303134, 0x5e5f63, Some(0xadaeb0))
 }
 /// Soft shadow under a lifted element (a section header being dragged); black, a little stronger on dark grounds.
 #[allow(non_snake_case)]
@@ -367,7 +415,7 @@ pub fn SHADOW() -> Color32 {
 /// Fill of a switched-on icon button (active rail tool, active overlay) (`--icon-btn-on`).
 #[allow(non_snake_case)]
 pub fn ICON_BTN_ON() -> Color32 {
-    token(0x3a3b3f, 0x66686b, None)
+    design_token(0x3a3b3f, 0x66686b, None)
 }
 /// Fill of the chosen part of a segmented control (`--seg-active`). Medium: #6c6e71 of the table gave primary text
 /// on it 4.29:1, one step darker (#686a6d) gives 4.55:1. Light: the fill of a switched-on button.
@@ -375,7 +423,7 @@ pub fn ICON_BTN_ON() -> Color32 {
 pub fn SEG_ACTIVE() -> Color32 {
     match theme() {
         Theme::Light => ICON_BTN_ON(),
-        _ => token(0x55565a, 0x686a6d, None),
+        _ => design_token(0x55565a, 0x686a6d, None),
     }
 }
 /// Hairlines (category and subheading rules, separators) (`--rule`). A quiet separator, not needed to identify a
@@ -383,13 +431,13 @@ pub fn SEG_ACTIVE() -> Color32 {
 #[allow(non_snake_case)]
 #[inline]
 pub fn RULE() -> Color32 {
-    token(0x2c2d30, 0x5e6063, None)
+    design_token(0x2c2d30, 0x5e6063, None)
 }
 /// Grouped controls (variant C): a surface set off from the panel, no frame (`--group-fill`).
 #[allow(non_snake_case)]
 #[inline]
 pub fn GROUP_FILL() -> Color32 {
-    token(0x222326, 0x424346, None)
+    design_token(0x222326, 0x424346, None)
 }
 /// Frame of a secondary button (`--btn2-frame`), the same tone as the frame of fields ([`FIELD_STROKE`]).
 #[allow(non_snake_case)]
@@ -402,18 +450,18 @@ pub fn BTN2_FRAME() -> Color32 {
 pub fn SLIDER_RAIL() -> Color32 {
     match (theme(), high_contrast()) {
         (Theme::Light, _) | (_, true) => SLIDER_TRACK(),
-        _ => token(0x6a6a6a, 0x9a9c9f, None),
+        _ => design_token(0x6a6a6a, 0x9a9c9f, None),
     }
 }
 /// Fill of a slider from its default to its value (`--slider-fill`).
 #[allow(non_snake_case)]
 pub fn SLIDER_FILL() -> Color32 {
-    token(0xb0b0b0, 0xd0d0d0, None)
+    design_token(0xb0b0b0, 0xd0d0d0, None)
 }
 /// Knob of a slider (`--slider-knob`).
 #[allow(non_snake_case)]
 pub fn SLIDER_KNOB() -> Color32 {
-    token(0xe0e0e0, 0xf4f4f4, None)
+    design_token(0xe0e0e0, 0xf4f4f4, None)
 }
 /// Shade over everything but the photo while the lights are dimmed (L, first step) (`--lights-dim`), and when they
 /// are off (`--lights-off`): black in every theme.
@@ -501,12 +549,25 @@ pub fn PANEL_FLOAT() -> Color32 {
 #[allow(non_snake_case)]
 pub fn LABEL(l: u8) -> Color32 {
     match l {
-        1 => token(0xc84a4a, 0xe57878, Some(0xa83232)),
-        2 => token(0xc9a83a, 0xdcbc4c, Some(0x7f6410)),
-        3 => token(0x4c9a58, 0x5cb068, Some(0x2e7438)),
-        4 => token(0x4a78c2, 0x7098dd, Some(0x2e5aa8)),
-        5 => token(0x8c5cba, 0xaf86d8, Some(0x74449e)),
-        _ => token(0x606060, 0x9a9c9f, None),
+        1 => design_token(0xc84a4a, 0xe57878, Some(0xa83232)),
+        2 => design_token(0xc9a83a, 0xdcbc4c, Some(0x7f6410)),
+        3 => design_token(0x4c9a58, 0x5cb068, Some(0x2e7438)),
+        4 => design_token(0x4a78c2, 0x7098dd, Some(0x2e5aa8)),
+        5 => design_token(0x8c5cba, 0xaf86d8, Some(0x74449e)),
+        _ => design_token(0x606060, 0x9a9c9f, None),
+    }
+}
+
+/// Dot of a colour label of another program that graineo has no label for (orange, pink, cyan, brown, gray;
+/// `foreign_ui_mapping.rs`): a graphical object like [`LABEL`], ≥ 3:1 on the panel of every theme (contrast_tests).
+#[allow(non_snake_case)]
+pub fn FOREIGN_DOT(colour: &str) -> Color32 {
+    match colour {
+        "orange" => design_token(0xd0802c, 0xe0964c, Some(0x8a4a0c)),
+        "pink" => design_token(0xc85a9c, 0xdc84b8, Some(0xa23a7a)),
+        "cyan" => design_token(0x3aa0b0, 0x5cc0cc, Some(0x1a6470)),
+        "brown" => design_token(0x9a6a44, 0xc09070, Some(0x74482a)),
+        _ => design_token(0x8a8a8a, 0xb4b4b4, Some(0x5a5a5a)),
     }
 }
 
@@ -515,7 +576,7 @@ pub fn LABEL(l: u8) -> Color32 {
 /// the window ground, so the group stays visible around its cards.
 #[allow(non_snake_case)]
 pub fn SERIES_TONES() -> [Color32; 2] {
-    [token(0x1c2a3c, 0x3e4656, Some(0x97a3b6)), token(0x2a2a40, 0x463f56, Some(0xa49cb8))]
+    [design_token(0x1c2a3c, 0x3e4656, Some(0x97a3b6)), design_token(0x2a2a40, 0x463f56, Some(0xa49cb8))]
 }
 
 /// Fill of the active (clicked) grid tile: a little below [`ICON_BTN_ON`] towards the selection fill
@@ -539,6 +600,37 @@ pub fn TILE_ACTIVE_RING() -> Color32 {
 fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+}
+
+fn relative_luminance(c: Color32) -> f64 {
+    let ch = |v: u8| {
+        let c = v as f64 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+}
+
+/// WCAG contrast ratio of two opaque colors.
+fn contrast_ratio(a: Color32, b: Color32) -> f64 {
+    let (x, y) = (relative_luminance(a), relative_luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// Label line colour `l` on the filmstrip cell ground `ground` (a selected or hovered cell has a lighter or darker
+/// ground than the panel): [`LABEL`] itself when it stands out ≥ 3:1, otherwise mixed with white or black, whichever
+/// needs less, until it does (contrast_tests).
+pub fn label_on(l: u8, ground: Color32) -> Color32 {
+    let ground = if ground.a() == 0 { PANEL() } else { ground };
+    let base = LABEL(l);
+    if contrast_ratio(base, ground) >= 3.0 {
+        return base;
+    }
+    let reach = |end: Color32| (1..=20).map(|i| i as f32 / 20.0).map(|t| (t, mix(base, end, t))).find(|(_, c)| contrast_ratio(*c, ground) >= 3.0);
+    match (reach(Color32::WHITE), reach(Color32::BLACK)) {
+        (Some((a, ca)), Some((b, cb))) => if a <= b { ca } else { cb },
+        (Some((_, c)), None) | (None, Some((_, c))) => c,
+        (None, None) => base,
+    }
 }
 
 /// Plates behind a collapsed stack or series in the grid and the strips (two filled surfaces offset to the top right,
@@ -579,11 +671,11 @@ pub fn stack_plates(p: &egui::Painter, photo: egui::Rect, ground: Color32, d: f3
 /// (`STATE_OFFLINE`); graphical objects, ≥ 3:1 on the card in every theme (contrast_tests).
 #[allow(non_snake_case)]
 pub fn STATE_MISSING() -> Color32 {
-    token(0xdc6e5a, 0xf08a78, Some(0xa83a28))
+    design_token(0xdc6e5a, 0xf08a78, Some(0xa83a28))
 }
 #[allow(non_snake_case)]
 pub fn STATE_OFFLINE() -> Color32 {
-    token(0xc8a05a, 0xe0bc78, Some(0x7f5e18))
+    design_token(0xc8a05a, 0xe0bc78, Some(0x7f5e18))
 }
 
 /// States in interface text (1.7, tokens instead of fixed colours): fine / attention / error, e.g. the verdict of a
@@ -591,33 +683,33 @@ pub fn STATE_OFFLINE() -> Color32 {
 /// the window ground in every theme (contrast_tests).
 #[allow(non_snake_case)]
 pub fn STATE_OK() -> Color32 {
-    token(0x4cc26a, 0x9be8ab, Some(0x0f4a1f))
+    design_token(0x4cc26a, 0x9be8ab, Some(0x0f4a1f))
 }
 #[allow(non_snake_case)]
 pub fn STATE_WARN() -> Color32 {
-    token(0xe0b040, 0xf2d27a, Some(0x553c00))
+    design_token(0xe0b040, 0xf2d27a, Some(0x553c00))
 }
 #[allow(non_snake_case)]
 pub fn STATE_ERROR() -> Color32 {
-    token(0xe8705f, 0xffbcb0, Some(0x7d1f14))
+    design_token(0xe8705f, 0xffbcb0, Some(0x7d1f14))
 }
 /// Calm warning tone of a lasting state that is not an error but worth knowing (the top bar mark "Ohne Grafikkarte"):
 /// a muted amber, clearly more orange than [`GOLD`] (hue 26° against 42°) so it never reads as a main button or a
 /// selection mark. Symbol ≥ 3:1 on the top bar's ground and on a hovered button in every theme (contrast_tests).
 #[allow(non_snake_case)]
 pub fn CAUTION() -> Color32 {
-    token(0xd8874a, 0xf4b984, Some(0x6e3a18))
+    design_token(0xd8874a, 0xf4b984, Some(0x6e3a18))
 }
 /// Curve and points of "smoothing" (noise reduction) in the detail graph (`detail_graph.rs`), a muted blue-grey that
 /// stands apart from the sharpening curve in [`TEXT`].
 #[allow(non_snake_case)]
 pub fn SMOOTH_CURVE() -> Color32 {
-    token(0x7d9fae, 0x9cc0cf, Some(0x3b6879))
+    design_token(0x7d9fae, 0x9cc0cf, Some(0x3b6879))
 }
 /// Ground of a dangerous button in a dialog ("Endgültig löschen"), framed in [`STATE_ERROR`], text [`TEXT_STRONG`].
 #[allow(non_snake_case)]
 pub fn DANGER_FILL() -> Color32 {
-    token(0x5a2220, 0x6e3330, Some(0xf0c8c2))
+    design_token(0x5a2220, 0x6e3330, Some(0xf0c8c2))
 }
 
 /// Text color on an interface surface instead of plain white/black (`--text-strong`).
@@ -647,18 +739,27 @@ pub fn ui_accent(c: Color32) -> Color32 {
 /// Gold of a pressed / hovered main button.
 #[allow(non_snake_case)]
 pub fn GOLD_PRESSED() -> Color32 {
-    if theme() == Theme::Light { Color32::from_rgb(0x6e, 0x50, 0x12) } else { Color32::from_rgb(0xa8, 0x8e, 0x50) }
+    if theme() == Theme::Light { Color32::from_rgb(0xa8, 0x7a, 0x1e) } else { Color32::from_rgb(0xa8, 0x8e, 0x50) }
 }
 #[allow(non_snake_case)]
 pub fn GOLD_HOVER() -> Color32 {
-    if theme() == Theme::Light { Color32::from_rgb(0x7a, 0x58, 0x14) } else { Color32::from_rgb(0xdc, 0xbf, 0x76) }
+    if theme() == Theme::Light { Color32::from_rgb(0xd2, 0xa2, 0x3e) } else { Color32::from_rgb(0xdc, 0xbf, 0x76) }
 }
 
-/// Text on a gold surface (main button): dark on the light gold, white on the darker gold of the light theme.
+/// Gold surface of a main button (and the gold pair badge). Light theme (decision E5, 14.12.2026): a light gold with dark
+/// text like in the dark themes instead of the darker ochre of [`GOLD`], which read as "disabled"; the surface only
+/// needs to stand apart, its meaning is carried by the text (contrast_tests: ON_GOLD / GOLD_FILL ≥ 4.5:1).
+#[allow(non_snake_case)]
+#[inline]
+pub fn GOLD_FILL() -> Color32 {
+    if theme() == Theme::Light { Color32::from_rgb(0xc4, 0x92, 0x2a) } else { GOLD() }
+}
+
+/// Text on a gold surface ([`GOLD_FILL`]): dark in every theme.
 #[allow(non_snake_case)]
 #[inline]
 pub fn ON_GOLD() -> Color32 {
-    if theme() == Theme::Light { Color32::WHITE } else { Color32::from_rgb(0x16, 0x14, 0x10) }
+    Color32::from_rgb(0x16, 0x14, 0x10)
 }
 
 #[allow(non_snake_case)]
@@ -786,7 +887,7 @@ pub fn photo_chip_fill(hot: bool) -> Color32 {
 /// (over a black and a white photo).
 pub fn pair_badge_colors(gold: bool, behind: bool) -> (Color32, Color32) {
     if gold {
-        (GOLD(), ON_GOLD())
+        (GOLD_FILL(), ON_GOLD())
     } else if behind {
         (PANEL_FLOAT(), TEXT_DIM())
     } else {
@@ -844,12 +945,12 @@ pub fn scope_pixel(t: Theme, light: [f32; 3]) -> Color32 {
 #[allow(non_snake_case)]
 #[inline]
 pub fn TEXT() -> Color32 {
-    if high_contrast() { gray(0xf2) } else { token(0xcfcfcf, 0xebebeb, None) }
+    if high_contrast() { gray(0xf2) } else { design_token(0xcfcfcf, 0xebebeb, None) }
 }
 #[allow(non_snake_case)]
 #[inline]
 pub fn TEXT_DIM() -> Color32 {
-    if high_contrast() { gray(0xd6) } else { token(0xa6a6a6, 0xd8d8d8, None) }
+    if high_contrast() { gray(0xd6) } else { design_token(0xa6a6a6, 0xd8d8d8, None) }
 }
 /// Stars (rating in cards, filmstrip, info bar, compare; "Sterne ab" in the filter bar and the filmstrip filter
 /// field): one source for every place that draws them (1.9.0). Empty star outline: ≥ 3:1 on every ground a star lies on
@@ -857,7 +958,7 @@ pub fn TEXT_DIM() -> Color32 {
 #[allow(non_snake_case)]
 #[inline]
 pub fn STAR_OFF() -> Color32 {
-    if high_contrast() { gray(0xc0) } else { token(0x969696, 0xc8c8c8, Some(0x4c4c4c)) }
+    if high_contrast() { gray(0xc0) } else { design_token(0x969696, 0xc8c8c8, Some(0x4c4c4c)) }
 }
 /// A set star (neutral, filled where drawn as a shape) and an active "Sterne ab" cell.
 #[allow(non_snake_case)]
@@ -876,7 +977,7 @@ pub fn STAR_HOVER() -> Color32 {
 #[allow(non_snake_case)]
 #[inline]
 pub fn STAR_GOLD() -> Color32 {
-    if high_contrast() { token(0xf0d070, 0xf8e090, Some(0x5e4600)) } else { token(0xe8c55a, 0xf0d070, Some(0x735600)) }
+    if high_contrast() { design_token(0xf0d070, 0xf8e090, Some(0x5e4600)) } else { design_token(0xe8c55a, 0xf0d070, Some(0x735600)) }
 }
 /// Slider names: brighter than TEXT_DIM() so the panels read less grey in grey.
 #[allow(non_snake_case)]
@@ -933,7 +1034,7 @@ pub fn SUBHEAD_LABEL() -> Color32 {
 #[allow(non_snake_case)]
 #[inline]
 pub fn DIMMED() -> Color32 {
-    if high_contrast() { gray(0xc0) } else { token(0x8c8c8c, 0xb3b3b3, None) }
+    if high_contrast() { gray(0xc0) } else { design_token(0x8c8c8c, 0xb3b3b3, None) }
 }
 /// Grip mark of the panel widths and the filmstrip height when hovered (`panel_width.rs`): clearly below [`TEXT`],
 /// at least 3:1 on the gap (IMAGE_BG) in every theme (contrast_tests).
@@ -1032,7 +1133,7 @@ pub fn BUTTON_FILL() -> Color32 {
 /// Text, placeholder and frame on it are checked in `contrast_tests`.
 #[allow(non_snake_case)]
 pub fn FIELD_FILL() -> Color32 {
-    token(0x111214, 0x3c3d40, None)
+    design_token(0x111214, 0x3c3d40, None)
 }
 /// Frame of an input field (1.7): the field lies on [`WINDOW`] and keeps a visible frame also while empty and
 /// unfocused, ≥ 3:1 against the panel and against a dialog's window ground (the field must read as a field
@@ -1342,7 +1443,7 @@ pub fn apply_theme(ctx: &egui::Context) {
         // Content never touches the bar – a band of [`SCROLL_BAND`] stays free on the right (below for
         // horizontal bars) while the bar is shown: thin bar 1 pt from the edge, 6 pt free before it (2 when it widens
         // under the pointer). Row highlights and right-aligned numbers end before the band.
-        scroll.bar_outer_margin = 1.0;
+        scroll.bar_outer_margin = 3.0; // clear of the width grip beside the panel
         scroll.floating_allocated_width = SCROLL_BAND;
         scroll.dormant_background_opacity = 0.0;
         scroll.active_background_opacity = 0.0;
@@ -1374,9 +1475,16 @@ pub fn apply_theme(ctx: &egui::Context) {
 /// [`SETTINGS_SLIDER_W`] wide (half the room when that is less), right-aligned. Click jumps, drag moves (⌥ finer),
 /// double-click resets to `default`. `unit` follows the value (e.g. " %"). Returns: changed.
 pub fn settings_slider(ui: &mut egui::Ui, id_salt: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, default: f64, step: f64, decimals: usize, unit: &str) -> bool {
+    let w = SETTINGS_SLIDER_W.min((ui.available_width() * 0.5).max(120.0));
+    settings_slider_w(ui, id_salt, value, range, default, step, decimals, unit, w)
+}
+
+/// [`settings_slider`] `width` wide (a card row gives the slider the room left of a note).
+#[allow(clippy::too_many_arguments)]
+pub fn settings_slider_w(ui: &mut egui::Ui, id_salt: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, default: f64, step: f64, decimals: usize, unit: &str, width: f32) -> bool {
     let (lo, hi) = (*range.start(), *range.end());
     let before = *value;
-    let w = SETTINGS_SLIDER_W.min((ui.available_width() * 0.5).max(120.0));
+    let w = width.max(80.0);
     let (outer, _) = ui.allocate_exact_size(egui::vec2(w, CONTROL_H), egui::Sense::hover());
     let value_w = 44.0;
     let track_rect = egui::Rect::from_min_max(egui::pos2(outer.left() + 6.0, outer.top()), egui::pos2(outer.right() - value_w - ITEM_GAP, outer.bottom()));
@@ -2171,16 +2279,23 @@ pub fn segmented_pad<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, opt
 
 /// Like [`segmented_pad`] with a tooltip per segment (`tips[i]`, German text, empty = none).
 pub fn segmented_tips<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], tips: &[&str], pad: f32) -> bool {
-    segmented_fill(ui, value, options, tips, pad, SEG_ACTIVE())
+    segmented_fill(ui, value, options, tips, &[], pad, SEG_ACTIVE())
 }
 
-/// Like [`segmented`], the chosen segment filled in [`BLUE`]: for a choice that decides what happens (import mode,
-/// kind of source), so the setting is visible at a glance.
-pub fn segmented_blue<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) -> bool {
-    segmented_fill(ui, value, options, &[], 10.0, BLUE())
+/// Like [`segmented`] with segments that cannot be chosen: `locked[i]` non-empty = segment i is struck through, not
+/// clickable, and its tooltip gives the reason (German text, e.g. "Von einer Karte wird immer kopiert"). The value is
+/// never switched silently: the caller decides what happens when the chosen segment becomes locked.
+pub fn segmented_locked<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], locked: &[&str]) -> bool {
+    segmented_fill(ui, value, options, &[], locked, 10.0, SEG_ACTIVE())
 }
 
-fn segmented_fill<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], tips: &[&str], pad: f32, active_fill: Color32) -> bool {
+/// [`segmented_locked`] with a tooltip per segment (`tips[i]`, German text, empty = none; a locked segment shows its
+/// reason instead).
+pub fn segmented_locked_tips<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], tips: &[&str], locked: &[&str]) -> bool {
+    segmented_fill(ui, value, options, tips, locked, 10.0, SEG_ACTIVE())
+}
+
+fn segmented_fill<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], tips: &[&str], locked: &[&str], pad: f32, active_fill: Color32) -> bool {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let h = CONTROL_H;
     let text_w: Vec<f32> = options.iter().map(|(_, l)| ui.painter().layout_no_wrap(crate::tr(l).to_string(), font.clone(), TEXT()).size().x).collect();
@@ -2196,21 +2311,24 @@ fn segmented_fill<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, option
     for (i, ((v, label), w)) in options.iter().zip(&widths).enumerate() {
         let seg = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(*w, h));
         x += w;
-        let resp = ui.interact(seg, base.with(i), egui::Sense::click());
+        let lock = locked.get(i).copied().filter(|t| !t.is_empty());
+        let resp = ui.interact(seg, base.with(i), if lock.is_some() { egui::Sense::hover() } else { egui::Sense::click() });
         if resp.clicked() && *value != *v {
             *value = v.clone();
             changed = true;
         }
         let active = *value == *v;
-        let fill = if ui.is_enabled() { active_fill } else { active_fill.gamma_multiply(0.5) };
-        seg_ground(&painter, seg, active, resp.hovered(), fill);
+        let fill = if ui.is_enabled() && lock.is_none() { active_fill } else { active_fill.gamma_multiply(0.5) };
+        seg_ground(&painter, seg, active, resp.hovered() && lock.is_none(), fill);
         let short = text_w[i] > w - 4.0;
-        if let Some(tip) = tips.get(i).filter(|t| !t.is_empty()) {
+        if let Some(why) = lock {
+            hover_tip(ui, &resp, why);
+        } else if let Some(tip) = tips.get(i).filter(|t| !t.is_empty()) {
             hover_tip(ui, &resp, crate::tr(tip));
         } else if short {
             hover_tip(ui, &resp, crate::tr(label));
         }
-        let color = if active { if active_fill == BLUE() { ON_BLUE() } else { TEXT_STRONG() } } else if resp.hovered() { TEXT() } else { TEXT_DIM() };
+        let color = if lock.is_some() { DIMMED() } else if active { if active_fill == BLUE() { ON_BLUE() } else { TEXT_STRONG() } } else if resp.hovered() { TEXT() } else { TEXT_DIM() };
         let galley = if short {
             let mut job = egui::text::LayoutJob::simple_singleline(crate::tr(label).to_string(), font.clone(), color);
             job.wrap = egui::text::TextWrapping { max_width: (w - 4.0).max(6.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
@@ -2218,7 +2336,13 @@ fn segmented_fill<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, option
         } else {
             painter.layout_no_wrap(crate::tr(label).to_string(), font.clone(), color)
         };
-        painter.with_clip_rect(seg.shrink(1.0)).galley(seg.center() - galley.size() / 2.0, galley, color);
+        let gsize = galley.size();
+        painter.with_clip_rect(seg.shrink(1.0)).galley(seg.center() - gsize / 2.0, galley, color);
+        if lock.is_some() {
+            // struck through: colour never carries the meaning alone
+            let y = seg.center().y;
+            painter.hline((seg.center().x - gsize.x / 2.0 - 1.0)..=(seg.center().x + gsize.x / 2.0 + 1.0), y, Stroke::new(1.0, color));
+        }
     }
     changed
 }
@@ -2344,7 +2468,7 @@ pub fn main_button_min(ui: &mut egui::Ui, text: &str, active: bool, min_width: f
     } else if resp.hovered() {
         (GOLD_HOVER(), dark)
     } else {
-        (GOLD(), dark)
+        (GOLD_FILL(), dark)
     };
     let painter = ui.painter();
     painter.rect_filled(rect, 0.0, fill);
@@ -2366,6 +2490,35 @@ pub fn secondary_button(ui: &mut egui::Ui, icon: Option<Icon>, text: &str) -> eg
 /// [`secondary_button`] at least `min_w` wide (the content centred).
 pub fn secondary_button_min(ui: &mut egui::Ui, icon: Option<Icon>, text: &str, min_w: f32) -> egui::Response {
     secondary_button_sized(ui, icon, text, min_w, 24.0)
+}
+
+/// Secondary buttons as one calm row: side by side at the same width when every caption fits its half, else one below the
+/// other, each at the full width. Returns the responses in the order of `texts`; the caller adds the tooltips.
+pub fn secondary_button_row(ui: &mut egui::Ui, texts: &[&str]) -> Vec<egui::Response> {
+    let gap = 8.0;
+    let width = ui.available_width();
+    let n = texts.len().max(1) as f32;
+    let half = ((width - gap * (n - 1.0)) / n).floor();
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let widest = texts.iter().map(|t| ui.painter().layout_no_wrap(crate::tr(t).to_string(), font.clone(), TEXT()).size().x).fold(0.0, f32::max);
+    let mut out = Vec::new();
+    if texts.len() <= 1 || widest + 20.0 <= half {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 24.0), egui::Sense::hover());
+        for (i, t) in texts.iter().enumerate() {
+            let x = rect.left() + i as f32 * (half + gap);
+            let w = if texts.len() == 1 { width } else { half };
+            let mut child = ui.new_child(egui::UiBuilder::new().id_salt(("button-row", i)).max_rect(egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(w, 24.0))));
+            out.push(secondary_button_min(&mut child, None, t, w));
+        }
+    } else {
+        for (i, t) in texts.iter().enumerate() {
+            if i > 0 {
+                ui.add_space(6.0);
+            }
+            out.push(secondary_button_min(ui, None, t, width));
+        }
+    }
+    out
 }
 
 /// [`secondary_button`] that never runs out of its row: when its caption does not fit the room left, only the symbol
@@ -2432,6 +2585,12 @@ pub fn tool_rail_button_rect(ui: &mut egui::Ui, icon: Icon, on: bool, available:
     tool_rail_button_marked(ui, icon, on, available, false, tip)
 }
 
+/// The gold stroke at the left edge of the rail point of the area that owns the middle (Photos, Darkroom, Print).
+pub fn rail_area_mark(ui: &egui::Ui, rect: egui::Rect) {
+    let x = rect.left() - 5.0;
+    ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(x, rect.top() + 6.0), egui::pos2(x + 2.0, rect.bottom() - 6.0)), 0.0, GOLD());
+}
+
 /// Mark under a rail symbol whose tool changed the photo (`rail_marks`): [`TEXT`] on the rail, [`ON_BLUE`] on the
 /// active tool's blue surface (both ≥ 3:1, contrast_tests).
 #[allow(non_snake_case)]
@@ -2442,7 +2601,27 @@ pub fn RAIL_MARK() -> Color32 {
 /// [`tool_rail_button_rect`] with the mark `marked` (user 03.12.2026): a small dot under the symbol, the tooltip adds
 /// "verändert".
 pub fn tool_rail_button_marked(ui: &mut egui::Ui, icon: Icon, on: bool, available: bool, marked: bool, tip: &str) -> (bool, egui::Rect) {
-    let (rect, resp) = ui.allocate_exact_size(RAIL_BUTTON, if available { egui::Sense::click() } else { egui::Sense::hover() });
+    let response = tool_rail_button_response(ui, icon, on, available, marked, tip, false);
+    (response.clicked() && available, response.rect)
+}
+
+/// Shared rail button; the response also supports the tool's context menu.
+pub fn tool_rail_button_response(ui: &mut egui::Ui, icon: Icon, on: bool, available: bool, marked: bool, tip: &str, context_menu: bool) -> egui::Response {
+    tool_rail_button_response_alpha(ui, icon, on, available, marked, tip, context_menu, 1.0)
+}
+
+/// Rail button with a gently animated icon (the background and hit target stay fixed).
+pub fn tool_rail_button_response_alpha(ui: &mut egui::Ui, icon: Icon, on: bool, available: bool, marked: bool, tip: &str, context_menu: bool, alpha: f32) -> egui::Response {
+    tool_rail_button_labeled(ui, icon, None, on, available, marked, tip, context_menu, alpha)
+}
+
+/// [`tool_rail_button_response_alpha`] with an optional word after the symbol: the button then takes the width of the
+/// labelled rail (`rail_labels.rs`), the symbol stays where it stands in the narrow rail.
+#[allow(clippy::too_many_arguments)]
+pub fn tool_rail_button_labeled(ui: &mut egui::Ui, icon: Icon, label: Option<&str>, on: bool, available: bool, marked: bool, tip: &str, context_menu: bool, alpha: f32) -> egui::Response {
+    let sense = if context_menu { egui::Sense::click_and_drag() } else if available { egui::Sense::click() } else { egui::Sense::hover() };
+    let size = if label.is_some() { egui::vec2(crate::rail_labels::width() - (RAIL_W - RAIL_BUTTON.x), RAIL_BUTTON.y) } else { RAIL_BUTTON };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
     // 1.8: the active tool as a filled blue surface, its symbol in the text colour on blue (≥ 3:1, contrast_tests)
     let (fill, fg) = if on {
         (BLUE(), ON_BLUE())
@@ -2453,11 +2632,19 @@ pub fn tool_rail_button_marked(ui: &mut egui::Ui, icon: Icon, on: bool, availabl
     };
     let painter = ui.painter();
     painter.rect_filled(rect, RADIUS_INNER, fill);
-    paint_icon(painter, egui::Rect::from_center_size(rect.center(), egui::vec2(20.0, 20.0)), icon, fg);
+    let cell = egui::Rect::from_min_size(rect.min, RAIL_BUTTON);
+    paint_icon(painter, egui::Rect::from_center_size(cell.center(), egui::vec2(20.0, 20.0)), icon, fg.gamma_multiply(alpha.clamp(0.0, 1.0)));
+    if let Some(text) = label {
+        // a title kept in capitals ("VERLAUF") is set like the other words
+        let word = crate::tr(text);
+        let word = if word.chars().any(|c| c.is_lowercase()) { word.to_string() } else { let mut c = word.chars(); c.next().map(|f| f.to_string() + &c.as_str().to_lowercase()).unwrap_or_default() };
+        let g = painter.layout_no_wrap(word, egui::TextStyle::Button.resolve(ui.style()), fg);
+        painter.galley(egui::pos2(cell.right() + 2.0, rect.center().y - g.size().y / 2.0), g, fg);
+    }
     let marked = marked && available;
     if marked {
         // under the symbol (20 pt in a 34 pt cell), clear of it
-        painter.circle_filled(egui::pos2(rect.center().x, rect.bottom() - 4.0), 1.75, if on { ON_BLUE() } else { RAIL_MARK() });
+        painter.circle_filled(egui::pos2(cell.center().x, cell.bottom() - 4.0), 1.75, if on { ON_BLUE() } else { RAIL_MARK() });
     }
     if resp.has_focus() {
         painter.rect_stroke(rect, RADIUS_INNER, Stroke::new(1.5, ACCENT()), egui::StrokeKind::Inside);
@@ -2467,7 +2654,7 @@ pub fn tool_rail_button_marked(ui: &mut egui::Ui, icon: Icon, on: bool, availabl
     } else {
         hover_tip(ui, &resp, tip);
     }
-    (resp.clicked() && available, rect)
+    resp
 }
 
 /// Category header in the edit panel ("Light & Color", "Details" …): a band across the width,
@@ -2895,6 +3082,13 @@ fn switch_with(ui: &mut egui::Ui, on: &mut bool, label: &str, panel: bool) -> eg
     resp
 }
 
+/// The small caption over a field of a tray ("ZIEL"): spaced capitals, faint, 9.5 pt, 18 pt high (`text` a key).
+pub fn field_caption(ui: &mut egui::Ui, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), egui::Sense::hover());
+    let g = caps_spaced(ui.painter(), text, egui::FontId::monospace(9.5), gray(0x74), 1.2);
+    ui.painter().galley(egui::pos2(rect.left() + 4.0, rect.bottom() - 2.0 - g.size().y), g, gray(0x74));
+}
+
 /// Label left of a control (same width as the slider names).
 pub fn field_label(ui: &mut egui::Ui, text: &str) {
     field_label_w(ui, text, 96.0);
@@ -2959,7 +3153,7 @@ pub fn labeled_segmented<T: PartialEq + Clone>(ui: &mut egui::Ui, label: &str, v
             if row.fill {
                 segmented_full_tips(ui, value, options, row.tips).0
             } else {
-                segmented_fill(ui, value, options, row.tips, row.pad, SEG_ACTIVE())
+                segmented_fill(ui, value, options, row.tips, &[], row.pad, SEG_ACTIVE())
             }
         })
         .inner
@@ -2982,6 +3176,25 @@ pub fn link_text(ui: &mut egui::Ui, text: egui::RichText, color: Color32) -> egu
         ui.painter().hline(r.rect.x_range(), r.rect.bottom() - 1.0, egui::Stroke::new(1.0, color));
     }
     r
+}
+
+/// A quiet link at the right end of a row that opens a window ("Ändern ›", "Ansehen ›"; `text` a translation key):
+/// small, in [`BLUE_TEXT`], with `tip` (finished, with its shortcut). In a narrow tray (`short`) without the "›".
+/// Returns: clicked.
+pub fn row_link(ui: &mut egui::Ui, text: &str, short: bool, tip: &str) -> bool {
+    let r = link_text(ui, egui::RichText::new(row_link_text(text, short)).small(), BLUE_TEXT());
+    hover_tip(ui, &r, tip);
+    r.clicked()
+}
+
+/// The width of [`row_link`] (to reserve its room in a row).
+pub fn row_link_width(ui: &egui::Ui, text: &str, short: bool) -> f32 {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    ui.painter().layout_no_wrap(row_link_text(text, short), font, BLUE_TEXT()).size().x + 2.0
+}
+
+fn row_link_text(text: &str, short: bool) -> String {
+    if short { crate::tr(text).to_string() } else { format!("{} ›", crate::tr(text)) }
 }
 
 /// List entry across the full width: highlighted on hover, pointer cursor, optionally
@@ -3074,7 +3287,8 @@ thread_local!(static RECORDED_SECTIONS: std::cell::RefCell<Vec<String>> = const 
 /// The size choice S/M/L of a display as a block of a menu (histogram block, detail graph): a dim title, the three
 /// sizes with a checked circle for the chosen one, and a dim line on the double click. Returns the size chosen.
 pub fn size_menu(ui: &mut egui::Ui, step: usize, enabled: bool) -> Option<usize> {
-    ui.label(egui::RichText::new(crate::tr("Größe")).size(UI_SIZE - 1.0).color(TEXT_DIM()));
+    let title = ui.label(egui::RichText::new(crate::tr("Größe")).size(UI_SIZE - 1.0).color(TEXT_DIM()));
+    hover_tip(ui, &title, crate::tr("Doppelklick aufs Diagramm: Größe umschalten"));
     let mut chosen = None;
     for (i, name) in ["S", "M", "L"].into_iter().enumerate() {
         let icon = if i == step { Icon::CheckCircle } else { Icon::Circle };
@@ -3082,7 +3296,6 @@ pub fn size_menu(ui: &mut egui::Ui, step: usize, enabled: bool) -> Option<usize>
             chosen = Some(i);
         }
     }
-    ui.label(egui::RichText::new(crate::tr("Doppelklick aufs Diagramm: Größe umschalten")).size(UI_SIZE - 1.5).color(TEXT_DIM()));
     chosen
 }
 
@@ -3897,6 +4110,9 @@ pub enum Icon {
     CornersOut,
     CopySimple,
     SquaresFour,
+    /// rail points of the areas Darkroom (flask) and Print (printer)
+    Flask,
+    Printer,
     ImageSquare,
     /// Workspace and sensor view
     Info,
@@ -3924,6 +4140,8 @@ pub enum Icon {
     Flag,
     X,
     Before,
+    /// Phosphor "clock-counter-clockwise": the fach VERLAUF (history) in the rail
+    ClockCounterClockwise,
     ZoomIn,
     ZoomOut,
     FolderOpen,
@@ -4064,6 +4282,8 @@ impl Icon {
             Icon::ChartLine => '\u{e154}',
             Icon::GridNine => '\u{ec8c}',
             Icon::Stack => '\u{e466}',
+            Icon::Flask => '\u{e79e}',
+            Icon::Printer => '\u{e3dc}',
             Icon::XSquare => '\u{e4fa}',
             Icon::Crop => '\u{e1d4}',
             Icon::SplitH => '\u{e870}',
@@ -4073,6 +4293,7 @@ impl Icon {
             Icon::Flag => '\u{e244}',
             Icon::X => '\u{e4f6}',
             Icon::Before => '\u{e1a0}',
+            Icon::ClockCounterClockwise => '\u{e1a0}',
             Icon::ZoomIn => '\u{e310}',
             Icon::ZoomOut => '\u{e30e}',
             Icon::FolderOpen => '\u{e256}',
@@ -4231,6 +4452,22 @@ pub fn paint_fold_caret(painter: &egui::Painter, left: f32, center_y: f32, size:
 /// A combo box with the Phosphor caret ([`combo_icon`]) instead of egui's triangle (1.7: same symbols everywhere).
 pub fn combo<'a>(id_salt: impl std::hash::Hash + std::fmt::Debug) -> egui::ComboBox<'a> {
     egui::ComboBox::from_id_salt(id_salt).icon(combo_icon)
+}
+
+/// A short side text at the right inside a closed combo box, left of the caret ("JPEG 92" in the template field);
+/// `resp` is the combo's response, `selected` the text it shows. Left out when it would run into that text.
+pub fn combo_note(ui: &egui::Ui, resp: &egui::Response, selected: &str, note: &str) {
+    if note.is_empty() {
+        return;
+    }
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let painter = ui.painter();
+    let note_w = painter.layout_no_wrap(note.to_string(), font.clone(), TEXT_DIM()).size().x;
+    let text_w = painter.layout_no_wrap(selected.to_string(), egui::TextStyle::Button.resolve(ui.style()), TEXT()).size().x;
+    let room = resp.rect.width() - 8.0 - 24.0;
+    if text_w + note_w + 10.0 <= room {
+        painter.text(egui::pos2(resp.rect.right() - 24.0, resp.rect.center().y), egui::Align2::RIGHT_CENTER, note, font, TEXT_DIM());
+    }
 }
 
 /// The caret of a combo box: Phosphor caret down (up while open), dimmed text colour, strong when hovered.
@@ -4802,6 +5039,13 @@ pub fn cell_group_enabled(ui: &mut egui::Ui, salt: &str, cells: &[(Cell, bool, &
 pub const SEG_PAD: f32 = 2.0;
 
 /// Width of a [`seg_cells`] group with cells of `widths`.
+/// Widths of text cells for [`seg_cells`]: each its text plus the same inner space `pad` left and right (rounded up to
+/// whole points), so every label has the same air around it in every language (issue #43: fixed widths fitted the
+/// German words and left "Comparar" floating in a wide cell while "Cuadrícula" was squeezed).
+pub fn text_cell_widths(ui: &egui::Ui, texts: &[&str], size_pt: f32, pad: f32) -> Vec<f32> {
+    texts.iter().map(|t| (ui.painter().layout_no_wrap(t.to_string(), egui::FontId::proportional(size_pt), TEXT()).size().x + 2.0 * pad).ceil()).collect()
+}
+
 pub const fn seg_cells_width(widths: &[f32]) -> f32 {
     let mut w = 2.0 * SEG_PAD;
     let mut i = 0;
@@ -5056,99 +5300,6 @@ impl Tip for egui::Response {
         tip_key(ui, &self, text, shortcut);
         self
     }
-}
-
-/// Entry of a navigation or work bar (see [`bar`]).
-pub struct BarEntry<'a> {
-    pub text: &'a str,
-    pub active: bool,
-    pub enabled: bool,
-    pub hover_tip: &'a str,
-}
-
-/// Segmented bar (modules, views): light fill and underline for the active entry, the
-/// others dimmed. Returns: index of the clicked entry. Placed right-aligned when it sits in
-/// a right-to-left layout.
-pub fn bar(ui: &mut egui::Ui, entries: &[BarEntry]) -> Option<usize> {
-    bar_with(ui, entries, GOLD())
-}
-
-/// Like [`bar`] with a selectable underline color (darkroom: safelight).
-pub fn bar_with(ui: &mut egui::Ui, entries: &[BarEntry], accent: Color32) -> Option<usize> {
-    bar_pad(ui, entries, accent, 12.0)
-}
-
-/// Like [`bar_with`] with a selectable inner padding of each entry (narrow bars with many entries).
-pub fn bar_pad(ui: &mut egui::Ui, entries: &[BarEntry], accent: Color32, pad: f32) -> Option<usize> {
-    let PAD: f32 = pad;
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let galleys: Vec<_> = entries.iter().map(|e| ui.painter().layout_no_wrap(crate::tr(e.text).to_string(), font.clone(), TEXT_STRONG())).collect();
-    let total: f32 = galleys.iter().map(|g| g.size().x + 2.0 * PAD).sum::<f32>() + 2.0 * (entries.len().saturating_sub(1)) as f32;
-    let mut clicked = None;
-    ui.allocate_ui_with_layout(egui::vec2(total, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        for (i, (e, g)) in entries.iter().zip(&galleys).enumerate() {
-            let sense = if e.enabled { egui::Sense::click() } else { egui::Sense::hover() };
-            let (r, resp) = ui.allocate_exact_size(egui::vec2(g.size().x + 2.0 * PAD, 24.0), sense);
-            let hover = resp.hovered() && e.enabled;
-            let p = ui.painter();
-            if e.active {
-                p.rect_filled(r, 0.0, gray(0x2e));
-                p.rect_filled(egui::Rect::from_min_max(egui::pos2(r.left() + 4.0, r.bottom() - 2.0), egui::pos2(r.right() - 4.0, r.bottom())), 0.0, accent);
-            } else if hover {
-                p.rect_filled(r, 0.0, gray(0x22));
-            }
-            let color = if e.active { TEXT_STRONG() } else if !e.enabled { gray(0x78) } else if hover { TEXT() } else { TEXT_DIM() };
-            let g2 = p.layout_no_wrap(crate::tr(e.text).to_string(), font.clone(), color);
-            p.galley(egui::pos2(r.center().x - g2.size().x / 2.0, r.center().y - g2.size().y / 2.0 - 1.0), g2, color);
-            if !e.hover_tip.is_empty() {
-                hover_tip(ui, &resp, e.hover_tip);
-            }
-            if resp.clicked() {
-                clicked = Some(i);
-            }
-        }
-    });
-    clicked
-}
-
-/// Module tabs of the 1.7 top bar (Library · Develop · Darkroom), centred on `centre_x` in the bar `bar`: capitals
-/// spaced by 1.1 px, the active one in [`TEXT_STRONG`] with a 2 px gold line 8 px above the lower edge, no fill.
-/// Returns the clicked entry and the rectangle the tabs take.
-pub fn module_tabs(ui: &mut egui::Ui, bar: egui::Rect, centre_x: f32, entries: &[BarEntry], accent: Color32) -> (Option<usize>, egui::Rect) {
-    const PAD: f32 = 12.0;
-    let font = egui::FontId::proportional(UI_SIZE);
-    let painter = ui.painter().clone();
-    let widths: Vec<f32> = entries.iter().map(|e| caps_spaced(&painter, e.text, font.clone(), TEXT_STRONG(), 1.1).size().x + 2.0 * PAD).collect();
-    let total: f32 = widths.iter().sum();
-    let mut x = (centre_x - total / 2.0).round();
-    let area = egui::Rect::from_min_size(egui::pos2(x, bar.top()), egui::vec2(total, bar.height()));
-    let mut clicked = None;
-    for (i, (e, w)) in entries.iter().zip(&widths).enumerate() {
-        let r = egui::Rect::from_min_size(egui::pos2(x, bar.top()), egui::vec2(*w, bar.height()));
-        x += w;
-        let sense = if e.enabled { egui::Sense::click() } else { egui::Sense::hover() };
-        let resp = ui.interact(r, ui.scope_id().with(("module-tab", i)), sense);
-        let hover = resp.hovered() && e.enabled;
-        let color = if e.active { TEXT_STRONG() } else if !e.enabled { dimmed(DIMMED()) } else if hover { TEXT() } else { TEXT_DIM() };
-        let g = caps_spaced(&painter, e.text, font.clone(), color, 1.1);
-        // letter spacing also follows the last letter: centre the visible letters
-        painter.galley(egui::pos2(r.center().x - (g.size().x - 1.1) / 2.0, r.center().y - g.size().y / 2.0), g, color);
-        if e.active {
-            let line = egui::Rect::from_min_max(egui::pos2(r.left() + PAD, r.bottom() - 10.0), egui::pos2(r.right() - PAD, r.bottom() - 8.0));
-            painter.rect_filled(line, 0.0, accent);
-        }
-        if resp.has_focus() {
-            painter.rect_stroke(r.shrink(4.0), RADIUS_INNER, Stroke::new(1.5, ACCENT()), egui::StrokeKind::Inside);
-        }
-        if !e.hover_tip.is_empty() {
-            hover_tip(ui, &resp, e.hover_tip);
-        }
-        if resp.clicked() {
-            clicked = Some(i);
-        }
-    }
-    (clicked, area)
 }
 
 /// Borderless icon button of the 1.7 bars (`size` × `size`, Phosphor glyph of `glyph_size`): [`TEXT_DIM`], on hover
@@ -6426,7 +6577,7 @@ pub fn arrow_button_gold(ui: &mut egui::Ui, text: &str, width: f32, primary: boo
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 24.0), egui::Sense::click());
     let dark = ON_GOLD();
     let (fill, fg) = if gold {
-        (if resp.is_pointer_button_down_on() { GOLD_PRESSED() } else if resp.hovered() { GOLD_HOVER() } else { GOLD() }, dark)
+        (if resp.is_pointer_button_down_on() { GOLD_PRESSED() } else if resp.hovered() { GOLD_HOVER() } else { GOLD_FILL() }, dark)
     } else {
         (if resp.hovered() { gray(0x36) } else { BUTTON_FILL() }, TEXT())
     };
@@ -6464,6 +6615,7 @@ pub(crate) mod theme_tests {
     fn dark_theme_is_identity_and_helpers_terminate() {
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // all palette helpers must return (a recursive helper once hung the app)
+        set_test_theme(Some((0, false)));
         assert_eq!(theme(), Theme::Dark);
         for v in [0u8, 0x17, 0x80, 0xd0, 0xff] {
             assert_eq!(gray(v), Color32::from_gray(v));
@@ -6474,14 +6626,14 @@ pub(crate) mod theme_tests {
         assert_eq!(gray_alpha(0x20, 10), Color32::from_rgba_unmultiplied(0x20, 0x20, 0x20, 10));
         let _ = (PANEL(), TEXT(), GOLD(), BLUE_TEXT(), ui_accent(BLUE()));
         // one test only: the theme is global state
-        THEME.store(2, std::sync::atomic::Ordering::Relaxed);
+        set_test_theme(Some((2, false)));
         assert!(TEXT().r() < 0x40 && PANEL().r() > 0xc0);
         assert_eq!(overlay(40), Color32::from_black_alpha(40));
         assert_eq!(image_zone(|| gray(0x17)), Color32::from_gray(0x17));
         assert!(gray(0x17).r() > 0xc0);
-        THEME.store(1, std::sync::atomic::Ordering::Relaxed);
+        set_test_theme(Some((1, false)));
         assert!(PANEL().r() > 0x30 && TEXT().r() > 0xc0);
-        THEME.store(0, std::sync::atomic::Ordering::Relaxed);
+        set_test_theme(None);
     }
 }
 
@@ -6512,8 +6664,7 @@ mod contrast_tests {
         let mut table = String::from("| Thema | Kontrast | Paar | Verhältnis | Grenze |\n|---|---|---|---|---|\n");
         for (t, tn) in [(0u8, "Dunkel"), (1, "Mittel"), (2, "Hell")] {
             for hc in [false, true] {
-                THEME.store(t, std::sync::atomic::Ordering::Relaxed);
-                HIGH_CONTRAST.store(hc, std::sync::atomic::Ordering::Relaxed);
+                set_test_theme(Some((t, hc)));
                 let grounds = [("PANEL", PANEL()), ("PANEL_DARK", PANEL_DARK()), ("GROUP_FILL", GROUP_FILL()), ("BUTTON_FILL", BUTTON_FILL()), ("WINDOW", WINDOW()), ("IMAGE_BG", IMAGE_BG()), ("HOVER_FILL", HOVER_FILL())];
                 let mut checks: Vec<(String, f64, f64)> = Vec::new();
                 // 1.7: the surfaces stand apart from the window ground (the top bar, the gaps)
@@ -6549,6 +6700,11 @@ mod contrast_tests {
                 for l in 1..=5u8 {
                     checks.push((format!("LABEL_{l} / PANEL"), ratio(LABEL(l), PANEL()), 3.0));
                 }
+                // dots of other programs' colours in the label mapping (foreign_ui_mapping.rs)
+                for c in ["orange", "pink", "cyan", "brown", "gray"] {
+                    checks.push((format!("FOREIGN_DOT {c} / PANEL"), ratio(FOREIGN_DOT(c), PANEL()), 3.0));
+                    checks.push((format!("FOREIGN_DOT {c} / GROUP_FILL"), ratio(FOREIGN_DOT(c), GROUP_FILL()), 3.0));
+                }
                 // grid cards (1.7): state marks, name, number and stars on the card, hovered and selected
                 // (the state marks sit on a small disc in PANEL, so they are checked on it alone; empty stars of a
                 // selected card take TEXT_DIM instead of DIMMED)
@@ -6570,6 +6726,14 @@ mod contrast_tests {
                 checks.push(("STATE_ERROR / DANGER_FILL (frame)".into(), ratio(STATE_ERROR(), DANGER_FILL()), 1.5));
                 for (n, c) in [("STATE_OK", STATE_OK()), ("STATE_WARN", STATE_WARN()), ("STATE_ERROR", STATE_ERROR())] {
                     checks.push((format!("{n} / PANEL+WINDOW (text)"), ratio(c, PANEL()).min(ratio(c, WINDOW())), 4.5));
+                }
+                // the quiet ✓ of a history row (STATE_OK at 85 %, blended over the ground) as a secondary mark
+                for (bg_name, bg) in [("PANEL", PANEL()), ("WINDOW", WINDOW()), ("HOVER_FILL", HOVER_FILL()), ("ICON_BTN_ON", ICON_BTN_ON()), ("CARD_FILL", CARD_FILL())] {
+                    let c = history_row::mark_ok_color();
+                    let a = c.a() as f32 / 255.0;
+                    let mix = |f: u8, b: u8| (f as f32 + (1.0 - a) * b as f32).round().min(255.0) as u8;
+                    let blended = Color32::from_rgb(mix(c.r(), bg.r()), mix(c.g(), bg.g()), mix(c.b(), bg.b()));
+                    checks.push((format!("history ✓ (STATE_OK 85 %) / {bg_name}"), ratio(blended, bg), 3.0));
                 }
                 for (bg_name, bg) in [("PANEL", PANEL()), ("HOVER_FILL", HOVER_FILL()), ("ICON_BTN_ON", ICON_BTN_ON())] {
                     checks.push((format!("TEXT / {bg_name} (card)"), ratio(TEXT(), bg), 4.5));
@@ -6738,7 +6902,18 @@ mod contrast_tests {
                     checks.push(("SWITCH_KNOB_OFF / PANEL".into(), ratio(knob_off, PANEL()).min(ratio(knob_off, PANEL_DARK())), 3.0));
                 }
                 checks.push(("BLUE_TEXT / PANEL".into(), ratio(BLUE_TEXT(), PANEL()), 4.5));
-                checks.push(("ON_GOLD / GOLD".into(), ratio(ON_GOLD(), GOLD()), 4.5));
+                checks.push(("ON_GOLD / GOLD_FILL".into(), ratio(ON_GOLD(), GOLD_FILL()), 4.5));
+                checks.push(("ON_GOLD / GOLD_HOVER".into(), ratio(ON_GOLD(), GOLD_HOVER()), 4.5));
+                checks.push(("ON_GOLD / GOLD_PRESSED".into(), ratio(ON_GOLD(), GOLD_PRESSED()), 4.5));
+                // the main button's surface stands apart from the panel (meaning carried by the text, like RULE)
+                checks.push(("GOLD_FILL / PANEL (main button surface)".into(), ratio(GOLD_FILL(), PANEL()), 1.5));
+                // 14.12.2026 tokens of the placeholder editor (lr/token.rs): text ≥ 4.5:1 on every group's tint, the tint
+                // set off from the field and the panel by its hue (quiet surface, ≥ 1.1 like RULE)
+                for g in TokenGroup::ALL {
+                    let (fill, text) = token_colors(g);
+                    checks.push((format!("token {g:?} text / fill"), ratio(text, fill), 4.5));
+                    checks.push((format!("token {g:?} fill / FIELD_FILL+PANEL"), ratio(fill, FIELD_FILL()).min(ratio(fill, PANEL())), 1.1));
+                }
                 {
                     // RAW+JPEG badges on a photo (library_pair_view.rs): text against the badge, the floating surface
                     // composited over a black and a white photo; the gold surface is opaque
@@ -6753,6 +6928,26 @@ mod contrast_tests {
                         checks.push((format!("{n} / photo"), ratio(text, over(fill, 0.0)).min(ratio(text, over(fill, 255.0))), min));
                     }
                 }
+                // 14.12.2026 card windows (lr/card_palette.rs): texts on card, tiles, wells, template list and notice;
+                // the frame of the chosen tile and of a notice card set off from the card (non-text, ≥ 3:1)
+                for (gn, g) in [("CARD_FILL", CARD_FILL()), ("TILE_FILL", TILE_FILL()), ("TILE_ON_FILL", TILE_ON_FILL()), ("SIDE_FILL", SIDE_FILL())] {
+                    for (n, c, min) in [("TEXT", TEXT(), 4.5), ("TEXT_STRONG", TEXT_STRONG(), 4.5), ("TEXT_DIM", TEXT_DIM(), 3.0), ("SUBHEAD_LABEL", SUBHEAD_LABEL(), 3.0)] {
+                        checks.push((format!("{n} / {gn} (card windows)"), ratio(c, g), min));
+                    }
+                }
+                // struck-through tiles and the crumb separators (never on the chosen tile)
+                for (gn, g) in [("CARD_FILL", CARD_FILL()), ("TILE_FILL", TILE_FILL()), ("SIDE_FILL", SIDE_FILL())] {
+                    checks.push((format!("DIMMED / {gn} (card windows)"), ratio(DIMMED(), g), 3.0));
+                }
+                checks.push(("TILE_ON_FRAME / CARD_FILL (chosen tile)".into(), ratio(TILE_ON_FRAME(), CARD_FILL()), 3.0));
+                checks.push(("NOTICE_FRAME / CARD_FILL (notice card)".into(), ratio(NOTICE_FRAME(), CARD_FILL()), 3.0));
+                checks.push(("STATE_WARN / CARD_FILL (notice card summary)".into(), ratio(STATE_WARN(), CARD_FILL()), 4.5));
+                for (n, c) in [("TEXT_STRONG", TEXT_STRONG()), ("STATE_WARN", STATE_WARN())] {
+                    checks.push((format!("{n} / NOTICE_FILL (notice bar)"), ratio(c, NOTICE_FILL()), 4.5));
+                }
+                // error bar: text in TEXT, symbol and frame in STATE_ERROR
+                checks.push(("TEXT / DANGER_FILL (error bar)".into(), ratio(TEXT(), DANGER_FILL()), 4.5));
+                checks.push(("STATE_ERROR / DANGER_FILL (error bar symbol)".into(), ratio(STATE_ERROR(), DANGER_FILL()), 3.0));
                 checks.push(("ON_BLUE / BLUE".into(), ratio(ON_BLUE(), BLUE()), 4.5));
                 // 1.8: active tool of the rail (symbol on the blue surface, the surface on the panel)
                 checks.push(("rail symbol ON_BLUE / BLUE".into(), ratio(ON_BLUE(), BLUE()), 3.0));
@@ -6784,6 +6979,13 @@ mod contrast_tests {
                     let n = if hot { "PHOTO_CHIP_TEXT / PHOTO_CHIP_HOT+photo" } else { "PHOTO_CHIP_TEXT / PHOTO_CHIP+photo" };
                     checks.push((n.into(), ratio(c, over(0.0)).min(ratio(c, over(255.0))), 4.5));
                     if !hot {
+                        // colour label line under a filmstrip photo (strip_marks::paint_label, `label_on`): on every cell ground
+                        for l in 1..=5u8 {
+                            for (g, gn) in [(PANEL(), "PANEL"), (crate::strip_cell_fill(false, false, true), "STRIP_HOVER"), (crate::strip_cell_fill(false, true, false), "STRIP_PICKED"), (crate::strip_cell_fill(true, false, false), "STRIP_ACTIVE")] {
+                                let g = if g.a() == 0 { PANEL() } else { g };
+                                checks.push((format!("STRIP_LABEL_{l} / {gn}"), ratio(label_on(l, g), g), 3.0));
+                            }
+                        }
                         // info bar of the filmstrip (strip_marks.rs): its symbols on every cell ground
                         for (bright, name) in [(false, "STRIP_BAR"), (true, "STRIP_BAR_BRIGHT")] {
                             let c = crate::strip_marks::bar_color(bright);
@@ -6875,8 +7077,7 @@ mod contrast_tests {
                 }
             }
         }
-        THEME.store(0, std::sync::atomic::Ordering::Relaxed);
-        HIGH_CONTRAST.store(false, std::sync::atomic::Ordering::Relaxed);
+        set_test_theme(None);
         println!("{table}");
         assert!(failures.is_empty(), "contrast below WCAG: {failures:#?}");
     }

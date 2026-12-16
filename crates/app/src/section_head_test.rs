@@ -79,7 +79,7 @@ impl Tray {
         let b = self.frame(vec![ev(false)], m);
         let c = self.frame(vec![], m);
         let any = |f: fn(&Frame) -> bool| f(&a) || f(&b) || f(&c);
-        Frame { first: SectionResponse { reset: any(|f| f.first.reset), action: any(|f| f.first.action), menu_entry: None } }
+        Frame { first: SectionResponse { reset: any(|f| f.first.reset), action: any(|f| f.first.action), link: false, plus: None, menu_entry: None } }
     }
 
     fn open(&self, i: usize) -> Option<bool> {

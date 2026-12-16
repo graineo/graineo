@@ -34,6 +34,9 @@ pub const STALE: i64 = -2;
 /// `info` key of the one-time pass over photos with empty fields ([`mark_empty_once`]).
 pub const EMPTY_ONCE_KEY: &str = "metadata_refill_empty_1";
 
+/// `info` key of the one-time pass over RAWs without a lens name ([`mark_lensless_once`]).
+pub const LENS_ONCE_KEY: &str = "metadata_refill_lens_2";
+
 /// Files read per block (one short write transaction each).
 const BLOCK: usize = 32;
 /// Reading threads (quiet: few; on a network drive the wait per file is the limit anyway).
@@ -284,9 +287,10 @@ fn reread(db: &Db, list: &[Item], sidecar: bool, keep_undo: bool, cancel: &Atomi
             if let Some(w) = w {
                 let image: Option<(i64, i64, i64)> = tx.query_row("SELECT id, stars, label FROM image WHERE file = ?1 AND copy IS NULL", [it.id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional().map_err(f)?;
                 if let Some((image, stars, label)) = image {
-                    if w.has_rating && (i64::from(w.stars), i64::from(w.label)) != (stars, label) {
+                    let new_label = w.label_over(label.clamp(0, 5) as u8);
+                    if w.has_rating && (i64::from(w.stars), i64::from(new_label)) != (stars, label) {
                         out.undo.ratings.push((image, stars, label));
-                        tx.execute("UPDATE image SET stars = ?2, label = ?3, changed = ?4, rating_time = ?4 WHERE id = ?1", params![image, w.stars, w.label, crate::now()]).map_err(f)?;
+                        tx.execute("UPDATE image SET stars = ?2, label = ?3, changed = ?4, rating_time = ?4 WHERE id = ?1", params![image, w.stars, new_label, crate::now()]).map_err(f)?;
                         changed = true;
                     }
                     if w.has_keywords {
@@ -398,6 +402,32 @@ pub fn mark_empty_once(db: &Db) -> R<usize> {
         .map_err(f)?;
     db.set_info(EMPTY_ONCE_KEY, &crate::now().to_string()).map_err(f)?;
     Ok(n)
+}
+
+/// Once per library: mark RAWs and X3F without a lens name to be read again ([`refresh_stale`]), because the reader
+/// names more lenses than before (the lens ID of the makernote for every RAW, the lens of the Sigma SD cameras). What
+/// the file still does not name stays empty and is not asked again. Quiet like the other passes: it runs in the
+/// background chain of `upkeep` (paced, pausable). Returns the number marked (0 when it ran before).
+pub fn mark_lensless_once(db: &Db) -> R<usize> {
+    if db.info(LENS_ONCE_KEY).is_some() {
+        return Ok(0);
+    }
+    let ids: Vec<i64> = {
+        let mut st = db.conn.prepare("SELECT id, format, camera FROM file WHERE exif > 0 AND status = 0 AND lens IS NULL").map_err(f)?;
+        let r = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))).map_err(f)?.collect::<rusqlite::Result<Vec<_>>>().map_err(f)?;
+        // JPEGs of Pentax bodies name their lens by the ID in the makernote, like their RAWs (Pentax DNG are RAWs)
+        r.into_iter().filter(|(_, format, camera)| crate::is_raw(format) || (format == "JPG" && camera.as_deref().is_some_and(|c| c.to_ascii_uppercase().starts_with("PENTAX")))).map(|(id, _, _)| id).collect()
+    };
+    let tx = db.conn.unchecked_transaction().map_err(f)?;
+    {
+        let mut up = tx.prepare(&format!("UPDATE file SET exif = {STALE} WHERE id = ?1 AND exif > 0")).map_err(f)?;
+        for id in &ids {
+            up.execute([id]).map_err(f)?;
+        }
+    }
+    tx.commit().map_err(f)?;
+    db.set_info(LENS_ONCE_KEY, &crate::now().to_string()).map_err(f)?;
+    Ok(ids.len())
 }
 
 #[cfg(test)]
@@ -555,6 +585,64 @@ mod tests {
         assert_eq!(refresh_stale(&l.db, 100, &never()).unwrap(), 1);
         assert_eq!(l.get::<String>("SELECT camera FROM file WHERE id=?1", file), "Canon EOS R5");
         assert_eq!(l.get::<i64>("SELECT exif FROM file WHERE id=?1", file), 1);
+    }
+
+    /// RAWs without a lens name are read again once; JPEGs, photos with a lens and a second call are left alone.
+    #[test]
+    fn lensless_raws_once() {
+        let l = lib("lens");
+        let add = |name: &str, format: &str, lens: Option<&str>| -> i64 {
+            l.db.conn.execute("INSERT INTO file(folder, name, format, status, exif, lens) VALUES(?1, ?2, ?3, 0, 1, ?4)", params![l.folder, name, format, lens]).unwrap();
+            l.db.conn.last_insert_rowid()
+        };
+        let (raw, x3f, nef) = (add("a.cr2", "CR2", None), add("b.x3f", "X3F", None), add("c.nef", "NEF", None));
+        let (named, jpeg) = (add("d.cr2", "CR2", Some("EF 50mm")), add("e.jpg", "JPG", None));
+        let pentax_jpeg = add("f.jpg", "JPG", None);
+        l.db.conn.execute("UPDATE file SET camera = 'PENTAX K-1' WHERE id = ?1", [pentax_jpeg]).unwrap();
+        assert_eq!(mark_lensless_once(&l.db).unwrap(), 4);
+        let exif = |id| l.get::<i64>("SELECT exif FROM file WHERE id=?1", id);
+        assert_eq!((exif(raw), exif(x3f), exif(nef)), (STALE, STALE, STALE));
+        assert_eq!((exif(named), exif(jpeg), exif(pentax_jpeg)), (1, 1, STALE));
+        l.db.conn.execute("UPDATE file SET exif = 1", []).unwrap();
+        assert_eq!(mark_lensless_once(&l.db).unwrap(), 0, "only once");
+        assert_eq!(exif(raw), 1);
+    }
+
+    /// The whole way with real files (`GRAINEO_TEST_LENS_DIR`, copies of RAWs; skipped without it): an index that
+    /// had no lens names gets them from one marking and one reading, and a name that was there stays.
+    #[test]
+    fn lensless_raws_get_their_names() {
+        let Some(dir) = std::env::var_os("GRAINEO_TEST_LENS_DIR").map(PathBuf::from) else {
+            eprintln!("GRAINEO_TEST_LENS_DIR not set, skipped");
+            return;
+        };
+        let l = lib("lens-real");
+        // file name, format, expected lens (`None` = the file names none)
+        let cases: [(&str, &str, Option<&str>); 6] = [
+            ("K-5II.PEF", "PEF", Some("Pentax smc PENTAX-FA 35mm F2 AL")),
+            ("SDQ_0812.X3F", "X3F", Some("18-35mm F1.8 DC HSM | Art 013")),
+            ("SDIM0042.X3F", "X3F", Some("SIGMA 105mm F2.8")),
+            ("09-DSC_9514.NEF", "NEF", Some("Nikon AF-S DX VR Zoom-Nikkor 18-200mm f/3.5-5.6G IF-ED [II]")),
+            ("DSCF6613.RAF", "RAF", Some("FUJINON 23mm f/2 (fixed)")),
+            ("D10.CRW", "CRW", None),
+        ];
+        let mut ids = Vec::new();
+        for (name, format, _) in cases {
+            let from = dir.join(name);
+            if !from.exists() {
+                eprintln!("{name} missing, skipped");
+                return;
+            }
+            std::fs::copy(&from, l.dir.join("photos").join(name)).unwrap();
+            l.db.conn.execute("INSERT INTO file(folder, name, format, status, exif) VALUES(?1, ?2, ?3, 0, 1)", params![l.folder, name, format]).unwrap();
+            ids.push(l.db.conn.last_insert_rowid());
+        }
+        assert_eq!(mark_lensless_once(&l.db).unwrap(), cases.len());
+        assert_eq!(refresh_stale(&l.db, 100, &never()).unwrap(), cases.len());
+        crate::exif::add_fixed_lens(&l.db).unwrap();
+        for ((name, _, want), id) in cases.iter().zip(ids) {
+            assert_eq!(l.get::<Option<String>>("SELECT lens FROM file WHERE id=?1", id).as_deref(), *want, "{name}");
+        }
     }
 
     /// Empty fields are read once: marked at the first call only.

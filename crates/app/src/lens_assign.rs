@@ -237,7 +237,7 @@ pub fn ui(ctx: &egui::Context) -> Option<Applied> {
                     }
                 });
                 if d.candidates.is_empty() {
-                    ui.label(egui::RichText::new(crate::tr("Noch kein eigenes Profil für diese Kamera")).small().color(lr::TEXT_DIM()));
+                    ui.label(egui::RichText::new(crate::tr("Keine Profile")).small().color(lr::TEXT_DIM()));
                 }
                 ui.horizontal(|ui| {
                     if crate::lr::secondary_button(ui, None, "Neues Objektiv vermessen …").clicked() {

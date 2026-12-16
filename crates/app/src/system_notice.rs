@@ -1,9 +1,9 @@
 //! System notices for work that ends while graineo is not in front (an import of hours): one line without a path,
 //! e.g. "Import fertig · 59 980 Fotos". Only when graineo is not the front window, and only with the switch in
-//! Einstellungen → Allgemein on (`importNotify`, on by default).
+//! the import template permits it (`importNotify` is the default, on by default).
 //!
 //! - macOS: `UNUserNotificationCenter` – only inside the app bundle (the API needs a bundle identifier); permission is
-//!   asked once, the first time the user lets an import go on in the background (E4, [`ask_once`]). Without a bundle
+//!   asked once, the first time the user lets an import go on in the background (E4, [`ask_if`]). Without a bundle
 //!   or without permission the Dock icon bounces once instead.
 //! - Windows: the taskbar button flashes (a toast needs an installed app identity, the zip has none).
 //! - Linux: `notify-send` if present, else the window asks for attention.
@@ -13,7 +13,7 @@
 
 use eframe::egui;
 
-/// The switch in the settings.
+/// Default for new import templates.
 pub fn enabled() -> bool {
     library::settings::value("importNotify").as_bool().unwrap_or(true)
 }
@@ -27,9 +27,9 @@ fn test_trace() -> bool {
 }
 
 /// Ask for permission to send notices, once (the first time an import goes on in the background).
-pub fn ask_once(ctx: &egui::Context) {
+pub fn ask_if(ctx: &egui::Context, notify: bool) {
     let _ = ctx;
-    if !enabled() || library::settings::value("importNotifyAsked").as_bool() == Some(true) {
+    if !notify || library::settings::value("importNotifyAsked").as_bool() == Some(true) {
         return;
     }
     library::settings::set("importNotifyAsked", serde_json::json!(true));
@@ -45,7 +45,11 @@ pub fn ask_once(ctx: &egui::Context) {
 
 /// Show a notice if graineo is not in front.
 pub fn show(ctx: &egui::Context, text: &str) {
-    if !enabled() {
+    show_if(ctx, text, enabled());
+}
+
+pub fn show_if(ctx: &egui::Context, text: &str, notify: bool) {
+    if !notify {
         return;
     }
     if test_run() {

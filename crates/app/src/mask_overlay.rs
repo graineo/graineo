@@ -1,4 +1,4 @@
-//! When the overlay of the selected mask is visible: the choice "Aus / Automatisch / Immer" and what goes on (painting,
+//! When the overlay of the selected mask is visible: the choice "Aus / Beim Malen / Automatisch / Immer" and what goes on (painting,
 //! handles, shape or effect controls held), as small pure functions. Drawing stays in `masks_ui`.
 
 /// What a press with the primary button is held on, from the press until release.
@@ -32,6 +32,9 @@ pub(crate) fn held_step(prev: Held, down: bool, pressed: Option<Held>, origin: O
 pub(crate) enum Visibility {
     /// never, also not while painting
     Off,
+    /// only while a brush stroke or a new shape is being drawn, gone at once when it ends (forum feedback 1.9.4:
+    /// "Automatisch" also shows while shaping and lingers)
+    Painting,
     /// while the mask is being formed (painting, handles, shape controls, hovering a mask) and briefly after
     #[default]
     Auto,
@@ -40,12 +43,13 @@ pub(crate) enum Visibility {
 }
 
 impl Visibility {
-    pub(crate) const ALL: [Visibility; 3] = [Visibility::Off, Visibility::Auto, Visibility::Always];
+    pub(crate) const ALL: [Visibility; 4] = [Visibility::Off, Visibility::Painting, Visibility::Auto, Visibility::Always];
 
     /// German name (translated when shown).
     pub(crate) fn label(self) -> &'static str {
         match self {
             Visibility::Off => "Aus",
+            Visibility::Painting => "Beim Malen",
             Visibility::Auto => "Automatisch",
             Visibility::Always => "Immer",
         }
@@ -57,6 +61,8 @@ impl Visibility {
 pub(crate) struct Activity {
     /// the brush is ready or painting
     pub painting: bool,
+    /// a brush stroke or a new shape is being drawn right now (primary button down)
+    pub stroking: bool,
     /// the mask is being formed: a handle or shape control held, a handle or the mask's row hovered
     pub shaping: bool,
     /// an effect control is held
@@ -75,6 +81,7 @@ pub(crate) fn overlay_visible(v: Visibility, a: Activity) -> f32 {
         Visibility::Off => 0.0,
         _ if a.effect_held => 0.0,
         Visibility::Always => 1.0,
+        Visibility::Painting => if a.stroking { 1.0 } else { 0.0 },
         Visibility::Auto if a.painting || a.shaping => 1.0,
         Visibility::Auto => a.since_shaping.map_or(0.0, |t| (1.0 - (t - LINGER).max(0.0) / FADE).clamp(0.0, 1.0) as f32),
     }
@@ -90,7 +97,27 @@ mod tests {
     use super::*;
 
     fn act(painting: bool, shaping: bool, effect_held: bool, since: Option<f64>) -> Activity {
-        Activity { painting, shaping, effect_held, since_shaping: since }
+        Activity { painting, shaping, effect_held, since_shaping: since, stroking: false }
+    }
+
+    /// "Beim Malen": only while a stroke or a new shape is drawn; not for a ready brush, not while shaping, no linger.
+    #[test]
+    fn only_while_painting() {
+        use Visibility::*;
+        let stroke = Activity { painting: true, stroking: true, ..Default::default() };
+        assert_eq!(overlay_visible(Painting, stroke), 1.0, "stroke in progress");
+        assert_eq!(overlay_visible(Painting, Activity { stroking: true, ..Default::default() }), 1.0, "new shape drawn");
+        assert_eq!(overlay_visible(Painting, act(true, false, false, None)), 0.0, "brush ready, not painting");
+        assert_eq!(overlay_visible(Painting, act(false, true, false, Some(0.0))), 0.0, "shape slider or handle");
+        assert_eq!(overlay_visible(Painting, act(false, false, false, Some(0.3))), 0.0, "no linger after shaping");
+        assert_eq!(overlay_visible(Painting, Activity { stroking: true, effect_held: true, ..Default::default() }), 0.0);
+        assert!(!fading(Painting, act(false, false, false, Some(0.5))));
+        // the other choices keep their behaviour while stroking
+        assert_eq!(overlay_visible(Off, stroke), 0.0);
+        assert_eq!(overlay_visible(Auto, stroke), 1.0);
+        assert_eq!(overlay_visible(Always, stroke), 1.0);
+        assert_eq!(Visibility::ALL, [Off, Painting, Auto, Always], "order of the segments");
+        assert_eq!(Visibility::default(), Auto, "the default stays");
     }
 
     /// Off: never. Always: except while an effect control is held. Auto: while painting or shaping, then 1 s more and

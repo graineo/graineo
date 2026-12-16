@@ -149,9 +149,22 @@ impl<'a> TrayHost<'a> {
         if let Some(b) = bar {
             area = area.scroll_bar_visibility(if b.shown { egui::scroll_area::ScrollBarVisibility::AlwaysVisible } else { egui::scroll_area::ScrollBarVisibility::AlwaysHidden });
         }
+        // the right panel: its bar at its left edge, towards the photo ([`zones::edge_bar`], egui's stands at the right),
+        // its band kept free on the left instead (a list: only while the bar is shown, as egui does on the right)
+        let left_bar = matches!(home, Some((Side::Right, _))).then(|| bar.is_some_and(|b| b.shown));
+        if let Some(shown) = left_bar {
+            area = area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+            if shown || !list {
+                area = area.content_margin(egui::Margin { left: lr::SCROLL_BAND as i8, ..Default::default() });
+            }
+        }
         // a header held in place in solo mode: the offset that puts it back (asked for last frame)
         let held_id = id.with("held-offset");
         if let Some(y) = ui.ctx().data_mut(|d| d.remove_temp::<f32>(held_id)) {
+            area = area.vertical_scroll_offset(y);
+        }
+        let dragged_id = id.with("left-bar-offset");
+        if let Some(y) = ui.ctx().data_mut(|d| d.remove_temp::<f32>(dragged_id)) {
             area = area.vertical_scroll_offset(y);
         }
         crate::section_solo::begin_held_area();
@@ -178,6 +191,15 @@ impl<'a> TrayHost<'a> {
             None => content(ui).0,
         });
         debug_assert_eq!(out.id, id, "the tray's scroll area id");
+        if left_bar == Some(true) {
+            // dragged: the new offset is set next frame (as the solo header's below)
+            let off = out.state.offset().y;
+            let y = zones::edge_bar(ui, id.with("left-bar"), Side::Right, out.inner_rect, ui.layer_id(), out.inner_rect.height(), out.content_size.y, off);
+            if (y - off).abs() > 0.01 {
+                ui.ctx().data_mut(|d| d.insert_temp(dragged_id, y));
+                ui.ctx().request_repaint();
+            }
+        }
         if let Some(y) = content_top.get().and_then(|top| crate::section_solo::take_held_offset(out.inner_rect.top() - top, (out.content_size.y - out.inner_rect.height()).max(0.0))) {
             ui.ctx().data_mut(|d| d.insert_temp(held_id, y));
             ui.ctx().request_repaint();
@@ -336,7 +358,8 @@ impl ZoneHost {
         // as wide as inside a scroll area: the band of the zone's own scroll bar stays free; the section is a card
         // across that width, its content inside the card's padding
         let pad = super::card::PAD;
-        let rect = egui::Rect::from_min_max(egui::pos2(f.inner.left() + pad, top), egui::pos2(f.inner.right() - lr::SCROLL_BAND - pad, top.max(f.inner.bottom()) + 4000.0));
+        let room = zones::content_room(side, f.inner);
+        let rect = egui::Rect::from_min_max(egui::pos2(room.left() + pad, top), egui::pos2(room.right() - pad, top.max(f.inner.bottom()) + 4000.0));
         let builder = egui::UiBuilder::new().layer_id(f.layer).max_rect(rect).style(ui.style().clone()).layout(egui::Layout::top_down(egui::Align::Min));
         let mut zui = egui::Ui::new(ui.ctx().clone(), egui::Id::new(("zone-section", item.as_str())), builder);
         zui.set_clip_rect(f.inner.intersect(ui.ctx().content_rect()));
@@ -364,9 +387,10 @@ impl ZoneHost {
 
     /// The slot of a section of a zone that is not drawn this frame (the photo has no such section, e.g. "S/W-Mischung"
     /// of a colour photo): at `top` of zone frame `f`, its header dimmed on a placeholder card. Returns its rectangle.
-    pub fn placeholder(ctx: &egui::Context, f: zones::Frame, top: f32, title: &str) -> egui::Rect {
+    pub fn placeholder(ctx: &egui::Context, side: Side, f: zones::Frame, top: f32, title: &str) -> egui::Rect {
         let pad = super::card::PAD;
-        let r = egui::Rect::from_min_size(egui::pos2(f.inner.left() + pad, top), egui::vec2(f.inner.width() - lr::SCROLL_BAND - 2.0 * pad, super::card::HEAD_H));
+        let room = zones::content_room(side, f.inner);
+        let r = egui::Rect::from_min_size(egui::pos2(room.left() + pad, top), egui::vec2(room.width() - 2.0 * pad, super::card::HEAD_H));
         let p = egui::Painter::new(ctx.clone(), f.layer, f.inner);
         super::card::paint_placeholder(&p, r);
         super::head::paint_placeholder(&p, r, title);

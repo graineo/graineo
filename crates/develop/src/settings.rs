@@ -46,6 +46,32 @@ impl Binning {
     }
 }
 
+/// Way of developing a photo, chosen by a look: `Standard` is the regular
+/// development; `Foveon2003` is the look "Foveon 2003", which each Foveon camera class reads in its own way:
+/// - Classic (SD9 … DP2x): several steps of the Classic chain change together (white balance from the camera's neutral
+///   point, no edge-guided colour smoothing below ISO 400, another detail filter and middle-layer correction, another
+///   tone curve shoulder and output step). That changes the base, so it is part of the base key and of the stored
+///   settings; a session of another variant is opened again.
+/// - Merrill and Quattro: a slim form that only touches the output stage ([`crate::foveon_2003`]: warmer white point,
+///   more colour separation, green correction); the base and its disk cache stay as they are, the variant is not part
+///   of their key.
+///
+/// Every other kind of photo treats it as `Standard`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RenderVariant {
+    #[default]
+    Standard,
+    #[serde(alias = "classic2003")]
+    Foveon2003,
+}
+
+impl RenderVariant {
+    pub fn is_standard(&self) -> bool {
+        *self == RenderVariant::Standard
+    }
+}
+
 /// Steps of the Quattro detail slider on each side of the middle ([`Settings::quattro_detail`]).
 pub const QUATTRO_DETAIL_RANGE: i8 = 3;
 
@@ -152,6 +178,9 @@ pub struct SppKey {
     pub prepared: bool,
     /// Binning setting (Quattro, see [`crate::quattro::binning_factor`]); always `Auto` for Merrill
     pub binning: Binning,
+    /// Variant of the development ([`RenderVariant`]); only Classic photos keep it in the key (Merrill and Quattro: always `Standard`)
+    #[serde(default)]
+    pub variant: RenderVariant,
     /// Neural denoising after Sigma's noise reduction in percent ([`crate::ai_denoise`]); 0 = off (colour bases only)
     pub ai: u8,
     /// Extended noise reduction ([`crate::foveon_wavelet`]) instead of Sigma's: colour and brightness strength in
@@ -177,7 +206,7 @@ pub struct SppKey {
 
 impl Default for SppKey {
     fn default() -> Self {
-        Self { mode: None, nr: (0, 0), detail: 0, ca: Default::default(), mono: false, mono_mix: [0; 3], prepared: false, binning: Default::default(), ai: 0, wavelet: None, highlight: Default::default(), texture: TEXTURE_NEUTRAL, lens: None, engine: crate::spp::SppEngine::Reference }
+        Self { mode: None, nr: (0, 0), detail: 0, ca: Default::default(), mono: false, mono_mix: [0; 3], prepared: false, binning: Default::default(), variant: RenderVariant::Standard, ai: 0, wavelet: None, highlight: Default::default(), texture: TEXTURE_NEUTRAL, lens: None, engine: crate::spp::SppEngine::Reference }
     }
 }
 
@@ -214,6 +243,7 @@ impl SppKey {
             self.ca = crate::lens::CaKey::default();
         } else {
             self.binning = Binning::Auto;
+            self.variant = RenderVariant::Standard;
             self.detail = 0;
             // the grey base of a Merrill is computed the reference way
             if mono {
@@ -754,6 +784,10 @@ pub struct Settings {
     /// [`crate::quattro::binning_factor`]). Missing in stored settings → automatic.
     #[serde(default, skip_serializing_if = "Binning::is_auto")]
     pub binning: Binning,
+    /// Variant of the development of a Foveon camera, set by the look "Foveon 2003" ([`RenderVariant`]).
+    /// Missing in stored settings → standard.
+    #[serde(default, skip_serializing_if = "RenderVariant::is_standard")]
+    pub variant: RenderVariant,
     /// Sigma white balance preset; `None` = as shot
     pub white_balance: Option<String>,
     /// Eyedropper: additional channel gain (camera space) relative to the preset
@@ -1378,6 +1412,7 @@ impl Default for Settings {
             nr_chroma: 0.5,
             quattro_detail: 0,
             binning: Binning::Auto,
+            variant: RenderVariant::Standard,
             white_balance: None,
             wb_mult: [1.0; 3],
             wb_temp: 0.0,
@@ -1642,6 +1677,10 @@ impl Settings {
     pub fn spp_key_at(&self, path: &std::path::Path, prepared: bool) -> SppKey {
         let mut k = self.spp_key_class(prepared);
         k.lens = self.lens_geo_key_at(path);
+        // only the Classic chain has variants: a variant stored for another camera class never makes another base
+        if prepared && !crate::quattro::is_classic_cached(path) {
+            k.variant = RenderVariant::Standard;
+        }
         k
     }
 
@@ -1666,7 +1705,7 @@ impl Settings {
         // lens section off: no CA correction, no lens profile (see `effective`)
         let ca = if b.lens { crate::lens::CaKey::default() } else { self.ca_key() };
         let lens = if b.lens { None } else { self.lens_geo_key() };
-        SppKey { texture: [pct(det.detail_fine), pct(det.detail_structure)], mode: matrix_mode(self.color_mode.as_deref()).map(str::to_string), nr: if wavelet.is_some() { crate::foveon_wavelet::BASE_NR_KEY } else { (step(det.nr_luma), step(det.nr_chroma)) }, detail: det.quattro_detail.clamp(-QUATTRO_DETAIL_RANGE, QUATTRO_DETAIL_RANGE), ca, mono, mono_mix: if mono { crate::mono::key_mix(if b.bw_mix { d.normalized_mix() } else { self.normalized_mix() }) } else { [0; 3] }, prepared, binning: self.binning, ai, wavelet, highlight: if crate::highlight_rebuild::enabled_for(prepared) && !mono { HighlightSliders::new(hc, hs) } else { HighlightSliders::default() }, lens, engine: self.sigma_engine.unwrap_or_else(crate::spp::preferred_engine) }
+        SppKey { texture: [pct(det.detail_fine), pct(det.detail_structure)], mode: matrix_mode(self.color_mode.as_deref()).map(str::to_string), nr: if wavelet.is_some() { crate::foveon_wavelet::BASE_NR_KEY } else { (step(det.nr_luma), step(det.nr_chroma)) }, detail: det.quattro_detail.clamp(-QUATTRO_DETAIL_RANGE, QUATTRO_DETAIL_RANGE), ca, mono, mono_mix: if mono { crate::mono::key_mix(if b.bw_mix { d.normalized_mix() } else { self.normalized_mix() }) } else { [0; 3] }, prepared, binning: self.binning, variant: self.variant, ai, wavelet, highlight: if crate::highlight_rebuild::enabled_for(prepared) && !mono { HighlightSliders::new(hc, hs) } else { HighlightSliders::default() }, lens, engine: self.sigma_engine.unwrap_or_else(crate::spp::preferred_engine) }
             .for_class(prepared)
     }
 
@@ -2219,4 +2258,71 @@ mod texture_key_tests {
 enum SppEngineDef {
     Reference,
     Fast,
+}
+
+#[cfg(test)]
+mod variant_settings_tests {
+    use super::*;
+
+    #[test]
+    fn variant_missing_means_standard_and_round_trips() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.variant, RenderVariant::Standard);
+        assert!(!serde_json::to_string(&Settings::default()).unwrap().contains("variant"));
+        let s = Settings { variant: RenderVariant::Foveon2003, ..Settings::default() };
+        let text = serde_json::to_string(&s).unwrap();
+        assert!(text.contains("\"variant\":\"foveon2003\""), "{text}");
+        assert_eq!(serde_json::from_str::<Settings>(&text).unwrap().variant, RenderVariant::Foveon2003);
+    }
+
+    /// The look "Foveon 2003" with its intensity is stored and read back (library / XMP), and a value written under the
+    /// earlier name of the variant still reads.
+    #[test]
+    fn variant_with_intensity_round_trips_and_the_earlier_name_reads() {
+        let s = Settings { variant: RenderVariant::Foveon2003, profile_amount: 0.4, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!((back.variant, back.profile_amount), (RenderVariant::Foveon2003, 0.4));
+        let old: Settings = serde_json::from_str(r#"{"variant":"classic2003"}"#).unwrap();
+        assert_eq!(old.variant, RenderVariant::Foveon2003);
+    }
+
+    /// The variant is part of the base key of the prepared classes, so a base of one variant is never taken for the
+    /// other; Merrill ignores it.
+    #[test]
+    fn variant_is_part_of_the_base_key() {
+        let a = Settings::default();
+        let b = Settings { variant: RenderVariant::Foveon2003, ..Settings::default() };
+        assert_ne!(a.spp_key_class(true), b.spp_key_class(true));
+        assert_eq!(a.spp_key_class(true), a.clone().spp_key_class(true));
+        assert_eq!(b.spp_key_class(true).variant, RenderVariant::Foveon2003);
+        assert_eq!(a.spp_key_class(false), b.spp_key_class(false));
+        assert_eq!(b.spp_key_class(false).variant, RenderVariant::Standard);
+        // a base of the standard does not stand in for the variant's own base (but the engine may show it meanwhile)
+        assert_ne!(develop_hash(&a.spp_key_class(true)), develop_hash(&b.spp_key_class(true)));
+    }
+
+    /// The look "Foveon 2003" of Merrill and Quattro only touches the output stage: whatever the variant or the intensity
+    /// (`profile_amount`), the key of their base and its hash stay what they were on a photo without the look (the disk-cache text of
+    /// the key: `diskcache` tests). So the hover preview of the look, a click on it and a change of its intensity never ask
+    /// for another base. (A path that is no Classic file stands for Merrill and Quattro here.)
+    #[test]
+    fn the_slim_look_of_merrill_and_quattro_leaves_the_base_key_alone() {
+        let path = std::path::Path::new("/nowhere/not-classic.X3F");
+        for prepared in [false, true] {
+            let plain = Settings::default().spp_key_at(path, prepared);
+            for look in [
+                Settings { variant: RenderVariant::Foveon2003, ..Settings::default() },
+                Settings { variant: RenderVariant::Foveon2003, profile_amount: 0.3, ..Settings::default() },
+                Settings { variant: RenderVariant::Foveon2003, profile_amount: 0.0, ..Settings::default() },
+            ] {
+                let key = look.spp_key_at(path, prepared);
+                assert_eq!(key, plain, "prepared {prepared}");
+                assert_eq!(develop_hash(&key), develop_hash(&plain));
+            }
+        }
+    }
+
+    fn develop_hash(k: &SppKey) -> u64 {
+        crate::session::spp_key_hash(k)
+    }
 }

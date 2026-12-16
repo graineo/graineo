@@ -49,6 +49,13 @@
     "symbol": "arrow.down.doc"
   },
   {
+    "action": "CaptureOne",
+    "text_id": "menu-capture-one",
+    "de": "Aus Capture One importieren …",
+    "shortcut": null,
+    "symbol": "arrow.down.doc"
+  },
+  {
     "action": "Export",
     "text_id": "menu-export",
     "de": "Exportieren …",
@@ -317,16 +324,23 @@
   {
     "action": "Grid",
     "text_id": "menu-grid",
-    "de": "Raster",
+    "de": "Fotos · Raster",
     "shortcut": "grid",
     "symbol": "square.grid.3x3"
   },
   {
     "action": "Develop",
     "text_id": "menu-develop",
-    "de": "Einzelbild",
+    "de": "Fotos · Einzelbild",
     "shortcut": "single_photo",
     "symbol": "photo"
+  },
+  {
+    "action": "Darkroom",
+    "text_id": "menu-darkroom",
+    "de": "Filmlabor",
+    "shortcut": "darkroom",
+    "symbol": "testtube.2"
   },
   {
     "action": "Sensor",
@@ -572,5 +586,33 @@
     "de": "Zur Auswahl springen",
     "shortcut": "jump_to_selection",
     "symbol": "scope"
+  },
+  {
+    "action": "ResetToolLayout",
+    "text_id": "menu-reset-tool-layout",
+    "de": "Anordnung zurücksetzen",
+    "shortcut": null,
+    "symbol": null
+  },
+  {
+    "action": "ResetAllToolLayouts",
+    "text_id": "menu-reset-all-tool-layouts",
+    "de": "Alle Anordnungen zurücksetzen",
+    "shortcut": null,
+    "symbol": null
+  },
+  {
+    "action": "ToolsAllRight",
+    "text_id": "menu-tools-all-right",
+    "de": "Alles nach rechts",
+    "shortcut": null,
+    "symbol": null
+  },
+  {
+    "action": "MoveToolSide",
+    "text_id": "menu-move-tool-side",
+    "de": "Werkzeug auf die andere Seite",
+    "shortcut": null,
+    "symbol": null
   }
 ]

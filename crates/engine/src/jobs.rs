@@ -19,6 +19,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 /// "Abbrechen" next to the export progress: the export stops before the next photo (the one being written is finished).
 pub static EXPORT_CANCEL: AtomicBool = AtomicBool::new(false);
+/// "Pausieren" of the export queue (owner: the app's `export_queue`): the running export holds before its next photo
+/// until it is resumed or cancelled (the photo being written is finished first).
+pub static EXPORT_PAUSE: AtomicBool = AtomicBool::new(false);
+
+/// Called by an export before each photo: waits while the export is paused; returns at once when it is cancelled.
+pub fn export_hold_while_paused() {
+    while EXPORT_PAUSE.load(Ordering::SeqCst) && !EXPORT_CANCEL.load(Ordering::SeqCst) {
+        sysdirs::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
 /// Previews re-rendered after a multi-selection edit (measurements, load tests).
 pub static THUMBS_RENDERED: AtomicU64 = AtomicU64::new(0);
 use std::sync::{Arc, Mutex};
@@ -178,6 +188,10 @@ pub enum Job {
     /// (embedded or fast preview, upright; `library::preview::load_upright`), for a generator without threads of its
     /// own (browser, [`crate::preview_maker`]). Answer [`JobResult::PreviewLoaded`].
     PreviewLoad { job: crate::preview_maker::Request },
+    /// The header data (camera, lens, shooting data, capture time, size) of these files (path, format) for the
+    /// photos of a viewed folder, read by the engine because the interface of the browser has no threads and no files
+    /// ([`raw::header::read_header`]). Answer [`JobResult::Headers`] (one for the whole job).
+    ReadHeaders { files: Vec<(PathBuf, String)> },
     /// White balance picker (W): measure one spot of the sensor preview of photo `id` at preview stand `stand`
     /// ([`crate::wb_probe::probe`]). Answer [`JobResult::WbProbe`].
     WbProbe { index: usize, id: crate::DocId, stand: u64, request: crate::wb_probe::Request },
@@ -597,6 +611,8 @@ pub enum JobResult {
     },
     /// Response to [`Job::PreviewLoad`]: the preview (width, height, RGB) and what the file told, or why not
     PreviewLoaded { key: u64, level: u32, result: Result<crate::preview_maker::Loaded, String> },
+    /// Response to [`Job::ReadHeaders`]: per file what its header told (`None`: nothing readable)
+    Headers { items: Vec<(PathBuf, Option<raw::header::Capture>)> },
     /// the preview from the exact base, kept by the engine until the interface takes it over (`PreviewChange::Spp`)
     SppReady { index: usize, mode: develop::SppKey, preview: crate::docs::Parked, seconds: f32, prefetch: bool },
     SppCounts { index: usize, mode: develop::SppKey, counts: develop::Linear, seconds: f32 },
@@ -799,7 +815,7 @@ impl JobResult {
             | JobResult::Edges { index, .. } => Some(index),
             // Contact previews check their unique image/render keys themselves.
             // A list change must not discard their completion prematurely.
-            JobResult::Contact { .. } | JobResult::Thumbnail { .. } | JobResult::ExportProgress { .. } | JobResult::ExportTiming { .. } | JobResult::LayersExported { .. } | JobResult::LargePreview { .. } | JobResult::Measured(_) | JobResult::PreviewLoaded { .. } => None,
+            JobResult::Contact { .. } | JobResult::Thumbnail { .. } | JobResult::ExportProgress { .. } | JobResult::ExportTiming { .. } | JobResult::LayersExported { .. } | JobResult::LargePreview { .. } | JobResult::Measured(_) | JobResult::PreviewLoaded { .. } | JobResult::Headers { .. } => None,
             // keyed by path, ticket or position in their own list
             JobResult::RawClip { .. } | JobResult::AltOpened { .. } | JobResult::AutoFile { .. } | JobResult::AutoFilesEnd | JobResult::FilmCatalog { .. } => None,
         }
@@ -854,7 +870,7 @@ impl<T: Send + 'static> Worker<T> {
 /// carry no photo of the core (`DocId`), no session and no state the core kept between jobs – reading a preview of a
 /// file and the film catalogue. Every other job ends with its [`terminal_result`]; the interface opens its photos again.
 pub fn survives_core_restart(job: &Job) -> bool {
-    matches!(job, Job::PreviewLoad { .. } | Job::FilmCatalog)
+    matches!(job, Job::PreviewLoad { .. } | Job::ReadHeaders { .. } | Job::FilmCatalog)
 }
 
 /// Terminal result a job with a waiting state in the app must send when it is aborted, superseded at a gate or
@@ -919,6 +935,8 @@ pub fn terminal_result(job: &Job) -> Option<JobResult> {
         // the photos still marked are sent again with the next multi-edit; nothing is shown as waiting
         Job::Thumbnails { .. } => None,
         Job::PreviewLoad { job } => Some(JobResult::PreviewLoaded { key: job.key, level: job.level, result: Err("abgebrochen".into()) }),
+        // the interface asks again for the files it did not get (its queue keeps them until the answer arrives)
+        Job::ReadHeaders { .. } => None,
         // the picker asks the next spot once this one is answered (`wb_picker::State::asked`)
         Job::WbProbe { index, id, stand, request } => Some(JobResult::WbProbe { index: *index, doc: *id, stand: *stand, request: request.clone(), answer: None }),
         // snapping simply has no edges then
@@ -1066,7 +1084,7 @@ pub fn lane(job: &Job) -> crate::threads::Lane {
         Job::Thumbnails { .. } | Job::FilmThumbs { background: true, .. } | Job::FillAhead { .. } | Job::RawClip { .. } | Job::FilmCatalog => Lane::Back,
         // the comparison's second session and an auto setting for a selection: the user waits for them, but they take
         // seconds (the base, one photo after the other) – as before on a utility thread of their own
-        Job::OpenAlt { .. } | Job::AutoFiles { .. } => Lane::Ahead,
+        Job::OpenAlt { .. } | Job::AutoFiles { .. } | Job::ReadHeaders { .. } => Lane::Ahead,
         // the rest of a weak computer on mains power: nobody waits for it (`weak_rest`)
         Job::RenderFull { edit, .. } | Job::RenderDetailWide { region: None, edit, .. } if edit.is_rest() => Lane::Back,
         _ => Lane::Front,
@@ -1341,6 +1359,11 @@ fn sigma_preview<'a>(previews: &'a Previews, settings: &Settings) -> &'a Arc<Pre
         _ => developed_preview(previews, settings),
     }
 }
+
+/// Long side (pixels) of the preview under the pointer in the browser's core ([`Job::HoverRender`] with `supersede`):
+/// 784 × 522 for the 2352-pixel preview, about a seventh of the film's work at full preview size (measured 15.12.2026:
+/// 1.2 s against 12.3 s in the unoptimised core).
+const BROWSER_HOVER_EDGE: usize = 800;
 
 /// The film tiles of `Job::FilmThumbs` ([`crate::film_tiles::compute`]), each answer as [`JobResult::FilmThumbs`].
 #[allow(clippy::too_many_arguments)]
@@ -2267,12 +2290,20 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
                 send(JobResult::HoverSuperseded { index, settings });
                 return;
             };
+            // the browser's core computes on the processor (a film at 2.8 MP took 12 s and kept the look chosen
+            // meanwhile waiting at the gates): the pointer's preview is a smaller image there
+            let edge = (supersede && pools::platform::memory_is_address_space()).then_some(BROWSER_HOVER_EDGE);
             if let Some(doc) = &previews.foreign {
-                let img = doc.render_preview(&settings);
+                let img = match edge {
+                    Some(edge) => doc.render_stage(&doc.small(&settings, edge), &settings),
+                    None => doc.render_preview(&settings),
+                };
                 send(JobResult::HoverRendered { index, settings, width: img.width, height: img.height, rgb: img.to_rgb8() });
                 return;
             }
-            let img = developed_preview(&previews, &settings).render(&cal, &settings);
+            let preview = developed_preview(&previews, &settings);
+            let small = edge.and_then(|edge| preview.scaled(&cal, edge));
+            let img = small.as_ref().unwrap_or(preview).render(&cal, &settings);
             send(JobResult::HoverRendered { index, settings, width: img.width, height: img.height, rgb: img.to_rgb8() });
         }
         Job::FilmThumbs { index, id, settings, modes, latest, background } => {
@@ -2322,6 +2353,13 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
         }
         Job::PreviewLoad { job } => {
             send(JobResult::PreviewLoaded { key: job.key, level: job.level, result: crate::preview_maker::load(&job) });
+        }
+        Job::ReadHeaders { files } => {
+            let items = files.into_iter().map(|(path, format)| {
+                let c = raw::header::read_header(&path, &format);
+                (path, c)
+            }).collect();
+            send(JobResult::Headers { items });
         }
         Job::WbProbe { index, id, stand, request } => {
             let answer = crate::docs::previews(id).map(|(previews, cal)| crate::wb_probe::probe(&previews, &cal, &request));
@@ -2450,6 +2488,7 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
             let mut errors = 0;
             let mut skipped = 0;
             for (i, (path, image, pair)) in items.into_iter().enumerate() {
+                export_hold_while_paused();
                 if EXPORT_CANCEL.load(Ordering::SeqCst) {
                     send(JobResult::ExportProgress { done: total, total, message: crate::text!("abgebrochen nach {i} von {total}", i = i, total = total), failed: None, written: None });
                     return;
@@ -2471,7 +2510,8 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
                     Ok(p) if target_dir.is_absolute() && names.get(i).is_some_and(|r| r.is_absolute()) => host.check_write_target(&target_dir).map(|_| p),
                     other => other,
                 };
-                if names.collision == crate::export_names::Collision::Skip {
+                // originals never change: "overwrite if changed" keeps an existing copy like "skip"
+                if matches!(names.collision, crate::export_names::Collision::Skip | crate::export_names::Collision::OverwriteIfChanged) {
                     if let Ok(p) = &photo {
                         if sysdirs::vfs::symlink_metadata(target_dir.join(&p.name)).is_ok() {
                             skipped += 1;
@@ -4603,6 +4643,7 @@ mod wire_tests {
             Job::SceneDistribution { .. } => "SceneDistribution",
             Job::Thumbnails { .. } => "Thumbnails",
             Job::PreviewLoad { .. } => "PreviewLoad",
+            Job::ReadHeaders { .. } => "ReadHeaders",
             Job::WbProbe { .. } => "WbProbe",
             Job::Edges { .. } => "Edges",
             Job::FillAhead { .. } => "FillAhead",
@@ -4648,6 +4689,7 @@ mod wire_tests {
             JobResult::DetailWide { .. } => "DetailWide",
             JobResult::CameraJpeg { .. } => "CameraJpeg",
             JobResult::PreviewLoaded { .. } => "PreviewLoaded",
+            JobResult::Headers { .. } => "Headers",
             JobResult::SppReady { .. } => "SppReady",
             JobResult::SppCounts { .. } => "SppCounts",
             JobResult::SppFailed { .. } => "SppFailed",
@@ -4760,6 +4802,7 @@ mod wire_tests {
             Job::SceneDistribution { index: 3, id: id, settings: s.clone(), key: 7 },
             Job::Thumbnails { images: Default::default(), latest: crate::live::Latest::new(4, crate::live::Counter::new(4)), large: true },
             Job::PreviewLoad { job: crate::preview_maker::Request { path: PathBuf::from("/x/a.JPG"), format: "JPG".into(), key: 7, level: 512, orientation: Some(6) } },
+            Job::ReadHeaders { files: vec![(PathBuf::from("/x/a.CR2"), "CR2".into())] },
             Job::WbProbe { index: 3, id: id, stand: 7, request: probe_request() },
             Job::Edges { index: 3, id: id, base: develop::geometry::Frame::full(30, 20, 1) },
             Job::FillAhead { id: id, settings: s.clone() },
@@ -4802,6 +4845,7 @@ mod wire_tests {
             JobResult::DetailWide { index: 3, settings: s.clone(), region: [1, 2, 3, 4], full: true, size: [5, 6], image: wide(), half: Some((1, 1, wide())), seconds: 0.5, sent: Default::default() },
             JobResult::CameraJpeg { index: 3, width: 3, height: 3, rgb: Default::default() },
             JobResult::PreviewLoaded { key: 7, level: 512, result: Ok(crate::preview_maker::Loaded { width: 1, height: 1, rgb: vec![1, 2, 3], photo_width: Some(4), photo_height: None, capture: None, camera: Some("c".into()) }) },
+            JobResult::Headers { items: vec![(PathBuf::from("/x/a.CR2"), Some(raw::header::Capture { camera: Some("c".into()), iso: Some(100), ..Default::default() })), (PathBuf::from("/x/b.CR2"), None)] },
             JobResult::SppReady { index: 3, mode: s.spp_key_class(false), preview: crate::docs::park(id, l.previews.developed.clone()), seconds: 0.5, prefetch: true },
             JobResult::SppCounts { index: 3, mode: s.spp_key_class(false), counts: l.previews.developed.lin.clone(), seconds: 0.5 },
             JobResult::SppFailed { index: 3, error: "k".into(), prefetch: true },
@@ -4915,5 +4959,26 @@ mod preview_hold_tests {
                 assert_eq!(Facts::of(p, &l.cal).state(s, false), former(p, &l.cal, s));
             }
         }
+    }
+
+    /// `Job::ReadHeaders` reads the header of each file (the browser's engine does it for the interface's viewed
+    /// folders): the pixel size of a JPEG, nothing for a file that is not there; one answer for the whole job.
+    #[test]
+    fn read_headers_answers_per_file() {
+        let dir = std::env::temp_dir().join(format!("graineo-read-headers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let jpeg = dir.join("a.jpg");
+        image::RgbImage::from_pixel(8, 6, image::Rgb([9, 9, 9])).save(&jpeg).unwrap();
+        let missing = dir.join("none.jpg");
+        let got = std::sync::Mutex::new(Vec::new());
+        crate::jobs::run(crate::jobs::Job::ReadHeaders { files: vec![(jpeg.clone(), "JPG".into()), (missing.clone(), "JPG".into())] }, &|r| got.lock().unwrap().push(r));
+        let got = got.into_inner().unwrap();
+        let [crate::jobs::JobResult::Headers { items }] = got.as_slice() else { panic!("one answer") };
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].0, jpeg);
+        let c = items[0].1.as_ref().expect("the header of the JPEG");
+        assert_eq!((c.width, c.height), (Some(8), Some(6)));
+        assert_eq!((items[1].0.clone(), items[1].1.is_none()), (missing, true));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

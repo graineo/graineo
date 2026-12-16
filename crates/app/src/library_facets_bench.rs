@@ -373,6 +373,70 @@ fn build_equals_reference_on_edge_cases() {
     assert_same_build(&Facets::build(&[], &keywords, &per_image), &old);
 }
 
+/// The build in steps of the least size (a call without time does one unit) gives exactly the reference's result, also
+/// for the edge cases and no rows at all; it takes more than one call.
+#[test]
+fn stepped_build_equals_reference() {
+    let stepped = |rows: &[Row], keywords: &[Keyword], per_image: &HashMap<i64, Vec<i64>>| {
+        let mut b = FacetsBuilder::new(std::sync::Arc::new(rows.to_vec()), keywords.to_vec(), per_image.clone());
+        let mut calls = 1;
+        loop {
+            if let Some((f, _)) = b.step(std::time::Duration::ZERO) {
+                return (f, calls);
+            }
+            calls += 1;
+        }
+    };
+    let s = synthetic(3000, 3);
+    let (mut old, _) = build_reference(&s.rows, &s.keywords, &s.assignments);
+    let (mut new, calls) = stepped(&s.rows, &s.keywords, &s.assignments);
+    assert!(calls > 12, "3000 rows are many steps: {calls}");
+    assert_same_build(&new, &old);
+    assert_same_filtering(&mut new, &mut old, &s.rows);
+    let kw = |id: i64, name: &str, parent: Option<i64>, person: bool| Keyword { id, name: name.into(), parent, count: 1, person };
+    let keywords = vec![kw(1, "A", Some(3), false), kw(2, "B", Some(1), false), kw(3, "C", Some(2), false), kw(7, "Eva", None, true), kw(9, "Selbst", Some(9), false)];
+    let mut rows = vec![Row::default(); 4];
+    for (i, z) in rows.iter_mut().enumerate() {
+        z.image = i as i64 + 1;
+        z.format = "JPG".into();
+    }
+    rows[1].capture = Some("2020-13-40T99:00:00".into());
+    rows[3].stars = 9;
+    let per_image: HashMap<i64, Vec<i64>> = HashMap::from([(1, vec![2, 1]), (2, vec![7, 7]), (4, vec![9, 42])]);
+    let (old, _) = build_reference(&rows, &keywords, &per_image);
+    assert_same_build(&stepped(&rows, &keywords, &per_image).0, &old);
+    let (old, _) = build_reference(&[], &keywords, &per_image);
+    assert_same_build(&stepped(&[], &keywords, &per_image).0, &old);
+}
+
+/// In frames: 5000 rows with the frame's budget (4 ms) take together well under 100 ms of work, no single step much
+/// longer than its budget (a frame of the browser's interface stays under 16 ms), and the result is the one-go build.
+#[test]
+fn frame_budget_build_of_5000_rows_is_cheap() {
+    let s = synthetic(5000, 11);
+    let slack = if cfg!(debug_assertions) { 10.0 } else { 1.0 };
+    let mut b = FacetsBuilder::new(std::sync::Arc::new(s.rows.clone()), s.keywords.clone(), s.assignments.clone());
+    let (mut total, mut longest, mut frames) = (0.0f64, 0.0f64, 0);
+    let built = loop {
+        let t = Instant::now();
+        let r = b.step(std::time::Duration::from_millis(4));
+        let took = ms(t);
+        total += took;
+        longest = longest.max(took);
+        frames += 1;
+        if let Some((f, _)) = r {
+            break f;
+        }
+    };
+    assert!(total < 100.0 * slack, "5000 rows: {total:.1} ms in {frames} frames");
+    assert!(longest < 12.0 * slack, "the longest frame took {longest:.1} ms");
+    let (old, _) = build_reference(&s.rows, &s.keywords, &s.assignments);
+    assert_same_build(&built, &old);
+    // an empty list is done in one call
+    let mut empty = FacetsBuilder::new(std::sync::Arc::new(Vec::new()), Vec::new(), HashMap::new());
+    assert!(empty.step(std::time::Duration::from_millis(4)).is_some_and(|(f, _)| f.rows_len() == 0));
+}
+
 /// Measurement (not a check): old and new build on 65 000 synthetic photos and optionally on a copy of a real
 /// library, cold and warm, per phase; `apply` on the whole library and on a collection of 47 photos.
 #[test]

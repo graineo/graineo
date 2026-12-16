@@ -2508,3 +2508,50 @@ model = "08 Wide Zoom 3.8-5.9mm F3.7-4"
 make = "Pentax"
 focal_range = [[38, 10], [59, 10]]
 aperture_range = [[37, 10], [4, 1]]
+
+# Added by graineo (see ../../../MODIFICATIONS.md): ID to name facts taken from ExifTool's Pentax lens table
+# (Image::ExifTool::Pentax, pentaxLensTypes, 13.65); the focal and aperture ranges follow from the lens names.
+[[lenses]]
+mount = "k-mount"
+lens_id = 9
+lens_subid = 3
+model = "HD PENTAX-FA 43mm F1.9 Limited"
+make = "Pentax"
+focal_range = [[43, 1], [43, 1]]
+aperture_range = [[19, 10], [19, 10]]
+
+[[lenses]]
+mount = "k-mount"
+lens_id = 9
+lens_subid = 24
+model = "HD PENTAX-FA 77mm F1.8 Limited"
+make = "Pentax"
+focal_range = [[77, 1], [77, 1]]
+aperture_range = [[18, 10], [18, 10]]
+
+[[lenses]]
+mount = "k-mount"
+lens_id = 9
+lens_subid = 39
+model = "HD PENTAX-FA 31mm F1.8 AL Limited"
+make = "Pentax"
+focal_range = [[31, 1], [31, 1]]
+aperture_range = [[18, 10], [18, 10]]
+
+[[lenses]]
+mount = "k-mount"
+lens_id = 9
+lens_subid = 247
+model = "HD PENTAX-DA FISH-EYE 10-17mm F3.5-4.5 ED [IF]"
+make = "Pentax"
+focal_range = [[10, 1], [17, 1]]
+aperture_range = [[35, 10], [45, 10]]
+
+[[lenses]]
+mount = "k-mount"
+lens_id = 4
+lens_subid = 7
+model = "45mm F1.4"
+make = "Irix"
+focal_range = [[45, 1], [45, 1]]
+aperture_range = [[14, 10], [14, 10]]

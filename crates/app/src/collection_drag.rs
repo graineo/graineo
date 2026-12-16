@@ -392,7 +392,7 @@ mod tests {
     /// Set "Reisen" (1, open) with 2 and 3, then 5 and 6 at the top level; no library (the order changes on screen,
     /// writing needs a library and is tested in `library::collection_order`).
     fn view(ctx: &egui::Context) -> LibraryView {
-        assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some(), "UI tests need their own data folder");
+        assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
         lr::apply_theme(ctx);
         let mut b = LibraryView::new(ctx);
         let mut list = vec![coll(1, 1, None, false), coll(2, 0, Some(1), false), coll(3, 0, Some(1), false), coll(5, 0, None, false), coll(6, 0, None, false)];

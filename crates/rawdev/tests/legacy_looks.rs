@@ -28,7 +28,7 @@ fn every_old_look_name_finds_its_bundled_look() {
 fn old_look_name_develops_like_the_current_one() {
     // TIFF files are read by the program's host (the library), as in the app
     rawdev::host::set(std::sync::Arc::new(library::engine_host::LibraryHost));
-    let root = std::env::var_os("GRAINEO_DATA_DIR").expect("isolated tests only");
+    let root = std::env::var_os("GRAINEO_DATA_DIR").map(std::path::PathBuf::from).or_else(sysdirs::test_program_dir).expect("isolated tests only");
     let dir = std::path::PathBuf::from(root).join(format!("legacy-looks-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("colors.tif");
