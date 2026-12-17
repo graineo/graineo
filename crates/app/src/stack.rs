@@ -178,12 +178,16 @@ fn render_one(a: &RerenderTask, cache: &preview::Cache) -> Result<bool, String> 
     let small = downscale(&rgb, small_level);
     // the offline copy (large level) only for photos whose file in the library (the key) lies on another drive, and
     // then in the chosen level from the full development (the render above has only ≈ 2.8 MP)
-    let offline = !library::platform::on_startup_volume(&a.path);
+    let offline = preview::offline_enabled() && !library::platform::on_startup_volume(&a.path);
     let ok = (!offline || preview::write_developed(a.file, large_level, &crate::large_preview::render_doc(&doc, &s, large_level)?)) && preview::write_developed(a.file, small_level, &small);
     if !ok {
         return Err("Vorschau konnte nicht geschrieben werden".into());
     }
-    cache.remove_all(a.key);
+    if !preview::offline_enabled() && cache.is_protected(a.key) {
+        cache.remove(a.key, small_level);
+    } else {
+        cache.remove_all(a.key);
+    }
     // the developed view for the single image (placeholder on open) exists separately; the grid suffices here
     Ok(true)
 }

@@ -91,6 +91,8 @@ impl library::upkeep::Pacer for AppPacer {
         on_mains()
     }
 
+    fn status_changed(&self) { self.ctx.request_repaint(); }
+
     fn changed(&self, e: library::upkeep::Event) {
         use library::upkeep::Event;
         match e {
@@ -121,6 +123,7 @@ pub fn wait_text(w: library::upkeep::Wait) -> &'static str {
     let name = |c: Chore| match c {
         Chore::Raster => crate::tr("Vorschauen"),
         Chore::Header => crate::tr("Aufnahmedaten"),
+        Chore::Lens => crate::tr("Objektivnamen lesen"),
         Chore::Index => crate::tr("Suchindex"),
         Chore::Faces => crate::tr("Gesichter"),
         Chore::Offline => crate::tr("Offline-Kopien"),
@@ -147,6 +150,7 @@ pub fn status_line() -> Option<String> {
             a = crate::library_ui::thousands(p.done),
             b = crate::library_ui::thousands(p.total)
         ),
+        Chore::Lens => crate::trf!("Objektivnamen lesen · {a} von {b}", a = crate::library_ui::thousands(p.done), b = crate::library_ui::thousands(p.total)),
         Chore::Index => crate::tr("Suchindex ergänzen …").to_string(),
         _ => return None,
     };
@@ -167,6 +171,7 @@ pub fn status_task() -> Option<crate::activity::Task> {
     let p = &st.progress;
     let mut row = match st.chore? {
         Chore::Header => Row::new(crate::tr("Aufnahmedaten")).of(p.done, p.total),
+        Chore::Lens => Row::new(crate::tr("Objektivnamen lesen")).of(p.done, p.total),
         _ => Row::new(crate::tr("Suchindex")),
     };
     row = match st.waiting {

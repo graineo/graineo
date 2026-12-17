@@ -33,6 +33,8 @@ pub enum Chore {
     Raster,
     /// shooting data, texts, GPS positions (upkeep thread)
     Header,
+    /// metadata marked for background rereading
+    Lens,
     /// search index (upkeep thread)
     Index,
     Faces,
@@ -42,7 +44,7 @@ pub enum Chore {
     Series,
 }
 
-const ALL: [Chore; 7] = [Chore::Raster, Chore::Header, Chore::Index, Chore::Faces, Chore::Offline, Chore::Vectors, Chore::Series];
+const ALL: [Chore; 8] = [Chore::Raster, Chore::Header, Chore::Lens, Chore::Index, Chore::Faces, Chore::Offline, Chore::Vectors, Chore::Series];
 
 impl Chore {
     fn idx(self) -> usize {
@@ -59,7 +61,7 @@ impl Chore {
     fn earlier(self) -> &'static [Chore] {
         match self {
             Chore::Raster => &[],
-            Chore::Header => &[Chore::Raster],
+            Chore::Header | Chore::Lens => &[Chore::Raster],
             Chore::Index => &[Chore::Raster, Chore::Header],
             Chore::Offline => &[Chore::Header, Chore::Index],
             Chore::Faces | Chore::Vectors | Chore::Series => &[Chore::Raster, Chore::Header, Chore::Index],
@@ -151,16 +153,16 @@ pub fn wait_while_paused(stop: &dyn Fn() -> bool) -> bool {
 
 #[derive(Default)]
 struct Gates {
-    open: [usize; 7],
+    open: [usize; 8],
     /// since when a chore asks without getting a piece
-    waiting: [Option<Instant>; 7],
+    waiting: [Option<Instant>; 8],
     /// last time a fair chore got a turn
-    served: [Option<Instant>; 7],
+    served: [Option<Instant>; 8],
     /// the fair chore whose turn it is, and since when
     turn: Option<(Chore, Instant)>,
 }
 
-static GATES: Mutex<Gates> = Mutex::new(Gates { open: [0; 7], waiting: [None; 7], served: [None; 7], turn: None });
+static GATES: Mutex<Gates> = Mutex::new(Gates { open: [0; 8], waiting: [None; 8], served: [None; 8], turn: None });
 
 fn gates() -> std::sync::MutexGuard<'static, Gates> {
     GATES.lock().unwrap_or_else(|e| e.into_inner())
@@ -280,6 +282,8 @@ pub trait Pacer: Send + Sync {
     fn held(&self) -> bool;
     /// something changed the app shows (capture dates, index built, done)
     fn changed(&self, e: Event);
+    /// Wake the UI when the displayed background progress changes.
+    fn status_changed(&self) {}
     /// on mains power (mass work keeps the app from App Nap only then, E10)
     fn on_mains(&self) -> bool;
 }
@@ -348,6 +352,7 @@ pub fn start(pacer: Box<dyn Pacer>) {
             }
             *s.status.lock().unwrap_or_else(|e| e.into_inner()) = Status::default();
             report_open(Chore::Header, 0);
+            report_open(Chore::Lens, 0);
             report_open(Chore::Index, 0);
             s.pacer.changed(Event::Done);
         }
@@ -389,6 +394,8 @@ fn post_process(s: &Shared, full_index: bool) -> Result<(), String> {
         st.chore = Some(c);
         st.waiting = None;
         st.progress = Progress { done, total, active: started.elapsed().saturating_sub(yielding.paused()) };
+        drop(st);
+        s.pacer.status_changed();
     };
     // between pieces: a library job writes → wait (one writer at a time), the foreground computes → yield
     let between = || {
@@ -412,7 +419,30 @@ fn post_process(s: &Shared, full_index: bool) -> Result<(), String> {
     pace();
     let _ = crate::metadata_reread::mark_empty_once(&db);
     let _ = crate::metadata_reread::mark_lensless_once(&db);
-    let _ = crate::metadata_reread::refresh_stale(&db, 100_000, stop);
+    // a failing query skips the pass (as before), it does not end the chain
+    let total = crate::metadata_reread::count_stale(&db).unwrap_or(0);
+    let (mut done, mut after) = (0usize, 0i64);
+    report_open(Chore::Lens, total);
+    if total > 0 { set(Chore::Lens, 0, total); }
+    while done < total && !stopped() {
+        between();
+        if stopped() { break; }
+        if let Err(w) = may_run(Chore::Lens) {
+            s.status.lock().unwrap_or_else(|e| e.into_inner()).waiting = Some(w);
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        }
+        pace();
+        set(Chore::Lens, done, total);
+        // by id cursor: unreachable files stay marked but are not looked at again in this pass
+        let Ok(piece) = crate::metadata_reread::refresh_stale_after(&db, after, 256, stop) else { break };
+        if piece.looked == 0 { break; }
+        after = piece.last;
+        done += piece.looked;
+        report_open(Chore::Lens, total.saturating_sub(done));
+        set(Chore::Lens, done, total);
+    }
+    report_open(Chore::Lens, 0);
     let known = crate::places::backfill_known(&db, 100_000, stop, &|_| {}).unwrap_or_default();
     let mut named = known.named;
     // without a search index the search finds nothing: build it first (stepwise, `search::build_index`)

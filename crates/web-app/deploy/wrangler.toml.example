@@ -21,7 +21,7 @@ binding = "ASSETS"
 # (precompressed .br/.gz) and the kept older versions; everything else – the site, the app page, its scripts,
 # manifest.json (asked on every visit), SOURCE.txt, licences – is served straight from the static assets with the
 # headers of public/_headers (requests to static assets are free and do not count as Worker requests)
-run_worker_first = ["/app/pkg/*", "!/app/pkg/manifest.json", "!/app/pkg/SOURCE.txt", "!/app/pkg/licenses/*", "/app/v/*"]
+run_worker_first = ["/app/pkg/*", "!/app/pkg/manifest.json", "!/app/pkg/SOURCE.txt", "!/app/pkg/licenses/*", "/app/v/*", "/download/*"]
 html_handling = "auto-trailing-slash"
 not_found_handling = "none"
 
@@ -29,9 +29,9 @@ not_found_handling = "none"
 enabled = false            # no request logs kept by the Worker
 
 # anonymous download counter (worker.js, rules.mjs statsPoint): one data point per delivered interface package of the
-# app (/app/pkg/…) with version, country and encoding – no IP address, no User-Agent, no identifier. It is not shown
-# anywhere on the site or in the app. Remove this block to count nothing.
-# Query: Cloudflare dashboard → Workers → Analytics Engine, or the SQL API (SELECT blob1 AS version, blob2 AS country,
+# app (/app/pkg/…) with version, country and encoding, and one per redirect of /download/<platform> (kind app-download,
+# platform, version, country) – no IP address, no User-Agent, no identifier. It is not shown anywhere on the site or in the app. Remove this block to count nothing.
+# Read with stats.sh --downloads, or: Cloudflare dashboard → Workers → Analytics Engine, or the SQL API (SELECT blob1 AS version, blob2 AS country,
 # SUM(_sample_interval) AS downloads FROM graineo_web GROUP BY version, country)
 [[analytics_engine_datasets]]
 binding = "STATS"
@@ -60,7 +60,7 @@ routes = [
 [env.preview.assets]
 directory = "public"
 binding = "ASSETS"
-run_worker_first = ["/app/pkg/*", "!/app/pkg/manifest.json", "!/app/pkg/SOURCE.txt", "!/app/pkg/licenses/*", "/app/v/*"]
+run_worker_first = ["/app/pkg/*", "!/app/pkg/manifest.json", "!/app/pkg/SOURCE.txt", "!/app/pkg/licenses/*", "/app/v/*", "/download/*"]
 html_handling = "auto-trailing-slash"
 not_found_handling = "none"
 

@@ -262,7 +262,7 @@ fn groups(ui: &mut egui::Ui, imp: &mut Import, f: &Frame, pick: &mut side::Picks
     }
     if later {
         lr::fold_card(ui, "import-later", "Neue Fotos später", false, false, &on_off(imp.take_new), |ui| {
-            let r = lr::switch_text(ui, &mut imp.take_new, "Neue Fotos später aufnehmen");
+            let r = lr::switch_text(ui, &mut imp.take_new, "Neue Fotos später hinzufügen");
             lr::hover_tip(ui, &r, "Aus: nur die jetzt gewählten Fotos kommen in die Bibliothek; Dateien, die später in diesen Ordnern landen, nicht. Umschalten im Ordner-Menü der Bibliothek.");
         });
     }

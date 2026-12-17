@@ -529,7 +529,7 @@ impl LibraryView {
                 let name = super::view_folder_band::folder_name(&tree.root);
                 let has = tree.children.get("").map(|c| c.as_ref().is_some_and(|c| !c.is_empty())).unwrap_or(true);
                 let tree_open = tree.open.contains("");
-                let row = folder_row(ui, &name, browsing && tree.sel.is_empty(), has.then_some(tree_open));
+                let row = folder_row(ui, &name, browsing && tree.sel.is_empty(), has.then_some(tree_open), !browsing);
                 lr::hover_tip(ui, &row.resp, &tree.root.display().to_string());
                 row.resp.context_menu(|ui| {
                     if lr::menu_item(ui, crate::tr("Schließen"), "", true) {
@@ -710,11 +710,13 @@ fn photo_count(names: &[String]) -> usize {
 
 /// The folder row (1.7 design): 28 high, on [`lr::HOVER_FILL`] while its photos are
 /// shown; a triangle when it has subfolders (`open`), folder symbol, name, count, ⋯ and ✕ (24 × 24 each).
-fn folder_row(ui: &mut egui::Ui, name: &str, active: bool, open: Option<bool>) -> FolderRow {
+fn folder_row(ui: &mut egui::Ui, name: &str, active: bool, open: Option<bool>, return_mark: bool) -> FolderRow {
     let w = ui.available_width();
     let (outer, _) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::hover());
     let rect = outer;
     let resp = ui.interact(rect, ui.scope_id().with("open-folder-row"), egui::Sense::click());
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("test-open-folder-active"), active));
     let close_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - 2.0 - 12.0, rect.center().y), egui::vec2(24.0, 24.0));
     let menu_rect = close_rect.translate(egui::vec2(-24.0, 0.0));
     let menu = ui.interact(menu_rect, ui.scope_id().with("open-folder-menu"), egui::Sense::click());
@@ -732,7 +734,13 @@ fn folder_row(ui: &mut egui::Ui, name: &str, active: bool, open: Option<bool>) -
     }
     lr::paint_icon(p, egui::Rect::from_center_size(egui::pos2(rect.left() + 20.0 + 7.0, rect.center().y), egui::vec2(14.0, 14.0)), lr::Icon::Folder, lr::TEXT_DIM());
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let name_right = menu_rect.left() - 4.0;
+    let name_right = menu_rect.left() - if return_mark { 24.0 } else { 4.0 };
+    if return_mark {
+        let r = egui::Rect::from_center_size(egui::pos2(menu_rect.left() - 12.0, rect.center().y), egui::vec2(20.0, 20.0));
+        p.text(r.center(), egui::Align2::CENTER_CENTER, "↩", egui::FontId::proportional(lr::UI_SIZE), lr::TEXT_DIM());
+        let hint = ui.interact(r, ui.scope_id().with("open-folder-return"), egui::Sense::hover());
+        lr::hover_tip(ui, &hint, crate::tr("Zurück zum Ordner"));
+    }
     let name_left = rect.left() + 42.0;
     let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), font, lr::TEXT_STRONG());
     job.wrap = egui::text::TextWrapping { max_width: (name_right - 4.0 - name_left).max(10.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
@@ -756,7 +764,7 @@ struct SummaryRow {
 }
 
 /// The block's second row (1.9 proposal): "n Fotos · m neu" at the left, "m neu" switches the filter "Nicht in der
-/// Bibliothek" (shown on [`lr::ICON_BTN_ON`] while on); at the right the way in "+ Aufnehmen" ("+ k aufnehmen" for a
+/// Bibliothek" (shown on [`lr::ICON_BTN_ON`] while on); at the right the way in "+ Hinzufügen" ("+ k hinzufügen" for a
 /// selection of `picked` photos). Everything already in the library: only "n Fotos · alle in der Bibliothek". Without a
 /// `library` (the browser has no catalogue): only "n Fotos".
 fn summary_row(ui: &mut egui::Ui, total: &str, new: usize, filter_on: bool, picked: usize, library: bool) -> SummaryRow {
@@ -796,7 +804,7 @@ fn summary_row(ui: &mut egui::Ui, total: &str, new: usize, filter_on: bool, pick
     lr::hover_tip(ui, &r, crate::tr("Nur Fotos zeigen, die nicht in der Bibliothek sind"));
     out.filter = r.clicked();
     // the way in at the right end of the row
-    let mut text = if picked == 0 { crate::tr("+ Aufnehmen").to_string() } else { crate::trf!("+ {n} aufnehmen", n = picked) };
+    let mut text = if picked == 0 { crate::tr("+ Hinzufügen").to_string() } else { crate::trf!("+ {n} hinzufügen", n = picked) };
     // never over "m neu" (longer words in French, a narrow panel): then only "+" (or "+ k"), the tooltip says the rest
     let button_w = p.layout_no_wrap(text.clone(), egui::TextStyle::Button.resolve(ui.style()), lr::TEXT()).size().x + 20.0;
     if rect.right() - button_w < chip.right() + 8.0 {
@@ -935,7 +943,7 @@ mod tests {
             })
         };
         let all = texts(&frame(&mut b, 0.0)).join(" | ");
-        for t in [crate::tr("Ordner ansehen").to_uppercase().as_str(), crate::tr("+ Aufnehmen"), &crate::library_ui::view_folder_band::folder_name(&root), "A", "B"] {
+        for t in [crate::tr("Ordner ansehen").to_uppercase().as_str(), crate::tr("+ Hinzufügen"), &crate::library_ui::view_folder_band::folder_name(&root), "A", "B"] {
             assert!(all.contains(t), "{t}: {all}");
         }
         // a folder clicked: its photos with its subfolders, relative to it; the same photos keep their IDs
@@ -1050,7 +1058,7 @@ mod tests {
         };
         let all = texts(&frame(&mut b, 0.0));
         assert_eq!(all.iter().filter(|t| **t == note).count(), 1, "the block says it once: {all:?}");
-        assert!(all.iter().any(|t| t.contains("+ ") && !t.contains(crate::tr("+ Aufnehmen"))), "the root count says there are more: {all:?}");
+        assert!(all.iter().any(|t| t.contains("+ ") && !t.contains(crate::tr("+ Hinzufügen"))), "the root count says there are more: {all:?}");
         b.view_select("klein");
         assert_eq!(b.visible.len(), 1);
         let all = texts(&frame(&mut b, 1.0));
@@ -1121,7 +1129,7 @@ mod tests {
         assert!(refresh_text(0, 1, false).unwrap().contains("entfernt"));
     }
 
-    /// The block's second row in its states: new photos (filter and "+ Aufnehmen"), a selection ("+ n aufnehmen"),
+    /// The block's second row in its states: new photos (filter and "+ Hinzufügen"), a selection ("+ n hinzufügen"),
     /// everything in the library (only the count).
     #[test]
     fn summary_row_states() {
@@ -1139,14 +1147,14 @@ mod tests {
         let row = |new: usize, on: bool, picked: usize| row_in(new, on, picked, true);
         // without a library (browser): the count only – no "neu", no way into a library
         let all = row_in(4, false, 2, false);
-        assert!(all.contains(&crate::trf!("{n} Fotos", n = "4")) && !all.contains(&crate::trf!("{n} neu", n = 4)) && !all.contains(&crate::trf!("+ {n} aufnehmen", n = 2)) && !all.contains(crate::tr("alle in der Bibliothek")), "{all}");
+        assert!(all.contains(&crate::trf!("{n} Fotos", n = "4")) && !all.contains(&crate::trf!("{n} neu", n = 4)) && !all.contains(&crate::trf!("+ {n} hinzufügen", n = 2)) && !all.contains(crate::tr("alle in der Bibliothek")), "{all}");
         let all = row(4, false, 0);
-        assert!(all.contains(&crate::trf!("{n} neu", n = 4)) && all.contains(crate::tr("+ Aufnehmen")), "{all}");
+        assert!(all.contains(&crate::trf!("{n} neu", n = 4)) && all.contains(crate::tr("+ Hinzufügen")), "{all}");
         let all = row(4, false, 3);
-        assert!(all.contains(&crate::trf!("+ {n} aufnehmen", n = 3)), "{all}");
+        assert!(all.contains(&crate::trf!("+ {n} hinzufügen", n = 3)), "{all}");
         let all = row(0, false, 0);
         assert!(all.contains(crate::tr("alle in der Bibliothek")), "{all}");
-        assert!(!all.contains(crate::tr("+ Aufnehmen")) && !all.contains(&crate::trf!("{n} neu", n = 0)), "no filter, no button: {all}");
+        assert!(!all.contains(crate::tr("+ Hinzufügen")) && !all.contains(&crate::trf!("{n} neu", n = 0)), "no filter, no button: {all}");
         // the filter on although nothing is new any more: it stays visible, so it can be switched off
         let all = row(0, true, 0);
         assert!(all.contains(&crate::trf!("{n} neu", n = 0)), "{all}");

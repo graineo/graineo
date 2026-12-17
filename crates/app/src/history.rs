@@ -1014,6 +1014,8 @@ const FIELDS: &[(&str, &str, bool)] = &[
     ("contrast", "Kontrast", true),
     ("highlight", "Lichter", true),
     ("shadow", "Tiefen", true),
+    ("raw.whites", "Weiß", true),
+    ("raw.blacks", "Schwarz", true),
     ("fill_light", "Fill Light", true),
     ("noise_brake", "Rauschbremse", false),
     ("dehaze", "Dunst entfernen", true),
@@ -1100,9 +1102,7 @@ const FIELDS: &[(&str, &str, bool)] = &[
     ("raw.wb_mode", "Weißabgleich", false),
     ("raw.temperature", "Temperatur", false),
     ("raw.tint", "Tönung", true),
-    ("raw.whites", "Weiß", true),
     ("raw.highlightRecovery", "Lichter-Rekonstruktion", false),
-    ("raw.blacks", "Schwarz", true),
     ("raw.texture", "Struktur", true),
     ("raw.nr_luma", "Rauschreduzierung", false),
     ("raw.nr_luma_detail", "Rauschreduzierung", false),
@@ -1251,38 +1251,42 @@ pub fn describe(before: &Settings, after: &Settings) -> (&'static str, Value) {
 /// Readable values that differ between `base` and `s` ("Belichtung +0,30", "Objektivkorrekturen an"), one per slider
 /// name, in the order of the panel; fields without a name of their own appear as their copy group.
 pub(crate) fn chips(base: &Settings, s: &Settings) -> Vec<String> {
+    chips_text(base, s).iter().map(crate::show_text).collect()
+}
+
+/// The same chip values as translation keys and arguments, for the activity history.
+pub(crate) fn chips_text(base: &Settings, s: &Settings) -> Vec<engine::text::Text> {
+    use engine::text::Text;
     let (a, b) = (value(base), value(s));
-    let mut out: Vec<String> = Vec::new();
+    let mut out = Vec::new();
     let mut names: Vec<&str> = Vec::new();
     let mut unnamed = false;
-    for f in changed_fields(&a, &b) {
-        let Some((n, signed)) = field(&f) else {
-            unnamed = true;
-            continue;
-        };
-        if names.contains(&n) {
-            continue;
-        }
+    // named fields in the order of the panel (the sliders of a section together), the rest after them
+    let mut fields = changed_fields(&a, &b);
+    fields.sort_by_key(|f| FIELDS.iter().position(|(k, ..)| k == f).unwrap_or(usize::MAX));
+    for f in fields {
+        let Some((n, signed)) = field(&f) else { unnamed = true; continue };
+        if names.contains(&n) { continue; }
         names.push(n);
         let v = f.split('.').try_fold(&b, |v, p| v.get(p));
-        let label = crate::tr(n);
-        out.push(match v {
-            Some(Value::Number(x)) => format!("{label} {}", field_number(&f, x.as_f64().unwrap_or(0.0), signed)),
-            Some(Value::Bool(on)) => format!("{label} {}", if *on { crate::tr("an") } else { crate::tr("aus") }),
+        let suffix = match v {
+            Some(Value::Number(x)) => Some(Text::Verbatim(field_number(&f, x.as_f64().unwrap_or(0.0), signed))),
+            Some(Value::Bool(on)) => Some(Text::of(if *on { "an" } else { "aus" })),
             Some(Value::String(t)) if f == "raw.wb_mode" => match t.as_str() {
-                "as_shot" => format!("{label} {}", crate::tr("Wie Aufnahme")),
-                "auto" => format!("{label} {}", crate::tr("Automatisch")),
-                "custom" => format!("{label} {}", crate::tr("Eigener")),
-                _ => label.to_string(),
+                "as_shot" => Some(Text::of("Wie Aufnahme")), "auto" => Some(Text::of("Automatisch")),
+                "custom" => Some(Text::of("Eigener")), _ => None,
             },
-            Some(Value::String(t)) if !t.is_empty() && t.chars().count() <= 28 => format!("{label} {t}"),
-            _ => label.to_string(),
-        });
+            Some(Value::String(t)) if !t.is_empty() && t.chars().count() <= 28 => Some(Text::Verbatim(t.clone())),
+            _ => None,
+        };
+        let mut chip = vec![Text::of(n)];
+        if let Some(suffix) = suffix { chip.push(Text::Verbatim(" ".into())); chip.push(suffix); }
+        out.push(Text::Parts(chip));
     }
     if unnamed {
         for (g, _) in crate::paste::GROUPS.iter() {
             if crate::paste::merge(base, s, &crate::paste::Groups::from_names([*g])) != *base && !names.contains(g) {
-                out.push(crate::tr(g).to_string());
+                out.push(Text::of(g));
             }
         }
     }

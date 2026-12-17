@@ -365,23 +365,41 @@ pub fn undo(db: &Db, u: &Undo) -> R<Vec<i64>> {
     Ok(files)
 }
 
+/// Number of files marked to be read again ([`STALE`]).
+pub fn count_stale(db: &Db) -> R<usize> {
+    db.conn.query_row("SELECT count(*) FROM file WHERE exif = ?1 AND status = 0 AND format <> 'VIDEO'", [STALE], |r| r.get::<_, i64>(0)).map(|n| n as usize).map_err(f)
+}
+
 /// After the sync: read the files again whose size or modification time changed ([`STALE`]), without sidecars and
 /// without undo, quietly. A file that cannot be opened stays marked. Returns the files read.
 pub fn refresh_stale(db: &Db, max: usize, cancel: &AtomicBool) -> R<usize> {
+    refresh_stale_after(db, 0, max, cancel).map(|p| p.read)
+}
+
+/// One piece of [`refresh_stale`]: up to `max` marked files with an id above `after`, in id order.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StalePiece {
+    /// files read (no longer marked)
+    pub read: usize,
+    /// files looked at, read or not (0 = nothing left after `after`)
+    pub looked: usize,
+    /// highest id looked at: the cursor for the next piece, so unreachable files are not tried again in this pass
+    pub last: i64,
+}
+
+pub fn refresh_stale_after(db: &Db, after: i64, max: usize, cancel: &AtomicBool) -> R<StalePiece> {
     let ids: Vec<i64> = {
-        let mut st = db.conn.prepare("SELECT id FROM file WHERE exif = ?1 AND status = 0 AND format <> 'VIDEO' LIMIT ?2").map_err(f)?;
-        let r = st.query_map(params![STALE, max as i64], |r| r.get(0)).map_err(f)?.collect::<rusqlite::Result<Vec<i64>>>().map_err(f)?;
+        let mut st = db.conn.prepare("SELECT id FROM file WHERE exif = ?1 AND status = 0 AND format <> 'VIDEO' AND id > ?2 ORDER BY id LIMIT ?3").map_err(f)?;
+        let r = st.query_map(params![STALE, after, max as i64], |r| r.get(0)).map_err(f)?.collect::<rusqlite::Result<Vec<i64>>>().map_err(f)?;
         r
     };
-    if ids.is_empty() {
-        return Ok(0);
-    }
+    let Some(&last) = ids.last() else { return Ok(StalePiece { last: after, ..Default::default() }) };
     let list = items(db, &ids)?;
     let out = reread(db, &list, false, false, cancel, &|_, _| {})?;
     if !out.changed_files.is_empty() {
         let _ = crate::search::update_files(db, &out.changed_files);
     }
-    Ok(out.read)
+    Ok(StalePiece { read: out.read, looked: ids.len(), last })
 }
 
 /// Once per library: mark photos without capture date or camera, and X3F without orientation, to be read again
@@ -643,6 +661,25 @@ mod tests {
         for ((name, _, want), id) in cases.iter().zip(ids) {
             assert_eq!(l.get::<Option<String>>("SELECT lens FROM file WHERE id=?1", id).as_deref(), *want, "{name}");
         }
+    }
+
+    /// Pieces by id cursor: unreachable files at the front stay marked but do not hide the readable ones behind them.
+    #[test]
+    fn stale_pieces_move_past_unreachable_files() {
+        let l = lib("stale-pieces");
+        for i in 0..3 {
+            l.db.conn.execute("INSERT INTO file(folder, name, format, status, exif) VALUES(?1, ?2, 'JPEG', 0, ?3)", params![l.folder, format!("gone{i}.jpg"), STALE]).unwrap();
+        }
+        let (file, _) = l.add("a.jpg", &jpeg_with(Some(&sample(true))));
+        l.db.conn.execute("UPDATE file SET exif = ?1, camera = NULL WHERE id = ?2", params![STALE, file]).unwrap();
+        assert_eq!(count_stale(&l.db).unwrap(), 4);
+        let first = refresh_stale_after(&l.db, 0, 2, &never()).unwrap();
+        assert_eq!((first.read, first.looked), (0, 2), "two unreachable files");
+        let second = refresh_stale_after(&l.db, first.last, 2, &never()).unwrap();
+        assert_eq!((second.read, second.looked), (1, 2), "the third unreachable one and the readable file");
+        assert_eq!(refresh_stale_after(&l.db, second.last, 2, &never()).unwrap().looked, 0, "pass done");
+        assert_eq!(l.get::<String>("SELECT camera FROM file WHERE id=?1", file), "Canon EOS R5");
+        assert_eq!(count_stale(&l.db).unwrap(), 3, "unreachable files stay marked");
     }
 
     /// Empty fields are read once: marked at the first call only.

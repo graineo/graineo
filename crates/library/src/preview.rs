@@ -55,6 +55,8 @@ pub const FULL: u32 = 65535;
 pub const LARGE_CHOICES: [u32; 3] = [2560, 4000, FULL];
 pub const SMALL_DEFAULT: u32 = 512;
 pub const LARGE_DEFAULT: u32 = 2560;
+/// Stored choice for disabling offline copies; never used as an image size.
+pub const OFF: u32 = 1;
 /// One GB (decimal, as the Finder counts).
 pub const GB: u64 = 1_000_000_000;
 /// Below this much free space nothing more is written, protected previews included; nothing is deleted for it
@@ -172,15 +174,16 @@ pub fn parse_small(v: &serde_json::Value) -> u32 {
 
 /// Large level from a setting value: 2560, 4000 or "full" (unknown values: default).
 pub fn parse_large(v: &serde_json::Value) -> u32 {
-    if v.as_str() == Some("full") {
-        return FULL;
-    }
+    if v.as_str() == Some("full") { return FULL; }
+    if v.as_str() == Some("off") { return OFF; }
     v.as_u64().map(|n| n as u32).filter(|n| LARGE_CHOICES.contains(n) && *n != FULL).unwrap_or(LARGE_DEFAULT)
 }
 
 /// Setting value of a large level.
 pub fn large_value(level: u32) -> serde_json::Value {
-    if level == FULL {
+    if level == OFF {
+        serde_json::json!("off")
+    } else if level == FULL {
         serde_json::json!("full")
     } else {
         serde_json::json!(level)
@@ -203,9 +206,21 @@ pub fn small() -> u32 {
 
 /// Edge length of the large level (single image, full screen); [`FULL`] = unreduced.
 pub fn large() -> u32 {
+    match large_choice() { OFF => LARGE_DEFAULT, level => level }
+}
+
+/// The selected offline-copy option, including [`OFF`].
+pub fn large_choice() -> u32 {
     load_levels();
     LARGE_LEVEL.load(Ordering::Relaxed)
 }
+
+pub fn offline_level() -> Option<u32> { match large_choice() { OFF => None, level => Some(level) } }
+
+/// Whether background offline copies are enabled.
+pub fn offline_enabled() -> bool { offline_level().is_some() }
+
+fn background_level_allowed(enabled: bool, level: u32) -> bool { enabled || !is_heavy(level) }
 
 /// The two levels in use (small, large).
 pub fn active_levels(small: u32, large: u32) -> [u32; 2] {
@@ -215,8 +230,8 @@ pub fn active_levels(small: u32, large: u32) -> [u32; 2] {
 /// Choose levels (settings `previewSmall`, `previewLarge`); the library then regenerates in the background.
 pub fn set_levels(small_level: u32, large_level: u32) {
     let s = if SMALL_CHOICES.contains(&small_level) { small_level } else { SMALL_DEFAULT };
-    let l = if LARGE_CHOICES.contains(&large_level) { large_level } else { LARGE_DEFAULT };
-    if (s, l) == (small(), large()) {
+    let l = if large_level == OFF || LARGE_CHOICES.contains(&large_level) { large_level } else { LARGE_DEFAULT };
+    if (s, l) == (small(), large_choice()) {
         return;
     }
     SMALL_LEVEL.store(s, Ordering::Relaxed);
@@ -667,6 +682,7 @@ impl Cache {
     }
 
     fn write_with(&self, key: u64, level: u32, img: &RgbImage, developed: bool) -> bool {
+        if !offline_enabled() && is_heavy(level) && self.is_protected(key) { return false; }
         let free = crate::free(&self.dir).unwrap_or(0);
         if free < self.min_free {
             self.paused.store(true, Ordering::Relaxed);
@@ -810,6 +826,7 @@ impl Cache {
 /// Rough space for the offline copies of `photos` photos: the mean size of the offline copies present (once there
 /// are at least 20 to go by), otherwise [`large_estimate`] of the level.
 pub fn projected_offline(u: &Usage, photos: usize, level: u32) -> u64 {
+    if level == OFF { return 0; }
     let per = if u.large_files >= 20 { (u.large + u.large_other) / u.large_files as u64 } else { large_estimate(level) };
     per * photos as u64
 }
@@ -1486,6 +1503,7 @@ impl Generator {
     /// Jobs to do soon, before the background and even with it switched off (e.g. right after an import: from the
     /// file on the card, under the key of the copy). Added at the end; never replaced by [`Generator::background`].
     pub fn soon(&self, jobs: Vec<Job>) {
+        let jobs = jobs.into_iter().filter(|j| background_level_allowed(offline_enabled(), j.level));
         self.inner.backlog.lock().unwrap().push_soon(jobs);
         self.inner.signal.notify_all();
     }
@@ -1499,6 +1517,7 @@ impl Generator {
     /// another thread a moment ago: what was made meanwhile is left out.
     pub fn background(&self, jobs: Vec<Job>) {
         let inn = &self.inner;
+        let jobs = jobs.into_iter().filter(|j| background_level_allowed(offline_enabled(), j.level)).collect();
         inn.backlog.lock().unwrap().set_back(jobs, &|a| to_do(inn, a));
         self.inner.signal.notify_all();
     }
@@ -1530,7 +1549,8 @@ impl Generator {
     /// meanwhile), split into grid previews (small levels) and offline copies (large level, a development each for
     /// a RAW): `(previews, offline copies)`.
     pub fn open_split(&self) -> (usize, usize) {
-        self.inner.backlog.lock().unwrap().open()
+        let (small, large) = self.inner.backlog.lock().unwrap().open();
+        (small, if offline_enabled() { large } else { 0 })
     }
 
     /// Previews still to make off the screen.
@@ -1635,6 +1655,7 @@ fn pump(inn: &Arc<Inner>) {
 /// Does a background job still have something to do: the preview is missing, or the offline copy of a RAW is only
 /// the camera JPEG (stand-in) and its development has not failed in this run.
 fn to_do(inn: &Inner, a: &Job) -> bool {
+    if !background_level_allowed(offline_enabled(), a.level) { return false; }
     if inn.cache.is_unreadable(a.key) {
         return false;
     }
@@ -1794,7 +1815,9 @@ fn low_priority() {
 
 /// Store the preview of a job (with a large level also the small one if missing); `marked`: it shows the development.
 fn store(cache: &Cache, a: &Job, img: &RgbImage, marked: bool) {
-    cache.write_with(a.key, a.level, img, marked);
+    if offline_enabled() || !is_heavy(a.level) || crate::platform::on_startup_volume(&a.path) {
+        cache.write_with(a.key, a.level, img, marked);
+    }
     let small_level = small();
     if a.level > small_level && !cache.has(a.key, small_level) {
         cache.write_with(a.key, small_level, &downscale(img.clone(), small_level), marked);
@@ -1891,6 +1914,7 @@ pub fn ensure(cache: &Cache, job: &Job) -> Result<bool, String> {
 /// JPEG present is replaced) – from the original at its current place, e.g. while "Move to …" still has it on this
 /// Mac. If the development fails, a camera JPEG stands in. Returns: `true` if something was made now.
 pub fn ensure_offline(cache: &Cache, job: &Job) -> Result<bool, String> {
+    if !offline_enabled() { return Ok(false); }
     let developed_wanted = develops(&job.format);
     if cache.has(job.key, job.level) && (!developed_wanted || cache.is_developed(job.key, job.level)) {
         return Ok(false);
@@ -2017,7 +2041,7 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
                 if !inn.cache.paused() && a.path.is_file() {
                     inn.failed.lock().unwrap().insert(a.key);
                 }
-            } else if develop_soon_after(origin) && result.error.is_none() && !inn.failed.lock().unwrap().contains(&a.key) && a.path.is_file() {
+            } else if offline_enabled() && develop_soon_after(origin) && result.error.is_none() && !inn.failed.lock().unwrap().contains(&a.key) && a.path.is_file() {
                 // the single image shows the camera JPEG for now: develop it soon (replaces it)
                 let mut backlog = inn.backlog.lock().unwrap();
                 if !backlog.soon_has(a.key, a.level) {
@@ -2421,6 +2445,13 @@ mod tests {
         assert_eq!(parse_large(&json!(1024)), LARGE_DEFAULT);
         assert_eq!(parse_large(&large_value(FULL)), FULL);
         assert_eq!(parse_large(&large_value(2560)), 2560);
+        assert_eq!(large_value(OFF), json!("off"));
+        assert_eq!(parse_large(&json!("off")), OFF);
+        assert_eq!(parse_large(&json!("unknown")), LARGE_DEFAULT);
+        assert!(!background_level_allowed(false, 2560));
+        assert!(background_level_allowed(false, 512));
+        assert!(background_level_allowed(true, 2560));
+        assert_eq!(projected_offline(&Usage::default(), 100, OFF), 0);
     }
 
     #[test]

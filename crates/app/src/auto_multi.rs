@@ -148,6 +148,49 @@ pub fn title_of(autos: &[Auto]) -> String {
     }
 }
 
+fn title_text(autos: &[Auto]) -> engine::text::Text {
+    use engine::text::Text;
+    match autos {
+        [a] => Text::of(a.title()),
+        _ => {
+            let mut parts = Vec::new();
+            for (i, a) in autos.iter().enumerate() {
+                if i > 0 { parts.push(Text::Verbatim(", ".into())); }
+                parts.push(Text::of(a.area()));
+            }
+            engine::text!("Auto: {name}", name = Text::Parts(parts))
+        }
+    }
+}
+
+fn result_text(autos: &[Auto], changed: usize, unchanged: usize, skipped: &[(String, String)], cancelled: bool, done: usize, total: usize) -> engine::text::Text {
+    use engine::text::Text;
+    let title = title_text(autos);
+    let summary = match changed {
+        0 => engine::text!("{t} · keine Änderung", t = title),
+        1 => engine::text!("{t} · 1 Foto geändert", t = title),
+        n => engine::text!("{t} · {n} Fotos geändert", t = title, n = n),
+    };
+    let short = match changed { 0 => Text::of("Keine Änderung"), 1 => Text::of("1 Foto geändert"), n => engine::text!("{n} Fotos geändert", n = n) };
+    let short = if cancelled { engine::text!("{a} · abgebrochen", a = short) } else { short };
+    let mut parts = vec![short, Text::Verbatim(" – ".into()), summary];
+    if unchanged > 0 && changed > 0 { parts.push(engine::text!(", {n} unverändert", n = unchanged)); }
+    if !skipped.is_empty() {
+        let mut reasons = Vec::new();
+        for (i, (name, why)) in skipped.iter().take(2).enumerate() {
+            if i > 0 { reasons.push(Text::Verbatim("; ".into())); }
+            reasons.push(Text::Verbatim(format!("{name}: ")));
+            reasons.push(Text::message(why));
+        }
+        parts.push(engine::text!(" · {n} übersprungen ({a}{m})", n = skipped.len(), a = Text::Parts(reasons), m = if skipped.len() > 2 { " …" } else { "" }));
+    }
+    if cancelled {
+        parts.push(Text::Verbatim(" · ".into()));
+        parts.push(engine::text!("abgebrochen nach {i} von {total}", i = done, total = total));
+    }
+    Text::Parts(parts)
+}
+
 /// Settings as stored (the view is not part of them).
 fn stored(s: &Settings) -> Settings {
     Settings { view: View::Developed, ..s.clone() }
@@ -352,14 +395,9 @@ impl App {
         for (name, why) in &r.skipped {
             engine::log(&format!("auto {:?} for the selection: {name} skipped ({why})", r.autos));
         }
-        let mut text = summary(&title_of(&r.autos), changed, r.unchanged, &r.skipped);
-        if r.cancelled {
-            text.push_str(&format!(" · {}", crate::trf!("abgebrochen nach {i} von {total}", i = r.done, total = r.total)));
-        }
-        // the title bar shows what comes before " – " (activity::short_text): how many changed, and that it was cancelled
-        let text = format!("{} – {text}", short_result(changed, r.cancelled));
+        let text = result_text(&r.autos, changed, r.unchanged, &r.skipped, r.cancelled, r.done, r.total);
         if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
-            eprintln!("hist auto {:?}: {text}", r.autos);
+            eprintln!("hist auto {:?}: {}", r.autos, crate::show_text(&text));
         }
         self.notes.complete(text, now, None);
     }

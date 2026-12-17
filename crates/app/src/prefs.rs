@@ -347,6 +347,12 @@ pub fn opened() -> bool {
     OPEN.load(Ordering::Relaxed)
 }
 
+/// Test: the settings window is closed (an earlier test's menu command opened it; it would catch this test's clicks).
+#[cfg(test)]
+pub(crate) fn close_for_test() {
+    OPEN.store(false, Ordering::Relaxed);
+}
+
 pub fn open() {
     *STATS.lock().unwrap() = None;
     state_new();
@@ -1222,6 +1228,15 @@ fn interface_section(ui: &mut egui::Ui, ctx: &egui::Context) {
 
 fn library(ui: &mut egui::Ui) {
     let z = state(ui);
+    group(ui, crate::tr("Ordner öffnen"), |ui| {
+        row(ui, crate::tr("Beim Öffnen eines Ordners"), None, |ui| {
+            let mut choice = crate::folder_open_choice::preference();
+            let options = [("ask".to_string(), crate::tr("Fragen")), ("view".to_string(), crate::tr("Nur ansehen")), ("add".to_string(), crate::tr("Hinzufügen"))];
+            if lr::segmented(ui, &mut choice, &options) {
+                library::settings::set("openFolderAsk", serde_json::json!(choice));
+            }
+        });
+    });
     // Lightroom: catalog, import and handover of the edits all happen in the dialog "Import from Lightroom"
     group(ui, crate::tr("Lightroom"), |ui| {
         row(ui, crate::tr("Katalog"), None, |ui| {
@@ -1619,13 +1634,13 @@ fn previews_group(ui: &mut egui::Ui) {
             let mut s = preview::small();
             let opts: Vec<(u32, &str)> = vec![(512, "512 px"), (1024, "1024 px")];
             if lr::segmented(ui, &mut s, &opts) {
-                preview::set_levels(s, preview::large());
+                preview::set_levels(s, preview::large_choice());
             }
         });
         separator(ui);
-        row(ui, crate::tr("Offline-Kopie, andere Laufwerke"), None, |ui| {
-            let mut l = preview::large();
-            let opts: Vec<(u32, &str)> = vec![(2560, "2560 px"), (4000, "4000 px"), (preview::FULL, crate::tr("Volle Auflösung"))];
+        row(ui, crate::tr("Offline-Kopie, andere Laufwerke"), Some(crate::tr("Aus: keine Kopien für getrennte Laufwerke")), |ui| {
+            let mut l = preview::large_choice();
+            let opts: Vec<(u32, &str)> = vec![(preview::OFF, crate::tr("Aus")), (2560, "2560 px"), (4000, "4000 px"), (preview::FULL, crate::tr("Volle Auflösung"))];
             if lr::segmented(ui, &mut l, &opts) {
                 preview::set_levels(preview::small(), l);
             }
@@ -1640,11 +1655,11 @@ fn previews_group(ui: &mut egui::Ui) {
         // usage, emptying and the limit: Settings → Storage (prefs_storage.rs)
         if let Some(c) = &cache {
             let photos = OFFLINE_PHOTO_COUNT.load(Ordering::Relaxed);
-            if photos > 0 {
+            if photos > 0 && preview::offline_enabled() {
                 let projected = preview::projected_offline(&c.usage(), photos, preview::large());
                 dialog_hint_small(ui, &crate::trf!("Alle Fotos auf anderen Laufwerken in dieser Größe: etwa {gb}", gb = gb(projected)));
             }
-            if let Some((done, all)) = developed_counter(c).filter(|d| d.1 > 0) {
+            if let Some((done, all)) = preview::offline_enabled().then(|| developed_counter(c)).flatten().filter(|d| d.1 > 0) {
                 separator(ui);
                 row(ui, crate::tr("Offline-Kopien entwickelt"), None, |ui| {
                     value(ui, &crate::trf!("{a} von {b}", a = thousands(done as i64), b = thousands(all as i64)), if done < all { Signal::Yellow } else { Signal::Green })

@@ -144,6 +144,25 @@ fn is_rest(part: &str) -> bool {
     !(pre.is_empty() && post.is_empty()) && part.starts_with(pre) && part.ends_with(post) && part.len() > pre.len() + post.len()
 }
 
+/// Format ungrouped numbers from plain status messages like the structured row counts.
+fn format_count(count: &str) -> String {
+    let mut out = String::new();
+    let mut digits = String::new();
+    let flush = |out: &mut String, digits: &mut String| {
+        if digits.len() >= 4 {
+            if let Ok(n) = digits.parse::<usize>() { out.push_str(&crate::library_ui::thousands(n)); }
+            else { out.push_str(digits); }
+        } else { out.push_str(digits); }
+        digits.clear();
+    };
+    for c in count.chars() {
+        if c.is_ascii_digit() { digits.push(c); }
+        else { flush(&mut out, &mut digits); out.push(c); }
+    }
+    flush(&mut out, &mut digits);
+    out
+}
+
 /// Height of the progress bar (points).
 const BAR: f32 = 2.0;
 
@@ -157,8 +176,16 @@ pub fn show(ui: &mut egui::Ui, row: &Row, buttons: &[(lr::Icon, &str)]) -> Optio
     let right = left + ui.available_width();
     ui.add_space(3.0);
     let name_color = if dim { lr::TEXT_DIM() } else { lr::TEXT() };
-    lr::split_row_auto(ui, 20.0, |ui| {
-        ui.add(egui::Label::new(egui::RichText::new(&row.name).color(name_color)).truncate());
+    // Reserve the name's full measured width first; the controls move below it when necessary.
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let name_width = ui.painter().layout_no_wrap(row.name.clone(), font, name_color).size().x;
+    let left_width = (name_width + 8.0 + ui.spacing().item_spacing.x).min(ui.available_width());
+    lr::split_row(ui, 20.0, left_width, |ui| {
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 12.0), egui::Sense::hover());
+            ui.painter().circle_filled(r.center(), 2.0, lr::TEXT_DIM());
+            ui.add(egui::Label::new(egui::RichText::new(&row.name).color(name_color)).wrap());
+        });
     }, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             for (i, (icon, tip)) in buttons.iter().enumerate().rev() {
@@ -179,7 +206,7 @@ pub fn show(ui: &mut egui::Ui, row: &Row, buttons: &[(lr::Icon, &str)]) -> Optio
                 ui.label(egui::RichText::new(w).small().color(lr::TEXT_DIM()));
             }
             if let Some(c) = &row.count {
-                ui.label(egui::RichText::new(c).small().color(lr::TEXT_DIM()));
+                ui.label(egui::RichText::new(format_count(c)).small().color(lr::TEXT_DIM()));
             }
             // the time still to go, only while running and only when it fits beside the name
             if let Some(r) = row.rest.as_deref().filter(|_| row.state == State::Running) {
@@ -200,14 +227,13 @@ pub fn show(ui: &mut egui::Ui, row: &Row, buttons: &[(lr::Icon, &str)]) -> Optio
     ui.add_space(4.0);
     let bottom = ui.cursor().top();
     // "Gesichter: wartet auf Vorschauen" under "Gesichter": the name is not said twice
-    let tip = row.tip.as_deref().map(|t| t.strip_prefix(&format!("{}: ", row.name)).unwrap_or(t));
-    if let Some(t) = tip.filter(|t| !t.is_empty()) {
-        // the row's reason: over the name and count (the buttons have their own tips)
-        let area = egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2((right - 24.0 * buttons.len() as f32).max(left), bottom));
-        let r = ui.interact(area, ui.id().with(("activity-row", &row.name, top as i32)), egui::Sense::hover());
-        crate::ui_overlap::cover(ui.layer_id(), r.id);
-        lr::hover_tip(ui, &r, t);
-    }
+    let reason = row.tip.as_deref().map(|t| t.strip_prefix(&format!("{}: ", row.name)).unwrap_or(t)).filter(|t| !t.is_empty());
+    let tip = reason.map_or_else(|| row.name.clone(), |t| format!("{} · {t}", row.name));
+    // The full name and reason remain available even when a very narrow rail wraps the row.
+    let area = egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2((right - 24.0 * buttons.len() as f32).max(left), bottom));
+    let r = ui.interact(area, ui.id().with(("activity-row", &row.name, top as i32)), egui::Sense::hover());
+    crate::ui_overlap::cover(ui.layer_id(), r.id);
+    lr::hover_tip(ui, &r, &tip);
     // the bar's track already parts a row with a bar from the next
     if row.fraction.is_none() {
         let x = ui.min_rect().x_range();
@@ -223,20 +249,20 @@ mod tests {
 
     #[test]
     fn narrow_row_keeps_name_and_count_separate() {
-        for width in [200.0, 300.0] {
+        for width in [200.0, 260.0] {
             let ctx = egui::Context::default();
             let mut out = None;
             for _ in 0..4 {
                 let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0))), ..Default::default() };
                 out = Some(crate::ui_test::run(&ctx, input, |ui| {
                     ui.set_width(width);
-                    show(ui, &Row::new("Import").of(48, 120), &[(lr::Icon::Pause, "Pause"), (lr::Icon::X, "Cancel")]);
+                    show(ui, &Row::new("Copies hors ligne").of(94691, 107569).paused(), &[(lr::Icon::Pause, "Pause"), (lr::Icon::X, "Cancel")]);
                 }));
             }
             let out = out.unwrap();
             let text: Vec<_> = out.shapes.iter().filter_map(|s| match &s.shape { egui::Shape::Text(t) => Some(t), _ => None }).collect();
-            let name = text.iter().find(|t| t.galley.text() == "Import").unwrap();
-            let count = text.iter().find(|t| t.galley.text().contains("48 / 120")).unwrap();
+            let name = text.iter().find(|t| t.galley.text() == "Copies hors ligne").unwrap();
+            let count = text.iter().find(|t| t.galley.text().contains("94\u{202f}691 / 107\u{202f}569")).unwrap();
             if (name.pos.y - count.pos.y).abs() < 15.0 {
                 assert!(name.pos.x + name.galley.size().x + 4.0 <= count.pos.x);
             }
@@ -245,6 +271,8 @@ mod tests {
 
     #[test]
     fn rows_from_plain_texts() {
+        assert_eq!(format_count("94691 / 107569"), "94\u{202f}691 / 107\u{202f}569");
+        assert_eq!(format_count("94\u{202f}691"), "94\u{202f}691");
         let r = Row::from_text("Export: 3/5 DP1M0001.X3F");
         assert_eq!(r.name, "Export");
         assert_eq!(r.count.as_deref(), Some("3 / 5"));

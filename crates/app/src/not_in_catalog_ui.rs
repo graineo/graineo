@@ -163,7 +163,7 @@ impl LibraryView {
         let (target, ctx) = (self.not_in_catalog.capture.clone(), ctx.clone());
         let selection: Vec<(i64, String)> = entries.iter().map(|e| (e.root, e.rel.clone())).collect();
         sysdirs::thread::Builder::new()
-            .name("nik-aufnehmen".into())
+            .name("nik-add".into())
             .spawn(move || {
                 let r = Db::standard().map_err(|e| e.to_string()).and_then(|db| not_in_catalog::add(&db, &selection, &|_| {}));
                 *target.lock().unwrap() = Some(r);
@@ -201,7 +201,7 @@ impl LibraryView {
         self.not_in_catalog.capture_running = false;
         match r {
             Ok(n) => {
-                actions.push(Action::Status(crate::trf!("In die Bibliothek aufgenommen: {a}", a = crate::dialog::count(n, crate::tr("Foto"), crate::tr("Fotos")))));
+                actions.push(Action::Status(crate::trf!("Zur Bibliothek hinzugefügt: {a}", a = crate::dialog::count(n, crate::tr("Foto"), crate::tr("Fotos")))));
                 self.not_in_catalog.selection.clear();
                 self.not_in_catalog.rescan = true;
                 // if the added folder was just in browse mode, now show it as a catalog folder (once it is read)
@@ -213,7 +213,7 @@ impl LibraryView {
                 });
             }
             Err(e) => {
-                self.dialog = Some(Dialog::Error(crate::trf!("Aufnehmen hat nicht geklappt:\n{e}\n\nDie Fotos auf der Platte sind unverändert. Du kannst es später noch einmal versuchen.", e = e)));
+                self.dialog = Some(Dialog::Error(crate::trf!("Hinzufügen hat nicht geklappt:\n{e}\n\nDie Fotos auf der Platte sind unverändert. Du kannst es später noch einmal versuchen.", e = e)));
             }
         }
         ctx.request_repaint();
@@ -279,7 +279,7 @@ impl LibraryView {
     pub(super) fn not_in_catalog_menu(&mut self, ui: &mut egui::Ui, root: i64, rel: &str) {
         let Some(e) = self.not_in_catalog_entry(root, rel) else { return };
         // frequent first, then show, hiding last
-        if crate::lr::menu_item(ui, crate::tr("In die Bibliothek aufnehmen"), "", true) {
+        if crate::lr::menu_item(ui, crate::tr("Zur Bibliothek hinzufügen"), "", true) {
             self.add_not_in_catalog(&ui.ctx().clone(), vec![e.clone()]);
         }
         ui.separator();
@@ -313,7 +313,7 @@ impl LibraryView {
                 ui.label(egui::RichText::new(crate::trf!("Dieser Ordner ist noch nicht in der Bibliothek · {a}", a = crate::dialog::count(e.count, crate::tr("Foto"), crate::tr("Fotos")))).color(lr::TEXT()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // not gold: the one main button of the library is "Import"
-                    if ui.add_enabled_ui(!self.not_in_catalog.capture_running, |ui| crate::lr::secondary_button(ui, None, "Aufnehmen")).inner.clicked() {
+                    if ui.add_enabled_ui(!self.not_in_catalog.capture_running, |ui| crate::lr::secondary_button(ui, None, "Hinzufügen")).inner.clicked() {
                         self.add_not_in_catalog(&ctx, vec![e.clone()]);
                     }
                     if ui.add_enabled_ui(!self.not_in_catalog.capture_running, |ui| crate::lr::secondary_button(ui, None, "Nicht mehr anzeigen")).inner.clicked() {
@@ -407,7 +407,7 @@ impl LibraryView {
             }
             // not gold: the one main button of the library is "Import" on the left
             let r = ui.add_enabled_ui(!selected.is_empty() && !busy, |ui| crate::lr::secondary_button(ui, None, "Zur Bibliothek hinzufügen")).inner;
-            lr::hover_tip(ui, &r, crate::tr("Ausgewählte Ordner in die Bibliothek aufnehmen; die Fotos bleiben, wo sie sind"));
+            lr::hover_tip(ui, &r, crate::tr("Ausgewählte Ordner zur Bibliothek hinzufügen; die Fotos bleiben, wo sie sind"));
             if r.clicked() {
                 self.add_not_in_catalog(&ctx, selected.clone());
             }
@@ -439,7 +439,7 @@ impl LibraryView {
             ui.set_min_height(14.0);
             if busy {
                 ui.add(egui::Spinner::new().size(11.0));
-                ui.label(egui::RichText::new(crate::tr("wird aufgenommen …")).small().color(lr::TEXT_DIM()));
+                ui.label(egui::RichText::new(crate::tr("wird hinzugefügt …")).small().color(lr::TEXT_DIM()));
             } else if !selected.is_empty() {
                 let n: usize = selected.iter().map(|e| e.count).sum();
                 ui.label(egui::RichText::new(crate::trf!("{a} ausgewählt · {b}", a = folder_count(selected.len()), b = crate::dialog::count(n, crate::tr("Foto"), crate::tr("Fotos")))).small().color(lr::TEXT_DIM()));
@@ -604,7 +604,7 @@ impl LibraryView {
                             if crate::lr::menu_item(ui, crate::tr("Ordner ansehen"), "", true) {
                                 clicked_entry = Some(e.clone());
                             }
-                            if crate::lr::menu_item(ui, crate::tr("In die Bibliothek aufnehmen"), "", true) {
+                            if crate::lr::menu_item(ui, crate::tr("Zur Bibliothek hinzufügen"), "", true) {
                                 add_entry = Some(e.clone());
                             }
                             ui.separator();

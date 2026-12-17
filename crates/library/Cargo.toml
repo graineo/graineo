@@ -24,7 +24,7 @@ legacy_names = { path = "../legacy_names", features = ["db"] }
 # readers of other programs' catalogs and sidecars (Capture One, DxO, Nikon, XMP), taken over by `foreign_import`
 foreign_catalog = { path = "../foreign_catalog" }
 # bundled SQLite (the one shipped with macOS is too old for rusqlite 0.41)
-rusqlite = { version = "0.41.0", features = ["bundled", "backup"] }
+rusqlite = { version = "0.44.0", features = ["bundled", "backup"] }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 # embedded previews of non-Sigma RAWs (same pinned version as crates/raw)
@@ -87,7 +87,7 @@ trash = "5"
 # modules leave that build (the web-version plan, phase 2 step 2); its host services (clock, randomness) come from
 # the wasm-bindgen hooks of rusqlite's own wasm backend
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-sqlite-wasm-rs = { version = "0.6.2", default-features = false, features = ["wasm-bindgen"] }
+sqlite-wasm-rs = { version = "0.7.1", default-features = false, features = ["wasm-bindgen"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 # outside macOS the library reads PNG/TIFF itself (on the Mac via ImageIO)

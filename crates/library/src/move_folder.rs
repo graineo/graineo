@@ -423,20 +423,21 @@ pub const MAX_DEVELOP: usize = 200;
 pub fn prepare(plan: &Plan, cache: &Cache, cancel: &AtomicBool, progress: &dyn Fn(Progress), develop: &dyn Fn(&Photo, bool) -> Developed) -> Result<Prepared, String> {
     let t = sysdirs::clock::Instant::now();
     let mut out = Prepared::default();
-    let levels = [preview::small(), preview::large()];
+    let levels: Vec<u32> = std::iter::once(preview::small()).chain(preview::offline_level()).collect();
     let total = plan.photos.len();
     for (i, p) in plan.photos.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err(relocate::CANCELLED.into());
         }
         progress(Progress { phase: Phase::Prepare, done: i, total, ..Default::default() });
-        match develop(p, out.developed < MAX_DEVELOP) {
+        match if preview::offline_enabled() { develop(p, out.developed < MAX_DEVELOP) } else { Developed::Nothing } {
             Developed::Nothing => {}
             Developed::Rendered => out.developed += 1,
             Developed::Skipped => out.developed_skipped += 1,
             Developed::Failed(e) => out.errors.push(format!("{}: {e}", p.path.display())),
         }
         for &l in &levels {
+            if preview::is_heavy(l) && !preview::offline_enabled() { continue; }
             match preview::ensure(cache, &p.job(l)) {
                 Ok(true) => out.made += 1,
                 Ok(false) => out.present += 1,

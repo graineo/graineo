@@ -76,6 +76,8 @@ pub fn lightroom_xmp(s: &Settings, cal: &Calibration, profile: Option<&str>, mon
         ("crs:Contrast2012", num((s.contrast * 50.0).clamp(-100.0, 100.0))),
         ("crs:Highlights2012", num((s.highlight * 50.0).clamp(-100.0, 100.0))),
         ("crs:Shadows2012", num((s.shadow * 50.0).clamp(-100.0, 100.0))),
+        ("crs:Whites2012", pct(s.raw.whites)),
+        ("crs:Blacks2012", pct(s.raw.blacks)),
         ("crs:Clarity2012", pct(s.clarity)),
         ("crs:Vibrance", pct(s.vibrance)),
         ("crs:Saturation", pct(s.saturation)),

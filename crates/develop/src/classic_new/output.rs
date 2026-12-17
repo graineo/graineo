@@ -50,6 +50,9 @@ pub struct Slider {
     pub contrast: f64,
     pub shadows: f64,
     pub highlights: f64,
+    /// whites and blacks (−1 … +1): a levels step on the tone tables ([`crate::tone_levels`])
+    pub whites: f32,
+    pub blacks: f32,
     pub saturation: f64,
     /// acts in the detail step ([`super::detail::with_sharpness`]), not here
     pub sharpness: f64,
@@ -60,7 +63,7 @@ pub struct Slider {
 
 impl Default for Slider {
     fn default() -> Self {
-        Slider { exposure: 0.0, contrast: 0.0, shadows: 0.0, highlights: 0.0, saturation: 0.0, sharpness: 0.0, fill_light: 0.0, color_balance: [1.0; 3] }
+        Slider { exposure: 0.0, contrast: 0.0, shadows: 0.0, highlights: 0.0, whites: 0.0, blacks: 0.0, saturation: 0.0, sharpness: 0.0, fill_light: 0.0, color_balance: [1.0; 3] }
     }
 }
 
@@ -74,6 +77,8 @@ impl Slider {
             contrast: z(t.contrast),
             shadows: z(t.shadow),
             highlights: z(t.highlight),
+            whites: 0.0,
+            blacks: 0.0,
             saturation: z(a.saturation),
             sharpness: z(t.sharpness),
             fill_light: z(t.fill_light),
@@ -209,7 +214,13 @@ impl OutputBasis {
         if g != [1.0; 3] {
             g = gray_balance(g, self.mean);
         }
-        let tone = tone_curve_for(&Tone { exposure: slider.exposure, shadows: slider.shadows, contrast: slider.contrast + self.contrast_mode, highlights: slider.highlights, color: g }, self.low_iso, self.new_form, variant);
+        let mut tone = tone_curve_for(&Tone { exposure: slider.exposure, shadows: slider.shadows, contrast: slider.contrast + self.contrast_mode, highlights: slider.highlights, color: g }, self.low_iso, self.new_form, variant);
+        if let Some(l) = crate::tone_levels::Levels::of(slider.whites, slider.blacks) {
+            // the tables hold linear output with 4096 = display white, at most 0x4000
+            for t in &mut tone {
+                l.apply(t, 4096.0, 0x4000);
+            }
+        }
         let space = if adobe { adobe_rgb() } else { srgb() };
         let form = Form::of(variant);
         // the look's warmth rides in the output matrix, as gains on the linear output values (exactly one step, the same
@@ -1118,7 +1129,7 @@ mod tests {
     }
 
     fn plain_slider() -> Slider {
-        Slider { exposure: 0.0, contrast: 0.0, shadows: 0.0, highlights: 0.0, saturation: 0.0, sharpness: 0.0, fill_light: 0.0, color_balance: [1.0; 3] }
+        Slider { exposure: 0.0, contrast: 0.0, shadows: 0.0, highlights: 0.0, whites: 0.0, blacks: 0.0, saturation: 0.0, sharpness: 0.0, fill_light: 0.0, color_balance: [1.0; 3] }
     }
 
     /// CIELAB of a 16-bit output pixel (sRGB, or Adobe RGB with its gamma 2.2).

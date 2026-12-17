@@ -206,11 +206,11 @@ impl App {
         let outcome;
         if cancelled {
             outcome = Outcome::Cancelled;
-            self.notes.complete(crate::trf!("Export {a}", a = menu::i18n::tr_msg(&message)), ctx.input(|i| i.time), None);
+            self.notes.complete(engine::text!("Export {a}", a = engine::text::Text::message(message)), ctx.input(|i| i.time), None);
         } else if failures.is_empty() {
             outcome = Outcome::Done;
             let target = dir.clone().map(crate::activity_done::Target::Directory);
-            self.notes.complete(crate::trf!("Export fertig · {a}", a = photos(total)), ctx.input(|i| i.time), target);
+            self.notes.complete(engine::text!("Export fertig · {a}", a = if total == 1 { engine::text::Text::of("1 Foto") } else { engine::text!("{n} Fotos", n = total) }), ctx.input(|i| i.time), target);
         } else {
             let all = failures.iter().any(|(p, _)| p.is_none()) || failures.len() >= total;
             outcome = if all { Outcome::Failed } else { Outcome::Partly };

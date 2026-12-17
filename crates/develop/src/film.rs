@@ -922,6 +922,8 @@ pub fn scene_gain(cal: &Calibration, s: &Settings) -> f32 {
     t.contrast = 0.0;
     t.shadow = 0.0;
     t.highlight = 0.0;
+    t.raw.whites = 0.0;
+    t.raw.blacks = 0.0;
     t.monochrome = false;
     let mode = cal.mode(s.color_mode.as_deref());
     let tone = crate::cached_tone_lut(&mode.tone, &t, 0.0, cal.pixel_saturation, cal.is_prepared());

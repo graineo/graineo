@@ -173,6 +173,16 @@ pub struct Grid {
     v2: Vec<f32>,
     gw2: usize,
     gh2: usize,
+    /// Mean log2 brightness and spread per block of [`COARSE_CELLS`] × [`COARSE_CELLS`] cells (the object-sized local
+    /// mean of the coarse level, [`DetailLimit::coarse`]) and the block grid's size; empty in grids from before 1.10.1
+    #[serde(default)]
+    g3: Vec<f32>,
+    #[serde(default)]
+    v3: Vec<f32>,
+    #[serde(default)]
+    gw3: usize,
+    #[serde(default)]
+    gh3: usize,
     /// Data value of white (0 EV before exposure) in the units of the analysed data
     white: f32,
     /// [`ToneEq::mask_key`] the grid was computed for
@@ -259,7 +269,8 @@ impl Grid {
         let a = box_mean(&a, gw, gh, r);
         let b = box_mean(&b, gw, gh, r);
         let (g2, v2, gw2, gh2) = block_means(&g, gw, gh, MID_CELLS);
-        Self { width: w, height: h, gw, gh, cell, a, b, g, g2, v2, gw2, gh2, white: white.max(1e-12), key: t.mask_key() }
+        let (g3, v3, gw3, gh3) = block_means(&g, gw, gh, COARSE_CELLS);
+        Self { width: w, height: h, gw, gh, cell, a, b, g, g2, v2, gw2, gh2, g3, v3, gw3, gh3, white: white.max(1e-12), key: t.mask_key() }
     }
 
     /// Does this grid fit the mask settings?
@@ -284,15 +295,27 @@ impl Grid {
         (lerp(&self.a), lerp(&self.b))
     }
 
+    /// Means, spreads (blocks only, empty for cells), grid size and mean size in analysed pixels of one scale.
+    fn scale(&self, scale: Scale) -> (&[f32], &[f32], usize, usize, f32) {
+        match scale {
+            Scale::Fine => (&self.g, &[], self.gw, self.gh, self.cell as f32),
+            Scale::Mid => (&self.g2, &self.v2, self.gw2, self.gh2, (self.cell * MID_CELLS) as f32),
+            Scale::Coarse => (&self.g3, &self.v3, self.gw3, self.gh3, (self.cell * COARSE_CELLS) as f32),
+        }
+    }
+
     /// Local mean log2 brightness around a position in analysed pixels for a pixel of log2 brightness `l` at one
-    /// level of the [`DetailLimit`] (`mid`: the coarse block means, else the cell means): the means within
+    /// level of the [`DetailLimit`] (the means of its [`Scale`]): the means within
     /// `level.radius` of that grid, weighted by a tent over the distance and by their likeness to `l`,
     /// `1 / (1 + ((g − l)/τ)²)²`, so means across an edge (much brighter or darker than the pixel) hardly count and
     /// the mean stays on the pixel's side; and the spread (variance, EV²) of those means. `l` itself (spread 0) when
     /// no mean is near.
     #[inline]
-    fn local_mean(&self, x: f32, y: f32, l: f32, level: &DetailLevel, mid: bool) -> (f32, f32) {
-        let (g, gw, gh, c) = if mid { (&self.g2, self.gw2, self.gh2, (self.cell * MID_CELLS) as f32) } else { (&self.g, self.gw, self.gh, self.cell as f32) };
+    fn local_mean(&self, x: f32, y: f32, l: f32, level: &DetailLevel, scale: Scale) -> (f32, f32) {
+        let (g, spreads, gw, gh, c) = self.scale(scale);
+        if g.is_empty() {
+            return (l, 0.0);
+        }
         let fx = (x / c - 0.5).clamp(0.0, (gw - 1) as f32);
         let fy = (y / c - 0.5).clamp(0.0, (gh - 1) as f32);
         let r = level.radius;
@@ -314,15 +337,22 @@ impl Grid {
                 let t = (v - l) * inv_tau;
                 let q = 1.0 / (1.0 + t * t);
                 let mut w = wx * wy * q * q;
-                if mid && level.inner_inv_kappa2 > 0.0 {
+                if !spreads.is_empty() && level.inner_inv_kappa2 > 0.0 {
                     // blocks a hard edge crosses (cell means disagree inside) hardly count
-                    let u = self.v2[cy * gw + cx] * level.inner_inv_kappa2;
+                    let u = spreads[cy * gw + cx] * level.inner_inv_kappa2;
                     w /= 1.0 + u * u;
                 }
                 sw += w;
                 sg += w * v;
                 sgg += w * v * v;
             }
+        }
+        // the pixel itself counts with `self_weight` (coarse level): where no like block is near (a small bright
+        // object in dark surroundings) the mean stays on the pixel instead of following the few unlike blocks
+        if level.self_weight > 0.0 {
+            sw += level.self_weight;
+            sg += level.self_weight * l;
+            sgg += level.self_weight * l * l;
         }
         if sw > 1e-6 {
             let m = sg / sw;
@@ -335,8 +365,8 @@ impl Grid {
     /// The detail of `l` at one level: its deviation from that level's local mean, softly limited with
     /// [`detail_shape`] and divided by `1 + (spread/κ²)²` ([`DetailLevel`]); and the spread.
     #[inline]
-    fn level_detail(&self, x: f32, y: f32, l: f32, level: &DetailLevel, mid: bool) -> (f32, f32) {
-        let (mean, spread) = self.local_mean(x, y, l, level, mid);
+    fn level_detail(&self, x: f32, y: f32, l: f32, level: &DetailLevel, scale: Scale) -> (f32, f32) {
+        let (mean, spread) = self.local_mean(x, y, l, level, scale);
         let q = spread * level.inv_kappa2;
         (detail_shape(l - mean, level.sigma) / (1.0 + q * q), spread)
     }
@@ -344,13 +374,20 @@ impl Grid {
     /// `l` with its detail taken out at the levels of `limit` ([`DetailLimit`]).
     #[inline]
     fn limit_detail(&self, x: f32, y: f32, l: f32, limit: &DetailLimit) -> f32 {
-        let (fine, spread) = self.level_detail(x, y, l, &limit.fine, false);
+        let (fine, spread) = self.level_detail(x, y, l, &limit.fine, Scale::Fine);
         let d = l - fine;
         match &limit.mid {
             // only where the cell means vary (texture): a flat surface next to a soft edge keeps the fine decision
-            Some(mid) => d - self.level_detail(x, y, d, mid, true).0 * texture_gate(spread, mid.texture_kappa2),
+            Some(mid) => d - self.level_detail(x, y, d, mid, Scale::Mid).0 * texture_gate(spread, mid.texture_kappa2),
             None => d,
         }
+    }
+
+    /// The mask brightness `d` (log2, fine and mid detail already taken out) with the coarse level's detail taken out as
+    /// well ([`DetailLimit::coarse`]).
+    #[inline]
+    fn limit_coarse(&self, x: f32, y: f32, d: f32, coarse: &DetailLevel) -> f32 {
+        d - self.level_detail(x, y, d, coarse, Scale::Coarse).0
     }
 }
 
@@ -445,6 +482,25 @@ impl Mask {
         let (px, py) = (self.x0 + (x as f32 + 0.5) * self.step, self.y0 + (y as f32 + 0.5) * self.step);
         let (a, b) = g.ab(px, py);
         a * g.limit_detail(px, py, l, limit) + b - g.white.log2()
+    }
+
+    /// [`Self::ev_detail_limited`] and, with a coarse level in `limit`, the same with the coarse level's detail taken
+    /// out too (`(limited, coarse)`; without a coarse level both are equal).
+    #[inline]
+    pub fn ev_detail_limited_coarse(&self, x: usize, y: usize, p: [f32; 3], limit: &DetailLimit) -> (f32, f32) {
+        let g = &*self.grid;
+        let l = brightness(p).max(g.white * FLOOR_EV.exp2()).log2();
+        let (px, py) = (self.x0 + (x as f32 + 0.5) * self.step, self.y0 + (y as f32 + 0.5) * self.step);
+        let (a, b) = g.ab(px, py);
+        // the mask with the fine and mid detail taken out; the coarse level acts on the mask itself, so the guided
+        // filter's own local mean (b) cannot bring the shading of a bright object back
+        let m = a * g.limit_detail(px, py, l, limit) + b;
+        let mc = match &limit.coarse {
+            Some(c) => g.limit_coarse(px, py, m, c),
+            None => m,
+        };
+        let w = g.white.log2();
+        (m - w, mc - w)
     }
 }
 
@@ -567,7 +623,20 @@ pub const PACK_MID_CELL: usize = 35;
 pub const PACK_V2: usize = 36;
 pub const PACK_MID_INNER: usize = 37;
 pub const PACK_MID_TEXTURE: usize = 38;
-pub const PACK_HEADER: usize = 39;
+pub const PACK_COARSE_ON: usize = 39;
+pub const PACK_COARSE_SIGMA: usize = 40;
+pub const PACK_COARSE_TAU: usize = 41;
+pub const PACK_COARSE_RADIUS: usize = 42;
+pub const PACK_COARSE_INV_KAPPA2: usize = 43;
+pub const PACK_COARSE_INNER: usize = 44;
+pub const PACK_G3: usize = 45;
+pub const PACK_GW3: usize = 46;
+pub const PACK_GH3: usize = 47;
+pub const PACK_COARSE_CELL: usize = 48;
+pub const PACK_V3: usize = 49;
+pub const PACK_COARSE_FROM: usize = 50;
+pub const PACK_COARSE_SELF: usize = 51;
+pub const PACK_HEADER: usize = 52;
 /// Table resolution of [`ExtraCurve`] (entries per EV, as the fine adjustment).
 pub const EXTRA_PER_EV: usize = LUT_PER_EV;
 
@@ -578,6 +647,9 @@ pub const EXTRA_PER_EV: usize = LUT_PER_EV;
 pub struct ExtraCurve {
     lut: Vec<f32>,
     lo: f32,
+    /// Zone EV from which up the curve decides by the coarse level of the detail limit ([`DetailLimit::coarse`]);
+    /// the curve must be 0 there. `None`: one decision for the whole curve.
+    coarse_from: Option<f32>,
 }
 
 impl ExtraCurve {
@@ -604,7 +676,24 @@ impl ExtraCurve {
             // going down: a fall towards brighter (raw[i+1] < raw[i]) is limited
             lut[i] = lut[i + 1] - (raw[i + 1] - raw[i]).max(-max_fall * step);
         }
-        Self { lut, lo }
+        Self { lut, lo, coarse_from: None }
+    }
+
+    /// The part of the curve above `split` (zone EV, where the curve is 0) decides by the coarse level of the detail
+    /// limit ([`DetailLimit::coarse`]), the part below by the fine and mid levels.
+    pub fn with_coarse_from(mut self, split: Option<f32>) -> Self {
+        self.coarse_from = split;
+        self
+    }
+
+    /// The correction of a pixel whose decisions are `fine` (fine and mid levels) and `coarse` (with the coarse level):
+    /// below [`Self::coarse_from`] by `fine`, above by `coarse` (the curve is 0 at the split, so the parts add).
+    #[inline]
+    pub fn ev_split(&self, fine: f32, coarse: f32) -> f32 {
+        match self.coarse_from {
+            Some(s) => self.ev(fine.min(s)) + self.ev(coarse.max(s)) - self.ev(s),
+            None => self.ev(fine),
+        }
     }
 
     /// Correction in EV at zone brightness `ev` (clamped to the table), interpolated.
@@ -652,6 +741,23 @@ pub struct DetailLimit {
     /// Mid level (optional): deviations of the fine-limited brightness from the block means of [`MID_CELLS`] ×
     /// [`MID_CELLS`] cells (the shading of leaves, clumps and folds over tens of pixels), taken out after the fine level
     pub mid: Option<DetailLevel>,
+    /// Coarse level (optional): deviations of the mid-limited brightness from the means of blocks of
+    /// [`COARSE_CELLS`] × [`COARSE_CELLS`] cells, weighted by their likeness to it (object-sized: the shading of a white
+    /// shoe cap, a cloud, a wall). It only decides the part of the added curve above [`ExtraCurve::coarse_from`]
+    /// (Highlights lowered), so a bright object moves as one and keeps its shading; the curve below keeps the decision
+    /// of the fine and mid levels. Without texture gate: it is meant for smooth shading.
+    pub coarse: Option<DetailLevel>,
+}
+
+/// Which means a level of the [`DetailLimit`] measures against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scale {
+    /// Cell means
+    Fine,
+    /// Block means of [`MID_CELLS`] × [`MID_CELLS`] cells
+    Mid,
+    /// Block means of [`COARSE_CELLS`] × [`COARSE_CELLS`] cells
+    Coarse,
 }
 
 /// One level of the [`DetailLimit`].
@@ -675,6 +781,8 @@ pub struct DetailLevel {
     /// spread of the fine level's cell means ([`texture_gate`]), so it acts inside texture (leaves, clumps) but not on
     /// a flat surface next to a soft edge (a lit field beside a shaded one), where it would draw a rim; 0 = off
     pub texture_kappa2: f32,
+    /// Weight of the pixel's own value in the local mean (in units of a fully like block at the centre); 0 = off
+    pub self_weight: f32,
 }
 
 /// Share of the mid level's removal at a pixel whose cell means spread by `spread` (EV²): `spread / (spread + κ²)`,
@@ -686,6 +794,8 @@ pub fn texture_gate(spread: f32, kappa2: f32) -> f32 {
 
 /// Cells per block (each direction) of the mid level of the [`DetailLimit`].
 pub const MID_CELLS: usize = 4;
+/// Cells per block (each direction) of the coarse level of the [`DetailLimit`].
+pub const COARSE_CELLS: usize = 8;
 
 
 #[inline]
@@ -835,18 +945,20 @@ impl<'a> Apply<'a> {
     /// Positive part of the added correction at pixel (x, y) in EV, for the noise brake (0 unless [`Self::with_brake`]).
     #[inline]
     pub fn brightening_ev(&self, x: usize, y: usize, p: [f32; 3]) -> f32 {
-        match &self.extra {
-            Some(c) if self.brake => c.ev(self.decision(x, y, p)).max(0.0),
-            _ => 0.0,
-        }
+        if self.brake { self.extra_ev(x, y, p).max(0.0) } else { 0.0 }
     }
 
-    /// Brightness the added correction decides by: the uncompensated zone brightness, with the detail limit taken off.
+    /// The added correction at pixel (x, y) in EV: decided by the uncompensated zone brightness, with the detail limit
+    /// taken off; above the curve's split by the coarse level as well ([`ExtraCurve::ev_split`]).
     #[inline]
-    fn decision(&self, x: usize, y: usize, p: [f32; 3]) -> f32 {
+    fn extra_ev(&self, x: usize, y: usize, p: [f32; 3]) -> f32 {
+        let Some(c) = &self.extra else { return 0.0 };
         match &self.detail {
-            Some(l) => self.mask.ev_detail_limited(x, y, p, l) + self.offset,
-            None => self.mask.ev(x, y, p) + self.offset,
+            Some(l) => {
+                let (fine, coarse) = self.mask.ev_detail_limited_coarse(x, y, p, l);
+                if l.coarse.is_some() { c.ev_split(fine + self.offset, coarse + self.offset) } else { c.ev(fine + self.offset) }
+            }
+            None => c.ev(self.mask.ev(x, y, p) + self.offset),
         }
     }
 
@@ -877,11 +989,8 @@ impl<'a> Apply<'a> {
         if self.amount != 0.0 {
             ev += balance_ev(self.amount, self.mask.pixel_ev(p) + self.offset, zone);
         }
-        if let Some(c) = &self.extra {
-            ev += match self.detail {
-                None => c.ev(raw),
-                Some(_) => c.ev(self.decision(x, y, p)),
-            };
+        if self.extra.is_some() {
+            ev += self.extra_ev(x, y, p);
         }
         if ev == 0.0 { 1.0 } else { ev.exp2() }
     }
@@ -905,6 +1014,10 @@ impl<'a> Apply<'a> {
         let g2_off = g_off + if self.detail.is_some() { n } else { 0 };
         let fine = self.detail.as_ref().map(|l| &l.fine);
         let mid = self.detail.as_ref().and_then(|l| l.mid.as_ref());
+        // the coarse level only counts with a split in the added curve and a grid that has its blocks
+        let split = self.extra.as_ref().and_then(|c| c.coarse_from);
+        let coarse = self.detail.as_ref().and_then(|l| l.coarse.as_ref()).filter(|_| split.is_some() && !g.g3.is_empty());
+        let g3_off = g2_off + if mid.is_some() { 2 * g.g2.len() } else { 0 };
         let header: [(usize, f32); PACK_HEADER] = [
             (PACK_GW, g.gw as f32),
             (PACK_GH, g.gh as f32),
@@ -945,6 +1058,19 @@ impl<'a> Apply<'a> {
             (PACK_V2, if mid.is_some() { (g2_off + g.g2.len()) as f32 } else { 0.0 }),
             (PACK_MID_INNER, mid.map_or(0.0, |l| l.inner_inv_kappa2)),
             (PACK_MID_TEXTURE, mid.map_or(0.0, |l| l.texture_kappa2)),
+            (PACK_COARSE_ON, if coarse.is_some() { 1.0 } else { 0.0 }),
+            (PACK_COARSE_SIGMA, coarse.map_or(1.0, |l| l.sigma)),
+            (PACK_COARSE_TAU, coarse.map_or(1.0, |l| l.tau)),
+            (PACK_COARSE_RADIUS, coarse.map_or(1.0, |l| l.radius)),
+            (PACK_COARSE_INV_KAPPA2, coarse.map_or(0.0, |l| l.inv_kappa2)),
+            (PACK_COARSE_INNER, coarse.map_or(0.0, |l| l.inner_inv_kappa2)),
+            (PACK_G3, if coarse.is_some() { g3_off as f32 } else { 0.0 }),
+            (PACK_GW3, g.gw3 as f32),
+            (PACK_GH3, g.gh3 as f32),
+            (PACK_COARSE_CELL, (g.cell * COARSE_CELLS) as f32),
+            (PACK_V3, if coarse.is_some() { (g3_off + g.g3.len()) as f32 } else { 0.0 }),
+            (PACK_COARSE_FROM, split.unwrap_or(0.0)),
+            (PACK_COARSE_SELF, coarse.map_or(0.0, |l| l.self_weight)),
         ];
         for (i, val) in header {
             v[i] = val;
@@ -959,6 +1085,10 @@ impl<'a> Apply<'a> {
         if mid.is_some() {
             v.extend_from_slice(&g.g2);
             v.extend_from_slice(&g.v2);
+        }
+        if coarse.is_some() {
+            v.extend_from_slice(&g.g3);
+            v.extend_from_slice(&g.v3);
         }
         v
     }

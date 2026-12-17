@@ -139,9 +139,33 @@ pub const SH_MAX_FALL: f32 = 0.7;
 /// Edges: the horizon stays within ±0.03 EV of 1.8.1 (no line), thin rims 1–4 px at most +0.037/−0.053 EV (1.8.1
 /// +0.026/−0.037); what moves more next to the tower (up to 0.07 EV) is its restored cylinder shading, not a rim.
 pub const SH_DETAIL_LIMIT: develop::tone_eq::DetailLimit = develop::tone_eq::DetailLimit {
-    fine: develop::tone_eq::DetailLevel { sigma: 1.0, tau: 0.5, radius: 2.0, inv_kappa2: 16.0, inner_inv_kappa2: 0.0, texture_kappa2: 0.0 },
-    mid: Some(develop::tone_eq::DetailLevel { sigma: 2.0, tau: 1.0, radius: 3.0, inv_kappa2: 8.0, inner_inv_kappa2: 8.0, texture_kappa2: 0.005 }),
+    fine: develop::tone_eq::DetailLevel { sigma: 1.0, tau: 0.5, radius: 2.0, inv_kappa2: 16.0, inner_inv_kappa2: 0.0, texture_kappa2: 0.0, self_weight: 0.0 },
+    mid: Some(develop::tone_eq::DetailLevel { sigma: 2.0, tau: 1.0, radius: 3.0, inv_kappa2: 8.0, inner_inv_kappa2: 8.0, texture_kappa2: 0.005, self_weight: 0.0 }),
+    coarse: Some(SH_COARSE),
 };
+
+/// Coarse level of the detail limit ([`develop::tone_eq::DetailLimit::coarse`]), only for Highlights lowered (the
+/// part of [`sh_curve`] above its anchor). Found 17.12.2026 on a white shoe cap (Fujifilm X-Pro2, low key): the
+/// guided-filter mask follows the soft shading of a bright object smaller than its window (every window holds the hard
+/// edge to the dark ground, a → 1), the Highlights ramp lies across exactly that range, and the slope limit
+/// compresses it, so the centre turned grey and the shoulder stayed white (gain −1.02 EV centre, −0.72 shoulder at
+/// Highlights −100). With this level the mask of a bright object is its likeness-weighted mean over blocks of
+/// 8 × 8 cells (reach ≈ 4 % of the long edge): centre −0.81, shoulder −0.78 EV (ratio 0.97, 0.71 before), the cap
+/// keeps its shading (darktable's tone equalizer with its exposure-independent guided filter, Aurélien Pierre,
+/// GPL-3.0, lowers the same cap evenly too, ratio 0.96; idea only, no code). Parameters, tuned on the cap, a cloud,
+/// snow with small patches in a dark forest and the synthetic tests below:
+/// - range width τ = 1 EV: blocks across the hard edge (2–4 EV) weigh a few per cent, the shading of the object
+///   (0.3–0.6 EV) counts 70 % and more; τ 0.7 gave 0.93 on the cap, 1.3 no more than 1.
+/// - weight of the pixel itself 0.5 (of a like block at the centre): a small bright patch with no like block near
+///   keeps its own decision (snow patch −0.52 EV, before −0.57; without it the patch stayed almost unlowered, L* 68 instead of 57 from 69); 1 gave 0.93 on the cap.
+/// - reach 5 blocks; 7 gave the same ratio at twice the samples, 9 less. Blocks of 6 cells 0.87, 12 cells 0.93.
+/// - soft limit σ 1.5 EV (3 changed nothing): a pixel far off its object mean (a dark seam, a small dark object inside
+///   the white) falls back to its own decision.
+/// - spread brake 1/κ² = 4 EV⁻² and inner spread 8 EV⁻² (blocks a hard edge crosses hardly count), as the mid level;
+///   no texture gate, the level is meant for smooth shading.
+/// Edges: the synthetic white/dark step keeps the white side within 0.012 EV of its far side, the dark side unmoved;
+/// the shadows rims of `detail_limit_keeps_texture_without_halo` are unchanged (the level never acts on Shadows).
+pub const SH_COARSE: develop::tone_eq::DetailLevel = develop::tone_eq::DetailLevel { sigma: 1.5, tau: 1.0, radius: 5.0, inv_kappa2: 4.0, inner_inv_kappa2: 8.0, texture_kappa2: 0.0, self_weight: 0.5 };
 
 /// Does this edit render Shadows/Highlights with the detail limit (process 4, a slider set, developed view)?
 pub fn sh_detail_needed(s: &Settings) -> bool {
@@ -175,6 +199,10 @@ pub fn sh_on_toneq(s: &Settings) -> bool {
 /// slope limit (darktable warns about curves steeper than that; RapidRAW keeps its Shadows/Highlights curves monotone
 /// for the same reason). The 1.7/1.8.0 kernel used a plain blurred luminance map instead (a halo along every strong
 /// edge, e.g. a darker rim on a grey horse head against a bright sky with Highlights lowered).
+///
+/// Highlights lowered: the part above the anchor decides by the coarse level of the detail limit as well
+/// ([`SH_COARSE`], [`develop::tone_eq::ExtraCurve::with_coarse_from`]); Shadows and Highlights raised keep the fine and
+/// mid decision.
 pub fn sh_curve(s: &Settings) -> Option<develop::tone_eq::ExtraCurve> {
     if !sh_on_toneq(s) {
         return None;
@@ -182,7 +210,8 @@ pub fn sh_curve(s: &Settings) -> Option<develop::tone_eq::ExtraCurve> {
     let (sh, hl) = (s.shadow.clamp(-1.0, 1.0) as f32, s.highlight.clamp(-1.0, 1.0) as f32);
     let mid = raw::tone::MID_GRAY.log2();
     // both zones are exactly 0 at −0.3 EV relative to middle gray: integrate the limited slope outwards from there
-    Some(develop::tone_eq::ExtraCurve::monotone(|z| tone_zones(sh, hl, z - mid, true), -16.0, 4.0, -0.3 + mid, SH_MAX_FALL))
+    let anchor = -0.3 + mid;
+    Some(develop::tone_eq::ExtraCurve::monotone(|z| tone_zones(sh, hl, z - mid, true), -16.0, 4.0, anchor, SH_MAX_FALL).with_coarse_from((hl < 0.0).then_some(anchor)))
 }
 
 /// Mask of Shadows/Highlights of process 3: the tone equalizer's guided filter with its default smoothing (diameter
@@ -1021,6 +1050,77 @@ mod detail_limit_tests {
         assert!(bad.is_empty(), "{bad:?}");
     }
 
+    /// A white dome (a shoe cap: +1.6 EV over middle gray in the centre, falling to +1.0 EV at its rim, radius 180 px)
+    /// on dark ground (−3 EV), with a hard edge. Highlights −100 lowers it as one: the gain at the shoulder (the
+    /// darker rim zone) stays close to the gain in the centre, so the dome keeps its shading instead of turning grey
+    /// in the middle; the dark ground and the ground next to the edge do not move.
+    #[test]
+    fn highlights_lower_a_white_dome_evenly() {
+        let mid = raw::tone::MID_GRAY.log2();
+        let (cx, cy, r) = (900.0f32, 675.0f32, 180.0f32);
+        let mut data = vec![0f32; W * H * 3];
+        for y in 0..H {
+            for x in 0..W {
+                let d = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt() / r;
+                let ev = if d < 1.0 { 1.6 - 0.6 * d * d } else { -3.0 };
+                data[(y * W + x) * 3..(y * W + x) * 3 + 3].fill((ev + mid).exp2());
+            }
+        }
+        let ring = |g: &[f32], a: f32, b: f32| mean((0..W * H).filter(|&k| {
+            let d = ((((k % W) as f32 - cx).powi(2) + ((k / W) as f32 - cy).powi(2)).sqrt()) / r;
+            d >= a && d < b
+        }).map(|k| g[k]));
+        for hl in [-0.3, -0.6, -1.0] {
+            let old = gains_with_highlights(&data, develop::tone_eq::DetailLimit { coarse: None, ..SH_DETAIL_LIMIT }, hl);
+            let new = gains_with_highlights(&data, SH_DETAIL_LIMIT, hl);
+            let ratio = |g: &[f32]| ring(g, 0.75, 0.92) / ring(g, 0.0, 0.25);
+            let ground = |g: &[f32]| (ring(g, 1.03, 1.1), ring(g, 1.3, 2.0));
+            println!("highlights {hl:+.1}: shoulder/centre {:.2} → {:.2} (centre {:+.2} → {:+.2} EV), ground next to the edge/away {:?} → {:?}", ratio(&old), ratio(&new), ring(&old, 0.0, 0.25), ring(&new, 0.0, 0.25), ground(&old), ground(&new));
+            assert!(ratio(&new) >= 0.9 && ratio(&new) > ratio(&old) + 0.05, "{} → {}", ratio(&old), ratio(&new));
+            let (near, far) = ground(&new);
+            assert!(near.abs() < 0.03 && far.abs() < 0.01, "ground {near} {far}");
+        }
+    }
+
+    /// Hard step white (+1.8 EV) / dark (−2 EV) with Highlights −100: the white side next to the edge is lowered like
+    /// the white side far from it (no light or dark rim), the dark side stays.
+    #[test]
+    fn highlights_coarse_level_leaves_no_rim_at_a_white_edge() {
+        let mid = raw::tone::MID_GRAY.log2();
+        let mut data = vec![0f32; W * H * 3];
+        for y in 0..H {
+            for x in 0..W {
+                let ev = if x < W / 2 { 1.8 } else { -2.0 };
+                data[(y * W + x) * 3..(y * W + x) * 3 + 3].fill((ev + mid).exp2());
+            }
+        }
+        let band = |g: &[f32], x0: usize, x1: usize| mean((100..H - 100).flat_map(|y| (x0..x1).map(move |x| y * W + x)).map(|k| g[k]));
+        let g = gains_with_highlights(&data, SH_DETAIL_LIMIT, -1.0);
+        let (near, far) = (band(&g, W / 2 - 12, W / 2 - 2), band(&g, W / 2 - 300, W / 2 - 200));
+        let dark = band(&g, W / 2 + 2, W / 2 + 12);
+        println!("white step: near {near:+.3} far {far:+.3} dark {dark:+.3} EV");
+        assert!((near - far).abs() < 0.03 && dark.abs() < 0.01, "near {near} far {far} dark {dark}");
+    }
+
+    /// A small bright patch (snow in a dark forest: 24 × 24 px at +1.6 EV on −2.5 EV) has no like block near: the coarse
+    /// level leaves its decision to the pixel, so Highlights lower it as before instead of sparing it.
+    #[test]
+    fn highlights_coarse_level_keeps_small_bright_patches() {
+        let mid = raw::tone::MID_GRAY.log2();
+        let mut data = vec![0f32; W * H * 3];
+        for y in 0..H {
+            for x in 0..W {
+                let ev = if (888..912).contains(&x) && (663..687).contains(&y) { 1.6 } else { -2.5 };
+                data[(y * W + x) * 3..(y * W + x) * 3 + 3].fill((ev + mid).exp2());
+            }
+        }
+        let patch = |g: &[f32]| mean((668..682).flat_map(|y| (893..907).map(move |x| y * W + x)).map(|k| g[k]));
+        let old = patch(&gains_with_highlights(&data, develop::tone_eq::DetailLimit { coarse: None, ..SH_DETAIL_LIMIT }, -1.0));
+        let new = patch(&gains_with_highlights(&data, SH_DETAIL_LIMIT, -1.0));
+        println!("small bright patch: {old:+.3} → {new:+.3} EV");
+        assert!((new - old).abs() < 0.08, "{old} → {new}");
+    }
+
     /// The mid level keeps the shading of leaves (blobs of ≈ 50 px, ±0.4 EV, on ground in the falling stretch of the
     /// curve): without it the mask follows the blobs and Shadows +100 flattens them; with it they keep most of their
     /// contrast. Kept contrast = 1 + regression of the log gain on the blob pattern (1 = as before).
@@ -1051,6 +1151,21 @@ mod detail_limit_tests {
         let both = kept(SH_DETAIL_LIMIT);
         println!("leaf shading kept at Shadows +100: fine level only {fine_only:.2}, with the mid level {both:.2}");
         assert!(both >= 0.85 && both > fine_only + 0.15, "{fine_only} → {both}");
+    }
+
+    /// Log2 gain per pixel of Highlights `highlight` (process 4) with the detail limit `limit` (mask as in [`gains`]).
+    fn gains_with_highlights(data: &[f32], limit: develop::tone_eq::DetailLimit, highlight: f64) -> Vec<f32> {
+        let (w3, h3) = (W / 3, H / 3);
+        let small: Vec<f32> = (0..w3 * h3 * 3).map(|i| {
+            let (p, c) = (i / 3, i % 3);
+            let (x, y) = (p % w3, p / w3);
+            (0..9).map(|k| data[((3 * y + k / 3) * W + 3 * x + k % 3) * 3 + c]).sum::<f32>() / 9.0
+        }).collect();
+        let s = Settings { process: develop::process::V19, highlight, ..Default::default() };
+        let grid = Arc::new(Grid::analyze(&small, w3, h3, 1.0, &sh_mask_settings()));
+        let mask = Mask::resample(grid, W, H, [0, 0, W, H]);
+        let t = develop::tone_eq::Apply::new(&sh_mask_settings(), &mask, 0.0, false).with_extra(sh_curve(&s)).with_detail_limit(Some(limit));
+        (0..W * H).map(|i| t.gain(i % W, i / W, [data[3 * i], data[3 * i + 1], data[3 * i + 2]]).log2()).collect()
     }
 
     /// Log2 gain per pixel of Shadows +`shadow` (process 4) with the detail limit `limit` (mask as in [`gains`]).

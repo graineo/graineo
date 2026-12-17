@@ -47,8 +47,8 @@ impl App {
         (collapse, egui::Rect::from_min_max(egui::pos2(full.left(), full.top() + skip), full.max))
     }
 
-    /// The symbols at the right end of the head QUELLE: Import (⇧⌘I) and Export (⇧⌘E). They only open the windows (the
-    /// way to both from the library's column); they are drawn right to left, so Export is placed first. A dot on the
+    /// The symbols at the right end of the head QUELLE: View folder (⌘O), Import (⇧⌘I) and Export (⇧⌘E). They only open
+    /// the dialog or the windows (the same commands as the menu); they are drawn right to left, so Export is placed first. A dot on the
     /// import symbol says an inserted card holds new photos (`import_watch.rs`); a click then opens the window with
     /// that card. The locks are those of the menu entries, with their reasons as tooltips.
     fn source_head_symbols(&mut self, ui: &mut egui::Ui) {
@@ -64,34 +64,38 @@ impl App {
         if can_export && r.clicked() {
             self.open_export();
         }
-        // without the catalogue (`library::db::CATALOG`) there is nothing to import into: no symbol
-        if !library::db::CATALOG {
-            return;
-        }
         let ctx = ui.ctx().clone();
-        let news = self.lib.import_head_news(&ctx);
-        // viewing a backup: importing is refused there, so the symbol is disabled, with the reason
-        let can_import = library::backup_view::active().is_none();
-        let r = lr::ghost_icon_button(ui, lr::Icon::TrayArrowDown, lr::ICON_BUTTON, 16.0, false, can_import);
-        if !can_import {
-            lr::hover_tip(ui, &r, crate::tr("Gesperrt, solange du eine Sicherung ansiehst – erst zurück zur Bibliothek"));
-            return;
-        }
-        let tip = lr::with_shortcut("Importieren …", "import");
-        match &news {
-            Some((_, name, n)) => {
-                let line = format!("{name} · {}", crate::trf!("{n} neu", n = crate::dialog::number(*n)));
-                lr::hover_tip(ui, &r, &format!("{tip}\n{line}"));
-                ui.painter().circle_filled(r.rect.right_top() + egui::vec2(-6.0, 6.0), 2.5, lr::TEXT_DIM());
+        if library::db::CATALOG {
+            let news = self.lib.import_head_news(&ctx);
+            let can_import = library::backup_view::active().is_none();
+            let r = lr::ghost_icon_button(ui, lr::Icon::TrayArrowDown, lr::ICON_BUTTON, 16.0, false, can_import);
+            if !can_import {
+                lr::hover_tip(ui, &r, crate::tr("Gesperrt, solange du eine Sicherung ansiehst – erst zurück zur Bibliothek"));
+            } else {
+                let tip = lr::with_shortcut("Importieren …", "import");
+                match &news {
+                    Some((_, name, n)) => {
+                        let line = format!("{name} · {}", crate::trf!("{n} neu", n = crate::dialog::number(*n)));
+                        lr::hover_tip(ui, &r, &format!("{tip}\n{line}"));
+                        ui.painter().circle_filled(r.rect.right_top() + egui::vec2(-6.0, 6.0), 2.5, lr::TEXT_DIM());
+                    }
+                    None => lr::hover_tip(ui, &r, &tip),
+                }
+                if r.clicked() {
+                    match news {
+                        Some((path, _, _)) => self.lib.import_open_source(&ctx, path),
+                        None => self.lib.open_import(&ctx),
+                    }
+                }
             }
-            None => lr::hover_tip(ui, &r, &tip),
         }
-        if r.clicked() {
-            match news {
-                Some((path, _, _)) => self.lib.import_open_source(&ctx, path),
-                None => self.lib.open_import(&ctx),
-            }
-        }
+        let cmd = crate::menu::Cmd::OpenFolder;
+        let refusal = crate::browser::refusal(cmd);
+        let allowed = refusal.is_none() && crate::command_area::policy(self.current_area(), cmd) != crate::command_area::Policy::Blocked;
+        let r = lr::ghost_icon_button(ui, lr::Icon::Folder, lr::ICON_BUTTON, 16.0, false, allowed);
+        if let Some(reason) = refusal { lr::hover_tip(ui, &r, &reason); }
+        else { lr::tip_key(ui, &r, "Ordner ansehen, ohne zu importieren", "open_folder"); }
+        if allowed && r.clicked() { self.run_cmd(cmd, &ctx); }
     }
 }
 

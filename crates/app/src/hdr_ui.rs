@@ -272,7 +272,7 @@ pub enum Event {
     /// (`key`: the result it shows)
     Thumbnail { file: i64, key: String, img: image::RgbImage },
     /// finished (text for the title bar); `created`: a new merge (not a change of one)
-    Done { text: String, file: i64, created: bool },
+    Done { text: engine::text::Text, file: i64, created: bool },
     /// new pixels of a merged photo (result `key`): the preview first, then the full resolution; the open photo takes
     /// them in place (`hdr_live.rs`)
     Pixels { file: i64, key: String, preview: bool, full: bool, meta: rawdev::merged::Meta },
@@ -888,7 +888,7 @@ fn job_as(src: &rawdev::merged::MergedSource, name: &str, undo: Option<&library:
             if !update {
                 // (no longer "being created" before the app hears that it is done: ⌘Z then takes the ordinary way)
                 CREATING.lock().unwrap_or_else(|e| e.into_inner()).retain(|f| *f != file);
-                push(Event::Done { text: crate::trf!("HDR fertig · {s} s", s = t.elapsed().as_secs_f32().round().max(1.0) as u32), file, created: !crate::hdr_batch::pending(file) });
+                push(Event::Done { text: engine::text!("HDR fertig · {s} s", s = t.elapsed().as_secs_f32().round().max(1.0) as u32), file, created: !crate::hdr_batch::pending(file) });
             }
             JobEnd::Computed
         }
@@ -1900,7 +1900,7 @@ impl crate::App {
                         // (as a message that stays a moment: the status line is taken over at once by the photo opening
                         // in its place – QA 11, N-1)
                         if removed {
-                            self.notes.complete(crate::tr("HDR abgebrochen und entfernt (Quellen bleiben)"), now, None);
+                            self.notes.complete("HDR abgebrochen und entfernt (Quellen bleiben)", now, None);
                         } else {
                             self.status = text;
                         }

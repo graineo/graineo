@@ -174,7 +174,7 @@ impl LibraryView {
     }
 
     /// Expand the tree down to folder `rel` of root folder `root`, select it and scroll there (after "+", "Ganzen
-    /// Ordner aufnehmen", an import in place). Returns `false` when the tree does not hold it yet (it is tried again
+    /// Ordner hinzufügen", an import in place). Returns `false` when the tree does not hold it yet (it is tried again
     /// after the next rebuild, [`Self::reveal_pending`]).
     pub(super) fn reveal_folder(&mut self, root: i64, rel: &str) -> bool {
         let Some(i) = self.nodes.iter().position(|k| k.root == root && k.path == rel && !k.disk_only) else {
@@ -239,7 +239,7 @@ impl LibraryView {
             crate::system::show(dir.clone());
         }
         ui.separator();
-        if lr::menu_item(ui, crate::tr("Ganzen Ordner aufnehmen …"), "", true) {
+        if lr::menu_item(ui, crate::tr("Ganzen Ordner hinzufügen …"), "", true) {
             self.ask_whole_folder(ui.ctx(), dir);
             ui.close();
         }

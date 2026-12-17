@@ -144,7 +144,7 @@ pub fn run(cache: &preview::Cache, jobs: &[preview::Job], grid: &[(i64, u32, u64
             if shape(w, h).is_some_and(|s| Some(s) != shape(fresh.width(), fresh.height())) {
                 r.wrong_large += 1;
                 wrong = true;
-                if write {
+                if write && (preview::offline_enabled() || !cache.is_protected(job.key)) {
                     preview::remove_developed(job.file, &[level]);
                     crate::browse::forget_large(&job.path, level);
                     cache.remove(job.key, level);
@@ -156,7 +156,7 @@ pub fn run(cache: &preview::Cache, jobs: &[preview::Job], grid: &[(i64, u32, u64
             if write {
                 // copies of the wrong preview in the preview store (the grid takes them before the developed one)
                 cache.remove(job.key, small);
-                if !preview::has_developed(job.file, large) {
+                if (preview::offline_enabled() || !cache.is_protected(job.key)) && !preview::has_developed(job.file, large) {
                     cache.remove(job.key, large);
                 }
             }

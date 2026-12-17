@@ -4,6 +4,9 @@
 //   node stats.mjs sql [--days N] [--host H]   the SELECT statements, separated by ";" (one wrangler call runs them all)
 //   node stats.mjs format < wrangler-json      prints the tables from the --json output of `wrangler d1 execute`
 //   node stats.mjs sample [--days N]           INSERT statements with made-up page views (local test database only)
+//   node stats.mjs downloads-sql [--days N] [--dataset D]   the SQL of the Analytics Engine API for the app downloads
+//                                              (download.mjs: blob1 app-download, blob2 platform, blob3 version, blob4 country)
+//   node stats.mjs downloads-format < api-json prints the tables from the answer of that API ({"data": [...]} per query)
 import fs from 'node:fs';
 
 export const TITLES = ['Views per day', 'Pages (top 20)', 'Countries (top 20)', 'Devices', 'Origin', 'Languages', 'App opened per day'];
@@ -23,6 +26,26 @@ export function queries({ days = 30, host = '' } = {}) {
     top('lang'),
     `SELECT day, SUM(n) AS app_opened FROM views ${where} AND path = '/app/' GROUP BY day ORDER BY day DESC`,
   ];
+}
+
+export const DOWNLOAD_TITLES = ['App downloads by platform and version', 'App downloads by country (top 20)', 'App downloads per day'];
+
+/** The Analytics Engine SQL statements (one per call of the API) for the downloads of the desktop app. */
+export function downloadQueries({ days = 30, dataset = 'graineo_web' } = {}) {
+  if (!Number.isInteger(days) || days < 1 || days > 3650) throw new Error('--days: a whole number from 1 to 3650');
+  if (!/^[a-z0-9_]{1,64}$/.test(dataset)) throw new Error('--dataset: a dataset name like graineo_web');
+  const where = `WHERE blob1 = 'app-download' AND timestamp > NOW() - INTERVAL '${days}' DAY`;
+  const sum = 'SUM(_sample_interval) AS downloads';
+  return [
+    `SELECT blob2 AS platform, blob3 AS version, ${sum} FROM ${dataset} ${where} GROUP BY platform, version ORDER BY downloads DESC, platform, version`,
+    `SELECT blob4 AS country, ${sum} FROM ${dataset} ${where} GROUP BY country ORDER BY downloads DESC, country LIMIT 20`,
+    `SELECT toDate(timestamp) AS day, ${sum} FROM ${dataset} ${where} GROUP BY day ORDER BY day DESC`,
+  ];
+}
+
+/** The tables for the answers of the SQL API, one object ({data: [...]}) per statement. */
+export function downloadFormat(answers) {
+  return answers.map((a, i) => `${DOWNLOAD_TITLES[i] || 'Result ' + (i + 1)}\n${table((a.data || []).map((r) => ({ ...r, downloads: Number(r.downloads) })))}`).join('\n');
 }
 
 /** One result set as a text table (right-aligned numbers, a total row for the counters). */
@@ -76,7 +99,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   try {
     if (cmd === 'sql') console.log(queries({ days: opt('--days') ? Number(opt('--days')) : 30, host: opt('--host') || '' }).join(';\n'));
     else if (cmd === 'format') process.stdout.write(format(JSON.parse(fs.readFileSync(0, 'utf8'))));
+    else if (cmd === 'downloads-sql') console.log(JSON.stringify(downloadQueries({ days: opt('--days') ? Number(opt('--days')) : 30, dataset: opt('--dataset') || 'graineo_web' })));
+    else if (cmd === 'downloads-format') process.stdout.write(downloadFormat(JSON.parse(fs.readFileSync(0, 'utf8'))));
     else if (cmd === 'sample') console.log(sample({ days: opt('--days') ? Number(opt('--days')) : 14 }));
-    else { console.error('usage: node stats.mjs sql|format|sample'); process.exit(2); }
+    else { console.error('usage: node stats.mjs sql|format|sample|downloads-sql|downloads-format'); process.exit(2); }
   } catch (e) { console.error('stats: ' + e.message); process.exit(2); }
 }

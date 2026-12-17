@@ -42,6 +42,26 @@ fn diff(before: &Value, after: &Value, at: &mut Path, out: &mut Vec<(Path, Optio
     }
 }
 
+/// Two leaves hold the same value: equal, or numbers (also inside arrays) that differ by less than [`TOLERANCE`].
+fn same(a: Option<&Value>, b: Option<&Value>) -> bool {
+    match (a, b) {
+        (Some(Value::Number(x)), Some(Value::Number(y))) => same_number(x.as_f64(), y.as_f64()),
+        (Some(Value::Array(x)), Some(Value::Array(y))) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same(Some(x), Some(y))),
+        (a, b) => a == b,
+    }
+}
+
+/// Largest difference of two numbers that count as the same setting: far below every slider's step (0.01 in percent
+/// sliders, 0.005 EV), far above the error of a value stored as f32 and read back as f64 (≈ 1e-8 at 1).
+const TOLERANCE: f64 = 1e-4;
+
+fn same_number(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => (a - b).abs() < TOLERANCE,
+        _ => false,
+    }
+}
+
 fn get<'a>(v: &'a Value, path: &[String]) -> Option<&'a Value> {
     path.iter().try_fold(v, |v, k| v.get(k))
 }
@@ -73,9 +93,11 @@ impl Applied {
         (!changes.is_empty()).then_some(Applied { changes })
     }
 
-    /// On: every setting the automatic setting changed still holds its automatic value in `current`.
+    /// On: every setting the automatic setting changed still holds its automatic value in `current` (numbers within
+    /// [`same_number`]: a value written back in another precision, f32 ↔ f64 or rounded to a slider's unit, is the
+    /// same value).
     pub fn is_on(&self, current: &Value) -> bool {
-        self.changes.iter().all(|(p, _, after)| get(current, p) == after.as_ref())
+        self.changes.iter().all(|(p, _, after)| same(get(current, p), after.as_ref()))
     }
 
     /// `current` with the settings the automatic setting changed set back to their values before it (everything else
@@ -178,6 +200,24 @@ mod tests {
         let x = Applied::new(&b, &f).unwrap();
         assert!(x.is_on(&f));
         assert_eq!(x.restore(&f), b);
+    }
+
+    /// Issue #48: a value written back in another precision (an f32 slider field read as f64, a percent slider
+    /// rounding 0.3 to 30/100) keeps it on; a real step of a slider does not.
+    #[test]
+    fn precision_of_written_back_values_keeps_it_on() {
+        let a = Applied::new(&before(), &after()).unwrap();
+        let mut v = after();
+        v["exposure"] = json!(0.4f32 as f64);
+        v["contrast"] = json!((0.2f64 * 100.0).round() / 100.0 + 1e-9);
+        assert!(a.is_on(&v));
+        v["contrast"] = json!(0.21);
+        assert!(!a.is_on(&v), "one step of the slider");
+        let mut v = after();
+        v["curve"] = json!([0, 2.00000001]);
+        assert!(a.is_on(&v));
+        v["curve"] = json!([0, 2, 3]);
+        assert!(!a.is_on(&v));
     }
 
     #[test]

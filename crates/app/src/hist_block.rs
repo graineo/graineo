@@ -58,6 +58,10 @@ pub(crate) enum Glyph {
 
 use engine::auto::{white_balance_auto, Auto, AutoOutcome, AutoTask};
 
+/// Changed sliders named in the message of an automatic setting ("Tonwerte: Automatisch · Belichtung +0,30 · …"): the
+/// six tone sliders fit.
+const CHIPS: usize = 6;
+
 /// What the interface shows of an automatic setting: word, title, history area, shortcut, symbol.
 pub(crate) trait AutoUi {
     /// Short word on the button (German key of the translation).
@@ -87,7 +91,7 @@ impl AutoUi for Auto {
         match self {
             Auto::WhiteBalance => "Weißabgleich: Automatisch",
             Auto::Tone => "Tonwerte: Automatisch",
-            Auto::Curve => "Gradationskurve: Auto (Helligkeit)",
+            Auto::Curve => "Gradationskurve: Auto (Spreizung)",
             Auto::Perspective => "Perspektive: Automatisch",
         }
     }
@@ -496,6 +500,30 @@ impl App {
     /// Answer of [`engine::jobs::Job::Auto`]: the new settings of the open photo, one ⌘Z step named after its area, a
     /// short message in the status. Dropped when the photo changed or its settings were edited meanwhile.
     pub(crate) fn auto_done(&mut self, index: usize, task: AutoTask, before: develop::Settings, outcome: Result<AutoOutcome, engine::text::Text>, now: f64) {
+        self.auto_done_one(index, task, before, outcome, now);
+        self.auto_run_next(index, now);
+    }
+
+    /// The next automatic setting of a click on "AUTO" with several chosen (one calculation per photo at a time): started
+    /// once the result before it is applied. The queue ends when the open photo changed.
+    fn auto_run_next(&mut self, index: usize, now: f64) {
+        if self.current.as_ref().map(|c| c.index) != Some(index) {
+            self.auto_queue.clear();
+            return;
+        }
+        while !self.auto_queue.is_empty() {
+            let a = self.auto_queue.remove(0);
+            if self.auto_on(a) || self.auto_blocked(a).is_some() {
+                continue;
+            }
+            self.run_auto(a, now);
+            if self.auto_pending.is_some() {
+                return;
+            }
+        }
+    }
+
+    fn auto_done_one(&mut self, index: usize, task: AutoTask, before: develop::Settings, outcome: Result<AutoOutcome, engine::text::Text>, now: f64) {
         let doc = self.current.as_ref().filter(|c| c.index == index).map(|c| c.loaded.doc());
         if self.auto_pending.is_some_and(|(d, p)| Some(d) == doc && p == task) {
             self.auto_pending = None;
@@ -512,13 +540,8 @@ impl App {
         }
         let a = match task {
             AutoTask::Row(a) => a,
-            // the auto buttons of the sections: as they acted directly before (no message, no named step)
-            AutoTask::Tone => {
-                history::hint(index, history::Hint::auto());
-                self.entries[index].settings = o.settings;
-                self.note_auto(index, Auto::Tone, &before);
-                return;
-            }
+            // the auto button of the tone section (and ⌘U) as the auto row: the message names the sliders it moved
+            AutoTask::Tone => Auto::Tone,
             AutoTask::Curve { rgb } => {
                 if !rgb && o.acted {
                     self.curve_channel = 0;
@@ -558,31 +581,33 @@ impl App {
         }
         self.entries[index].settings = o.settings;
         self.note_auto(index, a, &before);
-        let note = o.note.map(|(t, set)| (crate::show_text(&t), set));
+        let note = o.note;
         let after = &self.entries[index].settings;
         let changed = history::value(&before) != history::value(after);
-        let title = crate::tr(a.title());
+        let title = engine::text::Text::of(a.title());
         let text = if changed {
             history::hint(index, history::Hint::auto_of(a.area()));
             match (&note, a) {
-                (Some((t, _)), _) => format!("{title} · {t}"),
+                (Some((t, _)), _) => engine::text::Text::Parts(vec![title, engine::text::Text::Verbatim(" · ".into()), t.clone()]),
                 // the chips would only repeat the title ("Weißabgleich Automatisch") or list curve points
-                (None, Auto::Curve | Auto::WhiteBalance) => title.to_string(),
+                (None, Auto::Curve | Auto::WhiteBalance) => title,
                 _ => {
-                    let chips = history::chips(&before, after);
-                    if chips.is_empty() { title.to_string() } else { format!("{title} · {}", chips.into_iter().take(4).collect::<Vec<_>>().join(" · ")) }
+                    let chips = history::chips_text(&before, after);
+                    let mut parts = vec![title];
+                    for chip in chips.into_iter().take(CHIPS) { parts.push(engine::text::Text::Verbatim(" · ".into())); parts.push(chip); }
+                    engine::text::Text::Parts(parts)
                 }
             }
         } else {
             history::drop_hint(index);
             match &note {
                 // nothing found to straighten: the reason
-                Some((t, false)) => format!("{title} · {t}"),
-                _ => crate::trf!("{t} · keine Änderung", t = title),
+                Some((t, false)) => engine::text::Text::Parts(vec![title, engine::text::Text::Verbatim(" · ".into()), t.clone()]),
+                _ => engine::text!("{t} · keine Änderung", t = title),
             }
         };
         if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
-            eprintln!("hist auto {a:?}: {text}");
+            eprintln!("hist auto {a:?}: {}", crate::show_text(&text));
         }
         self.notes.complete(text, now, None);
     }
@@ -731,10 +756,17 @@ impl App {
             self.run_auto_library(autos, now);
             return;
         }
-        // the open photo: the ones already on stay (a click on "AUTO" applies, it never takes back)
-        for a in autos {
-            if !self.auto_on(a) {
-                self.run_auto(a, now);
+        // the open photo: the ones already on stay (a click on "AUTO" applies, it never takes back). The engine
+        // calculates one automatic setting per photo at a time, so the others wait in the queue and start with the result
+        // before them (one click applies all chosen; before, only the first one ran and the rest were dropped)
+        let mut todo: Vec<Auto> = autos.into_iter().filter(|a| !self.auto_on(*a)).collect();
+        self.auto_queue.clear();
+        if !todo.is_empty() {
+            let first = todo.remove(0);
+            self.auto_queue = todo;
+            self.run_auto(first, now);
+            if self.auto_pending.is_none() {
+                self.auto_run_next(self.current.as_ref().map_or(0, |c| c.index), now);
             }
         }
     }

@@ -236,12 +236,16 @@ fn shadows(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool 
     }
 }
 
-fn whites(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
-    pct32(ui, "Weiß", &mut s.raw.whites, "Weißpunkt: hellste Töne heller (+) oder zurückgenommen (−)", None)
+/// Whites and blacks: other cameras before their tone curve; Sigma as the end points of its tone curve
+/// (`develop::tone_levels`), which the film curve replaces (dimmed with film, as contrast).
+fn whites(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
+    let on = doc.is_some() || !s.film.is_active();
+    enabled(ui, on, |ui| pct32(ui, "Weiß", &mut s.raw.whites, "Weißpunkt: hellste Töne heller (+) oder zurückgenommen (−)", None))
 }
 
-fn blacks(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
-    pct32(ui, "Schwarz", &mut s.raw.blacks, "Schwarzpunkt: tiefste Töne heller (+) oder satter (−)", None)
+fn blacks(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
+    let on = doc.is_some() || !s.film.is_active();
+    enabled(ui, on, |ui| pct32(ui, "Schwarz", &mut s.raw.blacks, "Schwarzpunkt: tiefste Töne heller (+) oder satter (−)", None))
 }
 
 fn fill_light(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
@@ -606,8 +610,8 @@ pub static ENTRIES: &[Entry] = &[
     Entry { id: "tone.contrast", label: "Kontrast", section: "Tonwert", kind: For::Both, draw: contrast, reset: reset_field!(contrast), group: None, when: always },
     Entry { id: "tone.highlights", label: "Lichter", section: "Tonwert", kind: For::Both, draw: highlights, reset: reset_field!(highlight), group: None, when: always },
     Entry { id: "tone.shadows", label: "Tiefen", section: "Tonwert", kind: For::Both, draw: shadows, reset: reset_field!(shadow), group: None, when: always },
-    Entry { id: "tone.whites", label: "Weiß", section: "Tonwert", kind: For::Raw, draw: whites, reset: reset_field!(raw.whites), group: None, when: always },
-    Entry { id: "tone.blacks", label: "Schwarz", section: "Tonwert", kind: For::Raw, draw: blacks, reset: reset_field!(raw.blacks), group: None, when: always },
+    Entry { id: "tone.whites", label: "Weiß", section: "Tonwert", kind: For::Both, draw: whites, reset: reset_field!(raw.whites), group: None, when: always },
+    Entry { id: "tone.blacks", label: "Schwarz", section: "Tonwert", kind: For::Both, draw: blacks, reset: reset_field!(raw.blacks), group: None, when: always },
     Entry { id: "tone.fill_light", label: "Fill Light (Retinex)", section: "Tonwert", kind: For::Both, draw: fill_light, reset: reset_field!(fill_light), group: None, when: always },
     Entry { id: "presence.dehaze", label: "Dunst entfernen", section: "Präsenz", kind: For::Both, draw: dehaze, reset: reset_field!(dehaze), group: None, when: always },
     Entry { id: "presence.sky_protect", label: "Himmel schützen", section: "Präsenz", kind: For::Both, draw: sky_protect, reset: reset_field!(sky_protect), group: None, when: always },
@@ -801,8 +805,10 @@ mod tests {
     #[test]
     fn kinds_hide_sliders_of_the_other_camera() {
         assert!(find("tone.fill_light").unwrap().available(false) && find("tone.fill_light").unwrap().available(true));
-        assert!(find("tone.whites").unwrap().available(true));
-        assert!(!find("tone.whites").unwrap().available(false));
+        // whites and blacks: both kinds since 1.10.1 (Sigma: end points of its tone curve)
+        assert!(find("tone.whites").unwrap().available(true) && find("tone.whites").unwrap().available(false));
+        assert!(find("tone.blacks").unwrap().available(false));
+        assert!(!find("sharpening.texture").unwrap().available(false));
         assert!(find("tone.exposure").unwrap().available(true) && find("tone.exposure").unwrap().available(false));
     }
 

@@ -181,7 +181,7 @@ pub(super) struct Import {
     tree_version: u64,
     /// folders to check once the tree reaches them (photos dragged from several folders, a viewed folder's selection)
     want_on: HashSet<PathBuf>,
-    /// "Hinzufügen" from a folder: "Später neue Fotos in diesen Ordnern aufnehmen" (off: the folders are fenced, only the
+    /// "Hinzufügen" from a folder: "Später neue Fotos in diesen Ordnern hinzufügen" (off: the folders are fenced, only the
     /// photos chosen now). On by default, off for the catch-all folders ([`take_new_by_default`])
     pub(super) take_new: bool,
     /// test aid: folders already checked by `GRAINEO_IMPORT_TREE`
@@ -219,7 +219,7 @@ impl session::WindowState for Import {
     }
 }
 
-/// Default of "Später neue Fotos in diesen Ordnern aufnehmen" for a source folder: off for the catch-all folders
+/// Default of "Später neue Fotos in diesen Ordnern hinzufügen" for a source folder: off for the catch-all folders
 /// (Downloads, Desktop, Documents, home, [`sysdirs::catch_all_dirs`]) where files land from everywhere, else on.
 pub(super) fn take_new_by_default(q: &Path) -> bool {
     take_new_default_in(q, &sysdirs::catch_all_dirs())
@@ -1255,7 +1255,7 @@ impl LibraryView {
             if source.is_file() {
                 job.path = source.clone();
             }
-            if large > small && !library::platform::on_startup_volume(target) {
+            if preview::offline_enabled() && large > small && !library::platform::on_startup_volume(target) {
                 larges.push(Job { level: large, ..job.clone() });
             }
             // the thumbnail of the window: already upright, a JPEG of exactly this level

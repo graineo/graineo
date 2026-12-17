@@ -372,7 +372,7 @@ pub(crate) fn turn_previews(t: &PreviewTurn) -> Option<image::RgbImage> {
     if large_current {
         turn_large(&t.cache, t.key, t.file, q);
         crate::browse::set_large(&t.path, large, after_fp);
-    } else {
+    } else if preview::offline_enabled() || !t.cache.is_protected(t.key) {
         // shows an older state: goes, the background makes it anew (as after any edit)
         preview::remove_developed(t.file, &[large]);
         for l in heavy_developed(&t.cache, t.key) {

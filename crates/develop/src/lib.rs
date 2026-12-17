@@ -26,6 +26,7 @@ mod gpu_kernels;
 pub mod denoise_gpu;
 pub mod auto;
 pub mod auto_look;
+pub mod tone_levels;
 pub mod calib;
 pub mod classic_new;
 pub mod curve;
@@ -66,6 +67,7 @@ pub mod highlight_rebuild;
 mod highlight_solver;
 pub mod merrill_highlights;
 pub mod merrill_source;
+pub mod as_shot;
 pub mod geometry;
 pub mod geometry_gpu;
 pub mod inspect;
@@ -857,6 +859,8 @@ fn classic_output<'a>(counts: &'a Linear, cal: &Calibration, s: &Settings, mode:
         contrast: s.contrast,
         shadows: s.shadow,
         highlights: s.highlight,
+        whites: s.raw.whites,
+        blacks: s.raw.blacks,
         saturation: f64::from(s.saturation) * 2.0,
         sharpness: f64::from(s.sigma_sharpness),
         fill_light: f64::from(s.fill_light),
@@ -1512,8 +1516,13 @@ fn linear_tone_lut(gain: f32, c: f32) -> std::sync::Arc<Vec<u16>> {
     )
 }
 
-/// Tone curve LUT with a small cache (generating it costs a few ms).
+/// Tone table of Sigma's curve with the whites/blacks of `s` on top ([`tone_levels`]; neutral: Sigma's table itself).
 pub(crate) fn cached_tone_lut(row: &calib::ToneRow, s: &Settings, mode_contrast: f64, psat: f64, quattro: bool) -> std::sync::Arc<Vec<u16>> {
+    tone_levels::with_levels(sigma_tone_lut(row, s, mode_contrast, psat, quattro), s.raw.whites, s.raw.blacks)
+}
+
+/// Tone curve LUT with a small cache (generating it costs a few ms).
+fn sigma_tone_lut(row: &calib::ToneRow, s: &Settings, mode_contrast: f64, psat: f64, quattro: bool) -> std::sync::Arc<Vec<u16>> {
     use std::sync::{Arc, Mutex};
     type Key = [u64; 13];
     static CACHE: Mutex<Vec<(Key, Arc<Vec<u16>>)>> = Mutex::new(Vec::new());

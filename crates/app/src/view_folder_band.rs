@@ -1,7 +1,7 @@
 //! "Ordner ansehen" (⌘O) in the left panel (1.7): while a folder outside the library is only being viewed
 //! (`Source::Browse`), the left panel starts with the block "ORDNER ANSEHEN" (view_folder_tree.rs `view_section`): the
 //! folder with its path, a menu with "Unterordner einbeziehen", "Bewertungen als XMP" and "Ordner neu
-//! einlesen", ✕ to close it, its subfolders, the limit note and a row "n Fotos · m neu" (the filter) with "+ Aufnehmen"; a help card in the menu explains what
+//! einlesen", ✕ to close it, its subfolders, the limit note and a row "n Fotos · m neu" (the filter) with "+ Hinzufügen"; a help card in the menu explains what
 //! is saved where. Below it the library stays open (1.8, user: BIBLIOTHEK, ORDNER, SAMMLUNGEN as in the library). The
 //! former band below the top bar is gone; everything it offered is in the block.
 //!
@@ -36,25 +36,12 @@ impl LibraryView {
     }
 
     /// The folder opened with "Ordner ansehen", while it is open – also while another source of the library is shown
-    /// (it stays in the block "ORDNER ANSEHEN" and in the spine until ✕; issue #45).
+    /// (it stays in the block "ORDNER ANSEHEN" until ✕; issue #45).
     pub fn open_viewed_folder(&self) -> Option<&Path> {
         self.view_tree.as_ref().map(|t| t.root.as_path())
     }
 
-    /// Back to the open viewed folder (its spine button, issue #45): the folder or subfolder chosen last, as a grid.
-    pub fn return_to_viewed_folder(&mut self) {
-        let Some(rel) = self.view_tree.as_ref().map(|t| t.sel.clone()) else { return };
-        let same = matches!(self.source, Source::Browse(_));
-        self.view_select(&rel);
-        self.want_grid(!same);
-    }
 
-    /// Which entries of the collapsed left panel's spine are the shown source: the viewed folder, "Alle Fotos",
-    /// "Schnellsammlung", "Zuletzt importiert".
-    pub fn spine_marks(&self) -> [bool; 4] {
-        let marked = |q: Source| self.source_marked(&q);
-        [self.viewed_folder().is_some(), marked(Source::All), marked(Source::Quick), marked(Source::Recent)]
-    }
 }
 
 #[cfg(test)]
@@ -102,17 +89,18 @@ mod tests {
                 });
             })
         };
-        // issue #45: "Alle Fotos" keeps the viewed folder open (spine and block); its button leads back to it
+        // issue #45: "Alle Fotos" keeps the viewed folder block open; its row leads back to it
         b.show_source(Source::All);
         assert_eq!((b.viewed_folder(), b.open_viewed_folder()), (None, Some(dir.as_path())));
-        assert!(!b.spine_marks()[0] && b.spine_marks()[1]);
-        b.return_to_viewed_folder();
+        let visible = frame(&mut b, 0.0, vec![]);
+        assert!(texts(&visible).iter().any(|t| t.contains(&folder_name(&dir))), "the card remains when another source is selected");
+        b.view_select("");
         assert_eq!(b.viewed_folder(), Some(dir.as_path()));
         assert_eq!(b.visible.len(), 2, "the viewed photos are back");
         let out = frame(&mut b, 0.0, vec![]);
         let all = texts(&out).join(" | ");
         let name = folder_name(&dir);
-        for t in [name.as_str(), crate::tr("+ Aufnehmen"), &crate::tr("Ordner ansehen").to_uppercase()] {
+        for t in [name.as_str(), crate::tr("+ Hinzufügen"), &crate::tr("Ordner ansehen").to_uppercase()] {
             assert!(all.contains(t), "{t}: {all}");
         }
         // ✕ at the right end of the folder row

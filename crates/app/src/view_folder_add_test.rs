@@ -211,7 +211,6 @@ fn adding_a_selection_of_a_viewed_folder() {
     assert_eq!(a.lib.browse_menu(p07), Some(library_ui::view_folder_library::BrowseMenu::Show));
     let _ = a.lib.menu_external(library_ui::Menu::ShowInLibrary, &ctx);
     frame(&mut a);
-    assert!(!a.lib.spine_marks()[0], "the library folder is shown, not the viewed folder");
     assert_eq!(a.lib.active_image(), Some(p07));
 
     crate::delete::TEST_CONFIRM.store(false, Ordering::SeqCst);
@@ -383,4 +382,42 @@ fn drop_from_subfolders_takes_only_the_drop() {
     assert_eq!(files, want, "exactly the drop: no loose photo of the common folder, a2 not");
     a.lib.import_test_close();
     let _ = sysdirs::vfs::remove_dir_all(&base);
+}
+
+/// The real left panel retains the viewed-folder card across a source change, until closed.
+#[test]
+fn viewed_folder_card_survives_source_change() {
+    assert!(crate::test_data_guard::own_data());
+    let _lock = crate::ui_test::app_lock();
+    let dir = sysdirs::temp_dir().join(format!("graineo-view-card-{}", sysdirs::process::id()));
+    sysdirs::vfs::create_dir_all(&dir).unwrap();
+    image::RgbImage::from_pixel(8, 8, image::Rgb([20, 40, 60])).save(dir.join("one.png")).unwrap();
+    let ctx = egui::Context::default();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut app = App::new(&cc);
+    app.open_folder_inner(dir.clone());
+    app.tab = Tab::Library;
+    let mut time = 0.0;
+    let mut frame = |app: &mut App, events| {
+        time += 0.1;
+        let mut input = egui::RawInput { time: Some(time), focused: true, events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
+        input.viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { focused: Some(true), ..Default::default() });
+        app.raw_input_hook(&ctx, &mut input);
+        let out = crate::ui_test::run(&ctx, input, |ui| app.ui(ui, &mut eframe::Frame::_new_kittest()));
+        app.handle_results(&ctx);
+        app.sync_source(false);
+        out
+    };
+    for _ in 0..5 { frame(&mut app, vec![]); }
+    assert_eq!(ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("test-open-folder-active"))), Some(true));
+    app.lib.test_show_all();
+    let out = frame(&mut app, vec![]);
+    assert!(app.lib.open_viewed_folder().is_some());
+    assert_eq!(ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("test-open-folder-active"))), Some(false));
+    assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains(&dir.file_name().unwrap().to_string_lossy().to_string()))));
+    let pos = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("open-folder-close-rect"))).unwrap().center();
+    let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    frame(&mut app, vec![egui::Event::PointerMoved(pos), press(true)]);
+    frame(&mut app, vec![press(false)]);
+    assert!(app.lib.open_viewed_folder().is_none());
 }

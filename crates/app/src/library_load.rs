@@ -206,6 +206,8 @@ pub(super) struct Loader {
     wanted: Option<u64>,
     /// number of the load shown
     pub(super) applied: u64,
+    /// when that load was adopted: views derived from the database (pair search) settle on it instead of polling
+    pub(super) adopted_at: Option<sysdirs::clock::Instant>,
     running: Option<Receiver<Result<Loaded, String>>>,
     /// callbacks waiting for a load newer than the number
     pub(super) then: Vec<(u64, Then)>,
@@ -385,6 +387,7 @@ impl LibraryView {
         }
         let t = sysdirs::clock::Instant::now();
         self.loader.applied = l.seq;
+        self.loader.adopted_at = Some(t);
         if self.loader.wanted.is_some_and(|w| l.seq > w) {
             self.loader.wanted = None;
         }

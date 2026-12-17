@@ -38,7 +38,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 serde_json = "1"
 rayon = "1"
 # synthetic test libraries (`graineo-dev bench-data`, `series-measure`)
-rusqlite = { version = "0.41.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 # Sensor analyses (`graineo-dev sensor`)
 sensor_view = { path = "../sensor_view" }
 

@@ -31,7 +31,7 @@ pub struct Split {
     shadowed: HashSet<i64>,
     /// "Nicht in der Bibliothek": only the photos without an entry (for the session, like the folder's sort order)
     pub only_new: bool,
-    /// names of viewed photos whose content is in the library at another place (not new, "Aufnehmen" would skip them)
+    /// names of viewed photos whose content is in the library at another place (not new, "Hinzufügen" would skip them)
     twins: HashSet<String>,
     /// what [`twins`](Self::twins) was computed for: folder, number of photos without an entry, library load
     twins_key: Option<(PathBuf, usize, u64)>,

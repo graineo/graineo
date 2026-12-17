@@ -215,6 +215,39 @@ if (statsFile) {
   }
 } else console.log('  (counter not checked: no --stats file; on Cloudflare see the Analytics Engine dataset)');
 
+// ---- direct downloads of the desktop app (/download/<platform>: 302 to GitHub, counted anonymously)
+{
+  const RELEASES = 'https://github.com/graineo/graineo/releases/';
+  const local = !!statsFile; // the local stand-in serves a made-up latest.json (9.9.9, no linux-aarch64)
+  for (const [platform, want] of [['macos', '.dmg'], ['windows', '.zip'], ['linux-x86_64', '.tar.gz'], ['linux-arm64', null]]) {
+    const r = await request(at('/download/' + platform), { headers: { Referer: REFERER } });
+    const to = r.headers.location || '';
+    ok(r.status === 302 && to.startsWith(RELEASES), `/download/${platform}: 302 to GitHub (${r.status} ${to})`);
+    ok(r.headers['cache-control'] === 'no-store' && r.headers['referrer-policy'] === 'no-referrer', `/download/${platform}: no-store, no referrer`);
+    if (local && want) ok(to === `${RELEASES}download/v9.9.9/graineo-9.9.9-${platform === 'macos' ? 'macos-universal' : platform === 'windows' ? 'windows-x64' : platform}${want}`, `/download/${platform}: the file of the list${platform === 'macos' ? ' (.dmg instead of .zip)' : ''}`);
+    if (local && !want) ok(to === RELEASES + 'latest', `/download/${platform}: platform missing in the list -> release page`);
+  }
+  ok((await request(at('/download/beos'))).status === 404, '/download/<unknown platform>: 404');
+  ok((await request(at('/download/'))).status === 404, '/download/: 404');
+  ok((await request(at('/download/macos'), { method: 'HEAD' })).status === 302, '/download/macos HEAD: 302');
+  ok((await request(at('/download/macos'), { method: 'POST' })).status === 405, '/download/macos POST: 405');
+  if (local) {
+    const count = () => fs.readFileSync(statsFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((pt) => pt.blobs?.[0] === 'app-download');
+    const before = count().length;
+    await request(at('/download/windows'), { smoke: false, headers: { Referer: REFERER, DNT: '1' } });
+    await request(at('/download/windows'), { smoke: false, headers: { Referer: REFERER, 'Sec-GPC': '1' } });
+    await request(at('/download/linux-arm64'), { smoke: false });
+    await request(at('/download/macos'), { smoke: false, method: 'HEAD' });
+    ok(count().length === before, 'download counter: DNT, GPC, fallbacks, HEAD and test runs are not counted');
+    await request(at('/download/windows'), { smoke: false, headers: { Referer: REFERER } });
+    const pts = count();
+    ok(pts.length === before + 1, `download counter: one data point for a download (${pts.length - before})`);
+    const pt = pts[pts.length - 1];
+    ok(JSON.stringify(pt.blobs) === JSON.stringify(['app-download', 'windows', '9.9.9', 'DE']), `download counter: kind, platform, version, country ${JSON.stringify(pt.blobs)}`);
+    ok(!/127\.0\.0\.1|::1|graineo-smoke|example\.org|referer|Standincity|64500|50\.1|FRA/i.test(JSON.stringify(pt)), 'download counter: no IP address, User-Agent, Referer, city, ASN or data centre');
+  }
+}
+
 // ---- page-view counter (local stand-in only: the real table is in D1 and is never touched by a smoke run)
 if (viewsFile) {
   const db = new DatabaseSync(viewsFile, { readOnly: true });

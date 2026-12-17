@@ -180,7 +180,7 @@ pub enum Action {
     Rated(Vec<crate::rating::Value>),
     Status(String),
     /// A completed import for this session's activity history.
-    ActivityDone { text: String, target: Option<crate::activity_done::Target> },
+    ActivityDone { text: engine::text::Text, target: Option<crate::activity_done::Target> },
     /// create a virtual copy of this image (the app takes over settings and opens the copy)
     VirtualCopy(i64),
     /// delete the selected photos (confirmation, trash)
@@ -628,9 +628,10 @@ static GRID_COMPLETE_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::
 /// again – the change then tidies once more).
 fn tidy_previews(cache: &preview::Cache, why: &str) {
     pools::platform::background_priority();
+    if !preview::offline_enabled() { return; }
     let (small, large) = (preview::small(), preview::large());
     let t = sysdirs::clock::Instant::now();
-    let (derived, removed) = cache.tidy_levels(small, large, &|| (preview::small(), preview::large()) == (small, large));
+    let (derived, removed) = cache.tidy_levels(small, large, &|| preview::offline_enabled() && (preview::small(), preview::large()) == (small, large));
     engine::log(&format!("previews tidied ({why}): {derived} derived from larger levels, {removed} of other levels removed, {:.1} s", t.elapsed().as_secs_f64()));
 }
 
@@ -687,7 +688,7 @@ pub struct LibraryView {
     pending_reveal: Option<(i64, String)>,
     /// selection folders (root, relative path), `library::folder_model::selection_folders`
     selections: HashSet<(i64, String)>,
-    /// "Ganzen Ordner aufnehmen" / "+" on a folder only partly in the library (`folder_model_ui.rs`)
+    /// "Ganzen Ordner hinzufügen" / "+" on a folder only partly in the library (`folder_model_ui.rs`)
     whole: folder_model_ui::WholeAsk,
     held: held_folders_ui::HeldAsk,
     open_folders: HashSet<(i64, String)>,
@@ -2016,7 +2017,10 @@ impl LibraryView {
         for file in crate::large_preview::take_finished() {
             let large = preview::large();
             if let (Some(e), Some(z)) = (&self.generator, self.rows.iter().find(|z| z.file == file)) {
-                e.cache().remove(self.key(z), large);
+                let key = self.key(z);
+                if preview::offline_enabled() || !e.cache().is_protected(key) {
+                    e.cache().remove(key, large);
+                }
             }
             self.textures.remove(&(file, large));
             if self.large_requested == Some(file) {
@@ -2256,6 +2260,9 @@ impl LibraryView {
 
     /// A row of the left panel clicked: show `q` in the grid, also when it is the source already shown (from the
     /// single view a click on the row leads back to its grid). Programmatic switches use `set_source`.
+    #[cfg(test)]
+    pub(crate) fn test_show_all(&mut self) { self.show_source(Source::All); }
+
     pub(super) fn show_source(&mut self, q: Source) {
         let changed = self.source != q;
         self.set_source(q);
@@ -3533,7 +3540,7 @@ impl LibraryView {
                     if n > 0 {
                         self.duplicates_stale();
                     }
-                    return Some(Action::Status(crate::trf!("{a} aufgenommen, {b} ausgelassen", a = crate::dialog::count(n, crate::tr("Foto"), crate::tr("Fotos")), b = crate::dialog::count(v["left_out"].as_u64().unwrap_or(0) as usize, crate::tr("Ordner"), crate::tr("Ordner")))));
+                    return Some(Action::Status(crate::trf!("{a} hinzugefügt, {b} ausgelassen", a = crate::dialog::count(n, crate::tr("Foto"), crate::tr("Fotos")), b = crate::dialog::count(v["left_out"].as_u64().unwrap_or(0) as usize, crate::tr("Ordner"), crate::tr("Ordner")))));
                 }
                 // new files in a selection: one line, once per change (folder model F4)
                 let notice = if v["kind"] == "sync" || v["kind"] == "check" { folder_model_ui::selection_notice(&v) } else { None };
@@ -4403,7 +4410,7 @@ impl LibraryView {
         if let Some(d) = moved {
             self.reload();
             if d.verdict != crate::dialog::Verdict::Red {
-                actions.push(Action::ActivityDone { text: format!("{} · {}", d.title, d.summary), target: None });
+                actions.push(Action::ActivityDone { text: format!("{} · {}", d.title, d.summary).into(), target: None });
             }
             self.dialog = Some(Dialog::Outcome { title: d.title, verdict: d.verdict, summary: d.summary, rows: d.rows, details: d.details });
         }
@@ -4797,6 +4804,8 @@ impl LibraryView {
         // the ring of a selection and the mark of an unreachable root sit left of the count: the name stops before them
         let marked = (selection && !disk_only) || (offline && depth == 0);
         let (click, triangle, resp) = Self::list_row_sense(ui, egui::Sense::click(), None, &display, number, active, depth, has_children.then_some(open), dimmed, if marked { MARK_ROOM } else { 0.0 });
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("test-folder-row", root, &path)), resp.rect));
         let selection_tip = (selection && !disk_only).then_some("Nur ausgewählte Fotos – neue Dateien in diesem Ordner kommen nicht von selbst dazu");
         row_tip(ui, &resp, &display, selection_tip);
         // a selection: only the photos chosen are in the library, nothing new comes in by itself (folder model F4) –
@@ -4864,13 +4873,13 @@ impl LibraryView {
                         }
                     }
                 }
-                // "Neue Fotos automatisch aufnehmen": off = fenced (only the photos in the library now, the sync takes in
+                // "Neue Fotos automatisch hinzufügen": off = fenced (only the photos in the library now, the sync takes in
                 // nothing new there, `library::manage::set_takes_new`); on again: the next sync takes in what is new
                 if let (Some(s), false, true) = (self.roots.iter().find(|x| x.id == root), apple, selection) {
                     // a selection: taken in as a whole only after a question with the numbers (F10)
                     let here = PathBuf::from(format!("{}{}", s.path, path).trim_end_matches('/'));
                     ui.separator();
-                    if lr::menu_item(ui, crate::tr("Ganzen Ordner aufnehmen …"), "", !self.work.lock().unwrap_or_else(|e| e.into_inner()).running) {
+                    if lr::menu_item(ui, crate::tr("Ganzen Ordner hinzufügen …"), "", !self.work.lock().unwrap_or_else(|e| e.into_inner()).running) {
                         self.ask_whole_folder(ui.ctx(), here);
                         ui.close();
                     }
@@ -4879,7 +4888,7 @@ impl LibraryView {
                     if let Some(was) = self.db.as_ref().and_then(|db| library::manage::takes_new(db, &here)) {
                         ui.separator();
                         let mut on = was;
-                        let r = lr::switch_text(ui, &mut on, "Neue Fotos automatisch aufnehmen");
+                        let r = lr::switch_text(ui, &mut on, "Neue Fotos automatisch hinzufügen");
                         lr::hover_tip(ui, &r, "Aus: nur die Fotos, die jetzt in der Bibliothek sind; neue Dateien in diesem Ordner und darunter kommen nicht dazu");
                         if on != was {
                             // written by the background writer (the UI never waits for the library lock); the
@@ -4922,6 +4931,10 @@ impl LibraryView {
             if disk_only {
                 if disk.is_some() {
                     self.view_not_in_catalog(root, &path);
+                    self.want_grid(true);
+                } else if let Some((source, _)) = self.root_rows.iter().find(|(source, _)| source.id == root) {
+                    let dir = PathBuf::from(format!("{}{}", source.path, path.trim_end_matches('/')));
+                    self.browse_folder(&dir, None);
                     self.want_grid(true);
                 }
             } else {
@@ -5022,7 +5035,7 @@ impl LibraryView {
             ((lr::Icon::TrayArrowDown, crate::tr("Importieren"), "Von Karte, Kamera oder aus einem Ordner. Die Fotos bleiben, werden kopiert oder verschoben.", "import"), Some(0)),
             ((lr::Icon::Images, crate::tr("Aus Lightroom"), "Fotos, Sterne, Sammlungen und Bearbeitungen übernehmen. Der Katalog wird nur gelesen.", ""), Some(1)),
             ((lr::Icon::SquaresFour, crate::tr("Aus Capture One"), "Fotos, Sterne, Etiketten, Stichwörter und Alben übernehmen. Der Katalog wird nur gelesen.", ""), Some(3)),
-            ((lr::Icon::FolderOpen, crate::tr("Ordner ansehen"), "Einmalig ansehen, eingeschränkt: nichts wird in die Bibliothek aufgenommen. Verändert nichts.", "open_folder"), None),
+            ((lr::Icon::FolderOpen, crate::tr("Ordner ansehen"), "Ordner ansehen, ohne zur Bibliothek hinzuzufügen", "open_folder"), None),
         ]
         .into_iter()
         .filter(|(_, action)| library::db::CATALOG || action.is_none())
@@ -8461,7 +8474,7 @@ impl LibraryView {
             move |db| plan(db).and_then(|mut v| library::relocate::execute_step(db, &mut v, &crate::move_folder_ui::dispose).map(|_| (v, ticket.load(db).ok()))),
             |b, actions, r| match r {
                 Ok((v, loaded)) => {
-                    actions.push(Action::ActivityDone { text: v.title.clone(), target: None });
+                    actions.push(Action::ActivityDone { text: v.title.clone().into(), target: None });
                     actions.push(Action::Status(crate::trf!("{a} – ⌘Z macht es rückgängig", a = v.title)));
                     b.moves.push((crate::undo_order::tick(), v.id.clone()));
                     b.adopt_or_reload(loaded);
@@ -9741,10 +9754,11 @@ impl LibraryView {
                 // outdated: the developed large level of the previous edit, earlier small levels and every level
                 // from the camera file
                 // (the large level stays if it shows this development)
-                let earlier: Vec<u32> = [256, 512, 1024].into_iter().filter(|&l| l != small_level).chain((!large_current).then_some(large_level)).collect();
+                let keep_offline = !preview::offline_enabled() && key.zip(cache.as_ref()).is_some_and(|(key, cache)| cache.is_protected(key));
+                let earlier: Vec<u32> = [256, 512, 1024].into_iter().filter(|&l| l != small_level).chain((!large_current && !keep_offline).then_some(large_level)).collect();
                 preview::remove_developed(file, &earlier);
                 if let (Some(key), Some(cache)) = (key, cache) {
-                    if large_current {
+                    if large_current || keep_offline {
                         cache.remove(key, small_level);
                     } else {
                         cache.remove_all(key);
@@ -10063,6 +10077,16 @@ impl LibraryView {
     /// View folder (⌘O): if it is in the library, its folder source; otherwise a
     /// temporary source with the folder's images (not added to the library).
     /// `active`: activate this image.
+    pub(crate) fn folder_is_whole(&self, dir: &std::path::Path) -> bool {
+        let target = view_folder_library::dir_key(&dir.to_string_lossy());
+        self.folder.iter().any(|o| self.folder_paths.get(&o.id).is_some_and(|p| view_folder_library::dir_key(p) == target))
+            && self.db.as_ref().is_some_and(|db| !library::manage::is_partial_dir(db, dir) && !library::folder_model::partly_in(db, dir))
+    }
+
+    pub(crate) fn add_whole_from_open(&mut self, ctx: &egui::Context, dir: PathBuf) {
+        self.ask_whole_folder(ctx, dir);
+    }
+
     pub fn browse_folder(&mut self, dir: &std::path::Path, active: Option<&std::path::Path>) {
         let target = view_folder_library::dir_key(&dir.to_string_lossy());
         let known = self.folder.iter().find(|o| self.folder_paths.get(&o.id).is_some_and(|p| view_folder_library::dir_key(p) == target)).map(|o| (o.root, o.path.clone()));
@@ -10235,6 +10259,52 @@ mod media_library_tests {
             assert_eq!(nested, HashSet::from([2, 3]), "{order:?}");
             assert_eq!((b.nodes[0].count, b.nodes[1].count, b.nodes[2].count), (7, 6, 4), "{order:?}");
         }
+    }
+
+    /// Inject the scan result and exercise the real folder row without starting a background scan.
+    #[test]
+    fn disk_only_parent_click_opens_recursive_browse() {
+        let _lock = crate::ui_test::app_lock();
+        let base = sysdirs::temp_dir().join(format!("graineo-disk-parent-{}", sysdirs::process::id()));
+        for name in ["a/b/x.png", "a/c/y.png"] {
+            let path = base.join(name);
+            sysdirs::vfs::create_dir_all(path.parent().unwrap()).unwrap();
+            image::RgbImage::from_pixel(8, 8, image::Rgb([30, 60, 90])).save(path).unwrap();
+        }
+        library::settings::set(super::view_folder_tree::SUBFOLDERS_KEY, serde_json::json!(true));
+        let ctx = egui::Context::default();
+        let mut b = LibraryView::new(&ctx);
+        let root_path = format!("{}/", base.display());
+        let root = library::db::Root { id: 1, path: root_path.clone(), name: "root".into(), origin: "lightroom".into() };
+        b.nodes = vec![Node { root: 1, ..Default::default() }];
+        b.root_rows = vec![(root, 0)];
+        let scan = |rel: &str| library::not_in_catalog::Entry { root: 1, root_path: root_path.clone(), rel: rel.into(), count: 1, bytes: 0, formats: vec![], reason: library::not_in_catalog::Reason::LightroomRoot, hint: None, known: 0 };
+        b.not_in_catalog.copy = vec![scan("a/b/"), scan("a/c/")];
+        b.not_in_catalog_in_tree();
+        let index = b.nodes.iter().position(|node| node.path == "a/").unwrap();
+        assert_eq!(b.nodes[index].disk, None);
+        let frame = |b: &mut LibraryView, time, events| {
+            let input = egui::RawInput { time: Some(time), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0))), events, ..Default::default() };
+            crate::ui_test::run(&ctx, input, |ui| { egui::CentralPanel::default().show(ui, |ui| b.folder_node(ui, index, 0, false)); });
+        };
+        let click = |b: &mut LibraryView, time: f64| {
+            frame(b, time, vec![]);
+            let r = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("test-folder-row", 1_i64, "a/")))).unwrap();
+            let pos = egui::pos2(r.left() + 55.0, r.center().y);
+            let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            frame(b, time + 0.1, vec![egui::Event::PointerMoved(pos), press(true)]);
+            frame(b, time + 0.2, vec![press(false)]);
+        };
+        click(&mut b, 1.0);
+        assert_eq!(b.viewed_folder(), Some(base.join("a").as_path()));
+        assert_eq!(b.visible.len(), 2);
+        b.show_source(Source::All);
+        image::RgbImage::from_pixel(8, 8, image::Rgb([70, 40, 20])).save(base.join("a/own.png")).unwrap();
+        b.nodes[index].disk = Some(1);
+        b.not_in_catalog.copy.push(scan("a/"));
+        click(&mut b, 3.0);
+        assert_eq!(b.viewed_folder(), Some(base.join("a").as_path()));
+        assert_eq!(b.visible.len(), 3);
     }
 
     #[test]

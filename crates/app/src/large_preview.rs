@@ -50,7 +50,7 @@ fn queue() -> &'static (Mutex<Queue>, Condvar) {
 /// counts like a developed large preview (asked only when the fingerprint matches).
 pub fn schedule(file: i64, path: &Path, settings: &Settings, fingerprint: u64, offline_developed: impl FnOnce() -> bool) {
     // only photos on other drives have an offline copy (large level); on this Mac the original is loaded
-    if file <= 0 || library::platform::on_startup_volume(path) {
+    if !library::preview::offline_enabled() || file <= 0 || library::platform::on_startup_volume(path) {
         return;
     }
     // already developed with exactly these settings: no second development at full resolution (each visit of a photo
@@ -109,6 +109,11 @@ fn worker() {
             }
         };
         let (file, p) = job;
+        if !library::preview::offline_enabled() {
+            let mut q = m.lock().unwrap();
+            if q.newest.get(&file) == Some(&p.generation) { q.newest.remove(&file); }
+            continue;
+        }
         // while the user is paging through images, opening them has priority (processor and NAS)
         pools::foreground::wait(Duration::from_secs(10));
         let level = library::preview::large();
@@ -125,6 +130,7 @@ fn worker() {
         match result {
             Ok(img) => {
                 drop(q);
+                if !library::preview::offline_enabled() { continue; }
                 // the level may have changed during the render
                 let level_now = library::preview::large();
                 let img = library::preview::downscale(img, level_now);

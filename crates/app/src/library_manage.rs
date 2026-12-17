@@ -1138,7 +1138,7 @@ impl LibraryView {
                             Some(Err(e)) => dialog::warning(ui, e),
                         }
                         let hint = if rel.is_empty() {
-                            crate::tr("Später wieder aufnehmen: Importieren … → An Ort und Stelle.")
+                            crate::tr("Später wieder hinzufügen: Importieren … → An Ort und Stelle.")
                         } else {
                             crate::tr("Der Abgleich nimmt den Ordner nicht wieder auf. Importieren … → An Ort und Stelle nimmt ihn später wieder auf.")
                         };
@@ -1241,7 +1241,7 @@ impl LibraryView {
                         }
                         if *kind == manage::COLLECTION {
                             ui.add_space(4.0);
-                            let label = crate::trf!("Ausgewählte Fotos aufnehmen ({a})", a = selected.len());
+                            let label = crate::trf!("Ausgewählte Fotos hinzufügen ({a})", a = selected.len());
                             ui.add_enabled_ui(!selected.is_empty(), |ui| {
                                 dialog::option(ui, with_selection, &label, "", None);
                             });

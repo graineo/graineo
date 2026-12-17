@@ -204,7 +204,8 @@ impl App {
             let tip = if compare_blocks { blocked_tip.as_str() } else { t_sensor.as_str() };
             for (w, icon, tip, enabled) in [(ToolTab::Sensor, crate::tool_table::get(ToolTab::Sensor).icon, tip, has_image && !compare_blocks)] {
                 let on = active == w && panel_open;
-                let (clicked, rect) = lr::tool_rail_button_rect(ui, icon, on, enabled, tip);
+                let response = lr::tool_rail_button_labeled_marker(ui, icon, None, on, enabled, false, tip, false, 1.0, (active == w).then_some((crate::panel_zones::Side::Right, panel_open)));
+                let (clicked, rect) = (response.clicked() && enabled, response.rect);
                 crate::sections::interact::tool_fixed_button(crate::panel_zones::Side::Right, "sensor", rect);
                 if on {
                     self.rail_active_rect = Some(rect);
@@ -253,6 +254,8 @@ impl App {
                     self.look_head_buttons(ui, quick_enabled);
                 }
                 if w == ToolTab::Activity {
+                    // the active (filled) play button must not touch its neighbours
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     let more = lr::ghost_icon_button(ui, lr::Icon::DotsThreeVertical, lr::ICON_BUTTON, 15.0, false, true);
                     lr::hover_tip(ui, &more, crate::tr("Weitere Aktionen"));
                     egui::Popup::menu(&more).align(egui::RectAlign::BOTTOM_END).show(|ui| {

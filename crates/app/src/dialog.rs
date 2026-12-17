@@ -154,12 +154,18 @@ fn show_inner(ctx: &egui::Context, id: &str, title: &str, width: f32, content: i
         ui.add_space(10.0);
         ui.separator();
         ui.add_space(6.0);
+        // the extra button sits left of the row's buttons; when the translated texts do not fit side by side it gets a row of
+        // its own above them (it never touches the "Esc" hint)
+        let stacked = extra.is_some_and(|t| !extra_fits(ui, &buttons, t, width));
+        if let (true, Some(t)) = (stacked, extra) {
+            extra_clicked = ui.add(extra_button(t)).clicked();
+        }
         answer = button_row(ui, &buttons);
-        if let Some(t) = extra {
+        if let (false, Some(t)) = (stacked, extra) {
             // left of the row's buttons (drawn after them in the right-to-left row)
             let row = ui.min_rect();
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(egui::pos2(row.left(), row.bottom() - BUTTON_H), row.max)).layout(egui::Layout::left_to_right(egui::Align::Center)));
-            extra_clicked = child.add(egui::Button::new(crate::tr(t)).min_size(egui::vec2(90.0, BUTTON_H)).corner_radius(0.0).fill(Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0, crate::lr::FIELD_STROKE()))).clicked();
+            extra_clicked = child.add(extra_button(t)).clicked();
         }
     });
     // Keys only for the topmost dialog (a confirmation dialog above another one takes them alone)
@@ -255,6 +261,37 @@ pub fn show_scrolling(ctx: &egui::Context, id: &str, title: &str, width: f32, fo
         }
     }
     answer
+}
+
+fn extra_button(t: &str) -> egui::Button<'static> {
+    egui::Button::new(crate::tr(t)).min_size(egui::vec2(90.0, BUTTON_H)).corner_radius(0.0).fill(Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0, crate::lr::FIELD_STROKE()))
+}
+
+/// Width of a one-line text at the given size (for the room estimate of the button row).
+fn text_width(ui: &egui::Ui, t: &str, small: bool) -> f32 {
+    let font = if small { egui::TextStyle::Small } else { egui::TextStyle::Button }.resolve(ui.style());
+    ui.painter().layout_no_wrap(t.to_string(), font, Color32::WHITE).size().x
+}
+
+/// Whether the extra button fits beside the button row (both estimated from their texts, plus a gap of 16 pt).
+fn extra_fits(ui: &egui::Ui, k: &Buttons, extra: &str, width: f32) -> bool {
+    const PAD: f32 = 20.0;
+    const GAP: f32 = 8.0;
+    let default = k.default_answer();
+    let mut used = 0.0;
+    if let Some((text, _, _)) = k.primary {
+        used += (text_width(ui, &crate::tr(text), false) + PAD).max(110.0) + GAP;
+        if default == Some(Answer::Primary) {
+            used += text_width(ui, "↩", true) + GAP;
+        }
+    }
+    if !k.cancel.is_empty() {
+        used += (text_width(ui, &crate::tr(k.cancel), false) + PAD).max(90.0) + GAP;
+        let keys = if default == Some(Answer::Cancel) { format!("{} ↩", crate::tr("Esc")) } else { crate::tr("Esc").to_string() };
+        used += text_width(ui, &keys, true) + GAP;
+    }
+    let extra_w = (text_width(ui, &crate::tr(extra), false) + PAD).max(90.0);
+    used + extra_w + 16.0 <= width
 }
 
 fn button_row(ui: &mut egui::Ui, k: &Buttons) -> Answer {

@@ -784,14 +784,13 @@ Bibliothek: Fotos finden und auswählen · G	Bibliothèque : trouver et sélect
 Entwickeln: das Foto digital entwickeln · D	Développement : développer la photo numériquement · D
 Filmlabor: Film entwickeln und auf Papier abziehen · ⇧D	Labo film : développer le film et tirer sur papier · ⇧D
 Ordner konnten nicht gemerkt werden: {e}	Impossible de mémoriser les dossiers : {e}
-Aufnehmen hat nicht geklappt:\n{e}\n\nDie Fotos auf der Platte sind unverändert. Du kannst es später noch einmal versuchen.	L'ajout a échoué :\n{e}\n\nLes photos sur le disque sont inchangées. Vous pourrez réessayer plus tard.
+Hinzufügen hat nicht geklappt:\n{e}\n\nDie Fotos auf der Platte sind unverändert. Du kannst es später noch einmal versuchen.	L'ajout a échoué :\n{e}\n\nLes photos sur le disque sont inchangées. Vous pourrez réessayer plus tard.
 Nicht mehr anzeigen	Ne plus afficher
-Aufnehmen	Ajouter
 Suche nicht möglich: {f}	Recherche impossible : {f}
 Alle wählen	Tout sélectionner
 Neu suchen	Relancer la recherche
 Ausgeblendete wieder zeigen	Réafficher les éléments masqués
-wird aufgenommen …	ajout en cours…
+wird hinzugefügt …	ajout en cours…
 Ordner ansehen	Voir le dossier
 {n} von {N} Gruppen kopieren	Copier {n} groupes sur {N}
 Der vollständige Profilverweis wird mitkopiert.	La référence complète du profil est également copiée.
@@ -3660,7 +3659,7 @@ Smart-Sammlung erstellen	Créer une collection intelligente
 Sammlung erstellen	Créer une collection
 Keiner (oberste Ebene)	Aucun (niveau supérieur)
 Im Sammlungssatz	Dans l'ensemble de collections
-Ausgewählte Fotos aufnehmen ({a})	Inclure les photos sélectionnées ({a})
+Ausgewählte Fotos hinzufügen ({a})	Inclure les photos sélectionnées ({a})
 Erstellen	Créer
 „{a}“ erstellt	« {a} » créé
 „{a}“ umbenennen	Renommer « {a} »
@@ -3735,12 +3734,11 @@ Ordner nicht in der Bibliothek	Dossiers hors bibliothèque
 Die Fotos bleiben, wo sie sind. Ihre Ordner kommen mit allen Fotos darin in die Bibliothek.	Les photos restent où elles sont. Leurs dossiers entrent dans la bibliothèque avec toutes les photos qu'ils contiennent.
 Die Fotos liegen fertig im Ziel, stehen aber noch nicht in der Bibliothek ({x}).\nSie erscheinen unter „Nicht in der Bibliothek“ und lassen sich dort mit einem Klick aufnehmen.	Les photos sont bien arrivées à destination, mais ne figurent pas encore dans la bibliothèque ({x}).\nElles apparaissent sous « Hors bibliothèque », où un clic suffit pour les ajouter.
 in der Bibliothek	dans la bibliothèque
-In die Bibliothek aufnehmen	Ajouter à la bibliothèque
 Dieser Ordner ist noch nicht in der Bibliothek · {a}	Ce dossier n'est pas encore dans la bibliothèque · {a}
 NICHT IN DER BIBLIOTHEK	HORS BIBLIOTHÈQUE
 {a} mit {b} ({c}) liegen in deinen Stammordnern, sind aber nicht in der Bibliothek.	{a} avec {b} ({c}) se trouvent dans vos dossiers racines mais pas dans la bibliothèque.
 Aufnehmen legt nur Bibliothekseinträge an. Die Fotos auf der Platte bleiben unverändert. Doppelklick auf eine Zeile zeigt den Ordner.	L'ajout ne crée que des entrées de bibliothèque. Les photos sur le disque restent inchangées. Un double-clic sur une ligne affiche le dossier.
-In die Bibliothek aufgenommen: {a}	Ajouté à la bibliothèque : {a}
+Zur Bibliothek hinzugefügt: {a}	Ajouté à la bibliothèque : {a}
 „Verlustfrei“ heißt bei Foveon-Dateien drei verschiedene Dinge.	Pour les fichiers Foveon, « sans perte » désigne trois choses différentes.
 • **Sensorschichten** – TIFF „Sensorschichten“: die drei Schichten unverändert wie in der X3F, ohne Farbe; Schwarzwert und Matrix stehen in der Datei\n• **Linear, nichts beschnitten** – Lineares DNG, TIFF 32 Bit, OpenEXR: ohne Tonkurve; Lichter über Weiß und Farben außerhalb des Farbraums bleiben erhalten\n• **Fertiges Bild** – TIFF oder PNG 16 Bit, JPEG XL verlustfrei: Tonkurve eingerechnet, für Druck und Retusche\n\nAlles davon hält nur die X3F selbst – Kalibrierung und Dunkelrahmen gibt es nur dort.\n\n### Wohin\nLightroom und Camera Raw: Lineares DNG. Resolve, Nuke, Affinity: OpenEXR. Die macOS-Vorschau öffnet DNG mit 32 Bit nicht.	• **Couches du capteur** – TIFF « Couches du capteur » : les trois couches inchangées comme dans le X3F, sans couleur ; le niveau de noir et la matrice sont enregistrés dans le fichier\n• **Linéaire, rien d'écrêté** – DNG linéaire, TIFF 32 bits, OpenEXR : sans courbe des tonalités ; les hautes lumières au-delà du blanc et les couleurs hors de l'espace colorimétrique sont conservées\n• **Image finie** – TIFF ou PNG 16 bits, JPEG XL sans perte : courbe des tonalités appliquée, pour l'impression et la retouche\n\nSeul le X3F lui-même contient tout – l'étalonnage et la trame noire n'existent que là.\n\n### Pour quel logiciel\nLightroom et Camera Raw : DNG linéaire. Resolve, Nuke, Affinity : OpenEXR. L'Aperçu de macOS n'ouvre pas les DNG 32 bits.
 Verlustfrei exportieren	Exporter sans perte
@@ -4233,7 +4231,7 @@ Eigenes Profil wählen	Choisir un profil personnalisé
 Größe, Aufnahmezeit, Prüfsumme	taille, heure de prise de vue, somme de contrôle
 nicht erreichbar, nichts wird entfernt	inaccessible, rien n’est supprimé
 Bild {a} % gleich, gleicher Tag, nur von Hand	image identique à {a} %, même jour, manuellement uniquement
-Je Stammordner ein Baum mit Bildanzahl. graineo kopiert, verschiebt und benennt nichts um.\n\n## Grau, durchgestrichen\nSpeicherort nicht erreichbar. Die Fotos bleiben über die Vorschauen sichtbar; Sterne, Stichwörter und Personen lassen sich weiter ändern. Entwickeln, Export und Löschen brauchen das Original.\n\n## Ordner aufnehmen\n• **+** rechts im Kopf – nimmt einen Ordner in die Bibliothek auf; die Fotos bleiben, wo sie sind (wie „Fotos importieren …“ mit „Hinzufügen“)\n• **Ordner ansehen …** (⌘O, Menü Ablage) – nur ansehen, ohne Import; verändert nichts	Un arbre par dossier racine, avec le nombre d'images. graineo ne copie, ne déplace ni ne renomme rien.\n\n## Gris, barré\nEmplacement inaccessible. Les photos restent visibles grâce aux aperçus ; notes, mots-clés et personnes restent modifiables. Développement, export et suppression exigent l'original.\n\n## Ajouter des dossiers\n• **+** à droite de l'en-tête – ajoute un dossier à la bibliothèque ; les photos restent où elles sont (comme « Importer des photos… » avec « Ajouter »)\n• **Afficher le dossier…** (⌘O, menu Fichier) – seulement afficher, sans importer ; ne modifie rien
+Je Stammordner ein Baum mit Bildanzahl. graineo kopiert, verschiebt und benennt nichts um.\n\n## Grau, durchgestrichen\nSpeicherort nicht erreichbar. Die Fotos bleiben über die Vorschauen sichtbar; Sterne, Stichwörter und Personen lassen sich weiter ändern. Entwickeln, Export und Löschen brauchen das Original.\n\n## Ordner hinzufügen\n• **+** rechts im Kopf – nimmt einen Ordner in die Bibliothek auf; die Fotos bleiben, wo sie sind (wie „Fotos importieren …“ mit „Hinzufügen“)\n• **Ordner ansehen …** (⌘O, Menü Ablage) – nur ansehen, ohne Import; verändert nichts	Un arbre par dossier racine, avec le nombre d'images. graineo ne copie, ne déplace ni ne renomme rien.\n\n## Gris, barré\nEmplacement inaccessible. Les photos restent visibles grâce aux aperçus ; notes, mots-clés et personnes restent modifiables. Développement, export et suppression exigent l'original.\n\n## Ajouter des dossiers\n• **+** à droite de l'en-tête – ajoute un dossier à la bibliothèque ; les photos restent où elles sont (comme « Importer des photos… » avec « Ajouter »)\n• **Afficher le dossier…** (⌘O, menu Fichier) – seulement afficher, sans importer ; ne modifie rien
 Rückgängig: Einstellungen ({n} Fotos)	Annulé : réglages ({n} photos)
 Wiederholt: Einstellungen ({n} Fotos)	Rétabli : réglages ({n} photos)
 Ähnlich zu: {a}	Similaire à : {a}
@@ -4907,7 +4905,7 @@ Fotos, die noch nicht in der Bibliothek sind: {a} · Ordner: {b}	Photos pas enco
 liegen in deinen Stammordnern, sind aber nicht in der Bibliothek.	se trouvent dans vos dossiers racine, mais pas dans la bibliothèque.
 Alle auswählen	Tout sélectionner
 Zur Bibliothek hinzufügen	Ajouter à la bibliothèque
-Ausgewählte Ordner in die Bibliothek aufnehmen; die Fotos bleiben, wo sie sind	Ajouter les dossiers sélectionnés à la bibliothèque ; les photos restent où elles sont
+Ausgewählte Ordner zur Bibliothek hinzufügen; die Fotos bleiben, wo sie sind	Ajouter les dossiers sélectionnés à la bibliothèque ; les photos restent où elles sont
 Ausgewählte Ordner aus dieser Liste ausblenden	Masquer les dossiers sélectionnés de cette liste
 {a} ausgewählt · {b}	{a} sélectionné(s) · {b}
 Lightroom kannte diese Ordner nicht	Dossiers inconnus de Lightroom
@@ -6201,7 +6199,7 @@ Bearbeitung aus neuerer Version – geschützt	retouche d'une version plus réce
 Bearbeitung aus einer neueren Version	Retouche d'une version plus récente
 Diese Bearbeitung stammt aus einer neueren Version von graineo und wird nicht überschrieben. Diese Version kann sie nicht lesen und zeigt die Startwerte; Änderungen an diesem Foto werden nicht gespeichert, Sterne und Markierungen schon. Mit der neueren Version lässt sich die Bearbeitung wieder öffnen.	Cette retouche provient d'une version plus récente de graineo et ne sera pas écrasée. Cette version ne peut pas la lire et affiche les valeurs initiales ; les modifications de cette photo ne sont pas enregistrées, les étoiles et marques le sont. La version plus récente rouvre la retouche.
 Der Ordner ist nur geöffnet, nicht in der Bibliothek. Die Fotos selbst verändert graineo nie.	Ce dossier est seulement ouvert, il n’est pas dans la bibliothèque. graineo ne modifie jamais les photos elles-mêmes.
-### Was gespeichert wird\n• **Entwickeln** – jede Änderung an den Reglern (auch virtuelle Kopien) wird als Begleitdatei NAME.xmp neben dem Foto gespeichert\n• **Bewerten und Metadaten** (Sterne, Markierung, Etikett, Stichwörter, Titel, Beschreibung, Urheber, Ort …) – ebenfalls immer in die Begleitdatei NAME.xmp, auch mit „Metadaten einfügen“\n\n### Was hier geht\n• Ansehen, Entwickeln, Exportieren\n• Filtern nach Sternen, Markierung und Etikett (Werte aus vorhandenen XMP)\n• Suchen nach Dateinamen\n\n### Erst nach dem Hinzufügen\nSpaltenfilter (Kamera, Objektiv, Datum …), Suche nach Inhalt, Stichwörtern und Orten, Sammlungen, Personen, Duplikate und Serien. Beim Hinzufügen übernimmt die Bibliothek Bewertungen und Entwicklungen aus den XMP.\n\n### Ordnerbaum\nLinks im Block „Ordner ansehen“ zeigt ein Klick auf einen Ordner seine Fotos. Im Menü ⋯ am Ordner: „Unterordner einbeziehen“ (aus: nur die Fotos direkt darin) und **Ordner neu einlesen**; neu eingelesen wird leise auch, wenn du zu graineo zurückkehrst.\n\n### Verlassen\n**✕** am Ordner oder per Rechtsklick auf den Ordner. Solange er offen ist, ist die Bibliothek links gesperrt. **Zur Bibliothek hinzufügen …** öffnet den Import mit diesem Ordner.\n\n### Nur einige Fotos aufnehmen\nFotos auswählen (⌘- oder ⇧-Klick), dann **Auswahl zur Bibliothek hinzufügen …** im Kontextmenü oder unten im Block: nur diese Fotos kommen in die Bibliothek, der Rest des Ordners bleibt draußen, auch bei späteren Abgleichen und für neue Dateien darin. Weitere Fotos fügst du später genauso hinzu. Aufgenommene Fotos bleiben hier an ihrem Platz, tragen die Marke der Bibliothek und haben Bewertungen und Entwicklung aus der Bibliothek; **Nicht in der Bibliothek** zeigt nur den Rest.	### Ce qui est enregistré\n• **Développer** – chaque modification des curseurs (copies virtuelles comprises) est enregistrée dans un fichier annexe NOM.xmp à côté de la photo\n• **Notes et métadonnées** (étoiles, marquage, étiquette, mots-clés, titre, description, auteur, lieu …) – toujours aussi dans le fichier annexe NAME.xmp, y compris avec « Coller les métadonnées »\n\n### Ce qui fonctionne ici\n• Afficher, développer, exporter\n• Filtrer par étoiles, marquage et étiquette (valeurs des XMP existants)\n• Rechercher par nom de fichier\n\n### Seulement après l’ajout\nFiltres par colonne (appareil, objectif, date …), recherche par contenu, mots-clés et lieux, collections, personnes, doublons et séries. À l’ajout, la bibliothèque reprend les notes et les développements des XMP.\n\n### Arborescence\nÀ gauche, dans le bloc « Voir le dossier », un clic sur un dossier affiche ses photos. Dans le menu ⋯ du dossier : « Inclure les sous-dossiers » (désactivé : seulement les photos directement dedans) et **Relire le dossier** ; il est aussi relu discrètement quand vous revenez dans graineo.\n\n### Quitter\n**✕** sur le dossier ou clic droit sur le dossier. Tant qu’il est ouvert, la bibliothèque à gauche est verrouillée. **Ajouter à la bibliothèque…** ouvre l’importation avec ce dossier.\n\n### N’ajouter que certaines photos\nSélectionnez des photos (clic avec ⌘ ou ⇧), puis **Ajouter la sélection à la bibliothèque…** dans le menu contextuel ou en bas du bloc : seules ces photos entrent dans la bibliothèque, le reste du dossier reste dehors, aussi lors des synchronisations suivantes et pour les nouveaux fichiers. Ajoutez d’autres photos plus tard de la même façon. Les photos ajoutées restent ici à leur place, portent la marque de la bibliothèque et ont leurs notes et leur développement de la bibliothèque ; **Hors bibliothèque** n’affiche que le reste.
+### Was gespeichert wird\n• **Entwickeln** – jede Änderung an den Reglern (auch virtuelle Kopien) wird als Begleitdatei NAME.xmp neben dem Foto gespeichert\n• **Bewerten und Metadaten** (Sterne, Markierung, Etikett, Stichwörter, Titel, Beschreibung, Urheber, Ort …) – ebenfalls immer in die Begleitdatei NAME.xmp, auch mit „Metadaten einfügen“\n\n### Was hier geht\n• Ansehen, Entwickeln, Exportieren\n• Filtern nach Sternen, Markierung und Etikett (Werte aus vorhandenen XMP)\n• Suchen nach Dateinamen\n\n### Erst nach dem Hinzufügen\nSpaltenfilter (Kamera, Objektiv, Datum …), Suche nach Inhalt, Stichwörtern und Orten, Sammlungen, Personen, Duplikate und Serien. Beim Hinzufügen übernimmt die Bibliothek Bewertungen und Entwicklungen aus den XMP.\n\n### Ordnerbaum\nLinks im Block „Ordner ansehen“ zeigt ein Klick auf einen Ordner seine Fotos. Im Menü ⋯ am Ordner: „Unterordner einbeziehen“ (aus: nur die Fotos direkt darin) und **Ordner neu einlesen**; neu eingelesen wird leise auch, wenn du zu graineo zurückkehrst.\n\n### Verlassen\n**✕** am Ordner oder per Rechtsklick auf den Ordner. **Zur Bibliothek hinzufügen …** öffnet den Import mit diesem Ordner.\n\n### Nur einige Fotos hinzufügen\nFotos auswählen (⌘- oder ⇧-Klick), dann **Auswahl zur Bibliothek hinzufügen …** im Kontextmenü oder unten im Block: nur diese Fotos kommen in die Bibliothek, der Rest des Ordners bleibt draußen, auch bei späteren Abgleichen und für neue Dateien darin. Weitere Fotos fügst du später genauso hinzu. Hinzugefügte Fotos bleiben hier an ihrem Platz, tragen die Marke der Bibliothek und haben Bewertungen und Entwicklung aus der Bibliothek; **Nicht in der Bibliothek** zeigt nur den Rest.	### Ce qui est enregistré\n• **Développer** – chaque modification des curseurs (copies virtuelles comprises) est enregistrée dans un fichier annexe NOM.xmp à côté de la photo\n• **Notes et métadonnées** (étoiles, marquage, étiquette, mots-clés, titre, description, auteur, lieu …) – toujours aussi dans le fichier annexe NAME.xmp, y compris avec « Coller les métadonnées »\n\n### Ce qui fonctionne ici\n• Afficher, développer, exporter\n• Filtrer par étoiles, marquage et étiquette (valeurs des XMP existants)\n• Rechercher par nom de fichier\n\n### Seulement après l’ajout\nFiltres par colonne (appareil, objectif, date …), recherche par contenu, mots-clés et lieux, collections, personnes, doublons et séries. À l’ajout, la bibliothèque reprend les notes et les développements des XMP.\n\n### Arborescence\nÀ gauche, dans le bloc « Voir le dossier », un clic sur un dossier affiche ses photos. Dans le menu ⋯ du dossier : « Inclure les sous-dossiers » (désactivé : seulement les photos directement dedans) et **Relire le dossier** ; il est aussi relu discrètement quand vous revenez dans graineo.\n\n### Quitter\n**✕** sur le dossier ou clic droit sur le dossier. **Ajouter à la bibliothèque…** ouvre l’importation avec ce dossier.\n\n### N’ajouter que certaines photos\nSélectionnez des photos (clic avec ⌘ ou ⇧), puis **Ajouter la sélection à la bibliothèque…** dans le menu contextuel ou en bas du bloc : seules ces photos entrent dans la bibliothèque, le reste du dossier reste dehors, aussi lors des synchronisations suivantes et pour les nouveaux fichiers. Ajoutez d’autres photos plus tard de la même façon. Les photos ajoutées restent ici à leur place, portent la marque de la bibliothèque et ont leurs notes et leur développement de la bibliothèque ; **Hors bibliothèque** n’affiche que le reste.
 Ordner nicht mehr ansehen – zurück zu „Alle Fotos“	Ne plus consulter le dossier – retour à « Toutes les photos »
 Öffnet den Import mit diesem Ordner	Ouvre l’importation avec ce dossier
 Bewertungen als XMP	Notes en XMP
@@ -7026,7 +7024,7 @@ Objektive verwalten …	Gérer les objectifs …
 Beurteilungsrahmen	Cadre d’évaluation
 Rand um das Foto in Prozent der kürzeren Seite (Mittelgrau mit weißem Rahmen, Knopf unter dem Foto)	Marge autour de la photo en pourcentage du petit côté (gris moyen avec cadre blanc, bouton sous la photo)
 Beurteilungsrahmen: Foto auf Mittelgrau mit weißem Rand ein/aus	Cadre d’évaluation : photo sur gris moyen avec bord blanc oui/non
-Auto (Helligkeit)	Auto (luminosité)
+Auto (Spreizung)	Auto (étirement)
 Auto (RGB)	Auto (RVB)
 Schwarz- und Weißpunkt aus dem Histogramm	Point noir et point blanc depuis l’histogramme
 Je Kanal, gleicht Farbstiche aus	Par canal, corrige les dominantes
@@ -7093,7 +7091,7 @@ Name, Ziel, Format und Größe als Vorlage sichern	Enregistrer nom, destination,
 Horizont begradigen (A · in Entwickeln auch mit rechter Maustaste ziehen)	Redresser l'horizon (A · dans Développer aussi en glissant avec le bouton droit)
 • **Glättung** – wie groß die Flächen der Maske sind (Prozent der langen Bildkante). Mehr: ruhiger, Details behalten ihren Kontrast; weniger: wirkt eher wie eine Kurve.\n• **Kanten** – wie eng die Maske Kanten folgt. Höher: weniger Lichthöfe an Kanten, aber feine Strukturen trennen sich stärker.\n\n• **Belichtung** – verschiebt die Maske gegenüber den Zonen: Plus ordnet das Foto helleren Zonen zu.\n• **Kontrast** – spreizt die Maske um −4 EV: über 1 verteilt ein flaches Foto auf mehr Zonen, unter 1 fasst einen großen Umfang zusammen.\n• **Anpassen** – setzt Belichtung und Kontrast so, dass 5 % bis 95 % der Maskenhelligkeit auf −7,5 bis −0,5 EV liegen.\n\nDie Maske wird je Einstellung einmal für das ganze Bild berechnet.	• **Lissage** – taille des zones du masque (pourcentage du grand côté). Plus : plus calme, les détails gardent leur contraste ; moins : agit plutôt comme une courbe.\n• **Contours** – précision avec laquelle le masque suit les bords. Plus haut : moins de halos, mais les structures fines se séparent davantage.\n\n• **Exposition** – décale le masque par rapport aux zones : plus place la photo dans des zones plus claires.\n• **Contraste** – étale le masque autour de −4 EV : au-dessus de 1 une photo plate couvre plus de zones, en dessous de 1 une grande plage est resserrée.\n• **Ajuster** – règle exposition et contraste pour que 5 % à 95 % de la luminosité du masque se situent entre −7,5 et −0,5 EV.\n\nLe masque est calculé une fois par réglage pour toute l'image.
 • **Ausgleich nach rechts** – hellt Schatten und Mitteltöne auf. Lichter ab einer Blende unter Weiß bleiben garantiert unverändert, nichts wird neu ausgefressen.\n• **Ausgleich nach links** – dunkelt Lichter und Mitteltöne ab. Die tiefen Schatten bleiben garantiert unverändert.\n\nEine Maske, die Flächen glättet und an Kanten stehen bleibt, sorgt dafür, dass ganze Flächen (ein Gesicht im Gegenlicht) gemeinsam heller werden – ohne Lichthöfe an den Kanten.\n### Grafik\nNeun Zonen von −8 EV (fast Schwarz, links) bis 0 EV (Weiß, rechts), dahinter das Histogramm des Fotos in derselben Zonenhelligkeit. Die goldene Linie zeigt, was insgesamt wirkt: die Grundform des Ausgleichs (gestrichelt) plus die Zonen. Die Grafik ändert nur die Zonen; Nachbarn bleiben stehen, dazwischen verläuft die Linie so weich, wie gerechnet wird. Gesetzte Zonen können den Schutz des Ausgleichs aufheben. Fährt der Zeiger über das Foto, ist die Zone des Pixels darunter hell hinterlegt; eine Linie steht an seiner genauen Zonenhelligkeit, mit dem Wert in EV.\n### Bedienung\nErst ein Klick wählt einen Punkt (gold); das Mausrad scrollt immer nur die Leiste · Ziehen: Zone heller/dunkler, mit ⌥ fein, rastet bei 0; die Nachbarn gehen zur Hälfte mit, ⌘ nur dieser Punkt · ↑/↓ ±0,05, mit ⇧ ±0,25, mit ⌥ ±0,01 · ←/→ Nachbarzone · Doppelklick auf den Punkt: 0 · Doppelklick auf die Werte darunter: eintippen · Esc oder Klick außerhalb: Auswahl beenden\n### Am Bild\n**Tonwerte am Bild einstellen** (Knopf neben „Maske“, T) ändert die Zonen direkt am Foto · Mausrad mit Rasten: Zone unter dem Zeiger heller/dunkler, mit ⇧ fein · Klicken und senkrecht Ziehen: ebenso, die Zone gilt vom Drücken an, mit ⇧ oder ⌥ fein · zwei Finger auf dem Trackpad: Bild verschieben und zoomen wie immer · ein Zug oder ein Rad-Schwung ist ein Schritt für ⌘Z · Esc, T oder der Knopf beenden. Ist die Grafik nicht ganz zu sehen, zeigt ein kleiner Equalizer unten links im Foto die Zonen.\n### Maske\n**Glättung** und **Kanten** stellen die Maske ein, **Maske** zeigt sie im Foto als Graustufen. **Belichtung** und **Kontrast** der Maske verteilen die Helligkeiten des Fotos auf die neun Zonen; **Anpassen** setzt beide so, dass der Helligkeitsumfang des Fotos die Zonen −8 … 0 EV ausfüllt.	• **Équilibre vers la droite** – éclaircit les ombres et les tons moyens. Les hautes lumières à partir d’un diaph sous le blanc restent garanties inchangées, rien de nouveau n’est brûlé.\n• **Équilibre vers la gauche** – assombrit les hautes lumières et les tons moyens. Les ombres profondes restent garanties inchangées.\n\nUn masque qui lisse les surfaces et s’arrête aux bords fait s’éclaircir ensemble des surfaces entières (un visage à contre-jour) – sans halos sur les bords.\n### Graphique\nNeuf zones de −8 EV (presque noir, à gauche) à 0 EV (blanc, à droite), derrière elles l’histogramme de la photo dans la même luminosité de zone. La ligne dorée montre l’effet total : la forme de base de l’Équilibre (en pointillés) plus les zones. Le graphique ne modifie que les zones ; les voisines ne bougent pas, et entre elles la ligne est aussi douce que le calcul. Les zones réglées peuvent lever la protection de l’Équilibre. Lorsque le pointeur survole la photo, la zone du pixel situé dessous est mise en évidence ; une ligne marque sa luminosité de zone exacte, avec la valeur en EV.\n### Commandes\nSeul un clic choisit un point (doré) ; la molette fait toujours défiler le panneau · Glisser : zone plus claire/plus sombre, avec ⌥ fin, s’arrête à 0 ; les voisins suivent à moitié, ⌘ ce point seul · ↑/↓ ±0,05, avec ⇧ ±0,25, avec ⌥ ±0,01 · ←/→ zone voisine · Double-clic sur le point : 0 · Double-clic sur les valeurs dessous : les saisir · Échap ou clic à l’extérieur : fin de la sélection\n### Sur la photo\n**Régler les tons sur la photo** (bouton à côté de « Masque », T) modifie les zones directement sur la photo · Molette à crans : éclaircir/assombrir la zone sous le pointeur, plus fin avec ⇧ · Cliquer et glisser verticalement : idem, la zone est fixée à l’appui, plus fin avec ⇧ ou ⌥ · Deux doigts sur le trackpad : déplacer et zoomer comme d’habitude · Un glissement ou un mouvement de molette = une étape de ⌘Z · Échap, T ou le bouton y mettent fin. Si le graphique n’est pas entièrement visible, un petit égaliseur en bas à gauche de la photo montre les zones.\n### Masque\n**Lissage** et **Contours** règlent le masque, **Masque** l’affiche dans la photo en niveaux de gris. L'**Exposition** et le **Contraste** du masque répartissent les luminosités de la photo sur les neuf zones ; **Ajuster** règle les deux pour que la plage de luminosité de la photo remplisse les zones −8 … 0 EV.
-Gradationskurve: Auto (Helligkeit)	Courbe des tonalités : Auto (luminosité)
+Gradationskurve: Auto (Spreizung)	Courbe des tonalités : Auto (étirement)
 Gradationskurve: Auto (RGB)	Courbe des tonalités : Auto (RVB)
 Anpassen	Ajuster
 Maskenhelligkeit verschieben	Décaler la luminosité du masque
@@ -7463,9 +7461,9 @@ Alle gewählten Fotos sind schon da – wähle eine Sammlung, Stichwörter oder 
  · 1 war schon da	 · 1 déjà présente
 {a} darunter	{a} en dessous
 ≥ {a} darunter	≥ {a} en dessous
-Später neue Fotos in diesen Ordnern aufnehmen	Ajouter plus tard les nouvelles photos de ces dossiers
+Später neue Fotos in diesen Ordnern hinzufügen	Ajouter plus tard les nouvelles photos de ces dossiers
 Aus: nur die jetzt gewählten Fotos kommen in die Bibliothek; Dateien, die später in diesen Ordnern landen, nicht. Umschalten im Ordner-Menü der Bibliothek.	Désactivé : seules les photos choisies maintenant entrent dans la bibliothèque, pas les fichiers ajoutés plus tard à ces dossiers. Modifiable dans le menu du dossier de la bibliothèque.
-Neue Fotos automatisch aufnehmen	Ajouter automatiquement les nouvelles photos
+Neue Fotos automatisch hinzufügen	Ajouter automatiquement les nouvelles photos
 Aus: nur die Fotos, die jetzt in der Bibliothek sind; neue Dateien in diesem Ordner und darunter kommen nicht dazu	Désactivé : seulement les photos déjà dans la bibliothèque ; les nouveaux fichiers de ce dossier et en dessous ne sont pas ajoutés
 Infos im Filmstreifen	Infos dans le film fixe
 Infos im Filmstreifen ein/aus (Markierung, Sterne, Schnellsammlung auf den Miniaturen)	Infos dans le film fixe oui/non (marquage, étoiles, collection rapide sur les vignettes)
@@ -7674,7 +7672,7 @@ Roter Ring, RAW: Kanal im RAW übergelaufen, keine Zeichnung mehr	Anneau rouge, 
 {a} schon an anderer Stelle in der Bibliothek	{a} déjà ailleurs dans la bibliothèque
 Foto ist	photo est
 Fotos sind	photos sont
-„{name}“ ganz aufnehmen?	Ajouter tout « {name} » ?
+„{name}“ ganz hinzufügen?	Ajouter tout « {name} » ?
 weiteres Foto	photo de plus
 weitere Fotos	photos de plus
 Ordnern	dossiers
@@ -7682,23 +7680,23 @@ Ordnern	dossiers
 Bisher sind nur ausgewählte Fotos dieses Ordners in der Bibliothek. Danach gehört der ganze Ordner dazu, auch neue Unterordner.	Jusqu’ici, seules des photos choisies de ce dossier sont dans la bibliothèque. Ensuite, tout le dossier en fait partie, y compris les nouveaux sous-dossiers.
 neues Foto	nouvelle photo
 neue Fotos	nouvelles photos
-{photos} in „{name}“ nicht aufgenommen – nur ausgewählte Fotos (Kontextmenü: Ganzen Ordner aufnehmen)	{photos} dans « {name} » non ajoutées – photos choisies seulement (menu contextuel : Ajouter tout le dossier)
-{photos} in {n} Ordnern mit Auswahl nicht aufgenommen	{photos} dans {n} dossiers avec sélection non ajoutées
+{photos} in „{name}“ nicht hinzugefügt – nur ausgewählte Fotos (Kontextmenü: Ganzen Ordner hinzufügen)	{photos} dans « {name} » non ajoutées – photos choisies seulement (menu contextuel : Ajouter tout le dossier)
+{photos} in {n} Ordnern mit Auswahl nicht hinzugefügt	{photos} dans {n} dossiers avec sélection non ajoutées
 Startvolume	Disque de démarrage
 {name} · nicht verbunden	{name} · non connecté
-Ganzen Ordner aufnehmen …	Ajouter tout le dossier…
+Ganzen Ordner hinzufügen …	Ajouter tout le dossier…
 Zeigen	Afficher
 Nicht selbst in der Bibliothek – enthält Ordner der Bibliothek	Pas dans la bibliothèque lui-même – contient des dossiers de la bibliothèque
 Nur ausgewählte Fotos – neue Dateien in diesem Ordner kommen nicht von selbst dazu	Photos choisies seulement – les nouveaux fichiers de ce dossier ne sont pas ajoutés automatiquement
-Auswahl aufnehmen	Ajouter la sélection
-Neue Ordner aufnehmen?	Ajouter les nouveaux dossiers ?
+Auswahl hinzufügen	Ajouter la sélection
+Neue Ordner hinzufügen?	Ajouter les nouveaux dossiers ?
 neuen Ordner	nouveau dossier
 neuen Ordnern	nouveaux dossiers
-In deinen Lightroom-Ordnern liegen {photos} in {folders}, die noch nicht in der Bibliothek sind. Welche aufnehmen?	Vos dossiers Lightroom contiennent {photos} dans {folders} qui ne sont pas encore dans la bibliothèque. Lesquels ajouter ?
-In deinen Ordnern sind {photos} in {folders} neu dazugekommen. Welche aufnehmen?	{photos} dans {folders} sont apparues dans vos dossiers. Lesquels ajouter ?
+In deinen Lightroom-Ordnern liegen {photos} in {folders}, die noch nicht in der Bibliothek sind. Welche hinzufügen?	Vos dossiers Lightroom contiennent {photos} dans {folders} qui ne sont pas encore dans la bibliothèque. Lesquels ajouter ?
+In deinen Ordnern sind {photos} in {folders} neu dazugekommen. Welche hinzufügen?	{photos} dans {folders} sont apparues dans vos dossiers. Lesquels ajouter ?
 Nicht gewählte Ordner bleiben dauerhaft draußen. Gewählt: {n}	Les dossiers non sélectionnés restent exclus définitivement. Sélectionnés : {n}
-Noch nicht aufgenommen: {a} in {b}	Pas encore ajoutées : {a} dans {b}
-{a} aufgenommen, {b} ausgelassen	{a} ajoutées, {b} ignorés
+Noch nicht hinzugefügt: {a} in {b}	Pas encore ajoutées : {a} dans {b}
+{a} hinzugefügt, {b} ausgelassen	{a} ajoutées, {b} ignorés
 Neue Ordner	Nouveaux dossiers
 Solo-Modus	Mode solo
 Doppelklick	Double-clic
@@ -8136,8 +8134,8 @@ Allgemein (improved-aesthetic, gelernt an Bewertungen vieler Menschen)	Général
 Persönlich braucht {a} Fotos mit ≥ 3★ in {b} Ordnern (jetzt {c} in {d})	Personnel nécessite {a} photos ≥ 3★ dans {b} dossiers (actuellement {c} dans {d})
 alle in der Bibliothek	toutes dans la photothèque
 {n} neu	{n} nouvelles
-+ Aufnehmen	+ Ajouter
-+ {n} aufnehmen	+ Ajouter {n}
++ Hinzufügen	+ Ajouter
++ {n} hinzufügen	+ Ajouter {n}
 Nur Fotos zeigen, die nicht in der Bibliothek sind	Afficher uniquement les photos absentes de la photothèque
 Überschrift	Titre
 Beschreibung	Description
@@ -8652,7 +8650,7 @@ Rechnet … – ein Klick wirkt erst, wenn die Automatik fertig ist	Calcul … �
 Nur angesehen: eingeschränkte Funktionen, nichts wird in die Bibliothek aufgenommen. „+ Aufnehmen“ fügt den Ordner an Ort und Stelle hinzu, ✕ schließt ihn	Seulement consulté : fonctions limitées, rien n’est ajouté à la bibliothèque. « + Ajouter » ajoute le dossier sur place, ✕ le ferme
 Zur Bibliothek hinzufügen, an Ort und Stelle: öffnet den Import mit diesem Ordner	Ajouter à la bibliothèque, sur place : ouvre l’import avec ce dossier
 Ordner zur Bibliothek hinzufügen – bleibt an Ort und Stelle	Ajouter le dossier à la bibliothèque – il reste à sa place
-Einmalig ansehen, eingeschränkt: nichts wird in die Bibliothek aufgenommen. Verändert nichts.	Consulter une fois, limité : rien n’est ajouté à la bibliothèque. Ne modifie rien.
+Ordner ansehen, ohne zur Bibliothek hinzuzufügen	Consulter une fois, limité : rien n’est ajouté à la bibliothèque. Ne modifie rien.
 Apple Fotos trennen?	Déconnecter Apple Photos ?
 Die Fotos aus Apple Fotos werden in graineo ausgeblendet. Ihre Daten bleiben erhalten; Wiedereinschalten zeigt alles sofort wieder.	Les photos d’Apple Photos sont masquées dans graineo. Leurs données sont conservées ; en réactivant, tout réapparaît aussitôt.
 Nur ausblenden	Masquer seulement
@@ -8986,7 +8984,7 @@ Jahr / Datum	Année / Date
 Jahr / Monat	Année / Mois
 Kamera / Datum	Appareil / Date
 Neue Fotos später	Nouvelles photos plus tard
-Neue Fotos später aufnehmen	Ajouter plus tard les nouvelles photos
+Neue Fotos später hinzufügen	Ajouter plus tard les nouvelles photos
 Eigenes Muster …	Modèle personnalisé…
 Unterordner mit Platzhaltern selbst zusammenstellen	Composer soi-même les sous-dossiers avec des variables
 Quelle wählen: Karte, Kamera, Ordner oder Katalog	Choisir la source : carte, appareil, dossier ou catalogue
@@ -9073,7 +9071,7 @@ Keine Importe	Aucun import
 Keine Profile	Aucun profil
 Keine eigenen Profile	Aucun profil personnel
 Fotos hierher ziehen	Glissez des photos ici
-Später wieder aufnehmen: Importieren … → An Ort und Stelle.	Pour le rajouter plus tard : Importer … → Sur place.
+Später wieder hinzufügen: Importieren … → An Ort und Stelle.	Pour le rajouter plus tard : Importer … → Sur place.
 Der Abgleich nimmt den Ordner nicht wieder auf. Importieren … → An Ort und Stelle nimmt ihn später wieder auf.	La synchronisation ne reprend pas le dossier. Importer … → Sur place le reprend plus tard.
 Suchausdruck	Expression de recherche
 Die Fotos bleiben in der Bibliothek.	Les photos restent dans la photothèque.
@@ -9139,3 +9137,19 @@ Format nicht unterstützt	Format non pris en charge
 Die Web-Version kann diese Kamera oder dieses Dateiformat nicht lesen	La version web ne peut pas lire cet appareil ou ce format de fichier
 Für den Speicher des Browsers zu groß	Trop volumineux pour la mémoire du navigateur
 Aus dieser Datei entsteht im Browser keine Vorschau	Le navigateur ne peut pas créer d’aperçu de ce fichier
+• **Kleine Vorschau** – für Raster, Filmstreifen und Suche; entsteht im Hintergrund für alle Fotos. 1024 px bleibt auch groß scharf, 512 px braucht ein Viertel des Platzes.\n• **Offline-Kopie** – nur für Fotos auf anderen Laufwerken (NAS, externe Platten); zeigt das Foto auch getrennt und wird nie gelöscht. Aus: keine Kopien für getrennte Laufwerke.\n\nUnter 20 GB freiem Platz wird nichts mehr geschrieben. Vorschauen lassen sich jederzeit neu erzeugen.	• **Petit aperçu** – pour la grille, la bande de film et la recherche ; créé en arrière-plan pour toutes les photos. 1024 px reste net même en grand, 512 px prend un quart de la place.\n• **Copie hors ligne** – seulement pour les photos sur d'autres disques (NAS, disques externes) ; montre la photo même déconnectée et n'est jamais supprimée. Désactivé : aucune copie pour les disques déconnectés.\n\nEn dessous de 20 Go d'espace libre, plus rien n'est écrit. Les aperçus peuvent être régénérés à tout moment.
+Objektivnamen lesen	Lecture des noms d’objectifs
+Objektivnamen lesen · {a} von {b}	Lecture des noms d’objectifs · {a} sur {b}
+Aus: keine Kopien für getrennte Laufwerke	Désactivé : aucune copie pour les disques déconnectés
+
+vor 1 Tag	il y a 1 jour
+
+
+Zurück zum Ordner	Retour au dossier
+Ordner öffnen	Ouvrir un dossier
+Beim Öffnen eines Ordners	À l’ouverture d’un dossier
+Fragen	Demander
+Die Fotos bleiben an ihrem Ort und werden nicht verändert.	Les photos restent à leur place et ne sont pas modifiées.
+Du kannst den Ordner jederzeit entfernen; die Fotos werden dabei nie gelöscht.	Vous pouvez retirer le dossier à tout moment ; les photos ne sont jamais supprimées.
+Nicht mehr fragen	Ne plus demander
+Wie Aufnahme ({r})	Comme à la prise de vue ({r})

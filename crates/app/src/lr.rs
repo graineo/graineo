@@ -2585,10 +2585,17 @@ pub fn tool_rail_button_rect(ui: &mut egui::Ui, icon: Icon, on: bool, available:
     tool_rail_button_marked(ui, icon, on, available, false, tip)
 }
 
-/// The gold stroke at the left edge of the rail point of the area that owns the middle (Photos, Darkroom, Print).
-pub fn rail_area_mark(ui: &egui::Ui, rect: egui::Rect) {
-    let x = rect.left() - 5.0;
-    ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(x, rect.top() + 6.0), egui::pos2(x + 2.0, rect.bottom() - 6.0)), 0.0, GOLD());
+/// Draw the active rail marker. The open panel is a blue surface; the closed panel is an edge stroke.
+pub fn rail_selection_marker(ui: &egui::Ui, rect: egui::Rect, side: crate::panel_zones::Side, open: bool) {
+    let t = ui.ctx().animate_bool_with_time(ui.make_persistent_id(("rail-selection", side)), open, 0.18);
+    let t = t * t * (3.0 - 2.0 * t);
+    let x = if side == crate::panel_zones::Side::Left { rect.left() - 5.0 } else { rect.right() + 3.0 };
+    let line = egui::Rect::from_min_max(egui::pos2(x, rect.top() + 6.0), egui::pos2(x + 2.0, rect.bottom() - 6.0));
+    let mix = |a: f32, b: f32| egui::lerp(a..=b, t);
+    let shape = egui::Rect::from_min_max(egui::pos2(mix(line.left(), rect.left()), mix(line.top(), rect.top())), egui::pos2(mix(line.right(), rect.right()), mix(line.bottom(), rect.bottom())));
+    let color = if side == crate::panel_zones::Side::Left { GOLD() } else { BLUE() };
+    ui.painter().rect_filled(shape, RADIUS_INNER * t, color.gamma_multiply(1.0 - t));
+    ui.painter().rect_filled(shape, RADIUS_INNER * t, BLUE().gamma_multiply(t));
 }
 
 /// Mark under a rail symbol whose tool changed the photo (`rail_marks`): [`TEXT`] on the rail, [`ON_BLUE`] on the
@@ -2619,6 +2626,12 @@ pub fn tool_rail_button_response_alpha(ui: &mut egui::Ui, icon: Icon, on: bool, 
 /// labelled rail (`rail_labels.rs`), the symbol stays where it stands in the narrow rail.
 #[allow(clippy::too_many_arguments)]
 pub fn tool_rail_button_labeled(ui: &mut egui::Ui, icon: Icon, label: Option<&str>, on: bool, available: bool, marked: bool, tip: &str, context_menu: bool, alpha: f32) -> egui::Response {
+    tool_rail_button_labeled_marker(ui, icon, label, on, available, marked, tip, context_menu, alpha, None)
+}
+
+/// Rail button with the shared open/closed selection marker.
+#[allow(clippy::too_many_arguments)]
+pub fn tool_rail_button_labeled_marker(ui: &mut egui::Ui, icon: Icon, label: Option<&str>, on: bool, available: bool, marked: bool, tip: &str, context_menu: bool, alpha: f32, marker: Option<(crate::panel_zones::Side, bool)>) -> egui::Response {
     let sense = if context_menu { egui::Sense::click_and_drag() } else if available { egui::Sense::click() } else { egui::Sense::hover() };
     let size = if label.is_some() { egui::vec2(crate::rail_labels::width() - (RAIL_W - RAIL_BUTTON.x), RAIL_BUTTON.y) } else { RAIL_BUTTON };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
@@ -2631,7 +2644,11 @@ pub fn tool_rail_button_labeled(ui: &mut egui::Ui, icon: Icon, label: Option<&st
         (Color32::TRANSPARENT, if available { TEXT_DIM() } else { dimmed(DIMMED()) })
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, RADIUS_INNER, fill);
+    if let Some((side, open)) = marker {
+        rail_selection_marker(ui, rect, side, open);
+    } else {
+        painter.rect_filled(rect, RADIUS_INNER, fill);
+    }
     let cell = egui::Rect::from_min_size(rect.min, RAIL_BUTTON);
     paint_icon(painter, egui::Rect::from_center_size(cell.center(), egui::vec2(20.0, 20.0)), icon, fg.gamma_multiply(alpha.clamp(0.0, 1.0)));
     if let Some(text) = label {

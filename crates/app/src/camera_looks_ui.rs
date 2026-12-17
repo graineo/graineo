@@ -490,6 +490,14 @@ enum Action {
 
 static WINDOW: Mutex<Option<Window>> = Mutex::new(None);
 
+/// Test: the window is closed (an earlier test's menu command opened it; it would catch this test's clicks).
+#[cfg(test)]
+pub(crate) fn close_for_test() {
+    if let Some(w) = WINDOW.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        w.open = false;
+    }
+}
+
 /// The look files of one key as last read: its versions, the look in use and that look's check days. Read again only
 /// when the learned looks change ([`learn::generation`]), not in every frame (each version is a whole table file, and
 /// `replaced/` keeps growing).

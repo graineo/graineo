@@ -962,3 +962,28 @@ A feature release: a reorganized interface with tools on both sides, redesigned 
 
 ### Security
 - Catalog reading hardened and stricter permissions on created files; a damaged settings file is reported instead of silently reset.
+
+## 1.10.1 · Calmer Background Work, Viewing or Adding Folders, "As Shot" Crop
+
+A fix and polish release.
+
+### Library
+- **Opening a folder asks once:** view it or add it to the library. The answer can be remembered (Settings → Library). The "View folder" card stays until you close it with ✕, and a click on a folder that is not yet in the library shows its photos including subfolders. The folder symbol in the SOURCE header opens "View folder" without an import.
+- **Offline copies for other drives can be turned off;** existing copies are kept, small previews are still made.
+- **"RAW + JPEG duplicates" appears by itself after an import,** without a restart.
+- **Lens names** are read after the update in small, pausable steps; the activity list shows the progress. Lens profiles updated to lensfun of 7 December 2026 (1,582 lenses, 1,063 cameras; new among others Sigma 85 mm F1.4 DG HSM Art, Pergear 35 mm f/1.4).
+
+### Interface
+- **"AUTO" under the histogram applies all the automatics you chose with one click,** not only the first one.
+- **Activity list:** finished messages are calmer (equal ones are merged, times are coarser, "Clear" sits in the menu), follow a later language change, and in narrow panels the name of a task stays readable; large numbers get thousands separators.
+- **Rails:** open and collapsed panels are marked with a soft transition.
+- **History:** date and name keep separate columns in English too.
+- The series view and time values stay calmer in everyday use.
+
+### Image
+- **Highlights lowered keep bright objects in shape:** a white shoe, a cloud or a white wall is darkened evenly as a whole and keeps its shading, instead of turning grey in the middle while its edges stay white.
+- **Crop format "As shot"** for Sigma files: sets the frame the camera chose.
+- **"Auto" in the TONE panel now moves the sliders** (exposure, contrast, highlights, shadows, whites, blacks, plus vibrance/saturation) instead of setting a point curve; flat photos are still spread, with highlights rolling off softly. The message names the sliders it moved, and its check mark stays on as long as the values hold.
+- **Whites and Blacks for Sigma files:** they set the white and black point of the tone curve.
+- **Tone curve "Auto (Stretch)"** (formerly "Auto (Brightness)") keeps the levels stretch as a curve.
+- **AI denoise** starts with a strength that fits the ISO; existing edits are kept.

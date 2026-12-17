@@ -70,3 +70,4 @@ look_roll.rs:natürlich
 widget_gallery.rs:Fotos / 2026 / 2026-12-14
 widget_gallery.rs:Sammlung „Reise“
 widget_gallery.rs:© A. Muster · 3 Stichwörter
+web_preview_fail.rs:zu groß

@@ -20,6 +20,8 @@ pub enum Pick {
     Preset { ratio: Option<f32>, original: bool },
     /// Typed into the number fields: width / height exactly as entered (not turned).
     Exact(f32),
+    /// "As shot": the framing the camera chose (X3F), restored exactly; the caller reads it from the photo.
+    AsShot,
 }
 
 #[derive(Default)]
@@ -68,9 +70,20 @@ fn shown_label(current: Option<f32>, original: f32, original_on: bool, own: &[(u
     if landscape { format!("{t}:1") } else { format!("1:{t}") }
 }
 
+/// A ratio (landscape form, ≥ 1) as a short label: the name of a built-in format ("21:9") or "1,75:1"; turned to
+/// portrait when the frame lies upright.
+fn ratio_label(r: f32, landscape: bool) -> String {
+    if let Some((_, l)) = BUILT_IN.iter().find(|(b, _)| (b - r).abs() < 1e-3) {
+        return oriented(l, landscape);
+    }
+    let t = format!("{:.2}", r).replace('.', ",");
+    if landscape { format!("{t}:1") } else { format!("1:{t}") }
+}
+
 /// Draws the row. `current` is the active ratio (`None` = free), `original` the ratio of the photo (w/h, oriented),
-/// `original_on` whether "Original" was chosen.
-pub fn row(ui: &mut egui::Ui, current: Option<f32>, original: f32, original_on: bool) -> Outcome {
+/// `original_on` whether "Original" was chosen, `as_shot` the ratio (w/h) of the camera's framing when the photo has
+/// one that differs from the whole image.
+pub fn row(ui: &mut egui::Ui, current: Option<f32>, original: f32, original_on: bool, as_shot: Option<f32>) -> Outcome {
     let mut out = Outcome::default();
     let landscape = current.map_or(original >= 1.0, |a| a >= 1.0);
     // own formats equal to a built-in ratio (hand-edited settings) are not shown twice
@@ -81,6 +94,8 @@ pub fn row(ui: &mut egui::Ui, current: Option<f32>, original: f32, original_on: 
         .collect();
     let own_pairs: Vec<(u32, u32)> = own.iter().map(|(_, p)| *p).collect();
     let is = |r: f32| current.is_some_and(|c| (norm(c) - r).abs() < 1e-3);
+    // the item "As shot" carries the check mark when the active frame has the camera's ratio (not also the list entry)
+    let as_on = !original_on && as_shot.is_some_and(|r| is(norm(r)));
     let fields_id = ui.scope_id().with("crop-format-fields");
     // a ratio typed into the number fields is named as typed ("11:8"), not as a decimal
     let typed_label = ui.data(|d| d.get_temp::<(String, String)>(fields_id)).and_then(|(w, h)| {
@@ -107,12 +122,18 @@ pub fn row(ui: &mut egui::Ui, current: Option<f32>, original: f32, original_on: 
             if lr::menu_item_checked(ui, original_on && current.is_some(), crate::tr("Original"), "", true) {
                 out.pick = Some(Pick::Preset { ratio: Some(norm(original)), original: true });
             }
+            if let Some(r) = as_shot {
+                let label = crate::trf!("Wie Aufnahme ({r})", r = ratio_label(norm(r), landscape));
+                if lr::menu_item_checked(ui, as_on, &label, "", true) {
+                    out.pick = Some(Pick::AsShot);
+                }
+            }
             if lr::menu_item_checked(ui, current.is_none(), crate::tr("Frei"), "", true) {
                 out.pick = Some(Pick::Preset { ratio: None, original: false });
             }
             ui.separator();
             for (r, l) in BUILT_IN {
-                if lr::menu_item_checked(ui, !original_on && is(r), &oriented(l, landscape), "", true) {
+                if lr::menu_item_checked(ui, !original_on && !as_on && is(r), &oriented(l, landscape), "", true) {
                     out.pick = Some(Pick::Preset { ratio: Some(r), original: false });
                 }
             }
@@ -123,7 +144,7 @@ pub fn row(ui: &mut egui::Ui, current: Option<f32>, original: f32, original_on: 
             for (i, (a, b)) in &own {
                 let r = *a as f32 / *b as f32;
                 ui.horizontal(|ui| {
-                    if lr::menu_item_checked(ui, !original_on && is(r), &oriented(&format!("{a}:{b}"), landscape), "", true) {
+                    if lr::menu_item_checked(ui, !original_on && !as_on && is(r), &oriented(&format!("{a}:{b}"), landscape), "", true) {
                         out.pick = Some(Pick::Preset { ratio: Some(r), original: false });
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -181,6 +202,13 @@ pub fn row(ui: &mut egui::Ui, current: Option<f32>, original: f32, original_on: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_camera_ratio_is_named_like_a_format() {
+        assert_eq!(ratio_label(21.0 / 9.0, true), "21:9");
+        assert_eq!(ratio_label(21.0 / 9.0, false), "9:21");
+        assert_eq!(ratio_label(1.75, true), "1,75:1");
+    }
 
     #[test]
     fn labels_follow_orientation_and_choice() {

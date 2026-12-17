@@ -678,6 +678,10 @@ fn pass(db: &Db, cache: &Cache) -> Result<bool, String> {
             Ok(n) if n > 0 => {
                 engine::log(&format!("series: shooting data of {n} photos read before grouping"));
                 ROWS.fetch_add(1, Ordering::Relaxed);
+                // an idle window draws no frame: wake it, so the grid reloads (and the views derived from the rows follow)
+                if let Some(ctx) = crate::ui_watchdog::ui_ctx() {
+                    ctx.request_repaint();
+                }
             }
             Ok(_) => {}
             Err(e) => engine::log(&format!("series: reading shooting data failed: {e}")),

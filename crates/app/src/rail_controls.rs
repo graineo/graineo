@@ -57,7 +57,12 @@ impl App {
             else if signal == crate::activity::RailSignal::Background { dot = Some(lr::TEXT_DIM()); }
         }
         let label = (side == Side::Left && crate::rail_labels::on()).then(|| tool_table::get(tool).title);
-        let response = lr::tool_rail_button_labeled(ui, tool_table::get(tool).icon, label, active, enabled, marked, state_tip.as_deref().unwrap_or(tip), movable, alpha);
+        let selected = match side {
+            Side::Left => self.placement.view(self.area_view()).left_tool() == Some(tool),
+            Side::Right => self.tool_rail_active() == tool,
+        };
+        let open = match side { Side::Left => self.rail_left_open(), Side::Right => self.show_right || self.peek[3] };
+        let response = lr::tool_rail_button_labeled_marker(ui, tool_table::get(tool).icon, label, active, enabled, marked, state_tip.as_deref().unwrap_or(tip), movable, alpha, selected.then_some((side, open)));
         if let Some(color) = dot { ui.painter().circle_filled(response.rect.right_top() + egui::vec2(-7.0, 6.0), 2.5, color); }
         crate::sections::interact::tool_button(ui.ctx(), side, tool, &response);
         let mut move_tool = false;

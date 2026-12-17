@@ -35,7 +35,7 @@ let impressumPlaceholder = false;
 const PAGE_FILES = ['index.html', 'main.js', 'wheel-kind.js', 'probe.js', 'engine-worker.js', 'io-worker.js', 'ui-worker.js'];
 // What of the site folder is delivered: the pages, the style and script of the site, fonts and images, the help pages
 // with their scripts (search data suche*.js is generated from nav.json, which stays out).
-const SITE_TOP = /^[a-z0-9-]+\.html$|^seite\.(css|js)$/;
+const SITE_TOP = /^favicon\.ico$|^[a-z0-9-]+\.html$|^seite\.(css|js)$/;
 // More languages (site-web-entwurf/sprachen.json, scripts/site-lang.py): the pages of a language live under its path
 // prefix (en/ ...) with the same file names; its help search data (hilfe/suche*.js) is generated per language.
 const SITE_LANGS = readJson(path.join(site, 'sprachen.json'))?.langs || {};
@@ -124,7 +124,7 @@ const { pages, workerFirst } = pagePatterns();
 fs.writeFileSync(path.join(pub, '_headers'), headersFile(policies['/app/']));
 const worker = path.join(out, 'worker');
 fs.mkdirSync(worker);
-for (const f of ['worker.js', 'rules.mjs', 'views.mjs']) fs.copyFileSync(path.join(HERE, f), path.join(worker, f));
+for (const f of ['worker.js', 'rules.mjs', 'views.mjs', 'download.mjs']) fs.copyFileSync(path.join(HERE, f), path.join(worker, f));
 fs.writeFileSync(path.join(worker, 'site-config.mjs'), siteConfig(policies, { version: source?.version || 'unknown', ui: statsUi }, pages));
 copyTree(path.join(HERE, 'migrations'), path.join(out, 'migrations'));
 const toml = fs.existsSync(path.join(HERE, 'wrangler.toml')) ? 'wrangler.toml' : 'wrangler.toml.example';
@@ -340,7 +340,7 @@ function headersFile(policy) {
 function pagePatterns() {
   const staged = walk(pub).map((f) => f.rel).filter((r) => !r.startsWith('app/v/'));
   const pages = [];
-  const list = ['/app/pkg/*', '!/app/pkg/manifest.json', '!/app/pkg/SOURCE.txt', '!/app/pkg/licenses/*', '/app/v/*'];
+  const list = ['/app/pkg/*', '!/app/pkg/manifest.json', '!/app/pkg/SOURCE.txt', '!/app/pkg/licenses/*', '/app/v/*', '/download/*'];
   const dirs = new Map(); // folder of the site holding pages -> extensions of its other files
   for (const rel of staged) {
     const dir = path.posix.dirname(rel);

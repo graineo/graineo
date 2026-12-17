@@ -678,7 +678,7 @@ mod tests {
 
     #[test]
     fn reorder_keeps_hidden_slots() {
-        // "tone.whites" hidden on a Sigma photo: stays in its slot
+        // a slider hidden on this photo (e.g. "sharpening.texture" on Sigma): stays in its slot
         let full = keys(&["a", "hidden", "b", "c"]);
         let shown = keys(&["a", "b", "c"]);
         assert_eq!(reordered(&full, &shown, 2, 0), keys(&["c", "hidden", "a", "b"]));

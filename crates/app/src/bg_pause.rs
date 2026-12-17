@@ -50,6 +50,7 @@ pub fn waiting_tasks() -> Vec<Task> {
         (Chore::Raster, Rank::Previews, crate::tr("Vorschauen")),
         (Chore::Offline, Rank::Previews, crate::tr("Offline-Kopien")),
         (Chore::Header, Rank::Library, crate::tr("Aufnahmedaten")),
+        (Chore::Lens, Rank::Library, crate::tr("Objektivnamen lesen")),
         (Chore::Faces, Rank::Faces, crate::tr("Gesichter")),
         (Chore::Vectors, Rank::Vectors, crate::tr("Suchvektoren")),
     ] {

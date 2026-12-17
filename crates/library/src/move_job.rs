@@ -588,7 +588,7 @@ pub fn plan(db: &Db, folder: i64, dest: &Path, contents: bool, cache: Option<&Ca
         return Err(format!("Am Ziel liegt der Stammordner {} der Bibliothek – bitte direkt in ihn verschieben", r.path));
     }
     let same_volume = same_device(&source, &target);
-    let offline = !crate::platform::on_startup_volume(&existing_ancestor(&target));
+    let offline = preview::offline_enabled() && !crate::platform::on_startup_volume(&existing_ancestor(&target));
     let large = preview::large();
     // target rows per target folder (relative path in the target root)
     let tgt_base = target_root.as_ref().map(|b| target_s[b.path.len()..].to_string());
@@ -1048,6 +1048,7 @@ pub fn space_of(cache: &Cache) -> impl Fn() -> (u64, u64) + Sync + '_ {
 /// RAWs). Returns: (made something, complete).
 fn prepare_photo(cache: &Cache, row: &Row, path: &Path, offline: bool) -> (bool, bool) {
     let (small, large) = (preview::small(), preview::large());
+    let offline = offline && preview::offline_enabled();
     let mut made = false;
     if offline {
         let j = row.job(path, large);

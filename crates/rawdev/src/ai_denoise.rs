@@ -30,6 +30,22 @@ pub fn percent(s: &Settings) -> u32 {
 /// Strength the switch sets when it is turned on.
 pub const DEFAULT_STRENGTH: f32 = 1.0;
 
+/// Initial mix for a photo's ISO; missing or invalid ISO keeps the previous default.
+pub fn default_strength_for_iso(iso: Option<f32>) -> f32 {
+    let Some(iso) = iso.filter(|v| v.is_finite() && *v > 0.0) else { return DEFAULT_STRENGTH };
+    const POINTS: [(f32, f32); 5] = [(200.0, 0.35), (400.0, 0.50), (800.0, 0.65), (1600.0, 0.80), (3200.0, 1.00)];
+    if iso <= POINTS[0].0 { return POINTS[0].1; }
+    for pair in POINTS.windows(2) {
+        let [(low, a), (high, b)] = [pair[0], pair[1]];
+        if iso <= high {
+            let t = (iso / low).log2() / (high / low).log2();
+            return a + (b - a) * t;
+        }
+    }
+    POINTS[POINTS.len() - 1].1
+}
+
+
 /// Is the network installed (Settings → Modules)? Looked up at most every two seconds (asked on every render).
 pub fn module_ready() -> bool {
     static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
@@ -505,6 +521,15 @@ pub fn ready(doc: &RawDoc) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn default_strength_follows_iso_in_stops() {
+        for (iso, expected) in [(100.0, 0.35), (200.0, 0.35), (400.0, 0.50), (800.0, 0.65), (1600.0, 0.80), (3200.0, 1.00), (6400.0, 1.00), (200.0 * 2.0_f32.sqrt(), 0.425)] {
+            assert!((super::default_strength_for_iso(Some(iso)) - expected).abs() < 0.0001, "ISO {iso}");
+        }
+        assert_eq!(super::default_strength_for_iso(None), 1.0);
+        assert_eq!(super::default_strength_for_iso(Some(f32::NAN)), 1.0);
+    }
+
     use super::*;
 
     #[test]

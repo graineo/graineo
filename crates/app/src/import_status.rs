@@ -339,7 +339,7 @@ impl LibraryView {
             self.import_status.session_results.push(note.clone());
             if self.import_status.session_results.len() > 20 { self.import_status.session_results.remove(0); }
             library::settings::set("importHistory", serde_json::Value::Array(self.import_status.session_results.iter().map(Note::to_json).collect()));
-            actions.push(Action::ActivityDone { text: line.clone(), target: Some(crate::activity_done::Target::Import(id.to_string())) });
+            actions.push(Action::ActivityDone { text: notice_text(mode, &e, errors, extra["details"].as_bool().unwrap_or(false)), target: Some(crate::activity_done::Target::Import(id.to_string())) });
         }
         crate::system_notice::show_if(ctx, &line, extra["notify"].as_bool().unwrap_or_else(crate::system_notice::enabled));
         if let Some(s) = self.import_status.service() {
@@ -668,23 +668,26 @@ pub(super) fn remaining_secs(o: &OrderView) -> Option<f64> {
 /// The result in one line for the title bar and the system notice, without paths: what happened, not only that it
 /// ended. `details`: collection, keywords, rating, label or copyright were chosen.
 pub(super) fn notice_line(mode: Mode, e: &ci::Outcome, errors: usize, details: bool) -> String {
-    let count = |n: usize| dialog::count(n, crate::tr("Foto"), crate::tr("Fotos"));
+    crate::show_text(&notice_text(mode, e, errors, details))
+}
+
+fn notice_text(mode: Mode, e: &ci::Outcome, errors: usize, details: bool) -> engine::text::Text {
+    let count = |n: usize| crate::activity_done::count(n, "Foto", "Fotos");
     let photos = finished_photos(e);
     if errors > 0 || e.catalog_error.is_some() {
-        crate::trf!("Import fertig · {a} · {b} Fehler", a = count(photos), b = dialog::number(errors.max(1)))
+        engine::text!("Import fertig · {a} · {b} Fehler", a = count(photos), b = dialog::number(errors.max(1)))
     } else if e.copy_file.cancelled {
-        crate::trf!("Import abgebrochen · {a}", a = count(photos))
+        engine::text!("Import abgebrochen · {a}", a = count(photos))
     } else if e.added == 0 && e.copy_file.copied == 0 {
-        // nothing new: only details for photos that were there already, or nothing at all
         match photos {
-            0 => crate::tr("Keine Fotos importiert").to_string(),
-            n if details => crate::trf!("Angaben übernommen · {a}", a = count(n)),
-            n => crate::trf!("0 neu · {a} schon da", a = dialog::number(n)),
+            0 => engine::text::Text::of("Keine Fotos importiert"),
+            n if details => engine::text!("Angaben übernommen · {a}", a = count(n)),
+            n => engine::text!("0 neu · {a} schon da", a = dialog::number(n)),
         }
     } else if mode == Mode::InPlace {
-        crate::trf!("{a} hinzugefügt", a = count(e.added))
+        engine::text!("{a} hinzugefügt", a = count(e.added))
     } else {
-        crate::trf!("Import fertig · {a}", a = count(photos))
+        engine::text!("Import fertig · {a}", a = count(photos))
     }
 }
 

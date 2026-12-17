@@ -44,7 +44,7 @@ impl App {
                         } else {
                         // 1.8 (user): while a folder is viewed the library stays open below its block (BIBLIOTHEK, ORDNER,
                         // SAMMLUNGEN as in the library), no longer folded to a locked heading
-                        if self.lib.viewed_folder().is_some() {
+                        if self.lib.open_viewed_folder().is_some() {
                             // The fixed card shares the scrolling column's edges, leaving its right scrollbar band free.
                             let available = ui.available_rect_before_wrap();
                             let rect = egui::Rect::from_min_max(available.min, egui::pos2((available.right() - lr::SCROLL_BAND).max(available.left()), available.bottom()));
@@ -151,10 +151,9 @@ impl App {
             };
             let shown = home_shown && current == to;
             let label = crate::rail_labels::on().then(|| match to { Area::Photos => "Fotos", Area::Darkroom => "Filmlabor", Area::Print => "Drucken" });
-            let response = lr::tool_rail_button_labeled(ui, icon, label, shown, enabled, false, &tip, false, 1.0);
+            let response = lr::tool_rail_button_labeled_marker(ui, icon, label, shown, enabled, false, &tip, false, 1.0, (current == to && active.is_none()).then_some((Side::Left, open)));
             let (clicked, rect) = (response.clicked() && enabled, response.rect);
             crate::sections::interact::tool_fixed_button(Side::Left, key, rect);
-            if current == to { lr::rail_area_mark(ui, rect); }
             if !clicked { continue; }
             if current == to {
                 if shown { self.toggle_left_rail(); } else { self.open_area_home(to); }

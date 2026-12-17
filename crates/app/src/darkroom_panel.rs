@@ -142,7 +142,7 @@ impl App {
     fn darkroom_left_fach(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         // 1.7: while a folder is viewed (⌘O) its block stands as a surface of its own above the fach
-        if self.lib.viewed_folder().is_some() {
+        if self.lib.open_viewed_folder().is_some() {
             // the same card as in Photos (left_host.rs), with the scroll bar's band (right) left free, so the left edge of the
             // cards is the same in every area
             let available = ui.available_rect_before_wrap();

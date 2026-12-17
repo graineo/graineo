@@ -401,9 +401,8 @@ impl App {
             let n = crate::library_ui::thousands(total - done);
             v.push(crate::bg_pause::mark(Task::new(Rank::Previews, if crate::sigma_refresh::film_stage_running() { crate::trf!("Film-Vorschauen erneuern: noch {n}", n = n) } else if crate::sigma_refresh::look_stage_running() { crate::trf!("Kamera-Look-Vorschauen erneuern: noch {n}", n = n) } else if crate::sigma_refresh::color_stage_running() { crate::trf!("Farb-Vorschauen erneuern: noch {n}", n = n) } else { crate::trf!("Foveon-Vorschauen erneuern: noch {n}", n = n) })));
         }
-        if let Some((busy, text)) = crate::remote_access::activity() {
-            // on: a calm line; computing for a device: with progress like other work
-            v.push(Task::new(if busy { Rank::Started } else { Rank::Library }, text));
+        if let Some((true, text)) = crate::remote_access::activity() {
+            v.push(Task::new(Rank::Started, text));
         }
         if crate::delete::running() {
             v.push(Task::new(Rank::Delete, crate::delete::status_text()));
@@ -447,17 +446,16 @@ impl App {
     pub(crate) fn activity_tick(&mut self, ctx: &egui::Context) {
         crate::bg_pause::test_tick(ctx);
         let now = ctx.input(|i| i.time);
-        if crate::series_job::display_active() { ctx.request_repaint_after(std::time::Duration::from_secs(1)); }
         if crate::series_job::take_finished() {
             let n = self.lib.unreviewed_series();
-            let text = if n > 0 { crate::trf!("Serien gesucht · {n} ungesichtet", n = crate::library_ui::thousands(n)) } else { crate::tr("Serien gesucht · keine ungesichtet").to_string() };
+            let text = if n > 0 { engine::text!("Serien gesucht · {n} ungesichtet", n = crate::library_ui::thousands(n)) } else { engine::text::Text::of("Serien gesucht · keine ungesichtet") };
             self.notes.complete(text, now, None);
         }
         while let Some((result, cancelled)) = crate::apple_photos_off::take_activity_result() {
             match result {
                 Ok(n) => {
-                    let photos = crate::dialog::count(n, crate::tr("Foto"), crate::tr("Fotos"));
-                    let text = if cancelled { crate::trf!("Apple Fotos: Entfernen nach {a} abgebrochen", a = photos) } else { crate::trf!("Apple Fotos: {a} aus graineo entfernt", a = photos) };
+                    let photos = crate::activity_done::count(n, "Foto", "Fotos");
+                    let text = if cancelled { engine::text!("Apple Fotos: Entfernen nach {a} abgebrochen", a = photos) } else { engine::text!("Apple Fotos: {a} aus graineo entfernt", a = photos) };
                     self.notes.complete(text, now, None);
                 }
                 Err(error) => self.notes.fault(Fault::new(crate::tr("Apple-Fotos-Entfernen fehlgeschlagen"), error)),
@@ -465,7 +463,7 @@ impl App {
         }
         while let Some(result) = crate::foreign_ui_jobs::take_activity_report() {
             match result {
-                Ok(report) => self.notes.complete(crate::foreign_ui_model::result_line(&report), now, None),
+                Ok(report) => self.notes.complete(crate::foreign_ui_model::result_text(&report), now, None),
                 Err(error) => self.notes.fault(Fault::new(crate::tr("Übernahme fehlgeschlagen"), error)),
             }
         }
@@ -499,6 +497,37 @@ impl App {
     }
 }
 
+/// A completed row changes only at the next minute, hour, or day boundary.
+fn done_time(elapsed: f64) -> (String, f64) {
+    let seconds = elapsed.max(0.0);
+    let (text, unit) = if seconds < 60.0 {
+        (crate::tr("gerade eben").to_string(), 60.0)
+    } else if seconds < 3600.0 {
+        (crate::trf!("vor {n} Min.", n = (seconds / 60.0) as u64), 60.0)
+    } else if seconds < 86400.0 {
+        (crate::trf!("vor {n} Std.", n = (seconds / 3600.0) as u64), 3600.0)
+    } else if seconds < 172800.0 {
+        (crate::tr("vor 1 Tag").to_string(), 86400.0)
+    } else {
+        (crate::trf!("vor {n} Tagen", n = (seconds / 86400.0) as u64), 86400.0)
+    };
+    (text, unit - seconds % unit)
+}
+
+/// Collapse consecutive equal messages, keeping the latest time and target.
+fn grouped_done(entries: impl IntoIterator<Item = crate::activity_done::Entry>) -> Vec<(crate::activity_done::Entry, usize)> {
+    let mut groups: Vec<(crate::activity_done::Entry, usize)> = Vec::new();
+    for entry in entries {
+        if let Some((last, count)) = groups.last_mut().filter(|(last, _)| last.text == entry.text) {
+            *last = entry;
+            *count += 1;
+        } else {
+            groups.push((entry, 1));
+        }
+    }
+    groups
+}
+
 fn activity_section(ui: &mut egui::Ui, key: &'static str, title: &'static str, card: bool, add: impl FnOnce(&mut egui::Ui)) {
     if card {
         // a card of the column of the fach (`activity_panel`), like the sections of Info
@@ -514,19 +543,25 @@ impl App {
         let mut action = None;
         let mut close_list = false;
         let auto_text = self.auto_text();
-        activity_section(ui, "activity-running", "Läuft", !include_import_results, |ui| {
+        let running = all.iter().filter(|t| matches!(task_group(t.rank), TaskGroup::Running | TaskGroup::Import)).count();
+        let mut section = crate::sections::Section::local("activity-running", "Läuft").value(running.to_string());
+        if !include_import_results { section = section.card(); }
+        if running == 0 { section = section.default_open(false); }
+        section.show(ui, |ui| {
             if self.lib.import_list_ui(ui, include_import_results) { close_list = true; }
             for t in all.iter().filter(|t| task_group(t.rank) == TaskGroup::Running) {
                 self.activity_task_row(ui, t, auto_text.as_ref(), &mut action, true);
-            }
-            if all.iter().all(|t| !matches!(task_group(t.rank), TaskGroup::Running | TaskGroup::Import)) {
-                ui.label(egui::RichText::new(crate::tr("Nichts läuft")).small().color(lr::TEXT_DIM()));
             }
         });
         if all.iter().any(|t| task_group(t.rank) == TaskGroup::Background) || crate::bg_pause::paused() {
         activity_section(ui, "activity-background", "Hintergrund", !include_import_results, |ui| {
             for t in all.iter().filter(|t| task_group(t.rank) == TaskGroup::Background) {
+                let top = ui.cursor().top();
                 self.activity_task_row(ui, t, auto_text.as_ref(), &mut action, true);
+                let rect = egui::Rect::from_min_max(egui::pos2(ui.min_rect().left(), top), egui::pos2(ui.min_rect().right(), ui.cursor().top()));
+                if t.rank == Rank::Series && ui.is_rect_visible(rect) && crate::series_job::display_active() {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                }
             }
             if crate::bg_pause::paused() { ui.label(egui::RichText::new(crate::tr("Hintergrundarbeit pausiert")).small().color(lr::TEXT_DIM())); }
         });
@@ -546,59 +581,39 @@ impl App {
         });
         }
         if self.notes.history.entries().next().is_some() {
-        activity_section(ui, "activity-done", "Erledigt", !include_import_results, |ui| {
-            let entries: Vec<_> = self.notes.history.entries().rev().cloned().collect();
-            if !entries.is_empty() && lr::secondary_button(ui, None, "Leeren").clicked() { self.notes.history.clear(); }
-            for entry in entries {
-                ui.add(egui::Label::new(&entry.text).wrap());
-                let elapsed = (ui.input(|i| i.time) - entry.at).max(0.0) as u64;
-                ui.label(egui::RichText::new(crate::trf!("vor {a}", a = crate::dialog::duration(std::time::Duration::from_secs(elapsed.max(1))))).small().color(lr::TEXT_DIM()));
-                if let Some(target) = entry.target {
-                    if lr::secondary_button(ui, None, "Zeigen").clicked() {
-                        match target {
-                            crate::activity_done::Target::Import(id) => self.lib.show_session_import_result(&id),
-                            crate::activity_done::Target::Directory(path) => crate::system::show(&path),
+            let entries = grouped_done(self.notes.history.entries().cloned());
+            let mut section = crate::sections::Section::local("activity-done", "Erledigt").menu_entries(&["Leeren"]);
+            if !include_import_results { section = section.card(); }
+            let response = section.show(ui, |ui| {
+                for (i, (entry, count)) in entries.iter().rev().enumerate() {
+                    if i > 0 { ui.separator(); }
+                    let elapsed = (ui.input(|i| i.time) - entry.at).max(0.0);
+                    let (when, next) = done_time(elapsed);
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(next.max(0.01)));
+                    let shown = crate::show_text(&entry.text);
+                    let text = if *count > 1 { format!("{} ×{}", shown, count) } else { shown };
+                    let time_width = ui.painter().layout_no_wrap(when.clone(), egui::TextStyle::Small.resolve(ui.style()), lr::TEXT_DIM()).size().x;
+                    let left_width = (ui.available_width() - time_width - 12.0).max(30.0);
+                    let mut show = false;
+                    lr::split_row(ui, 22.0, left_width, |ui| {
+                        ui.horizontal(|ui| {
+                            dot(ui, lr::TEXT_DIM());
+                            let label = egui::Label::new(&text).wrap();
+                            let response = ui.add(if entry.target.is_some() { label.sense(egui::Sense::click()) } else { label });
+                            if entry.target.is_some() { lr::hover_tip(ui, &response, crate::tr("Zeigen")); }
+                            show = response.clicked();
+                        });
+                    }, |ui| { ui.label(egui::RichText::new(&when).small().color(lr::TEXT_DIM())); });
+                    if show {
+                        match &entry.target {
+                            Some(crate::activity_done::Target::Import(id)) => self.lib.show_session_import_result(id),
+                            Some(crate::activity_done::Target::Directory(path)) => crate::system::show(path),
+                            None => {}
                         }
                     }
                 }
-            }
-        });
-        }
-        let retry = matches!(&action, Some(Click::Retry(_)));
-        self.activity_apply_action(action);
-        close_list || retry
-    }
-
-    /// The darkroom and print room retain the original popup layout.
-    fn activity_legacy_content(&mut self, ui: &mut egui::Ui, all: &[Task]) -> bool {
-        let mut action = None;
-        let mut close_list = false;
-        let auto_text = self.auto_text();
-        ui.spacing_mut().item_spacing.y = 4.0;
-        for (n, f) in self.notes.faults.iter().enumerate() {
-            if n > 0 { ui.add_space(4.0); ui.separator(); }
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                dot(ui, lr::STATE_ERROR());
-                ui.label(egui::RichText::new(&f.title).font(lr::semibold(12.5)).color(crate::lr::gray(0xf0)));
             });
-            if !f.cause.is_empty() { ui.add(egui::Label::new(egui::RichText::new(&f.cause).font(lr::sans(12.0)).color(lr::TEXT())).wrap()); }
-            if !f.subject.is_empty() { ui.add(egui::Label::new(egui::RichText::new(&f.subject).small().color(lr::TEXT_DIM())).wrap()); }
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                if f.retry.is_some() && lr::secondary_button(ui, None, "Erneut versuchen").clicked() { action = Some(Click::Retry(n)); }
-                if f.reveal.is_some() && lr::secondary_button(ui, None, crate::system::show_label()).clicked() { action = Some(Click::Reveal(n)); }
-                if lr::secondary_button(ui, None, "Schließen").clicked() { action = Some(Click::Close(n)); }
-            });
-        }
-        let before = ui.min_rect().bottom();
-        if self.lib.import_list_ui(ui, true) { close_list = true; }
-        if self.notes.faults.is_empty() && all.is_empty() && ui.min_rect().bottom() <= before {
-            ui.label(egui::RichText::new(crate::tr("Nichts läuft")).small().color(lr::TEXT_DIM()));
-        }
-        ui.spacing_mut().item_spacing.y = 0.0;
-        for t in all.iter().filter(|t| !matches!(t.rank, Rank::BackgroundPaused | Rank::Import | Rank::ImportHalted)) {
-            self.activity_task_row(ui, t, auto_text.as_ref(), &mut action, false);
+            if response.menu_entry == Some(0) { self.notes.history.clear(); }
         }
         let retry = matches!(&action, Some(Click::Retry(_)));
         self.activity_apply_action(action);
@@ -853,10 +868,11 @@ impl Notes {
         }
     }
 
-    pub(crate) fn complete(&mut self, text: impl Into<String>, now: f64, target: Option<crate::activity_done::Target>) {
+    pub(crate) fn complete(&mut self, text: impl Into<engine::text::Text>, now: f64, target: Option<crate::activity_done::Target>) {
         let text = text.into();
-        self.history.push(crate::activity_done::Entry { text: text.clone(), at: now, target });
-        self.done(text, now);
+        let shown = crate::show_text(&text);
+        self.history.push(crate::activity_done::Entry { text, at: now, target });
+        self.done(shown, now);
     }
 
     pub fn done(&mut self, text: impl Into<String>, now: f64) {
@@ -888,6 +904,22 @@ pub fn is_error(s: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn completed_times_change_at_coarse_boundaries() {
+        for (elapsed, next) in [(0.0, 60.0), (59.0, 1.0), (60.0, 60.0), (3599.0, 1.0), (3600.0, 3600.0), (86399.0, 1.0), (86400.0, 86400.0)] {
+            assert_eq!(super::done_time(elapsed).1, next);
+        }
+    }
+
+    #[test]
+    fn completed_groups_keep_latest_entry() {
+        use crate::activity_done::Entry;
+        let make = |text: &str, at| Entry { text: text.to_string().into(), at, target: None };
+        let groups = super::grouped_done([make("a", 1.0), make("a", 2.0), make("b", 3.0), make("a", 4.0)]);
+        assert_eq!(groups.len(), 3);
+        assert_eq!((groups[0].0.at, groups[0].1), (2.0, 2));
+    }
+
     use super::*;
 
     #[test]

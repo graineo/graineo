@@ -35,14 +35,15 @@ pub fn cancel() {
 
 /// The result line ("12 Fotos gelesen, 3 geändert, 1 nicht erreichbar").
 pub fn summary(o: &library::metadata_reread::Outcome) -> String {
-    let mut t = crate::trf!("{a} gelesen, {m} geändert", a = crate::dialog::count(o.read, crate::tr("Foto"), crate::tr("Fotos")), m = crate::dialog::number(o.changed));
-    if o.unreachable > 0 {
-        t.push_str(&crate::trf!(", {k} nicht erreichbar", k = crate::dialog::number(o.unreachable)));
-    }
-    if o.cancelled {
-        t.push_str(&format!(" ({})", crate::tr("abgebrochen")));
-    }
-    t
+    crate::show_text(&summary_text(o))
+}
+
+fn summary_text(o: &library::metadata_reread::Outcome) -> engine::text::Text {
+    use engine::text::Text;
+    let mut parts = vec![engine::text!("{a} gelesen, {m} geändert", a = crate::activity_done::count(o.read, "Foto", "Fotos"), m = crate::dialog::number(o.changed))];
+    if o.unreachable > 0 { parts.push(engine::text!(", {k} nicht erreichbar", k = crate::dialog::number(o.unreachable))); }
+    if o.cancelled { parts.extend([Text::Verbatim(" (".into()), Text::of("abgebrochen"), Text::Verbatim(")".into())]); }
+    Text::Parts(parts)
 }
 
 fn put(f: Finished, ctx: &egui::Context) {
@@ -132,7 +133,7 @@ impl LibraryView {
                     self.reload();
                     self.reload_keywords();
                 }
-                actions.push(Action::ActivityDone { text: line.clone(), target: None });
+                actions.push(Action::ActivityDone { text: summary_text(&o), target: None });
                 actions.push(Action::Status(line));
             }
             Some(Finished::Done(Err(e))) => self.dialog = Some(Dialog::Error(e)),

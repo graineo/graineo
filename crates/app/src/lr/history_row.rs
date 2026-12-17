@@ -98,11 +98,16 @@ pub fn history_row(ui: &mut egui::Ui, row: &HistoryRow, id: impl std::hash::Hash
     let count_w = count.size().x.max(COUNT_W);
     painter.galley(egui::pos2(right - count.size().x, cy - count.size().y / 2.0), count, dim);
     right -= count_w + COLUMN_GAP;
-    let date = painter.layout_no_wrap(row.when.to_string(), font.clone(), dim);
-    painter.galley(egui::pos2(rect.left() + PAD_LEFT, cy - date.size().y / 2.0), date, dim);
-    let name_left = rect.left() + PAD_LEFT + DATE_W + COLUMN_GAP;
-    let name = elided_line(painter, row.name, font, name_color, (right - name_left).max(10.0));
-    painter.galley(egui::pos2(name_left, cy - name.size().y / 2.0), name, name_color);
+    let date_full = painter.layout_no_wrap(row.when.to_string(), font.clone(), dim);
+    let date_left = rect.left() + PAD_LEFT;
+    let date_w = date_full.size().x.max(DATE_W).min((right - date_left - COLUMN_GAP - 30.0).max(0.0));
+    let date = elided_line(painter, row.when, font.clone(), dim, date_w);
+    let date_clip = egui::Rect::from_min_max(egui::pos2(date_left, rect.top()), egui::pos2(date_left + date_w, rect.bottom()));
+    painter.with_clip_rect(date_clip.intersect(ui.clip_rect())).galley(egui::pos2(date_left, cy - date.size().y / 2.0), date, dim);
+    let name_left = date_left + date_w + COLUMN_GAP;
+    let name = elided_line(painter, row.name, font, name_color, (right - name_left).max(0.0));
+    let name_clip = egui::Rect::from_min_max(egui::pos2(name_left.min(right), rect.top()), egui::pos2(right.max(name_left), rect.bottom()));
+    painter.with_clip_rect(name_clip.intersect(ui.clip_rect())).galley(egui::pos2(name_left, cy - name.size().y / 2.0), name, name_color);
     hover_tip(ui, &resp, row.tip);
     let mut click = HistoryClick { row: resp.clicked(), eject: false };
     if row.eject == Some(true) {

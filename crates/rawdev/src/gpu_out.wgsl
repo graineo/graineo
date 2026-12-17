@@ -462,7 +462,10 @@ fn blacks_scale(v: vec3<f32>, ev0: f32) -> vec3<f32> {
 // limit on, 22 its width σ, 23/24 range width τ and reach (cells) of its local mean, 25 the added table counts for
 // the noise brake, 26 its 1/κ², 27 mid level on, 28–31 its σ, τ, reach (blocks) and 1/κ², 32 offset of the block
 // means, 33/34 their grid size, 35 block size in analysed pixels, 36 offset of the block spreads, 37 their 1/κ², 38
-// κ² of the mid level's texture gate (offsets relative to o).
+// κ² of the mid level's texture gate, 39 coarse level on, 40–43 its σ, τ, reach (blocks) and 1/κ², 44 its inner 1/κ²,
+// 45 offset of its block means, 46/47 their grid size, 48 block size in analysed pixels, 49 offset of its block
+// spreads, 50 zone EV from which up the added table decides by the coarse level, 51 weight of the pixel itself in
+// the coarse level's mean (offsets relative to o).
 // Tables: 512 entries per EV.
 fn teq_table(off: u32, len: u32, t: f32) -> f32 {
     let tt = clamp(t, 0.0, f32(len - 1u));
@@ -470,23 +473,40 @@ fn teq_table(off: u32, len: u32, t: f32) -> f32 {
     let f = tt - f32(i);
     return b[off + i] + f * (b[off + i + 1u] - b[off + i]);
 }
-// local mean of one level of the detail limit (tone_eq.rs Grid::local_mean; fine: cell means, mid: block means):
-// the means within the reach (b[o + 24] / b[o + 30]), tent over
-// the distance times the likeness to the pixel, 1 / (1 + ((g − l)/τ)²)², τ = b[o + 23]; (mean, spread)
-fn teq_local_mean(o: u32, mid: bool, fx0: f32, fy0: f32, l: f32) -> vec2<f32> {
-    // level parameters (fine: cell means; mid: block means of tone_eq.rs MID_CELLS cells)
+// local mean of one level of the detail limit (tone_eq.rs Grid::local_mean; level 0 fine: cell means, 1 mid and 2
+// coarse: block means): the means within the reach, tent over the distance times the likeness to the pixel,
+// 1 / (1 + ((g − l)/τ)²)²; blocks a hard edge crosses hardly count; (mean, spread)
+fn teq_local_mean(o: u32, level: u32, fx0: f32, fy0: f32, l: f32) -> vec2<f32> {
+    // level parameters (tone_eq.rs Grid::scale; mid: blocks of MID_CELLS, coarse: COARSE_CELLS cells)
     var off = o + u32(b[o + 20u]);
     var gw = i32(b[o]);
     var gh = i32(b[o + 1u]);
     var cell = b[o + 2u];
-    if (mid) {
+    var r = b[o + 24u];
+    var inv_tau = 1.0 / b[o + 23u];
+    var spread_off = 0u;
+    var inner = 0.0;
+    var self_w = 0.0;
+    if (level == 1u) {
         off = o + u32(b[o + 32u]);
         gw = i32(b[o + 33u]);
         gh = i32(b[o + 34u]);
         cell = b[o + 35u];
+        r = b[o + 30u];
+        inv_tau = 1.0 / b[o + 29u];
+        spread_off = o + u32(b[o + 36u]);
+        inner = b[o + 37u];
+    } else if (level == 2u) {
+        off = o + u32(b[o + 45u]);
+        gw = i32(b[o + 46u]);
+        gh = i32(b[o + 47u]);
+        cell = b[o + 48u];
+        r = b[o + 42u];
+        inv_tau = 1.0 / b[o + 41u];
+        spread_off = o + u32(b[o + 49u]);
+        inner = b[o + 44u];
+        self_w = b[o + 51u];
     }
-    let r = b[o + select(24u, 30u, mid)];
-    let inv_tau = 1.0 / b[o + select(23u, 29u, mid)];
     let fx = clamp(fx0 / cell - 0.5, 0.0, f32(gw - 1));
     let fy = clamp(fy0 / cell - 0.5, 0.0, f32(gh - 1));
     let xa = i32(max(ceil(fx - r), 0.0));
@@ -506,9 +526,9 @@ fn teq_local_mean(o: u32, mid: bool, fx0: f32, fy0: f32, l: f32) -> vec2<f32> {
             let t = (g - l) * inv_tau;
             let q = 1.0 / (1.0 + t * t);
             var w = wx * wy * q * q;
-            if (mid && b[o + 37u] > 0.0) {
+            if (level > 0u && inner > 0.0) {
                 // blocks a hard edge crosses hardly count (tone_eq.rs DetailLevel::inner_inv_kappa2)
-                let u = b[o + u32(b[o + 36u]) + u32(cy * gw + cx)] * b[o + 37u];
+                let u = b[spread_off + u32(cy * gw + cx)] * inner;
                 w = w / (1.0 + u * u);
             }
             sw += w;
@@ -516,6 +536,10 @@ fn teq_local_mean(o: u32, mid: bool, fx0: f32, fy0: f32, l: f32) -> vec2<f32> {
             sgg += w * g * g;
         }
     }
+    // the pixel itself counts with its weight (coarse level, tone_eq.rs DetailLevel::self_weight)
+    sw += self_w;
+    sg += self_w * l;
+    sgg += self_w * l * l;
     if (sw > 1e-6) {
         let m = sg / sw;
         return vec2<f32>(m, max(sgg / sw - m * m, 0.0));
@@ -524,11 +548,15 @@ fn teq_local_mean(o: u32, mid: bool, fx0: f32, fy0: f32, l: f32) -> vec2<f32> {
 }
 // the detail of l at one level (tone_eq.rs Grid::level_detail): deviation from the local mean, softly limited (width
 // σ), divided by 1 + (spread/κ²)²; (detail, spread)
-fn teq_level_detail(o: u32, mid: bool, px: f32, py: f32, l: f32) -> vec2<f32> {
-    let ms = teq_local_mean(o, mid, px, py, l);
+fn teq_level_detail(o: u32, level: u32, px: f32, py: f32, l: f32) -> vec2<f32> {
+    let ms = teq_local_mean(o, level, px, py, l);
     let d = l - ms.x;
-    let t = d / b[o + select(22u, 28u, mid)];
-    let q = ms.y * b[o + select(26u, 31u, mid)];
+    var sigma = b[o + 22u];
+    var inv_k2 = b[o + 26u];
+    if (level == 1u) { sigma = b[o + 28u]; inv_k2 = b[o + 31u]; }
+    if (level == 2u) { sigma = b[o + 40u]; inv_k2 = b[o + 43u]; }
+    let t = d / sigma;
+    let q = ms.y * inv_k2;
     return vec2<f32>((d / (1.0 + t * t)) / (1.0 + q * q), ms.y);
 }
 fn teq_coeff(off: u32, gw: i32, x0: i32, x1: i32, y0: i32, y1: i32, tx: f32, ty: f32) -> f32 {
@@ -581,15 +609,28 @@ fn teq_parts(o: u32, x: i32, y: i32, cam: vec3<f32>) -> vec2<f32> {
             let px = b[o + 5u] + (f32(x) + 0.5) * b[o + 7u];
             let py = b[o + 6u] + (f32(y) + 0.5) * b[o + 7u];
             // tone_eq.rs Grid::limit_detail: fine level, then the mid level scaled by the texture gate
-            let fd = teq_level_detail(o, false, px, py, lb);
+            let fd = teq_level_detail(o, 0u, px, py, lb);
             var dl = lb - fd.x;
             if (b[o + 27u] > 0.5) {
                 let k2 = b[o + 38u];
                 var gate = 1.0;
                 if (k2 > 0.0) { gate = fd.y / (fd.y + k2); }
-                dl = dl - teq_level_detail(o, true, px, py, dl).x * gate;
+                dl = dl - teq_level_detail(o, 1u, px, py, dl).x * gate;
             }
             decide = ca * dl + cb - b[o + 3u] + b[o + 8u];
+            if (b[o + 39u] > 0.5) {
+                // coarse level above the split (tone_eq.rs ExtraCurve::ev_split): the table below the split by the
+                // fine/mid decision, above it by the decision with the coarse level's detail taken out too
+                let m = ca * dl + cb;
+                let decide_c = m - teq_level_detail(o, 2u, px, py, m).x - b[o + 3u] + b[o + 8u];
+                let s = b[o + 50u];
+                let off = o + u32(b[o + 17u]);
+                let n = u32(b[o + 18u]);
+                let lo = b[o + 19u];
+                extra = teq_table(off, n, (min(decide, s) - lo) * 512.0) + teq_table(off, n, (max(decide_c, s) - lo) * 512.0) - teq_table(off, n, (s - lo) * 512.0);
+                ev += extra;
+                return vec2<f32>(ev, extra);
+            }
         }
         extra = teq_table(o + u32(b[o + 17u]), u32(b[o + 18u]), (decide - b[o + 19u]) * 512.0);
         ev += extra;

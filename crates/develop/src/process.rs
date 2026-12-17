@@ -31,6 +31,9 @@
 //!   `rawdev::render::SH_DETAIL_LIMIT`; two levels: blades against the cell means, the shading of leaves and clumps
 //!   against block means), so a lifted meadow keeps the contrast of its blades and a field of leaves its depth while
 //!   edges stay free of halos; and the noise brake counts the brightening by Shadows/Highlights.
+//!   Since 1.10.1 Highlights lowered decide by a coarse, likeness-weighted level as well
+//!   ([`crate::tone_eq::DetailLimit::coarse`], `rawdev::render::SH_COARSE`): a bright object (a white shoe cap, a
+//!   cloud) is lowered as one and keeps its shading instead of turning grey in its middle.
 //!   Without Shadows and Highlights version 4 renders exactly as 3.
 
 /// Kernels up to graineo 1.6.

@@ -11,6 +11,10 @@ use eframe::egui;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Opened {
     Folder(PathBuf),
+    /// A single folder dropped onto the window, which asks how to open it.
+    DroppedFolder(PathBuf),
+    /// A single non-folder drop remains an import candidate.
+    DroppedFile(PathBuf),
     /// the photo and its folder
     Photo(PathBuf, PathBuf),
     /// not there (or not reachable)
@@ -36,6 +40,16 @@ pub fn start(p: PathBuf, ctx: &egui::Context) {
     let ctx = ctx.clone();
     let _ = sysdirs::thread::Builder::new().name("open-request".into()).spawn(move || {
         let o = classify(&p);
+        READY.lock().unwrap_or_else(|e| e.into_inner()).push(o);
+        ctx.request_repaint();
+    });
+}
+
+/// Classify a single drop without touching a possibly disconnected drive on the UI thread.
+pub fn start_drop(p: PathBuf, ctx: &egui::Context) {
+    let ctx = ctx.clone();
+    let _ = sysdirs::thread::Builder::new().name("open-drop".into()).spawn(move || {
+        let o = if p.is_dir() { Opened::DroppedFolder(p) } else { Opened::DroppedFile(p) };
         READY.lock().unwrap_or_else(|e| e.into_inner()).push(o);
         ctx.request_repaint();
     });

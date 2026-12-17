@@ -414,7 +414,7 @@ impl MoveFolder {
                         }
                         dialog::hint(ui, &crate::trf!("Bleiben liegen (Lightroom-Katalog, Bibliothek von Apple Fotos, Pakete anderer Programme): {a}", a = if names.is_empty() { crate::trf!("{a} Katalogdateien", a = dialog::number(g.kept_files)) } else { names }));
                     }
-                    if plan.offline {
+                    if plan.offline && library::preview::offline_enabled() {
                         dialog::hint(ui, &crate::trf!("Offline-Kopien vorbereiten: {a} Fotos ({b} RAWs entwickeln), etwa {c} auf diesem Mac", a = dialog::number(g.offline_missing), b = dialog::number(g.offline_develop), c = dialog::size(g.offline_bytes)));
                         if let Some(f) = g.free_local {
                             dialog::hint(ui, &crate::trf!("Frei auf diesem Mac: {a}, davon bleiben {b} frei", a = dialog::size(f), b = dialog::size(g.min_free)));

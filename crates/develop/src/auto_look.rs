@@ -11,11 +11,14 @@
 //! 4. One confirmation rendering; the sensitivity matrix is corrected along the step taken (secant update) and the
 //!    whole vector is solved again from the first measurement.
 //!
-//! No slider is computed from the result of another one: every solve covers the whole vector. Two renderings of a
+//! No slider is computed from the result of another one: every solve covers the whole vector. A few renderings of a
 //! small analysis image (≈ 320 px) per run.
 //!
-//! The black point is set with the blacks slider for other RAWs. Sigma has no blacks slider, so there the black point
-//! is set with the point curve ([`apply`] sets a two-point RGB curve only if the photo has no curve of its own).
+//! A photo that leaves part of its range unused aims at the levels stretch of itself ([`levels_plan`], [`spread_target`]):
+//! the stretched rendering is measured once and its statistics become the targets, reached with the sliders (whites
+//! and blacks included, for Sigma too: there they move the end points of the tone table, `tone_levels`). The result is
+//! only sliders, never a point curve: [`apply`] removes the two-point curve an earlier "Auto" set (it would act twice).
+//! The stretch as a curve is the curve's own auto (`engine::curve_auto`).
 
 use crate::Settings;
 
@@ -61,22 +64,25 @@ const J_RAW: [[f64; NS]; NF] = [
     [0.0; NS],
     [0.0; NS],
 ];
+/// Sigma: whites/blacks columns measured 12/2026 on three X3F (Merrill, sd/dp Quattro) with the levels of `tone_levels`.
+/// Sigma: the whites/blacks columns measured 12/2026 on three X3F (Merrill, sd and dp Quattro) with `tone_levels`.
 const J_SIGMA: [[f64; NS]; NF] = [
-    [10.7, -3.3, 1.6, 2.4, 0.0, 0.0, 0.0, 0.0, -75.4, 0.0],
-    [4.4, -3.5, 0.5, 1.3, 0.0, 0.0, 0.0, 0.0, -73.4, 0.0],
-    [13.6, 2.0, 2.5, 2.2, 0.0, 0.0, 0.0, -0.7, -33.4, 0.0],
-    [3.0, 2.8, 0.7, 0.2, 0.0, 0.0, -0.1, -0.4, 21.3, 0.0],
-    [1.2, -1.3, 0.2, 0.5, 0.0, 0.0, 0.0, 0.0, -68.4, 0.0],
-    [10.1, 2.8, 1.8, 1.2, 0.0, 0.0, -0.2, -0.7, -16.7, 0.0],
-    [2.0, 0.2, 0.1, 0.1, 0.0, 0.0, 3.5, 15.7, 4.3, 0.0],
-    [0.5, 0.2, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [10.7, -3.3, 1.6, 2.4, 23.4, 6.1, 0.0, 0.0, -75.4, 0.0],
+    [4.4, -3.5, 0.5, 1.3, 14.8, 8.5, 0.0, 0.0, -73.4, 0.0],
+    [13.6, 2.0, 2.5, 2.2, 34.7, 3.2, 0.0, -0.7, -33.4, 0.0],
+    [3.0, 2.8, 0.7, 0.2, 7.0, -2.1, -0.1, -0.4, 21.3, 0.0],
+    [1.2, -1.3, 0.2, 0.5, 5.6, 10.2, 0.0, 0.0, -68.4, 0.0],
+    [10.1, 2.8, 1.8, 1.2, 38.0, 1.5, -0.2, -0.7, -16.7, 0.0],
+    [2.0, 0.2, 0.1, 0.1, 8.7, -1.9, 3.5, 15.7, 4.3, 0.0],
+    [0.5, 0.2, 0.5, 0.0, 6.3, 0.0, 0.0, 0.0, 0.0, 0.0],
     [0.0; NS],
     [0.0; NS],
 ];
 
-/// Box bounds per slider (lower, upper).
+/// Box bounds per slider (lower, upper). The end points (`black_point`, `white_point`) are never solved: they only
+/// describe the stretched analysis rendering. Whites reach +0.8: a flat photo needs that much to reach its stretch.
 const LO: Vector = [-1.0, -0.2, -0.8, -0.3, -0.5, -1.0, 0.0, 0.0, 0.0, 0.0];
-const HI: Vector = [1.0, 0.5, 0.2, 0.8, 0.5, 0.3, 1.0, 0.4, 0.06, 0.0];
+const HI: Vector = [1.0, 0.5, 0.2, 0.8, 0.8, 0.3, 1.0, 0.4, 0.0, 0.0];
 /// Priors (centre, weight): the shape of the result (contrast slightly up, highlights slightly down),
 /// otherwise small sliders preferred.
 const PRIOR: [(f64, f64); NS] = [(0.0, 1.0), (0.12, 4.0), (-0.15, 2.0), (0.0, 2.0), (0.0, 3.0), (0.0, 1.5), (0.0, 0.5), (0.0, 2.0), (0.0, 20.0), (0.0, 1.0)];
@@ -204,23 +210,11 @@ pub fn target(f0: &Features) -> Features {
     t
 }
 
-/// Slider bounds for a pipeline and the photo's ISO (lifting shadows is limited by noise); `curve_free`: the photo
-/// has no point curve of its own, so the black point may be set.
-fn bounds(pipe: Pipeline, iso: f64, curve_free: bool) -> (Vector, Vector) {
+/// Slider bounds for the photo's ISO (lifting shadows is limited by noise; the same for both pipelines).
+fn bounds(iso: f64) -> (Vector, Vector) {
     let (lo, mut hi) = (LO, HI);
     let stops = (iso.max(100.0) / 100.0).log2();
     hi[3] = (0.8 - 0.15 * stops).clamp(0.2, 0.8);
-    let mut lo = lo;
-    if pipe == Pipeline::Sigma {
-        for k in [4, 5] {
-            lo[k] = 0.0;
-            hi[k] = 0.0;
-        }
-    }
-    // other RAWs set the black point with the blacks slider; the point curve only for Sigma (no blacks slider)
-    if !curve_free || pipe == Pipeline::Raw {
-        hi[8] = 0.0;
-    }
     (lo, hi)
 }
 
@@ -278,29 +272,44 @@ pub fn jacobian(pipe: Pipeline) -> [[f64; NS]; NF] {
 /// Solve the slider vector. `render` develops the analysis image with a slider vector (end points excluded: they
 /// are applied by [`features`]' caller through [`end_points`]) and measures it.
 ///
-/// 1. The regression (fitted to Apple's automatic) solves all sliders from the starting rendering.
-/// 2. A photo that leaves part of its range unused gets a levels stretch instead ([`levels_plan`]: two-point curve
-///    at 0.1 % clipping, faded in with the unused range, the regression faded out); a well spread photo keeps the
-///    regression's result.
+/// 1. The regression (fitted to Apple's automatic) gives the target from the starting rendering ([`target`]).
+/// 2. A photo that leaves part of its range unused aims at its levels stretch instead ([`levels_plan`]: end points at
+///    0.1 % clipping, the stretched rendering measured once, its statistics faded in with the unused range,
+///    [`spread_target`]); a well spread photo keeps the regression's target. Only when `spread` (the photo has no point
+///    curve of its own, see [`curve_free`]).
 /// 3. A photo that stays very dark under the stretch is low key ([`is_low_key`]): the exposure anchor lifts it and
 ///    the regression shapes it from there.
 ///
-/// Three to eight renderings of the analysis image. `iso` limits the shadows, `curve_free` allows the end points.
-pub fn solve(pipe: Pipeline, iso: f64, curve_free: bool, render: &mut dyn FnMut(&Vector) -> Option<Features>) -> Option<Vector> {
+/// All targets are reached with the sliders alone ([`solve_from`]); four to eight renderings of the analysis image.
+/// `iso` limits the shadows.
+pub fn solve(pipe: Pipeline, iso: f64, spread: bool, render: &mut dyn FnMut(&Vector) -> Option<Features>) -> Option<Vector> {
     let start = render(&[0.0; NS])?;
-    let regression = solve_from(pipe, iso, curve_free, false, &start, render)?;
-    let Some(plan) = levels_plan(&start) else { return Some(regression) };
+    let regression = target(&start);
+    let Some(plan) = levels_plan(&start) else { return solve_from(pipe, iso, false, &start, &regression, render) };
     // measure the stretched photo: a low-key photo stays dark under the stretch and is lifted instead
-    let mut stretched = [0.0; NS];
-    stretched[8] = plan.black;
-    stretched[9] = plan.white;
-    if render(&stretched).is_some_and(|f| is_low_key(&f)) {
-        return anchored(pipe, iso, curve_free, &start, render);
+    let stretched = render(&plan.probe());
+    if stretched.is_some_and(|f| is_low_key(&f)) {
+        return anchored(pipe, iso, &start, render);
     }
-    if !curve_free {
-        return Some(regression);
+    let t = match stretched.filter(|_| spread) {
+        Some(f) => spread_target(&start, &f, &regression, plan.strength),
+        None => regression,
+    };
+    solve_from(pipe, iso, false, &start, &t, render)
+}
+
+/// Target of a photo with unused range: the statistics of its stretched rendering `stretched`, faded in over the
+/// regression's target by `strength`. Brightness, spread and percentiles come from the stretch; chroma too (the
+/// stretch raises it, and the sliders reach that with vibrance/saturation); no new clipping: the clipped share stays
+/// that of the starting rendering (the sliders roll off where the stretch clips).
+pub fn spread_target(f0: &Features, stretched: &Features, regression: &Features, strength: f64) -> Features {
+    let k = strength.clamp(0.0, 1.0);
+    let mut t = *regression;
+    for i in 0..7 {
+        t[i] = regression[i] * (1.0 - k) + stretched[i] * k;
     }
-    Some(snapped(&blend(&regression, &plan)))
+    t[7] = f0[7].min(regression[7]);
+    t
 }
 
 /// Levels stretch of the rendered photo: black and white end points of the two-point curve and how strongly they
@@ -310,6 +319,16 @@ pub struct Levels {
     pub black: f64,
     pub white: f64,
     pub strength: f64,
+}
+
+impl Levels {
+    /// The slider vector of the analysis rendering of the stretch (only the end points; never applied to a photo).
+    pub fn probe(&self) -> Vector {
+        let mut x = [0.0; NS];
+        x[8] = self.black;
+        x[9] = self.white;
+        x
+    }
 }
 
 /// Unused range (sum of both ends, channel values) up to which a photo counts as well spread and keeps the
@@ -336,21 +355,9 @@ pub fn is_low_key(stretched: &Features) -> bool {
     stretched[0] < LOW_KEY_MEAN
 }
 
-/// The regression's vector faded out by the strength of the stretch, the two-point curve faded in.
-pub fn blend(regression: &Vector, plan: &Levels) -> Vector {
-    let k = plan.strength;
-    let mut x: Vector = std::array::from_fn(|a| regression[a] * (1.0 - k));
-    x[8] = regression[8] * (1.0 - k) + plan.black * k;
-    x[9] = 1.0 - (1.0 - plan.white) * k;
-    if x[9] >= 1.0 {
-        x[9] = 0.0;
-    }
-    x
-}
-
 /// Low-key path: the exposure anchor first brings the photo to a normal brightness, then the regression shapes it
 /// from there.
-fn anchored(pipe: Pipeline, iso: f64, curve_free: bool, start: &Features, render: &mut dyn FnMut(&Vector) -> Option<Features>) -> Option<Vector> {
+fn anchored(pipe: Pipeline, iso: f64, start: &Features, render: &mut dyn FnMut(&Vector) -> Option<Features>) -> Option<Vector> {
     let mut ev = 0.0;
     let mut f0 = *start;
     for _ in 0..ANCHOR_RENDERS {
@@ -370,7 +377,8 @@ fn anchored(pipe: Pipeline, iso: f64, curve_free: bool, start: &Features, render
         v[0] += ev;
         render(&v)
     };
-    let mut x = solve_from(pipe, iso, curve_free, ev > 0.0, &f0, &mut at)?;
+    let t = target(&f0);
+    let mut x = solve_from(pipe, iso, ev > 0.0, &f0, &t, &mut at)?;
     x[0] += ev;
     Some(snapped(&x))
 }
@@ -416,36 +424,46 @@ pub fn anchor_step(start: &Features, cur: &Features) -> f64 {
     up.min(room).max(0.0)
 }
 
-/// The joint solve from the measurement `f0` of the starting rendering (see [`solve`]).
+/// Corrections of the sensitivities along the steps taken (one confirmation rendering each).
+const SECANT_STEPS: usize = 2;
+
+/// The joint solve from the measurement `f0` of the starting rendering towards the target `t` (see [`solve`]).
 /// `anchored`: the exposure was lifted; then contrast does not flatten the lifted photo further, the shadows are not
 /// pushed back down (a dark photo keeps its opened shadows) and blacks only go down, to real black points.
-fn solve_from(pipe: Pipeline, iso: f64, curve_free: bool, anchored: bool, f0: &Features, render: &mut dyn FnMut(&Vector) -> Option<Features>) -> Option<Vector> {
+fn solve_from(pipe: Pipeline, iso: f64, anchored: bool, f0: &Features, t: &Features, render: &mut dyn FnMut(&Vector) -> Option<Features>) -> Option<Vector> {
     let f0 = *f0;
-    let t = target(&f0);
-    let (mut lo, mut hi) = bounds(pipe, iso, curve_free);
+    let (mut lo, mut hi) = bounds(iso);
     if anchored {
         lo[1] = lo[1].max(0.0);
         lo[3] = lo[3].max(0.0);
         hi[5] = hi[5].min(0.0);
     }
     let mut j = jacobian(pipe);
-    let x1 = snapped(&solve_linear(&f0, &j, &t, &lo, &hi));
-    let Some(f1) = render(&x1) else { return Some(x1) };
-    // secant correction of the sensitivities along the step (scaled by the slider ranges so that small sliders
-    // like the black point are not drowned)
+    let mut x = snapped(&solve_linear(&f0, &j, t, &lo, &hi));
+    // secant correction of the sensitivities along the step from the start (scaled by the slider ranges so that small
+    // sliders are not drowned), then the whole vector solved again from the first measurement
     let scale: Vector = std::array::from_fn(|a| (HI[a] - LO[a]).max(1e-6));
-    let xs: Vector = std::array::from_fn(|a| x1[a] / scale[a]);
-    let norm: f64 = xs.iter().map(|v| v * v).sum();
-    if norm > 1e-9 {
+    for _ in 0..SECANT_STEPS {
+        let Some(f1) = render(&x) else { break };
+        let xs: Vector = std::array::from_fn(|a| x[a] / scale[a]);
+        let norm: f64 = xs.iter().map(|v| v * v).sum();
+        if norm <= 1e-9 {
+            break;
+        }
         for k in 0..NF {
-            let pred: f64 = (0..NS).map(|a| j[k][a] * x1[a]).sum();
+            let pred: f64 = (0..NS).map(|a| j[k][a] * x[a]).sum();
             let miss = (f1[k] - f0[k]) - pred;
             for a in 0..NS {
                 j[k][a] += miss * xs[a] / norm / scale[a];
             }
         }
+        let next = snapped(&solve_linear(&f0, &j, t, &lo, &hi));
+        if next == x {
+            break;
+        }
+        x = next;
     }
-    Some(snapped(&solve_linear(&f0, &j, &t, &lo, &hi)))
+    Some(x)
 }
 
 /// Rounded to the slider steps (exposure 0.05 EV, black point 0.005, the others 0.01); no "-0".
@@ -461,8 +479,8 @@ pub fn snapped(x: &Vector) -> Vector {
     })
 }
 
-/// Whether the photo's point curve is free for the automatic black point: no curve, or only the black-point curve
-/// an earlier "Auto" set.
+/// Whether the photo has no point curve of its own: no curve, or only the black-point curve an earlier "Auto" set
+/// (which [`apply`] removes). Only then does Auto aim at the levels stretch.
 pub fn curve_free(s: &Settings) -> bool {
     let c = &s.tone_curve;
     let own = |p: &crate::curve::Points| crate::curve::is_identity(p);
@@ -497,13 +515,12 @@ fn set_sliders(s: &mut Settings, x: &Vector) {
     s.saturation = x[7] as f32;
 }
 
-/// Apply a solved vector to the settings (the black point as a two-point RGB curve when the curve is free).
+/// Apply a solved vector to the settings: the sliders only. The two-point curve of an earlier "Auto" (versions up to
+/// 1.10.0) is removed, it would act on top of the sliders; a curve of the user's own stays.
 pub fn apply(x: &Vector, s: &mut Settings) {
-    let free = curve_free(s);
     set_sliders(s, x);
-    if free {
-        let white = white_of(x);
-        s.tone_curve.rgb = if x[8] > 0.0 || white < 1.0 { vec![[x[8] as f32, 0.0], [white as f32, 1.0]] } else { Vec::new() };
+    if is_black_point_curve(&s.tone_curve.rgb) && curve_free(s) {
+        s.tone_curve.rgb.clear();
     }
 }
 
@@ -519,7 +536,7 @@ mod tests {
         let f0: Features = [40.0, 10.0, 75.0, 22.0, 2.0, 85.0, 15.0, 0.0, 0.0, 1.0];
         let mut render = |x: &Vector| -> Option<Features> { Some(std::array::from_fn(|k| f0[k] + (0..NS).map(|a| j[k][a] * x[a]).sum::<f64>())) };
         let x = solve(Pipeline::Raw, 100.0, true, &mut render).unwrap();
-        let (lo, hi) = bounds(Pipeline::Raw, 100.0, true);
+        let (lo, hi) = bounds(100.0);
         for a in 0..NS {
             assert!(x[a] >= lo[a] - 1e-9 && x[a] <= hi[a] + 1e-9, "{} {}", SLIDERS[a], x[a]);
         }
@@ -529,18 +546,37 @@ mod tests {
         assert!(f[6] > f0[6], "more colour");
     }
 
-    /// Sigma has no whites/blacks; a photo's own curve keeps the black point at 0.
+    /// Whites and blacks are solved for both pipelines; the end points never; the shadows follow the ISO.
     #[test]
-    fn bounds_follow_pipeline_and_curve() {
-        let (lo, hi) = bounds(Pipeline::Sigma, 100.0, false);
-        assert_eq!((lo[4], hi[4], lo[5], hi[5], hi[8]), (0.0, 0.0, 0.0, 0.0, 0.0));
+    fn bounds_allow_whites_blacks_and_no_end_points() {
+        let (lo, hi) = bounds(100.0);
+        assert!(lo[5] <= -1.0 && hi[4] >= 0.8, "whites up to +0.8, blacks down to −1");
+        assert_eq!((lo[8], hi[8], lo[9], hi[9]), (0.0, 0.0, 0.0, 0.0));
+        assert!(bounds(6400.0).1[3] < hi[3]);
+    }
+
+    /// Auto sets sliders only: an old automatic two-point curve is removed, a curve of the user's own stays.
+    #[test]
+    fn apply_sets_sliders_and_removes_only_the_old_auto_curve() {
+        let x = [0.3, 0.1, -0.2, 0.2, 0.4, -0.5, 0.2, 0.0, 0.02, 0.6];
         let mut s = Settings::default();
+        apply(&x, &mut s);
+        assert!(s.tone_curve.rgb.is_empty(), "no curve: {:?}", s.tone_curve.rgb);
+        assert_eq!((s.exposure, s.raw.whites, s.raw.blacks), (0.3, 0.4, -0.5));
+        s.tone_curve.rgb = vec![[0.02, 0.0], [0.5, 1.0]];
         assert!(curve_free(&s));
-        apply(&[0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.2, 0.0, 0.02, 0.0], &mut s);
-        assert_eq!(s.tone_curve.rgb, vec![[0.02, 0.0], [1.0, 1.0]]);
-        assert!(curve_free(&s), "the automatic black point may be replaced by the next Auto");
-        s.tone_curve.rgb = vec![[0.0, 0.0], [0.5, 0.6], [1.0, 1.0]];
+        apply(&x, &mut s);
+        assert!(s.tone_curve.rgb.is_empty(), "the curve of an earlier Auto acts twice: removed");
+        let own = vec![[0.0, 0.0], [0.5, 0.6], [1.0, 1.0]];
+        s.tone_curve.rgb = own.clone();
         assert!(!curve_free(&s));
+        apply(&x, &mut s);
+        assert_eq!(s.tone_curve.rgb, own);
+        // an old auto curve together with own channel curves is the user's curve set: kept
+        s.tone_curve.rgb = vec![[0.02, 0.0], [0.5, 1.0]];
+        s.tone_curve.red = vec![[0.0, 0.0], [0.5, 0.55], [1.0, 1.0]];
+        apply(&x, &mut s);
+        assert_eq!(s.tone_curve.rgb.len(), 2);
     }
 
     fn l_of(y: f64) -> f64 {
@@ -569,7 +605,7 @@ mod tests {
     fn anchor_lifts_a_dark_photo_strongly() {
         let mut r = scene(0.019, 0.13);
         let start = r(&[0.0; NS]).unwrap();
-        let x = anchored(Pipeline::Raw, 100.0, true, &start, &mut r).unwrap();
+        let x = anchored(Pipeline::Raw, 100.0, &start, &mut r).unwrap();
         assert!(x[0] >= 2.0 && x[0] <= 3.5, "exposure {}", x[0]);
         assert!(x[1] >= 0.0 && x[3] >= 0.0 && x[5] <= 0.0, "contrast {} shadows {} blacks {}", x[1], x[3], x[5]);
     }
@@ -625,20 +661,48 @@ mod tests {
         }
     }
 
-    /// The stretch fades the regression out and the curve in; at full strength only the curve is left.
+    /// The stretch becomes the target: brightness and percentiles from the stretched measurement, faded in with the
+    /// strength; the clipped share never above the start.
     #[test]
-    fn blend_fades_regression_and_curve() {
-        let mut reg = [0.0; NS];
-        reg[0] = 0.4;
-        reg[5] = -0.3;
-        let full = blend(&reg, &Levels { black: 0.02, white: 0.5, strength: 1.0 });
-        assert_eq!((full[0], full[5], full[8], full[9]), (0.0, 0.0, 0.02, 0.5));
-        let half = blend(&reg, &Levels { black: 0.02, white: 0.5, strength: 0.5 });
-        assert!((half[0] - 0.2).abs() < 1e-9 && (half[9] - 0.75).abs() < 1e-9 && (half[8] - 0.01).abs() < 1e-9);
-        let mut s = Settings::default();
-        apply(&full, &mut s);
-        assert_eq!(s.tone_curve.rgb, vec![[0.02, 0.0], [0.5, 1.0]]);
-        assert!(curve_free(&s), "the automatic end points may be replaced by the next Auto");
+    fn spread_target_fades_in_the_stretch() {
+        let f0: Features = [30.0, 10.0, 55.0, 15.0, 4.0, 70.0, 8.0, 0.2, 0.05, 0.7];
+        let st: Features = [45.0, 15.0, 80.0, 22.0, 1.0, 99.0, 12.0, 1.5, 0.0, 1.0];
+        let reg = target(&f0);
+        let full = spread_target(&f0, &st, &reg, 1.0);
+        assert_eq!(&full[..7], &st[..7]);
+        assert_eq!(full[7], 0.2, "no new clipping");
+        let none = spread_target(&f0, &st, &reg, 0.0);
+        assert_eq!(&none[..7], &reg[..7]);
+        let half = spread_target(&f0, &st, &reg, 0.5);
+        assert!((half[0] - (reg[0] + st[0]) / 2.0).abs() < 1e-9);
+    }
+
+    /// A flat photo (unused range at both ends) reaches its stretch with sliders: the solve uses the blacks, the
+    /// result has no end points, and the measured spread grows towards the stretch.
+    #[test]
+    fn flat_photo_is_spread_with_sliders() {
+        let j = jacobian(Pipeline::Raw);
+        // a linear model with end points: the stretch widens the range about the mean
+        let f0: Features = [45.0, 30.0, 60.0, 10.0, 20.0, 70.0, 6.0, 0.0, 0.12, 0.75];
+        let mut render = |x: &Vector| -> Option<Features> {
+            let mut f: Features = std::array::from_fn(|k| f0[k] + (0..8).map(|a| j[k][a] * x[a]).sum::<f64>());
+            if x[8] > 0.0 || x[9] > 0.0 {
+                let g = 1.0 / (white_of(x) - x[8]);
+                for k in [1, 2, 4, 5] {
+                    f[k] = (f[k] - 50.0) * g * 0.8 + 50.0;
+                }
+                f[3] *= g * 0.8;
+            }
+            Some(f)
+        };
+        let x = solve(Pipeline::Raw, 100.0, true, &mut render).unwrap();
+        assert_eq!((x[8], x[9]), (0.0, 0.0), "no end points");
+        assert!(x[5] < -0.05, "blacks reach the deeper black point: {}", x[5]);
+        let f = render(&x).unwrap();
+        assert!(f[3] > f0[3] + 2.0, "spread {} → {}", f0[3], f[3]);
+        // the same photo with a curve of its own: only the regression's target
+        let y = solve(Pipeline::Raw, 100.0, false, &mut render).unwrap();
+        assert!(render(&y).unwrap()[3] < f[3]);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! The question for new folders the sync held back (`library::held_folders`): new folders in Lightroom root folders
-//! before the one-time decision, and large new folders. One window with a tick per folder ("Auswahl aufnehmen" /
+//! before the one-time decision, and large new folders. One window with a tick per folder ("Auswahl hinzufügen" /
 //! "Später"), a line in FOLDERS while folders wait.
 //!
 //! Submodule of `library_ui` (accesses its fields).
@@ -71,7 +71,7 @@ impl LibraryView {
         }
         let photos: usize = self.held.waiting.iter().map(|h| h.images).sum();
         let (click, _, resp) = Self::special_row(ui, lr::Icon::FolderDashed, crate::tr("Neue Ordner"), Some(photos), self.held.asking.is_some(), false);
-        lr::hover_tip(ui, &resp, &crate::trf!("Noch nicht aufgenommen: {a} in {b}", a = dialog::count(photos, crate::tr("Foto"), crate::tr("Fotos")), b = dialog::count(self.held.waiting.len(), crate::tr("Ordner"), crate::tr("Ordnern"))));
+        lr::hover_tip(ui, &resp, &crate::trf!("Noch nicht hinzugefügt: {a} in {b}", a = dialog::count(photos, crate::tr("Foto"), crate::tr("Fotos")), b = dialog::count(self.held.waiting.len(), crate::tr("Ordner"), crate::tr("Ordnern"))));
         if click {
             self.held_open();
         }
@@ -103,15 +103,15 @@ impl LibraryView {
         let lightroom = only_lightroom(list.iter().map(|(h, _)| h.reason));
         let chosen = list.iter().filter(|(_, on)| *on).count();
         let text = if lightroom {
-            crate::trf!("In deinen Lightroom-Ordnern liegen {photos} in {folders}, die noch nicht in der Bibliothek sind. Welche aufnehmen?", photos = dialog::count(photos, crate::tr("Foto"), crate::tr("Fotos")), folders = dialog::count(list.len(), crate::tr("Ordner"), crate::tr("Ordnern")))
+            crate::trf!("In deinen Lightroom-Ordnern liegen {photos} in {folders}, die noch nicht in der Bibliothek sind. Welche hinzufügen?", photos = dialog::count(photos, crate::tr("Foto"), crate::tr("Fotos")), folders = dialog::count(list.len(), crate::tr("Ordner"), crate::tr("Ordnern")))
         } else {
-            crate::trf!("In deinen Ordnern sind {photos} in {folders} neu dazugekommen. Welche aufnehmen?", photos = dialog::count(photos, crate::tr("Foto"), crate::tr("Fotos")), folders = dialog::count(list.len(), crate::tr("neuen Ordner"), crate::tr("neuen Ordnern")))
+            crate::trf!("In deinen Ordnern sind {photos} in {folders} neu dazugekommen. Welche hinzufügen?", photos = dialog::count(photos, crate::tr("Foto"), crate::tr("Fotos")), folders = dialog::count(list.len(), crate::tr("neuen Ordner"), crate::tr("neuen Ordnern")))
         };
-        let buttons = dialog::Buttons { cancel: "Später", primary: Some(("Auswahl aufnehmen", dialog::Style::Normal, true)), enter: dialog::Enter::Auto };
+        let buttons = dialog::Buttons { cancel: "Später", primary: Some(("Auswahl hinzufügen", dialog::Style::Normal, true)), enter: dialog::Enter::Auto };
         let answer = dialog::show_scrolling(
             ctx,
             "held-folders",
-            "Neue Ordner aufnehmen?",
+            "Neue Ordner hinzufügen?",
             dialog::WIDTH + 120.0,
             18.0,
             |ui, part| match part {
@@ -170,7 +170,7 @@ impl LibraryView {
         });
     }
 
-    /// "Auswahl aufnehmen": the ticked folders as one import, the others left out for good (a job of the library).
+    /// "Auswahl hinzufügen": the ticked folders as one import, the others left out for good (a job of the library).
     pub(super) fn held_answer(&mut self, ctx: &egui::Context, list: Vec<(Held, bool)>) {
         let take: HashSet<String> = list.iter().filter(|(_, on)| *on).map(|(h, _)| h.path.clone()).collect();
         let offered: Vec<Held> = list.into_iter().map(|(h, _)| h).collect();

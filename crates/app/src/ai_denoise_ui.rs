@@ -6,6 +6,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use develop::Settings;
+use eframe::egui;
 
 use crate::lr;
 
@@ -17,6 +18,20 @@ pub const STRENGTH_HINT: &str = "Anteil des KI-entrauschten Bildes";
 /// Is the stage offered in the panel? Yes, unless `GRAINEO_AI_DENOISE=0`.
 pub fn offered() -> bool {
     engine::env::var_os("GRAINEO_AI_DENOISE").is_none_or(|v| v != "0")
+}
+
+/// A manually chosen strength belongs to this photo for the lifetime of the UI session.
+fn manual_strength_id(path: &std::path::Path) -> egui::Id {
+    egui::Id::unique(("ai-denoise-manual-strength", path))
+}
+
+fn start_strength(ui: &egui::Ui, path: &std::path::Path, iso: Option<f32>) -> f32 {
+    ui.ctx().data(|data| data.get_temp::<f32>(manual_strength_id(path)))
+        .unwrap_or_else(|| rawdev::ai_denoise::default_strength_for_iso(iso))
+}
+
+fn remember_strength(ui: &egui::Ui, path: &std::path::Path, strength: f32) {
+    ui.ctx().data_mut(|data| data.insert_temp(manual_strength_id(path), strength));
 }
 
 /// Switch, strength and status line (fixed heights, nothing jumps). Only for RAWs graineo decodes itself.
@@ -36,15 +51,16 @@ pub fn section(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&rawdev::RawFact
     let mut on = p > 0;
     ui.add_enabled_ui(installed || on, |ui| {
         if lr::choice_state(ui, "KI-Entrauschen", &state, &mut on, &[(false, "Aus"), (true, "An")], HINT) {
-            s.raw.ai_denoise = if on { rawdev::ai_denoise::DEFAULT_STRENGTH } else { 0.0 };
+            s.raw.ai_denoise = if on { start_strength(ui, &doc.path, doc.iso.map(|v| v as f32)) } else { 0.0 };
         }
     });
     if installed {
         ui.add_enabled_ui(on, |ui| {
             let mut v = p as f64;
-            if crate::slider_registry::at_origin(ui, "noise.ai_strength", |ui| lr::slider_hint(ui, "Stärke", &mut v, 0.0..=100.0, (rawdev::ai_denoise::DEFAULT_STRENGTH * 100.0) as f64, 1.0, STRENGTH_HINT)) {
+            if crate::slider_registry::at_origin(ui, "noise.ai_strength", |ui| lr::slider_hint(ui, "Stärke", &mut v, 0.0..=100.0, (rawdev::ai_denoise::default_strength_for_iso(doc.iso.map(|v| v as f32)) * 100.0) as f64, 1.0, STRENGTH_HINT)) {
                 // 0 % would switch the stage off: the switch does that
                 s.raw.ai_denoise = (v as f32 / 100.0).max(0.01);
+                remember_strength(ui, &doc.path, s.raw.ai_denoise);
             }
         });
     } else {
@@ -71,7 +87,7 @@ pub fn section(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&rawdev::RawFact
 /// Sigma photos: the same switch and strength, after Sigma's noise reduction (`develop::ai_denoise`). The base with the
 /// stage is computed like any Sigma base (the view shows the previous one until it is there); the status line shows the
 /// network's progress. Only with Sigma's noise reduction on and in colour.
-pub fn section_sigma(ui: &mut egui::Ui, s: &mut Settings, path: &std::path::Path) {
+pub fn section_sigma(ui: &mut egui::Ui, s: &mut Settings, path: &std::path::Path, iso: Option<f32>) {
     if !offered() {
         return;
     }
@@ -87,7 +103,7 @@ pub fn section_sigma(ui: &mut egui::Ui, s: &mut Settings, path: &std::path::Path
     let mut on = p > 0;
     let row = ui.add_enabled_ui((installed || on) && possible, |ui| {
         if lr::choice_state(ui, "KI-Entrauschen", &state, &mut on, &[(false, "Aus"), (true, "An")], HINT) {
-            s.raw.ai_denoise = if on { rawdev::ai_denoise::DEFAULT_STRENGTH } else { 0.0 };
+            s.raw.ai_denoise = if on { start_strength(ui, path, iso) } else { 0.0 };
         }
     });
     if !possible {
@@ -100,6 +116,7 @@ pub fn section_sigma(ui: &mut egui::Ui, s: &mut Settings, path: &std::path::Path
             let mut v = p as f64;
             if crate::slider_registry::at_origin(ui, "noise.ai_strength", |ui| lr::slider_hint(ui, "Stärke", &mut v, 0.0..=100.0, (rawdev::ai_denoise::DEFAULT_STRENGTH * 100.0) as f64, 1.0, STRENGTH_HINT)) {
                 s.raw.ai_denoise = (v as f32 / 100.0).max(0.01);
+                remember_strength(ui, path, s.raw.ai_denoise);
             }
         });
     } else {
@@ -170,7 +187,7 @@ pub fn activity(current: Option<&std::path::Path>) -> Option<String> {
 /// short success for the title bar when one finished.
 pub struct Step {
     pub rerender: bool,
-    pub done: Option<String>,
+    pub done: Option<engine::text::Text>,
 }
 
 /// One step of the develop view: ask the engine to start the computation for the photo on screen when it is wanted
@@ -189,7 +206,7 @@ pub fn step(worker: &engine::jobs::Worker<crate::photo_display::Received>, id: e
     }
     let g = rawdev::ai_denoise::generation();
     let rerender = SEEN.swap(g, Ordering::Relaxed) != g;
-    let done = rawdev::ai_denoise::last_finished().filter(|f| SEEN_DONE.swap(f.seq, Ordering::Relaxed) != f.seq && f.complete).map(|f| crate::trf!("KI-Entrauschen fertig · {s} s", s = f.seconds.round().max(1.0) as u32));
+    let done = rawdev::ai_denoise::last_finished().filter(|f| SEEN_DONE.swap(f.seq, Ordering::Relaxed) != f.seq && f.complete).map(|f| engine::text!("KI-Entrauschen fertig · {s} s", s = f.seconds.round().max(1.0) as u32));
     Step { rerender, done }
 }
 
@@ -218,6 +235,24 @@ fn ask(last: &mut Option<AskKey>, key: AskKey, wanted: bool) -> bool {
 #[cfg(test)]
 mod ask_tests {
     use super::*;
+
+    #[test]
+    fn manual_strength_is_kept_for_the_same_photo() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput::default();
+        let mut settings = Settings::default();
+        settings.raw.ai_denoise = 0.8;
+        let photo = std::path::Path::new("photo.raw");
+        let other = std::path::Path::new("other.raw");
+        let _ = crate::ui_test::run(&ctx, input, |ui| {
+            assert_eq!(settings.raw.ai_denoise, 0.8);
+            remember_strength(ui, photo, settings.raw.ai_denoise);
+            settings.raw.ai_denoise = 0.0;
+            settings.raw.ai_denoise = start_strength(ui, photo, Some(100.0));
+            assert_eq!(settings.raw.ai_denoise, 0.8);
+            assert_eq!(start_strength(ui, other, Some(100.0)), 0.35);
+        });
+    }
 
     #[test]
     fn asks_once_per_state_and_again_after_a_release() {

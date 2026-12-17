@@ -305,7 +305,7 @@ pub const ALL: &[Shortcut] = &[
     t("crop", E, N, Key::R, "Freistellen & Ausrichten"),
     t("straighten", E, N, Key::A, "Ausrichten: Linie am Horizont ziehen"),
     g("crop_beyond", E, if cfg!(target_os = "macos") { "⌘-Ziehen an einem Griff des Rahmens" } else { "Strg-Ziehen an einem Griff des Rahmens" }, "Freistellen: Rahmen über den Bildrand hinaus ziehen (Fläche außerhalb grau)"),
-    t("curve_auto_brightness", E, S, Key::A, "Gradationskurve: Auto (Helligkeit)"),
+    t("curve_auto_brightness", E, S, Key::A, "Gradationskurve: Auto (Spreizung)"),
     t("curve_auto_rgb", E, SA, Key::A, "Gradationskurve: Auto (RGB)"),
     // the "WB" button of the auto row under the histogram (hist_block.rs)
     t("wb_auto", E, CS, Key::U, "Weißabgleich: Automatisch"),

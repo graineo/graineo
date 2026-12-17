@@ -328,7 +328,7 @@ impl LibraryView {
                 let completed = r.completed.lock().unwrap_or_else(|e| e.into_inner()).take();
                 self.best.run = None;
                 if let Some(n) = completed {
-                    actions.push(Action::ActivityDone { text: crate::trf!("Bewertung abgeschlossen · {a}", a = crate::dialog::count(n, crate::tr("Foto"), crate::tr("Fotos"))), target: None });
+                    actions.push(Action::ActivityDone { text: engine::text!("Bewertung abgeschlossen · {a}", a = crate::activity_done::count(n, "Foto", "Fotos")), target: None });
                 }
                 if self.source == Source::Best {
                     self.best_reload_ranks();
@@ -967,7 +967,7 @@ mod tests {
         let mut actions = Vec::new();
         view.best_poll(&ctx, &mut actions);
         assert!(view.best.run.is_none());
-        assert!(matches!(actions.as_slice(), [Action::ActivityDone { text, target: None }] if text.contains('3')));
+        assert!(matches!(actions.as_slice(), [Action::ActivityDone { text, target: None }] if crate::show_text(text).contains('3')));
         actions.clear();
         view.best_poll(&ctx, &mut actions);
         assert!(actions.is_empty());

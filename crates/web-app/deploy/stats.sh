@@ -11,6 +11,10 @@
 #                     first (idempotent)
 #     --config FILE   wrangler configuration with the D1 binding (default: deploy/wrangler.toml)
 #     --persist-to D  folder of the local test database (--local)
+#     --downloads     instead of the page views: the downloads of the desktop app (/download/<platform>, Analytics Engine dataset
+#                     graineo_web, read through the SQL API): by platform and version, by country, per day. Needs
+#                     CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN (token with Account Analytics: Read) in the environment.
+#     --dataset D     with --downloads: dataset (default graineo_web; the preview channel counts into graineo_web_preview)
 #     --sample        --local only: first fills the local database with made-up page views (test of this script)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -19,7 +23,7 @@ command -v node >/dev/null || die "node not found"
 export WRANGLER_SEND_METRICS=false
 wrangler() { if type -P wrangler >/dev/null; then "$(type -P wrangler)" "$@"; else npx --yes wrangler@4 "$@"; fi; }
 
-days=30 host='' mode=remote config='' persist="$HERE/.local-d1" sample=''
+days=30 host='' mode=remote config='' persist="$HERE/.local-d1" sample='' downloads='' dataset=graineo_web
 while [ $# -gt 0 ]; do
   case "$1" in
     --days) days=${2:?--days needs a number}; shift 2 ;;
@@ -29,10 +33,30 @@ while [ $# -gt 0 ]; do
     --config) config=${2:?--config needs a file}; shift 2 ;;
     --persist-to) persist=${2:?--persist-to needs a folder}; shift 2 ;;
     --sample) sample=1; shift ;;
-    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --downloads) downloads=1; shift ;;
+    --dataset) dataset=${2:?--dataset needs a name}; shift 2 ;;
+    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
 done
+if [ -n "$downloads" ]; then
+  command -v curl >/dev/null || die "curl not found"
+  [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || die "--downloads needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN (Account Analytics: Read)"
+  queries=$(node "$HERE/stats.mjs" downloads-sql --days "$days" --dataset "$dataset") || exit 2
+  count=$(node -e 'console.log(JSON.parse(process.argv[1]).length)' "$queries")
+  echo "app downloads, last $days day(s) (dataset $dataset)"; echo
+  answers=()
+  for i in $(seq 0 $((count - 1))); do
+    q=$(node -e 'process.stdout.write(JSON.parse(process.argv[1])[Number(process.argv[2])])' "$queries" "$i")
+    # the token goes through a config on stdin, not onto the command line (where `ps` would show it)
+    a=$(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN" | curl -sS --fail-with-body --config - \
+        "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/analytics_engine/sql" --data "$q") || { echo "$a" >&2; die "the SQL API call failed"; }
+    # the API answers with pretty-printed JSON over several lines: one compact line per answer
+    answers+=("$(printf '%s' "$a" | node -e 'process.stdout.write(JSON.stringify(JSON.parse(require("fs").readFileSync(0,"utf8"))))')")
+  done
+  printf '%s\n' "${answers[@]}" | node -e 'const l=require("fs").readFileSync(0,"utf8").split("\n").filter(Boolean).map((x)=>JSON.parse(x));process.stdout.write(JSON.stringify(l))' | node "$HERE/stats.mjs" downloads-format
+  exit 0
+fi
 [ -z "$sample" ] || [ "$mode" = local ] || die "--sample works with --local only"
 sql=$(node "$HERE/stats.mjs" sql --days "$days" ${host:+--host "$host"}) || exit 2
 

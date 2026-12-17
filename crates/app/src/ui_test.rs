@@ -16,6 +16,8 @@ pub fn run(
 /// settings, the data folder of the test run). Run in parallel they wait for each other's background
 /// work and miss their time limits; each takes this lock while its app lives, so they run one at a time.
 ///
+/// Each test also starts with an empty `settings.json` (nothing remembered by the apps before).
+///
 /// The background job of the app before (sync at startup and its post-processing) stops once that app is dropped,
 /// at its next step; the lock waits for it, so it never competes with this test for the library's write lock.
 pub fn app_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -27,6 +29,17 @@ pub fn app_lock() -> std::sync::MutexGuard<'static, ()> {
     }
     let left = crate::library_ui::jobs_orphaned();
     eprintln!("app_lock: waited {} ms for library jobs of earlier apps, {left} still running", t.elapsed().as_millis());
+    // The settings file of the test run is shared state too: an app remembers its view there (library source, active
+    // photo, print template …) and the next app starts from it. Every test gets the file as an empty run has it.
+    let _ = sysdirs::vfs::remove_file(&library::settings::path());
+    // Windows and questions that menu commands of an earlier test raised live in process-wide state (not in its app):
+    // they stay open and catch the clicks of this test.
+    crate::prefs::close_for_test();
+    crate::camera_looks_ui::close_for_test();
+    crate::hdr_ui::test_new_session();
+    // "Hintergrundarbeit pausieren" (a menu command of the fuzz test) is process-wide too: paused, no sync starts.
+    library::upkeep::set_paused(false);
+    crate::delete::reset_for_test();
     guard
 }
 

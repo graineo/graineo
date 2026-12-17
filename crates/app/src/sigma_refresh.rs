@@ -407,7 +407,11 @@ pub fn run_stage(stage: &Stage, cache: &preview::Cache, cands: &[Candidate], is_
                 }
             }
         };
-        let (grid, store) = stored_levels(cache, c);
+        let (mut grid, mut store) = stored_levels(cache, c);
+        if !preview::offline_enabled() && !library::platform::on_startup_volume(&c.path) {
+            grid.retain(|level| !preview::is_heavy(*level));
+            store.retain(|level| !preview::is_heavy(*level));
+        }
         // the last developed view (placeholder when opening) of this image
         let view = view_file(c.image);
         let has_view = view.is_file();

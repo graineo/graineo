@@ -84,12 +84,23 @@ mod tests {
     #[test]
     fn library_commands_refused_while_viewing() {
         assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
+        // the view's database writer is shared with the apps of the other tests: its "busy" must be this test's own
+        let _app_lock = crate::ui_test::app_lock();
         let root = sysdirs::temp_dir().join(format!("graineo-view-guard-{}", sysdirs::process::id()));
         let _ = sysdirs::vfs::remove_dir_all(&root);
         png(&root.join("a.png"));
         png(&root.join("b.png"));
         let ctx = egui::Context::default();
         let mut b = LibraryView::new(&ctx);
+        // Opening the view may start a job of its own (RAW+JPEG pairs of other tests in the shared test library get
+        // their marks adopted): let it finish, the check below is about what the commands start.
+        let settled = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
+        while !b.db_writer.all_written() && sysdirs::clock::Instant::now() < settled {
+            sysdirs::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for finished in b.db_writer.fetch(&ctx) {
+            finished(&mut b, &mut Vec::new());
+        }
         b.browse_folder(&root, None);
         // the photos of the viewed folder (the shared test library may hold photos of other tests next to them)
         let ids: Vec<i64> = b.rows.iter().filter(|z| z.folder == super::super::VIEW_FOLDER).map(|z| z.image).collect();

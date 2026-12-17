@@ -445,13 +445,13 @@ fn fake_apple_delete(uuids: &[String]) -> Option<Result<Option<Vec<String>>, Str
 }
 
 /// The notice in the status after a deletion without errors or skipped photos (instead of a result window).
-fn done_text(e: &Outcome) -> String {
-    let photos = |n: usize| dialog::count(n, crate::tr("Foto"), crate::tr("Fotos"));
+fn done_text(e: &Outcome) -> engine::text::Text {
+    let photos = |n: usize| crate::activity_done::count(n, "Foto", "Fotos");
     match (e.trash, e.apple) {
-        (0, 0) => crate::trf!("{a} aus der Bibliothek entfernt", a = dialog::count(e.removed, crate::tr("Eintrag"), crate::tr("Einträge"))),
-        (t, 0) => crate::trf!("{a} in den Papierkorb verschoben", a = photos(t)),
-        (0, a) => crate::trf!("{a} in Apple Fotos gelöscht (dort 30 Tage unter „Zuletzt gelöscht“)", a = photos(a)),
-        (t, a) => crate::trf!("{a} gelöscht · {b} → Papierkorb · {c} → Apple Fotos „Zuletzt gelöscht“", a = photos(t + a), b = dialog::number(t), c = dialog::number(a)),
+        (0, 0) => engine::text!("{a} aus der Bibliothek entfernt", a = crate::activity_done::count(e.removed, "Eintrag", "Einträge")),
+        (t, 0) => engine::text!("{a} in den Papierkorb verschoben", a = photos(t)),
+        (0, a) => engine::text!("{a} in Apple Fotos gelöscht (dort 30 Tage unter „Zuletzt gelöscht“)", a = photos(a)),
+        (t, a) => engine::text!("{a} gelöscht · {b} → Papierkorb · {c} → Apple Fotos „Zuletzt gelöscht“", a = photos(t + a), b = dialog::number(t), c = dialog::number(a)),
     }
 }
 
@@ -488,6 +488,12 @@ pub fn status_text() -> String {
 /// Deleting is running (status in the title bar).
 pub fn running() -> bool {
     state().lock().map(|z| z.running).unwrap_or(false)
+}
+
+/// Window tests: no plan, no outcome of an earlier test (a test reading the plan of its own question would take the old one).
+#[cfg(test)]
+pub(crate) fn reset_for_test() {
+    *STATE.lock().unwrap() = None;
 }
 
 fn state() -> Arc<Mutex<State>> {

@@ -11,6 +11,7 @@
 //! dwell, Sigma's exact base (≈ 2.6 s, "Refining …" bottom right).
 //! Neighbouring images are preloaded, visited images are cached.
 
+mod folder_open_choice;
 mod wait_reason;
 mod escape_guard;
 mod crop_format_menu;
@@ -23,6 +24,7 @@ mod system_notice;
 mod auto_advance;
 mod exposure_comp;
 mod crop_bounds;
+mod crop_as_shot;
 mod crop_format;
 mod brush_wheel;
 mod strip_marks;
@@ -908,6 +910,7 @@ enum Refine {
 }
 
 struct App {
+    folder_choice: Option<folder_open_choice::Choice>,
     egui_ctx: egui::Context,
     worker: Worker<photo_display::Received>,
     folder: Option<PathBuf>,
@@ -1176,6 +1179,8 @@ struct App {
     crop_aspect: Option<f32>,
     /// How the remembered format lies on the photo and whether it is "Original" (crop_format.rs)
     crop_memory: crop_format::Memory,
+    /// The camera framing of the open X3F ("As shot" in the crop tool), read once in the background per photo.
+    crop_as_shot: crop_as_shot::Cache,
     /// Photo (image id) whose state `crop_mode` holds: another photo shown while the tool is open takes its own
     crop_photo: Option<i64>,
     crop_drag: Option<CropDrag>,
@@ -1397,6 +1402,8 @@ struct App {
     auto_multi: auto_multi::AutoMulti,
     /// auto row: the automatic setting of the open photo sent to the engine and not answered yet (`Job::Auto`)
     auto_pending: Option<(engine::DocId, engine::auto::AutoTask)>,
+    /// automatic settings of the AUTO button still to run on the open photo, one after another (`hist_block::run_autos`)
+    auto_queue: Vec<engine::auto::Auto>,
     /// whether the automatic settings are on per photo (issue #42), for the session
     auto_state: auto_state::Store,
     /// Key of the most recent job for new previews after a multi-image edit
@@ -1459,6 +1466,7 @@ impl App {
             Worker::new(move || ctx.request_repaint(), photo_display::received)
         };
         let mut app = Self {
+            folder_choice: None,
             egui_ctx: ctx.clone(),
             worker,
             folder: None,
@@ -1665,6 +1673,7 @@ impl App {
             curve_channel: 0,
             crop_aspect: None,
             crop_memory: Default::default(),
+            crop_as_shot: Default::default(),
             crop_photo: None,
             crop_drag: None,
             hover_preset: None,
@@ -1740,6 +1749,7 @@ impl App {
             multi: Default::default(),
             auto_multi: Default::default(),
             auto_pending: None,
+            auto_queue: Vec::new(),
             auto_state: Default::default(),
             thumbnails_valid: engine::live::Counter::new(0),
             thumbnails_pending: std::collections::BTreeSet::new(),
@@ -1961,7 +1971,15 @@ impl App {
     /// Develop always shows exactly the library's list.
     fn open_folder(&mut self, dir: PathBuf) {
         recent_folders::record(&dir);
-        self.open_folder_inner(dir);
+        if self.lib.folder_is_whole(&dir) {
+            self.open_folder_inner(dir);
+        } else {
+            match folder_open_choice::preference().as_str() {
+                "view" => self.open_folder_inner(dir),
+                "add" => self.lib.add_whole_from_open(&self.egui_ctx, dir),
+                _ => self.folder_choice = Some(folder_open_choice::Choice::new(dir, &self.egui_ctx)),
+            }
+        }
     }
 
     /// Folder `i` of "Zuletzt angesehen" (menu, start screen): opened like ⌘O, or a clear note when its drive is not
@@ -1985,7 +2003,12 @@ impl App {
     /// Show a path whose kind is known (see `open_request`).
     fn open_classified(&mut self, o: open_request::Opened) {
         match o {
-            open_request::Opened::Folder(p) => self.open_folder(p),
+            open_request::Opened::Folder(p) => {
+                recent_folders::record(&p);
+                self.open_folder_inner(p);
+            }
+            open_request::Opened::DroppedFolder(p) => self.open_folder(p),
+            open_request::Opened::DroppedFile(p) => { self.lib.import_store(&self.egui_ctx, &[p]); }
             open_request::Opened::Photo(dir, p) => {
                 recent_folders::record(&dir);
                 self.save_current();
@@ -5381,6 +5404,10 @@ impl eframe::App for App {
         } else if let Some(id) = (!dropped.is_empty()).then(|| self.lib.collection_under_drop(ctx)).flatten() {
             self.lib.drop_files_on_collection(id, dropped.clone());
             raw_input.dropped_files.clear();
+        } else if dropped.len() == 1 {
+            // One folder chooses between viewing and adding; multiple drops stay in the import window.
+            open_request::start_drop(dropped[0].clone(), ctx);
+            raw_input.dropped_files.clear();
         } else if !dropped.is_empty() && self.lib.import_store(ctx, &dropped) {
             raw_input.dropped_files.clear();
         }
@@ -5393,7 +5420,7 @@ impl eframe::App for App {
             self.navigation.click.cancel();
             self.navigation.zoom.cancel();
         }
-        if ctx.egui_wants_keyboard_input() {
+        if self.folder_choice.is_some() || ctx.egui_wants_keyboard_input() {
             return;
         }
         // Tab never reaches egui (its focus would move to the next control): the panels take it, or the detail graph
@@ -5517,6 +5544,16 @@ impl App {
         // Results of the system dialogs (run on a helper thread, see dateidialog.rs)
         if let Some(dir) = file_dialog::fetch_one("ordner-oeffnen") {
             self.open_folder(dir);
+        }
+        if let Some(choice) = &mut self.folder_choice {
+            if let Some((dir, action)) = choice.show(ui.ctx()) {
+                self.folder_choice = None;
+                match action {
+                    folder_open_choice::Action::View => self.open_folder_inner(dir),
+                    folder_open_choice::Action::Add => self.lib.add_whole_from_open(ui.ctx(), dir),
+                    folder_open_choice::Action::Cancel => {}
+                }
+            }
         }
         recent_folders::test_fill();
         if let Some(i) = recent_folders::take_request() {
@@ -8515,6 +8552,8 @@ impl App {
                     || s.contrast != d.contrast
                     || s.highlight != d.highlight
                     || s.shadow != d.shadow
+                    || s.raw.whites != d.raw.whites
+                    || s.raw.blacks != d.raw.blacks
                     || s.fill_light != d.fill_light
                     || s.hdr != d.hdr;
                 // Tone: "Automatisch" in the header (fixed place)
@@ -8523,7 +8562,7 @@ impl App {
                 let tone_head = crate::sections::Section::new("Tonwert").changed(tone_changed).switch(&mut off).auto(engine::auto::Auto::Tone, tone_auto_tip.clone()).auto_state(tone_auto_on).show(ui, |ui| {
                     // With film, the film curve replaces Sigma's tone curve: contrast, highlights, shadows have no effect
                     // (the register dims them, slider_registry.rs)
-                    for id in ["tone.exposure", "tone.contrast", "tone.highlights", "tone.shadows", "tone.fill_light"] {
+                    for id in ["tone.exposure", "tone.contrast", "tone.highlights", "tone.shadows", "tone.whites", "tone.blacks", "tone.fill_light"] {
                         slider_registry::draw(ui, id, s, None);
                     }
                     // HDR rendition: gain map on export (the Foveon preview stays SDR); automatic with "HDR-Leuchtkraft automatisch an" (X3F always reaches past white)
@@ -8536,6 +8575,8 @@ impl App {
                     s.contrast = d.contrast;
                     s.highlight = d.highlight;
                     s.shadow = d.shadow;
+                    s.raw.whites = d.raw.whites;
+                    s.raw.blacks = d.raw.blacks;
                     s.fill_light = d.fill_light;
                     // the HDR row has no group heading of its own: the section header resets it
                     s.hdr = d.hdr;
@@ -8599,7 +8640,7 @@ impl App {
                 // automatic black and white point from the histogram (curve_auto.rs); one click = one ⌘Z
                 ui.horizontal(|ui| {
                     ui.add_enabled_ui(out_hist.is_some(), |ui| {
-                        let a = lr::secondary_button(ui, None, "Auto (Helligkeit)");
+                        let a = lr::secondary_button(ui, None, "Auto (Spreizung)");
                         lr::tip_key(ui, &a, crate::tr("Schwarz- und Weißpunkt aus dem Histogramm"), "curve_auto_brightness");
                         let b = lr::secondary_button(ui, None, "Auto (RGB)");
                         lr::tip_key(ui, &b, crate::tr("Je Kanal, gleicht Farbstiche aus"), "curve_auto_rgb");
@@ -9182,7 +9223,7 @@ impl App {
                     // neural denoising after Sigma's noise reduction (ai_denoise_ui.rs); not with the extended reduction
                     // (the two exclude each other, see `Settings::spp_key_class`)
                     if !extended {
-                        crate::ai_denoise_ui::section_sigma(ui, s, &lens_path);
+                        crate::ai_denoise_ui::section_sigma(ui, s, &lens_path, Some(binning_cal.iso as f32));
                     }
                 }
                 // Noise brake as the last row (1.7, formerly under Shadows): it acts only when brightening (Sigma: Fill
@@ -10034,6 +10075,7 @@ impl App {
         let mut aspect: Option<Option<f32>> = None;
         // a format was picked: "Original" or not (crop_format.rs)
         let mut original_pick: Option<bool> = None;
+        let mut as_shot_pick = false;
         let mut reset = false;
         let mut angle = s.crop_angle as f64;
         let mut angle_changed = false;
@@ -10058,6 +10100,8 @@ impl App {
         let original = ow / oh;
         let current_aspect = self.crop_aspect;
         let original_on = self.crop_memory.original;
+        // the camera's framing of this photo (X3F), when it differs from the whole image: its ratio for the menu
+        let as_shot_ratio = self.crop_as_shot.ratio(ui.ctx(), &self.entries[index].path, (ow, oh));
         let reset_hit = lr::panel(ui, |ui| {
             // 1. the tools as one strip (card of its own); a click opens a tool and shows its settings below
             let tools = [GeoTool::Crop, GeoTool::Align, GeoTool::Perspective, GeoTool::Guides, GeoTool::Wide];
@@ -10100,7 +10144,7 @@ impl App {
                     }
                     let landscape = current_aspect.map_or(original >= 1.0, |a| a >= 1.0);
                     let turn = |r: f32| if landscape || r == 1.0 { r } else { 1.0 / r };
-                    let row = crop_format_menu::row(ui, current_aspect, original, original_on);
+                    let row = crop_format_menu::row(ui, current_aspect, original, original_on, as_shot_ratio);
                     match row.pick {
                         Some(crop_format_menu::Pick::Preset { ratio, original }) => {
                             aspect = Some(ratio.map(turn));
@@ -10108,6 +10152,10 @@ impl App {
                         }
                         Some(crop_format_menu::Pick::Exact(r)) => {
                             aspect = Some(Some(r));
+                            original_pick = Some(false);
+                        }
+                        Some(crop_format_menu::Pick::AsShot) => {
+                            as_shot_pick = true;
                             original_pick = Some(false);
                         }
                         None => {}
@@ -10349,6 +10397,9 @@ impl App {
         }
         if let Some(a) = aspect {
             self.set_crop_aspect(a);
+        }
+        if as_shot_pick {
+            self.set_crop_as_shot();
         }
         self.crop_raster = raster;
         if let Some(cw) = rotate90 {

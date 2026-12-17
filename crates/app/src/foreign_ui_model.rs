@@ -253,30 +253,27 @@ pub fn banner_visible(open: (usize, usize), dismissed_at: Option<usize>) -> bool
 /// One line of the result of a takeover: "18 392 Fotos aus Capture One · 312 virtuelle Kopien · 38 Sammlungen ·
 /// 20 nicht gefunden". The numbers come from the report and add up (`Counts::adds_up`).
 pub fn result_line(r: &library::foreign_import::Report) -> String {
+    crate::show_text(&result_text(r))
+}
+
+pub(crate) fn result_text(r: &library::foreign_import::Report) -> engine::text::Text {
+    use engine::text::Text;
     let program = Program::from_key(&r.program).map(program_name).unwrap_or("?");
-    let taken = r.photos.added + r.photos.present;
-    let mut parts = vec![crate::trf!("{a} aus {p}", a = crate::dialog::count(taken, "Foto", "Fotos"), p = program)];
+    let count = crate::activity_done::count;
+    let mut parts = vec![engine::text!("{a} aus {p}", a = count(r.photos.added + r.photos.present, "Foto", "Fotos"), p = program)];
     let copies = r.copies.added + r.copies.present;
-    if copies > 0 {
-        parts.push(crate::dialog::count(copies, "virtuelle Kopie", "virtuelle Kopien"));
+    if copies > 0 { parts.push(count(copies, "virtuelle Kopie", "virtuelle Kopien")); }
+    if r.collections_created > 0 { parts.push(count(r.collections_created, "Sammlung", "Sammlungen")); }
+    if r.photos.not_found > 0 { parts.push(engine::text!("{n} nicht gefunden", n = crate::dialog::number(r.photos.not_found))); }
+    if r.conflict_count > 0 { parts.push(count(r.conflict_count, "Konflikt", "Konflikte")); }
+    if r.open_labels > 0 { parts.push(count(r.open_labels, "Foto mit offenem Etikett", "Fotos mit offenem Etikett")); }
+    if r.cancelled { parts.push(Text::of("abgebrochen")); }
+    let mut joined = Vec::new();
+    for (i, part) in parts.into_iter().enumerate() {
+        if i > 0 { joined.push(Text::Verbatim(" · ".to_string())); }
+        joined.push(part);
     }
-    if r.collections_created > 0 {
-        parts.push(crate::dialog::count(r.collections_created, "Sammlung", "Sammlungen"));
-    }
-    if r.photos.not_found > 0 {
-        parts.push(crate::trf!("{n} nicht gefunden", n = crate::dialog::number(r.photos.not_found)));
-    }
-    if r.conflict_count > 0 {
-        parts.push(crate::dialog::count(r.conflict_count, "Konflikt", "Konflikte"));
-    }
-    if r.open_labels > 0 {
-        // counts photos (one row per photo and program), not label values
-        parts.push(crate::dialog::count(r.open_labels, "Foto mit offenem Etikett", "Fotos mit offenem Etikett"));
-    }
-    if r.cancelled {
-        parts.push(crate::tr("abgebrochen").to_string());
-    }
-    parts.join(" · ")
+    Text::Parts(joined)
 }
 
 /// The lines under "Details": each kind with its parts, so the numbers can be checked (they add up to the total).

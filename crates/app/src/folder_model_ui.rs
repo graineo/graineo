@@ -10,7 +10,7 @@ use library::folder_model::Preview;
 
 type Counted = Arc<Mutex<Option<(PathBuf, Result<Preview, String>)>>>;
 
-/// State of "Ganzen Ordner aufnehmen" and of the reveal after adding.
+/// State of "Ganzen Ordner hinzufügen" and of the reveal after adding.
 #[derive(Default)]
 pub(super) struct WholeAsk {
     /// counting what taking in the folder would add (in the background)
@@ -24,7 +24,7 @@ pub(super) struct WholeAsk {
 }
 
 impl LibraryView {
-    /// "+" in FOLDERS, "Ganzen Ordner aufnehmen", the same on a group: a folder only partly in the library (a selection,
+    /// "+" in FOLDERS, "Ganzen Ordner hinzufügen", the same on a group: a folder only partly in the library (a selection,
     /// or with something excluded at or below it) or a group (`ask`) is counted first and taken in only after the
     /// question with the numbers; any other folder at once.
     pub(super) fn ask_whole_folder(&mut self, ctx: &egui::Context, dir: PathBuf) {
@@ -57,7 +57,7 @@ impl LibraryView {
         }
         let Some((dir, p)) = self.whole.asking.clone() else { return };
         let name = dir.file_name().map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned());
-        let title = crate::trf!("„{name}“ ganz aufnehmen?", name = name);
+        let title = crate::trf!("„{name}“ ganz hinzufügen?", name = name);
         let photos = dialog::count(p.photos, crate::tr("weiteres Foto"), crate::tr("weitere Fotos"));
         let folders = dialog::count(p.folders, crate::tr("Ordner"), crate::tr("Ordnern"));
         let answer = dialog::show(
@@ -69,7 +69,7 @@ impl LibraryView {
                 dialog::text(ui, &crate::trf!("{photos} in {folders} kommen dazu.", photos = photos, folders = folders));
                 dialog::hint(ui, crate::tr("Bisher sind nur ausgewählte Fotos dieses Ordners in der Bibliothek. Danach gehört der ganze Ordner dazu, auch neue Unterordner."));
             },
-            dialog::Buttons::confirm(crate::tr("Aufnehmen"), true),
+            dialog::Buttons::confirm(crate::tr("Hinzufügen"), true),
         );
         // GRAINEO_WHOLE_YES=1 (with GRAINEO_DATA_DIR): answers the question like the button (screenshots, window tests)
         let answer = if answer == dialog::Answer::Open && engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var("GRAINEO_WHOLE_YES").is_ok_and(|v| v == "1") { dialog::Answer::Primary } else { answer };
@@ -149,8 +149,8 @@ pub(super) fn selection_notice(v: &serde_json::Value) -> Option<String> {
     Some(if m.len() == 1 {
         let path = m.keys().next().map(String::as_str).unwrap_or("");
         let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path);
-        crate::trf!("{photos} in „{name}“ nicht aufgenommen – nur ausgewählte Fotos (Kontextmenü: Ganzen Ordner aufnehmen)", photos = photos, name = name)
+        crate::trf!("{photos} in „{name}“ nicht hinzugefügt – nur ausgewählte Fotos (Kontextmenü: Ganzen Ordner hinzufügen)", photos = photos, name = name)
     } else {
-        crate::trf!("{photos} in {n} Ordnern mit Auswahl nicht aufgenommen", photos = photos, n = m.len())
+        crate::trf!("{photos} in {n} Ordnern mit Auswahl nicht hinzugefügt", photos = photos, n = m.len())
     })
 }
