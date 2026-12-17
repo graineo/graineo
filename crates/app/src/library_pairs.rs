@@ -23,10 +23,40 @@ struct Scan {
     error: Option<String>,
     /// number of the finished search (the UI applies the default ticks once per search)
     generation: u64,
-    /// number of photos in the list when the search started
-    rows: usize,
+    /// change stamp of the files the finished search looked at
+    stamp: Option<Stamp>,
     at: Option<sysdirs::clock::Instant>,
+    /// latest stamp read by the cheap background check, and when the check last started
+    latest: Option<Stamp>,
+    checking: bool,
+    checked_at: Option<sysdirs::clock::Instant>,
 }
+
+/// Cheap fingerprint of what pair detection reads from the files: number of files, how many already have a camera
+/// and a capture time (filled in later by the background catch-up), and the newest file ID.
+type Stamp = (i64, i64, i64, i64);
+
+fn read_stamp(db: &Db) -> Option<Stamp> {
+    db.conn
+        .query_row(
+            "SELECT count(*), coalesce(sum(camera IS NOT NULL), 0), coalesce(sum(capture_time IS NOT NULL), 0), coalesce(max(id), 0) FROM file WHERE status IN (0, 1, 2)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .ok()
+}
+
+/// Is the pair search out of date? Never searched yet, or the files changed (import, catch-up of camera and
+/// capture time) and the last search is older than `RESCAN_AFTER`. One rule, independent of what the view shows.
+fn pairs_stale(searched: Option<Stamp>, latest: Option<Stamp>, since_search: Option<std::time::Duration>) -> bool {
+    match since_search {
+        None => true,
+        Some(t) => latest.is_some() && latest != searched && t >= RESCAN_AFTER,
+    }
+}
+
+/// Reading the stamp at most this often.
+const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Default)]
 struct RunState {
@@ -224,8 +254,8 @@ impl Default for PairsState {
     }
 }
 
-/// Searching again earliest after this time when the list of photos changed.
-const RESCAN_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+/// Searching again earliest after this time when the files changed.
+const RESCAN_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn level_name(l: Level) -> &'static str {
     match l {
@@ -281,13 +311,17 @@ impl LibraryView {
                 return;
             }
             s.running = true;
-            s.rows = self.rows.len();
         }
         let scan = self.pairs.scan.clone();
         let ctx = ctx.clone();
         crate::ui_threads::spawn(engine::threads::Lane::Back, move || {
-            let r = Db::read_only(&library::db_path()).map_err(|e| e.to_string()).and_then(|db| pairs::find(&db));
+            let mut stamp = None;
+            let r = Db::read_only(&library::db_path()).map_err(|e| e.to_string()).and_then(|db| {
+                stamp = read_stamp(&db);
+                pairs::find(&db)
+            });
             let mut s = scan.lock().unwrap();
+            s.stamp = stamp;
             match r {
                 Ok(v) => {
                     s.summary = pairs::summarize(&v);
@@ -303,20 +337,48 @@ impl LibraryView {
         });
     }
 
-    /// Search once the library is loaded and again (rarely) when the list of photos changed.
+    /// Read the change stamp of the files in the background (not on every frame).
+    fn pairs_check_stamp(&self, ctx: &egui::Context) {
+        {
+            let mut s = self.pairs.scan.lock().unwrap();
+            if s.checking || s.checked_at.is_some_and(|t| t.elapsed() < CHECK_EVERY) {
+                return;
+            }
+            s.checking = true;
+            s.checked_at = Some(sysdirs::clock::Instant::now());
+        }
+        let scan = self.pairs.scan.clone();
+        let ctx = ctx.clone();
+        crate::ui_threads::spawn(engine::threads::Lane::Back, move || {
+            let stamp = Db::read_only(&library::db_path()).ok().and_then(|db| read_stamp(&db));
+            let mut s = scan.lock().unwrap();
+            s.checking = false;
+            if stamp.is_some() && stamp != s.latest {
+                s.latest = stamp;
+                // wake again once the rescan interval is over, so a hidden entry can appear without any input
+                ctx.request_repaint_after(RESCAN_AFTER + std::time::Duration::from_millis(500));
+            }
+        });
+    }
+
+    /// Search once the library is loaded and again when the files changed (import, catch-up), at most every
+    /// `RESCAN_AFTER`. Also runs while the entry is hidden: that is how it appears after an import.
+    /// If the stamp changed during the last interval, a follow-up check re-evaluates after `CHECK_EVERY`.
     fn pairs_keep_fresh(&mut self, ctx: &egui::Context) {
         if self.db.is_none() || self.first_loading() {
             return;
         }
-        let (running, rows, at) = {
+        let (running, searched, latest, at) = {
             let s = self.pairs.scan.lock().unwrap();
-            (s.running, s.rows, s.at)
+            (s.running, s.stamp, s.latest, s.at)
         };
         if running || self.pairs.ask.is_some() {
             return;
         }
-        let stale = at.is_none() || (rows != self.rows.len() && at.is_some_and(|t| t.elapsed() > RESCAN_AFTER));
-        if stale {
+        if at.is_some() {
+            self.pairs_check_stamp(ctx);
+        }
+        if pairs_stale(searched, latest, at.map(|t| t.elapsed())) {
             self.pairs_scan(ctx);
         }
         // test aid: GRAINEO_PAIRS=open|confirm|review opens the view (and the question) after the first search
@@ -923,6 +985,21 @@ impl LibraryView {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_rule() {
+        let a = Some((10, 0, 0, 10));
+        let b = Some((10, 10, 10, 10));
+        let sec = |n| Some(std::time::Duration::from_secs(n));
+        assert!(pairs_stale(None, None, None)); // never searched
+        assert!(!pairs_stale(a, a, sec(100))); // nothing changed
+        assert!(!pairs_stale(a, None, sec(100))); // no stamp read yet
+        assert!(!pairs_stale(a, b, sec(3))); // changed, but searched just now
+        assert!(pairs_stale(a, b, sec(10))); // catch-up filled camera/time after the first search
+        assert!(pairs_stale(a, Some((14, 0, 0, 14)), sec(60))); // import added files
+    }
+
     use super::*;
 
     fn pair(name: &str, level: Level, format: &str, same_folder: bool, size: i64, time: i64) -> Pair {

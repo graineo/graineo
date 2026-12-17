@@ -490,6 +490,14 @@ async function mountLocalFolder(path) {
   ioWorker.postMessage({ mount: { remote, name: list.folder } });
 }
 
+// A browser where the web version runs worse than in Chrome/Edge, by feature detection (probe.js), not by its name:
+// no Relaxed SIMD (the slower engine package) or no folder access (folders only read through a file list). The
+// interface says it once (crates/app/src/web_folder_note.rs).
+function browserWeaker() {
+  const p = window.__probeResult;
+  return !!(p && p.res) && (!p.res.relaxed || (p.minor || []).includes('picker'));
+}
+
 // a short note of the page at the bottom right while a large folder is read (and when reading stopped at the limit);
 // `null` hides it, `ms` > 0 hides it after that time
 let noteTimer = 0;
@@ -578,7 +586,7 @@ new ResizeObserver(() => ev({ t: 'resize', w: canvas.clientWidth, h: canvas.clie
     else if (m.op === 'cursor') canvas.style.cursor = { Grab: 'grab', Grabbing: 'grabbing', PointingHand: 'pointer', Text: 'text' }[m.cursor] || 'default';
     else if (m.op === 'painted') pkg.hide();
     else if (m.op === 'perf') (demo.uiPerf ||= []).push({ t: (performance.now() - T0) / 1000, frames: m.frames, ms: m.ms, worst: m.worst });
-    else if (m.op === 'ready') { demo.ready = true; demo.uiStartMs = m.ms; demo.firstPaintMs = performance.now() - T0; log(`interface ready (${m.ms.toFixed(0)} ms in the worker)`); if (!LOCAL && (q.get('test') || q.get('folder'))) log('test routes: only from 127.0.0.1/localhost'); if (testRoute('test') === 'opfs') mountTestFolder().catch((x) => log('test folder: ' + x)); if (testRoute('folder')) mountLocalFolder(testRoute('folder')).catch((x) => log('folder: ' + x)); else if (testRoute('test') !== 'opfs') offerReopen(); }
+    else if (m.op === 'ready') { demo.ready = true; if (browserWeaker()) toUi({ weaker: true }); demo.uiStartMs = m.ms; demo.firstPaintMs = performance.now() - T0; log(`interface ready (${m.ms.toFixed(0)} ms in the worker)`); if (!LOCAL && (q.get('test') || q.get('folder'))) log('test routes: only from 127.0.0.1/localhost'); if (testRoute('test') === 'opfs') mountTestFolder().catch((x) => log('test folder: ' + x)); if (testRoute('folder')) mountLocalFolder(testRoute('folder')).catch((x) => log('folder: ' + x)); else if (testRoute('test') !== 'opfs') offerReopen(); }
     else if (m.op === 'fatal') {
       log(`interface stopped (${m.what}): ${m.msg}`);
       const what = m.what === 'start' ? (de ? 'Die Oberfläche konnte nicht starten.' : 'The interface could not start.') : (de ? 'Die Oberfläche ist auf einen Fehler gestoßen und wurde angehalten.' : 'The interface hit an error and stopped.');

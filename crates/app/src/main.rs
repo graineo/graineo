@@ -368,6 +368,8 @@ mod update_ui;
 mod binning_ui;
 mod foveon_look;
 mod core_restart;
+mod web_folder_note;
+mod web_preview_fail;
 mod crash_log;
 mod gpu_guard;
 mod graphics_api;
@@ -2021,6 +2023,7 @@ impl App {
         }
         browser::clear_dialog(ctx);
         core_restart::banner(ctx);
+        web_folder_note::banner(ctx);
         // what the path is was found out in the background (a hanging network drive must not freeze the window)
         for o in open_request::take() {
             let shown = !matches!(o, open_request::Opened::Missing(_));

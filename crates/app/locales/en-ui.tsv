@@ -9120,3 +9120,10 @@ Papierkorb nicht möglich	Cannot move to Trash
 Film · relative Dichte	Film · relative density
 Papier · relative Dichte	Paper · relative density
 Gesamt · Ausgabe	Total · output
+Dieser Ordner ist für den Browser sehr groß. Gezeigt werden die ersten {n} von {m} Fotos; öffne einen kleineren Ordner oder nutze die App.	This folder is very large for the browser. Showing the first {n} of {m} photos; open a smaller folder or use the app.
+{n} Dateien nicht unterstützt	{n} files not supported
+In Chrome oder Edge läuft die Web-Version besser.	The web version runs better in Chrome or Edge.
+Format nicht unterstützt	Format not supported
+Die Web-Version kann diese Kamera oder dieses Dateiformat nicht lesen	The web version cannot read this camera or file format
+Für den Speicher des Browsers zu groß	Too large for the browser's memory
+Aus dieser Datei entsteht im Browser keine Vorschau	No preview can be made from this file in the browser

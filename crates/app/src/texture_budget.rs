@@ -10,11 +10,21 @@ pub fn bytes(t: &TextureHandle) -> u64 {
     w as u64 * h as u64 * 4
 }
 
-/// Budget of all textures: 1/32 of the memory (512 MB on a 16-GB Mac), between 256 MB and 512 MB.
+/// Budget of all textures: 1/32 of the memory (512 MB on a 16-GB Mac), between 256 MB and 512 MB; in the browser
+/// [`BROWSER_TOTAL`].
 pub fn total() -> u64 {
     const MB: u64 = 1 << 20;
+    if crate::browser::ACTIVE {
+        return BROWSER_TOTAL;
+    }
     pools::gpu::physical_memory().map_or(512 * MB, |m| m / 32).clamp(256 * MB, 512 * MB)
 }
+
+/// Texture budget of the browser version: the visible screen and a few screens around it (a grid tile is 0.2–0.3 MB at
+/// 256 px; the large previews have their own limit by count). Textures the page holds count against the browser's
+/// memory limit of the tab (WebKit: the WebContent process), not the computer's; the grid reads a tile again when it
+/// comes back into view.
+pub const BROWSER_TOTAL: u64 = 128 << 20;
 
 /// Budget left for thumbnails next to the large previews (those have their own limit by count); never below 1/4 of
 /// the total, so the visible screen always fits.

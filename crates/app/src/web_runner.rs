@@ -247,6 +247,9 @@ struct Mounted {
     /// of both)
     #[serde(default)]
     sidecars: Vec<(String, String)>,
+    /// files the browser version cannot read, left out by the page (relative paths)
+    #[serde(default)]
+    skipped: Vec<String>,
 }
 
 /// The user chose a folder on the page (picker or file list); `json`: what the I/O worker mounted. The interface knows
@@ -255,7 +258,11 @@ struct Mounted {
 pub fn folder_mounted(json: &str) {
     let Ok(m) = serde_json::from_str::<Mounted>(json) else { return };
     let dir = std::path::PathBuf::from(&m.root);
-    for (folder, entries) in crate::browser::folder_listings(&dir, m.files) {
+    // large folders: the first photos of each folder only (crate::web_folder_note)
+    let (files, mut left) = crate::web_folder_note::cap_per_folder(m.files, crate::web_folder_note::MAX_PHOTOS_PER_FOLDER);
+    left.unsupported = m.skipped.len();
+    crate::web_folder_note::mounted(left);
+    for (folder, entries) in crate::browser::folder_listings(&dir, files) {
         sysdirs::vfs::mount_listing(folder, entries);
     }
     for (name, text) in m.sidecars {
@@ -270,6 +277,14 @@ pub fn folder_mounted(json: &str) {
             r.ctx.request_repaint();
         }
     });
+}
+
+/// The page's probe found a browser where the web version runs worse (no Relaxed SIMD or no folder access): the
+/// interface says once that Chrome or Edge run it better (crate::web_folder_note).
+#[wasm_bindgen]
+pub fn browser_weaker() {
+    crate::web_folder_note::browser_weaker();
+    repaint();
 }
 
 /// The page's folder chooser ended without a folder (dialog cancelled, or its own button panel closed): the waiting

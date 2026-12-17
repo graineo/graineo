@@ -40,6 +40,17 @@ pub(crate) fn check_browser_limit(width: usize, height: usize, limit_mp: u64) ->
     Ok(())
 }
 
+/// Is a raster of `width` × `height` within the browser core's limit ([`BROWSER_MAX_RAW_MP`])? Always on the desktop.
+pub(crate) fn within_browser_memory(width: usize, height: usize) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return check_browser_limit(width, height, BROWSER_MAX_RAW_MP).is_ok();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (width, height);
+        true
+    }
+}
+
 /// Reads the header only (`dummy` decode, no pixel data) and refuses sizes above [`MAX_RAW_PIXELS`] (and, in the
 /// browser's core, above its memory: [`BROWSER_MAX_RAW_MP`]).
 pub(crate) fn check_dimensions(decoder: &dyn rawler::decoders::Decoder, source: &RawSource, params: &RawDecodeParams) -> Result<()> {

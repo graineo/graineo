@@ -9132,3 +9132,10 @@ Papierkorb nicht möglich	Impossible de mettre à la corbeille
 Film · relative Dichte	Film · densité relative
 Papier · relative Dichte	Papier · densité relative
 Gesamt · Ausgabe	Total · sortie
+Dieser Ordner ist für den Browser sehr groß. Gezeigt werden die ersten {n} von {m} Fotos; öffne einen kleineren Ordner oder nutze die App.	Ce dossier est très volumineux pour le navigateur. Seules les {n} premières photos sur {m} sont affichées ; ouvre un dossier plus petit ou utilise l’app.
+{n} Dateien nicht unterstützt	{n} fichiers non pris en charge
+In Chrome oder Edge läuft die Web-Version besser.	La version web fonctionne mieux dans Chrome ou Edge.
+Format nicht unterstützt	Format non pris en charge
+Die Web-Version kann diese Kamera oder dieses Dateiformat nicht lesen	La version web ne peut pas lire cet appareil ou ce format de fichier
+Für den Speicher des Browsers zu groß	Trop volumineux pour la mémoire du navigateur
+Aus dieser Datei entsteht im Browser keine Vorschau	Le navigateur ne peut pas créer d’aperçu de ce fichier

@@ -410,10 +410,13 @@ mod tests {
         let wire = Arc::new(Wire::new(to_core));
         let sw = crate::switches::Switches::current();
         wire.switches(sw);
+        let headers = Job::ReadHeaders { files: vec![("/web/1/a.jpg".into(), "JPG".into())] };
         let preview = Job::PreviewLoad { job: crate::preview_maker::Request { path: "/web/1/a.jpg".into(), format: "jpg".into(), key: 7, level: 256, orientation: None } };
         let ended: Arc<Mutex<Vec<&'static str>>> = Default::default();
-        let (e1, e2, e3) = (ended.clone(), ended.clone(), ended.clone());
-        wire.submit(preview, Box::new(move |_| e1.lock().unwrap().push("preview answered")), Box::new(|| {}));
+        let (e1, e2, e3, e4) = (ended.clone(), ended.clone(), ended.clone(), ended.clone());
+        wire.submit(headers, Box::new(move |_| e1.lock().unwrap().push("headers answered")), Box::new(|| {}));
+        // a preview read is not sent again (the file may be what ended the core): it ends
+        wire.submit(preview, Box::new(|_| {}), Box::new(move || e4.lock().unwrap().push("preview ended")));
         wire.submit(
             Job::ExportLut { settings: Default::default(), name: "probe".into(), path: "/nowhere.cube".into() },
             Box::new(move |r| e2.lock().unwrap().push(if matches!(r, JobResult::LutExported { result: Err(_) }) { "lut failed" } else { "lut other" })),
@@ -425,16 +428,18 @@ mod tests {
         let old_handle: crate::docs::Handle = decode(f, Some(wire.teller())).unwrap();
         let _ = core_in.try_iter().count();
         let r = wire.restart();
-        assert_eq!(r, Restarted { again: 1, ended: 1 });
-        assert_eq!(*ended.lock().unwrap(), vec!["lut failed", "lut done"]);
+        assert_eq!(r, Restarted { again: 1, ended: 2 });
+        let mut got = ended.lock().unwrap().clone();
+        got.sort();
+        assert_eq!(got, vec!["lut done", "lut failed", "preview ended"]);
         let sent: Vec<ToEngine> = core_in.try_iter().map(|f| decode(f, None).unwrap()).collect();
-        assert!(matches!(sent.as_slice(), [ToEngine::Switches(s), ToEngine::Job { job: Job::PreviewLoad { .. }, .. }] if *s == sw), "switches, then the preview again");
+        assert!(matches!(sent.as_slice(), [ToEngine::Switches(s), ToEngine::Job { job: Job::ReadHeaders { .. }, .. }] if *s == sw), "switches, then the headers again");
         drop(old_handle);
         assert_eq!(core_in.try_iter().count(), 0, "the old photo is not released in the new core");
-        // the preview's answer from the new core still reaches its reply
+        // the headers' answer from the new core still reaches its reply
         let id_again = match &sent[1] { ToEngine::Job { id, .. } => *id, _ => unreachable!() };
-        wire.receive(encode(&FromEngine::Result { id: id_again, result: JobResult::PreviewLoaded { key: 7, level: 256, result: Err("x".into()) } }).unwrap());
-        assert!(ended.lock().unwrap().contains(&"preview answered"));
+        wire.receive(encode(&FromEngine::Result { id: id_again, result: JobResult::Headers { items: Vec::new() } }).unwrap());
+        assert!(ended.lock().unwrap().contains(&"headers answered"));
     }
 
     /// Photo numbers of a core started later never repeat those of an earlier one (they start at the start time).

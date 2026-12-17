@@ -1286,7 +1286,9 @@ pub trait Maker: Send + Sync {
 }
 
 /// Previews a [`Maker`] makes at the same time.
-const MAKER_PARALLEL: usize = 3;
+/// Two (three before 17.12.2026): each read holds a whole RAW file and its decoded preview in the computing core, whose
+/// memory never shrinks; measured in Chrome, three at once let a pass over a large folder grow the page past 2 GB.
+const MAKER_PARALLEL: usize = 2;
 
 /// Clockwise quarter turns of an EXIF orientation (pure rotations only, no mirroring).
 pub fn quarter(o: i64) -> Option<u8> {

@@ -868,9 +868,12 @@ impl<T: Send + 'static> Worker<T> {
 
 /// Jobs a new computing core can run again after the old one stopped (browser, [`crate::wire::Wire::restart`]): they
 /// carry no photo of the core (`DocId`), no session and no state the core kept between jobs – reading a preview of a
-/// file and the film catalogue. Every other job ends with its [`terminal_result`]; the interface opens its photos again.
+/// file's capture data and the film catalogue. Every other job ends with its [`terminal_result`]; the interface opens
+/// its photos again. A preview read (`Job::PreviewLoad`) is not sent again: the file it was reading may be the one that
+/// ended the core (out of memory in 32-bit wasm), and sending it again ended the next core too, until the page gave up;
+/// it ends instead, and the interface's grid decides whether to ask again (`crates/app/src/web_preview_fail.rs`).
 pub fn survives_core_restart(job: &Job) -> bool {
-    matches!(job, Job::PreviewLoad { .. } | Job::ReadHeaders { .. } | Job::FilmCatalog)
+    matches!(job, Job::ReadHeaders { .. } | Job::FilmCatalog)
 }
 
 /// Terminal result a job with a waiting state in the app must send when it is aborted, superseded at a gate or

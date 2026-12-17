@@ -25,7 +25,10 @@ let nextFd = 10;
 const ENOENT = 44, EBADF = 8, EISDIR = 31, EACCES = 2, EEXIST = 20, ENOSYS = 52, EIO = 29;
 const T_DIR = 3, T_FILE = 4;
 const EXT = /\.(x3f|raf|dng|cr2|cr3|arw|nef|nrw|orf|rw2|pef|srw|jpg|jpeg)$/i;
-const SKIP = /\.(heic|heif|tif|tiff|png|webp|avif|xmp|mov|mp4|txt)$/i;
+// files left out and counted as "not supported" (the interface says how many): finished images and videos the browser
+// version does not open, and RAW formats it cannot read (measured 17.12.2026 on raw.pixls.us samples: Leica/Panasonic
+// RAW, Minolta MRW, Epson ERF, Hasselblad 3FR, Kodak DCR/KDC and others without a reader in the computing core)
+const SKIP = /\.(heic|heif|tif|tiff|png|webp|avif|gif|bmp|mov|mp4|m4v|avi|mts|crw|kdc|dcr|erf|mrw|3fr|fff|iiq|mos|mef|raw|rwl|srf|sr2|x3i|gpr)$/i;
 
 function norm(p) {
   const out = [];

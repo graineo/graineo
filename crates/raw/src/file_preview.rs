@@ -167,8 +167,11 @@ pub fn from_source(src: &rawler::rawsource::RawSource, min: u32) -> Result<(RgbI
     let p = RawDecodeParams::default();
     // header only (no pixel data): a damaged or hostile size would allocate gigabytes in `full_image`, which is
     // skipped then (embedded previews and thumbnails are still tried)
+    // in the browser's core also within its memory (the same bound as opening the photo, `decoder_guard`): a larger
+    // sensor decoded for a preview ended the core with "capacity overflow" (32-bit wasm)
     let size_ok = matches!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dec.raw_image(src, &p, true))),
-        Ok(Ok(r)) if r.width.checked_mul(r.height).is_some_and(|n| n > 0 && n <= MAX_RAW_PIXELS));
+        Ok(Ok(r)) if r.width.checked_mul(r.height).is_some_and(|n| n > 0 && n <= MAX_RAW_PIXELS)
+            && crate::workarounds::decoder_guard::within_browser_memory(r.width, r.height));
     let meta = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dec.raw_metadata(&src, &p))).ok().and_then(|m| m.ok());
     let mut best: Option<image::DynamicImage> = None;
     let attempts: [&dyn Fn() -> rawler::Result<Option<image::DynamicImage>>; 3] = [&|| dec.preview_image(&src, &p), &|| if size_ok { dec.full_image(&src, &p) } else { Ok(None) }, &|| dec.thumbnail_image(&src, &p)];
@@ -185,6 +188,12 @@ pub fn from_source(src: &rawler::rawsource::RawSource, min: u32) -> Result<(RgbI
                 break;
             }
         }
+    }
+    // browser: no system reader behind this one (the desktop has ImageIO and the developed preview), so a RAW whose
+    // preview the RAW reader does not find (Olympus ORF, many older formats) gets the largest JPEG stored in the file
+    #[cfg(target_arch = "wasm32")]
+    if best.is_none() {
+        best = largest_embedded_jpeg(src.buf(), min).map(image::DynamicImage::ImageRgb8);
     }
     let mut img = best.ok_or("keine eingebettete Vorschau")?.to_rgb8();
     // far larger than asked (the full-size camera JPEG of a CR2 for a thumbnail): shrink before turning it upright –
@@ -204,6 +213,66 @@ pub fn from_source(src: &rawler::rawsource::RawSource, min: u32) -> Result<(RgbI
         camera: exif_model(src).or_else(|| meta.as_ref().map(|m| if m.model.starts_with(&m.make) { m.model.clone() } else { format!("{} {}", m.make, m.model) })).filter(|s| !s.trim().is_empty()),
     };
     Ok((orient(img, o), m))
+}
+
+/// Smallest edge of an embedded JPEG taken as a preview by [`largest_embedded_jpeg`] (smaller ones are icons).
+const EMBEDDED_JPEG_MIN_EDGE: u32 = 160;
+/// JPEG starts looked at by [`largest_embedded_jpeg`] (a RAW holds a handful; random matches in pixel data are cheap
+/// to reject, but not unbounded).
+const EMBEDDED_JPEG_MAX_CANDIDATES: usize = 256;
+
+/// The largest baseline or progressive JPEG stored anywhere in the bytes of a RAW file (at least
+/// [`EMBEDDED_JPEG_MIN_EDGE`] on its long edge), decoded towards `max`: the preview of formats whose embedded preview
+/// the RAW reader does not extract. Lossless JPEG (the raw data of DNG/CR2) is never taken.
+pub fn largest_embedded_jpeg(b: &[u8], max: u32) -> Option<RgbImage> {
+    let mut best: Option<(usize, u64)> = None;
+    let mut candidates = 0;
+    let mut i = 0;
+    while i + 4 <= b.len() && candidates < EMBEDDED_JPEG_MAX_CANDIDATES {
+        if b[i] == 0xff && b[i + 1] == 0xd8 && b[i + 2] == 0xff {
+            candidates += 1;
+            if let Some((w, h)) = jpeg_frame_size(&b[i..]) {
+                let px = w as u64 * h as u64;
+                if w.max(h) >= EMBEDDED_JPEG_MIN_EDGE && best.is_none_or(|(_, p)| px > p) {
+                    best = Some((i, px));
+                }
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let (at, _) = best?;
+    jpeg_or_full(&b[at..], max).ok()
+}
+
+/// Width and height from the frame header of a baseline or progressive JPEG starting at `b[0]` (SOI); `None` for
+/// anything else (lossless or arithmetic frames, truncated or not a JPEG).
+fn jpeg_frame_size(b: &[u8]) -> Option<(u32, u32)> {
+    let mut i = 2;
+    while i + 9 < b.len() {
+        if b[i] != 0xff {
+            return None;
+        }
+        let marker = b[i + 1];
+        if marker == 0xff {
+            i += 1;
+            continue;
+        }
+        let len = u16::from_be_bytes([b[i + 2], b[i + 3]]) as usize;
+        match marker {
+            0xc0..=0xc2 => {
+                let h = u16::from_be_bytes([b[i + 5], b[i + 6]]) as u32;
+                let w = u16::from_be_bytes([b[i + 7], b[i + 8]]) as u32;
+                return (w > 0 && h > 0).then_some((w, h));
+            }
+            0xc3..=0xcf if marker != 0xc4 && marker != 0xc8 && marker != 0xcc => return None,
+            0xd9 | 0xda => return None,
+            _ if len < 2 => return None,
+            _ => i += 2 + len,
+        }
+    }
+    None
 }
 
 pub fn crate_exif_date(s: &str) -> Option<String> {
@@ -250,5 +319,27 @@ mod tests {
         // the red left half of the stored image is on top after a quarter turn clockwise
         assert!(up.get_pixel(20, 5)[0] > 200 && up.get_pixel(20, 55)[0] < 60);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The fallback of RAWs without a preview the RAW reader finds: the largest embedded JPEG wins, icons and bytes
+    /// that only look like a JPEG start are passed over.
+    #[test]
+    fn largest_embedded_jpeg_is_found_between_other_bytes() {
+        let jpeg = |w: u32, h: u32| {
+            let mut out = Vec::new();
+            image::RgbImage::from_pixel(w, h, image::Rgb([200, 40, 40])).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg).unwrap();
+            out
+        };
+        let mut raw = vec![0x11u8; 1000];
+        raw.extend_from_slice(&[0xff, 0xd8, 0xff, 0x00, 0x13]); // looks like a start, is none
+        raw.extend(jpeg(120, 80)); // an icon
+        raw.extend(vec![0x22u8; 500]);
+        raw.extend(jpeg(640, 480));
+        raw.extend(jpeg(320, 240));
+        let img = super::downscale(super::largest_embedded_jpeg(&raw, 256).expect("preview"), 256);
+        assert_eq!((img.width(), img.height()), (256, 192));
+        assert!(img.get_pixel(10, 10)[0] > 150);
+        assert!(super::largest_embedded_jpeg(&jpeg(120, 80), 256).is_none(), "an icon is no preview");
+        assert!(super::largest_embedded_jpeg(&[0x11; 4000], 256).is_none());
     }
 }

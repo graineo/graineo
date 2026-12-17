@@ -9132,3 +9132,10 @@ Papierkorb nicht möglich	ゴミ箱に移動できません
 Film · relative Dichte	フィルム · 相対濃度
 Papier · relative Dichte	印画紙 · 相対濃度
 Gesamt · Ausgabe	合計 · 出力
+Dieser Ordner ist für den Browser sehr groß. Gezeigt werden die ersten {n} von {m} Fotos; öffne einen kleineren Ordner oder nutze die App.	このフォルダーはブラウザーには大きすぎます。{m} 枚のうち最初の {n} 枚を表示しています。小さいフォルダーを開くか、アプリを使ってください。
+{n} Dateien nicht unterstützt	{n} 個のファイルは非対応です
+In Chrome oder Edge läuft die Web-Version besser.	Web 版は Chrome または Edge のほうが快適に動作します。
+Format nicht unterstützt	非対応の形式
+Die Web-Version kann diese Kamera oder dieses Dateiformat nicht lesen	Web 版はこのカメラまたはファイル形式を読み込めません
+Für den Speicher des Browsers zu groß	ブラウザーのメモリーには大きすぎます
+Aus dieser Datei entsteht im Browser keine Vorschau	ブラウザーではこのファイルからプレビューを作成できません

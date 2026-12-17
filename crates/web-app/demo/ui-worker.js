@@ -122,6 +122,7 @@ onmessage = async (e) => {
   if (m.filmFetch) { guard('film', () => ui.film_fetch(JSON.stringify(m.filmFetch))); request(); return; }
   if (m.storeEvent) { guard('storage', () => ui.store_event(JSON.stringify(m.storeEvent))); request(); return; }
   if (m.pickCancelled) { guard('folder', () => ui.folder_cancelled()); request(); return; }
+  if (m.weaker) { guard('browser', () => ui.browser_weaker()); request(); return; }
   if (m.mounted) { guard('folder', () => ui.folder_mounted(JSON.stringify(m.mounted))); request(); return; }
   if (m.took) { sendNext(); return; }
   if (m.engineRestart) {

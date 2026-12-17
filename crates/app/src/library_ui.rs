@@ -901,6 +901,8 @@ pub struct LibraryView {
     requested: Vec<(i64, u32)>,
     /// files whose preview failed for good (damaged file; `preview::guarded_read`): the tile says so
     preview_failed: HashSet<i64>,
+    /// browser: why a tile has no preview, and how long it waits (web_preview_fail.rs)
+    web_fail: crate::web_preview_fail::Tracker,
     /// file IDs that stand for another photo since the last load, with the preview key they had before
     /// (`library_load`, `drop_reassigned_previews`): results for the old key still on their way are dropped
     reassigned: HashMap<i64, u64>,
@@ -1410,6 +1412,7 @@ impl LibraryView {
             clock: 0,
             requested: Vec::new(),
             preview_failed: HashSet::new(),
+            web_fail: Default::default(),
             reassigned: HashMap::new(),
             queue: Vec::new(),
             meta_pending: Vec::new(),
@@ -3071,7 +3074,16 @@ impl LibraryView {
             // a failed one stays requested: the generator tries it again after a growing wait (preview.rs, RETRY_DELAYS);
             // one failed for good (damaged file) is not tried again and its tile says so
             let final_failure = r.error.as_deref().is_some_and(preview::guarded_read::failed_for_good);
-            if final_failure {
+            // browser: the reader's error is final at once, with its reason on the tile (web_preview_fail.rs)
+            let web_final = crate::browser::ACTIVE
+                && match r.error.as_deref() {
+                    Some(e) => self.web_fail.error(r.file, e).is_some(),
+                    None => {
+                        self.web_fail.arrived(r.file);
+                        false
+                    }
+                };
+            if final_failure || web_final {
                 self.preview_failed.insert(r.file);
             }
             if r.error.is_none() {
@@ -3080,6 +3092,17 @@ impl LibraryView {
         }
         if !self.queue.is_empty() {
             ctx.request_repaint();
+        }
+        // browser: a preview that does not come in time becomes a failure tile
+        if crate::browser::ACTIVE {
+            let open: Vec<i64> = self.requested.iter().filter(|k| !self.textures.contains_key(k)).map(|k| k.0).collect();
+            for f in self.web_fail.waiting(&open, sysdirs::clock::Instant::now(), crate::web_preview_fail::DEADLINE) {
+                engine::log(&format!("grid: preview of file {f} not there after {} s", crate::web_preview_fail::DEADLINE.as_secs()));
+                self.preview_failed.insert(f);
+            }
+            if !open.is_empty() {
+                ctx.request_repaint_after(std::time::Duration::from_secs(5));
+            }
         }
         // collected extra knowledge into the database (empty fields only)
         if self.meta_pending.len() >= 64 || (!self.meta_pending.is_empty() && self.queue.is_empty()) {
@@ -5904,6 +5927,10 @@ impl LibraryView {
                 if self.textures.contains_key(&(z.file, level)) || wanted.contains(&(z.file, level)) {
                     continue;
                 }
+                // browser: a failed preview is not asked again (it keeps a slot of the computing core otherwise)
+                if crate::browser::ACTIVE && self.preview_failed.contains(&z.file) {
+                    continue;
+                }
                 // missing/archived files: only from the cache
                 // (a merged photo has no file: its developed preview, stored when it was computed, serves the job)
                 let merged_preview = z.status as i64 == library::merge::STATUS_VIRTUAL && preview::has_any_developed(z.file);
@@ -6239,9 +6266,13 @@ impl LibraryView {
                 }
             }
             None if z.status == 0 && self.preview_failed.contains(&z.file) => {
-                p.text(image.center(), egui::Align2::CENTER_CENTER, crate::tr("Vorschau fehlgeschlagen"), egui::FontId::proportional(11.0), lr::TEXT_DIM());
+                let (text, tip) = match self.web_fail.why(z.file).filter(|_| crate::browser::ACTIVE) {
+                    Some(why) => (why.text(), why.tip()),
+                    None => ("Vorschau fehlgeschlagen", "Die Datei ist beschädigt oder abgeschnitten und lässt sich nicht lesen"),
+                };
+                p.text(image.center(), egui::Align2::CENTER_CENTER, crate::tr(text), egui::FontId::proportional(11.0), lr::TEXT_DIM());
                 if resp.hovered() {
-                    lr::hover_tip(ui, resp, crate::tr("Die Datei ist beschädigt oder abgeschnitten und lässt sich nicht lesen"));
+                    lr::hover_tip(ui, resp, crate::tr(tip));
                 }
             }
             None => {
