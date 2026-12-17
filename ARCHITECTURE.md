@@ -26,7 +26,7 @@ An overview for contributors. graineo is a Rust workspace; the interface is buil
 | `third_party/spektrafilm-rs` | Spectral film model (GPL-3.0) with the spektrafilm film data (CC BY-SA 4.0). |
 | `third_party/egui-wgpu` | Modified egui-wgpu (floating-point window surface, photo textures). |
 
-Other folders: `scripts/` (bundling, checks, translation helpers), `tools/measure/` (measuring scripts behind the numbers in the changelog), `macos/quicklook/` (Finder previews for X3F). The project page lives in its own repository, [graineo.github.io](https://github.com/graineo/graineo.github.io).
+Other folders: `scripts/` (bundling, checks, translation helpers), `tools/measure/` (measuring scripts behind the numbers in the changelog), `macos/quicklook/` (Finder previews for X3F). The website is [graineo.app](https://graineo.app); the old project page repository, [graineo.github.io](https://github.com/graineo/graineo.github.io), only redirects there.
 
 ## Principles
 

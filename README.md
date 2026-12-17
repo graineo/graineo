@@ -1,20 +1,20 @@
 <p align="center">
-  <img src="https://graineo.github.io/img/icon.svg" width="96" alt="graineo icon">
+  <img src=".github/readme/icon.svg" width="96" alt="graineo icon">
 </p>
 
 <h1 align="center">graineo</h1>
 
 <p align="center"><b>RAW &amp; Film, with Foveon support.</b><br>
-A photo library, a RAW developer and a darkroom in one – free, open source, and entirely on your own computer.<br>
-<a href="https://graineo.github.io">graineo.github.io</a> · <a href="https://github.com/graineo/graineo/releases">Download</a> · <a href="CHANGELOG.md">What's new</a></p>
+A photo library, a RAW developer and a Film Lab in one – free, open source, and entirely on your own computer.<br>
+<a href="https://graineo.app">graineo.app</a> · <a href="https://graineo.app/app/">Try it in the browser (beta)</a> · <a href="https://github.com/graineo/graineo/releases">Download</a> · <a href="CHANGELOG.md">What's new</a></p>
 
-<p align="center"><img src=".github/readme/develop.jpg" alt="graineo Develop view with a Sigma Foveon photograph of a pink cosmos flower" width="900"></p>
+<p align="center"><img src=".github/readme/develop.jpg" alt="graineo Develop view with a Sigma Merrill photograph of a damselfly on a blade of grass" width="900"></p>
 
 ## What it is
 
 graineo organises, develops and prints your photos. Scroll through tens of thousands of pictures, open one and work on it with your camera's colours – and, if you like, with film and paper simulated from measured data.
 
-- **Library, developer and darkroom in one app**, written in Rust, with GPU processing.
+- **Library, developer and Film Lab in one app**, written in Rust, with GPU processing.
 - **Every common RAW format:** Sigma Foveon (X3F), Fujifilm X-Trans, Canon, Nikon, Sony, Olympus/OM System, Pentax, Panasonic, Leica, Ricoh and more, plus DNG, JPEG, HEIC, TIFF and PNG.
 - **Local and private:** no account, no cloud, no telemetry. Originals are never modified.
 - **macOS, Windows and Linux.** Free software under the GPL-3.0.
@@ -33,16 +33,17 @@ graineo began as a developer for Sigma's Foveon cameras and still gives them spe
 
 | | |
 |---|---|
-| ![Library grid with the metadata filter bar and the info panel](.github/readme/library.jpg) | ![Darkroom with the film list and a photograph on film](.github/readme/darkroom.jpg) |
-| *Library: filter bar, grid and info panel.* | *Darkroom: Kodak Ektar 100 on Portra Endura paper.* |
-| ![Masks tool with sky, radial and colour-range masks and a gradient overlay](.github/readme/masks.jpg) | ![Print module with a page layout in the light theme](.github/readme/print.jpg) |
-| *Masks: sky, gradients and ranges, combined from parts.* | *Print: templates, page layout and output (light theme).* |
+| ![Library grid with the source panel and the info panel](.github/readme/library.jpg) | ![Film Lab with Kodak Portra 400, grain settings and the print panel](.github/readme/filmlab.jpg) |
+| *Library: sources, grid and info panel.* | *Film Lab: Kodak Portra 400 on Portra Endura paper.* |
+| ![Masks tool with a radial and a brush mask and a red overlay](.github/readme/masks.jpg) | ![Print module with a page layout and the sunset photograph](.github/readme/print.jpg) |
+| *Masks: radial, brush and range masks, combined from parts.* | *Print: templates, page layout and output.* |
 
 ## Features
 
 **Library &amp; import**
 - Tens of thousands of photos on any drive, including a NAS. Filter by camera, lens, year, person, rating, aperture or ISO; search by words or by meaning.
-- Import from cards, folders and Apple Photos: in place, copied or moved, copies verified with a checksum. The import keeps running in the background and resumes after an interruption.
+- Import from cards, folders and Apple Photos: in place, copied or moved, copies verified with a checksum, with folder patterns per camera and import templates. The import keeps running in the background and resumes after an interruption.
+- **Other programs:** ratings, labels and keywords come along from Capture One catalogs, darktable and Nikon sidecar files; foreign files are never changed.
 - **Lightroom Classic catalogs:** ratings, keywords, collections, edits and faces come along; the catalog is only read.
 - Collections and smart collections, keywords as a tree, series and stacks, RAW+JPEG pairs, duplicates, full IPTC metadata, “Move to …” with undo.
 - Edits live in the library, which is backed up daily; XMP sidecars for other programs are optional.
@@ -56,15 +57,15 @@ graineo began as a developer for Sigma's Foveon cameras and still gives them spe
 - Brush, linear and radial gradients, colour and luminance ranges, depth; parts can be added, subtracted or intersected.
 - Clone, heal, red eye, object removal.
 
-**Film &amp; darkroom**
+**Film &amp; Film Lab**
 - Dozens of colour and black-and-white films and papers, simulated with [spektrafilm](https://github.com/andreavolpato/spektrafilm) from the films' dye densities, with grain and halation.
 - Test strips, preflash and paper grade, dodge and burn, contact sheet, paper borders. Save the result as a look and use it in Develop, or export it as a LUT.
 
 **Print &amp; export**
 - Print module with page layouts, templates, contact sheets, ICC printer profiles and soft proof; output to a printer, PDF, JPEG or TIFF.
-- Export to JPEG, TIFF, PNG, JPEG XL and WebP in sRGB, Display P3, Adobe RGB or ProPhoto, with a maximum file size if needed; 32-bit TIFF, linear DNG and OpenEXR for raw files; HDR with gain maps.
+- Export to JPEG, TIFF, PNG, JPEG XL and WebP in sRGB, Display P3, Adobe RGB or ProPhoto, with templates, a pausable queue and “replace if changed”, and a maximum file size if needed; 32-bit TIFF, linear DNG and OpenEXR for raw files; HDR with gain maps.
 
-**Interface:** English, German, French, Spanish and Japanese; dark, medium and light themes.
+**Interface:** tools can sit on the left or the right rail, and every view remembers its layout; English, German, French, Spanish and Japanese; dark, medium and light themes.
 
 ## AI features – optional and local
 
@@ -84,6 +85,10 @@ Which connections the app makes, and when: [docs/privacy.md](docs/privacy.md).
 graineo computes what you are looking at first and keeps background work quiet. Each state of the settings is rendered once at full resolution; zooming and panning re-render nothing after that. Most processing runs on the graphics card (Metal on the Mac, Vulkan or DirectX 12 elsewhere). If a card fails or is missing, graineo repeats the work, switches to the integrated graphics or computes on the processor. On modest computers it adapts and computes only the visible part when you zoom in.
 
 ## Get it
+
+**In the browser (beta):** [graineo.app/app](https://graineo.app/app/) runs graineo in your browser, on your own computer. Your photos are not uploaded. It has limits (no film simulation, for example) and is not as fast as the app.
+
+The app:
 
 graineo runs on **macOS 12 or later** (Apple silicon and Intel), **Windows 10 and 11** and **Linux** (x86_64 and aarch64); 8 GB of memory or more, 16 GB recommended. Packages are under [Releases](https://github.com/graineo/graineo/releases); updates are signed and installed from within the app.
 
