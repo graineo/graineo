@@ -24,6 +24,27 @@ use rayon::prelude::*;
 
 use crate::RawDoc;
 
+/// The fog of a rectangle of the stage: the field of the whole photo and the numbers of the sliders at the
+/// rectangle's place ([`crate::RawDoc::fog_for`]).
+pub struct FogRun {
+    pub field: Arc<develop::fog::FogField>,
+    pub px: develop::fog::FogPx,
+    /// luminance weights of the camera RGB
+    pub lum: [f32; 3],
+}
+
+impl FogRun {
+    /// The fog on `w`-pixel wide rows of camera RGB, in place.
+    fn apply(&self, data: &mut [[f32; 3]], w: usize) {
+        data.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+            for (x, p) in row.iter_mut().enumerate() {
+                let l = (self.lum[0] * p[0] + self.lum[1] * p[1] + self.lum[2] * p[2]).max(0.0);
+                *p = develop::fog::shade(*p, l, x, y, &self.field, &self.px);
+            }
+        });
+    }
+}
+
 /// Everything that is computed once per slider state.
 pub struct Params {
     /// camera (as-shot WB) → working space, incl. WB change and exposure
@@ -78,94 +99,8 @@ const GRAY_MIXER_FACTOR: f32 = 0.4;
 /// saturated colours reach white 1–1.3 EV earlier instead of tearing off at the gamut edge.
 pub const SIGMOID_PRIMARIES: raw::tone::Primaries = raw::tone::Primaries { inset: [0.1, 0.1, 0.15], rotation: [0.0; 3], purity: 1.0 };
 
-/// Shadows/highlights correction in EV for surroundings `u` (log2 relative to middle gray), sliders in −1…1.
-/// Processes 1 and 2: wide zones (shadows +1 lifts middle gray by 0.12 EV, highlights already act at middle gray).
-/// Process 3 (`narrow`): shadows fade out by −0.3 EV (middle gray untouched, −0.5 EV +0.04) and still lift −2 EV by 1.4 EV;
-/// highlights start at middle gray and lower bright surroundings by up to 2.5 EV (raising stays at 1.5 EV). Since
-/// 1.8.1 only the shape of [`sh_curve`] (applied through the tone equalizer's mask, slope-limited), and highlights
-/// ramp over 0 … +2.4 EV (white) instead of −0.3 … +2.0: with the slope limit the wider, earlier ramp darkened the
-/// midtones too (deep blue sky −7.5 L*, red tower −16.6 L* at Highlights −100; now −3.7 and −12.4, clouds −23 instead
-/// of −25 L*) and compressed mid-bright texture (grass at exposure +0.74, Highlights −62: kept 0.67 instead of 0.53).
-/// The GPU kernel (`gpu_out.wgsl`, `equalizer`) mirrors the wide zones.
-#[inline]
-pub fn tone_zones(shadows: f32, highlights: f32, u: f32, narrow: bool) -> f32 {
-    if narrow {
-        let ws = smoothstep(-9.0, -5.0, u) * (1.0 - smoothstep(-2.5, -0.3, u));
-        let wh = smoothstep(0.0, 2.4, u);
-        let gain_h = if highlights < 0.0 { 2.5 } else { 1.5 };
-        1.6 * shadows * ws + gain_h * highlights * wh
-    } else {
-        let ws = smoothstep(-9.0, -5.0, u) * (1.0 - smoothstep(-2.5, 0.5, u));
-        let wh = smoothstep(-0.8, 1.6, u);
-        1.6 * shadows * ws + 1.5 * highlights * wh
-    }
-}
+pub use develop::sh_zones::{tone_zones, SH_COARSE, SH_DETAIL_LIMIT, SH_MAX_FALL};
 
-/// Steepest fall of the Shadows/Highlights curve of process 3 in EV per EV: where the mask follows the pixel (edges,
-/// fine detail) the output still rises by at least 0.3 EV per EV, nothing turns lighter than its brighter surroundings.
-pub const SH_MAX_FALL: f32 = 0.7;
-/// Detail limit of Shadows/Highlights of process 4 ([`develop::tone_eq::DetailLimit`]), chosen by measurement on five
-/// RAWs (two meadows in evening shade, dune grass, forest and snow, bare tree against an evening sky) at Shadows
-/// +30/+60/+100 and Highlights −60, against 1.8.1 and against plain exposure, and on the halo comparison of
-/// 05.12.2026 (`docs/analyse-schatten-matsch-2026-12-06.md`):
-/// - width σ = 1 EV: texture deviations of 0.2–0.5 EV leave the decision to 80–96 %, deviations of 2 EV and more (a
-///   thin branch, an edge crossing the cell) fall back to the pixel, which the mask follows as in 1.8.1; σ 0.5 kept
-///   less detail (meadow 0.73 against 0.78) without any gain at edges.
-/// - range width τ = 0.5 EV of the local mean: cells across an edge with 1 EV and more difference weigh under 4 %,
-///   so the local mean stays on the pixel's side; with a plain mean (τ → ∞) flat surfaces next to an edge moved by
-///   up to −0.15 EV (a seam), with 0.5 by at most −0.03 EV.
-/// - reach 2 cells of the grid (≈ 6 pixels of the analysed preview): wider reaches kept no more detail with τ 0.5
-///   but widened the seam.
-/// - spread κ = 0.25 EV: pixels on the transition of a hard edge (horizon, sky against a roof) see cell means from
-///   both sides; without this brake they got a light and a dark line of 1–2 px (−0.11 EV at Highlights −100), with
-///   κ 0.25 at most −0.03 EV (1.8.1 itself shows ±0.02 there); the meadow keeps 0.78 instead of 0.80.
-///
-/// Mid level (blocks of 4 × 4 cells, ≈ 12 preview pixels), added after a field of leaves (Nikon D850, evening shade)
-/// still looked flat at Shadows +100: the fine level kept the blades, but the shading of leaves and clumps over
-/// 16–64 pixels was still followed by the mask and compressed where the curve falls (band 16–64 px kept 0.84 at
-/// exposure 0 and 0.51 at exposure +0.86, plain exposure 0.95–0.99); with the mid level 0.92 and 0.68, fine detail
-/// (2–8 px) 0.86 → 0.94 and 0.62 → 0.79:
-/// - width σ = 2 EV and range width τ = 1 EV: leaf shading of 0.3–1 EV counts in the block mean and leaves the
-///   decision; τ 1.5 kept a little more (0.83 at +0.86) but blocks across edges then weighed in (0.2–0.35 EV next to
-///   the edges of a red tower and a horizon).
-/// - reach 3 blocks; 4 blocks and σ 2.5 kept no more. Blocks of 2 or 3 cells kept less (0.69/0.74 against 0.76).
-/// - spread κ² = 1/8 EV² and inner spread κ² = 1/8 EV²: blocks a hard edge crosses (cell means disagree inside) and
-///   pixels whose block means disagree keep the plain decision; 1/4 kept 0.76 instead of 0.72 at +0.86 but moved the
-///   surface next to a tower edge by 0.13 instead of 0.07 EV.
-/// - texture gate κ² = 0.005 EV² (cell means spreading by ≈ 0.07 EV): only inside texture. Without it a flat surface
-///   beside a soft 1 EV step (a lit field next to a shaded one) got a rim of −0.066/+0.050 EV (1.8.1: −0.022/+0.012,
-///   test `detail_limit_keeps_texture_without_halo`), with it −0.041/+0.028; the field keeps 0.92/0.68 instead of
-///   0.94/0.72.
-/// Edges: the horizon stays within ±0.03 EV of 1.8.1 (no line), thin rims 1–4 px at most +0.037/−0.053 EV (1.8.1
-/// +0.026/−0.037); what moves more next to the tower (up to 0.07 EV) is its restored cylinder shading, not a rim.
-pub const SH_DETAIL_LIMIT: develop::tone_eq::DetailLimit = develop::tone_eq::DetailLimit {
-    fine: develop::tone_eq::DetailLevel { sigma: 1.0, tau: 0.5, radius: 2.0, inv_kappa2: 16.0, inner_inv_kappa2: 0.0, texture_kappa2: 0.0, self_weight: 0.0 },
-    mid: Some(develop::tone_eq::DetailLevel { sigma: 2.0, tau: 1.0, radius: 3.0, inv_kappa2: 8.0, inner_inv_kappa2: 8.0, texture_kappa2: 0.005, self_weight: 0.0 }),
-    coarse: Some(SH_COARSE),
-};
-
-/// Coarse level of the detail limit ([`develop::tone_eq::DetailLimit::coarse`]), only for Highlights lowered (the
-/// part of [`sh_curve`] above its anchor). Found 17.12.2026 on a white shoe cap (Fujifilm X-Pro2, low key): the
-/// guided-filter mask follows the soft shading of a bright object smaller than its window (every window holds the hard
-/// edge to the dark ground, a → 1), the Highlights ramp lies across exactly that range, and the slope limit
-/// compresses it, so the centre turned grey and the shoulder stayed white (gain −1.02 EV centre, −0.72 shoulder at
-/// Highlights −100). With this level the mask of a bright object is its likeness-weighted mean over blocks of
-/// 8 × 8 cells (reach ≈ 4 % of the long edge): centre −0.81, shoulder −0.78 EV (ratio 0.97, 0.71 before), the cap
-/// keeps its shading (darktable's tone equalizer with its exposure-independent guided filter, Aurélien Pierre,
-/// GPL-3.0, lowers the same cap evenly too, ratio 0.96; idea only, no code). Parameters, tuned on the cap, a cloud,
-/// snow with small patches in a dark forest and the synthetic tests below:
-/// - range width τ = 1 EV: blocks across the hard edge (2–4 EV) weigh a few per cent, the shading of the object
-///   (0.3–0.6 EV) counts 70 % and more; τ 0.7 gave 0.93 on the cap, 1.3 no more than 1.
-/// - weight of the pixel itself 0.5 (of a like block at the centre): a small bright patch with no like block near
-///   keeps its own decision (snow patch −0.52 EV, before −0.57; without it the patch stayed almost unlowered, L* 68 instead of 57 from 69); 1 gave 0.93 on the cap.
-/// - reach 5 blocks; 7 gave the same ratio at twice the samples, 9 less. Blocks of 6 cells 0.87, 12 cells 0.93.
-/// - soft limit σ 1.5 EV (3 changed nothing): a pixel far off its object mean (a dark seam, a small dark object inside
-///   the white) falls back to its own decision.
-/// - spread brake 1/κ² = 4 EV⁻² and inner spread 8 EV⁻² (blocks a hard edge crosses hardly count), as the mid level;
-///   no texture gate, the level is meant for smooth shading.
-/// Edges: the synthetic white/dark step keeps the white side within 0.012 EV of its far side, the dark side unmoved;
-/// the shadows rims of `detail_limit_keeps_texture_without_halo` are unchanged (the level never acts on Shadows).
-pub const SH_COARSE: develop::tone_eq::DetailLevel = develop::tone_eq::DetailLevel { sigma: 1.5, tau: 1.0, radius: 5.0, inv_kappa2: 4.0, inner_inv_kappa2: 8.0, texture_kappa2: 0.0, self_weight: 0.5 };
 
 /// Does this edit render Shadows/Highlights with the detail limit (process 4, a slider set, developed view)?
 pub fn sh_detail_needed(s: &Settings) -> bool {
@@ -188,41 +123,17 @@ pub fn sh_on_toneq(s: &Settings) -> bool {
     develop::process::narrow_tone_zones(s) && (s.shadow != 0.0 || s.highlight != 0.0)
 }
 
-/// Shadows/Highlights of process 3 as an added curve of the tone equalizer ([`develop::tone_eq::ExtraCurve`]): the
-/// narrow zones of [`tone_zones`] over the zone brightness (0 EV = white, middle gray at log2 0.1845), every falling
-/// stretch limited to [`SH_MAX_FALL`], on the equalizer's mask with the settings [`sh_mask_settings`].
-///
-/// Method after darktable's tone equalizer (Aurélien Pierre, `src/iop/toneequal.c`, GPL-3.0): an exposure correction
-/// per brightness of an edge-preserving guided-filter mask, multiplied onto linear RGB. Inside a surface the mask is
-/// the local mean (the surface moves as one, its fine detail keeps its contrast); at an edge it follows the pixel, so
-/// neither side borrows the other's brightness and no halo forms; there the curve acts on the pixel itself, hence the
-/// slope limit (darktable warns about curves steeper than that; RapidRAW keeps its Shadows/Highlights curves monotone
-/// for the same reason). The 1.7/1.8.0 kernel used a plain blurred luminance map instead (a halo along every strong
-/// edge, e.g. a darker rim on a grey horse head against a bright sky with Highlights lowered).
-///
-/// Highlights lowered: the part above the anchor decides by the coarse level of the detail limit as well
-/// ([`SH_COARSE`], [`develop::tone_eq::ExtraCurve::with_coarse_from`]); Shadows and Highlights raised keep the fine and
-/// mid decision.
+/// Shadows/Highlights of process 3 as an added curve of the tone equalizer ([`develop::sh_zones::curve`]); the sliders
+/// of a RAW run −1 … 1.
 pub fn sh_curve(s: &Settings) -> Option<develop::tone_eq::ExtraCurve> {
-    if !sh_on_toneq(s) {
-        return None;
-    }
-    let (sh, hl) = (s.shadow.clamp(-1.0, 1.0) as f32, s.highlight.clamp(-1.0, 1.0) as f32);
-    let mid = raw::tone::MID_GRAY.log2();
-    // both zones are exactly 0 at −0.3 EV relative to middle gray: integrate the limited slope outwards from there
-    let anchor = -0.3 + mid;
-    Some(develop::tone_eq::ExtraCurve::monotone(|z| tone_zones(sh, hl, z - mid, true), -16.0, 4.0, anchor, SH_MAX_FALL).with_coarse_from((hl < 0.0).then_some(anchor)))
+    sh_on_toneq(s).then(|| develop::sh_zones::curve(s.shadow as f32, s.highlight as f32))
 }
 
-/// Mask of Shadows/Highlights of process 3: the tone equalizer's guided filter with its default smoothing (diameter
-/// 5 % of the long edge) and the highest edge sharpness (ε = 1/64 EV²). With the equalizer's default sharpness (0.5,
-/// ε = 1/4 EV²) a grey horse head against a bright sky still kept half of the old dark rim (−3 L* next to the edge,
-/// synthetic test scene); with 1.0 it is gone (−0.5 L*). The price: texture with more than ≈ 0.1 EV of contrast is
-/// followed partly by the mask, so a strong Shadows/Highlights setting compresses it a little, like a tone curve does
-/// (fur detail kept 0.54 at Highlights −100 against 0.50 with the old map).
+/// Mask settings of Shadows/Highlights ([`develop::sh_zones::mask_settings`]).
 pub fn sh_mask_settings() -> develop::tone_eq::ToneEq {
-    develop::tone_eq::ToneEq { edges: 1.0, ..Default::default() }
+    develop::sh_zones::mask_settings()
 }
+
 
 /// Does this edit run the tone-equalizer stage (its own sliders or "show mask", or Shadows/Highlights of process 3)?
 pub fn toneq_needed(s: &Settings) -> bool {
@@ -349,6 +260,14 @@ impl Params {
         }
     }
 
+    /// The pixel space of the camera RGB for the fog: where the fog colour (albedo in linear Rec. 2020) lands, so that
+    /// after the matrix `m` (white balance, exposure, camera matrix) it comes out as that colour. The fog is a linear
+    /// mix, so it may act on the camera RGB before the matrix.
+    pub fn fog_space(&self, camera_lum: [f32; 3]) -> Option<develop::fog::Space> {
+        let inv = color::inv(&self.m)?;
+        Some(develop::fog::Space::new(inv, camera_lum))
+    }
+
     /// Everything for the GPU output stage ([`crate::gpu::full`]); `camera_lum` = `RawDoc::lum()` (luminance map).
     /// None: this slider state needs features only the CPU has (camera profile tables, shadow tint, the black & white
     /// mixer, the tone equalizer of processes 1 and 2 or its mask view).
@@ -387,6 +306,7 @@ impl Params {
             look_tetrahedral: self.look.as_ref().is_some_and(|l| l.tetrahedral()),
             haze: None,
             fill: None,
+            fog: None,
             toneq: None,
             brake: self.brake,
             kind: crate::gpu::OutKind::Encoded,
@@ -637,13 +557,13 @@ pub fn scene_linear(p: &Params, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32
             o.copy_from_slice(&[s[0].max(0.0), s[1].max(0.0), s[2].max(0.0)]);
         }
     });
-    Linear { mono: false, haze: None, toneq: None, width: w, height: h, data, detail: None }
+    Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: None }
 }
 
 /// With film intensity (blend against the output without film), then texture and look stage.
 /// Do dehaze or the noise brake need the CPU preparation step ([`prepare`])?
 pub fn needs_prepare(s: &Settings) -> bool {
-    s.dehaze != 0.0 || s.fill_light != 0.0 || brake_active(s) || toneq_needed(s)
+    s.dehaze != 0.0 || s.fill_light != 0.0 || brake_active(s) || toneq_needed(s) || develop::atmosphere::active(s)
 }
 
 /// Is the noise brake effective for these settings (any brightening by exposure, shadows, whites or Fill Light)?
@@ -662,7 +582,7 @@ pub fn brake_active(s: &Settings) -> bool {
 /// computed for `px` as a whole image), applied as a factor on all three channels before the output stage, i.e. right
 /// after exposure in the scene-linear chain.
 #[allow(clippy::too_many_arguments)]
-pub fn prepare(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], s: &Settings, haze: Option<&develop::dehaze::HazeField>, fill: Option<&crate::fill_light::FillField>, toneq: Option<&ToneMasks>, base: Option<Vec<f32>>) -> Option<Vec<[f32; 3]>> {
+pub fn prepare(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], s: &Settings, haze: Option<&develop::dehaze::HazeField>, fill: Option<&crate::fill_light::FillField>, toneq: Option<&ToneMasks>, fog: Option<&FogRun>, base: Option<Vec<f32>>) -> Option<Vec<[f32; 3]>> {
     if !needs_prepare(s) {
         return None;
     }
@@ -679,6 +599,20 @@ pub fn prepare(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], 
     let fill_gain: Option<Vec<f32>> = fill.map(|f| px.par_iter().enumerate().map(|(k, p)| f.factor(k % w, k / w, *p)).collect());
     let mut out: Vec<[f32; 3]> = px.to_vec();
     let mut base = base;
+    // fog first: the scene's own medium lies before every regulator (dehaze, shadows, tone equalizer, exposure take
+    // it along); the cached base layer of the noise brake follows the same per-pixel step
+    if let Some(f) = fog {
+        f.apply(&mut out, w);
+        if let Some(b) = base.as_mut() {
+            b.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
+                for (x, q) in row.chunks_exact_mut(3).enumerate() {
+                    let l = (f.lum[0] * q[0] + f.lum[1] * q[1] + f.lum[2] * q[2]).max(0.0);
+                    let v = develop::fog::shade([q[0], q[1], q[2]], l, x, y, &f.field, &f.px);
+                    q.copy_from_slice(&v);
+                }
+            });
+        }
+    }
     if s.dehaze != 0.0 {
         let own;
         let field = match haze {
@@ -790,16 +724,16 @@ fn toneq_mask_image(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, s: &Setti
 }
 
 pub fn render_finished(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], s: &Settings, geo: Geo) -> Rgb16 {
-    render_finished_haze(doc, px, w, h, mask, s, geo, None, None, None, None)
+    render_finished_haze(doc, px, w, h, mask, s, geo, None, None, None, None, None)
 }
 
 /// Like [`render_finished`] with the dehaze and Fill Light analyses of the whole image (cropped for regions).
 #[allow(clippy::too_many_arguments)]
-pub fn render_finished_haze(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], s: &Settings, geo: Geo, haze: Option<&develop::dehaze::HazeField>, fill: Option<&crate::fill_light::FillField>, toneq: Option<&ToneMasks>, base: Option<Vec<f32>>) -> Rgb16 {
+pub fn render_finished_haze(doc: &RawDoc, px: &[[f32; 3]], w: usize, h: usize, mask: &[f32], s: &Settings, geo: Geo, haze: Option<&develop::dehaze::HazeField>, fill: Option<&crate::fill_light::FillField>, toneq: Option<&ToneMasks>, fog: Option<&FogRun>, base: Option<Vec<f32>>) -> Rgb16 {
     if let Some(img) = toneq_mask_image(doc, px, w, h, s, toneq) {
         return img;
     }
-    let prepared = prepare(doc, px, w, h, mask, s, haze, fill, toneq, base);
+    let prepared = prepare(doc, px, w, h, mask, s, haze, fill, toneq, fog, base);
     let px: &[[f32; 3]] = prepared.as_deref().unwrap_or(px);
     let log = std::env::var_os("GRAINEO_LOG").is_some() && w * h > 4_000_000;
     let t = sysdirs::clock::Instant::now();

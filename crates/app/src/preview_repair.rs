@@ -190,14 +190,22 @@ fn remove_views(since: u64) -> usize {
 /// Standard development of a photo as its offline copy has it (own settings, otherwise the Lightroom initial values;
 /// oriented as on opening), reduced to `level`.
 pub fn standard(path: &Path, level: u32) -> Result<image::RgbImage, String> {
+    standard_of(path, None, level)
+}
+
+/// [`standard`] for the original (`copy` = `None`) or for a virtual copy of it, with the copy's own settings.
+pub fn standard_of(path: &Path, copy: Option<&str>, level: u32) -> Result<image::RgbImage, String> {
     use engine::image_kind::ImageKind;
     match engine::image_kind::of(path) {
         ImageKind::Foveon => {
-            let own = crate::sidecar::own_settings(path);
+            let own = match copy {
+                None => crate::sidecar::own_settings(path),
+                Some(c) => library::store::develop_at(path, library::store::locate(path), Some(c)).ok().flatten().and_then(|j| serde_json::from_str(&j).ok()),
+            };
             crate::large_preview::render(path, &own.unwrap_or_default(), level)
         }
         ImageKind::Raw | ImageKind::Done => {
-            let (own, _, stored) = crate::raw_app::load_settings(path, None);
+            let (own, _, stored) = crate::raw_app::load_settings(path, copy);
             let mut doc = rawdev::RawDoc::open_for(path, &own, &|| true)?.ok_or("abgebrochen")?;
             rawdev::lightroom::apply_orientation(&mut doc);
             let s = if stored { own } else { rawdev::lightroom::initial_settings(&doc).unwrap_or_default() };
@@ -292,7 +300,7 @@ mod tests {
                 let file: i64 = p.next()?.parse().ok()?;
                 let path = PathBuf::from(p.next()?);
                 let format = p.next()?.to_string();
-                files.contains(&file).then(|| preview::Job { file, path, format, key: 0, level: preview::small(), orientation: None })
+                files.contains(&file).then(|| preview::Job { file, path, format, key: 0, level: preview::small(), orientation: None, image: 0, copy: false })
             })
             .collect();
         let cache = preview::Cache::open(&sysdirs::temp_dir().join("graineo-check-cache-unused"));
@@ -322,7 +330,7 @@ mod tests {
         let large = preview::large();
         preview::write_developed(fb, large, &image::imageops::rotate90(&img_b));
         let cache = preview::Cache::open(&sysdirs::temp_dir().join(format!("graineo-repair-cache-{}", sysdirs::process::id())));
-        let job = |file: i64, path: &Path| preview::Job { file, path: path.to_path_buf(), format: "ARW".into(), key: file as u64, level: small, orientation: None };
+        let job = |file: i64, path: &Path| preview::Job { file, path: path.to_path_buf(), format: "ARW".into(), key: file as u64, level: small, orientation: None, image: 0, copy: false };
         let jobs = vec![job(fa, &a), job(fb, &b)];
         let grid: Vec<_> = developed_grid().into_iter().filter(|(f, _, _)| *f == fa || *f == fb).collect();
         let since = SINCE.min(super::mtime(&preview::developed_folder()).saturating_sub(60));

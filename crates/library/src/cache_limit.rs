@@ -7,11 +7,12 @@
 //! - **Trimmed** (can be made again from the originals at any time, nothing else is lost): the stored bases of the
 //!   Sigma development (`spp`, tier 0, oldest first), then the small previews and left-over large previews of photos
 //!   on this Mac (tier 1, least recently used first; the most recently used ones stay).
-//! - **Never trimmed:** offline copies and every preview of photos on other drives or not reachable (without
+//! - **Never trimmed by this local limit:** offline copies and every preview of photos on other drives or not reachable (without
 //!   them the photo would have no view once the drive is gone), developed previews (they show the development;
 //!   without them the grid would show the camera preview until the photo is developed again), fingerprints,
 //!   faces, film looks, everything else. They do not count towards the limit (otherwise a large set of offline
-//!   copies would make the automatic limit remove every preview of the photos on this Mac).
+//!   copies would make the automatic limit remove every preview of the photos on this Mac). An optional separate offline
+//!   limit is applied by the preview cache, only to copies whose originals are reachable.
 //! - Nothing outside the cache folder: every file is checked against the canonical cache root before it is
 //!   removed ([`Roots::allows`]); links are never followed and never removed.
 
@@ -266,8 +267,19 @@ pub fn execute(roots: &Roots, plan: &Plan, remove: &dyn Fn(&Item) -> bool, go_on
     o
 }
 
-/// Size of a folder (files only, links not followed; 0 if missing).
+/// Size of a folder (files only, links not followed; 0 if missing). On macOS one system call returns the sizes of a
+/// whole folder level at once ([`bulk_folder_bytes`]); counting 100 000 files this way takes a fraction of one
+/// `stat` per file, which a background thread would pay with its throttled disk access.
 pub fn folder_bytes(dir: &Path) -> u64 {
+    #[cfg(target_os = "macos")]
+    if let Some(total) = bulk_folder_bytes(dir) {
+        return total;
+    }
+    folder_bytes_by_stat(dir)
+}
+
+/// The portable way: one `stat` per file.
+fn folder_bytes_by_stat(dir: &Path) -> u64 {
     let mut total = 0;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -282,6 +294,83 @@ pub fn folder_bytes(dir: &Path) -> u64 {
         }
     }
     total
+}
+
+/// `getattrlistbulk`: name, object type and data length of many directory entries per call. `None` when the system
+/// refuses (file system without support): the caller then counts with `stat`.
+#[cfg(target_os = "macos")]
+fn bulk_folder_bytes(dir: &Path) -> Option<u64> {
+    use std::ffi::{CStr, CString};
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    use std::ptr::read_unaligned;
+    const VREG: u32 = 1;
+    const VDIR: u32 = 2;
+    let mut total = 0u64;
+    let mut stack = vec![dir.to_path_buf()];
+    let mut buf = vec![0u8; 128 * 1024];
+    let mut first = true;
+    while let Some(d) = stack.pop() {
+        let Ok(c) = CString::new(d.as_os_str().as_bytes()) else { continue };
+        // SAFETY: plain system calls on a descriptor owned here; the buffer is larger than every size passed.
+        let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
+        if fd < 0 {
+            continue;
+        }
+        let mut al: libc::attrlist = unsafe { std::mem::zeroed() };
+        al.bitmapcount = libc::ATTR_BIT_MAP_COUNT as u16;
+        al.commonattr = libc::ATTR_CMN_RETURNED_ATTRS | libc::ATTR_CMN_NAME | libc::ATTR_CMN_OBJTYPE;
+        al.fileattr = libc::ATTR_FILE_DATALENGTH;
+        loop {
+            let n = unsafe { libc::getattrlistbulk(fd, &mut al as *mut libc::attrlist as *mut libc::c_void, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0) };
+            if n < 0 {
+                if first {
+                    unsafe { libc::close(fd) };
+                    return None;
+                }
+                break;
+            }
+            if n == 0 {
+                break;
+            }
+            first = false;
+            let mut off = 0usize;
+            for _ in 0..n {
+                // SAFETY: the kernel filled `buf` with `n` packed records, each starting with its own length; the
+                // fields are read unaligned in the documented order (returned set, name, object type, data length).
+                unsafe {
+                    let base = buf.as_ptr().add(off);
+                    let len = read_unaligned(base as *const u32) as usize;
+                    if len < 24 || off + len > buf.len() {
+                        break;
+                    }
+                    let mut p = base.add(4);
+                    let returned: libc::attribute_set_t = read_unaligned(p as *const libc::attribute_set_t);
+                    p = p.add(std::mem::size_of::<libc::attribute_set_t>());
+                    let mut name: Option<&CStr> = None;
+                    if returned.commonattr & libc::ATTR_CMN_NAME != 0 {
+                        let rel = read_unaligned(p as *const i32) as isize;
+                        name = CStr::from_ptr(p.offset(rel) as *const libc::c_char).into();
+                        p = p.add(std::mem::size_of::<libc::attrreference_t>());
+                    }
+                    let mut kind = 0u32;
+                    if returned.commonattr & libc::ATTR_CMN_OBJTYPE != 0 {
+                        kind = read_unaligned(p as *const u32);
+                        p = p.add(4);
+                    }
+                    if kind == VREG && returned.fileattr & libc::ATTR_FILE_DATALENGTH != 0 {
+                        total += read_unaligned(p as *const i64).max(0) as u64;
+                    } else if kind == VDIR {
+                        if let Some(n) = name {
+                            stack.push(d.join(std::ffi::OsString::from_vec(n.to_bytes().to_vec())));
+                        }
+                    }
+                    off += len;
+                }
+            }
+        }
+        unsafe { libc::close(fd) };
+    }
+    Some(total)
 }
 
 #[cfg(test)]
@@ -446,5 +535,40 @@ mod tests {
         assert_eq!((o.removed, o.stopped, last.get()), (2, true, 20));
         assert_eq!(folder_bytes(&root.join("cache")), 20);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn folder_bytes_matches_the_stat_count() {
+        let root = tmp("bytes");
+        for i in 0..300 {
+            file(&root.join(format!("a{}/b{}/f{i}.bin", i % 7, i % 3)), 10 + i, 1000);
+        }
+        file(&root.join("top.bin"), 5, 1000);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("top.bin"), root.join("link.bin")).unwrap();
+        assert_eq!(folder_bytes(&root), folder_bytes_by_stat(&root));
+        assert!(folder_bytes(&root) > 300 * 10);
+        assert_eq!(folder_bytes(&root.join("missing")), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Measurement (not run by default): `GRAINEO_FOLDER_BENCH=<folder> cargo test -p library folder_bytes_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn folder_bytes_bench() {
+        let Some(dir) = std::env::var_os("GRAINEO_FOLDER_BENCH") else { return };
+        let dir = PathBuf::from(dir);
+        std::thread::spawn(move || {
+            pools::platform::background_priority();
+            for _ in 0..2 {
+                let t = std::time::Instant::now();
+                let a = folder_bytes(&dir);
+                let fast = t.elapsed();
+                let t = std::time::Instant::now();
+                let b = folder_bytes_by_stat(&dir);
+                println!("folder_bytes {a} in {fast:?}; by stat {b} in {:?}", t.elapsed());
+                assert_eq!(a, b);
+            }
+        }).join().unwrap();
     }
 }

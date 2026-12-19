@@ -313,6 +313,23 @@ pub(crate) fn blur(src: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32> {
     a
 }
 
+/// Share of the largest channel below which a luminance counts as small for the colour (saturated red, blue).
+pub(crate) const LUMA_PEAK_FLOOR: f32 = 0.6;
+
+/// Factor that carries a change of the luminance `l` → `t` to the colours of a pixel whose largest channel is `peak`
+/// (same scale as `l`). The colours are scaled by `t / l`, which keeps their ratio. In a saturated colour `l` is a
+/// small part of the largest channel (red: a fifth), so the noise of the weak channels, which dominate `l`, became a
+/// several times larger change of the strong one (dark and coloured speckles in red and blue areas). Below
+/// [`LUMA_PEAK_FLOOR`] of the peak the change is therefore taken relative to that floor: the strong channel never moves
+/// by more than 1 / 0.6 of the luminance change, as for a neutral. At or above the floor (greys, skin, pastels) this
+/// is exactly `t / l` as before. The GPU kernels `ch_luma_apply_*` do the same.
+pub(crate) fn luma_gain(l: f32, t: f32, peak: f32) -> f32 {
+    let floor = LUMA_PEAK_FLOOR * peak;
+    let t = t.max(0.0);
+    let f = if l >= floor { t / l } else { 1.0 + (t - l) / floor };
+    f.clamp(0.0, 4.0)
+}
+
 /// Clarity (large radius, midtones) and sharpening (small radius, edge mask) on the
 /// luminance; colour stays, only the brightness per pixel is scaled.
 fn local_contrast(img: &mut Rgb16, clarity: f32, s: &Settings, geo: Geo) {
@@ -357,7 +374,8 @@ fn local_contrast(img: &mut Rgb16, clarity: f32, s: &Settings, geo: Geo) {
         if l <= 1e-5 {
             return;
         }
-        let f = (t.max(0.0) / l).clamp(0.0, 4.0);
+        let peak = p[0].max(p[1]).max(p[2]) as f32 / 65535.0;
+        let f = luma_gain(l, t, peak);
         for v in p.iter_mut() {
             *v = (*v as f32 * f).clamp(0.0, 65535.0) as u16;
         }

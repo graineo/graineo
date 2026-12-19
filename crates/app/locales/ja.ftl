@@ -162,6 +162,8 @@ menu-proof-prophoto = ProPhoto
 menu-proof-toggle = ソフト校正のオン/オフ
 menu-gamut-warning = 色域外警告
 menu-navigator = 拡大時にナビゲーターを表示
+menu-jump-bar = ジャンプバー
+menu-group-heads = グループ見出し
 menu-auto-advance = フラグ設定後に次へ移動
 
 menu-reset-tool-layout = 配置をリセット

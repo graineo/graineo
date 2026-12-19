@@ -139,17 +139,27 @@ pub fn contains(path: &Path, inputs: &[Input], options: Options) -> bool {
 /// Drop the plans of the model file `path` (a tool was switched off; the next call reads the file again).
 pub fn release(path: &Path) {
     lock().entries.retain(|e| e.key.path != path);
+    #[cfg(feature = "onnx")]
+    crate::depth_gpu::release(path);
 }
 
 /// Memory pressure of the system: at "critical" every plan leaves, otherwise those unused for 30 s. Returns the
 /// estimated bytes given back.
 pub fn relieve(critical: bool) -> u64 {
-    drop_where(|e, now| critical || now.duration_since(e.used) >= PRESSURE_IDLE)
+    #[cfg(feature = "onnx")]
+    let card = crate::depth_gpu::relieve(critical);
+    #[cfg(not(feature = "onnx"))]
+    let card = 0;
+    card + drop_where(|e, now| critical || now.duration_since(e.used) >= PRESSURE_IDLE)
 }
 
 /// Drop the plans unused for [`IDLE`]; cheap, meant to be called now and then. Returns the estimated bytes given back.
 pub fn trim_idle() -> u64 {
-    drop_where(|e, now| now.duration_since(e.used) >= IDLE)
+    #[cfg(feature = "onnx")]
+    let card = crate::depth_gpu::trim_idle();
+    #[cfg(not(feature = "onnx"))]
+    let card = 0;
+    card + drop_where(|e, now| now.duration_since(e.used) >= IDLE)
 }
 
 fn drop_where(f: impl Fn(&Entry<Model>, Instant) -> bool) -> u64 {

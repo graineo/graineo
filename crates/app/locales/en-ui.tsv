@@ -270,7 +270,6 @@ Quelle	Source
 Belichtung (log, 0 = Mittelgrau) → Dichte	Exposure (log, 0 = middle gray) → density
 Balken: wie viel vom Foto bei dieser Belichtung auf den Film fällt	Bars: how much of the photo falls on the film at this exposure
 Wellenlänge (nm) → relative Empfindlichkeit (log)	Wavelength (nm) → relative sensitivity (log)
-Nachbelichten −{a} EV	Burn −{a} EV
 Abwedeln / Nachbelichten	Dodge / Burn
 Verlauf	Gradient
 NEUE MASKE	NEW MASK
@@ -359,10 +358,10 @@ Zuerst Vorgabe oder Pipette wählen, dann hier nach Geschmack nachstellen. Die H
 Vorher	Before
 Hilft, wenn Neutrales nach der Temperatur noch grünlich oder rosa wirkt – etwa unter Laub oder bei Leuchtstofflicht.	Helps when neutral tones still look greenish or pink after setting the temperature – for example under foliage or fluorescent light.
 + trennt Hell und Dunkel stärker, Tiefen und Lichter laufen früher zu; − wirkt flacher und offener. Der Kontrastzuschlag des Farbmodus (z. B. Vivid) kommt hinzu.	+ separates lights and darks more, shadows and highlights block up sooner; − looks flatter and more open. The color mode’s contrast boost (e.g. Vivid) is added on top.
-Verschiebt das obere Ende der Tonkurve der Kamera.	Shifts the upper end of the camera’s tone curve.
-− dunkelt helle Bereiche ab und gibt Himmel und Wolken mehr Zeichnung, + hellt sie auf. Die Tiefen bleiben weitgehend unberührt.	− darkens bright areas and brings out more detail in skies and clouds, + brightens them. Shadows stay largely unaffected.
-Hebt oder senkt den Fuß der Tonkurve der Kamera.	Raises or lowers the foot of the camera’s tone curve.
-+ öffnet dunkle Bildteile maßvoll im ganzen Bild, − macht sie satter. Dunkle Bereiche neben hellen (Gegenlicht, Innenraum mit Fenster) hebt Fill Light kräftiger an; Feinarbeit je Helligkeitszone macht der Tonwert-Equalizer.	+ opens up dark areas moderately across the whole picture, − makes them deeper. Fill Light lifts dark areas next to bright ones (backlight, a room with a window) more strongly; the tone equalizer does fine work per brightness zone.
+Wirkt örtlich auf die hellen Bildbereiche.	Acts locally on the bright image areas.
+− dunkelt helle Bereiche ab und gibt Himmel und Wolken mehr Zeichnung, + hellt sie auf. Mitten und Tiefen bleiben weitgehend unberührt.	− darkens bright areas and brings out more detail in skies and clouds, + brightens them. Midtones and shadows stay largely unaffected.
+Wirkt örtlich auf die dunklen Bildbereiche.	Acts locally on the dark image areas.
++ öffnet dunkle Bildteile, − macht sie satter; Mitten und Lichter bleiben weitgehend unberührt. Dunkle Bereiche neben hellen (Gegenlicht, Innenraum mit Fenster) hebt Fill Light kräftiger an; Feinarbeit je Helligkeitszone macht der Tonwert-Equalizer.	+ opens up dark areas, − makes them deeper; midtones and highlights stay largely unaffected. Fill Light lifts dark areas next to bright ones (backlight, a room with a window) more strongly; the tone equalizer does fine work per brightness zone.
 Kamera oder Film.	Camera or film.
 Welcher Film belichtet wird.	The film being exposed.
 Worauf das Negativ kopiert wird.	What the negative is printed onto.
@@ -1004,6 +1003,7 @@ Farbe ↔ Schwarzweiß	Color ↔ Black & white
 Clipping anzeigen (Sensor-Ansicht: RAW-Clipping)	Show clipping (sensor view: RAW clipping)
 Weißabgleich-Pipette	White balance eyedropper
 Lupe am Mauszeiger (Scrollen: 100/200/400 %)	Loupe at the pointer (scroll: 100/200/400 %)
+Navigator beim Zoomen ein/aus	Navigator on zoom on/off
 Messfeld (Foveon: Rauschen/SNR je Schicht)	Measurement area (Foveon: noise/SNR per layer)
 Licht aus: gedimmt → aus → normal	Lights out: dimmed → off → normal
 Vollbild-Vorschau	Full-screen preview
@@ -1667,7 +1667,6 @@ Prozess {a}	Process {a}
     Quelle: {a}	    Source: {a}
 Spektrale Empfindlichkeit: {a}	Spectral sensitivity: {a}
 {a} (Herstellerdatenblatt)	{a} (manufacturer datasheet)
-Abwedeln +{a} EV	Dodge +{a} EV
 Pinsel	Brush
 RECHNET {done}/{total}	CALCULATING {done}/{total}
 Ausschnitt {mm} mm{suffix}	Crop {mm} mm{suffix}
@@ -3248,7 +3247,6 @@ Fill Light hebt dunkle Bildteile samt Rauschen an.\n• **Aus** – Rauschen wä
 Belichtung, Tiefen und Weiß heben dunkle Bildteile samt Rauschen an.\n• **Aus** – Rauschen wächst mit\n• **Farbe** – Farbrauschen wächst nicht mit; Schärfe und Korn bleiben\n• **Farbe + Korn** – dämpft zusätzlich das Helligkeitskorn; dort etwas weicher\n\n### Tipp\nDer Export dauert damit etwa doppelt so lange; die Vorschau bleibt schnell.	Exposure, shadows and whites lift dark parts of the image – noise included.\n• **Off** – noise increases with it\n• **Color** – color noise doesn’t increase; sharpness and grain are kept\n• **Color + grain** – also dampens luminance grain; slightly softer there\n\n### Tip\nExport takes about twice as long; the preview stays fast.
 Schätzt eine Dunstfarbe für das ganze Bild und nimmt sie dort heraus, wo das Bild unbunt oder dunstfarbig ist. Kräftige Farben, Weiß und tiefe Schatten bleiben, es entsteht kein Farbstich.\n• **+** – entfernt Dunst\n• **−** – legt einen Schleier in der Dunstfarbe darüber\n\n### Himmel schützen\nSchont die dichtesten Dunstbereiche (Himmel, Ferne): 0 = keine Schonung, 1 = starke.	Estimates one haze colour for the whole image and removes it where the image is neutral or haze-coloured. Vivid colours, white and deep shadows stay; no colour cast appears.\n• **+** – removes haze\n• **−** – lays a veil in the haze colour over the image\n\n### Protect sky\nSpares the densest haze (sky, distance): 0 = no protection, 1 = strong.
 • **Lichter neutral** (nur Foveon) – nur in fast gesättigten hellen Stellen\n• **Lichter-Farbe** und **Lichter-Detail** (Merrill, Quattro) – Farbe und Zeichnung in rekonstruierten Lichtern\n• **Rekonstruktion** (RAW) – Standard ergänzt aus den Nachbarfarben, Große Flächen für Himmel, Sonne und Lampen\n\nHelligkeit und kräftige Farben bleiben. Der Schalter im Kopf schaltet den Abschnitt vorübergehend ab.	• **Neutral highlights** (Foveon only) – only in nearly saturated bright spots\n• **Highlight color** and **Highlight detail** (Merrill, Quattro) – color and detail in reconstructed highlights\n• **Reconstruction** (RAW) – Standard fills in from the neighboring colors, Large areas for sky, sun and lamps\n\nBrightness and strong colors are preserved. The switch in the header temporarily turns the section off.
-Brightness and strong colors stay. The switch in the header turns the slider off temporarily.
 Eine sanfte S-Kurve gibt den Mitteltönen Kontrast; mit den Kanälen Rot, Grün und Blau lassen sich Farbstiche formen.\n\n### Tasten\nKlicken setzt einen Punkt · Ziehen verschiebt · Doppelklick entfernt	A gentle S-curve adds midtone contrast; use the red, green and blue channels to shape color casts.\n\n### Keys\nClick adds a point · drag moves it · double-click removes it
 Der Foveon misst an jedem Pixel drei Schichten: oben vor allem Blau, Mitte Grün, unten Rot. Für Schwarzweiß werden sie direkt gewichtet addiert – in voller Auflösung, zusammen immer 100 %.\n• **Viel „Unten“** – wie ein Rotfilter: blauer Himmel wird dunkel\n• **Dreieck** – Ecke = nur diese Schicht, Seitenmitte = zwei je zur Hälfte, Mitte = alle gleich\n\n### Tasten\n⌥ beim Ziehen: ohne Einrasten · Doppelklick: Mitte	The Foveon measures three layers at each pixel: mostly blue on top, green in the middle, red at the bottom. For black & white they are mixed directly by weight – at full resolution, always adding up to 100 %.\n• **More “Bottom”** – like a red filter: blue skies turn dark\n• **Triangle** – corner = that layer only, middle of an edge = half each of two layers, center = all equal\n\n### Keys\n⌥ while dragging: no snapping · double-click: center
 Wie ein Kanalmixer, aber mit den Sensorschichten: Ausgabe Rot, Grün oder Blau wählen und festlegen, wie viel Prozent aus der unteren (≈ Rot/IR), mittleren (≈ Grün) und oberen Schicht (≈ Blau) kommen.\n• **Summe 100 %** – Grau bleibt neutral; mehr macht den Kanal heller\n• **Negative Anteile** – entmischen die überlappenden Schichten\n• **IR NRG** – Falschfarben-Infrarot (Vegetation rot)\n• **R↔B** – klassischer IR-Kanaltausch für blauen Himmel\n\n### Tipp\nFür Infrarot- und Vollspektrum-Umbauten; bei normalen Fotos auf „Sigma“ lassen.	Like a channel mixer, but with the sensor layers: choose the red, green or blue output and set what percentage comes from the bottom (≈ red/IR), middle (≈ green) and top layer (≈ blue).\n• **Sum 100 %** – gray stays neutral; more makes the channel brighter\n• **Negative shares** – unmix the overlapping layers\n• **IR NRG** – false-color infrared (vegetation red)\n• **R↔B** – classic IR channel swap for blue sky\n\n### Tip\nFor infrared and full-spectrum conversions; leave it on “Sigma” for normal photos.
@@ -3606,7 +3604,7 @@ geändert	changed
 MEHR	MORE
 Kein Film gewählt.	No film selected.
 Die Negativansicht zeigt den Film ohne Papier.	The negative view shows the film without paper.
-{film} ist ein Umkehrfilm: kein Papier nötig. Für Papierwahl einen Negativfilm wählen.	{film} is a reversal film: no paper needed. Choose a negative film to pick a paper.
+Umkehrfilm: kein Papier.	Reversal film: no paper.
 Für diesen Film gibt es keine Papierwahl.	No paper choice for this film.
 REGLER	SLIDERS
 FILM	FILM
@@ -7724,7 +7722,7 @@ Luminanz Lichter	Highlights luminance
 Luminanz Global	Global luminance
 Wie weit das Leuchten reicht; ⌥ beim Ziehen zeigt die Ausbreitung und verstellt fein	How far the glow reaches; ⌥ while dragging shows the spread and adjusts finely
 Nur was heller ist, leuchtet; ⌥ beim Ziehen zeigt die betroffenen Bereiche und verstellt fein	Only what is brighter glows; ⌥ while dragging shows the affected areas and adjusts finely
-Tiefenbereich: Mitte ziehen verschiebt ihn, die Griffe ändern Kern und weichen Übergang (⌥ fein) · Doppelklick: Standard · ein Klick ins Foto nimmt die Tiefe dort	Depth range: drag the middle to move it, the handles change core and soft transition (⌥ fine) · double-click: default · a click into the photo takes the depth there
+Tiefenbereich: Mitte ziehen verschiebt ihn, die Griffe ändern Kern und weichen Übergang (⌥ fein) · Doppelklick: Standard	Depth range: drag the middle to move it, the handles change core and soft transition (⌥ fine) · double-click: default
 Nah	Near
 Fern	Far
 {a} – {b} %	{a} – {b} %
@@ -7732,9 +7730,7 @@ Segmente	Segments
 Bereich	Range
 Umkehren	Invert
 Tiefenkarte wird berechnet …	Computing depth map…
-Tiefenkarte zeigen	Show depth map
 Tiefe im Foto als Graustufen (hell = nah), der gewählte Bereich farbig	Depth in the photo as greys (light = near), the chosen range in colour
-Tiefe: Klick wählt die Tiefe dort · Esc beendet	Depth: a click picks the depth there · Esc ends
 Zu Favoriten	Add to favorites
 Aus Favoriten entfernen	Remove from favorites
 Alle Favoriten entfernen	Remove all favorites
@@ -8483,6 +8479,7 @@ Hersteller	Maker
 Kamera (aus der Datei)	Camera (from the file)
 Ordnername {Camera}	Folder name {Camera}
 Gruppe {Sensor}	Group {Sensor}
+Gruppenüberschriften	Group headings
 Ordnername	Folder name
 Bayer	Bayer
 X-Trans	X-Trans
@@ -9006,8 +9003,14 @@ Der Film dieses Rezepts ist hier nicht vorhanden.	The film of this recipe isn’
 Rezept löschen?	Delete recipe?
 „{name}“ wird aus den Rezepten gelöscht. Das lässt sich nicht rückgängig machen.	“{name}” will be deleted from the recipes. This can’t be undone.
 Rezept importieren …	Import recipe …
+Rezept aktualisieren?	Update recipe?
+„{name}“ erhält die Filmwerte dieses Fotos. Andere Fotos behalten ihre Werte.	“{name}” takes the film values of this photo. Other photos keep theirs.
+Aktualisieren …	Update …
+Aktualisiert: {name}	Updated: {name}
+Rückgängig: Rezept „{a}“ aktualisiert	Undone: recipe “{a}” updated
 Rezepte verwalten …	Manage recipes …
 Als Rezept sichern …	Save as recipe …
+Als Rezept sichern	Save as recipe
 Rezepte	Recipes
 Histogramm ausblenden	Hide histogram
 Histogramm zeigen	Show histogram
@@ -9138,7 +9141,86 @@ Zurück zum Ordner	Back to folder
 Ordner öffnen	Open folder
 Beim Öffnen eines Ordners	When opening a folder
 Fragen	Ask
-Die Fotos bleiben an ihrem Ort und werden nicht verändert.	The photos stay where they are and are not changed.
-Du kannst den Ordner jederzeit entfernen; die Fotos werden dabei nie gelöscht.	You can remove the folder at any time; the photos are never deleted.
+Die Fotos bleiben an ihrem Ort, nichts wird verändert oder gelöscht.	The photos stay where they are; nothing is changed or deleted.
 Nicht mehr fragen	Do not ask again
 Wie Aufnahme ({r})	As shot ({r})
+Die letzten Ansichten entstehen beim Öffnen neu; Rastervorschauen bleiben.	The last views are recreated when opened; grid previews stay.
+Gibt {a} frei. Die letzten Ansichten entstehen beim Öffnen neu; Rastervorschauen, Originale und Bearbeitungen bleiben.	Frees {a}. Last views are recreated when opened; grid previews, originals, and edits stay.
+Letzte Ansichten löschen	Delete last views
+Obergrenze Offline-Kopien	Offline copies limit
+Keine Grenze	No limit
+Bei voller Grenze weichen zuerst die am längsten nicht angesehenen Kopien erreichbarer Fotos. Nicht erreichbare Fotos bleiben geschützt. Neue Kopien pausieren bei der Grenze.	When full, the least recently viewed copies of reachable photos are removed first. Copies of unavailable photos stay protected. New copies pause at the limit.
+Grenze überschritten · {a} auf nicht erreichbaren Laufwerken	Limit exceeded · {a} on unavailable drives
+Überschritten, Laufwerk fehlt	Over limit, drive missing
+Zeitstrahl	Timeline
+Nur bei Sortierung nach Aufnahme	Only when sorted by capture time
+Tri-X 400 · Reportage hart	Tri-X 400 · hard reportage
+Push auf EI 800, harter Abzug, grobes Korn, Lichter nachbelichtet	Pushed to EI 800, hard print, coarse grain, highlights burned in
+Tri-X 400 · Lange Skala	Tri-X 400 · long scale
+Kurze Entwicklung, Papier Grad 2: Zeichnung von den Tiefen bis in die Lichter	Short development, paper grade 2: detail from the shadows to the highlights
+Monatstrenner	Month dividers
+Kurze Entwicklung, Papier Grad 1: Zeichnung von den Tiefen bis in die Lichter	Short development, paper grade 1: detail from the shadows to the highlights
+Zuletzt geprüft {b}	Last checked {b}
+Positiv: Abwedeln (heller), negativ: Nachbelichten (dunkler)	Positive: dodge (lighter), negative: burn (darker)
+Atmosphäre	Atmosphere
+Menge	Amount
+Dichte	Density
+Kühl	Cool
+Rauch	Smoke
+Dunkel	Dark
+Modul laden	Load module
+Tiefe wird berechnet …	Computing depth …
+keine Tiefe gefunden	No depth found
+Anteil des Nebels in der größten Ferne	Share of fog at the greatest distance
+Wie schnell der Nebel mit der Entfernung dichter wird	How fast the fog thickens with distance
+Ab welcher Entfernung der Nebel beginnt	Distance from which the fog begins
+Wirkt bei Sigma Classic nicht	Has no effect on Sigma Classic
+Wie dicht der Nebel ist	How dense the fog is
+Einsetzen	Onset
+Wie weich der Nebel beginnt	How softly the fog begins
+Variation	Variation
+Wie stark die Dichte der Nebelbänke schwankt	How strongly the density of the fog banks varies
+Bankgröße	Bank size
+Größe der Nebelbänke	Size of the fog banks
+Bodennebel	Ground fog
+Dichter weit unten im Bild und in der Ferne	Denser low in the picture and far away
+Lampen leuchten	Lamps glow
+Lampen des Fotos leuchten im Nebel	The lamps of the photo glow in the fog
+Konzentration des Nebels	Concentration of the fog
+Scheibe	Slice
+Karte	Map
+Ohne Anzeige im Foto	No display on the photo
+Das Foto außerhalb des Bereichs abgedunkelt	The photo darkened outside the range
+Nah und Fern im Foto wählen	Pick near and far on the photo
+Pipette: erst Nah, dann Fern anklicken · Esc beendet	Pipette: click near first, then far · Esc ends
+Nebel mit Tiefe: Menge, Dichte, Start, Farbe	Fog with depth: amount, density, start, colour
+Nebel als Luft in der Szene: Er liegt vor allen Tonreglern (Tiefen, Lichter, Tonwert-Equalizer und Belichtung wirken auch auf ihn) und färbt dunkle Fotos dunkel, nicht milchig. Die Entfernung kommt aus dem Modul „Tiefe“.\n\n• **Menge** – Konzentration des Nebels\n• **Start** – Ab welcher Entfernung er beginnt\n• **Lichter glühen** – Lampen im Foto leuchten im Nebel\n• **Tiefe** aus – ein gleichmäßiger Schleier\n\nWirkt nicht bei Sigma Classic.	Fog as air in the scene: it sits before all tone regulators (shadows, highlights, tone equalizer and exposure act on it too) and makes dark photos dark rather than milky. The distance comes from the module “Depth”.\n\n• **Amount** – concentration of the fog\n• **Start** – the distance from which it begins\n• **Light glow** – lamps in the photo glow in the fog\n• **Depth** off – an even veil\n\nHas no effect on Sigma Classic.
+Sprungleiste	Jump bar
+ohne Sterne	no stars
+ohne Wert	no value
+Nicht bei dieser Reihenfolge	Not with this order
+Nebel als Luft in der Szene: Er liegt vor allen Tonreglern (Tiefen, Lichter, Tonwert-Equalizer und Belichtung wirken auch auf ihn) und färbt dunkle Fotos dunkel, nicht milchig. Die Entfernung kommt aus dem Modul „Tiefe“.\n\n• **Menge** – Konzentration des Nebels\n• **Start** – Ab welcher Entfernung er beginnt\n• **Lampen leuchten** – Lampen im Foto leuchten im Nebel\n• **Tiefe** aus – ein gleichmäßiger Schleier\n\nWirkt nicht bei Sigma Classic.	Fog as air in the scene: it sits before all tone regulators (shadows, highlights, tone equalizer and exposure act on it too) and makes dark photos dark rather than milky. The distance comes from the module “Depth”.\n\n• **Amount** – concentration of the fog\n• **Start** – the distance from which it begins\n• **Lamps glow** – lamps in the photo glow in the fog\n• **Depth** off – an even veil\n\nHas no effect on Sigma Classic.
+Rahmen auf ein anderes Foto bewegen	move the frame to another photo
+Bereich erweitern / verkleinern	extend / shrink the range
+Haken des gerahmten Fotos umschalten	toggle the check of the framed photo
+Klick / ⇧-Klick / ⌘-Klick auf ein Foto	Click / ⇧-click / ⌘-click on a photo
+Haken umschalten / Bereich wie das erste Foto / einzeln umschalten	toggle the check / range like the first photo / toggle a single photo
+Aufziehen	Drag a rectangle
+Fotos im Rechteck wählen (⇧ dazu, ⌘ umschalten)	select the photos in the rectangle (⇧ adds, ⌘ toggles)
+gibt Fotos nicht frei – an der Kamera entsperren	won’t release photos – unlock it on the camera
+Die Kamera gibt ihre Fotos nicht frei (gesperrt). An der Kamera entsperren und Datenübertragung oder Wiedergabe wählen, dann „Neu einlesen“. Steht die USB-Verbindung auf Laden, auf Datenübertragung (MTP) oder Massenspeicher stellen; mit Massenspeicher erscheint die Karte als Laufwerk.	The camera doesn’t release its photos (locked). Unlock it on the camera and choose data transfer or playback, then “Rescan”. If the USB connection is set to charging, switch it to data transfer (MTP) or mass storage; with mass storage the card appears as a drive.
+{n} Dateien gelesen	{n} files read
+{a} von {b} gelesen	{a} of {b} read
+Alle zum Import markieren	Check all for import
+Auswahl auf ein anderes Foto bewegen	move the selection to another photo
+Import-Haken der ausgewählten Fotos umschalten	toggle the import check of the selected photos
+Im Hintergrund	In background
+Fertig · {a}	Done · {a}
+Zum Monat springen	Jump to the month
+Zum Anfangsbuchstaben springen	Jump to the first letter
+Zur Sternezahl springen	Jump to the star rating
+Zum Wertebereich springen	Jump to the value range
+Zum Wert springen	Jump to the value
+Monat, Buchstabe, Sterne … zwischen den Fotos	Month, letter, stars … between the photos
+Sprungleiste ein/aus	Jump bar on/off
+Gruppenüberschriften ein/aus	Group headings on/off

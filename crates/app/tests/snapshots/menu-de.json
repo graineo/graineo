@@ -570,7 +570,21 @@
     "action": "Navigator",
     "text_id": "menu-navigator",
     "de": "Navigator beim Zoomen",
-    "shortcut": null,
+    "shortcut": "navigator",
+    "symbol": null
+  },
+  {
+    "action": "JumpBar",
+    "text_id": "menu-jump-bar",
+    "de": "Sprungleiste",
+    "shortcut": "grid_jump_bar",
+    "symbol": null
+  },
+  {
+    "action": "GroupHeads",
+    "text_id": "menu-group-heads",
+    "de": "Gruppenüberschriften",
+    "shortcut": "grid_group_heads",
     "symbol": null
   },
   {

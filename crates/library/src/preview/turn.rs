@@ -112,6 +112,12 @@ pub fn turn_photo(cache: &Cache, key: u64, file: i64, quarters: u8) -> usize {
     cache.turn(key, quarters, false) + turn_developed(file, quarters)
 }
 
+/// Image IDs of a file (the original and its virtual copies).
+pub fn images_of_file(db: &crate::db::Db, file: i64) -> Vec<i64> {
+    let Ok(mut st) = db.conn.prepare_cached("SELECT id FROM image WHERE file = ?1") else { return Vec::new() };
+    st.query_map([file], |r| r.get(0)).map(|rows| rows.flatten().collect()).unwrap_or_default()
+}
+
 /// Quarter turns (clockwise) the previews of a photo need when its library orientation changes from `old` to `new`:
 /// the change of [`extra_rotation`]. `None`: not knowable here (the file's own orientation would be needed and the
 /// file is not reachable).
@@ -140,7 +146,13 @@ pub fn follow_orientation(db: &crate::db::Db, cache: &Cache, changed: &[(i64, Op
     for &(file, before) in changed {
         let Ok((path, format, size, mtime, now)) = st.query_row([file], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, Option<i64>>(4)?))) else { continue };
         match orientation_turn(Path::new(&path), &format, before, now) {
-            Some(q) => n += turn_photo(cache, super::cache_key(&path, size, mtime), file, q),
+            Some(q) => {
+                n += turn_photo(cache, super::cache_key(&path, size, mtime), file, q);
+                // the store by image ID: the original and every virtual copy of the file
+                for image in images_of_file(db, file) {
+                    n += cache.store().turn(image, q, false);
+                }
+            }
             None => eprintln!("previews: orientation of {path} changed ({before:?} → {now:?}), turn not knowable while the file is not reachable"),
         }
     }

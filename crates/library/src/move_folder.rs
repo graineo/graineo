@@ -50,6 +50,8 @@ pub struct Photo {
     pub size: i64,
     pub mtime: i64,
     pub orientation: Option<i64>,
+    /// image ID of the original (0: none)
+    pub image: i64,
 }
 
 impl Photo {
@@ -63,7 +65,7 @@ impl Photo {
     }
 
     pub fn job(&self, level: u32) -> Job {
-        Job { file: self.file, path: self.path.clone(), format: self.format.clone(), key: self.key(), level, orientation: self.orientation }
+        Job { file: self.file, path: self.path.clone(), format: self.format.clone(), key: self.key(), level, orientation: self.orientation, image: self.image, copy: false }
     }
 }
 
@@ -179,19 +181,19 @@ fn walk(dir: &Path, skip: Option<&Path>) -> Result<Vec<(PathBuf, u64)>, String> 
 }
 
 /// Photos of a folder with its subfolders: (file, format, path, size, mtime, orientation).
-type Row = (i64, String, String, Option<i64>, Option<i64>, Option<i64>);
+type Row = (i64, String, String, Option<i64>, Option<i64>, Option<i64>, i64);
 
 fn rows(db: &Db, root: i64, rel: &str) -> Result<Vec<Row>, String> {
     let mut st = db
         .conn
         .prepare(
-            "SELECT d.id, d.format, s.path || o.path || d.name, d.size, d.mtime, d.orientation
+            "SELECT d.id, d.format, s.path || o.path || d.name, d.size, d.mtime, d.orientation, coalesce((SELECT min(i.id) FROM image i WHERE i.file = d.id AND i.copy IS NULL), 0)
              FROM file d JOIN folder o ON o.id = d.folder JOIN root_folder s ON s.id = o.root
              WHERE o.root = ?1 AND substr(o.path, 1, length(?2)) = ?2 ORDER BY d.id",
         )
         .map_err(f)?;
     let r = st
-        .query_map(params![root, rel], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+        .query_map(params![root, rel], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))
         .map_err(f)?
         .collect::<rusqlite::Result<Vec<Row>>>()
         .map_err(f);
@@ -253,7 +255,7 @@ pub fn plan(db: &Db, folder: i64, dest: &Path) -> Result<Plan, String> {
     write_test(dest)?;
     let photos = list
         .into_iter()
-        .map(|r| Photo { file: r.0, format: r.1, path: PathBuf::from(r.2), size: r.3.unwrap_or(0), mtime: r.4.unwrap_or(0), orientation: r.5 })
+        .map(|r| Photo { file: r.0, format: r.1, path: PathBuf::from(r.2), size: r.3.unwrap_or(0), mtime: r.4.unwrap_or(0), orientation: r.5, image: r.6 })
         .collect();
     Ok(Plan { folder, name, source, source_root: PathBuf::from(root_path.trim_end_matches('/')), dest: dest.to_path_buf(), target, same_volume, photos, files, bytes, free, changes })
 }

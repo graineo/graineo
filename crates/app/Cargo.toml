@@ -65,6 +65,8 @@ unic-langid = "0.9"
 muda = "0.17"
 raw-window-handle = "0.6"
 objc2 = "0.6"
+# activation policy of the test hook GRAINEO_BACKGROUND_WINDOW (background_window.rs); same winit as eframe's
+winit = { version = "0.30", default-features = false }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSArray", "NSString", "NSError", "NSURL", "NSData", "NSDate", "NSDictionary", "NSProgress", "NSValue"] }
 # Apple Photos (PhotoKit): completion blocks
 block2 = "0.6"

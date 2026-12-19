@@ -568,6 +568,13 @@ pub fn cached_preview(file: i64, key: u64) -> Option<image::RgbImage> {
         let bytes = std::fs::read(p).ok()?;
         image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok().map(|i| i.to_rgb8())
     };
+    // the store by image ID first (the small preview of the original; read-only, no use is recorded)
+    let store = crate::preview::standard_store();
+    if let Some(image) = store.original_of(file) {
+        if let Some(img) = decode(store.path(image, crate::preview::store::Kind::Small)) {
+            return Some(img);
+        }
+    }
     let cache = crate::cache_folder();
     let developed = crate::preview::developed_folder();
     crate::preview::SMALL_CHOICES

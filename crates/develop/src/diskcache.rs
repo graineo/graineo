@@ -144,6 +144,11 @@ fn key_text_for(path: &Path, key: &SppKey, version: u32) -> Option<String> {
     } else {
         ca
     };
+    // Merrill files whose RAW header carries the older generation's type (some SD1 Merrill files): until this
+    // check they counted as older generation, and a base stored then is wrong for them. Only these files get the
+    // line, so the keys of all others stay as they were; COMPUTE_PATH_VERSION stays, since counting it up would
+    // throw away every stored Foveon base for a handful of files.
+    let ca = if x3f::read_raw_header(&path).is_some_and(|h| h.is_merrill_with_classic_type()) { ca + "gen=merrill-type3\n" } else { ca };
     Some(format!(
         "path={}\nsize={}\nmtime={}\nmode={:?}\nnr={:?}\ngpu={}\n{}",
         path.display(),
@@ -621,7 +626,7 @@ fn parse(buf: &[u8], text: &str) -> Option<Linear> {
         return None;
     }
     let detail = parse_detail(buf.get(off..)?, width * height)?;
-    Some(Linear { mono: false, haze: None, toneq: None, width, height, data, detail })
+    Some(Linear { mono: false, haze: None, toneq: None, fog: None, width, height, data, detail })
 }
 
 /// Detail image section; outer `None` = damaged, inner = not present.
@@ -862,12 +867,50 @@ mod tests {
         let _ = sysdirs::vfs::remove_dir_all(&dir);
     }
 
+    /// Synthetic X3F with only a RAW image header (no PROP: the generation comes from the size).
+    fn header_only_x3f(image_type: u32, format: u32, columns: u32, rows: u32) -> Vec<u8> {
+        let mut d = b"FOVb".to_vec();
+        d.extend_from_slice(&0x0003_0000u32.to_le_bytes());
+        d.resize(64, 0);
+        for v in [u32::from_le_bytes(*b"SECi"), 0x0002_0000, image_type, format, columns, rows, 0] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        let at = d.len() as u32;
+        d.extend_from_slice(b"SECd");
+        for v in [0x0002_0000u32, 1, 64, 28, u32::from_le_bytes(*b"IMA2"), at] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        d
+    }
+
+    /// Only a Merrill file with the older generation's RAW type gets the extra key line; every other kind of file
+    /// keeps its key.
+    #[test]
+    fn only_merrill_files_with_type_3_change_the_key() {
+        let dir = sysdirs::temp_dir().join(format!("x3f-cache-gen-test-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
+        for (name, t, f, c, r, marked) in [
+            ("SD1_TYPE3.X3F", 3, 30, 4928, 3264, true),
+            ("MERRILL.X3F", 1, 30, 4928, 3264, false),
+            ("CLASSIC.X3F", 3, 30, 2688, 1792, false),
+            ("SD9.X3F", 3, 6, 2304, 1531, false),
+            ("QUATTRO.X3F", 1, 35, 5888, 3672, false),
+        ] {
+            let photo = dir.join(name);
+            sysdirs::vfs::write(&photo, header_only_x3f(t, f, c, r)).unwrap();
+            let key = key_text(&photo, &SppKey::default()).unwrap();
+            assert_eq!(key.contains("gen=merrill-type3\n"), marked, "{name}: {key}");
+            assert!(marked || !key.contains("gen="), "{name}: {key}");
+        }
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
+    }
+
     /// Small base with detail image for the cache tests.
     fn small_base() -> Linear {
         let (w, h) = (64usize, 8usize);
         let data: Vec<f32> = (0..w * h * 3).map(|i| (i % 977) as f32 * 0.5).collect();
         let detail = crate::sharpness::SharpDetail { l: (0..w * h).map(|i| (i % 300) as i16).collect(), base: 0.5, scale: 1.0 };
-        Linear { mono: false, haze: None, toneq: None, width: w, height: h, data, detail: Some(std::sync::Arc::new(detail)) }
+        Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: Some(std::sync::Arc::new(detail)) }
     }
 
     #[test]
@@ -993,7 +1036,7 @@ mod tests {
             .collect();
         let l: Vec<i16> = (0..n / 3).map(|i| (i as i16).wrapping_mul(7)).collect();
         let detail = crate::sharpness::SharpDetail { l, base: 0.8, scale: 1.0 };
-        let lin = Linear { mono: false, haze: None, toneq: None, width: n / 3, height: 1, data, detail: Some(std::sync::Arc::new(detail)) };
+        let lin = Linear { mono: false, haze: None, toneq: None, fog: None, width: n / 3, height: 1, data, detail: Some(std::sync::Arc::new(detail)) };
         let dir = sysdirs::temp_dir().join(format!("x3f-cache-test-{}", sysdirs::process::id()));
         sysdirs::vfs::create_dir_all(&dir).unwrap();
         let file = dir.join("a-b.sppc");
@@ -1021,7 +1064,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("x3f-cache-empty-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("e-f.sppc");
-        let empty = Linear { mono: false, haze: None, toneq: None, width: 0, height: 0, data: Vec::new(), detail: None };
+        let empty = Linear { mono: false, haze: None, toneq: None, fog: None, width: 0, height: 0, data: Vec::new(), detail: None };
         std::env::set_var("GRAINEO_CACHE_MIN_FREE_GB", "0");
         store(&file, "k", &empty).unwrap();
         assert!(load(&file, "k").is_none());
@@ -1043,7 +1086,7 @@ mod tests {
             .collect();
         let l: Vec<i16> = (0..w * h).map(|i| (i % 300) as i16).collect();
         let detail = crate::sharpness::SharpDetail { l, base: 0.5, scale: 1.0 };
-        let lin = Linear { mono: false, haze: None, toneq: None, width: w, height: h, data, detail: Some(std::sync::Arc::new(detail)) };
+        let lin = Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: Some(std::sync::Arc::new(detail)) };
         let dir = sysdirs::temp_dir().join(format!("x3f-cache-size-test-{}", sysdirs::process::id()));
         sysdirs::vfs::create_dir_all(&dir).unwrap();
         let file = dir.join("c-d.sppc");

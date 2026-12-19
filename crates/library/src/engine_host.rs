@@ -213,6 +213,15 @@ impl Host for LibraryHost {
         f.into_inner().map_err(|e| e.into_error())?.sync_all()
     }
     fn stored_preview(&self, key: u64) -> Option<(u32, u32, Vec<u8>)> {
+        use crate::preview::store::Kind;
+        // the store by image ID: the offline copy if there is one, else the small preview
+        let store = crate::preview::standard_store();
+        // (a photo of the library by its image ID; one outside it, a folder viewed without the library, by its stand-in)
+        for image in store.image_of_key(key).into_iter().chain([crate::preview::store::stand_in_id(key)]) {
+            if let Some((img, _)) = store.read(image, Kind::Offline).or_else(|| store.read(image, Kind::Small)) {
+                return Some((img.width(), img.height(), img.into_raw()));
+            }
+        }
         let cache = crate::preview::Cache::standard();
         let img = cache.read(key, cache.levels_of(key).into_iter().max()?)?;
         Some((img.width(), img.height(), img.into_raw()))

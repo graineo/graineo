@@ -4,7 +4,8 @@
 //!   2×2 with stride 2, fused bias and LeakyReLU/ReLU; BatchNorm folded into the weights, [`fold_batch_norm`]);
 //!   row-major matrix product with bias, activation (GELU, ReLU, LeakyReLU, sigmoid) or residual add; layer norm,
 //!   group norm, softmax, attention (windows, relative bias, region masks, heads of 16/32/64, any length), pooling,
-//!   bilinear resize and bilinear sampling at points, patch merging, im2col, gated pooling, elementwise steps.
+//!   bilinear resize and bilinear sampling at points, convolutions and resizing of pixel-major maps of any plane size
+//!   (heads of vision transformers), patch merging, im2col, gated pooling, elementwise steps.
 //!   f32 throughout (no f16: networks on linear light lose the shadows; not every card has it).
 //! - **Recording** ([`Graph`] → [`Model`]): weights uploaded once, every layer recorded as a pass, submissions cut
 //!   where the model says ([`Graph::submit`]), so the window gets the card between two of them; a run writes its
@@ -17,7 +18,8 @@
 //! - **Equality**: every kernel is tested against a processor reference (`tests/kernels.rs`); every model keeps its
 //!   own equality test against its processor engine (`scripts/gpu-equivalence.sh`, Metal and lavapipe).
 //!
-//! Users: the neural denoising (`rawdev::ai_denoise_gpu`), TOPIQ (`library::aesthetic::topiq_gpu`). How further
+//! Users: the neural denoising (`rawdev::ai_denoise_gpu`), TOPIQ (`library::aesthetic::topiq_gpu`), the scene classes
+//! (`library::oneformer_gpu`), the depth network (`segment::depth_gpu`). How further
 //! networks (OneFormer, LaMa, depth, the SAM encoder) and a translator from ONNX/tract plans fit on it:
 //! docs/konzept-nn-gpu-2026-12-12.md.
 
@@ -25,4 +27,4 @@ mod graph;
 pub mod kernels;
 pub mod plan;
 
-pub use graph::{book, conv_bytes, fold_batch_norm, Act, Attention, Conv, Graph, Model, Out, View};
+pub use graph::{book, conv_bytes, conv_map_bytes, conv_map_plane, fold_batch_norm, Act, Attention, Conv, ConvMap, Graph, Model, Out, View};

@@ -24,6 +24,7 @@
 //! | [`Stage::Aesthetic`] | card | `GRAINEO_AESTHETIC_GPU=0`/`1` |
 //! | [`Stage::AiDenoise`] | card | `GRAINEO_AI_DENOISE_GPU=0`/`1` |
 //! | [`Stage::SceneClasses`] | card | `GRAINEO_SCENE_CLASSES_GPU=0`/`1` |
+//! | [`Stage::Depth`] | card | `GRAINEO_DEPTH_GPU=0`/`1` |
 //!
 //! The Sigma base itself follows the mode through `develop::spp::preferred_engine` (`Reference` = the bit-exact way).
 //! Not part of this value: `GRAINEO_GPU=0` (no card at all), switches that only log or time, and switches that force
@@ -69,6 +70,8 @@ pub enum Stage {
     AiDenoise,
     /// the scene class network for masks (OneFormer, library::oneformer_gpu)
     SceneClasses,
+    /// the depth network (Depth Anything V2, segment::depth_gpu)
+    Depth,
 }
 
 /// The mode: `GRAINEO_EXEC=reference` (or `ref`) → [`Exec::Reference`], otherwise [`Exec::Fast`].
@@ -130,6 +133,7 @@ fn override_of(s: Stage) -> Option<bool> {
         Stage::Aesthetic => switch("GRAINEO_AESTHETIC_GPU"),
         Stage::AiDenoise => switch("GRAINEO_AI_DENOISE_GPU"),
         Stage::SceneClasses => switch("GRAINEO_SCENE_CLASSES_GPU"),
+        Stage::Depth => switch("GRAINEO_DEPTH_GPU"),
     }
 }
 

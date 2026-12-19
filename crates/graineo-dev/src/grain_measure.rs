@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! graineo-dev grain FILM [--ev <EV>] [--grain <x>] [--format <mm>] [--edge <px>] [--aperture <µm>] [--dev <min>]
-//!                        [--korn even|film]
+//!                        [--grain even|film] [--set '{"paper_grade":2}']
 //! ```
 //! Output (one line): `KORN film ev grain pixel_um sigma_d_x1000`
 
@@ -29,20 +29,32 @@ pub fn run(args: &[String]) -> Result<()> {
     let rgb: [f32; 3] = text("--rgb").map(|t| { let v: Vec<f32> = t.split(',').filter_map(|x| x.parse().ok()).collect(); [v[0], v[1], v[2]] }).unwrap_or([0.184; 3]);
     let is_print = args.iter().any(|a| a == "--print");
     let fs = FilmSettings { active: true, stock: stock.clone(), negative: !is_print, taking_filter: text("--filter").unwrap_or_default(), taking_filter_amount: value("--strength", 1.0), exposure: ev, grain, format_mm: format, film_dev: dev, grain_model: text("--grain").unwrap_or_default(), ..FilmSettings::default() };
+    // `--set '{"paper_grade":2,"push":1}'`: further film settings (stored key names), merged on top
+    let fs = match text("--set") {
+        Some(patch) => {
+            let mut v = serde_json::to_value(&fs)?;
+            let patch: serde_json::Value = serde_json::from_str(&patch).context("--set: JSON object expected")?;
+            for (k, x) in patch.as_object().context("--set: JSON object expected")? {
+                v[k] = x.clone();
+            }
+            serde_json::from_value(v)?
+        }
+        None => fs,
+    };
     // test image instead of a patch: `--image in.png --off out.png` develops an sRGB image (e.g. ColorChecker)
     if let Some(photo_path) = text("--image") {
         let img = image::open(&photo_path)?.to_rgb8();
         let (w, h) = (img.width() as usize, img.height() as usize);
         let dec = |v: u8| { let c = v as f32 / 255.0; if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } };
         let data: Vec<f32> = img.pixels().flat_map(|p| p.0.map(dec)).collect();
-        let scene = Linear { mono: false, haze: None, toneq: None, width: w, height: h, data, detail: None };
+        let scene = Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: None };
         let out = film::develop(&scene, &fs, Geo::full(w, h)).map_err(anyhow::Error::msg)?;
         let rgb8 = out.to_rgb8();
         let target = text("--out").context("--out missing")?;
         image::RgbImage::from_raw(w as u32, h as u32, rgb8).context("image size")?.save(target)?;
         return Ok(());
     }
-    let scene = Linear { mono: false, haze: None, toneq: None, width: edge, height: edge, data: (0..edge * edge).flat_map(|_| rgb).collect(), detail: None };
+    let scene = Linear { mono: false, haze: None, toneq: None, fog: None, width: edge, height: edge, data: (0..edge * edge).flat_map(|_| rgb).collect(), detail: None };
     let out = film::develop(&scene, &fs, Geo::full(edge, edge)).map_err(anyhow::Error::msg)?;
     let pix_um = format * 1000.0 / edge as f32;
     // green channel, sRGB-encoded → linear

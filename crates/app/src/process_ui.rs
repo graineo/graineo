@@ -15,7 +15,8 @@ pub fn version_label(process: u8) -> &'static str {
         0 | develop::process::LEGACY => "1.6",
         develop::process::MODERN => "1.7",
         develop::process::V18 => "1.8",
-        _ => "1.9",
+        develop::process::V19 => "1.9",
+        _ => "1.11",
     }
 }
 
@@ -53,7 +54,7 @@ pub fn stored_process(json: &str) -> Option<u8> {
 /// Would the update change one of these photos (their stored edits, `None`: no edit of their own, which starts on the
 /// current kernels)?
 pub fn any_outdated<'a>(stored: impl IntoIterator<Item = Option<&'a str>>) -> bool {
-    stored.into_iter().flatten().filter_map(stored_process).any(|p| p < develop::process::CURRENT)
+    stored.into_iter().flatten().filter_map(|json| serde_json::from_str::<Settings>(json).ok()).any(|s| develop::process::outdated(&s))
 }
 
 /// [`any_outdated`] for the photos `key` (file and copy), computed by `compute` at most once a second while the key
@@ -82,8 +83,8 @@ pub fn updated(s: &Settings) -> Settings {
 /// Symbol in the header of the Edit tray, only while the photo has an older process version: nothing is allocated
 /// otherwise, and as the header lays out its buttons from the right, the others keep their places. Returns the click;
 /// the update is one step in the history ([`crate::App::update_process_one`], ⌘Z takes it back).
-pub fn head_button(ui: &mut egui::Ui, s: &Settings, enabled: bool) -> bool {
-    if !develop::process::outdated(s) {
+pub fn head_button(ui: &mut egui::Ui, s: &Settings, sigma: bool, enabled: bool) -> bool {
+    if !develop::process::outdated_for(s, sigma) {
         return false;
     }
     let r = lr::ghost_icon_button(ui, lr::Icon::ArrowCircleUp, lr::ICON_BUTTON, 15.0, false, enabled);
@@ -92,8 +93,8 @@ pub fn head_button(ui: &mut egui::Ui, s: &Settings, enabled: bool) -> bool {
 }
 
 /// Entry of the menu ⋮ in the header of the editing trays: greyed while the photo uses the current kernels already.
-pub fn menu_entry(ui: &mut egui::Ui, s: &Settings) -> bool {
-    lr::menu_item_icon_why(ui, lr::Icon::ArrowCircleUp, &update_label(), develop::process::outdated(s), &already_current(1))
+pub fn menu_entry(ui: &mut egui::Ui, s: &Settings, sigma: bool) -> bool {
+    lr::menu_item_icon_why(ui, lr::Icon::ArrowCircleUp, &update_label(), develop::process::outdated_for(s, sigma), &already_current(1))
 }
 
 /// "Feineinstellung" of the colour grading (closed at first): brilliance and saturation per tonal range, transition.
@@ -150,6 +151,12 @@ pub fn grade_fine_saturation(ui: &mut egui::Ui, f: &mut GradeFine) {
 
 impl crate::App {
     /// "Auf Bildberechnung 1.8 umstellen" for one photo (menu ⋯ of the photo toolbar): one undoable step.
+    /// Is photo `i` from a Sigma camera (X3F)? Only those can render differently after the update to 1.11
+    /// ([`develop::process::outdated_for`]).
+    pub(crate) fn is_sigma_entry(&self, i: usize) -> bool {
+        self.entries[i].path.extension().is_some_and(|e| e.eq_ignore_ascii_case("x3f"))
+    }
+
     pub(crate) fn update_process_one(&mut self, i: usize) {
         let cmd = crate::history::Command::new(crate::history::Hint::process());
         if self.settings_command(&[i], cmd, updated) > 0 {
@@ -179,9 +186,10 @@ mod tests {
         assert_eq!(version_label(develop::process::LEGACY), "1.6");
         assert_eq!(version_label(develop::process::MODERN), "1.7");
         assert_eq!(version_label(develop::process::V18), "1.8");
-        assert_eq!(version_label(develop::process::CURRENT), "1.9");
+        assert_eq!(version_label(develop::process::V19), "1.9");
+        assert_eq!(version_label(develop::process::CURRENT), "1.11");
         assert!(display_name(develop::process::MODERN).ends_with(" 1.7"));
-        assert!(update_label().contains("1.9"));
+        assert!(update_label().contains("1.11"));
     }
 
     /// New and unedited photos start on the current kernels; only Lightroom hand-overs stay on process 1.
@@ -218,7 +226,7 @@ mod tests {
                 ui.with_layout(eframe::egui::Layout::right_to_left(eframe::egui::Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     let (right, top) = (ui.cursor().right(), ui.cursor().top());
-                    clicked |= head_button(ui, &s, true);
+                    clicked |= head_button(ui, &s, true, true);
                     width = right - ui.cursor().right();
                     at = eframe::egui::pos2(right - lr::ICON_BUTTON / 2.0, top + lr::ICON_BUTTON / 2.0);
                 });
@@ -247,12 +255,14 @@ mod tests {
         assert_eq!(stored_process(r#"{"exposure":0.2}"#), Some(develop::process::LEGACY));
         assert_eq!(stored_process(r#"{"readerFormat":3,"process":3,"exposure":0.2}"#), Some(develop::process::V18));
         assert_eq!(stored_process("kaputt"), None);
-        let current = r#"{"process":4}"#;
+        let current = r#"{"process":5}"#;
         assert!(!any_outdated([None, Some(current)]), "unedited and current photos: nothing to do");
         assert!(any_outdated([Some(current), Some(r#"{"process":2}"#)]));
-        assert!(any_outdated([Some(r#"{"process":3}"#)]), "1.8 edits are offered the update to 1.9");
+        assert!(any_outdated([Some(r#"{"process":3}"#)]), "1.8 edits are offered the update to 1.11");
+        assert!(!any_outdated([Some(r#"{"process":4}"#), Some(r#"{"process":4,"monochrome":true,"shadow":0.4}"#)]), "1.9 edits whose picture the update does not change get no offer");
+        assert!(any_outdated([Some(r#"{"process":4,"shadow":0.4}"#)]), "1.9 edit with Shadows set may render differently");
         assert!(any_outdated([None, Some("{}")]));
-        assert!(already_current(1).contains("1.9") && already_current(4).contains("1.9") && already_current(1) != already_current(4));
+        assert!(already_current(1).contains("1.11") && already_current(4).contains("1.11") && already_current(1) != already_current(4));
     }
 
     /// Updating changes only the process version; an edit already current is left out of the command (no empty step).

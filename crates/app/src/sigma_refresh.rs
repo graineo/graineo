@@ -47,6 +47,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use library::preview;
+use library::preview::store::{Kind, Look, Mark, Space};
 
 /// Raise it when the development of these cameras changes visibly again.
 pub const REVISION: u64 = 2;
@@ -163,8 +164,15 @@ pub fn affected(c: &Candidate) -> bool {
 /// coloured one for black & white)? Reads the smallest stored grid preview and the settings stored in the library
 /// (no access to the original).
 pub fn grey_mismatch(c: &Candidate) -> bool {
-    let Some(level) = DEVELOPED_LEVELS.into_iter().find(|&l| preview::has_developed(c.file, l)) else { return false };
-    let Some(view) = preview::read_developed(c.file, level) else { return false };
+    let stored = (c.image > 0).then(|| preview::standard_store().read(c.image, Kind::Small)).flatten().filter(|(_, m)| m.look == Look::Developed).map(|(img, _)| img);
+    let view = match stored {
+        Some(v) => v,
+        None => {
+            let Some(level) = DEVELOPED_LEVELS.into_iter().find(|&l| preview::has_developed(c.file, l)) else { return false };
+            let Some(view) = preview::read_developed(c.file, level) else { return false };
+            view
+        }
+    };
     let settings: crate::Settings = library::store::develop_for(&c.path).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
     preview_mismatch(crate::browse::looks_grey(view.as_raw(), 3), &settings)
 }
@@ -362,7 +370,17 @@ pub struct Report {
 
 const DEVELOPED_LEVELS: [u32; 6] = [256, 512, 1024, 2560, 4000, preview::FULL];
 
-/// Developed levels of a photo: (grid previews, offline copies in the store).
+/// Developments in the store by image ID: (small preview, offline copy).
+fn stored_new(c: &Candidate) -> (bool, bool) {
+    if c.image <= 0 {
+        return (false, false);
+    }
+    let store = preview::standard_store();
+    let dev = |k| store.mark(c.image, k).is_some_and(|m| m.look == Look::Developed);
+    (dev(Kind::Small), dev(Kind::Offline))
+}
+
+/// Developed levels of a photo: (grid previews, offline copies in the earlier stores).
 fn stored_levels(cache: &preview::Cache, c: &Candidate) -> (Vec<u32>, Vec<u32>) {
     let grid = DEVELOPED_LEVELS.into_iter().filter(|&l| preview::has_developed(c.file, l)).collect();
     let store = cache.levels_of(c.key).into_iter().filter(|&l| cache.is_developed(c.key, l)).collect();
@@ -372,7 +390,8 @@ fn stored_levels(cache: &preview::Cache, c: &Candidate) -> (Vec<u32>, Vec<u32>) 
 /// Does the photo have a stored developed preview (grid, offline copy, last developed view)?
 fn has_stored(cache: &preview::Cache, c: &Candidate) -> bool {
     let (grid, store) = stored_levels(cache, c);
-    !grid.is_empty() || !store.is_empty() || view_file(c.image).is_file()
+    let (small, offline) = stored_new(c);
+    !grid.is_empty() || !store.is_empty() || small || offline || view_file(c.image).is_file()
 }
 
 /// The renewal. `write`: store the result (otherwise only count). `is_affected`: see [`affected`].
@@ -382,6 +401,10 @@ pub fn run(cache: &preview::Cache, cands: &[Candidate], is_affected: &dyn Fn(&Ca
 
 /// [`run`] for one stage (it names the file of the photos done).
 pub fn run_stage(stage: &Stage, cache: &preview::Cache, cands: &[Candidate], is_affected: &dyn Fn(&Candidate) -> bool, write: bool) -> Report {
+    run_stage_with_finished(stage, cache, cands, is_affected, write, &|file| push_finished(file))
+}
+
+fn run_stage_with_finished(stage: &Stage, cache: &preview::Cache, cands: &[Candidate], is_affected: &dyn Fn(&Candidate) -> bool, write: bool, finished: &dyn Fn(i64)) -> Report {
     let mut r = Report::default();
     LOOK_STAGE.store(stage.name == LOOK.name, Ordering::Relaxed);
     COLOR_STAGE.store(stage.name == COLOR.name, Ordering::Relaxed);
@@ -415,7 +438,13 @@ pub fn run_stage(stage: &Stage, cache: &preview::Cache, cands: &[Candidate], is_
         // the last developed view (placeholder when opening) of this image
         let view = view_file(c.image);
         let has_view = view.is_file();
-        if grid.is_empty() && store.is_empty() && !has_view {
+        let (new_small, mut new_offline) = stored_new(c);
+        if !preview::offline_enabled() && !library::platform::on_startup_volume(&c.path) {
+            // no offline copy wanted here
+        } else if new_offline && !preview::offline_enabled() {
+            new_offline = false;
+        }
+        if grid.is_empty() && store.is_empty() && !has_view && !new_small && !new_offline {
             r.without_preview += 1;
             finish(true);
             continue;
@@ -437,7 +466,8 @@ pub fn run_stage(stage: &Stage, cache: &preview::Cache, cands: &[Candidate], is_
         }
         // the user comes first: wait until they leave the app alone
         wait_until_quiet();
-        let Some(top) = grid.iter().chain(store.iter()).copied().max() else {
+        let top = grid.iter().chain(store.iter()).copied().chain(new_small.then(preview::small)).chain(new_offline.then(preview::large)).max();
+        let Some(top) = top else {
             // only the placeholder: it is discarded, the view is developed again when the photo is opened
             if write {
                 let _ = sysdirs::vfs::remove_file(&view);
@@ -464,12 +494,19 @@ pub fn run_stage(stage: &Stage, cache: &preview::Cache, cands: &[Candidate], is_
             for &l in &store {
                 cache.write_marked(c.key, l, &preview::downscale(img.clone(), l));
             }
+            let mark = Mark::developed_unknown(None);
+            if new_small {
+                cache.store().write(c.image, Kind::Small, &preview::downscale(img.clone(), preview::small()), &mark, Space::Force);
+            }
+            if new_offline {
+                cache.store().write(c.image, Kind::Offline, &preview::downscale(img.clone(), preview::large()), &mark, Space::Keep);
+            }
             // the placeholder is made again from the development when the photo is opened
             if has_view {
                 let _ = sysdirs::vfs::remove_file(&view);
                 crate::browse::forget_developed(c.image);
             }
-            FINISHED.lock().unwrap().push(c.file);
+            finished(c.file);
         }
         r.renewed += 1;
         finish(true);
@@ -564,7 +601,8 @@ mod tests {
         let r = run(&cache, &cands, &|c| c.group == Group::Quattro, false);
         assert_eq!((r.renewed, r.unaffected, r.without_preview), (1, 1, 1), "{r:?}");
         assert_eq!(mean(&preview::read_developed(a, 512).unwrap()), 7);
-        let r = run(&cache, &cands, &|c| c.group == Group::Quattro, true);
+        let finished = std::cell::RefCell::new(Vec::new());
+        let r = run_stage_with_finished(&SIGMA, &cache, &cands, &|c| c.group == Group::Quattro, true, &|file| finished.borrow_mut().push(file));
         assert_eq!((r.renewed, r.unaffected, r.without_preview, r.failed), (1, 1, 1, 0), "{r:?}");
         let fresh = preview::read_developed(a, 512).unwrap();
         assert!(mean(&fresh) > 20 && fresh.width().max(fresh.height()) == 512, "{}", mean(&fresh));
@@ -573,7 +611,7 @@ mod tests {
         assert!(!view.is_file(), "placeholder removed");
         // not affected: untouched
         assert_eq!(mean(&preview::read_developed(b, 512).unwrap()), 7);
-        assert_eq!(take_finished(), vec![a]);
+        assert_eq!(*finished.borrow(), vec![a]);
         preview::remove_developed(a, &[512, large]);
         preview::remove_developed(b, &[512]);
     }

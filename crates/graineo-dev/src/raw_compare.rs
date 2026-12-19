@@ -238,7 +238,7 @@ mod tests {
   let cube=develop::film::cube_lut(&f,"test").unwrap();let rows:Vec<[f32;3]>=cube.lines().filter_map(|s|s.split_whitespace().map(str::parse).collect::<std::result::Result<Vec<f32>,_>>().ok()).filter_map(|p|p.try_into().ok()).collect();
   let dec=|v:f32|if v<=0.04045{v/12.92}else{((v+0.055)/1.055).powf(2.4)};
   let center=rows[16*33*33+16*33+16];let linear=dec(0.5);
-  let scene=develop::Linear{ mono: false, haze: None, toneq: None,width:64,height:64,data:vec![linear;64*64*3],detail:None};let im=develop::film::develop(&scene,&f,develop::look::Geo::full(64,64)).unwrap();let at=(32*64+32)*3;let reference=[im.data[at],im.data[at+1],im.data[at+2]].map(|v|v as f32/65535.);
+  let scene=develop::Linear{ mono: false, haze: None, toneq: None, fog: None,width:64,height:64,data:vec![linear;64*64*3],detail:None};let im=develop::film::develop(&scene,&f,develop::look::Geo::full(64,64)).unwrap();let at=(32*64+32)*3;let reference=[im.data[at],im.data[at+1],im.data[at+2]].map(|v|v as f32/65535.);
   let to_lab=|p:[f32;3]|lab(color::mulv(&color::srgb_to_xyz_d65(),p.map(dec)));
   let de=de2000(to_lab(center),to_lab(reference));eprintln!("LUT mid gray ΔE00={de:.6}");assert!(de<1.0);
  }

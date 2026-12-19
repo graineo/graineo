@@ -53,8 +53,6 @@ pub fn write(db: &Db) -> Result<PathBuf, String> {
         "smartCollections": smart,
     });
     std::fs::create_dir_all(target.parent().unwrap()).map_err(|e| e.to_string())?;
-    let tmp = target.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(&content).unwrap_or_default()).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+    crate::files::write_atomic(&target, serde_json::to_string_pretty(&content).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())?;
     Ok(target)
 }

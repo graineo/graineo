@@ -18,7 +18,7 @@ use crate::runtime::{Input, Options, Tensor};
 pub const MODEL: &str = "model.onnx";
 /// Short side of the model input (the model's training size; a multiple of the patch size 14).
 pub const SHORT_SIDE: u32 = 518;
-const PATCH: u32 = 14;
+pub(crate) const PATCH: u32 = 14;
 
 /// Estimated relative depth: `width × height` disparity values (larger = nearer), row-major.
 #[derive(Clone, Debug)]
@@ -41,15 +41,6 @@ pub fn input_size(w: u32, h: u32, short: u32) -> (u32, u32) {
 pub fn estimate_steps(dir: &Path, img: &RgbImage, short: u32, step: &mut dyn FnMut(crate::Step) -> bool) -> Result<Estimate, String> {
     let (w, h) = input_size(img.width(), img.height(), short);
     let small = image::imageops::resize(img, w, h, image::imageops::FilterType::CatmullRom);
-    // the export annotates shapes with symbols (batch, height, width) that would not unify with the fixed input
-    let (inputs, options) = ([Input::Shape(vec![1, 3, h as usize, w as usize])], Options { lenient: true });
-    if !model_cache::contains(&dir.join(MODEL), &inputs, options) && !step(crate::Step::Load) {
-        return Err(crate::CANCELLED.into());
-    }
-    let model = model_cache::get(&dir.join(MODEL), &inputs, options)?;
-    if !step(crate::Step::Run) {
-        return Err(crate::CANCELLED.into());
-    }
     // ImageNet normalisation, NCHW (as the reference preprocessing)
     const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
     const STD: [f32; 3] = [0.229, 0.224, 0.225];
@@ -59,6 +50,32 @@ pub fn estimate_steps(dir: &Path, img: &RgbImage, short: u32, step: &mut dyn FnM
         for c in 0..3 {
             data[c * wu * hu + i] = (p[c] as f32 / 255.0 - MEAN[c]) / STD[c];
         }
+    }
+    // the graphics card first (depth_gpu); the processor (tract) computes when it cannot, and after any failure of the card
+    #[cfg(feature = "onnx")]
+    if crate::depth_gpu::wanted() {
+        let file = dir.join(MODEL);
+        let patches = (hu / PATCH as usize, wu / PATCH as usize);
+        if !crate::depth_gpu::contains(&file, patches.0, patches.1) && !step(crate::Step::Load) {
+            return Err(crate::CANCELLED.into());
+        }
+        if !step(crate::Step::Run) {
+            return Err(crate::CANCELLED.into());
+        }
+        if let Some(disparity) = crate::depth_gpu::estimate(&file, &data, wu, hu) {
+            if disparity.len() == wu * hu && disparity.iter().all(|x| x.is_finite()) {
+                return Ok(Estimate { width: w, height: h, disparity });
+            }
+        }
+    }
+    // the export annotates shapes with symbols (batch, height, width) that would not unify with the fixed input
+    let (inputs, options) = ([Input::Shape(vec![1, 3, h as usize, w as usize])], Options { lenient: true });
+    if !model_cache::contains(&dir.join(MODEL), &inputs, options) && !step(crate::Step::Load) {
+        return Err(crate::CANCELLED.into());
+    }
+    let model = model_cache::get(&dir.join(MODEL), &inputs, options)?;
+    if !step(crate::Step::Run) {
+        return Err(crate::CANCELLED.into());
     }
     let out = model.run(vec![Tensor::new([1, 3, hu, wu], data)?])?;
     let Some(out) = out.into_iter().next() else { return Err("model without output".into()) };

@@ -897,9 +897,7 @@ fn write_pending(p: &Pending) -> Result<(), String> {
     let dir = state_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let j = json!({"version": p.version, "from": p.from, "bundle": p.bundle, "previous": p.previous, "stage": p.stage, "time": p.time});
-    let tmp = dir.join("pending.json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&j).unwrap_or_default()).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, pending_path()).map_err(|e| e.to_string())
+    crate::files::write_atomic(&pending_path(), &serde_json::to_vec_pretty(&j).unwrap_or_default()).map_err(|e| e.to_string())
 }
 
 pub fn read_pending() -> Option<Pending> {

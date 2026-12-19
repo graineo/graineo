@@ -10,8 +10,9 @@
 @group(0) @binding(3) var<storage, read> tone: array<u32>;
 @group(0) @binding(4) var<storage, read> gamma: array<u32>;
 @group(0) @binding(5) var<storage, read_write> dst: array<u32>;
-// tone equalizer gain as packed by `tone_eq::Apply::pack` (header indices `tone_eq::PACK_*`)
-@group(0) @binding(6) var<storage, read> tq: array<f32>;
+// tone equalizer packs: [offset of the second pack (0 = none), first pack, second pack], each as `tone_eq::Apply::pack`
+// (header indices `tone_eq::PACK_*`); the second is Shadows/Highlights on its own mask
+@group(0) @binding(6) var<storage, read> b: array<f32>;
 // Classic: the high-pass of the sharpness, signed 16 bit, two per word, one per pixel of the counts
 @group(0) @binding(7) var<storage, read> hp: array<u32>;
 
@@ -29,6 +30,7 @@ const F_NEUTRALIZE: u32 = 1024u;
 const F_CLASSIC: u32 = 2048u;
 const F_WIDE: u32 = 4096u;
 const F_FOVEON_2003: u32 = 8192u;
+const F_FOG: u32 = 16384u;
 
 // ---- Classic output step (`classic_new::output`): constant tables after Sigma's gamma table (offsets of
 // `classic_new::output::gpu`), its three tone tables after Sigma's tone table ----
@@ -278,53 +280,7 @@ fn sm(a0: f32, b0: f32, x: f32) -> f32 {
     return t * t * (3.0 - 2.0 * t);
 }
 
-// ---- tone equalizer: `tone_eq::Apply::gain` without the added table (the Sigma path has none), as `teq_parts` in
-// rawdev/src/gpu_out.wgsl ----
-fn teq_table(off: u32, len: u32, t: f32) -> f32 {
-    let tt = clamp(t, 0.0, f32(len - 1u));
-    let i = min(u32(tt), len - 2u);
-    let f = tt - f32(i);
-    return tq[off + i] + f * (tq[off + i + 1u] - tq[off + i]);
-}
-fn teq_coeff(off: u32, gw: i32, x0: i32, x1: i32, y0: i32, y1: i32, tx: f32, ty: f32) -> f32 {
-    let top = tq[off + u32(y0 * gw + x0)] * (1.0 - tx) + tq[off + u32(y0 * gw + x1)] * tx;
-    let bottom = tq[off + u32(y1 * gw + x0)] * (1.0 - tx) + tq[off + u32(y1 * gw + x1)] * tx;
-    return top * (1.0 - ty) + bottom * ty;
-}
-fn teq_gain(x: u32, y: u32, c: vec3<f32>) -> f32 {
-    let gw = i32(tq[0]);
-    let gh = i32(tq[1]);
-    let cell = tq[2];
-    // `brightness`: Euclidean norm, grey keeps its value
-    let lb = log2(max(sqrt((c.x * c.x + c.y * c.y + c.z * c.z) * (1.0 / 3.0)), tq[4]));
-    let fx = clamp((tq[5] + (f32(x) + 0.5) * tq[7]) / cell - 0.5, 0.0, f32(gw - 1));
-    let fy = clamp((tq[6] + (f32(y) + 0.5) * tq[7]) / cell - 0.5, 0.0, f32(gh - 1));
-    let x0 = i32(fx);
-    let y0 = i32(fy);
-    let x1 = min(x0 + 1, gw - 1);
-    let y1 = min(y0 + 1, gh - 1);
-    let tx = fx - f32(x0);
-    let ty = fy - f32(y0);
-    let ca = teq_coeff(u32(tq[13]), gw, x0, x1, y0, y1, tx, ty);
-    let cb = teq_coeff(u32(tq[14]), gw, x0, x1, y0, y1, tx, ty);
-    let raw_zone = ca * lb + cb - tq[3] + tq[8];
-    var zone = raw_zone;
-    if (tq[9] > 0.5) { zone = (raw_zone + tq[10] + 4.0) * tq[11] - 4.0; }
-    var ev = 0.0;
-    if (tq[15] > 0.0) { ev += teq_table(u32(tq[15]), u32(tq[16]), (clamp(zone, -8.0, 0.0) + 8.0) * 512.0); }
-    let a = tq[12];
-    if (a != 0.0) {
-        // `balance_ev`
-        let pe = lb - tq[3] + tq[8];
-        if (a > 0.0) {
-            if (pe < -1.0 && zone < -1.0) { ev += a * (1.0 - sm(-4.5, -1.0, zone)) * (1.0 - sm(-4.0, -1.0, pe)); }
-        } else {
-            if (pe > -7.0 && zone > -6.5) { ev += a * sm(-6.5, -3.0, zone) * sm(-7.0, -4.0, pe); }
-        }
-    }
-    if (ev == 0.0) { return 1.0; }
-    return exp2(ev);
-}
+// ---- tone equalizer: `teq_gain` (tone_eq_gpu.wgsl, appended at load) on the packs in `b` ----
 
 // ---- dehaze: `dehaze::Dehaze::pixel`, as `dehaze` in rawdev/src/gpu_out.wgsl; parameters p[56 …] ----
 const DH_EPS: f32 = 1.1920929e-7;
@@ -407,6 +363,9 @@ struct Head {
     s: u32,
 }
 
+// the fog pack sits behind the tone equalizer packs in b (develop/src/fog_medium.wgsl), p[117] = its offset
+fn fgv(i: u32) -> f32 { return b[i]; }
+
 fn head(i: u32) -> Head {
     let flags = pu(5u);
     let w = pu(0u);
@@ -414,9 +373,15 @@ fn head(i: u32) -> Head {
     let yy = i / w;
     let s = (pu(4u) + yy) * pu(2u) + pu(3u) + x;
     var q = vec3<f32>(src[s * 3u], src[s * 3u + 1u], src[s * 3u + 2u]);
+    if ((flags & F_FOG) != 0u) {
+        // fog of the scene: first, before dehaze, the equalizer and Fill Light (render_counts_impl)
+        let fo = pu(117u);
+        let fl = vec3<f32>(fgv(fo + 21u), fgv(fo + 22u), fgv(fo + 23u));
+        q = fog_shade(fo, q, max(dot(fl, q), 0.0), f32(pu(3u) + x), f32(pu(4u) + yy));
+    }
     if ((flags & F_DEHAZE) != 0u) { q = dehaze(q); }
     var f = 1.0;
-    if ((flags & F_TEQ) != 0u) { f = teq_gain(pu(3u) + x, pu(4u) + yy, q); }
+    if ((flags & F_TEQ) != 0u) { f = teq_gain(i32(pu(3u) + x), i32(pu(4u) + yy), q); }
     if ((flags & F_FILL) != 0u) {
         // `FillLightCurve::factor`
         f = f * exp(p[12] * tanh(p[13] * fill[s]));

@@ -155,3 +155,18 @@ graineo (GPL-3.0-only) on 2026-10-27; used by `crates/develop/src/film.rs`.
     natively): the WebGPU backend's browser types are not `Send` in a wasm build with threads.
 
 Not changed: spectral computation, curves and measurement data of the profiles, calibration, parameter defaults.
+
+## Film data: Kodachrome 25 and 64 recalibrated (2026-12-18)
+
+`data/profiles/kodak_kodachrome_64.json` (spektrafilm profile) and `kodak_kodachrome_25.json` (graineo profile in
+spektrafilm format), both CC BY-SA 4.0, noted in each file's `metadata.modifications`:
+
+- `info.default_look.film_gamma = 1.25` (graineo field; ignored in "Datasheet" mode).
+- Blue-layer density curve scaled (KR64 ×1.10 incl. the curve model amplitudes, KR25 ×1.15).
+- Reason: compared with the characteristic curves of Kodak data sheet E-55 (06/2009, p. 4; digitised from the
+  vector drawing) the profiles were too flat: D-max (net) 2.91/2.80/2.26 (R/G/B) against 3.50/3.26/3.13 in the
+  sheet, the blue layer furthest off. Measured on a ColorChecker chart, slide scan: chroma 0.78 → 0.89 (KR64)
+  and 0.79 → 0.91 (KR25) of the input, between Provia 100F (0.85) and Velvia 100 (1.01); grey stays neutral.
+- Warmth and sky are not changed in the film data: the film's neutral balance compensates taking filters, so the
+  tuned look of graineo (`crates/develop/src/film/color_tune.rs`, `cyan_warm_for`, not part of spektrafilm) turns
+  weak cyan-green skies towards blue and warms the image slightly after the film; "Datasheet" mode leaves it out.

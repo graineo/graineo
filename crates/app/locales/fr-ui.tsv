@@ -268,7 +268,6 @@ Quelle	Source
 Belichtung (log, 0 = Mittelgrau) → Dichte	Exposition (log, 0 = gris moyen) → densité
 Balken: wie viel vom Foto bei dieser Belichtung auf den Film fällt	Barres : part de la photo qui reçoit cette exposition sur le film
 Wellenlänge (nm) → relative Empfindlichkeit (log)	Longueur d'onde (nm) → sensibilité relative (log)
-Nachbelichten −{a} EV	Brûlage −{a} IL
 Abwedeln / Nachbelichten	Masquage / Brûlage
 Verlauf	Dégradé
 NEUE MASKE	NOUVEAU MASQUE
@@ -357,10 +356,10 @@ Zuerst Vorgabe oder Pipette wählen, dann hier nach Geschmack nachstellen. Die H
 Vorher	Avant
 Hilft, wenn Neutrales nach der Temperatur noch grünlich oder rosa wirkt – etwa unter Laub oder bei Leuchtstofflicht.	Utile quand les tons neutres paraissent encore verdâtres ou rosés après la température – p. ex. sous le feuillage ou à la lumière fluorescente.
 + trennt Hell und Dunkel stärker, Tiefen und Lichter laufen früher zu; − wirkt flacher und offener. Der Kontrastzuschlag des Farbmodus (z. B. Vivid) kommt hinzu.	+ sépare davantage clairs et sombres : les ombres se bouchent et les hautes lumières brûlent plus tôt ; − donne un rendu plus plat et plus ouvert. Le supplément de contraste du mode couleur (p. ex. Vivid) s'y ajoute.
-Verschiebt das obere Ende der Tonkurve der Kamera.	Déplace l'extrémité haute de la courbe des tonalités de l'appareil.
-− dunkelt helle Bereiche ab und gibt Himmel und Wolken mehr Zeichnung, + hellt sie auf. Die Tiefen bleiben weitgehend unberührt.	− assombrit les zones claires et donne plus de détail au ciel et aux nuages, + les éclaircit. Les ombres restent largement intactes.
-Hebt oder senkt den Fuß der Tonkurve der Kamera.	Relève ou abaisse le pied de la courbe des tonalités de l'appareil.
-+ öffnet dunkle Bildteile maßvoll im ganzen Bild, − macht sie satter. Dunkle Bereiche neben hellen (Gegenlicht, Innenraum mit Fenster) hebt Fill Light kräftiger an; Feinarbeit je Helligkeitszone macht der Tonwert-Equalizer.	+ ouvre modérément les zones sombres dans toute l'image, − les rend plus denses. Fill Light relève plus fortement les zones sombres voisines de zones claires (contre-jour, intérieur avec fenêtre) ; l'égaliseur de tons fait le travail fin par zone de luminosité.
+Wirkt örtlich auf die hellen Bildbereiche.	Agit localement sur les zones claires de l'image.
+− dunkelt helle Bereiche ab und gibt Himmel und Wolken mehr Zeichnung, + hellt sie auf. Mitten und Tiefen bleiben weitgehend unberührt.	− assombrit les zones claires et donne plus de détail au ciel et aux nuages, + les éclaircit. Les tons moyens et les ombres restent largement intacts.
+Wirkt örtlich auf die dunklen Bildbereiche.	Agit localement sur les zones sombres de l'image.
++ öffnet dunkle Bildteile, − macht sie satter; Mitten und Lichter bleiben weitgehend unberührt. Dunkle Bereiche neben hellen (Gegenlicht, Innenraum mit Fenster) hebt Fill Light kräftiger an; Feinarbeit je Helligkeitszone macht der Tonwert-Equalizer.	+ ouvre les zones sombres, − les rend plus denses ; les tons moyens et les hautes lumières restent largement intacts. Fill Light relève plus fortement les zones sombres voisines de zones claires (contre-jour, intérieur avec fenêtre) ; l'égaliseur de tons fait le travail fin par zone de luminosité.
 Kamera oder Film.	Appareil ou film.
 Welcher Film belichtet wird.	Le film exposé.
 Worauf das Negativ kopiert wird.	Le papier sur lequel le négatif est tiré.
@@ -994,6 +993,7 @@ Farbe ↔ Schwarzweiß	Couleur ↔ Noir et blanc
 Clipping anzeigen (Sensor-Ansicht: RAW-Clipping)	Afficher l'écrêtage (vue capteur : écrêtage RAW)
 Weißabgleich-Pipette	Pipette de balance des blancs
 Lupe am Mauszeiger (Scrollen: 100/200/400 %)	Loupe au pointeur (molette : 100/200/400 %)
+Navigator beim Zoomen ein/aus	Navigateur au zoom oui/non
 Messfeld (Foveon: Rauschen/SNR je Schicht)	Zone de mesure (Foveon : bruit/SNR par couche)
 Licht aus: gedimmt → aus → normal	Lumière éteinte : atténué → éteint → normal
 Vollbild-Vorschau	Aperçu plein écran
@@ -1657,7 +1657,6 @@ Prozess {a}	Procédé {a}
     Quelle: {a}	    Source : {a}
 Spektrale Empfindlichkeit: {a}	Sensibilité spectrale : {a}
 {a} (Herstellerdatenblatt)	{a} (fiche technique du fabricant)
-Abwedeln +{a} EV	Masquage +{a} IL
 Pinsel	Pinceau
 RECHNET {done}/{total}	CALCUL {done}/{total}
 Ausschnitt {mm} mm{suffix}	Cadrage {mm} mm{suffix}
@@ -3236,7 +3235,6 @@ Fill Light hebt dunkle Bildteile samt Rauschen an.\n• **Aus** – Rauschen wä
 Belichtung, Tiefen und Weiß heben dunkle Bildteile samt Rauschen an.\n• **Aus** – Rauschen wächst mit\n• **Farbe** – Farbrauschen wächst nicht mit; Schärfe und Korn bleiben\n• **Farbe + Korn** – dämpft zusätzlich das Helligkeitskorn; dort etwas weicher\n\n### Tipp\nDer Export dauert damit etwa doppelt so lange; die Vorschau bleibt schnell.	Exposition, ombres et blancs éclaircissent les parties sombres de l'image avec leur bruit.\n• **Désactivé** – le bruit augmente avec\n• **Couleur** – le bruit de chrominance n'augmente pas ; netteté et grain restent\n• **Couleur + grain** – atténue en plus le grain de luminance ; un peu plus doux à cet endroit\n\n### Astuce\nL'export dure alors environ deux fois plus longtemps ; l'aperçu reste rapide.
 Schätzt eine Dunstfarbe für das ganze Bild und nimmt sie dort heraus, wo das Bild unbunt oder dunstfarbig ist. Kräftige Farben, Weiß und tiefe Schatten bleiben, es entsteht kein Farbstich.\n• **+** – entfernt Dunst\n• **−** – legt einen Schleier in der Dunstfarbe darüber\n\n### Himmel schützen\nSchont die dichtesten Dunstbereiche (Himmel, Ferne): 0 = keine Schonung, 1 = starke.	Estime une couleur de voile pour toute l'image et la retire là où l'image est neutre ou de la couleur du voile. Les couleurs vives, le blanc et les ombres profondes restent ; aucune dominante n'apparaît.\n• **+** – retire le voile\n• **−** – ajoute un voile de la couleur estimée\n\n### Protéger le ciel\nMénage le voile le plus dense (ciel, lointain) : 0 = aucune protection, 1 = forte.
 • **Lichter neutral** (nur Foveon) – nur in fast gesättigten hellen Stellen\n• **Lichter-Farbe** und **Lichter-Detail** (Merrill, Quattro) – Farbe und Zeichnung in rekonstruierten Lichtern\n• **Rekonstruktion** (RAW) – Standard ergänzt aus den Nachbarfarben, Große Flächen für Himmel, Sonne und Lampen\n\nHelligkeit und kräftige Farben bleiben. Der Schalter im Kopf schaltet den Abschnitt vorübergehend ab.	• **Hautes lumières neutres** (Foveon uniquement) – seulement dans les zones claires presque saturées\n• **Couleur des hautes lumières** et **Détail des hautes lumières** (Merrill, Quattro) – couleur et détail des hautes lumières reconstruites\n• **Reconstruction** (RAW) – Standard complète à partir des couleurs voisines, Grandes zones pour le ciel, le soleil et les lampes\n\nLa luminosité et les couleurs vives sont préservées. L'interrupteur de l'en-tête désactive temporairement la section.
-La luminosité et les couleurs fortes sont conservées. L’interrupteur de l’en-tête désactive le réglage temporairement.
 Eine sanfte S-Kurve gibt den Mitteltönen Kontrast; mit den Kanälen Rot, Grün und Blau lassen sich Farbstiche formen.\n\n### Tasten\nKlicken setzt einen Punkt · Ziehen verschiebt · Doppelklick entfernt	Une douce courbe en S donne du contraste aux tons moyens ; avec les canaux rouge, vert et bleu, on peut modeler des dominantes.\n\n### Touches\nClic ajoute un point · glisser le déplace · double-clic le supprime
 Der Foveon misst an jedem Pixel drei Schichten: oben vor allem Blau, Mitte Grün, unten Rot. Für Schwarzweiß werden sie direkt gewichtet addiert – in voller Auflösung, zusammen immer 100 %.\n• **Viel „Unten“** – wie ein Rotfilter: blauer Himmel wird dunkel\n• **Dreieck** – Ecke = nur diese Schicht, Seitenmitte = zwei je zur Hälfte, Mitte = alle gleich\n\n### Tasten\n⌥ beim Ziehen: ohne Einrasten · Doppelklick: Mitte	Le Foveon mesure trois couches à chaque pixel : en haut surtout du bleu, au milieu du vert, en bas du rouge. Pour le noir et blanc, elles sont additionnées directement avec des pondérations – en pleine résolution, toujours 100 % au total.\n• **Beaucoup de « bas »** – comme un filtre rouge : le ciel bleu devient sombre\n• **Triangle** – coin = cette couche seule, milieu d'un côté = moitié de chacune des deux, centre = toutes égales\n\n### Touches\n⌥ en glissant : sans aimantation · double-clic : centre
 Wie ein Kanalmixer, aber mit den Sensorschichten: Ausgabe Rot, Grün oder Blau wählen und festlegen, wie viel Prozent aus der unteren (≈ Rot/IR), mittleren (≈ Grün) und oberen Schicht (≈ Blau) kommen.\n• **Summe 100 %** – Grau bleibt neutral; mehr macht den Kanal heller\n• **Negative Anteile** – entmischen die überlappenden Schichten\n• **IR NRG** – Falschfarben-Infrarot (Vegetation rot)\n• **R↔B** – klassischer IR-Kanaltausch für blauen Himmel\n\n### Tipp\nFür Infrarot- und Vollspektrum-Umbauten; bei normalen Fotos auf „Sigma“ lassen.	Comme un mélangeur de canaux, mais avec les couches du capteur : choisir la sortie rouge, verte ou bleue et définir le pourcentage provenant de la couche inférieure (≈ rouge/IR), médiane (≈ vert) et supérieure (≈ bleu).\n• **Somme 100 %** – le gris reste neutre ; plus éclaircit le canal\n• **Parts négatives** – démêlent les couches qui se chevauchent\n• **IR NRG** – infrarouge fausses couleurs (végétation rouge)\n• **R↔B** – échange classique de canaux IR pour un ciel bleu\n\n### Astuce\nPour les conversions infrarouge et plein spectre ; laisser sur « Sigma » pour les photos normales.
@@ -3594,7 +3592,7 @@ geändert	modifié
 MEHR	PLUS
 Kein Film gewählt.	Aucun film choisi.
 Die Negativansicht zeigt den Film ohne Papier.	La vue négatif montre le film sans papier.
-{film} ist ein Umkehrfilm: kein Papier nötig. Für Papierwahl einen Negativfilm wählen.	{film} est un film inversible : pas de papier nécessaire. Pour pouvoir choisir un papier, sélectionnez un film négatif.
+Umkehrfilm: kein Papier.	Film inversible : pas de papier.
 Für diesen Film gibt es keine Papierwahl.	Pas de choix de papier pour ce film.
 REGLER	CURSEURS
 FILM	FILM
@@ -7729,7 +7727,7 @@ Luminanz Lichter	Luminance hautes lumières
 Luminanz Global	Luminance globale
 Wie weit das Leuchten reicht; ⌥ beim Ziehen zeigt die Ausbreitung und verstellt fein	Portée de la lueur ; ⌥ pendant le glissement montre la diffusion et règle finement
 Nur was heller ist, leuchtet; ⌥ beim Ziehen zeigt die betroffenen Bereiche und verstellt fein	Seul ce qui est plus clair rayonne ; ⌥ pendant le glissement montre les zones concernées et règle finement
-Tiefenbereich: Mitte ziehen verschiebt ihn, die Griffe ändern Kern und weichen Übergang (⌥ fein) · Doppelklick: Standard · ein Klick ins Foto nimmt die Tiefe dort	Plage de profondeur : glisser le milieu la déplace, les poignées changent le cœur et la transition douce (⌥ fin) · double-clic : standard · un clic dans la photo prend la profondeur à cet endroit
+Tiefenbereich: Mitte ziehen verschiebt ihn, die Griffe ändern Kern und weichen Übergang (⌥ fein) · Doppelklick: Standard	Plage de profondeur : glisser le milieu la déplace, les poignées changent le cœur et la transition douce (⌥ fin) · double-clic : standard
 Nah	Près
 Fern	Loin
 {a} – {b} %	{a} – {b} %
@@ -7737,9 +7735,7 @@ Segmente	Segments
 Bereich	Plage
 Umkehren	Inverser
 Tiefenkarte wird berechnet …	Calcul de la carte de profondeur…
-Tiefenkarte zeigen	Afficher la carte de profondeur
 Tiefe im Foto als Graustufen (hell = nah), der gewählte Bereich farbig	Profondeur dans la photo en niveaux de gris (clair = près), la plage choisie en couleur
-Tiefe: Klick wählt die Tiefe dort · Esc beendet	Profondeur : un clic choisit la profondeur à cet endroit · Échap termine
 Zu Favoriten	Ajouter aux favoris
 Aus Favoriten entfernen	Retirer des favoris
 Alle Favoriten entfernen	Retirer tous les favoris
@@ -8493,6 +8489,7 @@ Hersteller	Fabricant
 Kamera (aus der Datei)	Appareil (d’après le fichier)
 Ordnername {Camera}	Nom de dossier {Camera}
 Gruppe {Sensor}	Groupe {Sensor}
+Gruppenüberschriften	Titres de groupe
 Ordnername	Nom de dossier
 Bayer	Bayer
 X-Trans	X-Trans
@@ -9149,7 +9146,92 @@ Zurück zum Ordner	Retour au dossier
 Ordner öffnen	Ouvrir un dossier
 Beim Öffnen eines Ordners	À l’ouverture d’un dossier
 Fragen	Demander
-Die Fotos bleiben an ihrem Ort und werden nicht verändert.	Les photos restent à leur place et ne sont pas modifiées.
-Du kannst den Ordner jederzeit entfernen; die Fotos werden dabei nie gelöscht.	Vous pouvez retirer le dossier à tout moment ; les photos ne sont jamais supprimées.
+Die Fotos bleiben an ihrem Ort, nichts wird verändert oder gelöscht.	Les photos restent où elles sont ; rien n’est modifié ni supprimé.
 Nicht mehr fragen	Ne plus demander
 Wie Aufnahme ({r})	Comme à la prise de vue ({r})
+Keine Grenze	Aucune limite
+Obergrenze Offline-Kopien	Limite des copies hors ligne
+Grenze überschritten · {a} auf nicht erreichbaren Laufwerken	Limite dépassée · {a} sur des disques non disponibles
+Überschritten, Laufwerk fehlt	Dépassée, disque absent
+Bei voller Grenze weichen zuerst die am längsten nicht angesehenen Kopien erreichbarer Fotos. Nicht erreichbare Fotos bleiben geschützt. Neue Kopien pausieren bei der Grenze.	Une fois la limite atteinte, les copies des photos accessibles vues le moins récemment sont retirées en premier. Les photos non disponibles restent protégées. Les nouvelles copies s'interrompent à la limite.
+Letzte Ansichten löschen	Supprimer les dernières vues
+Die letzten Ansichten entstehen beim Öffnen neu; Rastervorschauen bleiben.	Les dernières vues sont recréées à l'ouverture ; les aperçus de la grille sont conservés.
+Gibt {a} frei. Die letzten Ansichten entstehen beim Öffnen neu; Rastervorschauen, Originale und Bearbeitungen bleiben.	Libère {a}. Les dernières vues sont recréées à l'ouverture ; les aperçus de la grille, les originaux et les modifications sont conservés.
+Zeitstrahl	Frise chronologique
+Nur bei Sortierung nach Aufnahme	Uniquement avec un tri par date de prise de vue
+Tri-X 400 · Reportage hart	Tri-X 400 · reportage dur
+Push auf EI 800, harter Abzug, grobes Korn, Lichter nachbelichtet	Poussé à EI 800, tirage dur, grain grossier, hautes lumières brûlées
+Tri-X 400 · Lange Skala	Tri-X 400 · gamme longue
+Kurze Entwicklung, Papier Grad 2: Zeichnung von den Tiefen bis in die Lichter	Développement court, papier grade 2 : du détail des ombres aux hautes lumières
+Monatstrenner	Séparateurs de mois
+Kurze Entwicklung, Papier Grad 1: Zeichnung von den Tiefen bis in die Lichter	Développement court, papier grade 1 : du détail des ombres aux hautes lumières
+Positiv: Abwedeln (heller), negativ: Nachbelichten (dunkler)	Positif : masquage (plus clair), négatif : brûlage (plus sombre)
+Als Rezept sichern	Enregistrer comme recette
+Zuletzt geprüft {b}	Dernière vérification {b}
+Rezept aktualisieren?	Mettre à jour la recette ?
+„{name}“ erhält die Filmwerte dieses Fotos. Andere Fotos behalten ihre Werte.	« {name} » reprend les valeurs de film de cette photo. Les autres photos gardent les leurs.
+Aktualisieren …	Mettre à jour …
+Aktualisiert: {name}	Mise à jour : {name}
+Rückgängig: Rezept „{a}“ aktualisiert	Annulé : recette « {a} » mise à jour
+Atmosphäre	Atmosphère
+Menge	Quantité
+Dichte	Densité
+Kühl	Froid
+Rauch	Fumée
+Dunkel	Sombre
+Modul laden	Charger le module
+Tiefe wird berechnet …	Calcul de la profondeur …
+keine Tiefe gefunden	Aucune profondeur trouvée
+Anteil des Nebels in der größten Ferne	Part de brume à la plus grande distance
+Wie schnell der Nebel mit der Entfernung dichter wird	Vitesse à laquelle la brume s'épaissit avec la distance
+Ab welcher Entfernung der Nebel beginnt	Distance à partir de laquelle la brume commence
+Wirkt bei Sigma Classic nicht	Sans effet sur Sigma Classic
+Wie dicht der Nebel ist	Densité de la brume
+Einsetzen	Début
+Wie weich der Nebel beginnt	Douceur du début de la brume
+Variation	Variation
+Wie stark die Dichte der Nebelbänke schwankt	Variation de densité des bancs de brume
+Bankgröße	Taille des bancs
+Größe der Nebelbänke	Taille des bancs de brume
+Bodennebel	Brume au sol
+Dichter weit unten im Bild und in der Ferne	Plus dense en bas de l'image et au loin
+Lampen leuchten	Les lampes rayonnent
+Lampen des Fotos leuchten im Nebel	Les lampes de la photo brillent dans la brume
+Konzentration des Nebels	Concentration de la brume
+Scheibe	Tranche
+Karte	Carte
+Ohne Anzeige im Foto	Aucun affichage sur la photo
+Das Foto außerhalb des Bereichs abgedunkelt	La photo assombrie hors de la plage
+Nah und Fern im Foto wählen	Choisir proche et lointain sur la photo
+Pipette: erst Nah, dann Fern anklicken · Esc beendet	Pipette : cliquer d’abord proche, puis lointain · Échap termine
+Nebel mit Tiefe: Menge, Dichte, Start, Farbe	Brume avec profondeur : quantité, densité, début, couleur
+Nebel als Luft in der Szene: Er liegt vor allen Tonreglern (Tiefen, Lichter, Tonwert-Equalizer und Belichtung wirken auch auf ihn) und färbt dunkle Fotos dunkel, nicht milchig. Die Entfernung kommt aus dem Modul „Tiefe“.\n\n• **Menge** – Konzentration des Nebels\n• **Start** – Ab welcher Entfernung er beginnt\n• **Lichter glühen** – Lampen im Foto leuchten im Nebel\n• **Tiefe** aus – ein gleichmäßiger Schleier\n\nWirkt nicht bei Sigma Classic.	La brume comme air de la scène : elle se place avant tous les réglages de tonalité (ombres, hautes lumières, égaliseur de tons et exposition agissent aussi sur elle) et laisse les photos sombres sombres au lieu de les rendre laiteuses. La distance vient du module « Profondeur ».\n\n• **Quantité** – concentration de la brume\n• **Début** – distance à partir de laquelle elle commence\n• **Halo des lumières** – les lampes de la photo brillent dans la brume\n• **Profondeur** désactivée – un voile uniforme\n\nSans effet sur Sigma Classic.
+Sprungleiste	Barre de saut
+ohne Sterne	sans étoiles
+ohne Wert	sans valeur
+Nicht bei dieser Reihenfolge	Pas avec ce tri
+Nebel als Luft in der Szene: Er liegt vor allen Tonreglern (Tiefen, Lichter, Tonwert-Equalizer und Belichtung wirken auch auf ihn) und färbt dunkle Fotos dunkel, nicht milchig. Die Entfernung kommt aus dem Modul „Tiefe“.\n\n• **Menge** – Konzentration des Nebels\n• **Start** – Ab welcher Entfernung er beginnt\n• **Lampen leuchten** – Lampen im Foto leuchten im Nebel\n• **Tiefe** aus – ein gleichmäßiger Schleier\n\nWirkt nicht bei Sigma Classic.	La brume comme air de la scène : elle se place avant tous les réglages de tonalité (ombres, hautes lumières, égaliseur de tons et exposition agissent aussi sur elle) et laisse les photos sombres sombres au lieu de les rendre laiteuses. La distance vient du module « Profondeur ».\n\n• **Quantité** – concentration de la brume\n• **Début** – distance à partir de laquelle elle commence\n• **Les lampes rayonnent** – les lampes de la photo brillent dans la brume\n• **Profondeur** désactivée – un voile uniforme\n\nSans effet sur Sigma Classic.
+Rahmen auf ein anderes Foto bewegen	déplacer le cadre sur une autre photo
+Bereich erweitern / verkleinern	étendre / réduire la plage
+Haken des gerahmten Fotos umschalten	cocher / décocher la photo encadrée
+Klick / ⇧-Klick / ⌘-Klick auf ein Foto	Clic / ⇧-clic / ⌘-clic sur une photo
+Haken umschalten / Bereich wie das erste Foto / einzeln umschalten	cocher / décocher, plage comme la première photo, une photo seule
+Aufziehen	Tracer un rectangle
+Fotos im Rechteck wählen (⇧ dazu, ⌘ umschalten)	choisir les photos du rectangle (⇧ ajoute, ⌘ inverse)
+gibt Fotos nicht frei – an der Kamera entsperren	ne donne pas ses photos – la déverrouiller sur l’appareil
+Die Kamera gibt ihre Fotos nicht frei (gesperrt). An der Kamera entsperren und Datenübertragung oder Wiedergabe wählen, dann „Neu einlesen“. Steht die USB-Verbindung auf Laden, auf Datenübertragung (MTP) oder Massenspeicher stellen; mit Massenspeicher erscheint die Karte als Laufwerk.	L’appareil ne donne pas ses photos (verrouillé). Le déverrouiller et choisir le transfert de données ou la lecture, puis « Relire ». Si la connexion USB est sur la charge, la passer sur le transfert de données (MTP) ou le stockage de masse ; avec le stockage de masse, la carte apparaît comme un lecteur.
+{n} Dateien gelesen	{n} fichiers lus
+{a} von {b} gelesen	{a} sur {b} lus
+Alle zum Import markieren	Cocher toutes pour l’import
+Auswahl auf ein anderes Foto bewegen	déplacer la sélection sur une autre photo
+Import-Haken der ausgewählten Fotos umschalten	cocher / décocher l’import des photos sélectionnées
+Im Hintergrund	En arrière-plan
+Fertig · {a}	Terminé · {a}
+Zum Monat springen	Aller au mois
+Zum Anfangsbuchstaben springen	Aller à la première lettre
+Zur Sternezahl springen	Aller aux étoiles
+Zum Wertebereich springen	Aller à la plage de valeurs
+Zum Wert springen	Aller à la valeur
+Monat, Buchstabe, Sterne … zwischen den Fotos	Mois, lettre, étoiles … entre les photos
+Sprungleiste ein/aus	Barre de saut activer/désactiver
+Gruppenüberschriften ein/aus	Titres de groupe activer/désactiver

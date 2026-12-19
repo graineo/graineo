@@ -1030,6 +1030,7 @@ const FIELDS: &[(&str, &str, bool)] = &[
     ("grain_size", "Korngröße", false),
     ("grain_rough", "Korn", false),
     ("glow", "Leuchten", false),
+    ("atmosphere", "Atmosphäre", false),
     ("sharpen", "Schärfen", false),
     ("sharpen_radius", "Schärfen", false),
     ("sharpen_mask", "Schärfen", false),

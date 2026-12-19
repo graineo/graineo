@@ -668,11 +668,16 @@ mod tests {
 
     #[test]
     fn golden_layouts_by_hand() {
+        develop::experimental::with(&["atmosphere"], golden_layouts_by_hand_all)
+    }
+
+    fn golden_layouts_by_hand_all() {
         let g = golden();
         let l = load_json(g[0].1.clone());
         let edit = l.state.tray("edit");
         assert_eq!(&edit.order[..4], &keys(&["white_balance", "tone", "noise", "favorites"]), "pinned first, then the register's order");
-        assert_eq!(edit.order.len(), registry::default_order("edit").len());
+        // a section added after the stored layout (atmosphere, 1.11) is placed by `display_order`, not stored
+        assert_eq!(edit.order.len(), registry::default_order("edit").len() - 1);
         assert_eq!(edit.floating, vec![Floating { section: "sharpening".into(), offset: Some([-340.0, 120.0]), height: None }]);
         assert_eq!(l.state.open.get("edit/sharpening"), Some(&false), "the field was collapsed: its section is closed");
         assert!(l.outdated);
@@ -952,7 +957,9 @@ mod tests {
     #[test]
     fn the_former_edit_order_has_the_registered_sections() {
         let mut a = keys(EDIT_ORDER_BEFORE_1_8);
+        // sections added after 1.8 have no place in the former orders (they follow the register's order)
         let mut b = registry::default_order("edit");
+        b.retain(|k| k != "atmosphere");
         let mut c = keys(EDIT_START_OF_1_7);
         a.sort();
         b.sort();

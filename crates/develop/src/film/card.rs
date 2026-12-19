@@ -267,11 +267,30 @@ mod tests {
     fn default_grade_per_film_and_paper() {
         // Multigrade without its own preset: grade 3; without profile data there is no value (not a failure)
         if card("kodak_trix_400").is_some() {
-            assert_eq!(default_paper_grade("kodak_trix_400", "ilford_multigrade_iv_rc"), Some(3.0));
+            assert_eq!(default_paper_grade("kodak_trix_400", "ilford_multigrade_iv_rc"), Some(2.0));
             assert_eq!(default_paper_grade("kodak_trix_400", "kodak_2302"), None);
         }
         if card("ilford_delta_400").is_some() {
             assert_eq!(default_paper_grade("ilford_delta_400", "ilford_multigrade_fb_classic"), Some(4.0));
+        }
+    }
+
+    /// Default looks of Tri-X and HP5 since 1.11.0: soft, close to the data sheets (measured on a grey wedge:
+    /// zone III L* ≈ 16, midtones ≈ 20–21 L* per stop, black L* ≈ 11). A photo stores only deviations (`film_dev` 0, `paper_grade`
+    /// −1 = default), so these values decide how every photo with the default looks.
+    #[test]
+    fn default_looks_of_trix_and_hp5() {
+        // film, development time, paper grade, paper gamma, print exposure
+        let table = [("kodak_trix_400", Some(7.0), Some(2.0), Some(1.0), Some(0.0)), ("ilford_hp5_plus", None, Some(2.0), None, Some(0.0))];
+        for (film, dev, grade, gamma, ev) in table {
+            let Ok(p) = load_profile(film) else { continue }; // no film data: nothing to check
+            let l = p.info.default_look.expect("default look");
+            assert_eq!((l.film_dev, l.paper_grade, l.paper_gamma, l.print_ev), (dev, grade, gamma, ev), "{film}");
+        }
+        let stored = crate::film::FilmSettings { active: true, stock: "kodak_trix_400".into(), ..Default::default() };
+        assert_eq!((stored.film_dev, stored.paper_grade, stored.paper_gamma), (0.0, -1.0, 1.0));
+        if card("kodak_trix_400").is_some() {
+            assert_eq!(development_info(&stored).and_then(|d| d.minutes), Some(7.0));
         }
     }
 

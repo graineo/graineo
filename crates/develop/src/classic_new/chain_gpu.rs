@@ -451,7 +451,9 @@ mod tests {
     /// This shader and the output stage with its Classic part translate for Metal, D3D12 (HLSL) and Vulkan (SPIR-V).
     #[test]
     fn shaders_validate_and_translate() {
-        for (m, src) in [("chain", include_str!("chain_gpu.wgsl")), ("sigma output", include_str!("../sigma_out_gpu.wgsl")), ("reconstruction", include_str!("region_gpu.wgsl"))] {
+        // the output stage with the libraries it is loaded with (`sigma_out_gpu::setup`: tone equalizer, fog)
+        let sigma_output = format!("{}\n{}\n{}", include_str!("../sigma_out_gpu.wgsl"), crate::tone_eq::GPU_WGSL, crate::fog::GPU_WGSL);
+        for (m, src) in [("chain", include_str!("chain_gpu.wgsl")), ("sigma output", sigma_output.as_str()), ("reconstruction", include_str!("region_gpu.wgsl"))] {
             let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{m}: {}", e.emit_to_string(src)));
             let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).unwrap_or_else(|e| panic!("{m}: {e:?}"));
             let mut hlsl = String::new();

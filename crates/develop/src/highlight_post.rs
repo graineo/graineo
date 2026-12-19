@@ -187,7 +187,7 @@ mod tests {
 
     fn lin(w: usize, h: usize) -> crate::Linear {
         let data = (0..w * h).flat_map(|i| [0.6 + 0.01 * (i % 5) as f32, 0.4, 0.2]).collect();
-        crate::Linear { mono: false, haze: None, toneq: None, width: w, height: h, data, detail: None }
+        crate::Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: None }
     }
 
     #[test]

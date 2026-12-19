@@ -987,3 +987,54 @@ A fix and polish release.
 - **Whites and Blacks for Sigma files:** they set the white and black point of the tone curve.
 - **Tone curve "Auto (Stretch)"** (formerly "Auto (Brightness)") keeps the levels stretch as a curve.
 - **AI denoise** starts with a strength that fits the ISO; existing edits are kept.
+
+## 1.11.0 · Jump Bar, Depth Mask with Eyedropper, One Preview Store, Softer Tri-X
+
+Previews move to a single store on first start, the grid gets a jump bar for every sort order, and the depth mask learns an eyedropper. Please read "Updating" at the end.
+
+### Library
+- **Import progress:** after you start an import, the window turns into a small progress view with a bar, the count and the current file; "In background" closes it, a ring on the import symbol shows the import is still running and brings the view back.
+- **Import window:** select with the keyboard like in the grid (⌘A, arrow keys, Space, ⇧-arrow, ⇧-click, Select none) and drag a rectangle over photos.
+- **Import from a USB-connected camera (PTP/MTP):** cameras that do not appear as a drive are listed next to your cards; photos are copied and verified, nothing on the camera is changed.
+- **Jump bar for every sort order:** the strip on the right of the grid now works with any sorting. By capture date it shows months as before; by name the initial letters (A–Z, "0–9", "#") or, for camera files that all start alike, prefix and number block ("IMG_0000–0999"); by stars from five stars down to "no stars"; by aesthetic score in the bands of that column; by a text field (city, country, camera, lens, photographer …) one mark per value. Hovering shows a label with the group name.
+- **Group dividers in the grid:** a thin line with the group name (month and year, letter, stars …) above each group; photos without a capture date form "No Date". The switch in the grid options is now called "Dividers". Arrow keys jump across dividers within the same column.
+- **Sorting in the filter header:** the sort order sits in the top row of the filter block, so it stays visible when FILTER is collapsed. In a narrow centre it shrinks to an arrow with the order in its tooltip.
+- **Calmer grid:** photos whose capture time is read with the preview are sorted into place after each batch, tiles have more room (title, photo and stars), and during a long import the grid re-sorts only every few seconds.
+- **One preview store:** every photo, virtual copies included, has one small developed preview for the grid and placeholders and, for photos on other drives, one large offline copy. Previews can all be rebuilt, so a size limit may remove them and they come back; previews of photos whose original is not reachable are kept.
+- **Preview size:** choose 512, 1024 or 1280 px in Settings (default 1280). Offline copies have their own size limit.
+- **Storage overview:** counted categories appear sooner while others follow in the background, old values stay until a category is counted again, and counting large preview folders on macOS is several times faster.
+
+### Interface
+- **Navigator shortcut:** ⇧N turns the navigator (the small overview at the bottom right of a zoomed photo) on or off, the same as View → Navigator on Zoom.
+- **Grid menu in the bottom bar:** one "Grid" button opens a menu with the jump bar and the group headings as labelled switches with short descriptions and keyboard shortcuts (⌥J, ⌥H), also in the View menu.
+- **Depth mask:** a depth histogram above the "Near – Far" band, an eyedropper that sets "Near" with the first click on the photo and "Far" with the second, and a choice "Off · Slice · Map" (the slice darkens everything outside the range and follows the handles instantly).
+- **Depth runs on the graphics card** and falls back to the processor when the card is unavailable or turned off.
+- **Recipes remember their origin:** the recipe applied to a photo is stored with its settings. After you change a value, "changed" stays in the PRINT header, also after a restart, and appears on the recipe it came from. Your own recipe can be overwritten with the photo's film values (⋮ → "Update …", with confirmation; ⌘Z brings the old recipe back). "+ Save as recipe" sits in the PRINT header.
+- **Look returns to the photo:** "Look" in the left rail always leads back to the single photo in Photos, with the edit tools on the right and the Look panel on the left, also from the Film Lab and from Print.
+- **One mark in the rail:** the active dot gets exactly one mark, whether the left panel is open or collapsed.
+- **Tidier panels:** selection rows and single secondary buttons at the top of a card span the full width, in line with the menus and lists below; duplicated texts are gone.
+- **Scroll bars fade out:** in side panels and embedded lists they appear only when you hover, scroll or drag; the grid bar stays visible.
+- **The TONE panel is one shared module** for Sigma files, other raw files and finished images: the same sliders and the same reset everywhere.
+
+### Image
+- **Black-and-white films switch the treatment:** choosing a black-and-white film such as Tri-X sets the treatment to "Black & white"; going back to a colour film sets "Colour". Film names are short and equal everywhere; the grain format starts at 35 mm for newly chosen films.
+- **Softer Tri-X 400 and HP5 Plus,** closer to the data sheets: Tri-X develops 7 minutes instead of 9, paper grade 2 instead of 3, HP5 without brightened print. Zone III stays visible and grain shows in the shadows. The former hard look is available as the recipe "Tri-X 400 · hard reportage" (push +1, coarse grain, burned highlights); new is "Tri-X 400 · long scale" (6 minutes, grade 1).
+- **Kodachrome 25 and 64** are punchier and warmer: more contrast and denser shadows after the curves of the Kodak data sheet, richer yellows and oranges.
+- **Grain menu:** with a film active, the Grain group in Effects shows the film grain (amount, size, roughness, format) instead of a second grain on top.
+- **Highlights and Shadows for Foveon colour photos** act at the ends of the range like with other raw files: Highlights −1 darkens bright areas by more than 10 L* and leaves mid-grey alone, Shadows +1 lifts dark areas by about 9 L*. New edits use "Image processing 1.11"; existing edits stay unchanged until you choose "Switch to image processing 1.11".
+- **Sharpening without speckles in saturated colours:** the fine-detail slider no longer produces coloured speckles in strong red or blue, and colour noise reduction no longer amplifies noise in deep saturated blue. Grey, skin and pastels are unchanged.
+- **Histogram dragging** in raw photos uses the same limits as the sliders (exposure up to ±5, highlights and shadows up to ±100 %).
+- **SD1 Merrill:** a greenish cast on one side of certain shots is fixed.
+
+### Other
+- **Edited photos open cleanly:** opening an edited photo shows a loading spinner and then the edit, instead of briefly showing the original.
+- **Backups:** a backup destination on a drive under /Volumes is recognised as reachable, and nothing is created under a missing drive; after an update only the newest pre-migration backup is kept, compressed.
+- **Housekeeping and hardening:** reports and move logs no longer grow without limit, files are written safely, settings and sidecar files are read up to a size limit, and the time bar no longer crashes in very small windows.
+
+### Updating
+- **Previews are moved on first start.** graineo moves your existing previews into the new store in the background, with a pause button. Nothing is recalculated, old files are removed only after the new ones have been checked, and quitting in the middle does no harm. Library, edits and originals are not touched.
+- **Previews of edited photos are rebuilt.** The small preview is now 1280 px by default, so previews of edited photos are re-developed in the background at low priority. Until then the grid may show the earlier look of photos with Tri-X, HP5, Kodachrome, a film with effect grain, or strongly saturated colours with sharpening or colour noise reduction.
+- **Film and effect grain:** with a film active, the grain of the film applies; an additionally set effect grain has no effect. The value stays stored.
+- **Looks changed:** photos with Tri-X 400, HP5 Plus, Kodachrome 25 or 64 at the default look a little different; sharpening or clarity in very saturated colours can look slightly different, too.
+- **Going back to 1.10.1 is possible.** The library stays compatible. 1.10.1 does not know the new preview store, so offline copies of photos on drives that are not connected are not shown there until the drive is back. Edits that use the recipe of origin or "film grain off" are shown as "edit from a newer version" in 1.10.1 and are not overwritten.
+- **Viewing a backup** no longer tidies previews or offline copies.

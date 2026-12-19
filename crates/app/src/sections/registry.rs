@@ -36,6 +36,8 @@ pub struct SectionDef {
     pub title: &'static str,
     /// open when it was never opened or closed (its start state; test hooks may open it, `Section::default_open`)
     pub default_open: bool,
+    /// hidden unless this experimental feature is on ([`develop::experimental`]); `None`: always there
+    pub experimental: Option<&'static str>,
 }
 
 /// The trays, in no particular order.
@@ -54,12 +56,24 @@ pub static TRAYS: &[TrayDef] = &[
 
 /// A section open at the start.
 const fn s(tray: &'static str, key: &'static str, title: &'static str) -> SectionDef {
-    SectionDef { tray, key, title, default_open: true }
+    SectionDef { tray, key, title, default_open: true, experimental: None }
 }
 
 /// A section closed at the start.
 const fn c(tray: &'static str, key: &'static str, title: &'static str) -> SectionDef {
-    SectionDef { tray, key, title, default_open: false }
+    SectionDef { tray, key, title, default_open: false, experimental: None }
+}
+
+/// A section closed at the start that exists only while the experimental feature `feature` is on.
+const fn hidden(tray: &'static str, key: &'static str, title: &'static str, feature: &'static str) -> SectionDef {
+    SectionDef { tray, key, title, default_open: false, experimental: Some(feature) }
+}
+
+impl SectionDef {
+    /// Is the section there (not an experimental one that is switched off)?
+    pub fn available(&self) -> bool {
+        self.experimental.is_none_or(develop::experimental::enabled)
+    }
 }
 
 /// Every section of every tray, per tray in default order. The register is the one source of a tray's default order:
@@ -89,6 +103,8 @@ pub static SECTIONS: &[SectionDef] = &[
     c("edit", "color_casts", "Ausgebrannte Lichter"),
     // look
     c("edit", "effects", "Effekte"),
+    // hidden in 1.11 (user decision), switch `atmosphere` ([`develop::experimental`])
+    hidden("edit", "atmosphere", "Atmosphäre", develop::atmosphere::EXPERIMENT),
     // calibration: Sigma, colour only
     c("edit", "layer_mixer", "Schichtmischer"),
     // Info (library and Develop, `library_ui.rs`)
@@ -233,7 +249,7 @@ pub fn movable(name: &str) -> bool {
 
 /// The sections of tray `name` in default order.
 pub fn sections_of(tray: &str) -> impl Iterator<Item = &'static SectionDef> + '_ {
-    SECTIONS.iter().filter(move |d| d.tray == tray)
+    SECTIONS.iter().filter(move |d| d.tray == tray && d.available())
 }
 
 /// The keys of tray `name` in default order.
@@ -325,6 +341,7 @@ mod tests {
             "Kalibrierung" => "calibration",
             "Farbtonung" => "color_grading",
             "Effekte" => "effects",
+            "Atmosphäre" => "atmosphere",
             "Schichtmischer" => "layer_mixer",
             "Objektivkorrekturen" => "lens",
             "Details" => "sharpening",
@@ -376,11 +393,15 @@ mod tests {
     /// The start states moved from the call sites into the register (step S7): as the call sites had them.
     #[test]
     fn start_states_as_at_the_call_sites_before() {
+        develop::experimental::with(&["atmosphere"], start_states_as_at_the_call_sites_before_all)
+    }
+
+    fn start_states_as_at_the_call_sites_before_all() {
         let closed: Vec<&str> = SECTIONS.iter().filter(|d| !d.default_open).map(|d| d.key).collect();
         assert_eq!(
             closed,
             // (in register order; the Edit tray's default order changed on 04.12.2026, its start states did not)
-            vec!["tone_curve", "tone_equalizer", "color_mixer", "skin_tones", "color_grading", "color_harmony", "sharpening", "lens", "color_casts", "effects", "layer_mixer", "capture_details", "collections", "schichten_exportieren", "aufnahme", "erweitert"]
+            vec!["tone_curve", "tone_equalizer", "color_mixer", "skin_tones", "color_grading", "color_harmony", "sharpening", "lens", "color_casts", "effects", "atmosphere", "layer_mixer", "capture_details", "collections", "schichten_exportieren", "aufnahme", "erweitert"]
         );
         assert_eq!(default_open(Some("info"), "Sammlungen"), Some(false));
         assert_eq!(default_open(None, "Sammlungen"), Some(true));
@@ -395,13 +416,38 @@ mod tests {
     /// calibration.
     #[test]
     fn the_edit_tray_stands_in_the_order_a_photographer_works() {
+        develop::experimental::with(&["atmosphere"], the_edit_tray_stands_in_the_order_a_photographer_works_all)
+    }
+
+    fn the_edit_tray_stands_in_the_order_a_photographer_works_all() {
         assert_eq!(
             default_order("edit"),
             vec![
                 "favorites", "white_balance", "tone", "presence", "tone_curve", "tone_equalizer", "color_mixer", "bw_layer_mix", "skin_tones", "color_grading",
-                "color_harmony", "sharpening", "noise", "lens", "color_casts", "effects", "layer_mixer",
+                "color_harmony", "sharpening", "noise", "lens", "color_casts", "effects", "atmosphere", "layer_mixer",
             ]
         );
+    }
+
+    /// Atmosphere is hidden in 1.11: without the experimental switch it is nowhere (register, transfer groups, fog not
+    /// effective), and a photo without fog keeps its fingerprint; with the switch everything is there.
+    #[test]
+    fn atmosphere_is_hidden_without_the_switch() {
+        assert!(!default_order("edit").contains(&"atmosphere".to_string()));
+        assert!(sections_of("edit").all(|d| d.key != "atmosphere"));
+        let i = crate::paste::GROUPS.iter().position(|(n, _)| *n == "Atmosphäre").unwrap();
+        assert!(!crate::paste::offered(i));
+        let fog = develop::Settings { atmosphere: develop::atmosphere::Atmosphere { amount: 0.8, depth: false, ..Default::default() }, ..Default::default() };
+        assert!(!develop::atmosphere::active(&fog));
+        let pasted = crate::paste::merge(&develop::Settings::default(), &fog, &crate::paste::Groups::all());
+        assert!(pasted.atmosphere.is_default(), "the group does not transfer while hidden");
+        assert_eq!(engine::fingerprint::settings_fp(&develop::Settings::default()), engine::fingerprint::settings_fp(&develop::Settings { atmosphere: Default::default(), ..Default::default() }));
+        develop::experimental::with(&["atmosphere"], || {
+            assert!(default_order("edit").contains(&"atmosphere".to_string()));
+            assert!(crate::paste::offered(i));
+            assert!(develop::atmosphere::active(&fog));
+            assert_eq!(crate::paste::merge(&develop::Settings::default(), &fog, &crate::paste::Groups::all()).atmosphere.amount, 0.8);
+        });
     }
 
     #[test]

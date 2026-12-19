@@ -163,6 +163,8 @@ menu-proof-prophoto = ProPhoto
 menu-proof-toggle = Activar/desactivar prueba
 menu-gamut-warning = Aviso de gama
 menu-navigator = Navegador al ampliar
+menu-jump-bar = Barra de salto
+menu-group-heads = Encabezados de grupo
 menu-auto-advance = Avanzar al marcar
 
 menu-reset-tool-layout = Restablecer disposición

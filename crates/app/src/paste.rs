@@ -22,6 +22,7 @@ pub const GROUPS: [(&str, &str); N] = [
     ("Schichtmischer", "Foveon-Schichten frei auf Rot, Grün, Blau verteilen"),
     ("Farbtonung", ""),
     ("Effekte", "Vignette, Korn, matte Tiefen"),
+    ("Atmosphäre", "Nebel mit Tiefe: Menge, Dichte, Start, Farbe"),
     ("Film", "Filmsimulation: Film, Papier, Belichtung, Abzugsfarbe, Korn, Halation, Kontrast"),
     ("Objektivkorrekturen", "Objektivprofil bzw. chromatische Aberration"),
     ("Farbsäume", "Violett und Grün: Betrag, Farbton-Bereich"),
@@ -33,7 +34,7 @@ pub const GROUPS: [(&str, &str); N] = [
 ];
 
 /// Number of groups.
-pub const N: usize = 23;
+pub const N: usize = 24;
 
 /// The current name of a group stored under an older name (camera defaults): "Farbstiche" and "Color Grading" were
 /// renamed in 1.7.
@@ -43,6 +44,12 @@ pub fn canonical(name: &str) -> &str {
         "Color Grading" => "Farbtonung",
         n => n,
     }
+}
+
+/// Is group `i` offered? (The group "Atmosphäre" only with the experimental switch, `develop::experimental`; a group
+/// that is not offered never transfers, see [`merge`].)
+pub fn offered(i: usize) -> bool {
+    GROUPS[i].0 != "Atmosphäre" || develop::experimental::enabled(develop::atmosphere::EXPERIMENT)
 }
 
 /// Position of a group in [`GROUPS`] (access by name so that new groups do not shift the
@@ -79,6 +86,7 @@ pub fn for_section(title: &str) -> Option<Groups> {
         "Farbtonung" => &["Farbtonung"],
         "Kalibrierung" => &["Profil"],
         "Effekte" => &["Effekte"],
+        "Atmosphäre" => &["Atmosphäre"],
         "Film" | "Filmsimulation" => &["Film"],
         "Objektivkorrekturen" => &["Objektivkorrekturen", "Farbsäume"],
         "Lokale Korrekturen" => &["Lokale Korrekturen"],
@@ -234,8 +242,14 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
         s.bypass.grain = src.bypass.grain;
         s.bypass.glow = src.bypass.glow;
     }
+    if on("Atmosphäre") && offered(index("Atmosphäre")) {
+        // the depth map belongs to the photo: the target keeps its own (empty: computed anew when it is drawn)
+        s.atmosphere = develop::atmosphere::Atmosphere { depth_map: dst.atmosphere.depth_map.clone(), ..src.atmosphere.clone() };
+        s.bypass.atmosphere = src.bypass.atmosphere;
+    }
     if on("Film") {
         s.film = src.film.clone();
+        s.look_origin = src.look_origin.clone();
         s.bypass.film = src.bypass.film;
     }
     if on("Objektivkorrekturen") {
@@ -331,6 +345,26 @@ pub fn dialog(ctx: &egui::Context, open: &mut bool, groups: &mut Groups, warning
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The fog travels with its values, its depth map never: the target keeps its own (or none, then it is computed anew).
+    #[test]
+    fn the_fog_travels_without_the_depth_map() {
+        develop::experimental::with(&["atmosphere"], the_fog_travels_without_the_depth_map_on)
+    }
+
+    fn the_fog_travels_without_the_depth_map_on() {
+        let mut src = Settings::default();
+        src.atmosphere = develop::atmosphere::Atmosphere { amount: 0.6, density: 0.3, depth_map: "sha256:src".into(), ..Default::default() };
+        let mut dst = Settings::default();
+        dst.atmosphere.depth_map = "sha256:dst".into();
+        let g = Groups::from_names(["Atmosphäre"]);
+        let out = merge(&dst, &src, &g);
+        assert_eq!((out.atmosphere.amount, out.atmosphere.density), (0.6, 0.3));
+        assert_eq!(out.atmosphere.depth_map, "sha256:dst");
+        assert_eq!(merge(&Settings::default(), &src, &Groups::all()).atmosphere.depth_map, "");
+        // not selected: nothing changes
+        assert_eq!(merge(&dst, &src, &Groups::from_names(["Effekte"])).atmosphere, dst.atmosphere);
+    }
 
     /// Audit 1.7 B3: the wide-angle correction travels, its field of view never (the target keeps its own; unknown
     /// stays unknown until the target's file gives it).
@@ -437,7 +471,8 @@ mod tests {
 pub fn group_choice(ui: &mut egui::Ui, id: &str, groups: &mut Groups) {
     crate::dialog::options(ui, |ui| {
         egui::Grid::new(id).num_columns(2).spacing([16.0, 2.0]).show(ui, |ui| {
-            for (i, (name, hint)) in GROUPS.iter().enumerate() {
+            let mut shown = 0;
+            for (i, (name, hint)) in GROUPS.iter().enumerate().filter(|(i, _)| offered(*i)) {
                 ui.vertical(|ui| {
                     ui.set_width(310.0);
                     crate::lr::checkbox(ui, &mut groups.0[i], crate::tr(name));
@@ -446,7 +481,8 @@ pub fn group_choice(ui: &mut egui::Ui, id: &str, groups: &mut Groups) {
                         ui.add(egui::Label::new(egui::RichText::new(if hint.is_empty() { " " } else { crate::tr(hint) }).small().color(lr::TEXT_DIM())).wrap());
                     });
                 });
-                if i % 2 == 1 {
+                shown += 1;
+                if shown % 2 == 0 {
                     ui.end_row();
                 }
             }

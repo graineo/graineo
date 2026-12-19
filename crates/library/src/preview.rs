@@ -15,7 +15,8 @@
 //!   orientation changes, the stored previews are turned in place ([`turn`]) – nothing is developed again.
 //!   Until 1.8.1 the key also carried the library orientation; [`legacy_keys`] moves such entries once.
 //! - Offline copy (the large level) only for photos whose original is NOT on the startup volume (external drive,
-//!   NAS – whether connected or not, [`Cache::set_protection`]): prepared in the background and never evicted, it
+//!   NAS – whether connected or not, [`Cache::set_protection`]): prepared in the background; a separate optional limit
+//!   may remove older copies of reachable originals, while unreachable originals stay protected. It
 //!   is the only view once the drive is gone. Photos on this Mac get no large preview: the single image shows the
 //!   small one as a placeholder and then loads the original. There is no limit in GB; below [`MIN_FREE`] of free
 //!   space on the volume nothing more is written (and nothing is deleted for it).
@@ -39,6 +40,8 @@ mod backlog;
 mod one_read;
 pub mod guarded_read;
 pub mod legacy_keys;
+pub mod migrate;
+pub mod store;
 pub mod turn;
 mod workarounds;
 use workarounds::{any_tiff_jpeg, cr3_fast, dng_fast, iiq_fast, nef_fast, orf_fast, srw_fast};
@@ -46,14 +49,16 @@ use workarounds::{any_tiff_jpeg, cr3_fast, dng_fast, iiq_fast, nef_fast, orf_fas
 use workarounds::iiq_preview_bytes;
 
 /// Choices of the small level (grid, filmstrip, search). Earlier choice 256 is read as 512.
-pub const SMALL_CHOICES: [u32; 2] = [512, 1024];
+pub const SMALL_CHOICES: [u32; 3] = [512, 1024, 1280];
 /// Largest small level: everything above it is a large level (offline copy).
-pub const SMALL_MAX: u32 = 1024;
+pub const SMALL_MAX: u32 = 1280;
 /// "Full resolution" as a level (the embedded preview or the development unreduced; JPEG cannot be larger).
 pub const FULL: u32 = 65535;
 /// Choices of the large level, the offline copy for photos on other drives (setting `previewLarge`).
 pub const LARGE_CHOICES: [u32; 3] = [2560, 4000, FULL];
-pub const SMALL_DEFAULT: u32 = 512;
+pub const SMALL_DEFAULT: u32 = 1280;
+/// The small level of the versions before the choice existed.
+const SMALL_EARLIER: u32 = 512;
 pub const LARGE_DEFAULT: u32 = 2560;
 /// Stored choice for disabling offline copies; never used as an image size.
 pub const OFF: u32 = 1;
@@ -167,9 +172,13 @@ static LEVELS_CHANGED: AtomicBool = AtomicBool::new(false);
 /// "Regenerate previews" requested ([`take_regenerate`]).
 static REGENERATE: AtomicBool = AtomicBool::new(false);
 
-/// Small level from a setting value (unknown values and the earlier 256: default 512).
+/// Small level from a setting value (unknown values and the earlier 256: the default).
 pub fn parse_small(v: &serde_json::Value) -> u32 {
-    v.as_u64().map(|n| n as u32).filter(|n| SMALL_CHOICES.contains(n)).unwrap_or(SMALL_DEFAULT)
+    match v.as_u64().map(|n| n as u32) {
+        Some(256) => 512,
+        Some(n) if SMALL_CHOICES.contains(&n) => n,
+        _ => SMALL_DEFAULT,
+    }
 }
 
 /// Large level from a setting value: 2560, 4000 or "full" (unknown values: default).
@@ -190,10 +199,50 @@ pub fn large_value(level: u32) -> serde_json::Value {
     }
 }
 
+/// Is there a folder with 2-hex-digit name holding files (the layout of the key folders and of the store's folders)?
+fn has_key_folders(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|rd| {
+        rd.flatten().any(|e| {
+            e.file_name().to_str().is_some_and(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+                && std::fs::read_dir(e.path()).is_ok_and(|mut r| r.next().is_some())
+        })
+    })
+}
+
+/// Previews of an earlier version are there (key folders, developed grid previews, or the store): an installation
+/// that was updated, as opposed to a new one.
+fn existing_previews() -> bool {
+    let dir = crate::cache_folder();
+    has_key_folders(&dir)
+        || has_key_folders(&dir.join(STORE_FOLDER))
+        || std::fs::read_dir(developed_folder()).is_ok_and(|rd| rd.flatten().any(|e| e.path().extension().is_some_and(|x| x == "jpg")))
+}
+
+/// Setting value of the small level; without a stored value: new installations take the default, installations that
+/// already have previews keep the size these have (512, the earlier default), so an update makes nothing anew; the
+/// value is written down then.
+fn stored_small(s: &serde_json::Value) -> u32 {
+    let v = s.get("previewSmall");
+    let (level, write) = small_from(v, v.is_none() && existing_previews());
+    if write {
+        crate::settings::set("previewSmall", serde_json::json!(level));
+    }
+    level
+}
+
+/// (level, write it down) from the stored value; `existing`: there are previews of an earlier version.
+fn small_from(stored: Option<&serde_json::Value>, existing: bool) -> (u32, bool) {
+    match stored {
+        Some(v) => (parse_small(v), false),
+        None if existing => (SMALL_EARLIER, true),
+        None => (SMALL_DEFAULT, false),
+    }
+}
+
 fn load_levels() {
     if SMALL_LEVEL.load(Ordering::Relaxed) == 0 {
         let s = crate::settings::read();
-        let _ = SMALL_LEVEL.compare_exchange(0, parse_small(s.get("previewSmall").unwrap_or(&serde_json::Value::Null)), Ordering::Relaxed, Ordering::Relaxed);
+        let _ = SMALL_LEVEL.compare_exchange(0, stored_small(&s), Ordering::Relaxed, Ordering::Relaxed);
         let _ = LARGE_LEVEL.compare_exchange(0, parse_large(s.get("previewLarge").unwrap_or(&serde_json::Value::Null)), Ordering::Relaxed, Ordering::Relaxed);
     }
 }
@@ -219,6 +268,43 @@ pub fn offline_level() -> Option<u32> { match large_choice() { OFF => None, leve
 
 /// Whether background offline copies are enabled.
 pub fn offline_enabled() -> bool { offline_level().is_some() }
+
+/// Maximum bytes for offline copies; zero or a missing setting means unlimited.
+static OFFLINE_LIMIT: std::sync::OnceLock<AtomicU64> = std::sync::OnceLock::new();
+pub const OFFLINE_LIMIT_CHOICES: [u64; 5] = [0, 10, 20, 50, 100];
+fn offline_limit_cell() -> &'static AtomicU64 {
+    OFFLINE_LIMIT.get_or_init(|| AtomicU64::new(parse_offline_limit(&crate::settings::value("offlineCopyLimitGB"))))
+}
+pub fn parse_offline_limit(value: &serde_json::Value) -> u64 {
+    value.as_u64().filter(|n| OFFLINE_LIMIT_CHOICES.contains(n)).unwrap_or(0)
+}
+pub fn offline_limit_gb() -> u64 { offline_limit_cell().load(Ordering::Relaxed) }
+pub fn offline_limit_bytes() -> Option<u64> { (offline_limit_gb() > 0).then(|| offline_limit_gb() * GB) }
+pub fn set_offline_limit_gb(gb: u64) {
+    if OFFLINE_LIMIT_CHOICES.contains(&gb) {
+        offline_limit_cell().store(gb, Ordering::Relaxed);
+        crate::settings::set("offlineCopyLimitGB", serde_json::json!(gb));
+        LEVELS_CHANGED.store(true, Ordering::SeqCst);
+    }
+}
+fn offline_target(limit: u64) -> u64 { limit / 100 * 90 }
+
+/// The single rule for the offline budget, asked both before developing and before writing.
+/// Before the work the size is unknown: the copy must fit below the 90% target with an estimate
+/// (`max(previous, average large preview)`). The write itself only has to fit below the limit: the 10% between
+/// target and limit absorbs the estimate error, so work that was admitted is never thrown away afterwards
+/// (a single JPEG is far smaller than 10% of even the smallest limit).
+fn offline_admission(used: u64, reserved: u64, previous: u64, incoming: OfflineSize, limit: u64) -> bool {
+    let (incoming, bound) = match incoming {
+        OfflineSize::Estimate(e) => (e.max(previous), offline_target(limit)),
+        OfflineSize::Actual(a) => (a, limit),
+    };
+    used.saturating_add(reserved).saturating_add(incoming.saturating_sub(previous)) <= bound
+}
+
+/// Size of an offline copy for [`offline_admission`]: estimated before developing, exact before writing.
+#[derive(Clone, Copy)]
+enum OfflineSize { Estimate(u64), Actual(u64) }
 
 fn background_level_allowed(enabled: bool, level: u32) -> bool { enabled || !is_heavy(level) }
 
@@ -261,6 +347,61 @@ pub fn is_heavy(level: u32) -> bool {
 }
 
 // ───────────────────────────────────────────── Package folder and moving in
+
+/// Last rendered single-image placeholders (distinct from the developed grid previews).
+pub fn last_view_folder() -> PathBuf {
+    static MOVED: std::sync::Once = std::sync::Once::new();
+    let target = crate::cache_folder().join("developed");
+    MOVED.call_once(|| {
+        let old = crate::data_dir().join("previews").join("developed");
+        let destination = target.clone();
+        sysdirs::thread::background("move-last-views", move || {
+            if let Err(e) = move_last_views(&old, &destination) { eprintln!("last views: migration incomplete: {e}"); }
+        });
+    });
+    target
+}
+
+/// Move only missing entries; collisions and failures leave the original in place.
+pub fn move_last_views(old: &Path, target: &Path) -> Result<usize, String> {
+    if old == target || !old.is_dir() { return Ok(0); }
+    std::fs::create_dir_all(target).map_err(|e| e.to_string())?;
+    let mut moved = 0;
+    let mut error = None;
+    for entry in std::fs::read_dir(old).map_err(|e| e.to_string())?.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_file()) { continue; }
+        let dest = target.join(entry.file_name());
+        if dest.exists() { continue; }
+        match crate::files::rename_no_replace(&entry.path(), &dest) {
+            Ok(()) => moved += 1,
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+                // A custom preview folder can be on another volume. Copy through a side file, verify,
+                // and only then remove the unchanged source; never replace an existing target.
+                let copy = || -> std::io::Result<()> {
+                    use std::io::Write;
+                    let source = entry.path();
+                    let bytes = std::fs::read(&source)?;
+                    let temp = target.join(format!(".last-view-{}-{}.tmp", std::process::id(), moved));
+                    let result = (|| {
+                        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+                        file.write_all(&bytes)?;
+                        file.sync_all()?;
+                        if std::fs::read(&temp)? != bytes { return Err(std::io::Error::other("last view copy mismatch")); }
+                        crate::files::rename_no_replace(&temp, &dest)?;
+                        if std::fs::read(&source)? == bytes { std::fs::remove_file(&source)?; }
+                        Ok(())
+                    })();
+                    if result.is_err() { let _ = std::fs::remove_file(&temp); }
+                    result
+                };
+                match copy() { Ok(()) => moved += 1, Err(e) => error = Some(e.to_string()) }
+            }
+            Err(_) => {} // a concurrent target wins; keep the source
+        }
+    }
+    let _ = std::fs::remove_dir(old);
+    if let Some(e) = error { Err(e) } else { Ok(moved) }
+}
 
 /// Moves the previous cache folder `old` into `new` by renaming (never copying). If `new` does not exist
 /// yet, each entry is renamed over; if it exists, only what is missing there is moved and the rest of the old folder
@@ -328,6 +469,7 @@ struct State {
     protected: HashSet<u64>,
     /// of these: not reachable right now (also kept on "regenerate")
     unreachable: HashSet<u64>,
+    offline_paths: HashMap<u64, PathBuf>,
     /// counts the calls of [`Cache::set_protection`]
     protection_generation: u64,
     /// protection was set at least once: before that nothing is evicted (the app doesn't know yet which
@@ -339,11 +481,22 @@ struct State {
     large_bytes: u64,
     /// bytes of the large levels of protected photos (other drives, unreachable; never evicted)
     large_protected_bytes: u64,
+    offline_reserved: u64,
     /// number of large previews (all photos)
     large_files: usize,
 }
 
 impl State {
+    /// Owner of the offline budget rule ([`offline_admission`]): only large copies of protected photos (other
+    /// drives) count; before the protection is known nothing heavy is admitted.
+    fn offline_admits(&self, key: u64, level: u32, size: OfflineSize, limit: u64) -> bool {
+        if !is_heavy(level) { return true; }
+        if !self.protection_known { return false; }
+        if !self.protected.contains(&key) { return true; }
+        let previous = self.files.get(&(key, level)).map_or(0, |e| e.bytes);
+        offline_admission(self.large_protected_bytes, self.offline_reserved, previous, size, limit)
+    }
+
     fn add(&mut self, k: (u64, u32), bytes: u64, last: u64) {
         if let Some(old) = self.files.insert(k, Entry { bytes, last }) {
             self.account(k, old.bytes, false);
@@ -420,6 +573,24 @@ pub struct Cache {
     /// keys (file version) whose preview failed for good ([`guarded_read::failed_for_good`]): not tried again, also
     /// after a restart, until the file changes (a new key)
     unreadable: Mutex<HashSet<u64>>,
+    /// the store by image ID ([`store::Store`], `<dir>/images`): where every new preview goes; the older files of this
+    /// cache (path keys) are only read until the migration has moved them over
+    store: Arc<store::Store>,
+}
+
+/// Folder of the store by image ID inside the cache folder.
+const STORE_FOLDER: &str = "images";
+
+/// Folder of the store by image ID (inside the cache folder).
+pub fn store_folder() -> PathBuf {
+    crate::cache_folder().join(STORE_FOLDER)
+}
+
+/// The store by image ID at its standard place (one per process, shared by the cache of the library, the large
+/// previews, the placeholder in Develop and the remote access).
+pub fn standard_store() -> Arc<store::Store> {
+    static STORE: std::sync::OnceLock<Arc<store::Store>> = std::sync::OnceLock::new();
+    STORE.get_or_init(|| Arc::new(store::Store::open(&store_folder()))).clone()
 }
 
 /// File in the cache folder listing the keys of [`Cache::unreadable`] (one hex key per line).
@@ -442,6 +613,10 @@ fn is_shard(name: &str) -> bool {
 impl Cache {
     /// Opens the cache and reads the inventory (file names + size, older ones evicted first).
     pub fn open(dir: &Path) -> Cache {
+        Self::open_with(dir, Arc::new(store::Store::open(&dir.join(STORE_FOLDER))))
+    }
+
+    fn open_with(dir: &Path, store: Arc<store::Store>) -> Cache {
         let _ = std::fs::create_dir_all(dir);
         let mut list: Vec<((u64, u32), u64, std::time::SystemTime)> = Vec::new();
         if let Ok(rd) = std::fs::read_dir(dir) {
@@ -463,7 +638,7 @@ impl Cache {
             }
         }
         list.sort_by_key(|e| e.2);
-        let mut state = State { files: HashMap::with_capacity(list.len()), sum_total: 0, clock: 0, protected: HashSet::new(), unreachable: HashSet::new(), protection_known: false, protection_generation: 0, small_bytes: 0, large_bytes: 0, large_protected_bytes: 0, large_files: 0 };
+        let mut state = State { files: HashMap::with_capacity(list.len()), sum_total: 0, clock: 0, protected: HashSet::new(), unreachable: HashSet::new(), offline_paths: HashMap::new(), protection_known: false, protection_generation: 0, small_bytes: 0, large_bytes: 0, large_protected_bytes: 0, offline_reserved: 0, large_files: 0 };
         for (i, (k, b, _)) in list.into_iter().enumerate() {
             state.add(k, b, i as u64);
         }
@@ -476,7 +651,27 @@ impl Cache {
             paused: AtomicBool::new(false),
             space_looked: Mutex::new(None),
             unreadable: Mutex::new(read_unreadable(dir)),
+            store,
         }
+    }
+
+    /// The store by image ID (see [`store`]).
+    pub fn store(&self) -> &Arc<store::Store> {
+        &self.store
+    }
+
+    /// Is this level of the photo stored: in the store (by image ID, or by the stand-in of `key` for a photo outside
+    /// the library), or (older files, until the migration has moved them) in this cache under `key`?
+    pub fn holds(&self, image: i64, key: u64, level: u32) -> bool {
+        self.store.has(store::store_id(image, key), kind_of(level)) || self.has(key, level)
+    }
+
+    /// Does the stored preview of this level show the development (not the camera's picture)?
+    pub fn holds_developed(&self, image: i64, key: u64, level: u32) -> bool {
+        if let Some(m) = self.store.mark(store::store_id(image, key), kind_of(level)) {
+            return m.look == store::Look::Developed;
+        }
+        self.has(key, level) && self.is_developed(key, level)
     }
 
     /// Did the preview of this file version fail for good (damaged file, ImageIO hung)?
@@ -510,7 +705,7 @@ impl Cache {
                 }
             }
         });
-        Self::open(&dir)
+        Self::open_with(&dir, standard_store())
     }
 
     pub fn folder(&self) -> &Path {
@@ -536,10 +731,16 @@ impl Cache {
     /// evicted – they are the only view once the drive is gone. Replaces the previous sets. Until the first call
     /// nothing is evicted at all.
     pub fn set_protection(&self, other_drives: HashSet<u64>, unreachable: HashSet<u64>) {
+        self.set_protection_with_paths(other_drives, unreachable, HashMap::new());
+    }
+
+    /// Keep the original paths so an offline trim can recheck reachability immediately before deletion.
+    pub fn set_protection_with_paths(&self, other_drives: HashSet<u64>, unreachable: HashSet<u64>, paths: HashMap<u64, PathBuf>) {
         let mut s = self.state.lock().unwrap();
         s.protected = other_drives;
         s.protected.extend(unreachable.iter().copied());
         s.unreachable = unreachable;
+        s.offline_paths = paths;
         s.protection_known = true;
         s.protection_generation += 1;
         s.recount();
@@ -560,6 +761,71 @@ impl Cache {
     /// prepared in the background; for photos on this Mac it is made when viewed (the original loads fast anyway).
     pub fn is_protected(&self, key: u64) -> bool {
         self.state.lock().unwrap().protected.contains(&key)
+    }
+
+    /// Snapshot of offline copies, without filesystem access under the inventory lock.
+    fn offline_inventory(&self) -> Vec<((u64, u32), u64, u64, Option<PathBuf>, bool)> {
+        let s = self.state.lock().unwrap();
+        s.files.iter().filter(|((key, level), _)| is_heavy(*level) && s.protected.contains(key))
+            .map(|(key, e)| (*key, e.bytes, e.last, s.offline_paths.get(&key.0).cloned(), s.unreachable.contains(&key.0))).collect()
+    }
+
+    /// Bytes whose originals are missing or whose reachability is not known (call off the UI thread).
+    pub fn offline_unreachable_bytes(&self) -> u64 {
+        let mut folders = HashMap::<PathBuf, bool>::new();
+        self.offline_inventory().into_iter().filter(|(_, _, _, path, gone)| {
+            if *gone { return true; }
+            let Some(parent) = path.as_ref().and_then(|p| p.parent()) else { return true };
+            !*folders.entry(parent.to_path_buf()).or_insert_with(|| parent.is_dir())
+        }).map(|(_, bytes, _, _, _)| bytes).sum()
+    }
+
+    /// Whether developing this copy is worth it: the same rule the write applies afterwards
+    /// ([`State::offline_admits`]), so no work is done whose result would be refused.
+    pub fn offline_can_generate(&self, key: u64, level: u32) -> bool {
+        let Some(limit) = offline_limit_bytes() else { return true };
+        let s = self.state.lock().unwrap();
+        let estimate = s.large_bytes.checked_div(s.large_files as u64).unwrap_or(0);
+        s.offline_admits(key, level, OfflineSize::Estimate(estimate), limit)
+    }
+
+    /// Trim only reachable offline copies, oldest first; inaccessible originals and their copies are never touched.
+    pub fn trim_offline(&self, limit: u64, go_on: &dyn Fn() -> bool) -> (u64, u64) {
+        if limit == 0 || !store_cleanup_allowed() { return (0, 0); }
+        let roots = crate::cache_limit::Roots::new(&[self.folder()]);
+        let target = offline_target(limit);
+        let (known, total) = { let s = self.state.lock().unwrap(); (s.protection_known, s.large_protected_bytes) };
+        if !known || total <= limit { return (0, 0); }
+        let mut candidates = Vec::new();
+        let mut inaccessible = 0;
+        for (key, bytes, age, original, gone) in self.offline_inventory() {
+            if !go_on() { return (0, inaccessible); }
+            match original {
+                Some(path) if !gone && path.is_file() => candidates.push((key, age, path)),
+                _ => inaccessible += bytes,
+            }
+        }
+        // If protected copies alone exceed the target, removing reachable copies cannot achieve it.
+        if inaccessible > target { return (0, inaccessible); }
+        candidates.sort_by_key(|(_, age, _)| *age);
+        let mut freed = 0;
+        for ((key, level), _, original) in candidates {
+            if !go_on() { break; }
+            if !original.is_file() { continue; }
+            // decide under the inventory lock, delete without it (disk I/O, possibly slow), then book it
+            let bytes = {
+                let s = self.state.lock().unwrap();
+                if s.large_protected_bytes <= target { break; }
+                if s.unreachable.contains(&key) || !s.protected.contains(&key) || s.offline_paths.get(&key) != Some(&original) { continue; }
+                s.files.get(&(key, level)).map_or(0, |e| e.bytes)
+            };
+            let path = self.path(key, level);
+            if bytes > 0 && roots.allows(&path) && std::fs::remove_file(&path).is_ok() {
+                self.state.lock().unwrap().take((key, level));
+                freed += bytes;
+            }
+        }
+        (freed, inaccessible)
     }
 
     /// Changes with every [`Cache::set_protection`] (0 = not known yet).
@@ -590,15 +856,25 @@ impl Cache {
 
     /// Read a thumbnail (decoded, RGB). Records the use for the LRU order.
     pub fn read(&self, key: u64, level: u32) -> Option<RgbImage> {
-        {
+        let persist_use = {
             let mut s = self.state.lock().unwrap();
             s.clock += 1;
             let clock = s.clock;
             s.files.get_mut(&(key, level))?.last = clock;
-        }
-        let bytes = std::fs::read(self.path(key, level)).ok()?;
+            is_heavy(level) && s.protected.contains(&key) && offline_limit_bytes().is_some()
+        };
+        let path = self.path(key, level);
+        let bytes = std::fs::read(&path).ok()?;
         match image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg) {
-            Ok(img) => Some(img.to_rgb8()),
+            Ok(img) => {
+                // The inventory is rebuilt from file times at startup; retain offline LRU across sessions.
+                if persist_use {
+                    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&path) {
+                        let _ = f.set_modified(sysdirs::clock::now());
+                    }
+                }
+                Some(img.to_rgb8())
+            },
             Err(_) => {
                 self.remove(key, level);
                 None
@@ -691,16 +967,28 @@ impl Cache {
         self.paused.store(false, Ordering::Relaxed);
         let Some(buf) = encode_jpeg(img, QUALITY) else { return false };
         let buf = if developed { with_mark(buf) } else { buf };
+        // Reserve capacity while holding the inventory lock; disk I/O itself must not hold that lock.
+        let reserved = {
+            let mut st = self.state.lock().unwrap();
+            let mut reserved = 0;
+            if let Some(limit) = offline_limit_bytes().filter(|_| is_heavy(level)) {
+                if !st.offline_admits(key, level, OfflineSize::Actual(buf.len() as u64), limit) { return false; }
+                if st.protected.contains(&key) {
+                    let previous = st.files.get(&(key, level)).map_or(0, |e| e.bytes);
+                    reserved = (buf.len() as u64).saturating_sub(previous);
+                    st.offline_reserved += reserved;
+                }
+            }
+            reserved
+        };
         let target = self.path(key, level);
-        if let Some(d) = target.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
+        if let Some(d) = target.parent() { let _ = std::fs::create_dir_all(d); }
         let tmp = target.with_extension("tmp");
-        if std::fs::write(&tmp, &buf).is_err() || std::fs::rename(&tmp, &target).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-            return false;
-        }
+        let written = std::fs::write(&tmp, &buf).is_ok() && std::fs::rename(&tmp, &target).is_ok();
+        if !written { let _ = std::fs::remove_file(&tmp); }
         let mut st = self.state.lock().unwrap();
+        st.offline_reserved = st.offline_reserved.saturating_sub(reserved);
+        if !written { return false; }
         st.clock += 1;
         let clock = st.clock;
         st.add((key, level), buf.len() as u64, clock);
@@ -743,6 +1031,14 @@ impl Cache {
     /// Delete everything except the previews of unreachable photos (those of reachable photos on other drives are
     /// made again from the original). Returns: number removed.
     pub fn clear_unprotected(&self) -> usize {
+        if !store_cleanup_allowed() {
+            return 0;
+        }
+        // the files of this cache are only taken over by the migration ([`migrate`]): until it is complete nothing is
+        // removed here (a preview of an offline photo could be the only view it has)
+        if !migrate::done(self) {
+            return 0;
+        }
         let gone: Vec<(u64, u32)> = {
             let mut s = self.state.lock().unwrap();
             let v: Vec<(u64, u32)> = s.files.keys().copied().filter(|k| !s.unreachable.contains(&k.0)).collect();
@@ -765,6 +1061,10 @@ impl Cache {
     /// so such a photo never ends up without a view. `go_on` is asked between photos (stops early, e.g. when the
     /// levels changed again). Returns: (derived, removed).
     pub fn tidy_levels(&self, small: u32, large: u32, go_on: &dyn Fn() -> bool) -> (usize, usize) {
+        // never before the migration has taken the old files over (see [`Cache::clear_unprotected`])
+        if !store_cleanup_allowed() || !migrate::done(self) {
+            return (0, 0);
+        }
         let (per_key, protected) = {
             let s = self.state.lock().unwrap();
             let mut m: HashMap<u64, Vec<u32>> = HashMap::new();
@@ -812,6 +1112,7 @@ impl Cache {
 
     /// Delete everything.
     pub fn clear(&self) {
+        if !store_cleanup_allowed() { return; }
         let mut s = self.state.lock().unwrap();
         for (k, st) in s.files.keys().copied().collect::<Vec<_>>() {
             let _ = std::fs::remove_file(self.path(k, st));
@@ -1178,6 +1479,13 @@ fn developed_path(file: i64, level: u32) -> PathBuf {
     developed_folder().join(format!("{file}-{level}.jpg"))
 }
 
+/// The levels of the developed grid previews of a file, ascending.
+pub fn developed_levels(file: i64) -> Vec<u32> {
+    let mut v = developed_index().lock().unwrap().get(&file).cloned().unwrap_or_default();
+    v.sort_unstable();
+    v
+}
+
 /// Which levels exist per file (read once from the folder, then kept up to date).
 fn developed_index() -> &'static Mutex<HashMap<i64, Vec<u32>>> {
     static INDEX: std::sync::OnceLock<Mutex<HashMap<i64, Vec<u32>>>> = std::sync::OnceLock::new();
@@ -1194,6 +1502,14 @@ fn developed_index() -> &'static Mutex<HashMap<i64, Vec<u32>>> {
         }
         Mutex::new(m)
     })
+}
+
+/// The one rule for everything that tidies the previews by what the open library says (photos that are gone, reachable
+/// or protected originals, limits, "empty"): it only runs on the real library. While a backup is viewed (or another
+/// library is open) the open database lists other photos than the files of the shared stores belong to, so tidying
+/// by it would remove the previews and offline copies of newer photos.
+pub fn store_cleanup_allowed() -> bool {
+    crate::backup_view::active().is_none() && crate::db_path() == crate::real_db_path()
 }
 
 /// Store a developed preview (JPEG, atomic). Returns: written.
@@ -1225,10 +1541,62 @@ pub fn remove_developed(file: i64, levels: &[u32]) {
     }
 }
 
-/// Remove every developed preview of `file` (the photo is gone for good: its file id may be given to another photo).
+/// Remove every developed preview of `file` (the photo is gone for good: its file id may be given to another photo),
+/// and its merge result marker ([`clear_merge_result`]).
 pub fn remove_all_developed(file: i64) {
+    if !store_cleanup_allowed() { return; }
     let levels = developed_index().lock().unwrap().get(&file).cloned().unwrap_or_default();
     remove_developed(file, &levels);
+    clear_merge_result(file);
+}
+
+// ───────────────────────────────────────────── Merge result marker (HDR)
+
+/// Folder of the merge result markers: one empty file per merged photo (named by its library file ID) whose result
+/// was made once. The merge code asks it whether a photo without a computed state ever had a result (then it is not
+/// a leftover to drop). It lives in the data folder, not in the cache: the cleaning of the caches never takes it.
+pub fn merge_result_folder() -> PathBuf {
+    crate::data_dir().join("merge-results")
+}
+
+/// The markers in memory (read from the folder once, kept up to date; read again if the data folder is another one).
+fn merge_results() -> std::sync::MutexGuard<'static, (PathBuf, HashSet<i64>)> {
+    static INDEX: std::sync::OnceLock<Mutex<(PathBuf, HashSet<i64>)>> = std::sync::OnceLock::new();
+    let mut g = INDEX.get_or_init(|| Mutex::new((PathBuf::new(), HashSet::new()))).lock().unwrap_or_else(|e| e.into_inner());
+    let dir = merge_result_folder();
+    if g.0 != dir {
+        let files = std::fs::read_dir(&dir).map(|rd| rd.flatten().filter_map(|e| e.file_name().to_str()?.parse::<i64>().ok()).collect()).unwrap_or_default();
+        *g = (dir, files);
+    }
+    g
+}
+
+/// The merge of this photo has produced a result (its picture is stored as the small preview). Returns: the marker
+/// is there; when it is not, nothing may be removed that stands for the result (the migration keeps the old file).
+pub fn set_merge_result(file: i64) -> bool {
+    let mut g = merge_results();
+    let _ = std::fs::create_dir_all(&g.0);
+    if std::fs::write(g.0.join(file.to_string()), b"").is_ok() {
+        g.1.insert(file);
+        true
+    } else {
+        g.1.contains(&file)
+    }
+}
+
+/// Does the merged photo have a result: the marker, or (until the migration has moved them) an older developed preview
+/// of its file?
+pub fn has_merge_result(file: i64) -> bool {
+    merge_results().1.contains(&file) || has_any_developed(file)
+}
+
+/// The marker goes (the photo is gone for good, or its merge is taken back).
+pub fn clear_merge_result(file: i64) {
+    if !store_cleanup_allowed() { return; }
+    let mut g = merge_results();
+    if g.1.remove(&file) {
+        let _ = std::fs::remove_file(g.0.join(file.to_string()));
+    }
 }
 
 /// [`remove_all_developed`] for every file of a removal (after its commit).
@@ -1293,6 +1661,19 @@ pub struct Job {
     pub level: u32,
     /// orientation according to the library (e.g. rotated in Lightroom); if it differs from the file, the preview is rotated afterwards
     pub orientation: Option<i64>,
+    /// the photo's image ID (a virtual copy has its own): its previews are kept in the store by image ID
+    /// ([`store::Store`]); <= 0 = none (a folder viewed without the library, tools, tests): the store then uses the
+    /// stand-in ID of `key` ([`Job::store_id`])
+    pub image: i64,
+    /// a virtual copy: the developed previews of its file belong to the original, not to it
+    pub copy: bool,
+}
+
+impl Job {
+    /// The ID the previews of this job are stored under ([`store::store_id`]).
+    pub fn store_id(&self) -> i64 {
+        store::store_id(self.image, self.key)
+    }
 }
 
 /// Makes the previews of a [`Generator`] elsewhere: the browser's computing core reached by message (the engine's
@@ -1353,6 +1734,8 @@ pub fn load_upright(path: &Path, format: &str, max: u32, library_orientation: Op
 /// Result: image in the requested level (only for visible jobs) and extra knowledge.
 pub struct Outcome {
     pub file: i64,
+    /// image ID of the job (0 = none)
+    pub image_id: i64,
     pub key: u64,
     pub level: u32,
     pub image: Option<RgbImage>,
@@ -1630,7 +2013,7 @@ fn pump(inn: &Arc<Inner>) {
             next,
             Box::new(move |r| {
                 back.running.lock().unwrap_or_else(|e| e.into_inner()).remove(&(job.key, job.level));
-                let mut out = Outcome { file: job.file, key: job.key, level: job.level, image: None, meta: None, error: None };
+                let mut out = Outcome { file: job.file, image_id: job.image, key: job.key, level: job.level, image: None, meta: None, error: None };
                 match r {
                     Ok((img, meta)) => {
                         out.image = Some(img);
@@ -1655,14 +2038,14 @@ fn pump(inn: &Arc<Inner>) {
 /// Does a background job still have something to do: the preview is missing, or the offline copy of a RAW is only
 /// the camera JPEG (stand-in) and its development has not failed in this run.
 fn to_do(inn: &Inner, a: &Job) -> bool {
-    if !background_level_allowed(offline_enabled(), a.level) { return false; }
+    if !background_level_allowed(offline_enabled(), a.level) || !inn.cache.offline_can_generate(a.key, a.level) { return false; }
     if inn.cache.is_unreadable(a.key) {
         return false;
     }
-    if !inn.cache.has(a.key, a.level) {
+    if !job_has(&inn.cache, a, a.level) {
         return true;
     }
-    is_heavy(a.level) && develops(&a.format) && !inn.failed.lock().unwrap().contains(&a.key) && !inn.cache.is_developed(a.key, a.level)
+    is_heavy(a.level) && develops(&a.format) && !inn.failed.lock().unwrap().contains(&a.key) && !job_is_developed(&inn.cache, a, a.level)
 }
 
 /// Where a job came from (what it may cause afterwards).
@@ -1754,7 +2137,7 @@ fn nearest(inn: &Inner) -> Option<(Job, Origin)> {
         let mut v = queue.lock().unwrap();
         // cache hits first, in the order of the queue (the leading edge of the scroll stays first among them); a
         // job reading its original only while a worker stays free for them
-        let hit = if !hits_first { None } else { v.iter().position(|a| !blocked(a) && !waiting(a) && inn.cache.has(a.key, a.level)) };
+        let hit = if !hits_first { None } else { v.iter().position(|a| !blocked(a) && !waiting(a) && job_has(&inn.cache, a, a.level)) };
         let pick = hit.or_else(|| if reads_full { None } else { v.iter().position(|a| !blocked(a) && !waiting(a)) });
         if let Some(n) = pick {
             return v.remove(n).map(|a| (a, Origin::Shown));
@@ -1813,14 +2196,43 @@ fn low_priority() {
     pools::platform::set_priority(pools::platform::Priority::Utility);
 }
 
-/// Store the preview of a job (with a large level also the small one if missing); `marked`: it shows the development.
-fn store(cache: &Cache, a: &Job, img: &RgbImage, marked: bool) {
-    if offline_enabled() || !is_heavy(a.level) || crate::platform::on_startup_volume(&a.path) {
-        cache.write_with(a.key, a.level, img, marked);
+/// The store kind of a level: the small level (grid, placeholder) or the offline copy.
+pub fn kind_of(level: u32) -> store::Kind {
+    if is_heavy(level) { store::Kind::Offline } else { store::Kind::Small }
+}
+
+/// Does the store (or, for older files, the cache by key) hold this level of the job's photo?
+fn job_has(cache: &Cache, a: &Job, level: u32) -> bool {
+    cache.store().has(a.store_id(), kind_of(level)) || cache.has(a.key, level)
+}
+
+/// Does the stored preview of this level show the development?
+fn job_is_developed(cache: &Cache, a: &Job, level: u32) -> bool {
+    if let Some(m) = cache.store().mark(a.store_id(), kind_of(level)) {
+        return m.look == store::Look::Developed;
     }
+    cache.is_developed(a.key, level)
+}
+
+/// Read the stored preview of this level (store first, then the older cache).
+fn job_read(cache: &Cache, a: &Job, level: u32) -> Option<RgbImage> {
+    if let Some((img, _)) = cache.store().read(a.store_id(), kind_of(level)) {
+        return Some(img);
+    }
+    cache.read(a.key, level)
+}
+
+/// Store the preview of a job (with a large level also the small one if missing); `marked`: it shows the development.
+/// It always goes into the store: by image ID, for a photo outside the library by the stand-in ID of its key.
+fn store(cache: &Cache, a: &Job, img: &RgbImage, marked: bool) {
     let small_level = small();
-    if a.level > small_level && !cache.has(a.key, small_level) {
-        cache.write_with(a.key, small_level, &downscale(img.clone(), small_level), marked);
+    let (st, id) = (cache.store(), a.store_id());
+    let mark = if marked { store::Mark { look: store::Look::Developed, fp: None, src: None, rev: 0 } } else { store::Mark::camera(None) };
+    if offline_enabled() || !is_heavy(a.level) || crate::platform::on_startup_volume(&a.path) {
+        st.write(id, kind_of(a.level), img, &mark, store::Space::Keep);
+    }
+    if a.level > small_level && !st.has(id, store::Kind::Small) {
+        st.write(id, store::Kind::Small, &downscale(img.clone(), small_level), &mark, store::Space::Keep);
     }
 }
 
@@ -1833,10 +2245,19 @@ static DEVELOPMENTS: AtomicUsize = AtomicUsize::new(0);
 /// Returns: the image and extra knowledge from decoding.
 fn produce(cache: &Cache, a: &Job, develop: bool) -> Result<(RgbImage, Option<Meta>), String> {
     // a developed preview (after editing, batch) takes precedence over decoding the file
-    let developed = read_developed_best(a.file, a.level);
+    // (the store by image ID first; the developed grid previews of the older stores belong to the file, so not to a copy)
+    let stored_dev = cache.store().read(a.store_id(), kind_of(a.level)).filter(|(_, m)| m.look == store::Look::Developed).map(|(img, _)| img);
+    let from_store_dev = stored_dev.is_some();
+    let developed = match stored_dev {
+        Some(img) => Some((img, true)),
+        None if a.copy => None,
+        None => read_developed_best(a.file, a.level),
+    };
     if develop && is_heavy(a.level) && develops(&a.format) {
         if let Some((img, true)) = developed {
-            store(cache, a, &img, true);
+            if !from_store_dev {
+                store(cache, a, &img, true);
+            }
             return Ok((img, None));
         }
         if !cache.check_space() {
@@ -1851,7 +2272,7 @@ fn produce(cache: &Cache, a: &Job, develop: bool) -> Result<(RgbImage, Option<Me
                 return Ok((img, None));
             }
             // the stand-in present stays (never removed without a replacement)
-            Err(e) if cache.has(a.key, a.level) => return Err(e),
+            Err(e) if job_has(cache, a, a.level) => return Err(e),
             Err(_) => {}
         }
     }
@@ -1875,6 +2296,12 @@ fn produce(cache: &Cache, a: &Job, develop: bool) -> Result<(RgbImage, Option<Me
     // a larger level already in the store serves as well and is much faster than decoding the original
     // (e.g. the small level after changing it, from the large one)
     let from_store = || {
+        if kind_of(a.level) == store::Kind::Small && cache.store().has(a.store_id(), store::Kind::Offline) {
+            let b = std::fs::read(cache.store().path(a.store_id(), store::Kind::Offline)).ok()?;
+            let img = jpeg_downscaled(&b, a.level)?;
+            let marked = store::mark_of_bytes(&b[..b.len().min(256)]).look == store::Look::Developed;
+            return Some((downscale(img, a.level), Meta::default(), marked));
+        }
         let l = [small(), large()].into_iter().filter(|&l| l > a.level && cache.has(a.key, l)).min()?;
         let b = std::fs::read(cache.path(a.key, l)).ok()?;
         let img = jpeg_downscaled(&b, a.level)?;
@@ -1886,8 +2313,8 @@ fn produce(cache: &Cache, a: &Job, develop: bool) -> Result<(RgbImage, Option<Me
             Ok((img, meta, marked)) => Ok((img, Some(meta), true, marked)),
             // original not reachable: the nearest level still present (e.g. after changing the levels)
             // (stored if it was at least as large: then it serves the level fully)
-            Err(e) => match cache.nearest_level(a.key, a.level).and_then(|l| cache.read(a.key, l).map(|img| (l, img))) {
-                Some((l, img)) => Ok((downscale(img, a.level), None, l >= a.level, cache.is_developed(a.key, l))),
+            Err(e) => match nearest_stored(cache, a) {
+                Some((l, img, marked)) => Ok((downscale(img, a.level), None, l >= a.level, marked)),
                 None => Err(e),
             },
         },
@@ -1900,14 +2327,39 @@ fn produce(cache: &Cache, a: &Job, develop: bool) -> Result<(RgbImage, Option<Me
     Ok((img, meta))
 }
 
+/// The picture the grid shows for a library file's original, from the store by image ID only (the small preview, else
+/// the offline copy reduced to `level`): for readers that know a file and want its look without decoding anything.
+pub fn read_stored_of_file(file: i64, level: u32) -> Option<RgbImage> {
+    let st = standard_store();
+    let image = st.original_of(file)?;
+    if let Some((img, _)) = st.read(image, store::Kind::Small) {
+        return Some(downscale(img, level));
+    }
+    st.read(image, store::Kind::Offline).map(|(img, _)| downscale(img, level))
+}
+
+/// The stored preview closest to the job's level (the other kind of the store, or the nearest level of the older
+/// cache) while the original is not reachable: (its level, the image, shows the development).
+fn nearest_stored(cache: &Cache, a: &Job) -> Option<(u32, RgbImage, bool)> {
+    let (own, other) = if kind_of(a.level) == store::Kind::Small { (store::Kind::Small, store::Kind::Offline) } else { (store::Kind::Offline, store::Kind::Small) };
+    for kind in [own, other] {
+        if let Some((img, m)) = cache.store().read(a.store_id(), kind) {
+            let l = if kind == own { a.level } else if kind == store::Kind::Small { small() } else { large() };
+            return Some((l, img, m.look == store::Look::Developed));
+        }
+    }
+    let l = cache.nearest_level(a.key, a.level)?;
+    cache.read(a.key, l).map(|img| (l, img, cache.is_developed(a.key, l)))
+}
+
 /// Make sure the preview of this job is in the cache (e.g. before moving the original to a location that may be
 /// unreachable later). Returns: `true` if it was made now, `false` if it was there already.
 pub fn ensure(cache: &Cache, job: &Job) -> Result<bool, String> {
-    if cache.has(job.key, job.level) {
+    if job_has(cache, job, job.level) {
         return Ok(false);
     }
     produce(cache, job, false)?;
-    Ok(cache.has(job.key, job.level))
+    Ok(job_has(cache, job, job.level))
 }
 
 /// Make sure the offline copy (large level) of this job is in the cache, for a RAW/X3F as the development (a camera
@@ -1916,13 +2368,13 @@ pub fn ensure(cache: &Cache, job: &Job) -> Result<bool, String> {
 pub fn ensure_offline(cache: &Cache, job: &Job) -> Result<bool, String> {
     if !offline_enabled() { return Ok(false); }
     let developed_wanted = develops(&job.format);
-    if cache.has(job.key, job.level) && (!developed_wanted || cache.is_developed(job.key, job.level)) {
+    if job_has(cache, job, job.level) && (!developed_wanted || job_is_developed(cache, job, job.level)) {
         return Ok(false);
     }
     match produce(cache, job, true) {
-        Ok(_) => Ok(cache.has(job.key, job.level)),
+        Ok(_) => Ok(job_has(cache, job, job.level)),
         // development failed, but a stand-in is there
-        Err(_) if cache.has(job.key, job.level) => Ok(true),
+        Err(_) if job_has(cache, job, job.level) => Ok(true),
         Err(e) => Err(e),
     }
 }
@@ -1943,6 +2395,7 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
             continue;
         };
         let visible = matches!(origin, Origin::Urgent | Origin::Shown);
+        if !visible && !inn.cache.offline_can_generate(a.key, a.level) { continue; }
         inn.running.lock().unwrap_or_else(|e| e.into_inner()).insert((a.key, a.level));
         if !visible {
             inn.running_back.lock().unwrap_or_else(|e| e.into_inner()).insert((a.key, a.level));
@@ -1955,7 +2408,9 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
             let large_level = large();
             let mut running = inn.running.lock().unwrap_or_else(|e| e.into_inner());
             let open = inn.backlog.lock().unwrap_or_else(|e| e.into_inner()).is_open(a.key, large_level);
-            let w = one_read::widened_level(&a.format, a.level, large_level, visible, open, running.contains(&(a.key, large_level)));
+            let w = if inn.cache.offline_can_generate(a.key, large_level) {
+                one_read::widened_level(&a.format, a.level, large_level, visible, open, running.contains(&(a.key, large_level)))
+            } else { None };
             if w.is_some() {
                 running.insert((a.key, large_level));
                 inn.running_back.lock().unwrap_or_else(|e| e.into_inner()).insert((a.key, large_level));
@@ -1982,8 +2437,8 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
         // the slot of an offline copy was taken in `nearest`
         let heavy = !visible && is_heavy(a.level);
         guard.heavy = heavy;
-        let mut result = Outcome { file: a.file, key: a.key, level: a.level, image: None, meta: None, error: None };
-        let existing = if visible { inn.cache.read(a.key, a.level) } else { None };
+        let mut result = Outcome { file: a.file, image_id: a.image, key: a.key, level: a.level, image: None, meta: None, error: None };
+        let existing = if visible { job_read(&inn.cache, &a, a.level) } else { None };
         if let Some(img) = existing {
             result.image = Some(img);
         } else {
@@ -2030,11 +2485,11 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
             backlog.done(a.key, a.level);
             backlog.done(made.key, made.level);
             let small_level = small();
-            if a.level != small_level && inn.cache.has(a.key, small_level) {
+            if a.level != small_level && job_has(&inn.cache, &a, small_level) {
                 backlog.done(a.key, small_level);
             }
         }
-        if is_heavy(a.level) && develops(&a.format) && !inn.cache.is_developed(a.key, a.level) {
+        if is_heavy(a.level) && develops(&a.format) && !job_is_developed(&inn.cache, &a, a.level) {
             if !visible {
                 // development failed: the stand-in (if any) stays, not tried again in this run (unless space was short
                 // or the file was not there, e.g. a card taken out after the import – the copy is tried later)
@@ -2125,6 +2580,70 @@ impl Drop for RunningMark<'_> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn offline_limit_trims_reachable_lru_and_prevents_refill() {
+        use super::*;
+        let root = std::env::temp_dir().join(format!("graineo-offline-limit-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&root);
+        let dir = root.join("cache/previews");
+        let keys = [1u64 << 56, 2u64 << 56, 3u64 << 56];
+        let mut paths = HashMap::new();
+        for (i, key) in keys.iter().enumerate() {
+            let original = root.join(format!("original-{i}.raw"));
+            if i != 2 { std::fs::write(&original, b"original").unwrap(); }
+            paths.insert(*key, original);
+            let file = file_in(&dir, *key, 2560);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, vec![i as u8; 80]).unwrap();
+            std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(i as u64 + 1)).unwrap();
+            let small = file_in(&dir, *key, 512);
+            std::fs::write(small, b"small").unwrap();
+        }
+        let c = Cache::open(&dir);
+        c.set_protection_with_paths(keys.into_iter().collect(), HashSet::new(), paths);
+        assert_eq!(parse_offline_limit(&serde_json::Value::Null), 0);
+        assert_eq!(parse_offline_limit(&serde_json::json!(42)), 0);
+        assert_eq!(c.trim_offline(0, &|| true).0, 0);
+        assert_eq!(c.trim_offline(300, &|| true).0, 0);
+        let (freed, unavailable) = c.trim_offline(220, &|| true);
+        assert_eq!((freed, unavailable), (80, 80));
+        assert!(!c.path(keys[0], 2560).exists());
+        assert!(c.path(keys[1], 2560).exists() && c.path(keys[2], 2560).exists());
+        assert!(keys.iter().all(|k| c.path(*k, 512).exists()));
+        // Missing originals alone exceed the target: no further reachable copy is deleted.
+        assert_eq!(c.trim_offline(80, &|| true).0, 0);
+        assert!(c.path(keys[1], 2560).exists());
+        assert!(!offline_admission(160, 0, 0, OfflineSize::Actual(80), 220));
+        assert!(offline_admission(80, 0, 0, OfflineSize::Actual(80), 220));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// One rule decides "develop" and "write": whatever is admitted before the work (estimate, 90% target) is
+    /// also accepted afterwards (actual size, limit), and an existing stand-in that would grow beyond the target is
+    /// not developed at all (before: developed at every start and thrown away).
+    #[test]
+    fn offline_rule_develop_and_write_agree() {
+        use super::*;
+        let gb = GB;
+        let limit = 10 * gb;
+        // (used, reserved, previous, estimate, actual)
+        let cases: [(u64, u64, u64, u64, u64); 6] = [
+            (0, 0, 0, 30_000_000, 32_000_000),
+            (9 * gb - 40_000_000, 0, 0, 30_000_000, 35_000_000),
+            (9 * gb - 10_000_000, 0, 5_000_000, 30_000_000, 31_000_000), // stand-in on the threshold
+            (9 * gb, 0, 5_000_000, 30_000_000, 31_000_000),
+            (5 * gb, 4 * gb, 0, 30_000_000, 30_000_000),
+            (12 * gb, 0, 0, 30_000_000, 30_000_000),
+        ];
+        for (used, reserved, previous, estimate, actual) in cases {
+            let develop = offline_admission(used, reserved, previous, OfflineSize::Estimate(estimate), limit);
+            let write = offline_admission(used, reserved, previous, OfflineSize::Actual(actual), limit);
+            assert!(!develop || write, "developed but refused: used {used} previous {previous} actual {actual}");
+        }
+        // the measured case: an existing stand-in at the threshold is not developed again
+        assert!(!offline_admission(9 * gb - 1_000_000, 0, 5_000_000, OfflineSize::Estimate(30_000_000), limit));
+    }
 
     /// The preview of an image file without ImageIO (Windows, Linux) stands upright by the file's EXIF orientation:
     /// a JPEG taken in portrait (orientation 6, 64×40 pixels stored) gives a 40×64 preview. Before, it lay on its side.
@@ -2218,6 +2737,11 @@ mod tests {
         READS.lock().unwrap().as_ref().and_then(|m| m.get(path).copied()).unwrap_or(0)
     }
 
+    /// The migration of the older key folders is complete (what tidies those folders waits for it, [`migrate::done`]).
+    fn migrated(c: &Cache) {
+        migrate::finish(c, &migrate::Report::default());
+    }
+
     /// A TIFF on another drive needs the grid preview and the offline copy: the background makes both from one read
     /// of the original (preview/one_read.rs) instead of inflating the whole file twice.
     #[cfg(target_os = "macos")]
@@ -2229,17 +2753,48 @@ mod tests {
         std::fs::write(&path, crate::tiff_check::tests::tiff(1)).unwrap();
         let cache = Arc::new(Cache::open(&d.join("cache")));
         let g = Generator::new(cache.clone(), 1, Box::new(|_| {}));
-        let job = |level: u32| Job { file: 1, path: path.clone(), format: "TIFF".into(), key: 0xB001, level, orientation: None };
+        let job = |level: u32| Job { file: 1, path: path.clone(), format: "TIFF".into(), key: 0xB001, level, orientation: None, image: 0, copy: false };
         g.soon(vec![job(small()), job(large())]);
         let t = sysdirs::clock::Instant::now();
-        while !(cache.has(0xB001, small()) && cache.has(0xB001, large()) && g.open_soon() == 0) && t.elapsed() < std::time::Duration::from_secs(10) {
+        while !(cache.holds(0, 0xB001, small()) && cache.holds(0, 0xB001, large()) && g.open_soon() == 0) && t.elapsed() < std::time::Duration::from_secs(10) {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
-        assert!(cache.has(0xB001, small()) && cache.has(0xB001, large()), "both levels made");
+        assert!(cache.holds(0, 0xB001, small()) && cache.holds(0, 0xB001, large()), "both levels made");
         assert_eq!(reads(&path), 1, "the original was read once");
         assert_eq!(g.inner.backlog.lock().unwrap().open(), (0, 0), "nothing left open");
         drop(g);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Previews of a job with an image ID go into the store by image ID (a virtual copy has its own files), not into
+    /// the older cache; the older cache is still read where the store has nothing.
+    #[test]
+    fn jobs_with_an_image_id_use_the_store_by_image_id() {
+        let d = tmp("store-by-image");
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("a.jpg");
+        RgbImage::from_pixel(1600, 1000, image::Rgb([90, 120, 200])).save(&path).unwrap();
+        let cache = Cache::open(&d.join("cache"));
+        let job = |image: i64, copy: bool, level: u32| Job { file: 1, path: path.clone(), format: "JPG".into(), key: 0xC001, level, orientation: None, image, copy };
+        assert_eq!(ensure(&cache, &job(7, false, small())), Ok(true));
+        assert!(cache.store().has(7, store::Kind::Small), "in the store by image ID");
+        assert!(!cache.has(0xC001, small()), "not in the older cache");
+        assert!(cache.holds(7, 0xC001, small()) && !cache.holds(8, 0xC002, small()));
+        // the virtual copy of the same file: its own file, made from its own job
+        assert_eq!(ensure(&cache, &job(8, true, small())), Ok(true));
+        assert!(cache.store().has(8, store::Kind::Small));
+        // a development stored after an edit is what the job reads (and it counts as developed)
+        let edited = RgbImage::from_pixel(100, 60, image::Rgb([200, 10, 10]));
+        let mark = store::Mark { look: store::Look::Developed, fp: Some(5), src: None, rev: 0 };
+        cache.store().write(8, store::Kind::Small, &edited, &mark, store::Space::Force);
+        assert!(cache.holds_developed(8, 0xC001, small()) && !cache.holds_developed(7, 0xC001, small()));
+        let read = job_read(&cache, &job(8, true, small()), small()).unwrap();
+        assert!(read.get_pixel(10, 10)[0] > 150, "the edited one, not the camera's");
+        // the original is gone: the stored one still serves (nearest stored picture)
+        std::fs::remove_file(&path).unwrap();
+        assert!(produce(&cache, &job(7, false, small()), false).is_ok());
+        assert_eq!(ensure(&cache, &job(9, false, small())).is_err(), true, "nothing stored, nothing to read");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -2257,7 +2812,7 @@ mod tests {
         let ok = photos.join("ok.tif");
         std::fs::write(&ok, &good).unwrap();
         let cache_dir = d.join("cache");
-        let job = |file: i64, path: &Path| Job { file, path: path.to_path_buf(), format: "TIFF".into(), key: 0xA000 + file as u64, level: 64, orientation: None };
+        let job = |file: i64, path: &Path| Job { file, path: path.to_path_buf(), format: "TIFF".into(), key: 0xA000 + file as u64, level: 64, orientation: None, image: 0, copy: false };
         {
             let cache = Cache::open(&cache_dir);
             let t = sysdirs::clock::Instant::now();
@@ -2288,7 +2843,7 @@ mod tests {
     fn only_the_single_image_queues_a_later_development() {
         let d = tmp("origin");
         let inn = Inner::new(Arc::new(Cache::open(&d)), Box::new(|_| {}));
-        let job = |file: i64| Job { file, path: PathBuf::from(format!("/nowhere/{file}.X3F")), format: "X3F".into(), key: file as u64, level: 2560, orientation: None };
+        let job = |file: i64| Job { file, path: PathBuf::from(format!("/nowhere/{file}.X3F")), format: "X3F".into(), key: file as u64, level: 2560, orientation: None, image: 0, copy: false };
         *inn.urgent.lock().unwrap() = Some(job(1));
         inn.front.lock().unwrap().push_back(job(2));
         inn.ahead.lock().unwrap().extend([job(3), job(4)]);
@@ -2307,7 +2862,7 @@ mod tests {
     fn a_shown_job_is_never_lost_behind_a_running_one() {
         let d = tmp("running");
         let inn = Inner::new(Arc::new(Cache::open(&d)), Box::new(|_| {}));
-        let job = |file: i64| Job { file, path: PathBuf::from(format!("/nowhere/{file}.CR2")), format: "CR2".into(), key: file as u64, level: 320, orientation: None };
+        let job = |file: i64| Job { file, path: PathBuf::from(format!("/nowhere/{file}.CR2")), format: "CR2".into(), key: file as u64, level: 320, orientation: None, image: 0, copy: false };
         // 2 runs for a shown job, 3 for the background
         inn.running.lock().unwrap().extend([(2, 320), (3, 320)]);
         inn.running_back.lock().unwrap().insert((3, 320));
@@ -2347,7 +2902,7 @@ mod tests {
         let d = tmp("reserve");
         let inn = Inner::new(Arc::new(Cache::open(&d)), Box::new(|_| {}));
         inn.workers.store(4, Ordering::Relaxed);
-        let job = |file: i64| Job { file, path: PathBuf::from(format!("/nowhere/{file}.CR2")), format: "CR2".into(), key: file as u64, level: 320, orientation: None };
+        let job = |file: i64| Job { file, path: PathBuf::from(format!("/nowhere/{file}.CR2")), format: "CR2".into(), key: file as u64, level: 320, orientation: None, image: 0, copy: false };
         inn.backlog.lock().unwrap().push_soon([job(5), job(6)]);
         inn.running.lock().unwrap().extend([(1, 320), (2, 320), (3, 320)]);
         assert!(nearest(&inn).is_none(), "three of four busy: the last one waits for shown jobs");
@@ -2365,7 +2920,7 @@ mod tests {
         let d = tmp("hits");
         let inn = Inner::new(Arc::new(Cache::open(&d)), Box::new(|_| {}));
         inn.workers.store(3, Ordering::Relaxed);
-        let job = |file: i64| Job { file, path: PathBuf::from(format!("/nowhere/{file}.CR2")), format: "CR2".into(), key: file as u64, level: 320, orientation: None };
+        let job = |file: i64| Job { file, path: PathBuf::from(format!("/nowhere/{file}.CR2")), format: "CR2".into(), key: file as u64, level: 320, orientation: None, image: 0, copy: false };
         let img = RgbImage::from_pixel(8, 8, image::Rgb([9, 9, 9]));
         inn.cache.write_with(3, 320, &img, false);
         inn.cache.write_with(4, 320, &img, false);
@@ -2389,7 +2944,7 @@ mod tests {
     fn failed_shown_jobs_retry_with_growing_waits() {
         let d = tmp("retry");
         let inn = Inner::new(Arc::new(Cache::open(&d)), Box::new(|_| {}));
-        let a = Job { file: 1, path: PathBuf::from("/nowhere/1.JPG"), format: "JPG".into(), key: 1, level: 320, orientation: None };
+        let a = Job { file: 1, path: PathBuf::from("/nowhere/1.JPG"), format: "JPG".into(), key: 1, level: 320, orientation: None, image: 0, copy: false };
         note_shown_result(&inn, &a, false);
         inn.front.lock().unwrap().push_back(a.clone());
         assert!(nearest(&inn).is_none(), "waits, also when shown again");
@@ -2435,10 +2990,15 @@ mod tests {
     fn levels_from_settings() {
         assert_eq!(parse_small(&json!(512)), 512);
         assert_eq!(parse_small(&json!(1024)), 1024);
-        // the earlier choice 256 and unknown values become the default 512
+        assert_eq!(parse_small(&json!(1280)), 1280);
+        // the earlier choice 256 reads as 512, unknown values become the default 1280
         assert_eq!(parse_small(&json!(256)), 512);
         assert_eq!(parse_small(&json!(300)), SMALL_DEFAULT);
-        assert_eq!(parse_small(&serde_json::Value::Null), 512);
+        // an update: previews exist, no stored size → keeps 512 and writes it down (nothing is made anew); new installation: default
+        assert_eq!(small_from(None, true), (512, true));
+        assert_eq!(small_from(None, false), (SMALL_DEFAULT, false));
+        assert_eq!(small_from(Some(&json!(1024)), true), (1024, false));
+        assert_eq!(parse_small(&serde_json::Value::Null), 1280);
         assert_eq!(parse_large(&json!(4000)), 4000);
         assert_eq!(parse_large(&json!("full")), FULL);
         assert_eq!(parse_large(&json!(65535)), LARGE_DEFAULT);
@@ -2476,6 +3036,7 @@ mod tests {
     fn protection_sets_and_regenerate() {
         let d = tmp("cache");
         let c = Cache::open(&d);
+        migrated(&c);
         let img = RgbImage::from_pixel(64, 48, image::Rgb([90, 120, 150]));
         // before the drives are known no offline copies are prepared in the background
         assert_eq!(c.protection_generation(), 0);
@@ -2516,6 +3077,7 @@ mod tests {
     fn tidying_keeps_the_chosen_levels_and_never_strands_a_protected_photo() {
         let d = tmp("tidy");
         let c = Cache::open(&d);
+        migrated(&c);
         let img = |w: u32| RgbImage::from_fn(w, w * 2 / 3, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, 90]));
         let (a, b, e, f, g) = (1u64 << 56, 2u64 << 56, 3u64 << 56, 4u64 << 56, 5u64 << 56);
         // a: on this Mac with the old levels 256 + 1024 + 4000; b: same, but on another drive;
@@ -2551,6 +3113,7 @@ mod tests {
     fn tidying_keeps_a_developed_large_version_of_a_local_photo() {
         let d = tmp("tidy-developed");
         let c = Cache::open(&d);
+        migrated(&c);
         let img = RgbImage::from_fn(900, 600, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, 90]));
         let (dev, cam) = (6u64 << 56, 7u64 << 56);
         for k in [dev, cam] {

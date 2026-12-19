@@ -1,0 +1,913 @@
+//! The preview store keyed by image ID (two sizes per photo, every file replaceable).
+//!
+//! One store, one place, one owner. Per photo (`image.id`, so a virtual copy has its own files):
+//! - `<id>-s.jpg`: the small preview (grid, placeholder in Develop, search), edge [`EDGE_CHOICES`];
+//! - `<id>-o.jpg`: the offline copy (large), only for photos on other drives.
+//!
+//! The file itself says what it shows: a comment segment [`Mark`] holds the look (camera picture or development),
+//! the fingerprint of the settings, the version of the original it was made from (size, mtime) and the revision of
+//! the development. A move to another folder or drive therefore needs no re-keying, and a changed modification time
+//! only marks the preview as outdated (it keeps showing until a new one is made). Files without a mark are camera
+//! previews; the older mark `graineo:developed` reads as a development of unknown settings.
+//!
+//! Everything may be tidied away by [`Store::trim`] (least recently used first: camera previews, then small
+//! developments, then offline copies) except the previews of photos whose original is not reachable right now
+//! ([`Store::set_unreachable`]; they cannot be made again) and the photo open in Develop ([`Store::set_active`]).
+//! Camera previews and offline copies are not written below the free-space minimum; the small development after an
+//! edit is ([`Space::Force`]), otherwise the grid would keep showing the state before the edit.
+//!
+//! Photos without an image ID (a folder viewed without the library) are stored the same way under a stand-in ID made
+//! from their file version key ([`stand_in_id`]); they are the first to be tidied away and no library list names them.
+//!
+//! The one store of all previews: [`super::Cache`] only still reads the older key folders until the migration
+//! ([`super::migrate`]) has moved them over.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
+
+use image::RgbImage;
+
+use super::{encode_jpeg, rotate};
+
+/// Choices of the small edge. Older choices (256) read as 512.
+pub const EDGE_CHOICES: [u32; 3] = [512, 1024, 1280];
+pub const EDGE_DEFAULT: u32 = 1280;
+const QUALITY_CAMERA: u8 = 82;
+const QUALITY_DEVELOPED: u8 = 88;
+/// Recency is persisted as the file time; a read refreshes it at most this often.
+const TOUCH_EVERY: Duration = Duration::from_secs(600);
+/// How much of a file is read to find its mark.
+const HEAD: usize = 256;
+const MARK_PREFIX: &str = "graineo:mark ";
+const LEGACY_MARK_SUFFIX: &[u8] = b":developed";
+
+/// Stand-in IDs for photos without an image ID (a folder viewed without the library): above every library ID, made
+/// from the file version key. Their previews live in the same store and follow the same rules (sizes, space, tidying),
+/// except that no library row names them ([`Store::retain_ids`] leaves them alone, the least recently used go first).
+pub const STAND_IN_BASE: i64 = 1 << 62;
+
+/// The stand-in ID of a photo outside the library with this file version key (path, size, time).
+pub fn stand_in_id(key: u64) -> i64 {
+    STAND_IN_BASE | (key & (STAND_IN_BASE as u64 - 1)) as i64
+}
+
+/// Is this ID a stand-in ([`stand_in_id`]) and not the ID of a photo of the library?
+pub fn is_stand_in(id: i64) -> bool {
+    id >= STAND_IN_BASE
+}
+
+/// The ID a photo's previews are stored under: its image ID, or for a photo outside the library (`image` <= 0) the
+/// stand-in of its file version key.
+pub fn store_id(image: i64, key: u64) -> i64 {
+    if image > 0 { image } else { stand_in_id(key) }
+}
+
+/// A valid small edge for any stored value (nearest choice, ties go up; garbage gives the default).
+pub fn parse_edge(v: u32) -> u32 {
+    if v == 0 || v == 1 { return EDGE_DEFAULT; }
+    *EDGE_CHOICES.iter().min_by_key(|&&c| (c.abs_diff(v), std::cmp::Reverse(c))).unwrap_or(&EDGE_DEFAULT)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Kind {
+    Small,
+    Offline,
+}
+
+impl Kind {
+    fn tag(self) -> char {
+        match self { Kind::Small => 's', Kind::Offline => 'o' }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Look {
+    /// the picture the camera embedded (or the image file scaled down)
+    Camera,
+    /// graineo's own development
+    Developed,
+}
+
+/// What a stored preview says about itself.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Mark {
+    pub look: Look,
+    /// fingerprint of the settings a development shows (`None`: camera picture, or an older mark)
+    pub fp: Option<u64>,
+    /// (size, mtime) of the original when this was made
+    pub src: Option<(i64, i64)>,
+    /// revision of the development
+    pub rev: u32,
+}
+
+impl Mark {
+    pub fn camera(src: Option<(i64, i64)>) -> Mark {
+        Mark { look: Look::Camera, fp: None, src, rev: 0 }
+    }
+
+    /// A development of settings not known (a file of an earlier store).
+    pub fn developed_unknown(src: Option<(i64, i64)>) -> Mark {
+        Mark { look: Look::Developed, fp: None, src, rev: 0 }
+    }
+
+    pub fn developed(fp: u64, src: Option<(i64, i64)>, rev: u32) -> Mark {
+        Mark { look: Look::Developed, fp: Some(fp), src, rev }
+    }
+
+    fn text(&self) -> String {
+        let look = if self.look == Look::Developed { "developed" } else { "camera" };
+        let mut t = format!("{MARK_PREFIX}look={look}");
+        if let Some(fp) = self.fp { t += &format!(" fp={fp:016x}"); }
+        if let Some((size, mtime)) = self.src { t += &format!(" src={size}:{mtime}"); }
+        t + &format!(" rev={}", self.rev)
+    }
+
+    fn parse(text: &[u8]) -> Option<Mark> {
+        if let Ok(t) = std::str::from_utf8(text) {
+            if let Some(rest) = t.strip_prefix(MARK_PREFIX) {
+                let mut m = Mark::camera(None);
+                for part in rest.split(' ') {
+                    match part.split_once('=')? {
+                        ("look", "developed") => m.look = Look::Developed,
+                        ("look", "camera") => m.look = Look::Camera,
+                        ("fp", v) => m.fp = Some(u64::from_str_radix(v, 16).ok()?),
+                        ("src", v) => { let (a, b) = v.split_once(':')?; m.src = Some((a.parse().ok()?, b.parse().ok()?)); }
+                        ("rev", v) => m.rev = v.parse().ok()?,
+                        _ => {}
+                    }
+                }
+                return Some(m);
+            }
+        }
+        // marks of the previous store: only "this is the development"
+        (text.len() > LEGACY_MARK_SUFFIX.len() && text.ends_with(LEGACY_MARK_SUFFIX)).then(|| Mark { look: Look::Developed, fp: None, src: None, rev: 0 })
+    }
+
+    /// What the current state of the photo asks of this preview.
+    pub fn need(&self, want: &Want) -> Need {
+        let src_changed = matches!((self.src, want.src), (Some(a), Some(b)) if a != b);
+        match self.look {
+            Look::Camera if want.fp.is_some() => Need::Develop,
+            Look::Camera if src_changed => Need::Refresh,
+            Look::Camera => Need::Nothing,
+            Look::Developed => {
+                let settings_differ = want.fp.is_some() && self.fp != want.fp;
+                if settings_differ || self.rev != want.rev { Need::Develop } else if src_changed { Need::Refresh } else { Need::Nothing }
+            }
+        }
+    }
+}
+
+/// The state of the photo a preview is compared with.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Want {
+    /// fingerprint of the current settings (`None`: the photo has none, the camera picture is right)
+    pub fp: Option<u64>,
+    pub src: Option<(i64, i64)>,
+    pub rev: u32,
+}
+
+/// What to do about a stored preview: it is shown in every case.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Need {
+    Nothing,
+    /// the original changed: read the camera picture again (develop again if it is a development)
+    Refresh,
+    /// shows the camera picture or older settings: develop in the background
+    Develop,
+}
+
+/// Free-space rule of a write.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Space {
+    /// nothing is written below the minimum
+    Keep,
+    /// written anyway (the small development after an edit)
+    Force,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Written {
+    Yes,
+    /// below the free-space minimum
+    NoSpace,
+    Failed,
+}
+
+struct Entry {
+    bytes: u64,
+    /// larger = used more recently
+    last: u64,
+    /// the file time as last set
+    touched: SystemTime,
+    look: Look,
+}
+
+#[derive(Default)]
+struct State {
+    files: HashMap<(i64, Kind), Entry>,
+    clock: u64,
+    unreachable: HashSet<i64>,
+    /// image ID → path of its original; checked at deletion time (a drive unmounted since the last status check)
+    paths: HashMap<i64, PathBuf>,
+    /// the library has told which originals are not reachable (before that nothing is tidied away)
+    protection_known: bool,
+    active: Option<i64>,
+    /// library file ID → image ID of its original (for readers that know a file, not an image)
+    originals: HashMap<i64, i64>,
+    /// file version key (path, size, time) → image ID of the original, for readers that only have the key
+    keys: HashMap<u64, i64>,
+    /// the highest image ID any file of the store ever had since it was opened (stand-ins do not count); never lowered
+    highest: i64,
+}
+
+/// Bytes and counts of the store.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub small_bytes: u64,
+    pub offline_bytes: u64,
+    pub files: usize,
+}
+
+/// What [`Store::trim`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Trimmed {
+    pub files: usize,
+    pub bytes: u64,
+}
+
+pub struct Store {
+    dir: PathBuf,
+    pub min_free: u64,
+    state: Mutex<State>,
+}
+
+/// The file of a preview in a store folder (for readers that only need the path, e.g. the remote access).
+pub fn file_in(dir: &Path, id: i64, kind: Kind) -> PathBuf {
+    dir.join(format!("{:02x}", id & 0xff)).join(format!("{id}-{}.jpg", kind.tag()))
+}
+
+fn split_name(name: &str) -> Option<(i64, Kind)> {
+    let stem = name.strip_suffix(".jpg")?;
+    let (id, tag) = stem.rsplit_once('-')?;
+    let kind = match tag { "s" => Kind::Small, "o" => Kind::Offline, _ => return None };
+    Some((id.parse().ok().filter(|i| *i > 0)?, kind))
+}
+
+/// The highest image ID any file of the store folder `dir` names (stand-ins do not count): a library that starts again
+/// (a restored backup, a rebuild) must never give an ID that these files already belong to another photo under.
+pub fn highest_image_id(dir: &Path) -> i64 {
+    let mut highest = 0;
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    for sub in rd.flatten() {
+        if !sub.file_name().to_str().is_some_and(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_hexdigit())) { continue; }
+        let Ok(rd2) = std::fs::read_dir(sub.path()) else { continue };
+        for f in rd2.flatten() {
+            if let Some((id, _)) = f.file_name().to_str().and_then(split_name) {
+                if !is_stand_in(id) { highest = highest.max(id); }
+            }
+        }
+    }
+    highest
+}
+
+/// The comment segment of a JPEG right after the start marker (or `None`).
+fn comment_of(head: &[u8]) -> Option<&[u8]> {
+    if head.len() < 6 || head[..4] != [0xFF, 0xD8, 0xFF, 0xFE] { return None; }
+    let n = (u16::from_be_bytes([head[4], head[5]]) as usize).saturating_sub(2);
+    head.get(6..6 + n)
+}
+
+/// What a file's start says it shows: no mark = camera picture.
+pub fn mark_of_bytes(head: &[u8]) -> Mark {
+    comment_of(head).and_then(Mark::parse).unwrap_or_else(|| Mark::camera(None))
+}
+
+fn with_mark(buf: Vec<u8>, mark: &Mark) -> Vec<u8> {
+    if buf.len() < 2 || buf[..2] != [0xFF, 0xD8] { return buf; }
+    // a comment right after the start (the mark of an older store) is replaced
+    let rest = if buf.len() >= 6 && buf[2..4] == [0xFF, 0xFE] {
+        let n = u16::from_be_bytes([buf[4], buf[5]]) as usize;
+        buf.get(4 + n..).unwrap_or(&buf[2..])
+    } else {
+        &buf[2..]
+    };
+    let text = mark.text();
+    let len = (text.len() + 2) as u16;
+    let mut out = Vec::with_capacity(rest.len() + text.len() + 6);
+    out.extend_from_slice(&[0xFF, 0xD8, 0xFF, 0xFE]);
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(text.as_bytes());
+    out.extend_from_slice(rest);
+    out
+}
+
+impl Store {
+    /// Opens the store and reads the inventory from the file names, sizes and times (recent last).
+    pub fn open(dir: &Path) -> Store {
+        let _ = std::fs::create_dir_all(dir);
+        let mut list: Vec<((i64, Kind), u64, SystemTime)> = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for sub in rd.flatten() {
+                if !sub.file_name().to_str().is_some_and(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_hexdigit())) { continue; }
+                let Ok(rd2) = std::fs::read_dir(sub.path()) else { continue };
+                for f in rd2.flatten() {
+                    let Some(key) = f.file_name().to_str().and_then(split_name) else { continue };
+                    if let Ok(m) = f.metadata() { list.push((key, m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH))); }
+                }
+            }
+        }
+        list.sort_by_key(|e| e.2);
+        let mut state = State::default();
+        for (i, (key, bytes, touched)) in list.into_iter().enumerate() {
+            // the look of a file is only read when needed; the inventory assumes the cheaper class
+            state.files.insert(key, Entry { bytes, last: i as u64, touched, look: Look::Camera });
+        }
+        state.clock = state.files.len() as u64;
+        state.highest = state.files.keys().map(|k| k.0).filter(|id| !is_stand_in(*id)).max().unwrap_or(0);
+        Store { dir: dir.to_path_buf(), min_free: if cfg!(test) { 0 } else { super::MIN_FREE }, state: Mutex::new(state) }
+    }
+
+    pub fn folder(&self) -> &Path { &self.dir }
+
+    /// The highest image ID of any file this store has held (read at opening, raised by every write): the library must
+    /// never give a new photo such an ID. Answers without looking at the disk.
+    pub fn highest_image(&self) -> i64 {
+        self.state.lock().unwrap().highest
+    }
+
+    /// Removes the temporary files (`.tmp`, `.turn`) a hard stop left behind, older than `age` (a write in progress
+    /// is younger). Only the store's own key folders are looked at. Returns: files removed.
+    pub fn sweep_leftovers(&self, age: Duration) -> usize {
+        let mut n = 0;
+        let Ok(rd) = std::fs::read_dir(&self.dir) else { return 0 };
+        for sub in rd.flatten() {
+            if !sub.file_name().to_str().is_some_and(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_hexdigit())) { continue; }
+            let Ok(rd2) = std::fs::read_dir(sub.path()) else { continue };
+            for f in rd2.flatten() {
+                let path = f.path();
+                if !path.extension().and_then(|e| e.to_str()).is_some_and(|e| e == "tmp" || e == "turn") { continue; }
+                let old = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d >= age);
+                if old && std::fs::remove_file(&path).is_ok() { n += 1; }
+            }
+        }
+        n
+    }
+
+    pub fn path(&self, id: i64, kind: Kind) -> PathBuf { file_in(&self.dir, id, kind) }
+
+    pub fn has(&self, id: i64, kind: Kind) -> bool {
+        self.state.lock().unwrap().files.contains_key(&(id, kind))
+    }
+
+    pub fn usage(&self) -> Usage {
+        let s = self.state.lock().unwrap();
+        let mut u = Usage { files: s.files.len(), ..Usage::default() };
+        for (k, e) in &s.files {
+            match k.1 { Kind::Small => u.small_bytes += e.bytes, Kind::Offline => u.offline_bytes += e.bytes }
+        }
+        u
+    }
+
+    /// Photos whose original is not reachable right now: their previews are the only view and are never tidied away.
+    pub fn set_unreachable(&self, ids: HashSet<i64>) {
+        self.set_protection(ids, HashMap::new());
+    }
+
+    /// [`Store::set_unreachable`] with the paths of the originals (image ID → path). Deleting looks at the file again
+    /// right before it goes ([`Store::reachable_now`]), so a drive taken away after the last check protects as well.
+    /// Until the first call nothing is tidied away ([`Store::protection_known`]).
+    pub fn set_protection(&self, ids: HashSet<i64>, paths: HashMap<i64, PathBuf>) {
+        let mut s = self.state.lock().unwrap();
+        s.unreachable = ids;
+        s.paths = paths;
+        s.protection_known = true;
+    }
+
+    /// Has the library told which originals are not reachable? Before that the store removes nothing that can be made again.
+    pub fn protection_known(&self) -> bool {
+        self.state.lock().unwrap().protection_known
+    }
+
+    /// Is the original of this image reachable right now (not marked unreachable, and its file there)? Answered from
+    /// the disk at the time of asking; an image without a known path counts as reachable. Never call under the lock.
+    fn reachable_now(&self, id: i64, memo: &mut HashMap<i64, bool>) -> bool {
+        if let Some(&r) = memo.get(&id) { return r; }
+        let (marked, path) = {
+            let s = self.state.lock().unwrap();
+            (s.unreachable.contains(&id), s.paths.get(&id).cloned())
+        };
+        let r = !marked && path.is_none_or(|p| p.is_file());
+        memo.insert(id, r);
+        r
+    }
+
+    /// Bytes of the offline copies whose originals are not reachable right now (marked so, or their folder not there;
+    /// a drive taken away since the last check counts). Call off the UI thread: it looks at the disk.
+    pub fn offline_unreachable_bytes(&self) -> u64 {
+        let items: Vec<(u64, bool, Option<PathBuf>)> = {
+            let s = self.state.lock().unwrap();
+            s.files.iter().filter(|(k, _)| k.1 == Kind::Offline).map(|(k, e)| (e.bytes, s.unreachable.contains(&k.0), s.paths.get(&k.0).cloned())).collect()
+        };
+        let mut folders = HashMap::<PathBuf, bool>::new();
+        items.into_iter().filter(|(_, gone, path)| {
+            if *gone { return true; }
+            let Some(parent) = path.as_ref().and_then(|p| p.parent()) else { return false };
+            !*folders.entry(parent.to_path_buf()).or_insert_with(|| parent.is_dir())
+        }).map(|(bytes, _, _)| bytes).sum()
+    }
+
+    /// Every stored file: (image ID, kind, bytes, original not reachable).
+    pub fn inventory(&self) -> Vec<(i64, Kind, u64, bool)> {
+        let s = self.state.lock().unwrap();
+        s.files.iter().map(|(k, e)| (k.0, k.1, e.bytes, s.unreachable.contains(&k.0))).collect()
+    }
+
+    /// Which image is the original of which file (set by the library after it has read its rows).
+    pub fn set_originals(&self, originals: HashMap<i64, i64>) {
+        self.state.lock().unwrap().originals = originals;
+    }
+
+    /// Which image is the original of which file version key (set by the library with [`Store::set_originals`]).
+    pub fn set_keys(&self, keys: HashMap<u64, i64>) {
+        self.state.lock().unwrap().keys = keys;
+    }
+
+    /// The image ID of the original with this file version key, if the library has told.
+    pub fn image_of_key(&self, key: u64) -> Option<i64> {
+        self.state.lock().unwrap().keys.get(&key).copied()
+    }
+
+    /// The image ID of the original of a library file, if the library has told.
+    pub fn original_of(&self, file: i64) -> Option<i64> {
+        self.state.lock().unwrap().originals.get(&file).copied()
+    }
+
+    /// The photo open in Develop: its placeholder is left alone.
+    pub fn set_active(&self, id: Option<i64>) {
+        self.state.lock().unwrap().active = id;
+    }
+
+    /// Long edge of a stored preview in pixels (reads only the header).
+    pub fn edge(&self, id: i64, kind: Kind) -> Option<u32> {
+        if !self.has(id, kind) { return None; }
+        image::image_dimensions(self.path(id, kind)).ok().map(|(w, h)| w.max(h))
+    }
+
+    /// The mark of a stored preview (reads only the start of the file).
+    pub fn mark(&self, id: i64, kind: Kind) -> Option<Mark> {
+        use std::io::Read;
+        if !self.has(id, kind) { return None; }
+        let mut head = vec![0u8; HEAD];
+        let n = std::fs::File::open(self.path(id, kind)).and_then(|mut f| f.read(&mut head)).ok()?;
+        head.truncate(n);
+        Some(mark_of_bytes(&head))
+    }
+
+    /// Reads a preview with its mark and records the use (in memory, and in the file time at most every
+    /// [`TOUCH_EVERY`]). An unreadable file is removed.
+    pub fn read(&self, id: i64, kind: Kind) -> Option<(RgbImage, Mark)> {
+        let path = self.path(id, kind);
+        let bytes = std::fs::read(&path).ok()?;
+        let Ok(img) = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg) else {
+            self.remove(id, kind);
+            return None;
+        };
+        let mark = mark_of_bytes(&bytes[..bytes.len().min(HEAD)]);
+        let touch = {
+            let mut s = self.state.lock().unwrap();
+            s.clock += 1;
+            let clock = s.clock;
+            let e = s.files.get_mut(&(id, kind))?;
+            e.last = clock;
+            e.look = mark.look;
+            let due = e.touched.elapsed().map_or(true, |d| d > TOUCH_EVERY);
+            if due { e.touched = SystemTime::now(); }
+            due
+        };
+        if touch {
+            if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&path) { let _ = f.set_modified(SystemTime::now()); }
+        }
+        Some((img.to_rgb8(), mark))
+    }
+
+    /// Writes a preview with its mark (atomic: side file, then rename).
+    pub fn write(&self, id: i64, kind: Kind, img: &RgbImage, mark: &Mark, space: Space) -> Written {
+        if id <= 0 { return Written::Failed; }
+        if space == Space::Keep && crate::free(&self.dir).unwrap_or(0) < self.min_free { return Written::NoSpace; }
+        let quality = if mark.look == Look::Developed { QUALITY_DEVELOPED } else { QUALITY_CAMERA };
+        let Some(buf) = encode_jpeg(img, quality) else { return Written::Failed };
+        let buf = with_mark(buf, mark);
+        let target = self.path(id, kind);
+        if let Some(d) = target.parent() { let _ = std::fs::create_dir_all(d); }
+        let tmp = target.with_extension("tmp");
+        if std::fs::write(&tmp, &buf).is_err() || std::fs::rename(&tmp, &target).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return Written::Failed;
+        }
+        let mut s = self.state.lock().unwrap();
+        s.clock += 1;
+        let last = s.clock;
+        s.files.insert((id, kind), Entry { bytes: buf.len() as u64, last, touched: SystemTime::now(), look: mark.look });
+        if !is_stand_in(id) { s.highest = s.highest.max(id); }
+        Written::Yes
+    }
+
+    /// Takes a finished JPEG into the store under a new mark without decoding it again (the migration of the earlier
+    /// stores). The bytes must decode; after the rename the mark is read back. `Failed` leaves the store untouched.
+    pub fn adopt(&self, id: i64, kind: Kind, jpeg: &[u8], mark: &Mark) -> Written {
+        if id <= 0 { return Written::Failed; }
+        if image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg).is_err() { return Written::Failed; }
+        let buf = with_mark(jpeg.to_vec(), mark);
+        let target = self.path(id, kind);
+        if let Some(d) = target.parent() { let _ = std::fs::create_dir_all(d); }
+        let tmp = target.with_extension("tmp");
+        if std::fs::write(&tmp, &buf).is_err() || std::fs::rename(&tmp, &target).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return Written::Failed;
+        }
+        let mut s = self.state.lock().unwrap();
+        s.clock += 1;
+        let last = s.clock;
+        s.files.insert((id, kind), Entry { bytes: buf.len() as u64, last, touched: SystemTime::now(), look: mark.look });
+        if !is_stand_in(id) { s.highest = s.highest.max(id); }
+        drop(s);
+        match self.mark(id, kind) {
+            Some(m) if m.look == mark.look => Written::Yes,
+            _ => { self.remove(id, kind); Written::Failed }
+        }
+    }
+
+    /// [`Store::remove`] for tidying: only when the library has said which originals are unreachable and this one is
+    /// reachable right now. Returns: removed.
+    pub fn remove_if_reachable(&self, id: i64, kind: Kind) -> bool {
+        if !super::store_cleanup_allowed() || !self.protection_known() || !self.reachable_now(id, &mut HashMap::new()) { return false; }
+        self.remove(id, kind);
+        true
+    }
+
+    pub fn remove(&self, id: i64, kind: Kind) {
+        self.state.lock().unwrap().files.remove(&(id, kind));
+        let _ = std::fs::remove_file(self.path(id, kind));
+    }
+
+    /// Removes both files of a photo (photo removed from the library, "regenerate").
+    pub fn remove_all(&self, id: i64) {
+        self.remove(id, Kind::Small);
+        self.remove(id, Kind::Offline);
+    }
+
+    /// Removes the camera previews (not the developments) of photos whose original is reachable, so they are made
+    /// again: after a change of the sizes or "regenerate". Returns: files removed.
+    pub fn clear_cameras(&self) -> usize {
+        if !super::store_cleanup_allowed() { return 0; }
+        let candidates: Vec<(i64, Kind)> = {
+            let s = self.state.lock().unwrap();
+            if !s.protection_known { return 0; }
+            s.files.keys().copied().filter(|k| !s.unreachable.contains(&k.0)).collect()
+        };
+        let mut n = 0;
+        let mut memo = HashMap::new();
+        for (id, kind) in candidates {
+            if self.mark(id, kind).is_some_and(|m| m.look == Look::Camera) && self.reachable_now(id, &mut memo) {
+                self.remove(id, kind);
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Removes the files of photos that are no longer in the library (`known`). Returns: files removed.
+    pub fn retain_ids(&self, known: &HashSet<i64>) -> usize {
+        self.retain_ids_older(known, Duration::ZERO)
+    }
+
+    /// [`Store::retain_ids`] but leaving files touched within `age` (a photo imported while the list was read).
+    pub fn retain_ids_older(&self, known: &HashSet<i64>, age: Duration) -> usize {
+        if !super::store_cleanup_allowed() { return 0; }
+        let gone: Vec<(i64, Kind)> = {
+            let s = self.state.lock().unwrap();
+            s.files.iter().filter(|(k, e)| !is_stand_in(k.0) && !known.contains(&k.0) && e.touched.elapsed().map_or(false, |d| d >= age)).map(|(k, _)| *k).collect()
+        };
+        for &(id, kind) in &gone { self.remove(id, kind); }
+        gone.len()
+    }
+
+    /// Turns the stored files of a photo by `quarters` clockwise (the single way for a rotation). `developed_only`:
+    /// camera previews do not carry the photo's own turns, only a change of the library orientation turns them.
+    /// An unreadable file is removed (made again rather than shown the wrong way round). Returns: files turned.
+    pub fn turn(&self, id: i64, quarters: u8, developed_only: bool) -> usize {
+        [Kind::Small, Kind::Offline].into_iter().filter(|&kind| self.turn_kind(id, kind, quarters, developed_only)).count()
+    }
+
+    /// [`Store::turn`] for one of the two files. Returns: turned.
+    pub fn turn_kind(&self, id: i64, kind: Kind, quarters: u8, developed_only: bool) -> bool {
+        if quarters % 4 == 0 { return false; }
+        let Some(mark) = self.mark(id, kind) else { return false };
+        if developed_only && mark.look != Look::Developed { return false; }
+        let path = self.path(id, kind);
+        let Ok(bytes) = std::fs::read(&path) else { return false };
+        let Ok(img) = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg) else {
+            self.remove(id, kind);
+            return false;
+        };
+        let quality = if mark.look == Look::Developed { QUALITY_DEVELOPED } else { QUALITY_CAMERA };
+        let Some(out) = encode_jpeg(&rotate(img.to_rgb8(), quarters), quality) else { return false };
+        let out = with_mark(out, &mark);
+        let tmp = path.with_extension("turn");
+        if std::fs::write(&tmp, &out).is_err() || std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return false;
+        }
+        if let Some(e) = self.state.lock().unwrap().files.get_mut(&(id, kind)) { e.bytes = out.len() as u64; }
+        true
+    }
+
+    /// One rule for tidying: first the offline copies of reachable originals above `offline_limit`, then, if the
+    /// whole store is above `limit`, least recently used first in the order previews of photos outside the library, camera previews, small
+    /// developments, offline copies. Never touched: previews of unreachable originals, the active photo and the
+    /// [`crate::cache_limit::KEEP_RECENT`] most recent files. Returns what was removed.
+    pub fn trim(&self, limit: u64, offline_limit: Option<u64>, go_on: &dyn Fn() -> bool) -> Trimmed {
+        if !super::store_cleanup_allowed() { return Trimmed::default(); }
+        struct Item { key: (i64, Kind), bytes: u64, last: u64, class: u8 }
+        let (mut items, mut total) = {
+            let s = self.state.lock().unwrap();
+            if !s.protection_known { return Trimmed::default(); }
+            let mut by_recency: Vec<u64> = s.files.values().map(|e| e.last).collect();
+            by_recency.sort_unstable();
+            let keep = crate::cache_limit::KEEP_RECENT.min(by_recency.len());
+            let recent_from = if keep == 0 { u64::MAX } else { by_recency[by_recency.len() - keep] };
+            let items: Vec<Item> = s.files.iter().filter(|(k, e)| {
+                !s.unreachable.contains(&k.0) && s.active != Some(k.0) && e.last < recent_from
+            }).map(|(k, e)| Item { key: *k, bytes: e.bytes, last: e.last, class: if is_stand_in(k.0) { 0 } else { match (k.1, e.look) { (Kind::Offline, _) => 3, (_, Look::Developed) => 2, _ => 1 } } }).collect();
+            (items, s.files.values().map(|e| e.bytes).sum::<u64>())
+        };
+        // the look of files read from disk at the start is unknown to the inventory: ask the files of the candidates
+        for it in items.iter_mut().filter(|i| i.key.1 == Kind::Small) {
+            if self.state.lock().unwrap().files.get(&it.key).is_some_and(|e| e.look == Look::Camera) {
+                if let Some(m) = self.mark(it.key.0, it.key.1) { if !is_stand_in(it.key.0) { it.class = if m.look == Look::Developed { 2 } else { 1 }; } }
+            }
+        }
+        let mut out = Trimmed::default();
+        let mut memo = HashMap::new();
+        // false when the original is not reachable right now (a drive taken away since the last check): kept
+        let mut drop_item = |it: &Item, total: &mut u64| {
+            if !self.reachable_now(it.key.0, &mut memo) { return false; }
+            self.remove(it.key.0, it.key.1);
+            *total = total.saturating_sub(it.bytes);
+            out.files += 1;
+            out.bytes += it.bytes;
+            true
+        };
+        if let Some(cap) = offline_limit {
+            let reachable_offline: u64 = {
+                let s = self.state.lock().unwrap();
+                s.files.iter().filter(|(k, _)| k.1 == Kind::Offline && !s.unreachable.contains(&k.0)).map(|(_, e)| e.bytes).sum()
+            };
+            let mut over = reachable_offline.saturating_sub(cap);
+            let mut offline: Vec<&Item> = items.iter().filter(|i| i.key.1 == Kind::Offline).collect();
+            offline.sort_by_key(|i| i.last);
+            for it in offline {
+                if over == 0 || !go_on() { break; }
+                if drop_item(it, &mut total) { over = over.saturating_sub(it.bytes); }
+            }
+            items.retain(|i| self.has(i.key.0, i.key.1));
+        }
+        items.sort_by_key(|i| (i.class, i.last));
+        for it in &items {
+            if total <= limit || !go_on() { break; }
+            drop_item(it, &mut total);
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("graineo-store-{name}-{}-{}", std::process::id(), SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    fn img(w: u32, h: u32, v: u8) -> RgbImage {
+        RgbImage::from_fn(w, h, |x, y| image::Rgb([v, (x % 255) as u8, (y % 255) as u8]))
+    }
+
+    #[test]
+    fn mark_round_trip_and_legacy() {
+        let m = Mark::developed(0xdead_beef_0123_4567, Some((12345, -7)), 3);
+        assert_eq!(Mark::parse(m.text().as_bytes()), Some(m));
+        let c = Mark::camera(Some((1, 2)));
+        assert_eq!(Mark::parse(c.text().as_bytes()), Some(c));
+        let legacy = Mark::parse(b"graineo:developed").unwrap();
+        assert_eq!((legacy.look, legacy.fp), (Look::Developed, None));
+        assert_eq!(mark_of_bytes(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0]), Mark::camera(None));
+        assert_eq!(Mark::parse(b"unrelated"), None);
+    }
+
+    #[test]
+    fn edge_choices() {
+        assert_eq!(parse_edge(256), 512);
+        assert_eq!(parse_edge(768), 1024);
+        assert_eq!(parse_edge(1280), 1280);
+        assert_eq!(parse_edge(0), EDGE_DEFAULT);
+        assert_eq!(parse_edge(4000), 1280);
+    }
+
+    #[test]
+    fn need_matrix() {
+        let src = Some((10, 20));
+        let want = |fp, src| Want { fp, src, rev: 1 };
+        // camera picture, photo without settings: fine; with settings: develop; file changed: refresh
+        let cam = Mark::camera(src);
+        assert_eq!(cam.need(&want(None, src)), Need::Nothing);
+        assert_eq!(cam.need(&want(Some(5), src)), Need::Develop);
+        assert_eq!(cam.need(&want(None, Some((10, 21)))), Need::Refresh);
+        // development: same settings fine; other settings or revision: develop; only the file: refresh
+        let dev = Mark::developed(5, src, 1);
+        assert_eq!(dev.need(&want(Some(5), src)), Need::Nothing);
+        assert_eq!(dev.need(&want(Some(6), src)), Need::Develop);
+        assert_eq!(dev.need(&Want { fp: Some(5), src, rev: 2 }), Need::Develop);
+        assert_eq!(dev.need(&want(Some(5), Some((11, 20)))), Need::Refresh);
+        // an older mark without settings shows an unknown state
+        assert_eq!(Mark { look: Look::Developed, fp: None, src: None, rev: 1 }.need(&want(Some(5), src)), Need::Develop);
+    }
+
+    #[test]
+    fn write_read_reopen_and_move_needs_no_rekey() {
+        let d = temp("rw");
+        let st = Store::open(&d);
+        let m = Mark::developed(9, Some((100, 200)), 1);
+        assert_eq!(st.write(7, Kind::Small, &img(64, 48, 10), &m, Space::Keep), Written::Yes);
+        assert_eq!(st.write(7, Kind::Offline, &img(128, 96, 20), &Mark::camera(None), Space::Keep), Written::Yes);
+        let (back, mark) = st.read(7, Kind::Small).unwrap();
+        assert_eq!((back.width(), back.height(), mark), (64, 48, m));
+        // another photo (virtual copy) has its own files
+        assert!(!st.has(8, Kind::Small));
+        let again = Store::open(&d);
+        assert_eq!(again.usage().files, 2);
+        assert_eq!(again.mark(7, Kind::Small), Some(m));
+        assert_eq!(again.mark(7, Kind::Offline), Some(Mark::camera(None)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn turn_keeps_mark_and_developed_only() {
+        let d = temp("turn");
+        let st = Store::open(&d);
+        let m = Mark::developed(1, None, 0);
+        st.write(1, Kind::Small, &img(40, 20, 1), &m, Space::Keep);
+        st.write(1, Kind::Offline, &img(80, 40, 2), &Mark::camera(None), Space::Keep);
+        // only developed ones carry the photo's own turns
+        assert_eq!(st.turn(1, 1, true), 1);
+        let (small, mark) = st.read(1, Kind::Small).unwrap();
+        assert_eq!((small.width(), small.height(), mark), (20, 40, m));
+        assert_eq!(st.read(1, Kind::Offline).unwrap().0.width(), 80);
+        // a change of the library orientation turns everything
+        assert_eq!(st.turn(1, 1, false), 2);
+        assert_eq!(st.read(1, Kind::Offline).unwrap().0.width(), 40);
+        assert_eq!(st.turn(1, 0, false), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn force_writes_below_minimum_keep_does_not() {
+        let d = temp("space");
+        let mut st = Store::open(&d);
+        st.min_free = u64::MAX;
+        let m = Mark::camera(None);
+        assert_eq!(st.write(1, Kind::Small, &img(8, 8, 1), &m, Space::Keep), Written::NoSpace);
+        assert_eq!(st.write(1, Kind::Small, &img(8, 8, 1), &Mark::developed(1, None, 0), Space::Force), Written::Yes);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn small_store_is_all_recent() {
+        let d = temp("trim");
+        let st = Store::open(&d);
+        for id in 1..=10 { st.write(id, Kind::Small, &img(32, 32, id as u8), &Mark::camera(None), Space::Keep); }
+        // the 2000 most recent files are never tidied: nothing goes from a store this small
+        assert_eq!(st.trim(0, None, &|| true), Trimmed::default());
+        assert_eq!(st.usage().files, 10);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The same rule with a big store: only files beyond the 2000 most recent can go.
+    #[test]
+    fn trim_rule_on_a_big_store() {
+        let d = temp("trim-big");
+        let st = Store::open(&d);
+        let tiny = img(8, 8, 0);
+        // old, in this order of writing: camera (1..=20), developed (21..=40), offline (41..=60)
+        for id in 1..=20 { st.write(id, Kind::Small, &tiny, &Mark::camera(None), Space::Keep); }
+        for id in 21..=40 { st.write(id, Kind::Small, &tiny, &Mark::developed(1, None, 0), Space::Keep); }
+        for id in 41..=60 { st.write(id, Kind::Offline, &tiny, &Mark::camera(None), Space::Keep); }
+        // then 2000 recent ones that are never tidied
+        for id in 1001..=3000 { st.write(id, Kind::Small, &tiny, &Mark::camera(None), Space::Keep); }
+        st.set_unreachable([1, 41].into_iter().collect());
+        st.set_active(Some(2));
+        let per = st.usage().small_bytes / (st.usage().files as u64 - 20).max(1);
+        let all = st.usage().small_bytes + st.usage().offline_bytes;
+        // remove about 25 files: camera first (18 allowed: 1 unreachable, 2 active), then 7 developed
+        let t = st.trim(all - 25 * per, None, &|| true);
+        assert!(t.files >= 25 && t.files <= 27, "removed {}", t.files);
+        assert!(st.has(1, Kind::Small) && st.has(2, Kind::Small), "unreachable and active stay");
+        assert!((3..=20).all(|id| !st.has(id, Kind::Small)), "camera previews go first");
+        assert!((21..=40).filter(|id| !st.has(*id, Kind::Small)).count() >= 6);
+        assert!((41..=60).all(|id| st.has(id, Kind::Offline)), "offline copies last");
+        assert!((1001..=3000).all(|id| st.has(id, Kind::Small)), "recent ones stay");
+        // everything possible: only protected and recent files remain
+        st.trim(0, None, &|| true);
+        let left = st.usage();
+        assert_eq!(left.files, 2000 + 3, "2000 recent + unreachable 1 and 41 + active 2");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn offline_limit_spares_unreachable_and_orphans_go() {
+        let d = temp("offline");
+        let st = Store::open(&d);
+        let tiny = img(16, 16, 3);
+        for id in 1..=6 { st.write(id, Kind::Offline, &tiny, &Mark::camera(None), Space::Keep); }
+        st.set_unreachable([1, 2].into_iter().collect());
+        let one = st.usage().offline_bytes / 6;
+        // KEEP_RECENT protects everything in a store this small: the limit acts on the rest, i.e. nothing here
+        assert_eq!(st.trim(u64::MAX, Some(one), &|| true).files, 0);
+        let known: HashSet<i64> = [1, 2, 3].into_iter().collect();
+        assert_eq!(st.retain_ids(&known), 3);
+        assert_eq!(st.usage().files, 3);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn leftovers_of_a_hard_stop_are_swept_but_not_young_ones() {
+        let d = temp("sweep");
+        let st = Store::open(&d);
+        st.write(5, Kind::Small, &img(8, 8, 1), &Mark::camera(None), Space::Keep);
+        let dir = st.path(5, Kind::Small).parent().unwrap().to_path_buf();
+        std::fs::write(dir.join("5-s.tmp"), b"x").unwrap();
+        std::fs::write(dir.join("9-o.turn"), b"x").unwrap();
+        assert_eq!(st.sweep_leftovers(Duration::from_secs(3600)), 0, "young: a write may be running");
+        assert_eq!(st.sweep_leftovers(Duration::ZERO), 2);
+        assert!(st.has(5, Kind::Small) && st.path(5, Kind::Small).is_file());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A drive taken away while the library has not looked at the files yet (status 0): nothing of it goes.
+    #[test]
+    fn unmounted_drive_protects_at_deletion_time() {
+        let d = temp("unmounted");
+        let st = Store::open(&d);
+        let tiny = img(8, 8, 0);
+        let here = d.join("original-here.dng");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(&here, b"x").unwrap();
+        let gone = d.join("drive-not-mounted").join("original-gone.dng");
+        for id in [1, 2] { st.write(id, Kind::Small, &tiny, &Mark::camera(None), Space::Keep); }
+        st.write(2, Kind::Offline, &tiny, &Mark::camera(None), Space::Keep);
+        // the library has not told anything yet: nothing is tidied away
+        assert!(!st.protection_known());
+        assert_eq!(st.clear_cameras(), 0);
+        assert_eq!(st.trim(0, None, &|| true), Trimmed::default());
+        assert!(!st.remove_if_reachable(1, Kind::Small));
+        // told, but both photos have status 0 (not marked unreachable): the disk decides at deletion time
+        st.set_protection(HashSet::new(), [(1, here.clone()), (2, gone.clone())].into_iter().collect());
+        assert_eq!(st.clear_cameras(), 1, "photo 1 only, nothing of photo 2");
+        assert!(!st.has(1, Kind::Small) && st.has(2, Kind::Small) && st.has(2, Kind::Offline));
+        // the same for tidying: the unreachable one stays, even beyond the recent files
+        for id in 1001..=3100 { st.write(id, Kind::Small, &tiny, &Mark::camera(None), Space::Keep); }
+        st.trim(0, None, &|| true);
+        assert!(st.has(2, Kind::Small) && st.has(2, Kind::Offline), "the original is not there: its previews stay");
+        assert!(!st.remove_if_reachable(2, Kind::Small));
+        // the drive is back: regular again
+        std::fs::create_dir_all(gone.parent().unwrap()).unwrap();
+        std::fs::write(&gone, b"x").unwrap();
+        st.clear_cameras();
+        assert!(!st.has(2, Kind::Small) && !st.has(2, Kind::Offline), "reachable again: camera previews go as usual");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Measurement for a big library (run by hand): `cargo test -p library --release store_50000 -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn store_50000() {
+        let d = temp("50k");
+        let st = Store::open(&d);
+        let tiny = img(8, 8, 0);
+        let t0 = std::time::Instant::now();
+        for id in 1..=50_000 { st.write(id, Kind::Small, &tiny, &Mark::camera(None), Space::Keep); }
+        eprintln!("write 50000: {:?}", t0.elapsed());
+        let t1 = std::time::Instant::now();
+        let again = Store::open(&d);
+        eprintln!("open 50000: {:?} ({} files)", t1.elapsed(), again.usage().files);
+        let t2 = std::time::Instant::now();
+        let t = again.trim(0, None, &|| true);
+        eprintln!("trim: {:?}, removed {}", t2.elapsed(), t.files);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

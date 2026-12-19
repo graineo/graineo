@@ -27,7 +27,11 @@ fn ch_luma_u16(@builtin(global_invocation_id) g: vec3<u32>) {
     if i >= pu(0u) {
         return;
     }
-    f1[i] = (0.2126 * f32(v16(3u * i)) + 0.7152 * f32(v16(3u * i + 1u)) + 0.0722 * f32(v16(3u * i + 2u))) / 65535.0;
+    let cr = f32(v16(3u * i));
+    let cg = f32(v16(3u * i + 1u));
+    let cb = f32(v16(3u * i + 2u));
+    f1[i] = (0.2126 * cr + 0.7152 * cg + 0.0722 * cb) / 65535.0;
+    f5[i] = max(cr, max(cg, cb)) / 65535.0;
 }
 
 // One box pass with fractional radius n + a (taps −n … n whole, ±(n + 1) with weight a; a = 0: the plain box of
@@ -142,8 +146,19 @@ fn ch_sharpen(@builtin(global_invocation_id) g: vec3<u32>) {
     f4[i] = o;
 }
 
-// The luminance block applied to the colours (`look::local_contrast`): every value scaled by target / luminance.
-// f1 luminance, f4 target, u0 the image (one thread per word). Parameters: 0 values.
+// `look::luma_gain`: factor that carries the luminance change l → t to colours with the largest channel `peak`.
+fn luma_gain(l: f32, t0: f32, peak: f32) -> f32 {
+    let floor = 0.6 * peak;
+    let t = max(t0, 0.0);
+    var f = 1.0 + (t - l) / floor;
+    if l >= floor {
+        f = t / l;
+    }
+    return clamp(f, 0.0, 4.0);
+}
+
+// The luminance block applied to the colours (`look::local_contrast`): every value scaled by `luma_gain`.
+// f1 luminance, f5 largest channel, f4 target, u0 the image (one thread per word). Parameters: 0 values.
 @compute @workgroup_size(256)
 fn ch_luma_apply_u16(@builtin(global_invocation_id) g: vec3<u32>) {
     let k = index(g);
@@ -162,7 +177,7 @@ fn ch_luma_apply_u16(@builtin(global_invocation_id) g: vec3<u32>) {
         if l <= 1e-5 {
             continue;
         }
-        let f = clamp(max(f4[p], 0.0) / l, 0.0, 4.0);
+        let f = luma_gain(l, f4[p], f5[p]);
         let shift = 16u * j;
         let v = f32((word >> shift) & 0xffffu);
         let o = u32(clamp(v * f, 0.0, 65535.0));
@@ -467,7 +482,11 @@ fn ch_luma_f32(@builtin(global_invocation_id) g: vec3<u32>) {
     if i >= pu(0u) {
         return;
     }
-    f1[i] = 0.2126 * f7[3u * i] + 0.7152 * f7[3u * i + 1u] + 0.0722 * f7[3u * i + 2u];
+    let cr = f7[3u * i];
+    let cg = f7[3u * i + 1u];
+    let cb = f7[3u * i + 2u];
+    f1[i] = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+    f5[i] = max(cr, max(cg, cb));
 }
 
 // The luminance block applied to the float colours f7 (`look::wide::local_contrast`). Parameters: 0 values.
@@ -482,7 +501,7 @@ fn ch_luma_apply_f32(@builtin(global_invocation_id) g: vec3<u32>) {
     if l <= 1e-5 {
         return;
     }
-    f7[vi] = f7[vi] * clamp(max(f4[p], 0.0) / l, 0.0, 4.0);
+    f7[vi] = f7[vi] * luma_gain(l, f4[p], f5[p]);
 }
 
 // [`ch_glow_knee`] of the float image f7. Parameters as there.

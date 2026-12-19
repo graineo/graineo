@@ -16,6 +16,7 @@ pub mod reconcile;
 pub use pools::foreground;
 pub mod header_pass;
 pub mod upkeep;
+pub mod housekeeping;
 pub mod folder_model;
 pub mod camera_names;
 pub mod folder_pattern;
@@ -197,8 +198,8 @@ pub fn test_binary_dir() -> Option<PathBuf> {
 
 /// One-time switch to English names of files and folders the app created under German names (graineo 1.0 and
 /// older): old location → new location, only if the new one is missing; nothing is deleted. The names are listed in
-/// [`legacy_names::files`]. Also translates the run reports in `reports/` (file names and keys). Repeatable: a second
-/// call finds nothing to do. Returns: what was renamed (one line per entry, reports summed up).
+/// [`legacy_names::files`]. Repeatable: a second
+/// call finds nothing to do. Returns: what was renamed (one line per entry).
 pub fn migrate() -> Vec<String> {
     if std::env::var_os("GRAINEO_LIBRARY_DB").is_some() {
         return Vec::new(); // test run with its own library file: the data folder may be the real one
@@ -218,57 +219,8 @@ pub fn migrate_folders(data: &Path, cache: &Path) -> Vec<String> {
     if settings::migrate_file(&data.join("settings.json")) {
         v.push(format!("{}: keys translated (old file kept as settings.json.before-1.0.1)", data.join("settings.json").display()));
     }
-    let n = migrate_reports(&data.join("reports"));
-    if n > 0 {
-        v.push(format!("{n} reports in {} translated", data.join("reports").display()));
-    }
+    // the run reports are translated by [`housekeeping`] in the background (once per installation)
     v
-}
-
-/// Run reports written under German names (`<kind>-<time>.json`, `lr-handover-<time>.txt` with JSON at the top):
-/// keys and kinds translated, files renamed. Unreadable files are left alone.
-fn migrate_reports(dir: &Path) -> usize {
-    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
-    let mut n = 0;
-    for e in entries.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        let path = e.path();
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
-        // first JSON value of the file and what follows it (the handover log appends text lines)
-        let mut stream = serde_json::Deserializer::from_str(&text).into_iter::<serde_json::Value>();
-        let Some(Ok(mut value)) = stream.next() else { continue };
-        let rest = &text[stream.byte_offset()..];
-        let mut changed = legacy_names::rename_keys(&mut value, legacy_names::sql::REPORT_KEYS);
-        if let Some(k) = value.get("kind").and_then(|k| k.as_str()) {
-            let new = legacy_names::translate(legacy_names::files::REPORT_KINDS, k);
-            if new != k {
-                value["kind"] = new.into();
-                changed = true;
-            }
-        }
-        let new_name = legacy_names::files::REPORT_KINDS
-            .iter()
-            .find_map(|(old, new)| name.strip_prefix(&format!("{old}-")).map(|t| format!("{new}-{t}")))
-            .unwrap_or_else(|| name.clone());
-        if !changed && new_name == name {
-            continue;
-        }
-        let target = dir.join(&new_name);
-        if new_name != name && target.exists() {
-            continue;
-        }
-        let body = if name.ends_with(".json") { serde_json::to_string_pretty(&value).unwrap_or_default() } else { format!("{}{rest}", serde_json::to_string_pretty(&value).unwrap_or_default()) };
-        let tmp = dir.join(format!(".{new_name}.tmp"));
-        if std::fs::write(&tmp, body).is_ok() && std::fs::rename(&tmp, &target).is_ok() {
-            if new_name != name {
-                let _ = std::fs::remove_file(&path);
-            }
-            n += 1;
-        } else {
-            let _ = std::fs::remove_file(&tmp);
-        }
-    }
-    n
 }
 
 /// Default location of the database (can be overridden with `GRAINEO_LIBRARY_DB`, e.g. for tests).

@@ -565,7 +565,7 @@ pub fn set_texts(p: &Path, texts: &[(&str, Option<&str>)]) -> Result<(), String>
     if !writes_allowed(p) {
         return Ok(());
     }
-    let old = match sysdirs::vfs::read_to_string(p) {
+    let old = match read_limited(p) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => new_file(),
         Err(e) => return Err(format!("{}: {e}", p.display())),
@@ -1030,6 +1030,21 @@ pub fn lightroom_into(base: &str, lr: &Lightroom, copies_json: Option<&str>) -> 
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_sidecar_is_never_read_whole_or_replaced() {
+        let d = std::env::temp_dir().join(format!("graineo-xmp-big-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("a.xmp");
+        std::fs::File::create(&p).unwrap().set_len(MAX_SIDECAR_BYTES + 1).unwrap();
+        assert_eq!(read_limited(&p).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        if writes_allowed(&p) {
+            assert!(set_texts(&p, &[("title", Some("x"))]).is_err());
+        }
+        assert_eq!(std::fs::metadata(&p).unwrap().len(), MAX_SIDECAR_BYTES + 1);
+        std::fs::remove_dir_all(d).unwrap();
+    }
 
     #[test]
     fn line_breaks_as_character_references() {

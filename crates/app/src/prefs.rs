@@ -754,11 +754,19 @@ pub(crate) fn searching(ui: &egui::Ui) -> bool {
 
 /// Row whose name is longer than the name column: name on the left, controls on the right.
 pub(crate) fn row_wide(ui: &mut egui::Ui, name: &str, right: impl FnOnce(&mut egui::Ui)) {
-    searchable(ui, name, None, |ui| {
+    row_wide_tip(ui, name, None, right);
+}
+
+/// [`row_wide`] with the description as tooltip on the name (like [`row`]).
+pub(crate) fn row_wide_tip(ui: &mut egui::Ui, name: &str, description: Option<&str>, right: impl FnOnce(&mut egui::Ui)) {
+    searchable(ui, name, description, |ui| {
         let font = egui::FontId::proportional(lr::UI_SIZE);
         let width = ui.painter().layout_no_wrap(name.to_string(), font, lr::TEXT()).size().x;
         lr::split_row(ui, 28.0, width, |ui| {
-            ui.label(egui::RichText::new(name).color(lr::TEXT()));
+            let label = ui.label(egui::RichText::new(name).color(lr::TEXT()));
+            if let Some(text) = description {
+                lr::hover_tip(ui, &label, &crate::menu::i18n::tr_msg(text));
+            }
         }, right);
     });
 }
@@ -1589,11 +1597,11 @@ pub fn set_offline_photo_count(n: usize) {
 
 /// Offline copies that show the development: keys of all photos concerned (set by the library view), counted in the
 /// background at most every 10 s while the settings show them ([`developed_counter`]).
-static DEVELOP_KEYS: Mutex<Option<Arc<Vec<u64>>>> = Mutex::new(None);
+static DEVELOP_KEYS: Mutex<Option<Arc<Vec<(i64, u64)>>>> = Mutex::new(None);
 static DEVELOPED: Mutex<Option<(usize, usize, sysdirs::clock::Instant)>> = Mutex::new(None);
 static COUNTING: AtomicBool = AtomicBool::new(false);
 
-pub fn set_offline_develop_keys(keys: Vec<u64>) {
+pub fn set_offline_develop_keys(keys: Vec<(i64, u64)>) {
     *DEVELOP_KEYS.lock().unwrap() = Some(Arc::new(keys));
     // count anew on the next look
     if let Some(d) = DEVELOPED.lock().unwrap().as_mut() {
@@ -1611,7 +1619,7 @@ fn developed_counter(cache: &Arc<library::preview::Cache>) -> Option<(usize, usi
             pools::platform::background_priority();
             let level = library::preview::large();
             let keys = keys.unwrap_or_default();
-            let n = keys.iter().filter(|k| cache.is_developed(**k, level)).count();
+            let n = keys.iter().filter(|k| cache.holds_developed(k.0, k.1, level)).count();
             *DEVELOPED.lock().unwrap() = Some((n, keys.len(), sysdirs::clock::Instant::now()));
             COUNTING.store(false, Ordering::SeqCst);
         });
@@ -1632,7 +1640,7 @@ fn previews_group(ui: &mut egui::Ui) {
         row(ui, crate::tr("Kleine Vorschau"), None, |ui| {
             crate::help::info(ui, "prefs-vorschauen", "Vorschauen", &crate::help::PREVIEWS);
             let mut s = preview::small();
-            let opts: Vec<(u32, &str)> = vec![(512, "512 px"), (1024, "1024 px")];
+            let opts: Vec<(u32, &str)> = vec![(512, "512 px"), (1024, "1024 px"), (1280, "1280 px")];
             if lr::segmented(ui, &mut s, &opts) {
                 preview::set_levels(s, preview::large_choice());
             }
@@ -1644,6 +1652,12 @@ fn previews_group(ui: &mut egui::Ui) {
             if lr::segmented(ui, &mut l, &opts) {
                 preview::set_levels(preview::small(), l);
             }
+        });
+        separator(ui);
+        row_wide_tip(ui, crate::tr("Obergrenze Offline-Kopien"), Some("Bei voller Grenze weichen zuerst die am längsten nicht angesehenen Kopien erreichbarer Fotos. Nicht erreichbare Fotos bleiben geschützt. Neue Kopien pausieren bei der Grenze."), |ui| {
+            let mut gb = preview::offline_limit_gb();
+            let options = [(0, crate::tr("Keine Grenze")), (10, "10 GB"), (20, "20 GB"), (50, "50 GB"), (100, "100 GB")];
+            if lr::segmented(ui, &mut gb, &options) { preview::set_offline_limit_gb(gb); }
         });
         separator(ui);
         row(ui, crate::tr("Im Hintergrund vorbereiten"), None, |ui| {

@@ -102,6 +102,12 @@ fn no_develop(_: &move_folder::Photo, _: bool) -> Developed {
     Developed::Nothing
 }
 
+/// Both previews of a photo are in the store by image ID (it follows the image, a move needs no re-keying).
+fn held(c: &Cache, image: i64) -> bool {
+    let st = c.store();
+    st.has(image, library::preview::store::Kind::Small) && st.has(image, library::preview::store::Kind::Offline)
+}
+
 #[test]
 fn move_between_locations_keeps_everything_and_previews() {
     let e = env(true);
@@ -131,13 +137,13 @@ fn move_between_locations_keeps_everything_and_previews() {
     assert!(p.errors.is_empty(), "{:?}", p.errors);
     let (small, large) = (preview::small(), preview::large());
     for ph in &plan.photos {
-        assert!(e.cache.has(ph.key(), small) && e.cache.has(ph.key(), large));
+        assert!(held(&e.cache, ph.image), "{}", ph.path.display());
     }
     let src_mtime = std::fs::metadata(e.mac.join("2024/Urlaub/B.jpg")).unwrap().modified().unwrap();
     let dispose = e.dispose();
     let out = move_folder::execute(&e.db, &plan, Some(&e.cache), &cancel, &|_| {}, &dispose).unwrap();
     eprintln!("copy: {} files, {} bytes in {:.3} s, previews moved: {}", out.files, out.bytes, out.copy_secs, out.previews_moved);
-    assert_eq!(out.previews_moved, 8, "small + large of 4 photos");
+    assert_eq!(out.previews_moved, 0, "the store by image ID needs no re-keying");
     assert!(out.notes.is_empty(), "{:?}", out.notes);
 
     // files at the target, same content, same modification time; source in the trash
@@ -172,7 +178,7 @@ fn move_between_locations_keeps_everything_and_previews() {
     // previews under the new key, nothing has to be made again
     let moved = move_folder::plan(&e.db, e.folder(&new_root, ""), &e.mac).unwrap();
     for ph in &moved.photos {
-        assert!(e.cache.has(ph.key(), small) && e.cache.has(ph.key(), large), "{}", ph.path.display());
+        assert!(held(&e.cache, ph.image), "{}", ph.path.display());
         assert!(!preview::ensure(&e.cache, &ph.job(large)).unwrap(), "not made again");
     }
     assert_eq!(library::relocate::journals()[0].status, "done");
@@ -191,7 +197,7 @@ fn move_between_locations_keeps_everything_and_previews() {
     };
     assert_eq!(states, vec![2, 2, 2, 2]);
     for ph in &moved.photos {
-        assert!(e.cache.read(ph.key(), large).is_some(), "large preview visible while unreachable");
+        assert!(e.cache.store().read(ph.image, library::preview::store::Kind::Offline).is_some(), "large preview visible while unreachable");
     }
     std::fs::rename(&gone, &e.nas).unwrap();
     reconcile::reconcile(&e.db, None, &|_| {}).unwrap();
@@ -204,7 +210,7 @@ fn move_between_locations_keeps_everything_and_previews() {
     assert!(e.mac.join("2024/Urlaub/Tag 2/D.jpg").is_file());
     let home = move_folder::plan(&e.db, folder, &e.nas).unwrap();
     for ph in &home.photos {
-        assert!(e.cache.has(ph.key(), large), "previews back under the old key");
+        assert!(held(&e.cache, ph.image), "previews still there after the way back");
     }
 }
 

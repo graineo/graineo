@@ -537,7 +537,7 @@ pub fn upright(img: &Linear, q: u8) -> Linear {
             data[(y * ow + x) * 3..][..3].copy_from_slice(&img.data[s..s + 3]);
         }
     }
-    Linear { mono: false, haze: None, toneq: None, width: ow, height: oh, data, detail: None }
+    Linear { mono: false, haze: None, toneq: None, fog: None, width: ow, height: oh, data, detail: None }
 }
 
 #[cfg(test)]
@@ -575,7 +575,7 @@ mod tests {
                 }
             }
         }
-        Linear { mono: false, haze: None, toneq: None, width: w, height: h, data, detail: None }
+        Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: None }
     }
 
     /// A camera with crosstalk: desaturated, a hue twist, but white stays white.
@@ -656,7 +656,7 @@ mod tests {
     #[test]
     fn upright_turns_clockwise() {
         // 2 × 1: left red, right blue → turned clockwise: top red, bottom blue
-        let img = Linear { mono: false, haze: None, toneq: None, width: 2, height: 1, data: vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0], detail: None };
+        let img = Linear { mono: false, haze: None, toneq: None, fog: None, width: 2, height: 1, data: vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0], detail: None };
         let t = upright(&img, 1);
         assert_eq!((t.width, t.height), (1, 2));
         assert_eq!(t.data, vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0]);

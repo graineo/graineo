@@ -161,7 +161,7 @@ pub fn working_with(path: &Path, mode: Option<&str>, engine: SppEngine) -> Resul
     }
     let request = MerrillRequest { mode, engine, sliders: x3f_core::SppNoiseSliders::NEUTRAL, ca: None, mono_mix: None, test_overrides: None, only: None };
     let w = merrill_base(path, &request, &cancel)?;
-    Ok(crate::Linear { mono: false, haze: None, toneq: None, width: w.width, height: w.height, data: w.data, detail: None })
+    Ok(crate::Linear { mono: false, haze: None, toneq: None, fog: None, width: w.width, height: w.height, data: w.data, detail: None })
 }
 
 /// What [`merrill_base`] computes (see `x3f_core::SppRequest`).
@@ -294,7 +294,7 @@ pub fn window_key(path: &Path, key: &crate::SppKey, rect: [usize; 4], cancel: &s
         }
         std::sync::Arc::new(crate::sharpness::SharpDetail { l, base: d.base, scale: d.scale })
     });
-    Ok((crate::Linear { mono: false, haze: None, toneq: None, width: r[2], height: r[3], data, detail }, r))
+    Ok((crate::Linear { mono: false, haze: None, toneq: None, fog: None, width: r[2], height: r[3], data, detail }, r))
 }
 
 /// [`working_key`] with test overrides of the noise parameters (`key=value,…`, see `x3f_core::SppRequest::test_overrides`;
@@ -370,7 +370,7 @@ fn working_key_with(path: &Path, key: &crate::SppKey, test: Option<&str>, cancel
             crate::sigma_out_gpu::adopt(&data, r.buffer);
         }
     }
-    Ok(crate::Linear { mono: false, haze: None, toneq: None, width: w.width, height: w.height, data, detail: Some(std::sync::Arc::new(detail)) })
+    Ok(crate::Linear { mono: false, haze: None, toneq: None, fog: None, width: w.width, height: w.height, data, detail: Some(std::sync::Arc::new(detail)) })
 }
 
 /// Quattro: in the middle position the noise reduction of the preparation is kept (first stage on the colour grid,
@@ -538,7 +538,7 @@ mod base_end_tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     fn filled() -> crate::Linear {
-        crate::Linear { mono: false, haze: None, toneq: None, width: 2, height: 1, data: vec![1.0; 6], detail: None }
+        crate::Linear { mono: false, haze: None, toneq: None, fog: None, width: 2, height: 1, data: vec![1.0; 6], detail: None }
     }
 
     /// The cancel flag is asked after the computation, and a picture without pixels is never a base.

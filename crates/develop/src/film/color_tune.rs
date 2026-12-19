@@ -22,11 +22,22 @@ pub struct ColorTune {
     pub green_deg: f32,
     pub blue_gain: f32,
     pub blue_deg: f32,
+    /// Rotation of light, weak cyans (degrees, positive = towards blue; e.g. a sky that drifted towards cyan-green)
+    pub cyan_deg: f32,
+    /// Chroma gain of those cyans (fraction)
+    pub cyan_gain: f32,
+    /// Overall warmth after the film: shift towards yellow (b*, a quarter of it towards red) in Lab units,
+    /// fading out towards black and white
+    pub warm: f32,
 }
 
 impl ColorTune {
+    fn cyan_off(&self) -> bool {
+        self.cyan_deg.abs() < 0.05 && self.cyan_gain.abs() < 0.002
+    }
+
     pub fn is_off(&self) -> bool {
-        self.green_deg.abs() < 0.05 && self.blue_gain.abs() < 0.002 && self.blue_deg.abs() < 0.05
+        self.green_deg.abs() < 0.05 && self.blue_gain.abs() < 0.002 && self.blue_deg.abs() < 0.05 && self.cyan_off() && self.warm.abs() < 0.01
     }
 }
 
@@ -44,7 +55,8 @@ pub fn green_for(stock: &str) -> f32 {
         "fujifilm_c200" | "fujifilm_xtra_400" | "fujifilm_superia_200" => 7.0,
         // slide
         "fujifilm_velvia_100" | "kodak_ektachrome_100" => 6.0,
-        "kodak_kodachrome_64" | "kodak_kodachrome_25" => 7.0,
+        // Kodachrome: yellows should stay warm (recalibration 2026-12-18), only a touch
+        "kodak_kodachrome_64" | "kodak_kodachrome_25" => 3.0,
         "fujifilm_provia_100f" | "kodak_ektachrome_e200" => 5.0,
         // cinema
         "kodak_vision3_200t" | "kodak_vision3_500t" => 6.0,
@@ -76,14 +88,30 @@ pub fn blue_for(stock: &str) -> (f32, f32) {
     }
 }
 
+/// Cyan and warmth care of a film in the tuned look: (cyan rotation in degrees, cyan chroma gain, warmth in Lab units).
+/// Kodachrome (recalibration 2026-12-18): the spectral simulation turns light blue skies into a weak cyan-green
+/// (landscape measurement, KR64: sky hue ≈ 193°, chroma ≈ 9; Provia ≈ 237°, 12; with this care ≈ 223°, 10) and, as a scan, lacks the warm
+/// impression of the film; grey stays neutral to slightly warm.
+pub fn cyan_warm_for(stock: &str) -> (f32, f32, f32) {
+    match stock {
+        "kodak_kodachrome_64" => (40.0, 0.4, 1.0),
+        "kodak_kodachrome_25" => (40.0, 0.4, 2.0),
+        _ => (0.0, 0.0, 0.0),
+    }
+}
+
 /// Care for a film: default of the tuned look (not in "Datasheet" mode) plus sliders `green`/`blue` (−1 … +1).
 pub fn tune_for(stock: &str, datasheet: bool, green: f32, blue: f32) -> ColorTune {
     let (g0, (bc0, bh0)) = if datasheet { (0.0, (0.0, 0.0)) } else { (green_for(stock), blue_for(stock)) };
+    let (cyan_deg, cyan_gain, warm) = if datasheet { (0.0, 0.0, 0.0) } else { cyan_warm_for(stock) };
     let (green, blue) = (green.clamp(-1.0, 1.0), blue.clamp(-1.0, 1.0));
     ColorTune {
         green_deg: g0 + green * 8.0,
         blue_gain: (bc0 + blue * 0.15).clamp(-0.3, 0.3),
         blue_deg: (bh0 + blue * 4.0).clamp(-10.0, 10.0),
+        cyan_deg,
+        cyan_gain,
+        warm,
     }
 }
 
@@ -160,7 +188,9 @@ fn pixel_with(rgb: [f32; 3], linear: impl FnOnce() -> [f32; 3], p: ColorTune) ->
     let [r, g, b] = rgb;
     let green = p.green_deg.abs() >= 0.05 && g > b + 0.02 && r <= g * 1.3;
     let blue = (p.blue_gain.abs() >= 0.002 || p.blue_deg.abs() >= 0.05) && b > r + 0.02 && b >= g * 0.95;
-    if !green && !blue {
+    let cyan = !p.cyan_off() && g > r + 0.01 && b > r + 0.01;
+    let warm = p.warm.abs() >= 0.01;
+    if !green && !blue && !cyan && !warm {
         return None;
     }
     let lab = lab_from_linear(linear());
@@ -179,11 +209,30 @@ fn pixel_with(rgb: [f32; 3], linear: impl FnOnce() -> [f32; 3], p: ColorTune) ->
         dh += p.blue_deg * w;
         boost = p.blue_gain * w;
     }
-    if dh.abs() < 0.01 && boost.abs() < 0.001 {
+    if cyan {
+        let a = (h - 200.0) / 28.0;
+        let w = (-a * a).exp() * smooth_ramp(2.0, 10.0, chroma) * (1.0 - smooth_ramp(12.0, 22.0, chroma)) * light_weight;
+        dh += p.cyan_deg * w;
+        boost += p.cyan_gain * w;
+    }
+    if dh.abs() < 0.01 && boost.abs() < 0.001 && !warm {
         return None;
     }
     let h2 = (h + dh).to_radians();
     let mut c2 = chroma * (1.0 + boost);
+    let (da, db) = if warm { (0.25 * p.warm * light_weight, p.warm * light_weight) } else { (0.0, 0.0) };
+    let (ca, cb) = (c2 * h2.cos() + da, c2 * h2.sin() + db);
+    if warm {
+        let (c3, h3) = (ca.hypot(cb), cb.atan2(ca));
+        let mut c3 = c3;
+        for _ in 0..8 {
+            if im_gamut([lab[0], c3 * h3.cos(), c3 * h3.sin()]) {
+                break;
+            }
+            c3 *= 0.93;
+        }
+        return Some(srgb_from_lab([lab[0], c3 * h3.cos(), c3 * h3.sin()]));
+    }
     // colours rotated or boosted out of the gamut: reduce chroma step by step
     for _ in 0..8 {
         if im_gamut([lab[0], c2 * h2.cos(), c2 * h2.sin()]) {
@@ -232,8 +281,8 @@ mod tests {
         (lch(b).2 - lch(a).2 + 540.0) % 360.0 - 180.0
     }
 
-    const GREEN8: ColorTune = ColorTune { green_deg: 8.0, blue_gain: 0.0, blue_deg: 0.0 };
-    const BLUE: ColorTune = ColorTune { green_deg: 0.0, blue_gain: 0.12, blue_deg: 5.0 };
+    const GREEN8: ColorTune = ColorTune { green_deg: 8.0, blue_gain: 0.0, blue_deg: 0.0, cyan_deg: 0.0, cyan_gain: 0.0, warm: 0.0 };
+    const BLUE: ColorTune = ColorTune { green_deg: 0.0, blue_gain: 0.12, blue_deg: 5.0, cyan_deg: 0.0, cyan_gain: 0.0, warm: 0.0 };
 
     #[test]
     fn lab_round_trip() {
@@ -273,7 +322,7 @@ mod tests {
 
     #[test]
     fn gray_skin_red_orange_and_black_stay_untouched() {
-        let both = ColorTune { green_deg: 8.0, blue_gain: 0.12, blue_deg: 5.0 };
+        let both = ColorTune { green_deg: 8.0, blue_gain: 0.12, blue_deg: 5.0, ..ColorTune::default() };
         for rgb in [srgb8(128, 128, 128), srgb8(243, 243, 242), srgb8(52, 52, 52), srgb8(0, 0, 0), srgb8(224, 172, 138), srgb8(198, 134, 98), srgb8(200, 40, 40), srgb8(214, 126, 44), srgb8(175, 54, 60), srgb8(231, 199, 31)] {
             if let Some(n) = pixel(rgb, both) {
                 // pure yellow (flowers) may follow only slightly
@@ -292,7 +341,7 @@ mod tests {
         assert!(tune_for("ilford_hp5_plus", false, 0.0, 0.0).is_off());
         // no crash for arbitrary values
         let mut v: Vec<u16> = (0..3 * 5000u32).map(|i| ((i * 7919) % 65536) as u16).collect();
-        apply(&mut v, ColorTune { green_deg: 16.0, blue_gain: 0.3, blue_deg: 10.0 });
+        apply(&mut v, ColorTune { green_deg: 16.0, blue_gain: 0.3, blue_deg: 10.0, ..ColorTune::default() });
     }
 
     #[test]
@@ -303,10 +352,25 @@ mod tests {
             assert!((0.0..=0.12).contains(&c) && (0.0..=5.0).contains(&h), "{f}: {c} {h}");
         }
         // Sliders: 0 = the film's default; Datasheet computes from 0
-        assert_eq!(tune_for("kodak_portra_400", false, 0.0, 0.0), ColorTune { green_deg: 8.0, blue_gain: 0.06, blue_deg: 4.0 });
+        assert_eq!(tune_for("kodak_portra_400", false, 0.0, 0.0), ColorTune { green_deg: 8.0, blue_gain: 0.06, blue_deg: 4.0, ..ColorTune::default() });
         assert!(tune_for("kodak_portra_400", true, 0.0, 0.0).is_off());
         let full_tune = tune_for("kodak_portra_400", false, 1.0, -1.0);
         assert_eq!((full_tune.green_deg, full_tune.blue_gain), (16.0, 0.06 - 0.15));
         assert_eq!(tune_for("kodak_portra_400", true, 0.5, 0.0).green_deg, 4.0);
     }
+
+    /// Kodachrome care: a weak cyan-green sky turns towards blue, grey gets only slightly warm, strong cyans stay.
+    #[test]
+    fn kodachrome_sky_and_warmth() {
+        let p = tune_for("kodak_kodachrome_64", false, 0.0, 0.0);
+        let (l, c, h) = lch(pixel(srgb_from_lab([77.7, -8.6, -2.0]), p).unwrap());
+        assert!((l - 77.7).abs() < 0.5 && h > 205.0 && h < 245.0 && c > 8.5, "sky L {l} C {c} h {h}");
+        let grey = lab_from_srgb(pixel(srgb_from_lab([50.0, 0.0, 0.0]), p).unwrap());
+        assert!(grey[2] > 0.5 && grey[2] < 2.5 && grey[1].abs() < 0.8, "grey {grey:?}");
+        let strong = srgb_from_lab([55.0, -30.0, -12.0]);
+        let (_, _, h2) = lch(pixel(strong, p).unwrap_or(strong));
+        assert!((h2 - lch(strong).2).abs() < 3.0, "strong cyan rotated to {h2}");
+        assert!(tune_for("kodak_kodachrome_64", true, 0.0, 0.0).is_off());
+    }
+
 }

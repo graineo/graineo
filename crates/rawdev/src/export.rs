@@ -111,7 +111,7 @@ fn stage_scene(doc: &RawDoc, s: &Settings, st: &crate::doc::Stage) -> develop::L
     let (w, h) = (st.w, st.h);
     let params = crate::render::Params::new(doc, s);
     let mask = st.mask(doc.lum());
-    let prepared = crate::render::prepare(doc, &st.px, w, h, mask, s, doc.haze_for(s, w, h, [0, 0, w, h]).as_ref(), doc.fill_for(s, w, h, [0, 0, w, h]).as_ref(), doc.toneq_for(s, w, h, [0, 0, w, h]).as_ref(), crate::render::brake_active(s).then(|| st.brake_base().to_vec()));
+    let prepared = crate::render::prepare(doc, &st.px, w, h, mask, s, doc.haze_for(s, w, h, [0, 0, w, h]).as_ref(), doc.fill_for(s, w, h, [0, 0, w, h]).as_ref(), doc.toneq_for(s, w, h, [0, 0, w, h]).as_ref(), doc.fog_for(s, w, h, [0, 0, w, h]).as_ref(), crate::render::brake_active(s).then(|| st.brake_base().to_vec()));
     let px: &[[f32; 3]] = prepared.as_deref().unwrap_or(&st.px);
     let mut scene = crate::render::scene_linear(&params, px, w, h, mask);
     drop(prepared);
@@ -197,7 +197,7 @@ pub enum HdrPlan {
 pub fn hdr_plan(doc: &RawDoc, s: &Settings) -> Result<HdrPlan, String> {
     if let Some(m) = doc.hdr().filter(|m| m.w > 0 && m.h > 0 && doc.finished && doc.merged.is_none() && tone_unchanged(s)) {
         // the map (preview size, sensor orientation) in the export's geometry, as the scene would be
-        let gains = develop::Linear { width: m.w, height: m.h, data: m.log2.iter().flat_map(|&v| [v, v, v]).collect(), detail: None, haze: None, toneq: None, mono: false };
+        let gains = develop::Linear { width: m.w, height: m.h, data: m.log2.iter().flat_map(|&v| [v, v, v]).collect(), detail: None, haze: None, toneq: None, fog: None, mono: false };
         let g = develop::geometry::apply_f32(gains, s, doc.orientation);
         let log2 = g.data.chunks_exact(3).map(|p| p[0]).collect();
         return Ok(HdrPlan::Original((log2, g.width, g.height)));
@@ -363,7 +363,7 @@ pub fn export_scene_opts(doc: &RawDoc, s: &Settings, format: Format, path: &Path
     let (w, h) = (st.w, st.h);
     let params = crate::render::Params::new(doc, s);
     let mask = st.mask(doc.lum());
-    let prepared = crate::render::prepare(doc, &st.px, w, h, mask, s, doc.haze_for(s, w, h, [0, 0, w, h]).as_ref(), doc.fill_for(s, w, h, [0, 0, w, h]).as_ref(), doc.toneq_for(s, w, h, [0, 0, w, h]).as_ref(), crate::render::brake_active(s).then(|| st.brake_base().to_vec()));
+    let prepared = crate::render::prepare(doc, &st.px, w, h, mask, s, doc.haze_for(s, w, h, [0, 0, w, h]).as_ref(), doc.fill_for(s, w, h, [0, 0, w, h]).as_ref(), doc.toneq_for(s, w, h, [0, 0, w, h]).as_ref(), doc.fog_for(s, w, h, [0, 0, w, h]).as_ref(), crate::render::brake_active(s).then(|| st.brake_base().to_vec()));
     let px: &[[f32; 3]] = prepared.as_deref().unwrap_or(&st.px);
     let scene = crate::render::scene_linear(&params, px, w, h, mask);
     let mut scene = develop::geometry::apply_f32(scene, s, doc.orientation);

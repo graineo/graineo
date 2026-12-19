@@ -20,7 +20,12 @@ fn developed_image() -> RgbImage {
 }
 
 fn job(file: i64, path: &Path, format: &str, key: u64, level: u32, orientation: Option<i64>) -> Job {
-    Job { file, path: path.to_path_buf(), format: format.into(), key, level, orientation }
+    Job { file, path: path.to_path_buf(), format: format.into(), key, level, orientation, image: file, copy: false }
+}
+
+/// What the store holds of image 1 (the photo of these tests): the small preview or the offline copy.
+fn stored(cache: &Cache, large: bool) -> RgbImage {
+    cache.store().read(1, if large { library::preview::store::Kind::Offline } else { library::preview::store::Kind::Small }).unwrap().0
 }
 
 /// Mean absolute difference per channel (two JPEG codings of the same picture differ by about 1).
@@ -72,15 +77,15 @@ fn only_the_orientation_changes_nothing_is_developed_again() {
     let calls = CALLS.load(Ordering::SeqCst);
     assert!(preview::ensure_offline(&cache, &job(1, &raw, "DNG", key, large, None)).unwrap());
     assert_eq!(CALLS.load(Ordering::SeqCst), calls + 1);
-    assert!(cache.is_developed(key, large) && cache.has(key, small));
-    let stored = std::fs::read(cache.path(key, large)).unwrap();
+    assert!(cache.holds_developed(1, key, large) && cache.holds(1, key, small));
+    let stored_file = std::fs::read(cache.store().path(1, library::preview::store::Kind::Offline)).unwrap();
     for orientation in [Some(6), Some(8), Some(1)] {
         assert!(!preview::ensure_offline(&cache, &job(1, &raw, "DNG", key, large, orientation)).unwrap(), "{orientation:?}");
         assert!(!preview::ensure(&cache, &job(1, &raw, "DNG", key, small, orientation)).unwrap());
     }
     assert_eq!(CALLS.load(Ordering::SeqCst), calls + 1, "not developed a second time");
-    assert_eq!(std::fs::read(cache.path(key, large)).unwrap(), stored, "the offline copy is untouched");
-    assert_eq!(cache.levels_of(key), vec![small, large]);
+    assert_eq!(std::fs::read(cache.store().path(1, library::preview::store::Kind::Offline)).unwrap(), stored_file, "the offline copy is untouched");
+    assert!(cache.store().has(1, library::preview::store::Kind::Small) && cache.store().has(1, library::preview::store::Kind::Offline));
 
     // the same for a portrait JPEG: the preview made before the orientation is known stands upright already, and
     // the one made with it is the same picture
@@ -94,23 +99,23 @@ fn only_the_orientation_changes_nothing_is_developed_again() {
 
     // (a) a rotation from Lightroom (library orientation 1 → 6 against the file's 1): the stored previews turn
     // once, in place, exactly the old picture turned; nothing is decoded or developed
-    let before_large = cache.read(key, large).unwrap();
-    let before_small = cache.read(key, small).unwrap();
+    let before_large = stored(&cache, true);
+    let before_small = stored(&cache, false);
     let q = turn::orientation_turn(&raw, "DNG", Some(1), Some(6)).unwrap();
     assert_eq!(q, 1);
-    assert_eq!(turn::turn_photo(&cache, key, 1, q), 2);
-    let after_large = cache.read(key, large).unwrap();
+    assert_eq!(cache.store().turn(1, q, false), 2);
+    let after_large = stored(&cache, true);
     assert!(mean_diff(&after_large, &preview::rotate(before_large.clone(), 1)) < 1.5, "the old picture turned");
-    assert!(cache.is_developed(key, large), "the mark of the development stays");
-    assert!(mean_diff(&cache.read(key, small).unwrap(), &preview::rotate(before_small, 1)) < 1.5);
+    assert!(cache.holds_developed(1, key, large), "the mark of the development stays");
+    assert!(mean_diff(&stored(&cache, false), &preview::rotate(before_small, 1)) < 1.5);
     // … and the same as a fresh development turned (the stand-in developer is deterministic)
     let fresh = preview::rotate(preview::downscale(developed_image(), large), 1);
     assert!(mean_diff(&after_large, &fresh) < 2.0);
     assert!(!preview::ensure_offline(&cache, &job(1, &raw, "DNG", key, large, Some(6))).unwrap());
     assert_eq!(CALLS.load(Ordering::SeqCst), calls + 1);
     // back again (⌘Z of a turn, a rotation undone in Lightroom): the original orientation
-    assert_eq!(turn::turn_photo(&cache, key, 1, 3), 2);
-    assert!(mean_diff(&cache.read(key, large).unwrap(), &before_large) < 2.0);
+    assert_eq!(cache.store().turn(1, 3, false), 2);
+    assert!(mean_diff(&stored(&cache, true), &before_large) < 2.0);
     // X3F and videos keep the camera's orientation: nothing to turn even without the file
     assert_eq!(turn::orientation_turn(Path::new("/nowhere/x.X3F"), "X3F", Some(1), Some(6)), Some(0));
     assert_eq!(turn::orientation_turn(Path::new("/nowhere/x.CR2"), "CR2", Some(1), Some(8)), Some(3));
@@ -122,10 +127,11 @@ fn only_the_orientation_changes_nothing_is_developed_again() {
     let root = db.create_root(&format!("{}/photos/", dir.display()), "p", "lightroom", Some(1)).unwrap();
     let folder = db.create_folder(root, "", None).unwrap();
     db.conn.execute("INSERT INTO file(id, folder, name, format, size, mtime, orientation) VALUES(1, ?1, 'A.DNG', 'DNG', 9, 1, 8)", [folder]).unwrap();
-    let before = cache.read(key, large).unwrap();
+    db.conn.execute("INSERT INTO image(id, file) VALUES(1, 1)", []).unwrap();
+    let before = stored(&cache, true);
     assert_eq!(turn::follow_orientation(&db, &cache, &[(1, Some(1))]), 2);
-    assert_eq!(cache.read(key, large).unwrap().dimensions(), (before.height(), before.width()));
-    assert!(mean_diff(&cache.read(key, large).unwrap(), &preview::rotate(before, 3)) < 1.5, "8 = a quarter to the left");
+    assert_eq!(stored(&cache, true).dimensions(), (before.height(), before.width()));
+    assert!(mean_diff(&stored(&cache, true), &preview::rotate(before, 3)) < 1.5, "8 = a quarter to the left");
 
     // developed grid previews (graineo's own development, by file) turn along
     assert!(preview::write_developed(7, small, &image(512, 341)));

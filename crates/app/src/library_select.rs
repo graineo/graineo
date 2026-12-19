@@ -62,86 +62,60 @@ pub fn start_state(anchor: usize, selected: &[usize]) -> (usize, usize) {
 }
 
 /// Layout of the grid in content coordinates (x from the left edge of the grid, y from the top of the content).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct GridGeometry {
     pub columns: usize,
-    /// number of photos in the first section (all when there are no "similar" hits behind a separator row)
-    pub first: usize,
-    pub total: usize,
-    /// separator row between full-text hits and similar photos
-    pub separated: bool,
+    /// rows of the grid (photo rows, separator, headers) with their tops
+    pub rows: std::rc::Rc<crate::grid_rows::RowTable>,
     pub cell: f32,
     /// cell height (taller than wide with info lines below the photo)
     pub cell_h: f32,
-    /// row pitch (cell height plus the gap between rows)
-    pub pitch: f32,
-    /// pitch of the (low) separator row
-    pub sep_pitch: f32,
 }
 
 impl GridGeometry {
-    fn rows_first(&self) -> usize {
-        self.first.div_ceil(self.columns.max(1))
-    }
-
     pub fn rows(&self) -> usize {
-        let c = self.columns.max(1);
-        self.rows_first() + if self.separated { 1 + (self.total - self.first).div_ceil(c) } else { 0 }
+        self.rows.len()
     }
 
-    /// First list position of a grid row (`None`: separator row).
+    /// First list position of a grid row (`None`: separator row or header).
     pub fn start_of(&self, row: usize) -> Option<usize> {
-        let c = self.columns.max(1);
-        let r1 = self.rows_first();
-        if row < r1 {
-            Some(row * c)
-        } else if row == r1 && self.separated {
-            None
-        } else {
-            Some(self.first + (row - r1 - 1) * c)
-        }
-    }
-
-    fn layout(&self) -> crate::grid_jump::Rows {
-        crate::grid_jump::Rows { first: self.rows_first(), separated: self.separated, pitch: self.pitch, sep_pitch: self.sep_pitch }
+        self.rows.photos(row).map(|(first, _)| first)
     }
 
     fn tile(&self, row: usize, col: usize) -> Rect {
-        Rect::from_min_size(Pos2::new(col as f32 * self.cell, self.layout().top(row)), egui::vec2(self.cell, self.cell_h))
+        Rect::from_min_size(Pos2::new(col as f32 * self.cell, self.rows.top(row)), egui::vec2(self.cell, self.cell_h))
     }
 
     /// Position of the photo at a point (`None`: free space, gap between rows, separator row, behind the last photo).
     pub fn position_at(&self, p: Pos2) -> Option<usize> {
-        if p.x < 0.0 || p.y < 0.0 || self.cell <= 0.0 || self.pitch <= 0.0 {
+        if p.x < 0.0 || p.y < 0.0 || self.cell <= 0.0 || self.rows.pitch() <= 0.0 {
             return None;
         }
         let col = (p.x / self.cell).floor() as usize;
-        let row = self.layout().row_at(p.y);
+        let row = self.rows.row_at(p.y);
         if col >= self.columns || row >= self.rows() || !self.tile(row, col).contains(p) {
             return None;
         }
-        let pos = self.start_of(row)? + col;
-        let end = if row < self.rows_first() { self.first } else { self.total };
-        (pos < end).then_some(pos)
+        let (first, count) = self.rows.photos(row)?;
+        (col < count).then_some(first + col)
     }
 
     /// Positions of all photos whose tile (without its 3 pt margin) the rectangle touches.
     pub fn touched(&self, band: Rect) -> Vec<usize> {
         let mut out = Vec::new();
-        if self.columns == 0 || self.cell <= 0.0 || self.pitch <= 0.0 || self.total == 0 {
+        if self.columns == 0 || self.cell <= 0.0 || self.rows.pitch() <= 0.0 || self.rows.total() == 0 {
             return out;
         }
         let rows = self.rows();
-        let r0 = self.layout().row_at(band.min.y);
-        let r1 = self.layout().row_at(band.max.y).min(rows.saturating_sub(1));
+        let r0 = self.rows.row_at(band.min.y);
+        let r1 = self.rows.row_at(band.max.y).min(rows.saturating_sub(1));
         let c0 = (band.min.x / self.cell).floor().max(0.0) as usize;
         let c1 = ((band.max.x / self.cell).floor().max(0.0) as usize).min(self.columns - 1);
         for row in r0..=r1 {
-            let Some(start) = self.start_of(row) else { continue };
-            let end = if start < self.first { self.first } else { self.total };
+            let Some((start, count)) = self.rows.photos(row) else { continue };
             for col in c0..=c1 {
                 let pos = start + col;
-                if pos < end && self.tile(row, col).shrink(3.0).intersects(band) {
+                if col < count && self.tile(row, col).shrink(3.0).intersects(band) {
                     out.push(pos);
                 }
             }
@@ -217,7 +191,7 @@ mod tests {
     use super::*;
 
     fn geo(total: usize) -> GridGeometry {
-        GridGeometry { columns: 4, first: total, total, separated: false, cell: 100.0, cell_h: 100.0, pitch: 108.0, sep_pitch: 108.0 }
+        GridGeometry { columns: 4, rows: std::rc::Rc::new(crate::grid_rows::RowTable::for_list(total, None, 4, 108.0, 108.0)), cell: 100.0, cell_h: 100.0 }
     }
 
     #[test]
@@ -299,7 +273,7 @@ mod tests {
     #[test]
     fn band_with_separator_row() {
         // 6 hits (rows 0 and 1), separator (row 2), then 5 similar ones from row 3
-        let g = GridGeometry { columns: 4, first: 6, total: 11, separated: true, cell: 100.0, cell_h: 100.0, pitch: 108.0, sep_pitch: 108.0 };
+        let g = GridGeometry { columns: 4, rows: std::rc::Rc::new(crate::grid_rows::RowTable::for_list(11, Some(6), 4, 108.0, 108.0)), cell: 100.0, cell_h: 100.0 };
         assert_eq!(g.rows(), 2 + 1 + 2);
         assert_eq!(g.start_of(1), Some(4));
         assert_eq!(g.start_of(2), None);

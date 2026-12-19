@@ -108,6 +108,8 @@ pub struct OrderView {
     pub bytes_total: u64,
     /// since when it works in this process, and the bytes it had then (speed and time still to go)
     pub since: Option<(Instant, u64)>,
+    /// name of the file being copied (the progress view shows it)
+    pub current: String,
 }
 
 /// What the interface reads every frame.
@@ -692,6 +694,7 @@ fn view_of(id: &str, d: &OrderData, status: Status, groups: &[GroupState]) -> Or
         bytes,
         bytes_total,
         since: None,
+        current: String::new(),
     }
 }
 
@@ -1151,6 +1154,9 @@ impl Run<'_> {
                 let at = steps::Placement { target: &target, by_date: d.options.by_date, pattern: &d.options.folder_pattern, backup: d.options.backup.as_deref(), camera: camera.as_deref(), cameras: &d.options.cameras };
                 let refs: Vec<&Candidate> = cands.iter().collect();
                 let base = self.view_bytes();
+                if let Some(name) = refs.first().and_then(|c| c.path.file_name()).map(|n| n.to_string_lossy().into_owned()) {
+                    self.update(|o| o.current = name);
+                }
                 let mut last = Instant::now();
                 let crash_mid = self.hooks().crash.as_ref().is_some_and(|(p, n)| p == "copying" && g >= *n);
                 let gc = steps::copy_group(&refs, &at, &mut |n| {

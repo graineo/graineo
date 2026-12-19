@@ -470,8 +470,8 @@ mod tests {
         let names: Vec<_> = m.rows[mg].fields.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["00", "0", "1", "2", "3", "4", "5"]);
         assert_eq!(m.columns, 7);
-        // Default: Multigrade RC with grade 3
-        assert_eq!(m.current, Some((mg, 4)));
+        // Default: Multigrade RC with grade 2 (Tri-X default look since 1.11.0)
+        assert_eq!(m.current, Some((mg, 3)));
         assert_eq!(m.standard.as_deref(), Some("ilford_multigrade_iv_rc"));
     }
 

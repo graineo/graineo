@@ -268,7 +268,6 @@ Quelle	出典
 Belichtung (log, 0 = Mittelgrau) → Dichte	露光（log、0 = 中間グレー）→ 濃度
 Balken: wie viel vom Foto bei dieser Belichtung auf den Film fällt	バー: この露光量になる写真の割合
 Wellenlänge (nm) → relative Empfindlichkeit (log)	波長（nm）→ 相対感度（log）
-Nachbelichten −{a} EV	焼き込み −{a} EV
 Abwedeln / Nachbelichten	覆い焼き / 焼き込み
 Verlauf	グラデーション
 NEUE MASKE	新規マスク
@@ -357,10 +356,10 @@ Zuerst Vorgabe oder Pipette wählen, dann hier nach Geschmack nachstellen. Die H
 Vorher	補正前
 Hilft, wenn Neutrales nach der Temperatur noch grünlich oder rosa wirkt – etwa unter Laub oder bei Leuchtstofflicht.	色温度を設定してもニュートラルな部分が緑がかったりピンクがかったりして見える場合に有効です（木の葉の下や蛍光灯の下など）。
 + trennt Hell und Dunkel stärker, Tiefen und Lichter laufen früher zu; − wirkt flacher und offener. Der Kontrastzuschlag des Farbmodus (z. B. Vivid) kommt hinzu.	+ で明暗の差が大きくなり、シャドウとハイライトが早くつぶれます。− で柔らかく軽い印象になります。カラーモード（例: Vivid）のコントラスト補正も加わります。
-Verschiebt das obere Ende der Tonkurve der Kamera.	カメラのトーンカーブの上端を移動します。
-− dunkelt helle Bereiche ab und gibt Himmel und Wolken mehr Zeichnung, + hellt sie auf. Die Tiefen bleiben weitgehend unberührt.	− で明るい部分が暗くなり、空や雲のディテールが増します。+ で明るくなります。シャドウはほぼ影響を受けません。
-Hebt oder senkt den Fuß der Tonkurve der Kamera.	カメラのトーンカーブの裾を上げ下げします。
-+ öffnet dunkle Bildteile maßvoll im ganzen Bild, − macht sie satter. Dunkle Bereiche neben hellen (Gegenlicht, Innenraum mit Fenster) hebt Fill Light kräftiger an; Feinarbeit je Helligkeitszone macht der Tonwert-Equalizer.	＋で画像全体の暗部を控えめに持ち上げ、−で締めます。明るい部分の隣の暗部（逆光、窓のある室内）は Fill Light の方が強く持ち上げます。明るさのゾーンごとの細かな調整はトーンイコライザーで行います。
+Wirkt örtlich auf die hellen Bildbereiche.	画像の明るい部分にローカルに作用します。
+− dunkelt helle Bereiche ab und gibt Himmel und Wolken mehr Zeichnung, + hellt sie auf. Mitten und Tiefen bleiben weitgehend unberührt.	− で明るい部分が暗くなり、空や雲のディテールが増します。+ で明るくなります。中間調とシャドウはほぼ影響を受けません。
+Wirkt örtlich auf die dunklen Bildbereiche.	画像の暗い部分にローカルに作用します。
++ öffnet dunkle Bildteile, − macht sie satter; Mitten und Lichter bleiben weitgehend unberührt. Dunkle Bereiche neben hellen (Gegenlicht, Innenraum mit Fenster) hebt Fill Light kräftiger an; Feinarbeit je Helligkeitszone macht der Tonwert-Equalizer.	＋で暗部を持ち上げ、−で締めます。中間調とハイライトはほぼ影響を受けません。明るい部分の隣の暗部（逆光、窓のある室内）は Fill Light の方が強く持ち上げます。明るさのゾーンごとの細かな調整はトーンイコライザーで行います。
 Kamera oder Film.	カメラまたはフィルム。
 Welcher Film belichtet wird.	露光するフィルム。
 Worauf das Negativ kopiert wird.	ネガを焼き付ける印画紙。
@@ -994,6 +993,7 @@ Farbe ↔ Schwarzweiß	カラー ↔ 白黒
 Clipping anzeigen (Sensor-Ansicht: RAW-Clipping)	クリッピングを表示（センサー表示：RAWクリッピング）
 Weißabgleich-Pipette	ホワイトバランススポイト
 Lupe am Mauszeiger (Scrollen: 100/200/400 %)	ポインター位置のルーペ（スクロール：100/200/400 %）
+Navigator beim Zoomen ein/aus	ズーム時のナビゲーター オン/オフ
 Messfeld (Foveon: Rauschen/SNR je Schicht)	測定範囲（Foveon：レイヤーごとのノイズ/SNR）
 Licht aus: gedimmt → aus → normal	ライトオフ：減光 → オフ → 通常
 Vollbild-Vorschau	フルスクリーンプレビュー
@@ -1657,7 +1657,6 @@ Prozess {a}	プロセス {a}
     Quelle: {a}	    出典: {a}
 Spektrale Empfindlichkeit: {a}	分光感度: {a}
 {a} (Herstellerdatenblatt)	{a}(メーカーデータシート)
-Abwedeln +{a} EV	覆い焼き +{a} EV
 Pinsel	ブラシ
 RECHNET {done}/{total}	計算中 {done}/{total}
 Ausschnitt {mm} mm{suffix}	切り抜き {mm} mm{suffix}
@@ -3236,7 +3235,6 @@ Fill Light hebt dunkle Bildteile samt Rauschen an.\n• **Aus** – Rauschen wä
 Belichtung, Tiefen und Weiß heben dunkle Bildteile samt Rauschen an.\n• **Aus** – Rauschen wächst mit\n• **Farbe** – Farbrauschen wächst nicht mit; Schärfe und Korn bleiben\n• **Farbe + Korn** – dämpft zusätzlich das Helligkeitskorn; dort etwas weicher\n\n### Tipp\nDer Export dauert damit etwa doppelt so lange; die Vorschau bleibt schnell.	露光量、シャドウ、白レベルは画像の暗い部分をノイズごと持ち上げます。\n• **オフ** – ノイズも一緒に増える\n• **カラー** – カラーノイズは増えない。シャープさと粒子は維持\n• **カラー + 粒子** – 輝度の粒子も抑える。その部分はやや柔らかくなる\n\n### ヒント\nオンにすると書き出しに約 2 倍の時間がかかります。プレビューは高速のままです。
 Schätzt eine Dunstfarbe für das ganze Bild und nimmt sie dort heraus, wo das Bild unbunt oder dunstfarbig ist. Kräftige Farben, Weiß und tiefe Schatten bleiben, es entsteht kein Farbstich.\n• **+** – entfernt Dunst\n• **−** – legt einen Schleier in der Dunstfarbe darüber\n\n### Himmel schützen\nSchont die dichtesten Dunstbereiche (Himmel, Ferne): 0 = keine Schonung, 1 = starke.	画像全体のかすみの色を1つ推定し、無彩色またはかすみ色の部分から取り除きます。鮮やかな色、白、深い影は保たれ、色かぶりは生じません。\n• **+** – かすみを除去\n• **−** – かすみ色のベールを重ねる\n\n### 空を保護\n最も濃いかすみ（空、遠景）を残します：0 = 保護なし、1 = 強い。
 • **Lichter neutral** (nur Foveon) – nur in fast gesättigten hellen Stellen\n• **Lichter-Farbe** und **Lichter-Detail** (Merrill, Quattro) – Farbe und Zeichnung in rekonstruierten Lichtern\n• **Rekonstruktion** (RAW) – Standard ergänzt aus den Nachbarfarben, Große Flächen für Himmel, Sonne und Lampen\n\nHelligkeit und kräftige Farben bleiben. Der Schalter im Kopf schaltet den Abschnitt vorübergehend ab.	• **ハイライトをニュートラルに**（Foveon のみ）– ほぼ飽和した明るい部分だけに作用します\n• **ハイライトの色** と **ハイライトのディテール**（Merrill、Quattro）– 復元したハイライトの色と描写\n• **復元**（RAW）– 標準は周囲の色から補い、広い領域は空・太陽・ランプ向けです\n\n明るさと鮮やかな色は保たれます。見出しのスイッチでセクションを一時的にオフにできます。
-明るさと強い色は保たれます。見出しのスイッチで一時的にオフにできます。
 Eine sanfte S-Kurve gibt den Mitteltönen Kontrast; mit den Kanälen Rot, Grün und Blau lassen sich Farbstiche formen.\n\n### Tasten\nKlicken setzt einen Punkt · Ziehen verschiebt · Doppelklick entfernt	なだらかな S カーブで中間調にコントラストを与えます。赤、緑、青のチャンネルで色かぶりを整えられます。\n\n### キー\nクリックで点を追加 · ドラッグで移動 · ダブルクリックで削除
 Der Foveon misst an jedem Pixel drei Schichten: oben vor allem Blau, Mitte Grün, unten Rot. Für Schwarzweiß werden sie direkt gewichtet addiert – in voller Auflösung, zusammen immer 100 %.\n• **Viel „Unten“** – wie ein Rotfilter: blauer Himmel wird dunkel\n• **Dreieck** – Ecke = nur diese Schicht, Seitenmitte = zwei je zur Hälfte, Mitte = alle gleich\n\n### Tasten\n⌥ beim Ziehen: ohne Einrasten · Doppelklick: Mitte	Foveon は各ピクセルで 3 つの層を測定します。上は主に青、中は緑、下は赤です。白黒では、これらを重み付けして直接加算します。フル解像度で、合計は常に 100 % です。\n• **「下」が多い** – 赤フィルターのように: 青空が暗くなる\n• **三角形** – 頂点 = その層のみ、辺の中点 = 2 つが半分ずつ、中心 = すべて均等\n\n### キー\nドラッグ中に ⌥: スナップなし · ダブルクリック: 中心
 Wie ein Kanalmixer, aber mit den Sensorschichten: Ausgabe Rot, Grün oder Blau wählen und festlegen, wie viel Prozent aus der unteren (≈ Rot/IR), mittleren (≈ Grün) und oberen Schicht (≈ Blau) kommen.\n• **Summe 100 %** – Grau bleibt neutral; mehr macht den Kanal heller\n• **Negative Anteile** – entmischen die überlappenden Schichten\n• **IR NRG** – Falschfarben-Infrarot (Vegetation rot)\n• **R↔B** – klassischer IR-Kanaltausch für blauen Himmel\n\n### Tipp\nFür Infrarot- und Vollspektrum-Umbauten; bei normalen Fotos auf „Sigma“ lassen.	チャンネルミキサーに似ていますが、センサーの層を使います。出力の赤、緑、青を選び、下層（≈ 赤/IR）、中層（≈ 緑）、上層（≈ 青）から何パーセントずつ取るかを設定します。\n• **合計 100 %** – グレーは中立のまま。増やすとチャンネルが明るくなる\n• **負の割合** – 重なり合った層を分離する\n• **IR NRG** – フォルスカラー赤外線（植物が赤）\n• **R↔B** – 青空向けの定番 IR チャンネル入れ替え\n\n### ヒント\n赤外線やフルスペクトル改造向けです。通常の写真では「Sigma」のままにしてください。
@@ -3594,7 +3592,7 @@ geändert	変更済み
 MEHR	その他
 Kein Film gewählt.	フィルムが選択されていません。
 Die Negativansicht zeigt den Film ohne Papier.	ネガ表示ではペーパーなしのフィルムを表示します。
-{film} ist ein Umkehrfilm: kein Papier nötig. Für Papierwahl einen Negativfilm wählen.	{film} はリバーサルフィルムです。ペーパーは不要です。ペーパーを選ぶにはネガフィルムを選んでください。
+Umkehrfilm: kein Papier.	リバーサルフィルム：ペーパーなし。
 Für diesen Film gibt es keine Papierwahl.	このフィルムにはペーパーの選択肢がありません。
 REGLER	スライダー
 FILM	フィルム
@@ -7729,7 +7727,7 @@ Luminanz Lichter	ハイライトの輝度
 Luminanz Global	グローバルの輝度
 Wie weit das Leuchten reicht; ⌥ beim Ziehen zeigt die Ausbreitung und verstellt fein	光が広がる範囲。ドラッグ中に⌥で広がりを表示し、細かく調整
 Nur was heller ist, leuchtet; ⌥ beim Ziehen zeigt die betroffenen Bereiche und verstellt fein	これより明るい部分だけが光る。ドラッグ中に⌥で対象範囲を表示し、細かく調整
-Tiefenbereich: Mitte ziehen verschiebt ihn, die Griffe ändern Kern und weichen Übergang (⌥ fein) · Doppelklick: Standard · ein Klick ins Foto nimmt die Tiefe dort	深度範囲：中央をドラッグで移動、ハンドルでコアと柔らかい境界を変更（⌥で微調整）・ダブルクリック：標準・写真をクリックするとその位置の深度を取得
+Tiefenbereich: Mitte ziehen verschiebt ihn, die Griffe ändern Kern und weichen Übergang (⌥ fein) · Doppelklick: Standard	深度範囲：中央をドラッグで移動、ハンドルでコアと柔らかい境界を変更（⌥で微調整）・ダブルクリック：標準
 Nah	近
 Fern	遠
 {a} – {b} %	{a} – {b} %
@@ -7737,9 +7735,7 @@ Segmente	セグメント
 Bereich	範囲
 Umkehren	反転
 Tiefenkarte wird berechnet …	深度マップを計算中…
-Tiefenkarte zeigen	深度マップを表示
 Tiefe im Foto als Graustufen (hell = nah), der gewählte Bereich farbig	写真の深度をグレーで表示（明るい＝近い）、選んだ範囲はカラー
-Tiefe: Klick wählt die Tiefe dort · Esc beendet	深度：クリックでその位置の深度を選択・Escで終了
 Zu Favoriten	お気に入りに追加
 Aus Favoriten entfernen	お気に入りから削除
 Alle Favoriten entfernen	お気に入りをすべて削除
@@ -8493,6 +8489,7 @@ Hersteller	メーカー
 Kamera (aus der Datei)	カメラ（ファイルから）
 Ordnername {Camera}	フォルダ名 {Camera}
 Gruppe {Sensor}	グループ {Sensor}
+Gruppenüberschriften	グループ見出し
 Ordnername	フォルダ名
 Bayer	Bayer
 X-Trans	X-Trans
@@ -9149,7 +9146,92 @@ Zurück zum Ordner	フォルダーに戻る
 Ordner öffnen	フォルダーを開く
 Beim Öffnen eines Ordners	フォルダーを開くとき
 Fragen	確認
-Die Fotos bleiben an ihrem Ort und werden nicht verändert.	写真は元の場所に残り、変更されません。
-Du kannst den Ordner jederzeit entfernen; die Fotos werden dabei nie gelöscht.	フォルダーはいつでも削除できます。写真は削除されません。
+Die Fotos bleiben an ihrem Ort, nichts wird verändert oder gelöscht.	写真はそのままの場所に残り、変更も削除もされません。
 Nicht mehr fragen	今後確認しない
 Wie Aufnahme ({r})	撮影時の設定 ({r})
+Keine Grenze	上限なし
+Obergrenze Offline-Kopien	オフラインコピーの上限
+Grenze überschritten · {a} auf nicht erreichbaren Laufwerken	上限超過 · 接続されていないドライブに {a}
+Überschritten, Laufwerk fehlt	超過、ドライブなし
+Bei voller Grenze weichen zuerst die am längsten nicht angesehenen Kopien erreichbarer Fotos. Nicht erreichbare Fotos bleiben geschützt. Neue Kopien pausieren bei der Grenze.	上限に達すると、アクセス可能な写真のうち最も長く表示されていないコピーから削除されます。接続されていない写真のコピーは保護されます。新しいコピーは上限で一時停止します。
+Letzte Ansichten löschen	最近の表示を削除
+Die letzten Ansichten entstehen beim Öffnen neu; Rastervorschauen bleiben.	最近の表示は開いたときに再作成されます。グリッドのプレビューは残ります。
+Gibt {a} frei. Die letzten Ansichten entstehen beim Öffnen neu; Rastervorschauen, Originale und Bearbeitungen bleiben.	{a} を解放します。最近の表示は開いたときに再作成されます。グリッドのプレビュー、元画像、編集内容は残ります。
+Zeitstrahl	タイムライン
+Nur bei Sortierung nach Aufnahme	撮影日時で並べ替えたときのみ
+Tri-X 400 · Reportage hart	Tri-X 400 · 硬調ルポルタージュ
+Push auf EI 800, harter Abzug, grobes Korn, Lichter nachbelichtet	EI 800に増感、硬調プリント、粗い粒子、ハイライトを焼き込み
+Tri-X 400 · Lange Skala	Tri-X 400 · ロングスケール
+Kurze Entwicklung, Papier Grad 2: Zeichnung von den Tiefen bis in die Lichter	短時間現像、号数2の印画紙：シャドウからハイライトまで階調を残す
+Monatstrenner	月の区切り
+Kurze Entwicklung, Papier Grad 1: Zeichnung von den Tiefen bis in die Lichter	短時間現像、号数1の印画紙：シャドウからハイライトまで階調を残す
+Positiv: Abwedeln (heller), negativ: Nachbelichten (dunkler)	プラス：覆い焼き（明るく）、マイナス：焼き込み（暗く）
+Als Rezept sichern	レシピとして保存
+Zuletzt geprüft {b}	最終確認 {b}
+Rezept aktualisieren?	レシピを更新しますか？
+„{name}“ erhält die Filmwerte dieses Fotos. Andere Fotos behalten ihre Werte.	「{name}」はこの写真のフィルム設定を引き継ぎます。他の写真の設定は変わりません。
+Aktualisieren …	更新 …
+Aktualisiert: {name}	更新しました：{name}
+Rückgängig: Rezept „{a}“ aktualisiert	元に戻しました：レシピ「{a}」の更新
+Atmosphäre	大気
+Menge	量
+Dichte	密度
+Kühl	クール
+Rauch	スモーク
+Dunkel	ダーク
+Modul laden	モジュールを読み込む
+Tiefe wird berechnet …	深度を計算中 …
+keine Tiefe gefunden	深度が見つかりません
+Anteil des Nebels in der größten Ferne	最も遠い場所での霧の割合
+Wie schnell der Nebel mit der Entfernung dichter wird	距離とともに霧が濃くなる速さ
+Ab welcher Entfernung der Nebel beginnt	霧が始まる距離
+Wirkt bei Sigma Classic nicht	Sigma Classic では効果なし
+Wie dicht der Nebel ist	霧の濃さ
+Einsetzen	立ち上がり
+Wie weich der Nebel beginnt	霧がどれだけ柔らかく始まるか
+Variation	ばらつき
+Wie stark die Dichte der Nebelbänke schwankt	霧の塊の濃さのばらつき
+Bankgröße	塊の大きさ
+Größe der Nebelbänke	霧の塊の大きさ
+Bodennebel	地表の霧
+Dichter weit unten im Bild und in der Ferne	画面の下側と遠方でより濃く
+Lampen leuchten	ランプが光る
+Lampen des Fotos leuchten im Nebel	写真の照明が霧の中でにじむ
+Konzentration des Nebels	霧の濃度
+Scheibe	スライス
+Karte	マップ
+Ohne Anzeige im Foto	写真上に表示しない
+Das Foto außerhalb des Bereichs abgedunkelt	範囲外の写真を暗くする
+Nah und Fern im Foto wählen	写真上で手前と奥を選択
+Pipette: erst Nah, dann Fern anklicken · Esc beendet	スポイト：先に手前、次に奥をクリック・Escで終了
+Nebel mit Tiefe: Menge, Dichte, Start, Farbe	奥行きのある霧: 量、密度、開始、色
+Nebel als Luft in der Szene: Er liegt vor allen Tonreglern (Tiefen, Lichter, Tonwert-Equalizer und Belichtung wirken auch auf ihn) und färbt dunkle Fotos dunkel, nicht milchig. Die Entfernung kommt aus dem Modul „Tiefe“.\n\n• **Menge** – Konzentration des Nebels\n• **Start** – Ab welcher Entfernung er beginnt\n• **Lichter glühen** – Lampen im Foto leuchten im Nebel\n• **Tiefe** aus – ein gleichmäßiger Schleier\n\nWirkt nicht bei Sigma Classic.	シーン内の空気としての霧。すべてのトーン調整(シャドウ・ハイライト・トーンイコライザー・露出)の前にあり、それらも霧に効きます。暗い写真は乳白色にならず暗いままです。距離はモジュール「深度」から取得します。\n\n• **量** – 霧の濃度\n• **開始** – 霧が始まる距離\n• **光のにじみ** – 写真の照明が霧の中でにじむ\n• **深度** オフ – 均一なヴェール\n\nSigma Classic では効果がありません。
+Sprungleiste	ジャンプバー
+ohne Sterne	星なし
+ohne Wert	値なし
+Nicht bei dieser Reihenfolge	この並び順では使えません
+Nebel als Luft in der Szene: Er liegt vor allen Tonreglern (Tiefen, Lichter, Tonwert-Equalizer und Belichtung wirken auch auf ihn) und färbt dunkle Fotos dunkel, nicht milchig. Die Entfernung kommt aus dem Modul „Tiefe“.\n\n• **Menge** – Konzentration des Nebels\n• **Start** – Ab welcher Entfernung er beginnt\n• **Lampen leuchten** – Lampen im Foto leuchten im Nebel\n• **Tiefe** aus – ein gleichmäßiger Schleier\n\nWirkt nicht bei Sigma Classic.	シーン内の空気としての霧。すべてのトーン調整(シャドウ・ハイライト・トーンイコライザー・露出)の前にあり、それらも霧に効きます。暗い写真は乳白色にならず暗いままです。距離はモジュール「深度」から取得します。\n\n• **量** – 霧の濃度\n• **開始** – 霧が始まる距離\n• **ランプが光る** – 写真の照明が霧の中でにじむ\n• **深度** オフ – 均一なヴェール\n\nSigma Classic では効果がありません。
+Rahmen auf ein anderes Foto bewegen	枠を別の写真へ動かす
+Bereich erweitern / verkleinern	範囲を広げる / 狭める
+Haken des gerahmten Fotos umschalten	枠の付いた写真のチェックを切り替える
+Klick / ⇧-Klick / ⌘-Klick auf ein Foto	写真をクリック / ⇧クリック / ⌘クリック
+Haken umschalten / Bereich wie das erste Foto / einzeln umschalten	チェックを切り替え / 最初の写真と同じ状態で範囲 / 1枚ずつ切り替え
+Aufziehen	範囲をドラッグ
+Fotos im Rechteck wählen (⇧ dazu, ⌘ umschalten)	四角形内の写真を選択 (⇧で追加、⌘で切り替え)
+gibt Fotos nicht frei – an der Kamera entsperren	写真を公開していません – カメラでロックを解除してください
+Die Kamera gibt ihre Fotos nicht frei (gesperrt). An der Kamera entsperren und Datenübertragung oder Wiedergabe wählen, dann „Neu einlesen“. Steht die USB-Verbindung auf Laden, auf Datenübertragung (MTP) oder Massenspeicher stellen; mit Massenspeicher erscheint die Karte als Laufwerk.	カメラが写真を公開していません (ロック中)。カメラでロックを解除し、データ転送または再生を選んでから「再読み込み」を押してください。USB接続が充電になっている場合は、データ転送 (MTP) かマスストレージに切り替えてください。マスストレージではカードがドライブとして表示されます。
+{n} Dateien gelesen	{n} 個のファイルを読み込み済み
+{a} von {b} gelesen	{a} / {b} 個を読み込み済み
+Alle zum Import markieren	すべてをインポート対象にする
+Auswahl auf ein anderes Foto bewegen	選択を別の写真へ動かす
+Import-Haken der ausgewählten Fotos umschalten	選択した写真のインポートチェックを切り替える
+Im Hintergrund	バックグラウンド
+Fertig · {a}	完了 · {a}
+Zum Monat springen	月へジャンプ
+Zum Anfangsbuchstaben springen	先頭の文字へジャンプ
+Zur Sternezahl springen	星の数へジャンプ
+Zum Wertebereich springen	値の範囲へジャンプ
+Zum Wert springen	値へジャンプ
+Monat, Buchstabe, Sterne … zwischen den Fotos	月・文字・星などを写真の間に表示
+Sprungleiste ein/aus	ジャンプバーのオン/オフ
+Gruppenüberschriften ein/aus	グループ見出しのオン/オフ

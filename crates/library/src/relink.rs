@@ -62,18 +62,18 @@ pub fn volume_root(p: &Path) -> Option<PathBuf> {
 /// device as the startup volume) does not count.
 pub fn volume_present(p: &Path) -> bool {
     let Some(v) = volume_root(p) else { return true };
-    if !v.is_dir() {
-        return false;
-    }
     if v.starts_with("/Volumes") {
-        let link = std::fs::symlink_metadata(&v).is_ok_and(|m| m.file_type().is_symlink());
-        if !link {
-            if let (Some(a), Some(b)) = (crate::platform::device(&v), crate::platform::device(Path::new("/"))) {
-                return a != b;
-            }
-        }
+        mounted_directory(&v, Path::new("/"), crate::platform::device)
+    } else {
+        v.is_dir()
     }
-    true
+}
+
+/// A volume directory is present if it is a link (such as the startup disk) or a separate mounted device.
+pub(crate) fn mounted_directory(v: &Path, root: &Path, device: impl Fn(&Path) -> Option<u64>) -> bool {
+    if !v.is_dir() { return false; }
+    if std::fs::symlink_metadata(v).is_ok_and(|m| m.file_type().is_symlink()) { return true; }
+    match (device(v), device(root)) { (Some(a), Some(b)) => a != b, _ => true }
 }
 
 /// Is a missing folder of the library something to locate? Its path is gone, but its volume is connected (otherwise
@@ -371,4 +371,29 @@ pub fn execute(db: &Db, plan: &Plan, cache: Option<&Cache>) -> Result<Outcome, S
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod volume_tests {
+    use super::*;
+
+    #[test]
+    fn synthetic_volume_links_and_mounts() {
+        let root = std::env::temp_dir().join(format!("graineo-volumes-{}", std::process::id()));
+        let startup = root.join("startup");
+        let volume = root.join("external");
+        let missing = root.join("missing");
+        std::fs::create_dir_all(&startup).unwrap();
+        std::fs::create_dir_all(&volume).unwrap();
+        assert!(!mounted_directory(&missing, &startup, |_| Some(1)));
+        assert!(!mounted_directory(&volume, &startup, |_| Some(1)), "leftover mount directory");
+        assert!(mounted_directory(&volume, &startup, |p| Some(if p == volume { 2 } else { 1 })));
+        #[cfg(unix)]
+        {
+            let link = root.join("startup-link");
+            std::os::unix::fs::symlink(&startup, &link).unwrap();
+            assert!(mounted_directory(&link, &startup, |_| Some(1)), "startup-volume link");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

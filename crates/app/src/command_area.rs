@@ -52,7 +52,7 @@ fn library_only(cmd: Cmd) -> bool {
     matches!(
         cmd,
         NewCollection | NewSmartCollection | NewCollectionSet | ManageImports | ArrangeKeywords | StackReview | StackGroup | StackDissolve
-            | JumpToSelection | ShowInLibrary
+            | JumpToSelection | ShowInLibrary | JumpBar | GroupHeads
     )
 }
 

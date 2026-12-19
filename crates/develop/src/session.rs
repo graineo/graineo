@@ -94,6 +94,11 @@ impl ViewFill {
 
 impl SppBase {
     pub fn new(key: crate::SppKey, counts: Linear, path: &Path) -> Self {
+        // the whole base carries the slot of its fog field; crops and previews of it share it
+        let mut counts = counts;
+        if counts.fog.is_none() {
+            counts.fog = Some(crate::fog::FogRef::whole(counts.width, counts.height));
+        }
         Self { key, counts, path: path.to_path_buf(), companions: crate::companions::Companions::new(), window: None, view_fill: None, window_fill: std::sync::OnceLock::new() }
     }
 
@@ -106,7 +111,8 @@ impl SppBase {
     /// A part of the whole base: `counts` is the part at `origin` (x, y). It serves crops inside it whose settings need
     /// nothing of the whole image ([`Self::serves`]).
     pub fn window_of(key: crate::SppKey, counts: Linear, path: &Path, origin: [usize; 2]) -> Self {
-        Self { window: Some(origin), ..Self::new(key, counts, path) }
+        // a part has no fog slot: it knows nothing of the whole picture (the fog needs the whole base, [`needs_whole_base_for_parts`])
+        Self { key, counts, path: path.to_path_buf(), companions: crate::companions::Companions::new(), window: Some(origin), view_fill: None, window_fill: std::sync::OnceLock::new() }
     }
 
     /// Is this the whole base (not a part of it)?
@@ -162,6 +168,14 @@ impl SppBase {
         self.companions.fill_map(|| crate::companions::fill_map_counts(&self.counts))
     }
 
+    /// Make the fog field of the whole base now (so that crops rendered next find it); nothing when the fog is off or
+    /// this is a part.
+    pub fn ensure_fog(&self, s: &Settings) {
+        if self.is_whole() {
+            crate::fog_counts::CountsFog::ensure(&self.counts, s);
+        }
+    }
+
     /// Dehaze analysis of the whole base (computed once; crops take their part of it).
     pub fn haze(&self) -> &std::sync::Arc<crate::dehaze::HazeField> {
         debug_assert!(self.is_whole(), "dehaze analysis from a part of the base");
@@ -201,6 +215,7 @@ pub fn needs_whole_base(s: &Settings) -> bool {
 /// the own preview does not have (another colour space and scale), so they are not taken from it.
 pub fn needs_whole_base_for_parts(s: &Settings) -> bool {
     s.dehaze != 0.0
+        || crate::atmosphere::active(s)
         || crate::tone_eq::wanted(s)
         || crate::detail_stats::needed(s)
         || s.film.is_active()
@@ -661,6 +676,7 @@ impl Session {
             }
             let m = base.matrix(&cal);
             let fill = (s.fill_light != 0.0).then(|| base.fill_map());
+            base.ensure_fog(s);
             let haze = (s.dehaze != 0.0).then(|| base.haze());
             let toneq = base.toneq(&cal, s);
             crate::profile::mix_f32(s, n.as_ref(), |t| crate::render_counts_wide_fine_with_haze(&base.counts, &cal, t, &m, fill, haze.map(|h| &**h), toneq.as_ref()))
@@ -741,6 +757,7 @@ impl Session {
             let cal = self.cal.clone();
             let m = base.matrix(&cal);
             let fill = (s.fill_light != 0.0).then(|| base.fill_map());
+            base.ensure_fog(s);
             let haze = (s.dehaze != 0.0).then(|| base.haze());
             let toneq = base.toneq(&cal, s);
             return Ok(crate::render_counts_scene_with_haze(&base.counts, &cal, s, &m, fill, haze.map(|h| &**h), toneq.as_ref()));
@@ -813,7 +830,7 @@ impl Session {
         if s.profile_amount<1.0 {
             let mut n=s.clone();n.film.active=false;n.profile_amount=1.0;
             let base=self.render_region_base(&n,r);
-            let linear=Linear{ mono: false, haze: None, toneq: None,width:base.width,height:base.height,data:base.data.iter().map(|&v|v as f32).collect(),detail:None};
+            let linear=Linear{ mono: false, haze: None, toneq: None, fog: None,width:base.width,height:base.height,data:base.data.iter().map(|&v|v as f32).collect(),detail:None};
             let up=crate::grain_detail::upscale(&linear,factor)?;
             let base=Rgb16{width:up.width,height:up.height,data:up.data.iter().map(|&v|v.round() as u16).collect()};
             crate::profile::blend(&mut img,&base,s.profile_amount.clamp(0.0,1.0));
@@ -928,6 +945,7 @@ fn render_from_spp_with(cal: &Calibration, base: &SppBase, s: &Settings, region:
     let region = region.map(|r| base.local(r));
     let m = base.matrix(cal);
     let fill = (s.fill_light != 0.0).then(|| base.fill_map());
+    base.ensure_fog(s);
     let haze = (s.dehaze != 0.0).then(|| base.haze());
     let toneq = base.toneq(cal, s);
     // Profile amount: the neutral reference (different colour mode) comes from the same
@@ -1027,6 +1045,7 @@ pub fn wide_from_base(cal: &Calibration, base: &SppBase, s: &Settings, region: O
     }
     let m = base.matrix(cal);
     let fill = (s.fill_light != 0.0).then(|| base.fill_map());
+    base.ensure_fog(s);
     let haze = (s.dehaze != 0.0).then(|| base.haze());
     let toneq = base.toneq(cal, s);
     let n = crate::profile::neutral(cal, s);
@@ -1059,12 +1078,13 @@ fn wide_on_card(cal: &Calibration, base: &SppBase, s: &Settings, region: Option<
         return None;
     }
     let fill = (s.fill_light != 0.0).then(|| base.fill_map());
+    base.ensure_fog(s);
     let haze = (s.dehaze != 0.0).then(|| base.haze());
     let toneq = base.toneq(cal, s);
     let out = crate::gpu_output_wide(&base.counts, region.map(|r| base.local(r)), cal, s, &base.matrix(cal), fill, haze.map(|h| &**h), toneq.as_ref(), fine, base.is_whole())?;
     let (width, height) = (out.width(), out.height());
     let data = crate::look::wide::apply_resident(&out, s, geo)?;
-    Some(Linear { width, height, data, detail: None, haze: None, toneq: None, mono: false })
+    Some(Linear { width, height, data, detail: None, haze: None, toneq: None, fog: None, mono: false })
 }
 
 /// The crop `region` of an image computed for the larger crop `outer` (`region` plus its margin, see
@@ -1102,6 +1122,7 @@ pub fn grain_region_from_base(cal: &Calibration, base: &SppBase, s: &Settings, r
     let r = [ex, ey, ew, eh];
     let matrix = base.matrix(cal);
     let fill = (s.fill_light != 0.0).then(|| base.fill_map());
+    base.ensure_fog(s);
     let haze = (s.dehaze != 0.0).then(|| base.haze());
     let toneq = base.toneq(cal, s);
     let (counts, map, haze, toneq) = crop_with_map_haze(&base.counts, fill, haze, toneq.as_ref(), r);
@@ -1114,7 +1135,7 @@ pub fn grain_region_from_base(cal: &Calibration, base: &SppBase, s: &Settings, r
         n.film.active = false;
         n.profile_amount = 1.0;
         let plain = render_from_spp(cal, base, &n, Some(r));
-        let linear = Linear { mono: false, haze: None, toneq: None, width: plain.width, height: plain.height, data: plain.data.iter().map(|&v| v as f32).collect(), detail: None };
+        let linear = Linear { mono: false, haze: None, toneq: None, fog: None, width: plain.width, height: plain.height, data: plain.data.iter().map(|&v| v as f32).collect(), detail: None };
         let up = crate::grain_detail::upscale(&linear, factor)?;
         let plain = Rgb16 { width: up.width, height: up.height, data: up.data.iter().map(|&v| v.round() as u16).collect() };
         crate::profile::blend(&mut img, &plain, s.profile_amount.clamp(0.0, 1.0));
@@ -1469,7 +1490,7 @@ impl Preview {
         let out = crate::gpu_output_wide(&self.lin, None, cal, s, matrix, map, None, None, false, true)?;
         let (width, height) = (out.width(), out.height());
         let data = crate::look::wide::apply_resident(&out, s, self.geo(cal))?;
-        Some(Linear { width, height, data, detail: None, haze: None, toneq: None, mono: false })
+        Some(Linear { width, height, data, detail: None, haze: None, toneq: None, fog: None, mono: false })
     }
 
     fn render_wide_core(&self, cal: &Calibration, s: &Settings) -> Linear {
@@ -1762,7 +1783,7 @@ mod session_shared_tests {
         let s = Settings::default();
         let key = s.spp_key(path);
         assert_eq!(key.lens.as_ref().and_then(|g| g.pin.as_deref()), Some("lensfun:Audit17"), "rule resolved");
-        let counts = Linear { mono: false, haze: None, toneq: None, width: 8, height: 8, data: vec![0.5; 8 * 8 * 3], detail: None };
+        let counts = Linear { mono: false, haze: None, toneq: None, fog: None, width: 8, height: 8, data: vec![0.5; 8 * 8 * 3], detail: None };
         let base = SppBase::new(key, counts, path);
         assert!(base.fits(&s), "base built for the rule fits");
         let mut off = s.clone();
@@ -1777,7 +1798,7 @@ mod session_shared_tests {
     /// Fill Light map and dehaze analysis of a base are computed once (same address on the second call).
     #[test]
     fn fill_map_and_haze_computed_once() {
-        let counts = Linear { mono: false, haze: None, toneq: None, width: 8, height: 8, data: vec![0.5; 8 * 8 * 3], detail: None };
+        let counts = Linear { mono: false, haze: None, toneq: None, fog: None, width: 8, height: 8, data: vec![0.5; 8 * 8 * 3], detail: None };
         let base = SppBase::new(Settings::default().spp_key_class(false), counts, Path::new("/test.X3F"));
         assert_eq!(base.fill_map().as_ptr(), base.fill_map().as_ptr());
         assert!(Arc::ptr_eq(base.haze(), base.haze()));

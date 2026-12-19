@@ -62,6 +62,7 @@ pub fn decide<T>(stamp_current: bool, loaded: Option<(T, u32)>, in_store: bool, 
 /// path (fingerprint) and the fingerprint the render shows.
 pub struct Target {
     pub cache: std::sync::Arc<library::preview::Cache>,
+    pub image: i64,
     pub key: u64,
     pub file: i64,
     pub path: PathBuf,
@@ -76,7 +77,9 @@ static REPLACED: Mutex<Vec<i64>> = Mutex::new(Vec::new());
 pub fn store(t: &Target, img: image::RgbImage) -> bool {
     let level = library::preview::large();
     let img = library::preview::downscale(img, level);
-    if !t.cache.write_marked(t.key, level, &img) {
+    use library::preview::store::{Kind, Look, Mark, Space, Written};
+    let mark = Mark { look: Look::Developed, fp: Some(t.fingerprint), src: None, rev: 0 };
+    if t.cache.store().write(t.image, Kind::Offline, &img, &mark, Space::Keep) != Written::Yes {
         crate::log(&format!("stored version {}: not written (space)", t.path.display()));
         return false;
     }

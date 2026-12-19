@@ -96,6 +96,11 @@ pub fn to_settings(a: &SppAdjustments) -> Option<Settings> {
     s.contrast = f(t.contrast, -2.0, 2.0).map_or(d.contrast, f64::from);
     s.shadow = f(t.shadow, -2.0, 2.0).map_or(d.shadow, f64::from);
     s.highlight = f(t.highlight, -2.0, 2.0).map_or(d.highlight, f64::from);
+    // Shadows/Highlights of an imported edit keep the curve they were made for (the way the settings are defined);
+    // process 5 moves them onto the local mask. Moving a slider from neutral later lifts the edit (`process`).
+    if s.shadow != 0.0 || s.highlight != 0.0 {
+        s.process = crate::process::V19;
+    }
     s.fill_light = f(t.fill_light, -2.0, 2.0).unwrap_or(d.fill_light);
     // Sharpness: SPP −2…+2; our "Sharpness (Sigma)" slider computes like SPP (crate::sharpness).
     s.sigma_sharpness = f(t.sharpness, -2.0, 2.0).unwrap_or(d.sigma_sharpness);

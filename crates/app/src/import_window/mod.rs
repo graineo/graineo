@@ -12,8 +12,10 @@
 //! - foot ([`footer`]): the template, one quiet line with size and free room, and the one gold button.
 //!
 //! The window only draws the import session (`import_session.rs`) and says what was clicked ([`Out`]); the session,
-//! the scan, the start of the order and the result stay in `import_ui.rs`. After a start the window closes (the order
-//! belongs to the import service; tray and activity show it, concept E3).
+//! the scan, the start of the order and the result stay in `import_ui.rs`. After a start the window turns into the
+//! small progress view ([`progress`]: bar, "37 von 1 204", the file, "Abbrechen" and "Im Hintergrund"); the order
+//! belongs to the import service, "Im Hintergrund" closes the view, the ring on the import symbol of the head QUELLE
+//! shows that it goes on and brings the view back, the activity list keeps pause and removing (concept E3).
 
 use super::*;
 
@@ -25,6 +27,8 @@ mod footer;
 mod hints;
 #[path = "middle.rs"]
 mod middle;
+#[path = "progress.rs"]
+mod progress;
 #[path = "sources.rs"]
 mod sources;
 
@@ -77,6 +81,10 @@ fn size(ctx: &egui::Context) -> egui::Vec2 {
 /// Draw the window for this frame.
 pub(super) fn show(ctx: &egui::Context, imp: &mut Import, f: &Frame) -> Out {
     let mut out = Out { answer: Answer::Open, pick: side::Picks::default(), eject: false, show_twins: false };
+    if compact(f, imp) {
+        out.answer = progress::show(ctx, imp, f);
+        return out;
+    }
     let outer = size(ctx);
     let can = !f.running && !f.done && f.reason.is_none();
     let typing = ctx.egui_wants_keyboard_input();
@@ -141,6 +149,11 @@ pub(super) fn show(ctx: &egui::Context, imp: &mut Import, f: &Frame) -> Out {
     out
 }
 
+/// The small progress view that replaces the window after the start (see [`progress`]).
+fn compact(f: &Frame, imp: &Import) -> bool {
+    f.running || (imp.finished.is_some() && !imp.result_open)
+}
+
 /// "IMPORT", the source as a menu, the help card and ✕.
 fn head_row(ui: &mut egui::Ui, imp: &mut Import, f: &Frame, out: &mut Out) {
     ui.spacing_mut().item_spacing.x = 0.0;
@@ -176,7 +189,7 @@ pub(super) fn source_name(imp: &Import) -> Option<String> {
         return Some(crate::trf!("Karte „{n}“", n = folder_name(q)));
     }
     if camera::is_camera(Some(q)) {
-        return camera::only_camera(imp).or_else(|| Some(crate::tr("Kamera").to_string()));
+        return Some(camera::name_of(imp).unwrap_or_else(|| crate::tr("Kamera").to_string()));
     }
     Some(folder_name(q))
 }

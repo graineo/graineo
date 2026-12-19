@@ -97,9 +97,9 @@ fn bar(ui: &mut egui::Ui, imp: &mut Import) {
             imp.show_identical = all;
         }
         ui.add_space(lr::ITEM_GAP);
-        // "Alle · Keine" keeps its room at the right, the size control left of it, the type menu takes what is left
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let links_w = ui.painter().layout_no_wrap(format!("{} · {}", crate::tr("Alle"), crate::tr("Keine")), font, lr::TEXT()).size().x + 8.0;
+        // the switch for the import checks keeps its room at the right, the size control left of it, the type menu takes
+        // what is left
+        let links_w = grid::all_toggle_width(ui, imp);
         // a narrow middle: the size control gives way (the menu keeps at least 110 pt)
         let with_size = ui.available_width() >= 150.0 + SIZE_W + links_w + 3.0 * lr::ITEM_GAP;
         let size_w = if with_size { SIZE_W } else { 0.0 };
@@ -107,22 +107,12 @@ fn bar(ui: &mut egui::Ui, imp: &mut Import) {
         let with_links = ui.available_width() >= 150.0 + links_w + 2.0 * lr::ITEM_GAP;
         let menu_w = if with_links { menu_w } else { ui.available_width().min(150.0) };
         types_menu(ui, imp, &o, menu_w);
-        // too narrow for the links as well: "Alle · Keine" of the day heads and the folder list remain
+        // too narrow for the switch as well: the day heads and the folder list remain
         if !with_links {
             return;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let none = lr::link_text(ui, egui::RichText::new(crate::tr("Keine")).size(lr::SMALL_SIZE), lr::TEXT_DIM());
-            lr::hover_tip(ui, &none, "Kein Foto wählen");
-            ui.label(egui::RichText::new("·").size(lr::SMALL_SIZE).color(lr::TEXT_DIM()));
-            let every = lr::link_text(ui, egui::RichText::new(crate::tr("Alle")).size(lr::SMALL_SIZE), lr::TEXT_DIM());
-            lr::hover_tip(ui, &every, "Alle gezeigten Fotos wählen");
-            if none.clicked() {
-                grid::check_all(imp, false);
-            } else if every.clicked() {
-                grid::check_all(imp, true);
-            }
+            grid::all_toggle(ui, imp);
             if with_size {
                 ui.add_space(lr::ITEM_GAP);
                 side::size_control(ui, imp);
@@ -163,12 +153,37 @@ fn types_menu(ui: &mut egui::Ui, imp: &mut Import, o: &sel::Overview, width: f32
 /// progress of reading.
 fn status_line(ui: &mut egui::Ui, imp: &Import) {
     ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), STATUS_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        // a camera that is not listing (pulled, locked, asleep …) says so: never "liest die Fotos" for nothing
         if imp.scanning {
-            ui.add(egui::Spinner::new().size(11.0));
+            if let Some(st) = camera::chosen_state(imp).filter(|s| !matches!(s, library::import_source::CamState::Opening | library::import_source::CamState::Catalog(_) | library::import_source::CamState::Ready(_))) {
+                let (t, c) = camera::state_text(&st);
+                ui.add(egui::Label::new(egui::RichText::new(t).size(lr::SMALL_SIZE).color(c)).truncate());
+                return;
+            }
+        }
+        if imp.scanning {
             let (g, n) = imp.scan.lock().unwrap().state_key;
             let n = n.max(imp.cand.len());
+            let cam = camera::chosen_state(imp);
+            let listing = matches!(cam, Some(library::import_source::CamState::Opening | library::import_source::CamState::Catalog(_)));
+            // a camera listing its files: a bar with how far it is (the camera reports percent; the total follows from it)
+            if let (true, false, Some(library::import_source::CamState::Catalog(pct))) = (listing, imp.cand.is_empty(), &cam) {
+                let read = imp.cand.len();
+                let total = if *pct >= 2 { (read * 100 / *pct as usize).max(read) } else { 0 };
+                let (bar, _) = ui.allocate_exact_size(egui::vec2(110.0, 4.0), egui::Sense::hover());
+                ui.painter().rect_filled(bar, 0.0, lr::gray(0x2a));
+                let done = if total > 0 { (*pct as f32 / 100.0).clamp(0.0, 1.0) } else { 0.0 };
+                ui.painter().rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * done, 4.0)), 0.0, lr::gray(0x8a));
+                ui.add_space(lr::ITEM_GAP);
+                let t = if total > 0 { crate::trf!("{a} von {b} gelesen", a = dialog::number(read), b = dialog::number(total)) } else { crate::trf!("{n} Dateien gelesen", n = dialog::number(read)) };
+                ui.add(egui::Label::new(egui::RichText::new(t).size(lr::SMALL_SIZE).color(lr::TEXT_DIM())).truncate());
+                return;
+            }
+            ui.add(egui::Spinner::new().size(11.0));
             let t = if imp.cand.is_empty() {
                 crate::tr("liest die Fotos …").to_string()
+            } else if listing {
+                crate::trf!("{n} Dateien gelesen", n = dialog::number(imp.cand.len()))
             } else if g >= n && n > 0 {
                 crate::tr("vergleicht mit der Bibliothek …").to_string()
             } else {

@@ -1,8 +1,9 @@
 //! Middle column of the import window: the grid grouped by capture day (head row with its own check: all / none /
-//! partly), RAW+JPEG as one cell, and the large view of one photo (space bar). Only the rows in view are drawn, so
+//! partly), RAW+JPEG as one cell, and the large view of one photo (E, double click). Only the rows in view are drawn, so
 //! 2 000 photos on a card cost no more than a screen full.
 
 use super::*;
+use crate::grid_selection::{self, Cursor, Marks, Nav, RowGeo};
 
 /// Height of a day's head row.
 const HEAD_H: f32 = 26.0;
@@ -21,13 +22,15 @@ struct Row {
     kind: RowKind,
 }
 
-/// Check or uncheck every visible, selectable cell (footer "Alle"/"Keine", ⌘A).
+/// Check or uncheck every visible, selectable cell for the import ("Alle" / "Keine" above the grid); the selection
+/// stays as it is.
 pub(super) fn check_all(imp: &mut Import, on: bool) {
     for ci in imp.visible_order() {
         if imp.selectable(ci) {
             imp.cells[ci].on = on;
         }
     }
+    trace_marks(imp);
 }
 
 /// Weekday of a date `YYYY-MM-DD` (0 = Monday).
@@ -84,10 +87,357 @@ pub(super) fn date_range(imp: &Import) -> String {
     }
 }
 
+/// Structure of the grid for one width: kept while nothing it depends on changes (the cells, the filters, the width),
+/// so a frame costs no more than drawing the rows in view and the arrow keys have the rows at hand.
+pub(super) struct Layout {
+    key: u64,
+    /// visible cells per day
+    per_day: Vec<Vec<usize>>,
+    /// heads and cell rows with their tops
+    rows: Vec<Row>,
+    /// the visible cells in display order (day by day)
+    order: Vec<usize>,
+    pos_of: HashMap<usize, usize>,
+    /// the cell rows alone (for ↑/↓ and the rubber band)
+    geo: Vec<RowGeo>,
+    total: f32,
+}
+
+fn layout_key(imp: &Import, columns: usize) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (imp.grid_version, imp.cells.len(), imp.cand.len(), columns, imp.cell_w.to_bits(), imp.show_existing, imp.show_identical, imp.filter.raw_only).hash(&mut h);
+    let mut off: Vec<&String> = imp.filter.types_off.iter().collect();
+    off.sort();
+    off.hash(&mut h);
+    h.finish()
+}
+
+/// The layout for `columns` (built again only when something it depends on changed).
+fn layout(imp: &mut Import, columns: usize) -> Arc<Layout> {
+    let key = layout_key(imp, columns);
+    if let Some(l) = imp.layout.as_ref().filter(|l| l.key == key) {
+        return l.clone();
+    }
+    let built = std::time::Instant::now();
+    let cell_h = (imp.cell_w * 0.9).round();
+    let per_day: Vec<Vec<usize>> = imp.days.iter().map(|d| d.cells.iter().copied().filter(|&ci| imp.cell_visible(ci)).collect()).collect();
+    let mut rows: Vec<Row> = Vec::new();
+    let mut geo: Vec<RowGeo> = Vec::new();
+    let mut y = 0.0;
+    let mut first = 0;
+    for (d, cells) in per_day.iter().enumerate() {
+        if cells.is_empty() {
+            continue;
+        }
+        rows.push(Row { y, h: HEAD_H, kind: RowKind::Head(d) });
+        y += HEAD_H;
+        for from in (0..cells.len()).step_by(columns) {
+            let to = (from + columns).min(cells.len());
+            rows.push(Row { y, h: cell_h, kind: RowKind::Cells(d, from, to) });
+            geo.push(RowGeo { top: y, height: cell_h, first: first + from, count: to - from });
+            y += cell_h;
+        }
+        first += cells.len();
+    }
+    let order: Vec<usize> = per_day.iter().flatten().copied().collect();
+    let pos_of = order.iter().enumerate().map(|(p, &ci)| (ci, p)).collect();
+    // a focus that is not shown any more (filter) moves on to a shown cell
+    imp.cursor.retarget(&order);
+    let l = Arc::new(Layout { key, per_day, rows, order, pos_of, geo, total: y + 4.0 });
+    imp.layout = Some(l.clone());
+    if engine::env::var_os("GRAINEO_IMPORT_TRACE").is_some() {
+        eprintln!("import-grid layout built: {} cells in {:.2} ms", l.order.len(), built.elapsed().as_secs_f64() * 1000.0);
+    }
+    l
+}
+
+/// The selection of the cells as the selection model sees it (every cell can be selected, also one that is already
+/// in the library; the import checks `on` are a separate mark).
+struct ImpMarks<'a>(&'a mut Import);
+
+impl Marks for ImpMarks<'_> {
+    fn is_on(&self, id: usize) -> bool {
+        self.0.cells[id].sel
+    }
+    fn set(&mut self, id: usize, on: bool) {
+        self.0.cells[id].sel = on;
+    }
+    fn selectable(&self, _id: usize) -> bool {
+        true
+    }
+}
+
+/// Run a selection step with the cursor taken out of the window state (it changes the checks as well).
+fn step<R>(imp: &mut Import, f: impl FnOnce(&mut Cursor, &mut ImpMarks) -> R) -> R {
+    let mut cursor = std::mem::take(&mut imp.cursor);
+    let r = f(&mut cursor, &mut ImpMarks(imp));
+    imp.cursor = cursor;
+    trace_selection(imp);
+    r
+}
+
+/// The selected, visible cells.
+fn selected(imp: &Import, order: &[usize]) -> Vec<usize> {
+    order.iter().copied().filter(|&ci| imp.cells[ci].sel).collect()
+}
+
+/// How many of the shown photos that can be imported are checked: (checked, shown).
+fn mark_counts(imp: &Import) -> (usize, usize) {
+    let shown: Vec<usize> = imp.visible_order().into_iter().filter(|&ci| imp.selectable(ci)).collect();
+    (shown.iter().filter(|&&ci| imp.cells[ci].on).count(), shown.len())
+}
+
+/// The three-state box of the import check (empty / partly / all), the same drawing in the cells' day heads and in the
+/// switch above the grid.
+fn paint_check(p: &egui::Painter, check: egui::Rect, hot: bool, on: usize, of: usize) {
+    p.rect_stroke(check, 0.0, egui::Stroke::new(1.0, crate::lr::gray(if hot { 0xe0 } else { 0xb0 })), egui::StrokeKind::Inside);
+    if of > 0 && on == of {
+        p.rect_filled(check.shrink(3.5), 0.0, crate::lr::gray(0xe8));
+    } else if on > 0 {
+        p.rect_filled(egui::Rect::from_center_size(check.center(), egui::vec2(7.0, 2.0)), 0.0, crate::lr::gray(0xe8));
+    }
+}
+
+/// Width of [`all_toggle`].
+pub(super) fn all_toggle_width(ui: &egui::Ui, imp: &Import) -> f32 {
+    let (on, of) = mark_counts(imp);
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let label = ui.painter().layout_no_wrap(crate::tr("Alle").to_string(), font.clone(), lr::TEXT()).size().x;
+    let count = ui.painter().layout_no_wrap(crate::trf!("{a} von {b}", a = dialog::number(on), b = dialog::number(of)), font, lr::TEXT_DIM()).size().x;
+    10.0 + 15.0 + 6.0 + label + 8.0 + count + 10.0
+}
+
+/// The one switch for the import checks of all shown photos (secondary button, box as in the cells, "Alle" and how many
+/// are checked): not all checked → all on, else all off. The selection is not touched.
+pub(super) fn all_toggle(ui: &mut egui::Ui, imp: &mut Import) -> egui::Response {
+    let (on, of) = mark_counts(imp);
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let w = all_toggle_width(ui, imp);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 24.0), egui::Sense::click());
+    let (fill, frame) = if resp.is_pointer_button_down_on() {
+        (lr::gray(0x44), lr::gray(0x9a))
+    } else if resp.hovered() {
+        (lr::gray(0x3a), lr::gray(0x8a))
+    } else {
+        (lr::gray(0x26), lr::gray(0x5a))
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, 0.0, fill);
+    p.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, frame), egui::StrokeKind::Inside);
+    let check = egui::Rect::from_min_size(rect.left_center() + egui::vec2(10.0, -7.5), egui::vec2(15.0, 15.0));
+    paint_check(p, check, resp.hovered(), on, of);
+    let label = p.layout_no_wrap(crate::tr("Alle").to_string(), font.clone(), lr::TEXT());
+    let x = check.right() + 6.0;
+    let label_w = label.size().x;
+    p.galley(egui::pos2(x, rect.center().y - label.size().y / 2.0), label, lr::TEXT());
+    let count = p.layout_no_wrap(crate::trf!("{a} von {b}", a = dialog::number(on), b = dialog::number(of)), font, lr::TEXT_DIM());
+    p.galley(egui::pos2(x + label_w + 8.0, rect.center().y - count.size().y / 2.0), count, lr::TEXT_DIM());
+    lr::hover_tip(ui, &resp, "Alle zum Import markieren");
+    if resp.clicked() && of > 0 {
+        check_all(imp, on < of);
+    }
+    resp
+}
+
+/// Test spur `GRAINEO_IMPORT_TRACE=1`: `import-sel focus=<pos> anchor=<pos> selected=<n>/<m>`, positions in the shown order.
+fn trace_selection(imp: &Import) {
+    if engine::env::var_os("GRAINEO_IMPORT_TRACE").is_none() {
+        return;
+    }
+    let order = imp.visible_order();
+    let pos = |c: Option<usize>| c.and_then(|c| order.iter().position(|&o| o == c)).map_or("-".to_string(), |p| p.to_string());
+    let n = order.iter().filter(|&&ci| imp.cells[ci].sel).count();
+    eprintln!("import-sel focus={} anchor={} selected={}/{}", pos(imp.cursor.focus), pos(imp.cursor.anchor), n, order.len());
+}
+
+/// Test spur `GRAINEO_IMPORT_TRACE=1`: `import-mark on=<n>/<m>` (import checks of the shown photos that can be imported).
+fn trace_marks(imp: &Import) {
+    if engine::env::var_os("GRAINEO_IMPORT_TRACE").is_none() {
+        return;
+    }
+    let order = imp.visible_order();
+    let n = order.iter().filter(|&&ci| imp.cells[ci].on && imp.selectable(ci)).count();
+    eprintln!("import-mark on={}/{}", n, order.iter().filter(|&&ci| imp.selectable(ci)).count());
+}
+
+/// ⌘A / "Alle": every shown cell that can be checked.
+pub(super) fn select_all(imp: &mut Import) {
+    let order = imp.visible_order();
+    step(imp, |c, m| c.select_all(&order, m));
+}
+
+/// ⌘D / ⇧⌘A / "Keine": every shown cell unchecked.
+pub(super) fn select_none(imp: &mut Import) {
+    let order = imp.visible_order();
+    step(imp, |c, m| c.clear(&order, m));
+}
+
+/// The rubber band being drawn: where it started in content coordinates, the checks at the start and how it combines.
+pub(super) struct Band {
+    origin: egui::Vec2,
+    before: Vec<bool>,
+    mode: crate::library_select::BandMode,
+    moved: bool,
+}
+
+/// Rubber band on the grid: the press starts it (on the free space and on cells alike: the cells only click), the
+/// touched cells are checked as the mode says (⇧ adds, ⌘ flips, else replaces), near the edge the view follows.
+fn band(ui: &egui::Ui, imp: &mut Import, l: &Layout, bg: &egui::Response, content: egui::Pos2, cell_w: f32, cell_h: f32) {
+    use crate::library_select as ls;
+    if bg.drag_started() {
+        if let Some(press) = ui.input(|i| i.pointer.press_origin()) {
+            let m = ui.input(|i| i.modifiers);
+            imp.band = Some(Band { origin: press - content, before: imp.cells.iter().map(|c| c.sel).collect(), mode: ls::band_mode(m.shift, m.command), moved: false });
+        }
+    }
+    let Some(mut b) = imp.band.take() else { return };
+    let pointer = ui.input(|i| i.pointer.latest_pos());
+    if (!bg.dragged() && !bg.drag_stopped()) || !ui.input(|i| i.pointer.primary_down()) {
+        return;
+    }
+    let Some(p) = pointer else {
+        imp.band = Some(b);
+        return;
+    };
+    let start = content + b.origin;
+    b.moved |= (p - start).length() >= ls::BAND_THRESHOLD;
+    if b.moved {
+        let rect = egui::Rect::from_two_pos(start, p);
+        let hits = grid_selection::touched(&l.geo, cell_w, cell_h, rect.translate(-content.to_vec2()));
+        grid_selection::band_apply(&l.order, &hits, &b.before, b.mode, &mut ImpMarks(imp));
+        let painter = ui.painter();
+        painter.rect_filled(rect, 0.0, crate::lr::overlay(0x1c));
+        painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, crate::lr::gray(0xb4)), egui::StrokeKind::Inside);
+        let view = ui.clip_rect();
+        let speed = ls::autoscroll_speed(p.y, view.top(), view.bottom());
+        if speed != 0.0 {
+            ui.scroll_with_delta(egui::vec2(0.0, -speed * ui.input(|i| i.stable_dt)));
+        }
+        ui.ctx().request_repaint();
+        trace_selection(imp);
+    }
+    if !bg.drag_stopped() {
+        imp.band = Some(b);
+    }
+}
+
+/// An arrow key (or Home/End) as a direction.
+fn nav_of(key: egui::Key) -> Option<Nav> {
+    Some(match key {
+        egui::Key::ArrowLeft => Nav::Left,
+        egui::Key::ArrowRight => Nav::Right,
+        egui::Key::ArrowUp => Nav::Up,
+        egui::Key::ArrowDown => Nav::Down,
+        egui::Key::Home => Nav::Home,
+        egui::Key::End => Nav::End,
+        _ => return None,
+    })
+}
+
+/// The import checks of the selected photos (nothing selected: of the focused, else of the hovered one): `on` = the
+/// value, `None` = all on unless all are on already.
+fn toggle_marks(imp: &mut Import, order: &[usize], on: Option<bool>) {
+    let mut cells = selected(imp, order);
+    if cells.is_empty() {
+        cells.extend(imp.cursor.focus.or(imp.hovered));
+    }
+    cells.retain(|&ci| imp.selectable(ci));
+    if cells.is_empty() {
+        return;
+    }
+    let value = on.unwrap_or_else(|| !cells.iter().all(|&ci| imp.cells[ci].on));
+    for ci in cells {
+        imp.cells[ci].on = value;
+    }
+    trace_marks(imp);
+}
+
+/// The keys of the grid: arrows move the selection (⇧ extends the range), Space flips the import check of the selected
+/// photos, E opens the focused one large, P / X check / uncheck the selected ones for the import, ⌘A selects all, ⌘D
+/// and ⇧⌘A nothing. Only while nothing else wants the keyboard: no text field, no
+/// menu, no sheet over the window, the window on top. Returns the cell to open large.
+fn keys(ui: &egui::Ui, imp: &mut Import, l: &Layout) -> Option<usize> {
+    let ctx = ui.ctx();
+    // a command of the system menu waits for exactly the same conditions as a key
+    let from_menu = imp.menu_select.take();
+    let free = !ctx.egui_wants_keyboard_input()
+        && !egui::Popup::is_any_open(ctx)
+        && ctx.memory(|m| m.top_modal_layer()) == Some(ui.layer_id())
+        && imp.subfolder_editor.is_none()
+        && !imp.cameras_sheet
+        && imp.order.is_none();
+    if !free {
+        return None;
+    }
+    match from_menu {
+        Some(true) => step(imp, |c, m| c.select_all(&l.order, m)),
+        Some(false) => step(imp, |c, m| c.clear(&l.order, m)),
+        None => {}
+    }
+    let events = ctx.input(|i| i.events.clone());
+    let mut open = None;
+    for e in &events {
+        let egui::Event::Key { key, physical_key, pressed: true, repeat, modifiers } = e else { continue };
+        let is = |k: egui::Key| *key == k || *physical_key == Some(k);
+        let plain = !modifiers.command && !modifiers.alt;
+        if let (Some(nav), true) = (nav_of(*key), plain) {
+            step(imp, |c, m| c.key(&l.order, &l.geo, m, nav, modifiers.shift));
+            imp.follow_focus = true;
+            ctx.request_repaint();
+        } else if *repeat {
+            continue;
+        } else if is(egui::Key::Space) && plain && !modifiers.shift {
+            // the import check of all selected photos (not all checked: all on, else all off); nothing selected: the focus
+            toggle_marks(imp, &l.order, None);
+            imp.follow_focus = true;
+        } else if is(egui::Key::E) && plain && !modifiers.shift {
+            open = imp.cursor.focus;
+        } else if is(egui::Key::A) && modifiers.command && !modifiers.alt {
+            if modifiers.shift {
+                step(imp, |c, m| c.clear(&l.order, m));
+            } else {
+                step(imp, |c, m| c.select_all(&l.order, m));
+            }
+        } else if is(egui::Key::D) && modifiers.command && !modifiers.shift && !modifiers.alt {
+            step(imp, |c, m| c.clear(&l.order, m));
+        } else if (is(egui::Key::P) || is(egui::Key::X)) && plain && !modifiers.shift {
+            toggle_marks(imp, &l.order, Some(is(egui::Key::P)));
+        }
+    }
+    open
+}
+
+/// Test spur `GRAINEO_IMPORT_TRACE=1`: the time `show` takes per frame, as `import-grid frames=<n> avg_ms=<x> max_ms=<y>`
+/// about once a second (only frames that draw the grid count).
+struct FrameTimer(std::time::Instant);
+
+impl Drop for FrameTimer {
+    fn drop(&mut self) {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        static SUM: std::sync::Mutex<(u32, f64, f64, Option<std::time::Instant>)> = std::sync::Mutex::new((0, 0.0, 0.0, None));
+        if !*ON.get_or_init(|| engine::env::var_os("GRAINEO_IMPORT_TRACE").is_some()) {
+            return;
+        }
+        let ms = self.0.elapsed().as_secs_f64() * 1000.0;
+        let mut g = SUM.lock().unwrap_or_else(|e| e.into_inner());
+        let since = *g.3.get_or_insert_with(std::time::Instant::now);
+        g.0 += 1;
+        g.1 += ms;
+        g.2 = g.2.max(ms);
+        if since.elapsed().as_secs_f64() >= 1.0 {
+            eprintln!("import-grid frames={} avg_ms={:.2} max_ms={:.2}", g.0, g.1 / g.0 as f64, g.2);
+            *g = (0, 0.0, 0.0, Some(std::time::Instant::now()));
+        }
+    }
+}
+
 /// The grid in `height` points (the bar above it with "Neue · Alle", the filter and the size is the window's).
 pub(super) fn show(ui: &mut egui::Ui, imp: &mut Import, height: f32) {
+    let _timer = FrameTimer(std::time::Instant::now());
     let width = ui.available_width();
     if imp.cand.is_empty() {
+        imp.menu_select = None;
         egui::Frame::new().fill(lr::PANEL_DARK()).show(ui, |ui| {
             ui.set_min_size(egui::vec2(width, height));
             ui.centered_and_justified(|ui| {
@@ -113,55 +463,59 @@ pub(super) fn show(ui: &mut egui::Ui, imp: &mut Import, height: f32) {
     let cell_w = imp.cell_w;
     let cell_h = (cell_w * 0.9).round();
     let columns = ((width - 12.0) / cell_w).floor().max(1.0) as usize;
-    // visible cells per day and the rows (heads and cell rows) with their positions
-    let per_day: Vec<Vec<usize>> = imp.days.iter().map(|d| d.cells.iter().copied().filter(|&ci| imp.cell_visible(ci)).collect()).collect();
-    let mut rows: Vec<Row> = Vec::new();
-    let mut y = 0.0;
-    for (d, cells) in per_day.iter().enumerate() {
-        if cells.is_empty() {
-            continue;
-        }
-        rows.push(Row { y, h: HEAD_H, kind: RowKind::Head(d) });
-        y += HEAD_H;
-        for from in (0..cells.len()).step_by(columns) {
-            rows.push(Row { y, h: cell_h, kind: RowKind::Cells(d, from, (from + columns).min(cells.len())) });
-            y += cell_h;
-        }
-    }
-    let total = y + 4.0;
-    // order of the visible cells for shift-click ranges
-    let order: Vec<usize> = per_day.iter().flatten().copied().collect();
-    let pos_of: HashMap<usize, usize> = order.iter().enumerate().map(|(p, &ci)| (ci, p)).collect();
-    let mut click: Option<(usize, bool)> = None;
+    let l = layout(imp, columns);
+    let many = l.order.iter().filter(|&&ci| imp.cells[ci].sel).take(2).count() > 1;
+    let mut click: Option<(usize, bool, bool)> = None;
+    let mut check_click: Option<usize> = None;
     let mut open_big: Option<usize> = None;
     let mut day_toggle: Option<usize> = None;
     let mut hovered = None;
     let mut wanted: Vec<(PathBuf, String)> = Vec::new();
+    let follow = std::mem::take(&mut imp.follow_focus);
     egui::Frame::new().fill(lr::PANEL_DARK()).inner_margin(egui::Margin::symmetric(4, 4)).show(ui, |ui| {
         ui.set_min_size(egui::vec2(width - 8.0, height - 8.0));
         egui::ScrollArea::vertical().id_salt("import-raster").auto_shrink([false, false]).max_height(height - 8.0).show_viewport(ui, |ui, viewport| {
-            ui.set_height(total);
+            ui.set_height(l.total);
             let origin = ui.min_rect().min;
-            for row in rows.iter().filter(|r| r.y + r.h >= viewport.min.y && r.y <= viewport.max.y) {
+            // below the cells: the rubber band starts anywhere (the cells only click)
+            let bg = ui.interact(egui::Rect::from_min_size(origin, egui::vec2(width - 12.0, l.total)), ui.scope_id().with("imp-band"), egui::Sense::drag());
+            band(ui, imp, &l, &bg, origin, cell_w, cell_h);
+            // the focus moved by key: bring its row into view
+            if let (true, Some(pos)) = (follow, imp.cursor.focus_pos(&l.order)) {
+                let r = l.geo.partition_point(|r| r.first + r.count <= pos).min(l.geo.len().saturating_sub(1));
+                if let Some(row) = l.geo.get(r) {
+                    let col = pos - row.first;
+                    let rect = egui::Rect::from_min_size(origin + egui::vec2(col as f32 * cell_w, row.top), egui::vec2(cell_w, cell_h)).expand2(egui::vec2(0.0, 4.0));
+                    ui.scroll_to_rect(rect, None);
+                }
+            }
+            let mods = ui.input(|i| i.modifiers);
+            for row in l.rows.iter().filter(|r| r.y + r.h >= viewport.min.y && r.y <= viewport.max.y) {
                 match row.kind {
                     RowKind::Head(d) => {
                         let rect = egui::Rect::from_min_size(origin + egui::vec2(0.0, row.y), egui::vec2(width - 12.0, HEAD_H));
-                        if day_head(ui, imp, d, &per_day[d], rect) {
+                        if day_head(ui, imp, d, &l.per_day[d], rect) {
                             day_toggle = Some(d);
                         }
                     }
                     RowKind::Cells(d, from, to) => {
-                        for (n, &ci) in per_day[d][from..to].iter().enumerate() {
+                        for (n, &ci) in l.per_day[d][from..to].iter().enumerate() {
                             let rect = egui::Rect::from_min_size(origin + egui::vec2(n as f32 * cell_w, row.y), egui::vec2(cell_w, cell_h));
                             let resp = ui.interact(rect, ui.scope_id().with(("imp-zelle", ci)), egui::Sense::click());
-                            wanted.push(paint_cell(ui, imp, ci, rect, resp.hovered()));
+                            wanted.push(paint_cell(ui, imp, ci, rect, resp.hovered(), many));
+                            // the box on the photo: the import check, apart from the selection
+                            let boxed = imp.selectable(ci).then(|| ui.interact(check_rect(rect).expand(3.0), ui.scope_id().with(("imp-haken", ci)), egui::Sense::click()));
+                            if boxed.as_ref().is_some_and(|b| b.clicked()) {
+                                check_click = Some(ci);
+                                continue;
+                            }
                             if resp.hovered() {
                                 hovered = Some(ci);
                             }
                             if resp.double_clicked() {
                                 open_big = Some(ci);
-                            } else if resp.clicked() && imp.selectable(ci) {
-                                click = Some((pos_of[&ci], ui.input(|i| i.modifiers.shift)));
+                            } else if resp.clicked() {
+                                click = Some((l.pos_of[&ci], mods.command, mods.shift));
                             }
                         }
                     }
@@ -178,46 +532,32 @@ pub(super) fn show(ui: &mut egui::Ui, imp: &mut Import, height: f32) {
         imp.thumbs.request(p, f);
     }
     if let Some(d) = day_toggle {
-        let cells = &per_day[d];
+        let cells = &l.per_day[d];
         let all = cells.iter().filter(|&&ci| imp.selectable(ci)).all(|&ci| imp.cells[ci].on);
         for &ci in cells {
             if imp.selectable(ci) {
                 imp.cells[ci].on = !all;
             }
         }
+        trace_marks(imp);
     }
-    if let Some((pos, shift)) = click {
-        let ci = order[pos];
-        let new = !imp.cells[ci].on;
-        match (shift, imp.last_click.filter(|&l| l < order.len())) {
-            (true, Some(l)) => {
-                for &cj in &order[l.min(pos)..=l.max(pos)] {
-                    if imp.selectable(cj) {
-                        imp.cells[cj].on = new;
-                    }
-                }
-            }
-            _ => imp.cells[ci].on = new,
-        }
-        imp.last_click = Some(pos);
+    if let Some((pos, cmd, shift)) = click {
+        step(imp, |c, m| c.click(&l.order, m, pos, cmd, shift));
     }
-    // keys: space = large view of the photo under the pointer, P/X = check/uncheck it, ⌘A = all
-    let ctx = ui.ctx().clone();
-    if let Some(ci) = imp.hovered {
-        if crate::shortcuts::pressed(&ctx, "single_photo_space") {
-            open_big = Some(ci);
-        }
-        if imp.selectable(ci) {
-            if crate::shortcuts::pressed(&ctx, "pick") {
-                imp.cells[ci].on = true;
-            }
-            if crate::shortcuts::pressed(&ctx, "reject") {
-                imp.cells[ci].on = false;
+    if let Some(ci) = check_click {
+        // a photo of a selection of several: the check goes to all of them, to the opposite of this one's state
+        let value = !imp.cells[ci].on;
+        let many = selected(imp, &l.order);
+        let cells = if imp.cells[ci].sel && many.len() > 1 { many } else { vec![ci] };
+        for cj in cells {
+            if imp.selectable(cj) {
+                imp.cells[cj].on = value;
             }
         }
+        trace_marks(imp);
     }
-    if crate::shortcuts::pressed(&ctx, "select_all") {
-        check_all(imp, true);
+    if let Some(ci) = keys(ui, imp, &l) {
+        open_big = Some(ci);
     }
     if let Some(ci) = open_big {
         imp.big = Some(ci);
@@ -231,12 +571,7 @@ fn day_head(ui: &mut egui::Ui, imp: &Import, d: usize, cells: &[usize], rect: eg
     let selectable: Vec<usize> = cells.iter().copied().filter(|&ci| imp.selectable(ci)).collect();
     let on = selectable.iter().filter(|&&ci| imp.cells[ci].on).count();
     let check = egui::Rect::from_min_size(rect.left_center() + egui::vec2(4.0, -7.5), egui::vec2(15.0, 15.0));
-    p.rect_stroke(check, 0.0, egui::Stroke::new(1.0, crate::lr::gray(if resp.hovered() { 0xe0 } else { 0xb0 })), egui::StrokeKind::Inside);
-    if !selectable.is_empty() && on == selectable.len() {
-        p.rect_filled(check.shrink(3.5), 0.0, crate::lr::gray(0xe8));
-    } else if on > 0 {
-        p.rect_filled(egui::Rect::from_center_size(check.center(), egui::vec2(7.0, 2.0)), 0.0, crate::lr::gray(0xe8));
-    }
+    paint_check(p, check, resp.hovered(), on, selectable.len());
     let bytes: u64 = cells.iter().flat_map(|&ci| imp.filter.files(&imp.cand, &imp.cells[ci].members)).map(|i| imp.cand[i].size).sum();
     let t = format!("{} · {} · {}", day_label(&imp.days[d].tag).to_uppercase(), dialog::count(cells.len(), crate::tr("Foto"), crate::tr("Fotos")), dialog::size(bytes));
     p.text(check.right_center() + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, t, lr::semibold(11.5), lr::TEXT());
@@ -246,7 +581,14 @@ fn day_head(ui: &mut egui::Ui, imp: &Import, d: usize, cells: &[usize], rect: eg
 }
 
 /// One cell: thumbnail, check, kind ("CR3+JPG"), name, marks (in the library, probably there, identical).
-fn paint_cell(ui: &mut egui::Ui, imp: &mut Import, ci: usize, rect: egui::Rect, hovered: bool) -> (PathBuf, String) {
+/// The box of the import check on a cell.
+fn check_rect(rect: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_size(rect.shrink(3.0).min + egui::vec2(6.0, 6.0), egui::vec2(15.0, 15.0))
+}
+
+fn paint_cell(ui: &mut egui::Ui, imp: &mut Import, ci: usize, rect: egui::Rect, hovered: bool, many: bool) -> (PathBuf, String) {
+    let focused = imp.cursor.focus == Some(ci);
+    let selected = imp.cells[ci].sel;
     let c = &imp.cells[ci];
     let first = picture_of(imp, c);
     let (path, format) = (imp.cand[first].path.clone(), imp.cand[first].format.clone());
@@ -262,7 +604,13 @@ fn paint_cell(ui: &mut egui::Ui, imp: &mut Import, ci: usize, rect: egui::Rect, 
     let name = cell_name(imp, c);
     let p = ui.painter();
     let inner = rect.shrink(3.0);
-    p.rect_filled(inner, 0.0, if hovered { crate::lr::gray(0x24) } else { crate::lr::gray(0x1a) });
+    // exactly the look of the library's grid: selected photos lifted, the one the arrow keys go on from (focus) with
+    // the ring (`cell_look`); the import check is the box on the photo, a different mark
+    let look = cell_look(card_style(), None, focused, selected, many, hovered);
+    p.rect_filled(inner, look.radius, look.fill.unwrap_or_else(|| crate::lr::gray(0x1a)));
+    if let Some(stroke) = look.stroke {
+        p.rect_stroke(inner, look.radius, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+    }
     let image = egui::Rect::from_min_size(inner.min + egui::vec2(4.0, 4.0), egui::vec2(inner.width() - 8.0, inner.height() - 26.0));
     match imp.thumbs.tex.get(&path) {
         Some(t) => {
@@ -277,7 +625,7 @@ fn paint_cell(ui: &mut egui::Ui, imp: &mut Import, ci: usize, rect: egui::Rect, 
     }
     // check (light, not gold: gold is the main button only)
     if selectable {
-        let check = egui::Rect::from_min_size(inner.min + egui::vec2(6.0, 6.0), egui::vec2(15.0, 15.0));
+        let check = check_rect(rect);
         p.rect_filled(check, 0.0, Color32::from_black_alpha(150));
         p.rect_stroke(check, 0.0, egui::Stroke::new(1.0, Color32::from_gray(0xb0)), egui::StrokeKind::Inside);
         if on {
@@ -404,8 +752,16 @@ pub(super) fn big_view(ui: &mut egui::Ui, imp: &mut Import) {
     }
     if back {
         imp.big = None;
+        imp.follow_focus = true;
     } else if let Some(n) = go {
         imp.big = order.get(n).copied();
+    }
+    // the focus follows the large view (back in the grid the arrow keys go on from there)
+    if let Some(ci) = imp.big.or(Some(ci)) {
+        if imp.cursor.focus != Some(ci) {
+            imp.cursor.focus = Some(ci);
+            imp.cursor.anchor = Some(ci);
+        }
     }
 }
 

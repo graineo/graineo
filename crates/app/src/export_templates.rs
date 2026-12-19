@@ -153,14 +153,12 @@ pub fn existing(data_dir: &Path, name: &str) -> Option<PathBuf> {
     sysdirs::vfs::symlink_metadata(&p).is_ok().then_some(p)
 }
 
-/// Save a template under its name (side file, then rename: a crash never leaves half a template).
+/// Save a template under its name (unique side file, then rename: a crash never leaves half a template, no planted link is followed).
 pub fn save(data_dir: &Path, t: &Template) -> std::io::Result<PathBuf> {
     let dir = folder(data_dir);
     sysdirs::vfs::create_dir_all(&dir)?;
     let path = path_of(data_dir, &t.name);
-    let side = dir.join(format!(".{}.json.part", print::template::slug(&t.name)));
-    sysdirs::vfs::write(&side, t.to_json())?;
-    sysdirs::vfs::rename(&side, &path)?;
+    library::files::write_atomic(&path, t.to_json().as_bytes())?;
     Ok(path)
 }
 
@@ -173,6 +171,22 @@ mod tests {
         let d = sysdirs::temp_dir().join(format!("graineo-export-templates-{}-{}", sysdirs::process::id(), sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).unwrap().as_nanos()));
         sysdirs::vfs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_ignores_planted_link_at_old_side_name() {
+        let d = tmp();
+        let foreign = d.join("fremd.txt");
+        std::fs::write(&foreign, b"fremd").unwrap();
+        let t = Template::new("Planted", Naming::default());
+        let dir = folder(&d);
+        std::fs::create_dir_all(&dir).unwrap();
+        let slug = print::template::slug(&t.name);
+        std::os::unix::fs::symlink(&foreign, dir.join(format!(".{slug}.json.part"))).unwrap();
+        let p = save(&d, &t).unwrap();
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"fremd");
+        assert!(p.exists());
     }
 
     #[test]

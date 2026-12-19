@@ -107,7 +107,7 @@ mod tests {
     }
     #[test]
     fn preflash_measured_paper_highlights() {
-        let scene = crate::Linear { mono: false, haze: None, toneq: None,
+        let scene = crate::Linear { mono: false, haze: None, toneq: None, fog: None,
             width: 64,
             height: 64,
             data: vec![0.8; 64 * 64 * 3],
@@ -140,7 +140,7 @@ mod optics_tests {
     #[test]
     fn optics_changes_edge_contrast() {
         let (w, h) = (256, 64);
-        let scene = crate::Linear { mono: false, haze: None, toneq: None,
+        let scene = crate::Linear { mono: false, haze: None, toneq: None, fog: None,
             width: w,
             height: h,
             data: (0..w * h)
@@ -191,7 +191,7 @@ mod diffusion_tests {
     #[test]
     fn diffusion_off_preserves_params_and_point_halo_is_measurable() {
         let (w, h) = (384usize, 256usize);
-        let mut scene = crate::Linear { mono: false, haze: None, toneq: None,
+        let mut scene = crate::Linear { mono: false, haze: None, toneq: None, fog: None,
             width: w,
             height: h,
             data: vec![0.004; w * h * 3],
@@ -209,6 +209,8 @@ mod diffusion_tests {
             halation: 0.,
             couplers: 0.,
             auto_balance: false,
+            // the ring (5–15 px) is sized for the 6×6 halo
+            format_mm: 60.0,
             ..Default::default()
         };
         let mut ring = Vec::new();
@@ -319,7 +321,7 @@ mod halo_tests {
   assert!(std::env::var_os("GRAINEO_DATA_DIR").is_some());
   let f=FilmSettings{active:true,stock:"ilford_hp5_plus".into(),auto_balance:false,..Default::default()};
   for (w,h) in [(2048usize,1365usize),(6000,4000)]{
-   let scene=crate::Linear{ mono: false, haze: None, toneq: None,width:w,height:h,data:(0..w*h).flat_map(|i|[0.05+0.6*(i%w) as f32/w as f32;3]).collect(),detail:None};
+   let scene=crate::Linear{ mono: false, haze: None, toneq: None, fog: None,width:w,height:h,data:(0..w*h).flat_map(|i|[0.05+0.6*(i%w) as f32/w as f32;3]).collect(),detail:None};
    let geo=crate::look::Geo{full_w:6000,full_h:4000,off_x:0,off_y:0,scale:6000.0/w as f32,camera:0,detail:None};
    for family in ["","soft","mist","bloom"]{let fs=FilmSettings{diffusion:family.into(),..f.clone()};let _=super::super::develop(&scene,&fs,geo).unwrap();let start=sysdirs::clock::Instant::now();let im=super::super::develop(&scene,&fs,geo).unwrap();eprintln!("FILM-PERF {} {}x{} diffusion={} ms={:.3} sample={}",super::super::backend_name(),w,h,family,start.elapsed().as_secs_f64()*1000.,im.data[im.data.len()/2]);}
   }

@@ -74,7 +74,7 @@ mod tests {
 
     #[test]
     fn mix_blends() {
-        let lin = |v: f32| Linear { width: 2, height: 1, data: vec![v; 6], detail: None, haze: None, toneq: None, mono: false };
+        let lin = |v: f32| Linear { width: 2, height: 1, data: vec![v; 6], detail: None, haze: None, toneq: None, fog: None, mono: false };
         let m = mix(lin(4.0), &lin(0.0), 25);
         assert!(m.data.iter().all(|v| (*v - 3.0).abs() < 1e-6));
         assert_eq!(mix(lin(4.0), &lin(0.0), 100).data, vec![0.0; 6]);

@@ -68,26 +68,7 @@ pub const SECOND_LAST: &str = "backup2_last";
 /// Is `dir` reachable as a second target? A folder below an unmounted drive (`/Volumes/NAS` left behind as an empty
 /// folder of the system disk) does not count: the copy would land on the local disk.
 fn reachable(dir: &Path) -> bool {
-    if !dir.is_dir() {
-        return false;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let mut parts = dir.components();
-        if let (Some(std::path::Component::RootDir), Some(v), Some(name)) = (parts.next(), parts.next(), parts.next()) {
-            if v.as_os_str() == "Volumes" {
-                let mount = Path::new("/Volumes").join(name.as_os_str());
-                let (m, root) = (std::fs::metadata(&mount), std::fs::metadata("/"));
-                if let (Ok(m), Ok(root)) = (m, root) {
-                    // a real mount point lies on a device of its own
-                    return m.dev() != root.dev();
-                }
-                return false;
-            }
-        }
-    }
-    true
+    dir.is_dir() && crate::relink::volume_present(dir)
 }
 
 /// Copy a backup into the second target (if chosen and reachable), check the copy (SHA-256 read back from the target)
@@ -373,7 +354,7 @@ impl Write for HashSink {
 
 /// Pack the SQLite file `raw` into `out` (header frame + one zstd frame with checksum) and check it: the written
 /// file is decoded again and must give the same bytes (SHA-256, length). Single-threaded.
-fn pack(raw: &Path, out: &Path, header: &serde_json::Value) -> Result<(), String> {
+pub(crate) fn pack(raw: &Path, out: &Path, header: &serde_json::Value) -> Result<(), String> {
     let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     let len = std::fs::metadata(raw).map_err(|e| err(raw, e))?.len();
     let (sum, n) = {
@@ -481,6 +462,11 @@ pub fn create_backup(db: &Db) -> Result<(PathBuf, u64), String> {
     crate::backup_view::refuse()?;
     pools::platform::background_priority();
     let dir = target(db);
+    // Never create a backup directory on the startup disk below an absent mount point.
+    if !crate::relink::volume_present(&dir) {
+        eprintln!("backup volume is not reachable: {}", dir.display());
+        return Err("Ziel nicht erreichbar".into());
+    }
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // leftovers of backups cut off by quitting (made again now)
     remove_stale_temp_files(db.path.parent().unwrap_or(Path::new(".")));

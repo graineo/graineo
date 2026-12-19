@@ -25,7 +25,7 @@ pub fn key_mix(mix: [f32; 3]) -> [u16; 3] {
 /// ([`Linear::mono`]), with the high-pass plane for the sharpness slider.
 pub(crate) fn base(w: x3f_core::SppWorking) -> Linear {
     let detail = crate::sharpness::SharpDetail { l: w.sharp_l, base: w.sharpen_base, scale: 1.0 };
-    Linear { mono: true, width: w.width, height: w.height, data: w.data, detail: Some(std::sync::Arc::new(detail)), haze: None, toneq: None }
+    Linear { mono: true, width: w.width, height: w.height, data: w.data, detail: Some(std::sync::Arc::new(detail)), haze: None, toneq: None, fog: None }
 }
 
 /// Grey image in counts (one value per pixel) of a monochrome base `lin` (full image, crop or
@@ -56,7 +56,7 @@ mod tests {
     #[test]
     fn grey_follows_sharpness_slider() {
         let detail = crate::sharpness::SharpDetail { l: vec![0, 400, -400, 0], base: SHARPEN_BASE, scale: 1.0 };
-        let lin = Linear { mono: true, width: 4, height: 1, data: vec![10.0, 10.0, 10.0, 500.0, 500.0, 500.0, 50.0, 50.0, 50.0, 32767.0, 32767.0, 32767.0], detail: Some(std::sync::Arc::new(detail)), haze: None, toneq: None };
+        let lin = Linear { mono: true, width: 4, height: 1, data: vec![10.0, 10.0, 10.0, 500.0, 500.0, 500.0, 50.0, 50.0, 50.0, 32767.0, 32767.0, 32767.0], detail: Some(std::sync::Arc::new(detail)), haze: None, toneq: None, fog: None };
         let s0 = Settings::default();
         assert_eq!(grey(&lin, &s0), vec![10.0, 500.0, 50.0, 32767.0]);
         let s1 = Settings { sigma_sharpness: 1.0, ..Settings::default() };

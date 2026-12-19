@@ -141,6 +141,10 @@ pub enum Cmd {
     GamutWarning,
     /// View → "Navigator beim Zoomen" (check mark, `navigator.rs`)
     Navigator,
+    /// View → "Sprungleiste" (check mark, `grid_switches.rs`)
+    JumpBar,
+    /// View → "Gruppenüberschriften" (check mark, `grid_switches.rs`)
+    GroupHeads,
     /// Photo → "Nach Markieren weiter" (check mark, `auto_advance.rs`)
     AutoAdvance,
     /// UI size one step up / down / back to 100 % (prefs.rs; only in the in-window menu on Linux and as ⌘+ / ⌘− / ⌘0)
@@ -219,7 +223,7 @@ const IN_WINDOW_MENU: &[(Text, &[Entry])] = {
         (
             Text::NativeView,
             &[
-                A(Grid), A(Develop), A(Darkroom), A(Sensor), S, A(TabInfo), A(TabEdit), S, A(Compare), A(Before), A(CameraJpeg), S, A(Clipping), A(Info), A(Loupe100), C(Navigator), A(JumpToSelection), S,
+                A(Grid), A(Develop), A(Darkroom), A(Sensor), S, A(TabInfo), A(TabEdit), S, A(Compare), A(Before), A(CameraJpeg), S, A(Clipping), A(Info), A(Loupe100), C(Navigator), C(JumpBar), C(GroupHeads), A(JumpToSelection), S,
                 Entry::Sub(Text::MenuProof, &[C(ProofFull), C(ProofSrgb), C(ProofP3), C(ProofAdobe), C(ProofProPhoto), S, A(ProofToggle), C(GamutWarning)]),
                 S, A(Panels), A(Lights), A(FullPreview), A(Slideshow), S, A(UiLarger), A(UiSmaller), A(UiReset),
             ],
@@ -275,6 +279,8 @@ fn checked(cmd: Cmd) -> bool {
     match cmd {
         Cmd::GamutWarning => crate::proof::warning(),
         Cmd::Navigator => crate::navigator::enabled(),
+        Cmd::JumpBar => crate::grid_switches::jump_bar(),
+        Cmd::GroupHeads => crate::grid_switches::group_heads(),
         Cmd::AutoAdvance => crate::auto_advance::enabled(),
         Cmd::BackgroundPause => crate::bg_pause::paused(),
         c => c.proof() == Some(crate::proof::current()),
@@ -291,7 +297,7 @@ pub struct AppMenu {
     /// the plain entries and the area whose greying they show (`command_area`)
     actions: Vec<(MenuItem, Cmd)>,
     area_shown: Cell<Option<crate::area_nav::Area>>,
-    checks_shown: Cell<Option<(u8, bool, bool, bool, bool)>>,
+    checks_shown: Cell<Option<(u8, bool, bool, bool, bool, bool, bool)>>,
     language: Cell<Language>,
     route: u64,
     ctx: egui::Context,
@@ -755,7 +761,9 @@ const ACTIONS: &[(Cmd, Text, Option<&str>, Option<&str>)] = &[
     (Cmd::ProofProPhoto, Text::MenuProofProPhoto, None, None),
     (Cmd::ProofToggle, Text::MenuProofToggle, Some("soft_proof"), Some("circle.lefthalf.filled")),
     (Cmd::GamutWarning, Text::MenuGamutWarning, Some("gamut_warning"), Some("exclamationmark.triangle.fill")),
-    (Cmd::Navigator, Text::MenuNavigator, None, None),
+    (Cmd::Navigator, Text::MenuNavigator, Some("navigator"), None),
+    (Cmd::JumpBar, Text::MenuJumpBar, Some(crate::grid_switches::JUMP_BAR), None),
+    (Cmd::GroupHeads, Text::MenuGroupHeads, Some(crate::grid_switches::GROUP_HEADS), None),
     (Cmd::AutoAdvance, Text::MenuAutoAdvance, Some(crate::auto_advance::SHORTCUT), None),
 ];
 
@@ -1074,6 +1082,8 @@ impl AppMenu {
                 &item(Cmd::Info),
                 &item(Cmd::Loupe100),
                 &check(Cmd::Navigator),
+                &check(Cmd::JumpBar),
+                &check(Cmd::GroupHeads),
                 &item(Cmd::JumpToSelection),
                 &PredefinedMenuItem::separator(),
                 &proof_menu,
@@ -1294,7 +1304,7 @@ impl AppMenu {
         if flyout_enabled() {
             commands.extend(flyout::take_clicked(&self.ctx));
         }
-        self.sync_checks(commands.iter().any(|c| c.proof().is_some() || matches!(c, Cmd::GamutWarning | Cmd::Navigator | Cmd::AutoAdvance | Cmd::BackgroundPause)));
+        self.sync_checks(commands.iter().any(|c| c.proof().is_some() || matches!(c, Cmd::GamutWarning | Cmd::Navigator | Cmd::JumpBar | Cmd::GroupHeads | Cmd::AutoAdvance | Cmd::BackgroundPause)));
         commands
     }
 
@@ -1314,7 +1324,7 @@ impl AppMenu {
     /// settings); `force`: a check entry was clicked (the system toggled its mark by itself).
     pub fn sync_checks(&self, force: bool) {
         let (proof, warning) = crate::proof::display_key();
-        let key = (proof, warning, crate::navigator::enabled(), crate::auto_advance::enabled(), crate::bg_pause::paused());
+        let key = (proof, warning, crate::navigator::enabled(), crate::auto_advance::enabled(), crate::bg_pause::paused(), crate::grid_switches::jump_bar(), crate::grid_switches::group_heads());
         if !force && self.checks_shown.get() == Some(key) {
             return;
         }
@@ -1323,6 +1333,8 @@ impl AppMenu {
             let on = match cmd {
                 Cmd::GamutWarning => crate::proof::warning(),
                 Cmd::Navigator => crate::navigator::enabled(),
+                Cmd::JumpBar => crate::grid_switches::jump_bar(),
+                Cmd::GroupHeads => crate::grid_switches::group_heads(),
                 Cmd::AutoAdvance => crate::auto_advance::enabled(),
                 Cmd::BackgroundPause => crate::bg_pause::paused(),
                 c => c.proof() == Some(current),

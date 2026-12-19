@@ -243,9 +243,10 @@ impl App {
                         }
                         continue;
                     }
-                    if raster {
-                        let step = if matches!(k, egui::Key::ArrowUp | egui::Key::ArrowDown) { self.lib.column_count() as isize } else { 1 };
-                        let d = if prefill { step } else { -step };
+                    if raster && !horizontal {
+                        self.lib.step_row_external(prefill, m.shift && !m.alt);
+                    } else if raster {
+                        let d = if prefill { 1 } else { -1 };
                         if m.shift && !m.alt {
                             self.lib.extend_external(d);
                         } else {

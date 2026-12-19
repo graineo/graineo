@@ -476,7 +476,7 @@ pub fn run(args: &[String]) -> Result<()> {
         let fl = patches();
         let (px, w, h) = chart(&fl);
         let dec = |v: u8| srgb_dec(v as f64 / 255.0) as f32;
-        let scene = Linear { mono: false, haze: None, toneq: None, width: w, height: h, data: px.iter().map(|&v| dec(v)).collect(), detail: None };
+        let scene = Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data: px.iter().map(|&v| dec(v)).collect(), detail: None };
         let compute_scene = |id: &str, scene: &Linear, w: usize, h: usize| -> Result<Vec<u8>> {
             let fs = FilmSettings {
                 active: true,
@@ -505,7 +505,7 @@ pub fn run(args: &[String]) -> Result<()> {
         if let Some(photo_path) = opt("--image") {
             let (bw, bh, bpx) = load_photo(&photo_path)?;
             let dec = |v: u8| srgb_dec(v as f64 / 255.0) as f32;
-            let photo_scene = Linear { mono: false, haze: None, toneq: None, width: bw, height: bh, data: bpx.iter().map(|&v| dec(v)).collect(), detail: None };
+            let photo_scene = Linear { mono: false, haze: None, toneq: None, fog: None, width: bw, height: bh, data: bpx.iter().map(|&v| dec(v)).collect(), detail: None };
             let (fa, fb) = (compute_scene(&id_a, &photo_scene, bw, bh)?, compute_scene(&id_b, &photo_scene, bw, bh)?);
             let (m, p95, chroma) = image_distance(&fa, &fb);
             println!("PHOTO {photo_path}: ΔE00 mean {m:.2}, 95th percentile {p95:.2}, chroma A/B {chroma:.3}");

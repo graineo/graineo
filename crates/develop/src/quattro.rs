@@ -1270,7 +1270,7 @@ pub fn resample_linear(l: &Linear, ow: usize, oh: usize) -> Linear {
         let l2 = resample(&f, l.width, l.height, 1, ow, oh).into_iter().map(|v| v.round().clamp(-32768.0, 32767.0) as i16).collect();
         Arc::new(crate::sharpness::SharpDetail { l: l2, base: d.base, scale: d.scale })
     });
-    Linear { mono: l.mono, haze: None, toneq: None, width: ow, height: oh, data: resample(&l.data, l.width, l.height, 3, ow, oh), detail }
+    Linear { mono: l.mono, haze: None, toneq: None, fog: None, width: ow, height: oh, data: resample(&l.data, l.width, l.height, 3, ow, oh), detail }
 }
 
 /// Per-axis kernel of [`resample`] for a scale `s = out / (in − 1)` per axis, as the maker's software sizes an image
@@ -2183,7 +2183,7 @@ fn classic_chain(file: &X3fFile, camf: &x3f::Camf, props: &PropList, cal: &mut C
     }
     // the high-pass travels with the counts (crops, disk cache) as a detail image of its own kind
     let detail = high_pass.map(|hp| Arc::new(crate::sharpness::SharpDetail { l: hp.values, base: crate::sharpness::CLASSIC_HIGH_PASS, scale: 1.0 }));
-    Some(Arc::new(Linear { mono: false, haze: None, toneq: None, width: w, height: h, data, detail }))
+    Some(Arc::new(Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail }))
 }
 
 /// Working image for [`crate::render_counts`]: RGB counts of colour mode `mode` at the
@@ -2206,11 +2206,11 @@ pub fn counts_from_linear(p: &Prepared, lin: &Linear, mode: Option<&str>, binnin
 fn binned_counts(cal: &Calibration, mode: Option<&str>, w: usize, h: usize, n: usize, v: impl Fn(usize) -> [f32; 3] + Sync) -> Linear {
     if n <= 1 {
         let data = to_counts(cal, mode, w, h, false, v);
-        return Linear { mono: false, haze: None, toneq: None, width: w, height: h, data, detail: None };
+        return Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: None };
     }
     let (bw, bh, b) = bin_values(w, h, n, v);
     let data = to_counts(cal, mode, bw, bh, true, |i| b[i]);
-    Linear { mono: false, haze: None, toneq: None, width: bw, height: bh, data, detail: None }
+    Linear { mono: false, haze: None, toneq: None, fog: None, width: bw, height: bh, data, detail: None }
 }
 
 /// Working image for [`crate::render_counts`]: RGB counts of colour mode `mode` at the shot white balance (before
@@ -2263,7 +2263,7 @@ pub fn counts_hl(p: &Prepared, mode: Option<&str>, binning: crate::Binning, hl: 
         }
         let scale: [f32; 3] = std::array::from_fn(|c| k * g[c] / s.unit[c]);
         let data = to_counts(cal, mode, bw, bh, true, |i| std::array::from_fn(|c| b[i][c] * scale[c]));
-        return Linear { mono: false, haze: None, toneq: None, width: bw, height: bh, data, detail: None };
+        return Linear { mono: false, haze: None, toneq: None, fog: None, width: bw, height: bh, data, detail: None };
     }
     let raw = &p.raw;
     let (w, h) = (raw.columns, raw.rows);
@@ -2276,7 +2276,7 @@ pub fn counts_hl(p: &Prepared, mode: Option<&str>, binning: crate::Binning, hl: 
         if std::env::var_os("GRAINEO_QUATTRO_LOG").is_some() {
             eprintln!("Quattro colour grid → counts ({}): {:.2?}", if resident.is_some() { "card" } else { "processor" }, t0.elapsed());
         }
-        let lin = Linear { mono: false, haze: None, toneq: None, width: w, height: h, data, detail: None };
+        let lin = Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: None };
         adopt_resident(&lin, resident);
         return lin;
     }
@@ -2447,7 +2447,7 @@ fn full_counts(cal: &Calibration, f: &crate::quattro_hi::Inputs, mode: Option<&s
     if std::env::var_os("GRAINEO_QUATTRO_LOG").is_some() {
         eprintln!("Quattro high-ISO chain: steps luma {luma} colour {chroma}, gains {gains:?}, count factor {k:.4}, {:.2?}", t0.elapsed());
     }
-    (Linear { mono: false, haze: None, toneq: None, width: out.width, height: out.height, data, detail: None }, out.resident)
+    (Linear { mono: false, haze: None, toneq: None, fog: None, width: out.width, height: out.height, data, detail: None }, out.resident)
 }
 
 /// Shares by which a slider step below the middle moves back towards the state before the noise reduction (steps

@@ -36,6 +36,8 @@ pub(crate) struct Tab {
 pub(crate) struct Out {
     /// the index of the menu entry chosen ([`AreaTray::menu`])
     pub menu: Option<usize>,
+    /// the action symbol next to the menu ([`AreaTray::head_button`]) was clicked
+    pub action: bool,
     /// the state line was clicked (it opens the tab it speaks of)
     pub state_clicked: bool,
     /// the tab chosen this frame
@@ -50,6 +52,8 @@ pub(crate) struct AreaTray<'a> {
     tabs: &'a [Tab],
     state: Option<(String, bool)>,
     menu: &'a [&'static str],
+    /// symbol button left of the menu: (icon, tip as German key, enabled)
+    action: Option<(lr::Icon, &'static str, bool)>,
     side: Option<Side>,
     scroll_to: Option<f32>,
     /// a fixed block (the darkroom's histogram) stands above the tab row
@@ -61,12 +65,18 @@ pub(crate) struct AreaTray<'a> {
 impl<'a> AreaTray<'a> {
     /// A fach of the area `id`, titled `title` (German key, shown in capitals), with `tabs`.
     pub fn new(id: &'static str, title: &'a str, tabs: &'a [Tab]) -> Self {
-        AreaTray { id, title, tabs, state: None, menu: &[], side: None, scroll_to: None, has_top: false, top_row: false }
+        AreaTray { id, title, tabs, state: None, menu: &[], action: None, side: None, scroll_to: None, has_top: false, top_row: false }
     }
 
     /// The state line under the title (`text` translated); `modified` puts the gold dot behind it.
     pub fn state(mut self, text: impl Into<String>, modified: bool) -> Self {
         self.state = Some((text.into(), modified));
+        self
+    }
+
+    /// An always visible symbol button in the head, left of the menu ⋮; chosen: [`Out::action`]. Greyed out when `enabled` is false.
+    pub fn head_button(mut self, icon: lr::Icon, tip: &'static str, enabled: bool) -> Self {
+        self.action = Some((icon, tip, enabled));
         self
     }
 
@@ -191,6 +201,18 @@ impl<'a> AreaTray<'a> {
         let left = row.left() + crate::sections::card::PAD;
         let g = lr::caps(ui.painter(), crate::tr(self.title), lr::semibold(lr::UI_SIZE), lr::TEXT_STRONG());
         ui.painter().galley(egui::pos2(left, row.center().y - g.size().y / 2.0), g, lr::TEXT_STRONG());
+        if let Some((icon, tip, enabled)) = self.action {
+            let right = if self.menu.is_empty() { row.right() - 4.0 } else { row.right() - lr::DRAWN_ICON_BUTTON.x - 4.0 };
+            let button = egui::Rect::from_center_size(egui::pos2(right - lr::DRAWN_ICON_BUTTON.x / 2.0, row.center().y), lr::DRAWN_ICON_BUTTON);
+            let r = ui.interact(button, ui.scope_id().with(("area-action", self.id)), egui::Sense::click());
+            if enabled {
+                lr::head_button_paint(ui.painter(), button, icon, r.hovered());
+                lr::hover_tip(ui, &r, crate::tr(tip));
+                out.action = r.clicked();
+            } else {
+                lr::paint_icon(ui.painter(), egui::Rect::from_center_size(button.center(), egui::vec2(14.0, 14.0)), icon, lr::TEXT_DIM().gamma_multiply(0.4));
+            }
+        }
         if !self.menu.is_empty() {
             let button = egui::Rect::from_center_size(egui::pos2(row.right() - lr::DRAWN_ICON_BUTTON.x / 2.0 - 4.0, row.center().y), lr::DRAWN_ICON_BUTTON);
             let r = ui.interact(button, ui.scope_id().with(("area-menu", self.id)), egui::Sense::click());

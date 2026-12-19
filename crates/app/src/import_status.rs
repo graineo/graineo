@@ -61,6 +61,7 @@ impl Note {
             _ => dialog::Verdict::Green,
         };
         let finished = Finished {
+            photos: 0,
             verdict,
             summary: v["summary"].as_str()?.to_string(),
             rows: strings("rows"),
@@ -117,6 +118,11 @@ impl ImportStatus {
     /// Keep the results not looked at yet over a restart (E3).
     fn save_notes(&self) {
         library::settings::set(NOTES_KEY, serde_json::Value::Array(self.notes.iter().map(Note::to_json).collect()));
+    }
+
+    /// The order working or waiting now, else the first halted one (the ring of the import symbol).
+    pub(super) fn current(&self) -> Option<&OrderView> {
+        self.snapshot.current()
     }
 
     /// The order of the window (`id`) as it is now.
@@ -347,9 +353,13 @@ impl LibraryView {
         }
         self.import_status.staged.remove(id);
         // the window of this order is open: it shows the result as before; otherwise a message in the title bar
+        let keep_note = note.finished.verdict != dialog::Verdict::Green || note.finished.twins_new > 0 || e.copy_file.cancelled;
         if let Some(imp) = self.import.window_mut().filter(|i| i.order.as_deref() == Some(id)) {
             imp.finished = Some(finished);
-            return;
+            // plain success is in the window; everything else also leaves the message (title bar, activity)
+            if !keep_note {
+                return;
+            }
         }
         self.import_status.notes.push(note);
         self.import_status.save_notes();
@@ -766,7 +776,7 @@ mod session_result_tests {
             line: "Imported 3".into(),
             time: String::new(),
             source: String::new(),
-            finished: Finished { verdict: dialog::Verdict::Green, summary: "Done".into(), rows: Vec::new(), details: Vec::new(), card: None, ejected: None, twins: Vec::new(), twins_new: 0 },
+            finished: Finished { photos: 0, verdict: dialog::Verdict::Green, summary: "Done".into(), rows: Vec::new(), details: Vec::new(), card: None, ejected: None, twins: Vec::new(), twins_new: 0 },
         };
         view.import_status.notes.push(result.clone());
         view.import_status.session_results.push(result);

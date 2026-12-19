@@ -47,7 +47,7 @@ mod tests {
         image::RgbImage::from_fn(64, 32, |x, y| image::Rgb([x as u8 * 3, y as u8 * 7, 90])).save(&path).unwrap();
         let cache = std::sync::Arc::new(library::preview::Cache::open(&dir.join("cache")));
         let g = library::preview::Generator::with_maker(cache, std::sync::Arc::new(EngineMaker), Box::new(|_| {}));
-        let job = library::preview::Job { file: 1, path: path.clone(), format: "JPG".into(), key: 11, level: 256, orientation: None };
+        let job = library::preview::Job { file: 1, path: path.clone(), format: "JPG".into(), key: 11, level: 256, orientation: None, image: 0, copy: false };
         g.visible(vec![job]);
         let t = sysdirs::clock::Instant::now();
         let got = loop {

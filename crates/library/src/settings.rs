@@ -11,9 +11,13 @@ pub fn path() -> std::path::PathBuf {
     crate::data_dir().join("settings.json")
 }
 
+/// Largest settings file read (real ones are a few hundred KB): a huge or endless file counts as unreadable
+/// (`Err`, the file is kept) instead of filling memory.
+const MAX_SETTINGS_BYTES: u64 = 16 * 1024 * 1024;
+
 /// File as object: `Ok(None)` = not present, `Err` = present but not a valid JSON object.
 fn read_strict(p: &std::path::Path) -> Result<Option<Map<String, Value>>, String> {
-    let text = match std::fs::read_to_string(p) {
+    let text = match sysdirs::vfs::read_to_string_limited(p, MAX_SETTINGS_BYTES) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{}: {e}", p.display())),
@@ -170,6 +174,17 @@ pub fn set(cache_key: &str, w: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_settings_file_is_unreadable_not_replaced() {
+        let d = std::env::temp_dir().join(format!("graineo-einst-big-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("settings.json");
+        std::fs::File::create(&p).unwrap().set_len(MAX_SETTINGS_BYTES + 1).unwrap();
+        assert!(read_strict(&p).is_err());
+        assert_eq!(std::fs::metadata(&p).unwrap().len(), MAX_SETTINGS_BYTES + 1);
+        std::fs::remove_dir_all(d).unwrap();
+    }
 
     #[test]
     fn strict_read_distinguishes_missing_and_broken() {

@@ -19,15 +19,17 @@
 //! "Szenenklassen" (OneFormer, ADE20K, `library::oneformer`, groups in `library::scene_classes`), with a second,
 //! enlarged computation for small parts. The weights are soft (share of the group in the class scores).
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use develop::Settings;
 use egui::Ui;
-use masks::{DepthClass, DepthData, Document, Layer, Mask, RasterData, RasterSource};
+use masks::{DepthBand, DepthClass, DepthData, Document, Layer, Mask, RasterData, RasterSource};
 
 use library::scene_classes::Group;
 
 use crate::analysis_progress::{self as progress, Tool};
+use crate::depth_band_ui::{self, View};
 use crate::lr;
 
 /// Long side of a stored segment map (16 bit) and of the sky analysis.
@@ -364,6 +366,44 @@ fn compute(path: &Path, settings: &Settings, what: What, model: &str, ticket: &p
     }
 }
 
+/// Raw disparity of the photo in the mask space as a 16-bit raster for the fog ("Atmosphäre"): 65535 = nearest,
+/// 0 = farthest, scaled between the 1 % and 99 % quantile of the photo (a distance, not the evenly spread ranks of the
+/// masks). Computed like [`What::Depth`] (a stored depth map first, otherwise the module "Tiefe") and stored in the
+/// library; returns the name of the raster and what the depth came from. Runs in a job thread.
+pub(crate) fn disparity_raster(path: &Path, settings: &Settings) -> Result<(String, &'static str), String> {
+    let ticket = progress::begin(Tool::Depth, path, progress::DEVELOP);
+    let u = upright(path, settings)?;
+    let mut embedded = None;
+    if let Some(e) = segment::embedded::read(path) {
+        let (a, b) = (e.width as f32 / e.height as f32, u.mw as f32 / u.mh as f32);
+        if ((a - b) / b).abs() < 0.02 {
+            embedded = Some(segment::resize(&e.disparity, e.width as usize, e.height as usize, u.mw as usize, u.mh as usize));
+        }
+    }
+    let (v, used) = match embedded {
+        Some(v) => (v, "embedded"),
+        None => {
+            let (e, used) = estimate(&u, STANDARD, &ticket)?;
+            (u.back(&e.disparity, e.width as usize, e.height as usize), used)
+        }
+    };
+    let mut sorted: Vec<f32> = v.iter().copied().filter(|x| x.is_finite()).collect();
+    sorted.sort_unstable_by(f32::total_cmp);
+    if sorted.is_empty() {
+        return Err(crate::tr("keine Tiefe gefunden").to_string());
+    }
+    let q = |p: f32| sorted[((sorted.len() - 1) as f32 * p) as usize];
+    let (lo, hi) = (q(0.01), q(0.99));
+    let span = (hi - lo).max(1e-6);
+    let data: Vec<u16> = v.iter().map(|&x| (((x - lo) / span).clamp(0.0, 1.0) * 65535.0).round() as u16).collect();
+    let mut b = basis(path, "atmosphere", used, u.mw, u.mh);
+    b["kind"] = "disparity".into();
+    let id = library::mask_raster::put_depth(u.mw, u.mh, &data, &b, path).map_err(|e| crate::trf!("Auswahl nicht gespeichert: {e}", e = e))?;
+    // the name the program resolves it by (memory first, then the library)
+    masks::raster::remember_depth(Arc::new(DepthData { width: u.mw, height: u.mh, data }));
+    Ok((id, used))
+}
+
 /// The scene class network, loaded once and kept while the program runs (about 200 MB, and on the card one recording
 /// for the working size in use).
 fn scene_network() -> Result<Arc<library::scene_classes::SceneNet>, String> {
@@ -593,38 +633,113 @@ pub fn segments_shown(ctx: &egui::Context) -> bool {
     ctx.data_mut(|d| d.get_temp::<bool>(session_key()).unwrap_or(true))
 }
 
-/// "Tiefenkarte zeigen": the depth map with the chosen range over the photo (for the session; off at first).
-pub fn map_shown(ctx: &egui::Context) -> bool {
-    // test hook option "band=…,map" (screenshots): shown at first
-    let test = crate::masks_ui::masks_test_opt("band").is_some_and(|v| v.contains("map"));
-    ctx.data_mut(|d| d.get_temp::<bool>(egui::Id::unique("depth_map_shown")).unwrap_or(test))
+/// "Ansicht" of a depth range on the photo (for the session; off at first).
+pub fn view(ctx: &egui::Context) -> View {
+    // test hook option "band=…,slice|map" (screenshots): shown at first
+    let test = crate::masks_ui::masks_test_opt("band").map_or(View::Off, |v| if v.contains("slice") { View::Slice } else if v.contains("map") { View::Map } else { View::Off });
+    ctx.data_mut(|d| d.get_temp::<View>(egui::Id::unique("depth_view")).unwrap_or(test))
 }
 
-fn set_map_shown(ctx: &egui::Context, on: bool) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("depth_map_shown"), on));
+fn set_view(ctx: &egui::Context, v: View) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("depth_view"), v));
 }
 
-/// A click into the photo at `q` (mask space) on a depth part: with a range, the range is set around the depth there;
-/// otherwise the segment there is taken in or out. `false`: nothing there (map missing).
+// ---------------------------------------------------------------------------------------------------------------
+// pipette: two clicks into the photo set "Nah" and "Fern" of the range (state shared with the photo view, like the
+// colour band's pipette)
+
+/// 0 off, 1 the next click sets the near border, 2 the next click sets the far border
+static PICK: AtomicU8 = AtomicU8::new(0);
+/// pass in which the card with the pipette was last drawn (0 = never): the pipette only lives while it is on screen
+static PICK_DRAWN: AtomicU64 = AtomicU64::new(0);
+/// nearness under the pointer over the photo while the pipette is on, as `f32` bits (`u32::MAX` = none)
+static PICK_HOVER: AtomicU32 = AtomicU32::new(u32::MAX);
+/// Samples around a pipette click (radius in pixels of the nearness map).
+const PICK_RADIUS: u32 = 2;
+
+/// Which border the next pipette click sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pick {
+    Near,
+    Far,
+}
+
+fn pick_stage() -> Option<Pick> {
+    match PICK.load(Ordering::Relaxed) {
+        1 => Some(Pick::Near),
+        2 => Some(Pick::Far),
+        _ => None,
+    }
+}
+
+/// Is the pipette on (and its card on screen)? Then a click on the photo sets a border instead of doing nothing.
+pub fn picking(ctx: &egui::Context) -> bool {
+    pick_stage().is_some() && ctx.cumulative_pass_nr().saturating_sub(PICK_DRAWN.load(Ordering::Relaxed)) <= 1
+}
+
+/// Esc: ends the pipette; returns whether it was on.
+pub fn end_pick() -> bool {
+    PICK_HOVER.store(u32::MAX, Ordering::Relaxed);
+    PICK.swap(0, Ordering::Relaxed) != 0
+}
+
+/// The nearness under the pointer while the pipette is on (a line in the bar).
+pub fn pick_hover() -> Option<f32> {
+    let b = PICK_HOVER.load(Ordering::Relaxed);
+    (b != u32::MAX).then(|| f32::from_bits(b))
+}
+
+/// The pointer over the photo at `q` (mask space, `None`: not over it) while the pipette is on: marks that depth in the
+/// bar and shows the crosshair.
+pub fn pick_pointer(ctx: &egui::Context, ranks: &str, q: Option<[f32; 2]>) {
+    let now = q.and_then(|q| masks::raster::rank_around(ranks, q, PICK_RADIUS)).map_or(u32::MAX, f32::to_bits);
+    if PICK_HOVER.swap(now, Ordering::Relaxed) != now {
+        ctx.request_repaint();
+    }
+    if q.is_some() {
+        ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+    }
+}
+
+/// The range after a pipette click at the depth `d`: the first click sets "Nah" (the far border follows when it would
+/// come before it), the second sets "Fern"; two clicks in the wrong order are put in order, the core keeps a width.
+fn picked(band: &DepthBand, stage: Pick, d: f32) -> DepthBand {
+    let d = d.clamp(0.0, 1.0);
+    let (near, far) = match stage {
+        Pick::Near => (d, band.far.max(d)),
+        Pick::Far => (band.near.min(d), band.near.max(d)),
+    };
+    let (near, far) = if far - near < depth_band_ui::MIN_CORE { (near.min(1.0 - depth_band_ui::MIN_CORE), (near + depth_band_ui::MIN_CORE).min(1.0)) } else { (near, far) };
+    DepthBand { near, far, ..*band }
+}
+
+/// A click into the photo at `q` (mask space) on a depth part: with a range, the pipette (when on) sets the near border,
+/// then the far border at the depth there and ends after the second; without a range the segment there is taken in or
+/// out. `false`: nothing happened (no pipette, map missing).
 pub fn click(raster: &str, source: &mut RasterSource, q: [f32; 2]) -> bool {
     match source {
-        RasterSource::Depth { band: Some(band), ranks, .. } => match masks::raster::rank_at(ranks, q) {
-            Some(d) => {
-                *band = band.around(d);
-                true
+        RasterSource::Depth { band: Some(band), ranks, .. } => {
+            let Some(stage) = pick_stage() else { return false };
+            let Some(d) = masks::raster::rank_around(ranks, q, PICK_RADIUS) else { return false };
+            *band = picked(band, stage, d);
+            match stage {
+                Pick::Near => PICK.store(2, Ordering::Relaxed),
+                Pick::Far => {
+                    end_pick();
+                }
             }
-            None => false,
-        },
+            true
+        }
         RasterSource::Depth { toggled, .. } => toggle_segment(raster, toggled, q),
         _ => false,
     }
 }
 
-/// What the photo shows of a depth part: the depth map with its range (nearness map name and range) when "Bereich"
-/// is chosen and "Tiefenkarte zeigen" is on.
-pub fn shown_map(ctx: &egui::Context, source: &RasterSource) -> Option<(String, masks::DepthBand)> {
+/// What the photo shows of a depth part: the depth map or the slice with its range (nearness map name, range and view)
+/// when "Bereich" is chosen and a view is on.
+pub fn shown_view(ctx: &egui::Context, source: &RasterSource) -> Option<(String, DepthBand, View)> {
     match source {
-        RasterSource::Depth { band: Some(b), ranks, .. } if map_shown(ctx) && !ranks.is_empty() => Some((ranks.clone(), *b)),
+        RasterSource::Depth { band: Some(b), ranks, .. } if view(ctx) != View::Off && !ranks.is_empty() => Some((ranks.clone(), *b, view(ctx))),
         _ => None,
     }
 }
@@ -695,16 +810,28 @@ pub fn controls(ui: &mut Ui, part: &mut Mask, path: &Path) -> Option<crate::subj
             if ranks.is_empty() || masks::raster::resolve_depth(ranks).is_none() {
                 lr::note(ui, crate::tr("Tiefenkarte wird berechnet …"));
             }
-            crate::depth_band_ui::bar(ui, b);
-            ui.horizontal(|ui| {
-                ui.add_space(lr::TEXT_INSET);
-                let shown = map_shown(ui.ctx());
-                let s = ui.add(egui::Button::new(crate::tr("Tiefenkarte zeigen")).selected(shown));
-                lr::hover_tip(ui, &s, crate::tr("Tiefe im Foto als Graustufen (hell = nah), der gewählte Bereich farbig"));
-                if s.clicked() {
-                    set_map_shown(ui.ctx(), !shown);
+            depth_band_ui::bar(ui, b, ranks);
+            PICK_DRAWN.store(ui.ctx().cumulative_pass_nr().max(1), Ordering::Relaxed);
+            // view on the photo (off, slice, map) and the pipette in one row, as the colour band's tabs and pipette
+            let (row, _) = ui.allocate_exact_size(egui::vec2(lr::visible_width(ui), 24.0), egui::Sense::hover());
+            let pip_w = 28.0;
+            let seg = egui::Rect::from_min_max(row.min + egui::vec2(lr::TEXT_INSET, 0.0), egui::pos2(row.right() - pip_w - 6.0, row.bottom()));
+            let mut v = view(ui.ctx());
+            ui.scope_builder(egui::UiBuilder::new().max_rect(seg), |ui| {
+                let tips = ["Ohne Anzeige im Foto", "Das Foto außerhalb des Bereichs abgedunkelt", "Tiefe im Foto als Graustufen (hell = nah), der gewählte Bereich farbig"];
+                if lr::segmented_full_with_tips(ui, &mut v, &[(View::Off, "Aus"), (View::Slice, "Scheibe"), (View::Map, "Karte")], &tips) {
+                    set_view(ui.ctx(), v);
                 }
             });
+            let pip = egui::Rect::from_min_size(egui::pos2(row.right() - pip_w, row.top()), egui::vec2(pip_w, 24.0));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(pip));
+            if lr::icon_button_sized(&mut child, lr::Icon::Picker, pick_stage().is_some(), &crate::tr("Nah und Fern im Foto wählen"), pip.size(), 15.0) {
+                if pick_stage().is_some() {
+                    end_pick();
+                } else {
+                    PICK.store(1, Ordering::Relaxed);
+                }
+            }
             ui.horizontal(|ui| {
                 ui.add_space(lr::TEXT_INSET);
                 lr::switch_label(ui, &mut b.invert, "Umkehren");
@@ -860,6 +987,28 @@ mod tests {
 
     use super::*;
 
+    /// Two pipette clicks set "Nah" and "Fern" in whatever order they come; the core keeps a width and the soft
+    /// transitions and `invert` stay.
+    #[test]
+    fn pipette_clicks_set_near_then_far_in_order() {
+        let b = DepthBand { near: 0.0, far: 0.33, soft_near: 0.05, soft_far: 0.1, invert: true };
+        // first click: near; the far border follows only when it would come before
+        let one = picked(&b, Pick::Near, 0.2);
+        assert_eq!((one.near, one.far), (0.2, 0.33));
+        let one = picked(&b, Pick::Near, 0.6);
+        assert_eq!(one.near, 0.6);
+        assert!((one.far - 0.61).abs() < 1e-6, "{one:?}");
+        // second click: far, put in order against the first
+        let two = picked(&one, Pick::Far, 0.9);
+        assert_eq!((two.near, two.far), (0.6, 0.9));
+        let two = picked(&one, Pick::Far, 0.3);
+        assert_eq!((two.near, two.far), (0.3, 0.6));
+        assert_eq!((two.soft_near, two.soft_far, two.invert), (0.05, 0.1, true));
+        // the same depth twice: a core of the least width, inside 0…1
+        let same = picked(&picked(&b, Pick::Near, 1.0), Pick::Far, 1.0);
+        assert!(same.valid() && same.far - same.near >= depth_band_ui::MIN_CORE - 1e-6, "{same:?}");
+    }
+
     /// A failed computation is shown as a failure with "Erneut versuchen" (the fresh layer comes back with it); a
     /// photo without a depth map and without the module asks for the module instead and keeps its pending leaf.
     #[test]
@@ -904,9 +1053,17 @@ mod tests {
         if let RasterSource::Depth { band, .. } = source {
             *band = Some(masks::DepthBand { invert: true, ..Default::default() });
         }
+        // without the pipette a click leaves the range alone
+        assert!(!click(raster, source, [0.6, 0.5]));
+        // with it: the first click sets "Nah", the second "Fern", then it ends
+        PICK.store(1, Ordering::Relaxed);
         assert!(click(raster, source, [0.6, 0.5]));
+        assert_eq!(pick_stage(), Some(Pick::Far));
+        assert!(click(raster, source, [0.9, 0.5]));
+        assert_eq!(pick_stage(), None);
         let RasterSource::Depth { band: Some(b), .. } = source else { panic!() };
-        assert!(b.invert && b.near < 45000.0 / 65535.0 && b.far > 45000.0 / 65535.0);
+        // the sample is the median of the 5x5 window (here the whole 4-pixel row), so both clicks read the same depth: the least core
+        assert!(b.invert && (b.near - 45000.0 / 65535.0).abs() < 1e-4 && (b.far - b.near - depth_band_ui::MIN_CORE).abs() < 1e-4, "{b:?}");
         assert!(local.as_ref().unwrap().validate().is_ok());
         // a stored range survives saving and loading; older leaves without one read unchanged
         let d = local.as_ref().unwrap();

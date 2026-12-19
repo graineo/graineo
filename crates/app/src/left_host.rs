@@ -1,7 +1,7 @@
 //! Left panel and its rail.
 
 use eframe::egui;
-use crate::{lr, panel_zones, workspace::ToolTab, App};
+use crate::{area_nav::Area, lr, panel_zones, rail_rules::{rail_click, rail_state, Mark, Point, RailState}, tool_placement::View, workspace::ToolTab, App};
 
 impl App {
     pub(crate) fn left_host(&mut self, ui: &mut egui::Ui, darkroom: bool, full: bool, sources_w: f32, bottom_gap: i8) {
@@ -107,6 +107,45 @@ impl App {
         self.peeks[2].reset();
     }
 
+    /// The state the rail rules read (`rail_rules`): the one place that gathers area, shape, left fach and side.
+    pub(crate) fn rail_snapshot(&self) -> crate::rail_rules::RailState {
+        let area = self.current_area();
+        RailState {
+            area,
+            single: if area == Area::Photos { !self.in_grid() } else { self.area_nav_single() },
+            tool: self.placement.view(self.area_view()).left_tool(),
+            open: self.rail_left_open(),
+        }
+    }
+
+    /// A click on a point of the left rail: the rule is `rail_rules::rail_click`, this only carries it out.
+    pub(crate) fn rail_press(&mut self, point: Point) {
+        let from = self.rail_snapshot();
+        let to = {
+            let placement = &self.placement;
+            let photos_tool = |single: bool| placement.view(if single { View::Develop } else { View::Library }).left_tool();
+            rail_click(from, &photos_tool, point)
+        };
+        if to == from { return; }
+        if to.area != from.area {
+            let reached = if to.area == Area::Photos { self.show_photos(to.single) } else { self.switch_area(to.area) };
+            if !reached { return; }
+        }
+        let view = self.area_view();
+        if !to.open {
+            if self.rail_left_open() { self.toggle_left_rail(); }
+            return;
+        }
+        match to.tool {
+            // the fach the surface kept is only opened again (no side effects of choosing it)
+            Some(tool) if self.placement.view(view).left_tool() == Some(tool) => {
+                if view.is_area() { self.choose_area_tool(Some(tool)); } else { self.set_left_open(true); }
+            }
+            Some(tool) => if view.is_area() { self.choose_area_tool(Some(tool)); } else { self.choose_tool(tool); },
+            None => self.open_area_home(to.area),
+        }
+    }
+
     /// Choose a tool of the left rail in an area (the home fach when `None`).
     pub(crate) fn choose_area_tool(&mut self, tool: Option<ToolTab>) {
         let view = self.area_view();
@@ -119,13 +158,14 @@ impl App {
         if print { self.print_room.left_closed = false; } else { self.darkroom_left_open = true; }
     }
 
-    /// The three area points of the rail: Photos, Darkroom, Print. The gold stroke marks the area that owns the middle,
-    /// the grey ground the open home fach. A click on another area switches the middle and opens its home fach; a click
-    /// on the current one opens its home fach or closes the side (like any tool point).
-    fn rail_area_points(&mut self, ui: &mut egui::Ui, open: bool, active: Option<ToolTab>, has_image: bool, with_tools: &[ToolTab], marks: crate::rail_marks::Marks) -> Option<ToolTab> {
-        use crate::{area_nav::{Area, Refusal}, panel_zones::Side};
-        let current = self.current_area();
-        let home_shown = open && active.is_none();
+    /// The three area points of the rail: Photos, Darkroom, Print. The area that owns the middle is always marked (a
+    /// blue block while its home fach is open, an edge stroke otherwise); the look stands right behind Photos. Returns
+    /// the point that was clicked; the rule of what it does is `rail_rules::rail_click`.
+    fn rail_area_points(&mut self, ui: &mut egui::Ui, has_image: bool, with_tools: &[ToolTab], marks: crate::rail_marks::Marks) -> Option<Point> {
+        use crate::{area_nav::Refusal, panel_zones::Side};
+        let state = self.rail_snapshot();
+        let (current, active, open) = (state.area, state.tool, state.open);
+        let rail = rail_state(state);
         let mut chosen = None;
         for to in Area::ALL {
             // the look stands right behind Photos (`tool_table::stands_with_areas`)
@@ -133,7 +173,7 @@ impl App {
                 for &tool in with_tools {
                     let tip = crate::tool_table::tooltip(tool);
                     let (clicked, _) = self.rail_tool_button(ui, tool, Side::Left, open && active == Some(tool), has_image, marks.has(tool), &tip);
-                    if clicked { chosen = Some(tool); }
+                    if clicked { chosen = Some(Point::Tool(tool)); }
                 }
             }
             if to == Area::Print && crate::browser::desktop_only(crate::menu::Cmd::Print) { continue; }
@@ -149,17 +189,14 @@ impl App {
                 }),
                 Area::Print => (lr::Icon::Printer, "area:print", lr::with_shortcut(crate::tr("Drucken: Layout, Bild, Ausgabe"), "print")),
             };
-            let shown = home_shown && current == to;
+            let mark = rail.of_area(to);
             let label = crate::rail_labels::on().then(|| match to { Area::Photos => "Fotos", Area::Darkroom => "Filmlabor", Area::Print => "Drucken" });
-            let response = lr::tool_rail_button_labeled_marker(ui, icon, label, shown, enabled, false, &tip, false, 1.0, (current == to && active.is_none()).then_some((Side::Left, open)));
+            let marker = mark.map(|m| (Side::Left, m == Mark::Block));
+            if let Some(m) = mark { crate::layout_probe::note_mark(to.name(), m.name()); }
+            let response = lr::tool_rail_button_labeled_marker(ui, icon, label, mark == Some(Mark::Block), enabled, false, &tip, false, 1.0, marker);
             let (clicked, rect) = (response.clicked() && enabled, response.rect);
             crate::sections::interact::tool_fixed_button(Side::Left, key, rect);
-            if !clicked { continue; }
-            if current == to {
-                if shown { self.toggle_left_rail(); } else { self.open_area_home(to); }
-            } else if self.switch_area(to) {
-                self.open_area_home(to);
-            }
+            if clicked { chosen = Some(Point::Area(to)); }
         }
         chosen
     }
@@ -188,7 +225,6 @@ impl App {
         use crate::{panel_zones::Side, tool_table};
         let open = self.rail_left_open();
         let view = self.area_view();
-        let area = view.is_area();
         let active = self.placement.view(view).left_tool();
         let has_image = if self.in_people() { self.has_photo() } else { self.current.is_some() || self.active_entry().is_some() };
         let marks = if self.in_people() { crate::rail_marks::Marks::default() } else { self.active_entry().map(|i| crate::rail_marks::Marks::of(&self.entries[i].settings)).unwrap_or_default() };
@@ -217,7 +253,7 @@ impl App {
             ui.add_space(8.0);
             let left: Vec<ToolTab> = self.placement.view(view).tools(Side::Left).iter().copied().filter(|t| tool_table::get(*t).group != tool_table::Group::Tasks).collect();
             let (with_areas, tools): (Vec<ToolTab>, Vec<ToolTab>) = left.into_iter().partition(|t| tool_table::stands_with_areas(*t));
-            let mut chosen = self.rail_area_points(ui, open, active, has_image, &with_areas, marks);
+            let mut chosen = self.rail_area_points(ui, has_image, &with_areas, marks);
             Self::task_rail_rule(ui);
             // a low window or a large interface: the area points stay, the trays that do not fit move into "⋯"
             let step = lr::RAIL_BUTTON.y + ui.spacing().item_spacing.y;
@@ -227,7 +263,7 @@ impl App {
             for &tool in &tools[..shown] {
                 let tip = tool_table::tooltip(tool);
                 let (clicked, _) = self.rail_tool_button(ui, tool, Side::Left, open && active == Some(tool), has_image, marks.has(tool), &tip);
-                if clicked { chosen = Some(tool); }
+                if clicked { chosen = Some(Point::Tool(tool)); }
             }
             if shown < tools.len() {
                 let more = lr::tool_rail_button_labeled(ui, lr::Icon::DotsThree, crate::rail_labels::on().then_some("Weitere"), false, true, false, &crate::tr("Weitere Werkzeuge"), false, 1.0);
@@ -236,15 +272,13 @@ impl App {
                     lr::tool_menu(ui, max_height, |ui, menu| {
                         for &tool in &tools[shown..] {
                             let info = tool_table::get(tool);
-                            if menu.row(ui, Some(info.icon), None, &crate::tr(info.title), "", open && active == Some(tool)) { chosen = Some(tool); }
+                            if menu.row(ui, Some(info.icon), None, &crate::tr(info.title), "", open && active == Some(tool)) { chosen = Some(Point::Tool(tool)); }
                         }
                     });
                 });
             }
-            if let Some(tool) = chosen {
-                if open && active == Some(tool) { self.toggle_left_rail(); }
-                else if area { self.choose_area_tool(Some(tool)); }
-                else { self.choose_tool(tool); }
+            if let Some(point) = chosen {
+                self.rail_press(point);
             }
         });
         // the graphics card badge ("Ohne Grafikkarte") sits at the foot of the rail, above the Activity point
@@ -261,9 +295,7 @@ impl App {
                 chosen
             }).inner;
             if let Some(tool) = chosen {
-                if open && active == Some(tool) { self.toggle_left_rail(); }
-                else if area { self.choose_area_tool(Some(tool)); }
-                else { self.choose_tool(tool); }
+                self.rail_press(Point::Tool(tool));
             }
         }
     }

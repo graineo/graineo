@@ -1035,9 +1035,9 @@ fn tool_line(ui: &mut Ui, s: &State, layer: Option<&Layer>) {
         (crate::tr("Pipette"), crate::tr("Pipette: Farbe anklicken · ⇧ dazu · ⌥ weg"))
     } else if s.armed && s.tool == PartTool::Brush {
         (crate::tr("Pinsel"), crate::tr("Pinsel malt · ⌥ radiert · ⇧-Klick Linie"))
-    } else if s.armed && s.tool == PartTool::Segments && banded(layer, s.part) {
-        (crate::tr("Tiefe"), crate::tr("Tiefe: Klick wählt die Tiefe dort · Esc beendet"))
-    } else if s.armed && s.tool == PartTool::Segments {
+    } else if s.armed && s.tool == PartTool::Segments && banded(layer, s.part) && crate::depth_ui::picking(ui.ctx()) {
+        (crate::tr("Pipette"), crate::tr("Pipette: erst Nah, dann Fern anklicken · Esc beendet"))
+    } else if s.armed && s.tool == PartTool::Segments && !banded(layer, s.part) {
         (crate::tr("Tiefe"), crate::tr("Tiefe: Klick nimmt ein Segment dazu oder weg · Esc beendet"))
     } else if s.armed && s.tool == PartTool::Shape && s.fresh {
         (crate::tr("Form"), crate::tr("Im Bild ziehen, um die Form zu setzen · Esc beendet"))
@@ -1356,16 +1356,35 @@ pub fn head(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std:
     // carries the help card; the kind as a combo box with the Phosphor caret); where the choice's words are long
     // (French) or the panel narrow, kind and pin move below it instead of over it
     let mode = overlay_mode(ui.ctx());
-    lr::split_row_auto(ui, 24.0, |ui| {
+    {
         let mut v = visibility(ui.ctx());
         let labels: Vec<String> = Visibility::ALL.iter().map(|v| crate::tr(v.label()).to_string()).collect();
         let options: Vec<(Visibility, &str)> = Visibility::ALL.iter().zip(&labels).map(|(v, l)| (*v, l.as_str())).collect();
-        let r = ui.scope(|ui| lr::segmented_pad(ui, &mut v, &options, 6.0));
+        // the four words need room: in a narrow panel the choice is a menu instead of cut-off segments
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let text_w: f32 = labels.iter().map(|l| ui.painter().layout_no_wrap(l.clone(), font.clone(), lr::TEXT()).size().x).sum();
+        let segments = text_w + 2.0 * 6.0 * labels.len() as f32 <= lr::visible_width(ui);
+        let r = ui.scope(|ui| {
+            if segments {
+                lr::segmented_tips_full(ui, &mut v, &options, &[], 6.0)
+            } else {
+                let before = v;
+                let shown = labels[Visibility::ALL.iter().position(|x| *x == v).unwrap_or(0)].clone();
+                lr::combo("mask_overlay_visibility").selected_text(shown).width(ui.available_width() - 6.0).show_ui(ui, |ui| {
+                    for (x, l) in &options {
+                        ui.selectable_value(&mut v, *x, *l);
+                    }
+                });
+                v != before
+            }
+        });
         lr::tip_key(ui, &r.response, crate::tr("Überlagerung der Maske: aus, nur beim Malen, automatisch beim Formen oder immer"), "mask_overlay");
         if r.inner {
             set_visibility(ui.ctx(), v);
         }
-    }, |ui| {
+    }
+    ui.add_space(lr::ITEM_GAP);
+    lr::split_row(ui, 24.0, 96.0, |ui| lr::field_label(ui, "Darstellung"), |ui| {
         {
             // the pin at the right edge, as in the histogram's head row
             let (cell, _) = ui.allocate_exact_size(egui::vec2(crate::tray_pin::CELL, crate::tray_pin::CELL), egui::Sense::hover());
@@ -1827,8 +1846,20 @@ pub fn overlay(
     }
     // depth mask: a click takes the segment under the pointer in or out (with a range: the range around its depth)
     if open && s.armed && s.tool == PartTool::Segments {
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        // a range takes clicks only with its pipette on (it shows the depth under the pointer in the bar); segments always
+        let part = local.as_mut().and_then(|d| d.layers.get_mut(s.selected)).and_then(|l| mask_parts::part_mut(&mut l.mask, s.part));
+        let ranged = match part.and_then(crate::subject_ui::first_raster) {
+            Some(Mask::Raster { source: masks::RasterSource::Depth { band: Some(_), ranks, .. }, .. }) => Some(ranks.clone()),
+            _ => None,
+        };
+        match &ranged {
+            Some(ranks) if crate::depth_ui::picking(ui.ctx()) => {
+                let q = resp.hover_pos().filter(|p| rect.contains(*p)).map(to_image);
+                crate::depth_ui::pick_pointer(ui.ctx(), ranks, q);
+            }
+            Some(_) => {}
+            None if resp.hovered() => ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair),
+            None => {}
         }
         if resp.clicked() {
             if let Some(pos) = resp.interact_pointer_pos().filter(|p| rect.contains(*p)) {
@@ -2028,7 +2059,11 @@ pub fn overlay(
     let activity = Activity { painting: acting && tool == PartTool::Brush, stroking, shaping, effect_held: held == Held::Effect, since_shaping: since_shaping(ui.ctx(), shaping, now) };
     let choice = visibility(ui.ctx());
     let opacity = overlay_visible(choice, activity);
-    if opacity > 0.0 && s.hover.is_none_or(|h| h == s.selected) {
+    // the view of a depth range (slice, map) takes the place of the overlay
+    let depth_view = open
+        && tool == PartTool::Segments
+        && mask_parts::part_mut(&mut layer.mask, s.part).and_then(crate::subject_ui::first_raster).is_some_and(|m| matches!(m, Mask::Raster { source, .. } if crate::depth_ui::shown_view(ui.ctx(), source).is_some()));
+    if opacity > 0.0 && !depth_view && s.hover.is_none_or(|h| h == s.selected) {
         weights_overlay(ui, painter, rect, frame, full, layer, index, opacity);
     }
     if crate::mask_overlay::fading(choice, activity) {
@@ -2042,9 +2077,9 @@ pub fn overlay(
     // the segment borders of the selected depth part, or its depth map with the chosen range
     if open && tool == PartTool::Segments {
         if let Some(Mask::Raster { raster, source, .. }) = mask_parts::part_mut(&mut layer.mask, s.part).and_then(crate::subject_ui::first_raster) {
-            if let Some((ranks, band)) = crate::depth_ui::shown_map(ui.ctx(), source) {
-                if let Some(t) = crate::depth_band_ui::map_texture(ui.ctx(), &ranks, &band) {
-                    texture_overlay(painter, rect, frame, full, &t, 0.92);
+            if let Some((ranks, band, view)) = crate::depth_ui::shown_view(ui.ctx(), source) {
+                if let Some(t) = crate::depth_band_ui::view_texture(ui.ctx(), &ranks, &band, view) {
+                    texture_overlay(painter, rect, frame, full, &t, if view == crate::depth_band_ui::View::Map { 0.92 } else { 1.0 });
                 }
             } else if matches!(source, masks::RasterSource::Depth { band: None, .. }) && crate::depth_ui::segments_shown(ui.ctx()) {
                 segments_overlay(ui, painter, rect, frame, full, raster);
@@ -3400,8 +3435,8 @@ fn test_options(d: &mut Document, selected: usize, done: &mut bool) {
             (l.adjustments.grade_global, l.adjustments.grade_luminance, l.adjustments.grade_blending) = ([300.0, 0.4], [0.3, 0.0, -0.2, 0.1], 0.5);
         }
     }
-    // depth range: "band=<near>,<far>[,<soft near>,<soft far>][,invert][,map]" (0…1) once the nearness map is there
-    // ("map": the depth map over the photo, see `depth_ui::map_shown`)
+    // depth range: "band=<near>,<far>[,<soft near>,<soft far>][,invert][,slice|map]" (0…1) once the nearness map is there
+    // ("slice": the photo dimmed outside the range, "map": the depth map over the photo, see `depth_ui::view`)
     if let Some(spec) = masks_test_opt("band") {
         if let Some(Mask::Raster { raster, source: masks::RasterSource::Depth { ranks, band, .. }, .. }) = crate::subject_ui::first_raster(&mut l.mask) {
             let v: Vec<f32> = spec.split(',').filter_map(|x| x.trim().parse().ok()).collect();

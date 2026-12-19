@@ -26,6 +26,9 @@ mod tests {
     }
 }
 
+/// Inner width of the dialog (pt).
+const WIDTH: f32 = 540.0;
+
 #[derive(Clone, Copy)]
 pub(crate) enum Action { View, Add, Cancel }
 
@@ -51,9 +54,11 @@ impl Choice {
         let name = self.dir.file_name().map_or_else(|| self.dir.display().to_string(), |s| s.to_string_lossy().into_owned());
         let count = *self.count.lock().unwrap_or_else(|e| e.into_inner());
         let title = count.map_or(name.clone(), |(n, capped)| format!("{} · {}{}", name, if capped { "≥ " } else { "" }, crate::trf!("{n} Fotos", n = n)));
-        let (answer, add) = crate::dialog::show_extra(ctx, "folder-open-choice", &title, crate::dialog::WIDTH, |ui| {
-            crate::dialog::text(ui, crate::tr("Die Fotos bleiben an ihrem Ort und werden nicht verändert."));
-            crate::dialog::text(ui, crate::tr("Du kannst den Ordner jederzeit entfernen; die Fotos werden dabei nie gelöscht."));
+        // wide enough for all three buttons in one row ("Zur Bibliothek hinzufügen" left, Abbrechen and Ansehen right) and
+        // one short sentence that is true for both ways: viewing and adding only read, removing a folder never deletes photos
+        let (answer, add) = crate::dialog::show_extra(ctx, "folder-open-choice", &title, WIDTH, |ui| {
+            crate::dialog::text(ui, crate::tr("Die Fotos bleiben an ihrem Ort, nichts wird verändert oder gelöscht."));
+            ui.add_space(4.0);
             crate::lr::checkbox(ui, &mut self.remember, crate::tr("Nicht mehr fragen"));
         }, crate::dialog::Buttons::confirm(crate::tr("Ansehen"), true), Some(crate::tr("Zur Bibliothek hinzufügen")));
         let test = if engine::env::var_os("GRAINEO_DATA_DIR").is_some() { engine::env::var("GRAINEO_FOLDER_OPEN_CHOICE").ok() } else { None };

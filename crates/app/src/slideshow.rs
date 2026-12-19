@@ -762,7 +762,7 @@ impl App {
                 let source = self.lib.preview_source(&[p.file]);
                 let file = p.file;
                 crate::ui_threads::spawn(engine::threads::Lane::Ahead, move || {
-                    let img = library::preview::read_developed(file, library::preview::small()).or_else(|| {
+                    let img = library::preview::read_stored_of_file(file, library::preview::small()).or_else(|| library::preview::read_developed(file, library::preview::small())).or_else(|| {
                         let (cache, keys) = source?;
                         cache.read(keys.first().copied().flatten()?, library::preview::small())
                     });

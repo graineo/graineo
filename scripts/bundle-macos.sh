@@ -39,6 +39,7 @@ if [[ -n "$CHANNEL" ]]; then
     <key>GRAINEO_CACHE_DIR</key><string>$HOME/Library/Caches/$APP_NAME Test/spp</string>
     <key>GRAINEO_LIBRARY_SIDECARS</key><string>0</string>
     <key>GRAINEO_NO_PHOTOKIT</key><string>1</string>
+    <key>GRAINEO_CAMERA</key><string>1</string>
     <key>GRAINEO_SHARED_MODULES</key><string>$HOME/Library/Application Support/$APP_NAME/modules</string>
   </dict>"
 fi
@@ -89,8 +90,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>LSApplicationCategoryType</key><string>public.app-category.photography</string>
   <key>NSPhotoLibraryUsageDescription</key><string>graineo shows the photos of your Photos library, downloads originals from iCloud for editing and deletes photos only after you confirm.</string>
-  <!-- import: memory cards (macOS asks once for "removable volumes"); mention cameras once the camera import is released -->
-  <key>NSRemovableVolumesUsageDescription</key><string>graineo reads photos from memory cards to import them. Nothing on the card is changed.</string>
+  <!-- import: memory cards and USB cameras (macOS asks once for "removable volumes"); ImageCaptureCore needs no entitlement in a non-sandboxed app -->
+  <key>NSRemovableVolumesUsageDescription</key><string>graineo reads photos from memory cards and USB-connected cameras to import them. Nothing on the card or the camera is changed.</string>
   <!-- Photos and folders can be dropped onto the Dock icon (opens the import); rank "Alternate": never the default app -->
   <key>CFBundleDocumentTypes</key>
   <array>

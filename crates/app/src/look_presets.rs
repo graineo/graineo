@@ -189,7 +189,12 @@ impl App {
         // the list draws no tiles; the photo still previews the hovered preset
         let entries: Vec<crate::look_roll::Entry> = names.iter().map(|n| crate::look_roll::Entry { name: n, film: None, available: true, mono: false, format: None, info: false, tip: None, mode: crate::look_roll::RowMode::Plain, heading: None }).collect();
         let selected = sources.iter().position(|s| Some(*s) == active);
-        let r = crate::look_roll::list_ex(ui, &entries, selected);
+        let mut row_menu = |ui: &mut egui::Ui, i: usize| {
+            if let Some(source) = sources.get(i).copied() {
+                context(ui, source);
+            }
+        };
+        let r = crate::look_roll::list_menu(ui, &entries, selected, Some(&mut row_menu));
         if let Some(source) = r.hovered.and_then(|i| sources.get(i).copied()) {
             *hovered = Some(source);
         }

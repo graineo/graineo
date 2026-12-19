@@ -208,7 +208,7 @@ pub fn run(args: &[String]) -> Result<()> {
             enc.write_image::<tiff::encoder::colortype::RGB32Float>(m.w as u32, m.h as u32, &flat)?;
         }
         if let Some(out) = &render_out {
-            let lin = develop::Linear { mono: false, haze: None, toneq: None, width: m.w, height: m.h, data: m.px.iter().flatten().copied().collect(), detail: None };
+            let lin = develop::Linear { mono: false, haze: None, toneq: None, fog: None, width: m.w, height: m.h, data: m.px.iter().flatten().copied().collect(), detail: None };
             let img = develop::render(&lin, &cals[reference], &develop::Settings::default(), None);
             let f = std::io::BufWriter::new(std::fs::File::create(out).with_context(|| out.display().to_string())?);
             let mut enc = tiff::encoder::TiffEncoder::new(f)?;

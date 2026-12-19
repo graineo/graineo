@@ -24,6 +24,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let t = Instant::now();
     while browser.rows().is_empty() && t.elapsed() < Duration::from_secs(10) {
         library::camera_mac::pump(0.2);
+        browser.tick();
     }
     let rows = browser.rows();
     if rows.is_empty() {
@@ -52,6 +53,7 @@ pub fn run(args: &[String]) -> Result<()> {
         bail!("catalog not ready after 180 s");
     }
     println!("Catalog ready after {:.1} s", t.elapsed().as_secs_f64());
+    println!("  locked (ICDeviceLocked): {:?}", browser.is_locked(&id));
     for l in browser.describe(&id) {
         println!("  {l}");
     }
@@ -71,7 +73,7 @@ pub fn run(args: &[String]) -> Result<()> {
             Ok(Ok(list)) => {
                 println!("  Storages: {}", list.len());
                 for s in list {
-                    println!("    {:08x} · kind {} ({}) · \"{}\" · name \"{}\" · {} / {} bytes free", s.id, s.kind, if s.holds_photos() { "for photos" } else { "read only/info" }, s.description, s.label, s.free, s.capacity);
+                    println!("    id {} = {:08x} · kind {} ({}) · \"{}\" · name \"{}\" · {} / {} bytes free", s.id, s.id, s.kind, if s.holds_photos() { "for photos" } else { "read only/info" }, s.description, s.label, s.free, s.capacity);
                 }
             }
             Ok(Err(e)) => println!("  Storages: ERROR {e}"),
@@ -83,7 +85,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let t2 = Instant::now();
     while t2.elapsed() < Duration::from_secs(20) {
         library::camera_mac::pump(0.2);
-        let _ = browser.rows();
+        browser.tick();
     }
     println!("afterwards: {:?}", browser.rows().into_iter().find(|r| r.id == id).map(|r| r.state));
     for l in browser.describe(&id) {

@@ -9,7 +9,7 @@ license.workspace = true
 # the ONNX runtime (tract) for click selection, depth and removal; off in the browser interface, where the models do
 # not run (src/runtime.rs answers "no ONNX runtime in this build") – it is a third of that package's code
 default = ["onnx"]
-onnx = ["dep:tract-onnx", "dep:tract-linalg"]
+onnx = ["dep:tract-onnx", "dep:tract-linalg", "dep:nn_gpu", "dep:pools", "dep:wgpu"]
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -17,6 +17,11 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 tract-onnx = { version = "0.23", optional = true }
 # same crate tract already uses; the feature lets the model run on several cores (rayon is in the tree already)
 tract-linalg = { version = "0.23", features = ["multithread-mm"], optional = true }
+# the depth network on the graphics card (depth_gpu.rs): kernels, shared device, memory book; same wgpu as pools and
+# nn_gpu. Only with the runtime: the browser interface has no models
+nn_gpu = { path = "../nn_gpu", optional = true }
+pools = { path = "../pools", optional = true }
+wgpu = { version = "31", default-features = false, features = ["std", "dx12", "metal", "gles", "vulkan", "wgsl"], optional = true }
 # label format of the segment maps of depth masks
 masks = { path = "../masks", default-features = false }
 

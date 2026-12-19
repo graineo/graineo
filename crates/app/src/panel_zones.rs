@@ -744,7 +744,12 @@ pub fn edge_bar(ui: &mut egui::Ui, id: egui::Id, side: Side, room: Rect, layer: 
     if r.dragged() && track.height() > len {
         off = (off + r.drag_delta().y * max / (track.height() - len)).clamp(0.0, max);
     }
-    let wide = r.hovered() || r.dragged();
+    // the band stays reserved; the bar itself fades while nobody scrolls or hovers the panel (`panel_bar`)
+    let look = crate::panel_bar::look(ui.ctx(), id, room, layer, off, r.hovered() || r.dragged());
+    if look.alpha <= 0.0 {
+        return off;
+    }
+    let wide = r.hovered() || r.dragged() || look.wide;
     let w = if wide { 6.0 } else { 2.0 };
     // 3 pt from the photo-side edge: the width grip of the panel reaches 2 pt into the panel
     let x = match side {
@@ -753,7 +758,7 @@ pub fn edge_bar(ui: &mut egui::Ui, id: egui::Id, side: Side, room: Rect, layer: 
     };
     let thumb = Rect::from_x_y_ranges(x, egui::Rangef::new(top, top + len));
     let alpha = if r.dragged() { 0.55 } else if wide { 0.4 } else { 0.25 };
-    ui.painter().clone().with_layer_id(layer).rect_filled(thumb, 1.0, lr::TEXT().gamma_multiply(alpha));
+    ui.painter().clone().with_layer_id(layer).rect_filled(thumb, 1.0, lr::TEXT().gamma_multiply(alpha * look.alpha));
     off
 }
 

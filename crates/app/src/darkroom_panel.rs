@@ -11,6 +11,9 @@
 
 use std::collections::HashMap;
 
+/// Room the film mode menu and the segments above it leave at the right edge of the fach (one edge for both).
+const FILM_MENU_MARGIN: f32 = 8.0;
+
 use develop::film::{self, FilmSettings};
 use eframe::egui;
 use egui::Rect;
@@ -179,7 +182,7 @@ impl App {
         let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
         self.darkroom_test_hooks(ui, index);
         let f = &self.entries[index].settings.film;
-        let name = if f.is_active() { film::stock(&f.stock).map_or_else(|| f.stock.clone(), |s| short_name(&s.name)) } else { crate::tr("ohne Film").to_string() };
+        let name = if f.is_active() { film::stock(&f.stock).map_or_else(|| f.stock.clone(), |s| short_name(&s.name)) } else { crate::tr("Ohne Film").to_string() };
                 let mut tab = 0usize;
         let scroll = crate::scroll_hold::first_offset(ui, "darkroom", self.entries[index].settings.film.is_active());
         let out = AreaTray::new("darkroom", "Filmlabor", &[]).state(name, false).menu(&LEFT_MENU).side(Side::Left).scroll_to(scroll)
@@ -229,7 +232,7 @@ impl App {
         let hidden = self.darkroom_histogram_hidden();
         let mut tab = self.darkroom.tool.index();
         let scroll = if std::mem::take(&mut self.darkroom.test_scroll_border) { Some(100_000.0) } else { crate::scroll_hold::first_offset(ui, "darkroom-right", true) };
-        let mut tray = AreaTray::new("darkroom", "Abzug", &RightTab::TABS).state(text, modified).menu(right_menu(hidden)).side(Side::Right).scroll_to(scroll);
+        let mut tray = AreaTray::new("darkroom", "Abzug", &RightTab::TABS).state(text, modified).menu(right_menu(hidden)).head_button(crate::lr::Icon::Plus, "Als Rezept sichern", self.entries[index].settings.film.is_active()).side(Side::Right).scroll_to(scroll);
         if !hidden {
             tray = tray.top_block();
         }
@@ -249,6 +252,9 @@ impl App {
         if self.darkroom.tool != RightTab::Recipes {
             // the hover preview of a recipe belongs to its tab
             self.darkroom_end_look_hover();
+        }
+        if out.action {
+            self.darkroom_save_recipe_dialog(index);
         }
         match out.menu {
             Some(0) if self.entries[index].settings.film.is_active() => self.darkroom_save_recipe_dialog(index),
@@ -285,7 +291,7 @@ impl App {
     /// where to choose one.
     fn darkroom_paper_tab(&mut self, ui: &mut egui::Ui, parts: &Parts, index: usize) {
         if !self.entries[index].settings.film.is_active() {
-            if lr::secondary_button(ui, None, "Film wählen").clicked() {
+            if lr::secondary_button_full(ui, None, "Film wählen").clicked() {
                 self.darkroom_left_open = true;
                 self.placement.view_mut(self.area_view()).select_library();
             }
@@ -318,17 +324,21 @@ impl App {
         // narrow fach or long names (other languages): the three modes are a menu instead of three cramped segments
         let font = egui::TextStyle::Button.resolve(ui.style());
         let segments_w: f32 = modes.iter().map(|m| ui.painter().layout_no_wrap(m.1.to_string(), font.clone(), lr::TEXT()).size().x + 2.0 * 10.0).sum();
-        let mode_changed = if ui.available_width() < 230.0 || segments_w > ui.available_width() - 8.0 {
+        let mode_changed = if ui.available_width() < 230.0 || segments_w > ui.available_width() - FILM_MENU_MARGIN {
             let before = mode;
             let shown = modes.iter().find(|m| m.0 == mode).map_or("", |m| m.1);
-            lr::combo("dk-mode").width(ui.available_width() - 8.0).selected_text(shown).show_ui(ui, |ui| {
+            lr::combo("dk-mode").width(ui.available_width() - FILM_MENU_MARGIN).selected_text(shown).show_ui(ui, |ui| {
                 for (v, name) in modes {
                     ui.selectable_value(&mut mode, v, name);
                 }
             });
             mode != before
         } else {
-            lr::segmented_pad(ui, &mut mode, &modes, 6.0)
+            // same width as the list menu below
+            ui.scope(|ui| {
+                ui.set_max_width(ui.available_width() - FILM_MENU_MARGIN);
+                lr::segmented_full(ui, &mut mode, &modes)
+            }).inner
         };
         ui.add_space(6.0);
         crate::darkroom::film_data_missing_hint(ui);
@@ -407,6 +417,7 @@ impl App {
     fn darkroom_test_hooks(&mut self, ui: &egui::Ui, index: usize) {
         if let Some(id) = self.darkroom.test_film.take() {
             let s = &mut self.entries[index].settings;
+            crate::darkroom::film_chosen(s, &id);
             s.film.active = true;
             s.film.stock = id;
             s.film.paper = None;

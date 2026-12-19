@@ -190,6 +190,16 @@ impl SortKey {
     pub fn new(text: &str) -> SortKey {
         SortKey { folded: crate::search::fold_text(text.trim()), text: text.trim().to_string() }
     }
+
+    /// The value as written (trimmed).
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The value without case and accents: equal values of a sort compare equal here.
+    pub fn folded(&self) -> &str {
+        &self.folded
+    }
 }
 
 /// The order of two photos in a sort by a text field: a photo without a value after every photo with one, in both

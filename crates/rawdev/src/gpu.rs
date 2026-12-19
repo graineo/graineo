@@ -57,6 +57,8 @@ pub fn gpu_for_test() -> Option<&'static Gpu> {
 }
 
 /// The main shader: `gpu.wgsl` with the shared lens kernels (`raw::lens::GRID_WGSL`) appended.
+/// The output stage: its own kernels plus the tone equalizer shared with the Sigma output stage.
+static OUT_WGSL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!("{}\n{}", include_str!("gpu_out.wgsl"), [develop::tone_eq::GPU_WGSL, develop::fog::GPU_WGSL].join("\n")));
 static MAIN_WGSL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!("{}\n{}", include_str!("gpu.wgsl"), raw::lens::GRID_WGSL));
 
 /// Names of the compute entry points (`@compute … fn name(`) of a shader.
@@ -81,7 +83,7 @@ impl Gpu {
         let (module_main, module_output, module_xtrans, module_rcd) = unsafe {
             (
                 pools::trusted_shader(&device, "rawdev", &MAIN_WGSL),
-                pools::trusted_shader(&device, "rawdev-ausgabe", include_str!("gpu_out.wgsl")),
+                pools::trusted_shader(&device, "rawdev-ausgabe", &OUT_WGSL),
                 pools::trusted_shader(&device, "rawdev-xtrans", include_str!("gpu_xtrans.wgsl")),
                 pools::trusted_shader(&device, "rawdev-rcd", include_str!("gpu_rcd.wgsl")),
             )
@@ -100,7 +102,7 @@ impl Gpu {
         // Compile all shaders right here: if one fails (e.g. in the driver's compiler), the CPU computes –
         // instead of crashing later in the middle of developing with a validation error.
         let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        for e in entry_points(&MAIN_WGSL).chain(entry_points(include_str!("gpu_out.wgsl"))).chain(entry_points(include_str!("gpu_xtrans.wgsl"))).chain(entry_points(include_str!("gpu_rcd.wgsl"))) {
+        for e in entry_points(&MAIN_WGSL).chain(entry_points(&OUT_WGSL)).chain(entry_points(include_str!("gpu_xtrans.wgsl"))).chain(entry_points(include_str!("gpu_rcd.wgsl"))) {
             gpu.pipeline(e);
         }
         if let Some(f) = pollster::block_on(scope.pop()) {
@@ -452,7 +454,7 @@ impl<'a> Run<'a> {
 
     /// Like [`Run::dispatch`], but with its own work size (e.g. the small grid of the luminance map).
     fn dispatch_dim(&mut self, name: &'static str, (dw, dh): (usize, usize), extra: &[(usize, f32)], bufs: &[&wgpu::Buffer]) {
-        let mut p = vec![0f32; 96];
+        let mut p = vec![0f32; 100];
         p[0] = dw as f32;
         p[1] = dh as f32;
         for &(i, v) in extra {
@@ -849,6 +851,8 @@ pub struct OutputData {
     pub haze: Option<develop::dehaze::Dehaze>,
     /// Fill Light of the whole stage ([`crate::fill_light::FillField::pack`])
     pub fill: Option<Vec<f32>>,
+    /// The fog of the whole stage ([`develop::fog::pack`]); the output kernels apply it first, on the camera RGB
+    pub fog: Option<Vec<f32>>,
     /// Tone equalizer of process 3 including its Shadows/Highlights ([`develop::tone_eq::Apply::pack`]): then the
     /// output kernels `aus_pixel_teq`/`aus_szene_teq` run without the luminance map (`None`: the map kernels)
     pub toneq: Option<Vec<f32>>,
@@ -1161,6 +1165,10 @@ fn output_kernels(g: &Gpu, l: &mut Run, rgb: &wgpu::Buffer, w: usize, h: usize, 
 fn output_kernels_with(g: &Gpu, l: &mut Run, src: Source, w: usize, h: usize, region: Option<[usize; 4]>, out_data: &OutputData, tone_buf: Option<&wgpu::Buffer>) -> Option<wgpu::Buffer> {
     let [ox, oy, rw, rh] = region.unwrap_or([0, 0, w, h]);
     let n = rw * rh;
+    // the fog is made of the whole stage's coordinates: a window of it (a part) leaves it to the processor
+    if out_data.fog.is_some() && matches!(src, Source::Window { .. }) {
+        return None;
+    }
     let k = (w.max(h) / 128).max(1);
     let (sw, sh) = (w.div_ceil(k), h.div_ceil(k));
     let kl = out_data.camera_lum;
@@ -1202,6 +1210,12 @@ fn output_kernels_with(g: &Gpu, l: &mut Run, src: Source, w: usize, h: usize, re
     let mut looks: Vec<f32> = std_part.iter().chain(out_data.look.as_ref().map(|l| l.1.as_slice()).unwrap_or(&[0.0])).copied().collect();
     // Fill Light after the looks in the same buffer (offset in p[95]; 0 = off)
     let fill_offset = out_data.fill.as_ref().map_or(0, |f| {
+        let o = looks.len();
+        looks.extend_from_slice(f);
+        o
+    });
+    // the fog after Fill Light in the same buffer (offset in p[96]; 0 = off)
+    let fog_offset = out_data.fog.as_ref().map_or(0, |f| {
         let o = looks.len();
         looks.extend_from_slice(f);
         o
@@ -1250,6 +1264,7 @@ fn output_kernels_with(g: &Gpu, l: &mut Run, src: Source, w: usize, h: usize, re
         (92, h as f32),
         (94, window.is_some() as u8 as f32),
         (95, fill_offset as f32),
+        (96, fog_offset as f32),
     ];
     if let Some(c) = out_data.finished {
         e.extend_from_slice(&[(42, c), (93, 1.0)]);

@@ -173,12 +173,14 @@ pub(crate) static RESTORE: Mutex<Option<(ToolTab, bool)>> = Mutex::new(None);
 
 impl crate::App {
     fn interface_state(&self, ctx: &eframe::egui::Context) -> State {
-        let window = ctx.input(|i| {
+        // GRAINEO_BACKGROUND_WINDOW: the window parked in a corner is not remembered
+        let parked = crate::background_window::active().then(|| self.interface_saved.as_ref().and_then(|o| o.window));
+        let window = parked.unwrap_or_else(|| ctx.input(|i| {
             let vp = i.viewport();
             let inner = vp.inner_rect?;
             let outer = vp.outer_rect.unwrap_or(inner);
             Some(Window { x: outer.min.x, y: outer.min.y, w: inner.width(), h: inner.height(), maximized: vp.maximized.unwrap_or(false), fullscreen: vp.fullscreen.unwrap_or(false) })
-        });
+        }));
         State {
             filmstrip: self.show_filmstrip,
             toolbar: self.show_toolbar,

@@ -706,18 +706,21 @@ mod lower_tests {
 
 /// Space left and right of a label in the view switch (pt).
 const VIEW_PAD: f32 = 11.0;
+/// Cell widths of the view switch as symbols (a narrow centre, see `library_filter_bar::row1_plan`).
+pub(crate) const VIEW_ICON_CELLS: [f32; 2] = [lr::ICON_BUTTON; 2];
 
 impl LibraryView {
-    /// Cell widths of the view switch: each label with the same space left and right (in every language).
+    /// Cell widths of the view switch as text: each label with the same space left and right (in every language).
     pub(crate) fn view_switch_cells(&self, ui: &egui::Ui) -> [f32; 2] {
         let w = lr::text_cell_widths(ui, &[crate::tr("Raster"), crate::tr("Vergleichen")], lr::UI_SIZE, VIEW_PAD);
         [w[0], w[1]]
     }
 
-    /// View switch "Raster | Vergleichen" at the right end of the first row above the grid and of the comparison (the
-    /// same place in both). "Vergleichen" is greyed with fewer than 2 selected photos, the tooltip says why. Returns
-    /// the view clicked (`true`: compare).
-    pub fn view_switch(&mut self, ui: &mut egui::Ui, comparing: bool) -> Option<bool> {
+    /// View switch "Raster | Vergleichen" at the right end of the first row above the grid (the comparison has no
+    /// switch of its own, it closes with "Vergleich schließen"). "Vergleichen" is greyed with fewer than 2 selected photos, the tooltip says why. Returns
+    /// the view clicked (`true`: compare). `icons`: grid and comparison as symbols instead of words (narrow centre;
+    /// chosen by `row1_plan`, the one owner of that choice).
+    pub fn view_switch(&mut self, ui: &mut egui::Ui, comparing: bool, icons: bool) -> Option<bool> {
         let n = self.target().len();
         // one photo of a series active (its tile, collapsed or not): the button compares the series, as N does
         let series = self.button_series().is_some();
@@ -731,8 +734,13 @@ impl LibraryView {
         };
         let grid_tip = lr::with_shortcut("Zurück zum Raster", if comparing { "cmp_back" } else { "" });
         let dim = if can { lr::TEXT_DIM() } else { lr::DIMMED() };
-        let cells = [(lr::Cell::Text(crate::tr("Raster"), lr::UI_SIZE, lr::TEXT_DIM()), !comparing, grid_tip.as_str()), (lr::Cell::Text(crate::tr("Vergleichen"), lr::UI_SIZE, dim), comparing, compare_tip.as_str())];
-        match lr::seg_cells(ui, "bib-ansicht", &cells, &self.view_switch_cells(ui), super::library_filter_bar::CTRL_H) {
+        let (grid, compare, widths) = if icons {
+            (lr::Cell::Symbol(lr::Icon::SquaresFour, lr::TEXT_DIM()), lr::Cell::Symbol(lr::Icon::SplitH, dim), VIEW_ICON_CELLS)
+        } else {
+            (lr::Cell::Text(crate::tr("Raster"), lr::UI_SIZE, lr::TEXT_DIM()), lr::Cell::Text(crate::tr("Vergleichen"), lr::UI_SIZE, dim), self.view_switch_cells(ui))
+        };
+        let cells = [(grid, !comparing, grid_tip.as_str()), (compare, comparing, compare_tip.as_str())];
+        match lr::seg_cells(ui, "bib-ansicht", &cells, &widths, super::library_filter_bar::CTRL_H) {
             Some(0) if comparing => Some(false),
             Some(1) if !comparing && can => Some(true),
             _ => None,

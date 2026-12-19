@@ -14,6 +14,7 @@
 mod folder_open_choice;
 mod wait_reason;
 mod escape_guard;
+mod grain_ui;
 mod crop_format_menu;
 mod crop_panel_ui;
 mod crop_formats;
@@ -60,6 +61,7 @@ mod section_solo;
 mod section_fuzz;
 mod rail_labels;
 mod rail_marks;
+mod rail_rules;
 mod panel_zones;
 mod float_backdrop;
 mod assessment;
@@ -74,6 +76,7 @@ mod detail_filter;
 mod detail_graph;
 mod detail_ui;
 mod skin_ui;
+mod atmosphere_ui;
 mod glow_ui;
 mod grading_color;
 mod grading_shape;
@@ -119,15 +122,21 @@ mod frame_watch;
 mod ui_watchdog;
 mod wake_trace;
 mod surface_recovery;
+mod background_window;
 mod grid_scroll_test;
 mod grid_bench;
 mod texture_budget;
 mod edited_thumbs;
+mod preview_migration;
 mod import_bench;
 #[cfg(test)]
 mod library_store_tests;
+mod grid_selection;
 mod library_select;
 mod grid_jump;
+mod grid_rows;
+mod grid_groups;
+mod grid_jump_bar;
 mod library_turn;
 mod library_writer;
 mod quit;
@@ -177,6 +186,7 @@ mod film_previews;
 mod fill_prefetch;
 mod darkroom_dodge;
 mod media_library;
+mod grid_switches;
 mod navigator;
 mod zoom;
 mod brand;
@@ -195,6 +205,7 @@ mod color_band;
 mod ui_memory;
 mod recent_folders;
 mod panel_width;
+mod panel_bar;
 mod hdr_output_ui;
 mod menu;
 mod paste;
@@ -226,6 +237,7 @@ mod lr;
 mod presets;
 mod process_ui;
 mod raw_app;
+mod tone_section;
 mod ai_denoise_ui;
 mod foveon_noise_ui;
 mod hdr_auto;
@@ -359,6 +371,7 @@ mod upkeep;
 mod semantic_ui;
 mod lightroom_state;
 mod move_folder_ui;
+mod housekeeping_start;
 mod relink_ui;
 #[cfg_attr(not(feature = "remote"), path = "remote_access_off.rs")]
 mod remote_access;
@@ -474,6 +487,8 @@ fn main() -> eframe::Result {
     raw::lensfun::start_loading();
     // files written under German names by earlier versions get their English names (before anything reads or logs)
     file_migration::run();
+    // hidden switches of unreleased features (`"experimental": [...]` in settings.json, `develop::experimental`)
+    develop::experimental::set_from_settings(&library::settings::value("experimental"));
     // DETAILS: the curve stays for installations from before 1.9.1, new ones start with the sliders only
     detail_graph::settle_curve_default();
     engine::threads::init();
@@ -554,7 +569,7 @@ fn main() -> eframe::Result {
     if let Some(w) = remembered {
         viewport = viewport.with_position([w.x, w.y]).with_fullscreen(w.fullscreen);
     }
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: viewport
             .with_icon(eframe::icon_data::from_png_bytes(brand::ICON_PNG).unwrap_or_default()),
         wgpu_options: {
@@ -569,6 +584,8 @@ fn main() -> eframe::Result {
         },
         ..Default::default()
     };
+    // GRAINEO_BACKGROUND_WINDOW=1: drawn window without focus, Dock icon or place in front (background_window.rs)
+    background_window::configure(&mut options);
     photo_display::prefer_float_surface();
     // files opened with graineo at launch arrive before the first frame (dock_open.rs)
     dock_open::install();
@@ -1008,7 +1025,8 @@ struct App {
     // View options
     presets: Vec<presets::Preset>,
     /// own presets deleted in this session: (time, place in the list, preset); ⌘Z puts the newest back
-    preset_undo: Vec<(u64, usize, presets::Preset)>,
+    /// (time, index, the preset before, `true`: replaced instead of deleted)
+    preset_undo: Vec<(u64, usize, presets::Preset, bool)>,
     /// what the fach VERLAUF keeps (`history_tray.rs`)
     history_tray: history_tray::State,
     /// the card VORGABEN of the fach Look (`look_presets.rs`)
@@ -2008,7 +2026,11 @@ impl App {
                 self.open_folder_inner(p);
             }
             open_request::Opened::DroppedFolder(p) => self.open_folder(p),
-            open_request::Opened::DroppedFile(p) => { self.lib.import_store(&self.egui_ctx, &[p]); }
+            open_request::Opened::DroppedFile(p) => {
+                if !self.lib.import_store(&self.egui_ctx, std::slice::from_ref(&p)) {
+                    film_profiles_ui::dropped(&self.egui_ctx, vec![p]);
+                }
+            }
             open_request::Opened::Photo(dir, p) => {
                 recent_folders::record(&dir);
                 self.save_current();
@@ -2509,6 +2531,8 @@ impl App {
         {
             let e = &self.entries[index];
             if let Some(new) = crate::camera_defaults::first_show(&loaded, e.stored, e.loaded, e.copy.is_some(), &e.path, &e.settings) {
+                // the camera's picture stays a fitting stand-in for exactly these values (`browse::camera_picture_allowed`)
+                browse::remember_camera_start(&e.path, e.copy.as_deref(), &new);
                 let e = &mut self.entries[index];
                 e.settings = new;
                 e.stored = true;
@@ -2795,10 +2819,8 @@ impl App {
         if !preview_hold::render_keepable(&c.loaded, settings) {
             return;
         }
-        if self.entries[index].copy.is_none() {
-            let file = self.entries[index].file;
-            self.lib.store_developed(ctx, file, color_image_to_rgb(&small), false, false);
-        }
+        let image = self.entries[index].image;
+        self.lib.store_developed(ctx, image, color_image_to_rgb(&small), None, false, false);
         match &mut self.entries[index].thumb {
             Some(t) => t.set(small, TextureOptions::LINEAR),
             None => self.entries[index].thumb = Some(ctx.load_texture(format!("thumb-{index}"), small, TextureOptions::LINEAR)),
@@ -2887,19 +2909,17 @@ impl App {
             log(&format!("thumbnail of {} does not belong to entry {index}, discarded", d.path.display()));
             return;
         }
-        if let Some((view, settings, fingerprint, own)) = d.view {
+        if let Some((_, settings, fingerprint, own)) = d.view {
             // a render of another rotation than the photo has now (turned meanwhile, its previews were turned): stored
             // nowhere, it would lie over the turned previews
             let same_turn = (settings.rotate, settings.crop) == (self.entries[index].settings.rotate, self.entries[index].settings.crop);
-            if same_turn {
-                let owner = browse::owner(&self.entries[index].path, self.entries[index].copy.as_deref());
-                developed_cache::store(d.image, owner, &view, fingerprint);
-            }
-            // grid and filmstrip also show the edit from now on (virtual copies share the file preview with the
-            // original and are therefore left out; photos from "Browse folder" without a catalog ID only get the
-            // display, nothing on disk)
-            if let (true, true, Some(view_rgb)) = (own, same_turn, d.view_rgb) {
+            // grid, filmstrip and the placeholder in Develop show the edit from now on (a virtual copy has its own
+            // preview; photos from "Browse folder" without a catalog ID only get the display, nothing on disk)
+            if let (true, Some(view_rgb)) = (same_turn, d.view_rgb) {
                 let file = self.entries[index].file;
+                if !own {
+                    self.lib.store_developed(ctx, d.image, view_rgb, Some(fingerprint), d.image > 0, true);
+                } else {
                 // the large preview already shows this development: it stays (no new development at full resolution)
                 let mut large_current = browse::large(&self.entries[index].path, library::preview::large()) == Some(fingerprint);
                 // only turned in Develop since the large level was made: turned, not developed again
@@ -2908,14 +2928,15 @@ impl App {
                         let e = &self.entries[index];
                         let (cache, key) = (self.lib.preview_cache(), self.lib.preview_key(file));
                         if let (Some(cache), Some(key), true) = (cache, key, file > 0) {
-                            large_current = library_turn::turn_large_after_develop(library_turn::LargeTurn { file, key, path: e.path.clone(), quarters, cache }, before, fingerprint);
+                            large_current = library_turn::turn_large_after_develop(library_turn::LargeTurn { image: d.image, file, key, path: e.path.clone(), quarters, cache }, before, fingerprint);
                         }
                     }
                 }
-                self.lib.store_developed(ctx, file, view_rgb, file > 0, large_current);
+                self.lib.store_developed(ctx, d.image, view_rgb, Some(fingerprint), file > 0, large_current);
                 // the large level at full resolution, in the background once the edit rests
                 let offline = self.lib.offline_developed(file);
-                large_preview::schedule(file, &self.entries[index].path, &settings, fingerprint, offline);
+                large_preview::schedule(d.image, file, self.entries[index].copy.is_some(), &self.entries[index].path, &settings, fingerprint, offline);
+                }
             }
         }
         if !thumb {
@@ -3581,7 +3602,11 @@ impl App {
                 // answers to the library generator's own jobs (`preview_maker.rs`), never sent through this worker
                 // (and `view_exif.rs`: the headers of a viewed folder)
                 JobResult::PreviewLoaded { .. } | JobResult::Headers { .. } => {}
-                JobResult::LargePreview { file, path, settings } => crate::large_preview::schedule(file, &path, &settings, engine::fingerprint::settings_fp(&settings), || false),
+                JobResult::LargePreview { file, path, settings } => {
+                    if let Some(image) = self.lib.image_of_file(file) {
+                        crate::large_preview::schedule(image, file, false, &path, &settings, engine::fingerprint::settings_fp(&settings), || false);
+                    }
+                }
                 JobResult::Thumbnail { image, file, rgb: (w, h, px) } => {
                     self.thumbnails_running.remove(&image);
                     // w = 0: the photo could not be rendered (its old preview stays)
@@ -3592,7 +3617,7 @@ impl App {
                         if let Some(t) = self.entries.iter_mut().find(|e| e.image == image).and_then(|e| e.thumb.as_mut()) {
                             t.set(ColorImage::from_rgb([w, h], img.as_raw()), TextureOptions::LINEAR);
                         }
-                        self.lib.store_developed(ctx, file, img, file > 0, false);
+                        self.lib.store_developed(ctx, image, img, None, file > 0 && image > 0, false);
                     }
                     // the next part of the previews once this one is done
                     if self.thumbnails_running.is_empty() {
@@ -4621,6 +4646,10 @@ impl App {
                     ctx.input_mut(|i| {
                         i.events.push(egui::Event::Key { key: egui::Key::A, physical_key: Some(egui::Key::A), pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
                     });
+                } else if self.lib.import_open() {
+                    // the import window: all photos it shows (the system menu takes ⌘A before the window sees it)
+                    self.lib.import_select(true);
+                    ctx.request_repaint();
                 } else if self.print_room.open {
                     // the module Print: all photos of its filmstrip
                     if !ctx.memory(|m| m.top_modal_layer().is_some()) {
@@ -4633,6 +4662,12 @@ impl App {
                 } else {
                     // the single views hold their selection in the filmstrip's marks (`chosen_entries`)
                     self.entries.iter_mut().for_each(|e| e.selected = true);
+                }
+            }
+            SelectNone if self.lib.import_open() => {
+                if !ctx.egui_wants_keyboard_input() {
+                    self.lib.import_select(false);
+                    ctx.request_repaint();
                 }
             }
             SelectNone if self.in_grid() && people_ui::is_open() => people_ui::request(people_ui::Request::SelectNone),
@@ -4708,6 +4743,14 @@ impl App {
             }
             GamutWarning => {
                 proof::toggle_warning();
+                ctx.request_repaint();
+            }
+            JumpBar => {
+                self.lib.toggle_jump_bar();
+                ctx.request_repaint();
+            }
+            GroupHeads => {
+                self.lib.toggle_group_heads();
                 ctx.request_repaint();
             }
             Navigator => {
@@ -4791,7 +4834,7 @@ impl App {
             return;
         }
         // the colour band (color_band.rs): Esc ends its selection or its pipette first
-        if pressed(egui::Key::Escape) && (color_band::took_escape() || color_band::keyboard_focus(ctx) || color_band::end_pick()) {
+        if pressed(egui::Key::Escape) && (color_band::took_escape() || color_band::keyboard_focus(ctx) || color_band::end_pick() || depth_ui::end_pick()) {
             return;
         }
         // the tone equalizer's photo mode: Esc ends it first; T switches it in Develop, whatever tool is open
@@ -5044,6 +5087,10 @@ impl App {
         // ⇧T: toolbar (T alone is the tone equalizer's photo mode)
         if shortcuts::pressed(ctx, "toolbar") && !self.lib.compare_open() {
             self.show_toolbar = !self.show_toolbar;
+        }
+        // ⇧N: navigator on/off (one switch with View → Navigator on Zoom; N alone opens the comparison)
+        if shortcuts::pressed(ctx, "navigator") && !self.lib.compare_open() {
+            navigator::toggle();
         }
         // Rating and flagging: `shortcuts_ordered` (immediate, active image, event order)
         let _ = shift;
@@ -5464,6 +5511,7 @@ impl App {
     /// `frame`: eframe's window (`None` in the browser: no window of eframe, colour management and geometry are the
     /// browser's).
     pub(crate) fn frame_ui(&mut self, ui: &mut egui::Ui, frame: Option<&eframe::Frame>) {
+        developed_cache::set_active(self.current.as_ref().and_then(|c| self.entries.get(c.index)).map(|e| e.image));
         ui_watchdog::frame_begin(ui.ctx()); // a UI thread that stops answering is reported with its stack
         surface_recovery::frame_begin(); // the window draws again after skipped frames (log)
         frame_watch::begin(ui.ctx()); // Test hook: frame times with GRAINEO_FRAME_LOG
@@ -5600,6 +5648,7 @@ impl App {
         self.chart_ui(&ctx); // "Farbtafel einmessen" (chart_ui.rs)
         widget_gallery::show(&ctx); // Test hook: GRAINEO_WIDGET_GALLERY=1
         ui_overlap::step(&ctx); // Test hook: GRAINEO_UI_OVERLAP=1
+        background_window::park(&ctx); // Test hook: GRAINEO_BACKGROUND_WINDOW=1
         test_image::step(&ctx); // Test hook: GRAINEO_SCREENSHOT
         test_image::keys(&ctx); // Test hook: GRAINEO_KEYS
         // Test hook: GRAINEO_FULL_PREVIEW=1 switches on the fullscreen preview (F) once after 5 s
@@ -7096,6 +7145,7 @@ impl App {
                     return Some((t.clone(), KEPT_VIEW));
                 }
                 let (path, copy, stored, settings) = (e.path.clone(), e.copy.clone(), e.stored, e.settings.clone());
+                let waits_for_sigma = e.state == 0 && engine::image_kind::of(&path) == engine::image_kind::ImageKind::Foveon;
                 let expected = self.browse.expected(i, &settings, stored, &path, copy.as_deref());
                 // the large preview (offline copy) first: it shows the development, sharp up to its level; virtual
                 // copies share the file preview with the original, for them the last developed view of the copy itself
@@ -7116,8 +7166,9 @@ impl App {
                 let owner = browse::owner(&path, copy.as_deref());
                 let developed_fresh = browse::developed(image, owner) == Some(expected);
                 // while an image is loading: the view graineo last developed of it – it looks like the image that
-                // follows (same development and crop); before an outdated large preview
-                if loading && (large.is_none() || developed_fresh) {
+                // follows (same development and crop); also before an outdated large preview (the view is the newer
+                // picture of the edit: it is stored with every render, the large preview only a while later)
+                if loading {
                     if engine::env::var_os("GRAINEO_LOG").is_some() && self.browse.expected_logged != Some(i) {
                         self.browse.expected_logged = Some(i);
                         log(&format!("fingerprint {i}: large texture {}, expected {expected:016x}, large {:?}, developed {:?}, stored {stored}, grey wanted {wanted_grey}", large.is_some(), browse::large(&path, library::preview::large()).map(|v| format!("{v:016x}")), browse::developed(image, owner).map(|v| format!("{v:016x}"))));
@@ -7130,20 +7181,39 @@ impl App {
                 }
                 // an outdated large preview (developed again only a while after an edit) may show the other kind: while
                 // the photo loads, the grid's preview stands in instead (it follows every edit at once)
-                if let Some(t) = large.filter(|_| !loading) {
+                // ... but not for a Sigma photo still waiting for its exact development (`preview_hold`): its large
+                // preview may show another edit
+                if let Some(t) = large.clone().filter(|_| !loading && !waits_for_sigma) {
                     if engine::env::var_os("GRAINEO_LOG").is_some() && self.browse.expected_logged != Some(i) {
                         self.browse.expected_logged = Some(i);
                         log(&format!("fingerprint {i}: expected {expected:016x}, large {:?}, developed {:?}, stored {stored}", browse::large(&path, library::preview::large()).map(|v| format!("{v:016x}")), browse::developed(image, owner).map(|v| format!("{v:016x}"))));
                     }
                     return Some((t, "large"));
                 }
+                // the entry's tile only ever comes from a render of the photo (`apply_thumb`, `thumb_from_render`): a
+                // development, never the camera's picture
                 if let Some(t) = thumb {
                     return Some((t, "thumbnail"));
                 }
                 if let Some((t, _)) = self.developed_placeholder(ui.ctx(), image, owner).filter(|&(_, grey)| browse::may_stand_in(developed_fresh, grey, wanted_grey)) {
                     return Some((t, "developed"));
                 }
+                // a photo that cannot be developed (render failed, unsupported, damaged) has no development to wait
+                // for: the camera's picture stays its picture, never an endless spinner
+                // (a render that finished without a picture – `RenderFailed` keeps `rendered_for` – counts too; a Sigma
+                // photo whose exact base fails falls back to the own development, see `give_up_exact_base`)
+                let failed = self.not_developable == Some(i) || (!waits_for_sigma && self.rendered_for.as_ref().is_some_and(|(r, _)| *r == i));
+                if !loading && !failed && waits_for_sigma && large.is_some() {
+                    return None;
+                }
                 let small = if loading { self.lib.small_view(image) } else { self.lib.large_view(image) };
+                // the camera's picture (preview store without a developed level) only for a photo it shows: an edited
+                // photo keeps the quiet spinner until its own development arrives instead of flashing up unedited
+                let level = if loading { library::preview::small() } else { library::preview::large() };
+                if small.is_some() && !self.lib.developed_level(image, level) && !browse::camera_picture_allowed(&settings, &path, copy.as_deref(), failed) {
+                    self.browse.log_stand_in_refused(i, image, owner, expected, level);
+                    return None;
+                }
                 small.map(|t| (t, "small"))
             });
             if let (Some(i), Some((t, kind))) = (shown, fallback_kind.as_ref()) {
@@ -8303,7 +8373,7 @@ impl App {
         // Test hook: GRAINEO_SIDEBAR_SCROLL=<points> also scrolls the Sensor tray (screenshots of the whole tray)
         let ready = self.current.is_some();
         // 1.8: sections as cards (sections/card.rs), the tray's scroll area as every tray's (sections::host)
-        crate::sections::host::TrayHost::new(ui).max_width().test_scroll(ui, "controls", ready).show(ui, |ui| {
+        crate::sections::host::TrayHost::new(ui).max_width().test_scroll(ui, "controls", ready).home(crate::panel_zones::Side::Right, 0.0).show(ui, |ui| {
             match self.tab {
                 Tab::Develop => self.develop_controls(ui, workspace::ToolTab::Edit),
                 // the sensor's sections are a tray as well (section_dock.rs)
@@ -8392,16 +8462,7 @@ impl App {
         };
         let s = &mut self.entries[index].settings;
         if let Some((region, dx)) = hist_drag {
-            let delta = region.slider_delta(dx as f64);
-            let was_neutral = s.shadow == 0.0 && s.highlight == 0.0;
-            if region != lr::HistRegion::Exposure && delta != 0.0 {
-                develop::process::shadows_highlights_touched(s, was_neutral);
-            }
-            match region {
-                lr::HistRegion::Shadows => s.shadow = (s.shadow + delta).clamp(-2.0, 2.0),
-                lr::HistRegion::Exposure => s.exposure = (s.exposure + delta).clamp(-3.0, 3.0),
-                lr::HistRegion::Highlights => s.highlight = (s.highlight + delta).clamp(-2.0, 2.0),
-            }
+            crate::slider_registry::histogram_adjust(s, region, facts.is_some(), region.slider_delta(dx as f64));
         }
         // the neutral values of this photo's sliders and resets (finished images: without noise reduction)
         let d = crate::camera_defaults::neutral(facts.as_ref().is_some_and(|f| f.finished));
@@ -8448,18 +8509,6 @@ impl App {
                 if raw_app::white_balance(ui, s, doc, &mut this.wb_picker, wb_auto_tip.clone(), wb_auto_on) {
                     *auto = Some(engine::auto::Auto::WhiteBalance);
                 }
-            });
-            tray.add("Tonwert", |ui, cx: &mut EditPass| {
-                let this = &mut *cx.app;
-                let s = &mut this.entries[index].settings;
-                if raw_app::tone(ui, s, doc, tone_auto_tip.clone(), tone_auto_on) {
-                    this.section_auto(engine::auto::Auto::Tone, engine::auto::AutoTask::Tone);
-                }
-            });
-            tray.add("Präsenz", |ui, cx: &mut EditPass| {
-                let this = &mut *cx.app;
-                let s = &mut this.entries[index].settings;
-                raw_app::presence(ui, s, doc);
             });
         } else {
             tray.add("Weißabgleich", |ui, cx: &mut EditPass| {
@@ -8543,50 +8592,22 @@ impl App {
                 }
                 s.bypass = bp;
             });
-            tray.add("Tonwert", |ui, cx: &mut EditPass| {
+        }
+        // Tone: one section for every photo (tone_section.rs); the pipelines differ in the sliders' register only
+        tray.add(tone_section::TITLE, |ui, cx: &mut EditPass| {
+            let this = &mut *cx.app;
+            let s = &mut this.entries[index].settings;
+            if tone_section::section(ui, s, &tone_section::ToneSpec::of(facts.as_ref()), tone_auto_tip.clone(), tone_auto_on) {
+                this.section_auto(engine::auto::Auto::Tone, engine::auto::AutoTask::Tone);
+            }
+        });
+        if let Some(doc) = &facts {
+            tray.add("Präsenz", |ui, cx: &mut EditPass| {
                 let this = &mut *cx.app;
                 let s = &mut this.entries[index].settings;
-                let mut bp = s.bypass;
-                use develop::settings::Section;
-                let tone_changed = s.exposure != d.exposure
-                    || s.contrast != d.contrast
-                    || s.highlight != d.highlight
-                    || s.shadow != d.shadow
-                    || s.raw.whites != d.raw.whites
-                    || s.raw.blacks != d.raw.blacks
-                    || s.fill_light != d.fill_light
-                    || s.hdr != d.hdr;
-                // Tone: "Automatisch" in the header (fixed place)
-                let was = bp.off(Section::Tone);
-                let mut off = was;
-                let tone_head = crate::sections::Section::new("Tonwert").changed(tone_changed).switch(&mut off).auto(engine::auto::Auto::Tone, tone_auto_tip.clone()).auto_state(tone_auto_on).show(ui, |ui| {
-                    // With film, the film curve replaces Sigma's tone curve: contrast, highlights, shadows have no effect
-                    // (the register dims them, slider_registry.rs)
-                    for id in ["tone.exposure", "tone.contrast", "tone.highlights", "tone.shadows", "tone.whites", "tone.blacks", "tone.fill_light"] {
-                        slider_registry::draw(ui, id, s, None);
-                    }
-                    // HDR rendition: gain map on export (the Foveon preview stays SDR); automatic with "HDR-Leuchtkraft automatisch an" (X3F always reaches past white)
-                    hdr_output_ui::section(ui, s, develop::HdrOutput::default_on());
-                });
-                let reset_tone = tone_head.reset;
-                section_switched(s, &mut bp, Section::Tone, was, off);
-                if reset_tone {
-                    s.exposure = d.exposure;
-                    s.contrast = d.contrast;
-                    s.highlight = d.highlight;
-                    s.shadow = d.shadow;
-                    s.raw.whites = d.raw.whites;
-                    s.raw.blacks = d.raw.blacks;
-                    s.fill_light = d.fill_light;
-                    // the HDR row has no group heading of its own: the section header resets it
-                    s.hdr = d.hdr;
-                }
-                s.bypass = bp;
-                // "Automatisch": measured by the engine on the photo's previews (`Job::Auto`), as ⌘U
-                if tone_head.action {
-                    this.section_auto(engine::auto::Auto::Tone, engine::auto::AutoTask::Tone);
-                }
+                raw_app::presence(ui, s, doc);
             });
+        } else {
             tray.add("Präsenz", |ui, cx: &mut EditPass| {
                 let this = &mut *cx.app;
                 let s = &mut this.entries[index].settings;
@@ -8844,7 +8865,7 @@ impl App {
             let this = &mut *cx.app;
             let s = &mut this.entries[index].settings;
             let mut bp = s.bypass;
-            let fx_changed = s.fade != 0.0 || s.vignette != 0.0 || s.grain_amount != 0.0 || crate::glow_ui::glow_changed(s);
+            let fx_changed = s.fade != 0.0 || s.vignette != 0.0 || crate::grain_ui::changed(s, &d) || crate::glow_ui::glow_changed(s);
             let reset_fx = crate::sections::Section::new("Effekte").changed(fx_changed).switch(&mut bp.effects).show(ui, |ui| {
                 // a single slider: no group of its own (R1), so it stands above the groups
                 slider_registry::draw(ui, "effects.fade", s, facts.as_ref());
@@ -8858,16 +8879,18 @@ impl App {
                     s.vignette = 0.0;
                     s.vignette_mid = d.vignette_mid;
                 }
-                let grain_changed = s.grain_amount != 0.0 || s.grain_size != d.grain_size || s.grain_rough != d.grain_rough;
-                let (reset_grain, _) = lr::subheading_switch(ui, "Korn", grain_changed, &mut bp.grain, |ui| {
-                    for id in ["effects.grain", "effects.grain_size", "effects.grain_rough"] {
-                        slider_registry::draw(ui, id, s, facts.as_ref());
+                // with an active film the group shows the film grain (grain_ui.rs)
+                let mut grain_off = crate::grain_ui::switch_state(s);
+                let (reset_grain, _) = lr::subheading_switch(ui, "Korn", crate::grain_ui::changed(s, &d), &mut grain_off, |ui| crate::grain_ui::draw(ui, s, facts.as_ref()));
+                if grain_off != crate::grain_ui::switch_state(s) {
+                    // with a film the switch turns the film grain off (its own bypass field)
+                    if s.film.is_active() {
+                        bp.film_grain = grain_off;
                     }
-                });
+                    bp.grain = grain_off;
+                }
                 if reset_grain {
-                    s.grain_amount = 0.0;
-                    s.grain_size = d.grain_size;
-                    s.grain_rough = d.grain_rough;
+                    crate::grain_ui::reset(s, &d);
                 }
                 // glow of bright areas (1.8, glow_ui.rs)
                 let (reset_glow, _) = lr::subheading_switch(ui, "Leuchten", crate::glow_ui::glow_changed(s), &mut bp.glow, |ui| crate::glow_ui::glow(ui, s));
@@ -8880,16 +8903,33 @@ impl App {
                 s.fade = 0.0;
                 s.vignette = 0.0;
                 s.vignette_mid = d.vignette_mid;
-                s.grain_amount = 0.0;
-                s.grain_size = d.grain_size;
-                s.grain_rough = d.grain_rough;
+                crate::grain_ui::reset(s, &d);
                 s.glow = d.glow;
                 // resetting the section switches its groups back on as well
-                (bp.vignette, bp.grain, bp.glow) = (false, false, false);
+                (bp.vignette, bp.grain, bp.glow, bp.film_grain) = (false, false, false, false);
                 s.bypass = bp;
             }
             s.bypass = bp;
         });
+
+        // Atmosphere: fog with depth (1.11 prototype, atmosphere_ui.rs)
+        // (hidden in 1.11: only with the experimental switch, `develop::experimental`)
+        if develop::experimental::enabled(develop::atmosphere::EXPERIMENT) { tray.add("Atmosphäre", |ui, cx: &mut EditPass| {
+            let this = &mut *cx.app;
+            let path = this.entries[index].path.clone();
+            let s = &mut this.entries[index].settings;
+            let mut bp = s.bypass;
+            // the depth of the photo, once, in the background (also while the section is closed)
+            crate::atmosphere_ui::poll(ui.ctx(), s, &path);
+            let reset = crate::sections::Section::new("Atmosphäre").changed(crate::atmosphere_ui::changed(s)).switch(&mut bp.atmosphere).show(ui, |ui| {
+                crate::atmosphere_ui::body(ui, s, &path);
+            }).reset;
+            if reset {
+                s.atmosphere = develop::atmosphere::Atmosphere::default();
+                bp.atmosphere = false;
+            }
+            s.bypass = bp;
+        }); }
 
         // Layer mixer: Foveon layers freely onto R/G/B instead of Sigma's colour matrix (colour only;
         // in black & white the B&W mix applies), see develop::layers. Operated like a
@@ -9444,7 +9484,7 @@ impl App {
                 }
                 ui.separator();
             }
-            if develop::process::outdated(&self.entries[i].settings) {
+            if develop::process::outdated_for(&self.entries[i].settings, self.is_sigma_entry(i)) {
                 if item(ui, Some(lr::Icon::ArrowCircleUp), None, &crate::process_ui::update_label(), "", false) {
                     self.update_process_one(i);
                 }
@@ -10556,7 +10596,7 @@ impl App {
                 let has_diff = cur.is_some() && stage.diff_label().is_some();
                 let mut g = gain as f64;
                 ui.add_enabled_ui(has_diff, |ui| {
-                    lr::segmented(ui, &mut diff, &[(false, crate::tr("Stufe")), (true, crate::tr("Differenz"))]);
+                    lr::segmented_full(ui, &mut diff, &[(false, crate::tr("Stufe")), (true, crate::tr("Differenz"))]);
                     ui.add_space(2.0);
                     ui.add_enabled_ui(diff, |ui| {
                         lr::slider_hint(ui, "Verstärkung", &mut g, 0.0..=8.0, 3.0, 1.0, "Differenz × 2ⁿ (3 = × 8); grau = keine Änderung");
@@ -11311,7 +11351,7 @@ impl ThumbJob {
             (Some(frame), Some((settings, fp, own))) => Some((render_display::color_image(engine::display_render::frame_thumb(rgb, w, h, frame, 1280)), settings, fp, own)),
             _ => None,
         };
-        let view_rgb = view.as_ref().filter(|v| v.3).map(|v| color_image_to_rgb(&v.0));
+        let view_rgb = view.as_ref().map(|v| color_image_to_rgb(&v.0));
         let thumb = match &self.frame {
             Some(frame) => engine::display_render::frame_thumb(rgb, w, h, frame, 400),
             None => engine::display_render::downscale_rgb(rgb, w, h, 400),

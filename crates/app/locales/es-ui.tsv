@@ -268,7 +268,6 @@ Quelle	Fuente
 Belichtung (log, 0 = Mittelgrau) → Dichte	Exposición (log, 0 = gris medio) → densidad
 Balken: wie viel vom Foto bei dieser Belichtung auf den Film fällt	Barras: qué parte de la foto llega a la película con esta exposición
 Wellenlänge (nm) → relative Empfindlichkeit (log)	Longitud de onda (nm) → sensibilidad relativa (log)
-Nachbelichten −{a} EV	Quemar −{a} EV
 Abwedeln / Nachbelichten	Reservar / Quemar
 Verlauf	Degradado
 NEUE MASKE	NUEVA MÁSCARA
@@ -357,10 +356,10 @@ Zuerst Vorgabe oder Pipette wählen, dann hier nach Geschmack nachstellen. Die H
 Vorher	Antes
 Hilft, wenn Neutrales nach der Temperatur noch grünlich oder rosa wirkt – etwa unter Laub oder bei Leuchtstofflicht.	Ayuda cuando los tonos neutros siguen viéndose verdosos o rosados tras ajustar la temperatura, p. ej. bajo follaje o con luz fluorescente.
 + trennt Hell und Dunkel stärker, Tiefen und Lichter laufen früher zu; − wirkt flacher und offener. Der Kontrastzuschlag des Farbmodus (z. B. Vivid) kommt hinzu.	+ separa más las luces de las sombras; sombras e iluminaciones se empastan antes; − da un aspecto más plano y abierto. Se suma el refuerzo de contraste del modo de color (p. ej. Vivid).
-Verschiebt das obere Ende der Tonkurve der Kamera.	Desplaza el extremo superior de la curva de tonos de la cámara.
-− dunkelt helle Bereiche ab und gibt Himmel und Wolken mehr Zeichnung, + hellt sie auf. Die Tiefen bleiben weitgehend unberührt.	− oscurece las zonas claras y da más detalle a cielos y nubes; + las aclara. Las sombras apenas cambian.
-Hebt oder senkt den Fuß der Tonkurve der Kamera.	Sube o baja el pie de la curva de tonos de la cámara.
-+ öffnet dunkle Bildteile maßvoll im ganzen Bild, − macht sie satter. Dunkle Bereiche neben hellen (Gegenlicht, Innenraum mit Fenster) hebt Fill Light kräftiger an; Feinarbeit je Helligkeitszone macht der Tonwert-Equalizer.	+ abre moderadamente las zonas oscuras en toda la imagen, − las hace más profundas. Fill Light levanta con más fuerza las zonas oscuras junto a las claras (contraluz, interior con ventana); el ecualizador de tonos hace el trabajo fino por zona de luminosidad.
+Wirkt örtlich auf die hellen Bildbereiche.	Actúa localmente sobre las zonas claras de la imagen.
+− dunkelt helle Bereiche ab und gibt Himmel und Wolken mehr Zeichnung, + hellt sie auf. Mitten und Tiefen bleiben weitgehend unberührt.	− oscurece las zonas claras y da más detalle a cielos y nubes; + las aclara. Los tonos medios y las sombras apenas cambian.
+Wirkt örtlich auf die dunklen Bildbereiche.	Actúa localmente sobre las zonas oscuras de la imagen.
++ öffnet dunkle Bildteile, − macht sie satter; Mitten und Lichter bleiben weitgehend unberührt. Dunkle Bereiche neben hellen (Gegenlicht, Innenraum mit Fenster) hebt Fill Light kräftiger an; Feinarbeit je Helligkeitszone macht der Tonwert-Equalizer.	+ abre las zonas oscuras, − las hace más profundas; los tonos medios y las luces apenas cambian. Fill Light levanta con más fuerza las zonas oscuras junto a las claras (contraluz, interior con ventana); el ecualizador de tonos hace el trabajo fino por zona de luminosidad.
 Kamera oder Film.	Cámara o película.
 Welcher Film belichtet wird.	Qué película se expone.
 Worauf das Negativ kopiert wird.	Sobre qué se copia el negativo.
@@ -994,6 +993,7 @@ Farbe ↔ Schwarzweiß	Color ↔ Blanco y negro
 Clipping anzeigen (Sensor-Ansicht: RAW-Clipping)	Mostrar recorte (vista de sensor: recorte RAW)
 Weißabgleich-Pipette	Cuentagotas de balance de blancos
 Lupe am Mauszeiger (Scrollen: 100/200/400 %)	Lupa en el cursor (desplazar: 100/200/400 %)
+Navigator beim Zoomen ein/aus	Navegador al hacer zoom sí/no
 Messfeld (Foveon: Rauschen/SNR je Schicht)	Campo de medición (Foveon: ruido/SNR por capa)
 Licht aus: gedimmt → aus → normal	Luces apagadas: atenuado → apagado → normal
 Vollbild-Vorschau	Vista previa a pantalla completa
@@ -1657,7 +1657,6 @@ Prozess {a}	Proceso {a}
     Quelle: {a}	    Fuente: {a}
 Spektrale Empfindlichkeit: {a}	Sensibilidad espectral: {a}
 {a} (Herstellerdatenblatt)	{a} (hoja de datos del fabricante)
-Abwedeln +{a} EV	Reservar +{a} EV
 Pinsel	Pincel
 RECHNET {done}/{total}	CALCULANDO {done}/{total}
 Ausschnitt {mm} mm{suffix}	Recorte {mm} mm{suffix}
@@ -3236,7 +3235,6 @@ Fill Light hebt dunkle Bildteile samt Rauschen an.\n• **Aus** – Rauschen wä
 Belichtung, Tiefen und Weiß heben dunkle Bildteile samt Rauschen an.\n• **Aus** – Rauschen wächst mit\n• **Farbe** – Farbrauschen wächst nicht mit; Schärfe und Korn bleiben\n• **Farbe + Korn** – dämpft zusätzlich das Helligkeitskorn; dort etwas weicher\n\n### Tipp\nDer Export dauert damit etwa doppelt so lange; die Vorschau bleibt schnell.	Exposición, sombras y blancos aclaran las partes oscuras de la imagen junto con su ruido.\n• **Desactivado** – el ruido también aumenta\n• **Color** – el ruido de color no aumenta; enfoque y grano se mantienen\n• **Color + grano** – atenúa además el grano de luminosidad; ahí algo más suave\n\n### Consejo\nLa exportación tarda aproximadamente el doble; la vista previa sigue siendo rápida.
 Schätzt eine Dunstfarbe für das ganze Bild und nimmt sie dort heraus, wo das Bild unbunt oder dunstfarbig ist. Kräftige Farben, Weiß und tiefe Schatten bleiben, es entsteht kein Farbstich.\n• **+** – entfernt Dunst\n• **−** – legt einen Schleier in der Dunstfarbe darüber\n\n### Himmel schützen\nSchont die dichtesten Dunstbereiche (Himmel, Ferne): 0 = keine Schonung, 1 = starke.	Estima un color de neblina para toda la imagen y lo retira donde la imagen es neutra o del color de la neblina. Los colores intensos, el blanco y las sombras profundas se mantienen; no aparece ninguna dominante.\n• **+** – elimina la neblina\n• **−** – añade un velo del color de la neblina\n\n### Proteger cielo\nRespeta la neblina más densa (cielo, lejanía): 0 = sin protección, 1 = fuerte.
 • **Lichter neutral** (nur Foveon) – nur in fast gesättigten hellen Stellen\n• **Lichter-Farbe** und **Lichter-Detail** (Merrill, Quattro) – Farbe und Zeichnung in rekonstruierten Lichtern\n• **Rekonstruktion** (RAW) – Standard ergänzt aus den Nachbarfarben, Große Flächen für Himmel, Sonne und Lampen\n\nHelligkeit und kräftige Farben bleiben. Der Schalter im Kopf schaltet den Abschnitt vorübergehend ab.	• **Iluminaciones neutras** (solo Foveon) – solo en zonas claras casi saturadas\n• **Color de iluminaciones** y **Detalle de iluminaciones** (Merrill, Quattro) – color y detalle en las iluminaciones reconstruidas\n• **Reconstrucción** (RAW) – Estándar completa a partir de los colores vecinos, Áreas grandes para cielo, sol y lámparas\n\nEl brillo y los colores intensos se mantienen. El interruptor de la cabecera desactiva temporalmente la sección.
-Se conservan el brillo y los colores intensos. El interruptor del encabezado desactiva el control temporalmente.
 Eine sanfte S-Kurve gibt den Mitteltönen Kontrast; mit den Kanälen Rot, Grün und Blau lassen sich Farbstiche formen.\n\n### Tasten\nKlicken setzt einen Punkt · Ziehen verschiebt · Doppelklick entfernt	Una curva en S suave da contraste a los medios tonos; con los canales rojo, verde y azul se pueden moldear dominantes de color.\n\n### Teclas\nClic añade un punto · arrastrar mueve · doble clic elimina
 Der Foveon misst an jedem Pixel drei Schichten: oben vor allem Blau, Mitte Grün, unten Rot. Für Schwarzweiß werden sie direkt gewichtet addiert – in voller Auflösung, zusammen immer 100 %.\n• **Viel „Unten“** – wie ein Rotfilter: blauer Himmel wird dunkel\n• **Dreieck** – Ecke = nur diese Schicht, Seitenmitte = zwei je zur Hälfte, Mitte = alle gleich\n\n### Tasten\n⌥ beim Ziehen: ohne Einrasten · Doppelklick: Mitte	El Foveon mide tres capas en cada píxel: arriba sobre todo azul, en medio verde, abajo rojo. Para blanco y negro se suman directamente con ponderación, a resolución completa y siempre sumando 100 %.\n• **Mucho “Inferior”** – como un filtro rojo: el cielo azul se oscurece\n• **Triángulo** – vértice = solo esa capa, centro de un lado = dos a partes iguales, centro = todas por igual\n\n### Teclas\n⌥ al arrastrar: sin imán · doble clic: centro
 Wie ein Kanalmixer, aber mit den Sensorschichten: Ausgabe Rot, Grün oder Blau wählen und festlegen, wie viel Prozent aus der unteren (≈ Rot/IR), mittleren (≈ Grün) und oberen Schicht (≈ Blau) kommen.\n• **Summe 100 %** – Grau bleibt neutral; mehr macht den Kanal heller\n• **Negative Anteile** – entmischen die überlappenden Schichten\n• **IR NRG** – Falschfarben-Infrarot (Vegetation rot)\n• **R↔B** – klassischer IR-Kanaltausch für blauen Himmel\n\n### Tipp\nFür Infrarot- und Vollspektrum-Umbauten; bei normalen Fotos auf „Sigma“ lassen.	Como un mezclador de canales, pero con las capas del sensor: elige la salida roja, verde o azul y fija qué porcentaje procede de la capa inferior (≈ rojo/IR), media (≈ verde) y superior (≈ azul).\n• **Suma 100 %** – el gris se mantiene neutro; más aclara el canal\n• **Proporciones negativas** – separan las capas que se solapan\n• **IR NRG** – infrarrojo en falso color (vegetación roja)\n• **R↔B** – intercambio clásico de canales IR para cielo azul\n\n### Consejo\nPara conversiones de infrarrojo y espectro completo; en fotos normales déjalo en “Sigma”.
@@ -3594,7 +3592,7 @@ geändert	cambiado
 MEHR	MÁS
 Kein Film gewählt.	No se ha elegido ninguna película.
 Die Negativansicht zeigt den Film ohne Papier.	La vista de negativo muestra la película sin papel.
-{film} ist ein Umkehrfilm: kein Papier nötig. Für Papierwahl einen Negativfilm wählen.	{film} es una película de inversión: no necesita papel. Para elegir papel, escoge una película negativa.
+Umkehrfilm: kein Papier.	Película de inversión: sin papel.
 Für diesen Film gibt es keine Papierwahl.	Esta película no permite elegir papel.
 REGLER	REGULADORES
 FILM	PELÍCULA
@@ -7729,7 +7727,7 @@ Luminanz Lichter	Luminancia luces
 Luminanz Global	Luminancia global
 Wie weit das Leuchten reicht; ⌥ beim Ziehen zeigt die Ausbreitung und verstellt fein	Hasta dónde llega el resplandor; ⌥ al arrastrar muestra la difusión y ajusta con precisión
 Nur was heller ist, leuchtet; ⌥ beim Ziehen zeigt die betroffenen Bereiche und verstellt fein	Solo brilla lo que es más claro; ⌥ al arrastrar muestra las zonas afectadas y ajusta con precisión
-Tiefenbereich: Mitte ziehen verschiebt ihn, die Griffe ändern Kern und weichen Übergang (⌥ fein) · Doppelklick: Standard · ein Klick ins Foto nimmt die Tiefe dort	Rango de profundidad: arrastrar el centro lo desplaza, los tiradores cambian núcleo y transición suave (⌥ fino) · doble clic: estándar · un clic en la foto toma la profundidad allí
+Tiefenbereich: Mitte ziehen verschiebt ihn, die Griffe ändern Kern und weichen Übergang (⌥ fein) · Doppelklick: Standard	Rango de profundidad: arrastrar el centro lo desplaza, los tiradores cambian núcleo y transición suave (⌥ fino) · doble clic: estándar
 Nah	Cerca
 Fern	Lejos
 {a} – {b} %	{a} – {b} %
@@ -7737,9 +7735,7 @@ Segmente	Segmentos
 Bereich	Rango
 Umkehren	Invertir
 Tiefenkarte wird berechnet …	Calculando mapa de profundidad…
-Tiefenkarte zeigen	Mostrar mapa de profundidad
 Tiefe im Foto als Graustufen (hell = nah), der gewählte Bereich farbig	Profundidad en la foto en grises (claro = cerca), el rango elegido en color
-Tiefe: Klick wählt die Tiefe dort · Esc beendet	Profundidad: un clic elige la profundidad allí · Esc termina
 Zu Favoriten	Añadir a favoritos
 Aus Favoriten entfernen	Quitar de favoritos
 Alle Favoriten entfernen	Quitar todos los favoritos
@@ -8493,6 +8489,7 @@ Hersteller	Fabricante
 Kamera (aus der Datei)	Cámara (según el archivo)
 Ordnername {Camera}	Nombre de carpeta {Camera}
 Gruppe {Sensor}	Grupo {Sensor}
+Gruppenüberschriften	Encabezados de grupo
 Ordnername	Nombre de carpeta
 Bayer	Bayer
 X-Trans	X-Trans
@@ -9149,7 +9146,92 @@ Zurück zum Ordner	Volver a la carpeta
 Ordner öffnen	Abrir carpeta
 Beim Öffnen eines Ordners	Al abrir una carpeta
 Fragen	Preguntar
-Die Fotos bleiben an ihrem Ort und werden nicht verändert.	Las fotos permanecen donde están y no se modifican.
-Du kannst den Ordner jederzeit entfernen; die Fotos werden dabei nie gelöscht.	Puedes quitar la carpeta en cualquier momento; las fotos nunca se borran.
+Die Fotos bleiben an ihrem Ort, nichts wird verändert oder gelöscht.	Las fotos se quedan donde están; no se modifica ni se borra nada.
 Nicht mehr fragen	No volver a preguntar
 Wie Aufnahme ({r})	Como en la toma ({r})
+Keine Grenze	Sin límite
+Obergrenze Offline-Kopien	Límite de copias sin conexión
+Grenze überschritten · {a} auf nicht erreichbaren Laufwerken	Límite superado · {a} en unidades no disponibles
+Überschritten, Laufwerk fehlt	Superado, falta la unidad
+Bei voller Grenze weichen zuerst die am längsten nicht angesehenen Kopien erreichbarer Fotos. Nicht erreichbare Fotos bleiben geschützt. Neue Kopien pausieren bei der Grenze.	Al llegar al límite, primero se eliminan las copias de fotos accesibles vistas hace más tiempo. Las fotos no disponibles quedan protegidas. Las copias nuevas se pausan en el límite.
+Letzte Ansichten löschen	Borrar últimas vistas
+Die letzten Ansichten entstehen beim Öffnen neu; Rastervorschauen bleiben.	Las últimas vistas se recrean al abrir; las vistas previas de la cuadrícula se conservan.
+Gibt {a} frei. Die letzten Ansichten entstehen beim Öffnen neu; Rastervorschauen, Originale und Bearbeitungen bleiben.	Libera {a}. Las últimas vistas se recrean al abrir; las vistas previas de la cuadrícula, los originales y las ediciones se conservan.
+Zeitstrahl	Línea de tiempo
+Nur bei Sortierung nach Aufnahme	Solo al ordenar por fecha de captura
+Tri-X 400 · Reportage hart	Tri-X 400 · reportaje duro
+Push auf EI 800, harter Abzug, grobes Korn, Lichter nachbelichtet	Forzado a EI 800, copia dura, grano grueso, luces quemadas
+Tri-X 400 · Lange Skala	Tri-X 400 · escala larga
+Kurze Entwicklung, Papier Grad 2: Zeichnung von den Tiefen bis in die Lichter	Revelado corto, papel grado 2: detalle desde las sombras hasta las luces
+Monatstrenner	Separadores de mes
+Kurze Entwicklung, Papier Grad 1: Zeichnung von den Tiefen bis in die Lichter	Revelado corto, papel grado 1: detalle desde las sombras hasta las luces
+Positiv: Abwedeln (heller), negativ: Nachbelichten (dunkler)	Positivo: reservar (más claro), negativo: quemar (más oscuro)
+Als Rezept sichern	Guardar como receta
+Zuletzt geprüft {b}	Última comprobación {b}
+Rezept aktualisieren?	¿Actualizar la receta?
+„{name}“ erhält die Filmwerte dieses Fotos. Andere Fotos behalten ihre Werte.	«{name}» toma los valores de película de esta foto. Las demás fotos conservan los suyos.
+Aktualisieren …	Actualizar …
+Aktualisiert: {name}	Actualizada: {name}
+Rückgängig: Rezept „{a}“ aktualisiert	Deshecho: receta «{a}» actualizada
+Atmosphäre	Atmósfera
+Menge	Cantidad
+Dichte	Densidad
+Kühl	Frío
+Rauch	Humo
+Dunkel	Oscuro
+Modul laden	Cargar módulo
+Tiefe wird berechnet …	Calculando la profundidad …
+keine Tiefe gefunden	No se encontró profundidad
+Anteil des Nebels in der größten Ferne	Proporción de niebla a la mayor distancia
+Wie schnell der Nebel mit der Entfernung dichter wird	Con qué rapidez se espesa la niebla con la distancia
+Ab welcher Entfernung der Nebel beginnt	Distancia a partir de la cual empieza la niebla
+Wirkt bei Sigma Classic nicht	Sin efecto en Sigma Classic
+Wie dicht der Nebel ist	Densidad de la niebla
+Einsetzen	Inicio
+Wie weich der Nebel beginnt	Suavidad del inicio de la niebla
+Variation	Variación
+Wie stark die Dichte der Nebelbänke schwankt	Variación de la densidad de los bancos de niebla
+Bankgröße	Tamaño de los bancos
+Größe der Nebelbänke	Tamaño de los bancos de niebla
+Bodennebel	Niebla a ras de suelo
+Dichter weit unten im Bild und in der Ferne	Más densa abajo en la imagen y a lo lejos
+Lampen leuchten	Las lámparas brillan
+Lampen des Fotos leuchten im Nebel	Las lámparas de la foto brillan en la niebla
+Konzentration des Nebels	Concentración de la niebla
+Scheibe	Rebanada
+Karte	Mapa
+Ohne Anzeige im Foto	Sin visualización en la foto
+Das Foto außerhalb des Bereichs abgedunkelt	La foto oscurecida fuera del rango
+Nah und Fern im Foto wählen	Elegir cerca y lejos en la foto
+Pipette: erst Nah, dann Fern anklicken · Esc beendet	Pipeta: primero cerca, luego lejos · Esc termina
+Nebel mit Tiefe: Menge, Dichte, Start, Farbe	Niebla con profundidad: cantidad, densidad, inicio, color
+Nebel als Luft in der Szene: Er liegt vor allen Tonreglern (Tiefen, Lichter, Tonwert-Equalizer und Belichtung wirken auch auf ihn) und färbt dunkle Fotos dunkel, nicht milchig. Die Entfernung kommt aus dem Modul „Tiefe“.\n\n• **Menge** – Konzentration des Nebels\n• **Start** – Ab welcher Entfernung er beginnt\n• **Lichter glühen** – Lampen im Foto leuchten im Nebel\n• **Tiefe** aus – ein gleichmäßiger Schleier\n\nWirkt nicht bei Sigma Classic.	La niebla como aire de la escena: va antes de todos los ajustes de tono (sombras, luces, ecualizador de tonos y exposición también actúan sobre ella) y deja oscuras las fotos oscuras en lugar de lechosas. La distancia viene del módulo «Profundidad».\n\n• **Cantidad** – concentración de la niebla\n• **Inicio** – distancia desde la que empieza\n• **Brillo de luces** – las lámparas de la foto brillan en la niebla\n• **Profundidad** desactivada – un velo uniforme\n\nSin efecto en Sigma Classic.
+Sprungleiste	Barra de salto
+ohne Sterne	sin estrellas
+ohne Wert	sin valor
+Nicht bei dieser Reihenfolge	No con este orden
+Nebel als Luft in der Szene: Er liegt vor allen Tonreglern (Tiefen, Lichter, Tonwert-Equalizer und Belichtung wirken auch auf ihn) und färbt dunkle Fotos dunkel, nicht milchig. Die Entfernung kommt aus dem Modul „Tiefe“.\n\n• **Menge** – Konzentration des Nebels\n• **Start** – Ab welcher Entfernung er beginnt\n• **Lampen leuchten** – Lampen im Foto leuchten im Nebel\n• **Tiefe** aus – ein gleichmäßiger Schleier\n\nWirkt nicht bei Sigma Classic.	La niebla como aire de la escena: va antes de todos los ajustes de tono (sombras, luces, ecualizador de tonos y exposición también actúan sobre ella) y deja oscuras las fotos oscuras en lugar de lechosas. La distancia viene del módulo «Profundidad».\n\n• **Cantidad** – concentración de la niebla\n• **Inicio** – distancia desde la que empieza\n• **Las lámparas brillan** – las lámparas de la foto brillan en la niebla\n• **Profundidad** desactivada – un velo uniforme\n\nSin efecto en Sigma Classic.
+Rahmen auf ein anderes Foto bewegen	mover el marco a otra foto
+Bereich erweitern / verkleinern	ampliar / reducir el rango
+Haken des gerahmten Fotos umschalten	marcar / desmarcar la foto enmarcada
+Klick / ⇧-Klick / ⌘-Klick auf ein Foto	Clic / ⇧-clic / ⌘-clic en una foto
+Haken umschalten / Bereich wie das erste Foto / einzeln umschalten	marcar / desmarcar, rango como la primera foto, una sola foto
+Aufziehen	Arrastrar un rectángulo
+Fotos im Rechteck wählen (⇧ dazu, ⌘ umschalten)	seleccionar las fotos del rectángulo (⇧ añade, ⌘ alterna)
+gibt Fotos nicht frei – an der Kamera entsperren	no libera las fotos – desbloquéala en la cámara
+Die Kamera gibt ihre Fotos nicht frei (gesperrt). An der Kamera entsperren und Datenübertragung oder Wiedergabe wählen, dann „Neu einlesen“. Steht die USB-Verbindung auf Laden, auf Datenübertragung (MTP) oder Massenspeicher stellen; mit Massenspeicher erscheint die Karte als Laufwerk.	La cámara no libera sus fotos (bloqueada). Desbloquéala en la cámara y elige transferencia de datos o reproducción, luego «Volver a leer». Si la conexión USB está en carga, cámbiala a transferencia de datos (MTP) o almacenamiento masivo; con almacenamiento masivo la tarjeta aparece como unidad.
+{n} Dateien gelesen	{n} archivos leídos
+{a} von {b} gelesen	{a} de {b} leídos
+Alle zum Import markieren	Marcar todas para importar
+Auswahl auf ein anderes Foto bewegen	mover la selección a otra foto
+Import-Haken der ausgewählten Fotos umschalten	marcar / desmarcar la importación de las fotos seleccionadas
+Im Hintergrund	En segundo plano
+Fertig · {a}	Listo · {a}
+Zum Monat springen	Saltar al mes
+Zum Anfangsbuchstaben springen	Saltar a la letra inicial
+Zur Sternezahl springen	Saltar a las estrellas
+Zum Wertebereich springen	Saltar al rango de valores
+Zum Wert springen	Saltar al valor
+Monat, Buchstabe, Sterne … zwischen den Fotos	Mes, letra, estrellas … entre las fotos
+Sprungleiste ein/aus	Barra de salto activar/desactivar
+Gruppenüberschriften ein/aus	Encabezados de grupo activar/desactivar

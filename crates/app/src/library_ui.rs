@@ -37,6 +37,8 @@ mod library_facets_job;
 mod library_filter_bar;
 #[path = "library_load.rs"]
 mod library_load;
+#[path = "library_resort_gate.rs"]
+mod library_resort_gate;
 #[path = "library_view_memory.rs"]
 mod library_view_memory;
 #[path = "library_manage.rs"]
@@ -76,6 +78,9 @@ mod library_best;
 // sorting by a text field of the catalogue (1.9.1)
 #[path = "library_sort_fields.rs"]
 pub(crate) mod library_sort_fields;
+// the "Raster" menu of the bottom bar (jump bar, group headings)
+#[path = "library_grid_menu.rs"]
+mod library_grid_menu;
 // "Alle offenen Serien übernehmen …": the default choice for every open series shown, one ⌘Z
 #[path = "library_series_accept.rs"]
 mod library_series_accept;
@@ -651,6 +656,8 @@ pub struct LibraryView {
     db: Option<Db>,
     /// last interim reload during a run
     interim_loaded: Option<sysdirs::clock::Instant>,
+    /// throttles the re-sorting by loads while an import runs
+    resort_gate: library_resort_gate::ResortGate,
     /// the search index was missing at the last look ([`INDEX_MISSING`]): when it is there, the search runs again
     index_was_missing: bool,
     /// write ratings in the background (database, sidecars)
@@ -1002,6 +1009,17 @@ pub struct LibraryView {
     /// back from single image view: keep this photo at the same height on screen for a few frames,
     /// even if the layout or the list settles only after the first frame (image, distance from the top, frames left)
     grid_anchor: Option<(i64, f32, u8)>,
+    /// row table of the grid (grid_rows.rs), rebuilt when the list, columns or cell size change
+    grid_rows: crate::grid_rows::Cached,
+    /// jump bar in place of the grid's scroll bar (grid_jump_bar.rs) and the offset it asked for
+    jump_bar: crate::grid_jump_bar::JumpBar,
+    jump_scroll: Option<f32>,
+    /// group dividers in the grid (rows of the row table, groups of the jump bar; key `dividers`)
+    pub(super) group_dividers: bool,
+    /// test hook `gridmenu=1` (after "Alle Fotos") or `=2` (at once): open the "Raster" menu once (`library_grid_menu.rs`)
+    grid_menu_test: u8,
+    /// counts every new `visible` list (the jump bar rebuilds its groups on a change)
+    visible_gen: u64,
     /// row pitch (cell height plus spacing) of the last drawn grid frame
     grid_cell: f32,
     /// visible height of the grid in the last drawn frame
@@ -1370,6 +1388,7 @@ impl LibraryView {
             loader: Default::default(),
             row_keys: Vec::new(),
             interim_loaded: None,
+            resort_gate: Default::default(),
             index_was_missing: false,
             refilter: true,
             cameras: Vec::new(),
@@ -1461,6 +1480,12 @@ impl LibraryView {
             grid_remembered: None,
             grid_back_y: None,
             grid_anchor: None,
+            grid_rows: Default::default(),
+            jump_bar: Default::default(),
+            jump_scroll: None,
+            group_dividers: true,
+            grid_menu_test: 0,
+            visible_gen: 0,
             grid_cell: 0.0,
             grid_view_h: 0.0,
             grid_top: false,
@@ -1524,6 +1549,8 @@ impl LibraryView {
         // Without the catalogue the view only shows folders ("Ordner ansehen"): no database, nothing to resume.
         if catalog {
             crate::move_folder_ui::resume_at_start();
+            // reports, finished move journals, film data of older versions: cut in the background
+            crate::housekeeping_start::start();
             match Db::standard() {
                 Ok(db) => b.db = Some(ui_connection(db)),
                 Err(e) => b.error = Some(crate::trf!("Bibliothek nicht zu öffnen: {e}", e = e)),
@@ -1691,6 +1718,7 @@ impl LibraryView {
                 "columns" => self.columns_open = v == "1",
                 // the sort menu of the filter block open / the chooser "Weiteres Feld …" with a search (1.9.1)
                 "sortmenu" => self.field_sort.open_menu = v == "1",
+                "gridmenu" => self.grid_menu_test = v.parse().unwrap_or(0),
                 "sortpick" => self.open_sort_picker(v),
                 "sort" => {
                     self.sort_order = SortOrder::from_key(v).unwrap_or(SortOrder::CaptureTime);
@@ -1941,7 +1969,7 @@ impl LibraryView {
         let mut places: Vec<String> = Vec::new();
         let mut place_index: HashMap<String, usize> = HashMap::new();
         let mut place_of_folder: HashMap<i64, usize> = HashMap::new();
-        let mut rows: Vec<(u64, i64, usize, bool)> = Vec::with_capacity(self.rows.len());
+        let mut rows: Vec<(u64, i64, usize, bool, PathBuf, i64, bool)> = Vec::with_capacity(self.rows.len());
         for (n, z) in self.rows.iter().enumerate() {
             let folder = z.folder;
             let i = *place_of_folder.entry(folder).or_insert_with(|| {
@@ -1951,7 +1979,7 @@ impl LibraryView {
                     places.len() - 1
                 })
             });
-            rows.push((self.key_at(n), z.file, i, matches!(z.status, 2 | 3)));
+            rows.push((self.key_at(n), z.file, i, matches!(z.status, 2 | 3), PathBuf::from(row_path(&self.folder_paths, z)), z.image, z.copy.is_none()));
         }
         let cache = e.cache().clone();
         static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -1959,15 +1987,25 @@ impl LibraryView {
         let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         let tidy = !TIDIED.swap(true, Ordering::SeqCst);
         let running = self.preview_cleanup.clone();
-        if tidy {
-            running.store(true, Ordering::SeqCst);
-        }
         sysdirs::thread::background("preview-protection", move || {
             let on_this_mac: Vec<bool> = places.iter().map(|p| p.is_empty() || library::platform::on_startup_volume(Path::new(p))).collect();
             let (mut other, mut unreachable) = (HashSet::new(), HashSet::new());
             let (mut offline_files, mut local_files) = (HashSet::new(), HashSet::new());
-            for (key, file, place, gone) in rows {
+            let mut paths = HashMap::new();
+            // the images whose original is not reachable: the store by image ID leaves their previews alone
+            let mut unreachable_images = HashSet::new();
+            let mut originals = HashMap::new();
+            let mut key_images = HashMap::new();
+            let mut image_paths = HashMap::new();
+            for (key, file, place, gone, path, image, original) in rows {
+                image_paths.insert(image, path.clone());
+                paths.insert(key, path);
+                if original {
+                    originals.insert(file, image);
+                    key_images.insert(key, image);
+                }
                 if gone {
+                    unreachable_images.insert(image);
                     unreachable.insert(key);
                     offline_files.insert(file);
                 } else if !on_this_mac[place] {
@@ -1980,17 +2018,26 @@ impl LibraryView {
             // a newer reload already knows better
             if GENERATION.load(Ordering::SeqCst) == generation || tidy {
                 crate::prefs::set_offline_photo_count(offline_files.len());
-                cache.set_protection(other, unreachable);
+                cache.set_protection_with_paths(other, unreachable, paths);
+                cache.store().set_protection(unreachable_images, image_paths);
+                cache.store().set_originals(originals);
+                cache.store().set_keys(key_images);
             }
             if tidy {
-                tidy_previews(&cache, "Start");
-                // developed large previews of photos on this Mac (no offline copy here)
-                let small = preview::small();
-                let n: usize = local_files.into_iter().filter(|f| !offline_files.contains(f)).map(|f| preview::remove_developed_large(f, small)).sum();
-                if n > 0 {
-                    engine::log(&format!("previews: {n} developed large previews of photos on this Mac removed"));
-                }
-                running.store(false, Ordering::SeqCst);
+                // the old previews are taken over first; tidying the old levels follows in the migration's thread once
+                // it is complete (earlier it would delete files the migration still wants to take over)
+                let tidy_cache = cache.clone();
+                crate::preview_migration::start(cache.clone(), Box::new(move || {
+                    running.store(true, Ordering::SeqCst);
+                    tidy_previews(&tidy_cache, "Start");
+                    // developed large previews of photos on this Mac (no offline copy here)
+                    let small = preview::small();
+                    let n: usize = local_files.into_iter().filter(|f| !offline_files.contains(f)).map(|f| preview::remove_developed_large(f, small)).sum();
+                    if n > 0 {
+                        engine::log(&format!("previews: {n} developed large previews of photos on this Mac removed"));
+                    }
+                    running.store(false, Ordering::SeqCst);
+                }));
             }
         });
     }
@@ -2000,17 +2047,19 @@ impl LibraryView {
     fn preview_requests(&mut self) {
         // Sigma previews renewed in the background (see `sigma_refresh`): drop the old textures, they load again
         for file in crate::sigma_refresh::take_finished() {
-            self.textures.retain(|k, _| k.0 != file);
-            self.requested.retain(|k| k.0 != file);
-            if self.large_requested == Some(file) {
+            let images = self.images_of_files(&HashSet::from([file]));
+            self.textures.retain(|k, _| !images.contains(&k.0));
+            self.requested.retain(|k| !images.contains(&k.0));
+            if self.large_requested.is_some_and(|i| images.contains(&i)) {
                 self.large_requested = None;
             }
         }
         // a slideshow render stored as the large version: its texture loads again (the store's entry stays)
         for file in crate::stored_view::take_replaced() {
-            self.textures.remove(&(file, preview::large()));
-            self.stored_requested.retain(|(f, _)| *f != file);
-            if self.large_requested == Some(file) {
+            let Some(image) = self.image_of_file(file) else { continue };
+            self.textures.remove(&(image, preview::large()));
+            self.stored_requested.retain(|(i, _)| *i != image);
+            if self.large_requested == Some(image) {
                 self.large_requested = None;
             }
         }
@@ -2022,9 +2071,11 @@ impl LibraryView {
                     e.cache().remove(key, large);
                 }
             }
-            self.textures.remove(&(file, large));
-            if self.large_requested == Some(file) {
-                self.large_requested = None;
+            for image in self.images_of_files(&HashSet::from([file])) {
+                self.textures.remove(&(image, large));
+                if self.large_requested == Some(image) {
+                    self.large_requested = None;
+                }
             }
         }
         let changed = preview::take_levels_changed();
@@ -2037,6 +2088,8 @@ impl LibraryView {
         let done = self.preview_cleanup.clone();
         done.store(true, Ordering::SeqCst);
         sysdirs::thread::background("previews-tidy", move || {
+            // the camera previews of the store by image ID go too (made again at the chosen sizes, visible ones first)
+            cache.store().clear_cameras();
             if regenerate {
                 let n = cache.clear_unprotected();
                 engine::log(&format!("previews: {n} removed (to be regenerated)"));
@@ -2519,7 +2572,9 @@ impl LibraryView {
         drop(t_order);
         let t_order = crate::frame_watch::section("filter: order");
         // order
-        match (&self.source, self.sort_order) {
+        // the order as shown in the menu (a viewed folder by name until an order is chosen): one source for both
+        let order = self.sort_shown();
+        match (&self.source, order) {
             (Source::Similar(_), _) => v.sort_by_key(|&i| self.similar_order.get(&self.rows[i].file).copied().unwrap_or(usize::MAX)),
             (Source::Best, _) => self.best_order(&mut v),
             (Source::Duplicates, _) => v.sort_by_key(|&i| self.dup_order.get(&self.rows[i].file).copied().unwrap_or((usize::MAX, 0))),
@@ -2551,7 +2606,7 @@ impl LibraryView {
             }
         }
         // "Beste Fotos" and the aesthetic order place photos without a value at the end themselves
-        if self.sort_reversed && !matches!(self.source, Source::Similar(_) | Source::Duplicates | Source::Best) && !matches!(self.sort_order, SortOrder::Aesthetic | SortOrder::Field(_)) {
+        if self.sort_reversed && !matches!(self.source, Source::Similar(_) | Source::Duplicates | Source::Best) && !matches!(order, SortOrder::Aesthetic | SortOrder::Field(_)) {
             v.reverse();
         }
         // series and stacks: collapsed ones keep one tile, open ones stand together (library_series.rs)
@@ -2580,6 +2635,7 @@ impl LibraryView {
             None => self.active.and_then(|a| self.visible.iter().position(|&i| self.rows.get(i).is_some_and(|z| z.image == a))),
         };
         self.visible = v;
+        self.visible_gen += 1;
         self.source_total = total;
         drop(t_order);
         let _t_print = crate::frame_watch::section("filter: fingerprint");
@@ -2980,8 +3036,9 @@ impl LibraryView {
 
     /// The stored previews of these files changed on disk (turned): their textures are read again.
     pub fn reload_previews(&mut self, files: &HashSet<i64>) {
-        self.textures.retain(|(f, _), _| !files.contains(f));
-        self.requested.retain(|(f, _)| !files.contains(f));
+        let images = self.images_of_files(files);
+        self.textures.retain(|(i, _), _| !images.contains(i));
+        self.requested.retain(|(i, _)| !images.contains(i));
     }
 
     /// Preview key of row `i`: computed by the load in the background, otherwise here.
@@ -2994,7 +3051,7 @@ impl LibraryView {
     }
 
     fn task(&self, z: &Row, level: u32) -> Job {
-        Job { file: z.file, path: self.path_of(z), format: z.format.clone(), key: self.key(z), level: level, orientation: z.orientation }
+        Job { file: z.file, path: self.path_of(z), format: z.format.clone(), key: self.key(z), level: level, orientation: z.orientation, image: z.image, copy: z.copy.is_some() }
     }
 
     /// Counts of the catalog entries in the left panel: recent import, archived, missing, not connected. Counted at most
@@ -3069,14 +3126,14 @@ impl LibraryView {
                 }
             }
             // an offline copy made in the background (e.g. the development replacing the camera JPEG): show it anew
-            if r.image.is_none() && r.error.is_none() && r.level == preview::large() && r.level > preview::small() && self.textures.remove(&(r.file, r.level)).is_some() && self.large_requested == Some(r.file) {
+            if r.image.is_none() && r.error.is_none() && r.level == preview::large() && r.level > preview::small() && self.textures.remove(&(r.image_id, r.level)).is_some() && self.large_requested == Some(r.image_id) {
                 self.large_requested = None;
             }
             if let Some(img) = r.image {
                 let ci = egui::ColorImage::from_rgb([img.width() as usize, img.height() as usize], img.as_raw());
-                let tex = ctx.load_texture(format!("bib-{}-{}", r.file, r.level), ci, egui::TextureOptions::LINEAR);
+                let tex = ctx.load_texture(format!("bib-{}-{}", r.image_id, r.level), ci, egui::TextureOptions::LINEAR);
                 self.clock += 1;
-                self.textures.insert((r.file, r.level), (tex, self.clock));
+                self.textures.insert((r.image_id, r.level), (tex, self.clock));
             }
             // a failed one stays requested: the generator tries it again after a growing wait (preview.rs, RETRY_DELAYS);
             // one failed for good (damaged file) is not tried again and its tile says so
@@ -3094,7 +3151,7 @@ impl LibraryView {
                 self.preview_failed.insert(r.file);
             }
             if r.error.is_none() {
-                self.requested.retain(|k| *k != (r.file, r.level));
+                self.requested.retain(|k| *k != (r.image_id, r.level));
             }
         }
         if !self.queue.is_empty() {
@@ -3102,7 +3159,7 @@ impl LibraryView {
         }
         // browser: a preview that does not come in time becomes a failure tile
         if crate::browser::ACTIVE {
-            let open: Vec<i64> = self.requested.iter().filter(|k| !self.textures.contains_key(k)).map(|k| k.0).collect();
+            let open: Vec<i64> = self.requested.iter().filter(|k| !self.textures.contains_key(k)).filter_map(|k| self.index.get(&k.0).and_then(|&i| self.rows.get(i)).map(|z| z.file)).collect();
             for f in self.web_fail.waiting(&open, sysdirs::clock::Instant::now(), crate::web_preview_fail::DEADLINE) {
                 engine::log(&format!("grid: preview of file {f} not there after {} s", crate::web_preview_fail::DEADLINE.as_secs()));
                 self.preview_failed.insert(f);
@@ -3118,6 +3175,7 @@ impl LibraryView {
             let pending = std::mem::take(&mut self.meta_pending);
             let n = pending.len();
             let dated = completes_capture_times(&pending);
+            let times: Vec<(i64, String)> = pending.iter().filter_map(|(d, m)| Some((*d, m.capture.clone()?))).collect();
             self.in_background(
                 move |db| {
                     let tx = db.conn.unchecked_transaction().map_err(|e| e.to_string())?;
@@ -3126,11 +3184,15 @@ impl LibraryView {
                     }
                     tx.commit().map_err(|e| e.to_string())
                 },
-                move |_, _, r| match r {
+                move |lib, _, r| match r {
                     Err(e) => engine::log(&format!("library: {n} completions (size, date, camera) not written: {e}")),
                     // a capture time read only with the preview (import in place): the series job groups that day
-                    // again (before, a bracket stayed split until some later change: GX7 _01 + _02 a series, _03 alone)
-                    Ok(_) if dated => crate::series_job::poke(),
+                    // again (before, a bracket stayed split until some later change: GX7 _01 + _02 a series, _03 alone);
+                    // the grid sorts and groups again with the new times (once per batch)
+                    Ok(_) if dated => {
+                        crate::series_job::poke();
+                        lib.adopt_capture_times(&times);
+                    }
                     Ok(_) => {}
                 },
             );
@@ -3154,17 +3216,41 @@ impl LibraryView {
         }
     }
 
+    /// Capture times read with the previews (written as one batch): into the loaded rows, then the grid sorts again
+    /// and the jump bar and the dividers regroup (a new list generation). Nothing happens if no row lacked one.
+    fn adopt_capture_times(&mut self, times: &[(i64, String)]) {
+        let by_file: HashMap<i64, &str> = times.iter().map(|(f, t)| (*f, t.as_str())).collect();
+        if !self.rows.iter().any(|z| z.capture.is_none() && by_file.contains_key(&z.file)) {
+            return;
+        }
+        let n = fill_capture_times(Arc::make_mut(&mut self.rows).as_mut_slice(), &by_file);
+        self.search_job.forget_capture_rank();
+        engine::log(&format!("library: {n} capture times taken over from previews"));
+        // only an order by capture time changes (not a collection's own order); the photo at the top of the view keeps
+        // its place on screen, so the grid moves only where the order really changed
+        if self.sort_shown() != SortOrder::CaptureTime || matches!(self.source, Source::Collection(_)) {
+            return;
+        }
+        if let Some(image) = self.first_image_in_view().filter(|_| self.grid_cell > 0.0 && self.grid_y > 0.5) {
+            let pos = self.visible.iter().position(|&i| self.rows[i].image == image);
+            if let Some(dy) = pos.and_then(|p| self.grid_rows_now().top_of_pos(p)).map(|t| t - self.grid_y) {
+                self.grid_anchor = Some((image, dy, 3));
+            }
+        }
+        self.refilter = true;
+    }
+
     /// A preview result for a file ID that stands for another photo now (made for the photo that had the ID before).
     fn is_reassigned(&self, file: i64, key: u64) -> bool {
         self.reassigned.get(&file) == Some(&key)
     }
 
     /// Get the texture for an image (records the use); prefers the requested level.
-    fn texture(&mut self, file: i64, level: u32) -> Option<TextureHandle> {
+    fn texture(&mut self, image: i64, level: u32) -> Option<TextureHandle> {
         self.clock += 1;
         let clock = self.clock;
         for s in [level, preview::large(), preview::small()] {
-            if let Some(t) = self.textures.get_mut(&(file, s)) {
+            if let Some(t) = self.textures.get_mut(&(image, s)) {
                 t.1 = clock;
                 return Some(t.0.clone());
             }
@@ -3174,11 +3260,15 @@ impl LibraryView {
 
     /// The grid's preview (small level) of an image if it is loaded, never the large one: it follows every edit, also
     /// one made to many photos at once, while the large level is developed again only later.
+    /// Is the preview of `image` in this level a development (not the camera's picture)?
+    pub fn developed_level(&self, image: i64, level: u32) -> bool {
+        self.index.get(&image).and_then(|&i| self.rows.get(i)).is_some_and(|r| self.generator.as_ref().is_some_and(|e| e.cache().holds_developed(r.image, self.key(r), level)) || (r.copy.is_none() && preview::has_developed(r.file, level)))
+    }
+
     pub fn small_view(&mut self, image: i64) -> Option<TextureHandle> {
-        let file = self.rows.get(*self.index.get(&image)?)?.file;
         self.clock += 1;
         let clock = self.clock;
-        let t = self.textures.get_mut(&(file, preview::small()))?;
+        let t = self.textures.get_mut(&(image, preview::small()))?;
         t.1 = clock;
         Some(t.0.clone())
     }
@@ -3217,8 +3307,8 @@ impl LibraryView {
                 }
                 // the key once per photo (it is the same for both levels); the job only where one is needed
                 let key = key_at(i);
-                if !cache.has(key, small) {
-                    list.push(Job { file: z.file, path: PathBuf::from(row_path(&folders, z)), format: z.format.clone(), key, level: small, orientation: z.orientation });
+                if !cache.holds(z.image, key, small) {
+                    list.push(Job { file: z.file, path: PathBuf::from(row_path(&folders, z)), format: z.format.clone(), key, level: small, orientation: z.orientation, image: z.image, copy: z.copy.is_some() });
                 }
                 larges.push((i, key));
             }
@@ -3230,8 +3320,8 @@ impl LibraryView {
             for (i, key) in larges {
                 if protection > 0 && cache.is_protected(key) {
                     let z = &rows[i];
-                    let a = Job { file: z.file, path: PathBuf::from(row_path(&folders, z)), format: z.format.clone(), key: row_key(&folders, z), level: large, orientation: z.orientation };
-                    if !cache.has(a.key, large) || (preview::develops(&a.format) && !cache.is_developed(a.key, a.level)) {
+                    let a = Job { file: z.file, path: PathBuf::from(row_path(&folders, z)), format: z.format.clone(), key: row_key(&folders, z), level: large, orientation: z.orientation, image: z.image, copy: z.copy.is_some() };
+                    if !cache.holds(a.image, a.key, large) || (preview::develops(&a.format) && !cache.holds_developed(a.image, a.key, a.level)) {
                         list.push(a);
                     }
                 }
@@ -3243,8 +3333,8 @@ impl LibraryView {
             // keys of all photos whose offline copy is developed (RAW/X3F on other drives, reachable or not): progress
             // counter "Offline copies developed: x of y" in the settings
             let mut seen = HashSet::new();
-            let keys: Vec<u64> = if protection > 0 {
-                rows.iter().filter(|z| seen.insert(z.file) && preview::develops(&z.format)).map(|z| row_key(&folders, z)).filter(|k| cache.is_protected(*k)).collect()
+            let keys: Vec<(i64, u64)> = if protection > 0 {
+                rows.iter().filter(|z| seen.insert(z.file) && preview::develops(&z.format)).map(|z| (z.image, row_key(&folders, z))).filter(|k| cache.is_protected(k.1)).collect()
             } else {
                 Vec::new()
             };
@@ -3822,20 +3912,87 @@ impl LibraryView {
         actions.push(Action::Develop);
     }
 
+    /// Row table of the grid as last drawn (built afresh with the last pitches when the list or the column count
+    /// changed since).
+    pub(crate) fn grid_rows_now(&self) -> std::rc::Rc<crate::grid_rows::RowTable> {
+        self.grid_rows.now(self.grid_shape(), self.columns, self.grid_cell)
+    }
+
+    /// The list as the row table sees it: group dividers when they apply and the groups are those of this list.
+    fn grid_shape(&self) -> crate::grid_rows::Shape<'_> {
+        let heads = (self.group_dividers && self.jump_bar_applies()).then(|| self.jump_bar.groups(self.visible_gen)).flatten();
+        crate::grid_rows::Shape { total: self.visible.len(), sem_from: self.sem_from, heads: heads.map(|groups| crate::grid_rows::Heads { generation: self.visible_gen, groups }) }
+    }
+
+    /// Groups of the list as sorted (one source for the jump bar and the dividers), built when the list changed.
+    fn refresh_groups(&mut self) {
+        if self.jump_bar_applies() && (self.jump_bar.on || self.group_dividers) && !self.jump_bar.is_built_for(self.visible_gen) {
+            let grouping = crate::grid_groups::grouping(self.group_keys(self.sort_shown()));
+            self.jump_bar.refresh(self.visible_gen, || grouping);
+        }
+    }
+
+    /// The group keys of the visible photos, in list order, for the sort order `order`.
+    fn group_keys(&self, order: SortOrder) -> Vec<crate::grid_groups::GroupKey> {
+        use crate::grid_groups as g;
+        let rows = &self.rows;
+        match order {
+            SortOrder::CaptureTime => self.visible.iter().map(|&i| g::GroupKey::month_of(rows.get(i).and_then(|z| z.capture.as_deref()))).collect(),
+            SortOrder::Name => {
+                let names: Vec<&str> = self.visible.iter().map(|&i| rows.get(i).map_or("", |z| z.name.as_str())).collect();
+                g::name_keys(&names)
+            }
+            SortOrder::Stars => self.visible.iter().map(|&i| g::star_key(rows.get(i).map_or(0, |z| z.stars))).collect(),
+            SortOrder::Aesthetic => self.visible.iter().map(|&i| g::band_key(rows.get(i).and_then(|z| z.aesthetic))).collect(),
+            SortOrder::Field(id) => self.field_group_keys(id),
+        }
+    }
+
+    /// ↑/↓ in the grid: the position one row up or down from `pos` (dividers skipped).
+    fn vertical_delta(&self, pos: usize, down: bool) -> isize {
+        self.grid_rows_now().vertical(pos, down) as isize - pos as isize
+    }
+
     /// Step in the grid (arrow keys, ⇧ after rating).
     pub fn step_external(&mut self, d: isize) {
         self.step(d);
+    }
+
+    /// ↑/↓ in the grid: one row up or down (same column, dividers skipped); `extend`: ⇧ extends the selection.
+    pub fn step_row_external(&mut self, down: bool, extend: bool) {
+        let from = if extend { self.ext_ends().map(|(_, h)| h) } else { self.step_from() };
+        let d = from.map_or(if down { 1 } else { -1 }, |p| self.vertical_delta(p, down));
+        if extend {
+            self.extend_external(d);
+        } else {
+            self.step(d);
+        }
+    }
+
+    /// Anchor and moving end of a ⇧ extension (list positions).
+    fn ext_ends(&self) -> Option<(usize, usize)> {
+        if self.visible.is_empty() {
+            return None;
+        }
+        let now = self.selected_ids();
+        let kept = self.sel_ext.as_ref().filter(|e| e.made == now && self.active == Some(e.anchor)).and_then(|e| Some((self.position_of(e.anchor)?, self.position_of(e.head)?)));
+        Some(kept.unwrap_or_else(|| {
+            let a = self.active.and_then(|a| self.position_of(a)).unwrap_or(0);
+            let chosen: Vec<usize> = now.iter().filter_map(|&b| self.position_of(b)).collect();
+            crate::library_select::start_state(a, &chosen)
+        }))
+    }
+
+    /// Position a plain step starts from.
+    fn step_from(&self) -> Option<usize> {
+        let current = self.sel_ext.as_ref().filter(|e| self.active == Some(e.anchor) && e.made == self.selected_ids()).map(|e| e.head).or(self.active);
+        current.and_then(|a| self.visible.iter().position(|&i| self.rows[i].image == a))
     }
 
     /// Flags of the photos of the view in their order and the position of the active one (auto advance).
     pub fn view_flags(&self) -> Option<(Vec<i8>, usize)> {
         let p = self.position_of(self.active?)?;
         Some((self.visible.iter().map(|&i| self.rows[i].flag).collect(), p))
-    }
-
-    /// Columns of the grid (↑/↓ jump one row).
-    pub fn column_count(&self) -> usize {
-        self.columns.max(1)
     }
 
     /// What counts as selected now: the selection, or just the active photo (a single photo is not stored in
@@ -3863,13 +4020,7 @@ impl LibraryView {
         if n == 0 {
             return;
         }
-        let now = self.selected_ids();
-        let kept = self.sel_ext.as_ref().filter(|e| e.made == now && self.active == Some(e.anchor)).and_then(|e| Some((self.position_of(e.anchor)?, self.position_of(e.head)?)));
-        let (anchor, head) = kept.unwrap_or_else(|| {
-            let a = self.active.and_then(|a| self.position_of(a)).unwrap_or(0);
-            let chosen: Vec<usize> = now.iter().filter_map(|&b| self.position_of(b)).collect();
-            sel::start_state(a, &chosen)
-        });
+        let Some((anchor, head)) = self.ext_ends() else { return };
         let head = sel::next_head(head, d, n);
         let images: Vec<i64> = sel::span(anchor, head).map(|p| self.rows[self.visible[p]].image).collect();
         let (anchor_image, head_image) = (self.rows[self.visible[anchor]].image, self.rows[self.visible[head]].image);
@@ -3961,8 +4112,7 @@ impl LibraryView {
     }
 
     fn step(&mut self, d: isize) {
-        let current = self.sel_ext.as_ref().filter(|e| self.active == Some(e.anchor) && e.made == self.selected_ids()).map(|e| e.head).or(self.active);
-        let pos = current.and_then(|a| self.visible.iter().position(|&i| self.rows[i].image == a));
+        let pos = self.step_from();
         self.sel_ext = None;
         let new = match pos {
             Some(p) => (p as isize + d).clamp(0, self.visible.len() as isize - 1) as usize,
@@ -4054,6 +4204,8 @@ impl LibraryView {
         } else if p(egui::Key::Escape) && !self.nothing_selected && !fullscreen {
             self.clear_selection();
         }
+        // ⌥J / ⌥H: jump bar and group headings (library_grid_menu.rs); the menu bar mirrors them
+        self.grid_switch_keys(ctx);
         // ⇧F: the filter row open/closed (1.7; until the filter block of stage 4 it opens the metadata columns)
         if crate::shortcuts::pressed(ctx, "filter_row") {
             self.columns_open = !self.columns_open;
@@ -4155,6 +4307,14 @@ impl LibraryView {
             if self.filter.text.trim() == done.text {
                 self.take_search(done);
             }
+        }
+        // the sort a load deferred while an import runs: once the interval has passed or the import is over
+        let now = sysdirs::clock::Instant::now();
+        let importing = library::import_service::active();
+        if self.resort_gate.trailing_due(now, importing) {
+            self.refilter = true;
+        } else if let Some(wait) = self.resort_gate.wait(now) {
+            ctx.request_repaint_after(wait);
         }
         self.apply_filter();
         self.background();
@@ -5393,6 +5553,7 @@ impl LibraryView {
     fn bottom_bar(&mut self, ui: &mut egui::Ui) {
         let (place, count) = self.place_and_count();
         let width = ui.available_width();
+        self.publish_grid_switches();
         ui.allocate_ui_with_layout(egui::vec2(width, lr::TOOLBAR_H), egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.set_max_width(width);
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -5404,6 +5565,8 @@ impl LibraryView {
             ui.add_space(12.0);
             if !self.loupe {
                 self.size_slider(ui);
+                ui.add_space(10.0);
+                self.grid_options(ui);
             }
             // only the notice that previews are paused for lack of space (the progress is shown at the top in the title bar)
             if self.generator.as_ref().is_some_and(|e| e.cache().paused()) {
@@ -5427,7 +5590,37 @@ impl LibraryView {
         });
     }
 
-    /// Preview size in the bottom bar (design): grid symbol, a slider 140 wide, keys − and +.
+    /// Do the jump bar and the group dividers apply? Every order of the menus forms groups; not in a collection's
+    /// own order (shown as capture time there), not in the meaning-sorted or scored views, not in a viewed folder
+    /// (its photos carry no capture time, stars or values).
+    fn jump_bar_applies(&self) -> bool {
+        let own_order = matches!(self.source, Source::Collection(_)) && self.sort_shown() == SortOrder::CaptureTime;
+        self.sem_from.is_none() && !own_order && !matches!(self.source, Source::Similar(_) | Source::Duplicates | Source::Best | Source::Browse(_))
+    }
+
+    /// A group divider row of the grid: the group's name (month, letter, stars, value ...) in small spaced capitals
+    /// (as a subheading), a hairline filling the rest of the row on the height of the text, ending
+    /// [`crate::grid_jump_bar::DIVIDER_GAP`] before the jump bar's lane; no count.
+    fn paint_group_divider(&self, ui: &mut egui::Ui, group: usize) {
+        let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), crate::grid_rows::HEAD_H), egui::Sense::hover());
+        let Some(g) = self.jump_bar.groups(self.visible_gen).and_then(|gs| gs.get(group)) else { return };
+        let p = ui.painter();
+        let color = lr::SUBHEAD_LABEL();
+        let text = g.key.text(r.width() < crate::grid_jump_bar::NARROW);
+        let title = lr::caps_spaced(p, &text, egui::FontId::proportional(lr::SUBHEAD_SIZE), color, lr::SUBHEAD_SPACING);
+        let (x, w, h) = (r.left() + 6.0, title.size().x, title.size().y);
+        let y = r.bottom() - 8.0 - h;
+        p.galley(egui::pos2(x, y), title, color);
+        // the hairline fills the rest of the row, on the height of the text (as the subheadings of the panels)
+        let lx = x + w + 10.0;
+        let end = self.jump_bar.divider_end(r.right() - 6.0);
+        if lx + 4.0 < end {
+            let ly = (y + h / 2.0).round() + 0.5;
+            p.line_segment([egui::pos2(lx, ly), egui::pos2(end, ly)], egui::Stroke::new(1.0, lr::RULE()));
+        }
+    }
+
+    /// Preview size in the bottom bar (design): a slider 140 wide, keys − and +.
     fn size_slider(&mut self, ui: &mut egui::Ui) {
         let tip = format!("{} (− / +)", crate::tr("Vorschaugröße"));
         lr::size_slider(ui, &mut self.cell_size, CELL_MIN..=CELL_MAX, 140.0, &tip);
@@ -5652,27 +5845,20 @@ impl LibraryView {
             let rows = self.visible.len().div_ceil(columns) + if self.sem_from.is_some() { 2 } else { 0 };
             rows as f32 * (cell_height(w / columns as f32, info_rows) + ui.spacing().item_spacing.y) <= ui.available_height()
         };
-        let width = if fits(full) { full } else { (full - lr::SCROLL_BAND).max(1.0) };
+        // the jump bar takes a lane of its own (grid_jump_bar.rs) when it is on, applies, has ≥ 2 groups and the grid
+        // scrolls: then the grid is narrower by the lane, and the lane stands in place of the scroll bar
+        let fits_full = fits(full);
+        self.refresh_groups();
+        let lane = self.jump_bar.on && self.jump_bar_applies() && self.jump_bar.groups(self.visible_gen).is_some_and(|g| g.len() >= 2) && !fits_full;
+        let width = grid_width(full, lane, fits_full);
         let columns = ((width / self.cell_size).floor() as usize).max(1);
         self.columns = columns;
         let cell = width / columns as f32;
         // info lines below the photo (cell_info.rs): the cell grows by their fixed height, only when on
         let info = crate::cell_info::shown();
         let cell_h = cell_height(cell, crate::cell_info::extra_height(info.len()));
-        // rows: full-text hits, then (if any) a separator row and "Similar in meaning"
+        // rows: full-text hits, then (if any) a separator row and "Similar in meaning" (row table: grid_rows.rs)
         let n1 = self.sem_from.unwrap_or(self.visible.len()).min(self.visible.len());
-        let r1 = n1.div_ceil(columns);
-        let r2 = self.visible.len().saturating_sub(n1).div_ceil(columns);
-        let rows_n = r1 + if self.sem_from.is_some() { 1 + r2 } else { 0 };
-        let start_of = |order: usize| -> Option<usize> {
-            if order < r1 {
-                Some(order * columns)
-            } else if order == r1 {
-                None
-            } else {
-                Some(n1 + (order - r1 - 1) * columns)
-            }
-        };
         // always the small level (exactly two levels; 1024 px for large cells is a choice in the settings)
         let level = preview::small();
         // modifier keys as held at the press: with a slow frame ⌘/⇧ may already be let go when the release arrives
@@ -5719,10 +5905,15 @@ impl LibraryView {
         // few frames, because the list or the layout may still settle after the first frame; any scrolling ends it.
         // row pitch of show_rows: cell height plus the spacing between rows
         let pitch = cell_h + ui.spacing().item_spacing.y;
-        // The separator row is low (grid_jump::SEP_H), the rows after it move up
-        let layout = crate::grid_jump::Rows::new(n1, columns, self.sem_from.is_some(), pitch, ui.spacing().item_spacing.y);
+        // The separator row is low (grid_rows::SEP_H), the rows after it move up
+        let gap = ui.spacing().item_spacing.y;
+        // the cache is taken out for the call: the shape borrows the list and the month groups
+        let mut cache = std::mem::take(&mut self.grid_rows);
+        let layout = cache.get(self.grid_shape(), columns, pitch, crate::grid_rows::SEP_H + gap, crate::grid_rows::HEAD_H + gap);
+        self.grid_rows = cache;
+        let rows_n = layout.len();
         // grid row of a position in the list (after the hits, the separator row comes first)
-        let row_of = |pos: usize| if pos < n1 { pos / columns } else { r1 + 1 + (pos - n1) / columns };
+        let row_of = |pos: usize| layout.row_of_pos(pos).unwrap_or(rows_n);
         if let Some(b) = self.grid_bench.as_mut() {
             let before = crate::grid_bench::Before { now: sysdirs::clock::Instant::now(), since_open: self.opened_at.elapsed().as_secs_f32(), ready: !self.visible.is_empty() && self.sem_from.is_none(), pitch, rows: rows_n, view_h: self.grid_view_h };
             if let Some(y) = b.offset(before) {
@@ -5735,7 +5926,7 @@ impl LibraryView {
             if !scrolled {
                 match self.visible.iter().position(|&i| self.rows[i].image == image) {
                     Some(pos) => {
-                        let y = (layout.top(row_of(pos)) - dy).max(0.0);
+                        let y = layout.scroll_for(pos, dy).unwrap_or(0.0);
                         area = area.vertical_scroll_offset(y);
                         placed = true;
                         if left > 1 {
@@ -5794,15 +5985,30 @@ impl LibraryView {
             ui.spacing_mut().scroll.kinetic.rubber_band = false;
             ui.spacing_mut().scroll.kinetic.decay_time = 0.0;
         }
+        // the jump bar in place of the scroll bar (grid_jump_bar.rs): with ≥ 2 views of content
+        let content_h = layout.height(ui.spacing().item_spacing.y);
+        let timeline = lane;
+        if timeline {
+            area = area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+            if let Some(y) = self.jump_scroll.take() {
+                area = area.vertical_scroll_offset(y);
+            }
+        } else {
+            self.jump_scroll = None;
+        }
         if let Some(y) = self.band_scroll.take().filter(|_| self.band.is_some()) {
             area = area.vertical_scroll_offset(y);
         }
         // Opacity of the rows (curtain after a new result, dimmed while a newer search is pending)
         let (now, outdated) = (sysdirs::clock::Instant::now(), self.search_job.outdated_since());
         let grid_y = self.grid_y;
-        let out = crate::grid_jump::show_rows(area, ui, layout, rows_n, |ui, range| {
+        let out = crate::grid_jump::show_rows(area, ui, &layout, |ui, range| {
             for order in range {
-                let Some(start) = start_of(order) else {
+                if let Some(g) = layout.header(order) {
+                    self.paint_group_divider(ui, g);
+                    continue;
+                }
+                let Some((start, count)) = layout.photos(order) else {
                     // separator row
                     let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), crate::grid_jump::SEP_H), egui::Sense::hover());
                     let y = r.top() + 28.0;
@@ -5825,7 +6031,7 @@ impl LibraryView {
                     }
                     continue;
                 };
-                let end = if start < n1 { n1 } else { self.visible.len() };
+                let end = start + count;
                 let alpha = self.motion.alpha(((layout.top(order) - grid_y).max(0.0) / pitch) as usize, now, outdated);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
@@ -5848,7 +6054,7 @@ impl LibraryView {
                         let (rect, resp) = ui.allocate_exact_size(egui::vec2(cell, cell_h), egui::Sense::click_and_drag());
                         #[cfg(test)]
                         self.test_cells.push((z.image, rect));
-                        let tex = self.texture(z.file, level);
+                        let tex = self.texture(z.image, level);
                         self.paint_series_ground(ui.painter(), rect, z.image, sp == 0, sp + 1 == columns);
                         let hit = self.paint_cell(ui, rect, &resp, &z, tex.as_ref(), pos + 1, &info);
                         let badge = hit.quick;
@@ -5908,7 +6114,7 @@ impl LibraryView {
         }
         if let (Some(t), Some(wanted)) = (self.scroll_test.as_mut(), scroll_test_y) {
             let large = preview::large();
-            let tiles: Vec<(i64, bool)> = shown.iter().map(|&i| self.rows[i].file).map(|f| (f, self.textures.contains_key(&(f, level)) || self.textures.contains_key(&(f, large)))).collect();
+            let tiles: Vec<(i64, bool)> = shown.iter().map(|&i| self.rows[i].image).map(|f| (f, self.textures.contains_key(&(f, level)) || self.textures.contains_key(&(f, large)))).collect();
             let bytes: u64 = self.textures.values().map(|(t, _)| t.size()[0] as u64 * t.size()[1] as u64 * 4).sum();
             if let Some(report) = t.frame(sysdirs::clock::Instant::now(), &tiles, bytes, self.textures.len(), wanted, self.grid_y) {
                 engine::log(&format!("{report}; level {level} px, cell {:.0} pt × {:.1} = {:.0} px, {columns} columns", cell, ui.ctx().pixels_per_point(), cell * ui.ctx().pixels_per_point()));
@@ -5917,7 +6123,7 @@ impl LibraryView {
             }
         }
         if self.grid_bench.is_some() || crate::import_bench::active() {
-            self.grid_bench_frame(ui.ctx(), &shown, layout, &row_of, cell_h, out.inner_rect.height(), t0, level);
+            self.grid_bench_frame(ui.ctx(), &shown, &layout, &row_of, cell_h, out.inner_rect.height(), t0, level);
         }
         self.grid_cell = pitch;
         self.on_screen = shown.iter().map(|&i| self.rows[i].image).collect();
@@ -5925,10 +6131,23 @@ impl LibraryView {
             self.test_photo_menu(ui);
         }
         self.grid_view_h = out.inner_rect.height();
-        let geometry = crate::library_select::GridGeometry { columns, first: n1, total: self.visible.len(), separated: self.sem_from.is_some(), cell, cell_h, pitch, sep_pitch: layout.sep_pitch };
+        if timeline {
+            let right = out.inner_rect.left() + full;
+            let band = egui::Rect::from_x_y_ranges(right - crate::grid_jump_bar::LANE_W..=right, out.inner_rect.y_range());
+            let f = crate::grid_jump_bar::Frame { band, rows: &layout, content_h, view_h: out.inner_rect.height(), offset: self.grid_y, grid_w: full };
+            self.jump_scroll = self.jump_bar.show(ui, f);
+        } else {
+            self.jump_bar.hide_lane();
+        }
+        let geometry = crate::library_select::GridGeometry { columns, rows: layout.clone(), cell, cell_h };
         let band_busy = self.band_update(ui, out.inner_rect, geometry);
         // request thumbnails: visible ones first, then one row before and two after
-        if let (Some(&first), Some(&last)) = (shown.first(), shown.last()) {
+        // while the jump bar is dragged, previews wait for 150 ms of rest (no flood of requests)
+        let previews_wait = timeline && self.jump_bar.previews_wait();
+        if previews_wait {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
+        }
+        if let (Some(&first), Some(&last), false) = (shown.first(), shown.last(), previews_wait) {
             let pos_a = self.visible.iter().position(|&i| i == first).unwrap_or(0);
             let pos_b = self.visible.iter().position(|&i| i == last).unwrap_or(0);
             let mut wanted: Vec<(i64, u32)> = Vec::new();
@@ -5937,7 +6156,7 @@ impl LibraryView {
             let before = &self.visible[pos_a.saturating_sub(columns)..pos_a];
             for i in request_order(self.scroll_dir, &shown, after, before) {
                 let z = &self.rows[i];
-                if self.textures.contains_key(&(z.file, level)) || wanted.contains(&(z.file, level)) {
+                if self.textures.contains_key(&(z.image, level)) || wanted.contains(&(z.image, level)) {
                     continue;
                 }
                 // browser: a failed preview is not asked again (it keeps a slot of the computing core otherwise)
@@ -5946,11 +6165,11 @@ impl LibraryView {
                 }
                 // missing/archived files: only from the cache
                 // (a merged photo has no file: its developed preview, stored when it was computed, serves the job)
-                let merged_preview = z.status as i64 == library::merge::STATUS_VIRTUAL && preview::has_any_developed(z.file);
-                if z.status != 0 && !merged_preview && !self.generator.as_ref().is_some_and(|e| e.cache().has(self.key(z), level)) {
+                let merged_preview = z.status as i64 == library::merge::STATUS_VIRTUAL && preview::has_merge_result(z.file);
+                if z.status != 0 && !merged_preview && !self.generator.as_ref().is_some_and(|e| e.cache().holds(z.image, self.key(z), level)) {
                     continue;
                 }
-                wanted.push((z.file, level));
+                wanted.push((z.image, level));
                 jobs.push(self.task(z, level));
             }
             if wanted != self.requested {
@@ -6023,7 +6242,7 @@ impl LibraryView {
             engine::log(&format!("grid: first {} tiles after {:.0} ms", shown.len(), self.opened_at.elapsed().as_secs_f64() * 1000.0));
         }
         // measurement: time from opening the library until all visible tiles have their preview (once per run)
-        if !shown.is_empty() && !GRID_COMPLETE_LOGGED.load(std::sync::atomic::Ordering::Relaxed) && shown.iter().all(|&i| self.textures.contains_key(&(self.rows[i].file, level))) {
+        if !shown.is_empty() && !GRID_COMPLETE_LOGGED.load(std::sync::atomic::Ordering::Relaxed) && shown.iter().all(|&i| self.textures.contains_key(&(self.rows[i].image, level))) {
             GRID_COMPLETE_LOGGED.store(true, std::sync::atomic::Ordering::Relaxed);
             engine::log(&format!("grid: all {} visible previews after {:.0} ms", shown.len(), self.opened_at.elapsed().as_secs_f64() * 1000.0));
         }
@@ -6036,7 +6255,7 @@ impl LibraryView {
 
     /// GRAINEO_GRID_BENCH: hands the frame to the bench (tiles inside the view and whether they show their thumbnail).
     #[allow(clippy::too_many_arguments)]
-    fn grid_bench_frame(&mut self, ctx: &egui::Context, shown: &[usize], layout: crate::grid_jump::Rows, row_of: &dyn Fn(usize) -> usize, cell: f32, view_h: f32, t0: sysdirs::clock::Instant, level: u32) {
+    fn grid_bench_frame(&mut self, ctx: &egui::Context, shown: &[usize], layout: &crate::grid_rows::RowTable, row_of: &dyn Fn(usize) -> usize, cell: f32, view_h: f32, t0: sysdirs::clock::Instant, level: u32) {
         let (y, large) = (self.grid_y, preview::large());
         let first = shown.first().and_then(|f| self.visible.iter().position(|i| i == f)).unwrap_or(0);
         let mut tiles = Vec::with_capacity(shown.len());
@@ -6045,7 +6264,7 @@ impl LibraryView {
             let row = row_of(first + k);
             let top = layout.top(row);
             if top < y + view_h && top + cell > y {
-                let f = self.rows[i].file;
+                let f = self.rows[i].image;
                 tiles.push((f, self.textures.contains_key(&(f, level)) || self.textures.contains_key(&(f, large))));
                 span = (span.0.min(row), span.1.max(row));
             }
@@ -6596,7 +6815,7 @@ impl LibraryView {
                         let state = this.similar_state.as_ref().map(|(_, s)| s.clone());
                         let waiting = matches!(state, Some(SimilarState::Load | SimilarState::Computing));
                         let viewed = view_folder_guard::viewed(z.image);
-                        let r = ui.add_enabled_ui(!waiting && !viewed, |ui| lr::secondary_button(ui, None, "Ähnliche Fotos")).inner;
+                        let r = ui.add_enabled_ui(!waiting && !viewed, |ui| lr::secondary_button_full(ui, None, "Ähnliche Fotos")).inner;
                         if viewed {
                             view_folder_guard::why_tip(ui, &r);
                         }
@@ -6806,7 +7025,7 @@ impl LibraryView {
                             });
                         }
                         ui.add_space(6.0);
-                        if ui.add_enabled(!keywords.is_empty(), egui::Button::new(crate::tr("Als Stichwortsatz sichern …")).small()).clicked() {
+                        if ui.add_enabled_ui(!keywords.is_empty(), |ui| lr::secondary_button_full(ui, None, "Als Stichwortsatz sichern …")).inner.clicked() {
                             let n = crate::trf!("Satz {a}", a = this.kw_sets.len() + 1);
                             this.kw_set_dialog = Some((n, keywords.iter().map(|(_, s)| s.replace(" › ", "|")).collect()));
                         }
@@ -6893,7 +7112,7 @@ impl LibraryView {
         let w = ui.available_width();
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, (w / 1.5).round()), egui::Sense::click());
         ui.painter().rect_filled(rect, lr::RADIUS_INNER, lr::IMAGE_BG());
-        let tex = self.texture(z.file, preview::small());
+        let tex = self.texture(z.image, preview::small());
         if let Some(t) = tex {
             let quarters = self.turned.quarters(z.image);
             let s = crate::library_turn::turned_size(t.size_vec2(), quarters);
@@ -7454,9 +7673,7 @@ impl LibraryView {
         if show_report {
             // reading the folder (many reports, slow disk) stays out of the drawing thread
             sysdirs::thread::spawn(|| {
-                let dir = library::data_dir().join("reports");
-                let newest = sysdirs::vfs::read_dir(&dir).ok().and_then(|rd| rd.flatten().map(|e| e.path()).max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok()));
-                if let Some(p) = newest {
+                if let Some(p) = crate::lightroom_state::newest_report(&library::data_dir().join("reports")) {
                     crate::system::show(p);
                 }
             });
@@ -7932,8 +8149,8 @@ pub(super) fn card_parts(rect: egui::Rect, info_h: f32) -> CardParts {
     let card = rect.shrink(3.0);
     let card = egui::Rect::from_min_max(card.min.round(), card.max.round());
     let header = egui::Rect::from_min_size(card.min + egui::vec2(6.0, 6.0), egui::vec2((card.width() - 12.0).max(0.0), 20.0));
-    let bottom = egui::Rect::from_min_max(egui::pos2(card.left() + 6.0, card.bottom() - 4.0 - 20.0), egui::pos2(card.right() - 6.0, card.bottom() - 4.0));
-    let image = egui::Rect::from_min_max(egui::pos2(card.left() + 6.0, header.bottom() + 4.0), egui::pos2(card.right() - 6.0, (bottom.top() - 2.0 - info_h).max(header.bottom() + 8.0)));
+    let bottom = egui::Rect::from_min_max(egui::pos2(card.left() + 6.0, card.bottom() - 7.0 - 20.0), egui::pos2(card.right() - 6.0, card.bottom() - 7.0));
+    let image = egui::Rect::from_min_max(egui::pos2(card.left() + 6.0, header.bottom() + 5.0), egui::pos2(card.right() - 6.0, (bottom.top() - 6.0 - info_h).max(header.bottom() + 8.0)));
     let image = egui::Rect::from_min_max(image.min.round(), image.max.round());
     CardParts { card, header, image, bottom }
 }
@@ -7956,8 +8173,8 @@ pub(super) fn photo_rect(area: egui::Rect, size: egui::Vec2, stacked: bool) -> e
 /// Height of a grid cell `cell` wide: its photo area is 3:2 (landscape), so a typical 3:2 photo fills it without a
 /// border (user 29.11.2026); other shapes are fitted in on the cell's ground. `info_h`: the info lines below it.
 pub(super) fn cell_height(cell: f32, info_h: f32) -> f32 {
-    // card_parts: 33 pt above the photo (inset, padding, header, gap), 29 pt below it (gap, stars, padding, inset)
-    ((cell - 18.0).max(0.0) * 2.0 / 3.0 + 62.0 + info_h).round()
+    // card_parts: 34 pt above the photo (inset, padding, header, gap), 36 pt below it (gap, stars, padding, inset)
+    ((cell - 18.0).max(0.0) * 2.0 / 3.0 + 70.0 + info_h).round()
 }
 
 /// How the grid cards look: `Plain` (default since 1.7.0-test.2): no surface of its own, the cell stays calm on the
@@ -9381,6 +9598,25 @@ impl LibraryView {
 }
 
 /// Do these completions from the preview generation bring a capture time (the series of that day change)?
+/// Width the cells are laid out for: the whole centre when the rows fit, less the scroll bar's band when they
+/// scroll, less the jump bar's lane when it stands (it replaces the scroll bar).
+fn grid_width(full: f32, lane: bool, fits: bool) -> f32 {
+    let taken = if lane { crate::grid_jump_bar::LANE_W } else if fits { 0.0 } else { lr::SCROLL_BAND };
+    (full - taken).max(1.0)
+}
+
+/// Capture times (per file) into the rows that have none yet; returns how many rows got one.
+fn fill_capture_times(rows: &mut [Row], times: &HashMap<i64, &str>) -> usize {
+    let mut n = 0;
+    for z in rows.iter_mut().filter(|z| z.capture.is_none()) {
+        if let Some(t) = times.get(&z.file) {
+            z.capture = Some(t.to_string());
+            n += 1;
+        }
+    }
+    n
+}
+
 fn completes_capture_times(pending: &[(i64, preview::Meta)]) -> bool {
     pending.iter().any(|(_, m)| m.capture.is_some())
 }
@@ -9543,7 +9779,7 @@ impl LibraryView {
     /// Selection and scroll position belong to the grid, not to the filmstrip.
     pub fn remember_grid(&mut self) {
         let anchor_dy = self.active.and_then(|a| self.visible.iter().position(|&i| self.rows[i].image == a)).filter(|_| self.grid_cell > 0.0)
-            .map(|pos| (pos / self.columns.max(1)) as f32 * self.grid_cell - self.grid_y)
+            .and_then(|pos| Some(self.grid_rows_now().top_of_pos(pos)? - self.grid_y))
             // only if the photo was fully in view; otherwise the grid scrolls it into view on return
             .filter(|&dy| dy >= -1.0 && dy + self.grid_cell <= self.grid_view_h + 1.0);
         self.grid_remembered = Some(GridState { source: self.source.clone(), active: self.active, selection: self.selection.clone(), y: self.grid_y, anchor_dy });
@@ -9705,64 +9941,79 @@ impl LibraryView {
 
     /// Thumbnail of an image (from the library's preview cache), if already loaded.
     pub fn thumbnail(&mut self, file: i64) -> Option<TextureHandle> {
-        self.texture(file, preview::small())
+        let image = self.image_of_file(file)?;
+        self.texture(image, preview::small())
     }
 
-    /// After editing: the developed view of a photo becomes its preview in the grid and in the
-    /// filmstrip, immediately (textures) and permanently (developed grid preview as with the stack;
-    /// the old entry in the preview store is removed afterwards so the old image doesn't
-    /// appear again after a restart).
-    /// `large_current`: the large preview (offline copy or developed large level) already shows exactly this development
-    /// (fingerprint) – it stays. Before, every look at a photo threw it away and it was developed again at full
-    /// resolution (3–10 s each time).
-    pub fn store_developed(&mut self, ctx: &egui::Context, file: i64, img: image::RgbImage, persistent: bool, large_current: bool) {
+    /// Grid thumbnail of an image (a virtual copy has its own).
+    pub fn thumbnail_of_image(&mut self, image: i64) -> Option<TextureHandle> {
+        self.texture(image, preview::small())
+    }
+
+    /// The original's image ID of a file (`None`: not in the library rows).
+    pub fn image_of_file(&self, file: i64) -> Option<i64> {
+        self.rows.iter().find(|z| z.file == file && z.copy.is_none()).map(|z| z.image)
+    }
+
+    /// Image IDs of all rows of these files (the original and its virtual copies).
+    fn images_of_files(&self, files: &HashSet<i64>) -> HashSet<i64> {
+        self.rows.iter().filter(|z| files.contains(&z.file)).map(|z| z.image).collect()
+    }
+
+    /// After editing: the developed view of a photo (an original or a virtual copy: each has its own) becomes its
+    /// preview in the grid, in the filmstrip and as the placeholder in Develop, immediately (textures) and permanently
+    /// (the small preview in the store by image ID, written even when the free space is low: otherwise the grid would
+    /// keep showing the state before the edit).
+    /// `fingerprint`: of the settings it shows (`None`: not known, e.g. a merged photo).
+    /// `large_current`: the large preview (offline copy) already shows exactly this development (fingerprint) – it stays.
+    /// Before, every look at a photo threw it away and it was developed again at full resolution (3–10 s each time).
+    pub fn store_developed(&mut self, ctx: &egui::Context, image: i64, img: image::RgbImage, fingerprint: Option<u64>, persistent: bool, large_current: bool) {
         // the small level from the render (≈ 1280 px); the large level is developed separately at full resolution
         // ([`crate::large_preview`]), until then the small developed level stands in for it
         let (small_level, large_level) = (preview::small(), preview::large());
         let small = preview::downscale(img, small_level);
-        for (level, image) in [(small_level, &small)] {
-            let ci = egui::ColorImage::from_rgb([image.width() as usize, image.height() as usize], image.as_raw());
-            self.clock += 1;
-            match self.textures.get_mut(&(file, level)) {
-                Some((t, u)) => {
-                    t.set(ci, egui::TextureOptions::LINEAR);
-                    *u = self.clock;
-                }
-                None => {
-                    let tex = ctx.load_texture(format!("bib-{file}-{level}"), ci, egui::TextureOptions::LINEAR);
-                    self.textures.insert((file, level), (tex, self.clock));
-                }
+        let ci = egui::ColorImage::from_rgb([small.width() as usize, small.height() as usize], small.as_raw());
+        self.clock += 1;
+        match self.textures.get_mut(&(image, small_level)) {
+            Some((t, u)) => {
+                t.set(ci, egui::TextureOptions::LINEAR);
+                *u = self.clock;
+            }
+            None => {
+                let tex = ctx.load_texture(format!("bib-{image}-{small_level}"), ci, egui::TextureOptions::LINEAR);
+                self.textures.insert((image, small_level), (tex, self.clock));
             }
         }
         // the large texture shows the previous development: requested again
         if !large_current {
-            self.textures.remove(&(file, large_level));
-            self.requested.retain(|k| *k != (file, large_level));
+            self.textures.remove(&(image, large_level));
+            self.requested.retain(|k| *k != (image, large_level));
         }
         #[cfg(test)]
         {
-            self.last_stored = Some((file, small.pixels().map(|p| (p.0[0] as f32 + p.0[1] as f32 + p.0[2] as f32) / 3.0).sum::<f32>() / small.pixels().len().max(1) as f32));
+            self.last_stored = Some((image, small.pixels().map(|p| (p.0[0] as f32 + p.0[1] as f32 + p.0[2] as f32) / 3.0).sum::<f32>() / small.pixels().len().max(1) as f32));
         }
-        if !persistent {
+        if !persistent || image <= 0 {
             return;
         }
-        let key = self.rows.iter().find(|z| z.file == file).map(|z| self.key(z));
+        let row = self.index.get(&image).and_then(|&i| self.rows.get(i));
+        let key = row.map(|z| self.key(z));
+        // which photo the stored view shows (the Develop placeholder is used only for its own photo)
+        let owner = row.map(|z| crate::browse::owner(&self.path_of(z), z.copy.as_deref()));
         let cache = self.generator.as_ref().map(|e| e.cache().clone());
+        let store = cache.as_ref().map(|c| c.store().clone()).unwrap_or_else(preview::standard_store);
         // in order with turns by hand (`library_turn`): a turn queued later turns this preview, never the other way round
         crate::library_turn::in_order(move || {
-            if preview::write_developed(file, small_level, &small) {
-                // outdated: the developed large level of the previous edit, earlier small levels and every level
-                // from the camera file
-                // (the large level stays if it shows this development)
+            let mark = preview::store::Mark { look: preview::store::Look::Developed, fp: fingerprint, src: None, rev: 0 };
+            if store.write(image, preview::store::Kind::Small, &small, &mark, preview::store::Space::Force) == preview::store::Written::Yes {
+                if let (Some(fp), Some(owner)) = (fingerprint, owner) {
+                    crate::browse::set_developed(image, owner, fp);
+                }
+                // outdated: the offline copy of the previous edit (made again soon, [`crate::large_preview`]), unless it
+                // shows this development or is the only view of a photo on another drive that is not to be kept
                 let keep_offline = !preview::offline_enabled() && key.zip(cache.as_ref()).is_some_and(|(key, cache)| cache.is_protected(key));
-                let earlier: Vec<u32> = [256, 512, 1024].into_iter().filter(|&l| l != small_level).chain((!large_current && !keep_offline).then_some(large_level)).collect();
-                preview::remove_developed(file, &earlier);
-                if let (Some(key), Some(cache)) = (key, cache) {
-                    if large_current || keep_offline {
-                        cache.remove(key, small_level);
-                    } else {
-                        cache.remove_all(key);
-                    }
+                if !large_current && !keep_offline {
+                    store.remove(image, preview::store::Kind::Offline);
                 }
             }
         });
@@ -9844,22 +10095,22 @@ impl LibraryView {
         let &i = self.index.get(&image)?;
         let z = self.rows[i].clone();
         let large = preview::large();
-        if let Some(t) = self.textures.get_mut(&(z.file, large)) {
+        if let Some(t) = self.textures.get_mut(&(z.image, large)) {
             self.clock += 1;
             t.1 = self.clock;
             return Some((t.0.clone(), true));
         }
         // offline copy only for photos on other drives; on this Mac the small one stands in until the original is loaded
         if !self.generator.as_ref().is_some_and(|e| e.cache().is_protected(self.key(&z))) {
-            return self.texture(z.file, preview::small()).map(|t| (t, false));
+            return self.texture(z.image, preview::small()).map(|t| (t, false));
         }
-        if self.large_requested != Some(z.file) {
+        if self.large_requested != Some(z.image) {
             if let Some(e) = &self.generator {
                 e.urgent(self.task(&z, large));
             }
-            self.large_requested = Some(z.file);
+            self.large_requested = Some(z.image);
         }
-        self.texture(z.file, preview::small()).map(|t| (t, false))
+        self.texture(z.image, preview::small()).map(|t| (t, false))
     }
 
     /// Best stored version of a photo for `need` pixels (long edge) and the development state `expected` (fingerprint,
@@ -9880,17 +10131,17 @@ impl LibraryView {
             return Version::Missing;
         }
         let large = preview::large();
-        let loaded = self.textures.get_mut(&(z.file, large)).map(|t| {
+        let loaded = self.textures.get_mut(&(z.image, large)).map(|t| {
             t.1 = self.clock + 1;
             let sz = t.0.size();
             (t.0.clone(), sz[0].max(sz[1]) as u32)
         });
         if loaded.is_some() {
             self.clock += 1;
-            self.stored_requested.retain(|(f, _)| *f != z.file);
+            self.stored_requested.retain(|(i, _)| *i != z.image);
             return decide(true, loaded, true, need);
         }
-        if self.stored_requested.iter().any(|(f, _)| *f == z.file) {
+        if self.stored_requested.iter().any(|(i, _)| *i == z.image) {
             // handed over again: another caller (paging ahead) may have replaced the generator's list meanwhile
             if let Some(e) = &self.generator {
                 e.ahead(self.stored_requested.iter().map(|(_, j)| j.clone()).collect());
@@ -9900,10 +10151,10 @@ impl LibraryView {
         let key = self.key(&z);
         let Some(e) = &self.generator else { return Version::Missing };
         // only a developed one (the stamp belongs to a development; an unmarked file is a camera JPEG left over)
-        let in_store = (e.cache().has(key, large) && e.cache().is_developed(key, large)) || preview::has_developed(z.file, large);
+        let in_store = e.cache().holds_developed(z.image, key, large) || preview::has_developed(z.file, large);
         let v = decide::<TextureHandle>(true, None, in_store, need);
         if matches!(v, Version::Loading) {
-            self.stored_requested.push((z.file, self.task(&z, large)));
+            self.stored_requested.push((z.image, self.task(&z, large)));
             e.ahead(self.stored_requested.iter().map(|(_, j)| j.clone()).collect());
         }
         v
@@ -9917,7 +10168,7 @@ impl LibraryView {
             return None;
         }
         let cache = self.generator.as_ref()?.cache().clone();
-        Some(crate::stored_view::Target { cache, key: self.key(z), file: z.file, path: self.path_of(z), fingerprint })
+        Some(crate::stored_view::Target { cache, image: z.image, key: self.key(z), file: z.file, path: self.path_of(z), fingerprint })
     }
 
     /// Check for [`crate::large_preview::schedule`]: does the offline copy of this file in the preview store show the
@@ -9934,13 +10185,20 @@ impl LibraryView {
         Some((cache, jobs))
     }
 
-    /// Files of the tiles on screen (for background jobs that serve visible photos first).
-    pub fn on_screen_files(&self) -> Vec<i64> {
-        let shown: HashSet<i64> = self.on_screen.iter().copied().collect();
-        if shown.is_empty() {
-            return Vec::new();
+    /// Jobs (small level) for these photos, virtual copies included (each has its own image ID); `None` until the
+    /// library has been read.
+    pub fn preview_jobs_of_images(&self, images: &HashSet<i64>) -> Option<(Arc<preview::Cache>, Vec<preview::Job>)> {
+        if self.db.is_none() || self.first_loading() || self.reloading() {
+            return None;
         }
-        self.rows.iter().filter(|z| shown.contains(&z.image)).map(|z| z.file).collect()
+        let cache = self.generator.as_ref()?.cache().clone();
+        let jobs = self.rows.iter().filter(|z| z.folder != VIEW_FOLDER && images.contains(&z.image)).map(|z| self.task(z, preview::small())).collect();
+        Some((cache, jobs))
+    }
+
+    /// Photos (image IDs) of the tiles on screen (for background jobs that serve visible photos first).
+    pub fn on_screen_images(&self) -> Vec<i64> {
+        self.on_screen.clone()
     }
 
     /// Non-Sigma RAWs (originals) with their lens name, for [`crate::lens_matching`]. `None` until the library has been
@@ -10008,7 +10266,7 @@ impl LibraryView {
                 let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
                 // the small preview in the cache (statistics and filmstrip of "Kamera-Looks"; never the original)
                 let key = self.key(z);
-                let thumb = cache.as_ref().filter(|c| c.has(key, small)).map(|c| c.path(key, small));
+                let thumb = cache.as_ref().and_then(|c| if c.store().has(z.image, preview::store::Kind::Small) { Some(c.store().path(z.image, preview::store::Kind::Small)) } else { c.has(key, small).then(|| c.path(key, small)) });
                 Some(rawdev::learn::Candidate { path, day, folder, camera: z.camera.clone().unwrap_or_default(), thumb })
             })
             .collect()
@@ -10032,9 +10290,9 @@ impl LibraryView {
         for b in images {
             let Some(&i) = self.index.get(b) else { continue };
             let z = &self.rows[i];
-            let present = e.cache().has(self.key(z), large) || preview::has_developed(z.file, large);
+            let present = e.cache().holds(z.image, self.key(z), large) || (z.copy.is_none() && preview::has_developed(z.file, large));
             // only offline copies that exist (never decode an original on the NAS just for paging)
-            if self.textures.contains_key(&(z.file, large)) || !e.cache().is_protected(self.key(z)) || !present {
+            if self.textures.contains_key(&(z.image, large)) || !e.cache().is_protected(self.key(z)) || !present {
                 continue;
             }
             jobs.push(self.task(z, large));
@@ -10053,14 +10311,14 @@ impl LibraryView {
         for b in images {
             let Some(&i) = self.index.get(b) else { continue };
             let z = &self.rows[i];
-            let k = (z.file, preview::small());
+            let k = (z.image, preview::small());
             if self.textures.contains_key(&k) || wanted.contains(&k) {
                 continue;
             }
             // a merged photo (HDR) has no file: its developed preview serves the job, as in the grid (QA 1.5.0-test.7:
             // the filmstrip of Develop showed "DNG" instead of it)
-            let merged_preview = z.status as i64 == library::merge::STATUS_VIRTUAL && preview::has_any_developed(z.file);
-            if z.status != 0 && !merged_preview && !self.generator.as_ref().is_some_and(|e| e.cache().has(self.key(z), k.1)) {
+            let merged_preview = z.status as i64 == library::merge::STATUS_VIRTUAL && preview::has_merge_result(z.file);
+            if z.status != 0 && !merged_preview && !self.generator.as_ref().is_some_and(|e| e.cache().holds(z.image, self.key(z), k.1)) {
                 continue;
             }
             wanted.push(k);
@@ -10355,13 +10613,13 @@ mod media_library_tests {
         library.active = Some(ids[2]);
         library.nothing_selected = false;
         library.selection.clear();
-        let geometry = crate::library_select::GridGeometry { columns: 4, first: 3, total: 3, separated: false, cell: 100.0, cell_h: 100.0, pitch: 100.0, sep_pitch: 100.0 };
+        let geometry = crate::library_select::GridGeometry { columns: 4, rows: std::rc::Rc::new(crate::grid_rows::RowTable::for_list(3, None, 4, 100.0, 100.0)), cell: 100.0, cell_h: 100.0 };
         let view = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
         let shift = egui::Modifiers { shift: true, ..Default::default() };
         let mut frame = |time, mut events: Vec<egui::Event>, modifiers| {
             events.insert(0, egui::Event::ModifiersChanged(modifiers));
             let input = egui::RawInput { time: Some(time), screen_rect: Some(view), events, ..Default::default() };
-            let _ = crate::ui_test::run(&ctx, input, |ui| { library.band_update(ui, view, geometry); });
+            let _ = crate::ui_test::run(&ctx, input, |ui| { library.band_update(ui, view, geometry.clone()); });
         };
         let start = egui::pos2(10.0, 50.0);
         let end = egui::pos2(190.0, 70.0);
@@ -10377,7 +10635,7 @@ mod media_library_tests {
             events: vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE), egui::Event::PointerMoved(start), egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }],
             ..Default::default()
         };
-        let _ = crate::ui_test::run(&ctx, input, |ui| { library.band_update(ui, view, geometry); });
+        let _ = crate::ui_test::run(&ctx, input, |ui| { library.band_update(ui, view, geometry.clone()); });
         assert!(library.band.is_none(), "ordinary drag on a photo stays available for drag and drop");
     }
 
@@ -10782,6 +11040,107 @@ mod date_tests {
             jpeg_for: None,
             place: None,
         }
+    }
+
+    /// The jump bar's lane narrows the grid by its width and replaces the scroll bar's band; without it the grid
+    /// keeps the whole width (rows fit) or loses only the band.
+    #[test]
+    fn grid_width_with_and_without_the_lane() {
+        use crate::grid_jump_bar::LANE_W;
+        for full in [1000.0f32, 1512.0, 700.0] {
+            assert_eq!(grid_width(full, false, true), full);
+            assert_eq!(grid_width(full, false, false), full - lr::SCROLL_BAND);
+            assert_eq!(grid_width(full, true, false), full - LANE_W);
+            // columns as the grid counts them, cell 180
+            let cols = |w: f32| ((w / 180.0).floor() as usize).max(1);
+            assert!(cols(grid_width(full, true, false)) <= cols(full));
+        }
+        // 1000 wide with the info panel open (centre ≈ 560): one column less only where the lane tips it over
+        assert_eq!(((grid_width(560.0, true, false) / 180.0).floor() as usize), 2);
+        assert_eq!(grid_width(10.0, true, false), 1.0, "never zero");
+    }
+
+    /// Photos added in place get their capture time only with the preview (written later, in one batch): the grid
+    /// sorts again, and the groups of the jump bar and the dividers follow (test-build report: 82 photos stayed
+    /// "Ohne Datum" and in name order).
+    #[test]
+    fn capture_times_from_previews_regroup_the_grid() {
+        let ctx = egui::Context::default();
+        let mut b = LibraryView::new(&ctx);
+        let rows: Vec<Row> = (1..=4).map(|i| { let mut z = row(i, None, &format!("p{i}.jpg"), None); z.file = 10 + i; z }).collect();
+        b.rows = Arc::new(rows);
+        b.index = b.rows.iter().enumerate().map(|(i, z)| (z.image, i)).collect();
+        b.sort_order = SortOrder::CaptureTime;
+        b.apply_filter();
+        let names = |b: &LibraryView| b.visible.iter().map(|&i| b.rows[i].name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&b), ["p1.jpg", "p2.jpg", "p3.jpg", "p4.jpg"]);
+        b.refresh_groups();
+        let gen0 = b.visible_gen;
+        assert_eq!(b.jump_bar.groups(gen0).map(|g| g.len()), Some(1), "all without date");
+        // the batch arrives: two photos of 2024-03, one of 2023-11, one still without
+        b.adopt_capture_times(&[(11, "2023-11-02T10:00:00".into()), (13, "2024-03-05T10:00:00".into()), (14, "2024-03-01T10:00:00".into())]);
+        assert!(b.refilter);
+        b.apply_filter();
+        assert!(b.visible_gen > gen0);
+        assert_eq!(names(&b), ["p3.jpg", "p4.jpg", "p1.jpg", "p2.jpg"]);
+        b.refresh_groups();
+        let g = b.jump_bar.groups(b.visible_gen).unwrap();
+        use crate::grid_groups::GroupKey::Month;
+        assert_eq!(g.iter().map(|g| (g.key.clone(), g.count)).collect::<Vec<_>>(), vec![(Month(Some((2024, 3))), 2), (Month(Some((2023, 11))), 1), (Month(None), 1)]);
+        let t = b.grid_rows_now();
+        assert_eq!(t.header(0), Some(0), "dividers follow the new groups");
+        // the same batch again: nothing to take over, no new list
+        b.refilter = false;
+        b.adopt_capture_times(&[(11, "2023-11-02T10:00:00".into())]);
+        assert!(!b.refilter);
+    }
+
+    /// A viewed folder shows "Dateiname" until an order is chosen: the grid follows the menu, also when the previews
+    /// bring capture times (the stored order may be "Aufnahme").
+    #[test]
+    fn viewed_folder_stays_in_name_order_when_times_arrive() {
+        let dir = std::env::temp_dir().join(format!("graineo-view-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["a.png", "b.png", "c.png"] {
+            image::RgbImage::from_pixel(8, 8, image::Rgb([90, 90, 90])).save(dir.join(n)).unwrap();
+        }
+        let ctx = egui::Context::default();
+        let mut b = LibraryView::new(&ctx);
+        b.sort_order = SortOrder::CaptureTime;
+        b.browse_folder(&dir, None);
+        b.view_sort_chosen = false;
+        b.apply_filter();
+        let names = |b: &LibraryView| b.visible.iter().map(|&i| b.rows[i].name.clone()).collect::<Vec<_>>();
+        assert_eq!(b.sort_shown(), SortOrder::Name);
+        assert_eq!(names(&b), ["a.png", "b.png", "c.png"]);
+        let files: Vec<i64> = b.visible.iter().map(|&i| b.rows[i].file).collect();
+        b.refilter = false;
+        b.adopt_capture_times(&[(files[0], "2020-01-01T10:00:00".into()), (files[2], "2025-01-01T10:00:00".into())]);
+        assert!(!b.refilter);
+        b.apply_filter();
+        assert_eq!(names(&b), ["a.png", "b.png", "c.png"], "still by name, as the menu says");
+        assert!(!b.jump_bar_applies());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Sorted by file name (also a viewed folder before an order is chosen): times arriving later change nothing in
+    /// the order (test build 1.11.0-test.2: the grid re-sorted itself by capture time and jumped).
+    #[test]
+    fn capture_times_keep_another_order() {
+        let ctx = egui::Context::default();
+        let mut b = LibraryView::new(&ctx);
+        let rows: Vec<Row> = (1..=3).map(|i| { let mut z = row(i, None, &format!("p{i}.jpg"), None); z.file = 10 + i; z }).collect();
+        b.rows = Arc::new(rows);
+        b.index = b.rows.iter().enumerate().map(|(i, z)| (z.image, i)).collect();
+        b.sort_order = SortOrder::Name;
+        b.apply_filter();
+        b.refilter = false;
+        b.adopt_capture_times(&[(13, "2024-03-05T10:00:00".into()), (11, "2020-01-01T10:00:00".into())]);
+        assert!(!b.refilter, "no new order");
+        assert_eq!(b.rows[2].capture.as_deref(), Some("2024-03-05T10:00:00"), "the rows still learn the time");
+        b.apply_filter();
+        assert_eq!(b.visible.iter().map(|&i| b.rows[i].name.as_str()).collect::<Vec<_>>(), ["p1.jpg", "p2.jpg", "p3.jpg"]);
     }
 
     /// "Edit capture time …" on a RAW of a RAW+JPEG stack also corrects the stacked camera JPEG (as the rating does);

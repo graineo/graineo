@@ -60,7 +60,7 @@ impl App {
         let copy = k.clicked() && enabled;
         // Edit: an edit computed with older kernels shows the update as the leftmost symbol (process_ui.rs); the
         // buttons are laid out from the right, so it never moves the others
-        let update = peek && crate::process_ui::head_button(ui, &self.entries[index].settings, enabled);
+        let update = peek && crate::process_ui::head_button(ui, &self.entries[index].settings, self.is_sigma_entry(index), enabled);
         // test hooks for screenshots (own data folder only): GRAINEO_DIALOG=reset-menu shows the menu open,
         // GRAINEO_DIALOG=camera-default opens "Set as default for …" once
         let hook = if engine::env::var_os("GRAINEO_DATA_DIR").is_some() { engine::env::var("GRAINEO_DIALOG").ok() } else { None };
@@ -105,7 +105,7 @@ impl App {
                 crate::prefs::open_section("Kamera-Standards");
             }
             ui.separator();
-            update_menu = crate::process_ui::menu_entry(ui, &self.entries[index].settings);
+            update_menu = crate::process_ui::menu_entry(ui, &self.entries[index].settings, self.is_sigma_entry(index));
         });
         let reset = reset || reset_menu;
         if (update || update_menu) && enabled {

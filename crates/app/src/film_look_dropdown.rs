@@ -19,20 +19,32 @@ fn groups(app: &mut App, settings: &Settings) -> Vec<Group> {
     for (i, p) in app.darkroom.recipes.built_in().iter().enumerate().filter(|_| film_looks) {
         let film = p.film_recipe();
         let is_mono = develop::film::stock(&film.stock).is_some_and(|s| s.monochrome);
-        let entry = Entry { key: format!("recipe:built-in:{i}"), name: crate::tr(&p.name).to_string(), choice: Choice::Recipe(film), available: true };
+        let entry = Entry { key: format!("recipe:built-in:{i}"), name: crate::tr(&p.name).to_string(), choice: Choice::Recipe(film, Some(develop::settings::LookOrigin { name: p.name.clone(), built_in: true })), available: true };
         if is_mono { mono.push(entry); } else { colour.push(entry); }
     }
     let own = app.presets.iter().enumerate().filter(|(_, p)| film_looks && p.scope == crate::presets::Scope::Film).map(|(i, p)| Entry {
-        key: format!("recipe:own:{i}"), name: p.name.clone(), choice: Choice::Recipe(p.film_recipe()), available: true,
+        key: format!("recipe:own:{i}"), name: p.name.clone(), choice: Choice::Recipe(p.film_recipe(), Some(develop::settings::LookOrigin { name: p.name.clone(), built_in: false })), available: true,
     }).collect::<Vec<_>>();
     for (title, entries) in [(crate::tr("Filmlooks Farbe"), colour), (crate::tr("Filmlooks S/W"), mono), (crate::tr("Eigene Looks"), own)] {
         if !entries.is_empty() { camera_and_profiles.push(Group { name: title.into(), entries, package: false }); }
     }
     camera_and_profiles.extend(profiles);
+    // the row of the recipe the film came from says "geändert" while the film differs from it (the rule of the fach ABZUG)
+    let recipes: Vec<(develop::settings::LookOrigin, develop::film::FilmSettings)> = camera_and_profiles.iter().flat_map(|g| &g.entries).filter_map(|e| match &e.choice {
+        Choice::Recipe(f, Some(o)) => Some((o.clone(), f.clone())),
+        _ => None,
+    }).collect();
+    if let Some(changed) = crate::darkroom_layout::changed_of(&settings.film, settings.look_origin.as_ref(), &recipes) {
+        for e in camera_and_profiles.iter_mut().flat_map(|g| g.entries.iter_mut()) {
+            if matches!(&e.choice, Choice::Recipe(_, Some(o)) if *o == changed) {
+                e.name = format!("{} · {}", e.name, crate::tr("geändert"));
+            }
+        }
+    }
     let (key, name, _) = if settings.film.is_active() { super::film_card(settings) } else { look_card(settings, facts.as_ref(), &camera_mode) };
     if !camera_and_profiles.iter().flat_map(|g| &g.entries).any(|e| selected(e, settings, &key)) {
         let choice = if settings.film.is_active() {
-            Choice::Recipe(settings.film.clone())
+            Choice::Recipe(settings.film.clone(), settings.look_origin.clone())
         } else if facts.is_some() {
             settings.raw.camera_profile.clone().map(Choice::CameraProfile).unwrap_or_else(|| Choice::Look(settings.raw.look.clone()))
         } else if settings.monochrome {
@@ -49,7 +61,7 @@ fn groups(app: &mut App, settings: &Settings) -> Vec<Group> {
 
 fn selected(entry: &Entry, settings: &Settings, current_key: &str) -> bool {
     match &entry.choice {
-        Choice::Recipe(film) => settings.film.is_active() && settings.film == *film,
+        Choice::Recipe(film, _) => settings.film.is_active() && settings.film == *film,
         _ => !settings.film.is_active() && entry.key == current_key,
     }
 }
@@ -110,7 +122,8 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, response: &egui::Response) 
                     }
                     if r.clicked() || (row == cursor && enter && entry.available) {
                         if !selected(entry, &settings, &current_key) {
-                            chosen = Some((entry.name.clone(), entry.choice.clone()));
+                            let mark = format!(" · {}", crate::tr("geändert"));
+                            chosen = Some((entry.name.strip_suffix(&mark).unwrap_or(&entry.name).to_string(), entry.choice.clone()));
                         }
                         ui.close();
                     }
@@ -127,7 +140,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, response: &egui::Response) 
     if let Some((name, choice)) = chosen {
         let mut next = choice.apply(&settings);
         if next != settings {
-            crate::history::hint(index, crate::history::Hint::film(&name, !matches!(choice, Choice::Film(_) | Choice::Recipe(_))));
+            crate::history::hint(index, crate::history::Hint::film(&name, !matches!(choice, Choice::Film(_) | Choice::Recipe(..))));
             rawdev::film_profiles::remember_reference(&mut next);
             app.entries[index].settings = next;
         }
@@ -207,7 +220,7 @@ mod tests {
     #[test]
     fn selected_recipe_tracks_the_same_film_settings_as_the_panel() {
         let film = develop::film::FilmSettings { active: true, stock: "example".into(), ..Default::default() };
-        let entry = Entry { key: "recipe".into(), name: "Example".into(), choice: Choice::Recipe(film.clone()), available: true };
+        let entry = Entry { key: "recipe".into(), name: "Example".into(), choice: Choice::Recipe(film.clone(), None), available: true };
         let base = Settings { exposure: 0.7, ..Default::default() };
         let applied = entry.choice.apply(&base);
         assert_eq!(applied.film, film);

@@ -41,6 +41,7 @@ use tiff::encoder::{colortype, TiffEncoder};
 use x3f::{CamfEntry, MatrixData, X3fFile};
 
 mod foveon_wavelet_cmd;
+mod fog_cmd;
 mod preview_delta;
 mod preview_probe;
 mod display_probe;
@@ -257,6 +258,7 @@ fn main() -> Result<()> {
     };
     if cmd == "perf" { return perf::run(&args[1..]); }
     if cmd == "decode-bench" { return decode_bench::run(&args[1..]); }
+    if cmd == "fog" { return fog_cmd::run(&args[1..]); }
     if cmd == "scene-depth" { return scene_cmd::depth(&args[1..]); }
     if cmd == "scene-depth-compare" { return scene_cmd::depth_compare(&args[1..]); }
     if cmd == "scene-sky" { return scene_cmd::sky(&args[1..]); }
@@ -1032,6 +1034,8 @@ fn develop_cmd(file: &str, out: &str, flags: &[String]) -> Result<()> {
                 s.wb_mult = [w[0], w[1], w[2]];
             }
             Some(("--contrast", v)) => s.contrast = num(v)?,
+            // process version of the edit (4 = Shadows/Highlights in the curve, 5 = on the mask), for comparisons
+            Some(("--process", v)) => s.process = v.parse().context("--process=1..5")?,
             Some(("--shadow", v)) => s.shadow = num(v)?,
             Some(("--highlight", v)) => s.highlight = num(v)?,
             Some(("--mode", v)) => s.color_mode = Some(v.to_string()),

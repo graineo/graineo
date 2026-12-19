@@ -719,7 +719,7 @@ impl Lab {
         if let Some(f) = self.hdr {
             // (cache files of an older state of the recipe may be tidied away before the start looks: only a result
             // of the stored recipe, a grid preview or work keep the photo for sure)
-            let safe = self.has_result(f) || library::preview::has_any_developed(f) || self.has_work(f);
+            let safe = self.has_result(f) || library::preview::has_merge_result(f) || self.has_work(f);
             self.may_vanish |= self.killed_unfinished.contains(&f) && !safe;
         }
     }
@@ -898,7 +898,7 @@ impl Lab {
                     }
                 }
                 self.hdr = Some(f);
-                self.had_result = rawdev::merged::has_cached(f) || library::preview::has_any_developed(f);
+                self.had_result = rawdev::merged::has_cached(f) || library::preview::has_merge_result(f);
                 self.may_vanish = false;
                 self.interrupted = false;
                 let db = self.db();
@@ -934,7 +934,7 @@ impl Lab {
                 return Err(format!("after the restart merged photos still count as unfinished: {:?}", left.iter().map(|u| u.file).collect::<Vec<_>>()));
             }
             for f in std::mem::take(&mut self.killed_unfinished) {
-                if library::merge::is_virtual(&db.conn, f) && !(rawdev::merged::has_cached(f) || library::preview::has_any_developed(f) || super::has_own_work(&db, f)) {
+                if library::merge::is_virtual(&db.conn, f) && !(rawdev::merged::has_cached(f) || library::preview::has_merge_result(f) || super::has_own_work(&db, f)) {
                     return Err(format!("the unfinished merged photo {f} was left in the library with nothing to show"));
                 }
             }
@@ -1025,14 +1025,14 @@ impl Lab {
         self.had_result |= rawdev::merged::has_cached(file) || rawdev::merged::jobs().iter().any(|j| j.file == file) || gate::jobs().iter().any(|j| j.file == file && j.at != Some(gate::Point::Start));
         // (the tile of a job arrives beside the job: it may be stored a moment before the job's files are – seed
         // 96200251, where the picture stored was the one of the job's own result)
-        if !self.had_result && library::preview::has_any_developed(file) {
+        if !self.had_result && library::preview::has_merge_result(file) {
             let t = sysdirs::clock::Instant::now();
             while !rawdev::merged::has_cached(file) && t.elapsed() < std::time::Duration::from_secs(1) {
                 sysdirs::thread::sleep(std::time::Duration::from_millis(10));
             }
             self.had_result |= rawdev::merged::has_cached(file);
         }
-        if !self.had_result && library::preview::has_any_developed(file) {
+        if !self.had_result && library::preview::has_merge_result(file) {
             return Err(format!("a grid preview was stored for the merged photo {file} although nothing was computed for it (its reference frame)"));
         }
         // "Abbrechen" holds: a result the user stopped is not computed again unasked (QA window run 9, M2: the full
@@ -2082,7 +2082,7 @@ impl Batch {
                 return Err(format!("after the restart merged photos still count as unfinished: {:?}", left.iter().map(|u| u.file).collect::<Vec<_>>()));
             }
             for f in std::mem::take(&mut self.lab.killed_unfinished) {
-                if library::merge::is_virtual(&db.conn, f) && !(rawdev::merged::has_cached(f) || library::preview::has_any_developed(f) || super::has_own_work(&db, f)) {
+                if library::merge::is_virtual(&db.conn, f) && !(rawdev::merged::has_cached(f) || library::preview::has_merge_result(f) || super::has_own_work(&db, f)) {
                     return Err(format!("the unfinished merged photo {f} was left in the library with nothing to show"));
                 }
             }
@@ -2606,7 +2606,7 @@ fn a_single_merge_ended_by_quitting_is_settled_at_the_start() {
     passes_then(&[Create(0b0011100), Kill, Wait(70)], &|lab| {
         if let Some(f) = lab.hdr {
             let db = lab.db();
-            return Err(format!("the merged photo nothing was computed for is still there: cached {}, preview {}, work {}, noted {:?}, rows loaded {}", rawdev::merged::has_cached(f), library::preview::has_any_developed(f), super::has_own_work(&db, f), library::merge::unfinished(&db.conn).iter().map(|u| u.file).collect::<Vec<_>>(), lab.a.lib.rows_loaded()));
+            return Err(format!("the merged photo nothing was computed for is still there: cached {}, preview {}, work {}, noted {:?}, rows loaded {}", rawdev::merged::has_cached(f), library::preview::has_merge_result(f), super::has_own_work(&db, f), library::merge::unfinished(&db.conn).iter().map(|u| u.file).collect::<Vec<_>>(), lab.a.lib.rows_loaded()));
         }
         Ok(())
     });

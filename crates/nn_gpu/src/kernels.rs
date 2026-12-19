@@ -41,13 +41,17 @@ pub(crate) enum Kernel {
     Deform,
     /// additive attention bias from mask logits (masked attention)
     MaskBias,
+    /// convolution of pixel-major maps of any plane size (3×3, 1×1 with stride 1 or 2, transposed k×k with stride k)
+    ConvMap,
+    /// bilinear resampling of pixel-major maps
+    ResizeMap,
 }
 
 /// Pipeline constants (`override` values) of a kernel.
 type Constants = &'static [(&'static str, f64)];
 
 /// Shader, entry point and constants of each kernel.
-const TABLE: [(Kernel, Src, &str, Constants); 20] = [
+const TABLE: [(Kernel, Src, &str, Constants); 22] = [
     (Kernel::Conv128, Src::Conv, "conv", &[("RM", 8.0), ("TY", 16.0)]),
     (Kernel::Conv64, Src::Conv, "conv", &[("RM", 4.0), ("TY", 16.0)]),
     (Kernel::Conv32, Src::Conv, "conv", &[("RM", 4.0), ("TY", 8.0)]),
@@ -68,6 +72,8 @@ const TABLE: [(Kernel, Src, &str, Constants); 20] = [
     (Kernel::Transpose, Src::Misc, "transpose", &[]),
     (Kernel::Deform, Src::Misc, "deform_attention", &[]),
     (Kernel::MaskBias, Src::Misc, "mask_bias", &[]),
+    (Kernel::ConvMap, Src::Direct, "conv_nhwc", &[]),
+    (Kernel::ResizeMap, Src::Direct, "resize_nhwc", &[]),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,11 +81,13 @@ enum Src {
     Conv,
     Gemm,
     Misc,
+    Direct,
 }
 
 pub(crate) const CONV_WGSL: &str = include_str!("conv.wgsl");
 pub(crate) const GEMM_WGSL: &str = include_str!("gemm.wgsl");
 pub(crate) const MISC_WGSL: &str = include_str!("misc.wgsl");
+pub(crate) const DIRECT_WGSL: &str = include_str!("direct.wgsl");
 
 /// The pipelines on one device.
 pub(crate) struct Kernels {
@@ -114,10 +122,11 @@ impl Kernels {
                 .collect();
             let layout = dev.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("nn"), entries: &entries });
             let pl = dev.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-            // SAFETY (all three): passed on from the caller
+            // SAFETY (all four): passed on from the caller
             let conv = unsafe { pools::trusted_shader(&dev.device, "nn conv", CONV_WGSL) };
             let gemm = unsafe { pools::trusted_shader(&dev.device, "nn gemm", GEMM_WGSL) };
             let misc = unsafe { pools::trusted_shader(&dev.device, "nn misc", MISC_WGSL) };
+            let direct = unsafe { pools::trusted_shader(&dev.device, "nn direct", DIRECT_WGSL) };
             let pipes = TABLE
                 .iter()
                 .filter(|(kernel, ..)| narrow || *kernel != Kernel::Conv32)
@@ -126,6 +135,7 @@ impl Kernels {
                         Src::Conv => &conv,
                         Src::Gemm => &gemm,
                         Src::Misc => &misc,
+                        Src::Direct => &direct,
                     };
                     let compilation_options = wgpu::PipelineCompilationOptions { constants, ..Default::default() };
                     let p = dev.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(entry), layout: Some(&pl), module, entry_point: Some(entry), compilation_options, cache: pools::pipeline_cache() });
@@ -178,6 +188,7 @@ mod tests {
                 Src::Conv => CONV_WGSL,
                 Src::Gemm => GEMM_WGSL,
                 Src::Misc => MISC_WGSL,
+                Src::Direct => DIRECT_WGSL,
             }
             .to_string();
             for (name, _) in constants {

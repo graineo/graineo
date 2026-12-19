@@ -80,6 +80,68 @@ pub struct Conv<'a> {
     pub up: bool,
 }
 
+/// A convolution of pixel-major maps (`[h·w × channels]`, the layout of token maps) of any plane size: k × k with
+/// stride 1 or 2 and zero padding k/2, or the transposed k × k convolution with stride k ([`ConvMap::up`], output
+/// plane `k·h × k·w`). No width has to divide by anything: the heads of vision transformers (DPT) work on planes of
+/// `patches × factor`.
+pub struct ConvMap<'a> {
+    pub input: &'a wgpu::Buffer,
+    pub output: &'a wgpu::Buffer,
+    /// added to the result (same layout as the output)
+    pub residual: Option<&'a wgpu::Buffer>,
+    /// input plane
+    pub ih: usize,
+    pub iw: usize,
+    pub cin: usize,
+    pub cout: usize,
+    /// kernel size (odd), for `up` the factor
+    pub k: usize,
+    /// 1 or 2; ignored for `up`
+    pub stride: usize,
+    pub up: bool,
+    /// as the ONNX operators store them: `[cout][cin][k][k]`, for `up` `[cin][cout][k][k]`
+    pub weights: &'a [f32],
+    pub bias: Option<&'a [f32]>,
+    /// ReLU on the input / on the result (before the residual is added)
+    pub relu_in: bool,
+    pub relu_out: bool,
+}
+
+/// Output plane of a [`ConvMap`].
+pub fn conv_map_plane(ih: usize, iw: usize, k: usize, stride: usize, up: bool) -> (usize, usize) {
+    if up {
+        (ih * k, iw * k)
+    } else {
+        let pad = k / 2;
+        ((ih + 2 * pad - k) / stride + 1, (iw + 2 * pad - k) / stride + 1)
+    }
+}
+
+/// Output channels padded to blocks of 8 (the kernel computes 8 per thread).
+fn map_cout_padded(cout: usize) -> usize {
+    cout.div_ceil(8) * 8
+}
+
+/// Bytes on the card of a [`ConvMap`]'s weights and bias.
+pub fn conv_map_bytes(cin: usize, cout: usize, k: usize) -> u64 {
+    4 * (cin * k * k * map_cout_padded(cout) + cout) as u64
+}
+
+/// Weights of a [`ConvMap`] for the kernel: `[taps · cin × coutp]` (k index = tap · cin + channel).
+fn map_weights(weights: &[f32], cin: usize, cout: usize, k: usize, up: bool) -> Vec<f32> {
+    let coutp = map_cout_padded(cout);
+    let mut out = vec![0f32; k * k * cin * coutp];
+    for co in 0..cout {
+        for ci in 0..cin {
+            for tap in 0..k * k {
+                let w = if up { weights[(ci * cout + co) * k * k + tap] } else { weights[(co * cin + ci) * k * k + tap] };
+                out[(tap * cin + ci) * coutp + co] = w;
+            }
+        }
+    }
+    out
+}
+
 /// What the matrix product does with its result.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Out {
@@ -456,6 +518,33 @@ impl Graph {
         let n = channels * oh * ow;
         let params = [n, ih, iw, oh, ow, align_corners as usize, x.offset, out.offset].map(|v| v as u32);
         self.pass(Kernel::Resize, &params, [Some(x.buffer), None, None, None], out.buffer, threads(n));
+    }
+
+    /// A convolution of pixel-major maps (see [`ConvMap`]); input and output must not share a buffer.
+    pub fn conv_map(&mut self, c: &ConvMap) {
+        assert!(c.up || (c.k % 2 == 1 && (c.stride == 1 || c.stride == 2)), "convolutions of odd size with stride 1 or 2");
+        assert_eq!(c.weights.len(), c.cin * c.cout * c.k * c.k, "weights of the convolution");
+        let (oh, ow) = conv_map_plane(c.ih, c.iw, c.k, c.stride, c.up);
+        let pixels = oh * ow;
+        let coutp = map_cout_padded(c.cout);
+        assert!(pixels.div_ceil(64) <= 65535, "convolution of maps: at most 4 million output pixels");
+        let wb = self.upload(&map_weights(c.weights, c.cin, c.cout, c.k, c.up));
+        let bias = c.bias.map_or_else(|| vec![0f32; c.cout], |b| b.to_vec());
+        assert_eq!(bias.len(), c.cout, "bias of the convolution");
+        let bb = self.upload(&bias);
+        let flags = c.relu_in as u32 | (c.relu_out as u32) << 1 | (c.residual.is_some() as u32) << 2;
+        let pad = if c.up { 0 } else { c.k / 2 };
+        let params = [c.ih, c.iw, c.cin, oh, ow, c.cout, coutp, c.up as usize, c.k, if c.up { c.k } else { c.stride }, pad, flags as usize, pixels].map(|v| v as u32);
+        self.pass(Kernel::ConvMap, &params, [Some(c.input), Some(&wb), Some(&bb), c.residual], c.output, [pixels.div_ceil(64) as u32, (coutp / 8) as u32]);
+    }
+
+    /// Bilinear resampling of a pixel-major map `ih × iw × channels` → `oh × ow × channels` (half-pixel centres as
+    /// ONNX/PyTorch, or `align_corners`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn resize_map(&mut self, x: &wgpu::Buffer, channels: usize, ih: usize, iw: usize, out: &wgpu::Buffer, oh: usize, ow: usize, align_corners: bool) {
+        let n = channels * oh * ow;
+        let params = [n, ih, iw, oh, ow, channels, align_corners as usize].map(|v| v as u32);
+        self.pass(Kernel::ResizeMap, &params, [Some(x), None, None, None], out, threads(n));
     }
 
     /// Bilinear samples of `channels` planes `h × w` at `points` points (`[points × 2]`, x and y in pixels, pixel

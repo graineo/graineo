@@ -329,6 +329,19 @@ pub fn rank_at(ranks: &str, q: [f32; 2]) -> Option<f32> {
     Some(map.data[(y * map.width + x) as usize] as f32 / 65535.0)
 }
 
+/// Like [`rank_at`], but the median of the `(2·radius+1)²` pixels around the point (a pipette sample: noise and a thin
+/// edge do not decide the depth); the window stays inside the map.
+pub fn rank_around(ranks: &str, q: [f32; 2], radius: u32) -> Option<f32> {
+    let map = resolve_depth(ranks)?;
+    let x = ((q[0].clamp(0.0, 1.0) * map.width as f32) as u32).min(map.width - 1);
+    let y = ((q[1].clamp(0.0, 1.0) * map.height as f32) as u32).min(map.height - 1);
+    let (x0, x1) = (x.saturating_sub(radius), (x + radius).min(map.width - 1));
+    let (y0, y1) = (y.saturating_sub(radius), (y + radius).min(map.height - 1));
+    let mut v: Vec<u16> = (y0..=y1).flat_map(|yy| (x0..=x1).map(move |xx| (xx, yy))).map(|(xx, yy)| map.data[(yy * map.width + xx) as usize]).collect();
+    v.sort_unstable();
+    Some(v[v.len() / 2] as f32 / 65535.0)
+}
+
 /// The data of one raster: 8-bit weights, row-major, `width × height`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RasterData {
@@ -734,6 +747,10 @@ mod tests {
         let at = |x: f32| s.sample([x, 0.5]);
         assert_eq!((at(0.125), at(0.375), at(0.625), at(0.875)), (0.0, 1.0, 1.0, 0.0));
         assert_eq!(rank_at(&ranks, [0.9, 0.5]), Some(1.0));
+        // the median ignores a single outlier next to the point
+        let spiky = remember_depth(Arc::new(DepthData { width: 5, height: 1, data: vec![100, 100, 65535, 100, 100] }));
+        assert_eq!(rank_around(&spiky, [0.5, 0.5], 1), Some(100.0 / 65535.0));
+        assert_eq!(rank_at(&spiky, [0.5, 0.5]), Some(1.0));
         let segs = remember_depth(Arc::new(DepthData { width: 4, height: 1, data: vec![segment_label(DepthClass::Near, 0); 4] }));
         let banded = RasterSource::Depth { model: "depth".into(), classes: vec![], toggled: vec![], ranks: String::new(), band: Some(b) };
         assert!(!present(&segs, &banded), "a range needs its nearness map");

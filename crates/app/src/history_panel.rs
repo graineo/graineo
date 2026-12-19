@@ -86,19 +86,22 @@ impl App {
         let response = section.show(ui, |ui| {
             // one row of CONTROL_H: the count and the button centred on one line, the button flush right; the
             // section's "?" card sits in its header (help::for_section, R4)
-            let w = ui.available_width();
-            ui.allocate_ui_with_layout(egui::vec2(w, lr::CONTROL_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.set_min_size(egui::vec2(w, lr::CONTROL_H));
-                let n = rows.len().saturating_sub(1);
-                ui.label(egui::RichText::new(crate::trf!("{n} Schritte", n = n)).small().color(lr::TEXT_DIM()));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let r = ui.add_enabled_ui(cursor > 0 && !rows.is_empty(), |ui| lr::secondary_button_sized(ui, (w > 230.0).then_some(lr::Icon::ArrowCounterClockwise), "Original", 0.0, lr::CONTROL_H)).inner;
-                    lr::hover_tip(ui, &r, crate::tr("Zum Original springen (die Schritte bleiben im Verlauf)"));
-                    if r.clicked() {
-                        jump = Some(0);
-                    }
+            // without steps the list says "Keine Änderungen" once; the count and "Original" only with steps
+            if !rows.is_empty() {
+                let w = ui.available_width();
+                ui.allocate_ui_with_layout(egui::vec2(w, lr::CONTROL_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_min_size(egui::vec2(w, lr::CONTROL_H));
+                    let n = rows.len().saturating_sub(1);
+                    ui.label(egui::RichText::new(crate::trf!("{n} Schritte", n = n)).small().color(lr::TEXT_DIM()));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let r = ui.add_enabled_ui(cursor > 0 && !rows.is_empty(), |ui| lr::secondary_button_sized(ui, (w > 230.0).then_some(lr::Icon::ArrowCounterClockwise), "Original", 0.0, lr::CONTROL_H)).inner;
+                        lr::hover_tip(ui, &r, crate::tr("Zum Original springen (die Schritte bleiben im Verlauf)"));
+                        if r.clicked() {
+                            jump = Some(0);
+                        }
+                    });
                 });
-            });
+            }
             let height = ROW_H * ROWS;
             egui::ScrollArea::vertical().id_salt(("verlauf-liste", card)).auto_shrink([false, true]).max_height(height).min_scrolled_height(0.0).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;

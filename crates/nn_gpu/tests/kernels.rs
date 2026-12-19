@@ -3,7 +3,7 @@
 //! `cargo test --release -p nn_gpu --test kernels -- --nocapture`; on a second backend through
 //! `scripts/gpu-equivalence.sh` (Metal and lavapipe).
 
-use nn_gpu::{Act, Attention, Conv, Graph, Out, View};
+use nn_gpu::{Act, Attention, Conv, ConvMap, Graph, Out, View};
 
 fn data(len: usize, seed: u32) -> Vec<f32> {
     let mut s = seed.wrapping_mul(2654435761).wrapping_add(1);
@@ -530,4 +530,125 @@ fn mask_bias_matches() {
         }
     }
     assert_eq!(got, want, "mask bias");
+}
+
+/// Reference convolution of pixel-major maps (k×k, stride 1 or 2, zero padding k/2), weights `[cout][cin][k][k]`.
+#[allow(clippy::too_many_arguments)]
+fn conv_map_ref(x: &[f32], ih: usize, iw: usize, cin: usize, cout: usize, k: usize, stride: usize, wt: &[f32], bias: &[f32], relu_in: bool, relu_out: bool, res: Option<&[f32]>) -> Vec<f32> {
+    let pad = k / 2;
+    let (oh, ow) = ((ih + 2 * pad - k) / stride + 1, (iw + 2 * pad - k) / stride + 1);
+    let mut out = vec![0f32; oh * ow * cout];
+    for oy in 0..oh {
+        for ox in 0..ow {
+            for o in 0..cout {
+                let mut s = bias[o] as f64;
+                for ky in 0..k {
+                    for kx in 0..k {
+                        let (sy, sx) = ((oy * stride + ky) as isize - pad as isize, (ox * stride + kx) as isize - pad as isize);
+                        if sy < 0 || sy >= ih as isize || sx < 0 || sx >= iw as isize {
+                            continue;
+                        }
+                        for c in 0..cin {
+                            let v = x[(sy as usize * iw + sx as usize) * cin + c];
+                            let v = if relu_in { v.max(0.0) } else { v };
+                            s += wt[((o * cin + c) * k + ky) * k + kx] as f64 * v as f64;
+                        }
+                    }
+                }
+                let mut v = s as f32;
+                if relu_out {
+                    v = v.max(0.0);
+                }
+                let i = (oy * ow + ox) * cout + o;
+                out[i] = v + res.map_or(0.0, |r| r[i]);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn convolutions_of_pixel_major_maps_match() {
+    // planes of any size (odd, not a multiple of 4), channels that do not fill a block of 8, stride 1 and 2, the
+    // ReLUs and the residual
+    for (ih, iw, cin, cout, k, stride, relu_in, relu_out, residual) in [
+        (9, 13, 5, 11, 3, 1, false, false, false),
+        (9, 13, 5, 11, 3, 2, false, true, false),
+        (7, 6, 16, 8, 3, 1, true, true, true),
+        (10, 9, 12, 20, 1, 1, false, false, true),
+        (5, 7, 3, 1, 1, 1, true, false, false),
+        (12, 18, 24, 64, 3, 2, false, false, false),
+    ] {
+        let Some(mut g) = Graph::for_test("conv map test") else { return };
+        let (x, wt, bias) = (data(ih * iw * cin, 21), data(cout * cin * k * k, 22), data(cout, 23));
+        let (oh, ow) = nn_gpu::conv_map_plane(ih, iw, k, stride, false);
+        let res = data(oh * ow * cout, 24);
+        let xb = g.upload(&x);
+        let rb = g.upload(&res);
+        let o = g.buffer(oh * ow * cout);
+        g.conv_map(&ConvMap { input: &xb, output: &o, residual: residual.then_some(&rb), ih, iw, cin, cout, k, stride, up: false, weights: &wt, bias: Some(&bias), relu_in, relu_out });
+        let got = run(g, &o, 0, oh * ow * cout);
+        let want = conv_map_ref(&x, ih, iw, cin, cout, k, stride, &wt, &bias, relu_in, relu_out, residual.then_some(&res[..]));
+        close(&got, &want, 1e-5, &format!("conv map {ih}×{iw} {cin}→{cout} k{k} s{stride}"));
+    }
+}
+
+#[test]
+fn transposed_convolutions_of_pixel_major_maps_match() {
+    for (ih, iw, cin, cout, f) in [(5, 7, 6, 9, 4), (4, 3, 10, 16, 2), (3, 5, 2, 1, 4)] {
+        let Some(mut g) = Graph::for_test("conv map up test") else { return };
+        let (x, wt, bias) = (data(ih * iw * cin, 31), data(cin * cout * f * f, 32), data(cout, 33));
+        let xb = g.upload(&x);
+        let (oh, ow) = (ih * f, iw * f);
+        let o = g.buffer(oh * ow * cout);
+        g.conv_map(&ConvMap { input: &xb, output: &o, residual: None, ih, iw, cin, cout, k: f, stride: f, up: true, weights: &wt, bias: Some(&bias), relu_in: false, relu_out: false });
+        let got = run(g, &o, 0, oh * ow * cout);
+        let mut want = vec![0f32; oh * ow * cout];
+        for oy in 0..oh {
+            for ox in 0..ow {
+                for co in 0..cout {
+                    let (iy, ix, dy, dx) = (oy / f, ox / f, oy % f, ox % f);
+                    let mut s = bias[co] as f64;
+                    for ci in 0..cin {
+                        s += x[(iy * iw + ix) * cin + ci] as f64 * wt[((ci * cout + co) * f + dy) * f + dx] as f64;
+                    }
+                    want[(oy * ow + ox) * cout + co] = s as f32;
+                }
+            }
+        }
+        close(&got, &want, 1e-5, &format!("transposed conv map {ih}×{iw} {cin}→{cout} f{f}"));
+    }
+}
+
+#[test]
+fn resizing_of_pixel_major_maps_matches() {
+    for (ih, iw, c, oh, ow, align) in [(5, 7, 6, 11, 13, true), (5, 7, 3, 10, 9, false), (6, 4, 5, 3, 2, true)] {
+        let Some(mut g) = Graph::for_test("resize map test") else { return };
+        let x = data(ih * iw * c, 41);
+        let xb = g.upload(&x);
+        let o = g.buffer(oh * ow * c);
+        g.resize_map(&xb, c, ih, iw, &o, oh, ow, align);
+        let got = run(g, &o, 0, oh * ow * c);
+        let mut want = vec![0f32; oh * ow * c];
+        for oy in 0..oh {
+            for ox in 0..ow {
+                let src = |o: usize, i: usize, n: usize| -> f64 {
+                    if align {
+                        if n > 1 { o as f64 * (i - 1) as f64 / (n - 1) as f64 } else { 0.0 }
+                    } else {
+                        ((o as f64 + 0.5) * i as f64 / n as f64 - 0.5).max(0.0)
+                    }
+                };
+                let (fy, fx) = (src(oy, ih, oh), src(ox, iw, ow));
+                let (y0, x0) = ((fy.floor() as usize).min(ih - 1), (fx.floor() as usize).min(iw - 1));
+                let (y1, x1) = ((y0 + 1).min(ih - 1), (x0 + 1).min(iw - 1));
+                let (ty, tx) = (fy - y0 as f64, fx - x0 as f64);
+                for ch in 0..c {
+                    let v = |y: usize, xx: usize| x[(y * iw + xx) * c + ch] as f64;
+                    want[(oy * ow + ox) * c + ch] = ((v(y0, x0) * (1.0 - tx) + v(y0, x1) * tx) * (1.0 - ty) + (v(y1, x0) * (1.0 - tx) + v(y1, x1) * tx) * ty) as f32;
+                }
+            }
+        }
+        close(&got, &want, 1e-5, &format!("resize map {ih}×{iw}→{oh}×{ow} align {align}"));
+    }
 }

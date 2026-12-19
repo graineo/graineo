@@ -8,7 +8,6 @@
 //! at the ends of the paper curve (deepest black, brightest white) the paper curve is no longer involved.
 //! The mask structure stays the same as in "Develop" (`settings.local`).
 
-use crate::menu::i18n::DeComma as _;
 use eframe::egui;
 
 use crate::area_tray::{PartOptions, Parts};
@@ -28,15 +27,11 @@ impl Default for Dodge {
     }
 }
 
-/// Label of the strength: direction and value.
-pub fn strength_text(ev: f32) -> String {
-    if ev.abs() < 0.005 {
-        "0,00 EV".to_string()
-    } else if ev > 0.0 {
-        crate::trf!("Abwedeln +{a} EV", a = format!("{ev:.2}").de_comma())
-    } else {
-        crate::trf!("Nachbelichten −{a} EV", a = format!("{:.2}", -ev).de_comma())
-    }
+/// Tooltip over the strength slider that starts at `top`: what its sign means.
+fn direction_tip(ui: &mut egui::Ui, top: f32) {
+    let rect = egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), top), egui::pos2(ui.max_rect().right(), ui.cursor().top()));
+    let r = ui.interact(rect, ui.id().with(("dodge-direction", top as i32)), egui::Sense::hover());
+    lr::hover_tip(ui, &r, &crate::tr("Positiv: Abwedeln (heller), negativ: Nachbelichten (dunkler)"));
 }
 
 impl App {
@@ -48,22 +43,19 @@ impl App {
         let count = self.entries[index].settings.local.as_ref().map_or(0, |d| d.layers.len());
         let mut new_mask = false;
         parts.part(ui, "dodge_new", "Neu", PartOptions { open_at_start: true, ..Default::default() }, |ui| {
-            // one row: kind and the button (the button never breaks into a line of its own; in a narrow panel it keeps
-            // only its symbol instead of running out of the panel)
-            ui.horizontal(|ui| {
-                lr::segmented_pad(ui, &mut self.darkroom.dodge.kind, &[(0, crate::tr("Pinsel")), (1, crate::tr("Verlauf"))], 9.0);
-                ui.add_space(4.0);
-                let button = lr::secondary_button_fit(ui, lr::Icon::Plus, "Neue Maske");
-                lr::hover_tip(ui, &button, "Neue Maske zum Abwedeln oder Nachbelichten anlegen");
-                if button.clicked() {
-                    new_mask = true;
-                }
-            });
+            lr::segmented_full(ui, &mut self.darkroom.dodge.kind, &[(0, crate::tr("Pinsel")), (1, crate::tr("Verlauf"))]);
+            ui.add_space(lr::ITEM_GAP);
+            let button = lr::secondary_button_full(ui, Some(lr::Icon::Plus), "Neue Maske");
+            lr::hover_tip(ui, &button, "Neue Maske zum Abwedeln oder Nachbelichten anlegen");
+            if button.clicked() {
+                new_mask = true;
+            }
             let mut t = self.darkroom.dodge.strength as f64;
+            let top = ui.cursor().top();
             if lr::slider(ui, "Stärke", &mut t, -2.0..=2.0, 0.5, 0.05) {
                 self.darkroom.dodge.strength = t as f32;
             }
-            ui.label(egui::RichText::new(strength_text(self.darkroom.dodge.strength)).small().color(lr::TEXT_DIM()));
+            direction_tip(ui, top);
         });
         if count > 0 {
             b.selected = b.selected.min(count - 1);
@@ -95,10 +87,11 @@ impl App {
                     }
                     if let Some(l) = d.layers.get_mut(b.selected) {
                         let mut t = l.adjustments.exposure as f64;
+                        let top = ui.cursor().top();
                         if lr::slider(ui, "Stärke", &mut t, -2.0..=2.0, 0.0, 0.05) {
                             l.adjustments.exposure = t as f32;
                         }
-                        ui.label(egui::RichText::new(strength_text(l.adjustments.exposure)).small().color(lr::TEXT_DIM()));
+                        direction_tip(ui, top);
                     }
                 }
             });
@@ -197,13 +190,6 @@ mod tests {
         a.leave_darkroom();
         step_frame(&ctx, &mut a, &mut clock);
         assert_eq!(a.entries[i].settings.local.as_ref().unwrap().layers.len(), 1);
-    }
-
-    #[test]
-    fn strength_text_names_the_direction() {
-        assert_eq!(strength_text(0.0), "0,00 EV");
-        assert_eq!(strength_text(0.5), "Abwedeln +0,50 EV");
-        assert_eq!(strength_text(-1.25), "Nachbelichten −1,25 EV");
     }
 
     #[test]

@@ -74,7 +74,7 @@ pub fn run(args: &[String]) -> Result<()> {
         let wb = g.wb;
         let counts: Vec<f32> = m.px.iter().flat_map(|p| [p[0] / wb[0] * sat[0], p[1] / wb[1] * sat[1], p[2] / wb[2] * sat[2]]).collect();
         write_rgb32(&format!("{out}.counts.tif"), w, h, &counts)?;
-        let lin = develop::Linear { mono: false, haze: None, toneq: None, width: w, height: h, data: counts, detail: None };
+        let lin = develop::Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data: counts, detail: None };
         let img = develop::render(&lin, &s.cal, &develop::Settings::default(), None);
         let f = std::io::BufWriter::new(std::fs::File::create(format!("{out}.srgb.tif"))?);
         tiff::encoder::TiffEncoder::new(f)?.write_image::<tiff::encoder::colortype::RGB16>(img.width as u32, img.height as u32, &img.data)?;

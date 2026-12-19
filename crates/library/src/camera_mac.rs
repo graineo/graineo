@@ -78,6 +78,9 @@ struct Entry {
     /// chosen as source: the session is wanted (and opened again when the camera comes back)
     wanted: bool,
     catalog: Vec<SourceFile>,
+    /// the file objects already in `catalog` (by address): a camera announces files again, and thousands of small
+    /// announcements must not each walk the whole list
+    seen: std::collections::HashSet<usize>,
     files: HashMap<String, Obj<Retained<ICCameraFile>>>,
     /// the camera reported its catalog complete for the open session (only then does the list count)
     catalog_done: bool,
@@ -86,6 +89,8 @@ struct Entry {
     announced: Vec<(SourceFile, Obj<Retained<ICCameraFile>>)>,
     /// an empty complete list: when it was last read again, and how often
     empty_check: Option<(Instant, u32)>,
+    /// a locked camera was seen unlocked since this moment (its session is opened again once that lasts)
+    unlocked_since: Option<Instant>,
     /// close and open the session again ("Neu einlesen")
     reopen: bool,
     /// automatic reopenings for an empty list (at most one per choice)
@@ -96,12 +101,13 @@ struct Entry {
 
 impl Entry {
     fn new(id: String, name: String, device: Option<Obj<Retained<ICCameraDevice>>>, state: CamState, wanted: bool) -> Entry {
-        Entry { id, name, device, state, wanted, catalog: Vec::new(), files: HashMap::new(), catalog_done: false, announced: Vec::new(), empty_check: None, reopen: false, auto_reopened: false, storages_asked: false }
+        Entry { id, name, device, state, wanted, catalog: Vec::new(), seen: Default::default(), files: HashMap::new(), catalog_done: false, announced: Vec::new(), empty_check: None, unlocked_since: None, reopen: false, auto_reopened: false, storages_asked: false }
     }
 
     /// Forget everything of the session (closed, pulled).
     fn reset(&mut self) {
         self.catalog.clear();
+        self.seen.clear();
         self.files.clear();
         self.catalog_done = false;
         self.announced.clear();
@@ -223,7 +229,9 @@ define_class!(
                         add_files(e, new);
                         e.state = CamState::Ready(e.catalog.len());
                     } else {
-                        // kept until the catalog is complete (its list may still be empty then)
+                        // the files are there for the window at once (`listed_so_far`, thumbnails too) and kept
+                        // for the complete catalog (its list may still be empty then)
+                        add_files(e, new.iter().map(|(f, o)| (f.clone(), Obj(o.0.clone()))).collect());
                         e.announced.extend(new);
                     }
                 }
@@ -239,7 +247,9 @@ define_class!(
                 if let Some(e) = v.iter_mut().find(|e| e.id == id) {
                     e.catalog.retain(|f| !gone.contains(&f.rel));
                     for g in &gone {
-                        e.files.remove(g);
+                        if let Some(o) = e.files.remove(g) {
+                            e.seen.remove(&(Retained::as_ptr(&o.0) as usize));
+                        }
                     }
                     if matches!(e.state, CamState::Ready(_)) {
                         e.state = CamState::Ready(e.catalog.len());
@@ -372,6 +382,7 @@ impl Delegate {
         self.ivars().shared.with(|v| {
             if let Some(e) = v.iter_mut().find(|e| e.id == id) {
                 e.catalog.clear();
+                e.seen.clear();
                 e.files.clear();
                 add_files(e, files);
                 // what the camera announced before (the same objects are skipped)
@@ -471,9 +482,8 @@ fn files_of(items: &NSArray<ICCameraItem>) -> Vec<(SourceFile, Obj<Retained<ICCa
 
 fn add_files(e: &mut Entry, files: Vec<(SourceFile, Obj<Retained<ICCameraFile>>)>) {
     // the camera may announce files again that the catalog already has: those are the same objects
-    let known: std::collections::HashSet<*const ICCameraFile> = e.files.values().map(|f| Retained::as_ptr(&f.0)).collect();
     for (mut f, o) in files {
-        if known.contains(&Retained::as_ptr(&o.0)) {
+        if !e.seen.insert(Retained::as_ptr(&o.0) as usize) {
             continue;
         }
         // two cards in one camera can hold the same path: the second one gets its own folder in front
@@ -511,7 +521,9 @@ impl Browser {
         }
     }
 
-    pub fn rows(&self) -> Vec<Row> {
+    /// Housekeeping that talks to the camera (once per frame, never from [`Browser::rows`]): an empty complete
+    /// list is read again, the storages are asked for.
+    pub fn tick(&self) {
         // an empty complete list (seen after reconnecting or waking up): read it again every 2 s, after 10 tries
         // close and open the session once more; files that arrive later come in by `didAddItems` anyway
         let (again, reopen): (Vec<Retained<ICCameraDevice>>, Vec<String>) = self.shared.with(|v| {
@@ -566,6 +578,51 @@ impl Browser {
             log("leere Dateiliste: Sitzung neu öffnen");
             self.reload(&id);
         }
+        // a camera that marks itself locked (`ICDeviceLocked`) and shows no photos keeps its photos back: say so (it
+        // is not "empty"); once it is unlocked its catalog is read again
+        let unlocked: Vec<String> = self.shared.with(|v| {
+            let mut out = Vec::new();
+            for e in v.iter_mut() {
+                let Some(d) = &e.device else { continue };
+                // SAFETY: a plain property of the device, read on the main thread like the others
+                let locked = unsafe { d.0.isLocked() };
+                match (&e.state, locked) {
+                    (CamState::Ready(0) | CamState::InfoOnly(_), true) => {
+                        log("Kamera gesperrt und ohne Fotos: Fotos werden zurückgehalten");
+                        e.state = CamState::Locked;
+                        e.empty_check = None;
+                    }
+                    // opened again only when the camera stays unlocked for a moment (some flip the flag while they
+                    // switch modes)
+                    (CamState::Locked, false) => {
+                        let since = *e.unlocked_since.get_or_insert_with(Instant::now);
+                        if since.elapsed() >= Duration::from_millis(1500) {
+                            e.unlocked_since = None;
+                            out.push(e.id.clone());
+                        }
+                    }
+                    (CamState::Locked, true) => e.unlocked_since = None,
+                    _ => {}
+                }
+            }
+            out
+        });
+        for id in unlocked {
+            log("Kamera entsperrt: Sitzung neu öffnen");
+            self.reload(&id);
+        }
+    }
+
+    /// Does the camera `id` mark itself locked (`ICDeviceLocked`)? (diagnosis)
+    pub fn is_locked(&self, id: &str) -> Option<bool> {
+        let id = isrc::device_key(id);
+        let d = self.shared.with(|v| v.iter().find(|e| e.id == id).and_then(|e| e.device.as_ref().map(|d| d.0.clone())))?;
+        // SAFETY: a plain property of the device
+        Some(unsafe { d.isLocked() })
+    }
+
+    /// The cameras with their states (only reads; [`Browser::tick`] does the work).
+    pub fn rows(&self) -> Vec<Row> {
         self.shared.with(|v| {
             for e in v.iter_mut() {
                 // how far the camera has got with its list (it does not report every step itself)
@@ -774,7 +831,8 @@ impl CameraSource {
     fn file(&self, rel: &str) -> Result<Obj<Retained<ICCameraFile>>, String> {
         self.shared
             .with(|v| {
-                let e = v.iter().find(|e| e.id == self.id && matches!(e.state, CamState::Ready(_)))?;
+                // also while the catalog is still being listed: the files announced so far can be shown
+                let e = v.iter().find(|e| e.id == self.id && matches!(e.state, CamState::Ready(_) | CamState::Catalog(_)))?;
                 e.files.get(rel).map(|f| Obj(f.0.clone()))
             })
             .ok_or_else(|| if self.connected() { format!("{rel}: nicht mehr auf der Kamera") } else { "Kamera nicht verbunden".to_string() })
@@ -834,6 +892,9 @@ impl Source for CameraSource {
         self.shared
             .with(|v| v.iter().find(|e| e.id == self.id && matches!(e.state, CamState::Ready(_))).map(|e| e.catalog.clone()))
             .ok_or_else(|| "Kamera nicht bereit".to_string())
+    }
+    fn listed_so_far(&self) -> Option<Vec<SourceFile>> {
+        self.shared.with(|v| v.iter().find(|e| e.id == self.id && matches!(e.state, CamState::Opening | CamState::Catalog(_))).map(|e| e.catalog.clone()))
     }
     fn read_range(&self, rel: &str, offset: u64, len: u64) -> Result<Vec<u8>, String> {
         self.ask(

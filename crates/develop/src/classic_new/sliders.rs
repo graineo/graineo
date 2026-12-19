@@ -49,5 +49,5 @@ pub fn linear(path: &Path, cal: &Calibration, w: usize, h: usize, nr: (i8, i8), 
         }
     });
     let detail = high_pass.map(|hp| Arc::new(crate::sharpness::SharpDetail { l: hp.values, base: crate::sharpness::CLASSIC_HIGH_PASS, scale: 1.0 }));
-    Some(Linear { mono: false, haze: None, toneq: None, width: w, height: h, data, detail })
+    Some(Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail })
 }

@@ -263,8 +263,9 @@ pub fn line() -> String {
         Phase::Available { m, .. } | Phase::Downloading { m, .. } | Phase::Installing { m } => crate::trf!("graineo {v} ist verfügbar", v = m.version),
         _ if !st.line.is_empty() => st.line.clone(),
         _ => match update::last_check() {
-            Some(t) => crate::trf!("Installiert: {a} · zuletzt geprüft {b}", a = update::current_version(), b = when(t)),
-            None => crate::trf!("Installiert: {a}", a = update::current_version()),
+            // the installed version stands in the row "Version" of the page already
+            Some(t) => crate::trf!("Zuletzt geprüft {b}", b = when(t)),
+            None => String::new(),
         },
     }
 }

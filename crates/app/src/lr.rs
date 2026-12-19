@@ -1448,7 +1448,7 @@ pub fn apply_theme(ctx: &egui::Context) {
         scroll.dormant_background_opacity = 0.0;
         scroll.active_background_opacity = 0.0;
         scroll.interact_background_opacity = 0.0;
-        scroll.dormant_handle_opacity = 0.25;
+        scroll.dormant_handle_opacity = 0.0; // invisible at rest, shows on hover and drag
         scroll.active_handle_opacity = 0.4;
         scroll.interact_handle_opacity = 0.55;
         hard_edges(&mut scroll);
@@ -2279,29 +2279,47 @@ pub fn segmented_pad<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, opt
 
 /// Like [`segmented_pad`] with a tooltip per segment (`tips[i]`, German text, empty = none).
 pub fn segmented_tips<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], tips: &[&str], pad: f32) -> bool {
-    segmented_fill(ui, value, options, tips, &[], pad, SEG_ACTIVE())
+    segmented_fill(ui, value, options, tips, &[], pad, SEG_ACTIVE(), false)
 }
 
 /// Like [`segmented`] with segments that cannot be chosen: `locked[i]` non-empty = segment i is struck through, not
 /// clickable, and its tooltip gives the reason (German text, e.g. "Von einer Karte wird immer kopiert"). The value is
 /// never switched silently: the caller decides what happens when the chosen segment becomes locked.
 pub fn segmented_locked<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], locked: &[&str]) -> bool {
-    segmented_fill(ui, value, options, &[], locked, 10.0, SEG_ACTIVE())
+    segmented_fill(ui, value, options, &[], locked, 10.0, SEG_ACTIVE(), false)
 }
 
-/// [`segmented_locked`] with a tooltip per segment (`tips[i]`, German text, empty = none; a locked segment shows its
-/// reason instead).
-pub fn segmented_locked_tips<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], tips: &[&str], locked: &[&str]) -> bool {
-    segmented_fill(ui, value, options, tips, locked, 10.0, SEG_ACTIVE())
+/// [`segmented_tips`] across the full row width (the spare width shared by the segments): a choice of a card that
+/// stands among full-width menus and fields.
+pub fn segmented_tips_full<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], tips: &[&str], pad: f32) -> bool {
+    segmented_fill(ui, value, options, tips, &[], pad, SEG_ACTIVE(), true)
 }
 
-fn segmented_fill<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], tips: &[&str], locked: &[&str], pad: f32, active_fill: Color32) -> bool {
+/// A locked-capable choice with tooltips across the full row width (flush with the menus and lists around it).
+pub fn segmented_locked_full_tips<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], tips: &[&str], locked: &[&str]) -> bool {
+    segmented_fill(ui, value, options, tips, locked, 8.0, SEG_ACTIVE(), true)
+}
+
+fn segmented_fill<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], tips: &[&str], locked: &[&str], pad: f32, active_fill: Color32, stretch: bool) -> bool {
+    segmented_fill_rect(ui, value, options, tips, locked, pad, active_fill, stretch).0
+}
+
+/// [`segmented_fill`] that also returns the rect of the whole choice.
+fn segmented_fill_rect<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], tips: &[&str], locked: &[&str], pad: f32, active_fill: Color32, stretch: bool) -> (bool, egui::Rect) {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let h = CONTROL_H;
     let text_w: Vec<f32> = options.iter().map(|(_, l)| ui.painter().layout_no_wrap(crate::tr(l).to_string(), font.clone(), TEXT()).size().x).collect();
     // never wider than the visible panel (a wider row widened the layout of the whole section and pushed the values
     // of the sliders below out of sight): first less padding, then narrower segments with "…" (full name as tooltip)
-    let widths = segment_widths(&text_w, pad, visible_width(ui));
+    let mut widths = segment_widths(&text_w, pad, visible_width(ui));
+    if stretch {
+        // across the whole row, the spare width shared by the segments
+        let (sum, room) = (widths.iter().sum::<f32>(), visible_width(ui));
+        if sum < room {
+            let extra = (room - sum) / widths.len().max(1) as f32;
+            widths.iter_mut().for_each(|w| *w += extra);
+        }
+    }
     let (rect, _) = ui.allocate_exact_size(egui::vec2(widths.iter().sum(), h), egui::Sense::hover());
     let painter = ui.painter().clone();
     seg_frame(&painter, rect);
@@ -2344,7 +2362,7 @@ fn segmented_fill<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, option
             painter.hline((seg.center().x - gsize.x / 2.0 - 1.0)..=(seg.center().x + gsize.x / 2.0 + 1.0), y, Stroke::new(1.0, color));
         }
     }
-    changed
+    (changed, rect)
 }
 
 /// Frame of every segmented choice of the app (as Color | Black & White): dark ground, one fine continuous frame.
@@ -2364,8 +2382,8 @@ pub fn seg_ground(painter: &egui::Painter, seg: egui::Rect, active: bool, hovere
     }
 }
 
-/// Size of thumbnails (bottom bar of the library, import): grid symbol and a thin track with a narrow knob, laid out
-/// right to left (track, then the symbol in front of it). A click or drag sets the value; the wheel does nothing.
+/// Size of thumbnails (bottom bar of the library, import, contact sheet): a thin track with a narrow knob, laid out
+/// right to left. A click or drag sets the value; the wheel does nothing.
 pub fn size_slider(ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, width: f32, tip: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 24.0), egui::Sense::click_and_drag());
     let (lo, hi) = (*range.start(), *range.end());
@@ -2382,9 +2400,6 @@ pub fn size_slider(ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInc
     painter.rect_filled(egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(kw + 2.0, kh + 2.0)), 0.0, Color32::from_black_alpha(140));
     painter.rect_filled(egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(kw, kh)), 0.0, if hot { TEXT_STRONG() } else { SLIDER_KNOB() });
     hover_tip(ui, &resp, tip);
-    ui.add_space(8.0);
-    let (icon, _) = ui.allocate_exact_size(egui::vec2(14.0, 24.0), egui::Sense::hover());
-    paint_icon(ui.painter(), egui::Rect::from_center_size(icon.center(), egui::vec2(12.0, 12.0)), Icon::SquaresFour, TEXT_DIM());
     resp
 }
 
@@ -2492,6 +2507,30 @@ pub fn secondary_button_min(ui: &mut egui::Ui, icon: Option<Icon>, text: &str, m
     secondary_button_sized(ui, icon, text, min_w, 24.0)
 }
 
+/// [`secondary_button`] across the full available width: the single side action at the start of a card, flush with
+/// the full-width menus, tabs and [`segmented_full`] around it.
+pub fn secondary_button_full(ui: &mut egui::Ui, icon: Option<Icon>, text: &str) -> egui::Response {
+    let w = visible_width(ui);
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let label = crate::tr(text);
+    let icon_w = if icon.is_some() { 18.0 } else { 0.0 };
+    let natural = ui.painter().layout_no_wrap(label.to_string(), font.clone(), TEXT()).size().x + 20.0 + icon_w;
+    if natural <= w + 0.5 {
+        return secondary_button_min(ui, icon, text, w);
+    }
+    // too narrow for the caption: shortened with "…", the whole name as tooltip
+    let room = (w - 20.0 - icon_w).max(12.0);
+    let mut shown = label.to_string();
+    while shown.chars().count() > 1 && ui.painter().layout_no_wrap(format!("{shown}…"), font.clone(), TEXT()).size().x > room {
+        shown.pop();
+    }
+    let shown = format!("{}…", shown.trim_end());
+    // the shortened caption is its own text, not a key: no translation
+    let r = secondary_button_min(ui, icon, &shown, w);
+    hover_tip(ui, &r, &label);
+    r
+}
+
 /// Secondary buttons as one calm row: side by side at the same width when every caption fits its half, else one below the
 /// other, each at the full width. Returns the responses in the order of `texts`; the caller adds the tooltips.
 pub fn secondary_button_row(ui: &mut egui::Ui, texts: &[&str]) -> Vec<egui::Response> {
@@ -2586,16 +2625,17 @@ pub fn tool_rail_button_rect(ui: &mut egui::Ui, icon: Icon, on: bool, available:
 }
 
 /// Draw the active rail marker. The open panel is a blue surface; the closed panel is an edge stroke.
-pub fn rail_selection_marker(ui: &egui::Ui, rect: egui::Rect, side: crate::panel_zones::Side, open: bool) {
-    let t = ui.ctx().animate_bool_with_time(ui.make_persistent_id(("rail-selection", side)), open, 0.18);
+pub fn rail_selection_marker(ui: &egui::Ui, id: egui::Id, rect: egui::Rect, side: crate::panel_zones::Side, open: bool) {
+    // one animation per point: the area point and the open fach are marked at the same time, in different states
+    let t = ui.ctx().animate_bool_with_time(id.with(("rail-selection", side)), open, 0.18);
     let t = t * t * (3.0 - 2.0 * t);
     let x = if side == crate::panel_zones::Side::Left { rect.left() - 5.0 } else { rect.right() + 3.0 };
     let line = egui::Rect::from_min_max(egui::pos2(x, rect.top() + 6.0), egui::pos2(x + 2.0, rect.bottom() - 6.0));
     let mix = |a: f32, b: f32| egui::lerp(a..=b, t);
     let shape = egui::Rect::from_min_max(egui::pos2(mix(line.left(), rect.left()), mix(line.top(), rect.top())), egui::pos2(mix(line.right(), rect.right()), mix(line.bottom(), rect.bottom())));
-    let color = if side == crate::panel_zones::Side::Left { GOLD() } else { BLUE() };
-    ui.painter().rect_filled(shape, RADIUS_INNER * t, color.gamma_multiply(1.0 - t));
-    ui.painter().rect_filled(shape, RADIUS_INNER * t, BLUE().gamma_multiply(t));
+    // one colour on both sides and in both states: the edge stroke of the collapsed panel is the same blue as the filled
+    // button of the open one (the left stroke was gold before, the right one blue)
+    ui.painter().rect_filled(shape, RADIUS_INNER * t, BLUE());
 }
 
 /// Mark under a rail symbol whose tool changed the photo (`rail_marks`): [`TEXT`] on the rail, [`ON_BLUE`] on the
@@ -2645,7 +2685,7 @@ pub fn tool_rail_button_labeled_marker(ui: &mut egui::Ui, icon: Icon, label: Opt
     };
     let painter = ui.painter();
     if let Some((side, open)) = marker {
-        rail_selection_marker(ui, rect, side, open);
+        rail_selection_marker(ui, resp.id, rect, side, open);
     } else {
         painter.rect_filled(rect, RADIUS_INNER, fill);
     }
@@ -3168,9 +3208,9 @@ pub fn labeled_segmented<T: PartialEq + Clone>(ui: &mut egui::Ui, label: &str, v
             // the name on the middle of the segments
             field_label_sized(ui, label, row.label_w, CONTROL_H);
             if row.fill {
-                segmented_full_tips(ui, value, options, row.tips).0
+                segmented_fill(ui, value, options, row.tips, &[], row.pad, SEG_ACTIVE(), true)
             } else {
-                segmented_fill(ui, value, options, row.tips, &[], row.pad, SEG_ACTIVE())
+                segmented_fill(ui, value, options, row.tips, &[], row.pad, SEG_ACTIVE(), false)
             }
         })
         .inner
@@ -3179,7 +3219,7 @@ pub fn labeled_segmented<T: PartialEq + Clone>(ui: &mut egui::Ui, label: &str, v
             let (r, _) = ui.allocate_exact_size(egui::vec2(room, 16.0), egui::Sense::hover());
             label_name(ui.painter(), egui::pos2(r.left(), r.center().y), label, if ui.is_enabled() { SLIDER_NAME() } else { DIMMED() });
             ui.set_max_width(room);
-            segmented_full_tips(ui, value, options, row.tips).0
+            segmented_fill(ui, value, options, row.tips, &[], row.pad, SEG_ACTIVE(), true)
         })
         .inner
     }
@@ -5519,42 +5559,7 @@ pub fn segmented_full_with_tips<T: PartialEq + Clone>(ui: &mut egui::Ui, value: 
 
 /// [`segmented_full_rect`] with a tooltip per segment (`tips[i]`, German text, empty = none).
 fn segmented_full_tips<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], tips: &[&str]) -> (bool, egui::Rect) {
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let h = CONTROL_H;
-    let w = ui.available_width();
-    let natural: Vec<f32> = options.iter().map(|(_, l)| ui.painter().layout_no_wrap(crate::tr(l).to_string(), font.clone(), TEXT()).size().x + 8.0).collect();
-    let sum: f32 = natural.iter().sum();
-    let widths: Vec<f32> = if sum >= w {
-        natural.iter().map(|x| x * w / sum.max(1.0)).collect()
-    } else {
-        let extra = (w - sum) / options.len().max(1) as f32;
-        natural.iter().map(|x| x + extra).collect()
-    };
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
-    let painter = ui.painter().clone();
-    seg_frame(&painter, rect);
-    let base = ui.scope_id().with(("lr-segmented-full", options.first().map(|o| o.1).unwrap_or_default()));
-    let mut x = rect.left();
-    let mut changed = false;
-    for (i, ((v, label), sw)) in options.iter().zip(&widths).enumerate() {
-        let seg = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(*sw, h));
-        x += sw;
-        let resp = ui.interact(seg, base.with(i), egui::Sense::click());
-        if let Some(t) = tips.get(i).filter(|t| !t.is_empty()) {
-            hover_tip(ui, &resp, &crate::tr(t));
-        }
-        if resp.clicked() && *value != *v {
-            *value = v.clone();
-            changed = true;
-        }
-        let active = *value == *v;
-        seg_ground(&painter, seg, active, resp.hovered(), SEG_ACTIVE());
-        // no divider between the segments (user, 30.11.2026): the chosen one stands out by its fill alone
-        let color = if active { TEXT_STRONG() } else if resp.hovered() { TEXT() } else { TEXT_DIM() };
-        let galley = painter.layout_no_wrap(crate::tr(label).to_string(), font.clone(), color);
-        painter.with_clip_rect(seg.shrink(1.0)).galley(seg.center() - galley.size() / 2.0, galley, color);
-    }
-    (changed, rect)
+    segmented_fill_rect(ui, value, options, tips, &[], 8.0, SEG_ACTIVE(), true)
 }
 
 /// Icon and name in one line (for [`icon_select`]); `PLACEHOLDER` takes the text colour of the widget.
@@ -6123,6 +6128,10 @@ pub enum DrawnIcon {
     TwoFields,
     /// A 3D LUT: a cube in a plain isometric outline
     Cube,
+    /// Timeline of the grid: a vertical rail with month ticks and a position stroke
+    Timeline,
+    /// Grid options: two sliders (a line each with a knob)
+    GridOptions,
 }
 
 /// Paints `icon` into `rect` (square, thin lines like Phosphor Light).
@@ -6154,6 +6163,21 @@ pub fn paint_drawn_icon(painter: &egui::Painter, rect: egui::Rect, icon: DrawnIc
             painter.line_segment([ul, c], line);
             painter.line_segment([ur, c], line);
             painter.line_segment([c, bottom], line);
+        }
+        DrawnIcon::Timeline => {
+            painter.line_segment([p(12.0, 1.0), p(12.0, 15.0)], line);
+            for (y, len) in [(2.0, 4.0), (4.5, 2.0), (7.0, 2.0), (9.5, 4.0), (12.0, 2.0), (14.0, 2.0)] {
+                painter.line_segment([p(12.0 - len, y), p(12.0, y)], line);
+            }
+            // the position stroke across the rail
+            painter.line_segment([p(2.5, 6.0), p(14.5, 6.0)], egui::Stroke::new(1.8 * k.max(1.0), color));
+        }
+        DrawnIcon::GridOptions => {
+            for (y, x) in [(4.5, 5.0), (11.5, 11.0)] {
+                painter.line_segment([p(1.5, y), p(14.5, y)], line);
+                painter.circle_filled(p(x, y), 2.4 * k, PANEL());
+                painter.circle_stroke(p(x, y), 2.4 * k, line);
+            }
         }
     }
 }
@@ -6686,6 +6710,9 @@ mod contrast_tests {
                 let mut checks: Vec<(String, f64, f64)> = Vec::new();
                 // 1.7: the surfaces stand apart from the window ground (the top bar, the gaps)
                 checks.push(("PANEL / IMAGE_BG".into(), ratio(PANEL(), IMAGE_BG()), 1.1));
+                // jump bar of the grid (grid_jump_bar.rs): marks on the widened strip, position stroke at rest on the grid
+                checks.push(("TEXT_DIM / PANEL (timeline marks)".into(), ratio(TEXT_DIM(), PANEL()), 3.0));
+                checks.push(("gray 8c / IMAGE_BG (timeline position at rest)".into(), ratio(gray(0x8c), IMAGE_BG()), 3.0));
                 // primary text and symbols on the chosen segment
                 for (n, c, min) in [("TEXT", TEXT(), 4.5), ("TEXT_STRONG", TEXT_STRONG(), 4.5)] {
                     checks.push((format!("{n} / SEG_ACTIVE"), ratio(c, SEG_ACTIVE()), min));

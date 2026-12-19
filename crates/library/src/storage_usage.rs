@@ -65,12 +65,19 @@ pub struct Spec {
     pub limited: bool,
 }
 
+impl Spec {
+    /// A separately limited kind must not count towards the local-preview limit.
+    pub fn is_limited(&self) -> bool {
+        self.limited || (self.kind == Kind::OfflineCopies && preview::offline_limit_bytes().is_some())
+    }
+}
+
 /// All kinds, in the order of the overview.
 pub const KINDS: [Spec; 12] = [
     Spec { kind: Kind::SmallPreviews, id: "small", name: "Kleine Vorschauen", clear: Clear::Yes, limited: true },
     Spec { kind: Kind::LargePreviews, id: "large", name: "Große Vorschauen", clear: Clear::Yes, limited: true },
     Spec { kind: Kind::OfflineCopies, id: "offline", name: "Offline-Kopien", clear: Clear::Ask, limited: false },
-    Spec { kind: Kind::DevelopedPreviews, id: "developed", name: "Entwickelte Vorschauen", clear: Clear::No, limited: false },
+    Spec { kind: Kind::DevelopedPreviews, id: "developed", name: "Entwickelte Vorschauen", clear: Clear::Ask, limited: true },
     Spec { kind: Kind::FoveonBases, id: "foveon", name: "Foveon-Zwischenspeicher", clear: Clear::Yes, limited: true },
     Spec { kind: Kind::Merges, id: "merges", name: "HDR-Zwischenspeicher", clear: Clear::Yes, limited: true },
     Spec { kind: Kind::ApplePhotos, id: "apple", name: "Apple-Fotos-Originale", clear: Clear::Yes, limited: false },
@@ -81,8 +88,11 @@ pub const KINDS: [Spec; 12] = [
     Spec { kind: Kind::Library, id: "library", name: "Bibliothek", clear: Clear::No, limited: false },
 ];
 
+const LIMITED_OFFLINE: Spec = Spec { limited: true, ..KINDS[2] };
+
 impl Kind {
     pub fn spec(self) -> &'static Spec {
+        if self == Kind::OfflineCopies && preview::offline_limit_bytes().is_some() { return &LIMITED_OFFLINE; }
         KINDS.iter().find(|s| s.kind == self).expect("every kind is listed")
     }
 
@@ -90,7 +100,7 @@ impl Kind {
         KINDS.iter().find(|s| s.id == id).map(|s| s.kind)
     }
 
-    fn index(self) -> usize {
+    pub fn index(self) -> usize {
         KINDS.iter().position(|s| s.kind == self).expect("every kind is listed")
     }
 }
@@ -101,6 +111,7 @@ pub struct Places {
     /// preview store (small, large, offline copies; `developed-grid` inside)
     pub previews: PathBuf,
     pub developed: PathBuf,
+    pub last_view: PathBuf,
     pub foveon: Option<PathBuf>,
     pub merges: PathBuf,
     pub apple: PathBuf,
@@ -121,6 +132,7 @@ impl Places {
         let base = previews.parent().map(Path::to_path_buf).unwrap_or_else(|| previews.clone());
         Places {
             developed: preview::developed_folder(),
+            last_view: preview::last_view_folder(),
             other: vec![previews.join("fingerprints"), base.join("faces")],
             previews,
             foveon,
@@ -160,6 +172,8 @@ pub struct Usage {
     /// free space and size of the volume of the preview store
     pub free: Option<u64>,
     pub volume: Option<u64>,
+    /// Offline-copy bytes whose originals are currently unreachable.
+    pub offline_unreachable: u64,
 }
 
 impl Usage {
@@ -179,7 +193,7 @@ impl Usage {
     /// What counts towards the cache limit: the kinds marked `limited`, without the previews of protected photos
     /// (their small previews are counted as small previews but never trimmed).
     pub fn limited(&self) -> u64 {
-        KINDS.iter().filter(|s| s.limited).map(|s| if matches!(s.kind, Kind::SmallPreviews | Kind::LargePreviews) { self.clearable_of(s.kind) } else { self.of(s.kind) }).sum()
+        KINDS.iter().filter(|s| s.kind != Kind::OfflineCopies && s.is_limited()).map(|s| if matches!(s.kind, Kind::SmallPreviews | Kind::LargePreviews | Kind::DevelopedPreviews) { self.clearable_of(s.kind) } else { self.of(s.kind) }).sum()
     }
 }
 
@@ -198,15 +212,32 @@ fn store_clearable(level: u32, protected: bool, protection_known: bool) -> bool 
     protection_known && (preview::is_heavy(level) || !protected)
 }
 
+/// CPU time of the calling thread in ms (0 where unknown): tells counting work from waiting for a busy machine in the
+/// trace of the test hook.
+pub fn thread_cpu_ms() -> u64 {
+    #[cfg(unix)]
+    {
+        let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: plain query into a local struct.
+        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) } == 0 {
+            return t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000;
+        }
+    }
+    0
+}
+
 /// Count everything (runs in the calling thread; the app calls it from a background thread). `store`: the open
 /// preview store (its inventory is in memory; without it the store folder is counted as small previews).
 pub fn count(places: &Places, store: Option<&preview::Cache>) -> Usage {
+    count_progress(places, store, |_, _| {})
+}
+
+/// Count each kind in turn, publishing completed values without waiting for slower folders.
+pub fn count_progress(places: &Places, store: Option<&preview::Cache>, mut ready: impl FnMut(Kind, &Usage)) -> Usage {
     let mut u = Usage::default();
     let mut add = |k: Kind, b: u64, clearable: bool| {
         u.bytes[k.index()] += b;
-        if clearable {
-            u.clearable[k.index()] += b;
-        }
+        if clearable { u.clearable[k.index()] += b; }
     };
     match store {
         Some(c) => {
@@ -215,19 +246,38 @@ pub fn count(places: &Places, store: Option<&preview::Cache>) -> Usage {
                 let p = c.is_protected(key);
                 add(store_kind(level, p), b, store_clearable(level, p, known));
             }
+            // the store by image ID: small previews and offline copies; those of photos whose original is not
+            // reachable are the only view they have and stay
+            for (_, kind, b, unreachable) in c.store().inventory() {
+                match kind {
+                    preview::store::Kind::Small => add(Kind::SmallPreviews, b, known && !unreachable),
+                    preview::store::Kind::Offline => add(Kind::OfflineCopies, b, known && !unreachable),
+                }
+            }
         }
         None => add(Kind::SmallPreviews, shard_bytes(&places.previews), false),
     }
+    for k in [Kind::SmallPreviews, Kind::LargePreviews] { ready(k, &u); }
+    u.offline_unreachable = store.map_or(0, |c| c.offline_unreachable_bytes() + c.store().offline_unreachable_bytes());
+    ready(Kind::OfflineCopies, &u);
     let folder = |p: &Path| crate::cache_limit::folder_bytes(p);
-    add(Kind::DevelopedPreviews, folder(&places.developed), false);
-    add(Kind::FoveonBases, places.foveon.as_deref().map_or(0, folder), true);
-    add(Kind::Merges, folder(&places.merges), true);
-    add(Kind::ApplePhotos, folder(&places.apple), true);
-    add(Kind::Other, places.other.iter().map(|p| folder(p)).sum(), false);
-    add(Kind::Modules, folder(&places.modules), false);
-    add(Kind::Logs, places.logs.as_deref().map_or(0, folder), false);
-    add(Kind::Backups, places.backups.iter().map(|p| crate::backup::list(p).iter().map(|f| std::fs::metadata(f).map_or(0, |m| m.len())).sum::<u64>()).sum(), false);
-    add(Kind::Library, std::fs::metadata(places.data.join("library.sqlite")).map_or(0, |m| m.len()) + folder(&places.data.join("journal")), false);
+    macro_rules! count_one { ($kind:expr, $bytes:expr, $clear:expr) => {{
+        let kind = $kind;
+        let b: u64 = $bytes;
+        u.bytes[kind.index()] += b;
+        if $clear { u.clearable[kind.index()] += b; }
+        ready(kind, &u);
+    }}; }
+    u.bytes[Kind::DevelopedPreviews.index()] += folder(&places.developed);
+    count_one!(Kind::DevelopedPreviews, folder(&places.last_view), true);
+    count_one!(Kind::FoveonBases, places.foveon.as_deref().map_or(0, folder), true);
+    count_one!(Kind::Merges, folder(&places.merges), true);
+    count_one!(Kind::ApplePhotos, folder(&places.apple), true);
+    count_one!(Kind::Other, places.other.iter().map(|p| folder(p)).sum(), false);
+    count_one!(Kind::Modules, folder(&places.modules), false);
+    count_one!(Kind::Logs, places.logs.as_deref().map_or(0, folder), false);
+    count_one!(Kind::Backups, places.backups.iter().map(|p| crate::backup::list(p).iter().map(|f| std::fs::metadata(f).map_or(0, |m| m.len())).sum::<u64>()).sum(), false);
+    count_one!(Kind::Library, std::fs::metadata(places.data.join("library.sqlite")).map_or(0, |m| m.len()) + folder(&places.data.join("journal")), false);
     u.free = crate::free(&places.previews);
     u.volume = crate::volume_size(&places.previews);
     u
@@ -243,7 +293,7 @@ fn shard_bytes(dir: &Path) -> u64 {
 /// Empty a kind of the preview store (small, large, offline copies): removes the entries [`store_clearable`] allows,
 /// through the store (file and inventory). Returns the bytes freed. Other kinds: 0 (their owners empty them).
 pub fn clear_previews(store: &preview::Cache, k: Kind) -> u64 {
-    if !matches!(k, Kind::SmallPreviews | Kind::LargePreviews | Kind::OfflineCopies) {
+    if !matches!(k, Kind::SmallPreviews | Kind::LargePreviews | Kind::OfflineCopies) || !preview::store_cleanup_allowed() {
         return 0;
     }
     let known = store.protection_known();
@@ -256,12 +306,21 @@ pub fn clear_previews(store: &preview::Cache, k: Kind) -> u64 {
             freed += b;
         }
     }
+    for (id, kind, b, unreachable) in store.store().inventory() {
+        let kind_of = match kind { preview::store::Kind::Small => Kind::SmallPreviews, preview::store::Kind::Offline => Kind::OfflineCopies };
+        if kind_of == k && known && !unreachable && roots.allows(&store.store().path(id, kind)) {
+            if store.store().remove_if_reachable(id, kind) { freed += b; }
+        }
+    }
     freed
 }
 
 /// Empty a folder kind: every regular file inside `dir` (also in subfolders) goes; links are never followed or
 /// removed, nothing outside `dir`, the folder itself stays. Returns the bytes freed.
 pub fn clear_folder(dir: &Path) -> u64 {
+    if !preview::store_cleanup_allowed() {
+        return 0;
+    }
     let roots = Roots::new(&[dir]);
     if roots.is_empty() {
         return 0;
@@ -318,6 +377,7 @@ mod tests {
         store.set_protection(HashSet::from([3]), HashSet::new());
         let places = Places {
             developed: previews.join("developed-grid"),
+            last_view: previews.join("developed"),
             foveon: Some(root.join("cache/spp")),
             merges: root.join("cache/merged"),
             apple: root.join("cache/apple-photos-originals"),
@@ -338,6 +398,36 @@ mod tests {
         file(&root.join("data/library.sqlite"), 50);
         file(&root.join("photos/DSC_0001.RAF"), 70);
         (root, places, store)
+    }
+
+    #[test]
+    fn last_views_move_count_and_trim_safely() {
+        let (root, places, store) = setup("last-views");
+        let old = root.join("data/previews/developed");
+        file(&old.join("1.jpg"), 100);
+        file(&old.join("2.jpg"), 200);
+        file(&old.join("3.jpg"), 300);
+        file(&places.last_view.join("3.jpg"), 20);
+        assert_eq!(preview::move_last_views(&old, &places.last_view).unwrap(), 2);
+        assert_eq!(std::fs::metadata(old.join("3.jpg")).unwrap().len(), 300, "a collision must not lose the old file");
+        let usage = count(&places, Some(&store));
+        assert_eq!(usage.of(Kind::DevelopedPreviews), 350);
+        assert_eq!(usage.clearable_of(Kind::DevelopedPreviews), 320);
+        for (name, age) in [("1.jpg", 1), ("2.jpg", 2), ("3.jpg", 3)] {
+            let f = std::fs::OpenOptions::new().write(true).open(places.last_view.join(name)).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(age)).unwrap();
+        }
+        let candidates = crate::cache_limit::scan_bases(&places.last_view, "jpg", std::time::SystemTime::now());
+        let plan = crate::cache_limit::plan(candidates, 320, 300, 100);
+        assert_eq!(plan.items.first().unwrap().path, places.last_view.join("1.jpg"));
+        let roots = Roots::new(&[&places.last_view]);
+        assert!(!roots.allows(&root.join("photos/DSC_0001.RAF")));
+        let result = crate::cache_limit::execute(&roots, &plan, &|i| std::fs::remove_file(&i.path).is_ok(), &|| true, &|_| {});
+        assert_eq!(result.removed, 1);
+        assert!(places.last_view.join("2.jpg").exists());
+        assert_eq!(clear_folder(&places.last_view), 220);
+        assert!(places.developed.join("5-512.jpg").exists(), "grid previews remain");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -425,9 +515,10 @@ mod tests {
         }
         // never emptied here
         assert_eq!(Kind::from_id("offline"), Some(Kind::OfflineCopies));
-        for k in [Kind::Backups, Kind::Modules, Kind::DevelopedPreviews, Kind::Library] {
+        for k in [Kind::Backups, Kind::Modules, Kind::Library] {
             assert_eq!(k.spec().clear, Clear::No);
         }
         assert_eq!(Kind::OfflineCopies.spec().clear, Clear::Ask);
+        assert_eq!(Kind::DevelopedPreviews.spec().clear, Clear::Ask);
     }
 }

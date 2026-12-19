@@ -781,7 +781,9 @@ impl crate::App {
                 }
             });
             ui.add_space(2.0);
-            ui.horizontal(|ui| {
+            // narrow panel: the menu stands under its label
+            let layout = if crate::lr::visible_width(ui) < LABEL_COL + 110.0 { egui::Layout::top_down(egui::Align::Min) } else { egui::Layout::left_to_right(egui::Align::Center) };
+            ui.with_layout(layout, |ui| {
                 crate::lr::field_label_w(ui, "Apple-Version", LABEL_COL);
                 ui.add_enabled_ui(blocked.is_none(), |ui| {
                     let newest = probe.as_ref().and_then(|p| apple::newest(&p.versions, &p.engine_default));
@@ -803,7 +805,7 @@ impl crate::App {
                     let resp = ui
                         .scope(|ui| {
                             crate::lr::field_style(ui);
-                            crate::lr::combo("apple-raw-version").width((crate::lr::visible_width(ui) - 44.0).clamp(60.0, 130.0)).selected_text(shown).show_ui(ui, |ui| {
+                            crate::lr::combo("apple-raw-version").width((crate::lr::visible_width(ui) - 44.0).max(60.0)).selected_text(shown).show_ui(ui, |ui| {
                                 if dev.is_none() {
                                     ui.selectable_value(&mut pin, None, newest_text);
                                 }
@@ -833,7 +835,7 @@ impl crate::App {
             ui.add_enabled_ui(compare_possible, |ui| {
                 let mut view = if self.apple.pipeline == Pipeline::Graineo { Pipeline::Graineo } else { Pipeline::Compare };
                 let tips = ["Die Entwicklung dieses Fotos", "Links graineo, rechts Apple; Zoomen und Verschieben wirken auf beide"];
-                let row = crate::lr::SegRow { tips: &tips, pad: 8.0, label_w: LABEL_COL, ..crate::lr::SegRow::DEFAULT };
+                let row = crate::lr::SegRow { tips: &tips, pad: 8.0, fill: true, label_w: LABEL_COL, ..crate::lr::SegRow::DEFAULT };
                 if crate::lr::labeled_segmented(ui, "Ansicht", &mut view, &[(Pipeline::Graineo, "Foto"), (Pipeline::Compare, "Vergleich")], row) {
                     self.apple.pipeline = view;
                 }
@@ -841,7 +843,7 @@ impl crate::App {
                 ui.add_enabled_ui(self.apple.pipeline != Pipeline::Graineo, |ui| {
                     let tip_n = "Rauschminderung, Schärfen und Objektivkorrektur auf beiden Seiten aus; Weißabgleich und Belichtung aus dem Foto";
                     let tip_s = "Jede Pipeline mit ihren eigenen Vorgaben – Apple und graineo machen dann nicht dieselben Schritte";
-                    let row = crate::lr::SegRow { tips: &[tip_n, tip_s], pad: 8.0, label_w: LABEL_COL, ..crate::lr::SegRow::DEFAULT };
+                    let row = crate::lr::SegRow { tips: &[tip_n, tip_s], pad: 8.0, fill: true, label_w: LABEL_COL, ..crate::lr::SegRow::DEFAULT };
                     crate::lr::labeled_segmented(ui, "Schritte", &mut self.apple.steps, &[(Steps::Neutral, "neutral"), (Steps::Standard, "Standard")], row);
                 });
             });
@@ -885,22 +887,24 @@ impl crate::App {
             // label column and value; a value longer than the panel is shortened with "…" (whole in the tooltip)
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
-                for (label, text, warn) in [(crate::tr("Entwickelt mit"), developed, false), (crate::tr("Zeit"), dev_time, false), (crate::tr("Vergleich"), compare_text, false), (crate::tr("Status"), status, bad)] {
-                    ui.horizontal(|ui| {
-                        // 1.7: labels in small spaced capitals like the rows above and the metadata
-                        let mut job = egui::text::LayoutJob::default();
-                        job.append(&label.to_uppercase(), 0.0, egui::TextFormat { font_id: egui::FontId::proportional(crate::lr::SMALL_SIZE), color: crate::lr::TEXT_DIM(), extra_letter_spacing: 1.1, ..Default::default() });
-                        ui.allocate_ui_with_layout(egui::vec2(LABEL_COL, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.set_min_width(LABEL_COL);
-                            ui.add(egui::Label::new(job).truncate());
-                        });
-                        let color = if warn { crate::lr::STATE_ERROR() } else { crate::lr::TEXT() };
+                for (label, text, warn) in [("Entwickelt mit", developed, false), ("Zeit", dev_time, false), ("Vergleich", compare_text, false), ("Status", status, bad)] {
+                    let color = if warn { crate::lr::STATE_ERROR() } else { crate::lr::TEXT() };
+                    // a narrow panel puts the value under its label instead of breaking it into single letters
+                    let stacked = crate::lr::visible_width(ui) - LABEL_COL < 110.0;
+                    let mut row = |ui: &mut egui::Ui| {
+                        // same label style as the rows above; a long value wraps instead of being cut
+                        crate::lr::field_label_w(ui, label, LABEL_COL);
                         let room = (crate::lr::visible_width(ui) - 4.0).max(20.0);
-                        let r = ui.allocate_ui_with_layout(egui::vec2(room, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(egui::RichText::new(&text).color(color)).truncate())
-                        }).inner;
-                        crate::lr::hover_tip(ui, &r, &text);
-                    });
+                        ui.scope(|ui| {
+                            ui.set_max_width(room);
+                            ui.add(egui::Label::new(egui::RichText::new(&text).color(color)).wrap());
+                        });
+                    };
+                    if stacked {
+                        ui.vertical(|ui| row(ui));
+                    } else {
+                        ui.horizontal_top(|ui| row(ui));
+                    }
                 }
             });
             if let Some(e) = new_engine {

@@ -4,7 +4,9 @@
 //! `library::cache_limit`, its trimming in `prefs_cache.rs`.
 //!
 //! Counting runs in a background thread (QoS background), at most every 20 s while the page is shown; the rows keep
-//! their place and show "wird gezählt …" until the first count is there.
+//! their place and show "wird gezählt …" until the kind is counted for the first time. A new count starts from the
+//! old values and replaces one kind after the other (never back to "wird gezählt …"); "Belegt" appears with the last
+//! kind, the plans of the cache limit follow without holding it up.
 //!
 //! Test hook (with `GRAINEO_DATA_DIR`): `GRAINEO_STORAGE_TEST="delay=<ms>;ask=<kind>;clear=<kind>@<s>"` delays each
 //! count, opens the confirmation of a kind, or empties a kind (as after the click and the confirmation) s seconds after
@@ -23,6 +25,8 @@ struct Snapshot {
     plan_auto: u64,
     plan_manual: u64,
     reaches: bool,
+    ready: [bool; su::KINDS.len()],
+    complete: bool,
     /// the preview store does not write (free space below its minimum)
     previews_paused: bool,
     min_free: u64,
@@ -32,6 +36,8 @@ struct Snapshot {
 
 static SNAPSHOT: Mutex<Option<(Snapshot, Instant)>> = Mutex::new(None);
 static COUNTING: AtomicBool = AtomicBool::new(false);
+/// something changed while a count was running: count once more right after it
+static RECOUNT: AtomicBool = AtomicBool::new(false);
 /// confirmation open for this kind
 static ASK: Mutex<Option<Kind>> = Mutex::new(None);
 /// emptying runs: (kind, start)
@@ -45,18 +51,29 @@ static SHOWN: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Where the kinds lie (opens the database for the backup targets: call from a background thread).
 pub(super) fn places() -> su::Places {
-    let backups = library::db::Db::standard()
+    let backups = library::db::Db::read_only(&library::db_path())
         .map(|db| {
             let mut v = vec![library::backup::target(&db)];
             v.extend(library::backup::second_target(&db).filter(|t| t.is_dir()));
             v
         })
         .unwrap_or_default();
-    su::Places::standard(develop::diskcache::dir(), rawdev::merged::cache_dir(), library::apple_originals::cache(), backups)
+    let mut p = su::Places::standard(develop::diskcache::dir(), rawdev::merged::cache_dir(), library::apple_originals::cache(), backups);
+    // the unpacked film data of this version: app data in the cache that cannot be emptied, like fingerprints and faces
+    p.other.extend(develop::film::embedded_data_place().map(|(cache, name)| cache.join(name)));
+    p
 }
 
 /// Count again soon (after emptying or trimming); the old values stay on screen until then.
 pub(super) fn recount() {
+    if COUNTING.load(Ordering::SeqCst) {
+        RECOUNT.store(true, Ordering::SeqCst);
+    } else {
+        recount_now();
+    }
+}
+
+fn recount_now() {
     if let Some(s) = SNAPSHOT.lock().unwrap().as_mut() {
         s.1 = Instant::now() - Duration::from_secs(3600);
     }
@@ -89,38 +106,84 @@ fn test_hook() -> &'static TestHook {
     })
 }
 
-/// The last count; starts counting in the background when there is none or it is older than 20 s.
+/// Look up where the kinds lie (once, in the background); counting waits for it so that the first count already
+/// includes the backup targets.
+fn known_places() -> Option<su::Places> {
+    let known = PLACES.get_or_init(|| Mutex::new(None)).lock().unwrap().clone();
+    if known.is_none() {
+        static LOOKING: AtomicBool = AtomicBool::new(false);
+        if !LOOKING.swap(true, Ordering::SeqCst) {
+            sysdirs::thread::spawn(|| {
+                let p = places();
+                *PLACES.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(p);
+            });
+        }
+    }
+    known
+}
+
+/// Publish a snapshot (the page repaints on its own while counting).
+fn publish(snap: Snapshot) {
+    *SNAPSHOT.lock().unwrap() = Some((snap, Instant::now()));
+}
+
+/// The last count; starts counting in the background when there is none or it is older than 20 s. A new count starts
+/// from the old values and replaces one kind after the other, so rows never fall back to "wird gezählt …".
 fn snapshot(ui: &egui::Ui) -> Option<Snapshot> {
     let s = SNAPSHOT.lock().unwrap().clone();
     let stale = s.as_ref().is_none_or(|s| s.1.elapsed() > Duration::from_secs(20));
-    if stale && !COUNTING.swap(true, Ordering::SeqCst) {
+    let places = known_places();
+    if stale && places.is_some() && !COUNTING.swap(true, Ordering::SeqCst) {
         let cache = PREVIEW_CACHE.lock().unwrap().clone();
+        let before = s.as_ref().map(|s| s.0.clone());
+        let p = places.clone().unwrap();
         sysdirs::thread::spawn(move || {
             pools::platform::background_priority();
             let delay = test_hook().delay_ms;
             if delay > 0 {
                 sysdirs::thread::sleep(Duration::from_millis(delay));
             }
-            let usage = su::count(&places(), cache.as_deref());
-            let (plan_auto, plan_manual, reaches) = cache.as_deref().map_or((0, 0, true), |c| super::cache_limit_ui::plans(c, &usage));
             let min_free = cache.as_deref().map_or(0, |c| c.min_free);
-            let snap = Snapshot {
-                previews_paused: cache.is_some() && usage.free.is_some_and(|f| f < min_free),
-                min_free,
-                foveon_paused: develop::diskcache::paused(),
-                usage,
-                plan_auto,
-                plan_manual,
-                reaches,
-            };
-            *SNAPSHOT.lock().unwrap() = Some((snap, Instant::now()));
+            let mut current = before.unwrap_or_else(|| Snapshot { usage: su::Usage::default(), plan_auto: 0, plan_manual: 0, reaches: true, ready: [false; su::KINDS.len()], complete: false, previews_paused: false, min_free, foveon_paused: false });
+            current.min_free = min_free;
+            let begin = Instant::now();
+            let cpu0 = su::thread_cpu_ms();
+            let usage = su::count_progress(&p, cache.as_deref(), |kind, partial| {
+                if engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var("GRAINEO_STORAGE_TEST").is_ok() { eprintln!("storage count {}: {} ms (cpu {} ms)", kind.spec().id, begin.elapsed().as_millis(), su::thread_cpu_ms() - cpu0); }
+                current.take_kind(kind, partial);
+                publish(current.clone());
+            });
+            // "Belegt" does not wait for the plans below (they read the candidates of the limit once more)
+            current.usage = usage.clone();
+            current.previews_paused = cache.is_some() && usage.free.is_some_and(|f| f < min_free);
+            current.foveon_paused = develop::diskcache::paused();
+            current.complete = true;
+            publish(current.clone());
+            if let Some(c) = cache.as_deref() {
+                (current.plan_auto, current.plan_manual, current.reaches) = super::cache_limit_ui::plans(c, &usage);
+                publish(current);
+            }
             COUNTING.store(false, Ordering::SeqCst);
+            if RECOUNT.swap(false, Ordering::SeqCst) { recount_now(); }
         });
     }
-    if stale || COUNTING.load(Ordering::SeqCst) {
+    if stale || COUNTING.load(Ordering::SeqCst) || places.is_none() {
         ui.ctx().request_repaint_after(Duration::from_millis(300));
     }
     s.map(|s| s.0)
+}
+
+impl Snapshot {
+    /// Take the finished values of one kind from a running count; everything else stays as it was.
+    fn take_kind(&mut self, k: Kind, from: &su::Usage) {
+        let i = k.index();
+        self.usage.bytes[i] = from.bytes[i];
+        self.usage.clearable[i] = from.clearable[i];
+        if k == Kind::OfflineCopies {
+            self.usage.offline_unreachable = from.offline_unreachable;
+        }
+        self.ready[i] = true;
+    }
 }
 
 /// What emptying a kind costs (tooltip of "Leeren").
@@ -129,6 +192,7 @@ fn cost(k: Kind) -> &'static str {
         Kind::SmallPreviews => crate::tr("Entstehen im Hintergrund neu; die Vorschauen von Fotos auf anderen Laufwerken bleiben."),
         Kind::LargePreviews => crate::tr("Diashow und große Ansicht rechnen sie bei Bedarf neu."),
         Kind::OfflineCopies => crate::tr("Fotos auf nicht verbundenen Laufwerken sind danach nicht mehr groß zu sehen."),
+        Kind::DevelopedPreviews => crate::tr("Die letzten Ansichten entstehen beim Öffnen neu; Rastervorschauen bleiben."),
         Kind::FoveonBases => crate::tr("Sigma-Fotos öffnen danach einmal langsamer."),
         Kind::Merges => crate::tr("HDR-Fotos bleiben; ihr Bild wird beim Öffnen aus den Quellen neu berechnet"),
         Kind::ApplePhotos => crate::tr("In Apple Fotos ändert sich nichts; Originale werden beim Bearbeiten neu geladen."),
@@ -154,6 +218,7 @@ fn clear(k: Kind) -> u64 {
     let cache = PREVIEW_CACHE.lock().unwrap().clone();
     match k {
         Kind::SmallPreviews | Kind::LargePreviews | Kind::OfflineCopies => cache.map_or(0, |c| su::clear_previews(&c, k)),
+        Kind::DevelopedPreviews => su::clear_folder(&library::preview::last_view_folder()),
         Kind::FoveonBases => {
             let (b, _) = develop::diskcache::stats();
             develop::diskcache::clear();
@@ -192,6 +257,7 @@ const CLEAR_W: f32 = 104.0;
 /// One kind: name, thin bar (share of the sum), size, "Leeren", show in the file manager.
 fn kind_row(ui: &mut egui::Ui, spec: &su::Spec, snap: Option<&Snapshot>, folder: Option<&std::path::Path>) {
     let k = spec.kind;
+    let snap = snap.filter(|s| s.ready[k.index()]);
     row(ui, crate::tr(spec.name), None, |ui| {
         let r = ui.add_enabled_ui(folder.is_some(), |ui| lr::icon_button_hint(ui, lr::Icon::FolderOpen, false, crate::system::show_label())).inner;
         if r {
@@ -218,12 +284,23 @@ fn kind_row(ui: &mut egui::Ui, spec: &su::Spec, snap: Option<&Snapshot>, folder:
             let tip = if busy() { crate::tr("Gesperrt, solange aufgeräumt wird").to_string() } else { crate::trf!("Gibt {a} frei. {c}", a = gb(free), c = cost(k)) };
             lr::hover_tip(ui, &resp, &tip);
         });
-        let size = ui.allocate_ui_with_layout(egui::vec2(SIZE_W, 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let size_width = if k == Kind::OfflineCopies && library::preview::offline_limit_bytes().is_some() { 140.0 } else { SIZE_W };
+        let size = ui.allocate_ui_with_layout(egui::vec2(size_width, 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.set_min_width(SIZE_W);
             if let Some(s) = snap {
-                ui.label(egui::RichText::new(gb(s.usage.of(k))).color(lr::TEXT_DIM()));
+                let text = if k == Kind::OfflineCopies {
+                    library::preview::offline_limit_bytes().map_or_else(|| gb(s.usage.of(k)), |limit| crate::trf!("{a} von {b}", a = gb(s.usage.of(k)), b = gb(limit)))
+                } else { gb(s.usage.of(k)) };
+                ui.label(egui::RichText::new(text).color(lr::TEXT_DIM()));
             }
         });
+        if k == Kind::OfflineCopies {
+            if let (Some(s), Some(limit)) = (snap, library::preview::offline_limit_bytes()) {
+                if s.usage.of(k) > limit {
+                    lr::hover_tip(ui, &size.response, &crate::trf!("Grenze überschritten · {a} auf nicht erreichbaren Laufwerken", a = gb(s.usage.offline_unreachable)));
+                }
+            }
+        }
         if spec.clear == Clear::No && snap.is_some() {
             lr::hover_tip(ui, &size.response, kept(k));
         }
@@ -247,14 +324,51 @@ fn kind_row(ui: &mut egui::Ui, spec: &su::Spec, snap: Option<&Snapshot>, folder:
             }
         }
     });
+    if let Some(text) = offline_over_limit_line(k, snap) {
+        ui.add(egui::Label::new(egui::RichText::new(text).small().color(lr::STATE_WARN())).wrap());
+        ui.add_space(2.0);
+    }
+}
+
+/// Visible short line under the offline copies: over the limit, and what is left cannot be trimmed because it
+/// belongs to drives that are not connected (details stay in the tooltip of the size).
+fn offline_over_limit_line(k: Kind, snap: Option<&Snapshot>) -> Option<&'static str> {
+    let (s, limit) = (snap?, library::preview::offline_limit_bytes()?);
+    let used = s.usage.of(k);
+    (k == Kind::OfflineCopies && used > limit && s.usage.offline_unreachable > 0 && used.saturating_sub(s.usage.offline_unreachable) <= limit)
+        .then(|| crate::tr("Überschritten, Laufwerk fehlt"))
+}
+
+/// The old developed-previews row goes away when what is left shows as 0 MB (empty folders, marker files).
+fn developed_row_hidden(bytes: u64) -> bool {
+    bytes < 500_000
+}
+
+/// Text of the confirmation (matches the kind and its freed size).
+fn ask_hint(k: Kind, free: u64) -> String {
+    match k {
+        Kind::DevelopedPreviews => crate::trf!("Gibt {a} frei. Die letzten Ansichten entstehen beim Öffnen neu; Rastervorschauen, Originale und Bearbeitungen bleiben.", a = gb(free)),
+        Kind::OfflineCopies => crate::trf!("Gibt {a} frei. Fotos auf nicht verbundenen Laufwerken sind danach nicht mehr groß zu sehen, bis das Laufwerk wieder verbunden ist; dann entstehen die Offline-Kopien im Hintergrund neu. Originale und Bearbeitungen bleiben.", a = gb(free)),
+        _ => crate::trf!("Gibt {a} frei. {c}", a = gb(free), c = cost(k)),
+    }
+}
+
+/// Label of the destructive button of the confirmation (matches the kind).
+fn delete_label(k: Kind) -> &'static str {
+    match k {
+        Kind::DevelopedPreviews => "Letzte Ansichten löschen",
+        Kind::OfflineCopies => "Offline-Kopien löschen",
+        _ => "Leeren",
+    }
 }
 
 /// The confirmation below the offline copies (or another kind that asks first).
 fn ask_rows(ui: &mut egui::Ui, k: Kind, snap: Option<&Snapshot>) {
     let free = snap.map_or(0, |s| s.usage.clearable_of(k));
-    dialog_hint_small(ui, &crate::trf!("Gibt {a} frei. Fotos auf nicht verbundenen Laufwerken sind danach nicht mehr groß zu sehen, bis das Laufwerk wieder verbunden ist; dann entstehen die Offline-Kopien im Hintergrund neu. Originale und Bearbeitungen bleiben.", a = gb(free)));
+    let hint = ask_hint(k, free);
+    dialog_hint_small(ui, &hint);
     actions(ui, |ui| {
-        let del = ui.add_enabled(free > 0 && !busy(), egui::Button::new(egui::RichText::new(crate::tr("Offline-Kopien löschen")).color(crate::lr::ui_accent(Color32::from_rgb(0xe0, 0x6c, 0x5a)))));
+        let del = ui.add_enabled(free > 0 && !busy(), egui::Button::new(egui::RichText::new(crate::tr(delete_label(k))).color(crate::lr::ui_accent(Color32::from_rgb(0xe0, 0x6c, 0x5a)))));
         if del.clicked() {
             start_clear(k);
         }
@@ -284,20 +398,11 @@ fn run_test_hook(snap: Option<&Snapshot>) {
 pub(super) fn overview(ui: &mut egui::Ui) {
     let snap = snapshot(ui);
     run_test_hook(snap.as_ref());
-    let known = PLACES.get_or_init(|| Mutex::new(None)).lock().unwrap().clone();
-    if known.is_none() {
-        static LOOKING: AtomicBool = AtomicBool::new(false);
-        if !LOOKING.swap(true, Ordering::SeqCst) {
-            sysdirs::thread::spawn(|| {
-                let p = places();
-                *PLACES.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(p);
-            });
-        }
-    }
+    let known = known_places();
     group(ui, crate::tr("Speicherplatz"), |ui| {
         row(ui, crate::tr("Belegt"), None, |ui| {
             crate::help::info(ui, "prefs-speicherplatz", "Speicherplatz", &crate::help::STORAGE);
-            match &snap {
+            match snap.as_ref().filter(|s| s.complete) {
                 Some(s) => {
                     let free = s.usage.free.unwrap_or(0);
                     let signal = if free < 10_000_000_000 { Signal::Red } else if free < 20_000_000_000 { Signal::Yellow } else { Signal::Green };
@@ -311,7 +416,9 @@ pub(super) fn overview(ui: &mut egui::Ui) {
             }
         });
         let ask = *ASK.lock().unwrap();
-        for spec in su::KINDS.iter().filter(|s| cfg!(target_os = "macos") || s.kind != Kind::ApplePhotos) {
+        // the old folders of developed previews are gone once the previews are in the store (counted under the small ones)
+        let nothing_left = |k: Kind| k == Kind::DevelopedPreviews && snap.as_ref().is_some_and(|s| s.ready[k.index()] && developed_row_hidden(s.usage.of(k)));
+        for spec in su::KINDS.iter().filter(|s| (cfg!(target_os = "macos") || s.kind != Kind::ApplePhotos) && !nothing_left(s.kind)) {
             separator(ui);
             let folder = known.as_ref().and_then(|p| p.folder(spec.kind));
             kind_row(ui, spec, snap.as_ref(), folder.as_deref());
@@ -443,4 +550,54 @@ pub(super) fn limit_group(ui: &mut egui::Ui) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot_of(bytes: u64) -> Snapshot {
+        let mut usage = su::Usage::default();
+        usage.bytes = [bytes; su::KINDS.len()];
+        usage.clearable = [bytes / 2; su::KINDS.len()];
+        Snapshot { usage, plan_auto: 7, plan_manual: 9, reaches: false, ready: [true; su::KINDS.len()], complete: true, previews_paused: true, min_free: 1, foveon_paused: true }
+    }
+
+    /// A new count replaces only the finished kind; everything else of the old count (other kinds, plans, pauses,
+    /// "Belegt") stays until its own value is there.
+    #[test]
+    fn the_developed_row_goes_when_it_shows_zero() {
+        assert!(developed_row_hidden(0) && developed_row_hidden(4096) && !developed_row_hidden(5_000_000));
+    }
+
+    #[test]
+    fn the_confirmation_fits_each_kind() {
+        let gib = 5_000_000;
+        for spec in su::KINDS.iter().filter(|s| s.clear != Clear::No) {
+            let (hint, label) = (ask_hint(spec.kind, gib), delete_label(spec.kind));
+            assert!(hint.contains(&gb(gib)), "{}: size missing in {hint}", spec.id);
+            let offline = hint.contains("Offline-Kopien");
+            assert_eq!(offline, spec.kind == Kind::OfflineCopies, "{}: {hint}", spec.id);
+            assert_eq!(label == "Offline-Kopien löschen", spec.kind == Kind::OfflineCopies, "{}", spec.id);
+            assert_eq!(hint, if matches!(spec.kind, Kind::OfflineCopies | Kind::DevelopedPreviews) { hint.clone() } else { format!("Gibt {} frei. {}", gb(gib), cost(spec.kind)) }, "{}", spec.id);
+        }
+    }
+
+    #[test]
+    fn a_running_count_keeps_the_old_values_of_the_other_kinds() {
+        let mut current = snapshot_of(100);
+        let fresh = snapshot_of(5).usage;
+        current.take_kind(Kind::Merges, &fresh);
+        for spec in su::KINDS.iter() {
+            let (b, c) = (current.usage.of(spec.kind), current.usage.clearable_of(spec.kind));
+            if spec.kind == Kind::Merges { assert_eq!((b, c), (5, 2)); } else { assert_eq!((b, c), (100, 50), "{}", spec.id); }
+        }
+        assert!(current.complete && current.ready.iter().all(|r| *r));
+        assert_eq!((current.plan_auto, current.plan_manual, current.reaches, current.previews_paused, current.foveon_paused), (7, 9, false, true, true));
+        // a first count: only the finished kind is ready
+        let mut first = Snapshot { ready: [false; su::KINDS.len()], complete: false, ..snapshot_of(0) };
+        first.take_kind(Kind::SmallPreviews, &fresh);
+        assert_eq!(first.ready.iter().filter(|r| **r).count(), 1);
+        assert!(first.ready[Kind::SmallPreviews.index()] && !first.complete);
+    }
 }

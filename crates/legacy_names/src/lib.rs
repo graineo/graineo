@@ -848,6 +848,79 @@ pub mod files {
         ("lauf", "run"),
     ];
 
+    /// Marker in the data folder (next to `reports/`, never inside: "Show report" opens the newest entry there): the
+    /// reports of this installation have been checked for old names once; later starts skip the folder (reports
+    /// written since 1.0.1 only carry English names).
+    pub const REPORTS_TRANSLATED_MARK: &str = ".reports-names-translated";
+
+    /// What [`translate_reports`] did: files read and parsed, files rewritten.
+    #[cfg(feature = "db")]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct ReportPass {
+        pub parsed: usize,
+        pub translated: usize,
+        /// rewrites that failed (the marker stays unwritten)
+        pub failed: usize,
+    }
+
+    /// Run reports written under German names (`<kind>-<time>.json`, `lr-handover-<time>.txt` with JSON at the top):
+    /// keys and kinds translated, files renamed. Runs once per installation (marker `mark`, written only when every
+    /// rewrite succeeded, so a failed one is tried again at the next start); without a reports folder nothing is read
+    /// and no marker is written. Unreadable files are left alone.
+    #[cfg(feature = "db")]
+    pub fn translate_reports(dir: &std::path::Path, mark: &std::path::Path) -> ReportPass {
+        let mut pass = ReportPass::default();
+        if mark.exists() {
+            return pass;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else { return pass };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || !e.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            let path = e.path();
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            pass.parsed += 1;
+            // first JSON value of the file and what follows it (the handover log appends text lines)
+            let mut stream = serde_json::Deserializer::from_str(&text).into_iter::<serde_json::Value>();
+            let Some(Ok(mut value)) = stream.next() else { continue };
+            let rest = &text[stream.byte_offset()..];
+            let mut changed = crate::rename_keys(&mut value, crate::sql::REPORT_KEYS);
+            if let Some(k) = value.get("kind").and_then(|k| k.as_str()) {
+                let new = crate::translate(REPORT_KINDS, k);
+                if new != k {
+                    value["kind"] = new.into();
+                    changed = true;
+                }
+            }
+            let new_name = REPORT_KINDS.iter().find_map(|(old, new)| name.strip_prefix(&format!("{old}-")).map(|t| format!("{new}-{t}"))).unwrap_or_else(|| name.clone());
+            if !changed && new_name == name {
+                continue;
+            }
+            let target = dir.join(&new_name);
+            if new_name != name && target.exists() {
+                continue;
+            }
+            let json = serde_json::to_string_pretty(&value).unwrap_or_default();
+            let body = if name.ends_with(".json") { json } else { format!("{json}{rest}") };
+            let tmp = dir.join(format!(".{new_name}.tmp"));
+            if std::fs::write(&tmp, body).is_ok() && std::fs::rename(&tmp, &target).is_ok() {
+                if new_name != name {
+                    let _ = std::fs::remove_file(&path);
+                }
+                pass.translated += 1;
+            } else {
+                let _ = std::fs::remove_file(&tmp);
+                pass.failed += 1;
+            }
+        }
+        if pass.failed == 0 {
+            let _ = std::fs::write(mark, b"");
+        }
+        pass
+    }
+
     /// Extension of the side file of a copy in progress (`.NAME.<marker>.kopie`); leftovers of an interrupted copy are
     /// still recognised and tidied up.
     pub const PARTIAL_COPY: &str = "kopie";

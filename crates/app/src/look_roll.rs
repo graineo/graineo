@@ -293,7 +293,11 @@ pub(crate) fn empty_row(ui: &mut egui::Ui, text: &str) {
 #[derive(Default)]
 pub(crate) struct ListResult { pub clicked: Option<usize>, pub hovered: Option<usize>, pub info: Option<usize> }
 
-pub(crate) fn list_ex(ui: &mut egui::Ui, names: &[Entry], selected: Option<usize>) -> ListResult {
+pub(crate) fn list_ex(ui: &mut egui::Ui, names: &[Entry], selected: Option<usize>) -> ListResult { list_menu(ui, names, selected, None) }
+
+/// [`list_ex`] with an optional right-click menu: `menu` fills the context menu of the row with the given index
+/// (it may add nothing for rows that have no actions).
+pub(crate) fn list_menu(ui: &mut egui::Ui, names: &[Entry], selected: Option<usize>, mut menu: Option<&mut dyn FnMut(&mut egui::Ui, usize)>) -> ListResult {
     let width = ui.available_width();
     // one salt per call: the panel shows several lists (CAMERA, FILM LOOKS …) in one `Ui`, and their rows must not share ids
     let salt = ui.next_auto_id();
@@ -354,6 +358,9 @@ pub(crate) fn list_ex(ui: &mut egui::Ui, names: &[Entry], selected: Option<usize
         p.galley(egui::pos2(name_left, rect.center().y - g.size().y * 0.5), g, color);
         lr::hover_tip(ui, &response, e.tip.unwrap_or(name));
         arrow_focus(ui, &response);
+        if let Some(menu) = menu.as_mut() {
+            response.context_menu(|ui| menu(ui, i));
+        }
         let mut info_hit = false;
         if e.info {
             let c = egui::pos2(rect.right() - 6.0 - 9.0, rect.center().y);

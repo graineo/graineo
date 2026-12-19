@@ -24,7 +24,7 @@ fn main() {
     if a.get(6).is_some_and(|b| b == "cpu") {
         film::set_backend(film::Backend::Cpu);
     }
-    let scene = Linear { width: w, height: h, data, detail: None, haze: None, toneq: None, mono: false };
+    let scene = Linear { width: w, height: h, data, detail: None, haze: None, toneq: None, fog: None, mono: false };
     let out = film::develop(&scene, &fs, Geo::full(w, h)).unwrap();
     let bytes: Vec<u8> = out.data.iter().flat_map(|v| v.to_le_bytes()).collect();
     std::fs::write(&a[5], bytes).unwrap();

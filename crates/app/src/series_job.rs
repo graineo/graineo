@@ -627,7 +627,7 @@ fn cancelled() -> bool {
 /// to at most 1024 px. Never decodes the original.
 pub fn preview_for(cache: &Cache, file: i64, path: &str, size: i64, mtime: i64) -> Option<image::RgbImage> {
     let key = preview::cache_key(path, size, mtime);
-    let img = preview::read_developed_best(file, 1024).map(|(i, _)| i).or_else(|| cache.nearest_level(key, 1024).and_then(|l| cache.read(key, l)))?;
+    let img = preview::read_stored_of_file(file, 1024).or_else(|| preview::read_developed_best(file, 1024).map(|(i, _)| i)).or_else(|| cache.nearest_level(key, 1024).and_then(|l| cache.read(key, l)))?;
     Some(preview::downscale(img, 1024))
 }
 
@@ -655,7 +655,7 @@ fn pass(db: &Db, cache: &Cache) -> Result<bool, String> {
         test_slow();
         let key = preview::cache_key(&task.path, task.size, task.mtime);
         // the preview the grid shows: graineo's own development first, else the cache
-        let img = preview::read_developed_best(task.file, small).map(|(i, _)| i).or_else(|| cache.nearest_level(key, small).and_then(|l| cache.read(key, l)));
+        let img = preview::read_stored_of_file(task.file, small).or_else(|| preview::read_developed_best(task.file, small).map(|(i, _)| i)).or_else(|| cache.nearest_level(key, small).and_then(|l| cache.read(key, l)));
         if let Some(img) = img {
             let sig = library::series::signature(&img);
             library::series::save_signature(db, task.file, &sig)?;

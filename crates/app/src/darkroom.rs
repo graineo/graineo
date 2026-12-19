@@ -197,10 +197,8 @@ pub(crate) fn paper_short_name(name: &str) -> String {
 }
 
 pub(crate) fn short_name(name: &str) -> String {
-    let front = name.split(',').next().unwrap_or(name);
-    let pipeline = ["Black", "and", "White", "Negative", "Film", "Professional", "(TX)", "(TMX)", "(TMY)"];
-    let t: Vec<&str> = front.split_whitespace().filter(|w| !pipeline.contains(w)).collect();
-    if t.is_empty() { name.to_string() } else { t.join(" ") }
+    // one shortening for all places (look list, Develop, Film Lab): maker and film name, see film_names.rs
+    crate::film_names::display_names(&[name])[0].with_maker()
 }
 
 /// Color of the i-th of n curves; the active one bright, the others muted.
@@ -301,7 +299,7 @@ pub(crate) fn no_paper_text(f: &FilmSettings) -> String {
         return crate::tr("Die Negativansicht zeigt den Film ohne Papier.").to_string();
     }
     match film::stock(&f.stock) {
-        Some(s) if s.positive => crate::trf!("{film} ist ein Umkehrfilm: kein Papier nötig. Für Papierwahl einen Negativfilm wählen.", film = short_name(&s.name)),
+        Some(s) if s.positive => crate::tr("Umkehrfilm: kein Papier.").to_string(),
         _ => crate::tr("Für diesen Film gibt es keine Papierwahl.").to_string(),
     }
 }
@@ -441,10 +439,29 @@ fn card_rows(ui: &mut egui::Ui, rows: &[(String, String)]) {
     }
 }
 
+/// What follows from choosing a film (every way of choosing one calls this before the stock changes):
+/// - the treatment: a black-and-white film sets black & white, leaving a black-and-white film for a colour film sets
+///   colour again; a colour film chosen while the photo is treated as black & white without such a film keeps that;
+/// - the format: a film switched on from "off" starts at the default format (35 mm) unless another one was chosen
+///   before; 60 mm was the stored default up to 1.10, so only that value is taken as "not chosen".
+pub(crate) fn film_chosen(s: &mut develop::Settings, new_stock: &str) {
+    let is_bw = |id: &str| film::stock(id).is_some_and(|f| f.monochrome);
+    let was_bw_film = s.film.is_active() && is_bw(&s.film.stock);
+    if is_bw(new_stock) {
+        s.monochrome = true;
+    } else if was_bw_film {
+        s.monochrome = false;
+    }
+    if !s.film.is_active() && s.film.format_mm == film::OLD_DEFAULT_FORMAT_MM {
+        s.film.format_mm = FilmSettings::default().format_mm;
+    }
+}
+
 /// Select a film (like a click in the shelf): paper, development, grade and push to the film's defaults.
 pub(crate) fn set_film(s: &mut develop::Settings, id: Option<String>) {
     match id {
         Some(id) => {
+            film_chosen(s, &id);
             s.film.active = true;
             s.film.stock = id;
             s.film.paper = None;
@@ -1072,6 +1089,35 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Choosing a film sets the treatment and, from "off", the 35 mm format; a chosen format and a black & white
+    /// treatment without a black-and-white film stay.
+    #[test]
+    fn choosing_a_film_sets_treatment_and_format() {
+        if film::stock("kodak_trix_400").is_none() || film::stock("kodak_portra_400").is_none() {
+            return; // no film data
+        }
+        // stored photo of 1.10 without film: 6×6 stored as the old default
+        let mut s = develop::Settings::default();
+        s.film.format_mm = film::OLD_DEFAULT_FORMAT_MM;
+        set_film(&mut s, Some("kodak_trix_400".into()));
+        assert!(s.monochrome);
+        assert_eq!(s.film.format_mm, 35.0);
+        // B&W film → colour film: colour again; the format stays as it is
+        s.film.format_mm = 60.0;
+        set_film(&mut s, Some("kodak_portra_400".into()));
+        assert!(!s.monochrome);
+        assert_eq!(s.film.format_mm, 60.0);
+        // black & white chosen by hand, then a colour film: stays black & white
+        let mut s = develop::Settings { monochrome: true, ..develop::Settings::default() };
+        crate::darkroom::film_chosen(&mut s, "kodak_portra_400");
+        assert!(s.monochrome);
+        // another format chosen while the film was off stays
+        let mut s = develop::Settings::default();
+        s.film.format_mm = 120.0;
+        set_film(&mut s, Some("kodak_trix_400".into()));
+        assert_eq!(s.film.format_mm, 120.0);
+    }
 
     #[test]
     fn short_names() {

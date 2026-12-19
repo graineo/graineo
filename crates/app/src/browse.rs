@@ -46,6 +46,8 @@ pub struct Browse {
     shown: Option<(usize, &'static str, egui::TextureId)>,
     /// image whose fingerprints were last logged (measurements)
     pub expected_logged: Option<usize>,
+    /// image whose held-back camera picture was last logged (measurements)
+    refused_logged: Option<usize>,
     /// fingerprint of the entry's settings, cached (index, settings, fingerprint)
     expected: Option<(usize, Settings, bool, u64)>,
 }
@@ -67,6 +69,7 @@ impl Browse {
         self.ahead_for = None;
         self.shown = None;
         self.expected_logged = None;
+        self.refused_logged = None;
         // the cached fingerprint was computed with the path of the photo at the old index
         self.expected = None;
     }
@@ -94,6 +97,14 @@ impl Browse {
         fp
     }
 
+    /// Log once per photo why the camera picture was not shown for an edited photo (`GRAINEO_LOG`).
+    pub fn log_stand_in_refused(&mut self, index: usize, image: i64, owner: u64, expected: u64, level: u32) {
+        if engine::env::var_os("GRAINEO_LOG").is_some() && self.refused_logged != Some(index) {
+            self.refused_logged = Some(index);
+            engine::log(&format!("view {index}: edited, camera picture held back (level {level}): {}", stand_in_missing(image, owner, expected)));
+        }
+    }
+
     /// Log the view state when it changes (with `GRAINEO_LOG`: one line per visible change of the image).
     pub fn log_view(&mut self, index: usize, kind: &'static str, tex: egui::TextureId, since_select: Option<f64>) {
         let now = Some((index, kind, tex));
@@ -119,6 +130,53 @@ pub fn expected(settings: &Settings, stored: bool, path: &Path, copy: Option<&st
         return start_fp();
     }
     settings_fp(settings)
+}
+
+/// Camera start values per photo (path, virtual copy): what the first showing of an unedited photo set
+/// (`camera_defaults::first_show`: preferences and the camera's default). Lightroom or sidecar values never come here.
+static CAMERA_START: Mutex<Vec<(PathBuf, Option<String>, Settings)>> = Mutex::new(Vec::new());
+
+/// The first showing gave an unedited photo these start values.
+pub fn remember_camera_start(path: &Path, copy: Option<&str>, s: &Settings) {
+    let mut v = CAMERA_START.lock().unwrap();
+    v.retain(|(p, c, _)| !(p == path && c.as_deref() == copy));
+    v.push((path.to_path_buf(), copy.map(str::to_string), s.clone()));
+    if v.len() > 4096 {
+        v.drain(..1024);
+    }
+}
+
+fn camera_start(path: &Path, copy: Option<&str>) -> Option<Settings> {
+    CAMERA_START.lock().unwrap().iter().find(|(p, c, _)| p == path && c.as_deref() == copy).map(|(_, _, s)| s.clone())
+}
+
+/// May the camera's own picture (embedded JPEG, preview store without a developed level) stand in for the photo?
+pub fn camera_picture_allowed(settings: &Settings, path: &Path, copy: Option<&str>, failed: bool) -> bool {
+    // the standard of a photo without own development (Quattro binning, the start look of older Foveon cameras)
+    let mut standard = Settings::default();
+    crate::binning_ui::apply_standard(path, &mut standard);
+    camera_picture_fits(settings, &standard, camera_start(path, copy).as_ref(), failed)
+}
+
+/// The rule (tested): only when the settings in force are the camera's start – the photo's standard or exactly the
+/// start values of the first showing – whether stored or not. Settings from Lightroom, a sidecar, sync, paste or Auto
+/// differ: the camera's picture would flash up unedited. A photo that cannot be developed (`failed`) keeps it.
+fn camera_picture_fits(settings: &Settings, standard: &Settings, camera_start: Option<&Settings>, failed: bool) -> bool {
+    let n = normalized(settings);
+    failed || n == normalized(&Settings::default()) || n == normalized(standard) || camera_start.is_some_and(|st| normalized(st) == n)
+}
+
+/// Why no developed picture could stand in for an edited photo (one line with `GRAINEO_LOG`, for evaluating cases).
+pub fn stand_in_missing(image: i64, owner: u64, expected: u64) -> &'static str {
+    if image <= 0 {
+        return "opened from a folder (no stored view)";
+    }
+    match read(developed_name(image)) {
+        None => "stored view missing, grid tile not developed",
+        Some(s) if s.owner != Some(owner) => "stored view belongs to another photo",
+        Some(s) if s.fp != expected => "stored view outdated (fingerprint differs), grid tile not developed",
+        Some(_) => "stored view not readable, grid tile not developed",
+    }
 }
 
 /// Does a development with these settings come out grey (black & white treatment, a black & white film, a black &
@@ -285,6 +343,25 @@ pub fn set_large(path: &Path, level: u32, fp: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_picture_only_for_the_cameras_start() {
+        let start = Settings { exposure: 0.3, highlight_neutralize: 0.5, ..Settings::default() };
+        let edited = Settings { exposure: -1.5, ..Settings::default() };
+        let quattro = Settings { binning: develop::Binning::Off, ..Settings::default() };
+        let table: [(&str, &Settings, Option<&Settings>, bool, bool); 7] = [
+            ("the photo's standard (Quattro binning)", &quattro, None, false, true),
+            ("neutral, nothing stored", &Settings::default(), None, false, true),
+            ("only the start values of the first showing (stored or not)", &start, Some(&start), false, true),
+            ("stored and changed", &edited, Some(&start), false, false),
+            ("from Lightroom or a sidecar, nothing stored", &edited, None, false, false),
+            ("start values changed afterwards", &edited, Some(&start), false, false),
+            ("edited, but cannot be developed", &edited, None, true, true),
+        ];
+        for (case, s, st, failed, want) in table {
+            assert_eq!(camera_picture_fits(s, &quattro, st, failed), want, "{case}");
+        }
+    }
 
     /// Tester report (1.8.1): after removing folders, a photo opened in Develop showed a removed photo for about a
     /// second. The database had given the removed photo's image ID to the new one, and its last developed view (stored

@@ -12,6 +12,8 @@
 # OneFormer scene classes on the card (library, oneformer_gpu): GRAINEO_TEST_ONEFORMER=<oneformer-ade20k-swin-tiny
 #   .safetensors or the downloaded pytorch_model.bin>, optional GRAINEO_TEST_SCENE_PHOTOS=<dir of person-free photos>
 #   (else a synthetic scene); without the network the test is listed as skipped (no GPU skip).
+# Depth network on the card (segment, tests/depth_gpu_equivalence.rs): GRAINEO_TEST_DEPTH=<module folder "depth" with model.onnx>,
+#   GRAINEO_TEST_DEPTH_PHOTOS=<dir of person-free PNG copies>; without them the test is listed as skipped (no GPU skip).
 # Network block on the card (nn_gpu, tests/kernels.rs: every kernel against a processor reference, part of the main
 #   run; needs no data).
 # Neural denoising on the card (rawdev, tests/ai_denoise_gpu_equivalence.rs, part of the rawdev run):
@@ -95,6 +97,11 @@ topiq=(--release -j "${JOBS:-4}" -p library --test topiq_gpu_equivalence --test 
 case " ${features[*]} " in *" pools/vulkan-portability "*) topiq+=(--features pools/vulkan-portability) ;; esac
 ${CARGO_WRAPPER:-} cargo test "${topiq[@]}" --no-run >>"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; echo "build failed" >&2; exit 1; }
 cargo test "${topiq[@]}" -- --nocapture --test-threads=1 >>"$log" 2>&1 || status=1
+# depth network on the card (segment): Spearman, rank and raw differences against tract
+depth=(--release -j "${JOBS:-4}" -p segment --test depth_gpu_equivalence)
+case " ${features[*]} " in *" pools/vulkan-portability "*) depth+=(--features pools/vulkan-portability) ;; esac
+${CARGO_WRAPPER:-} cargo test "${depth[@]}" --no-run >>"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; echo "build failed" >&2; exit 1; }
+cargo test "${depth[@]}" -- --nocapture --test-threads=1 >>"$log" 2>&1 || status=1
 secs=$(( $(date +%s) - start ))
 
 adapters=$(grep -h '^gpu-equivalence adapter:' "$log" | sort -u)

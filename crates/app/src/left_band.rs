@@ -67,10 +67,19 @@ impl App {
         let ctx = ui.ctx().clone();
         if library::db::CATALOG {
             let news = self.lib.import_head_news(&ctx);
+            let ring = self.lib.import_progress_ring();
             let can_import = library::backup_view::active().is_none();
             let r = lr::ghost_icon_button(ui, lr::Icon::TrayArrowDown, lr::ICON_BUTTON, 16.0, false, can_import);
             if !can_import {
                 lr::hover_tip(ui, &r, crate::tr("Gesperrt, solange du eine Sicherung ansiehst – erst zurück zur Bibliothek"));
+            } else if let Some((copied, photos, share)) = ring {
+                // an import goes on without its window: a ring around the symbol, a click brings the progress view back
+                paint_ring(ui, r.rect.center(), share);
+                lr::hover_tip(ui, &r, &crate::trf!("Import · {a} von {b}", a = crate::dialog::number(copied), b = crate::dialog::number(photos)));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(400));
+                if r.clicked() {
+                    self.lib.import_show_progress(&ctx);
+                }
             } else {
                 let tip = lr::with_shortcut("Importieren …", "import");
                 match &news {
@@ -96,6 +105,27 @@ impl App {
         if let Some(reason) = refusal { lr::hover_tip(ui, &r, &reason); }
         else { lr::tip_key(ui, &r, "Ordner ansehen, ohne zu importieren", "open_folder"); }
         if allowed && r.clicked() { self.run_cmd(cmd, &ctx); }
+    }
+}
+
+/// The ring around the import symbol while an import runs: a calm track and an arc from the top, as long as the share
+/// done (no count yet: a short arc that turns).
+fn paint_ring(ui: &egui::Ui, center: egui::Pos2, share: Option<f32>) {
+    let radius = 11.0;
+    let p = ui.painter();
+    p.circle_stroke(center, radius, egui::Stroke::new(1.5, lr::gray(0x44)));
+    let (from, sweep) = match share {
+        Some(s) => (-std::f32::consts::FRAC_PI_2, s.clamp(0.02, 1.0) * std::f32::consts::TAU),
+        None => (ui.input(|i| i.time) as f32 * 2.0, std::f32::consts::FRAC_PI_2),
+    };
+    let steps = ((sweep / std::f32::consts::TAU) * 48.0).ceil().max(2.0) as usize;
+    let points: Vec<egui::Pos2> = (0..=steps).map(|k| {
+        let a = from + sweep * k as f32 / steps as f32;
+        center + egui::vec2(a.cos(), a.sin()) * radius
+    }).collect();
+    p.add(egui::Shape::line(points, egui::Stroke::new(1.8, lr::TEXT_STRONG())));
+    if share.is_none() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
     }
 }
 

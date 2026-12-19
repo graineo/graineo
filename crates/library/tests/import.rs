@@ -905,7 +905,13 @@ fn migration_16_removes_offloading_and_keeps_adopted_raw_in_its_folder() {
     let path = dir.join("library.sqlite");
     legacy_names::sql::create_schema_15_offloading(&rusqlite::Connection::open(&path).unwrap()).unwrap();
     let db = Db::open(&path).unwrap();
-    assert!(dir.join(format!("backups/library-before-schema-{}.sqlite", library::db::VERSION)).is_file(), "backup before the migration");
+    // after a committed migration the backup is kept only as its verified compressed snapshot (`finish_migration_backup`)
+    let prefix = format!("library-before-schema-{}-", library::db::VERSION);
+    let packed = std::fs::read_dir(dir.join("backups")).unwrap().flatten().any(|e| {
+        let n = e.file_name().to_string_lossy().to_string();
+        n.starts_with(&prefix) && n.ends_with(".sqlite.zst")
+    });
+    assert!(packed, "backup before the migration");
     assert_eq!(count_rows(&db, "SELECT count(*) FROM sqlite_master WHERE name = 'adopted_offloaded'"), 0);
     assert_eq!(count_rows(&db, "SELECT count(*) FROM moved_files WHERE file = 1 AND old_path = '/old/A.RAF'"), 1);
     assert_eq!(count_rows(&db, "SELECT count(*) FROM image"), 3, "the proxy JPEG is an ordinary photo now");

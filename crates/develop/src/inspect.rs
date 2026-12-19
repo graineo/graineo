@@ -176,7 +176,7 @@ pub fn raw_scaled(raw: &RawImage, cal: &Calibration, factor: usize) -> Linear {
             }
         }
     });
-    Linear { mono: false, haze: None, toneq: None, width, height, data, detail: None }
+    Linear { mono: false, haze: None, toneq: None, fog: None, width, height, data, detail: None }
 }
 
 /// Flat-field correction per layer (spatial gain × colour shading) as in
@@ -228,7 +228,7 @@ fn own_counts(lin: &Linear, cal: &Calibration, s: &Settings) -> Linear {
         }
         p.copy_from_slice(&rgb);
     });
-    Linear { mono: false, haze: None, toneq: None, width: lin.width, height: lin.height, data, detail: None }
+    Linear { mono: false, haze: None, toneq: None, fog: None, width: lin.width, height: lin.height, data, detail: None }
 }
 
 /// SPP counts of the preview, converted to the colour mode/white balance of the settings as in
@@ -261,7 +261,7 @@ fn spp_counts(p: &Preview, cal: &Calibration, s: &Settings, sharpen: bool) -> Li
         }
         px.copy_from_slice(&q);
     });
-    Linear { mono: false, haze: None, toneq: None, width: counts.width, height: counts.height, data, detail: None }
+    Linear { mono: false, haze: None, toneq: None, fog: None, width: counts.width, height: counts.height, data, detail: None }
 }
 
 /// Linear values × `scale` with sRGB gamma for display.

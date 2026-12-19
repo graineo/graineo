@@ -15,35 +15,38 @@ pub(super) fn show(ui: &mut egui::Ui, imp: &mut Import, height: f32) {
     let Some(tree) = imp.tree.as_mut() else { return };
     let width = ui.available_width();
     // the buttons: all, none, with subfolders; reading: how far and a cancel
-    ui.allocate_ui_with_layout(egui::vec2(width, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        if lr::secondary_button(ui, None, "Alle").clicked() {
-            tree.all(true);
-        }
-        if lr::secondary_button(ui, None, "Keine").clicked() {
-            tree.all(false);
-        }
-        let r = lr::secondary_button(ui, None, "Mit Unterordnern");
-        lr::hover_tip(ui, &r, "Den gewählten Ordner mit allen Unterordnern wählen");
-        if r.clicked() {
-            tree.set(0, true);
-        }
-        let reading = tree.nodes.iter().filter(|n| n.asked && n.children.is_none()).count();
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    // one row across the column, flush with the list below
+    let buttons = lr::secondary_button_row(ui, &["Alle", "Keine", "Mit Unterordnern"]);
+    if buttons[0].clicked() {
+        tree.all(true);
+    }
+    if buttons[1].clicked() {
+        tree.all(false);
+    }
+    lr::hover_tip(ui, &buttons[2], "Den gewählten Ordner mit allen Unterordnern wählen");
+    if buttons[2].clicked() {
+        tree.set(0, true);
+    }
+    let reading = tree.nodes.iter().filter(|n| n.asked && n.children.is_none()).count();
+    if reading > 0 || tree.limited {
+        ui.allocate_ui_with_layout(egui::vec2(width, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             if reading > 0 {
-                if let Some(l) = &imp.lister {
-                    if lr::secondary_button(ui, None, "Abbrechen").clicked() {
-                        l.stop(tree);
-                    }
-                }
-                ui.label(egui::RichText::new(crate::trf!("{a} Ordner werden gezählt …", a = dialog::number(reading))).small().color(lr::TEXT_DIM()));
                 ui.add(egui::Spinner::new().size(11.0));
-            } else if tree.limited {
+                ui.label(egui::RichText::new(crate::trf!("{a} Ordner werden gezählt …", a = dialog::number(reading))).small().color(lr::TEXT_DIM()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(l) = &imp.lister {
+                        if lr::secondary_button(ui, None, "Abbrechen").clicked() {
+                            l.stop(tree);
+                        }
+                    }
+                });
+            } else {
                 ui.label(egui::RichText::new(crate::tr("sehr viele Ordner – nur ein Teil gelesen")).small().color(crate::lr::STATE_WARN()));
             }
         });
-    });
+    }
     let rows = tree.visible();
-    let list_h = (height - 28.0).max(ROW_H * 3.0);
+    let list_h = (height - 28.0 - if reading > 0 || tree.limited { 20.0 } else { 0.0 }).max(ROW_H * 3.0);
     let mut toggle: Option<usize> = None;
     let mut open: Option<usize> = None;
     let mut focus: Option<PathBuf> = None;

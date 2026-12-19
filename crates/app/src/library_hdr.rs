@@ -548,7 +548,7 @@ impl LibraryView {
     pub fn hdr_missing_previews(&self) -> Vec<(i64, rawdev::merged::MergedSource)> {
         self.rows
             .iter()
-            .filter(|z| z.status as i64 == library::merge::STATUS_VIRTUAL && !library::preview::has_any_developed(z.file))
+            .filter(|z| z.status as i64 == library::merge::STATUS_VIRTUAL && preview_missing(library::preview::has_merge_result(z.file), has_small_preview(z.image)))
             .filter_map(|z| rawdev::merged::lookup(&self.path_of(z)).map(|src| (z.file, src)))
             .collect()
     }
@@ -883,6 +883,25 @@ pub(crate) fn unfinished_goes(has_result: bool, has_preview: bool, has_work: boo
     !has_result && !has_preview && !has_work
 }
 
+/// Does a merged photo need its picture made again? Without the marker (never made, cache of an older version cleared)
+/// and also with it when the small preview is gone (the cache was cleared): the marker alone proves nothing about the
+/// picture.
+pub(crate) fn preview_missing(has_marker: bool, has_small: bool) -> bool {
+    !has_marker || !has_small
+}
+
+/// Does the store hold the small preview of this image?
+fn has_small_preview(image: i64) -> bool {
+    library::preview::standard_store().has(image, library::preview::store::Kind::Small)
+}
+
+/// Does the store hold a picture of the merged photo `file` (its original image)?
+fn stored_picture(db: &Db, file: i64) -> bool {
+    db.conn
+        .query_row("SELECT id FROM image WHERE file = ?1 AND copy IS NULL", [file], |r| r.get::<_, i64>(0))
+        .is_ok_and(has_small_preview)
+}
+
 /// The merged photos an earlier session left unfinished – the app ended while they were computed; a batch creates all
 /// its photos before it computes the first. Those nothing was ever computed for and nobody worked on leave the
 /// library again, their stacks go back as they were (as when the merge is cancelled): they were empty tiles on top of
@@ -900,7 +919,10 @@ pub(crate) fn settle_unfinished(db: &Db) -> Result<Settled, String> {
         if !library::merge::is_virtual(&db.conn, file) {
             continue;
         }
-        if !unfinished_goes(rawdev::merged::has_cached(file), library::preview::has_any_developed(file), has_own_work(db, file)) {
+        // (a result is there when the marker says so, or an older developed preview, or the picture in the store: a
+        // missing marker alone never takes the photo out of the library)
+        let has_result = library::preview::has_merge_result(file) || stored_picture(db, file);
+        if !unfinished_goes(rawdev::merged::has_cached(file), has_result, has_own_work(db, file)) {
             out.kept.push(file);
             continue;
         }

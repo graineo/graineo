@@ -24,6 +24,8 @@ pub enum Context {
     PrintRoom,
     /// the slideshow (slideshow.rs): it takes the whole window and all keys
     Slideshow,
+    /// the import window (import_grid.rs): a modal window, only its own keys act
+    ImportWindow,
 }
 
 impl Context {
@@ -36,6 +38,7 @@ impl Context {
             Context::Compare => crate::tr("Vergleich"),
             Context::PrintRoom => crate::tr("Drucken"),
             Context::Slideshow => crate::tr("Diashow"),
+            Context::ImportWindow => crate::tr("Import"),
         }
     }
 
@@ -46,6 +49,8 @@ impl Context {
             // while Print is open only its keys and the module keys act (main.rs: `dialog_open`, print_room.rs)
             (PrintRoom, PrintRoom) => true,
             (PrintRoom, _) | (_, PrintRoom) => false,
+            (ImportWindow, ImportWindow) => true,
+            (ImportWindow, _) | (_, ImportWindow) => false,
             (Slideshow, Slideshow) => true,
             (Slideshow, _) | (_, Slideshow) => false,
             (Everywhere, _) | (_, Everywhere) => true,
@@ -99,7 +104,7 @@ const fn g(id: &'static str, context: Context, text: &'static str, effect: &'sta
     Shortcut { id, context, trigger: Trigger::Geste(text), effect }
 }
 
-use Context::{SingleImage as E, Raster as R, Sensor as SE, Everywhere as U, Compare as CM, PrintRoom as PR, Slideshow as SL};
+use Context::{SingleImage as E, Raster as R, Sensor as SE, Everywhere as U, Compare as CM, PrintRoom as PR, Slideshow as SL, ImportWindow as IM};
 
 /// Hold to show "before" (compare_view.rs `Peek`).
 pub const PEEK: &str = "peek_before";
@@ -186,6 +191,9 @@ pub const ALL: &[Shortcut] = &[
     t("grid_smaller", R, N, Key::Minus, "Vorschauen im Raster kleiner"),
     t("grid_larger", R, N, Key::Plus, "Vorschauen im Raster größer"),
     t("grid_larger_us", R, N, Key::Equals, "Vorschauen im Raster größer (US-Tastatur)"),
+    // grid_switches.rs: the two switches of the bottom bar's "Raster" menu
+    t("grid_jump_bar", R, A, Key::J, "Sprungleiste ein/aus"),
+    t("grid_group_heads", R, A, Key::H, "Gruppenüberschriften ein/aus"),
     t("jump_to_selection", R, N, Key::C, "zur Auswahl springen (aktives Foto in die Mitte des Rasters)"),
     g("grid_arrows", R, "← → ↑ ↓", "aktives Foto wechseln"),
     t("move_collection_up", R, CA, Key::ArrowUp, "gezeigte Sammlung in ihrer Ebene nach oben"),
@@ -296,6 +304,8 @@ pub const ALL: &[Shortcut] = &[
     t("eyedropper_larger_us", E, N, Key::Equals, "Weißabgleich-Pipette: größere Probe (US-Tastatur)"),
     g("eyedropper_shift", E, "⇧-Klick mit der Pipette", "weitere Probe: Weißabgleich aus dem Mittel aller Proben, Pipette bleibt an"),
     t("loupe", E, N, Key::O, "Lupe am Mauszeiger (Scrollen: 100/200/400 %)"),
+    // N is taken by "compare_open" (all single letters of the single image are); ⇧N is free
+    t("navigator", E, S, Key::N, "Navigator beim Zoomen ein/aus"),
     t("sensor_field", E, N, Key::M, "Messfeld (Foveon: Rauschen/SNR je Schicht)"),
     t("assessment_frame", E, S, Key::B, "Beurteilungsrahmen: Foto auf Mittelgrau mit weißem Rand ein/aus"),
     t("lights_out", U, N, Key::L, "Licht: gedämpft → aus → an (im Vergleich: Kopplung)"),
@@ -355,6 +365,16 @@ pub const ALL: &[Shortcut] = &[
     t("print_zoom_200", PR, S, Key::Z, "2:1"),
     g("print_pan", PR, "Ziehen / Mausrad / Trackpad in 1:1", "Seite verschieben"),
     g("print_click", PR, "Klick / ⇧-Klick / ⌘-Klick im Filmstreifen", "Foto wählen / Bereich wählen / einzeln dazu oder weg"),
+    // Import window (import_grid.rs): the grid of photos is chosen like the library's grid
+    ts("import_move", IM, N, &[Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown], "Auswahl auf ein anderes Foto bewegen"),
+    ts("import_extend", IM, S, &[Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown], "Bereich erweitern / verkleinern"),
+    t("import_toggle", IM, N, Key::Space, "Import-Haken der ausgewählten Fotos umschalten"),
+    t("import_big", IM, N, Key::E, "Einzelbild öffnen"),
+    t("import_select_all", IM, C, Key::A, "alle Fotos der Ansicht auswählen"),
+    t("import_select_none", IM, C, Key::D, "Auswahl aufheben"),
+    t("import_select_none_alt", IM, CS, Key::A, "Auswahl aufheben"),
+    g("import_click", IM, "Klick / ⇧-Klick / ⌘-Klick auf ein Foto", "Foto wählen / Bereich wählen / einzeln dazu oder weg"),
+    g("import_band", IM, "Aufziehen", "Fotos im Rechteck wählen (⇧ dazu, ⌘ umschalten)"),
     // Slideshow (slideshow.rs): also stars, labels and P/X/U as everywhere
     t("slideshow_pause", SL, N, Key::Space, "Diashow anhalten / weiter"),
     t("slideshow_prev", SL, N, Key::ArrowLeft, "voriges Foto"),
@@ -542,7 +562,7 @@ pub fn window(ctx: &egui::Context, open: &mut bool) {
     let a = crate::dialog::show(ctx, "tasten", &crate::trf!("{a} Tastenkürzel", a = ALL.len()), 520.0, |ui| {
         crate::dialog::text(ui, crate::tr("Einzelne Buchstaben wirken nur ohne aktives Eingabefeld."));
         egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
-            for kx in [Context::Everywhere, Context::Raster, Context::Compare, Context::SingleImage, Context::Sensor, Context::PrintRoom, Context::Slideshow] {
+            for kx in [Context::Everywhere, Context::Raster, Context::Compare, Context::SingleImage, Context::Sensor, Context::PrintRoom, Context::Slideshow, Context::ImportWindow] {
                 ui.add_space(8.0);
                 crate::lr::subheading(ui, kx.title());
                 // a narrow key column (the keys need at most about 80 pt) and the effect wrapping in the rest, so
@@ -629,6 +649,13 @@ mod tests {
         assert!(!modifier_text_for(Mods { cmd: true, alt: false, shift: false }, false).contains('⌘'));
         #[cfg(not(target_os = "macos"))]
         assert_eq!(display("open_folder").chars().filter(|c| "⌘⌥⇧".contains(*c)).count(), 0);
+    }
+
+    #[test]
+    fn navigator_has_its_own_key() {
+        // N belongs to "compare_open"; the navigator takes ⇧N and the menu entry shows it
+        assert_eq!(key_of("navigator"), Some((S, Key::N)));
+        assert_eq!(find("navigator").map(|k| k.context), Some(Context::SingleImage));
     }
 
     #[test]

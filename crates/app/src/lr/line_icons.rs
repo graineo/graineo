@@ -32,6 +32,8 @@ pub enum LineIcon {
     Alert,
     /// a triangle over a bar: eject a card
     Eject,
+    /// a camera (body, lens, viewfinder hump): a camera as the import source
+    Camera,
 }
 
 /// Paint `icon` centred in `rect` (a square of about 13–15 pt works best) in `color`.
@@ -100,6 +102,10 @@ pub fn line_icon(p: &egui::Painter, rect: egui::Rect, icon: LineIcon, color: Col
         LineIcon::Eject => {
             closed(&[(0.0, -5.5), (5.5, 1.0), (-5.5, 1.0)]);
             line(&[(-5.5, 4.5), (5.5, 4.5)]);
+        }
+        LineIcon::Camera => {
+            closed(&[(-6.5, -3.0), (-3.0, -3.0), (-2.0, -5.0), (2.0, -5.0), (3.0, -3.0), (6.5, -3.0), (6.5, 5.0), (-6.5, 5.0)]);
+            p.circle_stroke(at(0.0, 1.0), 2.4 * k, s);
         }
     }
 }

@@ -422,7 +422,7 @@ mod tests {
                 data[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(&[v, v, v]);
             }
         }
-        (Linear { mono: false, haze: None, toneq: None, width: w, height: h, data, detail: None }, truth)
+        (Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: None }, truth)
     }
 
     #[test]
@@ -446,7 +446,7 @@ mod tests {
                 0.2 + (seed >> 8) as f32 / (1u32 << 24) as f32
             })
             .collect();
-        let lin = Linear { mono: false, haze: None, toneq: None, width: w, height: h, data, detail: None };
+        let lin = Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: None };
         let base = Frame::full(w, h, 0);
         let segs = detect(&lin, &base);
         assert!(solve(&segs, &base, Mode::Auto).is_err(), "{} Linien", segs.len());

@@ -51,7 +51,7 @@ fn local_contrast(data: &mut [f32], w:usize, h:usize, clarity: f32, s: &Settings
         if l <= 1e-5 {
             return;
         }
-        let f = (t.max(0.0) / l).clamp(0.0, 4.0);
+        let f = crate::look::luma_gain(l, t, p[0].max(p[1]).max(p[2]));
         for v in p.iter_mut() {
             *v = *v * f;
         }

@@ -166,7 +166,7 @@ mod tests {
     const LARGE: u32 = 2560;
 
     fn job(file: i64, level: u32) -> Job {
-        Job { file, path: PathBuf::from(format!("/nowhere/{file}.X3F")), format: "X3F".into(), key: file as u64, level, orientation: None }
+        Job { file, path: PathBuf::from(format!("/nowhere/{file}.X3F")), format: "X3F".into(), key: file as u64, level, orientation: None, image: 0, copy: false }
     }
 
     const ALL: Allowed = Allowed { back: true, heavy: true };

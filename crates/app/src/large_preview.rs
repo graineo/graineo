@@ -3,8 +3,8 @@
 //! ([`library::preview::large`], e.g. 2560 px). The interactive render is smaller than that (≈ 2.8 MP),
 //! so it cannot serve as the large level itself.
 //!
-//! - Latest wins: a new edit of the same photo replaces the waiting job; a render that has been overtaken
-//!   in the meantime is discarded.
+//! - Latest wins: a new edit of the same photo (image: a virtual copy is a photo of its own, with its own offline copy)
+//!   replaces the waiting job; a render that has been overtaken in the meantime is discarded.
 //! - Debounced ([`DELAY`]): while sliders are still being moved, nothing is computed.
 //! - One photo at a time, on a low-priority thread; the UI never waits for it.
 //! - Finished photos are collected for the library ([`take_finished`]), which then replaces the
@@ -22,6 +22,12 @@ use develop::{Settings, View};
 const DELAY: Duration = Duration::from_millis(1500);
 
 struct Pending {
+    /// image ID of the photo (original or virtual copy): the offline copy is kept in the store by image ID
+    image: i64,
+    /// the file ID the photo belongs to (reported when finished)
+    file: i64,
+    /// a virtual copy: not the original's fingerprint record by path ([`crate::browse::set_large`])
+    copy: bool,
     path: PathBuf,
     settings: Settings,
     fingerprint: u64,
@@ -32,7 +38,7 @@ struct Pending {
 #[derive(Default)]
 struct Queue {
     pending: HashMap<i64, Pending>,
-    /// newest generation per file (a finished render with an older one is discarded)
+    /// newest generation per image (a finished render with an older one is discarded)
     newest: HashMap<i64, u64>,
     counter: u64,
     finished: Vec<i64>,
@@ -44,19 +50,22 @@ fn queue() -> &'static (Mutex<Queue>, Condvar) {
     Q.get_or_init(|| (Mutex::new(Queue::default()), Condvar::new()))
 }
 
-/// Develop the offline copy (large preview) of `file` – only for photos on other drives – (library file ID) with these settings, once the photo has been left alone for a moment.
+/// Develop the offline copy (large preview) of the photo `image` – only for photos on other drives – with these settings, once the photo has been left alone for a moment.
 /// `fingerprint`: of the settings ([`crate::browse::expected`]); if the stored offline copy already shows them, nothing is done.
 /// `offline_developed`: does the offline copy in the preview store (made in the background) show the development? It
 /// counts like a developed large preview (asked only when the fingerprint matches).
-pub fn schedule(file: i64, path: &Path, settings: &Settings, fingerprint: u64, offline_developed: impl FnOnce() -> bool) {
+/// `image`: the image ID of the photo (the original's or a virtual copy's), under which the result is stored; `file`:
+/// the library file it belongs to; `copy`: it is a virtual copy.
+pub fn schedule(image: i64, file: i64, copy: bool, path: &Path, settings: &Settings, fingerprint: u64, offline_developed: impl FnOnce() -> bool) {
     // only photos on other drives have an offline copy (large level); on this Mac the original is loaded
-    if !library::preview::offline_enabled() || file <= 0 || library::platform::on_startup_volume(path) {
+    if !library::preview::offline_enabled() || file <= 0 || image <= 0 || library::platform::on_startup_volume(path) {
         return;
     }
     // already developed with exactly these settings: no second development at full resolution (each visit of a photo
     // otherwise cost a full render in the background while paging on)
     let level = library::preview::large();
-    let (developed, stored_fp) = (library::preview::has_developed(file, level), crate::browse::large(path, level));
+    // (the fingerprint the offline copy of the store says; for an original also the record by path of the older stores)
+    let (developed, stored_fp) = ((!copy && library::preview::has_developed(file, level)) || stored_developed(image), stored_fingerprint(image).or_else(|| if copy { None } else { crate::browse::large(path, level) }));
     // the offline copy made in the background has the same development (its fingerprint says so): developing it again
     // at full resolution cost 3–10 s of processor at every first look at a photo
     if stored_fp == Some(fingerprint) && (developed || offline_developed()) {
@@ -70,8 +79,8 @@ pub fn schedule(file: i64, path: &Path, settings: &Settings, fingerprint: u64, o
     let mut q = m.lock().unwrap();
     q.counter += 1;
     let generation = q.counter;
-    q.newest.insert(file, generation);
-    q.pending.insert(file, Pending { path: path.to_path_buf(), settings: settings.clone(), fingerprint, due: Instant::now() + DELAY, generation });
+    q.newest.insert(image, generation);
+    q.pending.insert(image, Pending { image, file, copy, path: path.to_path_buf(), settings: settings.clone(), fingerprint, due: Instant::now() + DELAY, generation });
     if !q.started {
         q.started = true;
         sysdirs::thread::Builder::new().name("large-preview".into()).spawn(worker).ok();
@@ -93,11 +102,11 @@ fn worker() {
             let mut q = m.lock().unwrap();
             loop {
                 let now = Instant::now();
-                let next = q.pending.iter().min_by_key(|(_, p)| p.due).map(|(f, p)| (*f, p.due));
+                let next = q.pending.iter().min_by_key(|(_, p)| p.due).map(|(i, p)| (*i, p.due));
                 match next {
-                    Some((file, due)) if due <= now => {
-                        let p = q.pending.remove(&file).unwrap();
-                        break (file, p);
+                    Some((image, due)) if due <= now => {
+                        let p = q.pending.remove(&image).unwrap();
+                        break (image, p);
                     }
                     Some((_, due)) => {
                         q = cv.wait_timeout(q, due - now).unwrap().0;
@@ -108,10 +117,10 @@ fn worker() {
                 }
             }
         };
-        let (file, p) = job;
+        let (image, p) = job;
         if !library::preview::offline_enabled() {
             let mut q = m.lock().unwrap();
-            if q.newest.get(&file) == Some(&p.generation) { q.newest.remove(&file); }
+            if q.newest.get(&image) == Some(&p.generation) { q.newest.remove(&image); }
             continue;
         }
         // while the user is paging through images, opening them has priority (processor and NAS)
@@ -123,10 +132,10 @@ fn worker() {
         let result = pools::platform::background_run(|| render(&p.path, &p.settings, level));
         let mut q = m.lock().unwrap();
         // overtaken by a newer edit: discard (the newer job is already waiting)
-        if q.newest.get(&file) != Some(&p.generation) {
+        if q.newest.get(&image) != Some(&p.generation) {
             continue;
         }
-        q.newest.remove(&file);
+        q.newest.remove(&image);
         match result {
             Ok(img) => {
                 drop(q);
@@ -134,10 +143,12 @@ fn worker() {
                 // the level may have changed during the render
                 let level_now = library::preview::large();
                 let img = library::preview::downscale(img, level_now);
-                if library::preview::write_developed(file, level_now, &img) {
-                    crate::browse::set_large(&p.path, level_now, p.fingerprint);
+                if write_pair(p.image, &img, p.fingerprint) {
+                    if !p.copy {
+                        crate::browse::set_large(&p.path, level_now, p.fingerprint);
+                    }
                     engine::log(&format!("large preview {}: {}×{} in {:.1} s", p.path.display(), img.width(), img.height(), t.elapsed().as_secs_f32()));
-                    m.lock().unwrap().finished.push(file);
+                    m.lock().unwrap().finished.push(p.file);
                 }
             }
             Err(e) => {
@@ -146,6 +157,37 @@ fn worker() {
             }
         }
     }
+}
+
+/// The fingerprint of the settings the offline copy in the store shows (`None`: none, or not a development of known
+/// settings).
+fn stored_fingerprint(image: i64) -> Option<u64> {
+    use library::preview::store::{Kind, Look};
+    library::preview::standard_store().mark(image, Kind::Offline).filter(|m| m.look == Look::Developed).and_then(|m| m.fp)
+}
+
+/// Does the offline copy in the store by image ID show a development?
+fn stored_developed(image: i64) -> bool {
+    use library::preview::store::{Kind, Look};
+    library::preview::standard_store().mark(image, Kind::Offline).is_some_and(|m| m.look == Look::Developed)
+}
+
+/// Writes the offline copy (the development at full resolution, reduced to the large level) and, from the same
+/// rendering, the small preview, which is sharper than the interactive one – unless a newer edit has stored its own
+/// small preview meanwhile (another fingerprint). Returns: the offline copy was written.
+fn write_pair(image: i64, large: &image::RgbImage, fingerprint: u64) -> bool {
+    use library::preview::store::{Kind, Look, Mark, Space, Written};
+    let store = library::preview::standard_store();
+    let mark = Mark { look: Look::Developed, fp: Some(fingerprint), src: None, rev: 0 };
+    if store.write(image, Kind::Offline, large, &mark, Space::Keep) != Written::Yes {
+        return false;
+    }
+    let small_current = store.mark(image, Kind::Small).is_none_or(|m| m.look == Look::Developed && m.fp == Some(fingerprint));
+    if small_current {
+        let small = library::preview::downscale(large.clone(), library::preview::small());
+        store.write(image, Kind::Small, &small, &mark, Space::Keep);
+    }
+    true
 }
 
 /// Develop at full resolution (with crop and rotation, without darkroom border) and reduce to `level`.

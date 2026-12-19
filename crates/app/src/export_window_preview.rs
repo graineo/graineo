@@ -283,7 +283,7 @@ impl App {
 /// The probe of one photo: its cached developed preview (otherwise a small development of the file) encoded as JPEG
 /// with `quality` at the two probe sizes.
 fn probe_photo(file: i64, path: &std::path::Path, format: &str, quality: u8) -> Option<Probe> {
-    let img = library::preview::read_developed_best(file, library::preview::small()).map(|(img, _)| img).or_else(|| library::preview::load(path, format, PROBE_PX[0]).ok().map(|(img, _)| img))?;
+    let img = library::preview::read_stored_of_file(file, library::preview::small()).or_else(|| library::preview::read_developed_best(file, library::preview::small()).map(|(img, _)| img)).or_else(|| library::preview::load(path, format, PROBE_PX[0]).ok().map(|(img, _)| img))?;
     let encode = |edge: u32| {
         let long = img.width().max(img.height()).max(1);
         let edge = edge.min(long);

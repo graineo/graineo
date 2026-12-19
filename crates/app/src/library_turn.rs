@@ -263,6 +263,7 @@ enum Job {
 
 /// The large level (offline copy, developed large preview) of a photo turned in Develop.
 pub(crate) struct LargeTurn {
+    pub image: i64,
     pub file: i64,
     pub key: u64,
     pub path: std::path::PathBuf,
@@ -273,6 +274,8 @@ pub(crate) struct LargeTurn {
 /// Turning the stored previews of one photo after a turn by hand.
 pub(crate) struct PreviewTurn {
     pub image: i64,
+    /// a virtual copy: the developed grid previews of its file belong to the original
+    pub copy: bool,
     pub file: i64,
     pub key: u64,
     pub path: std::path::PathBuf,
@@ -315,7 +318,7 @@ fn writer() -> &'static std::sync::mpsc::Sender<Job> {
                                 engine::log(&format!("turn not saved: {e}"));
                             }
                         }
-                        Job::Large(t) => turn_large(&t.cache, t.key, t.file, t.quarters),
+                        Job::Large(t) => turn_large(&t.cache, t.image, t.key, t.file, t.quarters),
                         Job::Write(f) => f(),
                         Job::Previews(t) => {
                             let small = turn_previews(&t);
@@ -368,26 +371,47 @@ pub(crate) fn turn_previews(t: &PreviewTurn) -> Option<image::RgbImage> {
     let before_fp = crate::browse::expected(&t.before.0, t.before.1, &t.path, None);
     let after_fp = engine::fingerprint::settings_fp(&t.after);
     let large_current = crate::browse::large(&t.path, large) == Some(before_fp);
-    preview::turn::turn_developed_level(t.file, small, q);
+    use preview::store::{Kind, Look, Mark};
+    let store = t.cache.store();
+    // the small developed preview: in the store by image ID (the older developed grid preview of the file, if any,
+    // until the migration has moved it over)
+    store.turn_kind(t.image, Kind::Small, q, true);
+    if !t.copy {
+        preview::turn::turn_developed_level(t.file, small, q);
+    }
     if large_current {
-        turn_large(&t.cache, t.key, t.file, q);
+        turn_large(&t.cache, t.image, t.key, t.file, q);
         crate::browse::set_large(&t.path, large, after_fp);
     } else if preview::offline_enabled() || !t.cache.is_protected(t.key) {
         // shows an older state: goes, the background makes it anew (as after any edit)
-        preview::remove_developed(t.file, &[large]);
+        store.remove(t.image, Kind::Offline);
+        if !t.copy {
+            preview::remove_developed(t.file, &[large]);
+        }
         for l in heavy_developed(&t.cache, t.key) {
             t.cache.remove(t.key, l);
         }
     }
-    if !preview::has_developed(t.file, small) && large_current {
-        let from_large = preview::read_developed(t.file, large).or_else(|| heavy_developed(&t.cache, t.key).into_iter().find_map(|l| t.cache.read(t.key, l)));
+    let small_developed = || store.mark(t.image, Kind::Small).is_some_and(|m| m.look == Look::Developed);
+    if !small_developed() && (t.copy || !preview::has_developed(t.file, small)) && large_current {
+        let from_large = store.read(t.image, Kind::Offline).filter(|(_, m)| m.look == Look::Developed).map(|(img, _)| img)
+            .or_else(|| if t.copy { None } else { preview::read_developed(t.file, large) })
+            .or_else(|| heavy_developed(&t.cache, t.key).into_iter().find_map(|l| t.cache.read(t.key, l)));
         if let Some(img) = from_large {
-            preview::write_developed(t.file, small, &preview::downscale(img, small));
+            store.write(t.image, Kind::Small, &preview::downscale(img, small), &Mark { look: Look::Developed, fp: Some(after_fp), src: None, rev: 0 }, preview::store::Space::Force);
         }
     }
-    let turned = preview::read_developed(t.file, small)?;
-    // the store copies the turned developed preview again when it is shown (its camera preview would come first)
-    t.cache.remove(t.key, small);
+    let turned = match store.read(t.image, Kind::Small) {
+        Some((img, m)) if m.look == Look::Developed => img,
+        _ if t.copy => return None,
+        _ => preview::read_developed(t.file, small)?,
+    };
+    // a development of the earlier stores stands in for the small preview: its camera preview in the older cache would
+    // come first, it goes (the store by image ID has no such pair)
+    if !small_developed() {
+        t.cache.remove(t.key, small);
+    }
+    // the stored fingerprint of the last view counts for the state after the turn
     crate::developed_cache::turn(t.image, q, before_fp, after_fp);
     Some(turned)
 }
@@ -398,7 +422,8 @@ fn heavy_developed(cache: &library::preview::Cache, key: u64) -> Vec<u32> {
 }
 
 /// Turn the large level of a photo: its developed large preview and the offline copy in the store.
-fn turn_large(cache: &library::preview::Cache, key: u64, file: i64, quarters: u8) {
+fn turn_large(cache: &library::preview::Cache, image: i64, key: u64, file: i64, quarters: u8) {
+    cache.store().turn_kind(image, library::preview::store::Kind::Offline, quarters, true);
     library::preview::turn::turn_developed_level(file, library::preview::large(), quarters);
     for l in heavy_developed(cache, key) {
         cache.turn_level(key, l, quarters);
@@ -536,7 +561,7 @@ impl App {
             Some(cache) if shows && quarters != 0 && !rendering => {
                 let e = &self.entries[i];
                 let key = self.lib.preview_key(e.file);
-                key.map(|key| PreviewTurn { image, file: e.file, key, path: e.path.clone(), quarters, before, after: e.settings.clone(), cache, ctx: self.lib.repaint_ctx() })
+                key.map(|key| PreviewTurn { image, copy: e.copy.is_some(), file: e.file, key, path: e.path.clone(), quarters, before, after: e.settings.clone(), cache, ctx: self.lib.repaint_ctx() })
             }
             _ => None,
         };
@@ -573,8 +598,7 @@ impl App {
                         t.set(egui::ColorImage::from_rgb([img.width() as usize, img.height() as usize], img.as_raw()), egui::TextureOptions::LINEAR);
                     }
                     // stored already: only the textures (the large one is read again, turned)
-                    let file = self.entries[i].file;
-                    self.lib.store_developed(ctx, file, img, false, false);
+                    self.lib.store_developed(ctx, image, img, None, false, false);
                 }
                 None => {
                     self.queue_thumbnail(i);
@@ -680,7 +704,7 @@ mod tests {
         assert!(cache.write(key, small, &pic(512, 341)));
         crate::browse::set_large(&path, large, engine::fingerprint::settings_fp(&s0));
         let original = cache.read(key, large).unwrap();
-        let job = |q: u8, before: &Settings, after: &Settings| PreviewTurn { image, file, key, path: path.clone(), quarters: q, before: (before.clone(), true), after: after.clone(), cache: cache.clone(), ctx: None };
+        let job = |q: u8, before: &Settings, after: &Settings| PreviewTurn { image, copy: false, file, key, path: path.clone(), quarters: q, before: (before.clone(), true), after: after.clone(), cache: cache.clone(), ctx: None };
 
         let shown = turn_previews(&job(1, &s0, &s1)).expect("turned, not developed");
         assert_eq!(shown.dimensions(), (341, 512));
@@ -707,6 +731,42 @@ mod tests {
         let _ = sysdirs::vfs::remove_dir_all(&dir);
     }
 
+    /// The same turn with the store by image ID: the developed small preview and the developed offline copy of a
+    /// photo are turned, the virtual copy's own files too, and the camera preview of the original is left alone.
+    #[test]
+    fn a_turn_by_hand_turns_the_store_by_image_id() {
+        use library::preview::{self, store::{Kind, Look, Mark, Space}};
+        let (small, large) = (preview::small(), preview::large());
+        let dir = sysdirs::temp_dir().join(format!("graineo-turn-store-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
+        let path = dir.join("S.DNG");
+        let mut cache = preview::Cache::open(&dir.join("store"));
+        cache.min_free = 0;
+        let cache = std::sync::Arc::new(cache);
+        let (file, image, copy_image, key) = (9_100_021, 9_100_022, 9_100_023, 80u64 << 56);
+        let pic = |w: u32, h: u32| image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 255 / w) as u8, (y * 255 / h) as u8, 60]));
+        let s0 = Settings { exposure: 0.5, ..Settings::default() };
+        let mut s1 = s0.clone();
+        turn_settings(&mut s1, true);
+        let dev = Mark { look: Look::Developed, fp: Some(engine::fingerprint::settings_fp(&s0)), src: None, rev: 0 };
+        let st = cache.store();
+        st.write(image, Kind::Small, &pic(small.min(512), 341), &dev, Space::Force);
+        st.write(image, Kind::Offline, &pic(large.min(1000), 667), &dev, Space::Force);
+        st.write(copy_image, Kind::Small, &pic(small.min(512), 341), &Mark::camera(None), Space::Force);
+        crate::browse::set_large(&path, large, engine::fingerprint::settings_fp(&s0));
+        let job = PreviewTurn { image, copy: false, file, key, path: path.clone(), quarters: 1, before: (s0.clone(), true), after: s1.clone(), cache: cache.clone(), ctx: None };
+        let shown = turn_previews(&job).expect("turned, not developed");
+        assert_eq!(shown.dimensions(), (341, small.min(512)), "the turned small development");
+        assert_eq!(st.read(image, Kind::Offline).unwrap().0.dimensions(), (667, large.min(1000)), "the offline copy turned along");
+        assert_eq!(st.read(copy_image, Kind::Small).unwrap().0.dimensions(), (small.min(512), 341), "other images keep their files");
+        // a virtual copy with its own development: turned on its own, nothing of the file's older stores is touched
+        st.write(copy_image, Kind::Small, &pic(small.min(512), 341), &dev, Space::Force);
+        let copy_job = PreviewTurn { image: copy_image, copy: true, file, key, path, quarters: 1, before: (s0, true), after: s1, cache: cache.clone(), ctx: None };
+        let shown = turn_previews(&copy_job).expect("the copy's own development is turned");
+        assert_eq!(shown.dimensions(), (341, small.min(512)));
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
+    }
+
     /// A developed preview written just before a turn (the render that arrived right before ⌘R) is on disk before the
     /// turn turns it: same ordered helper thread, no window in which the old render lands on the turned preview.
     #[test]
@@ -726,7 +786,7 @@ mod tests {
             sysdirs::thread::sleep(std::time::Duration::from_millis(300));
             preview::write_developed(file, small, &image::RgbImage::new(512, 341));
         });
-        send(Job::Previews(PreviewTurn { image, file, key: 79u64 << 56, path: dir.join("C.DNG"), quarters: 1, before: (s0, true), after: s1, cache: std::sync::Arc::new(cache), ctx: None }));
+        send(Job::Previews(PreviewTurn { image, copy: false, file, key: 79u64 << 56, path: dir.join("C.DNG"), quarters: 1, before: (s0, true), after: s1, cache: std::sync::Arc::new(cache), ctx: None }));
         let t = sysdirs::clock::Instant::now();
         let got = loop {
             if let Some(d) = take_turned(|i| i == image).pop() {

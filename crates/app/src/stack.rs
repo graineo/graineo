@@ -86,6 +86,7 @@ fn save_done(f: &HashSet<i64>) {
 
 /// A photo of the batch.
 struct RerenderTask {
+    image: i64,
     file: i64,
     path: PathBuf,
     /// Grid key (to remove the old entry)
@@ -108,7 +109,7 @@ fn tasks(db: &library::db::Db) -> Result<Vec<RerenderTask>, String> {
                 continue;
             }
             let key = preview::cache_key(&p, z.size.unwrap_or(0), z.mtime.unwrap_or(0));
-            v.push(RerenderTask { file: z.file, path: PathBuf::from(&p), key });
+            v.push(RerenderTask { image: z.image, file: z.file, path: PathBuf::from(&p), key });
         }
     }
     Ok(v)
@@ -179,14 +180,14 @@ fn render_one(a: &RerenderTask, cache: &preview::Cache) -> Result<bool, String> 
     // the offline copy (large level) only for photos whose file in the library (the key) lies on another drive, and
     // then in the chosen level from the full development (the render above has only ≈ 2.8 MP)
     let offline = preview::offline_enabled() && !library::platform::on_startup_volume(&a.path);
-    let ok = (!offline || preview::write_developed(a.file, large_level, &crate::large_preview::render_doc(&doc, &s, large_level)?)) && preview::write_developed(a.file, small_level, &small);
+    // the store by image ID (the start values are not tied to a fingerprint: none is noted)
+    use preview::store::{Kind, Look, Mark, Space, Written};
+    let mark = Mark { look: Look::Developed, fp: None, src: None, rev: 0 };
+    let store = cache.store();
+    let ok = (!offline || store.write(a.image, Kind::Offline, &crate::large_preview::render_doc(&doc, &s, large_level)?, &mark, Space::Keep) == Written::Yes)
+        && store.write(a.image, Kind::Small, &small, &mark, Space::Force) == Written::Yes;
     if !ok {
         return Err("Vorschau konnte nicht geschrieben werden".into());
-    }
-    if !preview::offline_enabled() && cache.is_protected(a.key) {
-        cache.remove(a.key, small_level);
-    } else {
-        cache.remove_all(a.key);
     }
     // the developed view for the single image (placeholder on open) exists separately; the grid suffices here
     Ok(true)

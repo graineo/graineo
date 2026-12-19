@@ -12,7 +12,8 @@ const RECENT: usize = 4;
 /// The head button: the source and how many photos are new in it.
 pub(super) fn head_button(ui: &mut egui::Ui, imp: &Import, max_w: f32) -> egui::Response {
     let icon = match &imp.source {
-        Some(q) if imp.cards.contains(q) || camera::is_camera(Some(q)) => LineIcon::Drive,
+        Some(q) if camera::is_camera(Some(q)) => LineIcon::Camera,
+        Some(q) if imp.cards.contains(q) => LineIcon::Drive,
         _ => LineIcon::Folder,
     };
     let text = match source_name(imp) {
@@ -53,7 +54,7 @@ pub(super) fn menu(ui: &mut egui::Ui, imp: &mut Import, pick: &mut side::Picks) 
     }
     if !imp.cameras.rows().is_empty() {
         any = true;
-        camera::sources(ui, imp, pick);
+        camera::sources(ui, imp, pick, &|ui, name, chosen| row(ui, LineIcon::Camera, name, chosen, false).0);
     }
     if any {
         ui.separator();

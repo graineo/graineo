@@ -537,43 +537,6 @@ pub fn white_balance(ui: &mut egui::Ui, s: &mut Settings, doc: &rawdev::RawFacts
     head.action
 }
 
-/// "Tone" section for RAWs and finished images, "Automatisch" in its header. Returns whether that button was clicked
-/// (the caller runs the automatic tone as a job).
-pub fn tone(ui: &mut egui::Ui, s: &mut Settings, doc: &rawdev::RawFacts, auto_tip: String, auto: crate::sections::head::AutoChip) -> bool {
-    use develop::settings::Section;
-    let d = Settings::default();
-    let changed = s.exposure != d.exposure
-        || s.contrast != d.contrast
-        || s.highlight != d.highlight
-        || s.shadow != d.shadow
-        || s.raw.whites != 0.0
-        || s.raw.blacks != 0.0
-        || s.fill_light != d.fill_light
-        || s.hdr != d.hdr;
-    let was = s.bypass.off(Section::Tone);
-    let mut off = was;
-    let head = crate::sections::Section::new("Tonwert").changed(changed).switch(&mut off).auto(engine::auto::Auto::Tone, auto_tip).auto_state(auto).show(ui, |ui| {
-        for id in ["tone.exposure", "tone.contrast", "tone.highlights", "tone.shadows", "tone.whites", "tone.blacks", "tone.fill_light"] {
-            crate::slider_registry::draw(ui, id, s, Some(doc));
-        }
-        crate::hdr_output_ui::section(ui, s, doc.hdr_auto());
-    });
-    let reset = head.reset;
-    switch_section(s, Section::Tone, was, off);
-    if reset {
-        s.exposure = 0.0;
-        s.contrast = 0.0;
-        s.highlight = 0.0;
-        s.shadow = 0.0;
-        s.raw.whites = 0.0;
-        s.raw.blacks = 0.0;
-        s.fill_light = d.fill_light;
-        // the HDR row has no group heading of its own: the section header resets it
-        s.hdr = d.hdr;
-    }
-    head.action
-}
-
 /// "Presence" section for RAWs and finished images (1.7: a section of its own, pinned by default). Its switch also
 /// switches dehaze off (`Bypass::dehaze`). Clarity and texture stand in "Details" since 1.8 ([`clarity_texture`]).
 pub fn presence(ui: &mut egui::Ui, s: &mut Settings, doc: &rawdev::RawFacts) {
@@ -794,33 +757,33 @@ pub fn lens(ui: &mut egui::Ui, s: &mut Settings, facts: &rawdev::RawFacts, repor
     ui.add_space(4.0);
 }
 
-/// Lines 1 and 2 of the lens tools (Sigma and other cameras): the lens name, below it dimmed and left-aligned the
-/// profile in use (`tip`: breakdown per part as a tooltip) and at the end of that row a small pencil that opens the
-/// manual choice with search.
+/// Lines 1 and 2 of the lens tools (Sigma and other cameras): the lens name, below it dimmed the profile in use
+/// (`tip`: breakdown per part as a tooltip). Both wrap at word boundaries and are never cut short, so a long name
+/// ("AF-S DX VR Zoom-Nikkor 18-55mm f/3.5-5.6G IF-ED [II]") stays readable in a narrow panel. The small pencil that
+/// opens the manual choice with search sits top right beside the name, not squeezed in at the end of the profile line.
 pub fn lens_head(ui: &mut egui::Ui, lens: &str, line: &str, tip: &str, _found: bool, can_choose: bool) {
+    const ICON: f32 = 22.0;
+    const GAP: f32 = 4.0;
     let w = ui.available_width();
-    let max = ((w / 6.9).floor() as usize).max(12);
-    let shown = mid_ellipsis(lens, max);
-    let r = ui.add(egui::Label::new(egui::RichText::new(&shown).color(lr::TEXT())).sense(egui::Sense::hover()).truncate());
-    if shown != lens {
-        lr::hover_tip(ui, &r, lens);
-    }
-    let icon = 22.0;
-    ui.allocate_ui_with_layout(egui::vec2(w, icon), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        let room = ((w - icon - 6.0) / 6.4).floor() as usize;
-        let shown = mid_ellipsis(line, room.max(10));
-        let r = ui
-            .allocate_ui_with_layout(egui::vec2(w - icon - 4.0, icon), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.set_min_width(w - icon - 4.0);
-                ui.add(egui::Label::new(egui::RichText::new(&shown).small().color(lr::TEXT_DIM())).sense(egui::Sense::hover()).truncate())
-            })
-            .inner;
-        let t = if tip.is_empty() && shown != line { line } else { tip };
-        lr::hover_tip(ui, &r, t);
-        if can_choose && lr::icon_button_sized(ui, lr::Icon::Pencil, false, "Profil wählen", egui::vec2(icon, icon), 13.0) {
+    let name_w = if can_choose { (w - ICON - GAP).max(40.0) } else { w };
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        ui.allocate_ui_with_layout(egui::vec2(name_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(name_w);
+            // a little air above the text so a one-line name sits level with the pencil
+            ui.add_space(3.0);
+            ui.add(egui::Label::new(egui::RichText::new(lens).color(lr::TEXT())).wrap());
+        });
+        if can_choose && lr::icon_button_sized(ui, lr::Icon::Pencil, false, "Profil wählen", egui::vec2(ICON, ICON), 13.0) {
             crate::lens_assign::request(crate::lens_assign::Request::Assign);
         }
     });
+    if !line.is_empty() {
+        let r = ui.add(egui::Label::new(egui::RichText::new(line).small().color(lr::TEXT_DIM())).wrap().sense(egui::Sense::hover()));
+        if !tip.is_empty() {
+            lr::hover_tip(ui, &r, tip);
+        }
+    }
 }
 
 const FINE_KEY: &str = "lensFineOpen";
@@ -923,19 +886,6 @@ fn source_kind(t: &str) -> (&str, Option<&str>) {
         Some((k, n)) => (k, Some(n)),
         None => (t, None),
     }
-}
-
-/// Shorten in the middle to at most `max` characters ("Olympus M.Zuiko … 17mm f/1.2 Pro").
-pub fn mid_ellipsis(t: &str, max: usize) -> String {
-    let n = t.chars().count();
-    if n <= max || max < 5 {
-        return t.to_string();
-    }
-    let head = (max - 1) / 2;
-    let tail = max - 1 - head;
-    let a: String = t.chars().take(head).collect();
-    let b: String = t.chars().skip(n - tail).collect();
-    format!("{}…{}", a.trim_end(), b.trim_start())
 }
 
 /// Manual distortion and lateral color (inside "Feineinstellung"): act with or without a profile, on top of it.

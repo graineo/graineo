@@ -38,7 +38,7 @@ pub struct SceneImage {
 
 impl SceneImage {
     pub fn into_linear(self) -> develop::Linear {
-        develop::Linear { width: self.width, height: self.height, data: self.data, detail: None, haze: None, toneq: None, mono: false }
+        develop::Linear { width: self.width, height: self.height, data: self.data, detail: None, haze: None, toneq: None, fog: None, mono: false }
     }
 }
 

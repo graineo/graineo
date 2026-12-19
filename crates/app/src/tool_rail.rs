@@ -351,13 +351,11 @@ impl App {
             }
             ui.add_space(8.0);
             // not gold: the one main button of the window is "Export"
-            ui.horizontal(|ui| {
-                let r = crate::web_limits::greyed(ui, crate::web_limits::Feature::VirtualCopy, |ui| crate::lr::secondary_button(ui, None, "Neue virtuelle Kopie"));
-                crate::lr::tip_key(ui, &r, "Eigene Einstellungen, dieselbe Datei", "virtual_copy");
-                if r.clicked() {
-                    new_copy = true;
-                }
-            });
+            let r = crate::web_limits::greyed(ui, crate::web_limits::Feature::VirtualCopy, |ui| crate::lr::secondary_button_full(ui, None, "Neue virtuelle Kopie"));
+            crate::lr::tip_key(ui, &r, "Eigene Einstellungen, dieselbe Datei", "virtual_copy");
+            if r.clicked() {
+                new_copy = true;
+            }
         });
         if let Some(i) = pick {
             self.select(i, false);

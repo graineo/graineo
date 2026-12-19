@@ -159,7 +159,7 @@ fn migrate_and_check(n: i64) -> (PathBuf, u128) {
     assert_eq!(one(c, "SELECT count(*) FROM pragma_foreign_key_check"), 0);
     assert_eq!(one(c, "PRAGMA foreign_keys"), 1, "foreign keys on again");
     // the backup is the untouched schema-22 library
-    let backup = Connection::open_with_flags(migration_backup_path(&p), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let backup = Connection::open_with_flags(crate::db::materialized_migration_backup(&p), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     assert_eq!(one(&backup, "PRAGMA user_version"), 22);
     assert!(!table_sql(&backup, "file").contains("AUTOINCREMENT"));
     assert_eq!(contents(&backup), before);
@@ -325,11 +325,11 @@ fn backup_before_migration_is_renewed_after_changes() {
     let db = Db::open(&p).unwrap();
     assert_eq!(one(&db.conn, "PRAGMA user_version"), VERSION as i64);
     drop(db);
-    assert_eq!(stars_in(&backup), all, "the backup holds the state right before the migration");
+    let packed = crate::db::materialized_migration_backup(&p);
+    assert_eq!(stars_in(&packed), all, "the backup holds the state right before the migration");
     let names: Vec<String> = std::fs::read_dir(dir.join("backups")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-    let kept: Vec<&String> = names.iter().filter(|n| n.starts_with(&format!("library-before-schema-{VERSION}-")) && n.ends_with(".sqlite")).collect();
-    assert_eq!(kept.len(), 1, "the older backup is kept under its time: {names:?}");
-    assert_eq!(std::fs::read(dir.join("backups").join(kept[0])).unwrap(), first);
+    assert_eq!(names.len(), 1, "only the newest verified backup remains: {names:?}");
+    assert!(names[0].ends_with(".sqlite.zst"));
     assert!(names.iter().all(|n| !n.starts_with('.')), "no side file left: {names:?}");
     let _ = std::fs::remove_dir_all(dir);
 }

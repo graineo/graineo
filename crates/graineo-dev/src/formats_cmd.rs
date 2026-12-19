@@ -206,7 +206,7 @@ fn import_step(source: &Path, dir: &Path) -> Result<HashMap<String, String>> {
         let meta = std::fs::metadata(path).ok();
         let mtime = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
         let key = library::preview::cache_key(&path.to_string_lossy(), meta.map_or(0, |m| m.len() as i64), mtime);
-        let job = library::preview::Job { file: *file, path: path.clone(), format: format.clone(), key, level: library::preview::small(), orientation: None };
+        let job = library::preview::Job { file: *file, path: path.clone(), format: format.clone(), key, level: library::preview::small(), orientation: None, image: 0, copy: false };
         let t = Instant::now();
         let thumb = match guarded(|| library::preview::ensure(&cache, &job)) {
             Ok(_) if cache.has(key, job.level) => format!("preview {:.0}ms", t.elapsed().as_secs_f64() * 1000.0),

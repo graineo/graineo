@@ -7,6 +7,7 @@
 use eframe::egui;
 
 use develop::film::FilmSettings;
+use develop::settings::LookOrigin;
 
 use crate::area_tray::{PartOptions, Parts};
 use crate::presets::{self, Preset, Scope};
@@ -41,14 +42,14 @@ pub struct Recipes {
     rename: Option<String>,
     /// Deletion waiting for confirmation (index of the user recipes)
     pub delete: Option<usize>,
+    /// Update with the film of the photo waiting for confirmation (index of the user recipes)
+    pub update: Option<usize>,
     /// Last feedback (one line)
     pub message: String,
     /// Recipe file written after the save location has been chosen
     pub export_text: Option<String>,
     /// Built-in film recipes (fetched once from the library)
     bundled: Vec<Preset>,
-    /// Name of the recipe last applied, per photo (for "changed" in the state line of the fach ABZUG)
-    pub applied: std::collections::HashMap<i64, String>,
     /// "Save as recipe": name in the dialog
     pub save_name: Option<String>,
     /// Filter of the list: 0 all, 1 black and white, 2 colour
@@ -61,7 +62,20 @@ pub struct Recipes {
     pub look_hover: bool,
 }
 
+/// The recipe a source stands for, as stored with a photo (`bundled`: the built-in recipes once loaded).
+pub(crate) fn origin_for(q: Source, presets: &[Preset], bundled: &[Preset]) -> Option<LookOrigin> {
+    match q {
+        Source::Own(i) => presets.get(i).filter(|p| p.scope == Scope::Film).map(|p| LookOrigin { name: p.name.clone(), built_in: false }),
+        Source::BuiltIn(i) => bundled.get(i).map(|p| LookOrigin { name: p.name.clone(), built_in: true }),
+    }
+}
+
 impl Recipes {
+    /// The built-in recipes as far as they are loaded (they are, once the lists of recipes have been drawn).
+    pub(crate) fn bundled_loaded(&self) -> &[Preset] {
+        &self.bundled
+    }
+
     pub(crate) fn built_in(&mut self) -> &[Preset] {
         if self.bundled.is_empty() {
             self.bundled = presets::library().into_iter().find(|c| c.name == "Film-Rezepte").map(|c| c.presets).unwrap_or_default();
@@ -91,12 +105,9 @@ impl App {
                     Source::Own(i) => self.presets.get(i).map(|p| p.film_recipe()),
                     Source::BuiltIn(i) => self.darkroom.recipes.built_in().get(i).map(|p| p.film_recipe()),
                 };
-                let name = match q {
-                    Source::Own(i) => self.presets.get(i).map(|p| p.name.clone()),
-                    Source::BuiltIn(i) => self.darkroom.recipes.built_in().get(i).map(|p| crate::tr(&p.name).to_string()),
-                };
-                if let (Some(f), Some(name)) = (film, name) {
-                    self.darkroom.recipes.applied.insert(self.entries[index].image, name);
+                if let (Some(f), Some(origin)) = (film, self.recipe_origin(q)) {
+                    // the recipe the film came from is stored with the photo's settings (mark "changed")
+                    self.entries[index].settings.look_origin = Some(origin);
                     self.entries[index].settings.film = f;
                     self.darkroom.recipes.message = crate::tr("Rezept geladen.").into();
                 }
@@ -148,6 +159,29 @@ impl App {
             }
             Action::Export(_) => {}
         }
+    }
+
+    /// An own recipe takes the film values of the open photo (after the confirmation); ⌘Z puts the old recipe back.
+    /// The photo counts as coming from it.
+    pub(crate) fn darkroom_update_recipe(&mut self, i: usize) {
+        let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
+        let film = self.entries[index].settings.film.clone();
+        let Some(old) = self.presets.get(i).filter(|p| p.scope == Scope::Film).cloned() else { return };
+        if !film.is_active() {
+            return;
+        }
+        self.presets[i] = Preset { hint: old.hint.clone(), ..presets::recipe(&old.name, &film) };
+        presets::save(&self.presets);
+        self.preset_undo.push((crate::undo_order::tick(), i, old.clone(), true));
+        self.lib.rating_not_recent();
+        self.entries[index].settings.look_origin = Some(LookOrigin { name: old.name.clone(), built_in: false });
+        self.darkroom.recipes.message = crate::trf!("Aktualisiert: {name}", name = old.name);
+    }
+
+    /// The recipe a source stands for, as stored with a photo (built-in names untranslated).
+    pub(crate) fn recipe_origin(&mut self, q: Source) -> Option<LookOrigin> {
+        self.darkroom.recipes.built_in();
+        origin_for(q, &self.presets, self.darkroom.recipes.bundled_loaded())
     }
 
     /// The recipe for a source.
@@ -213,7 +247,7 @@ impl App {
         }
     }
 
-    /// Tab "Rezepte" of the right fach ABZUG: save the current film settings, the recipes as lists (own, then built-in)
+    /// Tab "Rezepte" of the right fach ABZUG: (saving is the + in the fach's head) the recipes as lists (own, then built-in)
     /// filtered by black and white / colour; a click loads one, hovering one previews it in the large image, the menu ⋮
     /// of an own row renames, exports or deletes it. The work is `darkroom_run_recipe`.
     pub(crate) fn darkroom_recipes_tab(&mut self, ui: &mut egui::Ui, index: usize, parts: &Parts) {
@@ -229,13 +263,27 @@ impl App {
                 dialog::Answer::Open => {}
             }
         }
-        let film_on = self.entries[index].settings.film.is_active();
-        let applied = self.darkroom.recipes.applied.get(&self.entries[index].image).cloned();
-        if ui.add_enabled_ui(film_on, |ui| lr::secondary_button(ui, Some(lr::Icon::Plus), "Als Rezept sichern …")).inner.clicked() {
-            self.darkroom_save_recipe_dialog(index);
+        if let Some(i) = self.darkroom.recipes.update {
+            let name = self.presets.get(i).map(|p| p.name.clone()).unwrap_or_default();
+            match dialog::show(&ctx, "dk-rezept-aktualisieren", crate::tr("Rezept aktualisieren?"), 420.0, |ui| dialog::text(ui, &crate::trf!("„{name}“ erhält die Filmwerte dieses Fotos. Andere Fotos behalten ihre Werte.", name = name)), dialog::Buttons::confirm(crate::tr("Aktualisieren"), true)) {
+                dialog::Answer::Primary => {
+                    self.darkroom.recipes.update = None;
+                    self.darkroom_update_recipe(i);
+                }
+                dialog::Answer::Cancel => self.darkroom.recipes.update = None,
+                dialog::Answer::Open => {}
+            }
         }
+        // the recipe the photo's film came from, and whether it was changed since (the mark "geändert")
+        let from = self.entries[index].settings.look_origin.clone();
+        let changed = self.changed_recipe(index);
+        let film_active = self.entries[index].settings.film.is_active();
+        let row_text = |o: &LookOrigin, name: &str| -> String {
+            if changed.as_ref() == Some(o) { format!("{name} · {}", crate::tr("geändert")) } else { name.to_string() }
+        };
         let mut filter = self.darkroom.recipes.filter;
-        lr::segmented_pad(ui, &mut filter, &[(0u8, crate::tr("Alle")), (1, crate::tr("S/W")), (2, crate::tr("Farbe"))], 6.0);
+        lr::segmented_full(ui, &mut filter, &[(0u8, "Alle"), (1, "S/W"), (2, "Farbe")]);
+        ui.add_space(lr::ITEM_GAP);
         self.darkroom.recipes.filter = filter;
         let shown = |film: &FilmSettings| filter == 0 || (filter == 1) == develop::film::stock(&film.stock).is_some_and(|s| s.monochrome);
         let own: Vec<(usize, String, String, FilmSettings)> = self.presets.iter().enumerate().filter(|(_, p)| p.scope == Scope::Film).map(|(i, p)| (i, p.name.clone(), film_name(p), p.film_recipe())).filter(|e| shown(&e.3)).collect();
@@ -265,7 +313,10 @@ impl App {
                     let w = ui.available_width();
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        let row = ui.allocate_ui(egui::vec2((w - 26.0).max(40.0), 0.0), |ui| lr::list_item(ui, name, applied.as_deref() == Some(name.as_str()))).inner;
+                        let row = ui.allocate_ui(egui::vec2((w - 26.0).max(40.0), 0.0), |ui| {
+                            let o = LookOrigin { name: name.clone(), built_in: false };
+                            lr::list_item(ui, &row_text(&o, name), from.as_ref() == Some(&o))
+                        }).inner;
                         lr::hover_tip(ui, &row, film);
                         if row.hovered() {
                             hovered = Some((source, settings.clone()));
@@ -279,6 +330,9 @@ impl App {
                             if lr::menu_item(ui, crate::tr("Umbenennen …"), "", true) {
                                 self.darkroom.recipes.selection = Some(source);
                                 self.darkroom.recipes.rename = Some(name.clone());
+                            }
+                            if lr::menu_item(ui, crate::tr("Aktualisieren …"), "", film_active) {
+                                self.darkroom.recipes.update = Some(*i);
                             }
                             if lr::menu_item(ui, crate::tr("Exportieren …"), "", true) {
                                 action = Some(Action::Export(source));
@@ -294,7 +348,8 @@ impl App {
         if !built_in.is_empty() {
             parts.part(ui, "built_in", "Eingebaut", PartOptions { open_at_start: true, ..Default::default() }, |ui| {
                 for (i, name, film, settings) in &built_in {
-                    let row = lr::list_item(ui, name, applied.as_deref() == Some(name.as_str()));
+                    let o = LookOrigin { name: self.darkroom.recipes.bundled_loaded().get(*i).map(|p| p.name.clone()).unwrap_or_default(), built_in: true };
+                    let row = lr::list_item(ui, &row_text(&o, name), from.as_ref() == Some(&o));
                     lr::hover_tip(ui, &row, film);
                     if row.hovered() {
                         hovered = Some((Source::BuiltIn(*i), settings.clone()));
@@ -553,7 +608,7 @@ mod tests {
         a.darkroom_save_new("Mein Look");
         assert_eq!(a.presets.len(), count + 2);
         assert!(a.presets.iter().any(|p| p.name == "Mein Look 2"));
-        assert!(matches!(a.darkroom_look_state(index), LookState::Exact(n) if n == "Mein Look 2"));
+        assert!(matches!(a.darkroom_look_state(index), LookState::Exact(n) if n.name == "Mein Look 2" && !n.built_in));
     }
 
     #[test]
@@ -626,5 +681,57 @@ mod tests {
         assert!(!a.presets.iter().any(|p| p.name == new_preset));
         assert_eq!(a.darkroom.recipes.selection, None);
         assert!(a.tab == Tab::Develop);
+    }
+
+    #[test]
+    fn mark_changed_survives_reload_and_update_overwrites() {
+        use crate::darkroom_layout::LookState;
+        if develop::film::films().is_empty() {
+            return;
+        }
+        let (ctx, mut a) = app_with_image("rezeptstand");
+        let mut clock = 30.0;
+        a.enter_darkroom();
+        a.darkroom.test_film("kodak_trix_400");
+        frame_step(&ctx, &mut a, &mut clock);
+        frame_step(&ctx, &mut a, &mut clock);
+        let i = a.current.as_ref().unwrap().index;
+        let name = format!("Stand {}", sysdirs::process::id());
+        a.darkroom_run_recipe(Action::Save(name.clone()));
+        let pos = a.presets.iter().position(|p| p.name == name && p.scope == Scope::Film).expect("saved");
+
+        // applied → exact; changed → "changed"; put back → exact again
+        a.entries[i].settings.film.grain = 0.9;
+        a.darkroom_run_recipe(Action::Load(Source::Own(pos)));
+        assert!(matches!(a.darkroom_look_state(i), LookState::Exact(_)));
+        assert!(a.changed_recipe(i).is_none());
+        let loaded = a.entries[i].settings.film.clone();
+        a.entries[i].settings.film.grain = loaded.grain + 0.3;
+        assert_eq!(a.changed_recipe(i).map(|o| o.name), Some(name.clone()));
+        a.entries[i].settings.film = loaded;
+        assert!(a.changed_recipe(i).is_none());
+
+        // the mark is part of the stored settings: a reload (restart) keeps it
+        a.entries[i].settings.film.grain += 0.3;
+        let json = serde_json::to_string(&a.entries[i].settings).unwrap();
+        assert!(json.contains("lookOrigin"));
+        let back: develop::Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.look_origin, a.entries[i].settings.look_origin);
+
+        // update: the recipe takes the film of the photo, the mark is gone, ⌘Z restores the old recipe
+        let before = a.presets[pos].film_recipe();
+        let wanted = a.entries[i].settings.film.clone();
+        a.darkroom_update_recipe(pos);
+        assert_eq!(a.presets.iter().filter(|p| p.name == name).count(), 1);
+        assert!(a.presets[pos].film_recipe().grain == wanted.grain && a.presets[pos].film_recipe().grain != before.grain);
+        assert!(a.changed_recipe(i).is_none());
+        a.undo_preset_delete();
+        assert_eq!(a.presets[pos].film_recipe(), before);
+        assert!(a.changed_recipe(i).is_some());
+
+        // any other choice (a film from the film list) drops the origin
+        let applied = crate::film_look::Choice::Film("ilford_hp5_plus".into()).apply(&a.entries[i].settings);
+        assert!(applied.look_origin.is_none());
+        a.presets.remove(pos);
     }
 }

@@ -30,7 +30,7 @@ fn main() {
         }
         Some("time") => {
             for (name, w, h) in [("Merrill", 4704usize, 3136usize), ("Quattro H", 6192, 4128), ("45 MP", 8256, 5504)] {
-                let img = develop::Linear { mono: false, haze: None, toneq: None, width: w, height: h, data: (0..w * h * 3).map(|i| (i % 997) as f32 / 997.0).collect(), detail: None };
+                let img = develop::Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data: (0..w * h * 3).map(|i| (i % 997) as f32 / 997.0).collect(), detail: None };
                 // reference: a slight crop (the same remap stage without the correction)
                 let mut base = Settings::default();
                 base.crop = [0.5, 0.5, 0.9, 0.9];

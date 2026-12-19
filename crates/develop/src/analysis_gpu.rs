@@ -172,7 +172,7 @@ impl GpuStage for FillMap {
     }
     fn run_cpu(&self, input: &HostImage) -> HostImage {
         let (w, h) = (input.width as usize, input.height as usize);
-        let lin = crate::Linear { mono: false, haze: None, toneq: None, width: w, height: h, data: input.data.clone(), detail: None };
+        let lin = crate::Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data: input.data.clone(), detail: None };
         let weights = self.weights;
         let data = if weights == Self::COUNTS {
             crate::filllight::log_gain_map_counts(&lin)

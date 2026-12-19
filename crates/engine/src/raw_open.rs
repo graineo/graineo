@@ -154,11 +154,11 @@ pub fn loaded_from_doc(doc: RawDoc, path: &Path, settings: &Settings, keep_going
     let t_orient = t0.elapsed();
     let v = &doc.preview;
     let data: Vec<f32> = v.px.iter().flat_map(|p| *p).collect();
-    let lin = develop::Linear { mono: false, haze: None, toneq: None, width: v.w, height: v.h, data, detail: None };
+    let lin = develop::Linear { mono: false, haze: None, toneq: None, fog: None, width: v.w, height: v.h, data, detail: None };
     let factor = (doc.full_size[0] as f32 / v.w as f32).round().max(1.0) as usize;
     // a merged photo reaches `headroom` times the reference white: the histogram spans 0 … headroom, not 0 … 1
     let histograms = match doc.merged.as_ref().map(|m| m.meta.headroom).filter(|h| *h > 1.0) {
-        Some(hr) => develop::layer_histograms(&develop::Linear { mono: false, haze: None, toneq: None, width: lin.width, height: lin.height, data: lin.data.iter().map(|v| v / hr).collect(), detail: None }, 256),
+        Some(hr) => develop::layer_histograms(&develop::Linear { mono: false, haze: None, toneq: None, fog: None, width: lin.width, height: lin.height, data: lin.data.iter().map(|v| v / hr).collect(), detail: None }, 256),
         None => develop::layer_histograms(&lin, 256),
     };
     let plain = Arc::new(Preview::plain(lin, factor));

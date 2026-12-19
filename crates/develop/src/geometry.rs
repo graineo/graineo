@@ -708,7 +708,7 @@ pub fn apply_f32(img: crate::Linear, s: &Settings, camera: u8) -> crate::Linear 
     }
     let host = pools::HostImage { width: img.width as u32, height: img.height as u32, channels: 3, data: img.data };
     let (out, _) = pools::gpu_stage::run(&crate::geometry_gpu::Crop { frame: f }, &host);
-    crate::Linear { mono: false, haze: None, toneq: None, width: out.width as usize, height: out.height as usize, data: out.data, detail: None }
+    crate::Linear { mono: false, haze: None, toneq: None, fog: None, width: out.width as usize, height: out.height as usize, data: out.data, detail: None }
 }
 
 /// [`apply_f32`] for a single plane of `w` × `h` values (the scene luminance of an HDR gain map): the same taps and

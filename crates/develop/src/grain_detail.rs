@@ -42,7 +42,7 @@ pub fn upscale(input: &Linear, factor: usize) -> Result<Linear, String> {
             }
         }
     });
-    Ok(Linear { mono: false, haze: None, toneq: None,
+    Ok(Linear { mono: false, haze: None, toneq: None, fog: None,
         width: w,
         height: h,
         data,
@@ -65,7 +65,7 @@ mod tests {
     use super::*;
     #[test]
     fn interpolation_and_geometry() {
-        let a = Linear { mono: false, haze: None, toneq: None,
+        let a = Linear { mono: false, haze: None, toneq: None, fog: None,
             width: 2,
             height: 1,
             data: vec![0., 0., 0., 1., 1., 1.],
@@ -83,7 +83,7 @@ mod tests {
     }
     #[test]
     fn fixed_seed_and_format() {
-        let scene = Linear { mono: false, haze: None, toneq: None,
+        let scene = Linear { mono: false, haze: None, toneq: None, fog: None,
             width: 96,
             height: 64,
             data: vec![0.184; 96 * 64 * 3],

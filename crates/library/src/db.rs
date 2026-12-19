@@ -787,6 +787,44 @@ fn backup_before_migration(conn: &Connection, path: &Path, from: i32) -> Result<
     Ok(())
 }
 
+/// After a committed migration, retain only its verified compressed snapshot.
+fn finish_migration_backup(path: &Path, from: i32) -> std::result::Result<PathBuf, String> {
+    let raw = migration_backup_path(path);
+    let dir = raw.parent().ok_or("missing backup directory")?;
+    let temporary = dir.join(format!(".migration-packed-{}.tmp", std::process::id()));
+    let header = serde_json::json!({"schema": from});
+    let result = (|| {
+        crate::backup::pack(&raw, &temporary, &header)?;
+        let target = (0u64..).map(|n| dir.join(format!("library-before-schema-{VERSION}-{}-{n}.sqlite.zst", crate::now())))
+            .find(|p| !p.exists()).ok_or("no available backup name")?;
+        crate::files::rename_no_replace(&temporary, &target).map_err(|e| e.to_string())?;
+        // Only names made by this migration facility are eligible, never daily backups or side files.
+        for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+            let p = entry.path();
+            if p == target || !entry.file_type().is_ok_and(|t| t.is_file()) { continue; }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let stem = name.strip_prefix("library-before-schema-").and_then(|n| n.strip_suffix(".sqlite.zst").or_else(|| n.strip_suffix(".sqlite")));
+            if stem.is_some_and(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit() || c == b'-')) {
+                if let Err(e) = std::fs::remove_file(&p) { eprintln!("migration backup: could not remove {}: {e}", p.display()); }
+            }
+        }
+        Ok(target)
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(&temporary); }
+    result
+}
+
+#[cfg(test)]
+pub(crate) fn materialized_migration_backup(path: &Path) -> PathBuf {
+    let dir = path.parent().unwrap().join("backups");
+    let packed = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path())
+        .find(|p| p.file_name().unwrap_or_default().to_string_lossy().starts_with("library-before-schema-") && crate::backup::is_packed(p)).unwrap();
+    let out = path.with_extension("migration-test.sqlite");
+    crate::backup::materialize(&packed, &out).unwrap();
+    out
+}
+
 /// After a failed migration: the backup before it counts as made now ([`changed_since`]).
 fn touch_migration_backup(path: &Path) {
     let backup = migration_backup_path(path);
@@ -971,23 +1009,23 @@ fn migrate_from_legacy(conn: Connection, path: &Path, from: i32) -> Result<Db> {
 
 /// Folder model on a library just migrated from schema 19 or older (`migrate_from_legacy` set the version already):
 /// the same data steps as 20 → 21. Failing steps only leave the old state (logged), they never lose anything.
-fn migrate_folder_model(db: &Db) {
-    match crate::folder_model::migrate_markers(&db.conn) {
-        Ok(m) => eprintln!("folder model: {} runs of \"+\" now imports, {} markers \"+\" removed", m.runs, m.closed_markers),
-        Err(e) => eprintln!("folder model: markers not migrated: {e}"),
-    }
-    merge_after_migration(db);
+fn migrate_folder_model(db: &Db) -> bool {
+    let markers = match crate::folder_model::migrate_markers(&db.conn) {
+        Ok(m) => { eprintln!("folder model: {} runs of \"+\" now imports, {} markers \"+\" removed", m.runs, m.closed_markers); true }
+        Err(e) => { eprintln!("folder model: markers not migrated: {e}"); false }
+    };
+    let roots = merge_after_migration(db).is_some();
+    markers && roots
 }
 
-/// Merge nested own root folders after the migration, one transaction each (a refused or failed merge leaves that
-/// root folder as it was), and write `roots.json` anew.
-fn merge_after_migration(db: &Db) -> usize {
-    let n = crate::folder_model::merge_nested_roots(db).unwrap_or_else(|e| {
-        eprintln!("folder model: nested root folders not merged: {e}");
-        0
-    });
+/// Merge nested roots; a failed step leaves all migration backups in place.
+fn merge_after_migration(db: &Db) -> Option<usize> {
+    let n = match crate::folder_model::merge_nested_roots(db) {
+        Ok(n) => n,
+        Err(e) => { eprintln!("folder model: nested root folders not merged: {e}"); return None; }
+    };
     let _ = crate::backup::write_roots(db);
-    n
+    Some(n)
 }
 
 /// Schema 21/22 → 23 ([`crate::id_sequence`]): `file` and `image` rebuilt with `AUTOINCREMENT`, in one transaction
@@ -1162,11 +1200,11 @@ impl Db {
                 progress_end();
                 return Err(e);
             }
-            let migrated = (move || -> Result<Db> {
+            let migrated = (move || -> Result<(Db, bool)> {
                 if v < 20 {
                     let db = migrate_from_legacy(conn, path, v)?;
-                    migrate_folder_model(&db);
-                    return Ok(db);
+                    let complete = migrate_folder_model(&db);
+                    return Ok((db, complete));
                 }
                 // 20 → 21: the folder model (data only), its own transaction; step 23 follows
                 let folder_model = if v < 21 {
@@ -1192,18 +1230,24 @@ impl Db {
                 let mut conn = conn;
                 conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
                 let db = Db { conn, path: path.to_path_buf() };
-                if let Some(m) = folder_model {
+                let complete = if let Some(m) = folder_model {
                     let merged = merge_after_migration(&db);
-                    eprintln!("library migrated 20 → 21 (folder model): {} runs of \"+\" now imports, {} markers \"+\" removed, {merged} nested root folders merged", m.runs, m.closed_markers);
-                }
-                Ok(db)
+                    eprintln!("library migrated 20 → 21 (folder model): {} runs of \"+\" now imports, {} markers \"+\" removed, {} nested root folders merged", m.runs, m.closed_markers, merged.unwrap_or(0));
+                    merged.is_some()
+                } else { true };
+                Ok((db, complete))
             })();
+            if migrated.as_ref().is_ok_and(|(_, complete)| *complete) {
+                if let Err(e) = finish_migration_backup(path, v) {
+                    eprintln!("migration backup: packing or cleanup failed; existing snapshots kept: {e}");
+                }
+            }
             if migrated.is_err() {
                 // a failed attempt (its own writes rolled back) does not count as a change for the next attempt: the
                 // backup stays the state before the migration (`backup_before_migration`)
                 touch_migration_backup(path);
             }
-            return migrated;
+            return migrated.map(|(db, _)| db);
         }
         // Schema already current (every open after the first): a deferred transaction – the CREATE … IF NOT EXISTS
         // statements then only read, no write lock and no WAL frame per open (a counter opens the library often);
@@ -2084,6 +2128,33 @@ mod migration_guard_tests {
         dir
     }
 
+    #[test]
+    fn migration_backup_retains_only_the_verified_latest() {
+        let dir = tmp_dir("migration-backup-retention");
+        let path = dir.join("library.sqlite");
+        let raw = migration_backup_path(&path);
+        std::fs::create_dir_all(raw.parent().unwrap()).unwrap();
+        let daily = raw.parent().unwrap().join("library-2026-12-18.sqlite.zst");
+        let old = raw.parent().unwrap().join("library-before-schema-20-123.sqlite");
+        std::fs::write(&daily, b"daily").unwrap();
+        std::fs::write(&old, b"old").unwrap();
+        // Missing raw input simulates failure: no existing backup is touched.
+        assert!(finish_migration_backup(&path, 20).is_err());
+        assert!(old.exists() && daily.exists());
+        std::fs::write(&raw, b"first schema").unwrap();
+        let first = finish_migration_backup(&path, 20).unwrap();
+        assert!(!old.exists() && !raw.exists() && daily.exists());
+        let decoded = dir.join("decoded.sqlite");
+        crate::backup::unpack(&first, &decoded).unwrap();
+        assert_eq!(std::fs::read(&decoded).unwrap(), b"first schema");
+        std::fs::write(&raw, b"second schema").unwrap();
+        let second = finish_migration_backup(&path, 21).unwrap();
+        assert!(!first.exists() && !raw.exists() && second.exists() && daily.exists());
+        crate::backup::unpack(&second, &decoded).unwrap();
+        assert_eq!(std::fs::read(&decoded).unwrap(), b"second schema");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Columns (name, type, not null, default, primary key) of every table, sorted: the schema without its SQL text.
     pub(super) fn shape(c: &Connection) -> Vec<String> {
         let tables: Vec<String> = c.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").unwrap().query_map([], |r| r.get(0)).unwrap().flatten().collect();
@@ -2127,9 +2198,8 @@ mod migration_guard_tests {
         assert_eq!(migration_needed(&p), None, "converted: nothing slow left");
         assert_eq!(migration_backup_path(&p), dir.join(format!("backups/library-before-schema-{VERSION}.sqlite")));
         assert_eq!(db.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap(), VERSION);
-        assert!(dir.join(format!("backups/library-before-schema-{VERSION}.sqlite")).exists(), "backup before the migration");
-        // the backup is the untouched old library
-        let old = Connection::open_with_flags(dir.join(format!("backups/library-before-schema-{VERSION}.sqlite")), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        // the verified backup is the untouched old library
+        let old = Connection::open_with_flags(materialized_migration_backup(&p), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         assert_eq!(old.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap(), 19);
         // same rows in every table
         for ((old_name, n), (_, new_name)) in before.iter().zip(legacy_names::sql::TABLES) {
@@ -2312,7 +2382,7 @@ mod migration_guard_tests {
         let fk = count(&db.conn, "SELECT count(*) FROM pragma_foreign_key_check");
         eprintln!("schema 19 → {}: {ms} ms including backup, integrity {ok}, foreign key problems {fk}", count(&db.conn, "PRAGMA user_version"));
         assert_eq!((ok.as_str(), fk), ("ok", 0));
-        assert!(p.parent().unwrap().join(format!("backups/library-before-schema-{VERSION}.sqlite")).exists());
+        assert!(materialized_migration_backup(&p).exists());
     }
 
     /// Forward/backward: a library of a newer version is opened only if it is marked compatible with this one; an

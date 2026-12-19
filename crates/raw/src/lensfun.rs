@@ -273,6 +273,10 @@ fn ratio_val(s: &str) -> Option<f32> {
     s.trim().parse().ok()
 }
 
+/// Limits for the downloaded lensfun file (the real one is ~1 MB packed, ~10 MB unpacked).
+const MAX_DOWNLOADED_GZ_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_DOWNLOADED_XML_BYTES: u64 = 256 * 1024 * 1024;
+
 impl Database {
     pub fn load(xml: &str) -> Result<Self, String> {
         let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
@@ -447,9 +451,16 @@ impl Database {
 
     fn read_downloaded(f: &std::path::Path) -> Result<Database, String> {
         use std::io::Read;
+        if sysdirs::vfs::metadata(f).map_err(|e| e.to_string())?.len() > MAX_DOWNLOADED_GZ_BYTES {
+            return Err("downloaded database too large".into());
+        }
         let gz = sysdirs::vfs::read(f).map_err(|e| e.to_string())?;
         let mut s = String::new();
-        flate2::read::GzDecoder::new(&gz[..]).read_to_string(&mut s).map_err(|e| e.to_string())?;
+        // the unpacked size is limited too (a small file can unpack to gigabytes)
+        flate2::read::GzDecoder::new(&gz[..]).take(MAX_DOWNLOADED_XML_BYTES + 1).read_to_string(&mut s).map_err(|e| e.to_string())?;
+        if s.len() as u64 > MAX_DOWNLOADED_XML_BYTES {
+            return Err("downloaded database too large".into());
+        }
         crate::lensfun_update::check(&s)
     }
 
@@ -873,6 +884,16 @@ impl Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_downloaded_file_is_an_error_not_a_panic() {
+        let d = std::env::temp_dir().join(format!("graineo-lensfun-big-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("lensfun-db.xml.gz");
+        std::fs::File::create(&f).unwrap().set_len(MAX_DOWNLOADED_GZ_BYTES + 1).unwrap();
+        assert!(Database::read_downloaded(&f).err().unwrap().contains("too large"));
+        std::fs::remove_dir_all(d).unwrap();
+    }
 
     #[test]
     fn header_version_cuts_at_a_char_boundary() {

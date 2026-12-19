@@ -111,6 +111,47 @@ fn the_darkroom_stays_the_area_while_the_photo_loads() {
     assert!(!r.a.darkroom.active && r.a.in_grid());
 }
 
+/// The rail rule (`rail_rules`) carried out by the whole `App`: every click lands in the state the pure function names,
+/// the area stays marked, and the way back into Photos keeps the left fach of its surface (Look chosen in the single
+/// image comes back after a visit to the darkroom).
+#[test]
+fn rail_clicks_land_where_the_rule_says() {
+    use crate::rail_rules::{rail_click, rail_state, Point};
+    use crate::workspace::ToolTab;
+    let (mut r, _lock) = Rig::new(2, "rail");
+    r.open(0);
+    r.frame();
+    let points = [Point::Area(Area::Photos), Point::Area(Area::Darkroom), Point::Area(Area::Print), Point::Tool(ToolTab::FilmLook), Point::Tool(ToolTab::History)];
+    // a fixed walk through every point twice from each state it reaches, so that the matrix is covered by the walk
+    for round in 0..3 {
+        for (i, p) in points.iter().enumerate().cycle().skip(round).take(15) {
+            let from = r.a.rail_snapshot();
+            let photos_tool = |single: bool| r.a.placement.view(if single { crate::tool_placement::View::Develop } else { crate::tool_placement::View::Library }).left_tool();
+            let want = rail_click(from, &photos_tool, *p);
+            r.a.rail_press(*p);
+            r.frame();
+            let got = r.a.rail_snapshot();
+            // the grid refuses the look and Print without a photo is not reached from here: only the open photo walks
+            assert_eq!((got.area, got.tool, got.open), (want.area, want.tool, want.open), "{from:?} + {p:?} (step {i})");
+            let m = rail_state(got); assert_eq!(m.area.is_some() as u8 + m.tool.is_some() as u8, 1);
+        }
+    }
+    // Look in the single image, then the darkroom, then Photos: the Look is still the fach
+    r.a.show_photos(true);
+    r.a.rail_press(Point::Tool(ToolTab::FilmLook));
+    if r.a.rail_snapshot().tool != Some(ToolTab::FilmLook) { r.a.rail_press(Point::Tool(ToolTab::FilmLook)); }
+    r.a.rail_press(Point::Area(Area::Darkroom));
+    assert_eq!(r.a.current_area(), Area::Darkroom);
+    r.a.rail_press(Point::Area(Area::Photos));
+    let s = r.a.rail_snapshot();
+    assert_eq!((s.area, s.single, s.tool, s.open), (Area::Photos, true, Some(ToolTab::FilmLook), true));
+    // from the darkroom the look leads back to the single image
+    r.a.rail_press(Point::Area(Area::Darkroom));
+    r.a.rail_press(Point::Tool(ToolTab::FilmLook));
+    let s = r.a.rail_snapshot();
+    assert_eq!((s.area, s.single, s.tool, s.open), (Area::Photos, true, Some(ToolTab::FilmLook), true));
+}
+
 /// F2: a command that cannot be seen in the area shown changes nothing there, whatever the area.
 #[test]
 fn blocked_commands_change_no_hidden_state() {

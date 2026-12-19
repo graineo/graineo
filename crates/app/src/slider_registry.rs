@@ -73,12 +73,42 @@ impl Entry {
     }
 }
 
+/// Value ranges shared by the tone sliders and histogram dragging.
+pub(crate) fn tone_range(region: lr::HistRegion, raw: bool) -> std::ops::RangeInclusive<f64> {
+    match (region, raw) {
+        (lr::HistRegion::Exposure, true) => -5.0..=5.0,
+        (lr::HistRegion::Exposure, false) => -3.0..=3.0,
+        (_, true) => -1.0..=1.0,
+        (_, false) => -2.0..=2.0,
+    }
+}
+
+/// Apply a histogram adjustment with the same limits and RAW-kernel transition as the sliders.
+pub(crate) fn histogram_adjust(s: &mut Settings, region: lr::HistRegion, raw: bool, delta: f64) {
+    let range = tone_range(region, raw);
+    let was_neutral = s.shadow == 0.0 && s.highlight == 0.0;
+    if region != lr::HistRegion::Exposure && delta != 0.0 {
+        develop::process::shadows_highlights_touched(s, was_neutral);
+    }
+    let value = match region {
+        lr::HistRegion::Shadows => &mut s.shadow,
+        lr::HistRegion::Exposure => &mut s.exposure,
+        lr::HistRegion::Highlights => &mut s.highlight,
+    };
+    *value = (*value + delta).clamp(*range.start(), *range.end());
+}
+
 /// Slider in percent (−100 … +100) for a field −1 … +1 (other cameras, `crs:` units).
 fn pct(ui: &mut egui::Ui, label: &str, v: &mut f64, hint: &str, grad: Option<[Color32; 2]>) -> bool {
+    pct_range(ui, label, v, hint, grad, -1.0..=1.0)
+}
+
+fn pct_range(ui: &mut egui::Ui, label: &str, v: &mut f64, hint: &str, grad: Option<[Color32; 2]>, range: std::ops::RangeInclusive<f64>) -> bool {
     let mut x = (*v * 100.0).round();
+    let percent = (*range.start() * 100.0)..=(*range.end() * 100.0);
     let r = match grad {
-        Some(g) => lr::slider_gradient(ui, label, &mut x, -100.0..=100.0, 0.0, 1.0, hint, g),
-        None => lr::slider_hint(ui, label, &mut x, -100.0..=100.0, 0.0, 1.0, hint),
+        Some(g) => lr::slider_gradient(ui, label, &mut x, percent, 0.0, 1.0, hint, g),
+        None => lr::slider_hint(ui, label, &mut x, percent, 0.0, 1.0, hint),
     };
     if r {
         *v = x / 100.0;
@@ -190,8 +220,8 @@ fn reset_wb_tint(s: &mut Settings, doc: Option<&RawFacts>) {
 
 fn exposure(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
     match doc {
-        Some(_) => lr::slider_gradient(ui, "Belichtung", &mut s.exposure, -5.0..=5.0, 0.0, 0.01, "In Blendenstufen, linear vor der Tonkurve", lr::GRADIENT_EXPOSURE),
-        None => lr::slider_gradient(ui, "Belichtung", &mut s.exposure, -3.0..=3.0, 0.0, 0.05, "In Blendenstufen – verschiebt die Tonkurve der Kamera", lr::GRADIENT_EXPOSURE),
+        Some(_) => lr::slider_gradient(ui, "Belichtung", &mut s.exposure, tone_range(lr::HistRegion::Exposure, true), 0.0, 0.01, "In Blendenstufen, linear vor der Tonkurve", lr::GRADIENT_EXPOSURE),
+        None => lr::slider_gradient(ui, "Belichtung", &mut s.exposure, tone_range(lr::HistRegion::Exposure, false), 0.0, 0.05, "In Blendenstufen – verschiebt die Tonkurve der Kamera", lr::GRADIENT_EXPOSURE),
     }
 }
 
@@ -207,16 +237,15 @@ fn contrast(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool
 
 fn highlights(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
     match doc {
-        Some(_) => shadows_highlights(s, |s| pct(ui, "Lichter", &mut s.highlight, "Helle Bildbereiche örtlich abdunkeln (−) oder aufhellen (+)", None)),
+        Some(_) => shadows_highlights(s, |s| pct_range(ui, "Lichter", &mut s.highlight, "Helle Bildbereiche örtlich abdunkeln (−) oder aufhellen (+)", None, tone_range(lr::HistRegion::Highlights, true))),
         None => {
             let on = !s.film.is_active();
-            enabled(ui, on, |ui| lr::slider(ui, "Lichter", &mut s.highlight, -2.0..=2.0, 0.0, 0.05))
+            enabled(ui, on, |ui| shadows_highlights(s, |s| lr::slider(ui, "Lichter", &mut s.highlight, tone_range(lr::HistRegion::Highlights, false), 0.0, 0.05)))
         }
     }
 }
 
-/// Shadows or Highlights of a non-Sigma photo moved by `slider`: a version-3 edit with both at 0 takes the current
-/// kernels ([`develop::process::shadows_highlights_touched`]).
+/// Shadows or Highlights moved by `slider`: an edit of version 3 or 4 with both at 0 takes the current kernels ([`develop::process::shadows_highlights_touched`]).
 fn shadows_highlights(s: &mut Settings, slider: impl FnOnce(&mut Settings) -> bool) -> bool {
     let was_neutral = s.shadow == 0.0 && s.highlight == 0.0;
     let changed = slider(s);
@@ -228,10 +257,10 @@ fn shadows_highlights(s: &mut Settings, slider: impl FnOnce(&mut Settings) -> bo
 
 fn shadows(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
     match doc {
-        Some(_) => shadows_highlights(s, |s| pct(ui, "Tiefen", &mut s.shadow, "Dunkle Bildbereiche örtlich aufhellen (+) oder abdunkeln (−)", None)),
+        Some(_) => shadows_highlights(s, |s| pct_range(ui, "Tiefen", &mut s.shadow, "Dunkle Bildbereiche örtlich aufhellen (+) oder abdunkeln (−)", None, tone_range(lr::HistRegion::Shadows, true))),
         None => {
             let on = !s.film.is_active();
-            enabled(ui, on, |ui| lr::slider(ui, "Tiefen", &mut s.shadow, -2.0..=2.0, 0.0, 0.05))
+            enabled(ui, on, |ui| shadows_highlights(s, |s| lr::slider(ui, "Tiefen", &mut s.shadow, tone_range(lr::HistRegion::Shadows, false), 0.0, 0.05)))
         }
     }
 }
@@ -725,6 +754,20 @@ pub fn changed(e: &Entry, s: &Settings, doc: Option<&RawFacts>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn histogram_respects_tone_slider_ranges() {
+        for (raw, region, bound) in [(true, lr::HistRegion::Exposure, 5.0), (false, lr::HistRegion::Exposure, 3.0), (true, lr::HistRegion::Shadows, 1.0), (true, lr::HistRegion::Highlights, 1.0), (false, lr::HistRegion::Shadows, 2.0), (false, lr::HistRegion::Highlights, 2.0)] {
+            let get = |s: &Settings| match region { lr::HistRegion::Exposure => s.exposure, lr::HistRegion::Shadows => s.shadow, lr::HistRegion::Highlights => s.highlight };
+            let mut s = Settings::default();
+            histogram_adjust(&mut s, region, raw, 0.25);
+            assert_eq!(get(&s), 0.25);
+            histogram_adjust(&mut s, region, raw, 100.0);
+            assert_eq!(get(&s), bound);
+            histogram_adjust(&mut s, region, raw, -200.0);
+            assert_eq!(get(&s), -bound);
+        }
+    }
 
     #[test]
     fn ids_are_unique_english_and_stable() {

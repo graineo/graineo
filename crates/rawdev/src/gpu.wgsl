@@ -82,7 +82,11 @@ fn yuv_rueck(@builtin(global_invocation_id) g: vec3<u32>) {
         let yo = dot(wt, q);
         let yr = e[i];
         if (yo > 1e-4 && yr > 0.0) {
-            q = q * clamp(yr / yo, 0.25, 4.0);
+            // below 0.3 of the largest channel the change is taken relative to that floor (noise.rs: keep_luminance)
+            let fl = 0.3 * max(q.x, max(q.y, q.z));
+            var k = 1.0 + (yr - yo) / fl;
+            if (yo >= fl) { k = yr / yo; }
+            q = q * clamp(k, 0.25, 4.0);
         } else {
             q = q + vec3<f32>(yr - yo);
         }

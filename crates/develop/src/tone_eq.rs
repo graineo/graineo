@@ -273,6 +273,17 @@ impl Grid {
         Self { width: w, height: h, gw, gh, cell, a, b, g, g2, v2, gw2, gh2, g3, v3, gw3, gh3, white: white.max(1e-12), key: t.mask_key() }
     }
 
+    /// The same analysed image filtered with other mask settings (from the stored cell means, no new pass over the
+    /// image): the edge-preserving mask of Shadows/Highlights beside the equalizer's own ([`crate::sh_zones`]).
+    pub fn rederive(&self, t: &ToneEq) -> Self {
+        Self::from_cell_means(self.g.clone(), self.width, self.height, self.white, t)
+    }
+
+    /// Data value of white the grid was analysed with.
+    pub fn white(&self) -> f32 {
+        self.white
+    }
+
     /// Does this grid fit the mask settings?
     pub fn fits(&self, t: &ToneEq) -> bool {
         self.key == t.mask_key()
@@ -433,6 +444,14 @@ impl Mask {
         Self { grid, x0: 0.0, y0: 0.0, step: 1.0, width, height }
     }
 
+    /// The mask of the same image part with other mask settings ([`Grid::rederive`]).
+    pub fn rederive(&self, t: &ToneEq) -> Self {
+        if self.grid.fits(t) {
+            return self.clone();
+        }
+        Self { grid: Arc::new(self.grid.rederive(t)), ..self.clone() }
+    }
+
     /// The grid this mask comes from.
     pub fn grid(&self) -> &Arc<Grid> {
         &self.grid
@@ -584,6 +603,10 @@ impl Curve {
 }
 
 /// Header of [`Apply::pack`]: indices of its values.
+/// WGSL of the tone equalizer's gain (`teq_gain`, `teq_parts`) for a packed [`Apply`], appended to the output stage's
+/// kernels of the RAW and the Sigma pipeline (they declare the buffer `b` and `sm`).
+pub const GPU_WGSL: &str = include_str!("tone_eq_gpu.wgsl");
+
 pub const PACK_GW: usize = 0;
 pub const PACK_GH: usize = 1;
 pub const PACK_CELL: usize = 2;
@@ -1284,7 +1307,7 @@ pub fn collector() -> Option<Arc<HistSink>> {
 
 /// Is the mask needed: for the equalizer itself ([`needed`]) or for a zone histogram collected on this thread?
 pub fn wanted(s: &crate::Settings) -> bool {
-    needed(s) || (s.view == crate::View::Developed && collector().is_some())
+    needed(s) || crate::sh_zones::sigma_wanted(s) || (s.view == crate::View::Developed && collector().is_some())
 }
 
 /// Is the tone equalizer needed for these settings (zones set or the mask shown)?

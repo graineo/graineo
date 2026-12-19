@@ -249,8 +249,8 @@ pub(crate) enum Choice {
     /// from an older Foveon camera (SD9 … DP2x), where it is a whole chain (Merrill and Quattro: the slim form, which has
     /// an intensity)
     Foveon2003 { classic: bool },
-    /// film look (recipe): the whole film part
-    Recipe(develop::film::FilmSettings),
+    /// film look (recipe): the whole film part, and the recipe it is (stored with the photo, see `look_origin`)
+    Recipe(develop::film::FilmSettings, Option<develop::settings::LookOrigin>),
     /// camera profile (DCP) at this path, on the neutral development
     CameraProfile(String),
 }
@@ -259,6 +259,7 @@ impl Choice {
         let mut t = s.clone();
         match self {
             Self::Film(id) => {
+                crate::darkroom::film_chosen(&mut t, id);
                 t.film.active = true;
                 t.film.stock = id.clone();
                 t.film.paper = None;
@@ -304,13 +305,19 @@ impl Choice {
                 // the intensity of an earlier film or look does not carry over
                 t.profile_amount = Settings::default().profile_amount;
             }
-            Self::Recipe(f) => t.film = f.clone(),
+            Self::Recipe(f, _) => t.film = f.clone(),
             Self::CameraProfile(path) => {
                 t.film.active = false;
                 t.raw.look = String::new();
                 t.raw.camera_profile = Some(path.clone());
             }
         }
+        // the recipe a film came from: set by a recipe, gone with any other choice (one rule for the fach ABZUG, the
+        // recipe list and the look fach)
+        t.look_origin = match self {
+            Self::Recipe(_, origin) => origin.clone(),
+            _ => None,
+        };
         t
     }
 }
@@ -493,7 +500,7 @@ fn film_card(s: &Settings) -> (String, String, String) {
     };
     (
         s.film.stock.clone(),
-        f.map_or(s.film.stock.clone(), |f| f.name.clone()),
+        f.map_or(s.film.stock.clone(), |f| crate::darkroom::short_name(&f.name)),
         sub,
     )
 }
@@ -602,7 +609,7 @@ fn name_is_mono(name: &str) -> bool {
 fn choice_stock_name(choice: &Choice) -> Option<&'static str> {
     match choice {
         Choice::Film(id) => develop::film::stock(id).map(|s| s.name.as_str()),
-        Choice::Recipe(film) => develop::film::stock(&film.stock).map(|s| s.name.as_str()),
+        Choice::Recipe(film, _) => develop::film::stock(&film.stock).map(|s| s.name.as_str()),
         _ => None,
     }
 }
@@ -610,7 +617,7 @@ fn choice_is_mono(choice: &Choice) -> bool {
     match choice {
         Choice::SigmaMono => true,
         Choice::Film(id) => develop::film::stock(id).is_some_and(|s| s.monochrome),
-        Choice::Recipe(film) => develop::film::stock(&film.stock).is_some_and(|s| s.monochrome),
+        Choice::Recipe(film, _) => develop::film::stock(&film.stock).is_some_and(|s| s.monochrome),
         _ => false,
     }
 }
@@ -894,11 +901,17 @@ impl App {
         if !self.profile_choice.group_head(ui, "Filmlooks", "Filmlooks", shown.len(), true, true, true) {
             return (None, None);
         }
-        let selected = shown.iter().position(|e| s.film.is_active() && s.film == e.film);
+        // the recipe of each row as stored with a photo, and which row the photo's film came from while it differs from it
+        let origin_of = |e: &crate::recipe_grid::Entry| crate::darkroom_recipes::origin_for(e.source, &self.presets, self.darkroom.recipes.bundled_loaded());
+        let looks: Vec<_> = entries.iter().filter_map(|e| origin_of(e).map(|o| (o, e.film.clone()))).collect();
+        let changed = crate::darkroom_layout::changed_of(&s.film, s.look_origin.as_ref(), &looks);
+        let is_changed = |e: &crate::recipe_grid::Entry| changed.is_some() && origin_of(e) == changed;
+        let selected = shown.iter().position(|e| s.film.is_active() && s.film == e.film).or_else(|| shown.iter().position(|e| is_changed(e)));
+        let shown_names: Vec<String> = shown.iter().map(|e| if is_changed(e) { format!("{} · {}", e.name, crate::tr("geändert")) } else { e.name.clone() }).collect();
         if !view.previews() {
-            let names: Vec<_> = shown.iter().map(|e| { let stock = develop::film::stock(&e.film.stock); crate::look_roll::Entry { name: &e.name, film: stock.map(|s| s.name.as_str()), available: true, mono: stock.is_some_and(|s| s.monochrome), format: None, info: false, tip: None, mode: crate::look_roll::RowMode::Cassette, heading: None } }).collect();
+            let names: Vec<_> = shown.iter().zip(&shown_names).map(|(e, n)| { let stock = develop::film::stock(&e.film.stock); crate::look_roll::Entry { name: n, film: stock.map(|s| s.name.as_str()), available: true, mono: stock.is_some_and(|s| s.monochrome), format: None, info: false, tip: None, mode: crate::look_roll::RowMode::Cassette, heading: None } }).collect();
             let r = list_rows(ui, &names, selected);
-            let clicked = r.clicked.map(|i| shown[i]).map(|e| (recipe_key(e.source), e.name.clone(), Choice::Recipe(e.film.clone())));
+            let clicked = r.clicked.map(|i| shown[i]).map(|e| (recipe_key(e.source), e.name.clone(), Choice::Recipe(e.film.clone(), origin_of(e))));
             let hover = r.hovered.filter(|i| selected != Some(*i)).map(|i| {
                 let mut t = s.clone();
                 t.film = shown[i].film.clone();
@@ -907,7 +920,7 @@ impl App {
             ui.add_space(8.0);
             return (clicked, hover);
         }
-        let subs: Vec<String> = shown.iter().map(|e| crate::recipe_grid::sub_line(e)).collect();
+        let subs: Vec<String> = shown.iter().map(|e| if is_changed(e) { crate::tr("geändert").to_string() } else { crate::recipe_grid::sub_line(e) }).collect();
         let tiles: Vec<_> = shown
             .iter()
             .zip(&subs)
@@ -927,7 +940,7 @@ impl App {
                 lr::hover_tip(ui, &hover, &shown[*i].name);
             }
         }
-        let clicked = r.clicked.map(|i| shown[i]).map(|e| (recipe_key(e.source), e.name.clone(), Choice::Recipe(e.film.clone())));
+        let clicked = r.clicked.map(|i| shown[i]).map(|e| (recipe_key(e.source), e.name.clone(), Choice::Recipe(e.film.clone(), origin_of(e))));
         let hover = r.hovered.map(|i| {
             let mut t = s.clone();
             t.film = shown[i].film.clone();
@@ -1006,7 +1019,7 @@ impl App {
         crate::sections::Section::local("look-look", "Look").card().show(ui, |ui| {
             look_header(ui, &presentation, note, &thumbs);
             film_only_in_app_note(ui, &s);
-            // fixed grid (user 30.11.2026): head, 8, strength, 12, hairline, 8, search, 10, the first category; the "?" of
+            // fixed grid (user 30.11.2026): head, 8, strength, 12, hairline, 8, search, 18, the first category; the "?" of
             // the tool sits in its head (tool_rail.rs, R4)
             let spacing = ui.spacing().item_spacing.y;
             ui.add_space((8. - spacing).max(0.));
@@ -1017,8 +1030,12 @@ impl App {
             lr::search_field_h(ui, &mut self.profile_choice.search, "film-look", crate::tr("Suchen"), w - lr::DRAWN_ICON_BUTTON.x - 4., lr::DRAWN_ICON_BUTTON.y);
             let compare_rect = egui::Rect::from_min_size(egui::pos2(row_left + w - lr::DRAWN_ICON_BUTTON.x, row_top), lr::DRAWN_ICON_BUTTON);
             let compare_clicked = lr::drawn_icon_button_at(ui, compare_rect, "film-look-compare", lr::DrawnIcon::TwoFields, self.look_compare.on, crate::tr("Vergleichen"));
-            // the first category brings 14 pt of its own above its band (lr::category): together 10 pt
-            ui.add_space(10. - 14. - spacing);
+            // the group head (film_groups::head) brings no air of its own above its band, and a negative space does not
+            // pull it closer: the air is set exactly, 6 pt plus the one item spacing below the search row (measured:
+            // about 18 pt from the field to the head text, 8 pt before)
+            let keep = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 0.0);
+            ui.add_space(6.);
+            ui.spacing_mut().item_spacing.y = keep;
             if compare_clicked {
                 if self.look_compare.on {
                     engine::log("look comparison: switched off");
@@ -1145,7 +1162,7 @@ impl App {
                 (_, picked) => {
                     if let Some(mut t) = apply {
                         if let Some((_, name, choice)) = &picked {
-                            crate::history::hint(index, crate::history::Hint::film(name, !matches!(choice, Choice::Film(_) | Choice::Recipe(_))));
+                            crate::history::hint(index, crate::history::Hint::film(name, !matches!(choice, Choice::Film(_) | Choice::Recipe(..))));
                         }
                         rawdev::film_profiles::remember_reference(&mut t);
                         self.entries[index].settings = t;
@@ -1160,7 +1177,7 @@ impl App {
                         if let Some(e) = groups.iter().flat_map(|g| g.entries.iter()).find(|e| e.key == k) {
                             self.toggle_compare_pick(crate::compare_view::Pick { key: e.key.clone(), name: e.name.clone(), choice: e.choice.clone() });
                         } else if let Some(e) = self.darkroom.recipes.images.entries.iter().find(|e| recipe_key(e.source) == k || e.name == k) {
-                            let pick = crate::compare_view::Pick { key: recipe_key(e.source), name: e.name.clone(), choice: Choice::Recipe(e.film.clone()) };
+                            let pick = crate::compare_view::Pick { key: recipe_key(e.source), name: e.name.clone(), choice: Choice::Recipe(e.film.clone(), crate::darkroom_recipes::origin_for(e.source, &self.presets, self.darkroom.recipes.bundled_loaded())) };
                             self.toggle_compare_pick(pick);
                         }
                     }
@@ -1170,7 +1187,7 @@ impl App {
                     // `sigma-mono` also on a photo in colour (where the tile is not offered): sets it to black and white
                     let mono = (k == SIGMA_MONO_KEY && facts.is_none()).then_some(Choice::SigmaMono);
                     let choice = mono.or_else(|| groups.iter().flat_map(|g| g.entries.iter()).find(|e| e.key == k).map(|e| e.choice.clone())).or_else(|| {
-                        self.darkroom.recipes.images.entries.iter().find(|e| recipe_key(e.source) == k || e.name == k).map(|e| Choice::Recipe(e.film.clone()))
+                        self.darkroom.recipes.images.entries.iter().find(|e| recipe_key(e.source) == k || e.name == k).map(|e| Choice::Recipe(e.film.clone(), crate::darkroom_recipes::origin_for(e.source, &self.presets, self.darkroom.recipes.bundled_loaded())))
                     });
                     if let Some(c) = choice {
                         self.entries[index].settings = c.apply(&s);

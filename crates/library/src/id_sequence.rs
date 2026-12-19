@@ -118,6 +118,14 @@ fn max_id_in_names(dir: &Path) -> i64 {
         .unwrap_or(0)
 }
 
+/// The highest image ID the preview store has files for. The open store knows it from opening on (no walk over its
+/// folders at every call); only a store of another folder than the standard one is read from the disk.
+fn highest_in_store() -> i64 {
+    let folder = crate::preview::store_folder();
+    let store = crate::preview::standard_store();
+    if store.folder() == folder { store.highest_image() } else { crate::preview::store::highest_image_id(&folder) }
+}
+
 /// See [`Highest`]. `path`: the library file; files on disk count only when it is the app's own library.
 pub fn highest_ever(conn: &Connection, path: &Path) -> Highest {
     let mut h = Highest {
@@ -135,6 +143,8 @@ pub fn highest_ever(conn: &Connection, path: &Path) -> Highest {
     let own = |p: &Path| std::fs::canonicalize(p).ok();
     if own(path).is_some() && own(path) == own(&crate::db_path()) {
         h.file = h.file.max(max_id_in_names(&crate::preview::developed_folder()));
+        h.file = h.file.max(max_id_in_names(&crate::preview::merge_result_folder()));
+        h.image = h.image.max(highest_in_store());
         h.image = h.image.max(max_id_in_names(&crate::data_dir().join("previews").join("developed")));
         for op in crate::relocate::journals() {
             for c in &op.changes {

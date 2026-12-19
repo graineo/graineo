@@ -60,6 +60,12 @@ impl LrState {
 
 /// Newest handover protocol in `dir` (name `lr-handover-<unix seconds>.txt`, JSON at the top).
 /// `duration_ms` of the newest sync protocol in `dir` (`sync-<unix seconds>.json`).
+/// The newest report of any kind ("Show report"): by modification time, without hidden files (temporary files of a
+/// rewrite, markers).
+pub fn newest_report(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    sysdirs::vfs::read_dir(dir).ok()?.flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')).map(|e| e.path()).max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
+}
+
 pub fn newest_sync_duration(dir: &std::path::Path) -> Option<std::time::Duration> {
     let path = sysdirs::vfs::read_dir(dir)
         .ok()?
@@ -261,5 +267,21 @@ mod tests {
         let h = newest_handover(&d).unwrap();
         assert_eq!(h, Handover { time: 200, taken: 12, cancelled: true, unreachable: 0 });
         let _ = sysdirs::vfs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod newest_report_tests {
+    /// A hidden file written after the last report (marker of the housekeeping) is never what "Show report" opens.
+    #[test]
+    fn hidden_files_are_never_the_newest_report() {
+        let d = std::env::temp_dir().join(format!("graineo-newest-report-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("sync-1.json"), "{}").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(d.join(".names-translated"), "").unwrap();
+        std::fs::write(d.join(".sync-2.json.tmp"), "").unwrap();
+        assert_eq!(super::newest_report(&d), Some(d.join("sync-1.json")));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

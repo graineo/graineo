@@ -140,8 +140,8 @@ pub struct FilmSettings {
     pub film_strip: bool,
     /// Paper white of the border and of "on paper": 0 warm (default), 1 neutral, 2 cream
     pub paper_white: u8,
-    /// Capture format in mm (longer edge): 35 = 35 mm, 60 = medium format 6×6 (default,
-    /// matches the resolution of the Foveon cameras), 120 = large format …
+    /// Capture format in mm (longer edge): 35 = 35 mm (default since 1.11), 60 = medium format 6×6,
+    /// 120 = large format …
     /// Larger format = finer grain and smaller halos relative to the image.
     pub format_mm: f32,
     /// Neutral balance as in a lab: middle grey is made neutral via filtration when printing
@@ -236,7 +236,7 @@ impl Default for FilmSettings {
             film_border: false,
             film_strip: false,
             paper_white: 0,
-            format_mm: 60.0,
+            format_mm: 35.0,
             auto_balance: true,
             look_datasheet: false,
             green_tune: 0.0,
@@ -318,6 +318,10 @@ impl Category {
 pub const DEFAULT_BW_PAPER: &str = "ilford_multigrade_iv_rc";
 /// Default contrast grade of this paper (filter 3) while the paper grade is set to "Std".
 const DEFAULT_BW_GRADE: f64 = 3.0;
+
+/// The default capture format up to 1.10 (6×6); stored with every photo, so a film switched on again from "off"
+/// treats this value as "not chosen".
+pub const OLD_DEFAULT_FORMAT_MM: f32 = 60.0;
 
 /// A film or paper from the spektrafilm profiles.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -450,12 +454,26 @@ fn embedded_base() -> Result<PathBuf, String> {
     }
 }
 
+/// Where the built-in film data of this version are unpacked: (cache folder, folder name). Older versions left their
+/// own folders there; housekeeping removes them (`library::housekeeping::trim_film_data`). `None` without built-in
+/// data or cache folder.
+pub fn embedded_data_place() -> Option<(PathBuf, String)> {
+    if EMBEDDED.is_empty() {
+        return None;
+    }
+    Some((embedded_base().ok()?, embedded_dir_name()))
+}
+
+fn embedded_dir_name() -> String {
+    format!("spektrafilm-{}-{}", env!("CARGO_PKG_VERSION"), EMBEDDED.len())
+}
+
 fn unpack_embedded(base: &Path) -> Result<PathBuf, String> {
     if EMBEDDED.is_empty() {
         // built without them (GRAINEO_FILM_EMBED=0, packages of the web version)
         return Err("no film data built in".into());
     }
-    let dir = base.join(format!("spektrafilm-{}-{}", env!("CARGO_PKG_VERSION"), EMBEDDED.len()));
+    let dir = base.join(embedded_dir_name());
     if dir.join("complete").is_file() {
         return Ok(dir);
     }
@@ -1097,7 +1115,7 @@ fn flat_sigma(fs: &FilmSettings, grain: f32, noise: f32, edge: usize, corr: Corr
         let v = 0.184 * (1.0 + noise * u).max(0.0);
         [v, v, v]
     }).collect();
-    let scene = Linear { mono: false, haze: None, toneq: None, width: n, height: n, data, detail: None };
+    let scene = Linear { mono: false, haze: None, toneq: None, fog: None, width: n, height: n, data, detail: None };
     let edge = edge.max(4 * n);
     let geo = Geo { full_w: edge, full_h: edge * 2 / 3, off_x: edge / 2 - n / 2, off_y: edge / 3 - n / 2, scale: 1.0, camera: 0, detail: None };
     let img = develop_with(&scene, &FilmSettings { active: true, grain, sensor_noise: None, ..fs.clone() }, geo, corr)?;
@@ -1398,7 +1416,7 @@ pub fn gray_response(fs: &FilmSettings) -> Result<[f32; 3], String> {
 
 fn gray_with(fs: &FilmSettings, corr: Correction) -> Result<[f32; 3], String> {
     let (w, h) = (16, 16);
-    let scene = Linear { mono: false, haze: None, toneq: None, width: w, height: h, data: vec![0.184; w * h * 3], detail: None };
+    let scene = Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data: vec![0.184; w * h * 3], detail: None };
     let fs = FilmSettings { active: true, grain: 0.0, ..fs.clone() };
     let img = develop_with(&scene, &fs, Geo::full(w * 256, h * 256), corr)?;
     let c = ((h / 2) * w + w / 2) * 3;
@@ -1497,7 +1515,7 @@ mod tests {
         }
         let (w, h) = (360, 240);
         let data = (0..w * h * 3).map(|i| 0.02 + 0.6 * ((i / 3) % w) as f32 / w as f32 + 0.1 * (i % 3) as f32).collect();
-        let full = Linear { mono: false, haze: None, toneq: None, width: w, height: h, data, detail: None };
+        let full = Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: None };
         let fs = FilmSettings { active: true, stock: "kodak_portra_400".into(), format_mm: 4.0, ..FilmSettings::default() };
         let whole = develop(&full, &fs, Geo::full(w, h)).unwrap();
         let (x, y, cw, ch) = (150, 90, 60, 50);
@@ -1514,6 +1532,56 @@ mod tests {
         }
         let mean = diff / (cw * ch * 3) as f64 / 257.0;
         assert!(mean < 0.5, "mean deviation {mean} (8-bit steps)");
+    }
+
+    /// Kodachrome recalibration (2026-12-18, contrast and D-max towards the Kodak E-55 curves): on ColorChecker
+    /// patches (slide scan, default look, no grain) Kodachrome is more saturated than Provia 100F and less than
+    /// Velvia, at least as contrasty as Provia, and grey stays near neutral.
+    #[test]
+    fn kodachrome_saturation_and_contrast() {
+        if data_dir().is_none() {
+            return;
+        }
+        // ColorChecker sRGB (BabelColor averages): 18 colour patches, then n8 and n3.5
+        const CC: [[u8; 3]; 20] = [
+            [115, 82, 68], [194, 150, 130], [98, 122, 157], [87, 108, 67], [133, 128, 177], [103, 189, 170],
+            [214, 126, 44], [80, 91, 166], [193, 90, 99], [94, 60, 108], [157, 188, 64], [224, 163, 46],
+            [56, 61, 150], [70, 148, 73], [175, 54, 60], [231, 199, 31], [187, 86, 149], [8, 133, 161],
+            [200, 200, 200], [85, 85, 85],
+        ];
+        let (n, p) = (CC.len(), 32);
+        let (w, h) = (n * p, p);
+        let lin = |v: u8| { let v = v as f32 / 255.0; if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } };
+        let data = (0..w * h).flat_map(|i| CC[(i % w) / p].map(lin)).collect();
+        let img = Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: None };
+        let measure = |stock: &str| {
+            let fs = FilmSettings { active: true, stock: stock.into(), grain: 0.0, ..FilmSettings::default() };
+            let out = develop(&img, &fs, Geo::full(w, h)).unwrap();
+            let lab: Vec<[f32; 3]> = (0..n)
+                .map(|k| {
+                    let i = ((p / 2) * w + k * p + p / 2) * 3;
+                    color_tune::lab_from_srgb([0, 1, 2].map(|c| out.data[i + c] as f32 / 65535.0))
+                })
+                .collect();
+            let mut ratio: Vec<f32> = (0..18)
+                .map(|k| {
+                    let r = color_tune::lab_from_srgb(CC[k].map(|v| v as f32 / 255.0));
+                    lab[k][1].hypot(lab[k][2]) / r[1].hypot(r[2])
+                })
+                .collect();
+            ratio.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            (ratio[9], lab[18][0] - lab[19][0], lab[18], lab[15])
+        };
+        let (provia, provia_slope, _, _) = measure("fujifilm_provia_100f");
+        let (velvia, _, _, _) = measure("fujifilm_velvia_100");
+        for stock in ["kodak_kodachrome_64", "kodak_kodachrome_25"] {
+            let (chroma, slope, grey, yellow) = measure(stock);
+            eprintln!("{stock}: chroma {chroma:.3} (Provia {provia:.3}, Velvia {velvia:.3}), n8-n3.5 {slope:.1} (Provia {provia_slope:.1}), grey {grey:?}, yellow {yellow:?}");
+            assert!(chroma > provia + 0.02 && chroma < velvia, "{stock}: chroma {chroma}");
+            assert!(slope > provia_slope - 1.0, "{stock}: contrast {slope} vs Provia {provia_slope}");
+            assert!(grey[1].abs() < 3.0 && grey[2] > -1.0 && grey[2] < 4.0, "{stock}: grey {grey:?}");
+            assert!(yellow[1].hypot(yellow[2]) > 58.0, "{stock}: yellow {yellow:?}");
+        }
     }
 }
 

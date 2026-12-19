@@ -175,7 +175,8 @@ impl App {
         if self.darkroom.active { self.leave_darkroom(); }
         if single { if self.in_grid() { self.to_single_image(); } } else if !self.in_grid() { self.to_grid(); }
         self.area_nav.photos_single = !self.in_grid();
-        if from != Area::Photos { self.show_library_fach(); }
+        // the left fach of this surface of Photos stays as it was left (Look, History …); the side opens again
+        if from != Area::Photos { self.set_left_open(true); }
         self.trace_area(from);
         true
     }
@@ -184,12 +185,13 @@ impl App {
     fn trace_area(&self, from: Area) {
         if engine::env::var_os("GRAINEO_AREA_TEST").is_some() {
             let under = self.area_under_print().map_or(String::new(), |a| format!(", over {}", a.name()));
-            eprintln!("area: {} -> {} ({}{under})", from.name(), self.current_area().name(), if self.in_grid() { "raster" } else { "single" });
+            let left = self.placement.view(self.area_view()).left_tool().map_or("home".to_string(), |t| format!("{t:?}"));
+            eprintln!("area: {} -> {} ({}{under}, left {left})", from.name(), self.current_area().name(), if self.in_grid() { "raster" } else { "single" });
         }
     }
 
-    /// `GRAINEO_AREA_TEST="darkroom@3;photos@6;print@9;grid@12;single@15"`: presses the area points (or G / D) like a
-    /// click at these seconds.
+    /// `GRAINEO_AREA_TEST="darkroom@3;photos@6;print@9;grid@12;single@15"`: presses the area points (or G / D, `look` / `history` = the
+    /// points of the left rail, `press-<area>` = an area point through the rail rule) like a click at these seconds.
     pub(crate) fn area_test_hook(&mut self, ctx: &egui::Context) {
         let Some(spec) = engine::env::var("GRAINEO_AREA_TEST").ok().filter(|_| engine::env::var_os("GRAINEO_DATA_DIR").is_some()) else { return };
         let now = ctx.input(|i| i.time);
@@ -204,6 +206,21 @@ impl App {
             match what.trim() {
                 "grid" => { self.show_photos(false); }
                 "single" => { self.show_photos(true); }
+                // the point of the look in the left rail (the same method the click calls)
+                "look" => {
+                    self.rail_press(crate::rail_rules::Point::Tool(crate::workspace::ToolTab::FilmLook));
+                    self.trace_area(self.current_area());
+                }
+                // the history point of the rail, and the area points pressed like a click (the rail rule decides)
+                "history" => {
+                    self.rail_press(crate::rail_rules::Point::Tool(crate::workspace::ToolTab::History));
+                    self.trace_area(self.current_area());
+                }
+                press if press.starts_with("press-") => if let Some(a) = Area::from_name(&press["press-".len()..]) {
+                    let from = self.current_area();
+                    self.rail_press(crate::rail_rules::Point::Area(a));
+                    self.trace_area(from);
+                },
                 other => if let Some(a) = Area::from_name(other) { self.switch_area(a); },
             }
         }

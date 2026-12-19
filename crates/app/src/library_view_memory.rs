@@ -31,6 +31,10 @@ pub(super) struct ViewState {
     pub hdr: bool,
     /// values chosen in the metadata columns, by name (`Facets::remember`)
     pub columns: crate::library_filter::Remembered,
+    /// jump bar in place of the grid's scroll bar (grid_jump_bar.rs; key `timelineOn` stays)
+    pub timeline: bool,
+    /// group dividers in the grid (grid_rows.rs)
+    pub dividers: bool,
 }
 
 impl SortOrder {
@@ -74,6 +78,8 @@ impl ViewState {
             "hdrOnly": self.hdr,
             "columnValues": pairs(&self.columns.0),
             "columnRanges": pairs(&self.columns.1),
+            "timelineOn": self.timeline,
+            "monthDividers": self.dividers,
         })
     }
 
@@ -103,6 +109,8 @@ impl ViewState {
             labels: small("labels", 0xff, self.labels),
             hdr: v.get("hdrOnly").and_then(Value::as_bool).unwrap_or(self.hdr),
             columns: (pairs("columnValues", &self.columns.0), pairs("columnRanges", &self.columns.1)),
+            timeline: v.get("timelineOn").and_then(Value::as_bool).unwrap_or(self.timeline),
+            dividers: v.get("monthDividers").and_then(Value::as_bool).unwrap_or(self.dividers),
         }
     }
 }
@@ -140,6 +148,8 @@ impl LibraryView {
             labels: self.filter.labels,
             hdr: self.filter.hdr,
             columns,
+            timeline: self.jump_bar.on,
+            dividers: self.group_dividers,
         }
     }
 
@@ -149,9 +159,17 @@ impl LibraryView {
         if cfg!(test) {
             return;
         }
-        let s = self.view_state().merged(&library::settings::value(KEY));
+        let saved = library::settings::value(KEY);
+        let mut s = self.view_state().merged(&saved);
+        // never chosen (key `timelineOn`; the former `timeline` was written for everyone): the timeline is on by itself (a deliberate "off" is saved as `false` and stays)
+        if saved.get("timelineOn").and_then(Value::as_bool).is_none() {
+            s.timeline = true;
+        }
         (self.sort_order, self.sort_reversed, self.cell_size, self.columns_open) = (s.sort, s.reversed, s.cell_size, s.columns_open);
         (self.filter.flags, self.filter.stars_min, self.filter.labels, self.filter.hdr) = (s.flags, s.stars_min, s.labels, s.hdr);
+        // the test aid switches it on for its run as well
+        self.jump_bar.on |= s.timeline;
+        self.group_dividers = s.dividers;
         // the column values: into the filters being built (or already there), else kept for their first build
         if !s.columns.0.is_empty() || !s.columns.1.is_empty() {
             if let Some(f) = self.facets.as_mut() {
@@ -184,7 +202,7 @@ impl LibraryView {
 mod tests {
     use super::*;
 
-    const DEFAULT: ViewState = ViewState { sort: SortOrder::CaptureTime, reversed: false, cell_size: 180.0, columns_open: true, flags: 0, stars_min: 0, labels: 0, hdr: false, columns: (Vec::new(), Vec::new()) };
+    const DEFAULT: ViewState = ViewState { sort: SortOrder::CaptureTime, reversed: false, cell_size: 180.0, columns_open: true, flags: 0, stars_min: 0, labels: 0, hdr: false, columns: (Vec::new(), Vec::new()), timeline: false, dividers: true };
 
     #[test]
     fn view_state_round_trip() {
@@ -193,7 +211,7 @@ mod tests {
         // the active filters too (flags, stars, labels, merged only, column values and ranges)
         let s = ViewState { flags: 5, stars_min: 3, labels: 0b10010, hdr: true, columns: (vec![(0, "Canon EOS RP".into()), (2, "\u{0}ohne".into())], vec![(1, "f2.8".into())]), ..DEFAULT };
         assert_eq!(DEFAULT.merged(&s.to_json()), s);
-        let s = ViewState { sort: SortOrder::Stars, ..DEFAULT };
+        let s = ViewState { sort: SortOrder::Stars, timeline: true, dividers: false, ..DEFAULT };
         assert_eq!(DEFAULT.merged(&s.to_json()), s);
         // through text, as in settings.json
         let text = serde_json::to_string_pretty(&json!({ KEY: s.to_json() })).unwrap();

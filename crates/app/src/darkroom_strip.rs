@@ -219,12 +219,9 @@ impl App {
         if !self.entries[index].settings.film.is_active() {
             return;
         }
+        // without a paper there is no test strip; the paper part above already says why (once)
+        let Some(pi) = self.darkroom_strip_paper(index) else { return };
         lr::subheading(ui, "Probestreifen");
-        let Some(pi) = self.darkroom_strip_paper(index) else {
-            let text = crate::darkroom::no_paper_text(&self.entries[index].settings.film);
-            ui.add(egui::Label::new(egui::RichText::new(text).color(lr::TEXT_DIM())).wrap());
-            return;
-        };
         let (grade, multi) = (pi.grade.clone(), pi.multi);
         let has_grade = grade.len() > 1;
         let kind = self.darkroom.probe.kind;

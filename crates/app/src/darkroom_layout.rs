@@ -5,6 +5,7 @@ use eframe::egui;
 use egui::Color32;
 
 use develop::film::FilmSettings;
+use develop::settings::LookOrigin;
 
 use crate::darkroom_recipes::Action;
 use crate::presets::Scope;
@@ -14,22 +15,35 @@ use crate::{dialog, lr, App};
 #[derive(Clone, PartialEq, Debug)]
 pub enum LookState {
     NoFilm,
-    Exact(String),
-    Changed(String),
+    Exact(LookOrigin),
+    Changed(LookOrigin),
     Combination,
 }
 
-/// `looks`: (name, settings); `applied`: name of the look last applied to this photo.
-pub fn look_state(current: &FilmSettings, looks: &[(String, FilmSettings)], applied: Option<&str>) -> LookState {
+/// Name of a recipe as shown (built-in names are translation keys, user names stay as entered).
+pub fn origin_display(o: &LookOrigin) -> String {
+    if o.built_in { crate::tr(&o.name).to_string() } else { o.name.clone() }
+}
+
+/// `looks`: (recipe, settings); `applied`: the recipe the photo's film came from (stored with its settings).
+pub fn look_state(current: &FilmSettings, looks: &[(LookOrigin, FilmSettings)], applied: Option<&LookOrigin>) -> LookState {
     if !current.is_active() {
         return LookState::NoFilm;
     }
-    if let Some((name, _)) = looks.iter().find(|(n, f)| f == current && applied == Some(n.as_str())).or_else(|| looks.iter().find(|(_, f)| f == current)) {
-        return LookState::Exact(name.clone());
+    if let Some((o, _)) = looks.iter().find(|(o, f)| f == current && applied == Some(o)).or_else(|| looks.iter().find(|(_, f)| f == current)) {
+        return LookState::Exact(o.clone());
     }
-    match applied.filter(|a| looks.iter().any(|(n, _)| n == a)) {
-        Some(a) => LookState::Changed(a.to_string()),
+    match applied.filter(|a| looks.iter().any(|(o, _)| o == *a)) {
+        Some(a) => LookState::Changed(a.clone()),
         None => LookState::Combination,
+    }
+}
+
+/// The recipe the film came from while the film differs from it: the rule behind every mark "changed".
+pub fn changed_of(current: &FilmSettings, applied: Option<&LookOrigin>, looks: &[(LookOrigin, FilmSettings)]) -> Option<LookOrigin> {
+    match look_state(current, looks, applied) {
+        LookState::Changed(o) => Some(o),
+        _ => None,
     }
 }
 
@@ -54,25 +68,31 @@ fn combination_parts(f: &FilmSettings) -> (String, Option<String>, Option<String
 
 
 impl App {
-    fn look_list(&mut self) -> Vec<(String, FilmSettings)> {
-        let mut looks: Vec<(String, FilmSettings)> = self.presets.iter().filter(|p| p.scope == Scope::Film).map(|p| (p.name.clone(), p.film_recipe())).collect();
-        looks.extend(self.darkroom.recipes.built_in().iter().map(|p| (crate::tr(&p.name).to_string(), p.film_recipe())));
+    fn look_list(&mut self) -> Vec<(LookOrigin, FilmSettings)> {
+        let mut looks: Vec<(LookOrigin, FilmSettings)> = self.presets.iter().filter(|p| p.scope == Scope::Film).map(|p| (LookOrigin { name: p.name.clone(), built_in: false }, p.film_recipe())).collect();
+        looks.extend(self.darkroom.recipes.built_in().iter().map(|p| (LookOrigin { name: p.name.clone(), built_in: true }, p.film_recipe())));
         looks
     }
 
     pub(crate) fn darkroom_look_state(&mut self, index: usize) -> LookState {
         let film = self.entries[index].settings.film.clone();
-        let image = self.entries[index].image;
         let looks = self.look_list();
-        let applied = self.darkroom.recipes.applied.get(&image).cloned();
-        look_state(&film, &looks, applied.as_deref())
+        let applied = self.entries[index].settings.look_origin.clone();
+        look_state(&film, &looks, applied.as_ref())
+    }
+
+    /// The recipe the film of this photo came from while the film differs from it ("changed"), for the mark in the
+    /// fach ABZUG and in the lists of recipes and looks: one rule for all of them.
+    pub(crate) fn changed_recipe(&mut self, index: usize) -> Option<LookOrigin> {
+        let looks = self.look_list();
+        changed_of(&self.entries[index].settings.film, self.entries[index].settings.look_origin.as_ref(), &looks)
     }
 
     /// The state line in the head of the fach ABZUG: the recipe applied to the photo, or film and paper.
     pub(crate) fn darkroom_recipe_state_text(&self, index: usize, state: &LookState) -> String {
         match state {
             LookState::NoFilm => crate::tr("Ohne Film").to_string(),
-            LookState::Exact(n) | LookState::Changed(n) => n.clone(),
+            LookState::Exact(o) | LookState::Changed(o) => origin_display(o),
             LookState::Combination => {
                 let (film, paper, grade) = combination_parts(&self.entries[index].settings.film);
                 [Some(film), paper, grade].into_iter().flatten().collect::<Vec<_>>().join(" · ")
@@ -147,7 +167,7 @@ impl App {
 
     pub(crate) fn darkroom_suggested_name(&self, index: usize, state: &LookState) -> String {
         if let LookState::Changed(n) = state {
-            return crate::trf!("{name} Kopie", name = n);
+            return crate::trf!("{name} Kopie", name = origin_display(n));
         }
         let (film, paper, _) = combination_parts(&self.entries[index].settings.film);
         [Some(film), paper].into_iter().flatten().collect::<Vec<_>>().join(" · ")
@@ -182,10 +202,10 @@ impl App {
     /// Saves a new film look (never overwrites) and marks it as applied to the photo.
     pub(crate) fn darkroom_save_new(&mut self, wanted: &str) {
         let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
-        let taken: Vec<String> = self.look_list().into_iter().map(|l| l.0).collect();
+        let taken: Vec<String> = self.look_list().into_iter().map(|l| origin_display(&l.0)).collect();
         let name = unique_name(wanted, &taken);
         self.darkroom_run_recipe(Action::Save(name.clone()));
-        self.darkroom.recipes.applied.insert(self.entries[index].image, name);
+        self.entries[index].settings.look_origin = Some(LookOrigin { name, built_in: false });
     }
 }
 
@@ -193,22 +213,26 @@ impl App {
 mod tests {
     use super::*;
 
+    fn own(name: &str) -> LookOrigin {
+        LookOrigin { name: name.into(), built_in: false }
+    }
+
     fn look(stock: &str) -> FilmSettings {
         FilmSettings { active: true, stock: stock.into(), ..Default::default() }
     }
 
     #[test]
     fn recognizes_exact_changed_and_none() {
-        let looks = vec![("A".to_string(), look("kodak_trix_400")), ("B".to_string(), look("ilford_hp5_plus"))];
-        assert_eq!(look_state(&look("kodak_trix_400"), &looks, None), LookState::Exact("A".into()));
+        let looks = vec![(own("A"), look("kodak_trix_400")), (own("B"), look("ilford_hp5_plus"))];
+        assert_eq!(look_state(&look("kodak_trix_400"), &looks, None), LookState::Exact(own("A")));
         let mut changed = look("kodak_trix_400");
         changed.grain = 0.2;
-        assert_eq!(look_state(&changed, &looks, Some("A")), LookState::Changed("A".into()));
+        assert_eq!(look_state(&changed, &looks, Some(&own("A"))), LookState::Changed(own("A")));
         assert_eq!(look_state(&changed, &looks, None), LookState::Combination);
         assert_eq!(look_state(&FilmSettings::default(), &looks, None), LookState::NoFilm);
         // the same settings under two names: the applied one wins
-        let two = vec![("A".to_string(), look("kodak_trix_400")), ("C".to_string(), look("kodak_trix_400"))];
-        assert_eq!(look_state(&look("kodak_trix_400"), &two, Some("C")), LookState::Exact("C".into()));
+        let two = vec![(own("A"), look("kodak_trix_400")), (own("C"), look("kodak_trix_400"))];
+        assert_eq!(look_state(&look("kodak_trix_400"), &two, Some(&own("C"))), LookState::Exact(own("C")));
     }
 
     #[test]

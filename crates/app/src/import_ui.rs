@@ -61,6 +61,10 @@ enum Choice {
 /// One cell of the grid: a photo (RAW+JPEG = one cell, the RAW first).
 pub(super) struct Cell {
     members: Vec<usize>,
+    /// selected in the grid (keys, clicks, rubber band); not the same as `on`
+    sel: bool,
+    /// path of the first file: names the cell across a `rebuild` (focus, large view, checks)
+    key: PathBuf,
     on: bool,
     day: usize,
     /// against the library (RAW+JPEG: the RAW decides), see `library::import_select`
@@ -89,6 +93,8 @@ struct Scan {
 /// The result shown in the window after the run.
 #[derive(Clone)]
 struct Finished {
+    /// photos the run brought in (the progress view's "Fertig · 1 204 Fotos")
+    photos: usize,
     verdict: dialog::Verdict,
     summary: String,
     rows: Vec<String>,
@@ -157,8 +163,18 @@ pub(super) struct Import {
     /// choose the mode by itself after reading the source (as long as the user has not chosen anything)
     mode_automatic: bool,
     thumbs: thumbs::Thumbs,
-    /// last clicked cell (position in the visible order) for shift-click ranges
-    last_click: Option<usize>,
+    /// focus and anchor of the keyboard and ⇧ ranges (cell indices), see [`crate::grid_selection`]
+    cursor: crate::grid_selection::Cursor,
+    /// grid structure kept while nothing it depends on changes (`grid::layout`)
+    layout: Option<Arc<grid::Layout>>,
+    /// bumped by every `rebuild` (the layout depends on the cells)
+    grid_version: u64,
+    /// rubber band in progress
+    band: Option<grid::Band>,
+    /// the focus moved by key or menu: scroll it into view once
+    follow_focus: bool,
+    /// ⌘A / ⌘D / ⇧⌘A from the menu (true = all): the grid takes it under the same rule as its keys
+    menu_select: Option<bool>,
     /// cell under the pointer (space bar opens it large)
     hovered: Option<usize>,
     /// large view of this cell
@@ -170,8 +186,19 @@ pub(super) struct Import {
     cameras: camera::Cameras,
     /// why the source could not be read
     source_error: Option<String>,
-    /// a camera: number of files in its list that the candidates were read from
+    /// a camera: number of files in the list the candidates were read from
     camera_files: Option<usize>,
+    /// a camera: the number its state reports now and since when (the list is followed once that rests)
+    camera_watch: Option<(usize, std::time::Instant)>,
+    /// a camera: the list is being read again after it changed (the result arrives here)
+    camera_more: Option<camera::More>,
+    /// a camera: when the grid last took in the files announced so far (`camera::live`)
+    camera_live: Option<std::time::Instant>,
+    /// a camera: photos that came into the grid live and were not checked against the library yet (unchecked until
+    /// they are, then checked like any new photo)
+    camera_pending: HashSet<PathBuf>,
+    /// the result view was asked for ("Details"): the full window with the result instead of the small view
+    result_open: bool,
     /// kind of source chosen in the switch at the top (follows the source once one is read)
     kind: SourceKind,
     /// a folder as the source: its folder tree, read lazily in the background (cards and cameras are read whole)
@@ -209,9 +236,11 @@ impl session::WindowState for Import {
             self.quick_ran = true;
         }
         self.finished = None;
+        self.result_open = false;
         self.big = None;
         self.hovered = None;
-        self.last_click = None;
+        self.cursor = Default::default();
+        self.band = None;
     }
 
     fn window_busy(&self) -> bool {
@@ -404,8 +433,12 @@ impl Import {
     /// Group the candidates into cells and days; `keep`: checks of the cells shown so far (by the path of their first file).
     fn rebuild(&mut self, keep: Option<HashMap<PathBuf, bool>>) {
         let preselection = self.preselection.clone();
+        // focus, anchor and the large view stay with their photos (by the path of the first file of the cell)
+        let path_of = |imp: &Import, ci: Option<usize>| ci.and_then(|ci| imp.cells.get(ci)).map(|c| c.key.clone());
+        let (focus, anchor, big) = (path_of(self, self.cursor.focus), path_of(self, self.cursor.anchor), path_of(self, self.big));
+        let selected: HashSet<PathBuf> = self.cells.iter().filter(|c| c.sel).map(|c| c.key.clone()).collect();
         // photos: RAW+JPEG of one shot = one cell, the RAW first
-        let mut cells: Vec<Cell> = sel::group(&self.cand).into_iter().map(|members| Cell { status: sel::status(&self.cand, &members), members, on: false, day: 0 }).collect();
+        let mut cells: Vec<Cell> = sel::group(&self.cand).into_iter().map(|members| Cell { status: sel::status(&self.cand, &members), key: self.cand[members[0]].path.clone(), members, on: false, sel: false, day: 0 }).collect();
         // days, oldest first; within a day by path
         let mut by_day: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (ci, c) in cells.iter().enumerate() {
@@ -447,8 +480,17 @@ impl Import {
             let first_pick = self.folders.iter().find(|(p, _, _)| preselection.is_some() && with_pick.contains(p));
             self.folder_focus = first_pick.or(self.folders.first()).map(|(p, _, _)| p.clone());
         }
-        self.last_click = None;
-        self.big = None;
+        self.grid_version += 1;
+        if !selected.is_empty() {
+            for c in &mut self.cells {
+                c.sel = selected.contains(&c.key);
+            }
+        }
+        let find = |imp: &Import, p: &Option<PathBuf>| p.as_ref().and_then(|p| imp.cells.iter().position(|c| &c.key == p));
+        self.cursor = crate::grid_selection::Cursor::at(find(self, &focus), find(self, &anchor));
+        self.big = find(self, &big);
+        let order = self.visible_order();
+        self.cursor.retarget(&order);
     }
 
     /// Positions of the visible cells in display order (day by day).
@@ -580,6 +622,38 @@ impl LibraryView {
         self.import.window_open()
     }
 
+    /// The import that works now as the ring of the import symbol shows it: (photos copied, photos, share 0…1, `None` =
+    /// no count yet).
+    pub(crate) fn import_progress_ring(&self) -> Option<(usize, usize, Option<f32>)> {
+        let o = self.import_status.current().filter(|o| matches!(o.status, library::import_service::Status::Running | library::import_service::Status::Waiting(_) | library::import_service::Status::Halted(_)))?;
+        let share = (o.mode != Mode::InPlace).then(|| if o.bytes_total > 0 { o.bytes as f32 / o.bytes_total as f32 } else { o.copied as f32 / o.photos.max(1) as f32 });
+        Some((o.copied, o.photos, share))
+    }
+
+    /// The ring of the import symbol was clicked: the window with the progress view of the running import.
+    pub(crate) fn import_show_progress(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.import_status.current().map(|o| o.id.clone()) else { return };
+        // a window that is open already goes first: its own order or its source is never replaced
+        if self.import.window_open() {
+            return;
+        }
+        self.open_import(ctx);
+        if let Some(imp) = self.import.window_mut() {
+            if imp.order.is_none() && imp.finished.is_none() {
+                imp.order = Some(id);
+            }
+        }
+    }
+
+    /// ⌘A / ⌘D / ⇧⌘A from the menu while the import window is open: check or uncheck every photo it shows.
+    pub(crate) fn import_select(&mut self, all: bool) {
+        if let Some(imp) = self.import.window_mut() {
+            if imp.big.is_none() && imp.order.is_none() {
+                imp.menu_select = Some(all);
+            }
+        }
+    }
+
     /// The Lightroom or Capture One catalog window is open (modal: rating and arrow keys belong to it).
     pub fn catalog_window_open(&self) -> bool {
         self.lr_window || self.foreign_catalog.is_some()
@@ -652,7 +726,12 @@ impl LibraryView {
             preselection,
             mode_automatic: mode_test.is_none(),
             thumbs: thumbs::Thumbs::new(ctx),
-            last_click: None,
+            cursor: Default::default(),
+            layout: None,
+            grid_version: 0,
+            band: None,
+            follow_focus: false,
+            menu_select: None,
             hovered: None,
             big: None,
             cell_w: s("importCellSize").as_f64().map(|v| v as f32).unwrap_or(128.0).clamp(96.0, 220.0),
@@ -660,6 +739,11 @@ impl LibraryView {
             cameras: camera::Cameras::new(ctx),
             source_error: None,
             camera_files: None,
+            camera_watch: None,
+            camera_more: None,
+            camera_live: None,
+            camera_pending: HashSet::new(),
+            result_open: false,
             kind: SourceKind::Card,
             tree: None,
             lister: None,
@@ -695,11 +779,16 @@ impl LibraryView {
         imp.folders.clear();
         imp.folders_on.clear();
         imp.folder_focus = None;
-        imp.last_click = None;
+        imp.cursor = Default::default();
+        imp.band = None;
         imp.big = None;
         imp.source_error = None;
         imp.card_gone = None;
         imp.camera_files = None;
+        imp.camera_watch = None;
+        imp.camera_more = None;
+        imp.camera_live = None;
+        imp.camera_pending.clear();
         imp.source_in_library = self.db.as_ref().and_then(|db| db.root_to_path(&q)).is_some();
         // the template used for this source last time fills the fields
         template_ui::on_source(imp, &q);
@@ -842,7 +931,8 @@ impl LibraryView {
         if let (Some(k), false) = (&finished, imp.cand.is_empty()) {
             // only the checks of photos that were new in the first look count as the user's choice (one provisionally
             // "already there" by name and size starts checked if it turns out to be new)
-            let keep: HashMap<PathBuf, bool> = imp.cells.iter().filter(|c| sel::preselected(c.status)).map(|c| (imp.cand[c.members[0]].path.clone(), c.on)).collect();
+            let keep: HashMap<PathBuf, bool> = imp.cells.iter().filter(|c| sel::preselected(c.status) && !imp.camera_pending.contains(&c.key)).map(|c| (imp.cand[c.members[0]].path.clone(), c.on)).collect();
+            imp.camera_pending.clear();
             imp.cand = k.clone();
             imp.rebuild(Some(keep));
             imp.scanning = false;
@@ -895,7 +985,8 @@ impl LibraryView {
             imp.folders.clear();
             imp.folders_on.clear();
             imp.folder_focus = None;
-            imp.last_click = None;
+            imp.cursor = Default::default();
+            imp.band = None;
             imp.big = None;
             imp.hovered = None;
             imp.preselection = None;
@@ -925,15 +1016,8 @@ impl LibraryView {
         self.import_take_scan(&mut imp);
         self.import_cards(&mut imp, ctx);
         targets::refresh(&mut imp, ctx);
-        // the camera's list changed after it was read (more files announced, or a photo taken meanwhile): read it again
-        if let (false, None, Some(n), Some(library::import_source::CamState::Ready(m))) = (imp.scanning, &imp.order, imp.camera_files, camera::chosen_state(&imp)) {
-            if m != n {
-                if let Some(q) = imp.source.clone() {
-                    engine::log(&format!("import: camera list changed ({n} → {m}), reading again"));
-                    self.import_start_scan(&mut imp, q, ctx);
-                }
-            }
-        }
+        // a camera: the list follows what it announces (never read again from scratch)
+        camera::follow(&mut imp, ctx);
         // Results of the system dialogs
         if let Some(d) = crate::file_dialog::fetch_one("imp-quelle") {
             remember_source(&d);
@@ -975,7 +1059,7 @@ impl LibraryView {
         let reason = if imp.source.is_some() && !mode_allowed(imp.mode, imp.kind, camera::is_camera(imp.source.as_deref())) {
             Some(MODE_NOT_ALLOWED)
         } else {
-            block_reason_ex(imp.source.is_some(), imp.scanning, imp.cand.len(), imp.mode, imp.target.is_some(), target_gone, chosen, folders, imp.collection == Choice::New && imp.new_collection.trim().is_empty(), existing.map(|_| !imp.has_details()))
+            block_reason_ex(imp.source.is_some(), imp.scanning || camera::unsettled(&imp), imp.cand.len(), imp.mode, imp.target.is_some(), target_gone, chosen, folders, imp.collection == Choice::New && imp.new_collection.trim().is_empty(), existing.map(|_| !imp.has_details()))
         };
         let can = !running && !done && reason.is_none();
         let photos = |n: usize| dialog::count(n, crate::tr("Foto"), crate::tr("Fotos"));
@@ -1110,14 +1194,13 @@ impl LibraryView {
             }
             Answer::Primary if can => {
                 self.import_start(&mut imp);
-                // the order belongs to the import service now: the window closes (tray and activity show it; concept
-                // E3); only an order that could not be queued keeps the window with its error as the result
+                // the order belongs to the import service now; the window turns into the small progress view
+                // (`import_window/progress.rs`), "Im Hintergrund" closes it and the run goes on; an order that could not
+                // be queued keeps the window with its error as the result
                 if imp.order.is_some() {
                     crate::system_notice::ask_if(ctx, imp.notify);
-                    self.import_window_closed(imp, ctx);
-                } else {
-                    self.import.put(imp);
                 }
+                self.import.put(imp);
             }
             _ => self.import.put(imp),
         }
@@ -1531,13 +1614,15 @@ fn camera_scan(imp: &mut Import, q: &Path, scan: Arc<Mutex<Scan>>, ctx: egui::Co
             };
             let progress = move |i: usize, n: usize| {
                 s2.lock().unwrap().state_key = (i, n);
-                c2.request_repaint();
+                c2.request_repaint_after(std::time::Duration::from_millis(100));
             };
-            scan.lock().unwrap().camera_files = src.list().ok().map(|l| l.len());
-            let r = Db::standard().map_err(|e| e.to_string()).and_then(|db| library::import_source::scan(&db, &*src, &early, &progress));
+            let r = Db::standard().map_err(|e| e.to_string()).and_then(|db| library::import_source::scan_counted(&db, &*src, &early, &progress));
             let mut g = scan.lock().unwrap();
             match r {
-                Ok(k) => g.finished = Some(k),
+                Ok((k, reported)) => {
+                    g.camera_files = Some(reported);
+                    g.finished = Some(k);
+                }
                 Err(e) => {
                     g.error = Some(e);
                     g.finished = Some(Vec::new());
@@ -1845,7 +1930,7 @@ fn finished_view(mode: Mode, source: Option<&Path>, e: &ci::Outcome, preset: Opt
     };
     let card = source.filter(|q| is_card(q) && mode != Mode::InPlace).map(Path::to_path_buf);
     let twins: Vec<i64> = e.twins.new.iter().chain(&e.twins.others).copied().collect();
-    Finished { verdict, summary, rows, details, card, ejected: None, twins, twins_new: e.twins.new.len() }
+    Finished { photos: e.added.max(k.copied), verdict, summary, rows, details, card, ejected: None, twins, twins_new: e.twins.new.len() }
 }
 
 /// Details of what the copies made: the folders (relative to the target, with their files), files that got another

@@ -69,6 +69,8 @@ impl Preset {
                     removals: cur.removals.clone(),
                     // the colour checker correction calibrates camera and light of one photo, not a look
                     chart: cur.chart.clone(),
+                    // the depth map of the fog belongs to the photo (the target keeps its own, or computes it anew)
+                    atmosphere: develop::atmosphere::Atmosphere { depth_map: cur.atmosphere.depth_map.clone(), ..p.atmosphere.clone() },
                     local: p.local.as_ref().and_then(|d| d.for_other_photo().0),
                     // the field of view of the wide-angle correction belongs to the photo (as pasting)
                     wide_angle: develop::wide_angle::WideAngle { focal35: cur.wide_angle.focal35, ..p.wide_angle.clone() },
@@ -109,7 +111,9 @@ impl Preset {
 /// bitmap masks that cannot be computed again on another photo), as pasting does.
 pub fn own_preset_settings(s: Settings) -> Settings {
     // the colour checker correction belongs to the camera and light of this photo
-    Settings { removals: Vec::new(), chart: None, local: s.local.as_ref().and_then(|d| d.for_other_photo().0), ..s }
+    // (the depth map of the fog as well: it is computed anew for the photo a preset is applied to)
+    let atmosphere = develop::atmosphere::Atmosphere { depth_map: String::new(), ..s.atmosphere.clone() };
+    Settings { removals: Vec::new(), chart: None, atmosphere, local: s.local.as_ref().and_then(|d| d.for_other_photo().0), ..s }
 }
 
 /// New user recipe from the current film settings (scope film).
@@ -229,6 +233,21 @@ mod recipe_tests {
         assert_eq!(applied.removals, vec![own]);
         assert_eq!(applied.exposure, 0.4);
         check(&Settings { removals: Vec::new(), ..applied });
+    }
+
+    /// The depth map of the fog belongs to the photo it was computed for: a new preset holds none, applying one keeps
+    /// the target's own map (also for older presets and the hover preview, which use `apply`).
+    #[test]
+    fn the_depth_map_of_the_fog_stays_with_its_photo() {
+        let fog = |map: &str| develop::atmosphere::Atmosphere { amount: 0.5, depth_map: map.into(), ..Default::default() };
+        let photo = Settings { atmosphere: fog("sha256:aaaa"), ..Settings::default() };
+        let made = own_preset_settings(photo.clone());
+        assert_eq!((made.atmosphere.amount, made.atmosphere.depth_map.as_str()), (0.5, ""));
+        let old = Preset { name: "alt".into(), settings: photo, scope: Scope::Look, hint: String::new() };
+        let applied = old.apply(&Settings { atmosphere: fog("sha256:bbbb"), ..Settings::default() });
+        assert_eq!((applied.atmosphere.amount, applied.atmosphere.depth_map.as_str()), (0.5, "sha256:bbbb"));
+        let applied = old.apply(&Settings::default());
+        assert_eq!(applied.atmosphere.depth_map, "");
     }
 
     /// Own presets live in the app's data folder (`GRAINEO_DATA_DIR` for test apps and test runs), never in the
@@ -381,6 +400,9 @@ pub fn library() -> Vec<Category> {
                 film_recipe("kodak_trix_400", |f| { f.format_mm = 35.0; f.grain = 1.0; f.film_gamma = 1.15; }, P::default(), "Tri-X · Reportage", "Kleinbild-Korn und kräftiger Kontrast"),
                 film_recipe("kodak_trix_400", |f| { f.format_mm = 35.0; f.film_dev = 11.0; f.paper_grade = 4.0; f.paper_matte = 1.7; f.grain = 1.2; }, P::default(), "Tri-X · hart & körnig", "Lange Entwicklung, hartes mattes Papier: tiefe Schatten, grobes Korn"),
                 film_recipe("kodak_trix_400", |f| { f.format_mm = 35.0; f.film_dev = 6.0; f.paper_grade = 2.0; f.paper_matte = 1.5; }, P::default(), "Tri-X · weich & matt", "Kurze Entwicklung, weiches mattes Papier: lange Tonskala, angehobene Schwarztöne"),
+                // the hard look that was Tri-X's default until 1.10.1 (9 min, grade 3), pushed one stop on top
+                film_recipe("kodak_trix_400", |f| { f.format_mm = 35.0; f.film_dev = 11.0; f.push = 1.0; f.paper_grade = 2.0; f.paper_gamma = 1.05; f.grain = 1.3; f.grain_size = 1.3; }, P { li: -0.4, ..P::default() }, "Tri-X 400 · Reportage hart", "Push auf EI 800, harter Abzug, grobes Korn, Lichter nachbelichtet"),
+                film_recipe("kodak_trix_400", |f| { f.format_mm = 35.0; f.film_dev = 6.0; f.paper_grade = 1.0; }, P::default(), "Tri-X 400 · Lange Skala", "Kurze Entwicklung, Papier Grad 1: Zeichnung von den Tiefen bis in die Lichter"),
                 film_recipe("ilford_hp5_plus", |f| { f.format_mm = 35.0; f.paper_grade = 3.0; f.grain = 1.0; }, P::default(), "HP5 · Reportage", "Klassischer Kleinbild-Abzug auf Papier Grad 3"),
                 film_recipe("ilford_delta_100", |f| { f.format_mm = 35.0; f.paper_grade = 3.0; f.grain = 0.8; }, P::default(), "Delta 100 · fein", "Feinkörnig und sauber, kräftiger Abzug"),
                 film_recipe("fujifilm_acros_100_ii", |f| { f.format_mm = 35.0; f.paper_grade = 3.0; f.paper_gamma = 1.1; }, P::default(), "Acros · tief", "Sehr feines Korn, satte Schwarztöne"),

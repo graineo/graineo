@@ -40,10 +40,7 @@ fn write_record(r: &Record) {
         let _ = sysdirs::vfs::create_dir_all(d);
     }
     if let Ok(t) = serde_json::to_string(r) {
-        let tmp = p.with_extension("json.tmp");
-        if sysdirs::vfs::write(&tmp, t).is_ok() {
-            let _ = sysdirs::vfs::rename(&tmp, &p);
-        }
+        let _ = library::files::write_atomic(&p, t.as_bytes());
     }
 }
 

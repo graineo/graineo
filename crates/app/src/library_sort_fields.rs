@@ -184,6 +184,19 @@ impl LibraryView {
         v.sort_by(|&a, &b| text_fields::cmp_keys(keys.get(&rows[a].image), keys.get(&rows[b].image), descending).then_with(|| rank[a].cmp(&rank[b])));
     }
 
+    /// Group keys of the visible photos sorted by `id` (the jump bar and the dividers): the value of each photo from the
+    /// values the order was made from; photos without a value form the last group "—".
+    pub(super) fn field_group_keys(&self, id: FieldId) -> Vec<crate::grid_groups::GroupKey> {
+        let keys = self.field_sort.keys.as_ref().filter(|(f, ..)| *f == id).map(|(_, _, k)| k);
+        self.visible
+            .iter()
+            .map(|&i| match keys.and_then(|k| k.get(&self.rows[i].image)) {
+                Some(k) => crate::grid_groups::value_key(k.folded(), k.text()),
+                None => crate::grid_groups::GroupKey::Empty,
+            })
+            .collect()
+    }
+
     /// While the library still reads the texts of its files and the view is sorted by a field: one line saying the
     /// order is not complete yet (asked from the library every few seconds).
     pub(super) fn field_sort_notice(&mut self, ui: &mut egui::Ui) {

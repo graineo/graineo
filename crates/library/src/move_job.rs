@@ -248,18 +248,20 @@ pub struct Row {
     pub mtime: i64,
     pub orientation: Option<i64>,
     pub state: i64,
+    /// image ID of the original (0: none)
+    pub image: i64,
 }
 
 impl Row {
     fn job(&self, path: &Path, level: u32) -> preview::Job {
-        preview::Job { file: self.file, path: path.to_path_buf(), format: self.format.clone(), key: preview::cache_key(&path.to_string_lossy(), self.size, self.mtime), level, orientation: self.orientation }
+        preview::Job { file: self.file, path: path.to_path_buf(), format: self.format.clone(), key: preview::cache_key(&path.to_string_lossy(), self.size, self.mtime), level, orientation: self.orientation, image: self.image, copy: false }
     }
 }
 
 fn rows_of_folder(conn: &rusqlite::Connection, folder: i64) -> Result<Vec<Row>, String> {
     let mut st = conn
         .prepare_cached(
-            "SELECT d.id, d.name, d.format, d.size, d.mtime, d.orientation, d.status
+            "SELECT d.id, d.name, d.format, d.size, d.mtime, d.orientation, d.status, coalesce((SELECT min(i.id) FROM image i WHERE i.file = d.id AND i.copy IS NULL), 0)
              FROM file d WHERE d.folder = ?1 ORDER BY d.name",
         )
         .map_err(f)?;
@@ -273,6 +275,7 @@ fn rows_of_folder(conn: &rusqlite::Connection, folder: i64) -> Result<Vec<Row>, 
                 mtime: r.get::<_, Option<i64>>(4)?.unwrap_or(0),
                 orientation: r.get(5)?,
                 state: r.get(6)?,
+                image: r.get(7)?,
             })
         })
         .map_err(f)?
@@ -640,7 +643,7 @@ pub fn plan(db: &Db, folder: i64, dest: &Path, contents: bool, cache: Option<&Ca
                 if offline {
                     let path = src_dir.join(&p.name);
                     let key = p.job(&path, large).key;
-                    let has = cache.is_some_and(|c| c.has(key, large) && (!preview::develops(&p.format) || c.is_developed(key, large)));
+                    let has = cache.is_some_and(|c| c.holds(p.image, key, large) && (!preview::develops(&p.format) || c.holds_developed(p.image, key, large)));
                     if !has {
                         fig.offline_missing += 1;
                         if crate::is_raw(&p.format) {
@@ -1060,7 +1063,7 @@ fn prepare_photo(cache: &Cache, row: &Row, path: &Path, offline: bool) -> (bool,
     if let Ok(true) = preview::ensure(cache, &j) {
         made = true;
     }
-    let complete = cache.has(j.key, small) && (!offline || cache.has(row.job(path, large).key, large));
+    let complete = cache.holds(row.image, j.key, small) && (!offline || cache.holds(row.image, row.job(path, large).key, large));
     (made, complete)
 }
 
@@ -1361,14 +1364,13 @@ fn do_dir(db: &Db, job: &mut Job, i: usize, cache: &Cache, cancel: &AtomicBool, 
                 if a.len() == b.len() && secs(&a) == secs(&b) {
                     continue;
                 }
-                // the new copy first (verified, next to the target), the old one goes only then: an interruption in
-                // between never leaves the target without the file
+                // the new copy first (verified, next to the target), then it replaces the old one atomically
                 let tmp = crate::relocate::verified_copy(&from, &to, &mut |_| {})?;
-                if let Err(e) = std::fs::remove_file(&to) {
+                // one atomic rename over the old copy (never a moment without the file at the target)
+                if let Err(e) = crate::files::retry_while_busy(&to, || std::fs::rename(&tmp, &to)) {
                     let _ = std::fs::remove_file(&tmp);
                     return Err(format!("{}: {e}", to.display()));
                 }
-                crate::files::place_sibling_file(&tmp, &to).map_err(|e| e.to_string())?;
             }
         }
     }

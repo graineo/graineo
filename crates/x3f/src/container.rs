@@ -4,6 +4,7 @@ use std::path::Path;
 
 use crate::camf::Camf;
 use crate::error::{corrupt, Error, Result};
+use crate::generation::Generation;
 use crate::prop::PropList;
 use crate::raw::RawImage;
 
@@ -54,6 +55,9 @@ pub struct ImageHeader {
     pub columns: u32,
     pub rows: u32,
     pub row_stride: u32,
+    /// Sensor generation from the file's content, read only where the header is ambiguous (RAW type 3 with
+    /// format 30, see [`ImageHeader::is_merrill_raw`]); [`Generation::Unknown`] elsewhere.
+    pub generation: Generation,
 }
 
 /// Upper bounds against damaged files (real X3F: at most a few dozen sections, sensors up to ~30 MP per layer).
@@ -82,8 +86,33 @@ impl ImageHeader {
     }
 
     /// RAW data of the Merrill generation (TRUE compression, three full planes).
+    /// Some SD1 Merrill files store their RAW section as type 3, the header of the older generation (the cause
+    /// is not known; one case was the first frame of an exposure bracket, the second frame had type 1). For type 3
+    /// with format 30 the generation therefore comes from the file's content ([`crate::generation`]); without an
+    /// answer there, the raw size decides: every TRUE file of the older generation has [`Self::CLASSIC_TRUE_SIZES`].
     pub fn is_merrill_raw(&self) -> bool {
-        self.image_type == 1 && self.format == 30
+        self.format == 30
+            && (self.image_type == 1
+                || (self.image_type == 3
+                    && match self.generation {
+                        Generation::Merrill => true,
+                        Generation::Classic => false,
+                        Generation::Unknown => !Self::CLASSIC_TRUE_SIZES.contains(&(self.columns, self.rows)),
+                    }))
+    }
+
+    /// Raw sizes of the older generation (SD14/SD15, DP1/DP2 incl. s/x: 2688 × 1792; SD9/SD10: 2304 × 1531).
+    const CLASSIC_TRUE_SIZES: [(u32, u32); 2] = [(2688, 1792), (2304, 1531)];
+
+    /// Only a RAW header that the type alone would have called older generation (type 3) but that is Merrill:
+    /// results stored under the older rule (cached bases) must not be taken for such a file.
+    pub fn is_merrill_with_classic_type(&self) -> bool {
+        self.image_type == 3 && self.is_merrill_raw()
+    }
+
+    /// Does the generation of this header depend on the file's content (RAW type 3 with format 30)?
+    pub fn needs_generation(&self) -> bool {
+        self.image_type == 3 && self.format == 30
     }
 
     /// RAW data of the Quattro generation (format 35 dp Quattro, 37 sd Quattro, 39 sd Quattro H):
@@ -95,7 +124,7 @@ impl ImageHeader {
     /// RAW data of the older Foveon generation ("Classic": SD9/SD10/SD14/SD15, DP1/DP2 incl.
     /// s/x): type 3, format 30 (TRUE, SD14 and newer) or 5/6 (Huffman, SD9/SD10).
     pub fn is_classic_raw(&self) -> bool {
-        self.image_type == 3 && matches!(self.format, 5 | 6 | 30)
+        self.image_type == 3 && matches!(self.format, 5 | 6 | 30) && !self.is_merrill_raw()
     }
 
     /// Embedded JPEG (format 18; Quattro thumbnails 1440 × 960 have format 25).
@@ -209,6 +238,7 @@ pub fn read_embedded_plain(path: impl AsRef<Path>, largest: bool) -> Option<(u32
             columns: u32_at(&h, 16).ok()?,
             rows: u32_at(&h, 20).ok()?,
             row_stride: u32_at(&h, 24).ok()?,
+            generation: Generation::Unknown,
         };
         let fits = hd.row_stride as u64 >= hd.columns as u64 * 3 && ImageHeader::SIZE as u64 + hd.row_stride as u64 * hd.rows as u64 <= length;
         if hd.image_type != 2 || hd.format != 3 || !fits || hd.columns == 0 || hd.rows == 0 {
@@ -264,9 +294,28 @@ pub fn read_raw_header(path: impl AsRef<Path>) -> Option<ImageHeader> {
             columns: u32_at(&h, 16).ok()?,
             rows: u32_at(&h, 20).ok()?,
             row_stride: u32_at(&h, 24).ok()?,
+            generation: Generation::Unknown,
         };
         if header.image_type == 1 || header.image_type == 3 {
-            return header.check(usize::MAX).is_ok().then_some(header);
+            let mut header = header;
+            header.check(usize::MAX).ok()?;
+            if header.needs_generation() {
+                // the small PROP section, the CAMF only if the model name does not answer
+                let mut section = |kind: &[u8]| -> Option<Vec<u8>> {
+                    let i = (0..count).find(|&i| &table[i * 12 + 8..i * 12 + 12] == kind)?;
+                    let off = u32_at(&table, i * 12).ok()? as u64;
+                    let len = u32_at(&table, i * 12 + 4).ok()? as usize;
+                    if len > 64 << 20 {
+                        return None;
+                    }
+                    read_at(off, len)
+                };
+                let prop = section(b"PROP").and_then(|s| PropList::parse(&s).ok());
+                header.generation = crate::generation::detect(prop.as_ref().and_then(|p| p.get("CAMMODEL")), || {
+                    section(b"CAMF").and_then(|s| Camf::parse(&s).ok())
+                });
+            }
+            return Some(header);
         }
     }
     None
@@ -406,6 +455,7 @@ impl X3fFile {
             columns: u32_at(s, 16)?,
             rows: u32_at(s, 20)?,
             row_stride: u32_at(s, 24)?,
+            generation: Generation::Unknown,
         };
         h.check(s.len())?;
         Ok(h)
@@ -435,9 +485,20 @@ impl X3fFile {
     }
 
     pub fn raw_entry(&self) -> Result<(&DirEntry, ImageHeader)> {
-        self.images()
+        let (e, mut h) = self
+            .images()
             .find(|(_, h)| h.image_type == 1 || h.image_type == 3)
-            .ok_or_else(|| Error::Unsupported("keine RAW-Bildsektion".into()))
+            .ok_or_else(|| Error::Unsupported("keine RAW-Bildsektion".into()))?;
+        if h.needs_generation() {
+            h.generation = self.generation();
+        }
+        Ok((e, h))
+    }
+
+    /// Sensor generation from the file's content (model name, else CAMF tables), see [`crate::generation`].
+    pub fn generation(&self) -> Generation {
+        let prop = self.entries.iter().find(|e| &e.kind == b"PROP").and_then(|e| PropList::parse(self.section(e)).ok());
+        crate::generation::detect(prop.as_ref().and_then(|p| p.get("CAMMODEL")), || self.camf().ok())
     }
 
     /// Decode RAW data (three Foveon planes, 12 bit, unprocessed).
@@ -556,6 +617,7 @@ pub fn read_embedded_plain(path: impl AsRef<Path>, largest: bool) -> Option<(u32
             columns: u32_at(&h, 16).ok()?,
             rows: u32_at(&h, 20).ok()?,
             row_stride: u32_at(&h, 24).ok()?,
+            generation: Generation::Unknown,
         };
         let fits = hd.row_stride as u64 >= hd.columns as u64 * 3 && ImageHeader::SIZE as u64 + hd.row_stride as u64 * hd.rows as u64 <= length;
         if hd.image_type != 2 || hd.format != 3 || !fits || hd.columns == 0 || hd.rows == 0 {
@@ -611,9 +673,28 @@ pub fn read_raw_header(path: impl AsRef<Path>) -> Option<ImageHeader> {
             columns: u32_at(&h, 16).ok()?,
             rows: u32_at(&h, 20).ok()?,
             row_stride: u32_at(&h, 24).ok()?,
+            generation: Generation::Unknown,
         };
         if header.image_type == 1 || header.image_type == 3 {
-            return header.check(usize::MAX).is_ok().then_some(header);
+            let mut header = header;
+            header.check(usize::MAX).ok()?;
+            if header.needs_generation() {
+                // the small PROP section, the CAMF only if the model name does not answer
+                let mut section = |kind: &[u8]| -> Option<Vec<u8>> {
+                    let i = (0..count).find(|&i| &table[i * 12 + 8..i * 12 + 12] == kind)?;
+                    let off = u32_at(&table, i * 12).ok()? as u64;
+                    let len = u32_at(&table, i * 12 + 4).ok()? as usize;
+                    if len > 64 << 20 {
+                        return None;
+                    }
+                    read_at(off, len)
+                };
+                let prop = section(b"PROP").and_then(|s| PropList::parse(&s).ok());
+                header.generation = crate::generation::detect(prop.as_ref().and_then(|p| p.get("CAMMODEL")), || {
+                    section(b"CAMF").and_then(|s| Camf::parse(&s).ok())
+                });
+            }
+            return Some(header);
         }
     }
     None
@@ -675,5 +756,119 @@ pub fn read_raw_header(path: impl AsRef<Path>) -> Option<ImageHeader> {
     /// the camera) instead of twice their size.
     pub fn is_quattro_low(&self) -> bool {
         self.quattro_planes().is_some_and(|[b, _, t]| b.0 > 0 && b.1 > 0 && t == b)
+    }
+}
+
+#[cfg(test)]
+mod generation_tests {
+    use super::{read_raw_header, ImageHeader, X3fFile};
+    use crate::generation::Generation;
+
+    fn h(image_type: u32, format: u32, columns: u32, rows: u32, generation: Generation) -> ImageHeader {
+        ImageHeader { image_type, format, columns, rows, row_stride: 0, generation }
+    }
+
+    /// Synthetic X3F: one RAW image header (no data) and, if `model` is given, a PROP section with `CAMMODEL`.
+    fn file(image_type: u32, format: u32, columns: u32, rows: u32, model: Option<&str>) -> Vec<u8> {
+        let mut d = b"FOVb".to_vec();
+        d.extend_from_slice(&0x0003_0000u32.to_le_bytes());
+        d.resize(64, 0);
+        let mut dir = Vec::new();
+        let ima = d.len();
+        for v in [u32::from_le_bytes(*b"SECi"), 0x0002_0000, image_type, format, columns, rows, 0] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        dir.push((ima, d.len() - ima, *b"IMA2"));
+        if let Some(m) = model {
+            let p = d.len();
+            for v in [u32::from_le_bytes(*b"SECp"), 0x0002_0000, 1, 0, 0, 0] {
+                d.extend_from_slice(&v.to_le_bytes());
+            }
+            let name: Vec<u16> = "CAMMODEL".encode_utf16().chain([0]).collect();
+            d.extend_from_slice(&0u32.to_le_bytes());
+            d.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            for c in name.iter().chain(m.encode_utf16().chain([0]).collect::<Vec<_>>().iter()) {
+                d.extend_from_slice(&c.to_le_bytes());
+            }
+            dir.push((p, d.len() - p, *b"PROP"));
+        }
+        let at = d.len() as u32;
+        d.extend_from_slice(b"SECd");
+        d.extend_from_slice(&0x0002_0000u32.to_le_bytes());
+        d.extend_from_slice(&(dir.len() as u32).to_le_bytes());
+        for (o, l, k) in dir {
+            d.extend_from_slice(&(o as u32).to_le_bytes());
+            d.extend_from_slice(&(l as u32).to_le_bytes());
+            d.extend_from_slice(&k);
+        }
+        d.extend_from_slice(&at.to_le_bytes());
+        d
+    }
+
+    /// (merrill, classic) as seen by the opened file and by the header reader, which must agree.
+    fn classes(bytes: Vec<u8>) -> (bool, bool) {
+        let dir = std::env::temp_dir().join(format!("graineo-gen-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{:016x}.X3F", {
+            use std::hash::{Hash, Hasher};
+            let mut s = std::collections::hash_map::DefaultHasher::new();
+            bytes.hash(&mut s);
+            s.finish()
+        }));
+        std::fs::write(&path, &bytes).unwrap();
+        let read = read_raw_header(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let opened = X3fFile::from_bytes(bytes).unwrap().raw_entry().unwrap().1;
+        let a = (opened.is_merrill_raw(), opened.is_classic_raw());
+        assert_eq!(a, (read.is_merrill_raw(), read.is_classic_raw()));
+        assert_eq!(opened.is_merrill_with_classic_type(), read.is_merrill_with_classic_type());
+        a
+    }
+
+    const MERRILL: (bool, bool) = (true, false);
+    const CLASSIC: (bool, bool) = (false, true);
+
+    #[test]
+    fn type3_true_by_model_name() {
+        assert_eq!(classes(file(3, 30, 4928, 3264, Some("SIGMA SD1 Merrill"))), MERRILL);
+        // Merrill at LOW resolution: smaller than the older sensor, still Merrill by name
+        assert_eq!(classes(file(3, 30, 2464, 1632, Some("SIGMA SD1 Merrill"))), MERRILL);
+        assert_eq!(classes(file(3, 30, 4928, 3264, Some("SIGMA SD1"))), MERRILL);
+        for m in ["SIGMA DP1", "SIGMA DP2", "SIGMA DP1S", "SIGMA DP2X", "SIGMA SD15"] {
+            assert_eq!(classes(file(3, 30, 2688, 1792, Some(m))), CLASSIC, "{m}");
+        }
+    }
+
+    #[test]
+    fn type3_true_without_name_by_size() {
+        assert_eq!(classes(file(3, 30, 2688, 1792, None)), CLASSIC);
+        assert_eq!(classes(file(3, 30, 4928, 3264, None)), MERRILL);
+    }
+
+    #[test]
+    fn type3_true_without_name_by_tables() {
+        // what the CAMF tables tell (see `generation::from_tables`) wins over the size
+        assert!(h(3, 30, 2688, 1792, Generation::Merrill).is_merrill_raw());
+        assert!(h(3, 30, 4928, 3264, Generation::Classic).is_classic_raw());
+    }
+
+    #[test]
+    fn huffman_classic_and_type1_unchanged() {
+        for (m, c, r) in [("SIGMA SD9", 2304, 1531), ("SIGMA SD10", 2304, 1531), ("SIGMA SD14", 2688, 1792)] {
+            assert_eq!(classes(file(3, 6, c, r, Some(m))), CLASSIC, "{m}");
+        }
+        assert_eq!(classes(file(3, 5, 2268, 1512, None)), CLASSIC);
+        let merrill = classes(file(1, 30, 4928, 3264, Some("SIGMA DP2 Merrill")));
+        assert_eq!(merrill, MERRILL);
+        let q = X3fFile::from_bytes(file(1, 35, 5888, 3672, None)).unwrap().raw_entry().unwrap().1;
+        assert!(q.is_quattro_raw() && !q.is_merrill_raw() && !q.is_classic_raw());
+    }
+
+    #[test]
+    fn only_merrill_type3_differs_from_the_type_rule() {
+        assert!(X3fFile::from_bytes(file(3, 30, 4928, 3264, Some("SIGMA SD1 Merrill"))).unwrap().raw_entry().unwrap().1.is_merrill_with_classic_type());
+        for b in [file(1, 30, 4928, 3264, Some("SIGMA DP2 Merrill")), file(3, 30, 2688, 1792, Some("SIGMA DP1")), file(3, 6, 2304, 1531, None), file(1, 37, 5888, 3776, None)] {
+            assert!(!X3fFile::from_bytes(b).unwrap().raw_entry().unwrap().1.is_merrill_with_classic_type());
+        }
     }
 }

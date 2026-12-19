@@ -34,7 +34,7 @@ pub enum Stack {
     Library,
     /// develop history of the open photo
     Photo,
-    /// own presets deleted ("Löschen" in the context menu of an own tile)
+    /// own presets deleted ("Löschen" in the context menu of an own tile) or recipes updated
     Preset,
 }
 
@@ -119,15 +119,24 @@ impl crate::App {
         let p = self.presets.remove(i);
         crate::presets::save(&self.presets);
         self.status = crate::trf!("Vorgabe „{a}“ gelöscht – ⌘Z holt sie zurück", a = p.name);
-        self.preset_undo.push((tick(), i, p));
+        self.preset_undo.push((tick(), i, p, false));
         self.lib.rating_not_recent();
     }
 
     /// ⌘Z of a deleted own preset: back to its place in the list.
     pub(crate) fn undo_preset_delete(&mut self) {
-        let Some((_, i, p)) = self.preset_undo.pop() else { return };
-        self.status = crate::trf!("Rückgängig: Vorgabe „{a}“ gelöscht", a = p.name);
-        self.presets.insert(i.min(self.presets.len()), p);
+        let Some((_, i, p, replaced)) = self.preset_undo.pop() else { return };
+        if replaced {
+            // a recipe updated with the film of a photo: the old one takes its place again
+            self.status = crate::trf!("Rückgängig: Rezept „{a}“ aktualisiert", a = p.name);
+            // the slot is only replaced while it still holds a preset of that name (it is the same recipe)
+            if let Some(slot) = self.presets.get_mut(i).filter(|slot| slot.name == p.name) {
+                *slot = p;
+            }
+        } else {
+            self.status = crate::trf!("Rückgängig: Vorgabe „{a}“ gelöscht", a = p.name);
+            self.presets.insert(i.min(self.presets.len()), p);
+        }
         crate::presets::save(&self.presets);
     }
 

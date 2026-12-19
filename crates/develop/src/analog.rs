@@ -358,7 +358,7 @@ mod tests {
         let ids = ["kodak_trix_400", "kodak_portra_400", "ilford_hp5_plus"];
         let thumbs = thumbnails(&cal, &s, &ids, |t| {
             calls.borrow_mut().push(t.film.stock.clone());
-            let lin = crate::Linear { mono: false, haze: None, toneq: None, width: 16, height: 16, data: vec![0.184; 16 * 16 * 3], detail: None };
+            let lin = crate::Linear { mono: false, haze: None, toneq: None, fog: None, width: 16, height: 16, data: vec![0.184; 16 * 16 * 3], detail: None };
             (lin, crate::look::Geo { full_w: 16 * 300, full_h: 16 * 200, off_x: 0, off_y: 0, scale: 300.0, camera: 0, detail: None })
         });
         assert_eq!(thumbs.len(), 3);

@@ -59,6 +59,9 @@ pub enum CamState {
     Ready(usize),
     /// phone or camera locked, or access not confirmed on the device
     Restricted,
+    /// the camera marks itself locked and offers no photos (it keeps them back until it is unlocked and set to data
+    /// transfer): not an empty card
+    Locked,
     /// pulled, switched off or asleep
     Gone,
     /// connected, but the camera only offers storages without photos (e.g. an info storage with licence texts
@@ -152,6 +155,11 @@ pub trait Source: Send + Sync {
     fn connected(&self) -> bool;
     /// all photo and video files
     fn list(&self) -> Result<Vec<SourceFile>, String>;
+    /// the files known so far while the source is still listing (a camera announces them one by one during its
+    /// catalog, minutes for thousands of photos); `None` when the source does not list in steps or is done
+    fn listed_so_far(&self) -> Option<Vec<SourceFile>> {
+        None
+    }
     /// `len` bytes from `offset` of a file
     fn read_range(&self, rel: &str, offset: u64, len: u64) -> Result<Vec<u8>, String>;
     /// write the file as `dir/name` (never overwriting); `bytes` reports progress
@@ -196,13 +204,30 @@ pub fn of_path(p: &Path) -> Option<(Arc<dyn Source>, String)> {
 
 /// The photos of a source as import candidates (sorted by path; day by capture/creation time).
 pub fn list(src: &dyn Source) -> Result<Vec<Candidate>, String> {
+    list_counted(src).map(|(v, _)| v)
+}
+
+/// Like [`list`], with the number of files the source reported (what a camera's state counts as `Ready(n)`).
+pub fn list_counted(src: &dyn Source) -> Result<(Vec<Candidate>, usize), String> {
+    let files = src.list()?;
+    let reported = files.len();
+    Ok((candidates_of(src, files), reported))
+}
+
+/// The photos of a source listed so far as candidates (no checks against the library, no checksums: they come when
+/// the listing is done), `None` when the source lists in one go.
+pub fn partial_candidates(src: &dyn Source) -> Option<Vec<Candidate>> {
+    src.listed_so_far().map(|files| candidates_of(src, files))
+}
+
+/// Candidates (sorted by path) for the files of `src`.
+fn candidates_of(src: &dyn Source, files: Vec<SourceFile>) -> Vec<Candidate> {
     let id = src.id();
     // a camera over USB: its files are not read before the download, the camera names itself ("Canon EOS R5"); the
     // first word stands for the maker (folder pattern `{Camera}`, `{Make}`)
     let name = src.name();
     let body = (!name.trim().is_empty()).then(|| crate::camera_names::Body::new(name.split_whitespace().next(), Some(&name), None));
-    let mut out: Vec<Candidate> = src
-        .list()?
+    let mut out: Vec<Candidate> = files
         .into_iter()
         .filter_map(|f| {
             let name = f.rel.rsplit('/').next()?;
@@ -216,20 +241,54 @@ pub fn list(src: &dyn Source) -> Result<Vec<Candidate>, String> {
         })
         .collect();
     out.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(out)
+    out
+}
+
+/// The photos listed so far merged into what the window shows: known photos keep what was read for them (checks
+/// against the library, checksums), new ones come as they are.
+pub fn merge_listed(known: &[Candidate], fresh: Vec<Candidate>) -> Vec<Candidate> {
+    let old: HashMap<&Path, &Candidate> = known.iter().map(|k| (k.path.as_path(), k)).collect();
+    fresh
+        .into_iter()
+        .map(|k| match old.get(k.path.as_path()).filter(|o| o.size == k.size) {
+            Some(o) => (*o).clone(),
+            None => k,
+        })
+        .collect()
 }
 
 /// Like [`crate::card_import::scan_with`] for a source: `upfront` gets all photos right after listing ("already there"
 /// provisionally by name and size), then partial checksums are read where a file of the same size exists and the
 /// complete result is returned.
 pub fn scan(db: &Db, src: &dyn Source, upfront: &dyn Fn(Vec<Candidate>), progress: &dyn Fn(usize, usize)) -> Result<Vec<Candidate>, String> {
-    let mut out = list(src)?;
+    scan_counted(db, src, upfront, progress).map(|(v, _)| v)
+}
+
+/// [`scan`] with the number of files the source reported for the very list the candidates come from.
+pub fn scan_counted(db: &Db, src: &dyn Source, upfront: &dyn Fn(Vec<Candidate>), progress: &dyn Fn(usize, usize)) -> Result<(Vec<Candidate>, usize), String> {
+    let (mut out, reported) = list_counted(src)?;
     for k in &mut out {
         k.duplicate = ci::known_by_name(db, k);
     }
     upfront(out.clone());
     complete(db, src, &mut out, progress);
-    Ok(out)
+    Ok((out, reported))
+}
+
+/// A source's list read again after it grew or shrank (a camera announces files after its catalog): the photos
+/// already known keep what was read for them (partial checksum), only new files are looked at. Returns the
+/// candidates and the number of files the source reported.
+pub fn rescan(db: &Db, src: &dyn Source, known: &[Candidate], progress: &dyn Fn(usize, usize)) -> Result<(Vec<Candidate>, usize), String> {
+    let (mut out, reported) = list_counted(src)?;
+    let old: HashMap<&Path, &Candidate> = known.iter().map(|k| (k.path.as_path(), k)).collect();
+    for k in &mut out {
+        match old.get(k.path.as_path()).filter(|o| o.size == k.size) {
+            Some(o) => k.partial = o.partial.clone(),
+            None => k.duplicate = ci::known_by_name(db, k),
+        }
+    }
+    complete(db, src, &mut out, progress);
+    Ok((out, reported))
 }
 
 /// Second step of [`scan`]: partial checksums (one file after the other: a camera answers one request at a time),
@@ -239,7 +298,7 @@ pub fn complete(db: &Db, src: &dyn Source, out: &mut [Candidate], progress: &dyn
     for k in out.iter() {
         *per_size.entry(k.size).or_default() += 1;
     }
-    let need: Vec<usize> = (0..out.len()).filter(|&i| per_size[&out[i].size] > 1 || ci::library_has_size(db, out[i].size)).collect();
+    let need: Vec<usize> = (0..out.len()).filter(|&i| out[i].partial.is_none() && (per_size[&out[i].size] > 1 || ci::library_has_size(db, out[i].size))).collect();
     let total = need.len();
     for (n, &i) in need.iter().enumerate() {
         if let Some((_, rel)) = parts(&out[i].path) {
@@ -351,13 +410,19 @@ pub struct FolderSource {
     name: String,
     plugged: AtomicBool,
     pull_next: AtomicBool,
+    /// only the first this many files are listed (a camera that announces its files bit by bit, test aid)
+    limit: AtomicUsize,
+    /// the stand-in is "still listing its catalog": not connected yet, the files so far are `listed_so_far`
+    cataloguing: AtomicBool,
+    /// the folder's full list while cataloguing (walked once, `limit` cuts it)
+    full: Mutex<Option<Vec<SourceFile>>>,
     /// downloads so far (tests)
     pub downloads: AtomicUsize,
 }
 
 impl FolderSource {
     pub fn new(root: &Path, id: &str, name: &str) -> FolderSource {
-        FolderSource { root: root.to_path_buf(), id: id.to_string(), name: name.to_string(), plugged: AtomicBool::new(true), pull_next: AtomicBool::new(false), downloads: AtomicUsize::new(0) }
+        FolderSource { root: root.to_path_buf(), id: id.to_string(), name: name.to_string(), plugged: AtomicBool::new(true), pull_next: AtomicBool::new(false), limit: AtomicUsize::new(usize::MAX), cataloguing: AtomicBool::new(false), full: Mutex::new(None), downloads: AtomicUsize::new(0) }
     }
 
     /// Connect or "pull" the stand-in camera.
@@ -365,9 +430,50 @@ impl FolderSource {
         self.plugged.store(on, Ordering::SeqCst);
     }
 
+    /// List only the first `n` files from now on (`usize::MAX`: all).
+    pub fn set_limit(&self, n: usize) {
+        self.limit.store(n, Ordering::SeqCst);
+    }
+
+    /// The stand-in lists its catalog still (true) or is done (false); see [`Source::listed_so_far`].
+    pub fn set_cataloguing(&self, on: bool) {
+        self.cataloguing.store(on, Ordering::SeqCst);
+        *self.full.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     /// The next download fails as if the cable had been pulled during the transfer (and the camera is gone).
     pub fn pull_during_next_download(&self) {
         self.pull_next.store(true, Ordering::SeqCst);
+    }
+
+    /// The files of the folder (sorted, at most `limit`), whatever the connection says.
+    fn list_files(&self) -> Result<Vec<SourceFile>, String> {
+        let mut out = self.list_files_all()?;
+        out.truncate(self.limit.load(Ordering::SeqCst));
+        Ok(out)
+    }
+
+    fn list_files_all(&self) -> Result<Vec<SourceFile>, String> {
+        let mut out = Vec::new();
+        let mut todo = vec![self.root.clone()];
+        while let Some(d) = todo.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().to_string();
+                if n.starts_with('.') {
+                    continue;
+                }
+                let Ok(ft) = e.file_type() else { continue };
+                if ft.is_dir() {
+                    todo.push(e.path());
+                } else if let (Ok(m), Ok(rel)) = (e.metadata(), e.path().strip_prefix(&self.root)) {
+                    let rel = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+                    out.push(SourceFile { rel, size: m.len(), created: m.modified().ok().map(local_stamp) });
+                }
+            }
+        }
+        out.sort_by(|a, b| a.rel.cmp(&b.rel));
+        Ok(out)
     }
 
     fn file(&self, rel: &str) -> Result<PathBuf, String> {
@@ -396,32 +502,23 @@ impl Source for FolderSource {
         self.name.clone()
     }
     fn connected(&self) -> bool {
-        self.plugged.load(Ordering::SeqCst) && self.root.is_dir()
+        self.plugged.load(Ordering::SeqCst) && self.root.is_dir() && !self.cataloguing.load(Ordering::SeqCst)
+    }
+    fn listed_so_far(&self) -> Option<Vec<SourceFile>> {
+        if !self.cataloguing.load(Ordering::SeqCst) {
+            return None;
+        }
+        let mut g = self.full.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_none() {
+            *g = self.list_files_all().ok();
+        }
+        g.as_ref().map(|v| v.iter().take(self.limit.load(Ordering::SeqCst)).cloned().collect())
     }
     fn list(&self) -> Result<Vec<SourceFile>, String> {
         if !self.connected() {
             return Err("Kamera nicht verbunden".into());
         }
-        let mut out = Vec::new();
-        let mut todo = vec![self.root.clone()];
-        while let Some(d) = todo.pop() {
-            let Ok(rd) = std::fs::read_dir(&d) else { continue };
-            for e in rd.flatten() {
-                let n = e.file_name().to_string_lossy().to_string();
-                if n.starts_with('.') {
-                    continue;
-                }
-                let Ok(ft) = e.file_type() else { continue };
-                if ft.is_dir() {
-                    todo.push(e.path());
-                } else if let (Ok(m), Ok(rel)) = (e.metadata(), e.path().strip_prefix(&self.root)) {
-                    let rel = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
-                    out.push(SourceFile { rel, size: m.len(), created: m.modified().ok().map(local_stamp) });
-                }
-            }
-        }
-        out.sort_by(|a, b| a.rel.cmp(&b.rel));
-        Ok(out)
+        self.list_files()
     }
     fn read_range(&self, rel: &str, offset: u64, len: u64) -> Result<Vec<u8>, String> {
         use std::io::{Read, Seek, SeekFrom};
@@ -553,6 +650,64 @@ mod tests {
         std::fs::write(dir.join("Kamera/DCIM/100TEST/KOPIE.JPG"), content(3, 90_000)).unwrap();
         let k = scan(&db, &*src, &|_| {}, &|_, _| {}).unwrap();
         assert!(k.iter().all(|c| c.duplicate), "{k:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A camera announces files after its catalog: reading its list again keeps what is known (partial checksums are
+    /// not read a second time), adds the new files and drops those that went; the reported count is that of the
+    /// list the candidates come from.
+    #[test]
+    fn rescan_follows_the_list_of_a_camera() {
+        let dir = tmp("nachlesen");
+        let db = Db::open(&dir.join("library.sqlite")).unwrap();
+        let src = camera(&dir);
+        src.set_limit(2);
+        let (first, reported) = scan_counted(&db, &*src, &|_| {}, &|_, _| {}).unwrap();
+        assert_eq!((first.len(), reported), (2, 2));
+        // a known file keeps its checksum even when the camera could not answer any more
+        let mut known = first.clone();
+        known[0].partial = Some("bleibt".into());
+        src.set_limit(usize::MAX);
+        std::fs::write(dir.join("Kamera/DCIM/100TEST/IMG_0003.JPG"), content(4, 70_000)).unwrap();
+        let (more, reported) = rescan(&db, &*src, &known, &|_, _| {}).unwrap();
+        // 4 photo files and the text file are on the camera
+        assert_eq!(more.len(), 4, "{more:?}");
+        assert_eq!(reported, 5);
+        assert_eq!(more.iter().find(|k| k.path == known[0].path).unwrap().partial.as_deref(), Some("bleibt"));
+        assert!(more.iter().any(|k| k.path.to_string_lossy().ends_with("IMG_0003.JPG")));
+        // a file that went is gone from the list
+        std::fs::remove_file(dir.join("Kamera/DCIM/100TEST/IMG_0003.JPG")).unwrap();
+        let (fewer, reported) = rescan(&db, &*src, &more, &|_, _| {}).unwrap();
+        assert_eq!((fewer.len(), reported), (3, 4));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// While a camera lists its catalog its files so far are there (not connected yet); merged into the window's list
+    /// the known photos keep what was read for them.
+    #[test]
+    fn listed_so_far_shows_the_catalog_in_progress() {
+        let dir = tmp("katalog");
+        let src = camera(&dir);
+        src.set_cataloguing(true);
+        src.set_limit(2);
+        assert!(!src.connected(), "not ready while cataloguing");
+        let first = partial_candidates(&*src).unwrap();
+        assert_eq!(first.len(), 2);
+        src.set_limit(usize::MAX);
+        std::fs::write(dir.join("Kamera/DCIM/100TEST/IMG_0004.JPG"), content(5, 60_000)).unwrap();
+        // the folder was walked once: the new file is not in the stand-in's catalog yet
+        assert_eq!(partial_candidates(&*src).unwrap().len(), 3);
+        // known photos keep their data, the others come as they are
+        let mut known = first.clone();
+        known[0].partial = Some("bleibt".into());
+        let merged = merge_listed(&known, partial_candidates(&*src).unwrap());
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].partial.as_deref(), Some("bleibt"));
+        assert!(merged[2].partial.is_none());
+        // done: connected, no partial list any more, the whole list is there
+        src.set_cataloguing(false);
+        assert!(src.connected() && partial_candidates(&*src).is_none());
+        assert_eq!(list(&*src).unwrap().len(), 4);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

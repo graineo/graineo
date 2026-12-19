@@ -85,7 +85,7 @@ impl App {
         }
         // the three zones need two more gaps than the plan counts
         // an edit on an older process version offers the update in "MEHR" (process_ui.rs), so the button stays then
-        let outdated = develop::process::outdated(&self.entries[i].settings);
+        let outdated = develop::process::outdated_for(&self.entries[i].settings, self.is_sigma_entry(i));
         // the way back to the people view (the photo was opened from it) leads the left side; an active colour proof or
         // gamut warning is a short note beside the condition mark (both used to stand in the top bar)
         let people_label = (!self.in_grid() && self.lib.people_pending()).then(|| crate::tr("← Personen").to_string());

@@ -46,6 +46,10 @@ pub mod defringe;
 pub mod detail_sharpen;
 pub mod detail_stats;
 pub mod spp_defringe;
+pub mod atmosphere;
+pub mod experimental;
+pub mod fog;
+mod fog_counts;
 pub mod dehaze;
 pub mod skin;
 pub mod glow;
@@ -123,6 +127,7 @@ pub mod visual_equivalence;
 pub mod sppa;
 pub mod tiffw;
 pub mod tone_eq;
+pub mod sh_zones;
 pub mod ucs;
 pub mod upright;
 pub mod xmp;
@@ -155,6 +160,10 @@ pub struct Linear {
     /// Tone equalizer mask of this image ([`tone_eq::Mask`]): a view into the analysis of the whole image, cropped and
     /// downscaled with it (like `haze`)
     pub toneq: Option<tone_eq::Mask>,
+    /// The fog field of the whole photo ([`fog`]) with the place of this picture in it: made once from the whole
+    /// picture and shared by its crops and previews. Never stored.
+    #[serde(skip)]
+    pub fog: Option<fog::FogRef>,
     /// Grey base of Sigma's monochrome processing: all three channels hold
     /// the grey value in counts, already sharpened; see [`spp::working_key`]
     pub mono: bool,
@@ -185,7 +194,8 @@ impl Linear {
         let detail = self.detail.as_ref().map(|d| std::sync::Arc::new(d.crop(self.width, x, y, w, h)));
         let haze = self.haze.as_ref().map(|f| std::sync::Arc::new(f.crop(x, y, w, h)));
         let toneq = self.toneq.as_ref().map(|m| m.crop(x, y, w, h));
-        Linear { mono: self.mono, width: w, height: h, data, detail, haze, toneq }
+        let fog = self.fog.as_ref().map(|f| f.crop(x, y));
+        Linear { mono: self.mono, width: w, height: h, data, detail, haze, toneq, fog }
     }
 
     /// Downscale by an integer factor (mean over blocks).
@@ -212,7 +222,8 @@ impl Linear {
         });
         let haze = self.haze.as_ref().map(|f| std::sync::Arc::new(f.downsample(factor, w, h)));
         let toneq = self.toneq.as_ref().map(|m| m.downsample(factor, w, h));
-        Linear { mono: self.mono, width: w, height: h, data, detail: None, haze, toneq }
+        let fog = self.fog.as_ref().map(|f| f.downsampled(factor));
+        Linear { mono: self.mono, width: w, height: h, data, detail: None, haze, toneq, fog }
     }
 }
 
@@ -253,7 +264,7 @@ pub fn linearize(raw: &RawImage, cal: &Calibration) -> Linear {
             }
         }
     });
-    Linear { mono: false, haze: None, toneq: None, width, height, data, detail: None }
+    Linear { mono: false, haze: None, toneq: None, fog: None, width, height, data, detail: None }
 }
 
 /// Like [`linearize`], but directly downscaled by `factor` (mean over blocks of the raw data).
@@ -319,7 +330,7 @@ pub fn linearize_scaled(raw: &RawImage, cal: &Calibration, factor: usize) -> Lin
             }
         }
     });
-    Linear { mono: false, haze: None, toneq: None, width, height, data, detail: None }
+    Linear { mono: false, haze: None, toneq: None, fog: None, width, height, data, detail: None }
 }
 
 /// Fully developed image, sRGB-encoded, 16 bit per channel.
@@ -497,6 +508,12 @@ fn render_impl(lin: &Linear, cal: &Calibration, s: &Settings, fill_map: Option<&
     let hist = tone_eq::collector().filter(|_| s.view == View::Developed);
     let teq_mask = tone_eq::wanted(s).then(|| tone_eq::mask_for(lin.toneq.as_ref(), &lin.data, lin.width, lin.height, 1.0, &s.tone_eq));
     let teq = teq_mask.as_ref().map(|m| tone_eq::Apply::new(&s.tone_eq, m, (s.exposure + quattro_exposure_offset(cal, s)) as f32, s.tone_eq_mask));
+    let sh_mask = teq_mask.as_ref().filter(|_| sh_zones::sigma_wanted(s)).map(sh_zones::mask);
+    // zones relative to the output: the sensor level (before the channel gains) of a neutral that the curve renders
+    // as middle gray sits at the zone of middle gray (exposure and contrast are in the curve)
+    let sh = sh_mask.as_ref().map(|m| {
+        sh_zones::apply(s, m, tone_eq::brightness(std::array::from_fn(|c| tone_mid(&tone) / gain[c])))
+    });
     let zone_map = hist.as_deref().and_then(|h| h.map(lin.width, lin.height));
     out_rows(&mut data, &mut scene_data, lin.width * 3, mode_out, cal).zip(lin.data.par_chunks(lin.width * 3)).enumerate().for_each(|(y, (mut out, src))| {
         let mut zone_hist = hist.as_ref().map(|_| [0u32; tone_eq::HIST_BINS]);
@@ -524,6 +541,7 @@ fn render_impl(lin: &Linear, cal: &Calibration, s: &Settings, fill_map: Option<&
                 Some(t) => t.gain(x, y, p),
                 None => 1.0,
             };
+            let te = te * sh.as_ref().map_or(1.0, |t| t.gain(x, y, p));
             let f = te * fill.as_ref().map_or(1.0, |(map, curve)| curve.factor(map[px]));
             let q = match (&brake, bp) {
                 (Some(b), Some(bp)) => b.apply(p, bp, f),
@@ -702,6 +720,8 @@ fn render_counts_impl(
             Some(&haze_own)
         }
     };
+    // fog of the scene: before every regulator, in count units ([`fog_counts`]); Classic does not take it yet
+    let fog = classic_new_from.is_none().then(|| fog_counts::CountsFog::of(counts, s)).flatten();
     // white-normalised: the counts are output RGB (neutral = equal) unless `remap` changes colour mode or white balance
     let dz = haze_field.and_then(|f| f.at(s.dehaze, s.sky_protect, haze_norm(&cal.output_matrix(s).mul(&inv), [1.0; 3], cal.max_count())));
     // Noise brake for Fill Light: base/detail split of the input (see lift::Brake)
@@ -710,6 +730,10 @@ fn render_counts_impl(
     let hist = tone_eq::collector().filter(|_| s.view == View::Developed);
     let teq_mask = tone_eq::wanted(s).then(|| tone_eq::mask_for(toneq.or(counts.toneq.as_ref()), src_data, counts.width, counts.height, cal.max_count(), &s.tone_eq));
     let teq = teq_mask.as_ref().map(|m| tone_eq::Apply::new(&s.tone_eq, m, (s.exposure + quattro_exposure_offset(cal, s)) as f32, s.tone_eq_mask));
+    let sh_mask = teq_mask.as_ref().filter(|_| sh_zones::sigma_wanted(s)).map(sh_zones::mask);
+    // zones relative to the output: the count that the curve renders as middle gray sits at the zone of middle gray
+    // (exposure and contrast are in the curve)
+    let sh = sh_mask.as_ref().map(|m| sh_zones::apply(s, m, tone_mid(&tone)));
     let zone_map = hist.as_deref().and_then(|h| h.map(counts.width, counts.height));
     out_rows(&mut data, &mut scene_data, counts.width * 3, mode_out, cal).zip(src_data.par_chunks(counts.width * 3)).enumerate().for_each(|(y, (mut out, src))| {
         let mut zone_hist = hist.as_ref().map(|_| [0u32; tone_eq::HIST_BINS]);
@@ -728,6 +752,10 @@ fn render_counts_impl(
             }
             let px = y * counts.width + x;
             let mut bp = brake.as_ref().map(|b| b.base(px));
+            if let Some(fog) = &fog {
+                p = fog.pixel(p, x, y);
+                bp = bp.map(|b| fog.pixel(b, x, y));
+            }
             if let Some(dz) = &dz {
                 p = dz.pixel(px, p);
                 bp = bp.map(|b| dz.pixel(px, b));
@@ -747,6 +775,7 @@ fn render_counts_impl(
                 Some(t) => t.gain(x, y, p),
                 None => 1.0,
             };
+            let te = te * sh.as_ref().map_or(1.0, |t| t.gain(x, y, p));
             let f = ev * te * fill.as_ref().map_or(1.0, |(map, curve)| curve.factor(map[px]));
             let mut rgb = match (&brake, bp) {
                 (Some(b), Some(bp)) => b.apply(p, bp, f),
@@ -940,9 +969,13 @@ fn counts_zone_pass(counts: &Linear, cal: &Calibration, s: &Settings, mode_matri
     let mask = tone_eq::mask_for(toneq.or(counts.toneq.as_ref()), &counts.data, w, h, cal.max_count(), &s.tone_eq);
     let teq = tone_eq::Apply::new(&s.tone_eq, &mask, (s.exposure + quattro_exposure_offset(cal, s)) as f32, false);
     let data = &counts.data;
+    let fog = (!cal.is_classic()).then(|| fog_counts::CountsFog::of(counts, s)).flatten();
     sink.add_image(&teq, w, h, |x, y| {
         let i = (y * w + x) * 3;
-        let p = [data[i], data[i + 1], data[i + 2]];
+        let mut p = [data[i], data[i + 1], data[i + 2]];
+        if let Some(f) = &fog {
+            p = f.pixel(p, x, y);
+        }
         match &dz {
             Some(dz) => dz.pixel(y * w + x, p),
             None => p,
@@ -1006,19 +1039,32 @@ fn gpu_output_as(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration,
             field.at(s.dehaze, s.sky_protect, haze_norm(&cal.output_matrix(s).mul(&inv), [1.0; 3], max_count))
         })
         .flatten();
-    // tone equalizer: the gain of `tone_eq::Apply` packed as for the Bayer/X-Trans output stage; positions are those
-    // of the whole counts, so the mask is the one of the whole image
-    let teq = tone_eq::needed(s)
+    // tone equalizer and Shadows/Highlights of process 5 (an added curve on its own mask): the gains of `tone_eq::Apply`
+    // packed as for the Bayer/X-Trans output stage ([offset of the second pack, first pack, second pack]); positions
+    // are those of the whole counts, so the mask is the one of the whole image
+    let teq = tone_eq::wanted(s)
         .then(|| {
             let mask = tone_eq::mask_for(toneq.or(counts.toneq.as_ref()), &counts.data, counts.width, counts.height, max_count, &s.tone_eq);
-            let a = tone_eq::Apply::new(&s.tone_eq, &mask, (s.exposure + quattro_exposure_offset(cal, s)) as f32, false);
-            a.active().then(|| a.pack())
+            let eq = tone_eq::needed(s).then(|| tone_eq::Apply::new(&s.tone_eq, &mask, (s.exposure + quattro_exposure_offset(cal, s)) as f32, false)).filter(|a| a.active());
+            if eq.as_ref().is_some_and(|a| a.pack()[tone_eq::PACK_EXTRA] != 0.0) {
+                return Err(());
+            }
+            let sh_mask = sh_zones::sigma_wanted(s).then(|| sh_zones::mask(&mask));
+            let sh = sh_mask.as_ref().map(|m| sh_zones::apply(s, m, tone_mid(&tone)));
+            let packs: Vec<Vec<f32>> = [eq, sh].into_iter().flatten().map(|a| a.pack()).collect();
+            let Some(first) = packs.first() else { return Ok(None) };
+            let mut v = vec![if packs.len() > 1 { (1 + first.len()) as f32 } else { 0.0 }];
+            for p in &packs {
+                v.extend_from_slice(p);
+            }
+            Ok(Some(v))
         })
-        .flatten();
-    if teq.as_ref().is_some_and(|v| v[tone_eq::PACK_EXTRA] != 0.0 || v[tone_eq::PACK_DETAIL_ON] != 0.0) {
+        .transpose();
+    let Ok(teq) = teq else {
         sigma_out_gpu::note_processor("tone equalizer detail");
         return None;
-    }
+    };
+    let teq = teq.flatten();
 
     let neutralize = s.highlight_neutralize.clamp(0.0, 1.0);
     let sat = cal.saturation as f32;
@@ -1054,6 +1100,9 @@ fn gpu_output_as(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration,
         return None;
     }
     let flags = flags | flag(classic_plan.is_some(), sigma_out_gpu::F_CLASSIC);
+    // fog of the scene, as on the processor (not with the Classic chain's output step)
+    let fog = fog_counts::CountsFog::of(counts, s).filter(|_| classic_plan.is_none()).map(|f| f.pack());
+    let flags = flags | flag(fog.is_some(), sigma_out_gpu::F_FOG);
     let plan = sigma_out_gpu::Plan {
         flags,
         max_count,
@@ -1076,6 +1125,7 @@ fn gpu_output_as(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration,
         tone,
         classic: classic_plan,
         look_2003,
+        fog,
     };
     let out = sigma_out_gpu::run(counts, region, fill, &plan, keep)?;
     // only once the card made the output (a failure goes to the processor path, which counts the zones in its loop)
@@ -1176,7 +1226,7 @@ enum RenderOut {
 impl RenderOut {
     fn new(width: usize, height: usize, data: Vec<u16>, scene_data: Vec<f32>, scene: bool) -> Self {
         if scene {
-            RenderOut::Scene(Linear { mono: false, haze: None, toneq: None, width, height, data: scene_data, detail: None })
+            RenderOut::Scene(Linear { mono: false, haze: None, toneq: None, fog: None, width, height, data: scene_data, detail: None })
         } else {
             RenderOut::Tone(Rgb16 { width, height, data })
         }
@@ -1368,6 +1418,12 @@ impl RowOut<'_> {
     }
 }
 
+/// Smallest count that the tone curve `tone` renders at least as bright as middle gray (18.45 % of output white,
+/// linear): where middle gray sits among the counts.
+fn tone_mid(tone: &[u16]) -> f32 {
+    tone.iter().position(|&v| v as f32 >= raw::tone::MID_GRAY * 65535.0).map_or(1.0, |i| i.max(1) as f32)
+}
+
 /// Smallest count at which the tone curve `tone` reaches its top value (output white), at most `max_count`.
 fn tone_white(tone: &[u16], max_count: f32) -> f32 {
     let n = (max_count as usize + 1).min(tone.len());
@@ -1526,14 +1582,16 @@ fn sigma_tone_lut(row: &calib::ToneRow, s: &Settings, mode_contrast: f64, psat: 
     use std::sync::{Arc, Mutex};
     type Key = [u64; 13];
     static CACHE: Mutex<Vec<(Key, Arc<Vec<u16>>)>> = Mutex::new(Vec::new());
+    // process 5: Shadows/Highlights of colour photos act on the tone equalizer's mask ([`sh_zones`]), not in the curve
+    let (shadow, highlight) = if process::sigma_local_sh(s) { (0.0, 0.0) } else { (s.shadow, s.highlight) };
     let key: Key = [
         row.start_bits(), row.f_end.to_bits(), row.steep.to_bits(), row.steep2.to_bits(), row.brk.to_bits(),
-        row.scale.to_bits(), s.exposure.to_bits(), (s.contrast + mode_contrast).to_bits(), s.shadow.to_bits(),
-        s.highlight.to_bits(), s.monochrome as u64, psat.to_bits(), quattro as u64,
+        row.scale.to_bits(), s.exposure.to_bits(), (s.contrast + mode_contrast).to_bits(), shadow.to_bits(),
+        highlight.to_bits(), s.monochrome as u64, psat.to_bits(), quattro as u64,
     ];
     if let Some(t) = row.bracket.or_else(sfd::bracket_tone).filter(|_| quattro && !s.monochrome) {
         // merged bracket: its own tone curve (`sfd`)
-        return sfd::cached_lut(&t, s.exposure, s.contrast + mode_contrast, s.shadow, s.highlight);
+        return sfd::cached_lut(&t, s.exposure, s.contrast + mode_contrast, shadow, highlight);
     }
     if let Some((_, lut)) = CACHE.lock().unwrap().iter().find(|(k, _)| *k == key) {
         return lut.clone();
@@ -1549,9 +1607,9 @@ fn sigma_tone_lut(row: &calib::ToneRow, s: &Settings, mode_contrast: f64, psat: 
     let settings = sigma_out::ToneSettings {
         pixel_saturation: psat,
         exposure: s.exposure,
-        shadows: s.shadow,
+        shadows: shadow,
         contrast: s.contrast + mode_contrast,
-        highlights: s.highlight,
+        highlights: highlight,
         mono: s.monochrome,
         quattro,
     };

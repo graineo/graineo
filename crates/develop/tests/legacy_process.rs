@@ -9,8 +9,11 @@ use develop::{Rgb16, Settings};
 const LEGACY_JSON: &str = r#"{"hsl":[[0.3,-0.4,0.2],[0.2,0.3,-0.2],[0,0.5,0],[0.4,-0.3,-0.3],[0,0.4,0.2],[-0.3,0.5,-0.4],[0,0,0],[0,-0.5,0]],
 "grade_shadows":[220,0.5],"grade_midtones":[40,0.3],"grade_highlights":[45,0.4],"grade_balance":0.2,"clarity":0.4,"sharpen":0.5,"vibrance":0.2}"#;
 
-/// Pinned checksum of the look stage on [`picture`] with [`LEGACY_JSON`] (graineo 1.6.3).
-const PINNED: u32 = 0xc743_1f22;
+/// Pinned checksum of the look stage on [`picture`] with [`LEGACY_JSON`] (graineo 1.6.3 until 1.10.1: 0xc7431f22).
+/// Changed on purpose on 19.12.2026 (user decision): sharpening and clarity in saturated colours no longer carry the
+/// noise of the weak channels onto the strong one (`look::luma_gain`, speckle fix). A bug fix, so stored edits may
+/// change here; every other pinned value of this file stays.
+const PINNED: u32 = 0x2405_c1d0;
 
 fn picture() -> Rgb16 {
     let (w, h) = (96usize, 64usize);

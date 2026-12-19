@@ -771,3 +771,28 @@ fn ratings_and_cover_of_a_tournament_are_one_undo() {
     drop(b);
     let _ = sysdirs::vfs::remove_dir_all(&lib.dir);
 }
+
+/// A merged photo whose marker is missing but whose picture is in the store is never taken out of the library; a
+/// marker without the picture makes the picture again.
+#[test]
+fn marker_and_picture_cover_for_each_other() {
+    use library::preview::store::{Kind, Mark, Space};
+    assert!(preview_missing(false, true) && preview_missing(true, false) && preview_missing(false, false));
+    assert!(!preview_missing(true, true));
+    let l = library("marker");
+    // an image ID of its own: other tests write to the same store at the same time
+    let image = 7_770_000 + (library::now() % 1000);
+    let file: i64 = l.db.conn.query_row("SELECT file FROM image WHERE id = ?1", [l.singles[0]], |r| r.get(0)).unwrap();
+    l.db.conn.execute("UPDATE image SET id = ?1 WHERE id = ?2", [image, l.singles[0]]).unwrap();
+    let store = library::preview::standard_store();
+    assert!(!stored_picture(&l.db, file));
+    let img = image::RgbImage::from_pixel(16, 12, image::Rgb([9, 9, 9]));
+    store.write(image, Kind::Small, &img, &Mark::developed_unknown(None), Space::Force);
+    assert!(stored_picture(&l.db, file), "the picture is there: no marker needed to keep the photo");
+    // a result in the store counts as a result for the settling at the start
+    assert!(!unfinished_goes(false, library::preview::has_merge_result(file) || stored_picture(&l.db, file), false));
+    store.remove(image, Kind::Small);
+    assert!(!stored_picture(&l.db, file));
+    assert!(unfinished_goes(false, false, false), "nothing of it exists: it goes as before");
+    let _ = sysdirs::vfs::remove_dir_all(&l.dir);
+}

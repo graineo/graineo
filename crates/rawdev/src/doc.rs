@@ -171,6 +171,12 @@ impl Stage {
         self.companions.haze(|| self.picture())
     }
 
+    /// Fog field of the whole stage for the depth map named `key` ([`develop::fog`]); `lum`: luminance weights of the
+    /// camera RGB.
+    pub fn fog_field(&self, key: &str, lum: [f32; 3], depth: Option<&masks::DepthData>, sky: Option<&develop::fog::SkyMask>) -> Arc<develop::fog::FogField> {
+        self.companions.fog(key, || develop::fog::FogField::build(develop::fog::Input { data: self.px.as_flattened(), width: self.w, height: self.h, lum }, depth, sky))
+    }
+
     fn picture(&self) -> develop::companions::Picture<'_> {
         develop::companions::Picture { data: self.px.as_flattened(), width: self.w, height: self.h }
     }
@@ -1821,6 +1827,25 @@ impl RawDoc {
         (s.dehaze != 0.0).then(|| self.preview_stage(s).haze().resample(w, h, region))
     }
 
+    /// The fog ([`develop::fog`]) for a rectangle of a stage of size `w × h`: the field always from the preview stage
+    /// (one analysis for preview, crops and export), the numbers of the sliders for the rectangle's place in the
+    /// photo. `None` when the fog is off or its depth map is not there yet (the photo shows no fog meanwhile).
+    pub fn fog_for(&self, s: &Settings, w: usize, h: usize, region: [usize; 4]) -> Option<crate::render::FogRun> {
+        if !develop::atmosphere::active(s) {
+            return None;
+        }
+        let a = &s.atmosphere;
+        let depth = if a.depth { Some(masks::raster::resolve_depth(&a.depth_map)?) } else { None };
+        let key = develop::atmosphere::field_key(s);
+        let sky = develop::atmosphere::sky_mask(s);
+        let lum = self.lum();
+        let field = self.preview_stage(s).fog_field(&key, lum, depth.as_deref(), sky.as_ref());
+        let place = develop::fog::Place { full: [w as f32, h as f32], offset: [region[0] as f32, region[1] as f32] };
+        let space = crate::render::Params::new(self, s).fog_space(lum)?;
+        let px = develop::fog::FogPx::new(a, &field, &space, place);
+        Some(crate::render::FogRun { field, px, lum })
+    }
+
     /// Fill Light for a rectangle of a stage of size `w × h`: always from the preview stage (one analysis for preview,
     /// crops, export and the GPU, [`crate::fill_light`]). `None` when the slider is at 0.
     pub fn fill_for(&self, s: &Settings, w: usize, h: usize, region: [usize; 4]) -> Option<crate::fill_light::FillField> {
@@ -1840,6 +1865,11 @@ impl RawDoc {
     /// Camera RGB → counts of the Fill Light map: middle gray of the standard development at the map's middle level.
     fn fill_scale(&self, s: &Settings) -> f32 {
         crate::fill_light::scale_for(self.base_ev_for(s))
+    }
+
+    /// The fog for the GPU output stage of a whole stage of `w × h` pixels ([`develop::fog::pack`]).
+    fn gpu_fog(&self, s: &Settings, w: usize, h: usize) -> Option<Vec<f32>> {
+        self.fog_for(s, w, h, [0, 0, w, h]).map(|f| develop::fog::pack(&f.field, &f.px))
     }
 
     /// Fill Light for the GPU output stage of a whole stage of `w × h` pixels ([`crate::fill_light::FillField::pack`]).
@@ -2225,7 +2255,8 @@ impl RawDoc {
         let fill = self.fill_for(s, st.w, st.h, [0, 0, st.w, st.h]);
         let toneq = self.toneq_for(s, st.w, st.h, [0, 0, st.w, st.h]);
         let base = crate::render::brake_active(s).then(|| st.brake_base().to_vec());
-        crate::render::render_finished_haze(self, &st.px, st.w, st.h, mask, s, geo, haze.as_ref(), fill.as_ref(), toneq.as_ref(), base)
+        let fog = self.fog_for(s, st.w, st.h, [0, 0, st.w, st.h]);
+        crate::render::render_finished_haze(self, &st.px, st.w, st.h, mask, s, geo, haze.as_ref(), fill.as_ref(), toneq.as_ref(), fog.as_ref(), base)
     }
 
     /// Histogram of the tone equalizer's zone brightness over the preview (bins of `develop::tone_eq::hist_bin`), for
@@ -2254,7 +2285,8 @@ impl RawDoc {
         let haze = self.haze_for(&before, st.w, st.h, [0, 0, st.w, st.h]);
         let base = crate::render::brake_active(&before).then(|| st.brake_base().to_vec());
         let fill = self.fill_for(&before, st.w, st.h, [0, 0, st.w, st.h]);
-        let prepared = crate::render::prepare(self, &st.px, st.w, st.h, mask, &before, haze.as_ref(), fill.as_ref(), None, base);
+        let fog = self.fog_for(&before, st.w, st.h, [0, 0, st.w, st.h]);
+        let prepared = crate::render::prepare(self, &st.px, st.w, st.h, mask, &before, haze.as_ref(), fill.as_ref(), None, fog.as_ref(), base);
         let px: &[[f32; 3]] = prepared.as_deref().unwrap_or(&st.px);
         let m = develop::tone_eq::Mask::resample(st.toneq(&s.tone_eq), st.w, st.h, [0, 0, st.w, st.h]);
         let t = develop::tone_eq::Apply::new(&s.tone_eq, &m, self.base_ev_for(s) + s.exposure as f32, false);
@@ -2287,7 +2319,7 @@ impl RawDoc {
         let m=develop::film::margin(&s.film,st.w,st.h);let ex=x.saturating_sub(m);let ey=y.saturating_sub(m);let ew=(x+w+m).min(st.w)-ex;let eh=(y+h+m).min(st.h)-ey;
         let map=st.mask(self.lum());let mut px=Vec::with_capacity(ew*eh*3);let mut mk=Vec::with_capacity(ew*eh*3);
         for yy in ey..ey+eh {for xx in ex..ex+ew{px.extend_from_slice(&st.px[yy*st.w+xx]);mk.extend_from_slice(&[map[yy*st.w+xx];3]);}}
-        let make=|data|develop::Linear{ mono: false, haze: None, toneq: None,width:ew,height:eh,data,detail:None};
+        let make=|data|develop::Linear{ mono: false, haze: None, toneq: None, fog: None,width:ew,height:eh,data,detail:None};
         let up=develop::grain_detail::upscale(&make(px),factor)?;let mask=develop::grain_detail::upscale(&make(mk),factor)?;
         let px:Vec<[f32;3]>=up.data.chunks_exact(3).map(|p|[p[0],p[1],p[2]]).collect();let mk:Vec<f32>=mask.data.chunks_exact(3).map(|p|p[0]).collect();
         let geo=Geo{detail:self.detail_for(s,None),..develop::grain_detail::geometry([st.w,st.h],[ex,ey],self.orientation,factor)};
@@ -2451,7 +2483,8 @@ impl RawDoc {
         let fill = self.fill_for(s, full[0], full[1], [ex, ey, ew, eh]);
         let toneq = self.toneq_for(s, full[0], full[1], [ex, ey, ew, eh]);
         let base = crate::render::brake_active(s).then(|| st.brake_base_crop(ex - ox, ey - oy, ew, eh));
-        let img = crate::render::render_finished_haze(self, &px, ew, eh, &mk, s, geo, haze.as_ref(), fill.as_ref(), toneq.as_ref(), base);
+        let fog = self.fog_for(s, full[0], full[1], [ex, ey, ew, eh]);
+        let img = crate::render::render_finished_haze(self, &px, ew, eh, &mk, s, geo, haze.as_ref(), fill.as_ref(), toneq.as_ref(), fog.as_ref(), base);
         if (ex, ey, ew, eh) == (x, y, w, h) { img } else { crop_rgb(&img, x - ex, y - ey, w, h) }
     }
 
@@ -2589,6 +2622,7 @@ impl RawDoc {
         let mut od = crate::render::Params::new(self, se).gpu_data(self.lum())?;
         od.haze = self.gpu_haze(se);
         od.fill = self.gpu_fill(se, st.w, st.h);
+        od.fog = self.gpu_fog(se, st.w, st.h);
         od.toneq = self.gpu_toneq(se, st.w, st.h);
         od.kind = kind;
         od.keep = keep;
@@ -2652,7 +2686,7 @@ impl RawDoc {
     /// `output` + `render_finished_haze`: below full intensity blended against `base` (the output without film).
     /// `None`: the film failed or the base is missing – the caller computes on the CPU (which reports the error).
     fn film_from_scene(&self, se: &Settings, data: Vec<f32>, w: usize, h: usize, geo: Geo, base: impl FnOnce() -> Option<Vec<u16>>) -> Option<Rgb16> {
-        let scene = develop::Linear { mono: false, haze: None, toneq: None, width: w, height: h, data, detail: None };
+        let scene = develop::Linear { mono: false, haze: None, toneq: None, fog: None, width: w, height: h, data, detail: None };
         let mut img = develop::film::develop(&scene, &se.film, geo).ok()?;
         if se.profile_amount < 1.0 {
             let b = Rgb16 { width: w, height: h, data: base()? };
@@ -2705,6 +2739,7 @@ impl RawDoc {
             let mut o = crate::render::Params::new(self, se).gpu_data(self.lum())?;
             o.haze = self.gpu_haze(se);
             o.fill = self.gpu_fill(se, w, h);
+            o.fog = self.gpu_fog(se, w, h);
             o.toneq = self.gpu_toneq(se, w, h);
             o.kind = kind;
             o.keep = keep;
@@ -2808,6 +2843,7 @@ impl RawDoc {
         let mut od = crate::render::Params::new(self, se).gpu_data(self.lum())?;
         od.haze = self.gpu_haze(se);
         od.fill = self.gpu_fill(se, full[0], full[1]);
+        od.fog = self.gpu_fog(se, full[0], full[1]);
         od.toneq = self.gpu_toneq(se, full[0], full[1]);
         od.kind = kind;
         od.keep = keep;

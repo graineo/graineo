@@ -1867,7 +1867,11 @@ impl crate::App {
                 // job, or the job of a photo taken out again, must not leave its picture behind)
                 Event::Thumbnail { file, key, img } => {
                     if wanted(file).is_none_or(|w| w.key == key) && self.lib.has_merged_file(file) {
-                        self.lib.store_developed(ctx, file, img, true, false);
+                        // the marker that a result exists (the merge logic asks it), then the picture as the small preview
+                        library::preview::set_merge_result(file);
+                        if let Some(image) = self.lib.image_of_file(file) {
+                            self.lib.store_developed(ctx, image, img, None, true, false);
+                        }
                     }
                 }
                 Event::Done { text, file, created } => {

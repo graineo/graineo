@@ -14,7 +14,7 @@ pub fn render(doc:&RawDoc,s:&Settings,space:Space)->Result<Rgb16,String>{
  let st=doc.full_stage(s)?;let (w,h)=(st.w,st.h);
  let params=crate::render::Params::new(doc,s);let mask=st.mask(doc.lum());
  // dehaze / noise brake as in the sRGB path
- let prepared=crate::render::prepare(doc,&st.px,w,h,mask,s,doc.haze_for(s,w,h,[0,0,w,h]).as_ref(),doc.fill_for(s,w,h,[0,0,w,h]).as_ref(),doc.toneq_for(s,w,h,[0,0,w,h]).as_ref(),crate::render::brake_active(s).then(||st.brake_base().to_vec()));
+ let prepared=crate::render::prepare(doc,&st.px,w,h,mask,s,doc.haze_for(s,w,h,[0,0,w,h]).as_ref(),doc.fill_for(s,w,h,[0,0,w,h]).as_ref(),doc.toneq_for(s,w,h,[0,0,w,h]).as_ref(),doc.fog_for(s,w,h,[0,0,w,h]).as_ref(),crate::render::brake_active(s).then(||st.brake_base().to_vec()));
  let px:&[[f32;3]]=prepared.as_deref().unwrap_or(&st.px);
  let mut data=vec![0f32;w*h*3];
  data.par_chunks_mut(3).enumerate().for_each(|(i,p)|p.copy_from_slice(&params.pixel_extended(px[i],mask[i])));
@@ -104,7 +104,7 @@ pub fn render_preview_encoded(doc:&RawDoc,s:&Settings)->Result<Option<Wide>,Stri
 fn stage_wide_cpu(doc:&RawDoc,st:&crate::doc::Stage,s:&Settings,geo:Geo)->Result<Vec<f32>,String>{
  let (w,h)=(st.w,st.h);
  let params=crate::render::Params::new(doc,s);let mask=st.mask(doc.lum());
- let prepared=crate::render::prepare(doc,&st.px,w,h,mask,s,doc.haze_for(s,w,h,[0,0,w,h]).as_ref(),doc.fill_for(s,w,h,[0,0,w,h]).as_ref(),doc.toneq_for(s,w,h,[0,0,w,h]).as_ref(),crate::render::brake_active(s).then(||st.brake_base().to_vec()));
+ let prepared=crate::render::prepare(doc,&st.px,w,h,mask,s,doc.haze_for(s,w,h,[0,0,w,h]).as_ref(),doc.fill_for(s,w,h,[0,0,w,h]).as_ref(),doc.toneq_for(s,w,h,[0,0,w,h]).as_ref(),doc.fog_for(s,w,h,[0,0,w,h]).as_ref(),crate::render::brake_active(s).then(||st.brake_base().to_vec()));
  let px:&[[f32;3]]=prepared.as_deref().unwrap_or(&st.px);
  let mut data=vec![0f32;w*h*3];
  data.par_chunks_mut(3).enumerate().for_each(|(i,p)|p.copy_from_slice(&params.pixel_extended(px[i],mask[i])));
@@ -163,7 +163,7 @@ fn encoded_from(doc:&RawDoc,st:&crate::doc::Stage,origin:[usize;2],s:&Settings,r
  let (cpx,cmk)=doc.region_input(st,origin,s,[ex,ey,ew,eh]);
  let haze=doc.haze_for(s,full[0],full[1],[ex,ey,ew,eh]);
  let fill=doc.fill_for(s,full[0],full[1],[ex,ey,ew,eh]);
- let toneq=doc.toneq_for(s,full[0],full[1],[ex,ey,ew,eh]);let prepared=crate::render::prepare(doc,&cpx,ew,eh,&cmk,s,haze.as_ref(),fill.as_ref(),toneq.as_ref(),crate::render::brake_active(s).then(||st.brake_base_crop(ex-ox,ey-oy,ew,eh)));
+ let toneq=doc.toneq_for(s,full[0],full[1],[ex,ey,ew,eh]);let fog=doc.fog_for(s,full[0],full[1],[ex,ey,ew,eh]);let prepared=crate::render::prepare(doc,&cpx,ew,eh,&cmk,s,haze.as_ref(),fill.as_ref(),toneq.as_ref(),fog.as_ref(),crate::render::brake_active(s).then(||st.brake_base_crop(ex-ox,ey-oy,ew,eh)));
  let cpx:&[[f32;3]]=prepared.as_deref().unwrap_or(&cpx);
  let mut data=vec![0f32;ew*eh*3];
  data.par_chunks_mut(ew*3).enumerate().for_each(|(yy,row)|{

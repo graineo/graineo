@@ -6,6 +6,8 @@
 //!   macOS 12/13 as one whole mask). Other systems: [`available`] says no.
 
 pub mod depth;
+#[cfg(feature = "onnx")]
+pub mod depth_gpu;
 pub mod embedded;
 pub mod inpaint;
 pub mod model_cache;

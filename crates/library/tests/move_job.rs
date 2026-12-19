@@ -184,13 +184,14 @@ fn merge_into_existing_folders_with_duplicates() {
     let (stars, kw): (i64, i64) = e.db.conn.query_row("SELECT b.stars, (SELECT count(*) FROM image_keyword k WHERE k.image=b.id) FROM image b JOIN file d ON d.id=b.file WHERE d.name='B.jpg'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
     assert_eq!((stars, kw), (4, 1));
     assert_eq!(e.count("C.jpg"), 2, "both C stay");
-    // previews under the new keys (small + offline copy)
-    let (small, large) = (preview::small(), preview::large());
-    let mut st = e.db.conn.prepare("SELECT s.path||o.path||d.name, d.size, d.mtime FROM file d JOIN folder o ON o.id=d.folder JOIN root_folder s ON s.id=o.root WHERE s.name='Fotos' AND d.name IN ('A.jpg','B.jpg','D.jpg','E.jpg')").unwrap();
-    let keys: Vec<u64> = st.query_map([], |r| Ok(preview::cache_key(&r.get::<_, String>(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect();
-    assert_eq!(keys.len(), 4);
-    for k in keys {
-        assert!(e.cache.has(k, small) && e.cache.has(k, large));
+    // previews follow the image (store by image ID): the photos that moved still have small + offline copy
+    let mut st = e.db.conn.prepare("SELECT i.id FROM image i JOIN file d ON d.id=i.file JOIN folder o ON o.id=d.folder JOIN root_folder s ON s.id=o.root WHERE s.name='Fotos' AND i.copy IS NULL AND d.name IN ('A.jpg','D.jpg','E.jpg')").unwrap();
+    let images: Vec<i64> = st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    // (B merged into the NAS row that was there before; that image had no previews in this test)
+    assert_eq!(images.len(), 3);
+    for image in images {
+        let store = e.cache.store();
+        assert!(store.has(image, library::preview::store::Kind::Small) && store.has(image, library::preview::store::Kind::Offline), "image {image}");
     }
     // sync of both roots: no duplicates, nothing new
     let before = e.rows();

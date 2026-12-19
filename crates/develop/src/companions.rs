@@ -70,6 +70,8 @@ pub struct Companions {
     haze: OnceLock<Arc<HazeField>>,
     /// tone equalizer grids for the last two mask settings (the equalizer's own and the one of Shadows/Highlights)
     toneq: Mutex<Vec<Arc<Grid>>>,
+    /// fog field ([`crate::fog`]) of this picture for one depth map
+    fog: crate::fog::FogSlot,
 }
 
 impl Companions {
@@ -85,6 +87,11 @@ impl Companions {
     /// Dehaze analysis of `p` (computed once).
     pub fn haze<'a>(&self, p: impl FnOnce() -> Picture<'a>) -> &Arc<HazeField> {
         self.haze.get_or_init(|| Arc::new(haze(p())))
+    }
+
+    /// Fog field of this picture for the depth map named `key` (made once with `make`).
+    pub fn fog(&self, key: &str, make: impl FnOnce() -> crate::fog::FogField) -> Arc<crate::fog::FogField> {
+        self.fog.get_or_make(key, make)
     }
 
     /// Tone equalizer grid of `p` for the mask settings of `t` (computed once per setting, the last two kept).

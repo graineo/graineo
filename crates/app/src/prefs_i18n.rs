@@ -106,7 +106,7 @@ pub(super) fn general(ui: &mut egui::Ui) {
         });
         separator(ui);
         let line = crate::update_ui::line();
-        row_notice(ui, crate::tr("Neue Version"), Some(&line), |ui| {
+        row_notice(ui, crate::tr("Neue Version"), Some(line.as_str()).filter(|l| !l.is_empty()), |ui| {
             if crate::update_ui::checking() {
                 ui.spinner();
             } else if lr::secondary_button(ui, None, "Jetzt nach Updates suchen").clicked() {
@@ -154,7 +154,13 @@ fn default_apps(ui: &mut egui::Ui) {
             row(ui, &name, None, |ui| {
                 if !is_own {
                     let enabled = own.is_some();
-                    if ui.add_enabled_ui(enabled, |ui| lr::secondary_button(ui, None, "graineo verwenden")).inner.clicked() {
+                    let button = ui.add_enabled_ui(enabled, |ui| lr::secondary_button(ui, None, "graineo verwenden")).inner;
+                    if !enabled {
+                        // a disabled button reports no hover itself
+                        let probe = ui.interact(button.rect, button.id.with("only-installed"), egui::Sense::hover());
+                        lr::hover_tip(ui, &probe, &crate::tr("Nur in der installierten App einstellbar."));
+                    }
+                    if button.clicked() {
                         let r = crate::default_app::set_default(ext);
                         *MESSAGE.lock().unwrap() = r.err();
                         *CACHE.lock().unwrap() = None;
@@ -168,10 +174,6 @@ fn default_apps(ui: &mut egui::Ui) {
         actions(ui, |ui| {
             if lr::secondary_button(ui, None, text).clicked() {
                 ui.ctx().data_mut(|d| d.insert_temp(more_id, !more));
-            }
-            ui.add_space(lr::PATH_GAP);
-            if own.is_none() {
-                ui.label(egui::RichText::new(crate::tr("Nur in der installierten App einstellbar.")).small().color(lr::TEXT_DIM()));
             }
         });
         if let Some(m) = MESSAGE.lock().unwrap().clone() {

@@ -196,11 +196,10 @@ pub(crate) fn frame(app: &mut crate::App, ctx: &egui::Context) {
                         e.loaded = false;
                     }
                 }
-                if copy.is_none() {
-                    if let Some(img) = preview {
-                        app.lib.store_developed(ctx, file, (*img).clone(), true, false);
-                    }
+                if let Some(img) = preview.filter(|_| file > 0) {
+                    app.lib.store_developed(ctx, image, (*img).clone(), None, true, false);
                 }
+                let _ = copy;
                 crate::browse::forget_developed(image);
             }
             Change::Devices => {}

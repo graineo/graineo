@@ -38,6 +38,7 @@ fn roots(cache: &preview::Cache) -> limit::Roots {
 fn candidates(cache: &preview::Cache) -> Vec<limit::Item> {
     let mut v = bases_folder().map(|d| limit::scan_bases(&d, "sppc", sysdirs::clock::now())).unwrap_or_default();
     v.extend(merged_items(sysdirs::clock::now()));
+    v.extend(limit::scan_bases(&preview::last_view_folder(), "jpg", sysdirs::clock::now()).into_iter().filter(|i| !crate::developed_cache::is_active_path(&i.path)));
     v.extend(limit::preview_items(&cache.inventory(), cache.protection_known(), &|k| cache.is_protected(k), &|k, l| cache.path(k, l)));
     v
 }
@@ -77,14 +78,29 @@ fn run(cache: Arc<preview::Cache>, manual: bool) {
         PLANNED.store(plan.bytes, Ordering::Relaxed);
         let roots = roots(&cache);
         let remove = |it: &limit::Item| match it.kind {
-            limit::Kind::Base => sysdirs::vfs::remove_file(&it.path).is_ok(),
+            limit::Kind::Base => !crate::developed_cache::is_active_path(&it.path) && sysdirs::vfs::remove_file(&it.path).is_ok(),
             limit::Kind::Preview { key, level } => {
                 cache.remove(key, level);
                 true
             }
         };
         let idle = || manual || pools::foreground::idle();
-        let o = limit::execute(&roots, &plan, &remove, &idle, &|b| FREED.store(b, Ordering::Relaxed));
+        let mut o = limit::execute(&roots, &plan, &remove, &idle, &|b| FREED.store(b, Ordering::Relaxed));
+        // the store by image ID: what it may take is the limit minus the other limited kinds (its offline copies
+        // count against their own limit); camera previews go first, then small developments, then offline copies
+        {
+            let store = cache.store();
+            let inventory = store.inventory();
+            let small: u64 = inventory.iter().filter(|e| e.1 == preview::store::Kind::Small && !e.3).map(|e| e.2).sum();
+            let offline: u64 = inventory.iter().filter(|e| e.1 == preview::store::Kind::Offline).map(|e| e.2).sum();
+            let budget = l.saturating_sub(usage.limited().saturating_sub(small).saturating_sub(o.bytes));
+            if small > budget || manual {
+                let target = if manual { budget / 100 * limit::TARGET_PERCENT } else { budget };
+                let t = store.trim(target + offline, preview::offline_limit_bytes(), &idle);
+                o.removed += t.files;
+                o.bytes += t.bytes;
+            }
+        }
         engine::log(&format!("Preview cache cleaned ({}): {} files, {} bytes, {} refused{}", if manual { "by hand" } else { "automatic" }, o.removed, o.bytes, o.refused, if o.stopped { ", interrupted" } else { "" }));
         if manual {
             *LAST.lock().unwrap() = crate::trf!("Zuletzt entfernt: {a} ({n} Dateien)", a = gb(o.bytes), n = thousands(o.removed as i64));
@@ -114,7 +130,25 @@ pub(super) fn start(cache: Arc<preview::Cache>) {
             }
             sysdirs::thread::sleep(Duration::from_secs(secs.unwrap_or(90).saturating_sub(30)));
             loop {
-                if limit::limit_bytes().is_some() && pools::foreground::idle() {
+                if pools::foreground::idle() {
+                    if let Some(offline_limit) = preview::offline_limit_bytes() {
+                        let started = {
+                            let mut running = RUNNING.lock().unwrap();
+                            if running.is_none() { *running = Some((false, Instant::now())); true } else { false }
+                        };
+                        if started {
+                            let (freed, _) = cache.trim_offline(offline_limit, &|| pools::foreground::idle());
+                            // the store by image ID: only the offline copies of reachable photos above their own limit
+                            let from_store = cache.store().trim(u64::MAX, Some(offline_limit), &|| pools::foreground::idle()).bytes;
+                            let freed = freed + from_store;
+                            *RUNNING.lock().unwrap() = None;
+                            if freed > 0 { super::storage_ui::recount(); }
+                        }
+                    }
+                    if limit::limit_bytes().is_none() {
+                        sysdirs::thread::sleep(Duration::from_secs(secs.unwrap_or(600)));
+                        continue;
+                    }
                     run(cache.clone(), false);
                     while RUNNING.lock().unwrap().is_some() {
                         sysdirs::thread::sleep(Duration::from_secs(2));

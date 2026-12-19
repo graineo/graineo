@@ -225,10 +225,7 @@ pub fn load_or_compute(dir: &Path) -> R<TermVectors> {
     }
     let v = TermVectors::compute(dir, &texts)?;
     // the cache only saves time: a failed write is no error
-    let tmp = file.with_extension("bin.tmp");
-    if std::fs::write(&tmp, v.to_bytes(key)).and_then(|_| std::fs::rename(&tmp, &file)).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
+    let _ = crate::files::write_atomic_no_sync(&file, &v.to_bytes(key));
     Ok(v)
 }
 

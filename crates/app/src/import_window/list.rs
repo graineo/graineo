@@ -97,7 +97,7 @@ fn mode_segment(ui: &mut egui::Ui, imp: &mut Import) {
     let options: Vec<(Mode, &str)> = modes.iter().map(|m| (*m, mode_name(*m))).collect();
     let locked: Vec<&str> = modes.iter().map(|m| lock_reason(*m, imp.kind, from_camera, source)).collect();
     let tips: Vec<&str> = modes.iter().map(|m| side::mode_sentence(*m, from_camera)).collect();
-    if lr::segmented_locked_tips(ui, &mut imp.mode, &options, &tips, &locked) {
+    if lr::segmented_locked_full_tips(ui, &mut imp.mode, &options, &tips, &locked) {
         imp.mode_automatic = false;
     }
 }

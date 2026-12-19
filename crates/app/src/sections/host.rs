@@ -151,11 +151,16 @@ impl<'a> TrayHost<'a> {
         }
         // the right panel: its bar at its left edge, towards the photo ([`zones::edge_bar`], egui's stands at the right),
         // its band kept free on the left instead (a list: only while the bar is shown, as egui does on the right)
-        let left_bar = matches!(home, Some((Side::Right, _))).then(|| bar.is_some_and(|b| b.shown));
-        if let Some(shown) = left_bar {
+        // the left panel: egui's bar hidden as well and the same bar drawn at its right edge, so both sides share the
+        // fading of `panel_bar` (its band stays free on the right: `steady_width`, a list's margin while shown)
+        let edge = home.map(|(side, _)| (side, bar.is_some_and(|b| b.shown)));
+        let left_bar = edge.map(|e| e.1);
+        if let Some((side, shown)) = edge {
             area = area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-            if shown || !list {
-                area = area.content_margin(egui::Margin { left: lr::SCROLL_BAND as i8, ..Default::default() });
+            match side {
+                Side::Right if shown || !list => area = area.content_margin(egui::Margin { left: lr::SCROLL_BAND as i8, ..Default::default() }),
+                Side::Left if shown && list => area = area.content_margin(egui::Margin { right: lr::SCROLL_BAND as i8, ..Default::default() }),
+                _ => {}
             }
         }
         // a header held in place in solo mode: the offset that puts it back (asked for last frame)
@@ -194,7 +199,8 @@ impl<'a> TrayHost<'a> {
         if left_bar == Some(true) {
             // dragged: the new offset is set next frame (as the solo header's below)
             let off = out.state.offset().y;
-            let y = zones::edge_bar(ui, id.with("left-bar"), Side::Right, out.inner_rect, ui.layer_id(), out.inner_rect.height(), out.content_size.y, off);
+            let side = edge.map_or(Side::Right, |e| e.0);
+            let y = zones::edge_bar(ui, id.with("left-bar"), side, out.inner_rect, ui.layer_id(), out.inner_rect.height(), out.content_size.y, off);
             if (y - off).abs() > 0.01 {
                 ui.ctx().data_mut(|d| d.insert_temp(dragged_id, y));
                 ui.ctx().request_repaint();

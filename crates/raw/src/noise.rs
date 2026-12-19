@@ -595,13 +595,24 @@ pub fn luminance_weights(y_row: [f32; 3]) -> [f32; 3] {
 /// Below this luminance (linear, white = 1) the correction is additive instead of a factor.
 const KEEP_ADDITIVE_BELOW: f32 = 1e-4;
 
+/// Share of the largest channel below which the luminance counts as small for the colour (saturated blue, red). The
+/// same floor and the same rule as `develop::look::luma_gain` (the sharpening of saturated colours).
+pub const KEEP_PEAK_FLOOR: f32 = 0.3;
+
 /// Put the luminance of `p` back to `y_ref` (weights `w`, sum 1): the colour step should only change the colour.
 /// Multiplicative (hue and saturation of the result stay, factor limited to ¼…4), near or below zero additive.
+/// In a saturated colour the luminance is a small part of the largest channel (blue: a tenth) and is dominated by the
+/// noise of the weak channels, so the factor `y_ref / y` carried that noise onto the strong channel (blue areas got
+/// noisier than before the colour step). Below [`KEEP_PEAK_FLOOR`] of the largest channel the change is therefore
+/// taken relative to that floor: the strong channel never moves by more than 1 / 0.3 of the luminance change, as for a
+/// neutral. At or above the floor (greys, skin, pastels) this is exactly `y_ref / y` as before.
 #[inline]
 pub fn keep_luminance(p: [f32; 3], w: [f32; 3], y_ref: f32) -> [f32; 3] {
     let y = w[0] * p[0] + w[1] * p[1] + w[2] * p[2];
     if y > KEEP_ADDITIVE_BELOW && y_ref > 0.0 {
-        let k = (y_ref / y).clamp(0.25, 4.0);
+        let floor = KEEP_PEAK_FLOOR * p[0].max(p[1]).max(p[2]);
+        let k = if y >= floor { y_ref / y } else { 1.0 + (y_ref - y) / floor };
+        let k = k.clamp(0.25, 4.0);
         p.map(|v| v * k)
     } else {
         let d = y_ref - y;
@@ -959,8 +970,12 @@ mod tests {
     /// High ISO as in the measurement: variance = a·v + b.
     const HIGH_ISO: NoiseModel = NoiseModel { a: [0.005, 0.0025, 0.004], b: [2e-5, 1e-5, 1.6e-5] };
 
-    /// Process 3: the colour step keeps the luminance of small saturated details, edges and areas (|ΔL*| ≤ 0.5 against
-    /// the image before the colour step); without it (processes 1/2) the known shift is there.
+    /// Process 3: the colour step keeps the luminance of small saturated details, edges and areas against the image
+    /// before the colour step (|ΔL*| ≤ 4; without it, processes 1/2, up to 10 and more). The limit was 0.5 until the
+    /// correction was bounded in saturated colours ([`keep_luminance`], [`KEEP_PEAK_FLOOR`]): the exact correction
+    /// there carried the noise of the weak channels onto the strong one (blue areas 2 to 3 times noisier than without
+    /// the colour step, `tests/noise_saturated.rs`), a thin saturated line now keeps most of its luminance instead of
+    /// all of it.
     #[test]
     fn color_step_keeps_luminance() {
         let profile = image_profile_exact(HIGH_ISO, 1.0);
@@ -979,7 +994,7 @@ mod tests {
                     let (d_old, n_old) = worst_shift(&old, &reference, &regions);
                     let (d_new, n_new) = worst_shift(&new, &reference, &regions);
                     eprintln!("noise {noisy} luminance {luminance} colour {color}: without {d_old:.2} ({n_old}), with {d_new:.3} ({n_new})");
-                    assert!(d_new <= 0.5, "colour {color}, luminance {luminance}, noise {noisy}: ΔL* {d_new:.3} at {n_new}");
+                    assert!(d_new <= 4.0, "colour {color}, luminance {luminance}, noise {noisy}: ΔL* {d_new:.3} at {n_new}");
                     if color == 100.0 {
                         assert!(d_old > 3.0, "the scene no longer shows the shift (ΔL* {d_old:.2}): the test lost its meaning");
                     }

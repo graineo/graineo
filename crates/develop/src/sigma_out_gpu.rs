@@ -41,9 +41,13 @@ pub(crate) const F_CLASSIC: u32 = 2048;
 pub(crate) const F_WIDE: u32 = 4096;
 /// the look "Foveon 2003" of Merrill and Quattro ([`crate::foveon_2003`]), between the colour remap and the saturation
 pub(crate) const F_FOVEON_2003: u32 = 8192;
+/// the fog first ([`crate::fog`]), its pack behind the tone equalizer packs in `b`
+pub(crate) const F_FOG: u32 = 16384;
 
 /// Number of parameter values (layout in `sigma_out_gpu.wgsl`).
-const PARAMS: usize = 117;
+const PARAMS: usize = 118;
+/// p[117]: offset of the fog pack in the buffer of the tone equalizer packs (bit pattern; with [`F_FOG`])
+const FOG_OFFSET: usize = 117;
 /// First parameter of the look "Foveon 2003" ([`crate::foveon_2003::PACKED`] values).
 const LOOK_2003: usize = 105;
 /// Chroma gains of the colour separation of the Classic output step (3 values at 114; flag bit 3 of parameter 102).
@@ -78,6 +82,8 @@ pub(crate) struct Plan<'a> {
     pub classic: Option<ClassicPlan<'a>>,
     /// the look "Foveon 2003" of Merrill and Quattro (with [`F_FOVEON_2003`])
     pub look_2003: Option<crate::foveon_2003::Look>,
+    /// the fog ([`crate::fog::pack`], with [`F_FOG`]); travels behind the tone equalizer packs
+    pub fog: Option<Vec<f32>>,
 }
 
 /// Sigma's Classic output step ([`crate::classic_new::output`]) of one rendering: after the steps up to the Fill Light
@@ -109,6 +115,23 @@ impl HighPass<'_> {
 }
 
 impl Plan<'_> {
+    /// Where the fog pack starts in the buffer `b`: behind the tone equalizer packs (or one word when there are none).
+    fn fog_offset(&self) -> u32 {
+        if self.fog.is_some() { self.tone_eq.as_ref().map_or(1, |v| v.len()) as u32 } else { 0 }
+    }
+
+    /// The words of the buffer `b`: tone equalizer packs, then the fog.
+    fn b_words(&self) -> Option<Vec<f32>> {
+        if self.tone_eq.is_none() && self.fog.is_none() {
+            return None;
+        }
+        let mut v = self.tone_eq.clone().unwrap_or_else(|| vec![0.0]);
+        if let Some(f) = &self.fog {
+            v.extend_from_slice(f);
+        }
+        Some(v)
+    }
+
     fn params(&self, w: u32, h: u32, src_w: u32, x0: u32, y0: u32) -> [f32; PARAMS] {
         let mut p = [0f32; PARAMS];
         let u = f32::from_bits;
@@ -155,6 +178,7 @@ impl Plan<'_> {
             p[103] = t.gamma.map_or(1.0, |g| 1.0 / g);
             // p[104] stays 0: the shader's `rounded_mul` ORs it into products (see there)
         }
+        p[FOG_OFFSET] = f32::from_bits(self.fog_offset());
         if let Some(look) = &self.look_2003 {
             p[LOOK_2003..LOOK_2003 + crate::foveon_2003::PACKED].copy_from_slice(&look.pack());
         }
@@ -197,6 +221,13 @@ pub fn suspend(on: bool) {
     SUSPENDED.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+static CARD_RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many renderings the card has finished so far (tests: proves a picture really came from the card).
+pub fn card_runs() -> u64 {
+    CARD_RUNS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Smallest output (pixels) worth the card: below it the processor is as fast as the transfer.
 pub const MIN_PIXELS: usize = 256 * 256;
 
@@ -218,7 +249,7 @@ pub(crate) static WARM: pools::Warm = pools::Warm { label: "Sigma output stage",
 
 fn setup(dev: &'static GpuDevice) -> Result<Pipe, pools::NoDevice> {
     pools::gpu_device::validated(&dev.device, || {
-        let module = dev.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sigma output"), source: wgpu::ShaderSource::Wgsl(include_str!("sigma_out_gpu.wgsl").into()) });
+        let module = dev.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sigma output"), source: wgpu::ShaderSource::Wgsl(format!("{}\n{}", include_str!("sigma_out_gpu.wgsl"), [crate::tone_eq::GPU_WGSL, crate::fog::GPU_WGSL].join("\n")).into()) });
         let entries: Vec<_> = (0..8u32)
             .map(|binding| wgpu::BindGroupLayoutEntry {
                 binding,
@@ -477,7 +508,10 @@ pub(crate) fn run(counts: &Linear, region: Option<[usize; 4]>, fill: Option<&[f3
     // the card's turn by precedence (`pools::card`); a caller holding it already passes
     let _turn = pools::card::turn("sigma output")?;
     match record(dev, pipe, counts, [x, y, w, h], fill, plan, keep) {
-        Ok(o) => Some(o),
+        Ok(o) => {
+            CARD_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Some(o)
+        }
         Err(GpuError::Unavailable | GpuError::TooLarge) => None,
         Err(e) => {
             eprintln!("Sigma output stage: GPU failed, the processor computes: {e:?}");
@@ -515,7 +549,7 @@ fn record(dev: &GpuDevice, pipe: &Pipe, counts: &Linear, [x, y, w, h]: [usize; 4
         None => None,
     };
     let t_buf = pools::buffer_init(&dev.device, Some("sigma tone"), bytemuck::cast_slice(&table), wgpu::BufferUsages::STORAGE);
-    let teq_buf = plan.tone_eq.as_ref().map(|v| pools::buffer_init(&dev.device, Some("sigma tone equalizer"), bytemuck::cast_slice(v), wgpu::BufferUsages::STORAGE));
+    let teq_buf = plan.b_words().map(|v| pools::buffer_init(&dev.device, Some("sigma tone equalizer and fog"), bytemuck::cast_slice(&v), wgpu::BufferUsages::STORAGE));
     let bind = dev.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("sigma output"),
         layout: &pipe.layout,

@@ -602,7 +602,7 @@ pub fn dialog_ui(ctx: &egui::Context) {
     let cam = edit.camera.label();
     let title = crate::trf!("Standard für {c}", c = cam);
     let n = edit.groups.count() + edit.kept.count();
-    let (top, rest): (Vec<usize>, Vec<usize>) = (0..paste::GROUPS.len()).partition(|&i| relevant(edit, i));
+    let (top, rest): (Vec<usize>, Vec<usize>) = (0..paste::GROUPS.len()).filter(|&i| paste::offered(i)).partition(|&i| relevant(edit, i));
     let head = match edit.mode {
         Mode::New => crate::trf!("Übernimmt die angehakten Einstellungen dieses Fotos als Startwerte für neue, unbearbeitete Fotos der {c}.", c = cam),
         Mode::Replace => crate::trf!("Für die {c} gibt es schon einen Standard. Angehakte Gruppen werden ersetzt, nicht angehakte bleiben wie bisher.", c = cam),

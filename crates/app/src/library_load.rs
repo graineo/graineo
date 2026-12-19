@@ -427,7 +427,11 @@ impl LibraryView {
                 (z.stars, z.flag, z.label) = (s, m, e);
             }
         }
+        // while an import runs the sort after a load is throttled (library_resort_gate.rs); a filter change that was
+        // already waiting stays
+        let had_refilter = self.refilter;
         self.remap_visible(before);
+        let defer = !had_refilter && !self.resort_gate.on_load(sysdirs::clock::Instant::now(), library::import_service::active());
         self.roots = l.roots;
         self.folder = l.folder;
         self.selections = l.selections;
@@ -452,7 +456,7 @@ impl LibraryView {
         self.query_for = None;
         self.smart_counts.clear();
         self.source_changed();
-        self.refilter = true;
+        self.refilter = !defer;
         self.background_set = false;
         self.update_protection();
         let first = !self.loader.first_done;
@@ -475,6 +479,7 @@ impl LibraryView {
     /// `before`: the shown images before the change; photos that are gone drop out, the filter runs again afterwards.
     pub(super) fn remap_visible(&mut self, before: Vec<i64>) {
         self.visible = before.iter().filter_map(|b| self.index.get(b).copied()).collect();
+        self.visible_gen += 1;
         if self.sem_from.is_some_and(|n| n > self.visible.len()) {
             self.sem_from = None;
         }
@@ -492,6 +497,7 @@ impl LibraryView {
         }
         engine::log(&format!("library: shown list pointed past the rows ({} rows, {} shown): repaired", n, self.visible.len()));
         self.visible.retain(|&i| i < n);
+        self.visible_gen += 1;
         if self.sem_from.is_some_and(|k| k > self.visible.len()) {
             self.sem_from = None;
         }

@@ -747,6 +747,39 @@ pub fn lightroom_for(image: &Path, copy: Option<&str>) -> Lightroom {
 }
 
 /// Own develop settings of the original by path: from the library, for photos outside it (or not read yet) from the sidecar.
+/// An edited photo (original or virtual copy) of the library.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Edited {
+    pub image: i64,
+    pub file: i64,
+    /// name of the virtual copy; `None` = the original
+    pub copy: Option<String>,
+    pub settings_time: Option<i64>,
+}
+
+/// Edited photos: own settings or Lightroom edits, originals and virtual copies (each has its own image ID).
+pub fn edited_in(conn: &Connection) -> Vec<Edited> {
+    let Ok(mut st) = conn.prepare(
+        "SELECT i.id, i.file, i.copy, d.settings_time FROM develop_state d \
+         JOIN image i ON i.file = d.file AND coalesce(i.copy, '') = d.copy \
+         WHERE (d.settings IS NOT NULL AND d.settings <> '') OR (d.lr_edited = 1 AND d.lr_develop IS NOT NULL)",
+    ) else {
+        return Vec::new();
+    };
+    st.query_map([], |r| Ok(Edited { image: r.get(0)?, file: r.get(1)?, copy: r.get(2)?, settings_time: r.get(3)? })).map(|it| it.flatten().collect()).unwrap_or_default()
+}
+
+/// [`edited_in`] for the library of the app.
+pub fn edited_images() -> Vec<Edited> {
+    crate::db::Db::standard().map(|db| edited_in(&db.conn)).unwrap_or_default()
+}
+
+/// Time of the last change of the settings of the original (`copy` = `None`) or a copy; `None` without a row.
+pub fn settings_time(file: i64, copy: Option<&str>) -> Option<Option<i64>> {
+    let db = crate::db::Db::standard().ok()?;
+    db.conn.query_row("SELECT settings_time FROM develop_state WHERE file = ?1 AND copy = ?2", rusqlite::params![file, copy.unwrap_or("")], |r| r.get(0)).ok()
+}
+
 pub fn develop_for(image: &Path) -> Option<String> {
     develop_at(image, locate(image), None).ok().flatten()
 }
@@ -1302,5 +1335,35 @@ mod lookup_tests {
         assert_eq!(ask(&held), Ok(None), "readable: not in the library");
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod edited_tests {
+    use super::*;
+
+    /// A virtual copy (also one taken over from Lightroom) is among the edited photos with its own image and name;
+    /// an unedited copy and an unedited original are not.
+    #[test]
+    fn virtual_copies_are_edited_photos_of_their_own() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE image (id INTEGER PRIMARY KEY, file INTEGER NOT NULL, copy TEXT);
+             CREATE TABLE develop_state (id INTEGER PRIMARY KEY, file INTEGER NOT NULL, copy TEXT NOT NULL DEFAULT '', settings TEXT, settings_time INTEGER, lr_develop TEXT, lr_edited INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO image(id, file, copy) VALUES (1, 10, NULL), (2, 10, 'Kopie 1'), (3, 10, 'Kopie 2'), (4, 11, NULL), (5, 11, 'Kopie 1');
+             INSERT INTO develop_state(file, copy, settings, settings_time) VALUES (10, '', '{\"ev\":1}', 100), (10, 'Kopie 1', '{\"ev\":-1.5}', 200);
+             INSERT INTO develop_state(file, copy, lr_develop, lr_edited) VALUES (11, 'Kopie 1', 'crs', 1);",
+        )
+        .unwrap();
+        let mut got = edited_in(&c);
+        got.sort_by_key(|e| e.image);
+        assert_eq!(
+            got,
+            vec![
+                Edited { image: 1, file: 10, copy: None, settings_time: Some(100) },
+                Edited { image: 2, file: 10, copy: Some("Kopie 1".into()), settings_time: Some(200) },
+                Edited { image: 5, file: 11, copy: Some("Kopie 1".into()), settings_time: None },
+            ]
+        );
     }
 }

@@ -372,6 +372,13 @@ pub struct Bypass {
     pub grain: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub glow: bool,
+    /// The section "Atmosphäre" (1.11) switched off. Left out of the JSON while on.
+    #[serde(skip_serializing_if = "is_false")]
+    pub atmosphere: bool,
+    /// The film's own grain switched off from the group "Korn" in "Effekte" while a film is active (1.11): film
+    /// grain strength at 0. Left out of the JSON while on.
+    #[serde(rename = "filmGrain", skip_serializing_if = "is_false")]
+    pub film_grain: bool,
 }
 
 /// A section of the Edit tray with an on/off switch that is made of more than one stored field.
@@ -584,8 +591,17 @@ impl Bypass {
         self.basic || self.presence || self.mixer || self.grading || self.effects || self.sharpen || self.curve || self.film || self.layers || self.casts || self.skin || self.tone_eq || self.lens || self.details
             || self.white_balance || self.tone || self.highlights || self.sharpening || self.noise || self.dehaze
             || self.bw_mix || self.calibration || self.harmony || self.clarity || self.vibrance
-            || self.vignette || self.grain || self.glow
+            || self.vignette || self.grain || self.glow || self.film_grain || self.atmosphere
     }
+}
+
+/// A saved film recipe a photo's film settings came from: the user's own by its name, a built-in one by its (untranslated)
+/// name from the library.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LookOrigin {
+    pub name: String,
+    #[serde(default, rename = "builtIn", skip_serializing_if = "std::ops::Not::not")]
+    pub built_in: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -675,6 +691,9 @@ pub struct Settings {
     /// Glow (1.8): soft glow of bright areas ([`crate::glow`]); stored only when it differs from the default
     #[serde(default, skip_serializing_if = "crate::glow::Glow::is_default")]
     pub glow: crate::glow::Glow,
+    /// Atmosphere (1.11): fog with depth ([`crate::atmosphere`]); stored only when it differs from the default
+    #[serde(default, skip_serializing_if = "crate::atmosphere::Atmosphere::is_default")]
+    pub atmosphere: crate::atmosphere::Atmosphere,
     /// What a slider dragged with ⌥ shows instead of the photo (clipping, sharpening mask, glow reach …; display
     /// only, never stored, see [`crate::reveal`])
     #[serde(skip)]
@@ -803,6 +822,10 @@ pub struct Settings {
     pub view_rescue: bool,
     /// Film simulation (spektrafilm): replaces Sigma's tone curve/output, default off
     pub film: crate::film::FilmSettings,
+    /// The film recipe the film part was taken from (for the mark "changed" while the film differs from it); `None`
+    /// for a film chosen by hand. Left out of the stored JSON while unset, so existing photos stay byte-identical.
+    #[serde(rename = "lookOrigin", default, skip_serializing_if = "Option::is_none")]
+    pub look_origin: Option<LookOrigin>,
     /// Non-Sigma RAWs only (CR2/CR3/RAF/DNG/ARW …): own sliders, see [`RawAdjust`]
     #[serde(skip_serializing_if = "RawAdjust::is_default")]
     pub raw: RawAdjust,
@@ -1138,8 +1161,9 @@ fn presence_from_basic(v: &mut serde_json::Value) {
 
 /// Highest `readerFormat` this version understands and writes. 1.6 refuses to overwrite a stored edit whose
 /// `readerFormat` is above 1, 1.7 one above 2; so an older version never replaces a newer edit by its own reading of it.
-/// 2 = fields of 1.7, 3 = fields of 1.8 (halo-free sharpening, noise threshold, glow, lens deblur).
-pub const READER_FORMAT: u64 = 3;
+/// 2 = fields of 1.7, 3 = fields of 1.8 (halo-free sharpening, noise threshold, glow, lens deblur), 4 = fields of 1.11
+/// (atmosphere).
+pub const READER_FORMAT: u64 = 4;
 
 impl Settings {
     /// graineo's start values of a finished image (JPEG, HEIC/HEIF, TIFF, PNG …) on top of these settings: neutral, the
@@ -1215,9 +1239,18 @@ impl Settings {
             || self.chart.is_some()
     }
 
-    /// `readerFormat` stored with this edit: none (old edit), 2 (fields of 1.7) or 3 (fields of 1.8).
+    /// Fields of 1.11 away from their default (atmosphere and its section switch, the recipe a photo came from, the
+    /// "film grain off" switch): 1.10 does not know them and would write the edit back without them, so such edits
+    /// carry `readerFormat` 4 (1.10 then keeps the stored edit and shows the starting values instead of overwriting it).
+    pub fn needs_reader_format_111(&self) -> bool {
+        !self.atmosphere.is_default() || self.bypass.atmosphere || self.look_origin.is_some() || self.bypass.film_grain
+    }
+
+    /// `readerFormat` stored with this edit: none (old edit), 2 (fields of 1.7), 3 (fields of 1.8) or 4 (fields of 1.11).
     pub fn reader_format(&self) -> Option<u64> {
-        if self.needs_reader_format_18() {
+        if self.needs_reader_format_111() {
+            Some(4)
+        } else if self.needs_reader_format_18() {
             Some(3)
         } else if self.needs_reader_format() {
             Some(2)
@@ -1371,6 +1404,7 @@ impl Default for Settings {
             vignette: 0.0,
             vignette_mid: 0.5,
             glow: crate::glow::Glow::default(),
+            atmosphere: crate::atmosphere::Atmosphere::default(),
             reveal: crate::reveal::Reveal::Off,
             hsl: [[0.0; 3]; 8],
             hsl_width: hsl_width_default(),
@@ -1421,6 +1455,7 @@ impl Default for Settings {
             view_gain_ev: 1.0,
             view_rescue: false,
             film: crate::film::FilmSettings::default(),
+            look_origin: None,
             raw: RawAdjust::default(),
             local: None,
             spots: Vec::new(),
@@ -1459,12 +1494,17 @@ pub struct OwnKey {
 impl Settings {
     /// The settings actually in effect: disabled sections reset to default.
     pub fn effective(&self) -> std::borrow::Cow<'_, Settings> {
-        if !self.bypass.any() && !self.tone_eq_mask {
+        // with a film chosen the film carries the grain: the effects grain (no control shown then) does not act
+        let film_grain_owns = self.film.is_active() && self.grain_amount != 0.0;
+        if !self.bypass.any() && !self.tone_eq_mask && !film_grain_owns {
             return std::borrow::Cow::Borrowed(self);
         }
         let d = Settings::default();
         let b = self.bypass;
         let mut s = self.clone();
+        if film_grain_owns {
+            s.grain_amount = d.grain_amount;
+        }
         // the tone equalizer mask is shown as it is: no film over it (the look stage skips itself)
         if self.tone_eq_mask {
             s.film.active = false;
@@ -1527,6 +1567,12 @@ impl Settings {
         }
         if b.glow {
             s.glow = d.glow;
+        }
+        if b.atmosphere {
+            s.atmosphere = d.atmosphere.clone();
+        }
+        if b.film_grain {
+            s.film.grain = 0.0;
         }
         if b.sharpen {
             s.sharpen = d.sharpen;
@@ -1881,6 +1927,21 @@ mod bypass_tests {
         assert_eq!(serde_json::from_str::<Bypass>(&json).unwrap(), off.bypass);
     }
 
+    /// 1.11: with a film chosen only the film grain acts; the effects grain stays stored, without a film it acts again.
+    #[test]
+    fn film_owns_the_grain() {
+        let mut s = Settings { grain_amount: 0.4, ..Settings::default() };
+        assert!(matches!(s.effective(), std::borrow::Cow::Borrowed(_)), "without a film unchanged");
+        s.film.active = true;
+        s.film.stock = "kodak_portra_400".into();
+        if !s.film.is_active() {
+            return;
+        }
+        assert_eq!(s.effective().grain_amount, 0.0);
+        assert_eq!(s.effective().film.grain, s.film.grain, "the film grain stays");
+        assert_eq!(s.grain_amount, 0.4, "the stored value is kept");
+    }
+
     /// 1.8 (user 03.12.2026): the groups of "Effekte" have switches of their own; while on they are left out of the
     /// JSON (edits stay byte-identical), each switches off only its group.
     #[test]
@@ -2141,6 +2202,40 @@ mod bypass_tests {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// The recipe of origin and "film grain off" are fields of 1.11: 1.10 would drop them when it saves the photo again,
+    /// so they raise the reader format; a photo without them keeps the format it always had.
+    #[test]
+    fn look_origin_and_film_grain_off_raise_the_reader_format() {
+        let plain = Settings { exposure: 0.3, process: crate::process::LEGACY, ..Settings::default() };
+        assert_eq!(plain.reader_format(), None);
+        assert!(!serde_json::to_string(&plain).unwrap().contains("readerFormat"));
+        let origin = Settings { look_origin: Some(LookOrigin { name: "Mein Look".into(), built_in: false }), ..plain.clone() };
+        assert_eq!(origin.reader_format(), Some(4));
+        assert!(serde_json::to_string(&origin).unwrap().starts_with(r#"{"readerFormat":4,"#));
+        let mut grain_off = plain.clone();
+        grain_off.bypass.film_grain = true;
+        assert_eq!(grain_off.reader_format(), Some(4));
+        // a 1.8 field stays at 3 without them
+        let mut n18 = plain;
+        n18.glow.amount = 0.4;
+        assert_eq!(n18.reader_format(), Some(3));
+    }
+
+    #[test]
+    fn look_origin_is_optional_and_roundtrips() {
+        // settings stored before the field existed load without it, and stay byte-identical when written again
+        let old = Settings::default();
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("lookOrigin"));
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap().look_origin, None);
+        let s = Settings { look_origin: Some(LookOrigin { name: "Mein Look".into(), built_in: false }), ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.look_origin, s.look_origin);
+        let b = Settings { look_origin: Some(LookOrigin { name: "Portra".into(), built_in: true }), ..Settings::default() };
+        assert!(serde_json::to_string(&b).unwrap().contains("\"builtIn\":true"));
+    }
     use super::*;
 
     /// Audit round C: the base key follows monochrome (grey base), and every switch that changes the base

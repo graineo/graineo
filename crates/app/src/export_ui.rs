@@ -108,7 +108,7 @@ pub(crate) fn choice<T: PartialEq + Clone>(ui: &mut egui::Ui, id: &str, value: &
     // the usual padding, a narrower one before the row turns into a list
     for pad in [8.0, 5.0] {
         if options.len() <= MAX_SEGMENTS && text + 2.0 * pad * options.len() as f32 <= ui.available_width() - 2.0 {
-            return lr::segmented_tips(ui, value, options, tips, pad);
+            return lr::segmented_tips_full(ui, value, options, tips, pad);
         }
     }
     let shown = options.iter().find(|(v, _)| v == value).map(|(_, l)| crate::tr(l).to_string()).unwrap_or_default();

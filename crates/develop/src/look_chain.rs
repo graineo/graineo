@@ -297,14 +297,15 @@ impl<'s> Chain<'s> {
             return true;
         }
         let luma = res.buffer("chain luma", n as u64 * 4);
+        let peak = res.buffer("chain peak", n as u64 * 4);
         let mut target = res.buffer("chain target", n as u64 * 4);
         let mut base = res.buffer("chain base", n as u64 * 4);
         let mut tmp = res.buffer("chain tmp", n as u64 * 4);
         let mut b = res.batch();
         if float {
-            b.run("ch_luma_f32", Params::new().u(0, n), n, &[(F7, image), (F1, &luma)]);
+            b.run("ch_luma_f32", Params::new().u(0, n), n, &[(F7, image), (F1, &luma), (F5, &peak)]);
         } else {
-            b.run("ch_luma_u16", Params::new().u(0, n), n, &[(U0, image), (F1, &luma)]);
+            b.run("ch_luma_u16", Params::new().u(0, n), n, &[(U0, image), (F1, &luma), (F5, &peak)]);
         }
         if self.clarity1 != 0.0 {
             // as `look::local_contrast`: radius ≈ 0.8 % of the image width
@@ -367,9 +368,9 @@ impl<'s> Chain<'s> {
             }
         }
         if float {
-            b.run("ch_luma_apply_f32", Params::new().u(0, n * 3), n * 3, &[(F7, image), (F1, &luma), (F4, &target)]);
+            b.run("ch_luma_apply_f32", Params::new().u(0, n * 3), n * 3, &[(F7, image), (F1, &luma), (F4, &target), (F5, &peak)]);
         } else {
-            b.run("ch_luma_apply_u16", Params::new().u(0, n * 3), (n * 3).div_ceil(2), &[(U0, image), (F1, &luma), (F4, &target)]);
+            b.run("ch_luma_apply_u16", Params::new().u(0, n * 3), (n * 3).div_ceil(2), &[(U0, image), (F1, &luma), (F4, &target), (F5, &peak)]);
         }
         b.submit();
         true

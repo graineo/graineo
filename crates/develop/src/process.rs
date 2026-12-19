@@ -35,6 +35,11 @@
 //!   ([`crate::tone_eq::DetailLimit::coarse`], `rawdev::render::SH_COARSE`): a bright object (a white shoe cap, a
 //!   cloud) is lowered as one and keeps its shading instead of turning grey in its middle.
 //!   Without Shadows and Highlights version 4 renders exactly as 3.
+//! - 5 (1.11): as 4, plus Shadows and Highlights of colour photos of Sigma cameras act locally at the ends of the
+//!   tonal range like those of other RAWs ([`crate::sh_zones`], on the tone equalizer's mask) instead of moving the
+//!   ends of the S-curve, which acted mostly on the midtones ([`sigma_local_sh`]). Monochrome, imported Sigma
+//!   settings and edits of version 4 or older keep the curve. Without Shadows and Highlights version 5 renders
+//!   exactly as 4 (and for RAWs of other cameras always).
 
 /// Kernels up to graineo 1.6.
 pub const LEGACY: u8 = 1;
@@ -44,8 +49,10 @@ pub const MODERN: u8 = 2;
 pub const V18: u8 = 3;
 /// Kernels of 1.9 (Shadows/Highlights keep fine detail, noise brake sees Shadows).
 pub const V19: u8 = 4;
+/// Kernels of 1.11 (Shadows/Highlights of Sigma colour photos act locally at the ends of the tonal range).
+pub const V20: u8 = 5;
 /// Current kernels: the ones new edits start with.
-pub const CURRENT: u8 = V19;
+pub const CURRENT: u8 = V20;
 
 /// Value of a stored edit without the field (serde default).
 pub fn legacy() -> u8 {
@@ -115,18 +122,39 @@ pub fn sh_keeps_detail(s: &crate::Settings) -> bool {
     s.process >= V19
 }
 
-/// Shadows or Highlights were moved while both stood at 0 (`was_neutral`): a version-3 edit moves to the current
-/// kernels, since without both sliders version 4 renders exactly as 3 (nothing else of the photo changes). Older
-/// versions and edits with a slider already set keep their kernels until "Update" is used.
+/// Do Shadows/Highlights of this colour Sigma edit act locally on the tone equalizer's mask (version 5 or later,
+/// [`crate::sh_zones`]) instead of moving the ends of the S-curve ([`crate::sigma_out::tone_lut`])? Monochrome keeps
+/// its own zones in the curve.
+#[inline]
+pub fn sigma_local_sh(s: &crate::Settings) -> bool {
+    s.process >= V20 && !s.monochrome
+}
+
+/// Shadows or Highlights were moved while both stood at 0 (`was_neutral`): a version-3 or -4 edit moves to the
+/// current kernels, since without both sliders they render exactly as before (nothing else of the photo changes).
+/// Older versions and edits with a slider already set keep their kernels until "Update" is used.
 pub fn shadows_highlights_touched(s: &mut crate::Settings, was_neutral: bool) {
-    if s.process == V18 && was_neutral {
+    if (s.process == V18 || s.process == V19) && was_neutral {
         s.process = CURRENT;
     }
 }
 
-/// Is there something to update ("Update to current process" only acts then)?
+/// Is there something to update ("Update to current process" only acts then)? Without knowing the camera: an edit of
+/// version 4 counts only while it could render differently under 5 (see [`outdated_for`]).
 pub fn outdated(s: &crate::Settings) -> bool {
-    s.process < CURRENT
+    outdated_for(s, true)
+}
+
+/// [`outdated`] for a photo known to be from a Sigma camera (`sigma`) or not. Version 5 changes the rendering of a
+/// version-4 edit only for Sigma colour photos with Shadows or Highlights set ([`sigma_local_sh`]); every other
+/// version-4 edit (other cameras, monochrome, both sliders at 0) renders the same bytes, so nothing is offered.
+/// Older versions always differ.
+pub fn outdated_for(s: &crate::Settings, sigma: bool) -> bool {
+    match s.process {
+        p if p >= CURRENT => false,
+        V19 => sigma && !s.monochrome && (s.shadow != 0.0 || s.highlight != 0.0),
+        _ => true,
+    }
 }
 
 #[cfg(test)]
@@ -174,6 +202,12 @@ mod tests {
     fn shadows_highlights_lift_only_from_3() {
         let mut s = crate::Settings { process: V18, shadow: 0.2, ..Default::default() };
         shadows_highlights_touched(&mut s, true);
+        assert_eq!(s.process, CURRENT);
+        let mut s = crate::Settings { process: V19, highlight: 0.2, ..Default::default() };
+        shadows_highlights_touched(&mut s, true);
+        assert_eq!(s.process, V20);
+        let mut s = crate::Settings { process: V19, highlight: 0.2, ..Default::default() };
+        shadows_highlights_touched(&mut s, false);
         assert_eq!(s.process, V19);
         let mut s = crate::Settings { process: V18, shadow: 0.3, ..Default::default() };
         shadows_highlights_touched(&mut s, false);
@@ -185,5 +219,17 @@ mod tests {
         let s = crate::Settings { process: V19, ..Default::default() };
         assert!(smooth_mixer(&s) && narrow_tone_zones(&s) && mid_texture(&s) && color_nr_keeps_luminance(&s) && sh_keeps_detail(&s));
         assert!(!sh_keeps_detail(&crate::Settings { process: V18, ..Default::default() }));
+    }
+
+    /// The update is offered only where version 5 renders a version-4 edit differently.
+    #[test]
+    fn update_offered_only_where_it_changes_the_picture() {
+        let v4 = |shadow: f64, highlight: f64, monochrome: bool| crate::Settings { process: V19, shadow, highlight, monochrome, ..Default::default() };
+        assert!(!outdated_for(&v4(0.0, 0.0, false), true), "neutral sliders: same bytes");
+        assert!(!outdated_for(&v4(0.3, 0.0, true), true), "monochrome keeps the curve");
+        assert!(!outdated_for(&v4(0.3, 0.2, false), false), "other cameras: same bytes");
+        assert!(outdated_for(&v4(0.3, 0.0, false), true) && outdated_for(&v4(0.0, -0.2, false), true));
+        assert!(outdated_for(&crate::Settings { process: V18, ..Default::default() }, false), "older edits always differ");
+        assert!(!outdated(&crate::Settings { process: CURRENT, ..Default::default() }));
     }
 }

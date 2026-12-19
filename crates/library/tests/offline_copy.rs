@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use image::RgbImage;
+use library::preview::store::{stand_in_id, Kind, Look, Mark, Space};
 use library::preview::{self, Cache, Generator, Job};
 
 static CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -19,7 +20,7 @@ fn image(w: u32, h: u32, shade: u8) -> RgbImage {
 }
 
 fn job(file: i64, path: &Path, format: &str, key: u64, level: u32) -> Job {
-    Job { file, path: path.to_path_buf(), format: format.into(), key, level, orientation: None }
+    Job { file, path: path.to_path_buf(), format: format.into(), key, level, orientation: None, image: 0, copy: false }
 }
 
 /// Upper bound for waiting on the workers. They run at background priority (efficiency cores, throttled) and a debug
@@ -45,8 +46,17 @@ fn developed_image() -> RgbImage {
     IMG.get_or_init(|| image(w, h, 120)).clone()
 }
 
+/// The jobs of these tests have no image ID: their previews are in the store under the stand-in ID of the key.
+fn has(c: &Cache, key: u64, level: u32) -> bool {
+    c.holds(0, key, level)
+}
+
+fn developed(c: &Cache, key: u64, level: u32) -> bool {
+    c.holds_developed(0, key, level)
+}
+
 fn long_edge(c: &Cache, key: u64, level: u32) -> u32 {
-    let img = c.read(key, level).expect("preview present");
+    let (img, _) = c.store().read(stand_in_id(key), preview::kind_of(level)).expect("preview present");
     img.width().max(img.height())
 }
 
@@ -59,7 +69,7 @@ fn offline_copies_show_the_development() {
     std::env::set_var("GRAINEO_DATA_DIR", dir.join("data"));
     std::env::set_var("GRAINEO_PREVIEW_MIN_FREE_GB", "0");
     let (small, large) = (preview::small(), preview::large());
-    assert_eq!((small, large), (512, 2560), "default levels");
+    assert_eq!((small, large), (1280, 2560), "default levels");
 
     preview::set_developer(Box::new(|p: &Path, _level: u32| {
         CALLS.fetch_add(1, Ordering::SeqCst);
@@ -87,17 +97,18 @@ fn offline_copies_show_the_development() {
     let mut cache = Cache::open(&dir.join("data/previews"));
     cache.min_free = 0;
     // stand-ins (camera JPEG, 1616 px) of a and b, as stored before or by the single image
-    assert!(cache.write(a, large, &image(1616, 1080, 30)));
-    assert!(cache.write(b, large, &image(1616, 1080, 30)));
-    assert!(!cache.is_developed(a, large));
-    let stand_in_b = std::fs::read(cache.path(b, large)).unwrap();
+    for k in [a, b] {
+        assert!(cache.store().write(stand_in_id(k), Kind::Offline, &image(1616, 1080, 30), &Mark::camera(None), Space::Keep) == library::preview::store::Written::Yes);
+    }
+    assert!(!developed(&cache, a, large));
+    let stand_in_b = std::fs::read(cache.store().path(stand_in_id(b), Kind::Offline)).unwrap();
     cache.set_protection([a, b, c, e].into_iter().collect(), Default::default());
     let cache = Arc::new(cache);
     let g = Generator::new(cache.clone(), 2, Box::new(|_| {}));
 
     // jobs to do soon (after an import) run with the background switched off
     g.soon(vec![job(5, &fresh, "DNG", e, small), job(5, &fresh, "DNG", e, large)]);
-    wait_for("soon", &|| cache.is_developed(e, large) && cache.has(e, small));
+    wait_for("soon", &|| developed(&cache, e, large) && has(&cache, e, small));
     assert_eq!(long_edge(&cache, e, large), 2560);
 
     // background: a is replaced by the development, b keeps its stand-in, c (JPEG) comes from the original
@@ -105,13 +116,13 @@ fn offline_copies_show_the_development() {
     let calls_before = CALLS.load(Ordering::SeqCst);
     g.background(back.clone());
     g.background_on(true);
-    wait_for("background", &|| cache.is_developed(a, large) && cache.has(c, large) && g.open_set() == 0 && CALLS.load(Ordering::SeqCst) >= calls_before + 2);
+    wait_for("background", &|| developed(&cache, a, large) && has(&cache, c, large) && g.open_set() == 0 && CALLS.load(Ordering::SeqCst) >= calls_before + 2);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(long_edge(&cache, a, large), 2560, "development in the chosen level, not the 1616 px camera JPEG");
-    assert_eq!(std::fs::read(cache.path(b, large)).unwrap(), stand_in_b, "failed development: the stand-in stays untouched");
-    assert!(!cache.is_developed(b, large));
+    assert_eq!(std::fs::read(cache.store().path(stand_in_id(b), Kind::Offline)).unwrap(), stand_in_b, "failed development: the stand-in stays untouched");
+    assert!(!developed(&cache, b, large));
     assert_eq!(long_edge(&cache, c, large), 1000, "JPEG: from the original, never larger than it");
-    assert!(!cache.is_developed(c, large));
+    assert!(!developed(&cache, c, large));
     assert_eq!(CALLS.load(Ordering::SeqCst), calls_before + 2, "JPEG is not developed");
 
     // the same list again: nothing is developed twice, the failed one is not retried in this run
@@ -119,14 +130,8 @@ fn offline_copies_show_the_development() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(CALLS.load(Ordering::SeqCst), calls_before + 2);
 
-    // the mark survives renaming the key (move, relink) and deriving another level when tidying
-    assert_eq!(cache.rekey(a, 9u64 << 56), 2);
-    assert!(cache.is_developed(9u64 << 56, large));
-    assert!(cache.write_marked(7u64 << 56, 4000, &image(4000, 2667, 90)));
-    cache.set_protection([7u64 << 56].into_iter().collect(), Default::default());
-    cache.tidy_levels(small, large, &|| true);
-    assert_eq!(cache.levels_of(7u64 << 56), vec![512, 2560]);
-    assert!(cache.is_developed(7u64 << 56, large));
+    // the development in the offline copy carries its mark in the file itself
+    assert_eq!(cache.store().mark(stand_in_id(a), Kind::Offline).map(|m| m.look), Some(Look::Developed));
 
     // below the minimum free space nothing is developed (and nothing written)
     let mut full = Cache::open(&dir.join("data/previews-full"));
@@ -138,7 +143,7 @@ fn offline_copies_show_the_development() {
     g2.soon(vec![job(1, &raw, "DNG", a, large)]);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(CALLS.load(Ordering::SeqCst), calls_before, "no development without space");
-    assert!(!full.has(a, large) && full.paused());
+    assert!(!has(&full, a, large) && full.paused());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

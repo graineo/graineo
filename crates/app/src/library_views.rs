@@ -182,13 +182,12 @@ impl LibraryView {
     }
 
     /// The photo in the top left of the visible part of the grid.
-    fn first_image_in_view(&self) -> Option<i64> {
+    pub(super) fn first_image_in_view(&self) -> Option<i64> {
         if self.grid_cell <= 0.0 || self.grid_view_h <= 0.0 || self.columns == 0 {
             return self.visible.first().map(|&i| self.rows[i].image);
         }
-        let first = self.sem_from.unwrap_or(self.visible.len());
-        let layout = crate::grid_jump::Rows::new(first, self.columns, self.sem_from.is_some(), self.grid_cell, 2.0);
-        let pos = crate::grid_jump::first_in_view(self.visible.len(), self.columns, first, &layout, self.grid_cell - 2.0, self.grid_y, self.grid_view_h)?;
+        let layout = self.grid_rows_now();
+        let pos = crate::grid_jump::first_in_view(&layout, self.grid_cell - 2.0, self.grid_y, self.grid_view_h)?;
         self.visible.get(pos).map(|&i| self.rows[i].image)
     }
 }

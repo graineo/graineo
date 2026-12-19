@@ -136,7 +136,7 @@ fn renamed_root_folder_is_linked_again_with_previews() {
     assert_eq!(plan.rename_root.as_deref(), Some("Fotos Archiv"));
     let out = relink::execute(&e.db, &plan, Some(&e.cache)).unwrap();
     eprintln!("execute: {} found, {} previews moved", out.found, out.previews_moved);
-    assert_eq!((out.found, out.not_found, out.previews_moved, out.root), (5, 0, 5, root_id));
+    assert_eq!((out.found, out.not_found, out.previews_moved, out.root), (5, 0, 0, root_id), "the store by image ID needs no re-keying");
 
     // same IDs and ratings, new paths, present; root folder keeps its entry, gets path and name
     let after = e.files();
@@ -151,7 +151,7 @@ fn renamed_root_folder_is_linked_again_with_previews() {
     assert_eq!((p.as_str(), n.as_str()), (new_root.as_str(), "Fotos Archiv"));
     // previews under the new key, nothing has to be made again
     for ph in e.photos_of_root(&new_root) {
-        assert!(e.cache.has(ph.key(), preview::small()), "{}", ph.path.display());
+        assert!(e.cache.store().has(ph.image, library::preview::store::Kind::Small), "{}", ph.path.display());
         assert!(!preview::ensure(&e.cache, &ph.job(preview::small())).unwrap());
     }
     // nothing on disk changed
@@ -199,7 +199,7 @@ fn subfolder_moved_out_becomes_own_root_partial_match_asks() {
     assert_eq!(e.db.conn.query_row("SELECT origin FROM root_folder WHERE path=?1", [&new_root], |r| r.get::<_, String>(0)).unwrap(), "own");
     assert_eq!(e.db.conn.query_row("SELECT count(*) FROM folder WHERE root=?1", [out.root], |r| r.get::<_, i64>(0)).unwrap(), 2, "folder + subfolder");
     for ph in e.photos_of_root(&new_root).iter().filter(|p| p.path.ends_with("A.jpg") || p.path.ends_with("D.jpg")) {
-        assert!(e.cache.has(ph.key(), preview::small()), "{}", ph.path.display());
+        assert!(e.cache.store().has(ph.image, library::preview::store::Kind::Small), "{}", ph.path.display());
     }
     let r = reconcile::reconcile(&e.db, None, &|_| {}).unwrap();
     assert_eq!(r.missing, 1, "C.jpg stays missing: {:?}", r.json());
@@ -253,7 +253,7 @@ fn root_moved_into_another_root_is_merged_when_unknown_there() {
     let plan = relink::plan(&e.db, e.folder(&root, ""), &target).unwrap();
     assert_eq!(plan.found(), 5);
     let out = relink::execute(&e.db, &plan, Some(&e.cache)).unwrap();
-    assert_eq!(out.previews_moved, photos.len());
+    assert_eq!(out.previews_moved, 0, "the store by image ID needs no re-keying");
     let second_s = root_s(&second);
     let second_id: i64 = e.db.conn.query_row("SELECT id FROM root_folder WHERE path=?1", [&second_s], |r| r.get(0)).unwrap();
     assert_eq!(out.root, second_id);

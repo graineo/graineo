@@ -75,6 +75,16 @@ pub(crate) trait AutoUi {
     fn glyph(self) -> Glyph;
 }
 
+/// The automatic setting an engine task computes (which "Auto" button shows it as running).
+fn auto_of_task(t: AutoTask) -> Option<Auto> {
+    match t {
+        AutoTask::Row(a) | AutoTask::Selection(a) => Some(a),
+        AutoTask::Tone => Some(Auto::Tone),
+        AutoTask::Curve { .. } => Some(Auto::Curve),
+        AutoTask::Upright(_) => Some(Auto::Perspective),
+    }
+}
+
 impl AutoUi for Auto {
     /// Short word on the button (German key of the translation).
     fn word(self) -> &'static str {
@@ -406,6 +416,16 @@ impl App {
     /// Run the automatic setting `a` on the open photo (button of the auto row or its shortcut): the same function as
     /// the auto button of its section, one ⌘Z step named after its area, a short message in the status.
     pub(crate) fn run_auto(&mut self, a: Auto, now: f64) {
+        // another automatic setting of this photo is being computed (one at a time): queue this one instead of dropping the click
+        if self.auto_multi.busy() {
+            return;
+        }
+        if self.current.as_ref().is_some_and(|c| self.auto_pending.is_some_and(|(d, _)| d == c.loaded.doc())) {
+            if !self.auto_on(a) && !self.auto_queue.contains(&a) {
+                self.auto_queue.push(a);
+            }
+            return;
+        }
         if self.auto_blocked(a).is_some() {
             return;
         }
@@ -424,8 +444,10 @@ impl App {
     /// The auto button of a section (Tone of other cameras and ⌘U run their own `task`): applies the automatic
     /// setting, or takes it back while it is on (issue #42).
     pub(crate) fn section_auto(&mut self, a: Auto, task: AutoTask) {
-        if !self.auto_take_back(a) {
-            self.run_auto_task(task);
+        if !self.auto_take_back(a) && !self.run_auto_task(task) && matches!(task, AutoTask::Tone) {
+            // another automatic setting of the photo is still computed: queue this click (it ran as `Row(a)` then, which
+            // is the same calculation as `AutoTask::Tone` for the tone)
+            self.run_auto(a, 0.0);
         }
     }
 
@@ -451,7 +473,10 @@ impl App {
     /// computed (a click would be ignored, issue #42 follow-up), on while `a` holds its values, else off.
     pub(crate) fn auto_chip(&self, a: Auto) -> crate::sections::head::AutoChip {
         use crate::sections::head::AutoChip;
-        let busy = self.current.as_ref().is_some_and(|c| self.auto_pending.is_some_and(|(d, _)| d == c.loaded.doc())) || self.auto_multi.busy();
+        // only the button of the setting that is computed spins; the others stay as they are (a click on one of them is queued,
+        // see [`Self::run_auto`]). A run for a selection holds all of them.
+        let running = self.auto_pending.filter(|(d, _)| self.current.as_ref().is_some_and(|c| c.loaded.doc() == *d)).map(|(_, t)| t);
+        let busy = self.auto_multi.busy() || running.is_some_and(|t| auto_of_task(t) == Some(a));
         if busy {
             AutoChip::Busy
         } else if self.auto_held(a) {
@@ -609,7 +634,9 @@ impl App {
         if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
             eprintln!("hist auto {a:?}: {}", crate::show_text(&text));
         }
-        self.notes.complete(text, now, None);
+        // only the short message in the status line: a slider-like action on the photo on screen is no background work,
+        // so it stays out of the activity list ("Erledigt"); the steps of the photo are in the history
+        self.notes.done(crate::show_text(&text), now);
     }
 
     /// Tooltip of the automatic setting `a` as the auto row shows it: title and shortcut, the number of photos when
