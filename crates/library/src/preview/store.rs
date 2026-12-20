@@ -214,6 +214,10 @@ struct State {
     paths: HashMap<i64, PathBuf>,
     /// the library has told which originals are not reachable (before that nothing is tidied away)
     protection_known: bool,
+    /// image IDs of the photos known to lie on this Mac (the startup volume): only their large files count as cache
+    /// (under the cache limit); every other large file is an offline copy (own limit), also that of a photo the library
+    /// does not know yet; `None` until the library has told (until then every large file is an offline copy)
+    local_images: Option<HashSet<i64>>,
     active: Option<i64>,
     /// library file ID → image ID of its original (for readers that know a file, not an image)
     originals: HashMap<i64, i64>,
@@ -384,6 +388,32 @@ impl Store {
         s.unreachable = ids;
         s.paths = paths;
         s.protection_known = true;
+    }
+
+    /// The photos known to lie on this Mac (the startup volume). Only their large files (what the slideshow stored)
+    /// are ordinary cache and count towards the cache limit ([`Store::counted_bytes`]). Every other large file is an
+    /// offline copy and belongs to the offline limit: those of photos on other drives, and those of photos the library
+    /// does not know yet (imported since it last told). Photos outside the library (stand-in IDs) are cache. Until this
+    /// is called every large file counts as an offline copy and nothing is trimmed for the cache limit.
+    pub fn set_local_images(&self, ids: HashSet<i64>) {
+        self.state.lock().unwrap().local_images = Some(ids);
+    }
+
+    /// Is the large file of this photo ordinary cache (a photo on this Mac, reachable; what the slideshow stored)
+    /// and not an offline copy? See [`Store::set_local_images`].
+    pub fn is_local_offline(&self, id: i64) -> bool {
+        Self::local_offline_in(&self.state.lock().unwrap(), id)
+    }
+
+    fn local_offline_in(s: &State, id: i64) -> bool {
+        !s.unreachable.contains(&id) && s.local_images.as_ref().is_some_and(|l| is_stand_in(id) || l.contains(&id))
+    }
+
+    /// What counts towards the cache limit: the small previews of reachable photos and the offline entries of
+    /// reachable photos on this Mac. Not: real offline copies (own limit) and everything of unreachable photos.
+    pub fn counted_bytes(&self) -> u64 {
+        let s = self.state.lock().unwrap();
+        s.files.iter().filter(|(k, _)| !s.unreachable.contains(&k.0) && (k.1 == Kind::Small || Self::local_offline_in(&s, k.0))).map(|(_, e)| e.bytes).sum()
     }
 
     /// Has the library told which originals are not reachable? Before that the store removes nothing that can be made again.
@@ -579,6 +609,27 @@ impl Store {
         n
     }
 
+    /// Removes every preview (small and offline copy, camera picture and development alike) of the photos whose
+    /// original is reachable right now: "regenerate all previews". Those of photos that are not reachable stay (they
+    /// cannot be made again). Returns: files removed.
+    pub fn clear_all_reachable(&self) -> usize {
+        if !super::store_cleanup_allowed() { return 0; }
+        let candidates: Vec<(i64, Kind)> = {
+            let s = self.state.lock().unwrap();
+            if !s.protection_known { return 0; }
+            s.files.keys().copied().filter(|k| !s.unreachable.contains(&k.0)).collect()
+        };
+        let mut n = 0;
+        let mut memo = HashMap::new();
+        for (id, kind) in candidates {
+            if self.reachable_now(id, &mut memo) {
+                self.remove(id, kind);
+                n += 1;
+            }
+        }
+        n
+    }
+
     /// Removes the files of photos that are no longer in the library (`known`). Returns: files removed.
     pub fn retain_ids(&self, known: &HashSet<i64>) -> usize {
         self.retain_ids_older(known, Duration::ZERO)
@@ -625,10 +676,14 @@ impl Store {
         true
     }
 
-    /// One rule for tidying: first the offline copies of reachable originals above `offline_limit`, then, if the
-    /// whole store is above `limit`, least recently used first in the order previews of photos outside the library, camera previews, small
-    /// developments, offline copies. Never touched: previews of unreachable originals, the active photo and the
-    /// [`crate::cache_limit::KEEP_RECENT`] most recent files. Returns what was removed.
+    /// One rule for tidying. First the offline copies of reachable originals above `offline_limit` (their own limit).
+    /// Then, if the previews that count towards `limit` are above it, least recently used first in the order previews
+    /// of photos outside the library, camera previews, small developments, offline entries of photos on this Mac
+    /// (slideshow renders). What counts towards `limit` ([`Store::counted_bytes`]): the small previews of reachable
+    /// photos and those offline entries; real offline copies (photos on other drives) never count and are never
+    /// removed for it. Never touched: previews of unreachable originals, the active photo and the
+    /// [`crate::cache_limit::KEEP_RECENT`] most recent files.
+    /// Returns what was removed.
     pub fn trim(&self, limit: u64, offline_limit: Option<u64>, go_on: &dyn Fn() -> bool) -> Trimmed {
         if !super::store_cleanup_allowed() { return Trimmed::default(); }
         struct Item { key: (i64, Kind), bytes: u64, last: u64, class: u8 }
@@ -642,7 +697,8 @@ impl Store {
             let items: Vec<Item> = s.files.iter().filter(|(k, e)| {
                 !s.unreachable.contains(&k.0) && s.active != Some(k.0) && e.last < recent_from
             }).map(|(k, e)| Item { key: *k, bytes: e.bytes, last: e.last, class: if is_stand_in(k.0) { 0 } else { match (k.1, e.look) { (Kind::Offline, _) => 3, (_, Look::Developed) => 2, _ => 1 } } }).collect();
-            (items, s.files.values().map(|e| e.bytes).sum::<u64>())
+            let counted = s.files.iter().filter(|(k, _)| !s.unreachable.contains(&k.0) && (k.1 == Kind::Small || Self::local_offline_in(&s, k.0))).map(|(_, e)| e.bytes).sum::<u64>();
+            (items, counted)
         };
         // the look of files read from disk at the start is unknown to the inventory: ask the files of the candidates
         for it in items.iter_mut().filter(|i| i.key.1 == Kind::Small) {
@@ -664,16 +720,23 @@ impl Store {
         if let Some(cap) = offline_limit {
             let reachable_offline: u64 = {
                 let s = self.state.lock().unwrap();
-                s.files.iter().filter(|(k, _)| k.1 == Kind::Offline && !s.unreachable.contains(&k.0)).map(|(_, e)| e.bytes).sum()
+                s.files.iter().filter(|(k, _)| k.1 == Kind::Offline && !s.unreachable.contains(&k.0) && !Self::local_offline_in(&s, k.0)).map(|(_, e)| e.bytes).sum()
             };
             let mut over = reachable_offline.saturating_sub(cap);
-            let mut offline: Vec<&Item> = items.iter().filter(|i| i.key.1 == Kind::Offline).collect();
+            let local: HashSet<i64> = { let s = self.state.lock().unwrap(); items.iter().filter(|i| i.key.1 == Kind::Offline && Self::local_offline_in(&s, i.key.0)).map(|i| i.key.0).collect() };
+            let mut offline: Vec<&Item> = items.iter().filter(|i| i.key.1 == Kind::Offline && !local.contains(&i.key.0)).collect();
             offline.sort_by_key(|i| i.last);
             for it in offline {
                 if over == 0 || !go_on() { break; }
-                if drop_item(it, &mut total) { over = over.saturating_sub(it.bytes); }
+                // (offline copies do not count towards `limit`)
+                if drop_item(it, &mut 0) { over = over.saturating_sub(it.bytes); }
             }
             items.retain(|i| self.has(i.key.0, i.key.1));
+        }
+        // real offline copies are not trimmed for the limit; the offline entries of photos on this Mac are
+        {
+            let s = self.state.lock().unwrap();
+            items.retain(|i| i.key.1 == Kind::Small || Self::local_offline_in(&s, i.key.0));
         }
         items.sort_by_key(|i| (i.class, i.last));
         for it in &items {
@@ -812,7 +875,7 @@ mod tests {
         st.set_unreachable([1, 41].into_iter().collect());
         st.set_active(Some(2));
         let per = st.usage().small_bytes / (st.usage().files as u64 - 20).max(1);
-        let all = st.usage().small_bytes + st.usage().offline_bytes;
+        let all = st.usage().small_bytes - per; // the limit counts the small previews of reachable photos (1 is not)
         // remove about 25 files: camera first (18 allowed: 1 unreachable, 2 active), then 7 developed
         let t = st.trim(all - 25 * per, None, &|| true);
         assert!(t.files >= 25 && t.files <= 27, "removed {}", t.files);
@@ -824,7 +887,91 @@ mod tests {
         // everything possible: only protected and recent files remain
         st.trim(0, None, &|| true);
         let left = st.usage();
-        assert_eq!(left.files, 2000 + 3, "2000 recent + unreachable 1 and 41 + active 2");
+        assert_eq!(left.files, 2000 + 3 + 19, "2000 recent + unreachable 1 and 41 + active 2 + the offline copies (the limit never takes them)");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The limit of the cache counts the previews of reachable photos only. Previews of photos that are not reachable
+    /// never count against it, and offline copies are never touched by it (they have their own limit).
+    #[test]
+    fn the_cache_limit_ignores_unreachable_previews_and_offline_copies() {
+        let d = temp("limit-scope");
+        let st = Store::open(&d);
+        let tiny = img(8, 8, 0);
+        // old: previews of photos on a drive that is away (101..=140), offline copies of reachable photos (1..=20) and
+        // camera previews of reachable photos (21..=30)
+        for id in 101..=140 { st.write(id, Kind::Small, &tiny, &Mark::camera(None), Space::Keep); }
+        for id in 1..=20 { st.write(id, Kind::Offline, &tiny, &Mark::camera(None), Space::Keep); }
+        for id in 21..=30 { st.write(id, Kind::Small, &tiny, &Mark::camera(None), Space::Keep); }
+        // then the 2000 most recent files that are never tidied
+        for id in 1001..=3000 { st.write(id, Kind::Small, &tiny, &Mark::camera(None), Space::Keep); }
+        st.set_unreachable((101..=140).collect());
+        let per = st.usage().small_bytes / (40 + 10 + 2000);
+        let reachable_small = (10 + 2000) * per;
+        // the limit leaves room for 5 reachable previews fewer than there are
+        let budget = reachable_small - 5 * per;
+        let t = st.trim(budget, None, &|| true);
+        assert_eq!(t.files, 5, "only what the limit asks for: {t:?}");
+        assert!((1..=20).all(|id| st.has(id, Kind::Offline)), "the limit never touches offline copies");
+        assert!((101..=140).all(|id| st.has(id, Kind::Small)), "previews of unreachable photos stay");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// What the slideshow stored for photos on this Mac (an offline entry) is ordinary cache: it counts towards the
+    /// cache limit and is trimmed; the real offline copies of photos on other drives are not.
+    #[test]
+    fn slideshow_renders_of_photos_on_this_mac_count_towards_the_cache_limit() {
+        let d = temp("local-offline");
+        let st = Store::open(&d);
+        let tiny = img(8, 8, 0);
+        // old: renders of photos on this Mac (1..=10, offline entries), real offline copies of a NAS (101..=110)
+        for id in 101..=110 { st.write(id, Kind::Offline, &tiny, &Mark::camera(None), Space::Keep); }
+        for id in 1..=10 { st.write(id, Kind::Offline, &tiny, &Mark::camera(None), Space::Keep); }
+        for id in 1001..=3000 { st.write(id, Kind::Small, &tiny, &Mark::camera(None), Space::Keep); }
+        st.set_unreachable(HashSet::new());
+        let per = st.usage().small_bytes / 2000;
+        // until the library has told which photos are on other drives, every offline entry is an offline copy
+        assert!(!st.is_local_offline(1));
+        st.set_local_images((1..=10).collect());
+        assert!(st.is_local_offline(1) && !st.is_local_offline(101));
+        // a photo the library does not know yet is not local: its large file stays an offline copy
+        assert!(!st.is_local_offline(555) && st.is_local_offline(stand_in_id(7)));
+        assert_eq!(st.counted_bytes(), (2000 + 10) * per);
+        // room for 4 files fewer: the oldest renders go, the NAS copies stay
+        let t = st.trim(st.counted_bytes() - 4 * per, None, &|| true);
+        assert_eq!(t.files, 4, "{t:?}");
+        assert_eq!((1..=10).filter(|id| st.has(*id, Kind::Offline)).count(), 6);
+        assert!((101..=110).all(|id| st.has(id, Kind::Offline)));
+        // the offline limit looks at the real copies only
+        let t = st.trim(u64::MAX, Some(0), &|| true);
+        assert_eq!(t.files, 10);
+        assert!((1..=10).filter(|id| st.has(*id, Kind::Offline)).count() == 6 && !(101..=110).any(|id| st.has(id, Kind::Offline)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// "Regenerate all previews" deletes everything of reachable photos (developments and offline copies too), and
+    /// nothing of photos whose drive is away, marked or not yet marked.
+    #[test]
+    fn regenerating_removes_all_of_reachable_photos_and_none_of_unreachable_ones() {
+        let d = temp("regen");
+        let st = Store::open(&d);
+        let tiny = img(8, 8, 0);
+        let here = d.join("here.dng");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(&here, b"x").unwrap();
+        let gone = d.join("drive-not-mounted").join("gone.dng");
+        for id in [1, 2, 3] {
+            st.write(id, Kind::Small, &tiny, &if id == 1 { Mark::developed(5, None, 1) } else { Mark::camera(None) }, Space::Keep);
+            st.write(id, Kind::Offline, &tiny, &Mark::developed(5, None, 1), Space::Keep);
+        }
+        // nothing before the library has told
+        assert_eq!(st.clear_all_reachable(), 0);
+        // 1 reachable (developed), 2 marked unreachable, 3 not marked but its file is not there
+        st.set_protection([2].into_iter().collect(), [(1, here), (3, gone)].into_iter().collect());
+        assert_eq!(st.clear_all_reachable(), 2);
+        assert!(!st.has(1, Kind::Small) && !st.has(1, Kind::Offline), "developments and offline copies go too");
+        assert!(st.has(2, Kind::Small) && st.has(2, Kind::Offline));
+        assert!(st.has(3, Kind::Small) && st.has(3, Kind::Offline));
         let _ = std::fs::remove_dir_all(&d);
     }
 

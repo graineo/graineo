@@ -41,6 +41,9 @@ pub struct Values {
     pub copyright: String,
     /// Per-import notification; absent in templates saved before this field existed.
     pub notify: Option<bool>,
+    /// which source wins where a photo has metadata in its file and in an XMP file ([`crate::meta_source`]); a template
+    /// saved without it means the default, the newer one
+    pub meta_source: crate::meta_source::MetaSource,
 }
 
 impl Values {
@@ -54,7 +57,7 @@ impl Values {
             "mode": self.mode.map(Mode::key), "target": self.target, "byDate": self.by_date, "pattern": self.pattern,
             "backup": self.backup, "collection": collection, "underImports": self.under_imports, "keywords": self.keywords,
             "preset": self.preset, "presetJpeg": self.preset_jpeg, "stars": self.stars, "label": self.label,
-            "creator": self.creator, "copyright": self.copyright, "notify": self.notify,
+            "creator": self.creator, "copyright": self.copyright, "notify": self.notify, "metaSource": self.meta_source.key(),
         })
     }
 
@@ -85,6 +88,7 @@ impl Values {
             creator: s("creator"),
             copyright: s("copyright"),
             notify: v["notify"].as_bool(),
+            meta_source: v["metaSource"].as_str().and_then(crate::meta_source::MetaSource::from_key).unwrap_or_default(),
         }
     }
 }
@@ -311,6 +315,7 @@ mod tests {
             creator: "C".into(),
             copyright: "© C".into(),
             notify: Some(true),
+            meta_source: crate::meta_source::MetaSource::SidecarFile,
         };
         t.add("Voll", full.clone()).unwrap();
         t.add("Sammlung", Values { collection: CollectionTarget::Existing(7), ..values("") }).unwrap();
@@ -323,6 +328,7 @@ mod tests {
         assert_eq!(old.list.len(), 1);
         let v = old.get("Alt").unwrap();
         assert_eq!((v.mode, v.by_date, v.under_imports, v.pattern.as_str()), (None, true, true, "{YYYY}"));
+        assert_eq!(v.meta_source, crate::meta_source::MetaSource::Newer, "a template without the key: the newer one");
         assert!(old.by_source.is_empty());
     }
 }

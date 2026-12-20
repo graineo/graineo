@@ -61,6 +61,21 @@ pub fn create_keyword(db: &Db, path: &str) -> R<Option<i64>> {
     Ok(parent)
 }
 
+/// The keywords of a file's state replace the photo's keywords, except its people (keywords of a person, from the faces or
+/// Apple Photos): those are no keywords of a file and stay. Not an own change.
+pub(crate) fn set_file_keywords(db: &Db, image: i64, paths: &[String], time: i64) -> R<()> {
+    let people: Vec<i64> = {
+        let mut st = db.conn.prepare_cached("SELECT ik.keyword FROM image_keyword ik JOIN keyword k ON k.id = ik.keyword WHERE ik.image = ?1 AND k.person = 1").map_err(f)?;
+        let v = st.query_map([image], |r| r.get(0)).map_err(f)?.collect::<rusqlite::Result<Vec<i64>>>().map_err(f)?;
+        v
+    };
+    set_keywords(db, image, paths, time, false)?;
+    for k in people {
+        db.conn.execute("INSERT OR IGNORE INTO image_keyword(image, keyword) VALUES(?1, ?2)", params![image, k]).map_err(f)?;
+    }
+    Ok(())
+}
+
 /// Set (replace) an image's keywords and remember it as an own change.
 pub fn set_keywords(db: &Db, image: i64, paths: &[String], time: i64, own: bool) -> R<()> {
     // all or nothing (a savepoint works inside a caller's transaction too): an error after the DELETE left the photo
@@ -120,27 +135,36 @@ fn images_of_file(db: &Db, file: i64) -> R<Vec<DbImage>> {
     Ok(r)
 }
 
-/// Database values for a file's sidecar (original + copies).
+/// Database values for a file's sidecar (original + copies). The first value is the image that holds the marks (stars,
+/// flag, label, keywords) the values carry: the file's own original, for the camera JPEG of a RAW+JPEG pair the RAW's
+/// ([`crate::pair_version`]: the JPEG's own marks are dead values, nothing reads them). So a sidecar written for the
+/// JPEG says what the pair has, and what is read from it goes to the one holder.
 pub fn db_values(db: &Db, file: i64) -> R<Option<(i64, Values)>> {
     let images = images_of_file(db, file)?;
     let Some(o) = images.iter().find(|b| b.copy.is_none()) else { return Ok(None) };
+    let holder_file = crate::pair_version::mark_owner_file(&db.conn, file);
+    let holder = if holder_file != file { images_of_file(db, holder_file)?.into_iter().find(|b| b.copy.is_none()) } else { None };
+    let m = holder.as_ref().unwrap_or(o);
     let mut copies = Vec::new();
     for b in images.iter().filter(|b| b.copy.is_some()) {
         copies.push(VirtualCopy { name: b.copy.clone().unwrap_or_default(), stars: b.stars, flag: b.flag, label: b.label, keywords: keyword_paths(db, b.id)?, ..Default::default() });
     }
     // keep the copies' own develop settings from the existing sidecar
     Ok(Some((
-        o.id,
+        m.id,
         Values {
-            stars: o.stars,
-            flag: o.flag,
-            label: o.label,
-            keywords: keyword_paths(db, o.id)?,
-            rating_time: o.rating_ts,
-            keyword_time: o.keyword_ts,
+            stars: m.stars,
+            flag: m.flag,
+            label: m.label,
+            keywords: keyword_paths(db, m.id)?,
+            rating_time: m.rating_ts,
+            keyword_time: m.keyword_ts,
             copies_json: sidecar::copies_text(&copies),
             has_rating: true,
             has_keywords: true,
+            has_stars: true,
+            has_flag: true,
+            has_label: true,
             regions: regions_of(db, o.id, file),
             region_dims: region_dims(db, file),
             clear_regions: db.conn.query_row("SELECT faces_scanned FROM image WHERE id=?1", [o.id], |r| r.get::<_, i64>(0)).map(|v| v == 1).unwrap_or(false),
@@ -243,8 +267,77 @@ pub fn reconcile_file(db: &Db, file: i64, path: &Path, format: &str, raw: bool, 
 /// Like [`reconcile_file`] with a previously read sidecar (`sidecar::read`) – the sync reads
 /// the files outside the write lock.
 pub fn reconcile_file_read(db: &Db, file: i64, path: &Path, format: &str, raw: bool, write: bool, read_result: (ReadResult, Option<i64>)) -> R<Outcome> {
+    reconcile_file_read_for(db, file, path, format, raw, write, read_result, crate::meta_source::MetaSource::default(), &[])
+}
+
+/// How a group of the library stands against the state of a file. (The mark of the rating group is cautiously too wide,
+/// see the limits in [`crate::meta_source`].)
+#[derive(Clone, Copy)]
+struct Standing {
+    /// changed in graineo: the rating group by `image_rating_own` (kept by a trigger on every change of stars, flag or
+    /// label made together with `image.changed`; for older changes `changed = rating_time`, which only a rating change
+    /// leaves), the keywords by `image.keywords_changed`
+    own: bool,
+    /// from a Lightroom catalog: its time is a real change time
+    lightroom: bool,
+}
+
+/// Should the state of a file replace the library's group? `explicit`: the choice of the source was Foto or XMP-Datei.
+/// - A group changed in graineo stays under an explicit choice; under the newer-wins rule the times decide.
+/// - A group of a Lightroom catalog is compared by time as ever.
+/// - Any other group only holds what an earlier reading took from a file, or from an import: an explicit choice
+///   replaces it; under the newer-wins rule the times decide, with the library's time being `t_db` (see
+///   [`effective_time`]: not the time of a copy or an import).
+fn takes(s: Standing, explicit: bool, t_file: i64, t_db: i64) -> bool {
+    if s.own {
+        return !explicit && t_file >= t_db;
+    }
+    if s.lightroom {
+        return t_file >= t_db;
+    }
+    explicit || t_file >= t_db
+}
+
+/// The time the library's state of a group counts under the newer-wins rule. For a group the library took from a file
+/// earlier (not changed in graineo, not from Lightroom) the stored time can be that of a copy or an import (old copy
+/// imports kept no file time: the stored time is the moment of the copy). When a packet of the photo says the same as the
+/// library, the time that packet has *now* is the time of the state (its `graineo:RatingTime`, its `xmp:MetadataDate`,
+/// its file time); only when none does, the stored time stands (the file is gone, or the state came from elsewhere,
+/// e.g. a Capture One catalog).
+/// A group that is empty in the library (no stars, flag or label, no keywords) and was not emptied in graineo holds no
+/// state to protect: it counts as never set.
+fn effective_time(s: Standing, stored: i64, empty: bool, known: impl Iterator<Item = Option<i64>>) -> i64 {
+    if s.own || s.lightroom {
+        return stored;
+    }
+    if empty {
+        return 0;
+    }
+    known.flatten().max().unwrap_or(stored)
+}
+
+/// Is the rating group of the library changed in graineo (see [`Standing`])?
+pub(crate) fn own_rating(conn: &rusqlite::Connection, image: i64) -> bool {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM image_rating_own WHERE image = ?1) OR EXISTS(SELECT 1 FROM image WHERE id = ?1 AND changed IS NOT NULL AND changed = rating_time)", [image], |r| r.get(0))
+        .unwrap_or(true)
+}
+
+/// [`reconcile_file_read`] under a choice of the source ([`crate::meta_source::MetaSource`]); a choice other than the
+/// default is explicit (see [`takes`]). `known`: the packets the state was resolved from ([`effective_time`]).
+#[allow(clippy::too_many_arguments)]
+pub fn reconcile_file_read_for(db: &Db, file: i64, path: &Path, format: &str, raw: bool, write: bool, read_result: (ReadResult, Option<i64>), source: crate::meta_source::MetaSource, known: &[crate::meta_source::Packet]) -> R<Outcome> {
+    let explicit = source != crate::meta_source::MetaSource::default();
     let mut e = Outcome::default();
     let Some((orig, db_vals)) = db_values(db, file)? else { return Ok(e) };
+    let (own_keywords, lr) = {
+        let r: Option<(bool, bool)> = db
+            .conn
+            .query_row("SELECT keywords_changed IS NOT NULL, lr_id IS NOT NULL OR lr_state IS NOT NULL FROM image WHERE id = ?1", [orig], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(f)?;
+        r.unwrap_or((true, false))
+    };
+    let (rating_standing, keywords_standing) = (Standing { own: own_rating(&db.conn, orig), lightroom: lr }, Standing { own: own_keywords, lightroom: lr });
     let (g, mtime) = read_result;
     // a file time in the future (clock of a NAS ahead) must not win over every later change in the library
     let mtime = mtime.map(|m| m.min(crate::now()));
@@ -268,19 +361,19 @@ pub fn reconcile_file_read(db: &Db, file: i64, path: &Path, format: &str, raw: b
         ReadResult::Ok(w) => w,
     };
     let mut file_outdated = false;
-    // rating
+    // rating: each part only where the file says it
+    let current = (db_vals.stars, db_vals.flag, db_vals.label);
     if !w.has_rating {
-        if (db_vals.stars, db_vals.flag, db_vals.label) != (0, 0, 0) {
+        if current != (0, 0, 0) {
             file_outdated = true;
             e.in_file.push("Bewertung");
         }
-    } else if (w.stars, w.flag, w.label_over(db_vals.label)) != (db_vals.stars, db_vals.flag, db_vals.label) {
+    } else if w.merged_marks(current) != current {
+        let new = w.merged_marks(current);
         let t_file = w.rating_time.or(mtime).unwrap_or(0);
-        let t_db = db_vals.rating_time.unwrap_or(0);
-        if t_file >= t_db {
-            db.conn
-                .execute("UPDATE image SET stars=?2, flag=?3, label=?4, rating_time=?5 WHERE id=?1", params![orig, w.stars, w.flag, w.label_over(db_vals.label), t_file])
-                .map_err(f)?;
+        let t_db = effective_time(rating_standing, db_vals.rating_time.unwrap_or(0), current == (0, 0, 0), known.iter().filter_map(|p| p.values.as_ref().filter(|v| v.has_rating && v.merged_marks(current) == current).map(|_| Some(p.rating_time))));
+        if takes(rating_standing, explicit, t_file, t_db) {
+            db.conn.execute("UPDATE image SET stars=?2, flag=?3, label=?4, rating_time=?5 WHERE id=?1", params![orig, new.0, new.1, new.2, t_file]).map_err(f)?;
             e.from_file.push("Bewertung");
         } else {
             file_outdated = true;
@@ -295,9 +388,9 @@ pub fn reconcile_file_read(db: &Db, file: i64, path: &Path, format: &str, raw: b
         }
     } else if !equal_kw(&w.keywords, &db_vals.keywords) {
         let t_file = w.keyword_time.or(mtime).unwrap_or(0);
-        let t_db = db_vals.keyword_time.unwrap_or(0);
-        if t_file >= t_db {
-            set_keywords(db, orig, &w.keywords, t_file, false)?;
+        let t_db = effective_time(keywords_standing, db_vals.keyword_time.unwrap_or(0), db_vals.keywords.is_empty(), known.iter().filter_map(|p| p.values.as_ref().filter(|v| v.has_keywords && equal_kw(&v.keywords, &db_vals.keywords)).map(|_| Some(p.keywords_time))));
+        if takes(keywords_standing, explicit, t_file, t_db) {
+            set_file_keywords(db, orig, &w.keywords, t_file)?;
             e.from_file.push("Stichwörter");
         } else {
             file_outdated = true;

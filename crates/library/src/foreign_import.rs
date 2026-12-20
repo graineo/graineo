@@ -579,7 +579,8 @@ fn apply_photo(tx: &Connection, db: &Db, ctx: &Ctx, image: i64, p: &ForeignPhoto
             let path: Vec<String> = k.split('|').map(str::to_string).collect();
             ids.extend(keyword_of(tx, &path)?);
         }
-        crate::keywords::set_ids(db, image, &ids, now, false)?;
+        // a catalog taken over by the user is a change like any other: a later reading of a sidecar (Foto/XMP-Datei) does not replace it
+        crate::keywords::set_ids(db, image, &ids, now, true)?;
     }
     if let Some(t) = &s.title {
         let t = (!t.is_empty()).then_some(t.as_str());

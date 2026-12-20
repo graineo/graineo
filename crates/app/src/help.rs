@@ -317,7 +317,7 @@ pub static HISTORY: Card = card(
 );
 pub static SIDECARS: Card = card(
     "Bearbeitungen, Sterne und Stichwörter zusätzlich als XMP-Datei neben jedes Foto schreiben.",
-    "graineo speichert alles in der Bibliothek. Mit diesem Schalter steht zusätzlich eine Kopie als XMP neben dem Foto – für andere Programme, und sie wandert mit dem Foto mit. Die Originale bleiben unverändert.\n• **Begleitdateien einlesen** – holt Änderungen anderer Programme aus diesen Dateien in die Bibliothek\n• **Camera-Raw-Einstellungen** – schreibt die Entwicklung von RAWs zusätzlich so, dass Lightroom und Camera Raw sie lesen: Grundeinstellungen, Weißabgleich, Präsenz, Farbmischer, Schwarzweiß, Color Grading, Gradationskurve, Details, Objektiv, Effekte, Freistellen. Nicht übertragbar: Looks und Profile, Film, Filmlabor, Masken, Retusche, Perspektive und Sigma-Fotos. Werte, die ein anderes Programm geschrieben hat, bleiben unangetastet",
+    "graineo speichert alles in der Bibliothek. Mit diesem Schalter steht zusätzlich eine Kopie als XMP neben dem Foto – für andere Programme, und sie wandert mit dem Foto mit. Die Originale bleiben unverändert.\n• **Begleitdateien einlesen** – holt Änderungen anderer Programme aus diesen Dateien und aus JPEG, TIFF und DNG in die Bibliothek\n• **Camera-Raw-Einstellungen** – schreibt die Entwicklung von RAWs zusätzlich so, dass Lightroom und Camera Raw sie lesen: Grundeinstellungen, Weißabgleich, Präsenz, Farbmischer, Schwarzweiß, Color Grading, Gradationskurve, Details, Objektiv, Effekte, Freistellen. Nicht übertragbar: Looks und Profile, Film, Filmlabor, Masken, Retusche, Perspektive und Sigma-Fotos. Werte, die ein anderes Programm geschrieben hat, bleiben unangetastet",
     None,
 );
 pub static METADATA_REREAD: Card = card(
@@ -425,21 +425,21 @@ pub static EXPORT_LOSSLESS: Card = card(
 /// Settings → Library → Previews
 pub static PREVIEWS: Card = card(
     "Vorschauen dienen nur der Anzeige, nie dem Export.",
-    "• **Kleine Vorschau** – für Raster, Filmstreifen und Suche; entsteht im Hintergrund für alle Fotos. 1024 px bleibt auch groß scharf, 512 px braucht ein Viertel des Platzes.\n• **Offline-Kopie** – nur für Fotos auf anderen Laufwerken (NAS, externe Platten); zeigt das Foto auch getrennt und wird nie gelöscht. Aus: keine Kopien für getrennte Laufwerke.\n\nUnter 20 GB freiem Platz wird nichts mehr geschrieben. Vorschauen lassen sich jederzeit neu erzeugen.",
+    "• **Kleine Vorschau** – 512, 1024 oder 1280 px für Raster, Filmstreifen, Suche und als Platzhalter beim Öffnen. Neu installiert: 1280 px; ein Update mit vorhandenen Vorschauen behält 512 px. Bearbeitete Fotos zeigen ihre Entwicklung.\n• **Offline-Kopie** – nur für Fotos auf anderen Laufwerken (NAS, externe Platten); sie zeigt das Foto auch ohne das Laufwerk. Die Diashow legt ihre entwickelten Bilder in Bildschirmgröße am selben Platz ab; bei Fotos auf diesem Mac zählen sie zur Cache-Obergrenze.\n• **Obergrenze Offline-Kopien** – eine eigene Grenze: Keine Grenze (Standard), 10, 20, 50 oder 100 GB.\n\nUnter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien; die kleine Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben. Es wird nichts gelöscht.",
     None,
 );
 
 /// Settings → Storage → Cache limit
 pub static CACHE_LIMIT: Card = card(
-    "Begrenzt den Platz, den neu berechenbare Daten auf diesem Mac belegen dürfen.",
-    "• **Auto** (Standard) – 10 % des Laufwerks, mindestens 5 GB, höchstens 50 GB.\n• **10 bis 100 GB** – eine feste Grenze.\n• **Unbegrenzt** – es wird nie etwas automatisch entfernt.\n\nZur Grenze zählt, was neu berechnet werden kann: Vorschauen von Fotos auf diesem Mac (auch die großen der Diashow), Foveon- und HDR-Zwischenspeicher. Ist es mehr, entfernt graineo im Hintergrund, sobald der Mac nichts anderes tut, das Älteste zuerst, bis etwa 90 % der Grenze erreicht sind; die zuletzt benutzten Vorschauen bleiben.\n\nNie automatisch entfernt werden Offline-Kopien und Vorschauen von Fotos auf anderen Laufwerken, entwickelte Vorschauen, Fingerabdrücke und Gesichter. Originale, Bearbeitungen, die Bibliothek und ihre Sicherungen liegen nicht im Cache und sind nie betroffen.\n\n### Hinweis\nEntfernte Vorschauen entstehen bei Bedarf neu. Das kostet beim Blättern Rechenzeit, besonders bei Sigma Quattro und Fotos auf dem NAS.",
+    "Begrenzt den Platz für Vorschauen und Zwischenspeicher.",
+    "• **Auto** (Standard) – 10 % des Laufwerks, mindestens 5 GB, höchstens 50 GB.\n• **10 bis 100 GB** – eine feste Grenze.\n• **Unbegrenzt** – es wird nie etwas automatisch entfernt.\n\nGezählt werden Vorschauen (auch mit Entwicklung, auch von verbundenen externen Laufwerken), die Diashow-Bilder von Fotos auf diesem Mac und der Zwischenspeicher. Offline-Kopien von Fotos auf anderen Laufwerken zählen nicht, sie haben eine eigene Obergrenze; Vorschauen nicht erreichbarer Fotos werden nie gekürzt.\n\nIst es mehr, entfernt graineo im Hintergrund, sobald der Mac nichts anderes tut, das Älteste zuerst, bis etwa 90 % der Grenze erreicht sind; die zuletzt benutzten Vorschauen bleiben. Entfernte Vorschauen entstehen bei Bedarf neu.",
     None,
 );
 
 /// Settings → Storage → overview
 pub static STORAGE: Card = card(
     "Was graineo auf diesem Rechner speichert, je Art.",
-    "• **Kleine und große Vorschauen, Foveon- und HDR-Zwischenspeicher** – lassen sich jederzeit leeren; sie entstehen bei Bedarf neu (das kostet Rechenzeit).\n• **Offline-Kopien** – zeigen Fotos auf getrennten Laufwerken; Leeren nur nach Rückfrage.\n• **Apple-Fotos-Originale** – Arbeitskopien aus iCloud, höchstens 2 GB.\n• **Entwickelte Vorschauen, Module, Protokolle, Sicherungen, Bibliothek** – werden hier nicht geleert.\n\nDer Balken zeigt den Anteil an der Summe; das Ordnersymbol zeigt den Speicherort. Unter 20 GB freiem Platz entstehen keine neuen Vorschauen mehr (es wird nichts gelöscht).",
+    "• **Kleine Vorschauen und Zwischenspeicher** – lassen sich jederzeit leeren und entstehen bei Bedarf neu.\n• **Offline-Kopien** – zeigen Fotos auf anderen Laufwerken; Leeren nur nach Rückfrage, die Kopien nicht verbundener Laufwerke nur auf ausdrücklichen Wunsch.\n• **Apple-Fotos-Originale** – Arbeitskopien aus iCloud, höchstens 2 GB.\n• **System-Daten, Module, Protokolle, Sicherungen, Bibliothek** – werden hier nicht geleert.\n\nDer Balken zeigt den Anteil an der Summe; das Ordnersymbol zeigt den Speicherort. Unter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien (die kleine Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben); es wird nichts gelöscht.",
     None,
 );
 

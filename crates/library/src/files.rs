@@ -347,6 +347,16 @@ pub fn side_copy_with_sum(source: &Path, target: &Path, bytes: &mut dyn FnMut(u6
     Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "keine freie Nebendatei"))
 }
 
+/// Give the copy `to` the modification time of its source `from` (best effort): a copy keeps the time its original
+/// has, as the Finder and Lightroom do. Reading the metadata of a photo and its sidecar ("the newer one", see
+/// [`crate::meta_source`]) compares these times, and the copy order of an import must not decide that. `to` is opened
+/// for writing (Windows needs write access to set the time).
+pub(crate) fn keep_modified(from: &Path, to: &Path) {
+    if let Ok(t) = std::fs::metadata(from).and_then(|m| m.modified()) {
+        let _ = std::fs::File::options().write(true).open(to).and_then(|f| f.set_modified(t));
+    }
+}
+
 /// Renames `from` to `by_key` without ever replacing anything existing (no link, no empty folder either).
 /// If `by_key` already exists – or appears at the same moment – `AlreadyExists` is returned and nothing changes.
 /// macOS: `renamex_np` with `RENAME_EXCL` (atomic). File systems without this support (e.g. some network drives):

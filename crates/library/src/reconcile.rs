@@ -158,20 +158,6 @@ impl Report {
     }
 }
 
-/// Stars from a foreign XMP file next to the photo (`NAME.xmp`); graineo's own XMP
-/// do not count (they only mirror the sidecar).
-pub fn foreign_xmp_stars(photo: &Path) -> Option<i64> {
-    let s = std::fs::read_to_string(photo.with_extension("xmp")).ok()?;
-    if crate::is_own_xmp(&s) {
-        return None;
-    }
-    let i = s.find("xmp:Rating")?;
-    let rest = &s[i + 10..];
-    let rest = rest.trim_start_matches(['=', '"', '>', ' ']);
-    let n: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '-').collect();
-    n.parse().ok()
-}
-
 #[derive(Clone)]
 struct DbFile {
     id: i64,

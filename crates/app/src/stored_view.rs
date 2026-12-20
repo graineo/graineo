@@ -8,8 +8,10 @@
 //! - **Size:** [`MIN_SHARE_PERCENT`] of the long edge needed is enough (see there).
 //! - **Storing:** what the slideshow developed in screen size goes into the same store, reduced to the large level,
 //!   marked as developed and stamped with its fingerprint ([`store`]) – also for photos on this Mac and photos only
-//!   viewed (not in the library). It is an ordinary entry of the store: the upper limit of the cache trims it (least
-//!   recently used first), "regenerate" removes it. Never anywhere else than in the app's cache folder.
+//!   viewed (not in the library). It is an offline entry of the store: for a photo on another drive it is its offline copy
+//!   (the limit of the offline copies); for a photo on this Mac it is ordinary cache that counts towards the cache limit
+//!   (trimmed least recently used first, `Store::set_local_images`). "Regenerate" removes both. Never anywhere else than
+//!   in the app's cache folder.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

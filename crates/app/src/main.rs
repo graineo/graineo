@@ -30,6 +30,7 @@ mod crop_format;
 mod brush_wheel;
 mod strip_marks;
 mod label_names_ui;
+mod meta_source_ui;
 mod foreign_ui_banner;
 mod foreign_ui_catalog;
 mod foreign_ui_jobs;
@@ -537,6 +538,12 @@ fn main() -> eframe::Result {
         }
     });
     // Sigma bases of an earlier computing method (left after an update) leave the disk cache
+    // the stored Sigma bases may take a fixed share of the automatic cache limit of their volume (not a setting); set
+    // here, before the first base is stored (one cheap volume query)
+    if let Some(d) = develop::diskcache::dir() {
+        let auto = library::cache_limit::auto_gb(library::volume_size(&d));
+        develop::diskcache::set_cache_base(auto * library::preview::GB);
+    }
     sysdirs::thread::spawn(|| {
         pools::foreground::wait(std::time::Duration::from_secs(30));
         let n = develop::diskcache::sweep_stale();

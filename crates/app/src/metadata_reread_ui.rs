@@ -90,7 +90,7 @@ impl LibraryView {
         });
     }
 
-    fn start_reread(&mut self, files: Vec<i64>, sidecar: bool, ctx: &egui::Context) {
+    fn start_reread(&mut self, files: Vec<i64>, sidecar: bool, source: library::meta_source::MetaSource, ctx: &egui::Context) {
         let Some(path) = self.db.as_ref().map(|d| d.path.clone()) else { return };
         let c = ctx.clone();
         RUNNING.store(true, Ordering::Relaxed);
@@ -100,7 +100,7 @@ impl LibraryView {
         sysdirs::thread::spawn(move || {
             pools::platform::background_priority();
             let r = Db::open(&path).map_err(|e| e.to_string()).and_then(|db| {
-                library::metadata_reread::run(&db, &files, sidecar, &CANCEL, &|d, _| {
+                library::metadata_reread::run(&db, &files, sidecar, source, &CANCEL, &|d, _| {
                     DONE.store(d, Ordering::Relaxed);
                     c.request_repaint();
                 })
@@ -119,9 +119,9 @@ impl LibraryView {
                     return;
                 }
                 if sidecars == 0 {
-                    self.start_reread(files, false, ctx);
+                    self.start_reread(files, false, Default::default(), ctx);
                 } else {
-                    self.dialog = Some(Dialog::Reread { files, photos, sidecars, take: false });
+                    self.dialog = Some(Dialog::Reread { files, photos, sidecars, take: false, source: Default::default() });
                 }
             }
             Some(Finished::Done(Ok(o))) => {
@@ -146,7 +146,7 @@ impl LibraryView {
 
     /// The question, drawn by `dialogs`; returns whether the dialog stays open.
     pub(super) fn reread_dialog(&mut self, ctx: &egui::Context, d: Dialog) -> Option<Dialog> {
-        let Dialog::Reread { files, photos, sidecars, mut take } = d else { return Some(d) };
+        let Dialog::Reread { files, photos, sidecars, mut take, mut source } = d else { return Some(d) };
         let title = crate::trf!("Metadaten neu einlesen · {a}", a = crate::dialog::count(photos, crate::tr("Foto"), crate::tr("Fotos")));
         let answer = crate::dialog::show(
             ctx,
@@ -159,21 +159,26 @@ impl LibraryView {
                     ui.allocate_ui(egui::vec2(w, 0.0), |ui| crate::dialog::text(ui, crate::tr("Liest Datum, Kamera, Objektiv, Belichtung, Ort, Maße und Ausrichtung neu aus den Dateien.")));
                     crate::help::info(ui, "metadata-reread", "Metadaten neu einlesen", &crate::help::METADATA_REREAD);
                 });
-                crate::dialog::hint(ui, &crate::trf!("Neben {a} liegt eine XMP-Begleitdatei.", a = crate::dialog::count(sidecars, crate::tr("Foto"), crate::tr("Fotos"))));
+                crate::dialog::hint(ui, &crate::trf!("{a} mit XMP-Begleitdatei oder eingebetteten Angaben.", a = crate::dialog::count(sidecars, crate::tr("Foto"), crate::tr("Fotos"))));
                 crate::dialog::options(ui, |ui| {
-                    crate::dialog::option(ui, &mut take, crate::tr("Bewertung, Stichwörter, Etikett aus XMP"), crate::tr("Ersetzt die Werte der Bibliothek; Entwicklung bleibt."), None);
+                    crate::dialog::option(ui, &mut take, crate::tr("Bewertung, Stichwörter, Etikett aus Foto und XMP"), crate::tr("Ersetzt die Werte der Bibliothek; Entwicklung bleibt."), None);
                 });
+                if take {
+                    crate::lr::card_row(ui, crate::meta_source_ui::LABEL, 64.0, |ui| {
+                        crate::meta_source_ui::choice(ui, &mut source);
+                    });
+                }
                 crate::dialog::hint(ui, &crate::trf!("Dateien bleiben unverändert; {k} macht es rückgängig.", k = crate::shortcuts::display("undo")));
             },
             crate::dialog::Buttons::confirm(crate::tr("Einlesen"), true),
         );
         match answer {
             crate::dialog::Answer::Primary => {
-                self.start_reread(files, take, ctx);
+                self.start_reread(files, take, source, ctx);
                 None
             }
             crate::dialog::Answer::Cancel => None,
-            crate::dialog::Answer::Open => Some(Dialog::Reread { files, photos, sidecars, take }),
+            crate::dialog::Answer::Open => Some(Dialog::Reread { files, photos, sidecars, take, source }),
         }
     }
 }

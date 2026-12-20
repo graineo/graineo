@@ -264,7 +264,7 @@ Körnigkeit (RMS)	粒状度（RMS）
 im Datenblatt nicht angegeben	データシートに記載なし
 Angaben	詳細
 Höchste Dichte	最高濃度
-Quelle	出典
+Quelle	ソース
 Belichtung (log, 0 = Mittelgrau) → Dichte	露光（log、0 = 中間グレー）→ 濃度
 Balken: wie viel vom Foto bei dieser Belichtung auf den Film fällt	バー: この露光量になる写真の割合
 Wellenlänge (nm) → relative Empfindlichkeit (log)	波長（nm）→ 相対感度（log）
@@ -2277,8 +2277,6 @@ Alle zurücklegen	すべて戻す
 {a} Dateien · {b}	{a}ファイル · {b}
 {a} Dateien endgültig gelöscht.	{a}ファイルを完全に削除しました。
 {a} Dateien zurückgelegt; sie erscheinen beim nächsten Abgleich der Netzlaufwerke (spätestens nach 5 Minuten) wieder in der Bibliothek.	{a}ファイルを戻しました。次回のネットワークドライブの同期（遅くとも5分後）でライブラリに再び表示されます。
-Entwickelte Vorschauen	現像済みプレビュー
-Alle Vorschauen neu rechnen	すべてのプレビューを再計算
 Rechnet die Vorschauen von JPEG-, HEIC-, TIFF- und PNG-Originalen, die in Lightroom bearbeitet wurden, mit graineos eigener Entwicklung statt der unbearbeiteten Datei, damit beim Bearbeiten kein Sprung entsteht. Läuft im Hintergrund und setzt nach einem Anhalten fort. Selbst bearbeitete Fotos bleiben unberührt.	Lightroomで編集したJPEG、HEIC、TIFF、PNGのオリジナルについて、未編集のファイルではなく graineo 独自の現像でプレビューを計算し直し、編集を始めたときに見た目が急に変わらないようにします。バックグラウンドで実行され、停止しても続きから再開します。ご自身で編集した写真は変更しません。
 Anhalten	停止
 Von vorn	最初から
@@ -2849,8 +2847,6 @@ Paket prüfen und App ersetzen	パッケージを確認してアプリを置き�
 graineo startet neu …	graineoを再起動しています…
 Update nicht installiert	アップデートはインストールされませんでした
 Release-Seite öffnen	リリースページを開く
-Alle Vorschauen werden gelöscht und im Hintergrund neu erzeugt, zuerst die sichtbaren.	すべてのプレビューを削除し、バックグラウンドで再生成します（表示中のものが先）。
-Alle Vorschauen werden gelöscht und im Hintergrund neu erzeugt, zuerst die sichtbaren. {a} Fotos sind gerade nicht erreichbar: ihre Vorschauen bleiben und werden erst neu erzeugt, wenn der Speicherort wieder verbunden ist.	すべてのプレビューを削除し、バックグラウンドで再生成します（表示中のものが先）。{a} 枚の写真は現在アクセスできないため、プレビューを残し、保存場所が再接続されてから再生成します。
 Kleine Vorschau	小プレビュー
 Kleine Vorschauen	小プレビュー
 Neu erzeugen	再生成
@@ -3218,7 +3214,7 @@ Hochfrequente Farbanteile nach dem Referenz-Demosaik (RCD bzw. Markesteijn 3). M
 • **Orange** – Helligkeitsabfall laut Profil (Kamera bzw. lensfun)\n• **Grünes Gitter** – Verzeichnung, wie die Korrektur sie aufheben würde	• **オレンジ** – プロファイルに基づく明るさの低下（カメラまたは lensfun）\n• **緑のグリッド** – 補正で打ち消される歪曲
 ## Untere Zeile\nFlaggen, mindestens n Sterne, Farbetiketten, Art (Fotos, Videos), RAW+JPEG als ein Foto. Ein zweiter Klick nimmt einen Filter weg.\n\n## Oben rechts\n• **Trichter** – Metadaten-Spalten (Kamera, Objektiv, Blende …) mit Trefferzahlen\n• **Sortierung** – und ihre Richtung\n• **Chips** unter der Leiste – aktive Filter; einzeln entfernen, zurücksetzen oder als Smart-Sammlung sichern\n\n## Suche\nFreie Wörter suchen in Dateiname, Ordner, Stichwörtern, KI-Beschreibung, Bildtext, Sammlungen, Kamera und Objektiv – auch Wortformen und Teile („5436“ findet DP2M5436).\n\n### Suchsyntax\n• a b – beide · a | b – eines · -wort – ohne · "…" – genau diese Folge\n• objektiv:, kamera:, blende:<=2.8, brennweite:20-35, iso:>=1600, zeit:<=1/60, jahr:, datum:>2020-05, stichwort:, ordner:, sterne:>=3, format:, etikett:rot, ki:gut\n• ↓/↑ und ↩ übernehmen einen Vorschlag	## 下の行\nフラグ、n 個以上の星、カラーラベル、種類（写真、動画）、RAW+JPEG を 1 枚として扱う。もう一度クリックするとフィルターを解除します。\n\n## 右上\n• **ファンネル** – メタデータの列（カメラ、レンズ、絞り …）とヒット数\n• **並べ替え** – とその向き\n• **チップ** バーの下 – 有効なフィルター。個別に削除、リセット、またはスマートコレクションとして保存\n\n## 検索\n自由な語句で、ファイル名、フォルダー、キーワード、AI の説明、キャプション、コレクション、カメラ、レンズを検索します。語形や一部分にも対応（「5436」で DP2M5436 が見つかる）。\n\n### 検索構文\n• a b – 両方 · a | b – いずれか · -語 – 除外 · "…" – この並びのとおり\n• objektiv:、kamera:、blende:<=2.8、brennweite:20-35、iso:>=1600、zeit:<=1/60、jahr:、datum:>2020-05、stichwort:、ordner:、sterne:>=3、format:、etikett:rot、ki:gut\n• ↓/↑ と ↩ で候補を採用
 • **Prüfen** – gleicht die Bibliothek mit den Ordnern ab: nimmt neue Fotos auf, meldet fehlende und nicht verbundene\n• **Neu aufbauen** – erzeugt die Bibliothek frisch aus Ordnern, Begleitdateien und Lightroom; die alte bleibt daneben liegen\n\nOhne Begleitdateien stecken die Bearbeitungen nur in der Bibliothek und ihren Sicherungen.	• **チェック** – ライブラリをフォルダと同期します。新しい写真を追加し、見つからない写真と未接続の写真を報告します\n• **再構築** – フォルダ、サイドカーファイル、Lightroomからライブラリを新しく作成します。古いライブラリはそのまま残ります\n\nサイドカーファイルがない場合、現像設定はライブラリとそのバックアップにしか残りません。
-graineo speichert alles in der Bibliothek. Mit diesem Schalter steht zusätzlich eine Kopie als XMP neben dem Foto – für andere Programme, und sie wandert mit dem Foto mit. Die Originale bleiben unverändert.\n• **Begleitdateien einlesen** – holt Änderungen anderer Programme aus diesen Dateien in die Bibliothek\n• **Camera-Raw-Einstellungen** – schreibt die Entwicklung von RAWs zusätzlich so, dass Lightroom und Camera Raw sie lesen: Grundeinstellungen, Weißabgleich, Präsenz, Farbmischer, Schwarzweiß, Color Grading, Gradationskurve, Details, Objektiv, Effekte, Freistellen. Nicht übertragbar: Looks und Profile, Film, Filmlabor, Masken, Retusche, Perspektive und Sigma-Fotos. Werte, die ein anderes Programm geschrieben hat, bleiben unangetastet	graineo はすべてをライブラリに保存します。このスイッチをオンにすると、他のプログラム向けに XMP のコピーも写真の横に置かれ、写真と一緒に移動します。元ファイルは変更されません。\n• **サイドカーファイルを読み込む** – 他のプログラムによる変更をこれらのファイルからライブラリへ取り込みます\n• **Camera Raw 設定** – RAW の現像を Lightroom と Camera Raw が読める形でも書き込みます：基本補正、ホワイトバランス、外観、カラーミキサー、白黒、カラーグレーディング、トーンカーブ、ディテール、レンズ、効果、切り抜き。引き継がれないもの：ルックとプロファイル、フィルム、フィルムラボ、マスク、レタッチ、遠近補正、Sigma の写真。他のアプリが書いた値はそのまま残ります
+graineo speichert alles in der Bibliothek. Mit diesem Schalter steht zusätzlich eine Kopie als XMP neben dem Foto – für andere Programme, und sie wandert mit dem Foto mit. Die Originale bleiben unverändert.\n• **Begleitdateien einlesen** – holt Änderungen anderer Programme aus diesen Dateien und aus JPEG, TIFF und DNG in die Bibliothek\n• **Camera-Raw-Einstellungen** – schreibt die Entwicklung von RAWs zusätzlich so, dass Lightroom und Camera Raw sie lesen: Grundeinstellungen, Weißabgleich, Präsenz, Farbmischer, Schwarzweiß, Color Grading, Gradationskurve, Details, Objektiv, Effekte, Freistellen. Nicht übertragbar: Looks und Profile, Film, Filmlabor, Masken, Retusche, Perspektive und Sigma-Fotos. Werte, die ein anderes Programm geschrieben hat, bleiben unangetastet	graineo はすべてをライブラリに保存します。このスイッチをオンにすると、他のプログラム向けに XMP のコピーも写真の横に置かれ、写真と一緒に移動します。元ファイルは変更されません。\n• **サイドカーファイルを読み込む** – 他のプログラムによる変更をこれらのファイルおよびJPEG・TIFF・DNGからライブラリへ取り込みます\n• **Camera Raw 設定** – RAW の現像を Lightroom と Camera Raw が読める形でも書き込みます：基本補正、ホワイトバランス、外観、カラーミキサー、白黒、カラーグレーディング、トーンカーブ、ディテール、レンズ、効果、切り抜き。引き継がれないもの：ルックとプロファイル、フィルム、フィルムラボ、マスク、レタッチ、遠近補正、Sigma の写真。他のアプリが書いた値はそのまま残ります
 Der Katalog wird nur gelesen; Lightroom und die Fotos bleiben unverändert.\n• **Erneut importieren** – holt spätere Änderungen aus Lightroom nach; was du seither in graineo geändert hast, bleibt\n• **Smart-Sammlungen** – kommen nur mit ihrem Namen	カタログは読み取るだけです。Lightroom と写真は変更されません。\n• **再読み込み** – Lightroom でその後に加えた変更を取り込みます。それ以降に graineo で変更した内容は保持されます\n• **スマートコレクション** – 名前だけが取り込まれます
 Übernommen werden Entwicklung, Freistellen und Drehung, Masken und virtuelle Kopien. Danach braucht graineo den Katalog nicht mehr.\n• Eigene Einstellungen aus graineo bleiben; schon übernommene Fotos werden übersprungen.\n• **Abbrechen** hält nach dem aktuellen Foto an; ein neuer Lauf macht dort weiter.\n• Fotos auf nicht verbundenen Laufwerken folgen beim nächsten Lauf.\n\n### Tipp\nDas Protokoll liegt im Ordner „reports“ der Bibliothek.	現像設定、切り抜きと回転、マスク、仮想コピーが取り込まれます。その後、graineo はカタログを必要としません。\n• graineo での独自の設定は保持され、取り込み済みの写真はスキップされます。\n• **キャンセル**は現在の写真の後で停止し、次回の実行はそこから続きます。\n• 未接続のドライブにある写真は、次回の実行で取り込まれます。\n\n### ヒント\nログはライブラリの「reports」フォルダにあります。
 ## Links\n• **Ansicht** – Aktuell, Standardentwicklung | Aktuell (Y), Standardentwicklung (\\), Kamera-JPEG (⇧R); ein Klick auf das Schild links wählt den Vergleich (Standardentwicklung, Lightroom-Start, Kamera-JPEG, Version)\n• **Sterne, Markieren, Ablehnen** – 1–5, P, X\n\n## Rechts\n• **Freistellen** (R), **Clipping** (J)\n• **HDR** – Fotos mit Gain-Map heller als Weiß (nur auf HDR-Bildschirmen)\n• **Info-Einblendung** (I)\n• **Gesichter** – Rahmen mit Namen; Klick auf das Schild benennt, „?“ = Vorschlag\n• **Drehen** (⌘R / ⇧⌘R), **Zoom** (− / Stufe / +)\n• **!** – Zustand des Fotos (z. B. beschädigt); ein Klick erklärt ihn\n\n### Tasten\nZ oder Leertaste: Einpassen ↔ 100 %. Klick ins Bild: 100 % an dieser Stelle.	## 左\n• **表示** – 現在、標準現像 | 現在（Y）、標準現像（\\）、カメラ JPEG（⇧R）。左のタグをクリックすると比較対象を選択（標準現像、Lightroom 開始時、カメラ JPEG、バージョン）\n• **星、フラグ、除外** – 1–5、P、X\n\n## 右\n• **切り抜き**（R）、**クリッピング**（J）\n• **HDR** – ゲインマップ付きで白より明るい写真（HDR ディスプレイのみ）\n• **情報オーバーレイ**（I）\n• **顔** – 名前付きの枠。タグをクリックして名前を付ける、「?」= 候補\n• **回転**（⌘R / ⇧⌘R）、**ズーム**（− / 段階 / +）\n• **!** – 写真の状態（例: 破損）。クリックで説明\n\n### キー\nZ またはスペース: 全体表示 ↔ 100 %。画像をクリック: その位置を 100 % 表示。
@@ -3853,13 +3849,11 @@ Obergrenze des Caches	キャッシュの上限
 Obergrenze	上限
 Unbegrenzt	無制限
 Vorschauen von Fotos auf diesem Mac	このMac上の写真のプレビュー
-Foveon-Zwischenspeicher	Foveonの中間データ
 Offline-Kopien, andere Laufwerke	オフラインコピーと他のドライブのプレビュー
 Übriges (Fingerabdrücke, Gesichter)	その他(フィンガープリント、顔)
 Vorschau-Cache bereinigen	プレビューキャッシュを整理
 Bereinigen	整理
 Es gibt nichts zu entfernen.	削除するものはありません。
-Es werden etwa {a} entfernt: die ältesten Foveon- und HDR-Zwischenspeicher und die am längsten nicht angesehenen Vorschauen von Fotos auf diesem Mac. Sie werden bei Bedarf neu erzeugt; das kostet beim Blättern Rechenzeit, besonders bei Sigma Quattro. Originale, Bearbeitungen, Offline-Kopien und entwickelte Vorschauen bleiben.	約{a}を削除します: 最も古いFoveonおよびHDRの中間データと、このMac上の写真のうち最も長く表示されていないプレビュー。必要に応じて再作成されます。ブラウズ中に計算時間がかかります(特にSigma Quattro)。オリジナル、編集内容、オフラインコピー、現像済みプレビューは残ります。
 Die Obergrenze wird dadurch nicht erreicht: der Rest ist geschützt oder erst kürzlich benutzt.	この方法では上限に達しません。残りは保護されているか、最近使われています。
 Jetzt bereinigen …	今すぐ整理…
 Zuerst eine Obergrenze wählen	先に上限を選んでください
@@ -6739,8 +6733,6 @@ Die Quellen bleiben. Mit dem HDR verschwinden:	ソースは残ります。HDRと
 {a} ohne eigene Datei – nichts zu verschieben	{a}には独自のファイルがありません – 移動するものはありません
 {a} ohne eigene Datei bleiben, wo sie sind	{a}には独自のファイルがないため、そのまま残ります
 HDR-Rezept nicht lesbar – es wird nicht überschrieben	HDRレシピを読み込めません – 上書きされません
-HDR-Zwischenspeicher	HDRの中間データ
-HDR-Fotos bleiben; ihr Bild wird beim Öffnen aus den Quellen neu berechnet	HDR写真は残ります。画像は開くときにソースから再計算されます
 Nicht aktuell – die Berechnung wurde abgebrochen	最新ではありません – 計算がキャンセルされました
 {a}: andere Kamera oder Sensorgröße	{a}: カメラまたはセンサーサイズが異なります
 {n} Aufnahmen: mindestens {m} nötig	{n}枚: 少なくとも{m}枚必要です
@@ -6829,8 +6821,8 @@ Keine Fotos zum Einlesen.	読み込む写真がありません。
 Metadaten neu einlesen	メタデータを再読み込み
 Metadaten neu einlesen · {a}	メタデータを再読み込み · {a}
 Liest Datum, Kamera, Objektiv, Belichtung, Ort, Maße und Ausrichtung neu aus den Dateien.	日時、カメラ、レンズ、露出、場所、サイズ、向きをファイルから再読み込みします。
-Neben {a} liegt eine XMP-Begleitdatei.	{a}の横にXMPサイドカーがあります。
-Bewertung, Stichwörter, Etikett aus XMP	XMPのレーティング・キーワード・ラベル
+{a} mit XMP-Begleitdatei oder eingebetteten Angaben.	{a}はXMPサイドカーまたは埋め込みデータあり。
+Bewertung, Stichwörter, Etikett aus Foto und XMP	写真とXMPのレーティング・キーワード・ラベル
 Ersetzt die Werte der Bibliothek; Entwicklung bleibt.	ライブラリの値を置き換えます。現像は残ります。
 Dateien bleiben unverändert; {k} macht es rückgängig.	ファイルは変更されません。{k}で元に戻せます。
 Einlesen	読み込む
@@ -8176,18 +8168,9 @@ Aus der Datei gelesen; eine Änderung gilt in graineo und im Export	ファイル
 {f} für {n} Fotos gesetzt	{n} 枚の写真に {f} を設定しました
 Zum Bearbeiten zur Bibliothek hinzufügen oder im Menü ⋯ des offenen Ordners „Bewertungen als XMP“ einschalten	編集するにはライブラリに追加するか、開いているフォルダーの ⋯ メニューで「評価を XMP に」をオンにしてください
 Nutzung	使用条件
-Begrenzt den Platz, den neu berechenbare Daten auf diesem Mac belegen dürfen.	再計算できるデータがこの Mac で使える容量を制限します。
-• **Auto** (Standard) – 10 % des Laufwerks, mindestens 5 GB, höchstens 50 GB.\n• **10 bis 100 GB** – eine feste Grenze.\n• **Unbegrenzt** – es wird nie etwas automatisch entfernt.\n\nZur Grenze zählt, was neu berechnet werden kann: Vorschauen von Fotos auf diesem Mac (auch die großen der Diashow), Foveon- und HDR-Zwischenspeicher. Ist es mehr, entfernt graineo im Hintergrund, sobald der Mac nichts anderes tut, das Älteste zuerst, bis etwa 90 % der Grenze erreicht sind; die zuletzt benutzten Vorschauen bleiben.\n\nNie automatisch entfernt werden Offline-Kopien und Vorschauen von Fotos auf anderen Laufwerken, entwickelte Vorschauen, Fingerabdrücke und Gesichter. Originale, Bearbeitungen, die Bibliothek und ihre Sicherungen liegen nicht im Cache und sind nie betroffen.\n\n### Hinweis\nEntfernte Vorschauen entstehen bei Bedarf neu. Das kostet beim Blättern Rechenzeit, besonders bei Sigma Quattro und Fotos auf dem NAS.	• **自動**（標準）– ドライブの 10 %、最小 5 GB、最大 50 GB。\n• **10〜100 GB** – 固定の上限。\n• **無制限** – 自動では何も削除しません。\n\n上限に数えるのは再計算できるもの：この Mac の写真のプレビュー（スライドショーの大きなものを含む）、Foveon と HDR のキャッシュ。超えると、Mac が空いているときにバックグラウンドで古いものから約 90 % まで削除します。最近使ったプレビューは残ります。\n\n自動で削除しないもの：オフラインコピーと他のドライブの写真のプレビュー、現像済みプレビュー、指紋、顔。オリジナル、編集、ライブラリとそのバックアップはキャッシュになく、影響を受けません。\n\n### 注意\n削除したプレビューは必要なときに作り直されます。閲覧時に計算時間がかかります（特に Sigma Quattro と NAS 上の写真）。
 Was graineo auf diesem Rechner speichert, je Art.	graineo がこのコンピュータに保存しているもの（種類別）。
-• **Kleine und große Vorschauen, Foveon- und HDR-Zwischenspeicher** – lassen sich jederzeit leeren; sie entstehen bei Bedarf neu (das kostet Rechenzeit).\n• **Offline-Kopien** – zeigen Fotos auf getrennten Laufwerken; Leeren nur nach Rückfrage.\n• **Apple-Fotos-Originale** – Arbeitskopien aus iCloud, höchstens 2 GB.\n• **Entwickelte Vorschauen, Module, Protokolle, Sicherungen, Bibliothek** – werden hier nicht geleert.\n\nDer Balken zeigt den Anteil an der Summe; das Ordnersymbol zeigt den Speicherort. Unter 20 GB freiem Platz entstehen keine neuen Vorschauen mehr (es wird nichts gelöscht).	• **小・大プレビュー、Foveon と HDR のキャッシュ** – いつでも空にできます。必要なときに作り直されます（計算時間がかかります）。\n• **オフラインコピー** – 接続されていないドライブの写真を表示します。確認後にのみ空にします。\n• **Apple 写真のオリジナル** – iCloud からの作業コピー、最大 2 GB。\n• **現像済みプレビュー、モジュール、ログ、バックアップ、ライブラリ** – ここでは空にしません。\n\nバーは合計に対する割合、フォルダアイコンは保存場所を示します。空き容量が 20 GB 未満になると新しいプレビューは作られません（何も削除しません）。
 Foveon: Schichten	Foveon：レイヤー
-Entstehen im Hintergrund neu; die Vorschauen von Fotos auf anderen Laufwerken bleiben.	バックグラウンドで作り直されます。他のドライブの写真のプレビューは残ります。
-Diashow und große Ansicht rechnen sie bei Bedarf neu.	スライドショーと大きな表示が必要に応じて再計算します。
-Fotos auf nicht verbundenen Laufwerken sind danach nicht mehr groß zu sehen.	接続されていないドライブの写真は、その後大きく表示できません。
-Sigma-Fotos öffnen danach einmal langsamer.	Sigma の写真はその後一度だけ開くのが遅くなります。
 In Apple Fotos ändert sich nichts; Originale werden beim Bearbeiten neu geladen.	Apple 写真では何も変わりません。オリジナルは編集時に再読み込みされます。
-Zeigen deine Entwicklung im Raster; neu rechnen unter „Entwickelte Vorschauen“	グリッドで現像結果を表示します。「現像済みプレビュー」で再計算
-Für Duplikat- und Gesichtssuche	重複と顔の検索用
 Verwalten unter Einstellungen → Module	設定 → モジュール で管理
 Für Fehlerberichte	エラーレポート用
 Sicherungen werden hier nie gelöscht	バックアップはここでは削除されません
@@ -8195,7 +8178,6 @@ Bewertungen, Stichwörter und Bearbeitungen; wird hier nie geleert	評価、キ�
 {n} geleert: {a} frei geworden	{n} を空にしました：{a} 解放
 Gesperrt, solange aufgeräumt wird	整理中はロックされています
 Gibt {a} frei. {c}	{a} を解放します。{c}
-Gibt {a} frei. Fotos auf nicht verbundenen Laufwerken sind danach nicht mehr groß zu sehen, bis das Laufwerk wieder verbunden ist; dann entstehen die Offline-Kopien im Hintergrund neu. Originale und Bearbeitungen bleiben.	{a} を解放します。接続されていないドライブの写真は、再接続されるまで大きく表示できません。再接続後、オフラインコピーはバックグラウンドで作り直されます。オリジナルと編集は残ります。
 Offline-Kopien löschen	オフラインコピーを削除
 Speicherplatz	ストレージ容量
 {a} · frei {f} von {v}	{a} · 空き {f} / {v}
@@ -8204,13 +8186,9 @@ Speicherplatz	ストレージ容量
 Bereinigt den Cache: {a} von {b}	キャッシュを整理中：{a} / {b}
 Räumt auf, weil die Obergrenze überschritten ist: {a} von {b}	上限を超えたため整理中：{a} / {b}
 Vorschauen pausiert: nur noch {f} frei, neue entstehen erst wieder ab {m}. Es wird nichts gelöscht.	プレビューは一時停止中：空きは {f} のみ。{m} 以上で再開します。何も削除しません。
-Foveon-Zwischenspeicher pausiert: nur noch {f} frei.	Foveon キャッシュは一時停止中：空きは {f} のみ。
 Auto ({g} GB)	自動（{g} GB）
 Zählt zur Obergrenze	上限に数える量
-Was neu berechnet werden kann: Vorschauen von Fotos auf diesem Mac, Foveon- und HDR-Zwischenspeicher	再計算できるもの：この Mac の写真のプレビュー、Foveon と HDR のキャッシュ
-Große Vorschauen	大きなプレビュー
 Apple-Fotos-Originale	Apple 写真のオリジナル
-Fingerabdrücke, Gesichter	指紋、顔
 Protokolle	ログ
 Sicherungen der Bibliothek	ライブラリのバックアップ
 Die genaue Foveon-Basis ließ sich nicht darstellen. graineo zeigt die eigene Entwicklung; beim nächsten Öffnen wird es erneut versucht.	正確な Foveon ベースを表示できなかったため、graineo 独自の現像を表示しています。次回開いたときに再試行します。
@@ -9134,7 +9112,6 @@ Format nicht unterstützt	非対応の形式
 Die Web-Version kann diese Kamera oder dieses Dateiformat nicht lesen	Web 版はこのカメラまたはファイル形式を読み込めません
 Für den Speicher des Browsers zu groß	ブラウザーのメモリーには大きすぎます
 Aus dieser Datei entsteht im Browser keine Vorschau	ブラウザーではこのファイルからプレビューを作成できません
-• **Kleine Vorschau** – für Raster, Filmstreifen und Suche; entsteht im Hintergrund für alle Fotos. 1024 px bleibt auch groß scharf, 512 px braucht ein Viertel des Platzes.\n• **Offline-Kopie** – nur für Fotos auf anderen Laufwerken (NAS, externe Platten); zeigt das Foto auch getrennt und wird nie gelöscht. Aus: keine Kopien für getrennte Laufwerke.\n\nUnter 20 GB freiem Platz wird nichts mehr geschrieben. Vorschauen lassen sich jederzeit neu erzeugen.	• **小プレビュー** – グリッド、フィルムストリップ、検索用。すべての写真についてバックグラウンドで作成されます。1024 px なら大きくても鮮明で、512 px なら容量は 4 分の 1 です。\n• **オフラインコピー** – 他のドライブ（NAS、外付けディスク）にある写真のみ。切断中も写真を表示でき、削除されません。オフにすると、接続されていないドライブ用のコピーは作成しません。\n\n空き容量が 20 GB を下回ると、それ以上書き込まれません。プレビューはいつでも再生成できます。
 Objektivnamen lesen	レンズ名を読み込み中
 Objektivnamen lesen · {a} von {b}	レンズ名を読み込み中 · {a} / {b}
 Aus: keine Kopien für getrennte Laufwerke	オフ：接続されていないドライブ用のコピーなし
@@ -9154,9 +9131,6 @@ Obergrenze Offline-Kopien	オフラインコピーの上限
 Grenze überschritten · {a} auf nicht erreichbaren Laufwerken	上限超過 · 接続されていないドライブに {a}
 Überschritten, Laufwerk fehlt	超過、ドライブなし
 Bei voller Grenze weichen zuerst die am längsten nicht angesehenen Kopien erreichbarer Fotos. Nicht erreichbare Fotos bleiben geschützt. Neue Kopien pausieren bei der Grenze.	上限に達すると、アクセス可能な写真のうち最も長く表示されていないコピーから削除されます。接続されていない写真のコピーは保護されます。新しいコピーは上限で一時停止します。
-Letzte Ansichten löschen	最近の表示を削除
-Die letzten Ansichten entstehen beim Öffnen neu; Rastervorschauen bleiben.	最近の表示は開いたときに再作成されます。グリッドのプレビューは残ります。
-Gibt {a} frei. Die letzten Ansichten entstehen beim Öffnen neu; Rastervorschauen, Originale und Bearbeitungen bleiben.	{a} を解放します。最近の表示は開いたときに再作成されます。グリッドのプレビュー、元画像、編集内容は残ります。
 Zeitstrahl	タイムライン
 Nur bei Sortierung nach Aufnahme	撮影日時で並べ替えたときのみ
 Tri-X 400 · Reportage hart	Tri-X 400 · 硬調ルポルタージュ
@@ -9235,3 +9209,27 @@ Zum Wert springen	値へジャンプ
 Monat, Buchstabe, Sterne … zwischen den Fotos	月・文字・星などを写真の間に表示
 Sprungleiste ein/aus	ジャンプバーのオン/オフ
 Gruppenüberschriften ein/aus	グループ見出しのオン/オフ
+Neuere	新しい方
+XMP-Datei	XMPファイル
+Je Foto die zuletzt geänderten Metadaten	写真ごとに最後に変更されたメタデータ
+Metadaten aus der Bilddatei bevorzugen	画像ファイル内のメタデータを優先
+Metadaten aus der XMP-Begleitdatei bevorzugen	XMPサイドカーファイルのメタデータを優先
+Alle Vorschauen werden gelöscht und im Hintergrund neu erzeugt. Fotos auf nicht verbundenen Laufwerken behalten ihre.	すべてのプレビューを削除し、バックグラウンドで再生成します。接続されていないドライブ上の写真は、そのまま残ります。
+Auch Kopien nicht verbundener Laufwerke	接続されていないドライブのコピーも対象にする
+Begrenzt den Platz für Vorschauen und Zwischenspeicher.	プレビューと中間データが使える容量を制限します。
+Bereits gerechnete Zwischenstände, z. B. von Sigma-Fotos und HDR. Entstehen bei Bedarf neu.	計算済みの中間結果（SigmaやHDRの写真など）。必要になると再び作られます。
+Diese Fotos zeigen kein Bild, bis das Laufwerk wieder verbunden ist.	これらの写真は、ドライブが再接続されるまで画像が表示されません。
+Entstehen im Hintergrund neu; die Vorschauen von Fotos auf gerade nicht verbundenen Laufwerken bleiben.	バックグラウンドで再生成されます。現在接続されていないドライブ上の写真のプレビューは残ります。
+Gibt {a} frei. Alle Offline-Kopien werden gelöscht und bei Bedarf neu erzeugt.	{a} を解放します。すべてのオフラインコピーを削除し、必要になると再び作ります。
+Merkt sich die Bearbeitungsstände der Vorschauen; dazu Gesichtsbilder und entpackte Filmdaten. Wird nie geleert.	プレビューの編集状態のほか、顔画像と展開済みのフィルムデータを保持します。削除されることはありません。
+Offline-Kopien von Fotos auf verbundenen Laufwerken werden gelöscht und bei Bedarf neu erzeugt. Die Kopien nicht verbundener Laufwerke bleiben.	接続されているドライブ上の写真のオフラインコピーを削除し、必要になると再び作ります。接続されていないドライブのコピーは残ります。
+Zwischenspeicher pausiert: nur noch {f} frei.	中間データは一時停止中：空きは {f} のみ。
+• **Kleine Vorschauen und Zwischenspeicher** – lassen sich jederzeit leeren und entstehen bei Bedarf neu.\n• **Offline-Kopien** – zeigen Fotos auf anderen Laufwerken; Leeren nur nach Rückfrage, die Kopien nicht verbundener Laufwerke nur auf ausdrücklichen Wunsch.\n• **Apple-Fotos-Originale** – Arbeitskopien aus iCloud, höchstens 2 GB.\n• **System-Daten, Module, Protokolle, Sicherungen, Bibliothek** – werden hier nicht geleert.\n\nDer Balken zeigt den Anteil an der Summe; das Ordnersymbol zeigt den Speicherort. Unter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien (die kleine Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben); es wird nichts gelöscht.	• **小プレビューと中間データ** – いつでも空にでき、必要になると再び作られます。\n• **オフラインコピー** – 他のドライブ上の写真を表示します。空にするのは確認の後のみで、接続されていないドライブのコピーは明示的に求めた場合のみです。\n• **Apple 写真のオリジナル** – iCloud からの作業用コピー、最大 2 GB。\n• **システムデータ、モジュール、ログ、バックアップ、ライブラリ** – ここでは空にされません。\n\nバーは合計に占める割合を、フォルダアイコンは保存場所を示します。空き容量が約 21 GB を下回ると、新しいプレビューとオフラインコピーは作られません（編集中の写真の小プレビューは引き続き書き込まれます）。何も削除されません。
+Zwischenspeicher	中間データ
+System-Daten	システムデータ
+Es werden etwa {a} entfernt: die ältesten Zwischenspeicher und die am längsten nicht angesehenen Vorschauen erreichbarer Fotos. Sie entstehen bei Bedarf neu. Offline-Kopien anderer Laufwerke und Vorschauen nicht erreichbarer Fotos bleiben.	約 {a} が削除されます：最も古い中間データと、最も長く表示されていない、アクセス可能な写真のプレビュー。必要になると再び作られます。他のドライブのオフラインコピーと、アクセスできない写真のプレビューは残ります。
+Vorschauen (auch mit Entwicklung, auch von verbundenen externen Laufwerken), Diashow-Bilder von Fotos auf diesem Mac und Zwischenspeicher. Offline-Kopien anderer Laufwerke zählen nicht; Vorschauen nicht erreichbarer Fotos werden nie gekürzt.	プレビュー（現像付きや、接続中の外付けドライブのものを含む）、この Mac 上の写真のスライドショー画像、中間データ。他のドライブのオフラインコピーは含まれません。アクセスできない写真のプレビューは削減されません。
+• **Auto** (Standard) – 10 % des Laufwerks, mindestens 5 GB, höchstens 50 GB.\n• **10 bis 100 GB** – eine feste Grenze.\n• **Unbegrenzt** – es wird nie etwas automatisch entfernt.\n\nGezählt werden Vorschauen (auch mit Entwicklung, auch von verbundenen externen Laufwerken), die Diashow-Bilder von Fotos auf diesem Mac und der Zwischenspeicher. Offline-Kopien von Fotos auf anderen Laufwerken zählen nicht, sie haben eine eigene Obergrenze; Vorschauen nicht erreichbarer Fotos werden nie gekürzt.\n\nIst es mehr, entfernt graineo im Hintergrund, sobald der Mac nichts anderes tut, das Älteste zuerst, bis etwa 90 % der Grenze erreicht sind; die zuletzt benutzten Vorschauen bleiben. Entfernte Vorschauen entstehen bei Bedarf neu.	• **自動**（標準）– ドライブの 10 %、最小 5 GB、最大 50 GB。\n• **10〜100 GB** – 固定の上限。\n• **無制限** – 自動では何も削除されません。\n\n対象は、プレビュー（現像付きや、接続中の外付けドライブのものを含む）、この Mac 上の写真のスライドショー画像、中間データです。他のドライブ上の写真のオフラインコピーは対象外で、独自の上限があります。アクセスできない写真のプレビューは削減されません。\n\n超えている場合、Mac が空いたときにバックグラウンドで古いものから、上限の約 90 % になるまで削除します。最近使ったプレビューは残ります。削除したプレビューは必要になると再び作られます。
+• **Kleine Vorschau** – 512, 1024 oder 1280 px für Raster, Filmstreifen, Suche und als Platzhalter beim Öffnen. Neu installiert: 1280 px; ein Update mit vorhandenen Vorschauen behält 512 px. Bearbeitete Fotos zeigen ihre Entwicklung.\n• **Offline-Kopie** – nur für Fotos auf anderen Laufwerken (NAS, externe Platten); sie zeigt das Foto auch ohne das Laufwerk. Die Diashow legt ihre entwickelten Bilder in Bildschirmgröße am selben Platz ab; bei Fotos auf diesem Mac zählen sie zur Cache-Obergrenze.\n• **Obergrenze Offline-Kopien** – eine eigene Grenze: Keine Grenze (Standard), 10, 20, 50 oder 100 GB.\n\nUnter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien; die kleine Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben. Es wird nichts gelöscht.	• **小プレビュー** – グリッド、フィルムストリップ、検索、および開く際のプレースホルダー用の 512、1024、1280 px。新規インストールでは 1280 px、既存のプレビューがある状態でのアップデートでは 512 px のままです。編集済みの写真は現像結果を表示します。\n• **オフラインコピー** – 他のドライブ（NAS、外付けディスク）上の写真専用。ドライブがなくても写真を表示します。スライドショーは現像した画像を画面サイズで同じ場所に保存し、この Mac 上の写真のものはキャッシュの上限に含まれます。\n• **オフラインコピーの上限** – 独自の上限：制限なし（標準）、10、20、50、100 GB。\n\n空き容量が約 21 GB を下回ると、新しいプレビューとオフラインコピーは作られません。編集中の写真の小プレビューは引き続き書き込まれます。何も削除されません。
+Lightroom-Vorschauen	Lightroomプレビュー
+Lightroom-Vorschauen neu rechnen	Lightroomプレビューを再計算

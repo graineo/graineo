@@ -20,6 +20,7 @@ use crate::db::Db;
 use crate::store;
 use crate::foreign_label_map::Program;
 use crate::foreign_sidecar::Owner;
+use crate::meta_source::MetaSource;
 use crate::xmp::{Lightroom, ReadResult};
 
 type R<T> = Result<T, String>;
@@ -27,13 +28,31 @@ fn f(e: rusqlite::Error) -> String {
     e.to_string()
 }
 
-/// A sidecar as read from disk (outside the write lock).
+/// What was read for one file (outside the write lock): its sidecar and, through [`crate::meta_source`], the packets
+/// that decide its marks.
 struct Content {
+    /// the file's own sidecar (copies, capture time correction …) with the marks of the winning packets laid over it;
+    /// `Missing` when the marks come from elsewhere only
     result: (ReadResult, Option<i64>),
+    /// the file has a sidecar of its own (counted in the report)
+    own_sidecar: bool,
     develop: Option<String>,
     lightroom: Lightroom,
-    /// written by another program: which one, and the sidecar's path (its foreign label is kept, `crate::foreign_store`)
+    /// the label came from a sidecar written by another program: which one, and the sidecar's path (its foreign label
+    /// is kept, `crate::foreign_store`)
     foreign: Option<(Program, PathBuf)>,
+    /// the file that holds the marks of this file (the RAW of a pair, else the file itself)
+    marks_file: i64,
+    /// the choice this reading was made under (an explicit one lets the file's state replace what the library took from
+    /// files or imports earlier, [`crate::sync::reconcile_file_read_for`])
+    source: MetaSource,
+    /// the packets of the group, for the time the library's state counts ([`crate::sync::reconcile_file_read_for`])
+    known: Vec<crate::meta_source::Packet>,
+    /// texts for this file's original: the sidecar's (for the RAW of a pair: the sidecars of the pair and the camera
+    /// JPEG's own packet)
+    texts: Vec<(crate::meta_fields::FieldId, String)>,
+    /// the camera JPEG of a pair also fills the RAW's empty texts
+    owner_texts: Vec<(crate::meta_fields::FieldId, String)>,
 }
 
 /// File of the library to read.
@@ -73,6 +92,27 @@ impl Listings {
     }
 }
 
+/// The folder of a photo as listed, with what the readers ask of it.
+struct Place<'a> {
+    dir: PathBuf,
+    listing: Option<&'a Listing>,
+    /// a RAW of the same name lies beside (only for a file that is no RAW)
+    raw: bool,
+}
+
+impl Place<'_> {
+    /// Is there a file `p`? From the listing for the photo's own folder (no access per photo); elsewhere (Apple Photos)
+    /// ask the disk.
+    fn exists(&self, p: &Path) -> bool {
+        if p.parent() == Some(self.dir.as_path()) {
+            let n = p.file_name().map(|n| crate::nfc(&n.to_string_lossy()).to_lowercase()).unwrap_or_default();
+            self.listing.is_some_and(|l| l.names.contains(&n))
+        } else {
+            p.exists()
+        }
+    }
+}
+
 fn raw_beside(path: &Path, format: &str, listing: Option<&Listing>) -> bool {
     if crate::is_raw(format) {
         return false;
@@ -81,84 +121,110 @@ fn raw_beside(path: &Path, format: &str, listing: Option<&Listing>) -> bool {
     listing.is_some_and(|l| l.raw_stems.contains(&stem))
 }
 
-/// Read the sidecar of a photo. Inner `None`: there is none. Outer `None`: the photo's folder could not be listed
-/// right now (network drop, permissions) – nothing is known, the photo must not count as read.
-fn read_one(it: &Item, lists: &mut Listings) -> Option<(bool, Option<Content>)> {
+/// The folder of `it` listed (once per folder). `None`: it could not be listed right now (network drop, permissions) –
+/// nothing is known, the photo must not count as read.
+fn place_of<'a>(it: &Item, lists: &'a mut Listings) -> Option<Place<'a>> {
     let dir = it.path.parent().map(Path::to_path_buf).unwrap_or_default();
     // photos of Apple Photos: their sidecar lives in graineo's data folder – never list the Photos library
     let apple = crate::apple_photos::uuid_from_path(&it.path).is_some();
     let listing = if apple { None } else { Some(lists.of(&dir)?) };
-    Some(read_listed(it, &dir, listing))
-}
-
-fn read_listed(it: &Item, dir: &Path, listing: Option<&Listing>) -> (bool, Option<Content>) {
     let raw = raw_beside(&it.path, &it.format, listing);
-    // a time in the future (clock of a NAS ahead) is capped to now: it must not win over later changes in the library
-    let mtime = |p: &Path| std::fs::metadata(p).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| (d.as_secs() as i64).min(crate::now()));
-    let stem_form = crate::xmp::path(&it.path, &it.format, raw);
-    // in the photo's folder: from the listing (no access per photo); elsewhere (Apple Photos) ask the disk
-    let listed = |p: &Path| {
-        if p.parent() == Some(dir) {
-            let n = p.file_name().map(|n| crate::nfc(&n.to_string_lossy()).to_lowercase()).unwrap_or_default();
-            listing.is_some_and(|l| l.names.contains(&n))
-        } else {
-            p.exists()
-        }
-    };
-    // `NAME.xmp` first; `NAME.EXT.xmp` (darktable, Capture One) only when that is missing – never both
-    let Some(xp) = std::iter::once(stem_form.clone()).chain(crate::sidecar::ext_form(&it.path, &stem_form)).find(|p| listed(p)) else {
-        return (raw, None);
-    };
-    let text = match crate::xmp::read_limited(&xp) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (raw, None),
-        Err(_) => return (raw, Some(Content { result: (ReadResult::Broken, mtime(&xp)), develop: None, lightroom: Lightroom::default(), foreign: None })),
-    };
-    let m = mtime(&xp);
-    let foreign = match crate::foreign_sidecar::owner(&text) {
-        Owner::Foreign(p) => Some((p, xp.clone())),
-        Owner::Graineo => None,
-    };
-    match crate::xmp::read_text(&text) {
-        None => (raw, Some(Content { result: (ReadResult::Broken, m), develop: None, lightroom: Lightroom::default(), foreign: None })),
-        Some(w) => (
-            raw,
-            Some(Content {
-                result: (ReadResult::Ok(w), m),
-                develop: crate::xmp::develop_from_text(&text),
-                lightroom: crate::xmp::lightroom_from_text(&text).for_image(&it.path),
-                foreign,
-            }),
-        ),
-    }
+    Some(Place { dir, listing, raw })
 }
 
-/// Rating, label and keywords of the sidecar beside a photo, for "Metadaten neu einlesen" (`crate::metadata_reread`).
-/// Outer `None`: the folder could not be listed; inner `None`: no readable sidecar.
-pub(crate) fn sidecar_values(path: &Path, format: &str, lists: &mut Listings) -> Option<Option<crate::xmp::Values>> {
-    let it = Item { id: 0, path: path.to_path_buf(), format: format.to_string() };
-    let (_, c) = read_one(&it, lists)?;
-    Some(c.and_then(|c| match c.result.0 {
-        ReadResult::Ok(w) => Some(w),
+/// Read what decides the metadata of a photo: its sidecar, the packet inside it and, for a RAW+JPEG pair, those of the
+/// other half ([`crate::meta_source::gather`]), resolved under `fixed` (a choice given for this reading) or else the choice
+/// remembered for the photos' first reading. Inner `None`: nothing there. Outer `None`: the photo's folder could not be
+/// listed right now.
+fn read_one(db: &Db, it: &Item, lists: &mut Listings, fixed: Option<MetaSource>, pending: bool) -> Option<(bool, Option<Content>)> {
+    let place = place_of(it, lists)?;
+    Some((place.raw, read_listed(db, it, &place, fixed, pending)))
+}
+
+/// `pending`: some import left a choice for its photos ([`crate::meta_source::pending_exists`]).
+fn read_listed(db: &Db, it: &Item, place: &Place, fixed: Option<MetaSource>, pending: bool) -> Option<Content> {
+    let g = crate::meta_source::gather(db, it.id, &it.path, &it.format, place.raw, &|p| place.exists(p));
+    // the remembered choice of an import is used up by the first reading of any file of the group
+    let remembered = if pending { crate::meta_source::pending_choice(&db.conn, &it.path, &g.files()) } else { MetaSource::default() };
+    let source = fixed.unwrap_or(remembered);
+    let resolved = g.resolve(source);
+    let own = g.sidecar_of(it.id);
+    let default_values = || crate::xmp::Values::default();
+    let owner_texts = g.owner_texts();
+    let result = match (own, resolved.is_empty()) {
+        (Some(p), _) if p.values.is_some() => (ReadResult::Ok(resolved.over(p.values.clone().unwrap_or_else(default_values))), p.mtime),
+        (Some(p), true) => (ReadResult::Broken, p.mtime),
+        (Some(p), false) => (ReadResult::Ok(resolved.over(default_values())), p.mtime),
+        (None, false) => (ReadResult::Ok(resolved.over(default_values())), None),
+        (None, true) if owner_texts.is_empty() => return None,
+        // nothing but texts to take over (the camera JPEG's own for a RAW)
+        (None, true) => (ReadResult::Missing, None),
+    };
+    let text = own.and_then(|p| p.text.as_deref());
+    let own_path = own.map(|p| p.origin.path().to_path_buf());
+    // the foreign label is kept only when this sidecar is where the rating came from
+    let foreign = match (text.map(crate::foreign_sidecar::owner), own_path) {
+        (Some(Owner::Foreign(p)), Some(xp)) if resolved.rating_from.as_ref().is_some_and(|o| o.path() == xp) => Some((p, xp)),
         _ => None,
-    }))
+    };
+    let own_texts = if g.owner == it.id { owner_texts.clone() } else { own.map(|p| p.texts.clone()).unwrap_or_default() };
+    Some(Content {
+        own_sidecar: own.is_some(),
+        develop: text.and_then(crate::xmp::develop_from_text),
+        lightroom: text.map(|t| crate::xmp::lightroom_from_text(t).for_image(&it.path)).unwrap_or_default(),
+        foreign,
+        marks_file: g.owner,
+        source,
+        known: g.packets.iter().map(|(_, p)| p.clone()).collect(),
+        texts: own_texts,
+        owner_texts: if g.owner == it.id { Vec::new() } else { owner_texts },
+        result,
+    })
+}
+
+/// Rating, label and keywords that win for a photo ("Metadaten neu einlesen", `crate::metadata_reread`): the marks of
+/// the group of the photo under `pref`. Outer `None`: the folder could not be listed; inner `None`: nothing to read.
+pub(crate) fn sidecar_values(db: &Db, file: i64, path: &Path, format: &str, lists: &mut Listings, pref: MetaSource) -> Option<Option<crate::xmp::Values>> {
+    let it = Item { id: file, path: path.to_path_buf(), format: format.to_string() };
+    let place = place_of(&it, lists)?;
+    let g = crate::meta_source::gather(db, it.id, &it.path, &it.format, place.raw, &|p| place.exists(p));
+    let r = g.resolve(pref);
+    Some((!r.is_empty()).then_some(r.values))
 }
 
 /// The label text of the sidecar beside a photo when another program wrote it: (program, sidecar path, text).
 /// Outer `None`: the folder could not be listed right now; inner `None`: no foreign sidecar or no label in it.
 pub(crate) fn foreign_label_beside(path: &Path, format: &str, lists: &mut Listings) -> Option<Option<(Program, PathBuf, String)>> {
     let it = Item { id: 0, path: path.to_path_buf(), format: format.to_string() };
-    let (_, c) = read_one(&it, lists)?;
-    Some(c.and_then(|c| {
-        let (program, sidecar) = c.foreign?;
-        match c.result.0 {
-            ReadResult::Ok(w) => w.label_text.map(|t| (program, sidecar, t)),
-            _ => None,
-        }
+    let place = place_of(&it, lists)?;
+    let packet = crate::meta_source::sidecar_of(&it.path, &it.format, place.raw, &|p| place.exists(p)).and_then(|xp| crate::meta_source::sidecar_packet(&xp));
+    Some(packet.and_then(|p| {
+        let Owner::Foreign(program) = crate::foreign_sidecar::owner(p.text.as_deref()?) else { return None };
+        let text = p.values?.label_text?;
+        Some((program, p.origin.path().to_path_buf(), text))
     }))
 }
 
-/// What was taken over from one sidecar (field groups).
+/// Fill the empty texts of the original of `file` from `texts` (first value per field; own values stay).
+fn fill_texts(db: &Db, file: i64, texts: &[(crate::meta_fields::FieldId, String)], taken: &mut Vec<&'static str>) -> R<()> {
+    let Some(image) = db.conn.query_row("SELECT id FROM image WHERE file=?1 AND copy IS NULL", [file], |r| r.get::<_, i64>(0)).ok() else { return Ok(()) };
+    // filling a text is no change made in graineo: `image.changed` (which says "the rating is the user's own") stays
+    let changed: Option<i64> = db.conn.query_row("SELECT changed FROM image WHERE id = ?1", [image], |r| r.get(0)).map_err(f)?;
+    let mut filled = false;
+    for (id, v) in texts {
+        if crate::text_fields::get(&db.conn, image, *id).is_none() {
+            crate::text_fields::put_quiet(&db.conn, image, *id, Some(v))?;
+            taken.push("Texte");
+            filled = true;
+        }
+    }
+    if filled {
+        db.conn.execute("UPDATE image SET changed = ?2 WHERE id = ?1", params![image, changed]).map_err(f)?;
+    }
+    Ok(())
+}
+
+/// What was taken over from one file (field groups).
 fn apply(db: &Db, it: &Item, raw: bool, c: Content) -> R<Vec<&'static str>> {
     let mut taken = Vec::new();
     // ratings, keywords, copies, capture time: as the sync always did (newer group wins); nothing is written to disk
@@ -166,32 +232,25 @@ fn apply(db: &Db, it: &Item, raw: bool, c: Content) -> R<Vec<&'static str>> {
         ReadResult::Ok(w) => Some(w.copies_json.clone()),
         _ => None,
     };
-    let texts = match &c.result.0 {
-        ReadResult::Ok(w) => vec![(crate::meta_fields::FieldId::Title, w.title.clone()), (crate::meta_fields::FieldId::Description, w.description.clone()), (crate::meta_fields::FieldId::Creator, w.creator.clone()), (crate::meta_fields::FieldId::Copyright, w.copyright.clone())],
-        _ => Vec::new(),
-    };
     let t_file = c.result.1.unwrap_or(0);
     let foreign_label = match (&c.foreign, &c.result.0) {
         (Some((program, sidecar)), ReadResult::Ok(w)) => w.label_text.clone().map(|t| (*program, sidecar.clone(), t, (!w.label_unmapped).then_some(w.label))),
         _ => None,
     };
-    let e = crate::sync::reconcile_file_read(db, it.id, &it.path, &it.format, raw, false, c.result)?;
+    let e = crate::sync::reconcile_file_read_for(db, it.id, &it.path, &it.format, raw, false, c.result, c.source, &c.known)?;
     // the label text of another program's sidecar is kept as it is (never lost); `applied` only when this reading set it
     if let Some((program, sidecar, text, label)) = foreign_label {
-        if let Some(image) = db.conn.query_row("SELECT id FROM image WHERE file=?1 AND copy IS NULL", [it.id], |r| r.get::<_, i64>(0)).optional().map_err(f)? {
+        if let Some(image) = db.conn.query_row("SELECT id FROM image WHERE file=?1 AND copy IS NULL", [c.marks_file], |r| r.get::<_, i64>(0)).optional().map_err(f)? {
             let applied = label.filter(|_| e.from_file.contains(&"Bewertung"));
             crate::foreign_store::record_sidecar_label(&db.conn, image, program, &sidecar.to_string_lossy(), &text, applied)?;
         }
     }
     taken.extend(e.from_file);
-    // title, description, creator, copyright of the sidecar: only where the library has none (own values stay)
-    if let Some(image) = db.conn.query_row("SELECT id FROM image WHERE file=?1 AND copy IS NULL", [it.id], |r| r.get::<_, i64>(0)).ok() {
-        for (id, v) in texts {
-            if v.is_some() && crate::text_fields::get(&db.conn, image, id).is_none() {
-                crate::text_fields::put_quiet(&db.conn, image, id, v.as_deref())?;
-                taken.push("Texte");
-            }
-        }
+    // title, description, creator, copyright: only where the library has none (own values stay); the camera JPEG of a
+    // pair fills what the RAW lacks
+    fill_texts(db, it.id, &c.texts, &mut taken)?;
+    if c.marks_file != it.id {
+        fill_texts(db, c.marks_file, &c.owner_texts, &mut taken)?;
     }
     let Some(copies_json) = copies_json else { return Ok(taken) };
     let conn = &db.conn;
@@ -289,8 +348,9 @@ impl Report {
 
 /// Read and take over a block of files (disk first, without lock; then one short transaction). `mark`: remember the
 /// files as read (`file.xmp_read`).
-fn block(db: &Db, list: &[Item], mark: bool, lists: &mut Listings, r: &mut Report) -> R<()> {
-    let read: Vec<Option<(bool, Option<Content>)>> = list.iter().map(|it| read_one(it, lists)).collect();
+fn block(db: &Db, list: &[Item], mark: bool, lists: &mut Listings, r: &mut Report, fixed: Option<MetaSource>) -> R<()> {
+    let pending = crate::meta_source::pending_exists(&db.conn);
+    let read: Vec<Option<(bool, Option<Content>)>> = list.iter().map(|it| read_one(db, it, lists, fixed, pending)).collect();
     let beside: Vec<Vec<crate::foreign_beside::Beside>> = list.iter().map(|it| crate::foreign_beside::read(&it.path, lists)).collect();
     let tx = db.conn.unchecked_transaction().map_err(f)?;
     for ((it, got), beside) in list.iter().zip(read).zip(beside) {
@@ -310,7 +370,7 @@ fn block(db: &Db, list: &[Item], mark: bool, lists: &mut Listings, r: &mut Repor
             }
         }
         if let Some(c) = c {
-            r.sidecars += 1;
+            r.sidecars += c.own_sidecar as usize;
             if matches!(c.result.0, ReadResult::Broken) {
                 r.broken += 1;
                 if r.log.len() < 2000 {
@@ -333,6 +393,10 @@ fn block(db: &Db, list: &[Item], mark: bool, lists: &mut Listings, r: &mut Repor
                     r.log.push(format!("Fehler: {}: {e}", it.path.display()));
                 }
             }
+        }
+        // the choice an import left for this photo is used up by its reading (in this transaction)
+        if pending {
+            crate::meta_source::forget(&db.conn, &it.path);
         }
         if mark {
             db.conn.execute("UPDATE file SET xmp_read = 1 WHERE id = ?1", [it.id]).map_err(f)?;
@@ -360,7 +424,7 @@ pub fn import_files(db: &Db, files: &[i64]) -> R<Report> {
     )?;
     r.unreachable = files.len() - list.len();
     let mut lists = Listings::default();
-    block(db, &list, true, &mut lists, &mut r)?;
+    block(db, &list, true, &mut lists, &mut r, None)?;
     // videos have no sidecar of ours: nothing to read
     db.conn.execute(&format!("UPDATE file SET xmp_read = 1 WHERE id IN ({ids}) AND format = 'VIDEO'"), []).map_err(f)?;
     Ok(r)
@@ -396,7 +460,7 @@ pub fn import_unread_after(db: &Db, max: usize, after: &mut i64, pause: &dyn Fn(
     let mut lists = Listings::default();
     for chunk in list.chunks(100) {
         pause();
-        block(db, chunk, true, &mut lists, &mut r)?;
+        block(db, chunk, true, &mut lists, &mut r, None)?;
     }
     r.duration_ms = t0.elapsed().as_millis();
     Ok(r)
@@ -481,8 +545,9 @@ pub fn start_background_import(db_path: PathBuf, pause: fn()) {
 
 /// "Begleitdateien einlesen …": read every sidecar of the reachable locations again and take over what is newer
 /// than the library's state (changes by other programs). `progress(done, total)` now and then; `cancel` stops after
-/// the current block.
-pub fn run(db: &Db, progress: &dyn Fn(usize, usize), cancel: &AtomicBool) -> R<Report> {
+/// the current block. `source`: which source wins where a photo has more than one ([`MetaSource`]: the newer, the
+/// photo's own packet or the XMP file; the default is the newer).
+pub fn run(db: &Db, source: MetaSource, progress: &dyn Fn(usize, usize), cancel: &AtomicBool) -> R<Report> {
     let t0 = sysdirs::clock::Instant::now();
     let mut r = Report::default();
     let roots = reachable_roots(db)?;
@@ -497,7 +562,7 @@ pub fn run(db: &Db, progress: &dyn Fn(usize, usize), cancel: &AtomicBool) -> R<R
             r.cancelled = true;
             break;
         }
-        block(db, chunk, true, &mut lists, &mut r)?;
+        block(db, chunk, true, &mut lists, &mut r, Some(source))?;
         // folder listings are only needed while their photos come (ordered by folder)
         if lists.0.len() > 64 {
             lists.0.clear();

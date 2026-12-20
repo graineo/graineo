@@ -103,6 +103,8 @@ CREATE TABLE IF NOT EXISTS file (
     UNIQUE (folder, name)
 );
 CREATE INDEX IF NOT EXISTS file_folder ON file(folder);
+-- the names of a folder in order, case ignored (the RAW of a camera JPEG: `crate::pair_version`); added without a version step
+CREATE INDEX IF NOT EXISTS file_folder_name ON file(folder, name COLLATE NOCASE); -- built once at the first open: 0.23 s for 500 000 wide rows
 -- import: "already in the library?" (size + name or capture time) without reading the whole table
 CREATE INDEX IF NOT EXISTS file_size ON file(size);
 CREATE INDEX IF NOT EXISTS file_size_partial_hash ON file(size, partial_hash) WHERE partial_hash IS NOT NULL;
@@ -502,6 +504,30 @@ CREATE TABLE IF NOT EXISTS pair_shown (
     image    INTEGER PRIMARY KEY REFERENCES image(id) ON DELETE CASCADE,
     time     INTEGER NOT NULL
 );
+-- the choice "Quelle" of an import (`crate::meta_source`), kept until the first reading of its photos; keyed by the
+-- path because the photos are entered and read in one step. Added without a version step: older versions ignore it.
+CREATE TABLE IF NOT EXISTS meta_source_pending (
+    path     TEXT PRIMARY KEY,
+    pref     TEXT NOT NULL,
+    time     INTEGER NOT NULL
+);
+-- the images whose rating (stars, flag, label) was changed in graineo, with the time (added without a version step: older
+-- versions ignore the table; they do not fill it, so a rating changed there counts as taken from a file). A rating is
+-- always written together with `changed = rating_time = now`; developing or editing a text sets `changed` alone, which
+-- is no rating change. The trigger is the only owner of this table (`crate::move_job::merge_rows` is the one other
+-- writer, it carries the mark of the winning image over). `crate::sync` asks the table before a file's state replaces a
+-- rating. The condition also fires when `changed` already has this value (settings and rating written in one pass at
+-- the same `now`, `crate::store`): then `rating_time` moves to it.
+DROP TRIGGER IF EXISTS image_rating_own_set;
+CREATE TABLE IF NOT EXISTS image_rating_own (
+    image    INTEGER PRIMARY KEY REFERENCES image(id) ON DELETE CASCADE,
+    time     INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS image_rating_own_set_v2 AFTER UPDATE OF stars, flag, label ON image
+WHEN NEW.changed IS NOT NULL AND (NEW.changed IS NOT OLD.changed OR (NEW.changed = NEW.rating_time AND NEW.rating_time IS NOT OLD.rating_time))
+BEGIN
+    INSERT OR REPLACE INTO image_rating_own(image, time) VALUES(NEW.id, NEW.changed);
+END;
 -- per-file quality hints for reviewing (regenerable cache)
 CREATE TABLE IF NOT EXISTS image_quality (
     file        INTEGER PRIMARY KEY REFERENCES file(id) ON DELETE CASCADE,

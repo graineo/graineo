@@ -1403,6 +1403,10 @@ impl Run<'_> {
                     to_enter.push(steps::ToEnter { dst: r.dst.clone(), sha256: r.sha256.clone(), origin });
                 }
             }
+            let dsts: Vec<PathBuf> = to_enter.iter().map(|t| t.dst.clone()).collect();
+            if let Err(e) = steps::remember_meta_source(&self.db, &d.options, &dsts) {
+                self.notes.push(format!("Quelle der Metadaten nicht vermerkt: {e}"));
+            }
             let entered = match steps::register_batch(&self.db, &target, &to_enter, self.run) {
                 Ok(e) => e,
                 Err(e) => {

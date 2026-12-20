@@ -97,7 +97,7 @@ fn library_develops_the_same_as_the_sidecars_did() {
     let own = Settings { exposure: 0.4, contrast: 12.0, ..Settings::default() };
     let copy = Settings { exposure: -0.3, ..Settings::default() };
     let copies = serde_json::json!([{"name": "Kopie 1", "rating": 2, "flag": 0, "label": 3, "keywords": [], "settings": serde_json::to_value(&copy).unwrap(), "lightroomDevelop": "s = { Exposure2012 = -0.5 }", "lightroomOrientation": "AB"}]).to_string();
-    xmp::write(&a.xmp, &xmp::Values { stars: 3, flag: 1, keywords: vec!["Orte|Rom".into()], copies_json: Some(copies), has_rating: true, has_keywords: true, rating_time: Some(1_000), ..Default::default() }).unwrap();
+    xmp::write(&a.xmp, &xmp::Values { stars: 3, flag: 1, keywords: vec!["Orte|Rom".into()], copies_json: Some(copies), has_rating: true, has_keywords: true, rating_time: Some(library::now()), ..Default::default() }).unwrap();
     xmp::write_develop(&a.xmp, Some(&serde_json::to_string(&Settings { view: develop::View::Developed, ..own.clone() }).unwrap())).unwrap();
     let lr = |name: &str| xmp::Lightroom { develop: Some("s = { Exposure2012 = 0.35,\nContrast2012 = 20,\nHasCrop = true,\nCropLeft = 0.1,\nCropRight = 0.9,\nCropTop = 0.05,\nCropBottom = 0.95 }".into()), orientation: Some("AB".into()), edited: true, file: Some(name.into()) };
     xmp::write_lightroom(&a.xmp, &lr("A.dng"), None).unwrap();

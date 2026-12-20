@@ -1,8 +1,10 @@
-//! Preview cache of the library: thumbnails as JPEG in the package
+//! Preview cache of the library: thumbnails as JPEG, kept by image ID in the preview store ([`store`]) in the package
 //! `~/Library/Caches/graineo/graineo Previews.graineopreviews/` (macOS shows it as a single file;
-//! elsewhere a normal folder `previews`). Two adjustable levels (settings `previewSmall`, `previewLarge`):
-//! [`small`] (512 or 1024 px) for grid, filmstrip and search, [`large`] for single image and full screen.
-//! Exactly these two levels exist; previews of other levels are tidied away in the background ([`Cache::tidy_levels`]).
+//! elsewhere a normal folder `previews`). Per photo a small preview (setting `previewSmall`: 512, 1024 or 1280 px, new
+//! installations 1280, updated installations keep the 512 they had) for grid, filmstrip, single image placeholder and
+//! search, and for photos on other drives an offline copy (setting `previewLarge`). This module still reads the older
+//! key folders ([`Cache`]) until the migration ([`migrate`]) has moved them over; previews of other levels are tidied
+//! away in the background ([`Cache::tidy_levels`]).
 //!
 //! - Only for display, never for export. Can be regenerated at any time.
 //! - Source: embedded preview (X3F via `x3f`, other RAWs via rawler), image files via
@@ -66,7 +68,7 @@ pub const OFF: u32 = 1;
 pub const GB: u64 = 1_000_000_000;
 /// Below this much free space nothing more is written, protected previews included; nothing is deleted for it
 /// either (`GRAINEO_PREVIEW_MIN_FREE_GB`).
-pub const MIN_FREE: u64 = 20 << 30;
+pub const MIN_FREE: u64 = sysdirs::CACHE_MIN_FREE;
 /// Rough size of one large preview per level when there are none yet to measure (bytes; JPEG quality 82).
 pub fn large_estimate(level: u32) -> u64 {
     match level {
@@ -755,6 +757,11 @@ impl Cache {
     /// Inventory for trimming ([`crate::cache_limit`]): (key, level, bytes, LRU counter; larger = more recent).
     pub fn inventory(&self) -> Vec<(u64, u32, u64, u64)> {
         self.state.lock().unwrap().files.iter().map(|(k, e)| (k.0, k.1, e.bytes, e.last)).collect()
+    }
+
+    /// Is the original of this photo not reachable right now (as the library last told)?
+    pub fn is_unreachable(&self, key: u64) -> bool {
+        self.state.lock().unwrap().unreachable.contains(&key)
     }
 
     /// Is this photo protected (original on another drive or not reachable)? Only these get their large preview
@@ -1466,7 +1473,7 @@ fn load_image_own(path: &Path, format: &str, max: u32) -> Result<(RgbImage, Meta
     Ok((orient(downscale(img, max), o), m))
 }
 
-// ───────────────────────────────────────────── Developed previews (after editing, batch "Alle Vorschauen neu rechnen")
+// ───────────────────────────────────────────── Developed previews (after editing, batch re-render of Lightroom-edited photos)
 
 /// Folder of the developed previews (`<cache>/developed-grid/<file ID>-<level>.jpg`): what graineo's own development
 /// of a photo shows (instead of the Lightroom export or camera JPEG). The generator takes them before decoding the file;
@@ -1538,6 +1545,13 @@ pub fn remove_developed(file: i64, levels: &[u32]) {
     }
     if let Some(v) = developed_index().lock().unwrap().get_mut(&file) {
         v.retain(|l| !levels.contains(l));
+    }
+}
+
+/// The file of a developed preview was removed by someone else: drop it from the index of levels.
+pub fn forget_developed(file: i64, level: u32) {
+    if let Some(v) = developed_index().lock().unwrap().get_mut(&file) {
+        v.retain(|l| *l != level);
     }
 }
 

@@ -534,7 +534,7 @@ fn m3_move_sidecars_import() {
     let before = count_rows(&db, "SELECT stars FROM image WHERE lr_id=1002");
     reconcile::reconcile(&db, None, &|_| {}).unwrap();
     assert_eq!(count_rows(&db, "SELECT stars FROM image WHERE lr_id=1002"), before);
-    let r = sidecar_import::run(&db, &|_, _| {}, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    let r = sidecar_import::run(&db, library::meta_source::MetaSource::default(), &|_, _| {}, &std::sync::atomic::AtomicBool::new(false)).unwrap();
     assert!(r.log.iter().any(|l| l.contains("IMG_2.JPG: Bewertung")), "{:?}", r.log);
     assert_eq!(count_rows(&db, "SELECT stars FROM image WHERE lr_id=1002"), 4);
     // a copy deleted in the library (sidecar still lists it) does not come back; a NAS clock ahead does not win
@@ -547,7 +547,7 @@ fn m3_move_sidecars_import() {
     let future = std::time::SystemTime::now() + std::time::Duration::from_secs(86_400);
     std::fs::File::options().write(true).open(photos.join("2024/IMG_2.xmp")).unwrap().set_modified(future).unwrap();
     db.conn.execute("UPDATE image SET stars=5, rating_time=?1 WHERE lr_id=1002", [library::now() + 10]).unwrap();
-    sidecar_import::run(&db, &|_, _| {}, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    sidecar_import::run(&db, library::meta_source::MetaSource::default(), &|_, _| {}, &std::sync::atomic::AtomicBool::new(false)).unwrap();
     assert_eq!(count_rows(&db, &format!("SELECT count(*) FROM image WHERE file={d1} AND copy='Kopie 2'")), 0, "deleted copy stays deleted");
     assert_eq!(count_rows(&db, "SELECT stars FROM image WHERE lr_id=1002"), 5, "file time in the future capped");
 

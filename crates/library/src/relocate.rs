@@ -280,9 +280,7 @@ fn step(s: &Step, trash: Trash) -> Result<(), String> {
 /// Returns: the side file (not yet installed).
 pub(crate) fn verified_copy(from: &Path, by_key: &Path, bytes: &mut dyn FnMut(u64)) -> Result<PathBuf, String> {
     let (tmp, a) = crate::files::side_copy_with_sum(from, by_key, bytes).map_err(|e| format!("Kopie {}: {e}", from.display()))?;
-    if let Ok(t) = std::fs::metadata(from).and_then(|m| m.modified()) {
-        let _ = std::fs::File::options().write(true).open(&tmp).and_then(|f| f.set_modified(t));
-    }
+    crate::files::keep_modified(from, &tmp);
     match sha256(&tmp) {
         Ok(b) if b == a => Ok(tmp),
         Ok(_) => {

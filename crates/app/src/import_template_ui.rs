@@ -58,6 +58,7 @@ pub(super) fn values_of(imp: &Import) -> Values {
         creator: imp.creator.trim().to_string(),
         copyright: imp.copyright.trim().to_string(),
         notify: Some(imp.notify),
+        meta_source: imp.meta_source,
     }
 }
 
@@ -100,6 +101,7 @@ fn apply(imp: &mut Import, v: &Values) {
     imp.label = v.label;
     imp.creator = v.creator.clone();
     imp.copyright = v.copyright.clone();
+    imp.meta_source = v.meta_source;
     if let Some(notify) = v.notify { imp.notify = notify; }
 }
 
@@ -198,7 +200,7 @@ pub(super) fn group_changed(imp: &Import, g: Group) -> bool {
     match g {
         Group::Where => (&cur.target, cur.by_date, &cur.pattern, &cur.backup) != (&base.target, base.by_date, &base.pattern, &base.backup),
         Group::Apply => (&cur.preset, cur.preset_jpeg, cur.stars, cur.label) != (&base.preset, base.preset_jpeg, base.stars, base.label),
-        Group::Creator => (&cur.creator, &cur.copyright) != (&base.creator, &base.copyright),
+        Group::Creator => (&cur.creator, &cur.copyright, cur.meta_source) != (&base.creator, &base.copyright, base.meta_source),
         Group::Keywords => cur.keywords != base.keywords,
         Group::Collection => (&cur.collection, cur.under_imports) != (&base.collection, base.under_imports),
     }
@@ -226,6 +228,7 @@ pub(super) fn group_reset(imp: &mut Import, g: Group) {
         Group::Creator => {
             imp.creator = base.creator.clone();
             imp.copyright = base.copyright.clone();
+            imp.meta_source = base.meta_source;
         }
         Group::Keywords => imp.keywords = base.keywords.clone(),
         Group::Collection => {

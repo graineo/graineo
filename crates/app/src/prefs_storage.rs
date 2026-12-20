@@ -10,7 +10,8 @@
 //!
 //! Test hook (with `GRAINEO_DATA_DIR`): `GRAINEO_STORAGE_TEST="delay=<ms>;ask=<kind>;clear=<kind>@<s>"` delays each
 //! count, opens the confirmation of a kind, or empties a kind (as after the click and the confirmation) s seconds after
-//! the page is first shown. Kind ids: `library::storage_usage::KINDS` (`small`, `large`, `offline`, …).
+//! the page is first shown. Kind ids: `library::storage_usage::KINDS` (`small`, `offline`, `cache`, …). In the
+//! confirmation of the offline copies `unreachable=1` ticks "Auch Kopien nicht verbundener Laufwerke".
 use super::*;
 use library::cache_limit as limit;
 use library::storage_usage::{self as su, Clear, Kind};
@@ -40,6 +41,20 @@ static COUNTING: AtomicBool = AtomicBool::new(false);
 static RECOUNT: AtomicBool = AtomicBool::new(false);
 /// confirmation open for this kind
 static ASK: Mutex<Option<Kind>> = Mutex::new(None);
+/// the box "Auch Kopien nicht verbundener Laufwerke" of the confirmation of the offline copies is ticked
+static ASK_UNREACHABLE: AtomicBool = AtomicBool::new(false);
+
+/// Open the confirmation of a kind: the box starts unticked every time.
+fn open_ask(k: Kind) {
+    ASK_UNREACHABLE.store(false, Ordering::SeqCst);
+    *ASK.lock().unwrap() = Some(k);
+}
+
+/// Close the confirmation (cancelled, or the kind is being emptied): the box does not stay ticked.
+fn close_ask() {
+    ASK_UNREACHABLE.store(false, Ordering::SeqCst);
+    *ASK.lock().unwrap() = None;
+}
 /// emptying runs: (kind, start)
 static CLEARING: Mutex<Option<(Kind, Instant)>> = Mutex::new(None);
 /// result of the last emptying
@@ -59,6 +74,7 @@ pub(super) fn places() -> su::Places {
         })
         .unwrap_or_default();
     let mut p = su::Places::standard(develop::diskcache::dir(), rawdev::merged::cache_dir(), library::apple_originals::cache(), backups);
+    p.merges_clearable = !rawdev::merged::other_library();
     // the unpacked film data of this version: app data in the cache that cannot be emptied, like fingerprints and faces
     p.other.extend(develop::film::embedded_data_place().map(|(cache, name)| cache.join(name)));
     p
@@ -83,6 +99,7 @@ fn recount_now() {
 struct TestHook {
     delay_ms: u64,
     ask: Option<Kind>,
+    ask_unreachable: bool,
     clear: Option<(Kind, f64)>,
 }
 
@@ -95,6 +112,7 @@ fn test_hook() -> &'static TestHook {
             match part.split_once('=') {
                 Some(("delay", v)) => h.delay_ms = v.parse().unwrap_or(0),
                 Some(("ask", v)) => h.ask = Kind::from_id(v),
+                Some(("unreachable", v)) => h.ask_unreachable = v == "1",
                 Some(("clear", v)) => {
                     let (id, at) = v.split_once('@').unwrap_or((v, "0"));
                     h.clear = Kind::from_id(id).map(|k| (k, at.parse().unwrap_or(0.0)));
@@ -182,6 +200,9 @@ impl Snapshot {
         if k == Kind::OfflineCopies {
             self.usage.offline_unreachable = from.offline_unreachable;
         }
+        if k == Kind::SmallPreviews {
+            self.usage.not_trimmed = from.not_trimmed;
+        }
         self.ready[i] = true;
     }
 }
@@ -189,12 +210,9 @@ impl Snapshot {
 /// What emptying a kind costs (tooltip of "Leeren").
 fn cost(k: Kind) -> &'static str {
     match k {
-        Kind::SmallPreviews => crate::tr("Entstehen im Hintergrund neu; die Vorschauen von Fotos auf anderen Laufwerken bleiben."),
-        Kind::LargePreviews => crate::tr("Diashow und große Ansicht rechnen sie bei Bedarf neu."),
-        Kind::OfflineCopies => crate::tr("Fotos auf nicht verbundenen Laufwerken sind danach nicht mehr groß zu sehen."),
-        Kind::DevelopedPreviews => crate::tr("Die letzten Ansichten entstehen beim Öffnen neu; Rastervorschauen bleiben."),
-        Kind::FoveonBases => crate::tr("Sigma-Fotos öffnen danach einmal langsamer."),
-        Kind::Merges => crate::tr("HDR-Fotos bleiben; ihr Bild wird beim Öffnen aus den Quellen neu berechnet"),
+        Kind::SmallPreviews => crate::tr("Entstehen im Hintergrund neu; die Vorschauen von Fotos auf gerade nicht verbundenen Laufwerken bleiben."),
+        Kind::OfflineCopies => crate::tr("Offline-Kopien von Fotos auf verbundenen Laufwerken werden gelöscht und bei Bedarf neu erzeugt. Die Kopien nicht verbundener Laufwerke bleiben."),
+        Kind::Intermediates => crate::tr("Bereits gerechnete Zwischenstände, z. B. von Sigma-Fotos und HDR. Entstehen bei Bedarf neu."),
         Kind::ApplePhotos => crate::tr("In Apple Fotos ändert sich nichts; Originale werden beim Bearbeiten neu geladen."),
         _ => "",
     }
@@ -203,8 +221,7 @@ fn cost(k: Kind) -> &'static str {
 /// Why a kind cannot be emptied here (tooltip of the size).
 fn kept(k: Kind) -> &'static str {
     match k {
-        Kind::DevelopedPreviews => crate::tr("Zeigen deine Entwicklung im Raster; neu rechnen unter „Entwickelte Vorschauen“"),
-        Kind::Other => crate::tr("Für Duplikat- und Gesichtssuche"),
+        Kind::Other => crate::tr("Merkt sich die Bearbeitungsstände der Vorschauen; dazu Gesichtsbilder und entpackte Filmdaten. Wird nie geleert."),
         Kind::Modules => crate::tr("Verwalten unter Einstellungen → Module"),
         Kind::Logs => crate::tr("Für Fehlerberichte"),
         Kind::Backups => crate::tr("Sicherungen werden hier nie gelöscht"),
@@ -213,34 +230,36 @@ fn kept(k: Kind) -> &'static str {
     }
 }
 
-/// Empty a kind (in the calling thread). Returns the bytes freed.
-fn clear(k: Kind) -> u64 {
+/// Empty a kind (in the calling thread). `with_unreachable`: the offline copies of photos on drives that are not
+/// connected go too. Returns the bytes freed.
+fn clear(k: Kind, with_unreachable: bool) -> u64 {
     let cache = PREVIEW_CACHE.lock().unwrap().clone();
     match k {
-        Kind::SmallPreviews | Kind::LargePreviews | Kind::OfflineCopies => cache.map_or(0, |c| su::clear_previews(&c, k)),
-        Kind::DevelopedPreviews => su::clear_folder(&library::preview::last_view_folder()),
-        Kind::FoveonBases => {
+        Kind::SmallPreviews | Kind::OfflineCopies => {
+            let places = known_places().unwrap_or_else(places);
+            cache.map_or(0, |c| su::clear_previews(&c, &places, k, with_unreachable))
+        }
+        Kind::Intermediates => {
             let (b, _) = develop::diskcache::stats();
             develop::diskcache::clear();
-            b.saturating_sub(develop::diskcache::stats().0)
+            b.saturating_sub(develop::diskcache::stats().0) + rawdev::merged::clear_cache()
         }
-        Kind::Merges => rawdev::merged::clear_cache(),
         Kind::ApplePhotos => su::clear_folder(&library::apple_originals::cache()),
         _ => 0,
     }
 }
 
-fn start_clear(k: Kind) {
+fn start_clear(k: Kind, with_unreachable: bool) {
     let mut c = CLEARING.lock().unwrap();
     if c.is_some() {
         return;
     }
     *c = Some((k, Instant::now()));
-    *ASK.lock().unwrap() = None;
+    close_ask();
     sysdirs::thread::spawn(move || {
         pools::platform::background_priority();
-        let freed = clear(k);
-        crate::log(&format!("storage: {} emptied by hand, {freed} bytes", k.spec().id));
+        let freed = clear(k, with_unreachable);
+        crate::log(&format!("storage: {} emptied by hand{}, {freed} bytes", k.spec().id, if with_unreachable { " (with unreachable)" } else { "" }));
         *CLEARED.lock().unwrap() = crate::trf!("{n} geleert: {a} frei geworden", n = crate::tr(k.spec().name), a = gb(freed));
         *CLEARING.lock().unwrap() = None;
         recount();
@@ -270,15 +289,17 @@ fn kind_row(ui: &mut egui::Ui, spec: &su::Spec, snap: Option<&Snapshot>, folder:
             if spec.clear == Clear::No {
                 return;
             }
+            // the confirmation of the offline copies can also take those of drives that are not connected
             let free = snap.map_or(0, |s| s.usage.clearable_of(k));
-            let blocked = busy() || (k == Kind::Merges && rawdev::merged::other_library());
+            let can = if k == Kind::OfflineCopies { snap.map_or(0, |s| s.usage.of(k)) } else { free };
+            let blocked = busy();
             let label = if spec.clear == Clear::Ask { "Leeren …" } else { "Leeren" };
-            let resp = ui.add_enabled_ui(free > 0 && !blocked, |ui| lr::secondary_button(ui, None, label)).inner;
+            let resp = ui.add_enabled_ui(can > 0 && !blocked, |ui| lr::secondary_button(ui, None, label)).inner;
             if resp.clicked() {
                 if spec.clear == Clear::Ask {
-                    *ASK.lock().unwrap() = Some(k);
+                    open_ask(k);
                 } else {
-                    start_clear(k);
+                    start_clear(k, false);
                 }
             }
             let tip = if busy() { crate::tr("Gesperrt, solange aufgeräumt wird").to_string() } else { crate::trf!("Gibt {a} frei. {c}", a = gb(free), c = cost(k)) };
@@ -339,16 +360,10 @@ fn offline_over_limit_line(k: Kind, snap: Option<&Snapshot>) -> Option<&'static 
         .then(|| crate::tr("Überschritten, Laufwerk fehlt"))
 }
 
-/// The old developed-previews row goes away when what is left shows as 0 MB (empty folders, marker files).
-fn developed_row_hidden(bytes: u64) -> bool {
-    bytes < 500_000
-}
-
-/// Text of the confirmation (matches the kind and its freed size).
-fn ask_hint(k: Kind, free: u64) -> String {
+/// Text of the confirmation (matches the kind and its freed size). `with_unreachable`: the box of the offline copies.
+fn ask_hint(k: Kind, free: u64, with_unreachable: bool) -> String {
     match k {
-        Kind::DevelopedPreviews => crate::trf!("Gibt {a} frei. Die letzten Ansichten entstehen beim Öffnen neu; Rastervorschauen, Originale und Bearbeitungen bleiben.", a = gb(free)),
-        Kind::OfflineCopies => crate::trf!("Gibt {a} frei. Fotos auf nicht verbundenen Laufwerken sind danach nicht mehr groß zu sehen, bis das Laufwerk wieder verbunden ist; dann entstehen die Offline-Kopien im Hintergrund neu. Originale und Bearbeitungen bleiben.", a = gb(free)),
+        Kind::OfflineCopies if with_unreachable => crate::trf!("Gibt {a} frei. Alle Offline-Kopien werden gelöscht und bei Bedarf neu erzeugt.", a = gb(free)),
         _ => crate::trf!("Gibt {a} frei. {c}", a = gb(free), c = cost(k)),
     }
 }
@@ -356,7 +371,6 @@ fn ask_hint(k: Kind, free: u64) -> String {
 /// Label of the destructive button of the confirmation (matches the kind).
 fn delete_label(k: Kind) -> &'static str {
     match k {
-        Kind::DevelopedPreviews => "Letzte Ansichten löschen",
         Kind::OfflineCopies => "Offline-Kopien löschen",
         _ => "Leeren",
     }
@@ -364,16 +378,25 @@ fn delete_label(k: Kind) -> &'static str {
 
 /// The confirmation below the offline copies (or another kind that asks first).
 fn ask_rows(ui: &mut egui::Ui, k: Kind, snap: Option<&Snapshot>) {
-    let free = snap.map_or(0, |s| s.usage.clearable_of(k));
-    let hint = ask_hint(k, free);
-    dialog_hint_small(ui, &hint);
+    let with_unreachable = k == Kind::OfflineCopies && ASK_UNREACHABLE.load(Ordering::SeqCst);
+    let free = snap.map_or(0, |s| if with_unreachable { s.usage.of(k) } else { s.usage.clearable_of(k) });
+    dialog_hint_small(ui, &ask_hint(k, free, with_unreachable));
+    if k == Kind::OfflineCopies {
+        let mut on = with_unreachable;
+        if lr::checkbox(ui, &mut on, crate::tr("Auch Kopien nicht verbundener Laufwerke")).changed() {
+            ASK_UNREACHABLE.store(on, Ordering::SeqCst);
+        }
+        if on {
+            ui.add(egui::Label::new(egui::RichText::new(crate::tr("Diese Fotos zeigen kein Bild, bis das Laufwerk wieder verbunden ist.")).small().color(lr::STATE_ERROR())).wrap());
+        }
+    }
     actions(ui, |ui| {
         let del = ui.add_enabled(free > 0 && !busy(), egui::Button::new(egui::RichText::new(crate::tr(delete_label(k))).color(crate::lr::ui_accent(Color32::from_rgb(0xe0, 0x6c, 0x5a)))));
         if del.clicked() {
-            start_clear(k);
+            start_clear(k, with_unreachable);
         }
         if lr::secondary_button(ui, None, "Abbrechen").clicked() {
-            *ASK.lock().unwrap() = None;
+            close_ask();
         }
     });
 }
@@ -384,12 +407,15 @@ fn run_test_hook(snap: Option<&Snapshot>) {
     let since = SHOWN.lock().unwrap().get_or_insert_with(Instant::now).elapsed().as_secs_f64();
     if let Some(k) = h.ask {
         static ASKED: std::sync::Once = std::sync::Once::new();
-        ASKED.call_once(|| *ASK.lock().unwrap() = Some(k));
+        ASKED.call_once(|| {
+            open_ask(k);
+            ASK_UNREACHABLE.store(h.ask_unreachable, Ordering::SeqCst);
+        });
     }
     if let Some((k, at)) = h.clear {
         static DONE: AtomicBool = AtomicBool::new(false);
         if since >= at && snap.is_some() && !DONE.swap(true, Ordering::SeqCst) {
-            start_clear(k);
+            start_clear(k, h.ask_unreachable);
         }
     }
 }
@@ -416,9 +442,7 @@ pub(super) fn overview(ui: &mut egui::Ui) {
             }
         });
         let ask = *ASK.lock().unwrap();
-        // the old folders of developed previews are gone once the previews are in the store (counted under the small ones)
-        let nothing_left = |k: Kind| k == Kind::DevelopedPreviews && snap.as_ref().is_some_and(|s| s.ready[k.index()] && developed_row_hidden(s.usage.of(k)));
-        for spec in su::KINDS.iter().filter(|s| (cfg!(target_os = "macos") || s.kind != Kind::ApplePhotos) && !nothing_left(s.kind)) {
+        for spec in su::KINDS.iter().filter(|s| cfg!(target_os = "macos") || s.kind != Kind::ApplePhotos) {
             separator(ui);
             let folder = known.as_ref().and_then(|p| p.folder(spec.kind));
             kind_row(ui, spec, snap.as_ref(), folder.as_deref());
@@ -451,7 +475,7 @@ pub(super) fn overview(ui: &mut egui::Ui) {
                 hint_yellow(ui, &crate::trf!("Vorschauen pausiert: nur noch {f} frei, neue entstehen erst wieder ab {m}. Es wird nichts gelöscht.", f = free, m = gb(s.min_free)));
             }
             if s.foveon_paused {
-                hint_yellow(ui, &crate::trf!("Foveon-Zwischenspeicher pausiert: nur noch {f} frei.", f = free));
+                hint_yellow(ui, &crate::trf!("Zwischenspeicher pausiert: nur noch {f} frei.", f = free));
             }
         }
     });
@@ -493,7 +517,7 @@ pub(super) fn limit_group(ui: &mut egui::Ui) {
         row(ui, crate::tr("Zählt zur Obergrenze"), None, |ui| match (&snap, in_force) {
             (Some(s), Some(l)) => {
                 let r = ui.label(egui::RichText::new(crate::trf!("{a} von {b}", a = gb(s.usage.limited()), b = gb(l))).color(lr::TEXT_DIM()));
-                lr::hover_tip(ui, &r, crate::tr("Was neu berechnet werden kann: Vorschauen von Fotos auf diesem Mac, Foveon- und HDR-Zwischenspeicher"));
+                lr::hover_tip(ui, &r, crate::tr("Vorschauen (auch mit Entwicklung, auch von verbundenen externen Laufwerken), Diashow-Bilder von Fotos auf diesem Mac und Zwischenspeicher. Offline-Kopien anderer Laufwerke zählen nicht; Vorschauen nicht erreichbarer Fotos werden nie gekürzt."));
                 let over = s.usage.limited() > l;
                 let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
                 ui.painter().circle_filled(dot.center(), 4.0, if over { lr::STATE_WARN() } else { lr::STATE_OK() });
@@ -519,7 +543,7 @@ pub(super) fn limit_group(ui: &mut egui::Ui) {
             let text = if plan == 0 {
                 crate::tr("Es gibt nichts zu entfernen.").to_string()
             } else {
-                crate::trf!("Es werden etwa {a} entfernt: die ältesten Foveon- und HDR-Zwischenspeicher und die am längsten nicht angesehenen Vorschauen von Fotos auf diesem Mac. Sie werden bei Bedarf neu erzeugt; das kostet beim Blättern Rechenzeit, besonders bei Sigma Quattro. Originale, Bearbeitungen, Offline-Kopien und entwickelte Vorschauen bleiben.", a = gb(plan))
+                crate::trf!("Es werden etwa {a} entfernt: die ältesten Zwischenspeicher und die am längsten nicht angesehenen Vorschauen erreichbarer Fotos. Sie entstehen bei Bedarf neu. Offline-Kopien anderer Laufwerke und Vorschauen nicht erreichbarer Fotos bleiben.", a = gb(plan))
             };
             dialog_hint_small(ui, &text);
             if plan > 0 && snap.as_ref().is_some_and(|s| !s.reaches) {
@@ -563,34 +587,46 @@ mod tests {
         Snapshot { usage, plan_auto: 7, plan_manual: 9, reaches: false, ready: [true; su::KINDS.len()], complete: true, previews_paused: true, min_free: 1, foveon_paused: true }
     }
 
-    /// A new count replaces only the finished kind; everything else of the old count (other kinds, plans, pauses,
-    /// "Belegt") stays until its own value is there.
-    #[test]
-    fn the_developed_row_goes_when_it_shows_zero() {
-        assert!(developed_row_hidden(0) && developed_row_hidden(4096) && !developed_row_hidden(5_000_000));
-    }
-
     #[test]
     fn the_confirmation_fits_each_kind() {
         let gib = 5_000_000;
         for spec in su::KINDS.iter().filter(|s| s.clear != Clear::No) {
-            let (hint, label) = (ask_hint(spec.kind, gib), delete_label(spec.kind));
+            let (hint, label) = (ask_hint(spec.kind, gib, false), delete_label(spec.kind));
             assert!(hint.contains(&gb(gib)), "{}: size missing in {hint}", spec.id);
             let offline = hint.contains("Offline-Kopien");
             assert_eq!(offline, spec.kind == Kind::OfflineCopies, "{}: {hint}", spec.id);
             assert_eq!(label == "Offline-Kopien löschen", spec.kind == Kind::OfflineCopies, "{}", spec.id);
-            assert_eq!(hint, if matches!(spec.kind, Kind::OfflineCopies | Kind::DevelopedPreviews) { hint.clone() } else { format!("Gibt {} frei. {}", gb(gib), cost(spec.kind)) }, "{}", spec.id);
+            assert_eq!(hint, format!("Gibt {} frei. {}", gb(gib), cost(spec.kind)), "{}", spec.id);
         }
+        // the box takes the copies of drives that are not connected: the text says all of them
+        let all = ask_hint(Kind::OfflineCopies, gib, true);
+        assert!(all.contains("Alle Offline-Kopien") && !all.contains("bleiben"), "{all}");
+    }
+
+    /// The box of the offline confirmation starts unticked on every opening and does not stay ticked after cancelling
+    /// or emptying.
+    #[test]
+    fn the_unreachable_box_never_stays_ticked() {
+        open_ask(Kind::OfflineCopies);
+        ASK_UNREACHABLE.store(true, Ordering::SeqCst);
+        close_ask(); // "Abbrechen"
+        assert!(!ASK_UNREACHABLE.load(Ordering::SeqCst) && ASK.lock().unwrap().is_none());
+        ASK_UNREACHABLE.store(true, Ordering::SeqCst);
+        open_ask(Kind::OfflineCopies); // opened again
+        assert!(!ASK_UNREACHABLE.load(Ordering::SeqCst));
+        ASK_UNREACHABLE.store(true, Ordering::SeqCst);
+        close_ask(); // what `start_clear` does after reading the box
+        assert!(!ASK_UNREACHABLE.load(Ordering::SeqCst));
     }
 
     #[test]
     fn a_running_count_keeps_the_old_values_of_the_other_kinds() {
         let mut current = snapshot_of(100);
         let fresh = snapshot_of(5).usage;
-        current.take_kind(Kind::Merges, &fresh);
+        current.take_kind(Kind::Intermediates, &fresh);
         for spec in su::KINDS.iter() {
             let (b, c) = (current.usage.of(spec.kind), current.usage.clearable_of(spec.kind));
-            if spec.kind == Kind::Merges { assert_eq!((b, c), (5, 2)); } else { assert_eq!((b, c), (100, 50), "{}", spec.id); }
+            if spec.kind == Kind::Intermediates { assert_eq!((b, c), (5, 2)); } else { assert_eq!((b, c), (100, 50), "{}", spec.id); }
         }
         assert!(current.complete && current.ready.iter().all(|r| *r));
         assert_eq!((current.plan_auto, current.plan_manual, current.reaches, current.previews_paused, current.foveon_paused), (7, 9, false, true, true));

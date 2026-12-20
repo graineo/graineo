@@ -1038,3 +1038,24 @@ Previews move to a single store on first start, the grid gets a jump bar for eve
 - **Looks changed:** photos with Tri-X 400, HP5 Plus, Kodachrome 25 or 64 at the default look a little different; sharpening or clarity in very saturated colours can look slightly different, too.
 - **Going back to 1.10.1 is possible.** The library stays compatible. 1.10.1 does not know the new preview store, so offline copies of photos on drives that are not connected are not shown there until the drive is back. Edits that use the recipe of origin or "film grain off" are shown as "edit from a newer version" in 1.10.1 and are not overwritten.
 - **Viewing a backup** no longer tidies previews or offline copies.
+
+## 1.11.1 · Metadata from the Photo File, Tidier Storage
+
+### Library
+- **RAW+JPEG pairs:** metadata embedded in a JPEG (XMP and IPTC, also in TIFF and DNG) is now read. Before, graineo read only the RAW's `.xmp` file, so a newer state stored in the JPEG was lost. The RAW keeps the pair's rating and keywords; empty text fields of the RAW are filled from the JPEG, never overwritten.
+- **Keywords, stars and labels from the file:** they are taken over when photos are added. A camera default of 0 stars or an empty keyword list never clears anything.
+- **New choice "Source":** Newer (default) · Photo · XMP file, in the import window (Metadata, "More …"), when you read sidecar files again in Settings, and in "Re-read metadata". With Photo or XMP file the chosen source wins for everything you did not change in graineo; your own edits always stay.
+- **Faster:** reading sidecar files for 20,000 JPEGs with XMP takes 4.4 s instead of 82.5 s.
+
+### Storage
+- **Tidier Settings → Storage:** "Large previews" and "Developed previews" are gone, Foveon and HDR intermediates are one line "Intermediates", and "Fingerprints, faces" is now "System data".
+- **Regenerate previews** now removes all previews and offline copies of reachable photos, edited ones included, and rebuilds them in the background. Photos on drives that are not connected keep theirs.
+- **Clearing offline copies** has a checkbox "Also copies of drives that are not connected" (off by default, with a warning). The old confirmation text was wrong.
+- **Fixed:** the cache limit could trim offline copies of photos on connected drives. Offline copies of photos on other drives are never touched by it; slideshow images of photos on this Mac count toward the cache limit.
+- **Foveon intermediates** no longer have a fixed 20 GB limit; they stay within their share of the cache limit and stop growing when free disk space gets low.
+- **Help:** a new page "Where graineo keeps files", and the pages on import, grid and storage are up to date in all five languages.
+
+### Updating
+- **Existing libraries:** your edits and originals are not touched. graineo adds a small table and an index to the library on first start; 1.11.0 can still open it.
+- **Older copy imports:** to correct photos that were imported by copying with an older version, use Settings → Library → "Read sidecar files …" and pick the source.
+- **Not changed:** a label removed in the source catalog stays in graineo; ratings made before 1.11.1 and edited afterwards count as "from the file" with "Photo" or "XMP file".

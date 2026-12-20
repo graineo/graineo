@@ -86,17 +86,17 @@ fn run(cache: Arc<preview::Cache>, manual: bool) {
         };
         let idle = || manual || pools::foreground::idle();
         let mut o = limit::execute(&roots, &plan, &remove, &idle, &|b| FREED.store(b, Ordering::Relaxed));
-        // the store by image ID: what it may take is the limit minus the other limited kinds (its offline copies
-        // count against their own limit); camera previews go first, then small developments, then offline copies
+        // the store by image ID: what it may take is the limit minus the other limited kinds. The small previews and the
+        // slideshow renders (offline entries) of reachable photos on this Mac count; the offline copies of photos on other
+        // drives (their own limit) and everything of unreachable photos are never touched here. Camera previews go first, then small developments, then slideshow renders of photos on this Mac.
         {
             let store = cache.store();
-            let inventory = store.inventory();
-            let small: u64 = inventory.iter().filter(|e| e.1 == preview::store::Kind::Small && !e.3).map(|e| e.2).sum();
-            let offline: u64 = inventory.iter().filter(|e| e.1 == preview::store::Kind::Offline).map(|e| e.2).sum();
+            // what of the store counts towards the limit: small previews and slideshow renders of reachable photos
+            let small = store.counted_bytes();
             let budget = l.saturating_sub(usage.limited().saturating_sub(small).saturating_sub(o.bytes));
             if small > budget || manual {
                 let target = if manual { budget / 100 * limit::TARGET_PERCENT } else { budget };
-                let t = store.trim(target + offline, preview::offline_limit_bytes(), &idle);
+                let t = store.trim(target, preview::offline_limit_bytes(), &idle);
                 o.removed += t.files;
                 o.bytes += t.bytes;
             }

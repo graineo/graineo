@@ -69,6 +69,9 @@ pub use photo_meta::exif_header;
 mod exif_header_imageio_tests;
 pub mod meta_fields;
 pub mod meta_read;
+pub mod meta_source;
+#[cfg(test)]
+mod meta_source_tests;
 pub mod text_fields;
 #[cfg(test)]
 mod fuzz_tests;

@@ -68,15 +68,11 @@ pub fn read(path: &Path) -> FileMeta {
     from_parts(header.as_ref(), sidecar.as_deref())
 }
 
-/// The sidecar `NAME.xmp` next to the photo (also `NAME.EXT.xmp`), read only.
+/// The sidecar next to the photo (`NAME.xmp` of a RAW, `NAME.EXT.xmp` of anything beside a RAW, [`crate::meta_source`]),
+/// read only. A JPEG beside its RAW never reads the RAW's `NAME.xmp`.
 fn sidecar_text(path: &Path) -> Option<String> {
-    let mut candidates = vec![path.with_extension("xmp")];
-    if let Some(n) = path.file_name() {
-        let mut s = n.to_os_string();
-        s.push(".xmp");
-        candidates.push(path.with_file_name(s));
-    }
-    candidates.into_iter().filter(|p| p.is_file()).find_map(|p| crate::xmp::read_limited(&p).ok())
+    let format = path.file_name().and_then(|n| n.to_str()).and_then(crate::format_from_extension).unwrap_or("");
+    crate::xmp::read_limited(&crate::meta_source::sidecar_on_disk(path, format)?).ok()
 }
 
 /// The fields from what the header reader found and a sidecar's text. Order of precedence per field (the catalogue

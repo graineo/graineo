@@ -19,6 +19,12 @@ pub mod vfs;
 /// Name of the app's folders (Application Support, Caches, Logs) – in one place, so the app can be renamed.
 pub const APP: &str = "graineo";
 
+/// Free space on the volume of the caches below which nothing more is written (previews, offline copies, the stored
+/// Sigma bases). The previews and offline copies delete nothing for it; the stored Sigma bases push out their own oldest
+/// entries to stay above it. One value for all of them: a cache that fills the disk up to a lower threshold would keep
+/// the others paused for good.
+pub const CACHE_MIN_FREE: u64 = 20 << 30;
+
 pub use process::temp_dir;
 
 /// Linux: an XDG base folder (the variable, if it is an absolute path, otherwise `~/<fallback>`).

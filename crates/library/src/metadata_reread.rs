@@ -3,8 +3,9 @@
 //! Three ways in, one core ([`reread`]):
 //! - The command for the selection, a folder or a collection ([`run`]): reads at once, counts read / changed /
 //!   unreachable, can be cancelled, and returns an [`Undo`] that puts the previous state back (one ⌘Z).
-//!   On request (asked only when a sidecar lies beside a photo) rating, label and keywords of the sidecar are taken
-//!   over as well; never the develop settings, virtual copies or collections.
+//!   On request (asked only when a sidecar lies beside a photo) rating, label and keywords of the sidecar and of the
+//!   photo's own packet ([`crate::meta_source`], the newer one; for a RAW+JPEG pair the RAW holds them) are taken over
+//!   as well; never the develop settings, virtual copies or collections.
 //! - The sync: a file whose size or modification time changed is marked ([`STALE`], `reconcile::write_steps`); the
 //!   background step after the sync reads it again ([`refresh_stale`]).
 //! - Once per library: photos without capture date or camera (e.g. imported under Windows/Linux before 1.4.2) and
@@ -202,7 +203,7 @@ pub fn with_sidecar(db: &Db, files: &[i64], cancel: &AtomicBool) -> R<usize> {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        if it.status == 0 && matches!(crate::sidecar_import::sidecar_values(&it.path, &it.format, &mut lists), Some(Some(_))) {
+        if it.status == 0 && matches!(crate::sidecar_import::sidecar_values(db, it.id, &it.path, &it.format, &mut lists, crate::meta_source::MetaSource::default()), Some(Some(_))) {
             n += 1;
         }
     }
@@ -210,17 +211,18 @@ pub fn with_sidecar(db: &Db, files: &[i64], cancel: &AtomicBool) -> R<usize> {
 }
 
 /// The command "Metadaten neu einlesen" for these files. `sidecar`: also take over rating, label and keywords of the
-/// sidecar beside each photo (original image; virtual copies keep theirs). `progress(done, total)` after each block.
-pub fn run(db: &Db, files: &[i64], sidecar: bool, cancel: &AtomicBool, progress: &dyn Fn(usize, usize)) -> R<Outcome> {
+/// sidecar beside each photo (original image; virtual copies keep theirs); `source`: which source wins where a photo has
+/// metadata in its file and in an XMP file ([`crate::meta_source`]). `progress(done, total)` after each block.
+pub fn run(db: &Db, files: &[i64], sidecar: bool, source: crate::meta_source::MetaSource, cancel: &AtomicBool, progress: &dyn Fn(usize, usize)) -> R<Outcome> {
     let list = items(db, files)?;
-    let out = reread(db, &list, sidecar, true, cancel, progress)?;
+    let out = reread(db, &list, sidecar.then_some(source), true, cancel, progress)?;
     if !out.changed_files.is_empty() {
         let _ = crate::search::update_files(db, &out.changed_files);
     }
     Ok(out)
 }
 
-fn reread(db: &Db, list: &[Item], sidecar: bool, keep_undo: bool, cancel: &AtomicBool, progress: &dyn Fn(usize, usize)) -> R<Outcome> {
+fn reread(db: &Db, list: &[Item], sidecar: Option<crate::meta_source::MetaSource>, keep_undo: bool, cancel: &AtomicBool, progress: &dyn Fn(usize, usize)) -> R<Outcome> {
     let mut out = Outcome::default();
     let total = list.len();
     let mut lists = crate::sidecar_import::Listings::default();
@@ -246,7 +248,7 @@ fn reread(db: &Db, list: &[Item], sidecar: bool, keep_undo: bool, cancel: &Atomi
         let side: Vec<Option<crate::xmp::Values>> = block
             .iter()
             .zip(&read)
-            .map(|(it, r)| if sidecar && r.is_some() { crate::sidecar_import::sidecar_values(&it.path, &it.format, &mut lists).flatten() } else { None })
+            .map(|(it, r)| if let (Some(source), true) = (sidecar, r.is_some()) { crate::sidecar_import::sidecar_values(db, it.id, &it.path, &it.format, &mut lists, source).flatten() } else { None })
             .collect();
         let tx = db.conn.unchecked_transaction().map_err(f)?;
         for ((it, r), w) in block.iter().zip(read).zip(side) {
@@ -285,12 +287,14 @@ fn reread(db: &Db, list: &[Item], sidecar: bool, keep_undo: bool, cancel: &Atomi
                 }
             }
             if let Some(w) = w {
-                let image: Option<(i64, i64, i64)> = tx.query_row("SELECT id, stars, label FROM image WHERE file = ?1 AND copy IS NULL", [it.id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional().map_err(f)?;
-                if let Some((image, stars, label)) = image {
-                    let new_label = w.label_over(label.clamp(0, 5) as u8);
-                    if w.has_rating && (i64::from(w.stars), i64::from(new_label)) != (stars, label) {
+                let image: Option<(i64, i64, i64, i64)> = tx.query_row("SELECT id, stars, label, flag FROM image WHERE file = ?1 AND copy IS NULL", [crate::pair_version::mark_owner_file(&tx, it.id)], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).optional().map_err(f)?;
+                if let Some((image, stars, label, flag)) = image {
+                    // each part only where the sidecar says it (a sidecar with a label alone does not clear the stars)
+                    let merged = w.merged_marks((stars.clamp(0, 5) as u8, flag.clamp(-1, 1) as i8, label.clamp(0, 5) as u8));
+                    let (new_stars, new_label) = (i64::from(merged.0), i64::from(merged.2));
+                    if w.has_rating && (new_stars, new_label) != (stars, label) {
                         out.undo.ratings.push((image, stars, label));
-                        tx.execute("UPDATE image SET stars = ?2, label = ?3, changed = ?4, rating_time = ?4 WHERE id = ?1", params![image, w.stars, new_label, crate::now()]).map_err(f)?;
+                        tx.execute("UPDATE image SET stars = ?2, label = ?3, changed = ?4, rating_time = ?4 WHERE id = ?1", params![image, new_stars, new_label, crate::now()]).map_err(f)?;
                         changed = true;
                     }
                     if w.has_keywords {
@@ -298,7 +302,8 @@ fn reread(db: &Db, list: &[Item], sidecar: bool, keep_undo: bool, cancel: &Atomi
                         if !crate::sync::equal_kw(&w.keywords, &current) {
                             out.undo.keywords.push((image, crate::keywords::ids_of(&db.conn, image)?));
                             let max_before: i64 = tx.query_row("SELECT COALESCE(MAX(id), 0) FROM keyword", [], |r| r.get(0)).map_err(f)?;
-                            crate::sync::set_keywords(db, image, &w.keywords, crate::now(), true)?;
+                            crate::sync::set_file_keywords(db, image, &w.keywords, crate::now())?;
+                            tx.execute("UPDATE image SET keywords_changed = ?2 WHERE id = ?1", params![image, crate::now()]).map_err(f)?;
                             let mut st = tx.prepare_cached("SELECT id FROM keyword WHERE id > ?1").map_err(f)?;
                             let new: Vec<i64> = st.query_map([max_before], |r| r.get(0)).map_err(f)?.collect::<Result<_, _>>().map_err(f)?;
                             out.undo.created_keywords.extend(new);
@@ -395,7 +400,7 @@ pub fn refresh_stale_after(db: &Db, after: i64, max: usize, cancel: &AtomicBool)
     };
     let Some(&last) = ids.last() else { return Ok(StalePiece { last: after, ..Default::default() }) };
     let list = items(db, &ids)?;
-    let out = reread(db, &list, false, false, cancel, &|_, _| {})?;
+    let out = reread(db, &list, None, false, cancel, &|_, _| {})?;
     if !out.changed_files.is_empty() {
         let _ = crate::search::update_files(db, &out.changed_files);
     }
@@ -500,13 +505,13 @@ mod tests {
         let l = lib("cmd");
         let (file, image) = l.add("a.jpg", &jpeg_with(Some(&sample(true))));
         std::fs::write(l.dir.join("photos/a.xmp"), XMP).unwrap();
-        let out = run(&l.db, &[file], false, &never(), &|_, _| {}).unwrap();
+        let out = run(&l.db, &[file], false, Default::default(), &never(), &|_, _| {}).unwrap();
         assert_eq!((out.read, out.changed, out.unreachable), (1, 1, 0));
         assert_eq!(l.get::<String>("SELECT camera FROM file WHERE id=?1", file), "Canon EOS R5");
         assert_eq!(l.get::<String>("SELECT capture_time FROM file WHERE id=?1", file), "2024-05-11T14:03:22");
         assert_eq!(l.get::<i64>("SELECT stars FROM image WHERE id=?1", image), 0, "no sidecar without asking");
         // nothing changed the second time
-        let again = run(&l.db, &[file], false, &never(), &|_, _| {}).unwrap();
+        let again = run(&l.db, &[file], false, Default::default(), &never(), &|_, _| {}).unwrap();
         assert_eq!((again.read, again.changed), (1, 0));
         undo(&l.db, &out.undo).unwrap();
         assert_eq!(l.get::<String>("SELECT camera FROM file WHERE id=?1", file), "Alt");
@@ -522,7 +527,7 @@ mod tests {
         l.db.conn.execute("INSERT INTO develop_state(file, copy, settings, settings_time) VALUES(?1, '', '{\"exposure\":1}', 5)", [file]).ok();
         std::fs::write(l.dir.join("photos/a.xmp"), XMP).unwrap();
         assert_eq!(with_sidecar(&l.db, &[file], &never()).unwrap(), 1);
-        let out = run(&l.db, &[file], true, &never(), &|_, _| {}).unwrap();
+        let out = run(&l.db, &[file], true, Default::default(), &never(), &|_, _| {}).unwrap();
         assert_eq!(out.changed, 1);
         assert_eq!(l.get::<i64>("SELECT stars FROM image WHERE id=?1", image), 4);
         assert_eq!(l.get::<i64>("SELECT label FROM image WHERE id=?1", image), 3);
@@ -542,7 +547,7 @@ mod tests {
         let (file, image) = l.add("a.jpg", &jpeg_with(Some(&sample(true))));
         l.db.conn.execute("INSERT INTO keyword(name) VALUES('Berg')", []).unwrap();
         std::fs::write(l.dir.join("photos/a.xmp"), XMP).unwrap();
-        let out = run(&l.db, &[file], true, &never(), &|_, _| {}).unwrap();
+        let out = run(&l.db, &[file], true, Default::default(), &never(), &|_, _| {}).unwrap();
         assert_eq!(crate::sync::keyword_paths(&l.db, image).unwrap(), vec!["Berg".to_string()]);
         undo(&l.db, &out.undo).unwrap();
         assert_eq!(l.get::<i64>("SELECT COUNT(*) FROM keyword WHERE name = 'Berg' AND ?1 = ?1", 0), 1);
@@ -555,7 +560,7 @@ mod tests {
         let (file, _) = l.add("a.jpg", &jpeg_with(Some(&sample(true))));
         let (gone, _) = l.add("b.jpg", b"x");
         std::fs::remove_file(l.dir.join("photos/b.jpg")).unwrap();
-        let out = run(&l.db, &[file, gone], false, &never(), &|_, _| {}).unwrap();
+        let out = run(&l.db, &[file, gone], false, Default::default(), &never(), &|_, _| {}).unwrap();
         assert_eq!((out.read, out.changed, out.unreachable), (1, 1, 1));
         assert_eq!(l.get::<String>("SELECT camera FROM file WHERE id=?1", gone), "Alt");
     }
@@ -579,7 +584,7 @@ mod tests {
     fn cancel_stops() {
         let l = lib("cancel");
         let (file, _) = l.add("a.jpg", &jpeg_with(Some(&sample(true))));
-        let out = run(&l.db, &[file], false, &AtomicBool::new(true), &|_, _| {}).unwrap();
+        let out = run(&l.db, &[file], false, Default::default(), &AtomicBool::new(true), &|_, _| {}).unwrap();
         assert!(out.cancelled);
         assert_eq!(out.read, 0);
     }

@@ -14,9 +14,11 @@
 //!   computing method [`COMPUTE_PATH_VERSION`] (plus the file format [`MAGIC`]). Not the program
 //!   itself: an update that leaves the computation unchanged keeps the cache; one that changes it
 //!   counts the version up, and the old entries no longer count and are removed ([`sweep_stale`]).
-//! * Limit: automatic, at most [`MAX_BYTES`] and never so much that less than
-//!   [`MIN_FREE_BYTES`] remain free on the volume. Oldest first (LRU via the
-//!   modification time, which is refreshed on every hit).
+//! * Limit: an internal share ([`SHARE_PERCENT`] of the base the app hands in with [`set_cache_base`]: the automatic
+//!   value of the cache limit, whatever the user chose; at least [`SHARE_MIN_BYTES`]), not a setting and never shown.
+//!   When it is full the oldest entries make room (LRU via the modification time, refreshed on every hit). The cache limit of
+//!   the settings (`library::cache_limit`) trims the folder as well. A write never takes so much that less than
+//!   [`MIN_FREE_BYTES`] remain free on the volume.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -42,10 +44,25 @@ use crate::{Linear, SppKey};
 /// path with the maker's outlier repair, grid brightness share and from ISO 6400 on as well; 15 = Quattro from capture ISO
 /// 400 on through the full chain of the maker's software; 16 = log-domain residual gain and colour gate, highlight pixels from the same layer only; 17 = Classic highlights (clipping level of small clipped lights, later fade), SD9 coring and white balance exposure time; 18 = dp Quattro highlight pixels: own value corrected by the layer's response and kept within the neighbours' range ; 19 = dp Quattro highlight pixels back to the means of the same layer's neighbours (the calibrated replacement only by switch); 20 = the Quattro high-ISO chain written anew ([`crate::quattro_hi`]: same steps, other rounding; the image border is developed like the rest); 21 = merged SFD bracket (X3I): first stage at the level of the base exposure, layers stored scaled, clipped highlights of the exposures neutral at the measured saturation; sd Quattro H: grid cells with a clipped top pixel neutral; 22 = Quattro binned by 4 has the full binned width (was 4 pixels narrower than the session); 23 = Quattro detail steps away from the middle below ISO 800: the local contrast follows the step (bases stored with a detail step by version 22 differ); 24 = Classic at a reduced resolution with non-square pixels (SD9/SD10 MED) at the output size of the camera data (was the stored size, squeezed); 25 = that resampling with the maker's kernel and sample positions (was a triangle filter); 26 = DP Merrill at MED/LOW with FPNSuppression other than 1: black level from the maker's fixed dark-shield rectangle; 27 = Quattro: range filter of the first noise reduction stage with a vectorised exponential, local contrast below ISO 800 and on the high-ISO path in f32 (ΔE00 against version 26 below 0.001 on average); 28 = Merrill fast way: GPU shaders without loop counters (the high-ISO prefilter path rounds differently, ΔE00 against version 27 max 0.2 on single pixels); 29 = Merrill fast way: row offset fits over row moments (same acceptance decisions, row offsets within 0.001 counts). 30 = Quattro saturation level per layer only near the level of its digital gain (a pile-up of the scene in a file without digital gain had turned its highlights neutral, SDQ_0775), on dense scenes as a narrow peak, merged SFD brackets without a scene pile-up as their clip level.
 pub const COMPUTE_PATH_VERSION: u32 = 30;
-/// Upper limit of the cache.
-pub const MAX_BYTES: u64 = 20 << 30;
 /// At least this much must remain free on the volume.
-pub const MIN_FREE_BYTES: u64 = 15 << 30;
+pub const MIN_FREE_BYTES: u64 = sysdirs::CACHE_MIN_FREE;
+/// The stored bases may take this share of the cache base (internal; no setting, no display).
+pub const SHARE_PERCENT: u64 = 40;
+/// But at least this much, so that one large Quattro base fits (decimal GB, as the settings count).
+pub const SHARE_MIN_BYTES: u64 = 2_000_000_000;
+/// The base the share is taken from: the automatic value of the cache limit (10 % of the volume, 5 to 50 GB), always,
+/// also when the user chose "Unbegrenzt". Until the app tells, the smallest automatic value.
+static CACHE_BASE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(5_000_000_000);
+
+/// The app tells the cache base (bytes): the automatic cache limit of this volume.
+pub fn set_cache_base(bytes: u64) {
+    CACHE_BASE.store(bytes, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// What the stored bases may take at most.
+pub fn share_bytes() -> u64 {
+    (CACHE_BASE.load(std::sync::atomic::Ordering::Relaxed) / 100 * SHARE_PERCENT).max(SHARE_MIN_BYTES)
+}
 
 const MAGIC: &[u8; 8] = b"X3FSPPC3";
 const SUFFIX: &str = "sppc";
@@ -722,20 +739,28 @@ fn free_bytes(_dir: &Path) -> Option<u64> {
     None
 }
 
-/// Allowed total size: at most [`MAX_BYTES`], and after writing
-/// [`MIN_FREE_BYTES`] must still be free. `used` = current size of the cache.
+/// Allowed total size: the share ([`share_bytes`]), and after writing [`MIN_FREE_BYTES`] must still be free on the
+/// volume. `used` = current size of the cache.
 fn budget(dir: &Path, used: u64) -> u64 {
+    budget_with(dir, used, share_bytes())
+}
+
+fn budget_with(dir: &Path, used: u64, share: u64) -> u64 {
     let free = free_bytes(dir).unwrap_or(0);
-    MAX_BYTES.min((free + used).saturating_sub(min_free()))
+    share.min((free + used).saturating_sub(min_free()))
 }
 
 /// Delete the oldest entries until `extra` additional bytes fit into the budget.
 /// `false` if even an empty cache is not enough.
 fn make_room(dir: &Path, extra: u64) -> bool {
+    make_room_with(dir, extra, share_bytes())
+}
+
+fn make_room_with(dir: &Path, extra: u64, share: u64) -> bool {
     let mut list = entries(dir);
     list.sort_by_key(|e| e.2);
     let mut used: u64 = list.iter().map(|e| e.1).sum();
-    let budget = budget(dir, used);
+    let budget = budget_with(dir, used, share);
     if extra > budget {
         return false;
     }
@@ -1017,9 +1042,43 @@ mod tests {
     }
 
     #[test]
-    fn limits_are_20_gb_and_15_gb() {
-        assert_eq!(MAX_BYTES, 20 * (1 << 30));
-        assert_eq!(MIN_FREE_BYTES, 15 * (1 << 30));
+    fn the_share_is_40_percent_of_the_auto_base_and_at_least_2_gb() {
+        assert_eq!(MIN_FREE_BYTES, 20 * (1 << 30));
+        // the same threshold as the previews (one constant): the Sigma bases must not fill the disk up to a lower one
+        assert_eq!(MIN_FREE_BYTES, sysdirs::CACHE_MIN_FREE);
+        let before = CACHE_BASE.load(std::sync::atomic::Ordering::Relaxed);
+        set_cache_base(50_000_000_000); // automatic limit of a large volume
+        assert_eq!(share_bytes(), 20_000_000_000);
+        set_cache_base(10_000_000_000);
+        assert_eq!(share_bytes(), 4_000_000_000);
+        // a small base: the minimum, so that a large Quattro base fits
+        set_cache_base(1_000_000_000);
+        assert_eq!(share_bytes(), SHARE_MIN_BYTES);
+        set_cache_base(before);
+    }
+
+    /// The share is the only upper size; with the guard off, a cache beyond it makes room, the oldest first.
+    #[test]
+    fn a_full_share_pushes_out_the_oldest_entries() {
+        std::env::set_var("GRAINEO_CACHE_MIN_FREE_GB", "0");
+        let dir = sysdirs::temp_dir().join(format!("x3f-cache-share-test-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
+        let now = std::time::SystemTime::now();
+        for (i, name) in ["old.sppc", "middle.sppc", "new.sppc"].iter().enumerate() {
+            let f = dir.join(name);
+            sysdirs::vfs::write(&f, vec![0u8; 1000]).unwrap();
+            let t = now - std::time::Duration::from_secs(1000 - 100 * i as u64);
+            std::fs::OpenOptions::new().write(true).open(&f).unwrap().set_modified(t).unwrap();
+        }
+        // 3000 bytes used, share 3500: room for 600 more only by pushing out the oldest one
+        assert!(make_room_with(&dir, 600, 3500));
+        assert!(!dir.join("old.sppc").exists() && dir.join("middle.sppc").exists() && dir.join("new.sppc").exists());
+        // an entry larger than the share does not fit at all
+        assert!(!make_room_with(&dir, 4000, 3500));
+        // the free-space guard still applies below the share: nothing beyond free space plus what the cache holds
+        let free = free_bytes(&dir).unwrap_or(0);
+        assert!(budget_with(&dir, 0, u64::MAX) <= free);
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
     }
 
     #[test]

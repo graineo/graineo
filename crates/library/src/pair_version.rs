@@ -89,18 +89,39 @@ fn owner_file(conn: &Connection, file: i64) -> rusqlite::Result<Option<i64>> {
         return Ok(None);
     }
     let key = root(&name);
-    let like = format!("{}.%", key.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+    // the names `KEY.*` as a range on the index (folder, name NOCASE): a flat folder of 20 000 photos is no scan per photo
+    let (lo, hi) = (format!("{key}."), format!("{key}/"));
     let mut st = conn.prepare_cached(
-        "SELECT d.id, d.name, d.format FROM file d WHERE d.folder = ?1 AND d.id <> ?2 AND d.status <> 4 AND d.name LIKE ?3 ESCAPE '\\'
+        "SELECT d.id, d.name, d.format FROM file d WHERE d.folder = ?1 AND d.id <> ?2 AND d.status <> 4 AND d.name >= ?3 COLLATE NOCASE AND d.name < ?4 COLLATE NOCASE
            AND EXISTS (SELECT 1 FROM image b WHERE b.file = d.id AND b.copy IS NULL) ORDER BY d.id",
     )?;
     let found = st
-        .query_map(params![folder, file, like], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+        .query_map(params![folder, file, lo, hi], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
         .filter_map(Result::ok)
         .filter(|(_, n, fm)| crate::is_raw(fm) && root(n) == key)
         .map(|(id, ..)| id)
         .last();
     Ok(found)
+}
+
+/// The camera JPEGs whose marks the RAW `file` holds (the other direction of [`mark_owner_file`]; more than one when
+/// `a.jpg` and `a.jpeg` lie beside it), in id order; none when it has none.
+pub fn camera_jpeg_files(conn: &Connection, file: i64) -> Vec<i64> {
+    let Some((folder, name, format)) = conn
+        .prepare_cached("SELECT folder, name, format FROM file WHERE id = ?1 AND status <> 4")
+        .ok()
+        .and_then(|mut st| st.query_row([file], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).optional().ok().flatten())
+    else {
+        return Vec::new();
+    };
+    if !crate::is_raw(&format) {
+        return Vec::new();
+    }
+    let key = root(&name);
+    let (lo, hi) = (format!("{key}."), format!("{key}/"));
+    let Ok(mut st) = conn.prepare_cached("SELECT d.id, d.name FROM file d WHERE d.folder = ?1 AND d.id <> ?2 AND d.status <> 4 AND d.format = 'JPG' AND d.lr_id IS NULL AND d.name >= ?3 COLLATE NOCASE AND d.name < ?4 COLLATE NOCASE ORDER BY d.id") else { return Vec::new() };
+    let candidates: Vec<(i64, String)> = st.query_map(params![folder, file, lo, hi], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.filter_map(Result::ok).collect()).unwrap_or_default();
+    candidates.into_iter().filter(|(_, n)| root(n) == key).map(|(id, _)| id).filter(|&j| owner_file(conn, j).ok().flatten() == Some(file)).collect()
 }
 
 /// The image that holds the marks of `image` (stars, flag, label, keywords): for the camera JPEG of a pair the RAW's

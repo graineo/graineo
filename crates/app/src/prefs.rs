@@ -867,6 +867,47 @@ fn sidecar_question(ctx: &egui::Context) {
     }
 }
 
+/// Question before "Begleitdateien einlesen": which source wins where a photo has metadata in its file and in an XMP file
+/// (`None`: no question open). Asked for this run only, never saved.
+static READ_QUESTION: Mutex<Option<library::meta_source::MetaSource>> = Mutex::new(None);
+
+fn read_question(ctx: &egui::Context) {
+    // test aid (`GRAINEO_READ_QUESTION=1` with `GRAINEO_DATA_DIR`): the question opens by itself, once
+    static TEST_OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var_os("GRAINEO_READ_QUESTION").is_some() && !TEST_OPENED.swap(true, Ordering::Relaxed) {
+        *READ_QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = Some(library::meta_source::MetaSource::default());
+    }
+    let Some(mut source) = *READ_QUESTION.lock().unwrap_or_else(|e| e.into_inner()) else { return };
+    let answer = crate::dialog::show(
+        ctx,
+        "begleit-einlesen",
+        crate::tr("Begleitdateien einlesen"),
+        crate::dialog::WIDTH,
+        |ui| {
+            ui.add_space(8.0);
+            lr::card_row(ui, crate::meta_source_ui::LABEL, 64.0, |ui| {
+                crate::meta_source_ui::choice(ui, &mut source);
+            });
+        },
+        crate::dialog::Buttons::confirm(crate::tr("Einlesen"), true),
+    );
+    match answer {
+        crate::dialog::Answer::Open => *READ_QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = Some(source),
+        crate::dialog::Answer::Cancel => *READ_QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = None,
+        crate::dialog::Answer::Primary => {
+            *READ_QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            start_work("einlesen", move |cancel, report| {
+                let db = library::db::Db::standard().map_err(|e| e.to_string())?;
+                let r = library::sidecar_import::run(&db, source, &|d, t| report(if t > 0 { d as f32 / t as f32 } else { 1.0 }, &crate::trf!("{d} von {t}", d = d, t = t)), &cancel)?;
+                library::sidecar_import::save_protocol(&r);
+                // labels of other programs read now may need an answer: the notice band counts again
+                crate::foreign_ui_jobs::poke();
+                Ok(crate::trf!("{a} übernommen · {b} gelesen", a = r.taken, b = r.sidecars))
+            });
+        }
+    }
+}
+
 /// Question before deleting every develop history, and its outcome.
 static HISTORY_QUESTION: Mutex<bool> = Mutex::new(false);
 static HISTORY_MESSAGE: Mutex<String> = Mutex::new(String::new());
@@ -1366,16 +1407,10 @@ fn library(ui: &mut egui::Ui) {
         separator(ui);
         row(ui, crate::tr("Begleitdateien einlesen"), None, |ui| {
             if ui.add_enabled_ui(!running(), |ui| crate::lr::secondary_button(ui, None, "Einlesen …")).inner.clicked() {
-                start_work("einlesen", |cancel, report| {
-                    let db = library::db::Db::standard().map_err(|e| e.to_string())?;
-                    let r = library::sidecar_import::run(&db, &|d, t| report(if t > 0 { d as f32 / t as f32 } else { 1.0 }, &crate::trf!("{d} von {t}", d = d, t = t)), &cancel)?;
-                    library::sidecar_import::save_protocol(&r);
-                    // labels of other programs read now may need an answer: the notice band counts again
-                    crate::foreign_ui_jobs::poke();
-                    Ok(crate::trf!("{a} übernommen · {b} gelesen", a = r.taken, b = r.sidecars))
-                });
+                *READ_QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = Some(library::meta_source::MetaSource::default());
             }
         });
+        read_question(ui.ctx());
         show_work(ui, "einlesen");
         show_blocked(ui, &["einlesen"], false);
     });
@@ -1681,7 +1716,11 @@ fn previews_group(ui: &mut egui::Ui) {
             }
         }
         separator(ui);
-        let unreachable = cache.as_ref().map_or(0, |c| c.unreachable_count());
+        // test hook (with `GRAINEO_DATA_DIR`): `GRAINEO_PREVIEWS_TEST=regenerate` opens the confirmation once
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var("GRAINEO_PREVIEWS_TEST").is_ok_and(|v| v == "regenerate") {
+            static ASKED: std::sync::Once = std::sync::Once::new();
+            ASKED.call_once(|| REGENERATE_QUESTION.store(true, Ordering::SeqCst));
+        }
         if REGENERATE_QUESTION.load(Ordering::SeqCst) {
             row(ui, crate::tr("Vorschauen neu erzeugen"), None, |ui| {
                 if lr::secondary_button(ui, None, "Neu erzeugen").clicked() {
@@ -1692,11 +1731,7 @@ fn previews_group(ui: &mut egui::Ui) {
                     REGENERATE_QUESTION.store(false, Ordering::SeqCst);
                 }
             });
-            let text = if unreachable > 0 {
-                crate::trf!("Alle Vorschauen werden gelöscht und im Hintergrund neu erzeugt, zuerst die sichtbaren. {a} Fotos sind gerade nicht erreichbar: ihre Vorschauen bleiben und werden erst neu erzeugt, wenn der Speicherort wieder verbunden ist.", a = thousands(unreachable as i64))
-            } else {
-                crate::tr("Alle Vorschauen werden gelöscht und im Hintergrund neu erzeugt, zuerst die sichtbaren.").to_string()
-            };
+            let text = crate::tr("Alle Vorschauen werden gelöscht und im Hintergrund neu erzeugt. Fotos auf nicht verbundenen Laufwerken behalten ihre.");
             dialog_hint_small(ui, &text);
         } else {
             row(ui, crate::tr("Vorschauen neu erzeugen"), None, |ui| {
@@ -2534,9 +2569,9 @@ fn model_row_body(ui: &mut egui::Ui, ctx: &egui::Context, d: &'static library::m
 fn storage_section(ui: &mut egui::Ui) {
     storage_ui::overview(ui);
     storage_ui::limit_group(ui);
-    group(ui, crate::tr("Entwickelte Vorschauen"), |ui| {
+    group(ui, crate::tr("Lightroom-Vorschauen"), |ui| {
         let st = crate::stack::snapshot();
-        row(ui, crate::tr("Alle Vorschauen neu rechnen"), Some(crate::tr("Rechnet die Vorschauen von JPEG-, HEIC-, TIFF- und PNG-Originalen, die in Lightroom bearbeitet wurden, mit graineos eigener Entwicklung statt der unbearbeiteten Datei, damit beim Bearbeiten kein Sprung entsteht. Läuft im Hintergrund und setzt nach einem Anhalten fort. Selbst bearbeitete Fotos bleiben unberührt.")), |ui| {
+        row(ui, crate::tr("Lightroom-Vorschauen neu rechnen"), Some(crate::tr("Rechnet die Vorschauen von JPEG-, HEIC-, TIFF- und PNG-Originalen, die in Lightroom bearbeitet wurden, mit graineos eigener Entwicklung statt der unbearbeiteten Datei, damit beim Bearbeiten kein Sprung entsteht. Läuft im Hintergrund und setzt nach einem Anhalten fort. Selbst bearbeitete Fotos bleiben unberührt.")), |ui| {
             if st.running {
                 if lr::secondary_button(ui, None, "Anhalten").clicked() {
                     crate::stack::cancel();

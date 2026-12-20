@@ -1146,7 +1146,7 @@ enum Dialog {
     /// lines (visible), details (collapsed)
     Outcome { title: String, verdict: crate::dialog::Verdict, summary: String, rows: Vec<String>, details: Vec<String> },
     /// "Metadaten neu einlesen": sidecars lie beside some photos – take over rating, label, keywords too? (`take`)
-    Reread { files: Vec<i64>, photos: usize, sidecars: usize, take: bool },
+    Reread { files: Vec<i64>, photos: usize, sidecars: usize, take: bool, source: library::meta_source::MetaSource },
 }
 
 
@@ -1994,6 +1994,8 @@ impl LibraryView {
             let mut paths = HashMap::new();
             // the images whose original is not reachable: the store by image ID leaves their previews alone
             let mut unreachable_images = HashSet::new();
+            // the images known to lie on this Mac (only their large files are cache; the rest are offline copies)
+            let mut local_images = HashSet::new();
             let mut originals = HashMap::new();
             let mut key_images = HashMap::new();
             let mut image_paths = HashMap::new();
@@ -2012,6 +2014,7 @@ impl LibraryView {
                     other.insert(key);
                     offline_files.insert(file);
                 } else {
+                    local_images.insert(image);
                     local_files.insert(file);
                 }
             }
@@ -2019,6 +2022,9 @@ impl LibraryView {
             if GENERATION.load(Ordering::SeqCst) == generation || tidy {
                 crate::prefs::set_offline_photo_count(offline_files.len());
                 cache.set_protection_with_paths(other, unreachable, paths);
+                // the sets of the store first (reachability and which photos are local), then the protection that tells
+                // the store it may tidy
+                cache.store().set_local_images(local_images);
                 cache.store().set_protection(unreachable_images, image_paths);
                 cache.store().set_originals(originals);
                 cache.store().set_keys(key_images);
@@ -2088,12 +2094,15 @@ impl LibraryView {
         let done = self.preview_cleanup.clone();
         done.store(true, Ordering::SeqCst);
         sysdirs::thread::background("previews-tidy", move || {
-            // the camera previews of the store by image ID go too (made again at the chosen sizes, visible ones first)
-            cache.store().clear_cameras();
             if regenerate {
-                let n = cache.clear_unprotected();
+                // all previews of reachable photos, developments and offline copies included; the edited ones are developed
+                // again in the background (throttled, `edited_thumbs`), the others made from the camera picture
+                let n = cache.store().clear_all_reachable() + cache.clear_unprotected();
                 engine::log(&format!("previews: {n} removed (to be regenerated)"));
+                crate::edited_thumbs::rescan();
             } else {
+                // the camera previews of the store by image ID go (made again at the chosen sizes, visible ones first)
+                cache.store().clear_cameras();
                 tidy_previews(&cache, "Stufen geändert");
             }
             done.store(false, Ordering::SeqCst);
@@ -9344,7 +9353,7 @@ impl LibraryView {
             // the question of "Metadaten neu einlesen" for the grid photos (help card screenshots)
             "metadata-reread" => {
                 let (files, photos) = self.reread_files();
-                self.dialog = Some(Dialog::Reread { files, photos, sidecars: 0, take: false });
+                self.dialog = Some(Dialog::Reread { files, photos, sidecars: 0, take: false, source: Default::default() });
             }
             // "rename:<new name>": the rename dialog of the first photo, filled in (⌘Z tests)
             n if n.starts_with("rename:") => {

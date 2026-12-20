@@ -1604,6 +1604,13 @@ pub(crate) fn merge_rows(tx: &rusqlite::Transaction, s: i64, t: i64) -> Result<(
                     params![si, ti],
                 )
                 .map_err(f)?;
+                // the mark "rating changed in graineo" goes with the rating: the winning image's, whatever the trigger made of
+                // the `changed` that came along (developing alone is no rating change)
+                let own = crate::sync::own_rating(tx, si);
+                tx.execute("DELETE FROM image_rating_own WHERE image = ?1", [ti]).map_err(f)?;
+                if own {
+                    tx.execute("INSERT OR REPLACE INTO image_rating_own(image, time) SELECT ?2, coalesce((SELECT time FROM image_rating_own WHERE image = ?1), ?3)", params![si, ti, b.3]).map_err(f)?;
+                }
             }
             tx.execute("UPDATE image SET caption = (SELECT caption FROM image WHERE id = ?1) WHERE id = ?2 AND coalesce(caption, '') = ''", params![si, ti]).map_err(f)?;
             // title, copyright and the own text fields the same way (filled where the staying photo has none)

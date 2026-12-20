@@ -147,6 +147,8 @@ pub(super) struct Import {
     label: u8,
     copyright: String,
     creator: String,
+    /// which source wins where a photo has metadata in its file and in an XMP file (not remembered between windows)
+    meta_source: library::meta_source::MetaSource,
     notify: bool,
     /// "Hinzufügen": folders and whether they are added
     folders: Vec<(PathBuf, usize, bool)>,
@@ -716,6 +718,7 @@ impl LibraryView {
             label: 0,
             copyright: s("importCopyright").as_str().unwrap_or("").to_string(),
             creator: s("importCreator").as_str().unwrap_or("").to_string(),
+            meta_source: library::meta_source::MetaSource::default(),
             notify: crate::system_notice::enabled(),
             folders: Vec::new(),
             folders_on: HashMap::new(),
@@ -1263,6 +1266,7 @@ impl LibraryView {
             creator: imp.creator.trim().to_string(),
             fence: imp.mode == Mode::InPlace && imp.kind == SourceKind::Folder && !imp.take_new,
             overwrite_existing: existing_only,
+            meta_source: imp.meta_source,
         };
         let set = library::settings::set;
         let camera = camera::is_camera(imp.source.as_deref());
@@ -1369,7 +1373,7 @@ impl LibraryView {
         if engine::env::var_os("GRAINEO_DATA_DIR").is_none() || imp.scanning || imp.cand.is_empty() {
             return;
         }
-        // GRAINEO_IMPORT_WINDOW="editor=1;cameras=1;mode=inplace|copy|move;cards=<pt>": the placeholder editor or the camera
+        // GRAINEO_IMPORT_WINDOW="editor=1;cameras=1;mode=inplace|copy|move;source=newer|photo|sidecar;cards=<pt>": the placeholder editor or the camera
         // names as a sheet over the card column, the mode, the card column scrolled by <pt> (once)
         if let Ok(v) = engine::env::var("GRAINEO_IMPORT_WINDOW") {
             let id = egui::Id::unique("import-test-window");
@@ -1384,6 +1388,7 @@ impl LibraryView {
                         }
                         Some(("open", g)) => window::test_open(ctx, Some(g), None),
                         Some(("more", m)) => window::test_open(ctx, None, Some(m)),
+                        Some(("source", k)) => imp.meta_source = library::meta_source::MetaSource::from_key(k).unwrap_or_default(),
                         Some(("editor", "1")) => window::open_subfolders(imp),
                         Some(("cameras", "1")) => imp.cameras_sheet = true,
                         Some(("mode", m)) => {

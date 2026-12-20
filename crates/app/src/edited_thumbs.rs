@@ -37,6 +37,14 @@ static JOBS: Mutex<Option<(std::sync::Arc<preview::Cache>, Vec<preview::Job>)>> 
 static ON_SCREEN: Mutex<Vec<i64>> = Mutex::new(Vec::new());
 static LAST_SCREEN: Mutex<Option<Instant>> = Mutex::new(None);
 
+/// "Regenerate all previews" deleted them: the thread forgets what it has checked or made and looks again at once.
+static RESCAN_NOW: AtomicBool = AtomicBool::new(false);
+
+/// Look at every edited photo again (after all previews were deleted), without waiting for the next round.
+pub fn rescan() {
+    RESCAN_NOW.store(true, Ordering::SeqCst);
+}
+
 /// How often the library is asked again for edited photos without a developed grid preview.
 const RESCAN: Duration = Duration::from_secs(60);
 
@@ -219,7 +227,17 @@ fn run() {
                 }
             }
         }
-        sysdirs::thread::sleep(RESCAN);
+        // a round per minute, at once after "regenerate all previews" (which also forgets what was done in this run)
+        let mut waited = Duration::ZERO;
+        while waited < RESCAN && !RESCAN_NOW.load(Ordering::SeqCst) {
+            sysdirs::thread::sleep(Duration::from_secs(1));
+            waited += Duration::from_secs(1);
+        }
+        if RESCAN_NOW.swap(false, Ordering::SeqCst) {
+            failed.clear();
+            made.clear();
+            checked.clear();
+        }
     }
 }
 

@@ -18,11 +18,12 @@ use template_ui::Group;
 /// Inner margin of the column.
 const PAD: f32 = 14.0;
 /// Labels of the rows inside the groups (one label column for all, measured in the current language).
-const LABELS: [&str; 6] = ["Muster", "Urheber", "Copyright", "Vorgabe", "Sterne", "Etikett"];
+const LABELS: [&str; 7] = ["Muster", "Urheber", "Copyright", "Vorgabe", "Sterne", "Etikett", crate::meta_source_ui::LABEL];
 /// Names of the "Mehr …" toggles inside the boxes.
 const MORE_FOLDER: &str = "import-folder-more";
 const MORE_DEVELOP: &str = "import-develop-more";
 const MORE_COLLECTION: &str = "import-collection-more";
+const MORE_METADATA: &str = "import-metadata-more";
 
 /// Width of the label column: the widest label, between 56 and 96 pt.
 fn label_width(ui: &egui::Ui) -> f32 {
@@ -47,6 +48,7 @@ pub(in super::super) fn test_open(ctx: &egui::Context, group: Option<&str>, more
         Some("folder") => lr::set_more(ctx, MORE_FOLDER, true),
         Some("develop") => lr::set_more(ctx, MORE_DEVELOP, true),
         Some("collection") => lr::set_more(ctx, MORE_COLLECTION, true),
+        Some("metadata") => lr::set_more(ctx, MORE_METADATA, true),
         _ => {}
     }
 }
@@ -163,6 +165,7 @@ fn creator_words(imp: &Import) -> String {
     if !imp.copyright.trim().is_empty() {
         parts.push("©".to_string());
     }
+    parts.extend(crate::meta_source_ui::summary(imp.meta_source));
     parts.join(" · ")
 }
 
@@ -233,6 +236,11 @@ fn groups(ui: &mut egui::Ui, imp: &mut Import, f: &Frame, pick: &mut side::Picks
             let w = ui.available_width();
             lr::edit_field(ui, egui::TextEdit::singleline(&mut imp.copyright).desired_width(w - 8.0));
         });
+        if lr::more_toggle(ui, MORE_METADATA) {
+            lr::card_row(ui, crate::meta_source_ui::LABEL, lw, |ui| {
+                crate::meta_source_ui::choice(ui, &mut imp.meta_source);
+            });
+        }
     }) {
         reset.push(Group::Creator);
     }

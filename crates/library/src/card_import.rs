@@ -424,6 +424,8 @@ pub(crate) fn copy_verified_placed(source: &Path, target_dir: &Path, name: &str,
     let name = name.to_string();
     // side file with an unpredictable name, created exclusively (follows no prepared link)
     let (part, a) = crate::files::side_copy_with_sum(source, &target_dir.join(&name), bytes).map_err(|e| format!("{}: {e}", source.display()))?;
+    // the copy keeps the modification time of the original (photo and sidecar alike)
+    crate::files::keep_modified(source, &part);
     let b = match sha256_uncached(&part) {
         Ok(b) => b,
         Err(e) => {
@@ -987,6 +989,9 @@ pub struct Options {
     /// only such photos were chosen). Otherwise a rating or label they have is kept and only an empty one is filled,
     /// so an import never overwrites what was set on a photo before.
     pub overwrite_existing: bool,
+    /// which source wins where a photo has metadata in its file and in an XMP file ([`crate::meta_source`]); used by
+    /// the first reading of the imported photos
+    pub meta_source: crate::meta_source::MetaSource,
 }
 
 impl Options {
@@ -1000,7 +1005,7 @@ impl Options {
         serde_json::json!({
             "mode": self.mode.key(), "source": self.source, "target": self.target, "by_date": self.by_date, "folder_pattern": self.folder_pattern, "cameras": self.cameras.to_json(), "backup": self.backup,
             "collection": collection, "parent": self.parent_name, "keywords": self.keywords, "stars": self.stars, "label": self.label,
-            "copyright": self.copyright, "creator": self.creator, "fence": self.fence, "overwrite": self.overwrite_existing,
+            "copyright": self.copyright, "creator": self.creator, "fence": self.fence, "overwrite": self.overwrite_existing, "metaSource": self.meta_source.key(),
             "folders": self.folders, "files": self.files,
         })
     }
@@ -1034,6 +1039,7 @@ impl Options {
             creator: v["creator"].as_str().unwrap_or("").to_string(),
             fence: v["fence"].as_bool().unwrap_or(false),
             overwrite_existing: v["overwrite"].as_bool().unwrap_or(false),
+            meta_source: v["metaSource"].as_str().and_then(crate::meta_source::MetaSource::from_key).unwrap_or_default(),
         }
     }
 }
@@ -1468,6 +1474,9 @@ fn import_core(
                     }
                 };
                 let files: Vec<steps::ToEnter> = e.copy_file.target_files.iter().zip(&e.copy_file.sums).map(|(p, s)| steps::ToEnter { dst: p.clone(), sha256: s.clone(), origin: None }).collect();
+                if let Err(x) = steps::remember_meta_source(&db, opt, &e.copy_file.target_files) {
+                    e.notes.push(format!("Quelle der Metadaten nicht vermerkt: {x}"));
+                }
                 match steps::register_batch(&db, target, &files, run) {
                     Ok(entered) => {
                         e.added = entered.iter().filter(|x| x.new).count();
@@ -1686,6 +1695,25 @@ mod tests {
         let d = std::env::temp_dir().join(format!("graineo-card-import-{name}-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// A verified copy keeps the modification time of its original, for the photo and for its sidecar alike: the newer
+    /// of two sources ([`crate::meta_source`]) must not depend on the order in which they were copied.
+    #[test]
+    fn a_copy_keeps_the_modification_time() {
+        let dir = tmp("keep-mtime");
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        std::fs::create_dir_all(&from).unwrap();
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_590_969_600);
+        for n in ["A.X3F", "A.xmp"] {
+            std::fs::write(from.join(n), content(1, 1000)).unwrap();
+            std::fs::File::options().write(true).open(from.join(n)).unwrap().set_modified(t).unwrap();
+        }
+        for n in ["A.X3F", "A.xmp"] {
+            let copy = copy_verified_as(&from.join(n), &to, n, &mut |_| {}).unwrap();
+            assert_eq!(std::fs::metadata(&copy).unwrap().modified().unwrap(), t, "{n}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Content of a fake camera file: `len` bytes, different from `seed` to `seed` at start and end.

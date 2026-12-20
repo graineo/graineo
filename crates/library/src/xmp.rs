@@ -56,6 +56,12 @@ pub struct Values {
     /// does not overwrite the library with "empty")
     pub has_rating: bool,
     pub has_keywords: bool,
+    /// when reading: what the file says within the rating group – the stars (`xmp:Rating`), the flag (a rejection
+    /// through a negative rating, or `graineo:Flag`) and the label (`xmp:Label`). A file that says only the stars does
+    /// not clear a flag or label the library has ([`Values::merged_marks`])
+    pub has_stars: bool,
+    pub has_flag: bool,
+    pub has_label: bool,
     /// corrected capture time (new, original) as 'YYYY-MM-DDThh:mm:ss': `exif:DateTimeOriginal`
     /// (which Lightroom reads too) and `graineo:OriginalDateTime` (for restoring). `None`: no correction.
     pub time_correction: Option<(String, String)>,
@@ -76,6 +82,22 @@ impl Values {
     /// text never changes or clears a label (it is kept as raw text in `foreign_label`, `crate::foreign_store`).
     pub fn label_over(&self, current: u8) -> u8 {
         if self.label_unmapped { current } else { self.label }
+    }
+
+    /// The (stars, flag, label) a read file gives a photo that has `current`: each part only where the file says it.
+    /// A rating without rejection from a photo that is rejected lifts the rejection (the other program un-rejected it);
+    /// a pick (`flag` 1) can only be written by graineo itself and stays when the file does not say it.
+    pub fn merged_marks(&self, current: (u8, i8, u8)) -> (u8, i8, u8) {
+        let stars = if self.has_stars { self.stars } else { current.0 };
+        let flag = if self.has_flag {
+            self.flag
+        } else if self.has_stars && current.1 == -1 {
+            0
+        } else {
+            current.1
+        };
+        let label = if self.has_label { self.label_over(current.2) } else { current.2 };
+        (stars, flag, label)
     }
 }
 
@@ -261,8 +283,10 @@ pub fn read_text(text: &str) -> Option<Values> {
         return None;
     }
     let mut w = Values::default();
-    w.has_rating = ["xmp:Rating", "xmp:Label"].iter().any(|f| field(&text, f).is_some()) || own_field(&text, "Flag").is_some();
-    w.has_keywords = element(&text, "dc:subject").is_some() || element(&text, "lr:hierarchicalSubject").is_some() || own_field(&text, "KeywordsTime").is_some();
+    w.has_stars = field(&text, "xmp:Rating").is_some();
+    w.has_label = field(&text, "xmp:Label").is_some();
+    w.has_flag = own_field(&text, "Flag").is_some() || field(&text, "xmp:Rating").and_then(|r| r.trim().parse::<f64>().ok()).is_some_and(|r| r < 0.0);
+    w.has_rating = w.has_stars || w.has_label || own_field(&text, "Flag").is_some();
     let rating = field(&text, "xmp:Rating").and_then(|r| r.trim().parse::<f64>().ok()).unwrap_or(0.0);
     w.stars = rating.clamp(0.0, 5.0) as u8;
     if rating < 0.0 {
@@ -304,11 +328,65 @@ pub fn read_text(text: &str) -> Option<Values> {
         }
     }
     w.keywords = sw;
+    // an empty list says nothing (a camera or program writes the bag without keywords), unless graineo wrote it with
+    // the time it was emptied: then the emptied list is the state
+    w.has_keywords = !w.keywords.is_empty() || own_field(&text, "KeywordsTime").is_some();
     w.copyright = named_text(text, "dc:rights");
     w.title = named_text(text, "dc:title");
     w.description = named_text(text, "dc:description");
     w.creator = named_text(text, "dc:creator");
     Some(w)
+}
+
+/// `xmp:MetadataDate` of an XMP text (Lightroom, Bridge and Capture One keep it up to date whenever they change a
+/// file's metadata) as Unix seconds. `None`: absent or not a date. See [`parse_iso_time`].
+pub fn metadata_date(text: &str) -> Option<i64> {
+    field(text, "xmp:MetadataDate").and_then(|v| parse_iso_time(&v))
+}
+
+/// An ISO 8601 date and time (`YYYY-MM-DD[THH:MM[:SS[.fff]]][Z|±HH:MM]`) as Unix seconds. A time without a zone counts
+/// as UTC (the difference only matters between two sources written within a few hours of each other).
+pub fn parse_iso_time(v: &str) -> Option<i64> {
+    let v = v.trim();
+    let num = |a: usize, b: usize| -> Option<i64> { v.get(a..b).filter(|t| t.bytes().all(|c| c.is_ascii_digit()))?.parse().ok() };
+    let (y, m, d) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
+    if v.as_bytes().get(4) != Some(&b'-') || v.as_bytes().get(7) != Some(&b'-') || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let (mut hh, mut mm, mut ss) = (0, 0, 0);
+    let mut rest = "";
+    if v.len() > 10 {
+        if !matches!(v.as_bytes()[10], b'T' | b' ') {
+            return None;
+        }
+        hh = num(11, 13)?;
+        mm = num(14, 16)?;
+        rest = &v[16..];
+        if rest.starts_with(':') {
+            ss = num(17, 19)?;
+            rest = &v[19..];
+        }
+        if rest.starts_with('.') {
+            rest = rest[1..].trim_start_matches(|c: char| c.is_ascii_digit());
+        }
+    }
+    let offset = match rest {
+        "" | "Z" | "z" => 0,
+        z if z.len() == 6 && matches!(z.as_bytes()[0], b'+' | b'-') && z.as_bytes()[3] == b':' => {
+            let n = |a: usize, b: usize| z.get(a..b).and_then(|t| t.parse::<i64>().ok());
+            let secs = n(1, 3)? * 3600 + n(4, 6)? * 60;
+            if z.starts_with('-') { -secs } else { secs }
+        }
+        _ => return None,
+    };
+    // days since 1970-01-01 (H. Hinnant, "days_from_civil")
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hh * 3600 + mm * 60 + ss - offset)
 }
 
 // when writing, our fields are replaced
@@ -1285,7 +1363,7 @@ mod tests {
         let p = dir.join("a.xmp");
         std::fs::write(&p, &t).unwrap();
         let ReadResult::Ok(r) = read(&p) else { panic!() };
-        assert_eq!(r, Values { has_rating: true, has_keywords: true, label_text: Some("Yellow".into()), ..w.clone() });
+        assert_eq!(r, Values { has_rating: true, has_keywords: true, has_stars: true, has_flag: true, has_label: true, label_text: Some("Yellow".into()), ..w.clone() });
         // writing twice: stable
         write(&p, &w).unwrap();
         let t2 = std::fs::read_to_string(&p).unwrap();

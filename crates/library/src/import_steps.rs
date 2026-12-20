@@ -187,6 +187,13 @@ pub struct Entered {
     pub new: bool,
 }
 
+/// Remember the import's choice of the metadata source ([`Options::meta_source`]) for these photos (absolute paths)
+/// until they are read for the first time ([`crate::meta_source::remember`]). Call it before they are entered: entering
+/// them also reads their sidecars. The default ([`crate::meta_source::MetaSource::Newer`]) stores nothing.
+pub fn remember_meta_source(db: &Db, opt: &Options, paths: &[PathBuf]) -> Result<(), String> {
+    with_retry(|| crate::meta_source::remember(&db.conn, paths, opt.meta_source))
+}
+
 /// Enter a batch of verified copies in the library and give all of them the import's run (also those a sync took in
 /// first, so "Zuletzt importiert" shows the whole import). The folders are made durable first (the copies' names
 /// survive a power cut).
@@ -332,6 +339,7 @@ pub fn add_in_place(db: &Db, candidates: &[Candidate], opt: &Options) -> Result<
     let chosen = crate::card_import::chosen_candidates(candidates, opt);
     let paths: Vec<PathBuf> = chosen.iter().map(|k| k.path.clone()).collect();
     let before: HashSet<i64> = paths.iter().filter_map(|p| db.image_to_path(p)).collect();
+    remember_meta_source(db, opt, &paths)?;
     let added = crate::card_import::add_in_place(db, candidates, opt.source.as_deref(), opt.folders.as_deref(), opt.files.as_deref())?;
     if opt.fence {
         // the source folder (all below it) and every folder of a chosen photo
