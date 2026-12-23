@@ -331,7 +331,7 @@ fn part_settings(ui: &mut Ui, s: &mut State, part: &mut Mask, path: &std::path::
                 *leaf = new_stroke(b);
             }
         }
-        dim(ui, crate::tr("Gilt für die nächsten Striche · ⌘Z nimmt einen Strich zurück"));
+        dim(ui, crate::tr("Gilt für die nächsten Striche"));
         return None;
     }
     if matches!(part, Mask::Combine { .. }) {
@@ -1513,7 +1513,7 @@ impl crate::App {
     }
 
     /// Start what the Masks tool asked for, with the photo's settings.
-    fn start_mask_request(&mut self, ctx: &Context, index: usize, path: &std::path::Path, request: Option<crate::subject_ui::Request>) {
+    pub(crate) fn start_mask_request(&mut self, ctx: &Context, index: usize, path: &std::path::Path, request: Option<crate::subject_ui::Request>) {
         use crate::subject_ui::Request;
         let Some(request) = request else { return };
         let s = &mut self.entries[index].settings;
@@ -1549,6 +1549,10 @@ pub fn body(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std:
     let mut s = state(ui.ctx(), index);
     let count = local.as_ref().map_or(0, |d| d.layers.len());
     if count == 0 {
+        // the last result ("Kein Himmel erkannt") above the tiles: below them it sat out of sight in a tall tray
+        if crate::subject_ui::message(path).is_some_and(|m| !m.is_empty()) || crate::analysis_progress::current(path, &ANALYSES).is_some() {
+            status_line(ui, path);
+        }
         if let Some(kind) = crate::mask_list_ui::tiles(ui, "new_mask_open", path) {
             if !ask_first(&mut s, Waiting::New(kind), path) {
                 if let Some(r) = create(&mut s, local, kind) {
@@ -1564,7 +1568,6 @@ pub fn body(ui: &mut Ui, local: &mut Option<Document>, index: usize, path: &std:
             s.tool = PartTool::None;
         }
         tool_line(ui, &s, None);
-        status_line(ui, path);
         remember_layers(ui.ctx(), false);
         ui.ctx().data_mut(|d| d.insert_temp(key(), s));
         return request;

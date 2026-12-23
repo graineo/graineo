@@ -1,10 +1,11 @@
-//! Central table of all keyboard shortcuts: source for the overview (⌘/), the Mac menu (shortcuts
+//! Central table of all keyboard shortcuts: source for the overview (⌘K), the Mac menu (shortcuts
 //! and titles) and new queries ([`pressed`]). A test checks that no key is bound twice in
 //! overlapping contexts.
 //!
 //! Rules: existing single keys stay unchanged; new
-//! overlays of the sensor view only with ⌥ + letter (physical key, so that ⌥C is not lost
-//! as "ç").
+//! overlays of the sensor view only with ⌥ + letter. A letter is the letter printed on the key, whatever the
+//! layout; with ⌥ the system reports only the place of the key ("ç" instead of C), the letter then comes from the
+//! layout learned while typing ([`layout`]).
 
 use eframe::egui;
 use egui::Key;
@@ -167,6 +168,7 @@ pub const ALL: &[Shortcut] = &[
     t("redo", U, CS, Key::Z, "Wiederholen"),
     t("copy_photo", U, C, Key::C, "Foto kopieren (Zwischenablage, z. B. zum Einfügen in eine Mail; in Textfeldern: Text kopieren)"),
     t("copy_settings", U, CS, Key::C, "Entwicklungseinstellungen kopieren"),
+    t("copy_settings_all", E, CSA, Key::C, "Alle Entwicklungseinstellungen kopieren (ohne Dialog)"),
     t("paste_settings", U, CS, Key::V, "Entwicklungseinstellungen einfügen (auf alle ausgewählten Fotos)"),
     t("copy_metadata", U, CA, Key::C, "Metadaten kopieren (Stichwörter, Texte, Ort, Bewertung …; Auswahl im Dialog)"),
     t("paste_metadata", U, CA, Key::V, "Metadaten einfügen (auf alle ausgewählten Fotos)"),
@@ -196,8 +198,19 @@ pub const ALL: &[Shortcut] = &[
     t("grid_group_heads", R, A, Key::H, "Gruppenüberschriften ein/aus"),
     t("jump_to_selection", R, N, Key::C, "zur Auswahl springen (aktives Foto in die Mitte des Rasters)"),
     g("grid_arrows", R, "← → ↑ ↓", "aktives Foto wechseln"),
+    // page_nav.rs: ⇧ extends the selection; on a Mac keyboard without these keys: fn with the arrows
+    g("grid_home_end", R, "Pos1 / Ende", "erstes / letztes Foto (⇧: Auswahl erweitern)"),
+    g("grid_page", R, "Bild↑ / Bild↓", "eine Seite zurück / vor (⇧: Auswahl erweitern)"),
     t("move_collection_up", R, CA, Key::ArrowUp, "gezeigte Sammlung in ihrer Ebene nach oben"),
     t("move_collection_down", R, CA, Key::ArrowDown, "gezeigte Sammlung in ihrer Ebene nach unten"),
+    t("order_earlier", R, C, Key::ArrowLeft, "Eigene Reihenfolge einer Sammlung: gewählte Fotos eine Stelle nach vorn"),
+    t("order_later", R, C, Key::ArrowRight, "Eigene Reihenfolge einer Sammlung: gewählte Fotos eine Stelle nach hinten"),
+    t("order_first", R, CS, Key::ArrowLeft, "Eigene Reihenfolge einer Sammlung: gewählte Fotos an den Anfang"),
+    t("order_last", R, CS, Key::ArrowRight, "Eigene Reihenfolge einer Sammlung: gewählte Fotos ans Ende"),
+    t("order_row_up", R, C, Key::ArrowUp, "Eigene Reihenfolge einer Sammlung: gewählte Fotos eine Zeile nach oben"),
+    t("order_row_down", R, C, Key::ArrowDown, "Eigene Reihenfolge einer Sammlung: gewählte Fotos eine Zeile nach unten"),
+    t("order_lift", R, C, Key::X, "Eigene Reihenfolge einer Sammlung: gewählte Fotos aufnehmen"),
+    t("order_drop", R, C, Key::V, "Eigene Reihenfolge einer Sammlung: aufgenommene Fotos vor dem aktiven Foto ablegen"),
     g("grid_click", R, "⌘-/⇧-Klick", "Auswahl erweitern / Bereich"),
     g("grid_marquee", R, "⇧-Ziehen", "Aufziehrahmen von überall (auch auf einem Foto): Fotos zur Auswahl hinzufügen"),
     g("people_yes", R, "↩", "Personen: Ja – Vorschlag annehmen bzw. Stapel öffnen"),
@@ -264,6 +277,8 @@ pub const ALL: &[Shortcut] = &[
     t("pin_histogram", U, S, Key::H, "Histogramm oben festhalten (Bearbeiten, Masken) ein/aus"),
     t("spinner_info", U, A, Key::I, "Rechenanzeige: immer ↔ nur bei längerem Warten (Kreisel und Rechenschritt, auch ⌃⌥I)"),
     g("arrows", E, "← / →", "vorheriges / nächstes Foto"),
+    g("strip_home_end", E, "Pos1 / Ende", "erstes / letztes Foto des Filmstreifens (⇧: Auswahl erweitern)"),
+    g("strip_page", E, "Bild↑ / Bild↓", "eine Filmstreifenbreite zurück / vor (⇧: Auswahl erweitern)"),
     ts("stack_step_single", E, A, &[Key::ArrowLeft, Key::ArrowRight], "vorheriges / nächstes Foto mit gleichem Zoom, auch in zugeklappte Serien hinein (sie schließen sich wieder, wenn man sie verlässt)"),
     t("stack_toggle_single", E, N, Key::S, "Serie/Stapel des aktiven Fotos auf-/zuklappen (Filmstreifen)"),
     t("stack_open_enter", E, N, Key::Enter, "zugeklappte Serie im Filmstreifen aufklappen (wie Doppelklick)"),
@@ -309,13 +324,22 @@ pub const ALL: &[Shortcut] = &[
     t("sensor_field", E, N, Key::M, "Messfeld (Foveon: Rauschen/SNR je Schicht)"),
     t("assessment_frame", E, S, Key::B, "Beurteilungsrahmen: Foto auf Mittelgrau mit weißem Rand ein/aus"),
     t("lights_out", U, N, Key::L, "Licht: gedämpft → aus → an (im Vergleich: Kopplung)"),
-    t("full_screen", U, N, Key::F, "Vollbild (ganze App) ein/aus"),
+    // F = the preview in the window, ⌥⇧F = across the whole screen (⇧F is the focus field, the filter row, the comparison)
+    t("full_preview", U, N, Key::F, "Vollbild-Vorschau: nur das Foto (nochmal F oder Esc: zurück)"),
+    t("full_preview_screen", U, SA, Key::F, "Vollbild-Vorschau über den ganzen Bildschirm (nochmal: Vollbild verlassen)"),
+    // the system's own for the window on a Mac: ⌃⌘F
+    #[cfg(not(target_os = "macos"))]
+    t("window_full_screen", U, N, Key::F11, "Fenster im Vollbild ein/aus (Leisten bleiben)"),
     t("soft_proof", U, C, Key::Y, "Farbproof: Voller Umfang ↔ zuletzt gewählter Farbraum"),
     t("gamut_warning", U, CS, Key::Y, "Farbumfang-Warnung: Pixel außerhalb des Proof-Farbraums markieren"),
     t("crop", E, N, Key::R, "Freistellen & Ausrichten"),
     t("straighten", E, N, Key::A, "Ausrichten: Linie am Horizont ziehen"),
+    // while the crop tool is open: ↩ and X belong to it (main.rs `shortcuts`)
+    t("crop_apply", E, N, Key::Enter, "Freistellen: anwenden"),
+    t("crop_swap", E, N, Key::X, "Freistellen: Hoch- und Querformat tauschen"),
     g("crop_beyond", E, if cfg!(target_os = "macos") { "⌘-Ziehen an einem Griff des Rahmens" } else { "Strg-Ziehen an einem Griff des Rahmens" }, "Freistellen: Rahmen über den Bildrand hinaus ziehen (Fläche außerhalb grau)"),
     t("curve_auto_brightness", E, S, Key::A, "Gradationskurve: Auto (Spreizung)"),
+    t("auto_chosen", E, A, Key::A, "Gewählte Automatiken anwenden (wie ein Klick auf AUTO)"),
     t("curve_auto_rgb", E, SA, Key::A, "Gradationskurve: Auto (RGB)"),
     // the "WB" button of the auto row under the histogram (hist_block.rs)
     t("wb_auto", E, CS, Key::U, "Weißabgleich: Automatisch"),
@@ -325,18 +349,18 @@ pub const ALL: &[Shortcut] = &[
     t("color_adjust", E, N, Key::C, "Farben am Bild einstellen (Farbmischer: Mausrad oder Ziehen ändert den Farbbereich unter dem Zeiger, ⇧ fein; nochmal C: Farbton → Sättigung → Luminanz → aus)"),
     t("tone_eq_adjust", E, N, Key::T, "Tonwerte am Bild einstellen ein/aus (Tonwert-Equalizer: Mausrad oder Ziehen ändert die Zone unter dem Zeiger)"),
     t("compare", E, N, Key::Y, "Standardentwicklung | Aktuell nebeneinander"),
-    t("snapshot", E, S, Key::Y, "Vergleich: jetzigen Stand als linke Seite festhalten"),
+    t("snapshot", E, S, Key::Y, "Schnappschuss anlegen"),
     t("swap_sides", E, A, Key::Y, "Vergleich: linke und rechte Seite tauschen"),
     t("darkroom", E, S, Key::D, "Filmlabor ein/aus (dort: Tab nur Bild)"),
     t("dk_zoom_plus", E, C, Key::Plus, "Filmlabor: nächste Körnungs-Lupenstufe"),
     t("dk_zoom_equals", E, C, Key::Equals, "Filmlabor: nächste Körnungs-Lupenstufe (US-Tastatur)"),
     t("dk_zoom_minus", E, C, Key::Minus, "Filmlabor: vorherige Körnungs-Lupenstufe"),
     t("dk_contact", E, N, Key::K, "Papiervergleich des Filmlabors ein/aus (Esc schließt zuerst)"),
-    t("f6", E, N, Key::F6, "Filmstreifen ein/aus"),
+    t("f6", U, N, Key::F6, "Filmstreifen ein/aus"),
     // the switch in the filmstrip header (strip_marks.rs); also in the library and the print room
     t("strip_info", U, CA, Key::I, "Infos im Filmstreifen ein/aus (Markierung, Sterne, Schnellsammlung auf den Miniaturen)"),
-    t("f7", E, N, Key::F7, "linke Leiste ein/aus"),
-    t("f8", E, N, Key::F8, "rechte Leiste ein/aus"),
+    t("f7", U, N, Key::F7, "linke Leiste ein/aus"),
+    t("f8", U, N, Key::F8, "rechte Leiste ein/aus"),
     g("single_click", E, "Einfachklick ins Bild", "Einpassen ↔ zuletzt benutzte Zoomstufe an dieser Stelle (ohne aktives Werkzeug)"),
     g("double_click", E, "Doppelklick ins Bild", "zurück zur Bibliothek (ohne aktives Werkzeug)"),
     g("trackpad", E, "Zwei Finger wischen / Mausrad", "vergrößertes Bild verschieben"),
@@ -496,6 +520,9 @@ pub fn display_of(a: &Trigger) -> String {
     match a {
         Trigger::KeyPress(m, k) => format!("{}{}", modifier_text(*m), key_text(*k)),
         Trigger::Shortcuts(m, ks) => format!("{}{}", modifier_text(*m), ks.iter().map(|k| key_text(*k)).collect::<Vec<_>>().join(" ")),
+        // a Mac keyboard often has no Home/End/Page keys: they are fn with the arrows
+        Trigger::Geste("Pos1 / Ende") if mac_keys() => "fn ← / fn →".into(),
+        Trigger::Geste("Bild↑ / Bild↓") if mac_keys() => "fn ↑ / fn ↓".into(),
         Trigger::Geste(t) => crate::tr(t).to_string(),
     }
 }
@@ -513,8 +540,8 @@ pub fn display_index(id: &str, index: usize) -> String {
     }
 }
 
-/// Was the shortcut pressed this frame? Compares the *physical* key so that ⌥ shortcuts
-/// do not fail on special characters (ç, ß …); modifiers must match exactly.
+/// Was the shortcut pressed this frame? Modifiers must match exactly; which key an event stands for decides
+/// [`layout::stands_for`] (the letter on the key, not its place).
 pub fn pressed(ctx: &egui::Context, id: &str) -> bool {
     let Some(k) = find(id) else { return false };
     let Trigger::KeyPress(m, key) = k.trigger else { return false };
@@ -543,17 +570,91 @@ fn combo_pressed(ctx: &egui::Context, m: Mods, key: Key) -> bool {
     ctx.input(|i| {
         i.events.iter().any(|e| match e {
             egui::Event::Key { key: k, physical_key, pressed: true, repeat: false, modifiers } => {
-                (*k == key || *physical_key == Some(key)) && modifiers.command == m.cmd && modifiers.shift == m.shift && modifiers.alt == m.alt
+                layout::stands_for(key, *k, *physical_key, modifiers.alt, &layout::current()) && modifiers.command == m.cmd && modifiers.shift == m.shift && modifiers.alt == m.alt
             }
             _ => false,
         })
     })
 }
 
+/// Esc alone (no modifier): the key that ends the innermost layer.
+pub fn escape(ctx: &egui::Context) -> bool {
+    combo_pressed(ctx, N, Key::Escape)
+}
+
+/// Which key of the table a key event stands for, on every keyboard layout.
+///
+/// egui reports the logical key (the letter printed on the key) and the physical one (its place, named as on a US
+/// keyboard). A letter shortcut means the printed letter: ⇧Z on a German keyboard is ⇧Z, not ⇧Y. Where the system
+/// gives no logical key, egui falls back to the place: always with ⌥ on macOS (⌥C types "ç"), and for layouts
+/// without Latin letters. For ⌥ the letter then comes from the layout learned from the keys typed without ⌥
+/// ([`observe`]); before any such key was typed, the place counts.
+pub mod layout {
+    use eframe::egui::{self, Key};
+    use std::sync::Mutex;
+
+    const LETTERS: [Key; 26] = [
+        Key::A, Key::B, Key::C, Key::D, Key::E, Key::F, Key::G, Key::H, Key::I, Key::J, Key::K, Key::L, Key::M, Key::N, Key::O, Key::P, Key::Q,
+        Key::R, Key::S, Key::T, Key::U, Key::V, Key::W, Key::X, Key::Y, Key::Z,
+    ];
+
+    fn letter(k: Key) -> Option<usize> {
+        LETTERS.iter().position(|l| *l == k)
+    }
+
+    /// The letter printed at each place (index: place as on a US keyboard); `None`: not seen yet.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Layout([Option<Key>; 26]);
+
+    impl Layout {
+        /// A key typed without ⌥: its logical key is the letter printed at this place.
+        pub fn learn(&mut self, key: Key, physical: Option<Key>) {
+            if let (Some(_), Some(place)) = (letter(key), physical.and_then(letter)) {
+                self.0[place] = Some(key);
+            }
+        }
+
+        fn letter_at(&self, place: Key) -> Key {
+            letter(place).and_then(|i| self.0[i]).unwrap_or(place)
+        }
+    }
+
+    /// Does the event (`key`, `physical`, ⌥ held or not) stand for the table's key `want`?
+    pub fn stands_for(want: Key, key: Key, physical: Option<Key>, alt: bool, layout: &Layout) -> bool {
+        if letter(want).is_some() {
+            // with ⌥ and no logical key of its own the event names the place: the letter printed there
+            let fell_back = alt && physical == Some(key);
+            return if fell_back { layout.letter_at(key) == want } else { key == want };
+        }
+        // other keys also by their place (German ⇧, arrives as ";"), unless the key typed is a letter
+        key == want || (physical == Some(want) && letter(key).is_none())
+    }
+
+    static LEARNED: Mutex<Layout> = Mutex::new(Layout([None; 26]));
+
+    /// The layout learned so far.
+    pub fn current() -> Layout {
+        *LEARNED.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Call from the raw input hook: learns the layout from the keys of this frame.
+    pub fn observe(raw: &egui::RawInput) {
+        for e in &raw.events {
+            if let egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } = e {
+                // ⌥ and the control key change the character the system reports
+                if modifiers.alt || (modifiers.ctrl && !modifiers.command) {
+                    continue;
+                }
+                LEARNED.lock().unwrap_or_else(|e| e.into_inner()).learn(*key, *physical_key);
+            }
+        }
+    }
+}
+
 /// Width of the key column in the overview.
 const KEY_COL: f32 = 96.0;
 
-/// Overview window (⌘/), generated from the table, grouped by context.
+/// Overview window (⌘K), generated from the table, grouped by context.
 pub fn window(ctx: &egui::Context, open: &mut bool) {
     if !*open {
         return;
@@ -604,7 +705,71 @@ mod tests {
     /// in the darkroom ⌘+ / ⌘− zoom the grain loupe instead of the photo (main.rs `zoom_shortcuts`);
     /// German ⇧⌘0 arrives as ⇧⌘= with the physical key 0 (prefs::scale_shortcuts checks the reset first);
     /// L dims the lights everywhere, but the open comparison takes it first for its coupling (photo_compare_ui.rs).
-    const SHADOWED: &[(&str, &str)] = &[("prefs_search", "search"), ("image_zoom_in", "dk_zoom_plus"), ("image_zoom_in_us", "dk_zoom_equals"), ("image_zoom_out", "dk_zoom_minus"), ("slideshow", "cmp_finish"), ("cmp_coupled", "lights_out")];
+    /// while the crop tool is open ↩ applies it and X swaps its orientation (main.rs `shortcuts` ends before the
+    /// stacks and the rating see them).
+    const SHADOWED: &[(&str, &str)] = &[("prefs_search", "search"), ("image_zoom_in", "dk_zoom_plus"), ("image_zoom_in_us", "dk_zoom_equals"), ("image_zoom_out", "dk_zoom_minus"), ("slideshow", "cmp_finish"), ("cmp_coupled", "lights_out"), ("stack_open_enter", "crop_apply"), ("reject", "crop_swap")];
+
+    /// Events as egui-winit reports them: the logical key if the system names one, else the place.
+    fn event(label: Option<Key>, place: Key) -> (Key, Option<Key>) {
+        (label.unwrap_or(place), Some(place))
+    }
+
+    fn qwertz() -> layout::Layout {
+        let mut l = layout::Layout::default();
+        // typed once without ⌥: the keys labelled Z and Y (places Y and Z of a US keyboard)
+        l.learn(Key::Z, Some(Key::Y));
+        l.learn(Key::Y, Some(Key::Z));
+        l
+    }
+
+    #[test]
+    fn letters_follow_the_label_on_qwerty() {
+        let l = layout::Layout::default();
+        for alt in [false, true] {
+            // ⌥Y on macOS has no logical key ("¥"): the place stands for it
+            let (k, p) = event((!alt).then_some(Key::Y), Key::Y);
+            assert!(layout::stands_for(Key::Y, k, p, alt, &l));
+            assert!(!layout::stands_for(Key::Z, k, p, alt, &l));
+        }
+    }
+
+    #[test]
+    fn letters_follow_the_label_on_qwertz() {
+        let l = qwertz();
+        // ⇧Z: the key labelled Z lies at the place of Y; it is Z (redo, zoom), never Y (snapshot)
+        let (k, p) = event(Some(Key::Z), Key::Y);
+        assert!(layout::stands_for(Key::Z, k, p, false, &l));
+        assert!(!layout::stands_for(Key::Y, k, p, false, &l));
+        // ⌥ + the key labelled Z: no logical key, egui reports the place (Y); it is still Z
+        let (k, p) = event(None, Key::Y);
+        assert!(layout::stands_for(Key::Z, k, p, true, &l));
+        assert!(!layout::stands_for(Key::Y, k, p, true, &l), "⌥Z must not swap the comparison's sides (⌥Y)");
+        // ⌥ + the key labelled Y (place Z) is ⌥Y
+        let (k, p) = event(None, Key::Z);
+        assert!(layout::stands_for(Key::Y, k, p, true, &l));
+        // letters that lie where they lie on a US keyboard are untouched
+        let (k, p) = event(None, Key::A);
+        assert!(layout::stands_for(Key::A, k, p, true, &l));
+    }
+
+    #[test]
+    fn alt_falls_back_to_the_place_until_the_layout_is_known() {
+        let (k, p) = event(None, Key::C);
+        assert!(layout::stands_for(Key::C, k, p, true, &layout::Layout::default()));
+    }
+
+    #[test]
+    fn other_keys_also_count_by_their_place() {
+        let l = qwertz();
+        // German ⇧, arrives as ";" at the place of the comma
+        assert!(layout::stands_for(Key::Comma, Key::Semicolon, Some(Key::Comma), false, &l));
+        // a layout without Latin letters: no logical key, the place counts
+        assert!(layout::stands_for(Key::G, Key::G, Some(Key::G), false, &layout::Layout::default()));
+        // a letter typed at the place of a punctuation key (AZERTY "m") is not that punctuation key
+        assert!(!layout::stands_for(Key::Semicolon, Key::M, Some(Key::Semicolon), false, &l));
+        assert!(layout::stands_for(Key::M, Key::M, Some(Key::Semicolon), false, &l));
+    }
+
 
     #[test]
     fn no_duplicate_bindings() {
@@ -638,6 +803,30 @@ mod tests {
         assert_eq!(spell_modifiers("⌘Z", ["Ctrl", "Alt", "Shift"]), "Ctrl+Z");
         assert_eq!(spell_keys(&spell_modifiers("⌥⌘⌫", n), ["Rücktaste", "Enter"]), "Strg+Alt+Rücktaste");
         assert_eq!(spell_keys("⌫ / Entf, ⏎ übernimmt", ["Backspace", "Enter"]), "Backspace / Entf, Enter übernimmt");
+    }
+
+    #[test]
+    fn pc_spelling_is_a_fixed_point() {
+        let n = ["Strg", "Alt", "⇧"];
+        // already spelled with a symbol name: unchanged (Issue #49: "⇧+F" became "⇧++F")
+        assert_eq!(spell_modifiers("⇧+F", n), "⇧+F");
+        assert_eq!(spell_modifiers("Strg+⇧+U", n), "Strg+⇧+U");
+        assert_eq!(spell_modifiers("Tipp (⇧+F)", n), "Tipp (⇧+F)");
+        assert_eq!(spell_modifiers("⇧F", n), "⇧+F");
+        assert_eq!(spell_modifiers("⌘+", n), "Strg++");
+        assert_eq!(spell_modifiers("⌘⇧+", n), "Strg+⇧++");
+        for names in [["Strg", "Alt", "⇧"], ["Ctrl", "Alt", "Shift"], ["Ctrl", "Alt", "⇧"]] {
+            for k in ALL {
+                let shown = display(k.id);
+                let once = spell_modifiers(&shown, names);
+                let tip = format!("Tipp ({shown})");
+                let tip_once = spell_modifiers(&tip, names);
+                assert_eq!(spell_modifiers(&once, names), once, "{}", k.id);
+                assert_eq!(spell_modifiers(&tip_once, names), tip_once, "{}", k.id);
+                let plus_key = shown.ends_with('+');
+                assert!(plus_key || !tip_once.contains("++"), "{}: {tip_once}", k.id);
+            }
+        }
     }
 
     #[test]

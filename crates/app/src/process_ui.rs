@@ -160,7 +160,7 @@ impl crate::App {
     pub(crate) fn update_process_one(&mut self, i: usize) {
         let cmd = crate::history::Command::new(crate::history::Hint::process());
         if self.settings_command(&[i], cmd, updated) > 0 {
-            self.status = crate::trf!("Auf {name} umgestellt (⌘Z nimmt es zurück)", name = display_name(develop::process::CURRENT));
+            self.status = crate::trf!("Auf {name} umgestellt", name = display_name(develop::process::CURRENT));
         }
     }
 
@@ -172,7 +172,7 @@ impl crate::App {
         self.status = if unreachable > 0 {
             crate::trf!("Auf {name} umgestellt; {a} übersprungen: Original nicht erreichbar", name = display_name(develop::process::CURRENT), a = unreachable)
         } else {
-            crate::trf!("{n} Fotos auf {name} umgestellt (⌘Z nimmt es zurück)", n = n, name = display_name(develop::process::CURRENT))
+            crate::trf!("{n} Fotos auf {name} umgestellt", n = n, name = display_name(develop::process::CURRENT))
         };
     }
 }

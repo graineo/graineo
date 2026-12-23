@@ -76,10 +76,21 @@ pub const AGING: Duration = Duration::from_secs(120);
 pub const AGING_HEADER: Duration = Duration::from_secs(10);
 
 impl Chore {
+    /// A small batch of the cheap header chores goes first ([`SMALL`]).
+    fn small_first(self, open: usize) -> bool {
+        matches!(self, Chore::Header | Chore::Lens) && open > 0 && open <= SMALL
+    }
+
     fn aging(self) -> Duration {
         if self.fair() { AGING } else { AGING_HEADER }
     }
 }
+/// Open work up to this many files of the shooting-data and name chores ([`Chore::Header`], [`Chore::Lens`]) is read at
+/// once, without waiting for the previews: a few headers cost milliseconds and are what the user just added (six
+/// files of a new folder showed their texts only after the RAW previews had been made, minutes on a slow drive).
+/// Mass work (a whole archive) still waits behind the previews.
+pub const SMALL: usize = 200;
+
 /// A fair chore holds its turn at most this long while another one waits.
 pub const SLICE: Duration = Duration::from_secs(20);
 
@@ -160,9 +171,16 @@ struct Gates {
     served: [Option<Instant>; 8],
     /// the fair chore whose turn it is, and since when
     turn: Option<(Chore, Instant)>,
+    /// the user asked for this chore (a button): it skips the priority list and the turns until it is done
+    urgent: [bool; 8],
+    /// why a chore waited at its last question (`None`: it got its piece)
+    blocked: [Option<Wait>; 8],
+    /// the chore cannot or may not run at all right now (module missing, consent missing, switched off): it neither
+    /// holds earlier work against the others nor keeps a turn nor counts among the waiting ones
+    unavailable: [bool; 8],
 }
 
-static GATES: Mutex<Gates> = Mutex::new(Gates { open: [0; 8], waiting: [None; 8], served: [None; 8], turn: None });
+static GATES: Mutex<Gates> = Mutex::new(Gates { open: [0; 8], waiting: [None; 8], served: [None; 8], turn: None, urgent: [false; 8], blocked: [None; 8], unavailable: [false; 8] });
 
 fn gates() -> std::sync::MutexGuard<'static, Gates> {
     GATES.lock().unwrap_or_else(|e| e.into_inner())
@@ -177,18 +195,65 @@ pub fn open(c: Chore) -> usize {
     gates().open[c.idx()]
 }
 
+/// The owner says whether its chore can run at all (`false`: the module is not installed, the user did not agree,
+/// the chore is switched off). Such a chore is invisible to the fair order: its open work holds nobody back, it does
+/// not take turns and a turn it holds is free ([`may_run_at`]). Without this a chore that reports open work but never
+/// asks for a piece held the turn of the others for ever (face search without its model: the search vectors waited
+/// for it, 0 of 72 photos after 16 minutes).
+pub fn set_available(c: Chore, available: bool) {
+    let mut g = gates();
+    g.unavailable[c.idx()] = !available;
+    if !available {
+        g.waiting[c.idx()] = None;
+        g.blocked[c.idx()] = None;
+        if g.turn.is_some_and(|(t, _)| t == c) {
+            g.turn = None;
+        }
+    }
+}
+
+pub fn available(c: Chore) -> bool {
+    !gates().unavailable[c.idx()]
+}
+
 /// May chore `c` take its next piece now? Fair chores get the turn until another one has waited [`SLICE`].
 pub fn may_run(c: Chore) -> Result<(), Wait> {
-    gate()?;
-    may_run_at(&mut gates(), c, Instant::now(), crate::import_service::active())
+    if let Err(w) = gate() {
+        gates().blocked[c.idx()] = Some(w);
+        return Err(w);
+    }
+    let mut g = gates();
+    let r = may_run_at(&mut g, c, Instant::now(), crate::import_service::active());
+    g.blocked[c.idx()] = r.err();
+    r
+}
+
+/// The user asked for this chore explicitly ("Neu berechnen"): until it reports [`done`] it does not wait for earlier
+/// chores, the turns of the fair group, quiet mode or an import target; only the user's pause stops it. Wakes the
+/// upkeep thread.
+pub fn request_now(c: Chore) {
+    gates().urgent[c.idx()] = true;
+    wake(false);
+}
+
+/// Why chore `c` waits right now (as of its last question); `None`: it runs or has nothing to do.
+pub fn waiting_for(c: Chore) -> Option<Wait> {
+    gates().blocked[c.idx()]
 }
 
 fn may_run_at(g: &mut Gates, c: Chore, now: Instant, importing: bool) -> Result<(), Wait> {
     let i = c.idx();
+    if g.urgent[i] {
+        g.waiting[i] = None;
+        if c.fair() {
+            g.served[i] = Some(now);
+        }
+        return Ok(());
+    }
     let since = *g.waiting[i].get_or_insert(now);
     let aged = now.duration_since(since) >= c.aging();
-    if let Some(e) = c.earlier().iter().find(|e| g.open[e.idx()] > 0) {
-        if !aged {
+    if let Some(e) = c.earlier().iter().find(|e| g.open[e.idx()] > 0 && !g.unavailable[e.idx()]) {
+        if !aged && !c.small_first(g.open[i]) {
             return Err(Wait::Earlier(*e));
         }
     }
@@ -202,7 +267,7 @@ fn may_run_at(g: &mut Gates, c: Chore, now: Instant, importing: bool) -> Result<
         return Err(Wait::Quiet);
     }
     if c.fair() {
-        let others: Vec<Chore> = ALL.iter().copied().filter(|o| o.fair() && *o != c && g.waiting[o.idx()].is_some()).collect();
+        let others: Vec<Chore> = ALL.iter().copied().filter(|o| o.fair() && *o != c && g.waiting[o.idx()].is_some() && !g.unavailable[o.idx()]).collect();
         let oldest = |g: &Gates, cands: &[Chore]| cands.iter().copied().min_by_key(|o| g.served[o.idx()]);
         match g.turn {
             // the own turn ends after the slice when another one waits
@@ -212,7 +277,7 @@ fn may_run_at(g: &mut Gates, c: Chore, now: Instant, importing: bool) -> Result<
                     return Err(Wait::Turn(oldest(g, &others).unwrap_or(c)));
                 }
             }
-            Some((t, at)) if now.duration_since(at) < SLICE => return Err(Wait::Turn(t)),
+            Some((t, at)) if now.duration_since(at) < SLICE && !g.unavailable[t.idx()] => return Err(Wait::Turn(t)),
             // free or expired: the waiting one served longest ago gets it
             _ => {
                 let mut cands = others.clone();
@@ -234,6 +299,8 @@ fn may_run_at(g: &mut Gates, c: Chore, now: Instant, importing: bool) -> Result<
 pub fn done(c: Chore) {
     let mut g = gates();
     g.waiting[c.idx()] = None;
+    g.urgent[c.idx()] = false;
+    g.blocked[c.idx()] = None;
     if g.turn.is_some_and(|(t, _)| t == c) {
         g.turn = None;
     }
@@ -318,6 +385,8 @@ struct Shared {
 #[derive(Default)]
 struct Wake {
     pending: bool,
+    /// when the first wake since the last pass came (for the log)
+    at: Option<Instant>,
     full_index: bool,
 }
 
@@ -342,6 +411,9 @@ pub fn start(pacer: Box<dyn Pacer>) {
                     w.pending = true;
                 }
                 w.pending = false;
+                if let Some(t) = w.at.take() {
+                    eprintln!("upkeep: pass starts {} ms after the wake", t.elapsed().as_millis());
+                }
                 std::mem::take(&mut w.full_index)
             };
             if s.stop.load(Ordering::Relaxed) {
@@ -359,11 +431,22 @@ pub fn start(pacer: Box<dyn Pacer>) {
     });
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Wake calls of this thread (tests: "this way into the library wakes the upkeep thread").
+    pub(crate) static WAKES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// New or changed files (after a sync, an import, a Lightroom import): the upkeep thread looks for open work.
 /// `full_index`: rebuild the search index completely (Lightroom import, check, on request).
 pub fn wake(full_index: bool) {
+    #[cfg(test)]
+    WAKES.with(|n| n.set(n.get() + 1));
     let Some(s) = SHARED.get() else { return };
     let mut w = s.wake.lock().unwrap_or_else(|e| e.into_inner());
+    if !w.pending {
+        w.at = Some(Instant::now());
+    }
     w.pending = true;
     w.full_index |= full_index;
     s.cv.notify_all();
@@ -417,6 +500,8 @@ fn post_process(s: &Shared, full_index: bool) -> Result<(), String> {
     };
     let db = Db::standard().map_err(|e| e.to_string())?;
     pace();
+    let t_pass = Instant::now();
+    let stage = |what: &str| eprintln!("upkeep: {what} after {} ms", t_pass.elapsed().as_millis());
     let _ = crate::metadata_reread::mark_empty_once(&db);
     let _ = crate::metadata_reread::mark_lensless_once(&db);
     // a failing query skips the pass (as before), it does not end the chain
@@ -443,8 +528,10 @@ fn post_process(s: &Shared, full_index: bool) -> Result<(), String> {
         set(Chore::Lens, done, total);
     }
     report_open(Chore::Lens, 0);
+    stage("lens done");
     let known = crate::places::backfill_known(&db, 100_000, stop, &|_| {}).unwrap_or_default();
     let mut named = known.named;
+    stage("places known");
     // without a search index the search finds nothing: build it first (stepwise, `search::build_index`)
     let without_index = db.info("search_index").is_none();
     if (without_index || full_index) && !stopped() {
@@ -461,6 +548,7 @@ fn post_process(s: &Shared, full_index: bool) -> Result<(), String> {
     let total = crate::header_pass::open_count(&db);
     let mut done = 0usize;
     report_open(Chore::Header, total);
+    stage(&format!("header pass starts, {total} files open"));
     // mass work on mains power: a hidden graineo is not throttled by App Nap (E10; the system may still sleep)
     let _awake = (total >= MASS && s.pacer.on_mains()).then(|| crate::platform::awake::KeepAwake::app_only("graineo: reading shooting data"));
     if total > 0 {
@@ -489,6 +577,7 @@ fn post_process(s: &Shared, full_index: bool) -> Result<(), String> {
         }
     }
     report_open(Chore::Header, 0);
+    stage("header pass done");
     if stopped() {
         return Ok(());
     }
@@ -510,6 +599,25 @@ fn post_process(s: &Shared, full_index: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A few files of the header chores do not wait for the previews; mass work does (decision E4 stays for it).
+    #[test]
+    fn small_batches_go_first() {
+        let mut g = Gates::default();
+        let t0 = Instant::now();
+        g.open[Chore::Raster.idx()] = 5000;
+        g.open[Chore::Header.idx()] = SMALL;
+        assert_eq!(may_run_at(&mut g, Chore::Header, t0, false), Ok(()));
+        g.open[Chore::Header.idx()] = SMALL + 1;
+        assert_eq!(may_run_at(&mut g, Chore::Header, t0, false), Err(Wait::Earlier(Chore::Raster)));
+        g.open[Chore::Lens.idx()] = 3;
+        assert_eq!(may_run_at(&mut g, Chore::Lens, t0, false), Ok(()));
+        // the index and the fair chores keep their order whatever their size
+        g.open[Chore::Index.idx()] = 3;
+        assert_eq!(may_run_at(&mut g, Chore::Index, t0, false), Err(Wait::Earlier(Chore::Raster)));
+        g.open[Chore::Faces.idx()] = 3;
+        assert_eq!(may_run_at(&mut g, Chore::Faces, t0, false), Err(Wait::Earlier(Chore::Raster)));
+    }
 
     #[test]
     fn order_and_aging() {
@@ -536,6 +644,76 @@ mod tests {
         g.open[Chore::Offline.idx()] = 10;
         assert_eq!(may_run_at(&mut g, Chore::Offline, t0, false), Ok(()));
         set_quiet(false);
+    }
+
+    /// A chore that cannot run (face search without its model) reports open work but never asks: it must neither keep
+    /// the turn nor count among the waiting ones. As soon as it can run, the two take turns again.
+    #[test]
+    fn unavailable_chore_does_not_block_the_others() {
+        let mut g = Gates::default();
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        g.open[Chore::Faces.idx()] = 72;
+        g.open[Chore::Vectors.idx()] = 72;
+        // the face search got its turn (the grant came before the model check), then it could not start
+        assert_eq!(may_run_at(&mut g, Chore::Faces, t0, false), Ok(()));
+        g.unavailable[Chore::Faces.idx()] = true;
+        assert_eq!(may_run_at(&mut g, Chore::Vectors, t0 + s(1), false), Ok(()), "no wait for a chore that cannot run");
+        assert_eq!(may_run_at(&mut g, Chore::Vectors, t0 + s(2), false), Ok(()));
+        // an unavailable earlier chore does not hold the list either
+        g.open[Chore::Index.idx()] = 5;
+        g.unavailable[Chore::Index.idx()] = true;
+        assert_eq!(may_run_at(&mut g, Chore::Vectors, t0 + s(3), false), Ok(()));
+        // it can run now: the two alternate
+        g.unavailable[Chore::Faces.idx()] = false;
+        g.unavailable[Chore::Index.idx()] = false;
+        g.open[Chore::Index.idx()] = 0;
+        assert!(may_run_at(&mut g, Chore::Faces, t0 + s(4), false).is_err(), "vectors have the turn");
+        let t1 = t0 + SLICE + s(5);
+        assert_eq!(may_run_at(&mut g, Chore::Vectors, t1, false), Err(Wait::Turn(Chore::Faces)), "the slice is over");
+        assert_eq!(may_run_at(&mut g, Chore::Faces, t1, false), Ok(()));
+    }
+
+    #[test]
+    fn set_available_frees_a_held_turn() {
+        // own chore index state is global: use a chore no other test asks for
+        set_available(Chore::Offline, true);
+        assert!(available(Chore::Offline));
+        gates().turn = Some((Chore::Offline, Instant::now()));
+        set_available(Chore::Offline, false);
+        assert!(gates().turn.is_none());
+        set_available(Chore::Offline, true);
+    }
+
+    #[test]
+    fn urgent_chore_skips_the_order_and_the_turns() {
+        let mut g = Gates::default();
+        let t0 = Instant::now();
+        g.open[Chore::Raster.idx()] = 5000;
+        g.open[Chore::Vectors.idx()] = 500;
+        set_quiet(true);
+        assert_eq!(may_run_at(&mut g, Chore::Faces, t0, false), Err(Wait::Earlier(Chore::Raster)));
+        assert_eq!(may_run_at(&mut g, Chore::Vectors, t0, false), Err(Wait::Earlier(Chore::Raster)));
+        g.urgent[Chore::Vectors.idx()] = true;
+        // every piece goes at once, no aging per piece, also when another chore of the group has the turn
+        g.turn = Some((Chore::Faces, t0));
+        for k in 0..3 {
+            assert_eq!(may_run_at(&mut g, Chore::Vectors, t0 + Duration::from_secs(k), false), Ok(()));
+        }
+        // the others keep waiting
+        assert!(may_run_at(&mut g, Chore::Faces, t0 + Duration::from_secs(1), false).is_err());
+        set_quiet(false);
+    }
+
+    #[test]
+    fn request_now_wakes_and_done_clears_it() {
+        // own chore index state is global: use a chore no other test asks for
+        let before = WAKES.with(|n| n.get());
+        request_now(Chore::Series);
+        assert_eq!(WAKES.with(|n| n.get()), before + 1);
+        assert!(gates().urgent[Chore::Series.idx()]);
+        done(Chore::Series);
+        assert!(!gates().urgent[Chore::Series.idx()]);
     }
 
     #[test]

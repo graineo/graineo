@@ -281,7 +281,7 @@ fn orphans(rows: &[Row], rep: &mut Report, pace: &dyn Fn() -> bool) {
 
 /// The rows of the library for the migration, read from the database (all photos, with the file version key).
 /// `offline`: decides per root folder path whether the drive is not the startup volume (see
-/// [`crate::platform::on_startup_volume`]).
+/// [`crate::platform::on_cache_volume`]).
 pub fn rows_of(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<Row>> {
     let mut st = conn.prepare(
         "SELECT i.id, f.id, i.copy IS NULL, f.size, f.mtime, f.status, r.path, fo.path, f.name \
@@ -295,7 +295,7 @@ pub fn rows_of(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<Row>> {
     for r in rows {
         let (image, file, original, size, mtime, status, root, folder, name) = r?;
         let path = format!("{root}{folder}{name}");
-        let here = *on_mac.entry(root.clone()).or_insert_with(|| root.is_empty() || crate::platform::on_startup_volume(std::path::Path::new(&root)));
+        let here = *on_mac.entry(root.clone()).or_insert_with(|| root.is_empty() || crate::platform::on_cache_volume(std::path::Path::new(&root)));
         out.push(Row {
             image,
             file,

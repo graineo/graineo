@@ -245,7 +245,7 @@ pub const THUMB: u32 = 192;
 
 /// Folder of the face images (next to the preview cache).
 pub fn thumb_folder() -> PathBuf {
-    crate::cache_folder().with_file_name("faces")
+    sysdirs::cache_root::dir(sysdirs::cache_root::CacheArea::Faces)
 }
 
 /// Face image of a face on photo `image` with this box. The name carries a tag of photo and box: a face image made
@@ -345,7 +345,7 @@ pub fn ensure_thumb(db: &crate::db::Db, face: i64) -> Result<ThumbSource, String
         },
     };
     if let Some(d) = target.parent() {
-        let _ = std::fs::create_dir_all(d);
+        let _ = sysdirs::cache_root::create_dir_all(d);
     }
     let part = target.with_extension("teil");
     small.save_with_format(&part, image::ImageFormat::Jpeg).map_err(|e| e.to_string())?;
@@ -435,7 +435,7 @@ pub fn purge_outdated(cancel: &std::sync::atomic::AtomicBool) -> usize {
         }
         removed += usize::from(std::fs::remove_file(p).is_ok());
     }
-    let _ = std::fs::create_dir_all(thumb_folder());
+    let _ = sysdirs::cache_root::create_dir_all(thumb_folder());
     let _ = std::fs::write(revision_file(), THUMB_REVISION.to_string());
     removed
 }

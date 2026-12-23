@@ -20,15 +20,31 @@ const SEARCH_MIN: f32 = 96.0;
 const PLAY_W: f32 = lr::ICON_BUTTON;
 /// Height of a control in the rows of the filter block (design 28).
 pub(crate) const CTRL_H: f32 = 28.0;
-/// Width of the sort button in row 1 (order name in capitals and caret, like the FILTER button).
-const SORT_BUTTON_W: f32 = 112.0;
+/// Narrowest width of the sort button in row 1 (order name in capitals and caret, like the FILTER button); it grows to
+/// the widest fixed order name of the language, see [`sort_button_width`].
+const SORT_BUTTON_MIN_W: f32 = 112.0;
+/// Widest sort button.
+const SORT_BUTTON_MAX_W: f32 = 180.0;
+/// Width of the sort button now (set once per frame from the names of the fixed orders, so it does not jump when the
+/// order or the source changes).
+static SORT_BUTTON_NOW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(SORT_BUTTON_MIN_W.to_bits());
+fn sort_button_w() -> f32 {
+    f32::from_bits(SORT_BUTTON_NOW.load(Ordering::Relaxed))
+}
+/// Sort button width for the widths of the order names in capitals: name, margin 10 left, gap 6, caret 10 + margin 10.
+pub(super) fn sort_button_width(name_widths: &[f32]) -> f32 {
+    let widest = name_widths.iter().copied().fold(0.0, f32::max);
+    (widest + 10.0 + 6.0 + 20.0).clamp(SORT_BUTTON_MIN_W, SORT_BUTTON_MAX_W)
+}
 /// Width of the compact sort button (caret only, the order as tooltip) in a narrow centre.
 const SORT_COMPACT_BUTTON_W: f32 = 28.0;
 /// Gap between the sort button and its direction arrow (as between FILTER and reset).
 const SORT_ARROW_GAP: f32 = 2.0;
 /// Width of the sort order (button and direction) in row 1.
-const SORT_W: f32 = SORT_BUTTON_W + SORT_ARROW_GAP + lr::ICON_BUTTON;
-/// The sort order when the centre is too narrow for [`SORT_W`] (after the search field and ✦ ▷ gave way).
+fn sort_w() -> f32 {
+    sort_button_w() + SORT_ARROW_GAP + lr::ICON_BUTTON
+}
+/// The sort order when the centre is too narrow for [`sort_w`] (after the search field and ✦ ▷ gave way).
 const SORT_COMPACT_W: f32 = SORT_COMPACT_BUTTON_W + SORT_ARROW_GAP + lr::ICON_BUTTON;
 /// Gap between the groups at the right of row 1: ✦ ▷ · sort order · view switch.
 const RIGHT_GAP: f32 = 10.0;
@@ -57,6 +73,8 @@ const CHIP_GAP: f32 = 4.0;
 /// Cells of the selection actions in the bottom bar.
 const ACTION_W: f32 = lr::ICON_BUTTON;
 const ACTION_H: f32 = lr::ICON_BUTTON;
+/// Narrowest place name of the bottom bar worth showing (a few letters and the ellipsis).
+const MIN_PLACE_W: f32 = 28.0;
 
 /// Places of the row-2 groups for `width` (relative to the row's top left) and the row's height. Groups flow left to
 /// right and start a new line when the next one does not fit. Lines are [`lr::FILTER_ROW2_H`] high, the groups
@@ -83,7 +101,7 @@ pub(super) struct Row1Plan {
     pub search_w: f32,
     /// "Beste Fotos" ✦ and slideshow ▷ (they give way in a narrow centre; shortcut and menu stay)
     pub tools: bool,
-    /// width of the sort order: [`SORT_W`] or [`SORT_COMPACT_W`] (it never goes away)
+    /// width of the sort order: [`sort_w`] or [`SORT_COMPACT_W`] (it never goes away)
     pub sort_w: f32,
     /// the view switch as symbols instead of words
     pub view_icons: bool,
@@ -101,7 +119,8 @@ const TOOLS_W: f32 = lr::ICON_BUTTON + 2.0 + PLAY_W + RIGHT_GAP;
 pub(super) fn row1_plan(width: f32, left: f32, view_text: f32, view_icons: f32) -> Row1Plan {
     let cap = SEARCH_W.min(width * 0.4);
     let min = SEARCH_MIN.min(cap);
-    let steps = [(false, true, SORT_W), (true, true, SORT_W), (true, false, SORT_W), (true, false, SORT_COMPACT_W)];
+    let full = sort_w();
+    let steps = [(false, true, full), (true, true, full), (true, false, full), (true, false, SORT_COMPACT_W)];
     for (icons, tools, sort_w) in steps {
         let view_w = if icons { view_icons } else { view_text };
         let room = width - left - view_w - RIGHT_GAP - sort_w - if tools { TOOLS_W } else { 0.0 };
@@ -216,6 +235,7 @@ impl LibraryView {
         let filtering = !chips.is_empty() || self.filtering();
         let reset_w = if filtering { 2.0 + lr::ICON_BUTTON } else { 0.0 };
         let view_text = lr::seg_cells_width(&self.view_switch_cells(ui));
+        self.measure_sort_button(ui);
         let plan = row1_plan(width, 8.0 + fw + 8.0 + reset_w, view_text, lr::seg_cells_width(&super::library_compare::VIEW_ICON_CELLS));
         let view_w = plan.view_w;
         // search field
@@ -232,7 +252,7 @@ impl LibraryView {
         }
         // sort order and direction
         let sort = at(view.left() - RIGHT_GAP - plan.sort_w, plan.sort_w);
-        self.sort_controls(&mut child(ui, sort), sort, plan.sort_w < SORT_W);
+        self.sort_controls(&mut child(ui, sort), sort, plan.sort_w < sort_w());
         let mut chips_right = sort.left() - RIGHT_GAP;
         if plan.tools {
             let play = at(chips_right - PLAY_W, PLAY_W);
@@ -454,11 +474,12 @@ impl LibraryView {
             out.push(FilterChip { text: crate::tr("Nur HDR").to_string(), value: None, swatch: None, act: ChipAct::Hdr });
         }
         if self.filter.file_type != FILE_ALL {
-            let t = match self.filter.file_type {
-                FILE_RAW => "RAW",
-                FILE_JPEG => "JPEG",
-                _ => crate::tr("Andere"),
-            };
+            let t = [(FILE_RAW, "RAW".to_string()), (FILE_JPEG, "JPEG".to_string()), (FILE_OTHER, crate::tr("Andere").to_string())]
+                .into_iter()
+                .filter(|(bit, _)| self.filter.file_type & bit != 0)
+                .map(|(_, n)| n)
+                .collect::<Vec<_>>()
+                .join(" + ");
             out.push(FilterChip { text: format!("{}: {t}", crate::tr("Dateityp")), value: Some(t.to_string()), swatch: None, act: ChipAct::FileType });
         }
         for (title, values) in self.filter_columns() {
@@ -739,6 +760,14 @@ impl LibraryView {
         }
     }
 
+    /// Sets the sort button width from the fixed order names of the current language (the same in every source and
+    /// order, so the button and its arrow never move when the order changes).
+    fn measure_sort_button(&self, ui: &egui::Ui) {
+        let font = egui::FontId::proportional(lr::UI_SIZE);
+        let widths: Vec<f32> = Self::SORT_NAMES.iter().map(|n| lr::caps(ui.painter(), n, font.clone(), lr::TEXT_STRONG()).size().x).collect();
+        SORT_BUTTON_NOW.store(sort_button_width(&widths).to_bits(), Ordering::Relaxed);
+    }
+
     /// Sort order with direction in `rect` (row 1, right group): a menu button shaped like the FILTER button (order
     /// name in capitals, caret), then the direction arrow. `compact`: the button shows only its caret, the order is
     /// its tooltip.
@@ -749,8 +778,9 @@ impl LibraryView {
             SortOrder::Stars => crate::tr("Sterne"),
             SortOrder::Aesthetic => crate::tr("Ästhetik"),
             SortOrder::Field(id) => crate::tr(library::meta_fields::def(id).label),
+            SortOrder::Own => crate::tr("Eigene Reihenfolge"),
         };
-        let button = egui::Rect::from_min_size(rect.min, egui::vec2(if compact { SORT_COMPACT_BUTTON_W } else { SORT_BUTTON_W }, CTRL_H));
+        let button = egui::Rect::from_min_size(rect.min, egui::vec2(if compact { SORT_COMPACT_BUTTON_W } else { sort_button_w() }, CTRL_H));
         let resp = ui.interact(button, egui::Id::new("bib-sort"), egui::Sense::click());
         let popup_id = egui::Popup::default_response_id(&resp);
         if self.take_open_sort_menu() {
@@ -784,15 +814,21 @@ impl LibraryView {
             lr::truncated_tip(ui, &resp, &full, text != full, None);
         }
         egui::Popup::menu(&resp).align(egui::RectAlign::BOTTOM_START).show(|ui| {
-            ui.set_min_width(SORT_BUTTON_W);
+            ui.set_min_width(sort_button_w());
             for m in self.sort_offered() {
                 if ui.selectable_label(m == shown, name(m)).clicked() {
-                    self.sort_order = m;
-                    self.view_sort_chosen = true;
+                    self.choose_sort(m);
                 }
             }
             if self.sort_field_entries(ui, "filter-bar") {
                 ui.close();
+            }
+            if self.arrange_offered() {
+                ui.separator();
+                if ui.selectable_label(false, crate::tr("Als Sammlung ordnen …")).clicked() {
+                    self.ask_new_collection_from_view();
+                    ui.close();
+                }
             }
         });
         self.sort_field_picker(ui.ctx(), "filter-bar", button);
@@ -862,22 +898,28 @@ impl LibraryView {
     fn file_type_group(&mut self, ui: &mut egui::Ui) {
         let [all, raw, jpeg, other] = self.file_type_counts;
         let tips = [
-            crate::trf!("Nur RAW-Dateien ({n})", n = raw),
-            crate::trf!("Nur JPEG-Dateien ({n})", n = jpeg),
-            crate::trf!("Nur andere Bilddateien wie HEIC, TIFF, PNG ({n})", n = other),
+            crate::trf!("RAW-Dateien ({n})", n = raw),
+            crate::trf!("JPEG-Dateien ({n})", n = jpeg),
+            crate::trf!("Andere Bilddateien wie HEIC, TIFF, PNG ({n})", n = other),
             crate::trf!("Alle Dateitypen ({n})", n = all),
         ];
         let t = self.filter.file_type;
         let cells = [
-            (lr::Cell::Text("RAW", 10.5, lr::TEXT_DIM()), t == FILE_RAW, tips[0].as_str()),
-            (lr::Cell::Text("JPEG", 10.5, lr::TEXT_DIM()), t == FILE_JPEG, tips[1].as_str()),
-            (lr::Cell::Text(crate::tr("Andere"), 10.5, lr::TEXT_DIM()), t == FILE_OTHER, tips[2].as_str()),
+            (lr::Cell::Text("RAW", 10.5, lr::TEXT_DIM()), t & FILE_RAW != 0, tips[0].as_str()),
+            (lr::Cell::Text("JPEG", 10.5, lr::TEXT_DIM()), t & FILE_JPEG != 0, tips[1].as_str()),
+            (lr::Cell::Text(crate::tr("Andere"), 10.5, lr::TEXT_DIM()), t & FILE_OTHER != 0, tips[2].as_str()),
             (lr::Cell::Text(crate::tr("Alle"), 10.5, lr::TEXT_DIM()), t == FILE_ALL, tips[3].as_str()),
         ];
         if let Some(i) = lr::seg_cells(ui, "bib-dateityp", &cells, &FILE_CELLS, CTRL_H) {
-            let new = [FILE_RAW, FILE_JPEG, FILE_OTHER, FILE_ALL][i];
-            // a second click on RAW, JPEG or other shows all again
-            self.filter.file_type = if new == t { FILE_ALL } else { new };
+            // the types switch on and off one by one (as the labels): RAW + JPEG shows single RAWs, single JPEGs and
+            // the pairs; all three on, or "Alle", is no restriction
+            self.filter.file_type = match [FILE_RAW, FILE_JPEG, FILE_OTHER].get(i) {
+                Some(bit) => match t ^ bit {
+                    m if m == FILE_RAW | FILE_JPEG | FILE_OTHER => FILE_ALL,
+                    m => m,
+                },
+                None => FILE_ALL,
+            };
             self.refilter = true;
         }
     }
@@ -922,7 +964,14 @@ impl LibraryView {
             ui.add_space(6.0);
             let r = ui.add(egui::Label::new(egui::RichText::new(reason).size(lr::UI_SIZE).color(lr::TEXT_DIM())).truncate());
             lr::hover_tip(ui, &r, &crate::filter_notice::full(&self.filter_parts()));
-            ui.add_space(18.0);
+            // a search that cannot have found anything names the cause
+            if let Some(p) = self.semantic_problem() {
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(egui::RichText::new(p).size(lr::UI_SIZE).color(lr::STATE_WARN())).truncate());
+                ui.add_space(14.0);
+            } else {
+                ui.add_space(18.0);
+            }
         });
         // buttons centred as one row (their widths from the text, so the row is centred exactly)
         let font = egui::FontId::proportional(lr::UI_SIZE);
@@ -982,7 +1031,7 @@ impl LibraryView {
     }
 
     /// The sort orders offered (display keys for `tr`), in the order of [`Self::sort_index`].
-    pub(crate) const SORT_NAMES: [&'static str; 4] = ["Aufnahme", "Dateiname", "Sterne", "Ästhetik"];
+    pub(crate) const SORT_NAMES: [&'static str; 5] = ["Aufnahme", "Dateiname", "Sterne", "Ästhetik", "Eigene Reihenfolge"];
 
     /// The sort order as shown: a viewed folder is ordered by name until another order is chosen; "Beste Fotos" always
     /// by aesthetic value.
@@ -992,14 +1041,42 @@ impl LibraryView {
         } else if self.viewed_folder().is_some() && !self.view_sort_chosen {
             SortOrder::Name
         } else {
-            self.sort_order
+            match self.sort_order {
+                // the own sequence only exists in a collection; elsewhere the order is the capture time
+                SortOrder::Own if !self.own_order_offered() => SortOrder::CaptureTime,
+                // in a collection the capture time is the plain order until "Aufnahme" is chosen there
+                SortOrder::CaptureTime if self.own_order_offered() && !self.time_chosen_in_collection => SortOrder::Own,
+                o => o,
+            }
         }
+    }
+
+    /// Does the view offer the own sequence of the photos (a collection or the quick collection)?
+    pub(super) fn own_order_offered(&self) -> bool {
+        matches!(self.source, Source::Collection(_) | Source::Quick)
+    }
+
+    /// The collection whose own sequence the view shows (a collection or the quick collection).
+    pub(super) fn own_order_collection(&self) -> Option<i64> {
+        match self.source {
+            Source::Collection(id) => Some(id),
+            Source::Quick => self.quick_id,
+            _ => None,
+        }
+    }
+
+    /// Choose an order of the menus (the filter block's menu, the filmstrip's field).
+    pub(super) fn choose_sort(&mut self, m: SortOrder) {
+        self.sort_order = m;
+        self.view_sort_chosen = true;
+        self.time_chosen_in_collection = m == SortOrder::CaptureTime && self.own_order_offered();
     }
 
     /// The orders the menus offer: "Ästhetik" only where photos can have values (not in a viewed folder, whose photos
     /// are not in the library).
     pub(super) fn sort_offered(&self) -> Vec<SortOrder> {
-        SortOrder::ALL.into_iter().filter(|m| *m != SortOrder::Aesthetic || !matches!(self.source, Source::Browse(_))).collect()
+        let own = self.own_order_offered().then_some(SortOrder::Own);
+        own.into_iter().chain(SortOrder::ALL.into_iter().filter(|m| *m != SortOrder::Own && (*m != SortOrder::Aesthetic || !matches!(self.source, Source::Browse(_))))).collect()
     }
 
     /// Index of the sort order as shown (into [`Self::SORT_NAMES`]).
@@ -1015,8 +1092,7 @@ impl LibraryView {
 
     /// Choose the sort order by index (the same as the drop-down of the filter block).
     pub(crate) fn set_sort_index(&mut self, i: usize) {
-        self.sort_order = SortOrder::ALL[i.min(SortOrder::ALL.len() - 1)];
-        self.view_sort_chosen = true;
+        self.choose_sort(SortOrder::ALL[i.min(SortOrder::ALL.len() - 1)]);
         self.refilter = true;
     }
 
@@ -1032,10 +1108,9 @@ impl LibraryView {
         if self.source == Source::Best {
             return (lr::Icon::SortDown, crate::tr("Höchste Ästhetik zuerst").to_string());
         }
-        let manual = matches!(self.source, Source::Collection(_)) && self.sort_order == SortOrder::CaptureTime;
         // (shown now, shown after a click, values ascending now?)
-        let (now, other, ascending) = match (self.sort_order, self.sort_reversed) {
-            _ if manual => (if self.sort_reversed { "Eigene Reihenfolge, umgekehrt" } else { "Eigene Reihenfolge" }, "", !self.sort_reversed),
+        let (now, other, ascending) = match (self.sort_shown(), self.sort_reversed) {
+            (SortOrder::Own, r) => (if r { "Eigene Reihenfolge, umgekehrt" } else { "Eigene Reihenfolge" }, "", !r),
             (SortOrder::CaptureTime, false) => ("Neueste zuerst", "Älteste zuerst", false),
             (SortOrder::CaptureTime, true) => ("Älteste zuerst", "Neueste zuerst", true),
             (SortOrder::Name, false) => ("Dateiname A → Z", "Z → A", true),
@@ -1140,14 +1215,19 @@ impl LibraryView {
     pub(super) fn status_left(&mut self, ui: &mut egui::Ui, place: String, count: String) {
         let font = egui::FontId::proportional(lr::UI_SIZE);
         ui.spacing_mut().item_spacing.x = 0.0;
-        let button_w = if self.filtering() { 12.0 + ACTION_W } else { 0.0 };
+        // a narrow window leaves no room here: nothing may run under the controls on the right, so the action and a
+        // place cut down to its ellipsis are left out
+        let action = self.filtering() && ui.available_width() >= 12.0 + ACTION_W;
+        let button_w = if action { 12.0 + ACTION_W } else { 0.0 };
         let place_w = ui.painter().layout_no_wrap(place.clone(), font.clone(), lr::TEXT_STRONG()).size().x;
         let count_w = ui.painter().layout_no_wrap(count.clone(), font.clone(), lr::TEXT_DIM()).size().x;
         let room = (ui.available_width() - button_w).max(0.0);
         let place_room = place_w.min(room * 0.6).max(room - 12.0 - count_w).min(place_w);
-        ui.allocate_ui_with_layout(egui::vec2(place_room + 1.0, ACTION_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.add(egui::Label::new(egui::RichText::new(place).font(font.clone()).color(lr::TEXT_STRONG())).truncate());
-        });
+        if place_room >= MIN_PLACE_W.min(place_w) {
+            ui.allocate_ui_with_layout(egui::vec2(place_room + 1.0, ACTION_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(place).font(font.clone()).color(lr::TEXT_STRONG())).truncate());
+            });
+        }
         let rest = (room - place_room - 12.0).max(0.0);
         if rest > 20.0 {
             ui.add_space(12.0);
@@ -1155,7 +1235,7 @@ impl LibraryView {
                 ui.add(egui::Label::new(egui::RichText::new(count).font(font.clone()).color(lr::TEXT_DIM())).truncate());
             });
         }
-        if !self.filtering() {
+        if !action {
             return;
         }
         let rule = self.smart_rule();
@@ -1281,14 +1361,24 @@ mod tests {
         assert!(quick_layout(400.0).1 >= 2.0 * lr::FILTER_ROW2_H);
     }
 
+    /// The sort button is at least as wide as the widest fixed order name plus margins, within its bounds, and the
+    /// same for every order (it is computed from the list of names, not from the order shown).
+    #[test]
+    fn sort_button_fits_the_widest_name() {
+        assert_eq!(sort_button_width(&[]), SORT_BUTTON_MIN_W);
+        assert_eq!(sort_button_width(&[60.0, 70.0]), SORT_BUTTON_MIN_W);
+        assert_eq!(sort_button_width(&[140.0, 80.0]), 140.0 + 36.0);
+        assert_eq!(sort_button_width(&[400.0]), SORT_BUTTON_MAX_W);
+    }
+
     /// Row 1 gives way in order: search field, view switch to symbols, ✦ ▷, full sort order, search field to its
     /// magnifier; the sort order never goes, and nothing runs past the width.
     #[test]
     fn row1_gives_way_in_order() {
         let (left, text, icons) = (8.0 + 90.0 + 8.0, 160.0, 64.0);
         let wide = row1_plan(1200.0, left, text, icons);
-        assert_eq!(wide, Row1Plan { search_w: SEARCH_W, tools: true, sort_w: SORT_W, view_icons: false, view_w: text });
-        let rank = |p: &Row1Plan| p.view_icons as u8 + !p.tools as u8 + (p.sort_w < SORT_W) as u8;
+        assert_eq!(wide, Row1Plan { search_w: SEARCH_W, tools: true, sort_w: sort_w(), view_icons: false, view_w: text });
+        let rank = |p: &Row1Plan| p.view_icons as u8 + !p.tools as u8 + (p.sort_w < sort_w()) as u8;
         let mut last = wide;
         for width in (200..=1200).rev() {
             let p = row1_plan(width as f32, left, text, icons);
@@ -1296,11 +1386,11 @@ mod tests {
             if rank(&p) > rank(&last) {
                 assert!(last.search_w < SEARCH_MIN + 1.0, "gave way early at {width}: {last:?}");
             }
-            assert!(!p.tools || !(p.sort_w < SORT_W) && (p.view_icons || p.tools));
+            assert!(!p.tools || !(p.sort_w < sort_w()) && (p.view_icons || p.tools));
             if !p.tools {
                 assert!(p.view_icons, "tools before the switch at {width}");
             }
-            if p.sort_w < SORT_W {
+            if p.sort_w < sort_w() {
                 assert!(!p.tools);
             }
             let used = p.search_w + left + p.sort_w + RIGHT_GAP + p.view_w + if p.tools { TOOLS_W } else { 0.0 };
@@ -1361,8 +1451,8 @@ mod tests {
         for (name, class) in table {
             let f = fmt(name);
             assert_eq!(file_type_class(f), Some(class), "{name} ({f})");
-            for t in [FILE_ALL, FILE_RAW, FILE_JPEG, FILE_OTHER] {
-                assert_eq!(file_type_matches(t, f), t == FILE_ALL || t == class, "{name} type {t}");
+            for t in [FILE_ALL, FILE_RAW, FILE_JPEG, FILE_OTHER, FILE_RAW | FILE_JPEG, FILE_JPEG | FILE_OTHER] {
+                assert_eq!(file_type_matches(t, f), t == FILE_ALL || t & class != 0, "{name} type {t}");
             }
         }
         assert_eq!(file_type_class("JPEG"), Some(FILE_JPEG));
@@ -1373,13 +1463,14 @@ mod tests {
         }
         assert!(file_type_matches(FILE_ALL, "VIDEO"));
         // RAW+JPEG pair shown as one photo: the RAW stands for it, its camera JPEG only shows under "JPEG"
-        for (t, raw, half) in [(FILE_ALL, true, false), (FILE_RAW, true, false), (FILE_JPEG, false, true), (FILE_OTHER, false, false)] {
+        for (t, raw, half) in [(FILE_ALL, true, false), (FILE_RAW, true, false), (FILE_JPEG, false, true), (FILE_OTHER, false, false), (FILE_RAW | FILE_JPEG, true, false), (FILE_JPEG | FILE_OTHER, false, true)] {
             assert_eq!([file_type_shows(t, "CR3", false), file_type_shows(t, "JPG", true)], [raw, half], "pair, type {t}");
         }
         // pairs shown as two photos: the JPEG half is a JPEG like any other
         assert!(file_type_shows(FILE_ALL, "JPG", false) && file_type_shows(FILE_JPEG, "JPG", false));
+        assert_eq!([file_type_parse("raw"), file_type_parse("raw+jpeg"), file_type_parse("jpeg,other"), file_type_parse("all")], [FILE_RAW, FILE_RAW | FILE_JPEG, FILE_JPEG | FILE_OTHER, FILE_ALL]);
         let mut f = Filter::default();
-        f.file_type = FILE_RAW;
+        f.file_type = FILE_RAW | FILE_JPEG;
         assert!(f.attributes_active());
         f.clear_attributes();
         assert_eq!(f.file_type, FILE_ALL);
@@ -1436,7 +1527,7 @@ mod tests {
                     if strip {
                         library.strip_sort_fields(ui, CTRL_H);
                     } else {
-                        library.sort_controls(ui, egui::Rect::from_min_size(egui::pos2(300.0, 20.0), egui::vec2(SORT_W, CTRL_H)), false);
+                        library.sort_controls(ui, egui::Rect::from_min_size(egui::pos2(300.0, 20.0), egui::vec2(sort_w(), CTRL_H)), false);
                     }
                 });
             });

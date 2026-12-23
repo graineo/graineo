@@ -4,7 +4,7 @@ use rayon::prelude::*;
 pub fn active(s: &Settings) -> bool {
     masks_active(s) || crate::spots::active(s)
 }
-fn masks_active(s: &Settings) -> bool {
+pub(crate) fn masks_active(s: &Settings) -> bool {
     s.view == View::Developed
         // a layer that is switched off or at strength 0 changes nothing (masks::Layer::active)
         && s.local.as_ref().is_some_and(|d| d.layers.iter().any(masks::Layer::active))
@@ -31,6 +31,70 @@ pub fn expand(region: [usize; 4], margin: usize, full: [usize; 2]) -> [usize; 4]
     [x0, y0, (x1 - x0).max(1), (y1 - y0).max(1)]
 }
 
+/// Does the local stage have to run on the processor for these settings, whatever the card could do? Retouching
+/// (spots, removed objects, red eyes) works on the processor before the masks ([`crate::spots`]), and a render that
+/// armed [`capture`] needs the picture the masks see.
+pub fn needs_processor(s: &Settings) -> bool {
+    crate::spots::active(s) || capture_pending()
+}
+
+/// A [`capture`] is armed on this thread and has not seen its picture yet: the stage that holds it has to run where
+/// [`keep_capture`] is called, i.e. the image has to come back to the processor first.
+pub fn capture_pending() -> bool {
+    CAPTURE.with(|c| c.borrow().as_ref().is_some_and(|(_, got)| got.is_none()))
+}
+
+/// The local adjustments on the card, on `image` (16-bit, packed, as the output stage leaves it, the whole image or a
+/// crop `view` of it): the result is a new card image for the look chain, `image` stays as it is. `None`: the local
+/// stage has nothing to do on the card (no masks) or the card does not take it (see [`masks::resident`]); the caller
+/// reads the image back and [`apply_view`] computes the stage on the processor, the reference. A card failure is
+/// written to stderr first.
+pub fn on_card(image: &pools::GpuImage, s: &Settings, view: Option<masks::View>) -> Option<pools::GpuImage> {
+    if needs_processor(s) {
+        return None;
+    }
+    masks_on_card(image, s, view)
+}
+
+/// The whole local stage on the card, as the look chain runs it ([`crate::look::apply_on_card`]): retouching
+/// ([`crate::spots_card`]), then the masks ([`masks_on_card`]). `None` when the card does not take any part of it (the
+/// caller computes the stage on the processor, [`apply_view`]). For measuring and tests; the look chain keeps the
+/// intermediate state to continue on the processor with the masks alone.
+pub fn stage_on_card(image: &pools::GpuImage, s: &Settings, view: Option<masks::View>) -> Option<pools::GpuImage> {
+    let owned = if crate::spots::active(s) {
+        match crate::spots_card::on_card(image, s)? {
+            crate::spots_card::Retouched::New(i) => Some(i),
+            crate::spots_card::Retouched::Same => None,
+        }
+    } else {
+        None
+    };
+    let seen = owned.as_ref().unwrap_or(image);
+    if masks_active(s) {
+        return masks_on_card(seen, s, view);
+    }
+    owned.or_else(|| image.duplicate(pools::shared_gpu().ok()?).ok())
+}
+
+/// [`on_card`] for the masks alone: `image` is the picture the masks see, i.e. retouching is done already (on the card,
+/// [`crate::spots_card`], or it is not active).
+pub(crate) fn masks_on_card(image: &pools::GpuImage, s: &Settings, view: Option<masks::View>) -> Option<pools::GpuImage> {
+    if !masks_active(s) || capture_pending() {
+        return None;
+    }
+    let doc = s.local.as_ref()?;
+    let tables = crate::mask_grading::tables(s, doc);
+    let view = view.unwrap_or(masks::View { full: [image.width as usize, image.height as usize], offset: [0, 0] });
+    match masks::resident::apply(image, doc, view, &tables) {
+        Ok(done) => Some(done),
+        Err(masks::resident::Refused::Cpu(_)) => None,
+        Err(masks::resident::Refused::Failed(e)) => {
+            eprintln!("local adjustments: not on the card ({e}), the processor computes them");
+            None
+        }
+    }
+}
+
 pub fn apply(img: &mut Rgb16, s: &Settings) {
     apply_view(img, s, None)
 }
@@ -43,6 +107,11 @@ pub fn apply_view(img: &mut Rgb16, s: &Settings, view: Option<masks::View>) {
     }
     // retouching first (it changes image content), then the local adjustments
     crate::spots::apply(img, s);
+    apply_masks_view(img, s, view);
+}
+
+/// The masks of [`apply_view`] on an image that is retouched already (on the card, [`crate::spots_card`]).
+pub(crate) fn apply_masks_view(img: &mut Rgb16, s: &Settings, view: Option<masks::View>) {
     keep_capture(img, view);
     if !masks_active(s) {
         return;
@@ -50,18 +119,8 @@ pub fn apply_view(img: &mut Rgb16, s: &Settings, view: Option<masks::View>) {
     let Some(doc) = s.local.as_ref() else {
         return;
     };
-    let linear: Vec<f32> = img
-        .data
-        .par_iter()
-        .map(|&v| {
-            let v = v as f32 / 65535.0;
-            if v <= 0.04045 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        })
-        .collect();
+    let lut = crate::srgb16::linear_lut();
+    let linear: Vec<f32> = img.data.par_iter().map(|&v| lut[v as usize]).collect();
     // process 3: colour grading of the layers with the kernel of the global grading
     let tables = crate::mask_grading::tables(s, doc);
     let result = masks::Image::new(img.width, img.height, &linear).and_then(|i| {
@@ -69,18 +128,16 @@ pub fn apply_view(img: &mut Rgb16, s: &Settings, view: Option<masks::View>) {
         masks::gpu::apply_auto_view_graded(i, doc, v, &tables)
     });
     match result {
+        // a sample no layer changed keeps its 16-bit value (the round trip is exact, see `srgb16`): only the changed
+        // ones are encoded
         Ok(data) => img
             .data
             .par_iter_mut()
-            .zip(data.par_iter())
-            .for_each(|(out, &v)| {
-                let v = v.max(0.0);
-                let srgb = if v <= 0.0031308 {
-                    v * 12.92
-                } else {
-                    1.055 * v.powf(1.0 / 2.4) - 0.055
-                };
-                *out = (srgb.clamp(0.0, 1.0) * 65535.0).round() as u16;
+            .zip(data.par_iter().zip(linear.par_iter()))
+            .for_each(|(out, (&v, &before))| {
+                if v.to_bits() != before.to_bits() {
+                    *out = crate::srgb16::to_srgb16(v);
+                }
             }),
         Err(e) => eprintln!("local adjustments: {e}"),
     }

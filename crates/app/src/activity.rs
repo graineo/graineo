@@ -56,13 +56,17 @@ pub enum Rank {
     ScoringBackground,
     /// search vectors of the library (CLIP, quiet background round)
     Vectors,
+    /// bitmap masks of pasted settings computed in the background (`raster_fill.rs`)
+    Masks,
     Previews,
+    /// the existing cache is carried to another place (`cache_move_ui.rs`)
+    CacheMove,
 }
 
 impl Rank {
     pub fn tier(self) -> u8 {
         match self {
-            Rank::Import | Rank::Export | Rank::Move | Rank::Delete | Rank::ContactPrint | Rank::Merge | Rank::Started | Rank::Scoring | Rank::FaceModel => 1,
+            Rank::Import | Rank::Export | Rank::Move | Rank::Delete | Rank::ContactPrint | Rank::Merge | Rank::Started | Rank::Scoring | Rank::FaceModel | Rank::CacheMove => 1,
             Rank::Photo | Rank::Visible => 2,
             // halted: nothing runs, a calm line (the list has "Fortsetzen")
             Rank::ImportHalted => 3,
@@ -72,7 +76,7 @@ impl Rank {
 
     /// Harmless background work that is not shown in the bar (only in the list) unless it takes very long.
     pub fn quiet(self) -> bool {
-        matches!(self, Rank::Backup | Rank::Settings | Rank::Faces | Rank::Series | Rank::ScoringBackground | Rank::Vectors | Rank::Previews)
+        matches!(self, Rank::Backup | Rank::Settings | Rank::Faces | Rank::Series | Rank::ScoringBackground | Rank::Vectors | Rank::Masks | Rank::Previews)
     }
 }
 
@@ -183,6 +187,7 @@ fn rank_word(rank: Rank) -> &'static str {
         Rank::Import | Rank::ImportHalted => "Import",
         Rank::Export => "Export",
         Rank::Move => "Verschieben",
+        Rank::CacheMove => "Zwischenspeicher",
         Rank::Delete => "Löschen",
         Rank::ContactPrint => "Papiervergleich",
         Rank::Merge => "Zusammenfügen",
@@ -196,6 +201,7 @@ fn rank_word(rank: Rank) -> &'static str {
         Rank::Faces => "Gesichter",
         Rank::Series => "Serien",
         Rank::Vectors => "Suchvektoren",
+        Rank::Masks => "Masken",
         Rank::Scoring | Rank::ScoringBackground => "Bewertung",
         Rank::ScoringPaused => "Bewertung pausiert",
         Rank::BackgroundPaused => "Hintergrundarbeit pausiert",
@@ -381,6 +387,8 @@ impl App {
             v.push(Task::new(Rank::Previews, crate::trf!("Vorschauen nach Bearbeitung: noch {n}", n = crate::library_ui::thousands(previews))));
         }
         v.extend(crate::scoring_activity::tasks());
+        v.extend(crate::raster_fill::tasks());
+        v.extend(crate::cache_move_ui::tasks());
         v.extend(crate::foreign_ui_jobs::tasks());
         v.extend(crate::apple_photos_off::tasks());
         v.extend(crate::bg_pause::task());
@@ -397,6 +405,7 @@ impl App {
         if waiting > 0 {
             v.push(Task::new(Rank::Previews, crate::trf!("Begleitdateien: noch {n}", n = crate::library_ui::thousands(waiting))));
         }
+        crate::embed_ui::activity_tasks(&mut v);
         if let Some((done, total)) = crate::sigma_refresh::progress() {
             let n = crate::library_ui::thousands(total - done);
             v.push(crate::bg_pause::mark(Task::new(Rank::Previews, if crate::sigma_refresh::film_stage_running() { crate::trf!("Film-Vorschauen erneuern: noch {n}", n = n) } else if crate::sigma_refresh::look_stage_running() { crate::trf!("Kamera-Look-Vorschauen erneuern: noch {n}", n = n) } else if crate::sigma_refresh::color_stage_running() { crate::trf!("Farb-Vorschauen erneuern: noch {n}", n = n) } else { crate::trf!("Foveon-Vorschauen erneuern: noch {n}", n = n) })));
@@ -446,6 +455,8 @@ impl App {
     pub(crate) fn activity_tick(&mut self, ctx: &egui::Context) {
         crate::bg_pause::test_tick(ctx);
         let now = ctx.input(|i| i.time);
+        self.lib.cache_place_tick(now);
+        crate::cache_move_ui::tick(ctx, now);
         if crate::series_job::take_finished() {
             let n = self.lib.unreviewed_series();
             let text = if n > 0 { engine::text!("Serien gesucht · {n} ungesichtet", n = crate::library_ui::thousands(n)) } else { engine::text::Text::of("Serien gesucht · keine ungesichtet") };
@@ -491,7 +502,7 @@ impl App {
         if request == LIST_TOGGLE && visible && !test_open {
             if side == crate::panel_zones::Side::Left { if view.is_area() { self.toggle_left_rail(); } else { self.set_left_open(false); } } else { self.set_right_open(false); }
         } else if (request != 0 || test_open) && !visible {
-            if self.preview_full.is_some() { self.toggle_preview_full(ctx); }
+            self.leave_full_preview(ctx, "activity");
             if view.is_area() { self.choose_area_tool(Some(crate::workspace::ToolTab::Activity)); } else { self.choose_tool(crate::workspace::ToolTab::Activity); }
         }
     }
@@ -566,8 +577,15 @@ impl App {
             if crate::bg_pause::paused() { ui.label(egui::RichText::new(crate::tr("Hintergrundarbeit pausiert")).small().color(lr::TEXT_DIM())); }
         });
         }
-        if !self.notes.faults.is_empty() {
+        let cache_missing = crate::cache_place::missing();
+        if !self.notes.faults.is_empty() || cache_missing.is_some() {
         activity_section(ui, "activity-errors", "Fehler", !include_import_results, |ui| {
+            // the chosen place of the cache is not there: one line, one way out; gone as soon as the drive is back
+            if let Some(drive) = &cache_missing {
+                let line = if crate::cache_place::mismatch() { crate::tr("Zwischenspeicher gehört zu einer anderen Bibliothek").to_string() } else { format!("{} · {}", crate::tr("Zwischenspeicher nicht erreichbar"), drive) };
+                ui.label(egui::RichText::new(line).font(lr::semibold(12.5)).color(lr::TEXT_STRONG()));
+                if lr::secondary_button(ui, None, "Ort ändern …").clicked() { action = Some(Click::ChangeCachePlace); }
+            }
             for (n, f) in self.notes.faults.iter().enumerate() {
                 ui.label(egui::RichText::new(&f.title).font(lr::semibold(12.5)).color(lr::TEXT_STRONG()));
                 if !f.cause.is_empty() { ui.add(egui::Label::new(egui::RichText::new(&f.cause).font(lr::sans(12.0)).color(lr::TEXT())).wrap()); }
@@ -643,6 +661,10 @@ impl App {
                 self.export_start_next();
             }
             Some(Click::CancelMerge) => { crate::hdr_ui::cancel_all(); develop::sfd::cancel_all(); }
+            Some(Click::CancelMasks) => crate::raster_fill::cancel(),
+            Some(Click::CacheToggle) => crate::cache_move_ui::toggle(),
+            Some(Click::CacheCancel) => crate::cache_move_ui::ask_cancel(),
+            Some(Click::ChangeCachePlace) => crate::prefs::open_row("Speicher", crate::tr("Ort")),
             Some(Click::Reveal(n)) => if let Some(p) = self.notes.faults[n].reveal.clone() { crate::system::show(&p); },
             Some(Click::Retry(n)) => {
                 let f = self.notes.faults.remove(n);
@@ -690,6 +712,14 @@ impl App {
             crate::apple_photos_off::list_row(ui, task);
         } else if task.rank == Rank::Merge {
             if crate::activity_row::show(ui, &row, &cancel).is_some() { *action = Some(Click::CancelMerge); }
+        } else if task.rank == Rank::CacheMove {
+            match crate::activity_row::show(ui, &row, &crate::cache_move_ui::buttons()) {
+                Some(0) => *action = Some(Click::CacheToggle),
+                Some(_) => *action = Some(Click::CacheCancel),
+                None => {}
+            }
+        } else if task.rank == Rank::Masks {
+            if crate::activity_row::show(ui, &row, &cancel).is_some() { *action = Some(Click::CancelMasks); }
         } else {
             crate::activity_row::show(ui, &row, &[]);
         }
@@ -715,6 +745,14 @@ enum Click {
     CancelMerge,
     /// cancel "Metadaten neu einlesen"
     CancelReread,
+    /// cancel the masks computed in the background (raster_fill.rs)
+    CancelMasks,
+    /// open Settings → Storage (the place of the cache)
+    ChangeCachePlace,
+    /// pause / go on with the move of the cache
+    CacheToggle,
+    /// cancel the move of the cache (asks first)
+    CacheCancel,
     /// cancel an automatic setting for a selection (auto_multi.rs)
     CancelAuto,
     CancelExport,

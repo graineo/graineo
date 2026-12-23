@@ -245,10 +245,6 @@ pub fn register_batch(db: &Db, target: &Path, files: &[ToEnter], run: i64) -> Re
     if created_roots {
         let _ = crate::backup::write_roots(db);
     }
-    // new photos: the upkeep thread reads their headers and adds them to the search index (E4)
-    if !fresh.is_empty() {
-        crate::upkeep::wake(false);
-    }
     let mut out = Vec::new();
     for f in files {
         let Some(image) = db.image_to_path(&f.dst) else { continue };
@@ -262,7 +258,7 @@ pub fn register_batch(db: &Db, target: &Path, files: &[ToEnter], run: i64) -> Re
     for chunk in rows.chunks(200) {
         with_retry(|| {
             let f = |e: rusqlite::Error| e.to_string();
-            let tx = db.conn.unchecked_transaction().map_err(f)?;
+            let tx = db.bulk_tx().map_err(f)?;
             for (image, file, part, sum, origin) in chunk {
                 tx.execute("UPDATE image SET run = ?2 WHERE id = ?1", params![image, run]).map_err(f)?;
                 tx.execute("UPDATE file SET partial_hash = coalesce(?2, partial_hash), sha256 = ?3 WHERE id = ?1", params![file, part, sum]).map_err(f)?;
@@ -427,7 +423,7 @@ pub fn apply_details(db: &Db, opt: &Options, collection: Option<i64>, images: &[
     if !copyright.is_empty() {
         let files: Vec<i64> = ids.iter().filter_map(|i| db.file_of(*i)).collect();
         let r = with_retry(|| {
-            let tx = db.conn.unchecked_transaction().map_err(|x| x.to_string())?;
+            let tx = db.bulk_tx().map_err(|x| x.to_string())?;
             for i in &ids {
                 tx.execute("UPDATE image SET copyright = ?2 WHERE id = ?1", params![i, copyright]).map_err(|x| x.to_string())?;
             }
@@ -486,7 +482,9 @@ pub struct Disposal {
 pub enum Disposed {
     /// originals in the Trash
     Moved,
-    /// the originals were gone already, the verified copies are in the library (Trash done before a crash)
+    /// the originals were gone already, the verified copies are in the library (Trash done before a crash); also: a
+    /// "copy" is the original file itself (the target is the source's folder): nothing to dispose of, the photo is
+    /// where it is
     WereGone,
     /// kept, with the reason
     Kept(String),
@@ -521,6 +519,12 @@ pub fn dispose_batch(db: &Db, items: &[Disposal], dispose: &dyn Fn(&[PathBuf]) -
                     return Disposed::Kept(format!("Original nicht in den Papierkorb gelegt, es hat sich verändert: {}", p.path.display()));
                 }
                 present.push(p.path.clone());
+            }
+            // the last guard before anything leaves the source: a copy that IS an original (same file by identity, not by
+            // path: target = source folder, a link, a second mount) means the photo is in place already; disposing of
+            // the "original" would put the only file into the Trash
+            if d.copies.iter().any(|(c, _)| d.originals.iter().chain(d.planned.iter().map(|p| &p.path)).any(|o| crate::export_meta::same_file(o, c))) {
+                return Disposed::WereGone;
             }
             let originals: Vec<PathBuf> = d.originals.iter().filter(|o| o.exists()).cloned().collect();
             if present.is_empty() {

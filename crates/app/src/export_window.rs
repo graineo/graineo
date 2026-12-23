@@ -38,6 +38,7 @@ pub(crate) enum Group {
     Name,
     Target,
     Metadata,
+    Watermark,
     Foveon,
     After,
     /// taken names (rule for an existing file)
@@ -180,12 +181,13 @@ impl App {
         self.export_window.shown = false;
         self.export_window.editor = None;
         self.export_window.probe = None;
+        self.export_watermark.flush();
     }
 
     /// The main button may start: photos in the scope, no folder choice waiting, the target answered (or is still
     /// being tested).
-    fn export_can_start(&self, scope: &Scope) -> bool {
-        !scope.items.is_empty() && self.export_names_ui.pick.is_none() && !self.export_target_failed()
+    fn export_can_start(&mut self, scope: &Scope) -> bool {
+        !scope.items.is_empty() && self.export_names_ui.pick.is_none() && !self.export_target_failed() && self.export_watermark.headers.is_none() && self.export_watermark_problem().is_none()
     }
 
     /// The write test of the current target failed (the folder does not answer or cannot be written).
@@ -250,6 +252,8 @@ impl App {
                 for h in hints.iter().filter(|h| h.top) {
                     lr::notice_line(ui, if h.warn { lr::NoticeKind::Warn } else { lr::NoticeKind::Info }, &h.text, None);
                 }
+                self.export_watermark_poll(&ctx);
+                self.export_watermark_notice(ui);
                 if self.export_target_failed() {
                     self.export_target_notice(ui);
                 }
@@ -445,6 +449,8 @@ fn test_step(app: &mut App, ctx: &egui::Context) {
                 "jpg" => app.export_format = Format::Jpeg { quality: 85 },
                 _ => {}
             }
+        } else if let Some(w) = what.strip_prefix("watermark=") {
+            app.export_watermark.test_set(w);
         } else if what == "size=full" {
             app.export_limit_size = false;
             app.export_upscale = false;

@@ -93,7 +93,7 @@ impl Vectors {
             .enumerate()
             .filter_map(|(j, d)| {
                 let v = &self.values[j * self.dim..(j + 1) * self.dim];
-                v.iter().any(|x| x.abs() > 1e-6).then(|| (*d, v.iter().zip(q).map(|(a, b)| a * b).sum::<f32>()))
+                (!crate::image_vectors::is_failed(v)).then(|| (*d, v.iter().zip(q).map(|(a, b)| a * b).sum::<f32>()))
             })
             .collect()
     }
@@ -191,32 +191,22 @@ pub fn hybrid(image: &Vectors, text: Option<&Vectors>, q: &[f32], max: usize) ->
 #[derive(Clone, Copy, Debug)]
 pub struct Scored {
     pub file: i64,
-    /// Relevance: standardized similarity (distance to the mean of ALL vectors in units of
-    /// their standard deviation); the better of image and description vector.
+    /// Relevance: query similarity of the photo against its similarities to a fixed concept bank
+    /// (`crate::semantic_anchor`); the better of image and description vector.
     pub z: f32,
     /// Raw cosine similarities (image, description); 0 if there is no vector.
     pub image_sim: f32,
     pub text_sim: f32,
 }
 
-fn standardize(all: &[(i64, f32)]) -> (f32, f32) {
-    let n = all.len().max(1) as f32;
-    let mean = all.iter().map(|x| x.1).sum::<f32>() / n;
-    let var = all.iter().map(|x| (x.1 - mean).powi(2)).sum::<f32>() / n;
-    (mean, var.sqrt().max(1e-4))
-}
-
-/// Semantic ranking with relevance values: for image and description vectors the cosine
-/// similarity of every photo is standardized against the distribution over the whole library
-/// (z value, independent of the library size); a photo counts with the better of both.
+/// Semantic ranking with relevance values (`crate::semantic_anchor::Anchors`, independent of what
+/// else is in the library); a photo counts with the better of image and description vector.
 /// Result: descending by `z`, at most `max` entries (the cut by relevance is `keep`).
-pub fn scored(image: &Vectors, text: Option<&Vectors>, q: &[f32], max: usize) -> Vec<Scored> {
+pub fn scored(image: &Vectors, text: Option<&Vectors>, anchors: &crate::semantic_anchor::Anchors, q: &[f32], max: usize) -> Vec<Scored> {
+    let mask = anchors.mask(q);
     let mut m: HashMap<i64, Scored> = HashMap::new();
     let mut put = |v: &Vectors, is_text: bool| {
-        let all = v.all_similarities(q);
-        let (mean, sd) = standardize(&all);
-        for (d, s) in all {
-            let z = (s - mean) / sd;
+        for (d, z, s) in anchors.relevance(v, is_text, q, &mask) {
             let e = m.entry(d).or_insert(Scored { file: d, z: f32::NEG_INFINITY, image_sim: 0.0, text_sim: 0.0 });
             e.z = e.z.max(z);
             if is_text {
@@ -240,9 +230,9 @@ pub fn scored(image: &Vectors, text: Option<&Vectors>, q: &[f32], max: usize) ->
 pub const DEFAULT_STRICTNESS: f32 = 0.3;
 
 /// Which of the `scored` hits stay at the given strictness (0 = lenient … 1 = strict) in a
-/// library of `library_size` photos. Rule: `z` at least `floor` (absolute position in the
-/// distribution, raised slowly with the library size because chance maxima grow with it) and
-/// at most `gap` below the fifth-best hit (a lone outlier on top must not cut the others off).
+/// library of `library_size` photos. Rule: `z` at least `floor` (raised slowly with the library
+/// size because chance maxima grow with it) and at most `gap` below the fifth-best hit (a lone
+/// outlier on top must not cut the others off).
 /// The hits are descending, the result is the number of leading hits to keep (0 = none).
 pub fn keep(list: &[Scored], strictness: f32, library_size: usize) -> usize {
     let Some(best) = list.first().map(|s| s.z) else { return 0 };
@@ -255,11 +245,13 @@ pub fn keep(list: &[Scored], strictness: f32, library_size: usize) -> usize {
 }
 
 /// (absolute lower bound of z, maximum distance to the fifth-best hit) for a strictness 0…1.
+/// Measured (CLIP B/32, 552 photos): a nonsense query reaches z 2.35 at most, the photos of a
+/// subject that fills the library 2.5 … 3.8, so the default lies at 2.66.
 pub fn limits(strictness: f32, library_size: usize) -> (f32, f32) {
     let t = strictness.clamp(0.0, 1.0);
-    // expected maximum of N chance values grows like sqrt(2 ln N); measured at N = 131 (reference 3.12)
-    let growth = (2.0 * (library_size.max(2) as f32).ln()).sqrt() - 3.12;
-    (2.8 + 1.6 * t + 0.5 * growth.max(-0.5), 3.0 - 1.5 * t)
+    // expected maximum of N chance values grows like sqrt(2 ln N); measured at N = 552 (3.55)
+    let growth = (2.0 * (library_size.max(2) as f32).ln()).sqrt() - 3.55;
+    (2.3 + 1.2 * t + 0.3 * growth.max(-0.5), 2.0 - 1.0 * t)
 }
 
 /// Value to show for a hit: percent of the best hit's z (100 = best hit).
@@ -346,27 +338,63 @@ mod tests {
         v
     }
 
-    #[test]
-    fn scored_and_keep() {
-        // 200 vectors on axes 0..199 mixed with a little of axis 0, the query is axis 0
+    /// A library of 200 photos, `share` of them showing the queried subject (axis 0); every photo
+    /// resembles each of the 32 bank concepts (axes 10..42) a little, with jitter.
+    fn library(share: f32) -> (Vectors, crate::semantic_anchor::Anchors) {
         let mut v = Vectors::empty();
+        let subject = (200.0 * share) as usize;
         for i in 0..200usize {
-            let mut x = unit(1 + i % 300);
-            x[0] = if i < 3 { 0.9 } else { 0.01 * (i % 7) as f32 };
+            let mut x = vec![0.0f32; 512];
+            x[1] = 0.9;
+            for k in 0..32 {
+                x[10 + k] = 0.2 + 0.03 * (((i * 31 + k * 17) % 13) as f32 / 13.0);
+            }
+            x[0] = if i < subject { 0.25 + 0.002 * (i % 5) as f32 } else { 0.01 * (i % 7) as f32 };
             let n = x.iter().map(|a| a * a).sum::<f32>().sqrt();
             x.iter_mut().for_each(|a| *a /= n);
             v.insert_into(i as i64, &x);
         }
-        let list = scored(&v, None, &unit(0), 500);
+        let bank = (0..32).map(|k| unit(10 + k)).collect();
+        let a = crate::semantic_anchor::Anchors::new(bank, &v, None);
+        (v, a)
+    }
+
+    #[test]
+    fn scored_and_keep() {
+        // a rare subject: exactly its photos
+        let (v, a) = library(0.015);
+        let list = scored(&v, None, &a, &unit(0), 500);
         assert_eq!(list.len(), 200);
         assert!(list.windows(2).all(|w| w[0].z >= w[1].z));
-        // the three real hits stay at a lenient setting, nothing else
-        assert_eq!(keep(&list, 0.0, v.count()), 3);
+        assert_eq!(keep(&list, DEFAULT_STRICTNESS, v.count()), 3);
         // nothing matches: no forced hits
-        let none = scored(&v, None, &unit(400), 500);
-        assert_eq!(keep(&none, 0.3, v.count()), 0);
+        let none = scored(&v, None, &a, &unit(400), 500);
+        assert_eq!(keep(&none, 0.0, v.count()), 0);
         // stricter never keeps more
         assert!(keep(&list, 1.0, v.count()) <= keep(&list, 0.0, v.count()));
         assert_eq!(percent(2.0, 4.0), 50);
+    }
+
+    /// The subject fills most of the library (the user's beach library): the earlier z value against
+    /// all photos found nothing, the relevance against the concept bank finds all of them.
+    #[test]
+    fn dominant_subject_is_found() {
+        let (v, a) = library(0.8);
+        let list = scored(&v, None, &a, &unit(0), 500);
+        let n = keep(&list, DEFAULT_STRICTNESS, v.count());
+        assert!(n >= 100, "{n}");
+        assert!(list[..n].iter().all(|s| s.file < 160));
+        assert!(keep(&list, 1.0, v.count()) > 0);
+        let none = scored(&v, None, &a, &unit(400), 500);
+        assert_eq!(keep(&none, 0.0, v.count()), 0);
+    }
+
+    /// A bank entry that means the query itself does not count against it.
+    #[test]
+    fn same_concept_in_bank_is_left_out() {
+        let (_v, a) = library(0.5);
+        let q = unit(10);
+        let m = a.mask(&q);
+        assert!(!m[0] && m[1..].iter().all(|x| *x));
     }
 }

@@ -44,7 +44,8 @@ impl Gpu {
         // SAFETY (loops of `gpu.wgsl`): constant 8/3 bounds, `x < w`/`y < h` with step 1, and the box windows
         // `−r ≤ d ≤ r` with `r` clamped to 2²⁰ in the shader.
         let pipelines = pools::gpu_device::validated(&device, || {
-            let module = unsafe { pools::trusted_shader(&device, "masks", include_str!("gpu.wgsl")) };
+            let source = include_str!("gpu.wgsl").replace("#SHARED#", include_str!("gpu_layer.wgsl"));
+            let module = unsafe { pools::trusted_shader(&device, "masks", &source) };
             ["box_h", "box_v", "correct"].map(|entry| {
                 device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                     label: Some(entry),
@@ -101,47 +102,7 @@ impl Gpu {
         let mut enc = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        let mut base = vec![
-            image.width as f32,
-            image.height as f32,
-            1.0,
-            2.0,
-            a.exposure,
-            a.contrast,
-            a.highlights,
-            a.shadows,
-            a.temperature,
-            a.tint,
-            a.saturation,
-            a.clarity,
-            a.texture,
-            a.sharpness,
-            a.noise_reduction,
-            0.0,
-        ];
-        // sliders of version 4 (flag p[15]): whites, blacks, dehaze, grading offsets 3 × 3, pivot, curve table
-        let extra = crate::correction::Extra::new(a, table);
-        base.push(a.whites);
-        if extra.any {
-            base[15] = 1.0;
-            base.extend([a.blacks, a.dehaze]);
-            let g = extra.grades.unwrap_or_default();
-            base.extend(g.iter().flatten());
-            base.push(if extra.grades.is_some() { 1.0 } else { 0.0 });
-            base.push(extra.pivot);
-            base.push(if extra.lut.is_empty() { 0.0 } else { 1.0 });
-            if extra.lut.is_empty() {
-                base.extend([0.0f32; crate::correction::LUT]);
-            } else {
-                base.extend(&extra.lut);
-            }
-            // p[1055..1059]: borders of the grading weights (after the curve table, fixed place)
-            base.extend(extra.bounds);
-            // p[1059]: grading table on (binding 7), p[1060]: its points per axis
-            base.extend(extra.table.map_or([0.0, 0.0], |t| [1.0, t.n() as f32]));
-        } else {
-            base.extend([0.0f32; 15]);
-        }
+        let base = crate::correction::layer_params(a, table, image.width, image.height);
         let dispatch = |enc: &mut wgpu::CommandEncoder,
                         k: usize,
                         params: &[f32],
@@ -225,6 +186,23 @@ impl Gpu {
         Ok(result)
     }
 }
+/// Does the layer have a spatial filter (clarity, texture, sharpness, noise reduction: box passes)?
+fn spatial(layer: &Layer) -> bool {
+    let a = &layer.adjustments;
+    a.clarity != 0.0 || a.texture != 0.0 || a.sharpness != 0.0 || a.noise_reduction != 0.0
+}
+/// Does the card pay for this document? Each layer is a round trip of the whole picture (up to the card, the weights
+/// up, all of it back), which the processor beats unless the layer has a spatial filter (box passes the processor
+/// computes slowly). So only the layers with one go to the card ([`run`], `hybrid`), and a document without such a
+/// layer stays on the processor altogether. Measured 22.12.2026.
+/// `GRAINEO_MASKS_GPU=1` forces the card for every layer, `=0` the processor; `GRAINEO_EXEC=reference` the processor.
+/// Asked by [`apply_auto_view_graded`] (what the program calls); the explicit `apply*` functions always try the card.
+fn card_pays(document: &Document) -> bool {
+    if std::env::var("GRAINEO_MASKS_GPU").as_deref() == Ok("1") {
+        return true;
+    }
+    pools::exec::stage(pools::Stage::Masks) && document.layers.iter().any(|l| l.active() && spatial(l))
+}
 /// None: no GPU or legacy document; errors can be handled by the caller without losing settings.
 pub fn apply(image: Image<'_>, document: &Document) -> Result<Option<Vec<f32>>> {
     apply_view(image, document, View::whole(&image))
@@ -235,6 +213,11 @@ pub fn apply_view(image: Image<'_>, document: &Document, view: View) -> Result<O
 }
 /// Like [`apply_view`], with the colour grading of layers given as tables ([`crate::GradeTables`]).
 pub fn apply_view_graded(image: Image<'_>, document: &Document, view: View, tables: &crate::GradeTables) -> Result<Option<Vec<f32>>> {
+    run(image, document, view, tables, false)
+}
+/// The card path. `hybrid`: only the layers with a spatial filter go to the card, the others stay on the processor
+/// ([`card_pays`]); otherwise every layer goes to the card.
+fn run(image: Image<'_>, document: &Document, view: View, tables: &crate::GradeTables, hybrid: bool) -> Result<Option<Vec<f32>>> {
     document.validate()?;
     if document.version < 2 || !pools::gpu_allowed() {
         return Ok(None);
@@ -242,9 +225,16 @@ pub fn apply_view_graded(image: Image<'_>, document: &Document, view: View, tabl
     let Some(gpu) = GPU.get(Gpu::new) else {
         return Ok(None);
     };
+    if hybrid {
+        crate::correction::check_finite(image.data, document)?;
+    }
     let mut data = image.data.to_vec();
     for (index, layer) in document.layers.iter().enumerate() {
         if !layer.active() {
+            continue;
+        }
+        if hybrid && !spatial(layer) {
+            data = crate::correction::layer_cpu(std::borrow::Cow::Owned(data), [image.width, image.height], document.version, layer, crate::grade_table::of(tables, index), view)?.into_owned();
             continue;
         }
         let a = &layer.adjustments;
@@ -256,14 +246,17 @@ pub fn apply_view_graded(image: Image<'_>, document: &Document, view: View, tabl
             }
         }
         let im = Image::new(image.width, image.height, &data)?;
-        // weights that do not depend on the picture: the ones of the skin smoothing, not computed twice
-        let mut weights = match known {
-            Some(w) => w,
-            None => layer.weights(im, view)?,
+        // weights that do not depend on the picture: the ones of the skin smoothing, not computed twice; otherwise the
+        // kept ones when nothing they depend on changed ([`crate::weight_cache`])
+        let kept = if known.is_none() { crate::weight_cache::get(layer, im, view)? } else { None };
+        let mut weights: std::borrow::Cow<'_, [f32]> = match (known, &kept) {
+            (Some(w), _) => std::borrow::Cow::Owned(w),
+            (None, Some(k)) => std::borrow::Cow::Borrowed(k.as_slice()),
+            (None, None) => std::borrow::Cow::Owned(layer.weights(im, view)?),
         };
         // strength of the mask: the weights scaled on the processor (the shader stays the same)
         if layer.amount != 1.0 {
-            weights.par_iter_mut().for_each(|w| *w *= layer.amount);
+            weights.to_mut().par_iter_mut().for_each(|w| *w *= layer.amount);
         }
         data = gpu.layer(im, &weights, &layer.adjustments, view, crate::grade_table::of(tables, index))?;
     }
@@ -278,7 +271,12 @@ pub fn apply_auto_view(image: Image<'_>, document: &Document, view: View) -> Res
 }
 /// Like [`apply_auto_view`], with the colour grading of layers given as tables ([`crate::GradeTables`]).
 pub fn apply_auto_view_graded(image: Image<'_>, document: &Document, view: View, tables: &crate::GradeTables) -> Result<Vec<f32>> {
-    match apply_view_graded(image, document, view, tables) {
+    // the card only where it pays (the explicit `apply*` functions above always try it)
+    if !card_pays(document) {
+        return super::apply_view_graded(image, document, view, tables);
+    }
+    let hybrid = std::env::var("GRAINEO_MASKS_GPU").as_deref() != Ok("1");
+    match run(image, document, view, tables, hybrid) {
         Ok(Some(v)) => Ok(v),
         Ok(None) => super::apply_view_graded(image, document, view, tables),
         Err(e) => {

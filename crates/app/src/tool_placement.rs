@@ -10,7 +10,7 @@ const NEW_LEFT_TASKS: [ToolTab; 1] = [ToolTab::Activity];
 /// behind the look.
 const NEW_LEFT_TRAYS: [ToolTab; 1] = [ToolTab::History];
 #[cfg(test)]
-const TOOLS: [ToolTab; 11] = [ToolTab::Info, ToolTab::Edit, ToolTab::FilmLook, ToolTab::History, ToolTab::Crop, ToolTab::Masks, ToolTab::Retouch, ToolTab::Sensor, ToolTab::Versions, ToolTab::Merge, ToolTab::Activity];
+const TOOLS: [ToolTab; 12] = [ToolTab::Order, ToolTab::Info, ToolTab::Edit, ToolTab::FilmLook, ToolTab::History, ToolTab::Crop, ToolTab::Masks, ToolTab::Retouch, ToolTab::Sensor, ToolTab::Versions, ToolTab::Merge, ToolTab::Activity];
 
 /// The surfaces that arrange tools. Library and Develop have a tool rail on each side; Darkroom and Print (P5a) are
 /// areas with a home tray of their own on each side ([`LeftHome`], [`RightHome`]) and only the global trays (Look and
@@ -81,7 +81,7 @@ impl ViewPlacement {
     }
 
     /// May this view hold `tool` as the chosen fach? A photo-only fach (the look) is refused in the library grid.
-    pub(crate) fn accepts(&self, tool: ToolTab) -> bool { !(self.grid && tool_table::get(tool).photo_only) }
+    pub(crate) fn accepts(&self, tool: ToolTab) -> bool { !(self.grid && tool_table::get(tool).photo_only) && (self.grid || tool != ToolTab::Order) }
 
     pub(crate) fn side(&self, tool: ToolTab) -> Side {
         if self.left_tools.contains(&tool) { Side::Left } else { Side::Right }
@@ -209,11 +209,18 @@ impl ViewPlacement {
                 result.left_tools.insert(at, tool);
             }
         }
+        let order_is_new = !result.left_tools.contains(&ToolTab::Order) && !result.right_tools.contains(&ToolTab::Order);
         for tool in tool_table::ALL {
             if tool != ToolTab::Sensor && !result.left_tools.contains(&tool) && !result.right_tools.contains(&tool) { result.right_tools.push(tool); }
         }
         result.sort_left();
         result.right_tools.sort_by_key(|t| if tool_table::get(*t).group == tool_table::Group::Tasks { 1 } else { 0 });
+        // the fach ORDNEN, newer than the stored placement, stands behind Info like in the default arrangement
+        if order_is_new {
+            result.right_tools.retain(|t| *t != ToolTab::Order);
+            let at = result.right_tools.iter().position(|t| *t == ToolTab::Info).map_or(0, |p| p + 1);
+            result.right_tools.insert(at, ToolTab::Order);
+        }
         result.right_tools.push(ToolTab::Sensor);
         result.left_open = value.get("leftOpen").and_then(Value::as_bool).unwrap_or(true);
         // a stored look chosen in the grid (before 1.9.4) is dropped: the library chooses the home tray again
@@ -594,7 +601,7 @@ impl crate::App {
     }
 
     pub(crate) fn remember_tool_placement(&mut self, ctx: &eframe::egui::Context) {
-        if (engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var_os("GRAINEO_TOOL_SIDES").is_some()) || self.placement_saved.as_ref() == Some(&self.placement) || self.placement_saved.is_none() || self.preview_full.is_some() || ctx.input(|i| i.pointer.any_down()) {
+        if (engine::env::var_os("GRAINEO_DATA_DIR").is_some() && engine::env::var_os("GRAINEO_TOOL_SIDES").is_some()) || self.placement_saved.as_ref() == Some(&self.placement) || self.placement_saved.is_none() || self.full_preview_on() || ctx.input(|i| i.pointer.any_down()) {
             return;
         }
         crate::ui_memory::save(KEY, self.placement.to_json());

@@ -85,6 +85,8 @@ pub struct Chain<'s> {
     /// process 1 colour mixer in the per-pixel loop
     hsl1: bool,
     skin: bool,
+    /// film grain without a film, after the per-pixel loop
+    grain: Option<crate::free_grain_gpu::Plan>,
 }
 
 impl<'s> Chain<'s> {
@@ -101,6 +103,12 @@ impl<'s> Chain<'s> {
 
     fn plan_for(s: &'s Settings, geo: Geo, width: usize, height: usize, resident: bool) -> Option<Self> {
         if width * height < crate::look_pixel::GPU_MIN_PIXELS || width < 4 || height < 4 || !pools::gpu_allowed() || crate::look_gpu::cpu_disabled() || off() {
+            return None;
+        }
+        // the film grain without a film is the last pass of the chain ([`crate::free_grain_gpu`]); kernels the card
+        // cannot hold keep the stage on the processor
+        let grain = crate::free_grain_gpu::Plan::new(s, geo);
+        if crate::free_grain::active(s) && grain.is_none() {
             return None;
         }
         // ⌥ on a slider: a grey picture of a step inside the stage, on the processor ([`crate::reveal`])
@@ -136,10 +144,11 @@ impl<'s> Chain<'s> {
             harmony,
             hsl1,
             skin,
+            grain,
         };
         // without a stage with neighbourhoods only the per-pixel loop is left: it decides on its own whether the card
         // pays for the transfer ([`crate::look_pixel::run`])
-        let neighbourhood = chain.defringe.is_some() || chain.contrast2 || chain.clarity1 != 0.0 || chain.deblur.active() || chain.sharpen.active() || chain.glow || chain.mixer.is_some() || chain.harmony || chain.skin;
+        let neighbourhood = chain.defringe.is_some() || chain.contrast2 || chain.clarity1 != 0.0 || chain.deblur.active() || chain.sharpen.active() || chain.glow || chain.mixer.is_some() || chain.harmony || chain.skin || chain.grain.is_some();
         (neighbourhood || resident).then_some(chain)
     }
 
@@ -262,6 +271,12 @@ impl<'s> Chain<'s> {
         };
         // colours outside the grading table are graded by the formula on the card as well: only a card failure falls back
         let Ok(out) = out else { return None };
+        if let Some(grain) = &self.grain {
+            let _t = pools::gpu_timing::Span::start("look chain grain");
+            if !grain.record(&res, &out.buffer, w, h, float) {
+                return None;
+            }
+        }
         // the tail on the card; when it cannot, the chain's own result comes back and the caller applies it
         if let Some(stage) = tail {
             let done = {
@@ -574,3 +589,8 @@ fn off() -> bool {
 #[cfg(test)]
 #[path = "look_chain_tests.rs"]
 mod tests;
+
+/// The local adjustments on the card inside this chain (tests of `local::on_card`).
+#[cfg(test)]
+#[path = "local_card_tests.rs"]
+mod local_card_tests;

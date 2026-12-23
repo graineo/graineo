@@ -28,6 +28,26 @@ fn no_catalog() -> rusqlite::Error {
 /// bounds the rare checkpoint moment and any write left on the UI thread; writes belong in the background writer).
 pub const MAIN_THREAD_WAIT_MS: u64 = 250;
 
+/// Longest wait of a background connection for a lock.
+const BACKGROUND_WAIT_MS: u64 = 120_000;
+/// The UI's write queue (one connection, [`Db::wait_for_locks_quickly`]) looks again every [`FAST_POLL_MS`] for the
+/// first [`FAST_POLLS`] tries, then every [`SLOW_POLL_MS`].
+const FAST_POLL_MS: u64 = 1;
+const FAST_POLLS: i32 = 200;
+const SLOW_POLL_MS: u64 = 10;
+const QUEUE_TRIES: i32 = FAST_POLLS + ((BACKGROUND_WAIT_MS - FAST_POLLS as u64 * FAST_POLL_MS) / SLOW_POLL_MS) as i32;
+
+/// The wait for a lock of an ordinary connection: SQLite's own (`busy_timeout`, backs off, quiet); the main thread
+/// waits [`MAIN_THREAD_WAIT_MS`] at most, a background connection up to two minutes.
+fn wait_for_locks(conn: &Connection) -> rusqlite::Result<()> {
+    conn.busy_timeout(std::time::Duration::from_millis(if main_thread() { MAIN_THREAD_WAIT_MS } else { BACKGROUND_WAIT_MS }))
+}
+
+/// Is the caller the main thread (UI)?
+pub(crate) fn on_main_thread() -> bool {
+    main_thread()
+}
+
 fn main_thread() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -235,6 +255,26 @@ CREATE TABLE IF NOT EXISTS collection_order (
     parent     INTEGER,                  -- parent the position was given in (NULL = top level)
     position   INTEGER NOT NULL          -- 1, 2, 3 … within that parent
 );
+-- chapters, photos set aside and the mark "ordered in graineo" of a collection with its own sequence
+-- (`crate::collection_sequence`; added without a version step: older versions ignore the tables).
+CREATE TABLE IF NOT EXISTS collection_chapter (
+    id         INTEGER PRIMARY KEY,
+    collection INTEGER NOT NULL REFERENCES collection(id) ON DELETE CASCADE,
+    position   REAL NOT NULL,            -- on the axis of collection_image.position: a photo belongs to the chapter with
+                                         -- the greatest position <= its own (equal: the photo is the chapter's first)
+    title      TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS collection_chapter_c ON collection_chapter(collection, position);
+CREATE TABLE IF NOT EXISTS collection_aside (
+    collection INTEGER NOT NULL,
+    image      INTEGER NOT NULL,
+    PRIMARY KEY (collection, image),
+    FOREIGN KEY (collection, image) REFERENCES collection_image(collection, image) ON DELETE CASCADE
+) WITHOUT ROWID;                         -- the position stays in collection_image: the place "Zurücklegen" returns to
+CREATE TABLE IF NOT EXISTS collection_own_sequence (
+    collection INTEGER PRIMARY KEY REFERENCES collection(id) ON DELETE CASCADE,
+    since      INTEGER NOT NULL          -- Unix seconds of the first ordering in graineo (Lightroom keeps off)
+);
 CREATE TABLE IF NOT EXISTS info (
     name    TEXT PRIMARY KEY,
     value   TEXT
@@ -307,6 +347,24 @@ CREATE TABLE IF NOT EXISTS pending_sidecar_write (
     baseline TEXT              -- JSON: sidecar values before the first waiting change (stars, flag, label, keywords, copies, time), if known
 );
 CREATE INDEX IF NOT EXISTS pending_sidecar_since ON pending_sidecar_write(since, file);
+-- JPEG files whose embedded metadata are to be written from the library (option "writeEmbeddedMetadata", `crate::embed_writer`;
+-- added without a version step: older versions ignore the table). since = Unix seconds of the last change (a file is written
+-- a few seconds after it); tries >= 99: not tried again, error = the reason in one word
+CREATE TABLE IF NOT EXISTS pending_embed_write (
+    file     INTEGER PRIMARY KEY REFERENCES file(id) ON DELETE CASCADE,
+    since    INTEGER NOT NULL,
+    tries    INTEGER NOT NULL DEFAULT 0,
+    error    TEXT
+);
+CREATE INDEX IF NOT EXISTS pending_embed_since ON pending_embed_write(since, file);
+-- what a JPEG file was (size and partial checksum) before graineo first wrote metadata into it: the import recognises the
+-- same photo on a card or in another folder by it (`crate::card_import`; added without a version step)
+CREATE TABLE IF NOT EXISTS embed_original (
+    file         INTEGER PRIMARY KEY REFERENCES file(id) ON DELETE CASCADE,
+    size         INTEGER NOT NULL,
+    partial_hash TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS embed_original_size ON embed_original(size);
 -- the library is the main store: develop settings and Lightroom data per photo/copy
 CREATE TABLE IF NOT EXISTS develop_state (
     id             INTEGER PRIMARY KEY,
@@ -330,6 +388,7 @@ CREATE TABLE IF NOT EXISTS develop_step (
     time     INTEGER NOT NULL,          -- Unix seconds (last change of a merged step)
     kind     TEXT NOT NULL,             -- 'start' | 'slider' | 'preset' | 'film' | 'paste' | 'sync' | 'auto' | 'reset' | 'crop'
                                         -- | 'mask' | 'retouch' | 'lightroom' | 'external' | 'version' | 'compacted'
+                                        -- | 'snapshot'
     label    TEXT,                      -- JSON: key and values of the displayed name (translated when shown)
     patch    TEXT NOT NULL,             -- start/compacted: whole settings JSON; else patch from the step before
     count    INTEGER NOT NULL DEFAULT 1,-- merged steps
@@ -355,6 +414,22 @@ CREATE TABLE IF NOT EXISTS develop_cursor (
     seq    INTEGER NOT NULL,
     PRIMARY KEY (file, copy)
 ) WITHOUT ROWID;
+-- named develop states per photo / virtual copy (`crate::develop_snapshot`; added without a version step: older versions
+-- ignore the table). Independent of the history: compacting or deleting it never touches them.
+CREATE TABLE IF NOT EXISTS develop_snapshot (
+    id          INTEGER PRIMARY KEY,
+    file        INTEGER NOT NULL REFERENCES file(id) ON DELETE CASCADE,
+    copy        TEXT NOT NULL DEFAULT '',   -- '' = original, else name of the virtual copy (as develop_state)
+    name        TEXT NOT NULL,
+    position    REAL NOT NULL,              -- order in the card (stage 1: creation order)
+    settings    TEXT NOT NULL,              -- whole settings JSON (as develop_state.settings)
+    created     INTEGER NOT NULL,           -- Unix seconds
+    updated     INTEGER NOT NULL,           -- Unix seconds (rename/replace)
+    origin      TEXT NOT NULL DEFAULT 'own',-- 'own' (later: 'lightroom', 'xmp')
+    origin_key  TEXT,                       -- e.g. Lightroom id_global (later)
+    app_version TEXT                        -- graineo version when made (tooltip only)
+);
+CREATE INDEX IF NOT EXISTS develop_snapshot_photo ON develop_snapshot(file, copy, position);
 -- folders and files removed from the library by the user (files untouched): the sync does not take them in
 -- again; importing or adding them explicitly lifts it (`crate::manage`)
 CREATE TABLE IF NOT EXISTS excluded_path (
@@ -907,7 +982,7 @@ fn fix_fixed_lens_suffix(conn: &Connection, path: &Path) {
             if r.is_err() && !conn.is_autocommit() {
                 let _ = conn.execute_batch("ROLLBACK");
             }
-            let _ = conn.busy_timeout(std::time::Duration::from_millis(if main_thread() { MAIN_THREAD_WAIT_MS } else { 120_000 }));
+            let _ = wait_for_locks(conn);
             r
         }
         Err(e) => Err(e),
@@ -1158,6 +1233,25 @@ pub(crate) fn owner_only(db: &Path) {
 pub(crate) fn owner_only(_db: &Path) {}
 
 impl Db {
+    /// The UI's write queue: a lock held by a background block is taken as soon as it is free. Looks again after
+    /// 1 ms (200 times), then every 10 ms, up to two minutes. Only for the one connection of that queue; every
+    /// other connection waits quietly with SQLite's own back-off.
+    pub fn wait_for_locks_quickly(&mut self) -> Result<()> {
+        self.conn.busy_handler(Some(|n: i32| {
+            sysdirs::thread::sleep(std::time::Duration::from_millis(if n < FAST_POLLS { FAST_POLL_MS } else { SLOW_POLL_MS }));
+            n < QUEUE_TRIES
+        }))
+    }
+
+    /// A block of a background loop: first lets a write of the user go ([`crate::write_priority::yield_to_user`]),
+    /// then opens the write transaction. Keep the block short ([`crate::write_priority::BlockTimer`]); only call this
+    /// outside another transaction.
+    pub fn bulk_tx(&self) -> Result<rusqlite::Transaction<'_>> {
+        debug_assert!(self.conn.is_autocommit(), "bulk_tx inside a transaction");
+        crate::write_priority::yield_to_user(crate::write_priority::MAX_YIELD);
+        self.conn.unchecked_transaction()
+    }
+
     /// Opens an existing library read-only: no migration, no writing (e.g. for an export
     /// running next to the open app). An older library is rejected instead of rebuilt.
     pub fn read_only(path: &Path) -> Result<Db> {
@@ -1194,10 +1288,12 @@ impl Db {
         owner_only(path);
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        // the WAL file shrinks back after a checkpoint instead of keeping its largest size
+        conn.pragma_update(None, "journal_size_limit", 64 * 1024 * 1024_i64)?;
         // If another task is currently occupying the library: background work (deletion, import, sync, faces …)
         // waits patiently for up to two minutes instead of giving up with "database is locked". Only the UI (main thread)
         // waits briefly at most – it must never hang; its writes belong in the background.
-        conn.busy_timeout(std::time::Duration::from_millis(if main_thread() { MAIN_THREAD_WAIT_MS } else { 120_000 }))?;
+        wait_for_locks(&conn)?;
         let v: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if v > VERSION {
             // Newer library: usable if its changes only add (tables/columns).
@@ -1721,6 +1817,10 @@ impl Db {
         tx.execute("INSERT INTO collection(name, kind) VALUES(?1, 0)", [&new])?;
         let id = tx.last_insert_rowid();
         tx.execute("INSERT INTO collection_image(collection, image, position) SELECT ?1, image, position FROM collection_image WHERE collection=?2", params![id, sq])?;
+        // chapters, photos set aside and the mark "ordered here" come along (`crate::collection_sequence`)
+        tx.execute("INSERT INTO collection_chapter(collection, position, title) SELECT ?1, position, title FROM collection_chapter WHERE collection=?2", params![id, sq])?;
+        tx.execute("INSERT INTO collection_aside(collection, image) SELECT ?1, image FROM collection_aside WHERE collection=?2", params![id, sq])?;
+        tx.execute("INSERT INTO collection_own_sequence(collection, since) SELECT ?1, since FROM collection_own_sequence WHERE collection=?2", params![id, sq])?;
         tx.commit()?;
         Ok(id)
     }
@@ -1835,6 +1935,7 @@ impl Db {
                 // the copy's develop state goes with it (a new copy of the same name starts fresh)
                 tx.execute("DELETE FROM develop_state WHERE file=?1 AND copy=?2", rusqlite::params![file, copy])?;
                 crate::develop_history::forget(&tx, file, copy.as_deref())?;
+                crate::develop_snapshot::forget(&tx, file, copy.as_deref())?;
                 crate::store::drop_queued_history(file, copy.as_deref());
                 continue;
             }

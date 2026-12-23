@@ -35,7 +35,7 @@ fn grain_hash_matches_the_processor() {
         return;
     }
     // integer positions with cell 1: value_noise returns the lattice value itself
-    let s = Settings { grain_amount: 1.0, grain_size: 0.3, grain_rough: 0.0, ..Settings::default() };
+    let s = Settings { grain_kind: crate::settings::GrainKind::Digital, grain_amount: 1.0, grain_size: 0.3, grain_rough: 0.0, ..Settings::default() };
     let mut img = Rgb16 { width: 300, height: 300, data: vec![32768; 300 * 300 * 3] };
     let geo = Geo { off_x: 7_000, off_y: 3, ..Geo::full(9_000, 6_000) };
     let plan = Plan::new(&s, geo, 300, 300, None, false, &[]);
@@ -79,8 +79,8 @@ fn cases() -> Vec<(&'static str, Settings)> {
     v.push(("curve", Settings { tone_curve: curve.clone(), ..base.clone() }));
     v.push(("vignette -1 rotated crop", Settings { vignette: -1.0, vignette_mid: 0.0, crop: [0.45, 0.55, 0.7, 0.6], crop_angle: 7.0, ..base.clone() }));
     v.push(("vignette +1 perspective", Settings { vignette: 1.0, vignette_mid: 1.0, perspective_v: 0.8, perspective_h: -0.5, ..base.clone() }));
-    v.push(("grain max rough", Settings { grain_amount: 1.0, grain_size: 0.3, grain_rough: 1.0, ..base.clone() }));
-    v.push(("grain coarse", Settings { grain_amount: 1.0, grain_size: 4.0, grain_rough: 0.5, ..base.clone() }));
+    v.push(("grain max rough", Settings { grain_kind: crate::settings::GrainKind::Digital, grain_amount: 1.0, grain_size: 0.3, grain_rough: 1.0, ..base.clone() }));
+    v.push(("grain coarse", Settings { grain_kind: crate::settings::GrainKind::Digital, grain_amount: 1.0, grain_size: 4.0, grain_rough: 0.5, ..base.clone() }));
     v.push(("matte", Settings { fade: 0.4, ..base.clone() }));
     v.push(("grading wheels", Settings { grade_shadows: [200.0, 1.0], grade_midtones: [40.0, 1.0], grade_highlights: [320.0, 1.0], grade_global: [90.0, 1.0], grade_balance: 1.0, ..base.clone() }));
     let mut fine = base.clone();
@@ -96,7 +96,7 @@ fn cases() -> Vec<(&'static str, Settings)> {
     let mut harmony = base.clone();
     harmony.harmony.kind = crate::harmony::Kind::Triad;
     harmony.harmony.strength = 1.0;
-    v.push(("harmony + vignette + grain", Settings { vignette: -0.6, grain_amount: 0.5, ..harmony }));
+    v.push(("harmony + vignette + grain", Settings { vignette: -0.6, grain_kind: crate::settings::GrainKind::Digital, grain_amount: 0.5, ..harmony }));
     v.push((
         "everything",
         Settings {
@@ -108,12 +108,12 @@ fn cases() -> Vec<(&'static str, Settings)> {
             vignette: -0.8,
             crop: [0.5, 0.5, 0.8, 0.8],
             crop_angle: -12.0,
-            grain_amount: 0.8,
+            grain_kind: crate::settings::GrainKind::Digital, grain_amount: 0.8,
             fade: 0.2,
             ..base.clone()
         },
     ));
-    v.push(("mono everything", Settings { monochrome: true, tone_curve: curve, vignette: 0.5, grain_amount: 1.0, fade: 0.3, grade_midtones: [30.0, 1.0], ..base }));
+    v.push(("mono everything", Settings { monochrome: true, tone_curve: curve, vignette: 0.5, grain_kind: crate::settings::GrainKind::Digital, grain_amount: 1.0, fade: 0.3, grade_midtones: [30.0, 1.0], ..base }));
     v
 }
 

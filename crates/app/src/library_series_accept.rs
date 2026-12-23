@@ -79,8 +79,6 @@ impl LibraryView {
             440.0,
             |ui| {
                 crate::dialog::text(ui, crate::tr("Je Serie wird das vorgeschlagene beste Foto Titelfoto (ohne Vorschlag bleibt das bisherige), dann gilt sie als gesichtet und klappt zu."));
-                ui.add_space(4.0);
-                crate::dialog::text(ui, crate::tr("Nichts wird abgelehnt, gelöscht oder aus einer Serie genommen; Sterne und Markierungen bleiben. ⌘Z nimmt alles zurück."));
             },
             crate::dialog::Buttons::confirm(crate::tr("Übernehmen"), true),
         );

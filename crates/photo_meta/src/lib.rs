@@ -12,6 +12,7 @@ pub mod fixed_lens;
 pub mod formats;
 pub mod host;
 pub mod image;
+pub mod jpeg_embed;
 pub mod label;
 pub mod lightroom;
 pub mod merge;

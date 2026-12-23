@@ -29,9 +29,35 @@ pub(super) struct State {
     dialog: Option<Open>,
     clip: Option<Clip>,
     test: TestDone,
+    /// pastes handed to the writer and not finished: the writer works in order and may wait for the library (an
+    /// import or sync writing), so a paste can take a while; it shows as running work meanwhile
+    pending: usize,
+    /// since when `pending` is above 0
+    pending_since: Option<std::time::Instant>,
 }
 
 impl State {
+    /// The running activity while a paste is under way (shown after half a second: a quick one does not flicker).
+    pub(super) fn activity(&self) -> Option<crate::activity::Task> {
+        let long = self.pending_since.is_some_and(|t| t.elapsed() >= std::time::Duration::from_millis(500));
+        (self.pending > 0 && long).then(|| crate::activity::Task::new(crate::activity::Rank::Started, crate::tr("Metadaten werden eingefügt …").to_string()))
+    }
+
+    /// A paste into viewed photos (`view_folder_meta.rs`) is handed over / finished.
+    pub(super) fn paste_started(&mut self) {
+        if self.pending == 0 {
+            self.pending_since = Some(std::time::Instant::now());
+        }
+        self.pending += 1;
+    }
+
+    pub(super) fn paste_finished(&mut self) {
+        self.pending = self.pending.saturating_sub(1);
+        if self.pending == 0 {
+            self.pending_since = None;
+        }
+    }
+
     pub(super) fn has_clip(&self) -> bool {
         self.clip.is_some()
     }
@@ -83,9 +109,12 @@ impl LibraryView {
         None
     }
 
-    /// "Metadaten einfügen" onto `targets` (the source itself is left out). Returns a line for the status.
+    /// "Metadaten einfügen" onto `targets` (the source itself is left out). Returns a line for the status: the reason
+    /// nothing happens. A paste under way is a running activity (`State::pending`).
     pub fn paste_metadata(&mut self, targets: Vec<i64>) -> Option<String> {
-        let clip = self.meta_copy.clip.clone()?;
+        let Some(clip) = self.meta_copy.clip.clone() else {
+            return Some(crate::tr("Keine Metadaten kopiert").to_string());
+        };
         let targets: Vec<i64> = targets.into_iter().filter(|&b| b != clip.source).collect();
         if targets.is_empty() {
             return Some(crate::tr("Keine anderen Fotos ausgewählt.").to_string());
@@ -101,15 +130,18 @@ impl LibraryView {
             Ok(None) => {}
         }
         let sidecars = library::store::write_sidecars();
-        self.in_background(
+        self.meta_copy.paste_started();
+        let queued = self.in_background(
             move |db| mc::paste(db, &clip, &targets, sidecars),
-            move |b, actions, r| match r {
+            move |b, actions, r| {
+                b.meta_copy.paste_finished();
+                match r {
                 Ok(o) => {
                     b.after_metadata_change(&o.rated, actions);
                     let line = if o.changed.is_empty() {
                         crate::tr("Metadaten eingefügt – nichts geändert").to_string()
                     } else {
-                        crate::trf!("{a} – ⌘Z macht es rückgängig", a = label)
+                        label.to_string()
                     };
                     if !o.undo.is_empty() {
                         b.manage.push(library_manage::Undo::Metadata { label: label.clone(), undo: o.undo });
@@ -118,8 +150,12 @@ impl LibraryView {
                     actions.push(Action::Status(line));
                 }
                 Err(e) => actions.push(Action::Status(crate::trf!("Nicht gespeichert: {e}", e = e))),
+                }
             },
         );
+        if !queued {
+            self.meta_copy.paste_finished();
+        }
         None
     }
 
@@ -203,7 +239,6 @@ impl LibraryView {
             &title,
             crate::dialog::WIDTH,
             |ui| {
-                crate::dialog::text(ui, &crate::trf!("Diese Gruppen überträgt „Metadaten einfügen“ ({k}) auf andere Fotos.", k = crate::shortcuts::display("paste_metadata")));
                 crate::dialog::options(ui, |ui| {
                     for p in Part::ALL {
                         let mut on = open.choice.parts.contains(&p);

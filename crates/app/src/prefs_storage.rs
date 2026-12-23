@@ -294,7 +294,8 @@ fn kind_row(ui: &mut egui::Ui, spec: &su::Spec, snap: Option<&Snapshot>, folder:
             let can = if k == Kind::OfflineCopies { snap.map_or(0, |s| s.usage.of(k)) } else { free };
             let blocked = busy();
             let label = if spec.clear == Clear::Ask { "Leeren …" } else { "Leeren" };
-            let resp = ui.add_enabled_ui(can > 0 && !blocked, |ui| lr::secondary_button(ui, None, label)).inner;
+            let reason = blocked.then_some(crate::tr("Gesperrt, solange aufgeräumt wird"));
+            let resp = lr::locked(ui, reason, |ui| ui.add_enabled_ui(can > 0, |ui| lr::secondary_button(ui, None, label)).inner);
             if resp.clicked() {
                 if spec.clear == Clear::Ask {
                     open_ask(k);
@@ -302,8 +303,9 @@ fn kind_row(ui: &mut egui::Ui, spec: &su::Spec, snap: Option<&Snapshot>, folder:
                     start_clear(k, false);
                 }
             }
-            let tip = if busy() { crate::tr("Gesperrt, solange aufgeräumt wird").to_string() } else { crate::trf!("Gibt {a} frei. {c}", a = gb(free), c = cost(k)) };
-            lr::hover_tip(ui, &resp, &tip);
+            if reason.is_none() {
+                lr::hover_tip(ui, &resp, &crate::trf!("Gibt {a} frei. {c}", a = gb(free), c = cost(k)));
+            }
         });
         let size_width = if k == Kind::OfflineCopies && library::preview::offline_limit_bytes().is_some() { 140.0 } else { SIZE_W };
         let size = ui.allocate_ui_with_layout(egui::vec2(size_width, 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -376,29 +378,35 @@ fn delete_label(k: Kind) -> &'static str {
     }
 }
 
-/// The confirmation below the offline copies (or another kind that asks first).
-fn ask_rows(ui: &mut egui::Ui, k: Kind, snap: Option<&Snapshot>) {
+/// The confirmation of the offline copies (or another kind that asks first): a dialog with the destructive button
+/// of all confirmations (`dialog::Buttons::destructive`).
+fn ask_window(ctx: &egui::Context, k: Kind, snap: Option<&Snapshot>) {
     let with_unreachable = k == Kind::OfflineCopies && ASK_UNREACHABLE.load(Ordering::SeqCst);
     let free = snap.map_or(0, |s| if with_unreachable { s.usage.of(k) } else { s.usage.clearable_of(k) });
-    dialog_hint_small(ui, &ask_hint(k, free, with_unreachable));
-    if k == Kind::OfflineCopies {
-        let mut on = with_unreachable;
-        if lr::checkbox(ui, &mut on, crate::tr("Auch Kopien nicht verbundener Laufwerke")).changed() {
-            ASK_UNREACHABLE.store(on, Ordering::SeqCst);
-        }
-        if on {
-            ui.add(egui::Label::new(egui::RichText::new(crate::tr("Diese Fotos zeigen kein Bild, bis das Laufwerk wieder verbunden ist.")).small().color(lr::STATE_ERROR())).wrap());
-        }
+    let answer = crate::dialog::show(
+        ctx,
+        "storage-clear",
+        k.spec().name,
+        crate::dialog::WIDTH,
+        |ui| {
+            crate::dialog::text(ui, &ask_hint(k, free, with_unreachable));
+            if k == Kind::OfflineCopies {
+                let mut on = with_unreachable;
+                if lr::checkbox(ui, &mut on, crate::tr("Auch Kopien nicht verbundener Laufwerke")).changed() {
+                    ASK_UNREACHABLE.store(on, Ordering::SeqCst);
+                }
+                if on {
+                    crate::dialog::warning(ui, crate::tr("Diese Fotos zeigen kein Bild, bis das Laufwerk wieder verbunden ist."));
+                }
+            }
+        },
+        crate::dialog::Buttons::destructive(crate::tr(delete_label(k)), free > 0 && !busy()),
+    );
+    match answer {
+        crate::dialog::Answer::Open => {}
+        crate::dialog::Answer::Cancel => close_ask(),
+        crate::dialog::Answer::Primary => start_clear(k, with_unreachable),
     }
-    actions(ui, |ui| {
-        let del = ui.add_enabled(free > 0 && !busy(), egui::Button::new(egui::RichText::new(crate::tr(delete_label(k))).color(crate::lr::ui_accent(Color32::from_rgb(0xe0, 0x6c, 0x5a)))));
-        if del.clicked() {
-            start_clear(k, with_unreachable);
-        }
-        if lr::secondary_button(ui, None, "Abbrechen").clicked() {
-            close_ask();
-        }
-    });
 }
 
 /// Test hook: open a confirmation / empty a kind after a delay.
@@ -426,6 +434,8 @@ pub(super) fn overview(ui: &mut egui::Ui) {
     run_test_hook(snap.as_ref());
     let known = known_places();
     group(ui, crate::tr("Speicherplatz"), |ui| {
+        super::cache_location_ui::row_and_windows(ui);
+        separator(ui);
         row(ui, crate::tr("Belegt"), None, |ui| {
             crate::help::info(ui, "prefs-speicherplatz", "Speicherplatz", &crate::help::STORAGE);
             match snap.as_ref().filter(|s| s.complete) {
@@ -447,7 +457,7 @@ pub(super) fn overview(ui: &mut egui::Ui) {
             let folder = known.as_ref().and_then(|p| p.folder(spec.kind));
             kind_row(ui, spec, snap.as_ref(), folder.as_deref());
             if ask == Some(spec.kind) {
-                ask_rows(ui, spec.kind, snap.as_ref());
+                ask_window(ui.ctx(), spec.kind, snap.as_ref());
             }
         }
         // what runs now, and why nothing is written
@@ -551,13 +561,11 @@ pub(super) fn limit_group(ui: &mut egui::Ui) {
             }
         } else {
             row(ui, crate::tr("Vorschau-Cache bereinigen"), None, |ui| {
-                let can = in_force.is_some() && running.is_none() && cache.is_some() && snap.as_ref().is_some_and(|s| s.plan_manual > 0);
-                let r = ui.add_enabled_ui(can, |ui| lr::secondary_button(ui, None, "Jetzt bereinigen …")).inner;
-                if r.clicked() {
+                let can = running.is_none() && cache.is_some() && snap.as_ref().is_some_and(|s| s.plan_manual > 0);
+                let reason = in_force.is_none().then_some(crate::tr("Zuerst eine Obergrenze wählen"));
+                let r = lr::locked(ui, reason, |ui| ui.add_enabled_ui(can, |ui| lr::secondary_button(ui, None, "Jetzt bereinigen …")).inner);
+                if r.clicked() && reason.is_none() {
                     CONFIRM_TRIM.store(true, Ordering::SeqCst);
-                }
-                if in_force.is_none() {
-                    lr::hover_tip(ui, &r, crate::tr("Zuerst eine Obergrenze wählen"));
                 }
             });
             let last = super::cache_limit_ui::last();

@@ -624,7 +624,7 @@ pub const IMAGE_MODEL: &str = "sentence-transformers/clip-ViT-B-32";
 /// Model folder of the text encoder: first the installed module, else (for testing only) an
 /// existing Hugging Face cache (`GRAINEO_HF_CACHE`).
 pub fn text_folder() -> Option<PathBuf> {
-    let own = modules_folder().join("text-encoder");
+    let own = crate::module::folder(&crate::module::TEXT);
     if own.join("model.safetensors").exists() && own.join("2_Dense/model.safetensors").exists() {
         return Some(own);
     }
@@ -632,7 +632,7 @@ pub fn text_folder() -> Option<PathBuf> {
 }
 
 pub fn image_folder() -> Option<PathBuf> {
-    let own = modules_folder().join("image-encoder");
+    let own = crate::module::folder(&crate::module::IMAGE);
     if own.join("model.safetensors").exists() {
         return Some(own);
     }
@@ -681,7 +681,7 @@ pub const MCLIP_MODEL: &str = "M-CLIP/XLM-Roberta-Large-Vit-B-32";
 
 /// Folder of the M-CLIP module (complete: tokenizer and F16 model).
 pub fn mclip_folder() -> Option<PathBuf> {
-    let own = modules_folder().join(crate::module::MCLIP.id);
+    let own = crate::module::folder(&crate::module::MCLIP);
     (own.join("tokenizer.json").exists() && own.join(crate::xlmr::MODEL_F16).exists() && own.join("module.json").exists()).then_some(own)
 }
 

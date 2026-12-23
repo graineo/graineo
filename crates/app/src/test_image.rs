@@ -160,7 +160,7 @@ impl egui::DroppedFile for TestDrop {
 /// Test hook `GRAINEO_INPUT="focus:library-keyword-input@5,text:beach@6,key:Enter@7,click:820:400@8"` (only with
 /// `GRAINEO_DATA_DIR`): real input events in the raw input (like typing and clicking, through every filter of the app):
 /// `focus:<id>` focuses the text field with `egui::Id::unique(<id>)`, `text:` types text, `key:` presses a key (egui name, `shift+`/`alt+`/`cmd+` in front hold those),
-/// `wheel:x:y:dy` turns the mouse wheel by dy points over (x, y), `wheel:x:y:n:<mods>` by n notches with modifiers (`none`, `cmd`, `shift`, `alt`, `ctrl`; `point` = trackpad), `rclick:x:y` right-clicks there (context menu), `click:x:y` moves the pointer there and clicks (press, release in the next frame), `drag:x1:y1:x2:y2` presses at
+/// `wheel:x:y:dy` turns the mouse wheel by dy points over (x, y), `wheel:x:y:n:<mods>` by n notches with modifiers (`none`, `cmd`, `shift`, `alt`, `ctrl`; `point` = trackpad), `rclick:x:y` right-clicks there (context menu), `mclick:x:y` middle-clicks there, `click:x:y` moves the pointer there and clicks (press, release in the next frame), `drag:x1:y1:x2:y2` presses at
 /// (x1, y1), moves the pointer to (x2, y2) in ten steps (one per frame) and releases there, like dragging with the mouse.
 /// `press:x:y`, `move:x:y` and `release:x:y` do single steps of it (for slow drags with pauses).
 /// `mods:cmd`, `mods:shift`, `mods:alt`, `mods:cmd+shift` and `mods:none` hold or let go modifier keys (for ⌘/⇧/⌥-clicks,
@@ -267,6 +267,15 @@ pub fn input(ctx: &egui::Context, raw: &mut egui::RawInput) {
                     raw.events.push(egui::Event::PointerMoved(pos));
                     raw.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, modifiers: egui::Modifiers::NONE });
                     queued.push_back(vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: false, modifiers: egui::Modifiers::NONE }]);
+                }
+            }
+            Some(("mclick", xy)) => {
+                // middle click: press now, release in the next frame
+                if let Some((x, y)) = xy.split_once(':').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
+                    let pos = egui::pos2(x, y);
+                    raw.events.push(egui::Event::PointerMoved(pos));
+                    raw.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed: true, modifiers: egui::Modifiers::NONE });
+                    queued.push_back(vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed: false, modifiers: egui::Modifiers::NONE }]);
                 }
             }
             Some((kind @ ("press" | "move" | "release"), xy)) => {

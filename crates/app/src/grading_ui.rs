@@ -141,7 +141,7 @@ const STARTS: [(&str, Points, Shape); 5] = [
 
 fn start_tip(i: usize) -> &'static str {
     match i {
-        0 => "Startpunkt Blaugrün/Orange: kühle Tiefen, warme Lichter (danach frei nachziehen, ⌘Z nimmt es zurück)",
+        0 => "Startpunkt Blaugrün/Orange: kühle Tiefen, warme Lichter (danach frei nachziehen)",
         1 => "Startpunkt Warm/Kalt: blaue Tiefen, goldene Lichter",
         2 => "Startpunkt Sepia: alle Bereiche warm braun",
         3 => "Startpunkt Kühl entsättigt: leicht blaue Tönung, Farben zurückgenommen",

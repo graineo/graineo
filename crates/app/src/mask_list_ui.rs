@@ -102,7 +102,7 @@ impl NewKind {
             NewKind::Luminance => "Bereich nach Helligkeit",
             NewKind::Color => "Bereich nach Farbe (Pipette)",
             NewKind::Depth => "Ganze Segmente nach ihrer Entfernung vom Objektiv (vorne, Mitte, hinten; Tiefenbild aus dem Foto oder geschätzt, ändert keine Pixel)",
-            NewKind::Sky => "Himmel automatisch auswählen (Tiefe und Klick-Auswahl, ändert keine Pixel)",
+            NewKind::Sky => "Himmel automatisch auswählen (ändert keine Pixel)",
             NewKind::Class(g) => {
                 use library::scene_classes::Group as G;
                 match g {
@@ -193,7 +193,7 @@ pub fn tiles(ui: &mut Ui, salt: &str, path: &Path) -> Option<NewKind> {
         if crate::browser::ACTIVE && kinds.iter().any(|k| matches!(k, NewKind::Class(_))) {
             continue;
         }
-        let kinds: Vec<NewKind> = kinds.iter().copied().filter(|k| !(part_menu && *k == NewKind::SkinSmooth)).collect();
+        let kinds: Vec<NewKind> = kinds.iter().copied().filter(|k| !(part_menu && *k == NewKind::SkinSmooth) && !(*k == NewKind::Sky && !crate::depth_ui::sky_available())).collect();
         if g > 0 {
             ui.add_space(4.0);
         }

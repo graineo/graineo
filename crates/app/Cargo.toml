@@ -42,6 +42,8 @@ rayon = "1"
 pools = { path = "../pools" }
 # page layout, page raster and print files (PDF, JPEG, TIFF)
 print = { path = "../print" }
+# watermark of the export (text or image), drawn by the export and by its preview
+watermark = { path = "../watermark" }
 # browser access: HTTPS server inside the app (off by default)
 remote = { path = "../remote", optional = true }
 # photo textures in floating point (photo_display.rs)

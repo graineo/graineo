@@ -61,10 +61,10 @@ pub fn size_text(bytes: u64) -> Text {
     }
 }
 
-/// Settings for the base image: everything of the export except the output sharpening, which [`size_fit::fit_image`]
+/// Settings for the base image: everything of the export except the output sharpening and the watermark, which [`size_fit::fit_image`]
 /// applies for the size actually written.
 fn base_settings(s: &Settings) -> Settings {
-    Settings { output_sharpen: Default::default(), ..s.clone() }
+    Settings { output_sharpen: Default::default(), output_watermark: None, ..s.clone() }
 }
 
 /// Base image of a photo of another camera (rawdev), encoded in `space`.
@@ -98,7 +98,7 @@ pub fn write(
     loop {
         // never below a tenth of the limit for the image itself (a very small limit is then reported as not reached)
         let budget = limit.saturating_sub(reserve).max(limit / 10);
-        let fit = size_fit::fit_image(base, format, space, s.output_sharpen, s.output_filter, budget).map_err(|e| e.to_string())?;
+        let fit = size_fit::fit_image(base, format, space, s.output_sharpen, s.output_filter, s.output_watermark.as_ref(), budget).map_err(|e| e.to_string())?;
         rawdev::host::get().write_export(out, &fit.bytes).map_err(|e| crate::text!("Zieldatei: {e}", e = e).untranslated())?;
         let meta = metadata(out);
         let file_bytes = sysdirs::vfs::metadata(out).map_err(|e| crate::text!("Zieldatei: {e}", e = e).untranslated())?.len();

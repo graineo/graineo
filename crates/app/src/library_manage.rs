@@ -37,7 +37,8 @@ pub(super) enum Ask {
     RemovePhotos { images: Vec<i64>, pictures: usize, pairs: Vec<String>, loss: Option<Result<Loss, String>> },
     /// remove merged photos (HDR) that carry work of their own; `undo`: asked by ⌘Z of the step that made them
     RemoveMerge { files: Vec<i64>, name: String, lines: Vec<String>, undo: bool },
-    NewCollection { kind: i64, name: String, parent: Option<i64>, with_selection: bool, selected: Vec<i64>, rule: String },
+    /// `shown`: the photos are all that is shown, in the order shown ("Als Sammlung ordnen …"), not the selection
+    NewCollection { kind: i64, name: String, parent: Option<i64>, with_selection: bool, selected: Vec<i64>, rule: String, shown: bool },
     Rename { target: Target, name: String },
     /// renaming a keyword onto a name that exists at the same place: merge `from` into `into`
     MergeKeyword { from: i64, into: i64 },
@@ -59,6 +60,8 @@ pub(super) enum Undo {
     Snap { label: String, snap: Snapshot, keywords: bool, smart: bool },
     /// own order of collections (collection_order_ui.rs): only the list is loaded again afterwards
     Order { label: String, snap: Snapshot },
+    /// own sequence of the photos of a collection (grid_reorder.rs): the positions of the rows a move changed
+    Sequence { label: String, collection: i64, before: library::collection_sequence::State },
     Added { label: String, snap: Snapshot },
     Quick { label: String, images: Vec<i64> },
     /// photos taken out of the quick collection: ⌘Z puts them back in
@@ -131,6 +134,7 @@ impl Undo {
         match self {
             Undo::Snap { snap, .. } | Undo::Order { snap, .. } | Undo::Added { snap, .. } | Undo::MergeRemoved { snap, .. } => snap.size(),
             Undo::Quick { images, .. } | Undo::QuickRemoved { images, .. } => images.len(),
+            Undo::Sequence { before, .. } => before.photos.len(),
             Undo::Stack { .. } | Undo::Faces { .. } | Undo::Merge { .. } => 1,
             Undo::MergeBatch { items, .. } => items.len(),
             Undo::Reread { undo, .. } => undo.size(),
@@ -229,7 +233,7 @@ impl LibraryView {
     /// "New collection …" (⌘N, "+" at SAMMLUNGEN, menu): kind 0 collection, 1 set, 2 smart collection; `parent`: in this set.
     pub fn ask_new_collection(&mut self, kind: i64, parent: Option<i64>) {
         // photos of a viewed folder cannot go into a collection (no library entry): then it starts empty
-        let selected = if self.nothing_selected || self.needs_library(&self.target()) { Vec::new() } else { self.target() };
+        let selected = if self.nothing_selected || self.needs_library(&self.target()) { Vec::new() } else { self.in_view_order(self.target()) };
         let with_selection = kind == manage::COLLECTION && !selected.is_empty();
         let name = match kind {
             manage::SET => crate::tr("Neuer Sammlungssatz"),
@@ -237,7 +241,16 @@ impl LibraryView {
             _ => crate::tr("Neue Sammlung"),
         }
         .to_string();
-        self.manage.ask = Some(Ask::NewCollection { kind, name, parent, with_selection, selected, rule: self.filter.text.trim().to_string() });
+        self.manage.ask = Some(Ask::NewCollection { kind, name, parent, with_selection, selected, rule: self.filter.text.trim().to_string(), shown: false });
+    }
+
+    /// "Als Sammlung ordnen …" in the sort menu: a new collection with every photo shown, in the order shown; it opens
+    /// with its own sequence.
+    pub(super) fn ask_new_collection_from_view(&mut self) {
+        let selected = self.arrange_photos();
+        let name = self.arrange_name();
+        let name = if name.trim().is_empty() { crate::tr("Neue Sammlung").to_string() } else { name };
+        self.manage.ask = Some(Ask::NewCollection { kind: manage::COLLECTION, name, parent: None, with_selection: !selected.is_empty(), selected, rule: String::new(), shown: true });
     }
 
     pub fn ask_imports_external(&mut self) {
@@ -876,6 +889,7 @@ impl LibraryView {
                     },
                 );
             }
+            Undo::Sequence { label, collection, before } => self.undo_sequence(label, collection, before),
             Undo::Order { label, snap } => {
                 self.in_background(
                     move |db| manage::undo(db, &snap),
@@ -1039,7 +1053,8 @@ impl LibraryView {
     /// The photos a drag takes: the whole selection if the grabbed photo belongs to it, otherwise only that one.
     pub fn drag_payload(&self, image: i64, file: i64) -> PhotoDrag {
         let sel = if self.nothing_selected { Vec::new() } else { self.target() };
-        let images = if sel.len() > 1 && sel.contains(&image) { sel } else { vec![image] };
+        // in the order the grid shows them: they go into a collection in that order (grid_reorder.rs)
+        let images = if sel.len() > 1 && sel.contains(&image) { self.in_view_order(sel) } else { vec![image] };
         PhotoDrag { images, file }
     }
 
@@ -1137,12 +1152,9 @@ impl LibraryView {
                             Some(Ok(l)) => loss_lines(l).iter().for_each(|t| dialog::chip(ui, t)),
                             Some(Err(e)) => dialog::warning(ui, e),
                         }
-                        let hint = if rel.is_empty() {
-                            crate::tr("Später wieder hinzufügen: Importieren … → An Ort und Stelle.")
-                        } else {
-                            crate::tr("Der Abgleich nimmt den Ordner nicht wieder auf. Importieren … → An Ort und Stelle nimmt ihn später wieder auf.")
-                        };
-                        dialog::hint(ui, hint);
+                        if !rel.is_empty() {
+                            dialog::hint(ui, crate::tr("Der Abgleich nimmt den Ordner nicht wieder auf."));
+                        }
                     },
                     Buttons::destructive(crate::tr("Entfernen"), ready),
                 );
@@ -1168,7 +1180,6 @@ impl LibraryView {
                     |ui| {
                         dialog::text(ui, crate::tr("Die Quellen bleiben. Mit dem HDR verschwinden:"));
                         lines.iter().for_each(|t| dialog::chip(ui, t));
-                        dialog::hint(ui, crate::tr("⌘Z holt es zurück."));
                     },
                     Buttons::confirm(crate::tr("HDR entfernen"), true),
                 );
@@ -1216,7 +1227,7 @@ impl LibraryView {
                     Answer::Open => {}
                 }
             }
-            Ask::NewCollection { kind, name, parent, with_selection, selected, rule } => {
+            Ask::NewCollection { kind, name, parent, with_selection, selected, rule, shown } => {
                 let title = match *kind {
                     manage::SET => crate::tr("Sammlungssatz erstellen"),
                     manage::SMART => crate::tr("Smart-Sammlung erstellen"),
@@ -1241,7 +1252,7 @@ impl LibraryView {
                         }
                         if *kind == manage::COLLECTION {
                             ui.add_space(4.0);
-                            let label = crate::trf!("Ausgewählte Fotos hinzufügen ({a})", a = selected.len());
+                            let label = if *shown { crate::trf!("Gezeigte Fotos hinzufügen ({a})", a = selected.len()) } else { crate::trf!("Ausgewählte Fotos hinzufügen ({a})", a = selected.len()) };
                             ui.add_enabled_ui(!selected.is_empty(), |ui| {
                                 dialog::option(ui, with_selection, &label, "", None);
                             });
@@ -1251,7 +1262,7 @@ impl LibraryView {
                 );
                 match a {
                     Answer::Primary => {
-                        let (kind, name, parent) = (*kind, name.trim().to_string(), *parent);
+                        let (kind, name, parent, arranged) = (*kind, name.trim().to_string(), *parent, *shown);
                         let images = if *with_selection { selected.clone() } else { Vec::new() };
                         let rule = (kind == manage::SMART).then(|| rule.trim().to_string());
                         if let Some(p) = parent {
@@ -1281,7 +1292,13 @@ impl LibraryView {
                                             b.open_collections.insert(id);
                                         }
                                         manage::SMART => b.set_source(Source::Smart(id)),
-                                        _ => b.set_source(Source::Collection(id)),
+                                        _ => {
+                                            b.set_source(Source::Collection(id));
+                                            if arranged {
+                                                b.choose_sort(SortOrder::Own);
+                                                b.refilter = true;
+                                            }
+                                        }
                                     }
                                     let snap_label = crate::trf!("„{a}“ erstellt", a = name);
                                     actions.push(Action::Status(snap_label));
@@ -1623,7 +1640,7 @@ impl LibraryView {
                     match list {
                         None => dialog::pending(ui, crate::tr("wird ermittelt …")),
                         Some(Err(e)) => dialog::warning(ui, e),
-                        Some(Ok(v)) if v.is_empty() => dialog::text(ui, crate::tr("Noch keine Importe.")),
+                        Some(Ok(v)) if v.is_empty() => dialog::text(ui, crate::tr("Keine Importe")),
                         Some(Ok(v)) => {
                             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                                 egui::Grid::new("bib-importe-liste").num_columns(4).spacing(egui::vec2(14.0, 6.0)).striped(true).show(ui, |ui| {

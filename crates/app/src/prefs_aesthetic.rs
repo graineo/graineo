@@ -16,7 +16,7 @@ use library::aesthetic::{self as aes, personal};
 use crate::lr;
 use crate::prefs::{group, row, separator};
 
-/// State shown in the group, read at most once a second (`None` before the first read).
+/// State shown in the group, read in a background thread (never on the UI thread), `None` before the first read.
 #[derive(Clone)]
 struct Shown {
     /// scorer in use (the explicit choice, else the automatic one)
@@ -33,22 +33,80 @@ struct Shown {
 /// Owner of the module question of this group (`module_ask`).
 const MODULE_OWNER: &str = "prefs-aesthetic";
 
-static SHOWN: Mutex<Option<(Instant, Shown)>> = Mutex::new(None);
+/// The last read and when it was made; `stale` = read again soon (the old values stay on screen until then).
+struct Cell {
+    value: Option<Shown>,
+    at: Option<Instant>,
+    stale: bool,
+}
+
+static SHOWN: Mutex<Cell> = Mutex::new(Cell { value: None, at: None, stale: false });
+/// a read runs in the background thread
+static READING: AtomicBool = AtomicBool::new(false);
 static LEARNING: AtomicBool = AtomicBool::new(false);
 /// Result of the last "Neu lernen" (`Err`: why it could not learn).
 static LAST: Mutex<Option<Result<(), String>>> = Mutex::new(None);
+/// Test aid (`GRAINEO_PREFS_SLOW_MS`, only with `GRAINEO_DATA_DIR`; unit tests set it directly): every read takes
+/// this long longer, as with a big library on a cold disk.
+static SLOW_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn shown() -> Option<Shown> {
-    let mut g = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
-    if g.as_ref().is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(1)) {
-        let db = library::db::Db::standard().ok()?;
-        let kind = aes::chosen(&db);
-        let l14 = (kind == aes::ScorerKind::Improved).then(|| library::image_vectors::progress_of(&db, library::image_vectors::VectorModel::ClipL14)).flatten();
-        let topiq = (kind == aes::ScorerKind::Topiq).then(|| aes::pixels::progress(&db)).flatten();
-        let s = Shown { kind, model: personal::state(&db, personal::base_model(&db)), rated: personal::rated(&db), l14, topiq };
-        *g = Some((Instant::now(), s));
+fn slow_ms() -> u64 {
+    static ENV: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let env = *ENV.get_or_init(|| engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var("GRAINEO_PREFS_SLOW_MS").ok()).and_then(|v| v.parse().ok()).unwrap_or(0));
+    env.max(SLOW_MS.load(Ordering::Relaxed))
+}
+
+/// Read the values (opens the library: only in the background thread).
+fn read_now() -> Option<Shown> {
+    let ms = slow_ms();
+    if ms > 0 {
+        sysdirs::thread::sleep(Duration::from_millis(ms));
     }
-    g.as_ref().map(|x| x.1.clone())
+    let db = library::db::Db::standard().ok()?;
+    let kind = aes::chosen(&db);
+    let l14 = (kind == aes::ScorerKind::Improved).then(|| library::image_vectors::progress_of(&db, library::image_vectors::VectorModel::ClipL14)).flatten();
+    let topiq = (kind == aes::ScorerKind::Topiq).then(|| aes::pixels::progress(&db)).flatten();
+    Some(Shown { kind, model: personal::state(&db, personal::base_model(&db)), rated: personal::rated(&db), l14, topiq })
+}
+
+/// Read the values again soon (after a choice, learning, a loaded module); the old ones stay until then.
+fn invalidate() {
+    SHOWN.lock().unwrap_or_else(|e| e.into_inner()).stale = true;
+}
+
+/// The last read, never waiting for the library: a read older than 2 s (or invalidated) starts in a background
+/// thread (low priority) and repaints the window when it is done; the lock is only held to copy the values.
+fn shown(ctx: &egui::Context) -> Option<Shown> {
+    let (value, due) = {
+        let g = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+        (g.value.clone(), g.stale || g.at.is_none_or(|t| t.elapsed() > Duration::from_secs(2)))
+    };
+    if due && !READING.swap(true, Ordering::SeqCst) {
+        let ctx = ctx.clone();
+        sysdirs::thread::background("prefs-aesthetic", move || {
+            // a panic in the read must not leave the flag set (the rows would show "…" for the session)
+            struct Reading;
+            impl Drop for Reading {
+                fn drop(&mut self) {
+                    READING.store(false, Ordering::SeqCst);
+                }
+            }
+            let _reading = Reading;
+            pools::platform::background_priority();
+            let s = read_now();
+            {
+                let mut g = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+                if s.is_some() {
+                    g.value = s;
+                }
+                g.at = Some(Instant::now());
+                g.stale = false;
+            }
+            drop(_reading);
+            ctx.request_repaint();
+        });
+    }
+    value
 }
 
 /// Is the personal scorer being learned right now?
@@ -68,7 +126,7 @@ pub fn learn_now() {
             engine::log(&format!("aesthetic: learning failed: {e}"));
         }
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
-        *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        invalidate();
         LEARNING.store(false, Ordering::SeqCst);
     });
 }
@@ -76,7 +134,7 @@ pub fn learn_now() {
 /// Choose the scorer (`None`: automatic); a scorer whose module is missing asks to load it.
 fn choose(k: Option<aes::ScorerKind>) {
     aes::set_chosen(k);
-    *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    invalidate();
     if let Some(k) = k {
         let lacking = crate::module_ask::missing(k.modules());
         if !lacking.is_empty() {
@@ -97,11 +155,11 @@ fn step_text(auc: Option<f32>) -> &'static str {
 pub fn group_ui(ui: &mut egui::Ui) {
     group(ui, crate::tr("Ästhetik"), |ui| {
         match crate::module_ask::show(ui.ctx(), MODULE_OWNER) {
-            crate::module_ask::Event::Ready => *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None,
+            crate::module_ask::Event::Ready => invalidate(),
             // without the module there are no values: back to the automatic choice
             crate::module_ask::Event::Cancelled => {
                 aes::set_chosen(None);
-                *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                invalidate();
             }
             crate::module_ask::Event::None => {}
         }
@@ -109,7 +167,8 @@ pub fn group_ui(ui: &mut egui::Ui) {
             // automatic (personal once learned, else general) or one of the two; TOPIQ only under "Erweitert"
             let explicit = aes::explicit();
             let mut k = explicit.filter(|k| *k != aes::ScorerKind::Topiq);
-            let now = shown().map(|s| s.kind);
+            let snap = shown(ui.ctx());
+            let now = snap.as_ref().map(|s| s.kind);
             let auto_tip = match now.filter(|_| explicit.is_none()) {
                 Some(n) => crate::trf!("Persönlich, sobald gelernt, sonst Allgemein · jetzt: {k}", k = crate::tr(n.title())),
                 None => crate::tr("Persönlich, sobald gelernt, sonst Allgemein").to_string(),
@@ -120,8 +179,12 @@ pub fn group_ui(ui: &mut egui::Ui) {
             if lr::segmented_tips(ui, &mut k, &opts, &tips, 8.0) {
                 choose(k);
             }
+            // the first read is still running: a dash in the place of the progress text
+            if snap.is_none() && matches!(explicit, Some(aes::ScorerKind::Improved | aes::ScorerKind::Topiq)) {
+                ui.add(egui::Label::new(egui::RichText::new("…").color(lr::TEXT_DIM())).selectable(false));
+            }
             // improved-aesthetic: how far the quiet background is with the L/14 vectors
-            if let Some((done, total)) = shown().and_then(|s| s.l14).filter(|(d, t)| d < t) {
+            if let Some((done, total)) = snap.as_ref().and_then(|s| s.l14).filter(|(d, t)| d < t) {
                 let text = if aes::background() {
                     crate::trf!("{a} von {b} Fotos eingelesen", a = crate::library_ui::thousands(done as usize), b = crate::library_ui::thousands(total as usize))
                 } else {
@@ -131,7 +194,7 @@ pub fn group_ui(ui: &mut egui::Ui) {
                 lr::hover_tip(ui, &l, crate::tr("improved-aesthetic braucht für jedes Foto einen eigenen Bildvektor (CLIP ViT-L/14, etwa 0,4 s je Foto). Er wird leise im Hintergrund berechnet, solange dieser Bewerter gewählt ist."));
             }
             // TOPIQ: how far the quiet background is (about 0.7 s per photo on the network)
-            if let Some((done, total)) = shown().and_then(|s| s.topiq).filter(|(d, t)| d < t) {
+            if let Some((done, total)) = snap.as_ref().and_then(|s| s.topiq).filter(|(d, t)| d < t) {
                 let text = if aes::background() {
                     crate::trf!("{a} von {b} Fotos bewertet", a = crate::library_ui::thousands(done as usize), b = crate::library_ui::thousands(total as usize))
                 } else {
@@ -165,7 +228,7 @@ pub fn group_ui(ui: &mut egui::Ui) {
         separator(ui);
         row(ui, crate::tr("Persönlicher Bewerter"), None, |ui| {
             let learning = LEARNING.load(Ordering::Relaxed);
-            let s = shown();
+            let s = shown(ui.ctx());
             let enough = s.as_ref().is_some_and(|s| s.rated.0 >= personal::MIN_POSITIVE && s.rated.1 >= personal::MIN_FOLDERS);
             let resp = ui.add_enabled_ui(!learning && enough, |ui| lr::secondary_button(ui, None, crate::tr("Neu lernen"))).inner;
             if resp.clicked() {
@@ -185,7 +248,7 @@ pub fn group_ui(ui: &mut egui::Ui) {
                     )
                 }
                 (Some(s), _) => (crate::trf!("noch nicht gelernt · {a} von {b} guten Fotos", a = s.rated.0, b = personal::MIN_POSITIVE), String::new()),
-                (None, _) => (String::new(), String::new()),
+                (None, _) => ("…".to_string(), String::new()),
             };
             let l = ui.add(egui::Label::new(egui::RichText::new(text).color(lr::TEXT_DIM())).selectable(false));
             if !tip.is_empty() {
@@ -242,6 +305,34 @@ fn chrono_date(t: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Drawing the group never waits for the library: with a slow read the first call returns at once with no
+    /// values, the values arrive from the background thread, and the lock is free meanwhile.
+    #[test]
+    fn reading_never_blocks_the_ui_thread() {
+        // the state is shared by the whole program: the tests that draw the settings are the app tests, so this one
+        // takes their lock (none of them starts a read or fills the cell meanwhile); a read left behind by the app
+        // before still runs out first
+        let _lock = crate::ui_test::app_lock();
+        while super::READING.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        *super::SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = super::Cell { value: None, at: None, stale: false };
+        super::SLOW_MS.store(400, std::sync::atomic::Ordering::Relaxed);
+        let ctx = eframe::egui::Context::default();
+        let t = std::time::Instant::now();
+        let first = super::shown(&ctx);
+        assert!(first.is_none());
+        assert!(super::READING.load(std::sync::atomic::Ordering::SeqCst), "read runs in the background");
+        // the lock is not held over the read: a second draw returns at once too
+        let _ = super::shown(&ctx);
+        assert!(t.elapsed() < std::time::Duration::from_millis(200), "UI thread waited {:?}", t.elapsed());
+        while super::READING.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(t.elapsed() >= std::time::Duration::from_millis(400));
+        super::SLOW_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
     #[test]
     fn date_text() {
         assert_eq!(super::chrono_date(0), "01.01.1970");

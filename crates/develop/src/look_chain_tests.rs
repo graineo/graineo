@@ -83,6 +83,13 @@ pub(crate) fn cases() -> Vec<(&'static str, Settings)> {
     let legacy = Settings { process: crate::process::LEGACY, ..Settings::default() };
     let mut v = Vec::new();
     v.push(("only curve", Settings { tone_curve: curve.clone(), ..base.clone() }));
+    // the film grain without a film (its own pass at the end of the chain, [`crate::free_grain_gpu`])
+    if crate::film::film_available() {
+        let film = |amount: f32, size: f32, model: &str| Settings { grain_kind: crate::settings::GrainKind::Film, grain_amount: amount, grain_size: size, grain_model_free: model.into(), ..base.clone() };
+        v.push(("film grain", film(0.6, 1.0, "")));
+        v.push(("film grain even coarse", film(0.9, 2.5, crate::film::GRAIN_EVEN)));
+        v.push(("film grain fine + curve", Settings { tone_curve: curve.clone(), ..film(0.4, 0.5, "") }));
+    }
     v.push(("sharpen classic", Settings { sharpen: 1.5, sharpen_radius: 2.0, sharpen_mask: 0.0, sharpen_noise: 0.0, ..base.clone() }));
     v.push(("sharpen mask noise", Settings { sharpen: 1.0, sharpen_radius: 1.0, sharpen_mask: 0.4, sharpen_noise: 1.0, ..base.clone() }));
     v.push(("sharpen halo-free", Settings { sharpen: 1.2, sharpen_radius: 1.0, sharpen_method: crate::detail_sharpen::Method::HaloFree, sharpen_noise: 1.0, ..base.clone() }));
@@ -146,7 +153,7 @@ pub(crate) fn cases() -> Vec<(&'static str, Settings)> {
             skin_sat: -0.5,
             grade_shadows: [250.0, 0.8],
             vignette: -0.5,
-            grain_amount: 0.5,
+            grain_kind: crate::settings::GrainKind::Digital, grain_amount: 0.5,
             harmony: harmony_skin.harmony,
             ..base.clone()
         },

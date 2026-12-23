@@ -63,13 +63,7 @@ pub fn available(f: Feature) -> bool {
 /// Draws `add` greyed when `f` is not available and puts the reason in a tooltip over it (a disabled widget reports
 /// no hover itself). Returns what `add` returned; a greyed button never reports a click.
 pub fn greyed<R>(ui: &mut egui::Ui, f: Feature, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let why = reason(f);
-    let inner = ui.add_enabled_ui(why.is_none(), add);
-    if let Some(why) = why {
-        let probe = ui.interact(inner.response.rect, inner.response.id.with("web-limit"), egui::Sense::hover());
-        crate::lr::hover_tip(ui, &probe, &why);
-    }
-    inner.inner
+    crate::lr::locked(ui, reason(f).as_deref(), add)
 }
 
 #[cfg(test)]

@@ -581,7 +581,11 @@ mod tests {
         frame_step(&ctx, &mut a, &mut clock);
         frame_step(&ctx, &mut a, &mut clock);
         let index = a.current.as_ref().unwrap().index;
-        assert!(matches!(a.darkroom_look_state(index), LookState::Combination));
+        // the tests of this program share one data folder: a look another test saved for this film (it runs at the
+        // same time) would make the state "exact"
+        a.presets.retain(|p| p.scope != crate::presets::Scope::Film);
+        let state = a.darkroom_look_state(index);
+        assert!(matches!(state, LookState::Combination), "{state:?}");
 
         // apply: the state line of the fach ABZUG knows the recipe
         a.darkroom.tool = crate::darkroom_panel::RightTab::Recipes;

@@ -11,6 +11,8 @@ graineo-color = { path = "../color" }
 masks = { path = "../masks", default-features = false }
 # output sharpening of the export (unsharp mask shared with printing)
 print = { path = "../print" }
+# watermark of the export, drawn in `export::finish_output`
+watermark = { path = "../watermark" }
 retouch = { path = "../retouch" }
 # memo of healed removals (removal_memo.rs): content keys
 sha2 = "0.11"
@@ -40,6 +42,7 @@ x3f-entropy = { path = "../../third_party/x3fuse-core/crates/x3f-entropy" }
 spektrafilm-core = { path = "../../third_party/spektrafilm-rs/crates/spektrafilm-core" }
 spektrafilm-gpu = { path = "../../third_party/spektrafilm-rs/crates/spektrafilm-gpu" }
 spektrafilm-math = { path = "../../third_party/spektrafilm-rs/crates/spektrafilm-math" }
+spektrafilm-model = { path = "../../third_party/spektrafilm-rs/crates/spektrafilm-model" }
 # Film simulation: parameter override for testing (GRAINEO_FILM_PARAMS), in the tree via spektrafilm anyway
 serde_json = "1"
 legacy_names = { path = "../legacy_names", default-features = false }

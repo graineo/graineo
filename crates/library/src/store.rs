@@ -154,19 +154,86 @@ pub fn set_write_sidecars(on: bool) -> R<()> {
     Ok(())
 }
 
-/// Note that the sidecar of `file` has to be written from the library (only if writing sidecars is on).
-pub fn queue_sidecar(conn: &Connection, file: i64) -> R<()> {
+/// Note that what the library holds of `file` has to be written out: the sidecar (option "write sidecars") and the
+/// metadata inside a JPEG file (option "write metadata into JPEG files"). One call for every change; each option does
+/// its part when it is on.
+pub fn queue_outputs(conn: &Connection, file: i64) -> R<()> {
+    crate::embed_writer::queue(conn, file)?;
     if !write_sidecars() {
         return Ok(());
     }
-    enqueue(conn, file)
+    enqueue_sidecar(conn, file)
 }
 
-/// Queue the sidecar of `file` regardless of the setting.
+/// The earlier name of [`queue_outputs`] (every caller means both outputs).
+pub fn queue_sidecar(conn: &Connection, file: i64) -> R<()> {
+    queue_outputs(conn, file)
+}
+
+/// Queue the outputs of `file` regardless of the setting of the sidecar (the embedded metadata only with their option).
 pub fn enqueue(conn: &Connection, file: i64) -> R<()> {
+    crate::embed_writer::queue(conn, file)?;
+    enqueue_sidecar(conn, file)
+}
+
+fn enqueue_sidecar(conn: &Connection, file: i64) -> R<()> {
     conn.execute("INSERT OR IGNORE INTO pending_sidecar_write(file, since) VALUES(?1, ?2)", params![file, crate::now()]).map_err(f)?;
     wake_writer();
     Ok(())
+}
+
+// ─────────────────────────────────────────────── setting "metadata into JPEG files"
+
+static EMBED_CACHE: Mutex<Option<(sysdirs::clock::Instant, bool)>> = Mutex::new(None);
+
+/// Write the library's metadata into JPEG files? Setting `writeEmbeddedMetadata` (default off); a test run (own data
+/// folder) can force it with `GRAINEO_EMBED_META=1/0`.
+pub fn write_embedded() -> bool {
+    // a system where the safe replacement is not proven writes nothing and queues nothing (the interface shows the row locked)
+    if crate::backup_view::active().is_some() || !crate::safe_replace::supported() {
+        return false;
+    }
+    if std::env::var_os("GRAINEO_DATA_DIR").is_some() {
+        match std::env::var("GRAINEO_EMBED_META").as_deref() {
+            Ok("1") => return true,
+            Ok("0") => return false,
+            _ => {}
+        }
+    }
+    let mut c = EMBED_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((t, v)) = *c {
+        if t.elapsed() < std::time::Duration::from_secs(2) {
+            return v;
+        }
+    }
+    let v = crate::settings::value("writeEmbeddedMetadata").as_bool() == Some(true);
+    *c = Some((sysdirs::clock::Instant::now(), v));
+    v
+}
+
+/// Switch the metadata in JPEG files on or off (the setting `writeEmbeddedMetadata`). Off: what is queued is dropped by the
+/// writer; files stay as they are.
+pub fn set_write_embedded(on: bool) -> R<()> {
+    crate::settings::set_checked("writeEmbeddedMetadata", serde_json::Value::Bool(on))?;
+    *EMBED_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((sysdirs::clock::Instant::now(), on));
+    wake_embed_writer();
+    Ok(())
+}
+
+static EMBED_WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// Let the writer of the embedded metadata look at its queue now.
+pub fn wake_embed_writer() {
+    let (m, c) = &EMBED_WAKE;
+    *m.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    c.notify_all();
+}
+
+pub(crate) fn wait_embed_wake(d: std::time::Duration) {
+    let (m, c) = &EMBED_WAKE;
+    let g = m.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut g, _) = c.wait_timeout_while(g, d, |w| !*w).unwrap_or_else(|e| e.into_inner());
+    *g = false;
 }
 
 /// Queue the sidecars of all photos the library knows something about (switching writing on: write them all once).
@@ -221,6 +288,10 @@ pub fn write_sidecar_from_library(db: &Db, file: i64, sync: bool) -> R<bool> {
     let (path, format) = crate::sync::file_info(db, file)?;
     // a merged photo has no file of its own: never a sidecar next to it
     if format == "VIDEO" || crate::merge::is_virtual(&db.conn, file) {
+        return Ok(false);
+    }
+    // the metadata of a JPEG go into the file itself (option "write metadata into JPEG files"): no `NAME.JPG.xmp` then
+    if format == "JPG" && write_embedded() {
         return Ok(false);
     }
     let raw = crate::sync::raw_beside(&path, &format);
@@ -536,11 +607,18 @@ struct Pending {
     generation: u64,
     /// changes of the develop history (numbered), written in the same transaction as the settings
     history: Vec<(u64, crate::develop_history::Op)>,
+    /// changes of the named develop states (numbered like the history changes), written in the same transaction
+    snapshots: Vec<(u64, crate::develop_snapshot::Op)>,
 }
 
 impl Pending {
     fn is_empty(&self) -> bool {
-        self.settings.is_none() && self.meta.is_none() && self.history.is_empty()
+        self.settings.is_none() && self.meta.is_none() && self.history.is_empty() && self.snapshots.is_empty()
+    }
+
+    /// Waiting for the history or snapshot writer (not only settings or rating).
+    fn has_queued_ops(&self) -> bool {
+        !self.history.is_empty() || !self.snapshots.is_empty()
     }
 }
 
@@ -585,8 +663,9 @@ fn constraint_failed(file: i64, copy: &str, e: &str) -> bool {
     if n >= CONSTRAINT_ROUNDS {
         let dropped = overlay(|o| {
             let Some(p) = o.get_mut(&key) else { return 0 };
-            let k = p.history.len();
+            let k = p.history.len() + p.snapshots.len();
             p.history.clear();
+            p.snapshots.clear();
             if p.is_empty() {
                 o.remove(&key);
             }
@@ -683,6 +762,24 @@ pub fn develop_scan_in(c: &Connection, since: Option<i64>, block: usize, mut on_
 pub fn develop_scan(since: Option<i64>, on_row: impl FnMut(i64, &str, Option<&str>)) -> Option<DevelopScan> {
     let mut on_row = on_row;
     with_conn(|c| develop_scan_in(c, since, DEVELOP_BLOCK, &mut on_row).ok())
+}
+
+/// Photos (and virtual copies, `Some(name)`) whose own develop settings hold a raster mask leaf with an empty name
+/// (a pending bitmap mask: pasted, synchronised, or never finished). A cheap text test over all rows, so the caller
+/// still checks the settings exactly; call it off the UI thread. Rows of files that are no longer in the library are
+/// left out.
+pub fn pending_raster_photos() -> Vec<(PathBuf, Option<String>)> {
+    with_conn(|c| {
+        let mut found: Vec<(i64, String)> = Vec::new();
+        develop_scan_in(c, None, DEVELOP_BLOCK, |file, copy, json| {
+            if json.is_some_and(|j| j.contains("\"raster\":\"\"")) {
+                found.push((file, copy.to_string()));
+            }
+        })
+        .ok()?;
+        Some(found.into_iter().filter_map(|(file, copy)| Some((crate::merge::file_path(c, file)?, (!copy.is_empty()).then_some(copy)))).collect())
+    })
+    .unwrap_or_default()
 }
 
 /// Has the library its own entry for this photo/copy (develop state or a change on its way)?
@@ -984,6 +1081,7 @@ fn written(file: i64, copy: &str, generation: u64, history_op: u64) {
             p.meta = None;
         }
         p.history.retain(|(n, _)| *n > history_op);
+        p.snapshots.retain(|(n, _)| *n > history_op);
         if p.is_empty() {
             o.remove(&key);
         }
@@ -1021,7 +1119,20 @@ fn apply(db: &Db, file: i64, copy: &str, generation: u64) -> R<u64> {
             .execute("UPDATE image SET stars = ?3, flag = ?4, label = ?5, rating_time = ?6, changed = ?6 WHERE file = ?1 AND copy IS ?2", params![file, copy_opt, s, m, e, now])
             .map_err(f)?;
     }
-    let last_op = p.history.last().map_or(0, |(n, _)| *n);
+    // one counter numbers both kinds of changes: what was copied above is exactly what is at most `last_op`
+    let last_op = p.history.last().map_or(0, |(n, _)| *n).max(p.snapshots.last().map_or(0, |(n, _)| *n));
+    if !p.snapshots.is_empty() {
+        // like the history: a savepoint of its own, an error is logged and never holds back the settings
+        let ops: Vec<crate::develop_snapshot::Op> = p.snapshots.iter().map(|(_, op)| op.clone()).collect();
+        db.conn.execute_batch("SAVEPOINT snapshot_ops").map_err(f)?;
+        match crate::develop_snapshot::apply_ops(&db.conn, file, copy_opt, &ops) {
+            Ok(()) => db.conn.execute_batch("RELEASE snapshot_ops").map_err(f)?,
+            Err(e) => {
+                eprintln!("develop snapshots of file {file}: {} operations not written: {e}", ops.len());
+                db.conn.execute_batch("ROLLBACK TO snapshot_ops; RELEASE snapshot_ops").map_err(f)?;
+            }
+        }
+    }
     if !p.history.is_empty() {
         // errors in the history never hold back the settings: its operations in a savepoint, on an error rolled back,
         // logged and dropped (the next load of the history finds the difference and records it as "changed elsewhere")
@@ -1073,6 +1184,7 @@ pub(crate) fn drop_queued_history(file: i64, copy: Option<&str>) {
         let key = (file, copy_key(copy).to_string());
         if let Some(p) = o.get_mut(&key) {
             p.history.clear();
+            p.snapshots.clear();
             if p.is_empty() {
                 o.remove(&key);
             }
@@ -1080,9 +1192,33 @@ pub(crate) fn drop_queued_history(file: i64, copy: Option<&str>) {
     });
 }
 
-/// Hand every queued history change to the writer (after the settings were saved, or there was nothing to save).
+/// Queue changes of the named develop states of a photo or copy (same way as [`queue_history`]; hand them to the writer
+/// with [`send_history`]). Reads ([`load_snapshots`]) see them right away.
+pub fn queue_snapshots(file: i64, copy: Option<&str>, ops: Vec<crate::develop_snapshot::Op>) {
+    if ops.is_empty() {
+        return;
+    }
+    overlay(|o| {
+        let p = o.entry((file, copy_key(copy).to_string())).or_default();
+        for op in ops {
+            p.snapshots.push((HISTORY_OP.fetch_add(1, Ordering::SeqCst) + 1, op));
+        }
+    });
+}
+
+/// The named develop states of a photo or copy (newest on top), including changes not written yet. `None`: no library
+/// or the table cannot be read.
+pub fn load_snapshots(file: i64, copy: Option<&str>) -> Option<Vec<crate::develop_snapshot::Snapshot>> {
+    let mut list = with_conn(|c| crate::develop_snapshot::list(c, file, copy).ok())?;
+    let ops: Vec<crate::develop_snapshot::Op> = overlay(|o| o.get(&(file, copy_key(copy).to_string())).map(|p| p.snapshots.iter().map(|(_, op)| op.clone()).collect()).unwrap_or_default());
+    crate::develop_snapshot::apply_ops_mem(&mut list, &ops);
+    Some(list)
+}
+
+/// Hand every queued history or snapshot change to the writer (after the settings were saved, or there was nothing to
+/// save).
 pub fn send_history() {
-    let keys: Vec<(i64, String, u64)> = overlay(|o| o.iter().filter(|(_, p)| !p.history.is_empty()).map(|((f, c), p)| (*f, c.clone(), p.generation)).collect());
+    let keys: Vec<(i64, String, u64)> = overlay(|o| o.iter().filter(|(_, p)| p.has_queued_ops()).map(|((f, c), p)| (*f, c.clone(), p.generation)).collect());
     if keys.is_empty() {
         return;
     }
@@ -1117,7 +1253,7 @@ pub fn command_step(file: i64, copy: Option<&str>, before: &serde_json::Value, a
 
 /// Hand the queued history changes of one photo to the writer (inside [`batch`]: in its transaction).
 pub fn send_history_of(file: i64, copy: Option<&str>) {
-    let g = overlay(|o| o.get(&(file, copy_key(copy).to_string())).filter(|p| !p.history.is_empty()).map(|p| p.generation));
+    let g = overlay(|o| o.get(&(file, copy_key(copy).to_string())).filter(|p| p.has_queued_ops()).map(|p| p.generation));
     if let Some(g) = g {
         to_writer(file, copy_key(copy).to_string(), g);
     }

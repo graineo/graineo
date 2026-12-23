@@ -2,6 +2,7 @@
 //! Coordinates refer to the unrotated, uncropped image (0…1 in width and height), radii to the image width, as
 //! Lightroom stores them. Computed with the `retouch` core (Poisson healing) in linear light.
 use crate::{Rgb16, Settings, View};
+use crate::srgb16::{linear_lut, to_linear, to_srgb16};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -215,6 +216,17 @@ fn patch(id: &str) -> Option<std::sync::Arc<Patch>> {
     PATCHES.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|p| p(id)).filter(|p| p.width > 0 && p.height > 0 && p.rgb.len() == p.width as usize * p.height as usize * 3)
 }
 
+/// The fills of the removals of one rendering, looked up once (a lookup is a database query and a decompression, and
+/// the answer can differ between two lookups): the boxes to read and the solving of the retouch must agree on which
+/// removals have a fill.
+pub(crate) struct Fills(Vec<Option<std::sync::Arc<Patch>>>);
+
+impl Fills {
+    pub(crate) fn of(s: &Settings) -> Fills {
+        Fills(s.removals.iter().map(|r| patch(&r.patch)).collect())
+    }
+}
+
 pub fn active(s: &Settings) -> bool {
     s.view == View::Developed && (!s.spots.is_empty() || !s.red_eyes.is_empty() || s.removals.iter().any(|r| !r.patch.is_empty()))
 }
@@ -222,8 +234,8 @@ pub fn active(s: &Settings) -> bool {
 /// Blend one removal into `lin` (linear RGB, `w × h`): the patch, resampled to its region, is the source of a Poisson
 /// heal of the circle. `false`: patch missing or region outside. The healed samples are remembered
 /// ([`crate::removal_memo`]): a rendering with the same samples in the region heals again without solving.
-fn apply_removal(lin: &mut [f32], w: usize, h: usize, r: &Removal) -> bool {
-    let Some(p) = patch(&r.patch) else { return false };
+fn apply_removal(lin: &mut [f32], w: usize, h: usize, r: &Removal, fill: Option<&std::sync::Arc<Patch>>) -> bool {
+    let Some(p) = fill else { return false };
     let x0 = (r.region[0] * w as f32).round().max(0.0) as usize;
     let y0 = (r.region[1] * h as f32).round().max(0.0) as usize;
     let rw = ((r.region[2] * w as f32).round() as usize).min(w.saturating_sub(x0));
@@ -236,7 +248,7 @@ fn apply_removal(lin: &mut [f32], w: usize, h: usize, r: &Removal) -> bool {
     let healed = match crate::removal_memo::get(&key) {
         Some(known) => known,
         None => {
-            let fresh = heal_removal(lin, [w, h], region, r, &p).map(std::sync::Arc::new);
+            let fresh = heal_removal(lin, [w, h], region, r, p).map(std::sync::Arc::new);
             crate::removal_memo::put(key, fresh.clone());
             fresh
         }
@@ -330,27 +342,6 @@ fn painted_mask(strokes: &[Stroke], image: [f32; 2], at: [usize; 2], rw: usize, 
     retouch::Mask::new(lo[0], lo[1], mw, mh, sub).ok()
 }
 
-fn to_linear(v: u16) -> f32 {
-    let v = v as f32 / 65535.0;
-    if v <= 0.04045 {
-        v / 12.92
-    } else {
-        ((v + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-/// [`to_linear`] for every 16-bit value (one `powf` per value of the table instead of per sample).
-fn linear_lut() -> &'static [f32] {
-    static LUT: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
-    LUT.get_or_init(|| (0..=u16::MAX).map(to_linear).collect())
-}
-
-fn to_srgb16(v: f32) -> u16 {
-    let v = v.max(0.0);
-    let s = if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
-    (s.clamp(0.0, 1.0) * 65535.0).round() as u16
-}
-
 pub fn apply(img: &mut Rgb16, s: &Settings) {
     if !active(s) {
         return;
@@ -362,7 +353,13 @@ pub fn apply(img: &mut Rgb16, s: &Settings) {
     let lut = linear_lut();
     let mut lin: Vec<f32> = img.data.par_iter().map(|&v| lut[v as usize]).collect();
     if apply_linear(&mut lin, w, h, s) {
-        img.data.par_iter_mut().zip(lin.par_iter()).for_each(|(o, &v)| *o = to_srgb16(v));
+        // a sample the spots did not touch is still what the table gave, and the round trip is exact for every 16-bit
+        // value (test in `srgb16`): only the changed ones are encoded
+        img.data.par_iter_mut().zip(lin.par_iter()).for_each(|(o, &v)| {
+            if v.to_bits() != lut[*o as usize].to_bits() {
+                *o = to_srgb16(v);
+            }
+        });
     }
 }
 
@@ -381,10 +378,17 @@ pub fn apply_encoded(data: &mut [f32], w: usize, h: usize, s: &Settings) {
 
 /// Spots, removals and red eyes on linear RGB; `true` if anything changed.
 fn apply_linear(lin_ref: &mut Vec<f32>, w: usize, h: usize, s: &Settings) -> bool {
+    let finite = !s.spots.is_empty() && lin_ref.par_iter().all(|v| v.is_finite());
+    apply_linear_checked(lin_ref, w, h, s, finite, &Fills::of(s))
+}
+
+/// [`apply_linear`] with the scan for NaN/infinity done by the caller (`finite`: the samples every spot reads are
+/// finite). The card path ([`crate::spots_card`]) holds only the boxes the spots read, the rest of the buffer is zero.
+pub(crate) fn apply_linear_checked(lin_ref: &mut Vec<f32>, w: usize, h: usize, s: &Settings, finite: bool, fills: &Fills) -> bool {
     let mut lin = std::mem::take(lin_ref);
     let mut changed = false;
     // one scan for NaN/infinity for all spots (it was one per spot); a spot writes only its box into the image
-    let mut finite = !s.spots.is_empty() && lin.par_iter().all(|v| v.is_finite());
+    let mut finite = finite;
     for sp in &s.spots {
         if !finite {
             continue;
@@ -406,17 +410,33 @@ fn apply_linear(lin_ref: &mut Vec<f32>, w: usize, h: usize, s: &Settings) -> boo
         } else {
             mask
         };
+        // A heal spot solved on exactly these samples before (a slider after this stage, zoom, pan) is written again
+        // without solving ([`crate::removal_memo::spot_key`]); a clone is a copy and needs no memo.
+        let memo_key = (!sp.clone).then(|| crate::removal_memo::spot_key(&lin, w, h, mask.bounds(), [dx, dy], sp));
+        if let Some(Some(known)) = memo_key.as_ref().and_then(crate::removal_memo::get) {
+            let [x, y, bw, bh] = known.rect;
+            for row in 0..bh {
+                let at = ((y + row) * w + x) * 3;
+                lin[at..at + bw * 3].copy_from_slice(&known.rgb[row * bw * 3..(row + 1) * bw * 3]);
+            }
+            changed = true;
+            continue;
+        }
         // Source or spot too close to the image border or outside: skip this spot
         if let Ok(p) = retouch::compute(image, &mask, retouch::Source { dx, dy }, options) {
+            crate::removal_memo::count_solve();
             if p.apply_in_place(&mut lin, w, h).is_ok() {
                 changed = true;
                 // as before: an image with NaN/infinity takes no further spots
                 finite = p.rgb().iter().all(|v| v.is_finite());
+                if let Some(key) = memo_key {
+                    crate::removal_memo::put(key, Some(std::sync::Arc::new(crate::removal_memo::Healed { rect: p.bounds(), rgb: p.rgb().to_vec() })));
+                }
             }
         }
     }
-    for r in &s.removals {
-        changed |= apply_removal(&mut lin, w, h, r);
+    for (r, fill) in s.removals.iter().zip(&fills.0) {
+        changed |= apply_removal(&mut lin, w, h, r, fill.as_ref());
     }
     for e in &s.red_eyes {
         let (cx, cy) = (e.center[0] * w as f32, e.center[1] * h as f32);
@@ -449,6 +469,47 @@ fn apply_linear(lin_ref: &mut Vec<f32>, w: usize, h: usize, s: &Settings) -> boo
     changed
 }
 
+/// The pixel boxes (x, y, w, h) [`apply_linear`] reads and writes on an image of `w × h`: for a spot the box of its
+/// mask and the box of its source, each one sample wider on every side (what the healing reads), for a removal its
+/// region, for a red eye its reach. Only the samples inside these boxes matter for the result.
+pub(crate) fn touched_boxes(s: &Settings, w: usize, h: usize, fills: &Fills) -> Vec<[usize; 4]> {
+    let mut out = Vec::new();
+    let mut add = |x0: i64, y0: i64, x1: i64, y1: i64| {
+        let (x0, y0, x1, y1) = (x0.clamp(0, w as i64), y0.clamp(0, h as i64), x1.clamp(0, w as i64), y1.clamp(0, h as i64));
+        if x1 > x0 && y1 > y0 {
+            out.push([x0 as usize, y0 as usize, (x1 - x0) as usize, (y1 - y0) as usize]);
+        }
+    };
+    for sp in &s.spots {
+        let (cx, cy) = (sp.center[0] * w as f32, sp.center[1] * h as f32);
+        let r = (sp.radius * w as f32).max(2.0);
+        let (dx, dy) = ((sp.source[0] * w as f32 - cx).round() as i64, (sp.source[1] * h as f32 - cy).round() as i64);
+        let Ok(mask) = retouch::Mask::circle([cx, cy], r, 0.6) else { continue };
+        let [bx, by, bw, bh] = mask.bounds().map(|v| v as i64);
+        add(bx - 1, by - 1, bx + bw + 1, by + bh + 1);
+        add(bx + dx - 1, by + dy - 1, bx + dx + bw + 1, by + dy + bh + 1);
+    }
+    for (r, fill) in s.removals.iter().zip(&fills.0) {
+        if fill.is_none() {
+            continue;
+        }
+        let x0 = (r.region[0] * w as f32).round().max(0.0) as usize;
+        let y0 = (r.region[1] * h as f32).round().max(0.0) as usize;
+        let rw = ((r.region[2] * w as f32).round() as usize).min(w.saturating_sub(x0));
+        let rh = ((r.region[3] * h as f32).round() as usize).min(h.saturating_sub(y0));
+        if rw >= 8 && rh >= 8 {
+            add(x0 as i64, y0 as i64, (x0 + rw) as i64, (y0 + rh) as i64);
+        }
+    }
+    for e in &s.red_eyes {
+        let (cx, cy) = (e.center[0] * w as f32, e.center[1] * h as f32);
+        let (a, b) = ((e.size[0] * w as f32).max(1.5), (e.size[1] * w as f32).max(1.5));
+        let reach = (a.max(b) * 1.6).ceil() as i64;
+        add(cx as i64 - reach, cy as i64 - reach, cx as i64 + reach + 1, cy as i64 + reach + 1);
+    }
+    out
+}
+
 /// An automatic source for a new heal or clone spot at `center` with `radius` (fraction of the image width), chosen on
 /// the shown image (`rgb`, 8-bit RGB, `w × h`, the whole unturned image like the spot coordinates): a nearby place
 /// whose border matches and that carries no structure of its own into the circle ([`retouch::find_source`]: no cloud
@@ -458,14 +519,28 @@ pub fn suggest_source(rgb: &[u8], w: usize, h: usize, center: [f32; 2], radius: 
         return None;
     }
     let r = (radius * w as f32).max(2.0);
-    // linear light: differences weigh as in the healing
-    let lut: Vec<f32> = (0..256u16).map(|v| to_linear(v * 257)).collect();
-    let data: Vec<f32> = rgb.iter().map(|&v| lut[v as usize]).collect();
-    let image = retouch::Image::new(w, h, &data).ok()?;
-    let mask = retouch::Mask::circle([center[0] * w as f32, center[1] * h as f32], r, 0.6).ok()?;
     // search up to eight radii away (at least 24 px), about 40 steps per axis
     let reach = (r * 8.0).max(24.0).min(w.max(h) as f32) as u32;
     let step = (reach / 20).max(1);
+    // only the window the search can touch is converted to linear light (differences weigh as in the healing), not the
+    // whole picture: the call runs when a spot is placed
+    let (cx, cy) = (center[0] * w as f32, center[1] * h as f32);
+    let pad = (reach as f32 + r).ceil() as i64 + 4;
+    let x0 = ((cx as i64) - pad).clamp(0, w as i64 - 1) as usize;
+    let y0 = ((cy as i64) - pad).clamp(0, h as i64 - 1) as usize;
+    let x1 = (((cx as i64) + pad + 1).clamp(1, w as i64)) as usize;
+    let y1 = (((cy as i64) + pad + 1).clamp(1, h as i64)) as usize;
+    let (ww, wh) = (x1 - x0, y1 - y0);
+    if ww < 16 || wh < 16 {
+        return None;
+    }
+    let lut: Vec<f32> = (0..256u16).map(|v| to_linear(v * 257)).collect();
+    let mut data = Vec::with_capacity(ww * wh * 3);
+    for y in y0..y1 {
+        data.extend(rgb[(y * w + x0) * 3..(y * w + x1) * 3].iter().map(|&v| lut[v as usize]));
+    }
+    let image = retouch::Image::new(ww, wh, &data).ok()?;
+    let mask = retouch::Mask::circle([cx - x0 as f32, cy - y0 as f32], r, 0.6).ok()?;
     let found = retouch::find_source(image, &mask, retouch::Search { radius: reach, step }).ok()?;
     Some([center[0] + found.source.dx as f32 / w as f32, center[1] + found.source.dy as f32 / h as f32])
 }
@@ -536,6 +611,26 @@ mod tests {
             }
             _ => None,
         });
+    }
+
+    /// The fills are looked up once for the boxes to read and for the solving: a removal without a fill is skipped by
+    /// both. Before, the solving asked again, got a fill the boxes had not seen, and healed against an empty working image
+    /// (a dark spot).
+    #[test]
+    fn a_removal_without_a_fill_in_the_lookup_is_left_alone() {
+        set_test_patch();
+        let (w, h) = (160usize, 100usize);
+        let r: Removal = serde_json::from_str(r#"{"center":[0.5,0.5],"radius":0.1,"region":[0.25,0.1,0.5,0.8],"patch":"sha256:golden-patch"}"#).unwrap();
+        let s = Settings { removals: vec![r], ..Settings::default() };
+        let base: Vec<f32> = (0..w * h * 3).map(|i| 0.2 + (i % 17) as f32 * 0.01).collect();
+        let missing = Fills(vec![None]);
+        assert!(touched_boxes(&s, w, h, &missing).is_empty(), "no box for a removal without a fill");
+        let mut lin = base.clone();
+        assert!(!apply_linear_checked(&mut lin, w, h, &s, true, &missing), "nothing solved without the fill");
+        assert!(lin == base, "the image stays as it is");
+        let found = Fills::of(&s);
+        assert!(!touched_boxes(&s, w, h, &found).is_empty());
+        assert!(apply_linear_checked(&mut lin, w, h, &s, true, &found));
     }
 
     #[test]
@@ -749,6 +844,87 @@ mod tests {
         apply(&mut img, &s);
         let i = (20 * 40 + 20) * 3;
         assert!(img.data[i] < 40000, "red component {} stays too high", img.data[i]);
+    }
+
+    /// A textured picture (a heal needs texture to differ from a copy), different for every `seed`.
+    fn noisy(w: usize, h: usize, seed: u64) -> Rgb16 {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let data = (0..w * h * 3)
+            .map(|i| {
+                x ^= x >> 12;
+                x ^= x << 25;
+                x ^= x >> 27;
+                let n = (x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 48) as u32 % 6000;
+                (14000 + (i / 3 % w) as u32 * 50 + n) as u16
+            })
+            .collect();
+        Rgb16 { width: w, height: h, data }
+    }
+
+    fn rendered(img: &Rgb16, s: &Settings) -> Vec<u16> {
+        let mut out = img.clone_for_test();
+        apply(&mut out, s);
+        out.data
+    }
+
+    /// Rendering with the memo, and how many spots were solved for it (the reference without the memo counts too, so it
+    /// is made before).
+    fn memo_render(img: &Rgb16, s: &Settings) -> (Vec<u16>, u64) {
+        let before = crate::removal_memo::solves();
+        let out = rendered(img, s);
+        (out, crate::removal_memo::solves() - before)
+    }
+
+    /// The memo of heal spots solves each spot once per state of the samples it reads, and never shows a stale one.
+    #[test]
+    fn heal_spots_are_remembered_and_never_stale() {
+        let spot = |cx: f32, sx: f32| Spot { clone: false, center: [cx, 0.5], source: [sx, 0.5], radius: 0.05, opacity: 1.0 };
+        let s = Settings { spots: vec![spot(0.5, 0.7)], ..Default::default() };
+        let img = noisy(160, 100, 11);
+        let reference = crate::removal_memo::without(|| rendered(&img, &s));
+        assert_ne!(reference, img.data, "the spot changes something");
+        assert_eq!(memo_render(&img, &s), (reference.clone(), 1));
+        // again: no solve, same bits
+        assert_eq!(memo_render(&img, &s), (reference.clone(), 0));
+        // a sample far from the circle and its source (a mask or any other stage's slider moves no such sample here):
+        // still remembered
+        let mut far = img.clone_for_test();
+        far.data[(10 * 160 + 10) * 3] ^= 0x1000;
+        let far_reference = crate::removal_memo::without(|| rendered(&far, &s));
+        assert_eq!(memo_render(&far, &s), (far_reference, 0));
+        // a sample inside the source box, one in the circle's box and one on the rim: solved again, correct each time
+        for (x, y) in [(110usize, 50usize), (80, 50), (71, 50)] {
+            let mut near = img.clone_for_test();
+            near.data[(y * 160 + x) * 3 + 1] ^= 0x2000;
+            let near_reference = crate::removal_memo::without(|| rendered(&near, &s));
+            assert_eq!(memo_render(&near, &s), (near_reference, 1), "sample {x},{y}");
+        }
+        // another source: another key
+        let other = Settings { spots: vec![spot(0.5, 0.72)], ..Default::default() };
+        let other_reference = crate::removal_memo::without(|| rendered(&img, &other));
+        assert_ne!(other_reference, reference);
+        assert_eq!(memo_render(&img, &other), (other_reference, 1));
+    }
+
+    /// A later spot reads what an earlier one wrote: its key sees the samples at its turn, so it is solved again when
+    /// the earlier spot changes, and stays remembered when it does not.
+    #[test]
+    fn a_spot_after_an_overlapping_spot_follows_it() {
+        let a = Spot { clone: false, center: [0.4, 0.5], source: [0.6, 0.5], radius: 0.05, opacity: 1.0 };
+        // the second spot takes its source from where the first one healed
+        let b = Spot { clone: false, center: [0.6, 0.3], source: [0.4, 0.5], radius: 0.05, opacity: 1.0 };
+        let img = noisy(160, 100, 12);
+        let both = Settings { spots: vec![a, b], ..Default::default() };
+        let reference = crate::removal_memo::without(|| rendered(&img, &both));
+        assert_eq!(rendered(&img, &both), reference);
+        assert_eq!(rendered(&img, &both), reference);
+        // the first spot changes: the second must follow
+        let moved = Settings { spots: vec![Spot { source: [0.62, 0.5], ..a }, b], ..Default::default() };
+        assert_eq!(rendered(&img, &moved), crate::removal_memo::without(|| rendered(&img, &moved)));
+        assert_ne!(rendered(&img, &moved), reference);
+        // opacity is part of the key
+        let half = Settings { spots: vec![Spot { opacity: 0.5, ..a }, b], ..Default::default() };
+        assert_eq!(rendered(&img, &half), crate::removal_memo::without(|| rendered(&img, &half)));
     }
 
     impl Rgb16 {

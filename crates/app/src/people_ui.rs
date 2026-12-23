@@ -1172,6 +1172,8 @@ fn columns_row(ui: &mut egui::Ui, z: &mut State) -> bool {
             let c = &mut child;
             c.horizontal(|ui| {
                 ui.set_height(18.0);
+                // title and note stand clear of each other (the columns' own gap is narrower)
+                ui.spacing_mut().item_spacing.x = lr::ITEM_GAP;
                 ui.label(egui::RichText::new(crate::tr(title)).font(lr::semibold(10.5)).color(lr::TEXT_DIM()));
                 // the note gives way to the column's width (long in French) and to the × of a selection: shortened
                 // with "…", never into the next column
@@ -1267,56 +1269,76 @@ fn possible(z: &State) -> Possible {
 }
 
 /// Row 3: count, Ja / Nein / Anderer Name / ↶ ↷, on the right "confirm all very likely". Fixed places: the right
-/// button is placed first, the left part is clipped before it (never drawn over it).
+/// button is placed first, the left part is clipped before it (never drawn over it). A centre too narrow for the
+/// answer buttons in one row (window 1000 pt wide with both panels) wraps them, the right button last.
 fn command_bar(ui: &mut egui::Ui, z: &mut State) -> Option<Command> {
-    let mut command = None;
-    let p = possible(z);
+    if ui.available_width() < ANSWERS_W + 16.0 + SURE_MIN_W {
+        return ui
+            .horizontal_wrapped(|ui| {
+                let answer = answer_buttons(ui, z);
+                sure_button(ui, z).or(answer)
+            })
+            .inner;
+    }
     let row = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 24.0));
     ui.allocate_rect(row, egui::Sense::hover());
-    // the answer buttons on the left keep their room (about 330 pt); the button on the right gets the rest and is
-    // shortened with "…" in a narrow centre (long in French), never over them
-    let right_rect = row.with_min_x((row.left() + 330.0).min(row.right() - 80.0));
+    // the answer buttons on the left keep their room; the button on the right gets the rest and is shortened with
+    // "…" (long in French), never over them
+    let right_rect = row.with_min_x(row.left() + ANSWERS_W);
     let mut right = ui.new_child(egui::UiBuilder::new().max_rect(right_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
-    {
-        let ui = &mut right;
-        let n = z.built.sure.len();
-        let b = ui.add_enabled(n > 0 && z.stack.is_none(), egui::Button::new(crate::trf!("Alle sicheren bestätigen ({n})", n = crate::library_ui::thousands(n))).wrap_mode(egui::TextWrapMode::Truncate).min_size(egui::vec2(0.0, 24.0)));
-        lr::hover_tip(ui, &b, crate::tr("Bestätigt die Vorschläge „sehr wahrscheinlich“ der aktuellen Auswahl in den Spalten (⌘Z nimmt es zurück)"));
-        if b.clicked() {
-            command = Some(Command::ConfirmSure);
-        }
-    }
+    let sure = sure_button(&mut right, z);
     let left_rect = row.with_max_x(right.min_rect().left() - 16.0);
     let mut left = ui.new_child(egui::UiBuilder::new().max_rect(left_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
     left.set_clip_rect(left_rect.intersect(ui.clip_rect()));
-    {
-        let ui = &mut left;
-        let yes = lr::main_button_min(ui, "Ja", p.yes.is_some(), 56.0);
-        lr::tip_key(ui, &yes, p.yes.unwrap_or("Ja: Vorschlag annehmen bzw. Stapel öffnen"), "people_yes");
-        if yes.clicked() && p.yes.is_some() {
-            command = Some(Command::Yes);
-        }
-        let no = ui.add_enabled(p.no.is_some(), egui::Button::new(crate::tr("Nein")).min_size(egui::vec2(56.0, 24.0)));
-        lr::tip_key(ui, &no, p.no.unwrap_or("Nein: Vorschlag ablehnen bzw. Name entfernen"), "people_no");
-        if no.clicked() {
-            command = Some(Command::No);
-        }
-        let name = ui.add_enabled(p.name.is_some(), egui::Button::new(crate::tr("Anderer Name …")).min_size(egui::vec2(0.0, 24.0)));
-        lr::tip_key(ui, &name, p.name.unwrap_or("Namen eintragen"), "people_name");
-        if name.clicked() {
-            open_name_field(z);
-        }
-        ui.add_space(8.0);
-        let u = ui.add_enabled(!z.undo.is_empty() && z.pending_writes == 0, egui::Button::new("↶").min_size(egui::vec2(28.0, 24.0)));
-        lr::tip_key(ui, &u, "Rückgängig", "undo");
-        if u.clicked() {
-            command = Some(Command::Undo);
-        }
-        let r = ui.add_enabled(!z.redo.is_empty() && z.pending_writes == 0, egui::Button::new("↷").min_size(egui::vec2(28.0, 24.0)));
-        lr::tip_key(ui, &r, "Wiederholen", "redo");
-        if r.clicked() {
-            command = Some(Command::Redo);
-        }
+    let answer = answer_buttons(&mut left, z);
+    sure.or(answer)
+}
+
+/// Room of the answer buttons of [`command_bar`] and the least width of the button beside them.
+const ANSWERS_W: f32 = 330.0;
+const SURE_MIN_W: f32 = 80.0;
+
+/// "Alle sicheren bestätigen (n)".
+fn sure_button(ui: &mut egui::Ui, z: &mut State) -> Option<Command> {
+    let mut command = None;
+    let n = z.built.sure.len();
+    let b = ui.add_enabled(n > 0 && z.stack.is_none(), egui::Button::new(crate::trf!("Alle sicheren bestätigen ({n})", n = crate::library_ui::thousands(n))).wrap_mode(egui::TextWrapMode::Truncate).min_size(egui::vec2(0.0, 24.0)));
+    lr::hover_tip(ui, &b, crate::tr("Bestätigt die Vorschläge „sehr wahrscheinlich“ der aktuellen Auswahl in den Spalten"));
+    if b.clicked() {
+        command = Some(Command::ConfirmSure);
+    }
+    command
+}
+
+/// Ja / Nein / Anderer Name … / ↶ ↷.
+fn answer_buttons(ui: &mut egui::Ui, z: &mut State) -> Option<Command> {
+    let mut command = None;
+    let p = possible(z);
+    let yes = lr::main_button_min(ui, "Ja", p.yes.is_some(), 56.0);
+    lr::tip_key(ui, &yes, p.yes.unwrap_or("Ja: Vorschlag annehmen bzw. Stapel öffnen"), "people_yes");
+    if yes.clicked() && p.yes.is_some() {
+        command = Some(Command::Yes);
+    }
+    let no = ui.add_enabled(p.no.is_some(), egui::Button::new(crate::tr("Nein")).min_size(egui::vec2(56.0, 24.0)));
+    lr::tip_key(ui, &no, p.no.unwrap_or("Nein: Vorschlag ablehnen bzw. Name entfernen"), "people_no");
+    if no.clicked() {
+        command = Some(Command::No);
+    }
+    let name = ui.add_enabled(p.name.is_some(), egui::Button::new(crate::tr("Anderer Name …")).min_size(egui::vec2(0.0, 24.0)));
+    lr::tip_key(ui, &name, p.name.unwrap_or("Namen eintragen"), "people_name");
+    if name.clicked() {
+        open_name_field(z);
+    }
+    ui.add_space(8.0);
+    let u = ui.add_enabled(!z.undo.is_empty() && z.pending_writes == 0, egui::Button::new("↶").min_size(egui::vec2(28.0, 24.0)));
+    lr::tip_key(ui, &u, "Rückgängig", "undo");
+    if u.clicked() {
+        command = Some(Command::Undo);
+    }
+    let r = ui.add_enabled(!z.redo.is_empty() && z.pending_writes == 0, egui::Button::new("↷").min_size(egui::vec2(28.0, 24.0)));
+    lr::tip_key(ui, &r, "Wiederholen", "redo");
+    if r.clicked() {
+        command = Some(Command::Redo);
     }
     command
 }

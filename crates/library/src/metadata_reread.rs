@@ -250,7 +250,7 @@ fn reread(db: &Db, list: &[Item], sidecar: Option<crate::meta_source::MetaSource
             .zip(&read)
             .map(|(it, r)| if let (Some(source), true) = (sidecar, r.is_some()) { crate::sidecar_import::sidecar_values(db, it.id, &it.path, &it.format, &mut lists, source).flatten() } else { None })
             .collect();
-        let tx = db.conn.unchecked_transaction().map_err(f)?;
+        let tx = db.bulk_tx().map_err(f)?;
         for ((it, r), w) in block.iter().zip(read).zip(side) {
             let Some(r) = r else {
                 out.unreachable += 1;
@@ -441,14 +441,17 @@ pub fn mark_lensless_once(db: &Db) -> R<usize> {
         // JPEGs of Pentax bodies name their lens by the ID in the makernote, like their RAWs (Pentax DNG are RAWs)
         r.into_iter().filter(|(_, format, camera)| crate::is_raw(format) || (format == "JPG" && camera.as_deref().is_some_and(|c| c.to_ascii_uppercase().starts_with("PENTAX")))).map(|(id, _, _)| id).collect()
     };
-    let tx = db.conn.unchecked_transaction().map_err(f)?;
-    {
-        let mut up = tx.prepare(&format!("UPDATE file SET exif = {STALE} WHERE id = ?1 AND exif > 0")).map_err(f)?;
-        for id in &ids {
-            up.execute([id]).map_err(f)?;
+    // short blocks (the update is repeatable: a row already marked is not touched again)
+    for chunk in ids.chunks(2000) {
+        let tx = db.bulk_tx().map_err(f)?;
+        {
+            let mut up = tx.prepare(&format!("UPDATE file SET exif = {STALE} WHERE id = ?1 AND exif > 0")).map_err(f)?;
+            for id in chunk {
+                up.execute([id]).map_err(f)?;
+            }
         }
+        tx.commit().map_err(f)?;
     }
-    tx.commit().map_err(f)?;
     db.set_info(LENS_ONCE_KEY, &crate::now().to_string()).map_err(f)?;
     Ok(ids.len())
 }

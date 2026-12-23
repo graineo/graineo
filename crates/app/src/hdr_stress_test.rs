@@ -1593,6 +1593,17 @@ fn a_source_renamed_back_unlocks_the_tool_without_reopening() {
         // the library still names the source as it was renamed: the photo opens with that path
         set_name(lab, "S0004x.dng")?;
         lab.step(100, Restart)?;
+        // the sync of the app just started follows the file (it writes the real name back): it has to be through
+        // before the library is set behind again, or it undoes the name while the photo opens (`Lab::busy` does not
+        // see the library's own job)
+        let t = sysdirs::clock::Instant::now();
+        while crate::library_ui::jobs_running() {
+            if t.elapsed() > crate::ui_test::WAIT {
+                return Err("the sync after the restart did not end".into());
+            }
+            lab.frame();
+            sysdirs::thread::sleep(std::time::Duration::from_millis(5));
+        }
         set_name(lab, "S0004x.dng")?;
         lab.a.to_single_image();
         if let Some(i) = lab.hdr_entry() {

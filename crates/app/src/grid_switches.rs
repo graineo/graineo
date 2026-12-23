@@ -12,11 +12,18 @@ pub const GROUP_HEADS: &str = "grid_group_heads";
 
 static JUMP: AtomicBool = AtomicBool::new(false);
 static HEADS: AtomicBool = AtomicBool::new(false);
+static BAND: AtomicBool = AtomicBool::new(false);
 
 /// What the switches show now (already false where they do not apply).
-pub fn publish(jump_bar: bool, group_heads: bool) {
+pub fn publish(jump_bar: bool, group_heads: bool, story_band: bool) {
     JUMP.store(jump_bar, Ordering::Relaxed);
     HEADS.store(group_heads, Ordering::Relaxed);
+    BAND.store(story_band, Ordering::Relaxed);
+}
+
+/// Check mark of "Erzählband".
+pub fn story_band() -> bool {
+    BAND.load(Ordering::Relaxed)
 }
 
 /// Check mark of "Sprungleiste".

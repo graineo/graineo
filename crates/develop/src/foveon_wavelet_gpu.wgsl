@@ -1,4 +1,4 @@
-// The joint wavelet denoising (foveon_wavelet.rs) on the graphics card, every step: clipping, stripes, noise measurement
+// The joint wavelet denoising (foveon_wavelet.rs) on the graphics card, every step: clipping, noise measurement
 // (histogram quantiles), colour ratios, single pixels, levels, back to RGB, mean restoration. Images are interleaved
 // f32 triples, w × h. One bind layout for all entry points (foveon_wavelet_gpu.rs).
 
@@ -15,11 +15,11 @@ struct Cfg {
     protect: f32,
     row_threads: u32,
     mode: u32,         // entry-specific switch
-    dest: u32,         // table offset (quantile) / pass (stripes)
+    dest: u32,         // table offset (quantile)
     level: u32,        // model level (quantile)
-    margin: f32,       // model margin (quantile), limit (stripes), k (speckle), radius (box)
+    margin: f32,       // model margin (quantile), k (speckle), radius (box)
     aux: f32,          // second scalar
-    cap: u32,          // second table offset: capped table (fill, level), noise table (stripes)
+    cap: u32,          // second table offset: capped table (fill, level)
     oy: u32,           // band: global row of the band's first row (bands of whole rows, see the .rs)
     i0: u32,           // band: first interior row (local)
     i1: u32,           // band: end of the interior rows (local)
@@ -38,7 +38,7 @@ struct Cfg {
 @group(0) @binding(4) var<storage, read_write> c: array<f32>;
 // histogram: [0, HIST) buckets per bin and channel, [HIST, HIST + 24) samples per bin, [HIST + 24] clipped values
 @group(0) @binding(5) var<storage, read_write> hist: array<atomic<u32>>;
-// scalars and stripe offsets: m[0] floor, m[1] clipped share switch, m[64..] offsets
+// scalars: m[0] floor, m[1] clipped share switch
 @group(0) @binding(6) var<storage, read_write> m: array<f32>;
 
 const BINS: u32 = 24u;
@@ -51,8 +51,6 @@ const HIST: u32 = 27648u;      // BINS * 3 * HB
 const T_FIRST: u32 = 48u;
 const T_MODEL: u32 = 96u;
 const STAR: f32 = 12.0;
-const WINDOW: u32 = 256u;
-const OFF: u32 = 64u;
 
 fn idx(gid: vec3<u32>) -> u32 {
     return gid.y * cfg.row_threads + gid.x;
@@ -432,213 +430,6 @@ fn box_cb(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     put_b(i, s / f32(2 * r + 1));
-}
-
-// ---------------------------------------------------------------- stripes (destripe of the processor)
-
-// raw offset of one line and window: median of the high-pass across the lines (dest 0: columns, 1: rows); m[OFF + …]
-// = (o0, o1, o2, limit) per (window, line). One workgroup per (window, line): the ≤ 511 values of a channel are sorted
-// together in workgroup memory (bitonic network over 512, padded with +∞), the median is the value at n / 2 – the same
-// value the processor's selection finds. `count` = 256 × number of (window, line) pairs.
-var<workgroup> sv: array<f32, 1536>;
-var<workgroup> sbright: array<f32, 256>;
-
-@compute @workgroup_size(256)
-fn stripe_raw(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) li: u32) {
-    let t = wid.y * nw.x + wid.x;
-    let valid = t < cfg.count / 256u;
-    let cols = cfg.dest == 0u;
-    var len = cfg.h;
-    var across = cfg.w;
-    if (!cols) {
-        len = cfg.w;
-        across = cfg.h;
-    }
-    let windows = max(len / WINDOW, 1u);
-    let line = t % across;
-    let k = t / across;
-    let a0 = k * WINDOW;
-    var a1 = (k + 1u) * WINDOW;
-    if (k + 1u == windows) {
-        a1 = len;
-    }
-    var n = 0u;
-    if (valid) {
-        n = a1 - a0;
-    }
-    var bright = 0.0;
-    // the three channels side by side in `sv` (512 each), sorted together: one barrier per stage for all three
-    for (var r = 0u; r < 2u; r = r + 1u) {
-        let jj = li + 256u * r;
-        var v = vec3<f32>(3.0e38);
-        if (jj < n) {
-            let j = a0 + jj;
-            var q = 0u;
-            if (cols) { q = j * cfg.w + line; } else { q = line * cfg.w + j; }
-            var mm = vec3<f32>(0.0);
-            for (var d = 1; d <= 4; d = d + 1) {
-                var q1 = 0u;
-                var q2 = 0u;
-                if (cols) {
-                    q1 = j * cfg.w + mirror(i32(line) - d, across);
-                    q2 = j * cfg.w + mirror(i32(line) + d, across);
-                } else {
-                    q1 = mirror(i32(line) - d, across) * cfg.w + j;
-                    q2 = mirror(i32(line) + d, across) * cfg.w + j;
-                }
-                mm = mm + get_a(q1) + get_a(q2);
-            }
-            let x = get_a(q);
-            v = x - mm / 8.0;
-            bright = bright + x.x + x.y + x.z;
-        }
-        sv[jj] = v.x;
-        sv[512u + jj] = v.y;
-        sv[1024u + jj] = v.z;
-    }
-    workgroupBarrier();
-    // bitonic network over the next power of two ≥ n (256 or 512; padded with +∞)
-    var size = 256u;
-    if (n > 256u) {
-        size = 512u;
-    }
-    let pairs = size / 2u;
-    for (var kk = 2u; kk <= size; kk = kk * 2u) {
-        for (var j = kk / 2u; j > 0u; j = j / 2u) {
-            for (var r = 0u; r < 3u; r = r + 1u) {
-                let t2 = li + 256u * r;
-                if (t2 < 3u * pairs) {
-                    let ch = t2 / pairs;
-                    let tt = t2 % pairs;
-                    let i = 2u * j * (tt / j) + tt % j;
-                    let p = 512u * ch + i;
-                    let x = sv[p];
-                    let y = sv[p + j];
-                    if (((i & kk) == 0u) == (x > y)) {
-                        sv[p] = y;
-                        sv[p + j] = x;
-                    }
-                }
-            }
-            workgroupBarrier();
-        }
-    }
-    var o = vec3<f32>(0.0);
-    if (n > 0u) {
-        o = vec3<f32>(sv[n / 2u], sv[512u + n / 2u], sv[1024u + n / 2u]);
-    }
-    sbright[li] = bright;
-    workgroupBarrier();
-    for (var s = 128u; s > 0u; s = s / 2u) {
-        if (li < s) {
-            sbright[li] = sbright[li] + sbright[li + s];
-        }
-        workgroupBarrier();
-    }
-    if (li == 0u && valid) {
-        // limit: `margin` × noise of a pixel of one channel at the line's brightness (helper table: Y detail noise)
-        let mean = sbright[0] / f32(3u * n);
-        let s = table_at(max(mean, 0.0), cfg.cap).x * 1.12 * 1.732;
-        let base = OFF + 4u * (k * across + line);
-        m[base] = o.x;
-        m[base + 1u] = o.y;
-        m[base + 2u] = o.z;
-        m[base + 3u] = cfg.margin * s;
-    }
-}
-
-// offsets minus the mean of the neighbouring lines (±1, ±2), limited: written to the second half of the offsets
-@compute @workgroup_size(256)
-fn stripe_fix(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let t = idx(gid);
-    if (t >= cfg.count) {
-        return;
-    }
-    var across = cfg.w;
-    if (cfg.dest == 1u) {
-        across = cfg.h;
-    }
-    let line = t % across;
-    let k = t / across;
-    let base = OFF + 4u * (k * across + line);
-    let lim = m[base + 3u];
-    let second = OFF + 4u * cfg.count;
-    for (var ch = 0u; ch < 3u; ch = ch + 1u) {
-        var nb = 0.0;
-        for (var d = -2; d <= 2; d = d + 1) {
-            if (d == 0) { continue; }
-            nb = nb + m[OFF + 4u * (k * across + mirror(i32(line) + d, across)) + ch];
-        }
-        m[second + 4u * t + ch] = clamp(m[base + ch] - nb / 4.0, -lim, lim);
-    }
-}
-
-// the common part of the corrected offsets of windows k−1, k, k+1 (`foveon_wavelet::agree`): third part of the offsets
-@compute @workgroup_size(256)
-fn stripe_agree(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let t = idx(gid);
-    if (t >= cfg.count) {
-        return;
-    }
-    var across = cfg.w;
-    if (cfg.dest == 1u) {
-        across = cfg.h;
-    }
-    let windows = cfg.count / across;
-    let line = t % across;
-    let k = t / across;
-    let k0 = select(k - 1u, 0u, k == 0u);
-    let k1 = min(k + 1u, windows - 1u);
-    let second = OFF + 4u * cfg.count;
-    let third = OFF + 8u * cfg.count;
-    for (var ch = 0u; ch < 3u; ch = ch + 1u) {
-        let a = m[second + 4u * (k0 * across + line) + ch];
-        let b = m[second + 4u * t + ch];
-        let c = m[second + 4u * (k1 * across + line) + ch];
-        var o = 0.0;
-        if (a > 0.0 && b > 0.0 && c > 0.0) {
-            o = min(a, min(b, c));
-        } else if (a < 0.0 && b < 0.0 && c < 0.0) {
-            o = max(a, max(b, c));
-        }
-        m[third + 4u * t + ch] = o;
-    }
-}
-
-// a minus the offsets, interpolated between window centres (`count` = pixels, `aux` = number of (window, line) pairs)
-@compute @workgroup_size(256)
-fn stripe_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = idx(gid);
-    if (i >= cfg.count) {
-        return;
-    }
-    let x = i % cfg.w;
-    let y = i / cfg.w;
-    let cols = cfg.dest == 0u;
-    var len = cfg.h;
-    var across = cfg.w;
-    var line = x;
-    var j = y;
-    if (!cols) {
-        len = cfg.w;
-        across = cfg.h;
-        line = y;
-        j = x;
-    }
-    let windows = max(len / WINDOW, 1u);
-    let t = clamp((f32(j) + 0.5) / f32(WINDOW) - 0.5, 0.0, f32(windows - 1u));
-    let k0 = u32(t);
-    let k1 = min(k0 + 1u, windows - 1u);
-    let f = t - f32(k0);
-    let second = OFF + 8u * u32(cfg.aux);
-    let o0 = second + 4u * (k0 * across + line);
-    let o1 = second + 4u * (k1 * across + line);
-    // limited again at the pixel's own brightness (`foveon_wavelet::apply_offsets`)
-    let p = get_a(i);
-    let lim = cfg.margin * table_at(max((p.x + p.y + p.z) / 3.0, 0.0), cfg.cap).x * 1.12 * 1.732;
-    for (var ch = 0u; ch < 3u; ch = ch + 1u) {
-        a[3u * i + ch] = a[3u * i + ch] - clamp(m[o0 + ch] + f * (m[o1 + ch] - m[o0 + ch]), -lim, lim);
-    }
 }
 
 // ---------------------------------------------------------------- single pixels: b → c, k = margin, table at dest

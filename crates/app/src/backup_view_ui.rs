@@ -245,7 +245,6 @@ fn take_over_dialog(ctx: &egui::Context, v: &backup_view::View) {
                     });
                 }
             }
-            crate::dialog::hint(ui, crate::tr("Lässt sich danach unter Info mit „Rückgängig“ zurücknehmen."));
         },
         crate::dialog::Buttons::confirm(crate::tr("Übernehmen"), ready),
     );

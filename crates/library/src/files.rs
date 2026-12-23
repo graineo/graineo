@@ -509,6 +509,7 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn does_not_write_through_a_planted_link() {
         let d = tmp();
@@ -531,6 +532,7 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn rename_never_replaces_anything() {
         let d = tmp();
@@ -556,6 +558,7 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn side_copy_follows_no_planted_link() {
         let d = tmp();

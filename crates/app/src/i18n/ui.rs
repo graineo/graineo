@@ -1122,7 +1122,13 @@ pub fn spell_modifiers(text: &str, names: [&str; 3]) -> String {
         let joined = names.iter().zip(held).filter(|(_, h)| *h).map(|(n, _)| *n).collect::<Vec<_>>().join("+");
         out += &joined;
         // a key follows directly ("⌘Z"): joined with "+"; a space, dash, slash or the end stays as it is
-        if chars.peek().is_some_and(|n| !n.is_whitespace() && !matches!(n, '-' | '/' | ',' | ')' | '·')) {
+        // already spelled ("⇧+F"): a "+" that is itself followed by a key is the joiner, so the
+        // spelling is a fixed point (a text may pass through this function more than once)
+        let spelled = {
+            let mut ahead = chars.clone();
+            ahead.next() == Some('+') && ahead.next().is_some_and(|k| !k.is_whitespace())
+        };
+        if !spelled && chars.peek().is_some_and(|n| !n.is_whitespace() && !matches!(n, '-' | '/' | ',' | ')' | '·')) {
             out.push('+');
         }
     }

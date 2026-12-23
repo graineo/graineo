@@ -2037,6 +2037,17 @@ mod job_tests {
     fn peek_jobs_equal_former_renders() {
         // The ticket and merge cache are shared with the full-app HDR stress tests.
         let _app_lock = crate::ui_test::app_lock();
+        // The merge of this test belongs to no photo of a library. The first app of the test process starts the
+        // cache tidy-up (`prefs_cache::start`), which sweeps such files 30 s later – in the middle of this test when
+        // the timing is unlucky. While the test runs, the process only adds to the cache.
+        struct KeepCache;
+        impl Drop for KeepCache {
+            fn drop(&mut self) {
+                rawdev::merged::test_other_library(false);
+            }
+        }
+        rawdev::merged::test_other_library(true);
+        let _keep = KeepCache;
         let dir = sysdirs::temp_dir().join(format!("graineo-hdr-peek-job-{}", sysdirs::process::id()));
         sysdirs::vfs::create_dir_all(&dir).unwrap();
         let sources: Vec<PathBuf> = (0..3).map(|i| dir.join(format!("P{i:04}.dng"))).collect();

@@ -513,7 +513,7 @@ pub fn run(sel: &Selection, display: Display, progress: &Mutex<Progress>, cancel
     ];
     r.switches = switches();
     r.mode = crate::perf_mode::report();
-    r.caches_drive = sysdirs::app_cache_dir(library::APP).filter(|d| d.exists()).or_else(|| Some(library::data_dir())).map(|d| drive_text(&d)).unwrap_or_default();
+    r.caches_drive = Some(sysdirs::cache_root::root()).filter(|d| d.exists()).or_else(|| Some(library::data_dir())).map(|d| drive_text(&d)).unwrap_or_default();
     let tmp = library::data_dir().join("perf-reports").join("tmp");
     let collecting = Collecting::start(tmp.clone());
     let gpu_usable = r.graphics.setting_on && r.graphics.available;

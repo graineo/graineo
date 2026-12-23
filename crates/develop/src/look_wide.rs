@@ -142,6 +142,7 @@ pub fn apply(data: &mut [f32], width:usize, height:usize, s: &Settings, geo: Geo
     // the per-pixel loop shared with the 16-bit look ([`crate::look_pixel`]), unclipped
     let plan = crate::look_pixel::Plan::new(s, geo, width, data.len() / 3 / width.max(1), pre.as_deref(), hsl_on, &skin_w);
     crate::look_pixel::cpu_f32(data, &plan);
+    crate::free_grain::apply_f32(data, width, data.len() / 3 / width.max(1), s, geo);
     Ok(())
 }
 

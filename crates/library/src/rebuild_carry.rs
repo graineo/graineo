@@ -108,6 +108,9 @@ pub fn carry_over(src: &Connection, dst: &Connection) -> Carried {
     if let Err(x) = r {
         out.errors.push(format!("develop: {x}"));
     }
+    if let Err(x) = carry_snapshots(src, &tx, &files) {
+        out.errors.push(format!("snapshots: {x}"));
+    }
     let r = carry_keywords(src, &tx, &images, &mut out);
     if let Err(x) = r {
         out.errors.push(format!("keywords: {x}"));
@@ -256,6 +259,26 @@ fn carry_develop(src: &Connection, dst: &Connection, files: &HashMap<i64, i64>, 
     Ok(())
 }
 
+/// Named develop states per photo and copy (independent of the develop settings: a photo can have snapshots only).
+fn carry_snapshots(src: &Connection, dst: &Connection, files: &HashMap<i64, i64>) -> R<()> {
+    if !has_table(src, "develop_snapshot") || !has_table(dst, "develop_snapshot") {
+        return Ok(());
+    }
+    let cols = shared(src, dst, "develop_snapshot", &["id", "file"]);
+    let mut st = src.prepare(&format!("SELECT file, {} FROM develop_snapshot ORDER BY id", quoted(&cols))).map_err(e)?;
+    let rows: Vec<(i64, Vec<Value>)> = st.query_map([], |r| Ok((r.get(0)?, row_values(r, 1, cols.len())?))).map_err(e)?.collect::<rusqlite::Result<_>>().map_err(e)?;
+    let mut all = vec!["file".to_string()];
+    all.extend(cols.iter().cloned());
+    let mut ins = dst.prepare(&format!("INSERT INTO develop_snapshot({}) VALUES({})", quoted(&all), vec!["?"; all.len()].join(","))).map_err(e)?;
+    for (old_file, values) in rows {
+        let Some(&file) = files.get(&old_file) else { continue };
+        let mut vals = vec![Value::Integer(file)];
+        vals.extend(values);
+        ins.execute(rusqlite::params_from_iter(vals.iter())).map_err(e)?;
+    }
+    Ok(())
+}
+
 /// Names from the top of a tree table (`keyword`, `collection`) down to `id`.
 fn name_path(c: &Connection, table: &str, id: i64) -> Vec<String> {
     let mut names = Vec::new();
@@ -359,6 +382,34 @@ fn carry_collections(src: &Connection, dst: &Connection, images: &HashMap<i64, i
         for (c, i, position) in rows {
             if let (Some(&c), Some(&i)) = (map.get(&c), images.get(&i)) {
                 dst.execute("INSERT OR REPLACE INTO collection_image(collection, image, position) VALUES(?1, ?2, ?3)", params![c, i, position]).map_err(e)?;
+            }
+        }
+    }
+    // chapters, photos set aside and the mark "ordered in graineo" of the collections (new chapter IDs, same positions)
+    if has_table(src, "collection_chapter") && has_table(dst, "collection_chapter") {
+        let mut st = src.prepare("SELECT collection, position, title FROM collection_chapter ORDER BY id").map_err(e)?;
+        let rows: Vec<(i64, f64, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(e)?.collect::<rusqlite::Result<_>>().map_err(e)?;
+        for (c, position, title) in rows {
+            if let Some(&c) = map.get(&c) {
+                dst.execute("INSERT INTO collection_chapter(collection, position, title) VALUES(?1, ?2, ?3)", params![c, position, title]).map_err(e)?;
+            }
+        }
+    }
+    if has_table(src, "collection_aside") && has_table(dst, "collection_aside") {
+        let mut st = src.prepare("SELECT collection, image FROM collection_aside").map_err(e)?;
+        let rows: Vec<(i64, i64)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?.collect::<rusqlite::Result<_>>().map_err(e)?;
+        for (c, i) in rows {
+            if let (Some(&c), Some(&i)) = (map.get(&c), images.get(&i)) {
+                dst.execute("INSERT OR IGNORE INTO collection_aside(collection, image) VALUES(?1, ?2)", params![c, i]).map_err(e)?;
+            }
+        }
+    }
+    if has_table(src, "collection_own_sequence") && has_table(dst, "collection_own_sequence") {
+        let mut st = src.prepare("SELECT collection, since FROM collection_own_sequence").map_err(e)?;
+        let rows: Vec<(i64, i64)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?.collect::<rusqlite::Result<_>>().map_err(e)?;
+        for (c, since) in rows {
+            if let Some(&c) = map.get(&c) {
+                dst.execute("INSERT OR REPLACE INTO collection_own_sequence(collection, since) VALUES(?1, ?2)", params![c, since]).map_err(e)?;
             }
         }
     }

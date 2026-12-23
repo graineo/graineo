@@ -173,6 +173,9 @@ pub struct Report {
     /// own changes the import left as they were although Lightroom has something else (values, places, names)
     /// or did not bring back (removed in graineo)
     pub own_kept: usize,
+    /// collections ordered in graineo (`collection_sequence`): Lightroom's positions were not taken over, photos new in
+    /// Lightroom went to the end (each collection counted once)
+    pub own_sequence_kept: usize,
     /// parent changes from Lightroom left out because, together with own changes, they would have put a keyword or
     /// collection below itself (A under B in graineo, B under A in Lightroom); the own place stays (also in `own_kept`)
     pub cycles_avoided: usize,
@@ -229,6 +232,7 @@ impl Report {
             },
             "conflicts": self.conflicts,
             "own_kept": self.own_kept,
+            "own_sequence_kept": self.own_sequence_kept,
             "cycles_avoided": self.cycles_avoided,
             "no_longer_in_catalog": self.no_longer_in_catalog,
             "faces": self.faces,
@@ -1701,6 +1705,9 @@ pub fn import_with(db: &Db, catalog: &Path, opts: &Options, progress: &dyn Fn(&s
     // assignments: nothing is taken out wholesale any more. New in Lightroom → added; removed in graineo → stays
     // removed; removed in Lightroom → goes only if graineo still holds it as imported (same position)
     let old_items = state_load(&tx, "collection_image").map_err(error)?;
+    // collections ordered in graineo keep their sequence: no positions from Lightroom, new photos at the end
+    let own_sequence = crate::collection_sequence::own_sequences_in(&tx);
+    let mut own_sequence_kept: HashSet<i64> = HashSet::new();
     let mut state_items: Vec<(i64, serde_json::Value)> = Vec::with_capacity(collection_image.len());
     // only if the catalog can say which photos its collections hold (otherwise all would read as taken out)
     if readable.collections && readable.collection_images {
@@ -1708,6 +1715,7 @@ pub fn import_with(db: &Db, catalog: &Path, opts: &Options, progress: &dyn Fn(&s
         let mut ins = tx.prepare_cached("INSERT OR IGNORE INTO collection_image(collection, image, position) VALUES(?1,?2,?3)").map_err(error)?;
         let mut set_pos = tx.prepare_cached("UPDATE collection_image SET position=?3 WHERE collection=?1 AND image=?2").map_err(error)?;
         let mut del = tx.prepare_cached("DELETE FROM collection_image WHERE collection=?1 AND image=?2").map_err(error)?;
+        let mut end = tx.prepare_cached("SELECT coalesce(max(position), 0) + 1 FROM collection_image WHERE collection=?1").map_err(error)?;
         let same = |a: Option<f64>, b: Option<f64>| match (a, b) {
             (Some(x), Some(y)) => (x - y).abs() < 1e-9,
             (None, None) => true,
@@ -1725,7 +1733,11 @@ pub fn import_with(db: &Db, catalog: &Path, opts: &Options, progress: &dyn Fn(&s
                     // position: Lightroom's only if graineo kept the one of the last import
                     let old_pos = old.get(2).and_then(|v| v.as_f64());
                     if same(own, old_pos) && !same(own, *pos) {
-                        set_pos.execute(params![sid, bid, pos]).map_err(error)?;
+                        if own_sequence.contains(&sid) {
+                            own_sequence_kept.insert(sid);
+                        } else {
+                            set_pos.execute(params![sid, bid, pos]).map_err(error)?;
+                        }
                     }
                     b.collection_assignments += 1;
                 }
@@ -1733,6 +1745,15 @@ pub fn import_with(db: &Db, catalog: &Path, opts: &Options, progress: &dyn Fn(&s
                 // existed at the last import and graineo does not hold it: taken out in graineo – stays out
                 (None, Some(_)) => b.own_kept += 1,
                 (None, None) if *row <= known && !new_collections.contains(&sid) && !new_images.contains(&bid) => b.own_kept += 1,
+                (None, None) if own_sequence.contains(&sid) => {
+                    // new in Lightroom, in a collection ordered here: at the end, in the order Lightroom lists them
+                    let at: f64 = end.query_row([sid], |r| r.get(0)).map_err(error)?;
+                    let n = ins.execute(params![sid, bid, at]).map_err(error)?;
+                    if n > 0 {
+                        own_sequence_kept.insert(sid);
+                    }
+                    b.collection_assignments += n;
+                }
                 (None, None) => b.collection_assignments += ins.execute(params![sid, bid, pos]).map_err(error)?,
             }
         }
@@ -1753,6 +1774,7 @@ pub fn import_with(db: &Db, catalog: &Path, opts: &Options, progress: &dyn Fn(&s
             }
         }
     }
+    b.own_sequence_kept = own_sequence_kept.len();
     if readable.collections {
         state_save(&tx, "collection", &state_collections).map_err(error)?;
     }

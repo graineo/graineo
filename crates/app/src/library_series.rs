@@ -1151,7 +1151,7 @@ impl LibraryView {
             Ok(change) => {
                 b.manage.push(library_manage::Undo::Stack { label: label.clone(), change });
                 crate::series_job::changed();
-                actions.push(Action::Status(crate::trf!("{a} – ⌘Z macht es rückgängig", a = label)));
+                actions.push(Action::Status(label.to_string()));
             }
             Err(e) => actions.push(Action::Status(crate::trf!("Stapel nicht geändert: {e}", e = e))),
         });

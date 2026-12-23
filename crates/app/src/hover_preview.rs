@@ -19,6 +19,8 @@ pub(crate) enum HoverSource {
     Preset,
     /// a step of the history of the open photo
     HistoryStep,
+    /// a snapshot of the open photo (`snapshots_card.rs`)
+    Snapshot,
 }
 
 /// The reports of one frame and whether the preview in the image is the one this owner started.

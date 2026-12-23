@@ -63,17 +63,17 @@ impl VectorModel {
     pub fn key(self) -> &'static str {
         match self {
             VectorModel::ClipB32 => CLIP_B32,
-            VectorModel::Siglip(d) => d.repo,
-            VectorModel::ClipL14 => crate::module::CLIP_L14.repo,
+            VectorModel::Siglip(d) => d.repo(),
+            VectorModel::ClipL14 => crate::module::CLIP_L14.repo(),
         }
     }
 
     /// Repo name stored in `image_vector_model.model` (`None`: kept in `image_vector`).
-    fn table_model(self) -> Option<&'static str> {
+    pub(crate) fn table_model(self) -> Option<&'static str> {
         match self {
             VectorModel::ClipB32 => None,
-            VectorModel::Siglip(d) => Some(d.repo),
-            VectorModel::ClipL14 => Some(crate::module::CLIP_L14.repo),
+            VectorModel::Siglip(d) => Some(d.repo()),
+            VectorModel::ClipL14 => Some(crate::module::CLIP_L14.repo()),
         }
     }
 
@@ -100,7 +100,7 @@ impl VectorModel {
     pub fn folder(self) -> Option<PathBuf> {
         match self {
             VectorModel::ClipB32 => crate::semantic::image_folder(),
-            VectorModel::Siglip(d) => crate::siglip::folder(d.id, d.repo),
+            VectorModel::Siglip(d) => crate::siglip::folder(d),
             VectorModel::ClipL14 => {
                 let d = &crate::module::CLIP_L14;
                 crate::module::usable(d).then(|| crate::module::folder(d))
@@ -189,6 +189,14 @@ impl VectorModel {
     }
 
     fn save(self, tx: &rusqlite::Transaction, file: i64, v: &[f32]) -> Result<(), String> {
+        // a broken computation is stored as the failed marker, which the health check ([`crate::search_health`]) sees
+        let zero;
+        let v = if is_failed(v) {
+            zero = vec![0.0f32; v.len()];
+            &zero
+        } else {
+            v
+        };
         let blob: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
         let r = match self.table_model() {
             None => tx.execute(
@@ -201,9 +209,10 @@ impl VectorModel {
     }
 }
 
-/// Is this the "failed" marker (preview could not be read when the vector was computed)?
+/// Is this the "failed" marker (preview could not be read when the vector was computed), or a vector the model
+/// computed with NaN/infinite values (never usable for a ranking: it would turn every similarity into NaN)?
 pub fn is_failed(v: &[f32]) -> bool {
-    v.iter().all(|x| x.abs() <= 1e-6)
+    v.iter().any(|x| !x.is_finite()) || v.iter().all(|x| x.abs() <= 1e-6)
 }
 
 /// Files that get a vector: present, no videos.
@@ -215,6 +224,29 @@ pub fn progress_of(db: &Db, m: VectorModel) -> Option<(i64, i64)> {
     let total = n(&format!("SELECT count(*) FROM file d WHERE {ELIGIBLE}"))?;
     let done = n(&format!("SELECT count(*) FROM file d WHERE {ELIGIBLE} AND {}", m.has_vector_sql()))?;
     Some((done, total))
+}
+
+/// Photos with a usable vector of the model and photos that should have one (failed markers do not count). `None`
+/// if the library cannot be read.
+pub fn coverage(db: &Db, m: VectorModel) -> Option<(i64, i64)> {
+    let n = |sql: &str| db.conn.query_row(sql, [], |r| r.get::<_, i64>(0)).ok();
+    let total = n(&format!("SELECT count(*) FROM file d WHERE {ELIGIBLE}"))?;
+    let usable = n(&format!("SELECT count(*) FROM file d WHERE {ELIGIBLE} AND {}", m.has_vector_sql_of(true)))?;
+    Some((usable, total))
+}
+
+/// Remove the failed markers of the model so the next round reads those photos again. Markers of photos in root
+/// folders that are not reachable now stay (reading them would only set the marker again). Returns: markers removed
+/// (`None`: no root folder is reachable, nothing was tried).
+pub(crate) fn clear_failed(db: &Db, m: VectorModel) -> Option<usize> {
+    let roots = crate::sidecar_import::reachable_roots(db).ok().filter(|r| !r.is_empty())?;
+    let zero = m.dim() * 4;
+    let files = format!("file IN (SELECT d.id FROM file d JOIN folder o ON o.id = d.folder WHERE o.root IN ({roots}))");
+    let r = match m.table_model() {
+        None => db.conn.execute(&format!("DELETE FROM image_vector WHERE vec = zeroblob({zero}) AND {files}"), []),
+        Some(repo) => db.conn.execute(&format!("DELETE FROM image_vector_model WHERE model = ?1 AND vec = zeroblob({zero}) AND {files}"), [repo]),
+    };
+    Some(r.unwrap_or(0))
 }
 
 /// Share (0–1) of the eligible photos with a usable vector of the model (failed markers do not count); `None` if
@@ -287,13 +319,13 @@ pub(crate) fn preview_cache_first(it: &Item, use_cache: bool) -> (Option<image::
 }
 
 /// A loaded image encoder.
-enum Encoder {
+pub(crate) enum Encoder {
     Clip(crate::semantic::ImageEncoder),
     Siglip(crate::siglip::ImageTower),
 }
 
 impl Encoder {
-    fn load(m: VectorModel) -> Result<Encoder, String> {
+    pub(crate) fn load(m: VectorModel) -> Result<Encoder, String> {
         let dir = m.folder().ok_or("Bildmodell fehlt")?;
         Ok(match m {
             VectorModel::ClipB32 => Encoder::Clip(crate::semantic::ImageEncoder::load(&dir)?),
@@ -302,12 +334,84 @@ impl Encoder {
         })
     }
 
-    fn embed(&self, imgs: &[&image::RgbImage]) -> Vec<Vec<f32>> {
+    pub(crate) fn embed(&self, imgs: &[&image::RgbImage]) -> Vec<Vec<f32>> {
         match self {
             Encoder::Clip(e) => imgs.iter().map(|i| e.embed(i)).collect(),
             Encoder::Siglip(t) => t.embed(imgs),
         }
     }
+}
+
+/// The picture a vector of the model is made from (as [`run`] reads it): `None` if it cannot be read.
+pub(crate) fn picture_for(m: VectorModel, it: &Item) -> Option<image::RgbImage> {
+    match m.input() {
+        Input::File => crate::preview::load(&it.1, &it.2, 512).ok().map(|x| x.0),
+        Input::CacheFirst => preview_cache_first(it, true).0,
+    }
+}
+
+/// Remove all vectors of the model (derived data; the background rounds read the photos in again), in small blocks
+/// so a write of the user is never held back. Returns: vectors removed.
+pub(crate) fn clear_all(db: &Db, m: VectorModel) -> usize {
+    let (table, cond) = match m.table_model() {
+        None => ("image_vector", "1=1".to_string()),
+        Some(repo) => ("image_vector_model", format!("model = '{}'", repo.replace('\'', "''"))),
+    };
+    let mut total = 0;
+    loop {
+        let Ok(tx) = db.bulk_tx() else { break };
+        let n = tx.execute(&format!("DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE {cond} LIMIT 2000)"), []).unwrap_or(0);
+        if tx.commit().is_err() || n == 0 {
+            break;
+        }
+        total += n;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    total
+}
+
+static RESET_DONE: AtomicBool = AtomicBool::new(false);
+/// A reset is running (one at a time; a second request is a no-op).
+static RESETTING: AtomicBool = AtomicBool::new(false);
+
+/// Is a reset of the vectors running?
+pub fn resetting() -> bool {
+    RESETTING.load(Ordering::Relaxed)
+}
+
+/// The app asks once after a reset whether it has to drop its loaded search state and start the vector round.
+pub fn take_reset() -> bool {
+    RESET_DONE.swap(false, Ordering::SeqCst)
+}
+
+/// User request: remove all derived image vectors of the model (also the failed markers) and the self-test's
+/// rebuild counters, wake the background round that computes them anew. Photos and description vectors stay.
+/// Removal is done in small blocks ([`clear_all`]); call it from a background thread. Returns: vectors removed
+/// (`None`: a reset was already running).
+pub fn reset(db: &Db, m: VectorModel) -> Option<usize> {
+    if RESETTING.swap(true, Ordering::SeqCst) {
+        return None;
+    }
+    // also when the removal panics: the mark must not stay set (the button would stay locked until the next start)
+    struct Running;
+    impl Drop for Running {
+        fn drop(&mut self) {
+            RESETTING.store(false, Ordering::SeqCst);
+        }
+    }
+    let running = Running;
+    let n = clear_all(db, m);
+    crate::search_selftest::reset_rebuilds(db, m);
+    eprintln!("vectors {}: reset by the user, {n} vectors removed, they are computed again", m.key());
+    RESET_DONE.store(true, Ordering::SeqCst);
+    drop(running);
+    // the user asked: no waiting behind previews or other chores (only their own pause stops it). The wish is lifted by
+    // `upkeep::done`, which only the CLIP round reports: the SigLIP round runs on its own and would leave it standing
+    // (the next scoring round would then run without its turn rules until it reports itself).
+    if !matches!(m, VectorModel::Siglip(_)) {
+        crate::upkeep::request_now(crate::upkeep::Chore::Vectors);
+    }
+    Some(n)
 }
 
 /// How a run behaves.
@@ -423,13 +527,16 @@ pub fn run(db: &Db, m: VectorModel, opt: &Run) -> Result<Outcome, String> {
             let ok: Vec<&image::RgbImage> = imgs.iter().flatten().collect();
             let mut vecs = encoder.embed(&ok).into_iter();
             let dim = m.dim();
+            if vecs.len() != ok.len() {
+                eprintln!("vectors {}: the model returned {} vectors for {} photos", m.key(), vecs.len(), ok.len());
+            }
             let saved: Vec<(i64, Vec<f32>)> = chunk
                 .iter()
                 .zip(&imgs)
                 // an entry even on error (the "failed" marker), so the file isn't tried again and again
                 .map(|((file, ..), img)| (*file, if img.is_some() { vecs.next().unwrap_or_else(|| vec![0.0; dim]) } else { vec![0.0; dim] }))
                 .collect();
-            let tx = db.conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            let tx = db.bulk_tx().map_err(|e| e.to_string())?;
             for (file, v) in &saved {
                 m.save(&tx, *file, v)?;
             }
@@ -456,6 +563,8 @@ pub fn background_clip(db: &Db) -> i64 {
     // the open work of the chore (the activity list names it with its number, also while paused)
     let missing = || progress_of(db, VectorModel::ClipB32).map_or(0, |(d, t)| (t - d).max(0) as usize);
     let n = if VectorModel::ClipB32.folder().is_some() {
+        // mostly failed markers: read those photos again (once per run)
+        crate::search_health::heal_failed_once(db, VectorModel::ClipB32);
         let open = missing();
         crate::upkeep::report_open(crate::upkeep::Chore::Vectors, open);
         let report = |n: i64| crate::upkeep::report_open(crate::upkeep::Chore::Vectors, open.saturating_sub(n.max(0) as usize));

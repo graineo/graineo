@@ -197,7 +197,7 @@ impl Relink {
                 if plan.extra > 0 {
                     dialog::hint(ui, &if plan.extra == 1 { crate::tr("1 weiteres Foto im Ordner nimmt der Abgleich danach auf.").to_string() } else { crate::trf!("{a} weitere Fotos im Ordner nimmt der Abgleich danach auf.", a = dialog::number(plan.extra)) });
                 }
-                dialog::hint(ui, crate::tr("Die Dateien bleiben, wie sie sind; nur die Bibliothek wird umgestellt. Bewertungen, Stichwörter, Sammlungen und Entwicklung bleiben erhalten."));
+                dialog::hint(ui, crate::tr("Die Dateien bleiben unverändert."));
                 if plan.lightroom {
                     dialog::hint(ui, crate::tr("Lightroom-Ordner: Ein späterer Lightroom-Import nimmt den Ort wieder aus dem Katalog. Den Ordner deshalb auch in Lightroom suchen lassen."));
                 }

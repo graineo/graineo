@@ -40,9 +40,16 @@ pub(crate) fn take_activity_result() -> Option<(Result<usize, String>, bool)> {
 }
 
 /// The switch was turned off: ask instead of switching (the setting stays on until answered).
+/// The photos are counted in the background (never open the library on the UI thread); the question appears with
+/// the number.
 pub fn request_off() {
-    let n = library::db::Db::standard().ok().map_or(0, |db| photo_ids(&db).len());
-    *ASK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ask::Off(n));
+    sysdirs::thread::background("apple-off-count", || {
+        let n = library::db::Db::standard().ok().map_or(0, |db| photo_ids(&db).len());
+        *ASK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ask::Off(n));
+        if let Some(ctx) = crate::ui_watchdog::ui_ctx() {
+            ctx.request_repaint();
+        }
+    });
 }
 
 /// Test hook (`GRAINEO_APPLE_OFF_ASK=off|remove`, own data folder only): open the question for screenshots.

@@ -14,8 +14,11 @@
 //! - Moving the mouse shows a small bar (previous, pause, next, options, end); the pointer hides after 2 s.
 //!
 //! Test hooks: `GRAINEO_SLIDESHOW=<s>` starts the slideshow s seconds after the photos of the view are there;
+//! `GRAINEO_SLIDESHOW_SCREEN=<name>` runs it on another screen (`slideshow_external.rs`).
 //! `GRAINEO_SLIDESHOW_SHARP=0` shows the previews only (comparison).
-//! `GRAINEO_SLIDESHOW_TEST="info@2;next@4;rate=3@5;bar@6;options@7;black@9;pause@10"` (seconds after the start).
+//! `GRAINEO_SLIDESHOW_TEST="info@2;next@4;rate=3@5;bar@6;options@7;black@9;pause@10"` (seconds after the start), also
+//! `screen=<Name|this>@<s>` (moves the show like the row "Bildschirm" of the options) and
+//! `remote=prev|pause|next|end@<s>` (the buttons of the control in the main window).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
@@ -24,6 +27,7 @@ use eframe::egui;
 use egui::{Color32, Pos2, Rect, Vec2};
 use serde::{Deserialize, Serialize};
 
+use crate::external_screen::{self, Screen};
 use crate::{lr, App};
 
 /// Key of the options in `settings.json`.
@@ -491,9 +495,17 @@ pub fn lru_touch(order: &mut Vec<i64>, image: i64, keep: usize) -> Vec<i64> {
     }
 }
 
+/// Is the main window in full screen (not the show's own window)? A test run with the background window counts as
+/// full already: it never takes the screen over.
+fn main_fullscreen(ctx: &egui::Context) -> bool {
+    engine::env::var_os("GRAINEO_BACKGROUND_WINDOW").is_some() || ctx.input(|i| i.raw.viewports.get(&egui::ViewportId::ROOT).and_then(|v| v.fullscreen)).unwrap_or(false)
+}
+
 #[derive(Default)]
 pub(crate) struct Slideshow {
     pub open: bool,
+    /// the screen the show runs on besides the main window (`slideshow_external.rs`); `None`: the main window
+    pub(crate) external: Option<Screen>,
     opts: Options,
     photos: Vec<Photo>,
     slides: Vec<Slide>,
@@ -507,14 +519,19 @@ pub(crate) struct Slideshow {
     want: Option<usize>,
     /// the slide before and when the change started (dissolve)
     prev: Option<(usize, f64, f64)>,
-    paused: bool,
+    pub(crate) paused: bool,
     /// time spent paused for the current slide (its time stands still)
     pause_at: Option<f64>,
     last_move: f64,
     last_pointer: Option<Pos2>,
     toast: Option<(String, f64)>,
     options_open: bool,
-    was_fullscreen: bool,
+    /// the show put the main window into full screen (and takes it out again)
+    main_fs_by_show: bool,
+    /// a window of the show was asked for full screen: its size is measured only when that has arrived
+    pub(crate) expect_fs: bool,
+    /// the show window on another screen has been asked for full screen
+    pub(crate) external_fs_sent: bool,
     targets: HashMap<i64, Option<[f32; 2]>>,
     /// union of the faces of a photo (filling never cuts them when they fit)
     face_boxes: HashMap<i64, Option<[f32; 4]>>,
@@ -551,6 +568,11 @@ pub(crate) struct Slideshow {
 impl App {
     /// Start the slideshow: the selection from two photos on, else all photos of the view from the active one.
     pub(crate) fn open_slideshow(&mut self, ctx: &egui::Context) {
+        self.open_slideshow_on(ctx, None);
+    }
+
+    /// [`Self::open_slideshow`] on another screen when one is given (it keeps its own window).
+    pub(crate) fn open_slideshow_on(&mut self, ctx: &egui::Context, screen: Option<crate::external_screen::Screen>) {
         self.sync_source(false);
         if self.entries.is_empty() {
             self.status = crate::tr("Keine Fotos für die Diashow").to_string();
@@ -558,7 +580,8 @@ impl App {
         }
         let chosen = self.selection();
         let active_image = if self.in_grid() { self.lib.active_image() } else { self.current.as_ref().and_then(|c| self.entries.get(c.index)).map(|e| e.image) };
-        let indices: Vec<usize> = if chosen.len() >= 2 { chosen } else { (0..self.entries.len()).collect() };
+        // the whole view leaves out the photos set aside; a selection takes them along (sequence_scope.rs)
+        let indices: Vec<usize> = if chosen.len() >= 2 { chosen } else { self.without_aside((0..self.entries.len()).collect()) };
         // videos are skipped: a slide waits for a still preview a video never gets, and the show stood still there
         let indices = showable(&indices, |i| self.entries[i].format.as_str());
         if indices.is_empty() {
@@ -578,8 +601,9 @@ impl App {
         s.photos = photos;
         s.start_photo = start;
         s.order_seed = (ctx.input(|i| i.time) * 1000.0) as u64 ^ 0x9e37_79b9_7f4a_7c15;
-        let r = ctx.content_rect();
+        let r = screen.as_ref().map_or_else(|| ctx.content_rect(), |sc| sc.rect);
         s.screen_aspect = r.width() / r.height().max(1.0);
+        s.external = screen;
         s.rebuild();
         s.cur = 0;
         s.shown_at = None;
@@ -606,12 +630,47 @@ impl App {
         s.sharp_failed.clear();
         s.sharp_need.clear();
         s.stored_wait.clear();
-        s.was_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        s.main_fs_by_show = false;
+        s.external_fs_sent = false;
+        s.expect_fs = s.external.as_ref().is_some_and(|sc| sc.is_real());
         s.open = true;
-        if !s.was_fullscreen {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+        if s.external.is_none() && !main_fullscreen(ctx) {
+            s.main_fs_by_show = true;
+            s.expect_fs = true;
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Fullscreen(true));
         }
         engine::log(&format!("slideshow: {} photos, {} slides", self.slideshow.photos.len(), self.slideshow.slides.len()));
+    }
+
+    /// Move the running show to another screen (`None`: the main window); same photo, same state.
+    pub(crate) fn slideshow_move(&mut self, ctx: &egui::Context, target: Option<Screen>) {
+        if !self.slideshow.open || self.slideshow.external == target {
+            return;
+        }
+        let root = egui::ViewportId::ROOT;
+        let aspect = match &target {
+            Some(sc) => sc.rect.width() / sc.rect.height().max(1.0),
+            None => ctx.input(|i| i.raw.viewports.get(&root).and_then(|v| v.inner_rect)).map_or(16.0 / 9.0, |r| r.width() / r.height().max(1.0)),
+        };
+        let s = &mut self.slideshow;
+        match &target {
+            // the main window leaves the show's full screen: it is the app again
+            Some(_) if s.main_fs_by_show => {
+                s.main_fs_by_show = false;
+                ctx.send_viewport_cmd_to(root, egui::ViewportCommand::Fullscreen(false));
+            }
+            None if !main_fullscreen(ctx) => {
+                s.main_fs_by_show = true;
+                ctx.send_viewport_cmd_to(root, egui::ViewportCommand::Fullscreen(true));
+            }
+            _ => {}
+        }
+        s.relocate(target, aspect);
+        s.expect_fs = s.main_fs_by_show || s.external.as_ref().is_some_and(|sc| sc.is_real());
+        s.opened_at = ctx.input(|i| i.time);
+        engine::log(&format!("slideshow: moved to {}", s.external.as_ref().map_or("this window", |sc| sc.name.as_str())));
+        ctx.request_repaint_of(root);
+        ctx.request_repaint();
     }
 
     /// End the slideshow; the single view (or the grid) shows the last photo seen.
@@ -621,8 +680,10 @@ impl App {
             return;
         }
         s.open = false;
-        if !s.was_fullscreen {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        s.external = None;
+        if s.main_fs_by_show {
+            s.main_fs_by_show = false;
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Fullscreen(false));
         }
         let last = s.slides.get(s.cur).map(|sl| sl.photos()[0]).and_then(|p| s.photos.get(p)).map(|p| (p.image, p.pos));
         s.extras.clear();
@@ -718,7 +779,7 @@ impl App {
             self.slideshow_overlay(ui, screen, now);
         });
         // keep moving: Ken Burns, dissolve, timer
-        if !self.slideshow.paused || self.slideshow.prev.is_some() || self.slideshow.toast.is_some() {
+        if self.slideshow.wants_frames() {
             ctx.request_repaint();
         } else {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
@@ -834,7 +895,7 @@ impl App {
         }
         // not before the window has gone full screen: the size would be the window's, and the photo would be
         // developed twice
-        let settling = !self.slideshow.was_fullscreen && !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) && now - self.slideshow.opened_at < 2.0;
+        let settling = self.slideshow.expect_fs && !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) && now - self.slideshow.opened_at < 2.0;
         if settling {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
             return;
@@ -922,7 +983,8 @@ impl App {
             self.slideshow.sharp_busy = Some((p.image, need));
             let (image, name, ctx2) = (p.image, p.name.clone(), ctx.clone());
             // the photo on screen as a render the user waits for, the next one as work for the next moments
-            let lane = if current { engine::threads::Lane::Front } else { engine::threads::Lane::Ahead };
+            // on another screen nobody waits at this window: the main window's renders go first
+            let lane = if current && self.slideshow.external.is_none() { engine::threads::Lane::Front } else { engine::threads::Lane::Ahead };
             crate::ui_threads::spawn(lane, move || {
                 let t0 = sysdirs::clock::Instant::now();
                 let result = crate::photo_copy::develop_level(&path, &settings, stored, need);
@@ -1200,11 +1262,31 @@ impl App {
         let before = self.slideshow.opts.clone();
         let mut o = before.clone();
         let w = 290.0;
+        // where the show can run: this window's screen and the others (the one it runs on now is always among them)
+        let current = self.slideshow.external.clone();
+        let mut others = external_screen::others(ctx);
+        if let Some(c) = current.as_ref().filter(|c| !others.iter().any(|s| s.id == c.id)) {
+            others.push(c.clone());
+        }
+        let mut screens: Vec<(Option<u32>, String)> = Vec::new();
+        if !others.is_empty() {
+            screens.push((None, crate::tr("Dieser").to_string()));
+            screens.extend(others.iter().map(|s| (Some(s.id), s.name.clone())));
+        }
+        let mut screen_pick = current.as_ref().map(|s| s.id);
+        let screen_before = screen_pick;
         egui::Area::new(egui::Id::unique("slideshow-options")).order(egui::Order::Foreground).fixed_pos(Pos2::new(anchor.x - w / 2.0, anchor.y - 12.0)).pivot(egui::Align2::LEFT_BOTTOM).show(ctx, |ui| {
             egui::Frame::new().fill(lr::PANEL()).stroke(egui::Stroke::new(1.0, lr::gray(0x3a))).corner_radius(4.0).inner_margin(12.0).show(ui, |ui| {
                 ui.set_width(w - 24.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 lr::subheading(ui, crate::tr("Diashow"));
+                if screens.len() > 1 {
+                    ui.horizontal(|ui| {
+                        lr::field_label_sized(ui, "Bildschirm", lr::SegRow::DEFAULT.label_w, lr::CONTROL_H);
+                        let opts: Vec<(Option<u32>, &str)> = screens.iter().map(|(v, l)| (*v, l.as_str())).collect();
+                        crate::export_ui::choice(ui, "slideshow-screen", &mut screen_pick, &opts, &[]);
+                    });
+                }
                 let mut secs = o.seconds.round() as u32;
                 lr::labeled_segmented(ui, "Dauer", &mut secs, &[(3, "3 s"), (5, "5 s"), (8, "8 s"), (12, "12 s")], lr::SegRow::DEFAULT);
                 o.seconds = secs as f32;
@@ -1220,6 +1302,10 @@ impl App {
                 lr::tip_key(ui, &r, crate::tr("Infozeile"), &crate::shortcuts::display("slideshow_info"));
             });
         });
+        if screen_pick != screen_before {
+            let target = screen_pick.and_then(|id| others.iter().find(|s| s.id == id).cloned());
+            self.slideshow_move(ctx, target);
+        }
         if o != before {
             let rebuild = o.pairs != before.pairs || o.shuffle != before.shuffle;
             if o.fill != before.fill {
@@ -1247,7 +1333,7 @@ impl App {
         s.prev = None;
     }
 
-    fn slideshow_go(&mut self, d: isize) {
+    pub(crate) fn slideshow_go(&mut self, d: isize) {
         let s = &mut self.slideshow;
         let n = s.slides.len();
         if n == 0 {
@@ -1258,7 +1344,7 @@ impl App {
         s.want_manual = true;
     }
 
-    fn slideshow_pause(&mut self, now: f64) {
+    pub(crate) fn slideshow_pause(&mut self, now: f64) {
         let s = &mut self.slideshow;
         s.paused = !s.paused;
         if s.paused {
@@ -1368,6 +1454,19 @@ impl App {
                 }
                 "photo" => self.slideshow.opts.backdrop = Backdrop::Photo,
                 "end" => self.close_slideshow(ctx),
+                c if c.starts_with("remote=") => {
+                    let n = ["prev", "pause", "next", "end"].iter().position(|k| *k == &c[7..]);
+                    if let Some(n) = n {
+                        self.slideshow_remote_command(ctx, n);
+                    }
+                }
+                c if c.starts_with("screen=") => {
+                    let name = &c[7..];
+                    let target = if name == "this" || name == "Dieser" { None } else { external_screen::find_named(ctx, name) };
+                    if target.is_some() || name == "this" || name == "Dieser" {
+                        self.slideshow_move(ctx, target);
+                    }
+                }
                 c if c.starts_with("rate=") => {
                     if let Ok(n) = c[5..].parse::<u8>() {
                         self.slideshow_rate(crate::rating::Change::Stars(n.min(5)), now);
@@ -1382,6 +1481,12 @@ impl App {
     pub(crate) fn slideshow_autostart(&mut self, ctx: &egui::Context) {
         if REQUESTED.swap(false, std::sync::atomic::Ordering::Relaxed) && !self.slideshow.open {
             self.open_slideshow(ctx);
+            return;
+        }
+        if let Some(id) = crate::slideshow_external::take_request() {
+            if let Some(screen) = crate::external_screen::find(ctx, id) {
+                self.open_slideshow_external(ctx, screen);
+            }
             return;
         }
         thread_local! {
@@ -1403,11 +1508,39 @@ impl App {
             return;
         }
         DONE.with(|d| d.set(true));
-        self.open_slideshow(ctx);
+        let screen = engine::env::var("GRAINEO_SLIDESHOW_SCREEN").ok().and_then(|n| crate::external_screen::find_named(ctx, &n));
+        self.open_slideshow_on(ctx, screen);
     }
 }
 
 impl Slideshow {
+    /// Does the show cover the main window (so the rest of the app is not drawn)?
+    pub(crate) fn takes_window(&self) -> bool {
+        self.open && self.external.is_none()
+    }
+
+    /// Run on `target` (`None`: the main window) with the shape `aspect`: the photo on screen stays, the sizes
+    /// needed are measured again, the window asks for full screen anew.
+    pub(crate) fn relocate(&mut self, target: Option<Screen>, aspect: f32) {
+        let current = self.slides.get(self.cur).map(|sl| sl.photos()[0]);
+        self.external = target;
+        self.screen_aspect = aspect;
+        self.external_fs_sent = false;
+        self.sharp_need.clear();
+        self.last_screen = Vec2::ZERO;
+        // the same start photo and seed: the order stays, only pairs may fall differently on another shape
+        self.rebuild();
+        self.cur = current.and_then(|p| self.slides.iter().position(|x| x.photos().contains(&p))).unwrap_or(0);
+        self.want = None;
+        self.prev = None;
+        self.last_drawn = None;
+    }
+
+    /// Does the show want a frame right after this one (it moves, or a mark is fading)?
+    pub(crate) fn wants_frames(&self) -> bool {
+        !self.paused || self.prev.is_some() || self.toast.is_some()
+    }
+
     fn rebuild(&mut self) {
         let o = order(self.photos.len(), self.opts.shuffle, self.order_seed, self.start_photo);
         let photos = &self.photos;
@@ -1617,5 +1750,46 @@ mod tests {
         assert!((two[0].height() - two[1].height()).abs() < 0.01);
         assert!(two[0].right() < two[1].left());
         assert!(screen.shrink(30.0).contains_rect(two[0]) && screen.shrink(30.0).contains_rect(two[1]));
+    }
+
+    fn show_with(n: usize) -> Slideshow {
+        let photos: Vec<Photo> = (0..n).map(|i| Photo { image: i as i64, file: i as i64, pos: i, aspect: 1.5, name: format!("p{i}"), rotate: 0 }).collect();
+        let mut s = Slideshow { open: true, photos, order_seed: 7, screen_aspect: 1.6, ..Default::default() };
+        s.opts.shuffle = true;
+        s.opts.pairs = false;
+        s.rebuild();
+        s
+    }
+
+    #[test]
+    fn moving_the_show_to_another_screen_and_back_keeps_photo_pause_and_order() {
+        let mut s = show_with(12);
+        s.cur = 5;
+        s.paused = true;
+        s.pause_at = Some(3.0);
+        let photo = s.slides[s.cur].photos()[0];
+        let order: Vec<Slide> = s.slides.clone();
+        let tv = Screen { id: 9, name: "TV".into(), rect: Rect::from_min_size(Pos2::new(1500.0, 0.0), Vec2::new(1920.0, 1080.0)) };
+        s.relocate(Some(tv.clone()), 16.0 / 9.0);
+        assert_eq!(s.external.as_ref(), Some(&tv));
+        assert!(!s.takes_window());
+        assert_eq!(s.slides[s.cur].photos()[0], photo, "same photo");
+        assert!(s.paused && s.pause_at == Some(3.0), "still paused");
+        assert_eq!(s.slides, order, "same order (the seed stays, singles on any screen)");
+        s.relocate(None, 1.6);
+        assert!(s.takes_window());
+        assert_eq!(s.slides[s.cur].photos()[0], photo);
+        assert!(s.paused);
+        assert_eq!(s.slides, order);
+    }
+
+    #[test]
+    fn a_moving_show_wants_every_frame_a_paused_one_does_not() {
+        let mut s = show_with(3);
+        assert!(s.wants_frames());
+        s.paused = true;
+        assert!(!s.wants_frames());
+        s.prev = Some((0, 1.0, 0.0));
+        assert!(s.wants_frames());
     }
 }

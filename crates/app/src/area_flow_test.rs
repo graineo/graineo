@@ -187,6 +187,10 @@ fn library_commands_leave_for_the_grid_cleanly() {
         r.frame();
         assert_eq!(r.a.current_area(), Area::Photos, "{area:?}");
         assert!(r.a.in_grid() && !r.a.darkroom.active && !r.a.print_room.open, "{area:?}");
+        // the dialog is a modal: while it is open no command reaches the app (key_scope.rs), so close it as the
+        // user would before the next round
+        assert!(r.a.lib.close_arrange(), "{area:?}: the dialog was opened");
+        r.frame();
     }
     // from the single image too: the funnel and the keyword dialog go through `show_photos`
     r.open(1);

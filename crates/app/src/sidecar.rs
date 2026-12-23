@@ -199,6 +199,7 @@ fn save_to_library(x3f: &Path, loc: (i64, bool), s: &Settings, meta: &Meta) -> R
     }
     let json = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
     library::store::set_develop(loc.0, None, Some(json));
+    crate::raster_fill::note_saved(x3f, None, &settings);
     Ok(())
 }
 

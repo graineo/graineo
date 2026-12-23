@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use engine::jobs::{Job, EXPORT_CANCEL};
 
@@ -30,6 +31,17 @@ impl App {
             }
             return;
         }
+        self.export_watermark.flush();
+        // a watermark whose text needs the capture time of a viewed folder: its file headers are read first, in the
+        // background; `export_headers_poll` goes on
+        if self.export_headers_first(&indices, &dir) {
+            return;
+        }
+        self.export_go(indices, dir);
+    }
+
+    /// The rest of [`Self::export`]: pairs, the order, the queue.
+    pub(crate) fn export_go(&mut self, indices: Vec<usize>, dir: PathBuf) {
         // RAW+JPEG pairs: the files chosen in the dialog (export_pairs.rs); entries added for that go again afterwards
         let keep = self.entries.len();
         let indices = self.export_pair_items(indices);
@@ -71,6 +83,20 @@ impl App {
             let mut names = self.export_job_names(&written);
             // the development alone, before the output settings go into the copy (`export_changed.rs`)
             let dev: Vec<u64> = written.iter().map(|&i| crate::export_changed::development_fingerprint(&self.entries[i].settings)).collect();
+            // the watermark (finished images): the font and image are read once, the text is filled per photo
+            // the watermark: the font and image are read once (they were made on a helper thread: the order is only
+            // given while they are there, `export_watermark_problem`), the text is filled per photo
+            if let Some(problem) = self.export_watermark_problem() {
+                let cause = match problem {
+                    crate::export_watermark::Problem::Preparing => crate::tr("Wasserzeichen wird vorbereitet …"),
+                    crate::export_watermark::Problem::NoImage => crate::tr("noch kein Bild gewählt"),
+                    crate::export_watermark::Problem::ImageMissing => crate::tr("Bild nicht lesbar"),
+                };
+                self.export_note(cause);
+                return None;
+            }
+            let wake = self.export_wake();
+            let mark = (self.export_format.is_finished_image() && self.export_watermark.active()).then(|| (Arc::new(self.export_watermark.spec.clone()), self.export_watermark.assets(wake)));
             let items = written
                 .into_iter()
                 .map(|i| {
@@ -84,18 +110,32 @@ impl App {
                     }
                     st.output_filter = self.export_resize;
                     st.output_sharpen = if self.export_format.is_finished_image() { self.export_sharpen } else { Default::default() };
+                    st.output_watermark = mark.as_ref().map(|(spec, assets)| self.export_watermark_for(i, assets, spec));
                     engine::output::without_tone_eq_mask(&mut st);
                     (self.entries[i].path.clone(), st, self.entries[i].image, self.entries[i].meta.clone())
                 })
                 .collect::<Vec<_>>();
             let paths = items.iter().map(|(p, ..)| p.clone()).collect();
             // what makes the file: development and output settings ("overwrite if changed")
-            let output = format!("{:?}|{:?}|{:?}|{}|{:?}|{}", self.export_format, self.export_engine, self.export_color_space, self.export_as_print, serde_json::to_string(&self.export_options).unwrap_or_default(), self.export_gain_map);
-            stamps = items
-                .iter()
-                .zip(dev)
-                .map(|((p, st, ..), dev)| export_stamps::Stamped { path: p.clone(), state: export_stamps::fingerprint(&format!("{}|{output}", serde_json::to_string(st).unwrap_or_default())), dev })
-                .collect();
+            let wm = if mark.is_some() { serde_json::to_string(&self.export_watermark.spec).unwrap_or_default() } else { String::new() };
+            let output = format!("{:?}|{:?}|{:?}|{}|{:?}|{}|{wm}", self.export_format, self.export_engine, self.export_color_space, self.export_as_print, serde_json::to_string(&self.export_options).unwrap_or_default(), self.export_gain_map);
+            let mut stamped = Vec::with_capacity(items.len());
+            for ((p, st, image, _), dev) in items.iter().zip(dev) {
+                // what the photo's file is made of besides the development: the output size, the filter, the output
+                // sharpening and the doubling (not part of the stored settings), and the watermark text as it is
+                // drawn into this photo (title and author come from the library and change without the photo changing)
+                let made = export_stamps::made_of(st);
+                let text = match &st.output_watermark {
+                    Some(w) if watermark::text::has_authors(&w.text) => {
+                        let (creator, copyright) = self.export_watermark_authors(*image, p);
+                        watermark::text::fill_authors(&w.text, creator.as_deref(), copyright.as_deref())
+                    }
+                    Some(w) => w.text.clone(),
+                    None => String::new(),
+                };
+                stamped.push(export_stamps::Stamped { path: p.clone(), state: export_stamps::fingerprint(&format!("{}|{output}|{made}|{text}", serde_json::to_string(st).unwrap_or_default())), dev });
+            }
+            stamps = stamped;
             self.export_mark_unchanged(&mut names, &stamps, &dir);
             let job = Job::Export { items, format: self.export_format, engine: self.export_engine, dir: dir.clone(), gain_map: self.export_gain_map, allow_missing_profiles: false, as_print: self.export_as_print, color_space: self.export_color_space, options: self.export_options.clone(), names };
             (job, paths, true)
@@ -137,10 +177,11 @@ impl App {
 
     /// Once per frame: the write test of the running order is done -> its job goes on (or the order ends).
     pub(crate) fn poll_export_probe(&mut self) {
+        self.export_headers_poll();
         let Some(p) = &self.export_probe else { return };
         if EXPORT_CANCEL.load(Ordering::SeqCst) {
             self.export_probe = None;
-            self.export_order_ended(Outcome::Cancelled, 0);
+            self.export_order_ended(Outcome::Cancelled, 0, &[]);
             return;
         }
         match p.poll() {
@@ -152,21 +193,41 @@ impl App {
                 if !self.export_naming.beside && self.export_dir.as_ref() == Some(&dir) {
                     self.export_dir = None;
                 }
-                self.export_order_ended(Outcome::Failed, 0);
+                self.export_order_ended(Outcome::Failed, 0, &[]);
             }
             export_probe::Poll::Ready => {
                 self.export_probe = None;
                 let Some(order) = self.export_queue.running_mut() else { return };
                 let Some(job) = order.job.take() else { return };
-                if order.check_profiles {
-                    self.export_status = crate::tr("Look-Profile werden geprüft …").into();
-                    self.profile_export = Some(film_profiles_ui::ExportCheck::new(&self.egui_ctx, job));
-                } else {
-                    self.export_status = crate::tr("Export startet …").into();
-                    self.worker.send(job);
-                }
+                // photos with a pending bitmap mask get it first (raster_fill.rs), then the look-profile check
+                self.export_masks_then(job);
             }
         }
+    }
+
+    /// The job of the running order after its masks: the look-profile check, or straight to the engine.
+    pub(crate) fn export_dispatch(&mut self, job: Job) {
+        let Some(order) = self.export_queue.running() else { return };
+        if order.check_profiles {
+            self.export_status = crate::tr("Look-Profile werden geprüft …").into();
+            self.profile_export = Some(film_profiles_ui::ExportCheck::new(&self.egui_ctx, job));
+        } else {
+            self.export_status = crate::tr("Export startet …").into();
+            self.worker.send(job);
+        }
+    }
+
+    /// The masks of a photo of the running order could not be computed (the computation panicked): the order fails
+    /// with that photo instead of exporting it without its local corrections.
+    pub(crate) fn export_masks_failed(&mut self, path: PathBuf) {
+        self.notes.fault(activity::Fault { title: crate::tr("Export fehlgeschlagen").into(), cause: crate::tr("Masken konnten nicht berechnet werden").into(), subject: sysdirs::display_path(&path), reveal: None, retry: None });
+        let failed = [path];
+        self.export_order_ended(Outcome::Failed, failed.len(), &failed);
+    }
+
+    /// The running order was cancelled before its job went to the engine.
+    pub(crate) fn export_order_cancelled(&mut self) {
+        self.export_order_ended(Outcome::Cancelled, 0, &[]);
     }
 
     /// Once per frame: the look-profile check of the running order.
@@ -176,7 +237,7 @@ impl App {
             film_profiles_ui::ExportStep::Waiting => {}
             film_profiles_ui::ExportStep::Aborted => {
                 self.profile_export = None;
-                self.export_order_ended(Outcome::Cancelled, 0);
+                self.export_order_ended(Outcome::Cancelled, 0, &[]);
             }
             film_profiles_ui::ExportStep::Done(job) => {
                 self.profile_export = None;
@@ -211,6 +272,12 @@ impl App {
             outcome = Outcome::Done;
             let target = dir.clone().map(crate::activity_done::Target::Directory);
             self.notes.complete(engine::text!("Export fertig · {a}", a = if total == 1 { engine::text::Text::of("1 Foto") } else { engine::text!("{n} Fotos", n = total) }), ctx.input(|i| i.time), target);
+            // photos whose pending bitmap mask could not be computed went out without it (raster_fill.rs)
+            let without = crate::raster_fill::take_without_mask();
+            if without > 0 {
+                let text = if without == 1 { engine::text::Text::of("1 Foto ohne Maske exportiert") } else { engine::text!("{n} Fotos ohne Maske exportiert", n = without) };
+                self.notes.complete(text, ctx.input(|i| i.time), None);
+            }
         } else {
             let all = failures.iter().any(|(p, _)| p.is_none()) || failures.len() >= total;
             outcome = if all { Outcome::Failed } else { Outcome::Partly };
@@ -238,11 +305,12 @@ impl App {
             let (after, dir) = (order.after.clone(), order.dir.clone());
             self.export_after_finished(ctx, &after, &dir, succeeded);
         }
-        self.export_order_ended(outcome, failures.len());
+        let failed_paths: Vec<PathBuf> = failures.iter().filter_map(|(p, _)| p.clone()).collect();
+        self.export_order_ended(outcome, failures.len(), &failed_paths);
     }
 
     /// The running order ended: into the history, then the next one.
-    fn export_order_ended(&mut self, outcome: Outcome, failed: usize) {
+    fn export_order_ended(&mut self, outcome: Outcome, failed: usize, failed_paths: &[PathBuf]) {
         self.exporting = false;
         if outcome == Outcome::Cancelled {
             self.export_status = "Abgebrochen".into();
@@ -250,13 +318,15 @@ impl App {
         if let Some(order) = self.export_queue.finish() {
             // one moment for the history and the index: the history finds the photos of an export by it
             let at = now_secs();
-            // failed photos have no file: they are written again next time whatever the index says
+            // a failed photo gets no new stamp: an older file of it may still be there, and with the new stamp it would
+            // count as up to date ("overwrite if changed") and stay as it is
+            let written = export_stamps::without_failed(&order.stamps, failed_paths);
             if matches!(outcome, Outcome::Done | Outcome::Partly) {
                 let target = export_stamps::target(order.template.as_deref(), &order.dir);
-                self.export_history.index.record(&target, &order.stamps, at, &order.label);
+                self.export_history.index.record(&target, &written, at, &order.label);
             }
             let photos: Vec<std::path::PathBuf> = if matches!(outcome, Outcome::Done | Outcome::Partly) {
-                order.stamps.iter().take(crate::export_history::PHOTOS_LIMIT).map(|s| s.path.clone()).collect()
+                written.iter().take(crate::export_history::PHOTOS_LIMIT).map(|s| s.path.clone()).collect()
             } else {
                 Vec::new()
             };

@@ -41,7 +41,7 @@ pub fn forget_names() {
 
 /// Folder of the working copies (originals from Apple Photos for editing); can be emptied at any time.
 pub fn cache() -> PathBuf {
-    crate::cache_folder().parent().map(|p| p.join("apple-photos-originals")).unwrap_or_else(|| sysdirs::process::temp_dir().join("graineo-apple-photos-originals"))
+    sysdirs::cache_root::dir(sysdirs::cache_root::CacheArea::AppleOriginals)
 }
 
 /// Used space and number of working copies.
@@ -88,7 +88,7 @@ pub fn original(path: &Path) -> Result<PathBuf, String> {
     if target.is_file() {
         return Ok(target);
     }
-    sysdirs::vfs::create_dir_all(cache()).map_err(|e| e.to_string())?;
+    sysdirs::cache_root::create_dir_all(cache()).map_err(|e| e.to_string())?;
     // Test hook: GRAINEO_NO_PHOTOKIT=1 – test runs never query Apple Photos (no dialog, no iCloud download)
     if std::env::var_os("GRAINEO_NO_PHOTOKIT").is_some() {
         return Err("PhotoKit in Testläufen abgeschaltet".into());

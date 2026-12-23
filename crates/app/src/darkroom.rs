@@ -615,6 +615,8 @@ impl App {
         if self.in_grid() {
             self.to_single_image();
         }
+        // crop, picker, measuring field and the photo modes belong to Develop
+        self.end_photo_modes();
         self.tab = Tab::Develop;
         self.profile_browser = false;
         self.darkroom.active = true;
@@ -663,7 +665,7 @@ impl App {
     /// Darkroom keys, before all other shortcuts: ⇧D on/off, F6 thumbnail strip, Tab "Image only",
     /// Esc closes inner layers only (the key is consumed so that Esc does not also jump to the grid).
     pub(crate) fn darkroom_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() || self.lib.import_open() || ctx.memory(|m| m.top_modal_layer().is_some()) || self.tab == Tab::Library {
+        if ctx.egui_wants_keyboard_input() || self.lib.import_open() || crate::key_scope::window_above(ctx) || self.slideshow.takes_window() || self.tab == Tab::Library {
             return;
         }
         if crate::shortcuts::pressed(ctx, "darkroom") {
@@ -678,7 +680,7 @@ impl App {
         let none_mods = egui::Modifiers::NONE;
         // F6 / F7 / F8 as in Develop: filmstrip, film list, tray (also out of "image only")
         for (key, part) in [(egui::Key::F6, Part::Strip), (egui::Key::F7, Part::Left), (egui::Key::F8, Part::Right)] {
-            if ctx.input_mut(|i| i.consume_key(none_mods, key)) {
+            if ctx.input_mut(|i| i.consume_key(none_mods, key)) && !self.reveal_from_preview(ctx, crate::full_preview::Reveal::All) {
                 self.darkroom_toggle_part(part);
             }
         }
@@ -687,7 +689,9 @@ impl App {
         }
         // Tab is already intercepted by the app's input hook (Tab belongs to the panels)
         if let Some(shift) = self.tab_pressed.take() {
-            self.toggle_panels(shift);
+            if !self.reveal_from_preview(ctx, crate::full_preview::Reveal::All) {
+                self.toggle_panels(shift);
+            }
         }
         // while a section is dragged Escape belongs to the drag (it cancels it, `section_dock`): leaving the darkroom
         // then took the tray away under the held section and the drag never ended (monkey test, section_fuzz.rs)
@@ -704,6 +708,12 @@ impl App {
                 "darkroom comparison (A | B / without film)"
             } else if crate::masks_ui::finish(ctx) {
                 "darkroom dodge brush"
+            } else if self.full_preview_on() {
+                self.leave_full_preview(ctx, "Esc");
+                "full preview"
+            } else if self.escape_full_screen(ctx) {
+                // as in the single view: the full screen is the outermost layer
+                "app fullscreen"
             } else {
                 // Esc never leaves the darkroom (no "where to?"); the way out is the library
                 // button of the rail (or the module tabs and the shortcut of the area)
@@ -1291,6 +1301,12 @@ mod window_tests {
         frame(&mut a, vec![press(egui::Key::D)]);
         frame(&mut a, vec![key_event(egui::Key::Escape, egui::Modifiers::NONE)]);
         assert!(a.darkroom_active() && !a.in_grid(), "Esc without an open layer stays in the darkroom");
+        // F: photo only; Esc ends it (and only it), the darkroom stays
+        frame(&mut a, vec![key_event(egui::Key::F, egui::Modifiers::NONE)]);
+        frame(&mut a, vec![press(egui::Key::F)]);
+        assert!(a.full_preview_on() && a.darkroom.image_only, "F shows only the photo");
+        frame(&mut a, vec![key_event(egui::Key::Escape, egui::Modifiers::NONE)]);
+        assert!(!a.full_preview_on() && !a.darkroom.image_only && a.darkroom_active(), "Esc ends photo only");
         // to the grid: the darkroom has ended
         a.enter_darkroom();
         a.to_grid();

@@ -51,6 +51,7 @@ impl Preset {
                     detail_structure: cur.detail_structure,
                     nr_luma: cur.nr_luma,
                     nr_chroma: cur.nr_chroma,
+                    nr_banding: cur.nr_banding,
                     quattro_detail: cur.quattro_detail,
                     // binning belongs to the noise of the photo, not to a look
                     binning: cur.binning,
@@ -349,6 +350,8 @@ impl P {
             grade_balance: self.bal,
             fade: self.fade,
             grain_amount: self.grain[0],
+            // the built-in looks keep their value-noise grain (they were made with it)
+            grain_kind: if self.grain[0] > 0.0 { develop::settings::GrainKind::Digital } else { d.grain_kind },
             grain_size: if self.grain[0] > 0.0 { self.grain[1] } else { d.grain_size },
             grain_rough: if self.grain[0] > 0.0 { self.grain[2] } else { d.grain_rough },
             vignette: self.vig[0],

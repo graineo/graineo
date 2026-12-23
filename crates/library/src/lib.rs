@@ -16,6 +16,7 @@ pub mod reconcile;
 pub use pools::foreground;
 pub mod header_pass;
 pub mod upkeep;
+pub mod write_priority;
 pub mod housekeeping;
 pub mod folder_model;
 pub mod camera_names;
@@ -30,20 +31,27 @@ pub mod pair_version;
 pub mod apple_photos;
 pub mod apple_originals;
 pub mod sidecar;
+pub mod cache_location;
+pub mod cache_move;
 pub mod platform;
 pub mod watch;
 pub mod similar;
+pub mod semantic_anchor;
 pub mod image_vectors;
 pub mod aesthetic;
+pub mod embed_fields;
+pub mod embed_writer;
 pub mod files;
 pub mod db;
 pub mod id_sequence;
 pub mod manage;
+pub mod collection_sequence;
 pub mod duplicates;
 pub mod series;
 pub mod merge;
 pub mod engine_host;
 pub mod export_link;
+pub mod export_outputs;
 pub mod series_quality;
 pub mod duplicate_cleanup;
 pub mod trash_batch;
@@ -125,7 +133,8 @@ pub mod pth;
 // SigLIP 2 for the semantic search (stages "Ausgewogen" and "Beste Treffer")
 pub mod sentencepiece;
 pub mod siglip;
-pub mod sky_check;
+pub mod search_health;
+pub mod search_selftest;
 pub mod search_model;
 pub mod xlmr;
 pub mod semantic_backfill;
@@ -140,8 +149,11 @@ pub mod keyword_arrange;
 pub mod keyword_rules;
 pub mod keyword_suggest;
 pub mod content_keywords;
+pub mod safe_replace;
+mod safe_replace_sys;
 pub mod store;
 pub mod develop_history;
+pub mod develop_snapshot;
 pub mod mask_raster;
 pub mod sidecar_import;
 pub mod location;
@@ -242,31 +254,36 @@ pub fn real_db_path() -> PathBuf {
 
 /// Name of the preview folder: on macOS a package (the Finder shows it as a single file, the app declares the
 /// type `graineopreviews` in its Info.plist), elsewhere a normal folder.
-pub const PREVIEW_FOLDER: &str = if cfg!(target_os = "macos") { "graineo Previews.graineopreviews" } else { "previews" };
+pub use sysdirs::cache_root::PREVIEW_FOLDER;
 
 /// Default location of the preview cache (can be overridden with `GRAINEO_PREVIEW_DIR`).
 pub fn cache_folder() -> PathBuf {
-    if let Some(p) = std::env::var_os("GRAINEO_PREVIEW_DIR") {
-        return PathBuf::from(p);
-    }
-    cache_base().join(PREVIEW_FOLDER)
+    sysdirs::cache_root::dir(sysdirs::cache_root::CacheArea::Previews)
 }
 
 fn cache_base() -> PathBuf {
-    match std::env::var_os("GRAINEO_DATA_DIR").map(PathBuf::from).or_else(test_binary_dir) {
-        Some(p) => p,
-        None => sysdirs::app_cache_dir(APP).unwrap_or_else(|| sysdirs::process::temp_dir().join(APP)),
-    }
+    sysdirs::cache_root::root()
 }
 
 /// Previous location of the preview cache (`previews` next to the package), if it differs from the current one:
 /// it is moved into the package once ([`preview::move_into`]).
 pub fn legacy_cache_folder() -> Option<PathBuf> {
-    if std::env::var_os("GRAINEO_PREVIEW_DIR").is_some() {
-        return None;
+    sysdirs::cache_root::legacy_previews()
+}
+
+/// Identity of this library (`info.library_uid`, 128 random bits as hex), created on first request. A rebuilt
+/// library gets a new one. The cache folder at a chosen place carries it, so by-ID parts of a cache are never used
+/// with another library.
+pub fn library_uid(db: &db::Db) -> String {
+    if let Some(v) = db.info("library_uid").filter(|v| v.len() == 32 && v.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return v;
     }
-    let old = cache_base().join("previews");
-    (old != cache_folder()).then_some(old)
+    use std::hash::{BuildHasher, Hasher};
+    // `RandomState` is seeded by the system's random source: two independent 64-bit words
+    let word = || std::collections::hash_map::RandomState::new().build_hasher().finish();
+    let uid = format!("{:016x}{:016x}", word(), word());
+    let _ = db.set_info("library_uid", &uid);
+    uid
 }
 
 /// The Lightroom catalog chosen for the import (remembered in the library, `None` if none was chosen yet).

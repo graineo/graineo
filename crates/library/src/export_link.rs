@@ -90,7 +90,8 @@ pub fn take_in(db: &Db, exported: &Path, image: i64) -> R<Option<i64>> {
 /// wrote as an export of the same original (marked in `exported_file`). Every other file inside a folder of the
 /// library is an original (import, sync, Lightroom, camera JPEG of a RAW+JPEG pair, a file the sync has not seen yet)
 /// and is never replaced, whatever stack it is in: the export gets a free name instead. A target outside every
-/// folder of the library (an export folder chosen by the user): yes, unless the target was planned `beside` the
+/// folder of the library (an export folder chosen by the user): only a file an earlier export wrote and that is
+/// unchanged since ([`crate::export_outputs`]), unless the target was planned `beside` the
 /// original ("next to the original" in a folder the library does not know, e.g. a folder only looked at): there the
 /// file may be another photo's original (the camera JPEG of the RAW being exported), which graineo cannot tell
 /// from an earlier export, so nothing is replaced. Library not available: no.
@@ -98,7 +99,8 @@ pub fn may_replace(db: Option<&Db>, target: &Path, image: i64, beside: bool) -> 
     let Some(db) = db else { return false };
     let Some(dir) = target.parent() else { return false };
     if place_of(db, dir).is_none() {
-        return !beside;
+        // a folder the user chose: only the file an export of graineo wrote (path, size and time as written)
+        return !beside && crate::export_outputs::is_own(target);
     }
     let Some(t) = db.image_to_path(target) else { return false };
     let marked: Option<i64> = db
@@ -301,7 +303,12 @@ mod tests {
         // outside every library folder: the user's export folder, replacing is allowed; no library: never
         let other = l.dir.join("elsewhere");
         std::fs::create_dir_all(&other).unwrap();
-        assert!(may_replace(Some(&l.db), &other.join("A.jpg"), raw, false));
+        std::fs::write(other.join("A.jpg"), b"foreign").unwrap();
+        assert!(!may_replace(Some(&l.db), &other.join("A.jpg"), raw, false), "a foreign file of the same name stays");
+        crate::export_outputs::note(&other.join("A.jpg"));
+        assert!(may_replace(Some(&l.db), &other.join("A.jpg"), raw, false), "an earlier export of graineo");
+        std::fs::write(other.join("A.jpg"), b"changed afterwards").unwrap();
+        assert!(!may_replace(Some(&l.db), &other.join("A.jpg"), raw, false), "changed since: foreign");
         assert!(!may_replace(None, &other.join("A.jpg"), raw, false));
         let _ = std::fs::remove_dir_all(&l.dir);
     }
@@ -318,8 +325,10 @@ mod tests {
         let raw = l.orig;
         assert!(!may_replace(Some(&l.db), &viewed.join("IMG_1.JPG"), raw, true), "camera JPEG beside its RAW");
         assert!(!may_replace(Some(&l.db), &viewed.join("IMG_1.jpg"), raw, true), "also in another case");
-        // the export folder the user chose: unchanged, replacing stays allowed
-        assert!(may_replace(Some(&l.db), &viewed.join("IMG_1.JPG"), raw, false));
+        // the export folder the user chose: only after graineo wrote that file itself
+        assert!(!may_replace(Some(&l.db), &viewed.join("IMG_1.JPG"), raw, false), "foreign file");
+        crate::export_outputs::note(&viewed.join("IMG_1.JPG"));
+        assert!(may_replace(Some(&l.db), &viewed.join("IMG_1.JPG"), raw, false), "own earlier export");
         let _ = std::fs::remove_dir_all(&l.dir);
     }
 

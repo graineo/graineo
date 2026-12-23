@@ -39,7 +39,7 @@ fn build(dir: &std::path::Path, n: usize) -> Db {
                 b32.execute(rusqlite::params![i, v512]).unwrap();
             }
             if i % 2 == 0 {
-                l14.execute(rusqlite::params![i, library::module::CLIP_L14.repo, v768]).unwrap();
+                l14.execute(rusqlite::params![i, library::module::CLIP_L14.repo(), v768]).unwrap();
             }
         }
     }

@@ -423,8 +423,22 @@
     "action": "FullPreview",
     "text_id": "menu-full-preview",
     "de": "Vollbild-Vorschau",
-    "shortcut": "full_screen",
+    "shortcut": "full_preview",
     "symbol": "arrow.up.left.and.arrow.down.right"
+  },
+  {
+    "action": "FullPreviewScreen",
+    "text_id": "menu-full-preview-screen",
+    "de": "Vollbild-Vorschau, ganzer Bildschirm",
+    "shortcut": "full_preview_screen",
+    "symbol": "arrow.up.left.and.arrow.down.right"
+  },
+  {
+    "action": "WindowFullScreen",
+    "text_id": "menu-window-full-screen",
+    "de": "Vollbild",
+    "shortcut": null,
+    "symbol": "rectangle.expand.vertical"
   },
   {
     "action": "Slideshow",
@@ -626,6 +640,90 @@
     "action": "MoveToolSide",
     "text_id": "menu-move-tool-side",
     "de": "Werkzeug auf die andere Seite",
+    "shortcut": null,
+    "symbol": null
+  },
+  {
+    "action": "StoryBand",
+    "text_id": "menu-story-band",
+    "de": "Erzählband",
+    "shortcut": null,
+    "symbol": null
+  },
+  {
+    "action": "OrderFirst",
+    "text_id": "menu-order-first",
+    "de": "An den Anfang",
+    "shortcut": null,
+    "symbol": null
+  },
+  {
+    "action": "OrderEarlier",
+    "text_id": "menu-order-earlier",
+    "de": "Nach vorn",
+    "shortcut": null,
+    "symbol": null
+  },
+  {
+    "action": "OrderLater",
+    "text_id": "menu-order-later",
+    "de": "Nach hinten",
+    "shortcut": null,
+    "symbol": null
+  },
+  {
+    "action": "OrderRowUp",
+    "text_id": "menu-order-row-up",
+    "de": "Eine Zeile nach oben",
+    "shortcut": null,
+    "symbol": null
+  },
+  {
+    "action": "OrderRowDown",
+    "text_id": "menu-order-row-down",
+    "de": "Eine Zeile nach unten",
+    "shortcut": null,
+    "symbol": null
+  },
+  {
+    "action": "OrderLast",
+    "text_id": "menu-order-last",
+    "de": "Ans Ende",
+    "shortcut": null,
+    "symbol": null
+  },
+  {
+    "action": "OrderLift",
+    "text_id": "menu-order-lift",
+    "de": "Aufnehmen",
+    "shortcut": null,
+    "symbol": null
+  },
+  {
+    "action": "OrderDrop",
+    "text_id": "menu-order-drop",
+    "de": "Hier ablegen",
+    "shortcut": null,
+    "symbol": null
+  },
+  {
+    "action": "OrderChapter",
+    "text_id": "menu-order-chapter",
+    "de": "Kapitel hier beginnen",
+    "shortcut": null,
+    "symbol": null
+  },
+  {
+    "action": "OrderAside",
+    "text_id": "menu-order-aside",
+    "de": "Beiseitelegen",
+    "shortcut": null,
+    "symbol": null
+  },
+  {
+    "action": "OrderUnaside",
+    "text_id": "menu-order-unaside",
+    "de": "Zurücklegen",
     "shortcut": null,
     "symbol": null
   }

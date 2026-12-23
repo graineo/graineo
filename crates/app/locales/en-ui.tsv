@@ -87,7 +87,6 @@ Sichern	Save
 Smart-Sammlung mit {a} sichern	Save smart collection with {a}
 Treffer	match
 Treffern	matches
-Die Sammlung merkt sich die Regel, nicht die Fotos: neue passende Fotos kommen von selbst hinzu.	The collection remembers the rule, not the photos: new matching photos are added automatically.
 Regel	Rule
 Ordner ansehen · {a}	View folder · {a}
 Duplikate · {a} gleich, {b} ähnlich (Gruppen)	Duplicates · {a} identical, {b} similar (groups)
@@ -147,7 +146,6 @@ Zur Schnellsammlung hinzugefügt	Added to Quick Collection
 Als Sammlung sichern …  ⌥⌘B	Save as Collection…  ⌥⌘B
 Schnellsammlung leeren …  ⇧⌘B	Clear Quick Collection…  ⇧⌘B
 Schnellsammlung leeren?	Clear Quick Collection?
-Die Fotos bleiben in der Bibliothek, nur die Auswahl in der Schnellsammlung wird aufgehoben.	The photos stay in the library; they’re only removed from the Quick Collection.
 Foto	photo
 Fotos	photos
 Leeren	Clear
@@ -192,7 +190,6 @@ Begleitdateien	Sidecar files
 {a} neu geschrieben ({b} waren defekt) · {c} aus Datei übernommen · {d} in Datei geschrieben · {e} offen (Anlegen aus)	{a} rewritten ({b} were damaged) · {c} read from file · {d} written to file · {e} pending (creation off)
 Wieder verknüpft	Relinked
 nicht 	not 
-{a} – ⌘Z macht es rückgängig	{a} – press ⌘Z to undo
 Nichts rückgängig zu machen	Nothing to undo
 Rückgängig: {a}	Undo: {a}
 Ordner „{old_name}“ umbenennen	Rename folder “{old_name}”
@@ -397,7 +394,7 @@ Wie weit sich die Lichthöfe ausbreiten.	How far the halos spread.
 Die ganze Bibliothek und feste Auswahlen.	The whole library and fixed selections.
 Die Ordner auf der Platte, genau wie sie sind.	The folders on disk, exactly as they are.
 Sammlungen und Sammlungssätze aus Lightroom.	Collections and collection sets from Lightroom.
-Reihenfolge wie im importierten Katalog. Smart-Sammlungen (⚙) kommen mit Namen und Regel; die Regel steht beim Öffnen in der Titelzeile, nicht übersetzbare Regeln sind dort vermerkt.	Order as in the imported catalog. Smart collections (⚙) come with name and rule; the rule is shown in the title line when you open one, rules that can’t be converted are marked there.
+Reihenfolge wie im importierten Katalog. Smart-Sammlungen (⚙) kommen mit Namen und Regel; die Regel steht beim Öffnen in der Titelzeile, nicht übersetzbare Regeln sind dort vermerkt.\n\n## Eigene Reihenfolge\nIn einer Sammlung ist „Eigene Reihenfolge“ der erste Eintrag des Sortiermenüs. Dort ziehst du Fotos im Raster an eine neue Stelle (Einfügelinie), oder du bewegst die Auswahl mit ⌘← / ⌘→ (mit ⇧ an den Anfang bzw. ans Ende) oder über „Ordnen“ im Kontextmenü; ⌘Z nimmt einen Schritt zurück. Diashow, Drucken und Export folgen der gezeigten Reihenfolge; im Export ergibt {n:3}0-{name} Zehnerschritte (0010-, 0020- …).\n\nMit „Kapitel hier beginnen“ teilst du die Folge in Kapitel (Überschriften im Raster, Sprungleiste, im Export {chapter_no:2}-{chapter}). „Beiseitelegen“ lässt ein Foto in der Sammlung, aber aus Diashow, Export und Drucken der ganzen Ansicht heraus (letzte Gruppe „Beiseite“). ⌘X nimmt Fotos auf, ⌘V legt sie vor dem aktiven Foto ab.	Order as in the imported catalog. Smart collections (⚙) come with name and rule; the rule is shown in the title line when you open one, rules that can’t be converted are marked there.\n\n## Custom order\nIn a collection, “Custom order” is the first entry of the sort menu. There you drag photos to a new place in the grid (insertion line), or move the selection with ⌘← / ⌘→ (with ⇧ to the start or end) or with “Arrange” in the context menu; ⌘Z undoes one step. Slideshow, printing and export follow the order shown; in export, {n:3}0-{name} gives steps of ten (0010-, 0020- …).\n\nWith “Start Chapter Here” you split the sequence into chapters (headings in the grid, jump bar, {chapter_no:2}-{chapter} in the export). “Set Aside” keeps a photo in the collection but out of the slideshow, export and printing of the whole view (last group “Aside”). ⌘X picks photos up, ⌘V puts them down in front of the active photo.
 Sterne, Markierung und Farbetikett.	Stars, flag and color label.
 Angaben zur Datei.	File details.
 Aufnahmedaten aus dem Lightroom-Katalog bzw. der Datei selbst. „Zustand“ sagt, ob die Datei gerade erreichbar ist.	Capture data from the Lightroom catalog or the file itself. “State” shows whether the file is currently available.
@@ -627,7 +624,6 @@ Keine abgelehnten Fotos	No rejected photos
 abgelehntes Foto	rejected photo
 abgelehnte Fotos	rejected photos
 Es ist kein Foto ausgewählt, das sich löschen lässt.	No deletable photos selected.
-Abgelehnt wird mit X. In dieser Liste ist kein Foto abgelehnt.	Press X to reject a photo. There are no rejected photos in this list.
 {a}, deren Datei fehlt → nur aus der Bibliothek	{a} with missing files → removed from library only
 {a} übersprungen (z. B. Volume nicht verbunden)	{a} skipped (e.g. volume not connected)
 Kamera-JPEGs mitlöschen	Also delete camera JPEGs
@@ -705,10 +701,7 @@ Entwicklungseinstellungen kopieren (⌘⇧C)	Copy develop settings (⌘⇧C)
 Einfügen	Paste
 Auf dieses Foto bzw. die Auswahl übertragen (⌘⇧V)	Apply to this photo or the selection (⌘⇧V)
 Alle Einstellungen zurücksetzen	Reset all settings
-Messfeld: Rechteck aufziehen · Esc beendet (M)	Measurement area: drag a rectangle · Esc exits (M)
 Bildinformationen im Bild einblenden	Show image information on the image
-Zweiten Punkt anklicken (oder Maustaste loslassen) · Esc verwirft	Click the second point (or release the mouse button) · Esc discards
-Ausrichten: Punkt am Horizont oder an einer Kante anklicken, dann den zweiten (oder ziehen) · ↩ übernimmt · Esc verwirft	Straighten: click a point on the horizon or an edge, then a second one (or drag) · ↩ applies · Esc discards
 Negativ wird direkt gescannt – ohne Papier.	The negative is scanned directly – without paper.
 Diafilm wird direkt gescannt – ohne Papier.	Slide film is scanned directly – without paper.
 Entwicklung	Development
@@ -852,7 +845,6 @@ Sprach-KI	Language model
 Anbieter	Provider
 Folgt: zerlegt Fragen in Filter und Suche	Planned: splits questions into filters and search
 noch ohne Funktion	not functional yet
-Die Modelldateien werden gelöscht. Funktionen, die das Modell brauchen, sind danach aus; neu installieren geht jederzeit.	The model files will be deleted. Features that need the model will be turned off; you can reinstall at any time.
 Entfernen	Remove
 Modelle	Models
 Entfernen …	Remove…
@@ -2275,7 +2267,6 @@ Im Satz „Importe“ ablegen	Add to the “Imports” set
 Import {a}	Import {a}
 Die Ordner werden aufgenommen …	Adding folders…
 Dieses Sigma-Foto ist in Schwarzweiß oder Sepia aufgenommen – dafür gibt es die Foveon-Basis nicht, graineo rechnet selbst.	This Sigma photo was shot in black and white or sepia, so the Foveon base is not available for it; graineo renders it itself.
-{a} davon liegen auf Netzlaufwerken: dort gibt es keinen Papierkorb, die Dateien wandern in den Papierkorb-Ordner des Laufwerks und lassen sich unter Einstellungen → Speicher zurücklegen.	{a} of them are on network drives, which have no Trash: the files are moved to the drive’s trash folder and can be put back in Settings → Storage.
 Papierkorb auf Netzlaufwerken	Trash on network drives
 Dorthin wandert, was du auf einem Netzlaufwerk löschst (dort gibt es keinen Papierkorb). Relativ zum Stammordner des Laufwerks oder ein Ordner auf demselben Laufwerk.	Files you delete on a network drive go here (network drives have no Trash). Relative to the drive’s root folder, or a folder on the same drive.
 Standard	Default
@@ -2395,7 +2386,6 @@ Apple Fotos: {x}	Apple Photos: {x}
 {a} in den Papierkorb verschoben	{a} moved to the Trash
 {a} gelöscht · {b} → Papierkorb · {c} → Apple Fotos „Zuletzt gelöscht“	{a} deleted · {b} → Trash · {c} → Apple Photos “Recently Deleted”
 {a} aus Apple Fotos → „Zuletzt gelöscht“ in Apple Fotos	{a} from Apple Photos → “Recently Deleted” in Apple Photos
-Fotos aus Apple Fotos werden dort gelöscht – mit iCloud-Fotos auch auf iPhone, iPad und allen anderen Geräten. Sie bleiben 30 Tage unter „Zuletzt gelöscht“ und lassen sich dort zurückholen. macOS fragt gleich noch einmal nach.	Photos from Apple Photos are deleted there – and, with iCloud Photos, on your iPhone, iPad and all other devices too. They stay in “Recently Deleted” for 30 days and can be recovered there. macOS will ask you to confirm.
 In Apple Fotos löschen	Delete in Apple Photos
 wartet auf Apple Fotos …	waiting for Apple Photos…
 Fotos in Apple Fotos nicht gefunden	Photos not found in Apple Photos
@@ -2920,7 +2910,6 @@ Bisher: {a}	Previously: {a}
 Bitte warten	Please wait
 Der Ordner landet mit allen Unterordnern als Unterordner im gewählten Ziel. Auf ein anderes Laufwerk (NAS, externe Platte) legt graineo vorher die Vorschauen an, damit die Fotos auch sichtbar bleiben, wenn das Laufwerk später getrennt ist. Dann wird jede Datei kopiert und mit einer Prüfsumme verglichen; erst danach stellt die Bibliothek um und der alte Ordner kommt in den Papierkorb. Bewertungen, Stichwörter, Sammlungen und Entwicklung bleiben erhalten. Abbrechen geht, bis die Bibliothek umgestellt ist: Das Kopierte wird dann entfernt, der Ordner bleibt, wo er war. Auf demselben Laufwerk wird der Ordner nur umbenannt. Gibt es am Ziel schon einen gleichnamigen Ordner, bricht graineo vorher ab.	The folder, with all its subfolders, is moved into the chosen destination. When moving to another drive (NAS, external disk), graineo first creates previews so the photos stay visible after the drive is disconnected. Then each file is copied and verified against a checksum; only then is the library updated and the old folder moved to the Trash. Ratings, keywords, collections and edits are preserved. You can cancel until the library is updated: copied files are removed and the folder stays where it was. On the same drive, the folder is simply renamed. If the destination already contains a folder with the same name, graineo stops before starting.
 Die Bibliothek wird umgestellt …	Updating the library…
-Die Dateien bleiben, wie sie sind; nur die Bibliothek wird umgestellt. Bewertungen, Stichwörter, Sammlungen und Entwicklung bleiben erhalten.	The files stay as they are; only the library is updated. Ratings, keywords, collections and edits are preserved.
 Ein Abgleich läuft gerade; das Verknüpfen beginnt danach.	A sync is in progress; relinking starts afterwards.
 Einen Ordner an einen anderen Ort bringen, auch auf ein anderes Laufwerk.	Move a folder to another location, including another drive.
 Fehlenden Ordner suchen	Locate Missing Folder
@@ -2993,7 +2982,6 @@ Gleichnamig am Ziel: {a} Dateien ({b}) – bei gleicher Prüfsumme gelten sie al
 Offline-Kopien vorbereiten: {a} Fotos ({b} RAWs entwickeln), etwa {c} auf diesem Mac	Prepare offline copies: {a} photos ({b} RAWs to develop), about {c} on this Mac
 Frei auf diesem Mac: {a}, davon bleiben {b} frei	Free on this Mac: {a} ({b} kept free)
 Der Platz reicht nicht für alle Offline-Kopien (es fehlen etwa {a}). Das Verschieben hält an, wenn nur noch {b} frei sind. Dann den Papierkorb leeren – dort liegen die schon verschobenen Originale – und fortsetzen.	Not enough space for all offline copies (about {a} short). The move pauses when only {b} remain free. Then empty the Trash – it holds the originals already moved – and resume.
-Geschätzte Dauer: etwa {a}. Der Mac bleibt so lange wach; anhalten und später fortsetzen geht jederzeit.	Estimated time: about {a}. The Mac stays awake until it’s done; you can pause and resume at any time.
 Inhalt direkt in „{a}“ einsortieren	Sort the contents directly into “{a}”
 statt als Unterordner „{a}“	instead of into a subfolder “{a}”
 Wird neu berechnet …	Recalculating…
@@ -3007,7 +2995,6 @@ Kopieren und prüfen	Copying and verifying
 Bibliothek umstellen	Updating the library
 Alte Dateien in den Papierkorb	Moving old files to the Trash
 Vorschauen vorbereitet: {a} Fotos	Previews prepared: {a} photos
-Der Mac bleibt wach, solange das Verschieben läuft. Anhalten geht jederzeit; fortsetzen später, auch nach einem Neustart.	The Mac stays awake while the move runs. You can pause at any time and resume later, even after a restart.
 Verschieben beenden?	Stop Moving?
 Fertige Ordner bleiben am Ziel. Was im angefangenen Ordner schon kopiert ist, wird dort wieder entfernt; alles Übrige bleibt am alten Ort.	Finished folders stay at the destination. Anything already copied from the folder in progress is removed there; everything else stays in its old location.
 {a} von {b} Ordnern fertig	{a} of {b} folders done
@@ -3017,8 +3004,6 @@ Verschieben angehalten	Move paused
 „{a}“ nach {b}	“{a}” to {b}
 Verschoben: {a} Fotos	Moved: {a} photos
 Auf diesem Mac sind nur noch {a} frei; {b} bleiben immer frei. Papierkorb leeren – dort liegen die schon verschobenen Originale –, dann fortsetzen.	Only {a} free on this Mac; {b} is always kept free. Empty the Trash – it holds the originals already moved – then resume.
-Angehalten. Fortsetzen geht jederzeit, auch nach einem Neustart.	Paused. You can resume at any time, even after a restart.
-Ist das Laufwerk getrennt: verbinden, dann fortsetzen.	If the drive is disconnected, reconnect it and resume.
 Abgleich und Lightroom-Import warten, bis das Verschieben fertig oder beendet ist.	Sync and Lightroom import wait until the move finishes or is stopped.
 Ein Abgleich läuft gerade; das Verschieben geht danach weiter.	A sync is in progress; the move continues afterwards.
 Verschieben beenden …	Stop Moving…
@@ -3217,7 +3202,7 @@ Normal wird beim Zoomen nichts neu gerechnet, das Korn wirkt dann einfach vergr�
 • **Alle Fotos** – aus Lightroom-Import und hinzugefügten Ordnern\n• **Zuletzt importiert** – der letzte Lauf, der neue Fotos brachte\n• **Fehlende Fotos** – Datei nicht gefunden oder Volume nicht verbunden; gelöscht wird nichts\n\n**Auswahl** – Mit gedrückter Umschalttaste ziehen, um Fotos zur Auswahl hinzuzufügen. Ohne Umschalttaste lassen sich Fotos auf Sammlungen ziehen.	• **All photos** – from the Lightroom import and added folders\n• **Recently imported** – the last run that added new photos\n• **Missing photos** – file not found or volume disconnected; nothing is deleted\n\n**Selection** – Shift-drag to add photos to the selection. Without Shift, you can drag photos onto collections.
 Je Stammordner ein Baum mit Bildanzahl. graineo kopiert, verschiebt und benennt nichts um.\n\n## Grau, durchgestrichen\nSpeicherort nicht erreichbar. Die Fotos bleiben über die Vorschauen sichtbar; Sterne, Stichwörter und Personen lassen sich weiter ändern. Entwickeln, Export und Löschen brauchen das Original.\n\n## Ordner aufnehmen\n• **Hinzufügen …** – nimmt einen Ordner in die Bibliothek auf\n• **Ordner öffnen** (⌘O) – nur vorübergehend zum Entwickeln	One tree per root folder, with photo counts. graineo doesn’t copy, move or rename anything.\n\n## Gray, crossed out\nLocation offline. The photos stay visible through their previews; stars, keywords and people can still be changed. Developing, exporting and deleting need the original.\n\n## Adding folders\n• **Add…** – adds a folder to the library\n• **Open folder** (⌘O) – only temporarily, for developing
 Gespeichert in der Bibliothek, bei X3F zusätzlich in der Begleitdatei. Neben andere Originale wird nichts geschrieben.\n\n### Tasten\n0–5 Sterne · P markieren · X ablehnen · U aufheben · 6–9 Rot/Gelb/Grün/Blau (gleiche Taste nimmt das Etikett weg) · mit ⇧ danach zum nächsten Bild	Saved in the library; for X3F also in the sidecar file. Nothing is written next to other originals.\n\n### Keys\n0–5 stars · P flag · X reject · U unflag · 6–9 red/yellow/green/blue (same key removes the label) · add ⇧ to move on to the next image
-• **Szene und Begründung** – mit hervorgehobenen Suchtreffern\n• **Qualität** – gut, mittel, Ausschuss, dazu der Aussortier-Wert\n• **Ähnliche Fotos** – vergleicht die Bildinhalte, auch ohne gemeinsame Wörter\n\nEin Klick auf ein Stichwort sucht danach.	• **Scene and reasoning** – with highlighted search hits\n• **Quality** – good, medium, reject, plus the cull score\n• **Similar photos** – compares image content, even without shared words\n\nClick a keyword to search for it.
+• **Szene und Begründung** – mit hervorgehobenen Suchtreffern\n\nEin Klick auf ein Stichwort sucht danach.	• **Scene and reasoning** – with highlighted search hits\n\nClick a keyword to search for it.
 Alles wird hier im Fach „Sensor“ bedient; das Bild bleibt frei. Unten links im Bild steht, was gerade gezeigt wird.\n\n• **Überlagerungen** – legen Karten über das Bild, mehrere zugleich; „Deckkraft“ regelt alle, „Rauschkanal“ wählt R, G, B oder das Verhältnis zum Rauschmodell\n• **Darstellung** – Mosaik: die Rohwerte in ihrer Filterfarbe mit Pixelgitter, ab 400 %. Demosaik: ein anderes Verfahren für den sichtbaren Ausschnitt, ab 100 % (RCD für Bayer, Markesteijn für X-Trans, bilinear für beide)\n• **Am Zeiger** – Rohwerte unter dem Mauszeiger: DN und Filterfarbe des Pixels, Abstand zur Sättigung, Clipping, Rauschabstand und Kante\n• **RAW-Histogramm** – je Filterfarbe in Blenden unter der Sättigung, dazu die Reserve bis zur Sättigung\n• **Rauschabstand** – Linie: Rauschmodell der Kamera, Punkte: im Bild gemessen\n\n### Tasten\n• ⌥C Clipping · ⌥R JPEG-Reserve · ⌥F Schärfe · ⌥M Moiré\n• ⌥N Rauschen · ⌥D Defekte · ⌥L Objektiv\n• ⌥G Mosaik mit Pixelgitter\n• ⌥V / ⌥1–4 Demosaik: RCD, Markesteijn 3, Markesteijn 1, bilinear\n• J RAW-Clipping	Everything here is controlled from the “Sensor” tray; the image stays unobstructed. The lower-left corner of the image shows what’s being displayed.\n\n• **Overlays** – lay maps over the image, several at once; “Opacity” controls all of them, “Noise channel” picks R, G, B or the ratio to the noise model\n• **Display** – Mosaic: the raw values in their filter color with a pixel grid, from 400 %. Demosaic: a different method for the visible area, from 100 % (RCD for Bayer, Markesteijn for X-Trans, bilinear for both)\n• **At pointer** – raw values under the mouse pointer: pixel DN and filter color, distance to saturation, clipping, signal-to-noise ratio and edge\n• **RAW histogram** – per filter color in stops below saturation, plus the headroom to saturation\n• **Signal-to-noise** – line: the camera’s noise model; dots: measured in the image\n\n### Keys\n• ⌥C clipping · ⌥R JPEG headroom · ⌥F sharpness · ⌥M moiré\n• ⌥N noise · ⌥D defects · ⌥L lens\n• ⌥G mosaic with pixel grid\n• ⌥V / ⌥1–4 demosaic: RCD, Markesteijn 3, Markesteijn 1, bilinear\n• J RAW clipping
 • **Rot / Grün / Blau** – dieser Kanal geclippt\n• **Weiß** – alle Kanäle\n\nGemessen an der Häufung am Höchstwert (echtes Clipping), nicht am nominellen Weißpunkt. Markiertes holt auch „Lichter“ nicht zurück.	• **Red / green / blue** – this channel clipped\n• **White** – all channels\n\nMeasured by the pile-up at the maximum value (true clipping), not by the nominal white point. Marked areas can’t be recovered with “Highlights” either.
 Vergleicht das eingebettete Kamera-JPEG mit den Rohdaten:\n• **Grün** – im JPEG weiß, im RAW noch mindestens ½ Blende Reserve (rettbar)\n• **Gelb** – weniger als ½ Blende\n• **Rot** – auch im RAW geclippt	Compares the embedded camera JPEG with the raw data:\n• **Green** – white in the JPEG, but at least ½ stop of headroom in the RAW (recoverable)\n• **Yellow** – less than ½ stop\n• **Red** – clipped in the RAW as well
@@ -3679,7 +3664,6 @@ Das Stichwort und alle darunter werden gelöscht und von den Fotos genommen. Die
 „{a}“ gelöscht	“{a}” deleted
 „{a}“ verschieben	Move “{a}”
 Unter das Stichwort (filtern)	Below the keyword (filter)
-Noch keine Importe.	No imports yet.
 Fotos dieses Imports aus der Bibliothek entfernen …	Remove This Import’s Photos from Library…
 Eintrag löschen …	Delete Entry…
 Eintrag des Imports löschen?	Delete the import entry?
@@ -3835,10 +3819,8 @@ Heiß	Hot
 Hängend	Stuck
 Tot	Dead
 Momentaufnahme · {a}	Snapshot · {a}
-Jetzigen Stand festhalten	Capture current state
 Links und Rechts tauschen	Swap left and right
 Tauschen nicht möglich: die Kamera-JPEG lässt sich nicht als Stand der Regler übernehmen	Can’t swap: the camera JPEG can’t be turned into slider settings
-Vergleich: jetzigen Stand als linke Seite festhalten	Comparison: capture the current state as the left side
 Vergleich: linke und rechte Seite tauschen	Comparison: swap left and right sides
 Begrenzt den Platz, den der Cache auf diesem Mac belegen darf.	Limits how much space the cache may use on this Mac.
 • **Unbegrenzt** (Standard) – es wird nie etwas automatisch entfernt.\n• **10 bis 100 GB** – ist der Cache größer, entfernt graineo im Hintergrund, sobald der Mac nichts anderes tut, die ältesten Foveon- und HDR-Zwischenspeicher und die am längsten nicht angesehenen Vorschauen von Fotos auf diesem Mac, bis etwa 90 % der Grenze erreicht sind.\n\nGezählt wird alles im Cache. Nie entfernt werden Offline-Kopien und Vorschauen von Fotos auf anderen Laufwerken, entwickelte Vorschauen, Fingerabdrücke und Gesichter; die zuletzt benutzten Vorschauen bleiben ebenfalls. Originale, Bearbeitungen und die Bibliothek liegen nicht im Cache und sind nie betroffen.\n\n### Hinweis\nEntfernte Vorschauen entstehen bei Bedarf neu. Das kostet beim Blättern Rechenzeit, besonders bei Sigma Quattro und Fotos auf dem NAS.	• **Unlimited** (default) – nothing is ever removed automatically.\n• **10 to 100 GB** – if the cache grows larger, graineo removes the oldest Foveon and HDR intermediates and the least recently viewed previews of photos on this Mac in the background whenever the Mac is idle, until the cache is down to about 90 % of the limit.\n\nEverything in the cache counts toward the limit. Never removed: offline copies and previews of photos on other drives, developed previews, fingerprints and faces; the most recently used previews are kept too. Originals, edits and the library aren’t stored in the cache and are never affected.\n\n### Note\nRemoved previews are recreated when needed. That takes processing time while browsing, especially with Sigma Quattro and photos on the NAS.
@@ -4128,17 +4110,14 @@ Nur dieses behalten	Keep only this one
 {a} in den Papierkorb legen?	Move {a} to the Trash?
 Duplikat	duplicate
 Aus {a} bleibt jeweils das Foto, das nicht markiert ist. Die markierten verschwinden aus der Bibliothek und kommen in den Papierkorb.	In each of the {a}, the unmarked photo stays. The marked photos are removed from the library and moved to the Trash.
-{a} davon aus „ähnlich“-Gruppen: nicht inhaltsgleich (z. B. Serienbild oder Export). Bitte sicher sein.	{a} of them come from “similar” groups: not identical (e.g. burst shot or export). Make sure you want this.
 Ohne Übertragen bleiben Fotos mit Daten, die dem bleibenden fehlen, stehen.	Without copying, photos with data the remaining photo lacks are kept.
 Gleiche Fotos werden vorher vollständig verglichen (SHA-256); weicht der Inhalt ab, bleibt das Foto. Fotos mit eigener Entwicklung, aus Apple Fotos oder nicht erreichbare bleiben immer.	Identical photos are fully compared first (SHA-256); if the content differs, the photo is kept. Photos with their own development, from Apple Photos or unavailable are always kept.
-Wiederherstellen: ⌘Z holt die Bibliothekseinträge zurück, die Dateien im Papierkorb mit „Zurücklegen“ (Netzlaufwerk: Papierkorb-Ordner des Laufwerks).	Restore: ⌘Z restores the library entries; restore the files from the Trash with “Put Back” (network drive: the drive’s Trash folder).
 Duplikate werden entfernt …	Removing duplicates…
 wird geprüft	checking
 {w}: {a} von {b}	{w}: {a} of {b}
 {t} · noch etwa {d}	{t} · about {d} left
 {a} in den Papierkorb gelegt ({b})	{a} moved to the Trash ({b})
 {a}: Bewertungen/Stichwörter aufs bleibende Foto übertragen	{a}: ratings/keywords copied to the remaining photo
-⌘Z holt die Bibliothekseinträge zurück.	⌘Z restores the library entries.
 Duplikate entfernt	Duplicates removed
 Stammordner werden durchsucht …	Searching root folders…
 Stammordner werden durchsucht … {a}	Searching root folders… {a}
@@ -4228,16 +4207,14 @@ Rückgängig: Einstellungen ({n} Fotos)	Undone: settings ({n} photos)
 Wiederholt: Einstellungen ({n} Fotos)	Redone: settings ({n} photos)
 Ähnlich zu: {a}	Similar to: {a}
 Ordner zur Bibliothek hinzufügen	Add Folder to Library
-In {n} Fotos eingefügt (⌘Z nimmt es zurück)	Pasted to {n} photos (⌘Z to undo)
+In {n} Fotos eingefügt	Pasted to {n} photos
 Übertragen …	Transfer…
-Einstellungen von {a} auf {n} Fotos übertragen (⌘Z nimmt es zurück)	Settings from {a} transferred to {n} photos (⌘Z to undo)
+Einstellungen von {a} auf {n} Fotos übertragen	Settings from {a} transferred to {n} photos
 {t}; {k} übersprungen (Original nicht erreichbar oder nicht entwickelbar)	{t}; {k} skipped (original unavailable or can’t be developed)
 Einstellungen von {a} übertragen	Transfer Settings from {a}
-Die gewählten Bereiche des Haupt-Fotos ersetzen die Einstellungen von {n} weiteren ausgewählten Fotos. ⌘Z nimmt alles in einem Schritt zurück.	The selected groups from the main photo replace the settings of {n} other selected photos. ⌘Z undoes everything in one step.
 {k} ausgewählte Fotos bleiben unverändert (Original nicht erreichbar oder nicht entwickelbar).	{k} selected photos stay unchanged (original unavailable or can’t be developed).
-{k} überträgt die zuletzt gewählten Bereiche ohne diesen Dialog (ab {m} Fotos mit Rückfrage).	{k} transfers the last-chosen groups without this dialog (asks first for {m} or more photos).
 Übertragen	Transfer
-Alle Einstellungen zurückgesetzt (⌘Z nimmt es zurück)	All settings reset (⌘Z to undo)
+Alle Einstellungen zurückgesetzt	All settings reset
 Entwicklungseinstellungen einfügen (auf alle ausgewählten Fotos)	Paste develop settings (to all selected photos)
 Einstellungen vom Haupt-Foto auf die Auswahl übertragen	Transfer settings from the main photo to the selection
 Alle Einstellungen zurücksetzen (⌘Z nimmt es zurück)	Reset all settings (⌘Z to undo)
@@ -4353,7 +4330,7 @@ Mehrsprachig groß findet deutlich besser, vor allem auf Deutsch, Französisch, 
 Größeres mehrsprachiges Modell unter „Module“ (1,1 GB): deutlich bessere Treffer, vor allem auf Deutsch	Larger multilingual model under “Modules” (1.1 GB): much better results, especially in German
 Text-Modell mehrsprachig groß (M-CLIP)	Text model: multilingual large (M-CLIP)
 Suchtext → Vektor im CLIP-Raum, viele Sprachen, deutlich genauer	Search text → vector in CLIP space, many languages, much more accurate
-• **Standard** – wenig Speicher, liest neue Fotos schnell ein, versteht Deutsch schwächer\n• **Mehrsprachig** – größeres Text-Modell: versteht Deutsch deutlich besser, die Fotos bleiben eingelesen\n• **Beste Treffer** – neues Bild- und Text-Modell: am genauesten, alle Fotos werden einmal neu eingelesen\n\nEin neues Bildmodell liest alle Fotos einmal im Hintergrund ein; die Suche nutzt bis dahin das bisherige. Zurückwechseln geht sofort, eingelesene Fotos bleiben erhalten.\n\n### Qualität\nDie Skala folgt einer eigenen Messung: 1000 Fotos mit je einer kurzen Beschreibung (Testsatz XTD10); gezählt wird, wie oft das gesuchte Foto auf Platz 1 steht (Werte in der Karte jedes Modells). Die deutschen Beschreibungen sind teils maschinell übersetzt; bei eigenen Fotos liegen die Werte anders, die Reihenfolge bleibt.\n\n### Tempo\nGemessen auf einem Mac mit M1 Pro. Das Einlesen läuft gedrosselt mit halber Kraft, damit der Mac leise bleibt.	• **Standard** – little memory, indexes new photos quickly, weaker at German\n• **Multilingual** – larger text model: much better at German, photos stay indexed\n• **Best results** – new image and text model: most accurate, all photos are reindexed once\n\nA new image model indexes all photos once in the background; until then, search keeps using the previous one. Switching back is instant, and indexed photos are kept.\n\n### Quality\nThe scale is based on our own measurement: 1000 photos with a short description each (test set XTD10), counting how often the photo searched for ranks first (values on each model’s card). The German descriptions are partly machine-translated; with your own photos the numbers will differ, but the ranking holds.\n\n### Speed\nMeasured on a Mac with M1 Pro. Indexing is throttled to half power so the Mac stays quiet.
+• **Schnell** – wenig Speicher, liest neue Fotos schnell ein, versteht Deutsch schwächer\n• **Mehrsprachig** – größeres Text-Modell: versteht Deutsch deutlich besser, die Fotos bleiben eingelesen\n• **Beste Treffer** – neues Bild- und Text-Modell: am genauesten, alle Fotos werden einmal neu eingelesen\n\nEin neues Bildmodell liest alle Fotos einmal im Hintergrund ein; die Suche nutzt bis dahin das bisherige. Zurückwechseln geht sofort, eingelesene Fotos bleiben erhalten.\n\n### Qualität\nDie Skala folgt einer eigenen Messung: 1000 Fotos mit je einer kurzen Beschreibung (Testsatz XTD10); gezählt wird, wie oft das gesuchte Foto auf Platz 1 steht (Werte in der Karte jedes Modells). Die deutschen Beschreibungen sind teils maschinell übersetzt; bei eigenen Fotos liegen die Werte anders, die Reihenfolge bleibt.\n\n### Tempo\nGemessen auf einem Mac mit M1 Pro. Das Einlesen läuft gedrosselt mit halber Kraft, damit der Mac leise bleibt.	• **Fast** – little memory, indexes new photos quickly, weaker at German\n• **Multilingual** – larger text model: much better at German, photos stay indexed\n• **Best results** – new image and text model: most accurate, all photos are reindexed once\n\nA new image model indexes all photos once in the background; until then, search keeps using the previous one. Switching back is instant, and indexed photos are kept.\n\n### Quality\nThe scale is based on our own measurement: 1000 photos with a short description each (test set XTD10), counting how often the photo searched for ranks first (values on each model’s card). The German descriptions are partly machine-translated; with your own photos the numbers will differ, but the ranking holds.\n\n### Speed\nMeasured on a Mac with M1 Pro. Indexing is throttled to half power so the Mac stays quiet.
 Suchmodelle	Search models
 Für wen	Best for
 Mehrsprachig	Multilingual
@@ -4556,7 +4533,6 @@ als neuer Stammordner:	as a new root folder:
 Import unterbrochen	Import interrupted
 Der letzte Import wurde unterbrochen: {a} von {b} fertig.	The last import was interrupted: {a} of {b} done.
 Quelle: {q}	Source: {q}
-Die Quelle ist gerade nicht verbunden (Karte einlegen oder Laufwerk verbinden).	The source isn’t connected (insert the card or connect the drive).
 Verwerfen	Discard
 Rest importieren	Import Remaining
 Fenster zeigen	Show Window
@@ -4640,7 +4616,7 @@ Suche und Personenauswahl leeren	Clear search and person selection
 (ohne Datum)	(no date)
 Foto öffnen	Open photo
 Alle sehr wahrscheinlichen bestätigen ({n})	Confirm all very likely ({n})
-Bestätigt die Vorschläge „sehr wahrscheinlich“ der aktuellen Auswahl in den Spalten (⌘Z nimmt es zurück)	Confirms the “very likely” suggestions in the current column selection (⌘Z to undo)
+Bestätigt die Vorschläge „sehr wahrscheinlich“ der aktuellen Auswahl in den Spalten	Confirms the “very likely” suggestions in the current column selection
 Name entfernen, das Gesicht bleibt ohne Namen	Remove the name; the face stays unnamed
 Alle Fotos dieser Person in der Bibliothek zeigen	Show all photos of this person in the Library
 Nicht angezeigte Personen bekommen keine Vorschläge und stehen nur in der Personenspalte	Hidden people get no suggestions and only appear in the People column
@@ -4820,7 +4796,6 @@ macOS hat das Ersetzen der App verhindert. Erlaube graineo unter Systemeinstellu
 Ein anderes graineo-Fenster installiert gerade ein Update.	Another graineo window is already installing an update.
 graineo wurde unerwartet beendet	graineo quit unexpectedly
 Fehler melden	Report a Problem
-Beim letzten Mal ist graineo abgestürzt. Hilf mit, den Fehler zu finden: Beschreibe kurz, was du gerade gemacht hast, und sende den Bericht über GitHub.	graineo crashed last time. Help us find the cause: briefly describe what you were doing and send the report via GitHub.
 Ohne Pfade, Dateinamen, Personennamen und Stichwörter. graineo sendet nichts selbst – du siehst den Bericht vorher im Browser und sendest ihn mit deinem GitHub-Konto.	No paths, file names, people’s names or keywords. graineo never sends anything on its own – you review the report in your browser first and submit it with your GitHub account.
 Bericht wird erstellt …	Creating report…
 Protokollzeilen anhängen	Attach log lines
@@ -4855,7 +4830,6 @@ Diese virtuelle Kopie gibt es in der Bibliothek nicht mehr.	This virtual copy is
 anders als jetzt	differs from current
 gleich	same
 Entwicklung: {a} · Bewertung: {b} · Stichwörter: {c}	Edit: {a} · Rating: {b} · Keywords: {c}
-Lässt sich danach unter Info mit „Rückgängig“ zurücknehmen.	You can undo this afterwards under Info with “Undo”.
 In die Bibliothek übernommen – sichtbar, sobald du zurück bist.	Restored to the library – visible once you go back.
 Nicht übernommen: {e}	Not restored: {e}
 Rückgängig gemacht – die Bibliothek hat wieder den Stand von vorher.	Undone – the library is back to how it was.
@@ -4942,8 +4916,8 @@ Belichtung {a}	Exposure {a}
 Farbmodus {a}	Color mode {a}
 weitere Einstellungen	other settings
 {n} Fotos nicht gespeichert: {e}	{n} photos not saved: {e}
-Abgebrochen: {k} von {n} Fotos geändert (⌘Z nimmt es zurück)	Cancelled: {k} of {n} photos changed (⌘Z undoes it)
-Auf {n} Fotos angewendet (⌘Z nimmt es zurück)	Applied to {n} photos (⌘Z undoes it)
+Abgebrochen: {k} von {n} Fotos geändert	Cancelled: {k} of {n} photos changed
+Auf {n} Fotos angewendet	Applied to {n} photos
 Auswahl: {n} Fotos	Selection: {n} photos
 Die Regler ändern nur das aktive Foto. „Anwenden“ überträgt die Änderungen danach auf die übrigen ausgewählten Fotos.	The sliders change only the active photo. “Apply” then carries the changes over to the other selected photos.
 Relativ: gleiche Änderung, Unterschiede bleiben. Gleichsetzen: alle bekommen den Wert des aktiven Fotos. Beispiel: drei Fotos mit −0,3 / 0 / +1,0 EV, Belichtung am aktiven Foto +0,5 → relativ +0,2 / +0,5 / +1,5, gleichgesetzt +0,5 / +0,5 / +0,5. Auswahlen wie der Farbmodus werden immer übernommen.	Relative: the same change, differences stay. Equal: every photo gets the active photo’s value. Example: three photos at −0.3 / 0 / +1.0 EV, exposure on the active photo +0.5 → relative +0.2 / +0.5 / +1.5, equal +0.5 / +0.5 / +0.5. Choices such as the color mode are always copied.
@@ -4988,21 +4962,16 @@ Verändert nichts.	Changes nothing.
 Öffnet Einstellungen › Bibliothek › Apple Fotos	Opens Settings › Library › Apple Photos
 In „{a}“ ist keiner.	There is none in “{a}”.
 Sucht nach Katalogen …	Looking for catalogs…
-Lightroom ist geöffnet. Am besten vorher beenden, sonst fehlen die neuesten Änderungen.	Lightroom is open. Best quit it first, or the latest changes will be missing.
-Lightroom vorher beenden (sonst fehlen die neuesten Änderungen).	Quit Lightroom first (otherwise the latest changes are missing).
-Importieren geht erst mit einem lesbaren Katalog. Wähle einen anderen oder prüfe ihn erneut.	Importing needs a readable catalog. Choose another one or check it again.
 Liest den Katalog …	Reading the catalog…
 {a}, davon {b} neu	{a}, {b} of them new
 {a} bearbeitet	{a} edited
 Sammlungssatz	Collection set
 Sammlungssätze	Collection sets
 {a} gerade nicht erreichbar: {b}	{a} not reachable right now: {b}
-Die Bearbeitungen kommen gleich mit. Erst „Importieren“ schreibt in die Bibliothek.	The edits come along. Only “Import” writes to the library.
 Erneut prüfen	Check Again
 Bearbeitungen: abgebrochen am {d} · {n} übernommen	Edits: cancelled on {d} · {n} transferred
 Bearbeitungen: {n} übernommen · {d}	Edits: {n} transferred · {d}
 Bearbeitungen: noch nicht übernommen	Edits: not transferred yet
-„Prüfen“ liest den Katalog und zeigt, was kommt. Geschrieben wird erst beim Importieren; die Bearbeitungen kommen gleich mit.	“Check” reads the catalog and shows what will come. Nothing is written until you import; the edits come along.
 Die Sammlungen aus Lightroom kommen in diesen Sammlungssatz	The collections from Lightroom go into this collection set
 {n} Bearbeitungen übernommen	{n} edits transferred
 Im Hintergrund fortsetzen	Continue in Background
@@ -5036,7 +5005,6 @@ Willkommen bei	Welcome to
 Noch nichts gewählt	Nothing chosen yet
 Gesichtserkennung vorbereiten	Prepare face recognition
 graineo lädt einmalig {a} MB für die Gesichtserkennung. Danach arbeitet sie ohne Internet.	graineo downloads {a} MB once for face recognition. After that it works without internet.
-Mit „Später“ wird nichts geladen; die Frage kommt beim nächsten Start wieder. Abschalten: Einstellungen → Entwickeln → Personen → „Gesichter automatisch erkennen“.	“Later” downloads nothing; the question comes back at the next launch. To switch off: Settings → Develop → People → “Detect faces automatically”.
 Laden	Download
 Gesichtsmodell fehlt – es wird erst nach Bestätigung geladen	The face model is missing – it is only downloaded after confirmation
 Zielordner nicht beschreibbar: {}	Destination folder is not writable: {}
@@ -5098,7 +5066,7 @@ Nur ansehen – Originale unverändert	View only – your originals stay untouch
 Gilt nur für Bewertungen. Entwicklungen werden immer als Begleitdatei neben das Foto gespeichert.	Applies to ratings only. Develop edits are always saved as a sidecar next to the photo.
 Zielordner wird geprüft …	Checking the destination folder …
 Zielordner antwortet nicht: {}	Destination folder is not responding: {}
-{n} spätere Schritte verworfen – ⌘Z holt sie zurück	{n} later steps discarded – ⌘Z brings them back
+{n} spätere Schritte verworfen	{n} later steps discarded
 Ausgangszustand (Lightroom)	Initial state (Lightroom)
 Stand vor dem Verlauf	State before the history
 Außerhalb geändert	Changed elsewhere
@@ -5119,7 +5087,7 @@ Verlauf speichern	Keep history
 Schritte jeder Bearbeitung, nur in der Bibliothek auf diesem Rechner. Aus: nur bis zum Beenden.	Steps of every edit, only in the library on this computer. Off: only until quitting.
 Alle Verläufe löschen	Delete all histories
 Jeder Schritt der Bearbeitung dieses Fotos, der neueste oben.	Every step of this photo's edit, the newest on top.
-• **Klick** auf einen Schritt springt dorthin; das Bild zeigt seinen Stand. Es entsteht kein neuer Schritt\n• **▶** markiert den Schritt, der gerade gilt\n• **Gedimmte Schritte** liegen nach dem Zeiger und bleiben anklickbar. Die nächste Änderung verwirft sie; ⌘Z gleich danach holt sie zurück\n• **Überfahren** zeigt den Stand eines Schritts im Bild, ohne zu springen\n• **Original** springt zum Ausgangszustand, so wie graineo das Foto zuerst entwickelt hat\n• **(3×)** – Änderungen am selben Regler kurz hintereinander, zusammengefasst\n\nDer Verlauf steht in der Bibliothek auf diesem Rechner (Einstellungen → Bibliothek: „Verlauf speichern“).	• **Click** a step to jump to it; the image shows its state. No new step is added\n• **▶** marks the step that currently applies\n• **Dimmed steps** come after the pointer and stay clickable. The next change discards them; ⌘Z right after brings them back\n• **Hovering** shows a step's state in the image without jumping\n• **Original** jumps to the initial state, as graineo first developed the photo\n• **(3×)** – changes to the same slider in quick succession, combined\n\nThe history is kept in the library on this computer (Settings → Library: “Keep history”).
+• **Klick** auf einen Schritt springt dorthin; das Bild zeigt seinen Stand. Es entsteht kein neuer Schritt\n• **▶** markiert den Schritt, der gerade gilt\n• **Gedimmte Schritte** liegen nach dem Zeiger und bleiben anklickbar. Die nächste Änderung verwirft sie; ⌘Z gleich danach holt sie zurück\n• **Überfahren** zeigt den Stand eines Schritts im Bild, ohne zu springen\n• **Original** springt zum Ausgangszustand, so wie graineo das Foto zuerst entwickelt hat\n• **(3×)** – Änderungen am selben Regler kurz hintereinander, zusammengefasst\n• **Schnappschüsse** – benannte Stände dieses Fotos; sie bleiben, wenn der Verlauf zusammengefasst oder gelöscht wird. Klick wendet einen an, Überfahren zeigt den Stand (⇧Y legt einen an)\n\nDer Verlauf steht in der Bibliothek auf diesem Rechner (Einstellungen → Bibliothek: „Verlauf speichern“).	• **Click** a step to jump to it; the image shows its state. No new step is added\n• **▶** marks the step that currently applies\n• **Dimmed steps** come after the pointer and stay clickable. The next change discards them; ⌘Z right after brings them back\n• **Hovering** shows a step's state in the image without jumping\n• **Original** jumps to the initial state, as graineo first developed the photo\n• **(3×)** – changes to the same slider in quick succession, combined\n• **Snapshots** – named states of this photo; they stay when the history is summarised or deleted. Click applies one, hovering shows the state (⇧Y creates one)\n\nThe history is kept in the library on this computer (Settings → Library: “Keep history”).
 {n} Schritte	{n} steps
 gestern	yesterday
 Aufklappen (⌥-Klick: mit allen Unterbegriffen)	Expand (⌥-click: with all subterms)
@@ -5159,7 +5127,6 @@ Verlauf dieses Fotos löschen …	Delete History of This Photo …
 Verlauf · {name}	History · {name}
 Als Version speichern	Save as Version
 Name der Version	Name of the version
-Eine virtuelle Kopie mit dem Stand dieses Schritts. Das Foto selbst bleibt, wie es ist.	A virtual copy with the state of this step. The photo itself stays as it is.
 Verlauf dieses Fotos löschen?	Delete the history of this photo?
 Alle Schritte dieses Fotos werden gelöscht. Die Bearbeitung selbst bleibt, wie sie jetzt ist.	All steps of this photo are deleted. The edit itself stays as it is now.
 Stichwörter ordnen	Arrange keywords
@@ -5167,7 +5134,7 @@ Häufigkeit	Frequency
 Sortieren	Sort
 Personen zeigen	Show people
 Personen sind Stichwörter mit Gesichtern; sie bleiben sonst ausgeblendet, damit sie nicht aus Versehen umgehängt werden.	People are keywords with faces; otherwise they stay hidden so they are not moved by mistake.
-{n} Änderungen · ⌘Z nimmt sie einzeln zurück	{n} changes · ⌘Z undoes them one by one
+{n} Änderungen	{n} changes
 {a} auf die oberste Ebene legen	Move {a} to the top level
 {a} mit „{b}“ zusammenführen	Merge {a} into “{b}”
 {a} unter „{b}“ legen	Put {a} below “{b}”
@@ -5344,8 +5311,8 @@ Zum Sichten eine Serie oder 2–60 Fotos auswählen	Select a series or 2–60 ph
 Keine weitere Serie zu sichten	No further series to review
 Als bestes Foto gewählt	Chosen as the best photo
 Erst das beste Foto wählen (Leertaste oder ↩)	Choose the best photo first (Space or ↩)
-Rest abgestuft ({n} Fotos) – ⌘Z macht es rückgängig	Rest lowered ({n} photos) – ⌘Z undoes it
-Rest abgelehnt ({n} Fotos) – ⌘Z macht es rückgängig	Rest rejected ({n} photos) – ⌘Z undoes it
+Rest abgestuft ({n} Fotos)	Rest lowered ({n} photos)
+Rest abgelehnt ({n} Fotos)	Rest rejected ({n} photos)
 Serie gesichtet	Series reviewed
 Belichtungsreihe	Exposure bracket
 Serie	Series
@@ -5523,7 +5490,6 @@ KEINER	NONE
 Gelernt: {a}	Learned: {a}
 Mitgeliefert: {a}	Bundled: {a}
 Eingebaute Farbtontabelle der Standardentwicklung (an Kontrollfotos gemessen)	Built-in hue table of the standard development (measured on check photos)
-Links eine Kamera und einen Bildstil wählen.	Choose a camera and picture style on the left.
 Erfahrungswert: an Kontrollfotos meist nah am Kamera-JPEG (ΔE00 etwa 0,7–1,7). Zugesagt ist nichts: angeboten wird nur, was messbar besser ist.	From experience: on check photos usually close to the camera JPEG (ΔE00 about 0.7–1.7). Nothing is promised: only what is measurably better is offered.
 Ergebnis unsicher: angeboten wird nur, was an Kontrollfotos messbar besser ist.	Result uncertain: only what is measurably better on check photos is offered.
 STATISTIK	STATISTICS
@@ -5976,7 +5942,7 @@ Himmel	Sky
 Härte (%)	Hardness (%)
 Fluss (%)	Flow (%)
 Stärke (%)	Amount (%)
-Gilt für die nächsten Striche · ⌘Z nimmt einen Strich zurück	Applies to the next strokes · ⌘Z takes back a stroke
+Gilt für die nächsten Striche	Applies to the next strokes
 Aus mehreren Formen zusammengesetzt; einzelne Formen lassen sich hier nicht ändern	Composed of several shapes; single shapes cannot be changed here
 Anfang und Ende im Bild ziehen	Drag start and end in the photo
 Teile · {name} · invertiert	Parts · {name} · inverted
@@ -6072,7 +6038,7 @@ Tiefe	Depth
 Genauer	More accurate
 Tiefe wird geschätzt …	Estimating depth …
 Himmel wird gesucht …	Looking for the sky …
-Himmel automatisch auswählen (Tiefe und Klick-Auswahl, ändert keine Pixel)	Select the sky automatically (depth and click selection, changes no pixels)
+Himmel automatisch auswählen (ändert keine Pixel)	Select the sky automatically (changes no pixels)
 Tiefe (Modul): Depth Anything V2 Small, L. Yang et al. (Apache-2.0)	Depth (module): Depth Anything V2 Small, L. Yang et al. (Apache-2.0)
 Optional, nicht mitgeliefert, nur nicht-kommerziell: {a}	Optional, not shipped, non-commercial use only: {a}
 Himmel gefunden	Sky found
@@ -6237,11 +6203,11 @@ Wohl nicht neutral	Probably not neutral
 Schnellsammlung geleert	Quick collection cleared
 Name des Gesichts entfernt	Name of the face removed
 Gesicht „{a}“ benannt	Face named “{a}”
-Vorgabe „{a}“ gelöscht – ⌘Z holt sie zurück	Preset “{a}” deleted – ⌘Z brings it back
+Vorgabe „{a}“ gelöscht	Preset “{a}” deleted
 Rückgängig: Vorgabe „{a}“ gelöscht	Undo: preset “{a}” deleted
 {a} von {b} Fotos sichtbar, die übrigen blendet die Auswahl links oder ein Filter aus	{a} of {b} photos shown, the others are hidden by the source on the left or a filter
-Unter ISO 400 läuft die Rauschminderung der Quattro fest in der Aufbereitung.	Below ISO 400, the Quattro’s noise reduction is a fixed part of the preparation.
-Unter ISO 400 läuft die Rauschminderung der Quattro fest in der Aufbereitung; die gespeicherten Werte schalten sie ab.	Below ISO 400 the Quattro’s noise reduction is built into the preparation. The slider values saved with this photo turn it off.
+Bei Mehrfachaufnahmen (X3I) läuft die Rauschminderung der Quattro fest in der Aufbereitung.	For multi-shot files (X3I) the Quattro’s noise reduction is a fixed part of the preparation.
+Bei Mehrfachaufnahmen (X3I) läuft die Rauschminderung der Quattro fest in der Aufbereitung; die gespeicherten Werte schalten sie ab.	For multi-shot files (X3I) the Quattro’s noise reduction is built into the preparation. The slider values saved with this photo turn it off.
 Der volle Quattro-Weg ist ausgeschaltet; nur er wertet diese Regler aus.	The full Quattro path is switched off; only that path uses these sliders.
 Der volle Quattro-Weg ist ausgeschaltet; die gespeicherten Werte gelten weiter.	The full Quattro path is switched off; the stored values still apply.
 rechnet {p} %	computing {p} %
@@ -6405,7 +6371,6 @@ HDR fertig · {s} s	HDR done · {s} s
 HDR abgebrochen	HDR cancelled
 HDR nicht möglich: {e}	HDR not possible: {e}
 HDR zusammenfügen	Merge to HDR
-HDR wird berechnet – ⌘Z macht es rückgängig	Computing HDR – ⌘Z undoes it
 HDR nicht angelegt: {e}	HDR not created: {e}
 HDR nicht entfernt: {e}	HDR not removed: {e}
 HDR zusammenfügen …	Merge to HDR…
@@ -6457,8 +6422,8 @@ Keine Reihe eingeschaltet.	No bracket switched on.
 {a} von {b} Reihen · eine nach der anderen, Ergebnisse neben den Quellen	{a} of {b} brackets · one after the other, results beside the sources
 HDR Reihe {k} von {n} · {a} {p} %	HDR bracket {k} of {n} · {a} {p} %
 Alle Reihen zusammenfügen	Merge all brackets
-{n} Reihen werden berechnet, {f} nicht angelegt – ⌘Z macht alles rückgängig	{n} brackets are being computed, {f} not created – ⌘Z undoes everything
-{n} Reihen werden berechnet – ⌘Z macht alles rückgängig	{n} brackets are being computed – ⌘Z undoes everything
+{n} Reihen werden berechnet, {f} nicht angelegt	{n} brackets are being computed, {f} not created
+{n} Reihen werden berechnet	{n} brackets are being computed
 HDR nicht angelegt	HDR not created
 Alle Reihen zusammenfügen …	Merge all brackets…
 In der Auswahl sind keine Belichtungsreihen.	There are no exposure brackets in the selection.
@@ -6724,13 +6689,11 @@ gemalter Bereich	painted area
 gemalte Bereiche	painted areas
 eigene Entwicklung	own development
 HDR entfernen	Remove HDR
-HDR entfernt, die Quellen bleiben – ⌘Z holt es zurück	HDR removed, the sources stay – ⌘Z brings it back
 HDR-Foto	HDR photo
 HDR-Fotos	HDR photos
 HDR nicht zurückgeholt: {e}	HDR not brought back: {e}
 „{a}“ entfernen?	Remove “{a}”?
 Die Quellen bleiben. Mit dem HDR verschwinden:	The sources stay. Removed with the HDR:
-⌘Z holt es zurück.	⌘Z brings it back.
 {a} ohne eigene Datei – nichts zu verschieben	{a} without a file of its own – nothing to move
 {a} ohne eigene Datei bleiben, wo sie sind	{a} without a file of their own stay where they are
 HDR-Rezept nicht lesbar – es wird nicht überschrieben	HDR recipe can’t be read – it won’t be overwritten
@@ -6766,7 +6729,7 @@ Es werden gerade Reihen zusammengefügt – weitere Reihen danach	Brackets are b
 Bricht die Berechnung ab; das neue HDR wird wieder entfernt	Stops the computation; the new HDR is removed again
 Bricht die Berechnung ab; das Foto bleibt, wie es gezeigt wird	Stops the computation; the photo stays as it is shown
 die Berechnung wurde abgebrochen	the computation was cancelled
-Wie viel Detail die Rauschminderung der Quattro ab ISO 400 stehen lässt: sanft (−3) bis stark (+3), 0 = Einstellung der Kamera. Feindetail und Struktur wirken danach auf das Ergebnis	How much detail the Quattro noise reduction keeps from ISO 400 on: soft (−3) to strong (+3), 0 = the camera's setting. Fine detail and Structure act on the result afterwards
+Wie viel Detail die Rauschminderung der Quattro ab ISO 100 stehen lässt: sanft (−3) bis stark (+3), 0 = Einstellung der Kamera. Feindetail und Struktur wirken danach auf das Ergebnis	How much detail the Quattro noise reduction keeps from ISO 100 on: soft (−3) to strong (+3), 0 = the camera's setting. Fine detail and Structure act on the result afterwards
 Der volle Quattro-Weg ist ausgeschaltet; nur er wertet den Detail-Regler aus.	The full Quattro path is switched off; only it evaluates the detail slider.
 Bei Mehrfachaufnahmen (X3I) ist das Detail fest; die Foveon-Schärfe oben wirkt weiter.	For multi-shot files (X3I) the detail is fixed; the Foveon sharpness above still applies.
 Unter ISO 400 ist das Detail der Quattro fest; die Foveon-Schärfe oben wirkt weiter.	Below ISO 400 the Quattro's detail is fixed; the Foveon sharpness above still applies.
@@ -6777,15 +6740,14 @@ Ein unfertiges HDR vom letzten Mal entfernt – die Quellen sind unverändert	On
 Interner Fehler beim Zusammenfügen	Internal error while merging
 Wartet – eine andere Berechnung läuft noch	Waiting – another computation is still running
 Bei Mehrfachaufnahmen (X3I) ist das Detail fest. Mehr Schärfe gibt „Zusätzlich schärfen“ oben.	For multi-shot files (X3I) the detail is fixed. “Additional sharpening” above gives more sharpness.
-Unter ISO 400 ist das Detail der Quattro fest. Mehr Schärfe gibt „Zusätzlich schärfen“ oben.	Below ISO 400 the Quattro's detail is fixed. “Additional sharpening” above gives more sharpness.
-Die Foveon-Schärfe gibt es nur für Merrill-Fotos. Hier schärft „Zusätzlich schärfen“; bei der Quattro ab ISO 400 auch „Detail“.	Foveon sharpness exists only for Merrill photos. Here “Additional sharpening” sharpens; for the Quattro from ISO 400 on, “Detail” does too.
+Die Foveon-Schärfe gibt es nur für Merrill-Fotos. Hier schärft „Zusätzlich schärfen“; bei der Quattro ab ISO 100 auch „Detail“.	Foveon sharpness exists only for Merrill photos. Here “Additional sharpening” sharpens; for the Quattro from ISO 100 on, “Detail” does too.
 Die Foveon-Schärfe wirkt nur mit eingeschaltetem Foveon-Detail.	Foveon sharpness only works with Foveon detail switched on.
 Fein	Fine
 Ausrichten (Horizont)	Straighten
 Duelle	duels
 Foto abgelehnt	photo rejected
 Fotos abgelehnt	photos rejected
-Turnier übernommen: {a} – ⌘Z nimmt es zurück	Tournament applied: {a} – ⌘Z undoes it
+Turnier übernommen: {a}	Tournament applied: {a}
 Ergebnis des Turniers · {a} · {b}	Tournament result · {a} · {b}
 Platz 1 wird Auswahl und Titelfoto, alle anderen Fotos des Turniers werden abgelehnt (auch Platz 2 und 3); Sterne bleiben, wie sie sind – ein ⌘Z nimmt alles zurück	Place 1 becomes the pick and the cover, all other photos of the tournament are rejected (places 2 and 3 too); stars stay as they are – one ⌘Z undoes it all
 Nur für Sigma-Fotos (X3F) in den Formaten TIFF 32 Bit und OpenEXR	Only for Sigma photos (X3F) in the formats TIFF 32-bit and OpenEXR
@@ -6801,7 +6763,7 @@ schnelle Vorschau	fast preview
 Die genaue Rechnung dieses Fotos ist gescheitert: das Feld zeigt die schnelle Vorschau mit mehr Rauschen	The exact computation of this photo failed: the field shows the fast preview, with more noise
 Turnier ohne Sieger – nichts gesetzt	Tournament without a winner – nothing set
 Turnier nicht übernommen: hier lassen sich keine Bewertungen setzen	Tournament not applied: ratings cannot be set here
-Turnier übernommen: Sieger als Auswahl – ⌘Z nimmt es zurück	Tournament applied: winner picked – ⌘Z undoes it
+Turnier übernommen: Sieger als Auswahl	Tournament applied: winner picked
 HDR abgebrochen und entfernt (Quellen bleiben)	HDR cancelled and removed (sources stay)
 Lichter-Farbe	Highlight Color
 Lichter-Detail	Highlight Detail
@@ -6824,7 +6786,6 @@ Liest Datum, Kamera, Objektiv, Belichtung, Ort, Maße und Ausrichtung neu aus de
 {a} mit XMP-Begleitdatei oder eingebetteten Angaben.	{a} with an XMP sidecar or embedded data.
 Bewertung, Stichwörter, Etikett aus Foto und XMP	Rating, keywords, label from photo and XMP
 Ersetzt die Werte der Bibliothek; Entwicklung bleibt.	Replaces the library's values; edits stay.
-Dateien bleiben unverändert; {k} macht es rückgängig.	Files stay unchanged; {k} undoes it.
 Einlesen	Read
 Foveon: Lichter	Foveon: Highlights
 KI-Entrauschen gibt es nur in Farbe.	AI denoise works in color only.
@@ -6918,7 +6879,7 @@ Startwerte neuer Fotos	Start values of new photos
 Objektivkorrektur standardmäßig an	Lens correction on by default
 Für RAWs von Bayer- und X-Trans-Kameras, wenn ein Objektivprofil gefunden wird. Gilt beim ersten Öffnen eines unbearbeiteten Fotos; Sigma-Fotos bleiben wie bisher.	For RAWs from Bayer and X-Trans cameras when a lens profile is found. Applies when an unedited photo is opened for the first time; Sigma photos stay as before.
 Startwert des Reglers für neue Fotos (0 = wie bisher). „Zurücksetzen“ stellt weiter neutral.	Start value of the slider for new photos (0 = as before). “Reset” still sets neutral values.
-Auf Kamera-Standard zurückgesetzt (⌘Z nimmt es zurück)	Reset to camera default (⌘Z undoes it)
+Auf Kamera-Standard zurückgesetzt	Reset to camera default
 Ändern	Change
 an	on
 Kamera-Standards	Camera defaults
@@ -7583,9 +7544,8 @@ Bildberechnung {v}	Processing {v}
 Auf {name} umstellen	Switch to {name}
 Alle gewählten Fotos nutzen schon die {name}	All selected photos already use {name}
 Das Foto nutzt schon die {name}	The photo already uses {name}
-Auf {name} umgestellt (⌘Z nimmt es zurück)	Switched to {name} (⌘Z undoes it)
 Auf {name} umgestellt; {a} übersprungen: Original nicht erreichbar	Switched to {name}; {a} skipped: original not reachable
-{n} Fotos auf {name} umgestellt (⌘Z nimmt es zurück)	{n} photos switched to {name} (⌘Z undoes it)
+{n} Fotos auf {name} umgestellt	{n} photos switched to {name}
 Auf {name} umgestellt	Switched to {name}
 Nichts Neues – {e} Fotos schon in der Bibliothek	Nothing new – {e} photos already in the library
 {n} neu, {e} schon vorhanden	{n} new, {e} already there
@@ -7742,7 +7702,7 @@ Tiefen wählen	Choose shadows
 Mitten wählen	Choose midtones
 Lichter wählen	Choose highlights
 Global wählen: tönt alle Bereiche (ab Bildberechnung 1.8)	Choose global: tints all ranges (Processing 1.8 and newer)
-Startpunkt Blaugrün/Orange: kühle Tiefen, warme Lichter (danach frei nachziehen, ⌘Z nimmt es zurück)	Start point teal/orange: cool shadows, warm highlights (adjust freely afterwards, ⌘Z undoes it)
+Startpunkt Blaugrün/Orange: kühle Tiefen, warme Lichter (danach frei nachziehen)	Start point teal/orange: cool shadows, warm highlights (adjust freely afterwards)
 Startpunkt Warm/Kalt: blaue Tiefen, goldene Lichter	Start point warm/cold: blue shadows, golden highlights
 Startpunkt Sepia: alle Bereiche warm braun	Start point sepia: all ranges warm brown
 Startpunkt Kühl entsättigt: leicht blaue Tönung, Farben zurückgenommen	Start point cool muted: slight blue tint, colors held back
@@ -7773,7 +7733,6 @@ Braucht die Module {m} ({s}, einmal laden) – ein Klick bietet das Laden an	Nee
 Modul {m} laden?	Download module {m}?
 Module für „{t}“ laden?	Download modules for “{t}”?
 Lädt {m} · {p} %	Downloading {m} · {p} %
-Laden fehlgeschlagen. „Erneut versuchen“ setzt den Download fort.	Download failed. “Try again” resumes the download.
 Modul nach dem Laden nicht verwendbar	Module not usable after the download
 Auswahl fehlt – Modul {m} nicht geladen	Selection missing – module {m} not downloaded
 Die Testversion liest das Modul der installierten graineo-App nur; entfernen lässt es sich dort	The test version only reads this module from the installed graineo app; remove it there
@@ -7789,7 +7748,6 @@ Keine ungesichteten Serien in dieser Ansicht	No unreviewed series in this view
 1 ungesichtete Serie übernehmen?	Accept 1 unreviewed series?
 {n} ungesichtete Serien übernehmen?	Accept {n} unreviewed series?
 Je Serie wird das vorgeschlagene beste Foto Titelfoto (ohne Vorschlag bleibt das bisherige), dann gilt sie als gesichtet und klappt zu.	In each series the suggested best photo becomes the cover (without a suggestion the current one stays); then it counts as reviewed and collapses.
-Nichts wird abgelehnt, gelöscht oder aus einer Serie genommen; Sterne und Markierungen bleiben. ⌘Z nimmt alles zurück.	Nothing is rejected, deleted or taken out of a series; stars and flags stay. ⌘Z takes it all back.
 1 Serie übernommen	1 series accepted
 {n} Serien übernommen	{n} series accepted
 Serien werden geprüft … {d} von {n} Fotos	Checking series … {d} of {n} photos
@@ -8070,7 +8028,6 @@ Nach Markierung (P, X, U) weiter	Advance after flag (P, X, U)
 Nach Sternen weiter	Advance after stars
 Nach Farbetikett weiter	Advance after colour label
 Nach Markieren weiter · Rechtsklick: je Art	Advance after flagging · right-click: per kind
-{t} · ⇧-Klick: alle vier	{t} · ⇧-click: all four
 {a} · gleich wie Aktuell	{a} · same as Current
  · Ohne Grafikkarte gerechnet – {reason}	 · Computed without graphics card – {reason}
  · {n} von {total} ohne Grafikkarte gerechnet – {reason}	 · {n} of {total} computed without graphics card – {reason}
@@ -8257,8 +8214,9 @@ leer	empty
 Keine anderen Fotos ausgewählt.	No other photos selected.
 Metadaten in {a} eingefügt	Metadata pasted into {a}
 Metadaten eingefügt – nichts geändert	Metadata pasted – nothing changed
+Metadaten werden eingefügt …	Pasting metadata …
+Keine Metadaten kopiert	No metadata copied
 Metadaten kopieren · {n} von {N} Gruppen	Copy metadata · {n} of {N} groups
-Diese Gruppen überträgt „Metadaten einfügen“ ({k}) auf andere Fotos.	“Paste Metadata” ({k}) applies these groups to other photos.
 Leere Felder werden übersprungen: das Ziel behält dann seinen Wert.	Empty fields are skipped: the target keeps its own value.
 erst Metadaten kopieren	copy metadata first
 Kopiert: {a}	Copied: {a}
@@ -8286,7 +8244,7 @@ Automatisch auf {n} übertragen	Auto sync to {n}
 Auf {n} übertragen	Syncing to {n}
 Jede Änderung am offenen Foto gilt auch für die übrigen ausgewählten Fotos (nur die geänderten Werte; Freistellen, Masken und Retusche nicht). ⌘Z nimmt sie auf allen zurück.	Every change to the open photo also applies to the other selected photos (only the changed values; not crop, masks or retouching). ⌘Z undoes it on all of them.
 Auf {n} Fotos übertragen; {a} übersprungen: Original nicht erreichbar	Synced to {n} photos; {a} skipped: original not reachable
-Auf {n} Fotos übertragen (⌘Z nimmt es zurück)	Synced to {n} photos (⌘Z undoes it)
+Auf {n} Fotos übertragen	Synced to {n} photos
 Automatisch übertragen ein/aus (Entwickeln, mehrere Fotos ausgewählt)	Auto sync on/off (Develop, several photos selected)
 Eigenes Format	Custom
 Als Format merken	Save as ratio
@@ -8567,7 +8525,7 @@ Zuordnen …	Map…
 Liest die Etiketten …	Reading the labels…
 Keine Etiketten anderer Programme in der Bibliothek.	No labels of other apps in the library.
 Auf {a} anwenden	Apply to {a}
-Ändert nur Fotos, deren Etikett noch aus der Zuordnung stammt; von Hand gesetzte bleiben. ⌘Z nimmt es zurück.	Changes only photos whose label still comes from the mapping; labels set by hand stay. ⌘Z undoes it.
+Ändert nur Fotos, deren Etikett noch aus der Zuordnung stammt; von Hand gesetzte bleiben.	Changes only photos whose label still comes from the mapping; labels set by hand stay.
 {a} mit Pink wurden früher Lila	{a} with pink became purple before
 Auf {a} setzen	Set to {a}
 Lila lassen	Keep purple
@@ -8602,9 +8560,9 @@ Fotos, Sterne, Etiketten, Stichwörter und Alben übernehmen. Der Katalog wird n
 Zurücknehmen: {t}	Undo auto: {t}
 Auto zurückgenommen: {name}	Auto undone: {name}
 Dateityp	File type
-Nur RAW-Dateien ({n})	RAW files only ({n})
-Nur JPEG-Dateien ({n})	Only JPEG files ({n})
-Nur andere Bilddateien wie HEIC, TIFF, PNG ({n})	Only other image files such as HEIC, TIFF, PNG ({n})
+RAW-Dateien ({n})	RAW files ({n})
+JPEG-Dateien ({n})	JPEG files ({n})
+Andere Bilddateien wie HEIC, TIFF, PNG ({n})	Other image files such as HEIC, TIFF, PNG ({n})
 Alle Dateitypen ({n})	All file types ({n})
 Andere	Other
 Der Dateityp-Filter lässt sich nicht als Regel sichern	The file type filter cannot be saved as a rule
@@ -9037,13 +8995,10 @@ SFD-Aufnahme	SFD capture
 Keine Änderungen	No changes
 Keine Fotos gewählt	No photos selected
 Keine Kameras	No cameras
-Gilt nur für neue Importe. Vorhandene Ordner werden nie umbenannt oder verschoben.	Applies to new imports only. Existing folders are never renamed or moved.
 Keine Importe	No imports
 Keine Profile	No profiles
 Keine eigenen Profile	No own profiles
 Fotos hierher ziehen	Drag photos here
-Später wieder hinzufügen: Importieren … → An Ort und Stelle.	To add again later: Import … → In place.
-Der Abgleich nimmt den Ordner nicht wieder auf. Importieren … → An Ort und Stelle nimmt ihn später wieder auf.	The sync does not add the folder again. Import … → In place adds it back later.
 Suchausdruck	Search expression
 Die Fotos bleiben in der Bibliothek.	The photos stay in the library.
 Bibliothek belegt – abgebrochen	Library busy – cancelled
@@ -9118,7 +9073,6 @@ Zurück zum Ordner	Back to folder
 Ordner öffnen	Open folder
 Beim Öffnen eines Ordners	When opening a folder
 Fragen	Ask
-Die Fotos bleiben an ihrem Ort, nichts wird verändert oder gelöscht.	The photos stay where they are; nothing is changed or deleted.
 Nicht mehr fragen	Do not ask again
 Wie Aufnahme ({r})	As shot ({r})
 Obergrenze Offline-Kopien	Offline copies limit
@@ -9174,6 +9128,7 @@ ohne Sterne	no stars
 ohne Wert	no value
 Nicht bei dieser Reihenfolge	Not with this order
 Nebel als Luft in der Szene: Er liegt vor allen Tonreglern (Tiefen, Lichter, Tonwert-Equalizer und Belichtung wirken auch auf ihn) und färbt dunkle Fotos dunkel, nicht milchig. Die Entfernung kommt aus dem Modul „Tiefe“.\n\n• **Menge** – Konzentration des Nebels\n• **Start** – Ab welcher Entfernung er beginnt\n• **Lampen leuchten** – Lampen im Foto leuchten im Nebel\n• **Tiefe** aus – ein gleichmäßiger Schleier\n\nWirkt nicht bei Sigma Classic.	Fog as air in the scene: it sits before all tone regulators (shadows, highlights, tone equalizer and exposure act on it too) and makes dark photos dark rather than milky. The distance comes from the module “Depth”.\n\n• **Amount** – concentration of the fog\n• **Start** – the distance from which it begins\n• **Lamps glow** – lamps in the photo glow in the fog\n• **Depth** off – an even veil\n\nHas no effect on Sigma Classic.
+Diashow auf {name}	Slideshow on {name}
 Rahmen auf ein anderes Foto bewegen	move the frame to another photo
 Bereich erweitern / verkleinern	extend / shrink the range
 Haken des gerahmten Fotos umschalten	toggle the check of the framed photo
@@ -9222,3 +9177,305 @@ Vorschauen (auch mit Entwicklung, auch von verbundenen externen Laufwerken), Dia
 • **Kleine Vorschau** – 512, 1024 oder 1280 px für Raster, Filmstreifen, Suche und als Platzhalter beim Öffnen. Neu installiert: 1280 px; ein Update mit vorhandenen Vorschauen behält 512 px. Bearbeitete Fotos zeigen ihre Entwicklung.\n• **Offline-Kopie** – nur für Fotos auf anderen Laufwerken (NAS, externe Platten); sie zeigt das Foto auch ohne das Laufwerk. Die Diashow legt ihre entwickelten Bilder in Bildschirmgröße am selben Platz ab; bei Fotos auf diesem Mac zählen sie zur Cache-Obergrenze.\n• **Obergrenze Offline-Kopien** – eine eigene Grenze: Keine Grenze (Standard), 10, 20, 50 oder 100 GB.\n\nUnter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien; die kleine Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben. Es wird nichts gelöscht.	• **Small preview** – 512, 1024 or 1280 px for the grid, filmstrip, search and as a placeholder when opening. Newly installed: 1280 px; an update with existing previews keeps 512 px. Edited photos show their development.\n• **Offline copy** – only for photos on other drives (NAS, external disks); it shows the photo even without the drive. The slideshow stores its developed images at screen size in the same place; for photos on this Mac they count towards the cache limit.\n• **Offline copy limit** – a limit of its own: No limit (default), 10, 20, 50 or 100 GB.\n\nBelow about 21 GB of free space no new previews or offline copies are made; the small preview of a photo being edited is still written. Nothing is deleted.
 Lightroom-Vorschauen	Lightroom previews
 Lightroom-Vorschauen neu rechnen	Recalculate Lightroom previews
+{a} von {b} Fotos · {c} Beschreibungen	{a} of {b} photos · {c} descriptions
+Bedeutungssuche: Modell lässt sich nicht laden ({e})	Semantic search: model cannot be loaded ({e})
+Bedeutungssuche: Anfrage nicht berechenbar ({e})	Semantic search: query cannot be computed ({e})
+Bedeutungssuche: erst {a} von {b} Fotos eingelesen	Semantic search: only {a} of {b} photos read in so far
+Die Anfrage ergibt keinen gültigen Vektor (ungültige Zahlen)	The query gives no valid vector (invalid numbers)
+Die Anfrage ergibt einen leeren Vektor	The query gives an empty vector
+Frequenzrauschen	Banding noise
+Gleicht feine Spaltenstreifen aus	Corrects fine column stripes
+Bedeutungssuche: {a}	Semantic search: {a}
+Selbsttest	Self-test
+Selbsttest jetzt	Run self-test
+Diagnose kopieren	Copy diagnosis
+Anfrage ergibt keinen gültigen Vektor	The query gives no valid vector
+Verschiedene Anfragen ergeben dasselbe	Different queries give the same result
+Vektoren passen nicht zum Modell	Vectors do not fit the model
+Bildvektoren sind ungültig	Image vectors are invalid
+Farbwörter finden ihre Farben nicht	Colour words do not find their colours
+Gespeicherte Vektoren sind fast gleich	Stored vectors are nearly all alike
+Gespeicherte Vektoren weichen ab	Stored vectors deviate
+Gespeicherte Vektoren haben die falsche Breite	Stored vectors have the wrong width
+Zu wenige Fotos eingelesen	Too few photos read in
+Moduldatei beschädigt	Module file damaged
+noch nicht geprüft	not checked yet
+Gut	Good
+Eingeschränkt: {a}	Limited: {a}
+{a} · Ausweichmodell {b} · {c}	{a} · fallback model {b} · {c}
+vor {a} min	{a} min ago
+vor {a} h	{a} h ago
+vor {a} Tagen	{a} days ago
+Bildvektoren des aktiven Suchmodells löschen und neu berechnen	Delete the image vectors of the active search model and compute them again
+Modell fehlt	Model missing
+Bildvektoren neu berechnen?	Recompute image vectors?
+Die Vektoren von {a} Fotos werden gelöscht und im Hintergrund neu berechnet.	The vectors of {a} photos are deleted and computed again in the background.
+Bildvektoren konnten nicht zurückgesetzt werden.	Image vectors could not be reset.
+Wechsel auf „{m}“ läuft	Switching to “{m}”
+Bis dahin sucht graineo mit „{m}“.	Until then graineo searches with “{m}”.
+Aktiv: {a}. Für deutsche Suchwörter das Modell „{m}“ einrichten.	Active: {a}. Set up “{m}” for German search terms.
+Die Suche versteht noch kein Deutsch	The search doesn’t understand German yet
+Suche auf Deutsch und Englisch	Search in German and English
+Suche vor allem auf Englisch	Search mostly in English
+Modell: {m}	Model: {m}
+alle {n} Fotos eingelesen	all {n} photos read in
+Ersatzmodell nach dem Selbsttest	Fallback model after the self-test
+Einlesen gestoppt	Reading stopped
+Sofort bereit, wenig Speicher	Ready right away, little memory
+Deutsch deutlich besser, Fotos bleiben eingelesen	Much better German, photos stay read in
+109 Sprachen, auch Deutsch	109 languages, German included
+Genauester Treffer, viel Arbeitsspeicher	Most precise matches, lots of memory
+wird eingerichtet	being set up
+aktiv bis zum Wechsel	active until the switch
+nur Englisch gut	English only
+Download {d}	Download {d}
+Einlesen {t}	Reading in {t}
+Details und weitere Modelle	Details and more models
+{a} beim Suchen, {b} beim Einlesen	{a} when searching, {b} when reading in
+Anfrage {q} ms	Query {q} ms
+Weitere Modelle	More models
+wartet auf freie Rechenzeit	waiting for free processing time
+Bild nicht lesbar (PNG oder JPEG)	Image not readable (PNG or JPEG)
+Vorgabe nicht gesichert: {e}	Preset not saved: {e}
+Vorgabe nicht entfernt: {e}	Preset not removed: {e}
+Nicht bei Original	Not for originals
+Ein	On
+Originale werden unverändert exportiert	Originals are exported unchanged
+Als Vorgabe sichern …	Save as preset …
+Gibt es schon	Already exists
+noch kein Bild gewählt	no image chosen yet
+Wasserzeichen-Bild	Watermark image
+Bilder	Images
+Lage	Position
+Kacheln	Tile
+Systemschriften werden gesucht …	Looking for system fonts …
+Schrift „{f}“ nicht gefunden – IBM Plex Sans stattdessen	Font “{f}” not found – IBM Plex Sans instead
+ · ohne HDR-Gain-Map (Wasserzeichen)	 · without HDR gain map (watermark)
+Wasserzeichen	Watermark
+Text bearbeiten	Edit text
+Oben links	Top left
+Oben Mitte	Top centre
+Oben rechts	Top right
+Mitte links	Centre left
+Mitte rechts	Centre right
+Unten links	Bottom left
+Unten Mitte	Bottom centre
+Unten rechts	Bottom right
+©	©
+Schnappschüsse	Snapshots
+Schnappschuss anlegen	Create snapshot
+Alle Schnappschüsse dieses Fotos löschen	Delete all snapshots of this photo
+Als Schnappschuss behalten	Keep as snapshot
+Höchstens 50 Schnappschüsse	At most 50 snapshots
+Schnappschuss „{name}“	Snapshot “{name}”
+Schnappschuss · {name}	Snapshot · {name}
+Angelegt {date} · graineo {v}	Created {date} · graineo {v}
+Schnappschuss	Snapshot
+Vor dem Tauschen	Before swapping
+Mit aktuellem Stand ersetzen	Replace with current state
+Aus Schnappschuss „{snap}“ von {name}	From snapshot “{snap}” of {name}
+Schriftschnitt	Font style
+Light	Light
+Regular	Regular
+Bold	Bold
+Kursiv	Italic
+Diese Schrift hat diesen Schnitt nicht	This font has no such style
+Nach vorn	Move Earlier
+Nach hinten	Move Later
+Reihenfolge ändern	Change order
+Reihenfolge nicht gespeichert	Order not saved
+ans Ende	to the end
+vor {n}	before {n}
+Eigene Reihenfolge einer Sammlung: gewählte Fotos eine Stelle nach vorn	Custom order of a collection: move the selected photos one place earlier
+Eigene Reihenfolge einer Sammlung: gewählte Fotos eine Stelle nach hinten	Custom order of a collection: move the selected photos one place later
+Eigene Reihenfolge einer Sammlung: gewählte Fotos an den Anfang	Custom order of a collection: move the selected photos to the start
+Eigene Reihenfolge einer Sammlung: gewählte Fotos ans Ende	Custom order of a collection: move the selected photos to the end
+Masken werden berechnet	Computing masks
+Masken werden berechnet · {n}	Computing masks · {n}
+Masken werden berechnet …	Computing masks …
+Maske berechnet	Mask computed
+1 Foto ohne Maske exportiert	1 photo exported without mask
+{n} Fotos ohne Maske exportiert	{n} photos exported without mask
+Eine Zeile nach oben	Move Up One Row
+Eine Zeile nach unten	Move Down One Row
+Aufnehmen	Pick Up
+Hier ablegen	Put Down Here
+{a} aufgenommen	{a} picked up
+Als Sammlung ordnen …	Arrange as Collection …
+Gezeigte Fotos hinzufügen ({a})	Add shown photos ({a})
+Eigene Reihenfolge einer Sammlung: gewählte Fotos eine Zeile nach oben	Custom order of a collection: move the chosen photos up one row
+Eigene Reihenfolge einer Sammlung: gewählte Fotos eine Zeile nach unten	Custom order of a collection: move the chosen photos down one row
+Eigene Reihenfolge einer Sammlung: gewählte Fotos aufnehmen	Custom order of a collection: pick up the chosen photos
+Eigene Reihenfolge einer Sammlung: aufgenommene Fotos vor dem aktiven Foto ablegen	Custom order of a collection: put the picked-up photos down in front of the active photo
+Kapitel hier beginnen	Start Chapter Here
+Beiseitelegen	Set Aside
+Zurücklegen	Put Back
+Kapitel auflösen	Dissolve Chapter
+Kapitel {a}	Chapter {a}
+Ohne Kapitel	No chapter
+Beiseite	Aside
+{a} beiseite	{a} aside
+ans Ende von {a}	to the end of {a}
+Zum Kapitel springen	Jump to the chapter
+Kapitel beginnen	Begin chapter
+Kapitel umbenennen	Rename chapter
+ · {a} mit eigener Reihenfolge behalten	 · {a} with custom order kept
+Erzählband	Story Band
+Die ganze Folge als Band	The whole sequence as a strip
+Dieser	This one
+Bildschirm getrennt – Diashow beendet	Screen disconnected – slideshow ended
+Himmel (EoMT-S)	Sky (EoMT-S)
+Masken: Himmel finden	Masks: find the sky
+Himmel (Modul): EoMT-S, T. Kerssies et al. (MIT), DINOv2 (Apache-2.0)	Sky (module): EoMT-S, T. Kerssies et al. (MIT), DINOv2 (Apache-2.0)
+Wählen	Choose
+Jetzt prüfen	Check now
+Digital	Digital
+Gleichmäßiges Rauschen	Even noise
+Silberkorn, im Schwarz kaum sichtbar	Silver grain, barely visible in black
+Pos1 / Ende	Home / End
+Bild↑ / Bild↓	Page Up / Page Down
+erstes / letztes Foto (⇧: Auswahl erweitern)	first / last photo (⇧: extend selection)
+eine Seite zurück / vor (⇧: Auswahl erweitern)	one page back / forward (⇧: extend selection)
+erstes / letztes Foto des Filmstreifens (⇧: Auswahl erweitern)	first / last photo of the filmstrip (⇧: extend selection)
+eine Filmstreifenbreite zurück / vor (⇧: Auswahl erweitern)	one filmstrip width back / forward (⇧: extend selection)
+fn ← / fn →	fn ← / fn →
+fn ↑ / fn ↓	fn ↑ / fn ↓
+Zwischenspeicher nicht erreichbar	Cache not reachable
+Ort des Zwischenspeichers	Cache location
+Nicht erreichbar	Not reachable
+Wechsellaufwerk: fehlt es, fehlen Vorschauen und Offline-Kopien.	Removable drive: without it, previews and offline copies are missing.
+Alter Zwischenspeicher	Old cache
+Alten Zwischenspeicher löschen	Delete old cache
+Zwischenspeicher wechseln	Change cache
+Frei auf {v}	Free on {v}
+Enthält Vorschauen einer anderen Bibliothek	Contains previews of another library
+Wechseln	Switch
+FAT32 wird nicht unterstützt	FAT32 is not supported
+Ordner wird schon benutzt	Folder is already in use
+Nicht beschreibbar	Not writable
+Ort ändern …	Change location …
+Wohin Vorschauen, Offline-Kopien und Zwischenspeicher gehen.	Where previews, offline copies and the cache go.
+• **Beim Wechsel** entsteht der Zwischenspeicher am neuen Ort neu; der alte bleibt liegen, bis du ihn löschst.\n• **Fehlt das Laufwerk**, läuft graineo ohne Zwischenspeicher weiter; es wird nichts auf die Startplatte geschrieben. Vorschauen kleiner Kacheln entstehen dann nur im Speicher.\n• **Fotos auf demselben Laufwerk** wie der Zwischenspeicher brauchen keine Offline-Kopie.\n• Bibliothek, Einstellungen und Sicherungen bleiben, wo sie sind.	• **When you switch**, the cache starts again at the new place; the old one stays until you delete it.\n• **If the drive is missing**, graineo keeps running without a cache; nothing is written to the startup drive. Small tile previews are then made in memory only.\n• **Photos on the same drive** as the cache need no offline copy.\n• Library, settings and backups stay where they are.
+Vollbild-Vorschau: nur das Foto (nochmal F oder Esc: zurück)	Full preview: only the photo (F again or Esc: back)
+Vollbild-Vorschau über den ganzen Bildschirm (nochmal: Vollbild verlassen)	Full preview across the whole screen (again: leave full screen)
+Fenster im Vollbild ein/aus (Leisten bleiben)	Window full screen on/off (panels stay)
+Vollbild-Vorschau, ganzer Bildschirm	Full preview, whole screen
+ganzer Bildschirm	whole screen
+• **Beim Wechsel** zieht der Zwischenspeicher mit um; nach dem Umzug wird der alte Ort gelöscht. „Ohne Umzug wechseln“ beginnt am neuen Ort neu, der alte bleibt, bis du ihn löschst.\n• **Fehlt das Laufwerk**, läuft graineo ohne Zwischenspeicher weiter; es wird nichts auf die Startplatte geschrieben. Vorschauen kleiner Kacheln entstehen dann nur im Speicher.\n• **Fotos auf demselben Laufwerk** wie der Zwischenspeicher brauchen keine Offline-Kopie.\n• Bibliothek, Einstellungen und Sicherungen bleiben, wo sie sind.	• **When you switch**, the cache moves along; afterwards the old place is deleted. “Switch without moving” starts again at the new place, the old one stays until you delete it.\n• **If the drive is missing**, graineo keeps running without a cache; nothing is written to the startup drive. Small tile previews are then made in memory only.\n• **Photos on the same drive** as the cache need no offline copy.\n• Library, settings and backups stay where they are.
+Zwischenspeicher gehört zu einer anderen Bibliothek	Cache belongs to another library
+Zwischenspeicher verschieben	Move cache
+Unterbrochen	Interrupted
+Ziel voll	Target full
+Zwischenspeicher wird verschoben · {a} / {b}	Moving cache · {a} / {b}
+Umzug abbrechen	Cancel move
+Die Kopie am Ziel wird gelöscht, der alte Ort bleibt.	The copy at the target is deleted, the old place stays.
+Weiter verschieben	Keep moving
+Abbrechen und Kopie löschen	Cancel and delete copy
+Zwischenspeicher wird verschoben	Moving cache
+Es fehlen {a} am Ziel	{a} missing at the target
+Danach wird der alte Ort gelöscht	Afterwards the old place is deleted
+Ohne Umzug wechseln	Switch without moving
+Umziehen	Move
+Es läuft ein Umzug	A move is running
+Es läuft schon ein Umzug	A move is already running
+Schon dieser Ort	Already this place
+Diese Stichwörter kommen nicht in exportierte Dateien	These keywords are not written into exported files
+Mit allem darunter	With everything below
+Aus: nur dieses Stichwort bleibt draußen, die Unterbegriffe werden exportiert	Off: only this keyword stays out, its sub-keywords are exported
+Metadaten in JPEG-Dateien schreiben	Write metadata to JPEG files
+Metadaten in Dateien	Metadata in files
+Metadaten nicht geschrieben · {n}	Metadata not written · {n}
+Metadaten in Dateien schreiben?	Write metadata to files?
+Metadaten in {n} JPEG-Dateien schreiben?	Write metadata to {n} JPEG files?
+Die Dateien werden geändert. Die Bilddaten bleiben unverändert.	The files will be changed. The image data stay unchanged.
+Metadaten nicht geschrieben	Metadata not written
+Metadaten in Dateien · {n}	Metadata to files · {n}
+Sterne, Etikett, Stichwörter und Texte zusätzlich in die JPEG-Dateien schreiben.	Also write stars, label, keywords and texts into the JPEG files.
+Andere Programme lesen die Metadaten aus der JPEG-Datei selbst. Mit diesem Schalter stehen Sterne, Etikett, Stichwörter, Titel, Beschreibung, Urheber, Rechte und Ort als XMP und IPTC in der Datei.\n• **Nicht dabei** – Entwicklung, Markierung (Ausgewählt, Abgelehnt), Personen, virtuelle Kopien\n• **Nur JPEG** – RAW, TIFF, HEIC und andere Formate bleiben unberührt\n• **Bilddaten und EXIF bleiben** – nur der XMP- und der IPTC-Block werden ersetzt, das Änderungsdatum der Datei ändert sich\n• **Für JPEG keine Begleitdatei mehr** – schon vorhandene bleiben liegen\n• **Lightroom** meldet danach geänderte Metadaten und fragt selbst\n\nGeschrieben wird im Hintergrund, einige Sekunden nach der letzten Änderung. Eine Datei, die sich nicht sicher ändern lässt, bleibt, wie sie ist, und steht in der Liste der nicht geschriebenen Dateien.	Other programs read the metadata from the JPEG file itself. With this switch, stars, label, keywords, title, description, creator, rights and place are in the file as XMP and IPTC.\n• **Not included** – develop settings, flags (Picked, Rejected), people, virtual copies\n• **JPEG only** – RAW, TIFF, HEIC and other formats stay untouched\n• **Image data and EXIF stay** – only the XMP and IPTC blocks are replaced; the file's modification date changes\n• **No sidecar for JPEG any more** – existing ones stay\n• **Lightroom** then reports changed metadata and asks by itself\n\nWriting happens in the background, a few seconds after the last change. A file that cannot be changed safely stays as it is and appears in the list of files not written.
+Metadaten in Dateien schreiben	Write metadata to files
+schreibgeschützt	read-only
+Laufwerk voll	drive full
+zu langsam	too slow
+Ersetzen unterbrochen	replacement interrupted
+beschädigt	damaged
+kein JPEG	not a JPEG
+ungewöhnlich	unusual
+zu viele Metadaten	too much metadata
+Zusatzdaten	extra data
+signiert	signed
+Prüfung	check failed
+Zeichensatz	character set
+zu groß	too large
+{n} Dateien werden geändert. Die Bilddaten bleiben unverändert.	{n} files will be changed. The image data stay unchanged.
+Künftige Änderungen werden in die Dateien geschrieben.	Future changes are written into the files.
+Auf diesem System noch nicht geprüft	Not yet verified on this system
+Der alte Ort ist nicht erreichbar	The old place is not reachable
+Der alte Ort gehört nicht zu dieser Bibliothek	The old place belongs to another library
+Liegt in einem Ordner der Bibliothek	Lies in a library folder
+Ordner liegt im Zwischenspeicher	Folder lies in the cache
+Der Zwischenspeicher ist in Gebrauch	The cache is in use
+Gehört zu einer anderen Bibliothek	Belongs to another library
+Vorschauen, Offline-Kopien und Zusammenfügungen bleiben	Previews, offline copies and merges stay
+Wasserzeichen wird vorbereitet …	Preparing watermark …
+Masken konnten nicht berechnet werden	Masks could not be computed
+Die Fotoliste hat sich geändert	The photo list changed
+Im Testlauf nicht erlaubt	Not allowed in a test run
+Gewählte Automatiken anwenden (wie ein Klick auf AUTO)	Apply chosen automatic settings (like a click on AUTO)
+Kapitel verschieben	Move Chapter
+Neues Kapitel	New Chapter
+Alle zurück	All Back
+Abgelehnte beiseite	Rejected Aside
+Im Fach ordnen	Arrange in Panel
+Miniaturen zeigen	Show Thumbnails
+Miniaturen ausblenden	Hide Thumbnails
+Kapitel	Chapters
+ORDNEN	ARRANGE
+Ordnen: Kapitel, Beiseite, Erzählband	Arrange: chapters, aside, story band
+Detail	Detail
+with Foveon support	with Foveon support
+Ausgewählte Fotos vergleichen	Compare the selected photos
+Ablehnen	Reject
+Ansicht verlassen	Leave view
+Gesichtsrahmen zeigen	Show face frames
+Turnier: Duelle bis Platz 1–3	Tournament: duels down to places 1–3
+Kanten zeigen: gleiche Schwelle in allen Feldern	Show edges: same threshold in all fields
+Aufnahme: Zeit, Blende, ISO, Brennweite; Abweichungen hervorgehoben	Capture: shutter speed, aperture, ISO, focal length; differences highlighted
+Gesichterleiste	Faces bar
+Beide raus	Both out
+Vergleich beenden	End comparison
+Einrichten	Set up
+Platzhalter: {filename} {title} {date} {camera} {exposure}	Placeholders: {filename} {title} {date} {camera} {exposure}
+Alle Entwicklungseinstellungen kopieren (ohne Dialog)	Copy all develop settings (no dialog)
+Freistellen: anwenden	Crop: apply
+Freistellen: Hoch- und Querformat tauschen	Crop: swap portrait and landscape
+Gesperrt, solange der Zwischenspeicher umzieht	Locked while the cache is being moved
+Gesperrt, solange der Ort geprüft wird	Locked while the location is being checked
+1 Schritt	1 step
+aktiv	active
+empfohlen	recommended
+installiert	installed
+Arbeitsspeicher	Memory
+Download	Download
+nah	close
+grob	rough
+geladen	loaded
+ersetzt	replaced
+eigenes	own
+sicher	certain
+verlustbehaftet	lossy
+spektrafilm	spektrafilm
+Beim letzten Mal ist graineo abgestürzt.	graineo crashed last time.
+Kein Foto abgelehnt	No photo rejected
+Mit iCloud-Fotos auch auf iPhone, iPad und allen anderen Geräten gelöscht; 30 Tage zurückholbar.	With iCloud Photos also deleted on iPhone, iPad and all other devices; recoverable for 30 days.
+{a} davon auf Netzlaufwerken → Papierkorb-Ordner des Laufwerks (Einstellungen → Speicher)	{a} of them on network drives → trash folder of the drive (Settings → Storage)
+Die Quelle ist nicht verbunden.	The source is not connected.
+{a} davon aus „ähnlich“-Gruppen: nicht inhaltsgleich (Serienbild oder Export).	{a} of them from “similar” groups: not identical in content (burst shot or export).
+Der Abgleich nimmt den Ordner nicht wieder auf.	Syncing will not add the folder again.
+Abschalten: Einstellungen → Entwickeln → Personen → „Gesichter automatisch erkennen“	Turn off: Settings → Develop → People → “Detect faces automatically”
+Lightroom ist geöffnet: Die neuesten Änderungen fehlen.	Lightroom is open: the latest changes are missing.
+Messfeld	Measurement area
+Laden fehlgeschlagen	Download failed
+Geschätzte Dauer: etwa {a}	Estimated duration: about {a}
+Die Modelldateien werden gelöscht. Funktionen, die das Modell brauchen, sind danach aus.	The model files are deleted. Features that need the model are off afterwards.
+Die Dateien bleiben unverändert.	The files stay unchanged.
+Die gewählten Bereiche des Haupt-Fotos ersetzen die Einstellungen von {n} weiteren ausgewählten Fotos.	The chosen areas of the main photo replace the settings of {n} other selected photos.

@@ -56,21 +56,27 @@ pub fn segments(conn: &Connection, id: i64) -> R<Vec<String>> {
 
 /// [`segments`] for an exported file: `None` if the keyword or any keyword above it is a person (marked as person or
 /// naming a face) – a person's name must not leave through a parent term.
-fn segments_without_people(conn: &Connection, id: i64) -> R<Option<Vec<String>>> {
+/// Keywords in `skip` (marked "never export, this one only") are left out of the path; the ones above and below stay.
+fn segments_without_people(conn: &Connection, id: i64, skip: &HashSet<i64>) -> R<Option<Vec<String>>> {
     let mut out = Vec::new();
     let mut cur = Some(id);
+    // steps, not segments: skipped keywords add none, and a loop of parents made only of them must end too
+    let mut steps = 0;
     let mut st = conn
         .prepare_cached("SELECT name, parent, person <> 0 OR EXISTS (SELECT 1 FROM face f WHERE f.person = keyword.id) FROM keyword WHERE id = ?1")
         .map_err(f)?;
     while let Some(k) = cur {
-        if out.len() >= MAX_DEPTH {
+        if steps >= MAX_DEPTH {
             break;
         }
+        steps += 1;
         let (name, parent, person): (String, Option<i64>, bool) = st.query_row([k], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(f)?;
         if person {
             return Ok(None);
         }
-        out.push(name);
+        if !skip.contains(&k) {
+            out.push(name);
+        }
         cur = parent;
     }
     out.reverse();
@@ -404,6 +410,16 @@ pub fn not_exported(conn: &Connection) -> R<HashSet<i64>> {
     Ok(v)
 }
 
+/// `keyword_option.export` of a keyword marked "never export, this one only": it is left out of exported files (also
+/// as a parent term), the keywords below it are exported as usual. (0 = the whole branch; older versions read 2 as
+/// "exported".)
+pub const EXPORT_ONLY: i64 = 2;
+
+/// Keywords marked "never export, this one only" ([`EXPORT_ONLY`]).
+fn only_marked(conn: &Connection) -> R<HashSet<i64>> {
+    crate::keyword_arrange::export_only_marks(conn)
+}
+
 /// Is this keyword itself marked "never export"?
 pub fn export_marked(conn: &Connection, id: i64) -> bool {
     conn.query_row("SELECT export = 0 FROM keyword_option WHERE keyword = ?1", [id], |r| r.get::<_, bool>(0)).optional().ok().flatten().unwrap_or(false)
@@ -413,9 +429,16 @@ pub fn export_marked(conn: &Connection, id: i64) -> bool {
 /// every parent term, each once ignoring case) and the full paths for `lr:hierarchicalSubject` ("Orte|Italien|Rom").
 /// Never names of people (keywords marked as person or naming a face), also not as a parent term: a keyword below a
 /// person ("Christa › Geburtstag", or "Paris › Louvre" once a face was named "Paris") is left out with its whole path.
-/// Nothing of a branch marked "never export".
+/// Nothing of a branch marked "never export"; a keyword marked "this one only" is left out alone (also from the paths):
+/// the terms above it and the keywords below it are exported as usual, also when a photo carries the marked one itself
+/// (it then stands for its parents).
 pub fn export_lists(conn: &Connection, image: i64, parents: bool) -> R<(Vec<String>, Vec<String>)> {
-    let hidden = not_exported(conn)?;
+    export_lists_with(conn, image, parents, true)
+}
+
+/// [`export_lists`]; `honour_marks` false also lists the keywords marked "never export" (never people either way).
+pub fn export_lists_with(conn: &Connection, image: i64, parents: bool, honour_marks: bool) -> R<(Vec<String>, Vec<String>)> {
+    let (hidden, only) = if honour_marks { (not_exported(conn)?, only_marked(conn)?) } else { (HashSet::new(), HashSet::new()) };
     let mut st = conn
         .prepare_cached(
             "SELECT k.id FROM image_keyword ik JOIN keyword k ON k.id = ik.keyword
@@ -425,7 +448,8 @@ pub fn export_lists(conn: &Connection, image: i64, parents: bool) -> R<(Vec<Stri
     let ids: Vec<i64> = st.query_map([image], |r| r.get(0)).map_err(f)?.collect::<rusqlite::Result<_>>().map_err(f)?;
     let mut paths: Vec<Vec<String>> = Vec::new();
     for id in ids.into_iter().filter(|i| !hidden.contains(i)) {
-        if let Some(p) = segments_without_people(conn, id)? {
+        // a marked keyword carried by the photo itself leaves out only its own name: its parents stay
+        if let Some(p) = segments_without_people(conn, id, &only)?.filter(|p| !p.is_empty()) {
             paths.push(p);
         }
     }
@@ -538,6 +562,50 @@ mod tests {
         db.conn.execute("INSERT INTO keyword_option(keyword, export) VALUES(12, 0)", []).unwrap();
         let (subject, _) = export_lists(&db.conn, 20, false).unwrap();
         assert_eq!(subject, vec!["A > B", "AC/DC", "Paris", "Labrador"], "the marked branch and the parents are left out");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Forum wish: one parent can stay out of the export while its children are exported ("this one only"); the
+    /// branch mark still takes everything below it away.
+    #[test]
+    fn export_mark_of_one_keyword_keeps_its_children() {
+        let (d, db) = library();
+        // Tiere > Hunde > Labrador (image 20 carries Labrador): "Hunde" marked for itself only
+        let db_ref = &db;
+        crate::keyword_arrange::set_export_mark(db_ref, &[2], crate::keyword_arrange::ExportMark::Only).unwrap();
+        let (subject, paths) = export_lists(&db.conn, 20, true).unwrap();
+        assert!(subject.contains(&"Labrador".to_string()) && subject.contains(&"Tiere".to_string()), "{subject:?}");
+        assert!(!subject.contains(&"Hunde".to_string()), "the marked parent is left out, {subject:?}");
+        assert!(paths.contains(&"Tiere|Labrador".to_string()) && !paths.iter().any(|p| p.contains("Hunde")), "{paths:?}");
+        // marked itself and carried by a photo: its own name is gone, its parent stays (and nothing else appears)
+        db.conn.execute("INSERT INTO image_keyword(image, keyword) VALUES(21, 2)", []).unwrap();
+        let (subject, paths) = export_lists(&db.conn, 21, true).unwrap();
+        assert_eq!(subject, vec!["Tiere".to_string()], "{subject:?}");
+        assert_eq!(paths, vec!["Tiere".to_string()], "{paths:?}");
+        // a marked root carried by a photo leaves nothing (no empty path)
+        crate::keyword_arrange::set_export_mark(db_ref, &[1], crate::keyword_arrange::ExportMark::Only).unwrap();
+        let (subject, paths) = export_lists(&db.conn, 21, true).unwrap();
+        assert!(subject.is_empty() && paths.is_empty(), "{subject:?} {paths:?}");
+        crate::keyword_arrange::set_export_mark(db_ref, &[1], crate::keyword_arrange::ExportMark::Export).unwrap();
+        // the branch mark takes the children away, one mark replaces the other (and ⌘Z data is consistent)
+        crate::keyword_arrange::set_export_mark(&db, &[2], crate::keyword_arrange::ExportMark::Branch).unwrap();
+        let (subject, _) = export_lists(&db.conn, 20, true).unwrap();
+        assert!(!subject.contains(&"Labrador".to_string()) && !subject.contains(&"Hunde".to_string()), "{subject:?}");
+        crate::keyword_arrange::set_export_mark(&db, &[2], crate::keyword_arrange::ExportMark::Export).unwrap();
+        let (subject, _) = export_lists(&db.conn, 20, true).unwrap();
+        assert!(subject.contains(&"Labrador".to_string()) && subject.contains(&"Hunde".to_string()), "{subject:?}");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// A loop of parents (impossible through the program, possible in a damaged file) made only of keywords marked "this
+    /// one only" ends: the depth counts steps, not the segments that remain.
+    #[test]
+    fn export_lists_end_on_a_loop_of_marked_parents() {
+        let (d, db) = library();
+        db.conn.execute_batch("PRAGMA foreign_keys = OFF; UPDATE keyword SET parent = 2 WHERE id = 1; INSERT INTO image_keyword(image, keyword) VALUES(21, 1);").unwrap();
+        db.conn.execute("INSERT OR REPLACE INTO keyword_option(keyword, export) VALUES(1, 2), (2, 2)", []).unwrap();
+        let (subject, paths) = export_lists(&db.conn, 21, true).unwrap();
+        assert!(subject.is_empty() && paths.is_empty(), "{subject:?} {paths:?}");
         std::fs::remove_dir_all(d).unwrap();
     }
 

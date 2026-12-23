@@ -216,7 +216,7 @@ pub fn standard() -> u64 {
 /// ([`crate::developed_cache`]), the large previews in the preview store (both are tidied together with what they belong to).
 fn folder(name: &str) -> PathBuf {
     if name.starts_with("developed-") {
-        library::data_dir().join("previews").join("developed")
+        library::preview::last_view_folder()
     } else {
         library::cache_folder().join("fingerprints")
     }
@@ -230,8 +230,9 @@ struct Stamp {
     owner: Option<u64>,
 }
 
-/// Fingerprints read so far (file name → value); writing updates the entry.
-static CACHE: Mutex<Option<HashMap<String, Option<Stamp>>>> = Mutex::new(None);
+/// Fingerprints read so far (file name → value), valid for one place of the cache (the generation of
+/// `sysdirs::cache_root`); writing updates the entry.
+static CACHE: Mutex<(u64, Option<HashMap<String, Option<Stamp>>>)> = Mutex::new((0, None));
 
 /// `"<fp>"` or `"<fp> <owner>"`, both 16 hex digits.
 fn parse_stamp(text: &str) -> Option<Stamp> {
@@ -253,7 +254,15 @@ fn format_stamp(s: Stamp) -> String {
 
 fn read(name: String) -> Option<Stamp> {
     let mut g = CACHE.lock().unwrap();
-    let m = g.get_or_insert_with(HashMap::new);
+    let generation = sysdirs::cache_root::generation();
+    if g.0 != generation {
+        *g = (generation, None);
+    }
+    // a place that is not there is not looked at (a drive that hangs must not stop the interface); not remembered
+    if !sysdirs::cache_root::readable() {
+        return None;
+    }
+    let m = g.1.get_or_insert_with(HashMap::new);
     if let Some(v) = m.get(&name) {
         return *v;
     }
@@ -264,11 +273,19 @@ fn read(name: String) -> Option<Stamp> {
 
 fn write(name: String, stamp: Stamp) {
     let dir = folder(&name);
-    let _ = sysdirs::vfs::create_dir_all(&dir);
+    // nothing is made at a place that is not there
+    if sysdirs::cache_root::create_dir_all(&dir).is_err() {
+        return;
+    }
     let target = dir.join(&name);
     let part = target.with_extension("part");
     if sysdirs::vfs::write(&part, format_stamp(stamp)).is_ok() && sysdirs::vfs::rename(&part, &target).is_ok() {
-        CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(name, Some(stamp));
+        let mut g = CACHE.lock().unwrap();
+        let generation = sysdirs::cache_root::generation();
+        if g.0 != generation {
+            *g = (generation, None);
+        }
+        g.1.get_or_insert_with(HashMap::new).insert(name, Some(stamp));
     }
 }
 
@@ -318,7 +335,7 @@ pub fn turn_developed(image: i64, before: u64, after: u64, turn: impl FnOnce() -
 
 fn forget(name: String) {
     let _ = sysdirs::vfs::remove_file(folder(&name).join(&name));
-    CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(name, None);
+    CACHE.lock().unwrap().1.get_or_insert_with(HashMap::new).insert(name, None);
 }
 
 /// The last developed view of an image was discarded: its fingerprint goes too.
@@ -387,7 +404,7 @@ mod tests {
         turn_developed(image, 0x11, 0x33, || panic!("no view of this fingerprint"));
         // a view stored by 1.8.1 (fingerprint only) does not say whose it is: it stands in for no photo
         write(developed_name(legacy), Stamp { fp: 0x11, owner: None });
-        CACHE.lock().unwrap().as_mut().unwrap().remove(&developed_name(legacy));
+        CACHE.lock().unwrap().1.as_mut().unwrap().remove(&developed_name(legacy));
         assert_eq!(developed(legacy, red), None);
         assert!(has_developed(legacy));
         assert_eq!(parse_stamp("0000000000000011"), Some(Stamp { fp: 0x11, owner: None }));

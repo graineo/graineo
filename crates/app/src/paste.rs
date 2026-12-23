@@ -122,7 +122,9 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
     }
     // bitmap masks belong to one image: on the target they are computed again from their rule (subject, people),
     // click selections are left out (`masks::Document::for_other_photo`)
-    if on("Lokale Korrekturen") { s.local = src.local.as_ref().and_then(|d| d.for_other_photo().0); }
+    // The photo the masks were copied from (it is part of the selection, or it is pasted onto itself) has this very
+    // document with its rasters: it keeps them, nothing is pending there.
+    if on("Lokale Korrekturen") && s.local != src.local { s.local = src.local.as_ref().and_then(|d| d.for_other_photo().0); }
     if on("Profil") {
         s.color_mode = src.color_mode.clone();
         // the look "Foveon 2003" is a variant of the development
@@ -235,6 +237,8 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
         s.grain_amount = src.grain_amount;
         s.grain_size = src.grain_size;
         s.grain_rough = src.grain_rough;
+        s.grain_kind = src.grain_kind;
+        s.grain_model_free = src.grain_model_free.clone();
         s.fade = src.fade;
         s.glow = src.glow;
         s.bypass.effects = src.bypass.effects;
@@ -293,6 +297,7 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
         s.detail_structure = src.detail_structure;
         s.nr_luma = src.nr_luma;
         s.nr_chroma = src.nr_chroma;
+        s.nr_banding = src.nr_banding;
         s.quattro_detail = src.quattro_detail;
         // binning (Quattro at high ISO) belongs to the noise
         s.binning = src.binning;
@@ -364,6 +369,18 @@ mod tests {
         assert_eq!(merge(&Settings::default(), &src, &Groups::all()).atmosphere.depth_map, "");
         // not selected: nothing changes
         assert_eq!(merge(&dst, &src, &Groups::from_names(["Effekte"])).atmosphere, dst.atmosphere);
+    }
+
+    /// A bitmap mask is pending on another photo; the photo it was copied from keeps its raster (audit 1.12: pasting
+    /// onto a selection that holds the source left its mask without a raster).
+    #[test]
+    fn the_source_photo_keeps_its_rasters() {
+        let doc: masks::Document = serde_json::from_value(serde_json::json!({"version": 4, "layers": [{"mask": {"type": "raster", "raster": "sha256:src", "source": {"kind": "scene", "part": "sky"}, "feather": 0.002}, "adjustments": {"exposure": -1.0}}]})).unwrap();
+        let src = Settings { local: Some(doc.clone()), ..Default::default() };
+        let g = Groups::from_names(["Lokale Korrekturen"]);
+        assert_eq!(merge(&src, &src, &g).local, Some(doc));
+        let other = merge(&Settings::default(), &src, &g).local.unwrap();
+        assert!(crate::raster_fill::has_empty_leaf(&Some(other)));
     }
 
     /// Audit 1.7 B3: the wide-angle correction travels, its field of view never (the target keeps its own; unknown

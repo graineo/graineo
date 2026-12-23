@@ -226,7 +226,7 @@ static LIB_FOLDERS: Card = card(
 );
 static LIB_COLLECTIONS: Card = card(
     "Sammlungen und Sammlungssätze aus Lightroom.",
-    "Reihenfolge wie im importierten Katalog. Smart-Sammlungen (⚙) kommen mit Namen und Regel; die Regel steht beim Öffnen in der Titelzeile, nicht übersetzbare Regeln sind dort vermerkt.",
+    "Reihenfolge wie im importierten Katalog. Smart-Sammlungen (⚙) kommen mit Namen und Regel; die Regel steht beim Öffnen in der Titelzeile, nicht übersetzbare Regeln sind dort vermerkt.\n\n## Eigene Reihenfolge\nIn einer Sammlung ist „Eigene Reihenfolge“ der erste Eintrag des Sortiermenüs. Dort ziehst du Fotos im Raster an eine neue Stelle (Einfügelinie), oder du bewegst die Auswahl mit ⌘← / ⌘→ (mit ⇧ an den Anfang bzw. ans Ende) oder über „Ordnen“ im Kontextmenü; ⌘Z nimmt einen Schritt zurück. Diashow, Drucken und Export folgen der gezeigten Reihenfolge; im Export ergibt {n:3}0-{name} Zehnerschritte (0010-, 0020- …).\n\nMit „Kapitel hier beginnen“ teilst du die Folge in Kapitel (Überschriften im Raster, Sprungleiste, im Export {chapter_no:2}-{chapter}). „Beiseitelegen“ lässt ein Foto in der Sammlung, aber aus Diashow, Export und Drucken der ganzen Ansicht heraus (letzte Gruppe „Beiseite“). ⌘X nimmt Fotos auf, ⌘V legt sie vor dem aktiven Foto ab.",
     None,
 );
 static LIB_KEYWORDS: Card = card(
@@ -246,7 +246,7 @@ static LIB_METADATA: Card = card(
 );
 static BIB_AI: Card = card(
     "KI-Beschreibung dieses Fotos.",
-    "• **Szene und Begründung** – mit hervorgehobenen Suchtreffern\n• **Qualität** – gut, mittel, Ausschuss, dazu der Aussortier-Wert\n• **Ähnliche Fotos** – vergleicht die Bildinhalte, auch ohne gemeinsame Wörter\n\nEin Klick auf ein Stichwort sucht danach.",
+    "• **Szene und Begründung** – mit hervorgehobenen Suchtreffern\n\nEin Klick auf ein Stichwort sucht danach.",
     None,
 );
 pub static SENSOR_DEMOSAIC: Card = card(
@@ -312,12 +312,17 @@ pub static DETAILS: Card = card(
 );
 pub static HISTORY: Card = card(
     "Jeder Schritt der Bearbeitung dieses Fotos, der neueste oben.",
-    "• **Klick** auf einen Schritt springt dorthin; das Bild zeigt seinen Stand. Es entsteht kein neuer Schritt\n• **▶** markiert den Schritt, der gerade gilt\n• **Gedimmte Schritte** liegen nach dem Zeiger und bleiben anklickbar. Die nächste Änderung verwirft sie; ⌘Z gleich danach holt sie zurück\n• **Überfahren** zeigt den Stand eines Schritts im Bild, ohne zu springen\n• **Original** springt zum Ausgangszustand, so wie graineo das Foto zuerst entwickelt hat\n• **(3×)** – Änderungen am selben Regler kurz hintereinander, zusammengefasst\n\nDer Verlauf steht in der Bibliothek auf diesem Rechner (Einstellungen → Bibliothek: „Verlauf speichern“).",
+    "• **Klick** auf einen Schritt springt dorthin; das Bild zeigt seinen Stand. Es entsteht kein neuer Schritt\n• **▶** markiert den Schritt, der gerade gilt\n• **Gedimmte Schritte** liegen nach dem Zeiger und bleiben anklickbar. Die nächste Änderung verwirft sie; ⌘Z gleich danach holt sie zurück\n• **Überfahren** zeigt den Stand eines Schritts im Bild, ohne zu springen\n• **Original** springt zum Ausgangszustand, so wie graineo das Foto zuerst entwickelt hat\n• **(3×)** – Änderungen am selben Regler kurz hintereinander, zusammengefasst\n• **Schnappschüsse** – benannte Stände dieses Fotos; sie bleiben, wenn der Verlauf zusammengefasst oder gelöscht wird. Klick wendet einen an, Überfahren zeigt den Stand (⇧Y legt einen an)\n\nDer Verlauf steht in der Bibliothek auf diesem Rechner (Einstellungen → Bibliothek: „Verlauf speichern“).",
     None,
 );
 pub static SIDECARS: Card = card(
     "Bearbeitungen, Sterne und Stichwörter zusätzlich als XMP-Datei neben jedes Foto schreiben.",
     "graineo speichert alles in der Bibliothek. Mit diesem Schalter steht zusätzlich eine Kopie als XMP neben dem Foto – für andere Programme, und sie wandert mit dem Foto mit. Die Originale bleiben unverändert.\n• **Begleitdateien einlesen** – holt Änderungen anderer Programme aus diesen Dateien und aus JPEG, TIFF und DNG in die Bibliothek\n• **Camera-Raw-Einstellungen** – schreibt die Entwicklung von RAWs zusätzlich so, dass Lightroom und Camera Raw sie lesen: Grundeinstellungen, Weißabgleich, Präsenz, Farbmischer, Schwarzweiß, Color Grading, Gradationskurve, Details, Objektiv, Effekte, Freistellen. Nicht übertragbar: Looks und Profile, Film, Filmlabor, Masken, Retusche, Perspektive und Sigma-Fotos. Werte, die ein anderes Programm geschrieben hat, bleiben unangetastet",
+    None,
+);
+pub static EMBED_META: Card = card(
+    "Sterne, Etikett, Stichwörter und Texte zusätzlich in die JPEG-Dateien schreiben.",
+    "Andere Programme lesen die Metadaten aus der JPEG-Datei selbst. Mit diesem Schalter stehen Sterne, Etikett, Stichwörter, Titel, Beschreibung, Urheber, Rechte und Ort als XMP und IPTC in der Datei.\n• **Nicht dabei** – Entwicklung, Markierung (Ausgewählt, Abgelehnt), Personen, virtuelle Kopien\n• **Nur JPEG** – RAW, TIFF, HEIC und andere Formate bleiben unberührt\n• **Bilddaten und EXIF bleiben** – nur der XMP- und der IPTC-Block werden ersetzt, das Änderungsdatum der Datei ändert sich\n• **Für JPEG keine Begleitdatei mehr** – schon vorhandene bleiben liegen\n• **Lightroom** meldet danach geänderte Metadaten und fragt selbst\n\nGeschrieben wird im Hintergrund, einige Sekunden nach der letzten Änderung. Eine Datei, die sich nicht sicher ändern lässt, bleibt, wie sie ist, und steht in der Liste der nicht geschriebenen Dateien.",
     None,
 );
 pub static METADATA_REREAD: Card = card(
@@ -440,6 +445,13 @@ pub static CACHE_LIMIT: Card = card(
 pub static STORAGE: Card = card(
     "Was graineo auf diesem Rechner speichert, je Art.",
     "• **Kleine Vorschauen und Zwischenspeicher** – lassen sich jederzeit leeren und entstehen bei Bedarf neu.\n• **Offline-Kopien** – zeigen Fotos auf anderen Laufwerken; Leeren nur nach Rückfrage, die Kopien nicht verbundener Laufwerke nur auf ausdrücklichen Wunsch.\n• **Apple-Fotos-Originale** – Arbeitskopien aus iCloud, höchstens 2 GB.\n• **System-Daten, Module, Protokolle, Sicherungen, Bibliothek** – werden hier nicht geleert.\n\nDer Balken zeigt den Anteil an der Summe; das Ordnersymbol zeigt den Speicherort. Unter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien (die kleine Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben); es wird nichts gelöscht.",
+    None,
+);
+
+/// Settings → Storage → location of the cache
+pub static CACHE_LOCATION: Card = card(
+    "Wohin Vorschauen, Offline-Kopien und Zwischenspeicher gehen.",
+    "• **Beim Wechsel** zieht der Zwischenspeicher mit um; nach dem Umzug wird der alte Ort gelöscht. „Ohne Umzug wechseln“ beginnt am neuen Ort neu, der alte bleibt, bis du ihn löschst.\n• **Fehlt das Laufwerk**, läuft graineo ohne Zwischenspeicher weiter; es wird nichts auf die Startplatte geschrieben. Vorschauen kleiner Kacheln entstehen dann nur im Speicher.\n• **Fotos auf demselben Laufwerk** wie der Zwischenspeicher brauchen keine Offline-Kopie.\n• Bibliothek, Einstellungen und Sicherungen bleiben, wo sie sind.",
     None,
 );
 
@@ -702,7 +714,7 @@ pub fn for_section(title: &str) -> Option<&'static Card> {
         "Stichwörter" => &LIB_KEYWORDS,
         "Bewertung" => &LIB_RATING,
         "Metadaten" => &LIB_METADATA,
-        "Verlauf" => &HISTORY,
+        "Verlauf" | "Schnappschüsse" => &HISTORY,
         "Details" => &DETAILS,
         "KI" => &BIB_AI,
         "Stichwörter bearbeiten" => &LIB_KEYWORDS,
@@ -1017,7 +1029,7 @@ pub static LOOK_COMPARE: Card = card(
 /// (XTD10, Rust implementation); placeholders until measured.
 pub static SEARCH_MODEL: Card = card(
     "Das Suchmodell vergleicht Suchwörter mit dem Inhalt der Fotos.",
-    "• **Standard** – wenig Speicher, liest neue Fotos schnell ein, versteht Deutsch schwächer\n• **Mehrsprachig** – größeres Text-Modell: versteht Deutsch deutlich besser, die Fotos bleiben eingelesen\n• **Beste Treffer** – neues Bild- und Text-Modell: am genauesten, alle Fotos werden einmal neu eingelesen\n\nEin neues Bildmodell liest alle Fotos einmal im Hintergrund ein; die Suche nutzt bis dahin das bisherige. Zurückwechseln geht sofort, eingelesene Fotos bleiben erhalten.\n\n### Qualität\nDie Skala folgt einer eigenen Messung: 1000 Fotos mit je einer kurzen Beschreibung (Testsatz XTD10); gezählt wird, wie oft das gesuchte Foto auf Platz 1 steht (Werte in der Karte jedes Modells). Die deutschen Beschreibungen sind teils maschinell übersetzt; bei eigenen Fotos liegen die Werte anders, die Reihenfolge bleibt.\n\n### Tempo\nGemessen auf einem Mac mit M1 Pro. Das Einlesen läuft gedrosselt mit halber Kraft, damit der Mac leise bleibt.",
+    "• **Schnell** – wenig Speicher, liest neue Fotos schnell ein, versteht Deutsch schwächer\n• **Mehrsprachig** – größeres Text-Modell: versteht Deutsch deutlich besser, die Fotos bleiben eingelesen\n• **Beste Treffer** – neues Bild- und Text-Modell: am genauesten, alle Fotos werden einmal neu eingelesen\n\nEin neues Bildmodell liest alle Fotos einmal im Hintergrund ein; die Suche nutzt bis dahin das bisherige. Zurückwechseln geht sofort, eingelesene Fotos bleiben erhalten.\n\n### Qualität\nDie Skala folgt einer eigenen Messung: 1000 Fotos mit je einer kurzen Beschreibung (Testsatz XTD10); gezählt wird, wie oft das gesuchte Foto auf Platz 1 steht (Werte in der Karte jedes Modells). Die deutschen Beschreibungen sind teils maschinell übersetzt; bei eigenen Fotos liegen die Werte anders, die Reihenfolge bleibt.\n\n### Tempo\nGemessen auf einem Mac mit M1 Pro. Das Einlesen läuft gedrosselt mit halber Kraft, damit der Mac leise bleibt.",
     None,
 );
 

@@ -352,7 +352,7 @@ fn block(db: &Db, list: &[Item], mark: bool, lists: &mut Listings, r: &mut Repor
     let pending = crate::meta_source::pending_exists(&db.conn);
     let read: Vec<Option<(bool, Option<Content>)>> = list.iter().map(|it| read_one(db, it, lists, fixed, pending)).collect();
     let beside: Vec<Vec<crate::foreign_beside::Beside>> = list.iter().map(|it| crate::foreign_beside::read(&it.path, lists)).collect();
-    let tx = db.conn.unchecked_transaction().map_err(f)?;
+    let tx = db.bulk_tx().map_err(f)?;
     for ((it, got), beside) in list.iter().zip(read).zip(beside) {
         let Some((raw, c)) = got else {
             // folder not readable right now: not marked, comes again when it is
@@ -601,6 +601,7 @@ mod tests {
     use super::*;
 
     /// A folder that cannot be listed right now (network drop, permissions) must not mark its photos as read.
+    #[cfg(unix)]
     #[test]
     fn unreadable_folder_stays_unread() {
         use std::os::unix::fs::PermissionsExt;

@@ -106,6 +106,7 @@ impl TokenEditor {
                 Some(folder) => vec![lr::PathPart::fixed("…/"), lr::PathPart::generated(folder), lr::PathPart::fixed(s.file.clone())],
                 None => vec![lr::PathPart::fixed(r)],
             },
+            Kind::Watermark => vec![lr::PathPart::generated(r)],
             Kind::ExportName => {
                 let mut v = vec![lr::PathPart::generated(r)];
                 if let Some(e) = ext {
@@ -234,7 +235,7 @@ impl TokenEditor {
         let q = self.search.trim().to_lowercase();
         let mut chosen = None;
         for group in lr::TokenGroup::ALL {
-            let entries: Vec<_> = pattern::catalog(self.kind).iter().filter(|p| p.group == group).filter(|p| q.is_empty() || crate::tr(p.label).to_lowercase().contains(&q) || p.code.to_lowercase().contains(&q)).collect();
+            let entries: Vec<_> = pattern::catalog(self.kind).iter().filter(|p| p.group == group).filter(|p| !pattern::is_chapter_placeholder(p.code) || pattern::chapters_offered()).filter(|p| q.is_empty() || crate::tr(p.label).to_lowercase().contains(&q) || p.code.to_lowercase().contains(&q)).collect();
             if entries.is_empty() {
                 continue;
             }

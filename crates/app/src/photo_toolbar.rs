@@ -39,8 +39,10 @@ pub fn centre_x(bar: egui::Rect, left_end: f32, right_start: f32, width: f32) ->
 }
 
 /// One group of the bar at its computed place (left to right inside it); dimmed and inert unless `enabled`.
-fn group(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect, enabled: bool, f: &mut dyn FnMut(&mut App, &mut egui::Ui)) {
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+/// Each group has a salt of its own, so its widget ids do not depend on how many groups were drawn before it (a group
+/// that comes or goes must not give the others new ids: an open menu would close, issue #50).
+fn group(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect, enabled: bool, key: &str, f: &mut dyn FnMut(&mut App, &mut egui::Ui)) {
+    ui.scope_builder(egui::UiBuilder::new().id_salt(("toolbar-group", key)).max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
         if !enabled {
             ui.disable();
             ui.multiply_opacity(lr::DIM_OPACITY());
@@ -75,7 +77,7 @@ impl App {
             Group::Stars => lr::bar_cells_width(5, STAR_CELL),
             Group::Labels => lr::bar_cells_width(5, SMALL_CELL),
             Group::Rotate => lr::bar_cells_width(2, lr::BAR_CELL),
-            Group::Overlays => lr::bar_cells_width(6, lr::BAR_CELL),
+            Group::Overlays => lr::bar_cells_width(7, lr::BAR_CELL),
             Group::ZoomButtons => zoom_group_width(false) - zoom_group_width(true),
             Group::Darkroom => darkroom_w,
         };
@@ -98,7 +100,9 @@ impl App {
         if outdated {
             fixed.push(toolbar_plan::MORE_W);
         }
-        let shown = toolbar_plan::plan(bar.width() - 2.0 * ZONE_GAP, &fixed, &groups);
+        // a group keeps its place near a width boundary (hysteresis) and while the menu "MEHR" is open
+        let shown = toolbar_plan::plan_stable(bar.width() - 2.0 * ZONE_GAP, &fixed, &groups, &self.toolbar_shown, lr::more_menu_open(ui.ctx()));
+        self.toolbar_shown = shown.clone();
         let hidden: Vec<Group> = groups.iter().map(|g| g.0).filter(|g| !shown.contains(g)).collect();
         let has = |g: Group| shown.contains(&g);
         self.zoom_compact = !has(Group::ZoomButtons);
@@ -123,10 +127,10 @@ impl App {
             let w = width_of(g);
             let rect = place(x, w);
             match g {
-                Group::View => group(self, ui, rect, loaded, &mut |app, ui| app.toolbar_view(ui, loaded)),
-                Group::Flag => group(self, ui, rect, true, &mut |app, ui| app.toolbar_flags(ui, i)),
-                Group::Stars => group(self, ui, rect, true, &mut |app, ui| app.toolbar_stars(ui, i)),
-                _ => group(self, ui, rect, true, &mut |app, ui| app.toolbar_labels(ui, i)),
+                Group::View => group(self, ui, rect, loaded, g.key(), &mut |app, ui| app.toolbar_view(ui, loaded)),
+                Group::Flag => group(self, ui, rect, true, g.key(), &mut |app, ui| app.toolbar_flags(ui, i)),
+                Group::Stars => group(self, ui, rect, true, g.key(), &mut |app, ui| app.toolbar_stars(ui, i)),
+                _ => group(self, ui, rect, true, g.key(), &mut |app, ui| app.toolbar_labels(ui, i)),
             }
             x += w + GROUP_GAP;
         }
@@ -135,11 +139,11 @@ impl App {
         // right: zoom at the edge, then the rotation and the condition mark
         let zw = zoom_group_width(self.zoom_compact);
         let mut right = bar.right() - zw;
-        group(self, ui, place(right, zw), loaded, &mut |app, ui| app.zoom_menu(ui));
+        group(self, ui, place(right, zw), loaded, "zoom", &mut |app, ui| app.zoom_menu(ui));
         if has(Group::Rotate) {
             let w = width_of(Group::Rotate);
             right -= GROUP_GAP + w;
-            group(self, ui, place(right, w), loaded, &mut |app, ui| app.toolbar_rotate(ui));
+            group(self, ui, place(right, w), loaded, Group::Rotate.key(), &mut |app, ui| app.toolbar_rotate(ui));
         }
         right -= GROUP_GAP + NOTICE_W;
         if let Some(note) = &proof_note {
@@ -150,7 +154,7 @@ impl App {
         }
         let notices: Vec<help::NoticeItem> = self.photo_notices(i).into_iter().map(|n| help::NoticeItem { title: n.title, text: n.detail, layers: n.layers }).collect();
         let name = self.entries[i].name.clone();
-        group(self, ui, place(right, NOTICE_W), true, &mut |_, ui| {
+        group(self, ui, place(right, NOTICE_W), true, "notice", &mut |_, ui| {
             help::notice_mark(ui, "werkzeugleiste", &name, &notices, photo_state::YELLOW);
             help::test_card(ui.ctx());
         });
@@ -171,10 +175,10 @@ impl App {
             for (g, w) in centre {
                 let rect = place(cx, w);
                 if g == Group::Overlays {
-                    group(self, ui, rect, true, &mut |app, ui| app.toolbar_overlays(ui));
+                    group(self, ui, rect, true, g.key(), &mut |app, ui| app.toolbar_overlays(ui));
                 } else {
                     let mut measured = w;
-                    group(self, ui, rect.with_max_x(rect.left() + w.max(1.0) + 400.0), true, &mut |app, ui| {
+                    group(self, ui, rect.with_max_x(rect.left() + w.max(1.0) + 400.0), true, g.key(), &mut |app, ui| {
                         // scope keeps the group's centred row; ui.horizontal started a new row at the top and set the icons lower
                         let r = ui.scope(|ui| app.darkroom_tools(ui));
                         measured = r.response.rect.width();
@@ -185,7 +189,7 @@ impl App {
             }
             if more {
                 let hidden = hidden.clone();
-                group(self, ui, place(cx, toolbar_plan::MORE_W), true, &mut |app, ui| app.toolbar_more(ui, i, &hidden));
+                group(self, ui, place(cx, toolbar_plan::MORE_W), true, "more", &mut |app, ui| app.toolbar_more(ui, i, &hidden));
             }
         } else {
             self.toolbar_gap = right - left_end;
@@ -308,7 +312,8 @@ impl App {
         }
     }
 
-    /// The overlays: assessment frame, faces, focus field, clipping, HDR, the info bar (I steps through its rows).
+    /// The overlays: assessment frame, faces, focus field, clipping, HDR, the info bar (I steps through its rows), and the
+    /// full preview (⇧-click: across the whole screen).
     fn toolbar_overlays(&mut self, ui: &mut egui::Ui) {
         let has_hdr = self.toolbar_has_hdr();
         let t_info = lr::with_shortcut("Infoleiste im Foto: 1 Zeile → 2 Zeilen → 4 Zeilen → aus", "info_overlay");
@@ -323,6 +328,7 @@ impl App {
         let hdr_active = has_hdr && if edr { self.display.hdr_on } else { self.hdr_out.show_glow };
         let t_focus = lr::with_shortcut("Fokusfeld der Kamera zeigen", "focus_frame");
         let t_assess = lr::with_shortcut("Beurteilungsrahmen", crate::assessment::SHORTCUT);
+        let t_full = format!("{} · ⇧ {} ({})", lr::with_shortcut("Vollbild-Vorschau", "full_preview"), crate::tr("ganzer Bildschirm"), crate::shortcuts::display("full_preview_screen"));
         let cells = [
             (Cell::Symbol(lr::Icon::ImageSquare, lr::TEXT()), crate::assessment::on(), t_assess.as_str()),
             (Cell::Symbol(lr::Icon::Smiley, lr::TEXT()), self.show_faces, crate::tr("Gesichter anzeigen")),
@@ -330,14 +336,19 @@ impl App {
             (Cell::Symbol(lr::Icon::Warning, lr::TEXT()), self.show_clipping, t_clip.as_str()),
             (Cell::Symbol(lr::Icon::Sun, lr::TEXT()), hdr_active, t_hdr.as_str()),
             (Cell::Symbol(lr::Icon::Info, lr::TEXT()), self.info_level > 0, t_info.as_str()),
+            (Cell::Symbol(lr::Icon::CornersOut, lr::TEXT()), false, t_full.as_str()),
         ];
-        match lr::bar_cells(ui, "anzeigen", &cells, &[true, true, true, true, has_hdr, true], lr::BAR_CELL, CellOn::Mark).0 {
+        match lr::bar_cells(ui, "anzeigen", &cells, &[true, true, true, true, has_hdr, true, true], lr::BAR_CELL, CellOn::Mark).0 {
             Some(0) => crate::assessment::set_on(!crate::assessment::on()),
             Some(1) => self.show_faces = !self.show_faces,
             Some(2) => self.toggle_focus(),
             Some(3) => self.show_clipping = !self.show_clipping,
             Some(4) => self.toggle_hdr_view(),
             Some(5) => self.info_next(),
+            Some(6) => {
+                let event = if ui.input(|i| i.modifiers.shift) { crate::full_preview::Event::Screen } else { crate::full_preview::Event::PhotoOnly };
+                self.full_preview_event(&ui.ctx().clone(), event, "toolbar");
+            }
             _ => {}
         }
     }

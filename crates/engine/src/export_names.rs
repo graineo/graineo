@@ -103,6 +103,9 @@ pub struct Info {
     pub capture: Option<String>,
     pub camera: Option<String>,
     pub title: Option<String>,
+    /// chapter of the photo in the own sequence of the collection shown (title, may be empty) and its number
+    pub chapter: Option<String>,
+    pub chapter_no: Option<u32>,
     /// name of the folder of the original
     pub folder: Option<String>,
     /// folder of the original (target of [`Naming::beside`])
@@ -260,6 +263,14 @@ fn value(token: &str, info: &Info, number: u32) -> Option<String> {
         "date" => info.capture.as_deref().and_then(|c| format_date(c, arg.unwrap_or(DEFAULT_DATE))).unwrap_or_default(),
         "camera" => clean(&info.camera),
         "title" => clean(&info.title),
+        "chapter" => clean(&info.chapter),
+        "chapter_no" => match info.chapter_no {
+            Some(n) => {
+                let digits = arg.and_then(|a| a.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 9);
+                format!("{n:0digits$}")
+            }
+            None => String::new(),
+        },
         _ => return None,
     })
 }
@@ -440,7 +451,25 @@ mod tests {
     use super::*;
 
     fn info() -> Info {
-        Info { stem: "IMG_0001".into(), mono: false, capture: Some("2026-07-14T09:05:03".into()), camera: Some("Canon EOS RP".into()), title: Some("Strand".into()), folder: Some("Urlaub 2026".into()), source_dir: None }
+        Info { stem: "IMG_0001".into(), mono: false, capture: Some("2026-07-14T09:05:03".into()), camera: Some("Canon EOS RP".into()), title: Some("Strand".into()), chapter: None, chapter_no: None, folder: Some("Urlaub 2026".into()), source_dir: None }
+    }
+
+    #[test]
+    fn chapter_placeholders() {
+        let i = Info { chapter: Some("Küste".into()), chapter_no: Some(1), ..info() };
+        assert_eq!(render("{chapter_no:2}-{chapter}-{n:3}", &i, 7), "01-Küste-007");
+        assert_eq!(render("{chapter_no}", &i, 1), "1");
+        assert_eq!(render_folder("{chapter_no:2} {chapter}/Teil", &i, 1), PathBuf::from("01 Küste/Teil"));
+        // a chapter without a title: only the number, no doubled separator
+        let untitled = Info { chapter: Some(String::new()), chapter_no: Some(3), ..info() };
+        assert_eq!(render("{chapter_no:2}-{chapter}-{n:3}", &untitled, 7), "03-007");
+        assert_eq!(render_folder("{chapter_no:2} {chapter}", &untitled, 1), PathBuf::from("03"));
+        // outside of chapters both are empty and the separators fall away
+        let none = Info { chapter: None, chapter_no: None, ..info() };
+        assert_eq!(render("{chapter_no:2}-{chapter}-{n:3}", &none, 7), "007");
+        assert_eq!(render_folder("{chapter_no:2} {chapter}/{name}", &none, 1), PathBuf::from("IMG_0001"));
+        let n = Naming { pattern: "{chapter_no:2}-{name}".into(), ..Naming::default() };
+        assert!(n.uses("chapter") && !n.uses("title"));
     }
 
     #[test]

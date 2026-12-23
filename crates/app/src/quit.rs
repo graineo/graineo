@@ -37,6 +37,9 @@ pub fn hold_close(ctx: &eframe::egui::Context, pending: bool, unsaved: usize, im
     if hold_for_merge(ctx) {
         return;
     }
+    if crate::cache_move_ui::hold_for_quit(ctx) {
+        return;
+    }
     let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
     if ctx.input(|i| i.viewport().close_requested()) && !LET_GO.load(Ordering::SeqCst) && waiting.is_none() {
         save();

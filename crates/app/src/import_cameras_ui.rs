@@ -117,8 +117,6 @@ pub fn settings_page(ui: &mut egui::Ui) {
             });
         }
     });
-    ui.add_space(4.0);
-    ui.add(egui::Label::new(egui::RichText::new(crate::tr("Gilt nur für neue Importe. Vorhandene Ordner werden nie umbenannt oder verschoben.")).small().color(lr::TEXT_DIM())).wrap());
     if changed {
         store(&t);
     }

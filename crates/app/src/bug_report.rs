@@ -87,7 +87,7 @@ pub fn frame(ctx: &egui::Context) {
         560.0,
         |ui| {
             if crashed {
-                dialog::text(ui, crate::tr("Beim letzten Mal ist graineo abgestürzt. Hilf mit, den Fehler zu finden: Beschreibe kurz, was du gerade gemacht hast, und sende den Bericht über GitHub."));
+                dialog::text(ui, crate::tr("Beim letzten Mal ist graineo abgestürzt."));
             }
             dialog::hint(ui, crate::tr("Ohne Pfade, Dateinamen, Personennamen und Stichwörter. graineo sendet nichts selbst – du siehst den Bericht vorher im Browser und sendest ihn mit deinem GitHub-Konto."));
             ui.add_space(4.0);
@@ -375,7 +375,7 @@ const FILE_EXT: &[&str] = &[
 ];
 
 impl Redact {
-    fn collect() -> Redact {
+    pub(crate) fn collect() -> Redact {
         let home = sysdirs::home().map(|h| h.to_string_lossy().trim_end_matches(['/', '\\']).to_string()).unwrap_or_default();
         let mut own = Vec::new();
         if let Some(user) = std::path::Path::new(&home).file_name() {

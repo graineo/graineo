@@ -220,7 +220,7 @@ pub fn encode(img: &Rgb16, format: Format, quality: u8, space: Space) -> std::io
 
 /// [`search`] on a developed image: `base` has the output size of the export but no output sharpening yet; each step
 /// is scaled from `base` (step 0 = `base`) and sharpened with `sharpen` for the size actually written.
-pub fn fit_image(base: &Rgb16, format: Format, space: Space, sharpen: crate::output_sharpen::OutputSharpen, filter: crate::resize::ResizeFilter, budget: u64) -> std::io::Result<Fit> {
+pub fn fit_image(base: &Rgb16, format: Format, space: Space, sharpen: crate::output_sharpen::OutputSharpen, filter: crate::resize::ResizeFilter, watermark: Option<&watermark::Prepared>, budget: u64) -> std::io::Result<Fit> {
     let top = quality_of(format).ok_or_else(|| std::io::Error::other("no lossy format"))?;
     let long = base.width.max(base.height);
     // the image of the step last asked for (the quality search encodes the same step several times)
@@ -234,6 +234,9 @@ pub fn fit_image(base: &Rgb16, format: Format, space: Space, sharpen: crate::out
                 crate::resize::resize(base, w, h, filter)
             };
             crate::output_sharpen::apply(&mut img, sharpen, space);
+            if let Some(w) = watermark {
+                watermark::apply(&mut img.data, img.width, img.height, 3, w);
+            }
             current = Some((k, img));
         }
         let img = &current.as_ref().expect("set above").1;
@@ -362,7 +365,7 @@ mod tests {
         for format in [Format::Jpeg { quality: 92 }, Format::WEBP_DEFAULT, Format::JXL_DEFAULT] {
             let full = encode(&img, format, quality_of(format).unwrap(), Space::Srgb).unwrap().len() as u64;
             for budget in [full / 2, full / 12] {
-                let f = fit_image(&img, format, Space::Srgb, sharpen, Default::default(), budget).unwrap();
+                let f = fit_image(&img, format, Space::Srgb, sharpen, Default::default(), None, budget).unwrap();
                 assert!(f.reached, "{format:?} {budget}");
                 assert!(f.bytes.len() as u64 <= budget, "{format:?}: {} > {budget}", f.bytes.len());
                 assert!(f.encodes <= MAX_ENCODES + 3);
@@ -371,11 +374,11 @@ mod tests {
                 }
             }
             // far too small: the smallest step, reported as not reached
-            let f = fit_image(&img, format, Space::Srgb, sharpen, Default::default(), 300).unwrap();
+            let f = fit_image(&img, format, Space::Srgb, sharpen, Default::default(), None, 300).unwrap();
             assert!(!f.reached && f.shrunk && f.quality == MIN_QUALITY && f.width.max(f.height) >= MIN_LONG_EDGE, "{format:?}");
         }
         // JPEG: the ICC profile of the colour space is inside (it counts towards the size)
-        let f = fit_image(&img, Format::Jpeg { quality: 92 }, Space::DisplayP3, Default::default(), Default::default(), 200_000).unwrap();
+        let f = fit_image(&img, Format::Jpeg { quality: 92 }, Space::DisplayP3, Default::default(), Default::default(), None, 200_000).unwrap();
         assert!(f.bytes.windows(11).any(|w| w == b"ICC_PROFILE"));
     }
 }

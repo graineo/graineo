@@ -69,11 +69,28 @@ pub(crate) fn set_file_keywords(db: &Db, image: i64, paths: &[String], time: i64
         let v = st.query_map([image], |r| r.get(0)).map_err(f)?.collect::<rusqlite::Result<Vec<i64>>>().map_err(f)?;
         v
     };
-    set_keywords(db, image, paths, time, false)?;
+    // what graineo never writes into a file (keywords marked "never export", "this one only") cannot have been taken out of
+    // the file by anybody: it stays with the photo
+    let mut all: Vec<String> = paths.to_vec();
+    let written: BTreeSet<String> = crate::keywords::export_lists_with(&db.conn, image, true, !crate::embed_fields::WRITE_NOT_EXPORTED_KEYWORDS)?.1.iter().map(|k| crate::search::fold_text(k)).collect();
+    for k in keyword_paths(db, image)? {
+        if !written.contains(&crate::search::fold_text(&k)) && !all.iter().any(|a| crate::search::fold_text(a) == crate::search::fold_text(&k)) && !people_path(db, image, &k) {
+            all.push(k);
+        }
+    }
+    set_keywords(db, image, &all, time, false)?;
     for k in people {
         db.conn.execute("INSERT OR IGNORE INTO image_keyword(image, keyword) VALUES(?1, ?2)", params![image, k]).map_err(f)?;
     }
     Ok(())
+}
+
+/// Is the keyword at this path one of the photo's people (they are kept apart by [`set_file_keywords`])?
+fn people_path(db: &Db, image: i64, path: &str) -> bool {
+    let Some(leaf) = path.rsplit('|').next() else { return false };
+    db.conn
+        .query_row("SELECT EXISTS(SELECT 1 FROM image_keyword ik JOIN keyword k ON k.id = ik.keyword WHERE ik.image = ?1 AND k.person = 1 AND k.name = ?2)", params![image, leaf], |r| r.get(0))
+        .unwrap_or(false)
 }
 
 /// Set (replace) an image's keywords and remember it as an own change.
@@ -253,6 +270,12 @@ pub fn raw_beside(image: &Path, format: &str) -> bool {
     })
 }
 
+/// Does a file's keyword list say exactly what graineo writes for the photo (its keywords without those marked "never
+/// export" and without people, see [`crate::embed_fields`])? Then the file shows no change by anyone else.
+fn says_what_graineo_writes(db: &Db, image: i64, file_keywords: &[String]) -> bool {
+    crate::keywords::export_lists_with(&db.conn, image, true, !crate::embed_fields::WRITE_NOT_EXPORTED_KEYWORDS).is_ok_and(|(subject, hierarchy)| equal_kw(file_keywords, &hierarchy) || equal_kw(file_keywords, &subject))
+}
+
 pub(crate) fn equal_kw(a: &[String], b: &[String]) -> bool {
     let x: BTreeSet<String> = a.iter().map(|s| crate::search::fold_text(s)).collect();
     let y: BTreeSet<String> = b.iter().map(|s| crate::search::fold_text(s)).collect();
@@ -290,7 +313,8 @@ struct Standing {
 ///   [`effective_time`]: not the time of a copy or an import).
 fn takes(s: Standing, explicit: bool, t_file: i64, t_db: i64) -> bool {
     if s.own {
-        return !explicit && t_file >= t_db;
+        // at the same time the library wins: a file graineo wrote carries the time of the state it was written from
+        return !explicit && t_file > t_db;
     }
     if s.lightroom {
         return t_file >= t_db;
@@ -386,7 +410,7 @@ pub fn reconcile_file_read_for(db: &Db, file: i64, path: &Path, format: &str, ra
             file_outdated = true;
             e.in_file.push("Stichwörter");
         }
-    } else if !equal_kw(&w.keywords, &db_vals.keywords) {
+    } else if !equal_kw(&w.keywords, &db_vals.keywords) && !says_what_graineo_writes(db, orig, &w.keywords) {
         let t_file = w.keyword_time.or(mtime).unwrap_or(0);
         let t_db = effective_time(keywords_standing, db_vals.keyword_time.unwrap_or(0), db_vals.keywords.is_empty(), known.iter().filter_map(|p| p.values.as_ref().filter(|v| v.has_keywords && equal_kw(&v.keywords, &db_vals.keywords)).map(|_| Some(p.keywords_time))));
         if takes(keywords_standing, explicit, t_file, t_db) {

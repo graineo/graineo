@@ -1,0 +1,18 @@
+[package]
+name = "watermark"
+description = "Watermark (text or image, anchored or tiled) drawn into an exported image, shared by the export and its preview"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# glyph outlines (same crate as the print module)
+ab_glyph = "0.2"
+# family names of the system fonts (MIT/Apache-2.0, already used by ab_glyph)
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+rayon = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[dev-dependencies]
+serde_json = "1"

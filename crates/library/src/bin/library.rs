@@ -329,8 +329,7 @@ fn main() {
             const PROBE: library::module::Definition = library::module::Definition {
                 id: "probe",
                 name: "Probe",
-                repo: "sentence-transformers/clip-ViT-B-32-multilingual-v1",
-                revision: "58edf8cada9e398793dca955574a48cbb7f18be2",
+                source: library::module::Source::HuggingFace { repo: "sentence-transformers/clip-ViT-B-32-multilingual-v1", revision: "58edf8cada9e398793dca955574a48cbb7f18be2" },
                 files: &[
                     library::module::ModuleFile { path: "2_Dense/model.safetensors", target: "2_Dense/model.safetensors", size: 1572984, sha256: "d12568dc7300970a4d3dbb49068ad16cd89b99840b74b026f8e48071e9414f74" },
                     library::module::ModuleFile { path: "vocab.txt", target: "vocab.txt", size: 995526, sha256: "fe0fda7c425b48c516fc8f160d594c8022a0808447475c1a7c6d6479763f310c" },

@@ -147,8 +147,8 @@ impl App {
     pub(crate) fn strip_visibility(&self) -> StripVisibility {
         let no_strip = self.in_grid() && !self.lib.compare_open();
         let image_only = self.darkroom_active() && self.darkroom.image_only;
-        let other = self.print_room.open || self.slideshow.open;
-        let full = self.preview_full.is_some();
+        let other = self.print_room.open || self.slideshow.takes_window();
+        let full = self.full_preview_on();
         StripVisibility {
             no_strip,
             shown: !no_strip && !other && (self.show_filmstrip || self.peek[1]) && !image_only,

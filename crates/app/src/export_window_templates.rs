@@ -114,6 +114,7 @@ impl App {
                 mixed.metadata = t.metadata.or(mixed.metadata);
                 mixed.gps = t.gps.or(mixed.gps);
             }
+            Group::Watermark => mixed.watermark = t.watermark.clone(),
             Group::Foveon => mixed.engine = t.engine.or(mixed.engine),
             Group::After => {
                 mixed.after = t.after.or(mixed.after);

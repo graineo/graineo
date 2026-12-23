@@ -109,6 +109,7 @@ pub fn to_settings(a: &SppAdjustments) -> Option<Settings> {
     let step = |v: Option<f32>, def: f64| f(v, 0.0, 1.0).map_or(def, |v| (v as f64 * 4.0).round() / 4.0);
     s.nr_luma = step(if a.monochrome { a.mono_luma_noise } else { a.luma_noise }, d.nr_luma);
     s.nr_chroma = step(a.chroma_noise, d.nr_chroma);
+    s.nr_banding = step(if a.monochrome { a.mono_banding_noise } else { a.banding_noise }, d.nr_banding);
 
     // Set colour mode and white balance only if they differ from the camera setting
     // (otherwise "as shot" is kept).
@@ -180,6 +181,8 @@ pub fn to_settings(a: &SppAdjustments) -> Option<Settings> {
         // Grain and vignette only act in monochrome mode in SPP
         if a.grain == Some(true) {
             s.grain_amount = 0.35;
+            // SPP's grain is the digital one, as it always was here
+            s.grain_kind = crate::settings::GrainKind::Digital;
             if let Some(size) = f(a.grain_size, 0.1, 1.0) {
                 s.grain_size = 0.5 + (size - 0.1) / 0.9 * 2.0;
             }

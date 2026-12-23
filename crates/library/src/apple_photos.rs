@@ -691,12 +691,12 @@ pub fn import_faces(db: &crate::db::Db, list: &[Face]) -> Result<FacesReport, St
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let now = crate::now();
     // write in blocks: the library is never occupied for long (the UI and other tasks write too)
-    let mut tx = db.conn.unchecked_transaction().map_err(f)?;
+    let mut tx = db.bulk_tx().map_err(f)?;
     let mut im_block = 0usize;
     for g in list {
         if im_block >= 300 {
             tx.commit().map_err(f)?;
-            tx = db.conn.unchecked_transaction().map_err(f)?;
+            tx = db.bulk_tx().map_err(f)?;
             im_block = 0;
         }
         im_block += 1;

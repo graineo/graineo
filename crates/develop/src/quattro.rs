@@ -61,7 +61,7 @@ pub struct Prepared {
 }
 
 /// Are the noise sliders (luminance, colour) adjustable for this photo? Quattro only: from capture ISO 400 on the full
-/// chain evaluates their steps ([`counts_with_sliders`]; the middle is the camera's setting). Below that ISO, with the
+/// chain evaluates their steps ([`counts_with_sliders`]; the middle is the camera's setting), from ISO 100 on. With the
 /// full chain off and for multi-shot files (X3I) the noise reduction is that of the preparation and the sliders have
 /// no steps to choose from.
 pub fn noise_sliders_adjustable(cal: &impl crate::calib::CameraClass, path: &Path) -> bool {
@@ -70,7 +70,7 @@ pub fn noise_sliders_adjustable(cal: &impl crate::calib::CameraClass, path: &Pat
 
 /// The rule of [`noise_sliders_adjustable`]: `full_chain` = the full chain is on, `multi_shot` = an X3I file.
 pub fn noise_sliders_rule(model: crate::calib::Model, capture_iso: f64, full_chain: bool, multi_shot: bool) -> bool {
-    model.is_quattro() && full_chain && capture_iso >= STAGE1_MAX_ISO && !multi_shot
+    model.is_quattro() && full_chain && capture_iso >= CHAIN_MIN_ISO && !multi_shot
 }
 
 /// Default of the full chain of the maker's software for capture ISO 400 and above (on: measured closer to the maker's
@@ -505,7 +505,16 @@ fn stage1_enabled(camf: &x3f::Camf) -> bool {
 fn high_path(capture_iso: f64) -> bool {
     // `GRAINEO_QUATTRO_HIGH6400=0`: from ISO 6400 on the previous way (grid from the stored values and stage only)
     let top = if crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_HIGH6400").is_ok_and(|v| v == "0") { STAGE1_RAW_MIN_ISO } else { f64::INFINITY };
-    (STAGE1_MAX_ISO..top).contains(&capture_iso) && crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_HIGHPATH").map_or(true, |v| v != "0")
+    // below ISO 400 only with the full chain (the fixed-step stage on the prepared layers is its fallback)
+    (CHAIN_MIN_ISO..top).contains(&capture_iso)
+        && (capture_iso >= STAGE1_MAX_ISO || full_chain_enabled())
+        && crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_HIGHPATH").map_or(true, |v| v != "0")
+}
+
+/// Does the first stage start from the grid of the stored sensor values at this capture ISO (from ISO 400 on, and
+/// below it where the full chain runs)?
+fn stored_grid_from(capture_iso: f64) -> bool {
+    capture_iso >= STAGE1_MAX_ISO || high_path(capture_iso)
 }
 
 fn prepare(path: &Path, kind: crate::quattro_cache::Kind, variant: crate::RenderVariant) -> Result<Prepared, String> {
@@ -588,7 +597,7 @@ fn prepare(path: &Path, kind: crate::quattro_cache::Kind, variant: crate::Render
     let s1_camera = stage1_params(&camf, &props, sd_quattro_h);
     // from capture ISO 400 on the first stage starts from the stored sensor values: read from x3fuse-core's decode
     // (`Front::raw_grid`), not decoded a second time
-    let wants_raw = stage1 && (capture_iso0 as f32) as f64 >= STAGE1_MAX_ISO && raw_grid_enabled() && grid_merge.is_none() && !x3f::x3i::is_x3i(path);
+    let wants_raw = stage1 && stored_grid_from((capture_iso0 as f32) as f64) && raw_grid_enabled() && grid_merge.is_none() && !x3f::x3i::is_x3i(path);
     let compute_front = || -> Result<Front, String> {
         let mut raw_grid = None;
         let on_raw = |r: &x3f_core::Reader| {
@@ -757,7 +766,7 @@ fn prepare(path: &Path, kind: crate::quattro_cache::Kind, variant: crate::Render
             // merged bracket: its grid as it is (defects were handled per frame), in the stored scale
             Some(crate::quattro_grid::RawGrid { grid: r.grid.par_iter().map(|p| p.map(|v| v * store)).collect(), gw, gh, top: r.top.par_iter().map(|v| v * store).collect(), tw: w, th: h })
         } else {
-            let raw = (capture_iso as f64 >= STAGE1_MAX_ISO && raw_grid_enabled())
+            let raw = (stored_grid_from(capture_iso as f64) && raw_grid_enabled())
                 .then(|| front.take_raw_grid().unwrap_or_else(|| crate::quattro_grid::read(path, s1.offset, s1.raw_unit)))
                 .and_then(|r| r.map_err(|e| eprintln!("Quattro grid from the sensor values: {e}")).ok())
                 .filter(|r| r.gw == gw && r.gh == gh && r.tw == w && r.th == h);
@@ -1554,6 +1563,10 @@ const STAGE1_MIN_BIAS: f32 = 2048.0;
 /// The first noise reduction stage of the colour grid on the prepared layers up to this capture ISO (exclusive); from
 /// here on the high-ISO path ([`high_path`]).
 const STAGE1_MAX_ISO: f64 = 400.0;
+
+/// Lowest capture ISO of the full chain (the stored-value chain of [`crate::quattro_hi`] and the noise sliders): the
+/// base ISO of all Quattro cameras.
+pub const CHAIN_MIN_ISO: f64 = 100.0;
 
 /// From this capture ISO on, the first stage runs on the grid from the stored sensor values ([`crate::quattro_grid`])
 /// with the top layer of x3fuse-core's preparation as the fine detail. Measured against Sigma's output: ISO 6400

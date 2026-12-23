@@ -645,7 +645,7 @@ impl LibraryView {
                         dialog::text(ui, &crate::trf!("Aus {a} bleibt jeweils das Foto, das nicht markiert ist. Die markierten verschwinden aus der Bibliothek und kommen in den Papierkorb.", a = dialog::count(groups.len(), crate::tr("Gruppe"), crate::tr("Gruppen"))));
                         dialog::chip(ui, &crate::trf!("{a} · {b}", a = dialog::count(n, crate::tr("Foto"), crate::tr("Fotos")), b = dialog::size(bytes)));
                         if similar > 0 {
-                            dialog::warning(ui, &crate::trf!("{a} davon aus „ähnlich“-Gruppen: nicht inhaltsgleich (z. B. Serienbild oder Export). Bitte sicher sein.", a = thousands(similar)));
+                            dialog::warning(ui, &crate::trf!("{a} davon aus „ähnlich“-Gruppen: nicht inhaltsgleich (Serienbild oder Export).", a = thousands(similar)));
                         }
                         dialog::options(ui, |ui| {
                             dialog::option(
@@ -660,7 +660,6 @@ impl LibraryView {
                             dialog::hint(ui, crate::tr("Ohne Übertragen bleiben Fotos mit Daten, die dem bleibenden fehlen, stehen."));
                         }
                         dialog::hint(ui, crate::tr("Gleiche Fotos werden vorher vollständig verglichen (SHA-256); weicht der Inhalt ab, bleibt das Foto. Fotos mit eigener Entwicklung, aus Apple Fotos oder nicht erreichbare bleiben immer."));
-                        dialog::hint(ui, crate::tr("Wiederherstellen: ⌘Z holt die Bibliothekseinträge zurück, die Dateien im Papierkorb mit „Zurücklegen“ (Netzlaufwerk: Papierkorb-Ordner des Laufwerks)."));
                     },
                     Buttons::destructive(crate::tr("In den Papierkorb"), n > 0),
                 );
@@ -733,9 +732,6 @@ impl LibraryView {
                 }
                 if o.cancelled {
                     parts.push(crate::tr("abgebrochen").to_string());
-                }
-                if o.removed > 0 {
-                    parts.push(crate::tr("⌘Z holt die Bibliothekseinträge zurück.").to_string());
                 }
                 let details: Vec<String> = o.errors.iter().map(|e| crate::trf!("Fehler: {f}", f = e)).chain(o.skipped.iter().map(|(n, r)| format!("{n}: {}", crate::menu::i18n::tr_msg(r)))).collect();
                 let a = dialog::show(ctx, "duplikate-ergebnis", crate::tr("Duplikate entfernt"), dialog::WIDTH, |ui| dialog::outcome(ui, verdict, &parts.join("\n"), &details), Buttons::close());

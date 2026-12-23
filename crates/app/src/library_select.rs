@@ -20,6 +20,11 @@ impl App {
     /// ⇧+←/→ in the filmstrip of the single view: extend the selection from the open photo (anchor) one photo at a
     /// time; the opposite arrow shrinks it back. The open photo stays open, the strip scrolls after the moving end.
     pub(crate) fn extend_strip(&mut self, forward: bool) {
+        self.extend_strip_to(None, if forward { 1 } else { -1 });
+    }
+
+    /// ⇧ + Home/End/Page Up/Page Down: the moving end goes to list position `target` (a position of the strip list).
+    pub(crate) fn extend_strip_to(&mut self, target: Option<usize>, step: isize) {
         let vis = self.visible();
         let Some(cur) = self.loading.or(self.current.as_ref().map(|c| c.index)).or(self.not_developable) else { return };
         let Some(cur_pos) = vis.iter().position(|&v| v == cur) else { return };
@@ -31,7 +36,10 @@ impl App {
             (expected == now).then_some((pa, ph))
         });
         let (anchor, head) = kept.unwrap_or_else(|| start_state(cur_pos, &selected));
-        let head = next_head(head, if forward { 1 } else { -1 }, vis.len());
+        let head = match target {
+            Some(t) => next_head(head, t as isize - head as isize, vis.len()),
+            None => next_head(head, step, vis.len()),
+        };
         let range = span(anchor, head);
         for (p, &v) in vis.iter().enumerate() {
             self.entries[v].selected = range.contains(&p);

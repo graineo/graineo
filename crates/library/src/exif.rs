@@ -24,10 +24,34 @@ pub fn read(path: &Path, format: &str) -> Option<Capture> {
 pub fn read_from(properties: Option<crate::imageio::Properties>, path: &Path, format: &str) -> Option<Capture> {
     #[cfg(target_os = "macos")]
     if format != "X3F" && format != "X3I" {
-        return Some(capture_of(complete_from_header(properties, path, format)?, path, format));
+        let mut properties = properties;
+        // a RAW Apple's decoder does not know: ImageIO may describe its embedded preview instead of the picture
+        if let Some(p) = properties.as_mut().filter(|_| crate::is_raw(format)) {
+            if let (Some(w), Some(h), Ok(m)) = (p.width, p.height, std::fs::metadata(path)) {
+                if !plausible_raw_size((w, h), m.len()) {
+                    (p.width, p.height) = (None, None);
+                }
+            }
+        }
+        // the pixel size ImageIO reports (a RAW pair is judged by it, `pair_version::camera_jpeg_fits`); the size the
+        // preview brings stays what wins when it comes first (the update only fills empty fields)
+        let size = properties.as_ref().map(|p| (p.width, p.height));
+        let mut c = capture_of(complete_from_header(properties, path, format)?, path, format);
+        if let Some((w, h)) = size {
+            (c.width, c.height) = (w, h);
+        }
+        return Some(c);
     }
     let _ = properties;
     read_own(path, format)
+}
+
+/// Can this be the pixel size of a RAW file of `file_len` bytes? A RAW holds at most a few bytes per pixel (16 bit
+/// uncompressed is 2, three linear channels 6): a size whose pixels would need more than 8 bytes each is the size of an
+/// embedded preview (160×120, 1616×1080 …), not of the picture. Such a size would stay in the library and split the
+/// RAW from its camera JPEG (`pair_version::camera_jpeg_fits`); left empty, the size the preview brings fills it.
+pub(crate) fn plausible_raw_size(size: (u32, u32), file_len: u64) -> bool {
+    u64::from(size.0) * u64::from(size.1) * 8 >= file_len
 }
 
 /// ImageIO leaves fields empty for some RAWs (CR3: no ISO; Kodak KDC of the P880: nothing at all). Only then the
@@ -96,8 +120,9 @@ fn read_with_size(path: &Path, format: &str) -> Option<Capture> {
     if format != "X3F" && format != "X3I" && a.as_ref().is_none_or(|a| a.width.is_none()) {
         if let Some(p) = crate::imageio::properties(path) {
             let c = a.get_or_insert_with(Capture::default);
-            c.width = p.width;
-            c.height = p.height;
+            // (a RAW's size only if it can be the picture's, see `plausible_raw_size`)
+            let size = p.width.zip(p.height).filter(|&s| !crate::is_raw(format) || std::fs::metadata(path).is_ok_and(|m| plausible_raw_size(s, m.len())));
+            (c.width, c.height) = (size.map(|s| s.0), size.map(|s| s.1));
             c.orientation = c.orientation.or(p.orientation.filter(|o| (1..=8).contains(o)));
         }
     }
@@ -170,7 +195,7 @@ pub fn backfill_with(db: &Db, max: usize, cancel: &AtomicBool, progress: &dyn Fn
                 .collect();
             parts.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect()
         });
-        let tx = db.conn.unchecked_transaction().map_err(f)?;
+        let tx = db.bulk_tx().map_err(f)?;
         for (id, x3f, a, readable) in read_result {
             store(&tx, id, x3f, a, readable).map_err(f)?;
             n += 1;
@@ -190,6 +215,19 @@ pub fn backfill_with(db: &Db, max: usize, cancel: &AtomicBool, progress: &dyn Fn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The size of an embedded preview is never taken for the size of a RAW (it would split the pair from its JPEG);
+    /// every real size stays, uncompressed 16 bit and the full sensor of big files included.
+    #[test]
+    fn a_preview_size_is_no_raw_size() {
+        // a 25 MB NEF: its 160×120 thumbnail and a 1616×1080 preview are no picture size
+        assert!(!plausible_raw_size((160, 120), 25_000_000));
+        assert!(!plausible_raw_size((1616, 1080), 25_000_000));
+        // 24 MP compressed (1 byte per pixel), 45 MP lossless, 100 MP 16 bit uncompressed (2 bytes per pixel)
+        assert!(plausible_raw_size((6000, 4000), 24_000_000));
+        assert!(plausible_raw_size((8192, 5464), 60_000_000));
+        assert!(plausible_raw_size((11608, 8708), 202_000_000));
+    }
 
     #[test]
     fn fixed_lenses_need_the_right_maker() {

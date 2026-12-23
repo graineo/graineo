@@ -58,7 +58,7 @@ fn queue() -> &'static (Mutex<Queue>, Condvar) {
 /// the library file it belongs to; `copy`: it is a virtual copy.
 pub fn schedule(image: i64, file: i64, copy: bool, path: &Path, settings: &Settings, fingerprint: u64, offline_developed: impl FnOnce() -> bool) {
     // only photos on other drives have an offline copy (large level); on this Mac the original is loaded
-    if !library::preview::offline_enabled() || file <= 0 || image <= 0 || library::platform::on_startup_volume(path) {
+    if !library::preview::offline_enabled() || file <= 0 || image <= 0 || library::platform::on_cache_volume(path) {
         return;
     }
     // already developed with exactly these settings: no second development at full resolution (each visit of a photo

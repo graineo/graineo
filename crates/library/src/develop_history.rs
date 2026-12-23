@@ -50,6 +50,8 @@ pub mod kind {
     pub const LIGHTROOM: &str = "lightroom";
     pub const EXTERNAL: &str = "external";
     pub const VERSION: &str = "version";
+    /// a named snapshot applied (`develop_snapshot`)
+    pub const SNAPSHOT: &str = "snapshot";
     pub const COMPACTED: &str = "compacted";
 }
 

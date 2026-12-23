@@ -498,6 +498,9 @@ impl Brand {
                                 line(ui, &crate::tr("Ortsnamen: GeoNames (geonames.org), CC BY 4.0 (creativecommons.org/licenses/by/4.0)"));
                                 line(ui, &crate::tr("Gesichter finden: YuNet, Shiqi Yu (MIT)"));
                                 line(ui, &crate::tr("Tiefe (Modul): Depth Anything V2 Small, L. Yang et al. (Apache-2.0)"));
+                                if crate::depth_ui::sky_available() {
+                                    line(ui, &crate::tr("Himmel (Modul): EoMT-S, T. Kerssies et al. (MIT), DINOv2 (Apache-2.0)"));
+                                }
                             }
                             // optional non-commercial modules: never shipped, attribution as their licence asks
                             for d in library::module::ALL.iter().filter(|d| !crate::browser::ACTIVE && library::module::non_commercial(d).is_some()) {
@@ -507,7 +510,7 @@ impl Brand {
                             }
                             line(ui, &crate::tr("Werkzeugideen: Körnungs-Lupe, Vorbelichtung, Weichzeichner und Lichtpunkte nach spektrafilm"));
                             head(ui, &crate::tr("Schriften und Symbole"));
-                            line(ui, "IBM Plex Mono, IBM Plex Sans, Syne (OFL)");
+                            line(ui, "IBM Plex Mono, IBM Plex Sans, IBM Plex Serif, Syne (OFL)");
                             line(ui, "Phosphor (MIT)");
                             line(ui, &crate::tr("Symbole: DejaVu Sans (Bitstream-Vera-Lizenz)"));
                             head(ui, &crate::tr("Marken"));

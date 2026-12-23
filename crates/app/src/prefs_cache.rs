@@ -27,7 +27,8 @@ fn bases_folder() -> Option<std::path::PathBuf> {
 fn roots(cache: &preview::Cache) -> limit::Roots {
     let spp = bases_folder();
     let merged = rawdev::merged::cache_dir();
-    let mut v: Vec<&std::path::Path> = vec![cache.folder(), &merged];
+    let folder = cache.folder();
+    let mut v: Vec<&std::path::Path> = vec![&folder, &merged];
     if let Some(s) = &spp {
         v.push(s);
     }

@@ -12,6 +12,9 @@
 //!   Dock). A window that is completely off-screen or covered counts as occluded and eframe stops drawing it; a small
 //!   visible corner keeps the frames coming. AppKit pulls a window back onto the screen when it is first shown, so
 //!   [`park`] moves it to the corner once it is up. Elsewhere the place is left to the system.
+//!   Several test windows at once cover each other there (they all sit in the same corner, and a covered one stops
+//!   drawing for seconds): `GRAINEO_BACKGROUND_WINDOW_SLOT=<n>` moves this window's corner n widths to the left, so
+//!   each parallel run keeps a strip of its own.
 //!
 //! The size still comes from `GRAINEO_WINDOW` (or the remembered/default size); the hook only sets place, level and
 //! focus, and the window's place is not remembered (`ui_memory.rs`). Without the hook nothing changes.
@@ -41,7 +44,8 @@ pub fn configure(options: &mut eframe::NativeOptions) {
         return;
     }
     let screen = main_screen_visible();
-    options.viewport = apply(std::mem::take(&mut options.viewport), screen);
+    let slot = engine::env::var("GRAINEO_BACKGROUND_WINDOW_SLOT").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    options.viewport = apply(std::mem::take(&mut options.viewport), screen, slot);
     if let Some(p) = options.viewport.position {
         let _ = TARGET.set(p);
     }
@@ -90,9 +94,10 @@ pub fn park(ctx: &egui::Context) {
 pub fn park(_ctx: &eframe::egui::Context) {}
 
 /// The window options with the hook applied (pure, tested). `screen`: the visible area of the main screen in points
-/// (top-left origin); `None` leaves the place to the system.
+/// (top-left origin); `None` leaves the place to the system. `slot`: how many corner widths further left the window
+/// sits (parallel test windows, 0 = the corner itself).
 #[cfg(not(target_family = "wasm"))]
-pub fn apply(viewport: egui::ViewportBuilder, screen: Option<egui::Rect>) -> egui::ViewportBuilder {
+pub fn apply(viewport: egui::ViewportBuilder, screen: Option<egui::Rect>, slot: u8) -> egui::ViewportBuilder {
     let v = viewport
         .with_active(false)
         .with_taskbar(false)
@@ -101,7 +106,7 @@ pub fn apply(viewport: egui::ViewportBuilder, screen: Option<egui::Rect>) -> egu
         .with_fullscreen(false);
     // macOS: the corner; elsewhere the system places the window
     match screen {
-        Some(r) if cfg!(target_os = "macos") => v.with_position([r.max.x - VISIBLE[0], r.max.y - VISIBLE[1]]),
+        Some(r) if cfg!(target_os = "macos") => v.with_position([r.max.x - VISIBLE[0] * (f32::from(slot) + 1.0), r.max.y - VISIBLE[1]]),
         _ => v,
     }
 }
@@ -158,7 +163,7 @@ mod tests {
     #[test]
     fn on_sets_level_focus_and_corner() {
         let screen = egui::Rect::from_min_size(egui::pos2(0.0, 33.0), egui::vec2(1512.0, 900.0));
-        let v = apply(egui::ViewportBuilder::default().with_inner_size([1512.0, 900.0]).with_maximized(true), Some(screen));
+        let v = apply(egui::ViewportBuilder::default().with_inner_size([1512.0, 900.0]).with_maximized(true), Some(screen), 0);
         assert_eq!(v.active, Some(false));
         assert_eq!(v.taskbar, Some(false));
         assert_eq!(v.window_level, Some(egui::WindowLevel::AlwaysOnBottom));
@@ -166,6 +171,12 @@ mod tests {
         assert_eq!(v.inner_size, Some(egui::vec2(1512.0, 900.0)));
         #[cfg(target_os = "macos")]
         assert_eq!(v.position, Some(egui::pos2(1512.0 - VISIBLE[0], 933.0 - VISIBLE[1])));
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(v.position, None);
+        // a parallel run: two corner widths further left
+        let v = apply(egui::ViewportBuilder::default(), Some(screen), 2);
+        #[cfg(target_os = "macos")]
+        assert_eq!(v.position, Some(egui::pos2(1512.0 - 3.0 * VISIBLE[0], 933.0 - VISIBLE[1])));
         #[cfg(not(target_os = "macos"))]
         assert_eq!(v.position, None);
     }

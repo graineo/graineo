@@ -182,7 +182,7 @@ impl crate::App {
     /// Once per frame: write the panels when they changed (not during the full preview, not while the mouse is down).
     pub(crate) fn remember_panels(&mut self, ctx: &eframe::egui::Context) {
         let p = (self.panel_snapshot(), self.show_right || self.right_held_empty);
-        if self.panels_saved.is_none() || self.panels_saved == Some(p) || self.preview_full.is_some() || ctx.input(|i| i.pointer.any_down()) {
+        if self.panels_saved.is_none() || self.panels_saved == Some(p) || self.full_preview_on() || ctx.input(|i| i.pointer.any_down()) {
             return;
         }
         self.panels_saved = Some(p);

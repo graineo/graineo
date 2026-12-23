@@ -51,6 +51,7 @@ mod look_kernels;
 mod raw_look_card;
 mod detail_stats_check;
 mod hl_speed;
+mod masks_bench;
 mod classic_output;
 mod gamut_study;
 mod decode_bench;
@@ -79,6 +80,7 @@ mod color_chart;
 mod film;
 mod analog;
 mod geo_compare;
+mod grain_free;
 mod grain_measure;
 mod lenscheck;
 mod baseline_compare;
@@ -270,6 +272,7 @@ fn main() -> Result<()> {
     if cmd == "visual-eq" { return visual_eq::run(&args[1..]); }
     if cmd == "perf-reference" { return baseline_compare::reference(&args[1..]); }
     if cmd == "hl-speed" { return hl_speed::run(&args[1..]); }
+    if cmd == "masks-bench" { return masks_bench::run(&args[1..]); }
     if cmd == "preview-delta" { return preview_delta::run(args.get(1).context("file missing")?, args.get(2).context("output folder missing")?, &args[3..]); }
     if cmd == "display-probe" { return display_probe::run(&args[1..]); }
     if cmd == "display-gamut" { return display_probe::gamut(&args[1..]); }
@@ -305,6 +308,10 @@ fn main() -> Result<()> {
     // measure the graininess of the film simulation, see grain_measure.rs
     if matches!(cmd, "grain") {
         return grain_measure::run(&args[1..]);
+    }
+    // the grain without a film on a picture (Edit → Effects → Grain), see grain_free.rs
+    if matches!(cmd, "grain-free") {
+        return grain_free::run(&args[1..]);
     }
     // measure camera looks (picture style from the makernote, RAW/JPEG pairs), see looks.rs
     // focus areas the camera wrote into the file (normalised), see focus_cmd.rs
@@ -1073,6 +1080,8 @@ fn develop_cmd(file: &str, out: &str, flags: &[String]) -> Result<()> {
             Some(("--fine", v)) => s.detail_fine = num(v)? as f32,
             Some(("--structure", v)) => s.detail_structure = num(v)? as f32,
             Some(("--chroma", v)) => s.nr_chroma = num(v)?,
+            // Merrill banding noise ("Frequenzrauschen") 0 … 1 in quarters (0.5 = middle)
+            Some(("--banding", v)) => s.nr_banding = num(v)?,
             // Quattro detail step −3 … 3 (from capture ISO 400 on)
             Some(("--detail", v)) => s.quattro_detail = num(v)? as i8,
             // prototype color BM3D on the SPP base: --cbm3d=strength[,y]
@@ -1136,6 +1145,7 @@ fn develop_cmd(file: &str, out: &str, flags: &[String]) -> Result<()> {
         cal.wb_name, cal.mode(s.color_mode.as_deref()).name, cal.black[0], cal.black[1], cal.black[2],
         if cal.spatial.is_some() { "yes" } else { "no" }, t.elapsed()
     );
+    { let k = s.spp_key(std::path::Path::new(file)); eprintln!("key: nr={:?} banding={} wavelet={:?} mono={}", k.nr, k.banding, k.wavelet, k.mono); }
     let spp = develop::export::color::export(&mut session, &s, format, engine, path, space, &opts)?;
     export_metadata(path, std::path::Path::new(file), format, &opts, None);
     let (quattro, classic) = (session.cal.is_quattro(), session.cal.is_classic());

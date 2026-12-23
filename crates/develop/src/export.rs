@@ -109,6 +109,67 @@ fn resolve_engine(classic: bool, variant: crate::RenderVariant, engine: Engine) 
 }
 
 #[cfg(test)]
+mod watermark_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn mark(spec: watermark::Spec, text: &str) -> watermark::Prepared {
+        watermark::Prepared { assets: Arc::new(watermark::Assets::new(&spec, None)), spec: Arc::new(spec), text: text.into() }
+    }
+
+    fn photo(w: usize, h: usize) -> Rgb16 {
+        Rgb16 { width: w, height: h, data: vec![20000; w * h * 3] }
+    }
+
+    /// Pixels that differ from the grey ground: (left, top, right, bottom).
+    fn marked(img: &Rgb16) -> Option<(usize, usize, usize, usize)> {
+        let mut b: Option<(usize, usize, usize, usize)> = None;
+        for y in 0..img.height {
+            for x in 0..img.width {
+                if img.data[(y * img.width + x) * 3] != 20000 {
+                    b = Some(b.map_or((x, y, x, y), |(a, c, d, e)| (a.min(x), c.min(y), d.max(x), e.max(y))));
+                }
+            }
+        }
+        b
+    }
+
+    fn settings(spec: watermark::Spec, text: &str) -> Settings {
+        Settings { output_watermark: Some(mark(spec, text)), ..Settings::default() }
+    }
+
+    /// The watermark goes in after scaling: at the output size, in the bottom right corner, the same share of the short
+    /// edge whatever the output size is.
+    #[test]
+    fn the_export_draws_the_watermark_at_the_output_size() {
+        let spec = watermark::Spec { on: true, shadow: false, opacity: 100.0, text_size: 8.0, ..Default::default() };
+        let mut small = settings(spec.clone(), "© 2026 Test");
+        small.output_size = Some(OutputSize::LongEdge(300));
+        let a = finish_output(photo(1200, 800), &small, graineo_color::Space::Srgb).unwrap();
+        assert_eq!((a.width, a.height), (300, 200));
+        let (x0, y0, x1, y1) = marked(&a).expect("watermark drawn");
+        assert!(x0 > 150 && y0 > 100 && x1 < 300 && y1 < 200, "{x0},{y0},{x1},{y1}");
+        // the full size: the same look, scaled
+        let b = finish_output(photo(1200, 800), &settings(spec, "© 2026 Test"), graineo_color::Space::Srgb).unwrap();
+        let (bx0, by0, ..) = marked(&b).unwrap();
+        assert!((bx0 as f32 / 4.0 - x0 as f32).abs() < 6.0 && (by0 as f32 / 4.0 - y0 as f32).abs() < 6.0, "{bx0},{by0} vs {x0},{y0}");
+        // without a watermark nothing changes
+        let c = finish_output(photo(300, 200), &Settings::default(), graineo_color::Space::Srgb).unwrap();
+        assert!(marked(&c).is_none());
+    }
+
+    #[test]
+    fn a_portrait_photo_gets_the_same_watermark_size() {
+        let spec = watermark::Spec { on: true, shadow: false, opacity: 100.0, text_size: 8.0, ..Default::default() };
+        let land = finish_output(photo(600, 400), &settings(spec.clone(), "Mark"), graineo_color::Space::Srgb).unwrap();
+        let port = finish_output(photo(400, 600), &settings(spec, "Mark"), graineo_color::Space::Srgb).unwrap();
+        let (lx0, _, lx1, _) = marked(&land).unwrap();
+        let (px0, _, px1, _) = marked(&port).unwrap();
+        assert!(((lx1 - lx0) as i32 - (px1 - px0) as i32).abs() <= 2, "{} vs {}", lx1 - lx0, px1 - px0);
+    }
+}
+
+#[cfg(test)]
 mod engine_tests {
     use super::*;
     use crate::RenderVariant::{Foveon2003, Standard};
@@ -432,7 +493,16 @@ pub fn finish_output(img: Rgb16, s: &Settings, space: graineo_color::Space) -> s
         apply_output_size(img, s.output_size, s.output_filter)
     };
     crate::output_sharpen::apply(&mut img, s.output_sharpen, space);
+    apply_watermark(&mut img, s);
     Ok(img)
+}
+
+/// The watermark of the export, drawn into the finished pixels (after scaling and sharpening, in the output colour
+/// space). Every finished-image path ends here or in [`size_fit`](crate::size_fit).
+pub fn apply_watermark(img: &mut Rgb16, s: &Settings) {
+    if let Some(w) = &s.output_watermark {
+        watermark::apply(&mut img.data, img.width, img.height, 3, w);
+    }
 }
 
 /// Exports the image of the session. DNG contains the linear data (noise reduction

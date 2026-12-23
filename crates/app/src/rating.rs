@@ -12,7 +12,7 @@ use std::sync::{mpsc, Arc, Mutex};
 
 use eframe::egui;
 
-use crate::{sidecar, App};
+use crate::{page_nav, sidecar, App};
 
 /// Image ID, stars, flag, label.
 pub type Value = (i64, u8, i8, u8);
@@ -207,6 +207,7 @@ impl App {
         let loupe = self.lib.loupe;
         // Crop: X rotates the aspect, digits stay free → only the old paths there
         let rating_allowed = self.crop_mode.is_none();
+        let print_room = self.print_room.open;
         let mut queue: Vec<(egui::Key, egui::Modifiers)> = Vec::new();
         // read before `input_mut`: the focus checks ask the context (pass number), which would wait on its own write
         // lock inside the closure (deadlock: the 1.8 window tests hung here)
@@ -220,10 +221,13 @@ impl App {
                 }
                 // (the tone equalizer graph with keyboard focus keeps the arrow keys)
                 let arrow = !panel_keys && !people && !review && (matches!(k, egui::Key::ArrowLeft | egui::Key::ArrowRight) || (raster && !loupe && matches!(k, egui::Key::ArrowUp | egui::Key::ArrowDown)));
+                // Home/End/Page Up/Page Down: first/last photo and a page (page_nav.rs); a page needs the rows of the
+                // grid, so not in the loupe; the print room has its own pages
+                let jump = !panel_keys && !people && !review && !print_room && !modifiers.alt && page_nav::Jump::of(k).is_some_and(|j| !(j.is_page() && raster && loupe));
                 let value = rating_allowed && !modifiers.alt && change(k).is_some() && !(review && modifiers.shift);
                 // B: quick collection
                 let quick = k == egui::Key::B && !modifiers.alt && !modifiers.shift;
-                if arrow || value || quick {
+                if arrow || jump || value || quick {
                     queue.push((k, *modifiers));
                     return false;
                 }
@@ -256,6 +260,14 @@ impl App {
                         self.extend_strip(prefill);
                     } else {
                         self.step(prefill, m.alt);
+                    }
+                }
+                egui::Key::Home | egui::Key::End | egui::Key::PageUp | egui::Key::PageDown => {
+                    let Some(jump) = page_nav::Jump::of(k) else { continue };
+                    if raster {
+                        self.lib.jump_external(jump, m.shift);
+                    } else {
+                        self.jump_strip(jump, m.shift);
                     }
                 }
                 egui::Key::B => self.quick_key(),

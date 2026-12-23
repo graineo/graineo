@@ -117,11 +117,7 @@ impl LibraryView {
             };
             if !e.focused {
                 r.request_focus();
-                // the whole value selected: typing replaces it, an arrow key keeps it
-                let mut st = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
-                let end = egui::text::CCursor::new(e.text.chars().count());
-                st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)));
-                st.store(ui.ctx(), id);
+                lr::select_all(ui.ctx(), id, &e.text);
                 e.focused = true;
             }
             let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
@@ -194,7 +190,7 @@ impl LibraryView {
                 b.text_generation += 1;
                 b.manage.push(library_manage::Undo::Texts { label: label.clone(), field: id, before, viewed });
                 b.last_was_rating = false;
-                actions.push(Action::Status(crate::trf!("{a} – ⌘Z macht es rückgängig", a = label)));
+                actions.push(Action::Status(label.to_string()));
             }
             Err(e) => actions.push(Action::Status(crate::trf!("Nicht gespeichert: {e}", e = e))),
         };

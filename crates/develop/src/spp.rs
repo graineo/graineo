@@ -316,7 +316,7 @@ fn working_key_with(path: &Path, key: &crate::SppKey, test: Option<&str>, cancel
     let s = key.sliders();
     // Black and white: grey base from the preprocessed layers (see crate::mono)
     if key.mono {
-        let sliders = x3f_core::SppNoiseSliders { luma: s.luma, chroma: s.chroma, texture: [1.0, 1.0] };
+        let sliders = x3f_core::SppNoiseSliders { luma: s.luma, chroma: s.chroma, texture: [1.0, 1.0], banding: key.banding_position() };
         let mix = if key.mono_mix == [0; 3] { [0.33, 0.33, 0.34] } else { key.mono_mix.map(|m| f64::from(m) / 1000.0) };
         let request = MerrillRequest { mode: None, engine: SppEngine::Reference, sliders, ca: None, mono_mix: Some(mix), test_overrides: test, only: None };
         return Ok(crate::mono::base(merrill_base(path, &request, cancel)?));
@@ -337,7 +337,7 @@ fn working_key_with(path: &Path, key: &crate::SppKey, test: Option<&str>, cancel
     }
     // Lens correction (CA) as in SPP; off or without a profile → `None`, bit-identical as before.
     let ca = crate::lens::correction(path, &key.ca);
-    let sliders = x3f_core::SppNoiseSliders { luma: s.luma, chroma: s.chroma, texture: key.texture_gains() };
+    let sliders = x3f_core::SppNoiseSliders { luma: s.luma, chroma: s.chroma, texture: key.texture_gains(), banding: key.banding_position() };
     let request = MerrillRequest { mode: key.mode.as_deref(), engine: key.engine, sliders, ca: ca.as_ref(), mono_mix: None, test_overrides: test, only };
     let w = merrill_base(path, &request, cancel)?;
     // Detail image "L" for the sharpness slider (Δ relative to sharpness 0, see crate::sharpness)

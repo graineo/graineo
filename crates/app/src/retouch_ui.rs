@@ -182,14 +182,74 @@ pub fn grabs_pointer(ctx: &Context) -> bool {
     overlays_visible(ctx) && (view(ctx).over_handle || ctx.data_mut(|d| d.get_temp::<State>(key()).is_some_and(|z| z.dragging.is_some())))
 }
 
-/// Source for a new spot at `p` (normalised): chosen on the shown image when there is one (a nearby place with a
-/// matching border and no structure of its own, `develop::spots::suggest_source`), else beside it at a distance of
-/// three radii, towards the side with more room.
-fn source_for(p: [f32; 2], radius: f32, view: Option<&ShownImage>) -> [f32; 2] {
-    if let Some(s) = view.and_then(|(w, h, rgb)| develop::spots::suggest_source(rgb, *w, *h, p, radius)) {
-        return s;
+/// Milliseconds (of [`clock`]) of the last frame in which the retouch overlay was in use.
+static LAST_USE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn clock() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// Is the retouch tool in use (circles shown or a tool active in the last second)? The spinner then shows early
+/// ([`crate::work_step::show_after`]).
+pub fn in_use() -> bool {
+    let last = LAST_USE.load(std::sync::atomic::Ordering::Relaxed);
+    last != 0 && clock().saturating_sub(last) < 1000
+}
+
+/// A circle is being dragged, and when it last moved (ms of [`clock`]).
+static DRAGGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LAST_MOVE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Should the next render wait? While a spot, a source or a pupil is dragged on a computer that is not strong, the
+/// picture is computed only after the pointer rested for 150 ms (and on release): the circle follows at once, the
+/// latest state wins, and the weak computer does not compute every step of the drag.
+pub fn hold_render(weak: bool) -> bool {
+    weak && std::env::var_os("GRAINEO_NO_DRAG_HOLD").is_none() && DRAGGING.load(std::sync::atomic::Ordering::Relaxed) && clock().saturating_sub(LAST_MOVE.load(std::sync::atomic::Ordering::Relaxed)) < 150
+}
+
+/// A suggestion of a source that is being computed (off the interface thread): for the spot at `center` that got
+/// `provisional` as its source meanwhile.
+struct Pending {
+    center: [f32; 2],
+    provisional: [f32; 2],
+    slot: std::sync::Arc<std::sync::Mutex<Option<Option<[f32; 2]>>>>,
+}
+
+static PENDING: std::sync::Mutex<Vec<Pending>> = std::sync::Mutex::new(Vec::new());
+
+/// Source for a new spot at `p` (normalised): at first beside it at a distance of three radii, towards the side with more
+/// room; a worker thread then looks for a better place on the shown image (a nearby place with a matching border and no
+/// structure of its own, `develop::spots::suggest_source`) and [`apply_suggestions`] swaps it in when it is there, if the
+/// spot was not touched meanwhile.
+fn source_for(ctx: &Context, p: [f32; 2], radius: f32, view: Option<&ShownImage>) -> [f32; 2] {
+    let provisional = beside(p, radius);
+    if let Some((w, h, rgb)) = view {
+        let (w, h, rgb) = (*w, *h, rgb.clone());
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+        PENDING.lock().unwrap_or_else(|e| e.into_inner()).push(Pending { center: p, provisional, slot: slot.clone() });
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let found = develop::spots::suggest_source(&rgb, w, h, p, radius);
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
+            ctx.request_repaint();
+        });
     }
-    beside(p, radius)
+    provisional
+}
+
+/// Swaps in the suggestions that are done.
+fn apply_suggestions(spots: &mut [Spot]) {
+    let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    pending.retain(|p| {
+        let Some(done) = p.slot.lock().unwrap_or_else(|e| e.into_inner()).take() else { return true };
+        if let Some(src) = done {
+            if let Some(sp) = spots.iter_mut().find(|sp| sp.center == p.center && sp.source == p.provisional) {
+                sp.source = src;
+            }
+        }
+        false
+    });
 }
 
 /// The shown image of the photo (width, height, 8-bit RGB of the whole unturned image), for the automatic source.
@@ -240,22 +300,20 @@ pub fn panel(ui: &mut Ui, spots: &mut Vec<Spot>, red_eyes: &mut Vec<RedEye>, ind
         // heading with the help card on the right (fixed place)
         lr::category_with(ui, "Flecken & rote Augen", 20.0, |ui| crate::help::info(ui, "retusche", "Retusche", &crate::help::RETOUCH));
         // the three tools in one row of equal buttons
-        ui.columns(3, |cols| {
-            for (c, (w, name, tip)) in [
+        // (wraps into a second row when the rail is narrow, instead of cutting a name)
+        ui.horizontal_wrapped(|ui| {
+            for (w, name, tip) in [
                 (Tool::Heal, "Heilen", "Fleck anklicken: Struktur von einer Quelle daneben, an die Umgebung angepasst"),
                 (Tool::CloneStamp, "Klonen", "Fleck anklicken: kopiert die Quelle genau"),
                 (Tool::RedEyes, "Rote Augen", "Auf die Pupille klicken"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            ] {
                 let on = z.tool == w;
-                let r = cols[c].add_sized([cols[c].available_width(), 24.0], egui::Button::new(crate::tr(name)).selected(on));
-                lr::hover_tip(&cols[c], &r, crate::tr(tip));
+                let r = ui.add(egui::Button::new(crate::tr(name)).min_size(egui::vec2(0.0, 24.0)).selected(on));
+                lr::hover_tip(ui, &r, crate::tr(tip));
                 if r.clicked() {
                     z.tool = if on { Tool::Off } else { w };
                     if z.tool != Tool::Off {
-                        crate::remove_ui::switch_off(cols[c].ctx());
+                        crate::remove_ui::switch_off(ui.ctx());
                     }
                 }
             }
@@ -317,7 +375,9 @@ pub fn panel(ui: &mut Ui, spots: &mut Vec<Spot>, red_eyes: &mut Vec<RedEye>, ind
                 }
             }
         });
-        ui.horizontal(|ui| {
+        // side by side when they fit, one under the other on a narrow rail (a button text is never cut)
+        let side_by_side = ui.available_width() >= 320.0;
+        let row = |ui: &mut Ui| {
             if z.confirm_all {
                 ui.add_space(lr::TEXT_INSET);
                 ui.label(egui::RichText::new(crate::trf!("Alle {a} löschen?", a = spots.len() + red_eyes.len())).small());
@@ -342,7 +402,12 @@ pub fn panel(ui: &mut Ui, spots: &mut Vec<Spot>, red_eyes: &mut Vec<RedEye>, ind
                     z.confirm_all = true;
                 }
             }
-        });
+        };
+        if side_by_side {
+            ui.horizontal(row);
+        } else {
+            ui.vertical(row);
+        }
     }
     save(ui.ctx(), z);
 }
@@ -353,7 +418,11 @@ pub fn overlay(ui: &Ui, resp: &egui::Response, painter: &egui::Painter, rect: eg
     let mut z = state(&ctx, index);
     let mut v = view(&ctx);
     z.selected = valid(z.selected, spots, red_eyes);
+    apply_suggestions(spots);
     let shown = overlays_visible(&ctx);
+    if shown || z.tool != Tool::Off {
+        LAST_USE.store(clock(), std::sync::atomic::Ordering::Relaxed);
+    }
     if !shown {
         // hidden circles cannot stay selected (⌫ would otherwise not reach the photo, the panel would name an invisible spot)
         z.selected = None;
@@ -460,7 +529,7 @@ pub fn overlay(ui: &Ui, resp: &egui::Response, painter: &egui::Painter, rect: eg
             if let Some(sp) = spots.get_mut(i) {
                 let d = ((sp.source[0] - sp.center[0]) * points_per_width).hypot((sp.source[1] - sp.center[1]) * points_per_width * full[1] / full[0]);
                 if d < sp.radius * points_per_width {
-                    sp.source = source_for(sp.center, sp.radius, shown_image.as_ref());
+                    sp.source = source_for(&ctx, sp.center, sp.radius, shown_image.as_ref());
                 }
             }
         }
@@ -479,7 +548,7 @@ pub fn overlay(ui: &Ui, resp: &egui::Response, painter: &egui::Painter, rect: eg
                             z.selected = shown.then(|| Sel::Eye(red_eyes.len() - 1));
                         }
                         Tool::Heal | Tool::CloneStamp if spots.len() < 256 => {
-                            spots.push(Spot { clone: z.tool == Tool::CloneStamp, center: p, source: source_for(p, z.radius, shown_image.as_ref()), radius: z.radius, opacity: 1.0 });
+                            spots.push(Spot { clone: z.tool == Tool::CloneStamp, center: p, source: source_for(&ctx, p, z.radius, shown_image.as_ref()), radius: z.radius, opacity: 1.0 });
                             z.selected = shown.then(|| Sel::Spot(spots.len() - 1));
                         }
                         _ => z.selected = None,
@@ -541,6 +610,11 @@ pub fn overlay(ui: &Ui, resp: &egui::Response, painter: &egui::Painter, rect: eg
             painter.circle_stroke(pos, r, egui::Stroke::new(1.0, crate::lr::TEXT_STRONG()));
             crate::brush_wheel::hint(painter, pos, r, &crate::brush_wheel::size_pct(z.radius), None);
         }
+    }
+    // render throttle of the drag ([`hold_render`])
+    DRAGGING.store(z.dragging.is_some(), std::sync::atomic::Ordering::Relaxed);
+    if z.dragging.is_some() && resp.drag_delta() != egui::Vec2::ZERO {
+        LAST_MOVE.store(clock(), std::sync::atomic::Ordering::Relaxed);
     }
     v.over_handle = shown && (hovered.is_some() || z.dragging.is_some());
     v.drawn = draw;

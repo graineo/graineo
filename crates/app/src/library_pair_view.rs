@@ -383,7 +383,7 @@ impl LibraryView {
         };
         self.manage.push(library_manage::Undo::Pair { label: label.clone(), before });
         self.last_was_rating = false;
-        actions.push(Action::Status(crate::trf!("{a} – ⌘Z macht es rückgängig", a = label)));
+        actions.push(Action::Status(label.to_string()));
         actions.push(Action::Selection);
     }
 
@@ -577,7 +577,7 @@ impl LibraryView {
             return;
         }
         self.pair.adopt_started = true;
-        self.in_background(library::pair_version::adopt_jpeg_marks, |b, _, r| match r {
+        self.in_background_bulk(library::pair_version::adopt_jpeg_marks, |b, _, r| match r {
             Ok(0) => {}
             Ok(n) => {
                 engine::log(&format!("pairs: marks of {n} camera JPEG(s) taken over by their RAW"));

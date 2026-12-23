@@ -1059,3 +1059,60 @@ Previews move to a single store on first start, the grid gets a jump bar for eve
 - **Existing libraries:** your edits and originals are not touched. graineo adds a small table and an index to the library on first start; 1.11.0 can still open it.
 - **Older copy imports:** to correct photos that were imported by copying with an older version, use Settings → Library → "Read sidecar files …" and pick the source.
 - **Not changed:** a label removed in the source catalog stays in graineo; ratings made before 1.11.1 and edited afterwards count as "from the file" with "Photo" or "XMP file".
+
+## 1.12.0 · Metadata in JPEG Files, Custom Order with Chapters, Snapshots, Watermarks, Cache on Any Drive
+
+### Library
+- **Write metadata to JPEG files (option, off by default):** Settings → Library → Edits → "Write metadata to JPEG files". Stars, label, keywords, title, description, creator, rights and location are then also stored as XMP and IPTC in the JPEG itself, so other programs read them there. Only these two blocks of the file change; image data, EXIF and colour profile stay byte for byte. graineo writes a new version next to the file, checks it and only then replaces the file in one step. A file that is read-only, damaged or was changed by another program meanwhile is left alone and listed under "Metadata not written". RAW, TIFF, HEIC and other formats are never written to. On macOS, Windows (NTFS) and Linux.
+- **Custom order in collections:** in a collection and the quick collection you drag photos into your own order right in the grid (insertion line, several photos as a block, ⌘← / ⌘→, every step can be undone). "Start Chapter Here" splits the order into chapters with headings; photos can be put aside without leaving the collection. Slideshow, print and export follow the order shown.
+- **ARRANGE panel:** the right rail has a panel for collections in custom order: chapters as a list with thumbnails (click jumps, drag reorders), the "Aside" tray, and the switch for the Story Band.
+- **File type filter:** RAW, JPEG and Other can be switched on and off separately, in any mix.
+- **Keywords:** a parent keyword can be left out of the export while its children are still exported ("Do not export" → "With everything below" off).
+- **Search model page:** Settings → Search says in one sentence how the search works, there is always exactly one model ("Fast" or "Best results"), and a bar shows progress and remaining time when you switch.
+- **Search by meaning checks itself:** an empty result names the reason. A self-test (on demand or after an empty search, never on a schedule) checks the whole chain and repairs derived data where it can; "Compute again" rebuilds the image vectors.
+- **Cache in a place of your choice:** Settings → Storage → "Place" decides where previews, offline copies and intermediates go, for example a large external drive. "Move" copies the existing cache, checks it, switches and then removes the old one; it runs quietly, can be paused, and survives quitting. If the drive is missing, graineo carries on without the cache and continues when it is back.
+- **Slideshow on a second screen (macOS):** "Slideshow on …" in a photo's menu runs the show full screen on another display or an Apple TV used as a separate display; the main window stays free and shows a small remote control.
+
+### Develop
+- **Snapshots:** named edit states per photo and virtual copy, at the top of the History panel. Hovering shows the state in the photo, a click applies it (one undo step); they can be compared, replaced or saved as a version, and they stay when the history is cleared. ⇧Y creates one.
+- **Grain without a film:** Edit → Effects → Grain has a "Type": "Film" (default for new edits) computes real silver grain, neutral and strongest in the midtones; "Digital" is the former grain. Grain size is tied to the whole image, so preview, 100 % view and every export size match. Existing edits stay "Digital" and unchanged.
+- **Masks and retouching are faster:** unchanged masks are not recomputed on every slider step, and masks and spots now run on the graphics card together with the rest of the image.
+- **Pasted masks fill themselves:** a subject, people, sky, scene or depth mask pasted or synced to other photos is computed quietly in the background and before an export, instead of only when you open each photo.
+- **New sky model:** no false sky on photos without sky, and about three times as fast. It is a module of about 96 MB, loaded on first use after asking.
+- **Full view:** F shows only the photo on black, without leaving the window; ⌥⇧F also goes full screen. F again or Esc restores exactly the previous layout.
+- **AUTO:** ⌥A or a middle click on the photo applies the automatic adjustments chosen under "AUTO".
+- **Colour harmony:** the colour wheel now has the same orientation as the vectorscope.
+- **Sigma Quattro:** noise reduction and its sliders now work from ISO 100 (an optimisation; results from ISO 400 up are unchanged).
+
+### Export
+- **Watermark:** a new group in the export window. Text with placeholders (©, year, creator, file name, title, date, camera) or an image, at one of nine positions, sized relative to the short edge, with opacity; under "More …" font, colour, shadow, rotation and tiling for proofs. The preview shows it at once; presets can be saved, and each export template remembers its watermark.
+- **Safer "Overwrite":** in a folder outside the library, graineo only replaces files that an earlier graineo export wrote there and that are unchanged since. A foreign file with the same name stays; the new file gets a free name.
+- **"Replace if changed"** now also notices a changed output size, resize filter, output sharpening and watermark text.
+
+### Interface
+- **Quieter dialogs and status lines:** explanatory and reassuring sentences are gone; consequences for files and data are still stated.
+- **Keyboard:** keys now act only where they are visible. Shortcuts of the Photos area no longer work unseen in Print, the slideshow, the Film Lab or behind Settings; while typing, ⌘Z belongs to the text field; letter shortcuts follow the key's label on non-US keyboards. Home, End, Page Up and Page Down work in the grid and the filmstrip.
+- **Trackpad scrolling on Windows and Linux** continues after you let go and slows down gently.
+- **Locked controls** show the reason in a tooltip.
+
+### Fixed
+- **Import with "Move" into the source's own folder** put the originals into the trash. Nothing is disposed of any more when the "copy" is the original itself.
+- **RAW+JPEG:** a stitched panorama or other JPEG that merely shares a RAW's name is no longer treated as its camera JPEG (hidden, moved or deleted along with it).
+- **Folder move:** quitting at one particular moment could make all photos of a subfolder appear missing after the next start.
+- **Search by meaning** found nothing for a subject that fills the whole library; image vectors are no longer thrown away and rebuilt at every start when many were unusable.
+- **After adding a folder,** camera data and the texts from the files appear within seconds instead of minutes, and your own changes (stars, pasted metadata) apply at once while background work is writing.
+- **Hangs:** the single view could stall for up to 10 s, and Settings → Library could freeze the window on Windows.
+- **Previews** were recomputed after start with a large library or a slow drive although they existed.
+- **Fujifilm X-Trans on macOS 27.2.1:** some RAF files came out invalid from the system decoder; graineo now falls back to the previous decoder version.
+- **Crop** always shows the aspect ratio the frame really has; the "More tools" menu under the photo opens again; shortcut texts in tooltips on Windows and Linux had a "+" too many.
+- Texts that appeared in German in the English, French, Spanish and Japanese interface are translated.
+
+### Updating
+- **"Write metadata to JPEG files" changes your JPEG files** once you switch it on (it is off by default and asks first with the number of files). Only the XMP and IPTC blocks are replaced. The file's modification date changes, so other programs may report changed metadata, and JPEGs then no longer get a sidecar file.
+- **"Replace if changed":** photos exported with an earlier version count as changed once and are written again at the next export.
+- **"Overwrite" in a folder of your choice:** graineo does not recognise exports made by 1.11.1 or older as its own, so the first export over them creates "Name-2" once.
+- **Sigma Quattro, ISO 100–320:** older edits in which the luminance, colour or detail noise sliders were moved look different, because the sliders had no effect there before and now do. Reset or readjust them if needed.
+- **Sigma Merrill:** the stored intermediates are rebuilt once.
+- **Lights out** (L) is no longer remembered across a restart; graineo always starts with the lights on.
+- **Keys:** F now shows only the photo and no longer switches to system full screen (that is ⌥⇧F; F11 on Windows and Linux). ⇧Y creates a snapshot. Esc closes only the topmost layer. The Sensor rail button no longer shows M; M remains the measuring field.
+- **Going back to 1.11.1 is not recommended:** it does not know custom orders, snapshots, the new keyword export mark or the "Film" grain type.

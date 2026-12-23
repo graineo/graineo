@@ -40,17 +40,6 @@ fn paint_symbol(painter: &egui::Painter, rect: Rect, symbol: Symbol, color: Colo
     }
 }
 
-/// Is the window in full screen (system full-screen mode)?
-fn window_full_screen(ctx: &egui::Context) -> bool {
-    ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
-}
-
-/// The action of the key F and of the full-screen switch: the whole window full screen on/off, the view stays.
-pub(crate) fn toggle_full_screen(ctx: &egui::Context) {
-    let on = window_full_screen(ctx);
-    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!on));
-}
-
 impl App {
     /// Tab (`all` = false) and ⇧Tab (`all` = true). Darkroom: both toggle "image only".
     pub(crate) fn toggle_panels(&mut self, all: bool) {
@@ -86,14 +75,12 @@ impl App {
     /// Every panel is hidden (⇧Tab, F6 – F8), the full preview is on, or the lights are dimmed: the corner button must
     /// offer the way back.
     pub(crate) fn needs_way_back(&self) -> bool {
-        self.preview_full.is_some() || self.lights > 0 || (!self.darkroom_active() && !self.show_filmstrip && self.panels_hidden())
+        self.full_preview_on() || self.lights > 0 || (!self.darkroom_active() && !self.show_filmstrip && self.panels_hidden())
     }
 
     /// Everything visible again: leave the fullscreen preview, show all panels, lights on.
     pub(crate) fn show_everything(&mut self, ctx: &egui::Context) {
-        if self.preview_full.is_some() {
-            self.toggle_preview_full(ctx);
-        }
+        self.leave_full_preview(ctx, "way back");
         self.show_filmstrip = true;
         self.set_left_open(true);
         self.set_right_open(true);
@@ -113,7 +100,7 @@ impl App {
         let near = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| zone.contains(p));
         let t = ctx.animate_bool_with_time(egui::Id::new("way-back-near"), near, 0.15);
         let strength = 0.4 + 0.6 * t;
-        let hidden = self.panels_hidden() || self.preview_full.is_some();
+        let hidden = self.panels_hidden() || self.full_preview_on();
         let (symbol, tip) = match (hidden, self.lights > 0) {
             (true, true) => (Symbol::Panels, lr::with_shortcut("Alles wieder einblenden", "all_panels")),
             (true, false) => (Symbol::Panels, lr::with_shortcut("Bedienfelder einblenden", "all_panels")),
@@ -250,6 +237,59 @@ mod tests {
         a.tab = crate::Tab::Library;
         a.lights = 1;
         frame(&ctx, &mut a);
+    }
+
+    /// Fix 1.12.0-test.3: in the full preview the panel keys (Tab, ⇧Tab, F6 – F8, ⇧T) ended nowhere: they set the flags
+    /// of the left panel and the filmstrip, which are drawn in the preview, while the right panel and the toolbar
+    /// (always hidden in the preview) stayed away although the state said "visible". Now every such key ends the
+    /// preview and brings its panels back, all of them; nothing is half visible.
+    #[test]
+    fn panel_keys_in_the_full_preview_bring_everything_back() {
+        use crate::full_preview::Reveal;
+        let (ctx, mut a, _lock) = app();
+        let folder = sysdirs::temp_dir().join(format!("graineo-preview-keys-{}", sysdirs::process::id()));
+        sysdirs::vfs::create_dir_all(&folder).unwrap();
+        image::RgbImage::from_pixel(900, 600, image::Rgb([110, 80, 60])).save(folder.join("sample.png")).unwrap();
+        a.open_folder_inner(folder.clone());
+        a.to_single_image();
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
+        while a.current.is_none() || a.loading.is_some() {
+            a.handle_results(&ctx);
+            a.schedule(0.0);
+            assert!(sysdirs::clock::Instant::now() < deadline);
+            sysdirs::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        frame(&ctx, &mut a);
+        a.set_left_open(true);
+        a.set_right_open(true);
+        a.show_filmstrip = true;
+        a.show_toolbar = true;
+        let all = |a: &App| a.show_filmstrip && a.left_open() && a.show_right && a.show_toolbar;
+        for (what, hidden_before) in [(Reveal::All, true), (Reveal::Side, true), (Reveal::Strip, false), (Reveal::Left, false), (Reveal::Right, false), (Reveal::Toolbar, false)] {
+            // F: the preview in the window hides everything
+            a.full_preview_event(&ctx, crate::full_preview::Event::PhotoOnly, "test");
+            assert!(a.full_preview_on() && !a.show_right && !a.show_filmstrip && !a.left_open());
+            assert!(a.needs_way_back());
+            // the key: the preview ends and the panels are back as before
+            assert!(a.reveal_from_preview(&ctx, what));
+            assert!(!a.full_preview_on(), "{what:?}");
+            assert!(all(&a), "{what:?}: a panel is missing after the key");
+            let _ = hidden_before;
+            frame(&ctx, &mut a);
+            // without a preview the key is none of the preview's business
+            assert!(!a.reveal_from_preview(&ctx, what));
+        }
+        // panels hidden by the user before the preview: the key shows its own, the rest stays as it was
+        a.show_filmstrip = false;
+        a.set_left_open(false);
+        a.full_preview_event(&ctx, crate::full_preview::Event::PhotoOnly, "test");
+        assert!(a.reveal_from_preview(&ctx, Reveal::Right));
+        assert!(a.show_right && !a.show_filmstrip && !a.left_open() && !a.full_preview_on());
+        // Esc / the way back: unchanged, exactly what was there
+        a.full_preview_event(&ctx, crate::full_preview::Event::PhotoOnly, "test");
+        a.leave_full_preview(&ctx, "Esc");
+        assert!(a.show_right && !a.show_filmstrip && !a.left_open());
+        let _ = sysdirs::vfs::remove_dir_all(&folder);
     }
 
     /// The left panel keeps its state per view (user 11.12.2026): closed on a photo, the grid keeps it open and the

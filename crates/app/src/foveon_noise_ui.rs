@@ -36,5 +36,7 @@ pub fn mode(ui: &mut egui::Ui, s: &mut Settings) -> bool {
 
 /// Tooltip of the colour slider (both methods).
 pub const COLOR_HINT: &str = "Entfernt farbige Flecken";
+/// Tooltip of the banding slider (Merrill; classic and extended method).
+pub const BANDING_HINT: &str = "Gleicht feine Spaltenstreifen aus";
 /// Tooltip of the luminance slider (both methods).
 pub const LUMA_HINT: &str = "Glättet das Korn";

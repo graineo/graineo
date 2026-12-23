@@ -29,6 +29,8 @@ pub struct Outcome {
     pub pick: Option<Pick>,
     /// Landscape/portrait toggled
     pub flip: bool,
+    /// The segment that is already active was clicked: apply the shown format to the frame
+    pub apply: bool,
     /// Lock clicked (hold the current ratio, or release it)
     pub lock: bool,
 }
@@ -193,7 +195,11 @@ pub fn row(ui: &mut egui::Ui, current: Option<f32>, original: f32, original_on: 
             let (icon, tip) = if locked { (lr::Icon::Lock, crate::tr("Format gesperrt – klicken zum Freigeben")) } else { (lr::Icon::LockOpen, crate::tr("Format frei – klicken zum Sperren")) };
             out.lock = lr::icon_button_sized(ui, icon, locked, tip, egui::vec2(lr::CONTROL_H, lr::CONTROL_H), 16.0);
             let mut l = landscape;
-            out.flip = lr::orientation_toggle(ui, &mut l);
+            match lr::orientation_toggle(ui, &mut l) {
+                lr::OrientationClick::Changed => out.flip = true,
+                lr::OrientationClick::Active => out.apply = true,
+                lr::OrientationClick::None => {}
+            }
         });
     });
     out

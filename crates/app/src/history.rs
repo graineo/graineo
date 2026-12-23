@@ -38,6 +38,15 @@ pub struct Key {
     pub copy: Option<String>,
 }
 
+/// Where a new version (virtual copy made by "Als Version speichern") comes from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Origin {
+    /// step `n` of the history
+    Step(usize),
+    /// the snapshot of this name
+    Snapshot(String),
+}
+
 /// Steps that fell away after a jump back and a new change: an immediate ⌘Z brings them back.
 #[derive(Clone, Debug)]
 struct Dropped {
@@ -140,6 +149,10 @@ impl Hint {
     pub fn preset(name: &str) -> Self {
         Hint { kind: kind::PRESET, label: json!({ "k": "preset", "name": name }) }
     }
+    /// A named snapshot applied (`snapshots.rs`).
+    pub fn snapshot(name: &str) -> Self {
+        Hint { kind: kind::SNAPSHOT, label: json!({ "k": "snapshot", "name": name }) }
+    }
     /// A film (`look = false`) or a look/colour mode (`look = true`) from "Film & Look".
     pub fn film(name: &str, look: bool) -> Self {
         Hint { kind: kind::FILM, label: json!({ "k": if look { "look" } else { "film" }, "name": name }) }
@@ -169,6 +182,10 @@ impl Hint {
     /// them back together with the sliders ([`History::merge_recipe_at_cursor`]).
     pub fn merge_tone(strength: [f32; 2], fusion: [bool; 2]) -> Self {
         Hint { kind: kind::AUTO, label: json!({ "k": "merge_tone", "s": strength, "o": fusion }) }
+    }
+    /// Bitmap masks of pasted or transferred settings computed in the background ([`crate::raster_fill`]).
+    pub fn mask_computed() -> Self {
+        Hint { kind: kind::MASK, label: json!({ "k": "mask_computed" }) }
     }
     pub fn reset() -> Self {
         Hint { kind: kind::RESET, label: json!({ "k": "reset" }) }
@@ -323,7 +340,7 @@ pub struct History {
     compare: Option<(Key, Settings, String)>,
     /// "Als Version speichern": source image, the step's state, name of the source and the step number (until the copy
     /// is in the library)
-    pub(crate) version: Option<(i64, Settings, String, usize)>,
+    pub(crate) version: Option<(i64, Settings, String, Origin)>,
     ask: Option<Sender<LoadResult>>,
     answers: Option<Receiver<LoadResult>>,
     asked: Vec<Key>,
@@ -572,7 +589,7 @@ impl History {
             let keep = p.cursor + 1;
             let gone = p.steps.split_off(keep);
             ops.push(Op::TruncateAfter(p.steps[p.cursor].seq));
-            status = Some(crate::trf!("{n} spätere Schritte verworfen – ⌘Z holt sie zurück", n = gone.len()));
+            status = Some(crate::trf!("{n} spätere Schritte verworfen", n = gone.len()));
             dropped = Some((keep, gone));
         }
         p.dropped = None;
@@ -740,13 +757,17 @@ impl History {
     }
 
     /// A new virtual copy made from a step: its history begins with that state ("Aus dem Verlauf von …, Schritt n").
-    pub fn start_version(&mut self, key: &Key, state: &Settings, from: &str, step: usize) {
+    pub fn start_version(&mut self, key: &Key, state: &Settings, from: &str, origin: &Origin) {
+        let label = match origin {
+            Origin::Step(n) => json!({ "k": "start", "from": from, "n": n }),
+            Origin::Snapshot(name) => json!({ "k": "start", "from": from, "snapshot": name }),
+        };
         let (_, mut p) = photo_of(read(key, false));
         let start = Step {
             seq: 0,
             time: now(),
             kind: kind::START.into(),
-            label: Some(json!({ "k": "start", "from": from, "n": step }).to_string()),
+            label: Some(label.to_string()),
             patch: value(state),
             count: 1,
             command: None,
@@ -973,7 +994,10 @@ impl crate::App {
             }
             ("version", 0) => {
                 let current = Settings { view: View::Developed, ..self.entries[index].settings.clone() };
-                self.save_as_version(index, 3, "Kontrastreich".into(), &current);
+                let key = self.history_key(index);
+                if let Some(state) = self.history.state_of(&key, 3, &current) {
+                    self.save_as_version(index, state, Origin::Step(3), "Kontrastreich".into());
+                }
             }
             ("version", 1..=3) => {}
             (_, 4) | ("show", 0) => {
@@ -989,7 +1013,7 @@ impl crate::App {
 
 /// `s` with the fields that are never stored (display toggles, export size, Lightroom's upright mode) taken from
 /// `current`: a step brings back what is stored, nothing else.
-fn with_unsaved(mut s: Settings, current: &Settings) -> Settings {
+pub(crate) fn with_unsaved(mut s: Settings, current: &Settings) -> Settings {
     s.tone_eq_mask = current.tone_eq_mask;
     s.reveal = current.reveal;
     s.view_rescue = current.view_rescue;
@@ -1029,6 +1053,8 @@ const FIELDS: &[(&str, &str, bool)] = &[
     ("grain_amount", "Korn", false),
     ("grain_size", "Korngröße", false),
     ("grain_rough", "Korn", false),
+    ("grain_kind", "Korn", false),
+    ("grain_model_free", "Korn", false),
     ("glow", "Leuchten", false),
     ("atmosphere", "Atmosphäre", false),
     ("sharpen", "Schärfen", false),
@@ -1040,6 +1066,7 @@ const FIELDS: &[(&str, &str, bool)] = &[
     ("sigma_sharpness", "Schärfen", true),
     ("nr_luma", "Rauschreduzierung", false),
     ("nr_chroma", "Rauschreduzierung", false),
+    ("nr_banding", "Rauschreduzierung", false),
     ("raw.foveonNoise", "Rauschminderung", false),
     ("raw.foveonNoise.luma", "Luminanz", false),
     ("raw.foveonNoise.color", "Farbe", false),
@@ -1321,12 +1348,14 @@ pub fn step_name(s: &Step) -> String {
     let l = step_label(s).unwrap_or(Value::Null);
     let str_of = |k: &str| l.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     match l.get("k").and_then(Value::as_str).unwrap_or(&s.kind) {
+        "start" if !str_of("snapshot").is_empty() => crate::trf!("Aus Schnappschuss „{snap}“ von {name}", snap = str_of("snapshot"), name = str_of("from")),
         "start" if !str_of("from").is_empty() => crate::trf!("Aus dem Verlauf von {name}, Schritt {n}", name = str_of("from"), n = l.get("n").and_then(Value::as_i64).unwrap_or(0)),
         "start" if l.get("lr").and_then(Value::as_bool) == Some(true) => crate::tr("Ausgangszustand (Lightroom)").to_string(),
         "start" => crate::tr("Stand vor dem Verlauf").to_string(),
         "external" => crate::tr("Außerhalb geändert").to_string(),
         "compacted" => crate::tr("Ältere Schritte zusammengefasst").to_string(),
         "preset" => crate::trf!("Vorgabe: {name}", name = crate::tr(&str_of("name"))),
+        "snapshot" => crate::trf!("Schnappschuss „{name}“", name = str_of("name")),
         "film" => crate::trf!("Film: {name}", name = str_of("name")),
         "look" => crate::trf!("Look: {name}", name = crate::tr(&str_of("name"))),
         "paste" if !str_of("from").is_empty() => crate::trf!("Eingefügt von {name}", name = str_of("from")),
@@ -1350,6 +1379,7 @@ pub fn step_name(s: &Step) -> String {
                 _ => crate::tr("Auto").to_string(),
             }
         }
+        "mask_computed" => crate::tr("Maske berechnet").to_string(),
         "reset" => crate::tr("Zurücksetzen").to_string(),
         "rotate" => crate::tr("Drehen").to_string(),
         "wb_picker" => crate::tr("Weißabgleich-Pipette").to_string(),

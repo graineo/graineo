@@ -241,3 +241,27 @@ fn highest_image_id_is_kept_in_memory() {
     assert_eq!(library::preview::store::Store::open(&dir.join("hs")).highest_image(), 41);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A store made empty reads its inventory in a helper thread (the interface does not wait for a slow drive); until it is
+/// read it never answers a too low highest ID, a stored preview is found by its file (never counted as missing and made
+/// again), and what was written meanwhile stays.
+#[test]
+fn an_empty_store_is_loaded_later_and_never_answers_too_low() {
+    let (dir, _guard) = setup("lazy-store");
+    let mut first = library::preview::store::Store::open(&dir.join("ls"));
+    first.min_free = 0;
+    first.write(70, Kind::Small, &pic(8, 8, 1), &Mark::camera(None), Space::Force);
+    first.write(71, Kind::Small, &pic(8, 8, 1), &Mark::camera(None), Space::Force);
+    let mut lazy = library::preview::store::Store::empty(&dir.join("ls"));
+    lazy.min_free = 0;
+    assert!(!lazy.is_loaded(), "the inventory is not read yet");
+    assert!(lazy.has(70, Kind::Small) && !lazy.has(99, Kind::Small), "until then the file itself is looked for");
+    assert_eq!(lazy.highest_image(), 71, "the folder is looked at, not answered too low");
+    // a write while the inventory is not read stays after loading
+    lazy.write(72, Kind::Small, &pic(8, 8, 1), &Mark::camera(None), Space::Force);
+    lazy.load();
+    assert!(lazy.is_loaded() && lazy.wait_loaded(std::time::Duration::from_millis(10)));
+    assert!(lazy.has(70, Kind::Small) && lazy.has(71, Kind::Small) && lazy.has(72, Kind::Small));
+    assert_eq!(lazy.highest_image(), 72);
+    let _ = std::fs::remove_dir_all(dir);
+}

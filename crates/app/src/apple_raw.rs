@@ -781,9 +781,11 @@ impl crate::App {
                 }
             });
             ui.add_space(2.0);
-            // narrow panel: the menu stands under its label
-            let layout = if crate::lr::visible_width(ui) < LABEL_COL + 110.0 { egui::Layout::top_down(egui::Align::Min) } else { egui::Layout::left_to_right(egui::Align::Center) };
-            ui.with_layout(layout, |ui| {
+            // narrow panel: the menu stands under its label; else one row as high as its controls (a layout over the
+            // rest of the panel centred the menu in the empty space below), and a menu that does not fit beside a
+            // long label wraps under it
+            let narrow = crate::lr::visible_width(ui) < LABEL_COL + 110.0;
+            let mut version_row = |ui: &mut egui::Ui| {
                 crate::lr::field_label_w(ui, "Apple-Version", LABEL_COL);
                 ui.add_enabled_ui(blocked.is_none(), |ui| {
                     let newest = probe.as_ref().and_then(|p| apple::newest(&p.versions, &p.engine_default));
@@ -829,7 +831,12 @@ impl crate::App {
                 // the pinned version is missing (macOS update) or Apple is not available here: computed otherwise, "!"
                 let items = engine_notice_items(dev.as_ref(), &choice, blocked.as_deref());
                 crate::help::notice_mark(ui, "apple-raw-pin", crate::tr("Apple-Version"), &items, crate::photo_state::YELLOW);
-            });
+            };
+            if narrow {
+                ui.vertical(version_row);
+            } else {
+                ui.horizontal_wrapped(version_row);
+            }
             ui.add_space(2.0);
             let compare_possible = raw_view && blocked.is_none();
             ui.add_enabled_ui(compare_possible, |ui| {

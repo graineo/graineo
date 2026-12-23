@@ -14,6 +14,8 @@
 mod folder_open_choice;
 mod wait_reason;
 mod escape_guard;
+mod key_claim;
+mod key_scope;
 mod grain_ui;
 mod crop_format_menu;
 mod crop_panel_ui;
@@ -28,6 +30,7 @@ mod crop_bounds;
 mod crop_as_shot;
 mod crop_format;
 mod brush_wheel;
+mod scroll_momentum;
 mod strip_marks;
 mod label_names_ui;
 mod meta_source_ui;
@@ -82,11 +85,15 @@ mod glow_ui;
 mod grading_color;
 mod grading_shape;
 mod grading_ui;
+mod harmony_axis;
 mod harmony_ui;
 mod print_job;
 mod print_dialog;
 mod print_room;
 mod slideshow;
+mod sequence_scope;
+mod slideshow_external;
+mod external_screen;
 mod camera_looks_ui;
 mod learn_look_ui;
 mod series_job;
@@ -168,7 +175,10 @@ mod darkroom_panel;
 mod film_groups;
 mod film_names;
 mod panel_buttons;
+mod full_preview;
+mod transition_keys;
 mod toolbar_plan;
+mod page_nav;
 mod photo_toolbar;
 mod info_bar;
 mod left_band;
@@ -188,12 +198,14 @@ mod fill_prefetch;
 mod darkroom_dodge;
 mod media_library;
 mod grid_switches;
+mod grid_order_menu;
 mod navigator;
 mod zoom;
 mod brand;
 mod camf_view;
 mod multi_edit;
 mod multi_apply;
+mod raster_fill;
 mod auto_multi;
 mod auto_state;
 mod auto_sync;
@@ -222,6 +234,10 @@ mod vectorscope;
 mod history;
 mod history_panel;
 mod history_tray;
+mod order_tray;
+mod snapshots;
+mod snapshots_card;
+mod snapshots_test;
 mod look_presets;
 mod hover_preview;
 // ⌘Z / ⇧⌘Z: the most recent action of all kinds
@@ -266,9 +282,12 @@ mod tray_pin;
 mod analysis_progress;
 mod remove_ui;
 mod prefs;
+mod cache_place;
+mod cache_move_ui;
 mod prefs_aesthetic;
 // choice of the search model in stages, text model included (Settings → Search)
 mod prefs_search_model;
+mod prefs_vectors_reset;
 mod apple_photos_off;
 mod apple_photos_ui;
 #[cfg(target_os = "macos")]
@@ -346,6 +365,8 @@ mod area_tray;
 mod export_naming_ui;
 mod export_pairs;
 mod export_ui;
+mod export_watermark;
+mod export_watermark_ui;
 mod export_window;
 mod export_window_list;
 mod export_window_preview;
@@ -365,11 +386,13 @@ mod activity_row;
 mod bg_pause;
 mod scoring_activity;
 mod stack;
+mod embed_ui;
 mod library_ui;
 mod preview_maker;
 mod ui_threads;
 mod upkeep;
 mod semantic_ui;
+mod search_selftest_ui;
 mod lightroom_state;
 mod move_folder_ui;
 mod housekeeping_start;
@@ -468,6 +491,11 @@ fn main() -> eframe::Result {
     // only the app migrates the user's library (development tools refuse, `library::tool_guard`)
     library::tool_guard::mark_app();
     crash_log::start_note(&format!("start: {}", std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()));
+    // the chosen place of the cache (setting `cacheLocation`): before anything touches a cache; a drive that is not
+    // there starts as "missing" (the program runs without cache, nothing is written there)
+    library::cache_location::init_from_settings();
+    // a move of the cache that was not finished (quit or crash): after the switch it finishes by itself, before it waits
+    library::cache_move::resume_at_start();
     // the engine reads stored data, settings and finished images through the library
     rawdev::host::set(std::sync::Arc::new(library::engine_host::LibraryHost));
     // the planner's decisions the computing core needs while opening (`engine::plan_rules`)
@@ -540,10 +568,7 @@ fn main() -> eframe::Result {
     // Sigma bases of an earlier computing method (left after an update) leave the disk cache
     // the stored Sigma bases may take a fixed share of the automatic cache limit of their volume (not a setting); set
     // here, before the first base is stored (one cheap volume query)
-    if let Some(d) = develop::diskcache::dir() {
-        let auto = library::cache_limit::auto_gb(library::volume_size(&d));
-        develop::diskcache::set_cache_base(auto * library::preview::GB);
-    }
+    cache_place::refresh_bases_limit();
     sysdirs::thread::spawn(|| {
         pools::foreground::wait(std::time::Duration::from_secs(30));
         let n = develop::diskcache::sweep_stale();
@@ -626,6 +651,13 @@ fn start_library_background() {
     library::xmp_crs::register(rawdev::crs_out::mapper);
     library::store::start_sidecar_writer(library::db_path(), || {
         pools::foreground::wait(std::time::Duration::from_secs(30));
+    });
+    // metadata inside JPEG files (option, `library::embed_writer`): one background thread at background priority. It yields
+    // only while the foreground really computes (a photo being opened), within the budget of `Yield` (at most 2 s at a
+    // time, 20 % of its run): a person who works in the settings or pages through photos does not stop it for good
+    library::embed_writer::start_writer(library::db_path(), || {
+        static YIELD: std::sync::OnceLock<pools::foreground::Yield> = std::sync::OnceLock::new();
+        YIELD.get_or_init(pools::foreground::Yield::new).now(&|| false);
     });
 }
 
@@ -1019,6 +1051,8 @@ struct App {
     strip_seen: Vec<(i64, f32)>,
     /// bring this filmstrip cell into view (moving end of a ⇧+arrow selection)
     strip_follow: Option<usize>,
+    /// Photos fully visible in the filmstrip (a page of Page Up/Page Down, page_nav.rs)
+    strip_page: usize,
     /// Darkroom (dunkelkammer.rs)
     darkroom: darkroom::State,
     /// Last committed settings state (for undo)
@@ -1036,6 +1070,8 @@ struct App {
     preset_undo: Vec<(u64, usize, presets::Preset, bool)>,
     /// what the fach VERLAUF keeps (`history_tray.rs`)
     history_tray: history_tray::State,
+    /// the named states of the open photo (`snapshots.rs`)
+    snapshots: snapshots::Snapshots,
     /// the card VORGABEN of the fach Look (`look_presets.rs`)
     look_presets: look_presets::State,
     /// Confirmation dialog "Delete rejected" open
@@ -1079,6 +1115,8 @@ struct App {
     export_resize: develop::resize::ResizeFilter,
     /// output sharpening of finished exports (stored as `exportSharpen`)
     export_sharpen: develop::output_sharpen::OutputSharpen,
+    /// watermark of the export (setting, presets, preview), `export_watermark.rs`
+    export_watermark: export_watermark::State,
     export_size: develop::export::OutputSize,
     delete_jpegs: bool,
     /// Before/after side by side (Y)
@@ -1154,8 +1192,8 @@ struct App {
     lights: u8,
     /// former screen mode (⇧F, removed; stays 0): 0 = normal, 1 = fullscreen with panels, 2 = fullscreen without
     screen_mode: u8,
-    /// Fullscreen preview (F): only the image on black; remembered state to return to
-    preview_full: Option<(bool, bool, bool, bool)>,
+    /// Full preview (F, ⌥⇧F): only the image on black; the state to return to (`full_preview.rs`)
+    full_preview: full_preview::FullPreview,
     /// Side panels as last written to the settings (`panel_memory.rs`); `None` = not remembered (tests)
     panels_saved: Option<panel_memory::Panels>,
     /// empty start: the right panel was checked once / is held closed until photos arrive (`panel_memory.rs`)
@@ -1204,6 +1242,10 @@ struct App {
     crop_aspect: Option<f32>,
     /// How the remembered format lies on the photo and whether it is "Original" (crop_format.rs)
     crop_memory: crop_format::Memory,
+    /// Frame (crop, angle) the format row last agreed with; a change without a drag is adopted (crop_format.rs)
+    crop_seen: Option<([f32; 4], f32)>,
+    /// The format could not be applied because the photo was not loaded yet; done when it is shown
+    crop_format_pending: bool,
     /// The camera framing of the open X3F ("As shot" in the crop tool), read once in the background per photo.
     crop_as_shot: crop_as_shot::Cache,
     /// Photo (image id) whose state `crop_mode` holds: another photo shown while the tool is open takes its own
@@ -1217,6 +1259,8 @@ struct App {
     toolbar_widths: std::collections::HashMap<&'static str, f32>,
     /// Zoom without the − / + buttons (they went into "MEHR")
     zoom_compact: bool,
+    /// Groups the bar below the photo showed last (toolbar_plan::plan_stable)
+    toolbar_shown: Vec<toolbar_plan::Group>,
     /// Very narrow bar: the zoom menu shows only the percentage
     zoom_narrow: bool,
     brand: brand::Brand,
@@ -1541,6 +1585,7 @@ impl App {
             strip_follow_lib: None,
             strip_seen: Vec::new(),
             strip_follow: None,
+            strip_page: 8,
             darkroom: darkroom::State::default(),
             committed: None,
             clipboard: None,
@@ -1550,6 +1595,7 @@ impl App {
             presets: presets::load(),
             preset_undo: Vec::new(),
             history_tray: Default::default(),
+            snapshots: Default::default(),
             look_presets: Default::default(),
             confirm_delete: false,
             delete_info: None,
@@ -1572,6 +1618,7 @@ impl App {
             export_upscale: library::settings::value("exportUpscale").as_bool().unwrap_or(false),
             export_resize: library::settings::value("exportResize").as_str().and_then(develop::resize::ResizeFilter::from_key).unwrap_or_default(),
             export_sharpen: serde_json::from_value(library::settings::value("exportSharpen")).unwrap_or_default(),
+            export_watermark: export_watermark::State::load(),
             export_size: develop::export::OutputSize::from_json(library::settings::value("exportSize")).unwrap_or(develop::export::OutputSize::LongEdge(2048)),
             delete_jpegs: true,
             compare: false,
@@ -1623,7 +1670,7 @@ impl App {
             show_right: true,
             lights: 0,
             screen_mode: 0,
-            preview_full: None,
+            full_preview: Default::default(),
             panels_saved: None,
             right_empty_checked: false,
             right_held_empty: false,
@@ -1690,6 +1737,7 @@ impl App {
             toolbar_gap: 0.0,
             toolbar_widths: Default::default(),
             zoom_compact: false,
+            toolbar_shown: Vec::new(),
             zoom_narrow: false,
             brand: brand::Brand::new(),
             pending_paste: false,
@@ -1698,6 +1746,8 @@ impl App {
             curve_channel: 0,
             crop_aspect: None,
             crop_memory: Default::default(),
+            crop_seen: None,
+            crop_format_pending: false,
             crop_as_shot: Default::default(),
             crop_photo: None,
             crop_drag: None,
@@ -2446,6 +2496,8 @@ impl App {
         if pressure == pools::platform::Pressure::Normal {
             return;
         }
+        // the kept weights of the masks are derived data, computed again on the next step (`masks::weight_cache`)
+        masks::weight_cache::clear();
         let freed = segment::model_cache::relieve(pressure == pools::platform::Pressure::Critical);
         if freed > 0 {
             log(&format!("memory pressure {pressure:?}: models released (≈ {} MB)", freed >> 20));
@@ -2583,7 +2635,7 @@ impl App {
         self.remember_opened(index);
         // the crop tool stays open on the next photo: it takes that photo's state for Esc and the remembered format
         // (a step of its own in the history)
-        if self.crop_mode.is_some() && self.crop_photo != Some(self.entries[index].image) {
+        if self.crop_mode.is_some() && (self.crop_photo != Some(self.entries[index].image) || self.crop_format_pending) {
             self.crop_drag = None;
             self.crop_begin(index);
         }
@@ -3972,6 +4024,11 @@ impl App {
             self.rendered_for = None;
         }
         if self.rendered_for.as_ref() != Some(&(c.index, s.clone())) {
+            // dragging a retouch circle on a computer that is not strong: render once the pointer rested
+            if retouch_ui::hold_render(detail_plan::plan().class != detail_plan::Class::Strong) {
+                self.egui_ctx.request_repaint_after(std::time::Duration::from_millis(60));
+                return;
+            }
             if engine::env::var_os("GRAINEO_LOG").is_some() {
                 let from = match c.loaded.previews.spp.as_ref().filter(|_| develop::Session::uses_spp(&s)).and_then(|k| k.as_ref()) {
                     Some(k) => format!("exact base ({})", if k.mono { "black & white" } else { "colour" }),
@@ -4424,7 +4481,7 @@ impl App {
         if let Some(w) = rawdev::film_profiles::missing(&src) {
             self.status = crate::trf!("Eingefügt – {w}", w = w);
         } else if n > 1 {
-            self.status = crate::trf!("In {n} Fotos eingefügt (⌘Z nimmt es zurück)", n = n);
+            self.status = crate::trf!("In {n} Fotos eingefügt", n = n);
         }
         if unreachable > 0 {
             self.status = crate::trf!("Eingefügt; {a} übersprungen: Original nicht erreichbar", a = unreachable);
@@ -4470,26 +4527,6 @@ impl App {
         }
     }
 
-    /// Fullscreen preview (F): only the image, on black, without panels.
-    fn toggle_preview_full(&mut self, ctx: &egui::Context) {
-        match self.preview_full.take() {
-            Some((film, left, right, fullscreen)) => {
-                (self.show_filmstrip, self.show_right) = (film, right);
-                self.set_left_open(left);
-                if !fullscreen {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-                }
-            }
-            None => {
-                self.preview_full = Some((self.show_filmstrip, self.left_open(), self.show_right, self.screen_mode > 0));
-                (self.show_filmstrip, self.show_right) = (false, false);
-                self.set_left_open(false);
-                self.grid = false;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
-            }
-        }
-    }
-
     /// "Auto" (tone, ⌘U): determine the tone sliders from the preview – the same
     /// preview that is displayed. Undo works through the normal history.
     fn auto_tone_current(&mut self) {
@@ -4505,6 +4542,16 @@ impl App {
         }
         if engine::env::var_os("GRAINEO_NATIVE_KEYS").is_some() {
             log(&format!("menu command: {cmd:?}"));
+        }
+        // a text field or a window above the app has the keyboard: the command is the text's key, or nothing behind
+        // the window may act (key_scope.rs)
+        match key_scope::menu_route(cmd, key_scope::holder(ctx, self.lib.import_open())) {
+            key_scope::Route::Run => {}
+            key_scope::Route::Key(modifiers, key) => {
+                key_scope::forward(ctx, modifiers, key);
+                return;
+            }
+            key_scope::Route::Drop => return,
         }
         // the browser: desktop functions are refused with their reason (browser.rs; the menu shows them greyed)
         if let Some(why) = browser::refusal(cmd) {
@@ -4530,6 +4577,8 @@ impl App {
                     self.close_slideshow(ctx);
                     return;
                 }
+                // on another screen the main window stays what it is: its commands run as usual
+                _ if self.slideshow.external.is_some() => {}
                 Pick | Reject | Unflag => {
                     let now = ctx.input(|i| i.time);
                     self.slideshow_rate(rating::Change::Flag(match cmd { Pick => 1, Reject => -1, _ => 0 }), now);
@@ -4648,12 +4697,8 @@ impl App {
             ShowInFinder => self.show_in_finder(),
             ShowInLibrary => self.show_in_folder(),
             SelectAll => {
-                // in a text field: select the text; otherwise all photos of the view
-                if ctx.egui_wants_keyboard_input() {
-                    ctx.input_mut(|i| {
-                        i.events.push(egui::Event::Key { key: egui::Key::A, physical_key: Some(egui::Key::A), pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
-                    });
-                } else if self.lib.import_open() {
+                // (in a text field ⌘A selects the text: `key_scope::menu_route`)
+                if self.lib.import_open() {
                     // the import window: all photos it shows (the system menu takes ⌘A before the window sees it)
                     self.lib.import_select(true);
                     ctx.request_repaint();
@@ -4672,10 +4717,8 @@ impl App {
                 }
             }
             SelectNone if self.lib.import_open() => {
-                if !ctx.egui_wants_keyboard_input() {
-                    self.lib.import_select(false);
-                    ctx.request_repaint();
-                }
+                self.lib.import_select(false);
+                ctx.request_repaint();
             }
             SelectNone if self.in_grid() && people_ui::is_open() => people_ui::request(people_ui::Request::SelectNone),
             SelectNone if self.print_room.open => self.print_select_none(),
@@ -4725,9 +4768,15 @@ impl App {
             CameraJpeg => self.toggle_camera_jpeg(),
             Clipping => self.show_clipping = !self.show_clipping,
             Info => self.info_next(),
-            Panels => self.toggle_panels(false),
+            Panels => {
+                if !self.reveal_from_preview(ctx, full_preview::Reveal::Side) {
+                    self.toggle_panels(false);
+                }
+            }
             Lights => self.cycle_lights(),
-            FullPreview => self.toggle_preview_full(ctx),
+            FullPreview => self.full_preview_event(ctx, full_preview::Event::PhotoOnly, "menu"),
+            FullPreviewScreen => self.full_preview_event(ctx, full_preview::Event::Screen, "menu"),
+            WindowFullScreen => self.full_preview_event(ctx, full_preview::Event::WindowToggle, "menu"),
             Slideshow => self.open_slideshow(ctx),
             Loupe100 => {
                 self.loupe = !self.loupe;
@@ -4752,12 +4801,20 @@ impl App {
                 proof::toggle_warning();
                 ctx.request_repaint();
             }
+            OrderFirst | OrderEarlier | OrderLater | OrderRowUp | OrderRowDown | OrderLast | OrderLift | OrderDrop | OrderChapter | OrderAside | OrderUnaside => {
+                self.lib.order_command(cmd);
+                ctx.request_repaint();
+            }
             JumpBar => {
                 self.lib.toggle_jump_bar();
                 ctx.request_repaint();
             }
             GroupHeads => {
                 self.lib.toggle_group_heads();
+                ctx.request_repaint();
+            }
+            StoryBand => {
+                self.lib.toggle_band();
                 ctx.request_repaint();
             }
             Navigator => {
@@ -4828,24 +4885,43 @@ impl App {
         if escape_guard::widget_took(ctx) {
             return;
         }
+        // the card SCHNAPPSCHÜSSE has the keyboard: its keys (↑ ↓ ↩ ⌫ Esc) are taken there
+        if self.snapshot_keys(ctx) {
+            return;
+        }
         self.darkroom_loupe_shortcuts(ctx);
-        let (cmd, shift, alt) = ctx.input(|i| (i.modifiers.command, i.modifiers.shift, i.modifiers.alt));
-        let pressed = |k: egui::Key| ctx.input(|i| i.key_pressed(k));
+        let (cmd, alt) = ctx.input(|i| (i.modifiers.command, i.modifiers.alt));
+        // every key through the central table with its exact modifiers (shortcuts.rs): ⇧O is not O, ⌥A is not A
+        let key = |id: &str| shortcuts::pressed(ctx, id);
+        let arrow = |k: egui::Key| ctx.input(|i| i.key_pressed(k));
+        let esc = shortcuts::escape(ctx);
+        // the tools drawn into the photo and the modes on it belong to Develop: not in the darkroom, and not while
+        // the comparison has the middle (the rail blocks the same tools there, tool_rail.rs)
+        let darkroom = self.darkroom_active();
+        let photo_tools = !darkroom && !self.lib.compare_open();
         // Esc that ended the selection of a tone equalizer point (or arrives while the graph has the focus) does nothing else
         // Esc while a section or a favourite is dragged only cancels that drag (sections::interact, favorites.rs)
-        if pressed(egui::Key::Escape) && (tone_eq_ui::took_escape() || tone_eq_ui::keyboard_focus(ctx) || crate::sections::interact::consumes_escape()) {
+        if esc && (tone_eq_ui::took_escape() || tone_eq_ui::keyboard_focus(ctx) || crate::sections::interact::consumes_escape()) {
+            return;
+        }
+        // Esc while photos are dragged (grid, filmstrip) ends only the drag: nothing is dropped or written
+        if esc && crate::library_ui::grid_reorder::cancel_photo_drag(ctx) {
+            return;
+        }
+        // Esc with photos taken up (⌘X) lets them go: nothing was written (grid_lift.rs)
+        if esc && self.lib.cancel_lift() {
             return;
         }
         // the detail graph (detail_graph.rs): Esc ends the selection of its point first
-        if pressed(egui::Key::Escape) && crate::detail_graph::keyboard_focus(ctx) {
+        if esc && crate::detail_graph::keyboard_focus(ctx) {
             return;
         }
         // the colour band (color_band.rs): Esc ends its selection or its pipette first
-        if pressed(egui::Key::Escape) && (color_band::took_escape() || color_band::keyboard_focus(ctx) || color_band::end_pick() || depth_ui::end_pick()) {
+        if esc && (color_band::took_escape() || color_band::keyboard_focus(ctx) || color_band::end_pick() || depth_ui::end_pick()) {
             return;
         }
         // the tone equalizer's photo mode: Esc ends it first; T switches it in Develop, whatever tool is open
-        if pressed(egui::Key::Escape) && (tone_eq_ui::end_adjust() | color_adjust::end()) {
+        if esc && (tone_eq_ui::end_adjust() | color_adjust::end()) {
             return;
         }
         // auto sync on/off (auto_sync.rs)
@@ -4873,34 +4949,33 @@ impl App {
             return;
         }
         // Esc back to the grid – only if no tool needs Esc for itself (state before anything else)
-        if pressed(egui::Key::Escape) && (masks_ui::finish(ctx) | remove_ui::finish(ctx)) {
+        if esc && (masks_ui::finish(ctx) | remove_ui::finish(ctx)) {
             self.navigation.click.cancel();
             return;
         }
         // Esc first closes the list of the comparison's left side, then ends the look comparison (without a change)
-        if pressed(egui::Key::Escape) && self.before.menu_open {
+        if esc && self.before.menu_open {
             self.before.menu_open = false;
             return;
         }
-        if pressed(egui::Key::Escape) && self.look_compare.on {
+        if esc && self.look_compare.on {
             log("look comparison: ended with Esc");
             self.end_look_compare();
             return;
         }
         let tool_takes_esc = masks_ui::painting(ctx) || retouch_ui::has_selection(ctx) || self.crop_mode.is_some() || self.wb_picker || self.profile_browser || crate::sections::interact::consumes_escape();
         // Esc ends one view layer at a time, innermost first; its own key (O, M, Y, ⇧V, ⇧R) still toggles it
-        if !tool_takes_esc && pressed(egui::Key::Escape) {
+        if !tool_takes_esc && esc {
             if let Some(layer) = self.end_view_layer() {
                 escape_guard::trace(layer);
                 return;
             }
         }
-        let esc_free = !tool_takes_esc && self.preview_full.is_none();
+        let esc_free = !tool_takes_esc && !self.full_preview_on();
         // Esc only ever leaves the outermost temporary layer: first the app fullscreen (F), only
         // then (next Esc) the single view. Hidden panels (Tab/⇧Tab) stay as they are.
-        if esc_free && pressed(egui::Key::Escape) {
-            if ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        if esc_free && esc {
+            if self.escape_full_screen(ctx) {
                 self.screen_mode = 0;
                 escape_guard::trace("app fullscreen");
             } else {
@@ -4912,13 +4987,13 @@ impl App {
         // ←/→ and rating keys: in event order in `shortcuts_ordered` (wertung.rs);
         // here only if that did not take them (e.g. crop)
         let arrows_free = !tone_eq_ui::keyboard_focus(ctx) && !color_band::keyboard_focus(ctx) && !crate::detail_graph::keyboard_focus(ctx);
-        if arrows_free && !cmd && pressed(egui::Key::ArrowRight) {
+        if arrows_free && !cmd && arrow(egui::Key::ArrowRight) {
             self.step(true, alt);
-        } else if arrows_free && !cmd && pressed(egui::Key::ArrowLeft) {
+        } else if arrows_free && !cmd && arrow(egui::Key::ArrowLeft) {
             self.step(false, alt);
         }
-        if self.grid && !cmd && (pressed(egui::Key::ArrowDown) || pressed(egui::Key::ArrowUp)) {
-            let down = pressed(egui::Key::ArrowDown);
+        if self.grid && !cmd && (arrow(egui::Key::ArrowDown) || arrow(egui::Key::ArrowUp)) {
+            let down = arrow(egui::Key::ArrowDown);
             let vis = self.visible();
             if let Some(pos) = self.current.as_ref().and_then(|c| vis.iter().position(|&v| v == c.index)) {
                 let target = if down { (pos + self.grid_cols).min(vis.len() - 1) } else { pos.saturating_sub(self.grid_cols) };
@@ -4929,48 +5004,42 @@ impl App {
         }
         // Common shortcuts: G = grid, E/↩ = loupe, D = Develop
         // Workspace: G = grid (Esc below), E/I = tabs (tasten_arbeitsbereich), D = Edit
-        if !cmd && !shift && pressed(egui::Key::G) {
+        if key("grid") {
             self.to_grid();
         }
-        if !cmd && pressed(egui::Key::D) {
+        if key("tab_edit_d") && !darkroom {
             self.choose_tool(workspace::ToolTab::Edit);
         }
-        if cmd && pressed(egui::Key::Z) {
-            if shift {
-                self.redo_latest();
-            } else if !remove_ui::undo_stroke(ctx) {
-                self.undo_latest();
-            }
-        }
-        if cmd && shift && pressed(egui::Key::C) {
-            self.copy_settings(alt);
-        }
-        // ⇧⌘V / ⌥⇧⌘V / ⌥⇧⌘R / ⇧⌘R are menu shortcuts (paste, transfer, reset, rotate): handled as menu commands only
+        // ⌘Z / ⇧⌘Z / ⌘⌫ / ⇧⌘C / ⇧⌘V / ⌥⇧⌘V / ⌥⇧⌘R / ⇧⌘R are menu shortcuts (undo, redo, trash, copy, paste, transfer,
+        // reset, rotate): handled as menu commands only (`run_cmd`; on Windows through `menu::shortcut_without_menu`)
         if shortcuts::pressed(ctx, "overview") {
             self.show_shortcuts = !self.show_shortcuts;
         }
         if shortcuts::pressed(ctx, "export") { self.open_export(); }
         if shortcuts::pressed(ctx, "export_last") { self.export_with_last(ctx); }
         if shortcuts::pressed(ctx, "merge_hdr") { self.open_hdr(); }
+        // ⌥⇧⌘C: everything, without the dialog of ⇧⌘C
+        if key("copy_settings_all") { self.copy_settings(true); }
+        // ⇧⌘U: white balance automatic, as the "WB" button of the auto row under the histogram (hist_block.rs)
+        if photo_tools && key("wb_auto") {
+            self.run_auto(engine::auto::Auto::WhiteBalance, ctx.input(|i| i.time));
+        }
         if self.current.is_some() && self.tab == Tab::Develop {
             if shortcuts::pressed(ctx, "snapshot") { self.take_snapshot(); }
             if shortcuts::pressed(ctx, "swap_sides") && self.compare_kind().is_some() { self.swap_sides(); }
         }
-        if cmd && pressed(egui::Key::Backspace) {
-            self.confirm_delete = true;
-        }
         if cmd {
             return;
         }
-        if shift && pressed(egui::Key::R) {
+        if key("camera_jpeg") && !darkroom {
             self.toggle_camera_jpeg();
         }
         // Crop: R opens/applies, ↩ applies, Esc discards, X swaps the orientation
-        if !shift && pressed(egui::Key::R) && self.current.is_some() {
+        if key("crop") && self.current.is_some() && photo_tools {
             self.toggle_crop(true);
         }
         // A: straighten (draw a line along the horizon), also from within the image
-        if !shift && pressed(egui::Key::A) && self.current.is_some() {
+        if key("straighten") && self.current.is_some() && photo_tools {
             self.open_geo_tool(align::GeoTool::Align);
         }
         // the filmstrip's stacks (library_series.rs): S opens / closes the active photo's stack, ↩ opens a collapsed
@@ -4986,9 +5055,9 @@ impl App {
             }
         }
         if self.crop_mode.is_some() {
-            if pressed(egui::Key::Enter) {
+            if key("crop_apply") {
                 self.toggle_crop(true);
-            } else if pressed(egui::Key::Escape) {
+            } else if esc {
                 if self.straighten_from.is_some() {
                     // first discard a started line, only then the crop mode
                     self.straighten_from = None;
@@ -4996,22 +5065,29 @@ impl App {
                     self.toggle_crop(false);
                 }
             }
-            if pressed(egui::Key::X) {
+            if key("crop_swap") {
                 if let Some(r) = self.crop_aspect {
                     self.set_crop_aspect(Some(1.0 / r));
                 }
             }
         }
-        if pressed(egui::Key::O) && self.current.is_some() {
+        if key("loupe") && self.current.is_some() {
             self.loupe = !self.loupe;
             self.loupe_hint_at = f64::NEG_INFINITY;
             self.grid = false;
         }
-        if pressed(egui::Key::M) && self.current.is_some() {
-            self.measure = !self.measure;
-            self.tab = Tab::Sensor;
+        // M: the measuring field of the sensor view; switching it on opens that view the way its rail point does
+        if key("sensor_field") && self.current.is_some() && photo_tools {
+            if self.measure {
+                self.measure = false;
+            } else {
+                if self.tab != Tab::Sensor {
+                    self.choose_tool(workspace::ToolTab::Sensor);
+                }
+                self.measure = self.tab == Tab::Sensor;
+            }
         }
-        if pressed(egui::Key::W) && self.current.is_some() {
+        if key("eyedropper") && self.current.is_some() && photo_tools {
             // as C: temperature → tint → off (wb_adjust.rs)
             self.wb_picker = wb_adjust::cycle(self.wb_picker);
             if self.wb_picker {
@@ -5028,19 +5104,19 @@ impl App {
                 self.wb_pick.resize(true);
             }
         }
-        if !cmd && pressed(egui::Key::H) && self.current.is_some() {
+        if key("overlays") && self.current.is_some() && !darkroom {
             retouch_ui::toggle_overlays(ctx);
         }
-        if shortcuts::pressed(ctx, shortcuts::RETOUCH) && self.current.is_some() {
+        if key(shortcuts::RETOUCH) && self.current.is_some() && photo_tools {
             self.choose_tool(workspace::ToolTab::Retouch);
         }
-        if shortcuts::pressed(ctx, "before") {
+        if key("before") && !darkroom {
             self.show_before = !self.show_before;
             self.end_look_compare();
             self.show_camera_jpeg = false;
         }
         // V alone; ⇧V is before ↔ after
-        if !shift && pressed(egui::Key::V) {
+        if key("black_white") && !darkroom {
             if let Some(i) = self.current.as_ref().map(|c| c.index) {
                 let s = &mut self.entries[i].settings;
                 s.monochrome = !s.monochrome;
@@ -5050,7 +5126,7 @@ impl App {
             if self.toolbar_has_hdr() {
                 self.toggle_hdr_view();
             }
-        } else if pressed(egui::Key::J) {
+        } else if key("clipping") {
             self.show_clipping = !self.show_clipping;
         }
         if shortcuts::pressed(ctx, "focus_frame") {
@@ -5060,29 +5136,29 @@ impl App {
             assessment::set_on(!assessment::on());
         }
         // tone curve auto (curve_auto.rs), same as the buttons in the curve section: one press = one ⌘Z
-        let auto_rgb = shortcuts::pressed(ctx, "curve_auto_rgb");
-        if auto_rgb || shortcuts::pressed(ctx, "curve_auto_brightness") {
+        let auto_rgb = photo_tools && key("curve_auto_rgb");
+        if auto_rgb || (photo_tools && key("curve_auto_brightness")) {
             self.tone_curve_auto(auto_rgb);
         }
-        // ⇧⌘U: white balance automatic, as the "WB" button of the auto row under the histogram (hist_block.rs)
-        if shortcuts::pressed(ctx, "wb_auto") {
-            self.run_auto(engine::auto::Auto::WhiteBalance, ctx.input(|i| i.time));
+        // ⌥A: the automatic settings chosen at "AUTO" (hist_block.rs), as a click on it
+        if photo_tools && key(hist_block::AUTO_CHOSEN_SHORTCUT) {
+            self.run_autos(&auto_choice::get().chosen(), ctx.input(|i| i.time));
         }
 
         // L (lights) is handled in every view: workspace.rs `workspace_shortcuts`
-        // F (in `workspace_shortcuts`): the whole app fullscreen. Panels independently with Tab/⇧Tab;
-        // Esc first leaves fullscreen, then the single view. (The former ⇧F screen modes are gone.)
-        if self.preview_full.is_some() && pressed(egui::Key::Escape) {
-            self.toggle_preview_full(ctx);
+        // F / ⌥⇧F (in `workspace_shortcuts`): the full preview; Esc leaves it (full_preview.rs)
+        if self.full_preview_on() && esc {
+            self.leave_full_preview(ctx, "Esc");
         }
         // Video in single view: space starts/pauses
-        if pressed(egui::Key::Space) && self.not_developable.and_then(|i| self.entries.get(i)).is_some_and(|e| e.format == "VIDEO") {
+        if key("zoom_space") && self.not_developable.and_then(|i| self.entries.get(i)).is_some_and(|e| e.format == "VIDEO") {
             self.video.toggle_on();
-        } else if (pressed(egui::Key::Z) || pressed(egui::Key::Space)) && !self.zoom_to_focus() {
+        } else if (key("zoom") || key("zoom_space")) && !self.zoom_to_focus() {
             self.toggle_zoom();
         }
         // without ⌘: ⌘Y/⇧⌘Y belong to the colour proof
-        if !cmd && pressed(egui::Key::Y) {
+        // (⇧Y makes a snapshot and ⌥Y swaps the sides: both are shortcuts of their own, they never toggle the comparison)
+        if key("compare") && !darkroom {
             self.compare = !self.compare;
             self.end_look_compare();
         }
@@ -5092,7 +5168,7 @@ impl App {
             return;
         }
         // ⇧T: toolbar (T alone is the tone equalizer's photo mode)
-        if shortcuts::pressed(ctx, "toolbar") && !self.lib.compare_open() {
+        if shortcuts::pressed(ctx, "toolbar") && !self.lib.compare_open() && !self.reveal_from_preview(ctx, full_preview::Reveal::Toolbar) {
             self.show_toolbar = !self.show_toolbar;
         }
         // ⇧N: navigator on/off (one switch with View → Navigator on Zoom; N alone opens the comparison)
@@ -5100,7 +5176,6 @@ impl App {
             navigator::toggle();
         }
         // Rating and flagging: `shortcuts_ordered` (immediate, active image, event order)
-        let _ = shift;
     }
 
     /// Images that pass the filter (order as in the folder).
@@ -5143,6 +5218,31 @@ impl App {
             self.strip_follow = Some(head);
             self.select(head, keep_view);
         }
+    }
+
+    /// Home/End/Page Up/Page Down in Develop and the darkroom (page_nav.rs): to the photo `jump` leads to, in one step
+    /// (not n steps, which would load n photos); `extend` (⇧) moves the end of the selection there.
+    fn jump_strip(&mut self, jump: page_nav::Jump, extend: bool) {
+        let vis = self.visible();
+        let Some(cur) = self.loading.or(self.current.as_ref().map(|c| c.index)).or(self.not_developable) else { return };
+        let (Some(pos), n) = (vis.iter().position(|&v| v == cur), vis.len()) else { return };
+        // from the moving end of an extension that is still in force
+        let head = self.strip_ext.filter(|&(a, _)| a == cur).and_then(|(_, h)| vis.iter().position(|&v| v == h)).unwrap_or(pos);
+        let to = page_nav::strip_target(head, n, jump, self.strip_page);
+        if extend {
+            self.extend_strip_to(Some(to), 0);
+            return;
+        }
+        let target = vis[to];
+        if self.strip_ext.take().is_some() {
+            // after an extension a plain key starts at its moving end and leaves one photo selected
+            self.entries.iter_mut().for_each(|e| e.selected = false);
+            self.lib.set_selection(self.entries[target].image, &[self.entries[target].image]);
+            self.strip_follow = Some(target);
+        }
+        self.step_to(target);
+        self.nav_dir = if target >= cur { 1 } else { -1 };
+        self.strip_follow = Some(target);
     }
 
     /// Go to this photo of the filmstrip as a forward step would (auto advance after a rating).
@@ -5429,11 +5529,19 @@ impl eframe::App for App {
     /// uses it to jump through the controls (except when typing in a text field).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         test_image::input(ctx, raw_input); // Test hook: GRAINEO_INPUT
+        // keys a menu shortcut took from a text field (key_scope.rs)
+        key_scope::input(raw_input);
+        // which letter is printed on which key (shortcuts.rs `layout`)
+        shortcuts::layout::observe(raw_input);
+        // keys of the full preview pressed while macOS animates the full screen (transition_keys.rs)
+        transition_keys::input(ctx, raw_input);
         // before egui takes the focus away: Esc that belongs to a text field, popup, card or filter (escape_guard.rs)
         escape_guard::note(ctx, raw_input);
         section_fuzz::input(self, ctx, raw_input); // Test hook: GRAINEO_SECTION_FUZZ (monkey test of the sections)
         // ⇧ + wheel over a brush: its size or hardness, not zoom (brush_wheel.rs)
         brush_wheel::filter(ctx, raw_input);
+        // trackpad gestures keep scrolling after the fingers lift where the system brings no momentum (Linux, Windows)
+        scroll_momentum::input(ctx, raw_input);
         // a click counts with the modifier keys held at the press (⌘/⇧-click, ⇧-frame), see click_mods.rs
         click_mods::complete(raw_input);
         // the user is at work: background work stays at its usual pace (see `pools::foreground::idle`)
@@ -5520,6 +5628,13 @@ impl App {
     pub(crate) fn frame_ui(&mut self, ui: &mut egui::Ui, frame: Option<&eframe::Frame>) {
         developed_cache::set_active(self.current.as_ref().and_then(|c| self.entries.get(c.index)).map(|e| e.image));
         ui_watchdog::frame_begin(ui.ctx()); // a UI thread that stops answering is reported with its stack
+        ui_watchdog::set_shown(&format!(
+            "area {}{}, tool {:?}{}",
+            self.current_area().name(),
+            if self.current_area() == area_nav::Area::Photos { if self.in_grid() { "-grid" } else { "-single" } } else { "" },
+            self.current_tool(),
+            if prefs::opened() { format!(", dialog prefs:{}", prefs::section_name()) } else { String::new() }
+        ));
         surface_recovery::frame_begin(); // the window draws again after skipped frames (log)
         frame_watch::begin(ui.ctx()); // Test hook: frame times with GRAINEO_FRAME_LOG
         frame_watch::repaint_causes(ui.ctx()); // Test hook: GRAINEO_REPAINT_LOG
@@ -5533,6 +5648,7 @@ impl App {
             self.multi.ctx = Some(ui.ctx().clone());
             self.multi_messages();
         }
+        self.raster_fill_tick(ui.ctx()); // pending bitmap masks (raster_fill.rs)
         theme::follow_system(ui.ctx()); // appearance "System": follow the OS theme live
         // remember the last level above fit the user settled on (wheel, pinch, presets, ⌘+/⌘−, keys)
         self.click_zoom.observe(self.zoom, self.one_to_one, zoom::view_busy(ui.ctx(), &self.navigation.zoom));
@@ -5650,6 +5766,7 @@ impl App {
             if current.loaded.facts.is_some() { rawdev::film_profiles::remember_reference(&mut self.entries[current.index].settings); }
         }
         self.poll_export_profiles(&ctx);
+        self.poll_export_masks(); // photos with a pending bitmap mask get it before the export (raster_fill.rs)
         prefs::ui(&ctx); // Preferences (⌘,): disk cache
         self.lens_ui(&ctx); // lens assignment, assistant "Objektiv hinzufügen", window OBJEKTIVE
         self.chart_ui(&ctx); // "Farbtafel einmessen" (chart_ui.rs)
@@ -5658,11 +5775,9 @@ impl App {
         background_window::park(&ctx); // Test hook: GRAINEO_BACKGROUND_WINDOW=1
         test_image::step(&ctx); // Test hook: GRAINEO_SCREENSHOT
         test_image::keys(&ctx); // Test hook: GRAINEO_KEYS
-        // Test hook: GRAINEO_FULL_PREVIEW=1 switches on the fullscreen preview (F) once after 5 s
-        static PREVIEW_TEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if engine::env::var_os("GRAINEO_FULL_PREVIEW").is_some() && self.current.is_some() && ctx.input(|i| i.time) > 5.0 && !PREVIEW_TEST.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            self.toggle_preview_full(&ctx);
-        }
+        // Test hook: GRAINEO_FULL_PREVIEW (full_preview.rs)
+        self.full_preview_hook(&ctx);
+        self.sync_full_preview(&ctx);
         // Test hook: GRAINEO_SENSOR_VIEW=raw|top|middle|bottom|chroma|clipping (only with GRAINEO_DATA_DIR) shows this
         // sensor view once the image is open (screenshots of the sensor views)
         static SENSOR_VIEW_TEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -5708,7 +5823,8 @@ impl App {
         // open dialog (egui modal): its keys belong to it alone
         // likewise the People view in the library: its keys (↩, ⌫, arrows, N …) belong to it
         // likewise "RAW+JPEG doppelt" (its list and review take arrows and space)
-        let dialog_open = ctx.memory(|m| m.top_modal_layer().is_some()) || camera_looks_ui::is_open() || (self.in_grid() && (people_ui::is_open() || self.lib.pairs_view_open())) || self.print_room.open || self.slideshow.open;
+        // likewise the preferences: a window of their own, not an egui modal (key_scope.rs)
+        let dialog_open = key_scope::window_above(&ctx) || camera_looks_ui::is_open() || (self.in_grid() && (people_ui::is_open() || self.lib.pairs_view_open())) || self.print_room.open || self.slideshow.takes_window();
         // Menu shortcuts that reach egui: on Windows always (the menu bar there only shows them), on the Mac when
         // AppKit did not match the key (e.g. punctuation on some keyboard layouts). A key the menu took never
         // reaches egui. Taken (consumed) before every other key handler, so nothing runs twice.
@@ -5844,7 +5960,7 @@ impl App {
             hdr_paint::set_open(&ctx, tool == Some(workspace::ToolTab::Merge) && self.merge_info().is_some());
         }
         // peeking at "before" (eye in the header of Edit, or the key left of 1 held): release, focus and view checked every frame
-        let peek_allowed = self.tab == Tab::Develop && self.current.is_some() && !self.in_grid() && !self.darkroom_active() && !self.lib.import_open() && !dialog_open && !self.print_room.open && !self.slideshow.open;
+        let peek_allowed = self.tab == Tab::Develop && self.current.is_some() && !self.in_grid() && !self.darkroom_active() && !self.lib.import_open() && !dialog_open && !self.print_room.open && !self.slideshow.takes_window();
         self.peek_update(&ctx, peek_allowed);
         // a click on a row of the left panel (last frame): to the grid of that source, before anything of Develop is drawn
         self.take_grid_request();
@@ -5856,15 +5972,17 @@ impl App {
 
         // 1.7: the window ground behind all surfaces (the gaps show it). Painted on the background
         // layer, so it comes before everything else drawn there.
-        if !self.slideshow.open && !self.print_room.open {
+        if !self.slideshow.takes_window() && !self.print_room.open {
             lr::paint_window_ground(&ctx);
         }
         // the slideshow takes the whole window (Esc ends it)
         self.slideshow_autostart(&ctx);
-        if self.slideshow.open {
+        if self.slideshow.takes_window() {
             self.slideshow_ui(ui);
             return;
         }
+        // the show on another screen: its own window, the main window stays as it is
+        self.slideshow_external_tick(&ctx);
         // the export dialog belongs to no module: drawn here once, before Print takes its own early return
         self.export_windows(&ctx);
         // the area Print (print_room.rs): its own panels and filmstrip
@@ -5875,7 +5993,7 @@ impl App {
         }
         // viewing a backup: fixed band at the very top (above everything, also in the darkroom)
         backup_view_ui::band(ui);
-        let full = self.preview_full.is_some();
+        let full = self.full_preview_on();
         // Edge strips as in common photo apps: a narrow strip with a triangle at each
         // edge shows and hides the panel by click; hovering a hidden
         // panel shows it temporarily until the mouse leaves it again.
@@ -6277,8 +6395,10 @@ impl App {
         }
 
         self.auto_sync_test_hook(&ctx);
+        self.snapshots_follow();
         self.track_history(&ctx);
         self.history_test_hook();
+        self.snapshot_test_hook();
         let now = ui.input(|i| i.time);
         self.schedule(now);
         if self.spp_due.is_some() || self.prefetch_due.is_some() || self.browse.open_due.is_some() || self.browse.full_due.is_some() || !matches!(self.refine, Refine::None) {
@@ -6591,11 +6711,13 @@ impl App {
             s.active_handle_opacity = 0.55;
             s.interact_handle_opacity = 0.70;
         }
+        let mut full_cells = 0usize;
         let strip = area.show_viewport(ui, |ui, vp| {
             let h = ui.available_height();
             ui.set_min_size(egui::vec2(layout.total(), h));
             let origin = ui.min_rect().min;
             let cell_h = thumb_h + 2.0 * pad + meta_h;
+            full_cells = layout.visible(vp.min.x, vp.max.x).filter(|&i| layout.x(i) >= vp.min.x - 1.0 && layout.x(i) + layout.width(i) <= vp.max.x + 1.0).count();
             for i in layout.visible(vp.min.x, vp.max.x) {
                 let r = egui::Rect::from_min_size(origin + egui::vec2(layout.x(i), 0.0), egui::vec2(layout.width(i), cell_h));
                 let resp = ui.interact(r, ui.scope_id().with(("strip", i)), egui::Sense::click_and_drag());
@@ -6788,6 +6910,7 @@ impl App {
         });
         filmstrip_layout::remember_area(ui.ctx(), strip.id);
         self.strip_seen = seen;
+        self.strip_page = full_cells.max(1);
         let mut scroll = strip.state.clamped_offset().x;
         for i in checked {
             self.entries[i].aspect_checked = true;
@@ -7329,6 +7452,10 @@ impl App {
         };
         let click_free = self.image_click_free(ui.ctx());
         let generation = self.open_generation.get() as usize;
+        // middle click on the photo (no tool mode, no pan): the automatic settings chosen at "AUTO" (⌥A)
+        if click_free && self.loading.is_none() && resp.clicked_by(egui::PointerButton::Middle) {
+            self.run_autos(&auto_choice::get().chosen(), now);
+        }
         // the preview with preserved gamut or in HDR of exactly the render shown (photo texture), else the 8-bit preview
         let wide_id = self.current.as_ref().filter(|c| c.texture.as_ref().is_some_and(|t| t.id() == tex.id())).and_then(|c| {
             let rendered = self.rendered_for.as_ref().filter(|(i, _)| *i == c.index).map(|(_, s)| s);
@@ -7446,6 +7573,9 @@ impl App {
         if engine::env::var_os("GRAINEO_ZOOM_TEST").is_some() {
             // every frame (like a real gesture), so that zoom test ramps run smoothly and frame times can be measured
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        if resp.hovered() {
+            scroll_momentum::hold(ui.ctx()); // zoom and loupe steps: no coasting scroll
         }
         if self.crop_mode.is_some() {
             // Crop always fit
@@ -7656,7 +7786,7 @@ impl App {
         }
         // zoomed (design): the photo fills the area between info bar and toolbar with the corners of a surface
         if self.zoom > 1.01 && self.crop_mode.is_none() && sheet.is_none() {
-            lr::paint_corner_masks(&painter, rect.intersect(avail), lr::RADIUS_SURFACE, bg_of_view(self.preview_full.is_some()));
+            lr::paint_corner_masks(&painter, rect.intersect(avail), lr::RADIUS_SURFACE, bg_of_view(self.full_preview_on()));
         }
         self.image_rect = Some(rect.intersect(avail));
         // the blurred ground of floating surfaces follows the photo exactly (zoom, pan, crop, rotation)
@@ -9207,7 +9337,7 @@ impl App {
             let s = &mut this.entries[index].settings;
             use develop::settings::Section;
             let raw_nr = facts.as_ref().map(|doc| doc.noise_possible);
-            let nr_changed = s.denoise != d.denoise || s.detail_fine != d.detail_fine || s.detail_structure != d.detail_structure || s.nr_luma != d.nr_luma || s.nr_chroma != d.nr_chroma || s.quattro_detail != d.quattro_detail || s.binning != binning_default
+            let nr_changed = s.denoise != d.denoise || s.detail_fine != d.detail_fine || s.detail_structure != d.detail_structure || s.nr_luma != d.nr_luma || s.nr_chroma != d.nr_chroma || s.nr_banding != d.nr_banding || s.quattro_detail != d.quattro_detail || s.binning != binning_default
                 || s.raw.nr_luma != d.raw.nr_luma || s.raw.nr_luma_detail != d.raw.nr_luma_detail || s.raw.nr_color != d.raw.nr_color || s.raw.nr_color_detail != d.raw.nr_color_detail || s.raw.false_color != d.raw.false_color || s.raw.ai_denoise != d.raw.ai_denoise
                 || s.raw.foveon_noise != d.raw.foveon_noise || s.noise_brake != d.noise_brake;
             let was = s.bypass.off(Section::Noise);
@@ -9250,9 +9380,17 @@ impl App {
                                 let r = ui.interact(r.response.rect, ui.id().with("foveon-noise-low"), egui::Sense::hover());
                                 lr::hover_tip(ui, &r, crate::tr("Bis ISO 200 bleibt das Foto wie bei Klassisch"));
                             }
+                            // the column matching of Sigma's base acts under the extended reduction as well (Merrill only)
+                            if !binning_cal.is_prepared() {
+                                slider_registry::draw(ui, "noise.banding", s, None);
+                            }
                         } else {
                             slider_registry::draw(ui, "noise.luminance", s, None);
                             slider_registry::draw(ui, "noise.color", s, None);
+                            // SPP's third slider exists for the Merrill cameras only
+                            if !binning_cal.is_prepared() {
+                                slider_registry::draw(ui, "noise.banding", s, None);
+                            }
                         }
                     });
                     if !extended && (locked.is_some() || classic_low) {
@@ -9289,6 +9427,7 @@ impl App {
                 s.detail_structure = d.detail_structure;
                 s.nr_luma = d.nr_luma;
                 s.nr_chroma = d.nr_chroma;
+                s.nr_banding = d.nr_banding;
                 s.quattro_detail = d.quattro_detail;
                 s.binning = binning_default;
                 s.raw.nr_luma = d.raw.nr_luma;
@@ -9345,7 +9484,7 @@ impl App {
                     }
                 }
             }
-            badge(painter, rect.intersect(ui.clip_rect()), crate::tr("Messfeld: Rechteck aufziehen · Esc beendet (M)"), None);
+            badge(painter, rect.intersect(ui.clip_rect()), crate::tr("Messfeld"), None);
         }
         if let Some((i, [x, y, w, h])) = self.measure_rect {
             // only while the tool is active (the values stay in the sensor section)
@@ -9394,7 +9533,12 @@ impl App {
             && engine::env::var("GRAINEO_TOOLBAR_MORE").ok().and_then(|v| v.parse::<f64>().ok()).is_some_and(|s| ui.input(|i| i.time) >= s);
         // room above the button inside the window: a taller menu scrolls inside
         let max_height = resp.rect.top() - ui.ctx().content_rect().top() - 24.0;
-        egui::Popup::menu(&resp).align(egui::RectAlign::TOP_START).open_memory(test_open.then_some(egui::containers::SetOpenCommand::Bool(true))).show(|ui| {
+        // `open_memory(None)` would replace the click of the button (issue #50): only the test hook sets it
+        let mut popup = egui::Popup::menu(&resp).align(egui::RectAlign::TOP_START);
+        if test_open {
+            popup = popup.open_memory(egui::containers::SetOpenCommand::Bool(true));
+        }
+        popup.show(|ui| {
             lr::tool_menu(ui, max_height, |ui, menu| {
             // every entry shows its keyboard shortcut (issue #17), from the same table as the tooltips
             let item = |ui: &mut egui::Ui, icon: Option<lr::Icon>, swatch: Option<Color32>, name: &str, key: &str, on: bool| -> bool {
@@ -9460,6 +9604,12 @@ impl App {
                         }
                         if item(ui, Some(lr::Icon::Info), None, crate::tr("Infoleiste im Foto"), &key("info_overlay"), self.info_level > 0) {
                             self.info_next();
+                        }
+                        if item(ui, Some(lr::Icon::CornersOut), None, crate::tr("Vollbild-Vorschau"), &key("full_preview"), false) {
+                            self.full_preview_event(&ui.ctx().clone(), full_preview::Event::PhotoOnly, "toolbar menu");
+                        }
+                        if item(ui, Some(lr::Icon::CornersOut), None, crate::tr("Vollbild-Vorschau, ganzer Bildschirm"), &key("full_preview_screen"), false) {
+                            self.full_preview_event(&ui.ctx().clone(), full_preview::Event::Screen, "toolbar menu");
                         }
                     }
                     Group::Darkroom => self.darkroom_tools_menu(ui, &item),
@@ -9738,12 +9888,7 @@ impl App {
         let pressed_on_grip = ui.input(|i| i.pointer.any_down().then(|| i.pointer.press_origin()).flatten()).and_then(frame_grip).is_some();
         let near_handle = hovered_grip.is_some() || pressed_on_grip;
         if !guides_tool && (self.straighten_from.is_some() || ((self.straighten || cmd) && self.crop_drag.is_none() && !near_handle)) {
-            let text = if self.straighten_from.is_some() {
-                crate::tr("Zweiten Punkt anklicken (oder Maustaste loslassen) · Esc verwirft")
-            } else {
-                crate::tr("Ausrichten: Punkt am Horizont oder an einer Kante anklicken, dann den zweiten (oder ziehen) · ↩ übernimmt · Esc verwirft")
-            };
-            badge(painter, rect, text, None);
+            badge(painter, rect, crate::menu::i18n::german_or("Ausrichten", crate::tr("Ausrichten (Horizont)")), None);
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             }
@@ -9921,6 +10066,7 @@ impl App {
         let s = &mut self.entries[index].settings;
         s.crop = crop;
         s.crop_angle = angle;
+        self.crop_seen = Some((crop, angle));
         if let Some(r) = new_format.filter(|r| self.crop_aspect.is_some_and(|a| (a - r).abs() > 1e-4)) {
             self.crop_aspect = Some(r);
             self.crop_format_note();
@@ -9957,6 +10103,11 @@ impl App {
                 }
                 self.crop_rotate_start = None;
                 self.crop_photo = None;
+                self.crop_format_pending = false;
+                self.crop_seen = None;
+                if !keep {
+                    self.crop_format_adopt();
+                }
             }
             None => {
                 self.crop_begin(i);
@@ -9988,7 +10139,7 @@ impl App {
                 self.guides_ui.whole = crop_bounds::shows_margins(&f);
             }
         }
-        self.crop_format_apply();
+        self.crop_format_sync();
     }
 
     /// Select a tool in crop mode; "Straighten" is immediately armed for the horizon line.
@@ -10051,6 +10202,7 @@ impl App {
     /// Set the aspect ratio and adapt the crop to it (centre stays).
     fn set_crop_aspect(&mut self, aspect: Option<f32>) {
         self.crop_aspect = aspect;
+        self.crop_memory.remembered = aspect;
         let Some(c) = &self.current else { return };
         let (i, [fw, fh]) = (c.index, c.loaded.full_size);
         let Some(r) = aspect else { return };
@@ -10062,6 +10214,7 @@ impl App {
         let (crop, angle) = f.to_settings();
         self.entries[i].settings.crop = crop;
         self.entries[i].settings.crop_angle = angle;
+        self.crop_seen = Some((crop, angle));
         self.crop_format_note();
     }
 
@@ -10099,6 +10252,9 @@ impl App {
     /// straighten, perspective), below it the settings of the selected tool.
     fn crop_panel(&mut self, ui: &mut egui::Ui) {
         use align::GeoTool;
+        if self.crop_mode.is_some() {
+            self.crop_format_follow();
+        }
         let Some(c) = &self.current else { return };
         let (index, [fw, fh]) = (c.index, c.loaded.full_size);
         let cam = c.loaded.cal.orientation;
@@ -10211,6 +10367,9 @@ impl App {
                         if let Some(r) = current_aspect.or(Some(original)) {
                             aspect = Some(Some(1.0 / r));
                         }
+                    } else if row.apply {
+                        // the active segment was clicked: the format shown is put on the frame
+                        aspect = Some(current_aspect.or(Some(original)));
                     }
                     if row.lock {
                         original_pick = Some(false);

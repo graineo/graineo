@@ -59,10 +59,10 @@ pub enum QuattroNoiseLock {
     ChainOff,
 }
 
-/// Noise sliders (luminance, colour) greyed out? Only for Quattro: from capture ISO 400 on the full chain evaluates
-/// them (five steps, the middle is the camera's setting, see `develop::quattro::noise_sliders_adjustable`). Below
-/// that the noise reduction runs in the preparation (x3fuse-core) and `denoise::denoise` is a no-op (no noise model),
-/// so the sliders could only switch that preparation step off. `None` = adjustable, or not a Quattro photo.
+/// Noise sliders (luminance, colour) greyed out? Only for Quattro: from capture ISO 100 on the full chain evaluates
+/// them (five steps, the middle is the camera's setting, see `develop::quattro::noise_sliders_adjustable`). For
+/// multi-shot files (X3I) and with the full chain off the noise reduction runs in the preparation (x3fuse-core) and
+/// `denoise::denoise` is a no-op, so the sliders could only switch that preparation step off. `None` = adjustable, or not a Quattro photo.
 pub fn noise_sliders_locked(cal: &CalFacts, path: &std::path::Path) -> Option<QuattroNoiseLock> {
     if !cal.model.is_quattro() || develop::quattro::noise_sliders_adjustable(cal, path) {
         return None;
@@ -87,8 +87,8 @@ pub const CLASSIC_NOISE_TIP: &str = "Bei ISO unter 400 hat diese Kamera keine ei
 /// previous high-ISO path still applies them.
 pub fn noise_locked_tip(lock: QuattroNoiseLock, away: bool) -> &'static str {
     match (lock, away) {
-        (QuattroNoiseLock::LowIso, false) => "Unter ISO 400 läuft die Rauschminderung der Quattro fest in der Aufbereitung.",
-        (QuattroNoiseLock::LowIso, true) => "Unter ISO 400 läuft die Rauschminderung der Quattro fest in der Aufbereitung; die gespeicherten Werte schalten sie ab.",
+        (QuattroNoiseLock::LowIso, false) => "Bei Mehrfachaufnahmen (X3I) läuft die Rauschminderung der Quattro fest in der Aufbereitung.",
+        (QuattroNoiseLock::LowIso, true) => "Bei Mehrfachaufnahmen (X3I) läuft die Rauschminderung der Quattro fest in der Aufbereitung; die gespeicherten Werte schalten sie ab.",
         (QuattroNoiseLock::ChainOff, false) => "Der volle Quattro-Weg ist ausgeschaltet; nur er wertet diese Regler aus.",
         (QuattroNoiseLock::ChainOff, true) => "Der volle Quattro-Weg ist ausgeschaltet; die gespeicherten Werte gelten weiter.",
     }
@@ -98,21 +98,21 @@ pub fn noise_locked_tip(lock: QuattroNoiseLock, away: bool) -> &'static str {
 /// or Classic photo, which has none), and the Foveon detail switched on.
 pub fn sigma_sharpness_locked_tip(prepared: bool) -> &'static str {
     if prepared {
-        "Die Foveon-Schärfe gibt es nur für Merrill-Fotos. Hier schärft „Zusätzlich schärfen“; bei der Quattro ab ISO 400 auch „Detail“."
+        "Die Foveon-Schärfe gibt es nur für Merrill-Fotos. Hier schärft „Zusätzlich schärfen“; bei der Quattro ab ISO 100 auch „Detail“."
     } else {
         "Die Foveon-Schärfe wirkt nur mit eingeschaltetem Foveon-Detail."
     }
 }
 
 /// Tooltip of the Quattro detail slider.
-pub const DETAIL_TIP: &str = "Wie viel Detail die Rauschminderung der Quattro ab ISO 400 stehen lässt: sanft (−3) bis stark (+3), 0 = Einstellung der Kamera. Feindetail und Struktur wirken danach auf das Ergebnis";
+pub const DETAIL_TIP: &str = "Wie viel Detail die Rauschminderung der Quattro ab ISO 100 stehen lässt: sanft (−3) bis stark (+3), 0 = Einstellung der Kamera. Feindetail und Struktur wirken danach auf das Ergebnis";
 
 /// Tooltip of the detail slider greyed out for a Quattro photo (`multi_shot`: an X3I file).
 pub fn detail_locked_tip(lock: QuattroNoiseLock, multi_shot: bool) -> &'static str {
     match (lock, multi_shot) {
         (QuattroNoiseLock::ChainOff, _) => "Der volle Quattro-Weg ist ausgeschaltet; nur er wertet den Detail-Regler aus.",
         (QuattroNoiseLock::LowIso, true) => "Bei Mehrfachaufnahmen (X3I) ist das Detail fest. Mehr Schärfe gibt „Zusätzlich schärfen“ oben.",
-        (QuattroNoiseLock::LowIso, false) => "Unter ISO 400 ist das Detail der Quattro fest. Mehr Schärfe gibt „Zusätzlich schärfen“ oben.",
+        (QuattroNoiseLock::LowIso, false) => "Bei Mehrfachaufnahmen (X3I) ist das Detail fest. Mehr Schärfe gibt „Zusätzlich schärfen“ oben.",
     }
 }
 
@@ -126,11 +126,8 @@ pub fn detail_slider(ui: &mut egui::Ui, cal: &CalFacts, path: &std::path::Path, 
     let locked = noise_sliders_locked(cal, path);
     let range = f64::from(develop::settings::QUATTRO_DETAIL_RANGE);
     let mut v = f64::from(s.quattro_detail);
-    let row = ui.add_enabled_ui(s.denoise && locked.is_none(), |ui| lr::slider_hint(ui, "Detail", &mut v, -range..=range, 0.0, 1.0, DETAIL_TIP));
-    if let Some(lock) = locked {
-        let r = ui.interact(row.response.rect, ui.id().with("detail-locked"), egui::Sense::hover());
-        lr::hover_tip(ui, &r, detail_locked_tip(lock, x3f::x3i::is_x3i(path)));
-    }
+    let lock_tip = locked.map(|lock| detail_locked_tip(lock, x3f::x3i::is_x3i(path)));
+    let row = lr::locked(ui, lock_tip.as_deref(), |ui| ui.add_enabled_ui(s.denoise, |ui| lr::slider_hint(ui, "Detail", &mut v, -range..=range, 0.0, 1.0, DETAIL_TIP)));
     let step = v.round() as i8;
     if row.inner && step != s.quattro_detail {
         s.quattro_detail = step;
@@ -365,10 +362,10 @@ mod tests {
     #[test]
     fn noise_sliders_lock_rules() {
         use develop::calib::Model;
-        // Quattro: adjustable from capture ISO 400 on with the full chain, never below, without it or for X3I
+        // Quattro: adjustable from capture ISO 100 on with the full chain, never without it or for X3I
         let rule = develop::quattro::noise_sliders_rule;
         assert!(rule(Model::DpQuattro, 1600.0, true, false) && rule(Model::SdQuattro, 400.0, true, false));
-        assert!(!rule(Model::DpQuattro, 100.0, true, false) && !rule(Model::SdQuattro, 320.0, true, false));
+        assert!(rule(Model::DpQuattro, 100.0, true, false) && rule(Model::SdQuattro, 320.0, true, false));
         assert!(!rule(Model::DpQuattro, 1600.0, false, false) && !rule(Model::DpQuattro, 1600.0, true, true));
         assert!(!rule(Model::Dp, 1600.0, true, false) && !rule(Model::Classic, 1600.0, true, false));
         assert!(classic_noise_locked(Model::Classic, 100.0) && classic_noise_locked(Model::Classic, 200.0));

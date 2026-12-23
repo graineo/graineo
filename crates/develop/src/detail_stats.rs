@@ -93,6 +93,8 @@ pub fn settings_key(s: &Settings) -> u64 {
     k.grain_amount = d.grain_amount;
     k.grain_size = d.grain_size;
     k.grain_rough = d.grain_rough;
+    k.grain_kind = d.grain_kind;
+    k.grain_model_free = d.grain_model_free.clone();
     let mut h = std::collections::hash_map::DefaultHasher::new();
     serde_json::to_string(&k).unwrap_or_default().hash(&mut h);
     // fields left out of the stored JSON that still change the rendered image

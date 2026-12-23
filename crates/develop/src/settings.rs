@@ -123,6 +123,17 @@ impl HighlightSliders {
     }
 }
 
+/// Middle step of the banding slider ([`SppKey::banding`]).
+pub const BANDING_MIDDLE: u8 = 2;
+
+fn banding_middle() -> u8 {
+    BANDING_MIDDLE
+}
+
+fn is_banding_default(v: &f64) -> bool {
+    *v == 0.5
+}
+
 fn is_zero_step(v: &i8) -> bool {
     *v == 0
 }
@@ -163,6 +174,11 @@ fn is_one(v: &f32) -> bool {
 pub struct SppKey {
     pub mode: Option<String>,
     pub nr: (i8, i8),
+    /// Step 0…4 of the SPP slider "Banding noise" ("Frequenzrauschen", Merrill class only; 2 = middle position, the
+    /// previous behaviour). Colour or monochrome value, whichever the base is computed for. Quattro and Classic
+    /// and the extended noise reduction always carry the middle ([`SppKey::for_class`]).
+    #[serde(default = "banding_middle")]
+    pub banding: u8,
     /// Detail step of the Quattro chain from capture ISO 400 on, −3 (soft) … 3 (strong), 0 = the camera's setting
     /// ([`Settings::quattro_detail`]); 0 for every other class
     pub detail: i8,
@@ -206,7 +222,7 @@ pub struct SppKey {
 
 impl Default for SppKey {
     fn default() -> Self {
-        Self { mode: None, nr: (0, 0), detail: 0, ca: Default::default(), mono: false, mono_mix: [0; 3], prepared: false, binning: Default::default(), variant: RenderVariant::Standard, ai: 0, wavelet: None, highlight: Default::default(), texture: TEXTURE_NEUTRAL, lens: None, engine: crate::spp::SppEngine::Reference }
+        Self { mode: None, nr: (0, 0), banding: BANDING_MIDDLE, detail: 0, ca: Default::default(), mono: false, mono_mix: [0; 3], prepared: false, binning: Default::default(), variant: RenderVariant::Standard, ai: 0, wavelet: None, highlight: Default::default(), texture: TEXTURE_NEUTRAL, lens: None, engine: crate::spp::SppEngine::Reference }
     }
 }
 
@@ -217,6 +233,11 @@ impl SppKey {
     /// Band gains for the SPP noise reduction (`[1, 1]` = unchanged).
     pub fn texture_gains(&self) -> [f32; 2] {
         self.texture.map(|v| f32::from(v) / 100.0)
+    }
+
+    /// Position 0…1 of the banding slider (0.5 = middle).
+    pub fn banding_position(&self) -> f64 {
+        f64::from(self.banding.min(4)) / 4.0
     }
 
     /// Slider positions 0…1 for Sigma's noise reduction (−0.25 = "Off").
@@ -238,6 +259,7 @@ impl SppKey {
         let mono = self.mono;
         self.prepared = prepared;
         if prepared {
+            self.banding = BANDING_MIDDLE;
             self.mono = false;
             self.mono_mix = [0; 3];
             self.ca = crate::lens::CaKey::default();
@@ -550,6 +572,7 @@ fn section_fields_from(dst: &mut Settings, src: &Settings, sec: Section) {
             dst.detail_structure = src.detail_structure;
             dst.nr_luma = src.nr_luma;
             dst.nr_chroma = src.nr_chroma;
+            dst.nr_banding = src.nr_banding;
             dst.quattro_detail = src.quattro_detail;
             dst.noise_brake = src.noise_brake;
             dst.raw.nr_luma = src.raw.nr_luma;
@@ -602,6 +625,33 @@ pub struct LookOrigin {
     pub name: String,
     #[serde(default, rename = "builtIn", skip_serializing_if = "std::ops::Not::not")]
     pub built_in: bool,
+}
+
+/// Kind of the grain without a film chosen (see [`Settings::grain_kind`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GrainKind {
+    /// the value-noise grain of the effects (look stage)
+    Digital,
+    /// silver grain of the film model, black and white, no tone or colour change
+    Film,
+}
+
+impl Default for GrainKind {
+    fn default() -> Self {
+        GrainKind::DEFAULT
+    }
+}
+
+impl GrainKind {
+    /// The kind of a new edit: the one place that says it (`Film` since the film grain runs on the card as well).
+    pub const DEFAULT: GrainKind = GrainKind::Film;
+
+    /// What reading infers when the stored edit has no `grain_kind`: photos that had a grain before 1.12 keep their
+    /// digital grain (no silent change of the picture), the others get [`GrainKind::DEFAULT`].
+    pub fn infer(grain_amount: f32) -> Self {
+        if grain_amount > 0.0 { GrainKind::Digital } else { GrainKind::DEFAULT }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -761,6 +811,16 @@ pub struct Settings {
     pub grain_amount: f32,
     pub grain_size: f32,
     pub grain_rough: f32,
+    /// Kind of the grain without a film (1.12): `Digital` = the value-noise grain above (roughness `grain_rough`),
+    /// `Film` = silver grain of the film model ([`crate::free_grain`], size model `grain_model_free`). Strength and size
+    /// are the two fields above for both. Not written by the derive: [`Settings`]'s `Serialize` stores it only where
+    /// reading would not infer it (see [`GrainKind::infer`]), so edits stay byte for byte as before.
+    #[serde(skip_serializing)]
+    pub grain_kind: GrainKind,
+    /// Size model of the film grain without a film: `""` = like film (coarser in the shadows), `"even"` = even
+    /// ([`crate::film::GRAIN_EVEN`]). Left out of the JSON while empty.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub grain_model_free: String,
     /// Remove colour fringes (manual defringe): amount 0 … 1
     /// (Lightroom XMP 0 … 20) and hue range [from, to] in Lightroom XMP units 0 … 100,
     /// see [`crate::defringe`]
@@ -794,6 +854,11 @@ pub struct Settings {
     /// detail without smoothing; our own noise reduction treats it as 0)
     pub nr_luma: f64,
     pub nr_chroma: f64,
+    /// Merrill (SD1, DP1/2/3 Merrill): SPP slider "Banding noise" ("Frequenzrauschen"), 0 … 1 in quarter steps, 0.5 = middle
+    /// (the previous behaviour). Width and softness of the column offset matching in Sigma's noise reduction; in the
+    /// black and white rendering the value of the monochrome banding slider.
+    #[serde(skip_serializing_if = "is_banding_default")]
+    pub nr_banding: f64,
     /// Detail of the Quattro from capture ISO 400 on: seven steps −3 (soft) … 3 (strong), 0 = the camera's setting.
     /// Sets how much of the fine detail of the top layer comes back after the noise reduction, the local contrast and
     /// the sharpening of the chain ([`crate::quattro_hi`]). Missing in stored settings → 0.
@@ -852,6 +917,10 @@ pub struct Settings {
     /// Export only, never saved: output sharpening after scaling ([`crate::output_sharpen`])
     #[serde(skip)]
     pub output_sharpen: crate::output_sharpen::OutputSharpen,
+    /// Export only, never saved: the watermark drawn into the finished pixels after scaling and sharpening
+    /// ([`watermark`], `finish_output`)
+    #[serde(skip)]
+    pub output_watermark: Option<watermark::Prepared>,
     /// Export only, never saved: double the resolution ([`crate::upscale`], "2× hochrechnen"); `output_size` is then
     /// not applied (doubling and shrinking exclude each other)
     #[serde(skip)]
@@ -1141,9 +1210,25 @@ impl<'de> serde::Deserialize<'de> for Settings {
         let mut v = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
         legacy_names::settings_keys::upgrade_develop(&mut v);
         presence_from_basic(&mut v);
+        grain_kind_from_amount(&mut v);
         // the inherent function generated by `remote = "Self"` (no loop back into this impl)
         Settings::deserialize(v).map_err(serde::de::Error::custom)
     }
+}
+
+/// A stored edit without `grain_kind` (written before 1.12, or by [`Settings`]'s `Serialize` where reading infers it)
+/// gets the kind [`GrainKind::infer`] names: the one place that reads old grain values.
+fn grain_kind_from_amount(v: &mut serde_json::Value) {
+    let Some(o) = v.as_object_mut() else { return };
+    if o.contains_key("grain_kind") {
+        return;
+    }
+    let amount = o.get("grain_amount").and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
+    let kind = match GrainKind::infer(amount) {
+        GrainKind::Digital => "digital",
+        GrainKind::Film => "film",
+    };
+    o.insert("grain_kind".into(), kind.into());
 }
 
 /// Presence (clarity, vibrance, saturation, texture) belonged to the basic settings until 1.7 and was switched off
@@ -1162,8 +1247,8 @@ fn presence_from_basic(v: &mut serde_json::Value) {
 /// Highest `readerFormat` this version understands and writes. 1.6 refuses to overwrite a stored edit whose
 /// `readerFormat` is above 1, 1.7 one above 2; so an older version never replaces a newer edit by its own reading of it.
 /// 2 = fields of 1.7, 3 = fields of 1.8 (halo-free sharpening, noise threshold, glow, lens deblur), 4 = fields of 1.11
-/// (atmosphere).
-pub const READER_FORMAT: u64 = 4;
+/// (atmosphere), 5 = fields of 1.12 (film grain without a film).
+pub const READER_FORMAT: u64 = 5;
 
 impl Settings {
     /// graineo's start values of a finished image (JPEG, HEIC/HEIF, TIFF, PNG …) on top of these settings: neutral, the
@@ -1246,9 +1331,18 @@ impl Settings {
         !self.atmosphere.is_default() || self.bypass.atmosphere || self.look_origin.is_some() || self.bypass.film_grain
     }
 
-    /// `readerFormat` stored with this edit: none (old edit), 2 (fields of 1.7), 3 (fields of 1.8) or 4 (fields of 1.11).
+    /// The film grain without a film (1.12): 1.11 does not know it and would show the digital grain instead, and write
+    /// the edit back without the kind, so such edits carry `readerFormat` 5.
+    pub fn needs_reader_format_112(&self) -> bool {
+        self.grain_kind == GrainKind::Film && self.grain_amount > 0.0
+    }
+
+    /// `readerFormat` stored with this edit: none (old edit), 2 (fields of 1.7), 3 (fields of 1.8), 4 (fields of 1.11)
+    /// or 5 (fields of 1.12).
     pub fn reader_format(&self) -> Option<u64> {
-        if self.needs_reader_format_111() {
+        if self.needs_reader_format_112() {
+            Some(5)
+        } else if self.needs_reader_format_111() {
             Some(4)
         } else if self.needs_reader_format_18() {
             Some(3)
@@ -1262,9 +1356,12 @@ impl Settings {
 
 impl serde::Serialize for Settings {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let Some(reader_format) = self.reader_format() else {
+        let reader_format = self.reader_format();
+        // the grain kind only where reading would not infer it from the amount
+        let grain_kind = (self.grain_kind != GrainKind::infer(self.grain_amount)).then_some(self.grain_kind);
+        if reader_format.is_none() && grain_kind.is_none() {
             return Settings::serialize(self, s);
-        };
+        }
         // the inherent function generated by `remote = "Self"`, behind `readerFormat`
         struct Plain<'a>(&'a Settings);
         impl serde::Serialize for Plain<'_> {
@@ -1274,12 +1371,14 @@ impl serde::Serialize for Settings {
         }
         #[derive(Serialize)]
         struct Stamped<'a> {
-            #[serde(rename = "readerFormat")]
-            reader_format: u64,
+            #[serde(rename = "readerFormat", skip_serializing_if = "Option::is_none")]
+            reader_format: Option<u64>,
             #[serde(flatten)]
             settings: Plain<'a>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            grain_kind: Option<GrainKind>,
         }
-        Stamped { reader_format, settings: Plain(self) }.serialize(s)
+        Stamped { reader_format, settings: Plain(self), grain_kind }.serialize(s)
     }
 }
 
@@ -1430,6 +1529,8 @@ impl Default for Settings {
             grain_amount: 0.0,
             grain_size: 1.0,
             grain_rough: 0.5,
+            grain_kind: GrainKind::DEFAULT,
+            grain_model_free: String::new(),
             defringe_purple_amount: 0.0,
             defringe_purple_hue: [30.0, 70.0],
             defringe_green_amount: 0.0,
@@ -1444,6 +1545,7 @@ impl Default for Settings {
             detail_structure: 1.0,
             nr_luma: 0.5,
             nr_chroma: 0.5,
+            nr_banding: 0.5,
             quattro_detail: 0,
             binning: Binning::Auto,
             variant: RenderVariant::Standard,
@@ -1465,6 +1567,7 @@ impl Default for Settings {
             output_size: None,
             output_filter: Default::default(),
             output_sharpen: Default::default(),
+            output_watermark: None,
             output_upscale: false,
             sigma_engine: None,
         }
@@ -1622,6 +1725,7 @@ impl Settings {
             s.detail_structure = d.detail_structure;
             s.nr_luma = d.nr_luma;
             s.nr_chroma = d.nr_chroma;
+            s.nr_banding = d.nr_banding;
             s.quattro_detail = d.quattro_detail;
             s.raw.nr_luma = d.raw.nr_luma;
             s.raw.nr_luma_detail = d.raw.nr_luma_detail;
@@ -1670,6 +1774,7 @@ impl Settings {
             s.detail_structure = d.detail_structure;
             s.nr_luma = d.nr_luma;
             s.nr_chroma = d.nr_chroma;
+            s.nr_banding = d.nr_banding;
             s.quattro_detail = d.quattro_detail;
             s.noise_brake = d.noise_brake;
             s.raw.nr_luma = d.raw.nr_luma;
@@ -1751,7 +1856,7 @@ impl Settings {
         // lens section off: no CA correction, no lens profile (see `effective`)
         let ca = if b.lens { crate::lens::CaKey::default() } else { self.ca_key() };
         let lens = if b.lens { None } else { self.lens_geo_key() };
-        SppKey { texture: [pct(det.detail_fine), pct(det.detail_structure)], mode: matrix_mode(self.color_mode.as_deref()).map(str::to_string), nr: if wavelet.is_some() { crate::foveon_wavelet::BASE_NR_KEY } else { (step(det.nr_luma), step(det.nr_chroma)) }, detail: det.quattro_detail.clamp(-QUATTRO_DETAIL_RANGE, QUATTRO_DETAIL_RANGE), ca, mono, mono_mix: if mono { crate::mono::key_mix(if b.bw_mix { d.normalized_mix() } else { self.normalized_mix() }) } else { [0; 3] }, prepared, binning: self.binning, variant: self.variant, ai, wavelet, highlight: if crate::highlight_rebuild::enabled_for(prepared) && !mono { HighlightSliders::new(hc, hs) } else { HighlightSliders::default() }, lens, engine: self.sigma_engine.unwrap_or_else(crate::spp::preferred_engine) }
+        SppKey { texture: [pct(det.detail_fine), pct(det.detail_structure)], mode: matrix_mode(self.color_mode.as_deref()).map(str::to_string), nr: if wavelet.is_some() { crate::foveon_wavelet::BASE_NR_KEY } else { (step(det.nr_luma), step(det.nr_chroma)) }, banding: (det.nr_banding.clamp(0.0, 1.0) * 4.0).round() as u8, detail: det.quattro_detail.clamp(-QUATTRO_DETAIL_RANGE, QUATTRO_DETAIL_RANGE), ca, mono, mono_mix: if mono { crate::mono::key_mix(if b.bw_mix { d.normalized_mix() } else { self.normalized_mix() }) } else { [0; 3] }, prepared, binning: self.binning, variant: self.variant, ai, wavelet, highlight: if crate::highlight_rebuild::enabled_for(prepared) && !mono { HighlightSliders::new(hc, hs) } else { HighlightSliders::default() }, lens, engine: self.sigma_engine.unwrap_or_else(crate::spp::preferred_engine) }
             .for_class(prepared)
     }
 

@@ -31,6 +31,9 @@ impl App {
         // (in Print likewise while no photo is open: the fach would stand empty on "Wird geladen …", the print's
         // selection being photos of the library, not the open one)
         let view = self.area_view();
+        // the grid's own trays need no open photo: ORDNEN works on the collection, Info shows the library's active
+        // photo (after a start none is an entry yet: Info could not be reached again from ORDNEN)
+        let enabled = enabled || tool == ToolTab::Order || (tool == ToolTab::Info && self.in_grid());
         let grid_blocked = tool_table::get(tool).photo_only
             && (view == crate::tool_placement::View::Library || (view == crate::tool_placement::View::Print && self.current.is_none()));
         let blocked_tip = grid_blocked.then(|| lr::with_shortcut(&crate::trf!("{tool}: nur bei geöffnetem Foto", tool = crate::tr(tool_table::get(tool).title)), "single_photo_d"));

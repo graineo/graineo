@@ -40,6 +40,9 @@ if [[ -n "$CHANNEL" ]]; then
     <key>GRAINEO_LIBRARY_SIDECARS</key><string>0</string>
     <key>GRAINEO_NO_PHOTOKIT</key><string>1</string>
     <key>GRAINEO_CAMERA</key><string>1</string>
+    <!-- The test app has its own data folder; a place chosen on purpose only gets the sub folder graineo Cache
+         and touches no real data. Without this, Settings > Storage > Location would ignore every choice. -->
+    <key>GRAINEO_CACHE_LOCATION_ALLOW</key><string>*</string>
     <key>GRAINEO_SHARED_MODULES</key><string>$HOME/Library/Application Support/$APP_NAME/modules</string>
   </dict>"
 fi

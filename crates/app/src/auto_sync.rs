@@ -110,7 +110,7 @@ impl App {
         self.status = if unreachable > 0 {
             crate::trf!("Auf {n} Fotos übertragen; {a} übersprungen: Original nicht erreichbar", n = targets.len() + 1, a = unreachable)
         } else {
-            crate::trf!("Auf {n} Fotos übertragen (⌘Z nimmt es zurück)", n = targets.len() + 1)
+            crate::trf!("Auf {n} Fotos übertragen", n = targets.len() + 1)
         };
         crate::log(&format!("auto-sync: step of {name} to {} photos", targets.len()));
         true

@@ -339,3 +339,50 @@ fn sidecar_written_during_the_copy_arrives_at_the_target() {
     assert!(written.load(Ordering::SeqCst));
     assert!(std::fs::read_to_string(e.nas.join("Urlaub/A.jpg.xmp")).unwrap().contains("5 Sterne"));
 }
+
+/// A run that ended between switching the library and saving the journal (journal still "running"): the library
+/// already points at the target, so the start must finish the move, not take the copies back (which would leave every
+/// photo "missing"). A subfolder move is not told apart by single files: `db_applied` must see the folder switch.
+#[test]
+fn run_ended_after_the_library_switch_is_finished_not_reverted() {
+    let e = env(true);
+    let root = Env::root_s(&e.mac);
+    let plan = move_folder::plan(&e.db, e.folder(&root, "2024/Urlaub/"), &e.nas).unwrap();
+    // the Trash does nothing here: the source is still there, as at the moment of the crash
+    let keep = |_: &[PathBuf], _: &Path| -> Result<(), String> { Ok(()) };
+    move_folder::execute(&e.db, &plan, Some(&e.cache), &AtomicBool::new(false), &|_| {}, &keep).unwrap();
+    let mut j = library::relocate::journals().remove(0);
+    j.status = "running".into();
+    j.save().unwrap();
+    let dispose = e.dispose();
+    let m = move_folder::resume(&e.db, &dispose);
+    assert!(e.nas.join("Urlaub/A.jpg").is_file() && e.nas.join("Urlaub/Tag 2/D.jpg").is_file(), "the copies stay: {m:?}");
+    assert!(e.files().iter().any(|(_, p, _)| p.starts_with(&format!("{}/", e.nas.display()))), "the library points at the target");
+    assert_eq!(library::relocate::journals()[0].status, "done", "{m:?}");
+    assert!(!e.mac.join("2024/Urlaub").exists(), "the old folder went to the Trash: {m:?}");
+}
+
+/// Cleaning up after a move never puts the source into the Trash without a look at the copies: a target that is gone or
+/// incomplete (the drive was not connected at the resumed start, emptied since) leaves the source where it is.
+#[test]
+fn cleanup_without_the_copies_leaves_the_source() {
+    let e = env(true);
+    let root = Env::root_s(&e.mac);
+    let plan = move_folder::plan(&e.db, e.folder(&root, "2024/Urlaub/"), &e.nas).unwrap();
+    let keep = |_: &[PathBuf], _: &Path| -> Result<(), String> { Ok(()) };
+    move_folder::execute(&e.db, &plan, Some(&e.cache), &AtomicBool::new(false), &|_| {}, &keep).unwrap();
+    let mut j = library::relocate::journals().remove(0);
+    j.status = "cleanup".into();
+    j.save().unwrap();
+    std::fs::rename(e.nas.join("Urlaub"), e.dir.join("weg")).unwrap();
+    let dispose = e.dispose();
+    let m = move_folder::resume(&e.db, &dispose);
+    assert!(e.mac.join("2024/Urlaub/A.jpg").is_file(), "the source stays: {m:?}");
+    assert_eq!(library::relocate::journals()[0].status, "cleanup", "{m:?}");
+    assert!(m.iter().any(|x| x.contains("Kopie")), "{m:?}");
+    // the target is back: the cleanup goes through
+    std::fs::rename(e.dir.join("weg"), e.nas.join("Urlaub")).unwrap();
+    let m = move_folder::resume(&e.db, &dispose);
+    assert!(!e.mac.join("2024/Urlaub").exists(), "{m:?}");
+    assert_eq!(library::relocate::journals()[0].status, "done");
+}

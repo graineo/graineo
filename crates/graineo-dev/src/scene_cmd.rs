@@ -4,10 +4,11 @@
 //!   (`<name>-depth.png`, black = near, white = far, ranks) and the times (load + run).
 //! - `graineo-dev scene-depth-compare <model_a> <model_b> <picture>…`: agreement of two depth models per picture
 //!   (Spearman rank correlation of the disparities on a 64 × 64 grid, mean absolute rank difference) and times.
-//! - `graineo-dev scene-sky <out_folder> <sam_folder> <picture>… [--depth=<model_folder>] [--siglip] [--ref=<folder>]`:
-//!   automatic sky selection; writes `<name>-sky.png` (weights) and `<name>-sky-overlay.jpg`; with `--ref` the IoU
-//!   against `<folder>/<name>.png` (reference mask, white = sky; a missing file = no sky in the picture). `--siglip`:
-//!   confirm with SigLIP 2 Base (installed module or `GRAINEO_HF_CACHE`).
+//! - `graineo-dev scene-sky <out_folder> <picture>… --eomt=<sky_module_folder> [--ref=<folder>]`:
+//!   automatic sky selection (EoMT-S with the gate rule);
+//!   prints the gate (yes/no), the area in %, the time and the gate values per picture; writes `<name>-sky.png`
+//!   (weights) and `<name>-sky-overlay.jpg`; with `--ref` the IoU against `<folder>/<name>.png` (reference mask,
+//!   white = sky; a missing file = no sky in the picture).
 //! - `graineo-dev scene-segments <out_folder> <model_folder> <picture>… [--step=14] [--span=…]`: the segments of the
 //!   depth mask (`segment::segments`); writes `<name>-segments.png` (borders over the picture, tinted by depth class:
 //!   near orange, middle green, far blue) and prints the number of segments and the times.
@@ -180,40 +181,23 @@ fn overlay(img: &RgbImage, w: &[f32]) -> RgbImage {
 
 pub fn sky(args: &[String]) -> Result<()> {
     let out = PathBuf::from(args.first().context("output folder missing")?);
-    let sam = PathBuf::from(args.get(1).context("MobileSAM folder missing")?);
-    let depth = opt(args, "--depth").map(PathBuf::from);
+    let models = PathBuf::from(opt(args, "--eomt").context("--eomt=<sky module folder> missing")?);
     let reference = opt(args, "--ref").map(PathBuf::from);
-    let siglip = args.iter().any(|a| a == "--siglip");
     std::fs::create_dir_all(&out)?;
-    let scorer = if siglip {
-        let dir = library::content_keywords::model_folder().context("SigLIP 2 Base not installed (or GRAINEO_HF_CACHE)")?;
-        Some(library::sky_check::Scorer::load(&dir).map_err(anyhow::Error::msg)?)
-    } else {
-        None
-    };
     let mut ious = Vec::new();
     let mut false_sky = 0;
     let mut missed = 0;
-    for p in pictures(&args[2..]) {
+    for p in pictures(&args[1..]) {
         let img = image::open(&p)?.to_rgb8();
         let t = Instant::now();
-        let nearness = match &depth {
-            Some(d) => {
-                let e = segment::depth::estimate_steps(d, &img, segment::depth::SHORT_SIDE, &mut |_| true).map_err(anyhow::Error::msg)?;
-                Some(segment::sky::Depth::from_estimate(&e))
-            }
-            None => None,
-        };
-        let td = t.elapsed().as_secs_f64();
-        let t = Instant::now();
-        let score = scorer.as_ref().map(|s| move |crop: &RgbImage| s.sky(crop));
-        let found = segment::sky::find(&sam, &img, nearness.as_ref(), score.as_ref().map(|f| f as &dyn Fn(&RgbImage) -> f32), &mut |_| true).map_err(anyhow::Error::msg)?;
+        let found = segment::sky::find(&models, &img, &mut |_| true).map_err(anyhow::Error::msg)?;
         let ts = t.elapsed().as_secs_f64();
         let (w, h) = (img.width(), img.height());
         let weights = found.weights.clone().unwrap_or_else(|| vec![0.0; (w * h) as usize]);
         GrayImage::from_fn(w, h, |x, y| image::Luma([(weights[(y * w + x) as usize] * 255.0) as u8])).save(out.join(format!("{}-sky.png", stem(&p))))?;
         overlay(&img, &weights).save(out.join(format!("{}-sky-overlay.jpg", stem(&p))))?;
-        let mut line = format!("{}\tdepth {td:.2} s\tsky {ts:.2} s\t{}", stem(&p), found.note);
+        let area = weights.iter().filter(|v| **v > 0.5).count() as f64 / weights.len() as f64 * 100.0;
+        let mut line = format!("{}\tgate {}\tarea {area:.1} %\ttime {ts:.2} s\t{}", stem(&p), if found.gate.passes() { "yes" } else { "no" }, found.note);
         if let Some(rf) = &reference {
             let rp = rf.join(format!("{}.png", stem(&p)));
             let has_ref = rp.exists();

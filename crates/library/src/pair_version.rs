@@ -43,6 +43,35 @@ fn jpeg_candidate(format: &str, from_lightroom: bool) -> bool {
     format == "JPG" && !from_lightroom
 }
 
+/// Largest share by which a camera JPEG's edge may exceed the RAW's edge (decoders report the active area, cameras
+/// write a few pixels more), and the least number of pixels allowed in any case.
+const EDGE_SHARE: f64 = 0.02;
+const EDGE_MIN: f64 = 64.0;
+/// Aspect ratios (long/short edge) that differ by more than this share are different shapes.
+const ASPECT_TOLERANCE: f64 = 0.03;
+
+fn dims(w: Option<i64>, h: Option<i64>) -> Option<(i64, i64)> {
+    Some((w?, h?)).filter(|&(w, h)| w > 0 && h > 0)
+}
+
+/// Can a JPEG of this size be the camera JPEG of a RAW of that size? A camera JPEG is never larger than its RAW in the
+/// sense of a bigger picture: a JPEG that has more pixels than the RAW along its long OR short edge (more than 2 %, at
+/// least 64 px; orientation ignored, long edge against long edge) AND another aspect ratio is a stitched panorama or
+/// a merge that happens to carry the RAW's name, not a pair. Same aspect ratio stays a pair even when larger: a
+/// Quattro's high-resolution JPEG, a Canon S-RAW/M-RAW with the full-size JPEG. Unknown sizes speak for the pair (no
+/// change without data; the pairing is judged again when the sizes are there).
+pub fn camera_jpeg_fits(raw: Option<(i64, i64)>, jpeg: Option<(i64, i64)>) -> bool {
+    let (Some((rw, rh)), Some((jw, jh))) = (raw.filter(|d| d.0 > 0 && d.1 > 0), jpeg.filter(|d| d.0 > 0 && d.1 > 0)) else { return true };
+    let (rl, rs) = (rw.max(rh) as f64, rw.min(rh) as f64);
+    let (jl, js) = (jw.max(jh) as f64, jw.min(jh) as f64);
+    let over = |j: f64, r: f64| j > r + (r * EDGE_SHARE).max(EDGE_MIN);
+    if !over(jl, rl) && !over(js, rs) {
+        return true;
+    }
+    let (ra, ja) = (rl / rs, jl / js);
+    (ra - ja).abs() / ra <= ASPECT_TOLERANCE
+}
+
 /// Detect RAW+JPEG pairs in grid rows: same folder, same name (see the module text); sets `sidecar_jpeg` on the RAW and
 /// `jpeg_for` on the JPEG and mirrors the RAW's stars, flag and label onto the JPEG (the RAW owns the pair's marks).
 /// Originals only, no copies.
@@ -57,14 +86,20 @@ pub fn mark_pairs(rows: &mut [Row]) {
     for (i, z) in rows.iter().enumerate() {
         if z.copy.is_none() && jpeg_candidate(&z.format, z.from_lightroom) {
             if let Some(&r) = raws.get(&(z.folder, root(&z.name))) {
-                pairs.push((r, i));
+                if camera_jpeg_fits(dims(rows[r].width, rows[r].height), dims(z.width, z.height)) {
+                    pairs.push((r, i));
+                }
             }
         }
     }
     for (r, j) in pairs {
         let (rb, jb) = (rows[r].image, rows[j].image);
         let (stars, flag, label) = (rows[r].stars, rows[r].flag, rows[r].label);
-        rows[r].sidecar_jpeg = Some(jb);
+        // the RAW stands for one JPEG (the last, `a.jpg` and `a.jpeg` side by side): only that one is a hidden half; a
+        // second one stays a photo of its own (it still shows the pair's marks, the RAW owns them)
+        if let Some(p) = rows[r].sidecar_jpeg.replace(jb).and_then(|p| rows.iter().position(|z| z.image == p)) {
+            rows[p].jpeg_for = None;
+        }
         let z = &mut rows[j];
         z.jpeg_for = Some(rb);
         (z.stars, z.flag, z.label) = (stars, flag, label);
@@ -78,9 +113,9 @@ pub fn mark_owner_file(conn: &Connection, file: i64) -> i64 {
 }
 
 fn owner_file(conn: &Connection, file: i64) -> rusqlite::Result<Option<i64>> {
-    let Some((folder, name, format, lr)) = conn
-        .prepare_cached("SELECT folder, name, format, lr_id IS NOT NULL FROM file WHERE id = ?1 AND status <> 4")?
-        .query_row([file], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?)))
+    let Some((folder, name, format, lr, jpeg_size)) = conn
+        .prepare_cached("SELECT folder, name, format, lr_id IS NOT NULL, width, height FROM file WHERE id = ?1 AND status <> 4")?
+        .query_row([file], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?, dims(r.get(4)?, r.get(5)?))))
         .optional()?
     else {
         return Ok(None);
@@ -92,13 +127,13 @@ fn owner_file(conn: &Connection, file: i64) -> rusqlite::Result<Option<i64>> {
     // the names `KEY.*` as a range on the index (folder, name NOCASE): a flat folder of 20 000 photos is no scan per photo
     let (lo, hi) = (format!("{key}."), format!("{key}/"));
     let mut st = conn.prepare_cached(
-        "SELECT d.id, d.name, d.format FROM file d WHERE d.folder = ?1 AND d.id <> ?2 AND d.status <> 4 AND d.name >= ?3 COLLATE NOCASE AND d.name < ?4 COLLATE NOCASE
+        "SELECT d.id, d.name, d.format, d.width, d.height FROM file d WHERE d.folder = ?1 AND d.id <> ?2 AND d.status <> 4 AND d.name >= ?3 COLLATE NOCASE AND d.name < ?4 COLLATE NOCASE
            AND EXISTS (SELECT 1 FROM image b WHERE b.file = d.id AND b.copy IS NULL) ORDER BY d.id",
     )?;
     let found = st
-        .query_map(params![folder, file, lo, hi], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+        .query_map(params![folder, file, lo, hi], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, dims(r.get(3)?, r.get(4)?))))?
         .filter_map(Result::ok)
-        .filter(|(_, n, fm)| crate::is_raw(fm) && root(n) == key)
+        .filter(|(_, n, fm, raw_size)| crate::is_raw(fm) && root(n) == key && camera_jpeg_fits(*raw_size, jpeg_size))
         .map(|(id, ..)| id)
         .last();
     Ok(found)
@@ -122,6 +157,41 @@ pub fn camera_jpeg_files(conn: &Connection, file: i64) -> Vec<i64> {
     let Ok(mut st) = conn.prepare_cached("SELECT d.id, d.name FROM file d WHERE d.folder = ?1 AND d.id <> ?2 AND d.status <> 4 AND d.format = 'JPG' AND d.lr_id IS NULL AND d.name >= ?3 COLLATE NOCASE AND d.name < ?4 COLLATE NOCASE ORDER BY d.id") else { return Vec::new() };
     let candidates: Vec<(i64, String)> = st.query_map(params![folder, file, lo, hi], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.filter_map(Result::ok).collect()).unwrap_or_default();
     candidates.into_iter().filter(|(_, n)| root(n) == key).map(|(id, _)| id).filter(|&j| owner_file(conn, j).ok().flatten() == Some(file)).collect()
+}
+
+/// What a JPEG lying beside a RAW is, for the actions that take "the camera JPEG" along (delete, move, rename).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Beside {
+    /// No library row for the RAW or the JPEG (a viewed folder, not synced yet): the name alone decides, as before.
+    Unknown,
+    /// A photo of its own (a panorama, a Lightroom JPEG, a non-RAW's neighbour): never taken along.
+    Own,
+    /// The camera JPEG of this RAW (the file id of the JPEG): same decision as [`camera_jpeg_files`] and the grid.
+    Half(i64),
+}
+
+/// The one answer to "is the JPEG `jpeg_name` in the folder of the RAW `raw_file` its camera JPEG?" for everything that
+/// acts on files ([`camera_jpeg_files`] is the decision, the name only finds the row; the name's case is ignored).
+pub fn jpeg_beside(conn: &Connection, raw_file: i64, jpeg_name: &str) -> Beside {
+    let Some(folder) = conn
+        .prepare_cached("SELECT folder FROM file WHERE id = ?1 AND status <> 4")
+        .ok()
+        .and_then(|mut st| st.query_row([raw_file], |r| r.get::<_, i64>(0)).optional().ok().flatten())
+    else {
+        return Beside::Unknown;
+    };
+    let Some(jpeg) = conn
+        .prepare_cached("SELECT id FROM file WHERE folder = ?1 AND name = ?2 COLLATE NOCASE AND status <> 4 AND id <> ?3 ORDER BY id")
+        .ok()
+        .and_then(|mut st| st.query_row(params![folder, crate::nfc(jpeg_name), raw_file], |r| r.get::<_, i64>(0)).optional().ok().flatten())
+    else {
+        return Beside::Unknown;
+    };
+    if camera_jpeg_files(conn, raw_file).contains(&jpeg) {
+        Beside::Half(jpeg)
+    } else {
+        Beside::Own
+    }
 }
 
 /// The image that holds the marks of `image` (stars, flag, label, keywords): for the camera JPEG of a pair the RAW's
@@ -425,5 +495,114 @@ mod tests {
         mark_pairs(&mut rows);
         assert_eq!((rows[0].sidecar_jpeg, rows[1].jpeg_for), (Some(2), Some(1)));
         assert_eq!((rows[1].stars, rows[1].flag, rows[1].label), (4, 1, 2));
+    }
+
+    /// `a.jpg` and `a.jpeg` beside `a.CR3`: the RAW stands for one of them, the other stays a photo of its own.
+    #[test]
+    fn two_jpegs_of_one_name_leave_one_visible() {
+        let row = |image: i64, name: &str, format: &str| Row { image, file: image, folder: 1, name: name.into(), format: format.into(), ..Row::default() };
+        let mut rows = vec![row(1, "a.CR3", "CR3"), row(2, "a.jpg", "JPG"), row(3, "a.jpeg", "JPG")];
+        mark_pairs(&mut rows);
+        assert_eq!(rows[0].sidecar_jpeg, Some(3));
+        assert_eq!((rows[1].jpeg_for, rows[2].jpeg_for), (None, Some(1)));
+    }
+
+    fn sized(db: &Db, file: i64, w: i64, h: i64) {
+        db.conn.execute("UPDATE file SET width = ?2, height = ?3 WHERE id = ?1", params![file, w, h]).unwrap();
+    }
+
+    #[test]
+    fn size_rule_keeps_camera_pairs_and_drops_panoramas() {
+        let (raw, tall, wide) = (Some((6000, 4000)), Some((4000, 6000)), Some((12000, 3000)));
+        assert!(camera_jpeg_fits(raw, Some((6000, 4000))), "same size");
+        assert!(camera_jpeg_fits(raw, Some((6016, 4016))), "a few pixels more");
+        assert!(camera_jpeg_fits(raw, Some((3000, 2000))), "smaller");
+        assert!(camera_jpeg_fits(raw, Some((6000, 3376))), "16:9 from 3:2 is smaller");
+        assert!(camera_jpeg_fits(raw, tall) && camera_jpeg_fits(tall, raw), "rotated: long against long edge");
+        assert!(!camera_jpeg_fits(raw, wide), "a panorama is wider than the RAW");
+        assert!(!camera_jpeg_fits(raw, Some((6000, 7000))), "taller, other shape");
+        assert!(camera_jpeg_fits(raw, Some((6000, 9000))), "same shape (3:2 rotated and larger) is a larger copy, not a panorama");
+        assert!(!camera_jpeg_fits(tall, Some((3000, 12000))), "rotated RAW, panorama");
+        assert!(camera_jpeg_fits(Some((5424, 3616)), Some((7680, 5120))), "Quattro high-resolution JPEG: same shape, larger");
+        assert!(camera_jpeg_fits(Some((3000, 2000)), Some((6000, 4000))), "S-RAW with the full-size JPEG");
+        assert!(camera_jpeg_fits(None, wide) && camera_jpeg_fits(raw, None) && camera_jpeg_fits(raw, Some((0, 0))), "no data: pair as before");
+    }
+
+    #[test]
+    fn a_panorama_with_the_name_of_a_raw_is_no_half_of_it() {
+        let (_d, db) = library();
+        let (raw_f, raw) = photo(&db, "DSC01234.ARW", "ARW", None);
+        let (pano_f, pano) = photo(&db, "DSC01234.jpg", "JPG", None);
+        sized(&db, raw_f, 6000, 4000);
+        // no size on the JPEG yet: a pair as before
+        assert_eq!(mark_owner(&db.conn, pano), raw);
+        assert_eq!(camera_jpeg_files(&db.conn, raw_f), vec![pano_f]);
+        // the size arrives: the pair is judged again (the database side asks every time)
+        sized(&db, pano_f, 14000, 4000);
+        assert_eq!(mark_owner(&db.conn, pano), pano);
+        assert_eq!(mark_owner_file(&db.conn, pano_f), pano_f);
+        assert!(camera_jpeg_files(&db.conn, raw_f).is_empty(), "actions on the RAW leave the panorama alone");
+        // a rating of the panorama stays on the panorama
+        db.set_ratings(&[(pano, 3, 0, 0)]).unwrap();
+        let st = |b: i64| db.conn.query_row("SELECT stars FROM image WHERE id = ?1", [b], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!((st(pano), st(raw)), (3, 0));
+    }
+
+    #[test]
+    fn the_camera_jpeg_wins_over_a_panorama_of_the_same_name() {
+        let (_d, db) = library();
+        let (raw_f, raw) = photo(&db, "A.CR3", "CR3", None);
+        let (cam_f, cam) = photo(&db, "A.jpg", "JPG", None);
+        let (pano_f, pano) = photo(&db, "A.jpeg", "JPG", None);
+        sized(&db, raw_f, 6000, 4000);
+        sized(&db, cam_f, 6000, 4000);
+        sized(&db, pano_f, 15000, 4000);
+        assert_eq!((mark_owner(&db.conn, cam), mark_owner(&db.conn, pano)), (raw, pano));
+        assert_eq!(camera_jpeg_files(&db.conn, raw_f), vec![cam_f]);
+        // the grid: the camera JPEG is the hidden half although the panorama's name sorts after it
+        let row = |image: i64, file: i64, name: &str, format: &str, w: i64, h: i64| Row { image, file, folder: 1, name: name.into(), format: format.into(), width: Some(w), height: Some(h), ..Row::default() };
+        let mut rows = vec![row(raw, raw_f, "A.CR3", "CR3", 6000, 4000), row(cam, cam_f, "A.jpg", "JPG", 6000, 4000), row(pano, pano_f, "A.jpeg", "JPG", 15000, 4000)];
+        mark_pairs(&mut rows);
+        assert_eq!(rows[0].sidecar_jpeg, Some(cam));
+        assert_eq!((rows[1].jpeg_for, rows[2].jpeg_for), (Some(raw), None));
+    }
+
+    #[test]
+    fn mark_pairs_follows_the_sizes() {
+        let row = |image: i64, name: &str, format: &str, size: Option<(i64, i64)>| Row { image, file: image, folder: 1, name: name.into(), format: format.into(), width: size.map(|s| s.0), height: size.map(|s| s.1), stars: 2, ..Row::default() };
+        // no size: a pair
+        let mut rows = vec![row(1, "P.RAF", "RAF", None), row(2, "P.JPG", "JPG", None)];
+        mark_pairs(&mut rows);
+        assert_eq!(rows[1].jpeg_for, Some(1));
+        // the sizes there: apart, the panorama keeps its own marks
+        let mut rows = vec![row(1, "P.RAF", "RAF", Some((6000, 4000))), Row { stars: 0, ..row(2, "P.JPG", "JPG", Some((12000, 3000))) }];
+        mark_pairs(&mut rows);
+        assert_eq!((rows[0].sidecar_jpeg, rows[1].jpeg_for, rows[1].stars), (None, None, 0));
+        // the Quattro case and a rotated camera JPEG stay pairs
+        let mut rows = vec![row(1, "Q.X3F", "X3F", Some((5424, 3616))), row(2, "Q.JPG", "JPG", Some((7680, 5120))), row(3, "R.CR3", "CR3", Some((6000, 4000))), row(4, "R.JPG", "JPG", Some((4000, 6000)))];
+        mark_pairs(&mut rows);
+        assert_eq!((rows[1].jpeg_for, rows[3].jpeg_for), (Some(1), Some(3)));
+    }
+    #[test]
+    fn jpeg_beside_follows_the_pair_decision() {
+        let (_d, db) = library();
+        let (raw_f, _) = photo(&db, "A.CR3", "CR3", None);
+        let (cam_f, _) = photo(&db, "A.jpg", "JPG", None);
+        let (pano_f, _) = photo(&db, "A.jpeg", "JPG", None);
+        let (lr_f, _) = photo(&db, "B.JPG", "JPG", Some(5));
+        let (_, _) = photo(&db, "B.CR3", "CR3", None);
+        for (f, w, h) in [(raw_f, 6000, 4000), (cam_f, 6000, 4000), (pano_f, 15000, 4000)] {
+            db.conn.execute("UPDATE file SET width = ?2, height = ?3 WHERE id = ?1", params![f, w, h]).unwrap();
+        }
+        // the name's case is ignored, the panorama is a photo of its own
+        assert_eq!(jpeg_beside(&db.conn, raw_f, "A.JPG"), Beside::Half(cam_f));
+        assert_eq!(jpeg_beside(&db.conn, raw_f, "a.jpeg"), Beside::Own);
+        assert_eq!(jpeg_beside(&db.conn, raw_f, "A.jpg"), Beside::Half(cam_f));
+        // not in the library: the name decides (caller), and a Lightroom JPEG never is a camera JPEG
+        assert_eq!(jpeg_beside(&db.conn, raw_f, "A.png"), Beside::Unknown);
+        let b_raw: i64 = db.conn.query_row("SELECT id FROM file WHERE name = 'B.CR3'", [], |r| r.get(0)).unwrap();
+        assert_eq!(jpeg_beside(&db.conn, b_raw, "B.JPG"), Beside::Own);
+        assert_eq!(jpeg_beside(&db.conn, 9999, "A.jpg"), Beside::Unknown);
+        let _ = lr_f;
     }
 }

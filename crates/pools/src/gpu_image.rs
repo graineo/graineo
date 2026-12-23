@@ -102,6 +102,82 @@ impl GpuImage {
     pub fn read_back(&self, dev: &GpuDevice) -> Readback {
         read_buffer(dev, &self.buffer, 0, self.bytes(), self.format)
     }
+
+    /// Reads several byte ranges (`offset`, `bytes`, all multiples of 4, inside the image) back with one submit; the
+    /// result holds them one after the other in the given order. For callers that need small parts of a large image
+    /// (retouching: the boxes of its spots) instead of all of it.
+    pub fn read_spans(&self, dev: &GpuDevice, spans: &[(u64, u64)]) -> Readback {
+        let total: u64 = spans.iter().map(|s| s.1).sum();
+        let staging = dev.device.create_buffer(&wgpu::BufferDescriptor { label: Some("read back spans"), size: total.max(4), usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let mut enc = dev.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("read back spans") });
+        let mut at = 0u64;
+        for &(offset, bytes) in spans {
+            enc.copy_buffer_to_buffer(&self.buffer, offset, &staging, at, bytes);
+            at += bytes;
+        }
+        let errors_before = crate::gpu_errors();
+        let index = dev.queue.submit([enc.finish()]);
+        let (tx, rx) = mpsc::channel();
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r.is_ok());
+        });
+        Readback { staging, rx, index, errors_before, format: self.format }
+    }
+
+    /// A copy of the image in a new buffer of its own (device to device, no trip through the processor).
+    pub fn duplicate(&self, dev: &GpuDevice) -> Result<GpuImage, GpuError> {
+        let copy = Self::new(dev, self.width, self.height, self.channels, self.format, self.key)?;
+        let mut enc = dev.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("duplicate image") });
+        enc.copy_buffer_to_buffer(&self.buffer, 0, &copy.buffer, 0, self.bytes());
+        dev.queue.submit([enc.finish()]);
+        Ok(copy)
+    }
+
+    /// Overwrites several byte ranges with one upload and one submit: `spans` are (`offset` in the image, `bytes`), all
+    /// multiples of 4, and `data` holds their contents one after the other. Many small ranges cost one staging buffer
+    /// and copy commands instead of one queue write each.
+    pub fn write_spans(&self, dev: &GpuDevice, spans: &[(u64, u64)], data: &[u8]) {
+        self.write_spans_submit(dev, spans, data);
+    }
+
+    fn write_spans_submit(&self, dev: &GpuDevice, spans: &[(u64, u64)], data: &[u8]) -> Option<wgpu::SubmissionIndex> {
+        if data.is_empty() {
+            return None;
+        }
+        let staging = dev.device.create_buffer(&wgpu::BufferDescriptor { label: Some("write spans"), size: data.len() as u64, usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        dev.queue.write_buffer(&staging, 0, data);
+        let mut enc = dev.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("write spans") });
+        let mut at = 0u64;
+        for &(offset, bytes) in spans {
+            enc.copy_buffer_to_buffer(&staging, at, &self.buffer, offset, bytes);
+            at += bytes;
+        }
+        dev.queue.submit([enc.finish()])
+    }
+
+    /// [`duplicate`](Self::duplicate) followed by [`write_spans`](Self::write_spans) on the copy, as one checked step:
+    /// waits for the last submit and fails when the card reported an error meanwhile (a copy the driver dropped would
+    /// otherwise be handed on as a valid image, and a later read back would not see the error any more).
+    pub fn duplicate_with_spans(&self, dev: &GpuDevice, spans: &[(u64, u64)], data: &[u8], patience: Duration) -> Result<GpuImage, GpuError> {
+        let errors_before = crate::gpu_errors();
+        let copy = Self::new(dev, self.width, self.height, self.channels, self.format, self.key)?;
+        let mut enc = dev.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("duplicate image") });
+        enc.copy_buffer_to_buffer(&self.buffer, 0, &copy.buffer, 0, self.bytes());
+        let mut index = crate::gpu_queue::submit(&dev.queue, [enc.finish()], "duplicate image")?;
+        if let Some(written) = copy.write_spans_submit(dev, spans, data) {
+            index = written;
+        }
+        crate::gpu_queue::wait_for(&dev.device, &index, patience, "duplicate image")?;
+        if crate::gpu_errors() != errors_before {
+            return Err(GpuError::Failed("a GPU error happened during the copy".into()));
+        }
+        Ok(copy)
+    }
+
+    /// Overwrites `data` (multiples of 4 bytes) from byte `offset` on; ordered before later work on the queue.
+    pub fn write_bytes(&self, dev: &GpuDevice, offset: u64, data: &[u8]) {
+        dev.queue.write_buffer(&self.buffer, offset, data);
+    }
 }
 
 /// Starts reading `bytes` bytes of a plain buffer from `offset` back (a counter, a histogram, a flag: anything that

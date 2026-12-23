@@ -3,8 +3,9 @@
 //! - **Default development | Current** (Y) and the single "Default development" view (⇧V): the left side is selectable –
 //!   graineo's base development (default settings), the state when the photo was opened in this session, the Lightroom
 //!   start values, the camera JPEG, a version (virtual copy) of the same file, the current state with the other binning
-//!   (Quattro at high ISO) or a snapshot (the state held on a click; kept in memory per photo for the session, never
-//!   written anywhere). The choice is remembered for the session.
+//!   (Quattro at high ISO), a snapshot of the photo (`snapshots.rs`: named, kept in the library) or a held state
+//!   (a step of the history, "Vor dem Tauschen", or – for a photo outside the library – "Momentaufnahme", all in
+//!   `History::compare`). The choice is remembered for the session.
 //! - **Peek** (hold the eye in the header of "Edit", or hold the key left of 1, "^"): the single "before" view only while held, with the
 //!   same chosen source ([`Peek`]); its preview stays cached after letting go, so the next peek shows it at once.
 //! - **Look comparison** (switch "Compare" in "Film & Look", or ⌘-click on a look tile): the current state plus up to
@@ -40,25 +41,21 @@ pub enum BeforeSource {
     Version(Option<String>),
     /// the current settings with the other binning (Quattro at high ISO, see `binning_ui.rs`)
     Binning,
-    /// the settings held by "Jetzigen Stand festhalten" (this photo / version, this session)
-    Snapshot,
-    /// a step of the develop history ("Mit aktuellem Stand vergleichen", `history_panel.rs`)
+    /// a snapshot of the photo (`snapshots.rs`, by its id)
+    Snapshot(i64),
+    /// the one state the history holds for the comparison: a step ("Mit aktuellem Stand vergleichen",
+    /// `history_panel.rs`), "Vor dem Tauschen" ([`App::swap_sides`]) or "Momentaufnahme" of a photo outside the library
     HistoryStep,
 }
 
 /// The photo (path and virtual copy) a snapshot belongs to.
 pub type SnapKey = (std::path::PathBuf, Option<String>);
 
-/// Snapshots of the current state, per photo and version, in memory only: (key, settings, time in seconds).
+/// States held per photo and version, in memory only: (key, settings, time in seconds).
 #[derive(Default)]
-pub struct Snapshots(Vec<(SnapKey, Settings, i64)>);
+pub struct HeldStates(Vec<(SnapKey, Settings, i64)>);
 
-impl Snapshots {
-    /// Hold `settings` for `key` (replaces an earlier snapshot of the same photo).
-    pub fn set(&mut self, key: SnapKey, settings: Settings, at: i64) {
-        self.0.retain(|(k, ..)| *k != key);
-        self.0.push((key, settings, at));
-    }
+impl HeldStates {
     pub fn get(&self, key: &SnapKey) -> Option<(&Settings, i64)> {
         self.0.iter().find(|(k, ..)| k == key).map(|(_, s, t)| (s, *t))
     }
@@ -178,9 +175,8 @@ pub struct BeforeChoice {
     test_done: bool,
     /// second session in the other binning size for [`BeforeSource::Binning`]
     pub binning_alt: crate::binning_ui::Old,
-    pub snapshots: Snapshots,
     /// state of each photo (and version) when it was first shown in this session ([`BeforeSource::Opened`])
-    pub opened: Snapshots,
+    pub opened: HeldStates,
     pub peek: Peek,
     /// settings of the left side last shown: its preview stays cached while no comparison is on screen, so that the
     /// next peek (or ⇧V) shows it at once instead of computing it again
@@ -583,15 +579,27 @@ impl App {
         (self.entries[index].path.clone(), self.entries[index].copy.clone())
     }
 
-    /// Hold the current state as the left side ("Jetzigen Stand festhalten"): from now on the right side changes, the
-    /// left stays. In memory only (per photo and version, until the program ends); nothing goes to the library or XMP.
+    /// A snapshot of the current state ("Schnappschuss anlegen", ⇧Y, "+" at the left tag) is the left side: from now on
+    /// the right side changes, the left stays. The snapshot is kept with the photo ([`App::snapshot_create_from`]: a
+    /// state already kept is not made twice, that one is chosen). A photo outside the library has none: the state is
+    /// held for the comparison only ("Momentaufnahme", until the program ends).
     pub(crate) fn take_snapshot(&mut self) {
         let Some(index) = self.current.as_ref().map(|c| c.index) else { return };
-        let (key, s) = (self.snap_key(index), self.entries[index].settings.clone());
-        self.before.snapshots.set(key, s, now_secs());
-        self.before.source = BeforeSource::Snapshot;
+        if self.snapshots_possible() {
+            let state = self.entries[index].settings.clone();
+            let Some(id) = self.snapshot_create_from(state, None) else { return };
+            self.before.source = BeforeSource::Snapshot(id);
+        } else {
+            let (key, s) = (self.history_key(index), self.entries[index].settings.clone());
+            self.history.set_compare(&key, s, crate::trf!("Momentaufnahme · {a}", a = clock(now_secs())));
+            self.before.source = BeforeSource::HistoryStep;
+        }
+        self.start_before_compare();
+    }
+
+    /// Show "left side | Current" (the key works without a comparison on screen, too).
+    pub(crate) fn start_before_compare(&mut self) {
         self.before.menu_open = false;
-        // the key works without a comparison on screen, too: show "Snapshot | Current"
         if !matches!(self.compare_kind(), Some(Kind::BeforeAfter | Kind::Before)) {
             self.end_look_compare();
             self.compare = true;
@@ -606,12 +614,14 @@ impl App {
             self.status = crate::tr("Tauschen nicht möglich: die Kamera-JPEG lässt sich nicht als Stand der Regler übernehmen").to_string();
             return;
         };
-        let (key, now) = (self.snap_key(index), self.entries[index].settings.clone());
+        let (key, now) = (self.history_key(index), self.entries[index].settings.clone());
         if left == now {
             return;
         }
-        self.before.snapshots.set(key, now, now_secs());
-        self.before.source = BeforeSource::Snapshot;
+        // the state so far waits on the one place the history keeps for the comparison; no snapshot is made (swapping
+        // would fill the list)
+        self.history.set_compare(&key, now, crate::tr("Vor dem Tauschen").to_string());
+        self.before.source = BeforeSource::HistoryStep;
         self.entries[index].settings = left;
     }
 
@@ -642,8 +652,8 @@ impl App {
         if has_jpeg {
             v.push((BeforeSource::CameraJpeg, crate::tr("Kamera-JPEG").to_string()));
         }
-        if let Some((_, at)) = self.before.snapshots.get(&self.snap_key(index)) {
-            v.push((BeforeSource::Snapshot, crate::trf!("Momentaufnahme · {a}", a = clock(at))));
+        for (id, label) in self.snapshot_choices() {
+            v.push((BeforeSource::Snapshot(id), label));
         }
         if let Some((_, label)) = self.history.compare_for(&self.history_key(index)) {
             v.push((BeforeSource::HistoryStep, label));
@@ -698,9 +708,9 @@ impl App {
             }
             BeforeSource::LightroomStart => self.lr_start_settings().map_or(PaneImage::Settings(Settings::default()), PaneImage::Settings),
             BeforeSource::CameraJpeg => PaneImage::CameraJpeg,
-            BeforeSource::Snapshot => {
-                let key = self.current.as_ref().map(|c| self.snap_key(c.index));
-                key.and_then(|k| self.before.snapshots.get(&k).map(|(s, _)| s.clone())).map_or(PaneImage::Settings(Settings::default()), PaneImage::Settings)
+            BeforeSource::Snapshot(id) => {
+                let current = self.current.as_ref().map(|c| Settings { view: develop::View::Developed, ..self.entries[c.index].settings.clone() });
+                current.and_then(|c| self.snapshot_state(*id, &c)).map_or(PaneImage::Settings(Settings::default()), |(s, _)| PaneImage::Settings(s))
             }
             BeforeSource::HistoryStep => {
                 let key = self.current.as_ref().map(|c| self.history_key(c.index));
@@ -758,7 +768,7 @@ impl App {
         }
     }
 
-    /// Test hooks (only with `GRAINEO_DATA_DIR`): `GRAINEO_BEFORE_TEST="source=lr|jpeg|unedited|original|binning|method|snapshot|<copy>;menu=1;snap=1;exposure=0.8;view=compare|before;copy=1"`
+    /// Test hooks (only with `GRAINEO_DATA_DIR`): `GRAINEO_BEFORE_TEST="source=lr|jpeg|unedited|original|binning|method|<copy>;menu=1;snap=1;exposure=0.8;view=compare|before;copy=1"`
     /// selects the left side, opens its list, starts the view or makes a virtual copy.
     fn compare_test_hooks(&mut self) {
         if self.before.test_done || engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
@@ -776,7 +786,6 @@ impl App {
                         "opened" => BeforeSource::Opened,
                         "original" => BeforeSource::Version(None),
                         "binning" => BeforeSource::Binning,
-                        "snapshot" => BeforeSource::Snapshot,
                         other => BeforeSource::Version(Some(other.to_string())),
                     }
                 }
@@ -1178,7 +1187,7 @@ impl App {
             if plus_resp.hovered() {
                 tag(painter, plus_at, "+", false, true, 40.0);
             }
-            lr::hover_tip(ui, &plus_resp, &lr::with_shortcut("Jetzigen Stand festhalten", "snapshot"));
+            lr::hover_tip(ui, &plus_resp, &lr::with_shortcut("Schnappschuss anlegen", "snapshot"));
             if plus_resp.clicked() {
                 self.take_snapshot();
             }
@@ -1268,7 +1277,7 @@ impl App {
                     }
                 }
                 ui.separator();
-                if lr::list_item(ui, crate::tr("Jetzigen Stand festhalten"), false).clicked() {
+                if lr::list_item(ui, crate::tr("Schnappschuss anlegen"), false).clicked() {
                     snap = true;
                 }
                 if can_swap && lr::list_item(ui, crate::tr("Links und Rechts tauschen"), false).clicked() {
@@ -1343,18 +1352,18 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_stays_while_sliders_move_and_is_per_photo() {
-        let mut snaps = Snapshots::default();
+    fn held_state_stays_while_sliders_move_and_is_per_photo() {
+        let mut held = HeldStates::default();
         let a: SnapKey = ("/a.X3F".into(), None);
         let b: SnapKey = ("/a.X3F".into(), Some("Kopie 1".into()));
         let mut s = Settings { exposure: 0.3, ..Settings::default() };
-        snaps.set(a.clone(), s.clone(), 100);
+        assert!(held.set_first(&a, &s, 100));
         s.exposure = 1.5;
-        assert_eq!(snaps.get(&a).unwrap().0.exposure, 0.3);
-        assert!(snaps.get(&b).is_none());
-        // holding again replaces it
-        snaps.set(a.clone(), s.clone(), 200);
-        assert_eq!((snaps.get(&a).unwrap().0.exposure, snaps.get(&a).unwrap().1), (1.5, 200));
+        assert_eq!(held.get(&a).unwrap().0.exposure, 0.3);
+        assert!(held.get(&b).is_none());
+        // the first state stays
+        assert!(!held.set_first(&a, &s, 200));
+        assert_eq!((held.get(&a).unwrap().0.exposure, held.get(&a).unwrap().1), (0.3, 100));
     }
 
     fn input(key: Option<bool>, primary_down: bool) -> PeekInput {
@@ -1435,7 +1444,7 @@ mod tests {
 
     #[test]
     fn opened_state_is_the_first_one_and_stays_after_changes_and_photo_switches() {
-        let mut opened = Snapshots::default();
+        let mut opened = HeldStates::default();
         let a: SnapKey = ("/a.X3F".into(), None);
         let b: SnapKey = ("/b.RAF".into(), None);
         let a_copy: SnapKey = ("/a.X3F".into(), Some("Kopie 1".into()));

@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/color", "crates/x3f", "crates/develop", "crates/graineo-dev", "crates/app", "crates/raw", "crates/library", "crates/rawdev", "crates/sensor_view", "crates/retouch", "crates/masks", "crates/faces", "crates/segment", "crates/sysdirs", "crates/pools", "crates/nn_gpu", "crates/lensprof", "crates/legacy_names", "crates/photo_meta", "crates/print", "crates/remote", "crates/hdr", "crates/fuzzkit", "crates/gainmap", "crates/web-probe", "crates/engine", "crates/web-app", "crates/foreign_catalog"]
+members = ["crates/color", "crates/x3f", "crates/develop", "crates/graineo-dev", "crates/app", "crates/raw", "crates/library", "crates/rawdev", "crates/sensor_view", "crates/retouch", "crates/masks", "crates/faces", "crates/segment", "crates/sysdirs", "crates/pools", "crates/nn_gpu", "crates/lensprof", "crates/legacy_names", "crates/photo_meta", "crates/print", "crates/remote", "crates/hdr", "crates/fuzzkit", "crates/gainmap", "crates/web-probe", "crates/engine", "crates/web-app", "crates/foreign_catalog", "crates/watermark"]
 exclude = ["third_party"]
 
 [workspace.package]
 edition = "2021"
-version = "1.11.1"
+version = "1.12.0"
 license = "GPL-3.0-only"
 
 [profile.release]

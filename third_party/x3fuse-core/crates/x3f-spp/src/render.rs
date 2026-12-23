@@ -1249,16 +1249,18 @@ pub(crate) unsafe fn mono_working(
         .ok_or(x3f_sys::Error::InvalidData("unsupported SPP request gains"))?;
     let exif = unsafe { merrill_exif(x3f, control) }?;
     let noise = unsafe { noise_params(x3f, gain, &exif, NoiseSliders::NEUTRAL) }?;
-    let slider_ratio = if sliders == NoiseSliders::NEUTRAL {
-        1.0
+    // graineo: the banding slider moves the column offset matching (filter width, weight softness, threshold step)
+    let moved = if sliders == NoiseSliders::NEUTRAL {
+        None
     } else {
-        let moved = unsafe { noise_params(x3f, gain, &exif, sliders) }?;
-        if noise.noise_scaling > 0.0 {
-            moved.noise_scaling / noise.noise_scaling
-        } else {
-            0.0
-        }
+        Some(unsafe { noise_params(x3f, gain, &exif, sliders) }?)
     };
+    let slider_ratio = match &moved {
+        None => 1.0,
+        Some(moved) if noise.noise_scaling > 0.0 => moved.noise_scaling / noise.noise_scaling,
+        Some(_) => 0.0,
+    };
+    let banding = moved.as_ref().map_or(2, |m| m.banding);
     let mut skip = 0;
     unsafe {
         x3f_get_camf_unsigned(x3f, c"SkipStepFlags".as_ptr().cast_mut(), &mut skip);
@@ -1275,9 +1277,9 @@ pub(crate) unsafe fn mono_working(
         iso: noise.iso,
         noise_scaling: if slider_ratio == 1.0 { scaling } else { scaling * slider_ratio },
         iso_gain: noise.iso_gain,
-        column_noise_scale: noise.column_noise_scale,
-        bcs_filter_size: 27,
-        bcs_scale_index: 2,
+        column_noise_scale: moved.as_ref().map_or(noise.column_noise_scale, |m| m.column_noise_scale),
+        bcs_filter_size: moved.as_ref().map_or(27, |m| m.banding_filter_size() as u32),
+        bcs_scale_index: u32::from(banding),
         color_mixing: mix,
         white_balance: mono_white_balance(&parts),
     };

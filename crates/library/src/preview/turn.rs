@@ -87,7 +87,7 @@ pub fn turn_developed(file: i64, quarters: u8) -> usize {
     if quarters % 4 == 0 {
         return 0;
     }
-    let levels = developed_index().lock().unwrap().get(&file).cloned().unwrap_or_default();
+    let levels = developed_index().get(&file).cloned().unwrap_or_default();
     levels.into_iter().filter(|&l| turn_developed_level(file, l, quarters)).count()
 }
 

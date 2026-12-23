@@ -536,7 +536,7 @@ impl LibraryView {
             if !new.is_empty() {
                 actions.push(Action::Rated(new));
             }
-            let mut what = if lower { crate::trf!("Rest abgestuft ({n} Fotos) – ⌘Z macht es rückgängig", n = n) } else { crate::trf!("Rest abgelehnt ({n} Fotos) – ⌘Z macht es rückgängig", n = n) };
+            let mut what = if lower { crate::trf!("Rest abgestuft ({n} Fotos)", n = n) } else { crate::trf!("Rest abgelehnt ({n} Fotos)", n = n) };
             if !kept.is_empty() {
                 what = format!("{what} · {}", crate::trf!("{n} mit 4–5 Sternen unverändert", n = kept.len()));
             }
@@ -646,8 +646,8 @@ fn adopt_status(winner: i64, set: &[crate::rating::Value]) -> String {
     let rejected = set.iter().filter(|v| v.0 != winner && v.2 == -1).count();
     match (picked, rejected) {
         (false, 0) => crate::tr("Turnier nicht übernommen: hier lassen sich keine Bewertungen setzen").to_string(),
-        (true, 0) => crate::tr("Turnier übernommen: Sieger als Auswahl – ⌘Z nimmt es zurück").to_string(),
-        _ => crate::trf!("Turnier übernommen: {a} – ⌘Z nimmt es zurück", a = crate::dialog::count(rejected, "Foto abgelehnt", "Fotos abgelehnt")),
+        (true, 0) => crate::tr("Turnier übernommen: Sieger als Auswahl").to_string(),
+        _ => crate::trf!("Turnier übernommen: {a}", a = crate::dialog::count(rejected, "Foto abgelehnt", "Fotos abgelehnt")),
     }
 }
 

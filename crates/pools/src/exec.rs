@@ -25,6 +25,8 @@
 //! | [`Stage::AiDenoise`] | card | `GRAINEO_AI_DENOISE_GPU=0`/`1` |
 //! | [`Stage::SceneClasses`] | card | `GRAINEO_SCENE_CLASSES_GPU=0`/`1` |
 //! | [`Stage::Depth`] | card | `GRAINEO_DEPTH_GPU=0`/`1` |
+//! | [`Stage::Masks`] | card: the whole stage on the image that stays there ([`masks::resident`], inside the look chain); a picture the processor holds: only layers with a spatial filter (`masks::gpu::card_pays`) | `GRAINEO_MASKS_GPU=0`/`1` (`1` = every layer on the card also for a picture from the processor, as before 1.12) |
+//! | [`Stage::Retouch`] | card: the image stays, only the boxes of the spots (their own and their source's) are read back, solved on the processor (memo) and written into a copy | `GRAINEO_RETOUCH_GPU=0`/`1` |
 //!
 //! The Sigma base itself follows the mode through `develop::spp::preferred_engine` (`Reference` = the bit-exact way).
 //! Not part of this value: `GRAINEO_GPU=0` (no card at all), switches that only log or time, and switches that force
@@ -72,6 +74,10 @@ pub enum Stage {
     SceneClasses,
     /// the depth network (Depth Anything V2, segment::depth_gpu)
     Depth,
+    /// the local adjustments of the masks: the resident stage in the look chain (`masks::resident`); for a picture the processor holds (`masks::gpu`) the card pays only with spatial filters, see there
+    Masks,
+    /// retouching (spots, removed objects, red eyes) on the image that stays on the card (`develop::spots_card`): only the boxes the spots read travel to the processor and back
+    Retouch,
 }
 
 /// The mode: `GRAINEO_EXEC=reference` (or `ref`) → [`Exec::Reference`], otherwise [`Exec::Fast`].
@@ -134,6 +140,8 @@ fn override_of(s: Stage) -> Option<bool> {
         Stage::AiDenoise => switch("GRAINEO_AI_DENOISE_GPU"),
         Stage::SceneClasses => switch("GRAINEO_SCENE_CLASSES_GPU"),
         Stage::Depth => switch("GRAINEO_DEPTH_GPU"),
+        Stage::Masks => switch("GRAINEO_MASKS_GPU"),
+        Stage::Retouch => switch("GRAINEO_RETOUCH_GPU"),
     }
 }
 

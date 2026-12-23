@@ -410,7 +410,12 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> bool {
 pub fn input(ui: &mut egui::Ui, label: &str, value: &mut String) -> egui::Response {
     ui.label(egui::RichText::new(crate::tr(label)).small().color(lr::TEXT_DIM()));
     let r = crate::lr::edit_field(ui, egui::TextEdit::singleline(value).desired_width(ui.available_width()));
-    if !r.has_focus() && ui.memory(|m| m.focused().is_none()) {
+    // the field takes the keyboard when the dialog appears, not again after ↩ ended its input (the dialog's default
+    // button needs a free keyboard to answer that ↩)
+    let now = ui.ctx().cumulative_pass_nr();
+    let appeared = ui.data_mut(|d| d.get_temp::<u64>(r.id).is_none_or(|last| now.saturating_sub(last) > 3));
+    ui.data_mut(|d| d.insert_temp(r.id, now));
+    if appeared && !r.has_focus() && ui.memory(|m| m.focused().is_none()) {
         r.request_focus();
     }
     r

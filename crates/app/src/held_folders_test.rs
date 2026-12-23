@@ -107,6 +107,8 @@ fn lightroom_folders_are_asked_once() {
     }
     assert!(a.lib.held_question().is_none());
     assert_eq!(a.lib.held.waiting.len(), 4, "line in FOLDERS");
+    // "Später" is written on a background lane; a sync that starts before the write lands (a loaded machine) asks again
+    until(&mut a, &mut frame, "later written", &|_| !library::held_folders::unseen(&library::db::Db::standard().unwrap()));
     a.lib.start_job(&ctx, "sync", None);
     until(&mut a, &mut frame, "sync after later", &|a| idle(a));
     for _ in 0..20 {

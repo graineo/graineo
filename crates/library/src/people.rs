@@ -760,7 +760,7 @@ fn search_in(db: &crate::db::Db, model: &faces::sface::Sface, jobs: Vec<Job>, th
             break;
         }
         let findings: Vec<Finding> = pool.install(|| batch.par_iter().map(|a| analyze(a, model)).collect());
-        let tx = db.conn.unchecked_transaction().map_err(fe)?;
+        let tx = db.bulk_tx().map_err(fe)?;
         for finding in findings {
             let now = crate::now();
             match finding.outcome {

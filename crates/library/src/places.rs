@@ -463,7 +463,7 @@ pub fn backfill_known(db: &Db, max: usize, cancel: &AtomicBool, progress: &dyn F
         r
     };
     for chunk in known.chunks(500) {
-        let tx = db.conn.unchecked_transaction().map_err(f)?;
+        let tx = db.bulk_tx().map_err(f)?;
         for &(file, lat, lon) in chunk {
             if store(&tx, file, 1, Some((lat, lon))).map_err(f)? {
                 out.named.push(file);
@@ -506,7 +506,7 @@ pub fn backfill_files(db: &Db, max: usize, cancel: &AtomicBool, progress: &dyn F
                     .collect();
                 parts.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect()
             });
-            let tx = db.conn.unchecked_transaction().map_err(f)?;
+            let tx = db.bulk_tx().map_err(f)?;
             for (file, readable, position) in read {
                 if store(&tx, file, if readable { 1 } else { -1 }, position).map_err(f)? {
                     out.named.push(file);

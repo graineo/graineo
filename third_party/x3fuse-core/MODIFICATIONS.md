@@ -326,14 +326,31 @@ adapted to the graineo changes above:
   `X3F_SPP_TEST` additionally knows `aniso`, `mixing`, `strength`, `ns` and `intens` (noise parameters,
   tests only). No effect without these variables.
 
-## Black and white without column matching (November 2026)
+## Black and white without column matching (November 2026) – restored (December 2026)
+
+**Restored 2026-12-20 (graineo):** the column matching of the grey plane runs again in the standard path
+(`spp_denoise/mono/bcs.rs` and its call in `mono.rs`, as before the removal). The text below describes the state
+that was in force from November to December 2026.
 
 - `crates/x3f-sys/src/spp_variants.rs`: new flag `mono_columns_off`; `spp_denoise/mono.rs`
   (`MonoDenoiseArgs::skip_columns`) then skips the column matching of the grey plane, all other steps of the
   grey chain stay. `process/spp.rs` `mono_working` passes the flag; `render_monochrome` is unchanged.
   Default `false`: Merrill and black-and-white hashes unchanged.
 
-## Steps removed in favour of an optional processing extension (November 2026)
+## Steps removed in favour of an optional processing extension (November 2026) – restored (December 2026)
+
+**Restored 2026-12-20 (graineo).** Restored in the standard path, without
+any extension: the column offset matching (`match_col_offsets`, `directional_bilateral_rows`) and the pattern
+suppression of the residual (`gen_residual_min_max_map`, `row_column_pattern_suppression`) in
+`spp_denoise/residual.rs` and `pipeline.rs`, the column matching of the grey plane (`spp_denoise/mono/bcs.rs`,
+`mono.rs`), and on the GPU the kernels `dbilateral`, `col_means`, `col_apply`, `mm_h`, `mm_v`, `rc_count`,
+`rc_prefix`, `rc_rows`, `rc_cols`, `rc_blend`, `copy_mono` (`gpu.wgsl`) with their buffers and steps (`gpu.rs`). The
+code is the state from before the removal (commit 729fdd730 and its predecessor), unchanged in its arithmetic; the
+sequence in the tile is as before: smoothing, column matching, luminance diffusion / ratio, (texture bands),
+pattern suppression, residual mixing. The defect, highlight and detail-scaling steps listed below stay as they are
+(own way). The tests of these steps are back (they run only with `GRAINEO_PRIVATE_FIXTURES`, see below).
+
+The following text describes the removal of November 2026:
 
 The following steps were removed from this copy. Each call site now asks the optional processing extension of
 the graineo tree (`crates/extension`, a C interface; module `src/ext.rs`) and otherwise runs the own way (or
@@ -872,3 +889,11 @@ leaves the step out):
   only `max_buffer_size` was checked; on software renderers (lavapipe: 128 MiB bindings) a Merrill image raised
   "BindGroup … is invalid" and the job fell to the processor through GPU errors. Now the preparation runs on the
   processor without an error; devices with larger bindings (Metal) are unchanged.
+
+- graineo, 21.12.2026 (banding slider wired): `x3f-spp-denoise/src/params.rs` – `NoiseSliders::banding` (0…1 in quarters,
+  0.5 = middle), `NoiseParams::banding` (step 0…4), `BANDING_FILTER_SIZE` = {15, 21, 27, 33, 39} and
+  `NoiseParams::banding_scale` = ISO factor × {0.625, 0.5, 0.375, 0.25, 0.125} (the column noise scale; before fixed to the
+  middle values 27 / 0.375). `pipeline.rs` and `gpu.rs` take the window of the column offset matching from the step;
+  `gpu.wgsl` – the row tile of `dbilateral` holds a border of 20 (was 16, so that the window 39 fits). `x3f-spp/src/render.rs`
+  (`mono_working`) – the monochrome path takes window, scale and threshold index from the step. Middle position bit-identical
+  (`scripts/check.sh`); card against processor: `develop/tests/merrill_gpu_equivalence.rs` (banding 0 and 1).

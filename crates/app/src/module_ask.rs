@@ -180,7 +180,7 @@ pub fn show(ctx: &egui::Context, owner: &str) -> Event {
                 }
                 Phase::Failed(cause) => {
                     ui.add_space(4.0);
-                    dialog::warning(ui, crate::tr("Laden fehlgeschlagen. „Erneut versuchen“ setzt den Download fort."));
+                    dialog::warning(ui, crate::tr("Laden fehlgeschlagen"));
                     dialog::hint(ui, &crate::menu::i18n::tr_msg(cause));
                 }
                 Phase::Asking => {

@@ -13,6 +13,8 @@ develop = { path = "../develop", default-features = false }
 x3f = { path = "../x3f" }
 rawdev = { path = "../rawdev", default-features = false }
 graineo-color = { path = "../color" }
+# placeholders of the watermark text that need the library (author, copyright)
+watermark = { path = "../watermark" }
 gainmap = { path = "../gainmap" }
 hdr = { path = "../hdr" }
 raw = { path = "../raw" }

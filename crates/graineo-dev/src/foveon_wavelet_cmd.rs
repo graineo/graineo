@@ -21,6 +21,7 @@ pub fn run(file: &str, out: &str, flags: &[String]) -> Result<()> {
                 s.nr_luma = l.parse()?;
                 s.nr_chroma = c.parse()?;
             }
+            Some(("--banding", v)) => s.nr_banding = v.parse()?,
             Some(("--fw", v)) => {
                 let v: f32 = v.parse()?;
                 s.raw.foveon_noise = Some(develop::settings::FoveonNoise { color: v, luma: v });

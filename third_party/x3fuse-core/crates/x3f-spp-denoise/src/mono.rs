@@ -15,6 +15,7 @@
 //! native harness; the whole orchestration is checked against a native
 //! monochrome-denoise harness.
 
+pub mod bcs;
 pub mod hist_bilateral;
 pub mod hn;
 pub mod sharpen_bnw;
@@ -128,6 +129,7 @@ pub fn monochrome_denoise(
         noise_scaling *= divisor;
     }
     let weights = mixing_weights(noise, args.gains);
+    let bcs = bcs::BcsWeights::monochrome_denoise(noise.column_noise_scale)?;
     let coeffs = (noise_scaling != 0.0).then(|| {
         crate::fast_bilateral_coeffs(
             f64::from(noise_scaling),
@@ -153,7 +155,22 @@ pub fn monochrome_denoise(
             &hn,
         )?;
     }
-    // graineo: no column matching of the grey plane.
+    control.check()?;
+    for &(first, last) in bands.iter() {
+        bcs::match_col_offsets_mono(
+            &mut mono,
+            cols,
+            image,
+            image_stride,
+            size,
+            first as usize,
+            last as usize,
+            noise.iso,
+            noise.bcs_filter_size,
+            bcs.as_ref(),
+            noise.bcs_scale_index,
+        )?;
+    }
     control.check()?;
     let disabled = noise_scaling == 0.0 || (noise.iso >= 800.0 && args.adjust_noise);
     if let (false, Some(coeffs)) = (disabled, &coeffs) {

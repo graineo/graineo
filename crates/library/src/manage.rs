@@ -841,11 +841,17 @@ pub fn remove_from_collection(db: &Db, collection: i64, images: &[i64]) -> R<(us
     }
     let tx = db.conn.unchecked_transaction().map_err(f)?;
     let mut removed: Vec<Vec<Value>> = Vec::new();
+    // photos set aside lose their mark with the assignment (cascade): ⌘Z puts it back
+    let mut aside: Vec<Vec<Value>> = Vec::new();
     {
+        let mut is_aside = tx.prepare_cached("SELECT EXISTS (SELECT 1 FROM collection_aside WHERE collection = ?1 AND image = ?2)").map_err(f)?;
         let mut get = tx.prepare_cached("SELECT position FROM collection_image WHERE collection = ?1 AND image = ?2").map_err(f)?;
         let mut del = tx.prepare_cached("DELETE FROM collection_image WHERE collection = ?1 AND image = ?2").map_err(f)?;
         for &b in images {
             let Some(pos) = get.query_row(params![collection, b], |r| r.get::<_, Value>(0)).optional().map_err(f)? else { continue };
+            if is_aside.query_row(params![collection, b], |r| r.get::<_, bool>(0)).map_err(f)? {
+                aside.push(vec![Value::Integer(collection), Value::Integer(b)]);
+            }
             del.execute(params![collection, b]).map_err(f)?;
             removed.push(vec![Value::Integer(collection), Value::Integer(b), pos]);
         }
@@ -853,7 +859,12 @@ pub fn remove_from_collection(db: &Db, collection: i64, images: &[i64]) -> R<(us
     tx.commit().map_err(f)?;
     let n = removed.len();
     let columns = vec!["collection".into(), "image".into(), "position".into()];
-    Ok((n, Snapshot { tables: vec![TableRows { table: "collection_image".into(), columns, rows: removed }], ..Snapshot::default() }))
+    let mut tables = vec![TableRows { table: "collection_image".into(), columns, rows: removed }];
+    if !aside.is_empty() {
+        // after the assignments: the mark refers to them
+        tables.push(TableRows { table: "collection_aside".into(), columns: vec!["collection".into(), "image".into()], rows: aside });
+    }
+    Ok((n, Snapshot { tables, ..Snapshot::default() }))
 }
 
 /// Undo [`add_to_collection`]: take exactly the assignments it added out again.

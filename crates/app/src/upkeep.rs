@@ -234,10 +234,13 @@ thread_local! {
 /// Called every frame by the library view: quiet mode follows the power state automatically (E7: battery, low-power
 /// mode; no setting), and mass work on mains power keeps a hidden graineo from App Nap (E10; the system may sleep).
 /// `faces_open`: photos still without face search; `mass_previews`: the preview backlog is mass work.
-pub fn follow_power(faces_open: usize, mass_previews: bool) {
+/// `faces_runnable`: the face search can start (switched on, its model installed or the download allowed); without
+/// that its open work holds nobody back.
+pub fn follow_power(faces_open: usize, faces_runnable: bool, mass_previews: bool) {
     let mains = on_mains();
     library::upkeep::set_quiet(!mains);
     library::upkeep::report_open(library::upkeep::Chore::Faces, faces_open);
+    library::upkeep::set_available(library::upkeep::Chore::Faces, faces_runnable);
     let want = mains && mass_previews;
     AWAKE.with(|a| {
         let mut a = a.borrow_mut();

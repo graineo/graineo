@@ -65,7 +65,9 @@ pub fn show_after_for(i: Indicator, long: f64) -> f64 {
 
 /// Seconds the photo on screen waits before its spinner appears.
 pub fn show_after() -> f64 {
-    show_after_for(indicator(), crate::perf_mode::tuning().spinner_after)
+    let after = show_after_for(indicator(), crate::perf_mode::tuning().spinner_after);
+    // while retouching a render that lasts is felt as a freeze: the spinner after 0.3 s
+    if crate::retouch_ui::in_use() { after.min(0.3) } else { after }
 }
 
 /// Text for the tooltip: the job started last, "Art · Stufe · seit 4 s", "+n" when more are running.

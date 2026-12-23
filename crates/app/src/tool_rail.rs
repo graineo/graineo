@@ -26,6 +26,9 @@ impl App {
     /// Active tool: the open crop mode and the sensor view take precedence.
     pub(crate) fn tool_rail_active(&self) -> ToolTab {
         let right = self.placement.view(self.placement_view()).right_tool();
+        // the fach ORDNEN stands only where the view shows a collection in its own order: otherwise a tool still
+        // assigned to this side (Info may stand on the left)
+        let right = if right == ToolTab::Order && !self.order_offered() { self.placement.view(self.placement_view()).right_fallback() } else { right };
         if self.crop_mode.is_some() {
             ToolTab::Crop
         } else if self.tab == Tab::Sensor && right != ToolTab::Info && !right.is_task() {
@@ -166,9 +169,9 @@ impl App {
             let tools = self.placement.view(self.placement_view()).tools(crate::panel_zones::Side::Right).to_vec();
             let mut last_group = None;
             for w in tools {
-                if w == ToolTab::Sensor || crate::tool_table::get(w).group == crate::tool_table::Group::Tasks || (w == ToolTab::Merge && self.merge_info().is_none()) { continue; }
+                if w == ToolTab::Sensor || crate::tool_table::get(w).group == crate::tool_table::Group::Tasks || (w == ToolTab::Merge && self.merge_info().is_none()) || (w == ToolTab::Order && !self.order_offered()) { continue; }
                 let group = match w {
-                    ToolTab::Info => 0,
+                    ToolTab::Info | ToolTab::Order => 0,
                     ToolTab::Edit | ToolTab::FilmLook => 1,
                     ToolTab::Crop | ToolTab::Masks | ToolTab::Retouch | ToolTab::Merge => 2,
                     _ => 3,
@@ -222,7 +225,7 @@ impl App {
         if let Some(w) = chosen {
             // a panel tool clicked again closes its panel (as in the design); tools that are modes in the photo (crop,
             // masks, retouch, sensor) keep their own behaviour
-            if w == active && panel_open && (matches!(w, ToolTab::Info | ToolTab::Edit | ToolTab::FilmLook | ToolTab::History | ToolTab::Versions) || w.is_task()) {
+            if w == active && panel_open && (matches!(w, ToolTab::Info | ToolTab::Edit | ToolTab::FilmLook | ToolTab::History | ToolTab::Versions | ToolTab::Order) || w.is_task()) {
                 self.show_right = false;
             } else {
                 self.choose_tool(w);

@@ -1,7 +1,7 @@
 //! Scene classes for masks: the 150 ADE20K classes of [`crate::oneformer`] grouped into parts a photographer selects
 //! (vegetation, water, mountains, natural and built ground, buildings, vehicles, clothing), as soft weights 0..1 (the
 //! share of the group in the class scores, no hard label). The sky is not a group here: the sky mask has its own way
-//! (`segment::sky`, depth and click selection) and stays the one tool for it.
+//! (`segment::sky`, the module "Himmel") and stays the one tool for it.
 //!
 //! Small parts (a lighthouse, a car in a landscape) are found coarsely at the working size; when a group covers only a
 //! small box of the picture, that box is computed a second time on its own, enlarged to the working size, and the finer

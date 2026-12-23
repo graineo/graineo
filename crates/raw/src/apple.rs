@@ -486,6 +486,9 @@ mod mac {
         ctx: Retained<AnyObject>,
         space: ColorSpaceRef,
         filter: Option<(PathBuf, (Option<String>, super::Steps, u32, Option<(u32, u32)>), Retained<AnyObject>, String)>,
+        /// Decoder versions that returned non-finite pixels for a file (a broken decoder of a system release): never
+        /// chosen again for that file unless pinned.
+        broken: Vec<(PathBuf, String)>,
     }
 
     // SAFETY: an engine is used by one thread at a time (moved in and out of the shared pool under a mutex, or owned by
@@ -534,7 +537,7 @@ mod mac {
             if space.0.is_null() {
                 return Err(Error::Failed("no linear Rec. 2020 colour space".into()));
             }
-            Ok(Engine { ctx, space, filter: None })
+            Ok(Engine { ctx, space, filter: None, broken: Vec::new() })
         }
 
         /// Release the filter (other photo; the engine's decoded data goes with it).
@@ -606,7 +609,16 @@ mod mac {
         }
 
         pub fn render(&mut self, path: &Path, p: &Params) -> Result<Rendered, Error> {
-            autoreleasepool(|_| self.render_inner(path, p))
+            loop {
+                let r = autoreleasepool(|_| self.render_inner(path, p))?;
+                // An unpinned rendering never shows a decoder that delivers NaN (seen with decoder 9 for X-Trans files
+                // on macOS 27.2): remember it for this file and render again with the next older version.
+                if p.decoder.is_some() || r.rgba.iter().all(|v| v.is_finite()) {
+                    return Ok(r);
+                }
+                self.broken.push((path.to_path_buf(), r.decoder.clone()));
+                self.filter = None;
+            }
         }
 
         fn render_inner(&mut self, path: &Path, p: &Params) -> Result<Rendered, Error> {
@@ -617,7 +629,8 @@ mod mac {
                 self.filter = None;
                 let f = Self::open(path)?;
                 let probe = Self::probe_filter(&f);
-                let choice = choose_version(&probe.versions, &probe.engine_default, p.decoder.as_deref()).ok_or_else(|| Error::Unsupported("no decoder version".into()))?;
+                let usable: Vec<String> = probe.versions.iter().filter(|v| p.decoder.is_some() || !self.broken.iter().any(|(bp, bv)| bp == path && bv == *v)).cloned().collect();
+                let choice = choose_version(&usable, &probe.engine_default, p.decoder.as_deref()).ok_or_else(|| Error::Unsupported("no decoder version".into()))?;
                 // a pin the file does not offer falls back to the newest; the caller sees it in `Rendered::decoder`
                 // SAFETY: documented setters of CIRAWFilter
                 unsafe {

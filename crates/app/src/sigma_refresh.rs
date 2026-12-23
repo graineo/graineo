@@ -431,7 +431,7 @@ fn run_stage_with_finished(stage: &Stage, cache: &preview::Cache, cands: &[Candi
             }
         };
         let (mut grid, mut store) = stored_levels(cache, c);
-        if !preview::offline_enabled() && !library::platform::on_startup_volume(&c.path) {
+        if !preview::offline_enabled() && !library::platform::on_cache_volume(&c.path) {
             grid.retain(|level| !preview::is_heavy(*level));
             store.retain(|level| !preview::is_heavy(*level));
         }
@@ -439,7 +439,7 @@ fn run_stage_with_finished(stage: &Stage, cache: &preview::Cache, cands: &[Candi
         let view = view_file(c.image);
         let has_view = view.is_file();
         let (new_small, mut new_offline) = stored_new(c);
-        if !preview::offline_enabled() && !library::platform::on_startup_volume(&c.path) {
+        if !preview::offline_enabled() && !library::platform::on_cache_volume(&c.path) {
             // no offline copy wanted here
         } else if new_offline && !preview::offline_enabled() {
             new_offline = false;
@@ -515,7 +515,7 @@ fn run_stage_with_finished(stage: &Stage, cache: &preview::Cache, cands: &[Candi
 }
 
 fn view_file(image: i64) -> PathBuf {
-    library::data_dir().join("previews").join("developed").join(format!("{image}.jpg"))
+    library::preview::last_view_folder().join(format!("{image}.jpg"))
 }
 
 /// Waits until the app has been left alone for a while (at most one photo at a time is developed then), and while the

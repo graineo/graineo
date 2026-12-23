@@ -57,8 +57,6 @@ impl Choice {
         // wide enough for all three buttons in one row ("Zur Bibliothek hinzufügen" left, Abbrechen and Ansehen right) and
         // one short sentence that is true for both ways: viewing and adding only read, removing a folder never deletes photos
         let (answer, add) = crate::dialog::show_extra(ctx, "folder-open-choice", &title, WIDTH, |ui| {
-            crate::dialog::text(ui, crate::tr("Die Fotos bleiben an ihrem Ort, nichts wird verändert oder gelöscht."));
-            ui.add_space(4.0);
             crate::lr::checkbox(ui, &mut self.remember, crate::tr("Nicht mehr fragen"));
         }, crate::dialog::Buttons::confirm(crate::tr("Ansehen"), true), Some(crate::tr("Zur Bibliothek hinzufügen")));
         let test = if engine::env::var_os("GRAINEO_DATA_DIR").is_some() { engine::env::var("GRAINEO_FOLDER_OPEN_CHOICE").ok() } else { None };

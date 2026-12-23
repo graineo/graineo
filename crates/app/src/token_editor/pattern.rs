@@ -18,12 +18,14 @@ pub enum Kind {
     ExportName,
     /// subfolder of an export (`/` separates folders)
     ExportFolder,
+    /// text of the watermark of an export (any characters; `{c}`, `{year}`, `{creator}` …, see `watermark::text`)
+    Watermark,
 }
 
 impl Kind {
     /// May the pattern make folders (`/` is a separator, not a replaced character)?
     pub fn folders(self) -> bool {
-        !matches!(self, Kind::ExportName)
+        !matches!(self, Kind::ExportName | Kind::Watermark)
     }
 }
 
@@ -53,7 +55,7 @@ const IMPORT: [Placeholder; 9] = [
     ph("{Serial}", "Seriennr.", TokenGroup::Camera),
 ];
 
-const EXPORT: [Placeholder; 12] = [
+const EXPORT: [Placeholder; 14] = [
     ph("{name}", "Originalname", TokenGroup::Name),
     ph("{title}", "Titel", TokenGroup::Name),
     ph("{mono}", "„_mono“ bei S/W", TokenGroup::Name),
@@ -66,12 +68,44 @@ const EXPORT: [Placeholder; 12] = [
     ph("{date:hhmmss}", "Uhrzeit", TokenGroup::Date),
     ph("{camera}", "Kamera", TokenGroup::Camera),
     ph("{n:3}", "Nummer", TokenGroup::Number),
+    // only offered while the view shows chapters ([`chapters_offered`])
+    ph("{chapter}", "Kapitel", TokenGroup::Name),
+    ph("{chapter_no:2}", "Kapitelnummer", TokenGroup::Number),
+];
+
+/// Does the view show a collection with chapters (then the chapter placeholders are offered)? Published by the library.
+static CHAPTERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_chapters_offered(on: bool) {
+    CHAPTERS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Are the chapter placeholders offered in the palette?
+pub fn chapters_offered() -> bool {
+    CHAPTERS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A placeholder of the chapters (offered only where the view has chapters).
+pub fn is_chapter_placeholder(code: &str) -> bool {
+    code.starts_with("{chapter")
+}
+
+const WATERMARK: [Placeholder; 8] = [
+    ph("{c}", "©", TokenGroup::Name),
+    ph("{year}", "Jahr", TokenGroup::Date),
+    ph("{creator}", "Urheber", TokenGroup::Name),
+    ph("{copyright}", "Copyright", TokenGroup::Name),
+    ph("{name}", "Originalname", TokenGroup::Name),
+    ph("{title}", "Titel", TokenGroup::Name),
+    ph("{date}", "Datum", TokenGroup::Date),
+    ph("{camera}", "Kamera", TokenGroup::Camera),
 ];
 
 /// The placeholders offered for `kind`, in palette order.
 pub fn catalog(kind: Kind) -> &'static [Placeholder] {
     match kind {
         Kind::ImportFolder => &IMPORT,
+        Kind::Watermark => &WATERMARK,
         Kind::ExportName | Kind::ExportFolder => &EXPORT,
     }
 }
@@ -80,6 +114,7 @@ pub fn catalog(kind: Kind) -> &'static [Placeholder] {
 pub fn is_placeholder(kind: Kind, code: &str) -> bool {
     let Some(inner) = code.strip_prefix('{').and_then(|c| c.strip_suffix('}')) else { return false };
     match kind {
+        Kind::Watermark => watermark::text::is_placeholder(code),
         Kind::ImportFolder => fp::PLACEHOLDERS.contains(&code) || fp::CAMERA_PLACEHOLDERS.iter().any(|t| t.eq_ignore_ascii_case(code)),
         Kind::ExportName | Kind::ExportFolder => {
             let (key, arg) = match inner.split_once(':') {
@@ -87,9 +122,9 @@ pub fn is_placeholder(kind: Kind, code: &str) -> bool {
                 None => (inner.trim(), None),
             };
             match key {
-                "name" | "mono" | "camera" | "title" => arg.is_none(),
+                "name" | "mono" | "camera" | "title" | "chapter" => arg.is_none(),
                 "date" => true,
-                "n" => arg.is_none_or(|a| a.trim().parse::<usize>().is_ok()),
+                "n" | "chapter_no" => arg.is_none_or(|a| a.trim().parse::<usize>().is_ok()),
                 _ => false,
             }
         }
@@ -105,6 +140,7 @@ pub fn describe(kind: Kind, code: &str) -> (&'static str, TokenGroup) {
     let inner = code.trim_matches(['{', '}']);
     match inner.split(':').next().unwrap_or("") {
         "n" => ("Nummer", TokenGroup::Number),
+        "chapter_no" => ("Kapitelnummer", TokenGroup::Number),
         "date" => ("Datum", TokenGroup::Date),
         _ => ("Platzhalter", TokenGroup::Name),
     }
@@ -216,6 +252,11 @@ pub struct Sample {
     pub camera: fp::CameraVars,
     pub title: Option<String>,
     pub mono: bool,
+    /// chapter (number, title) of the photo in the collection shown
+    pub chapter: Option<(u32, String)>,
+    /// creator and copyright notice of the photo (the watermark placeholders `{creator}`, `{copyright}`)
+    pub creator: Option<String>,
+    pub copyright: Option<String>,
 }
 
 impl Sample {
@@ -227,11 +268,14 @@ impl Sample {
     }
     fn info(&self) -> en::Info {
         let known = self.camera.camera != library::camera_names::UNKNOWN;
-        en::Info { stem: self.stem().into(), mono: self.mono, capture: self.capture.clone(), camera: known.then(|| self.camera.camera.clone()), title: self.title.clone(), folder: None, source_dir: None }
+        en::Info { stem: self.stem().into(), mono: self.mono, capture: self.capture.clone(), camera: known.then(|| self.camera.camera.clone()), title: self.title.clone(), chapter: self.chapter.as_ref().map(|c| c.1.clone()), chapter_no: self.chapter.as_ref().map(|c| c.0), folder: None, source_dir: None }
     }
     /// Does the photo lack what `pattern` needs? (German reason key: "ohne Aufnahmedatum", "ohne Kameranamen")
     pub fn unusual(&self, kind: Kind, pattern: &str) -> Option<&'static str> {
         let p = pattern.to_ascii_lowercase();
+        if kind == Kind::Watermark {
+            return None;
+        }
         let uses_date = match kind {
             Kind::ImportFolder => fp::PLACEHOLDERS.iter().any(|t| p.contains(&t.to_ascii_lowercase())),
             _ => p.contains("{date"),
@@ -261,7 +305,39 @@ pub fn value_of(kind: Kind, code: &str, sample: &Sample) -> String {
         Kind::ImportFolder => fp::parts_for(code, sample.day(), &sample.camera).join("/"),
         // as a folder part: an empty value stays empty (a name would fall back to the original name)
         Kind::ExportName | Kind::ExportFolder => en::render_folder(code, &sample.info(), 1).to_string_lossy().into_owned(),
+        Kind::Watermark => watermark_text(code, sample),
     }
+}
+
+/// The watermark text `pattern` at `sample`.
+fn watermark_text(pattern: &str, sample: &Sample) -> String {
+    let stem = sample.stem().to_string();
+    let known = sample.camera.camera != library::camera_names::UNKNOWN;
+    let f = watermark::text::Fields {
+        name: &stem,
+        title: sample.title.as_deref(),
+        capture: sample.capture.as_deref(),
+        camera: known.then_some(sample.camera.camera.as_str()),
+        creator: sample.creator.as_deref(),
+        copyright: sample.copyright.as_deref(),
+        keep_authors: false,
+        current_year: current_year(),
+    };
+    watermark::text::fill(pattern, &f)
+}
+
+/// The current year (for `{year}` of a photo without a capture date).
+pub fn current_year() -> i32 {
+    // days since 1970 to the civil year (no date crate needed for a year)
+    let secs = sysdirs::clock::now().duration_since(sysdirs::clock::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    (if mp < 10 { y } else { y + 1 }) as i32
 }
 
 /// The resolved result of `pattern` at `sample` (`number` = its `{n}`): import "2026/2026-12-14/DP3M0454.X3F" relative
@@ -273,6 +349,7 @@ pub fn resolve(kind: Kind, pattern: &str, sample: &Sample, number: u32) -> Strin
             if folder.is_empty() { sample.file.clone() } else { format!("{folder}/{}", sample.file) }
         }
         Kind::ExportName => en::render(pattern, &sample.info(), number),
+        Kind::Watermark => watermark_text(pattern, sample),
         Kind::ExportFolder => en::render_folder(pattern, &sample.info(), number).to_string_lossy().replace('\\', "/"),
     }
 }
@@ -299,6 +376,9 @@ impl Issue {
 
 /// Characters of typed text that a name or folder cannot hold.
 fn forbidden(kind: Kind, c: char) -> bool {
+    if kind == Kind::Watermark {
+        return c.is_control();
+    }
     matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() || (!kind.folders() && matches!(c, '/' | '\\'))
 }
 
@@ -332,8 +412,8 @@ pub fn check(kind: Kind, pattern: &str, samples: &[Sample]) -> Vec<Issue> {
     // the same name for several photos (case-insensitive, as on macOS and Windows)
     if samples.len() > 1 {
         let mut names: Vec<String> = samples.iter().enumerate().map(|(i, s)| resolve(kind, pattern, s, i as u32 + 1).to_lowercase()).collect();
-        if kind == Kind::ExportFolder {
-            // a folder shared by several photos is normal
+        if matches!(kind, Kind::ExportFolder | Kind::Watermark) {
+            // a folder shared by several photos is normal, and so is the same watermark text
             names.clear();
         }
         names.sort();
@@ -376,7 +456,7 @@ mod tests {
     }
     fn sample(file: &str, capture: Option<&str>, camera: &str) -> Sample {
         let camera = if camera.is_empty() { fp::CameraVars::unknown() } else { cam(camera) };
-        Sample { file: file.into(), capture: capture.map(Into::into), camera, title: None, mono: false }
+        Sample { file: file.into(), capture: capture.map(Into::into), camera, title: None, mono: false, chapter: None, creator: None, copyright: None }
     }
 
     #[test]

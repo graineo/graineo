@@ -7,7 +7,9 @@ pub mod grade_table;
 pub mod gpu;
 pub mod raster;
 pub mod refine;
+pub mod resident;
 mod skin_smooth;
+pub mod weight_cache;
 pub use raster::{DepthBand, DepthClass, DepthData, Instances, PersonPart, RasterData, RasterSource};
 pub use grade_table::{GradeTable, GradeTables};
 pub use correction::{apply, apply_view, apply_view_graded, margin, Adjustments, CURVE_POINTS_MAX};
@@ -105,11 +107,16 @@ impl Layer {
     /// The weights of the layer's mask for the picture `image` it sees (a crop `view` of the whole), with the refined
     /// edge when it acts, without the strength.
     pub fn weights(&self, image: Image<'_>, view: View) -> Result<Vec<f32>> {
-        let mut w = rasterize_view(image, &self.mask, view)?;
+        Ok(self.weights_complete(image, view)?.0)
+    }
+    /// [`Layer::weights`], and whether every leaf had what it needs (`false`: a raster leaf is pending or cannot be
+    /// resolved now, its weight is 0 until it arrives; such weights must not be kept, see [`weight_cache`]).
+    pub(crate) fn weights_complete(&self, image: Image<'_>, view: View) -> Result<(Vec<f32>, bool)> {
+        let (mut w, complete) = rasterize_view_complete(image, &self.mask, view)?;
         if self.refines() {
             refine::refine(&mut w, image.data, image.width, image.height, view.short(), self.refine, false);
         }
-        Ok(w)
+        Ok((w, complete))
     }
     /// Do the weights depend on the picture the layer sees (luminance, colour and colour-range leaves, auto brush
     /// strokes, refined edge, raster leaves made from the picture)? Otherwise they depend on geometry alone.
@@ -776,11 +783,7 @@ fn strokes_key(group: &[&Mask], view: View, size: [usize; 2], rgb: &[f32]) -> u6
     (view.full, view.offset, size, group.len()).hash(&mut h);
     if group.iter().any(|m| matches!(m, Mask::Brush { auto: Some(_), .. })) {
         // a quick fingerprint of the whole picture (in parallel; every value counts)
-        let parts: Vec<u64> = rgb
-            .par_chunks(1 << 16)
-            .map(|c| c.iter().fold(0xcbf29ce484222325u64, |a, v| (a ^ v.to_bits() as u64).wrapping_mul(0x100000001b3)))
-            .collect();
-        parts.hash(&mut h);
+        weight_cache::fingerprint(rgb).hash(&mut h);
     }
     for m in group {
         if let Mask::Brush { points, radius, hardness, flow, density, auto } = m {
@@ -1052,6 +1055,13 @@ impl<'a> Prepared<'a> {
         }
         Ok(result)
     }
+    /// Has every raster leaf its raster (not pending, not unresolvable now)?
+    pub(crate) fn complete(&self) -> bool {
+        match self.mask {
+            Mask::Raster { .. } => self.raster.is_some(),
+            _ => self.children.iter().all(Prepared::complete),
+        }
+    }
     pub(crate) fn sample(&self, p: [f32; 2], rgb: &[f32]) -> f32 {
         if let Some(painted) = &self.painted {
             return painted.get(p);
@@ -1165,12 +1175,17 @@ pub fn rasterize(image: Image<'_>, mask: &Mask) -> Result<Vec<f32>> {
 }
 /// Like [`rasterize`] for a crop of a larger image (see [`View`]).
 pub fn rasterize_view(image: Image<'_>, mask: &Mask, view: View) -> Result<Vec<f32>> {
+    Ok(rasterize_view_complete(image, mask, view)?.0)
+}
+/// [`rasterize_view`], and whether every raster leaf of the mask had its raster.
+pub(crate) fn rasterize_view_complete(image: Image<'_>, mask: &Mask, view: View) -> Result<(Vec<f32>, bool)> {
     mask.validate()?;
     let prepared = Prepared::for_view(mask, view, image)?;
-    Ok((0..image.width * image.height)
+    let weights = (0..image.width * image.height)
         .into_par_iter()
         .map(|i| prepared.sample(view.point(i % image.width, i / image.width), &image.data[i * 3..i * 3 + 3]))
-        .collect())
+        .collect();
+    Ok((weights, prepared.complete()))
 }
 
 #[cfg(test)]

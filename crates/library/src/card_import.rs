@@ -111,8 +111,18 @@ pub fn list(source: &Path) -> Vec<Candidate> {
 pub(crate) fn library_image_of(db: &Db, k: &Candidate) -> Option<i64> {
     let name = crate::nfc(&k.path.file_name()?.to_string_lossy());
     let q = "SELECT b.id FROM image b JOIN file d ON d.id = b.file WHERE d.size = ?1 AND b.copy IS NULL AND (d.partial_hash = ?2 OR d.name = ?3 COLLATE NOCASE) ORDER BY (d.partial_hash = ?2) DESC LIMIT 1";
+    if let Ok(id) = db.conn.query_row(q, params![k.size as i64, k.partial, name], |r| r.get(0)) {
+        return Some(id);
+    }
+    // a JPEG graineo wrote metadata into has another size now: what it was before ([`EMBED_ORIGINAL`])
+    let q = "SELECT b.id FROM embed_original o JOIN file d ON d.id = o.file JOIN image b ON b.file = d.id WHERE o.size = ?1 AND b.copy IS NULL AND (o.partial_hash = ?2 OR d.name = ?3 COLLATE NOCASE) ORDER BY (o.partial_hash = ?2) DESC LIMIT 1";
     db.conn.query_row(q, params![k.size as i64, k.partial, name], |r| r.get(0)).ok()
 }
+
+/// Files of the library by the size (and partial checksum) they had before graineo wrote metadata into them
+/// (`embed_original`, option "Metadaten in JPEG-Dateien schreiben"): same columns as the lookup in `file` by size, so
+/// every recognition by size also finds them. `?1` = size.
+const EMBED_ORIGINAL: &str = "SELECT d.id, o.partial_hash, d.name, d.capture_time FROM embed_original o JOIN file d ON d.id = o.file WHERE o.size = ?1";
 
 /// The photos directly in `dir` (not below), sorted by path; day by modification time.
 pub fn list_flat(dir: &Path) -> Vec<Candidate> {
@@ -202,7 +212,10 @@ pub fn complete(db: &Db, out: &mut [Candidate], progress: &(dyn Fn(usize, usize)
             if per_size[&k.size] > 1 || library.contains_key(&k.size) {
                 continue;
             }
-            let rows: Vec<(String, Option<String>)> = st.query_map([k.size as i64], |r| Ok((r.get::<_, String>(0)?.to_lowercase(), r.get(1)?))).map(|rows| rows.flatten().collect()).unwrap_or_default();
+            let mut rows: Vec<(String, Option<String>)> = st.query_map([k.size as i64], |r| Ok((r.get::<_, String>(0)?.to_lowercase(), r.get(1)?))).map(|rows| rows.flatten().collect()).unwrap_or_default();
+            if let Ok(mut was) = db.conn.prepare_cached(EMBED_ORIGINAL) {
+                rows.extend(was.query_map([k.size as i64], |r| Ok((r.get::<_, String>(2)?.to_lowercase(), r.get(3)?))).map(|rows| rows.flatten().collect::<Vec<_>>()).unwrap_or_default());
+            }
             library.insert(k.size, rows);
         }
     }
@@ -269,13 +282,20 @@ pub fn pair_key(p: &Path) -> (PathBuf, String) {
 }
 
 pub(crate) fn library_has_size(db: &Db, size: u64) -> bool {
-    db.conn.query_row("SELECT EXISTS (SELECT 1 FROM file WHERE size = ?1)", [size as i64], |r| r.get::<_, bool>(0)).unwrap_or(false)
+    db.conn.query_row("SELECT EXISTS (SELECT 1 FROM file WHERE size = ?1) OR EXISTS (SELECT 1 FROM embed_original WHERE size = ?1)", [size as i64], |r| r.get::<_, bool>(0)).unwrap_or(false)
 }
 
 /// Provisional "already there" while the source is still being read: same size and same name.
 pub(crate) fn known_by_name(db: &Db, k: &Candidate) -> bool {
     let name = crate::nfc(&k.path.file_name().unwrap_or_default().to_string_lossy());
-    db.conn.query_row("SELECT EXISTS (SELECT 1 FROM file WHERE size = ?2 AND name = ?1 COLLATE NOCASE)", params![name, k.size as i64], |r| r.get::<_, bool>(0)).unwrap_or(false)
+    db.conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM file WHERE size = ?2 AND name = ?1 COLLATE NOCASE)
+                 OR EXISTS (SELECT 1 FROM embed_original o JOIN file d ON d.id = o.file WHERE o.size = ?2 AND d.name = ?1 COLLATE NOCASE)",
+            params![name, k.size as i64],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap_or(false)
 }
 
 /// A file of the library with the same size as a candidate.
@@ -296,10 +316,14 @@ pub(crate) fn classify(db: &Db, out: &mut [Candidate], pool: Option<&rayon::Thre
             if same_size.contains_key(&k.size) {
                 continue;
             }
-            let rows: Vec<LibFile> = st
+            let mut rows: Vec<LibFile> = st
                 .query_map([k.size as i64], |r| Ok(LibFile { id: r.get(0)?, sum: r.get(1)?, name: r.get(2)?, capture: r.get(3)? }))
                 .map(|rows| rows.flatten().collect())
                 .unwrap_or_default();
+            // files that had this size before metadata were written into them (their checksum of then is always known)
+            if let Ok(mut was) = db.conn.prepare_cached(EMBED_ORIGINAL) {
+                rows.extend(was.query_map([k.size as i64], |r| Ok(LibFile { id: r.get(0)?, sum: r.get(1)?, name: r.get(2)?, capture: r.get(3)? })).map(|rows| rows.flatten().collect::<Vec<_>>()).unwrap_or_default());
+            }
             same_size.insert(k.size, rows);
         }
     }
@@ -316,7 +340,7 @@ pub(crate) fn classify(db: &Db, out: &mut [Candidate], pool: Option<&rayon::Thre
     if !computed.is_empty() {
         // remember them (a short transaction; the import works without it, so an error only costs time next time)
         let store = || -> rusqlite::Result<()> {
-            let tx = db.conn.unchecked_transaction()?;
+            let tx = db.bulk_tx()?;
             for (id, s) in &computed {
                 tx.execute("UPDATE file SET partial_hash = ?2 WHERE id = ?1 AND partial_hash IS NULL", params![id, s])?;
             }
@@ -855,7 +879,16 @@ fn copy_photos(
 pub(crate) fn disposal_of(group: &[&Candidate], copies: Vec<(PathBuf, String)>, recheck: bool) -> steps::Disposal {
     let mut originals: Vec<PathBuf> = Vec::new();
     for k in group {
-        for f in std::iter::once(k.path.clone()).chain(sidecar_xmp(&k.path)) {
+        let name = k.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // a sidecar goes to the Trash only if its copy is in the target with the same content: one that appeared or
+        // changed after copying (or was never copied) stays where it is
+        let copied = |x: &Path| {
+            copies.iter().any(|(c, _)| {
+                let y = c.with_file_name(xmp_name_for(x, &name, Some(c.as_path())));
+                y.is_file() && !crate::export_meta::same_file(x, &y) && crate::relocate::sha256(x).ok().is_some_and(|a| crate::relocate::sha256(&y).ok() == Some(a))
+            })
+        };
+        for f in std::iter::once(k.path.clone()).chain(sidecar_xmp(&k.path).into_iter().filter(|x| copied(x))) {
             if !originals.contains(&f) {
                 originals.push(f);
             }
@@ -1152,6 +1185,9 @@ pub(crate) fn add_in_place(db: &Db, candidates: &[Candidate], source: Option<&Pa
     if !outside.is_empty() {
         new += add_outside(db, &outside, source, chosen.is_some() || picked.is_some(), &partial, picked.as_ref(), &admit, candidates)?;
     }
+    // the photos are entered (every transaction is committed): the upkeep thread reads their shooting data and texts now
+    // instead of at its next timer round (minutes); like every other way into the library
+    crate::upkeep::wake(false);
     Ok(new)
 }
 
@@ -1859,6 +1895,59 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// "Move" with the target in the source's own folder (also by a link or with a date folder that is the source's
+    /// folder): the "copy" found there is the original file itself. It is entered where it is and never goes to the Trash.
+    #[test]
+    fn move_into_the_sources_own_folder_disposes_of_nothing() {
+        let dir = tmp("verschieben-gleicher-ordner");
+        let card = dir.join("Karte");
+        std::fs::create_dir_all(&card).unwrap();
+        std::fs::write(card.join("a.jpg"), content(1, 900)).unwrap();
+        std::fs::write(card.join("a.xmp"), b"<x/>").unwrap();
+        let trash = dir.join("Ersatz-Papierkorb");
+        let dispose = ersatz_trash(&trash);
+        let open = || Db::open(&dir.join("library.sqlite")).map_err(|e| e.to_string());
+        let k = list(&card);
+        let e = run_import_in(&open, &k, &move_options(&card, &card), &dispose, &AtomicBool::new(false), &|_| {});
+        assert!(card.join("a.jpg").exists() && card.join("a.xmp").exists(), "the only file must stay: {e:?}");
+        assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 0, "nothing in the Trash");
+        assert!(e.copy_file.error.is_empty(), "{:?}", e.copy_file.error);
+        #[cfg(unix)]
+        {
+            let link = dir.join("Verknuepfung");
+            std::os::unix::fs::symlink(&card, &link).unwrap();
+            let e = run_import_in(&open, &k, &move_options(&card, &link), &dispose, &AtomicBool::new(false), &|_| {});
+            assert!(card.join("a.jpg").exists(), "through a link: {e:?}");
+            assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 0);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A sidecar goes to the Trash with its photo only if its copy is in the target with the same content.
+    #[test]
+    fn only_copied_sidecars_are_disposed_of() {
+        let dir = tmp("xmp-entsorgen");
+        let card = dir.join("Karte");
+        let target = dir.join("Ziel");
+        std::fs::create_dir_all(&card).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(card.join("A.JPG"), content(1, 900)).unwrap();
+        std::fs::write(card.join("A.xmp"), b"<new/>").unwrap();
+        std::fs::write(target.join("A.JPG"), content(1, 900)).unwrap();
+        let k = list(&card);
+        let group = [by_name(&k, "A.JPG")];
+        let copies = vec![(target.join("A.JPG"), String::new())];
+        // XMP created after the copy: not copied, stays
+        assert_eq!(disposal_of(&group, copies.clone(), false).originals, vec![card.join("A.JPG")]);
+        // changed after its copy: stays
+        std::fs::write(target.join("A.xmp"), b"<old/>").unwrap();
+        assert_eq!(disposal_of(&group, copies.clone(), false).originals, vec![card.join("A.JPG")]);
+        // copied and verified: goes with the photo
+        std::fs::write(target.join("A.xmp"), b"<new/>").unwrap();
+        assert_eq!(disposal_of(&group, copies, false).originals, vec![card.join("A.JPG"), card.join("A.xmp")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The library cannot be opened after copying (as after a crash between copying and entering): the originals stay
     /// untouched, the copies are verified in the target. A second run finds the copies again (no second copy), enters
     /// them and only then disposes of the originals.
@@ -1899,6 +1988,7 @@ mod tests {
     }
 
     /// Moving RAW+JPEG: if one half cannot be copied, neither original is disposed of (ersatz trash, never the real one).
+    #[cfg(unix)]
     #[test]
     fn move_disposes_only_when_every_copy_of_the_photo_is_verified() {
         use std::os::unix::fs::PermissionsExt;

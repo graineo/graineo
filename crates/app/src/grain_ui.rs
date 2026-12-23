@@ -1,21 +1,25 @@
 //! Group "Korn" in the section "Effekte" of the Edit tray.
 //!
 //! One grain per state, one owner (user 18.12.2026, variant A): without a film the group shows the effects grain
-//! (`grain_amount`, `grain_size`, `grain_rough`, look stage). With an active film it shows the film's own grain
+//! (`grain_amount`, `grain_size`, and per kind `grain_rough` / `grain_model_free`) with the choice "Art": "Film"
+//! (silver grain of the film model, [`develop::free_grain`], the default since 1.12) or "Digital" (value noise,
+//! `grain_rough`, look stage); always four rows, so the group keeps its height. With an active film it shows the film's own grain
 //! instead: quick controls that write the same `film.*` fields as the Film Lab (no parallel values). An effects grain stored on a photo with a film does not act (`Settings::effective`): one grain, the film's.
 
 use crate::lr;
 use develop::film::{self, FilmSettings};
-use develop::settings::Settings;
+use develop::settings::{GrainKind, Settings};
 use rawdev::RawFacts;
 
 /// A row of the group, in drawing order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Row {
-    /// Effects grain (look stage): amount, size, roughness
+    /// Effects grain without a film: amount, size, kind, then roughness (digital) or size model (film)
     Amount,
     Size,
+    Kind,
     Rough,
+    FreeModel,
     /// Film grain (`film.grain`, `film.grain_size`, `film.grain_model`, `film.format_mm`)
     FilmAmount,
     FilmSize,
@@ -26,14 +30,21 @@ pub(crate) enum Row {
 /// The rows the group shows for these settings.
 pub(crate) fn rows(s: &Settings) -> Vec<Row> {
     if !s.film.is_active() {
-        return vec![Row::Amount, Row::Size, Row::Rough];
+        return vec![Row::Amount, Row::Size, Row::Kind, if new_grain_kind(s, film::film_available()) == GrainKind::Digital { Row::Rough } else { Row::FreeModel }];
     }
     vec![Row::FilmAmount, Row::FilmSize, Row::FilmModel, Row::FilmFormat]
 }
 
+/// The kind a grain has once its amount is raised: the stored one; where the film grain cannot be computed (browser
+/// version, `film_available` false) a photo without grain gets the digital one, so the amount slider does something.
+/// A film grain stored with an amount stays as it is (it is not shown there, and not replaced).
+pub(crate) fn new_grain_kind(s: &Settings, film_available: bool) -> GrainKind {
+    if !film_available && s.grain_amount == 0.0 { GrainKind::Digital } else { s.grain_kind }
+}
+
 /// Whether the group differs from its neutral state (shows the switch and the reset).
 pub(crate) fn changed(s: &Settings, d: &Settings) -> bool {
-    let effects = s.grain_amount != 0.0 || s.grain_size != d.grain_size || s.grain_rough != d.grain_rough;
+    let effects = s.grain_amount != 0.0 || s.grain_size != d.grain_size || s.grain_rough != d.grain_rough || s.grain_kind != d.grain_kind || s.grain_model_free != d.grain_model_free;
     if !s.film.is_active() {
         return effects;
     }
@@ -46,6 +57,8 @@ pub(crate) fn reset(s: &mut Settings, d: &Settings) {
     s.grain_amount = 0.0;
     s.grain_size = d.grain_size;
     s.grain_rough = d.grain_rough;
+    s.grain_kind = d.grain_kind;
+    s.grain_model_free = d.grain_model_free.clone();
     if s.film.is_active() {
         let fd = FilmSettings::default();
         s.film.grain = fd.grain;
@@ -73,14 +86,26 @@ pub(crate) fn draw(ui: &mut egui::Ui, s: &mut Settings, facts: Option<&RawFacts>
     for row in rows(s) {
         match row {
             Row::Amount => {
+                let kind = new_grain_kind(s, film::film_available());
                 crate::slider_registry::draw(ui, "effects.grain", s, facts);
+                if s.grain_amount > 0.0 {
+                    s.grain_kind = kind;
+                }
             }
             Row::Size => {
                 crate::slider_registry::draw(ui, "effects.grain_size", s, facts);
             }
+            Row::Kind => {
+                ui.add_space(lr::SLIDER_AIR);
+                let tips = ["Gleichmäßiges Rauschen", "Silberkorn, im Schwarz kaum sichtbar"];
+                let opts = [(GrainKind::Digital, "Digital"), (GrainKind::Film, "Film")];
+                lr::labeled_segmented(ui, "Art", &mut s.grain_kind, &opts, lr::SegRow { tips: &tips, ..lr::SegRow::DEFAULT });
+                ui.add_space(lr::SLIDER_AIR + 2.0);
+            }
             Row::Rough => {
                 crate::slider_registry::draw(ui, "effects.grain_rough", s, facts);
             }
+            Row::FreeModel => free_model(ui, s),
             Row::FilmAmount => crate::darkroom::slider(ui, "Korn", &mut s.film.grain, 0.0..=2.0, 1.0, 0.01),
             Row::FilmSize => crate::darkroom::slider(ui, "Korngröße", &mut s.film.grain_size, 0.5..=3.0, 1.0, 0.01),
             Row::FilmModel => film_model(ui, &mut s.film),
@@ -92,6 +117,27 @@ pub(crate) fn draw(ui: &mut egui::Ui, s: &mut Settings, facts: Option<&RawFacts>
         }
     }
 }
+
+/// "Kornverlauf" of the film grain without a film (`grain_model_free`, "" = like film), greyed out without grain.
+fn free_model(ui: &mut egui::Ui, s: &mut Settings) {
+    ui.add_enabled_ui(s.grain_amount > 0.0, |ui| {
+        let mut model = if s.grain_model_free == film::GRAIN_EVEN { film::GRAIN_EVEN } else { "" };
+        let tips = ["Korngröße überall gleich, wie im Filmmodell spektrafilm", "Korn wie bei echtem Film: gröber in den Schatten, feiner in den Lichtern (an Filmscans gemessen)"];
+        ui.add_space(lr::SLIDER_AIR);
+        let opts = [(film::GRAIN_EVEN, "Gleichmäßig"), ("", "Wie Film")];
+        let row = ui.scope(|ui| lr::labeled_segmented(ui, "Kornverlauf", &mut model, &opts, lr::SegRow { tips: &tips, pad: 6.0, ..lr::SegRow::DEFAULT }));
+        if row.inner {
+            s.grain_model_free = model.to_string();
+        }
+        let label = ui.interact(egui::Rect::from_min_size(row.response.rect.min, egui::Vec2::new(96.0, 16.0)), ui.id().with("grain-model-free-label"), egui::Sense::hover());
+        lr::hover_tip(ui, &label, "Korngröße je Helligkeit");
+    });
+    // the slider row "Rauigkeit" of the other kind is this much taller: switching the kind leaves the height alone
+    ui.add_space(DIGITAL_ROW_EXTRA);
+}
+
+/// Height the slider row of "Rauigkeit" has over the segment row of "Kornverlauf" (measured with `GRAINEO_PANEL_HEIGHT`).
+const DIGITAL_ROW_EXTRA: f32 = 6.0;
 
 /// "Kornverlauf" (grain model) as in the Film Lab, greyed out without grain.
 fn film_model(ui: &mut egui::Ui, f: &mut FilmSettings) {
@@ -113,6 +159,16 @@ fn film_model(ui: &mut egui::Ui, f: &mut FilmSettings) {
 mod tests {
     use super::*;
 
+    /// Without the film grain (browser version) a new grain is digital; a stored film grain is left alone.
+    #[test]
+    fn a_new_grain_is_digital_where_the_film_grain_cannot_be_computed() {
+        let none = Settings::default();
+        assert_eq!(new_grain_kind(&none, true), GrainKind::DEFAULT);
+        assert_eq!(new_grain_kind(&none, false), GrainKind::Digital);
+        let stored = Settings { grain_amount: 0.4, grain_kind: GrainKind::Film, ..Settings::default() };
+        assert_eq!(new_grain_kind(&stored, false), GrainKind::Film);
+    }
+
     fn with_film() -> Option<Settings> {
         if !film::film_available() {
             return None;
@@ -126,9 +182,13 @@ mod tests {
     #[test]
     fn rows_per_state() {
         let mut s = Settings::default();
-        assert_eq!(rows(&s), [Row::Amount, Row::Size, Row::Rough]);
+        assert_eq!(s.grain_kind, GrainKind::DEFAULT);
+        assert_eq!(rows(&s), [Row::Amount, Row::Size, Row::Kind, Row::FreeModel], "film grain is the default kind");
+        s.grain_kind = GrainKind::Digital;
+        assert_eq!(rows(&s), [Row::Amount, Row::Size, Row::Kind, Row::Rough]);
+        assert_eq!(rows(&s).len(), 4, "both kinds show four rows: the group keeps its height");
         s.grain_amount = 0.4;
-        assert_eq!(rows(&s), [Row::Amount, Row::Size, Row::Rough], "without a film nothing changes");
+        assert_eq!(rows(&s).len(), 4, "without a film the amount changes no row");
         let Some(mut f) = with_film() else { return };
         assert_eq!(rows(&f), [Row::FilmAmount, Row::FilmSize, Row::FilmModel, Row::FilmFormat]);
         f.grain_amount = 0.3;

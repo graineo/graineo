@@ -3875,6 +3875,8 @@ use sysdirs::clock::Instant;
         let current = crate::live::Counter::new(0);
         let mut threads = Vec::new();
         let id = crate::DocId::new();
+        // a job only names the photo: its data comes from the register
+        let _handle = crate::docs::add(id, crate::docs::Entry { session: Some(session.clone()), ..Default::default() });
         for k in 0..2u32 {
             let job = Job::RenderRegion { index: 0, id, settings: Settings::default(), region: [100 * (k as usize + 1), 100, 200, 150], factor: 1, generation: crate::live::Generation::at(0, current.clone()), edit: EditStamp::none(), part: None };
             let results = results.clone();

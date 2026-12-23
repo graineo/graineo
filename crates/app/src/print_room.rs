@@ -259,6 +259,8 @@ impl App {
             self.status = why;
             return;
         }
+        // crop, picker, measuring field and the photo modes belong to Develop
+        self.end_photo_modes();
         // the strip is the view the room was opened from: the grid's list (rebuilt only if it changed)
         self.sync_source(false);
         let indices = self.selection();
@@ -362,7 +364,7 @@ impl App {
         if self.print_room.photos_key.as_ref() != Some(&key) {
             // the selection in view order, and the photos fixed to a cell (also when not selected)
             let mut positions = if from_view {
-                strip::view_from_active(&self.print_room.order, &self.print_room.sel, |p| self.printable_entry(p))
+                strip::view_from_active(&self.print_room.order, &self.print_room.sel, |p| self.printable_entry(p) && !self.entries.get(p).is_some_and(|e| self.lib.is_aside(e.image)))
             } else {
                 strip::print_positions(&self.print_room.order, &self.print_room.sel, |p| self.printable_entry(p))
             };

@@ -19,6 +19,8 @@ mod localized;
 mod cache_limit_ui;
 #[path = "prefs_storage.rs"]
 mod storage_ui;
+#[path = "prefs_cache_location.rs"]
+mod cache_location_ui;
 #[path = "prefs_search.rs"]
 mod search;
 use crate::menu::i18n::{self, Text};
@@ -115,7 +117,9 @@ struct State {
     /// backup restored at the next start, if one was chosen
     restore_pending: Option<std::path::PathBuf>,
     ai_count: i64,
+    /// photos with a usable vector of the active search model, and photos that should have one
     vectors: i64,
+    vectors_total: i64,
     text_vectors: i64,
     module: Vec<(&'static str, library::module::Status, u64)>,
     adobe: Option<String>,
@@ -147,8 +151,14 @@ fn state_new() {
             z.restore_pending = library::backup::pending_restore(&db.path);
             let number = |sql: &str| db.conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0);
             z.ai_count = number("SELECT count(*) FROM ai");
-            z.vectors = number("SELECT count(*) FROM image_vector");
-            z.text_vectors = number("SELECT count(*) FROM text_vector");
+            // of the active search model (not always the CLIP table): the number the search can use
+            let stage = library::search_model::active();
+            let model = library::image_vectors::VectorModel::of_stage(stage);
+            (z.vectors, z.vectors_total) = library::search_health::Coverage::of(&db, model).map_or((0, 0), |c| (c.usable, c.eligible));
+            z.text_vectors = match stage.siglip() {
+                Some(d) => db.conn.query_row("SELECT count(*) FROM text_vector_model WHERE model = ?1", [d.repo()], |r| r.get::<_, i64>(0)).unwrap_or(0),
+                None => number("SELECT count(*) FROM text_vector"),
+            };
         }
         z.module = library::module::ALL.iter().map(|d| {
             let (st, g) = library::module::status(d);
@@ -195,6 +205,12 @@ fn state(ui: &egui::Ui) -> Option<State> {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
     }
     z
+}
+
+/// Read the states again (after work that changed what they show).
+pub(crate) fn refresh_state() {
+    // the old values stay on screen until the new ones are there (no flicker)
+    state_new();
 }
 
 /// Write a database setting in the background (the UI never waits for the DB).
@@ -345,6 +361,11 @@ pub fn scale_shortcuts(ctx: &egui::Context) -> bool {
 /// Are the settings open? They are an ordinary egui window; the native image layer of the wide display would otherwise lie above them.
 pub fn opened() -> bool {
     OPEN.load(Ordering::Relaxed)
+}
+
+/// Name of the shown settings section (for the watchdog report; fixed names, no data of the user).
+pub fn section_name() -> &'static str {
+    SECTIONS.get(SECTION.load(Ordering::Relaxed)).copied().unwrap_or("?")
 }
 
 /// Test: the settings window is closed (an earlier test's menu command opened it; it would catch this test's clicks).
@@ -527,7 +548,13 @@ pub fn ui(ctx: &egui::Context) {
     if ended {
         *STATE.lock().unwrap() = None;
     }
-    OPEN.store(open && (crate::camera_defaults::dialog_open() || !ctx.input(|i| i.key_pressed(egui::Key::Escape))), Ordering::Relaxed);
+    // Esc closes the window and is spent: it ends nothing behind it (one Esc, one layer). A text field, popup or card
+    // of the window that took the key keeps the window open (escape_guard.rs); so does the dialog above it
+    let esc = !crate::camera_defaults::dialog_open() && !crate::escape_guard::widget_took(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    if esc {
+        crate::escape_guard::trace("preferences");
+    }
+    OPEN.store(open && !esc, Ordering::Relaxed);
 }
 
 
@@ -783,7 +810,7 @@ pub(crate) fn toggle(ui: &mut egui::Ui, an: &mut bool) -> bool {
 }
 
 /// Traffic-light colors for states.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Signal {
     Green,
     Yellow,
@@ -1381,6 +1408,8 @@ fn library(ui: &mut egui::Ui) {
                 }
             }
         });
+        // metadata inside the JPEG files themselves (option, `library::embed_writer`)
+        crate::embed_ui::settings_rows(ui);
         sidecar_question(ui.ctx());
         restore_question(ui.ctx());
         crate::apple_photos_off::question(ui.ctx());
@@ -1841,8 +1870,7 @@ fn develop_section(ui: &mut egui::Ui) {
             ui.add_space(6.0);
             if software {
                 let mut off = false;
-                let r = ui.add_enabled_ui(false, |ui| toggle(ui, &mut off)).response;
-                crate::lr::hover_tip(ui, &r, crate::tr("Gesperrt, solange graineo ohne Grafikkarte läuft (Grafikschnittstelle)"));
+                crate::lr::locked(ui, Some(crate::tr("Gesperrt, solange graineo ohne Grafikkarte läuft (Grafikschnittstelle)")), |ui| toggle(ui, &mut off));
                 return;
             }
             let mut an = gpu_setting();
@@ -1869,8 +1897,9 @@ fn develop_section(ui: &mut egui::Ui) {
         }
         row(ui, crate::tr("Grafikkarte"), None, |ui| {
             if software {
-                let r = ui.add_enabled_ui(false, |ui| crate::lr::combo("prefs-gpu-adapter").selected_text(crate::tr("Keine (Software)")).width(190.0).show_ui(ui, |_| {})).response;
-                crate::lr::hover_tip(ui, &r, crate::tr("Gesperrt, solange graineo ohne Grafikkarte läuft (Grafikschnittstelle)"));
+                crate::lr::locked(ui, Some(crate::tr("Gesperrt, solange graineo ohne Grafikkarte läuft (Grafikschnittstelle)")), |ui| {
+                    crate::lr::combo("prefs-gpu-adapter").selected_text(crate::tr("Keine (Software)")).width(190.0).show_ui(ui, |_| {});
+                });
                 return;
             }
             let saved = crate::gpu_adapter::saved();
@@ -2235,7 +2264,7 @@ fn ai(ui: &mut egui::Ui, ctx: &egui::Context) {
     group(ui, crate::tr("Suchmodell"), |ui| {
         // the stage cards have no rows: searched as one block (no model work while it does not match)
         let words = search_model_words();
-        search::block(ui, crate::tr("Suchmodell"), &words, |ui| crate::prefs_search_model::cards(ui, ctx));
+        search::block(ui, crate::tr("Suchmodell"), &words, |ui| crate::prefs_search_model::show(ui, ctx));
     });
     group(ui, crate::tr("KI-Beschreibungen"), |ui| {
         row(ui, crate::tr("Beschreibungen"), None, |ui| match &z {
@@ -2254,10 +2283,42 @@ fn ai(ui: &mut egui::Ui, ctx: &egui::Context) {
 
         // the text model is chosen with the stage cards above (prefs_search_model.rs)
         separator(ui);
-        row(ui, crate::tr("Bildvektoren"), None, |ui| match &z {
+        crate::prefs_vectors_reset::dialog(ctx, z.as_ref().map_or(0, |z| z.vectors_total));
+        crate::prefs_vectors_reset::follow(ui, z.as_ref().is_some_and(|z| z.vectors_total > 0 && z.vectors >= z.vectors_total));
+        row(ui, crate::tr("Bildvektoren"), None, |ui| {
+            // rows are right to left: the button stands at the far end, then the counts
+            crate::prefs_vectors_reset::button(ui);
+            match &z {
+            Some(z) if z.vectors_total > 0 && z.vectors * 2 < z.vectors_total => {
+                let mut t = crate::trf!("{a} von {b} Fotos · {c} Beschreibungen", a = thousands(z.vectors), b = thousands(z.vectors_total), c = thousands(z.text_vectors));
+                // what holds the round back, in one word (the same reasons as the activity list)
+                if let Some(w) = library::upkeep::waiting_for(library::upkeep::Chore::Vectors) {
+                    t += &crate::trf!(" · wartet auf {w}", w = crate::upkeep::wait_text(w));
+                }
+                value(ui, &t, Signal::Yellow)
+            }
             Some(z) => value(ui, &crate::trf!("{a} Fotos · {b} Beschreibungen", a = thousands(z.vectors), b = thousands(z.text_vectors)), if z.vectors > 0 { Signal::Green } else { Signal::Gray }),
             None => determining(ui),
+            }
         });
+        crate::prefs_vectors_reset::error_line(ui);
+        separator(ui);
+        crate::search_selftest_ui::test_hook(ui.ctx());
+        row(ui, crate::tr("Selbsttest"), None, |ui| {
+            let (text, signal) = crate::search_selftest_ui::state_row();
+            // rows are right to left: the buttons stand at the far end, then the state
+            if crate::lr::secondary_button(ui, None, "Diagnose kopieren").clicked() {
+                let t = crate::search_selftest_ui::diagnosis();
+                ui.ctx().copy_text(t);
+            }
+            if crate::lr::secondary_button(ui, None, "Jetzt prüfen").clicked() {
+                crate::search_selftest_ui::start(library::search_selftest::Trigger::Button, ui.ctx().clone());
+            }
+            value(ui, &text, signal);
+        });
+        if library::search_selftest::running() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        }
         separator(ui);
         row(ui, crate::tr("Neue Fotos im Hintergrund"), None, |ui| {
             let mut an = setting_bool("imageEncoderBackground", true);
@@ -2369,7 +2430,7 @@ fn module(ui: &mut egui::Ui, ctx: &egui::Context) {
             &crate::trf!("„{name}“ entfernen?", name = name),
             crate::dialog::WIDTH,
             |ui| {
-                crate::dialog::text(ui, crate::tr("Die Modelldateien werden gelöscht. Funktionen, die das Modell brauchen, sind danach aus; neu installieren geht jederzeit."));
+                crate::dialog::text(ui, crate::tr("Die Modelldateien werden gelöscht. Funktionen, die das Modell brauchen, sind danach aus."));
                 crate::dialog::chip(ui, &gb(bytes));
             },
             crate::dialog::Buttons::destructive(crate::tr("Entfernen"), true),

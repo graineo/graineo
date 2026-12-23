@@ -34,12 +34,14 @@ pub enum ToolTab {
     Activity,
     /// Global fach VERLAUF: the steps of the open photo, the last imports and exports (`history_tray.rs`)
     History,
+    /// Fach ORDNEN of the library: chapters, "Beiseite" and the band of the own sequence of a collection (`order_tray.rs`)
+    Order,
 }
 
 impl ToolTab {
     /// Belongs to editing the image (loads the active image, also in the grid)?
     pub fn editing(self) -> bool {
-        self != ToolTab::Info && !self.is_task()
+        !matches!(self, ToolTab::Info | ToolTab::Order) && !self.is_task()
     }
 
     /// A tray of the task group (activity, export …): global, never a mode, works without a photo.
@@ -76,7 +78,7 @@ impl App {
             // the tool of the rail and the darkroom as they were left (ui_memory.rs); crop and sensor are modes of
             // their own and start as Edit
             if let Some((tool, darkroom)) = crate::ui_memory::RESTORE.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                if !matches!(tool, ToolTab::Crop | ToolTab::Sensor | ToolTab::Info) {
+                if !matches!(tool, ToolTab::Crop | ToolTab::Sensor | ToolTab::Info | ToolTab::Order) {
                     self.tool_open = Some(tool);
                 } else if tool == ToolTab::Info {
                     self.choose_tool(ToolTab::Info);
@@ -131,6 +133,19 @@ impl App {
         self.set_left_open(true);
     }
 
+    /// End the modes that work on the one photo in Develop (crop, white balance picker, measuring field, the photo
+    /// modes T and C). Every way out of the single image ends them here: the grid (`to_grid`), the darkroom
+    /// (`enter_darkroom`) and Print (`open_print_room`), so none stays on unseen under another area.
+    pub(crate) fn end_photo_modes(&mut self) {
+        if self.crop_mode.is_some() {
+            self.toggle_crop(true);
+        }
+        self.wb_picker = false;
+        self.measure = false;
+        crate::tone_eq_ui::end_adjust();
+        crate::color_adjust::end();
+    }
+
     /// Switch to the grid (G, Esc).
     pub(crate) fn to_grid(&mut self) {
         // back to the people view: the photo's settings are saved now (the view shows it from the library)
@@ -151,9 +166,7 @@ impl App {
             }
         }
         self.leave_darkroom();
-        if self.crop_mode.is_some() { self.toggle_crop(true); }
-        self.wb_picker = false;
-        self.measure = false;
+        self.end_photo_modes();
         self.entries.iter_mut().for_each(|e| e.selected = false);
         self.grid = false;
         self.lib.loupe = false;
@@ -206,28 +219,48 @@ impl App {
     /// G (stays) and Esc.
     pub(crate) fn workspace_shortcuts(&mut self, ctx: &egui::Context) {
         if crate::film_look::dropdown::is_open(ctx) { return; }
-        if ctx.egui_wants_keyboard_input() || self.lib.import_open() || ctx.memory(|m| m.top_modal_layer().is_some()) || (self.in_grid() && crate::people_ui::is_open()) {
+        // a window above the app, the import, the people view and the slideshow (it takes the whole window) keep
+        // every key; a Tab pressed meanwhile is spent, it must not move the panels once they are back
+        if ctx.egui_wants_keyboard_input() || self.lib.import_open() || crate::key_scope::window_above(ctx) || (self.in_grid() && crate::people_ui::is_open()) || self.slideshow.takes_window() {
+            self.tab_pressed = None;
             return;
         }
-        let p = |k: egui::Key| ctx.input(|i| i.key_pressed(k) && !i.modifiers.command && !i.modifiers.alt);
+        // Print shows neither the grid nor the single image: of these keys only what it draws (the marks on its
+        // filmstrip); its own keys are in print_strip.rs and print_host.rs
+        if self.print_room.open {
+            if crate::shortcuts::pressed(ctx, "strip_info") {
+                self.toggle_strip_info();
+            }
+            return;
+        }
         // Panels as in common photo apps (in the library and single image; Print takes Tab in `print_panel_keys`, the darkroom has its own Tab/F6–F8 in darkroom.rs):
         // Tab = side panels, ⇧Tab = all panels, F6–F8 individually
         let darkroom = self.darkroom_active();
+        // while the full preview is open these keys end it and bring their panels back (`reveal_from_preview`)
+        use crate::full_preview::Reveal;
         if let Some(shift) = self.tab_pressed.take_if(|_| !darkroom && !self.print_room.open) {
-            self.toggle_panels(shift);
+            if !self.reveal_from_preview(ctx, if shift { Reveal::All } else { Reveal::Side }) {
+                self.toggle_panels(shift);
+            }
         }
-        if !darkroom && p(egui::Key::F6) {
+        if !darkroom && crate::shortcuts::pressed(ctx, "f6") && !self.reveal_from_preview(ctx, Reveal::Strip) {
             self.show_filmstrip = !self.show_filmstrip;
         }
-        if !darkroom && p(egui::Key::F7) {
+        if !darkroom && crate::shortcuts::pressed(ctx, "f7") && !self.reveal_from_preview(ctx, Reveal::Left) {
             self.set_left_open(!self.left_open());
         }
-        if !darkroom && p(egui::Key::F8) {
+        if !darkroom && crate::shortcuts::pressed(ctx, "f8") && !self.reveal_from_preview(ctx, Reveal::Right) {
             self.set_right_open(!self.show_right);
         }
-        // F: the whole app full screen (macOS full-screen mode) on/off – in every view, without switching the view
-        if crate::shortcuts::pressed(ctx, "full_screen") {
-            crate::panel_buttons::toggle_full_screen(ctx);
+        // F: photo only; ⌥⇧F: into the full screen with it, or out of both; F11: only the window (full_preview.rs)
+        if crate::shortcuts::pressed(ctx, "full_preview_screen") {
+            self.full_preview_event(ctx, crate::full_preview::Event::Screen, "key");
+        } else if crate::shortcuts::pressed(ctx, "full_preview") {
+            self.full_preview_event(ctx, crate::full_preview::Event::PhotoOnly, "key");
+        }
+        #[cfg(not(target_os = "macos"))]
+        if crate::shortcuts::pressed(ctx, "window_full_screen") {
+            self.full_preview_event(ctx, crate::full_preview::Event::WindowToggle, "key");
         }
         if crate::shortcuts::pressed(ctx, "refresh_folder") {
             self.lib.refresh_viewed(true);
@@ -238,8 +271,6 @@ impl App {
         }
         if crate::shortcuts::pressed(ctx, "quick_save") { self.lib.quick_ask(true); }
         if crate::shortcuts::pressed(ctx, "quick_clear") { self.lib.quick_ask(false); }
-        let (cmd, shift) = ctx.input(|i| (i.modifiers.command, i.modifiers.shift));
-        let p = |k: egui::Key| ctx.input(|i| i.key_pressed(k));
         if crate::shortcuts::pressed(ctx, "tab_info") || (self.in_grid() && crate::shortcuts::pressed(ctx, "tab_info_grid")) {
             self.navigation.finish();
             self.choose_tool(ToolTab::Info);
@@ -256,7 +287,7 @@ impl App {
         }
         // Del / ⌫: delete selected photos (confirmation), in a collection only take them out of it (no question, ⌘Z);
         // not in crop, while drawing a mask, in the darkroom
-        if crate::shortcuts::which(ctx, "delete_selected").is_some() && !self.confirm_delete && self.crop_mode.is_none() && !crate::masks_ui::painting(ctx) && !crate::masks_ui::takes_delete(ctx) && !crate::retouch_ui::has_selection(ctx) && !self.darkroom_active() {
+        if crate::shortcuts::which(ctx, "delete_selected").is_some() && !self.confirm_delete && self.crop_mode.is_none() && !crate::masks_ui::painting(ctx) && !crate::masks_ui::takes_delete(ctx) && !crate::key_claim::delete_claimed(ctx) && !crate::retouch_ui::has_selection(ctx) && !self.darkroom_active() {
             if self.lib.removable_collection().is_some() && !(self.in_grid() && self.lib.not_in_catalog_view()) {
                 let ids = self.delete_targets();
                 let a = self.lib.remove_from_collection_external(ids);
@@ -280,7 +311,7 @@ impl App {
         }
         // ⌘Q / Ctrl+Q: a real menu shortcut (`menu.rs`, Windows through `shortcut_without_menu`), not handled here
         if self.in_grid() {
-            if cmd && shift && p(egui::Key::E) {
+            if crate::shortcuts::pressed(ctx, "export") {
                 self.open_export();
             }
             if crate::shortcuts::pressed(ctx, "overview") {
@@ -315,6 +346,10 @@ impl App {
             }
             ToolTab::History => {
                 self.history_tray(ui, side);
+                Vec::new()
+            }
+            ToolTab::Order => {
+                self.order_tray(ui, side);
                 Vec::new()
             }
             ToolTab::Info => {
@@ -599,6 +634,22 @@ impl App {
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
+        // Test hook (only with GRAINEO_DATA_DIR): GRAINEO_ADD_FOLDER="<folder>@<s>;<folder>@<s>" adds each folder to the
+        // library like "+" (job "folder") at that second, for timing measurements of what follows an added folder
+        if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
+            if let Ok(spec) = engine::env::var("GRAINEO_ADD_FOLDER") {
+                static ADDED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                let k = ADDED.load(std::sync::atomic::Ordering::Relaxed);
+                if let Some((dir, at)) = spec.split(';').nth(k).and_then(|e| e.rsplit_once('@')) {
+                    if at.parse::<f64>().is_ok_and(|t| ctx.input(|i| i.time) > t) {
+                        ADDED.store(k + 1, std::sync::atomic::Ordering::Relaxed);
+                        eprintln!("add-folder test: {dir}");
+                        self.lib.add_whole_from_open(ctx, std::path::PathBuf::from(dir));
+                    }
+                    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                }
+            }
+        }
         // Test hook: GRAINEO_PEOPLE_TEST="…;back=<s>": opened from People, back to it after <s> seconds (screenshots)
         if let Some(t) = engine::env::var("GRAINEO_PEOPLE_TEST").ok().and_then(|v| v.split(';').find_map(|p| p.strip_prefix("back=")?.parse::<f64>().ok())) {
             if engine::env::var_os("GRAINEO_DATA_DIR").is_some() && !self.in_grid() && self.lib.people_pending() && ctx.input(|i| i.time) > t {
@@ -870,6 +921,7 @@ impl App {
         for a in actions {
             match a {
                 library_ui::Action::Develop => self.to_single_image(),
+                library_ui::Action::OpenOrder => self.open_order_tray(),
                 // the selection changed: the sync above is all it needs (a click in the library changes no fach)
                 library_ui::Action::Selection => {}
                 library_ui::Action::Export => self.open_export(),

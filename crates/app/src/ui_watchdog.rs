@@ -63,6 +63,9 @@ static MINIMIZED: AtomicBool = AtomicBool::new(false);
 static POPUP: AtomicBool = AtomicBool::new(false);
 /// Part of the frame code the UI thread is in (`frame_watch::section`), for the report.
 static PLACE: Mutex<&'static str> = Mutex::new("");
+/// What the window showed at the last frame ("area photos-single, tool Retouch, dialog prefs:Bibliothek"): fixed names
+/// only, no paths, file names or other data of the user.
+static SHOWN_NOW: Mutex<String> = Mutex::new(String::new());
 static CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
 /// Earliest time (ms) a frame was asked for since the last frame began ([`NONE`]: none), from egui's repaint observer.
 static DUE: AtomicU64 = AtomicU64::new(NONE);
@@ -113,6 +116,21 @@ fn set_winit_window(cc: &eframe::CreationContext) {
         }
         true
     }));
+}
+
+/// Say what the window shows (once per frame, UI thread; `text` is only copied when it changed).
+pub fn set_shown(text: &str) {
+    if let Ok(mut g) = SHOWN_NOW.try_lock() {
+        if *g != text {
+            g.clear();
+            g.push_str(text);
+        }
+    }
+}
+
+/// What the window showed at the last frame (without waiting: `?` when the UI thread holds the lock).
+fn shown_now() -> String {
+    SHOWN_NOW.try_lock().map(|g| g.clone()).unwrap_or_else(|_| "?".into())
 }
 
 /// Start of the app's frame code (every frame, UI thread). Starts the watchdog at the first frame.
@@ -405,7 +423,8 @@ fn report(at: Where, n: u32, woken: bool) {
         _ => "?".to_string(),
     };
     let state = format!(
-        "window at the last pass: focused {}, minimized {}, hidden {}, popup or menu open {}; graphics interface {} (window: {}); egui expects a frame: {pending}; frames presented: {}; lost wake-ups so far: {}",
+        "window showed: {}; window at the last pass: focused {}, minimized {}, hidden {}, popup or menu open {}; graphics interface {} (window: {}); egui expects a frame: {pending}; frames presented: {}; lost wake-ups so far: {}",
+        shown_now(),
         FOCUSED.load(Ordering::Relaxed),
         MINIMIZED.load(Ordering::Relaxed),
         HIDDEN.load(Ordering::Relaxed),
@@ -681,6 +700,15 @@ mod tests {
     /// A look without a frame asked for and with an idle painter.
     fn look(begin: u64, end: u64, beat: u64, now: u64) -> Look {
         Look { begin, end, beat, due: NONE, painting: false, now }
+    }
+
+    /// The report names what the window showed; fixed names are copied only when they change.
+    #[test]
+    fn shown_text_is_kept() {
+        set_shown("area photos-single, tool Retouch, dialog prefs:Bibliothek");
+        assert_eq!(shown_now(), "area photos-single, tool Retouch, dialog prefs:Bibliothek");
+        set_shown("area print");
+        assert_eq!(shown_now(), "area print");
     }
 
     #[test]

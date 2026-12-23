@@ -12,8 +12,8 @@
 //! Alongside, the nearness rank of every pixel is stored as a second 16-bit raster: "Bereich" chooses a continuous
 //! range of depths per pixel with soft transitions over it ([`masks::DepthBand`], [`crate::depth_band_ui`]).
 //!
-//! Sky: depth estimate + click selection (MobileSAM) + optionally a check with the search model SigLIP 2 Base when
-//! it is installed (`segment::sky`, `library::sky_check`).
+//! Sky: the module "Himmel" (EoMT-S, panoptic segmentation) finds the sky and decides that there is none in the
+//! photo (`segment::sky`). The depth and the click selection are not used.
 //!
 //! Scene classes (vegetation, water, mountains, ground, buildings …): the optional non-commercial module
 //! "Szenenklassen" (OneFormer, ADE20K, `library::oneformer`, groups in `library::scene_classes`), with a second,
@@ -81,12 +81,18 @@ fn may_store_depth(path: &Path) -> bool {
         && path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["heic", "heif", "hif", "jpg", "jpeg"].contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// Modules computing `what` with the depth rule `model` needs for the photo at `path`: the sky needs the click
-/// selection and the depth; the depth needs the open module, unless the photo may store its own map (standard rule)
+/// Is the sky mask there for the user: its module is loaded, or offered for download (a withheld module is neither,
+/// the tool stays hidden then)?
+pub fn sky_available() -> bool {
+    library::module::offered(&library::module::SKY) || library::module::usable(&library::module::SKY)
+}
+
+/// Modules computing `what` with the depth rule `model` needs for the photo at `path`: the sky needs its own module;
+/// the depth needs the open module, unless the photo may store its own map (standard rule)
 /// or the finer module is loaded and chosen.
 pub fn modules(what: What, model: &str, path: &Path) -> Vec<&'static library::module::Definition> {
     match what {
-        What::Sky => vec![&library::module::MOBILESAM, &library::module::DEPTH],
+        What::Sky => vec![&library::module::SKY],
         What::Class(_) => vec![&library::module::SCENE_CLASSES],
         What::Depth if model == STANDARD && may_store_depth(path) => Vec::new(),
         What::Depth if model == library::module::DEPTH_BASE.id && better_depth_available() => Vec::new(),
@@ -113,7 +119,7 @@ pub fn take_module_needed(path: &Path) -> Option<crate::subject_ui::Request> {
     Some(crate::subject_ui::Request::Scene(What::Depth, model))
 }
 
-fn busy() -> bool {
+pub(crate) fn busy() -> bool {
     JOB.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|j| j.result.is_none())
 }
 
@@ -131,7 +137,7 @@ fn tool(what: What) -> &'static str {
     }
 }
 
-fn what_of(source: &RasterSource) -> Option<What> {
+pub(crate) fn what_of(source: &RasterSource) -> Option<What> {
     match source {
         RasterSource::Depth { .. } => Some(What::Depth),
         RasterSource::Scene { part } if part == "sky" => Some(What::Sky),
@@ -180,7 +186,7 @@ pub fn leaf(what: What) -> Mask {
 }
 
 /// The progress tool of `what`.
-fn progress_tool(what: What) -> Tool {
+pub(crate) fn progress_tool(what: What) -> Tool {
     match what {
         What::Depth => Tool::Depth,
         What::Sky => Tool::Sky,
@@ -335,20 +341,11 @@ fn compute(path: &Path, settings: &Settings, what: What, model: &str, ticket: &p
         }
         What::Sky => {
             let u = upright(path, settings)?;
-            let (e, _) = estimate(&u, STANDARD, ticket)?;
-            let depth = segment::sky::Depth::from_estimate(&e);
             ticket.step(progress::SKY)?;
-            let sam = library::module::folder(&library::module::MOBILESAM);
-            // the check only when the search model is installed (never downloaded for this)
-            let scorer = library::content_keywords::model_folder().and_then(|d| library::sky_check::Scorer::load(&d).ok());
-            let score = scorer.as_ref().map(|s| move |crop: &image::RgbImage| s.sky(crop));
-            let found = segment::sky::find(&sam, &u.image, Some(&depth), score.as_ref().map(|f| f as &dyn Fn(&image::RgbImage) -> f32), &mut ticket.model_step(progress::SKY))?;
+            let models = library::module::folder(&library::module::SKY);
+            let found = segment::sky::find(&models, &u.image, &mut ticket.model_step(progress::SKY))?;
             engine::log(&format!("sky mask {}: {} in {:.2} s", path.display(), found.note, t.elapsed().as_secs_f32()));
-            let checked = if scorer.is_some() { "checked" } else { "unchecked" };
-            Ok(Out::Scene(
-                found.weights.map(|w| Arc::new(RasterData::from_weights(u.mw, u.mh, &u.back(&w, u.uw as usize, u.uh as usize)))),
-                checked.into(),
-            ))
+            Ok(Out::Scene(found.weights.map(|w| Arc::new(RasterData::from_weights(u.mw, u.mh, &u.back(&w, u.uw as usize, u.uh as usize)))), library::module::SKY.id.into()))
         }
         What::Class(g) => {
             let u = upright(path, settings)?;
@@ -460,16 +457,14 @@ pub fn update(local: &mut Option<Document>, path: &Path) -> Option<crate::subjec
                 let ranks = masks::raster::remember_depth(ranks);
                 USED.lock().unwrap_or_else(|e| e.into_inner()).push((path.to_path_buf(), id.clone(), used));
                 fill(local, What::Depth, Some(&model), &id, &ranks, &replace);
-                crate::subject_ui::set_message(path, crate::tr(if used == "embedded" { "Tiefe aus dem Foto gelesen" } else { "Tiefe geschätzt" }).to_string());
+                // the state line of the part says the result; an earlier message (a failure) goes
+                crate::subject_ui::set_message(path, String::new());
             }
             Ok(Out::Scene(Some(data), _)) => {
                 let id = masks::raster::remember(data);
                 fill(local, what, None, &id, "", &replace);
-                let m = match what {
-                    What::Class(g) => crate::trf!("{g} gefunden", g = crate::tr(class_name(g))),
-                    _ => crate::tr("Himmel gefunden").to_string(),
-                };
-                crate::subject_ui::set_message(path, m);
+                // the state line of the part says the result ("Himmel berechnet"): one line, not two
+                crate::subject_ui::set_message(path, String::new());
             }
             Ok(Out::Scene(None, _)) => {
                 let m = match what {
@@ -524,6 +519,47 @@ pub fn update(local: &mut Option<Document>, path: &Path) -> Option<crate::subjec
         });
     }
     want.map(|(w, m)| crate::subject_ui::Request::Scene(w, m))
+}
+
+/// A depth or scene computation made without the panel ([`crate::raster_fill`]): stored in the library, not yet in
+/// any photo's settings.
+pub(crate) struct Computed {
+    path: PathBuf,
+    what: What,
+    model: String,
+    out: Out,
+}
+
+/// Compute `what` for the photo (this thread; the depth rule `model` of the leaf) and store the result in the library.
+/// `Err`: failed or cancelled (see [`progress::is_cancel`]).
+pub(crate) fn compute_stored(path: &Path, settings: &Settings, what: What, model: &str, ticket: &progress::Ticket) -> Result<Computed, String> {
+    crate::subject_ui::guarded("depth/sky mask", || compute(path, settings, what, model, ticket).and_then(|o| persist(path, o))).map(|out| Computed { path: path.to_path_buf(), what, model: model.to_string(), out })
+}
+
+impl Computed {
+    /// Was something found (a scene part can be absent)?
+    pub(crate) fn found(&self) -> bool {
+        !matches!(self.out, Out::Scene(None, _))
+    }
+
+    /// Put the result into the pending or missing leaves of its rule in `local`. `false`: nothing changed.
+    pub(crate) fn fill_pending(&self, local: &mut Option<Document>) -> bool {
+        let before = local.clone();
+        match &self.out {
+            Out::Depth(data, _, used, ranks) => {
+                let id = masks::raster::remember_depth(data.clone());
+                let ranks = masks::raster::remember_depth(ranks.clone());
+                USED.lock().unwrap_or_else(|e| e.into_inner()).push((self.path.clone(), id.clone(), used));
+                fill(local, What::Depth, Some(&self.model), &id, &ranks, &[]);
+            }
+            Out::Scene(Some(data), _) => {
+                let id = masks::raster::remember(data.clone());
+                fill(local, self.what, None, &id, "", &[]);
+            }
+            Out::Scene(None, _) => {}
+        }
+        *local != before
+    }
 }
 
 /// A computation ended without a raster (nothing found, cancelled, failed – e.g. no depth map in the photo and no

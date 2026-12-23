@@ -37,8 +37,10 @@ pub(crate) struct Arrange {
     mode: Mode,
     /// photos with the keyword or one below it (background query)
     counts: Option<HashMap<i64, usize>>,
-    /// keywords marked "never export" themselves (loaded with the counts)
+    /// keywords marked "never export" with everything below them (loaded with the counts)
     marks: HashSet<i64>,
+    /// keywords marked "never export" for themselves only: their children are exported (loaded with the counts)
+    only_marks: HashSet<i64>,
     /// state of the keyword list the counts belong to
     counts_for: u64,
     counts_pending: bool,
@@ -84,7 +86,7 @@ impl Arrange {
                 cur = keywords.iter().find(|k| k.id == p).and_then(|k| k.parent);
             }
         }
-        Arrange { search: String::new(), people: false, by_count: false, open, selected, anchor: focus, mode: Mode::None, counts: None, marks: HashSet::new(), counts_for: 0, counts_pending: false, undo_start, message: None, scroll_to: focus, suggest: None }
+        Arrange { search: String::new(), people: false, by_count: false, open, selected, anchor: focus, mode: Mode::None, counts: None, marks: HashSet::new(), only_marks: HashSet::new(), counts_for: 0, counts_pending: false, undo_start, message: None, scroll_to: focus, suggest: None }
     }
 }
 
@@ -198,6 +200,12 @@ impl LibraryView {
         self.manage.arrange = Some(Arrange::new(focus, &self.keywords, self.manage.undo.len()));
     }
 
+    /// Close the dialog as its close button does (tests: a modal left open takes the keyboard from the app).
+    #[cfg(test)]
+    pub(crate) fn close_arrange(&mut self) -> bool {
+        self.manage.arrange.take().is_some()
+    }
+
     /// Open the dialog on this keyword with the input for a new term below it.
     pub(crate) fn open_arrange_with_child(&mut self, id: i64) {
         self.open_arrange(Some(id));
@@ -249,14 +257,15 @@ impl LibraryView {
         if a.counts_for != fp && !a.counts_pending {
             a.counts_pending = true;
             let started = self.in_background(
-                move |db| Ok((library::keyword_arrange::subtree_counts(&db.conn)?, library::keyword_arrange::export_marks(&db.conn)?)),
+                move |db| Ok((library::keyword_arrange::subtree_counts(&db.conn)?, library::keyword_arrange::export_marks(&db.conn)?, library::keyword_arrange::export_only_marks(&db.conn)?)),
                 move |b, _, r| {
                     if let Some(a) = &mut b.manage.arrange {
                         a.counts_pending = false;
                         a.counts_for = fp;
-                        if let Ok((c, m)) = r {
+                        if let Ok((c, m, o)) = r {
                             a.counts = Some(c);
                             a.marks = m;
+                            a.only_marks = o;
                         }
                     }
                 },
@@ -341,7 +350,7 @@ impl LibraryView {
                     let status = match (drag_status(ui, &tree), &a.message) {
                         (Some(s), _) => s,
                         (None, Some(m)) => m.clone(),
-                        (None, None) if n > 0 => crate::trf!("{n} Änderungen · ⌘Z nimmt sie einzeln zurück", n = n),
+                        (None, None) if n > 0 => crate::trf!("{n} Änderungen", n = n),
                         (None, None) => String::new(),
                     };
                     ui.add(egui::Label::new(egui::RichText::new(crate::menu::i18n::tr_msg(&status)).small().color(lr::TEXT_DIM())).truncate());
@@ -431,7 +440,7 @@ impl LibraryView {
                 let count_x = r.right() - 4.0 - count_g.size().x;
                 p.galley(egui::pos2(count_x, r.center().y - count_g.size().y / 2.0), count_g, lr::TEXT_DIM());
                 // marked "never export" (itself; the branch below inherits it)
-                if a.marks.contains(&row.id) {
+                if a.marks.contains(&row.id) || a.only_marks.contains(&row.id) {
                     p.text(egui::pos2(count_x - 8.0, r.center().y), egui::Align2::RIGHT_CENTER, "⊘", egui::FontId::proportional(10.5), lr::TEXT_DIM());
                 }
                 // drag: the selection if the row belongs to it, else this row
@@ -575,9 +584,9 @@ impl LibraryView {
                 a.suggest = Some(Suggest::default());
                 self.load_suggestions();
             }
-            Request::Export(export) => {
-                let label = if export { crate::trf!("{n} Stichwörter werden wieder exportiert", n = sel.len()) } else { crate::trf!("{n} Stichwörter werden nicht exportiert", n = sel.len()) };
-                self.keyword_job(label, move |db| arrange::set_export(db, &sel, export));
+            Request::Export(mark) => {
+                let label = if mark == arrange::ExportMark::Export { crate::trf!("{n} Stichwörter werden wieder exportiert", n = sel.len()) } else { crate::trf!("{n} Stichwörter werden nicht exportiert", n = sel.len()) };
+                self.keyword_job(label, move |db| arrange::set_export_mark(db, &sel, mark));
             }
             Request::Open(id, open) => {
                 if open {
@@ -637,8 +646,8 @@ enum Request {
     Delete,
     Show,
     Open(i64, bool),
-    /// mark the selection "never export" (false) or take the mark away (true)
-    Export(bool),
+    /// set the export mark of the selection (never export with everything below / this one only / take it away)
+    Export(library::keyword_arrange::ExportMark),
     /// open the suggestions for ordering
     Suggest,
     /// take the "never export" marks over from the Lightroom catalog (question first)
@@ -828,15 +837,26 @@ fn arrange_properties(ui: &mut egui::Ui, a: &mut Arrange, tree: &Tree, count: &d
             heading(ui, &crate::trf!("{n} Stichwörter gewählt", n = many.len()));
         }
     }
-    // the export mark of the selection (holds for everything below; Lightroom "include on export")
+    // the export mark of the selection (Lightroom "include on export"): the keyword alone or with everything below it
     if !sel.is_empty() && sel.iter().all(|id| tree.by_id.get(id).is_some_and(|k| !k.person)) {
-        let marked = sel.iter().all(|id| a.marks.contains(id));
+        use library::keyword_arrange::ExportMark;
+        let branch = sel.iter().all(|id| a.marks.contains(id));
+        let marked = branch || sel.iter().all(|id| a.marks.contains(id) || a.only_marks.contains(id));
         let inherited = !marked && sel.iter().any(|id| tree.chain(*id).iter().any(|p| *p != *id && a.marks.contains(p)));
         let mut on = marked;
         let r = ui.add_enabled_ui(!inherited, |ui| crate::lr::checkbox(ui, &mut on, crate::tr("Nicht exportieren"))).inner;
-        lr::hover_tip(ui, &r, crate::tr(if inherited { "Ein Oberbegriff ist schon als „nicht exportieren“ markiert" } else { "Gilt mit allem darunter: diese Stichwörter kommen nicht in exportierte Dateien" }));
+        lr::hover_tip(ui, &r, crate::tr(if inherited { "Ein Oberbegriff ist schon als „nicht exportieren“ markiert" } else { "Diese Stichwörter kommen nicht in exportierte Dateien" }));
         if r.changed() {
-            *request = Some(Request::Export(!on));
+            *request = Some(Request::Export(if on { ExportMark::Branch } else { ExportMark::Export }));
+        }
+        // with sub-terms: stay out together with them, or alone (they are exported)
+        if marked && sel.iter().any(|id| tree.children.get(&Some(*id)).is_some_and(|v| !v.is_empty())) {
+            let mut all = branch;
+            let r = lr::switch_label(ui, &mut all, crate::tr("Mit allem darunter"));
+            lr::hover_tip(ui, &r, crate::tr("Aus: nur dieses Stichwort bleibt draußen, die Unterbegriffe werden exportiert"));
+            if r.clicked() {
+                *request = Some(Request::Export(if all { ExportMark::Branch } else { ExportMark::Only }));
+            }
         }
     }
     ui.add_space(8.0);

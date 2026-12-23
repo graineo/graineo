@@ -99,7 +99,7 @@ pub fn run(db: &Db, max: usize, cancel: &AtomicBool, pace: &dyn Fn() -> Pace, pr
                 .collect();
             parts.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect()
         });
-        let tx = db.conn.unchecked_transaction().map_err(f)?;
+        let tx = db.bulk_tx().map_err(f)?;
         for r in read {
             if let Some(a) = r.exif {
                 crate::exif::store(&tx, r.id, r.x3f, a, r.readable).map_err(f)?;

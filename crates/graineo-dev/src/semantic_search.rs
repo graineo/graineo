@@ -66,6 +66,7 @@ pub fn run(a: &[String]) -> Result<()> {
     std::fs::write(&cache_txt, txt)?;
     std::fs::write(&cache_bin, bin)?;
     println!("{} photos with vector", names.len());
+    let anchors = library::semantic_anchor::Anchors::build(&|t| txt_enc.embed(t), &vecs, None);
     let tsv = std::fs::read_to_string(&a[1])?;
     let levels = [0.0f32, 0.25, 0.5, 0.75, 1.0];
     let top_names = |l: &[library::similar::Scored], n: usize| -> Vec<String> {
@@ -89,16 +90,16 @@ pub fn run(a: &[String]) -> Result<()> {
         let cos: f32 = qd.iter().zip(&qe).map(|(a, b)| a * b).sum();
         // mean of both query vectors: top-20 overlap with the English list
         let mix: Vec<f32> = { let m: Vec<f32> = qd.iter().zip(&qe).map(|(a, b)| a + b).collect(); let n = m.iter().map(|x| x * x).sum::<f32>().sqrt(); m.iter().map(|x| x / n).collect() };
-        let lmix = scored(&vecs, None, &mix, 500);
-        let len = scored(&vecs, None, &qe, 500);
-        let ld = scored(&vecs, None, &qd, 500);
+        let lmix = scored(&vecs, None, &anchors, &mix, 500);
+        let len = scored(&vecs, None, &anchors, &qe, 500);
+        let ld = scored(&vecs, None, &anchors, &qd, 500);
         let top = |l: &[library::similar::Scored]| -> Vec<i64> { l.iter().take(20).map(|s| s.file).collect() };
         let (te, td, tm) = (top(&len), top(&ld), top(&lmix));
         let ov = |a: &[i64], b: &[i64]| a.iter().filter(|x| b.contains(x)).count();
         cosl.push_str(&format!("{}\t{}\t{:.3}\t{}\t{}\t{}\n", c[0], c[1], cos, ov(&td, &te), ov(&tm, &te), ov(&tm, &td)));
         for (lang, text) in [("de", c[0]), ("en", c[1])] {
             let q = txt_enc.embed(text);
-            let l = scored(&vecs, None, &q, 500);
+            let l = scored(&vecs, None, &anchors, &q, 500);
             let z = |i: usize| l.get(i).map_or(f32::NAN, |s| s.z);
             summary.push_str(&format!("{}\t{lang}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t", text, z(0), z(9), z(19), z(49), z(l.len() / 2)));
             for s in levels {

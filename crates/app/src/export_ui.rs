@@ -167,11 +167,13 @@ impl App {
         let sel = self.selection().len();
         let visible = self.visible().len();
         let all = self.entries.len();
+        // photos set aside are not counted (nor exported) by "Gefilterte" and "Alle" (sequence_scope.rs)
+        let (shown_n, all_n) = (self.without_aside(self.visible()).len(), self.without_aside((0..all).collect()).len());
         let mut options: Vec<(usize, String)> = vec![(0, if sel > 1 { crate::trf!("Auswahl · {a}", a = sel) } else { crate::tr("Dieses Foto").into() })];
         if visible != all {
-            options.push((1, crate::trf!("Gefilterte · {a}", a = visible)));
+            options.push((1, crate::trf!("Gefilterte · {a}", a = shown_n)));
         }
-        options.push((2, crate::trf!("Alle · {a}", a = all)));
+        options.push((2, crate::trf!("Alle · {a}", a = all_n)));
         let mut scope = self.export_scope.min(2);
         if scope == 1 && visible == all {
             scope = 0;
@@ -183,8 +185,8 @@ impl App {
     /// their number comes second.
     pub(crate) fn export_scope_items(&self, scope: usize) -> (Vec<usize>, usize) {
         let items: Vec<usize> = match scope {
-            1 => self.visible(),
-            2 => (0..self.entries.len()).collect(),
+            1 => self.without_aside(self.visible()),
+            2 => self.without_aside((0..self.entries.len()).collect()),
             // without a selection: the active photo (grid cursor, open photo)
             _ => Some(self.selection()).filter(|s| !s.is_empty()).or_else(|| self.active_entry().map(|i| vec![i])).unwrap_or_default(),
         };

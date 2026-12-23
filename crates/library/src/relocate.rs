@@ -185,8 +185,10 @@ impl Operation {
     }
 }
 
-/// Sidecars of an image that move along: (old path, new path at the new location/root).
-pub fn companions(image: &Path, target: &Path) -> Vec<(PathBuf, PathBuf)> {
+/// Sidecars of an image that move along: (old path, new path at the new location/root). `jpeg_is_half` answers for the
+/// name of a same-named JPEG beside a RAW whether it is that RAW's camera JPEG (`pair_version::jpeg_beside`); only
+/// those move along, a panorama of the same name stays.
+pub fn companions(image: &Path, target: &Path, jpeg_is_half: &dyn Fn(&str) -> bool) -> Vec<(PathBuf, PathBuf)> {
     let (Some(dir), Some(name), Some(stem)) = (image.parent(), image.file_name().map(|n| n.to_string_lossy().to_string()), image.file_stem().map(|n| n.to_string_lossy().to_string())) else { return Vec::new() };
     let (Some(dst_dir), Some(dst_name), Some(dst_stem)) = (target.parent(), target.file_name().map(|n| n.to_string_lossy().to_string()), target.file_stem().map(|n| n.to_string_lossy().to_string())) else { return Vec::new() };
     let fm = crate::format_from_extension(&name).unwrap_or("");
@@ -207,7 +209,7 @@ pub fn companions(image: &Path, target: &Path) -> Vec<(PathBuf, PathBuf)> {
     if raw {
         for n in &siblings {
             let p = Path::new(n);
-            if p.file_stem().is_some_and(|s| s.to_string_lossy() == stem) && crate::format_from_extension(n) == Some("JPG") {
+            if p.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase() == stem.to_lowercase()) && crate::format_from_extension(n) == Some("JPG") && n.as_str() != name && jpeg_is_half(n) {
                 let ext = p.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
                 v.push((dir.join(n), dst_dir.join(format!("{dst_stem}.{ext}"))));
                 // the JPEG's own sidecar (`NAME.JPG.xmp`) moves with it
@@ -410,7 +412,8 @@ pub fn plan_files(db: &Db, files: &[i64], target_dir: &Path, new_name: Option<&s
         }
         v.steps.push(Step::new(p.clone(), target.clone()));
         v.changes.push(Change::File(d, ao, old_name.clone(), dst_id, nn.clone()));
-        for (a, b) in companions(&p, &target) {
+        let half = |jpeg: &str| !matches!(crate::pair_version::jpeg_beside(&db.conn, d, jpeg), crate::pair_version::Beside::Own);
+        for (a, b) in companions(&p, &target, &half) {
             if seen.insert(a.clone()) {
                 // camera JPEG as an image of its own in the library? Then update it there too.
                 if let Some(bn) = b.file_name().map(|x| x.to_string_lossy().to_string()) {
@@ -533,6 +536,13 @@ pub(crate) fn db_applied(db: &Db, a: &[Change]) -> Option<bool> {
                 has(new) && !has(old)
             }
             Change::RootPath(id, _, new) => db.conn.query_row("SELECT path FROM root_folder WHERE id=?1", [id], |r| r.get::<_, String>(0)).ok()? == *new,
+            // a folder with its subfolders went over: none of the source prefix is left in the source root (which may be
+            // gone) and the target prefix has folders. (`CreateRoot`/`DropRoot` are in the same transaction as the
+            // subtree: it speaks for them.)
+            Change::Subtree(fr, fp, tr, tp) => {
+                let count = |root: &str, prefix: &str| db.conn.query_row("SELECT count(*) FROM folder o JOIN root_folder s ON s.id = o.root WHERE s.path = ?1 AND substr(o.path, 1, length(?2)) = ?2", params![root, prefix], |r| r.get::<_, i64>(0)).ok();
+                count(fr, fp)? == 0 && count(tr, tp)? > 0
+            }
             _ => continue,
         };
         checked = true;
@@ -611,6 +621,43 @@ pub(crate) fn apply_tx(tx: &rusqlite::Transaction, a: &[Change], reverse: bool) 
     Ok(())
 }
 
+/// Folders (source and target of every step) of operations running right now. The writer of metadata into JPEG files
+/// leaves files in them alone ([`touches`]): a file replaced after it was copied would leave the old state at the target.
+static BUSY: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) struct BusyGuard(Vec<PathBuf>);
+
+impl BusyGuard {
+    pub(crate) fn new(paths: Vec<PathBuf>) -> BusyGuard {
+        BUSY.lock().unwrap_or_else(|e| e.into_inner()).extend(paths.iter().cloned());
+        BusyGuard(paths)
+    }
+
+    fn of(v: &Operation) -> BusyGuard {
+        let mut paths: Vec<PathBuf> = v.steps.iter().flat_map(|s| [s.from.parent(), s.by_key.parent()]).flatten().map(Path::to_path_buf).collect();
+        paths.sort();
+        paths.dedup();
+        BusyGuard::new(paths)
+    }
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        let mut b = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        for p in &self.0 {
+            if let Some(i) = b.iter().position(|x| x == p) {
+                b.remove(i);
+            }
+        }
+    }
+}
+
+/// Does an operation running right now move files out of or into `folder` (or folders inside it, or around it)?
+pub fn touches(folder: &str) -> bool {
+    let r = Path::new(folder);
+    BUSY.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p.starts_with(r) || r.starts_with(p))
+}
+
 /// Execute (or continue) an operation. If a step fails, the steps already executed are
 /// reverted (all or nothing); the library is changed only after the last step.
 pub fn execute_step(db: &Db, v: &mut Operation, dispose: Dispose) -> Result<(), String> {
@@ -623,6 +670,7 @@ pub fn execute_step(db: &Db, v: &mut Operation, dispose: Dispose) -> Result<(), 
 pub fn execute_with(db: &Db, v: &mut Operation, cancel: Option<&std::sync::atomic::AtomicBool>, progress: &mut dyn FnMut(usize, u64), dispose: Dispose) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     crate::backup_view::refuse()?;
+    let _busy = BusyGuard::of(v);
     let trash = trash_with(db, dispose);
     let trash: Trash = &trash;
     if v.status == "rolling_back" || v.status == "undoing" {
@@ -804,6 +852,7 @@ pub fn undo(db: &Db, v: &mut Operation, dispose: Dispose) -> Result<(), String> 
     if v.steps.iter().any(|s| s.keep) {
         return Err(format!("„{}“ lässt sich nicht rückgängig machen – bitte mit „Verschieben nach …“ zurückholen", v.title));
     }
+    let _busy = BusyGuard::of(v);
     v.status = "undoing".into();
     v.save()?;
     let trash = trash_with(db, dispose);
@@ -943,6 +992,36 @@ mod tests {
         assert_eq!(u.db.file_path(id), Some(f.join("a.jpg")));
     }
 
+    /// "Move to …" and "Rename" of a RAW take its camera JPEG along (also when the names differ in case), not a
+    /// same-named panorama; the panorama keeps its folder, its name and its library row.
+    #[test]
+    fn a_panorama_of_the_same_name_stays_when_the_raw_moves() {
+        let u = env();
+        let f = u.dir.join("fotos");
+        std::fs::create_dir_all(f.join("neu")).unwrap();
+        let root = u.db.create_root(&format!("{}/", crate::nfc(&f.to_string_lossy())), "fotos", "own", None).unwrap();
+        let folder = u.db.create_folder(root, "", None).unwrap();
+        u.db.create_folder(root, "neu/", None).unwrap();
+        let add = |name: &str, format: &str, w: i64, h: i64| {
+            std::fs::write(f.join(name), b"x").unwrap();
+            u.db.conn.execute("INSERT INTO file(folder, name, format, width, height) VALUES(?1, ?2, ?3, ?4, ?5)", params![folder, name, format, w, h]).unwrap();
+            let file = u.db.conn.last_insert_rowid();
+            u.db.conn.execute("INSERT INTO image(file) VALUES(?1)", [file]).unwrap();
+            file
+        };
+        let raw = add("A.CR3", "CR3", 6000, 4000);
+        add("a.JPG", "JPG", 6000, 4000);
+        add("A.jpeg", "JPG", 14000, 4000);
+        let v = plan_files(&u.db, &[raw], &f.join("neu"), None).unwrap();
+        let moved: Vec<String> = v.steps.iter().map(|s| s.from.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert!(moved.contains(&"A.CR3".to_string()) && moved.contains(&"a.JPG".to_string()), "{moved:?}");
+        assert!(!moved.contains(&"A.jpeg".to_string()), "the panorama stays: {moved:?}");
+        assert_eq!(v.changes.len(), 2, "the panorama keeps its library row");
+        // renaming the RAW: the same
+        let v = plan_files(&u.db, &[raw], &f, Some("Paris")).unwrap();
+        assert!(v.steps.iter().all(|s| s.from.file_name().unwrap() != "A.jpeg"));
+    }
+
     /// An excluded target folder is lifted only when the move is carried out; planning alone changes nothing.
     #[test]
     fn exclusion_lifted_only_on_execute() {
@@ -1052,6 +1131,7 @@ mod tests {
         drop(u);
     }
 
+    #[cfg(unix)]
     #[test]
     fn copy_path_overwrites_nothing_and_follows_no_link() {
         let u = env();

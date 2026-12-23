@@ -73,7 +73,7 @@ impl LibraryView {
                     dialog::hint(ui, &crate::trf!("Quelle: {q}", q = q.display()));
                 }
                 if !source_there {
-                    dialog::warning(ui, crate::tr("Die Quelle ist gerade nicht verbunden (Karte einlegen oder Laufwerk verbinden)."));
+                    dialog::warning(ui, crate::tr("Die Quelle ist nicht verbunden."));
                 }
             },
             Buttons { cancel: "Verwerfen", primary: Some(("Rest importieren", dialog::Style::Normal, source_there)), enter: crate::dialog::Enter::Auto },

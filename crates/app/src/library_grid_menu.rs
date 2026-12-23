@@ -21,6 +21,11 @@ impl LibraryView {
         self.jump_bar.on = !self.jump_bar.on;
     }
 
+    /// The menu entry View → "Erzählband" and the row of the menu "Raster".
+    pub(crate) fn toggle_band(&mut self) {
+        self.toggle_story_band();
+    }
+
     /// ⌥H and the menu entry View → "Gruppenüberschriften".
     pub(crate) fn toggle_group_heads(&mut self) {
         self.group_dividers = !self.group_dividers;
@@ -39,7 +44,7 @@ impl LibraryView {
     /// Tells the menu bar what the switches show now (checked only where they apply).
     pub(super) fn publish_grid_switches(&self) {
         let applies = self.jump_bar_applies();
-        grid_switches::publish(self.jump_bar.on && applies, self.group_dividers && applies);
+        grid_switches::publish(self.jump_bar.on && applies, self.group_dividers && applies, self.story_band && self.story_band_applies());
     }
 
     /// One line under "Sprungleiste", worded for the shown sort order.
@@ -50,6 +55,8 @@ impl LibraryView {
             SortOrder::Stars => crate::tr("Zur Sternezahl springen"),
             SortOrder::Aesthetic => crate::tr("Zum Wertebereich springen"),
             SortOrder::Field(_) => crate::tr("Zum Wert springen"),
+            SortOrder::Own if self.sequence_has_groups() => crate::tr("Zum Kapitel springen"),
+            SortOrder::Own => crate::tr("Nicht bei dieser Reihenfolge"),
         }
         .to_string()
     }
@@ -83,6 +90,11 @@ impl LibraryView {
             }
             if switch_row(ui, heads, &crate::tr("Gruppenüberschriften"), &sub(&heads_hint), grid_switches::GROUP_HEADS, applies) {
                 self.toggle_group_heads();
+            }
+            let band_applies = self.story_band_applies();
+            let band_hint = if band_applies { crate::tr("Die ganze Folge als Band") } else { why.clone() };
+            if switch_row(ui, self.story_band && band_applies, &crate::tr("Erzählband"), &band_hint, "", band_applies) {
+                self.toggle_story_band();
             }
         });
     }

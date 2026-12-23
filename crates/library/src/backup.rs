@@ -270,10 +270,16 @@ pub fn list(dir: &Path) -> Vec<PathBuf> {
 
 /// Already backed up today (packed or, from before the update, unpacked)?
 pub fn due(db: &Db) -> bool {
+    due_at(&target(db))
+}
+
+/// [`due`] for the backup folder `dir` (looks at the drive: not for the interface thread, the folder may be on a
+/// network drive).
+pub fn due_at(dir: &Path) -> bool {
     if crate::backup_view::active().is_some() {
         return false;
     }
-    let (dir, d) = (target(db), today());
+    let d = today();
     !dir.join(format!("library-{d}{PACKED}")).exists() && !dir.join(format!("library-{d}.sqlite")).exists()
 }
 
@@ -1061,6 +1067,7 @@ mod tests {
             let (f0, i0) = images[0];
             sql("INSERT INTO image(file, copy, stars) VALUES(?1, 'Copy 1', 2)", &[&f0]);
             sql("INSERT INTO develop_state(file, copy, settings, settings_time) VALUES(?1, 'Copy 1', '{\"exposure\":9}', 60)", &[&f0]);
+            sql("INSERT INTO develop_snapshot(file, copy, name, position, settings, created, updated) VALUES(?1, '', 'Snap', 1, '{}', 5, 5), (?1, 'Copy 1', 'Snap copy', 2, '{}', 6, 6)", &[&f0]);
             sql("INSERT INTO keyword(name) VALUES('Tiere')", &[]);
             let parent = db.conn.last_insert_rowid();
             sql("INSERT INTO keyword(name, parent) VALUES('Katze', ?1)", &[&parent]);
@@ -1082,6 +1089,7 @@ mod tests {
         let after = (n("SELECT COUNT(*) FROM develop_state"), n("SELECT COUNT(*) FROM image WHERE copy IS NOT NULL"), n("SELECT COUNT(*) FROM image_keyword"), n("SELECT COUNT(*) FROM collection_image"));
         assert_eq!(after, before, "before/after {before:?} {after:?}");
         assert_eq!(n("SELECT COUNT(*) FROM develop_step"), 3);
+        assert_eq!(n("SELECT COUNT(*) FROM develop_snapshot"), 2, "snapshots of the previous library are carried");
         let (stars, flag, label, caption): (i64, i64, i64, String) = db
             .conn
             .query_row("SELECT i.stars, i.flag, i.label, i.caption FROM image i JOIN file d ON d.id = i.file WHERE d.name = 'p2.jpg' AND i.copy IS NULL", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))

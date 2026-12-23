@@ -9,8 +9,8 @@
 //!   function is called), is one step of its own for ⌘Z ([`crate::history::Hint::auto_of`]) and says in the status
 //!   what it set. A button that cannot act is locked and its tooltip says why. It replaces the "Auto" button that
 //!   appeared on the display while hovering it. "AUTO" itself is a button (1.9.4): a click applies the automatic
-//!   settings chosen with a right-click on it (all four by default, `auto_choice.rs`), as ⇧-click on a button
-//!   applies all four.
+//!   settings chosen with a right-click on it (all four by default, `auto_choice.rs`); ⌥A and a middle click on the
+//!   photo do the same. The four buttons act only for themselves.
 //!
 //! The shooting data line that stood under the display is gone: time, aperture, ISO and focal length are in the info
 //! bar in the photo (I) and in the Info tray. The values under the pointer, which took that line's place while the
@@ -313,12 +313,16 @@ pub(crate) fn auto_off_tip(a: Auto) -> String {
 
 fn auto_label_tip(choice: crate::auto_choice::Choice) -> String {
     let names: Vec<String> = choice.chosen().into_iter().map(|a| crate::tr(a.area()).to_string()).collect();
+    let key = crate::shortcuts::display(AUTO_CHOSEN_SHORTCUT);
     if names.is_empty() {
-        crate::tr("Keine Autos gewählt (Rechtsklick: wählen)").to_string()
+        format!("{} ({key})", crate::tr("Keine Autos gewählt (Rechtsklick: wählen)"))
     } else {
-        crate::trf!("Gewählte Autos anwenden: {list} (Rechtsklick: wählen)", list = names.join(", "))
+        format!("{} ({key})", crate::trf!("Gewählte Autos anwenden: {list} (Rechtsklick: wählen)", list = names.join(", ")))
     }
 }
+
+/// Shortcut id of "apply the chosen automatic settings" (⌥A), the same as a click on "AUTO".
+pub(crate) const AUTO_CHOSEN_SHORTCUT: &str = "auto_chosen";
 
 /// Right-click on "AUTO": the four automatic settings with a check mark each (several at once); the menu stays open
 /// while choosing. Test hook (own data folder only): `GRAINEO_HIST_TIP=automenu` shows it open.
@@ -656,7 +660,7 @@ impl App {
         };
         match blocked {
             None if photos > 1 => crate::trf!("{t} – für {n} Fotos, jedes mit eigenem Ergebnis", t = lr::with_shortcut(a.title(), a.shortcut()), n = photos),
-            None => crate::trf!("{t} · ⇧-Klick: alle vier", t = lr::with_shortcut(a.title(), a.shortcut())),
+            None => lr::with_shortcut(a.title(), a.shortcut()),
             Some(why) => format!("{} – {}", crate::tr(a.title()), crate::tr(why)),
         }
     }
@@ -692,8 +696,6 @@ impl App {
         let now = ui.input(|i| i.time);
         let mut x = left;
         let mut run = None;
-        // ⇧-click: every automatic setting of the row at once (issue #12)
-        let mut all = false;
         for (i, a) in Auto::ALL.into_iter().enumerate() {
             let r = Rect::from_min_size(pos2(x, buttons_top), vec2(widths[i], ROW_H));
             x += widths[i] + AUTO_GAP;
@@ -716,7 +718,6 @@ impl App {
             test_tip(ui, &resp, &format!("auto{i}"), &tip);
             if resp.clicked() && on {
                 run = Some(a);
-                all = ui.input(|i| i.modifiers.shift);
             }
         }
         // test hook (only with GRAINEO_DATA_DIR): GRAINEO_HIST_AUTO="<button 0…3>@<s>;…" presses the buttons as a click
@@ -727,10 +728,8 @@ impl App {
             let plan = plan.get_or_insert_with(|| {
                 engine::env::var("GRAINEO_HIST_AUTO").unwrap_or_default().split(';').filter_map(|p| {
                     let (i, t) = p.split_once('@')?;
-                    // "all" = ⇧-click
                     // "label" = a click on "AUTO" (the chosen ones)
                 let i = match i.trim() {
-                    "all" => 9,
                     "label" => 8,
                     i => i.parse().ok()?,
                 };
@@ -739,10 +738,7 @@ impl App {
             });
             if let Some(k) = plan.iter().position(|(_, t)| now >= *t) {
                 let (i, _) = plan.remove(k);
-                if i == 9 {
-                    run = Some(Auto::WhiteBalance);
-                    all = true;
-                } else if i == 8 {
+                if i == 8 {
                     apply_chosen = true;
                 } else if let Some(a) = Auto::ALL.get(i) {
                     run = run.or(Some(*a));
@@ -755,22 +751,12 @@ impl App {
         if apply_chosen {
             self.run_autos(&crate::auto_choice::get().chosen(), now);
         } else if let Some(a) = run {
-            if all {
-                self.run_all_autos(now);
-            } else {
-                self.run_auto(a, now);
-            }
+            self.run_auto(a, now);
         }
     }
 
-    /// ⇧-click on the auto row: all its automatic settings that can act, in the order of the row (each one step for
-    /// ⌘Z); with several photos selected each photo gets its own result as with "Auto anwenden ▸".
-    pub(crate) fn run_all_autos(&mut self, now: f64) {
-        self.run_autos(&Auto::ALL, now);
-    }
-
     /// The automatic settings of `which` that can act, in the order of the row (a click on "AUTO": the user's
-    /// choice), as [`Self::run_all_autos`].
+    /// choice; each one step for ⌘Z); with several photos selected each photo gets its own result as with "Auto anwenden ▸".
     pub(crate) fn run_autos(&mut self, which: &[Auto], now: f64) {
         let autos: Vec<Auto> = Auto::ALL.into_iter().filter(|a| which.contains(a) && self.auto_blocked(*a).is_none()).collect();
         if engine::env::var_os("GRAINEO_DATA_DIR").is_some() {
@@ -856,5 +842,7 @@ mod tests {
         assert_eq!(crate::shortcuts::display("wb_auto"), "⇧⌘U");
         #[cfg(target_os = "macos")]
         assert_eq!(crate::shortcuts::display("auto_tone"), "⌘U");
+        #[cfg(target_os = "macos")]
+        assert_eq!(crate::shortcuts::display(AUTO_CHOSEN_SHORTCUT), "⌥A");
     }
 }

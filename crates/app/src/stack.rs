@@ -179,7 +179,7 @@ fn render_one(a: &RerenderTask, cache: &preview::Cache) -> Result<bool, String> 
     let small = downscale(&rgb, small_level);
     // the offline copy (large level) only for photos whose file in the library (the key) lies on another drive, and
     // then in the chosen level from the full development (the render above has only ≈ 2.8 MP)
-    let offline = preview::offline_enabled() && !library::platform::on_startup_volume(&a.path);
+    let offline = preview::offline_enabled() && !library::platform::on_cache_volume(&a.path);
     // the store by image ID (the start values are not tied to a fingerprint: none is noted)
     use preview::store::{Kind, Look, Mark, Space, Written};
     let mark = Mark { look: Look::Developed, fp: None, src: None, rev: 0 };

@@ -29,6 +29,10 @@ fn pairs_go_whole_when_closed_and_by_halves_when_opened() {
     // the library: seven RAW+JPEG shots and one JPEG of its own
     let (shots, single) = {
         let db = Db::standard().unwrap();
+        // the library of the test process is shared: start from an empty one, whatever other tests left behind
+        for t in ["image", "file", "folder", "root_folder"] {
+            db.conn.execute(&format!("DELETE FROM {t}"), []).unwrap();
+        }
         let root = db.create_root(&format!("{}/", library::nfc(&base.to_string_lossy())), "pairs", "own", None).unwrap();
         let folder = db.create_folder(root, "fotos/", None).unwrap();
         let mut second = 0;

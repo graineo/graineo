@@ -172,6 +172,66 @@ pub fn on_startup_volume(p: &Path) -> bool {
     }
 }
 
+/// Does the file or folder `p` lie on the same drive as the cache? Photos there need no offline copy: the copy would
+/// sit on the same drive as the original. At the standard place of the cache this is [`on_startup_volume`] (the
+/// cache lies on the startup volume), so nothing changes without a chosen place. Like [`on_startup_volume`] it never
+/// touches a mounted external volume, and it works for paths that are not reachable right now.
+pub fn on_cache_volume(p: &Path) -> bool {
+    if !sysdirs::cache_root::is_custom() {
+        return on_startup_volume(p);
+    }
+    volume_key(p) == volume_key(&sysdirs::cache_root::root())
+}
+
+/// Does a photo at `p` need no offline copy of its preview, because the original is as quickly there as the cache
+/// is? Yes on the drive of the cache and on the startup volume: with the cache on an external drive the photos of the
+/// startup volume are local as well, a copy of them would help nothing. Without a chosen place of the cache both are
+/// the startup volume ([`on_cache_volume`]). Pure over the two drive answers: [`needs_no_offline_copy_with`].
+pub fn needs_no_offline_copy(p: &Path) -> bool {
+    needs_no_offline_copy_with(on_cache_volume(p), on_startup_volume(p))
+}
+
+/// [`needs_no_offline_copy`] from its two answers (`on_cache`, `on_startup`).
+pub fn needs_no_offline_copy_with(on_cache: bool, on_startup: bool) -> bool {
+    on_cache || on_startup
+}
+
+/// Which drive a path is on, as text (not reachable paths work too): `win:c:`, `unc:server/share`, `startup`,
+/// `vol:NAME` (macOS `/Volumes/NAME`, Linux mount points below `/media`, `/mnt`, `/run/media`), else the device.
+pub fn volume_key(p: &Path) -> String {
+    let text = sysdirs::strip_verbatim(&p.to_string_lossy()).to_string();
+    let b = text.as_bytes();
+    if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+        return format!("win:{}", text[..2].to_ascii_lowercase());
+    }
+    if let Some(rest) = text.strip_prefix("\\\\").or_else(|| text.strip_prefix("//")) {
+        let parts: Vec<&str> = rest.split(['\\', '/']).filter(|c| !c.is_empty()).take(2).collect();
+        return format!("unc:{}", parts.join("/").to_lowercase());
+    }
+    if on_startup_volume(p) {
+        return "startup".into();
+    }
+    if let Some(k) = mount_dir_key(&text) {
+        return k;
+    }
+    match p.ancestors().find_map(device) {
+        Some(d) => format!("dev:{d}"),
+        None => format!("path:{text}"),
+    }
+}
+
+/// `vol:NAME` for a path below a mount directory (text only): `/Volumes/NAME`, `/mnt/NAME`, `/media/NAME`,
+/// `/media/<user>/NAME`, `/run/media/<user>/NAME`.
+fn mount_dir_key(text: &str) -> Option<String> {
+    let comps: Vec<&str> = text.split('/').filter(|c| !c.is_empty()).collect();
+    match comps.as_slice() {
+        // the longer Linux forms first: `/media/<user>/<label>` is the drive `<label>`, not `<user>`
+        ["run", "media", _user, name, ..] | ["media", _user, name, ..] => Some(format!("vol:{name}")),
+        ["Volumes", name, ..] | ["mnt", name, ..] | ["media", name] => Some(format!("vol:{name}")),
+        _ => None,
+    }
+}
+
 /// macOS: is this mount point the startup volume (the system `/` or its data volume)?
 pub fn startup_mount_point(m: &str) -> bool {
     m == "/" || m == "/System/Volumes/Data"
@@ -408,6 +468,45 @@ mod tests {
         // 2026-11-25 00:00:00 UTC
         assert_eq!(filetime_to_unix(116_444_736_000_000_000 + 1_795_564_800 * 10_000_000), Some(1_795_564_800));
         assert_eq!(filetime_to_unix(5), None);
+    }
+
+    #[test]
+    fn linux_mount_dirs_name_the_drive_not_the_user() {
+        assert_eq!(mount_dir_key("/media/u/A/x").as_deref(), Some("vol:A"));
+        assert_ne!(mount_dir_key("/media/u/A/x"), mount_dir_key("/media/u/B/x"));
+        assert_eq!(mount_dir_key("/run/media/u/T7/x").as_deref(), Some("vol:T7"));
+        assert_eq!(mount_dir_key("/mnt/nas/x").as_deref(), Some("vol:nas"));
+        assert_eq!(mount_dir_key("/media/cdrom").as_deref(), Some("vol:cdrom"));
+        assert_eq!(mount_dir_key("/home/u/x"), None);
+    }
+
+    #[test]
+    fn drives_as_text() {
+        assert_eq!(volume_key(Path::new("D:\\Fotos\\a.cr3")), "win:d:");
+        assert_eq!(volume_key(Path::new("d:/x")), "win:d:");
+        assert_eq!(volume_key(Path::new("\\\\?\\E:\\x")), "win:e:");
+        assert_eq!(volume_key(Path::new("\\\\NAS\\Fotos\\a")), "unc:nas/fotos");
+        assert_eq!(volume_key(Path::new("\\\\?\\UNC\\NAS\\Fotos\\a")), "unc:nas/fotos");
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(volume_key(Path::new("/Volumes/CACHETEST/a/b")), "vol:CACHETEST");
+            assert_ne!(volume_key(Path::new("/Volumes/CACHETEST/a")), volume_key(Path::new("/Volumes/OTHER/a")));
+            assert_eq!(volume_key(Path::new("/Users/x/Pictures/a.jpg")), "startup");
+        }
+        // without a chosen place the cache lies on the startup volume: the same answer as before
+        let t = std::env::temp_dir();
+        assert_eq!(on_cache_volume(&t), on_startup_volume(&t));
+        assert_eq!(on_cache_volume(Path::new("/Volumes/NOT-THERE/a")), on_startup_volume(Path::new("/Volumes/NOT-THERE/a")));
+    }
+
+    #[test]
+    fn startup_photos_need_no_offline_copy_with_an_external_cache() {
+        // cache on an external drive: a photo of the startup volume is not on the cache drive, but needs no copy
+        assert!(needs_no_offline_copy_with(false, true));
+        assert!(needs_no_offline_copy_with(true, false));
+        assert!(needs_no_offline_copy_with(true, true));
+        assert!(!needs_no_offline_copy_with(false, false), "a network share or other drive keeps its offline copy");
+        assert!(needs_no_offline_copy(&std::env::temp_dir()));
     }
 
     #[test]

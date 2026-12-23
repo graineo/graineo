@@ -371,9 +371,9 @@ impl App {
                         self.status = crate::trf!("{n} Fotos nicht gespeichert: {e}", n = errors, e = error.unwrap_or_default());
                     } else if j.quiet {
                     } else if cancelled && j.record {
-                        self.status = crate::trf!("Abgebrochen: {k} von {n} Fotos geändert (⌘Z nimmt es zurück)", k = crate::library_ui::thousands(j.done), n = crate::library_ui::thousands(j.total));
+                        self.status = crate::trf!("Abgebrochen: {k} von {n} Fotos geändert", k = crate::library_ui::thousands(j.done), n = crate::library_ui::thousands(j.total));
                     } else if j.record {
-                        self.status = crate::trf!("Auf {n} Fotos angewendet (⌘Z nimmt es zurück)", n = crate::library_ui::thousands(n));
+                        self.status = crate::trf!("Auf {n} Fotos angewendet", n = crate::library_ui::thousands(n));
                     }
                     if self.multi.undo_after && self.multi.jobs.is_empty() {
                         self.multi.undo_after = false;
@@ -385,7 +385,7 @@ impl App {
     }
 
     /// One saved block: the photos take their new settings (shown preview stays until the new one is rendered).
-    fn multi_block(&mut self, changes: &[(Change, engine::meta::Meta)]) {
+    pub(crate) fn multi_block(&mut self, changes: &[(Change, engine::meta::Meta)]) {
         if changes.is_empty() {
             return;
         }

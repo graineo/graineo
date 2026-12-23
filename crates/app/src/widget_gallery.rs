@@ -29,9 +29,9 @@ const WIDTHS: [f32; 3] = [200.0, 260.0, 300.0];
 fn samples() -> Vec<pattern::Sample> {
     let cam = |c: &str| library::folder_pattern::CameraVars { make: "SIGMA".into(), camera: c.into(), sensor: "Foveon".into(), serial: "9431".into() };
     vec![
-        pattern::Sample { file: "DP3M0454.X3F".into(), capture: Some("2026-12-12T10:11:12".into()), camera: cam("dp3 Merrill"), title: Some("Libelle".into()), mono: false },
-        pattern::Sample { file: "IMG_0012.JPG".into(), capture: Some("2026-12-14T09:00:00".into()), camera: library::folder_pattern::CameraVars::unknown(), title: None, mono: false },
-        pattern::Sample { file: "DP3M0471.X3F".into(), capture: Some("2026-12-14T15:30:00".into()), camera: cam("dp3 Merrill"), title: None, mono: true },
+        pattern::Sample { file: "DP3M0454.X3F".into(), capture: Some("2026-12-12T10:11:12".into()), camera: cam("dp3 Merrill"), title: Some("Libelle".into()), mono: false, chapter: None, creator: None, copyright: None },
+        pattern::Sample { file: "IMG_0012.JPG".into(), capture: Some("2026-12-14T09:00:00".into()), camera: library::folder_pattern::CameraVars::unknown(), title: None, mono: false, chapter: None, creator: None, copyright: None },
+        pattern::Sample { file: "DP3M0471.X3F".into(), capture: Some("2026-12-14T15:30:00".into()), camera: cam("dp3 Merrill"), title: None, mono: true, chapter: None, creator: None, copyright: None },
     ]
 }
 

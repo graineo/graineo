@@ -2,7 +2,7 @@
 //! the most recent one of all stacks – commands for several photos and turns (`library_turn.rs`), ratings
 //! (`library_ui.rs`), managing the library and moves of this session (collections, keywords, quick collection, faces
 //! named outside the people view, order …; in every view), deleted own presets and the develop history of the open
-//! photo (`history.rs`). Moves of earlier sessions are never taken back by ⌘Z. ⇧⌘Z does again what was taken back last (commands and the develop history; the
+//! photo (`history.rs`) and the snapshots of the open photo (`snapshots.rs`). Moves of earlier sessions are never taken back by ⌘Z. ⇧⌘Z does again what was taken back last (commands and the develop history; the
 //! other stacks have no redo). The people view keeps its own ⌘Z; text fields are not affected (they take ⌘Z before
 //! the menu).
 
@@ -36,6 +36,8 @@ pub enum Stack {
     Photo,
     /// own presets deleted ("Löschen" in the context menu of an own tile) or recipes updated
     Preset,
+    /// snapshots of the open photo made, renamed, replaced or deleted (`snapshots.rs`; no redo)
+    Snapshot,
 }
 
 /// The stack with the most recent action (`None`: nothing to take back). Equal times keep the order of the list.
@@ -69,6 +71,9 @@ impl crate::App {
         }
         if let Some(i) = self.current.as_ref().map(|c| c.index) {
             let key = self.history_key(i);
+            if let Some(t) = self.snapshots.undo_stamp(&key) {
+                v.push((Stack::Snapshot, t));
+            }
             // the step of a command for several photos is taken back with the command (it moves the cursor too)
             let own = self.history.command_at_cursor(&key).0.is_some_and(|c| Some(c) == self.turn_undo.undo_command());
             if let Some(t) = self.history.undo_stamp(&key).filter(|_| !own) {
@@ -107,6 +112,7 @@ impl crate::App {
             }
             Some(Stack::Photo) => self.undo(false),
             Some(Stack::Preset) => self.undo_preset_delete(),
+            Some(Stack::Snapshot) => self.snapshot_undo(),
             None => {}
         }
     }
@@ -118,7 +124,7 @@ impl crate::App {
         }
         let p = self.presets.remove(i);
         crate::presets::save(&self.presets);
-        self.status = crate::trf!("Vorgabe „{a}“ gelöscht – ⌘Z holt sie zurück", a = p.name);
+        self.status = crate::trf!("Vorgabe „{a}“ gelöscht", a = p.name);
         self.preset_undo.push((tick(), i, p, false));
         self.lib.rating_not_recent();
     }

@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod cache_root;
 pub mod clock;
 pub mod process;
 pub mod thread;

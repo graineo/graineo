@@ -1,7 +1,7 @@
 //! Which automatic settings the "AUTO" button of the auto row applies (forum feedback 1.9.4): a click on "AUTO"
 //! applies the chosen ones, a right-click chooses them (white balance, tone, curve, perspective; several at once).
 //! Remembered in `settings.json` as `autoSelection` (list of `"whiteBalance"`, `"tone"`, `"curve"`, `"perspective"`);
-//! default and unreadable values: all four, as ⇧-click on a button of the row.
+//! default and unreadable values: all four.
 
 use engine::auto::Auto;
 

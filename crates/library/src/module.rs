@@ -26,8 +26,8 @@ const fn f(path: &'static str, target: &'static str, size: u64, sha256: &'static
 pub struct Definition {
     pub id: &'static str,
     pub name: &'static str,
-    pub repo: &'static str,
-    pub revision: &'static str,
+    /// Where the files are downloaded from ([`Source`]).
+    pub source: Source,
     /// path in the repo, target in the module folder, size, SHA-256
     pub files: &'static [ModuleFile],
     pub license: &'static str,
@@ -38,6 +38,47 @@ pub struct Definition {
     pub info: Option<&'static ModelInfo>,
     /// Licence class: open (may be offered like any module) or non-commercial only (see [`LicenseClass`]).
     pub class: LicenseClass,
+}
+
+/// Where a module's files come from. Each kind forms its download address and its label in one place
+/// ([`url_for`], [`source_label`]); the pinned size and SHA-256 per file are the check for every kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// Hugging Face repository at a pinned revision (commit hash): `https://huggingface.co/<repo>/resolve/<revision>/<path>`;
+    /// the test cache has the Hugging Face layout (`hub/models--…/snapshots/<revision>/`).
+    HuggingFace { repo: &'static str, revision: &'static str },
+    /// Fixed release location of a code host (GitHub): `<base>/<tag>/<path>`, e.g.
+    /// `https://github.com/<owner>/<repo>/releases/download` and the release tag. Redirects to the host's asset
+    /// servers are followed by the download (https only). The test source is a plain folder with the files.
+    Release { base: &'static str, tag: &'static str },
+}
+
+impl Source {
+    /// Identifier of the source place: repository (Hugging Face) or release base URL.
+    pub const fn repo(&self) -> &'static str {
+        match *self {
+            Source::HuggingFace { repo, .. } => repo,
+            Source::Release { base, .. } => base,
+        }
+    }
+
+    /// The pin: revision (commit hash) or release tag.
+    pub const fn revision(&self) -> &'static str {
+        match *self {
+            Source::HuggingFace { revision, .. } => revision,
+            Source::Release { tag, .. } => tag,
+        }
+    }
+}
+
+impl Definition {
+    pub const fn repo(&self) -> &'static str {
+        self.source.repo()
+    }
+
+    pub const fn revision(&self) -> &'static str {
+        self.source.revision()
+    }
 }
 
 /// Licence class of a module's files.
@@ -126,8 +167,7 @@ impl Definition {
 pub const TEXT: Definition = Definition {
     id: "text-encoder",
     name: "Text-Encoder (semantische Suche)",
-    repo: "sentence-transformers/clip-ViT-B-32-multilingual-v1",
-    revision: "58edf8cada9e398793dca955574a48cbb7f18be2",
+    source: Source::HuggingFace { repo: "sentence-transformers/clip-ViT-B-32-multilingual-v1", revision: "58edf8cada9e398793dca955574a48cbb7f18be2" },
     files: &[
         f("model.safetensors", "model.safetensors", 538947416, "7b968c09938603158413ea2c91af82e82158ebb6db901a6cf97c28ce7d7ebc6d"),
         f("vocab.txt", "vocab.txt", 995526, "fe0fda7c425b48c516fc8f160d594c8022a0808447475c1a7c6d6479763f310c"),
@@ -162,8 +202,7 @@ pub const TEXT: Definition = Definition {
 pub const IMAGE: Definition = Definition {
     id: "image-encoder",
     name: "Bild-Encoder (Vektoren für neue Fotos)",
-    repo: "sentence-transformers/clip-ViT-B-32",
-    revision: "327ab6726d33c0e22f920c83f2ff9e4bd38ca37f",
+    source: Source::HuggingFace { repo: "sentence-transformers/clip-ViT-B-32", revision: "327ab6726d33c0e22f920c83f2ff9e4bd38ca37f" },
     files: &[
         f("0_CLIPModel/model.safetensors", "model.safetensors", 605157884, "99d28a652e6ec46629ab7047a0ac82c69b1fe11e0ce672c43af65d3a9a3fc05d"),
         f("0_CLIPModel/config.json", "config.json", 4025, "f77ab2f54a03090c5dcac397670c254c39cd7a311611cafb5a79de3b07cd13ff"),
@@ -185,8 +224,7 @@ pub const IMAGE: Definition = Definition {
 pub const CLIP_L14: Definition = Definition {
     id: "clip-l14",
     name: "Ästhetik (CLIP ViT-L/14 + improved-aesthetic)",
-    repo: "openai/clip-vit-large-patch14",
-    revision: "32bd64288804d66eefd0ccbe215aa642df71cc41",
+    source: Source::HuggingFace { repo: "openai/clip-vit-large-patch14", revision: "32bd64288804d66eefd0ccbe215aa642df71cc41" },
     files: &[
         f("model.safetensors", "model.safetensors", 1710540580, "a2bf730a0c7debf160f7a6b50b3aaf3703e7e88ac73de7a314903141db026dcb"),
         f("config.json", "config.json", 4519, "8a09b467700c58138c29d53c605b34ebc69beaadd13274a8a2af8ad2c2f4032a"),
@@ -226,8 +264,7 @@ fn extract_clip_image(src: &Path, out: &Path) -> Result<(), String> {
 pub const SIGLIP_BASE: Definition = Definition {
     id: "siglip2-base",
     name: "Suchmodell Ausgewogen (SigLIP 2 Base)",
-    repo: "google/siglip2-base-patch16-256",
-    revision: "3f9f96cb90da5dbc758b01813f2f6f1aee24c1ab",
+    source: Source::HuggingFace { repo: "google/siglip2-base-patch16-256", revision: "3f9f96cb90da5dbc758b01813f2f6f1aee24c1ab" },
     files: &[
         f("model.safetensors", "model.safetensors", 1500985224, "6125cacc01fa93bdc98a0c5101cefcd69b2ed1f8ab4f38d86f4ad5984f5dc863"),
         f("tokenizer.model", "tokenizer.model", 4241003, "61a7b147390c64585d6c3543dd6fc636906c9af3865a5548f27f31aee1d4c8e2"),
@@ -260,8 +297,7 @@ pub const SIGLIP_BASE: Definition = Definition {
 pub const SIGLIP_LARGE: Definition = Definition {
     id: "siglip2-large",
     name: "Suchmodell Beste Treffer (SigLIP 2 Large)",
-    repo: "google/siglip2-large-patch16-256",
-    revision: "787800c8990e6f058423089178e718139608408c",
+    source: Source::HuggingFace { repo: "google/siglip2-large-patch16-256", revision: "787800c8990e6f058423089178e718139608408c" },
     files: &[
         f("model.safetensors", "model.safetensors", 3526204360, "fa34f822f016dbb167d8d0e3a8af99b5e199aa28573360d4295252b9ec418e2a"),
         f("tokenizer.model", "tokenizer.model", 4241003, "61a7b147390c64585d6c3543dd6fc636906c9af3865a5548f27f31aee1d4c8e2"),
@@ -295,9 +331,8 @@ pub const SIGLIP_LARGE: Definition = Definition {
 pub const MCLIP: Definition = Definition {
     id: "text-encoder-mclip",
     name: "Text-Modell mehrsprachig groß (M-CLIP)",
-    repo: "M-CLIP/XLM-Roberta-Large-Vit-B-32",
     // safetensors variant of the model (equivalent to pytorch_model.bin of the main branch)
-    revision: "5a819f3d77e25bbbf9513a6d335117a6d64fdc16",
+    source: Source::HuggingFace { repo: "M-CLIP/XLM-Roberta-Large-Vit-B-32", revision: "5a819f3d77e25bbbf9513a6d335117a6d64fdc16" },
     files: &[
         f("model.safetensors", "model.safetensors", 2241715472, "549b7f6523a32e309a38b6cd2d9a60ffd9ea1a164237a5dc61e25b0f27bc5951"),
         f("tokenizer.json", "tokenizer.json", 9081351, "2a0d7366dd7780ea36cc42431dd74cd79289b783ab01acd33013fcc96865a8e9"),
@@ -352,8 +387,7 @@ const MCLIP_F16_SHA: &str = "c0056b3e571dd06ac232d884ea25b0eaa6692a98571f6012adb
 pub const MOBILESAM: Definition = Definition {
     id: "mobilesam",
     name: "Klick-Auswahl (MobileSAM)",
-    repo: "Acly/MobileSAM",
-    revision: "0d3b403339b4674a82493d5e97964dd78089ddc8",
+    source: Source::HuggingFace { repo: "Acly/MobileSAM", revision: "0d3b403339b4674a82493d5e97964dd78089ddc8" },
     files: &[
         f("mobile_sam_image_encoder.onnx", "mobile_sam_image_encoder.onnx", 28157093, "580f5fb648ea1062c0aabc26217aed56921985f03f0cbbd852bba81d760cc749"),
         f("sam_mask_decoder_multi.onnx", "sam_mask_decoder_multi.onnx", 16496559, "8976b90a87ba50a6a72217a5ff994f7d25ce16f2229fcc1ed259e1294c622ffe"),
@@ -365,12 +399,34 @@ pub const MOBILESAM: Definition = Definition {
     class: LicenseClass::Open,
 };
 
+/// Sky mask: EoMT-S (T. Kerssies et al., CVPR 2025; panoptic segmentation, COCO, 640 px) with the gate rule of
+/// `segment::sky`. The ONNX file is graineo's own export (22.12.2026) of the published weights of
+/// `tue-mps/coco_panoptic_eomt_small_640_2x` (revision 10f5326794a8ce7e0e975791033ae1c13aec3767, MIT, model card
+/// and the authors' LICENSE checked at the source): PyTorch 2.16 / transformers 5.27, legacy exporter, opset 17,
+/// input fixed at 640 × 640, nothing retrained or changed (tool: `re/werkzeuge/himmel-eomt-export/`); the DINOv2-S
+/// backbone is Apache-2.0. Run with tract.
+/// is published as a release of the `graineo/modules` repository (tag `sky-eomt-s-1`: the ONNX file and the licence
+/// text of the authors); the download check (size and SHA-256 below) holds for the files as they are.
+pub const SKY: Definition = Definition {
+    id: "sky",
+    name: "Himmel (EoMT-S)",
+    source: Source::Release { base: "https://github.com/graineo/modules/releases/download", tag: "sky-eomt-s-1" },
+    files: &[
+        f("eomt-s-coco-640.onnx", "eomt-s-coco-640.onnx", 96030105, "c72aac6ed7f92ee03e053fbd18dd5c04428ae070913add62fd92cd753479f0e3"),
+        f("LICENSE", "LICENSE", 1094, "0299d15a2f1a7f03c2577fecb7bac793ac558a29e89bec9f6bddf29c850a2812"),
+    ],
+    license: "MIT (EoMT, Mobile Perception Systems Lab at TU/e: tue-mps/coco_panoptic_eomt_small_640_2x; own ONNX export of the published weights), Apache-2.0 (DINOv2 backbone)",
+    purpose: "Masken: Himmel finden",
+    derived: None,
+    info: None,
+    class: LicenseClass::Open,
+};
+
 /// Removing objects in the retouch (Big-LaMa inpainting, fixed 512 × 512 input), run with tract on every system.
 pub const LAMA: Definition = Definition {
     id: "lama",
     name: "Objekte entfernen (LaMa)",
-    repo: "Carve/LaMa-ONNX",
-    revision: "c3c0c9e468934d62e79c329e35d82dd09ff8c444",
+    source: Source::HuggingFace { repo: "Carve/LaMa-ONNX", revision: "c3c0c9e468934d62e79c329e35d82dd09ff8c444" },
     files: &[f("lama_fp32.onnx", "lama_fp32.onnx", 208044816, "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6")],
     license: "Apache-2.0 (code advimman/lama, model card Carve/LaMa-ONNX); trained on Places2",
     purpose: "Retusche: markierte Bereiche mit erfundenem Inhalt füllen",
@@ -385,8 +441,7 @@ pub const LAMA: Definition = Definition {
 pub const DEPTH: Definition = Definition {
     id: "depth",
     name: "Tiefe (Depth Anything V2 Small)",
-    repo: "onnx-community/depth-anything-v2-small",
-    revision: "4472b7362082ad9968fee890ca0f1e5aca36b93d",
+    source: Source::HuggingFace { repo: "onnx-community/depth-anything-v2-small", revision: "4472b7362082ad9968fee890ca0f1e5aca36b93d" },
     files: &[
         f("onnx/model.onnx", "model.onnx", 99060839, "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c"),
         f("README.md", "README.md", 1578, "2fdd0db4eb5d7725fe0f1522e03a63f0b3c7dc93c805669f3322f665fb3b4c86"),
@@ -412,8 +467,7 @@ pub const DEPTH_NC_TERMS: NonCommercial = NonCommercial {
 pub const DEPTH_BASE: Definition = Definition {
     id: "depth-base",
     name: "Tiefe genauer (Depth Anything V2 Base)",
-    repo: "onnx-community/depth-anything-v2-base",
-    revision: "dd4557d492cd7b563738ac8d9ccff9094620983c",
+    source: Source::HuggingFace { repo: "onnx-community/depth-anything-v2-base", revision: "dd4557d492cd7b563738ac8d9ccff9094620983c" },
     files: &[
         f("onnx/model.onnx", "model.onnx", 388917010, "dab40f67d5ead5e0ed52acfae41a717a708b02bc57f6cb761c5de828f26a7289"),
         f("README.md", "README.md", 1575, "526657685ec35278fd7dd4ece1008bbd7ae6a6869928648782032802fdcea8e0"),
@@ -442,8 +496,7 @@ pub const TOPIQ_NC_TERMS: NonCommercial = NonCommercial {
 pub const TOPIQ_IAA: Definition = Definition {
     id: "topiq-iaa",
     name: "Ästhetik TOPIQ-IAA (nicht kommerziell)",
-    repo: "chaofengc/IQA-PyTorch-Weights",
-    revision: "f480f1d8f73dfa374670097cb4098d4a13704165",
+    source: Source::HuggingFace { repo: "chaofengc/IQA-PyTorch-Weights", revision: "f480f1d8f73dfa374670097cb4098d4a13704165" },
     files: &[f("cfanet_iaa_ava_swin-393b41b4.pth", TOPIQ_SOURCE, 507630813, "393b41b49c41bf0ffa43ab7e13b26f374e211085f5fe2eba3408e89c8b67f935")],
     license: "CC BY-NC-SA 4.0 (weights: chaofengc/IQA-PyTorch-Weights, model card licence; TOPIQ by C. Chen et al., trained on AVA); network implemented by graineo after the paper",
     purpose: "Ästhetik: bewertet Fotos nach den Pixeln der Vorschau (TOPIQ-IAA, nur nicht-kommerziell)",
@@ -469,8 +522,7 @@ pub fn convert_topiq(src: &Path, out: &Path) -> Result<(), String> {
 pub const AI_DENOISE: Definition = Definition {
     id: "ai-denoise",
     name: "KI-Entrauschen (RawNIND)",
-    repo: "https://github.com/darktable-org/darktable-ai/releases/download/release-5.6.0",
-    revision: "6bcd41c6f296ca692e6f845b25cf7cdb8148305c",
+    source: Source::Release { base: "https://github.com/darktable-org/darktable-ai/releases/download", tag: "release-5.6.0" },
     files: &[f("rawdenoise-nind.dtmodel", "rawdenoise-nind.dtmodel", 57700134, "d71b5f1e727c85a359e6f74dca9e2016c9d8fc3e2f7ac3e9b347d80ceca969af")],
     license: "GPL-3.0 (code and weights: B. Brummer, UCLouvain, github.com/trougnouf/rawnind_jddc; ONNX package darktable-ai); training data RawNIND CC BY 4.0 / CC0",
     purpose: "Entwickeln: Rauschen von RAW-Fotos mit einem neuronalen Netz mindern",
@@ -502,8 +554,7 @@ pub const SCENE_CLASSES_NC_TERMS: NonCommercial = NonCommercial {
 pub const SCENE_CLASSES: Definition = Definition {
     id: "scene-classes",
     name: "Szenenklassen (OneFormer, nicht kommerziell)",
-    repo: "shi-labs/oneformer_ade20k_swin_tiny",
-    revision: "05f2812b1eccf9909b3897777450f8d68148cafc",
+    source: Source::HuggingFace { repo: "shi-labs/oneformer_ade20k_swin_tiny", revision: "05f2812b1eccf9909b3897777450f8d68148cafc" },
     files: &[
         f("pytorch_model.bin", SCENE_CLASSES_SOURCE, 203389501, "909b07dbf4129c2bbb8df4498e35dcd46f305e3ec45329d3ff6d4f0360de27f3"),
         f("README.md", "README.md", 3744, "728e7588013101171a2b209d5dbcc38be413cf6775e2377ddee9e0b117f73774"),
@@ -576,7 +627,7 @@ pub(crate) fn zip_entry(z: &[u8], suffix: &str, limit: usize) -> Result<Vec<u8>,
     Err(format!("zip: {suffix} not found"))
 }
 
-pub const ALL: [&Definition; 11] = [&TEXT, &MCLIP, &IMAGE, &CLIP_L14, &TOPIQ_IAA, &MOBILESAM, &LAMA, &DEPTH, &DEPTH_BASE, &SCENE_CLASSES, &AI_DENOISE];
+pub const ALL: [&Definition; 12] = [&TEXT, &MCLIP, &IMAGE, &CLIP_L14, &TOPIQ_IAA, &MOBILESAM, &SKY, &LAMA, &DEPTH, &DEPTH_BASE, &SCENE_CLASSES, &AI_DENOISE];
 
 /// Modules not offered for download (Settings → Modules lists them only once installed, so they can be
 /// removed; the tools that need them stay hidden without the files). Empty: LaMa was withheld for a short
@@ -592,7 +643,7 @@ pub fn offered(d: &Definition) -> bool {
 /// Search models (SigLIP 2): loaded and removed in Settings → Search, not on the modules page.
 pub const SEARCH: [&Definition; 2] = [&SIGLIP_BASE, &SIGLIP_LARGE];
 
-/// Where a module file is downloaded from. Today Hugging Face at the pinned revision; prepared for a
+/// Where a module file is downloaded from: by the module's [`Source`]; prepared for a
 /// signed module list with own mirrors (FAHRPLAN 19): such a list would set a base URL here, the
 /// pinned size and SHA-256 per file stay the check.
 pub fn url_for(d: &Definition, path: &str) -> String {
@@ -602,10 +653,11 @@ pub fn url_for(d: &Definition, path: &str) -> String {
     }
     // graineo never hosts a non-commercial module: always its original source
     match mirror_base().filter(|_| non_commercial(d).is_none()) {
-        Some(base) => format!("{}/{}/{}/{}", base.trim_end_matches('/'), d.id, d.revision, path),
-        // a module outside Hugging Face: `repo` is the fixed https base (e.g. a GitHub release)
-        None if d.repo.starts_with("https://") => format!("{}/{}", d.repo.trim_end_matches('/'), path),
-        None => format!("https://huggingface.co/{}/resolve/{}/{}", d.repo, d.revision, path),
+        Some(base) => format!("{}/{}/{}/{}", base.trim_end_matches('/'), d.id, d.revision(), path),
+        None => match d.source {
+            Source::HuggingFace { repo, revision } => format!("https://huggingface.co/{repo}/resolve/{revision}/{path}"),
+            Source::Release { base, tag } => format!("{}/{tag}/{path}", base.trim_end_matches('/')),
+        },
     }
 }
 
@@ -617,12 +669,15 @@ fn curl_size_limit(size: u64) -> u64 {
     size.max(64 * 1024)
 }
 
-/// Where the module comes from, for the settings and the module notes (`huggingface.co/<repo>` or the host and path of
-/// a fixed https source).
+/// Where the module comes from, for the settings and the module notes (`huggingface.co/<repo>`, or host, repository
+/// and tag of a release).
 pub fn source_label(d: &Definition) -> String {
-    match d.repo.strip_prefix("https://") {
-        Some(rest) => rest.replace("/releases/download/", " · "),
-        None => format!("huggingface.co/{}", d.repo),
+    match d.source {
+        Source::HuggingFace { repo, .. } => format!("huggingface.co/{repo}"),
+        Source::Release { base, tag } => {
+            let place = base.strip_prefix("https://").unwrap_or(base);
+            format!("{} · {tag}", place.strip_suffix("/releases/download").unwrap_or(place))
+        }
     }
 }
 
@@ -779,7 +834,7 @@ pub fn install(d: &Definition, progress: &dyn Fn(u64, u64, &str), cancel: &Atomi
         if let Some(p) = z.parent() {
             std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
         }
-        if let Some(q) = local.as_ref().filter(|_| d.repo.starts_with("https://") || path.starts_with("https://")) {
+        if let Some(q) = local.as_ref().filter(|_| matches!(d.source, Source::Release { .. }) || path.starts_with("https://")) {
             // Test: a module (or one file of it) outside Hugging Face from a plain local folder (read-only, linked;
             // a file with its own https source under its target name)
             let rel = if path.starts_with("https://") { target } else { path };
@@ -795,7 +850,7 @@ pub fn install(d: &Definition, progress: &dyn Fn(u64, u64, &str), cancel: &Atomi
         }
         if let Some(q) = &local {
             // Test: link an existing HF cache (read-only)
-            let snap = std::fs::read_dir(q.join("hub").join(format!("models--{}", d.repo.replace('/', "--"))).join("snapshots"))
+            let snap = std::fs::read_dir(q.join("hub").join(format!("models--{}", d.repo().replace('/', "--"))).join("snapshots"))
                 .map_err(|e| e.to_string())?
                 .flatten()
                 .map(|e| e.path())
@@ -880,7 +935,7 @@ pub fn install(d: &Definition, progress: &dyn Fn(u64, u64, &str), cancel: &Atomi
         // the source (or, in test mode, the link to it) is no longer needed
         std::fs::remove_file(&src).map_err(|e| e.to_string())?;
     }
-    let meta = json!({"id": d.id, "repo": d.repo, "revision": d.revision, "license": d.license, "installed": crate::now(), "source": if local.is_some() { "local-cache (test)".to_string() } else { source_label(d) }, "verified": "sha256 fixed in app"});
+    let meta = json!({"id": d.id, "repo": d.repo(), "revision": d.revision(), "license": d.license, "installed": crate::now(), "source": if local.is_some() { "local-cache (test)".to_string() } else { source_label(d) }, "verified": "sha256 fixed in app"});
     crate::files::write_atomic(&o.join("module.json"), serde_json::to_string_pretty(&meta).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())?;
     progress(total, total, "fertig");
     Ok(())
@@ -914,7 +969,7 @@ pub fn non_commercial(d: &Definition) -> Option<&'static NonCommercial> {
 /// for another revision).
 pub fn confirmation(d: &Definition) -> Option<Value> {
     let v = crate::settings::value(CONSENTS).get(d.id).cloned()?;
-    (v.get("revision").and_then(Value::as_str) == Some(d.revision)).then_some(v)
+    (v.get("revision").and_then(Value::as_str) == Some(d.revision())).then_some(v)
 }
 
 /// Record that the user confirmed non-commercial use of `d` (date, model id, revision, graineo version `app`).
@@ -926,7 +981,7 @@ pub fn confirm_non_commercial(d: &Definition, app: &str) -> Result<(), String> {
     if !all.is_object() {
         all = json!({});
     }
-    all[d.id] = json!({"date": crate::now(), "model": d.id, "repo": d.repo, "revision": d.revision, "app": app});
+    all[d.id] = json!({"date": crate::now(), "model": d.id, "repo": d.repo(), "revision": d.revision(), "app": app});
     crate::settings::set_checked(CONSENTS, all)
 }
 
@@ -962,6 +1017,42 @@ fn existing_checked(p: &Path, size: u64, sha: Option<&str>) -> Result<bool, Stri
 #[cfg(test)]
 mod integrity_tests {
     use super::*;
+
+    /// The sky module: release source, checksums in the right form, offered like any module.
+    #[test]
+    fn the_sky_module_is_defined_and_offered() {
+        assert_eq!(SKY.source, Source::Release { base: "https://github.com/graineo/modules/releases/download", tag: "sky-eomt-s-1" });
+        assert_eq!(url_for(&SKY, "eomt-s-coco-640.onnx"), "https://github.com/graineo/modules/releases/download/sky-eomt-s-1/eomt-s-coco-640.onnx");
+        assert_eq!(url_for(&SKY, "LICENSE"), "https://github.com/graineo/modules/releases/download/sky-eomt-s-1/LICENSE");
+        assert_eq!(source_label(&SKY), "github.com/graineo/modules · sky-eomt-s-1");
+        assert!(SKY.files.iter().all(|f| f.sha256.len() == 64 && f.sha256.bytes().all(|b| b.is_ascii_hexdigit()) && f.size > 0));
+        assert_eq!(SKY.installed_size(), 96030105 + 1094);
+        assert!(ALL.iter().any(|d| d.id == "sky") && offered(&SKY) && offered(&MOBILESAM));
+        assert_eq!(SKY.class, LicenseClass::Open);
+    }
+
+    /// Hugging Face modules keep their address, label and cache folder exactly (the second kind of source changes
+    /// nothing for them).
+    #[test]
+    fn hugging_face_modules_keep_their_addresses() {
+        let mut n = 0;
+        for d in ALL.iter().chain(SEARCH.iter()) {
+            if let Source::HuggingFace { repo, revision } = d.source {
+                n += 1;
+                for mf in d.files.iter().filter(|f| !f.path.starts_with("https://")) {
+                    assert_eq!(url_for(d, mf.path), format!("https://huggingface.co/{repo}/resolve/{revision}/{}", mf.path));
+                }
+                assert_eq!(source_label(d), format!("huggingface.co/{repo}"));
+                assert_eq!(d.repo(), repo);
+                assert_eq!(d.revision(), revision);
+            }
+        }
+        assert!(n >= 10);
+        assert_eq!(url_for(&MOBILESAM, MOBILESAM.files[0].path), format!("https://huggingface.co/Acly/MobileSAM/resolve/0d3b403339b4674a82493d5e97964dd78089ddc8/{}", MOBILESAM.files[0].path));
+        assert_eq!(MCLIP.repo(), "M-CLIP/XLM-Roberta-Large-Vit-B-32");
+        assert_eq!(MCLIP.revision(), "5a819f3d77e25bbbf9513a6d335117a6d64fdc16");
+    }
+
     #[test]
     fn same_size_damaged_modules_are_not_skipped() {
         let dir = std::env::temp_dir().join(format!("graineo-module-audit-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
@@ -1006,7 +1097,7 @@ mod integrity_tests {
         assert!(e.contains("Bestätigung"), "{e}");
         confirm_non_commercial(d, "9.9.9").unwrap();
         let c = confirmation(d).unwrap();
-        assert_eq!(c["revision"], d.revision);
+        assert_eq!(c["revision"], d.revision());
         assert_eq!(c["app"], "9.9.9");
         assert_eq!(c["model"], d.id);
         assert!(c["date"].as_i64().unwrap() > 0);
@@ -1081,7 +1172,10 @@ mod integrity_tests {
     #[test]
     fn definitions_are_pinned() {
         for d in ALL.iter().chain(SEARCH.iter()) {
-            assert_eq!(d.revision.len(), 40, "{} not a commit hash", d.id);
+            match d.source {
+                Source::HuggingFace { revision, .. } => assert_eq!(revision.len(), 40, "{} not a commit hash", d.id),
+                Source::Release { base, tag } => assert!(base.starts_with("https://") && !tag.is_empty(), "{} release source", d.id),
+            }
             for mf in d.files {
                 assert_eq!(mf.sha256.len(), 64);
                 assert!(mf.size > 0);
@@ -1114,8 +1208,7 @@ mod shared_tests {
     const TINY: Definition = Definition {
         id: "tiny",
         name: "Tiny",
-        repo: "test/tiny",
-        revision: "0",
+        source: Source::HuggingFace { repo: "test/tiny", revision: "0" },
         files: &[ModuleFile { path: "m.onnx", target: "m.onnx", size: 4, sha256: "" }],
         license: "MIT",
         purpose: "",

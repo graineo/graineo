@@ -1508,3 +1508,47 @@ fn import_whole_folder_with_and_without_new_photos_later() {
     reconcile::reconcile(&db, None, &|_| {}).unwrap();
     assert_eq!((in_lib("F_d.JPG"), in_lib("G_d.JPG"), missing()), (0, 0, 0));
 }
+
+/// A collection ordered in graineo keeps its sequence on the next import: Lightroom's positions are not taken over and
+/// photos that are new in Lightroom go to the end; a collection never ordered here follows Lightroom as before.
+#[test]
+fn a_collection_ordered_in_graineo_keeps_its_sequence_on_reimport() {
+    let dir = tmp("eigene-reihenfolge");
+    let photos = dir.join("Fotos");
+    std::fs::create_dir_all(&photos).unwrap();
+    disk(&photos);
+    let cat = dir.join("Test.lrcat");
+    catalog(&cat, &photos);
+    {
+        let c = Connection::open(&cat).unwrap();
+        c.execute("INSERT INTO AgLibraryCollection(id_local,name,parent,creationId,genealogy,systemOnly) VALUES(56,'Frei',NULL,'com.adobe.ag.library.collection','/56','0.0')", []).unwrap();
+        for (img, pos) in [(1000, 1.0), (1002, 2.0)] {
+            c.execute("INSERT INTO AgLibraryCollectionImage(collection,image,positionInCollection) VALUES(56,?1,?2)", params![img, pos]).unwrap();
+        }
+    }
+    let db = Db::open(&dir.join("library.sqlite")).unwrap();
+    lightroom::import(&db, &cat, &|_| {}).unwrap();
+    let id = |sql: &str| count_rows(&db, sql);
+    let (rom, free) = (id("SELECT id FROM collection WHERE lr_id=51"), id("SELECT id FROM collection WHERE lr_id=56"));
+    let (b1000, b1002, b1006) = (id("SELECT id FROM image WHERE lr_id=1000"), id("SELECT id FROM image WHERE lr_id=1002"), id("SELECT id FROM image WHERE lr_id=1006"));
+    let shown = |c: i64| -> Vec<i64> { library::collection_sequence::state(&db, c).unwrap().shown_order() };
+    assert_eq!(shown(rom), vec![b1002, b1000], "Lightroom's order at the first import");
+    // ordered in graineo: 1002 to the end
+    library::collection_sequence::move_block(&db, rom, &[b1002], None).unwrap().unwrap();
+    assert_eq!(shown(rom), vec![b1000, b1002]);
+    // in Lightroom: 1000 moves to position 9, 1006 is new in both collections
+    {
+        let c = Connection::open(&cat).unwrap();
+        c.execute("UPDATE AgLibraryCollectionImage SET positionInCollection=9.0 WHERE image=1000", []).unwrap();
+        for coll in [51, 56] {
+            // (explicit row IDs above the ones of the first import: the import tells new rows by them)
+            c.execute("INSERT INTO AgLibraryCollectionImage(id_local,collection,image,positionInCollection) VALUES(?1,?2,1006,0.5)", [4000 + coll, coll]).unwrap();
+        }
+    }
+    let r = lightroom::import(&db, &cat, &|_| {}).unwrap();
+    assert_eq!(shown(rom), vec![b1000, b1002, b1006], "own sequence kept, the new photo at the end");
+    assert_eq!(shown(free), vec![b1006, b1002, b1000], "a collection never ordered here follows Lightroom");
+    assert_eq!(r.own_sequence_kept, 1, "{r:?}");
+    assert_eq!(r.json()["own_sequence_kept"], 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}

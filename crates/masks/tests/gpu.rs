@@ -200,3 +200,31 @@ fn gpu_blacks_noise() {
         assert!(max < 1e-3, "blacks {blacks}: {max}");
     }
 }
+
+/// The program's entry (`apply_auto*`): layers with a spatial filter on the card, the others on the processor, in
+/// the document's order; the picture equals the processor's within the card tolerance, and kept weights change nothing.
+#[test]
+#[ignore = "Explicit GPU check"]
+fn hybrid_layers_match_the_processor() {
+    let (w, h) = (128, 96);
+    let data: Vec<f32> = (0..w * h).flat_map(|i| {
+        let v = ((i * 13) % 101) as f32 / 100.0;
+        [v, v * 0.6, 0.5]
+    }).collect();
+    let im = Image::new(w, h, &data).unwrap();
+    let plain = |mask: Mask, exposure: f32| Layer::new(mask, Adjustments { exposure, contrast: 0.2, ..Default::default() });
+    let mut d = document();
+    d.layers.insert(0, plain(Mask::Linear { start: [0.5, 0.1], end: [0.5, 0.9] }, 0.4));
+    d.layers.push(plain(Mask::Luminance { low: 0.1, high: 0.7, feather: 0.2 }, -0.3));
+    let cpu = apply(im, &d).unwrap();
+    for _ in 0..2 {
+        // the second round runs on kept weights
+        let auto = gpu::apply_auto(im, &d).unwrap();
+        let max = cpu.iter().zip(&auto).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(max < 0.0001, "hybrid max {max}");
+    }
+    // without a spatial filter the whole document stays on the processor: the same bits
+    let mut p = d.clone();
+    p.layers[1].adjustments = Adjustments { exposure: 0.3, ..Default::default() };
+    assert_eq!(apply(im, &p).unwrap(), gpu::apply_auto(im, &p).unwrap());
+}

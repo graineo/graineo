@@ -40,6 +40,7 @@ pub(crate) struct Differs {
     pub name: bool,
     pub target: bool,
     pub metadata: bool,
+    pub watermark: bool,
     pub foveon: bool,
     pub after: bool,
     pub collision: bool,
@@ -47,7 +48,7 @@ pub(crate) struct Differs {
 
 impl Differs {
     pub fn any(&self) -> bool {
-        self.format || self.size || self.name || self.target || self.metadata || self.foveon || self.after || self.collision
+        self.format || self.size || self.name || self.target || self.metadata || self.watermark || self.foveon || self.after || self.collision
     }
 }
 
@@ -79,7 +80,17 @@ impl crate::App {
         n
     }
 
-    fn export_info(&mut self, i: usize, want_title: bool, want_header: bool) -> Info {
+    /// Is the file header of `path` (capture time, camera) read already?
+    pub(crate) fn export_header_cached(&self, path: &std::path::Path) -> bool {
+        self.export_names_ui.headers.contains_key(path)
+    }
+
+    /// Take over a file header read on a helper thread.
+    pub(crate) fn export_header_put(&mut self, path: PathBuf, header: (Option<String>, Option<String>)) {
+        self.export_names_ui.headers.insert(path, header);
+    }
+
+    pub(crate) fn export_info(&mut self, i: usize, want_title: bool, want_header: bool) -> Info {
         let e = &self.entries[i];
         let apple = library::apple_photos::in_photos_library(&e.path);
         let stem = apple
@@ -110,7 +121,8 @@ impl crate::App {
             None
         };
         let source_dir = e.path.parent().map(|p| p.to_path_buf());
-        Info { stem, mono, capture, camera, title, folder, source_dir }
+        let chapter = self.lib.chapter_of(image);
+        Info { stem, mono, capture, camera, title, chapter: chapter.as_ref().map(|c| c.1.clone()), chapter_no: chapter.as_ref().map(|c| c.0), folder, source_dir }
     }
 
     /// What follows the stem of photo `i` (".jpg", "_linear.tif", the original's extension).
@@ -253,7 +265,7 @@ impl crate::App {
                 if let Some(c) = info.camera {
                     camera.camera = c;
                 }
-                crate::token_editor::pattern::Sample { file, capture: info.capture, camera, title: info.title, mono: info.mono }
+                crate::token_editor::pattern::Sample { file, capture: info.capture, camera, title: info.title, mono: info.mono, chapter: info.chapter_no.zip(info.chapter), creator: None, copyright: None }
             })
             .collect()
     }
@@ -431,6 +443,7 @@ impl crate::App {
         t.gps = Some(self.export_options.gps);
         t.engine = Some(self.export_engine);
         t.sharpen = Some(self.export_sharpen);
+        t.watermark = Some(self.export_watermark.spec.clone());
         t
     }
 
@@ -505,6 +518,10 @@ impl crate::App {
             name: now.naming.pattern != t.naming.pattern || now.naming.start != t.naming.start,
             target: t.dir.as_ref().is_some_and(|d| Some(d) != now.dir.as_ref()) || now.naming.beside != t.naming.beside || now.naming.subfolder != t.naming.subfolder || now.naming.subfolder_text != t.naming.subfolder_text,
             metadata: t.metadata.is_some_and(|m| Some(m) != now.metadata) || t.gps.is_some_and(|g| Some(g) != now.gps),
+            watermark: match &t.watermark {
+                Some(w) => Some(w) != now.watermark.as_ref(),
+                None => now.watermark.as_ref().is_some_and(|w| w.on),
+            },
             foveon: t.engine.is_some_and(|e| Some(e) != now.engine),
             after: t.after.is_some_and(|a| Some(a) != now.after),
             collision: now.naming.collision != t.naming.collision,
@@ -597,6 +614,13 @@ impl crate::App {
                 library::settings::set("exportSharpen", v);
             }
         }
+        // the watermark: a template of an earlier version has none (off)
+        let mark = match &t.watermark {
+            Some(w) => w.clone(),
+            None => watermark::Spec { on: false, ..self.export_watermark.spec.clone() },
+        };
+        self.export_watermark.set(mark);
+        self.export_watermark.chosen = None;
         self.export_names_ui.chosen = Some(t.name.clone());
         self.export_names_ui.message = folder_note.unwrap_or_default();
     }

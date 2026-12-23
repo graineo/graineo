@@ -235,7 +235,8 @@ impl App {
         let (frame, _) = ui.allocate_exact_size(egui::vec2(w, (w * 0.68).round()), egui::Sense::hover());
         let p = ui.painter().clone();
         p.rect_filled(frame, 4.0, crate::lr::TILE_FILL());
-        if let Some(t) = self.export_thumb(first) {
+        let marked = self.export_watermark_preview(ui.ctx(), first).filter(|_| scope.finished);
+        if let Some(t) = marked.or_else(|| self.export_thumb(first)) {
             let size = t.size_vec2();
             let k = (frame.width() / size.x.max(1.0)).min(frame.height() / size.y.max(1.0));
             let img = egui::Rect::from_center_size(frame.center(), size * k);

@@ -58,7 +58,7 @@ impl LibraryView {
                     Ok(before) if !before.is_empty() => {
                         b.manage.push(library_manage::Undo::Viewed { label: label.clone(), images: Vec::new(), before });
                         b.last_was_rating = false;
-                        actions.push(Action::Status(crate::trf!("{a} – ⌘Z macht es rückgängig", a = label)));
+                        actions.push(Action::Status(label.to_string()));
                     }
                     Ok(_) => {}
                     Err(e) => actions.push(Action::Status(crate::trf!("Stichwörter: {e}", e = e))),
@@ -74,9 +74,12 @@ impl LibraryView {
 
     /// "Metadaten einfügen" onto viewed photos.
     pub(super) fn paste_viewed(&mut self, clip: Clip, images: Vec<i64>, sidecars: Vec<PathBuf>, label: String) {
+        self.meta_copy.paste_started();
         self.in_background(
             move |_| viewed_meta::paste(&clip, &sidecars),
-            move |b, actions, r| match r {
+            move |b, actions, r| {
+                b.meta_copy.paste_finished();
+                match r {
                 Ok(before) => {
                     b.after_viewed_change(&images, actions);
                     if before.is_empty() {
@@ -84,10 +87,11 @@ impl LibraryView {
                     } else {
                         b.manage.push(library_manage::Undo::Viewed { label: label.clone(), images, before });
                         b.last_was_rating = false;
-                        actions.push(Action::Status(crate::trf!("{a} – ⌘Z macht es rückgängig", a = label)));
+                        actions.push(Action::Status(label.to_string()));
                     }
                 }
                 Err(e) => actions.push(Action::Status(crate::trf!("Nicht gespeichert: {e}", e = e))),
+                }
             },
         );
     }

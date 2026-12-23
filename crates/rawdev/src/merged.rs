@@ -126,7 +126,7 @@ pub fn source_for(file: i64, settings: &hdr::Settings) -> Option<MergedSource> {
 
 /// Folder of the computed merges in the app cache.
 pub fn cache_dir() -> PathBuf {
-    sysdirs::app_cache_dir(sysdirs::APP).unwrap_or_else(sysdirs::temp_dir).join("merge")
+    sysdirs::cache_root::dir(sysdirs::cache_root::CacheArea::Merges)
 }
 
 fn full_path(key: &str) -> PathBuf {
@@ -481,7 +481,7 @@ fn base_parts(src: &MergedSource, cancel: &AtomicBool, progress: &(dyn Fn(Phase,
     if !missing.is_empty() {
         return Err(format!("{MISSING}{}", names(&missing)));
     }
-    sysdirs::vfs::create_dir_all(cache_dir()).map_err(|e| e.to_string())?;
+    sysdirs::cache_root::create_dir_all(cache_dir()).map_err(|e| e.to_string())?;
     let base = src.settings.base();
     let pa = |f: f32| progress(Phase::Analyze, f);
     let ctl = hdr::Control { cancel, progress: &pa };
@@ -680,7 +680,7 @@ pub fn compute_with(src: &MergedSource, cancel: &AtomicBool, progress: &(dyn Fn(
     let bg = base_lock.lock().unwrap_or_else(|e| e.into_inner());
     let (bm, bpv, frames, plan) = base_parts(src, cancel, progress)?;
     check()?;
-    sysdirs::vfs::create_dir_all(cache_dir()).map_err(|e| e.to_string())?;
+    sysdirs::cache_root::create_dir_all(cache_dir()).map_err(|e| e.to_string())?;
     let meta = result_meta(&bm, &src.base_key, &src.settings);
     let pv = hdr::profile("finish-preview", || finish_preview(&bm, &bpv, &frames, &src.settings, cancel))?;
     check()?;

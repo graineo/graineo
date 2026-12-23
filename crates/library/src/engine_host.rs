@@ -120,6 +120,9 @@ impl Host for LibraryHost {
     fn export_may_replace(&self, target: &Path, image: i64, beside: bool) -> bool {
         crate::export_link::may_replace(crate::db::Db::standard().ok().as_ref(), target, image, beside)
     }
+    fn export_note_output(&self, written: &Path) {
+        crate::export_outputs::note(written);
+    }
     fn export_take_in(&self, written: &Path, image: i64) -> Result<(), String> {
         if image <= 0 || crate::backup_view::active().is_some() {
             return Ok(());

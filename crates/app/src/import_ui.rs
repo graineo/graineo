@@ -1342,7 +1342,7 @@ impl LibraryView {
             if source.is_file() {
                 job.path = source.clone();
             }
-            if preview::offline_enabled() && large > small && !library::platform::on_startup_volume(target) {
+            if preview::offline_enabled() && large > small && !library::platform::on_cache_volume(target) {
                 larges.push(Job { level: large, ..job.clone() });
             }
             // the thumbnail of the window: already upright, a JPEG of exactly this level

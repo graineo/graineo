@@ -168,7 +168,6 @@ impl LibraryView {
                         crate::meta_source_ui::choice(ui, &mut source);
                     });
                 }
-                crate::dialog::hint(ui, &crate::trf!("Dateien bleiben unverändert; {k} macht es rückgängig.", k = crate::shortcuts::display("undo")));
             },
             crate::dialog::Buttons::confirm(crate::tr("Einlesen"), true),
         );

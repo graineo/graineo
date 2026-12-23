@@ -165,6 +165,7 @@ fn save_to_library(p: &Path, loc: (i64, bool), copy_name: Option<&str>, s: &Sett
         if old != s {
             let json = (s != Settings::default()).then(|| serde_json::to_string(&s)).transpose().map_err(|e| e.to_string())?;
             library::store::set_develop(file, copy_name, json);
+            crate::raster_fill::note_saved(p, copy_name, &s);
         }
         return Ok(());
     }
@@ -181,6 +182,7 @@ fn save_to_library(p: &Path, loc: (i64, bool), copy_name: Option<&str>, s: &Sett
     }
     let json = serde_json::to_string(&s).map_err(|e| e.to_string())?;
     library::store::set_develop(file, None, Some(json));
+    crate::raster_fill::note_saved(p, None, &s);
     Ok(())
 }
 

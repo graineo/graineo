@@ -81,6 +81,8 @@ pub struct Transfer {
     pub keywords: Vec<i64>,
     /// collections the RAW is not in: (collection, position)
     pub collections: Vec<(i64, Option<f64>)>,
+    /// those of the collections in which the JPEG is set aside (`collection_aside`): the RAW is set aside there too
+    pub aside: Vec<i64>,
 }
 
 impl Transfer {
@@ -352,6 +354,7 @@ pub fn transfer_of(db: &Db, jpeg_image: i64, raw_image: i64) -> R<Transfer> {
     let mut st = db.conn.prepare("SELECT collection, position FROM collection_image WHERE image = ?1").map_err(f)?;
     let mut cols: Vec<(i64, Option<f64>)> = st.query_map([jpeg_image], |x| Ok((x.get(0)?, x.get(1)?))).map_err(f)?.flatten().filter(|(c, _)| !rc.contains(c)).collect();
     cols.sort_by_key(|c| c.0);
+    t.aside = cols.iter().map(|c| c.0).filter(|c| db.conn.query_row("SELECT EXISTS (SELECT 1 FROM collection_aside WHERE collection = ?1 AND image = ?2)", params![c, jpeg_image], |x| x.get::<_, bool>(0)).unwrap_or(false)).collect();
     t.collections = cols;
     Ok(t)
 }
@@ -443,6 +446,9 @@ fn transfer_in(tx: &rusqlite::Connection, raw_image: i64, t: &Transfer) -> R<()>
     }
     for (c, pos) in &t.collections {
         tx.execute("INSERT OR IGNORE INTO collection_image(collection, image, position) VALUES(?1, ?2, ?3)", params![c, raw_image, pos]).map_err(f)?;
+        if t.aside.contains(c) {
+            tx.execute("INSERT OR IGNORE INTO collection_aside(collection, image) VALUES(?1, ?2)", params![c, raw_image]).map_err(f)?;
+        }
     }
     Ok(())
 }
@@ -606,7 +612,7 @@ pub fn remove(db: &Db, pairs: &[Pair], opt: Options, dispose: &dyn Fn(&Db, &[Pat
         if !ready.is_empty() {
             // 2. carry data over to the RAWs (one transaction; only adding)
             if ready.iter().any(|r| !r.transfer.is_empty()) {
-                let written = db.conn.unchecked_transaction().map_err(f).and_then(|tx| {
+                let written = db.bulk_tx().map_err(f).and_then(|tx| {
                     for r in ready.iter().filter(|r| !r.transfer.is_empty()) {
                         transfer_in(&tx, r.pair.raw.image, &r.transfer)?;
                     }

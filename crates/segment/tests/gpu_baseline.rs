@@ -127,13 +127,11 @@ fn measure_depth() {
 fn measure_sky() {
     let Some((img, dir, runs, _)) = setup() else { return };
     let mid = scaled(&img, 1024);
-    let est = segment::depth::estimate_steps(&dir.join("depth"), &mid, segment::depth::SHORT_SIDE, &mut |_| true).unwrap();
-    let depth = segment::sky::Depth::from_estimate(&est);
     for _ in 0..runs {
         let mut steps = Vec::new();
         let t0 = Instant::now();
         let mut last = Instant::now();
-        let f = segment::sky::find(&dir.join("mobilesam"), &mid, Some(&depth), None, &mut |s| {
+        let f = segment::sky::find(&dir.join("sky"), &mid, &mut |s| {
             steps.push(format!("{s:?}@{:.0}", ms(last)));
             last = Instant::now();
             true

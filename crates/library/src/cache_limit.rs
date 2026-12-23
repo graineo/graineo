@@ -450,6 +450,7 @@ mod tests {
         assert!(preview_items(&entries, false, &|_| false, &|k, l| PathBuf::from(format!("/x/{k}-{l}"))).is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn files_outside_the_roots_and_links_are_refused() {
         let root = tmp("wurzel");

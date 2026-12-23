@@ -1012,7 +1012,6 @@ fn style_line(ui: &mut egui::Ui, s: &StyleRow, selected: bool, include_adaptive:
 fn side_ui(ui: &mut egui::Ui, w: &mut Window) {
     ui.spacing_mut().item_spacing.y = 5.0;
     let Some(key) = w.selected.clone().filter(|k| w.row(k).is_some()) else {
-        dialog::hint(ui, crate::tr("Links eine Kamera und einen Bildstil wählen."));
         main_button_row(ui, w, None, None);
         return;
     };

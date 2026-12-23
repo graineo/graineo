@@ -212,6 +212,9 @@ pub(super) fn samples(imp: &Import) -> Vec<crate::token_editor::pattern::Sample>
             camera: imp.camera_names.vars(k.body.as_ref(), &k.format),
             title: None,
             mono: false,
+            chapter: None,
+            creator: None,
+            copyright: None,
         }
     };
     let mut v = Vec::new();

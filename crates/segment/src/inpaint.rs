@@ -33,16 +33,46 @@ pub fn loaded(dir: &Path) -> bool {
     model_cache::contains(&dir.join(MODEL), &inputs(), Options::default())
 }
 
+/// A preload thread is running (the panel asks every frame while the tool is on: one loader is enough).
+static PRELOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Claim the single preload slot; `false`: a loader is already running.
+fn begin_preload() -> bool {
+    !PRELOADING.swap(true, std::sync::atomic::Ordering::AcqRel)
+}
+
+fn end_preload() {
+    PRELOADING.store(false, std::sync::atomic::Ordering::Release);
+}
+
+/// Gives the preload slot back when dropped, also when the loader panics (otherwise nothing would preload again).
+struct PreloadSlot;
+
+impl Drop for PreloadSlot {
+    fn drop(&mut self) {
+        end_preload();
+    }
+}
+
 /// Load and optimize the model in a background thread (the tool was switched on), unless it is loaded or loading.
+/// The caller asks once per frame while the tool is on and the model takes seconds to load, so only one loader
+/// thread exists at a time (before, every frame started another one that waited in the cache).
 pub fn preload(dir: &Path) {
-    if loaded(dir) {
+    if loaded(dir) || !begin_preload() {
         return;
     }
     let dir = dir.to_path_buf();
     // a second preload while the first reads waits in the cache and returns the same plan
-    let _ = std::thread::Builder::new().name("inpaint-load".into()).spawn(move || {
-        let _ = plan(&dir);
-    });
+    if std::thread::Builder::new()
+        .name("inpaint-load".into())
+        .spawn(move || {
+            let _slot = PreloadSlot;
+            let _ = plan(&dir);
+        })
+        .is_err()
+    {
+        end_preload();
+    }
 }
 
 /// Drop the loaded model of `dir` (frees several hundred MB; the next run loads it again).
@@ -298,5 +328,22 @@ mod timing {
             eprintln!("threads {threads} run {i}: {:?}", t2.elapsed());
         }
         eprintln!("parse+optimize {loaded:?}");
+    }
+}
+
+#[cfg(test)]
+mod preload_tests {
+    use super::*;
+
+    /// Only one preload thread at a time: the claim is refused while it is held and free again after it ends.
+    #[test]
+    fn one_preload_thread_at_a_time() {
+        end_preload();
+        assert!(begin_preload());
+        assert!(!begin_preload(), "a second loader must not start while the first runs");
+        assert!(!begin_preload());
+        end_preload();
+        assert!(begin_preload(), "free again after the loader ended");
+        end_preload();
     }
 }

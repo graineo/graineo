@@ -31,7 +31,11 @@ pub(crate) fn skip(name: &str) -> bool {
     if windows_system_folder(&lower) {
         return true;
     }
-    [".photoslibrary", ".lrdata", ".lrcat-data", ".cocatalog", ".lrlibrary", ".app", ".aplibrary", ".migratedphotolibrary", ".photolibrary", ".fcpbundle", ".imovielibrary", ".bundle"]
+    // the cache of this app (a chosen place inside a library folder): its previews must never become photos
+    if lower == crate::cache_location::FOLDER.to_lowercase() {
+        return true;
+    }
+    [".graineopreviews", ".photoslibrary", ".lrdata", ".lrcat-data", ".cocatalog", ".lrlibrary", ".app", ".aplibrary", ".migratedphotolibrary", ".photolibrary", ".fcpbundle", ".imovielibrary", ".bundle"]
         .iter()
         .any(|e| lower.ends_with(e))
 }
@@ -775,7 +779,8 @@ fn unsettled_new(db: &Db) -> Vec<(i64, i64, String)> {
     st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|rows| rows.flatten().collect()).unwrap_or_default()
 }
 
-/// Write block: so many changes per transaction that the lock lasts only milliseconds.
+/// Write block: at most so many changes per transaction (and at most [`crate::write_priority::BLOCK_BUDGET`] of
+/// time) so that the lock lasts only milliseconds.
 const BLOCK: usize = 500;
 
 /// Most new files of a run whose orientation is read from their header before the run ends (photos of a card or a
@@ -815,9 +820,18 @@ struct NewFile {
 /// (e.g. an import into the same folder) is not created twice.
 fn write_steps(db: &Db, steps: &[Step], run: i64, b: &mut Report, new_files: &mut Vec<(i64, i64, String)>) -> rusqlite::Result<()> {
     let mut new_folders: HashMap<(i64, &str), i64> = HashMap::new();
-    for block in steps.chunks(BLOCK) {
-        let tx = db.conn.unchecked_transaction()?;
-        for s in block {
+    let mut done = 0;
+    let mut timer = crate::write_priority::BlockTimer::new();
+    while done < steps.len() {
+        // a short block, then the user's writes get in (and other background work)
+        let tx = db.bulk_tx()?;
+        timer.restart();
+        let mut n = 0;
+        for s in &steps[done..] {
+            if n > 0 && (n >= BLOCK || timer.expired()) {
+                break;
+            }
+            n += 1;
             match s {
                 Step::Offline { root, path } => {
                     // merged photos (status 3) have no file: never "drive missing"
@@ -881,6 +895,7 @@ fn write_steps(db: &Db, steps: &[Step], run: i64, b: &mut Report, new_files: &mu
             }
         }
         tx.commit()?;
+        done += n;
     }
     Ok(())
 }
@@ -916,6 +931,11 @@ pub(crate) fn enter_files(db: &Db, root: &crate::db::Root, files: &[PathBuf], ru
             eprintln!("import: sidecars of new photos not read: {e}");
         }
     }
+    // new photos (committed above): the upkeep thread reads their headers and adds them to the search index (E4);
+    // `enter_files` is the one place the copy/move import and the foreign-catalog import enter photos
+    if !fresh.is_empty() {
+        crate::upkeep::wake(false);
+    }
     Ok(fresh)
 }
 
@@ -938,7 +958,7 @@ pub(crate) fn read_orientation(db: &Db, files: &[i64]) {
                 Some((id, o))
             })
             .collect();
-        let Ok(tx) = db.conn.unchecked_transaction() else { return };
+        let Ok(tx) = db.bulk_tx() else { return };
         for (id, o) in found {
             let _ = tx.execute("UPDATE file SET orientation = ?2 WHERE id = ?1 AND orientation IS NULL", params![id, o]);
         }

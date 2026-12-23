@@ -558,6 +558,406 @@ pub fn osf_filter(image: &mut [f32], stride: usize, size: [usize; 2]) -> Result<
     Ok(())
 }
 
+/// Build the residual gate and expose the min and max maps used by it.
+#[allow(clippy::too_many_arguments)]
+pub fn gen_residual_min_max_map(
+    map: &mut [u16],
+    map_stride: usize,
+    source: &[f32],
+    source_stride: usize,
+    size: [usize; 2],
+    filter_size: usize,
+    threshold: f32,
+    min_map: &mut [f32],
+    min_stride: usize,
+    max_map: &mut [f32],
+    max_stride: usize,
+    scratch: &mut [f32],
+    scratch_stride: usize,
+) -> Result<()> {
+    check_layout(map.len(), size, map_stride, 1)?;
+    check_layout(source.len(), size, source_stride, 1)?;
+    check_layout(min_map.len(), size, min_stride, 1)?;
+    check_layout(max_map.len(), size, max_stride, 1)?;
+    if filter_size > 4 || !threshold.is_finite() {
+        return Err(Error::InvalidData("invalid SPP residual filter size"));
+    }
+    let [cols, rows] = size;
+    check_layout(scratch.len(), [rows, cols], scratch_stride, 1)?;
+    extreme_filter_pass(
+        scratch,
+        scratch_stride,
+        source,
+        source_stride,
+        size,
+        filter_size,
+        f32::max,
+    );
+    extreme_filter_pass(
+        max_map,
+        max_stride,
+        scratch,
+        scratch_stride,
+        [rows, cols],
+        filter_size,
+        f32::max,
+    );
+    extreme_filter_pass(
+        scratch,
+        scratch_stride,
+        source,
+        source_stride,
+        size,
+        filter_size,
+        f32::min,
+    );
+    extreme_filter_pass(
+        min_map,
+        min_stride,
+        scratch,
+        scratch_stride,
+        [rows, cols],
+        filter_size,
+        f32::min,
+    );
+    let border = filter_size * 2 + 1;
+    if border < rows.saturating_sub(border) && border < cols.saturating_sub(border) {
+        for y in border..rows - border {
+            for x in border..cols - border {
+                map[y * map_stride + x] = u16::from(
+                    (max_map[y * max_stride + x] - 1.0).abs() < threshold
+                        && (min_map[y * min_stride + x] - 1.0).abs() < threshold,
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn extreme_filter_pass(
+    output: &mut [f32],
+    output_stride: usize,
+    source: &[f32],
+    source_stride: usize,
+    size: [usize; 2],
+    filter_size: usize,
+    extreme: fn(f32, f32) -> f32,
+) {
+    let [cols, rows] = size;
+    let border = filter_size * 2 + 1;
+    if border >= rows.saturating_sub(border) || filter_size >= cols.saturating_sub(border) {
+        return;
+    }
+    for y in border..rows - border {
+        let mut center = filter_size * 2;
+        while center < cols - border {
+            for x in center - filter_size..=center + filter_size {
+                let mut value = source[y * source_stride + x - filter_size];
+                for xx in x - filter_size + 1..=x + filter_size {
+                    value = extreme(value, source[y * source_stride + xx]);
+                }
+                output[x * output_stride + y] = value;
+            }
+            center += border;
+        }
+    }
+}
+
+/// Permute flagged row and column samples, then blend near-neutral residuals.
+#[allow(clippy::too_many_arguments)]
+pub fn row_column_pattern_suppression(
+    source: &mut [f32],
+    source_stride: usize,
+    output: &mut [f32],
+    output_stride: usize,
+    map: &[u16],
+    map_stride: usize,
+    size: [usize; 2],
+    filter_size: usize,
+    threshold: f32,
+    permutation: &[usize],
+    blend: f32,
+) -> Result<()> {
+    check_layout(output.len(), size, output_stride, 1)?;
+    check_layout(source.len(), size, source_stride, 1)?;
+    check_layout(map.len(), size, map_stride, 1)?;
+    if filter_size > 4 {
+        return Err(Error::InvalidData(
+            "invalid SPP row-column suppression parameters",
+        ));
+    }
+    let radius = filter_size * 2 + 1;
+    if permutation.is_empty()
+        || permutation.iter().any(|&index| index >= radius)
+        || !threshold.is_finite()
+        || !blend.is_finite()
+    {
+        return Err(Error::InvalidData(
+            "invalid SPP row-column suppression parameters",
+        ));
+    }
+    let [cols, rows] = size;
+    let copy_count = cols * rows;
+    output[..copy_count].copy_from_slice(&source[..copy_count]);
+    let mut permutation_index = 0;
+    if radius < rows.saturating_sub(radius) && radius < cols.saturating_sub(radius) {
+        for y in radius..rows - radius {
+            for x in radius..cols - radius {
+                if map[y * map_stride + x] != 0 {
+                    for offset in 0..radius {
+                        let a = y * source_stride + x - filter_size + offset;
+                        let b =
+                            y * source_stride + x - filter_size + permutation[permutation_index];
+                        source.swap(a, b);
+                        permutation_index = (permutation_index + 1) % permutation.len();
+                    }
+                }
+            }
+        }
+        permutation_index = 0;
+        for x in radius..cols - radius {
+            for y in radius..rows - radius {
+                if map[y * map_stride + x] != 0 {
+                    for offset in 0..radius {
+                        let a = (y - filter_size + offset) * source_stride + x;
+                        let b =
+                            (y - filter_size + permutation[permutation_index]) * source_stride + x;
+                        source.swap(a, b);
+                        permutation_index = (permutation_index + 1) % permutation.len();
+                    }
+                }
+            }
+        }
+        let keep = 1.0_f64 - f64::from(blend);
+        for y in radius..rows - radius {
+            for x in radius..cols - radius {
+                let i = y * source_stride + x;
+                let oi = y * output_stride + x;
+                if (f64::from(output[oi]) - 1.0).abs() < f64::from(threshold) {
+                    source[i] = (f64::from(source[i]) * f64::from(blend)
+                        + f64::from(output[oi]) * keep) as f32;
+                } else {
+                    source[i] = output[oi];
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Remove bounded row-band offsets after horizontal bilateral filtering.
+#[allow(clippy::too_many_arguments)]
+pub fn match_col_offsets(
+    image: &mut [f32],
+    image_stride: usize,
+    filtered: &mut [f32],
+    filtered_stride: usize,
+    size: [usize; 2],
+    first_row: usize,
+    last_row: usize,
+    noise_model: &[f64; 9],
+    range_lut: &[f32],
+    scale: f32,
+    scale_divisor: f32,
+    sensitivity: f32,
+    filter_size: usize,
+    enabled: bool,
+    channel_scale: [f32; 3],
+    phase: usize,
+) -> Result<()> {
+    check_layout(image.len(), size, image_stride, 3)?;
+    check_layout(filtered.len(), size, filtered_stride, 3)?;
+    let filtered_clear = size[0]
+        .checked_mul(filtered_stride)
+        .map(|count| count.min(filtered.len()));
+    let base_weight = 2047.0 / (scale / scale_divisor);
+    if first_row >= last_row
+        || last_row > size[1]
+        || filtered_clear.is_none()
+        || range_lut.len() < 2048
+        || phase >= 5
+        || !scale.is_finite()
+        || scale == 0.0
+        || !scale_divisor.is_finite()
+        || scale_divisor == 0.0
+        || !base_weight.is_finite()
+        || !sensitivity.is_finite()
+        || !noise_model.iter().all(|value| value.is_finite())
+        || !range_lut[..2048].iter().all(|value| value.is_finite())
+        || !channel_scale.iter().all(|value| value.is_finite())
+    {
+        return Err(Error::InvalidData("invalid SPP column-offset parameters"));
+    }
+    filtered[..filtered_clear.unwrap()].fill(0.0);
+    directional_bilateral_rows(
+        filtered,
+        filtered_stride,
+        image,
+        image_stride,
+        size,
+        filter_size,
+        noise_model,
+        range_lut,
+        base_weight,
+        channel_scale,
+    );
+    let block_count = (last_row - first_row) / 40;
+    if block_count == 0 {
+        return Ok(());
+    }
+    let radius = filter_size.saturating_sub(1) / 2;
+    let phase_scale = [0.2_f32, 0.4, 0.6, 0.8, 1.0][phase];
+    let threshold = if sensitivity <= 400.0 {
+        0.05
+    } else if sensitivity <= 800.0 {
+        0.06
+    } else if sensitivity <= 1600.0 {
+        0.1
+    } else if sensitivity <= 3200.0 {
+        0.18
+    } else {
+        0.3
+    } * phase_scale;
+    let maximum = f32::from_bits(0x46ff_fc00);
+    let mut image_mean = vec![[0.0_f32; 3]; size[0]];
+    let mut filtered_mean = vec![[0.0_f32; 3]; size[0]];
+    for block in 0..block_count {
+        let start = first_row + block * 40;
+        let end = if block + 1 == block_count {
+            last_row
+        } else {
+            start + 40
+        };
+        image_mean.fill([0.0; 3]);
+        filtered_mean.fill([0.0; 3]);
+        for y in start..end {
+            for x in 0..size[0] {
+                for c in 0..3 {
+                    image_mean[x][c] += image[y * image_stride + x * 3 + c];
+                    filtered_mean[x][c] += filtered[y * filtered_stride + x * 3 + c];
+                }
+            }
+        }
+        let divisor = (end - start) as f32 + 1.0;
+        for x in 0..size[0] {
+            for c in 0..3 {
+                image_mean[x][c] /= divisor;
+                filtered_mean[x][c] /= divisor;
+            }
+        }
+        if radius >= size[0].saturating_sub(radius) {
+            continue;
+        }
+        for y in start..end {
+            for x in radius..size[0] - radius {
+                let i = y * image_stride + x * 3;
+                for c in 0..2 {
+                    let difference = image_mean[x][c] - filtered_mean[x][c];
+                    let use_full = if enabled {
+                        (image[i + c] * threshold).abs() > difference.abs()
+                    } else {
+                        (f64::from(image[i + c]) * 0.06).abs() > f64::from(difference.abs())
+                    };
+                    if use_full {
+                        image[i + c] -= difference;
+                    }
+                    image[i + c] = image[i + c].clamp(0.0, maximum);
+                }
+                if x < size[0] - radius - 1 {
+                    let difference = image_mean[x][2] - filtered_mean[x][2];
+                    let use_full = if enabled {
+                        (image[i + 2] * threshold).abs() > difference.abs()
+                    } else {
+                        (f64::from(image[i + 2]) * 0.06).abs() > f64::from(difference.abs())
+                    };
+                    let multiplier: f32 = if use_full { 1.0 } else { 0.0 };
+                    image[i + 2] = multiplier
+                        .mul_add(-difference, image[i + 2])
+                        .clamp(0.0, maximum);
+                } else {
+                    image[i + 2] = image[i + 2].clamp(0.0, maximum);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn directional_bilateral_rows(
+    output: &mut [f32],
+    output_stride: usize,
+    source: &[f32],
+    source_stride: usize,
+    size: [usize; 2],
+    filter_size: usize,
+    noise_model: &[f64; 9],
+    range_lut: &[f32],
+    base_weight: f32,
+    channel_scale: [f32; 3],
+) {
+    let radius = filter_size / 2;
+    let end = size[0]
+        .saturating_add(radius)
+        .saturating_sub(filter_size | 1);
+    if radius >= end {
+        return;
+    }
+    for y in 0..size[1] {
+        for x in radius..end {
+            let center_index = y * source_stride + x * 3;
+            let center = [
+                source[center_index],
+                source[center_index + 1],
+                source[center_index + 2],
+            ];
+            let mut inverse = [0.0_f64; 3];
+            for c in 0..3 {
+                let value = f64::from(center[c]);
+                let linear = value.abs() * noise_model[c + 3] + noise_model[c];
+                let quadratic = noise_model[c + 6] * value * value;
+                let variance = linear + quadratic;
+                inverse[c] = f64::from(base_weight) / variance;
+            }
+            let mut weight_sum = 0.0_f32;
+            let mut sum = [0.0_f32; 3];
+            let first = x.saturating_sub(radius);
+            let last = (x + radius).min(size[0] - 1);
+            for xx in first..=last {
+                let neighbor_index = y * source_stride + xx * 3;
+                let difference0 = (f64::from(source[neighbor_index]) - f64::from(center[0]))
+                    * f64::from(channel_scale[0]);
+                let difference1 = (f64::from(source[neighbor_index + 1]) - f64::from(center[1]))
+                    * f64::from(channel_scale[1]);
+                let difference2 = (f64::from(source[neighbor_index + 2]) - f64::from(center[2]))
+                    * f64::from(channel_scale[2]);
+                let distance = (difference1 * difference1)
+                    .mul_add(inverse[1], (difference0 * difference0) * inverse[0]);
+                let distance = (difference2 * difference2).mul_add(inverse[2], distance);
+                let rounded = distance + f64::from_bits(0x3e50_1b2b_29a4_692b);
+                let lut_index =
+                    (rounded + f64::from_bits(0x4338_0000_0000_0000)).to_bits() as u32 as usize;
+                if lut_index < 2048 {
+                    let weight = range_lut[lut_index];
+                    weight_sum += weight;
+                    for c in 0..3 {
+                        sum[c] = source[neighbor_index + c].mul_add(weight, sum[c]);
+                    }
+                }
+            }
+            let output_index = y * output_stride + x * 3;
+            if weight_sum == 0.0 {
+                output[output_index..output_index + 3].copy_from_slice(&center);
+            } else {
+                for c in 0..3 {
+                    output[output_index + c] = sum[c] / weight_sum;
+                }
+            }
+        }
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1003,6 +1403,550 @@ mod tests {
             Err(Error::Cancelled)
         ));
         assert_eq!(rgb, original);
+    }
+
+    #[test]
+    fn native_diffusion_and_row_column_battery() {
+        if x3f_base::fixtures::missing(&["spp-residual-native.txt"]) {
+            return;
+        }
+        for k in 0..6 {
+            let (cols, rows) = if k & 1 == 0 { (7, 7) } else { (8, 6) };
+            let stride = cols + 3;
+            let mut fixed = battery_pixels(cols, rows, stride, 1, k % 4);
+            let mut modeled = fixed.clone();
+            for _ in 0..k % 3 {
+                anisotropic_diffusion_mono(
+                    &mut fixed,
+                    stride,
+                    [cols, rows],
+                    if k & 1 == 0 { 2 } else { 7 },
+                    if k & 1 == 0 { 0.25 } else { 0.137 },
+                )
+                .unwrap();
+                anisotropic_diffusion_mono_nm(
+                    &mut modeled,
+                    stride,
+                    [cols, rows],
+                    [0.713, 0.017, 0.0031],
+                    if k & 1 == 0 { 0.25 } else { 0.119 },
+                )
+                .unwrap();
+            }
+            assert_f32(&format!("BAT_DIFF_{k}_FIXED"), &fixed);
+            assert_f32(&format!("BAT_DIFF_{k}_NM"), &modeled);
+        }
+
+        let permutations: [&[usize]; 3] = [&[0], &[2, 0, 1], &[8, 0, 7, 1, 6, 2, 5, 3, 4]];
+        let dimensions = [(7, 8, 2), (11, 12, 3), (23, 24, 2)];
+        for k in 0..4 {
+            let filter = if k < 2 { k } else { 4 };
+            let dimension = if k < 2 { k } else { 2 };
+            let (cols, rows, pad) = dimensions[dimension];
+            let stride = cols + pad;
+            let mut source = battery_pixels(cols, rows, stride, 1, k + 1);
+            let mut output = battery_pixels(cols, rows, stride, 1, 0);
+            let mut map = vec![0x7777_u16; stride * rows + 11];
+            for y in 0..rows {
+                for x in 0..cols {
+                    map[y * stride + x] = u16::from((x + 3 * y + k) % 5 == 0);
+                }
+            }
+            row_column_pattern_suppression(
+                &mut source,
+                stride,
+                &mut output,
+                stride,
+                &map,
+                stride,
+                [cols, rows],
+                filter,
+                0.213_f32 + 0.017 * k as f32,
+                permutations[dimension],
+                if k == 2 { 0.0 } else { 0.25 },
+            )
+            .unwrap();
+            assert_f32(&format!("BAT_RCPS_{k}_SOURCE"), &source);
+            assert_f32(&format!("BAT_RCPS_{k}_COPY"), &output);
+        }
+    }
+
+    /// Synthetic fixed-pattern columns (no fixture): a flat field with noise and a constant offset per column; the
+    /// column matching removes most of the offsets and leaves the mean level alone.
+    #[test]
+    fn column_offset_matching_removes_synthetic_stripes() {
+        let (cols, rows) = (160_usize, 120_usize);
+        let stride = cols * 3;
+        let level = 2000.0_f32;
+        let mut state = 0x1234_5678_u32;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            f32::from_bits(0x3f80_0000 | (state >> 9)) - 1.5
+        };
+        let offsets: Vec<f32> = (0..cols).map(|_| next() * 40.0).collect();
+        let mut image = vec![0.0_f32; rows * stride];
+        for y in 0..rows {
+            for x in 0..cols {
+                for c in 0..3 {
+                    image[y * stride + x * 3 + c] = level + offsets[x] + next() * 30.0;
+                }
+            }
+        }
+        let stripes = |image: &[f32]| {
+            let means: Vec<f32> = (0..cols)
+                .map(|x| (0..rows).map(|y| image[y * stride + x * 3 + 1]).sum::<f32>() / rows as f32)
+                .collect();
+            let mean = means.iter().sum::<f32>() / cols as f32;
+            let var = means.iter().map(|m| (m - mean) * (m - mean)).sum::<f32>() / cols as f32;
+            (var.sqrt(), mean)
+        };
+        let (before, mean_before) = stripes(&image);
+        let range_lut: Vec<f32> = (0..2048).map(|i| (i as f32 * f32::from_bits(0xbb80_1002)).exp()).collect();
+        let noise_model = [0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.0, 0.0];
+        let mut filtered = vec![0.0_f32; rows * stride];
+        match_col_offsets(
+            &mut image,
+            stride,
+            &mut filtered,
+            stride,
+            [cols, rows],
+            1,
+            rows - 1,
+            &noise_model,
+            &range_lut,
+            8.0,
+            0.375,
+            100.0,
+            27,
+            false,
+            [1.0; 3],
+            4,
+        )
+        .unwrap();
+        let (after, mean_after) = stripes(&image);
+        assert!(after < 0.6 * before, "stripes {before} -> {after}");
+        assert!((mean_after - mean_before).abs() < 3.0, "level {mean_before} -> {mean_after}");
+    }
+
+    #[test]
+    fn native_match_col_offsets_battery() {
+        if x3f_base::fixtures::missing(&["spp-residual-native.txt"]) {
+            return;
+        }
+        let noise_model = [
+            17.13, 23.71, 31.19, 0.0713, 0.0831, 0.0973, 0.000213, 0.000317, 0.000419,
+        ];
+        let range_lut: Vec<f32> = (0..2048)
+            .map(|i| f32::from_bits(0x3f80_0000 - i as u32 * 997))
+            .collect();
+        let cases = [
+            (19, 41, 2, 1, 40, 3, true, 2.37, 0.317, 399.75, 0, 1),
+            (20, 42, 1, 1, 41, 3, false, 2.63, 0.293, 400.25, 1, 2),
+            (23, 48, 4, 2, 46, 3, true, 2.71, 0.311, 800.25, 2, 4),
+            (24, 81, 3, 0, 80, 4, true, 2.19, 0.271, 1600.25, 3, 3),
+        ];
+        for (
+            k,
+            &(
+                cols,
+                rows,
+                pad,
+                first,
+                last,
+                filter,
+                enabled,
+                scale,
+                divisor,
+                sensitivity,
+                phase,
+                pattern,
+            ),
+        ) in cases.iter().enumerate()
+        {
+            let stride = cols * 3 + pad;
+            let mut image = battery_pixels(cols, rows, stride, 3, pattern);
+            let mut filtered = battery_pixels(cols, rows, stride, 3, 0);
+            match_col_offsets(
+                &mut image,
+                stride,
+                &mut filtered,
+                stride,
+                [cols, rows],
+                first,
+                last,
+                &noise_model,
+                &range_lut,
+                scale,
+                divisor,
+                sensitivity,
+                filter,
+                enabled,
+                [1.0; 3],
+                phase,
+            )
+            .unwrap();
+            assert_f32(&format!("BAT_MATCH_{k}_IMAGE"), &image);
+            assert_f32(&format!("BAT_MATCH_{k}_FILTERED"), &filtered);
+        }
+    }
+
+    #[test]
+    fn native_rectangular_min_max_and_production_match() {
+        if x3f_base::fixtures::missing(&["spp-residual-native.txt"]) {
+            return;
+        }
+        let dimensions = [(7, 8, 2, 0), (11, 12, 3, 1), (23, 24, 2, 4)];
+        for (k, &(cols, rows, pad, filter)) in dimensions.iter().enumerate() {
+            let stride = cols + pad;
+            let transposed_stride = rows + 1;
+            let source = battery_pixels(cols, rows, stride, 1, k + 1);
+            let mut maximum = battery_pixels(cols, rows, stride, 1, 0);
+            let mut minimum = battery_pixels(cols, rows, stride, 1, 0);
+            let mut scratch = battery_pixels(rows, cols, transposed_stride, 1, 0);
+            let mut gate = vec![0x7777; stride * rows + 11];
+            gen_residual_min_max_map(
+                &mut gate,
+                stride,
+                &source,
+                stride,
+                [cols, rows],
+                filter,
+                0.213 + 17.125 * k as f32,
+                &mut minimum,
+                stride,
+                &mut maximum,
+                stride,
+                &mut scratch,
+                transposed_stride,
+            )
+            .unwrap();
+            assert_u16(&format!("BAT_MINMAX_{k}_GATE"), &gate);
+            assert_f32(&format!("BAT_MINMAX_{k}_MAX"), &maximum);
+            assert_f32(&format!("BAT_MINMAX_{k}_MIN"), &minimum);
+            assert_f32(&format!("BAT_MINMAX_{k}_SCRATCH"), &scratch);
+        }
+
+        let (cols, rows) = (696, 488);
+        let stride = cols * 3;
+        let mut image = battery_pixels(cols, rows, stride, 3, 0);
+        let mut filtered = vec![0.0; stride * rows + 11];
+        let noise_model = [
+            17.13, 23.71, 31.19, 0.0713, 0.0831, 0.0973, 0.000213, 0.000317, 0.000419,
+        ];
+        let range_lut: Vec<f32> = (0..2048)
+            .map(|i| f32::from_bits(0x3f80_0000 - i as u32 * 997))
+            .collect();
+        match_col_offsets(
+            &mut image,
+            stride,
+            &mut filtered,
+            stride,
+            [cols, rows],
+            7,
+            477,
+            &noise_model,
+            &range_lut,
+            8.0,
+            0.375,
+            100.0,
+            27,
+            false,
+            [1.0; 3],
+            2,
+        )
+        .unwrap();
+        assert_f32("BAT_PROD_MATCH_0_IMAGE", &image);
+        assert_f32("BAT_PROD_MATCH_0_FILTERED", &filtered);
+
+        let source = battery_pixels(cols, rows, cols, 1, 1);
+        let mut maximum = battery_pixels(cols, rows, cols, 1, 0);
+        let mut minimum = battery_pixels(cols, rows, cols, 1, 0);
+        let mut scratch = battery_pixels(rows, cols, rows, 1, 0);
+        let mut gate = vec![0x7777; cols * rows + 11];
+        gen_residual_min_max_map(
+            &mut gate,
+            cols,
+            &source,
+            cols,
+            [cols, rows],
+            4,
+            0.25,
+            &mut minimum,
+            cols,
+            &mut maximum,
+            cols,
+            &mut scratch,
+            rows,
+        )
+        .unwrap();
+        assert_u16("BAT_PROD_MINMAX_GATE", &gate);
+        assert_f32("BAT_PROD_MINMAX_MAX", &maximum);
+        assert_f32("BAT_PROD_MINMAX_MIN", &minimum);
+        assert_f32("BAT_PROD_MINMAX_SCRATCH", &scratch);
+    }
+
+    #[test]
+    fn native_min_max_and_row_column_oracle() {
+        if x3f_base::fixtures::missing(&["spp-residual-native.txt"]) {
+            return;
+        }
+        let size = [23, 23];
+        let source: Vec<f32> = (0..529).map(|i| ((i / 23) * 100 + i % 23) as f32).collect();
+        let mut max_pass = vec![-31.0; 529];
+        let mut min_pass = vec![-41.0; 529];
+        extreme_filter_pass(&mut max_pass, 23, &source, 23, size, 4, f32::max);
+        extreme_filter_pass(&mut min_pass, 23, &source, 23, size, 4, f32::min);
+        assert_f32("MAX_PASS", &max_pass);
+        assert_f32("MIN_PASS", &min_pass);
+        let mut gate = vec![0x7777; 529];
+        let mut max = vec![-31.0; 529];
+        let mut min = vec![-41.0; 529];
+        let mut scratch = vec![-51.0; 529];
+        gen_residual_min_max_map(
+            &mut gate,
+            23,
+            &source,
+            23,
+            size,
+            4,
+            5000.0,
+            &mut min,
+            23,
+            &mut max,
+            23,
+            &mut scratch,
+            23,
+        )
+        .unwrap();
+        assert_u16("HELPER_GATE", &gate);
+        assert_f32("HELPER_MAX", &max);
+        assert_f32("HELPER_MIN", &min);
+        assert_f32("HELPER_SCRATCH", &scratch);
+
+        let mut residual: Vec<f32> = (0..529)
+            .map(|i| (((i * 17 + 3) % 21) as f32).mul_add(0.025, 0.75))
+            .collect();
+        let flags: Vec<u16> = (0..529).map(|i| u16::from((i * 7 + 1) % 6 == 0)).collect();
+        let mut copy = vec![-61.0; 529];
+        row_column_pattern_suppression(
+            &mut residual,
+            23,
+            &mut copy,
+            23,
+            &flags,
+            23,
+            size,
+            4,
+            0.27,
+            &[8, 0, 7, 1, 6, 2, 5, 3, 4],
+            0.25,
+        )
+        .unwrap();
+        assert_f32("HELPER_RC_SOURCE", &residual);
+        assert_f32("HELPER_RC_COPY", &copy);
+    }
+
+    #[test]
+    fn native_match_col_offsets_oracle() {
+        if x3f_base::fixtures::missing(&["spp-residual-native.txt"]) {
+            return;
+        }
+        let size = [23, 48];
+        let stride = 69;
+        let mut image: Vec<f32> = (0..stride * size[1])
+            .map(|i| (((i * 23 + 11) % 67) as f32).mul_add(3.25, 120.0))
+            .collect();
+        let mut filtered = vec![-55.0; image.len()];
+        let noise_model = [20.0, 25.0, 30.0, 0.07, 0.08, 0.09, 0.0002, 0.0003, 0.0004];
+        let range_lut: Vec<f32> = (0..2048)
+            .map(|i| f32::from_bits(0x3f80_0000 - i as u32 * 1000))
+            .collect();
+        assert_f32("MATCH_LUT", &range_lut);
+        match_col_offsets(
+            &mut image,
+            stride,
+            &mut filtered,
+            stride,
+            size,
+            2,
+            46,
+            &noise_model,
+            &range_lut,
+            2.5,
+            0.31,
+            1.0,
+            3,
+            true,
+            [0.7, 1.1, 0.4],
+            2,
+        )
+        .unwrap();
+        assert_f32("MATCH_IMAGE", &image);
+        assert_f32("MATCH_FILTERED", &filtered);
+    }
+
+    #[test]
+    fn invalid_layout_does_not_mutate() {
+        let mut image = vec![1.0; 69 * 48];
+        let before = image.clone();
+        let mut filtered = vec![2.0; 69 * 48];
+        let filtered_before = filtered.clone();
+        let result = match_col_offsets(
+            &mut image,
+            69,
+            &mut filtered,
+            69,
+            [23, 48],
+            2,
+            46,
+            &[1.0; 9],
+            &[1.0; 16],
+            2.5,
+            0.31,
+            1.0,
+            3,
+            true,
+            [1.0; 3],
+            2,
+        );
+        assert!(result.is_err());
+        assert_eq!(image, before);
+        assert_eq!(filtered, filtered_before);
+    }
+
+    #[test]
+    fn invalid_inputs_do_not_mutate_kernel_outputs() {
+        let mono = vec![1.0_f32];
+        let rgb = vec![1.0_f32; 3];
+        let mut mono_out = vec![7.0_f32];
+        let mut rgb_out = vec![7.0_f32; 3];
+        let mut auxiliary = vec![8.0_f32];
+        let mono_before = mono_out.clone();
+        let rgb_before = rgb_out.clone();
+        let auxiliary_before = auxiliary.clone();
+
+        assert!(color_residual_mixing(
+            &mut rgb_out,
+            3,
+            &mono,
+            1,
+            &rgb,
+            3,
+            &rgb,
+            3,
+            [1, 1],
+            f64::NAN,
+            1.0,
+            1.0,
+            [1.0; 3],
+            0.0,
+        )
+        .is_err());
+        assert!(mono_residual_mixing(
+            &mut mono_out,
+            1,
+            &rgb,
+            3,
+            &rgb,
+            3,
+            [1, 1],
+            f64::NAN,
+            1.0,
+            [1.0; 3],
+            0.0,
+        )
+        .is_err());
+        assert!(apply_color_residual(
+            &mut rgb_out,
+            3,
+            &rgb,
+            3,
+            &rgb,
+            3,
+            &mono,
+            1,
+            &mut mono_out,
+            1,
+            [1, 1],
+            f32::NAN,
+        )
+        .is_err());
+        assert!(apply_mono_residual(
+            &mut rgb_out,
+            3,
+            &mono,
+            1,
+            &rgb,
+            3,
+            &mono,
+            1,
+            &mut mono_out,
+            1,
+            [1, 1],
+            f32::NAN,
+        )
+        .is_err());
+        assert!(generate_sharp_l(
+            &mut mono_out,
+            1,
+            &mut auxiliary,
+            1,
+            &rgb,
+            3,
+            [1, 1],
+            f64::NAN,
+            1.0,
+        )
+        .is_err());
+        assert!(anisotropic_diffusion_mono(&mut mono_out, 1, [1, 1], 0, 0.25).is_err());
+        assert!(
+            anisotropic_diffusion_mono_nm(&mut mono_out, 1, [1, 1], [f32::NAN; 3], 0.25,).is_err()
+        );
+        assert!(despeckle3(&mut mono_out, 1, [1, 1], f32::NAN, 1.0).is_err());
+        assert!(osf_filter(&mut mono_out, 1, [2, 2]).is_err());
+
+        let mut gate = vec![0x7777_u16];
+        let mut min = vec![8.0_f32];
+        let mut max = vec![9.0_f32];
+        let mut scratch = vec![10.0_f32];
+        let maps_before = (gate.clone(), min.clone(), max.clone(), scratch.clone());
+        assert!(gen_residual_min_max_map(
+            &mut gate,
+            1,
+            &mono,
+            1,
+            [1, 1],
+            0,
+            f32::NAN,
+            &mut min,
+            1,
+            &mut max,
+            1,
+            &mut scratch,
+            1,
+        )
+        .is_err());
+        assert!(row_column_pattern_suppression(
+            &mut mono_out,
+            1,
+            &mut auxiliary,
+            1,
+            &[0],
+            1,
+            [1, 1],
+            0,
+            f32::NAN,
+            &[0],
+            0.25,
+        )
+        .is_err());
+
+        assert_eq!(mono_out, mono_before);
+        assert_eq!(rgb_out, rgb_before);
+        assert_eq!(auxiliary, auxiliary_before);
+        assert_eq!((gate, min, max, scratch), maps_before);
     }
 }
 

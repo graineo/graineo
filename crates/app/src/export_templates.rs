@@ -62,11 +62,15 @@ pub struct Template {
     /// output sharpening; `None` (templates before 1.9.4): left as it is
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sharpen: Option<develop::output_sharpen::OutputSharpen>,
+    /// the watermark (a preset's values; the image lives in `<data>/watermarks/images`); `None` (templates before
+    /// 1.12): off
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watermark: Option<watermark::Spec>,
 }
 
 impl Template {
     pub fn new(name: &str, naming: Naming) -> Template {
-        Template { format: FORMAT.into(), version: VERSION, name: name.trim().to_string(), naming, file_format: None, original: false, color_space: None, limit_size: None, size: None, resize: None, file_size_limit: None, dir: None, after: None, open_with: None, metadata: None, gps: None, engine: None, sharpen: None }
+        Template { format: FORMAT.into(), version: VERSION, name: name.trim().to_string(), naming, file_format: None, original: false, color_space: None, limit_size: None, size: None, resize: None, file_size_limit: None, dir: None, after: None, open_with: None, metadata: None, gps: None, engine: None, sharpen: None, watermark: None }
     }
 
     pub fn from_json(text: &str) -> Result<Template, String> {

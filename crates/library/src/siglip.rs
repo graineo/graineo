@@ -544,10 +544,11 @@ pub fn logit_params(dir: &Path) -> Result<(f32, f32), String> {
     Ok((scale, bias))
 }
 
-/// Model folder of a SigLIP module (installed under modules/<id>), or for tests an existing
+/// Model folder of a SigLIP module (installed under modules/<id>, or shared read-only in a test build, see `module::folder`), or for tests an existing
 /// Hugging Face cache (`GRAINEO_HF_CACHE`, `models--google--<name>`).
-pub fn folder(module_id: &str, repo: &str) -> Option<PathBuf> {
-    let own = crate::semantic::modules_folder().join(module_id);
+pub fn folder(d: &crate::module::Definition) -> Option<PathBuf> {
+    let repo = d.repo();
+    let own = crate::module::folder(d);
     if own.join("model.safetensors").exists() && own.join("tokenizer.model").exists() && own.join("module.json").exists() {
         return Some(own);
     }

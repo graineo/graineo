@@ -48,6 +48,9 @@ pub struct NoiseSliders {
     /// graineo addition: gain of the fine and the structure band of the luminance residual
     /// (`[1, 1]` = unchanged, bit-identical; see `residual::texture_bands`). Not part of SPP.
     pub texture: [f32; 2],
+    /// graineo addition: position of the SPP slider "Banding noise" 0…1 (step 1/4; 0.5 = middle position;
+    /// colour or monochrome value, whichever applies to the rendering). Only Merrill-class files.
+    pub banding: f64,
 }
 
 impl NoiseSliders {
@@ -56,6 +59,7 @@ impl NoiseSliders {
         luma: 0.5,
         chroma: 0.5,
         texture: [1.0, 1.0],
+        banding: 0.5,
     };
 
     /// graineo step "Off" below SPP's minimum (every value < 0 acts like this):
@@ -68,6 +72,25 @@ impl NoiseSliders {
     /// "Off" (< 0) ends up on step 0 here.
     fn step(value: f64) -> usize {
         ((value.clamp(0., 1.) as f32) * 4.) as usize
+    }
+
+    /// Step 0…4 of the banding slider.
+    pub fn banding_step(&self) -> u8 {
+        Self::step(self.banding) as u8
+    }
+}
+
+impl NoiseParams {
+    /// Noise scaling of the column offset matching (`m_fNoiseScalingeBCS`) for banding step `step` (0…4) at estimated
+    /// ISO `estimated_iso`: ISO factor times the table of the HI variant, 0.375 in the middle.
+    pub fn banding_scale(step: u8, estimated_iso: f32) -> f32 {
+        let factor = if estimated_iso < 800. { 1. } else { f32::from_bits(0x3faaa993) };
+        [0.625_f32, 0.5, 0.375, 0.25, 0.125][usize::from(step.min(4))] * factor
+    }
+
+    /// Horizontal filter width of the column offset matching.
+    pub fn banding_filter_size(&self) -> usize {
+        BANDING_FILTER_SIZE[usize::from(self.banding.min(4))]
     }
 }
 
@@ -132,7 +155,17 @@ pub struct NoiseParams {
     pub chroma_off: bool,
     /// graineo addition: band gains of the luminance residual (fine, structure); `[1, 1]` = off.
     pub texture: [f32; 2],
+    /// graineo addition: step 0…4 of the SPP slider "Banding noise" (German "Frequenzrauschen"):
+    /// width of the horizontal filter and softness of its weights in the column offset matching
+    /// ([`BANDING_FILTER_SIZE`], [`NoiseParams::banding_scale`]). 2 = middle position (previous behaviour).
+    pub banding: u8,
 }
+
+/// Width of the horizontal filter of the column offset matching per banding step (SPP's table).
+pub const BANDING_FILTER_SIZE: [usize; 5] = [15, 21, 27, 33, 39];
+
+/// Middle step of the banding slider.
+pub const BANDING_MIDDLE: u8 = 2;
 
 impl Default for NoiseParams {
     fn default() -> Self {
@@ -184,6 +217,7 @@ impl Default for NoiseParams {
             intensity_model: [0.; 3],
             fpn_suppression: 0,
             chroma_off: false,
+            banding: BANDING_MIDDLE,
             texture: [1.0, 1.0],
         }
     }
@@ -249,17 +283,14 @@ impl NoiseParams {
             || !self.color_model.iter().flatten().all(|v| v.is_finite())
             || !position.luma.is_finite()
             || !position.chroma.is_finite()
+            || !position.banding.is_finite()
             || !position.texture.iter().all(|v| v.is_finite() && *v >= 0.)
         {
             return Err(invalid());
         }
         // The native picks this factor before it clamps the table ISO.
-        self.column_noise_scale = 0.375
-            * if estimated_iso < 800. {
-                1.
-            } else {
-                f32::from_bits(0x3faaa993)
-            };
+        self.banding = position.banding_step();
+        self.column_noise_scale = Self::banding_scale(self.banding, estimated_iso);
         self.iso = estimated_iso.clamp(iso_rows[0][0], iso_rows.last().unwrap()[0]);
         // The native reads one row past this table when estimated ISO exceeds it (undefined result).
         // graineo addition: instead of rejecting the file, use the last row (the bracket below
@@ -771,7 +802,7 @@ mod tests {
     fn slider_steps_follow_spp_rows() {
         let run = |luma, chroma| {
             let mut n = NoiseParams::default();
-            n.setup(6400., 6400., &[], &[], &[], NoiseSliders { luma, chroma, texture: [1.0, 1.0] })
+            n.setup(6400., 6400., &[], &[], &[], NoiseSliders { luma, chroma, texture: [1.0, 1.0], banding: 0.5 })
                 .unwrap();
             n
         };
@@ -811,6 +842,24 @@ mod tests {
         assert_eq!(format!("{like_weak:?}"), format!("{weak:?}"));
         assert_eq!(run(NoiseSliders::OFF, 0.5).alpha, 1.);
         assert!(!run(NoiseSliders::OFF, 0.5).chroma_off);
+    }
+
+    /// Banding slider: the middle position is the previous fixed behaviour (window 27, scaling 0.375, ×4/3 from ISO 800);
+    /// the five steps follow SPP's tables.
+    #[test]
+    fn banding_steps_follow_spp_tables() {
+        let run = |banding: f64, iso: f32| {
+            let mut n = NoiseParams::default();
+            n.setup(iso, iso, &[], &[], &[], NoiseSliders { banding, ..NoiseSliders::NEUTRAL }).unwrap();
+            n
+        };
+        let mid = run(0.5, 400.);
+        assert_eq!((mid.banding, mid.banding_filter_size(), mid.column_noise_scale), (2, 27, 0.375));
+        assert_eq!(run(0.5, 1600.).column_noise_scale, 0.375 * f32::from_bits(0x3faaa993));
+        let sizes: Vec<_> = [0.0, 0.25, 0.5, 0.75, 1.0].map(|v| run(v, 400.).banding_filter_size()).to_vec();
+        assert_eq!(sizes, [15, 21, 27, 33, 39]);
+        let scales: Vec<_> = [0.0, 0.25, 0.5, 0.75, 1.0].map(|v| run(v, 400.).column_noise_scale).to_vec();
+        assert_eq!(scales, [0.625, 0.5, 0.375, 0.25, 0.125]);
     }
 
     #[test]

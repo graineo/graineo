@@ -184,6 +184,7 @@ pub fn active(s: &Settings) -> bool {
             || crate::reveal::in_look(s)
             || s.vignette != 0.0
             || s.grain_amount > 0.0
+            || crate::free_grain::active(s)
             || s.grade_shadows[1] > 0.0
             || s.grade_midtones[1] > 0.0
             || s.grade_highlights[1] > 0.0
@@ -396,15 +397,24 @@ fn luminance_block(img: &mut Rgb16, s: &Settings, geo: Geo) {
     }
 }
 
+/// The crop of the whole image a picture of `size` is, for the local adjustments (`None`: the whole image).
+fn local_view(size: [usize; 2], geo: Geo) -> Option<masks::View> {
+    (geo.scale == 1.0 && size != [geo.full_w, geo.full_h]).then_some(masks::View { full: [geo.full_w, geo.full_h], offset: [geo.off_x, geo.off_y] })
+}
+
 pub fn apply(img: &mut Rgb16, s: &Settings, geo: Geo) {
     // tone equalizer "show mask": the mask is shown as it is
     if s.tone_eq_mask {
         return;
     }
     // a crop at full resolution: the local adjustments follow the whole image (see `local::apply_view`)
-    let view = (geo.scale == 1.0 && [img.width, img.height] != [geo.full_w, geo.full_h])
-        .then_some(masks::View { full: [geo.full_w, geo.full_h], offset: [geo.off_x, geo.off_y] });
-    crate::local::apply_view(img, s, view);
+    crate::local::apply_view(img, s, local_view([img.width, img.height], geo));
+    apply_after_local(img, s, geo);
+}
+
+/// [`apply`] from the look on: the local adjustments are done already (on the processor, or on the card, see
+/// [`apply_on_card`]).
+fn apply_after_local(img: &mut Rgb16, s: &Settings, geo: Geo) {
     if !active(s) {
         crate::defringe::apply(img, s, geo);
         return;
@@ -481,6 +491,8 @@ pub fn apply(img: &mut Rgb16, s: &Settings, geo: Geo) {
     let height = img.data.len() / 3 / width.max(1);
     let plan = crate::look_pixel::Plan::new(s, geo, width, height, pre.as_deref(), hsl_on, &skin_w);
     crate::look_pixel::run(img, &plan);
+    // film grain without a film: after the per-pixel loop, on the processor ([`crate::free_grain`])
+    crate::free_grain::apply_rgb16(img, s, geo);
 }
 
 /// [`apply`] on the output of Sigma's stage that is still on the card ([`crate::sigma_out_gpu`]): when nothing before
@@ -506,8 +518,27 @@ pub fn apply_resident_then(out: &crate::sigma_out_gpu::Output, s: &Settings, geo
 /// read back fails.
 pub fn apply_on_card(image: &pools::GpuImage, s: &Settings, geo: Geo, tail: Option<&dyn pools::GpuStage>) -> Option<(Rgb16, bool)> {
     let (w, h) = (image.width as usize, image.height as usize);
-    // without the look the colour fringes run on the processor ([`apply`])
-    let card_only = !s.tone_eq_mask && !crate::local::active(s) && (active(s) || !crate::defringe::active(s));
+    // the local adjustments first, on the card when they can ([`crate::spots_card`], [`crate::local::on_card`]): the
+    // look chain then continues from their result, which replaces the output image for everything after
+    let local_on = !s.tone_eq_mask && crate::local::active(s);
+    let retouched = if local_on && crate::spots::active(s) { crate::spots_card::on_card(image, s) } else { None };
+    // retouching still to do on the processor (the card did not take it, or it is not active)
+    let retouch_left = crate::spots::active(s) && retouched.is_none();
+    let seen = match &retouched {
+        Some(crate::spots_card::Retouched::New(img)) => img,
+        _ => image,
+    };
+    let masked = if local_on && !retouch_left { crate::local::masks_on_card(seen, s, local_view([w, h], geo)) } else { None };
+    let masks_pending = crate::local::masks_active(s) && masked.is_none();
+    let local_done = local_on && !retouch_left && !masks_pending;
+    // an armed capture wants the picture the masks see: it is kept where the stage runs on the processor
+    let capturing = crate::local::capture_pending();
+    // retouched on the card, the masks (or only the capture) left for the processor
+    let masks_only = local_on && !retouch_left && (masks_pending || capturing) && retouched.is_some();
+    let image = masked.as_ref().unwrap_or(seen);
+    // without the look the colour fringes run on the processor ([`apply`]); local adjustments the card did not take run
+    // there first
+    let card_only = !s.tone_eq_mask && !capturing && (local_done || !crate::local::active(s)) && (active(s) || !crate::defringe::active(s));
     if card_only && active(s) {
         if let Some(chain) = crate::look_chain::Chain::plan_resident(s, geo, w, h) {
             if let Some(done) = chain.run_from_then(&image.buffer, tail) {
@@ -529,7 +560,14 @@ pub fn apply_on_card(image: &pools::GpuImage, s: &Settings, geo: Geo, tail: Opti
         }
     }
     let mut img = read_card(dev, image)?;
-    apply(&mut img, s, geo);
+    if masks_only {
+        crate::local::apply_masks_view(&mut img, s, local_view([w, h], geo));
+        apply_after_local(&mut img, s, geo);
+    } else if local_done {
+        apply_after_local(&mut img, s, geo);
+    } else {
+        apply(&mut img, s, geo);
+    }
     Some((img, false))
 }
 

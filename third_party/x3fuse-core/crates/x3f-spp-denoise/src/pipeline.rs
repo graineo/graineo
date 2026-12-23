@@ -10,8 +10,8 @@ use super::params::NoiseParams;
 use super::pixmap::{bilateral_filter_rgb, generate_kernel_map, local_mean, BilateralRgbParams};
 use super::residual::{
     anisotropic_diffusion_mono, anisotropic_diffusion_mono_nm, apply_color_residual,
-    apply_mono_residual, color_residual_mixing, generate_sharp_l, mono_residual_mixing, texture_bands,
-    osf_filter,
+    apply_mono_residual, color_residual_mixing, gen_residual_min_max_map, generate_sharp_l,
+    match_col_offsets, mono_residual_mixing, osf_filter, row_column_pattern_suppression, texture_bands,
 };
 use super::{
     compute_edge_map, compute_resample_params, resample_image, EdgeMapParams, ResampleParams,
@@ -19,7 +19,9 @@ use super::{
 
 const LUT_LEN: usize = 2048;
 const KERNEL_STEP: usize = 32;
-// The middle banding slider selects table index 2 and filter size 27.
+// Column offset matching: the filter width follows the banding step (27 in the middle, `NoiseParams::banding_filter_size`);
+// the colour variant ignores the phase (fixed threshold, `enabled` = false).
+const MATCH_PHASE: usize = 2;
 
 /// The RGB input used before the common residual chain.
 pub enum TileInput<'a> {
@@ -339,6 +341,8 @@ impl Pipeline {
         let mut mono = allocated_vec(pixels, 0.0_f32)?;
         let mut aux = allocated_vec(pixels, 0.0_f32)?;
         let mut aux2 = allocated_vec(pixels, 0.0_f32)?;
+        let mut map = allocated_vec(pixels, 0_u16)?;
+        let mut transposed = allocated_vec(pixels, 0.0_f32)?;
         control.check()?;
         lap.lap(0);
 
@@ -486,7 +490,36 @@ impl Pipeline {
         control.check()?;
         lap.lap(3);
 
-        // graineo: no column offset matching.
+        // Column offset matching: removes the fixed-pattern stripes of the sensor columns (row/column banding).
+        let noise_model = [
+            self.params.color_model[0][0],
+            self.params.color_model[0][1],
+            self.params.color_model[0][2],
+            self.params.color_model[1][0],
+            self.params.color_model[1][1],
+            self.params.color_model[1][2],
+            self.params.color_model[2][0],
+            self.params.color_model[2][1],
+            self.params.color_model[2][2],
+        ];
+        match_col_offsets(
+            &mut work,
+            stride,
+            &mut match_scratch,
+            row_samples,
+            size,
+            match_rows.start,
+            match_rows.end,
+            &noise_model,
+            &self.exp_lut,
+            8.0,
+            self.params.column_noise_scale,
+            self.params.iso,
+            self.params.banding_filter_size(),
+            false,
+            [1.0; 3],
+            MATCH_PHASE,
+        )?;
         control.check()?;
         lap.lap(4);
         // graineo step colour "Off": keep the unsmoothed image B (after the banding correction)
@@ -524,7 +557,41 @@ impl Pipeline {
         control.check()?;
         lap.lap(5);
 
-        // graineo: no pattern suppression of the residual (the residual stays unchanged).
+        // Pattern suppression of the residual (row/column scrambling). With `rcps_blending == 0` it writes
+        // `(scrambled · 0 + a · 1) = a` in the interior and leaves the border unchanged, so the residual
+        // stays exactly the same (the residual is always finite because of ε > 0 in the denominator); the
+        // min/max map and the scrambling are then skipped.
+        if self.params.rcps_blending != 0.0 {
+            gen_residual_min_max_map(
+                &mut map,
+                cols,
+                &mono,
+                cols,
+                size,
+                self.params.perm_half as usize,
+                self.params.rcps_map_threshold,
+                &mut aux,
+                cols,
+                &mut aux2,
+                cols,
+                &mut transposed,
+                rows,
+            )?;
+            lap.lap(6);
+            row_column_pattern_suppression(
+                &mut mono,
+                cols,
+                &mut aux,
+                cols,
+                &map,
+                cols,
+                size,
+                self.params.perm_half as usize,
+                self.params.rcps_threshold,
+                &self.permutation,
+                self.params.rcps_blending,
+            )?;
+        }
         control.check()?;
         lap.lap(7);
         let mut sharp_source = mono.clone();

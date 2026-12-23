@@ -226,7 +226,7 @@ pub fn prefs_group(ui: &mut egui::Ui) {
             // nothing changed yet: the disabled button keeps its place without "Auf 0 Fotos"
             let text = if changed.is_empty() { crate::tr("Anwenden").to_string() } else { crate::trf!("Auf {a} anwenden", a = crate::dialog::count(photos, "Foto", "Fotos")) };
             let r = ui.add_enabled_ui(can, |ui| lr::secondary_button(ui, None, &text)).inner;
-            lr::hover_tip(ui, &r, "Ändert nur Fotos, deren Etikett noch aus der Zuordnung stammt; von Hand gesetzte bleiben. ⌘Z nimmt es zurück.");
+            lr::hover_tip(ui, &r, "Ändert nur Fotos, deren Etikett noch aus der Zuordnung stammt; von Hand gesetzte bleiben.");
             if r.clicked() {
                 let answers: Vec<(Program, String, Option<Choice>)> = changed.iter().map(|c| (c.0, c.1.clone(), c.2)).collect();
                 if crate::foreign_ui_jobs::apply(answers, crate::tr("Etiketten zuordnen").to_string()) {

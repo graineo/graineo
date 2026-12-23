@@ -145,7 +145,7 @@ pub fn highest_ever(conn: &Connection, path: &Path) -> Highest {
         h.file = h.file.max(max_id_in_names(&crate::preview::developed_folder()));
         h.file = h.file.max(max_id_in_names(&crate::preview::merge_result_folder()));
         h.image = h.image.max(highest_in_store());
-        h.image = h.image.max(max_id_in_names(&crate::data_dir().join("previews").join("developed")));
+        h.image = h.image.max(max_id_in_names(&crate::preview::last_view_folder()));
         for op in crate::relocate::journals() {
             for c in &op.changes {
                 if let crate::relocate::Change::File(id, ..) = c {

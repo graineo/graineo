@@ -362,7 +362,7 @@ fn cached_file(snap: &Snapshot, z: &Row, size: Size) -> Option<PathBuf> {
     let cached = |l: u32| existing(preview::file_in(&cache, key, l));
     // the store by image ID (a virtual copy has its own files)
     let stored = |kind: preview::store::Kind| existing(preview::store::file_in(&cache.join("images"), z.image, kind));
-    let app_developed = || existing(library::data_dir().join("previews").join("developed").join(format!("{}.jpg", z.image)));
+    let app_developed = || existing(preview::last_view_folder().join(format!("{}.jpg", z.image)));
     match size {
         Size::Thumb => stored(preview::store::Kind::Small).or_else(|| small.iter().find_map(|&l| developed(l).or_else(|| cached(l)))),
         Size::Large => stored(preview::store::Kind::Offline)

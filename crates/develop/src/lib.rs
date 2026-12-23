@@ -65,6 +65,8 @@ pub mod exr;
 pub mod filllight;
 pub mod guides;
 pub mod film;
+pub mod free_grain;
+pub(crate) mod free_grain_gpu;
 pub mod grain_detail;
 pub mod highlight_post;
 pub mod highlight_rebuild;
@@ -87,6 +89,8 @@ pub mod look;
 pub mod local;
 pub mod mask_grading;
 pub mod spots;
+pub mod spots_card;
+mod srgb16;
 pub mod removal_memo;
 pub mod matrix;
 pub mod mono;
@@ -1900,5 +1904,6 @@ pub fn register_gpu_warm_up() {
         &denoise_gpu::WARM,
         &resize_gpu::WARM,
         &foveon_wavelet_gpu::WARM,
+        &masks::resident::WARM,
     ]);
 }

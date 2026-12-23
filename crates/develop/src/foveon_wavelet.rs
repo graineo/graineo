@@ -55,8 +55,6 @@ pub struct Params {
     /// the noise used is the measured one, but at most this factor times the calibrated noise of the camera at this
     /// ISO ([`crate::foveon_noise_model`]); without a calibration the measured one
     pub model_margin: f32,
-    /// column and row offsets ([`destripe`]) up to this many noise deviations of a pixel are removed (0 = off)
-    pub destripe: f32,
     /// outlier test on the result ([`despeckle`] against the remaining noise; 0 = off)
     pub post_speckle: f32,
     /// undo the bias of values clipped at 0 ([`unclip_dark`])
@@ -70,14 +68,13 @@ impl Params {
     /// the research, λ_c = 6, λ_y = 1.5).
     pub fn for_strengths(colour: u8, luma: u8, family: Option<crate::foveon_noise_model::Family>) -> Self {
         let (c, l) = (f32::from(colour.min(100)) / 50.0, f32::from(luma.min(100)) / 50.0);
-        let mut p = Self { lambda_c: 6.0 * c, lambda_y: 1.5 * l, y_levels: 3, edge: 3.0, protect: 6.0, speckle: 2.0, restore: 64, colour_edges_from: 0, model_margin: 1.5, destripe: 0.35, post_speckle: 4.0, unclip: true, y0_factor: 1.0 };
+        let mut p = Self { lambda_c: 6.0 * c, lambda_y: 1.5 * l, y_levels: 3, edge: 3.0, protect: 6.0, speckle: 2.0, restore: 64, colour_edges_from: 0, model_margin: 1.5, post_speckle: 4.0, unclip: true, y0_factor: 1.0 };
         // outlier test on the result at 4 σ instead of 6 (DP1 Merrill ISO 3200/6400, stillife, strength 20: single dots
         // above 20 % of the level −26 %/−28 %, tex1 −1.4 %/−1.8 %; at 3 σ −37 %/−39 % for −2.4 %/−3.1 % texture)
-        // Quattro: the column and row correction and the outlier test on the result made it worse (dp0 Quattro ISO 6400:
+        // Quattro: the outlier test on the result made it worse (dp0 Quattro ISO 6400:
         // colour noise fine 1.69 → 2.12, tex1 0.384 → 0.357, more dark dots): the lower layers are upsampled 2×, their
         // noise is not white per pixel and the tests take it for stripes and outliers
         if family.is_some_and(|f| f != crate::foveon_noise_model::Family::Merrill) {
-            p.destripe = 0.0;
             p.post_speckle = 0.0;
             // the colour of the two finest levels comes from the 2× upsampled lower layers: there only the brightness
             // (the full-resolution top layer) steers the edge stop, with a tighter stop (dp0 Quattro ISO 1600: σL 1.49 →
@@ -114,7 +111,6 @@ impl Params {
                 "rr" => self.restore = v as usize,
                 "ce" => self.colour_edges_from = v as usize,
                 "mm" => self.model_margin = v,
-                "ds" => self.destripe = v,
                 "ps" => self.post_speckle = v,
                 "y0" => self.y0_factor = v,
                 "uc" => self.unclip = v > 0.5,
@@ -407,134 +403,6 @@ fn despeckle(src: &[[f32; 3]], w: usize, h: usize, white: f32, k: f32, noise: &L
 /// A brightness this many noise deviations above all its neighbours is a real point (star, point light), not noise.
 const STAR: f32 = 12.0;
 
-/// Rows of a column window for [`destripe`].
-const STRIPE_WINDOW: usize = 256;
-
-/// Column and row noise of the sensor: Sigma's luminance smoothing at its minimum step leaves offsets that are
-/// constant along a column (measured on a DP3 Merrill at ISO 800: column deviation about 15 % of the pixel noise, three
-/// times that of Sigma's standard base); white-noise shrinkage does not touch them, so after the colour noise is gone they
-/// show as vertical streaks. Per channel and column (in windows of `STRIPE_WINDOW` rows) the median of the horizontal
-/// high-pass (pixel − mean of the 8 neighbours in the row) is the column's offset; it is subtracted, limited to
-/// `limit` noise deviations of a pixel of that brightness (real vertical lines of the scene are far stronger and lose
-/// at most that much). The same for rows with vertical high-pass. Index of the result: `band.py` (column mean of the
-/// high-pass against the pixel noise / √rows).
-fn destripe(data: &mut [f32], w: usize, h: usize, white: f32, limit: f32) {
-    if w < 9 || h < 9 {
-        return;
-    }
-    let y: Vec<[f32; 3]> = data.par_chunks_exact(3).map(|q| [(q[0] + q[1] + q[2]) / 3.0, 0.0, 0.0]).collect();
-    let (noise, _) = measure(&y, w, h, 1, white);
-    drop(y);
-    // noise of a pixel of one channel ≈ detail deviation of Y at the finest level × 1.12 (the B3 step keeps about 79 % of
-    // white noise variance) × √3 (a channel against the mean of three; their noise is nearly independent before the matrix
-    // and positively correlated after it, so this is an upper estimate)
-    let sigma_at = |v: f32| noise.at_y(v.max(0.0), white)[0] * 1.12 * 1.732;
-    // columns: offsets per window of rows; every window reads its rows in order (cache-friendly, one buffer per window)
-    let col = stripe_offsets(data, w, h, true, limit, &sigma_at);
-    apply_offsets(data, w, h, &col, true, limit, &sigma_at);
-    // rows: the same with the image's rows as lines
-    let row = stripe_offsets(data, w, h, false, limit, &sigma_at);
-    apply_offsets(data, w, h, &row, false, limit, &sigma_at);
-}
-
-/// Offsets per window and line (`columns`: line = column, window = band of `STRIPE_WINDOW` rows; else line = row,
-/// window = band of columns), already corrected for shared offsets of neighbouring lines and limited.
-fn stripe_offsets(data: &[f32], w: usize, h: usize, columns: bool, limit: f32, sigma_at: &(dyn Fn(f32) -> f32 + Sync)) -> Vec<Vec<[f32; 3]>> {
-    let (len, across) = if columns { (h, w) } else { (w, h) };
-    // whole windows; the rest joins the last one (no median from a few values)
-    let windows = (len / STRIPE_WINDOW).max(1);
-    let px = |line: usize, j: usize| if columns { j * w + line } else { line * w + j };
-    let raw: Vec<Vec<[f32; 4]>> = (0..windows).into_par_iter().map(|k| {
-        let (a, b) = (k * STRIPE_WINDOW, if k + 1 == windows { len } else { (k + 1) * STRIPE_WINDOW });
-        let n = b - a;
-        // high-pass of every pixel of the window across the lines, laid out per line: hp[line][j]
-        let mut hp = vec![0f32; across * n * 3];
-        let mut bright = vec![0f32; across];
-        for j in a..b {
-            for line in 0..across {
-                let q = px(line, j) * 3;
-                for c in 0..3 {
-                    let mut m = 0f32;
-                    for d in 1..=4isize {
-                        m += data[px(mirror(line as isize - d, across), j) * 3 + c] + data[px(mirror(line as isize + d, across), j) * 3 + c];
-                    }
-                    hp[(line * 3 + c) * n + (j - a)] = data[q + c] - m / 8.0;
-                    bright[line] += data[q + c];
-                }
-            }
-        }
-        (0..across).map(|line| {
-            let mut o = [0f32; 4];
-            for c in 0..3 {
-                let v = &mut hp[(line * 3 + c) * n..(line * 3 + c + 1) * n];
-                let (_, med, _) = v.select_nth_unstable_by(n / 2, f32::total_cmp);
-                o[c] = *med;
-            }
-            o[3] = limit * sigma_at(bright[line] / (3 * n) as f32);
-            o
-        }).collect()
-    }).collect();
-    // an offset its neighbours share is an edge of the scene (the high-pass of a long step is c/2, 3c/8, c/4, c/8 next to
-    // it), not sensor noise (independent per line): subtract the mean of the neighbours at ±1 and ±2, then limit
-    let fixed: Vec<Vec<[f32; 3]>> = raw.iter().map(|win| {
-        (0..across).map(|line| {
-            let lim = win[line][3];
-            let mut o = [0f32; 3];
-            for c in 0..3 {
-                let nb: f32 = [-2isize, -1, 1, 2].iter().map(|d| win[mirror(line as isize + d, across)][c]).sum::<f32>() / 4.0;
-                o[c] = (win[line][c] - nb).clamp(-lim, lim);
-            }
-            o
-        }).collect()
-    }).collect();
-    // a sensor stripe runs along the whole line, a thin line of the scene (the groove of a window frame) only through
-    // part of it: an offset counts only as far as the neighbouring windows agree ([`agree`])
-    (0..windows).map(|k| {
-        let (k0, k1) = (k.saturating_sub(1), (k + 1).min(windows - 1));
-        (0..across).map(|line| std::array::from_fn(|c| agree(fixed[k0][line][c], fixed[k][line][c], fixed[k1][line][c]))).collect()
-    }).collect()
-}
-
-/// The common part of three estimates of one offset: 0 when their signs differ, otherwise the one closest to 0.
-fn agree(a: f32, b: f32, c: f32) -> f32 {
-    if a > 0.0 && b > 0.0 && c > 0.0 {
-        a.min(b).min(c)
-    } else if a < 0.0 && b < 0.0 && c < 0.0 {
-        a.max(b).max(c)
-    } else {
-        0.0
-    }
-}
-
-/// Subtract the offsets of [`stripe_offsets`], interpolated between the window centres (no steps at window borders),
-/// each limited again to `limit` × the noise at the pixel's own brightness: the offset of a window is limited by the
-/// noise at the window's mean brightness, and where a line of the window runs through a bright detail (the white frame
-/// of a window, SD1 Merrill ISO 800) that limit let the scene's own column structure through as an offset, subtracted
-/// from the dark rest of the column as a bright streak 256–512 px long.
-fn apply_offsets(data: &mut [f32], w: usize, h: usize, off: &[Vec<[f32; 3]>], columns: bool, limit: f32, sigma_at: &(dyn Fn(f32) -> f32 + Sync)) {
-    let windows = off.len();
-    let len = if columns { h } else { w };
-    let at = |j: usize| -> (usize, usize, f32) {
-        let t = ((j as f32 + 0.5) / STRIPE_WINDOW as f32 - 0.5).clamp(0.0, (windows - 1) as f32);
-        let _ = len;
-        let k0 = t as usize;
-        let k1 = (k0 + 1).min(windows - 1);
-        (k0, k1, t - k0 as f32)
-    };
-    data.par_chunks_exact_mut(w * 3).enumerate().for_each(|(y, row)| {
-        for x in 0..w {
-            let (line, j) = if columns { (x, y) } else { (y, x) };
-            let (k0, k1, f) = at(j);
-            let (a, b) = (off[k0][line], off[k1][line]);
-            let q = &mut row[x * 3..x * 3 + 3];
-            let lim = limit * sigma_at((q[0] + q[1] + q[2]) / 3.0);
-            for c in 0..3 {
-                q[c] -= (a[c] + f * (b[c] - a[c])).clamp(-lim, lim);
-            }
-        }
-    });
-}
-
 /// Undo the bias of values clipped at 0 in dark areas (the Quattro preparation clips its channels at 0: 4 % of the
 /// blue values of a dp0 Quattro at ISO 6400; every smoothing of clipped noise lifts the mean and tints the shadows).
 /// Per channel the local share `p` of zeros and the local mean `m` of the clipped values (box of 13 × 13 px) give
@@ -784,10 +652,6 @@ pub(crate) fn denoise_on(data: &mut [f32], w: usize, h: usize, white: f32, p: &P
         unclip_dark(data, w, h);
     }
     lap.lap("unclip");
-    if p.destripe > 0.0 {
-        destripe(data, w, h, white, p.destripe);
-    }
-    lap.lap("destripe");
     check()?;
     let floor = brightness_floor(data, w, h, white);
     let mut report = Report { floor, ..Default::default() };
@@ -982,7 +846,7 @@ fn write_report(out: &str, r: &Report, white: f32, photo: Option<(crate::foveon_
 
 /// Version of the method in the disk cache key (raise with every change of the result: method, calibration table,
 /// [`LOW_ISO`]).
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 /// Up to this capture ISO the stage leaves Sigma's base as it is.
 pub const LOW_ISO: f32 = 200.0;
@@ -1032,7 +896,7 @@ mod tests {
         let (w, h) = (64, 48);
         let mut data: Vec<f32> = (0..w * h * 3).map(|i| 1000.0 + ((i * 2654435761usize) % 997) as f32).collect();
         let orig = data.clone();
-        let p = Params { lambda_c: 0.0, lambda_y: 0.0, y_levels: 0, edge: 3.0, protect: 0.0, speckle: 0.0, restore: 0, colour_edges_from: 0, model_margin: 1.5, destripe: 0.0, post_speckle: 0.0, unclip: false, y0_factor: 1.0 };
+        let p = Params { lambda_c: 0.0, lambda_y: 0.0, y_levels: 0, edge: 3.0, protect: 0.0, speckle: 0.0, restore: 0, colour_edges_from: 0, model_margin: 1.5, post_speckle: 0.0, unclip: false, y0_factor: 1.0 };
         let never = AtomicBool::new(false);
         denoise(&mut data, w, h, 32766.0, &p, None, &never).unwrap();
         let max = data.iter().zip(&orig).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
@@ -1183,52 +1047,6 @@ mod tests {
                 }
                 assert!(diff < 5.0, "colour {col:?} card {card}: hue {before:.1}° → {after:.1}°");
             }
-        }
-    }
-
-    /// Thin bright vertical lines of the scene that end inside a stripe window (the grooves of a white window frame above
-    /// a dark roof, SD1 Merrill ISO 800) are not sensor stripes: the dark part of their columns must stay free of
-    /// streaks (column means there no further from their neighbours' than without the stage).
-    #[test]
-    fn no_streaks_below_bright_lines() {
-        let (w, h) = (192, 1024);
-        let mut seed = 5u64;
-        let mut rnd = || {
-            let mut s = 0f32;
-            for _ in 0..4 {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                s += ((seed >> 40) as f32 / (1u64 << 24) as f32) - 0.5;
-            }
-            s * 1.732
-        };
-        let mut data = Vec::with_capacity(w * h * 3);
-        for y in 0..h {
-            for x in 0..w {
-                // white frame in the upper 300 rows with dark grooves every 12 columns, dark roof below
-                let v = if y < 300 { if x % 12 < 2 { 9000.0 } else { 26_000.0 } } else { 1500.0 };
-                let s = (200.0f32 * 200.0 + 8.0 * v).sqrt();
-                for _ in 0..3 {
-                    data.push(v + s * rnd());
-                }
-            }
-        }
-        // column streak index of the dark rows next to the frame (rows 300–400, reached by the interpolation of the
-        // offsets towards the next window centre at 384): largest |column mean − mean of its four neighbours| in counts
-        let streak = |d: &[f32]| {
-            let m: Vec<f32> = (0..w).map(|x| (300..400).map(|y| d[(y * w + x) * 3] + d[(y * w + x) * 3 + 1] + d[(y * w + x) * 3 + 2]).sum::<f32>() / 300.0).collect();
-            (2..w - 2).map(|x| (m[x] - (m[x - 2] + m[x - 1] + m[x + 1] + m[x + 2]) / 4.0).abs()).fold(0f32, f32::max)
-        };
-        for card in [false, true] {
-            let run = |destripe: f32| {
-                let mut out = data.clone();
-                let p = Params { destripe, ..Params::for_strengths(50, 5, Some(crate::foveon_noise_model::Family::Merrill)) };
-                denoise_on(&mut out, w, h, 32766.0, &p, None, &AtomicBool::new(false), card).unwrap();
-                streak(&out)
-            };
-            // against the same stage without the stripe correction (the scene has no sensor stripes; before the fix:
-            // 33 without, 1362 with)
-            let (without, with) = (run(0.0), run(Params::for_strengths(50, 5, None).destripe));
-            assert!(with < 1.5 * without + 2.0, "card {card}: column streaks {without:.1} without the stripe correction, {with:.1} with");
         }
     }
 }

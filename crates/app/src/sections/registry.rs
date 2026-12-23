@@ -180,6 +180,9 @@ pub static LOCAL: &[(&str, &str, bool)] = &[
     ("history", "history-edits", true),
     ("history", "history-imports", true),
     ("history", "history-exports", true),
+    // the fach ORDNEN (right, library): chapters, photos set aside, the story band
+    ("order", "order-chapters", true),
+    ("order", "order-aside", true),
     ("look", "look-look", true),
     ("look", "look-presets", true),
     ("look", "look-calibration", false),

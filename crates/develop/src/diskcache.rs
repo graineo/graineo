@@ -42,8 +42,8 @@ use crate::{Linear, SppKey};
 /// bracket levelled to its base exposure (the stored base of an X3I carries the factor in its calibration); 13 = Quattro
 /// capture ISO 400–3200 on the high-ISO path (outlier repair, first stage on the stored values, own brightness smoothing); 14 = Quattro high-ISO
 /// path with the maker's outlier repair, grid brightness share and from ISO 6400 on as well; 15 = Quattro from capture ISO
-/// 400 on through the full chain of the maker's software; 16 = log-domain residual gain and colour gate, highlight pixels from the same layer only; 17 = Classic highlights (clipping level of small clipped lights, later fade), SD9 coring and white balance exposure time; 18 = dp Quattro highlight pixels: own value corrected by the layer's response and kept within the neighbours' range ; 19 = dp Quattro highlight pixels back to the means of the same layer's neighbours (the calibrated replacement only by switch); 20 = the Quattro high-ISO chain written anew ([`crate::quattro_hi`]: same steps, other rounding; the image border is developed like the rest); 21 = merged SFD bracket (X3I): first stage at the level of the base exposure, layers stored scaled, clipped highlights of the exposures neutral at the measured saturation; sd Quattro H: grid cells with a clipped top pixel neutral; 22 = Quattro binned by 4 has the full binned width (was 4 pixels narrower than the session); 23 = Quattro detail steps away from the middle below ISO 800: the local contrast follows the step (bases stored with a detail step by version 22 differ); 24 = Classic at a reduced resolution with non-square pixels (SD9/SD10 MED) at the output size of the camera data (was the stored size, squeezed); 25 = that resampling with the maker's kernel and sample positions (was a triangle filter); 26 = DP Merrill at MED/LOW with FPNSuppression other than 1: black level from the maker's fixed dark-shield rectangle; 27 = Quattro: range filter of the first noise reduction stage with a vectorised exponential, local contrast below ISO 800 and on the high-ISO path in f32 (ΔE00 against version 26 below 0.001 on average); 28 = Merrill fast way: GPU shaders without loop counters (the high-ISO prefilter path rounds differently, ΔE00 against version 27 max 0.2 on single pixels); 29 = Merrill fast way: row offset fits over row moments (same acceptance decisions, row offsets within 0.001 counts). 30 = Quattro saturation level per layer only near the level of its digital gain (a pile-up of the scene in a file without digital gain had turned its highlights neutral, SDQ_0775), on dense scenes as a narrow peak, merged SFD brackets without a scene pile-up as their clip level.
-pub const COMPUTE_PATH_VERSION: u32 = 30;
+/// 400 on through the full chain of the maker's software; 16 = log-domain residual gain and colour gate, highlight pixels from the same layer only; 17 = Classic highlights (clipping level of small clipped lights, later fade), SD9 coring and white balance exposure time; 18 = dp Quattro highlight pixels: own value corrected by the layer's response and kept within the neighbours' range ; 19 = dp Quattro highlight pixels back to the means of the same layer's neighbours (the calibrated replacement only by switch); 20 = the Quattro high-ISO chain written anew ([`crate::quattro_hi`]: same steps, other rounding; the image border is developed like the rest); 21 = merged SFD bracket (X3I): first stage at the level of the base exposure, layers stored scaled, clipped highlights of the exposures neutral at the measured saturation; sd Quattro H: grid cells with a clipped top pixel neutral; 22 = Quattro binned by 4 has the full binned width (was 4 pixels narrower than the session); 23 = Quattro detail steps away from the middle below ISO 800: the local contrast follows the step (bases stored with a detail step by version 22 differ); 24 = Classic at a reduced resolution with non-square pixels (SD9/SD10 MED) at the output size of the camera data (was the stored size, squeezed); 25 = that resampling with the maker's kernel and sample positions (was a triangle filter); 26 = DP Merrill at MED/LOW with FPNSuppression other than 1: black level from the maker's fixed dark-shield rectangle; 27 = Quattro: range filter of the first noise reduction stage with a vectorised exponential, local contrast below ISO 800 and on the high-ISO path in f32 (ΔE00 against version 26 below 0.001 on average); 28 = Merrill fast way: GPU shaders without loop counters (the high-ISO prefilter path rounds differently, ΔE00 against version 27 max 0.2 on single pixels); 29 = Merrill fast way: row offset fits over row moments (same acceptance decisions, row offsets within 0.001 counts). 30 = Quattro saturation level per layer only near the level of its digital gain (a pile-up of the scene in a file without digital gain had turned its highlights neutral, SDQ_0775), on dense scenes as a narrow peak, merged SFD brackets without a scene pile-up as their clip level. 31 = Merrill: column offset matching and pattern suppression of the residual run again in the noise reduction (stripe correction of the base).  32 = Quattro: the full chain and the noise sliders from capture ISO 100 on (was 400).
+pub const COMPUTE_PATH_VERSION: u32 = 32;
 /// At least this much must remain free on the volume.
 pub const MIN_FREE_BYTES: u64 = sysdirs::CACHE_MIN_FREE;
 /// The stored bases may take this share of the cache base (internal; no setting, no display).
@@ -71,10 +71,7 @@ const CHUNK: usize = 1 << 20;
 
 /// Cache directory (`GRAINEO_CACHE_DIR` overrides it; with `GRAINEO_DATA_DIR` it is `<DATA>/cache/spp`).
 pub fn dir() -> Option<PathBuf> {
-    if let Some(d) = std::env::var_os("GRAINEO_CACHE_DIR") {
-        return Some(PathBuf::from(d));
-    }
-    Some(sysdirs::app_cache_dir(sysdirs::APP)?.join("spp"))
+    sysdirs::cache_root::try_dir(sysdirs::cache_root::CacheArea::Bases)
 }
 
 /// Test variables that change the base without being part of the key also bypass the cache.
@@ -155,6 +152,8 @@ fn key_text_for(path: &Path, key: &SppKey, version: u32) -> Option<String> {
     let ca = if gpu { ca + "fast=2\n" } else { ca };
     // Foveon detail bands away from Sigma's detail (only then, so existing entries stay valid)
     let ca = if key.texture == crate::settings::TEXTURE_NEUTRAL { ca } else { ca + &format!("texture={},{}\n", key.texture[0], key.texture[1]) };
+    // banding noise step (Merrill; only when off the middle, so existing entries stay valid)
+    let ca = if key.banding == crate::settings::BANDING_MIDDLE { ca } else { ca + &format!("banding={}\n", key.banding) };
     // own highlight rebuild of Foveon layers (only when switched on, so existing entries stay valid)
     let ca = if crate::highlight_rebuild::enabled_for(key.prepared) {
         ca + &format!("foveon_hl={},{},{}\n", crate::highlight_rebuild::tag(), key.highlight.colour_milli, key.highlight.structure_milli)
@@ -212,7 +211,7 @@ pub fn store_highlight_note(path: &Path, state: u8) {
         return;
     }
     if let Some(f) = highlight_note_file(path) {
-        if f.parent().is_some_and(|d| sysdirs::vfs::create_dir_all(d).is_ok()) {
+        if f.parent().is_some_and(|d| sysdirs::cache_root::create_dir_all(d).is_ok()) {
             let _ = sysdirs::vfs::write(&f, [b'0' + state.min(2)]);
         }
     }
@@ -553,7 +552,8 @@ fn serialize(text: &str, lin: &Linear) -> Vec<u8> {
 fn store(file: &Path, text: &str, lin: &Linear) -> std::io::Result<u64> {
     let need_est = (lin.data.len() * 4 + lin.detail.as_ref().map_or(0, |d| d.l.len() * 2)) as u64;
     let dir = file.parent().ok_or_else(|| std::io::Error::other("no directory"))?;
-    sysdirs::vfs::create_dir_all(dir)?;
+    // refused while the chosen place of the cache is missing: nothing is made below a mount point that is not there
+    sysdirs::cache_root::create_dir_all(dir)?;
     // Make room first (incl. reserve for the new file), otherwise do not store at all.
     if !make_room(dir, need_est) {
         return Err(std::io::Error::other("not enough space"));

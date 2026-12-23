@@ -440,3 +440,28 @@ fn rebuild_keeps_partly_added_and_fenced_folders() {
     after.sort();
     assert_eq!(after, before);
 }
+
+/// Every way the import window enters photos wakes the upkeep thread after the commit (shooting data, texts, search
+/// index); without it the next timer round (5 minutes) reads them: "Hinzufügen" used to wake nobody.
+#[test]
+fn every_import_mode_wakes_the_upkeep_thread() {
+    let l = Lab::new("wake");
+    l.photos("in-place", &["a.png", "b.png"]);
+    l.photos("card", &["c1.png", "c2.png"]);
+    l.photos("T", &["x.png"]);
+    let wakes = || crate::upkeep::WAKES.with(|n| n.get());
+    let before = wakes();
+    l.add(&["in-place"], "in-place", &["in-place"], None);
+    assert!(wakes() > before, "Hinzufügen wakes the upkeep thread");
+    let before = wakes();
+    l.add(&["in-place"], "in-place", &["in-place"], None);
+    assert!(wakes() > before, "also when nothing new came in (idempotent run)");
+    let db = l.db();
+    let k = super::scan(&db, &l.p("card"));
+    let opt = Options { mode: Mode::CopyFiles, target: Some(l.p("T")), collection: CollectionTarget::Nothing, ..Default::default() };
+    let open = || Db::open(&l.db).map_err(|e| e.to_string());
+    let before = wakes();
+    let e = run_import(&open, &k, &opt, &|_| Ok(()), &AtomicBool::new(false), &|_| {});
+    assert!(e.catalog_error.is_none() && e.added == 2, "{e:?}");
+    assert!(wakes() > before, "Kopieren wakes the upkeep thread");
+}

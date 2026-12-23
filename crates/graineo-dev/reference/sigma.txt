@@ -69,26 +69,30 @@
 # 05.12.2026 (claude/merrill-momente): row offset fits of the Merrill fast way over row moments (no acceptance decision
 # changed on five files, row offsets within 0.001 counts); stored bases of the fast way change, hence version 29.
 # spphash and color/mono (the reference) unchanged.
-# compute-path-version: 30 digest: fba23f0505b1b4e0
+# 20.12.2026 (claude/streifenkorrektur): the Merrill noise reduction runs the column offset matching and the pattern
+# suppression of the residual again (colour and black and white; restored unchanged from the state before their removal, verified
+# against the recorded tile reference of those steps); Merrill (spphash, color, mono) change on purpose; Quattro and Classic unchanged.
+# 21.12.2026 (Quattro: full chain and noise sliders from capture ISO 100): spphash and color of the Quattro files below ISO 400 changed on purpose.
+# compute-path-version: 32 digest: f1c056763f1a8d73
 
 # Merrill
-spphash DP2M5418.X3F eec84657f928a2db
-spphash DP2M5412.X3F e082cfa9fd4fea0d
-color DP2M5418.X3F f87f856177062d50
-mono DP2M5418.X3F 5384d6fd357ae6a6
-color DP2M5412.X3F 05b02140ce927e05
-mono DP2M5412.X3F b5c5d7542e447f34
+spphash DP2M5418.X3F f2b659f4d6ee4c89
+spphash DP2M5412.X3F 7a8f56e24a638743
+color DP2M5418.X3F 7fb509f581b10dc5
+mono DP2M5418.X3F 132ec7fbbfadad4e
+color DP2M5412.X3F 45f34caa0370656b
+mono DP2M5412.X3F 6f2922938ea37daf
 # Quattro
-spphash archiv_sdQ_SDIM0260.X3F 9d67c640c3a8d5c6
+spphash archiv_sdQ_SDIM0260.X3F 2a5ea8ce9543f17f
 spphash archiv_sdQ_SDIM0461.X3F 37b47ef6505eeb17
 spphash archiv_sdQ_SDQ_0604.X3F 704e0b158947a4f3
-spphash dp0q_pixls__SDI0263.X3F 18820fe9a9773888
-spphash dp2q_SDIM4388.X3F ec40325a4c007dd6
-color archiv_sdQ_SDIM0260.X3F 62e38a7cee225ea0
+spphash dp0q_pixls__SDI0263.X3F b26138cbdaf5bc41
+spphash dp2q_SDIM4388.X3F 45f1b8c857627683
+color archiv_sdQ_SDIM0260.X3F e051a01d95124dee
 color archiv_sdQ_SDIM0461.X3F 42c6d51db8ff9c84
 color archiv_sdQ_SDQ_0604.X3F f854490813c5e6a5
-color dp0q_pixls__SDI0263.X3F f20103bc8c27d96f
-color dp2q_SDIM4388.X3F 5f0e6767141eec14
+color dp0q_pixls__SDI0263.X3F c142eb5be22d2937
+color dp2q_SDIM4388.X3F 8d9586c5da771700
 # older Foveon cameras (Classic)
 color archiv_DP1s_SDIM2033.X3F 8b72e0a74da2e1d7
 color archiv_DP1s_SDIM2036.X3F 8a1f4f4540bcaea8
@@ -103,7 +107,7 @@ color sd10_pixls_RAW_SIGMA_SD10.X3F 386377d6caa8c6b0
 color sd14_pixls_20120818-SDIM4579.X3F f126b70b7af8fb2d
 color sd15_pixls__SDI5651.X3F 464dec303daa0a14
 color sd9_pixls_RAW_SIGMA_SD9_SRGB.X3F 53ade61cbe8222ec
-spphash archiv_DP3M_DP3M0089.X3F e24a756018ed9108
-color archiv_DP3M_DP3M0089.X3F 6b45da60e3ee13c9
-spphash archiv_DP2M_DP2M1149.X3F 4e343580d6f4b3d0
-color archiv_DP2M_DP2M1149.X3F 973a20b4f661e3e1
+spphash archiv_DP3M_DP3M0089.X3F b77ca40db7e58146
+color archiv_DP3M_DP3M0089.X3F 882417df56efbf3f
+spphash archiv_DP2M_DP2M1149.X3F 265d97f8d63c84e3
+color archiv_DP2M_DP2M1149.X3F b87f214ea2f5cb99

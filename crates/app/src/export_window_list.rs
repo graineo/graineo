@@ -30,6 +30,12 @@ const MORE_METADATA: &str = "export-metadata-more";
 /// Test aid `GRAINEO_EXPORT_WINDOW="open=<group>;more=<group>"`: open a box of the list / the "Mehr …" inside a box.
 pub(crate) fn test_open(ctx: &egui::Context, group: Option<&str>, more: Option<&str>) {
     if let Some(g) = group {
+        // the watermark sits below the fold of a small window: the groups above close for the screenshot
+        if g == "watermark" {
+            for other in ["format", "target", "name"] {
+                lr::set_fold_open(&format!("export-{other}"), false);
+            }
+        }
         lr::set_fold_open(&format!("export-{g}"), true);
     }
     let salt = match more {
@@ -38,6 +44,7 @@ pub(crate) fn test_open(ctx: &egui::Context, group: Option<&str>, more: Option<&
         Some("target") => MORE_TARGET,
         Some("name") => MORE_NAME,
         Some("metadata") => MORE_METADATA,
+        Some("watermark") => crate::export_watermark_ui::MORE,
         _ => return,
     };
     lr::set_more(ctx, salt, true);
@@ -214,6 +221,12 @@ impl App {
         {
             reset.push(Group::Metadata);
         }
+        // (finished images only; greyed out for the originals)
+        if (scope.finished || self.export_original)
+            && lr::fold_card(ui, "export-watermark", "Wasserzeichen", false, d.watermark, &self.export_watermark_summary(), |ui| hide_unavailable(true, || self.export_watermark_body(ui, scope)))
+        {
+            reset.push(Group::Watermark);
+        }
         // the rare ones, closed (open when Foveon differs from the template)
         if foveon && lr::fold_card(ui, "export-foveon", "Foveon", d.foveon, d.foveon, &self.export_foveon_summary(), |ui| hide_unavailable(true, || self.export_foveon_row(ui, scope))) {
             reset.push(Group::Foveon);
@@ -278,7 +291,7 @@ impl App {
             Some(format!("{}.{}", self.export_format.name_suffix(), self.export_format.extension()))
         };
         let h = 32.0;
-        let (well, clicked) = name_well(ui, &self.export_naming.pattern, ext.as_deref(), self.export_window.editor.is_some(), h);
+        let (well, clicked) = name_well(ui, pattern::Kind::ExportName, &self.export_naming.pattern, ext.as_deref(), self.export_window.editor.is_some(), h);
         if clicked {
             if self.export_window.editor.is_some() {
                 self.export_window.editor = None;
@@ -360,7 +373,7 @@ fn photos(n: usize) -> String {
 
 /// The file name as marks in a well: typed text strong, placeholders as tinted marks, the extension quiet,
 /// "Bearbeiten ›" at the right. The whole well is one button.
-fn name_well(ui: &mut egui::Ui, stored: &str, ext: Option<&str>, open: bool, h: f32) -> (egui::Response, bool) {
+pub(crate) fn name_well(ui: &mut egui::Ui, kind: pattern::Kind, stored: &str, ext: Option<&str>, open: bool, h: f32) -> (egui::Response, bool) {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
     let frame = if open || resp.hovered() { lr::TILE_ON_FRAME() } else { lr::CARD_FRAME() };
@@ -376,7 +389,7 @@ fn name_well(ui: &mut egui::Ui, stored: &str, ext: Option<&str>, open: bool, h: 
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
     child.set_clip_rect(inner.intersect(ui.clip_rect()));
     child.spacing_mut().item_spacing.x = 6.0;
-    let p = pattern::Pattern::parse(pattern::Kind::ExportName, stored);
+    let p = pattern::Pattern::parse(kind, stored);
     let mut clicked = false;
     // what does not fit ends in "…" (the whole pattern is in the editor)
     let font = egui::FontId::monospace(lr::UI_SIZE);
@@ -392,7 +405,7 @@ fn name_well(ui: &mut egui::Ui, stored: &str, ext: Option<&str>, open: bool, h: 
             child.label(egui::RichText::new(t).font(font.clone()).color(lr::TEXT_STRONG()));
         }
         if let Some(code) = p.marks.get(i) {
-            let (label, group) = pattern::describe(pattern::Kind::ExportName, code);
+            let (label, group) = pattern::describe(kind, code);
             if lr::token_size(&child, crate::tr(label)).x + ell_w > child.available_width() {
                 cut = true;
                 break 'parts;
@@ -405,7 +418,7 @@ fn name_well(ui: &mut egui::Ui, stored: &str, ext: Option<&str>, open: bool, h: 
     } else if let Some(e) = ext {
         child.label(egui::RichText::new(e).size(lr::SMALL_SIZE).color(lr::TEXT_DIM()));
     }
-    lr::hover_tip(ui, &resp, crate::tr("Dateiname bearbeiten"));
+    lr::hover_tip(ui, &resp, crate::tr(if kind == pattern::Kind::Watermark { "Text bearbeiten" } else { "Dateiname bearbeiten" }));
     // a click on a mark opens the editor like a click on the well
     let clicked = clicked || resp.clicked();
     (resp, clicked)

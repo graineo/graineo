@@ -348,7 +348,7 @@ impl LibraryView {
                         b.show_new_merge(first, s, false, actions);
                     });
                     crate::hdr_batch::run(made.into_iter().map(|(i, _, _)| i).collect());
-                    let text = if failed > 0 { crate::trf!("{n} Reihen werden berechnet, {f} nicht angelegt – ⌘Z macht alles rückgängig", n = total - failed, f = failed) } else { crate::trf!("{n} Reihen werden berechnet – ⌘Z macht alles rückgängig", n = total) };
+                    let text = if failed > 0 { crate::trf!("{n} Reihen werden berechnet, {f} nicht angelegt", n = total - failed, f = failed) } else { crate::trf!("{n} Reihen werden berechnet", n = total) };
                     actions.push(Action::Status(text));
                 }
                 Ok(_) => {
@@ -520,7 +520,7 @@ impl LibraryView {
                     b.manage.push(library_manage::Undo::MergeRemoved { label: crate::tr("HDR entfernen").to_string(), snap, files: taken });
                     crate::series_job::changed();
                     b.reload();
-                    actions.push(Action::Status(crate::tr("HDR entfernt, die Quellen bleiben – ⌘Z holt es zurück").to_string()));
+                    actions.push(Action::Status(crate::tr("HDR entfernt, die Quellen bleiben").to_string()));
                 }
                 Err(e) => actions.push(Action::Status(crate::trf!("HDR nicht entfernt: {e}", e = e))),
             },
@@ -945,7 +945,7 @@ pub(crate) fn settle_unfinished(db: &Db) -> Result<Settled, String> {
 impl LibraryView {
     /// Once per start: settle what an earlier session left unfinished ([`settle_unfinished`]), with a short note.
     pub fn settle_unfinished_merges(&mut self) {
-        self.in_background(
+        self.in_background_bulk(
             |db| settle_unfinished(db),
             |b, actions, r| {
                 if let Ok(s) = r {

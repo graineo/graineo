@@ -98,7 +98,7 @@ fn has_developed_offline(image: i64) -> bool {
 /// Does this photo (a virtual copy) need its own offline copy: offline copies are on and its original is on another
 /// drive than the startup volume?
 fn wants_offline(copy: bool, path: &std::path::Path) -> bool {
-    copy && preview::offline_enabled() && !library::platform::on_startup_volume(path)
+    copy && preview::offline_enabled() && !library::platform::on_cache_volume(path)
 }
 
 /// What a photo still lacks: (small preview, offline copy).

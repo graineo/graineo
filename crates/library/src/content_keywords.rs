@@ -201,7 +201,7 @@ pub fn cache_file() -> PathBuf {
 fn cache_key(texts: &[Vec<String>]) -> u64 {
     // FNV-1a, stable across builds (the std hasher is not)
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for part in [MODEL.repo, MODEL.revision].into_iter().map(str::as_bytes).chain(texts.iter().flatten().map(String::as_bytes)) {
+    for part in [MODEL.repo(), MODEL.revision()].into_iter().map(str::as_bytes).chain(texts.iter().flatten().map(String::as_bytes)) {
         for b in part.iter().chain(&[0u8]) {
             h ^= u64::from(*b);
             h = h.wrapping_mul(0x0100_0000_01b3);
@@ -212,7 +212,7 @@ fn cache_key(texts: &[Vec<String>]) -> u64 {
 
 /// Folder of the installed model (or, for tests, a Hugging Face cache via `GRAINEO_HF_CACHE`).
 pub fn model_folder() -> Option<PathBuf> {
-    crate::siglip::folder(MODEL.id, MODEL.repo)
+    crate::siglip::folder(MODEL)
 }
 
 /// Text vectors from the cache file, or computed and written to it.
@@ -289,7 +289,7 @@ pub fn model_changed() {
 pub fn image_vector(db: &Db, image: i64) -> R<Option<Vec<f32>>> {
     let b: Option<Vec<u8>> = db
         .conn
-        .query_row("SELECT v.vec FROM image i JOIN image_vector_model v ON v.file = i.file AND v.model = ?2 WHERE i.id = ?1", params![image, MODEL.repo], |r| r.get(0))
+        .query_row("SELECT v.vec FROM image i JOIN image_vector_model v ON v.file = i.file AND v.model = ?2 WHERE i.id = ?1", params![image, MODEL.repo()], |r| r.get(0))
         .optional()
         .map_err(f)?;
     Ok(b.map(|b| b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect::<Vec<f32>>()).filter(|v| v.iter().any(|x| *x != 0.0)))

@@ -93,6 +93,18 @@ pub(crate) fn fingerprint(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
 }
 
+/// What makes a photo's file besides its stored development: the output size, the resampling filter, the output
+/// sharpening and the doubling. They are set per export and never saved with the settings (`serde(skip)`), so the
+/// serialised settings do not carry them; the fingerprint has to.
+pub(crate) fn made_of(st: &develop::Settings) -> String {
+    format!("{:?}|{:?}|{:?}|{}", st.output_size, st.output_filter, st.output_sharpen, st.output_upscale)
+}
+
+/// `stamps` without the photos that failed (`failed`: their originals): a failed photo gets no new stamp.
+pub(crate) fn without_failed(stamps: &[Stamped], failed: &[PathBuf]) -> Vec<Stamped> {
+    stamps.iter().filter(|s| !failed.contains(&s.path)).cloned().collect()
+}
+
 impl Index {
     #[cfg(test)]
     fn at(path: PathBuf) -> Index {
@@ -209,6 +221,36 @@ mod tests {
         assert_eq!(again.unchanged(&web, &[st(&a, 1), st(&b, 2)]), [true, true]);
         assert_eq!(again.latest()[&b].label, "Web 2048");
         let _ = sysdirs::vfs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn the_output_options_that_are_not_stored_are_part_of_the_fingerprint() {
+        let base = develop::Settings::default();
+        let made = |f: &dyn Fn(&mut develop::Settings)| {
+            let mut s = base.clone();
+            f(&mut s);
+            // the stored settings do not carry them: the same JSON for all
+            assert_eq!(serde_json::to_string(&s).unwrap(), serde_json::to_string(&base).unwrap());
+            made_of(&s)
+        };
+        let plain = made_of(&base);
+        let sized = made(&|s| s.output_size = Some(develop::export::OutputSize::LongEdge(1600)));
+        let doubled = made(&|s| s.output_upscale = true);
+        let sharp = made(&|s| s.output_sharpen = develop::output_sharpen::OutputSharpen { target: develop::output_sharpen::Target::Screen, ..Default::default() });
+        let filtered = made(&|s| s.output_filter = develop::resize::ResizeFilter::Soft);
+        let all = [plain, sized, doubled, sharp, filtered];
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_photo_gets_no_stamp() {
+        let st = |p: &str| Stamped { path: PathBuf::from(p), state: 1, dev: 1 };
+        let kept = without_failed(&[st("/a"), st("/b"), st("/c")], &[PathBuf::from("/b")]);
+        assert_eq!(kept, vec![st("/a"), st("/c")]);
     }
 
     #[test]

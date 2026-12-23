@@ -339,6 +339,8 @@ pub use path_preview::{path_preview, PathPart};
 mod fold_card;
 mod head_menu;
 mod more_toggle;
+mod rename_field;
+pub use rename_field::{select_all, RenameField, RenameStep};
 mod tab_row;
 pub use tab_row::tab_row;
 pub use fold_card::{fold_card, fold_cards, set_fold_open};
@@ -3126,8 +3128,12 @@ fn switch_with(ui: &mut egui::Ui, on: &mut bool, label: &str, panel: bool) -> eg
     let natural = ui.painter().layout_job(job(TEXT(), f32::INFINITY)).size().x;
     let room = (visible_width(ui) - SWITCH_SIZE.x - 8.0).max(20.0);
     let w = natural.min(room);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(SWITCH_SIZE.x + 8.0 + w, SWITCH_CELL.y), egui::Sense::click());
-    if resp.clicked() { *on = !*on; }
+    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(SWITCH_SIZE.x + 8.0 + w, SWITCH_CELL.y), egui::Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        // callers ask `.changed()` (file type menu of the import window, "also as a look"): a click must report it
+        resp.mark_changed();
+    }
     let t = ui.ctx().animate_bool(resp.id, *on);
     let en = ui.is_enabled();
     let sw = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.center().y - SWITCH_SIZE.y / 2.0), SWITCH_SIZE);
@@ -4283,6 +4289,7 @@ pub enum Icon {
     DotsNine,
     /// Phosphor "list": the menu button of the web build (top bar)
     List,
+    ListNumbers,
     /// Phosphor "pulse": the activity status of the top bar while nothing runs (`activity.rs`)
     Pulse,
 }
@@ -4379,6 +4386,7 @@ impl Icon {
             Icon::DotsThree => '\u{e1fe}',
             Icon::DotsNine => '\u{e1fc}',
             Icon::List => '\u{e2f0}',
+            Icon::ListNumbers => '\u{e2f6}',
             Icon::Tree => '\u{e6da}',
             Icon::Waves => '\u{e6de}',
             Icon::Mountains => '\u{e7ae}',
@@ -4639,13 +4647,23 @@ pub fn quick_badge(painter: &egui::Painter, image: egui::Rect, inside: bool, hov
     }
 }
 
-/// Two small icon buttons landscape/portrait (lying and standing rectangle). Returns: toggled?
-pub fn orientation_toggle(ui: &mut egui::Ui, landscape: &mut bool) -> bool {
+/// What a click on [`orientation_toggle`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrientationClick {
+    None,
+    /// The other segment was clicked (`landscape` changed)
+    Changed,
+    /// The segment that is already active was clicked
+    Active,
+}
+
+/// Two small icon buttons landscape/portrait (lying and standing rectangle).
+pub fn orientation_toggle(ui: &mut egui::Ui, landscape: &mut bool) -> OrientationClick {
     let (h, w) = (CONTROL_H, 24.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(2.0 * w, h), egui::Sense::hover());
     let painter = ui.painter().clone();
     seg_frame(&painter, rect);
-    let mut changed = false;
+    let mut click = OrientationClick::None;
     for (i, (value, tip)) in [(true, "Querformat (X)"), (false, "Hochformat (X)")].into_iter().enumerate() {
         let seg = egui::Rect::from_min_size(rect.min + egui::vec2(i as f32 * w, 0.0), egui::vec2(w, h));
         let resp = ui.interact(seg, ui.scope_id().with(("lr-orientation", i)), egui::Sense::click());
@@ -4654,13 +4672,17 @@ pub fn orientation_toggle(ui: &mut egui::Ui, landscape: &mut bool) -> bool {
         let color = if active { TEXT_STRONG() } else if resp.hovered() { TEXT() } else { TEXT_DIM() };
         let size = if value { egui::vec2(13.0, 9.0) } else { egui::vec2(9.0, 13.0) };
         painter.rect_stroke(egui::Rect::from_center_size(seg.center(), size), 0.0, Stroke::new(1.2, color), egui::StrokeKind::Middle);
-        if resp.clicked() && !active {
-            *landscape = value;
-            changed = true;
+        if resp.clicked() {
+            if active {
+                click = OrientationClick::Active;
+            } else {
+                *landscape = value;
+                click = OrientationClick::Changed;
+            }
         }
         hover_tip(ui, &resp, tip);
     }
-    changed
+    click
 }
 
 
@@ -4901,7 +4923,7 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, on: bool) -> bool {
         Icon::X => ("Als abgelehnt markieren", "reject"),
         Icon::RotCw => ("Nach rechts drehen", "rotate_right"),
         Icon::RotCcw => ("Nach links drehen", "rotate_left"),
-        Icon::Aperture => ("Sensor-Ansicht", "sensor_field"),
+        Icon::Aperture => ("Sensor-Ansicht", ""),
         Icon::Sun => ("HDR-Anzeige", ""),
         Icon::Warning => ("Clipping-Warnung", "clipping"),
         Icon::Smiley => ("Gesichter anzeigen", ""),
@@ -4918,11 +4940,23 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, on: bool) -> bool {
     icon_button_hint(ui, icon, on, &tip)
 }
 
+/// Id of the "more" cell of the bar below the photo (only one bar is drawn at a time).
+pub fn more_button_id() -> egui::Id {
+    egui::Id::new("toolbar-more")
+}
+
+/// Is the menu of the "more" cell open?
+pub fn more_menu_open(ctx: &egui::Context) -> bool {
+    egui::Popup::is_id_open(ctx, more_button_id().with("popup"))
+}
+
 /// The "more" cell of a tool bar (groups that did not fit): the three-dots symbol in a bar cell, with a hint.
 /// Returns the response so the caller can attach its popup menu.
 pub fn more_button(ui: &mut egui::Ui) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(BAR_CELL, BAR_H), egui::Sense::click());
-    if resp.hovered() || resp.is_pointer_button_down_on() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp)) {
+    // a fixed id: the open state of its menu must not depend on what was drawn before it (issue #50)
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(BAR_CELL, BAR_H), egui::Sense::hover());
+    let resp = ui.interact(rect, more_button_id(), egui::Sense::click());
+    if resp.hovered() || resp.is_pointer_button_down_on() || more_menu_open(ui.ctx()) {
         ui.painter().rect_filled(rect, 5.0, HOVER_FILL());
     }
     paint_icon(ui.painter(), egui::Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0)), Icon::DotsThree, TEXT());
@@ -5297,6 +5331,18 @@ pub fn hover_tip(ui: &egui::Ui, resp: &egui::Response, text: &str) {
     hover_tip_at(ui, resp, text, false);
 }
 
+/// Controls that are locked for a reason: drawn disabled (they take no click), with the reason as the tooltip over
+/// all of them. `reason` `None`: drawn as usual, with their own tooltips. The one way to lock something visibly: a
+/// control that looks usable and drops the click says nothing, a disabled one without a reason neither.
+pub fn locked<R>(ui: &mut egui::Ui, reason: Option<&str>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let r = ui.add_enabled_ui(reason.is_none(), add);
+    if let Some(why) = reason {
+        let over = ui.interact(r.response.rect, r.response.id.with("locked"), egui::Sense::hover());
+        hover_tip(ui, &over, why);
+    }
+    r.inner
+}
+
 /// [`hover_tip`] above the element: for a tip that points to the row below it (which it would cover otherwise).
 pub fn hover_tip_above(ui: &egui::Ui, resp: &egui::Response, text: &str) {
     hover_tip_at(ui, resp, text, true);
@@ -5309,7 +5355,10 @@ fn hover_tip_at(ui: &egui::Ui, resp: &egui::Response, text: &str, above: bool) {
     let id = resp.id.with("tipp-start");
     let now = ui.input(|i| i.time);
     let pressed = ui.input(|i| i.pointer.any_down());
-    if resp.hovered() && !pressed && !resp.clicked() {
+    // a disabled control never reports `hovered`: there the pointer over it counts, so its tip (what it does, or why
+    // it is locked) still shows
+    let over = resp.hovered() || (!resp.enabled() && resp.contains_pointer());
+    if over && !pressed && !resp.clicked() {
         let warm = egui::Tooltip::seconds_since_last_tooltip(ui.ctx()) < TIP_WARM;
         let start = ui.data_mut(|d| *d.get_temp_mut_or_insert_with(id, || if warm { now - TIP_DELAY } else { now }));
         if start.is_infinite() {
@@ -5329,10 +5378,10 @@ fn hover_tip_at(ui: &egui::Ui, resp: &egui::Response, text: &str, above: bool) {
         } else {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(TIP_DELAY - (now - start) + 0.01));
         }
-    } else if pressed && resp.hovered() {
+    } else if pressed && over {
         // clicked: hidden until the pointer leaves the control
         ui.data_mut(|d| d.insert_temp(id, f64::INFINITY));
-    } else if !resp.hovered() {
+    } else if !over {
         ui.data_mut(|d| d.remove_temp::<f64>(id));
     }
 }
@@ -7263,5 +7312,33 @@ mod caret_tests {
             let gap = closed - 10.0;
             assert!((10.0..=14.0).contains(&gap), "title {gap} pt after the caret's left edge");
         });
+    }
+}
+
+#[cfg(test)]
+mod more_button_tests {
+    use super::*;
+
+    /// Issue #50: the "more" cell keeps its id, so its open menu survives whatever was drawn before it.
+    #[test]
+    fn more_button_id_does_not_depend_on_earlier_widgets() {
+        let ctx = egui::Context::default();
+        let mut ids = Vec::new();
+        for before in [0, 1, 4, 9] {
+            let _ = ctx.run_ui(Default::default(), |ui| {
+                for _ in 0..before {
+                    ui.label("x");
+                }
+                ui.scope(|ui| {
+                    ids.push(more_button(ui).id);
+                });
+            });
+        }
+        assert!(ids.windows(2).all(|w| w[0] == w[1]), "{ids:?}");
+        assert_eq!(ids[0], more_button_id());
+        // its menu is remembered under the id the helper looks at
+        assert!(!more_menu_open(&ctx));
+        egui::Popup::open_id(&ctx, more_button_id().with("popup"));
+        assert!(more_menu_open(&ctx));
     }
 }

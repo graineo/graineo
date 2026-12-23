@@ -4,7 +4,7 @@
 //! (otherwise skipped). The same values are checked by `scripts/check.sh` (see `crates/graineo-dev/reference/`).
 
 /// Fingerprints of the Merrill base.
-const EXPECTED: [(&str, &str); 2] = [("DP2M5418", "eec84657f928a2db"), ("DP2M5412", "e082cfa9fd4fea0d")];
+const EXPECTED: [(&str, &str); 2] = [("DP2M5418", "f2b659f4d6ee4c89"), ("DP2M5412", "7a8f56e24a638743")];
 
 fn fingerprint(path: &std::path::Path) -> String {
     let c = develop::spp::working(path, None).expect("Merrill base");

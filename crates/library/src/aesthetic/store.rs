@@ -12,7 +12,7 @@ use crate::db::Db;
 pub fn save(db: &Db, scorer: &str, version: &str, source: &str, values: &[(i64, f32)]) -> Result<(), String> {
     let e = |e: rusqlite::Error| e.to_string();
     let now = crate::now();
-    let tx = db.conn.unchecked_transaction().map_err(e)?;
+    let tx = db.bulk_tx().map_err(e)?;
     {
         let mut st = tx
             .prepare_cached("INSERT OR REPLACE INTO aesthetic_score(file, scorer, version, raw, source, computed) VALUES(?1, ?2, ?3, ?4, ?5, ?6)")

@@ -254,6 +254,48 @@ impl<'a> Extra<'a> {
         }
     }
 }
+/// Floats of one layer's parameter block for the shaders ([`layer_params`]); the first [`P_AMOUNT`] are the sliders.
+pub(crate) const PARAM_STRIDE: usize = 1064;
+/// Index of the layer's strength in its parameter block (resident shader: multiplies the weight).
+pub(crate) const P_AMOUNT: usize = 1061;
+/// Index of the weight slot of the layer in the page that holds its weights (resident shader).
+pub(crate) const P_SLOT: usize = 1062;
+/// Start of the layer's grading table in the table buffer, in floats, as the bits of a u32 kept in the f32 slot (a
+/// value would be rounded beyond 2^24; resident shader).
+pub(crate) const P_TABLE: usize = 1063;
+
+/// The parameter block of one layer for `gpu_layer.wgsl`, [`PARAM_STRIDE`] floats: image size, box radius (set by the
+/// caller), the sliders, the sliders of version 4 (flag at 15), curve table, borders of the grading weights, grading
+/// table on / points per axis; strength, slot and table offset stay 0 for the caller to fill. One place for both card
+/// paths (one layer on an image from the processor, `gpu`; all layers on the resident image, `resident`).
+pub(crate) fn layer_params(a: &Adjustments, table: Option<&crate::GradeTable>, width: usize, height: usize) -> Vec<f32> {
+    let mut base = vec![width as f32, height as f32, 1.0, 2.0, a.exposure, a.contrast, a.highlights, a.shadows, a.temperature, a.tint, a.saturation, a.clarity, a.texture, a.sharpness, a.noise_reduction, 0.0];
+    // sliders of version 4 (flag p[15]): whites, blacks, dehaze, grading offsets 3 x 3, pivot, curve table
+    let extra = Extra::new(a, table);
+    base.push(a.whites);
+    if extra.any {
+        base[15] = 1.0;
+        base.extend([a.blacks, a.dehaze]);
+        let g = extra.grades.unwrap_or_default();
+        base.extend(g.iter().flatten());
+        base.push(if extra.grades.is_some() { 1.0 } else { 0.0 });
+        base.push(extra.pivot);
+        base.push(if extra.lut.is_empty() { 0.0 } else { 1.0 });
+        if extra.lut.is_empty() {
+            base.extend([0.0f32; LUT]);
+        } else {
+            base.extend(&extra.lut);
+        }
+        // p[1055..1059]: borders of the grading weights (after the curve table, fixed place)
+        base.extend(extra.bounds);
+        // p[1059]: grading table on, p[1060]: its points per axis
+        base.extend(extra.table.map_or([0.0, 0.0], |t| [1.0, t.n() as f32]));
+    } else {
+        base.extend([0.0f32; 15]);
+    }
+    base.resize(PARAM_STRIDE, 0.0);
+    base
+}
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     smooth((x - a) / (b - a))
 }
@@ -317,163 +359,242 @@ pub fn apply_view(image: Image<'_>, document: &Document, view: View) -> Result<V
 /// [`crate::GradeTables`]).
 pub fn apply_view_graded(image: Image<'_>, document: &Document, view: View, tables: &crate::GradeTables) -> Result<Vec<f32>> {
     document.validate()?;
+    check_finite(image.data, document)?;
     let mut current: std::borrow::Cow<'_, [f32]> = std::borrow::Cow::Borrowed(image.data);
     for (index, layer) in document.layers.iter().enumerate() {
-        let a = &layer.adjustments;
-        let extra = Extra::new(a, crate::grade_table::of(tables, index));
-        // switched off, strength 0 or neutral: nothing to do (the document was checked above)
-        if !layer.active() {
-            continue;
-        }
-        // "Haut glätten" first, on the picture the layer sees (same step as behind the GPU path)
-        let mut known = None;
-        if a.smooths_skin() {
-            known = crate::skin_smooth::layer_in_place(current.to_mut(), image.width, image.height, layer, view)?;
-            if a.only_skin() {
-                continue;
-            }
-        }
-        let amount = layer.amount;
-        let base_exposure = 2.0f32.powf(a.exposure);
-        let gains = [
-            2.0f32.powf(0.5 * a.temperature - 0.25 * a.tint),
-            2.0f32.powf(0.5 * a.tint),
-            2.0f32.powf(-0.5 * a.temperature - 0.25 * a.tint),
-        ];
-        let spatial =
-            a.clarity != 0.0 || a.texture != 0.0 || a.sharpness != 0.0 || a.noise_reduction != 0.0;
-        // Separate immutable input and output prevents neighborhood feedback and tile seams.
-        let mut output = vec![0.0; current.len()];
-        let planes = if spatial && document.version >= 2 {
-            Some(crate::filters::planes(
-                &current,
-                image.width,
-                image.height,
-                [
-                    a.noise_reduction != 0.0 || a.sharpness != 0.0,
-                    a.texture != 0.0,
-                    a.clarity != 0.0,
-                ],
-                radii(view.short()),
-            ))
-        } else {
-            None
-        };
-        let scale = (view.short() as f32 / 1000.0).max(0.001);
-        // a refined edge needs the weights of the whole crop first; otherwise each pixel samples the mask itself
-        // (weights of the skin smoothing that do not depend on the picture: taken over, the same per-pixel samples)
-        let refined = if let Some(w) = known { Some(w) } else if layer.refines() { Some(layer.weights(Image::new(image.width, image.height, &current)?, view)?) } else { None };
-        let mask = if refined.is_none() { Some(Prepared::for_view(&layer.mask, view, Image { width: image.width, height: image.height, data: &current })?) } else { None };
-        output.par_chunks_mut(3).enumerate().for_each(|(i, out)| {
-            let x = i % image.width;
-            let y = i / image.width;
-            let p = &current[i * 3..i * 3 + 3];
-            let weight = match &refined {
-                Some(w) => w[i],
-                None => mask.as_ref().map_or(0.0, |m| m.sample(view.point(x, y), p)),
-            };
-            // strength of the mask: the weight scaled (at 1 exactly the former value)
-            let weight = if amount == 1.0 { weight } else { weight * amount };
-            if weight == 0.0 {
-                out.copy_from_slice(p);
-                return;
-            }
-            let lum = luma(p).max(0.0);
-            let mut tonal = 1.0
-                + a.shadows * (1.0 - smooth(lum / 0.5))
-                + a.highlights * smooth((lum - 0.25) / 0.75);
-            if a.whites != 0.0 {
-                tonal += a.whites * smooth(lum - 0.5);
-            }
-            let exposure = if a.shadows == 0.0 && a.highlights == 0.0 && a.whites == 0.0 {
-                base_exposure
-            } else {
-                base_exposure * 2.0f32.powf(tonal - 1.0)
-            };
-            let mut q = [0.; 3];
-            for c in 0..3 {
-                let mut v = p[c];
-                if spatial {
-                    let fine = planes.as_ref().map_or_else(
-                        || blur(&current, image.width, image.height, x, y, c, 1.0),
-                        |b| {
-                            if b[0].is_empty() {
-                                p[c]
-                            } else {
-                                b[0][i * 3 + c]
-                            }
-                        },
-                    );
-                    let medium = if a.texture != 0.0 {
-                        planes.as_ref().map_or_else(
-                            || blur(&current, image.width, image.height, x, y, c, scale * 4.0),
-                            |b| {
-                                if b[1].is_empty() {
-                                    p[c]
-                                } else {
-                                    b[1][i * 3 + c]
-                                }
-                            },
-                        )
-                    } else {
-                        fine
-                    };
-                    let wide = if a.clarity != 0.0 {
-                        planes.as_ref().map_or_else(
-                            || blur(&current, image.width, image.height, x, y, c, scale * 16.0),
-                            |b| {
-                                if b[2].is_empty() {
-                                    p[c]
-                                } else {
-                                    b[2][i * 3 + c]
-                                }
-                            },
-                        )
-                    } else {
-                        fine
-                    };
-                    // Range-limited denoising protects strong edges; unsharp residuals retain sign/HDR.
-                    let delta = fine - v;
-                    v += a.noise_reduction * delta / (1.0 + (delta / 0.03).powi(2));
-                    let limit = |d: f32, t: f32| {
-                        if document.version >= 2 {
-                            d / (1.0 + (d / t).powi(2))
-                        } else {
-                            d
-                        }
-                    };
-                    v += a.sharpness * limit(p[c] - fine, 0.025)
-                        + a.texture * limit(p[c] - medium, 0.04) * 0.5
-                        + a.clarity * limit(p[c] - wide, 0.08) * 0.5;
-                }
-                v *= exposure * gains[c];
-                // Signed power contrast about 18% gray, continuous through black.
-                if a.contrast != 0.0 {
-                    v = 0.18 * (v / 0.18).abs().powf(1.0 + 0.5 * a.contrast) * v.signum();
-                }
-                q[c] = v;
-            }
-            if extra.any {
-                extra.apply(a, &mut q);
-            }
-            // "Dunst" adds a little saturation (removing a veil) or takes it (adding one)
-            let saturation = if a.dehaze == 0.0 { a.saturation } else { a.saturation + 0.3 * a.dehaze };
-            let yq = luma(&q);
-            for c in 0..3 {
-                let v = if saturation == 0.0 {
-                    q[c]
-                } else {
-                    yq + (q[c] - yq) * (1.0 + saturation)
-                };
-                out[c] = p[c] + weight * (v - p[c]);
-            }
-        });
-        if !output.par_iter().all(|v| v.is_finite()) {
-            return Err("Korrektur überschreitet den f32-Wertebereich".into());
-        }
-        current = std::borrow::Cow::Owned(output);
+        current = layer_cpu(current, [image.width, image.height], document.version, layer, crate::grade_table::of(tables, index), view)?;
     }
     Ok(current.into_owned())
+}
+
+/// A picture with NaN or infinity is refused when a layer acts (as the output of every layer was checked before; now
+/// layers without a spatial filter change the picture in place and check only the pixels they write).
+pub(crate) fn check_finite(data: &[f32], document: &Document) -> Result<()> {
+    if document.layers.iter().any(Layer::active) && !data.par_iter().all(|v| v.is_finite()) {
+        return Err("Korrektur überschreitet den f32-Wertebereich".into());
+    }
+    Ok(())
+}
+
+/// One layer on the processor: `current` is the picture the layer sees (`size` pixels, a crop `view` of the whole),
+/// the result the picture after it. A layer that is off, at strength 0 or neutral returns `current` as it is. The
+/// document `version` (not the layer) decides about the range limit of the spatial filters. Shared by
+/// [`apply_view_graded`] and the hybrid of the card path ([`crate::gpu`]: layers without a spatial filter stay here).
+pub(crate) fn layer_cpu<'a>(
+    mut current: std::borrow::Cow<'a, [f32]>,
+    [width, height]: [usize; 2],
+    version: u32,
+    layer: &Layer,
+    table: Option<&crate::GradeTable>,
+    view: View,
+) -> Result<std::borrow::Cow<'a, [f32]>> {
+    let a = &layer.adjustments;
+    let extra = Extra::new(a, table);
+    // switched off, strength 0 or neutral: nothing to do (the document was checked above)
+    if !layer.active() {
+        return Ok(current);
+    }
+    // "Haut glätten" first, on the picture the layer sees (same step as behind the GPU path)
+    let mut known = None;
+    if a.smooths_skin() {
+        known = crate::skin_smooth::layer_in_place(current.to_mut(), width, height, layer, view)?;
+        if a.only_skin() {
+            return Ok(current);
+        }
+    }
+    let amount = layer.amount;
+    let base_exposure = 2.0f32.powf(a.exposure);
+    let gains = [
+        2.0f32.powf(0.5 * a.temperature - 0.25 * a.tint),
+        2.0f32.powf(0.5 * a.tint),
+        2.0f32.powf(-0.5 * a.temperature - 0.25 * a.tint),
+    ];
+    let spatial =
+        a.clarity != 0.0 || a.texture != 0.0 || a.sharpness != 0.0 || a.noise_reduction != 0.0;
+    let planes = if spatial && version >= 2 {
+        Some(crate::filters::planes(
+            &current,
+            width,
+            height,
+            [
+                a.noise_reduction != 0.0 || a.sharpness != 0.0,
+                a.texture != 0.0,
+                a.clarity != 0.0,
+            ],
+            radii(view.short()),
+        ))
+    } else {
+        None
+    };
+    let scale = (view.short() as f32 / 1000.0).max(0.001);
+    // a refined edge needs the weights of the whole crop first; otherwise each pixel samples the mask itself
+    // (weights of the skin smoothing that do not depend on the picture: taken over, the same per-pixel samples)
+    // (a kept weight map takes the place of both: [`crate::weight_cache`], for sizes it keeps)
+    let refined: Option<crate::weight_cache::Weights> = if let Some(w) = known {
+        Some(std::sync::Arc::new(w))
+    } else if let Some(w) = crate::weight_cache::get(layer, Image::new(width, height, &current)?, view)? {
+        Some(w)
+    } else if layer.refines() {
+        Some(std::sync::Arc::new(layer.weights(Image::new(width, height, &current)?, view)?))
+    } else {
+        None
+    };
+    let mask = if refined.is_none() { Some(Prepared::for_view(&layer.mask, view, Image { width, height, data: &current })?) } else { None };
+    // the weight of pixel `i` holding `p`, strength included (at 1 exactly the former value)
+    let weight_of = |i: usize, p: &[f32]| -> f32 {
+        let weight = match &refined {
+            Some(w) => w[i],
+            None => mask.as_ref().map_or(0.0, |m| m.sample(view.point(i % width, i / width), p)),
+        };
+        if amount == 1.0 { weight } else { weight * amount }
+    };
+    // the pixel after the correction: `p` the picture's value, `v` the value the spatial filters made of it (`p` itself
+    // without them)
+    let shade = |p: &[f32], v: [f32; 3], weight: f32| -> [f32; 3] {
+        let lum = luma(p).max(0.0);
+        let mut tonal = 1.0
+            + a.shadows * (1.0 - smooth(lum / 0.5))
+            + a.highlights * smooth((lum - 0.25) / 0.75);
+        if a.whites != 0.0 {
+            tonal += a.whites * smooth(lum - 0.5);
+        }
+        let exposure = if a.shadows == 0.0 && a.highlights == 0.0 && a.whites == 0.0 {
+            base_exposure
+        } else {
+            base_exposure * 2.0f32.powf(tonal - 1.0)
+        };
+        let mut q = [0.; 3];
+        for c in 0..3 {
+            let mut v = v[c];
+            v *= exposure * gains[c];
+            // Signed power contrast about 18% gray, continuous through black.
+            if a.contrast != 0.0 {
+                v = 0.18 * (v / 0.18).abs().powf(1.0 + 0.5 * a.contrast) * v.signum();
+            }
+            q[c] = v;
+        }
+        if extra.any {
+            extra.apply(a, &mut q);
+        }
+        // "Dunst" adds a little saturation (removing a veil) or takes it (adding one)
+        let saturation = if a.dehaze == 0.0 { a.saturation } else { a.saturation + 0.3 * a.dehaze };
+        let yq = luma(&q);
+        let mut out = [0.0; 3];
+        for c in 0..3 {
+            let v = if saturation == 0.0 {
+                q[c]
+            } else {
+                yq + (q[c] - yq) * (1.0 + saturation)
+            };
+            out[c] = p[c] + weight * (v - p[c]);
+        }
+        out
+    };
+    if !spatial {
+        // No neighbours are read: each pixel changes alone, so it changes in place (no second picture, and the
+        // pixels outside the mask are not even touched). The same per-pixel numbers as the separate output below.
+        let bad = std::sync::atomic::AtomicBool::new(false);
+        // in runs of pixels (one task per pixel costs more than a sparse mask's weights); a run the kept weights call
+        // empty is skipped without a look at the picture
+        const RUN: usize = 4096;
+        current.to_mut().par_chunks_mut(3 * RUN).enumerate().for_each(|(k, run)| {
+            if let Some(w) = &refined {
+                if w[k * RUN..k * RUN + run.len() / 3].iter().all(|v| *v == 0.0) {
+                    return;
+                }
+            }
+            for (j, px) in run.chunks_exact_mut(3).enumerate() {
+                let p = [px[0], px[1], px[2]];
+                let weight = weight_of(k * RUN + j, &p);
+                if weight == 0.0 {
+                    continue;
+                }
+                let out = shade(&p, p, weight);
+                if !out.iter().all(|v| v.is_finite()) {
+                    bad.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                px.copy_from_slice(&out);
+            }
+        });
+        if bad.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("Korrektur überschreitet den f32-Wertebereich".into());
+        }
+        return Ok(current);
+    }
+    // Separate immutable input and output prevents neighborhood feedback and tile seams.
+    let mut output = vec![0.0; current.len()];
+    output.par_chunks_mut(3).enumerate().for_each(|(i, out)| {
+        let x = i % width;
+        let y = i / width;
+        let p = &current[i * 3..i * 3 + 3];
+        let weight = weight_of(i, p);
+        if weight == 0.0 {
+            out.copy_from_slice(p);
+            return;
+        }
+        let mut v3 = [0.0f32; 3];
+        for c in 0..3 {
+            let mut v = p[c];
+            let fine = planes.as_ref().map_or_else(
+                || blur(&current, width, height, x, y, c, 1.0),
+                |b| {
+                    if b[0].is_empty() {
+                        p[c]
+                    } else {
+                        b[0][i * 3 + c]
+                    }
+                },
+            );
+            let medium = if a.texture != 0.0 {
+                planes.as_ref().map_or_else(
+                    || blur(&current, width, height, x, y, c, scale * 4.0),
+                    |b| {
+                        if b[1].is_empty() {
+                            p[c]
+                        } else {
+                            b[1][i * 3 + c]
+                        }
+                    },
+                )
+            } else {
+                fine
+            };
+            let wide = if a.clarity != 0.0 {
+                planes.as_ref().map_or_else(
+                    || blur(&current, width, height, x, y, c, scale * 16.0),
+                    |b| {
+                        if b[2].is_empty() {
+                            p[c]
+                        } else {
+                            b[2][i * 3 + c]
+                        }
+                    },
+                )
+            } else {
+                fine
+            };
+            // Range-limited denoising protects strong edges; unsharp residuals retain sign/HDR.
+            let delta = fine - v;
+            v += a.noise_reduction * delta / (1.0 + (delta / 0.03).powi(2));
+            let limit = |d: f32, t: f32| {
+                if version >= 2 {
+                    d / (1.0 + (d / t).powi(2))
+                } else {
+                    d
+                }
+            };
+            v += a.sharpness * limit(p[c] - fine, 0.025)
+                + a.texture * limit(p[c] - medium, 0.04) * 0.5
+                + a.clarity * limit(p[c] - wide, 0.08) * 0.5;
+            v3[c] = v;
+        }
+        out.copy_from_slice(&shade(p, v3, weight));
+    });
+    if !output.par_iter().all(|v| v.is_finite()) {
+        return Err("Korrektur überschreitet den f32-Wertebereich".into());
+    }
+    current = std::borrow::Cow::Owned(output);
+    Ok(current)
 }
 // Fixed separable binomial 3×3 kernel with bilinear taps, radius relative to short image edge.
 // Clamped boundary extension; no mask applied to neighbors (prevents halos from mask borders).

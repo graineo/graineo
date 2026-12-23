@@ -148,6 +148,8 @@ pub trait Host: Send + Sync {
     /// `beside`: the target was planned next to the original, not in an export folder the user chose; there nothing
     /// outside the library is replaced (it may be another photo's original).
     fn export_may_replace(&self, target: &Path, image: i64, beside: bool) -> bool;
+    /// An export wrote the file `written`: remembered, so a later export may replace it (and only such files).
+    fn export_note_output(&self, _written: &Path) {}
     /// An export `written` into a folder of the library joins it, stacked with its original `image`; outside the
     /// library nothing happens.
     fn export_take_in(&self, written: &Path, image: i64) -> Result<(), String>;

@@ -4,7 +4,7 @@
 //! σ_D = σ_T / (T · ln 10).
 //!
 //! ```text
-//! graineo-dev grain FILM [--ev <EV>] [--grain <x>] [--format <mm>] [--edge <px>] [--aperture <µm>] [--dev <min>]
+//! graineo-dev grain FILM [--ev <EV>] [--korn <x>] [--format <mm>] [--edge <px>] [--aperture <µm>] [--dev <min>]
 //!                        [--grain even|film] [--set '{"paper_grade":2}']
 //! ```
 //! Output (one line): `KORN film ev grain pixel_um sigma_d_x1000`
@@ -20,12 +20,17 @@ pub fn run(args: &[String]) -> Result<()> {
         args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(std)
     };
     let ev = value("--ev", 0.0);
-    let grain = value("--grain", 1.0);
+    // `--korn` is the strength, `--grain` the model (even | film): they used to share one flag, so `--grain 1.5` set the
+    // model to "1.5" and `--grain even` left the strength at its default
+    let grain = value("--korn", 1.0);
     let format = value("--format", 35.0);
     let edge = value("--edge", 2400.0) as usize;
     let aperture = value("--aperture", 48.0);
     let dev = value("--dev", 0.0);
     let text = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned();
+    if let Some(m) = text("--grain").filter(|m| m.parse::<f32>().is_ok()) {
+        anyhow::bail!("--grain takes the model (even | film), not a number ({m}); the strength is --korn");
+    }
     let rgb: [f32; 3] = text("--rgb").map(|t| { let v: Vec<f32> = t.split(',').filter_map(|x| x.parse().ok()).collect(); [v[0], v[1], v[2]] }).unwrap_or([0.184; 3]);
     let is_print = args.iter().any(|a| a == "--print");
     let fs = FilmSettings { active: true, stock: stock.clone(), negative: !is_print, taking_filter: text("--filter").unwrap_or_default(), taking_filter_amount: value("--strength", 1.0), exposure: ev, grain, format_mm: format, film_dev: dev, grain_model: text("--grain").unwrap_or_default(), ..FilmSettings::default() };

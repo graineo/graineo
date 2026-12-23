@@ -505,6 +505,9 @@ fn nr_luma_sigma(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> b
 fn nr_chroma_sigma(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     sigma_step_slider(ui, "Farbe", &mut s.nr_chroma, crate::foveon_noise_ui::COLOR_HINT)
 }
+fn nr_banding_sigma(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
+    sigma_step_slider(ui, "Frequenzrauschen", &mut s.nr_banding, crate::foveon_noise_ui::BANDING_HINT)
+}
 /// Noise reduction of other cameras (`crs:` 0 … 100).
 fn crs(ui: &mut egui::Ui, label: &str, v: &mut f32, default: f32, hint: &str, on: bool) -> bool {
     enabled(ui, on, |ui| {
@@ -702,6 +705,7 @@ pub static ENTRIES: &[Entry] = &[
     Entry { id: "noise.detail_structure", label: crate::detail_ui::STRUCTURE_KEY, section: "Rauschen", kind: For::Sigma, draw: detail_structure, reset: reset_field!(detail_structure), group: None, when: sigma_denoise },
     Entry { id: "noise.luminance", label: "Luminanz", section: "Rauschen", kind: For::Sigma, draw: nr_luma_sigma, reset: reset_field!(nr_luma), group: Some("Rauschen"), when: always },
     Entry { id: "noise.color", label: "Farbe", section: "Rauschen", kind: For::Sigma, draw: nr_chroma_sigma, reset: reset_field!(nr_chroma), group: Some("Rauschen"), when: always },
+    Entry { id: "noise.banding", label: "Frequenzrauschen", section: "Rauschen", kind: For::Sigma, draw: nr_banding_sigma, reset: reset_field!(nr_banding), group: Some("Rauschen"), when: always },
     Entry { id: "noise.raw_luminance", label: "Luminanz", section: "Rauschen", kind: For::Raw, draw: nr_luma_raw, reset: reset_field!(raw.nr_luma), group: Some("Rauschen"), when: always },
     Entry { id: "noise.raw_luminance_detail", label: "Luminanz-Detail", section: "Rauschen", kind: For::Raw, draw: nr_luma_detail_raw, reset: reset_field!(raw.nr_luma_detail), group: None, when: always },
     Entry { id: "noise.raw_color", label: "Farbe", section: "Rauschen", kind: For::Raw, draw: nr_color_raw, reset: |s: &mut Settings, doc: Option<&RawFacts>| s.raw.nr_color = nr_default(doc).nr_color, group: Some("Rauschen"), when: always },

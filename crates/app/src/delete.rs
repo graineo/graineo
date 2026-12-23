@@ -36,6 +36,8 @@ pub struct Plan {
     pub bytes: u64,
     /// camera JPEGs with the same name next to on-disk images
     pub jpegs: Vec<PathBuf>,
+    /// of `jpegs`: (RAW path, its camera JPEG, the JPEG's library image when it has one)
+    pub jpeg_of: Vec<(PathBuf, PathBuf, Option<i64>)>,
     /// image IDs whose file is missing
     pub missing: Vec<i64>,
     /// (name, reason)
@@ -162,11 +164,43 @@ fn other_image_owns(p: &Path, xmp: &Path, cache: &mut DirCache) -> bool {
     })
 }
 
-fn camera_jpeg(p: &Path) -> Option<PathBuf> {
-    if engine::image_kind::of(p) == engine::image_kind::ImageKind::Done {
-        return None;
+/// The camera JPEG of the RAW `c` that goes along with it: (path as it is named in the folder, its library image).
+/// One owner of "is this JPEG the camera JPEG of that RAW": [`library::pair_version::jpeg_beside`], the decision of
+/// the grid (sizes included; a panorama of the same name is a photo of its own and stays). Only a RAW has one (a video
+/// or a PSD next to a same-named JPEG has none). Without a library row (viewed folder, not synced yet) the name decides,
+/// ignoring case; the real name comes from the folder, never from guessed extensions.
+fn camera_jpegs(c: &Candidate, db: Option<&library::db::Db>, cache: &mut DirCache) -> Vec<(PathBuf, Option<i64>)> {
+    use library::pair_version::Beside;
+    if engine::image_kind::of(&c.path) == engine::image_kind::ImageKind::Done {
+        return Vec::new();
     }
-    ["JPG", "jpg", "JPEG", "jpeg"].iter().map(|x| p.with_extension(x)).find(|j| j != p && j.exists())
+    let is_raw = c.path.file_name().and_then(|n| n.to_str()).and_then(library::format_from_extension).is_some_and(library::is_raw);
+    let (true, Some(dir), Some(stem)) = (is_raw, c.path.parent(), c.path.file_stem().map(|s| s.to_string_lossy().to_lowercase())) else { return Vec::new() };
+    let mut names: Vec<PathBuf> = cache
+        .list(dir)
+        .iter()
+        .filter(|q| **q != c.path && q.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase() == stem) && q.file_name().and_then(|n| n.to_str()).and_then(library::format_from_extension) == Some("JPG"))
+        .cloned()
+        .collect();
+    names.sort();
+    // library photos: only the JPEG that is this RAW's camera JPEG (the last, as the grid hides only one); the rest of
+    // the same name are photos of their own. Not in the library: the name decides.
+    let mut half: Option<(i64, PathBuf)> = None;
+    let mut outside = Vec::new();
+    for q in names {
+        let name = file_name(&q);
+        match db.map_or(Beside::Unknown, |d| library::pair_version::jpeg_beside(&d.conn, c.file, &name)) {
+            Beside::Own => {}
+            Beside::Half(f) => {
+                if half.as_ref().is_none_or(|(g, _)| f > *g) {
+                    half = Some((f, q));
+                }
+            }
+            Beside::Unknown => outside.push((q, None)),
+        }
+    }
+    let image = |f: i64| db.and_then(|d| d.conn.query_row("SELECT id FROM image WHERE file = ?1 AND copy IS NULL", [f], |r| r.get::<_, i64>(0)).ok());
+    half.into_iter().map(|(f, q)| (q, image(f))).chain(outside).collect()
 }
 
 /// Plan in the background (file sizes, locations reachable?) – can take a while with a sleeping NAS. `keep`: files
@@ -176,7 +210,9 @@ pub fn plan(k: Vec<Candidate>, keep: &[PathBuf]) -> Plan {
     let mut p = Plan::default();
     let mut cache = DirCache::default();
     // JPEGs that are in the selection themselves are deleted as photos, not as the "camera JPEG" of a RAW
-    let selected: std::collections::HashSet<PathBuf> = k.iter().map(|c| c.path.clone()).chain(keep.iter().cloned()).collect();
+    // (compared without regard to case: on a volume that ignores it `x.JPG` and `x.jpg` are one file)
+    let key = |p: &Path| p.to_string_lossy().to_lowercase();
+    let selected: std::collections::HashSet<String> = k.iter().map(|c| key(&c.path)).chain(keep.iter().map(|p| key(p))).collect();
     let mut going: Vec<i64> = Vec::new();
     for c in k {
         let name = c.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -215,8 +251,12 @@ pub fn plan(k: Vec<Candidate>, keep: &[PathBuf]) -> Plan {
             0 if c.path.exists() => {
                 p.viewed += usize::from(viewed);
                 p.bytes += sysdirs::vfs::metadata(&c.path).map(|m| m.len()).unwrap_or(0);
-                if let Some(j) = camera_jpeg(&c.path).filter(|j| !selected.contains(j)) {
+                for (j, image) in camera_jpegs(&c, db.as_ref(), &mut cache).into_iter().filter(|(j, _)| !selected.contains(&key(j))) {
+                    if p.jpegs.contains(&j) {
+                        continue;
+                    }
                     p.bytes += sysdirs::vfs::metadata(&j).map(|m| m.len()).unwrap_or(0);
+                    p.jpeg_of.push((c.path.clone(), j.clone(), image));
                     p.jpegs.push(j);
                 }
                 if c.path.parent().is_some_and(library::network_trash::is_network) {
@@ -262,6 +302,8 @@ pub fn execute(p: Plan, with_jpegs: bool, remove_missing: bool, stack_jpegs: Vec
     };
     // RAWs whose camera JPEG went to the trash with them
     let mut jpeg_gone: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    // library entries of camera JPEGs that went to the trash with their RAW (the entry must not stay behind as "missing")
+    let mut jpeg_entries: Vec<i64> = Vec::new();
     // 1. disk → Trash (per image, so that one error does not stop everything)
     let mut removed: Vec<i64> = Vec::new();
     let mut cache = DirCache::default();
@@ -273,7 +315,7 @@ pub fn execute(p: Plan, with_jpegs: bool, remove_missing: bool, stack_jpegs: Vec
         files.extend(sidecars.iter().cloned());
         let mut with_jpeg = false;
         if with_jpegs {
-            if let Some(j) = p.jpegs.iter().find(|j| j.with_extension("") == path.with_extension("") && *j != path && !files.contains(j)) {
+            for (_, j, _) in p.jpeg_of.iter().filter(|(raw, j, _)| raw == path && j != path && !files.contains(j)).collect::<Vec<_>>() {
                 files.push(j.clone());
                 for c in companions_cached(j, &mut cache) {
                     if !files.contains(&c) {
@@ -309,6 +351,7 @@ pub fn execute(p: Plan, with_jpegs: bool, remove_missing: bool, stack_jpegs: Vec
                 }
                 if with_jpeg {
                     jpeg_gone.insert(*b);
+                    jpeg_entries.extend(p.jpeg_of.iter().filter(|(raw, ..)| raw == path).filter_map(|(_, _, i)| *i));
                 }
             }
             Err(x) => {
@@ -357,7 +400,8 @@ pub fn execute(p: Plan, with_jpegs: bool, remove_missing: bool, stack_jpegs: Vec
     if let Some(db) = &db {
         // Camera JPEG in the stack: its entry goes too if the file was deleted as well
         // only where the RAW and its JPEG really went to the trash (a failed RAW keeps its JPEG entry)
-        let jpegs: Vec<i64> = if with_jpegs { stack_jpegs.iter().filter(|(raw, _)| jpeg_gone.contains(raw)).map(|x| x.1).collect() } else { Vec::new() };
+        let mut jpegs: Vec<i64> = if with_jpegs { stack_jpegs.iter().filter(|(raw, _)| jpeg_gone.contains(raw)).map(|x| x.1).collect() } else { Vec::new() };
+        jpegs.extend(jpeg_entries);
         match db.remove_images(&removed, &jpegs) {
             Ok(n) => e.removed = n,
             Err(x) => e.error.push(crate::trf!("Bibliothek: {x}", x = x)),
@@ -628,12 +672,12 @@ impl App {
             dialog::WIDTH,
             |ui| {
                 if n == 0 && p.skipped.is_empty() {
-                    dialog::text(ui, if selection_mode { crate::tr("Es ist kein Foto ausgewählt, das sich löschen lässt.") } else { crate::tr("Abgelehnt wird mit X. In dieser Liste ist kein Foto abgelehnt.") });
+                    dialog::text(ui, if selection_mode { crate::tr("Es ist kein Foto ausgewählt, das sich löschen lässt.") } else { crate::tr("Kein Foto abgelehnt") });
                     return;
                 }
                 if only_apple {
                     dialog::chip(ui, &crate::trf!("{a} aus Apple Fotos → „Zuletzt gelöscht“ in Apple Fotos", a = dialog::count(p.apple.len(), crate::tr("Foto"), crate::tr("Fotos"))));
-                    dialog::hint(ui, crate::tr("Fotos aus Apple Fotos werden dort gelöscht – mit iCloud-Fotos auch auf iPhone, iPad und allen anderen Geräten. Sie bleiben 30 Tage unter „Zuletzt gelöscht“ und lassen sich dort zurückholen. macOS fragt gleich noch einmal nach."));
+                    dialog::hint(ui, crate::tr("Mit iCloud-Fotos auch auf iPhone, iPad und allen anderen Geräten gelöscht; 30 Tage zurückholbar."));
                     dialog::text(ui, crate::tr("Bearbeitungen, Bewertungen, Stichwörter und Sammlungen werden endgültig gelöscht."));
                     ui.allocate_ui(egui::vec2(ui.available_width(), 26.0), |ui| {
                         if running_snapshot {
@@ -672,10 +716,10 @@ impl App {
                 }
                 if !p.apple.is_empty() {
                     dialog::chip(ui, &crate::trf!("{a} aus Apple Fotos → „Zuletzt gelöscht“ in Apple Fotos", a = dialog::count(p.apple.len(), crate::tr("Foto"), crate::tr("Fotos"))));
-                    dialog::hint(ui, crate::tr("Fotos aus Apple Fotos werden dort gelöscht – mit iCloud-Fotos auch auf iPhone, iPad und allen anderen Geräten. Sie bleiben 30 Tage unter „Zuletzt gelöscht“ und lassen sich dort zurückholen. macOS fragt gleich noch einmal nach."));
+                    dialog::hint(ui, crate::tr("Mit iCloud-Fotos auch auf iPhone, iPad und allen anderen Geräten gelöscht; 30 Tage zurückholbar."));
                 }
                 if p.network > 0 {
-                    dialog::hint(ui, &crate::trf!("{a} davon liegen auf Netzlaufwerken: dort gibt es keinen Papierkorb, die Dateien wandern in den Papierkorb-Ordner des Laufwerks und lassen sich unter Einstellungen → Speicher zurücklegen.", a = dialog::number(p.network)));
+                    dialog::hint(ui, &crate::trf!("{a} davon auf Netzlaufwerken → Papierkorb-Ordner des Laufwerks (Einstellungen → Speicher)", a = dialog::number(p.network)));
                 }
                 let finished = p.merged_using.saturating_sub(p.merged_unfinished);
                 if finished > 0 {
@@ -850,6 +894,7 @@ impl App {
         if ids.is_empty() {
             return;
         }
+        engine::log(&format!("delete: photo delete asked for {} photo(s)", ids.len()));
         self.delete_selection = Some(ids);
         self.delete_info = None;
         self.confirm_delete = true;
@@ -969,6 +1014,83 @@ mod tests {
         let p = plan(vec![cand(1, "f.CR2"), cand(2, "f.JPG"), cand(3, "g.CR2")], &[]);
         assert_eq!(p.disk.len(), 3);
         assert_eq!(p.jpegs, vec![dir.join("g.JPG")]);
+        sysdirs::vfs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A library of its own folder with these files (name, format, size); returns the file ids.
+    fn library_with(dir: &Path, files: &[(&str, &str, (i64, i64))]) -> (library::db::Db, Vec<i64>) {
+        let db = library::db::Db::standard().unwrap();
+        let root = db.create_root(&format!("{}/", library::nfc(&dir.to_string_lossy())), "t", "own", None).unwrap();
+        let folder = db.create_folder(root, "", None).unwrap();
+        let ids = files
+            .iter()
+            .map(|(name, format, (w, h))| {
+                sysdirs::vfs::write(dir.join(name), b"x").unwrap();
+                db.conn.execute(&format!("INSERT INTO file(folder, name, format, width, height) VALUES({folder}, '{name}', '{format}', {w}, {h})"), []).unwrap();
+                let file = db.conn.last_insert_rowid();
+                db.conn.execute("INSERT INTO image(file) VALUES(?1)", [file]).unwrap();
+                file
+            })
+            .collect();
+        (db, ids)
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = sysdirs::temp_dir().join(format!("graineo-delete-{tag}-{}", sysdirs::process::id()));
+        let _ = sysdirs::vfs::remove_dir_all(&dir);
+        sysdirs::vfs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The camera JPEG is decided like the grid does (sizes): a panorama of the same name stays, a real pair goes along
+    /// with the real name from the folder, and the entry of the JPEG leaves the library with its file.
+    #[test]
+    fn a_panorama_of_the_same_name_is_not_a_camera_jpeg() {
+        let _app_lock = crate::ui_test::app_lock();
+        let dir = scratch("pano");
+        let (db, ids) = library_with(&dir, &[("B.ARW", "ARW", (6000, 4000)), ("B.jpg", "JPG", (14000, 3200)), ("A.ARW", "ARW", (6000, 4000)), ("A.jpg", "JPG", (6000, 4000))]);
+        let image_of = |f: i64| db.conn.query_row("SELECT id FROM image WHERE file = ?1", [f], |r| r.get::<_, i64>(0)).unwrap();
+        let cand = |file: i64, n: &str| Candidate { image: image_of(file), file, path: dir.join(n), state: 0, copy: false };
+        let p = plan(vec![cand(ids[0], "B.ARW")], &[]);
+        assert!(p.jpegs.is_empty() && p.jpeg_of.is_empty(), "the panorama stays: {:?}", p.jpegs);
+        let p = plan(vec![cand(ids[2], "A.ARW")], &[]);
+        assert_eq!(p.jpegs, vec![dir.join("A.jpg")], "the real name, not a guessed extension");
+        // the pair goes to a test trash; the JPEG's entry goes with it, the panorama's entry and file stay
+        let bin = dir.join("bin");
+        sysdirs::vfs::create_dir_all(&bin).unwrap();
+        *TEST_TRASH.lock().unwrap() = Some(bin.clone());
+        let p = plan(vec![cand(ids[2], "A.ARW")], &[]);
+        let out = execute(p, true, false, Vec::new());
+        *TEST_TRASH.lock().unwrap() = None;
+        assert!(out.error.is_empty(), "{:?}", out.error);
+        assert!(!dir.join("A.ARW").exists() && !dir.join("A.jpg").exists() && bin.join("A.jpg").exists());
+        let own = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        let left: Vec<String> = db.conn.prepare(&format!("SELECT name FROM file WHERE id IN ({own}) ORDER BY name")).unwrap().query_map([], |r| r.get(0)).unwrap().flatten().collect();
+        assert_eq!(left, vec!["B.ARW".to_string(), "B.jpg".to_string()], "no entry of the trashed JPEG stays behind");
+        // the library of the test process is shared: leave none of our files behind for the tests that count them
+        db.conn.execute(&format!("DELETE FROM image WHERE file IN ({own})"), []).unwrap();
+        db.conn.execute(&format!("DELETE FROM file WHERE id IN ({own})"), []).unwrap();
+        sysdirs::vfs::remove_dir_all(dir).unwrap();
+    }
+
+    /// "Only the RAW, the camera JPEG stays": the JPEG that is kept is never taken along, whatever its extension is
+    /// written like (a volume that ignores case finds `d.JPG` for `d.jpg`), and no JPEG is listed twice. A video or a
+    /// PSD has no camera JPEG.
+    #[test]
+    fn a_kept_jpeg_stays_whatever_its_case() {
+        let dir = scratch("case");
+        for n in ["d.CR2", "d.jpg", "e.MOV", "e.JPG", "f.cr2", "f.JpEg"] {
+            sysdirs::vfs::write(dir.join(n), b"x").unwrap();
+        }
+        let cand = |i: i64, n: &str| Candidate { image: -i, file: -i, path: dir.join(n), state: 0, copy: false };
+        let p = plan(vec![cand(1, "d.CR2")], &[dir.join("d.jpg")]);
+        assert!(p.jpegs.is_empty(), "kept: {:?}", p.jpegs);
+        let p = plan(vec![cand(1, "d.CR2")], &[]);
+        assert_eq!(p.jpegs, vec![dir.join("d.jpg")]);
+        let p = plan(vec![cand(2, "e.MOV")], &[]);
+        assert!(p.jpegs.is_empty(), "a video has no camera JPEG");
+        let p = plan(vec![cand(3, "f.cr2")], &[]);
+        assert_eq!(p.jpegs, vec![dir.join("f.JpEg")]);
         sysdirs::vfs::remove_dir_all(dir).unwrap();
     }
 }

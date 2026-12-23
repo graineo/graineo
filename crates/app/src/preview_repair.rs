@@ -173,7 +173,7 @@ pub fn run(cache: &preview::Cache, jobs: &[preview::Job], grid: &[(i64, u32, u64
 
 /// Discard the last developed views stored since `since` (with their fingerprints). Returns: number removed.
 fn remove_views(since: u64) -> usize {
-    let dir = library::data_dir().join("previews").join("developed");
+    let dir = library::preview::last_view_folder();
     let Ok(rd) = sysdirs::vfs::read_dir(&dir) else { return 0 };
     let mut n = 0;
     for e in rd.flatten() {

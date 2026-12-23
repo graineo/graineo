@@ -28,6 +28,8 @@ pub struct JobResult {
     pub list: Vec<Scored>,
     pub lib_size: usize,
     pub ms: f64,
+    /// the query could not be turned into a vector (model error): no hits, and the reason
+    pub failure: Option<String>,
 }
 
 /// State of the semantic part for the current query.
@@ -50,12 +52,14 @@ pub struct View {
     wish: String,
     wish_since: Option<Instant>,
     started: String,
+    /// why the newest finished query has no semantic part (shown with the empty result)
+    pub failure: Option<String>,
 }
 
 impl View {
     pub fn new() -> View {
         let strict = library::settings::value(KEY).as_f64().map_or(library::similar::DEFAULT_STRICTNESS, |v| v as f32).clamp(0.0, 1.0);
-        View { all: Vec::new(), lib_size: 0, strict, score: HashMap::new(), row: false, kept: 0, latest: Arc::new(AtomicU64::new(0)), slot: Arc::new(Mutex::new(None)), wish: String::new(), wish_since: None, started: String::new() }
+        View { all: Vec::new(), lib_size: 0, strict, score: HashMap::new(), row: false, kept: 0, latest: Arc::new(AtomicU64::new(0)), slot: Arc::new(Mutex::new(None)), wish: String::new(), wish_since: None, started: String::new(), failure: None }
     }
 
     pub fn clear(&mut self) {
@@ -66,6 +70,7 @@ impl View {
         self.wish.clear();
         self.started.clear();
         self.wish_since = None;
+        self.failure = None;
         self.all.clear();
         self.score.clear();
         self.row = false;
@@ -111,15 +116,25 @@ impl View {
         let (latest, slot) = (self.latest.clone(), self.slot.clone());
         let job = move || {
             let t = Instant::now();
-            let q = state.enc.embed(&text);
+            let q = state.enc.embed_checked(&text);
             if latest.load(Ordering::Relaxed) != id {
                 return;
             }
-            let list = library::similar::scored(&state.image, state.text.as_ref(), &q, CANDIDATES);
+            let (list, failure) = match q {
+                Ok(q) => {
+                    // concept bank of the relevance (once per loaded state, in this background thread)
+                    let anchors = state.anchors.get_or_init(|| library::semantic_anchor::Anchors::build(&|t| state.enc.embed(t), &state.image, state.text.as_ref()));
+                    (library::similar::scored(&state.image, state.text.as_ref(), anchors, &q, CANDIDATES), None)
+                }
+                Err(e) => {
+                    engine::log(&format!("bedeutungssuche: „{text_log}“ ohne Vektor: {e}"));
+                    (Vec::new(), Some(e))
+                }
+            };
             if latest.load(Ordering::Relaxed) != id {
                 return;
             }
-            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(JobResult { id, text, list, lib_size: state.image.count(), ms: t.elapsed().as_secs_f64() * 1000.0 });
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(JobResult { id, text, list, lib_size: state.image.count(), ms: t.elapsed().as_secs_f64() * 1000.0, failure });
             engine::log(&format!("bedeutungssuche: „{}“ in {:.0} ms ({} Vektoren)", text_log, t.elapsed().as_secs_f64() * 1000.0, state.image.count()));
             ctx.request_repaint();
         };

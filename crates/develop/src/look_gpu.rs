@@ -20,7 +20,7 @@ const WG: u32 = 256;
 const SLOTS: usize = 9;
 /// Parameter words per dispatch (`P` in `look_gpu_common.wgsl`); word 15 is the thread stride, 16 … the filter taps.
 const PARAM_WORDS: usize = 64;
-const TAPS: usize = PARAM_WORDS - 16;
+pub(crate) const TAPS: usize = PARAM_WORDS - 16;
 
 const ENTRIES: &[(&str, &str)] = &[
     ("blur", "blur_h_1_0"),
@@ -96,6 +96,15 @@ const ENTRIES: &[(&str, &str)] = &[
     ("detail", "df_apply_u16"),
     ("detail", "df_pack_f32"),
     ("detail", "df_apply_f32"),
+    ("grain", "fg_hashed_u16"),
+    ("grain", "fg_hashed_f32"),
+    ("grain", "fg_class_u16"),
+    ("grain", "fg_class_f32"),
+    ("grain", "fg_add"),
+    ("grain", "fg_blur_h"),
+    ("grain", "fg_blur_v"),
+    ("grain", "fg_apply_u16"),
+    ("grain", "fg_apply_f32"),
 ];
 
 /// WGSL source of one shader module (the shared part in front of the kernels).
@@ -105,6 +114,7 @@ pub fn shader_source(module: &str) -> String {
         "contrast" => include_str!("look_gpu_contrast.wgsl"),
         "chain" => include_str!("look_gpu_chain.wgsl"),
         "detail" => include_str!("look_gpu_detail.wgsl"),
+        "grain" => include_str!("look_gpu_grain.wgsl"),
         _ => include_str!("look_gpu_mixer.wgsl"),
     };
     format!("{}\n{}", include_str!("look_gpu_common.wgsl"), body)
@@ -164,7 +174,7 @@ fn blur_source() -> String {
 }
 
 /// Names of the shader modules ([`shader_source`]).
-pub const MODULES: [&str; 5] = ["blur", "contrast", "mixer", "chain", "detail"];
+pub const MODULES: [&str; 6] = ["blur", "contrast", "mixer", "chain", "detail", "grain"];
 
 struct Gpu {
     device: wgpu::Device,
@@ -221,7 +231,8 @@ impl Gpu {
             // shader, so no bound can wrap; `look_gpu_chain.wgsl` loops over constant counts or over radii and cells
             // clamped in the shader (`ch_box_*` ≤ 2²⁰ taps, `ch_glow_down` ≤ 4096 × 4096 cells), step 1;
             // `look_gpu_detail.wgsl` loops over constant counts (16 × 16 blocks, 3 × 3 means, six values) or over
-            // windows clamped to the image with radii ≤ 4096, step 1.
+            // windows clamped to the image with radii ≤ 4096, step 1; `look_gpu_grain.wgsl` loops twice per word (the two
+            // 16-bit values), nothing else.
             .map(|m| (*m, unsafe { pools::trusted_shader(&device, m, &shader_source(m)) }))
             .collect();
         let pipelines = ENTRIES
@@ -389,7 +400,7 @@ impl Params {
         self
     }
     /// Filter taps from word 16 on.
-    fn taps(mut self, k: &[f32]) -> Self {
+    pub(crate) fn taps(mut self, k: &[f32]) -> Self {
         for (i, v) in k.iter().enumerate() {
             self.0[16 + i] = v.to_bits();
         }

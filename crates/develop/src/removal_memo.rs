@@ -1,4 +1,4 @@
-//! Memo of healed removals ([`crate::spots::Removal`]). Blending a stored fill into the photo solves a Poisson
+//! Memo of healed removals ([`crate::spots::Removal`]) and heal spots. Blending a stored fill into the photo solves a Poisson
 //! equation over the marked area (`retouch`, conjugate gradients at full resolution): seconds for a large marking. Every
 //! rendering of the retouch stage did that again for every removal of the photo, so each further removal made every
 //! rendering slower, above all the one that prepares the model input of the next removal (it develops the photo with
@@ -9,6 +9,11 @@
 //! the removal) and keeps the changed rectangle, so a hit writes the same bits the solve would write. A changed
 //! development, another removal before it that overlaps its region, or another fill gives another key; nothing has to
 //! be invalidated by hand. Removing a removal in the middle recomputes exactly the later ones whose region it touched.
+//!
+//! The same holds for heal spots ([`crate::spots::Spot`]): the Poisson solve of one spot reads the samples of its
+//! circle's box and of its source box (one sample wider on every side) and nothing else, so [`spot_key`] fingerprints
+//! exactly these. A slider after the retouch stage (a mask, the look, geometry), zoom and pan leave every spot's key
+//! alone; a slider before it (exposure …) changes the samples, so its spots are solved again, as they must.
 //!
 //! Bounded in memory ([`BUDGET`], least recently used goes first); nothing is written to disk.
 use std::collections::VecDeque;
@@ -75,6 +80,40 @@ pub fn key(lin: &[f32], w: usize, h: usize, region: [usize; 4], r: &Removal) -> 
             row.extend_from_slice(&v.to_bits().to_le_bytes());
         }
         d.update(&row);
+    }
+    d.finalize().into()
+}
+
+/// The key of heal spot `sp` on `lin` (linear RGB, `w × h`): `bounds` (x, y, w, h) is the box of its mask, `shift`
+/// the offset of the source. Fingerprint of the spot, the image size and the samples of both boxes with their one-sample
+/// rim (what the heal reads).
+pub fn spot_key(lin: &[f32], w: usize, h: usize, bounds: [usize; 4], shift: [i32; 2], sp: &crate::spots::Spot) -> Key {
+    let mut d = Sha256::new();
+    d.update(VERSION.to_le_bytes());
+    d.update(b"spot");
+    for v in [w, h, bounds[0], bounds[1], bounds[2], bounds[3]] {
+        d.update((v as u64).to_le_bytes());
+    }
+    for v in shift {
+        d.update(v.to_le_bytes());
+    }
+    d.update([sp.clone as u8]);
+    for v in [sp.center[0], sp.center[1], sp.source[0], sp.source[1], sp.radius, sp.opacity] {
+        d.update(v.to_bits().to_le_bytes());
+    }
+    let mut row = Vec::new();
+    for (ox, oy) in [(0i64, 0i64), (shift[0] as i64, shift[1] as i64)] {
+        let x0 = (bounds[0] as i64 + ox - 1).clamp(0, w as i64) as usize;
+        let x1 = (bounds[0] as i64 + ox + bounds[2] as i64 + 1).clamp(0, w as i64) as usize;
+        let y0 = (bounds[1] as i64 + oy - 1).clamp(0, h as i64) as usize;
+        let y1 = (bounds[1] as i64 + oy + bounds[3] as i64 + 1).clamp(0, h as i64) as usize;
+        for y in y0..y1 {
+            row.clear();
+            for v in &lin[(y * w + x0) * 3..(y * w + x1) * 3] {
+                row.extend_from_slice(&v.to_bits().to_le_bytes());
+            }
+            d.update(&row);
+        }
     }
     d.finalize().into()
 }

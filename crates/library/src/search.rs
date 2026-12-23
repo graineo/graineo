@@ -25,6 +25,7 @@ use sysdirs::clock::Instant;
 use rusqlite::params;
 
 use crate::db::{Db, Row};
+use crate::write_priority::BlockTimer;
 
 // ───────────────────────────────────────────── Normalizing
 
@@ -165,32 +166,75 @@ pub fn build_index(db: &Db) -> Result<(usize, u128), String> {
     let c = &db.conn;
     let texts = index_texts(c, None)?;
     let stepwise = db.info("search_index").is_none();
-    let tx = c.unchecked_transaction().map_err(f)?;
+    // blocks without automatic merging (restored on every way out); merged once below
+    let automerge_off = stepwise.then(|| AutomergeOff::new(db));
+    let tx = db.bulk_tx().map_err(f)?;
     tx.execute("DELETE FROM search_word", []).map_err(f)?;
     tx.execute("DELETE FROM search_trigram", []).map_err(f)?;
     let mut sorted: Vec<(&i64, &String)> = texts.iter().collect();
     sorted.sort_unstable_by_key(|(b, _)| **b);
-    let mut tx = Some(tx);
-    for block in sorted.chunks(if stepwise { BUILD_BLOCK } else { usize::MAX }) {
-        let t = match tx.take() {
-            Some(t) => t,
-            None => c.unchecked_transaction().map_err(f)?,
-        };
-        insert_rows(&t, block.iter().map(|(b, t)| (**b, t.as_str())))?;
-        t.commit().map_err(f)?;
+    if stepwise {
+        // blocks by time (and at most BUILD_BLOCK images), the user's writes get in between
+        let mut tx = Some(tx);
+        let mut timer = BlockTimer::with_budget(FTS_BLOCK_BUDGET);
+        let mut at = 0;
+        while at < sorted.len() {
+            let t = match tx.take() {
+                Some(t) => t,
+                None => db.bulk_tx().map_err(f)?,
+            };
+            timer.restart();
+            let mut n = 0;
+            while at + n < sorted.len() && n < BUILD_BLOCK {
+                let end = (at + n + FTS_STEP).min(sorted.len()).min(at + BUILD_BLOCK);
+                insert_rows(&t, sorted[at + n..end].iter().map(|(b, t)| (**b, t.as_str())))?;
+                n = end - at;
+                if timer.expired() {
+                    break;
+                }
+            }
+            at += n;
+            t.commit().map_err(f)?;
+        }
+        if let Some(t) = tx.take() {
+            t.commit().map_err(f)?;
+        }
+    } else {
+        insert_rows(&tx, sorted.iter().map(|(b, t)| (**b, t.as_str())))?;
+        tx.commit().map_err(f)?;
     }
-    if let Some(t) = tx.take() {
-        t.commit().map_err(f)?;
-    }
+    drop(automerge_off);
     // merge the segments into one (fast searches; a few hundred ms for 25 000 images)
-    c.execute("INSERT INTO search_word(search_word) VALUES('optimize')", []).map_err(f)?;
-    c.execute("INSERT INTO search_trigram(search_trigram) VALUES('optimize')", []).map_err(f)?;
+    merge_segments(db, "search_word", "search_word")?;
+    merge_segments(db, "search_trigram", "search_trigram")?;
     let _ = db.set_info("search_index", &crate::now().to_string());
     Ok((texts.len(), t.elapsed().as_millis()))
 }
 
 /// Images per transaction while the index is built without an existing one ([`build_index`]).
 const BUILD_BLOCK: usize = 2000;
+
+/// Time one transaction of the background index work may take ([`build_index`], [`update_images_in`]): longer than an
+/// ordinary block ([`crate::write_priority::BLOCK_BUDGET`]) because every transaction leaves an FTS segment (see
+/// [`UPDATE_BLOCK`]); a write of the user waits for one such block at most.
+const FTS_BLOCK_BUDGET: std::time::Duration = std::time::Duration::from_millis(90);
+/// Images added between two looks at the clock.
+const FTS_STEP: usize = 16;
+
+/// Merge all segments of an FTS table into one, in small steps (`merge` command, 500 pages each, every step its own
+/// short write) instead of one `optimize` that holds the write lock for seconds.
+fn merge_segments(db: &Db, table: &str, column: &str) -> Result<(), String> {
+    let f = |e: rusqlite::Error| e.to_string();
+    for _ in 0..100_000 {
+        crate::write_priority::yield_to_user(crate::write_priority::MAX_YIELD);
+        let before = db.conn.total_changes();
+        db.conn.execute(&format!("INSERT INTO {table}({column}, rank) VALUES('merge', 500)"), []).map_err(f)?;
+        if db.conn.total_changes() - before < 2 {
+            break;
+        }
+    }
+    Ok(())
+}
 
 /// Images per transaction of an incremental update ([`update_images`]). Measured with 25 000 synthetic photos
 /// (1.9.0): blocks of 100 kept every lock ≤ 1.2 s but wrote 800 MB (each block leaves an FTS segment, the automatic
@@ -217,17 +261,73 @@ pub fn update_images(db: &Db, images: &[i64]) -> Result<usize, String> {
 
 /// [`update_images`] with its own block size (measurements).
 pub fn update_images_in(db: &Db, images: &[i64], block: usize) -> Result<usize, String> {
-    let f = |e: rusqlite::Error| e.to_string();
     if images.is_empty() || db.info("search_index").is_none() {
         return Ok(0);
     }
-    for chunk in images.chunks(block.max(1)) {
-        let texts = index_texts(&db.conn, Some(chunk))?;
-        let list = chunk.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-        let tx = db.conn.unchecked_transaction().map_err(f)?;
-        tx.execute(&format!("DELETE FROM search_word WHERE rowid IN ({list})"), []).map_err(f)?;
-        tx.execute(&format!("DELETE FROM search_trigram WHERE rowid IN ({list})"), []).map_err(f)?;
-        insert_rows(&tx, chunk.iter().filter_map(|b| texts.get(b).map(|t| (*b, t.as_str()))))?;
+    let block = block.max(1);
+    // a large update: no automatic merging between the blocks (it rewrites the segments again and again, the
+    // write volume of 1.9.0); the segments are merged once at the end, in small steps
+    let merge_after = images.len() > MERGE_AFTER_IMAGES;
+    let automerge_off = merge_after.then(|| AutomergeOff::new(db));
+    let r = update_blocks(db, images, block);
+    drop(automerge_off);
+    if merge_after {
+        merge_segments(db, "search_word", "search_word")?;
+        merge_segments(db, "search_trigram", "search_trigram")?;
+    }
+    r
+}
+
+/// Updates of more images than this merge the FTS segments at the end instead of while writing.
+const MERGE_AFTER_IMAGES: usize = 1000;
+/// FTS5's own default of `automerge`.
+const AUTOMERGE_DEFAULT: i64 = 4;
+
+/// Automatic merging of the FTS segments is off as long as this lives (the setting is stored in the index, so it is
+/// put back on every way out, also on an error).
+struct AutomergeOff<'a>(&'a Db);
+
+impl<'a> AutomergeOff<'a> {
+    fn new(db: &'a Db) -> Self {
+        set_automerge(db, 0);
+        Self(db)
+    }
+}
+
+impl Drop for AutomergeOff<'_> {
+    fn drop(&mut self) {
+        set_automerge(self.0, AUTOMERGE_DEFAULT);
+    }
+}
+
+fn set_automerge(db: &Db, n: i64) {
+    for t in ["search_word", "search_trigram"] {
+        let _ = db.conn.execute(&format!("INSERT INTO {t}({t}, rank) VALUES('automerge', ?1)"), [n]);
+    }
+}
+
+fn update_blocks(db: &Db, images: &[i64], block: usize) -> Result<usize, String> {
+    let f = |e: rusqlite::Error| e.to_string();
+    let mut timer = BlockTimer::with_budget(FTS_BLOCK_BUDGET);
+    let mut at = 0;
+    while at < images.len() {
+        let tx = db.bulk_tx().map_err(f)?;
+        timer.restart();
+        let mut n = 0;
+        while at + n < images.len() && n < block {
+            let end = (at + n + FTS_STEP).min(images.len()).min(at + block);
+            let chunk = &images[at + n..end];
+            let texts = index_texts(&db.conn, Some(chunk))?;
+            let list = chunk.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+            tx.execute(&format!("DELETE FROM search_word WHERE rowid IN ({list})"), []).map_err(f)?;
+            tx.execute(&format!("DELETE FROM search_trigram WHERE rowid IN ({list})"), []).map_err(f)?;
+            insert_rows(&tx, chunk.iter().filter_map(|b| texts.get(b).map(|t| (*b, t.as_str()))))?;
+            n = end - at;
+            if timer.expired() {
+                break;
+            }
+        }
+        at += n;
         tx.commit().map_err(f)?;
     }
     Ok(images.len())

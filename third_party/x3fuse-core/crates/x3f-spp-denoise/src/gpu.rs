@@ -44,10 +44,21 @@ const ENTRIES: &[&str] = &[
     "edge_final",
     "iir_rows",
     "iir_cols",
+    "dbilateral",
+    "col_means",
+    "col_apply",
     "luma",
     "diffuse_nm",
     "diffuse_k",
     "osf_ratio",
+    "mm_h",
+    "mm_v",
+    "rc_count",
+    "rc_prefix",
+    "rc_rows",
+    "rc_cols",
+    "rc_blend",
+    "copy_mono",
     "mix_mono",
     "mix_color",
     "matrix_dq",
@@ -75,7 +86,7 @@ const ENTRIES: &[&str] = &[
 const BATCH: usize = 8;
 /// Spacing of the parameter blocks per batch in the parameter buffer (binding alignment).
 const PARAM_STRIDE: usize = 1024;
-/// Maximum number of 40-row bands per tile.
+/// Maximum number of 40-row bands per tile (buffer for column means).
 const MAX_BANDS: usize = 16;
 /// Spare table entries (see `Context::buffers`).
 const TABS_RESERVE: usize = 1 << 20;
@@ -157,10 +168,8 @@ struct Params {
     perm_len: u32,
     dq_mask: u32,
     blend_border: u32,
-    /// graineo: `rcps_on`, `power` (and `rcps_*`, `perm_*`, `match_*`, `db_*`, `corr_radius`) are no longer read by
-    /// `gpu.wgsl` since the column matching and the pattern suppression were removed; they stay in the block so
-    /// that its layout (shared with `gpu.wgsl`) is unchanged
     rcps_on: u32,
+    /// Unused by `gpu.wgsl` (the residual is always scaled in the log domain); kept so that the block layout is unchanged.
     power: u32,
     d_taps: u32,
     d_phases: u32,
@@ -320,6 +329,8 @@ struct Buffers {
     edge: wgpu::Buffer,
     nf: wgpu::Buffer,
     kbuf: wgpu::Buffer,
+    means: wgpu::Buffer,
+    rcbuf: wgpu::Buffer,
     /// graineo: unsmoothed tile B for the colour slider "Off"
     raw: wgpu::Buffer,
     /// graineo: the buffers above in the host's memory book (`x3f_base::gpu_host`); the whole-image readback books
@@ -596,7 +607,7 @@ impl Context {
     /// which the host books).
     fn cached_bytes(&self) -> u64 {
         let work = self.buffers.as_ref().map_or(0, |(_, b)| {
-            [&b.params, &b.tabs, &b.image, &b.store, &b.sharp, &b.work, &b.smooth, &b.filt, &b.tmp, &b.mono, &b.mono2, &b.aux, &b.edge, &b.nf, &b.kbuf, &b.raw].iter().map(|b| b.size()).sum::<u64>()
+            [&b.params, &b.tabs, &b.image, &b.store, &b.sharp, &b.work, &b.smooth, &b.filt, &b.tmp, &b.mono, &b.mono2, &b.aux, &b.edge, &b.nf, &b.kbuf, &b.means, &b.rcbuf, &b.raw].iter().map(|b| b.size()).sum::<u64>()
                 + b.readback.get().map_or(0, |r| r.size())
         });
         let pre = self.pre_buffers.as_ref().map_or(0, |(_, b)| [&b.down, &b.filt, &b.tmp, &b.aux, &b.edge, &b.nf].iter().map(|b| b.size()).sum::<u64>());
@@ -691,6 +702,8 @@ impl Context {
                 edge: make("SPP edge", tile_mono, rw),
                 nf: make("SPP nf", tile_mono, rw),
                 kbuf: make("SPP kernel map", kmap, rw),
+                means: make("SPP column means", key.batch * MAX_BANDS * key.cols * 6, rw),
+                rcbuf: make("SPP RCPS counters", key.batch * (key.rows + key.cols), rw),
                 raw: make("SPP raw (colour off)", tile_rgb, rw),
                 _booking: None,
                 readback_booking: std::sync::OnceLock::new(),
@@ -878,7 +891,10 @@ pub fn supports(noise: &NoiseParams) -> bool {
     // graineo: all parameter combinations are implemented: the whole-image prefilter
     // (`scale <= 0.54`), the blend after the bilateral filter (colour slider step 0/1,
     // `alpha ≠ 1`), colour slider "Off" (`chroma_off`, kernel `restore_chroma`) and the CA
-    // correction (`ca_shift`).
+    // correction (`ca_shift`). RCPS (`rcps_blending ≠ 0`) runs on the GPU as well:
+    // not bit-exact, because a mask bit flipped by f32 rounding shifts the
+    // scrambling up to the end of the tile, but only different noise in the finished image
+    // (ΔE00 mean ≤ 0.012 over ISO 800–6400).
     // graineo: the alternative CA form (test switch) runs on the CPU only
     noise.alpha.is_finite() && !x3f_base::merrill_new::active("ca")
 }
@@ -1253,14 +1269,15 @@ fn run(
     prm.accumulate = u32::from(p.accumulate);
     prm.match_first0 = active[1] as u32;
     prm.match_last_cut = (size[1] - active[3]) as u32;
-    // match_col_offsets with the banding slider in the middle position: window 27, phase 2.
-    let match_filter = 27_usize;
+    // match_col_offsets: the window follows the banding step (27 in the middle), phase 2.
+    let match_filter = p.banding_filter_size();
     prm.db_radius = (match_filter / 2) as u32;
     prm.db_end = (cols + match_filter / 2).saturating_sub(match_filter | 1) as u32;
     prm.corr_radius = (match_filter.saturating_sub(1) / 2) as u32;
     prm.color_mode = u32::from(p.color_mixing > 0.0);
     prm.perm_half = p.perm_half;
     prm.blend_border = 4;
+    prm.rcps_on = u32::from(p.rcps_blending != 0.0);
     prm.iso = p.iso;
     prm.lut_scale = view.lut_scale;
     prm.edge_bias = p.edge_bias;
@@ -1274,6 +1291,11 @@ fn run(
     prm.lambda = p.lambda;
     let k = (p.aniso_k as i32).wrapping_mul(p.aniso_k as i32);
     prm.kscale = 1.0 / k as f32;
+    // Note the naming: the mask (mm_v) uses `rcps_map_threshold`, the blending
+    // (rc_blend) `rcps_threshold`, as in `Pipeline::process_tile`.
+    prm.rcps_thr = p.rcps_map_threshold;
+    prm.rcps_map_thr = p.rcps_threshold;
+    prm.rcps_blend = p.rcps_blending;
     prm.mixing = p.mixing;
     prm.color_mixing = p.color_mixing;
     prm.strength = p.residual_strength;
@@ -1587,6 +1609,25 @@ fn run(
             ));
         }
     }
+    // Column offset matching (stripe correction of the sensor columns).
+    steps.push(step(
+        "dbilateral",
+        vec![&b.work, &b.filt],
+        [cols.div_ceil(64) as u32, rows.div_ceil(4) as u32, n as u32],
+        "MatchColOffsets",
+    ));
+    steps.push(step(
+        "col_means",
+        vec![&b.work, &b.filt, &b.means],
+        [cols.div_ceil(64) as u32, MAX_BANDS as u32, n as u32],
+        "MatchColOffsets",
+    ));
+    steps.push(step(
+        "col_apply",
+        vec![&b.work, &ctx.dummies[1], &b.means],
+        full,
+        "MatchColOffsets",
+    ));
     // graineo step colour "Off": keep the unsmoothed tile B (after the banding correction).
     if prm.chroma_off != 0 {
         steps.push(step("copy_rgb", vec![&b.work, &b.raw], full, "colour off"));
@@ -1640,6 +1681,17 @@ fn run(
             full,
             stage,
         ));
+    }
+    // Pattern suppression of the residual (only with rcps_blending != 0, as on the CPU).
+    if prm.rcps_on != 0 {
+        steps.push(step("mm_h", vec![&b.mono2, &b.aux, &b.edge], full, "MinMaxMap"));
+        steps.push(step("mm_v", vec![&b.aux, &b.edge, &b.nf], full, "MinMaxMap"));
+        steps.push(step("rc_count", vec![&b.nf, &b.rcbuf], groups1(rows + cols, n), "RCPS"));
+        steps.push(step("rc_prefix", vec![&ctx.dummies[0], &b.rcbuf], [1, 1, n as u32], "RCPS"));
+        steps.push(step("copy_mono", vec![&b.mono2, &b.aux], full, "RCPS"));
+        steps.push(step("rc_rows", vec![&b.mono2, &b.rcbuf, &b.nf], groups1(rows, n), "RCPS"));
+        steps.push(step("rc_cols", vec![&b.mono2, &b.rcbuf, &b.nf], groups1(cols, n), "RCPS"));
+        steps.push(step("rc_blend", vec![&b.mono2, &b.aux], full, "RCPS"));
     }
     let color = prm.color_mode != 0;
     if color {

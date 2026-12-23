@@ -34,7 +34,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 use image::RgbImage;
 
@@ -159,6 +159,64 @@ pub fn cache_key(path: &str, size: i64, mtime: i64) -> u64 {
 pub fn compute_version(path: &str) -> u32 {
     let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("");
     if ext.eq_ignore_ascii_case("x3i") { 2 } else { 0 }
+}
+
+/// Small pictures made while the place of the cache is not there (nothing can be written): the tiles on screen keep
+/// their pictures when they are asked for again. At most [`mem_tiles::CAP`], the least recently used one goes first.
+pub mod mem_tiles {
+    use super::RgbImage;
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::Mutex;
+
+    /// Most pictures kept.
+    pub const CAP: usize = 500;
+
+    type Key = (i64, bool);
+    static MEM: Mutex<Option<(HashMap<Key, RgbImage>, VecDeque<Key>)>> = Mutex::new(None);
+
+    pub fn put(id: i64, heavy: bool, img: &RgbImage) {
+        let mut g = MEM.lock().unwrap_or_else(|e| e.into_inner());
+        let (map, order) = g.get_or_insert_with(Default::default);
+        let k = (id, heavy);
+        if map.insert(k, img.clone()).is_some() {
+            order.retain(|o| *o != k);
+        }
+        order.push_back(k);
+        while order.len() > CAP {
+            if let Some(old) = order.pop_front() {
+                map.remove(&old);
+            }
+        }
+    }
+
+    pub fn has(id: i64, heavy: bool) -> bool {
+        MEM.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(m, _)| m.contains_key(&(id, heavy)))
+    }
+
+    /// The picture, counted as used.
+    pub fn get(id: i64, heavy: bool) -> Option<RgbImage> {
+        let mut g = MEM.lock().unwrap_or_else(|e| e.into_inner());
+        let (map, order) = g.as_mut()?;
+        let k = (id, heavy);
+        let img = map.get(&k)?.clone();
+        order.retain(|o| *o != k);
+        order.push_back(k);
+        Some(img)
+    }
+
+    pub fn len() -> usize {
+        MEM.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |(m, _)| m.len())
+    }
+
+    pub fn clear() {
+        *MEM.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// The minimum free space of the cache's drive below which nothing is written: [`MIN_FREE`], or the test switch
+/// `GRAINEO_PREVIEW_MIN_FREE_GB` (small stand-in drives).
+pub fn min_free_default() -> u64 {
+    env_gb("GRAINEO_PREVIEW_MIN_FREE_GB").unwrap_or(MIN_FREE)
 }
 
 fn env_gb(name: &str) -> Option<u64> {
@@ -352,16 +410,24 @@ pub fn is_heavy(level: u32) -> bool {
 
 /// Last rendered single-image placeholders (distinct from the developed grid previews).
 pub fn last_view_folder() -> PathBuf {
-    static MOVED: std::sync::Once = std::sync::Once::new();
+    // A flag, not a `Once`: the interface asks here in every frame of the single view, and a `Once` makes every
+    // caller wait for the one that runs it. That one was a background thread at low priority (`preview-check`),
+    // starved under load: the window hung for 10 s. Whoever comes first starts the move; nobody ever waits.
+    static MOVE_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let target = crate::cache_folder().join("developed");
-    MOVED.call_once(|| {
+    if first_call(&MOVE_STARTED) {
         let old = crate::data_dir().join("previews").join("developed");
         let destination = target.clone();
         sysdirs::thread::background("move-last-views", move || {
             if let Err(e) = move_last_views(&old, &destination) { eprintln!("last views: migration incomplete: {e}"); }
         });
-    });
+    }
     target
+}
+
+/// True for exactly one caller, without ever blocking another one.
+fn first_call(flag: &std::sync::atomic::AtomicBool) -> bool {
+    !flag.swap(true, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Move only missing entries; collisions and failures leave the original in place.
@@ -499,6 +565,10 @@ impl State {
         offline_admission(self.large_protected_bytes, self.offline_reserved, previous, size, limit)
     }
 
+    fn empty() -> State {
+        State { files: HashMap::new(), sum_total: 0, clock: 0, protected: HashSet::new(), unreachable: HashSet::new(), offline_paths: HashMap::new(), protection_known: false, protection_generation: 0, small_bytes: 0, large_bytes: 0, large_protected_bytes: 0, offline_reserved: 0, large_files: 0 }
+    }
+
     fn add(&mut self, k: (u64, u32), bytes: u64, last: u64) {
         if let Some(old) = self.files.insert(k, Entry { bytes, last }) {
             self.account(k, old.bytes, false);
@@ -566,7 +636,12 @@ pub struct Usage {
 
 /// The cache on disk.
 pub struct Cache {
-    dir: PathBuf,
+    /// the folder (follows the place of the cache while the program runs, see [`Cache::rebind`])
+    dir: RwLock<PathBuf>,
+    /// a cache at the standard place of the program: it follows `sysdirs::cache_root` (`false`: a folder of its own)
+    follows_place: bool,
+    /// generation of `cache_root` the folder, inventory and store belong to
+    seen_generation: AtomicU64,
     pub min_free: u64,
     state: Mutex<State>,
     paused: AtomicBool,
@@ -577,7 +652,9 @@ pub struct Cache {
     unreadable: Mutex<HashSet<u64>>,
     /// the store by image ID ([`store::Store`], `<dir>/images`): where every new preview goes; the older files of this
     /// cache (path keys) are only read until the migration has moved them over
-    store: Arc<store::Store>,
+    store: RwLock<Arc<store::Store>>,
+    /// a helper thread has read the inventory after the place changed ([`Cache::rebind`])
+    inventory_ready: AtomicBool,
 }
 
 /// Folder of the store by image ID inside the cache folder.
@@ -591,8 +668,34 @@ pub fn store_folder() -> PathBuf {
 /// The store by image ID at its standard place (one per process, shared by the cache of the library, the large
 /// previews, the placeholder in Develop and the remote access).
 pub fn standard_store() -> Arc<store::Store> {
-    static STORE: std::sync::OnceLock<Arc<store::Store>> = std::sync::OnceLock::new();
-    STORE.get_or_init(|| Arc::new(store::Store::open(&store_folder()))).clone()
+    standard_store_with(true)
+}
+
+/// [`standard_store`] for the interface when the place has just changed: the store of a new place is made empty and
+/// its inventory is read in a helper thread, nobody waits for it.
+fn standard_store_with(wait: bool) -> Arc<store::Store> {
+    // one per place of the cache: another place (chosen, standard, back) opens a store anew
+    static STORE: Mutex<Option<(u64, Arc<store::Store>)>> = Mutex::new(None);
+    let (s, fresh) = {
+        let mut held = STORE.lock().unwrap_or_else(|e| e.into_inner());
+        let generation = sysdirs::cache_root::generation();
+        match held.as_ref() {
+            Some((g, s)) if *g == generation => (s.clone(), false),
+            _ => {
+                let s = Arc::new(store::Store::empty(&store_folder()));
+                *held = Some((generation, s.clone()));
+                let loading = s.clone();
+                sysdirs::thread::background("preview-store-load", move || loading.load());
+                (s, true)
+            }
+        }
+    };
+    // the first caller of a new store gives the loader a moment (a local folder is read in that time, callers that
+    // expect the files of a small cache see them); a slow drive is not waited for
+    if fresh && wait {
+        s.wait_loaded(std::time::Duration::from_millis(250));
+    }
+    s
 }
 
 /// File in the cache folder listing the keys of [`Cache::unreadable`] (one hex key per line).
@@ -619,7 +722,35 @@ impl Cache {
     }
 
     fn open_with(dir: &Path, store: Arc<store::Store>) -> Cache {
-        let _ = std::fs::create_dir_all(dir);
+        Cache {
+            state: Mutex::new(Self::scan(dir)),
+            dir: RwLock::new(dir.to_path_buf()),
+            follows_place: false,
+            seen_generation: AtomicU64::new(sysdirs::cache_root::generation()),
+            // unit tests write a few tiny previews: they must not fail on a machine with less than 20 GB free
+            min_free: if cfg!(test) { env_gb("GRAINEO_PREVIEW_MIN_FREE_GB").unwrap_or(0) } else { min_free_default() },
+            paused: AtomicBool::new(false),
+            space_looked: Mutex::new(None),
+            unreadable: Mutex::new(read_unreadable(dir)),
+            store: RwLock::new(store),
+            inventory_ready: AtomicBool::new(false),
+        }
+    }
+
+    /// Reads the inventory of a cache folder (file names + size, older ones evicted first).
+    fn scan(dir: &Path) -> State {
+        let list = Self::scan_list(dir);
+        let mut state = State::empty();
+        for (i, (k, b, _)) in list.into_iter().enumerate() {
+            state.add(k, b, i as u64);
+        }
+        state.clock = state.files.len() as u64;
+        state
+    }
+
+    /// The files of the key folders, oldest first (reads the disk).
+    fn scan_list(dir: &Path) -> Vec<((u64, u32), u64, std::time::SystemTime)> {
+        let _ = sysdirs::cache_root::create_dir_all(dir);
         let mut list: Vec<((u64, u32), u64, std::time::SystemTime)> = Vec::new();
         if let Ok(rd) = std::fs::read_dir(dir) {
             for sub in rd.flatten() {
@@ -640,37 +771,80 @@ impl Cache {
             }
         }
         list.sort_by_key(|e| e.2);
-        let mut state = State { files: HashMap::with_capacity(list.len()), sum_total: 0, clock: 0, protected: HashSet::new(), unreachable: HashSet::new(), offline_paths: HashMap::new(), protection_known: false, protection_generation: 0, small_bytes: 0, large_bytes: 0, large_protected_bytes: 0, offline_reserved: 0, large_files: 0 };
-        for (i, (k, b, _)) in list.into_iter().enumerate() {
-            state.add(k, b, i as u64);
-        }
-        state.clock = state.files.len() as u64;
-        Cache {
-            dir: dir.to_path_buf(),
-            // unit tests write a few tiny previews: they must not fail on a machine with less than 20 GB free
-            min_free: env_gb("GRAINEO_PREVIEW_MIN_FREE_GB").unwrap_or(if cfg!(test) { 0 } else { MIN_FREE }),
-            state: Mutex::new(state),
-            paused: AtomicBool::new(false),
-            space_looked: Mutex::new(None),
-            unreadable: Mutex::new(read_unreadable(dir)),
-            store,
-        }
+        list
     }
 
     /// The store by image ID (see [`store`]).
-    pub fn store(&self) -> &Arc<store::Store> {
-        &self.store
+    pub fn store(&self) -> Arc<store::Store> {
+        self.store.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The folder of this cache.
+    fn dir(&self) -> PathBuf {
+        self.dir.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// A cache at the standard place of the program follows `sysdirs::cache_root`: after the place changed (chosen,
+    /// back to standard, not there, back again) it reads folder, store and inventory anew. `true` if it did; the
+    /// caller then tells the protection sets again (they belong to the inventory). Never blocks long: the
+    /// inventory of a place that is not there is empty.
+    pub fn rebind(self: &Arc<Self>) -> bool {
+        let g = sysdirs::cache_root::generation();
+        if !self.follows_place || self.seen_generation.swap(g, Ordering::AcqRel) == g {
+            return false;
+        }
+        let dir = crate::cache_folder();
+        // at once: nothing in the inventory, like a place that is not there (the interface goes on working without the
+        // cache); a helper thread reads the inventory and the store and tells when it is there ([`Cache::take_inventory_ready`])
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = State::empty();
+        *self.unreadable.lock().unwrap_or_else(|e| e.into_inner()) = HashSet::new();
+        *self.dir.write().unwrap_or_else(|e| e.into_inner()) = dir.clone();
+        *self.store.write().unwrap_or_else(|e| e.into_inner()) = standard_store_with(false);
+        self.paused.store(false, Ordering::Relaxed);
+        *self.space_looked.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        mem_tiles::clear();
+        let me = self.clone();
+        sysdirs::thread::background("cache-inventory", move || {
+            let list = Self::scan_list(&dir);
+            let unreadable = read_unreadable(&dir);
+            // the place changed again meanwhile: the next rebind reads for that one
+            if me.seen_generation.load(Ordering::Acquire) != g {
+                return;
+            }
+            {
+                let mut st = me.state.lock().unwrap_or_else(|e| e.into_inner());
+                let n = list.len() as u64;
+                for e in st.files.values_mut() {
+                    e.last += n;
+                }
+                st.clock += n;
+                for (i, (k, b, _)) in list.into_iter().enumerate() {
+                    if !st.files.contains_key(&k) {
+                        st.add(k, b, i as u64);
+                    }
+                }
+            }
+            me.unreadable.lock().unwrap_or_else(|e| e.into_inner()).extend(unreadable);
+            me.inventory_ready.store(true, Ordering::SeqCst);
+        });
+        true
+    }
+
+    /// The helper thread of [`Cache::rebind`] has read the inventory (once per change): the caller tells the protection
+    /// sets again.
+    pub fn take_inventory_ready(&self) -> bool {
+        self.inventory_ready.swap(false, Ordering::SeqCst)
     }
 
     /// Is this level of the photo stored: in the store (by image ID, or by the stand-in of `key` for a photo outside
     /// the library), or (older files, until the migration has moved them) in this cache under `key`?
     pub fn holds(&self, image: i64, key: u64, level: u32) -> bool {
-        self.store.has(store::store_id(image, key), kind_of(level)) || self.has(key, level)
+        self.store().has(store::store_id(image, key), kind_of(level)) || self.has(key, level)
     }
 
     /// Does the stored preview of this level show the development (not the camera's picture)?
     pub fn holds_developed(&self, image: i64, key: u64, level: u32) -> bool {
-        if let Some(m) = self.store.mark(store::store_id(image, key), kind_of(level)) {
+        if let Some(m) = self.store().mark(store::store_id(image, key), kind_of(level)) {
             return m.look == store::Look::Developed;
         }
         self.has(key, level) && self.is_developed(key, level)
@@ -687,7 +861,7 @@ impl Cache {
             return;
         }
         use std::io::Write;
-        let written = std::fs::OpenOptions::new().create(true).append(true).open(self.dir.join(UNREADABLE_FILE)).and_then(|mut f| writeln!(f, "{key:016x}"));
+        let written = std::fs::OpenOptions::new().create(true).append(true).open(self.dir().join(UNREADABLE_FILE)).and_then(|mut f| writeln!(f, "{key:016x}"));
         if let Err(e) = written {
             eprintln!("previews: failed preview not remembered: {e}");
         }
@@ -707,24 +881,26 @@ impl Cache {
                 }
             }
         });
-        Self::open_with(&dir, standard_store())
+        let mut c = Self::open_with(&dir, standard_store());
+        c.follows_place = true;
+        c
     }
 
-    pub fn folder(&self) -> &Path {
-        &self.dir
+    pub fn folder(&self) -> PathBuf {
+        self.dir()
     }
 
     pub fn path(&self, key: u64, level: u32) -> PathBuf {
-        file_in(&self.dir, key, level)
+        file_in(&self.dir(), key, level)
     }
 
     pub fn has(&self, key: u64, level: u32) -> bool {
-        self.state.lock().unwrap().files.contains_key(&(key, level))
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).files.contains_key(&(key, level))
     }
 
     /// Usage (bytes, files).
     pub fn occupied(&self) -> (u64, usize) {
-        let s = self.state.lock().unwrap();
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         (s.sum_total, s.files.len())
     }
 
@@ -738,7 +914,7 @@ impl Cache {
 
     /// Keep the original paths so an offline trim can recheck reachability immediately before deletion.
     pub fn set_protection_with_paths(&self, other_drives: HashSet<u64>, unreachable: HashSet<u64>, paths: HashMap<u64, PathBuf>) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         s.protected = other_drives;
         s.protected.extend(unreachable.iter().copied());
         s.unreachable = unreachable;
@@ -751,28 +927,28 @@ impl Cache {
     /// Has the protection been set at least once (before that the app does not know which photos lie on other
     /// drives, and nothing may be trimmed)?
     pub fn protection_known(&self) -> bool {
-        self.state.lock().unwrap().protection_known
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).protection_known
     }
 
     /// Inventory for trimming ([`crate::cache_limit`]): (key, level, bytes, LRU counter; larger = more recent).
     pub fn inventory(&self) -> Vec<(u64, u32, u64, u64)> {
-        self.state.lock().unwrap().files.iter().map(|(k, e)| (k.0, k.1, e.bytes, e.last)).collect()
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).files.iter().map(|(k, e)| (k.0, k.1, e.bytes, e.last)).collect()
     }
 
     /// Is the original of this photo not reachable right now (as the library last told)?
     pub fn is_unreachable(&self, key: u64) -> bool {
-        self.state.lock().unwrap().unreachable.contains(&key)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).unreachable.contains(&key)
     }
 
     /// Is this photo protected (original on another drive or not reachable)? Only these get their large preview
     /// prepared in the background; for photos on this Mac it is made when viewed (the original loads fast anyway).
     pub fn is_protected(&self, key: u64) -> bool {
-        self.state.lock().unwrap().protected.contains(&key)
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).protected.contains(&key)
     }
 
     /// Snapshot of offline copies, without filesystem access under the inventory lock.
     fn offline_inventory(&self) -> Vec<((u64, u32), u64, u64, Option<PathBuf>, bool)> {
-        let s = self.state.lock().unwrap();
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         s.files.iter().filter(|((key, level), _)| is_heavy(*level) && s.protected.contains(key))
             .map(|(key, e)| (*key, e.bytes, e.last, s.offline_paths.get(&key.0).cloned(), s.unreachable.contains(&key.0))).collect()
     }
@@ -791,7 +967,7 @@ impl Cache {
     /// ([`State::offline_admits`]), so no work is done whose result would be refused.
     pub fn offline_can_generate(&self, key: u64, level: u32) -> bool {
         let Some(limit) = offline_limit_bytes() else { return true };
-        let s = self.state.lock().unwrap();
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let estimate = s.large_bytes.checked_div(s.large_files as u64).unwrap_or(0);
         s.offline_admits(key, level, OfflineSize::Estimate(estimate), limit)
     }
@@ -799,9 +975,10 @@ impl Cache {
     /// Trim only reachable offline copies, oldest first; inaccessible originals and their copies are never touched.
     pub fn trim_offline(&self, limit: u64, go_on: &dyn Fn() -> bool) -> (u64, u64) {
         if limit == 0 || !store_cleanup_allowed() { return (0, 0); }
-        let roots = crate::cache_limit::Roots::new(&[self.folder()]);
+        let folder = self.folder();
+        let roots = crate::cache_limit::Roots::new(&[folder.as_path()]);
         let target = offline_target(limit);
-        let (known, total) = { let s = self.state.lock().unwrap(); (s.protection_known, s.large_protected_bytes) };
+        let (known, total) = { let s = self.state.lock().unwrap_or_else(|e| e.into_inner()); (s.protection_known, s.large_protected_bytes) };
         if !known || total <= limit { return (0, 0); }
         let mut candidates = Vec::new();
         let mut inaccessible = 0;
@@ -821,14 +998,14 @@ impl Cache {
             if !original.is_file() { continue; }
             // decide under the inventory lock, delete without it (disk I/O, possibly slow), then book it
             let bytes = {
-                let s = self.state.lock().unwrap();
+                let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 if s.large_protected_bytes <= target { break; }
                 if s.unreachable.contains(&key) || !s.protected.contains(&key) || s.offline_paths.get(&key) != Some(&original) { continue; }
                 s.files.get(&(key, level)).map_or(0, |e| e.bytes)
             };
             let path = self.path(key, level);
             if bytes > 0 && roots.allows(&path) && std::fs::remove_file(&path).is_ok() {
-                self.state.lock().unwrap().take((key, level));
+                self.state.lock().unwrap_or_else(|e| e.into_inner()).take((key, level));
                 freed += bytes;
             }
         }
@@ -837,23 +1014,23 @@ impl Cache {
 
     /// Changes with every [`Cache::set_protection`] (0 = not known yet).
     pub fn protection_generation(&self) -> u64 {
-        self.state.lock().unwrap().protection_generation
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).protection_generation
     }
 
     /// Number of photos not reachable right now.
     pub fn unreachable_count(&self) -> usize {
-        self.state.lock().unwrap().unreachable.len()
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).unreachable.len()
     }
 
     /// Usage split into small, large (original on this Mac) and large (original on other drives or not reachable).
     pub fn usage(&self) -> Usage {
-        let s = self.state.lock().unwrap();
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         Usage { small: s.small_bytes, large: s.large_bytes, large_other: s.large_protected_bytes, large_files: s.large_files }
     }
 
     /// Free space on the volume of the store (bytes).
     pub fn free_space(&self) -> Option<u64> {
-        crate::free(&self.dir)
+        crate::free(&self.dir())
     }
 
     /// Writing paused (not enough space on the volume)?
@@ -864,7 +1041,7 @@ impl Cache {
     /// Read a thumbnail (decoded, RGB). Records the use for the LRU order.
     pub fn read(&self, key: u64, level: u32) -> Option<RgbImage> {
         let persist_use = {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             s.clock += 1;
             let clock = s.clock;
             s.files.get_mut(&(key, level))?.last = clock;
@@ -891,7 +1068,7 @@ impl Cache {
 
     /// All levels present for `key` (ascending).
     pub fn levels_of(&self, key: u64) -> Vec<u32> {
-        let s = self.state.lock().unwrap();
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut v: Vec<u32> = s.files.keys().filter(|k| k.0 == key).map(|k| k.1).collect();
         v.sort_unstable();
         v
@@ -900,21 +1077,21 @@ impl Cache {
     /// The level present for `key` closest to `level` (preferably larger), e.g. after a change of the levels
     /// while the original is not reachable.
     pub fn nearest_level(&self, key: u64, level: u32) -> Option<u32> {
-        let s = self.state.lock().unwrap();
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let levels: Vec<u32> = s.files.keys().filter(|k| k.0 == key).map(|k| k.1).collect();
         best_level(&levels, level)
     }
 
     /// Remove an entry (file and index), e.g. because a developed preview takes its place.
     pub fn remove(&self, key: u64, level: u32) {
-        self.state.lock().unwrap().take((key, level));
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).take((key, level));
         let _ = std::fs::remove_file(self.path(key, level));
     }
 
     /// Remove all levels of a key.
     pub fn remove_all(&self, key: u64) {
         let levels: Vec<u32> = {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let l: Vec<u32> = s.files.keys().filter(|k| k.0 == key).map(|k| k.1).collect();
             for &x in &l {
                 s.take((key, x));
@@ -959,15 +1136,16 @@ impl Cache {
 
     /// Free space below the minimum: pause writing (also before a development that would not be stored anyway).
     fn check_space(&self) -> bool {
-        let ok = crate::free(&self.dir).unwrap_or(0) >= self.min_free;
+        // a chosen place that is not there: nothing is written (and the background pauses)
+        let ok = sysdirs::cache_root::usable() && crate::free(&self.dir()).unwrap_or(0) >= self.min_free;
         self.paused.store(!ok, Ordering::Relaxed);
         ok
     }
 
     fn write_with(&self, key: u64, level: u32, img: &RgbImage, developed: bool) -> bool {
         if !offline_enabled() && is_heavy(level) && self.is_protected(key) { return false; }
-        let free = crate::free(&self.dir).unwrap_or(0);
-        if free < self.min_free {
+        let free = crate::free(&self.dir()).unwrap_or(0);
+        if free < self.min_free || !sysdirs::cache_root::usable() {
             self.paused.store(true, Ordering::Relaxed);
             return false;
         }
@@ -976,7 +1154,7 @@ impl Cache {
         let buf = if developed { with_mark(buf) } else { buf };
         // Reserve capacity while holding the inventory lock; disk I/O itself must not hold that lock.
         let reserved = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let mut reserved = 0;
             if let Some(limit) = offline_limit_bytes().filter(|_| is_heavy(level)) {
                 if !st.offline_admits(key, level, OfflineSize::Actual(buf.len() as u64), limit) { return false; }
@@ -989,11 +1167,11 @@ impl Cache {
             reserved
         };
         let target = self.path(key, level);
-        if let Some(d) = target.parent() { let _ = std::fs::create_dir_all(d); }
+        if let Some(d) = target.parent() { let _ = sysdirs::cache_root::create_dir_all(d); }
         let tmp = target.with_extension("tmp");
         let written = std::fs::write(&tmp, &buf).is_ok() && std::fs::rename(&tmp, &target).is_ok();
         if !written { let _ = std::fs::remove_file(&tmp); }
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.offline_reserved = st.offline_reserved.saturating_sub(reserved);
         if !written { return false; }
         st.clock += 1;
@@ -1016,7 +1194,7 @@ impl Cache {
     /// Returns: moved.
     fn move_level(&self, old: u64, new: u64, level: u32, replace: bool) -> bool {
         let (a, b) = (self.path(old, level), self.path(new, level));
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(e) = s.files.get(&(old, level)).map(|e| Entry { bytes: e.bytes, last: e.last }) else { return false };
         if !replace && (s.files.contains_key(&(new, level)) || b.exists()) {
             s.take((old, level));
@@ -1025,7 +1203,7 @@ impl Cache {
             return false;
         }
         if let Some(d) = b.parent() {
-            let _ = std::fs::create_dir_all(d);
+            let _ = sysdirs::cache_root::create_dir_all(d);
         }
         if std::fs::rename(&a, &b).is_err() {
             return false;
@@ -1047,7 +1225,7 @@ impl Cache {
             return 0;
         }
         let gone: Vec<(u64, u32)> = {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let v: Vec<(u64, u32)> = s.files.keys().copied().filter(|k| !s.unreachable.contains(&k.0)).collect();
             for &k in &v {
                 s.take(k);
@@ -1073,7 +1251,7 @@ impl Cache {
             return (0, 0);
         }
         let (per_key, protected) = {
-            let s = self.state.lock().unwrap();
+            let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let mut m: HashMap<u64, Vec<u32>> = HashMap::new();
             for &(k, l) in s.files.keys() {
                 m.entry(k).or_default().push(l);
@@ -1120,7 +1298,7 @@ impl Cache {
     /// Delete everything.
     pub fn clear(&self) {
         if !store_cleanup_allowed() { return; }
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         for (k, st) in s.files.keys().copied().collect::<Vec<_>>() {
             let _ = std::fs::remove_file(self.path(k, st));
         }
@@ -1488,16 +1666,47 @@ fn developed_path(file: i64, level: u32) -> PathBuf {
 
 /// The levels of the developed grid previews of a file, ascending.
 pub fn developed_levels(file: i64) -> Vec<u32> {
-    let mut v = developed_index().lock().unwrap().get(&file).cloned().unwrap_or_default();
+    let mut v = developed_index().get(&file).cloned().unwrap_or_default();
     v.sort_unstable();
     v
 }
 
-/// Which levels exist per file (read once from the folder, then kept up to date).
-fn developed_index() -> &'static Mutex<HashMap<i64, Vec<u32>>> {
-    static INDEX: std::sync::OnceLock<Mutex<HashMap<i64, Vec<u32>>>> = std::sync::OnceLock::new();
-    INDEX.get_or_init(|| {
-        let mut m: HashMap<i64, Vec<u32>> = HashMap::new();
+/// Which levels exist per file (read from the folder, then kept up to date; read again when the place of the cache
+/// changed).
+fn developed_index() -> IndexGuard {
+    static INDEX: Mutex<(u64, Option<HashMap<i64, Vec<u32>>>)> = Mutex::new((0, None));
+    let mut g = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+    let generation = sysdirs::cache_root::generation();
+    if g.1.is_none() {
+        // the first reading of the process
+        *g = (generation, Some(read_developed_index()));
+    } else if g.0 != generation {
+        // the place changed (switched, gone, back): the interface goes on with nothing, like a place that is not there;
+        // a helper thread reads the folder and fills the index in (what was written meanwhile stays)
+        *g = (generation, Some(HashMap::new()));
+        sysdirs::thread::background("developed-index", move || {
+            let read = read_developed_index();
+            let mut g = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+            if g.0 == generation {
+                let m = g.1.get_or_insert_with(HashMap::new);
+                for (f, levels) in read {
+                    let e = m.entry(f).or_default();
+                    for l in levels {
+                        if !e.contains(&l) {
+                            e.push(l);
+                        }
+                    }
+                }
+            }
+        });
+    }
+    IndexGuard(g)
+}
+
+/// The levels per file as the folder of the developed previews holds them.
+fn read_developed_index() -> HashMap<i64, Vec<u32>> {
+    let mut m: HashMap<i64, Vec<u32>> = HashMap::new();
+    if sysdirs::cache_root::readable() {
         if let Ok(rd) = std::fs::read_dir(developed_folder()) {
             for e in rd.flatten() {
                 let name = e.file_name();
@@ -1507,8 +1716,24 @@ fn developed_index() -> &'static Mutex<HashMap<i64, Vec<u32>>> {
                 }
             }
         }
-        Mutex::new(m)
-    })
+    }
+    m
+}
+
+/// The levels per file, held while a caller looks at them.
+struct IndexGuard(std::sync::MutexGuard<'static, (u64, Option<HashMap<i64, Vec<u32>>>)>);
+
+impl std::ops::Deref for IndexGuard {
+    type Target = HashMap<i64, Vec<u32>>;
+    fn deref(&self) -> &Self::Target {
+        self.0 .1.as_ref().expect("index read")
+    }
+}
+
+impl std::ops::DerefMut for IndexGuard {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0 .1.as_mut().expect("index read")
+    }
 }
 
 /// The one rule for everything that tidies the previews by what the open library says (photos that are gone, reachable
@@ -1522,11 +1747,11 @@ pub fn store_cleanup_allowed() -> bool {
 /// Store a developed preview (JPEG, atomic). Returns: written.
 pub fn write_developed(file: i64, level: u32, img: &RgbImage) -> bool {
     let target = developed_path(file, level);
-    let _ = std::fs::create_dir_all(developed_folder());
+    let _ = sysdirs::cache_root::create_dir_all(developed_folder());
     let part = target.with_extension("teil");
     let Some(buf) = encode_jpeg(img, DEVELOPED_QUALITY) else { return false };
     if std::fs::write(&part, &buf).is_ok() && std::fs::rename(&part, &target).is_ok() {
-        let mut ix = developed_index().lock().unwrap();
+        let mut ix = developed_index();
         let v = ix.entry(file).or_default();
         if !v.contains(&level) {
             v.push(level);
@@ -1543,14 +1768,14 @@ pub fn remove_developed(file: i64, levels: &[u32]) {
     for &l in levels {
         let _ = std::fs::remove_file(developed_path(file, l));
     }
-    if let Some(v) = developed_index().lock().unwrap().get_mut(&file) {
+    if let Some(v) = developed_index().get_mut(&file) {
         v.retain(|l| !levels.contains(l));
     }
 }
 
 /// The file of a developed preview was removed by someone else: drop it from the index of levels.
 pub fn forget_developed(file: i64, level: u32) {
-    if let Some(v) = developed_index().lock().unwrap().get_mut(&file) {
+    if let Some(v) = developed_index().get_mut(&file) {
         v.retain(|l| *l != level);
     }
 }
@@ -1559,7 +1784,7 @@ pub fn forget_developed(file: i64, level: u32) {
 /// and its merge result marker ([`clear_merge_result`]).
 pub fn remove_all_developed(file: i64) {
     if !store_cleanup_allowed() { return; }
-    let levels = developed_index().lock().unwrap().get(&file).cloned().unwrap_or_default();
+    let levels = developed_index().get(&file).cloned().unwrap_or_default();
     remove_developed(file, &levels);
     clear_merge_result(file);
 }
@@ -1623,7 +1848,7 @@ pub fn forget_files(files: &[i64]) {
 /// Photo on this Mac: remove its developed large previews (no offline copy here). The small level `small` is
 /// derived from them first if it is missing, so the edit stays visible in the grid. Returns: number removed.
 pub fn remove_developed_large(file: i64, small: u32) -> usize {
-    let levels = developed_index().lock().unwrap().get(&file).cloned().unwrap_or_default();
+    let levels = developed_index().get(&file).cloned().unwrap_or_default();
     let large: Vec<u32> = levels.iter().copied().filter(|&l| is_heavy(l)).collect();
     if large.is_empty() {
         return 0;
@@ -1640,16 +1865,20 @@ pub fn remove_developed_large(file: i64, small: u32) -> usize {
 
 /// Is a developed preview of exactly this level present?
 pub fn has_developed(file: i64, level: u32) -> bool {
-    developed_index().lock().unwrap().get(&file).is_some_and(|v| v.contains(&level))
+    developed_index().get(&file).is_some_and(|v| v.contains(&level))
 }
 
 /// Is a developed preview of any level present?
 pub fn has_any_developed(file: i64) -> bool {
-    developed_index().lock().unwrap().get(&file).is_some_and(|v| !v.is_empty())
+    developed_index().get(&file).is_some_and(|v| !v.is_empty())
 }
 
 /// Read a developed preview of exactly this level, if present.
 pub fn read_developed(file: i64, level: u32) -> Option<RgbImage> {
+    // a place that is not there is not read at all (a hanging network drive would hold the caller)
+    if !sysdirs::cache_root::readable() {
+        return None;
+    }
     image::open(developed_path(file, level)).ok().map(|i| i.to_rgb8())
 }
 
@@ -1659,7 +1888,7 @@ pub fn read_developed_best(file: i64, level: u32) -> Option<(RgbImage, bool)> {
     if let Some(img) = read_developed(file, level) {
         return Some((img, true));
     }
-    let levels = developed_index().lock().unwrap().get(&file).cloned().unwrap_or_default();
+    let levels = developed_index().get(&file).cloned().unwrap_or_default();
     let other = best_level(&levels.into_iter().filter(|&l| l != level).collect::<Vec<_>>(), level)?;
     let img = read_developed(file, other)?;
     Some((downscale(img, level), other >= level))
@@ -1876,7 +2105,7 @@ impl Generator {
 
     /// Visible jobs (replace the previous ones; order = priority).
     pub fn visible(&self, jobs: Vec<Job>) {
-        *self.inner.front.lock().unwrap() = jobs.into();
+        *self.inner.front.lock().unwrap_or_else(|e| e.into_inner()) = jobs.into();
         self.inner.signal.notify_all();
         pump(&self.inner);
     }
@@ -1884,7 +2113,7 @@ impl Generator {
     /// Jobs after the visible ones, returned like them (large previews of the next images while paging); replace
     /// the previous ones.
     pub fn ahead(&self, jobs: Vec<Job>) {
-        *self.inner.ahead.lock().unwrap() = jobs.into();
+        *self.inner.ahead.lock().unwrap_or_else(|e| e.into_inner()) = jobs.into();
         self.inner.signal.notify_all();
         pump(&self.inner);
     }
@@ -1892,7 +2121,7 @@ impl Generator {
     /// One job before all visible ones (e.g. the large preview of the photo in the single image view);
     /// a later call replaces it.
     pub fn urgent(&self, job: Job) {
-        *self.inner.urgent.lock().unwrap() = Some(job);
+        *self.inner.urgent.lock().unwrap_or_else(|e| e.into_inner()) = Some(job);
         self.inner.signal.notify_all();
         pump(&self.inner);
     }
@@ -1901,13 +2130,13 @@ impl Generator {
     /// file on the card, under the key of the copy). Added at the end; never replaced by [`Generator::background`].
     pub fn soon(&self, jobs: Vec<Job>) {
         let jobs = jobs.into_iter().filter(|j| background_level_allowed(offline_enabled(), j.level));
-        self.inner.backlog.lock().unwrap().push_soon(jobs);
+        self.inner.backlog.lock().unwrap_or_else(|e| e.into_inner()).push_soon(jobs);
         self.inner.signal.notify_all();
     }
 
     /// Jobs to do soon still open.
     pub fn open_soon(&self) -> usize {
-        self.inner.backlog.lock().unwrap().soon_len()
+        self.inner.backlog.lock().unwrap_or_else(|e| e.into_inner()).soon_len()
     }
 
     /// Background jobs (the rest of the library, generation only without returning the image). The list was made in
@@ -1915,7 +2144,7 @@ impl Generator {
     pub fn background(&self, jobs: Vec<Job>) {
         let inn = &self.inner;
         let jobs = jobs.into_iter().filter(|j| background_level_allowed(offline_enabled(), j.level)).collect();
-        inn.backlog.lock().unwrap().set_back(jobs, &|a| to_do(inn, a));
+        inn.backlog.lock().unwrap_or_else(|e| e.into_inner()).set_back(jobs, &|a| to_do(inn, a));
         self.inner.signal.notify_all();
     }
 
@@ -1946,7 +2175,7 @@ impl Generator {
     /// meanwhile), split into grid previews (small levels) and offline copies (large level, a development each for
     /// a RAW): `(previews, offline copies)`.
     pub fn open_split(&self) -> (usize, usize) {
-        let (small, large) = self.inner.backlog.lock().unwrap().open();
+        let (small, large) = self.inner.backlog.lock().unwrap_or_else(|e| e.into_inner()).open();
         (small, if offline_enabled() { large } else { 0 })
     }
 
@@ -1967,7 +2196,7 @@ impl Generator {
     /// queued soon/back (light, heavy), running (all, heavy), bulk.
     pub fn trace_line(&self) -> String {
         let inn = &self.inner;
-        let [(soon_light, soon_heavy), (back_light, back_heavy)] = inn.backlog.lock().unwrap().queued();
+        let [(soon_light, soon_heavy), (back_light, back_heavy)] = inn.backlog.lock().unwrap_or_else(|e| e.into_inner()).queued();
         let (open_light, open_heavy) = self.open_split();
         let (cached, files) = inn.cache.occupied();
         format!(
@@ -1975,7 +2204,7 @@ impl Generator {
             inn.generated.load(Ordering::Relaxed),
             DEVELOPMENTS.load(Ordering::Relaxed),
             inn.error.load(Ordering::Relaxed),
-            inn.running.lock().unwrap().len(),
+            inn.running.lock().unwrap_or_else(|e| e.into_inner()).len(),
             inn.heavy_running.load(Ordering::SeqCst),
             inn.bulk.load(Ordering::Relaxed),
             inn.cache.paused(),
@@ -1985,7 +2214,7 @@ impl Generator {
 
     /// Fetch finished results.
     pub fn fetch(&self) -> Vec<Outcome> {
-        std::mem::take(&mut *self.inner.outcomes.lock().unwrap())
+        std::mem::take(&mut *self.inner.outcomes.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 
@@ -2059,7 +2288,7 @@ fn to_do(inn: &Inner, a: &Job) -> bool {
     if !job_has(&inn.cache, a, a.level) {
         return true;
     }
-    is_heavy(a.level) && develops(&a.format) && !inn.failed.lock().unwrap().contains(&a.key) && !job_is_developed(&inn.cache, a, a.level)
+    is_heavy(a.level) && develops(&a.format) && !inn.failed.lock().unwrap_or_else(|e| e.into_inner()).contains(&a.key) && !job_is_developed(&inn.cache, a, a.level)
 }
 
 /// Where a job came from (what it may cause afterwards).
@@ -2121,18 +2350,18 @@ fn nearest(inn: &Inner) -> Option<(Job, Origin)> {
     let (hits_first, reserve) = shown_order();
     let reserve = reserve || inn.keep_reader.load(Ordering::Relaxed);
     let reads_full = reserve && workers >= 2 && inn.reading_shown.load(Ordering::SeqCst) >= workers - 1;
-    let mut retry = inn.retry.lock().unwrap();
-    let running = inn.running.lock().unwrap();
+    let mut retry = inn.retry.lock().unwrap_or_else(|e| e.into_inner());
+    let running = inn.running.lock().unwrap_or_else(|e| e.into_inner());
     // A shown job waits while the same preview is being made for another shown job (that one hands the image back).
     // One being made for the background hands back no image and runs at the lowest priority: the shown job is made
     // anyway. Before, a shown job in either case was dropped and the filmstrip of a viewed folder kept its placeholders
     // (QA 1.5.0).
     let blocked = {
-        let back = inn.running_back.lock().unwrap();
+        let back = inn.running_back.lock().unwrap_or_else(|e| e.into_inner());
         move |a: &Job| running.contains(&(a.key, a.level)) && !back.contains(&(a.key, a.level))
     };
     {
-        let mut urgent = inn.urgent.lock().unwrap();
+        let mut urgent = inn.urgent.lock().unwrap_or_else(|e| e.into_inner());
         if urgent.as_ref().is_some_and(|a| !blocked(a)) {
             return urgent.take().map(|a| (a, Origin::Urgent));
         }
@@ -2148,7 +2377,7 @@ fn nearest(inn: &Inner) -> Option<(Job, Origin)> {
     }
     let waiting = |a: &Job| retry.contains_key(&(a.key, a.level));
     for queue in [&inn.front, &inn.ahead] {
-        let mut v = queue.lock().unwrap();
+        let mut v = queue.lock().unwrap_or_else(|e| e.into_inner());
         // cache hits first, in the order of the queue (the leading edge of the scroll stays first among them); a
         // job reading its original only while a worker stays free for them
         let hit = if !hits_first { None } else { v.iter().position(|a| !blocked(a) && !waiting(a) && job_has(&inn.cache, a, a.level)) };
@@ -2159,7 +2388,7 @@ fn nearest(inn: &Inner) -> Option<(Job, Origin)> {
     }
     drop(blocked);
     drop(retry);
-    let running = inn.running.lock().unwrap();
+    let running = inn.running.lock().unwrap_or_else(|e| e.into_inner());
     if inn.cache.paused_now() {
         return None;
     }
@@ -2175,7 +2404,7 @@ fn nearest(inn: &Inner) -> Option<(Job, Origin)> {
         back: inn.background.load(Ordering::Relaxed) && crate::upkeep::gate().is_ok(),
         heavy: inn.heavy_running.load(Ordering::SeqCst) < inn.heavy_limit.load(Ordering::SeqCst).max(1),
     };
-    let next = inn.backlog.lock().unwrap().next(allowed, &|a| running.contains(&(a.key, a.level)), &|a| to_do(inn, a));
+    let next = inn.backlog.lock().unwrap_or_else(|e| e.into_inner()).next(allowed, &|a| running.contains(&(a.key, a.level)), &|a| to_do(inn, a));
     // the slot is taken here, under the lock of `running` every worker picks under: counted only afterwards in the
     // worker, two workers could both see a free slot (three offline copies at a limit of two were measured)
     if next.as_ref().is_some_and(|(a, _)| is_heavy(a.level)) {
@@ -2217,6 +2446,9 @@ pub fn kind_of(level: u32) -> store::Kind {
 
 /// Does the store (or, for older files, the cache by key) hold this level of the job's photo?
 fn job_has(cache: &Cache, a: &Job, level: u32) -> bool {
+    if !sysdirs::cache_root::readable() {
+        return mem_tiles::has(a.store_id(), is_heavy(level));
+    }
     cache.store().has(a.store_id(), kind_of(level)) || cache.has(a.key, level)
 }
 
@@ -2230,6 +2462,9 @@ fn job_is_developed(cache: &Cache, a: &Job, level: u32) -> bool {
 
 /// Read the stored preview of this level (store first, then the older cache).
 fn job_read(cache: &Cache, a: &Job, level: u32) -> Option<RgbImage> {
+    if !sysdirs::cache_root::readable() {
+        return mem_tiles::get(a.store_id(), is_heavy(level));
+    }
     if let Some((img, _)) = cache.store().read(a.store_id(), kind_of(level)) {
         return Some(img);
     }
@@ -2239,10 +2474,17 @@ fn job_read(cache: &Cache, a: &Job, level: u32) -> Option<RgbImage> {
 /// Store the preview of a job (with a large level also the small one if missing); `marked`: it shows the development.
 /// It always goes into the store: by image ID, for a photo outside the library by the stand-in ID of its key.
 fn store(cache: &Cache, a: &Job, img: &RgbImage, marked: bool) {
+    // the place of the cache is not there: nothing is written; a small picture (a tile on screen) is kept in memory
+    if !sysdirs::cache_root::usable() {
+        if !is_heavy(a.level) {
+            mem_tiles::put(a.store_id(), false, img);
+        }
+        return;
+    }
     let small_level = small();
     let (st, id) = (cache.store(), a.store_id());
     let mark = if marked { store::Mark { look: store::Look::Developed, fp: None, src: None, rev: 0 } } else { store::Mark::camera(None) };
-    if offline_enabled() || !is_heavy(a.level) || crate::platform::on_startup_volume(&a.path) {
+    if offline_enabled() || !is_heavy(a.level) || crate::platform::needs_no_offline_copy(&a.path) {
         st.write(id, kind_of(a.level), img, &mark, store::Space::Keep);
     }
     if a.level > small_level && !st.has(id, store::Kind::Small) {
@@ -2404,7 +2646,7 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
                 inn.workers_alive.fetch_sub(1, Ordering::SeqCst);
                 return;
             }
-            let g = inn.wait_for.lock().unwrap();
+            let g = inn.wait_for.lock().unwrap_or_else(|e| e.into_inner());
             let _ = inn.signal.wait_timeout(g, std::time::Duration::from_millis(500)).unwrap();
             continue;
         };
@@ -2508,11 +2750,11 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
                 // development failed: the stand-in (if any) stays, not tried again in this run (unless space was short
                 // or the file was not there, e.g. a card taken out after the import – the copy is tried later)
                 if !inn.cache.paused() && a.path.is_file() {
-                    inn.failed.lock().unwrap().insert(a.key);
+                    inn.failed.lock().unwrap_or_else(|e| e.into_inner()).insert(a.key);
                 }
-            } else if offline_enabled() && develop_soon_after(origin) && result.error.is_none() && !inn.failed.lock().unwrap().contains(&a.key) && a.path.is_file() {
+            } else if offline_enabled() && develop_soon_after(origin) && result.error.is_none() && !inn.failed.lock().unwrap_or_else(|e| e.into_inner()).contains(&a.key) && a.path.is_file() {
                 // the single image shows the camera JPEG for now: develop it soon (replaces it)
-                let mut backlog = inn.backlog.lock().unwrap();
+                let mut backlog = inn.backlog.lock().unwrap_or_else(|e| e.into_inner());
                 if !backlog.soon_has(a.key, a.level) {
                     backlog.push_soon([a.clone()]);
                 }
@@ -2594,6 +2836,18 @@ impl Drop for RunningMark<'_> {
 
 #[cfg(test)]
 mod tests {
+
+    /// `last_view_folder` starts its move once and never makes a caller wait for another one: while one caller is
+    /// still "inside" (it holds the flag), the others return at once with `false`.
+    #[test]
+    fn first_call_is_true_once_and_never_waits() {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        assert!(super::first_call(&flag));
+        let started = std::time::Instant::now();
+        let others: Vec<_> = (0..8).map(|_| { let f = flag.clone(); std::thread::spawn(move || super::first_call(&f)) }).collect();
+        assert!(others.into_iter().all(|t| !t.join().unwrap()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
 
     #[test]
     fn offline_limit_trims_reachable_lru_and_prevents_refill() {
@@ -2744,11 +2998,11 @@ mod tests {
     static READS: Mutex<Option<HashMap<PathBuf, usize>>> = Mutex::new(None);
 
     pub(super) fn count_read(path: &Path) {
-        *READS.lock().unwrap().get_or_insert_with(HashMap::new).entry(path.to_path_buf()).or_default() += 1;
+        *READS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).entry(path.to_path_buf()).or_default() += 1;
     }
 
     fn reads(path: &Path) -> usize {
-        READS.lock().unwrap().as_ref().and_then(|m| m.get(path).copied()).unwrap_or(0)
+        READS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(path).copied()).unwrap_or(0)
     }
 
     /// The migration of the older key folders is complete (what tidies those folders waits for it, [`migrate::done`]).
@@ -2776,8 +3030,34 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(cache.holds(0, 0xB001, small()) && cache.holds(0, 0xB001, large()), "both levels made");
         assert_eq!(reads(&path), 1, "the original was read once");
-        assert_eq!(g.inner.backlog.lock().unwrap().open(), (0, 0), "nothing left open");
+        assert_eq!(g.inner.backlog.lock().unwrap_or_else(|e| e.into_inner()).open(), (0, 0), "nothing left open");
         drop(g);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Start with a store whose inventory is still being read: a preview on the disk is found and read, the original
+    /// is not opened again.
+    #[test]
+    fn a_stored_preview_is_not_made_again_while_the_store_is_loading() {
+        let d = tmp("store-loading");
+        let path = d.join("a.jpg");
+        RgbImage::from_pixel(1600, 1000, image::Rgb([90, 120, 200])).save(&path).unwrap();
+        let job = Job { file: 1, path: path.clone(), format: "JPG".into(), key: 0xC0A1, level: small(), orientation: None, image: 7, copy: false };
+        let first = Cache::open(&d.join("cache"));
+        assert_eq!(ensure(&first, &job), Ok(true));
+        assert_eq!(reads(&path), 1);
+        drop(first);
+        // the next start: the store is made empty, the helper thread has not read it yet
+        let loading = Arc::new(store::Store::empty(&d.join("cache").join(STORE_FOLDER)));
+        let cache = Cache::open_with(&d.join("cache"), loading.clone());
+        assert!(!loading.is_loaded());
+        assert!(cache.holds(7, 0xC0A1, small()));
+        assert_eq!(ensure(&cache, &job), Ok(false), "nothing to make");
+        assert!(job_read(&cache, &job, small()).is_some());
+        assert_eq!(reads(&path), 1, "the original was not read again");
+        loading.load();
+        assert_eq!(ensure(&cache, &job), Ok(false));
+        assert_eq!(loading.usage().files, 1);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -2847,7 +3127,7 @@ mod tests {
         assert!(!to_do(&inn, &job(1, &cut)), "background skips it");
         // a shown job gives up at once
         note_shown_result(&inn, &job(1, &cut), false);
-        assert!(inn.retry.lock().unwrap().get(&(0xA001, 64)).is_some_and(|e| e.1.is_none()));
+        assert!(inn.retry.lock().unwrap_or_else(|e| e.into_inner()).get(&(0xA001, 64)).is_some_and(|e| e.1.is_none()));
     }
 
     /// Only the photo opened in the single image view (urgent) has its stand-in
@@ -2858,9 +3138,9 @@ mod tests {
         let d = tmp("origin");
         let inn = Inner::new(Arc::new(Cache::open(&d)), Box::new(|_| {}));
         let job = |file: i64| Job { file, path: PathBuf::from(format!("/nowhere/{file}.X3F")), format: "X3F".into(), key: file as u64, level: 2560, orientation: None, image: 0, copy: false };
-        *inn.urgent.lock().unwrap() = Some(job(1));
-        inn.front.lock().unwrap().push_back(job(2));
-        inn.ahead.lock().unwrap().extend([job(3), job(4)]);
+        *inn.urgent.lock().unwrap_or_else(|e| e.into_inner()) = Some(job(1));
+        inn.front.lock().unwrap_or_else(|e| e.into_inner()).push_back(job(2));
+        inn.ahead.lock().unwrap_or_else(|e| e.into_inner()).extend([job(3), job(4)]);
         let order: Vec<(i64, Origin)> = std::iter::from_fn(|| nearest(&inn)).map(|(a, o)| (a.file, o)).collect();
         assert_eq!(order, vec![(1, Origin::Urgent), (2, Origin::Shown), (3, Origin::Shown), (4, Origin::Shown)]);
         assert!(develop_soon_after(Origin::Urgent));
@@ -2878,13 +3158,13 @@ mod tests {
         let inn = Inner::new(Arc::new(Cache::open(&d)), Box::new(|_| {}));
         let job = |file: i64| Job { file, path: PathBuf::from(format!("/nowhere/{file}.CR2")), format: "CR2".into(), key: file as u64, level: 320, orientation: None, image: 0, copy: false };
         // 2 runs for a shown job, 3 for the background
-        inn.running.lock().unwrap().extend([(2, 320), (3, 320)]);
-        inn.running_back.lock().unwrap().insert((3, 320));
-        inn.front.lock().unwrap().extend([job(2), job(3), job(4)]);
+        inn.running.lock().unwrap_or_else(|e| e.into_inner()).extend([(2, 320), (3, 320)]);
+        inn.running_back.lock().unwrap_or_else(|e| e.into_inner()).insert((3, 320));
+        inn.front.lock().unwrap_or_else(|e| e.into_inner()).extend([job(2), job(3), job(4)]);
         assert_eq!(nearest(&inn).map(|(a, o)| (a.file, o)), Some((3, Origin::Shown)), "the background run does not hold it up");
         assert_eq!(nearest(&inn).map(|(a, _)| a.file), Some(4));
         assert_eq!(nearest(&inn).map(|(a, _)| a.file), None, "2 waits while it runs");
-        inn.running.lock().unwrap().clear();
+        inn.running.lock().unwrap_or_else(|e| e.into_inner()).clear();
         assert_eq!(nearest(&inn).map(|(a, o)| (a.file, o)), Some((2, Origin::Shown)), "and comes after it");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -2917,12 +3197,12 @@ mod tests {
         let inn = Inner::new(Arc::new(Cache::open(&d)), Box::new(|_| {}));
         inn.workers.store(4, Ordering::Relaxed);
         let job = |file: i64| Job { file, path: PathBuf::from(format!("/nowhere/{file}.CR2")), format: "CR2".into(), key: file as u64, level: 320, orientation: None, image: 0, copy: false };
-        inn.backlog.lock().unwrap().push_soon([job(5), job(6)]);
-        inn.running.lock().unwrap().extend([(1, 320), (2, 320), (3, 320)]);
+        inn.backlog.lock().unwrap_or_else(|e| e.into_inner()).push_soon([job(5), job(6)]);
+        inn.running.lock().unwrap_or_else(|e| e.into_inner()).extend([(1, 320), (2, 320), (3, 320)]);
         assert!(nearest(&inn).is_none(), "three of four busy: the last one waits for shown jobs");
-        inn.front.lock().unwrap().push_back(job(7));
+        inn.front.lock().unwrap_or_else(|e| e.into_inner()).push_back(job(7));
         assert_eq!(nearest(&inn).map(|(a, _)| a.file), Some(7));
-        inn.running.lock().unwrap().remove(&(3, 320));
+        inn.running.lock().unwrap_or_else(|e| e.into_inner()).remove(&(3, 320));
         assert_eq!(nearest(&inn).map(|(a, o)| (a.file, o)), Some((5, Origin::Soon)));
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -2938,12 +3218,12 @@ mod tests {
         let img = RgbImage::from_pixel(8, 8, image::Rgb([9, 9, 9]));
         inn.cache.write_with(3, 320, &img, false);
         inn.cache.write_with(4, 320, &img, false);
-        inn.front.lock().unwrap().extend([job(1), job(2), job(3), job(4)]);
+        inn.front.lock().unwrap_or_else(|e| e.into_inner()).extend([job(1), job(2), job(3), job(4)]);
         assert_eq!(nearest(&inn).map(|(a, _)| a.file), Some(3));
         assert_eq!(nearest(&inn).map(|(a, _)| a.file), Some(4));
         inn.reading_shown.store(3, Ordering::SeqCst);
         assert_eq!(nearest(&inn).map(|(a, _)| a.file), Some(1), "by default reads may take every worker");
-        inn.front.lock().unwrap().push_front(job(1));
+        inn.front.lock().unwrap_or_else(|e| e.into_inner()).push_front(job(1));
         inn.keep_reader.store(true, Ordering::Relaxed);
         inn.reading_shown.store(2, Ordering::SeqCst);
         assert!(nearest(&inn).is_none(), "two of three workers read originals: the last one waits for hits");
@@ -2960,14 +3240,14 @@ mod tests {
         let inn = Inner::new(Arc::new(Cache::open(&d)), Box::new(|_| {}));
         let a = Job { file: 1, path: PathBuf::from("/nowhere/1.JPG"), format: "JPG".into(), key: 1, level: 320, orientation: None, image: 0, copy: false };
         note_shown_result(&inn, &a, false);
-        inn.front.lock().unwrap().push_back(a.clone());
+        inn.front.lock().unwrap_or_else(|e| e.into_inner()).push_back(a.clone());
         assert!(nearest(&inn).is_none(), "waits, also when shown again");
-        let due = |inn: &Inner| inn.retry.lock().unwrap().get(&(1, 320)).map(|e| (e.0, e.1));
+        let due = |inn: &Inner| inn.retry.lock().unwrap_or_else(|e| e.into_inner()).get(&(1, 320)).map(|e| (e.0, e.1));
         let (n, t) = due(&inn).unwrap();
         assert_eq!(n, 1);
         assert!(t.unwrap() > sysdirs::clock::Instant::now() + std::time::Duration::from_millis(1500));
         // make it due
-        inn.retry.lock().unwrap().get_mut(&(1, 320)).unwrap().1 = Some(sysdirs::clock::Instant::now());
+        inn.retry.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&(1, 320)).unwrap().1 = Some(sysdirs::clock::Instant::now());
         assert_eq!(nearest(&inn).map(|(a, o)| (a.file, o)), Some((1, Origin::Shown)));
         for k in 2..=4 {
             note_shown_result(&inn, &a, false);

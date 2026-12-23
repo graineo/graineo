@@ -57,7 +57,8 @@ pub fn turn(image_id: i64, quarters: u8, before: u64, after: u64) {
 /// Most recently stored view, if any and if it shows this photo (`owner`, [`crate::browse::owner`]): a view is
 /// only used for the photo whose state it was stored for.
 pub fn load(image_id: i64, owner: u64) -> Option<ColorImage> {
-    if image_id <= 0 || crate::browse::developed(image_id, owner).is_none() {
+    // a place of the cache that is not there is not read (the interface thread must never wait for a drive)
+    if image_id <= 0 || !sysdirs::cache_root::readable() || crate::browse::developed(image_id, owner).is_none() {
         return None;
     }
     let b = match library::preview::standard_store().read(image_id, Kind::Small) {

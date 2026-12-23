@@ -428,7 +428,7 @@ impl MoveFolder {
                     }
                     let network = !library::watch::local(&plan.target);
                     let secs = move_job::estimate_secs(g, if network { NET_RATE } else { LOCAL_RATE }, DEVELOP_SECS, plan.same_volume);
-                    dialog::hint(ui, &crate::trf!("Geschätzte Dauer: etwa {a}. Der Mac bleibt so lange wach; anhalten und später fortsetzen geht jederzeit.", a = remaining_time(secs)));
+                    dialog::hint(ui, &crate::trf!("Geschätzte Dauer: etwa {a}", a = remaining_time(secs)));
                     if let Some(r) = job {
                         dialog::blocked(ui, crate::tr("Das Verschieben beginnt danach."), r);
                     }
@@ -689,7 +689,6 @@ impl MoveFolder {
                 if p.prepared > 0 {
                     dialog::hint(ui, &crate::trf!("Vorschauen vorbereitet: {a} Fotos", a = dialog::number(p.prepared)));
                 }
-                dialog::hint(ui, crate::tr("Der Mac bleibt wach, solange das Verschieben läuft. Anhalten geht jederzeit; fortsetzen später, auch nach einem Neustart."));
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
             },
             Buttons::stop(crate::tr("Anhalten")),
@@ -766,10 +765,9 @@ impl MoveFolder {
                     let min = cache.as_ref().map_or(library::preview::MIN_FREE, |c| c.min_free);
                     dialog::warning(ui, &crate::trf!("Auf diesem Mac sind nur noch {a} frei; {b} bleiben immer frei. Papierkorb leeren – dort liegen die schon verschobenen Originale –, dann fortsetzen.", a = dialog::size(free), b = dialog::size(min)));
                 } else if job.message == move_job::PAUSED_BY_USER {
-                    dialog::text(ui, crate::tr("Angehalten. Fortsetzen geht jederzeit, auch nach einem Neustart."));
+                    dialog::text(ui, crate::tr("Angehalten"));
                 } else if !job.message.is_empty() {
                     dialog::warning(ui, &job.message);
-                    dialog::hint(ui, crate::tr("Ist das Laufwerk getrennt: verbinden, dann fortsetzen."));
                 }
                 dialog::hint(ui, crate::tr("Abgleich und Lightroom-Import warten, bis das Verschieben fertig oder beendet ist."));
                 if let Some(r) = library_job {

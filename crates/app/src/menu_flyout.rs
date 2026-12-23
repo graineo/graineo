@@ -188,7 +188,7 @@ fn selectable(r: &Row) -> bool {
 fn greyed(r: &Row) -> bool {
     match r {
         Row::Recent(i) => crate::recent_folders::entries().get(*i).is_some_and(|p| !crate::recent_folders::known_reachable(p)),
-        Row::Entry(Entry::Action(c) | Entry::Check(c)) => crate::browser::desktop_only(*c) || crate::command_area::greyed(*c),
+        Row::Entry(Entry::Action(c) | Entry::Check(c)) => crate::browser::desktop_only(*c) || crate::command_area::greyed(*c) || crate::grid_order_menu::greyed(*c),
         _ => false,
     }
 }

@@ -13,14 +13,27 @@ use crate::{history, lr, App};
 
 /// What the context menu of a step asks for.
 enum MenuAction {
+    Snapshot(usize),
     Version(usize),
     Compare(usize),
     Compact(usize),
     Delete,
 }
 
-/// Open dialogs: "Als Version speichern" (photo, step, name being typed) and "Verlauf dieses Fotos löschen" (photo).
-static VERSION_DIALOG: Mutex<Option<(history::Key, usize, String)>> = Mutex::new(None);
+/// What "Als Version speichern" saves: a step of the history or a snapshot (`snapshots_card.rs`, by its id).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VersionOf {
+    Step(usize),
+    Snapshot(i64),
+}
+
+/// Open dialogs: "Als Version speichern" (photo, what, name being typed) and "Verlauf dieses Fotos löschen" (photo).
+static VERSION_DIALOG: Mutex<Option<(history::Key, VersionOf, String)>> = Mutex::new(None);
+
+/// Open the dialog "Als Version speichern" for a snapshot of the open photo, the name pre-filled.
+pub(crate) fn ask_version_of_snapshot(key: history::Key, id: i64, name: String) {
+    *VERSION_DIALOG.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, VersionOf::Snapshot(id), name));
+}
 static DELETE_DIALOG: Mutex<Option<history::Key>> = Mutex::new(None);
 
 /// Height of one row and the maximum number of rows visible at once.
@@ -92,7 +105,8 @@ impl App {
                 ui.allocate_ui_with_layout(egui::vec2(w, lr::CONTROL_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.set_min_size(egui::vec2(w, lr::CONTROL_H));
                     let n = rows.len().saturating_sub(1);
-                    ui.label(egui::RichText::new(crate::trf!("{n} Schritte", n = n)).small().color(lr::TEXT_DIM()));
+                    let count = if n == 1 { crate::tr("1 Schritt").to_string() } else { crate::trf!("{n} Schritte", n = n) };
+                    ui.label(egui::RichText::new(count).small().color(lr::TEXT_DIM()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let r = ui.add_enabled_ui(cursor > 0 && !rows.is_empty(), |ui| lr::secondary_button_sized(ui, (w > 230.0).then_some(lr::Icon::ArrowCounterClockwise), "Original", 0.0, lr::CONTROL_H)).inner;
                         lr::hover_tip(ui, &r, crate::tr("Zum Original springen (die Schritte bleiben im Verlauf)"));
@@ -147,6 +161,9 @@ impl App {
                         jump = Some(row.index);
                     }
                     resp.context_menu(|ui| {
+                        if lr::menu_item(ui, crate::tr("Als Schnappschuss behalten"), "", in_library) {
+                            action = Some(MenuAction::Snapshot(row.index));
+                        }
                         if lr::menu_item(ui, crate::tr("Als Version speichern …"), "", in_library) {
                             action = Some(MenuAction::Version(row.index));
                         }
@@ -178,9 +195,14 @@ impl App {
         };
         let current = Settings { view: View::Developed, ..self.entries[index].settings.clone() };
         match action {
+            Some(MenuAction::Snapshot(i)) => {
+                if let Some(state) = self.history.state_of(&key, i, &current) {
+                    self.snapshot_create_from(state, None);
+                }
+            }
             Some(MenuAction::Version(i)) => {
                 let name = rows.iter().find(|r| r.index == i).map(|r| r.name.clone()).unwrap_or_default();
-                *VERSION_DIALOG.lock().unwrap_or_else(|e| e.into_inner()) = Some((key.clone(), i, name));
+                *VERSION_DIALOG.lock().unwrap_or_else(|e| e.into_inner()) = Some((key.clone(), VersionOf::Step(i), name));
             }
             Some(MenuAction::Compare(i)) => {
                 if let Some(s) = self.history.state_of(&key, i, &current) {
@@ -213,17 +235,13 @@ impl App {
     /// Left side of the comparison = the chosen step, right side = the current state.
     pub(crate) fn compare_with_history_step(&mut self) {
         self.before.source = crate::compare_view::BeforeSource::HistoryStep;
-        self.before.menu_open = false;
-        if !matches!(self.compare_kind(), Some(crate::compare_view::Kind::BeforeAfter | crate::compare_view::Kind::Before)) {
-            self.end_look_compare();
-            self.compare = true;
-        }
+        self.start_before_compare();
     }
 
     /// The dialogs of the context menu (only while open).
     fn history_dialogs(&mut self, ctx: &egui::Context, index: usize, key: &history::Key, current: &Settings) {
         let version = VERSION_DIALOG.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some((k, step, mut name)) = version.filter(|(k, ..)| k == key) {
+        if let Some((k, what, mut name)) = version.filter(|(k, ..)| k == key) {
             let ok = !name.trim().is_empty();
             let answer = crate::dialog::show(
                 ctx,
@@ -232,18 +250,23 @@ impl App {
                 crate::dialog::WIDTH,
                 |ui| {
                     crate::dialog::input(ui, crate::tr("Name der Version"), &mut name);
-                    crate::dialog::hint(ui, crate::tr("Eine virtuelle Kopie mit dem Stand dieses Schritts. Das Foto selbst bleibt, wie es ist."));
                 },
                 crate::dialog::Buttons::confirm(crate::tr("Speichern"), ok),
             );
             let mut slot = VERSION_DIALOG.lock().unwrap_or_else(|e| e.into_inner());
             match answer {
-                crate::dialog::Answer::Open => *slot = Some((k, step, name)),
+                crate::dialog::Answer::Open => *slot = Some((k, what, name)),
                 crate::dialog::Answer::Cancel => *slot = None,
                 crate::dialog::Answer::Primary => {
                     *slot = None;
                     drop(slot);
-                    self.save_as_version(index, step, name.trim().to_string(), current);
+                    let version = match what {
+                        VersionOf::Step(i) => self.history.state_of(key, i, current).map(|s| (s, history::Origin::Step(i))),
+                        VersionOf::Snapshot(id) => self.snapshot_state(id, current).map(|(s, name)| (s, history::Origin::Snapshot(name))),
+                    };
+                    if let Some((state, origin)) = version {
+                        self.save_as_version(index, state, origin, name.trim().to_string());
+                    }
                 }
             }
         }
@@ -272,11 +295,9 @@ impl App {
         }
     }
 
-    /// A virtual copy with the state of step `step` (the same way as "Virtuelle Kopie anlegen"; its history begins
-    /// with that state, see [`Self::history_version_done`]).
-    pub(crate) fn save_as_version(&mut self, index: usize, step: usize, name: String, current: &Settings) {
-        let key = self.history_key(index);
-        let Some(state) = self.history.state_of(&key, step, current) else { return };
+    /// A virtual copy with the state `state` of a step or a snapshot (the same way as "Virtuelle Kopie anlegen"; its
+    /// history begins with that state, see [`Self::history_version_done`]).
+    pub(crate) fn save_as_version(&mut self, index: usize, state: Settings, origin: history::Origin, name: String) {
         let source = self.entries[index].image;
         // versions are virtual copies in the library: refused for a photo of a viewed folder
         if crate::library_ui::needs_library(&[source]) {
@@ -289,7 +310,7 @@ impl App {
         };
         self.save_current();
         let meta = self.entries[index].meta.clone();
-        self.history.version = Some((source, state.clone(), from, step));
+        self.history.version = Some((source, state.clone(), from, origin));
         self.copy_pending = Some((source, !self.in_grid(), Some((state, meta))));
         if !self.lib.create_copy_named(source, Some(name)) {
             self.history.version = None;
@@ -299,18 +320,17 @@ impl App {
 
     /// The copy made by "Als Version speichern" is in the library (entry `pos`): its history starts with the step.
     pub(crate) fn history_version_done(&mut self, source: i64, pos: usize) {
-        let Some((src, state, from, step)) = self.history.version.take() else { return };
+        let Some((src, state, from, origin)) = self.history.version.take() else { return };
         if src != source {
             return;
         }
         let key = self.history_key(pos);
-        self.history.start_version(&key, &state, &from, step);
+        self.history.start_version(&key, &state, &from, &origin);
         library::store::send_history();
     }
 
-    /// Jump in the history of the open photo (no new step): its state applies.
-    fn history_jump(&mut self, index: usize, key: &history::Key, current: &Settings, target: usize) {
-        // a change not recorded yet becomes a step first (as before ⌘Z)
+    /// A change not recorded yet becomes a step first (as before ⌘Z, a jump in the history or applying a snapshot).
+    pub(crate) fn history_commit_open(&mut self, index: usize, key: &history::Key, current: &Settings) {
         if let Some((i, s)) = &self.committed {
             if *i == index && s != current {
                 let before = s.clone();
@@ -318,6 +338,11 @@ impl App {
                 self.committed = Some((index, current.clone()));
             }
         }
+    }
+
+    /// Jump in the history of the open photo (no new step): its state applies.
+    fn history_jump(&mut self, index: usize, key: &history::Key, current: &Settings, target: usize) {
+        self.history_commit_open(index, key, current);
         let from = self.history.cursor_of(key);
         if let Some(target) = self.history.jump(key, index, current, target) {
             let view = self.entries[index].settings.view;

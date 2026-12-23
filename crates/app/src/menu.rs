@@ -72,6 +72,18 @@ pub enum Cmd {
     TrashSelected,
     /// take the selected photos out of the collection shown (⌫ there; no menu shortcut, ⌫ must reach text fields)
     RemoveFromCollection,
+    /// Photo → "Ordnen": the own sequence of the collection shown (`grid_order_menu.rs`, `grid_reorder.rs`)
+    OrderFirst,
+    OrderEarlier,
+    OrderLater,
+    OrderRowUp,
+    OrderRowDown,
+    OrderLast,
+    OrderLift,
+    OrderDrop,
+    OrderChapter,
+    OrderAside,
+    OrderUnaside,
     Undo,
     Redo,
     /// ⌘C: the selected photos (developed JPEG or the original file) to the clipboard (`photo_copy.rs`)
@@ -107,6 +119,10 @@ pub enum Cmd {
     Panels,
     Lights,
     FullPreview,
+    /// ⌥⇧F: the full preview across the whole screen (`full_preview.rs`)
+    FullPreviewScreen,
+    /// F11 (Windows/Linux): the window in system full screen, panels stay
+    WindowFullScreen,
     /// ⌘↩: slideshow of the selection or the view (`slideshow.rs`)
     Slideshow,
     Loupe100,
@@ -145,6 +161,8 @@ pub enum Cmd {
     JumpBar,
     /// View → "Gruppenüberschriften" (check mark, `grid_switches.rs`)
     GroupHeads,
+    /// View → "Erzählband" (check mark, `grid_switches.rs`)
+    StoryBand,
     /// Photo → "Nach Markieren weiter" (check mark, `auto_advance.rs`)
     AutoAdvance,
     /// UI size one step up / down / back to 100 % (prefs.rs; only in the in-window menu on Linux and as ⌘+ / ⌘− / ⌘0)
@@ -219,13 +237,14 @@ const IN_WINDOW_MENU: &[(Text, &[Entry])] = {
         (Text::NativeFile, &[A(Import), A(Lightroom), A(CaptureOne), A(OpenFolder), Entry::Recent, S, A(Export), A(Print), A(ContactPrint), S, A(ShowInFinder), A(ShowInLibrary), S, A(RemoveFromCollection), A(TrashSelected), A(DeleteRejected), S, A(ClearBrowserData)]),
         (Text::NativeEdit, &[A(Undo), A(Redo), S, A(SelectAll), A(SelectNone), S, A(CopyPhoto), S, A(CopySettings), A(PasteSettings), A(TransferSettings), A(ApplyToAll), A(ResetSettings), S, A(CopyMetadata), A(PasteMetadata), S, A(Settings)]),
         (Text::NativeLibrary, &[A(NewCollection), A(NewSmartCollection), A(NewCollectionSet), S, A(ManageImports), A(ArrangeKeywords)]),
-        (Text::NativePhoto, &[A(AutoTone), S, A(Crop), A(RotateLeft), A(RotateRight), S, A(VirtualCopy), A(MergeHdr), A(RereadMetadata), S, A(StackReview), A(StackGroup), A(StackDissolve), A(StackToggleAll), A(StackAcceptAll), S, A(LensRoom), A(CameraLooks), S, A(Pick), A(Reject), A(Unflag), C(AutoAdvance)]),
+        (Text::NativePhoto, &[A(AutoTone), S, A(Crop), A(RotateLeft), A(RotateRight), S, A(VirtualCopy), A(MergeHdr), A(RereadMetadata), S, A(StackReview), A(StackGroup), A(StackDissolve), A(StackToggleAll), A(StackAcceptAll), S, A(LensRoom), A(CameraLooks), S, A(Pick), A(Reject), A(Unflag), C(AutoAdvance), S,
+            Entry::Sub(Text::MenuOrder, &[A(OrderFirst), A(OrderEarlier), A(OrderLater), A(OrderRowUp), A(OrderRowDown), A(OrderLast), S, A(OrderLift), A(OrderDrop), S, A(OrderChapter), A(OrderAside), A(OrderUnaside)])]),
         (
             Text::NativeView,
             &[
-                A(Grid), A(Develop), A(Darkroom), A(Sensor), S, A(TabInfo), A(TabEdit), S, A(Compare), A(Before), A(CameraJpeg), S, A(Clipping), A(Info), A(Loupe100), C(Navigator), C(JumpBar), C(GroupHeads), A(JumpToSelection), S,
+                A(Grid), A(Develop), A(Darkroom), A(Sensor), S, A(TabInfo), A(TabEdit), S, A(Compare), A(Before), A(CameraJpeg), S, A(Clipping), A(Info), A(Loupe100), C(Navigator), C(JumpBar), C(GroupHeads), C(StoryBand), A(JumpToSelection), S,
                 Entry::Sub(Text::MenuProof, &[C(ProofFull), C(ProofSrgb), C(ProofP3), C(ProofAdobe), C(ProofProPhoto), S, A(ProofToggle), C(GamutWarning)]),
-                S, A(Panels), A(Lights), A(FullPreview), A(Slideshow), S, A(UiLarger), A(UiSmaller), A(UiReset),
+                S, A(Panels), A(Lights), A(FullPreview), A(FullPreviewScreen), A(WindowFullScreen), A(Slideshow), S, A(UiLarger), A(UiSmaller), A(UiReset),
             ],
         ),
         (Text::NativeWindow, &[A(Activities), C(BackgroundPause), S, A(ResetToolLayout), A(ResetAllToolLayouts), A(ToolsAllRight), A(MoveToolSide), S, Entry::Minimize, Entry::Maximize]),
@@ -268,6 +287,10 @@ fn label(cmd: Cmd) -> (String, String) {
         Cmd::UiSmaller => (crate::tr("Oberfläche verkleinern").to_string(), shortcut("ui_smaller")),
         Cmd::UiReset => (crate::tr("Oberfläche auf 100 %").to_string(), shortcut("ui_reset")),
         Cmd::ClearBrowserData => (crate::tr("Im Browser gespeicherte Daten löschen …").to_string(), String::new()),
+        c if crate::grid_order_menu::index(c).is_some() => {
+            let text = ACTIONS.iter().find(|a| a.0 == c).map(|a| i18n::text(a.1).to_string()).unwrap_or_default();
+            (text, crate::grid_order_menu::key_text(c))
+        }
         _ => match ACTIONS.iter().find(|a| a.0 == cmd) {
             Some((_, key, id, _)) => (i18n::text(*key).to_string(), id.map(shortcut).unwrap_or_default()),
             None => (format!("{cmd:?}"), String::new()),
@@ -281,6 +304,7 @@ fn checked(cmd: Cmd) -> bool {
         Cmd::Navigator => crate::navigator::enabled(),
         Cmd::JumpBar => crate::grid_switches::jump_bar(),
         Cmd::GroupHeads => crate::grid_switches::group_heads(),
+        Cmd::StoryBand => crate::grid_switches::story_band(),
         Cmd::AutoAdvance => crate::auto_advance::enabled(),
         Cmd::BackgroundPause => crate::bg_pause::paused(),
         c => c.proof() == Some(crate::proof::current()),
@@ -296,8 +320,8 @@ pub struct AppMenu {
     checks: Vec<(muda::CheckMenuItem, Cmd)>,
     /// the plain entries and the area whose greying they show (`command_area`)
     actions: Vec<(MenuItem, Cmd)>,
-    area_shown: Cell<Option<crate::area_nav::Area>>,
-    checks_shown: Cell<Option<(u8, bool, bool, bool, bool, bool, bool)>>,
+    area_shown: Cell<Option<(crate::area_nav::Area, u16)>>,
+    checks_shown: Cell<Option<(u8, bool, bool, bool, bool, bool, bool, bool)>>,
     language: Cell<Language>,
     route: u64,
     ctx: egui::Context,
@@ -728,9 +752,11 @@ const ACTIONS: &[(Cmd, Text, Option<&str>, Option<&str>)] = &[
     (
         Cmd::FullPreview,
         Text::MenuFullPreview,
-        Some("full_screen"),
+        Some("full_preview"),
         Some("arrow.up.left.and.arrow.down.right"),
     ),
+    (Cmd::FullPreviewScreen, Text::MenuFullPreviewScreen, Some("full_preview_screen"), Some("arrow.up.left.and.arrow.down.right")),
+    (Cmd::WindowFullScreen, Text::MenuWindowFullScreen, if cfg!(target_os = "macos") { None } else { Some("window_full_screen") }, Some("rectangle.expand.vertical")),
     (Cmd::Slideshow, Text::MenuSlideshow, Some("slideshow"), Some("play.rectangle")),
     (
         Cmd::Shortcuts,
@@ -764,7 +790,20 @@ const ACTIONS: &[(Cmd, Text, Option<&str>, Option<&str>)] = &[
     (Cmd::Navigator, Text::MenuNavigator, Some("navigator"), None),
     (Cmd::JumpBar, Text::MenuJumpBar, Some(crate::grid_switches::JUMP_BAR), None),
     (Cmd::GroupHeads, Text::MenuGroupHeads, Some(crate::grid_switches::GROUP_HEADS), None),
+    (Cmd::StoryBand, Text::MenuStoryBand, None, None),
     (Cmd::AutoAdvance, Text::MenuAutoAdvance, Some(crate::auto_advance::SHORTCUT), None),
+    // no accelerators here: ⌘← and ⌘X stay with text fields, the grid takes the keys itself (grid_order_menu.rs)
+    (Cmd::OrderFirst, Text::MenuOrderFirst, None, None),
+    (Cmd::OrderEarlier, Text::MenuOrderEarlier, None, None),
+    (Cmd::OrderLater, Text::MenuOrderLater, None, None),
+    (Cmd::OrderRowUp, Text::MenuOrderRowUp, None, None),
+    (Cmd::OrderRowDown, Text::MenuOrderRowDown, None, None),
+    (Cmd::OrderLast, Text::MenuOrderLast, None, None),
+    (Cmd::OrderLift, Text::MenuOrderLift, None, None),
+    (Cmd::OrderDrop, Text::MenuOrderDrop, None, None),
+    (Cmd::OrderChapter, Text::MenuOrderChapter, None, None),
+    (Cmd::OrderAside, Text::MenuOrderAside, None, None),
+    (Cmd::OrderUnaside, Text::MenuOrderUnaside, None, None),
 ];
 
 #[cfg(target_os = "macos")]
@@ -1012,6 +1051,28 @@ impl AppMenu {
         labels
             .borrow_mut()
             .push(Label::Group(library_menu.clone(), Text::NativeLibrary));
+        // Photo → Arrange: the own sequence of the collection shown, greyed by `sync_area`
+        let order_menu = Submenu::with_items(
+            i18n::text_in(language, Text::MenuOrder),
+            true,
+            &[
+                &item(Cmd::OrderFirst),
+                &item(Cmd::OrderEarlier),
+                &item(Cmd::OrderLater),
+                &item(Cmd::OrderRowUp),
+                &item(Cmd::OrderRowDown),
+                &item(Cmd::OrderLast),
+                &PredefinedMenuItem::separator(),
+                &item(Cmd::OrderLift),
+                &item(Cmd::OrderDrop),
+                &PredefinedMenuItem::separator(),
+                &item(Cmd::OrderChapter),
+                &item(Cmd::OrderAside),
+                &item(Cmd::OrderUnaside),
+            ],
+        )
+        .map_err(|e| engine::log(&format!("menu bar: {e}"))).ok()?;
+        labels.borrow_mut().push(Label::Group(order_menu.clone(), Text::MenuOrder));
         let photo = Submenu::with_items(
             i18n::text_in(language, Text::NativePhoto),
             true,
@@ -1039,6 +1100,8 @@ impl AppMenu {
                 &item(Cmd::Reject),
                 &item(Cmd::Unflag),
                 &check(Cmd::AutoAdvance),
+                &PredefinedMenuItem::separator(),
+                &order_menu,
             ],
         )
         .map_err(|e| engine::log(&format!("menu bar: {e}"))).ok()?;
@@ -1084,6 +1147,7 @@ impl AppMenu {
                 &check(Cmd::Navigator),
                 &check(Cmd::JumpBar),
                 &check(Cmd::GroupHeads),
+                &check(Cmd::StoryBand),
                 &item(Cmd::JumpToSelection),
                 &PredefinedMenuItem::separator(),
                 &proof_menu,
@@ -1091,6 +1155,8 @@ impl AppMenu {
                 &item(Cmd::Panels),
                 &item(Cmd::Lights),
                 &item(Cmd::FullPreview),
+                &item(Cmd::FullPreviewScreen),
+                &item(Cmd::WindowFullScreen),
                 &item(Cmd::Slideshow),
             ],
         )
@@ -1304,18 +1370,18 @@ impl AppMenu {
         if flyout_enabled() {
             commands.extend(flyout::take_clicked(&self.ctx));
         }
-        self.sync_checks(commands.iter().any(|c| c.proof().is_some() || matches!(c, Cmd::GamutWarning | Cmd::Navigator | Cmd::JumpBar | Cmd::GroupHeads | Cmd::AutoAdvance | Cmd::BackgroundPause)));
+        self.sync_checks(commands.iter().any(|c| c.proof().is_some() || matches!(c, Cmd::GamutWarning | Cmd::Navigator | Cmd::JumpBar | Cmd::GroupHeads | Cmd::StoryBand | Cmd::AutoAdvance | Cmd::BackgroundPause)));
         commands
     }
 
     /// Entries the area shown cannot use are greyed (and their keys inert), see `command_area`.
     fn sync_area(&self) {
-        let area = crate::command_area::published();
+        let area = (crate::command_area::published(), crate::grid_order_menu::mask());
         if self.area_shown.get() == Some(area) {
             return;
         }
         for (item, cmd) in &self.actions {
-            item.set_enabled(!crate::command_area::greyed(*cmd));
+            item.set_enabled(!crate::command_area::greyed(*cmd) && !crate::grid_order_menu::greyed(*cmd));
         }
         self.area_shown.set(Some(area));
     }
@@ -1324,7 +1390,7 @@ impl AppMenu {
     /// settings); `force`: a check entry was clicked (the system toggled its mark by itself).
     pub fn sync_checks(&self, force: bool) {
         let (proof, warning) = crate::proof::display_key();
-        let key = (proof, warning, crate::navigator::enabled(), crate::auto_advance::enabled(), crate::bg_pause::paused(), crate::grid_switches::jump_bar(), crate::grid_switches::group_heads());
+        let key = (proof, warning, crate::navigator::enabled(), crate::auto_advance::enabled(), crate::bg_pause::paused(), crate::grid_switches::jump_bar(), crate::grid_switches::group_heads(), crate::grid_switches::story_band());
         if !force && self.checks_shown.get() == Some(key) {
             return;
         }
@@ -1335,6 +1401,7 @@ impl AppMenu {
                 Cmd::Navigator => crate::navigator::enabled(),
                 Cmd::JumpBar => crate::grid_switches::jump_bar(),
                 Cmd::GroupHeads => crate::grid_switches::group_heads(),
+                Cmd::StoryBand => crate::grid_switches::story_band(),
                 Cmd::AutoAdvance => crate::auto_advance::enabled(),
                 Cmd::BackgroundPause => crate::bg_pause::paused(),
                 c => c.proof() == Some(current),

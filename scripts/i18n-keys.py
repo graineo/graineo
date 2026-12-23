@@ -72,9 +72,42 @@ TRANSLATING_CALLS = {
     'path_preview': (), 'group_card': (), 'side_value': (), 'choice_tiles': (), 'receipt': (),
 }
 CALL = re.compile(r'(?<![\w])(?:lr::)?(' + '|'.join(re.escape(n) for n in TRANSLATING_CALLS) + r')\s*\(')
+# Building blocks of lr.rs that translate their argument themselves (`crate::tr` inside): buttons, tooltips, switches,
+# headings, sliders. Their names are common words, so only calls written `lr::name(` count (inside lr.rs also the bare
+# name). Zero-based argument positions.
+LR_CALLS = {
+    'main_button': (1,), 'main_button_min': (1,),
+    'secondary_button': (2,), 'secondary_button_min': (2,), 'secondary_button_full': (2,), 'secondary_button_fit': (2,),
+    'secondary_button_sized': (2,),
+    'hover_tip': (2,), 'hover_tip_above': (2,), 'tip_key': (2,), 'with_shortcut': (0,), 'locked': (1,),
+    'toggle': (2,), 'switch_label': (2,), 'switch_text': (2,), 'switch_with': (2,), 'icon_toggle': (2,),
+    'subheading': (1,), 'subheading_with': (1,), 'subheading_switch': (1,), 'subheading_help': (1,), 'subheading_fold': (1,),
+    'subheading_paint': (2,), 'subheading_paint_ex': (2,), 'subsection': (1,), 'caps': (1,), 'caps_spaced': (1,),
+    'category_paint': (2,),
+    'row_link': (1, 3), 'row_link_width': (1,), 'row_link_text': (0,),
+    'size_slider': (4,), 'icon_button_hint': (3,), 'icon_button_sized': (3,), 'drawn_icon_button_at': (5,),
+    'drawn_icon_button_tip': (6,), 'menu_item_why': (4,), 'menu_item_icon_why': (4,), 'kv_row_tip': (4,), 'kv_row_lines': (4,),
+    'slider': (1,), 'slider_hint': (1,), 'slider_hint_switch': (1,), 'slider_plain': (1,), 'slider_plain_f32': (1,),
+    'slider_plain_log_f32': (1,), 'slider_detents': (1,), 'slider_detents_hint': (1,), 'slider_gradient_multi': (1,),
+    'path_field': (2,), 'value_field': (2,),
+}
+LR_NAMES = '|'.join(sorted((re.escape(n) for n in LR_CALLS), key=len, reverse=True))
+LR_CALL = re.compile(r'\blr::(' + LR_NAMES + r')\s*\(')
+LR_CALL_INSIDE = re.compile(r'(?<![\w:.])(?<!fn )(' + LR_NAMES + r')\s*\(')
+# The response methods `.tip(ui, "…")` and `.tip_key(ui, "…", id)` (trait `lr::Tip`).
+TIP_METHODS = {'tip': (1,), 'tip_key': (1,)}
+TIP_METHOD = re.compile(r'\.(tip_key|tip)\s*\(')
 TOKEN = re.compile(LEX + r'|[()\[\]{},]', re.S)
 
-def helper_keys(s, spans):
+def helper_keys(s, spans, inside_lr=False):
+    yield from calls_keys(s, spans, CALL, TRANSLATING_CALLS)
+    # ids and other short codes at these positions are not texts
+    for t in calls_keys(s, spans, LR_CALL_INSIDE if inside_lr else LR_CALL, LR_CALLS):
+        if is_german(t): yield t
+    for t in calls_keys(s, spans, TIP_METHOD, TIP_METHODS):
+        if is_german(t): yield t
+
+def calls_keys(s, spans, CALL, TRANSLATING_CALLS):
     # Walk tokens instead of splitting on commas in expressions, arrays, strings or closures.
     lexical = [m.span() for m in lex.finditer(s)]
     for call in CALL.finditer(s):
@@ -120,7 +153,7 @@ def source_keys():
         rel = p.relative_to(src if src in p.parents else engine_src).as_posix()
         if rel.startswith('i18n/') or p.name in ('ui_test.rs', 'prefs_i18n.rs'): continue
         s = p.read_text(); ts = tests(s)
-        for t in helper_keys(s, ts):
+        for t in helper_keys(s, ts, rel == 'lr.rs'):
             if re.search(r'[A-Za-zÄÖÜäöüß]', t) and not placeholders_only(t): keys.setdefault(t, rel)
         for m in lex.finditer(s):
             if not (m.group('s') is not None or m.group('raw') is not None): continue
@@ -128,7 +161,11 @@ def source_keys():
             t = entesc(m.group('s')) if m.group('s') is not None else m.group('raw')
             before = s[max(0, m.start() - 24):m.start()]
             in_tr = re.search(r'(?:\btr|\btrf!|\btext!|\bkey|\bText::of)\s*\(\s*$', before) is not None
-            if in_tr or (p.name in HELPER_FILES and is_german(t) and not placeholders_only(t)):
+            # a single lower-case word looks like an id to is_german ("aktiv", "empfohlen", "installiert"); written in
+            # tr(…)/trf!(…) it is a text all the same (key(…) and text!(…) of the engine also take ids)
+            word_in_tr = re.search(r'(?:\btr|\btrf!)\s*\(\s*$', before) is not None and re.fullmatch(r'[a-zäöüß]{3,}', t) is not None
+            if word_in_tr: keys.setdefault(t, rel)
+            elif in_tr or (p.name in HELPER_FILES and is_german(t) and not placeholders_only(t)):
                 if is_german(t) and not placeholders_only(t): keys.setdefault(t, rel)
     return keys
 def existing(f=None):

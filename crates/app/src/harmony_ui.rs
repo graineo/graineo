@@ -162,9 +162,9 @@ fn hue_color(h: f32, chroma: f32) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
-/// Screen direction of a hue: 0° to the right, counter-clockwise.
+/// Screen direction of an Oklab hue: as on the vectorscope (`harmony_axis`), 0° to the right, counter-clockwise.
 fn dir(h: f32) -> egui::Vec2 {
-    let r = h.to_radians();
+    let r = crate::harmony_axis::to_screen(h).to_radians();
     egui::vec2(r.cos(), -r.sin())
 }
 
@@ -258,8 +258,8 @@ fn wheel(ui: &mut egui::Ui, h: &mut Harmony, index: usize) {
     if resp.dragged() && h.kind != Kind::None {
         if let Some(p) = resp.interact_pointer_pos() {
             let d = resp.drag_delta();
-            let a0 = { let v = p - d - center; (-v.y).atan2(v.x).to_degrees() };
-            let a1 = { let v = p - center; (-v.y).atan2(v.x).to_degrees() };
+            let a0 = { let v = p - d - center; crate::harmony_axis::from_screen((-v.y).atan2(v.x).to_degrees()) };
+            let a1 = { let v = p - center; crate::harmony_axis::from_screen((-v.y).atan2(v.x).to_degrees()) };
             h.rotation = (h.rotation + harmony::delta(a1, a0)).rem_euclid(360.0);
         }
     }

@@ -1,6 +1,6 @@
 //! Remembers the rest of the interface across restarts (1.7, user 29.11.2026: "the app should remember all positions
-//! and states"): filmstrip and toolbar below the photo shown or hidden, the info bar's level (I), the lights
-//! (L), the tool of the rail, the darkroom, and the window (size, place, maximised, full screen). One value
+//! and states"): filmstrip and toolbar below the photo shown or hidden, the info bar's level (I), the tool of the
+//! rail, the darkroom, and the window (size, place, maximised, full screen). One value
 //! `interfaceState` in `settings.json`, written only when it changed and no mouse button is held, on a background
 //! thread (as `panel_memory.rs`, which keeps the side panels, and `library_view_memory.rs`).
 //!
@@ -38,7 +38,6 @@ pub struct State {
     pub toolbar: bool,
     pub info_level: u8,
     pub info_level_before: u8,
-    pub lights: u8,
     pub tool: ToolTab,
     pub darkroom: bool,
     pub window: Option<Window>,
@@ -60,6 +59,7 @@ pub fn tool_key(t: ToolTab) -> &'static str {
         ToolTab::Merge => "merge",
         ToolTab::Activity => "activity",
         ToolTab::History => "history",
+        ToolTab::Order => "order",
     }
 }
 
@@ -76,6 +76,7 @@ pub fn tool_from_key(k: &str) -> Option<ToolTab> {
         "merge" => ToolTab::Merge,
         "activity" => ToolTab::Activity,
         "history" => ToolTab::History,
+        "order" => ToolTab::Order,
         _ => return None,
     })
 }
@@ -87,7 +88,6 @@ impl State {
             "toolbar": self.toolbar,
             "infoLevel": self.info_level,
             "infoLevelBefore": self.info_level_before,
-            "lights": self.lights,
             "tool": tool_key(self.tool),
             "darkroom": self.darkroom,
             "panelWidths": self.panel_widths.to_json(),
@@ -119,7 +119,6 @@ impl State {
             toolbar: flag("toolbar", self.toolbar),
             info_level: small("infoLevel", 3, self.info_level),
             info_level_before: small("infoLevelBefore", 3, self.info_level_before),
-            lights: small("lights", 2, self.lights),
             tool: v.get("tool").and_then(Value::as_str).and_then(tool_from_key).unwrap_or(self.tool),
             darkroom: flag("darkroom", self.darkroom),
             window: window.or(self.window),
@@ -134,7 +133,7 @@ pub fn start_window() -> Option<Window> {
     if cfg!(test) {
         return None;
     }
-    let base = State { filmstrip: true, toolbar: true, info_level: 2, info_level_before: 0, lights: 0, tool: ToolTab::Info, darkroom: false, window: None, panel_widths: Default::default() };
+    let base = State { filmstrip: true, toolbar: true, info_level: 2, info_level_before: 0, tool: ToolTab::Info, darkroom: false, window: None, panel_widths: Default::default() };
     let w = base.merged(&library::settings::value(KEY)).window?;
     usable_window(w).then_some(w)
 }
@@ -186,7 +185,6 @@ impl crate::App {
             toolbar: self.show_toolbar,
             info_level: self.info_level,
             info_level_before: self.info_level_before,
-            lights: self.lights,
             tool: self.current_tool(),
             darkroom: self.tab == crate::Tab::Develop && self.darkroom.active,
             window,
@@ -204,7 +202,6 @@ impl crate::App {
             toolbar: self.show_toolbar,
             info_level: self.info_level,
             info_level_before: self.info_level_before,
-            lights: self.lights,
             tool: self.current_tool(),
             darkroom: false,
             window: None,
@@ -215,7 +212,6 @@ impl crate::App {
         self.show_toolbar = s.toolbar;
         self.info_level = s.info_level;
         self.info_level_before = s.info_level_before;
-        self.lights = s.lights;
         self.panel_widths = s.panel_widths;
         // the tool (and the darkroom) follow when the app starts in the single view (`workspace::restore_view`)
         *RESTORE.lock().unwrap_or_else(|e| e.into_inner()) = Some((self.placement.view(crate::tool_placement::View::Develop).current(), s.darkroom));
@@ -224,7 +220,7 @@ impl crate::App {
 
     /// Once per frame: write the interface when it changed (not during the full preview, not while the mouse is down).
     pub(crate) fn remember_interface(&mut self, ctx: &eframe::egui::Context) {
-        if self.interface_saved.is_none() || self.preview_full.is_some() || ctx.input(|i| i.pointer.any_down()) {
+        if self.interface_saved.is_none() || self.full_preview_on() || ctx.input(|i| i.pointer.any_down()) {
             return;
         }
         let mut s = self.interface_state(ctx);
@@ -253,7 +249,7 @@ impl crate::App {
 mod tests {
     use super::*;
 
-    const BASE: State = State { filmstrip: true, toolbar: true, info_level: 2, info_level_before: 0, lights: 0, tool: ToolTab::Info, darkroom: false, window: None, panel_widths: crate::panel_width::Widths { left: 264.0, right: 320.0 } };
+    const BASE: State = State { filmstrip: true, toolbar: true, info_level: 2, info_level_before: 0, tool: ToolTab::Info, darkroom: false, window: None, panel_widths: crate::panel_width::Widths { left: 264.0, right: 320.0 } };
 
     #[test]
     fn interface_round_trip_through_settings_text() {
@@ -262,7 +258,6 @@ mod tests {
             toolbar: false,
             info_level: 3,
             info_level_before: 1,
-            lights: 1,
             tool: ToolTab::FilmLook,
             darkroom: true,
             window: Some(Window { x: 120.0, y: 80.0, w: 1280.0, h: 800.0, maximized: false, fullscreen: false }),

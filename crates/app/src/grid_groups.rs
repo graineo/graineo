@@ -41,6 +41,11 @@ pub enum GroupKey {
     Band(Option<usize>),
     /// text field without a value
     Empty,
+    /// a chapter of the own sequence of a collection (`id` `None`: the photos before the first chapter, number 0);
+    /// equal when the ID is equal (a rename does not make a new group)
+    Chapter { id: Option<i64>, number: u32, title: String },
+    /// the photos set aside, the last group of the own sequence
+    Aside,
 }
 
 impl PartialEq for GroupKey {
@@ -51,6 +56,8 @@ impl PartialEq for GroupKey {
             (GroupKey::Stars(a), GroupKey::Stars(b)) => a == b,
             (GroupKey::Band(a), GroupKey::Band(b)) => a == b,
             (GroupKey::Empty, GroupKey::Empty) => true,
+            (GroupKey::Chapter { id: a, .. }, GroupKey::Chapter { id: b, .. }) => a == b,
+            (GroupKey::Aside, GroupKey::Aside) => true,
             _ => false,
         }
     }
@@ -71,6 +78,8 @@ impl GroupKey {
             GroupKey::Stars(n) => (2, *n as i64),
             GroupKey::Band(b) => (3, b.map_or(-1, |b| b as i64)),
             GroupKey::Empty => (4, 0),
+            GroupKey::Chapter { number, .. } => (5, *number as i64),
+            GroupKey::Aside => (6, 0),
         }
     }
 
@@ -82,6 +91,7 @@ impl GroupKey {
             GroupKey::Text { label, .. } => label.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "–".into()),
             GroupKey::Stars(n) if *n > 0 => n.to_string(),
             GroupKey::Band(Some(b)) => AESTHETIC_BANDS[*b].1.to_string(),
+            GroupKey::Chapter { number, .. } if *number > 0 => number.to_string(),
             _ => "–".into(),
         }
     }
@@ -105,6 +115,10 @@ impl GroupKey {
             GroupKey::Band(Some(b)) => AESTHETIC_BANDS[*b].0.to_string(),
             GroupKey::Band(None) => crate::tr("ohne Wert").to_string(),
             GroupKey::Empty => "—".to_string(),
+            GroupKey::Chapter { id: None, .. } => crate::tr("Ohne Kapitel").to_string(),
+            GroupKey::Chapter { number, title, .. } if title.trim().is_empty() => crate::trf!("Kapitel {a}", a = number),
+            GroupKey::Chapter { number, title, .. } => format!("{number} · {}", title.trim()),
+            GroupKey::Aside => crate::tr("Beiseite").to_string(),
         }
     }
 }

@@ -246,6 +246,38 @@ fn hold(id: &str, paths: &[&Path]) {
     }
 }
 
+/// Folders (target, second copy) of orders that stopped and may go on: (order, folders).
+static AWAITED: Mutex<Vec<(String, Vec<String>)>> = Mutex::new(Vec::new());
+
+/// Do copies of an order that stopped (halted, or interrupted by a crash and offered again) lie in this folder
+/// (absolute path)? Going on checks them against the checksums of the journal: until the order has ended, nothing
+/// else changes them (the writer of metadata into JPEG files waits).
+pub fn awaits_resume(folder: &str) -> bool {
+    let g = AWAITED.lock().unwrap_or_else(|e| e.into_inner());
+    if g.is_empty() {
+        return false;
+    }
+    let k = crate::path_key(&format!("{}/", crate::slash_path(folder.trim_end_matches(['/', '\\']))));
+    g.iter().flat_map(|(_, v)| v).any(|h| k.starts_with(h.as_str()))
+}
+
+/// Remember the folders of the stopped order `id` (empty: forget).
+pub(crate) fn await_resume(id: &str, folders: &[&Path]) {
+    let mut g = AWAITED.lock().unwrap_or_else(|e| e.into_inner());
+    g.retain(|(i, _)| i != id);
+    if !folders.is_empty() {
+        g.push((id.to_string(), folders.iter().map(|p| crate::path_key(&format!("{}/", crate::slash_path(p.to_string_lossy().trim_end_matches(['/', '\\']))))).collect()));
+    }
+}
+
+/// The folders an order copies into (none for one that only adds in place).
+fn copy_folders(d: &OrderData) -> Vec<&Path> {
+    if d.options.mode == Mode::InPlace {
+        return Vec::new();
+    }
+    d.options.target.as_deref().into_iter().chain(d.options.backup.as_deref()).collect()
+}
+
 // ───────────────────────────────────────────── the order as planned
 
 /// A planned file, relative to the source root.
@@ -503,6 +535,8 @@ impl Service {
             };
             let skip_first = matches!(status, Status::Halted(Halt::CrashLoop));
             let view = view_of(&f.id, &data, status, &f.groups);
+            // what the order copied before it stopped is checked when it goes on
+            await_resume(&f.id, &copy_folders(&data));
             shared.slots.push(Slot { data: Arc::new(data), path: f.path.clone(), view, cmd: None, writer: None, generation: u64::MAX, skip_first });
         }
         let inner = Arc::new(Inner { cfg, shared: Mutex::new(shared), cv: Condvar::new() });
@@ -599,6 +633,7 @@ impl Service {
             let Some(i) = g.slots.iter().position(|s| s.view.id == id && s.view.status == Status::Queued && s.view.copied == 0) else { return };
             g.slots.remove(i).path
         };
+        await_resume(id, &[]);
         Writer::append(&path).end("dismissed");
         self.publish();
     }
@@ -610,6 +645,7 @@ impl Service {
             let Some(i) = g.slots.iter().position(|s| s.view.id == id && matches!(s.view.status, Status::Halted(_))) else { return };
             g.slots.remove(i).path
         };
+        await_resume(id, &[]);
         Writer::append(&path).end("dismissed");
         self.publish();
     }
@@ -746,11 +782,14 @@ fn worker(inner: &Arc<Inner>) {
             s.cmd = None;
             s.skip_first = false;
             s.view.since = None;
+            await_resume(&id, &if matches!(end, End::Finished) { Vec::new() } else { copy_folders(&s.data) });
             s.view.status = match end {
                 End::Finished => Status::Finished,
                 End::Halted(h) => Status::Halted(h),
                 End::Died => Status::Halted(Halt::Crash),
             };
+        } else {
+            await_resume(&id, &[]);
         }
         drop(g);
         publish(inner);

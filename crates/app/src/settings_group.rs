@@ -134,7 +134,7 @@ impl App {
         let (targets, skipped) = self.transfer_targets(main);
         let cmd = crate::history::Command::new(crate::history::Hint::sync(&name, None));
         let n = self.settings_command(&targets, cmd, move |s| paste::merge(s, &src, &groups));
-        let mut t = crate::trf!("Einstellungen von {a} auf {n} Fotos übertragen (⌘Z nimmt es zurück)", a = name, n = n);
+        let mut t = crate::trf!("Einstellungen von {a} auf {n} Fotos übertragen", a = name, n = n);
         if skipped > 0 {
             t = crate::trf!("{t}; {k} übersprungen (Original nicht erreichbar oder nicht entwickelbar)", t = t, k = skipped);
         }
@@ -167,12 +167,11 @@ impl App {
             &title,
             700.0,
             |ui| {
-                crate::dialog::text(ui, &crate::trf!("Die gewählten Bereiche des Haupt-Fotos ersetzen die Einstellungen von {n} weiteren ausgewählten Fotos. ⌘Z nimmt alles in einem Schritt zurück.", n = n));
+                crate::dialog::text(ui, &crate::trf!("Die gewählten Bereiche des Haupt-Fotos ersetzen die Einstellungen von {n} weiteren ausgewählten Fotos.", n = n));
                 paste::group_choice(ui, "uebertragen-gruppen", &mut groups);
                 if skipped > 0 {
                     crate::dialog::hint(ui, &crate::trf!("{k} ausgewählte Fotos bleiben unverändert (Original nicht erreichbar oder nicht entwickelbar).", k = skipped));
                 }
-                crate::dialog::hint(ui, &crate::trf!("{k} überträgt die zuletzt gewählten Bereiche ohne diesen Dialog (ab {m} Fotos mit Rückfrage).", k = crate::shortcuts::display("sync_settings"), m = CONFIRM_FROM));
             },
             crate::dialog::Buttons::confirm(crate::tr("Übertragen"), ok),
         );
@@ -205,7 +204,7 @@ impl App {
             r
         };
         if self.settings_command(&[i], crate::history::Command::new(crate::history::Hint::reset()), reset) > 0 {
-            self.status = crate::tr("Alle Einstellungen zurückgesetzt (⌘Z nimmt es zurück)").to_string();
+            self.status = crate::tr("Alle Einstellungen zurückgesetzt").to_string();
         }
     }
 
@@ -226,7 +225,7 @@ impl App {
             crate::camera_defaults::start_values(&r, Some(&camera), foreign_raw)
         };
         if self.settings_command(&[i], crate::history::Command::new(crate::history::Hint::reset()), f) > 0 {
-            self.status = crate::tr("Auf Kamera-Standard zurückgesetzt (⌘Z nimmt es zurück)").to_string();
+            self.status = crate::tr("Auf Kamera-Standard zurückgesetzt").to_string();
         }
     }
 

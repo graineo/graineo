@@ -125,11 +125,10 @@ impl Places {
     /// The places of this installation; `foveon`, `merges`, `apple` and `backups` come from their owners.
     pub fn standard(foveon: Option<PathBuf>, merges: PathBuf, apple: PathBuf, backups: Vec<PathBuf>) -> Places {
         let previews = crate::cache_folder();
-        let base = previews.parent().map(Path::to_path_buf).unwrap_or_else(|| previews.clone());
         Places {
             developed: preview::developed_folder(),
             last_view: preview::last_view_folder(),
-            other: vec![previews.join("fingerprints"), base.join("faces")],
+            other: vec![previews.join("fingerprints"), crate::face_index::thumb_folder()],
             previews,
             foveon,
             merges,
@@ -339,7 +338,8 @@ pub fn clear_previews(store: &preview::Cache, places: &Places, k: Kind, with_unr
     let known = store.protection_known();
     // the older folders: only when the migration has taken over what it wants (as [`preview::Cache::clear_unprotected`])
     let legacy = known && preview::migrate::done(store);
-    let roots = Roots::new(&[store.folder()]);
+    let folder = store.folder();
+    let roots = Roots::new(&[folder.as_path()]);
     let mut freed = 0;
     for (key, level, b, _) in store.inventory() {
         let p = store.is_protected(key);

@@ -51,11 +51,14 @@ pub const WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 /// Every run of the app's tests gets a fresh data folder: `GRAINEO_DATA_DIR` (the folder the caller chose, required by
 /// the window tests) becomes its subfolder `test-run-<process>`, set before `main` and before any test reads it. So
 /// leftovers of earlier runs (looks saved by a test, settings, library, previews) never meet a later run – e.g.
-/// `darkroom_recipes::drawer_recognizes_applies_and_closes` counts the looks it saves. Without the variable nothing
-/// changes (the libraries then use their own temp folder per test program anyway).
+/// `darkroom_recipes::drawer_recognizes_applies_and_closes` counts the looks it saves. Without the variable the program's own temp
+/// folder is the base.
 extern "C" fn fresh_data_dir() {
-    let Some(base) = std::env::var_os("GRAINEO_DATA_DIR").filter(|v| !v.is_empty()) else { return };
-    let dir = std::path::PathBuf::from(base).join(format!("test-run-{}", sysdirs::process::id()));
+    // Without the variable the program gets its own folder in the temp directory (as the libraries would anyway, see
+    // `sysdirs::test_program_dir`), so the window tests, which assert the variable, run without a caller's setup and
+    // never see the real data folders.
+    let Some(base) = std::env::var_os("GRAINEO_DATA_DIR").filter(|v| !v.is_empty()).map(std::path::PathBuf::from).or_else(sysdirs::test_program_dir) else { return };
+    let dir = base.join(format!("test-run-{}", sysdirs::process::id()));
     if sysdirs::vfs::create_dir_all(&dir).is_ok() {
         std::env::set_var("GRAINEO_DATA_DIR", &dir);
     }

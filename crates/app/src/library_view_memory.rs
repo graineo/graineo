@@ -35,6 +35,8 @@ pub(super) struct ViewState {
     pub timeline: bool,
     /// group dividers in the grid (grid_rows.rs)
     pub dividers: bool,
+    /// the story band of the own sequence (grid_story_band.rs, key `narrativeBand`)
+    pub band: bool,
 }
 
 impl SortOrder {
@@ -45,6 +47,7 @@ impl SortOrder {
             SortOrder::Name => "name".into(),
             SortOrder::Stars => "stars".into(),
             SortOrder::Aesthetic => "aesthetic".into(),
+            SortOrder::Own => "own".into(),
             SortOrder::Field(id) => format!("field:{}", library::meta_fields::def(id).key),
         }
     }
@@ -56,6 +59,7 @@ impl SortOrder {
             "name" => SortOrder::Name,
             "stars" => SortOrder::Stars,
             "aesthetic" => SortOrder::Aesthetic,
+            "own" => SortOrder::Own,
             _ => {
                 let id = library::meta_fields::by_key(k.strip_prefix("field:")?)?;
                 return library::meta_fields::def(id).sortable().then_some(SortOrder::Field(id));
@@ -80,6 +84,7 @@ impl ViewState {
             "columnRanges": pairs(&self.columns.1),
             "timelineOn": self.timeline,
             "monthDividers": self.dividers,
+            "narrativeBand": self.band,
         })
     }
 
@@ -111,6 +116,7 @@ impl ViewState {
             columns: (pairs("columnValues", &self.columns.0), pairs("columnRanges", &self.columns.1)),
             timeline: v.get("timelineOn").and_then(Value::as_bool).unwrap_or(self.timeline),
             dividers: v.get("monthDividers").and_then(Value::as_bool).unwrap_or(self.dividers),
+            band: v.get("narrativeBand").and_then(Value::as_bool).unwrap_or(self.band),
         }
     }
 }
@@ -150,6 +156,7 @@ impl LibraryView {
             columns,
             timeline: self.jump_bar.on,
             dividers: self.group_dividers,
+            band: self.story_band,
         }
     }
 
@@ -170,6 +177,7 @@ impl LibraryView {
         // the test aid switches it on for its run as well
         self.jump_bar.on |= s.timeline;
         self.group_dividers = s.dividers;
+        self.story_band = s.band;
         // the column values: into the filters being built (or already there), else kept for their first build
         if !s.columns.0.is_empty() || !s.columns.1.is_empty() {
             if let Some(f) = self.facets.as_mut() {
@@ -202,7 +210,7 @@ impl LibraryView {
 mod tests {
     use super::*;
 
-    const DEFAULT: ViewState = ViewState { sort: SortOrder::CaptureTime, reversed: false, cell_size: 180.0, columns_open: true, flags: 0, stars_min: 0, labels: 0, hdr: false, columns: (Vec::new(), Vec::new()), timeline: false, dividers: true };
+    const DEFAULT: ViewState = ViewState { sort: SortOrder::CaptureTime, reversed: false, cell_size: 180.0, columns_open: true, flags: 0, stars_min: 0, labels: 0, hdr: false, columns: (Vec::new(), Vec::new()), timeline: false, dividers: true, band: false };
 
     #[test]
     fn view_state_round_trip() {
@@ -211,7 +219,7 @@ mod tests {
         // the active filters too (flags, stars, labels, merged only, column values and ranges)
         let s = ViewState { flags: 5, stars_min: 3, labels: 0b10010, hdr: true, columns: (vec![(0, "Canon EOS RP".into()), (2, "\u{0}ohne".into())], vec![(1, "f2.8".into())]), ..DEFAULT };
         assert_eq!(DEFAULT.merged(&s.to_json()), s);
-        let s = ViewState { sort: SortOrder::Stars, timeline: true, dividers: false, ..DEFAULT };
+        let s = ViewState { sort: SortOrder::Stars, timeline: true, dividers: false, band: true, ..DEFAULT };
         assert_eq!(DEFAULT.merged(&s.to_json()), s);
         // through text, as in settings.json
         let text = serde_json::to_string_pretty(&json!({ KEY: s.to_json() })).unwrap();

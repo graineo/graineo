@@ -1,5 +1,5 @@
 //! The joint wavelet denoising ([`crate::foveon_wavelet`]) on the graphics card, the whole stage: the image goes up
-//! once, every step runs on the card (clipping at 0, stripes, noise measurement, colour ratios, single pixels, levels,
+//! once, every step runs on the card (clipping at 0, noise measurement, colour ratios, single pixels, levels,
 //! back to RGB, mean restoration), the result comes back once. The noise of a level is measured as on the processor
 //! (25 % quantile of |detail| per brightness bin), but from a histogram on the card (8 buckets per octave, linear in the
 //! log inside a bucket) instead of an exact selection: the deviations agree within about 1 %.
@@ -29,23 +29,24 @@ static GPU: pools::GpuPath<Gpu> = pools::GpuPath::new("foveon wavelet");
 /// Warm-up entry of this path ([`pools::gpu_warm`]).
 pub(crate) static WARM: pools::Warm = pools::Warm { label: "foveon wavelet", formats: &[pools::WarmFormat::Any], run: || { let _ = gpu(); } };
 
-const ENTRIES: [&str; 22] = [
-    "clear_hist", "sample", "quantile", "fill", "floor_of", "grey", "to_ratio", "add_detail", "from_ratio", "count_clipped", "clip_parts", "unclip", "box_bc", "box_cb", "stripe_raw",
-    "stripe_fix", "stripe_apply", "speckle", "level", "floor_colour", "keep_first", "restore_diff",
+const ENTRIES: [&str; 19] = [
+    "clear_hist", "sample", "quantile", "fill", "floor_of", "grey", "to_ratio", "add_detail", "from_ratio", "count_clipped", "clip_parts", "unclip", "box_bc", "box_cb",
+    "speckle", "level", "floor_colour", "keep_first", "restore_diff",
 ];
-const MORE: [&str; 5] = ["block_mean", "restore_apply", "clip_end", "clip_switch", "stripe_agree"];
+const MORE: [&str; 4] = ["block_mean", "restore_apply", "clip_end", "clip_switch"];
 
 // layout of the shader's tables and buffers (foveon_wavelet_gpu.wgsl)
 const BINS: usize = crate::foveon_wavelet::BINS;
 const T_MODEL: usize = 96;
 /// first measurement slot (measured table, then capped table, 24 bins each)
 const T_SLOTS: usize = T_MODEL + LEVELS * 3;
-/// measurements of one run: clipped share, stripes, floor, speckle, the levels, post speckle
+/// measurements of one run: clipped share, floor, speckle, the levels, post speckle
 const POINTS: usize = 4 + LEVELS + 1;
 const TABLE: usize = T_SLOTS + POINTS * 2 * BINS;
 const HIST: usize = 27_648;
 const OFF: usize = 64;
-const WINDOW: usize = 256;
+/// Rows of the grid on which the cuts between bands lie.
+const BAND_GRID: usize = 256;
 const SAMPLE: usize = 7;
 const WG: u32 = 256;
 
@@ -63,7 +64,7 @@ impl Gpu {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("foveon wavelet"), entries: &entries });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        // SAFETY (loops of `foveon_wavelet_gpu.wgsl`): bounded by fixed counts (taps, bins, buckets, ≤ 511 window values)
+        // SAFETY (loops of `foveon_wavelet_gpu.wgsl`): bounded by fixed counts (taps, bins, buckets)
         // or by the image size.
         let module = unsafe { pools::trusted_shader(&device, "foveon wavelet", include_str!("foveon_wavelet_gpu.wgsl")) };
         let pipes = ENTRIES
@@ -129,25 +130,22 @@ struct Band {
 }
 
 /// Rows a band reaches beyond its interior. Everything a band computes wrongly at its own edges (mirroring at the band
-/// border instead of the neighbour's rows) travels inwards by at most: clipping box 6, column stripes 2½ windows
-/// (640: the window at the edge, the agreement with its neighbouring windows and the interpolation), row stripes 6,
-/// speckle 1, levels Σ 2·2^l = 254, post speckle 1, mean restoration ≈ 210 (8-pixel blocks, three box passes of 8
-/// blocks, interpolation) – 1118 rows; a multiple of the stripe window keeps the windows of a band those of the whole
-/// image.
-const OVERLAP: usize = 5 * WINDOW;
+/// border instead of the neighbour's rows) travels inwards by at most: clipping box 6, speckle 1, levels Σ 2·2^l = 254, post speckle 1, mean restoration ≈ 210 (8-pixel blocks, three box passes of 8
+/// blocks, interpolation) – about 480 rows; five grid rows (1280) leave ample margin and keep the cuts on the grid.
+const OVERLAP: usize = 5 * BAND_GRID;
 
-/// Bands of at most `rows` rows (the last one up to two windows more) for an image of `h` rows, or `None` when one band is too small to have an interior.
-/// Every cut is a multiple of the stripe window that is a window boundary of the whole image (the rest of the image
-/// joins the last window there, so the last cut is at most `(h / WINDOW − 1) · WINDOW`).
+/// Bands of at most `rows` rows (the last one up to two grid rows more) for an image of `h` rows, or `None` when one band is too small to have an interior.
+/// Every cut is a multiple of the band grid (the rest of the image joins the last grid row, so the last cut is at most
+/// `(h / BAND_GRID − 1) · BAND_GRID`).
 fn bands(h: usize, rows: usize) -> Option<Vec<Band>> {
     if rows >= h {
         return Some(vec![Band { top: 0, bottom: h, i0: 0, i1: h }]);
     }
-    let inner = rows.checked_sub(2 * OVERLAP)? / WINDOW * WINDOW;
+    let inner = rows.checked_sub(2 * OVERLAP)? / BAND_GRID * BAND_GRID;
     if inner == 0 {
         return None;
     }
-    let last_cut = (h / WINDOW).max(1).saturating_sub(1) * WINDOW;
+    let last_cut = (h / BAND_GRID).max(1).saturating_sub(1) * BAND_GRID;
     let cut = |r: usize| if r >= last_cut { h } else { r };
     let mut out = Vec::new();
     let mut i0 = 0;
@@ -342,24 +340,7 @@ fn steps<'a>(run: &mut Run, b: &'a Bufs, white: f32, p: &Params, model: Option<&
         run.go("unclip", base, n, WG, &b.img, &b.p, &b.q);
         run.mark("unclip");
     }
-    // 2. column and row stripes, with the Y noise of the whole image
-    if p.destripe > 0.0 {
-        run.go("grey", base, n, WG, &b.img, &b.p, &d);
-        let s = slot(run.point);
-        if run.measure(base, &b.p, 1, Finish::Noise { slot: s, cap: None, then: None }, &mut pending) {
-            return Some((&b.img, pending));
-        }
-        for pass in 0..2u32 {
-            let (len, across) = if pass == 0 { (h, w) } else { (w, h) };
-            let count = (len / WINDOW).max(1) * across;
-            run.go("stripe_raw", Cfg { dest: pass, cap: s, margin: p.destripe, ..base }, count * WG as usize, WG, &b.img, &d, &d);
-            run.go("stripe_fix", Cfg { dest: pass, ..base }, count, WG, &d, &d, &d);
-            run.go("stripe_agree", Cfg { dest: pass, ..base }, count, WG, &d, &d, &d);
-            run.go("stripe_apply", Cfg { dest: pass, aux: count as f32, cap: s, margin: p.destripe, ..base }, n, WG, &b.img, &d, &d);
-            run.mark(if pass == 0 { "stripes (columns)" } else { "stripes (rows)" });
-        }
-    }
-    // 3. brightness floor of the colour ratios, ratios
+    // 2. brightness floor of the colour ratios, ratios
     run.go("grey", base, n, WG, &b.img, &b.p, &d);
     if run.measure(base, &b.p, 1, Finish::Noise { slot: slot(run.point), cap: None, then: Some("floor_of") }, &mut pending) {
         return Some((&b.img, pending));
@@ -367,7 +348,7 @@ fn steps<'a>(run: &mut Run, b: &'a Bufs, white: f32, p: &Params, model: Option<&
     run.go("to_ratio", base, n, WG, &b.img, &b.p, &d);
     let (mut cur, mut other) = (&b.p, &b.q);
     run.mark("ratios");
-    // 4. single pixels of the input
+    // 3. single pixels of the input
     if p.speckle > 0.0 {
         let s = slot(run.point);
         if run.measure(base, cur, 1, Finish::Noise { slot: s, cap: model_margin(0), then: None }, &mut pending) {
@@ -377,7 +358,7 @@ fn steps<'a>(run: &mut Run, b: &'a Bufs, white: f32, p: &Params, model: Option<&
         std::mem::swap(&mut cur, &mut other);
         run.mark("speckle");
     }
-    // 5. levels; the summed detail in r
+    // 4. levels; the summed detail in r
     run.enc.clear_buffer(&b.r, 0, None);
     for lvl in 0..LEVELS {
         if cancel.load(Ordering::Relaxed) {
@@ -406,7 +387,7 @@ fn steps<'a>(run: &mut Run, b: &'a Bufs, white: f32, p: &Params, model: Option<&
     }
     run.go("add_detail", base, n, WG, &d, cur, &b.r);
     run.mark("levels");
-    // 6. single pixels left by the shrinkage
+    // 5. single pixels left by the shrinkage
     if p.post_speckle > 0.0 {
         let s = slot(run.point);
         if run.measure(base, cur, 1, Finish::Noise { slot: s, cap: None, then: Some("floor_colour") }, &mut pending) {
@@ -415,7 +396,7 @@ fn steps<'a>(run: &mut Run, b: &'a Bufs, white: f32, p: &Params, model: Option<&
         run.go("speckle", Cfg { dest: s, margin: p.post_speckle, ..base }, n, WG, &d, cur, other);
         std::mem::swap(&mut cur, &mut other);
     }
-    // 7. back to RGB, colour means of the input restored, clipped at 0
+    // 6. back to RGB, colour means of the input restored, clipped at 0
     run.go("from_ratio", base, n, WG, &b.img, cur, &d);
     if p.restore > 0 {
         let fs = 8usize;
@@ -450,8 +431,8 @@ fn band_rows(g: &Gpu, w: usize, h: usize) -> usize {
     if rows >= h {
         return h;
     }
-    // the last band may take up to two windows more (the rest of the image joins its last window)
-    rows.saturating_sub(2 * WINDOW)
+    // the last band may take up to two grid rows more (the rest of the image joins its last grid row)
+    rows.saturating_sub(2 * BAND_GRID)
 }
 
 #[cfg(test)]
@@ -497,8 +478,7 @@ pub(crate) fn denoise(data: &mut [f32], w: usize, h: usize, white: f32, p: &Para
     let dev = &g.device;
     let rw = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST;
     let bytes = (w * rows * 12) as u64;
-    let pairs = (rows / WINDOW).max(1) * w + (w / WINDOW).max(1) * rows;
-    let m_len = OFF + 12 * pairs;
+    let m_len = OFF;
     let (sw, sh) = (w.div_ceil(8), rows.div_ceil(8));
     let mut job = g.pool.job(dev);
     let mut empty = |label: &str, size: u64| job.buffer(label, size.max(16), rw);
@@ -549,7 +529,7 @@ pub(crate) fn denoise(data: &mut [f32], w: usize, h: usize, white: f32, p: &Para
     };
     // the measurements, each a pass over the bands (none with a single band: they run in place)
     if list.len() > 1 {
-        let points = usize::from(p.unclip) + usize::from(p.destripe > 0.0) + 1 + usize::from(p.speckle > 0.0) + LEVELS + usize::from(p.post_speckle > 0.0);
+        let points = usize::from(p.unclip) + 1 + usize::from(p.speckle > 0.0) + LEVELS + usize::from(p.post_speckle > 0.0);
         for k in 0..points {
             run.mode = Mode::UpTo(k);
             let mut finish = None;
@@ -697,12 +677,12 @@ mod tests {
     }
 
     fn only() -> Params {
-        Params { lambda_c: 0.0, lambda_y: 0.0, speckle: 0.0, post_speckle: 0.0, destripe: 0.0, unclip: false, restore: 0, ..Params::for_strengths(50, 40, None) }
+        Params { lambda_c: 0.0, lambda_y: 0.0, speckle: 0.0, post_speckle: 0.0, unclip: false, restore: 0, ..Params::for_strengths(50, 40, None) }
     }
 
     #[test]
     fn gpu_equivalence_all_steps() {
-        same("all", Params { destripe: 0.35, post_speckle: 6.0, ..Params::for_strengths(50, 40, None) });
+        same("all", Params { post_speckle: 6.0, ..Params::for_strengths(50, 40, None) });
     }
 
     #[test]
@@ -722,11 +702,6 @@ mod tests {
     }
 
     #[test]
-    fn gpu_equivalence_stripes() {
-        same("stripes", Params { destripe: 0.35, ..only() });
-    }
-
-    #[test]
     fn gpu_equivalence_speckles() {
         same("speckles", Params { speckle: 2.0, post_speckle: 6.0, ..only() });
     }
@@ -738,20 +713,20 @@ mod tests {
     }
 
     #[test]
-    fn bands_cover_the_image_on_window_boundaries() {
-        use super::{bands, OVERLAP, WINDOW};
+    fn bands_cover_the_image_on_grid_boundaries() {
+        use super::{bands, OVERLAP, BAND_GRID};
         assert_eq!(bands(1000, 1000).unwrap().len(), 1);
         assert!(bands(10_000, 2 * OVERLAP + 100).is_none(), "no interior");
         for (h, rows) in [(3600, 2 * OVERLAP + 512), (6000, 2 * OVERLAP + 700), (3200, 2 * OVERLAP + 256), (8768, 4000)] {
             let list = bands(h, rows).unwrap();
             assert!(list.len() > 1);
-            let last_cut = (h / WINDOW - 1) * WINDOW;
+            let last_cut = (h / BAND_GRID - 1) * BAND_GRID;
             let mut next = 0;
             for b in &list {
                 assert_eq!(b.i0, next, "interiors follow each other");
-                assert!(b.top <= b.i0 && b.i1 <= b.bottom && b.bottom - b.top <= rows + 2 * WINDOW);
+                assert!(b.top <= b.i0 && b.i1 <= b.bottom && b.bottom - b.top <= rows + 2 * BAND_GRID);
                 for cut in [b.top, b.bottom, b.i0, b.i1] {
-                    assert!(cut == h || (cut % WINDOW == 0 && cut <= last_cut), "{h} {rows}: cut {cut}");
+                    assert!(cut == h || (cut % BAND_GRID == 0 && cut <= last_cut), "{h} {rows}: cut {cut}");
                 }
                 assert!(b.i0 - b.top >= OVERLAP.min(b.i0) && b.bottom - b.i1 >= OVERLAP.min(h - b.i1));
                 next = b.i1;
@@ -770,7 +745,7 @@ mod tests {
         let (w, h) = (320, 3600);
         let data = photo(w, h);
         let never = AtomicBool::new(false);
-        let p = Params { destripe: 0.35, post_speckle: 6.0, ..Params::for_strengths(50, 40, None) };
+        let p = Params { post_speckle: 6.0, ..Params::for_strengths(50, 40, None) };
         let mut whole = data.clone();
         denoise_on(&mut whole, w, h, 32766.0, &p, None, &never, true).unwrap();
         super::TEST_BAND_ROWS.store(2 * super::OVERLAP + 1024, std::sync::atomic::Ordering::Relaxed);

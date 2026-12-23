@@ -18,7 +18,7 @@ pub struct Capture {
     pub iso: Option<i64>,
     pub time: Option<f64>,
     pub capture: Option<String>,
-    /// image size (unrotated); only read for X3F here, ImageIO formats get it with the preview
+    /// image size (unrotated); X3F from the file, on the Mac the other formats from ImageIO (`library::exif`), else with the preview
     pub width: Option<u32>,
     pub height: Option<u32>,
     /// EXIF orientation 1–8 of the file

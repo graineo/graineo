@@ -67,6 +67,8 @@ struct Developed {
     hdr_on: bool,
     hdr_possible: bool,
     no_hdr_data: bool,
+    /// a watermark is drawn: the gain map (computed from the photo without it) is left out
+    watermarked: bool,
     hdr_scene: Option<(rawdev::export::HdrPlan, f32)>,
     export_sdr: Option<rawdev::export::SdrLuminance>,
     decoder_shot: Option<Shot>,
@@ -167,6 +169,13 @@ fn develop_all<'s>(b: &'s Batch, scope: &'s sysdirs::thread::Scope<'s, '_>, hand
     let size_limit = b.options.file_size_limit.for_format(b.format);
     let mut meta_overhead: Option<u64> = None;
     let mut ahead: Option<Ahead<'s>> = None;
+    // half-written side files of an earlier export that ended with the program (quit while a photo was written, a crash)
+    let mut folders: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
+    folders.insert(b.dir.clone());
+    folders.extend((0..total).filter_map(|i| b.names.get(i)).filter_map(|rel| b.dir.join(rel).parent().map(Path::to_path_buf)));
+    for folder in &folders {
+        sweep_side_leftovers(folder, LEFTOVER_AGE);
+    }
     for (i, (path, settings, image, meta)) in b.items.iter().enumerate() {
         crate::jobs::export_hold_while_paused();
         if EXPORT_CANCEL.load(Ordering::SeqCst) {
@@ -180,13 +189,14 @@ fn develop_all<'s>(b: &'s Batch, scope: &'s sysdirs::thread::Scope<'s, '_>, hand
             Some(a) => (Some(a.handle), Some(a.source)),
             None => (None, None),
         };
-        let OutputSource { path, stem, settings: s } = match prepared.map(Ok).unwrap_or_else(|| crate::jobs::output_source(path, settings.clone(), *image, b.as_print, b.allow_missing_profiles)) {
+        let OutputSource { path, stem, settings: mut s } = match prepared.map(Ok).unwrap_or_else(|| crate::jobs::output_source(path, settings.clone(), *image, b.as_print, b.allow_missing_profiles)) {
             Ok(o) => o,
             Err(message) => {
                 hand(fail(message));
                 continue;
             }
         };
+        resolve_watermark_authors(&mut s, *image, &path);
         let (out, target_name, replace) = match target(b, i, &path, &source, &stem, &s, *image) {
             Ok(Target::Write { out, name, replace }) => (out, name, replace),
             Ok(Target::Skip(name)) => {
@@ -220,6 +230,7 @@ fn develop_all<'s>(b: &'s Batch, scope: &'s sysdirs::thread::Scope<'s, '_>, hand
             hdr_on: false,
             hdr_possible: false,
             no_hdr_data: false,
+            watermarked: s.output_watermark.is_some(),
             hdr_scene: None,
             export_sdr: None,
             decoder_shot: None,
@@ -239,7 +250,7 @@ fn develop_one(b: &Batch, d: &mut Developed, s: &Settings, opened: Option<sysdir
     let (path, out, image, meta): (&Path, &Path, i64, &Meta) = (path, out, *image, meta);
     // HDR gain map: JPEG in sRGB/Display P3 without border, the export option on, no size limit (the map would not fit
     // into the limit's search)
-    *hdr_possible = b.gain_map && size_limit.is_none() && matches!(format, Format::Jpeg { .. }) && matches!(color_space, graineo_color::Space::Srgb | graineo_color::Space::DisplayP3) && develop::film::border_fractions(&s.film).is_none();
+    *hdr_possible = b.gain_map && size_limit.is_none() && s.output_watermark.is_none() && matches!(format, Format::Jpeg { .. }) && matches!(color_space, graineo_color::Space::Srgb | graineo_color::Space::DisplayP3) && develop::film::border_fractions(&s.film).is_none();
     let outcome = if crate::image_kind::of(path) != crate::image_kind::ImageKind::Foveon {
         // (a merged photo not computed yet is merged first: never its stand-in)
         let doc = match opened {
@@ -315,6 +326,54 @@ fn develop_one(b: &Batch, d: &mut Developed, s: &Settings, opened: Option<sysdir
         })
     };
     *result = outcome;
+}
+
+/// The `{creator}` and `{copyright}` of the watermark text, read from the library per photo (only when the text has
+/// them; the other placeholders were filled when the export was ordered).
+fn resolve_watermark_authors(s: &mut Settings, image: i64, original: &Path) {
+    let Some(w) = &s.output_watermark else { return };
+    if !watermark::text::has_authors(&w.text) {
+        return;
+    }
+    let mut fields = ExportFields::default();
+    if let Err(e) = rawdev::host::get().export_library_fields(image, original, &mut fields) {
+        eprintln!("export {}: watermark authors not read: {e}", original.display());
+    }
+    let text = watermark::text::fill_authors(&w.text, fields.creator.as_deref(), fields.copyright.as_deref());
+    s.output_watermark = Some(w.with_text(text));
+}
+
+/// How old a side file of another process has to be before the next export removes it (a long write of a large file
+/// by a second running program must not lose its file).
+const LEFTOVER_AGE: std::time::Duration = std::time::Duration::from_secs(12 * 3600);
+
+/// Is `name` a side file of an export (`library::files::side_path`: `.<process>-<counter>-<time in hex>-NAME.EXT`)?
+/// Returns the process that made it.
+fn side_file_owner(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix('.')?;
+    let mut parts = rest.splitn(4, '-');
+    let (pid, counter, time, tail) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    let all = |s: &str, f: fn(&char) -> bool| !s.is_empty() && s.chars().all(|c| f(&c));
+    (all(pid, char::is_ascii_digit) && all(counter, char::is_ascii_digit) && all(time, char::is_ascii_hexdigit) && !tail.is_empty()).then(|| pid.parse().ok()).flatten()
+}
+
+/// Remove the half-written side files in `dir` that an earlier export left (own naming pattern, another process, older
+/// than `older_than`). Returns how many went. Never touches anything else.
+fn sweep_side_leftovers(dir: &Path, older_than: std::time::Duration) -> usize {
+    let Ok(names) = sysdirs::vfs::list_dir(dir) else { return 0 };
+    let me = std::process::id();
+    let mut removed = 0;
+    for (name, is_dir) in names {
+        if is_dir || side_file_owner(&name).is_none_or(|pid| pid == me) {
+            continue;
+        }
+        let path = dir.join(&name);
+        let old = sysdirs::vfs::symlink_metadata(&path).ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age >= older_than);
+        if old && sysdirs::vfs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// Where photo `i` is written.
@@ -554,7 +613,7 @@ impl<'a> Finisher<'a> {
 
     /// Encoding, metadata, gain map, the one write, publishing, library, diagnosis and message of one photo.
     fn finish(&mut self, done: usize, d: Developed) {
-        let Developed { source, path, stem, image, meta, out, target_name, replace, result, pending, mut limited, hdr_on, hdr_possible, no_hdr_data, hdr_scene, mut export_sdr, decoder_shot, mut photo } = d;
+        let Developed { source, path, stem, image, meta, out, target_name, replace, result, pending, mut limited, hdr_on, hdr_possible, no_hdr_data, watermarked, hdr_scene, mut export_sdr, decoder_shot, mut photo } = d;
         let mut result = result.map_err(Text::message);
         // encoding (a JPEG stays in memory until metadata and gain map are added)
         let t_write = Instant::now();
@@ -605,6 +664,7 @@ impl<'a> Finisher<'a> {
                 }
             },
             (Ok(_), Format::Jpeg { .. }, None) if hdr_on && !self.gain_map => Text::of(" · ohne HDR-Gain-Map (Option aus)"),
+            (Ok(_), Format::Jpeg { .. }, None) if hdr_on && watermarked => Text::of(" · ohne HDR-Gain-Map (Wasserzeichen)"),
             (Ok(_), Format::Jpeg { .. }, None) if no_hdr_data && hdr_possible => Text::of(" · HDR: nichts heller als Weiß"),
             (Ok(_), Format::Jpeg { .. }, None) if hdr_on && self.size_limited => Text::of(" · ohne HDR-Gain-Map (Dateigröße begrenzt)"),
             (Ok(_), Format::Jpeg { .. }, None) if hdr_on && !hdr_possible => Text::of(" · HDR nur bei sRGB oder Display P3 ohne Rand"),
@@ -646,6 +706,7 @@ impl<'a> Finisher<'a> {
         let send = self.send;
         photo.finish(result.is_ok(), written, &mut self.diagnosis, &|line| send(JobResult::ExportTiming { line }));
         if let Ok((_, target)) = &result {
+            host.export_note_output(target);
             crate::jobs::take_in_library(Some(target), image);
         }
         // the size reached (or not) by the limit
@@ -798,6 +859,40 @@ fn export_fields(meta: &Meta, options: &develop::export::Options, shot: Option<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Half-written side files of an export that ended with the program are removed by the next export into the
+    /// folder: only the own naming pattern, only another process's, only old ones.
+    #[test]
+    fn the_next_export_removes_old_side_files_of_another_process_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("graineo-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(48 * 3600);
+        let make = |name: &str, aged: bool| {
+            let f = std::fs::File::create(dir.join(name)).unwrap();
+            if aged {
+                f.set_modified(old).unwrap();
+            }
+        };
+        let own = format!(".{}-3-1a2b-Mine.jpg", std::process::id());
+        make(".99999-1-18f0a2b3c4d5e6f7-Gone.jpg", true);
+        make(".99999-2-18f0a2b3c4d5e6f7-Gone_top.tif", true);
+        make(".99998-1-18f0a2b3c4d5e6f7-Recent.jpg", false);
+        make(&own, true);
+        make(".hidden-photo.jpg", true);
+        make(".12-x-ff-Nope.jpg", true);
+        make("Photo.jpg", true);
+        make(".99999-1-18f0-", true);
+        assert_eq!(sweep_side_leftovers(&dir, std::time::Duration::from_secs(12 * 3600)), 2);
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        let mut want = vec![".12-x-ff-Nope.jpg".to_string(), ".99998-1-18f0a2b3c4d5e6f7-Recent.jpg".into(), ".99999-1-18f0-".into(), ".hidden-photo.jpg".into(), own, "Photo.jpg".into()];
+        want.sort();
+        assert_eq!(left, want);
+        assert_eq!(side_file_owner(".42-7-abc-X.jpg"), Some(42));
+        assert_eq!(side_file_owner("X.jpg"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn opens_ahead_only_what_fits() {

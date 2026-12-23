@@ -53,7 +53,7 @@ pub struct Plan {
 pub fn plan(doc: &RawDoc, s: &Settings, format: Format, space: Space, opts: &develop::export::Options, from_pixels: usize) -> Option<Plan> {
     let e = doc.effective_settings(s);
     let streamable = matches!(format, Format::Jpeg { .. } | Format::Tiff16 | Format::Png16);
-    let finishing = s.output_upscale || s.output_size.is_some() || develop::film::border_fractions(&s.film).is_some();
+    let finishing = s.output_upscale || s.output_size.is_some() || s.output_watermark.is_some() || develop::film::border_fractions(&s.film).is_some();
     let local = develop::local::active(&e);
     let local_whole = local && !develop::local::region_possible(&e);
     // the wide-gamut crop path has no local adjustments and no tone-equalizer mask view

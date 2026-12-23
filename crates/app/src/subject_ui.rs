@@ -295,7 +295,9 @@ fn update_click(local: &mut Option<Document>, path: &Path) -> Option<Request> {
     if let Some((_, (points, rect), Some(r))) = done {
         match r {
             Ok((w, width, height, seconds)) => {
-                set_message(path, crate::trf!("Auswahl berechnet · {t} s", t = format!("{seconds:.1}")));
+                // the state line of the part says "Auswahl berechnet"
+                let _ = seconds;
+                set_message(path, String::new());
                 let data = Arc::new(RasterData::from_weights(width, height, &w));
                 let id = masks::raster::remember(data.clone());
                 store(data, path, serde_json::json!({"rule": "click", "file": path.file_name().map(|n| n.to_string_lossy().to_string()), "app": env!("CARGO_PKG_VERSION")}));
@@ -392,7 +394,7 @@ pub fn install_provider() {
     masks::raster::set_depth_provider(|id| library::mask_raster::get_depth(id).map(|(width, height, data)| Arc::new(masks::DepthData { width, height, data })));
 }
 
-fn kind_of(source: &RasterSource) -> Option<segment::Kind> {
+pub(crate) fn kind_of(source: &RasterSource) -> Option<segment::Kind> {
     match source {
         RasterSource::Subject { .. } => Some(segment::Kind::Subject),
         RasterSource::Person { .. } => Some(segment::Kind::Person),
@@ -450,7 +452,7 @@ pub fn start(ctx: &egui::Context, kind: segment::Kind, path: &Path, settings: &S
     });
 }
 
-fn tool_of(kind: segment::Kind) -> Tool {
+pub(crate) fn tool_of(kind: segment::Kind) -> Tool {
     match kind {
         segment::Kind::Subject => Tool::Subject,
         segment::Kind::Person => Tool::Person,
@@ -650,6 +652,14 @@ fn fill(local: &mut Option<Document>, path: &Path, a: &Analysis, only_pending: b
         });
     }
     d.settle_version();
+}
+
+/// Put an analysis made without the panel ([`crate::raster_fill`]) into the pending leaves of its kind in `local`:
+/// the rasters are kept in memory and written to the library like those of the panel. `false`: nothing changed.
+pub(crate) fn fill_pending(local: &mut Option<Document>, path: &Path, a: &Analysis) -> bool {
+    let before = local.clone();
+    fill(local, path, a, true, &[]);
+    *local != before
 }
 
 /// New layer with a pending leaf of `kind`, selected by the caller. `false`: 64 layers already.

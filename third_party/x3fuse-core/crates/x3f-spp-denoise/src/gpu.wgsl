@@ -625,6 +625,116 @@ fn copy_prefiltered(@builtin(global_invocation_id) g: vec3<u32>) {
 }
 
 // ---------------------------------------------------------------------------
+// match_col_offsets. dbilateral: b0 = tile, b1 = filtered horizontally.
+
+// Row in workgroup memory: 64 output pixels + border 19 per side (widest banding window 39).
+const DT: u32 = 64u;
+const DH: u32 = 20u;
+const DW: u32 = 104u; // DT + 2·DH
+var<workgroup> db_tile: array<vec3<f32>, 416>; // DW·4
+
+@compute @workgroup_size(64, 4, 1)
+fn dbilateral(@builtin(global_invocation_id) g: vec3<u32>,
+              @builtin(local_invocation_id) l: vec3<u32>,
+              @builtin(workgroup_id) wg: vec3<u32>) {
+    let x = g.x; let y = g.y; let t = g.z;
+    let ox = i32(wg.x * DT) - i32(DH);
+    for (var k = l.x; k < DW; k += DT) {
+        let sx = ox + i32(k);
+        var v = vec3<f32>(0.0);
+        if (sx >= 0 && sx < i32(P.cols) && y < P.rows && t < P.batch) { v = ld3_0(ix(t, u32(sx), y)); }
+        db_tile[l.y * DW + k] = v;
+    }
+    workgroupBarrier();
+    if (x >= P.cols || y >= P.rows || t >= P.batch) { return; }
+    let o = ix(t, x, y);
+    let r = P.db_radius;
+    if (x < r || x >= P.db_end || r > DH) { st3_1(o, vec3<f32>(0.0)); return; }
+    let lx = x - wg.x * DT + DH;
+    let row = l.y * DW;
+    let p = db_tile[row + lx];
+    let m0 = vec3<f32>(P.model[0], P.model[1], P.model[2]);
+    let m1 = vec3<f32>(P.model[3], P.model[4], P.model[5]);
+    let m2 = vec3<f32>(P.model[6], P.model[7], P.model[8]);
+    let inv = P.db_weight / ((abs(p) * m1 + m0) + (m2 * p) * p);
+    let last = min(x + r, P.cols - 1u) - x + lx;
+    var sum = 0.0;
+    var acc = vec3<f32>(0.0);
+    for (var xx = lx - r; xx <= last; xx++) {
+        let q = db_tile[row + xx];
+        let d = q - p;
+        let k = lut_index(dot(d * d, inv));
+        if (k >= 0) {
+            let wgt = tabs[P.off_exp + u32(k)];
+            sum = sum + wgt;
+            acc = fma(q, vec3<f32>(wgt), acc);
+        }
+    }
+    var out = p;
+    if (sum != 0.0) { out = acc / sum; }
+    // (no alpha blend here: the column matching filters without it, as on the CPU)
+    st3_1(o, out);
+}
+
+fn match_range(t: u32) -> vec2<u32> {
+    let row = (P.tile_base + t) / P.grid_x;
+    var first = 0u; if (row == 0u) { first = P.match_first0; }
+    var last = P.rows; if (row + 1u == P.grid_y) { last = P.rows - P.match_last_cut; }
+    return vec2<u32>(first, last);
+}
+
+// col_means: b0 = tile, b1 = filtered, b2 = column means (6 values per band).
+@compute @workgroup_size(64, 1, 1)
+fn col_means(@builtin(global_invocation_id) g: vec3<u32>) {
+    let x = g.x; let band = g.y; let t = g.z;
+    if (x >= P.cols || t >= P.batch) { return; }
+    let range = match_range(t);
+    if (range.y <= range.x) { return; }
+    let count = (range.y - range.x) / 40u;
+    if (band >= count) { return; }
+    let start = range.x + band * 40u;
+    var end = start + 40u; if (band + 1u == count) { end = range.y; }
+    var mi = vec3<f32>(0.0); var mf = vec3<f32>(0.0);
+    for (var y = start; y < end; y++) {
+        mi = mi + ld3_0(ix(t, x, y));
+        mf = mf + ld3_1(ix(t, x, y));
+    }
+    let div = f32(end - start) + 1.0;
+    let o = ((t * 16u + band) * P.cols + x) * 6u;
+    b2[o] = mi.x / div; b2[o + 1u] = mi.y / div; b2[o + 2u] = mi.z / div;
+    b2[o + 3u] = mf.x / div; b2[o + 4u] = mf.y / div; b2[o + 5u] = mf.z / div;
+}
+
+// col_apply: b0 = tile (gets corrected), b2 = column means.
+@compute @workgroup_size(16, 16, 1)
+fn col_apply(@builtin(global_invocation_id) g: vec3<u32>) {
+    let x = g.x; let y = g.y; let t = g.z;
+    if (x >= P.cols || y >= P.rows || t >= P.batch) { return; }
+    let range = match_range(t);
+    if (range.y <= range.x || y < range.x || y >= range.y) { return; }
+    let count = (range.y - range.x) / 40u;
+    if (count == 0u) { return; }
+    let rad = P.corr_radius;
+    if (rad >= P.cols - min(rad, P.cols)) { return; }
+    if (x < rad || x >= P.cols - rad) { return; }
+    let band = min((y - range.x) / 40u, count - 1u);
+    let o = ((t * 16u + band) * P.cols + x) * 6u;
+    let i = 3u * ix(t, x, y);
+    for (var c = 0u; c < 2u; c++) {
+        let diff = b2[o + c] - b2[o + 3u + c];
+        var v = b0[i + c];
+        if (abs(v * 0.06) > abs(diff)) { v = v - diff; }
+        b0[i + c] = clamp(v, 0.0, PIXEL_MAX);
+    }
+    let diff = b2[o + 2u] - b2[o + 5u];
+    var v = b0[i + 2u];
+    if (x < P.cols - rad - 1u) {
+        if (abs(v * 0.06) > abs(diff)) { v = v - diff; }
+    }
+    b0[i + 2u] = clamp(v, 0.0, PIXEL_MAX);
+}
+
+// ---------------------------------------------------------------------------
 // Luminance, diffusion, OSF, residual quotient.
 
 // b0 = tile RGB, b1 = luminance.
@@ -752,6 +862,166 @@ fn tex_combine(@builtin(global_invocation_id) g: vec3<u32>) {
     let fine_low = b2[i];
     let low = b3[i];
     b0[i] = exp(low + P.tex_fine * (b1[i] - fine_low) + P.tex_structure * (fine_low - low));
+}
+
+// ---------------------------------------------------------------------------
+// gen_residual_min_max_map + row_column_pattern_suppression (only with rcps_blending ≠ 0).
+
+fn mm_cover(n: u32, f: u32) -> u32 {
+    // Columns [f, cover) are covered by the CPU block loop.
+    let border = 2u * f + 1u;
+    if (n <= border) { return 0u; }
+    var c = 2u * f;
+    var last = 0u;
+    var any = false;
+    while (c < n - border) { last = c; any = true; c = c + border; }
+    if (!any) { return 0u; }
+    return last + f + 1u;
+}
+
+// mm_h: b0 = residual, b1 = horizontal max, b2 = horizontal min.
+@compute @workgroup_size(16, 16, 1)
+fn mm_h(@builtin(global_invocation_id) g: vec3<u32>) {
+    let x = g.x; let y = g.y; let t = g.z;
+    if (x >= P.cols || y >= P.rows || t >= P.batch) { return; }
+    let f = P.perm_half; let border = 2u * f + 1u;
+    var hmax = 0.0; var hmin = 0.0;
+    let ok = border < P.rows - min(border, P.rows) && f < P.cols - min(border, P.cols);
+    if (ok && y >= border && y + border < P.rows && x >= f && x < mm_cover(P.cols, f)) {
+        hmax = b0[ix(t, x - f, y)]; hmin = hmax;
+        for (var xx = x - f + 1u; xx <= x + f; xx++) {
+            let v = b0[ix(t, xx, y)];
+            hmax = max(hmax, v); hmin = min(hmin, v);
+        }
+    }
+    b1[ix(t, x, y)] = hmax;
+    b2[ix(t, x, y)] = hmin;
+}
+
+// mm_v: b0 = h max, b1 = h min, b2 = mask (0/1).
+@compute @workgroup_size(16, 16, 1)
+fn mm_v(@builtin(global_invocation_id) g: vec3<u32>) {
+    let x = g.x; let y = g.y; let t = g.z;
+    if (x >= P.cols || y >= P.rows || t >= P.batch) { return; }
+    let f = P.perm_half; let border = 2u * f + 1u;
+    var flag = 0.0;
+    let inner = border < P.rows - min(border, P.rows) && border < P.cols - min(border, P.cols);
+    let ok = border < P.cols - min(border, P.cols) && f < P.rows - min(border, P.rows);
+    if (inner && ok && y >= border && y + border < P.rows && x >= border && x + border < P.cols) {
+        var vmax = 0.0; var vmin = 0.0;
+        if (y >= f && y < mm_cover(P.rows, f)) {
+            vmax = b0[ix(t, x, y - f)]; vmin = b1[ix(t, x, y - f)];
+            for (var yy = y - f + 1u; yy <= y + f; yy++) {
+                vmax = max(vmax, b0[ix(t, x, yy)]);
+                vmin = min(vmin, b1[ix(t, x, yy)]);
+            }
+        }
+        if (abs(vmax - 1.0) < P.rcps_thr && abs(vmin - 1.0) < P.rcps_thr) { flag = 1.0; }
+    }
+    b2[ix(t, x, y)] = flag;
+}
+
+// rc_count: b0 = mask, b1 = counters (rows + cols entries per tile, as u32 bits).
+@compute @workgroup_size(64, 1, 1)
+fn rc_count(@builtin(global_invocation_id) g: vec3<u32>) {
+    let i = g.x; let t = g.z;
+    let R = 2u * P.perm_half + 1u;
+    if (i >= P.rows + P.cols || t >= P.batch) { return; }
+    var n = 0u;
+    if (i < P.rows) {
+        let y = i;
+        if (y >= R && y + R < P.rows) {
+            for (var x = R; x + R < P.cols; x++) { if (b0[ix(t, x, y)] != 0.0) { n++; } }
+        }
+    } else {
+        let x = i - P.rows;
+        if (x >= R && x + R < P.cols) {
+            for (var y = R; y + R < P.rows; y++) { if (b0[ix(t, x, y)] != 0.0) { n++; } }
+        }
+    }
+    b1[t * (P.rows + P.cols) + i] = bitcast<f32>(n);
+}
+
+// rc_prefix: b1 = counters → start index in the permutation table.
+@compute @workgroup_size(1, 1, 1)
+fn rc_prefix(@builtin(global_invocation_id) g: vec3<u32>) {
+    let t = g.z;
+    if (t >= P.batch) { return; }
+    let R = 2u * P.perm_half + 1u;
+    let base = t * (P.rows + P.cols);
+    var acc = 0u;
+    for (var y = 0u; y < P.rows; y++) {
+        let n = bitcast<u32>(b1[base + y]);
+        b1[base + y] = bitcast<f32>(acc);
+        acc = (acc + n * R) % P.perm_len;
+    }
+    acc = 0u;
+    for (var x = 0u; x < P.cols; x++) {
+        let n = bitcast<u32>(b1[base + P.rows + x]);
+        b1[base + P.rows + x] = bitcast<f32>(acc);
+        acc = (acc + n * R) % P.perm_len;
+    }
+}
+
+// rc_rows / rc_cols: b0 = residual (gets scrambled), b1 = start indices, b2 = mask.
+@compute @workgroup_size(64, 1, 1)
+fn rc_rows(@builtin(global_invocation_id) g: vec3<u32>) {
+    let y = g.x; let t = g.z;
+    let f = P.perm_half; let R = 2u * f + 1u;
+    if (y < R || y + R >= P.rows || t >= P.batch || R >= P.cols - min(R, P.cols)) { return; }
+    var k = bitcast<u32>(b1[t * (P.rows + P.cols) + y]);
+    for (var x = R; x + R < P.cols; x++) {
+        if (b2[ix(t, x, y)] != 0.0) {
+            for (var off = 0u; off < R; off++) {
+                let a = ix(t, x - f + off, y);
+                let b = ix(t, x - f + tab_u(P.off_perm + k), y);
+                let tmp = b0[a]; b0[a] = b0[b]; b0[b] = tmp;
+                k = (k + 1u) % P.perm_len;
+            }
+        }
+    }
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn rc_cols(@builtin(global_invocation_id) g: vec3<u32>) {
+    let x = g.x; let t = g.z;
+    let f = P.perm_half; let R = 2u * f + 1u;
+    if (x < R || x + R >= P.cols || t >= P.batch || R >= P.rows - min(R, P.rows)) { return; }
+    var k = bitcast<u32>(b1[t * (P.rows + P.cols) + P.rows + x]);
+    for (var y = R; y + R < P.rows; y++) {
+        if (b2[ix(t, x, y)] != 0.0) {
+            for (var off = 0u; off < R; off++) {
+                let a = ix(t, x, y - f + off);
+                let b = ix(t, x, y - f + tab_u(P.off_perm + k));
+                let tmp = b0[a]; b0[a] = b0[b]; b0[b] = tmp;
+                k = (k + 1u) % P.perm_len;
+            }
+        }
+    }
+}
+
+// rc_blend: b0 = scrambled residual, b1 = residual before scrambling.
+@compute @workgroup_size(16, 16, 1)
+fn rc_blend(@builtin(global_invocation_id) g: vec3<u32>) {
+    let x = g.x; let y = g.y; let t = g.z;
+    let R = 2u * P.perm_half + 1u;
+    if (x >= P.cols || y >= P.rows || t >= P.batch) { return; }
+    if (x < R || y < R || x + R >= P.cols || y + R >= P.rows) { return; }
+    let i = ix(t, x, y);
+    let a = b1[i];
+    if (abs(a - 1.0) < P.rcps_map_thr) {
+        b0[i] = b0[i] * P.rcps_blend + a * (1.0 - P.rcps_blend);
+    } else {
+        b0[i] = a;
+    }
+}
+
+// rc_copy: b0 = source, b1 = copy (single channel).
+@compute @workgroup_size(16, 16, 1)
+fn copy_mono(@builtin(global_invocation_id) g: vec3<u32>) {
+    if (g.x >= P.cols || g.y >= P.rows || g.z >= P.batch) { return; }
+    let i = ix(g.z, g.x, g.y);
+    b1[i] = b0[i];
 }
 
 // ---------------------------------------------------------------------------

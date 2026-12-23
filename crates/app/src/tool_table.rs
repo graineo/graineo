@@ -2,12 +2,12 @@
 
 use crate::{lr, workspace::ToolTab};
 
-pub(crate) const ALL: [ToolTab; 11] = [ToolTab::Info, ToolTab::Edit, ToolTab::FilmLook, ToolTab::History, ToolTab::Crop, ToolTab::Masks, ToolTab::Retouch, ToolTab::Merge, ToolTab::Versions, ToolTab::Activity, ToolTab::Sensor];
+pub(crate) const ALL: [ToolTab; 12] = [ToolTab::Info, ToolTab::Order, ToolTab::Edit, ToolTab::FilmLook, ToolTab::History, ToolTab::Crop, ToolTab::Masks, ToolTab::Retouch, ToolTab::Merge, ToolTab::Versions, ToolTab::Activity, ToolTab::Sensor];
 
 /// The one order of the left rail, the same in every surface and every view: Photos, the look, Darkroom and Print
 /// (the area points), then the fach points in this order, then the tasks at the foot. The look stands between Photos
 /// and Darkroom ([`stands_with_areas`]). The only owner of this order: placements sort by it, the rail draws by it.
-pub(crate) const LEFT_ORDER: [ToolTab; 11] = [ToolTab::FilmLook, ToolTab::Info, ToolTab::Edit, ToolTab::Versions, ToolTab::History, ToolTab::Crop, ToolTab::Masks, ToolTab::Retouch, ToolTab::Merge, ToolTab::Sensor, ToolTab::Activity];
+pub(crate) const LEFT_ORDER: [ToolTab; 12] = [ToolTab::FilmLook, ToolTab::Info, ToolTab::Order, ToolTab::Edit, ToolTab::Versions, ToolTab::History, ToolTab::Crop, ToolTab::Masks, ToolTab::Retouch, ToolTab::Merge, ToolTab::Sensor, ToolTab::Activity];
 
 /// Position of `tool` in [`LEFT_ORDER`].
 pub(crate) fn left_rank(tool: ToolTab) -> usize { LEFT_ORDER.iter().position(|t| *t == tool).unwrap_or(LEFT_ORDER.len()) }
@@ -44,9 +44,11 @@ pub(crate) fn get(tool: ToolTab) -> ToolInfo {
         Retouch => ("RETUSCHE", lr::Icon::Bandaids, "Retusche: Heilen, Klonen, rote Augen, Objekte entfernen", Some(crate::shortcuts::RETOUCH), "retouch", true, false),
         // "Verlauf" is also the gradient of the masks: the title has its own key for the other languages (`german_or`)
         History => ("VERLAUF", lr::Icon::ClockCounterClockwise, "Verlauf: Änderungen, Importe, Exporte", None, "other", false, true),
-        Sensor => ("SENSOR", lr::Icon::Aperture, "Sensor-Ansicht", Some("sensor_field"), "other", true, false),
+        // no key: M is the measuring field (`sensor_field`), which is not what a click on this point does
+        Sensor => ("SENSOR", lr::Icon::Aperture, "Sensor-Ansicht", None, "other", true, false),
         Versions => ("VERSIONEN", lr::Icon::Stack, "Versionen: virtuelle Kopien", None, "other", false, true),
         Merge => ("ZUSAMMENFÜGEN", lr::Icon::Images, "Zusammenfügen: Quelle malen, Bewegung", None, "other", true, false),
+        Order => ("ORDNEN", lr::Icon::ListNumbers, "Ordnen: Kapitel, Beiseite, Erzählband", None, "other", true, false),
         Activity => ("Aktivität", lr::Icon::Pulse, "Aktivitäten", Some("activities"), "other", false, true),
     };
     let group = if matches!(tool, Activity) { Group::Tasks } else { Group::Trays };

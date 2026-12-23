@@ -1,5 +1,7 @@
-//! The fach VERLAUF (left rail, global like the look): the memory of the work in three cards.
+//! The fach VERLAUF (left rail, global like the look): the memory of the work in four cards.
 //!
+//! - **SCHNAPPSCHÜSSE**: the named states of the open photo (`snapshots_card.rs`, `snapshots.rs`); they last when the history
+//!   is summarised or deleted.
 //! - **ÄNDERUNGEN**: the steps of the open photo (`history_panel.rs`, `history.rs`), with the Lightroom steps below.
 //! - **IMPORTE**: the inserted memory cards with what is new on them ("SIGMA · 38 neu", a click opens the import window
 //!   with the card, `import_watch.rs`) and the last imports (a click shows their photos, `import_runs_ui.rs`). The symbol
@@ -56,6 +58,7 @@ impl App {
         }
         // the photos of the area have no steps in Print: no photo is open there, the card says so
         if !self.print_room.open {
+            self.snapshots_card(ui, start("snapshots"));
             self.history_section_card(ui, start("edits"));
         }
         if library::db::CATALOG {

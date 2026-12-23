@@ -116,6 +116,12 @@ impl Drop for BusyGuard {
     }
 }
 
+/// Marks paths as being moved for as long as the returned value lives (tests of what waits for a move).
+#[cfg(test)]
+pub(crate) fn hold_busy(paths: Vec<PathBuf>) -> impl Drop {
+    BusyGuard::new(paths)
+}
+
 /// Is a folder move running right now?
 pub fn busy() -> bool {
     !BUSY.lock().unwrap_or_else(|e| e.into_inner()).is_empty() || crate::move_job::running()
@@ -516,11 +522,24 @@ fn cleanup(v: &Operation, dispose: Dispose, notes: &mut Vec<String>) -> Result<(
     if !source.exists() {
         return Ok(());
     }
+    // the copies must still be at the target as they were verified (a resumed cleanup may run long after the move: the
+    // target drive may be gone or emptied); without them nothing leaves the source
+    for s in v.steps.iter().filter(|s| s.keep) {
+        let there = std::fs::metadata(&s.by_key).is_ok_and(|m| m.is_file() && s.size.is_none_or(|z| m.len() == z));
+        if !there {
+            return Err(format!("die Kopie fehlt oder ist unvollständig: {}", s.by_key.display()));
+        }
+    }
+    // a source file that changed since its copy stays (its copy is outdated)
+    let changed: HashSet<PathBuf> = v.steps.iter().filter(|s| s.keep && std::fs::metadata(&s.from).is_ok_and(|m| s.size.is_some_and(|z| m.len() != z))).map(|s| s.from.clone()).collect();
     let copied: HashSet<PathBuf> = v.steps.iter().filter(|s| s.keep).map(|s| s.from.clone()).collect();
     let network = !crate::watch::local(&source);
     let skip = network.then(|| crate::network_trash::base(&root)).filter(|t| t.starts_with(&source));
-    let now = walk(&source, skip.as_deref()).unwrap_or_default();
-    let extra: Vec<PathBuf> = now.iter().map(|(r, _)| source.join(r)).filter(|p| !copied.contains(p)).collect();
+    // a listing that fails is no "nothing new": nothing goes to the Trash then
+    let now = walk(&source, skip.as_deref()).map_err(|e| format!("der alte Ordner ließ sich nicht prüfen: {e}"))?;
+    let mut extra: Vec<PathBuf> = now.iter().map(|(r, _)| source.join(r)).filter(|p| !copied.contains(p)).collect();
+    extra.extend(changed.iter().cloned());
+    let copied: HashSet<PathBuf> = copied.difference(&changed).cloned().collect();
     if !network && extra.is_empty() {
         return dispose(std::slice::from_ref(&source), &root);
     }

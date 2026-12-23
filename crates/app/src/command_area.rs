@@ -30,14 +30,29 @@ pub(crate) fn policy(area: Area, cmd: Cmd) -> Policy {
 
 /// Commands of the application as a whole (help, settings, window, the export window, display switches): they
 /// work in every area, their windows are drawn in every area.
-fn global(cmd: Cmd) -> bool {
+/// Not the lights: they dim the surroundings of the photo, which Print does not draw.
+pub(crate) fn global(cmd: Cmd) -> bool {
     use Cmd::*;
     matches!(
         cmd,
         Settings | Quit | CheckUpdates | UiLarger | UiSmaller | UiReset | Shortcuts | ShowLogs | ReportBug | PerfReport | Support | About
-            | ClearBrowserData | Activities | BackgroundPause | Export | Lights | Navigator | AutoAdvance | ProofFull | ProofSrgb | ProofP3
+            | ClearBrowserData | Activities | BackgroundPause | Export | Navigator | AutoAdvance | ProofFull | ProofSrgb | ProofP3
             | ProofAdobe | ProofProPhoto | ProofToggle | GamutWarning | ResetAllToolLayouts | ToolsAllRight | ClearRecent | CopyPhoto
-            | ShowInFinder
+            | ShowInFinder | WindowFullScreen
+    )
+}
+
+/// Commands that change, select or remove photos (or take such a change back). A window above the app and a text
+/// field keep them away from the photos behind (`key_scope::menu_route`).
+pub(crate) fn changes_photos(cmd: Cmd) -> bool {
+    use Cmd::*;
+    matches!(
+        cmd,
+        VirtualCopy | MergeHdr | RereadMetadata | StackReview | StackGroup | StackDissolve | StackToggleAll | StackAcceptAll | DeleteRejected
+            | TrashSelected | RemoveFromCollection | OrderFirst | OrderEarlier | OrderLater | OrderRowUp | OrderRowDown | OrderLast | OrderLift
+            | OrderDrop | OrderChapter | OrderAside | OrderUnaside | Undo | Redo | CopySettings | PasteSettings | CopyMetadata | PasteMetadata
+            | TransferSettings | ResetSettings | AutoTone | ApplyToAll | Crop | RotateLeft | RotateRight | Pick | Reject | Unflag | SelectAll
+            | SelectNone | Slideshow
     )
 }
 
@@ -52,7 +67,7 @@ fn library_only(cmd: Cmd) -> bool {
     matches!(
         cmd,
         NewCollection | NewSmartCollection | NewCollectionSet | ManageImports | ArrangeKeywords | StackReview | StackGroup | StackDissolve
-            | JumpToSelection | ShowInLibrary | JumpBar | GroupHeads
+            | JumpToSelection | ShowInLibrary | JumpBar | GroupHeads | StoryBand | OrderFirst | OrderEarlier | OrderLater | OrderRowUp | OrderRowDown | OrderLast | OrderLift | OrderDrop | OrderChapter | OrderAside | OrderUnaside
     )
 }
 
@@ -115,7 +130,7 @@ mod tests {
     #[test]
     fn print_only_runs_what_it_shows() {
         use Cmd::*;
-        for cmd in [Undo, Redo, Crop, Compare, Before, Clipping, Loupe100, AutoTone, ResetSettings, PasteSettings, RotateLeft, Pick, Sensor, TabEdit, Slideshow, Panels, FullPreview] {
+        for cmd in [Undo, Redo, Crop, Compare, Before, Clipping, Loupe100, AutoTone, ResetSettings, PasteSettings, RotateLeft, Pick, Sensor, TabEdit, Slideshow, Panels, FullPreview, FullPreviewScreen, Lights] {
             assert_eq!(policy(Area::Print, cmd), Policy::Blocked, "{cmd:?}");
         }
         for cmd in [ArrangeKeywords, NewCollection, StackGroup, StackDissolve, StackReview, Import, OpenFolder] {

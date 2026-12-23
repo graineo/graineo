@@ -687,6 +687,10 @@ pub fn to_settings(w: &Values, b: &ImageContext, base: &Settings) -> Settings {
         s.grain_amount = (z("GrainAmount").unwrap_or(0.0) / 100.0) as f32;
         s.grain_size = (z("GrainSize").unwrap_or(25.0) / 25.0).clamp(0.5, 3.0) as f32;
         s.grain_rough = (z("GrainFrequency").unwrap_or(50.0) / 100.0) as f32;
+        // Lightroom's grain is the digital one
+        if s.grain_amount > 0.0 {
+            s.grain_kind = develop::settings::GrainKind::Digital;
+        }
     }
     // profile
     if let Some(p) = w.get("CameraProfile").and_then(Value::text) {

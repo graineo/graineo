@@ -64,6 +64,8 @@ graineo-color = { path = "../color" }
 sha2 = "0.11"
 # XMP packets in the Lightroom catalog are zlib-compressed (titles)
 flate2 = "1"
+# well-formedness and structure of the XMP packet of a JPEG before and after graineo writes into it (`embed_fields`)
+roxmltree = "0.21"
 # packed library backups (`library-YYYY-MM-DD.sqlite.zst`), single-threaded (MIT/Apache-2.0, zstd itself BSD)
 zstd = { version = "0.13", default-features = false }
 # update check: Ed25519 signature of latest.json (BSD-3-Clause) and its base64 encoding
@@ -113,6 +115,8 @@ name = "trash_probe"
 # test files of the header reader (photo_meta::exif_header::tests)
 photo_meta = { path = "../photo_meta", features = ["test-support"] }
 tiff = "0.11"
+# test files of `embed_writer`: baseline, progressive, grey JPEGs
+jpeg-encoder = "0.6"
 fuzzkit = { path = "../fuzzkit" }
 # the TOPIQ shader (aesthetic/topiq_gpu.wgsl) is checked to translate for Metal, D3D12 (HLSL) and Vulkan (SPIR-V)
 naga = { version = "31", features = ["wgsl-in", "hlsl-out", "spv-out", "msl-out"] }

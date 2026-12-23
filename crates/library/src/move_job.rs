@@ -591,7 +591,7 @@ pub fn plan(db: &Db, folder: i64, dest: &Path, contents: bool, cache: Option<&Ca
         return Err(format!("Am Ziel liegt der Stammordner {} der Bibliothek – bitte direkt in ihn verschieben", r.path));
     }
     let same_volume = same_device(&source, &target);
-    let offline = preview::offline_enabled() && !crate::platform::on_startup_volume(&existing_ancestor(&target));
+    let offline = preview::offline_enabled() && !crate::platform::on_cache_volume(&existing_ancestor(&target));
     let large = preview::large();
     // target rows per target folder (relative path in the target root)
     let tgt_base = target_root.as_ref().map(|b| target_s[b.path.len()..].to_string());
@@ -1381,7 +1381,7 @@ fn do_dir(db: &Db, job: &mut Job, i: usize, cache: &Cache, cancel: &AtomicBool, 
     cur.dispose = plan.dispose.clone();
     cur.rekey.clear();
     cur.moved_rows.clear();
-    let tx = db.conn.unchecked_transaction().map_err(f)?;
+    let tx = db.bulk_tx().map_err(f)?;
     let (root_path, folder) = ensure_target_folder(&tx, job, &rel)?;
     let folder_rel = tgt_rel_in(job, &rel, &root_path);
     cur.moved_rows = plan.moves.iter().map(|m| (m.row.file, folder)).collect();
@@ -1560,7 +1560,8 @@ fn rename_clashing_copies(tx: &rusqlite::Transaction, s: i64, t: i64) -> Result<
                 "SELECT copy FROM image WHERE file = ?1 AND copy IS NOT NULL
                  UNION SELECT copy FROM develop_state WHERE file = ?1 AND copy <> ''
                  UNION SELECT copy FROM develop_step WHERE file = ?1 AND copy <> ''
-                 UNION SELECT copy FROM develop_cursor WHERE file = ?1 AND copy <> ''",
+                 UNION SELECT copy FROM develop_cursor WHERE file = ?1 AND copy <> ''
+                 UNION SELECT copy FROM develop_snapshot WHERE file = ?1 AND copy <> ''",
             )
             .map_err(f)?;
         let v = st.query_map([d], |r| r.get::<_, String>(0)).map_err(f)?.collect::<rusqlite::Result<_>>().map_err(f)?;
@@ -1570,7 +1571,7 @@ fn rename_clashing_copies(tx: &rusqlite::Transaction, s: i64, t: i64) -> Result<
     for c in ns.intersection(&nt) {
         let new = (2..).map(|n| format!("{c} ({n})")).find(|x| !ns.contains(x) && !nt.contains(x)).unwrap();
         tx.execute("UPDATE image SET copy = ?3 WHERE file = ?1 AND copy = ?2", params![s, c, new]).map_err(f)?;
-        for table in ["develop_state", "develop_step", "develop_cursor"] {
+        for table in ["develop_state", "develop_step", "develop_cursor", "develop_snapshot"] {
             tx.execute(&format!("UPDATE {table} SET copy = ?3 WHERE file = ?1 AND copy = ?2"), params![s, c, new]).map_err(f)?;
         }
     }
@@ -1592,6 +1593,8 @@ pub(crate) fn merge_rows(tx: &rusqlite::Transaction, s: i64, t: i64) -> Result<(
         (Some(si), Some(ti)) => {
             tx.execute("INSERT OR IGNORE INTO image_keyword(image, keyword) SELECT ?2, keyword FROM image_keyword WHERE image = ?1", params![si, ti]).map_err(f)?;
             tx.execute("INSERT OR IGNORE INTO collection_image(collection, image, position) SELECT collection, ?2, position FROM collection_image WHERE image = ?1", params![si, ti]).map_err(f)?;
+            // photos set aside in a collection stay aside where the other one takes their place
+            tx.execute("INSERT OR IGNORE INTO collection_aside(collection, image) SELECT a.collection, ?2 FROM collection_aside a JOIN collection_image c ON c.collection = a.collection AND c.image = ?2 WHERE a.image = ?1", params![si, ti]).map_err(f)?;
             let rating = |b: i64| {
                 tx.query_row("SELECT stars, flag, label, max(coalesce(rating_time, 0), coalesce(changed, 0), coalesce(lr_touch, 0)) FROM image WHERE id = ?1", [b], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))).map_err(f)
             };
@@ -1675,6 +1678,7 @@ pub(crate) fn merge_rows(tx: &rusqlite::Transaction, s: i64, t: i64) -> Result<(
             .map_err(f)?
             > 0;
     crate::develop_history::merge_file(tx, s, t, s_wins).map_err(f)?;
+    crate::develop_snapshot::merge_file(tx, s, t).map_err(f)?;
     if !t_has {
         tx.execute("UPDATE develop_state SET file = ?2 WHERE file = ?1 AND copy = ''", params![s, t]).map_err(f)?;
     } else {

@@ -14,6 +14,9 @@
 #   (else a synthetic scene); without the network the test is listed as skipped (no GPU skip).
 # Depth network on the card (segment, tests/depth_gpu_equivalence.rs): GRAINEO_TEST_DEPTH=<module folder "depth" with model.onnx>,
 #   GRAINEO_TEST_DEPTH_PHOTOS=<dir of person-free PNG copies>; without them the test is listed as skipped (no GPU skip).
+# Film grain without a film on the card (develop, free_grain_gpu.rs, part of the develop run, no data needed beyond the film
+#   profiles of the build): free_grain::tests::card_equals_processor (by itself: full, crop, preview; size classes and one
+#   size) and the "film grain" cases of look_chain_tests (whole look chain, 16 bit and wide); gpu_discard_grain (Metal only).
 # Network block on the card (nn_gpu, tests/kernels.rs: every kernel against a processor reference, part of the main
 #   run; needs no data).
 # Neural denoising on the card (rawdev, tests/ai_denoise_gpu_equivalence.rs, part of the rawdev run):

@@ -44,7 +44,20 @@ pub struct Plan<'a> {
     fade: f32,
 }
 
+/// Amount of the digital grain of the loop: only for the kind "Digital". The film grain is a pass of its own after
+/// the loop ([`crate::free_grain`]); where it cannot be computed (no film data in this build, profile not readable)
+/// the photo gets no grain – never the digital one in its place, which looks different and was not chosen.
+pub(crate) fn digital_grain_amount(s: &Settings) -> f32 {
+    if s.grain_kind == crate::settings::GrainKind::Digital { s.grain_amount.clamp(0.0, 1.0) } else { 0.0 }
+}
+
 impl<'a> Plan<'a> {
+    /// Does the loop draw the digital grain?
+    #[cfg(test)]
+    pub(crate) fn has_grain(&self) -> bool {
+        self.grain.is_some()
+    }
+
     /// `pre`: colours of a pass before the loop (they replace curve and colour mixer); `hsl_on`: the colour mixer of
     /// process 1 acts in the loop; `skin_w`: smoothed skin weights (empty when the skin step is off).
     pub fn new(s: &Settings, geo: Geo, width: usize, height: usize, pre: Option<&'a [f32]>, hsl_on: bool, skin_w: &'a [f32]) -> Self {
@@ -57,7 +70,9 @@ impl<'a> Plan<'a> {
         // Grain size relative to the image width (at 4704 px: size 1 ≈ 1.6 px)
         let cell = (s.grain_size.clamp(0.3, 4.0) * 1.6 * geo.full_w as f32 / 4704.0).max(0.6);
         // In the preview fine grains average out; dampen the strength accordingly
-        let grain_amp = s.grain_amount.clamp(0.0, 1.0) * 0.16 * (cell / geo.scale.max(1.0)).min(1.0).sqrt();
+        // the film grain without a film is a pass of its own after the loop ([`crate::free_grain`])
+        let amount = digital_grain_amount(s);
+        let grain_amp = amount * 0.16 * (cell / geo.scale.max(1.0)).min(1.0).sqrt();
         Plan {
             width,
             height,

@@ -220,6 +220,7 @@ fn tone_unchanged(s: &Settings) -> bool {
         output_size: s.output_size.clone(),
         output_filter: s.output_filter.clone(),
         output_sharpen: s.output_sharpen.clone(),
+        output_watermark: s.output_watermark.clone(),
         output_upscale: s.output_upscale,
         hdr: s.hdr.clone(),
         view: s.view,

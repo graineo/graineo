@@ -348,23 +348,49 @@ pub fn merge_keywords(db: &Db, from: &[i64], into: i64) -> R<Snapshot> {
     Ok(snap)
 }
 
-/// Mark keywords "never export" (`export = false`; the mark holds for everything below them) or take the mark
-/// away. One ⌘Z step; the sidecars are not touched (the mark only concerns exported files).
+/// What the export does with a keyword (`keyword_option.export`: 1, 0, 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportMark {
+    /// exported as usual (no mark)
+    Export,
+    /// "never export", with everything below it
+    Branch,
+    /// "never export" this keyword only (also as a parent term); the keywords below it are exported as usual
+    Only,
+}
+
+impl ExportMark {
+    fn value(self) -> i64 {
+        match self {
+            ExportMark::Export => 1,
+            ExportMark::Branch => 0,
+            ExportMark::Only => crate::keywords::EXPORT_ONLY,
+        }
+    }
+}
+
+/// Mark keywords "never export" with everything below them (`export = false`) or take the mark away; see
+/// [`set_export_mark`].
 pub fn set_export(db: &Db, ids: &[i64], export: bool) -> R<Snapshot> {
+    set_export_mark(db, ids, if export { ExportMark::Export } else { ExportMark::Branch })
+}
+
+/// Set the export mark of keywords. One ⌘Z step; the sidecars are not touched (the mark only concerns exported files).
+pub fn set_export_mark(db: &Db, ids: &[i64], mark: ExportMark) -> R<Snapshot> {
     let mut added = Vec::new();
     let mut removed = Vec::new();
     let tx = db.conn.unchecked_transaction().map_err(f)?;
+    let want = mark.value();
     for &id in ids {
         let row: Option<(i64, Option<String>)> = tx.query_row("SELECT export, synonyms FROM keyword_option WHERE keyword = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(f)?;
         // the mark taken away is kept as `export = 1` (not deleted): a later Lightroom import only adds marks that are
         // missing ("INSERT OR IGNORE") and must not bring it back
-        let want = i64::from(export);
         match row {
-            None if !export => {
-                tx.execute("INSERT INTO keyword_option(keyword, export) VALUES(?1, 0)", [id]).map_err(f)?;
-                added.push(vec![Value::Integer(id), Value::Integer(0)]);
+            None if mark != ExportMark::Export => {
+                tx.execute("INSERT INTO keyword_option(keyword, export) VALUES(?1, ?2)", params![id, want]).map_err(f)?;
+                added.push(vec![Value::Integer(id), Value::Integer(want)]);
             }
-            Some((old, syn)) if (old != 0) != export => {
+            Some((old, syn)) if old != want => {
                 tx.execute("UPDATE keyword_option SET export = ?2 WHERE keyword = ?1", params![id, want]).map_err(f)?;
                 // ⌘Z: the changed row goes, the old one comes back (keyword_option is replaced by key, see manage::undo)
                 added.push(vec![Value::Integer(id), Value::Integer(want)]);
@@ -394,7 +420,8 @@ pub fn lightroom_export_marks(db: &Db, catalog: &std::path::Path) -> R<Vec<i64>>
     }
     let mut st = c.prepare("SELECT id_local FROM AgLibraryKeyword WHERE includeOnExport = 0").map_err(f)?;
     let lr: Vec<i64> = st.query_map([], |r| r.get(0)).map_err(f)?.collect::<rusqlite::Result<_>>().map_err(f)?;
-    let marked = export_marks(&db.conn)?;
+    let mut marked = export_marks(&db.conn)?;
+    marked.extend(export_only_marks(&db.conn)?);
     let mut find = db.conn.prepare_cached("SELECT id FROM keyword WHERE lr_id = ?1").map_err(f)?;
     let mut out = Vec::new();
     for l in lr {
@@ -408,10 +435,17 @@ pub fn lightroom_export_marks(db: &Db, catalog: &std::path::Path) -> R<Vec<i64>>
     Ok(out)
 }
 
-/// Keywords marked "never export" themselves (not those below them).
+/// Keywords marked "never export" (the branch) themselves (not those below them).
 pub fn export_marks(conn: &Connection) -> R<HashSet<i64>> {
     let mut st = conn.prepare("SELECT keyword FROM keyword_option WHERE export = 0").map_err(f)?;
     let v = st.query_map([], |r| r.get::<_, i64>(0)).map_err(f)?.collect::<rusqlite::Result<HashSet<i64>>>().map_err(f)?;
+    Ok(v)
+}
+
+/// Keywords marked "never export, this one only" ([`ExportMark::Only`]).
+pub fn export_only_marks(conn: &Connection) -> R<HashSet<i64>> {
+    let mut st = conn.prepare("SELECT keyword FROM keyword_option WHERE export = ?1").map_err(f)?;
+    let v = st.query_map([crate::keywords::EXPORT_ONLY], |r| r.get::<_, i64>(0)).map_err(f)?.collect::<rusqlite::Result<HashSet<i64>>>().map_err(f)?;
     Ok(v)
 }
 

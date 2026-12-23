@@ -62,6 +62,7 @@ fn decode(bytes: &[u8]) -> NoiseParams {
         fpn_suppression: u(0x180),
         chroma_off: false,
         texture: [1.0, 1.0],
+        banding: 2,
     }
 }
 

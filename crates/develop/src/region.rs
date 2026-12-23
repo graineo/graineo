@@ -39,6 +39,7 @@ fn look(s: &Settings, full: [usize; 2]) -> usize {
         let r = (full[0] as f32 * 0.008 / 1.7).round().max(1.0) as usize;
         m += 3 * r + 1;
     }
+    m += crate::free_grain::reach(s);
     m += crate::lens_deblur::support(&crate::lens_deblur::Params::from_settings(s, 1.0));
     m += crate::detail_sharpen::support(&crate::detail_sharpen::Params::from_settings(s, 1.0));
     let hsl_on = !s.monochrome && s.hsl.iter().flatten().any(|&v| v != 0.0);

@@ -294,7 +294,7 @@ pub fn panel(ui: &mut Ui, removals: &mut Vec<Removal>, path: &Path, index: usize
     {
         lr::category_with(ui, "Objekte entfernen", 20.0, |ui| crate::help::info(ui, "remove_objects", "Objekte entfernen", &crate::help::REMOVE_OBJECTS));
         let running = progress::running(path, Tool::Remove);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let ok = available();
             // while a spot is filled: spinner and "Ermittle …" in the same place (the tool can still be switched off)
             let r = progress::button(ui, "Stelle entfernen", running, ok, s.on);
@@ -580,6 +580,10 @@ pub fn overlay(ui: &Ui, resp: &egui::Response, painter: &egui::Painter, rect: eg
             }
         }
         // ⌫ while a removal is selected: restore the photo there
+        if s.editing.is_some() {
+            // the selected removal owns ⌫ / Del, not the photo (key_claim.rs)
+            crate::key_claim::claim_delete(&ctx);
+        }
         if s.editing.is_some() && !busy() && !ctx.egui_wants_keyboard_input() && ui.input(|i| (i.key_pressed(egui::Key::Backspace) || i.key_pressed(egui::Key::Delete)) && !i.modifiers.command) {
             if let Some(i) = s.editing {
                 removals.remove(i);
