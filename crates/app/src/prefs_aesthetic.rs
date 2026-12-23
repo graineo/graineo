@@ -319,7 +319,7 @@ mod tests {
         *super::SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = super::Cell { value: None, at: None, stale: false };
         super::SLOW_MS.store(400, std::sync::atomic::Ordering::Relaxed);
         let ctx = eframe::egui::Context::default();
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let first = super::shown(&ctx);
         assert!(first.is_none());
         assert!(super::READING.load(std::sync::atomic::Ordering::SeqCst), "read runs in the background");

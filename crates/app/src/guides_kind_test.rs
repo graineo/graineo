@@ -44,10 +44,10 @@ impl Run {
     }
 
     fn wait_loaded(&mut self) {
-        let deadline = std::time::Instant::now() + crate::ui_test::WAIT;
+        let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
         while self.a.current.as_ref().is_none_or(|c| c.texture.is_none()) || self.a.loading.is_some() {
             self.frame(vec![]);
-            assert!(std::time::Instant::now() < deadline, "photo not loaded");
+            assert!(sysdirs::clock::Instant::now() < deadline, "photo not loaded");
         }
     }
 

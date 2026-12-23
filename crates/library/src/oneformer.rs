@@ -797,12 +797,12 @@ mod tests {
             crate::pth::to_safetensors(&file, &out, &is_needed).unwrap();
             file = out;
         }
-        let t0 = std::time::Instant::now();
+        let t0 = sysdirs::clock::Instant::now();
         let m = OneFormer::load(&file).unwrap();
         eprintln!("load {:?}", t0.elapsed());
         let img = image::open(dir.join("input.png")).unwrap().to_rgb8();
         let (w, h) = (img.width() as usize, img.height() as usize);
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let feats = m.backbone(&OneFormer::prepare(&img), h, w);
         eprintln!("backbone {:?}", t.elapsed());
         // the reference is channels first: compare after transposing
@@ -823,14 +823,14 @@ mod tests {
         for (s, f) in feats.iter().enumerate() {
             cmp(&format!("enc{s}.f32"), f, EMBED << s);
         }
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let (mask, levels) = m.pixel_decoder(&feats, h, w);
         eprintln!("pixel decoder {:?}", t.elapsed());
         cmp("pd0.f32", &mask, D);
         for (i, (v, _, _)) in levels.iter().enumerate() {
             cmp(&format!("pd{}.f32", i + 1), v, D);
         }
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let (class, masks) = m.decode_logits(&mask, &levels, h / 4, w / 4);
         eprintln!("decoder {:?}", t.elapsed());
         let (rc, rm) = (read("cls.f32"), read("mask.f32"));

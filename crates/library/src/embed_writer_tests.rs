@@ -358,7 +358,7 @@ fn embed_timing() {
                 let (file, _) = l.add(&format!("t{quality}{}{i}.jpg", how as u8), &v);
                 l.rate(file, 3 + i % 2);
                 let mut t = Timing::default();
-                let start = std::time::Instant::now();
+                let start = sysdirs::clock::Instant::now();
                 let r = write_one(&l.db, file, how, &mut t).unwrap();
                 let total = start.elapsed();
                 assert_eq!(r, Outcome::Written);
@@ -370,7 +370,7 @@ fn embed_timing() {
 }
 
 fn age(p: &Path, secs: u64) {
-    std::fs::OpenOptions::new().write(true).open(p).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(secs)).unwrap();
+    std::fs::OpenOptions::new().write(true).open(p).unwrap().set_modified(sysdirs::clock::now() - Duration::from_secs(secs)).unwrap();
 }
 
 /// At the start of the writer: leftovers of an interrupted write (own name pattern, older than an hour) go from the

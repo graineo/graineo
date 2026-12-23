@@ -6,7 +6,7 @@ use super::*;
 use crate::cache_place;
 use std::path::{Path, PathBuf};
 use library::cache_location as place;
-use std::time::Instant;
+use sysdirs::clock::Instant;
 use sysdirs::cache_root::{self, CacheState};
 
 const PICK: &str = "cache-location-pick";

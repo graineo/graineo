@@ -422,11 +422,11 @@ mod tests {
 
     #[test]
     fn large_list_builds_fast() {
-        let t0 = std::time::Instant::now();
+        let t0 = sysdirs::clock::Instant::now();
         let t = RowTable::for_list(100_000, Some(60_000), 7, 180.0, S);
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         eprintln!("row table: 100 000 photos, {} rows, built in {ms:.3} ms", t.len());
-        let t0 = std::time::Instant::now();
+        let t0 = sysdirs::clock::Instant::now();
         let mut acc = 0usize;
         for k in 0..100_000 {
             acc += t.row_at(k as f32 * 31.0) + t.row_of_pos(k).unwrap();
@@ -538,7 +538,7 @@ mod tests {
     #[test]
     fn large_grouped_list_builds_fast() {
         let months: Vec<GroupKey> = (0..60_000).map(|i| GroupKey::Month(Some((2026 - i / 3000, (12 - i / 250 % 12) as u8)))).collect();
-        let t0 = std::time::Instant::now();
+        let t0 = sysdirs::clock::Instant::now();
         let g = crate::grid_groups::build_groups(months);
         let t = RowTable::for_groups(&g, 7, 183.37, H);
         let ms = t0.elapsed().as_secs_f64() * 1000.0;

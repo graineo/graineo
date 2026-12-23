@@ -584,7 +584,7 @@ pub fn execute(db: &Db, plan: &Plan, cache: Option<&Cache>, cancel: &AtomicBool,
     relocate::check(&v)?;
     let total = v.steps.len();
     let bytes_total = plan.bytes;
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let r = relocate::execute_with(db, &mut v, Some(cancel), &mut |done, bytes| progress(Progress { phase: Phase::Copy, done, total, bytes, bytes_total }), dispose);
     if let Err(e) = r {
         if !plan.same_volume {

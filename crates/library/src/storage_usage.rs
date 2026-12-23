@@ -486,7 +486,7 @@ mod tests {
             let f = std::fs::OpenOptions::new().write(true).open(places.last_view.join(name)).unwrap();
             f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(age)).unwrap();
         }
-        let candidates = crate::cache_limit::scan_bases(&places.last_view, "jpg", std::time::SystemTime::now());
+        let candidates = crate::cache_limit::scan_bases(&places.last_view, "jpg", sysdirs::clock::now());
         let plan = crate::cache_limit::plan(candidates, 320, 300, 100);
         assert_eq!(plan.items.first().unwrap().path, places.last_view.join("1.jpg"));
         let roots = Roots::new(&[&places.last_view]);

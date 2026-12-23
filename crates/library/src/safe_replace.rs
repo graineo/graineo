@@ -15,7 +15,8 @@ use crate::safe_replace_sys as sys;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 /// What was seen of a file: another program writing to it changes at least one of these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -405,7 +406,7 @@ pub fn replace_preserving(target: &Path, data: &[u8], expect: &Stamp, limit: Dur
         phase(hooks, "verified");
         if hooks.touch_original {
             let o = std::fs::OpenOptions::new().write(true).open(target)?;
-            o.set_modified(std::time::SystemTime::now() + Duration::from_secs(2))?;
+            o.set_modified(sysdirs::clock::now() + Duration::from_secs(2))?;
         }
         // The caller notes what the file will be (its bookkeeping must not lag behind the replacement). That can wait for a
         // lock of the library for a long time, so it comes BEFORE the last look: between the last look and the rename lies

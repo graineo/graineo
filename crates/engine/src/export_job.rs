@@ -361,7 +361,7 @@ fn side_file_owner(name: &str) -> Option<u32> {
 /// than `older_than`). Returns how many went. Never touches anything else.
 fn sweep_side_leftovers(dir: &Path, older_than: std::time::Duration) -> usize {
     let Ok(names) = sysdirs::vfs::list_dir(dir) else { return 0 };
-    let me = std::process::id();
+    let me = sysdirs::process::id();
     let mut removed = 0;
     for (name, is_dir) in names {
         if is_dir || side_file_owner(&name).is_none_or(|pid| pid == me) {

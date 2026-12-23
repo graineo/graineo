@@ -11,7 +11,7 @@
 //! graineo is not running – the real library (`library::tool_guard`; it is never migrated here).
 
 use std::sync::Arc;
-use std::time::Instant;
+use sysdirs::clock::Instant;
 
 use library::{reconcile, db::Db, lightroom, preview};
 

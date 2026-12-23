@@ -389,10 +389,15 @@ impl Store {
 
     /// Waits until the inventory is read, at most `limit`; whether it is.
     pub fn wait_loaded(&self, limit: Duration) -> bool {
-        let end = std::time::Instant::now() + limit;
+        // without threads (the browser's interface module) the loader runs at the next frame of the interface
+        // (`sysdirs::thread::background`): nothing can finish it while this call waits
+        if !sysdirs::thread::AVAILABLE {
+            return self.is_loaded();
+        }
+        let end = sysdirs::clock::Instant::now() + limit;
         let mut g = self.loaded_signal.0.lock().unwrap_or_else(|e| e.into_inner());
         while !self.is_loaded() {
-            let left = end.saturating_duration_since(std::time::Instant::now());
+            let left = end.saturating_duration_since(sysdirs::clock::Instant::now());
             if left.is_zero() {
                 return false;
             }
@@ -625,11 +630,11 @@ impl Store {
             e.last = clock;
             e.look = mark.look;
             let due = e.touched.elapsed().map_or(true, |d| d > TOUCH_EVERY);
-            if due { e.touched = SystemTime::now(); }
+            if due { e.touched = sysdirs::clock::now(); }
             due
         };
         if touch {
-            if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&path) { let _ = f.set_modified(SystemTime::now()); }
+            if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&path) { let _ = f.set_modified(sysdirs::clock::now()); }
         }
         Some((img.to_rgb8(), mark))
     }
@@ -649,7 +654,7 @@ impl Store {
             return Written::Failed;
         }
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        Self::enter(&mut s, (id, kind), buf.len() as u64, SystemTime::now(), mark.look);
+        Self::enter(&mut s, (id, kind), buf.len() as u64, sysdirs::clock::now(), mark.look);
         Written::Yes
     }
 
@@ -687,7 +692,7 @@ impl Store {
             return Written::Failed;
         }
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        Self::enter(&mut s, (id, kind), buf.len() as u64, SystemTime::now(), mark.look);
+        Self::enter(&mut s, (id, kind), buf.len() as u64, sysdirs::clock::now(), mark.look);
         drop(s);
         match self.mark(id, kind) {
             Some(m) if m.look == mark.look => Written::Yes,
@@ -877,7 +882,7 @@ mod tests {
     use super::*;
 
     fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("graineo-store-{name}-{}-{}", std::process::id(), SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()));
+        let d = std::env::temp_dir().join(format!("graineo-store-{name}-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }
@@ -1201,13 +1206,13 @@ mod tests {
         let d = temp("50k");
         let st = Store::open(&d);
         let tiny = img(8, 8, 0);
-        let t0 = std::time::Instant::now();
+        let t0 = sysdirs::clock::Instant::now();
         for id in 1..=50_000 { st.write(id, Kind::Small, &tiny, &Mark::camera(None), Space::Keep); }
         eprintln!("write 50000: {:?}", t0.elapsed());
-        let t1 = std::time::Instant::now();
+        let t1 = sysdirs::clock::Instant::now();
         let again = Store::open(&d);
         eprintln!("open 50000: {:?} ({} files)", t1.elapsed(), again.usage().files);
-        let t2 = std::time::Instant::now();
+        let t2 = sysdirs::clock::Instant::now();
         let t = again.trim(0, None, &|| true);
         eprintln!("trim: {:?}, removed {}", t2.elapsed(), t.files);
         let _ = std::fs::remove_dir_all(&d);

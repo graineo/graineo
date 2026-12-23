@@ -2843,7 +2843,7 @@ mod tests {
     fn first_call_is_true_once_and_never_waits() {
         let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         assert!(super::first_call(&flag));
-        let started = std::time::Instant::now();
+        let started = sysdirs::clock::Instant::now();
         let others: Vec<_> = (0..8).map(|_| { let f = flag.clone(); std::thread::spawn(move || super::first_call(&f)) }).collect();
         assert!(others.into_iter().all(|t| !t.join().unwrap()));
         assert!(started.elapsed() < std::time::Duration::from_secs(2));

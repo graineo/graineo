@@ -193,7 +193,7 @@ pub fn write_one(db: &Db, file: i64, how: Flush, timing: &mut Timing) -> Result<
         return Err(Failure { word: "Einlesen", retry: true });
     }
     // look at the file once, from one handle: what it was, whether it needs anything, and its bytes
-    let t_read = std::time::Instant::now();
+    let t_read = sysdirs::clock::Instant::now();
     let mut fh = std::fs::File::open(&path).map_err(|e| fail_of(e.into()))?;
     let meta = fh.metadata().map_err(|e| fail_of(e.into()))?;
     let before = Stamp::of_file(&fh).map_err(|e| fail_of(e.into()))?;
@@ -224,7 +224,7 @@ pub fn write_one(db: &Db, file: i64, how: Flush, timing: &mut Timing) -> Result<
     };
     drop(fh);
     timing.read = t_read.elapsed();
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let parsed = photo_meta::jpeg_embed::Parsed::new(&bytes).map_err(|r| refuse(r.word()))?;
     let embedded = parsed.embedded().map_err(|r| refuse(r.word()))?;
     let plan = embed_fields::plan(&embedded, &wish, crate::now()).map_err(|r| refuse(r.0))?;
@@ -239,13 +239,13 @@ pub fn write_one(db: &Db, file: i64, how: Flush, timing: &mut Timing) -> Result<
     // what the library will say about the file afterwards
     let partial = partial_sum(&out);
     let old = db.conn.query_row("SELECT size, mtime, partial_hash, sha256 FROM file WHERE id = ?1", [file], |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?))).map_err(|_| refuse("Fehler"))?;
-    let t_db = std::time::Instant::now();
+    let t_db = sysdirs::clock::Instant::now();
     let mut announced = false;
     let db_time = std::cell::Cell::new(Duration::ZERO);
     let mut announce = |tmp: &Stamp| -> Result<(), String> {
         // before the replacement, so that the sync that the replacement wakes up already finds the new values. One statement
         // of its own, no transaction held open around any file access
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let r = db.conn
             .execute("UPDATE file SET size = ?2, mtime = ?3, partial_hash = ?4, sha256 = NULL WHERE id = ?1", params![file, tmp.len as i64, secs_of(tmp), partial])
             .map_err(f);
@@ -265,7 +265,7 @@ pub fn write_one(db: &Db, file: i64, how: Flush, timing: &mut Timing) -> Result<
             let _ = db.conn.execute("INSERT OR IGNORE INTO embed_original(file, size, partial_hash) VALUES(?1, ?2, ?3)", params![file, original.0 as i64, original.1]);
             // the file that is there now (the system may set the time itself)
             let _ = db.conn.execute("UPDATE file SET size = ?2, mtime = ?3 WHERE id = ?1", params![file, new.len as i64, secs_of(&new)]);
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             restamp_previews(db, file, old.0.zip(old.1), (new.len as i64, secs_of(&new)));
             timing.previews = t.elapsed();
             timing.db = db_time.get();
@@ -564,7 +564,7 @@ pub fn write_queued(db: &Db, max: usize, settle: i64, how: Flush, pause: &dyn Fn
                 continue;
             }
             handled += 1;
-            let started = std::time::Instant::now();
+            let started = sysdirs::clock::Instant::now();
             let mut timing = Timing::default();
             if let Some(p) = db.file_path(file) {
                 sweep_folder_once(&p);

@@ -41,7 +41,7 @@ const CALM: std::time::Duration = std::time::Duration::from_millis(1500);
 struct Drip {
     per: usize,
     every_ms: u64,
-    started: std::time::Instant,
+    started: sysdirs::clock::Instant,
     total: usize,
     /// announced after the catalog (`:late`) instead of during it (a Canon lists for minutes, then is ready)
     late: bool,
@@ -83,7 +83,7 @@ impl Cameras {
             let v = engine::env::var("GRAINEO_FAKE_CAMERA_DRIP").ok()?;
             let (v, late) = v.strip_suffix(":late").map_or((v.as_str(), false), |v| (v, true));
             let (n, ms) = v.split_once('@')?;
-            let d = Drip { per: n.trim().parse().ok().filter(|&n: &usize| n > 0)?, every_ms: ms.trim().parse().ok()?, started: std::time::Instant::now(), total: src.list().map(|l| l.len()).unwrap_or(0), late };
+            let d = Drip { per: n.trim().parse().ok().filter(|&n: &usize| n > 0)?, every_ms: ms.trim().parse().ok()?, started: sysdirs::clock::Instant::now(), total: src.list().map(|l| l.len()).unwrap_or(0), late };
             src.set_limit(d.revealed());
             src.set_cataloguing(!d.late && d.revealed() < d.total);
             Some(d)
@@ -258,7 +258,7 @@ pub(super) fn follow(imp: &mut Import, ctx: &egui::Context) {
     let since = match imp.camera_watch {
         Some((w, t)) if w == m => t,
         _ => {
-            let now = std::time::Instant::now();
+            let now = sysdirs::clock::Instant::now();
             imp.camera_watch = Some((m, now));
             now
         }
@@ -314,10 +314,10 @@ fn live(imp: &mut Import, ctx: &egui::Context, state: Option<&CamState>) {
         ctx.request_repaint_after(wait - last.elapsed() + std::time::Duration::from_millis(10));
         return;
     }
-    imp.camera_live = Some(std::time::Instant::now());
+    imp.camera_live = Some(sysdirs::clock::Instant::now());
     ctx.request_repaint_after(wait);
     let Some(src) = imp.source.as_deref().and_then(isrc::parts).and_then(|(id, _)| imp.cameras.open(&id)) else { return };
-    let started = std::time::Instant::now();
+    let started = sysdirs::clock::Instant::now();
     let fresh = match isrc::partial_candidates(&*src) {
         Some(v) => v,
         None if growing => match isrc::list(&*src) {

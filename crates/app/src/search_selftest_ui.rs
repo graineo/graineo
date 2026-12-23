@@ -73,7 +73,7 @@ pub(crate) fn state_row() -> (String, crate::prefs::Signal) {
 }
 
 fn when(at: u64) -> String {
-    let ago = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()).saturating_sub(at);
+    let ago = sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()).saturating_sub(at);
     match ago {
         0..=59 => crate::tr("gerade eben").to_string(),
         60..=3599 => crate::trf!("vor {a} min", a = ago / 60),

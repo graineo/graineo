@@ -22,7 +22,8 @@ use crate::image_vectors::{self, VectorModel};
 use crate::search_model::{self, QueryEncoder, Stage};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 /// What was found. The app turns each into one short sentence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -342,7 +343,7 @@ fn stored_of_library(db: &Db, m: VectorModel, p: &dyn Probe) -> (Verdict, Vec<Ch
     let total = count("");
     let wrong = count(&format!(" AND length(vec) <> {}", dim * 4));
     let files: Vec<i64> = db.conn.prepare(&m.usable_files_sql()).and_then(|mut st| st.query_map([], |r| r.get(0)).map(|r| r.flatten().collect())).unwrap_or_default();
-    let offset = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as usize);
+    let offset = sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as usize);
     let sample = m.vectors_of(db, &spread(&files, SAMPLE, offset));
     let recompute = |file: i64| -> Option<Vec<f32>> {
         let it = db.conn.query_row(&format!("SELECT {} WHERE d.id = ?1", image_vectors::ITEM_COLUMNS), [file], image_vectors::item).ok()?;
@@ -513,7 +514,7 @@ pub fn run(db: &Db, enc: Option<&QueryEncoder>, trigger: Trigger) -> Report {
 }
 
 fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 fn empty_report(stage: &'static str) -> Report {

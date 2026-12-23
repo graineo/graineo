@@ -387,11 +387,11 @@ mod tests {
         for p in names {
             let Ok(img) = image::open(&p) else { continue };
             let img = image::imageops::resize(&img.to_rgb8(), 1024, (1024.0 * img.height() as f32 / img.width() as f32) as u32, image::imageops::FilterType::Triangle);
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let a = analyse(&net, &img).unwrap();
             let first = t.elapsed();
             for g in a.present(0.005) {
-                let t = std::time::Instant::now();
+                let t = sysdirs::clock::Instant::now();
                 let wts = group_weights(&net, &img, &a, g, &mut || true).unwrap();
                 let cover = wts.iter().filter(|v| **v > 0.5).count() as f32 / wts.len() as f32;
                 eprintln!("{} {g:?}: {:.1} % (analysis {first:?}, group {:?})", p.display(), cover * 100.0, t.elapsed());

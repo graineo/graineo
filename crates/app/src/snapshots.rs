@@ -10,7 +10,8 @@
 //!   locked with the reason; ⇧Y holds the state for the comparison only ([`crate::compare_view`]).
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use develop::{Settings, View};
 use library::develop_snapshot::{self as ds, Op, Snapshot};

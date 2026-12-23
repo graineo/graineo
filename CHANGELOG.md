@@ -1079,7 +1079,7 @@ Previews move to a single store on first start, the grid gets a jump bar for eve
 - **Masks and retouching are faster:** unchanged masks are not recomputed on every slider step, and masks and spots now run on the graphics card together with the rest of the image.
 - **Pasted masks fill themselves:** a subject, people, sky, scene or depth mask pasted or synced to other photos is computed quietly in the background and before an export, instead of only when you open each photo.
 - **New sky model:** no false sky on photos without sky, and about three times as fast. It is a module of about 96 MB, loaded on first use after asking.
-- **Full view:** F shows only the photo on black, without leaving the window; ⌥⇧F also goes full screen. F again or Esc restores exactly the previous layout.
+- **Full view:** F shows only the photo on black, without panels; F again brings them back. The window stays as it is. ⌥⇧F also goes full screen (F11 on Windows and Linux).
 - **AUTO:** ⌥A or a middle click on the photo applies the automatic adjustments chosen under "AUTO".
 - **Colour harmony:** the colour wheel now has the same orientation as the vectorscope.
 - **Sigma Quattro:** noise reduction and its sliders now work from ISO 100 (an optimisation; results from ISO 400 up are unchanged).

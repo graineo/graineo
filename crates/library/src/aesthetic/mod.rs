@@ -210,7 +210,7 @@ pub fn chosen(db: &Db) -> ScorerKind {
 /// or the choice changed ([`round`]), at most every 2 s (it is asked every frame).
 pub fn automatic(db: &Db) -> ScorerKind {
     use std::sync::Mutex;
-    static CACHE: Mutex<Option<(u64, std::time::Instant, ScorerKind)>> = Mutex::new(None);
+    static CACHE: Mutex<Option<(u64, sysdirs::clock::Instant, ScorerKind)>> = Mutex::new(None);
     let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((r, t, k)) = *c {
         if r == round() && t.elapsed().as_secs() < 2 {
@@ -218,7 +218,7 @@ pub fn automatic(db: &Db) -> ScorerKind {
         }
     }
     let k = automatic_for(personal::PersonalHead::load(db, personal::base_model(db)).is_some());
-    *c = Some((round(), std::time::Instant::now(), k));
+    *c = Some((round(), sysdirs::clock::Instant::now(), k));
     k
 }
 

@@ -5,7 +5,7 @@ use super::*;
 use std::hash::{Hash, Hasher};
 
 fn tmp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("graineo-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let dir = std::env::temp_dir().join(format!("graineo-{name}-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -139,7 +139,7 @@ fn migrate_and_check(n: i64) -> (PathBuf, u128) {
         (contents(&c), super::migration_guard_tests::shape(&c))
     };
     assert_eq!(migration_needed(&p), Some(22), "schema 22 opens with the migration window");
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let db = Db::open(&p).unwrap();
     let ms = t.elapsed().as_millis();
     let c = &db.conn;

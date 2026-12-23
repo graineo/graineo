@@ -1464,7 +1464,7 @@ mod lookup_tests {
         let held = dir.join("held.sqlite");
         let db = crate::db::Db::open(&held).unwrap();
         db.conn.execute_batch("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE; INSERT INTO info(name, value) VALUES('x', 'y');").unwrap();
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         assert!(ask(&held).is_err(), "a busy library must not count as 'not in the library'");
         assert!(t.elapsed() < std::time::Duration::from_secs(10));
         db.conn.execute_batch("ROLLBACK").unwrap();

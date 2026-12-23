@@ -157,7 +157,7 @@ fn crash_in_every_phase_leaves_the_old_or_the_new_file_whole() {
         assert_eq!(sweep_orphans(&d), 0, "fresh leftovers stay for the hour");
         for n in &left {
             let f = std::fs::OpenOptions::new().write(true).open(d.join(n)).unwrap();
-            f.set_modified(std::time::SystemTime::now() - Duration::from_secs(7200)).unwrap();
+            f.set_modified(sysdirs::clock::now() - Duration::from_secs(7200)).unwrap();
         }
         assert_eq!(sweep_orphans(&d), left.len(), "{phase}");
         assert_eq!(std::fs::read(&p).unwrap(), now);
@@ -181,7 +181,7 @@ fn sweep_removes_only_old_files_of_the_own_pattern() {
     let old = |n: &str| {
         let p = d.join(n);
         std::fs::write(&p, [0xFF, 0xD8, 0xFF, 0xE0, 1]).unwrap();
-        std::fs::OpenOptions::new().write(true).open(&p).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(7200)).unwrap();
+        std::fs::OpenOptions::new().write(true).open(&p).unwrap().set_modified(sysdirs::clock::now() - Duration::from_secs(7200)).unwrap();
         p
     };
     let ours = old(".a.jpg.graineo-4242-7.tmp");
@@ -191,7 +191,7 @@ fn sweep_removes_only_old_files_of_the_own_pattern() {
     // old, of the pattern, but not what we write (no JPEG): not ours to remove
     let alien = d.join(".c.jpg.graineo-4242-3.tmp");
     std::fs::write(&alien, b"my notes").unwrap();
-    std::fs::OpenOptions::new().write(true).open(&alien).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(7200)).unwrap();
+    std::fs::OpenOptions::new().write(true).open(&alien).unwrap().set_modified(sysdirs::clock::now() - Duration::from_secs(7200)).unwrap();
     assert_eq!(sweep_orphans(&d), 1);
     assert!(!ours.exists() && fresh.exists() && alien.exists() && others.iter().all(|p| p.exists()));
 }
@@ -203,7 +203,7 @@ fn sweep_gives_back_an_old_file_kept_aside_and_never_removes_it() {
     let aside = |n: &str, body: &[u8]| {
         let p = d.join(n);
         std::fs::write(&p, body).unwrap();
-        std::fs::OpenOptions::new().write(true).open(&p).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(7200)).unwrap();
+        std::fs::OpenOptions::new().write(true).open(&p).unwrap().set_modified(sysdirs::clock::now() - Duration::from_secs(7200)).unwrap();
         p
     };
     // the replacement stopped between its renames: no a.jpg, the original under the backup name, the new file under its own

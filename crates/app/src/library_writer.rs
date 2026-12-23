@@ -51,7 +51,7 @@ impl<T> Lanes<T> {
 
 /// A queued job: when it was queued, whether a user write, the work.
 struct Queued {
-    at: std::time::Instant,
+    at: sysdirs::clock::Instant,
     user: bool,
     task: Task,
 }
@@ -113,7 +113,7 @@ impl Writer {
             Box::new(move |b: &mut LibraryView, actions: &mut Vec<Action>| done(b, actions, r))
         });
         self.unfinished.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let mut a = Queued { at: std::time::Instant::now(), user, task: a };
+        let mut a = Queued { at: sysdirs::clock::Instant::now(), user, task: a };
         // the view switched to another library (tests, a library opened later): never write into the old one
         if self.path.as_ref().is_some_and(|p| *p != db_path) {
             self.tx = None;
@@ -172,7 +172,7 @@ impl Writer {
                     }
                     let Some(Queued { at: queued, task: a, .. }) = lanes.pop() else { continue };
                     let waited = queued.elapsed();
-                    let started = std::time::Instant::now();
+                    let started = sysdirs::clock::Instant::now();
                     // a panic in one job ends neither the thread nor the count of open jobs; the view shows it
                     let f = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| a(db.as_ref().map_err(|e| e.as_str())))).unwrap_or_else(|_| -> Done {
                         engine::log("library: write job crashed");

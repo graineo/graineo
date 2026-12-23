@@ -122,11 +122,11 @@ fn copy_to_second(db: &Db, backup: &Path) -> Result<SecondCopy, String> {
 }
 
 /// Notice for the user, once per time the second target went missing: (time raised, text).
-static SECOND_NOTICE: std::sync::Mutex<Option<(std::time::Instant, String)>> = std::sync::Mutex::new(None);
+static SECOND_NOTICE: std::sync::Mutex<Option<(sysdirs::clock::Instant, String)>> = std::sync::Mutex::new(None);
 
 fn raise_second_notice(dir: &Path) {
     eprintln!("second backup target not reachable: {}", dir.display());
-    *SECOND_NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), dir.display().to_string()));
+    *SECOND_NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some((sysdirs::clock::Instant::now(), dir.display().to_string()));
 }
 
 /// The second target that went missing, while the notice is fresh (`within`); the notice is raised once per time the
@@ -1538,7 +1538,7 @@ mod tests {
         let d = tmp();
         let lib = d.join("library.sqlite");
         let db = Db::open(&lib).unwrap();
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 3600);
+        let old = sysdirs::clock::now() - std::time::Duration::from_secs(3 * 3600);
         let stale = [".library-sicherung-4242-0.sqlite.tmp", ".library-sicherung-4242-0.sqlite.tmp-journal", ".library-backup-4243-1.sqlite.tmp"];
         for n in stale.iter().chain([".library-backup-4244-0.sqlite.tmp", ".other.tmp"].iter()) {
             std::fs::write(d.join(n), b"x").unwrap();

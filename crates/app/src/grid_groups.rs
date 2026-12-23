@@ -382,7 +382,7 @@ mod tests {
         for n in [60_000usize, 100_000] {
             let names: Vec<String> = (0..n).map(|i| format!("IMG_{:05}.CR3", i)).collect();
             let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-            let t0 = std::time::Instant::now();
+            let t0 = sysdirs::clock::Instant::now();
             let g = grouping(name_keys(&refs));
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             eprintln!("jump bar groups: {n} names -> {} groups in {ms:.1} ms", g.groups.len());

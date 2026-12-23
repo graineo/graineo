@@ -196,7 +196,7 @@ impl App {
         // a click applies unless a second one follows within the double-click time
         if let Some(id) = out.click {
             self.snapshots.selected = Some(id);
-            self.snapshots.pending_apply = Some((id, std::time::Instant::now()));
+            self.snapshots.pending_apply = Some((id, sysdirs::clock::Instant::now()));
         }
         if let Some(id) = out.double {
             self.snapshots.pending_apply = None;

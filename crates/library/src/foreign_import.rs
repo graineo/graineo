@@ -248,7 +248,7 @@ pub fn import(db: &Db, plan: &Plan, control: &Control) -> R<Report> {
 
 /// [`import`] for a source read already.
 pub fn import_read(db: &Db, plan: &Plan, mut source: ForeignImport, control: &Control) -> R<Report> {
-    let t0 = std::time::Instant::now();
+    let t0 = sysdirs::clock::Instant::now();
     let program = program_of(source.source.program);
     let catalog_id = source.source.catalog_id.clone().unwrap_or_default();
     let mut rep = Report { source: plan.source.display().to_string(), program: program.key().into(), catalog_id: catalog_id.clone(), ..Default::default() };
@@ -291,7 +291,7 @@ pub fn import_read(db: &Db, plan: &Plan, mut source: ForeignImport, control: &Co
             break;
         }
         let placed = place_block(db, &ctx, &source.photos, block, &mut rep);
-        let tb = std::time::Instant::now();
+        let tb = sysdirs::clock::Instant::now();
         let applied = with_retry(|| apply_block(db, &ctx, &source.photos, block, &placed))?;
         rep.longest_block_ms = rep.longest_block_ms.max(tb.elapsed().as_millis());
         count(block, &placed, applied, &mut rep);

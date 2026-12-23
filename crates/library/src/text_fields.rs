@@ -727,15 +727,15 @@ mod measure {
         let size: i64 = db.conn.query_row("SELECT sum(pgsize) FROM dbstat WHERE name IN ('file_text', 'file_text_key')", [], |r| r.get(0)).unwrap_or(-1);
         let rows: i64 = db.conn.query_row("SELECT count(*) FROM file_text", [], |r| r.get(0)).unwrap();
         for _ in 0..2 {
-            let t = std::time::Instant::now();
+            let t = sysdirs::clock::Instant::now();
             let keys = sort_keys(&db.conn, FieldId::City).unwrap();
             let q = t.elapsed();
             let mut v: Vec<i64> = (1..=n).collect();
-            let t2 = std::time::Instant::now();
+            let t2 = sysdirs::clock::Instant::now();
             v.sort_by(|a, b| cmp_keys(keys.get(a), keys.get(b), false).then(a.cmp(b)));
             eprintln!("sort 100k by city: query {:.1} ms ({} values), order {:.1} ms", q.as_secs_f64() * 1000.0, keys.len(), t2.elapsed().as_secs_f64() * 1000.0);
         }
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         let _ = sort_keys(&db.conn, FieldId::Title).unwrap();
         eprintln!("sort 100k by title (own column, no values): query {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
         eprintln!("file_text: {rows} rows, {:.1} MB with index ({:.0} bytes per photo)", size as f64 / 1e6, size as f64 / n as f64);

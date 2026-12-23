@@ -33,7 +33,7 @@ pub(super) struct State {
     /// import or sync writing), so a paste can take a while; it shows as running work meanwhile
     pending: usize,
     /// since when `pending` is above 0
-    pending_since: Option<std::time::Instant>,
+    pending_since: Option<sysdirs::clock::Instant>,
 }
 
 impl State {
@@ -46,7 +46,7 @@ impl State {
     /// A paste into viewed photos (`view_folder_meta.rs`) is handed over / finished.
     pub(super) fn paste_started(&mut self) {
         if self.pending == 0 {
-            self.pending_since = Some(std::time::Instant::now());
+            self.pending_since = Some(sysdirs::clock::Instant::now());
         }
         self.pending += 1;
     }

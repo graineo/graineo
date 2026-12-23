@@ -388,7 +388,7 @@ mod tests {
     fn file(p: &Path, bytes: usize, age_secs: u64) {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, vec![1u8; bytes]).unwrap();
-        let t = SystemTime::now() - Duration::from_secs(age_secs);
+        let t = sysdirs::clock::now() - Duration::from_secs(age_secs);
         std::fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
     }
 
@@ -405,7 +405,7 @@ mod tests {
         file(&spp.join("c.sppc"), 100, 3 * 86400);
         file(&spp.join("d.sppc"), 100, 60); // young: the photo may be open
         file(&spp.join("e.tmp"), 100, 10 * 86400); // not a base
-        let items = scan_bases(&spp, "sppc", SystemTime::now());
+        let items = scan_bases(&spp, "sppc", sysdirs::clock::now());
         assert_eq!(items.len(), 3);
         // limit 300, total 400: target 270 -> need 130 -> two files (the two oldest)
         let p = plan(items, 400, 300, 100);
@@ -562,10 +562,10 @@ mod tests {
         std::thread::spawn(move || {
             pools::platform::background_priority();
             for _ in 0..2 {
-                let t = std::time::Instant::now();
+                let t = sysdirs::clock::Instant::now();
                 let a = folder_bytes(&dir);
                 let fast = t.elapsed();
-                let t = std::time::Instant::now();
+                let t = sysdirs::clock::Instant::now();
                 let b = folder_bytes_by_stat(&dir);
                 println!("folder_bytes {a} in {fast:?}; by stat {b} in {:?}", t.elapsed());
                 assert_eq!(a, b);

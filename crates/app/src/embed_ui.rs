@@ -175,7 +175,7 @@ pub fn queue_images(images: Vec<i64>) {
 /// same variable belong to `library::safe_replace`): at these seconds every photo of the library gets these stars through
 /// the library's own rating and queueing path, in the background (like a click on the stars would, without the keyboard).
 fn test_tick() {
-    static STATE: Mutex<Option<(std::time::Instant, Vec<(u8, f64)>)>> = Mutex::new(None);
+    static STATE: Mutex<Option<(sysdirs::clock::Instant, Vec<(u8, f64)>)>> = Mutex::new(None);
     if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
         return;
     }
@@ -183,7 +183,7 @@ fn test_tick() {
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let (start, list) = g.get_or_insert_with(|| {
         let list = spec.split(';').filter_map(|p| p.strip_prefix("rate=")).filter_map(|p| p.split_once('@').and_then(|(n, s)| Some((n.trim().parse().ok()?, s.trim().parse().ok()?)))).collect();
-        (std::time::Instant::now(), list)
+        (sysdirs::clock::Instant::now(), list)
     });
     let t = start.elapsed().as_secs_f64();
     if let Some(i) = list.iter().position(|(_, s)| t >= *s) {

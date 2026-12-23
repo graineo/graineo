@@ -186,8 +186,8 @@ pub fn grabs_pointer(ctx: &Context) -> bool {
 static LAST_USE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn clock() -> u64 {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
+    static START: std::sync::OnceLock<sysdirs::clock::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(sysdirs::clock::Instant::now).elapsed().as_millis() as u64 + 1
 }
 
 /// Is the retouch tool in use (circles shown or a tool active in the last second)? The spinner then shows early

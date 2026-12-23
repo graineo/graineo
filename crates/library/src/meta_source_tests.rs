@@ -869,10 +869,10 @@ fn meta_source_perf() {
     tx.commit().unwrap();
     let paths: Vec<PathBuf> = (0..50).map(|i| lib.path(&format!("IMG{i:06}.JPG"))).collect();
     meta_source::remember(&lib.db.conn, &paths, MetaSource::Photo).unwrap();
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let r = crate::sidecar_import::import_unread(&lib.db, n + 1, &|| {}).unwrap();
     eprintln!("meta_source_perf: {n} photos read in {:?} ({} files)", t.elapsed(), r.files);
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     for i in 0..n.min(5000) {
         let _ = crate::meta_read::read(&lib.path(&format!("IMG{i:06}.JPG")));
     }
@@ -897,7 +897,7 @@ fn file_index_cost() {
         }
     }
     tx.commit().unwrap();
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     lib.db.conn.execute_batch("CREATE INDEX file_folder_name ON file(folder, name COLLATE NOCASE)").unwrap();
     eprintln!("file_index_cost: index on {n} wide rows in {:?}", t.elapsed());
 }

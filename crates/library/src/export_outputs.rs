@@ -125,7 +125,7 @@ pub fn flush() {
 /// `written` was exported just now: remember its path, size and time.
 pub fn note_at(file: &Path, written: &Path) {
     let Some((size, mtime)) = stat(written) else { return };
-    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let at = sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let spawn = with_state(file, |s| {
         insert(&mut s.outputs, Output { path: written.to_path_buf(), size, mtime, at });
         s.dirty = true;

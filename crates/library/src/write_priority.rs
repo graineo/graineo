@@ -11,7 +11,8 @@
 
 use std::cell::Cell;
 use std::sync::{Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 /// Longest time one call to [`yield_to_user`] gives way.
 pub const MAX_YIELD: Duration = Duration::from_millis(1500);

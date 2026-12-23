@@ -191,11 +191,11 @@ pub(super) struct Import {
     /// a camera: number of files in the list the candidates were read from
     camera_files: Option<usize>,
     /// a camera: the number its state reports now and since when (the list is followed once that rests)
-    camera_watch: Option<(usize, std::time::Instant)>,
+    camera_watch: Option<(usize, sysdirs::clock::Instant)>,
     /// a camera: the list is being read again after it changed (the result arrives here)
     camera_more: Option<camera::More>,
     /// a camera: when the grid last took in the files announced so far (`camera::live`)
-    camera_live: Option<std::time::Instant>,
+    camera_live: Option<sysdirs::clock::Instant>,
     /// a camera: photos that came into the grid live and were not checked against the library yet (unchecked until
     /// they are, then checked like any new photo)
     camera_pending: HashSet<PathBuf>,

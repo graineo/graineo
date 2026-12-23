@@ -528,6 +528,11 @@ static PROBING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// Starts the watcher once: every 10 s and at once after a switch it looks at the chosen place and sets the state
 /// of `cache_root` (`Ready`/`Missing`); `repaint` is called on a change. Nothing on the standard place.
 pub fn spawn_watch(repaint: impl Fn() + Send + 'static) {
+    // the browser's interface module has no place to choose and no threads: a loop that waits cannot run there
+    // (`sysdirs::thread::background` is only for work that ends by itself)
+    if !sysdirs::thread::AVAILABLE {
+        return;
+    }
     STARTED.call_once(|| {
         sysdirs::thread::background("cache-place-watch", move || {
             let mut seen = cache_root::generation();
@@ -859,11 +864,11 @@ mod tests {
     fn only_one_probe_thread_exists_while_a_probe_hangs() {
         slow_probe(2500);
         let d = tmp("probe");
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         assert!(!probe_with_deadline(&d), "a probe that hangs counts as missing after the deadline");
         assert!(t.elapsed() >= Duration::from_millis(1900));
         // the first probe still hangs: no second thread, the answer is immediate
-        let t = std::time::Instant::now();
+        let t = sysdirs::clock::Instant::now();
         assert!(!probe_with_deadline(&d));
         assert!(t.elapsed() < Duration::from_millis(300), "{:?}", t.elapsed());
         assert!(PROBING.load(Ordering::SeqCst));

@@ -51,7 +51,7 @@ case "$cmd" in
     done
     if [ -z "$out" ]; then tmp=$(mktemp -d "${TMPDIR:-/tmp}/graineo-stage.XXXXXX"); out=$tmp/stage; fi
     pids=()
-    cleanup() { for p in "${pids[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done; [ -n "$tmp" ] && rm -rf "$tmp"; }
+    cleanup() { for p in "${pids[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done; if [ -n "$tmp" ]; then rm -rf "$tmp"; fi; }
     trap cleanup EXIT
     node "$HERE/stage.mjs" --out "$out" --demo "$DEMO" ${SITE:+--site "$SITE"} ${keep:+--keep-from "$keep"}
     port=$(( 20000 + RANDOM % 20000 ))

@@ -25,7 +25,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use sysdirs::clock::Instant;
 
 use serde::{Deserialize, Serialize};
 use sysdirs::cache_root::{self, CacheArea, CacheState};

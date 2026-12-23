@@ -870,7 +870,7 @@ fn backup_before_migration(conn: &Connection, path: &Path, from: i32) -> Result<
         }
     };
     remove_tmp();
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     let r = (|| -> std::result::Result<(), String> {
         conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy()]).map_err(|e| e.to_string())?;
         let ok: String = Connection::open_with_flags(&tmp, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).and_then(|c| c.query_row("PRAGMA quick_check", [], |r| r.get(0))).map_err(|e| e.to_string())?;
@@ -931,7 +931,7 @@ fn touch_migration_backup(path: &Path) {
     let backup = migration_backup_path(path);
     let wal = PathBuf::from(format!("{}-wal", path.display()));
     let newest = [std::fs::metadata(path), std::fs::metadata(&wal)].into_iter().flatten().filter_map(|m| m.modified().ok()).max();
-    let at = newest.into_iter().chain(std::iter::once(std::time::SystemTime::now())).max().unwrap_or_else(std::time::SystemTime::now);
+    let at = newest.into_iter().chain(std::iter::once(sysdirs::clock::now())).max().unwrap_or_else(sysdirs::clock::now);
     if let Ok(f) = std::fs::File::options().write(true).open(&backup) {
         let _ = f.set_modified(at);
     }
@@ -1134,7 +1134,7 @@ fn merge_after_migration(db: &Db) -> Option<usize> {
 /// tables, no new foreign key problems). Any error rolls everything back (backed up before, see
 /// [`backup_before_migration`]).
 fn migrate_ids(conn: &Connection, path: &Path, from: i32) -> Result<()> {
-    let t = std::time::Instant::now();
+    let t = sysdirs::clock::Instant::now();
     progress(MigrationStep::Convert, 0.3);
     conn.pragma_update(None, "foreign_keys", "OFF")?;
     let r = (|| -> Result<(crate::id_sequence::Highest, usize, i64, i64)> {

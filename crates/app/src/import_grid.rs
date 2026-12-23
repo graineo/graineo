@@ -119,7 +119,7 @@ fn layout(imp: &mut Import, columns: usize) -> Arc<Layout> {
     if let Some(l) = imp.layout.as_ref().filter(|l| l.key == key) {
         return l.clone();
     }
-    let built = std::time::Instant::now();
+    let built = sysdirs::clock::Instant::now();
     let cell_h = (imp.cell_w * 0.9).round();
     let per_day: Vec<Vec<usize>> = imp.days.iter().map(|d| d.cells.iter().copied().filter(|&ci| imp.cell_visible(ci)).collect()).collect();
     let mut rows: Vec<Row> = Vec::new();
@@ -410,31 +410,31 @@ fn keys(ui: &egui::Ui, imp: &mut Import, l: &Layout) -> Option<usize> {
 
 /// Test spur `GRAINEO_IMPORT_TRACE=1`: the time `show` takes per frame, as `import-grid frames=<n> avg_ms=<x> max_ms=<y>`
 /// about once a second (only frames that draw the grid count).
-struct FrameTimer(std::time::Instant);
+struct FrameTimer(sysdirs::clock::Instant);
 
 impl Drop for FrameTimer {
     fn drop(&mut self) {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        static SUM: std::sync::Mutex<(u32, f64, f64, Option<std::time::Instant>)> = std::sync::Mutex::new((0, 0.0, 0.0, None));
+        static SUM: std::sync::Mutex<(u32, f64, f64, Option<sysdirs::clock::Instant>)> = std::sync::Mutex::new((0, 0.0, 0.0, None));
         if !*ON.get_or_init(|| engine::env::var_os("GRAINEO_IMPORT_TRACE").is_some()) {
             return;
         }
         let ms = self.0.elapsed().as_secs_f64() * 1000.0;
         let mut g = SUM.lock().unwrap_or_else(|e| e.into_inner());
-        let since = *g.3.get_or_insert_with(std::time::Instant::now);
+        let since = *g.3.get_or_insert_with(sysdirs::clock::Instant::now);
         g.0 += 1;
         g.1 += ms;
         g.2 = g.2.max(ms);
         if since.elapsed().as_secs_f64() >= 1.0 {
             eprintln!("import-grid frames={} avg_ms={:.2} max_ms={:.2}", g.0, g.1 / g.0 as f64, g.2);
-            *g = (0, 0.0, 0.0, Some(std::time::Instant::now()));
+            *g = (0, 0.0, 0.0, Some(sysdirs::clock::Instant::now()));
         }
     }
 }
 
 /// The grid in `height` points (the bar above it with "Neue · Alle", the filter and the size is the window's).
 pub(super) fn show(ui: &mut egui::Ui, imp: &mut Import, height: f32) {
-    let _timer = FrameTimer(std::time::Instant::now());
+    let _timer = FrameTimer(sysdirs::clock::Instant::now());
     let width = ui.available_width();
     if imp.cand.is_empty() {
         imp.menu_select = None;
