@@ -37,7 +37,7 @@ pub mod wb_pick;
 pub mod timings;
 
 pub use facts::RawFacts;
-pub use doc::{apple, is_editable, is_image, is_raw, LensReport, LensStatus, RawDoc, Stage};
+pub use doc::{apple, is_editable, is_image, is_raw, LensReport, LensStatus, RawDoc, Stage, PREVIEW_EDGE};
 
 pub mod film_profiles;
 pub mod fill_light;

@@ -13,7 +13,7 @@
 //! `library::preview::store`), which the grid takes before the camera JPEG.
 //!
 //! Quiet: one thread at QoS background with the idle intent (its parallel parts run in the background pool), only
-//! while the user is idle and the background work is not paused (`library::upkeep::gate`), visible photos first.
+//! while the user is idle and the background work is not paused (`library::upkeep`), visible photos first.
 //! Photos off screen are throttled ([`OFF_SCREEN_GAP`]: after tidying up the previews this is no run of hours at full
 //! speed) and wait entirely in quiet mode (battery, low power). A photo whose settings change while it is developed is dropped (the edit renders its own preview); one that
 //! fails is not tried again until the next start. Later edits renew the developed preview through the usual paths.
@@ -83,11 +83,11 @@ pub fn tick(lib: &crate::library_ui::LibraryView) {
     }
 }
 
-/// Does the store hold a development as the small preview of this image, at the chosen size? (After a change to a
-/// larger size the older ones are developed again, one by one, throttled like everything here.)
+/// Does the store hold a development as the small preview of this image, as large as the chosen size asks? (After a
+/// change to a larger size the older ones are developed again, one by one, throttled like everything here.)
 fn has_developed(image: i64) -> bool {
     let store = preview::standard_store();
-    store.mark(image, Kind::Small).is_some_and(|m| m.look == Look::Developed) && store.edge(image, Kind::Small).is_some_and(|e| e + 8 >= preview::small())
+    store.mark(image, Kind::Small).is_some_and(|m| m.look == Look::Developed) && store.edge(image, Kind::Small).is_some_and(|e| !preview::regrow::reduced_to_smaller_choice(e, preview::small()))
 }
 
 /// Does the store hold a development as the offline copy of this image?
@@ -106,9 +106,9 @@ fn lacks(copy: bool, path: &std::path::Path, image: i64) -> (bool, bool) {
     (!has_developed(image), wants_offline(copy, path) && !has_developed_offline(image))
 }
 
-/// Blocks while the user works or paused the background work.
+/// Blocks while the user works or the planner holds the chore.
 fn wait_until_idle() {
-    while !pools::foreground::idle() || library::upkeep::gate().is_err() {
+    while !pools::foreground::idle() || library::upkeep::may_run(library::upkeep::Chore::Developed).is_err() {
         sysdirs::thread::sleep(Duration::from_millis(500));
     }
 }
@@ -121,6 +121,7 @@ fn may_take(visible: bool, quiet: bool, last_off_screen: Option<Instant>) -> boo
 
 fn run() {
     pools::set_intent(pools::Intent::Idle);
+    let Some(_piece) = library::upkeep::wait_for(library::upkeep::Chore::Developed, &library::upkeep::stopping) else { return };
     let mut failed: HashSet<i64> = HashSet::new();
     // made in this run: a photo smaller than the chosen size would otherwise come round again
     let mut made: HashSet<i64> = HashSet::new();
@@ -196,7 +197,7 @@ fn run() {
                             // rendered by the edit itself meanwhile: only what is still missing is written
                             let (lacks_small, lacks_offline) = lacks(copy, &job.path, job.image);
                             let store = cache.store();
-                            let src = std::fs::metadata(&job.path).ok().map(|m| (m.len() as i64, m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)));
+                            let src = sysdirs::vfs::metadata(&job.path).ok().map(|m| (m.len() as i64, m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)));
                             let mark = Mark::developed_unknown(src);
                             let mut wrote = false;
                             if job.image > 0 && lacks_offline {

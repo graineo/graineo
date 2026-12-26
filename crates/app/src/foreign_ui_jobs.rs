@@ -88,6 +88,7 @@ pub fn start_takeover(plan: Plan, name: String, answers: Vec<(Program, String, O
         return false;
     }
     sysdirs::thread::background("foreign-start", move || {
+        let _user = library::conn::as_user();
         if let Ok(db) = library::db::Db::standard() {
             for (p, v, c) in &answers {
                 if let Err(e) = library::not_in_catalog::with_retry(|| library::foreign_questions::remember(&db.conn, *p, v, *c)) {
@@ -185,6 +186,7 @@ pub fn apply(answers: Vec<(Program, String, Option<Choice>)>, undo_text: String)
         return false;
     }
     sysdirs::thread::background("foreign-answers", move || {
+        let _user = library::conn::as_user();
         let mut changes: Vec<(Program, Vec<Change>)> = Vec::new();
         let r = library::db::Db::standard().map_err(|e| e.to_string()).and_then(|db| {
             for (program, native, choice) in &answers {

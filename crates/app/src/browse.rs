@@ -38,8 +38,8 @@ pub struct Browse {
     switches: VecDeque<f64>,
     /// full resolution is prepared for this image at this time
     pub full_due: Option<(usize, f64)>,
-    /// a stored preview with matching fingerprint stays on screen: (index, texture, fingerprint)
-    pub hold: Option<(usize, egui::TextureHandle, u64)>,
+    /// since when the photo below the held preview is developed (index, time)
+    pub developed_since: Option<(usize, f64)>,
     /// image whose large previews ahead were last requested
     pub ahead_for: Option<(usize, isize)>,
     /// last logged view state (index, kind, texture) – for the measurements
@@ -65,7 +65,6 @@ impl Browse {
     pub fn remap(&mut self, map: &dyn Fn(usize) -> Option<usize>) {
         self.open_due = self.open_due.and_then(|(i, t)| map(i).map(|n| (n, t)));
         self.full_due = self.full_due.and_then(|(i, t)| map(i).map(|n| (n, t)));
-        self.hold = self.hold.take().and_then(|(i, t, fp)| map(i).map(|n| (n, t, fp)));
         self.ahead_for = None;
         self.shown = None;
         self.expected_logged = None;

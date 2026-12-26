@@ -466,7 +466,7 @@ mod tests {
         let (job, valid) = crate::cell::with_table(t, || {
             let valid = crate::live::Counter::new(3);
             let cancel = crate::live::Cancel::new();
-            (Job::Thumbnails { images: vec![], latest: crate::live::Latest::new(3, valid.clone()), large: false }, (valid, cancel))
+            (Job::Thumbnails { images: vec![], latest: crate::live::Latest::new(3, valid.clone()), large: false, visible: false }, (valid, cancel))
         });
         let f = encode(&ToEngine::Job { id: 1, job }).unwrap();
         let ToEngine::Job { job: Job::Thumbnails { latest, .. }, .. } = crate::cell::with_table(t, || decode::<ToEngine>(f, None)).unwrap() else { panic!() };

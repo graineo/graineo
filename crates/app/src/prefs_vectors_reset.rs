@@ -110,6 +110,7 @@ fn start(ctx: egui::Context) {
     }
     *ERROR.lock().unwrap_or_else(|e| e.into_inner()) = None;
     sysdirs::thread::background("vectors-reset", move || {
+        let _job = library::conn::as_job();
         let model = VectorModel::active();
         match library::db::Db::standard() {
             Ok(db) => {

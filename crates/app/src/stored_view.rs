@@ -81,8 +81,10 @@ pub fn store(t: &Target, img: image::RgbImage) -> bool {
     let img = library::preview::downscale(img, level);
     use library::preview::store::{Kind, Look, Mark, Space, Written};
     let mark = Mark { look: Look::Developed, fp: Some(t.fingerprint), src: None, rev: 0 };
-    if t.cache.store().write(t.image, Kind::Offline, &img, &mark, Space::Keep) != Written::Yes {
-        crate::log(&format!("stored version {}: not written (space)", t.path.display()));
+    // (a photo only viewed has no image ID: the stand-in of its file, as everywhere in the store)
+    let written = t.cache.store().write(library::preview::store::store_id(t.image, t.key), Kind::Offline, &img, &mark, Space::Keep);
+    if written != Written::Yes {
+        crate::log(&format!("stored version {}: not written ({})", t.path.display(), if written == Written::NoSpace { "space" } else { "failed" }));
         return false;
     }
     crate::log(&format!("stored version {}: {}x{}", t.path.display(), img.width(), img.height()));

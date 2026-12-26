@@ -3177,6 +3177,8 @@ pub fn field_label_sized(ui: &mut egui::Ui, text: &str, width: f32, height: f32)
 pub struct SegRow<'a> {
     /// tooltip per segment (German text, empty = none)
     pub tips: &'a [&'a str],
+    /// why a segment cannot be chosen, per segment (translated text, empty = free; as [`segmented_locked`])
+    pub locked: &'a [&'a str],
     /// inner padding of a segment in the one-line form (as [`segmented_pad`])
     pub pad: f32,
     /// segments share the full remaining width (as [`segmented_full`]) instead of their natural width
@@ -3186,7 +3188,7 @@ pub struct SegRow<'a> {
 }
 
 impl SegRow<'_> {
-    pub const DEFAULT: SegRow<'static> = SegRow { tips: &[], pad: 10.0, fill: false, label_w: 96.0 };
+    pub const DEFAULT: SegRow<'static> = SegRow { tips: &[], locked: &[], pad: 10.0, fill: false, label_w: 96.0 };
 }
 
 /// Smallest inner padding of a segment before the row breaks (the same floor as [`segment_widths`]).
@@ -3214,9 +3216,9 @@ pub fn labeled_segmented<T: PartialEq + Clone>(ui: &mut egui::Ui, label: &str, v
             // the name on the middle of the segments
             field_label_sized(ui, label, row.label_w, CONTROL_H);
             if row.fill {
-                segmented_fill(ui, value, options, row.tips, &[], row.pad, SEG_ACTIVE(), true)
+                segmented_fill(ui, value, options, row.tips, row.locked, row.pad, SEG_ACTIVE(), true)
             } else {
-                segmented_fill(ui, value, options, row.tips, &[], row.pad, SEG_ACTIVE(), false)
+                segmented_fill(ui, value, options, row.tips, row.locked, row.pad, SEG_ACTIVE(), false)
             }
         })
         .inner
@@ -3225,7 +3227,7 @@ pub fn labeled_segmented<T: PartialEq + Clone>(ui: &mut egui::Ui, label: &str, v
             let (r, _) = ui.allocate_exact_size(egui::vec2(room, 16.0), egui::Sense::hover());
             label_name(ui.painter(), egui::pos2(r.left(), r.center().y), label, if ui.is_enabled() { SLIDER_NAME() } else { DIMMED() });
             ui.set_max_width(room);
-            segmented_fill(ui, value, options, row.tips, &[], row.pad, SEG_ACTIVE(), true)
+            segmented_fill(ui, value, options, row.tips, row.locked, row.pad, SEG_ACTIVE(), true)
         })
         .inner
     }

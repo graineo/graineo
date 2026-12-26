@@ -517,7 +517,7 @@ fn record(ctx: &egui::Context) {
         };
         let fps: f64 = fps.trim().parse().ok().filter(|f: &f64| *f > 0.0)?;
         let folder = std::path::PathBuf::from(path.trim());
-        std::fs::create_dir_all(&folder).ok()?;
+        sysdirs::vfs::create_dir_all(&folder).ok()?;
         let (tx, rx) = std::sync::mpsc::sync_channel::<(String, egui::ColorImage)>(6);
         let _ = sysdirs::thread::Builder::new().name("record-writer".into()).spawn(move || {
             for (p, img) in rx {
@@ -529,7 +529,7 @@ fn record(ctx: &egui::Context) {
                     }
                 } else {
                     let rgb: Vec<u8> = img.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b()]).collect();
-                    if let Ok(f) = std::fs::File::create(&p) {
+                    if let Ok(f) = sysdirs::vfs::File::create(&p) {
                         let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(f), 92);
                         let _ = enc.encode(&rgb, w as u32, h as u32, image::ExtendedColorType::Rgb8);
                     }
@@ -581,6 +581,6 @@ fn dump_films() {
     for p in raw::film_profile::visible_profiles().iter() {
         row("looks", &p.name, false);
     }
-    let _ = std::fs::write(&path, out);
+    let _ = sysdirs::vfs::write(&path, out);
     engine::log(&format!("film dump: {path}"));
 }

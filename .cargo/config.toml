@@ -2,3 +2,8 @@
 # Applies only to that target; native builds are unchanged.
 [target.wasm32-unknown-unknown]
 rustflags = ['--cfg', 'getrandom_backend="wasm_js"']
+
+# SQLite without its memory statistics (recommended by SQLite, nobody reads them here): every allocation of every
+# connection went through one lock, and on a busy computer all threads of the library waited there.
+[env]
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0"

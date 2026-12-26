@@ -299,6 +299,21 @@ impl MemoryProperties {
     }
 }
 
+/// Test card (graineo, see MODIFICATIONS.md): bytes the process may take on the card, 0 = off.
+static TEST_CARD: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Test hook: behave like a graphics card with `bytes` of its own memory, whatever the real one has. Buffers and
+/// textures of the card that take the process above it (as `VK_EXT_memory_budget` reports its usage) fail with an
+/// out-of-memory error, and `Device::local_memory` reports this size. 0 switches it off.
+pub fn set_test_card(bytes: u64) {
+    TEST_CARD.store(bytes, core::sync::atomic::Ordering::Relaxed);
+}
+
+pub(super) fn test_card() -> Option<u64> {
+    let bytes = TEST_CARD.load(core::sync::atomic::Ordering::Relaxed);
+    (bytes > 0).then_some(bytes)
+}
+
 impl super::Device {
     /// # Safety
     ///
@@ -920,24 +935,32 @@ impl super::Device {
         &self.shared.instance
     }
 
-    /// Card memory of the device (graineo, see MODIFICATIONS.md): the device-local heaps, with budget and usage when
-    /// `VK_EXT_memory_budget` is enabled, else their sizes.
+    /// Card memory of the device (graineo, see MODIFICATIONS.md): budget and usage of the largest device-local heap
+    /// when `VK_EXT_memory_budget` is enabled, else the size of all device-local heaps.
     pub fn local_memory(&self) -> Option<crate::LocalMemory> {
         let local = |flags: vk::MemoryHeapFlags| flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL);
         if let Some(m) = self.get_memory_properties() {
-            let heaps = &m.base.memory_heaps[..m.base.memory_heap_count as usize];
-            let (mut budget, mut usage) = (0u64, 0u64);
-            for (i, h) in heaps.iter().enumerate() {
-                if local(h.flags) {
-                    budget += m.heap_budget.get(i).copied().unwrap_or(h.size);
-                    usage += m.heap_usage.get(i).copied().unwrap_or(0);
-                }
+            if let Some(limit) = test_card() {
+                return Some(crate::LocalMemory { budget: limit, usage: m.heap_usage.first().copied() });
             }
-            return (budget > 0).then_some(crate::LocalMemory { budget, usage: Some(usage) });
+            // the largest device-local heap: a card may list a small one besides (the window the processor sees,
+            // about 256 MB), where no buffer or texture of the card itself goes
+            let heaps = &m.base.memory_heaps[..m.base.memory_heap_count as usize];
+            let (i, h) = heaps.iter().enumerate().filter(|(_, h)| local(h.flags)).max_by_key(|(_, h)| h.size)?;
+            let budget = m.heap_budget.get(i).copied().unwrap_or(h.size);
+            return (budget > 0).then_some(crate::LocalMemory { budget, usage: m.heap_usage.get(i).copied() });
         }
         let props = unsafe { self.shared.instance.raw.get_physical_device_memory_properties(self.shared.physical_device) };
         let budget: u64 = props.memory_heaps[..props.memory_heap_count as usize].iter().filter(|h| local(h.flags)).map(|h| h.size).sum();
         (budget > 0).then_some(crate::LocalMemory { budget, usage: None })
+    }
+
+    /// Test card (graineo, [`set_test_card`]): did the allocation just made take the process above its memory?
+    fn beyond_test_card(&self) -> bool {
+        let Some(limit) = test_card() else { return false };
+        self.get_memory_properties()
+            .and_then(|m| m.heap_usage.first().copied())
+            .is_some_and(|usage| usage > limit)
     }
 
     fn get_memory_properties(&self) -> Option<MemoryProperties> {
@@ -1159,6 +1182,12 @@ impl crate::Device for super::Device {
                 unsafe { self.shared.raw.destroy_buffer(raw, None) };
             })?;
 
+        if location == gpu_allocator::MemoryLocation::GpuOnly && self.beyond_test_card() {
+            unsafe { self.shared.raw.destroy_buffer(raw, None) };
+            let _ = self.mem_allocator.free(allocation);
+            return Err(crate::DeviceError::OutOfMemory);
+        }
+
         unsafe {
             self.shared
                 .raw
@@ -1324,6 +1353,12 @@ impl crate::Device for super::Device {
             .inspect_err(|_| {
                 unsafe { self.shared.raw.destroy_image(image.raw, None) };
             })?;
+
+        if self.beyond_test_card() {
+            unsafe { self.shared.raw.destroy_image(image.raw, None) };
+            let _ = self.mem_allocator.free(allocation);
+            return Err(crate::DeviceError::OutOfMemory);
+        }
 
         unsafe {
             self.shared

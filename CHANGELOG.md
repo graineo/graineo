@@ -1116,3 +1116,22 @@ Previews move to a single store on first start, the grid gets a jump bar for eve
 - **Lights out** (L) is no longer remembered across a restart; graineo always starts with the lights on.
 - **Keys:** F now shows only the photo and no longer switches to system full screen (that is ⌥⇧F; F11 on Windows and Linux). ⇧Y creates a snapshot. Esc closes only the topmost layer. The Sensor rail button no longer shows M; M remains the measuring field.
 - **Going back to 1.11.1 is not recommended:** it does not know custom orders, snapshots, the new keyword export mark or the "Film" grain type.
+
+## 1.12.1 · Sharp When Fitted, No Jump When Browsing, Your Work Comes First
+
+### Improved
+- **Sharp when fitted:** on high-resolution screens and with cropped photos, graineo now shows the full detail without zooming in.
+- **Opening and browsing without a jump:** the preview blends softly into the finished photo, and photos you have just looked at are back at once.
+- **Editing several photos:** auto sync, “Relative” or “Equal” and “Apply” now work the same in the grid and in the single view.
+- **Your work comes first:** exporting, importing, moving and printing no longer wait for background work. Every background task can be paused on its own under Activity.
+- **Contact sheets** and PDFs with many photos need less than half the computing time in our test.
+- **Lens names and shooting data** are recognized for more cameras, among them older models from Canon, Olympus, Panasonic, Pentax and Sigma.
+- **Smaller additions:** the filmstrip shows the position of the photo (“232 / 928”), previews can be stored at 2048 px, and touchpad scrolling on Linux and Windows can be stopped.
+
+### Fixed
+- Thumbnails in the grid could flicker when many photos were visible.
+- Some older Leica and Panasonic cameras, such as the Digilux 3, showed single colored dots.
+- Circles of the retouch tool stayed on the photo after switching to another tool.
+- JPEG, HEIC and TIFF photos could be marked as edited although they were not.
+- Quick steps in a custom order could get lost, and the state before restoring a backup could not be brought back.
+

@@ -42,6 +42,12 @@ pub(crate) fn new_grain_kind(s: &Settings, film_available: bool) -> GrainKind {
     if !film_available && s.grain_amount == 0.0 { GrainKind::Digital } else { s.grain_kind }
 }
 
+/// Why a kind of the choice "Digital" / "Film" cannot be chosen (empty: it can): the film grain where it cannot be
+/// computed.
+fn kind_locks(film_available: bool) -> [&'static str; 2] {
+    ["", if film_available { "" } else { crate::tr("Im Browser nicht verfügbar") }]
+}
+
 /// Whether the group differs from its neutral state (shows the switch and the reset).
 pub(crate) fn changed(s: &Settings, d: &Settings) -> bool {
     let effects = s.grain_amount != 0.0 || s.grain_size != d.grain_size || s.grain_rough != d.grain_rough || s.grain_kind != d.grain_kind || s.grain_model_free != d.grain_model_free;
@@ -99,7 +105,11 @@ pub(crate) fn draw(ui: &mut egui::Ui, s: &mut Settings, facts: Option<&RawFacts>
                 ui.add_space(lr::SLIDER_AIR);
                 let tips = ["Gleichmäßiges Rauschen", "Silberkorn, im Schwarz kaum sichtbar"];
                 let opts = [(GrainKind::Digital, "Digital"), (GrainKind::Film, "Film")];
-                lr::labeled_segmented(ui, "Art", &mut s.grain_kind, &opts, lr::SegRow { tips: &tips, ..lr::SegRow::DEFAULT });
+                let locked = kind_locks(film::film_available());
+                let mut kind = new_grain_kind(s, film::film_available());
+                if lr::labeled_segmented(ui, "Art", &mut kind, &opts, lr::SegRow { tips: &tips, locked: &locked, ..lr::SegRow::DEFAULT }) {
+                    s.grain_kind = kind;
+                }
                 ui.add_space(lr::SLIDER_AIR + 2.0);
             }
             Row::Rough => {
@@ -167,6 +177,9 @@ mod tests {
         assert_eq!(new_grain_kind(&none, false), GrainKind::Digital);
         let stored = Settings { grain_amount: 0.4, grain_kind: GrainKind::Film, ..Settings::default() };
         assert_eq!(new_grain_kind(&stored, false), GrainKind::Film);
+        assert_eq!(kind_locks(true), ["", ""], "both kinds can be chosen in the desktop app");
+        let [digital, film] = kind_locks(false);
+        assert!(digital.is_empty() && !film.is_empty(), "only the film grain is locked in the browser");
     }
 
     fn with_film() -> Option<Settings> {

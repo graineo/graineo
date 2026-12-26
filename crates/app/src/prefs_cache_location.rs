@@ -50,7 +50,7 @@ fn start_check(ctx: &egui::Context, parent: Option<PathBuf>) {
     sysdirs::thread::background("cache-place-check", move || {
         let slow = cache_place::spec().slowcheck.unwrap_or(0);
         if slow > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(slow));
+            sysdirs::thread::sleep(std::time::Duration::from_millis(slow));
         }
         let (uid, roots) = library_facts();
         let found = match &parent {

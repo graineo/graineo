@@ -106,11 +106,13 @@ pub fn put(r: &Raster, basis: &Value, photo: &std::path::Path) -> R<String> {
     if !p.exists() {
         return Err("Keine Bibliothek: Bitmap-Masken werden in der Bibliothek gespeichert".into());
     }
-    let conn = Connection::open(&p).map_err(f)?;
-    let _ = conn.busy_timeout(std::time::Duration::from_secs(10));
+    let conn = crate::conn::Conn::open(&p).map_err(f)?;
+    let basis = basis_for(&conn, basis, photo);
     // older libraries got the table on their last opening; make sure it is there
-    conn.execute_batch(TABLE).map_err(f)?;
-    put_in(&conn, r, &basis_for(&conn, basis, photo))
+    conn.write_block(|c, _| {
+        c.execute_batch(TABLE).map_err(f)?;
+        put_in(c, r, &basis)
+    })
 }
 
 const TABLE: &str = "CREATE TABLE IF NOT EXISTS mask_raster (id TEXT PRIMARY KEY, width INTEGER NOT NULL, height INTEGER NOT NULL, format TEXT NOT NULL, data BLOB NOT NULL, basis TEXT, created INTEGER NOT NULL, last_used INTEGER NOT NULL)";
@@ -186,10 +188,12 @@ pub fn put_depth(width: u32, height: u32, values: &[u16], basis: &Value, photo: 
     if !p.exists() {
         return Err("Keine Bibliothek: Bitmap-Masken werden in der Bibliothek gespeichert".into());
     }
-    let conn = Connection::open(&p).map_err(f)?;
-    let _ = conn.busy_timeout(std::time::Duration::from_secs(10));
-    conn.execute_batch(TABLE).map_err(f)?;
-    put_depth_in(&conn, width, height, values, &basis_for(&conn, basis, photo))
+    let conn = crate::conn::Conn::open(&p).map_err(f)?;
+    let basis = basis_for(&conn, basis, photo);
+    conn.write_block(|c, _| {
+        c.execute_batch(TABLE).map_err(f)?;
+        put_depth_in(c, width, height, values, &basis)
+    })
 }
 
 /// Read a 16-bit raster by name: (width, height, values).
@@ -254,10 +258,12 @@ pub fn put_rgb(width: u32, height: u32, rgb: &[u8], basis: &Value, photo: &std::
     if !p.exists() {
         return Err("Keine Bibliothek".into());
     }
-    let conn = Connection::open(&p).map_err(f)?;
-    let _ = conn.busy_timeout(std::time::Duration::from_secs(10));
-    conn.execute_batch(TABLE).map_err(f)?;
-    put_rgb_in(&conn, width, height, rgb, &basis_for(&conn, basis, photo))
+    let conn = crate::conn::Conn::open(&p).map_err(f)?;
+    let basis = basis_for(&conn, basis, photo);
+    conn.write_block(|c, _| {
+        c.execute_batch(TABLE).map_err(f)?;
+        put_rgb_in(c, width, height, rgb, &basis)
+    })
 }
 
 /// Read an RGB patch by name: (width, height, bytes).
@@ -405,19 +411,19 @@ pub fn sweep(db: &Db, now: i64, max: usize, extra: &[std::path::PathBuf]) -> R<u
             doomed.push(id);
         }
     }
-    let t = rusqlite::Transaction::new_unchecked(&db.conn, rusqlite::TransactionBehavior::Immediate).map_err(f)?;
+    db.write_block(|t, _| {
     for id in &refresh {
         t.execute("UPDATE mask_raster SET last_used = ?2 WHERE id = ?1", params![id, now]).map_err(f)?;
     }
     // what was written while collecting
     let mut late = HashSet::new();
-    referenced_in(&t, Some(scan_start - 1), &mut late)?;
+    referenced_in(t, Some(scan_start - 1), &mut late)?;
     let mut removed = 0;
     for id in doomed.iter().filter(|id| !late.contains(*id)) {
         removed += t.execute("DELETE FROM mask_raster WHERE id = ?1 AND last_used < ?2", params![id, cutoff]).map_err(f)?;
     }
-    t.commit().map_err(f)?;
     Ok(removed)
+    })
 }
 
 #[cfg(test)]

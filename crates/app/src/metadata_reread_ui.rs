@@ -84,6 +84,7 @@ impl LibraryView {
         CANCEL.store(false, Ordering::Relaxed);
         sysdirs::thread::spawn(move || {
             pools::platform::background_priority();
+            let _job = library::conn::as_job();
             let sidecars = Db::open(&path).map_err(|e| e.to_string()).and_then(|db| library::metadata_reread::with_sidecar(&db, &files, &CANCEL)).unwrap_or(0);
             RUNNING.store(false, Ordering::Relaxed);
             put(Finished::Checked { files, photos, sidecars }, &c);
@@ -99,6 +100,7 @@ impl LibraryView {
         CANCEL.store(false, Ordering::Relaxed);
         sysdirs::thread::spawn(move || {
             pools::platform::background_priority();
+            let _job = library::conn::as_job();
             let r = Db::open(&path).map_err(|e| e.to_string()).and_then(|db| {
                 library::metadata_reread::run(&db, &files, sidecar, source, &CANCEL, &|d, _| {
                     DONE.store(d, Ordering::Relaxed);

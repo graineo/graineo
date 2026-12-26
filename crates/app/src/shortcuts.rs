@@ -173,7 +173,7 @@ pub const ALL: &[Shortcut] = &[
     t("copy_metadata", U, CA, Key::C, "Metadaten kopieren (Stichwörter, Texte, Ort, Bewertung …; Auswahl im Dialog)"),
     t("paste_metadata", U, CA, Key::V, "Metadaten einfügen (auf alle ausgewählten Fotos)"),
     t("sync_settings", U, CSA, Key::V, "Einstellungen vom Haupt-Foto auf die Auswahl übertragen"),
-    t("auto_sync", U, CSA, Key::A, "Automatisch übertragen ein/aus (Entwickeln, mehrere Fotos ausgewählt)"),
+    t("auto_sync", U, CSA, Key::A, "Automatisch übertragen ein/aus (mehrere Fotos ausgewählt)"),
     t("reset_all", U, CSA, Key::R, "Alle Einstellungen zurücksetzen (⌘Z nimmt es zurück)"),
     t("auto_tone", U, C, Key::U, "Automatisch: Tonwerte aus dem Bild"),
     t("virtual_copy", U, CS, Key::D, "virtuelle Kopie anlegen"),

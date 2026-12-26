@@ -137,6 +137,7 @@ fn run_with_retry(db: &Db, f: Step) -> Result<(), (String, Option<Step>)> {
 /// Never silent: if the library cannot be opened or a job panics, every job is answered with an error (the view shows
 /// "Nicht gespeichert" instead of a name that is only in the view).
 fn writer(path: PathBuf, rx: Receiver<(WriteJob, Option<fx::Snapshot>)>, tx: Sender<WriteDone>, ctx: egui::Context) {
+    let _user = library::conn::as_user();
     let failed = |undo: UndoMode, e: String| WriteDone { rows: Vec::new(), people: None, snapshot: None, undo, fingerprint: String::new(), error: Some(e) };
     let db = match Db::open(&path) {
         Ok(db) => db,
@@ -566,6 +567,8 @@ fn start_prefill(z: &State) {
     let (path, cancel) = (z.db_path.clone(), z.prefill_cancel.clone());
     let _ = sysdirs::thread::Builder::new().name("people-prefill".into()).spawn(move || {
         library::preview::low_priority_thread();
+        // for the open view
+        let _job = library::conn::as_job();
         let Ok(db) = Db::open(&path) else { return };
         // once: face images that may show a wrong place go (made again when shown)
         let purged = fx::purge_outdated(&cancel) + fx::tidy(&db.conn, &cancel);
@@ -584,6 +587,7 @@ fn start_prefill(z: &State) {
 /// Background worker: makes face images (preview cache, else original) and decodes them, the visible ones first.
 fn worker(path: PathBuf, jobs_queue: Arc<(Mutex<Vec<i64>>, Condvar)>, tx: Sender<(i64, Option<egui::ColorImage>)>, ctx: egui::Context) {
     library::people::low_priority();
+    let _job = library::conn::as_job();
     let Ok(db) = Db::open(&path) else { return };
     loop {
         let id = {

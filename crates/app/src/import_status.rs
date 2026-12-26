@@ -315,6 +315,7 @@ impl LibraryView {
             sysdirs::thread::Builder::new()
                 .name("import-preset".into())
                 .spawn(move || {
+                    let _job = library::conn::as_job();
                     let changed = apply::apply(&p, jpeg, &files, &images);
                     out.lock().unwrap_or_else(|e| e.into_inner()).push((id, p.name.clone(), changed));
                     ctx2.request_repaint();

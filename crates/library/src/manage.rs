@@ -345,6 +345,9 @@ pub fn undo(db: &Db, snap: &Snapshot) -> R<()> {
     for id in &snap.lr_removed {
         tx.execute("DELETE FROM removed_lr_file WHERE lr_id = ?1", [id]).map_err(f)?;
     }
+    if snap.tables.iter().any(|t| t.table == "image" && !t.rows.is_empty()) {
+        crate::search::compare_soon(&tx).map_err(f)?;
+    }
     tx.commit().map_err(f)
 }
 

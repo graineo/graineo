@@ -2702,9 +2702,11 @@ impl super::Instance {
                 .as_ref()
                 .map(|r| r.robust_image_access2 == 1)
                 .unwrap_or_default(),
-            zero_initialize_workgroup_memory: phd_features
-                .zero_initialize_workgroup_memory
-                .is_some_and(|ext| ext.shader_zero_initialize_workgroup_memory == vk::TRUE),
+            // MoltenVK 1.4 announces it, but its shaders for it do not compile (graineo, see MODIFICATIONS.md)
+            zero_initialize_workgroup_memory: !cfg!(target_os = "macos")
+                && phd_features
+                    .zero_initialize_workgroup_memory
+                    .is_some_and(|ext| ext.shader_zero_initialize_workgroup_memory == vk::TRUE),
             image_format_list: phd_capabilities.device_api_version >= vk::API_VERSION_1_2
                 || phd_capabilities.supports_extension(khr::image_format_list::NAME),
             maximum_samplers: phd_capabilities
@@ -2794,6 +2796,20 @@ impl super::Instance {
 }
 
 impl super::Adapter {
+    /// Size of the card's own memory (graineo, see MODIFICATIONS.md): its largest device-local heap.
+    pub fn local_memory_size(&self) -> u64 {
+        if let Some(bytes) = super::device::test_card() {
+            return bytes;
+        }
+        let props = unsafe { self.instance.raw.get_physical_device_memory_properties(self.raw) };
+        props.memory_heaps[..props.memory_heap_count as usize]
+            .iter()
+            .filter(|h| h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+            .map(|h| h.size)
+            .max()
+            .unwrap_or(0)
+    }
+
     pub fn raw_physical_device(&self) -> vk::PhysicalDevice {
         self.raw
     }

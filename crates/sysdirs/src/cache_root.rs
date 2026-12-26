@@ -381,6 +381,7 @@ mod tests {
 
     #[test]
     fn state_and_generation_start_at_standard() {
+        let _env = crate::tests::ENV.lock().unwrap_or_else(|e| e.into_inner());
         // only this test touches the holder in this crate's test binary
         assert_eq!(state(), CacheState::Ready);
         assert!(!is_custom());
@@ -389,7 +390,8 @@ mod tests {
         assert_eq!(generation(), g);
         assert_eq!(dir(CacheArea::Faces).file_name().unwrap(), "faces");
         // the test program's own folder, never the user's cache
-        assert!(dir(CacheArea::Bases).starts_with(test_program_dir().unwrap()));
+        let own = std::env::var_os("GRAINEO_DATA_DIR").map(PathBuf::from).or_else(test_program_dir).unwrap();
+        assert!(dir(CacheArea::Bases).starts_with(own));
         // a chosen place: switching and states grow the generation; nothing is made while it is missing
         let c = std::env::temp_dir().join(format!("graineo-cr-{}", std::process::id())).join("graineo Cache");
         switch(Some(c.clone()));

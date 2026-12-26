@@ -112,6 +112,8 @@ memmap2 = "0.9"
 name = "trash_probe"
 
 [dev-dependencies]
+# an SQL function that looks at its thread in the middle of a statement (`lock_priority`)
+rusqlite = { version = "0.44.0", features = ["functions"] }
 # test files of the header reader (photo_meta::exif_header::tests)
 photo_meta = { path = "../photo_meta", features = ["test-support"] }
 tiff = "0.11"

@@ -14,6 +14,7 @@ fn walks_over_a_parent_loop_end() {
     let path = lib.clone();
     let root_dir = format!("{}/", dir.display());
     std::thread::spawn(move || {
+        let _piece = library::upkeep::wait_for(library::upkeep::Chore::Care, &|| false).unwrap();
         let db = Db::open(&path).unwrap();
         let root = db.create_root(&root_dir, "t", "own", None).unwrap();
         let folder = db.create_folder(root, "", None).unwrap();

@@ -33,8 +33,8 @@ pub fn descriptions(db: &Db, model: TextModel) -> usize {
     let mut n = 0;
     set(Some((model, done, total)));
     loop {
-        // the user's pause of the background work: wait before the next batch
-        crate::upkeep::wait_while_paused(&|| false);
+        // paused alone: later (the thread has other chores)
+        let Some(_piece) = crate::upkeep::turn_of(crate::upkeep::Chore::Vectors) else { break };
         if description_model() != Some(model) {
             break;
         }
@@ -54,5 +54,6 @@ pub fn descriptions(db: &Db, model: TextModel) -> usize {
         std::thread::sleep(t.elapsed().max(std::time::Duration::from_millis(20)));
     }
     set(None);
+    crate::upkeep::done(crate::upkeep::Chore::Vectors);
     n
 }

@@ -185,6 +185,12 @@ fn park_unless_known(p: Parked) -> Option<Parked> {
     None
 }
 
+/// Test: does a request wait for the frames' files?
+#[cfg(test)]
+pub(crate) fn test_parked() -> bool {
+    PARKED.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
 /// A merge waiting for the frames' files is shown as such (`Some`: the status text).
 pub(crate) fn checking_text() -> Option<String> {
     let g = PARKED.lock().unwrap_or_else(|e| e.into_inner());
@@ -683,6 +689,68 @@ pub fn run_update(src: rawdev::merged::MergedSource, name: String) {
     run_update_as(src, name, ticket());
 }
 
+/// Changes of the user that are on their way: numbered ([`ticket`]), not yet taken over by their job.
+static UNDERWAY: Mutex<Vec<(i64, u64)>> = Mutex::new(Vec::new());
+
+/// A change of the merged photo `file` the user makes now, until its job takes over (or it cannot be stored: dropped).
+/// Storing it may take a while on a busy computer. Meanwhile the automatic step (`hdr_live`) must not start: it would
+/// compute the recipe from before the change under a higher number, and the change would count as overtaken – stored,
+/// but never computed.
+pub(crate) struct UserChange {
+    file: i64,
+    ticket: u64,
+}
+
+impl UserChange {
+    pub(crate) fn begin(file: i64) -> Self {
+        let ticket = ticket();
+        UNDERWAY.lock().unwrap_or_else(|e| e.into_inner()).push((file, ticket));
+        Self { file, ticket }
+    }
+
+    /// It is stored (or only a comparison): compute it with `settings`.
+    pub(crate) fn start(self, settings: hdr::Settings, name: String) {
+        spawn(move || {
+            // (the whole value moves into the thread, not only its numbers: it ends after its job took over)
+            let change = self;
+            if let Some(src) = source_of_change(change.file, &settings) {
+                crate::hdr_live::note_change(&src.key);
+                run_update_as(src, name, change.ticket);
+            } else {
+                // the library cannot be read right now: the result before this change is not wanted any more either,
+                // so the automatic step follows the stored recipe as soon as it can be read
+                engine::log(&format!("hdr: the recipe of file {} cannot be read right now", change.file));
+                WANTED.lock().unwrap_or_else(|e| e.into_inner()).retain(|s| !(s.1.file == change.file && s.0 < change.ticket));
+                crate::hdr_paint::change_arrived();
+                crate::hdr_paint::recipe_changed();
+            }
+        });
+    }
+}
+
+impl Drop for UserChange {
+    fn drop(&mut self) {
+        UNDERWAY.lock().unwrap_or_else(|e| e.into_inner()).retain(|c| c.1 != self.ticket);
+    }
+}
+
+/// Is a change of this photo on its way to its job?
+pub(crate) fn change_underway(file: i64) -> bool {
+    UNDERWAY.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|c| c.0 == file)
+}
+
+fn source_of_change(file: i64, settings: &hdr::Settings) -> Option<rawdev::merged::MergedSource> {
+    #[cfg(test)]
+    if FAIL_READS.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+        return None;
+    }
+    rawdev::merged::source_for(file, settings)
+}
+
+/// Test: so many of the next reads of a changed recipe fail.
+#[cfg(test)]
+pub(crate) static FAIL_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// [`run_update`] for the change with the number `ticket` ([`ticket`], taken when the user made it): dropped when a
 /// newer change of the photo took over meanwhile.
 pub fn run_update_as(src: rawdev::merged::MergedSource, name: String, ticket: u64) {
@@ -694,6 +762,7 @@ pub fn run_update_as(src: rawdev::merged::MergedSource, name: String, ticket: u6
 
 /// Take a merged photo that could not be computed (or was cancelled) out of the library again; `true` when it is gone.
 pub(crate) fn discard(src: &rawdev::merged::MergedSource, undo: Option<&library::series::Change>) -> bool {
+    let _user = library::conn::as_user();
     let removed = library::db::Db::standard()
         .map_err(|e| e.to_string())
         .and_then(|db| {
@@ -1267,6 +1336,8 @@ mod tests {
     /// again by a newer change is a change of its own (the older job of that key counts as overtaken).
     #[test]
     fn the_newest_change_wins_whatever_arrives_last() {
+        // (a new session of the laboratory, `test_new_session`, forgets what is remembered here)
+        let _app_lock = crate::ui_test::app_lock();
         let file = 4_711_002;
         let src = |n: u8| rawdev::merged::MergedSource::new(file, Vec::new(), hdr::Settings::default(), format!("f4711002-000000000000000{n}"), "f4711002-00000000000000b1".into());
         let (older, newer) = (ticket(), ticket());
@@ -1290,6 +1361,8 @@ mod tests {
     /// change of the same photo that started before the app heard of the end.
     #[test]
     fn a_failed_job_does_not_unwant_a_newer_change() {
+        // (a new session of the laboratory, `test_new_session`, forgets what is remembered here)
+        let _app_lock = crate::ui_test::app_lock();
         let file = 4_711_004;
         let src = |n: u8| rawdev::merged::MergedSource::new(file, Vec::new(), hdr::Settings::default(), format!("f4711004-000000000000000{n}"), "f4711004-00000000000000b1".into());
         let (a, b) = (ticket(), ticket());
@@ -1306,6 +1379,8 @@ mod tests {
     /// A result that could not be computed is remembered with its reason until the user asks again.
     #[test]
     fn a_failed_result_is_remembered_until_asked_again() {
+        // (a new session of the laboratory, `test_new_session`, forgets what is remembered here)
+        let _app_lock = crate::ui_test::app_lock();
         let file = 4_711_003;
         let src = rawdev::merged::MergedSource::new(file, Vec::new(), hdr::Settings::default(), "f4711003-0000000000000001".into(), "f4711003-00000000000000b1".into());
         // a change (the photo exists): fails for want of sources

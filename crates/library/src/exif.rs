@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 use crate::db::Db;
 pub use raw::header::Capture;
@@ -58,7 +58,8 @@ pub(crate) fn plausible_raw_size(size: (u32, u32), file_len: u64) -> bool {
 /// own header reader (and for RAWs the decoder's metadata) fills the gaps; what ImageIO found stays.
 #[cfg(target_os = "macos")]
 fn complete_from_header(e: Option<crate::imageio::Properties>, path: &Path, format: &str) -> Option<crate::imageio::Properties> {
-    if e.as_ref().is_some_and(|e| e.camera.is_some() && e.capture.is_some() && e.iso.is_some()) {
+    // (the make too: ImageIO leaves it out for Samsung SRW, and the fixed-lens table asks for it)
+    if e.as_ref().is_some_and(|e| e.camera.is_some() && e.maker.is_some() && e.capture.is_some() && e.iso.is_some()) {
         return e;
     }
     let Some(h) = photo_meta::exif_header::properties(path).or_else(|| crate::is_raw(format).then(|| rawler_properties(path)).flatten()) else { return e };
@@ -95,19 +96,46 @@ pub use raw::header::read_header;
 
 // cameras with a fixed lens: shared with the engine (export metadata without a library), `photo_meta::fixed_lens`
 pub use photo_meta::fixed_lens::{fixed_lens, fixed_lens_of};
-use photo_meta::fixed_lens::{maker_matches, FIXED_LENSES};
+use photo_meta::fixed_lens::FIXED_LENSES;
 
-/// Add the lens for cameras with a fixed lens. Returns: changed files.
-pub fn add_fixed_lens(db: &Db) -> Result<usize, String> {
-    let f = |e: rusqlite::Error| e.to_string();
-    let mut n = 0;
-    // the library keeps no make: only model names that name their maker (short names get their lens when read,
-    // see `capture_of`)
-    for (_, camera, lens) in FIXED_LENSES.iter().filter(|(k, c, _)| maker_matches(k, c)) {
-        n += db.conn.execute("UPDATE file SET lens=?2 WHERE lens IS NULL AND lower(camera)=lower(?1)", params![camera, lens]).map_err(f)?;
+/// The lens of one file whose camera has a fixed lens and whose shooting data name none ([`store`]). The library keeps
+/// no make: only model names that name their maker count (short names get their lens when read, see `capture_of`).
+fn add_fixed_lens(c: &rusqlite::Connection, id: i64) -> rusqlite::Result<()> {
+    let camera: Option<String> = c.prepare_cached("SELECT camera FROM file WHERE id = ?1 AND lens IS NULL")?.query_row([id], |r| r.get(0)).optional()?.flatten();
+    if let Some(lens) = camera.and_then(|k| fixed_lens(&k)) {
+        c.execute("UPDATE file SET lens = ?2 WHERE id = ?1", params![id, lens])?;
     }
-    Ok(n)
+    Ok(())
 }
+
+/// Add the lens for cameras with a fixed lens to every file of the library that lacks it: only when the list of
+/// cameras is new to this library (files read since then got theirs in [`store`]). The search for them only reads.
+/// Returns: changed files.
+pub fn add_fixed_lenses_once(db: &Db) -> Result<usize, String> {
+    let f = |e: rusqlite::Error| e.to_string();
+    let list = format!("{}", FIXED_LENSES.len());
+    if db.info(FIXED_LENS_PASS).as_deref() == Some(list.as_str()) {
+        return Ok(0);
+    }
+    let found: Vec<(i64, &'static str)> = {
+        let mut st = db.conn.prepare("SELECT id, camera FROM file WHERE lens IS NULL AND camera IS NOT NULL").map_err(f)?;
+        let r = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).map_err(f)?.flatten().filter_map(|(id, k)| Some((id, fixed_lens(&k)?))).collect();
+        r
+    };
+    for part in found.chunks(200) {
+        db.write_block(|tx, _| -> Result<(), String> {
+            for (id, lens) in part {
+                tx.execute("UPDATE file SET lens = ?2 WHERE id = ?1 AND lens IS NULL", params![id, lens]).map_err(f)?;
+            }
+            Ok(())
+        })?;
+    }
+    db.set_info(FIXED_LENS_PASS, &list).map_err(f)?;
+    Ok(found.len())
+}
+
+/// `info` key: the list of cameras ([`FIXED_LENSES`], its length) the whole library was last searched for.
+const FIXED_LENS_PASS: &str = "fixed_lens_pass";
 
 /// `file.exif` of a file that could not be opened: read again at the next program start.
 const UNREADABLE: i64 = -1;
@@ -157,7 +185,7 @@ pub(crate) fn store(c: &rusqlite::Connection, id: i64, x3f: bool, a: Option<Capt
          orientation=coalesce(orientation,?12) WHERE id=?1",
         params![id, a.lens, a.aperture, a.focal, a.iso, a.time, a.camera, a.capture, if x3f { 3 } else { 1 }, a.width, a.height, a.orientation],
     )?;
-    Ok(())
+    add_fixed_lens(c, id)
 }
 
 /// Fill in missing shooting data (at most `max` files). Returns: processed.
@@ -195,20 +223,19 @@ pub fn backfill_with(db: &Db, max: usize, cancel: &AtomicBool, progress: &dyn Fn
                 .collect();
             parts.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect()
         });
-        let tx = db.bulk_tx().map_err(f)?;
-        for (id, x3f, a, readable) in read_result {
-            store(&tx, id, x3f, a, readable).map_err(f)?;
-            n += 1;
-        }
-        tx.commit().map_err(f)?;
+        db.write_block(|tx, _| -> Result<(), String> {
+            for (id, x3f, a, readable) in &read_result {
+                store(tx, *id, *x3f, a.clone(), *readable).map_err(f)?;
+            }
+            Ok(())
+        })?;
+        n += read_result.len();
         progress(n);
         if cancel.load(Ordering::Relaxed) {
-            // stopped between batches: what is committed stays; the rest (and the fixed lenses below, a pass over the
-            // whole library) comes at the next run
+            // stopped between batches: what is committed stays; the rest comes at the next run
             return Ok(n);
         }
     }
-    add_fixed_lens(db)?;
     Ok(n)
 }
 
@@ -342,6 +369,68 @@ mod tests {
         }
         assert_eq!(lens("d.jpg", jpeg_with(Some(&sample(false)))).as_deref(), Some("RF24-105mm F4 L IS USM"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Camera JPEGs without an EXIF lens name: the makernote's text (Canon) or numbers (Nikon), else the lens the
+    /// embedded XMP of a RAW converter names. The header reader and the library's reader (ImageIO on the Mac) agree.
+    #[test]
+    fn jpeg_lens_from_makernote_text_or_xmp() {
+        use crate::exif_header::tests::{jpeg_with, sample_canon, sample_nikon, sample_with_note, scratch};
+        let dir = scratch("maker-lens");
+        let lens = |name: &str, bytes: Vec<u8>| {
+            let p = dir.join(name);
+            std::fs::write(&p, bytes).unwrap();
+            let (a, b) = (read_header(&p, "JPG").expect("readable").lens, read(&p, "JPG").expect("readable").lens);
+            assert_eq!(a, b, "{name}: both readers");
+            a
+        };
+        assert_eq!(lens("canon.jpg", jpeg_with(Some(&sample_canon("EF24-85mm f/3.5-4.5 USM")))).as_deref(), Some("EF24-85mm f/3.5-4.5 USM"));
+        assert_eq!(lens("nikon.jpg", jpeg_with(Some(&sample_nikon([(50, 1), (50, 1), (14, 10), (14, 10)], 200)))).as_deref(), Some("50mm f/1.4"));
+        // no lens anywhere in the EXIF block, but an XMP packet with aux:Lens behind it
+        let bare = jpeg_with(Some(&sample_with_note(true, "Canon", |_| vec![0; 12])));
+        let xmp = br#"<x:xmpmeta><rdf:RDF><rdf:Description aux:Lens="EF35mm f/2"/></rdf:RDF></x:xmpmeta>"#;
+        let mut seg = b"http://ns.adobe.com/xap/1.0/\0".to_vec();
+        seg.extend_from_slice(xmp);
+        // behind SOI and the EXIF segment
+        let exif_end = 4 + u16::from_be_bytes([bare[4], bare[5]]) as usize;
+        let mut with_xmp = bare[..exif_end].to_vec();
+        with_xmp.extend([0xFF, 0xE1]);
+        with_xmp.extend(((seg.len() + 2) as u16).to_be_bytes());
+        with_xmp.extend(&seg);
+        with_xmp.extend(&bare[exif_end..]);
+        assert_eq!(lens("bare.jpg", bare), None);
+        assert_eq!(lens("xmp.jpg", with_xmp).as_deref(), Some("EF35mm f/2"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SD9 and SD10 embed no JPEG with EXIF: camera, time, exposure and lens come from the property list of the X3F.
+    #[test]
+    fn x3f_without_embedded_jpeg_reads_its_property_list() {
+        let dir = crate::exif_header::tests::scratch("x3f-props");
+        let p = dir.join("a.x3f");
+        let props = [("CAMMANUF", "SIGMA"), ("CAMMODEL", "SIGMA SD10"), ("TIME", "1088942400"), ("ISO", "100"), ("SHUTTER", "0.008"), ("APERTURE", "8"), ("FLENGTH", "28"), ("LENSFRANGE", "18 to 50"), ("LENSARANGE", "2.8 to 22")];
+        std::fs::write(&p, photo_meta::sigma_lens::tests::x3f_with_props(&props)).unwrap();
+        let c = read(&p, "X3F").expect("readable");
+        assert_eq!((c.maker.as_deref(), c.camera.as_deref()), (Some("SIGMA"), Some("SIGMA SD10")));
+        assert_eq!((c.iso, c.time, c.aperture, c.focal), (Some(100), Some(0.008), Some(8.0), Some(28.0)));
+        assert_eq!(c.capture.as_deref(), Some("2004-07-04T12:00:00"));
+        assert_eq!(c.lens.as_deref(), Some("SIGMA 18-50mm F2.8"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Camera JPEGs of a folder (`GRAINEO_TEST_PENTAX_JPEGS`, skipped without it): every one gets a lens name. Prints
+    /// the names; for files a user sent in because the lens stayed empty.
+    #[test]
+    fn pentax_jpegs_of_a_folder_name_their_lens() {
+        let Some(dir) = std::env::var_os("GRAINEO_TEST_PENTAX_JPEGS").map(std::path::PathBuf::from) else {
+            eprintln!("GRAINEO_TEST_PENTAX_JPEGS not set, skipped");
+            return;
+        };
+        for f in std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("jpg"))) {
+            let lens = read_header(&f, "JPG").expect("readable").lens;
+            eprintln!("{}: {lens:?}", f.file_name().unwrap().to_string_lossy());
+            assert!(lens.is_some(), "{} has no lens name", f.display());
+        }
     }
 
     /// Pentax PEF and DNG of a folder (`GRAINEO_TEST_PENTAX_DIR`, skipped without it; the CC0 samples of raw.pixls.us):

@@ -38,6 +38,8 @@ impl Lane {
 pub(super) struct Allowed {
     /// the background is switched on (the jobs "soon" run anyway)
     pub back: bool,
+    /// offline copies of the background lane (in a free slot of `heavy`)
+    pub heavy_back: bool,
     /// a slot for an offline copy is free
     pub heavy: bool,
 }
@@ -136,7 +138,7 @@ impl Backlog {
                 return None;
             }
             for from in [From::Soon, From::Back] {
-                if from == From::Back && !allowed.back {
+                if from == From::Back && !(if heavy { allowed.heavy_back } else { allowed.back }) {
                     continue;
                 }
                 loop {
@@ -169,7 +171,7 @@ mod tests {
         Job { file, path: PathBuf::from(format!("/nowhere/{file}.X3F")), format: "X3F".into(), key: file as u64, level, orientation: None, image: 0, copy: false }
     }
 
-    const ALL: Allowed = Allowed { back: true, heavy: true };
+    const ALL: Allowed = Allowed { back: true, heavy_back: true, heavy: true };
 
     /// Grid previews of the background come before offline copies queued "soon": before 1.8.1 an offline copy at the
     /// head of "soon" waiting for the heavy slot held them up for as long as the developments took.
@@ -180,7 +182,7 @@ mod tests {
         b.set_back(vec![job(3, SMALL), job(3, LARGE)], &|_| true);
         let no = |_: &Job| false;
         let yes = |_: &Job| true;
-        let heavy_taken = Allowed { back: true, heavy: false };
+        let heavy_taken = Allowed { back: true, heavy_back: true, heavy: false };
         let first: Vec<(i64, u32, From)> = std::iter::from_fn(|| b.next(heavy_taken, &no, &yes)).map(|(a, f)| (a.file, a.level, f)).collect();
         assert_eq!(first, vec![(1, SMALL, From::Soon), (3, SMALL, From::Back)], "both grid previews while the heavy slot is taken");
         let rest: Vec<(i64, u32, From)> = std::iter::from_fn(|| b.next(ALL, &no, &yes)).map(|(a, f)| (a.file, a.level, f)).collect();
@@ -218,7 +220,7 @@ mod tests {
             let t = sysdirs::clock::Instant::now();
             let mut k = 0;
             // the heavy slot taken: every call hands out a grid preview of the background
-            while k < 100 && b.next(Allowed { back: true, heavy: false }, &|_| false, &|_| true).is_some() {
+            while k < 100 && b.next(Allowed { back: true, heavy_back: true, heavy: false }, &|_| false, &|_| true).is_some() {
                 k += 1;
             }
             assert_eq!(k, 100);

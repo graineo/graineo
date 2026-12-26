@@ -1434,6 +1434,15 @@ pub fn refresh_desktop_entry(dir: &Path, data: &Path) -> Vec<String> {
         if let Err(e) = std::fs::copy(dir.join("graineo.png"), &icon) {
             warnings.push(format!("icon not refreshed: {e}"));
         }
+        // the common size as well (since 1.12.1): desktops whose icon theme does not list 1024 px showed no icon
+        let small = dir.join("graineo-256.png");
+        let target = data.join("icons/hicolor/256x256/apps/graineo.png");
+        if small.is_file() {
+            let written = target.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::copy(&small, &target).map(|_| ()));
+            if let Err(e) = written {
+                warnings.push(format!("small icon not refreshed: {e}"));
+            }
+        }
     }
     warnings
 }
@@ -1877,6 +1886,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_exchange_keeps_previous_until_confirmed_and_rolls_back() {
+        crate::test_safety::own_folders();
         let _serial = PENDING.lock().unwrap_or_else(|e| e.into_inner());
         let root = sysdirs::process::temp_dir().join(unique("graineo-update-install-"));
         let installed = root.join("apps");
@@ -2007,6 +2017,7 @@ mod tests {
         std::fs::write(dir.join(LINUX_MARKER), "#!/bin/sh\n").unwrap();
         std::fs::write(dir.join(LINUX_README), format!("graineo {version}, Linux build (x86_64). Updates …\nmore\n")).unwrap();
         std::fs::write(dir.join("graineo.png"), format!("icon {version}")).unwrap();
+        std::fs::write(dir.join("graineo-256.png"), format!("small icon {version}")).unwrap();
         std::fs::write(dir.join("graineo.desktop"), format!("[Desktop Entry]\nName=graineo\nComment=v{version}\nExec=graineo %F\nIcon=graineo\n")).unwrap();
         std::fs::write(dir.join("spektrafilm/data"), version).unwrap();
     }
@@ -2056,6 +2067,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn linux_exchange_keeps_previous_until_confirmed_and_rolls_back() {
+        crate::test_safety::own_folders();
         let _serial = PENDING.lock().unwrap_or_else(|e| e.into_inner());
         let root = sysdirs::process::temp_dir().join(unique("graineo-linux-install-"));
         let parent = root.join("share/graineo");
@@ -2103,6 +2115,7 @@ mod tests {
         let entry = std::fs::read_to_string(&desktop).unwrap();
         assert!(entry.contains("Comment=v0.0.2") && entry.contains(&format!("Exec=\"{}\" %F", app.join("graineo").display())), "{entry}");
         assert_eq!(std::fs::read_to_string(data.join("icons/hicolor/1024x1024/apps/graineo.png")).unwrap(), "icon 0.0.2");
+        assert_eq!(std::fs::read_to_string(data.join("icons/hicolor/256x256/apps/graineo.png")).unwrap(), "small icon 0.0.2");
         assert_eq!(outcome("0.0.2", &dispose), Outcome::Started("0.0.2".into()));
         assert_eq!(confirm_start("0.0.2", &dispose), Some("0.0.2".into()));
         assert!(!prev.exists());

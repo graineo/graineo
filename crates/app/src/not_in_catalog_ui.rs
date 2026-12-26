@@ -101,6 +101,7 @@ impl LibraryView {
             None => now.duration_since(start).as_secs_f64() > 3.0,
             Some(t) => now.duration_since(t).as_secs() >= if view_open { 60 } else { 30 * 60 },
         };
+        USER_WAITS.store(view_open, std::sync::atomic::Ordering::Relaxed);
         // with the view open the user waits: do not wait for a running library job (the search only reads folder
         // lists); otherwise it waits so the disk is not read twice in the background
         if (due || self.not_in_catalog.rescan) && !self.not_in_catalog.running.load(std::sync::atomic::Ordering::Relaxed) && (view_open || !self.work.lock().unwrap().running) {
@@ -124,10 +125,16 @@ impl LibraryView {
             .spawn(move || {
                 // lowest priority: efficiency cores, throttled disk and network access
                 library::preview::background_priority_thread();
+                let user = || USER_WAITS.load(std::sync::atomic::Ordering::Relaxed) || library::upkeep::stopping();
+                let piece = library::upkeep::wait_for(library::upkeep::Chore::NotInCatalog, &user);
                 let progress = |t: &str| {
+                    if let Some(p) = &piece {
+                        p.next(&user);
+                    }
                     snapshot.lock().unwrap().progress = t.to_string();
                     ctx.request_repaint();
                 };
+                let _job = library::conn::as_job();
                 let r = Db::standard().map_err(|e| e.to_string()).and_then(|db| not_in_catalog::search_report(&db, &progress, other_drives));
                 {
                     let mut s = snapshot.lock().unwrap();
@@ -165,6 +172,7 @@ impl LibraryView {
         sysdirs::thread::Builder::new()
             .name("nik-add".into())
             .spawn(move || {
+                let _job = library::conn::as_job();
                 let r = Db::standard().map_err(|e| e.to_string()).and_then(|db| not_in_catalog::add(&db, &selection, &|_| {}));
                 *target.lock().unwrap() = Some(r);
                 ctx.request_repaint();
@@ -705,3 +713,6 @@ impl NotInCatalogState {
         self.rescan = true;
     }
 }
+
+/// The view is open: the search asks the planner for nothing (the user waits for it).
+static USER_WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

@@ -23,7 +23,7 @@
   const de = /^de\b/i.test(navigator.language || '');
   const L = de ? {
     checking: 'Prüfe Browser …', starting: 'Starte …', missing: 'Dieser Browser kann graineo nicht ausführen.', lacks: 'Es fehlt:',
-    works: 'Geht mit: Chrome oder Edge ab Version 113, Safari ab 26 oder Firefox mit WebGPU (Desktop).', desktop: 'Oder die Desktop-App für macOS, Windows und Linux:',
+    works: 'Geht mit: Chrome oder Edge ab Version 113, Safari ab 26 oder Firefox (64 Bit) mit WebGPU (Desktop).', desktop: 'Oder die Desktop-App für macOS, Windows und Linux:',
     loading: 'Programm laden', step1: '1/2', starting2: 'Starten', step2: '2/2',
     first: (mb) => `Erster Start: einmalig ca. ${mb} MB, danach aus dem Browser-Cache`, cached: 'aus dem Browser-Cache',
     net: 'Bitte die Internetverbindung prüfen und neu laden.',
@@ -35,7 +35,7 @@
     failed: 'Laden fehlgeschlagen.', reload: 'Neu laden',
   } : {
     checking: 'Checking browser …', starting: 'Starting …', missing: 'This browser cannot run graineo.', lacks: 'Missing:',
-    works: 'Works with: Chrome or Edge 113 or later, Safari 26 or later, or Firefox with WebGPU (desktop).', desktop: 'Or the desktop app for macOS, Windows and Linux:',
+    works: 'Works with: Chrome or Edge 113 or later, Safari 26 or later, or 64-bit Firefox with WebGPU (desktop).', desktop: 'Or the desktop app for macOS, Windows and Linux:',
     loading: 'Loading program', step1: '1/2', starting2: 'Starting', step2: '2/2',
     first: (mb) => `First start: about ${mb} MB once, then from the browser cache`, cached: 'from the browser cache',
     net: 'Please check the internet connection and reload.',

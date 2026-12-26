@@ -56,6 +56,7 @@ impl Writer {
             let (tx, rx) = mpsc::channel::<Task>();
             let (error, pending, path) = (self.error.clone(), self.pending.clone(), self.db_path.clone());
             let spawned = sysdirs::thread::Builder::new().name("bewertung".into()).spawn(move || {
+                let _user = library::conn::as_user();
                 let mut db: Option<library::db::Db> = None;
                 for a in rx {
                     run_one(a, &mut db, path.as_deref(), &error, &pending);

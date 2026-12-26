@@ -1,8 +1,9 @@
-//! A write of the user gets in between the blocks of background jobs (`library::write_priority`, `Db::bulk_tx`).
+//! A write of the user gets in between the blocks of background jobs (`library::write_priority`, `library::conn`).
 //! The tests share one global counter of announced user writes, so they run one after the other.
 
 use library::db::Db;
-use library::write_priority::{self as wp, BlockTimer};
+use library::conn::as_user;
+use library::write_priority as wp;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -43,14 +44,17 @@ fn background_against_user() -> (Duration, usize) {
         .map(|_| {
             let (q, s, n) = (p.clone(), stop.clone(), blocks.clone());
             std::thread::spawn(move || {
+                let _piece = library::upkeep::wait_for(library::upkeep::Chore::Care, &|| false).unwrap();
                 let db = Db::open(&q).unwrap();
                 while !s.load(Ordering::Relaxed) {
-                    let tx = db.bulk_tx().unwrap();
-                    let t = Instant::now();
-                    while t.elapsed() < Duration::from_millis(50) {
-                        tx.execute("INSERT OR REPLACE INTO info(name, value) VALUES('block', '1')", []).unwrap();
-                    }
-                    tx.commit().unwrap();
+                    db.write_block(|tx, _| -> Result<(), String> {
+                        let t = Instant::now();
+                        while t.elapsed() < Duration::from_millis(50) {
+                            tx.execute("INSERT OR REPLACE INTO info(name, value) VALUES('block', '1')", []).map_err(|e| e.to_string())?;
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
                     n.fetch_add(1, Ordering::Relaxed);
                 }
             })
@@ -59,9 +63,8 @@ fn background_against_user() -> (Duration, usize) {
     std::thread::sleep(Duration::from_millis(200));
     let q = p.clone();
     let longest = std::thread::spawn(move || {
-        wp::mark_user_writer_thread();
-        let mut db = Db::open(&q).unwrap();
-        db.wait_for_locks_quickly().unwrap();
+        let _user = as_user();
+        let db = Db::open(&q).unwrap();
         let mut longest = Duration::ZERO;
         for i in 0..50 {
             let t = Instant::now();
@@ -92,11 +95,11 @@ fn the_writer_thread_does_not_give_way_to_itself() {
     let p = library_file("self");
     let q = p.clone();
     let took = std::thread::spawn(move || {
-        wp::mark_user_writer_thread();
+        let _user = as_user();
         let db = Db::open(&q).unwrap();
         let _announced = wp::user_write();
         let t = Instant::now();
-        db.bulk_tx().unwrap().commit().unwrap();
+        db.write_block(|_, _| Ok::<(), String>(())).unwrap();
         t.elapsed()
     })
     .join()
@@ -132,25 +135,27 @@ fn a_long_announcement_does_not_starve_the_background() {
     assert!(!wp::user_waiting());
 }
 
-/// The block timer ends blocks by time; on the user's thread it never does.
+/// The block timer ends blocks of the background by time; the user's own blocks have no limit.
 #[test]
 fn block_timer_by_time() {
-    let mut t = BlockTimer::with_budget(Duration::from_millis(30));
-    assert!(!t.expired());
-    std::thread::sleep(Duration::from_millis(40));
-    assert!(t.expired());
-    t.restart();
-    assert!(!t.expired());
-    std::thread::spawn(|| {
-        wp::mark_user_writer_thread();
-        let t = BlockTimer::with_budget(Duration::ZERO);
-        assert!(!t.expired());
-    })
-    .join()
-    .unwrap();
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let p = library_file("timer");
+    for (class, ends) in [(library::conn::Class::Background, true), (library::conn::Class::User, false)] {
+        let _piece = library::upkeep::wait_for(library::upkeep::Chore::Care, &|| false).unwrap();
+        let db = Db::open_as(&p, class).unwrap();
+        let (early, late) = db
+            .write_block(|_, t| -> Result<(bool, bool), String> {
+                let early = t.expired();
+                std::thread::sleep(wp::BLOCK_BUDGET + Duration::from_millis(10));
+                Ok((early, t.expired()))
+            })
+            .unwrap();
+        assert_eq!((early, late), (false, ends), "{class:?}");
+    }
+    remove(&p);
 }
 
-/// 20 000 images of the search index are brought up to date in blocks of about 90 ms: a write of the user waits for
+/// 20 000 images of the search index are brought up to date in blocks of about 60 ms: a write of the user waits for
 /// one block at most.
 #[test]
 fn an_index_update_of_many_images_stays_in_short_blocks() {
@@ -172,9 +177,8 @@ fn an_index_update_of_many_images_stays_in_short_blocks() {
     let q = p.clone();
     let s = stop.clone();
     let probe = std::thread::spawn(move || {
-        wp::mark_user_writer_thread();
-        let mut db = Db::open(&q).unwrap();
-        db.wait_for_locks_quickly().unwrap();
+        let _user = as_user();
+        let db = Db::open(&q).unwrap();
         let mut longest = Duration::ZERO;
         while !s.load(Ordering::Relaxed) {
             let t = Instant::now();
@@ -188,7 +192,12 @@ fn an_index_update_of_many_images_stays_in_short_blocks() {
     });
     std::thread::sleep(Duration::from_millis(100));
     let t = Instant::now();
-    assert_eq!(library::search::update_images(&db, &images).unwrap(), 20000);
+    let q = p.clone();
+    let updated = std::thread::spawn(move || {
+        let _piece = library::upkeep::wait_for(library::upkeep::Chore::Index, &|| false).unwrap();
+        library::search::update_images(&Db::open(&q).unwrap(), &images).unwrap()
+    });
+    assert_eq!(updated.join().unwrap(), 20000);
     let total = t.elapsed();
     stop.store(true, Ordering::Relaxed);
     let longest = probe.join().unwrap();

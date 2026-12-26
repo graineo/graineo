@@ -311,6 +311,7 @@ fn writer() -> &'static std::sync::mpsc::Sender<Job> {
         sysdirs::thread::Builder::new()
             .name("turn-writer".into())
             .spawn(move || {
+                let _user = library::conn::as_user();
                 for job in rx {
                     match job {
                         Job::Save(path, copy, s, meta) => {

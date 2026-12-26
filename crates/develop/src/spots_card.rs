@@ -105,7 +105,7 @@ pub fn on_card(image: &pools::GpuImage, s: &Settings) -> Option<Retouched> {
     let dev = pools::shared_gpu().ok()?;
     let _t = pools::gpu_timing::Span::start("retouch on card");
     let trace = std::env::var_os("GRAINEO_RETOUCH_TRACE").is_some();
-    let t0 = std::time::Instant::now();
+    let t0 = sysdirs::clock::Instant::now();
     let total = w * h * 3;
     let spans = spans_of(&boxes, w, total);
     let byte_spans: Vec<(u64, u64)> = spans.iter().map(|&(a, b)| (a as u64 * 2, (b - a) as u64 * 2)).collect();

@@ -97,6 +97,7 @@ impl ImportWatch {
         let (counts, ctx) = (self.counts.clone(), ctx.clone());
         let started = sysdirs::thread::Builder::new().name("import-count".into()).spawn(move || {
             library::preview::low_priority_thread();
+            let _job = library::conn::as_job();
             let n = library::db::Db::standard().ok().map(|db| new_photos(&db, &card, raw_only()));
             let mut counts = counts.lock().unwrap_or_else(|e| e.into_inner());
             // a card taken out meanwhile has no entry any more: its answer is dropped

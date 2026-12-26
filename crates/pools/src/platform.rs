@@ -43,9 +43,48 @@ pub fn background_as_utility(on: bool) {
     background_pool().broadcast(|_| background_priority());
 }
 
+thread_local! {
+    /// What [`set_priority`] set last on this thread (`None`: never set, the system's default).
+    static CURRENT: std::cell::Cell<Option<Priority>> = const { std::cell::Cell::new(None) };
+}
+
+/// What [`set_priority`] set last on this thread (`None`: never set).
+pub fn current_priority() -> Option<Priority> {
+    CURRENT.with(std::cell::Cell::get)
+}
+
+/// While this lives, a thread of the lowest class runs as [`Priority::Utility`] ([`not_starved`]).
+#[must_use = "the thread goes back to the background when the guard is dropped"]
+pub struct NotStarved {
+    raised: bool,
+    /// belongs to the thread it was made on
+    _thread: std::marker::PhantomData<*const ()>,
+}
+
+/// For the short time a background thread holds something others wait for (the write lock of the library): on a busy
+/// computer the lowest class may get no processor time for minutes, and everybody waiting would stand still as long.
+/// Threads of the other classes keep theirs.
+pub fn not_starved() -> NotStarved {
+    let raised = current_priority() == Some(Priority::Background);
+    if raised {
+        set_priority(Priority::Utility);
+    }
+    NotStarved { raised, _thread: std::marker::PhantomData }
+}
+
+impl Drop for NotStarved {
+    fn drop(&mut self) {
+        // a priority set in the meantime stays
+        if self.raised && current_priority() == Some(Priority::Utility) {
+            set_priority(Priority::Background);
+        }
+    }
+}
+
 /// Set the priority of the calling thread (it may be raised or lowered again later).
 pub fn set_priority(p: Priority) {
     let p = if p == Priority::Background && BACKGROUND_AS_UTILITY.load(std::sync::atomic::Ordering::Relaxed) > 0 { Priority::Utility } else { p };
+    CURRENT.with(|c| c.set(Some(p)));
     #[cfg(target_os = "macos")]
     {
         extern "C" {
@@ -534,6 +573,9 @@ pub fn cpu_seconds() -> Option<f64> {
 mod tests {
     use super::*;
 
+    /// [`background_as_utility`] switches the class for the whole process: the tests that look at it run one at a time.
+    static CLASS_SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn linux_cpu_summary_line() {
         // user nice system idle iowait irq softirq steal guest guest_nice
@@ -546,6 +588,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn background_pool_can_run_as_utility_for_tests() {
+        let _one = CLASS_SWITCH.lock().unwrap_or_else(|e| e.into_inner());
         extern "C" {
             fn qos_class_self() -> u32;
         }
@@ -557,6 +600,36 @@ mod tests {
         background_as_utility(false);
         assert!(lifted.iter().all(|&q| q == 0x11), "utility while lifted: {lifted:x?}");
         assert!(qos().iter().all(|&q| q == 0x09), "background again");
+    }
+
+    /// A background thread is lifted while the guard lives and goes back; other threads and a priority set in the
+    /// meantime stay as they are.
+    #[test]
+    fn background_thread_is_lifted_only_while_it_holds_something() {
+        let _one = CLASS_SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+        std::thread::spawn(|| {
+            let current = current_priority;
+            drop(not_starved());
+            assert_eq!(current(), None, "never set: untouched");
+            set_priority(Priority::UserInitiated);
+            {
+                let _g = not_starved();
+                assert_eq!(current(), Some(Priority::UserInitiated), "never lowered");
+            }
+            set_priority(Priority::Background);
+            {
+                let _g = not_starved();
+                assert_eq!(current(), Some(Priority::Utility));
+            }
+            assert_eq!(current(), Some(Priority::Background), "back again");
+            {
+                let _g = not_starved();
+                set_priority(Priority::UserInitiated);
+            }
+            assert_eq!(current(), Some(Priority::UserInitiated), "set in the meantime: stays");
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

@@ -99,7 +99,7 @@ pub(crate) enum RailSignal { Idle, Background, Running }
 
 pub(crate) fn rail_signal(tasks: &[Task]) -> RailSignal {
     if tasks.iter().any(|t| t.rank.tier() < 3) { RailSignal::Running }
-    else if !tasks.is_empty() { RailSignal::Background }
+    else if tasks.iter().any(|t| !t.idle()) { RailSignal::Background }
     else { RailSignal::Idle }
 }
 
@@ -147,7 +147,8 @@ pub fn top_tasks(all: &[Task], seen: &mut std::collections::HashMap<Rank, sysdir
     for t in all.iter().filter(|t| t.rank.quiet()) {
         seen.entry(t.rank).or_insert(now);
     }
-    all.iter().filter(|t| !t.rank.quiet() || seen.get(&t.rank).is_some_and(|s| now.duration_since(*s) >= QUIET_SHOWN_AFTER)).cloned().collect()
+    // (what waits or is paused does not run: only in the list)
+    all.iter().filter(|t| !t.idle()).filter(|t| !t.rank.quiet() || seen.get(&t.rank).is_some_and(|s| now.duration_since(*s) >= QUIET_SHOWN_AFTER)).cloned().collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -157,16 +158,28 @@ pub struct Task {
     pub text: String,
     /// the row of the list when the work describes itself; else it is made from `text` ([`Task::list_row`])
     pub row: Option<crate::activity_row::Row>,
+    /// the chore of the planner it shows: its state (waits, paused) and its buttons come from there (`bg_pause.rs`)
+    pub chore: Option<library::upkeep::Chore>,
 }
 
 impl Task {
     pub fn new(rank: Rank, text: String) -> Task {
-        Task { rank, text, row: None }
+        Task { rank, text, row: None, chore: None }
     }
 
     pub fn with_row(mut self, row: crate::activity_row::Row) -> Task {
         self.row = Some(row);
         self
+    }
+
+    pub fn of(mut self, chore: library::upkeep::Chore) -> Task {
+        self.chore = Some(chore);
+        self
+    }
+
+    /// Does the row say that nothing runs right now (waits, paused)?
+    fn idle(&self) -> bool {
+        self.chore.is_some() && self.list_row().state != crate::activity_row::State::Running
     }
 
     /// The row of the activity list.
@@ -399,16 +412,20 @@ impl App {
             v.push(Task::new(Rank::Started, t));
         }
         if let Some((done, total)) = library::sidecar_import::progress() {
-            v.push(Task::new(Rank::Library, crate::trf!("Begleitdateien einlesen: noch {n}", n = crate::library_ui::thousands(total - done))));
+            v.push(Task::new(Rank::Library, crate::trf!("Begleitdateien einlesen: noch {n}", n = crate::library_ui::thousands(total - done))).of(library::upkeep::Chore::Sidecars));
         }
         let waiting = self.lib.sidecars_waiting();
         if waiting > 0 {
             v.push(Task::new(Rank::Previews, crate::trf!("Begleitdateien: noch {n}", n = crate::library_ui::thousands(waiting))));
         }
         crate::embed_ui::activity_tasks(&mut v);
+        let small = crate::preview_regrow::open();
+        if small > 0 {
+            v.push(Task::new(Rank::Previews, crate::trf!("Vorschauen vergrößern: noch {n}", n = crate::library_ui::thousands(small))).of(library::upkeep::Chore::Developed));
+        }
         if let Some((done, total)) = crate::sigma_refresh::progress() {
             let n = crate::library_ui::thousands(total - done);
-            v.push(crate::bg_pause::mark(Task::new(Rank::Previews, if crate::sigma_refresh::film_stage_running() { crate::trf!("Film-Vorschauen erneuern: noch {n}", n = n) } else if crate::sigma_refresh::look_stage_running() { crate::trf!("Kamera-Look-Vorschauen erneuern: noch {n}", n = n) } else if crate::sigma_refresh::color_stage_running() { crate::trf!("Farb-Vorschauen erneuern: noch {n}", n = n) } else { crate::trf!("Foveon-Vorschauen erneuern: noch {n}", n = n) })));
+            v.push(Task::new(Rank::Previews, if crate::sigma_refresh::film_stage_running() { crate::trf!("Film-Vorschauen erneuern: noch {n}", n = n) } else if crate::sigma_refresh::look_stage_running() { crate::trf!("Kamera-Look-Vorschauen erneuern: noch {n}", n = n) } else if crate::sigma_refresh::color_stage_running() { crate::trf!("Farb-Vorschauen erneuern: noch {n}", n = n) } else { crate::trf!("Foveon-Vorschauen erneuern: noch {n}", n = n) }).of(library::upkeep::Chore::Developed));
         }
         if let Some((true, text)) = crate::remote_access::activity() {
             v.push(Task::new(Rank::Started, text));
@@ -447,6 +464,7 @@ impl App {
                 v.push(Task::new(Rank::Photo, crate::trf!("Lädt {a}", a = e.name)));
             }
         }
+        let mut v = crate::bg_pause::with_state(v);
         v.sort_by_key(|t| t.rank);
         v
     }
@@ -703,7 +721,7 @@ impl App {
         } else if matches!(task.rank, Rank::Library | Rank::Started) && self.lib.post_processing() && task.text.starts_with(crate::tr("Aufnahmedaten")) {
             let (enabled, tip) = crate::upkeep::button_state();
             let buttons: &[(lr::Icon, &str)] = if enabled { &[(lr::Icon::Flash, tip)] } else { &[] };
-            if crate::activity_row::show(ui, &row, buttons).is_some() { crate::upkeep::request_fast(); }
+            if crate::bg_pause::chore_row(ui, task, &row, buttons).is_some() { crate::upkeep::request_fast(); }
         } else if crate::scoring_activity::is_scoring(task.rank) {
             crate::scoring_activity::list_row(ui, task);
         } else if crate::foreign_ui_jobs::is_ours(task) {
@@ -719,9 +737,9 @@ impl App {
                 None => {}
             }
         } else if task.rank == Rank::Masks {
-            if crate::activity_row::show(ui, &row, &cancel).is_some() { *action = Some(Click::CancelMasks); }
+            if crate::bg_pause::chore_row(ui, task, &row, &cancel).is_some() { *action = Some(Click::CancelMasks); }
         } else {
-            crate::activity_row::show(ui, &row, &[]);
+            crate::bg_pause::chore_row(ui, task, &row, &[]);
         }
     }
 

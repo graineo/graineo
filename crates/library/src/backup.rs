@@ -158,6 +158,8 @@ pub fn claim_second_catch_up(db: &Db) -> bool {
 
 /// Catch up the second target: copy the newest daily backup there once it is reachable again ([`copy_to_second`]).
 pub fn catch_up_second(db: &Db) -> Result<SecondCopy, String> {
+    // (a backup does not wait for the end of the user's pause)
+    let _job = db.conn.as_job().map_err(|e| e.to_string())?;
     crate::backup_view::refuse()?;
     SECOND_TRIED.store(crate::now(), std::sync::atomic::Ordering::Relaxed);
     pools::platform::background_priority();
@@ -408,8 +410,43 @@ pub(crate) fn materialize(p: &Path, out: &Path) -> Result<(), String> {
     if is_packed(p) {
         unpack(p, out)
     } else {
-        std::fs::copy(p, out).map(|_| ()).map_err(|e| format!("{}: {e}", out.display()))
+        std::fs::copy(p, out).map_err(|e| format!("{}: {e}", out.display()))?;
+        take_in_wal(p, out)
     }
+}
+
+/// The last changes of a plain library file may still lie in its `-wal` (a library set aside by a restore after a
+/// crash): taken into the copy `out`, which is one complete file afterwards.
+fn take_in_wal(p: &Path, out: &Path) -> Result<(), String> {
+    let with = |p: &Path, ext: &str| PathBuf::from(format!("{}{ext}", p.display()));
+    let wal = with(p, "-wal");
+    if std::fs::metadata(&wal).map_or(true, |m| m.len() == 0) {
+        return Ok(());
+    }
+    let r = std::fs::copy(&wal, with(out, "-wal")).map_err(|e| e.to_string()).and_then(|_| {
+        let c = rusqlite::Connection::open(out).map_err(|e| e.to_string())?;
+        let busy: i64 = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+        if busy == 0 { Ok(()) } else { Err("-wal".into()) }
+    });
+    for ext in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(with(out, ext));
+    }
+    r.map_err(|e| format!("{}: {e}", wal.display()))
+}
+
+const KEPT: &str = "library-before-restore-";
+
+/// When a library was set aside by a restore (Unix seconds), from its name.
+pub fn kept_at(p: &Path) -> Option<i64> {
+    p.file_name()?.to_str()?.strip_prefix(KEPT)?.strip_suffix(".sqlite")?.parse().ok()
+}
+
+/// Libraries set aside by a restore, next to the library, newest first.
+pub fn list_kept(db_path: &Path) -> Vec<PathBuf> {
+    let Some(dir) = db_path.parent() else { return Vec::new() };
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| kept_at(p).is_some()).collect()).unwrap_or_default();
+    v.sort_by_key(|p| std::cmp::Reverse(kept_at(p)));
+    v
 }
 
 /// The monthly backup kept besides the [`KEEP`] newest: of the backups older than those, the oldest one of the newest
@@ -464,6 +501,8 @@ fn drop_superseded(packed: &Path) {
 /// (`quick_check`) and the packed file decoded and compared before it replaces today's backup or displaces older
 /// ones. Runs quietly: the calling thread goes to the background (efficiency cores, throttled disk), one core.
 pub fn create_backup(db: &Db) -> Result<(PathBuf, u64), String> {
+    // (a backup does not wait for the end of the user's pause)
+    let _job = db.conn.as_job().map_err(|e| e.to_string())?;
     // viewing a backup: its copy is never backed up (and the real backups are not cleaned up from there)
     crate::backup_view::refuse()?;
     pools::platform::background_priority();
@@ -544,6 +583,8 @@ const ACTION_KEEP_SECS: u64 = 7 * 86_400;
 /// is never counted or removed with the daily ones. Backups of the same kind older than 7 days are removed, the
 /// newest of each kind always stays. Checked and packed like the daily backup.
 pub fn create_action_backup(db: &Db, kind: &str) -> Result<(PathBuf, u64), String> {
+    // (a backup does not wait for the end of the user's pause)
+    let _job = db.conn.as_job().map_err(|e| e.to_string())?;
     crate::backup_view::refuse()?;
     pools::platform::background_priority();
     let kind: String = kind.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
@@ -744,7 +785,7 @@ pub fn apply_pending_restore(db_path: &Path) -> Option<Result<Restored, String>>
             let _ = std::fs::remove_file(&part);
             return Err(format!("Wiederherstellung: IDs nicht übernommen: {e}"));
         }
-        let kept = db_path.with_file_name(format!("library-before-restore-{}.sqlite", crate::now()));
+        let kept = db_path.with_file_name(format!("{KEPT}{}.sqlite", crate::now()));
         let with = |p: &Path, ext: &str| PathBuf::from(format!("{}{ext}", p.display()));
         let mut moved: Vec<&str> = Vec::new();
         for ext in ["", "-wal", "-shm"] {
@@ -1168,6 +1209,19 @@ mod tests {
         assert!(db.conn.query_row("SELECT count(*) FROM search_word", [], |r| r.get::<_, i64>(0)).is_ok());
         let kept: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("library-before-restore-")).collect();
         assert!(!kept.is_empty(), "the library before the restore is kept");
+        drop(db);
+        // … and offered for restoring itself (GitHub 68), with changes that are still in its -wal
+        let kept = list_kept(&lib);
+        assert_eq!(kept.len(), 1);
+        let c = rusqlite::Connection::open(&kept[0]).unwrap();
+        c.pragma_update(None, "journal_mode", "WAL").unwrap();
+        c.execute("CREATE TABLE late_change (x)", []).unwrap();
+        assert!(std::fs::metadata(format!("{}-wal", kept[0].display())).unwrap().len() > 0);
+        schedule_restore(&lib, &kept[0]).unwrap();
+        apply_pending_restore(&lib).unwrap().unwrap();
+        drop(c);
+        let db = Db::open(&lib).unwrap();
+        assert_eq!(db.conn.query_row("SELECT count(*) FROM late_change", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
         drop(db);
         std::fs::remove_dir_all(d).unwrap();
     }

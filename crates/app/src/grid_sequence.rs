@@ -98,6 +98,26 @@ pub fn place_of_slot(display: &[(i64, Group)], block: &HashSet<i64>, slot: usize
     Some(Place { group, before })
 }
 
+/// The place of a move when its turn has come: `group` in front of the tile `target` (its pictures; `None`: at the end of
+/// the group) as chosen in the list, `moved` the photos that move. A step before it may have taken the target elsewhere:
+/// the photos follow it into its new group, but not into "Beiseite" (then they go where it stood). `None` when none of
+/// the target's pictures is in the collection any more.
+pub fn place_now(state: &State, group: Group, target: Option<&[i64]>, moved: &[i64]) -> Option<Place> {
+    let Some(target) = target else { return Some(Place { group, before: None }) };
+    let moved: HashSet<i64> = moved.iter().copied().collect();
+    let groups: HashMap<i64, Group> = state.groups().into_iter().flat_map(|(g, v)| v.into_iter().map(move |b| (b, g))).collect();
+    // the photos that stay, in the order of the axis
+    let stays: Vec<(i64, Group)> = state.photos.iter().map(|p| p.0).filter(|b| !moved.contains(b)).filter_map(|b| Some((b, *groups.get(&b)?))).collect();
+    let members = || stays.iter().enumerate().filter(|(_, (b, _))| target.contains(b));
+    // a tile stands in front of its first picture: in the group it was shown in, else in the one it went to
+    let found = members().find(|(_, (_, g))| *g == group).or_else(|| members().find(|(_, (_, g))| *g != Group::Aside));
+    if let Some((_, &(b, g))) = found {
+        return Some(Place { group: g, before: Some(b) });
+    }
+    let (at, _) = members().next()?;
+    Some(Place { group, before: stays[at..].iter().find(|(_, g)| *g == group).map(|x| x.0) })
+}
+
 /// Would dropping at the spot leave everything as it is? The block stands together in one group and the spot is
 /// directly in front of it, inside it or directly behind it, and the place is in that same group.
 pub fn place_is_noop(display: &[(i64, Group)], block: &HashSet<i64>, slot: usize, at_row_end: bool) -> bool {
@@ -210,6 +230,29 @@ mod tests {
         assert_eq!(place_of_slot(&s, &set(&[3]), 4, false, false), Some(Place { group: A, before: Some(5) }));
         assert_eq!(place_of_slot(&s, &set(&[4]), 4, false, false), Some(Place { group: A, before: Some(5) }));
         assert!(place_of_slot(&[], &set(&[1]), 0, false, false).is_none());
+    }
+
+    #[test]
+    fn a_place_follows_its_target_when_its_turn_comes() {
+        use library::collection_sequence::Chapter;
+        // 1 2 | 3 4 5 (chapter A) | 6 (chapter B)
+        let mut st = State { photos: (1..=6).map(|i| (i, i as f64, false)).collect(), ..State::default() };
+        st.chapters = vec![Chapter { id: 1, position: 2.5, title: String::new() }, Chapter { id: 2, position: 5.5, title: String::new() }];
+        let at = |group, before| Some(Place { group, before });
+        assert_eq!(place_now(&st, A, Some(&[4]), &[1]), at(A, Some(4)));
+        assert_eq!(place_now(&st, A, None, &[1]), at(A, None));
+        // the target went to another chapter meanwhile
+        assert_eq!(place_now(&st, Group::Lead, Some(&[6]), &[1]), at(B, Some(6)));
+        // a tile of several pictures: the first one that stays, in the group it was shown in
+        assert_eq!(place_now(&st, A, Some(&[5, 2, 4]), &[1]), at(A, Some(4)));
+        assert_eq!(place_now(&st, A, Some(&[4, 5]), &[4]), at(A, Some(5)));
+        // set aside meanwhile: where it stood
+        st.photos[3].2 = true;
+        assert_eq!(place_now(&st, A, Some(&[4]), &[1]), at(A, Some(5)));
+        assert_eq!(place_now(&st, A, Some(&[4]), &[1, 5]), at(A, None));
+        assert_eq!(place_now(&st, Group::Aside, Some(&[4]), &[1]), at(Group::Aside, Some(4)));
+        // no longer in the collection
+        assert_eq!(place_now(&st, A, Some(&[99]), &[1]), None);
     }
 
     #[test]

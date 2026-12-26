@@ -281,6 +281,7 @@ fn legacy_pink(ui: &mut egui::Ui, n: usize) {
     }, |ui| {
         let settle = |label: Option<u8>| {
             sysdirs::thread::background("foreign-pink", move || {
+                let _user = library::conn::as_user();
                 let r = library::db::Db::standard().map_err(|e| e.to_string()).and_then(|db| library::foreign_questions::settle_legacy_pink(&db, label));
                 match r {
                     Ok(_) => library::settings::set(PINK_DONE, serde_json::json!(true)),

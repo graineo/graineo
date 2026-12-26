@@ -483,6 +483,8 @@ pub fn start_sidecar_writer(db_path: PathBuf, pause: fn()) {
     WRITER_STARTED.call_once(move || {
         let _ = std::thread::Builder::new().name("begleitdateien-schreiber".into()).spawn(move || {
             pools::platform::background_priority();
+            // changes of the user on their way to the files: not held up by the pause of the background work
+            let _job = crate::conn::as_job();
             let mut db: Option<Db> = None;
             loop {
                 wait_wake(std::time::Duration::from_secs(30));
@@ -525,7 +527,10 @@ thread_local! {
 /// Run `f` with this thread's read connection to the library (`None`: there is no library or it is too old, or it
 /// cannot be opened right now).
 pub(crate) fn with_conn<T>(f: impl FnOnce(&Connection) -> Option<T>) -> Option<T> {
-    try_with_conn(|c| Ok(f(c))).ok().flatten()
+    try_with_conn(|c| Ok(f(c))).unwrap_or_else(|e| {
+        eprintln!("library not readable right now: {e}");
+        None
+    })
 }
 
 /// Like [`with_conn`], telling apart "there is no library" (`Ok(None)` without calling `f`) from "the library could
@@ -585,18 +590,27 @@ pub fn locate_in(c: &Connection, image: &Path) -> Option<(i64, bool)> {
 }
 
 fn lookup_in(c: &Connection, image: &Path) -> rusqlite::Result<Option<(i64, bool)>> {
-    let (Some(parent), Some(file_name)) = (image.parent(), image.file_name()) else { return Ok(None) };
-    let dir = format!("{}/", parent.to_string_lossy().trim_end_matches('/'));
-    let name = crate::nfc(&file_name.to_string_lossy());
-    let dir = crate::nfc(&dir);
-    c.prepare_cached(
-        "SELECT d.id, d.xmp_read IS NOT NULL FROM root_folder s
-         JOIN folder o ON o.root = s.id AND o.path = substr(?1, length(s.path) + 1)
-         JOIN file d ON d.folder = o.id AND d.name = ?2
-         WHERE substr(?1, 1, length(s.path)) = s.path LIMIT 1",
-    )?
-    .query_row(params![dir, name], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)))
-    .optional()
+    let Some((dir, name)) = dir_and_name(image) else { return Ok(None) };
+    c.prepare_cached(&format!("SELECT d.id, d.xmp_read IS NOT NULL {FILE_AT}"))?.query_row(params![dir, name], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?))).optional()
+}
+
+/// The file `d` at a path: folder `?1` with "/" at its end, name `?2` ([`dir_and_name`]). `CROSS JOIN` keeps SQLite to
+/// this order (root folders, folder, file, each by its index): left to itself it read the whole table `file` for one
+/// path, tens of thousands of rows each time a photo was opened or exported.
+const FILE_AT: &str = "FROM root_folder s
+     CROSS JOIN folder o ON o.root = s.id AND o.path = substr(?1, length(s.path) + 1)
+     CROSS JOIN file d ON d.folder = o.id AND d.name = ?2
+     WHERE substr(?1, 1, length(s.path)) = s.path LIMIT 1";
+
+fn dir_and_name(image: &Path) -> Option<(String, String)> {
+    let dir = format!("{}/", image.parent()?.to_string_lossy().trim_end_matches('/'));
+    Some((crate::nfc(&dir), crate::nfc(&image.file_name()?.to_string_lossy())))
+}
+
+/// File id of the photo at this path (`None`: not in this library, which may be an older one).
+pub(crate) fn file_at(c: &Connection, image: &Path) -> Option<i64> {
+    let (dir, name) = dir_and_name(image)?;
+    c.prepare_cached(&format!("SELECT d.id {FILE_AT}")).ok()?.query_row(params![dir, name], |r| r.get(0)).optional().ok().flatten()
 }
 
 #[derive(Clone, Debug, Default)]
@@ -972,6 +986,7 @@ fn remember_unsaved(file: i64, copy: String, e: String) {
 fn start_writer() -> Option<Sender<(PathBuf, Vec<(i64, String, u64)>)>> {
     let (tx, rx) = channel::<(PathBuf, Vec<(i64, String, u64)>)>();
     let spawned = std::thread::Builder::new().name("entwicklung-speichern".into()).spawn(move || {
+        let _user = crate::conn::as_user();
         let mut db: Option<Db> = None;
         for (path, items) in rx {
             let mut last = String::new();
@@ -1336,6 +1351,37 @@ pub fn set_meta(file: i64, copy: Option<&str>, m: (u8, i8, u8)) {
     send(file, copy, |p| p.meta = Some(m));
 }
 
+/// Rate files of the library `db` right away, in one block: `new` gets each file's flag from `files` and its present
+/// rating. For work on a library it has open (import): [`set_meta`] always writes to the app's own library.
+pub(crate) fn rate_files(db: &Db, files: &[(i64, bool)], new: impl Fn(bool, (u8, i8, u8)) -> (u8, i8, u8)) -> R<()> {
+    // a sidecar not read yet: take it over first (it must not overwrite the rating later)
+    let mut unread = Vec::new();
+    for (file, _) in files {
+        let owner = crate::pair_version::mark_owner_file(&db.conn, *file);
+        if db.conn.prepare_cached("SELECT xmp_read IS NULL FROM file WHERE id = ?1").and_then(|mut st| st.query_row([owner], |r| r.get(0)).optional()).map_err(f)?.unwrap_or(false) {
+            unread.push(owner);
+        }
+    }
+    if !unread.is_empty() {
+        crate::sidecar_import::import_files(db, &unread)?;
+    }
+    let now = crate::now();
+    db.write_block(|tx, _| -> R<()> {
+        for (file, existed) in files {
+            let file = crate::pair_version::mark_owner_file(tx, *file);
+            let old = rating(tx, file, None).unwrap_or((0, 0, 0));
+            let m = new(*existed, old);
+            if m != old {
+                tx.prepare_cached("UPDATE image SET stars = ?2, flag = ?3, label = ?4, rating_time = ?5, changed = ?5 WHERE file = ?1 AND copy IS NULL")
+                    .and_then(|mut st| st.execute(params![file, m.0, m.1, m.2, now]))
+                    .map_err(f)?;
+                queue_sidecar(tx, file)?;
+            }
+        }
+        Ok(())
+    })
+}
+
 /// Wait until every saved change has reached the library (quitting, tests). At most `max` long; `true`: all written.
 pub fn flush(max: std::time::Duration) -> bool {
     let t = sysdirs::clock::Instant::now();
@@ -1444,6 +1490,24 @@ mod develop_scan_tests {
 #[cfg(test)]
 mod lookup_tests {
     use super::*;
+
+    #[test]
+    fn a_path_is_found_without_reading_all_files() {
+        let dir = std::env::temp_dir().join(format!("graineo-file-at-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::db::Db::open(&dir.join("library.sqlite")).unwrap();
+        db.conn.execute_batch("INSERT INTO root_folder(id, path, name, origin) VALUES(1, '/a/', 'a', 'own'); INSERT INTO folder(id, root, path) VALUES(1, 1, 'b/'); INSERT INTO file(id, folder, name, format) VALUES(7, 1, 'x.jpg', 'JPG');").unwrap();
+        assert_eq!(file_at(&db.conn, Path::new("/a/b/x.jpg")), Some(7));
+        assert_eq!(locate_in(&db.conn, Path::new("/a/b/x.jpg")).map(|f| f.0), Some(7));
+        assert_eq!(file_at(&db.conn, Path::new("/a/x.jpg")), None);
+        let mut st = db.conn.prepare(&format!("EXPLAIN QUERY PLAN SELECT d.id {FILE_AT}")).unwrap();
+        let plan: Vec<String> = st.query_map(["", ""], |r| r.get(3)).unwrap().flatten().collect();
+        assert!(!plan.iter().any(|p| p.starts_with("SCAN d") || p.starts_with("SCAN o")), "{plan:?}");
+        drop(st);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// V2 (review 1.9.0): a library that cannot be read is an error, not "not in the library" (which made saving
     /// fall back to a sidecar next to a photo of the library); a missing library is "not in the library".

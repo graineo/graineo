@@ -195,8 +195,8 @@ impl LibraryView {
     /// Library preview of a photo (the large level; the small one while the large is missing), shown in a field until
     /// its development is there (`photo_compare_ui.rs`).
     pub fn compare_texture(&mut self, image: i64) -> Option<TextureHandle> {
-        let file = self.rows.get(*self.index.get(&image)?)?.file;
-        self.texture(file, preview::large())
+        self.index.get(&image)?;
+        self.texture(image, preview::large())
     }
 
     /// Request the previews the comparison shows (large level for fields and faces), in the queue after the visible
@@ -208,10 +208,10 @@ impl LibraryView {
             for b in list {
                 let Some(&i) = self.index.get(b) else { continue };
                 let z = &self.rows[i];
-                if self.textures.contains_key(&(z.file, level)) || wanted.contains(&(z.file, level)) {
+                if self.textures.contains_key(&(z.image, level)) || wanted.contains(&(z.image, level)) {
                     continue;
                 }
-                wanted.push((z.file, level));
+                wanted.push((z.image, level));
                 jobs.push(self.task(z, level));
             }
         }
@@ -237,6 +237,7 @@ impl LibraryView {
         let ctx = self.quick_ctx.clone();
         let _ = sysdirs::thread::Builder::new().name("compare-hints".into()).spawn(move || {
             pools::platform::set_priority(pools::platform::Priority::Utility);
+            let _job = library::conn::as_job();
             let db = path.and_then(|p| Db::open(&p).ok());
             let files: Vec<i64> = tasks.iter().map(|t| t.0).collect();
             let stored = db.as_ref().map(|d| sq::load(&d.conn, &files)).unwrap_or_default();

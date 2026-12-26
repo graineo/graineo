@@ -115,7 +115,7 @@ fn thumb_job(path: &Path, format: &str) -> Option<egui::ColorImage> {
     } else {
         library::preview::load(path, format, level).ok()?.0
     };
-    if level <= 1024 {
+    if level <= library::preview::SMALL_MAX {
         let dir = staging_folder();
         let _ = sysdirs::vfs::create_dir_all(&dir);
         let target = dir.join(format!("{:016x}-{level}.jpg", key(path)));

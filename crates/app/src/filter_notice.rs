@@ -101,18 +101,42 @@ pub fn empty_state(ui: &mut egui::Ui, rect: egui::Rect, hidden: usize, parts: &[
     clicked
 }
 
+/// The count of a filmstrip header, with the place of the active photo in the shown sequence in front of it when
+/// there is one: "928", "232 / 928" (`position` counts from 0; thin spaces group the thousands).
+pub fn position_text(position: Option<usize>, n: usize) -> String {
+    let t = crate::library_ui::thousands;
+    match position.filter(|p| *p < n) {
+        Some(p) => format!("{} / {}", t(p + 1), t(n)),
+        None => t(n),
+    }
+}
+
 /// Source and count of a filmstrip header: "Ordner · 64 Fotos", while something filters "Ordner · 0 von 64" and
-/// [`strip_filter`] behind it (`total`: photos of the source before the filters). Returns whether × was clicked.
-pub fn strip_count(ui: &mut egui::Ui, title: &str, n: usize, total: usize, parts: &[Part], height: f32) -> bool {
+/// [`strip_filter`] behind it (`total`: photos of the source before the filters). `position`: index of the active
+/// photo in the shown sequence ("Ordner · 232 / 928 Fotos", issue #58); the text then keeps the width of its widest
+/// place, so nothing behind it moves while stepping through the photos. Returns whether × was clicked.
+pub fn strip_count(ui: &mut egui::Ui, title: &str, n: usize, position: Option<usize>, total: usize, parts: &[Part], height: f32) -> bool {
     let fill = |key: &str, b: String, c: String| crate::menu::i18n::fill_names(crate::tr(key), &[("a", title), ("b", &b), ("c", &c)]);
-    let count = if !parts.is_empty() {
-        fill("{a} · {b} von {c}", n.to_string(), total.max(n).to_string())
-    } else if n == 1 {
-        fill("{a} · 1 Foto", String::new(), String::new())
-    } else {
-        fill("{a} · {b} Fotos", n.to_string(), String::new())
+    let text = |position: Option<usize>| {
+        if !parts.is_empty() {
+            fill("{a} · {b} von {c}", position_text(position, n), crate::library_ui::thousands(total.max(n)))
+        } else if n == 1 {
+            fill("{a} · 1 Foto", String::new(), String::new())
+        } else {
+            fill("{a} · {b} Fotos", position_text(position, n), String::new())
+        }
     };
-    ui.add(egui::Label::new(egui::RichText::new(count).small()).truncate());
+    let position = position.filter(|p| *p < n && n > 1);
+    let shown = ui.add(egui::Label::new(egui::RichText::new(text(position)).small()).truncate()).rect.width();
+    if position.is_some() {
+        // as wide as the last place of the sequence (the most digits): the rest is kept free behind the text
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        let widest = ui.painter().layout_no_wrap(text(Some(n - 1)), font, lr::TEXT()).size().x.ceil();
+        let free = (widest - shown).min(ui.available_width());
+        if free > 0.5 {
+            ui.add_space(free);
+        }
+    }
     !parts.is_empty() && strip_filter(ui, parts, height)
 }
 
@@ -130,6 +154,16 @@ pub fn strip_filter(ui: &mut egui::Ui, parts: &[Part], height: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn position_stands_in_front_of_the_count() {
+        assert_eq!(position_text(None, 928), "928");
+        assert_eq!(position_text(Some(231), 928), "232 / 928");
+        assert_eq!(position_text(Some(0), 1200), "1 / 1\u{202f}200");
+        assert_eq!(position_text(Some(1199), 1200), "1\u{202f}200 / 1\u{202f}200");
+        // an index outside the sequence (list just changed) shows the count alone
+        assert_eq!(position_text(Some(5), 5), "5");
+    }
 
     fn camera() -> Part {
         Part::new("Kamera", Some("SIGMA DP3 Merrill".into()))

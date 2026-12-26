@@ -150,9 +150,13 @@ pub trait Host: Send + Sync {
     fn export_may_replace(&self, target: &Path, image: i64, beside: bool) -> bool;
     /// An export wrote the file `written`: remembered, so a later export may replace it (and only such files).
     fn export_note_output(&self, _written: &Path) {}
-    /// An export `written` into a folder of the library joins it, stacked with its original `image`; outside the
-    /// library nothing happens.
+    /// Note the file `written`, exported from `image`: it joins the library, stacked with its original, when the batch
+    /// has ended ([`Self::export_batch_ended`]). Never waits for the library.
     fn export_take_in(&self, written: &Path, image: i64) -> Result<(), String>;
+    /// The batch has ended (also cancelled): the noted files that lie in a folder of the library join it.
+    fn export_batch_ended(&self) -> Result<(), String> {
+        Ok(())
+    }
     /// Move the existing file `target` to the trash (system trash; on network drives the drive's own trash folder).
     /// Never deletes: without a trash this fails.
     fn trash(&self, target: &Path) -> Result<(), String>;

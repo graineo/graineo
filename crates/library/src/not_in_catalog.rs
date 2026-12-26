@@ -107,9 +107,14 @@ pub fn ignored_list(db: &Db) -> HashSet<String> {
 
 /// Remember folders that should no longer be shown as "not in catalog".
 pub fn ignore(db: &Db, cache_key: &[String]) -> Result<(), String> {
-    let mut all: BTreeSet<String> = ignored_list(db).into_iter().collect();
-    all.extend(cache_key.iter().cloned());
-    with_retry(|| db.set_info(IGNORED, &all.iter().cloned().collect::<Vec<_>>().join("\n")).map_err(|e| e.to_string()))
+    with_retry(|| {
+        db.update_info(IGNORED, |old| {
+            let mut all: BTreeSet<String> = old.unwrap_or_default().lines().filter(|l| !l.is_empty()).map(String::from).collect();
+            all.extend(cache_key.iter().cloned());
+            Some(all.into_iter().collect::<Vec<_>>().join("\n"))
+        })
+        .map_err(|e| e.to_string())
+    })
 }
 
 /// Show all remembered folders again.
@@ -162,11 +167,14 @@ pub fn search_report(db: &Db, progress: &dyn Fn(&str), other_drives: bool) -> Re
     let mut out = Vec::new();
     let mut skipped = Vec::new();
     let (mut n_ignored, mut n_removed) = (0usize, 0usize);
-    // name (lower case) and size of the library's photos: "probably already there"
-    let library_files: HashSet<(String, i64)> = {
-        let mut st = db.conn.prepare("SELECT lower(name), size FROM file WHERE size > 0").map_err(|e| e.to_string())?;
-        let v = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).map_err(|e| e.to_string())?.flatten().collect();
-        v
+    // name (lower case) and size of the library's photos: "probably already there" (read when the first photo outside the
+    // library is found, ordinarily never)
+    let library_files: std::cell::OnceCell<HashSet<(String, i64)>> = std::cell::OnceCell::new();
+    let read_files = || -> HashSet<(String, i64)> {
+        db.conn
+            .prepare("SELECT lower(name), size FROM file WHERE size > 0")
+            .and_then(|mut st| st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).map(|v| v.flatten().collect()))
+            .unwrap_or_default()
     };
     let all_stems = stems.clone();
     for s in stems {
@@ -216,7 +224,7 @@ pub fn search_report(db: &Db, progress: &dyn Fn(&str), other_drives: bool) -> Re
                         count += 1;
                         let len = e.metadata().map_or(0, |m| m.len());
                         bytes += len;
-                        if library_files.contains(&(name.to_lowercase(), len as i64)) {
+                        if library_files.get_or_init(read_files).contains(&(name.to_lowercase(), len as i64)) {
                             known_files += 1;
                         }
                         *formats.entry(f.to_string()).or_default() += 1;
@@ -279,6 +287,35 @@ pub fn add(db: &Db, selection: &[(i64, String)], progress: &dyn Fn(&str)) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lists in `info` are read and written in one step (`Db::update_info`): folders ignored at the same moment are
+    /// all kept.
+    #[test]
+    fn folders_ignored_together_are_all_kept() {
+        let dir = std::env::temp_dir().join(format!("graineo-ignore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("library.sqlite");
+        let db = Db::open(&path).unwrap();
+        for round in 0..30 {
+            clear_ignored(&db).unwrap();
+            let start = std::sync::Barrier::new(6);
+            std::thread::scope(|s| {
+                for n in 0..6 {
+                    let (path, start) = (&path, &start);
+                    s.spawn(move || {
+                        let _user = crate::conn::as_user();
+                        let own = Db::open(path).unwrap();
+                        start.wait();
+                        ignore(&own, &[format!("/a/{n}/")]).unwrap();
+                    });
+                }
+            });
+            assert_eq!(ignored_list(&db).len(), 6, "round {round}");
+        }
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// QA 1.8.0-test.6: "Nicht in der Bibliothek" said 9 while 8 photos waited for the held-folders question. Not a
     /// miscount: the 9th photo lies in a new subfolder of a selection folder (only some photos added). The sync neither

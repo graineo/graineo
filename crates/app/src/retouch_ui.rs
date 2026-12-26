@@ -229,7 +229,7 @@ fn source_for(ctx: &Context, p: [f32; 2], radius: f32, view: Option<&ShownImage>
         let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
         PENDING.lock().unwrap_or_else(|e| e.into_inner()).push(Pending { center: p, provisional, slot: slot.clone() });
         let ctx = ctx.clone();
-        std::thread::spawn(move || {
+        sysdirs::thread::spawn(move || {
             let found = develop::spots::suggest_source(&rgb, w, h, p, radius);
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
             ctx.request_repaint();

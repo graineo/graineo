@@ -205,6 +205,7 @@ pub fn start(from_scratch: bool) {
     CANCEL.store(false, Ordering::SeqCst);
     sysdirs::thread::spawn(move || {
         lower_priority();
+        let _job = library::conn::as_job();
         let finish = |message: String| {
             let mut st = STATE.lock().unwrap();
             st.running = false;

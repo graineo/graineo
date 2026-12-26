@@ -54,11 +54,13 @@ pub fn keyword_paths(db: &Db, image: i64) -> R<Vec<String>> {
 /// Create or find a keyword chain given as stored path ("Orte|Italien|Rom", the sidecar and Lightroom form);
 /// returns the ID of the leaf. Only `|` separates: typed input goes through [`crate::keywords::resolve`].
 pub fn create_keyword(db: &Db, path: &str) -> R<Option<i64>> {
-    let mut parent: Option<i64> = None;
-    for part in path.split('|').map(str::trim).filter(|t| !t.is_empty()).take(crate::keywords::MAX_DEPTH) {
-        parent = Some(crate::keywords::child(&db.conn, parent, part)?);
-    }
-    Ok(parent)
+    db.write_block(|c, _| {
+        let mut parent: Option<i64> = None;
+        for part in path.split('|').map(str::trim).filter(|t| !t.is_empty()).take(crate::keywords::MAX_DEPTH) {
+            parent = Some(crate::keywords::child(c, parent, part)?);
+        }
+        Ok(parent)
+    })
 }
 
 /// The keywords of a file's state replace the photo's keywords, except its people (keywords of a person, from the faces or
@@ -95,26 +97,18 @@ fn people_path(db: &Db, image: i64, path: &str) -> bool {
 
 /// Set (replace) an image's keywords and remember it as an own change.
 pub fn set_keywords(db: &Db, image: i64, paths: &[String], time: i64, own: bool) -> R<()> {
-    // all or nothing (a savepoint works inside a caller's transaction too): an error after the DELETE left the photo
+    // all or nothing (also inside a caller's transaction): an error after the DELETE left the photo
     // without any keyword before 0.108
-    db.conn.execute_batch("SAVEPOINT set_keywords").map_err(f)?;
-    let r = (|| -> R<()> {
-        db.conn.execute("DELETE FROM image_keyword WHERE image = ?1", [image]).map_err(f)?;
+    db.write_block(|c, _| -> R<()> {
+        c.execute("DELETE FROM image_keyword WHERE image = ?1", [image]).map_err(f)?;
         for p in paths {
             if let Some(s) = create_keyword(db, p)? {
-                db.conn.execute("INSERT OR IGNORE INTO image_keyword(image, keyword) VALUES(?1, ?2)", params![image, s]).map_err(f)?;
+                c.execute("INSERT OR IGNORE INTO image_keyword(image, keyword) VALUES(?1, ?2)", params![image, s]).map_err(f)?;
             }
         }
-        db.conn.execute("UPDATE image SET keywords_time = ?2, keywords_changed = CASE WHEN ?3 THEN ?2 ELSE keywords_changed END WHERE id = ?1", params![image, time, own]).map_err(f)?;
+        c.execute("UPDATE image SET keywords_time = ?2, keywords_changed = CASE WHEN ?3 THEN ?2 ELSE keywords_changed END WHERE id = ?1", params![image, time, own]).map_err(f)?;
         Ok(())
-    })();
-    match r {
-        Ok(()) => db.conn.execute_batch("RELEASE set_keywords").map_err(f)?,
-        Err(e) => {
-            let _ = db.conn.execute_batch("ROLLBACK TO set_keywords; RELEASE set_keywords");
-            return Err(e);
-        }
-    }
+    })?;
     // own changes (keywords, people): only this image's search entry is renewed, not the whole index
     if own {
         let _ = crate::search::update_image(db, image);

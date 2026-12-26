@@ -15,6 +15,12 @@ use crate::sensor_raw::{Overlay, SensorRaw, DEMOSAIC, VALUE_ROWS};
 use crate::{App, Tab};
 
 impl App {
+    /// Can the sensor view show something of this photo? Only RAW files hold sensor data; open already, it can always
+    /// be left again (the filmstrip may have moved on to a JPEG).
+    pub(crate) fn sensor_offered(&self) -> bool {
+        self.tab == Tab::Sensor || self.active_entry().is_none_or(|i| matches!(engine::image_kind::of(&self.entries[i].path), ImageKind::Raw | ImageKind::Foveon))
+    }
+
     /// Sensor view of a Bayer/X-Trans RAW (not X3F, not JPEG)?
     pub(crate) fn sensor_raw_active(&self) -> bool {
         self.tab == Tab::Sensor && self.current.as_ref().is_some_and(|c| c.loaded.facts.is_some() && engine::image_kind::of(&self.entries[c.index].path) == ImageKind::Raw)

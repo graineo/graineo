@@ -32,7 +32,10 @@ pub fn read_own(path: &Path, format: &str) -> Option<Capture> {
         let size = x3f::read_image_size(path);
         let e = [true, false].into_iter().find_map(|large| x3f::exif::parse_jpeg_exif(&x3f::read_embedded_jpeg_up_to(path, large, 128 * 1024).ok()?));
         let Some(e) = e else {
-            return size.map(|(w, h)| Capture { width: Some(w), height: Some(h), ..Capture::default() });
+            // SD9 and SD10 embed no JPEG: their shooting data stand in the property list of the file
+            let c = photo_meta::sigma_lens::read_props(path).map(|p| capture_of_props(&p)).unwrap_or_default();
+            let c = Capture { width: size.map(|s| s.0), height: size.map(|s| s.1), ..c };
+            return (c != Capture::default()).then_some(c);
         };
         // the lens as the development names it (PROP of the SD cameras, EXIF LensModel of the sd Quattro); the fixed
         // lenses of the DP cameras come from the table by camera name (`add_fixed_lens`)
@@ -57,17 +60,48 @@ pub fn read_own(path: &Path, format: &str) -> Option<Capture> {
 }
 
 
+/// Shooting data from the property list of an X3F (what the cameras before the DP/SD15 generation write instead
+/// of an EXIF block).
+fn capture_of_props(p: &x3f::PropList) -> Capture {
+    let shot = photo_meta::x3f_shot::shot_from_x3f_props(p);
+    let model = shot.model.clone().unwrap_or_default();
+    Capture {
+        lens: photo_meta::sigma_lens::interchangeable(&model).then(|| photo_meta::sigma_lens::lens_from_props(p)).flatten(),
+        camera: shot.model,
+        maker: shot.make,
+        aperture: shot.f_number,
+        focal: shot.focal_length,
+        iso: shot.iso.map(i64::from),
+        time: shot.exposure_time,
+        capture: shot.date.as_deref().and_then(date),
+        ..Capture::default()
+    }
+}
+
 pub fn capture_of(e: photo_meta::image::Properties, path: &Path, format: &str) -> Capture {
-    // EXIF name, then the table of fixed-lens cameras (no file access), then the lens ID of the makernote
+    // EXIF name, then the table of fixed-lens cameras (no file access), then what the makernote says
     let lens = e.lens.or_else(|| photo_meta::fixed_lens::fixed_lens_of(e.maker.as_deref().unwrap_or(""), e.camera.as_deref()?).map(str::to_string));
-    let lens = lens.or_else(|| {
-        if photo_meta::formats::is_raw(format) {
-            makernote_lens(path)
-        } else {
-            jpeg_makernote_lens(path, format, e.maker.as_deref(), e.camera.as_deref())
-        }
-    });
+    let lens = lens.or_else(|| unnamed_lens(path, format, e.maker.as_deref(), e.camera.as_deref()));
     Capture { camera: e.camera, maker: e.maker, lens, aperture: e.aperture, focal: e.focal, iso: e.iso, time: e.time, capture: e.capture, width: None, height: None, orientation: e.orientation.filter(|o| (1..=8).contains(o)) }
+}
+
+/// The lens of a file whose EXIF block names none, best source first:
+/// 1. a lens ID resolved by the lens database (RAWs: the decoder's makernote reader; Pentax and Ricoh camera JPEGs:
+///    the K-mount ID), which gives the product name;
+/// 2. the makernote's own words (`photo_meta::exif_header`: a name as text or the focal range and apertures);
+/// 3. the XMP packet a RAW converter embedded (`aux:Lens`).
+/// Nothing is guessed: an unknown or ambiguous ID gives no name.
+fn unnamed_lens(path: &Path, format: &str, maker: Option<&str>, camera: Option<&str>) -> Option<String> {
+    let raw = photo_meta::formats::is_raw(format);
+    if let Some(name) = raw.then(|| makernote_lens(path)).flatten() {
+        return Some(name);
+    }
+    let h = photo_meta::exif_header::read(path)?;
+    let k_mount = || {
+        let (id, sub) = h.pentax_lens_id.filter(|_| !raw)?;
+        pentax_lens_name(id, sub, maker?, camera?, h.props.focal, h.props.aperture)
+    };
+    k_mount().or_else(|| h.maker_lens.clone()).or_else(|| h.xmp_lens())
 }
 
 
@@ -81,7 +115,7 @@ pub fn rawler_metadata(path: &Path) -> Option<rawler::decoders::RawMetadata> {
     let limits: &[u64] = if crw { &[u64::MAX] } else { &[1 << 20, 6 << 20] };
     for &limit in limits {
         let mut b = Vec::new();
-        std::fs::File::open(path).ok()?.take(limit).read_to_end(&mut b).ok()?;
+        sysdirs::vfs::File::open(path).ok()?.take(limit).read_to_end(&mut b).ok()?;
         let whole = (b.len() as u64) < limit;
         let src = rawler::rawsource::RawSource::new_from_shared_vec(std::sync::Arc::new(b)).with_path(path);
         let meta = catch_unwind(AssertUnwindSafe(|| {
@@ -141,18 +175,6 @@ fn makernote_lens(path: &Path) -> Option<String> {
     crate::lens_db_name(&meta.lens?)
 }
 
-
-/// Pentax and Ricoh JPEGs straight from the camera often carry no EXIF lens name, only the lens ID in the makernote
-/// (ImageIO does not read it). The name comes from the K-mount lens database of the RAW decoder, as for the same
-/// camera's PEF and DNG. Nothing is guessed: an unknown or ambiguous ID gives no name.
-fn jpeg_makernote_lens(path: &Path, format: &str, maker: Option<&str>, camera: Option<&str>) -> Option<String> {
-    if format != "JPG" || !maker.is_some_and(|m| matches!(m.trim().to_ascii_uppercase().split_whitespace().next(), Some("PENTAX" | "RICOH"))) {
-        return None;
-    }
-    let h = photo_meta::exif_header::read(path)?;
-    let (id, sub) = h.pentax_lens_id?;
-    pentax_lens_name(id, sub, maker?, camera?, h.props.focal, h.props.aperture)
-}
 
 /// Name of a Pentax K-mount lens from its makernote ID. The focal length and f-number of the shot only tell apart
 /// third-party lenses that share an ID.

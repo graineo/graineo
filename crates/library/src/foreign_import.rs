@@ -207,6 +207,7 @@ pub fn start(db_path: PathBuf, plan: Plan) -> Arc<Job> {
     let job = Arc::new(Job { control: Arc::new(Control::default()), result: Mutex::new(None) });
     let j = job.clone();
     let _ = std::thread::Builder::new().name("foreign-import".into()).spawn(move || {
+        let _job = crate::conn::as_job();
         pools::platform::background_priority();
         let r = Db::open(&db_path).map_err(|e| e.to_string()).and_then(|db| import(&db, &plan, &j.control));
         if let Ok(mut g) = j.result.lock() {

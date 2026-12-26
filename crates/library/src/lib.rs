@@ -48,10 +48,12 @@ pub mod manage;
 pub mod collection_sequence;
 pub mod duplicates;
 pub mod series;
+pub mod series_days;
 pub mod merge;
 pub mod engine_host;
 pub mod export_link;
 pub mod export_outputs;
+pub mod export_pending;
 pub mod series_quality;
 pub mod duplicate_cleanup;
 pub mod trash_batch;
@@ -148,6 +150,7 @@ pub mod keywords;
 pub mod keyword_arrange;
 pub mod keyword_rules;
 pub mod keyword_suggest;
+pub mod conn;
 pub mod content_keywords;
 pub mod safe_replace;
 mod safe_replace_sys;
@@ -157,6 +160,7 @@ pub mod develop_snapshot;
 pub mod mask_raster;
 pub mod sidecar_import;
 pub mod location;
+mod lock_priority;
 pub mod places;
 pub mod relocate;
 pub mod move_folder;
@@ -205,7 +209,7 @@ pub fn data_dir() -> PathBuf {
     sysdirs::app_data_dir().unwrap_or_else(sysdirs::temp_dir).join(APP)
 }
 
-/// Safety net for test runs without `GRAINEO_DATA_DIR`: a cargo test binary (`…/deps/…`) gets
+/// Safety net for runs without `GRAINEO_DATA_DIR`: a test program gets
 /// its own empty folder in the temp directory and never opens the real library, previews or settings.
 pub fn test_binary_dir() -> Option<PathBuf> {
     sysdirs::test_program_dir()
@@ -354,6 +358,15 @@ pub fn free(p: &Path) -> Option<u64> {
 
 #[cfg(test)]
 mod test_safety {
+    /// For tests that write or delete at the default places: ends them unless these lie in a folder of the test run.
+    pub(crate) fn own_folders() {
+        let own = super::test_binary_dir().expect("not a test program");
+        for p in [super::data_dir(), super::cache_folder()] {
+            assert!(p.starts_with(&own) || std::env::var_os("GRAINEO_DATA_DIR").is_some_and(|d| !d.is_empty() && p.starts_with(d)), "{}", p.display());
+            assert!(!sysdirs::users_data_dir().is_some_and(|u| p.starts_with(u.join(super::APP))), "{}", p.display());
+        }
+    }
+
     /// A cargo test binary is recognised, so `data_dir()` never points at the real library during tests.
     #[test]
     fn test_binary_gets_own_folder() {

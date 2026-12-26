@@ -82,7 +82,6 @@ pub fn run(db: &Db, max: usize, cancel: &AtomicBool, pace: &dyn Fn() -> Pace, pr
         r
     };
     let total = open.len();
-    let mut any_exif = false;
     for chunk in open.chunks(BLOCK) {
         let p = pace();
         pools::platform::set_priority(p.priority);
@@ -99,31 +98,30 @@ pub fn run(db: &Db, max: usize, cancel: &AtomicBool, pace: &dyn Fn() -> Pace, pr
                 .collect();
             parts.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect()
         });
-        let tx = db.bulk_tx().map_err(f)?;
-        for r in read {
-            if let Some(a) = r.exif {
-                crate::exif::store(&tx, r.id, r.x3f, a, r.readable).map_err(f)?;
-                out.exif += 1;
-                any_exif = true;
+        let named = db.write_block(|tx, _| -> Result<Vec<i64>, String> {
+        let mut named = Vec::new();
+        for r in &read {
+            if let Some(a) = r.exif.clone() {
+                crate::exif::store(tx, r.id, r.x3f, a, r.readable).map_err(f)?;
             }
-            if let Some(t) = r.text {
-                crate::textmeta::store(&tx, r.id, t, r.readable).map_err(f)?;
+            if let Some(t) = r.text.clone() {
+                crate::textmeta::store(tx, r.id, t, r.readable).map_err(f)?;
             }
             if let Some(position) = r.place {
-                if crate::places::store(&tx, r.id, if r.readable { 1 } else { -1 }, position).map_err(f)? {
-                    out.named.push(r.id);
+                if crate::places::store(tx, r.id, if r.readable { 1 } else { -1 }, position).map_err(f)? {
+                    named.push(r.id);
                 }
             }
-            out.done += 1;
         }
-        tx.commit().map_err(f)?;
+        Ok(named)
+        })?;
+        out.named.extend(named);
+        out.exif += read.iter().filter(|r| r.exif.is_some()).count();
+        out.done += read.len();
         progress(&out, total);
         if cancel.load(Ordering::Relaxed) {
             return Ok(out);
         }
-    }
-    if any_exif {
-        crate::exif::add_fixed_lens(db)?;
     }
     Ok(out)
 }
@@ -196,6 +194,32 @@ mod tests {
         assert_eq!(place("da.jpg"), 1);
         assert_eq!(place("weg.jpg"), -1);
         assert_eq!(open_count(&db), 0, "nothing left for the next pass");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A photo removed from the library while its header was being read: the pass goes on with the others (it ended
+    /// with "FOREIGN KEY constraint failed" and left them for a later run).
+    #[test]
+    fn a_photo_removed_meanwhile_does_not_end_the_pass() {
+        let d = std::env::temp_dir().join(format!("graineo-header-pass-gone-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&d).unwrap();
+        let db = Db::open(&d.join("library.sqlite")).unwrap();
+        let root = db.create_root(&format!("{}/", d.display()), "t", "own", None).unwrap();
+        let folder = db.create_folder(root, "", None).unwrap();
+        for n in ["a.jpg", "gone.jpg", "z.jpg"] {
+            std::fs::write(d.join(n), b"\xFF\xD8 no real JPEG").unwrap();
+            db.conn.execute("INSERT INTO file(folder, name, format) VALUES(?1, ?2, 'JPG')", rusqlite::params![folder, n]).unwrap();
+        }
+        // the pace is asked after the files were chosen and before they are read
+        let pace = || {
+            db.conn.execute("DELETE FROM file WHERE name = 'gone.jpg'", []).unwrap();
+            Pace { priority: Priority::Utility, threads: 1 }
+        };
+        let p = run(&db, 100, &AtomicBool::new(false), &pace, &|_, _| {}).unwrap();
+        assert_eq!(p.done, 3);
+        assert_eq!(open_count(&db), 0, "the two others are done");
+        assert_eq!(db.conn.query_row("SELECT count(*) FROM place", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
         drop(db);
         let _ = std::fs::remove_dir_all(&d);
     }

@@ -387,8 +387,9 @@ pub fn build(cities: &str, admin1: &str, countries: &str) -> Result<Vec<u8>, Str
 /// place name.
 pub(crate) fn store(c: &rusqlite::Connection, file: i64, state: i64, position: Option<(f64, f64)>) -> rusqlite::Result<bool> {
     let place = position.and_then(|(lat, lon)| lookup(lat, lon));
-    c.execute(
-        "INSERT OR REPLACE INTO place(file, state, latitude, longitude, city, region, country, country_code, name) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+    let stored = c.execute(
+        "INSERT OR REPLACE INTO place(file, state, latitude, longitude, city, region, country, country_code, name)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 WHERE EXISTS (SELECT 1 FROM file WHERE id = ?1)",
         rusqlite::params![
             file,
             state,
@@ -401,7 +402,7 @@ pub(crate) fn store(c: &rusqlite::Connection, file: i64, state: i64, position: O
             place.as_ref().map(Place::display),
         ],
     )?;
-    Ok(place.is_some())
+    Ok(stored > 0 && place.is_some())
 }
 
 /// The place of a file as stored, if it has one.
@@ -463,13 +464,15 @@ pub fn backfill_known(db: &Db, max: usize, cancel: &AtomicBool, progress: &dyn F
         r
     };
     for chunk in known.chunks(500) {
-        let tx = db.bulk_tx().map_err(f)?;
-        for &(file, lat, lon) in chunk {
-            if store(&tx, file, 1, Some((lat, lon))).map_err(f)? {
-                out.named.push(file);
+        out.named.extend(db.write_block(|tx, _| -> Result<Vec<i64>, String> {
+            let mut named = Vec::new();
+            for &(file, lat, lon) in chunk {
+                if store(tx, file, 1, Some((lat, lon))).map_err(f)? {
+                    named.push(file);
+                }
             }
-        }
-        tx.commit().map_err(f)?;
+            Ok(named)
+        })?);
         out.done += chunk.len();
         progress(out.done);
         if cancel.load(Ordering::Relaxed) {
@@ -506,13 +509,15 @@ pub fn backfill_files(db: &Db, max: usize, cancel: &AtomicBool, progress: &dyn F
                     .collect();
                 parts.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect()
             });
-            let tx = db.bulk_tx().map_err(f)?;
-            for (file, readable, position) in read {
-                if store(&tx, file, if readable { 1 } else { -1 }, position).map_err(f)? {
-                    out.named.push(file);
+            out.named.extend(db.write_block(|tx, _| -> Result<Vec<i64>, String> {
+                let mut named = Vec::new();
+                for &(file, readable, position) in &read {
+                    if store(tx, file, if readable { 1 } else { -1 }, position).map_err(f)? {
+                        named.push(file);
+                    }
                 }
-            }
-            tx.commit().map_err(f)?;
+                Ok(named)
+            })?);
             out.done += chunk.len();
             progress(out.done);
             if cancel.load(Ordering::Relaxed) {

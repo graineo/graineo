@@ -23,6 +23,7 @@ use image::RgbImage;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::db::Db;
+use crate::series_days::Open;
 
 type R<T> = Result<T, String>;
 
@@ -38,6 +39,8 @@ fn e(x: rusqlite::Error) -> String {
 /// 4: a series never spans folders, a Sigma SFD file (X3I, which holds a bracket itself) never joins single frames;
 /// the cover of an exposure bracket is its middle exposure.
 pub const ALGO: i64 = 4;
+/// SQL condition of a stack row: an automatic series the user never touched (the background grouping owns it).
+const UNTOUCHED: &str = "origin = 'auto' AND reviewed IS NULL";
 /// Version of the image signature (`image_quality.signature`).
 pub const SIGNATURE_VERSION: i64 = 1;
 /// Length of an image signature in bytes: 8 bytes difference hash + 64 cells × Lab (3 bytes).
@@ -674,7 +677,7 @@ pub struct Stats {
     pub stacks_created: usize,
     pub stacks_removed: usize,
     pub stacks_kept: usize,
-    /// days left for later: shooting data or previews of their photos are not there yet ([`regroup_ready`])
+    /// days left for later: shooting data or previews of their photos are not there yet ([`regroup_days`])
     pub waiting_days: usize,
     pub ms: u128,
 }
@@ -714,32 +717,32 @@ fn fingerprint(d: &DayItems) -> i64 {
     h as i64
 }
 
-/// Images in stacks the grouping must not touch (anything except untouched automatic series).
-fn fixed_images(conn: &Connection) -> R<HashSet<i64>> {
-    let mut st = conn.prepare("SELECT si.image FROM stack_image si JOIN stack s ON s.id = si.stack WHERE s.origin <> 'auto' OR s.reviewed IS NOT NULL OR si.pinned = 1").map_err(e)?;
-    let v = st.query_map([], |r| r.get::<_, i64>(0)).map_err(e)?.collect::<Result<HashSet<_>, _>>().map_err(e);
-    v
+/// Condition on `file d` for a list of days (parameter 1).
+fn day_filter(filter: Option<&str>) -> &'static str {
+    if filter.is_some() { "AND substr(d.capture_time, 1, 10) IN (SELECT value FROM json_each(?1))" } else { "" }
 }
 
-fn load_days(conn: &Connection) -> R<BTreeMap<String, DayItems>> {
-    let fixed = fixed_images(conn)?;
+/// The photos to group of the days `filter` ([`Open::filter`]; `None`: of every day). Not those in stacks the grouping
+/// must not touch (anything except untouched automatic series).
+fn load_days(conn: &Connection, filter: Option<&str>) -> R<BTreeMap<String, DayItems>> {
+    // (`CROSS JOIN` keeps this order: the days are picked in one table, everything else is looked up)
     let mut st = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT b.id, d.id, d.folder, d.name, d.format, coalesce(d.camera, ''), d.capture_time, d.aperture, d.time, d.iso,
                     b.stars + 10 * (b.flag = 1), q.signature IS NOT NULL, v.file IS NOT NULL, d.exif = 0 AND d.status = 0
-             FROM image b JOIN file d ON d.id = b.file
+             FROM file d CROSS JOIN image b ON b.file = d.id AND b.copy IS NULL
              LEFT JOIN image_quality q ON q.file = d.id
              LEFT JOIN image_vector v ON v.file = d.id
-             WHERE b.copy IS NULL AND d.status NOT IN (3, 4) AND d.capture_time IS NOT NULL AND d.format <> 'VIDEO'",
-        )
+             WHERE d.status NOT IN (3, 4) AND d.capture_time IS NOT NULL AND d.format <> 'VIDEO' {}
+               AND NOT EXISTS (SELECT 1 FROM stack_image si JOIN stack s ON s.id = si.stack WHERE si.image = b.id AND (s.origin <> 'auto' OR s.reviewed IS NOT NULL OR si.pinned = 1))
+             ORDER BY b.id",
+            day_filter(filter)
+        ))
         .map_err(e)?;
     let mut days: BTreeMap<String, DayItems> = BTreeMap::new();
-    let mut rows = st.query([]).map_err(e)?;
+    let mut rows = st.query(rusqlite::params_from_iter(filter)).map_err(e)?;
     while let Some(r) = rows.next().map_err(e)? {
         let image: i64 = r.get(0).map_err(e)?;
-        if fixed.contains(&image) {
-            continue;
-        }
         let capture: String = r.get(6).map_err(e)?;
         let Some(secs) = crate::pairs::seconds(&capture) else { continue };
         let name: String = r.get(3).map_err(e)?;
@@ -850,8 +853,17 @@ pub fn new_series_collapsed() -> bool {
 
 /// Write the groups of one day: untouched automatic stacks of the day (or containing its photos) that match a new
 /// group exactly are kept as they are (collapsed state, id); the others are replaced. One short transaction.
-fn write_day(conn: &Connection, day: &str, groups: &[Group], images: &HashSet<i64>, print: i64, stats: &mut Stats) -> R<()> {
-    let tx = conn.unchecked_transaction().map_err(e)?;
+fn write_day(db: &Db, day: &str, groups: &[Group], images: &HashSet<i64>, print: i64, complete: bool, stats: &mut Stats) -> R<()> {
+    let (kept, created, removed) = db.write_block(|tx, _| write_day_in(tx, day, groups, images, print, complete))?;
+    stats.stacks_kept += kept;
+    stats.stacks_created += created;
+    stats.stacks_removed += removed;
+    Ok(())
+}
+
+/// [`write_day`] inside its transaction: stacks (kept, created, removed).
+fn write_day_in(tx: &Connection, day: &str, groups: &[Group], images: &HashSet<i64>, print: i64, complete: bool) -> R<(usize, usize, usize)> {
+    let (mut kept, mut created, mut removed) = (0, 0, 0);
     // automatic stacks of this day or holding one of its photos (time corrected from another day)
     let mut old: HashMap<i64, Vec<i64>> = HashMap::new();
     {
@@ -883,7 +895,7 @@ fn write_day(conn: &Connection, day: &str, groups: &[Group], images: &HashSet<i6
             )
             .map_err(e)?;
             old.remove(&id);
-            stats.stacks_kept += 1;
+            kept += 1;
             continue;
         }
         // members leave their previous automatic stack first (one stack per photo)
@@ -900,18 +912,14 @@ fn write_day(conn: &Connection, day: &str, groups: &[Group], images: &HashSet<i6
         for (p, img) in g.images.iter().enumerate() {
             ins.execute(params![img, id, p as i64 + 1]).map_err(e)?;
         }
-        stats.stacks_created += 1;
+        created += 1;
     }
     for id in old.keys() {
         tx.execute("DELETE FROM stack WHERE id = ?1", [id]).map_err(e)?;
-        stats.stacks_removed += 1;
+        removed += 1;
     }
-    tx.execute(
-        "INSERT INTO stack_day_state(day, fingerprint, algo) VALUES(?1, ?2, ?3) ON CONFLICT(day) DO UPDATE SET fingerprint = excluded.fingerprint, algo = excluded.algo",
-        params![day, print, ALGO],
-    )
-    .map_err(e)?;
-    tx.commit().map_err(e)
+    crate::series_days::grouped(tx, day, print, complete)?;
+    Ok((kept, created, removed))
 }
 
 /// Members of stacks the library shows: photos whose file is not hidden for good (status 4, deleted or hidden in
@@ -922,66 +930,102 @@ const SHOWN_MEMBERS: &str = "SELECT si.stack, si.image FROM stack_image si JOIN 
 /// stacks too: a stack of one photo has no cover, order or members to fold – it would only put a stack mark on a
 /// single photo (⌘G and the Lightroom import refuse fewer than two photos for the same reason).
 pub fn remove_broken(conn: &Connection) -> R<usize> {
-    conn.execute(&format!("DELETE FROM stack WHERE id NOT IN (SELECT stack FROM ({SHOWN_MEMBERS}) GROUP BY stack HAVING count(*) >= 2)"), []).map_err(e)
+    let ids = broken(conn)?;
+    let mut st = conn.prepare_cached("DELETE FROM stack WHERE id = ?1").map_err(e)?;
+    for id in &ids {
+        st.execute([id]).map_err(e)?;
+    }
+    Ok(ids.len())
 }
 
-/// Group the library: only days whose photos changed since the last run (or all with `force`), one short
-/// transaction per day. `cancel` is asked between days. Fixed stacks (user, Lightroom, reviewed) are never changed.
+/// The stacks [`remove_broken`] removes.
+fn broken(conn: &Connection) -> R<Vec<i64>> {
+    let mut st = conn.prepare(&format!("SELECT id FROM stack WHERE id NOT IN (SELECT stack FROM ({SHOWN_MEMBERS}) GROUP BY stack HAVING count(*) >= 2)")).map_err(e)?;
+    let r = st.query_map([], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+    Ok(r)
+}
+
+/// Group the library: only days whose photos changed since the last run ([`crate::series_days`]; or all with `force`),
+/// one short transaction per day. `cancel` is asked between days. Fixed stacks (user, Lightroom, reviewed) are never
+/// changed.
 pub fn regroup(db: &Db, force: bool, cancel: &dyn Fn() -> bool) -> R<Stats> {
-    regroup_with_progress(db, force, cancel, &|_, _| {})
+    let open = if force { Open { all: true, stacks: true, ..Open::default() } } else { crate::series_days::open(&db.conn)? };
+    regroup_days(db, &open, force, cancel, &|_, _| {}, false)
 }
 
-/// [`regroup`] that tells its progress: capture days looked at, days in total.
-pub fn regroup_with_progress(db: &Db, force: bool, cancel: &dyn Fn() -> bool, progress: &dyn Fn(usize, usize)) -> R<Stats> {
-    regroup_ready(db, force, cancel, progress, None)
-}
-
-/// [`regroup_with_progress`] that leaves days for later whose photos are not complete yet: shooting data not read
-/// (`file.exif = 0`) or a file in `waiting` (its preview, and so its signature, is not there yet). Grouped without
-/// them, a bracket fell apart into pieces (QA 1.5.0-test.5: garden 2 + 2 + 2, sunset 4 + 3 for two minutes after an
-/// import). `None`: group every day as it is (the caller gave up waiting).
-pub fn regroup_ready(db: &Db, force: bool, cancel: &dyn Fn() -> bool, progress: &dyn Fn(usize, usize), waiting: Option<&HashSet<i64>>) -> R<Stats> {
+/// [`regroup`] of the days `open`. With `wait` it leaves days for later whose photos are not complete yet: shooting
+/// data not read (`file.exif = 0`) or no signature (the preview is not there yet). Grouped without them, a bracket fell
+/// apart into pieces (QA 1.5.0-test.5: garden 2 + 2 + 2, sunset 4 + 3 for two minutes after an import). Without: every
+/// day as it is (the caller gave up waiting).
+///
+/// `progress`: days grouped, days to group; not called when there are none.
+pub fn regroup_days(db: &Db, open: &Open, force: bool, cancel: &dyn Fn() -> bool, progress: &dyn Fn(usize, usize), wait: bool) -> R<Stats> {
     let t = sysdirs::clock::Instant::now();
     let conn = &db.conn;
-    let days = load_days(conn)?;
-    let mut stats = Stats { days: days.len(), ..Stats::default() };
-    progress(0, days.len());
-    let known: HashMap<String, (i64, i64)> = {
-        let mut st = conn.prepare("SELECT day, fingerprint, algo FROM stack_day_state").map_err(e)?;
-        let v = st.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
-        v
-    };
-    for (k, (day, d)) in days.iter().enumerate() {
+    let mut stats = Stats::default();
+    if open.is_empty() {
+        return Ok(stats);
+    }
+    let days = if open.all || !open.days.is_empty() { load_days(conn, open.filter().as_deref())? } else { BTreeMap::new() };
+    stats.days = days.len();
+    let known = crate::series_days::states(conn)?;
+    let (mut todo, mut later, mut same) = (Vec::new(), Vec::new(), Vec::new());
+    for (day, d) in &days {
+        let print = fingerprint(d);
+        // without a signature: a preview that did not come for a long time
+        let complete = !d.unread && d.items.iter().all(|i| d.sig.contains(&i.file));
+        match known.get(day) {
+            Some(k) if !force && k.grouped(print) => {
+                if !k.is_noted(complete) {
+                    same.push((day, print, complete));
+                }
+            }
+            _ if wait && !complete => later.push(day.as_str()),
+            _ => todo.push((day, d, print, complete)),
+        }
+    }
+    stats.waiting_days = later.len();
+    for block in same.chunks(200) {
+        db.write_block(|tx, _| block.iter().try_for_each(|(day, print, complete)| crate::series_days::grouped(tx, day, *print, *complete)))?;
+    }
+    for block in later.chunks(200) {
+        db.write_block(|tx, _| crate::series_days::wait_for(tx, block))?;
+    }
+    for (k, (day, d, print, complete)) in todo.iter().enumerate() {
         if cancel() {
             break;
         }
-        progress(k, days.len());
-        let print = fingerprint(d);
-        if !force && known.get(day) == Some(&(print, ALGO)) {
-            continue;
-        }
-        if let Some(w) = waiting {
-            if d.unread || d.items.iter().any(|i| w.contains(&i.file)) {
-                stats.waiting_days += 1;
-                continue;
-            }
-        }
+        progress(k, todo.len());
         let files: Vec<i64> = d.items.iter().map(|i| i.file).collect();
         let images: Vec<i64> = d.items.iter().map(|i| i.image).collect();
         let (sigs, vecs) = load_similarity_data(conn, &files)?;
         let never = never_pairs(conn, &images)?;
         let sim = similarity_from(&sigs, &vecs);
         let groups = group(&d.items, &sim, &never);
-        write_day(conn, day, &groups, &images.iter().copied().collect(), print, &mut stats)?;
+        write_day(db, day, &groups, &images.iter().copied().collect(), *print, *complete, &mut stats)?;
         stats.regrouped_days += 1;
     }
-    // days without photos any more: their automatic stacks go
     if !cancel() {
-        for day in known.keys().filter(|d| !days.contains_key(*d)) {
-            conn.execute("DELETE FROM stack WHERE origin = 'auto' AND reviewed IS NULL AND day = ?1", [day]).map_err(e)?;
-            conn.execute("DELETE FROM stack_day_state WHERE day = ?1", [day]).map_err(e)?;
+        // days without photos any more: their automatic stacks go
+        let gone = known.keys().filter(|d| !days.contains_key(*d) && (open.all || open.days.binary_search(d).is_ok()));
+        for day in gone {
+            db.write_block(|tx, _| -> R<()> {
+                tx.execute("DELETE FROM stack WHERE origin = 'auto' AND reviewed IS NULL AND day = ?1", [day]).map_err(e)?;
+                crate::series_days::forget(tx, day)
+            })?;
         }
-        stats.stacks_removed += remove_broken(conn)?;
+        // stacks that lost members: looked for without the write lock, then only what was found
+        if crate::series_days::open(conn)?.stacks {
+            let found = !broken(conn)?.is_empty();
+            stats.stacks_removed += db.write_block(|tx, _| -> R<usize> {
+                let n = if found { remove_broken(tx)? } else { 0 };
+                crate::series_days::stacks_checked(tx)?;
+                Ok(n)
+            })?;
+        }
+        if open.all {
+            db.write_block(|tx, _| crate::series_days::all_seen(tx))?;
+        }
     }
     stats.ms = t.elapsed().as_millis();
     Ok(stats)
@@ -990,11 +1034,7 @@ pub fn regroup_ready(db: &Db, force: bool, cancel: &dyn Fn() -> bool, progress: 
 /// Forget the grouping state of the days of these images, so the next run groups them again (after the user
 /// split or dissolved a stack).
 pub fn invalidate_days_of(conn: &Connection, images: &[i64]) -> R<()> {
-    let mut st = conn.prepare_cached("DELETE FROM stack_day_state WHERE day = (SELECT substr(d.capture_time, 1, 10) FROM image b JOIN file d ON d.id = b.file WHERE b.id = ?1)").map_err(e)?;
-    for i in images {
-        st.execute([i]).map_err(e)?;
-    }
-    Ok(())
+    crate::series_days::mark_days_of(conn, images)
 }
 
 // ───────────────────────────────────────────── signatures (background)
@@ -1009,25 +1049,24 @@ pub struct SignatureTask {
     pub orientation: Option<i64>,
 }
 
-/// The query of [`files_without_signature`].
-const WITHOUT_SIGNATURE: &str = "SELECT d.id, s.path || o.path || d.name, coalesce(d.size, 0), coalesce(d.mtime, 0), d.orientation
-         FROM file d JOIN folder o ON o.id = d.folder JOIN root_folder s ON s.id = o.root
+/// Files of the days `open` that need an image signature: originals with capture time (series candidates) without one,
+/// newest first.
+pub fn files_without_signature(db: &Db, open: &Open) -> Vec<SignatureTask> {
+    if !open.all && open.days.is_empty() {
+        return Vec::new();
+    }
+    let filter = open.filter();
+    let Ok(mut st) = db.conn.prepare(&format!(
+        "SELECT d.id, s.path || o.path || d.name, coalesce(d.size, 0), coalesce(d.mtime, 0), d.orientation
+         FROM file d CROSS JOIN folder o ON o.id = d.folder JOIN root_folder s ON s.id = o.root
          LEFT JOIN image_quality q ON q.file = d.id
-         WHERE d.capture_time IS NOT NULL AND d.status NOT IN (3, 4) AND d.format <> 'VIDEO' AND q.signature IS NULL
-         ORDER BY d.capture_time DESC";
-
-/// The query plan of [`files_without_signature`] (test hook `GRAINEO_SERIES_TRACE`: a large library's time course).
-pub fn signature_query_plan(db: &Db) -> Vec<String> {
-    let Ok(mut st) = db.conn.prepare(&format!("EXPLAIN QUERY PLAN {WITHOUT_SIGNATURE}")) else { return Vec::new() };
-    st.query_map([], |r| r.get::<_, String>(3)).map(|it| it.flatten().collect()).unwrap_or_default()
-}
-
-/// Files that need an image signature: originals with capture time (series candidates) without one, newest first.
-pub fn files_without_signature(db: &Db) -> Vec<SignatureTask> {
-    let Ok(mut st) = db.conn.prepare(WITHOUT_SIGNATURE) else {
+         WHERE d.capture_time IS NOT NULL AND d.status NOT IN (3, 4) AND d.format <> 'VIDEO' AND q.signature IS NULL {}
+         ORDER BY d.capture_time DESC",
+        day_filter(filter.as_deref())
+    )) else {
         return Vec::new();
     };
-    st.query_map([], |r| Ok(SignatureTask { file: r.get(0)?, path: r.get(1)?, size: r.get(2)?, mtime: r.get(3)?, orientation: r.get(4)? }))
+    st.query_map(rusqlite::params_from_iter(filter), |r| Ok(SignatureTask { file: r.get(0)?, path: r.get(1)?, size: r.get(2)?, mtime: r.get(3)?, orientation: r.get(4)? }))
         .map(|it| it.flatten().collect())
         .unwrap_or_default()
 }
@@ -1315,7 +1354,7 @@ impl Change {
 
 /// A short write transaction that takes the write lock at once: the snapshot for ⌘Z and the change see the same state.
 fn begin(db: &Db) -> R<rusqlite::Transaction<'_>> {
-    rusqlite::Transaction::new_unchecked(&db.conn, rusqlite::TransactionBehavior::Immediate).map_err(e)
+    db.begin_write()
 }
 
 fn lr_id_used(conn: &Connection, lr_id: i64) -> bool {
@@ -1434,6 +1473,29 @@ pub fn dissolve(db: &Db, stack: i64) -> R<Change> {
     tx.execute("DELETE FROM stack WHERE id = ?1", [stack]).map_err(e)?;
     tx.commit().map_err(e)?;
     Ok(Change::new(before))
+}
+
+/// Automatic series the user never touched (not reviewed, no cover chosen, nothing taken out: `origin = 'auto'`), as
+/// the grid shows them. The number of the question when the detection is switched off.
+pub fn untouched_count(conn: &Connection) -> R<usize> {
+    conn.query_row(&format!("SELECT count(*) FROM stack WHERE {UNTOUCHED} AND algo >= {ALGO}"), [], |r| r.get::<_, i64>(0)).map(|n| n as usize).map_err(e)
+}
+
+/// Dissolve every automatic series the user never touched, as one change (one ⌘Z step). Stacks of the user, of
+/// Lightroom and reviewed or changed series stay. No pair is remembered as "never together" (nobody split these
+/// photos apart) and the grouping state of their days is forgotten, so a detection switched on again finds them
+/// again. Returns the change and the number of stacks dissolved.
+pub fn dissolve_untouched(db: &Db) -> R<(Change, usize)> {
+    let tx = begin(db)?;
+    let ids: Vec<i64> = {
+        let mut st = tx.prepare(&format!("SELECT id FROM stack WHERE {UNTOUCHED}")).map_err(e)?;
+        let v = st.query_map([], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
+        v
+    };
+    let before = snapshot(&tx, &ids, &[])?;
+    tx.execute(&format!("DELETE FROM stack WHERE {UNTOUCHED}"), []).map_err(e)?;
+    tx.commit().map_err(e)?;
+    Ok((Change::new(before), ids.len()))
 }
 
 /// Take one photo out of its stack; it is never grouped with the others again.
@@ -2023,16 +2085,18 @@ mod tests {
         for i in 1..=3 {
             add(&db, i, &format!("2024-05-11T14:00:0{i}"));
         }
-        let none = HashSet::new();
-        let s = regroup_ready(&db, false, &never_cancel, &|_, _| {}, Some(&none)).unwrap();
+        let s = regroup_days(&db, &crate::series_days::open(&db.conn).unwrap(), false, &never_cancel, &|_, _| {}, true).unwrap();
         assert_eq!((s.waiting_days, s.regrouped_days), (1, 0), "shooting data not read yet");
         assert!(stacks(&db).is_empty());
         db.conn.execute("UPDATE file SET exif = 1", []).unwrap();
-        let waiting: HashSet<i64> = [2].into_iter().collect();
-        let s = regroup_ready(&db, false, &never_cancel, &|_, _| {}, Some(&waiting)).unwrap();
+        for i in [1, 3] {
+            save_signature(&db, i, &signature(&pattern(1, 0))).unwrap();
+        }
+        let s = regroup_days(&db, &crate::series_days::open(&db.conn).unwrap(), false, &never_cancel, &|_, _| {}, true).unwrap();
         assert_eq!(s.waiting_days, 1, "a preview is missing");
         assert!(stacks(&db).is_empty());
-        let s = regroup_ready(&db, false, &never_cancel, &|_, _| {}, Some(&none)).unwrap();
+        save_signature(&db, 2, &signature(&pattern(1, 0))).unwrap();
+        let s = regroup_days(&db, &crate::series_days::open(&db.conn).unwrap(), false, &never_cancel, &|_, _| {}, true).unwrap();
         assert_eq!((s.waiting_days, s.regrouped_days), (0, 1));
         assert_eq!(stacks(&db), vec![vec![1, 2, 3]]);
         // a series of an older grouping version is not shown until the next run regroups it
@@ -2122,6 +2186,42 @@ mod tests {
         import_lightroom(&db.conn, &[(77, false, vec![1, 3])]).unwrap();
         let s = get(&db.conn, id).unwrap().unwrap();
         assert_eq!((s.origin.as_str(), s.images.len(), s.top()), ("user", 3, 2));
+    }
+
+    #[test]
+    fn switching_off_dissolves_only_untouched_series() {
+        let db = test_db("untouched");
+        // three series of one day (far apart), one stack of the user on another day
+        for (i, t) in [(1, "14:03:11"), (2, "14:03:12"), (3, "15:10:11"), (4, "15:10:12"), (5, "16:20:11"), (6, "16:20:12"), (7, "16:20:13")] {
+            add(&db, i, &format!("2024-05-11T{t}"));
+        }
+        add(&db, 8, "2024-06-01T10:00:00");
+        add(&db, 9, "2024-06-02T10:00:00");
+        regroup(&db, false, &never_cancel).unwrap();
+        assert_eq!(stacks(&db), vec![vec![1, 2], vec![3, 4], vec![5, 6, 7]]);
+        assert_eq!(untouched_count(&db.conn).unwrap(), 3);
+        // the user reviews one, chooses the cover of another and stacks two photos himself: these are his
+        mark_reviewed(&db, stack_of(&db.conn, 1).unwrap().unwrap()).unwrap();
+        set_cover(&db, stack_of(&db.conn, 5).unwrap().unwrap(), 6).unwrap();
+        create(&db, &[8, 9], 8).unwrap();
+        assert_eq!(untouched_count(&db.conn).unwrap(), 1);
+        let all = stacks(&db);
+        let (change, n) = dissolve_untouched(&db).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(stacks(&db), vec![vec![1, 2], vec![5, 6, 7], vec![8, 9]], "only the untouched series is gone");
+        assert_eq!(untouched_count(&db.conn).unwrap(), 0);
+        let never: i64 = db.conn.query_row("SELECT count(*) FROM stack_never", [], |r| r.get(0)).unwrap();
+        assert_eq!(never, 0, "nothing is remembered as split apart");
+        // nothing left to dissolve: an empty change
+        assert_eq!(dissolve_untouched(&db).unwrap().1, 0);
+        // one ⌘Z step brings the series back as it was
+        restore(&db, &change).unwrap();
+        assert_eq!(stacks(&db), all);
+        assert_eq!(get(&db.conn, stack_of(&db.conn, 3).unwrap().unwrap()).unwrap().unwrap().origin, "auto");
+        // dissolved and switched on again: the detection finds the series again
+        dissolve_untouched(&db).unwrap();
+        regroup(&db, false, &never_cancel).unwrap();
+        assert_eq!(stacks(&db), all);
     }
 
     #[test]

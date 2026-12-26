@@ -148,6 +148,8 @@ fn state_new() {
             if let Some(t2) = library::backup::second_target(&db).filter(|t| t.is_dir()) {
                 z.backup_list.extend(with_size(library::backup::list(&t2)));
             }
+            // the libraries earlier restores replaced (GitHub 68)
+            z.backup_list.extend(with_size(library::backup::list_kept(&library::real_db_path())));
             z.restore_pending = library::backup::pending_restore(&db.path);
             let number = |sql: &str| db.conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0);
             z.ai_count = number("SELECT count(*) FROM ai");
@@ -216,6 +218,7 @@ pub(crate) fn refresh_state() {
 /// Write a database setting in the background (the UI never waits for the DB).
 fn set_db(k: &'static str, v: String) {
     sysdirs::thread::background("prefs", move || {
+        let _user = library::conn::as_user();
         // never silently lost: the error shows under the backup section (the view re-reads the stored value)
         if let Err(e) = library::db::Db::standard().and_then(|db| db.set_info(k, &v)) {
             engine::log(&format!("setting {k} not saved: {e}"));
@@ -878,6 +881,7 @@ fn sidecar_question(ctx: &egui::Context) {
         crate::dialog::Answer::Primary => {
             *SIDECAR_QUESTION.lock().unwrap() = None;
             sysdirs::thread::background("prefs", || {
+                let _user = library::conn::as_user();
                 let r = library::store::set_write_sidecars(true).and_then(|_| library::db::Db::standard().map_err(|e| e.to_string()).and_then(|db| {
                     let n = library::store::queue_all(&db)?;
                     // smart collections as a visible copy in the root folder (written only while the option is on)
@@ -924,6 +928,7 @@ fn read_question(ctx: &egui::Context) {
         crate::dialog::Answer::Primary => {
             *READ_QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = None;
             start_work("einlesen", move |cancel, report| {
+                let _job = library::conn::as_job();
                 let db = library::db::Db::standard().map_err(|e| e.to_string())?;
                 let r = library::sidecar_import::run(&db, source, &|d, t| report(if t > 0 { d as f32 / t as f32 } else { 1.0 }, &crate::trf!("{d} von {t}", d = d, t = t)), &cancel)?;
                 library::sidecar_import::save_protocol(&r);
@@ -981,7 +986,13 @@ static VIEW_READY: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 fn backup_name(p: &std::path::Path, size: Option<u64>) -> String {
     let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let n = name.trim_start_matches("library-").trim_end_matches(".zst").trim_end_matches(".sqlite");
-    let dir = p.parent().and_then(|d| d.file_name()).map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
+    let mut n = n.to_string();
+    let mut dir = p.parent().and_then(|d| d.file_name()).map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
+    if let Some(at) = library::backup::kept_at(p) {
+        let t = library::platform::local_time(at);
+        n = format!("{:04}-{:02}-{:02} {:02}:{:02}", t.year, t.month, t.tag, t.hour, t.minute);
+        dir = crate::tr("Vor Wiederherstellung").to_string();
+    }
     match size {
         Some(b) if b < 1_000_000 => format!("{n} · {dir} · {} KB", b.div_ceil(1000)),
         Some(b) => format!("{n} · {dir} · {:.0} MB", b as f64 / 1e6),
@@ -1399,6 +1410,7 @@ fn library(ui: &mut egui::Ui) {
                 match library::xmp_crs::set_enabled(on) {
                     Ok(()) => {
                         sysdirs::thread::background("crs-queue", || {
+                            let _user = library::conn::as_user();
                             if let Err(e) = library::db::Db::standard().map_err(|e| e.to_string()).and_then(|db| library::store::queue_all(&db)) {
                                 crate::log(&format!("writeCameraRawSettings: {e}"));
                             }
@@ -1452,12 +1464,16 @@ fn library(ui: &mut egui::Ui) {
             if toggle(ui, &mut on) {
                 library::settings::set("seriesDetect", serde_json::json!(on));
                 if on {
+                    crate::series_off::switched_on();
                     crate::series_job::poke();
                 } else {
                     crate::series_job::cancel();
+                    // the series found so far: asked once whether they go too (series_off.rs)
+                    crate::series_off::switched_off(ui.ctx());
                 }
             }
         });
+        crate::series_off::question(ui.ctx());
         separator(ui);
         row(ui, crate::tr("Serien zuklappen"), None, |ui| {
             let now = library::settings::value("stackCollapse").as_str().unwrap_or("reviewed").to_string();
@@ -1472,6 +1488,7 @@ fn library(ui: &mut egui::Ui) {
                         library::settings::set("stackCollapse", serde_json::json!(k));
                         let mode = k.to_string();
                         sysdirs::thread::background("prefs", move || {
+                            let _user = library::conn::as_user();
                             if let Ok(db) = library::db::Db::standard() {
                                 if let Err(e) = library::series::apply_collapse_setting(&db, &mode) {
                                     engine::log(&format!("stackCollapse: {e}"));
@@ -1659,6 +1676,13 @@ pub fn set_offline_photo_count(n: usize) {
     OFFLINE_PHOTO_COUNT.store(n, Ordering::Relaxed);
 }
 
+/// Number of photos of the library (for the projection of the previews; set by the library view).
+static PHOTO_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub fn set_photo_count(n: usize) {
+    PHOTO_COUNT.store(n, Ordering::Relaxed);
+}
+
 /// Offline copies that show the development: keys of all photos concerned (set by the library view), counted in the
 /// background at most every 10 s while the settings show them ([`developed_counter`]).
 static DEVELOP_KEYS: Mutex<Option<Arc<Vec<(i64, u64)>>>> = Mutex::new(None);
@@ -1696,19 +1720,28 @@ fn hint_yellow(ui: &mut egui::Ui, text: &str) {
     ui.add(egui::Label::new(egui::RichText::new(text).small().color(crate::lr::STATE_WARN())).wrap());
 }
 
+/// Tooltip of a preview size: the space all photos take in it.
+fn preview_space(level: u32) -> String {
+    let n = PHOTO_COUNT.load(Ordering::Relaxed);
+    crate::trf!("Alle Fotos in dieser Größe: etwa {gb}", gb = gb(library::preview::small_estimate(level) * n as u64))
+}
+
 /// Settings → Library → Previews: both levels, usage, regenerate.
 fn previews_group(ui: &mut egui::Ui) {
     use library::preview;
     let cache = PREVIEW_CACHE.lock().unwrap().clone();
     group(ui, crate::tr("Vorschauen"), |ui| {
-        row(ui, crate::tr("Kleine Vorschau"), None, |ui| {
+        row(ui, crate::tr("Vorschau"), None, |ui| {
             crate::help::info(ui, "prefs-vorschauen", "Vorschauen", &crate::help::PREVIEWS);
             let mut s = preview::small();
-            let opts: Vec<(u32, &str)> = vec![(512, "512 px"), (1024, "1024 px"), (1280, "1280 px")];
+            let opts: Vec<(u32, &str)> = vec![(512, "512 px"), (1024, "1024 px"), (1280, "1280 px"), (2048, "2048 px")];
             if lr::segmented(ui, &mut s, &opts) {
                 preview::set_levels(s, preview::large_choice());
             }
         });
+        if PHOTO_COUNT.load(Ordering::Relaxed) > 0 {
+            dialog_hint_small(ui, &preview_space(preview::small()));
+        }
         separator(ui);
         row(ui, crate::tr("Offline-Kopie, andere Laufwerke"), Some(crate::tr("Aus: keine Kopien für getrennte Laufwerke")), |ui| {
             let mut l = preview::large_choice();

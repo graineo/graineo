@@ -73,6 +73,7 @@ fn run_with(mode: Mode, ui: bool) {
     let e = run_import(&open, &k, &opt, &|_| Ok(()), &AtomicBool::new(false), &|_| {});
     eprintln!("big import {mode:?}: {:?}, added {}, error {:?}, notes {:?}, collection {:?}, keywords {}", t.elapsed(), e.added, e.catalog_error, e.notes, e.collection, e.keyword_images);
     let n: i64 = open().unwrap().conn.query_row("SELECT count(*) FROM image", [], |r| r.get(0)).unwrap();
+    let rated: i64 = open().unwrap().conn.query_row("SELECT count(*) FROM image WHERE stars = 2", [], |r| r.get(0)).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(e.catalog_error.is_none(), "{:?}", e.catalog_error);
     assert!(e.notes.is_empty(), "{:?}", e.notes);
@@ -81,6 +82,8 @@ fn run_with(mode: Mode, ui: bool) {
     assert_eq!(n as usize, old.div_ceil(per) * per + k.len());
     assert_eq!(e.collection.map(|c| c.1), Some(k.len()));
     assert_eq!(e.keyword_images, k.len());
+    // in the library of the import, not in the app's own one
+    assert_eq!(rated as usize, k.len());
 }
 
 #[test]

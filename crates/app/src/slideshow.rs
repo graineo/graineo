@@ -1087,7 +1087,7 @@ impl App {
         let mut tex = Vec::new();
         for p in &photos {
             // the sharp version stands in when the library's texture was given up (memory)
-            match self.lib.large_preview(p.image).map(|t| t.0).or_else(|| self.slideshow.sharp.get(&p.image).map(|x| x.tex.clone())) {
+            match self.lib.large_preview_in_full(painter.ctx(), p.image).or_else(|| self.slideshow.sharp.get(&p.image).map(|x| x.tex.clone())) {
                 Some(t) => tex.push(t),
                 None => return false,
             }

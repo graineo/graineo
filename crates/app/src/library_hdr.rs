@@ -447,7 +447,7 @@ impl LibraryView {
         use crate::dialog::count;
         let Some(db) = self.db.as_ref() else { return Vec::new() };
         let w = library::merge::work(&db.conn, file);
-        let auto = library::merge::recipe(&db.conn, file).and_then(|r| rawdev::merged::parse_settings(&r.settings).ok()).and_then(|s| s.auto_tone).and_then(|a| a.applied);
+        let auto = library::merge::recipe(&db.conn, file).and_then(|r| rawdev::merged::recipe_settings(&r.kind, &r.settings).ok()).and_then(|s| s.auto_tone).and_then(|a| a.applied);
         let developed = w.develop.iter().filter_map(|j| serde_json::from_str::<crate::Settings>(j).ok()).any(|s| crate::hdr_auto::edited_by_hand(&s, auto));
         let mut v = Vec::new();
         if w.areas > 0 {
@@ -679,16 +679,9 @@ impl LibraryView {
     /// cancels older ones, the open photo takes the pixels in place (`hdr_live.rs`).
     pub fn update_merge(&mut self, file: i64, view: hdr::Settings, save: Option<hdr::Settings>, name: String) {
         // the order of the changes is the order the user made them in, whatever the background does with them
-        let ticket = crate::hdr_ui::ticket();
+        let change = crate::hdr_ui::UserChange::begin(file);
         crate::hdr_live::asked(file);
-        let start = move || {
-            crate::hdr_ui::spawn(move || {
-                if let Some(src) = rawdev::merged::source_for(file, &view) {
-                    crate::hdr_live::note_change(&src.key);
-                    crate::hdr_ui::run_update_as(src, name, ticket);
-                }
-            });
-        };
+        let start = move || change.start(view, name);
         let Some(save) = save else {
             start();
             return;
@@ -717,7 +710,7 @@ impl LibraryView {
             // than a change of the recipe that is stored in between (it would be overwritten)
             move |db| {
                 let r = library::merge::recipe(&db.conn, file).ok_or_else(|| format!("{}: sources", rawdev::merged::UNREADABLE))?;
-                let mut settings = rawdev::merged::parse_settings(&r.settings)?;
+                let mut settings = rawdev::merged::recipe_settings(&r.kind, &r.settings)?;
                 settings.auto_tone = auto;
                 library::merge::set_settings(db, file, &serde_json::to_string(&settings).map_err(|e| e.to_string())?)
             },
@@ -734,19 +727,14 @@ impl LibraryView {
     /// [`Self::update_merge`].
     pub fn update_merge_sources(&mut self, file: i64, sources: Vec<i64>, settings: hdr::Settings, name: String) {
         let json = serde_json::to_string(&settings).unwrap_or_default();
-        let ticket = crate::hdr_ui::ticket();
+        let change = crate::hdr_ui::UserChange::begin(file);
         crate::hdr_live::asked(file);
         self.in_background(
             move |db| check_recipe(db, file).and_then(|()| library::merge::set_sources(db, file, &sources, &json)),
             move |_b, actions, r| match r {
                 Ok(_) => {
                     crate::hdr_paint::recipe_changed();
-                    crate::hdr_ui::spawn(move || {
-                        if let Some(src) = rawdev::merged::source_for(file, &settings) {
-                            crate::hdr_live::note_change(&src.key);
-                            crate::hdr_ui::run_update_as(src, name, ticket);
-                        }
-                    });
+                    change.start(settings, name);
                 }
                 Err(e) => {
                     crate::hdr_paint::change_arrived();
@@ -762,7 +750,7 @@ impl LibraryView {
 pub(crate) fn has_own_work(db: &Db, file: i64) -> bool {
     let c = &db.conn;
     let w = library::merge::work(c, file);
-    let auto = library::merge::recipe(c, file).and_then(|r| rawdev::merged::parse_settings(&r.settings).ok()).and_then(|s| s.auto_tone).and_then(|a| a.applied);
+    let auto = library::merge::recipe(c, file).and_then(|r| rawdev::merged::recipe_settings(&r.kind, &r.settings).ok()).and_then(|s| s.auto_tone).and_then(|a| a.applied);
     w.areas > 0 || w.copies > 0 || w.develop.iter().filter_map(|j| serde_json::from_str::<crate::Settings>(j).ok()).any(|s| crate::hdr_auto::edited_by_hand(&s, auto))
 }
 
@@ -856,8 +844,11 @@ pub(crate) fn finished(file: i64) {
         u.len() != n
     };
     if noted {
+        let _user = library::conn::as_user();
         if let Ok(db) = library::db::Db::standard() {
-            let _ = library::merge::note_finished(&db.conn, &[file]);
+            if let Err(e) = library::merge::note_finished(&db, &[file]) {
+                engine::log(&format!("hdr: merge {file} still noted as unfinished: {e}"));
+            }
         }
     }
 }
@@ -938,7 +929,7 @@ pub(crate) fn settle_unfinished(db: &Db) -> Result<Settled, String> {
             }
         }
     }
-    library::merge::note_finished(&db.conn, &done)?;
+    library::merge::note_finished(db, &done)?;
     Ok(out)
 }
 
@@ -977,5 +968,5 @@ fn check_recipe(db: &library::db::Db, file: i64) -> Result<(), String> {
     if r.sources.len() < hdr::MIN_FRAMES {
         return Err(format!("{}: {} sources", rawdev::merged::UNREADABLE, r.sources.len()));
     }
-    rawdev::merged::parse_settings(&r.settings).map(|_| ())
+    rawdev::merged::recipe_settings(&r.kind, &r.settings).map(|_| ())
 }

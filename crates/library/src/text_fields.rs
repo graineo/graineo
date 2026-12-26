@@ -66,6 +66,13 @@ pub fn get(conn: &Connection, image: i64, id: FieldId) -> Option<String> {
     r.optional().ok().flatten().flatten().filter(|t| !t.trim().is_empty())
 }
 
+/// Can `image` have texts set in graineo, apart from its description? (`false`: [`get`] finds none.)
+pub fn has_own(conn: &Connection, image: i64) -> bool {
+    conn.prepare_cached("SELECT i.copyright IS NOT NULL OR EXISTS(SELECT 1 FROM image_meta WHERE image = i.id) OR EXISTS(SELECT 1 FROM image_field WHERE image = i.id) FROM image i WHERE i.id = ?1")
+        .and_then(|mut st| st.query_row([image], |r| r.get(0)))
+        .unwrap_or(true)
+}
+
 /// Where a stored value comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {

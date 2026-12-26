@@ -211,8 +211,8 @@ impl LibraryView {
                     let block: HashSet<i64> = shown.iter().copied().filter(|b| sel.contains(b)).collect();
                     let display = self.display_groups(&shown);
                     let at_end = end && slot > 0 && slot < geo.rows.total();
-                    if !super::grid_sequence::place_is_noop(&display, &block, slot, at_end) {
-                        self.reorder_commit(&shown, &block, slot, at_end, false);
+                    if !self.sequence_settled() || !super::grid_sequence::place_is_noop(&display, &block, slot, at_end) {
+                        self.reorder_commit(&shown, &block, slot, at_end);
                     }
                 }
             }
@@ -268,7 +268,9 @@ impl LibraryView {
                 }
             }
             Ev::Undo => {
-                self.manage_undo();
+                if !self.undo_waits() {
+                    self.manage_undo();
+                }
             }
             Ev::Menu(n) => {
                 if let Some(image) = at(self, n) {
@@ -326,20 +328,16 @@ impl LibraryView {
     /// The photo menu is drawn by `test_photo_menu`; the submenu "Ordnen" stands beside it.
     fn reorder_test_menu(&self, ui: &egui::Ui, n: usize) {
         let Some(image) = self.visible.get(n).and_then(|&i| self.rows.get(i)).map(|z| z.image) else { return };
-        let state = self.reorder_menu_state(image).unwrap_or_default();
+        let menu = self.reorder_menu(image).unwrap_or(super::grid_reorder::OrderMenu::Open(Default::default()));
         let at = ui.max_rect().left_top() + egui::vec2(160.0 + 306.0, 120.0 + 583.0);
         egui::Area::new(egui::Id::new("test-reorder-menu")).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
                 ui.set_width(200.0);
-                for (m, on) in Move::ALL.into_iter().zip(state.moves) {
-                    let _ = lr::menu_item(ui, m.label(), &crate::shortcuts::display(m.key()), on);
-                }
-                ui.separator();
-                let _ = lr::menu_item(ui, crate::tr("Aufnehmen"), &crate::shortcuts::display("order_lift"), state.lift);
-                let _ = lr::menu_item(ui, crate::tr("Hier ablegen"), &crate::shortcuts::display("order_drop"), state.drop);
-                ui.separator();
-                let _ = lr::menu_item(ui, crate::tr("Kapitel hier beginnen"), "", state.chapter);
-                let _ = lr::menu_item(ui, if state.aside == Some(true) { crate::tr("Zurücklegen") } else { crate::tr("Beiseitelegen") }, "", state.aside.is_some());
+                // the entries of the real submenu (never acted on here)
+                let _ = match menu {
+                    super::grid_reorder::OrderMenu::Open(state) => super::grid_reorder::order_entries(ui, state, true),
+                    super::grid_reorder::OrderMenu::SortBlocked => lr::locked(ui, Some(crate::grid_order_menu::sort_reason()), |ui| super::grid_reorder::order_entries(ui, Default::default(), false)),
+                };
             });
         });
     }

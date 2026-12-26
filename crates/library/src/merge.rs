@@ -254,19 +254,24 @@ pub fn note_unfinished(tx: &Connection, file: i64, change: Option<&crate::series
 }
 
 /// These merged photos are not unfinished any more (their first result is there, or they are gone).
-pub fn note_finished(c: &Connection, files: &[i64]) -> R<()> {
-    let list = unfinished(c);
-    let rest: Vec<Unfinished> = list.iter().filter(|u| !files.contains(&u.file)).cloned().collect();
-    if rest.len() != list.len() {
-        set_unfinished(c, &rest)?;
-    }
-    Ok(())
+///
+/// The list is one value: reading and writing it is one transaction, so that jobs that end at the same time do not
+/// bring back what another one took off.
+pub fn note_finished(db: &Db, files: &[i64]) -> R<()> {
+    db.write_block(|c, _| {
+        let list = unfinished(c);
+        let rest: Vec<Unfinished> = list.iter().filter(|u| !files.contains(&u.file)).cloned().collect();
+        if rest.len() != list.len() {
+            set_unfinished(c, &rest)?;
+        }
+        Ok(())
+    })
 }
 
 /// Create the virtual result of a merge: a `file` row next to the reference (shooting data of the reference), its
 /// original `image` and the recipe. `sources`: library files in source order; `reference`: index into `sources`.
 pub fn create(db: &Db, kind: &str, sources: &[i64], reference: usize, settings: &str, algo: u32) -> R<Created> {
-    let tx = rusqlite::Transaction::new_unchecked(&db.conn, rusqlite::TransactionBehavior::Immediate).map_err(e)?;
+    let tx = db.begin_write()?;
     let c = create_in(&tx, kind, sources, reference, settings, algo)?;
     tx.commit().map_err(e)?;
     Ok(c)
@@ -358,7 +363,7 @@ pub fn remove(db: &Db, file: i64) -> R<()> {
     if !is_virtual(&db.conn, file) {
         return Err("kein zusammengefügtes Foto".into());
     }
-    let tx = rusqlite::Transaction::new_unchecked(&db.conn, rusqlite::TransactionBehavior::Immediate).map_err(e)?;
+    let tx = db.begin_write()?;
     // rows that refer to the image without a cascade
     tx.execute("DELETE FROM develop_state WHERE file = ?1", [file]).map_err(e)?;
     tx.execute("DELETE FROM merge WHERE file = ?1", [file]).map_err(e)?;
@@ -371,7 +376,7 @@ pub fn remove(db: &Db, file: i64) -> R<()> {
 /// goes back as it was, then the photo goes. The photos are taken into the snapshot, so [`bring_back`] can return a
 /// photo that was worked on after it was made.
 pub fn undo_create(db: &Db, items: &[(i64, Option<crate::series::Change>)]) -> R<crate::manage::Snapshot> {
-    let tx = rusqlite::Transaction::new_unchecked(&db.conn, rusqlite::TransactionBehavior::Immediate).map_err(e)?;
+    let tx = db.begin_write()?;
     let mut snap = crate::manage::Snapshot::default();
     for (file, change) in items {
         if let Some(c) = change {
@@ -387,7 +392,7 @@ pub fn undo_create(db: &Db, items: &[(i64, Option<crate::series::Change>)]) -> R
 /// everything that hangs on them (image, recipe, develop settings and history, ratings, keywords, collections, stack
 /// membership) go into the snapshot. One transaction; only virtual files. The cached results are not touched.
 pub fn take_out(db: &Db, files: &[i64]) -> R<crate::manage::Snapshot> {
-    let tx = rusqlite::Transaction::new_unchecked(&db.conn, rusqlite::TransactionBehavior::Immediate).map_err(e)?;
+    let tx = db.begin_write()?;
     let snap = take_out_in(&tx, files)?;
     tx.commit().map_err(e)?;
     Ok(snap)
@@ -598,14 +603,7 @@ fn copy_rows(src: &Connection, dst: &Connection, table: &str, where_sql: &str, k
 }
 
 fn locate(c: &Connection, path: &str) -> Option<i64> {
-    c.query_row(
-        "SELECT d.id FROM file d JOIN folder o ON o.id = d.folder JOIN root_folder s ON s.id = o.root WHERE s.path || o.path || d.name = ?1",
-        [crate::nfc(path)],
-        |r| r.get(0),
-    )
-    .optional()
-    .ok()
-    .flatten()
+    crate::store::file_at(c, Path::new(path))
 }
 
 /// Take the merged photos of a previous library over into a rebuilt one (`db`): a merged photo has no file and no
@@ -621,7 +619,7 @@ pub fn copy_from(src: &Connection, db: &Db) -> R<Copied> {
     };
     let mut out = Copied::default();
     for (old_file, json) in rows {
-        let tx = rusqlite::Transaction::new_unchecked(&db.conn, rusqlite::TransactionBehavior::Immediate).map_err(e)?;
+        let tx = db.begin_write()?;
         let Ok(sources) = serde_json::from_str::<Vec<Source>>(&json) else {
             out.lost += 1;
             continue;
@@ -765,6 +763,32 @@ mod tests {
 
     /// N2/B4: a merged photo is noted as unfinished when it is created and until its first result is there; the note
     /// carries what is needed to put its stack back.
+    /// Jobs that end at the same moment take their photos off one list: none of them brings back another's.
+    #[test]
+    fn merges_that_finish_together_all_leave_the_list() {
+        let (db, dir) = library();
+        for round in 0..40 {
+            let files: Vec<i64> = (1..=6).map(|n| round * 10 + n).collect();
+            let tx = db.begin_write().unwrap();
+            files.iter().for_each(|f| note_unfinished(&tx, *f, None).unwrap());
+            tx.commit().unwrap();
+            let start = std::sync::Barrier::new(files.len());
+            std::thread::scope(|s| {
+                for f in &files {
+                    s.spawn(|| {
+                        let _user = crate::conn::as_user();
+                        let own = Db::open(&db.path).unwrap();
+                        start.wait();
+                        note_finished(&own, &[*f]).unwrap();
+                    });
+                }
+            });
+            assert!(unfinished(&db.conn).is_empty(), "round {round}: {:?}", unfinished(&db.conn));
+        }
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn unfinished_merges_are_noted() {
         let (db, dir) = library();
@@ -778,11 +802,11 @@ mod tests {
         let list = unfinished(&db.conn);
         assert_eq!(list.iter().map(|u| u.file).collect::<Vec<_>>(), vec![a.file, b.file]);
         assert_eq!(list[0].change.as_ref(), Some(&change), "the change survives being stored");
-        note_finished(&db.conn, &[b.file]).unwrap();
+        note_finished(&db, &[b.file]).unwrap();
         assert_eq!(unfinished(&db.conn).len(), 1);
         // removed as when it is cancelled: the stack goes back
         undo_create(&db, &[(a.file, list[0].change.clone())]).unwrap();
-        note_finished(&db.conn, &[a.file]).unwrap();
+        note_finished(&db, &[a.file]).unwrap();
         assert!(unfinished(&db.conn).is_empty());
         let stacks: i64 = db.conn.query_row("SELECT count(*) FROM stack", [], |r| r.get(0)).unwrap();
         assert_eq!(stacks, 0);

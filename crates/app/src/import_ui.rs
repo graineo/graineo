@@ -837,6 +837,7 @@ impl LibraryView {
                         sysdirs::thread::sleep(std::time::Duration::from_millis(ms));
                     }
                 };
+                let _job = library::conn::as_job();
                 let k = Db::standard().map(|db| ci::scan_with(&db, &q, &early, &progress)).unwrap_or_default();
                 scan.lock().unwrap().finished = Some(k);
                 ctx.request_repaint();
@@ -1621,6 +1622,7 @@ fn camera_scan(imp: &mut Import, q: &Path, scan: Arc<Mutex<Scan>>, ctx: egui::Co
                 s2.lock().unwrap().state_key = (i, n);
                 c2.request_repaint_after(std::time::Duration::from_millis(100));
             };
+            let _job = library::conn::as_job();
             let r = Db::standard().map_err(|e| e.to_string()).and_then(|db| library::import_source::scan_counted(&db, &*src, &early, &progress));
             let mut g = scan.lock().unwrap();
             match r {

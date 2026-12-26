@@ -96,7 +96,7 @@ fn question(ctx: &egui::Context) {
         crate::dialog::WIDTH,
         |ui| {
             ui.add_space(6.0);
-            let line = if n > 0 { crate::trf!("{n} Dateien werden geändert. Die Bilddaten bleiben unverändert.", n = crate::library_ui::thousands(n)) } else { crate::tr("Künftige Änderungen werden in die Dateien geschrieben.").to_string() };
+            let line = if n == 1 { crate::tr("1 Datei wird geändert. Die Bilddaten bleiben unverändert.").to_string() } else if n > 1 { crate::trf!("{n} Dateien werden geändert. Die Bilddaten bleiben unverändert.", n = crate::library_ui::thousands(n)) } else { crate::tr("Künftige Änderungen werden in die Dateien geschrieben.").to_string() };
             ui.label(egui::RichText::new(line).color(lr::TEXT_DIM()));
         },
         crate::dialog::Buttons::confirm(crate::tr("Schreiben"), true),
@@ -107,6 +107,7 @@ fn question(ctx: &egui::Context) {
         crate::dialog::Answer::Primary => {
             *QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = None;
             sysdirs::thread::background("prefs", || {
+                let _user = library::conn::as_user();
                 let r = library::store::set_write_embedded(true).and_then(|_| library::db::Db::standard().map_err(|e| e.to_string()).and_then(|db| library::embed_writer::queue_all_embed(&db)));
                 if let Err(e) = r {
                     engine::log(&format!("writeEmbeddedMetadata: {e}"));
@@ -160,6 +161,7 @@ fn list(ctx: &egui::Context) {
 /// few seconds, like every other change).
 pub fn queue_images(images: Vec<i64>) {
     sysdirs::thread::background("embed", move || {
+        let _user = library::conn::as_user();
         let Ok(db) = library::db::Db::standard() else { return };
         for image in images {
             if let Ok(file) = db.conn.query_row("SELECT file FROM image WHERE id = ?1", [image], |r| r.get::<_, i64>(0)) {

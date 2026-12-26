@@ -42,7 +42,8 @@ impl Choice {
     pub(crate) fn new(dir: PathBuf, ctx: &egui::Context) -> Self {
         let count = Arc::new(Mutex::new(None));
         let (out, path, ctx) = (count.clone(), dir.clone(), ctx.clone());
-        crate::ui_threads::spawn(engine::threads::Lane::Back, move || {
+        // (the dialog that shows the number is open)
+        crate::ui_threads::spawn(engine::threads::Lane::Front, move || {
             let listing = crate::view_folder::list(&path, true);
             *out.lock().unwrap_or_else(|e| e.into_inner()) = Some((listing.names.len(), listing.truncated || listing.folders_capped));
             ctx.request_repaint();

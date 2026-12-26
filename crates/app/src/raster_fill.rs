@@ -583,7 +583,7 @@ fn worker() {
     }
 }
 
-/// Wait until the photo may be computed: background work not paused, no other analysis running, memory not short.
+/// Wait until the photo may be computed: no other analysis running, and the planner lets the chore go on.
 /// `false`: it was cancelled or came on screen meanwhile (then it waits for its panel).
 fn wait_for_room(key: &Key) -> bool {
     let ms: u64 = engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var("GRAINEO_RASTER_FILL_STEP_MS").ok()).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
@@ -597,12 +597,12 @@ fn wait_for_room(key: &Key) -> bool {
             g.queue.push_back(key.clone());
             return false;
         }
-        let busy = library::upkeep::gate().is_err() || subject_ui::analysing() || depth_ui::busy() || crate::perf_mode::memory_short();
+        let busy = subject_ui::analysing() || depth_ui::busy() || library::upkeep::may_run(library::upkeep::Chore::Masks).is_err();
         if !busy && waited >= ms {
             return true;
         }
         let slice = if busy { 300 } else { (ms - waited).min(100) };
-        std::thread::sleep(Duration::from_millis(slice));
+        sysdirs::thread::sleep(Duration::from_millis(slice));
         if !busy {
             waited += slice;
         }
@@ -616,7 +616,7 @@ fn wait_for_stored() {
         if !subject_ui::storing() {
             return;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        sysdirs::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -631,11 +631,8 @@ pub(crate) fn tasks() -> Vec<Task> {
     if n == 0 {
         return Vec::new();
     }
-    let mut row = Row::new(crate::tr("Masken werden berechnet")).left(n);
-    if library::upkeep::paused() {
-        row = row.paused();
-    }
-    vec![Task::new(Rank::Masks, crate::trf!("Masken werden berechnet · {n}", n = n)).with_row(row)]
+    let row = Row::new(crate::tr("Masken werden berechnet")).left(n);
+    vec![Task::new(Rank::Masks, crate::trf!("Masken werden berechnet · {n}", n = n)).with_row(row).of(library::upkeep::Chore::Masks)]
 }
 
 // ─────────────────────────────────────────────── the export

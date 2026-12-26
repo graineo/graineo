@@ -205,9 +205,8 @@ fn b_user_writes_under_load() {
     let samples = Arc::new(Samples::default());
     let (p, r, s) = (dbp.clone(), running.clone(), samples.clone());
     let user = std::thread::spawn(move || {
-        library::write_priority::mark_user_writer_thread(); //WP
-        let mut db = Db::open(&p).unwrap();
-        db.wait_for_locks_quickly().unwrap(); //WP
+        let _user = library::conn::as_user(); //WP
+        let db = Db::open(&p).unwrap();
         let scope = Scope::of_choice(&Choice { parts: Part::ALL.into_iter().collect(), keywords: metadata_copy::KeywordMode::Add });
         let mut undo: Option<metadata_copy::Undo> = None;
         let mut i: u64 = 0;

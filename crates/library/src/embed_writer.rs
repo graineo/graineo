@@ -542,9 +542,10 @@ pub fn write_queued(db: &Db, max: usize, settle: i64, how: Flush, pause: &dyn Fn
                 continue;
             }
             new += 1;
-            if stop() || crate::upkeep::gate().is_err() {
+            if stop() {
                 break 'rounds;
             }
+            let Ok(_piece) = crate::upkeep::piece(crate::upkeep::Chore::Embed) else { break 'rounds };
             pause();
             // a row that was claimed by a run that did not finish (tries -1) counts as a fresh one
             let tries = tries.max(0);
@@ -650,6 +651,9 @@ pub fn start_writer(db_path: std::path::PathBuf, pause: fn()) {
     STARTED.call_once(move || {
         let _ = std::thread::Builder::new().name("metadaten-in-dateien".into()).spawn(move || {
             pools::platform::background_priority();
+            // changes of the user on their way to the files: a file once written gets its entry in the library whatever
+            // else is paused; the pause holds the next file (`write_queued`)
+            let _job = crate::conn::as_job();
             let mut db: Option<Db> = None;
             let mut counted = false;
             loop {

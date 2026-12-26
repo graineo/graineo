@@ -139,6 +139,7 @@ pub fn resume_at_start() {
     sysdirs::thread::Builder::new()
         .name("wiederaufnahme".into())
         .spawn(|| {
+            let _job = library::conn::as_job();
             struct Done;
             impl Drop for Done {
                 fn drop(&mut self) {
@@ -490,6 +491,7 @@ impl MoveFolder {
         sysdirs::thread::Builder::new()
             .name("move-folder".into())
             .spawn(move || {
+                let _job = library::conn::as_job();
                 let r2 = run.clone();
                 let c2 = c.clone();
                 let progress = move |p: Progress| {
@@ -562,6 +564,7 @@ impl MoveFolder {
         sysdirs::thread::Builder::new()
             .name("move-job".into())
             .spawn(move || {
+                let _job = library::conn::as_job();
                 let awake = library::platform::KeepAwake::new();
                 let mut job = job;
                 let r2 = run.clone();
@@ -729,6 +732,7 @@ impl MoveFolder {
                     sysdirs::thread::Builder::new()
                         .name("move-job-stop".into())
                         .spawn(move || {
+                            let _job = library::conn::as_job();
                             let r = (|| {
                                 let db = Db::standard().map_err(|e| e.to_string())?;
                                 let cache = cache.unwrap_or_else(|| Arc::new(Cache::standard()));

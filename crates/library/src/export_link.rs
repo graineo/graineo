@@ -1,11 +1,11 @@
 //! Exports written into a folder of the library join the library, stacked with their original.
 //!
-//! The export job calls [`take_in`] right after a file is finished: the file is entered into the library at once
-//! (no race with the sync, which then finds it known) and put into the stack of its original – the original stays on
+//! The export job notes each finished file ([`crate::export_pending`]) and never waits for the library; after the batch
+//! [`enter`] enters the noted files together and puts each into the stack of its original – the original stays on
 //! top, a new stack starts collapsed. A virtual copy's export is stacked with the original of the copy. An export
 //! outside all root folders (or into an excluded folder) is left alone.
 //!
-//! The link is noted in `export_link` first; when entering fails (library locked), the next sync stacks the file
+//! Up to 1.12.0 the link was noted in the table `export_link`; rows left there are stacked by the next sync
 //! ([`settle`]). Stacks the user changed are never broken up: an export that already sits in a stack stays there.
 
 use crate::db::Db;
@@ -41,36 +41,90 @@ fn place_of(db: &Db, dir: &Path) -> Option<(i64, String)> {
 /// it lies in a folder of the library. Returns the image of the export in the library (`None`: outside the library or
 /// not a photo format). Never touches the file itself.
 pub fn take_in(db: &Db, exported: &Path, image: i64) -> R<Option<i64>> {
+    let Some(place) = library_place(db, exported, image)? else { return Ok(None) };
+    let tx = db.begin_write()?;
+    let exp = enter_in(db, &tx, &place, image, false)?;
+    tx.commit().map_err(f)?;
+    Ok(Some(exp))
+}
+
+/// Enter exports noted by [`crate::export_pending`], one short block of them: (looked at, entered). A file that is
+/// gone or was changed since it was written is left alone.
+pub(crate) fn enter(db: &Db, pending: &[crate::export_pending::Pending]) -> R<(usize, usize)> {
+    // files and folders are looked at before the write lock is taken
+    let part = &pending[..pending.len().min(ENTER_BLOCK)];
+    let mut places = Vec::new();
+    for p in part.iter().filter(|p| p.unchanged()) {
+        if let Some(place) = library_place(db, &p.path, p.image)? {
+            places.push((place, p.image));
+        }
+    }
+    if !places.is_empty() {
+        let tx = db.begin_write()?;
+        for (place, image) in &places {
+            enter_in(db, &tx, place, *image, true)?;
+        }
+        tx.commit().map_err(f)?;
+    }
+    Ok((part.len(), places.len()))
+}
+
+/// Exports entered per transaction ([`enter`]).
+const ENTER_BLOCK: usize = 64;
+
+/// Where an exported file belongs in the library.
+struct Place {
+    path: String,
+    root: i64,
+    rel: String,
+    name: String,
+    format: &'static str,
+    size: i64,
+    mtime: Option<i64>,
+}
+
+/// The place of the export `exported` of `image` (`None`: outside the library, excluded, not a photo format, or the
+/// original is gone). Reads only.
+fn library_place(db: &Db, exported: &Path, image: i64) -> R<Option<Place>> {
     let path = crate::nfc(&exported.to_string_lossy());
     let (Some(dir), Some(name)) = (exported.parent(), exported.file_name().map(|n| crate::nfc(&n.to_string_lossy()))) else { return Ok(None) };
     let Some(format) = crate::format_from_extension(&name) else { return Ok(None) };
     let Some((root, rel)) = place_of(db, dir) else { return Ok(None) };
-    if crate::manage::is_excluded(&crate::manage::exclusions(&db.conn, root), &format!("{rel}{name}")) || (!rel.is_empty() && crate::manage::is_excluded(&crate::manage::exclusions(&db.conn, root), &rel)) {
+    let excluded = crate::manage::exclusions(&db.conn, root);
+    if crate::manage::is_excluded(&excluded, &format!("{rel}{name}")) || (!rel.is_empty() && crate::manage::is_excluded(&excluded, &rel)) {
         return Ok(None);
     }
     if original_of(&db.conn, image)?.is_none() {
         return Ok(None);
     }
-    db.conn.execute("INSERT OR REPLACE INTO export_link(path, image, created) VALUES(?1, ?2, ?3)", params![path, image, crate::now()]).map_err(f)?;
-    // never `create_folder`: that would lift the marker of a partly added folder (its photos left out would come in)
-    let folder = db.ensure_folder(root, &rel).map_err(f)?;
     let meta = std::fs::metadata(exported).map_err(|e| e.to_string())?;
-    let size = meta.len() as i64;
     let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
-    let tx = db.begin_write()?;
-    let known: Option<i64> = tx.query_row("SELECT id FROM file WHERE folder = ?1 AND name = ?2", params![folder, name], |r| r.get(0)).optional().map_err(f)?;
+    Ok(Some(Place { path, root, rel, name, format, size: meta.len() as i64, mtime }))
+}
+
+/// Enter one export (inside the transaction `tx` of `db`). `proven`: the file is unchanged since graineo wrote it as
+/// this export, so it is marked even when a sync saw it first.
+fn enter_in(db: &Db, tx: &Connection, p: &Place, image: i64, proven: bool) -> R<i64> {
+    // never `create_folder`: that would lift the marker of a partly added folder (its photos left out would come in)
+    let folder = db.ensure_folder(p.root, &p.rel).map_err(f)?;
+    let known: Option<i64> = tx.query_row("SELECT id FROM file WHERE folder = ?1 AND name = ?2", params![folder, p.name], |r| r.get(0)).optional().map_err(f)?;
     let file = match known {
-        Some(id) => id,
+        Some(id) => {
+            if proven {
+                mark_exported(tx, id, image)?;
+            }
+            id
+        }
         None => {
             tx.execute(
                 "INSERT INTO file(folder, name, format, size, mtime, status) VALUES(?1, ?2, ?3, ?4, ?5, 0)",
-                params![folder, name, format, size, mtime],
+                params![folder, p.name, p.format, p.size, p.mtime],
             )
             .map_err(f)?;
             let id = tx.last_insert_rowid();
             crate::preview::remove_all_developed(id);
             // only a file this export created is marked: a known file stays what it was
-            mark_exported(&tx, id, image)?;
+            mark_exported(tx, id, image)?;
             id
         }
     };
@@ -81,9 +135,8 @@ pub fn take_in(db: &Db, exported: &Path, image: i64) -> R<Option<i64>> {
             tx.last_insert_rowid()
         }
     };
-    stack_in(&tx, &path, image, exp)?;
-    tx.commit().map_err(f)?;
-    Ok(Some(exp))
+    crate::series_days::unchanged(tx, image, || stack_in(tx, &p.path, image, exp))?;
+    Ok(exp)
 }
 
 /// May the export of photo `image` replace the existing file `target` ("Overwrite")? Only a file graineo itself
@@ -101,6 +154,10 @@ pub fn may_replace(db: Option<&Db>, target: &Path, image: i64, beside: bool) -> 
     if place_of(db, dir).is_none() {
         // a folder the user chose: only the file an export of graineo wrote (path, size and time as written)
         return !beside && crate::export_outputs::is_own(target);
+    }
+    // written by an export that is not entered yet (this batch, or one that ended with the program)
+    if let Some(from) = crate::export_pending::source_of(target) {
+        return matches!((original_of(&db.conn, from), original_of(&db.conn, image)), (Ok(Some(a)), Ok(Some(b))) if a == b);
     }
     let Some(t) = db.image_to_path(target) else { return false };
     let marked: Option<i64> = db
@@ -161,25 +218,30 @@ pub fn settle(db: &Db) -> R<usize> {
         return Ok(0);
     }
     let mut n = 0;
-    let tx = db.begin_write()?;
-    for (path, image, created) in rows {
-        match db.image_to_path(Path::new(&path)) {
+    for block in rows.chunks(50) {
+    n += db.write_block(|tx, _| -> R<usize> {
+    let mut n = 0;
+    for (path, image, created) in block {
+        let (image, created) = (*image, *created);
+        match db.image_to_path(Path::new(path)) {
             Some(exp) => {
                 // entered by the sync after the export noted it: the file is the export
                 let file: Option<i64> = tx.query_row("SELECT file FROM image WHERE id = ?1", [exp], |r| r.get(0)).optional().map_err(f)?;
                 if let Some(file) = file {
-                    mark_exported(&tx, file, image)?;
+                    mark_exported(tx, file, image)?;
                 }
-                stack_in(&tx, &path, image, exp)?;
+                crate::series_days::unchanged(tx, image, || stack_in(tx, path, image, exp))?;
                 n += 1;
             }
             None if crate::now() - created > KEEP_S => {
-                tx.execute("DELETE FROM export_link WHERE path = ?1", [&path]).map_err(f)?;
+                tx.execute("DELETE FROM export_link WHERE path = ?1", [path]).map_err(f)?;
             }
             None => {}
         }
     }
-    tx.commit().map_err(f)?;
+    Ok(n)
+    })?;
+    }
     Ok(n)
 }
 
@@ -232,6 +294,31 @@ mod tests {
         assert_eq!(count(&l.db), before);
         let links: i64 = l.db.conn.query_row("SELECT count(*) FROM export_link", [], |r| r.get(0)).unwrap();
         assert_eq!(links, 0);
+        let _ = std::fs::remove_dir_all(&l.dir);
+    }
+
+    /// An exported file, entered, stacked and read afterwards, is no reason to search the day of its original for series.
+    #[test]
+    fn exports_do_not_reopen_their_day() {
+        let l = lib("series");
+        l.db.conn.execute("UPDATE file SET capture_time = '2024-05-11T14:00:00', exif = 1", []).unwrap();
+        crate::series::regroup(&l.db, false, &|| false).unwrap();
+        let days = || crate::series_days::open(&l.db.conn).unwrap().days;
+        crate::series::save_signature(&l.db, l.orig, &[0; 200]).unwrap();
+        crate::series::regroup(&l.db, false, &|| false).unwrap();
+        assert!(days().is_empty(), "{:?}", days());
+        let out = l.photos.join("A-edit.jpg");
+        std::fs::write(&out, b"export").unwrap();
+        let exp = take_in(&l.db, &out, l.orig).unwrap().unwrap();
+        // what the background adds later: shooting data and signature
+        l.db.conn.execute("UPDATE file SET capture_time = '2024-05-11T14:00:00', camera = 'X', exif = 1 WHERE id = (SELECT file FROM image WHERE id = ?1)", [exp]).unwrap();
+        let file: i64 = l.db.conn.query_row("SELECT file FROM image WHERE id = ?1", [exp], |r| r.get(0)).unwrap();
+        crate::series::save_signature(&l.db, file, &[0; 200]).unwrap();
+        assert!(days().is_empty(), "{:?}", days());
+        assert!(crate::series::stack_of(&l.db.conn, exp).unwrap().is_some());
+        // a change of the original still counts
+        l.db.conn.execute("UPDATE file SET capture_time = '2024-05-11T14:00:09' WHERE id <> ?1", [file]).unwrap();
+        assert_eq!(days(), ["2024-05-11"]);
         let _ = std::fs::remove_dir_all(&l.dir);
     }
 
@@ -345,6 +432,62 @@ mod tests {
         take_in(&l.db, &out, l.orig).unwrap();
         assert_eq!(crate::series::stack_of(&l.db.conn, b).unwrap(), Some(mine));
         assert_eq!(crate::series::stack_of(&l.db.conn, l.orig).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&l.dir);
+    }
+
+    /// The export only notes its files; the library takes them after the batch, also after a crash in between, and also
+    /// when a sync saw a file first. Meanwhile "Overwrite" still knows them as graineo's own exports.
+    #[test]
+    fn noted_exports_join_after_the_batch() {
+        use crate::export_pending as ep;
+        let l = lib("pending");
+        let journal = l.dir.join(ep::FILE);
+        let outs: Vec<_> = (0..70).map(|i| l.photos.join(format!("A-{i}.jpg"))).collect();
+        for (i, out) in outs.iter().enumerate() {
+            std::fs::write(out, format!("export {i}")).unwrap();
+            ep::note_at(&journal, out, l.orig).unwrap();
+        }
+        assert_eq!(count(&l.db), 1, "nothing waited for the library");
+        assert_eq!(ep::source_of_at(&journal, &outs[3]), Some(l.orig));
+        // the program ended here, in the middle of a line; a sync sees the files, one is replaced by somebody else
+        use std::io::Write;
+        std::fs::OpenOptions::new().append(true).open(&journal).unwrap().write_all(b"{\"path\":\"/x").unwrap();
+        crate::reconcile::reconcile(&l.db, None, &|_| {}).unwrap();
+        std::fs::write(&outs[1], b"changed by another program").unwrap();
+        assert_eq!(ep::source_of_at(&journal, &outs[1]), None);
+        std::fs::remove_file(&outs[2]).unwrap();
+        ep::note_at(&journal, &outs[0], l.orig).unwrap();
+        assert_eq!(ep::settle_at(&l.db, &journal).unwrap(), 69, "68 of the batch, one noted twice");
+        assert!(!journal.exists());
+        let marked = |p: &Path| -> i64 {
+            let i = l.db.image_to_path(p).unwrap();
+            l.db.conn.query_row("SELECT count(*) FROM exported_file e JOIN image b ON b.file = e.file WHERE b.id = ?1", [i], |r| r.get(0)).unwrap()
+        };
+        assert_eq!((marked(&outs[0]), marked(&outs[1]), marked(&outs[69])), (1, 0, 1), "only files as graineo wrote them");
+        let stack = crate::series::stack_of(&l.db.conn, l.orig).unwrap().unwrap();
+        let s = crate::series::get(&l.db.conn, stack).unwrap().unwrap();
+        assert_eq!((s.images.len(), s.top()), (69, l.orig));
+        assert_eq!(ep::settle_at(&l.db, &journal).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&l.dir);
+    }
+
+    /// The library is locked: nothing is lost, the next try enters the files.
+    #[test]
+    fn a_locked_library_keeps_the_notes() {
+        use crate::export_pending as ep;
+        let l = lib("locked");
+        let journal = l.dir.join(ep::FILE);
+        let out = l.photos.join("A-edit.jpg");
+        std::fs::write(&out, b"export").unwrap();
+        ep::note_at(&journal, &out, l.orig).unwrap();
+        let other = Db::open(&l.db.path).unwrap();
+        l.db.conn.busy_timeout(std::time::Duration::from_millis(20)).unwrap();
+        let held = other.begin_write().unwrap();
+        assert!(ep::settle_at(&l.db, &journal).is_err());
+        assert_eq!(count(&l.db), 1);
+        drop(held);
+        assert_eq!(ep::settle_at(&l.db, &journal).unwrap(), 1);
+        assert_eq!(count(&l.db), 2);
         let _ = std::fs::remove_dir_all(&l.dir);
     }
 }

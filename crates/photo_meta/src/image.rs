@@ -40,6 +40,11 @@ pub fn exif_date(s: &str) -> Option<String> {
         };
         if !valid { return None; }
     }
+    // "0000:00:00 00:00:00" (clock never set) and other impossible dates are no capture time
+    let n = |a: usize, b: usize| s[a..b].parse::<u32>().unwrap_or(0);
+    if n(0, 4) == 0 || !(1..=12).contains(&n(5, 7)) || !(1..=31).contains(&n(8, 10)) || n(11, 13) > 23 || n(14, 16) > 59 || n(17, 19) > 60 {
+        return None;
+    }
     Some(format!("{}-{}-{}T{}", &s[0..4], &s[5..7], &s[8..10], &s[11..19]))
 }
 

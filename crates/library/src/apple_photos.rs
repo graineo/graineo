@@ -401,7 +401,8 @@ fn reconcile_inner(db: &crate::db::Db, photos_library: &Path, force: bool, after
     after_read();
     let f = |e: rusqlite::Error| e.to_string();
     let root_dir = format!("{}/originals/", photos_library.display());
-    let tx = db.conn.unchecked_transaction().map_err(f)?;
+    // (one block: nothing half-synchronized is ever visible)
+    let (report, gone, names) = db.write_block(|tx, _| -> Result<(Report, Vec<i64>, Option<HashMap<String, String>>), String> {
     let root: i64 = match tx.query_row("SELECT id FROM root_folder WHERE origin = ?1 AND path = ?2", params![ORIGIN, root_dir], |r| r.get(0)) {
         Ok(id) => id,
         Err(_) => {
@@ -450,7 +451,7 @@ fn reconcile_inner(db: &crate::db::Db, photos_library: &Path, force: bool, after
     if !force && too_many_gone(gone, known) {
         // nothing written: the transaction is rolled back
         report.held_back = Some((gone, known));
-        return Ok(report);
+        return Ok((report, Vec::new(), None));
     }
     for did in parked {
         tx.execute("UPDATE file SET status = ?2 WHERE id = ?1", rusqlite::params![did, PARKED]).map_err(f)?;
@@ -517,7 +518,7 @@ fn reconcile_inner(db: &crate::db::Db, photos_library: &Path, force: bool, after
             tx.last_insert_rowid()
         }
     };
-    let mut targets: Vec<(String, Vec<String>)> = albums.into_iter().map(|a| (a.title, a.uuids)).collect();
+    let mut targets: Vec<(String, Vec<String>)> = albums.iter().map(|a| (a.title.clone(), a.uuids.clone())).collect();
     let favs: Vec<String> = assets.iter().filter(|a| a.favorite).map(|a| a.uuid.clone()).collect();
     if !favs.is_empty() {
         targets.insert(0, ("Favoriten".to_string(), favs));
@@ -566,8 +567,11 @@ fn reconcile_inner(db: &crate::db::Db, photos_library: &Path, force: bool, after
     if own_changes(&db.path) != generation {
         return Err(OUTDATED.to_string());
     }
-    tx.commit().map_err(f)?;
-    crate::preview::forget_files(&gone);
+        Ok((report, gone, Some(names)))
+    })?;
+    // held back: nothing was written
+    let Some(names) = names else { return Ok(report) };
+    crate::preview::forget_files(&db.path, &gone);
     let p = names_file();
     if let Some(d) = p.parent() {
         let _ = std::fs::create_dir_all(d);
@@ -691,17 +695,13 @@ pub fn import_faces(db: &crate::db::Db, list: &[Face]) -> Result<FacesReport, St
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let now = crate::now();
     // write in blocks: the library is never occupied for long (the UI and other tasks write too)
-    let mut tx = db.bulk_tx().map_err(f)?;
-    let mut im_block = 0usize;
-    for g in list {
-        if im_block >= 300 {
-            tx.commit().map_err(f)?;
-            tx = db.bulk_tx().map_err(f)?;
-            im_block = 0;
-        }
-        im_block += 1;
+    type Switch = Vec<(i64, Option<i64>, Option<i64>)>;
+    for part in list.chunks(300) {
+        seen.extend(part.iter().filter(|g| images.contains_key(&g.photo) && people.contains_key(&g.name)).map(|g| g.id.as_str()));
+        let (new, connected, changed) = db.write_block(|tx, _| -> Result<(usize, usize, Switch), String> {
+        let (mut new, mut connected, mut switch) = (0, 0, Switch::new());
+        for g in part {
         let (Some(&image), Some(&person)) = (images.get(&g.photo), people.get(&g.name)) else { continue };
-        seen.insert(&g.id);
         let (x, y, b, h) = g.rect_list;
         match existing.get(&g.id) {
             Some((id, _, old, local, source)) => {
@@ -729,7 +729,7 @@ pub fn import_faces(db: &crate::db::Db, list: &[Face]) -> Result<FacesReport, St
                 };
                 match nearest {
                     Some((id, old, local)) => {
-                        report.connected += 1;
+                        connected += 1;
                         tx.execute("UPDATE face SET apple_id=?2 WHERE id=?1", params![id, g.id]).map_err(f)?;
                         // a name already assigned or decided in graineo stays; one assigned from an Apple group gives
                         // way to the name now given in Apple Photos
@@ -741,7 +741,7 @@ pub fn import_faces(db: &crate::db::Db, list: &[Face]) -> Result<FacesReport, St
                         }
                     }
                     None => {
-                        report.new += 1;
+                        new += 1;
                         tx.execute(
                             "INSERT INTO face(image, x, y, w, h, source, apple_id, person, status, detected) VALUES(?1,?2,?3,?4,?5,'apple',?6,?7,'confirmed',?8)",
                             params![image, x, y, b, h, g.id, person, now],
@@ -753,35 +753,38 @@ pub fn import_faces(db: &crate::db::Db, list: &[Face]) -> Result<FacesReport, St
             }
         }
     }
+        Ok((new, connected, switch))
+        })?;
+        report.new += new;
+        report.connected += connected;
+        switch.extend(changed);
+    }
     // faces removed in Apple Photos or renamed to nameless (without an own decision)
     let removable = existing.iter().filter(|(aid, (_, _, _, local, _))| !seen.contains(aid.as_str()) && *local == 0).count();
     let hold = removable > 0 && (list.is_empty() || too_many_faces_gone(removable, existing.len()));
     if hold {
         report.held_back = removable;
     }
-    for (aid, (id, image, old, local, source)) in &existing {
-        if hold || seen.contains(aid.as_str()) || *local != 0 {
-            continue;
-        }
-        report.removed += 1;
-        if source == "apple" {
-            tx.execute("DELETE FROM face WHERE id=?1", [id]).map_err(f)?;
-        } else {
-            tx.execute("UPDATE face SET apple_id=NULL WHERE id=?1", [id]).map_err(f)?;
-            continue;
-        }
-        if old.is_some() {
-            switch.push((*image, *old, None));
-        }
+    let leaving: Vec<_> = existing.iter().filter(|(aid, e)| !hold && !seen.contains(aid.as_str()) && e.3 == 0).map(|(_, e)| e).collect();
+    for part in leaving.chunks(300) {
+        db.write_block(|tx, _| -> Result<(), String> {
+            for (id, _, _, _, source) in part {
+                let sql = if source == "apple" { "DELETE FROM face WHERE id=?1" } else { "UPDATE face SET apple_id=NULL WHERE id=?1" };
+                tx.execute(sql, [id]).map_err(f)?;
+            }
+            Ok(())
+        })?;
+        report.removed += part.len();
+        switch.extend(part.iter().filter(|e| e.4 == "apple" && e.2.is_some()).map(|e| (e.1, e.2, None)));
     }
-    tx.commit().map_err(f)?;
     // person keywords in blocks of one transaction each (individually every change would be a separate write)
     for block in switch.chunks(500) {
-        let tx = db.conn.unchecked_transaction().map_err(f)?;
-        for (image, old, new) in block {
-            crate::people::change_image_person_without_file(db, *image, *old, *new)?;
-        }
-        tx.commit().map_err(f)?;
+        db.write_block(|_, _| -> Result<(), String> {
+            for (image, old, new) in block {
+                crate::people::change_image_person_without_file(db, *image, *old, *new)?;
+            }
+            Ok(())
+        })?;
     }
     Ok(report)
 }

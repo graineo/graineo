@@ -96,14 +96,16 @@ pub fn blocks_merge(root: &str) -> bool {
     })
 }
 
-struct RunningGuard;
+struct RunningGuard {
+    _job: crate::upkeep::Job,
+}
 
 impl RunningGuard {
     fn new() -> Result<RunningGuard, String> {
         if RUNNING.swap(true, Ordering::SeqCst) {
             return Err("Ein anderes Verschieben läuft bereits".into());
         }
-        Ok(RunningGuard)
+        Ok(RunningGuard { _job: crate::upkeep::job(crate::upkeep::JobKind::Move) })
     }
 }
 
@@ -1381,7 +1383,7 @@ fn do_dir(db: &Db, job: &mut Job, i: usize, cache: &Cache, cancel: &AtomicBool, 
     cur.dispose = plan.dispose.clone();
     cur.rekey.clear();
     cur.moved_rows.clear();
-    let tx = db.bulk_tx().map_err(f)?;
+    let tx = db.begin_write()?;
     let (root_path, folder) = ensure_target_folder(&tx, job, &rel)?;
     let folder_rel = tgt_rel_in(job, &rel, &root_path);
     cur.moved_rows = plan.moves.iter().map(|m| (m.row.file, folder)).collect();

@@ -200,13 +200,18 @@ impl crate::App {
         if let Some((_, m)) = self.shown_merged() {
             let m = m.clone();
             let file = m.source.file;
-            let idle = !crate::merge_jobs::running(file) && !crate::hdr_ui::job_alive(file) && BUILDING.load(std::sync::atomic::Ordering::SeqCst) == 0 && READY.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+            let idle = !crate::merge_jobs::running(file) && !crate::hdr_ui::job_alive(file) && !crate::hdr_ui::change_underway(file) && BUILDING.load(std::sync::atomic::Ordering::SeqCst) == 0 && READY.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
             let info = self.merge_info();
             // a result that failed for a missing source is tried again once every source is back
             if info.as_ref().is_some_and(|i| i.missing.is_empty()) && crate::hdr_ui::sources_back(file) {
                 asked(file);
             }
             let stored = info.and_then(|i| i.stored_key);
+            // the result wanted is there, but one of its source files is another one by now: it counts no longer, the
+            // stored recipe does (computed again below; when that fails the tool says "Nicht aktuell")
+            if idle && !m.pending && crate::hdr_ui::wanted(file).is_some_and(|w| w.key == m.source.key) && crate::hdr_paint::source_changed(&m.source) {
+                crate::hdr_ui::unwant(file);
+            }
             let target = match crate::hdr_ui::wanted(file) {
                 Some(w) if w.key != m.source.key || m.pending => Some(w),
                 Some(_) => None,

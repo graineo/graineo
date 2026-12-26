@@ -32,7 +32,7 @@ use image::RgbImage;
 use super::{encode_jpeg, rotate};
 
 /// Choices of the small edge. Older choices (256) read as 512.
-pub const EDGE_CHOICES: [u32; 3] = [512, 1024, 1280];
+pub const EDGE_CHOICES: [u32; 4] = [512, 1024, 1280, 2048];
 pub const EDGE_DEFAULT: u32 = 1280;
 const QUALITY_CAMERA: u8 = 82;
 const QUALITY_DEVELOPED: u8 = 88;
@@ -211,6 +211,9 @@ struct State {
     /// previews looked for on the disk and not found while the inventory was still being read ([`Store::known`]):
     /// each is looked for once; emptied when the inventory is there
     absent: HashSet<(i64, Kind)>,
+    /// previews removed while the inventory was still being read: the reader may have listed them before they went, so
+    /// they are not entered; emptied when the inventory is there
+    removed: HashSet<(i64, Kind)>,
     clock: u64,
     unreachable: HashSet<i64>,
     /// image ID → path of its original; checked at deletion time (a drive unmounted since the last status check)
@@ -244,6 +247,9 @@ pub struct Trimmed {
     pub files: usize,
     pub bytes: u64,
 }
+
+/// A file of the store folder: its preview, size and time.
+type Listed = ((i64, Kind), u64, SystemTime);
 
 pub struct Store {
     dir: PathBuf,
@@ -345,11 +351,19 @@ impl Store {
     }
 
     /// Reads the inventory from the file names, sizes and times; what was written meanwhile stays (it is newer).
+    /// What was removed meanwhile stays away.
     pub fn load(&self) {
         load_delay_for_tests();
+        self.enter_inventory(self.list_files());
+        let _g = self.loaded_signal.0.lock().unwrap_or_else(|e| e.into_inner());
+        self.loaded_signal.1.notify_all();
+    }
+
+    /// The files of the store folder with size and time, oldest first.
+    fn list_files(&self) -> Vec<Listed> {
         let dir = &self.dir;
         let _ = sysdirs::cache_root::create_dir_all(dir);
-        let mut list: Vec<((i64, Kind), u64, SystemTime)> = Vec::new();
+        let mut list: Vec<Listed> = Vec::new();
         if let Ok(rd) = std::fs::read_dir(dir) {
             for sub in rd.flatten() {
                 if !sub.file_name().to_str().is_some_and(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_hexdigit())) { continue; }
@@ -361,25 +375,28 @@ impl Store {
             }
         }
         list.sort_by_key(|e| e.2);
-        {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            // what was written while the inventory was read is younger than all of this: it moves behind
-            let n = list.len() as u64;
-            for e in state.files.values_mut() {
-                e.last += n;
-            }
-            state.clock += n;
-            for (i, (key, bytes, touched)) in list.into_iter().enumerate() {
-                // the look of a file is only read when needed; the inventory assumes the cheaper class
-                state.files.entry(key).or_insert(Entry { bytes, last: i as u64, touched, look: Look::Camera });
-            }
-            state.highest = state.files.keys().map(|k| k.0).filter(|id| !is_stand_in(*id)).max().unwrap_or(0).max(state.highest);
-            state.absent = HashSet::new();
-            // inside the lock: [`Store::known`] decides under the same lock whether the inventory is the whole truth
-            self.loaded.store(true, std::sync::atomic::Ordering::SeqCst);
+        list
+    }
+
+    /// Takes the listed files into the inventory, which is complete from then on.
+    fn enter_inventory(&self, mut list: Vec<Listed>) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let removed = std::mem::take(&mut state.removed);
+        list.retain(|e| !removed.contains(&e.0));
+        // what was written while the inventory was read is younger than all of this: it moves behind
+        let n = list.len() as u64;
+        for e in state.files.values_mut() {
+            e.last += n;
         }
-        let _g = self.loaded_signal.0.lock().unwrap_or_else(|e| e.into_inner());
-        self.loaded_signal.1.notify_all();
+        state.clock += n;
+        for (i, (key, bytes, touched)) in list.into_iter().enumerate() {
+            // the look of a file is only read when needed; the inventory assumes the cheaper class
+            state.files.entry(key).or_insert(Entry { bytes, last: i as u64, touched, look: Look::Camera });
+        }
+        state.highest = state.files.keys().map(|k| k.0).filter(|id| !is_stand_in(*id)).max().unwrap_or(0).max(state.highest);
+        state.absent = HashSet::new();
+        // inside the lock: [`Store::known`] decides under the same lock whether the inventory is the whole truth
+        self.loaded.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Is the inventory read?
@@ -449,13 +466,14 @@ impl Store {
         {
             let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if s.files.contains_key(&key) { return true; }
-            if self.is_loaded() || s.absent.contains(&key) { return false; }
+            if self.is_loaded() || s.absent.contains(&key) || s.removed.contains(&key) { return false; }
         }
         // one look at the file, outside the lock (a slow drive must not hold up the other threads)
         let found = std::fs::metadata(self.path(id, kind)).ok().filter(|m| m.is_file());
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if s.files.contains_key(&key) { return true; }
-        if self.is_loaded() { return false; }
+        // removed between the look at the file and now: what was found is gone
+        if self.is_loaded() || s.removed.contains(&key) { return false; }
         match found {
             Some(m) => {
                 Self::enter(&mut s, key, m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH), Look::Camera);
@@ -474,6 +492,7 @@ impl Store {
         let last = s.clock;
         s.files.insert(key, Entry { bytes, last, touched, look });
         s.absent.remove(&key);
+        s.removed.remove(&key);
         if !is_stand_in(key.0) { s.highest = s.highest.max(key.0); }
     }
 
@@ -543,6 +562,11 @@ impl Store {
         let r = !marked && path.is_none_or(|p| p.is_file());
         memo.insert(id, r);
         r
+    }
+
+    /// Number of images whose original the library reported as not reachable.
+    pub fn unreachable_count(&self) -> usize {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).unreachable.len()
     }
 
     /// Bytes of the offline copies whose originals are not reachable right now (marked so, or their folder not there;
@@ -620,13 +644,14 @@ impl Store {
         let touch = {
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             // read before the inventory knew the file (it is still being read): the file is there, enter it
-            if !s.files.contains_key(&(id, kind)) {
+            // (unless it was removed since: then there is nothing to enter)
+            if !s.files.contains_key(&(id, kind)) && !s.removed.contains(&(id, kind)) {
                 let touched = std::fs::metadata(&path).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
                 Self::enter(&mut s, (id, kind), bytes.len() as u64, touched, mark.look);
             }
             s.clock += 1;
             let clock = s.clock;
-            let e = s.files.get_mut(&(id, kind))?;
+            let Some(e) = s.files.get_mut(&(id, kind)) else { return Some((img.to_rgb8(), mark)) };
             e.last = clock;
             e.look = mark.look;
             let due = e.touched.elapsed().map_or(true, |d| d > TOUCH_EVERY);
@@ -709,7 +734,12 @@ impl Store {
     }
 
     pub fn remove(&self, id: i64, kind: Kind) {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).files.remove(&(id, kind));
+        {
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            s.files.remove(&(id, kind));
+            // (decided under the lock [`Store::load`] sets `loaded` in)
+            if !self.is_loaded() { s.removed.insert((id, kind)); }
+        }
         let _ = std::fs::remove_file(self.path(id, kind));
     }
 
@@ -903,6 +933,33 @@ mod tests {
         assert_eq!(Mark::parse(b"unrelated"), None);
     }
 
+    /// A preview removed while the inventory is read does not come back with it, whatever the reader had listed before;
+    /// one written again after that counts.
+    #[test]
+    fn a_preview_removed_while_the_inventory_is_read_stays_away() {
+        let d = temp("loading-remove");
+        let first = Store::open(&d);
+        let (pic, mark) = (img(64, 40, 90), Mark::camera(None));
+        for id in 1..=4 { assert_eq!(first.write(id, Kind::Small, &pic, &mark, Space::Keep), Written::Yes); }
+        drop(first);
+        let s = Store::empty(&d);
+        let listed = s.list_files();
+        assert_eq!(listed.len(), 4);
+        // never looked for, looked for before, written again after
+        s.remove(1, Kind::Small);
+        assert!(s.has(2, Kind::Small));
+        s.remove(2, Kind::Small);
+        s.remove(3, Kind::Small);
+        assert_eq!(s.write(3, Kind::Small, &pic, &mark, Space::Keep), Written::Yes);
+        assert!(!s.has(1, Kind::Small) && !s.has(2, Kind::Small));
+        s.enter_inventory(listed);
+        assert!(s.is_loaded());
+        assert!(!s.has(1, Kind::Small) && !s.has(2, Kind::Small), "removed ones stay away");
+        assert!(s.has(3, Kind::Small) && s.has(4, Kind::Small));
+        assert_eq!(s.usage().files, 2);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// A store whose inventory is still being read (large store, slow drive) knows the previews that are on the disk:
     /// nothing counts as missing only because the helper thread has not listed it yet.
     #[test]
@@ -939,7 +996,7 @@ mod tests {
         assert_eq!(parse_edge(768), 1024);
         assert_eq!(parse_edge(1280), 1280);
         assert_eq!(parse_edge(0), EDGE_DEFAULT);
-        assert_eq!(parse_edge(4000), 1280);
+        assert_eq!(parse_edge(4000), 2048);
     }
 
     #[test]

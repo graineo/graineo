@@ -195,6 +195,14 @@ fn sync_with(ctx: &eframe::egui::Context, m: PathBuf, state_key: Option<SystemTi
         }
         let _done = Done;
         let t = Instant::now();
+        let _class = library::conn::run_as(if force { library::conn::Class::Job } else { library::conn::Class::Background });
+        // the automatic sync in the turn of the planner; the one the user confirmed at once
+        let _piece = if force {
+            None
+        } else {
+            let Some(p) = library::upkeep::wait_for(library::upkeep::Chore::ApplePhotos, &library::upkeep::stopping) else { return };
+            Some(p)
+        };
         let db = library::db::Db::standard().map_err(|e| e.to_string());
         let r = db.as_ref().map_err(|e| e.clone()).and_then(|db| library::apple_photos::reconcile_with(db, &m, force));
         if let (Ok(db), Ok(b)) = (&db, &r) {

@@ -1381,7 +1381,9 @@ impl AppMenu {
             return;
         }
         for (item, cmd) in &self.actions {
-            item.set_enabled(!crate::command_area::greyed(*cmd) && !crate::grid_order_menu::greyed(*cmd));
+            // locked by the sort order: enabled, the command says why (no tooltips in the system menu bar)
+            let order = !crate::grid_order_menu::greyed(*cmd) || crate::grid_order_menu::blocked(*cmd).is_some();
+            item.set_enabled(!crate::command_area::greyed(*cmd) && order);
         }
         self.area_shown.set(Some(area));
     }

@@ -35,6 +35,8 @@ fn pairs_go_whole_when_closed_and_by_halves_when_opened() {
         }
         let root = db.create_root(&format!("{}/", library::nfc(&base.to_string_lossy())), "pairs", "own", None).unwrap();
         let folder = db.create_folder(root, "fotos/", None).unwrap();
+        // files and rows appear in one step: the sync of another test on the shared library would enter the files first
+        db.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
         let mut second = 0;
         let mut add = |name: &str, format: &str| -> i64 {
             sysdirs::vfs::write(dir.join(name), b"").unwrap();
@@ -54,7 +56,9 @@ fn pairs_go_whole_when_closed_and_by_halves_when_opened() {
             db.conn.last_insert_rowid()
         };
         let shots: Vec<Shot> = ["A", "B", "C", "D", "E", "F", "G"].iter().map(|n| Shot { raw: add(&format!("{n}.RAF"), "RAF"), jpg: add(&format!("{n}.JPG"), "JPG") }).collect();
-        (shots, add("H.JPG", "JPG"))
+        let single = add("H.JPG", "JPG");
+        db.conn.execute_batch("COMMIT").unwrap();
+        (shots, single)
     };
     *crate::delete::TEST_TRASH.lock().unwrap() = Some(bin.clone());
     crate::delete::TEST_CONFIRM.store(true, Ordering::SeqCst);

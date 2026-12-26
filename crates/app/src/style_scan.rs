@@ -218,9 +218,9 @@ fn readers(mode: Mode, network: bool) -> usize {
 }
 
 /// May the idle-time reading go on? (No input for a while, not saving energy.)
-/// Reading ahead also waits while the user paused the background work (the one gate, `library::upkeep::gate`).
+/// Reading ahead also asks the planner ([`library::upkeep::Chore::Styles`]).
 fn ahead_allowed() -> bool {
-    library::upkeep::gate().is_ok() && since_start() >= IDLE_START && pools::foreground::idle() && crate::perf_mode::power() == crate::perf_mode::Power::Mains
+    since_start() >= IDLE_START && pools::foreground::idle() && crate::perf_mode::power() == crate::perf_mode::Power::Mains && library::upkeep::may_run(library::upkeep::Chore::Styles).is_ok()
 }
 
 fn start_readers() {

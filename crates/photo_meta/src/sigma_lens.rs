@@ -56,17 +56,25 @@ pub fn interchangeable(model: &str) -> bool {
     model.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w.len() >= 2 && w[..2].eq_ignore_ascii_case("sd"))
 }
 
+/// Name of a Sigma lens ID (PROP `LENSMODEL`, makernote LensType) from [`SD_LENS_IDS`]; `None` for the others.
+pub fn lens_of_id(id: &str) -> Option<String> {
+    let id = id.trim();
+    SD_LENS_IDS.iter().find(|(k, _)| k.eq_ignore_ascii_case(id)).map(|(_, n)| n.to_string())
+}
+
 /// Lens name from the PROP list of a Merrill/Classic SD camera: a known lens ID, else "SIGMA 50-100mm F1.8" from the
 /// focal and aperture range (`None` without a range).
 pub fn lens_from_props(props: &x3f::PropList) -> Option<String> {
-    let id = props.get("LENSMODEL").map(str::trim).unwrap_or("");
-    if let Some((_, n)) = SD_LENS_IDS.iter().find(|(k, _)| k.eq_ignore_ascii_case(id)) {
-        return Some(n.to_string());
+    if let Some(n) = props.get("LENSMODEL").and_then(lens_of_id) {
+        return Some(n);
     }
     let nums = |k: &str| -> Vec<f32> { props.get(k).map(|v| v.split(|c: char| !(c.is_ascii_digit() || c == '.')).filter_map(|t| t.parse().ok()).collect()).unwrap_or_default() };
     let (f, a) = (nums("LENSFRANGE"), nums("LENSARANGE"));
-    let (f0, a0) = (*f.first()?, *a.first()?);
-    let f1 = f.get(1).copied().unwrap_or(f0);
+    // the ranges come in either order ("50 to 150", "22 to 2.8" on the SD14): the shortest focal length and the
+    // largest aperture name the lens
+    let least = |v: &[f32]| v.iter().copied().filter(|x| *x > 0.0).reduce(f32::min);
+    let (f0, a0) = (least(&f)?, least(&a)?);
+    let f1 = f.iter().copied().fold(f0, f32::max);
     let focal = if f1 > f0 { format!("{f0}-{f1}mm") } else { format!("{f0}mm") };
     Some(format!("SIGMA {focal} F{a0}"))
 }
@@ -101,12 +109,12 @@ pub fn read_foveon_lens_with(path: &Path, exif: Option<&x3f::exif::JpegExif>) ->
     Some(FoveonLens { model, lens, focal: e.focal_length.map(|v| v as f32), aperture: e.f_number.map(|v| v as f32) })
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests {
     use super::*;
 
     /// A minimal X3F: header, one PROP section, directory (what `read_props` reads), no image data.
-    fn x3f_with_props(pairs: &[(&str, &str)]) -> Vec<u8> {
+    pub fn x3f_with_props(pairs: &[(&str, &str)]) -> Vec<u8> {
         let mut chars: Vec<u16> = Vec::new();
         let mut table = Vec::new();
         for (k, v) in pairs {
@@ -161,5 +169,17 @@ mod tests {
         assert_eq!(ranges.lens.as_deref(), Some("SIGMA 105mm F2.8"));
         let dp = lens_of("dp2", &[("CAMMODEL", "SIGMA DP2 Merrill"), ("LENSFRANGE", "30"), ("LENSARANGE", "2.8 to 16")]).unwrap();
         assert_eq!(dp.lens, None);
+    }
+
+    /// The SD14 writes its aperture range from the smallest to the largest opening ("22 to 2.8"): the lens is named
+    /// by its largest aperture and shortest focal length, whatever the order.
+    #[test]
+    fn ranges_in_either_order() {
+        let sd14 = lens_of("sd14", &[("CAMMODEL", "SIGMA SD14"), ("LENSFRANGE", "50 to 150"), ("LENSARANGE", "22 to 2.8")]).unwrap();
+        assert_eq!(sd14.lens.as_deref(), Some("SIGMA 50-150mm F2.8"));
+        let back = lens_of("sd14b", &[("CAMMODEL", "SIGMA SD14"), ("LENSFRANGE", "150 to 50"), ("LENSARANGE", "2.8 to 22")]).unwrap();
+        assert_eq!(back.lens.as_deref(), Some("SIGMA 50-150mm F2.8"));
+        assert_eq!(lens_of_id(" 8009 ").as_deref(), Some("SIGMA 18-35mm F1.8 DC HSM | A"));
+        assert_eq!(lens_of_id("1234"), None);
     }
 }

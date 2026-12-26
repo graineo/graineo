@@ -277,6 +277,7 @@ pub(super) fn follow(imp: &mut Import, ctx: &egui::Context) {
         .name("import-kamera-mehr".into())
         .spawn(move || {
             library::preview::low_priority_thread();
+            let _job = library::conn::as_job();
             let r = Db::standard().map_err(|e| e.to_string()).and_then(|db| isrc::rescan(&db, &*src, &known, &|_, _| {}));
             *slot.lock().unwrap() = Some(r);
             ctx.request_repaint();

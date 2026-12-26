@@ -188,7 +188,7 @@ impl VectorModel {
         out
     }
 
-    fn save(self, tx: &rusqlite::Transaction, file: i64, v: &[f32]) -> Result<(), String> {
+    fn save(self, tx: &rusqlite::Connection, file: i64, v: &[f32]) -> Result<(), String> {
         // a broken computation is stored as the failed marker, which the health check ([`crate::search_health`]) sees
         let zero;
         let v = if is_failed(v) {
@@ -359,9 +359,8 @@ pub(crate) fn clear_all(db: &Db, m: VectorModel) -> usize {
     };
     let mut total = 0;
     loop {
-        let Ok(tx) = db.bulk_tx() else { break };
-        let n = tx.execute(&format!("DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE {cond} LIMIT 2000)"), []).unwrap_or(0);
-        if tx.commit().is_err() || n == 0 {
+        let n = db.conn.execute(&format!("DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE {cond} LIMIT 2000)"), []).unwrap_or(0);
+        if n == 0 {
             break;
         }
         total += n;
@@ -469,13 +468,21 @@ pub fn run(db: &Db, m: VectorModel, opt: &Run) -> Result<Outcome, String> {
         if opt.scoring.is_some() && !crate::aesthetic::status::hold(opt.cancel) {
             return Ok(out);
         }
+        let mut _piece = None;
         if opt.background {
             // its turn in the upkeep, and never beside a foreground run of "Beste Fotos"
-            while crate::upkeep::may_run(crate::upkeep::Chore::Vectors).is_err() || crate::aesthetic::job::foreground_running() {
+            loop {
+                if !crate::aesthetic::job::foreground_running() {
+                    _piece = crate::upkeep::piece(crate::upkeep::Chore::Vectors).ok();
+                    if _piece.is_some() {
+                        break;
+                    }
+                }
                 if let Some(l) = opt.scoring {
                     crate::aesthetic::status::set_waiting(l, true);
                 }
-                if opt.cancel.load(Ordering::Relaxed) {
+                // paused alone: the round ends, the thread has other chores (resuming starts a new round)
+                if opt.cancel.load(Ordering::Relaxed) || crate::upkeep::chore_paused(crate::upkeep::Chore::Vectors) {
                     return Ok(out);
                 }
                 std::thread::sleep(Duration::from_secs(2));
@@ -536,11 +543,12 @@ pub fn run(db: &Db, m: VectorModel, opt: &Run) -> Result<Outcome, String> {
                 // an entry even on error (the "failed" marker), so the file isn't tried again and again
                 .map(|((file, ..), img)| (*file, if img.is_some() { vecs.next().unwrap_or_else(|| vec![0.0; dim]) } else { vec![0.0; dim] }))
                 .collect();
-            let tx = db.bulk_tx().map_err(|e| e.to_string())?;
-            for (file, v) in &saved {
-                m.save(&tx, *file, v)?;
-            }
-            tx.commit().map_err(|e| e.to_string())?;
+            db.write_block(|tx, _| -> Result<(), String> {
+                for (file, v) in &saved {
+                    m.save(tx, *file, v)?;
+                }
+                Ok(())
+            })?;
             crate::aesthetic::vectors_saved(db, m, &saved);
             out.computed += saved.len() as i64;
             (opt.report)(out.computed);
@@ -562,6 +570,7 @@ pub fn background_clip(db: &Db) -> i64 {
     static NEVER: AtomicBool = AtomicBool::new(false);
     // the open work of the chore (the activity list names it with its number, also while paused)
     let missing = || progress_of(db, VectorModel::ClipB32).map_or(0, |(d, t)| (t - d).max(0) as usize);
+    let Some(_piece) = crate::upkeep::turn_of(crate::upkeep::Chore::Vectors) else { return 0 };
     let n = if VectorModel::ClipB32.folder().is_some() {
         // mostly failed markers: read those photos again (once per run)
         crate::search_health::heal_failed_once(db, VectorModel::ClipB32);

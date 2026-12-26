@@ -147,10 +147,11 @@ pub(crate) fn tune_unseen(file: i64) -> Option<crate::Settings> {
     if crate::hdr_ui::wanted(file).is_some() {
         return None;
     }
+    let _job = library::conn::as_job();
     let db = library::db::Db::standard().ok()?;
     let path = library::merge::file_path(&db.conn, file)?;
     let recipe = library::merge::recipe(&db.conn, file)?;
-    let settings = rawdev::merged::parse_settings(&recipe.settings).ok()?;
+    let settings = rawdev::merged::recipe_settings(&recipe.kind, &recipe.settings).ok()?;
     let auto = settings.auto_tone.filter(|a| a.applied.is_none() && a.strength > 0.0)?;
     if settings.output != hdr::fusion::Output::Linear || library::store::develop_at(&path, None, None).ok().flatten().is_some() {
         return None;
@@ -164,15 +165,18 @@ pub(crate) fn tune_unseen(file: i64) -> Option<crate::Settings> {
     set_tone(&mut s, v);
     let s = crate::Settings { view: develop::View::Developed, ..s };
     // the recipe as it is stored now gets the values set (nothing else of it is touched; no pixels change)
-    let tx = db.begin_write().ok()?;
-    let now = library::merge::recipe(&tx, file)?;
-    let mut stored = rawdev::merged::parse_settings(&now.settings).ok()?;
-    if stored.auto_tone != Some(auto) || stored.output != hdr::fusion::Output::Linear || crate::hdr_ui::wanted(file).is_some() {
+    let set = db.write_block(|tx, _| -> Result<bool, String> {
+        let Some(mut stored) = library::merge::recipe(tx, file).and_then(|now| rawdev::merged::recipe_settings(&now.kind, &now.settings).ok()) else { return Ok(false) };
+        if stored.auto_tone != Some(auto) || stored.output != hdr::fusion::Output::Linear || crate::hdr_ui::wanted(file).is_some() {
+            return Ok(false);
+        }
+        stored.auto_tone = Some(hdr::AutoTone { applied: Some(v), ..auto });
+        library::merge::set_settings(&db, file, &serde_json::to_string(&stored).map_err(|e| e.to_string())?)?;
+        Ok(true)
+    });
+    if !matches!(set, Ok(true)) {
         return None;
     }
-    stored.auto_tone = Some(hdr::AutoTone { applied: Some(v), ..auto });
-    library::merge::set_settings(&db, file, &serde_json::to_string(&stored).ok()?).ok()?;
-    tx.commit().ok()?;
     library::store::set_develop(file, None, Some(serde_json::to_string(&s).ok()?));
     crate::hdr_paint::recipe_changed();
     // (the app may hold the photo's settings in memory already – the list of a folder, the photo at hand)

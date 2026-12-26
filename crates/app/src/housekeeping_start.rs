@@ -17,7 +17,7 @@ pub fn start() {
         sysdirs::thread::sleep(std::time::Duration::from_secs(DELAY_SECS));
         // never next to a running resumption: it owns the open move journals
         crate::move_folder_ui::wait_for_resume();
-        library::upkeep::wait_while_paused(&|| false);
+        let Some(_piece) = library::upkeep::wait_for(library::upkeep::Chore::Care, &library::upkeep::stopping) else { return };
         let t = sysdirs::clock::Instant::now();
         let lines = library::housekeeping::run(develop::film::embedded_data_place());
         for l in &lines {

@@ -121,16 +121,20 @@ fn set_decided(db: &Db, ids: &HashSet<i64>) -> Result<(), String> {
 /// the one-time decision – nothing to ask there, they count as decided. Returns whether something new is held that
 /// was not shown yet (the interface opens the question by itself then).
 pub(crate) fn store(db: &Db, scanned: &HashSet<i64>, found: Vec<Held>, clean_lr: &HashSet<i64>) -> Result<bool, String> {
-    // `held` leaves out entries of root folders removed or merged meanwhile
-    let mut all: Vec<Held> = held(db).into_iter().filter(|h| !scanned.contains(&h.root)).collect();
-    all.extend(found);
-    all.sort_by(|a, b| a.path.cmp(&b.path));
-    db.set_info(HELD_KEY, &serde_json::to_string(&all).unwrap_or_default()).map_err(|e| e.to_string())?;
-    if !clean_lr.is_empty() {
-        let mut d = decided(db);
-        d.extend(clean_lr);
-        set_decided(db, &d)?;
-    }
+    // (read and written in one step: the user may answer the question meanwhile)
+    let all = db.write_block(|_, _| -> Result<Vec<Held>, String> {
+        // `held` leaves out entries of root folders removed or merged meanwhile
+        let mut all: Vec<Held> = held(db).into_iter().filter(|h| !scanned.contains(&h.root)).collect();
+        all.extend(found.iter().cloned());
+        all.sort_by(|a, b| a.path.cmp(&b.path));
+        db.set_info(HELD_KEY, &serde_json::to_string(&all).unwrap_or_default()).map_err(|e| e.to_string())?;
+        if !clean_lr.is_empty() {
+            let mut d = decided(db);
+            d.extend(clean_lr);
+            set_decided(db, &d)?;
+        }
+        Ok(all)
+    })?;
     let shown: HashSet<String> = db.info(SHOWN_KEY).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     Ok(all.iter().any(|h| !shown.contains(&h.path)))
 }
@@ -201,7 +205,7 @@ pub fn apply(db: &Db, offered: &[Held], take: &HashSet<String>, progress: &dyn F
     let roots = root_ids(&db.conn);
     let offered: Vec<&Held> = offered.iter().filter(|h| roots.contains(&h.root)).collect();
     {
-        let tx = db.conn.unchecked_transaction().map_err(f)?;
+        let tx = db.begin_write()?;
         // left out first: adding a folder syncs its root folder, which must not take the others in meanwhile
         for h in offered.iter().filter(|h| !take.contains(&h.path)) {
             tx.execute("INSERT OR IGNORE INTO excluded_path(root, rel, time) VALUES(?1, ?2, ?3)", rusqlite::params![h.root, h.rel, crate::now()]).map_err(f)?;
@@ -237,8 +241,11 @@ pub fn apply(db: &Db, offered: &[Held], take: &HashSet<String>, progress: &dyn F
     }
     // the answered folders are no longer held (taken in, or excluded)
     let answered: HashSet<&str> = offered.iter().map(|h| h.path.as_str()).collect();
-    let rest: Vec<Held> = held(db).into_iter().filter(|h| !answered.contains(h.path.as_str())).collect();
-    db.set_info(HELD_KEY, &serde_json::to_string(&rest).unwrap_or_default()).map_err(|e| e.to_string())?;
+    db.write_block(|_, _| {
+        let rest: Vec<Held> = held(db).into_iter().filter(|h| !answered.contains(h.path.as_str())).collect();
+        db.set_info(HELD_KEY, &serde_json::to_string(&rest).unwrap_or_default())
+    })
+    .map_err(f)?;
     Ok(out)
 }
 

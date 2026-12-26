@@ -1203,7 +1203,7 @@ dependencies = [
 
 [[package]]
 name = "develop"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "bytemuck",
  "crc32fast",
@@ -1531,7 +1531,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engine"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "bytemuck",
  "develop",
@@ -1685,7 +1685,7 @@ dependencies = [
 
 [[package]]
 name = "faces"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "fuzzkit",
  "image",
@@ -1897,7 +1897,7 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "foreign_catalog"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "base64",
  "roxmltree",
@@ -1991,11 +1991,11 @@ dependencies = [
 
 [[package]]
 name = "fuzzkit"
-version = "1.12.0"
+version = "1.12.1"
 
 [[package]]
 name = "gainmap"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "jpeg-decoder",
  "jpeg-encoder",
@@ -2355,7 +2355,7 @@ dependencies = [
 
 [[package]]
 name = "graineo"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "block2 0.6.2",
  "bytemuck",
@@ -2405,6 +2405,9 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "watermark",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "web-sys",
  "windows-sys 0.61.2",
  "winit",
@@ -2415,7 +2418,7 @@ dependencies = [
 
 [[package]]
 name = "graineo-color"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "moxcms",
  "rayon",
@@ -2424,7 +2427,7 @@ dependencies = [
 
 [[package]]
 name = "graineo-dev"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "anyhow",
  "develop",
@@ -2583,7 +2586,7 @@ dependencies = [
 
 [[package]]
 name = "hdr"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "flate2",
  "half",
@@ -3217,16 +3220,17 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "legacy_names"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sysdirs",
 ]
 
 [[package]]
 name = "lensprof"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "legacy_names",
  "serde",
@@ -3282,7 +3286,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "library"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "base64",
  "block2 0.6.2",
@@ -3459,7 +3463,7 @@ checksum = "3e2e65a1a2e43cfcb47a895c4c8b10d1f4a61097f9f254f183aee60cad9c651d"
 
 [[package]]
 name = "masks"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "bytemuck",
  "image",
@@ -3702,7 +3706,7 @@ dependencies = [
 
 [[package]]
 name = "nn_gpu"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "bytemuck",
  "naga",
@@ -4412,7 +4416,7 @@ dependencies = [
 
 [[package]]
 name = "photo_meta"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "image",
  "jpeg-encoder",
@@ -4556,7 +4560,7 @@ dependencies = [
 
 [[package]]
 name = "pools"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "bytemuck",
  "libc",
@@ -4635,7 +4639,7 @@ dependencies = [
 
 [[package]]
 name = "print"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "ab_glyph",
  "flate2",
@@ -4886,7 +4890,7 @@ dependencies = [
 
 [[package]]
 name = "raw"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "faces",
  "flate2",
@@ -4931,7 +4935,7 @@ dependencies = [
 
 [[package]]
 name = "rawdev"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "bytemuck",
  "develop",
@@ -5100,7 +5104,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "remote"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "develop",
  "getrandom 0.3.4",
@@ -5129,7 +5133,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "retouch"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "image",
  "rayon",
@@ -5367,7 +5371,7 @@ dependencies = [
 
 [[package]]
 name = "segment"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "image",
  "masks",
@@ -5400,7 +5404,7 @@ checksum = "cd0b0ec5f1c1ca621c432a25813d8d60c88abe6d3e08a3eb9cf37d97a0fe3d73"
 
 [[package]]
 name = "sensor_view"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "ab_glyph",
  "image",
@@ -5853,7 +5857,7 @@ dependencies = [
 
 [[package]]
 name = "sysdirs"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "web-time",
 ]
@@ -6677,7 +6681,7 @@ dependencies = [
 
 [[package]]
 name = "watermark"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "ab_glyph",
  "image",
@@ -6824,7 +6828,7 @@ dependencies = [
 
 [[package]]
 name = "web-app"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "develop",
  "engine",
@@ -6834,7 +6838,7 @@ dependencies = [
 
 [[package]]
 name = "web-probe"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "develop",
  "libc",
@@ -7539,7 +7543,7 @@ checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 
 [[package]]
 name = "x3f"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "fuzzkit",
  "rayon",

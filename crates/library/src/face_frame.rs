@@ -289,7 +289,9 @@ pub fn repair(db: &crate::db::Db) -> Result<Option<Repair>, String> {
             apple_boxes = Some(library.and_then(|l| crate::apple_photos::read_faces(&l).ok()).unwrap_or_default().into_iter().map(|g| (g.id, g.rect_list)).collect());
         }
         let now = since.max(crate::now());
-        let tx = db.conn.unchecked_transaction().map_err(fe)?;
+        let before = report.clone();
+        let (after, touched) = db.write_block(|tx, _| -> Result<(Repair, Vec<PathBuf>), String> {
+        let mut report = before.clone();
         let faces: Vec<(i64, f64, f64, f64, f64, Option<Vec<u8>>, bool, Option<String>)> = {
             let mut st = tx.prepare("SELECT id, x, y, w, h, landmarks, local, apple_id FROM face WHERE image=?1 AND source='graineo'").map_err(fe)?;
             let r = st
@@ -333,7 +335,9 @@ pub fn repair(db: &crate::db::Db) -> Result<Option<Repair>, String> {
             }
         }
         tx.execute("UPDATE image SET faces_scanned=0 WHERE id=?1", [image]).map_err(fe)?;
-        tx.commit().map_err(fe)?;
+        Ok((report, touched))
+        })?;
+        report = after;
         for p in touched {
             let _ = std::fs::remove_file(p);
         }

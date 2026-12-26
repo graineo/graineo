@@ -235,6 +235,7 @@ impl Relink {
         sysdirs::thread::Builder::new()
             .name("relink".into())
             .spawn(move || {
+                let _job = library::conn::as_job();
                 let t = sysdirs::clock::Instant::now();
                 let r = Db::standard().map_err(|e| e.to_string()).and_then(|db| relink::execute(&db, &plan, cache.as_deref()));
                 if let Ok(o) = &r {

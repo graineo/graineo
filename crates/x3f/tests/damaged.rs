@@ -204,3 +204,47 @@ fn damaged_camf_is_an_error_not_a_panic() {
     let f = X3fFile::from_bytes(synthetic(&[(b"CAMF", s)], None)).unwrap();
     assert!(f.camf().is_err());
 }
+
+/// SD9 and SD10 embed only a thumbnail: the size the file header declares is the size of the picture. A preview at
+/// least as large still wins (the camera's output size), and version 4 headers (Quattro) are laid out differently.
+#[test]
+fn image_size_declared_by_the_header() {
+    let file = |version: u32, declared: (u32, u32), preview: Option<(u32, u32)>| {
+        let mut f = b"FOVb".to_vec();
+        f.extend(version.to_le_bytes());
+        f.resize(28, 0);
+        f.extend(declared.0.to_le_bytes());
+        f.extend(declared.1.to_le_bytes());
+        f.resize(64, 0);
+        let image_at = f.len() as u32;
+        let mut entries = Vec::new();
+        if let Some((w, h)) = preview {
+            // image section: "SECi", version, type 2 (preview), format 3 (uncompressed), columns, rows, row bytes
+            f.extend(b"SECi");
+            for v in [0x0002_0000u32, 2, 3, w, h, w * 3] {
+                f.extend(v.to_le_bytes());
+            }
+            entries.push((image_at, 28u32, *b"IMA2"));
+        }
+        let dir_at = f.len() as u32;
+        f.extend(b"SECd");
+        f.extend([0; 4]);
+        f.extend((entries.len() as u32).to_le_bytes());
+        for (off, len, kind) in entries {
+            f.extend(off.to_le_bytes());
+            f.extend(len.to_le_bytes());
+            f.extend(kind);
+        }
+        f.extend(dir_at.to_le_bytes());
+        let p = std::env::temp_dir().join(format!("graineo-x3f-size-{}-{version}-{}-{}.x3f", std::process::id(), declared.0, preview.map_or(0, |p| p.0)));
+        std::fs::write(&p, f).unwrap();
+        let size = x3f::read_image_size(&p);
+        let _ = std::fs::remove_file(&p);
+        size
+    };
+    assert_eq!(file(0x0002_0002, (2268, 1512), Some((120, 80))), Some((2268, 1512)), "thumbnail only");
+    assert_eq!(file(0x0002_0002, (2268, 1512), None), Some((2268, 1512)), "no preview at all");
+    assert_eq!(file(0x0003_0000, (2336, 1568), Some((4704, 3136))), Some((4704, 3136)), "a larger preview wins");
+    assert_eq!(file(0x0004_0000, (5424, 3616), Some((120, 80))), Some((120, 80)), "version 4: other header layout");
+    assert_eq!(file(0x0002_0002, (0, 0), None), None);
+}

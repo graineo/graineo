@@ -20,7 +20,7 @@ pub fn mode(ui: &mut egui::Ui, s: &mut Settings) -> bool {
     let mut extended = s.raw.foveon_noise.is_some();
     ui.horizontal(|ui| {
         let tips = ["Das bewährte Verfahren mit den gewohnten Reglern", "Trennt Luminanz- und Farbrauschen in mehreren Stufen, entfernt Streifen und Einzelpunkte"];
-        let row = lr::SegRow { tips: &tips, pad: 6.0, fill: false, label_w: 72.0 };
+        let row = lr::SegRow { tips: &tips, locked: &[], pad: 6.0, fill: false, label_w: 72.0 };
         if lr::labeled_segmented(ui, "Verfahren", &mut extended, &[(false, "Klassisch"), (true, "Wavelet")], row) {
             // the values of this photo's last "Wavelet" come back (kept while "Classic" is chosen)
             if extended {

@@ -1,5 +1,4 @@
-//! Chapters and "Beiseite" of the own sequence: the writes (one ⌘Z step each, `Undo::Sequence` carries the whole
-//! sequence) and the heading of a chapter in the grid (double click renames, right click offers "Umbenennen" and
+//! Chapters and "Beiseite" of the own sequence: the writes (one ⌘Z step each, `grid_sequence_writes.rs`) and the heading of a chapter in the grid (double click renames, right click offers "Umbenennen" and
 //! "Kapitel auflösen"). The logic of what a chapter or a place is lives in `library::collection_sequence`
 //! and `grid_sequence.rs`; this file only asks and shows. Submodule of `library_ui`.
 
@@ -8,80 +7,11 @@ use std::collections::HashSet;
 use library::collection_sequence as seq;
 
 use super::*;
-use library_manage::Undo;
 
 /// A chapter title being edited in its heading or in its row of the fach.
 pub(super) type Edit = lr::RenameField;
 
-/// A write of the sequence that waits for the one on its way: the collection it is for and what starts it.
-pub(super) type Waiting = (i64, Box<dyn FnOnce(&mut LibraryView) + Send>);
-
 impl LibraryView {
-    /// One write of the sequence of the collection shown as one ⌘Z step. `work` returns the old state (`None`: nothing
-    /// changed); `after` runs with it in the UI thread once the write is through.
-    pub(super) fn sequence_write<T: Send + 'static>(&mut self, label: &str, work: impl FnOnce(&Db, i64) -> Result<Option<(seq::State, T)>, String> + Send + 'static, after: impl FnOnce(&mut LibraryView, T) + Send + 'static) {
-        self.sequence_write_joining(label, None, work, after);
-    }
-
-    /// [`Self::sequence_write`] that belongs to the ⌘Z step made at `joins` while that one is still the newest of this
-    /// collection (the first title of a chapter just begun): no step of its own, ⌘Z takes both back.
-    ///
-    /// While another write is on its way this one waits for it (in the order asked for) instead of being lost: the
-    /// writers work on IDs, not on places of the shown list, so they stay right after the write before them.
-    pub(super) fn sequence_write_joining<T: Send + 'static>(
-        &mut self,
-        label: &str,
-        joins: Option<u64>,
-        work: impl FnOnce(&Db, i64) -> Result<Option<(seq::State, T)>, String> + Send + 'static,
-        after: impl FnOnce(&mut LibraryView, T) + Send + 'static,
-    ) {
-        let Some(collection) = self.own_order_collection() else { return };
-        if !self.reorder_writable() {
-            return;
-        }
-        let label = label.to_string();
-        if self.reorder.busy {
-            self.reorder.waiting.push_back((collection, Box::new(move |b: &mut LibraryView| b.sequence_write_joining(&label, joins, work, after))));
-            return;
-        }
-        self.reorder.busy = true;
-        let ok = self.in_background(
-            move |db| work(db, collection),
-            move |b, actions, r| {
-                b.reorder.busy = false;
-                match r {
-                    Ok(None) => {}
-                    Ok(Some((old, extra))) => {
-                        let joined = joins.is_some() && b.manage.undo_at.last().copied() == joins && matches!(b.manage.undo.last(), Some(Undo::Sequence { collection: c, .. }) if *c == collection);
-                        if !joined {
-                            b.manage.push(Undo::Sequence { label, collection, before: old });
-                        }
-                        b.refilter = true;
-                        after(b, extra);
-                    }
-                    Err(e) => {
-                        engine::log(&format!("collection sequence: {e}"));
-                        actions.push(Action::Status(crate::tr("Reihenfolge nicht gespeichert").to_string()));
-                    }
-                }
-                b.next_sequence_write();
-            },
-        );
-        if !ok {
-            self.reorder.busy = false;
-        }
-    }
-
-    /// A write of the sequence is through: the next one that waited starts (those for another collection are dropped).
-    pub(super) fn next_sequence_write(&mut self) {
-        while let Some((collection, start)) = self.reorder.waiting.pop_front() {
-            if self.own_order_collection() == Some(collection) {
-                start(self);
-                return;
-            }
-        }
-    }
-
     /// The first picture (in the order of the collection) of the tile `image` stands for.
     fn first_member(&self, image: i64) -> i64 {
         let members: HashSet<i64> = self.tile_members(image).into_iter().collect();
@@ -131,7 +61,7 @@ impl LibraryView {
         );
     }
 
-    /// Give a chapter its title (`joins`: see [`Self::sequence_write_joining`]).
+    /// Give a chapter its title (`joins`: see `sequence_write_joining`).
     pub(super) fn rename_chapter(&mut self, id: i64, title: String, joins: Option<u64>) {
         let title = title.trim().to_string();
         self.sequence_write_joining(crate::tr("Kapitel umbenennen"), joins, move |db, c| Ok(seq::rename_chapter(db, c, id, &title)?.map(|o| (o, ()))), |_, _| {});

@@ -84,7 +84,7 @@ impl GpuDevice {
         let backends = desc.backends;
         let instance = wgpu::Instance::new(desc);
         let adapter = pollster::block_on(crate::request_adapter(&instance, backends)).map_err(|_| NoDevice::NoCard)?;
-        let info = adapter.get_info();
+        let info = crate::gpu_test_card::disguise(adapter.get_info());
         let (why, others) = choice_reason(&instance, backends, &info);
         // software renderers (e.g. WARP in a virtual machine): slower than the processor and unreliable; only the
         // equivalence run on a second backend (`scripts/gpu-equivalence.sh`) takes them on purpose
@@ -120,7 +120,7 @@ impl GpuDevice {
                 label: Some("graineo compute"),
                 required_features,
                 required_limits: limits.clone(),
-                memory_hints: wgpu::MemoryHints::Performance,
+                memory_hints: memory_hints(&adapter),
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 trace: wgpu::Trace::Off,
                 default_queue: wgpu::QueueDescriptor { label: Some("graineo compute") },
@@ -142,10 +142,12 @@ impl GpuDevice {
                 crate::gpu_health::note_loss(generation, "compute device", &format!("{reason:?}: {message}"));
             }
         });
+        let ledger = crate::gpu_ledger::process_book().clone();
         let max_buffer = (limits.max_storage_buffer_binding_size as u64).min(limits.max_buffer_size);
         let native = card_memory(&device, info.backend);
         let budget = crate::gpu_ledger::test_budget().unwrap_or_else(|| crate::gpu_ledger::card_budget(info.device_type, crate::physical_memory(), native.map(|m| m.0)));
         crate::gpu_health::device_opened(generation, &info, &why, others, budget, native);
+        ledger.set_meter(meter(&device, &info));
         let opened_in = started.elapsed();
         if crate::gpu_timing::enabled() {
             eprintln!("gpu timing: device open {:.1} ms ({}, {:?}, budget {} MB)", opened_in.as_secs_f64() * 1e3, info.name, info.backend, budget >> 20);
@@ -157,7 +159,7 @@ impl GpuDevice {
             let cache = unsafe { device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor { label: Some("graineo pipelines"), data: data.as_deref(), fallback: true }) };
             PipelineCache { cache, file }
         });
-        let ledger = crate::gpu_ledger::process_book().clone();
+        crate::gpu_test_card::occupy(&device);
         Ok(GpuDevice { generation, device, queue, info, limits, max_buffer, budget, ledger, opened_in, pipeline_cache })
     }
 
@@ -171,7 +173,9 @@ impl GpuDevice {
     /// ([`crate::gpu_ledger`]; resting buffers of other owners are given back first to make room).
     pub fn fits(&self, bytes: u64, largest_buffer: u64, pixels: usize) -> bool {
         let ok = largest_buffer <= self.max_buffer && crate::gpu_fits_memory(pixels) && self.ledger.make_room(bytes);
-        if !ok {
+        if ok {
+            crate::gpu::note_job(pixels, bytes.max((pixels as u64).saturating_mul(crate::GPU_BYTES_PER_PIXEL)));
+        } else {
             crate::compute_path::note_fallback(crate::compute_path::Reason::Memory);
         }
         ok
@@ -207,7 +211,7 @@ pub fn card_memory(device: &wgpu::Device, backend: wgpu::Backend) -> Option<(u64
         match backend {
             #[cfg(target_os = "macos")]
             wgpu::Backend::Metal => device.as_hal::<wgpu_hal::api::Metal>().and_then(|d| d.local_memory()),
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(any(not(target_os = "macos"), feature = "vulkan-portability"))]
             wgpu::Backend::Vulkan => device.as_hal::<wgpu_hal::api::Vulkan>().and_then(|d| d.local_memory()),
             #[cfg(windows)]
             wgpu::Backend::Dx12 => device.as_hal::<wgpu_hal::api::Dx12>().and_then(|d| d.local_memory()),
@@ -215,6 +219,61 @@ pub fn card_memory(device: &wgpu::Device, backend: wgpu::Backend) -> Option<(u64
         }
     };
     m.map(|m| (m.budget, m.usage))
+}
+
+/// How the memory book reads the card's usage ([`crate::gpu_ledger::Meter`]): discrete cards under Vulkan and
+/// Direct3D 12 that report it. Integrated cards share the machine's memory, and on the Mac the system pages for the
+/// app: there the book plans with its share as before.
+fn meter(device: &wgpu::Device, info: &wgpu::AdapterInfo) -> Option<crate::gpu_ledger::Meter> {
+    let backend = info.backend;
+    if info.device_type != wgpu::DeviceType::DiscreteGpu || !matches!(backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12) {
+        return None;
+    }
+    let device = device.clone();
+    let read = move || match card_memory(&device, backend)? {
+        (budget, Some(usage)) => Some(crate::gpu_ledger::Reading { budget, usage }),
+        _ => None,
+    };
+    read().is_some().then(|| std::sync::Arc::new(read) as crate::gpu_ledger::Meter)
+}
+
+/// Cards with at most this much memory of their own get small allocator blocks ([`memory_hints`]).
+const SMALL_CARD: u64 = 4 << 30;
+
+/// How wgpu's allocator (Vulkan, Direct3D 12) takes memory on `adapter`, for the compute device and the window's. Its
+/// default serves every buffer of up to 256 MB from blocks of 128 and 256 MB and never gives the last one back: the
+/// 150-MB buffers of a 12-MP photo then take 256 MB each, twice what the job was planned with, and an idle device
+/// still holds its blocks. On a small discrete card: blocks of 8–64 MB, larger buffers exactly their size.
+pub fn memory_hints(adapter: &wgpu::Adapter) -> wgpu::MemoryHints {
+    let info = crate::gpu_test_card::disguise(adapter.get_info());
+    if info.device_type == wgpu::DeviceType::DiscreteGpu && own_memory(adapter, info.backend).is_some_and(|m| m <= SMALL_CARD) {
+        wgpu::MemoryHints::MemoryUsage
+    } else {
+        wgpu::MemoryHints::Performance
+    }
+}
+
+/// The adapter's own memory in bytes, before a device is open (Vulkan, Direct3D 12).
+#[cfg(target_arch = "wasm32")]
+fn own_memory(_adapter: &wgpu::Adapter, _backend: wgpu::Backend) -> Option<u64> {
+    None
+}
+
+/// The adapter's own memory in bytes, before a device is open (Vulkan, Direct3D 12).
+#[cfg(not(target_arch = "wasm32"))]
+fn own_memory(adapter: &wgpu::Adapter, backend: wgpu::Backend) -> Option<u64> {
+    match backend {
+        // SAFETY: the hal adapter is only asked for its description
+        #[cfg(any(not(target_os = "macos"), feature = "vulkan-portability"))]
+        wgpu::Backend::Vulkan => unsafe { adapter.as_hal::<wgpu_hal::api::Vulkan>() }.map(|a| a.local_memory_size()),
+        // SAFETY: as above
+        #[cfg(windows)]
+        wgpu::Backend::Dx12 => unsafe { adapter.as_hal::<wgpu_hal::api::Dx12>() }.and_then(|a| a.local_memory_size()),
+        _ => {
+            let _ = adapter;
+            None
+        }
+    }
 }
 
 /// Why the adapter `info` was taken (log line of the device, report), with the others the backends offer, and how
@@ -396,6 +455,7 @@ pub fn failed() -> bool {
 /// Room on the compute device for a job of `bytes` more, as the memory book stands now (a look: nothing is booked or
 /// given back). Without an open device: yes (the job opens it or computes on the processor).
 pub fn room(bytes: u64) -> bool {
+    crate::gpu_ledger::look();
     opened().is_none_or(|d| d.ledger.has_room(bytes))
 }
 

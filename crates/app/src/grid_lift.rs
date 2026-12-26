@@ -71,7 +71,7 @@ impl LibraryView {
 
     /// Put the taken-up photos down in front of the tile `anchor` (one move, one ⌘Z step).
     pub(super) fn drop_before(&mut self, anchor: i64) {
-        if !self.reorder_writable() || self.reorder.busy || self.refilter || !self.lift_can_drop(anchor) {
+        if !self.reorder_writable() || !self.lift_can_drop(anchor) {
             return;
         }
         let shown = self.shown_images();
@@ -80,7 +80,7 @@ impl LibraryView {
         let block: HashSet<i64> = self.lifted().iter().copied().filter(|b| on.contains(b)).collect();
         self.reorder.lifted.clear();
         if !block.is_empty() {
-            self.reorder_commit(&shown, &block, slot, false, false);
+            self.reorder_commit(&shown, &block, slot, false);
         }
     }
 
@@ -124,7 +124,7 @@ impl LibraryView {
         for (i, on) in flags.enumerate() {
             mask |= (on as u16) << i;
         }
-        crate::grid_order_menu::publish(mask);
+        crate::grid_order_menu::publish(mask, self.reorder_blocked_by_sort());
         crate::token_editor::pattern::set_chapters_offered(self.shows_chapters());
     }
 

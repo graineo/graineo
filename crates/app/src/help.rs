@@ -430,7 +430,7 @@ pub static EXPORT_LOSSLESS: Card = card(
 /// Settings → Library → Previews
 pub static PREVIEWS: Card = card(
     "Vorschauen dienen nur der Anzeige, nie dem Export.",
-    "• **Kleine Vorschau** – 512, 1024 oder 1280 px für Raster, Filmstreifen, Suche und als Platzhalter beim Öffnen. Neu installiert: 1280 px; ein Update mit vorhandenen Vorschauen behält 512 px. Bearbeitete Fotos zeigen ihre Entwicklung.\n• **Offline-Kopie** – nur für Fotos auf anderen Laufwerken (NAS, externe Platten); sie zeigt das Foto auch ohne das Laufwerk. Die Diashow legt ihre entwickelten Bilder in Bildschirmgröße am selben Platz ab; bei Fotos auf diesem Mac zählen sie zur Cache-Obergrenze.\n• **Obergrenze Offline-Kopien** – eine eigene Grenze: Keine Grenze (Standard), 10, 20, 50 oder 100 GB.\n\nUnter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien; die kleine Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben. Es wird nichts gelöscht.",
+    "• **Vorschau** – 512, 1024, 1280 oder 2048 px für Raster, Filmstreifen, Suche und als Platzhalter beim Öffnen. Neu installiert: 1280 px; ein Update mit vorhandenen Vorschauen behält 512 px. Bearbeitete Fotos zeigen ihre Entwicklung.\n• **Offline-Kopie** – nur für Fotos auf anderen Laufwerken (NAS, externe Platten); sie zeigt das Foto auch ohne das Laufwerk. Die Diashow legt ihre entwickelten Bilder in Bildschirmgröße am selben Platz ab; bei Fotos auf diesem Mac zählen sie zur Cache-Obergrenze.\n• **Obergrenze Offline-Kopien** – eine eigene Grenze: Keine Grenze (Standard), 10, 20, 50 oder 100 GB.\n\nUnter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien; die Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben. Es wird nichts gelöscht.",
     None,
 );
 
@@ -444,7 +444,7 @@ pub static CACHE_LIMIT: Card = card(
 /// Settings → Storage → overview
 pub static STORAGE: Card = card(
     "Was graineo auf diesem Rechner speichert, je Art.",
-    "• **Kleine Vorschauen und Zwischenspeicher** – lassen sich jederzeit leeren und entstehen bei Bedarf neu.\n• **Offline-Kopien** – zeigen Fotos auf anderen Laufwerken; Leeren nur nach Rückfrage, die Kopien nicht verbundener Laufwerke nur auf ausdrücklichen Wunsch.\n• **Apple-Fotos-Originale** – Arbeitskopien aus iCloud, höchstens 2 GB.\n• **System-Daten, Module, Protokolle, Sicherungen, Bibliothek** – werden hier nicht geleert.\n\nDer Balken zeigt den Anteil an der Summe; das Ordnersymbol zeigt den Speicherort. Unter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien (die kleine Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben); es wird nichts gelöscht.",
+    "• **Vorschauen und Zwischenspeicher** – lassen sich jederzeit leeren und entstehen bei Bedarf neu.\n• **Offline-Kopien** – zeigen Fotos auf anderen Laufwerken; Leeren nur nach Rückfrage, die Kopien nicht verbundener Laufwerke nur auf ausdrücklichen Wunsch.\n• **Apple-Fotos-Originale** – Arbeitskopien aus iCloud, höchstens 2 GB.\n• **System-Daten, Module, Protokolle, Sicherungen, Bibliothek** – werden hier nicht geleert.\n\nDer Balken zeigt den Anteil an der Summe; das Ordnersymbol zeigt den Speicherort. Unter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien (die Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben); es wird nichts gelöscht.",
     None,
 );
 

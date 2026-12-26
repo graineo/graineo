@@ -16,7 +16,7 @@ fn opening_and_reading_does_not_wait_for_a_writer() {
     }
     // a writer holding the write lock for a second (a background import, say)
     let writer = std::thread::spawn(|| {
-        let db = library::db::Db::standard().unwrap();
+        let db = library::db::Db::standard_as(library::conn::Class::User).unwrap();
         let tx = db.conn.unchecked_transaction().unwrap();
         tx.execute("INSERT OR REPLACE INTO info(name, value) VALUES('audit', '2')", []).unwrap();
         std::thread::sleep(Duration::from_millis(1200));

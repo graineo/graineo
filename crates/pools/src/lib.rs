@@ -39,6 +39,7 @@ pub mod gpu_image;
 pub mod gpu_ledger;
 pub mod gpu_queue;
 pub mod gpu_stage;
+mod gpu_test_card;
 pub mod gpu_timing;
 pub mod gpu_warm;
 pub mod need;

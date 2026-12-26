@@ -39,7 +39,7 @@ pub use workarounds::decoder_guard::{MAX_RAW_PIXELS, TOO_LARGE_FOR_BROWSER};
 use workarounds::decoder_guard::{check_dimensions, decode_rawler};
 use workarounds::nikon_he::is_nikon_he_refusal;
 use workarounds::value_maps::apply_value_maps;
-use workarounds::{canon_sraw_black, fuji, lossy_dng};
+use workarounds::{canon_sraw_black, fuji, lossy_dng, panasonic_zeros};
 pub mod noise;
 pub mod noise_profile;
 pub mod rcd;
@@ -421,6 +421,7 @@ impl RawFile {
             return Err(Error::Unsupported(DECODE_IMPLAUSIBLE.into()));
         }
         let mut image = image;
+        panasonic_zeros::fill(&info.format, &mut image);
         apply_value_maps(&*decoder, &mut image, &info);
         if info.format == "RAF" {
             info.fuji_dr = fuji::dynamic_range(path);

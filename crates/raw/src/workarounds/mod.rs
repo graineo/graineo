@@ -12,4 +12,5 @@ pub(crate) mod decoder_guard;
 pub mod fuji;
 pub mod lossy_dng;
 pub(crate) mod nikon_he;
+pub(crate) mod panasonic_zeros;
 pub(crate) mod value_maps;

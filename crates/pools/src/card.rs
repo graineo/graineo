@@ -26,6 +26,7 @@
 //! (`gpu timing: turn <what> <purpose> waited <ms>`).
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 use sysdirs::clock::Instant;
@@ -219,8 +220,27 @@ pub fn turn_as(p: Purpose, what: &'static str) -> Option<Turn> {
     HELD_SINCE.with(|h| h.set(Some(Instant::now())));
     crate::compute_path::note_card(p);
     OUTER.with(|o| o.set(Some((p, what, true))));
+    JOB.with(|j| j.set(JOBS.fetch_add(1, Ordering::Relaxed) + 1));
+    // the one moment nothing of a job is on the card: what is really free, for this job's plan
+    crate::gpu_ledger::process_book().measure(Instant::now());
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((what, p));
     Some(Turn { outer: true, purpose: p })
+}
+
+/// Jobs so far, and the one of this thread's outermost turn (0: none).
+static JOBS: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    static JOB: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The number of the job this thread has the card for (`None` outside a turn).
+pub(crate) fn job() -> Option<u64> {
+    held_here().then(|| JOB.with(Cell::get))
+}
+
+/// Does a job have the card right now?
+pub(crate) fn busy() -> bool {
+    lock(card()).holder.is_some()
 }
 
 /// The job that got the card last (name, purpose), for the log line of a card event ([`crate::gpu_health`]).
@@ -334,7 +354,7 @@ pub(crate) fn test_lock() -> MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
     use std::thread;
 

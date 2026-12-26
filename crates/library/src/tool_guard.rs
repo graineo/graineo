@@ -24,6 +24,8 @@ pub const REAL_LIBRARY_FLAG: &str = "--real-library";
 /// The app process: it may migrate the real library (the migration window, the instance lock and the backup are its
 /// own). Call once at start, before anything opens the library.
 pub fn mark_app() {
+    // an app without `sysdirs::declare_real_program` would show an empty library in a temp folder: end instead
+    assert!(sysdirs::test_program_dir().is_none(), "the app did not declare itself a real program");
     APP.store(true, Ordering::SeqCst);
 }
 
@@ -39,7 +41,7 @@ pub(crate) fn set_test_real_library(p: Option<PathBuf>) {
 /// The library file at the default location of the user's data folder, regardless of `GRAINEO_DATA_DIR`.
 #[cfg(not(test))]
 fn real_library() -> Option<PathBuf> {
-    sysdirs::app_data_dir().map(|d| d.join(crate::APP).join("library.sqlite"))
+    sysdirs::users_data_dir().map(|d| d.join(crate::APP).join("library.sqlite"))
 }
 
 #[cfg(test)]

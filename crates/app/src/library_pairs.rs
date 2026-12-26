@@ -298,7 +298,8 @@ fn size_text(bytes: i64) -> String {
 
 impl LibraryView {
     /// Start the search in the background (if none is running).
-    fn pairs_scan(&mut self, ctx: &egui::Context) {
+    /// `user`: asked for; else in the turn of the planner.
+    fn pairs_scan(&mut self, ctx: &egui::Context, user: bool) {
         {
             let mut s = self.pairs.scan.lock().unwrap();
             if s.running {
@@ -310,7 +311,9 @@ impl LibraryView {
         let scan = self.pairs.scan.clone();
         let ctx = ctx.clone();
         crate::ui_threads::spawn(engine::threads::Lane::Back, move || {
+            let piece = (!user).then(|| library::upkeep::wait_for(library::upkeep::Chore::Pairs, &library::upkeep::stopping));
             let r = Db::read_only(&library::db_path()).map_err(|e| e.to_string()).and_then(|db| pairs::find(&db));
+            drop(piece);
             let mut s = scan.lock().unwrap();
             match r {
                 Ok(v) => {
@@ -342,7 +345,7 @@ impl LibraryView {
             return;
         }
         match pairs_due(searched, self.loader.applied, self.loader.adopted_at.map(|t| t.elapsed())) {
-            Due::Now => self.pairs_scan(ctx),
+            Due::Now => self.pairs_scan(ctx, false),
             Due::In(wait) => ctx.request_repaint_after(wait + std::time::Duration::from_millis(100)),
             Due::Never => {}
         }
@@ -383,7 +386,7 @@ impl LibraryView {
             self.want_grid(true);
             // look again when opening (new imports)
             if self.pairs.scan.lock().unwrap().at.is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(5)) {
-                self.pairs_scan(&ctx);
+                self.pairs_scan(&ctx, true);
             }
         }
     }
@@ -485,7 +488,7 @@ impl LibraryView {
                 }
                 ui.add_space(8.0);
                 if ui.add_enabled_ui(!running && !busy, |ui| crate::lr::secondary_button(ui, None, "Neu suchen")).inner.clicked() {
-                    self.pairs_scan(&ctx);
+                    self.pairs_scan(&ctx, true);
                 }
                 if running {
                     ui.add(egui::Spinner::new().size(12.0));
@@ -852,7 +855,7 @@ impl LibraryView {
                     self.pairs.after_run = false;
                     self.reload();
                     self.pairs.scan.lock().unwrap().at = None;
-                    self.pairs_scan(ctx);
+                    self.pairs_scan(ctx, true);
                     let msg = crate::trf!("{a} entfernt", a = dialog::count(o.removed, crate::tr("JPEG"), crate::tr("JPEGs")));
                     actions.push(Action::Status(msg));
                     self.pairs.ask = Some(Ask::Done(o));
@@ -915,6 +918,7 @@ impl LibraryView {
         let opt = pairs::Options { disposal: if self.pairs.permanent { Disposal::Permanent } else { Disposal::Trash }, transfer: self.pairs.transfer };
         // the user waits in the dialog: normal priority (mostly waiting for the disk and the Trash, little computing)
         crate::ui_threads::spawn(engine::threads::Lane::Front, move || {
+            let _job = library::conn::as_job();
             let outcome = match Db::standard() {
                 Ok(db) => {
                     // the system Trash for local files; blocks and network drives: library::trash_batch (shared with Duplikate)

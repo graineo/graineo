@@ -98,6 +98,7 @@ Duplikate · werden gesucht …	Duplicados · buscando…
  · {a} ausgewählt	 · {a} seleccionadas
 Vorschauen: noch {a} · {b} MB	Vistas previas: faltan {a} · {b} MB
 Einträge entfernen …	Quitar entradas…
+Vorschauen vergrößern: noch {n}	Ampliar vistas previas: faltan {n}
 Vorschauen: noch {a}	Vistas previas: faltan {a}
 Ähnlich in der Bedeutung	Significado similar
 {a} Fotos nach Bild- und Beschreibungsinhalt, ohne passendes Wort	{a} fotos por contenido de imagen y descripción, sin palabras coincidentes
@@ -2882,6 +2883,7 @@ Ordner verschoben	Carpeta movida
 Offline-Kopie, andere Laufwerke	Copia sin conexión, otras unidades
 Offline-Kopien	Copias sin conexión
 Alle Fotos auf anderen Laufwerken in dieser Größe: etwa {gb}	Todas las fotos de otras unidades con este tamaño: unos {gb}
+Alle Fotos in dieser Größe: etwa {gb}	Todas las fotos con este tamaño: unos {gb}
 Auf diesem Mac sind nur noch {free} frei. Offline-Kopien entstehen nur, solange mindestens {min} frei bleiben; es wird nichts gelöscht.	En este Mac solo quedan {free} libres. Las copias sin conexión solo se crean mientras queden libres al menos {min}; no se borra nada.
 „{a}“ bleibt als fehlend markiert.	«{a}» sigue marcada como ausente.
 {a} Dateien heißen gleich, sind aber anders groß – sie bleiben als fehlend markiert, bis der Abgleich sie prüft.	{a} archivos tienen el mismo nombre pero distinto tamaño: siguen marcados como ausentes hasta que la sincronización los compruebe.
@@ -3399,7 +3401,6 @@ ISO	ISO
 Ausschuss	Descarte
 Kopie	Copia
 Bildtext	Pie de foto
-Beginne …	Empezando…
 Aufnahmedaten lesen …	Leyendo datos de la toma…
 Suchindex aufbauen …	Creando índice de búsqueda…
 Stichwort {a}	Palabra clave {a}
@@ -5869,7 +5870,6 @@ Noch keine Serien oder Stapel	Aún no hay series ni pilas
 Erst ein Foto auswählen	Selecciona primero una foto
 Das Foto liegt in keiner Serie und keinem Stapel	La foto no está en ninguna serie ni pila
 Serien: warten auf den Suchindex	Series: esperando al índice de búsqueda
-Serien werden gesucht … {d} von {n} Tagen	Buscando series … {d} de {n} días
 gedrosselt: Stromsparmodus	ralentizado: modo de bajo consumo
 Serien sind Fotos kurz nacheinander mit gleichem Motiv. Die Erkennung läuft leise im Hintergrund und nutzt nur die Vorschauen. Eigene Stapel: Fotos auswählen, Foto → Als Stapel bündeln ({g}); sichten: Foto → Serie sichten ({r}).	Las series son fotos tomadas una tras otra del mismo motivo. La detección se ejecuta en silencio en segundo plano y solo usa las vistas previas. Pilas propias: selecciona fotos, Foto → Agrupar como pila ({g}); revisar: Foto → Revisar serie ({r}).
 Erkennung aus	Detección desactivada
@@ -5881,8 +5881,6 @@ Der Suchindex wird zuerst gebaut (höchstens 5 Minuten), danach beginnt die Such
 Suche … {d} von {n} Fotos{s}	Buscando … {d} de {n} fotos{s}
 Serien werden gesucht … {d} von {n} Fotos{s}	Buscando series … {d} de {n} fotos{s}
 Der Bildinhalt der Fotos wird aus den Vorschauen verglichen.	El contenido de las fotos se compara mediante las vistas previas.
-Suche … {d} von {n} Tagen{s}	Buscando … {d} de {n} días{s}
-Serien werden gesucht … {d} von {n} Tagen{s}	Buscando series … {d} de {n} días{s}
 Die Fotos jedes Aufnahmetags werden zu Serien gruppiert.	Las fotos de cada día de toma se agrupan en series.
 Suche …{s}	Buscando …{s}
 Serien werden gesucht …{s}	Buscando series …{s}
@@ -7767,7 +7765,6 @@ Serien werden gesucht	Buscando series
 Serien werden vorbereitet	Preparando series
 Suchindex wird gebaut	Creando el índice de búsqueda
 {d} von {n} Fotos{s}	{d} de {n} fotos{s}
-{d} von {n} Tagen{s}	{d} de {n} días{s}
 Serien warten auf Vorschauen	Las series esperan a las vistas previas
 noch {n} Fotos	faltan {n} fotos
 beginnt gleich	empieza en breve
@@ -8246,11 +8243,11 @@ keine Grafikkarte mehr nutzbar, bis zum Neustart	ya no se puede usar la tarjeta 
 Grafikkarte kurz ausgefallen, danach neu gestartet	la tarjeta gráfica falló brevemente y se reinició
 Automatisch übertragen: an – jede Änderung gilt für alle {n} ausgewählten Fotos	Sincronización automática: activada – cada cambio se aplica a las {n} fotos seleccionadas
 Automatisch auf {n} übertragen	Sincronizar automáticamente con {n}
-Auf {n} übertragen	Sincronizando con {n}
+Automatisch übertragen	Sincronización automática
 Jede Änderung am offenen Foto gilt auch für die übrigen ausgewählten Fotos (nur die geänderten Werte; Freistellen, Masken und Retusche nicht). ⌘Z nimmt sie auf allen zurück.	Cada cambio en la foto abierta se aplica también a las demás fotos seleccionadas (solo los valores modificados; no el recorte, las máscaras ni el retoque). ⌘Z lo deshace en todas.
 Auf {n} Fotos übertragen; {a} übersprungen: Original nicht erreichbar	Sincronizado con {n} fotos; {a} omitidas: original no accesible
 Auf {n} Fotos übertragen	Sincronizado con {n} fotos
-Automatisch übertragen ein/aus (Entwickeln, mehrere Fotos ausgewählt)	Sincronización automática sí/no (Revelar, varias fotos seleccionadas)
+Automatisch übertragen ein/aus (mehrere Fotos ausgewählt)	Sincronización automática sí/no (varias fotos seleccionadas)
 Eigenes Format	Propio
 Als Format merken	Guardar proporción
 Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt ausgefressene Lichter · ↑/↓ über dem Regler	Clic para escribir · arrastrar en horizontal para ajustar · doble clic: restablecer · ⌥ al arrastrar: fino, muestra las luces quemadas · ↑/↓ sobre el regulador
@@ -9177,13 +9174,13 @@ Gibt {a} frei. Alle Offline-Kopien werden gelöscht und bei Bedarf neu erzeugt.	
 Merkt sich die Bearbeitungsstände der Vorschauen; dazu Gesichtsbilder und entpackte Filmdaten. Wird nie geleert.	Recuerda el estado de edición de las vistas previas, además de imágenes de caras y datos de película desempaquetados. Nunca se vacía.
 Offline-Kopien von Fotos auf verbundenen Laufwerken werden gelöscht und bei Bedarf neu erzeugt. Die Kopien nicht verbundener Laufwerke bleiben.	Las copias sin conexión de fotos en unidades conectadas se borran y se vuelven a crear cuando hacen falta. Las copias de unidades no conectadas se conservan.
 Zwischenspeicher pausiert: nur noch {f} frei.	Datos intermedios en pausa: solo {f} libres.
-• **Kleine Vorschauen und Zwischenspeicher** – lassen sich jederzeit leeren und entstehen bei Bedarf neu.\n• **Offline-Kopien** – zeigen Fotos auf anderen Laufwerken; Leeren nur nach Rückfrage, die Kopien nicht verbundener Laufwerke nur auf ausdrücklichen Wunsch.\n• **Apple-Fotos-Originale** – Arbeitskopien aus iCloud, höchstens 2 GB.\n• **System-Daten, Module, Protokolle, Sicherungen, Bibliothek** – werden hier nicht geleert.\n\nDer Balken zeigt den Anteil an der Summe; das Ordnersymbol zeigt den Speicherort. Unter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien (die kleine Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben); es wird nichts gelöscht.	• **Vistas previas pequeñas y datos intermedios** – se pueden vaciar en cualquier momento y se vuelven a crear cuando hacen falta.\n• **Copias sin conexión** – muestran fotos de otras unidades; solo se vacían tras una confirmación, y las copias de unidades no conectadas solo si se pide expresamente.\n• **Originales de Fotos de Apple** – copias de trabajo de iCloud, 2 GB como máximo.\n• **Datos del sistema, módulos, registros, copias de seguridad, biblioteca** – aquí no se vacían.\n\nLa barra muestra la parte de la suma; el icono de carpeta muestra la ubicación. Con menos de unos 21 GB libres no se crean nuevas vistas previas ni copias sin conexión (la vista previa pequeña de una foto que se está editando se sigue escribiendo); no se borra nada.
+• **Vorschauen und Zwischenspeicher** – lassen sich jederzeit leeren und entstehen bei Bedarf neu.\n• **Offline-Kopien** – zeigen Fotos auf anderen Laufwerken; Leeren nur nach Rückfrage, die Kopien nicht verbundener Laufwerke nur auf ausdrücklichen Wunsch.\n• **Apple-Fotos-Originale** – Arbeitskopien aus iCloud, höchstens 2 GB.\n• **System-Daten, Module, Protokolle, Sicherungen, Bibliothek** – werden hier nicht geleert.\n\nDer Balken zeigt den Anteil an der Summe; das Ordnersymbol zeigt den Speicherort. Unter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien (die Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben); es wird nichts gelöscht.	• **Vistas previas y datos intermedios** – se pueden vaciar en cualquier momento y se vuelven a crear cuando hacen falta.\n• **Copias sin conexión** – muestran fotos de otras unidades; solo se vacían tras una confirmación, y las copias de unidades no conectadas solo si se pide expresamente.\n• **Originales de Fotos de Apple** – copias de trabajo de iCloud, 2 GB como máximo.\n• **Datos del sistema, módulos, registros, copias de seguridad, biblioteca** – aquí no se vacían.\n\nLa barra muestra la parte de la suma; el icono de carpeta muestra la ubicación. Con menos de unos 21 GB libres no se crean nuevas vistas previas ni copias sin conexión (la vista previa de una foto que se está editando se sigue escribiendo); no se borra nada.
 Zwischenspeicher	Datos intermedios
 System-Daten	Datos del sistema
 Es werden etwa {a} entfernt: die ältesten Zwischenspeicher und die am längsten nicht angesehenen Vorschauen erreichbarer Fotos. Sie entstehen bei Bedarf neu. Offline-Kopien anderer Laufwerke und Vorschauen nicht erreichbarer Fotos bleiben.	Se quitarán unos {a}: los datos intermedios más antiguos y las vistas previas de fotos accesibles que llevan más tiempo sin verse. Se vuelven a crear cuando hacen falta. Las copias sin conexión de otras unidades y las vistas previas de fotos no accesibles se conservan.
 Vorschauen (auch mit Entwicklung, auch von verbundenen externen Laufwerken), Diashow-Bilder von Fotos auf diesem Mac und Zwischenspeicher. Offline-Kopien anderer Laufwerke zählen nicht; Vorschauen nicht erreichbarer Fotos werden nie gekürzt.	Vistas previas (también con revelado, también de unidades externas conectadas), imágenes de la presentación de fotos de este Mac y datos intermedios. Las copias sin conexión de otras unidades no cuentan; las vistas previas de fotos no accesibles nunca se recortan.
 • **Auto** (Standard) – 10 % des Laufwerks, mindestens 5 GB, höchstens 50 GB.\n• **10 bis 100 GB** – eine feste Grenze.\n• **Unbegrenzt** – es wird nie etwas automatisch entfernt.\n\nGezählt werden Vorschauen (auch mit Entwicklung, auch von verbundenen externen Laufwerken), die Diashow-Bilder von Fotos auf diesem Mac und der Zwischenspeicher. Offline-Kopien von Fotos auf anderen Laufwerken zählen nicht, sie haben eine eigene Obergrenze; Vorschauen nicht erreichbarer Fotos werden nie gekürzt.\n\nIst es mehr, entfernt graineo im Hintergrund, sobald der Mac nichts anderes tut, das Älteste zuerst, bis etwa 90 % der Grenze erreicht sind; die zuletzt benutzten Vorschauen bleiben. Entfernte Vorschauen entstehen bei Bedarf neu.	• **Auto** (predeterminado) – el 10 % de la unidad, mínimo 5 GB, máximo 50 GB.\n• **10 a 100 GB** – un límite fijo.\n• **Sin límite** – nunca se quita nada automáticamente.\n\nSe cuentan las vistas previas (también con revelado, también de unidades externas conectadas), las imágenes de la presentación de fotos de este Mac y los datos intermedios. Las copias sin conexión de fotos de otras unidades no cuentan, tienen un límite propio; las vistas previas de fotos no accesibles nunca se recortan.\n\nSi hay más, graineo quita en segundo plano, en cuanto el Mac está libre, lo más antiguo primero, hasta alcanzar aproximadamente el 90 % del límite; las vistas previas usadas más recientemente se conservan. Las vistas previas quitadas se vuelven a crear cuando hacen falta.
-• **Kleine Vorschau** – 512, 1024 oder 1280 px für Raster, Filmstreifen, Suche und als Platzhalter beim Öffnen. Neu installiert: 1280 px; ein Update mit vorhandenen Vorschauen behält 512 px. Bearbeitete Fotos zeigen ihre Entwicklung.\n• **Offline-Kopie** – nur für Fotos auf anderen Laufwerken (NAS, externe Platten); sie zeigt das Foto auch ohne das Laufwerk. Die Diashow legt ihre entwickelten Bilder in Bildschirmgröße am selben Platz ab; bei Fotos auf diesem Mac zählen sie zur Cache-Obergrenze.\n• **Obergrenze Offline-Kopien** – eine eigene Grenze: Keine Grenze (Standard), 10, 20, 50 oder 100 GB.\n\nUnter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien; die kleine Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben. Es wird nichts gelöscht.	• **Vista previa pequeña** – 512, 1024 o 1280 px para la cuadrícula, la tira de película, la búsqueda y como imagen provisional al abrir. Instalación nueva: 1280 px; una actualización con vistas previas existentes conserva 512 px. Las fotos editadas muestran su revelado.\n• **Copia sin conexión** – solo para fotos en otras unidades (NAS, discos externos); muestra la foto incluso sin la unidad. La presentación guarda sus imágenes reveladas al tamaño de la pantalla en el mismo sitio; las de fotos de este Mac cuentan para el límite de la caché.\n• **Límite de copias sin conexión** – un límite propio: sin límite (predeterminado), 10, 20, 50 o 100 GB.\n\nCon menos de unos 21 GB libres no se crean nuevas vistas previas ni copias sin conexión; la vista previa pequeña de una foto que se está editando se sigue escribiendo. No se borra nada.
+• **Vorschau** – 512, 1024, 1280 oder 2048 px für Raster, Filmstreifen, Suche und als Platzhalter beim Öffnen. Neu installiert: 1280 px; ein Update mit vorhandenen Vorschauen behält 512 px. Bearbeitete Fotos zeigen ihre Entwicklung.\n• **Offline-Kopie** – nur für Fotos auf anderen Laufwerken (NAS, externe Platten); sie zeigt das Foto auch ohne das Laufwerk. Die Diashow legt ihre entwickelten Bilder in Bildschirmgröße am selben Platz ab; bei Fotos auf diesem Mac zählen sie zur Cache-Obergrenze.\n• **Obergrenze Offline-Kopien** – eine eigene Grenze: Keine Grenze (Standard), 10, 20, 50 oder 100 GB.\n\nUnter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien; die Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben. Es wird nichts gelöscht.	• **Vista previa** – 512, 1024, 1280 o 2048 px para la cuadrícula, la tira de película, la búsqueda y como imagen provisional al abrir. Instalación nueva: 1280 px; una actualización con vistas previas existentes conserva 512 px. Las fotos editadas muestran su revelado.\n• **Copia sin conexión** – solo para fotos en otras unidades (NAS, discos externos); muestra la foto incluso sin la unidad. La presentación guarda sus imágenes reveladas al tamaño de la pantalla en el mismo sitio; las de fotos de este Mac cuentan para el límite de la caché.\n• **Límite de copias sin conexión** – un límite propio: sin límite (predeterminado), 10, 20, 50 o 100 GB.\n\nCon menos de unos 21 GB libres no se crean nuevas vistas previas ni copias sin conexión; la vista previa de una foto que se está editando se sigue escribiendo. No se borra nada.
 Lightroom-Vorschauen	Vistas previas de Lightroom
 Lightroom-Vorschauen neu rechnen	Recalcular vistas previas de Lightroom
 Frequenzrauschen	Ruido de bandas
@@ -9417,6 +9414,7 @@ signiert	firmado
 Prüfung	comprobación fallida
 Zeichensatz	juego de caracteres
 zu groß	demasiado grande
+1 Datei wird geändert. Die Bilddaten bleiben unverändert.	Se modificará 1 archivo. Los datos de imagen no cambian.
 {n} Dateien werden geändert. Die Bilddaten bleiben unverändert.	Se modificarán {n} archivos. Los datos de imagen no cambian.
 Künftige Änderungen werden in die Dateien geschrieben.	Los cambios futuros se escriben en los archivos.
 Der alte Ort ist nicht erreichbar	La ubicación anterior no está accesible
@@ -9490,3 +9488,12 @@ Geschätzte Dauer: etwa {a}	Duración estimada: unos {a}
 Die Modelldateien werden gelöscht. Funktionen, die das Modell brauchen, sind danach aus.	Los archivos del modelo se eliminan. Las funciones que lo necesitan quedan desactivadas.
 Die Dateien bleiben unverändert.	Los archivos no se modifican.
 Die gewählten Bereiche des Haupt-Fotos ersetzen die Einstellungen von {n} weiteren ausgewählten Fotos.	Las áreas elegidas de la foto principal sustituyen los ajustes de otras {n} fotos seleccionadas.
+Nur bei Sortierung „Eigene Reihenfolge“	Solo con el orden «Orden personalizado»
+1 automatische Serie auflösen?	¿Deshacer 1 serie automática?
+{n} automatische Serien auflösen?	¿Deshacer {n} series automáticas?
+Gesichtete und geänderte Serien und Stapel bleiben.	Las series revisadas o modificadas y las pilas se conservan.
+Auflösen	Deshacer
+1 Serie aufgelöst	1 serie deshecha
+{n} Serien aufgelöst	{n} series deshechas
+Entwickelte Vorschauen	Vistas previas reveladas
+Vor Wiederherstellung	Antes de restaurar

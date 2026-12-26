@@ -983,7 +983,6 @@ impl App {
         let Some(c) = self.current.as_ref() else { return true };
         let px_per_img = pane_size.x * ppp / fw as f32;
         let preview_res = c.loaded.previews.developed_size[0] as f32 / fw as f32;
-        let needs_detail = !settings.view.is_stage() && self.zoom > 1.05 && px_per_img > preview_res * 1.1;
         let r0 = image_rect(rects[0], center_u, pane_size);
         let region = {
             let vis = r0.intersect(rects[0]);
@@ -996,6 +995,9 @@ impl App {
             let (y0, y1) = pts.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[1]), b.max(p[1])));
             darkroom_loupe::source_region([x0.max(0.0).floor(), y0.max(0.0).floor(), x1.min(fw as f32).ceil(), y1.min(fh as f32).ceil()], [fw, fh])
         };
+        // fitted panes as well where the preview is too small for them (a crop, high density; `detail_plan::fitted_sharp`):
+        // every pane holds a crop of its own, so only up to the size of one part
+        let needs_detail = !settings.view.is_stage() && px_per_img > preview_res * 1.1 && (self.zoom > 1.05 || region[2] * region[3] <= crate::detail_plan::FITTED_PART);
         let gave_up = self.refine_retries >= 2;
         // which base is installed: the state delivered with the previews of the session the pane uses
         let detail_ready = |s: &Settings, previews: &engine::docs::PreviewFacts| {

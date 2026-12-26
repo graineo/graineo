@@ -162,8 +162,9 @@ impl LibraryView {
     /// "Später": the folders keep waiting, the line stays, the window does not come again by itself.
     pub(super) fn held_later(&mut self) {
         self.held.asking = None;
-        // a write: never on the UI thread
-        crate::ui_threads::spawn(engine::threads::Lane::Back, || {
+        // a write: never on the UI thread, and soon – the answer must not be lost
+        crate::ui_threads::spawn(engine::threads::Lane::Ahead, || {
+            let _user = library::conn::as_user();
             if let Ok(db) = Db::standard() {
                 let _ = library::held_folders::later(&db);
             }

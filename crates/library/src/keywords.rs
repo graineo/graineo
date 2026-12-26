@@ -106,25 +106,15 @@ pub fn shown_of(conn: &Connection, image: i64) -> R<Vec<(i64, String)>> {
 
 /// Replace an image's keywords by these ids (all or nothing); `own`: remember it as a change made in graineo.
 pub fn set_ids(db: &Db, image: i64, ids: &[i64], time: i64, own: bool) -> R<()> {
-    db.conn.execute_batch("SAVEPOINT set_keyword_ids").map_err(f)?;
-    let r = (|| -> R<()> {
-        db.conn.execute("DELETE FROM image_keyword WHERE image = ?1", [image]).map_err(f)?;
-        let mut ins = db.conn.prepare_cached("INSERT OR IGNORE INTO image_keyword(image, keyword) VALUES(?1, ?2)").map_err(f)?;
+    db.write_block(|c, _| -> R<()> {
+        c.execute("DELETE FROM image_keyword WHERE image = ?1", [image]).map_err(f)?;
+        let mut ins = c.prepare_cached("INSERT OR IGNORE INTO image_keyword(image, keyword) VALUES(?1, ?2)").map_err(f)?;
         for id in ids {
             ins.execute(params![image, id]).map_err(f)?;
         }
-        db.conn
-            .execute("UPDATE image SET keywords_time = ?2, keywords_changed = CASE WHEN ?3 THEN ?2 ELSE keywords_changed END WHERE id = ?1", params![image, time, own])
-            .map_err(f)?;
+        c.execute("UPDATE image SET keywords_time = ?2, keywords_changed = CASE WHEN ?3 THEN ?2 ELSE keywords_changed END WHERE id = ?1", params![image, time, own]).map_err(f)?;
         Ok(())
-    })();
-    match r {
-        Ok(()) => db.conn.execute_batch("RELEASE set_keyword_ids").map_err(f)?,
-        Err(e) => {
-            let _ = db.conn.execute_batch("ROLLBACK TO set_keyword_ids; RELEASE set_keyword_ids");
-            return Err(e);
-        }
-    }
+    })?;
     if own {
         let _ = crate::search::update_image(db, image);
     }

@@ -297,6 +297,7 @@ static CLEARED: AtomicU64 = AtomicU64::new(0);
 pub fn delete_all(done: impl FnOnce(Result<usize, String>) + Send + 'static) {
     CLEARED.fetch_add(1, Ordering::SeqCst);
     sysdirs::thread::spawn(move || {
+        let _user = library::conn::as_user();
         let r = library::db::Db::standard().map_err(|e| e.to_string()).and_then(|db| library::store::forget_all_histories(&db));
         done(r);
     });
@@ -377,7 +378,7 @@ fn start_maintenance() {
             pools::platform::background_priority();
             sysdirs::thread::sleep(Duration::from_secs(90));
             loop {
-                if library::store::save_history() {
+                if let Some(_piece) = library::store::save_history().then(|| library::upkeep::wait_for(library::upkeep::Chore::Care, &library::upkeep::stopping)).flatten() {
                     match library::db::Db::standard().and_then(|db| dh::enforce_total(&db.conn, dh::MAX_TOTAL_BYTES, now() - 3600)) {
                         Ok(0) => {}
                         Ok(n) => engine::log(&format!("develop history: {n} histories compacted (total limit)")),

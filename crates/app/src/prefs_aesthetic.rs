@@ -121,6 +121,7 @@ pub fn learn_now() {
     }
     sysdirs::thread::background("prefs", || {
         pools::platform::set_priority(pools::platform::Priority::Utility);
+        let _job = library::conn::as_job();
         let r = library::db::Db::standard().map_err(|e| e.to_string()).and_then(|db| personal::train(&db, personal::base_model(&db)).map(|l| engine::log(&format!("aesthetic: learned from {} good and {} other photos, AUC {:?}", l.n_pos, l.n_neg, l.auc))));
         if let Err(e) = &r {
             engine::log(&format!("aesthetic: learning failed: {e}"));

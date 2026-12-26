@@ -1,6 +1,6 @@
 //! Preview cache of the library: thumbnails as JPEG, kept by image ID in the preview store ([`store`]) in the package
 //! `~/Library/Caches/graineo/graineo Previews.graineopreviews/` (macOS shows it as a single file;
-//! elsewhere a normal folder `previews`). Per photo a small preview (setting `previewSmall`: 512, 1024 or 1280 px, new
+//! elsewhere a normal folder `previews`). Per photo a small preview (setting `previewSmall`: 512, 1024, 1280 or 2048 px, new
 //! installations 1280, updated installations keep the 512 they had) for grid, filmstrip, single image placeholder and
 //! search, and for photos on other drives an offline copy (setting `previewLarge`). This module still reads the older
 //! key folders ([`Cache`]) until the migration ([`migrate`]) has moved them over; previews of other levels are tidied
@@ -36,6 +36,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 
+use crate::upkeep::Chore;
+
 use image::RgbImage;
 
 mod backlog;
@@ -43,6 +45,7 @@ mod one_read;
 pub mod guarded_read;
 pub mod legacy_keys;
 pub mod migrate;
+pub mod regrow;
 pub mod store;
 pub mod turn;
 mod workarounds;
@@ -51,9 +54,13 @@ use workarounds::{any_tiff_jpeg, cr3_fast, dng_fast, iiq_fast, nef_fast, orf_fas
 use workarounds::iiq_preview_bytes;
 
 /// Choices of the small level (grid, filmstrip, search). Earlier choice 256 is read as 512.
-pub const SMALL_CHOICES: [u32; 3] = [512, 1024, 1280];
+pub const SMALL_CHOICES: [u32; 4] = [512, 1024, 1280, 2048];
 /// Largest small level: everything above it is a large level (offline copy).
-pub const SMALL_MAX: u32 = 1280;
+pub const SMALL_MAX: u32 = 2048;
+/// Long edge of a tile's picture in memory, one fixed size whatever the stored preview and the tiles on screen (owner,
+/// 26.12.2026: a very large tile may be a little soft, nothing is read or computed again for it). 60 tiles of 1280 px
+/// are 300 MB, of 512 px 50 MB.
+pub const TILE_MAX: u32 = 512;
 /// "Full resolution" as a level (the embedded preview or the development unreduced; JPEG cannot be larger).
 pub const FULL: u32 = 65535;
 /// Choices of the large level, the offline copy for photos on other drives (setting `previewLarge`).
@@ -69,6 +76,21 @@ pub const GB: u64 = 1_000_000_000;
 /// Below this much free space nothing more is written, protected previews included; nothing is deleted for it
 /// either (`GRAINEO_PREVIEW_MIN_FREE_GB`).
 pub const MIN_FREE: u64 = sysdirs::CACHE_MIN_FREE;
+/// A preview of `level` as the grid shows it: at most [`TILE_MAX`]; an offline copy stays as it is.
+pub fn for_tile(img: RgbImage, level: u32) -> RgbImage {
+    if is_heavy(level) || img.width().max(img.height()) <= TILE_MAX { img } else { downscale(img, TILE_MAX) }
+}
+
+/// Rough size of one small preview per level (bytes; JPEG quality 82, mean of 60 photos of several cameras).
+pub fn small_estimate(level: u32) -> u64 {
+    match level {
+        0..=512 => 35_000,
+        513..=1024 => 115_000,
+        1025..=1280 => 170_000,
+        _ => 380_000,
+    }
+}
+
 /// Rough size of one large preview per level when there are none yet to measure (bytes; JPEG quality 82).
 pub fn large_estimate(level: u32) -> u64 {
     match level {
@@ -1838,8 +1860,12 @@ pub fn clear_merge_result(file: i64) {
     }
 }
 
-/// [`remove_all_developed`] for every file of a removal (after its commit).
-pub fn forget_files(files: &[i64]) {
+/// [`remove_all_developed`] for every file of a removal from `library` (after its commit). The previews belong to the
+/// app's own library: the file numbers of any other one are other photos, nothing is removed for them.
+pub fn forget_files(library: &Path, files: &[i64]) {
+    if library != crate::db_path() {
+        return;
+    }
     for &f in files {
         remove_all_developed(f);
     }
@@ -2259,7 +2285,7 @@ fn pump(inn: &Arc<Inner>) {
                 let mut out = Outcome { file: job.file, image_id: job.image, key: job.key, level: job.level, image: None, meta: None, error: None };
                 match r {
                     Ok((img, meta)) => {
-                        out.image = Some(img);
+                        out.image = Some(for_tile(img, job.level));
                         out.meta = Some(meta);
                         back.generated.fetch_add(1, Ordering::Relaxed);
                         back.time_us.fetch_add(t.elapsed().as_micros() as u64, Ordering::Relaxed);
@@ -2398,11 +2424,14 @@ fn nearest(inn: &Inner) -> Option<(Job, Origin)> {
     }
     // grid previews first (soon, then the rest of the library if switched on), then offline copies while a slot for
     // one is free (at most one at a time, two while the user is idle)
+    let background = inn.background.load(Ordering::Relaxed);
+    let slot = inn.heavy_running.load(Ordering::SeqCst) < inn.heavy_limit.load(Ordering::SeqCst).max(1);
     let allowed = backlog::Allowed {
-        // the background lane (rest of the library, offline copies) asks the one gate of the user's pause; shown
-        // jobs above and "soon" (an import the user started) do not
-        back: inn.background.load(Ordering::Relaxed) && crate::upkeep::gate().is_ok(),
-        heavy: inn.heavy_running.load(Ordering::SeqCst) < inn.heavy_limit.load(Ordering::SeqCst).max(1),
+        // the background lane (rest of the library, offline copies) asks the planner; shown jobs above and "soon" (an
+        // import the user started) do not
+        back: background && lane_may_run(Chore::Raster),
+        heavy_back: background && slot && lane_may_run(Chore::Offline),
+        heavy: slot,
     };
     let next = inn.backlog.lock().unwrap_or_else(|e| e.into_inner()).next(allowed, &|a| running.contains(&(a.key, a.level)), &|a| to_do(inn, a));
     // the slot is taken here, under the lock of `running` every worker picks under: counted only afterwards in the
@@ -2411,6 +2440,12 @@ fn nearest(inn: &Inner) -> Option<(Job, Origin)> {
         inn.heavy_running.fetch_add(1, Ordering::SeqCst);
     }
     next.map(|(a, from)| (a, if from == backlog::From::Soon { Origin::Soon } else { Origin::Back }))
+}
+
+/// May the background lane take a piece of `c`? Without open work only the pause counts: the question itself would take
+/// a turn from the other chores.
+fn lane_may_run(c: Chore) -> bool {
+    if crate::upkeep::open(c) > 0 { crate::upkeep::may_run(c).is_ok() } else { crate::upkeep::gate().is_ok() && !crate::upkeep::chore_paused(c) }
 }
 
 /// After a shown job of a large level left the camera JPEG standing in for a RAW: develop it soon? Only for the photo
@@ -2763,6 +2798,7 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
             }
         }
         drop(guard);
+        result.image = result.image.map(|i| for_tile(i, a.level));
         inn.outcomes.lock().unwrap_or_else(|e| e.into_inner()).push(result);
         (inn.wake)(visible);
     }
@@ -2836,6 +2872,16 @@ impl Drop for RunningMark<'_> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_tile_is_limited_and_an_offline_copy_is_not() {
+        let img = image::RgbImage::new(2048, 1365);
+        assert_eq!(super::for_tile(img.clone(), 2048).dimensions().0, super::TILE_MAX);
+        assert_eq!(super::for_tile(img.clone(), 2560).dimensions(), (2048, 1365), "offline copy");
+        let small = image::RgbImage::new(1280, 853);
+        assert_eq!(super::for_tile(small, 1280).dimensions().0, super::TILE_MAX);
+        assert_eq!(super::kind_of(2048), super::store::Kind::Small);
+    }
 
     /// `last_view_folder` starts its move once and never makes a caller wait for another one: while one caller is
     /// still "inside" (it holds the flag), the others return at once with `false`.
@@ -3698,6 +3744,18 @@ mod nef_tests {
 /// at both levels through the real path ([`load`]: check, ImageIO under the time limit).
 #[cfg(test)]
 mod tiff_probe {
+    /// Removing photos of another library (same file numbers, other photos) leaves the developed previews alone.
+    #[test]
+    fn a_removal_from_another_library_keeps_the_previews() {
+        crate::test_safety::own_folders();
+        let (file, level) = (9_200_001, 256);
+        assert!(super::write_developed(file, level, &image::RgbImage::new(8, 8)));
+        super::forget_files(&std::env::temp_dir().join("other/library.sqlite"), &[file]);
+        assert!(super::has_developed(file, level));
+        super::forget_files(&crate::db_path(), &[file]);
+        assert!(!super::has_developed(file, level));
+    }
+
     #[test]
     #[ignore]
     fn tiff_probe() {

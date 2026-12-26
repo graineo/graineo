@@ -103,6 +103,9 @@ pub fn admit_moved(conn: &Connection, root: i64, rel: &str, moved: i64) -> Resul
     admit_chain(conn, root, rel, true)
 }
 
+/// Outcome of a merge that was refused ([`merge_one`]).
+const REFUSED: &str = "refused";
+
 /// A root folder `inner` lying inside `outer` (own ones, no Lightroom link): merged into `outer`. Its folders get the
 /// path below `outer` (same IDs), its exclusions and markers move with them, the folders on the way become reachable
 /// ([`admit_chain`]), and its own row goes. Returns `false` (nothing changed) when a folder exists on both sides with
@@ -217,9 +220,12 @@ pub fn merge_nested_roots(db: &Db) -> Result<usize, String> {
                 deferred = true;
                 continue;
             }
-            let tx = db.conn.unchecked_transaction().map_err(f)?;
-            if merge_one(&tx, &o, &i)? {
-                tx.commit().map_err(f)?;
+            // a refusal is an error of the block: it rolls back what was written until then
+            let merged = db.write_block(|tx, _| if merge_one(tx, &o, &i)? { Ok(()) } else { Err(REFUSED.to_string()) });
+            if merged.as_ref().is_err_and(|e| e != REFUSED) {
+                merged.clone()?;
+            }
+            if merged.is_ok() {
                 n += 1;
                 merged_any = true;
                 eprintln!("folder model: root folder {} merged into {}", i.path, o.path);
@@ -406,14 +412,13 @@ pub fn content_twins(db: &Db, files: &[i64]) -> Result<Twins, String> {
         }
     }
     if !computed.is_empty() {
-        let tx = db.conn.unchecked_transaction().map_err(f)?;
-        {
+        db.write_block(|tx, _| -> Result<(), String> {
             let mut st = tx.prepare("UPDATE file SET partial_hash = ?2 WHERE id = ?1").map_err(f)?;
             for (id, s) in &computed {
                 st.execute(params![id, s]).map_err(f)?;
             }
-        }
-        tx.commit().map_err(f)?;
+            Ok(())
+        })?;
     }
     let mut twins: BTreeMap<i64, ()> = BTreeMap::new();
     for (size, s, image) in wanted {
@@ -489,19 +494,13 @@ const SEEN_KEY: &str = "selection_new_seen";
 /// New files in selection folders found by a sync (folder path → count): only the folders whose count grew since the
 /// last notice are returned (each change is reported once), and the counts are remembered.
 pub fn selection_notice(db: &Db, found: &BTreeMap<String, usize>) -> BTreeMap<String, usize> {
-    let mut seen: HashMap<String, usize> = db.info(SEEN_KEY).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let mut out = BTreeMap::new();
-    for (k, n) in found {
-        if seen.get(k).is_none_or(|s| n > s) {
-            out.insert(k.clone(), *n);
-        }
-        seen.insert(k.clone(), *n);
-    }
-    // folders without new files any more: forget them (a later new file is reported again)
-    seen.retain(|k, _| found.contains_key(k));
-    if let Ok(s) = serde_json::to_string(&seen) {
-        let _ = db.set_info(SEEN_KEY, &s);
-    }
+    let _ = db.update_info(SEEN_KEY, |old| {
+        let seen: HashMap<String, usize> = old.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        out = found.iter().filter(|(k, n)| seen.get(*k).is_none_or(|s| *n > s)).map(|(k, n)| (k.clone(), *n)).collect();
+        // (folders without new files any more are forgotten: a later new file is reported again)
+        serde_json::to_string(found).ok()
+    });
     out
 }
 

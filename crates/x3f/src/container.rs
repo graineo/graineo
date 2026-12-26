@@ -323,7 +323,8 @@ pub fn read_raw_header(path: impl AsRef<Path>) -> Option<ImageHeader> {
 
 /// Size of the finished image (width, height, unrotated as stored), without loading the whole file:
 /// the largest embedded preview (JPEG or uncompressed) has the camera's output size
-/// (Merrill HI 4704 × 3136, LOW 2336 × 1568). Without a preview: `None`.
+/// (Merrill HI 4704 × 3136, LOW 2336 × 1568). Where the file header declares a larger picture than any preview
+/// (SD9, SD10: thumbnail only), the declared size counts. Without either: `None`.
 pub fn read_image_size(path: impl AsRef<Path>) -> Option<(u32, u32)> {
     use std::io::{Read, Seek, SeekFrom};
     let (mut f, base, size) = open_range(path.as_ref()).ok()?;
@@ -336,9 +337,13 @@ pub fn read_image_size(path: impl AsRef<Path>) -> Option<(u32, u32)> {
         f.read_exact(&mut b).ok()?;
         Some(b)
     };
-    if read_at(0, 4)? != b"FOVb" {
+    let head = read_at(0, 40)?;
+    if &head[0..4] != b"FOVb" {
         return None;
     }
+    // file header up to version 3.x: size of the picture at bytes 28 and 32. SD9 and SD10 embed only a thumbnail
+    // (no camera JPEG), so for them this is the only place that names the size of the finished image.
+    let declared = (u32_at(&head, 4).ok()? >> 16 < 4).then(|| Some((u32_at(&head, 28).ok()?, u32_at(&head, 32).ok()?))).flatten().filter(|&(w, h)| w > 0 && h > 0 && w <= 20_000 && h <= 20_000);
     let dir = u32_at(&read_at(size.checked_sub(4)?, 4)?, 0).ok()? as u64;
     let dir_head = read_at(dir, 12)?;
     if &dir_head[0..4] != b"SECd" {
@@ -358,6 +363,10 @@ pub fn read_image_size(path: impl AsRef<Path>) -> Option<(u32, u32)> {
         if ty == 2 && matches!(fmt, 3 | 18 | 25) && best.is_none_or(|(bw, bh)| w as u64 * hh as u64 > bw as u64 * bh as u64) {
             best = Some((w, hh));
         }
+    }
+    let area = |(w, h): (u32, u32)| w as u64 * h as u64;
+    if let Some(d) = declared.filter(|&d| best.is_none_or(|b| area(b) < area(d))) {
+        best = Some(d);
     }
     best.filter(|&(w, h)| w > 0 && h > 0)
 }

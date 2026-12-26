@@ -4,7 +4,8 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension};
+use crate::conn::Conn;
 
 fn error(e: rusqlite::Error) -> String {
     e.to_string()
@@ -89,7 +90,7 @@ pub fn read_lightroom(lr: &Connection) -> Result<Vec<LrFace>, String> {
 /// Write faces into the library. `image_id`: Lightroom image → image, `keyword_id`: Lightroom keyword →
 /// keyword. Returns: (faces, of these with a name confirmed by the user). A face that was confirmed or changed in graineo
 /// (`local = 1`) keeps its name.
-pub fn import_lightroom(tx: &Transaction, rows: &[LrFace], image_id: &HashMap<i64, i64>, keyword_id: &HashMap<i64, i64>) -> Result<(usize, usize), String> {
+pub fn import_lightroom(tx: &Connection, rows: &[LrFace], image_id: &HashMap<i64, i64>, keyword_id: &HashMap<i64, i64>) -> Result<(usize, usize), String> {
     let known = crate::lightroom::horizon(tx);
     import_lightroom_with(tx, rows, image_id, keyword_id, known, &std::collections::HashSet::new()).map(|(a, n, _)| (a, n))
 }
@@ -99,7 +100,7 @@ pub fn import_lightroom(tx: &Transaction, rows: &[LrFace], image_id: &HashMap<i6
 /// `new_images`) is not brought back, a face removed in Lightroom goes only if graineo did not change it. Third
 /// value: own changes kept.
 pub fn import_lightroom_with(
-    tx: &Transaction,
+    tx: &Connection,
     rows: &[LrFace],
     image_id: &HashMap<i64, i64>,
     keyword_id: &HashMap<i64, i64>,
@@ -232,9 +233,7 @@ pub fn lightroom_update(db: &crate::db::Db) -> Result<Option<(usize, usize)>, St
         let r = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).map_err(fe)?.collect::<rusqlite::Result<HashMap<_, _>>>().map_err(fe)?;
         r
     };
-    let tx = db.conn.unchecked_transaction().map_err(fe)?;
-    let z = import_lightroom(&tx, &faces, &image_id, &keyword_id)?;
-    tx.commit().map_err(fe)?;
+    let z = db.write_block(|tx, _| import_lightroom(tx, &faces, &image_id, &keyword_id))?;
     db.set_info("faces_lr", LR_REVISION).map_err(fe)?;
     Ok(Some(z))
 }
@@ -744,7 +743,7 @@ pub fn search_jobs(db: &crate::db::Db, model: &faces::sface::Sface, jobs: Vec<Jo
     search_in(db, model, jobs, threads, cancel, progress, false)
 }
 
-/// `background`: the search waits before each batch while the user paused the background work ([`crate::upkeep::gate`]).
+/// `background`: the search asks the planner before each batch ([`crate::upkeep::Chore::Faces`]).
 fn search_in(db: &crate::db::Db, model: &faces::sface::Sface, jobs: Vec<Job>, threads: usize, cancel: &std::sync::atomic::AtomicBool, progress: &(dyn Fn(usize, usize) + Sync), background: bool) -> Result<SearchReport, String> {
     use rayon::prelude::*;
     let fe = |e: rusqlite::Error| e.to_string();
@@ -753,17 +752,21 @@ fn search_in(db: &crate::db::Db, model: &faces::sface::Sface, jobs: Vec<Job>, th
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads.max(1)).start_handler(|_| pools::platform::background_priority()).build().map_err(|e| e.to_string())?;
     let mut report = SearchReport::default();
     for batch in jobs.chunks(threads.max(1) * 6) {
-        if background && !crate::upkeep::wait_while_paused(&|| cancel.load(std::sync::atomic::Ordering::Relaxed)) {
-            break;
-        }
+        let _piece = if background {
+            let Some(p) = crate::upkeep::wait_for(crate::upkeep::Chore::Faces, &|| cancel.load(std::sync::atomic::Ordering::Relaxed)) else { break };
+            Some(p)
+        } else {
+            None
+        };
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             break;
         }
         let findings: Vec<Finding> = pool.install(|| batch.par_iter().map(|a| analyze(a, model)).collect());
-        let tx = db.bulk_tx().map_err(fe)?;
-        for finding in findings {
+        let part = db.write_block(|tx, _| -> Result<SearchReport, String> {
+        let mut report = SearchReport::default();
+        for finding in &findings {
             let now = crate::now();
-            match finding.outcome {
+            match &finding.outcome {
                 Err(_) => {
                     // before 0.108 every failure counted for good (state 2): a Vision outage or a sleeping NAS
                     // closed the face search for whole libraries without a way back
@@ -833,7 +836,14 @@ fn search_in(db: &crate::db::Db, model: &faces::sface::Sface, jobs: Vec<Job>, th
             }
             report.images += 1;
         }
-        tx.commit().map_err(fe)?;
+        Ok(report)
+        })?;
+        report.error += part.error;
+        report.retry += part.retry;
+        report.faces += part.faces;
+        report.connected += part.connected;
+        report.new += part.new;
+        report.images += part.images;
         progress(report.images, total);
     }
     report.ms = t0.elapsed().as_millis();
@@ -1224,7 +1234,7 @@ fn own_and_foreign(queries: &[&Probe], refs: &[&Probe], k: usize, never: &HashMa
 /// than all other faces of its own (difference ≥ `distance`, similarity to the other ≥ `minimum`).
 /// Suspicious ones do not count as references (`face.suspects = 1`); the name stays unchanged. The check runs twice
 /// (after the first exclusion the references are cleaner). Returns: report with people who apparently exist twice.
-pub fn clean_up(c: &Connection, distance: f32, minimum: f32, write: bool) -> Result<String, String> {
+pub fn clean_up(c: &Conn, distance: f32, minimum: f32, write: bool) -> Result<String, String> {
     let k = 3;
     let mut all = load_samples(c)?;
     let names: HashMap<i64, String> = {
@@ -1302,7 +1312,7 @@ pub fn clean_up(c: &Connection, distance: f32, minimum: f32, write: bool) -> Res
         text += &format!("  {} → {}: {c}\n", names.get(p).map_or("?", |x| x.as_str()), names.get(q).map_or("?", |x| x.as_str()));
     }
     if write {
-        let tx = c.unchecked_transaction().map_err(error)?;
+        c.write_block(|tx, _| -> Result<(), String> {
         tx.execute("UPDATE face SET suspect=0, guessed=NULL, score_own=NULL, score_guessed=NULL WHERE local<>1", []).map_err(error)?;
         for id in &suspects {
             let (fp, e, fw) = detail.get(id).copied().unwrap_or((0, 0.0, 0.0));
@@ -1310,7 +1320,8 @@ pub fn clean_up(c: &Connection, distance: f32, minimum: f32, write: bool) -> Res
                 tx.execute("UPDATE face SET suspect=1, guessed=?2, score_own=?3, score_guessed=?4 WHERE id=?1 AND local<>1", params![id, fp, e, fw]).map_err(error)?;
             }
         }
-        tx.commit().map_err(error)?;
+        Ok(())
+        })?;
         text += &format!("{} Gesichter als verdächtig markiert.\n", suspects.len());
     }
     Ok(text)
@@ -1537,9 +1548,11 @@ pub fn find_or_create_person(db: &crate::db::Db, name: &str) -> Result<i64, Stri
         return Ok(id);
     }
     // the name is taken literally at the top level (no path splitting); a keyword of that name there becomes the person
-    let id = crate::keywords::child(&db.conn, None, name)?;
-    db.conn.execute("UPDATE keyword SET person=1 WHERE id=?1", [id]).map_err(fe)?;
-    Ok(id)
+    db.write_block(|c, _| {
+        let id = crate::keywords::child(c, None, name)?;
+        c.execute("UPDATE keyword SET person=1 WHERE id=?1", [id]).map_err(fe)?;
+        Ok(id)
+    })
 }
 
 /// Rename a person: if the new name already exists, both are merged. All faces, guesses and
@@ -2106,7 +2119,7 @@ fn hidden_items(c: &Connection) -> std::collections::HashSet<i64> {
 /// of a person; two faces in the same photo are never the same person (the higher similarity wins); excluded
 /// names (`face_never`) and hidden people are not suggested. Suggestions are not decisions
 /// (`status = 'suggested'`); whatever a human confirmed or rejected stays untouched.
-pub fn assign(c: &Connection, s: &Thresholds) -> Result<AssignReport, String> {
+pub fn assign(c: &Conn, s: &Thresholds) -> Result<AssignReport, String> {
     // one run at a time: the background run after the face search and the refresh after a confirmation must not overlap
     static RUNNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _lock = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
@@ -2119,7 +2132,7 @@ pub fn assign(c: &Connection, s: &Thresholds) -> Result<AssignReport, String> {
     Ok(report)
 }
 
-fn assign_inner(c: &Connection, s: &Thresholds) -> Result<AssignReport, String> {
+fn assign_inner(c: &Conn, s: &Thresholds) -> Result<AssignReport, String> {
     let mut report = AssignReport::default();
     // Suggestions and groups are computed anew, but only rows whose values change are written: every face row holds
     // its feature vector, and rewriting all of them on each run (formerly: reset all, then set again) wrote hundreds of
@@ -2234,13 +2247,16 @@ fn suggestion_state(c: &Connection) -> Result<HashMap<i64, (SuggestionRow, bool)
 
 /// Write the new suggestions and groups: only faces whose values change (one transaction). Former suggestions without
 /// a new one become "unknown" again, former groups are cleared.
-fn write_suggestions(c: &Connection, before: &HashMap<i64, (SuggestionRow, bool)>, assignment: &HashMap<i64, (i64, f32, f32)>, groups: &HashMap<i64, i64>) -> Result<usize, String> {
-    let tx = c.unchecked_transaction().map_err(error)?;
-    let mut written = 0;
+fn write_suggestions(c: &Conn, before: &HashMap<i64, (SuggestionRow, bool)>, assignment: &HashMap<i64, (i64, f32, f32)>, groups: &HashMap<i64, i64>) -> Result<usize, String> {
     let mut ids: Vec<i64> = before.keys().chain(assignment.keys()).chain(groups.keys()).copied().collect();
     ids.sort_unstable();
     ids.dedup();
-    for id in ids {
+    // in blocks; interrupted in between, the next run finds what is still to change
+    let mut written = 0;
+    for part in ids.chunks(500) {
+    written += c.write_block(|tx, _| -> Result<usize, String> {
+    let mut written = 0;
+    for &id in part {
         let old = before.get(&id);
         let new_group = groups.get(&id).copied();
         match assignment.get(&id) {
@@ -2264,7 +2280,9 @@ fn write_suggestions(c: &Connection, before: &HashMap<i64, (SuggestionRow, bool)
             }
         }
     }
-    tx.commit().map_err(error)?;
+    Ok(written)
+    })?;
+    }
     Ok(written)
 }
 
@@ -2289,12 +2307,12 @@ pub fn check_image(db: &crate::db::Db, image: i64) -> Result<usize, String> {
 }
 
 /// Suggest names for the faces without a person in one photo (same rules as [`assign`], but only for this photo).
-pub fn suggestions_for_image(c: &Connection, image: i64, s: &Thresholds) -> Result<usize, String> {
+pub fn suggestions_for_image(c: &Conn, image: i64, s: &Thresholds) -> Result<usize, String> {
     suggestions_for_images(c, &[image], s)
 }
 
 /// Like [`suggestions_for_image`] for several photos (the features are read once).
-pub fn suggestions_for_images(c: &Connection, images: &[i64], s: &Thresholds) -> Result<usize, String> {
+pub fn suggestions_for_images(c: &Conn, images: &[i64], s: &Thresholds) -> Result<usize, String> {
     if images.is_empty() {
         return Ok(0);
     }
@@ -2353,11 +2371,12 @@ pub fn suggestions_for_images(c: &Connection, images: &[i64], s: &Thresholds) ->
         }
         open_set = loser;
     }
-    let tx = c.unchecked_transaction().map_err(error)?;
-    for (id, (person, value, second_item)) in &assignment {
-        tx.execute("UPDATE face SET person=?2, status='suggested', confidence=?3, score_own=?4 WHERE id=?1 AND local=0", params![id, person, value, second_item]).map_err(error)?;
-    }
-    tx.commit().map_err(error)?;
+    c.write_block(|tx, _| -> Result<(), String> {
+        for (id, (person, value, second_item)) in &assignment {
+            tx.execute("UPDATE face SET person=?2, status='suggested', confidence=?3, score_own=?4 WHERE id=?1 AND local=0", params![id, person, value, second_item]).map_err(error)?;
+        }
+        Ok(())
+    })?;
     Ok(assignment.len())
 }
 

@@ -208,7 +208,6 @@ fn read_physical_memory() -> Option<u64> {
 /// must stay below [`GPU_MEMORY_SHARE`] of the physical memory; otherwise the processor computes. Unknown memory: yes.
 pub fn gpu_fits_memory(pixels: usize) -> bool {
     test_faults();
-    LAST_JOB_PIXELS.store(pixels as u64, Ordering::Relaxed);
     let need = (pixels as u64).saturating_mul(GPU_BYTES_PER_PIXEL);
     // the share of the machine's memory, and the card's budget (the memory book: what the card gives the process,
     // lowered by out-of-memory errors) – a job above it computes on the processor, this one only
@@ -217,6 +216,7 @@ pub fn gpu_fits_memory(pixels: usize) -> bool {
         crate::compute_path::note_fallback(crate::compute_path::Reason::Memory);
     }
     if ok {
+        note_job(pixels, need);
         // budget beforehand: idle pooled buffers make way before the job allocates, not after an out-of-memory error
         crate::gpu_buffers::make_room(need);
     }
@@ -234,26 +234,44 @@ pub fn gpu_job_fits(pixels: usize) -> bool {
 
 /// The rule of [`gpu_fits_memory`]: the share of the machine's memory and the card's budget.
 fn within_budget(pixels: usize) -> bool {
+    crate::gpu_ledger::look();
     fits(pixels, physical_memory()) && (pixels as u64).saturating_mul(GPU_BYTES_PER_PIXEL) <= crate::gpu_ledger::process_book().budget()
 }
 
 /// The most pixels of a GPU job that [`gpu_job_fits`] lets pass now.
 pub fn gpu_job_pixels() -> usize {
+    crate::gpu_ledger::look();
     let share = physical_memory().map_or(u64::MAX, |m| (m as f64 * GPU_MEMORY_SHARE) as u64);
     (share.min(crate::gpu_ledger::process_book().budget()) / GPU_BYTES_PER_PIXEL).min(usize::MAX as u64) as usize
 }
 
-/// Size of the last job asked for in [`gpu_fits_memory`] (the one that most likely ran out of memory).
-static LAST_JOB_PIXELS: AtomicU64 = AtomicU64::new(0);
+/// Pixels and estimated bytes of the last job that got room in [`gpu_fits_memory`] or [`crate::GpuDevice::fits`]: on
+/// any thread, and on this one. An error belongs to a job of its own thread; another thread's job (or one that was
+/// refused and never ran) must not pass for it.
+static LAST_JOB: std::sync::Mutex<(u64, u64)> = std::sync::Mutex::new((0, 0));
+thread_local! {
+    static OWN_JOB: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+}
 
-/// Pixels of the last job asked for in [`gpu_fits_memory`] (log lines of card events).
+/// A job of `pixels` that needs about `bytes` on the card got room.
+pub(crate) fn note_job(pixels: usize, bytes: u64) {
+    let job = (pixels as u64, bytes);
+    OWN_JOB.with(|j| j.set(Some(job)));
+    *LAST_JOB.lock().unwrap_or_else(|e| e.into_inner()) = job;
+}
+
+fn last_job() -> (u64, u64) {
+    OWN_JOB.with(|j| j.get()).unwrap_or_else(|| *LAST_JOB.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Pixels of the last job of this thread that got room (log lines of card events).
 pub fn last_job_pixels() -> u64 {
-    LAST_JOB_PIXELS.load(Ordering::Relaxed)
+    last_job().0
 }
 
 /// Estimated card bytes of that job (at least 1 MP: the previews), the size an out-of-memory error is learnt from.
 pub fn last_job_bytes() -> u64 {
-    last_job_pixels().max(1 << 20).saturating_mul(GPU_BYTES_PER_PIXEL)
+    last_job().1.max((1 << 20) * GPU_BYTES_PER_PIXEL)
 }
 
 /// A shader module of graineo's own WGSL without wgpu's loop counters (`force_loop_bounding: false`); bounds checks

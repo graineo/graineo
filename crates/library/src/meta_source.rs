@@ -335,15 +335,17 @@ pub fn sidecar_packet(xp: &Path) -> Option<Packet> {
 /// The packet embedded in the photo `path` (XMP and IPTC-IIM), `None` when the file carries nothing of ours.
 pub fn embedded_packet(path: &Path) -> Option<Packet> {
     let h = crate::exif_header::read(path)?;
-    embedded_from(path, h.xmp.as_deref(), h.iptc.as_deref(), mtime_of(path))
+    embedded_from(path, &h, mtime_of(path))
 }
 
-/// [`embedded_packet`] from the two blocks of a file read already.
-pub fn embedded_from(path: &Path, xmp: Option<&[u8]>, iptc: Option<&[u8]>, mtime: Option<i64>) -> Option<Packet> {
-    let xml = xmp.map(|x| String::from_utf8_lossy(x).into_owned());
+/// [`embedded_packet`] from the header of a file read already: its XMP packet, its IPTC-IIM block and the marks of
+/// its TIFF tags (rating 0x4746, the Windows "XP" title and keywords), in this order of precedence.
+pub fn embedded_from(path: &Path, h: &crate::exif_header::Header, mtime: Option<i64>) -> Option<Packet> {
+    let xml = h.xmp.as_deref().map(|x| String::from_utf8_lossy(x).into_owned());
     let mut values = xml.as_deref().and_then(crate::xmp::read_text);
-    let iim = iptc.map(iim_marks).unwrap_or_default();
-    if values.is_none() && iim.keywords.is_empty() && iim.texts.is_empty() {
+    let iim = h.iptc.as_deref().map(iim_marks).unwrap_or_default();
+    let tiff_rating = h.rating.filter(|r| *r > 0);
+    if values.is_none() && iim.keywords.is_empty() && iim.texts.is_empty() && tiff_rating.is_none() && h.xp_keywords.is_empty() && h.texts.title.is_none() {
         return None;
     }
     let mut w = values.take().unwrap_or_default();
@@ -351,6 +353,13 @@ pub fn embedded_from(path: &Path, xmp: Option<&[u8]>, iptc: Option<&[u8]>, mtime
     if !w.has_keywords && !iim.keywords.is_empty() {
         w.keywords = iim.keywords;
         w.has_keywords = true;
+    }
+    if !w.has_keywords && !h.xp_keywords.is_empty() {
+        w.keywords = h.xp_keywords.clone();
+        w.has_keywords = true;
+    }
+    if let Some(stars) = tiff_rating.filter(|_| !w.has_stars) {
+        (w.stars, w.has_stars, w.has_rating) = (stars, true, true);
     }
     let stamped = xml.as_deref().and_then(crate::xmp::metadata_date).map(|t| t.min(crate::now()));
     // "no stars" without a time is what a camera writes as its default (`xmp:Rating="0"`): no statement, so it never
@@ -361,7 +370,7 @@ pub fn embedded_from(path: &Path, xmp: Option<&[u8]>, iptc: Option<&[u8]>, mtime
     }
     let time = |own: Option<i64>| own.or(stamped).or(mtime).unwrap_or(0);
     let mut texts = texts_of(&w);
-    for (id, v) in iim.texts {
+    for (id, v) in iim.texts.into_iter().chain(h.texts.title.clone().map(|t| (FieldId::Title, t))) {
         if !texts.iter().any(|(k, _)| *k == id) {
             texts.push((id, v));
         }
@@ -377,7 +386,7 @@ struct IimMarks {
 }
 
 /// Keywords (2:25, one per dataset) and the texts (2:05 title, 2:80 creator, 2:116 copyright, 2:120 description) of an
-/// IPTC-IIM block. The character set comes from 1:90 (`ESC % G` = UTF-8), otherwise Latin-1.
+/// IPTC-IIM block. The character set comes from 1:90 (`ESC % G` = UTF-8); without it see below.
 fn iim_marks(b: &[u8]) -> IimMarks {
     let mut out = IimMarks::default();
     let mut sets: Vec<(u8, u8, &[u8])> = Vec::new();
@@ -392,8 +401,10 @@ fn iim_marks(b: &[u8]) -> IimMarks {
         i += 5 + len;
     }
     let utf8 = sets.iter().any(|(r, d, v)| *r == 1 && *d == 90 && v.starts_with(&[0x1B, 0x25, 0x47]));
+    // without the mark: UTF-8 where the bytes are valid UTF-8 (many programs write it unmarked), else Latin-1,
+    // as `meta_read::iptc_fields` reads the same block
     let text = |data: &[u8]| -> String {
-        let t: String = if utf8 { String::from_utf8_lossy(data).into_owned() } else { data.iter().map(|&c| c as char).collect() };
+        let t: String = if utf8 { String::from_utf8_lossy(data).into_owned() } else { crate::exif_header::decode_text(data) };
         t.trim_matches(char::from(0)).trim().to_string()
     };
     for (_, ds, data) in sets.iter().filter(|(r, ..)| *r == 2) {
@@ -625,6 +636,42 @@ mod tests {
         let mut l = vec![0x1C, 2, 25, 0, 4, b'C', b'a', b'f', 0xE9];
         l.extend_from_slice(&[0x1C, 2, 25, 0, 4, b'c', b'a', b'f', 0xE9]);
         assert_eq!(iim_marks(&l).keywords, vec!["Café".to_string()], "repeated keyword once");
+    }
+
+    #[test]
+    fn iim_without_a_character_set_mark() {
+        // valid UTF-8 without 1:90 is UTF-8 (written unmarked by many programs), anything else Latin-1
+        let k = "Küste";
+        let mut b = vec![0x1C, 2, 25];
+        b.extend_from_slice(&(k.len() as u16).to_be_bytes());
+        b.extend_from_slice(k.as_bytes());
+        b.extend_from_slice(&[0x1C, 2, 80, 0, 4, b'J', 0xF6, b'r', b'g']);
+        let m = iim_marks(&b);
+        assert_eq!(m.keywords, vec!["Küste".to_string()]);
+        assert_eq!(m.texts, vec![(FieldId::Creator, "Jörg".to_string())]);
+    }
+
+    /// Marks that stand only in TIFF tags (Windows rating and "XP" texts) are read; XMP wins where both speak.
+    #[test]
+    fn embedded_marks_from_tiff_tags() {
+        use crate::exif_header::Header;
+        let p = Path::new("a.jpg");
+        let mut h = Header::default();
+        assert!(embedded_from(p, &h, None).is_none(), "nothing there");
+        h.rating = Some(0);
+        assert!(embedded_from(p, &h, None).is_none(), "rating 0 says nothing");
+        h.rating = Some(4);
+        h.xp_keywords = vec!["sea".into(), "coast".into()];
+        h.texts.title = Some("A title".into());
+        let k = embedded_from(p, &h, Some(7)).unwrap();
+        let v = k.values.as_ref().unwrap();
+        assert_eq!((v.stars, v.has_stars, v.has_rating), (4, true, true));
+        assert_eq!(v.keywords, vec!["sea".to_string(), "coast".to_string()]);
+        assert!(k.texts.contains(&(FieldId::Title, "A title".to_string())));
+        h.xmp = Some(br#"<x:xmpmeta><rdf:RDF><rdf:Description xmp:Rating="2" xmp:MetadataDate="2020-01-01T00:00:00Z"><dc:subject><rdf:Bag><rdf:li>harbour</rdf:li></rdf:Bag></dc:subject></rdf:Description></rdf:RDF></x:xmpmeta>"#.to_vec());
+        let k = embedded_from(p, &h, Some(7)).unwrap();
+        let v = k.values.as_ref().unwrap();
+        assert_eq!((v.stars, v.keywords.clone()), (2, vec!["harbour".to_string()]));
     }
 
     #[test]

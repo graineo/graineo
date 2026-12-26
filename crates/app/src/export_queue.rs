@@ -44,6 +44,8 @@ pub(crate) struct ExportQueue {
     waiting: VecDeque<Order>,
     running: Option<Order>,
     paused: bool,
+    /// the background gives way while an order runs (not while the queue is paused)
+    work: Option<library::upkeep::Job>,
     next_id: u64,
 }
 
@@ -62,7 +64,16 @@ impl ExportQueue {
             return None;
         }
         self.running = Some(self.waiting.pop_front()?);
+        self.announce();
         self.running.as_mut()
+    }
+
+    fn announce(&mut self) {
+        match self.running.is_some() && !self.paused {
+            false => self.work = None,
+            true if self.work.is_none() => self.work = Some(library::upkeep::job(library::upkeep::JobKind::Export)),
+            true => {}
+        }
     }
 
     pub fn running(&self) -> Option<&Order> {
@@ -75,7 +86,9 @@ impl ExportQueue {
 
     /// The running order ended (done, failed or cancelled).
     pub fn finish(&mut self) -> Option<Order> {
-        self.running.take()
+        let ended = self.running.take();
+        self.announce();
+        ended
     }
 
     pub fn waiting(&self) -> impl Iterator<Item = &Order> {
@@ -105,6 +118,7 @@ impl ExportQueue {
     /// Pause or resume: the running export holds before its next photo, waiting ones do not start.
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
+        self.announce();
         engine::jobs::EXPORT_PAUSE.store(paused, Ordering::SeqCst);
     }
 

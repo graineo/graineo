@@ -30,8 +30,22 @@ after its work.
 - `src/lib.rs`: new `LocalMemory { budget, usage }`.
 - `src/metal/device.rs`, `src/vulkan/device.rs`, `src/dx12/device.rs`: `Device::local_memory()` – the budget the system
   gives the process for the card's own memory and its current usage, as the native API reports them (Metal
-  `recommendedMaxWorkingSetSize`/`currentAllocatedSize`; Vulkan the device-local heaps with `VK_EXT_memory_budget`
-  budget and usage, else the heap sizes; Direct3D 12 `QueryVideoMemoryInfo` of the local segment group). Read only.
+  `recommendedMaxWorkingSetSize`/`currentAllocatedSize`; Vulkan with `VK_EXT_memory_budget` budget and usage of the
+  largest device-local heap (a small second one is the window the processor sees, where no buffer or texture of the
+  card goes; until 1.12.0 their sum), else the sizes of the device-local heaps; Direct3D 12 `QueryVideoMemoryInfo` of the local segment group). Read only.
+- `src/vulkan/adapter.rs`, `src/dx12/adapter.rs` (1.12.1): `Adapter::local_memory_size()` – the size of the card's own
+  memory before a device is open (largest device-local heap; `DedicatedVideoMemory`), for the allocator's block sizes
+  (`pools::gpu_device::memory_hints`).
 
 graineo reads it in `pools::gpu_device` (crates/pools/src/gpu_device.rs, `card_memory`): the budget of the memory book
 (`pools::gpu_ledger`, wgpu reports no memory size) and the usage in the log line of every card event.
+
+## Test card (graineo 1.12.1)
+
+- `src/vulkan/device.rs`, `src/vulkan/mod.rs`: `set_test_card(bytes)` – test hook: the device reports a card of this
+  size, and a card-only buffer or a texture that takes the reported usage beyond it is freed again and answered with
+  `OutOfMemory`, as a full card does. Off unless set; graineo sets it from `GRAINEO_GPU_TEST_CARD`
+  (crates/pools/src/gpu_test_card.rs), test runs only.
+- `src/vulkan/adapter.rs`: on macOS (MoltenVK, development runs only) workgroup memory is zeroed by naga's own code
+  instead of `VK_KHR_zero_initialize_workgroup_memory`: MoltenVK 1.4.2 announces the feature but translates such
+  shaders to Metal code that does not compile (`gl_WorkGroupSize` undeclared), and the device was lost.

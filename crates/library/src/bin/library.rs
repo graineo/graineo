@@ -21,6 +21,7 @@ fn no_trash(_: &[std::path::PathBuf], _: &std::path::Path) -> Result<(), String>
 }
 
 fn main() {
+    sysdirs::declare_real_program();
     // shorten output: paths relative to the user's Pictures folder
     let images = sysdirs::home().map(|h| format!("{}/Pictures/", h.display())).unwrap_or_default();
     let real = library::tool_guard::real_flag_given();

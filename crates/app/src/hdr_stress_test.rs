@@ -281,6 +281,8 @@ struct Lab {
     undo_waited: bool,
     /// a source was changed on disk at some time in this sequence
     ever_broken: bool,
+    /// the check runs again one second later (`check`)
+    second_later: bool,
 }
 
 type Check = Result<(), String>;
@@ -359,7 +361,7 @@ impl Lab {
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let mut a = App::new(&cc);
         a.open_folder_inner(dir.clone());
-        let mut lab = Lab { ctx, a, time: 10.0, dir, frames, hdr: None, hdr_path: None, was: None, ids: Vec::new(), may_vanish: false, contrast: None, gone: Vec::new(), broken: Vec::new(), interrupted: false, exports: Vec::new(), keys_seen: Vec::new(), trace: Vec::new(), over: false, verbose, jobs_before: 0, killed_unfinished: Vec::new(), added: 0, image_ids: Vec::new(), had_result: false, undo_waited: false, ever_broken: false, viewed: None, locked: None, cancelled: None, results_seen: Vec::new() };
+        let mut lab = Lab { ctx, a, time: 10.0, dir, frames, hdr: None, hdr_path: None, was: None, ids: Vec::new(), may_vanish: false, contrast: None, gone: Vec::new(), broken: Vec::new(), interrupted: false, exports: Vec::new(), keys_seen: Vec::new(), trace: Vec::new(), over: false, verbose, jobs_before: 0, killed_unfinished: Vec::new(), added: 0, image_ids: Vec::new(), had_result: false, undo_waited: false, ever_broken: false, second_later: false, viewed: None, locked: None, cancelled: None, results_seen: Vec::new() };
         assert_eq!(lab.a.entries.len(), names.len(), "the frames in the library");
         lab.a.to_single_image();
         lab.settle();
@@ -375,19 +377,28 @@ impl Lab {
         self.a.handle_results(&self.ctx);
     }
 
-    /// Is anything still on its way that the test does not hold back (library writes, loads, helper threads, a
-    /// document being opened or swapped in, cache files being written)?
+    /// What is still on its way that the test does not hold back (library writes, loads, helper threads, a document
+    /// being opened or swapped in, cache files being written); empty: nothing.
+    fn busy_with(&self) -> Vec<&'static str> {
+        let paint = || self.hdr.is_some_and(|f| crate::hdr_paint::test_state(&self.ctx).0 == f && crate::hdr_paint::test_state(&self.ctx).3);
+        let checks: [(&'static str, &dyn Fn() -> bool); 11] = [
+            ("frames looked for", &crate::hdr_ui::test_parked),
+            ("library writes", &|| self.a.lib.db_writer.busy()),
+            ("batch starting", &crate::hdr_batch::test_starting),
+            ("library load", &|| self.a.lib.loader.busy()),
+            ("after the library load", &|| !self.a.lib.loader.then.is_empty()),
+            ("merge helper threads", &|| crate::hdr_ui::gate::busy() > 0),
+            ("merge cache files", &rawdev::merged::cache_busy),
+            ("photo opening", &|| self.a.loading.is_some()),
+            ("merged document swapped in", &|| crate::hdr_live::test_waiting() > 0),
+            ("automatic tone to store", &crate::hdr_auto::test_waiting),
+            ("brush", &paint),
+        ];
+        checks.iter().filter(|c| c.1()).map(|c| c.0).collect()
+    }
+
     fn busy(&self) -> bool {
-        self.a.lib.db_writer.busy()
-            || crate::hdr_batch::test_starting()
-            || self.a.lib.loader.busy()
-            || !self.a.lib.loader.then.is_empty()
-            || crate::hdr_ui::gate::busy() > 0
-            || rawdev::merged::cache_busy()
-            || self.a.loading.is_some()
-            || crate::hdr_live::test_waiting() > 0
-            || crate::hdr_auto::test_waiting()
-            || self.hdr.is_some_and(|f| crate::hdr_paint::test_state(&self.ctx).0 == f && crate::hdr_paint::test_state(&self.ctx).3)
+        !self.busy_with().is_empty()
     }
 
     /// Frames until nothing moves any more (jobs waiting at a point stay there).
@@ -416,7 +427,7 @@ impl Lab {
                 quiet += 1;
             }
             // Never compare the next action with a model observed while the previous action is still running.
-            assert!(t.elapsed() < crate::ui_test::WAIT, "settle: background work did not finish");
+            assert!(t.elapsed() < crate::ui_test::WAIT, "settle: background work did not finish: {:?}, jobs {:?}", self.busy_with(), crate::hdr_ui::gate::jobs());
         }
     }
 
@@ -1140,6 +1151,18 @@ impl Lab {
         let wanted = crate::hdr_ui::wanted(file).map(|w| w.key);
         let current = line.starts_with("Aktuell") || line.starts_with("Vorschau aktuell · volle Auflösung beim Zoomen");
         if current && !hidden && m.source.key != key {
+            // The library found a source file changed just now: the tool asks for the stored recipe once a second
+            // (`hdr_paint::send_status_request`), and the clock of this test stands still. One such second later the
+            // state must be right.
+            if self.ever_broken && !self.second_later {
+                eprintln!("hdr stress: a source changed just now, looking again a second later ({} -> {key})", m.source.key);
+                crate::hdr_ui::clock::advance(std::time::Duration::from_millis(1100));
+                self.settle();
+                self.second_later = true;
+                let r = self.follow(act).and_then(|()| if self.over { Ok(()) } else { self.check(act) });
+                self.second_later = false;
+                return r;
+            }
             return Err(format!("status \"{line}\", but the photo shows {} and the recipe is {key} (wanted {wanted:?})", m.source.key));
         }
         // "Aktuell · volle Auflösung" says that the full result is there. ("Vorschau aktuell · volle Auflösung beim
@@ -1509,6 +1532,124 @@ impl Lab {
     fn status(&self) -> String {
         self.a.merge_info().map(|i| crate::hdr_paint::test_status(&i).0).unwrap_or_default()
     }
+}
+
+/// Seed 11 on a very busy computer (24.12.2026): a change waited to be stored; meanwhile the automatic step computed the
+/// recipe from before it under a higher number, and the change was dropped as overtaken: stored, never computed, and the
+/// tool said "Aktuell".
+#[test]
+fn the_automatic_step_does_not_overtake_a_change_on_its_way() {
+    use Act::*;
+    passes_then(&[Create(0b0011100), JobsFinish, Wait(70)], &|lab| {
+        let file = lab.hdr.ok_or("no merged photo")?;
+        // the writer is busy: the change waits behind this
+        lab.a.lib.in_background(|_| Ok(sysdirs::thread::sleep(std::time::Duration::from_millis(1500))), |_, _, _: Result<(), String>| {});
+        lab.act(Align);
+        // the photo shown is not the stored recipe's: the automatic step would compute that one
+        {
+            let db = lab.db();
+            let r = library::merge::recipe(&db.conn, file).ok_or("no recipe")?;
+            let mut s = rawdev::merged::parse_settings(&r.settings)?;
+            s.ghost = if s.ghost == hdr::ghost::Level::Off { hdr::ghost::Level::Fine } else { hdr::ghost::Level::Off };
+            library::merge::set_settings(&db, file, &serde_json::to_string(&s).unwrap())?;
+        }
+        crate::hdr_ui::unwant(file);
+        crate::hdr_paint::recipe_changed();
+        let t = sysdirs::clock::Instant::now();
+        while t.elapsed() < std::time::Duration::from_millis(1200) {
+            lab.frame();
+        }
+        // (the checks of the steps compare the picture with the recipe)
+        lab.step(100, JobsFinish)?;
+        lab.step(101, Wait(70))?;
+        let line = lab.status();
+        if !line.starts_with("Aktuell") {
+            return Err(format!("status \"{line}\""));
+        }
+        Ok(())
+    });
+}
+
+/// Seed 11, second cause (24.12.2026): a source file changes on disk after a change was computed. The key of the recipe
+/// is another one then, but the tool went on wanting the result shown and said "Aktuell".
+#[test]
+fn a_source_changed_on_disk_makes_the_result_outdated() {
+    use Act::*;
+    passes_then(&[Create(0b0011100), JobsFinish, Wait(70), Align, JobsFinish, Wait(70)], &|lab| {
+        let file = lab.hdr.ok_or("no merged photo")?;
+        let before = lab.recipe().ok_or("no recipe")?.1;
+        if crate::hdr_ui::wanted(file).is_none_or(|w| w.key != before) {
+            return Err("the change is not the result wanted".into());
+        }
+        // what the library notes when it finds the file changed
+        lab.db().conn.execute("UPDATE file SET mtime = mtime + 60 WHERE id = ?1", [lab.frames[3].0]).map_err(|e| e.to_string())?;
+        crate::hdr_paint::recipe_changed();
+        let after = lab.recipe().ok_or("no recipe")?.1;
+        if after == before {
+            return Err("the key did not change".into());
+        }
+        lab.step(100, Wait(70))?;
+        lab.step(101, JobsFinish)?;
+        lab.step(102, Wait(70))?;
+        let shown = lab.a.shown_merged().ok_or("not shown")?.1.source.key.clone();
+        if shown != after {
+            return Err(format!("still {shown}, recipe {after}, status \"{}\"", lab.status()));
+        }
+        Ok(())
+    });
+}
+
+/// The library notes a changed source by itself (nobody tells the tool): the tool sees it with its next question for the
+/// stored recipe, a second later at the latest – not at once, which is what `check` allows for.
+#[test]
+fn a_source_change_noted_by_the_library_is_seen_within_a_second() {
+    use Act::*;
+    passes_then(&[Create(0b0011100), JobsFinish, Wait(70), Align, JobsFinish, Wait(70)], &|lab| {
+        lab.db().conn.execute("UPDATE file SET mtime = mtime + 60 WHERE id = ?1", [lab.frames[3].0]).map_err(|e| e.to_string())?;
+        let after = lab.recipe().ok_or("no recipe")?.1;
+        let shown = |lab: &Lab| lab.a.shown_merged().map(|m| m.1.source.key.clone());
+        lab.settle();
+        if !lab.status().starts_with("Aktuell") || shown(lab).as_ref() == Some(&after) {
+            return Err(format!("the clock stands still and the tool knows already: \"{}\"", lab.status()));
+        }
+        crate::hdr_ui::clock::advance(std::time::Duration::from_millis(1100));
+        lab.settle();
+        if lab.status().starts_with("Aktuell") && shown(lab).as_ref() != Some(&after) {
+            return Err(format!("still \"{}\" a second later", lab.status()));
+        }
+        lab.step(100, JobsFinish)?;
+        lab.step(101, Wait(70))?;
+        if shown(lab).as_ref() != Some(&after) {
+            return Err(format!("still {:?}, recipe {after}, status \"{}\"", shown(lab), lab.status()));
+        }
+        Ok(())
+    });
+}
+
+/// The library cannot be read for a moment when a stored change is to be computed: it is not lost.
+#[test]
+fn a_change_whose_recipe_cannot_be_read_is_not_lost() {
+    use Act::*;
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            crate::hdr_ui::FAIL_READS.store(0, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    passes_then(&[Create(0b0011100), JobsFinish, Wait(70)], &|lab| {
+        let _reset = Reset;
+        crate::hdr_ui::FAIL_READS.store(1, std::sync::atomic::Ordering::SeqCst);
+        lab.act(Align);
+        lab.finish_jobs();
+        lab.act(Wait(70));
+        lab.finish_jobs();
+        lab.step(100, Wait(70))?;
+        let line = lab.status();
+        if !line.starts_with("Aktuell") {
+            return Err(format!("status \"{line}\""));
+        }
+        Ok(())
+    });
 }
 
 /// M1 of the second audit: a merged photo opened without its cached result whose merge fails every time (a source is

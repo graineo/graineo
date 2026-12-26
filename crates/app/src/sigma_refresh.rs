@@ -251,6 +251,7 @@ pub fn maybe_start(lib: &crate::library_ui::LibraryView) {
             let _done = Done;
             pools::platform::background_priority();
             pools::set_intent(pools::Intent::Idle);
+            let Some(_piece) = library::upkeep::wait_for(library::upkeep::Chore::Developed, &library::upkeep::stopping) else { return };
             for stage in stages {
                 let done: HashSet<i64> = sysdirs::vfs::read_to_string(done_file(stage)).unwrap_or_default().lines().filter_map(|l| l.trim().parse().ok()).collect();
                 let mut list: Vec<Candidate> = cands.iter().filter(|c| (stage.selects)(c.group) && !done.contains(&c.file)).cloned().collect();
@@ -326,6 +327,7 @@ pub fn maybe_start_learned(lib: &crate::library_ui::LibraryView) {
             let _done = Done;
             pools::platform::background_priority();
             pools::set_intent(pools::Intent::Idle);
+            let Some(_piece) = library::upkeep::wait_for(library::upkeep::Chore::Developed, &library::upkeep::stopping) else { return };
             let list: Vec<Candidate> = cands.into_iter().filter(|c| c.group == Group::CameraLook && maybe_camera(&c.camera, &cameras) && has_stored(&cache, &c)).collect();
             let stage = Stage { name: LOOK.name, marker: "", revision, done_name: "learned-refresh", selects: |g| g == Group::CameraLook };
             let keys2 = keys.clone();
@@ -519,9 +521,9 @@ fn view_file(image: i64) -> PathBuf {
 }
 
 /// Waits until the app has been left alone for a while (at most one photo at a time is developed then), and while the
-/// user paused the background work (the one gate, `library::upkeep::gate`).
+/// planner holds the chore ([`library::upkeep::Chore::Developed`]).
 fn wait_until_quiet() {
-    while !cfg!(test) && (!pools::foreground::idle() || library::upkeep::gate().is_err()) {
+    while !cfg!(test) && (!pools::foreground::idle() || library::upkeep::may_run(library::upkeep::Chore::Developed).is_err()) {
         sysdirs::thread::sleep(Duration::from_millis(500));
     }
 }

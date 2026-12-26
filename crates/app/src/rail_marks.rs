@@ -1,7 +1,7 @@
 //! Marks under the symbols of the tool rail (user, 03.12.2026): a small dot under each tool that has changed something
 //! on the photo shown – Edit, Look (film, look), Crop (crop, straighten, rotation, perspective, wide angle), Masks,
 //! Retouch. The tooltip of the symbol adds "verändert". Measured against graineo's neutral settings like the "edited"
-//! mark of the filmstrip ([`crate::binning_ui::edited`]); each field counts for exactly one tool.
+//! mark of the filmstrip ([`crate::binning_ui::edited_photo`]); each field counts for exactly one tool.
 
 use develop::Settings;
 
@@ -18,7 +18,17 @@ pub struct Marks {
 }
 
 impl Marks {
-    pub fn of(s: &Settings) -> Self {
+    #[cfg(test)]
+    fn of(s: &Settings) -> Self {
+        Self::with(s, crate::binning_ui::edited)
+    }
+
+    /// The marks of the photo at `path` with the settings `s`.
+    pub fn of_photo(path: &std::path::Path, s: &Settings) -> Self {
+        Self::with(s, |rest| crate::binning_ui::edited_photo(path, rest))
+    }
+
+    fn with(s: &Settings, edited: impl FnOnce(&Settings) -> bool) -> Self {
         let d = Settings::default();
         let crop = s.crop != d.crop || s.crop_angle != d.crop_angle || s.perspective_v != d.perspective_v || s.perspective_h != d.perspective_h || s.perspective_guides != d.perspective_guides || s.wide_angle != d.wide_angle || s.rotate != d.rotate;
         let masks = s.local.as_ref().is_some_and(|doc| !doc.layers.is_empty());
@@ -41,7 +51,7 @@ impl Marks {
             raw: develop::settings::RawAdjust { look: d.raw.look.clone(), look_name: d.raw.look_name.clone(), look_package: d.raw.look_package.clone(), ..s.raw.clone() },
             ..s.clone()
         };
-        let edit = crate::binning_ui::edited(&rest);
+        let edit = edited(&rest);
         Marks { edit, look, crop, masks, retouch }
     }
 
@@ -58,6 +68,17 @@ impl Marks {
     }
 }
 
+impl crate::App {
+    /// The marks of the photo shown, for both rails. None before its settings are read: until then the entry holds the
+    /// start values of a RAW, which would count as a change of a JPEG.
+    pub(crate) fn shown_marks(&self) -> Marks {
+        if self.in_people() {
+            return Marks::default();
+        }
+        self.active_entry().map(|i| &self.entries[i]).filter(|e| e.loaded).map(|e| Marks::of_photo(&e.path, &e.settings)).unwrap_or_default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -65,6 +86,14 @@ mod tests {
     #[test]
     fn untouched_photo_marks_nothing() {
         assert_eq!(Marks::of(&Settings::default()), Marks::default());
+        for name in ["a.jpg", "a.heic", "a.tif", "a.CR2", "a.X3F"] {
+            let path = std::path::Path::new("/p").join(name);
+            let start = crate::camera_defaults::unedited(&path);
+            assert_eq!(Marks::of_photo(&path, &start), Marks::default(), "{name}");
+            assert!(!crate::binning_ui::edited_photo(&path, &start), "{name}");
+            let changed = Settings { exposure: 0.5, ..start };
+            assert!(crate::binning_ui::edited_photo(&path, &changed) && Marks::of_photo(&path, &changed).edit, "{name}");
+        }
     }
 
     #[test]

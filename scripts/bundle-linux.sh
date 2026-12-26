@@ -59,6 +59,7 @@ else
   docker rm "$CID" > /dev/null
 fi
 cp crates/app/assets/icon-1024.png "$D/graineo.png"
+cp crates/app/assets/icon-256.png "$D/graineo-256.png"
 cp scripts/linux-install.sh "$D/install.sh" && chmod +x "$D/install.sh"
 cat > "$D/graineo.desktop" <<DESK
 [Desktop Entry]
@@ -67,6 +68,7 @@ Name=graineo
 Comment=RAW & Film, with Foveon support
 Exec=graineo %F
 Icon=graineo
+StartupWMClass=graineo
 Categories=Graphics;Photography;
 MimeType=image/jpeg;image/png;image/tiff;image/heic;image/heif;image/x-sigma-x3f;image/x-canon-cr2;image/x-canon-cr3;image/x-fuji-raf;image/x-adobe-dng;image/x-sony-arw;
 Terminal=false

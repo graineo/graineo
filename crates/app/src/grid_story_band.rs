@@ -166,7 +166,7 @@ impl LibraryView {
         self.story.running.store(true, Ordering::Relaxed);
         let (tints, running, ctx) = (self.story.tints.clone(), self.story.running.clone(), ctx.clone());
         let (misses, last_done) = (self.story.misses.clone(), self.story.last_done.clone());
-        let spawned = std::thread::Builder::new().name("story-band".into()).spawn(move || {
+        let spawned = sysdirs::thread::Builder::new().name("story-band".into()).spawn(move || {
             // the shared background pool (efficiency cores, one piece of work at a time): the first version read the
             // previews one by one in a thread of its own with a pause after each and needed 25 s for 5 000 photos
             let missed: Vec<i64> = pools::platform::background_run(|| {

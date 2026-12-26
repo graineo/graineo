@@ -9,7 +9,8 @@
 //! [`thread`] (threads) and [`process`] (process id, temporary folder, child processes). Natively they are the `std`
 //! items themselves (aliases or `#[inline]` wrappers); a browser build swaps their inside, the callers stay the same.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod cache_root;
 pub mod clock;
@@ -58,6 +59,15 @@ pub fn catch_all_dirs() -> Vec<PathBuf> {
 
 /// Per-user application data (macOS `~/Library/Application Support`, Windows `%APPDATA%`).
 pub fn app_data_dir() -> Option<PathBuf> {
+    if let Some(d) = test_program_dir() {
+        return Some(d.join("system-data"));
+    }
+    users_data_dir()
+}
+
+/// [`app_data_dir`] of the user also in a test program: only to recognise the real library by its path and refuse it,
+/// never to open anything there.
+pub fn users_data_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         env_path("APPDATA")
     } else if cfg!(target_os = "linux") {
@@ -70,6 +80,9 @@ pub fn app_data_dir() -> Option<PathBuf> {
 /// Cache (macOS `~/Library/Caches`, Windows `%LOCALAPPDATA%`). On Windows the app's folder lives
 /// inside it; the caller appends `graineo`, on Windows also `Cache` via [`app_cache_dir`].
 pub fn cache_dir() -> Option<PathBuf> {
+    if let Some(d) = test_program_dir() {
+        return Some(d.join("system-cache"));
+    }
     if cfg!(windows) {
         env_path("LOCALAPPDATA")
     } else if cfg!(target_os = "linux") {
@@ -92,7 +105,7 @@ pub fn app_cache_dir(app: &str) -> Option<PathBuf> {
 
 /// Log folder of an app (macOS `~/Library/Logs/<app>`, Windows `%LOCALAPPDATA%\<app>\Logs`).
 /// Test and development runs never write into the real logs folder: with `GRAINEO_DATA_DIR` the logs go to
-/// `<DATA>/logs`, a cargo test program without it gets `<temp>/graineo-test-<pid>/logs` (same folder as the
+/// `<DATA>/logs`, a test program without it gets `<temp>/graineo-test-<pid>/logs` (same folder as the
 /// library's safety net for test programs).
 pub fn app_logs_dir(app: &str) -> Option<PathBuf> {
     if let Some(d) = env_path("GRAINEO_DATA_DIR") {
@@ -104,25 +117,21 @@ pub fn app_logs_dir(app: &str) -> Option<PathBuf> {
     real_logs_dir(app)
 }
 
-/// Is this a cargo test program (`<target>/<profile>/deps/…`)? Then its own folder in the temp directory.
-pub fn test_program_dir() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let by_cargo = std::env::var_os("CARGO").is_some() || std::env::var_os("CARGO_MANIFEST_DIR").is_some();
-    is_test_program(&exe, by_cargo).then(|| temp_dir().join(format!("graineo-test-{}", process::id())))
+static REAL_PROGRAM: AtomicBool = AtomicBool::new(false);
+
+/// This process is a real graineo program and may use the user's own folders. Called first thing in the `main` of the
+/// app and of the command-line tools, nowhere else: the `main` of a test program is written by the test framework, so
+/// a test can never get the user's folders, whatever its file is called and wherever it was copied to. A new program
+/// that forgets the call works in an empty folder of its own instead.
+pub fn declare_real_program() {
+    REAL_PROGRAM.store(true, Ordering::Relaxed);
 }
 
-/// A folder named `deps` alone is no proof: the app may be installed in one (e.g. `/opt/deps/graineo`), and then
-/// its data would land in the temp directory. A cargo test program lies in `deps/` **and** is either started by
-/// cargo (`cargo test` sets `CARGO`/`CARGO_MANIFEST_DIR` for it) or carries cargo's hash suffix
-/// (`name-<16 hex digits>`, when started by hand).
-fn is_test_program(exe: &Path, by_cargo: bool) -> bool {
-    let parent = exe.parent().and_then(Path::file_name);
-    let in_deps = parent.is_some_and(|n| n == "deps");
-    // newer cargo puts test programs into `<build-dir>/<profile>/build/<crate>/<hash>/out/<crate>-<hash>`
-    let in_out = parent.is_some_and(|n| n == "out");
-    let stem = exe.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    let hashed = stem.rsplit_once('-').is_some_and(|(_, h)| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()));
-    (in_deps && (by_cargo || hashed)) || (in_out && hashed)
+/// The own folder in the temp directory of every process that did not [declare](declare_real_program) itself a real
+/// program: cargo tests, examples. `None` in the real programs (and in the browser, which has no user folders).
+pub fn test_program_dir() -> Option<PathBuf> {
+    let real = cfg!(target_family = "wasm") || REAL_PROGRAM.load(Ordering::Relaxed);
+    (!real).then(|| temp_dir().join(format!("graineo-test-{}", process::id())))
 }
 
 /// The user's real logs folder, without the test redirection of [`app_logs_dir`].
@@ -262,7 +271,7 @@ pub fn system_command(program: &str) -> std::process::Command {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn system_programs_have_a_fixed_path() {
         let p = super::system_program("curl");
@@ -275,21 +284,24 @@ mod tests {
 
     use super::*;
 
+    /// Held by the tests that read or change `GRAINEO_DATA_DIR` (they run side by side in one process).
+    pub(crate) static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Every base folder of a test program is its own, whatever the program is called and wherever it lies.
     #[test]
-    fn a_deps_folder_alone_is_no_test_program() {
-        let t = Path::new("/w/target/release/deps/library-0123456789abcdef");
-        assert!(is_test_program(t, false));
-        assert!(is_test_program(Path::new("/w/target/release/deps/x"), true));
-        // the app installed in a folder named deps, not started by cargo
-        assert!(!is_test_program(Path::new("/opt/deps/graineo"), false));
-        assert!(!is_test_program(Path::new("/opt/deps/sub/graineo-0123456789abcdef"), true));
-        // newer cargo layout
-        assert!(is_test_program(Path::new("/t/release/build/sysdirs/0123456789abcdef/out/sysdirs-0123456789abcdef"), true));
-        assert!(!is_test_program(Path::new("/opt/out/graineo"), false));
+    fn test_programs_never_get_the_users_folders() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let own = test_program_dir().expect("a test program");
+        assert_eq!(app_data_dir(), Some(own.join("system-data")));
+        assert_eq!(cache_dir(), Some(own.join("system-cache")));
+        for d in [app_cache_dir(APP).unwrap(), app_logs_dir(APP).unwrap()] {
+            assert!(d.starts_with(&own) || std::env::var_os("GRAINEO_DATA_DIR").is_some(), "{}", d.display());
+        }
     }
 
     #[test]
     fn test_programs_never_get_the_real_logs_folder() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let logs = app_logs_dir(APP).unwrap();
         assert_ne!(Some(logs.clone()), real_logs_dir(APP));
         assert!(logs.starts_with(std::env::temp_dir()) || std::env::var_os("GRAINEO_DATA_DIR").is_some(), "{}", logs.display());
@@ -309,16 +321,21 @@ mod tests {
     #[test]
     fn data_dir_run_keeps_caches_inside_it() {
         let data = std::env::temp_dir().join(format!("graineo-sysdirs-{}", std::process::id()));
-        // only this test changes the variable in this crate's test binary
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let before = std::env::var_os("GRAINEO_DATA_DIR");
         std::env::set_var("GRAINEO_DATA_DIR", &data);
         let c = app_cache_dir(APP).unwrap();
+        // without it, the normal place
         std::env::remove_var("GRAINEO_DATA_DIR");
+        let normal = app_cache_dir(APP);
+        if let Some(v) = before {
+            std::env::set_var("GRAINEO_DATA_DIR", v);
+        }
         assert_eq!(c, data.join("cache"));
         if let Some(real) = cache_dir() {
             assert!(!c.starts_with(real), "{c:?}");
         }
-        // without it, the normal place
-        assert_ne!(app_cache_dir(APP), Some(data.join("cache")));
+        assert_ne!(normal, Some(data.join("cache")));
     }
 
     #[test]

@@ -295,6 +295,7 @@ impl LibraryView {
         let kind = self.best_kind();
         sysdirs::thread::spawn(move || {
             pools::platform::set_priority(pools::platform::Priority::Utility);
+            let _job = library::conn::as_job();
             if let Ok(db) = Db::standard() {
                 let r = library::aesthetic::job::run(&db, kind, &files, &cancel, &|p| *progress.lock().unwrap_or_else(|e| e.into_inner()) = (p.done, p.total));
                 match r {

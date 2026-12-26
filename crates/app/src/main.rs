@@ -31,6 +31,7 @@ mod crop_as_shot;
 mod crop_format;
 mod brush_wheel;
 mod scroll_momentum;
+mod touchpad_contact;
 mod strip_marks;
 mod label_names_ui;
 mod meta_source_ui;
@@ -88,6 +89,8 @@ mod grading_ui;
 mod harmony_axis;
 mod harmony_ui;
 mod print_job;
+mod print_source;
+mod print_timing;
 mod print_dialog;
 mod print_room;
 mod slideshow;
@@ -97,6 +100,7 @@ mod external_screen;
 mod camera_looks_ui;
 mod learn_look_ui;
 mod series_job;
+mod series_off;
 mod style_scan;
 mod support;
 use engine::{preview_hold, spp_accept};
@@ -135,6 +139,7 @@ mod grid_scroll_test;
 mod grid_bench;
 mod texture_budget;
 mod edited_thumbs;
+mod preview_regrow;
 mod preview_migration;
 mod import_bench;
 #[cfg(test)]
@@ -216,7 +221,10 @@ mod color_adjust;
 mod wb_adjust;
 mod color_band;
 mod ui_memory;
+mod photo_screen;
+mod photo_stand_in;
 mod recent_folders;
+mod recent_views;
 mod panel_width;
 mod panel_bar;
 mod hdr_output_ui;
@@ -485,6 +493,8 @@ mod web_assets;
 
 #[cfg(not(target_family = "wasm"))]
 fn main() -> eframe::Result {
+    // the user's own folders are for the app, never for a test program
+    sysdirs::declare_real_program();
     // Crashes go to the trace log and, lastingly, to the crash log (on Windows there is no console window to show
     // them) – first of all, so a panic in any later step of the start leaves a trace
     crash_log::install();
@@ -609,8 +619,13 @@ fn main() -> eframe::Result {
             // an invalid or unconfigured surface gets a new one instead of skipping every frame (surface_recovery.rs)
             w.on_surface_status = std::sync::Arc::new(surface_recovery::on_status);
             // the chosen graphics card (setting "Grafikkarte"); unset: egui-wgpu's high-performance choice
-            if let (Some(select), eframe::egui_wgpu::WgpuSetup::CreateNew(c)) = (gpu_adapter::window_selector(), &mut w.wgpu_setup) {
-                c.native_adapter_selector = Some(select);
+            if let eframe::egui_wgpu::WgpuSetup::CreateNew(c) = &mut w.wgpu_setup {
+                if let Some(select) = gpu_adapter::window_selector() {
+                    c.native_adapter_selector = Some(select);
+                }
+                // on a small card the window's device must not hold more than its textures need
+                let describe = c.device_descriptor.clone();
+                c.device_descriptor = std::sync::Arc::new(move |adapter| eframe::wgpu::DeviceDescriptor { memory_hints: pools::gpu_device::memory_hints(adapter), ..describe(adapter) });
             }
             w
         },
@@ -1002,12 +1017,16 @@ struct App {
     spp_delivered: engine::spp_accept::Delivered,
     /// Photo for which the withheld fast preview was logged (once per wait)
     held_logged: Option<usize>,
-    /// The last finished picture of a photo that is opened again with another size (binning): it stays on screen
-    /// until the first render of the new session (see `preview_hold.rs`)
-    kept_view: Option<(PathBuf, TextureHandle)>,
-    /// Photo whose embedded camera picture stands in while its fast preview is withheld and nothing else is there
-    /// (opened from a folder, no stored preview); see `preview_hold.rs`
-    hold_jpeg: Option<usize>,
+    /// the finished pictures of the photos looked at last (recent_views.rs)
+    recent_views: recent_views::Views,
+    /// what is on screen for the photo looked at: the only owner of that decision (photo_screen.rs)
+    screen: photo_screen::Screen<photo_stand_in::View>,
+    /// fitted: photo and settings whose sharp image fades in, since when
+    sharp_since: Option<(usize, Settings, f64)>,
+    /// stand of the previews the render under way was sent for
+    render_stand: u64,
+    /// Photo whose embedded camera picture was asked for as a stand-in (photo_stand_in.rs)
+    embedded_asked: Option<usize>,
     /// SPP lens profile per file (name, `None` = none) – for "Lens corrections"
     lens_profiles: std::collections::HashMap<PathBuf, Option<String>>,
     spp_cancel: engine::live::Cancel,
@@ -1559,9 +1578,12 @@ impl App {
             detail_blocked_until: 0.0,
             spp_pending: None,
             spp_delivered: Default::default(),
-            kept_view: None,
+            recent_views: Default::default(),
+            screen: Default::default(),
+            sharp_since: None,
+            render_stand: 0,
             held_logged: None,
-            hold_jpeg: None,
+            embedded_asked: None,
             lens_profiles: Default::default(),
             spp_due: None,
             spp_settle: None,
@@ -2225,7 +2247,7 @@ impl App {
                 .collect();
             // photos loaded in this session that left the list keep their "edited" mark for when they come back
             for e in alt_entries.iter().flatten().filter(|e| e.loaded) {
-                edit_marks::note(e.file, e.copy.as_deref(), binning_ui::edited(&e.settings).then(|| e.settings.film.is_active()));
+                edit_marks::note(e.file, e.copy.as_deref(), binning_ui::edited_photo(&e.path, &e.settings).then(|| e.settings.film.is_active()));
             }
             // Update indices (image, cache, history); discard what was lost
             let map = |i: usize| new_from_old.get(&i).copied();
@@ -2308,11 +2330,32 @@ impl App {
     }
 
     /// Switch image. `keep_view`: keep zoom and crop (⌥ + arrow).
+    fn views_budget() -> usize {
+        if perf_mode::small_memory() || pools::platform::memory_pressure() == pools::platform::Pressure::Critical { recent_views::BUDGET_SMALL } else { recent_views::BUDGET }
+    }
+
+    /// The photo on screen is left: keep its finished picture (`recent_views`) – only the render of its current
+    /// settings, and for Sigma only from the exact base where the photo uses it (never the fast preview).
+    fn keep_view(&mut self) -> Option<photo_stand_in::View> {
+        let Some(c) = self.current.as_ref().filter(|_| self.loading.is_none() && !self.rendering) else { return None };
+        let Some(e) = self.entries.get(c.index).filter(|e| e.path == c.loaded.path) else { return None };
+        let (Some(texture), true) = (&c.texture, self.rendered_for.as_ref().is_some_and(|(i, s)| *i == c.index && *s == e.settings)) else { return None };
+        if e.settings.view != View::Developed || base_pending(&c.loaded, &e.settings) || !preview_hold::render_keepable(&c.loaded, &e.settings) || c.loaded.facts.as_ref().is_some_and(|d| d.stands_in()) {
+            return None;
+        }
+        let picture = recent_views::Picture { texture: texture.clone(), wide: self.display.preview_texture(c.index, &e.settings), full_size: c.loaded.full_size, orientation: c.loaded.cal.orientation };
+        self.recent_views.keep(&e.path, e.copy.as_deref(), &e.settings, picture.clone(), Self::views_budget());
+        let frame = Frame::from_settings(&e.settings, picture.full_size[0], picture.full_size[1], picture.orientation);
+        Some(photo_stand_in::View::Whole(picture, frame))
+    }
+
     fn select(&mut self, index: usize, keep_view: bool) {
         if index >= self.entries.len() || self.loading == Some(index) || self.current.as_ref().is_some_and(|c| c.index == index) {
             return;
         }
         let _t = frame_watch::section("select");
+        let left = self.keep_view();
+        self.screen.leave(self.now(), left);
         {
             let _t = frame_watch::section("select: save");
             self.save_current();
@@ -2339,19 +2382,15 @@ impl App {
         }
         self.not_developable = None;
         self.damaged = None;
-        if self.kept_view.as_ref().is_some_and(|(p, _)| *p != self.entries[index].path) {
-            self.kept_view = None;
-        }
-        self.hold_jpeg = None;
+        self.embedded_asked = None;
         log(&format!("select {index}"));
         self.selected_at = Some((index, self.now()));
         self.browse.switched(self.now());
         pools::foreground::note_browsing();
         self.browse.open_due = None;
         self.browse.full_due = None;
-        self.browse.hold = None;
+        self.sharp_since = None;
         self.request_large_ahead(index);
-        self.try_hold(index);
         // If exactly this image is currently being preloaded (e.g. on the first click in the grid), the click waits for it instead of reloading
         let waiting = self.preload_running.contains(&index);
         self.spp_cancel.cancel();
@@ -2484,6 +2523,7 @@ impl App {
             return;
         }
         self.pressure_checked = now;
+        self.recent_views.trim(Self::views_budget());
         // test aid (own data folder only): GRAINEO_PRESSURE_TEST=<s> acts as critical memory pressure from s seconds on
         let simulated = engine::env::var_os("GRAINEO_DATA_DIR")
             .and_then(|_| engine::env::var("GRAINEO_PRESSURE_TEST").ok())
@@ -2491,6 +2531,7 @@ impl App {
             .filter(|t| now >= *t)
             .map(|_| pools::platform::Pressure::Critical);
         let pressure = simulated.unwrap_or_else(pools::platform::memory_pressure);
+        self.lib.set_texture_room(pressure, self.in_grid());
         // models (click selection, depth, removal) unused for a while give their memory back (`segment::model_cache`)
         segment::model_cache::trim_idle();
         if pressure == pools::platform::Pressure::Normal {
@@ -2819,9 +2860,6 @@ impl App {
                 (Some(t), false) => t.set(img, TextureOptions::LINEAR),
                 (None, _) => c.texture = Some(ctx.load_texture("preview", img, TextureOptions::LINEAR)),
             }
-            // the first render of a photo opened again takes the place of the picture kept for it
-            self.kept_view = None;
-            self.hold_jpeg = None;
             // HDR rendition (photo with HDR on): its gain map computed from this preview in the background, then shown
             // as photo texture on an HDR display or as "Leuchtende Bereiche" (hdr_output_ui.rs)
             let hdr_auto = c.loaded.facts.as_ref().filter(|f| settings.hdr.effective(f.hdr_auto(), settings.film.is_active()).is_some()).map(|f| f.hdr_auto());
@@ -3216,7 +3254,6 @@ impl App {
                             self.cache.push((old.index, old.loaded));
                         }
                         self.not_developable = Some(index);
-                        self.kept_view = None;
                         // damaged Sigma file: the badge says so, the camera's preview stays visible
                         self.damaged = engine::jobs::is_damaged(&error).then_some(index);
                     }
@@ -3300,6 +3337,15 @@ impl App {
                         log(&format!("time: edit {file_kind} rendered after {:.0} ms", stress::ms_since(at)));
                     }
                     self.rendering = false;
+                    // the previews moved on while it was computed (Sigma's exact base arrived during the render from
+                    // the fast preview): not shown – taken for the current one it kept the exact picture away until
+                    // something else happened to ask for a render
+                    if self.current.as_ref().is_some_and(|c| c.index == index && c.loaded.previews.stand != self.render_stand) {
+                        log(&format!("render {index}: from earlier previews, rendered again"));
+                        self.rendered_for = None;
+                        ctx.request_repaint();
+                        continue;
+                    }
                     harmony_ui::observe(index, &settings, &shown.rgb);
                     self.apply_rendered(ctx, index, settings, shown);
                     // end to end: textures uploaded, the next frame shows the change (compares versions that do the
@@ -3676,7 +3722,8 @@ impl App {
                         if let Some(t) = self.entries.iter_mut().find(|e| e.image == image).and_then(|e| e.thumb.as_mut()) {
                             t.set(ColorImage::from_rgb([w, h], img.as_raw()), TextureOptions::LINEAR);
                         }
-                        self.lib.store_developed(ctx, image, img, None, file > 0 && image > 0, false);
+                        let shows = self.thumbnail_done(image);
+                        self.lib.store_developed(ctx, image, img, shows, file > 0 && image > 0, false);
                     }
                     // the next part of the previews once this one is done
                     if self.thumbnails_running.is_empty() {
@@ -3899,6 +3946,11 @@ impl App {
         if self.prefetch_due.is_some_and(|due| now >= due) && self.browse.fast(now) {
             self.prefetch_due = Some(now + 0.2);
         }
+        // the photo on screen first: the next ones are read when it is sharp
+        let sharpening = self.full_job.is_some() || self.detail_pending || self.detail_unsharp_since.is_some_and(|t| now - t < 5.0);
+        if self.prefetch_due.is_some_and(|due| now >= due) && sharpening {
+            self.prefetch_due = Some(now + 0.1);
+        }
         if let Some(due) = self.prefetch_due {
             if now >= due && self.loading.is_none() && self.spp_pending.is_none() {
                 self.prefetch_due = None;
@@ -4009,8 +4061,8 @@ impl App {
             return;
         }
         self.held_logged = None;
-        let own_key = s.own_key(&c.loaded.path);
-        if c.loaded.previews.sigma && c.loaded.previews.own_key != own_key && s.view == View::Developed {
+        if c.loaded.previews.sigma && s.view == View::Developed && preview_hold::needs_preparation(&c.loaded.previews, &s) {
+            let own_key = s.own_key(&c.loaded.path);
             self.preparing = true;
             self.worker.send(Job::Prepare { index: c.index, id: c.loaded.doc(), settings: s, own_key });
             return;
@@ -4037,6 +4089,7 @@ impl App {
                 log(&format!("render {} sent ({}) from {from}", c.index, if s.monochrome { "black & white" } else { "colour" }));
             }
             self.rendering = true;
+            self.render_stand = c.loaded.previews.stand;
             // what the panels want collected with this render (tone equalizer graph, colour mixer band)
             let (zones, hues) = (tone_eq_ui::graph_wanted(), color_band::request(c.index, &s));
             self.worker.send(Job::Render {
@@ -4327,21 +4380,6 @@ impl App {
     fn cancel_full_job(&mut self) {
         // the job itself sees the image change (`open_generation`) and drops itself
         self.full_job = None;
-    }
-
-    fn try_hold(&mut self, index: usize) {
-        let e = &self.entries[index];
-        if e.copy.is_some() || engine::image_kind::of(&e.path) == engine::image_kind::ImageKind::Foveon {
-            return;
-        }
-        let (path, image, stored, settings) = (e.path.clone(), e.image, e.stored, e.settings.clone());
-        let expected = self.browse.expected(index, &settings, stored, &path, None);
-        if browse::large(&path, library::preview::large()) != Some(expected) {
-            return;
-        }
-        if let Some((t, true)) = self.lib.large_preview(image) {
-            self.browse.hold = Some((index, t, expected));
-        }
     }
 
     /// Read the sidecars of the next images in the direction of travel (and the one behind) in the background: on the
@@ -4686,6 +4724,8 @@ impl App {
             Grid => { self.show_photos(false); }
             Loupe | Develop => { self.show_photos(true); }
             Darkroom => { self.switch_area(area_nav::Area::Darkroom); }
+            // (not offered: `choose_tool` says why, the grid stays)
+            Sensor if !self.sensor_offered() => self.choose_tool(workspace::ToolTab::Sensor),
             Sensor => {
                 self.to_single_image();
                 if self.tab != Tab::Sensor || self.tool_rail_active() == workspace::ToolTab::Info {
@@ -4802,7 +4842,10 @@ impl App {
                 ctx.request_repaint();
             }
             OrderFirst | OrderEarlier | OrderLater | OrderRowUp | OrderRowDown | OrderLast | OrderLift | OrderDrop | OrderChapter | OrderAside | OrderUnaside => {
-                self.lib.order_command(cmd);
+                match grid_order_menu::blocked(cmd) {
+                    Some(why) => self.status = why.to_string(),
+                    None => self.lib.order_command(cmd),
+                }
                 ctx.request_repaint();
             }
             JumpBar => {
@@ -4925,7 +4968,7 @@ impl App {
             return;
         }
         // auto sync on/off (auto_sync.rs)
-        if shortcuts::pressed(ctx, auto_sync::SHORTCUT) && self.tab == Tab::Develop {
+        if shortcuts::pressed(ctx, auto_sync::SHORTCUT) && (self.tab == Tab::Develop || self.several_edited()) {
             auto_sync::toggle();
             ctx.request_repaint();
         }
@@ -5061,8 +5104,10 @@ impl App {
                 if self.straighten_from.is_some() {
                     // first discard a started line, only then the crop mode
                     self.straighten_from = None;
+                    escape_guard::trace("crop line");
                 } else {
                     self.toggle_crop(false);
+                    escape_guard::trace("crop");
                 }
             }
             if key("crop_swap") {
@@ -5746,6 +5791,7 @@ impl App {
         if let Some(frame) = frame {
             display_color::apply(frame); // display is colour-managed (sRGB → monitor profile)
             window_geometry::check(frame, ui.ctx());
+            touchpad_contact::install(frame); // fingers on the touchpad end a coasting scroll (scroll_momentum.rs)
         }
         window_geometry::test_step(ui.ctx());
         photo_display::frame(frame, self.display.hdr_shown());
@@ -5861,6 +5907,7 @@ impl App {
             self.lib.prepare(&ctx, grid_shortcuts)
         };
         self.library_actions(a);
+        self.undo_that_waited();
         // the comparison wished for (button above the grid, N, context menu, series)
         self.compare_requests();
         // "Not in the library" is a list of folders, not photos: chosen in a single-image view it opens in the
@@ -5957,6 +6004,10 @@ impl App {
         {
             let tool = (!self.in_grid() && self.show_right && !self.darkroom_active()).then(|| self.tool_rail_active());
             retouch_ui::set_panel_open(&ctx, tool == Some(workspace::ToolTab::Retouch), tool == Some(workspace::ToolTab::Masks));
+            // another tool was chosen: healing, cloning and red eyes end (a closed panel alone keeps them)
+            if self.tool_rail_active() != workspace::ToolTab::Retouch {
+                retouch_ui::end_tool(&ctx);
+            }
             hdr_paint::set_open(&ctx, tool == Some(workspace::ToolTab::Merge) && self.merge_info().is_some());
         }
         // peeking at "before" (eye in the header of Edit, or the key left of 1 held): release, focus and view checked every frame
@@ -6437,7 +6488,7 @@ impl App {
         // a running import notes that graineo quits and goes on at the next start (it does not wait for its file)
         self.lib.import_quit();
         quit::ON_EXIT_WAITING.store(true, std::sync::atomic::Ordering::SeqCst);
-        let written = quit::wait_until(quit::WRITES.saturating_sub(t.elapsed()), || self.lib.writes_finished() && !library::store::saving() && !subject_ui::storing());
+        let written = quit::wait_until(quit::WRITES.saturating_sub(t.elapsed()), || self.lib.writes_carried_out() && !library::store::saving() && !subject_ui::storing());
         quit::ON_EXIT_WAITING.store(false, std::sync::atomic::Ordering::SeqCst);
         log(&format!("quit: saved after {} ms{}", t.elapsed().as_millis(), if written { "" } else { ", library writes still pending" }));
     }
@@ -6502,7 +6553,7 @@ impl App {
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().button_padding.y = 1.0;
-                self.strip_header_left(ui, library, n, sel);
+                self.strip_header_left(ui, library, n, sel, active);
                 if let Some(e) = active.and_then(|a| self.entries.get(a)) {
                     ui.add(egui::Label::new(egui::RichText::new(format!("/ {}", e.name)).small().color(lr::TEXT_DIM())).truncate());
                 }
@@ -6517,7 +6568,7 @@ impl App {
     }
 
     /// Left part of the filmstrip header: source, count, delete rejected, selection.
-    fn strip_header_left(&mut self, ui: &mut egui::Ui, library: bool, n: usize, sel: &[usize]) {
+    fn strip_header_left(&mut self, ui: &mut egui::Ui, library: bool, n: usize, sel: &[usize], active: Option<usize>) {
         // The "Nicht in der Bibliothek" overview has folders, not photos of the list
         // a series compared as a whole: the strip holds only its members, its header says so ("Reihe · 8 Bilder")
         let title = self.compare_shown().then(|| self.lib.compare_series_word()).flatten().map_or_else(|| self.lib.source_title(), str::to_string);
@@ -6527,7 +6578,7 @@ impl App {
             // active filters stay visible in every module ("0 von 64 · Filter: Kamera ×"), not while a series is
             // compared as a whole (its members are shown whatever filters)
             let parts = if self.compare_shown() { Vec::new() } else { self.lib.filter_parts() };
-            if filter_notice::strip_count(ui, &title, n, self.lib.source_total(), &parts, filmstrip_layout::HEADER_H) {
+            if filter_notice::strip_count(ui, &title, n, active, self.lib.source_total(), &parts, filmstrip_layout::HEADER_H) {
                 self.lib.clear_filters();
             }
         }
@@ -6795,7 +6846,7 @@ impl App {
                             }
                         }
                         // not loaded in this session: from the stored settings of the library (`edit_marks`)
-                        let edited_film = if e.loaded { binning_ui::edited(&e.settings).then(|| e.settings.film.is_active()) } else { edit_marks::get(e.file, e.copy.as_deref()) };
+                        let edited_film = if e.loaded { binning_ui::edited_photo(&e.path, &e.settings).then(|| e.settings.film.is_active()) } else { edit_marks::get(e.file, e.copy.as_deref()) };
                         let edited = thumb_h >= 64.0 && edited_film.is_some();
                         // the series number always sits at the same corner (3 pt from the cell edge); other marks in
                         // that corner (edited) stand above it
@@ -6956,6 +7007,8 @@ impl App {
         }
         if !wanted.is_empty() && (!library || self.compare_shown()) {
             self.lib.request_thumbnails(&wanted);
+            // edited photos seen here are developed first, as in the grid
+            self.lib.on_screen = wanted;
         }
         if let Some(i) = double {
             // double click: a collapsed series opens; on the photo that was already
@@ -7098,7 +7151,7 @@ impl App {
                         if f != 0 {
                             lr::paint_flag(&p, inner.right_bottom() + egui::vec2(-15.0, -15.0), 15.0, f, true, crate::lr::gray(0xe8));
                         }
-                        let edited_film = if e.loaded { binning_ui::edited(&e.settings).then(|| e.settings.film.is_active()) } else { edit_marks::get(e.file, e.copy.as_deref()) };
+                        let edited_film = if e.loaded { binning_ui::edited_photo(&e.path, &e.settings).then(|| e.settings.film.is_active()) } else { edit_marks::get(e.file, e.copy.as_deref()) };
                         if let Some(film) = edited_film {
                             lr::edit_badge_film(&p, inner.right_top() + egui::vec2(-4.0, 22.0), film);
                         }
@@ -7136,19 +7189,6 @@ impl App {
     /// Placeholder from the last developed view of this image (see [`developed_cache`]).
     /// Last developed view of an image as a texture, with whether it is grey ([`browse::looks_grey`]).
     /// `owner`: the photo ([`browse::owner`]) – a view stored under the same image ID for another photo is not used.
-    fn developed_placeholder(&mut self, ctx: &egui::Context, image: i64, owner: u64) -> Option<(egui::TextureHandle, bool)> {
-        if let Some((b, o, t, grey)) = &self.developed_tex {
-            if *b == image && *o == owner {
-                return Some((t.clone(), *grey));
-            }
-        }
-        let view = developed_cache::load(image, owner)?;
-        let grey = browse::looks_grey(view.as_raw(), 4);
-        let t = ctx.load_texture(format!("entwickelt-{image}"), view, TextureOptions::LINEAR);
-        self.developed_tex = Some((image, owner, t.clone(), grey));
-        Some((t, grey))
-    }
-
     /// Zoom of the preview of a photo whose original is not reachable: a click switches between fitted and the
     /// preview's own resolution (one preview pixel per screen pixel, never more), dragging moves it, a double click
     /// does the same as a click (1.7). Returns the image rectangle.
@@ -7240,13 +7280,7 @@ impl App {
                     // preset hovered: effect directly in the large image
                     Some(t)
                 } else {
-                    // no render yet because the fast preview is withheld (`preview_hold.rs`): the last finished
-                    // picture of this photo (opened again with another size), else the camera's embedded picture
-                    // where nothing else can stand in
-                    c.texture
-                        .as_ref()
-                        .or_else(|| self.kept_view.as_ref().filter(|(p, _)| *p == c.loaded.path).map(|(_, t)| t))
-                        .or_else(|| c.camera_jpeg.as_ref().filter(|_| self.hold_jpeg == Some(c.index)))
+                    c.texture.as_ref()
                 }
             }
             _ => None,
@@ -7267,111 +7301,32 @@ impl App {
             if offline.is_none() {
                 self.navigation.click.cancel();
             }
-            let fallback_kind = shown.and_then(|i| {
-                let (thumb, image) = (self.entries.get(i)?.thumb.clone(), self.entries[i].image);
-                let e = &self.entries[i];
-                // opened again with another size (binning): the last finished picture stays while the photo loads
-                if let Some((_, t)) = self.kept_view.as_ref().filter(|(p, _)| *p == e.path) {
-                    return Some((t.clone(), KEPT_VIEW));
-                }
-                let (path, copy, stored, settings) = (e.path.clone(), e.copy.clone(), e.stored, e.settings.clone());
-                let waits_for_sigma = e.state == 0 && engine::image_kind::of(&path) == engine::image_kind::ImageKind::Foveon;
-                let expected = self.browse.expected(i, &settings, stored, &path, copy.as_deref());
-                // the large preview (offline copy) first: it shows the development, sharp up to its level; virtual
-                // copies share the file preview with the original, for them the last developed view of the copy itself
-                let large = if copy.is_none() { self.lib.large_preview(image).filter(|(_, l)| *l).map(|(t, _)| t) } else { None };
-                let large_fresh = large.is_some() && browse::large(&path, library::preview::large()) == Some(expected);
-                if let Some(t) = large.clone().filter(|_| large_fresh) {
-                    // it shows exactly the current settings: it stays on screen when the image has loaded
-                    if self.loading == Some(i) && self.browse.hold.is_none() && engine::image_kind::of(&path) != engine::image_kind::ImageKind::Foveon {
-                        self.browse.hold = Some((i, t.clone(), expected));
-                    }
-                    return Some((t, "large (current)"));
-                }
-                // An outdated view stands in only when it is of the same kind as the development that follows: a photo
-                // switched to black & white elsewhere (several at once, a preset, pasted settings) must not flash up in
-                // its old colours (nor the other way round)
-                let loading = self.loading == Some(i);
-                let wanted_grey = browse::grey_expected(&settings);
-                let owner = browse::owner(&path, copy.as_deref());
-                let developed_fresh = browse::developed(image, owner) == Some(expected);
-                // while an image is loading: the view graineo last developed of it – it looks like the image that
-                // follows (same development and crop); also before an outdated large preview (the view is the newer
-                // picture of the edit: it is stored with every render, the large preview only a while later)
-                if loading {
-                    if engine::env::var_os("GRAINEO_LOG").is_some() && self.browse.expected_logged != Some(i) {
-                        self.browse.expected_logged = Some(i);
-                        log(&format!("fingerprint {i}: large texture {}, expected {expected:016x}, large {:?}, developed {:?}, stored {stored}, grey wanted {wanted_grey}", large.is_some(), browse::large(&path, library::preview::large()).map(|v| format!("{v:016x}")), browse::developed(image, owner).map(|v| format!("{v:016x}"))));
-                    }
-                    if let Some((t, grey)) = self.developed_placeholder(ui.ctx(), image, owner) {
-                        if browse::may_stand_in(developed_fresh, grey, wanted_grey) {
-                            return Some((t, "developed"));
-                        }
-                    }
-                }
-                // an outdated large preview (developed again only a while after an edit) may show the other kind: while
-                // the photo loads, the grid's preview stands in instead (it follows every edit at once)
-                // ... but not for a Sigma photo still waiting for its exact development (`preview_hold`): its large
-                // preview may show another edit
-                if let Some(t) = large.clone().filter(|_| !loading && !waits_for_sigma) {
-                    if engine::env::var_os("GRAINEO_LOG").is_some() && self.browse.expected_logged != Some(i) {
-                        self.browse.expected_logged = Some(i);
-                        log(&format!("fingerprint {i}: expected {expected:016x}, large {:?}, developed {:?}, stored {stored}", browse::large(&path, library::preview::large()).map(|v| format!("{v:016x}")), browse::developed(image, owner).map(|v| format!("{v:016x}"))));
-                    }
-                    return Some((t, "large"));
-                }
-                // the entry's tile only ever comes from a render of the photo (`apply_thumb`, `thumb_from_render`): a
-                // development, never the camera's picture
-                if let Some(t) = thumb {
-                    return Some((t, "thumbnail"));
-                }
-                if let Some((t, _)) = self.developed_placeholder(ui.ctx(), image, owner).filter(|&(_, grey)| browse::may_stand_in(developed_fresh, grey, wanted_grey)) {
-                    return Some((t, "developed"));
-                }
-                // a photo that cannot be developed (render failed, unsupported, damaged) has no development to wait
-                // for: the camera's picture stays its picture, never an endless spinner
-                // (a render that finished without a picture – `RenderFailed` keeps `rendered_for` – counts too; a Sigma
-                // photo whose exact base fails falls back to the own development, see `give_up_exact_base`)
-                let failed = self.not_developable == Some(i) || (!waits_for_sigma && self.rendered_for.as_ref().is_some_and(|(r, _)| *r == i));
-                if !loading && !failed && waits_for_sigma && large.is_some() {
-                    return None;
-                }
-                let small = if loading { self.lib.small_view(image) } else { self.lib.large_view(image) };
-                // the camera's picture (preview store without a developed level) only for a photo it shows: an edited
-                // photo keeps the quiet spinner until its own development arrives instead of flashing up unedited
-                let level = if loading { library::preview::small() } else { library::preview::large() };
-                if small.is_some() && !self.lib.developed_level(image, level) && !browse::camera_picture_allowed(&settings, &path, copy.as_deref(), failed) {
-                    self.browse.log_stand_in_refused(i, image, owner, expected, level);
-                    return None;
-                }
-                small.map(|t| (t, "small"))
-            });
-            if let (Some(i), Some((t, kind))) = (shown, fallback_kind.as_ref()) {
+            // nothing will follow: cannot be developed, not reachable, or its render ended without a picture (a Sigma photo
+            // whose exact base fails falls back to the own development, see `give_up_exact_base`)
+            let settled = self.loading.is_none()
+                && shown.is_some_and(|i| self.not_developable == Some(i) || self.rendered_for.as_ref().is_some_and(|(r, _)| *r == i) && self.entries.get(i).is_some_and(|e| engine::image_kind::of(&e.path) != engine::image_kind::ImageKind::Foveon));
+            let offer = shown.and_then(|i| self.find_stand_in(ui.ctx(), i, settled));
+            let hdr_shown = self.display.hdr_shown();
+            let (fallback, before) = match shown.and_then(|i| self.screen_key(i)) {
+                Some(key) => match self.screen.wait(&key, now, offer, settled) {
+                    photo_screen::Waiting::StandIn(s) => (Some(s.clone()), None),
+                    photo_screen::Waiting::Before(v) => (None, Some(v.clone())),
+                    photo_screen::Waiting::Nothing => (None, None),
+                },
+                None => (None, None),
+            };
+            if let (Some(i), Some(s)) = (shown, &fallback) {
                 let since = self.selected_at.filter(|(s, _)| *s == i).map(|(_, t)| now - t);
-                self.browse.log_view(i, kind, t.id(), since);
+                self.browse.log_view(i, s.kind, s.picture.id(hdr_shown), since);
             }
-            let kept = fallback_kind.as_ref().is_some_and(|(_, k)| *k == KEPT_VIEW);
-            let fallback = fallback_kind.map(|(t, _)| t);
-            // the fast preview is withheld and nothing can stand in (opened from a folder, no stored preview): ask
-            // for the camera's embedded picture once; it is drawn like the photo (orientation, crop)
-            if fallback.is_none() && self.loading.is_none() {
-                if let Some(c) = self.current.as_ref().filter(|c| self.hold_jpeg != Some(c.index) && self.holds_fast_preview(c, &self.entries[c.index].settings)) {
-                    let index = c.index;
-                    self.hold_jpeg = Some(index);
-                    if c.camera_jpeg.is_none() {
-                        self.worker.send(Job::CameraJpeg { index, path: self.entries[index].path.clone(), pair_raw: None });
-                    }
-                }
-            }
+            let fallback = fallback.map(|s| s.picture);
             // Video: Apple's player as a layer above the image area, our own control bar below it
             if let Some(e) = self.not_developable.filter(|_| self.loading.is_none()).and_then(|i| self.entries.get(i)).filter(|e| e.format == "VIDEO" && e.state == 0) {
                 let path = e.path.clone();
                 let image = egui::Rect::from_min_max(avail.min, egui::pos2(avail.max.x, avail.max.y - video_ui::BAR));
                 let bar = egui::Rect::from_min_max(egui::pos2(avail.min.x, image.max.y), avail.max);
                 if let Some(t) = fallback.as_ref() {
-                    let s = t.size_vec2();
-                    let fit = (image.width() / s.x).min(image.height() / s.y);
-                    painter.image(t.id(), egui::Rect::from_center_size(image.center(), s * fit), full_uv, Color32::from_gray(200));
+                    t.paint(&painter, photo_stand_in::fitted(t.size(), image), Color32::from_gray(200), hdr_shown);
                 }
                 let free = !prefs::opened() && !ui.ctx().memory(|m| m.top_modal_layer().is_some()) && !ui.ctx().any_popup_open() && !egui::Popup::is_any_open(ui.ctx()) && !help::card_open(ui.ctx());
                 if free {
@@ -7404,8 +7359,8 @@ impl App {
                 self.navigation.click.cancel();
             }
             match fallback {
-                Some(thumb) => {
-                    let s = thumb.size_vec2();
+                Some(view) => {
+                    let s = view.size();
                     let fit = (avail.width() / s.x).min(avail.height() / s.y);
                     let mut rect = egui::Rect::from_center_size(avail.center(), s * fit);
                     if let Some(image) = offline {
@@ -7414,8 +7369,8 @@ impl App {
                             return;
                         }
                     }
-                    // a stand-in is dimmed; the photo's own last picture keeps its brightness (no flicker)
-                    painter.image(thumb.id(), rect, full_uv, if kept { Color32::WHITE } else { Color32::from_gray(200) });
+                    // never dimmed: the photo would get brighter the moment it is there (the spinner says it is loading)
+                    view.paint(&painter.with_clip_rect(rect.intersect(avail)), rect, Color32::WHITE, hdr_shown);
                     // the info bar is there right away, also while the photo is still loading
                     self.info_bar_at = Some((rect, avail));
                     let loading_only = self.not_developable.filter(|_| self.loading.is_none()).is_none();
@@ -7432,6 +7387,10 @@ impl App {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                 }
                 None if shown.is_some() => {
+                    if let Some(v) = before {
+                        v.paint(&painter, photo_stand_in::fitted(v.size(), avail), Color32::WHITE, hdr_shown);
+                        ui.ctx().request_repaint();
+                    }
                     self.info_bar_at = Some((avail, avail));
                     quiet_spinner(&mut self.quiet_spinners[0], ui.ctx(), &painter, avail, true, None, now_t);
                     if self.quiet_spinners[0].0 > 0.0 {
@@ -7450,6 +7409,10 @@ impl App {
             }
             return;
         };
+        // still waiting for its exact base although it is already open (right after the start the preview store was not read
+        // yet when the photo was chosen): an exact stored picture is better
+        let waiting = self.current.as_ref().filter(|c| self.entries.get(c.index).is_some_and(|e| base_pending(&c.loaded, &e.settings))).map(|c| c.index);
+        let exact_offer = waiting.filter(|_| self.zoom <= 1.01 && self.crop_mode.is_none()).and_then(|i| self.exact_stand_in(i));
         let click_free = self.image_click_free(ui.ctx());
         let generation = self.open_generation.get() as usize;
         // middle click on the photo (no tool mode, no pan): the automatic settings chosen at "AUTO" (⌥A)
@@ -7506,6 +7469,8 @@ impl App {
                     self.faces_search = Some((image, res.clone()));
                     let c = ui.ctx().clone();
                     sysdirs::thread::spawn(move || {
+                        // (the user waits for the faces of this photo)
+                        let _job = library::conn::as_job();
                         let r = match library::db::Db::standard() {
                             Ok(db) => library::people::check_image(&db, image),
                             Err(e) => Err(e.to_string()),
@@ -7730,46 +7695,103 @@ impl App {
         }
         let tint = sheet.as_ref().map_or(Color32::WHITE, |b| b.tint());
         let image_tint = if dim { Color32::from_gray(85) } else { tint };
-        // Stored preview with matching fingerprint: stays on screen until a slider moves or the view is zoomed (the
-        // interactive image is ready underneath, but switching to it would only make the picture jump)
-        let holding = match self.browse.hold.clone().filter(|(i, _, _)| *i == c.index) {
-            Some((_, t, fp)) => {
-                let e = &self.entries[c.index];
-                let expected_now = self.browse.expected(c.index, &e.settings, e.stored, &e.path, e.copy.as_deref());
-                let ts = t.size_vec2();
-                let same_shape = ((ts.x / ts.y) / (rect.width() / rect.height()) - 1.0).abs() < 0.015;
-                let plain = self.zoom <= 1.01 && self.crop_mode.is_none() && !self.compare && !self.show_before && !self.show_camera_jpeg && !self.darkroom.active && self.hover_tex.is_none() && sheet.is_none() && e.settings.view == View::Developed && !self.show_clipping;
-                if fp == expected_now && same_shape && plain {
-                    Some(t)
-                } else {
-                    log(&format!("hold {} released ({})", c.index, if fp != expected_now { "settings" } else if !same_shape { "shape" } else { "view" }));
-                    None
-                }
-            }
-            None => None,
+        // An exact stand-in stays on screen until the photo itself is developed as far (Sigma: its exact base; the version
+        // with preserved gamut), a slider moves or the view is zoomed. Where the screen shows more than the interactive
+        // image has, it stays below until the sharp image covers it (`fitted_sharp`): never a softer picture in between.
+        let developed = {
+            let e = &self.entries[c.index];
+            c.texture.is_some() && self.rendered_for.as_ref().is_some_and(|(i, s)| *i == c.index && *s == e.settings) && !base_pending(&c.loaded, &e.settings)
         };
-        if holding.is_none() && self.browse.hold.as_ref().is_some_and(|(i, _, _)| *i == c.index) {
-            self.browse.hold = None;
+        match (developed, self.browse.developed_since) {
+            (false, _) => self.browse.developed_since = None,
+            (true, Some((i, _))) if i == c.index => {}
+            (true, _) => self.browse.developed_since = Some((c.index, now)),
         }
+        // (not every photo has a version with preserved gamut: then the plain one after a moment)
+        let complete = self.browse.developed_since.is_some_and(|(_, t)| wide_id.is_some() || !photo_display::wide_active() || now - t > 0.6);
+        let preview_enough = rect.width() * ui.ctx().pixels_per_point() / frame.w.max(1.0) <= c.loaded.previews.developed_size[0] as f32 / fw_px as f32 * 1.1;
         // merged photo: a single exposure held down in the tool "Zusammenfügen" is shown instead (hdr_paint.rs)
         let peek = match self.merge_info() {
             Some(mi) => hdr_paint::peek_texture(ui.ctx(), &self.worker, c.loaded.doc(), &mi, &self.entries[c.index].settings),
             None => None,
         };
-        let holding = holding.filter(|_| peek.is_none());
+        // Detail at full resolution as soon as the preview is no longer sufficient when zooming
+        let settings = &self.entries[c.index].settings;
+        let photo_path = &self.entries[c.index].path;
+        let preview_res = c.loaded.previews.developed_size[0] as f32 / full_w;
+        // screen pixels per image pixel: `rect` is the crop frame (its width `frame.w` in image pixels, upright), not the whole
+        // sensor width – with a crop or an upright portrait photo `rect.width() / full_w` would be too small. Used for the
+        // moment the full resolution is needed, the grain loupe factor and drawing.
+        let display_scale = rect.width() * ui.ctx().pixels_per_point() / frame.w.max(1.0);
+        let screen_px_per_image_px = display_scale;
+        let plan_scale = plan_rect.width() * ui.ctx().pixels_per_point() / frame.w.max(1.0);
+        // Pipeline inspection stays with the preview (rather blurry than extra load)
+        let detail_view = !self.show_camera_jpeg && self.crop_mode.is_none() && !settings.view.is_stage();
+        // fitted, but the preview is too small for the screen: the same way as zoomed in (`detail_plan::fitted_sharp`);
+        // the plain photo only (a hovered look, the camera picture, "before" and the darkroom's sheet are pictures of
+        // their own)
+        let class = detail_plan::plan().class;
+        let plain_fit = self.zoom <= 1.05 && plan_zoom <= 1.05 && sheet.is_none() && !self.darkroom.active && !self.show_before && !self.compare && self.hover_tex.is_none() && self.hover_shown().is_none();
+        let fitted_sharp = detail_view
+            && plain_fit
+            && detail_plan::fitted_sharp(&detail_plan::FittedFacts {
+                class,
+                display: display_scale,
+                preview: preview_res,
+                pixels: (frame.w * frame.h).max(0.0) as usize,
+                base_ready: !c.loaded.previews.sigma || !develop::Session::uses_spp(settings) || c.loaded.previews.base.fits(develop::session::spp_key_hash(&settings.spp_key(photo_path))),
+                memory_critical: pools::platform::memory_pressure() == pools::platform::Pressure::Critical,
+            });
+        let zoomed_in = fitted_sharp || detail_view && self.zoom > 1.05 && screen_px_per_image_px > preview_res * 1.1;
+        // the same for the view planned for (the zoom target)
+        let plan_zoomed_in = fitted_sharp || detail_view && plan_zoom > 1.05 && plan_scale > preview_res * 1.1;
+        let undisturbed = self.crop_mode.is_none()
+            && !self.compare
+            && !self.show_before
+            && !self.show_camera_jpeg
+            && !self.darkroom.active
+            && self.hover_tex.is_none()
+            && sheet.is_none()
+            && peek.is_none()
+            && !self.show_clipping
+            && self.entries[c.index].settings.view == View::Developed;
+        let plain = undisturbed && self.zoom <= 1.01;
+        // the sharp image of this view (fitted on a large screen, or zoomed) is on its way: a stored preview at least as
+        // sharp as the interactive image stays until it covers it; a smaller one gives way to the interactive image.
+        // Not for ever: a sharp image that does not come (no memory, failed) leaves the place to the interactive one.
+        let sharp_follows = undisturbed && (zoomed_in || plan_zoomed_in) && {
+            let there = c.detail.as_ref().is_some_and(|(_, _, ds)| ds == settings);
+            let fading = there && self.zoom <= 1.05 && self.sharp_since.as_ref().is_none_or(|(i, s, t)| *i != c.index || s != settings || now - t < photo_screen::SECONDS);
+            let failed = self.full_failed.as_ref().is_some_and(|f| f == settings);
+            let waited = self.browse.developed_since.map_or(0.0, |(_, t)| now - t);
+            fading || !there && !failed && waited < photo_screen::SHARP_WITHIN
+        };
+        let drawn = {
+            let e = &self.entries[c.index];
+            let (index, key) = (c.index, (e.path.clone(), e.copy.clone()));
+            let state = photo_screen::Now { time: now, complete: complete && preview_enough, plain, sharp_follows, expected: self.browse.expected(index, &e.settings, e.stored, &e.path, e.copy.as_deref()) };
+            self.screen.photo(&key, &state, exact_offer, |v| v.fits(rect), |v| v.as_sharp_as(preview_res * frame.w))
+        };
+        let holding = match &drawn {
+            photo_screen::Drawn::StandIn(s) => Some(s.picture.clone()),
+            photo_screen::Drawn::Photo(_) => None,
+        };
+        if holding.is_some() && (!complete || sharp_follows) {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
         // a crop over the edge of the photo (or "Whole" with margins): the area outside is grey as in the export
         if self.crop_mode.is_none() && !frame.inside() {
             clipped.rect_filled(rect, 0.0, Color32::from_gray(engine::display_render::OUTSIDE_GRAY));
         }
         match (holding.as_ref(), self.crop_mode.map(|_| Frame::from_settings(&self.entries[c.index].settings, fw_px, fh_px, c.loaded.cal.orientation).angle)) {
             (Some(t), _) => {
-                clipped.image(t.id(), rect, full_uv, image_tint);
+                t.paint(&clipped, rect, image_tint, self.display.hdr_shown());
             }
             (None, Some(angle)) if angle.abs() > 0.001 => paint_src_quad_rotated(&painter.with_clip_rect(avail), tex_id, full_src, &frame, rect, image_tint, &ViewTransform::new(rect.center(), angle)),
             _ => {
                 // crossfade fast preview -> exact image: the old picture below, the new one over it with rising alpha;
                 // only in the plain fitted view of the current photo (not hover, camera JPEG or zoom)
-                let fading = c.fade.as_ref().filter(|_| self.hover_tex.is_none() && !self.show_camera_jpeg && !self.show_before && !self.compare);
+                let fading = c.fade.as_ref().filter(|_| self.recent_views.find(&c.loaded.path, self.entries[c.index].copy.as_deref(), &self.entries[c.index].settings).is_none() && self.hover_tex.is_none() && !self.show_camera_jpeg && !self.show_before && !self.compare);
                 match fading.and_then(|f| f.alpha(now).map(|a| (f, a))) {
                     Some((f, a)) => {
                         paint_src_quad(&clipped, f.old.id(), full_src, &frame, rect, image_tint);
@@ -7779,6 +7801,11 @@ impl App {
                     None => paint_src_quad(&clipped, peek.unwrap_or(tex_id), full_src, &frame, rect, image_tint),
                 }
             }
+        }
+        // the stand-in fades out over the photo that took its place
+        if let photo_screen::Drawn::Photo(Some((v, left))) = &drawn {
+            v.paint(&clipped, rect, image_tint.gamma_multiply(*left), self.display.hdr_shown());
+            ui.ctx().request_repaint();
         }
         if self.darkroom.active && self.tab == Tab::Develop {
             self.darkroom.compare.draw(&painter, avail, rect, full_src, &frame, &self.entries[c.index].settings, None, tint);
@@ -7808,21 +7835,6 @@ impl App {
         }
         let overlay_clip = self.show_clipping && !self.show_camera_jpeg && !self.show_before;
 
-        // Detail at full resolution as soon as the preview is no longer sufficient when zooming
-        let settings = &self.entries[c.index].settings;
-        let photo_path = &self.entries[c.index].path;
-        let preview_res = c.loaded.previews.developed_size[0] as f32 / full_w;
-        // screen pixels per image pixel: `rect` is the crop frame (its width `frame.w` in image pixels, upright), not the whole
-        // sensor width – with a crop or an upright portrait photo `rect.width() / full_w` would be too small. Used for the
-        // moment the full resolution is needed, the grain loupe factor and drawing.
-        let display_scale = rect.width() * ui.ctx().pixels_per_point() / frame.w.max(1.0);
-        let screen_px_per_image_px = display_scale;
-        let plan_scale = plan_rect.width() * ui.ctx().pixels_per_point() / frame.w.max(1.0);
-        // Pipeline inspection stays with the preview (rather blurry than extra load)
-        let detail_view = !self.show_camera_jpeg && self.crop_mode.is_none() && !settings.view.is_stage();
-        let zoomed_in = detail_view && self.zoom > 1.05 && screen_px_per_image_px > preview_res * 1.1;
-        // the same for the view planned for (the zoom target)
-        let plan_zoomed_in = detail_view && plan_zoom > 1.05 && plan_scale > preview_res * 1.1;
         // merged photo, a single exposure held: its sharp crop (rendered ahead for every frame while the view rests)
         if zoomed_in {
             if let Some(mi) = self.merge_info() {
@@ -7909,10 +7921,26 @@ impl App {
                         dtex.paint(&clipped, &frame, rect, image_tint, display_scale);
                     }
                 }
+                // fitted: the sharp image fades in over the preview (zoomed it is there at once)
+                let mut sharp_tint = image_tint;
+                if fitted_sharp && c.detail.as_ref().is_some_and(|(_, _, ds)| ds == settings) {
+                    let since = match &self.sharp_since {
+                        Some((i, s, t)) if *i == c.index && s == settings => *t,
+                        _ => {
+                            self.sharp_since = Some((c.index, settings.clone(), now));
+                            now
+                        }
+                    };
+                    let a = photo_screen::risen(now - since);
+                    if a < 1.0 {
+                        sharp_tint = image_tint.gamma_multiply(a);
+                        ui.ctx().request_repaint();
+                    }
+                }
                 if let Some((dtex, dr, ds)) = &c.detail {
                     // the last sharp image stays until one of the new settings is there (`sharp_hold`)
-                    if ds == settings || engine::sharp_hold::hold(engine::sharp_hold::enabled(), false, contains(*dr, region), now < self.detail_blocked_until) {
-                        dtex.paint(&clipped, &frame, rect, image_tint, display_scale);
+                    if ds == settings || !fitted_sharp && engine::sharp_hold::hold(engine::sharp_hold::enabled(), false, contains(*dr, region), now < self.detail_blocked_until) {
+                        dtex.paint(&clipped, &frame, rect, sharp_tint, display_scale);
                     }
                 }
                 if factor > 1 {
@@ -7950,16 +7978,25 @@ impl App {
             if let Some(due) = detail_plan::rest_due_in(&plan, rest_idle) {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(due + 0.05));
             }
+            // fitted: only once photo, view and settings rested (paging and slider drags compute nothing)
+            let fitted_due = fitted_sharp.then(|| {
+                let shown_at = self.selected_at.filter(|(i, _)| *i == c.index).map_or(0.0, |(_, t)| t);
+                detail_plan::fitted_rest(class) - (now - self.view_changed_at.max(settings_changed_at).max(shown_at))
+            });
+            if let Some(due) = fitted_due.filter(|d| *d > 0.0) {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(due + 0.02));
+            }
             let kept: Vec<detail_plan::Have> = c.detail_kept.of(settings).map(|h| detail_plan::Have { region: h.region, settings: &h.settings }).collect();
             let decision = detail_plan::decide(&detail_plan::Facts {
                 region,
                 full: [fw_px, fh_px],
                 factor,
                 // a click zoom on its way: planned for its end; a jump with a known end: at once; a gesture: once it rested
-                since_view_change: detail_plan::view_rest(
+                since_view_change: if fitted_due.is_some_and(|d| d > 0.0) { 0.0 } else { detail_plan::view_rest(
                     if plan_target.is_some() { Some(detail_plan::ZoomWay::Click) } else { self.view_way.filter(|(_, t)| *t == self.view_changed_at).map(|(w, _)| w) },
                     now - self.view_changed_at,
-                ),
+                ) },
+                max_part: (fitted_sharp && class == detail_plan::Class::Browser).then_some(detail_plan::FITTED_PART),
                 settings_rest: self.detail_settings_since.as_ref().map_or(0.0, |(_, t)| now - t),
                 tight_while_editing: engine::sharp_hold::enabled(),
                 has_gain_map: c.loaded.facts.as_ref().is_some_and(|d| d.hdr_headroom.is_some()),
@@ -8140,7 +8177,7 @@ impl App {
         };
         {
             let since = self.selected_at.filter(|(s, _)| *s == c.index).map(|(_, t)| now - t);
-            let id = holding.as_ref().map_or(tex.id(), |t| t.id());
+            let id = holding.as_ref().map_or(tex.id(), |v| v.id(self.display.hdr_shown()));
             self.browse.log_view(c.index, view_kind, id, since);
         }
 
@@ -8193,7 +8230,8 @@ impl App {
                 ui.ctx().data_mut(|d| d.remove_temp::<f64>(resp.id.with("sensor-pixel-tip").with("tipp-start")));
             }
         }
-        if self.tab == Tab::Sensor && c.loaded.facts.is_some() && !self.show_camera_jpeg && !self.show_before {
+        // (only for a RAW: of a finished image nothing is read, the panel says so)
+        if self.sensor_raw_active() && !self.show_camera_jpeg && !self.show_before {
             let vis = rect.intersect(avail);
             let sensor_z = self.sensor_raw.zoom_image();
             let wanted = if self.sensor_raw.ready() && self.sensor_raw.an.contains(&sensor_raw::Overlay::Mosaic) && sensor_z < 3.99 { Some(8.0) } else if self.sensor_raw.ready() && sensor_z < 0.99 { Some(1.0) } else { None };
@@ -8549,10 +8587,8 @@ impl App {
         let hist_drag = self.histogram_display(ui);
         // the display is a card of its own, the look row and the treatment the next one (sections/card.rs)
         crate::sections::card::split(ui);
-        // several photos selected in the grid: "Apply to n photos" right below the histogram
+        // several photos selected (grid and Develop): "Apply to n photos" right below the histogram
         self.multi_band_slot(ui);
-        // Develop with several selected photos and auto sync on: say so (auto_sync.rs)
-        self.auto_sync_band(ui);
         // Film & Look: profile cards and – for film – its fine sliders; in "Edit" only one line
         if split == ToolTab::Edit {
             self.profile_row(ui);
@@ -11288,8 +11324,6 @@ impl DetailTex {
     }
 }
 
-/// Kind of placeholder in the viewer: the last finished picture of the photo itself (see `App::kept_view`).
-const KEPT_VIEW: &str = "kept";
 
 /// Small loading spinner without text, `alpha` 0…1. Two-tone so it stays visible on any image: a very faint dark disc,
 /// a dark halo (slightly wider) under the ring and the turning arc, the arc itself light.
@@ -11409,6 +11443,13 @@ fn bg_of_view(full: bool) -> Color32 {
     if full { Color32::BLACK } else { lr::IMAGE_BG() }
 }
 
+/// Sigma: these settings use the exact base, and it is not there yet (a computer whose plan shows the own preview while
+/// fitted waits for none).
+fn base_pending(loaded: &Loaded, settings: &Settings) -> bool {
+    // (what the preview on screen is made from, not which base the engine holds: that is known a moment earlier)
+    loaded.previews.sigma && develop::Session::uses_spp(settings) && detail_plan::plan().class == detail_plan::Class::Strong && !loaded.previews.developed_is_spp(settings)
+}
+
 fn paint_src_quad(painter: &egui::Painter, tex: egui::TextureId, src: [f32; 4], frame: &Frame, rect: egui::Rect, tint: Color32) {
     let [x, y, w, h] = src;
     // Without perspective the mapping is affine: two triangles are exact. With perspective
@@ -11503,18 +11544,25 @@ struct ThumbDone {
     image: i64,
     path: PathBuf,
     generation: u64,
-    /// developed view (1280 px) with settings, fingerprint and whether it belongs to the original
+    /// developed view ([`view_edge`]) with settings, fingerprint and whether it belongs to the original
     view: Option<(ColorImage, Settings, u64, bool)>,
     /// the view as RGB for the library's preview store (originals only)
     view_rgb: Option<image::RgbImage>,
     thumb: ColorImage,
 }
 
+/// Long edge of the developed view: the chosen preview size (at least 1280), never more than the render has inside the
+/// crop – [`engine::display_render::frame_thumb`] would repeat pixels.
+fn view_edge(frame: &Frame, render_width: usize) -> usize {
+    let own = frame.w.max(frame.h) * render_width as f32 / frame.sw.max(1.0);
+    (library::preview::small().max(1280) as usize).min((own.round() as usize).max(1))
+}
+
 impl ThumbJob {
     fn run(self) -> ThumbDone {
         let (rgb, w, h) = (&self.rgb, self.width, self.height);
         let view = match (&self.frame, self.store) {
-            (Some(frame), Some((settings, fp, own))) => Some((render_display::color_image(engine::display_render::frame_thumb(rgb, w, h, frame, 1280)), settings, fp, own)),
+            (Some(frame), Some((settings, fp, own))) => Some((render_display::color_image(engine::display_render::frame_thumb(rgb, w, h, frame, view_edge(frame, w))), settings, fp, own)),
             _ => None,
         };
         let view_rgb = view.as_ref().map(|v| color_image_to_rgb(&v.0));
@@ -12002,6 +12050,23 @@ mod cmd_click_tests {
         assert_eq!(cmd_click_on_active(5, Some(5), &[1, 2, 5]), CmdClick::Next(2));
         // the only one: nothing
         assert_eq!(cmd_click_on_active(2, Some(2), &[2]), CmdClick::Nothing);
+    }
+}
+
+/// The developed view has the chosen size, but never more pixels than the render has inside the crop.
+#[cfg(test)]
+mod view_edge_tests {
+    use super::*;
+
+    #[test]
+    fn view_edge_never_exceeds_the_pixels_of_the_render() {
+        let whole = Frame::full(6000, 4000, 0);
+        let choice = library::preview::small().max(1280) as usize;
+        assert_eq!(view_edge(&whole, 6000), choice);
+        assert_eq!(view_edge(&whole, 1000), 1000);
+        let crop = Frame { w: 1500.0, h: 1000.0, ..whole };
+        assert_eq!(view_edge(&crop, 2000), 500);
+        assert_eq!(view_edge(&Frame::full(6000, 4000, 1), 900), 900, "upright photo");
     }
 }
 

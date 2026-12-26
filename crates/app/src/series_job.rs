@@ -4,7 +4,11 @@
 //!
 //! 1. Image signatures (`library::series::signature`) from the grid previews already in the cache – never decodes an
 //!    original. Photos whose preview is not there yet are skipped and taken on a later pass.
-//! 2. Grouping (`library::series::regroup`): only days whose photos changed since the last run.
+//! 2. Grouping (`library::series::regroup_days`).
+//!
+//! Both look only at the days whose photos changed since they were grouped (`library::series_days`); the whole library
+//! once, and with a new version of the grouping. The shooting data is read by the upkeep (`library::upkeep`): days that
+//! still lack it wait.
 //!
 //! In Low Power Mode it runs slower (ten times the pause per photo) and says so; the left panel shows its state while
 //! there are no series yet ([`empty_state`]).
@@ -23,14 +27,6 @@ use library::preview::{self, Cache};
 
 /// Stacks changed in the library (the grid reloads them when this moves).
 static GENERATION: AtomicU64 = AtomicU64::new(0);
-/// Shooting data the job read into the library (the grid reloads its rows when this moves: sorting by capture time,
-/// info panel).
-static ROWS: AtomicU64 = AtomicU64::new(0);
-
-/// Moves when the job wrote shooting data into the library.
-pub fn rows_generation() -> u64 {
-    ROWS.load(Ordering::Relaxed)
-}
 /// Signatures still to compute (shown in the activity list while the job works on them).
 static MISSING: AtomicUsize = AtomicUsize::new(0);
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -211,7 +207,7 @@ fn presenter() -> &'static Mutex<Presenter> {
 fn raw() -> Raw {
     let (phase, done, total) = progress();
     let poked = wake().poked.lock().map(|g| g.is_some()).unwrap_or(false);
-    Raw { phase, done, total, running: RUNNING.load(Ordering::Relaxed), waiting: WAITING.load(Ordering::Relaxed), follow_up: RECHECK.load(Ordering::Relaxed) || poked }
+    Raw { phase, done, total, running: RUNNING.load(Ordering::Relaxed) && phase != Phase::Idle, waiting: WAITING.load(Ordering::Relaxed), follow_up: RECHECK.load(Ordering::Relaxed) || poked }
 }
 
 /// What the search shows now (the one place every display asks). Changes of it are logged.
@@ -433,7 +429,8 @@ pub fn cancel() {
 pub fn open_count() -> Option<String> {
     let n = crate::library_ui::thousands;
     match shown() {
-        Shown::Searching { phase: Phase::Grouping, done, total } if total > 0 => Some(crate::trf!("{n} Tage", n = n(total.saturating_sub(done)))),
+        // (grouping looks at days, most of them unchanged: no open work to count)
+        Shown::Searching { phase: Phase::Grouping, .. } => None,
         Shown::Searching { done, total, .. } if total > 0 => Some(n(total.saturating_sub(done))),
         Shown::WaitPreviews { photos } if photos > 0 => Some(n(photos)),
         _ => None,
@@ -450,7 +447,7 @@ pub fn status_text(shown: Shown, throttled: bool) -> Option<String> {
     let t = match shown {
         Shown::Hidden => return None,
         Shown::WaitIndex => return Some(crate::tr("Serien: warten auf den Suchindex").to_string()),
-        Shown::Searching { phase: Phase::Grouping, done, total } if total > 0 => crate::trf!("Serien werden gesucht … {d} von {n} Tagen", d = n(done), n = n(total)),
+        Shown::Searching { phase: Phase::Grouping, .. } => crate::tr("Serien werden gesucht …").to_string(),
         Shown::Searching { phase: Phase::Quality, done, total } if total > 0 => crate::trf!("Serien werden geprüft … {d} von {n} Fotos", d = n(done), n = n(total)),
         Shown::Searching { done, total, .. } if total > 0 => crate::trf!("Serien werden gesucht … {d} von {n} Fotos", d = n(done), n = n(total)),
         Shown::Searching { .. } => crate::tr("Serien werden gesucht …").to_string(),
@@ -489,11 +486,6 @@ pub fn empty_state(enabled: bool, shown: Shown, passed: bool, throttled: bool) -
                 searching(),
                 crate::trf!("{d} von {n} Fotos{s}", d = n(done), n = n(total), s = &slow),
             ),
-            Shown::Searching { phase: Phase::Grouping, done, total } if total > 0 => (
-                crate::trf!("Suche … {d} von {n} Tagen{s}", d = n(done), n = n(total), s = &slow_short),
-                searching(),
-                crate::trf!("{d} von {n} Tagen{s}", d = n(done), n = n(total), s = &slow),
-            ),
             Shown::Searching { .. } => (crate::trf!("Suche …{s}", s = &slow_short), searching(), slow.trim_start_matches(" · ").to_string()),
             Shown::WaitPreviews { photos } => (
                 crate::tr("wartet auf Vorschauen").to_string(),
@@ -509,7 +501,7 @@ pub fn empty_state(enabled: bool, shown: Shown, passed: bool, throttled: bool) -
     } else {
         match shown {
             Shown::WaitIndex | Shown::WaitPreviews { .. } => crate::tr("wartet").to_string(),
-            Shown::Searching { phase: Phase::Signatures | Phase::Grouping | Phase::Quality, done, total } if total > 0 => crate::trf!("sucht {d}/{n}", d = n(done), n = n(total)),
+            Shown::Searching { phase: Phase::Signatures | Phase::Quality, done, total } if total > 0 => crate::trf!("sucht {d}/{n}", d = n(done), n = n(total)),
             Shown::Hidden if passed => crate::tr("keine").to_string(),
             _ => crate::tr("sucht …").to_string(),
         }
@@ -536,10 +528,6 @@ pub fn start(cache: Arc<Cache>) {
         apply_priority(Stage::Work);
         loop {
             wait_for_poke();
-            // an import is running: one pass after it, not one per batch it enters (quiet, no double work)
-            while library::import_service::active() {
-                sysdirs::thread::sleep(Duration::from_secs(2));
-            }
             // the search index has priority (first start, restored backup): wait until it is built, at most 5 minutes
             if index_missing() {
                 apply_priority(Stage::WaitIndex);
@@ -554,15 +542,12 @@ pub fn start(cache: Arc<Cache>) {
             if !enabled() {
                 continue;
             }
-            // its turn in the upkeep's priority list (E4: after previews, shooting data and index, taking turns with
-            // faces, offline copies and vectors)
-            while library::upkeep::may_run(library::upkeep::Chore::Series).is_err() && !cancelled() {
-                sysdirs::thread::sleep(Duration::from_secs(2));
-            }
+            // (an import holds it: one pass after it, not one per batch it enters)
+            let Some(piece) = library::upkeep::wait_for(library::upkeep::Chore::Series, &cancelled) else { continue };
             let Ok(db) = Db::standard() else { continue };
             RUNNING.store(true, Ordering::Relaxed);
             let t = Instant::now();
-            let r = pass(&db, &cache);
+            let r = pass(&db, &cache, &piece);
             RUNNING.store(false, Ordering::Relaxed);
             library::upkeep::done(library::upkeep::Chore::Series);
             if trace() {
@@ -632,22 +617,25 @@ pub fn preview_for(cache: &Cache, file: i64, path: &str, size: i64, mtime: i64) 
 }
 
 /// One pass: signatures for the previews there are, then grouping. Returns: stacks changed.
-fn pass(db: &Db, cache: &Cache) -> Result<bool, String> {
+fn pass(db: &Db, cache: &Cache, piece: &library::upkeep::Piece) -> Result<bool, String> {
     let t = Instant::now();
     apply_priority(Stage::Query);
-    let todo = library::series::files_without_signature(db);
+    let open = library::series_days::open(&db.conn)?;
+    let todo = library::series::files_without_signature(db, &open);
     apply_priority(Stage::Work);
     if trace() {
-        engine::log(&format!("series trace: {} photos without signature, read in {} ms; plan {:?}", todo.len(), t.elapsed().as_millis(), library::series::signature_query_plan(db)));
+        engine::log(&format!("series trace: {} days changed (all: {}), {} photos without signature, read in {} ms", open.days.len(), open.all, todo.len(), t.elapsed().as_millis()));
     }
     let small = preview::small();
     let mut done = 0usize;
     // files whose preview is not there yet: their days wait (grouped without signatures, brackets fell apart)
-    let mut waiting: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    let mut waiting = 0usize;
     MISSING.store(todo.len(), Ordering::Relaxed);
-    set_phase(Phase::Signatures, 0, todo.len());
+    if !todo.is_empty() {
+        set_phase(Phase::Signatures, 0, todo.len());
+    }
     for (k, task) in todo.iter().enumerate() {
-        if cancelled() {
+        if !piece.next(&cancelled) {
             return Ok(false);
         }
         DONE.store(k, Ordering::Relaxed);
@@ -663,40 +651,23 @@ fn pass(db: &Db, cache: &Cache) -> Result<bool, String> {
             // Low Power Mode: ten times the pause (the job takes longer, the computer stays cool)
             sysdirs::thread::sleep(if throttled() { PAUSE * 10 } else { PAUSE });
         } else {
-            waiting.insert(task.file);
+            waiting += 1;
         }
         MISSING.store(todo.len() - k - 1, Ordering::Relaxed);
     }
-    set_phase(Phase::Grouping, 0, 0);
-    // shooting data not read yet (right after an import the sync that reads it may not run – QA 1.5.0-test.5: the
-    // series stayed in pieces until the next start): read it here, as the sync does, before grouping
-    apply_priority(Stage::Query);
-    let unread: i64 = db.conn.query_row("SELECT count(*) FROM file WHERE exif = 0 AND status = 0 AND format <> 'VIDEO'", [], |r| r.get(0)).unwrap_or(0);
-    apply_priority(Stage::Work);
-    if unread > 0 && !cancelled() {
-        match library::exif::backfill(db, 5_000, &CANCEL) {
-            Ok(n) if n > 0 => {
-                engine::log(&format!("series: shooting data of {n} photos read before grouping"));
-                ROWS.fetch_add(1, Ordering::Relaxed);
-                // an idle window draws no frame: wake it, so the grid reloads (and the views derived from the rows follow)
-                if let Some(ctx) = crate::ui_watchdog::ui_ctx() {
-                    ctx.request_repaint();
-                }
-            }
-            Ok(_) => {}
-            Err(e) => engine::log(&format!("series: reading shooting data failed: {e}")),
-        }
-    }
+    set_phase(Phase::Idle, 0, 0);
     // days whose photos are not complete wait (shooting data, previews) – but not for ever: after
-    // [`WAIT_ROUNDS`] passes without any progress they are grouped as they are
-    let give_up = STALLED.load(Ordering::Relaxed) >= WAIT_ROUNDS;
+    // [`WAIT_ROUNDS`] passes without any progress they are grouped as they are, unless the shooting data is on its way
+    let give_up = STALLED.load(Ordering::Relaxed) >= WAIT_ROUNDS && library::upkeep::open(library::upkeep::Chore::Header) == 0;
     // reading the capture days is a query; the first progress call comes after it, the grouping is work
     apply_priority(Stage::Query);
-    let stats = library::series::regroup_ready(db, false, &cancelled, &|d, n| {
+    let now = library::series_days::open(&db.conn)?;
+    let stats = library::series::regroup_days(db, &now, false, &cancelled, &|d, n| {
         apply_priority(Stage::Work);
         set_phase(Phase::Grouping, d, n);
+        piece.next(&cancelled);
         test_slow();
-    }, (!give_up).then_some(&waiting));
+    }, !give_up);
     apply_priority(Stage::Work);
     let stats = stats?;
     if stats.waiting_days > 0 && !cancelled() {
@@ -706,7 +677,7 @@ fn pass(db: &Db, cache: &Cache) -> Result<bool, String> {
             STALLED.store(0, Ordering::Relaxed);
         }
         // look again in a while, in this session (the previews and shooting data come in the background)
-        WAITING.store(waiting.len(), Ordering::Relaxed);
+        WAITING.store(waiting, Ordering::Relaxed);
         RECHECK.store(true, Ordering::Relaxed);
         let _ = sysdirs::thread::Builder::new().name("serien-warten".into()).spawn(|| {
             sysdirs::thread::sleep(WAIT_AGAIN);
@@ -718,14 +689,21 @@ fn pass(db: &Db, cache: &Cache) -> Result<bool, String> {
         WAITING.store(0, Ordering::Relaxed);
     }
     // quality hints for the members of stacks (preview ≤ 1024 px, faces with Vision on macOS)
+    // (looked for only when stacks changed or previews were missing the last time)
+    static QUALITY_OPEN: AtomicBool = AtomicBool::new(true);
+    if stats.regrouped_days > 0 {
+        QUALITY_OPEN.store(true, Ordering::Relaxed);
+    }
     apply_priority(Stage::Query);
-    let todo = library::series_quality::stack_files_without_quality(db);
+    let todo = if QUALITY_OPEN.load(Ordering::Relaxed) { library::series_quality::stack_files_without_quality(db) } else { Vec::new() };
     apply_priority(Stage::Work);
     MISSING.store(todo.len(), Ordering::Relaxed);
-    set_phase(Phase::Quality, 0, todo.len());
+    if !todo.is_empty() {
+        set_phase(Phase::Quality, 0, todo.len());
+    }
     let mut measured = 0usize;
     for (k, (file, path, size, mtime, _, _)) in todo.iter().enumerate() {
-        if cancelled() {
+        if !piece.next(&cancelled) {
             break;
         }
         apply_priority(Stage::Work);
@@ -736,6 +714,9 @@ fn pass(db: &Db, cache: &Cache) -> Result<bool, String> {
             sysdirs::thread::sleep(if throttled() { PAUSE * 50 } else { PAUSE * 5 });
         }
         MISSING.store(todo.len() - k - 1, Ordering::Relaxed);
+    }
+    if measured == todo.len() {
+        QUALITY_OPEN.store(false, Ordering::Relaxed);
     }
     if measured > 0 {
         engine::log(&format!("series: quality of {measured} photos measured"));
@@ -951,7 +932,9 @@ mod tests {
         assert_eq!(status_text(Shown::Searching { phase: Phase::Signatures, done: 12_400, total: 42_000 }, false).as_deref(), Some("Serien werden gesucht … 12\u{202f}400 von 42\u{202f}000 Fotos"));
         assert_eq!(status_text(Shown::WaitPreviews { photos: 37 }, false).as_deref(), Some("Serien: warten auf Vorschauen · noch 37 Fotos"));
         // the title bar's short form: word and progress
-        let t = status_text(Shown::Searching { phase: Phase::Grouping, done: 3, total: 9 }, false).unwrap();
+        let t = status_text(Shown::Searching { phase: Phase::Quality, done: 3, total: 9 }, false).unwrap();
         assert_eq!(crate::activity::progress_of(&t).as_deref(), Some("3/9"));
+        let t = status_text(Shown::Searching { phase: Phase::Grouping, done: 3, total: 4001 }, false).unwrap();
+        assert_eq!(crate::activity::progress_of(&t), None, "days looked at are no open work");
     }
 }

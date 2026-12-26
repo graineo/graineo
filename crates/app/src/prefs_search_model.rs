@@ -683,6 +683,7 @@ fn apply(c: Cmd, ctx: &egui::Context) {
 
 /// Switch to `s`: at once when its vectors are complete, otherwise start reading the photos in (not UI thread).
 fn choose_now(s: Stage) {
+    let _user = library::conn::as_user();
     if let Ok(db) = library::db::Db::standard() {
         if !sm::choose(&db, s) {
             sm::start(|| refresh(true));

@@ -272,7 +272,8 @@ fn carry_out(db: &crate::db::Db, steps: &[Step], person: i64, local: i64) -> Res
     let mut ids = Vec::new();
     // in blocks: the library is never occupied for long
     for block in steps.chunks(100) {
-        let tx = db.conn.unchecked_transaction().map_err(fe)?;
+        ids.extend(db.write_block(|tx, _| -> Result<Vec<i64>, String> {
+        let mut ids = Vec::new();
         for s in block {
             match s {
                 Step::Face(o) => {
@@ -297,7 +298,8 @@ fn carry_out(db: &crate::db::Db, steps: &[Step], person: i64, local: i64) -> Res
                 }
             }
         }
-        tx.commit().map_err(fe)?;
+        Ok(ids)
+        })?);
     }
     Ok(ids)
 }
@@ -335,7 +337,7 @@ fn read_pairs(c: &Connection, key: &str) -> Vec<(i64, i64)> {
     read_info(c, key).iter().filter_map(|v| Some((v.get(0)?.as_i64()?, v.get(1)?.as_i64()?))).collect()
 }
 
-fn write_info(c: &Connection, key: &str, value: &serde_json::Value) -> Result<(), String> {
+fn write_info(c: &crate::conn::Conn, key: &str, value: &serde_json::Value) -> Result<(), String> {
     let text = value.to_string();
     let old: Option<String> = c.query_row("SELECT value FROM info WHERE name=?1", [key], |r| r.get(0)).ok();
     if old.as_deref() == Some(text.as_str()) {
@@ -355,7 +357,7 @@ fn assigned_map(c: &Connection) -> HashMap<i64, Assigned> {
         .collect()
 }
 
-fn store_assigned(c: &Connection, m: &HashMap<i64, Assigned>) -> Result<(), String> {
+fn store_assigned(c: &crate::conn::Conn, m: &HashMap<i64, Assigned>) -> Result<(), String> {
     let mut v: Vec<(&i64, &Assigned)> = m.iter().collect();
     v.sort_by_key(|x| *x.0);
     write_info(c, KEY_ASSIGNED, &serde_json::json!(v.into_iter().map(|(g, a)| serde_json::json!([g, a.person, a.faces])).collect::<Vec<_>>()))
@@ -501,13 +503,14 @@ pub fn run(db: &crate::db::Db, groups: &[AppleGroup], r: &Rules) -> Result<RunRe
     let images = images(c)?;
     let hidden = hidden_people(c);
     let names: HashMap<String, i64> = crate::people::person_names(c).into_iter().map(|(id, n)| (crate::people::person_brief(&n), id)).collect();
-    let released = released_set(c);
     let mut assigned = assigned_map(c);
     let mut suggestions: Vec<(i64, i64)> = Vec::new();
     let mut report = RunReport { groups: groups.len(), ..Default::default() };
     for g in groups {
         let t = tally(c, &images, g, &hidden)?;
         let before = assigned.get(&g.id).map(|a| a.person);
+        // (read each time: the user may release a group while this runs)
+        let released = released_set(c);
         match decide(&t, g, &names, before, &released, &hidden, r) {
             Decision::Assign(p) => {
                 report.assigned_groups += 1;
@@ -534,7 +537,11 @@ pub fn run(db: &crate::db::Db, groups: &[AppleGroup], r: &Rules) -> Result<RunRe
         a.faces.retain(|id| c.query_row("SELECT local=?2 AND person=?3 FROM face WHERE id=?1", params![id, LOCAL_APPLE_GROUP, a.person], |r| r.get::<_, bool>(0)).unwrap_or(false));
     }
     assigned.retain(|_, a| !a.faces.is_empty());
-    store_assigned(c, &assigned)?;
+    db.write_block(|_, _| {
+        let released = released_set(c);
+        assigned.retain(|g, a| !released.contains(&(*g, a.person)));
+        store_assigned(c, &assigned)
+    })?;
     suggestions.sort_unstable();
     suggestions.dedup_by_key(|s| s.0);
     write_info(c, KEY_SUGGESTED, &pairs_json(&suggestions))?;
@@ -545,15 +552,15 @@ pub fn run(db: &crate::db::Db, groups: &[AppleGroup], r: &Rules) -> Result<RunRe
 /// Set the suggestions from unclear groups again (the full computation of suggestions resets them): only faces still
 /// without a name and not decided by the user, never a rejected name, never a person already confirmed in the photo.
 /// Faces with a suggestion of graineo's own comparison keep it. Returns the faces written.
-pub fn apply_suggestions(c: &Connection) -> Result<usize, String> {
+pub fn apply_suggestions(c: &crate::conn::Conn) -> Result<usize, String> {
     let list = read_pairs(c, KEY_SUGGESTED);
     if list.is_empty() {
         return Ok(0);
     }
     let hidden = hidden_people(c);
-    let tx = c.unchecked_transaction().map_err(|e| e.to_string())?;
+    c.write_block(|tx, _| {
     let mut n = 0;
-    for (face, person) in list.into_iter().filter(|(_, p)| !hidden.contains(p)) {
+    for (face, person) in list.iter().filter(|(_, p)| !hidden.contains(p)) {
         n += tx
             .execute(
                 "UPDATE face SET person=?2, status='suggested', confidence=NULL, score_own=NULL WHERE id=?1 AND person IS NULL AND status='unknown' AND local=0
@@ -563,8 +570,8 @@ pub fn apply_suggestions(c: &Connection) -> Result<usize, String> {
             )
             .map_err(|e| e.to_string())?;
     }
-    tx.commit().map_err(|e| e.to_string())?;
     Ok(n)
+    })
 }
 
 /// Release faces assigned from Apple groups: the groups containing one of `faces`, or (with no faces) all groups of
@@ -574,7 +581,7 @@ pub fn apply_suggestions(c: &Connection) -> Result<usize, String> {
 pub fn release(db: &crate::db::Db, person: Option<i64>, faces: &[i64]) -> Result<usize, String> {
     let c = &db.conn;
     let fe = |e: rusqlite::Error| e.to_string();
-    let mut assigned = assigned_map(c);
+    let assigned = assigned_map(c);
     let chosen: Vec<i64> = assigned
         .iter()
         .filter(|(_, a)| if faces.is_empty() { Some(a.person) == person } else { a.faces.iter().any(|f| faces.contains(f)) })
@@ -592,12 +599,14 @@ pub fn release(db: &crate::db::Db, person: Option<i64>, faces: &[i64]) -> Result
     }
     ids.sort_unstable();
     ids.dedup();
-    let mut released = released_set(c);
-    for g in &chosen {
-        if let Some(a) = assigned.remove(g) {
-            released.insert((*g, a.person));
-        }
-    }
+    // noted first, on the list as it is now: the automatic pass does not assign them again meanwhile
+    db.write_block(|_, _| -> Result<(), String> {
+        let mut released = released_set(c);
+        released.extend(chosen.iter().map(|g| (*g, assigned[g].person)));
+        let mut list: Vec<(i64, i64)> = released.into_iter().collect();
+        list.sort_unstable();
+        write_info(c, KEY_RELEASED, &pairs_json(&list))
+    })?;
     let mut images = Vec::new();
     let mut n = 0;
     for block in ids.chunks(200) {
@@ -616,10 +625,11 @@ pub fn release(db: &crate::db::Db, person: Option<i64>, faces: &[i64]) -> Result
         }
         tx.commit().map_err(fe)?;
     }
-    store_assigned(c, &assigned)?;
-    let mut list: Vec<(i64, i64)> = released.into_iter().collect();
-    list.sort_unstable();
-    write_info(c, KEY_RELEASED, &pairs_json(&list))?;
+    db.write_block(|_, _| {
+        let mut now = assigned_map(c);
+        now.retain(|g, _| !chosen.contains(g));
+        store_assigned(c, &now)
+    })?;
     // graineo's own suggestions for the faces again
     images.sort_unstable();
     images.dedup();

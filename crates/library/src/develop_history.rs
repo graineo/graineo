@@ -821,7 +821,7 @@ impl Drop for Hold {
 /// Keep the whole table under `max` bytes: compact the histories touched longest ago (not since `protect_since`, and
 /// none the app holds in memory, [`hold`]) to start + current state, one per transaction, until it is below 90 % of
 /// `max`. Returns the histories compacted.
-pub fn enforce_total(conn: &Connection, max: i64, protect_since: i64) -> rusqlite::Result<usize> {
+pub fn enforce_total(conn: &crate::conn::Conn, max: i64, protect_since: i64) -> rusqlite::Result<usize> {
     let mut total = total_bytes(conn)?;
     if total <= max {
         return Ok(0);
@@ -832,6 +832,8 @@ pub fn enforce_total(conn: &Connection, max: i64, protect_since: i64) -> rusqlit
         .query_map([protect_since], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let mut done = 0;
+    // (a photo that is opened waits for the history being compacted)
+    let _job = conn.as_job()?;
     for key in keys {
         // a history the app holds is skipped; the others are marked while compacting (a hold waits for it)
         {
@@ -843,15 +845,15 @@ pub fn enforce_total(conn: &Connection, max: i64, protect_since: i64) -> rusqlit
         }
         let r = (|| -> rusqlite::Result<i64> {
             let (file, copy) = (key.0, (!key.1.is_empty()).then_some(key.1.as_str()));
-            let tx = conn.unchecked_transaction()?;
-            let (steps, cursor) = load(&tx, file, copy)?;
+            conn.write_block(|tx, _| {
+            let (steps, cursor) = load(tx, file, copy)?;
             let before: i64 = steps.iter().map(|s| s.bytes() as i64).sum();
             let ci = cursor_index(&steps, cursor);
             let Some(short) = shortest(&steps, ci) else { return Ok(-1) };
             let after: i64 = short.iter().map(|s| s.bytes() as i64).sum();
-            apply_ops(&tx, file, copy, &[Op::ReplaceAll(short), Op::Cursor(None)])?;
-            tx.commit()?;
+            apply_ops(tx, file, copy, &[Op::ReplaceAll(short), Op::Cursor(None)])?;
             Ok(before - after)
+            })
         })();
         in_use().compacting = None;
         COMPACTED.notify_all();

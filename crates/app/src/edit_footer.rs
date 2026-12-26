@@ -48,7 +48,7 @@ impl App {
             let tip = if eye.hovered() { format!("{} · {}", lr::with_shortcut("Gedrückt halten: Vorher zeigen", crate::shortcuts::PEEK), crate::trf!("Vorher: {a}", a = self.before_label())) } else { "-".to_string() };
             lr::hover_tip(ui, &eye, &tip);
         }
-        // auto sync (auto_sync.rs): only with several selected photos in Develop
+        // auto sync (auto_sync.rs): only with several selected photos
         if peek {
             self.auto_sync_head_button(ui);
         }

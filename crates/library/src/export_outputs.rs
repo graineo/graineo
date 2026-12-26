@@ -34,7 +34,7 @@ struct Stored {
 }
 
 /// (size, modification time in seconds) of a file now.
-fn stat(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn stat(path: &Path) -> Option<(u64, u64)> {
     let m = sysdirs::vfs::metadata(path).ok()?;
     let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
     Some((m.len(), t))
@@ -50,7 +50,7 @@ fn load(file: &Path) -> Vec<Output> {
 
 /// Coarsest time a file system keeps for a file (FAT/exFAT: 2 s): the time read right after writing may come from the
 /// cache with full precision, the one read later from the drive cut down.
-const TIME_GRAIN: u64 = 2;
+pub(crate) const TIME_GRAIN: u64 = 2;
 
 /// A path in the form it is compared in: composed (NFC). A drive may hand a name back decomposed (macOS over SMB,
 /// HFS+), and "é" typed and "é" listed are one file.

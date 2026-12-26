@@ -20,13 +20,6 @@ fn env_path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
-/// Safety net as in `library::test_binary_dir`: a cargo test program (`…/deps/…`) gets its own folder.
-fn test_binary_dir() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let s = exe.to_string_lossy();
-    (s.contains("/deps/") || s.contains("\\deps\\")).then(|| sysdirs::temp_dir().join(format!("graineo-test-{}", sysdirs::process::id())))
-}
-
 /// Folder `lens-profiles` (own profiles, private LCP backups, assignment rules).
 pub fn root() -> Option<PathBuf> {
     if let Ok(v) = std::env::var("GRAINEO_LENS_BACKUP") {
@@ -35,7 +28,7 @@ pub fn root() -> Option<PathBuf> {
     if let Some(d) = env_path("GRAINEO_DATA_DIR") {
         return Some(d.join("lens-profiles"));
     }
-    if let Some(d) = test_binary_dir() {
+    if let Some(d) = sysdirs::test_program_dir() {
         return Some(d.join("lens-profiles"));
     }
     sysdirs::app_data_dir().map(|d| d.join(sysdirs::APP).join("lens-profiles"))

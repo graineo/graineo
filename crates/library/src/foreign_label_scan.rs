@@ -93,16 +93,18 @@ pub fn step(db: &Db, max: usize, pause: &dyn Fn()) -> R<Step> {
         // the disk first, outside any transaction
         let found: Vec<(i64, Option<(Program, PathBuf, String)>)> =
             chunk.iter().map(|(id, path, format)| (*id, crate::sidecar_import::foreign_label_beside(path, format, &mut lists).flatten())).collect();
-        let tx = db.conn.unchecked_transaction().map_err(f)?;
-        for (file, got) in &found {
-            out.files += 1;
-            let Some((program, sidecar, text)) = got else { continue };
-            out.kept += keep(db, *file, *program, &sidecar.to_string_lossy(), text)? as usize;
-        }
-        if let Some((last, _)) = found.last() {
-            set_cursor(db, &last.to_string())?;
-        }
-        tx.commit().map_err(f)?;
+        out.kept += db.write_block(|_, _| -> R<usize> {
+            let mut kept = 0;
+            for (file, got) in &found {
+                let Some((program, sidecar, text)) = got else { continue };
+                kept += keep(db, *file, *program, &sidecar.to_string_lossy(), text)? as usize;
+            }
+            if let Some((last, _)) = found.last() {
+                set_cursor(db, &last.to_string())?;
+            }
+            Ok(kept)
+        })?;
+        out.files += found.len();
     }
     if list.len() < max {
         set_cursor(db, DONE)?;
@@ -142,12 +144,11 @@ pub fn start(db_path: PathBuf, pause: fn()) {
             let Ok(db) = Db::open(&db_path) else { return };
             let mut total = Step::default();
             loop {
-                if !crate::upkeep::wait_while_paused(&|| CANCEL.load(Ordering::SeqCst)) {
-                    break;
-                }
+                let stop = || CANCEL.load(Ordering::SeqCst);
+                let Some(piece) = crate::upkeep::wait_for(crate::upkeep::Chore::Care, &stop) else { break };
                 match step(&db, 500, &|| {
                     pause();
-                    crate::upkeep::wait_while_paused(&|| CANCEL.load(Ordering::SeqCst));
+                    piece.next(&stop);
                 }) {
                     Ok(s) => {
                         total.files += s.files;

@@ -12,8 +12,7 @@ use crate::db::Db;
 pub fn save(db: &Db, scorer: &str, version: &str, source: &str, values: &[(i64, f32)]) -> Result<(), String> {
     let e = |e: rusqlite::Error| e.to_string();
     let now = crate::now();
-    let tx = db.bulk_tx().map_err(e)?;
-    {
+    db.write_block(|tx, _| {
         let mut st = tx
             .prepare_cached("INSERT OR REPLACE INTO aesthetic_score(file, scorer, version, raw, source, computed) VALUES(?1, ?2, ?3, ?4, ?5, ?6)")
             .map_err(e)?;
@@ -22,8 +21,8 @@ pub fn save(db: &Db, scorer: &str, version: &str, source: &str, values: &[(i64, 
                 st.execute(rusqlite::params![f, scorer, version, *r as f64, source, now]).map_err(e)?;
             }
         }
-    }
-    tx.commit().map_err(e)
+        Ok(())
+    })
 }
 
 /// Of these files, the ones without a value of `scorer` in `version`. A long list reads the scored files of the

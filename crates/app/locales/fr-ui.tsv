@@ -98,6 +98,7 @@ Duplikate · werden gesucht …	Doublons · recherche en cours…
  · {a} ausgewählt	 · {a} sélectionnées
 Vorschauen: noch {a} · {b} MB	Aperçus : encore {a} · {b} Mo
 Einträge entfernen …	Supprimer les entrées…
+Vorschauen vergrößern: noch {n}	Agrandissement des aperçus : encore {n}
 Vorschauen: noch {a}	Aperçus : encore {a}
 Ähnlich in der Bedeutung	Sens proche
 {a} Fotos nach Bild- und Beschreibungsinhalt, ohne passendes Wort	{a} photos selon le contenu de l'image et de la description, sans mot correspondant
@@ -2882,6 +2883,7 @@ Ordner verschoben	Dossier déplacé
 Offline-Kopie, andere Laufwerke	Copie hors ligne, autres disques
 Offline-Kopien	Copies hors ligne
 Alle Fotos auf anderen Laufwerken in dieser Größe: etwa {gb}	Toutes les photos des autres disques à cette taille : environ {gb}
+Alle Fotos in dieser Größe: etwa {gb}	Toutes les photos à cette taille : environ {gb}
 Auf diesem Mac sind nur noch {free} frei. Offline-Kopien entstehen nur, solange mindestens {min} frei bleiben; es wird nichts gelöscht.	Il ne reste que {free} de libre sur ce Mac. Les copies hors ligne ne sont créées que tant qu'au moins {min} restent libres ; rien n'est supprimé.
 „{a}“ bleibt als fehlend markiert.	« {a} » reste marqué comme manquant.
 {a} Dateien heißen gleich, sind aber anders groß – sie bleiben als fehlend markiert, bis der Abgleich sie prüft.	{a} fichiers portent le même nom mais n'ont pas la même taille – ils restent marqués comme manquants jusqu'à ce que la synchronisation les vérifie.
@@ -3399,7 +3401,6 @@ ISO	ISO
 Ausschuss	Rebut
 Kopie	Copie
 Bildtext	Légende
-Beginne …	Démarrage…
 Aufnahmedaten lesen …	Lecture des données de prise de vue…
 Suchindex aufbauen …	Création de l'index de recherche…
 Stichwort {a}	Mot-clé {a}
@@ -5869,7 +5870,6 @@ Noch keine Serien oder Stapel	Pas encore de séries ni de piles
 Erst ein Foto auswählen	Sélectionnez d’abord une photo
 Das Foto liegt in keiner Serie und keinem Stapel	La photo ne fait partie d’aucune série ni pile
 Serien: warten auf den Suchindex	Séries : attente de l’index de recherche
-Serien werden gesucht … {d} von {n} Tagen	Recherche de séries … {d} sur {n} jours
 gedrosselt: Stromsparmodus	ralenti : mode économie d’énergie
 Serien sind Fotos kurz nacheinander mit gleichem Motiv. Die Erkennung läuft leise im Hintergrund und nutzt nur die Vorschauen. Eigene Stapel: Fotos auswählen, Foto → Als Stapel bündeln ({g}); sichten: Foto → Serie sichten ({r}).	Les séries sont des photos prises peu après les autres avec le même sujet. La détection s’exécute discrètement en arrière-plan et n’utilise que les aperçus. Piles personnelles : sélectionnez des photos, Photo → Regrouper en pile ({g}) ; passer en revue : Photo → Passer en revue la série ({r}).
 Erkennung aus	Détection désactivée
@@ -5881,8 +5881,6 @@ Der Suchindex wird zuerst gebaut (höchstens 5 Minuten), danach beginnt die Such
 Suche … {d} von {n} Fotos{s}	Recherche … {d} sur {n} photos{s}
 Serien werden gesucht … {d} von {n} Fotos{s}	Recherche de séries … {d} sur {n} photos{s}
 Der Bildinhalt der Fotos wird aus den Vorschauen verglichen.	Le contenu des photos est comparé à partir des aperçus.
-Suche … {d} von {n} Tagen{s}	Recherche … {d} sur {n} jours{s}
-Serien werden gesucht … {d} von {n} Tagen{s}	Recherche de séries … {d} sur {n} jours{s}
 Die Fotos jedes Aufnahmetags werden zu Serien gruppiert.	Les photos de chaque jour de prise de vue sont regroupées en séries.
 Suche …{s}	Recherche …{s}
 Serien werden gesucht …{s}	Recherche de séries …{s}
@@ -7767,7 +7765,6 @@ Serien werden gesucht	Recherche de séries
 Serien werden vorbereitet	Préparation des séries
 Suchindex wird gebaut	Création de l’index de recherche
 {d} von {n} Fotos{s}	{d} sur {n} photos{s}
-{d} von {n} Tagen{s}	{d} sur {n} jours{s}
 Serien warten auf Vorschauen	Les séries attendent les aperçus
 noch {n} Fotos	encore {n} photos
 beginnt gleich	commence bientôt
@@ -8246,11 +8243,11 @@ keine Grafikkarte mehr nutzbar, bis zum Neustart	plus de carte graphique utilisa
 Grafikkarte kurz ausgefallen, danach neu gestartet	carte graphique brièvement en panne, puis redémarrée
 Automatisch übertragen: an – jede Änderung gilt für alle {n} ausgewählten Fotos	Synchronisation auto : activée – chaque modification s’applique aux {n} photos sélectionnées
 Automatisch auf {n} übertragen	Synchroniser automatiquement sur {n}
-Auf {n} übertragen	Synchronisé sur {n}
+Automatisch übertragen	Synchronisation auto
 Jede Änderung am offenen Foto gilt auch für die übrigen ausgewählten Fotos (nur die geänderten Werte; Freistellen, Masken und Retusche nicht). ⌘Z nimmt sie auf allen zurück.	Chaque modification de la photo ouverte s’applique aussi aux autres photos sélectionnées (uniquement les valeurs modifiées ; ni recadrage, ni masques, ni retouche). ⌘Z l’annule sur toutes.
 Auf {n} Fotos übertragen; {a} übersprungen: Original nicht erreichbar	Synchronisé sur {n} photos ; {a} ignorée(s) : original inaccessible
 Auf {n} Fotos übertragen	Synchronisé sur {n} photos
-Automatisch übertragen ein/aus (Entwickeln, mehrere Fotos ausgewählt)	Synchronisation auto activée/désactivée (Développement, plusieurs photos sélectionnées)
+Automatisch übertragen ein/aus (mehrere Fotos ausgewählt)	Synchronisation auto activée/désactivée (plusieurs photos sélectionnées)
 Eigenes Format	Personnalisé
 Als Format merken	Enregistrer le format
 Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt ausgefressene Lichter · ↑/↓ über dem Regler	Cliquer pour saisir · glisser horizontalement pour ajuster · double-clic : réinitialiser · ⌥ en glissant : fin, montre les hautes lumières brûlées · ↑/↓ sur le curseur
@@ -9177,13 +9174,13 @@ Gibt {a} frei. Alle Offline-Kopien werden gelöscht und bei Bedarf neu erzeugt.	
 Merkt sich die Bearbeitungsstände der Vorschauen; dazu Gesichtsbilder und entpackte Filmdaten. Wird nie geleert.	Mémorise l'état de retouche des aperçus, ainsi que les images de visages et les données de film dépaquetées. N'est jamais vidé.
 Offline-Kopien von Fotos auf verbundenen Laufwerken werden gelöscht und bei Bedarf neu erzeugt. Die Kopien nicht verbundener Laufwerke bleiben.	Les copies hors ligne des photos sur des disques connectés sont supprimées et recréées au besoin. Les copies des disques non connectés restent.
 Zwischenspeicher pausiert: nur noch {f} frei.	Fichiers intermédiaires en pause : seulement {f} libres.
-• **Kleine Vorschauen und Zwischenspeicher** – lassen sich jederzeit leeren und entstehen bei Bedarf neu.\n• **Offline-Kopien** – zeigen Fotos auf anderen Laufwerken; Leeren nur nach Rückfrage, die Kopien nicht verbundener Laufwerke nur auf ausdrücklichen Wunsch.\n• **Apple-Fotos-Originale** – Arbeitskopien aus iCloud, höchstens 2 GB.\n• **System-Daten, Module, Protokolle, Sicherungen, Bibliothek** – werden hier nicht geleert.\n\nDer Balken zeigt den Anteil an der Summe; das Ordnersymbol zeigt den Speicherort. Unter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien (die kleine Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben); es wird nichts gelöscht.	• **Petits aperçus et fichiers intermédiaires** – peuvent être vidés à tout moment et sont recréés au besoin.\n• **Copies hors ligne** – montrent les photos sur d'autres disques ; vidage seulement après confirmation, les copies des disques non connectés seulement sur demande explicite.\n• **Originaux d'Apple Photos** – copies de travail depuis iCloud, 2 Go au maximum.\n• **Données système, modules, journaux, sauvegardes, bibliothèque** – ne sont pas vidés ici.\n\nLa barre montre la part du total ; l'icône de dossier montre l'emplacement. En dessous d'environ 21 Go d'espace libre, aucun nouvel aperçu ni aucune nouvelle copie hors ligne n'est créé (le petit aperçu d'une photo en cours de retouche est toujours écrit) ; rien n'est supprimé.
+• **Vorschauen und Zwischenspeicher** – lassen sich jederzeit leeren und entstehen bei Bedarf neu.\n• **Offline-Kopien** – zeigen Fotos auf anderen Laufwerken; Leeren nur nach Rückfrage, die Kopien nicht verbundener Laufwerke nur auf ausdrücklichen Wunsch.\n• **Apple-Fotos-Originale** – Arbeitskopien aus iCloud, höchstens 2 GB.\n• **System-Daten, Module, Protokolle, Sicherungen, Bibliothek** – werden hier nicht geleert.\n\nDer Balken zeigt den Anteil an der Summe; das Ordnersymbol zeigt den Speicherort. Unter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien (die Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben); es wird nichts gelöscht.	• **Aperçus et fichiers intermédiaires** – peuvent être vidés à tout moment et sont recréés au besoin.\n• **Copies hors ligne** – montrent les photos sur d'autres disques ; vidage seulement après confirmation, les copies des disques non connectés seulement sur demande explicite.\n• **Originaux d'Apple Photos** – copies de travail depuis iCloud, 2 Go au maximum.\n• **Données système, modules, journaux, sauvegardes, bibliothèque** – ne sont pas vidés ici.\n\nLa barre montre la part du total ; l'icône de dossier montre l'emplacement. En dessous d'environ 21 Go d'espace libre, aucun nouvel aperçu ni aucune nouvelle copie hors ligne n'est créé (l'aperçu d'une photo en cours de retouche est toujours écrit) ; rien n'est supprimé.
 Zwischenspeicher	Fichiers intermédiaires
 System-Daten	Données système
 Es werden etwa {a} entfernt: die ältesten Zwischenspeicher und die am längsten nicht angesehenen Vorschauen erreichbarer Fotos. Sie entstehen bei Bedarf neu. Offline-Kopien anderer Laufwerke und Vorschauen nicht erreichbarer Fotos bleiben.	Environ {a} seront supprimés : les fichiers intermédiaires les plus anciens et les aperçus des photos accessibles consultés le moins récemment. Ils sont recréés au besoin. Les copies hors ligne d'autres disques et les aperçus des photos inaccessibles restent.
 Vorschauen (auch mit Entwicklung, auch von verbundenen externen Laufwerken), Diashow-Bilder von Fotos auf diesem Mac und Zwischenspeicher. Offline-Kopien anderer Laufwerke zählen nicht; Vorschauen nicht erreichbarer Fotos werden nie gekürzt.	Aperçus (aussi avec développement, aussi de disques externes connectés), images du diaporama des photos sur ce Mac et fichiers intermédiaires. Les copies hors ligne d'autres disques ne comptent pas ; les aperçus des photos inaccessibles ne sont jamais réduits.
 • **Auto** (Standard) – 10 % des Laufwerks, mindestens 5 GB, höchstens 50 GB.\n• **10 bis 100 GB** – eine feste Grenze.\n• **Unbegrenzt** – es wird nie etwas automatisch entfernt.\n\nGezählt werden Vorschauen (auch mit Entwicklung, auch von verbundenen externen Laufwerken), die Diashow-Bilder von Fotos auf diesem Mac und der Zwischenspeicher. Offline-Kopien von Fotos auf anderen Laufwerken zählen nicht, sie haben eine eigene Obergrenze; Vorschauen nicht erreichbarer Fotos werden nie gekürzt.\n\nIst es mehr, entfernt graineo im Hintergrund, sobald der Mac nichts anderes tut, das Älteste zuerst, bis etwa 90 % der Grenze erreicht sind; die zuletzt benutzten Vorschauen bleiben. Entfernte Vorschauen entstehen bei Bedarf neu.	• **Auto** (par défaut) – 10 % du disque, au moins 5 Go, au plus 50 Go.\n• **10 à 100 Go** – une limite fixe.\n• **Illimité** – rien n'est jamais supprimé automatiquement.\n\nSont comptés les aperçus (aussi avec développement, aussi de disques externes connectés), les images du diaporama des photos sur ce Mac et les fichiers intermédiaires. Les copies hors ligne des photos d'autres disques ne comptent pas, elles ont leur propre limite ; les aperçus des photos inaccessibles ne sont jamais réduits.\n\nSi c'est plus, graineo supprime en arrière-plan, dès que le Mac est au repos, les plus anciens d'abord, jusqu'à environ 90 % de la limite ; les aperçus utilisés le plus récemment restent. Les aperçus supprimés sont recréés au besoin.
-• **Kleine Vorschau** – 512, 1024 oder 1280 px für Raster, Filmstreifen, Suche und als Platzhalter beim Öffnen. Neu installiert: 1280 px; ein Update mit vorhandenen Vorschauen behält 512 px. Bearbeitete Fotos zeigen ihre Entwicklung.\n• **Offline-Kopie** – nur für Fotos auf anderen Laufwerken (NAS, externe Platten); sie zeigt das Foto auch ohne das Laufwerk. Die Diashow legt ihre entwickelten Bilder in Bildschirmgröße am selben Platz ab; bei Fotos auf diesem Mac zählen sie zur Cache-Obergrenze.\n• **Obergrenze Offline-Kopien** – eine eigene Grenze: Keine Grenze (Standard), 10, 20, 50 oder 100 GB.\n\nUnter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien; die kleine Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben. Es wird nichts gelöscht.	• **Petit aperçu** – 512, 1024 ou 1280 px pour la grille, la bande de film, la recherche et comme image provisoire à l'ouverture. Nouvelle installation : 1280 px ; une mise à jour avec des aperçus existants garde 512 px. Les photos retouchées montrent leur développement.\n• **Copie hors ligne** – uniquement pour les photos sur d'autres disques (NAS, disques externes) ; elle montre la photo même sans le disque. Le diaporama enregistre ses images développées à la taille de l'écran au même endroit ; pour les photos sur ce Mac, elles comptent dans la limite du cache.\n• **Limite des copies hors ligne** – une limite propre : aucune limite (par défaut), 10, 20, 50 ou 100 Go.\n\nEn dessous d'environ 21 Go d'espace libre, aucun nouvel aperçu ni aucune nouvelle copie hors ligne n'est créé ; le petit aperçu d'une photo en cours de retouche est toujours écrit. Rien n'est supprimé.
+• **Vorschau** – 512, 1024, 1280 oder 2048 px für Raster, Filmstreifen, Suche und als Platzhalter beim Öffnen. Neu installiert: 1280 px; ein Update mit vorhandenen Vorschauen behält 512 px. Bearbeitete Fotos zeigen ihre Entwicklung.\n• **Offline-Kopie** – nur für Fotos auf anderen Laufwerken (NAS, externe Platten); sie zeigt das Foto auch ohne das Laufwerk. Die Diashow legt ihre entwickelten Bilder in Bildschirmgröße am selben Platz ab; bei Fotos auf diesem Mac zählen sie zur Cache-Obergrenze.\n• **Obergrenze Offline-Kopien** – eine eigene Grenze: Keine Grenze (Standard), 10, 20, 50 oder 100 GB.\n\nUnter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien; die Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben. Es wird nichts gelöscht.	• **Aperçu** – 512, 1024, 1280 ou 2048 px pour la grille, la bande de film, la recherche et comme image provisoire à l'ouverture. Nouvelle installation : 1280 px ; une mise à jour avec des aperçus existants garde 512 px. Les photos retouchées montrent leur développement.\n• **Copie hors ligne** – uniquement pour les photos sur d'autres disques (NAS, disques externes) ; elle montre la photo même sans le disque. Le diaporama enregistre ses images développées à la taille de l'écran au même endroit ; pour les photos sur ce Mac, elles comptent dans la limite du cache.\n• **Limite des copies hors ligne** – une limite propre : aucune limite (par défaut), 10, 20, 50 ou 100 Go.\n\nEn dessous d'environ 21 Go d'espace libre, aucun nouvel aperçu ni aucune nouvelle copie hors ligne n'est créé ; l'aperçu d'une photo en cours de retouche est toujours écrit. Rien n'est supprimé.
 Lightroom-Vorschauen	Aperçus Lightroom
 Lightroom-Vorschauen neu rechnen	Recalculer les aperçus Lightroom
 Frequenzrauschen	Bruit de bandes
@@ -9417,6 +9414,7 @@ signiert	signé
 Prüfung	contrôle échoué
 Zeichensatz	jeu de caractères
 zu groß	trop grand
+1 Datei wird geändert. Die Bilddaten bleiben unverändert.	1 fichier sera modifié. Les données d'image restent inchangées.
 {n} Dateien werden geändert. Die Bilddaten bleiben unverändert.	{n} fichiers seront modifiés. Les données d'image restent inchangées.
 Künftige Änderungen werden in die Dateien geschrieben.	Les modifications futures seront écrites dans les fichiers.
 Der alte Ort ist nicht erreichbar	L'ancien emplacement est inaccessible
@@ -9490,3 +9488,12 @@ Geschätzte Dauer: etwa {a}	Durée estimée : environ {a}
 Die Modelldateien werden gelöscht. Funktionen, die das Modell brauchen, sind danach aus.	Les fichiers du modèle sont supprimés. Les fonctions qui en ont besoin sont ensuite désactivées.
 Die Dateien bleiben unverändert.	Les fichiers restent inchangés.
 Die gewählten Bereiche des Haupt-Fotos ersetzen die Einstellungen von {n} weiteren ausgewählten Fotos.	Les zones choisies de la photo principale remplacent les réglages de {n} autres photos sélectionnées.
+Nur bei Sortierung „Eigene Reihenfolge“	Uniquement avec le tri « Ordre personnalisé »
+1 automatische Serie auflösen?	Défaire 1 série automatique ?
+{n} automatische Serien auflösen?	Défaire {n} séries automatiques ?
+Gesichtete und geänderte Serien und Stapel bleiben.	Les séries passées en revue ou modifiées et les piles sont conservées.
+Auflösen	Défaire
+1 Serie aufgelöst	1 série défaite
+{n} Serien aufgelöst	{n} séries défaites
+Entwickelte Vorschauen	Aperçus développés
+Vor Wiederherstellung	Avant restauration

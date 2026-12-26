@@ -227,7 +227,7 @@ impl App {
         let view = self.area_view();
         let active = self.placement.view(view).left_tool();
         let has_image = if self.in_people() { self.has_photo() } else { self.current.is_some() || self.active_entry().is_some() };
-        let marks = if self.in_people() { crate::rail_marks::Marks::default() } else { self.active_entry().map(|i| crate::rail_marks::Marks::of(&self.entries[i].settings)).unwrap_or_default() };
+        let marks = self.shown_marks();
         // right click on the rail: the option "Schienenpunkte beschriften" (registered first, so the points lie above it)
         let ground = ui.interact(ui.max_rect(), ui.id().with("rail-ground"), egui::Sense::click());
         crate::ui_overlap::cover(ui.layer_id(), ground.id);

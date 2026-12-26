@@ -957,7 +957,7 @@ impl App {
                     self.lib.show_folder(image);
                 }
                 // import with a preset: previews in the background, with their own key (a multi-edit does not cancel them)
-                library_ui::Action::Redevelop(images) => self.worker.send(engine::jobs::Job::Thumbnails { images: images.into_iter().map(|(i, f, p, s)| (i, f, p, s, None)).collect(), latest: engine::live::Latest::new(1, engine::live::Counter::new(1)), large: true }),
+                library_ui::Action::Redevelop(images) => self.worker.send(engine::jobs::Job::Thumbnails { images: images.into_iter().map(|(i, f, p, s)| (i, f, p, s, None)).collect(), latest: engine::live::Latest::new(1, engine::live::Counter::new(1)), large: true, visible: false }),
             }
         }
     }
@@ -1033,6 +1033,34 @@ mod tests {
         assert!(app.editing_tool_open());
         app.show_right = false;
         assert!(!app.editing_tool_open());
+    }
+
+    /// Issue #62: a JPEG holds no sensor data. The view does not open for it; open already (the filmstrip moved on from
+    /// a RAW), it can be left again.
+    #[test]
+    fn the_sensor_view_opens_only_for_a_raw() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let _app_lock = crate::ui_test::app_lock();
+        let mut app = App::new(&cc);
+        app.tab = Tab::Develop;
+        for (name, format) in [("a.jpg", "JPG"), ("b.CR2", "RAW"), ("c.X3F", "X3F")] {
+            let path = std::path::PathBuf::from("/nowhere").join(name);
+            app.entries.push(crate::Entry::new(crate::library_ui::SourceImage { image: 0, file: 0, path, name: name.into(), copy: None, format: format.into(), state: 0, stars: 0, flag: 0, label: 0, aspect: None }));
+        }
+        let first = app.entries.len() - 3;
+        app.loading = Some(first);
+        app.choose_tool(ToolTab::Sensor);
+        assert!(app.tab == Tab::Develop, "JPEG: the view stays closed");
+        assert_eq!(app.status, crate::tr("Nur für RAW-Dateien"));
+        for raw in [first + 1, first + 2] {
+            app.loading = Some(raw);
+            app.choose_tool(ToolTab::Sensor);
+            assert!(app.tab == Tab::Sensor);
+            app.loading = Some(first);
+            app.choose_tool(ToolTab::Sensor);
+            assert!(app.tab == Tab::Develop, "left again on a JPEG");
+        }
     }
 
     #[test]

@@ -319,7 +319,7 @@ fn own_reasons(db: &Db, file: i64) -> R<u8> {
 /// What the JPEG has that the RAW does not.
 pub fn transfer_of(db: &Db, jpeg_image: i64, raw_image: i64) -> R<Transfer> {
     type Meta = (i64, i64, i64, Option<String>);
-    let get = |b: i64| -> R<Meta> { db.conn.query_row("SELECT stars, flag, label, caption FROM image WHERE id = ?1", [b], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(f) };
+    let get = |b: i64| -> R<Meta> { db.conn.prepare_cached("SELECT stars, flag, label, caption FROM image WHERE id = ?1").and_then(|mut st| st.query_row([b], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))).map_err(f) };
     let (j, r) = (get(jpeg_image)?, get(raw_image)?);
     let mut t = Transfer::default();
     if j.0 > 0 && r.0 == 0 {
@@ -334,13 +334,15 @@ pub fn transfer_of(db: &Db, jpeg_image: i64, raw_image: i64) -> R<Transfer> {
     if j.3.as_deref().is_some_and(|s| !s.trim().is_empty()) && r.3.as_deref().is_none_or(|s| s.trim().is_empty()) {
         t.caption = j.3.clone();
     }
-    for id in crate::text_fields::editable_fields().filter(|id| *id != crate::meta_fields::FieldId::Description) {
+    // (few photos have texts of their own: one look instead of one for each field)
+    let texts = if crate::text_fields::has_own(&db.conn, jpeg_image) { Some(crate::text_fields::editable_fields()) } else { None };
+    for id in texts.into_iter().flatten().filter(|id| *id != crate::meta_fields::FieldId::Description) {
         if let (Some(v), None) = (crate::text_fields::get(&db.conn, jpeg_image, id), crate::text_fields::get(&db.conn, raw_image, id)) {
             t.texts.push((id, v));
         }
     }
     let ids = |sql: &str, b: i64| -> R<HashSet<i64>> {
-        let mut st = db.conn.prepare(sql).map_err(f)?;
+        let mut st = db.conn.prepare_cached(sql).map_err(f)?;
         let v = st.query_map([b], |x| x.get::<_, i64>(0)).map_err(f)?.flatten().collect();
         Ok(v)
     };
@@ -351,7 +353,7 @@ pub fn transfer_of(db: &Db, jpeg_image: i64, raw_image: i64) -> R<Transfer> {
     t.keywords = jk.difference(&rk).copied().collect();
     t.keywords.sort_unstable();
     let rc = ids("SELECT collection FROM collection_image WHERE image = ?1", raw_image)?;
-    let mut st = db.conn.prepare("SELECT collection, position FROM collection_image WHERE image = ?1").map_err(f)?;
+    let mut st = db.conn.prepare_cached("SELECT collection, position FROM collection_image WHERE image = ?1").map_err(f)?;
     let mut cols: Vec<(i64, Option<f64>)> = st.query_map([jpeg_image], |x| Ok((x.get(0)?, x.get(1)?))).map_err(f)?.flatten().filter(|(c, _)| !rc.contains(c)).collect();
     cols.sort_by_key(|c| c.0);
     t.aside = cols.iter().map(|c| c.0).filter(|c| db.conn.query_row("SELECT EXISTS (SELECT 1 FROM collection_aside WHERE collection = ?1 AND image = ?2)", params![c, jpeg_image], |x| x.get::<_, bool>(0)).unwrap_or(false)).collect();
@@ -612,11 +614,11 @@ pub fn remove(db: &Db, pairs: &[Pair], opt: Options, dispose: &dyn Fn(&Db, &[Pat
         if !ready.is_empty() {
             // 2. carry data over to the RAWs (one transaction; only adding)
             if ready.iter().any(|r| !r.transfer.is_empty()) {
-                let written = db.bulk_tx().map_err(f).and_then(|tx| {
+                let written = db.write_block(|tx, _| -> R<()> {
                     for r in ready.iter().filter(|r| !r.transfer.is_empty()) {
-                        transfer_in(&tx, r.pair.raw.image, &r.transfer)?;
+                        transfer_in(tx, r.pair.raw.image, &r.transfer)?;
                     }
-                    tx.commit().map_err(f)
+                    Ok(())
                 });
                 match written {
                     Ok(()) => {

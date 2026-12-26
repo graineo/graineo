@@ -178,6 +178,7 @@ static SAVE: Mutex<()> = Mutex::new(());
 fn save(n: LabelNames) {
     library::label_names::set_active(n);
     sysdirs::thread::spawn(|| {
+        let _user = library::conn::as_user();
         let _g = SAVE.lock().unwrap_or_else(|e| e.into_inner());
         let newest = library::label_names::active();
         match library::db::Db::standard() {

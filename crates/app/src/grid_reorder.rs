@@ -4,7 +4,8 @@
 //! `collection_image.position`. There the grid is the ordering table: photos are dragged to a new place (grey insertion
 //! line at the nearest edge of a tile, a chip with the number of the place), ⌘←/⌘→ move the selection one place,
 //! ⌘⇧←/⌘⇧→ to the start/end, and the context menu has the submenu "Ordnen". The write is one step in `library::
-//! collection_sequence` (fractions between the neighbours), one ⌘Z step (`Undo::Sequence`).
+//! collection_sequence` (fractions between the neighbours), one ⌘Z step; several quick ones follow each other
+//! (`grid_sequence_writes.rs`).
 //!
 //! Where the line stands is judged on what is shown: a filter hides photos that keep their place relative to the
 //! shown ones, a reversed arrow mirrors the places, a collapsed series moves as a whole. Everything that maps "a place in
@@ -13,12 +14,11 @@
 
 use std::collections::HashSet;
 
-use library::collection_sequence::{Group, Place};
+use library::collection_sequence::{Group, State as Sequence};
 
-use super::grid_sequence::{place_is_noop, place_of_slot};
+use super::grid_sequence::{place_is_noop, place_now, place_of_slot};
 use super::*;
 use crate::library_select::GridGeometry;
-use library_manage::Undo;
 
 /// A move of the selected photos by keys or menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,10 +211,8 @@ pub fn cancel_photo_drag(ctx: &egui::Context) -> bool {
 pub(super) struct State {
     /// scroll offset the grid is asked to take this frame (a drag at the top or bottom edge)
     pub scroll: Option<f32>,
-    /// a move is being written: the next one waits until the list is sorted again
-    pub(super) busy: bool,
-    /// writes of the sequence asked for while one was on its way (`grid_chapter_ui.rs`)
-    pub(super) waiting: std::collections::VecDeque<super::grid_chapter_ui::Waiting>,
+    /// the writes of the sequence on their way and waiting
+    pub(super) line: super::grid_sequence_writes::Line,
     /// the photos taken up with ⌘X, in the order shown, and the collection they were taken up in (`grid_lift.rs`)
     pub(super) lifted: Vec<i64>,
     pub(super) lifted_in: Option<i64>,
@@ -232,7 +230,18 @@ impl LibraryView {
     /// May the shown photos be ordered here (own sequence shown, a plain collection or the quick collection, not an
     /// album of Apple Photos, no backup viewed)?
     pub(super) fn reorder_writable(&self) -> bool {
-        if self.sort_shown() != SortOrder::Own || Self::ordering_locked() || self.sem_from.is_some() {
+        self.sort_shown() == SortOrder::Own && self.reorder_possible()
+    }
+
+    /// Ordering is locked only by the sort order: the collection has an own sequence, but another order is shown.
+    /// Then the entries of "Ordnen" and a drag in the grid say so (`grid_order_menu::sort_reason`).
+    pub(super) fn reorder_blocked_by_sort(&self) -> bool {
+        self.sort_shown() != SortOrder::Own && self.reorder_possible()
+    }
+
+    /// Has the source an own sequence that may be written (whatever order is shown)?
+    fn reorder_possible(&self) -> bool {
+        if Self::ordering_locked() || self.sem_from.is_some() {
             return false;
         }
         match self.source {
@@ -282,6 +291,14 @@ impl LibraryView {
         block
     }
 
+    /// The submenu "Ordnen" of this photo's menu (`None`: not offered here).
+    pub(super) fn reorder_menu(&self, image: i64) -> Option<OrderMenu> {
+        if self.reorder_blocked_by_sort() {
+            return Some(OrderMenu::SortBlocked);
+        }
+        self.reorder_menu_state(image).map(OrderMenu::Open)
+    }
+
     /// Which entries of the submenu "Ordnen" would change something for this photo's tiles (`None`: not offered here).
     pub(super) fn reorder_menu_state(&self, image: i64) -> Option<OrderState> {
         if !self.reorder_writable() {
@@ -311,76 +328,45 @@ impl LibraryView {
 
     /// Move the selected photos (keys, menu).
     pub(super) fn reorder_step(&mut self, mv: Move) {
-        if !self.reorder_writable() || self.reorder.busy || self.refilter {
+        let block = self.reorder_block(&self.shown_images());
+        if !block.is_empty() {
+            self.sequence_move(block, mv);
+        }
+    }
+
+    /// The turn of a move by key or menu: its place in the list as it is now. Nothing when the view shows something else
+    /// by now (the place is one of the shown list) or the photos cannot move that way.
+    pub(super) fn start_sequence_move(&mut self, collection: i64, block: &HashSet<i64>, mv: Move, at: u64) {
+        if self.own_order_collection() != Some(collection) || !self.reorder_writable() {
             return;
         }
         let shown = self.shown_images();
-        let block = self.reorder_block(&shown);
         let display = self.display_groups(&shown);
         let rows = self.grid_rows_now();
-        if let Some((slot, at_end)) = key_target(&display, &block, mv, &|p, down| rows.vertical(p, down)) {
-            self.reorder_commit(&shown, &block, slot, at_end, true);
+        let Some((slot, at_end)) = key_target(&display, block, mv, &|p, down| rows.vertical(p, down)) else { return };
+        if let Some(work) = self.move_work(&shown, block, slot, at_end) {
+            self.start_sequence_write(collection, crate::tr("Reihenfolge ändern").to_string(), at, None, work, |b, _| b.to_active = true);
         }
     }
 
     /// Write the move of `block` (tiles) to the spot in front of list position `slot` (`at_row_end`: the right end of
     /// a row, see [`place_of_slot`]); one ⌘Z step.
-    pub(super) fn reorder_commit(&mut self, shown: &[i64], block: &HashSet<i64>, slot: usize, at_row_end: bool, follow: bool) {
-        let Some(collection) = self.own_order_collection() else { return };
-        let display = self.display_groups(shown);
-        let Some(place) = place_of_slot(&display, block, slot, at_row_end, self.sort_reversed) else { return };
-        let moved: Vec<i64> = shown.iter().copied().filter(|b| block.contains(b)).flat_map(|b| self.tile_members(b)).collect();
-        let group = place.before.map(|t| self.tile_members(t));
-        self.reorder.busy = true;
-        let ok = self.in_background(
-            move |db| {
-                let skip: HashSet<i64> = moved.iter().copied().collect();
-                // in front of the first picture of the target tile that is in the collection (a series: its first)
-                let before = match &group {
-                    None => None,
-                    Some(g) => match library::collection_sequence::order(db, collection)?.into_iter().map(|x| x.0).find(|b| g.contains(b) && !skip.contains(b)) {
-                        Some(b) => Some(b),
-                        None => return Ok(None),
-                    },
-                };
-                library::collection_sequence::place_block(db, collection, &moved, &Place { group: place.group, before })
-            },
-            move |b, actions, r| {
-                b.reorder.busy = false;
-                match r {
-                    Ok(None) => {}
-                    Ok(Some(old)) => {
-                        b.manage.push(Undo::Sequence { label: crate::tr("Reihenfolge ändern").to_string(), collection, before: old });
-                        b.refilter = true;
-                        b.to_active |= follow;
-                    }
-                    Err(e) => {
-                        engine::log(&format!("collection sequence: {e}"));
-                        actions.push(Action::Status(crate::tr("Reihenfolge nicht gespeichert").to_string()));
-                    }
-                }
-                b.next_sequence_write();
-            },
-        );
-        if !ok {
-            self.reorder.busy = false;
+    pub(super) fn reorder_commit(&mut self, shown: &[i64], block: &HashSet<i64>, slot: usize, at_row_end: bool) {
+        if let Some(work) = self.move_work(shown, block, slot, at_row_end) {
+            self.sequence_write(crate::tr("Reihenfolge ändern"), work, |_, _| {});
         }
     }
 
-    /// ⌘Z of a move: the old positions go back.
-    pub(super) fn undo_sequence(&mut self, label: String, collection: i64, before: library::collection_sequence::State) {
-        // the photos taken up were chosen in the order ⌘Z takes back
-        self.reorder.lifted.clear();
-        self.in_background(
-            move |db| library::collection_sequence::restore(db, collection, &before),
-            move |b, actions, r| {
-                b.refilter = true;
-                actions.push(Action::Status(match r {
-                    Ok(()) => crate::trf!("Rückgängig: {a}", a = label),
-                    Err(_) => crate::tr("Reihenfolge nicht gespeichert").to_string(),
-                }));
-            },
-        );
+    /// The write of a move, with everything named by ID: it may have to wait for others.
+    fn move_work(&self, shown: &[i64], block: &HashSet<i64>, slot: usize, at_row_end: bool) -> Option<impl FnOnce(&Db, i64) -> Result<Option<(Sequence, ())>, String> + Send + 'static + use<>> {
+        let place = place_of_slot(&self.display_groups(shown), block, slot, at_row_end, self.sort_reversed)?;
+        let moved: Vec<i64> = shown.iter().copied().filter(|b| block.contains(b)).flat_map(|b| self.tile_members(b)).collect();
+        let target = place.before.map(|t| self.tile_members(t));
+        Some(move |db: &Db, collection: i64| {
+            let state = library::collection_sequence::state(db, collection)?;
+            let Some(place) = place_now(&state, place.group, target.as_deref(), &moved) else { return Ok(None) };
+            Ok(library::collection_sequence::place_block(db, collection, &moved, &place)?.map(|old| (old, ())))
+        })
     }
 
     /// The photos being dragged, while the grid takes them as a move (own sequence, writable).
@@ -396,7 +382,10 @@ impl LibraryView {
         }
         self.reorder_hook_frame(ui, geo);
         self.reorder_trace(ui, view, geo);
-        let Some(drag) = self.reorder_dragged(&ctx) else { return };
+        let Some(drag) = self.reorder_dragged(&ctx) else {
+            self.paint_sort_blocked_drag(ui, view);
+            return;
+        };
         if self.band.is_some() {
             return;
         }
@@ -425,7 +414,8 @@ impl LibraryView {
         let Some(slot) = slot else { return };
         let display = self.display_groups(&shown);
         let at_end = slot_at_row_end(geo, slot);
-        if place_is_noop(&display, &block, slot.before, at_end) {
+        // (while steps are on their way the list is behind: the place it shows the photos at is a place to drop them too)
+        if self.sequence_settled() && place_is_noop(&display, &block, slot.before, at_end) {
             return;
         }
         let name = self.place_name(&display, &block, slot.before, at_end);
@@ -433,9 +423,7 @@ impl LibraryView {
         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
         if held.is_none() && ctx.input(|i| i.pointer.any_released()) {
             egui::DragAndDrop::clear_payload(&ctx);
-            if !self.reorder.busy && !self.refilter {
-                self.reorder_commit(&shown, &block, slot.before, at_end, false);
-            }
+            self.reorder_commit(&shown, &block, slot.before, at_end);
         }
     }
 
@@ -464,21 +452,49 @@ impl LibraryView {
             None if slot.before >= geo.rows.total() => crate::tr("ans Ende").to_string(),
             None => crate::trf!("vor {n}", n = slot.before + 1),
         };
-        let g = p.layout_no_wrap(text, egui::FontId::proportional(10.5), crate::lr::TEXT_STRONG());
-        let size = g.size() + egui::vec2(10.0, 4.0);
-        let mut chip = egui::Rect::from_min_size(egui::pos2(x - size.x / 2.0, y0 + 4.0), size);
-        // inside the grid
-        let shift = (view.left() + 2.0 - chip.left()).max(0.0) - (chip.right() - (view.right() - 2.0)).max(0.0);
-        chip = chip.translate(egui::vec2(shift, 0.0));
-        p.rect_filled(chip, 2.0, crate::lr::gray(0x26));
-        p.rect_stroke(chip, 2.0, egui::Stroke::new(1.0, crate::lr::gray(0x60)), egui::StrokeKind::Inside);
-        p.galley(chip.min + egui::vec2(5.0, 2.0), g, crate::lr::TEXT_STRONG());
+        paint_drag_chip(&p, view, egui::pos2(x, y0 + 4.0), text);
+    }
+
+    /// Photos are dragged over the grid of a collection that shows another order than its own sequence: no place to
+    /// drop, the chip at the pointer says why (no line, nothing is written).
+    fn paint_sort_blocked_drag(&self, ui: &egui::Ui, view: egui::Rect) {
+        if !self.reorder_blocked_by_sort() || self.band.is_some() || !egui::DragAndDrop::has_payload_of_type::<PhotoDrag>(ui.ctx()) {
+            return;
+        }
+        let at = match self.reorder.hook.held_slot() {
+            Some(_) => Some(view.center_top() + egui::vec2(0.0, 60.0)),
+            None => ui.ctx().pointer_latest_pos().filter(|p| view.contains(*p)).map(|p| p + egui::vec2(0.0, 18.0)),
+        };
+        if let Some(at) = at {
+            paint_drag_chip(&ui.painter_at(view), view, at, crate::grid_order_menu::sort_reason().to_string());
+        }
     }
 
     /// A tile of a photo being dragged is shown faded.
     pub(super) fn paint_reorder_source(&self, ui: &egui::Ui, rect: egui::Rect) {
         ui.painter().rect_filled(rect, 0.0, crate::lr::IMAGE_BG().gamma_multiply(0.7));
     }
+}
+
+/// The chip of a drag over the grid (the place it would go to, or why it cannot be dropped): centred under `top`,
+/// kept inside `view`.
+fn paint_drag_chip(p: &egui::Painter, view: egui::Rect, top: egui::Pos2, text: String) {
+    let g = p.layout_no_wrap(text, egui::FontId::proportional(10.5), crate::lr::TEXT_STRONG());
+    let size = g.size() + egui::vec2(10.0, 4.0);
+    let mut chip = egui::Rect::from_min_size(egui::pos2(top.x - size.x / 2.0, top.y), size);
+    let shift = (view.left() + 2.0 - chip.left()).max(0.0) - (chip.right() - (view.right() - 2.0)).max(0.0);
+    chip = chip.translate(egui::vec2(shift, 0.0));
+    p.rect_filled(chip, 2.0, crate::lr::gray(0x26));
+    p.rect_stroke(chip, 2.0, egui::Stroke::new(1.0, crate::lr::gray(0x60)), egui::StrokeKind::Inside);
+    p.galley(chip.min + egui::vec2(5.0, 2.0), g, crate::lr::TEXT_STRONG());
+}
+
+/// The submenu "Ordnen" of a photo menu: its entries, or all of them locked because the collection shows another
+/// order than its own sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrderMenu {
+    Open(OrderState),
+    SortBlocked,
 }
 
 /// What the submenu "Ordnen" offers now: per move of [`Move::ALL`] whether it changes anything, whether photos can be
@@ -494,8 +510,19 @@ pub struct OrderState {
 }
 
 /// The submenu "Ordnen" of the photo menu (the same entries as the menu bar's, `grid_order_menu.rs`).
-pub fn order_submenu(ui: &mut egui::Ui, state: OrderState) -> Option<Menu> {
-    ui.menu_button(crate::tr("Ordnen"), |ui| {
+pub fn order_submenu(ui: &mut egui::Ui, menu: OrderMenu) -> Option<Menu> {
+    ui.menu_button(crate::tr("Ordnen"), |ui| match menu {
+        OrderMenu::Open(state) => order_entries(ui, state, true),
+        // greyed as a whole, the reason as the tooltip over all entries
+        OrderMenu::SortBlocked => lr::locked(ui, Some(crate::grid_order_menu::sort_reason()), |ui| order_entries(ui, OrderState::default(), false)),
+    })
+    .inner
+    .flatten()
+}
+
+/// The entries of the submenu "Ordnen"; `panel`: "Im Fach ordnen" is offered.
+pub(super) fn order_entries(ui: &mut egui::Ui, state: OrderState, panel: bool) -> Option<Menu> {
+    {
         let mut chosen = None;
         for (m, on) in Move::ALL.into_iter().zip(state.moves) {
             if lr::menu_item(ui, m.label(), &crate::shortcuts::display(m.key()), on) {
@@ -518,18 +545,17 @@ pub fn order_submenu(ui: &mut egui::Ui, state: OrderState) -> Option<Menu> {
             chosen = Some(Menu::OrderAside(!back));
         }
         ui.separator();
-        if lr::menu_item(ui, crate::tr("Im Fach ordnen"), "", true) {
+        if lr::menu_item(ui, crate::tr("Im Fach ordnen"), "", panel) {
             chosen = Some(Menu::OrderPanel);
         }
         chosen
-    })
-    .inner
-    .flatten()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use library::collection_sequence::Place;
 
     fn geo(total: usize, columns: usize) -> GridGeometry {
         GridGeometry { columns, rows: std::rc::Rc::new(crate::grid_rows::RowTable::for_list(total, None, columns, 108.0, 108.0)), cell: 100.0, cell_h: 100.0 }

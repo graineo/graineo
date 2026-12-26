@@ -99,6 +99,7 @@ Duplikate · werden gesucht …	Duplicates · searching…
  · {a} ausgewählt	 · {a} selected
 Vorschauen: noch {a} · {b} MB	Previews: {a} left · {b} MB
 Einträge entfernen …	Remove entries…
+Vorschauen vergrößern: noch {n}	Enlarging previews: {n} left
 Vorschauen: noch {a}	Previews: {a} left
 Ähnlich in der Bedeutung	Similar in meaning
 {a} Fotos nach Bild- und Beschreibungsinhalt, ohne passendes Wort	{a} photos matched by image content and description, with no matching word
@@ -2893,6 +2894,7 @@ Ordner verschoben	Folder moved
 Offline-Kopie, andere Laufwerke	Offline copy, other drives
 Offline-Kopien	Offline copies
 Alle Fotos auf anderen Laufwerken in dieser Größe: etwa {gb}	All photos on other drives at this size: about {gb}
+Alle Fotos in dieser Größe: etwa {gb}	All photos at this size: about {gb}
 Auf diesem Mac sind nur noch {free} frei. Offline-Kopien entstehen nur, solange mindestens {min} frei bleiben; es wird nichts gelöscht.	Only {free} free on this Mac. Offline copies are made only while at least {min} remains free; nothing is deleted.
 „{a}“ bleibt als fehlend markiert.	“{a}” stays marked as missing.
 {a} Dateien heißen gleich, sind aber anders groß – sie bleiben als fehlend markiert, bis der Abgleich sie prüft.	{a} files have the same name but a different size – they stay marked as missing until the next sync checks them.
@@ -3410,7 +3412,6 @@ ISO	ISO
 Ausschuss	Rejected
 Kopie	Copy
 Bildtext	Caption
-Beginne …	Starting…
 Aufnahmedaten lesen …	Reading capture data…
 Suchindex aufbauen …	Building search index…
 Stichwort {a}	Keyword {a}
@@ -5867,7 +5868,6 @@ Noch keine Serien oder Stapel	No series or stacks yet
 Erst ein Foto auswählen	Select a photo first
 Das Foto liegt in keiner Serie und keinem Stapel	The photo is in no series and no stack
 Serien: warten auf den Suchindex	Series: waiting for the search index
-Serien werden gesucht … {d} von {n} Tagen	Looking for series … {d} of {n} days
 gedrosselt: Stromsparmodus	slowed down: Low Power Mode
 Serien sind Fotos kurz nacheinander mit gleichem Motiv. Die Erkennung läuft leise im Hintergrund und nutzt nur die Vorschauen. Eigene Stapel: Fotos auswählen, Foto → Als Stapel bündeln ({g}); sichten: Foto → Serie sichten ({r}).	Series are photos taken shortly after one another of the same subject. Detection runs quietly in the background and only uses the previews. Your own stacks: select photos, Photo → Group as Stack ({g}); review: Photo → Review Series ({r}).
 Erkennung aus	Detection off
@@ -5879,8 +5879,6 @@ Der Suchindex wird zuerst gebaut (höchstens 5 Minuten), danach beginnt die Such
 Suche … {d} von {n} Fotos{s}	Searching … {d} of {n} photos{s}
 Serien werden gesucht … {d} von {n} Fotos{s}	Looking for series … {d} of {n} photos{s}
 Der Bildinhalt der Fotos wird aus den Vorschauen verglichen.	The content of the photos is compared using the previews.
-Suche … {d} von {n} Tagen{s}	Searching … {d} of {n} days{s}
-Serien werden gesucht … {d} von {n} Tagen{s}	Looking for series … {d} of {n} days{s}
 Die Fotos jedes Aufnahmetags werden zu Serien gruppiert.	The photos of each shooting day are grouped into series.
 Suche …{s}	Searching …{s}
 Serien werden gesucht …{s}	Looking for series …{s}
@@ -7761,7 +7759,6 @@ Serien werden gesucht	Searching for series
 Serien werden vorbereitet	Preparing series
 Suchindex wird gebaut	Building the search index
 {d} von {n} Fotos{s}	{d} of {n} photos{s}
-{d} von {n} Tagen{s}	{d} of {n} days{s}
 Serien warten auf Vorschauen	Series waiting for previews
 noch {n} Fotos	{n} photos to go
 beginnt gleich	starting shortly
@@ -8241,11 +8238,11 @@ Ohne Antwort kehrt graineo in {s} s zur vorigen Einstellung zurück.	Without an 
 Grafikschnittstelle auf Automatisch zurückgesetzt (⇧ beim Start)	Graphics interface reset to Automatic (⇧ at start)
 Automatisch übertragen: an – jede Änderung gilt für alle {n} ausgewählten Fotos	Auto sync: on – every change applies to all {n} selected photos
 Automatisch auf {n} übertragen	Auto sync to {n}
-Auf {n} übertragen	Syncing to {n}
+Automatisch übertragen	Auto sync
 Jede Änderung am offenen Foto gilt auch für die übrigen ausgewählten Fotos (nur die geänderten Werte; Freistellen, Masken und Retusche nicht). ⌘Z nimmt sie auf allen zurück.	Every change to the open photo also applies to the other selected photos (only the changed values; not crop, masks or retouching). ⌘Z undoes it on all of them.
 Auf {n} Fotos übertragen; {a} übersprungen: Original nicht erreichbar	Synced to {n} photos; {a} skipped: original not reachable
 Auf {n} Fotos übertragen	Synced to {n} photos
-Automatisch übertragen ein/aus (Entwickeln, mehrere Fotos ausgewählt)	Auto sync on/off (Develop, several photos selected)
+Automatisch übertragen ein/aus (mehrere Fotos ausgewählt)	Auto sync on/off (several photos selected)
 Eigenes Format	Custom
 Als Format merken	Save as ratio
 Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt ausgefressene Lichter · ↑/↓ über dem Regler	Click to type · drag horizontally to adjust · double-click: reset · ⌥ while dragging: fine adjustment, shows clipped highlights · ↑/↓ over the slider
@@ -9168,13 +9165,13 @@ Gibt {a} frei. Alle Offline-Kopien werden gelöscht und bei Bedarf neu erzeugt.	
 Merkt sich die Bearbeitungsstände der Vorschauen; dazu Gesichtsbilder und entpackte Filmdaten. Wird nie geleert.	Remembers the editing state of the previews, plus face images and unpacked film data. Never emptied.
 Offline-Kopien von Fotos auf verbundenen Laufwerken werden gelöscht und bei Bedarf neu erzeugt. Die Kopien nicht verbundener Laufwerke bleiben.	Offline copies of photos on connected drives are deleted and made again when needed. The copies of drives that are not connected stay.
 Zwischenspeicher pausiert: nur noch {f} frei.	Intermediates paused: only {f} free.
-• **Kleine Vorschauen und Zwischenspeicher** – lassen sich jederzeit leeren und entstehen bei Bedarf neu.\n• **Offline-Kopien** – zeigen Fotos auf anderen Laufwerken; Leeren nur nach Rückfrage, die Kopien nicht verbundener Laufwerke nur auf ausdrücklichen Wunsch.\n• **Apple-Fotos-Originale** – Arbeitskopien aus iCloud, höchstens 2 GB.\n• **System-Daten, Module, Protokolle, Sicherungen, Bibliothek** – werden hier nicht geleert.\n\nDer Balken zeigt den Anteil an der Summe; das Ordnersymbol zeigt den Speicherort. Unter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien (die kleine Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben); es wird nichts gelöscht.	• **Small previews and intermediates** – can be emptied at any time and are made again when needed.\n• **Offline copies** – show photos on other drives; emptying only after a confirmation, the copies of drives that are not connected only on explicit request.\n• **Apple Photos originals** – working copies from iCloud, at most 2 GB.\n• **System data, modules, logs, backups, library** – are not emptied here.\n\nThe bar shows the share of the sum; the folder icon shows the location. Below about 21 GB of free space no new previews or offline copies are made (the small preview of a photo being edited is still written); nothing is deleted.
+• **Vorschauen und Zwischenspeicher** – lassen sich jederzeit leeren und entstehen bei Bedarf neu.\n• **Offline-Kopien** – zeigen Fotos auf anderen Laufwerken; Leeren nur nach Rückfrage, die Kopien nicht verbundener Laufwerke nur auf ausdrücklichen Wunsch.\n• **Apple-Fotos-Originale** – Arbeitskopien aus iCloud, höchstens 2 GB.\n• **System-Daten, Module, Protokolle, Sicherungen, Bibliothek** – werden hier nicht geleert.\n\nDer Balken zeigt den Anteil an der Summe; das Ordnersymbol zeigt den Speicherort. Unter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien (die Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben); es wird nichts gelöscht.	• **Previews and intermediates** – can be emptied at any time and are made again when needed.\n• **Offline copies** – show photos on other drives; emptying only after a confirmation, the copies of drives that are not connected only on explicit request.\n• **Apple Photos originals** – working copies from iCloud, at most 2 GB.\n• **System data, modules, logs, backups, library** – are not emptied here.\n\nThe bar shows the share of the sum; the folder icon shows the location. Below about 21 GB of free space no new previews or offline copies are made (the preview of a photo being edited is still written); nothing is deleted.
 Zwischenspeicher	Intermediates
 System-Daten	System data
 Es werden etwa {a} entfernt: die ältesten Zwischenspeicher und die am längsten nicht angesehenen Vorschauen erreichbarer Fotos. Sie entstehen bei Bedarf neu. Offline-Kopien anderer Laufwerke und Vorschauen nicht erreichbarer Fotos bleiben.	About {a} will be removed: the oldest intermediate data and the previews of reachable photos not viewed for the longest time. They are made again when needed. Offline copies of other drives and previews of photos that are not reachable stay.
 Vorschauen (auch mit Entwicklung, auch von verbundenen externen Laufwerken), Diashow-Bilder von Fotos auf diesem Mac und Zwischenspeicher. Offline-Kopien anderer Laufwerke zählen nicht; Vorschauen nicht erreichbarer Fotos werden nie gekürzt.	Previews (also with development, also from connected external drives), slideshow images of photos on this Mac and intermediate data. Offline copies of other drives do not count; previews of photos that are not reachable are never trimmed.
 • **Auto** (Standard) – 10 % des Laufwerks, mindestens 5 GB, höchstens 50 GB.\n• **10 bis 100 GB** – eine feste Grenze.\n• **Unbegrenzt** – es wird nie etwas automatisch entfernt.\n\nGezählt werden Vorschauen (auch mit Entwicklung, auch von verbundenen externen Laufwerken), die Diashow-Bilder von Fotos auf diesem Mac und der Zwischenspeicher. Offline-Kopien von Fotos auf anderen Laufwerken zählen nicht, sie haben eine eigene Obergrenze; Vorschauen nicht erreichbarer Fotos werden nie gekürzt.\n\nIst es mehr, entfernt graineo im Hintergrund, sobald der Mac nichts anderes tut, das Älteste zuerst, bis etwa 90 % der Grenze erreicht sind; die zuletzt benutzten Vorschauen bleiben. Entfernte Vorschauen entstehen bei Bedarf neu.	• **Auto** (default) – 10 % of the drive, at least 5 GB, at most 50 GB.\n• **10 to 100 GB** – a fixed limit.\n• **Unlimited** – nothing is ever removed automatically.\n\nCounted are previews (also with development, also from connected external drives), the slideshow images of photos on this Mac and the intermediate data. Offline copies of photos on other drives do not count, they have a limit of their own; previews of photos that are not reachable are never trimmed.\n\nIf it is more, graineo removes the oldest first in the background as soon as the Mac is idle, until about 90 % of the limit is reached; the most recently used previews stay. Removed previews are made again when needed.
-• **Kleine Vorschau** – 512, 1024 oder 1280 px für Raster, Filmstreifen, Suche und als Platzhalter beim Öffnen. Neu installiert: 1280 px; ein Update mit vorhandenen Vorschauen behält 512 px. Bearbeitete Fotos zeigen ihre Entwicklung.\n• **Offline-Kopie** – nur für Fotos auf anderen Laufwerken (NAS, externe Platten); sie zeigt das Foto auch ohne das Laufwerk. Die Diashow legt ihre entwickelten Bilder in Bildschirmgröße am selben Platz ab; bei Fotos auf diesem Mac zählen sie zur Cache-Obergrenze.\n• **Obergrenze Offline-Kopien** – eine eigene Grenze: Keine Grenze (Standard), 10, 20, 50 oder 100 GB.\n\nUnter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien; die kleine Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben. Es wird nichts gelöscht.	• **Small preview** – 512, 1024 or 1280 px for the grid, filmstrip, search and as a placeholder when opening. Newly installed: 1280 px; an update with existing previews keeps 512 px. Edited photos show their development.\n• **Offline copy** – only for photos on other drives (NAS, external disks); it shows the photo even without the drive. The slideshow stores its developed images at screen size in the same place; for photos on this Mac they count towards the cache limit.\n• **Offline copy limit** – a limit of its own: No limit (default), 10, 20, 50 or 100 GB.\n\nBelow about 21 GB of free space no new previews or offline copies are made; the small preview of a photo being edited is still written. Nothing is deleted.
+• **Vorschau** – 512, 1024, 1280 oder 2048 px für Raster, Filmstreifen, Suche und als Platzhalter beim Öffnen. Neu installiert: 1280 px; ein Update mit vorhandenen Vorschauen behält 512 px. Bearbeitete Fotos zeigen ihre Entwicklung.\n• **Offline-Kopie** – nur für Fotos auf anderen Laufwerken (NAS, externe Platten); sie zeigt das Foto auch ohne das Laufwerk. Die Diashow legt ihre entwickelten Bilder in Bildschirmgröße am selben Platz ab; bei Fotos auf diesem Mac zählen sie zur Cache-Obergrenze.\n• **Obergrenze Offline-Kopien** – eine eigene Grenze: Keine Grenze (Standard), 10, 20, 50 oder 100 GB.\n\nUnter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien; die Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben. Es wird nichts gelöscht.	• **Preview** – 512, 1024, 1280 or 2048 px for the grid, filmstrip, search and as a placeholder when opening. Newly installed: 1280 px; an update with existing previews keeps 512 px. Edited photos show their development.\n• **Offline copy** – only for photos on other drives (NAS, external disks); it shows the photo even without the drive. The slideshow stores its developed images at screen size in the same place; for photos on this Mac they count towards the cache limit.\n• **Offline copy limit** – a limit of its own: No limit (default), 10, 20, 50 or 100 GB.\n\nBelow about 21 GB of free space no new previews or offline copies are made; the preview of a photo being edited is still written. Nothing is deleted.
 Lightroom-Vorschauen	Lightroom previews
 Lightroom-Vorschauen neu rechnen	Recalculate Lightroom previews
 {a} von {b} Fotos · {c} Beschreibungen	{a} of {b} photos · {c} descriptions
@@ -9406,6 +9403,7 @@ signiert	signed
 Prüfung	check failed
 Zeichensatz	character set
 zu groß	too large
+1 Datei wird geändert. Die Bilddaten bleiben unverändert.	1 file will be changed. The image data stay unchanged.
 {n} Dateien werden geändert. Die Bilddaten bleiben unverändert.	{n} files will be changed. The image data stay unchanged.
 Künftige Änderungen werden in die Dateien geschrieben.	Future changes are written into the files.
 Auf diesem System noch nicht geprüft	Not yet verified on this system
@@ -9479,3 +9477,12 @@ Geschätzte Dauer: etwa {a}	Estimated duration: about {a}
 Die Modelldateien werden gelöscht. Funktionen, die das Modell brauchen, sind danach aus.	The model files are deleted. Features that need the model are off afterwards.
 Die Dateien bleiben unverändert.	The files stay unchanged.
 Die gewählten Bereiche des Haupt-Fotos ersetzen die Einstellungen von {n} weiteren ausgewählten Fotos.	The chosen areas of the main photo replace the settings of {n} other selected photos.
+Nur bei Sortierung „Eigene Reihenfolge“	Only with sort order “Custom order”
+1 automatische Serie auflösen?	Dissolve 1 automatic series?
+{n} automatische Serien auflösen?	Dissolve {n} automatic series?
+Gesichtete und geänderte Serien und Stapel bleiben.	Reviewed and changed series and stacks stay.
+Auflösen	Dissolve
+1 Serie aufgelöst	1 series dissolved
+{n} Serien aufgelöst	{n} series dissolved
+Entwickelte Vorschauen	Developed previews
+Vor Wiederherstellung	Before restore

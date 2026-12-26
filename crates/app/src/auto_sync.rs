@@ -1,20 +1,17 @@
-//! "Transfer automatically" (auto sync) in Develop: while the switch is on and several photos are selected, every
-//! finished change on the open photo goes to all selected photos at once.
+//! "Transfer automatically" (auto sync): while the switch is on and several photos are selected, every finished change
+//! on the active photo goes to all selected photos at once. One part of editing several photos, the same in the grid
+//! and in Develop: the band, the way of applying (relative or equal), what travels and the question before many photos
+//! are those of [`crate::multi_edit`]; this module only replaces the button "Apply to n photos".
 //!
-//! - Only what changed travels: the difference of the step (`before → after`) as absolute values
-//!   ([`crate::multi_apply::patch_of`]); everything else of the other photos stays as it is.
-//! - The same rules as "Transfer settings" / "Paste settings": the change is first passed through
-//!   [`crate::paste::merge`] with [`groups`] (crop & rotation and local corrections stay on the open photo; what no
-//!   group carries, such as retouching spots, never travels).
 //! - A step is taken when the history records one (`App::track_history`: mouse released, gesture ended), never for
 //!   intermediate values. All photos change in one command: one ⌘Z takes it back on all of them.
-//! - The switch is remembered (`settings.json`, [`KEY`]) but acts only in Develop with several selected photos; while
-//!   on, a band under the histogram says so (`auto_sync_band`).
+//! - The switch is remembered (`settings.json`, [`KEY`]) for both views; its button stands in the header of Edit.
 
 use develop::Settings;
 use eframe::egui;
 
-use crate::multi_apply::{apply_patch, patch_of, Target};
+use crate::multi_apply::{Step, Target};
+use crate::multi_edit::{carried, step, CONFIRM_FROM, RIGHT_AWAY_MAX};
 use crate::settings_group::{plan, Change};
 use crate::{lr, App};
 
@@ -36,76 +33,64 @@ pub fn toggle() {
     set_enabled(!enabled());
 }
 
-/// The groups that travel: those of "Transfer settings" by default, without local corrections (masks belong to one
-/// photo); crop & rotation are already off by default.
-pub fn groups() -> crate::paste::Groups {
-    let mut g = crate::paste::Groups::default();
-    for (i, (name, _)) in crate::paste::GROUPS.iter().enumerate() {
-        if matches!(*name, "Lokale Korrekturen" | "Freistellen & Drehen") {
-            g.0[i] = false;
-        }
-    }
-    g
-}
-
-/// The part of the step `before → after` that goes to the other photos: the changed values only, as a patch of
-/// absolute values. `None`: nothing of this step travels (e.g. only the crop changed).
-pub fn synced_patch(before: &Settings, after: &Settings) -> Option<serde_json::Value> {
-    let carried = crate::paste::merge(before, after, &groups());
-    let p = patch_of(before, &carried);
-    (!p.is_null() && p.as_object().is_none_or(|m| !m.is_empty())).then_some(p)
-}
-
-/// The commands of one synced step: the open photo `before → after` and every other photo with the patch laid on.
-pub fn changes(active: (i64, Option<String>), before: &Settings, after: &Settings, others: &[(i64, Option<String>, Settings)], patch: &serde_json::Value) -> Vec<Change> {
-    let mut v = vec![Change { image: active.0, copy: active.1, before: before.clone(), after: after.clone() }];
-    v.extend(plan(others, |s| apply_patch(s, patch)));
+/// The commands of one synced step: the open photo `before → after` and every other photo with the step applied.
+pub fn changes(active: Change, others: &[(i64, Option<String>, Settings)], step: &Step) -> Vec<Change> {
+    let mut v = vec![active];
+    v.extend(plan(others, |s| step(s)));
     v
 }
 
 /// Test hook (own data folder only): `GRAINEO_AUTO_SYNC_TEST="on@3;select@4;ev=0.5@6;wb=0.3@9;undo@12"` – seconds
-/// after start: switch on, select all photos of the filmstrip, change exposure / temperature fine adjustment (−1 … +1) of the open photo (one
+/// after start (grid or Develop; also `mode=equal|relative`, `apply`): switch on, select all photos of the filmstrip, change exposure / temperature fine adjustment (−1 … +1) of the open photo (one
 /// finished step each, as a released slider), press ⌘Z. Lines `auto-sync test: …` on stderr.
 fn test_spec() -> Option<String> {
     engine::env::var_os("GRAINEO_DATA_DIR").and_then(|_| engine::env::var("GRAINEO_AUTO_SYNC_TEST").ok())
 }
 
 impl App {
-    /// Is auto sync acting right now: switch on, Develop (not the grid), several photos selected?
+    /// Is auto sync acting right now: switch on, several photos being edited (grid or Develop)?
     pub(crate) fn auto_sync_active(&self) -> bool {
-        enabled() && !self.in_grid() && self.current.is_some() && self.selection_count() > 1
+        enabled() && self.several_edited()
     }
 
-    /// Called by `track_history` when the open photo `index` finished a step `before → after`. Transfers it to the
-    /// other selected photos as one command (one ⌘Z for all). `false`: nothing transferred, record the step as usual.
+    /// Called by `track_history` when the active photo `index` finished a step `before → after`. Transfers it to the
+    /// other selected photos as one command (one ⌘Z for all). `false`: nothing transferred, record the step as usual
+    /// (also while the question for many photos is open: its answer applies the change).
     pub(crate) fn auto_sync_step(&mut self, index: usize, before: &Settings, after: &Settings) -> bool {
         if !self.auto_sync_active() {
             return false;
         }
-        let Some(patch) = synced_patch(before, after) else { return false };
-        let (targets, unreachable) = self.without_unreachable(self.multi_targets(index));
-        if targets.is_empty() {
+        let travels = carried(before, after);
+        if travels == *before {
             return false;
         }
+        let (targets, unreachable) = self.without_unreachable(self.multi_targets(index));
+        if targets.is_empty() || targets.len() > CONFIRM_FROM && !self.auto_sync_confirmed(index) {
+            return false;
+        }
+        let mode = self.multi.mode();
+        let apply = step(before, &travels, mode);
+        // changes made before the switch was turned on stay "not applied yet"
+        let base = self.multi_base.take().map(|(image, b)| (image, if b == *before { after.clone() } else { step(before, after, mode)(&b) }));
         let name = self.entries[index].name.clone();
-        let cmd = crate::history::Command::new(crate::history::Hint::sync(&name, None));
-        let active = (self.entries[index].image, self.entries[index].copy.clone());
-        if targets.len() + 1 > crate::multi_edit::RIGHT_AWAY_MAX {
-            // many photos: the background writer of "Apply to the selection", block by block, one command
-            let mut list = vec![Target { image: active.0, copy: active.1, path: self.entries[index].path.clone(), set: Some(after.clone()), patch: None }];
-            let p = std::sync::Arc::new(patch);
-            list.extend(targets.iter().map(|&i| Target { image: self.entries[i].image, copy: self.entries[i].copy.clone(), path: self.entries[i].path.clone(), set: None, patch: Some(p.clone()) }));
-            self.multi_submit(Vec::new(), list, true, Some((cmd, false)));
-            self.multi_quiet_last();
+        let cmd = crate::history::Command::new(crate::history::Hint::sync(&name, Some(mode == crate::multi_edit::Mode::Relative)));
+        let active = Change { image: self.entries[index].image, copy: self.entries[index].copy.clone(), before: before.clone(), after: after.clone() };
+        if targets.len() + 1 > RIGHT_AWAY_MAX {
+            // many photos: the background writer of "Apply to the selection", block by block. The active photo has its
+            // new settings already (an older block must not overwrite a newer change), it only joins the command
+            let list = targets.iter().map(|&i| Target { image: self.entries[i].image, copy: self.entries[i].copy.clone(), path: self.entries[i].path.clone(), set: None, patch: None }).collect();
+            self.history_command(index, before, after, &cmd, false);
+            self.multi_submit_with(vec![apply], list, cmd, active);
         } else {
             for &i in &targets {
                 self.ensure_entry(i);
             }
             let others: Vec<(i64, Option<String>, Settings)> = targets.iter().map(|&i| (self.entries[i].image, self.entries[i].copy.clone(), self.entries[i].settings.clone())).collect();
-            let list = changes(active, before, after, &others, &patch);
+            let list = changes(active, &others, &apply);
             self.apply_changes(&list, true, &cmd);
             self.turn_undo.record_settings(list, cmd);
         }
+        self.multi_base = base;
         self.lib.rating_not_recent();
         self.status = if unreachable > 0 {
             crate::trf!("Auf {n} Fotos übertragen; {a} übersprungen: Original nicht erreichbar", n = targets.len() + 1, a = unreachable)
@@ -116,9 +101,9 @@ impl App {
         true
     }
 
-    /// Header button of the Edit tray (only with several selected photos in Develop): switches auto sync.
+    /// Header button of the Edit tray (only with several selected photos, grid and Develop): switches auto sync.
     pub(crate) fn auto_sync_head_button(&mut self, ui: &mut egui::Ui) {
-        if self.in_grid() || self.selection_count() < 2 {
+        if !self.several_edited() {
             return;
         }
         let on = enabled();
@@ -131,28 +116,7 @@ impl App {
         }
     }
 
-    /// The band under the histogram while auto sync acts: clearly visible, with its switch.
-    pub(crate) fn auto_sync_band(&mut self, ui: &mut egui::Ui) {
-        if !self.auto_sync_active() {
-            return;
-        }
-        let n = self.selection_count();
-        let w = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 26.0), egui::Sense::hover());
-        ui.add_space(4.0);
-        ui.painter().rect(rect, 2.0, lr::gray(0x21), egui::Stroke::new(1.0, lr::ACCENT()), egui::StrokeKind::Inside);
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(8.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        let mut on = true;
-        let label = child.add(egui::Label::new(egui::RichText::new(crate::trf!("Auf {n} übertragen", n = n)).small().color(lr::TEXT())).truncate());
-        lr::hover_tip(&child, &label, crate::tr("Jede Änderung am offenen Foto gilt auch für die übrigen ausgewählten Fotos (nur die geänderten Werte; Freistellen, Masken und Retusche nicht). ⌘Z nimmt sie auf allen zurück."));
-        child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if lr::switch(ui, &mut on) {
-                set_enabled(on);
-            }
-        });
-    }
-
-    /// See [`test_spec`]; every frame in Develop.
+    /// See [`test_spec`]; every frame.
     pub(crate) fn auto_sync_test_hook(&mut self, ctx: &egui::Context) {
         use std::sync::Mutex;
         static DONE: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -170,7 +134,13 @@ impl App {
             match what.split_once('=') {
                 None if what == "on" => set_enabled(true),
                 None if what == "off" => set_enabled(false),
+                None if what == "select" && self.in_grid() => {
+                    self.choose_tool(crate::workspace::ToolTab::Edit);
+                    self.lib.select_all();
+                }
                 None if what == "select" => self.entries.iter_mut().for_each(|e| e.selected = true),
+                None if what == "apply" => self.multi_apply_request(),
+                Some(("mode", v)) => self.multi.set_mode(if v == "equal" { crate::multi_edit::Mode::Equal } else { crate::multi_edit::Mode::Relative }),
                 None if what == "undo" => self.undo_latest(),
                 Some(("ev", v)) => {
                     if let Ok(v) = v.parse::<f64>() {
@@ -193,48 +163,44 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::multi_edit::Mode;
 
     #[test]
     fn only_changed_values_travel() {
         let before = Settings::default();
         let after = Settings { exposure: 0.5, ..before.clone() };
-        let p = synced_patch(&before, &after).expect("exposure travels");
-        // another photo with its own contrast keeps it, gets the exposure as an absolute value
+        // another photo keeps its own contrast; its exposure becomes equal or changes by the same amount
         let other = Settings { exposure: -1.0, contrast: 20.0, ..Settings::default() };
-        let r = apply_patch(&other, &p);
-        assert_eq!(r.exposure, 0.5);
-        assert_eq!(r.contrast, 20.0);
-        assert_eq!(p.as_object().map(|m| m.len()), Some(1), "{p}");
+        for (mode, exposure) in [(Mode::Equal, 0.5), (Mode::Relative, -0.5)] {
+            let r = step(&before, &carried(&before, &after), mode)(&other);
+            assert_eq!((r.exposure, r.contrast), (exposure, 20.0), "{mode:?}");
+        }
     }
 
     #[test]
-    fn crop_and_masks_stay() {
+    fn crop_masks_and_retouching_stay() {
         let before = Settings::default();
         let mut after = before.clone();
         after.crop = [0.4, 0.4, 0.5, 0.5];
         after.crop_angle = 3.0;
-        assert!(synced_patch(&before, &after).is_none(), "crop alone does not travel");
+        after.local = Some(masks::Document { version: 4, layers: Vec::new() });
+        assert_eq!(carried(&before, &after), before, "nothing of this travels");
         after.exposure = 1.0;
-        let p = synced_patch(&before, &after).unwrap();
-        let r = apply_patch(&Settings::default(), &p);
-        assert_eq!(r.crop, Settings::default().crop);
-        assert_eq!(r.crop_angle, 0.0);
-        assert_eq!(r.exposure, 1.0);
+        let r = step(&before, &carried(&before, &after), Mode::Relative)(&before);
+        assert_eq!((r.crop, r.crop_angle, r.local.is_none(), r.exposure), (before.crop, 0.0, true, 1.0));
     }
 
     #[test]
     fn one_command_for_all_photos_and_back() {
         let before = Settings::default();
         let after = Settings { exposure: 0.7, ..before.clone() };
-        let p = synced_patch(&before, &after).unwrap();
         let others = vec![(2, None, Settings { contrast: 10.0, ..Settings::default() }), (3, Some("Kopie 1".into()), Settings { exposure: 0.7, ..Settings::default() })];
-        let list = changes((1, None), &before, &after, &others, &p);
+        let active = Change { image: 1, copy: None, before: before.clone(), after: after.clone() };
+        let list = changes(active, &others, &step(&before, &after, Mode::Equal));
         // the photo already at the value gives no change; the others one each
         assert_eq!(list.len(), 2);
-        assert_eq!(list[1].after.exposure, 0.7);
-        assert_eq!(list[1].after.contrast, 10.0);
+        assert_eq!((list[1].after.exposure, list[1].after.contrast), (0.7, 10.0));
         // undo puts back exactly the state before, per photo
-        assert_eq!(list[1].before.contrast, 10.0);
-        assert_eq!(list[1].before.exposure, 0.0);
+        assert_eq!((list[1].before.exposure, list[1].before.contrast), (0.0, 10.0));
     }
 }

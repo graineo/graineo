@@ -89,6 +89,11 @@ windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_Syst
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 x11rb = "0.13"
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+# Wayland hold gesture beside winit (touchpad_contact/wayland.rs); the same crates and connection as winit's
+raw-window-handle = "0.6"
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 
 # Browser build: random numbers from the JS crypto API for getrandom 0.4 (through tract in `segment`), together with
 # `--cfg getrandom_backend="wasm_js"` in .cargo/config.toml. Not used by desktop builds.

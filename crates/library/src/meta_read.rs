@@ -104,6 +104,7 @@ pub fn from_parts(h: Option<&crate::exif_header::Header>, sidecar: Option<&str>)
     m.search.extend(iptc.iter().flat_map(|(_, t)| t.split("; ").map(str::to_string)));
     if let Some(h) = h {
         let t = &h.texts;
+        m.put(FieldId::Title, t.title.clone());
         m.put(FieldId::Description, t.description.clone());
         m.put(FieldId::Creator, t.artist.clone());
         m.put(FieldId::Copyright, t.copyright.clone());

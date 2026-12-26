@@ -60,6 +60,10 @@ impl App {
             self.placement.view_mut(view).select(w);
             return;
         }
+        if w == ToolTab::Sensor && !self.sensor_offered() {
+            self.status = crate::tr("Nur für RAW-Dateien").to_string();
+            return;
+        }
         self.set_right_open(true);
         if !self.show_right { return; }
         match w {
@@ -141,7 +145,7 @@ impl App {
         let has_image = if self.in_people() { self.has_photo() } else { self.current.is_some() || self.active_entry().is_some() };
         let mut chosen: Option<ToolTab> = None;
         // a dot under the tools that changed the photo shown (rail_marks.rs)
-        let marks = if self.in_people() { crate::rail_marks::Marks::default() } else { self.active_entry().map(|i| crate::rail_marks::Marks::of(&self.entries[i].settings)).unwrap_or_default() };
+        let marks = self.shown_marks();
         let compare_blocks = self.compare_in_develop();
         let blocked_tip = lr::with_shortcut("Erst den Vergleich beenden", "compare_open");
         // 1.8 (user): beside the panel's header the rail holds only the panel's collapse button (a rail symbol, never
@@ -204,8 +208,9 @@ impl App {
             }
             ui.add_space(6.0);
             let t_sensor = crate::tool_table::tooltip(ToolTab::Sensor);
-            let tip = if compare_blocks { blocked_tip.as_str() } else { t_sensor.as_str() };
-            for (w, icon, tip, enabled) in [(ToolTab::Sensor, crate::tool_table::get(ToolTab::Sensor).icon, tip, has_image && !compare_blocks)] {
+            let offered = self.sensor_offered();
+            let tip = if compare_blocks { blocked_tip.as_str() } else if !offered { crate::tr("Nur für RAW-Dateien") } else { t_sensor.as_str() };
+            for (w, icon, tip, enabled) in [(ToolTab::Sensor, crate::tool_table::get(ToolTab::Sensor).icon, tip, has_image && offered && !compare_blocks)] {
                 let on = active == w && panel_open;
                 let response = lr::tool_rail_button_labeled_marker(ui, icon, None, on, enabled, false, tip, false, 1.0, (active == w).then_some((crate::panel_zones::Side::Right, panel_open)));
                 let (clicked, rect) = (response.clicked() && enabled, response.rect);

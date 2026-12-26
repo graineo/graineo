@@ -55,7 +55,11 @@ impl<'a> PefDecoder<'a> {
     let camera = rawloader.check_supported(tiff.root_ifd())?;
 
     let makernote = if let Some(exif) = tiff.find_first_ifd_with_tag(ExifTag::MakerNotes) {
-      exif.parse_makernote(&mut file.reader(), OffsetMode::Absolute, &[])?
+      // graineo: a makernote that cannot be read is no reason to refuse the file (its metadata are still wanted)
+      exif.parse_makernote(&mut file.reader(), OffsetMode::Absolute, &[]).unwrap_or_else(|e| {
+        warn!("PEF makernote not readable: {}", e);
+        None
+      })
     } else {
       warn!("PEF makernote not found");
       None

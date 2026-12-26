@@ -63,6 +63,10 @@ pub fn refuse() -> Result<(), String> {
 }
 
 fn date_of(backup: &Path) -> String {
+    if let Some(t) = crate::backup::kept_at(backup) {
+        let (y, m, d) = crate::platform::local_date(t);
+        return format!("{y:04}-{m:02}-{d:02}");
+    }
     let n = backup.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     n.trim_start_matches("library-").trim_end_matches(".zst").trim_end_matches(".sqlite").to_string()
 }
@@ -217,19 +221,7 @@ fn process_running(_pid: i32) -> bool {
 
 /// File id of `photo` in a library (by path), `None`: not there.
 fn file_id(c: &Connection, photo: &Path) -> Option<i64> {
-    let dir = crate::nfc(&format!("{}/", photo.parent()?.to_string_lossy().trim_end_matches('/')));
-    let name = crate::nfc(&photo.file_name()?.to_string_lossy());
-    c.query_row(
-        "SELECT d.id FROM root_folder s
-         JOIN folder o ON o.root = s.id AND o.path = substr(?1, length(s.path) + 1)
-         JOIN file d ON d.folder = o.id AND d.name = ?2
-         WHERE substr(?1, 1, length(s.path)) = s.path LIMIT 1",
-        params![dir, name],
-        |r| r.get(0),
-    )
-    .optional()
-    .ok()
-    .flatten()
+    crate::store::file_at(c, photo)
 }
 
 /// Is the photo (still) in the real library?

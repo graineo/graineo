@@ -2,7 +2,7 @@
 //! background, and tidies the store afterwards: files of photos that are no longer in the library go.
 //!
 //! Quiet: one thread at the lowest priority, a short pause after every photo, waits while the user has paused the
-//! background work (`library::upkeep::gate`), resumes at the next start if it did not finish. The old files stay until
+//! background work (`library::upkeep`), resumes at the next start if it did not finish. The old files stay until
 //! the new ones are checked.
 
 use std::collections::HashSet;
@@ -51,7 +51,7 @@ fn run(cache: &preview::Cache, after: After) {
     if !migrate::done(cache) {
         let rep = migrate::run(cache, &rows, &|| {
             // the user may pause the background work; a pause after each photo keeps the disk calm
-            library::upkeep::wait_while_paused(&|| false);
+            drop(library::upkeep::wait_for(library::upkeep::Chore::Care, &library::upkeep::stopping));
             sysdirs::thread::sleep(Duration::from_millis(2));
             true
         });

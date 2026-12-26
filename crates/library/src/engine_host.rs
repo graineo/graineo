@@ -11,6 +11,12 @@ use std::path::{Path, PathBuf};
 /// The library's implementation of the engine's host.
 pub struct LibraryHost;
 
+/// The library for the engine: its threads work on what the user ordered (exports, a photo being opened).
+fn library_of_a_job() -> rusqlite::Result<crate::db::Db> {
+    let _job = crate::conn::as_job();
+    crate::db::Db::standard()
+}
+
 impl Host for LibraryHost {
     fn data_dir(&self) -> PathBuf {
         crate::data_dir()
@@ -87,10 +93,10 @@ impl Host for LibraryHost {
         crate::files::write_atomic(target, content)
     }
     fn export_library_fields(&self, image: i64, original: &Path, f: &mut ExportFields) -> Result<(), String> {
-        let db = crate::db::Db::standard().ok();
+        let db = library_of_a_job().ok();
         // creator, copyright (and with "Alles" title and description): graineo's value, else the original's – also for
         // photos of a viewed folder (GitHub #5)
-        let texts = crate::text_fields::for_export(db.as_ref().map(|d| &d.conn), image, original, f.personal);
+        let texts = crate::text_fields::for_export(db.as_ref().map(|d| &*d.conn), image, original, f.personal);
         f.creator = texts.creator;
         f.copyright = texts.copyright;
         f.texts = texts.extra;
@@ -118,7 +124,7 @@ impl Host for LibraryHost {
         crate::export_meta::jpeg_in_memory(jpeg, original, fields)
     }
     fn export_may_replace(&self, target: &Path, image: i64, beside: bool) -> bool {
-        crate::export_link::may_replace(crate::db::Db::standard().ok().as_ref(), target, image, beside)
+        crate::export_link::may_replace(library_of_a_job().ok().as_ref(), target, image, beside)
     }
     fn export_note_output(&self, written: &Path) {
         crate::export_outputs::note(written);
@@ -127,15 +133,21 @@ impl Host for LibraryHost {
         if image <= 0 || crate::backup_view::active().is_some() {
             return Ok(());
         }
-        let Ok(db) = crate::db::Db::standard() else { return Ok(()) };
-        crate::not_in_catalog::with_retry(|| crate::export_link::take_in(&db, written, image)).map(|_| ()).map_err(|e| e.to_string())
+        crate::export_pending::note(written, image)
+    }
+    fn export_batch_ended(&self) -> Result<(), String> {
+        if crate::backup_view::active().is_some() {
+            return Ok(());
+        }
+        let Ok(db) = library_of_a_job() else { return Ok(()) };
+        crate::export_pending::settle(&db).map(|_| ())
     }
     fn trash(&self, target: &Path) -> Result<(), String> {
         #[cfg(not(target_family = "wasm"))]
         let local = |files: &[PathBuf]| crate::trash_retry::delete_all_text(files);
         #[cfg(target_family = "wasm")]
         let local = |_: &[PathBuf]| Err::<(), String>("no trash in the browser".into());
-        let db = crate::db::Db::standard().ok();
+        let db = library_of_a_job().ok();
         let root_of = |p: &Path| db.as_ref().and_then(|d| crate::pairs::root_of(d, p));
         let targets = crate::trash_batch::Targets { local: &local, is_network: &crate::network_trash::is_network, root_of: &root_of, day: crate::card_import::today() };
         crate::trash_batch::dispose_all(&[target.to_path_buf()], &targets).map(|_| ())
@@ -164,11 +176,11 @@ impl Host for LibraryHost {
         if crate::apple_photos::in_photos_library(path) { crate::apple_originals::original(path) } else { Ok(path.to_path_buf()) }
     }
     fn original_name(&self, image: i64) -> Option<String> {
-        let file = crate::db::Db::standard().ok()?.file_of(image)?;
+        let file = library_of_a_job().ok()?.file_of(image)?;
         crate::apple_originals::original_name(file)
     }
     fn original_source(&self, path: &Path, image: i64) -> Result<OriginalFile, String> {
-        let file = crate::db::Db::standard().ok().and_then(|d| d.file_of(image));
+        let file = library_of_a_job().ok().and_then(|d| d.file_of(image));
         if !crate::apple_photos::in_photos_library(path) {
             return Ok(OriginalFile::of(path, file));
         }
@@ -183,12 +195,12 @@ impl Host for LibraryHost {
         Ok(s)
     }
     fn original_of_image(&self, image: i64) -> Option<OriginalFile> {
-        let d = crate::db::Db::standard().ok()?;
+        let d = library_of_a_job().ok()?;
         let f = d.file_of(image)?;
         Some(OriginalFile::of(&d.file_path(f)?, Some(f)))
     }
     fn export_original(&self, photo: &OriginalFile, pair: Option<&OriginalFile>, dir: &Path, sidecars: bool) -> Result<Vec<PathBuf>, String> {
-        crate::original_export::export(crate::db::Db::standard().ok().as_ref(), photo, pair, dir, sidecars)
+        crate::original_export::export(library_of_a_job().ok().as_ref(), photo, pair, dir, sidecars)
     }
     fn check_write_target(&self, dir: &Path) -> Result<(), String> {
         crate::write_target::check(dir)

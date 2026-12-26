@@ -33,10 +33,15 @@ fn f(e: rusqlite::Error) -> String {
 pub const STALE: i64 = -2;
 
 /// `info` key of the one-time pass over photos with empty fields ([`mark_empty_once`]).
-pub const EMPTY_ONCE_KEY: &str = "metadata_refill_empty_1";
+/// 2 (1.12.1): the reader finds the capture time of TIFF/EP files (Leica M8/M9 and Kodak RAWs keep it in IFD0) and
+/// the shooting data of Sigma SD9/SD10 X3F (property list instead of EXIF).
+pub const EMPTY_ONCE_KEY: &str = "metadata_refill_empty_2";
 
 /// `info` key of the one-time pass over RAWs without a lens name ([`mark_lensless_once`]).
-pub const LENS_ONCE_KEY: &str = "metadata_refill_lens_2";
+/// 3 (1.12.1): Pentax camera JPEGs whose makernote carries a wrong byte-order mark (K-70) name their lens now.
+/// 4 (1.12.1): the makernote readers of Canon, Nikon, Olympus, Panasonic and Sigma and the lens an embedded XMP names
+/// (`aux:Lens`) fill in lenses of RAWs and of camera JPEGs and TIFFs of every maker.
+pub const LENS_ONCE_KEY: &str = "metadata_refill_lens_4";
 
 /// Files read per block (one short write transaction each).
 const BLOCK: usize = 32;
@@ -165,6 +170,21 @@ pub struct Outcome {
     pub changed_files: Vec<i64>,
 }
 
+impl Outcome {
+    /// Add what one block did.
+    fn add(&mut self, part: Outcome) {
+        self.read += part.read;
+        self.changed += part.changed;
+        self.unreachable += part.unreachable;
+        self.undo.files.extend(part.undo.files);
+        self.undo.places.extend(part.undo.places);
+        self.undo.ratings.extend(part.undo.ratings);
+        self.undo.keywords.extend(part.undo.keywords);
+        self.undo.created_keywords.extend(part.undo.created_keywords);
+        self.changed_files.extend(part.changed_files);
+    }
+}
+
 struct Item {
     id: i64,
     path: PathBuf,
@@ -250,8 +270,10 @@ fn reread(db: &Db, list: &[Item], sidecar: Option<crate::meta_source::MetaSource
             .zip(&read)
             .map(|(it, r)| if let (Some(source), true) = (sidecar, r.is_some()) { crate::sidecar_import::sidecar_values(db, it.id, &it.path, &it.format, &mut lists, source).flatten() } else { None })
             .collect();
-        let tx = db.bulk_tx().map_err(f)?;
-        for ((it, r), w) in block.iter().zip(read).zip(side) {
+        // (what one block did; an interrupted block starts over)
+        let part = db.write_block(|tx, _| -> R<Outcome> {
+        let mut out = Outcome::default();
+        for ((it, r), w) in block.iter().zip(&read).zip(&side) {
             let Some(r) = r else {
                 out.unreachable += 1;
                 continue;
@@ -268,7 +290,7 @@ fn reread(db: &Db, list: &[Item], sidecar: Option<crate::meta_source::MetaSource
                 if keep_undo {
                     out.undo.files.push((it.id, old.clone(), exif));
                 }
-                write_values(&tx, it.id, &new, exif_new).map_err(f)?;
+                write_values(tx, it.id, &new, exif_new).map_err(f)?;
                 changed |= new != old;
             }
             // place: only a position the file carries replaces the stored one
@@ -282,12 +304,12 @@ fn reread(db: &Db, list: &[Item], sidecar: Option<crate::meta_source::MetaSource
                     if keep_undo {
                         out.undo.places.push((it.id, before));
                     }
-                    crate::places::store(&tx, it.id, 1, Some((lat, lon))).map_err(f)?;
+                    crate::places::store(tx, it.id, 1, Some((lat, lon))).map_err(f)?;
                     changed = true;
                 }
             }
             if let Some(w) = w {
-                let image: Option<(i64, i64, i64, i64)> = tx.query_row("SELECT id, stars, label, flag FROM image WHERE file = ?1 AND copy IS NULL", [crate::pair_version::mark_owner_file(&tx, it.id)], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).optional().map_err(f)?;
+                let image: Option<(i64, i64, i64, i64)> = tx.query_row("SELECT id, stars, label, flag FROM image WHERE file = ?1 AND copy IS NULL", [crate::pair_version::mark_owner_file(tx, it.id)], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).optional().map_err(f)?;
                 if let Some((image, stars, label, flag)) = image {
                     // each part only where the sidecar says it (a sidecar with a label alone does not clear the stars)
                     let merged = w.merged_marks((stars.clamp(0, 5) as u8, flag.clamp(-1, 1) as i8, label.clamp(0, 5) as u8));
@@ -317,7 +339,9 @@ fn reread(db: &Db, list: &[Item], sidecar: Option<crate::meta_source::MetaSource
                 out.changed_files.push(it.id);
             }
         }
-        tx.commit().map_err(f)?;
+        Ok(out)
+        })?;
+        out.add(part);
         done += block.len();
         progress(done, total);
     }
@@ -438,19 +462,19 @@ pub fn mark_lensless_once(db: &Db) -> R<usize> {
     let ids: Vec<i64> = {
         let mut st = db.conn.prepare("SELECT id, format, camera FROM file WHERE exif > 0 AND status = 0 AND lens IS NULL").map_err(f)?;
         let r = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))).map_err(f)?.collect::<rusqlite::Result<Vec<_>>>().map_err(f)?;
-        // JPEGs of Pentax bodies name their lens by the ID in the makernote, like their RAWs (Pentax DNG are RAWs)
-        r.into_iter().filter(|(_, format, camera)| crate::is_raw(format) || (format == "JPG" && camera.as_deref().is_some_and(|c| c.to_ascii_uppercase().starts_with("PENTAX")))).map(|(id, _, _)| id).collect()
+        // JPEGs and TIFFs of a camera name their lens by the makernote or the embedded XMP, like the RAWs (a file
+        // without a camera name has neither)
+        r.into_iter().filter(|(_, format, camera)| crate::is_raw(format) || (matches!(format.as_str(), "JPG" | "TIFF") && camera.is_some())).map(|(id, _, _)| id).collect()
     };
     // short blocks (the update is repeatable: a row already marked is not touched again)
     for chunk in ids.chunks(2000) {
-        let tx = db.bulk_tx().map_err(f)?;
-        {
+        db.write_block(|tx, _| -> R<()> {
             let mut up = tx.prepare(&format!("UPDATE file SET exif = {STALE} WHERE id = ?1 AND exif > 0")).map_err(f)?;
             for id in chunk {
                 up.execute([id]).map_err(f)?;
             }
-        }
-        tx.commit().map_err(f)?;
+            Ok(())
+        })?;
     }
     db.set_info(LENS_ONCE_KEY, &crate::now().to_string()).map_err(f)?;
     Ok(ids.len())
@@ -665,7 +689,7 @@ mod tests {
         }
         assert_eq!(mark_lensless_once(&l.db).unwrap(), cases.len());
         assert_eq!(refresh_stale(&l.db, 100, &never()).unwrap(), cases.len());
-        crate::exif::add_fixed_lens(&l.db).unwrap();
+        crate::exif::add_fixed_lenses_once(&l.db).unwrap();
         for ((name, _, want), id) in cases.iter().zip(ids) {
             assert_eq!(l.get::<Option<String>>("SELECT lens FROM file WHERE id=?1", id).as_deref(), *want, "{name}");
         }

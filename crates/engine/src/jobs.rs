@@ -183,7 +183,8 @@ pub enum Job {
     /// `large`: also renew the large preview of photos on other drives (a few edited photos; not for thousands)
     /// The fifth field: the photo as it is opened already (on screen or preloaded) by graineo's own chain (RAW or
     /// finished image), rendered from the engine's document instead of opening the file again.
-    Thumbnails { images: Vec<(i64, i64, PathBuf, Settings, Option<crate::DocId>)>, latest: crate::live::Latest, large: bool },
+    /// `visible`: on screen right now, computed ahead of the quiet background work.
+    Thumbnails { images: Vec<(i64, i64, PathBuf, Settings, Option<crate::DocId>)>, latest: crate::live::Latest, large: bool, visible: bool },
     /// A library preview (grid tile, large preview) read from the file as the library's generator makes it
     /// (embedded or fast preview, upright; `library::preview::load_upright`), for a generator without threads of its
     /// own (browser, [`crate::preview_maker`]). Answer [`JobResult::PreviewLoaded`].
@@ -1081,7 +1082,8 @@ pub fn lane(job: &Job) -> crate::threads::Lane {
     match job {
         // the contact print is watched on screen, but its photos arrive one by one and nobody zooms into it meanwhile
         // (the sharp crops of the merge's frames are rendered ahead, as before in their own utility thread)
-        Job::PrepareFull { .. } | Job::Spp { prefetch: true, .. } | Job::MergePeekDetail { .. } => Lane::Ahead,
+        // tiles on screen after an edit of several photos: the user looks at them, the photo being edited comes first
+        Job::PrepareFull { .. } | Job::Spp { prefetch: true, .. } | Job::MergePeekDetail { .. } | Job::Thumbnails { visible: true, .. } => Lane::Ahead,
         // film tiles: the visible ones stay in front (as "Visible" at the film gate, taking turns with the test strip;
         // as "Soon" they waited behind it, measured 16.11.2026), the quiet fill of the others runs in the background
         Job::Thumbnails { .. } | Job::FilmThumbs { background: true, .. } | Job::FillAhead { .. } | Job::RawClip { .. } | Job::FilmCatalog => Lane::Back,
@@ -1129,7 +1131,7 @@ fn card_purpose(job: &Job) -> Option<pools::card::Purpose> {
         Job::RenderFull { .. } | Job::RenderDetailWide { region: None, .. } => Some(Purpose::Full),
         Job::Export { .. } | Job::ExportOriginal { .. } | Job::ExportLut { .. } | Job::ExportLookLut { .. } | Job::ExportLayers { .. } => Some(Purpose::Export),
         Job::PrepareFull { .. } | Job::Spp { prefetch: true, .. } | Job::Prefetch { .. } => Some(Purpose::Preload),
-        Job::Thumbnails { .. } => Some(Purpose::Background),
+        Job::Thumbnails { visible, .. } => Some(if *visible { Purpose::Preload } else { Purpose::Background }),
         _ => None,
     }
 }
@@ -1391,14 +1393,22 @@ pub fn wide_detail_possible(loaded: &Loaded, settings: &Settings) -> bool {
 }
 
 pub fn previews(session: &Session, settings: &Settings) -> Previews {
+    let follows = crate::plan_rules::base_follows(Session::uses_spp(settings), &settings.spp_key(&session.path));
+    if crate::preview_hold::opens_without_noise_reduction(crate::preview_hold::rough_for(&session.cal), settings, follows) {
+        return previews_with(session, &Settings { denoise: false, ..settings.clone() }, false);
+    }
+    previews_with(session, settings, follows)
+}
+
+/// [`previews`]; `base_follows`: the exact base replaces the first picture within moments.
+fn previews_with(session: &Session, settings: &Settings, base_follows: bool) -> Previews {
     let (small, factor) = session.preview_linear(PREVIEW_EDGE);
     let mut sensor = Preview::plain(small.clone(), factor);
     sensor.rescue_rows = session.rescue_rows(factor, small.height).map(Arc::new);
     let sensor = Arc::new(sensor);
     // with the lens profile correction of Sigma's base: same geometry before and after the base arrives; a Merrill photo
     // whose fast base follows within half a second opens without the own noise reduction (`preview_hold.rs`)
-    let follows = crate::plan_rules::base_follows(Session::uses_spp(settings), &settings.spp_key(&session.path));
-    let developed = if crate::preview_hold::first_preview_denoised(&session.cal, settings, &session.path, follows) {
+    let developed = if crate::preview_hold::first_preview_denoised(&session.cal, settings, &session.path, base_follows) {
         Preview::developed_at(small, factor, &session.cal, settings, &session.path)
     } else {
         Preview::developed_at(small, factor, &session.cal, &Settings { denoise: false, ..settings.clone() }, &session.path)
@@ -1432,7 +1442,14 @@ fn exact_base(loaded: &mut Doc, settings: &Settings) {
             drop(session);
             loaded.set_previews(|p| p.spp = spp);
         }
-        Err(e) => crate::log(&format!("{}: exact base failed ({e}), fast preview used", loaded.path.display())),
+        Err(e) => {
+            crate::log(&format!("{}: exact base failed ({e}), fast preview used", loaded.path.display()));
+            if loaded.previews.own_key != settings.own_key(&session.path) {
+                let own = previews_with(&session, settings, false);
+                drop(session);
+                loaded.set_previews(|p| (p.developed, p.own_key) = (own.developed, own.own_key));
+            }
+        }
     }
 }
 
@@ -1668,7 +1685,8 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
             };
             let Ok(s) = session.lock() else { return };
             // the same loaded photo: only the prepared parts change (raw image, path and base stay those of the session)
-            let p = previews(&s, &settings);
+            // asked for because it is needed: with the noise reduction a withheld preview opened without
+            let p = if crate::preview_hold::rough_for(&s.cal) { previews_with(&s, &settings, false) } else { previews(&s, &settings) };
             send(JobResult::Prepared { index, developed: crate::docs::park(id, p.developed), sensor: crate::docs::park(id, p.sensor), own_key: p.own_key });
         }
         Job::Render { index, id, stand, settings, before, full_size, zones, hues, live_thumb } => {
@@ -2409,7 +2427,7 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
             }
             send(JobResult::AutoFilesEnd);
         }
-        Job::Thumbnails { images, latest, large } => {
+        Job::Thumbnails { images, latest, large, visible: _ } => {
             let tile = |previews: &Previews, cal: &develop::Calibration, s: &Settings| {
                 let edge = rawdev::host::get().small_preview_edge() as usize;
                 let r = render_cached(&mut StageCache::default(), previews, cal, s, edge, true);
@@ -2494,6 +2512,7 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
                 export_hold_while_paused();
                 if EXPORT_CANCEL.load(Ordering::SeqCst) {
                     send(JobResult::ExportProgress { done: total, total, message: crate::text!("abgebrochen nach {i} von {total}", i = i, total = total), failed: None, written: None });
+                    enter_exports();
                     return;
                 }
                 // the readable original (Apple Photos: fetched, named as there) and the camera JPEG of a pair
@@ -2544,19 +2563,29 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
             if total == 0 {
                 send(JobResult::ExportProgress { done: 0, total: 0, message: Text::default(), failed: None, written: None });
             }
+            enter_exports();
         }
         Job::Export { items, format, engine, dir, gain_map, allow_missing_profiles, as_print, color_space, options, names } => {
             crate::export_job::run(crate::export_job::Batch { items, format, engine, dir, gain_map, allow_missing_profiles, as_print, color_space, options, names }, send);
+            enter_exports();
         }
     }
 }
 
-/// An export written into a folder of the library joins it, stacked with its original (`library::export_link`);
-/// outside the library nothing happens. A failure only costs the stacking (the sync still finds the file).
+/// Note an exported file for the library (`library::export_pending`); it joins it after the batch
+/// ([`enter_exports`]). The export itself never waits for the library.
 pub(crate) fn take_in_library(written: Option<&PathBuf>, image: i64) {
     let Some(p) = written else { return };
     if let Err(e) = rawdev::host::get().export_take_in(p, image) {
-        eprintln!("export {}: not stacked with its original: {e}", p.display());
+        eprintln!("export {}: not noted for the library: {e}", p.display());
+    }
+}
+
+/// The batch has ended: its files join the library when they lie in one of its folders. What fails stays noted and is
+/// entered later.
+fn enter_exports() {
+    if let Err(e) = rawdev::host::get().export_batch_ended() {
+        eprintln!("export: files not entered into the library yet: {e}");
     }
 }
 
@@ -2632,6 +2661,25 @@ pub fn render_for_output(src: &OutputSource, engine: Engine, space: graineo_colo
         let mut sess = Session::open_for(&src.path, &src.settings).map_err(|e| e.to_string())?;
         develop::export::color::render(&mut sess, &src.settings, engine, space).map(|(img, _)| img).map_err(|e| e.to_string())
     }
+}
+
+/// Longest edge of the photo [`render_for_output_small`] develops from (before crop and rotation).
+pub const OUTPUT_SMALL_EDGE: usize = rawdev::PREVIEW_EDGE;
+
+/// [`render_for_output`] from the photo's preview stage (at most [`OUTPUT_SMALL_EDGE`] pixels long, a large JPEG
+/// decoded at a reduced size) instead of the full resolution, for outputs that need only a small image (print cells
+/// of a contact sheet): the stages of the full development at the size of the fitted view. `None`: this photo has no
+/// such way (Sigma photos, a merged photo whose result is not computed yet) – the caller develops it in full.
+pub fn render_for_output_small(src: &OutputSource, space: graineo_color::Space) -> Result<Option<develop::Rgb16>, String> {
+    if crate::image_kind::of(&src.path) == crate::image_kind::ImageKind::Foveon {
+        return Ok(None);
+    }
+    let mut doc = rawdev::RawDoc::open_preview_for(&src.path, &src.settings, &|| true)?.ok_or_else(|| "abgebrochen".to_string())?;
+    if doc.stands_in() {
+        return Ok(None);
+    }
+    rawdev::lightroom::apply_orientation(&mut doc);
+    rawdev::export::render_color_preview(&doc, &src.settings, space).map(Some)
 }
 
 /// Renames the finished side file `finished` to the destination name without overwriting anything. If the name
@@ -3544,6 +3592,28 @@ use sysdirs::clock::Instant;
         assert!(plain.previews.spp.is_none());
     }
 
+    /// A photo whose fast preview is withheld opens without the own noise reduction; asked for, it is made up for.
+    #[test]
+    fn a_withheld_preview_is_denoised_only_when_needed() {
+        use crate::preview_hold::{needs_preparation, opens_without_noise_reduction as skips};
+        let s = Settings::default();
+        assert!(skips(true, &s, true));
+        assert!(!skips(false, &s, true), "a preview that is shown");
+        assert!(!skips(true, &s, false), "nothing replaces it");
+        assert!(!skips(true, &Settings { monochrome: true, ..s.clone() }, true), "its colour tiles need it");
+        assert!(!skips(true, &Settings { denoise: false, ..s.clone() }, true), "the own pipeline is wanted");
+        let Some(path) = std::env::var_os("GRAINEO_TEST_QUATTRO_HI").map(PathBuf::from).filter(|p| p.is_file()) else { return };
+        let mut l = load(&path, &s, || true).unwrap().unwrap();
+        let wanted = s.own_key(&l.path);
+        l.set_previews(|p| p.own_key = develop::OwnKey { nr: None, ..wanted.clone() });
+        assert!(needs_preparation(&l.data.previews, &s), "no exact base: the preview is what is shown");
+        exact_base(&mut l, &s);
+        assert!(!needs_preparation(&l.data.previews, &s), "the exact base is there");
+        l.set_previews(|p| p.spp = None);
+        l.set_previews(|p| p.own_key = wanted.clone());
+        assert!(!needs_preparation(&l.data.previews, &s));
+    }
+
     /// Measurement behind the rule in `preview_hold.rs` (run by hand, `--ignored --nocapture`): for every X3F below the
     /// folders in `GRAINEO_MEASURE_ROUGH` (separated by `:`) the colour noise of the fast preview and of the exact
     /// view (RMS of the chroma against its 5 × 5 mean, 8 bit), their ratio, and – with `GRAINEO_MEASURE_OUT` – both
@@ -3677,7 +3747,7 @@ use sysdirs::clock::Instant;
         // documented as without a waiting state (nothing in the app freezes when no answer comes)
         let none: Vec<Job> = vec![
             Job::CameraJpeg { index: 0, path: PathBuf::new(), pair_raw: None },
-            Job::Thumbnails { images: vec![], latest: crate::live::Latest::new(0, crate::live::Counter::new(0)), large: false },
+            Job::Thumbnails { images: vec![], latest: crate::live::Latest::new(0, crate::live::Counter::new(0)), large: false, visible: false },
         ];
         for j in &none {
             assert!(terminal_result(j).is_none(), "{}", job_kind(j));
@@ -4805,7 +4875,7 @@ mod wire_tests {
             Job::Variants { index: 3, id: id, list: Default::default(), key: 7 },
             Job::Contact { index: 3, id: id, rows: Default::default(), key: 7, target: ContactTarget::Recipes },
             Job::SceneDistribution { index: 3, id: id, settings: s.clone(), key: 7 },
-            Job::Thumbnails { images: Default::default(), latest: crate::live::Latest::new(4, crate::live::Counter::new(4)), large: true },
+            Job::Thumbnails { images: Default::default(), latest: crate::live::Latest::new(4, crate::live::Counter::new(4)), large: true, visible: true },
             Job::PreviewLoad { job: crate::preview_maker::Request { path: PathBuf::from("/x/a.JPG"), format: "JPG".into(), key: 7, level: 512, orientation: Some(6) } },
             Job::ReadHeaders { files: vec![(PathBuf::from("/x/a.CR2"), "CR2".into())] },
             Job::WbProbe { index: 3, id: id, stand: 7, request: probe_request() },

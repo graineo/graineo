@@ -53,6 +53,25 @@ pub fn first_preview_denoised(cal: &develop::Calibration, s: &develop::Settings,
     !(merrill && base_coming && capture_iso(cal) <= MERRILL_PLAIN_MAX_ISO && s.spp_key(path).engine == develop::spp::SppEngine::Fast)
 }
 
+/// Does a photo whose fast preview is withheld open without the own noise reduction? Nobody sees that preview while the
+/// exact base is on its way, so its noise reduction would be computed for nothing. Its key says so
+/// ([`develop::OwnKey::nr`] empty); it is made up for when the preview is needed after all ([`needs_preparation`]).
+/// Not for black and white: the colour tiles of such a photo come from the own preview.
+pub fn opens_without_noise_reduction(rough: bool, s: &develop::Settings, base_follows: bool) -> bool {
+    enabled() && rough && base_follows && !s.monochrome && s.view == develop::View::Developed && develop::Session::uses_spp(s)
+}
+
+/// Must the own preview be prepared again before a render with these settings (other noise steps or lens correction)?
+/// One without noise reduction is good enough as long as the render starts from the exact base.
+pub fn needs_preparation(p: &crate::docs::PreviewFacts, s: &develop::Settings) -> bool {
+    let wanted = s.own_key(&p.path);
+    if p.own_key == wanted {
+        return false;
+    }
+    let only_noise_missing = p.own_key == develop::OwnKey { nr: None, ..wanted };
+    !(only_noise_missing && !s.monochrome && p.developed_is_spp(s))
+}
+
 /// Switch for comparisons: `GRAINEO_PREVIEW_HOLD=0` shows the fast preview at every ISO as before.
 pub fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

@@ -351,7 +351,7 @@ pub fn execute(db: &Db, plan: &Plan, cache: Option<&Cache>) -> Result<Outcome, S
     let new_root: i64 = tx.query_row("SELECT o.root FROM folder o WHERE o.id = ?1", [plan.folder], |r| r.get(0)).map_err(f)?;
     tx.commit().map_err(f)?;
     // the rows the sync made at the target are gone for good: their developed previews too
-    crate::preview::forget_files(&gone);
+    crate::preview::forget_files(&db.path, &gone);
     out.root = new_root;
     // previews: old key (old path, old size/time) → new key (new path, size/time from the disk)
     let standard;

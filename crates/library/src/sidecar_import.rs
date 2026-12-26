@@ -30,6 +30,7 @@ fn f(e: rusqlite::Error) -> String {
 
 /// What was read for one file (outside the write lock): its sidecar and, through [`crate::meta_source`], the packets
 /// that decide its marks.
+#[derive(Clone)]
 struct Content {
     /// the file's own sidecar (copies, capture time correction …) with the marks of the winning packets laid over it;
     /// `Missing` when the marks come from elsewhere only
@@ -352,8 +353,10 @@ fn block(db: &Db, list: &[Item], mark: bool, lists: &mut Listings, r: &mut Repor
     let pending = crate::meta_source::pending_exists(&db.conn);
     let read: Vec<Option<(bool, Option<Content>)>> = list.iter().map(|it| read_one(db, it, lists, fixed, pending)).collect();
     let beside: Vec<Vec<crate::foreign_beside::Beside>> = list.iter().map(|it| crate::foreign_beside::read(&it.path, lists)).collect();
-    let tx = db.bulk_tx().map_err(f)?;
-    for ((it, got), beside) in list.iter().zip(read).zip(beside) {
+    let before = r.clone();
+    *r = db.write_block(|_, _| -> R<Report> {
+    let mut r = before.clone();
+    for ((it, got), beside) in list.iter().zip(read.iter().cloned()).zip(&beside) {
         let Some((raw, c)) = got else {
             // folder not readable right now: not marked, comes again when it is
             r.unreachable += 1;
@@ -361,7 +364,7 @@ fn block(db: &Db, list: &[Item], mark: bool, lists: &mut Listings, r: &mut Repor
         };
         r.files += 1;
         if !beside.is_empty() {
-            match crate::foreign_beside::record(&db.conn, it.id, &beside) {
+            match crate::foreign_beside::record(&db.conn, it.id, beside) {
                 Ok(n) => r.foreign += n,
                 Err(e) => {
                     r.errors += 1;
@@ -402,7 +405,9 @@ fn block(db: &Db, list: &[Item], mark: bool, lists: &mut Listings, r: &mut Repor
             db.conn.execute("UPDATE file SET xmp_read = 1 WHERE id = ?1", [it.id]).map_err(f)?;
         }
     }
-    tx.commit().map_err(f)
+    Ok(r)
+    })?;
+    Ok(())
 }
 
 /// Read the sidecars of these files now (also the ones read before), if their location is reachable, and mark them read.
@@ -447,8 +452,10 @@ pub fn import_unread_after(db: &Db, max: usize, after: &mut i64, pause: &dyn Fn(
     let mut r = Report::default();
     let t0 = sysdirs::clock::Instant::now();
     let roots = reachable_roots(db)?;
-    // videos: nothing to read
-    db.conn.execute("UPDATE file SET xmp_read = 1 WHERE xmp_read IS NULL AND format = 'VIDEO'", []).map_err(f)?;
+    // videos: nothing to read (looked for first: ordinarily there are none and nothing is written)
+    if db.conn.query_row("SELECT EXISTS(SELECT 1 FROM file WHERE xmp_read IS NULL AND format = 'VIDEO')", [], |r| r.get(0)).map_err(f)? {
+        db.conn.execute("UPDATE file SET xmp_read = 1 WHERE xmp_read IS NULL AND format = 'VIDEO'", []).map_err(f)?;
+    }
     if roots.is_empty() {
         return Ok(r);
     }
@@ -514,7 +521,11 @@ pub fn start_background_import(db_path: PathBuf, pause: fn()) {
                 let mut total = Report::default();
                 let mut after = 0;
                 loop {
-                    match import_unread_after(d, 500, &mut after, &|| pause()) {
+                    let Some(piece) = crate::upkeep::wait_for(crate::upkeep::Chore::Sidecars, &crate::upkeep::stopping) else { break };
+                    match import_unread_after(d, 500, &mut after, &|| {
+                        pause();
+                        piece.next(&crate::upkeep::stopping);
+                    }) {
                         Ok(r) if r.files + r.unreachable > 0 => {
                             PROGRESS_DONE.fetch_add(r.files, Ordering::Relaxed);
                             total.files += r.files;

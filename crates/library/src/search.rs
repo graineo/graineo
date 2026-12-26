@@ -25,7 +25,6 @@ use sysdirs::clock::Instant;
 use rusqlite::params;
 
 use crate::db::{Db, Row};
-use crate::write_priority::BlockTimer;
 
 // ───────────────────────────────────────────── Normalizing
 
@@ -157,78 +156,50 @@ fn index_columns(t: &str) -> (String, String) {
 
 /// Rebuild the full-text index completely. Returns: (documents, milliseconds).
 ///
-/// With an index in place the rebuild is one transaction (a search never sees a half index). Without one (first start,
-/// restored backup; decision E6) nobody searches it yet: it is filled in blocks of [`BUILD_BLOCK`] images, each a
-/// short transaction, so the user's writes (stars, flags) never wait long; the index counts as there only at the end.
+/// Every image is written anew in short blocks ([`update_blocks`]), each entry replaced in one piece: a search during the
+/// rebuild finds every photo by its old or its new texts, and the user's writes (stars, flags) never wait long. An index
+/// that is not there yet (first start, restored backup; decision E6) counts as there only at the end.
 pub fn build_index(db: &Db) -> Result<(usize, u128), String> {
     let f = |e: rusqlite::Error| e.to_string();
     let t = Instant::now();
-    let c = &db.conn;
-    let texts = index_texts(c, None)?;
-    let stepwise = db.info("search_index").is_none();
+    let images: Vec<i64> = {
+        let mut st = db.conn.prepare("SELECT id FROM image ORDER BY id").map_err(f)?;
+        let r = st.query_map([], |r| r.get(0)).map_err(f)?.collect::<rusqlite::Result<_>>().map_err(f)?;
+        r
+    };
     // blocks without automatic merging (restored on every way out); merged once below
-    let automerge_off = stepwise.then(|| AutomergeOff::new(db));
-    let tx = db.bulk_tx().map_err(f)?;
-    tx.execute("DELETE FROM search_word", []).map_err(f)?;
-    tx.execute("DELETE FROM search_trigram", []).map_err(f)?;
-    let mut sorted: Vec<(&i64, &String)> = texts.iter().collect();
-    sorted.sort_unstable_by_key(|(b, _)| **b);
-    if stepwise {
-        // blocks by time (and at most BUILD_BLOCK images), the user's writes get in between
-        let mut tx = Some(tx);
-        let mut timer = BlockTimer::with_budget(FTS_BLOCK_BUDGET);
-        let mut at = 0;
-        while at < sorted.len() {
-            let t = match tx.take() {
-                Some(t) => t,
-                None => db.bulk_tx().map_err(f)?,
-            };
-            timer.restart();
-            let mut n = 0;
-            while at + n < sorted.len() && n < BUILD_BLOCK {
-                let end = (at + n + FTS_STEP).min(sorted.len()).min(at + BUILD_BLOCK);
-                insert_rows(&t, sorted[at + n..end].iter().map(|(b, t)| (**b, t.as_str())))?;
-                n = end - at;
-                if timer.expired() {
-                    break;
-                }
-            }
-            at += n;
-            t.commit().map_err(f)?;
-        }
-        if let Some(t) = tx.take() {
-            t.commit().map_err(f)?;
-        }
-    } else {
-        insert_rows(&tx, sorted.iter().map(|(b, t)| (**b, t.as_str())))?;
-        tx.commit().map_err(f)?;
-    }
+    let automerge_off = AutomergeOff::new(db);
+    update_blocks(db, &images, BUILD_BLOCK)?;
+    update_blocks(db, &entries_without_image(db)?, BUILD_BLOCK)?;
     drop(automerge_off);
     // merge the segments into one (fast searches; a few hundred ms for 25 000 images)
     merge_segments(db, "search_word", "search_word")?;
     merge_segments(db, "search_trigram", "search_trigram")?;
+    let _ = db.set_info(CHECKED_UP_TO, "0");
     let _ = db.set_info("search_index", &crate::now().to_string());
-    Ok((texts.len(), t.elapsed().as_millis()))
+    Ok((images.len(), t.elapsed().as_millis()))
 }
 
-/// Images per transaction while the index is built without an existing one ([`build_index`]).
+/// Images per transaction while the whole index is built ([`build_index`]).
 const BUILD_BLOCK: usize = 2000;
 
 /// Time one transaction of the background index work may take ([`build_index`], [`update_images_in`]): longer than an
 /// ordinary block ([`crate::write_priority::BLOCK_BUDGET`]) because every transaction leaves an FTS segment (see
 /// [`UPDATE_BLOCK`]); a write of the user waits for one such block at most.
-const FTS_BLOCK_BUDGET: std::time::Duration = std::time::Duration::from_millis(90);
+const FTS_BLOCK_BUDGET: std::time::Duration = std::time::Duration::from_millis(60);
 /// Images added between two looks at the clock.
 const FTS_STEP: usize = 16;
 
-/// Merge all segments of an FTS table into one, in small steps (`merge` command, 500 pages each, every step its own
+/// Pages of one merge step: a step cannot be interrupted, a write of the user waits for it.
+const MERGE_PAGES: u32 = 64;
+
+/// Merge all segments of an FTS table into one, in small steps (`merge` command, [`MERGE_PAGES`] pages each, every step its own
 /// short write) instead of one `optimize` that holds the write lock for seconds.
 fn merge_segments(db: &Db, table: &str, column: &str) -> Result<(), String> {
     let f = |e: rusqlite::Error| e.to_string();
     for _ in 0..100_000 {
-        crate::write_priority::yield_to_user(crate::write_priority::MAX_YIELD);
         let before = db.conn.total_changes();
-        db.conn.execute(&format!("INSERT INTO {table}({column}, rank) VALUES('merge', 500)"), []).map_err(f)?;
+        db.conn.execute(&format!("INSERT INTO {table}({column}, rank) VALUES('merge', {MERGE_PAGES})"), []).map_err(f)?;
         if db.conn.total_changes() - before < 2 {
             break;
         }
@@ -308,46 +279,123 @@ fn set_automerge(db: &Db, n: i64) {
 
 fn update_blocks(db: &Db, images: &[i64], block: usize) -> Result<usize, String> {
     let f = |e: rusqlite::Error| e.to_string();
-    let mut timer = BlockTimer::with_budget(FTS_BLOCK_BUDGET);
     let mut at = 0;
     while at < images.len() {
-        let tx = db.bulk_tx().map_err(f)?;
-        timer.restart();
-        let mut n = 0;
-        while at + n < images.len() && n < block {
-            let end = (at + n + FTS_STEP).min(images.len()).min(at + block);
-            let chunk = &images[at + n..end];
-            let texts = index_texts(&db.conn, Some(chunk))?;
-            let list = chunk.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-            tx.execute(&format!("DELETE FROM search_word WHERE rowid IN ({list})"), []).map_err(f)?;
-            tx.execute(&format!("DELETE FROM search_trigram WHERE rowid IN ({list})"), []).map_err(f)?;
-            insert_rows(&tx, chunk.iter().filter_map(|b| texts.get(b).map(|t| (*b, t.as_str()))))?;
-            n = end - at;
-            if timer.expired() {
-                break;
+        at += db.write_block(|tx, timer| -> Result<usize, String> {
+            let mut n = 0;
+            while at + n < images.len() && n < block {
+                let end = (at + n + FTS_STEP).min(images.len()).min(at + block);
+                let chunk = &images[at + n..end];
+                let texts = index_texts(tx, Some(chunk))?;
+                let list = chunk.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+                tx.execute(&format!("DELETE FROM search_word WHERE rowid IN ({list})"), []).map_err(f)?;
+                tx.execute(&format!("DELETE FROM search_trigram WHERE rowid IN ({list})"), []).map_err(f)?;
+                insert_rows(tx, chunk.iter().filter_map(|b| texts.get(b).map(|t| (*b, t.as_str()))))?;
+                n = end - at;
+                if timer.expired_after(FTS_BLOCK_BUDGET) {
+                    break;
+                }
             }
-        }
-        at += n;
-        tx.commit().map_err(f)?;
+            Ok(n)
+        })?;
     }
     Ok(images.len())
 }
 
-/// Add the images the index does not hold yet (new photos of an import or sync) and drop entries of images that are
-/// gone. Incremental, in blocks ([`update_images`]); returns the number of images added.
+/// Entries whose image is gone (looks only at the index's own row tables, see [`update_missing`]).
+fn entries_without_image(db: &Db) -> Result<Vec<i64>, String> {
+    let f = |e: rusqlite::Error| e.to_string();
+    let mut st = db
+        .conn
+        .prepare(
+            "SELECT id FROM search_word_docsize s WHERE NOT EXISTS (SELECT 1 FROM image i WHERE i.id = s.id)
+             UNION SELECT id FROM search_trigram_docsize s WHERE NOT EXISTS (SELECT 1 FROM image i WHERE i.id = s.id)",
+        )
+        .map_err(f)?;
+    let r = st.query_map([], |r| r.get(0)).map_err(f)?.collect::<rusqlite::Result<_>>().map_err(f)?;
+    Ok(r)
+}
+
+/// `info` keys of [`update_missing`]: every image up to this id was compared with the index; when the whole library was
+/// last compared with it (seconds since 1970).
+const CHECKED_UP_TO: &str = "search_checked_image";
+const COMPARED: &str = "search_compared";
+/// The whole library is compared with the index this often: finds what no change announced (an entry lost by an error,
+/// entries of images that went by another way than [`forget`]).
+const COMPARE_EVERY_S: i64 = 24 * 3600;
+
+/// Add the images the index does not hold yet (new photos of an import or sync); once a day, and after
+/// [`compare_soon`], compare the whole library with the index in both directions. Ordinarily looks only at images newer
+/// than the last look. Searching only reads (the index's own `…_docsize` tables: one small row per entry, no texts);
+/// writing goes by row in blocks, each row looked at again ([`update_images`]). Returns the number of images added.
 pub fn update_missing(db: &Db) -> Result<usize, String> {
+    // (the comparison reads much: not beside a job of the user)
+    add_missing(db, crate::upkeep::job_running().is_none())
+}
+
+fn add_missing(db: &Db, may_compare: bool) -> Result<usize, String> {
     let f = |e: rusqlite::Error| e.to_string();
     if db.info("search_index").is_none() {
         return Ok(0);
     }
-    let missing: Vec<i64> = {
-        let mut st = db.conn.prepare("SELECT id FROM image WHERE id NOT IN (SELECT rowid FROM search_word) ORDER BY id").map_err(f)?;
-        let r = st.query_map([], |r| r.get(0)).map_err(f)?.collect::<rusqlite::Result<_>>().map_err(f)?;
-        r
+    let ids = |sql: &str, from: i64| -> Result<Vec<i64>, String> {
+        let mut st = db.conn.prepare(sql).map_err(f)?;
+        let r = st.query_map([from], |r| r.get(0)).map_err(f)?.collect::<rusqlite::Result<_>>().map_err(f)?;
+        Ok(r)
     };
-    db.conn.execute("DELETE FROM search_word WHERE rowid NOT IN (SELECT id FROM image)", []).map_err(f)?;
-    db.conn.execute("DELETE FROM search_trigram WHERE rowid NOT IN (SELECT id FROM image)", []).map_err(f)?;
-    update_images(db, &missing)
+    let number = |key: &str| db.info(key).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    let checked = number(CHECKED_UP_TO);
+    let newest: i64 = db.conn.query_row("SELECT coalesce(max(id), 0) FROM image", [], |r| r.get(0)).map_err(f)?;
+    let now = crate::now();
+    let compare = now - number(COMPARED) >= COMPARE_EVERY_S && may_compare;
+    if compare {
+        // "being compared": a request that comes in meanwhile ([`compare_soon`]) removes it and stays open
+        db.set_info(COMPARED, "0").map_err(f)?;
+    }
+    let missing = ids(
+        "SELECT id FROM image WHERE id > ?1 AND (NOT EXISTS (SELECT 1 FROM search_word_docsize s WHERE s.id = image.id)
+           OR NOT EXISTS (SELECT 1 FROM search_trigram_docsize s WHERE s.id = image.id)) ORDER BY id",
+        if compare { i64::MIN } else { checked },
+    )?;
+    if compare {
+        // (an image that is gone has no texts: only its entries are deleted)
+        update_images(db, &entries_without_image(db)?)?;
+    }
+    let n = update_images(db, &missing)?;
+    if newest != checked {
+        db.set_info(CHECKED_UP_TO, &newest.to_string()).map_err(f)?;
+    }
+    if compare {
+        db.update_info(COMPARED, |v| v.is_some().then(|| now.to_string())).map_err(f)?;
+    }
+    Ok(n)
+}
+
+/// Images came back under their old ids (⌘Z of a removal): the next [`update_missing`] compares everything.
+pub(crate) fn compare_soon(tx: &rusqlite::Connection) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM info WHERE name = ?1", [COMPARED]).map(|_| ())
+}
+
+/// Images about to be deleted (in the transaction `tx`; a virtual copy alone, an original with all its images): their
+/// index entries go with them. A long list is left to [`update_missing`], so that deleting stays quick.
+pub(crate) fn forget(tx: &rusqlite::Connection, images: impl Iterator<Item = i64>) -> rusqlite::Result<()> {
+    const AT_ONCE: usize = 200;
+    let images: Vec<i64> = images.collect();
+    let indexed: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM info WHERE name = 'search_index')", [], |r| r.get(0))?;
+    if !indexed || images.len() > AT_ONCE {
+        return Ok(());
+    }
+    for b in images {
+        let gone: Vec<i64> = tx
+            .prepare_cached("SELECT o.id FROM image i JOIN image o ON o.id = i.id OR (i.copy IS NULL AND o.file = i.file) WHERE i.id = ?1")?
+            .query_map([b], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for id in gone {
+            tx.prepare_cached("DELETE FROM search_word WHERE rowid = ?1")?.execute([id])?;
+            tx.prepare_cached("DELETE FROM search_trigram WHERE rowid = ?1")?.execute([id])?;
+        }
+    }
+    Ok(())
 }
 
 /// Bring the index entry of one image up to date (after a change of its keywords or people) instead of rebuilding
@@ -358,10 +406,8 @@ pub fn update_image(db: &Db, image: i64) -> Result<bool, String> {
         return Ok(false);
     }
     let texts = index_texts(&db.conn, Some(&[image]))?;
-    // a savepoint also works inside the transaction of the caller (blocks of the Apple Photos import)
-    let c = &db.conn;
-    c.execute_batch("SAVEPOINT suche_bild").map_err(f)?;
-    let r: Result<(), String> = (|| {
+    // (inside the transaction of the caller, e.g. a block of the Apple Photos import, a part of that one)
+    db.write_block(|c, _| -> Result<(), String> {
         c.execute("DELETE FROM search_word WHERE rowid = ?1", [image]).map_err(f)?;
         c.execute("DELETE FROM search_trigram WHERE rowid = ?1", [image]).map_err(f)?;
         if let Some(t) = texts.get(&image) {
@@ -370,14 +416,7 @@ pub fn update_image(db: &Db, image: i64) -> Result<bool, String> {
             c.execute("INSERT INTO search_trigram(rowid, text) VALUES(?1, ?2)", params![image, raw]).map_err(f)?;
         }
         Ok(())
-    })();
-    match r {
-        Ok(()) => c.execute_batch("RELEASE suche_bild").map_err(f)?,
-        Err(e) => {
-            let _ = c.execute_batch("ROLLBACK TO suche_bild; RELEASE suche_bild");
-            return Err(e);
-        }
-    }
+    })?;
     Ok(true)
 }
 
@@ -817,6 +856,19 @@ fn only_alnum(s: &str) -> String {
     fold_text(s).chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
+/// A free word as it is looked for in the middle of file names ([`only_alnum`]; "5436" and "DP2M_5436" find
+/// DP2M5436.X3F), or `None` when it is too short for that: three characters, plain digits (a photo's number) two.
+fn name_fragment(text: &str) -> Option<String> {
+    let q = only_alnum(text);
+    let digits = text.trim().bytes().all(|b| b.is_ascii_digit());
+    (q.chars().count() >= if digits { 2 } else { 3 }).then_some(q)
+}
+
+/// Does the file name or the name of the virtual copy contain this [`name_fragment`]?
+fn name_contains(z: &Row, fragment: &str) -> bool {
+    only_alnum(&z.name).contains(fragment) || z.copy.as_deref().is_some_and(|c| only_alnum(c).contains(fragment))
+}
+
 fn text_ok(v: Option<&str>, cmp: &Cmp) -> bool {
     match (v, cmp) {
         (Some(v), Cmp::Text(t)) => fold_text(v).contains(t.as_str()),
@@ -994,12 +1046,12 @@ pub fn needs_file_header(q: &Query) -> bool {
 fn row_word_hits(rows: &[Row], text: &str) -> Vec<bool> {
     let w = fold_text(text);
     let w = w.trim();
-    let flat = only_alnum(text);
+    let fragment = name_fragment(text);
     rows.iter()
         .map(|z| {
             let has = |s: &str| fold_text(s).contains(w);
             (!w.is_empty() && (has(&z.name) || z.copy.as_deref().is_some_and(has) || z.camera.as_deref().is_some_and(|c| has(c) || has(&raw::camera_label(c))) || z.lens.as_deref().is_some_and(has) || has(&z.format) || z.place.as_deref().is_some_and(has)))
-                || (flat.chars().count() >= 3 && (only_alnum(&z.name).contains(&flat) || z.copy.as_deref().is_some_and(|c| only_alnum(c).contains(&flat))))
+                || fragment.as_deref().is_some_and(|q| name_contains(z, q))
         })
         .collect()
 }
@@ -1033,13 +1085,10 @@ fn eval_term(k: &Context, kind: &Kind, index: &HashMap<i64, usize>) -> Vec<bool>
                     }
                 }
             }
-            // file name: substring regardless of _ - . ("5436" and "DP2M_5436" find DP2M5436.X3F)
-            let q = only_alnum(text);
-            if q.chars().count() >= 3 {
+            // file name: substring regardless of _ - .
+            if let Some(q) = name_fragment(text) {
                 for (i, z) in k.rows.iter().enumerate() {
-                    if !v[i] && (only_alnum(&z.name).contains(&q) || z.copy.as_deref().is_some_and(|c| only_alnum(c).contains(&q))) {
-                        v[i] = true;
-                    }
+                    v[i] = v[i] || name_contains(z, &q);
                 }
             }
             v
@@ -1432,8 +1481,24 @@ mod tests {
         // new photos, one removed
         add(1201, 1301);
         c.execute("DELETE FROM file WHERE id = 5", []).unwrap();
-        assert_eq!(update_missing(&db).unwrap(), 100);
+        assert_eq!(add_missing(&db, true).unwrap(), 100);
         assert_eq!(count("jpg"), 1299);
+        assert_eq!(add_missing(&db, true).unwrap(), 0, "nothing new");
+        // the entries of removed photos go once a day
+        c.execute("DELETE FROM file WHERE id = 6", []).unwrap();
+        add_missing(&db, true).unwrap();
+        assert_eq!(count("jpg"), 1299);
+        db.set_info(COMPARED, "0").unwrap();
+        add_missing(&db, true).unwrap();
+        assert_eq!(count("jpg"), 1298);
+        // an entry that got lost, in either index, below the mark: the daily comparison heals it, ⌘Z asks for it at once
+        for table in ["search_word", "search_trigram"] {
+            c.execute(&format!("DELETE FROM {table} WHERE rowid = (SELECT id FROM image WHERE file = 7)"), []).unwrap();
+            assert_eq!(add_missing(&db, true).unwrap(), 0, "{table}: not looked at every time");
+            compare_soon(c).unwrap();
+            assert_eq!(add_missing(&db, true).unwrap(), 1, "{table}");
+        }
+        assert_eq!(count("jpg"), 1298);
         drop(db);
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1639,6 +1704,61 @@ mod tests {
         assert!(only_alnum("DP2M5436.X3F").contains(&only_alnum("5436")));
         assert!(only_alnum("DP2M5436.X3F").contains(&only_alnum("DP2M_5436")));
         assert!(!only_alnum("DP2M5436.X3F").contains(&only_alnum("5437")));
+        // plain digits from two characters on, everything else from three
+        for (q, want) in [("19", Some("19")), (" 19 ", Some("19")), ("191", Some("191")), ("1", None), ("dp", None), ("2m", None), ("2.8", None), ("dp2", Some("dp2")), ("", None)] {
+            assert_eq!(name_fragment(q).as_deref(), want, "{q:?}");
+        }
+    }
+
+    /// Two digits find file names in the middle, two letters do not; the same with and without a catalogue.
+    #[test]
+    fn two_digits_find_the_middle_of_file_names() {
+        let base = std::env::temp_dir().join(format!("graineo-search-digits-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&base).unwrap();
+        let db = Db::open(&base.join("library.sqlite")).unwrap();
+        let c = &db.conn;
+        c.execute("INSERT INTO root_folder(id, path, name, origin) VALUES(1, '/x/', 'x', 'own')", []).unwrap();
+        c.execute("INSERT INTO folder(id, root, path) VALUES(1, 1, '')", []).unwrap();
+        let names = ["DP3M0191.X3F", "IMG_1912.CR2", "IMG_5436.CR2", "19.jpg"];
+        for (i, name) in names.iter().enumerate() {
+            c.execute("INSERT INTO file(id, folder, name, format) VALUES(?1, 1, ?2, 'X')", params![i as i64 + 1, name]).unwrap();
+            c.execute("INSERT INTO image(id, file) VALUES(?1, ?1)", [i as i64 + 1]).unwrap();
+        }
+        build_index(&db).unwrap();
+        let rows: Vec<Row> = names.iter().enumerate().map(|(i, n)| Row { image: i as i64 + 1, file: i as i64 + 1, folder: 1, name: n.to_string(), format: "X".into(), ..Row::default() }).collect();
+        let paths = HashMap::new();
+        for db in [Some(&db), None] {
+            let hits = |q: &str| evaluate(&Context { db, rows: &rows, folder_paths: &paths }, &parse(q));
+            assert_eq!(hits("19"), [true, true, false, true], "catalogue: {}", db.is_some());
+            assert_eq!(hits("191"), [true, true, false, false]);
+            assert_eq!(hits("43"), [false, false, true, false]);
+        }
+        // two letters: beginnings of words only
+        let hits = |q: &str| evaluate(&Context { db: Some(&db), rows: &rows, folder_paths: &paths }, &parse(q));
+        assert_eq!(hits("mg"), [false; 4]);
+        assert_eq!(hits("im"), [false; 4], "a filler word");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Measurement: the name part of the search over 60 000 made-up photos
+    /// (`cargo test --release -p library name_search_speed -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "measurement"]
+    fn name_search_speed() {
+        let rows: Vec<Row> = (0..60_000i64).map(|i| Row { image: i + 1, file: i + 1, folder: 1, name: format!("DP{}M{:04}_{:02}.X3F", i % 3 + 1, i % 10_000, i % 97), format: "X3F".into(), ..Row::default() }).collect();
+        for q in ["19", "191", "ab"] {
+            let mut ms: Vec<f64> = (0..15)
+                .map(|_| {
+                    let t = sysdirs::clock::Instant::now();
+                    let n = name_fragment(q).map_or(0, |f| rows.iter().filter(|z| name_contains(z, &f)).count());
+                    std::hint::black_box(n);
+                    t.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            ms.sort_by(f64::total_cmp);
+            println!("name-search {q:?}: median {:.2} ms, max {:.2} ms, 60000 rows", ms[7], ms[14]);
+        }
     }
 
     #[test]

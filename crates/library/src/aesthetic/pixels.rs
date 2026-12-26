@@ -102,9 +102,9 @@ pub(crate) fn score_with_plan(db: &Db, s: &dyn AestheticScorer, files: &[i64], o
                 break;
             }
             if opt.background {
-                while crate::upkeep::may_run(crate::upkeep::Chore::Vectors).is_err() || super::job::foreground_running() {
+                while crate::upkeep::may_run(crate::upkeep::Chore::Scores).is_err() || super::job::foreground_running() {
                     status::set_waiting(lane, true);
-                    if opt.cancel.load(Ordering::Relaxed) {
+                    if opt.cancel.load(Ordering::Relaxed) || crate::upkeep::chore_paused(crate::upkeep::Chore::Scores) {
                         return Ok(());
                     }
                     std::thread::sleep(Duration::from_secs(2));
@@ -168,11 +168,12 @@ pub fn background(db: &Db) -> usize {
     let Ok(s) = super::scorer(db, ScorerKind::Topiq) else { return 0 };
     let _work = status::begin(Lane::Background, ScorerKind::Topiq, Doing::Scoring, 0, todo.len());
     let opt = Run { cancel: &NEVER, report: &|p| status::progress(Lane::Background, p), background: true, throttle: 2.0 };
+    let Some(_piece) = crate::upkeep::turn_of(crate::upkeep::Chore::Scores) else { return 0 };
     let n = crate::linalg::with_quiet(|| score_files(db, s.as_ref(), &todo, &opt)).unwrap_or_else(|e| {
         eprintln!("aesthetic {}: {e}", s.id());
         0
     });
-    crate::upkeep::done(crate::upkeep::Chore::Vectors);
+    crate::upkeep::done(crate::upkeep::Chore::Scores);
     n
 }
 

@@ -98,6 +98,7 @@ Duplikate · werden gesucht …	重複 · 検索中…
  · {a} ausgewählt	 · {a}枚選択中
 Vorschauen: noch {a} · {b} MB	プレビュー: 残り{a} · {b} MB
 Einträge entfernen …	項目を削除…
+Vorschauen vergrößern: noch {n}	プレビューを拡大: 残り{n}
 Vorschauen: noch {a}	プレビュー: 残り{a}
 Ähnlich in der Bedeutung	意味が近いもの
 {a} Fotos nach Bild- und Beschreibungsinhalt, ohne passendes Wort	単語ではなく、画像と説明の内容で一致した写真{a}枚
@@ -2882,6 +2883,7 @@ Ordner verschoben	フォルダを移動しました
 Offline-Kopie, andere Laufwerke	オフラインコピー、他のドライブ
 Offline-Kopien	オフラインコピー
 Alle Fotos auf anderen Laufwerken in dieser Größe: etwa {gb}	他のドライブ上のすべての写真をこのサイズで保存した場合：約 {gb}
+Alle Fotos in dieser Größe: etwa {gb}	すべての写真をこのサイズで保存した場合：約 {gb}
 Auf diesem Mac sind nur noch {free} frei. Offline-Kopien entstehen nur, solange mindestens {min} frei bleiben; es wird nichts gelöscht.	このMacの空き容量は {free} しかありません。オフラインコピーは {min} 以上の空きが残る間だけ作成されます。何も削除されません。
 „{a}“ bleibt als fehlend markiert.	「{a}」は欠落としてマークされたままです。
 {a} Dateien heißen gleich, sind aber anders groß – sie bleiben als fehlend markiert, bis der Abgleich sie prüft.	{a} 個のファイルは名前が同じでもサイズが異なるため、同期で確認されるまで欠落としてマークされたままです。
@@ -3399,7 +3401,6 @@ ISO	ISO
 Ausschuss	除外
 Kopie	コピー
 Bildtext	キャプション
-Beginne …	開始中…
 Aufnahmedaten lesen …	撮影データを読み込み中…
 Suchindex aufbauen …	検索インデックスを作成中…
 Stichwort {a}	キーワード {a}
@@ -5869,7 +5870,6 @@ Noch keine Serien oder Stapel	シリーズやスタックはまだありませ�
 Erst ein Foto auswählen	先に写真を選択してください
 Das Foto liegt in keiner Serie und keinem Stapel	この写真はどのシリーズにもスタックにも属していません
 Serien: warten auf den Suchindex	シリーズ：検索インデックスを待機中
-Serien werden gesucht … {d} von {n} Tagen	シリーズを検索中…{n}日中{d}日
 gedrosselt: Stromsparmodus	減速中：低電力モード
 Serien sind Fotos kurz nacheinander mit gleichem Motiv. Die Erkennung läuft leise im Hintergrund und nutzt nur die Vorschauen. Eigene Stapel: Fotos auswählen, Foto → Als Stapel bündeln ({g}); sichten: Foto → Serie sichten ({r}).	シリーズとは、同じ被写体を短い間隔で続けて撮った写真です。検出はバックグラウンドで静かに行われ、プレビューだけを使います。自分でスタックを作るには写真を選択して 写真 → スタックにまとめる（{g}）。選別：写真 → シリーズを選別（{r}）。
 Erkennung aus	検出オフ
@@ -5881,8 +5881,6 @@ Der Suchindex wird zuerst gebaut (höchstens 5 Minuten), danach beginnt die Such
 Suche … {d} von {n} Fotos{s}	検索中…{n}枚中{d}枚{s}
 Serien werden gesucht … {d} von {n} Fotos{s}	シリーズを検索中…{n}枚中{d}枚{s}
 Der Bildinhalt der Fotos wird aus den Vorschauen verglichen.	写真の内容をプレビューで比較しています。
-Suche … {d} von {n} Tagen{s}	検索中…{n}日中{d}日{s}
-Serien werden gesucht … {d} von {n} Tagen{s}	シリーズを検索中…{n}日中{d}日{s}
 Die Fotos jedes Aufnahmetags werden zu Serien gruppiert.	撮影日ごとに写真をシリーズにまとめています。
 Suche …{s}	検索中…{s}
 Serien werden gesucht …{s}	シリーズを検索中…{s}
@@ -7767,7 +7765,6 @@ Serien werden gesucht	シリーズを検索中
 Serien werden vorbereitet	シリーズを準備中
 Suchindex wird gebaut	検索インデックスを作成中
 {d} von {n} Fotos{s}	{n} 枚中 {d} 枚{s}
-{d} von {n} Tagen{s}	{n} 日中 {d} 日{s}
 Serien warten auf Vorschauen	シリーズはプレビュー待ち
 noch {n} Fotos	残り {n} 枚
 beginnt gleich	まもなく開始
@@ -8246,11 +8243,11 @@ keine Grafikkarte mehr nutzbar, bis zum Neustart	再起動までグラフィッ�
 Grafikkarte kurz ausgefallen, danach neu gestartet	グラフィックカードが一時的に停止し、再起動しました
 Automatisch übertragen: an – jede Änderung gilt für alle {n} ausgewählten Fotos	自動同期: オン – すべての変更が選択した {n} 枚の写真に適用されます
 Automatisch auf {n} übertragen	{n} 枚に自動同期
-Auf {n} übertragen	{n} 枚に同期中
+Automatisch übertragen	自動同期
 Jede Änderung am offenen Foto gilt auch für die übrigen ausgewählten Fotos (nur die geänderten Werte; Freistellen, Masken und Retusche nicht). ⌘Z nimmt sie auf allen zurück.	開いている写真への変更は、選択した他の写真にも適用されます（変更した値のみ。切り抜き、マスク、レタッチは除く）。⌘Z ですべて元に戻します。
 Auf {n} Fotos übertragen; {a} übersprungen: Original nicht erreichbar	{n} 枚に同期しました。{a} 枚をスキップ: オリジナルにアクセスできません
 Auf {n} Fotos übertragen	{n} 枚に同期しました
-Automatisch übertragen ein/aus (Entwickeln, mehrere Fotos ausgewählt)	自動同期のオン/オフ（現像、複数の写真を選択時）
+Automatisch übertragen ein/aus (mehrere Fotos ausgewählt)	自動同期のオン/オフ（複数の写真を選択時）
 Eigenes Format	カスタム
 Als Format merken	比率を保存
 Klicken zum Eintippen · waagerecht ziehen zum Verstellen · Doppelklick: zurücksetzen · ⌥ beim Ziehen: fein, zeigt ausgefressene Lichter · ↑/↓ über dem Regler	クリックで入力 · 横にドラッグで調整 · ダブルクリック: リセット · ドラッグ中に ⌥: 微調整、白飛びした部分を表示 · スライダー上で ↑/↓
@@ -9177,13 +9174,13 @@ Gibt {a} frei. Alle Offline-Kopien werden gelöscht und bei Bedarf neu erzeugt.	
 Merkt sich die Bearbeitungsstände der Vorschauen; dazu Gesichtsbilder und entpackte Filmdaten. Wird nie geleert.	プレビューの編集状態のほか、顔画像と展開済みのフィルムデータを保持します。削除されることはありません。
 Offline-Kopien von Fotos auf verbundenen Laufwerken werden gelöscht und bei Bedarf neu erzeugt. Die Kopien nicht verbundener Laufwerke bleiben.	接続されているドライブ上の写真のオフラインコピーを削除し、必要になると再び作ります。接続されていないドライブのコピーは残ります。
 Zwischenspeicher pausiert: nur noch {f} frei.	中間データは一時停止中：空きは {f} のみ。
-• **Kleine Vorschauen und Zwischenspeicher** – lassen sich jederzeit leeren und entstehen bei Bedarf neu.\n• **Offline-Kopien** – zeigen Fotos auf anderen Laufwerken; Leeren nur nach Rückfrage, die Kopien nicht verbundener Laufwerke nur auf ausdrücklichen Wunsch.\n• **Apple-Fotos-Originale** – Arbeitskopien aus iCloud, höchstens 2 GB.\n• **System-Daten, Module, Protokolle, Sicherungen, Bibliothek** – werden hier nicht geleert.\n\nDer Balken zeigt den Anteil an der Summe; das Ordnersymbol zeigt den Speicherort. Unter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien (die kleine Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben); es wird nichts gelöscht.	• **小プレビューと中間データ** – いつでも空にでき、必要になると再び作られます。\n• **オフラインコピー** – 他のドライブ上の写真を表示します。空にするのは確認の後のみで、接続されていないドライブのコピーは明示的に求めた場合のみです。\n• **Apple 写真のオリジナル** – iCloud からの作業用コピー、最大 2 GB。\n• **システムデータ、モジュール、ログ、バックアップ、ライブラリ** – ここでは空にされません。\n\nバーは合計に占める割合を、フォルダアイコンは保存場所を示します。空き容量が約 21 GB を下回ると、新しいプレビューとオフラインコピーは作られません（編集中の写真の小プレビューは引き続き書き込まれます）。何も削除されません。
+• **Vorschauen und Zwischenspeicher** – lassen sich jederzeit leeren und entstehen bei Bedarf neu.\n• **Offline-Kopien** – zeigen Fotos auf anderen Laufwerken; Leeren nur nach Rückfrage, die Kopien nicht verbundener Laufwerke nur auf ausdrücklichen Wunsch.\n• **Apple-Fotos-Originale** – Arbeitskopien aus iCloud, höchstens 2 GB.\n• **System-Daten, Module, Protokolle, Sicherungen, Bibliothek** – werden hier nicht geleert.\n\nDer Balken zeigt den Anteil an der Summe; das Ordnersymbol zeigt den Speicherort. Unter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien (die Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben); es wird nichts gelöscht.	• **小プレビューと中間データ** – いつでも空にでき、必要になると再び作られます。\n• **オフラインコピー** – 他のドライブ上の写真を表示します。空にするのは確認の後のみで、接続されていないドライブのコピーは明示的に求めた場合のみです。\n• **Apple 写真のオリジナル** – iCloud からの作業用コピー、最大 2 GB。\n• **システムデータ、モジュール、ログ、バックアップ、ライブラリ** – ここでは空にされません。\n\nバーは合計に占める割合を、フォルダアイコンは保存場所を示します。空き容量が約 21 GB を下回ると、新しいプレビューとオフラインコピーは作られません（編集中の写真の小プレビューは引き続き書き込まれます）。何も削除されません。
 Zwischenspeicher	中間データ
 System-Daten	システムデータ
 Es werden etwa {a} entfernt: die ältesten Zwischenspeicher und die am längsten nicht angesehenen Vorschauen erreichbarer Fotos. Sie entstehen bei Bedarf neu. Offline-Kopien anderer Laufwerke und Vorschauen nicht erreichbarer Fotos bleiben.	約 {a} が削除されます：最も古い中間データと、最も長く表示されていない、アクセス可能な写真のプレビュー。必要になると再び作られます。他のドライブのオフラインコピーと、アクセスできない写真のプレビューは残ります。
 Vorschauen (auch mit Entwicklung, auch von verbundenen externen Laufwerken), Diashow-Bilder von Fotos auf diesem Mac und Zwischenspeicher. Offline-Kopien anderer Laufwerke zählen nicht; Vorschauen nicht erreichbarer Fotos werden nie gekürzt.	プレビュー（現像付きや、接続中の外付けドライブのものを含む）、この Mac 上の写真のスライドショー画像、中間データ。他のドライブのオフラインコピーは含まれません。アクセスできない写真のプレビューは削減されません。
 • **Auto** (Standard) – 10 % des Laufwerks, mindestens 5 GB, höchstens 50 GB.\n• **10 bis 100 GB** – eine feste Grenze.\n• **Unbegrenzt** – es wird nie etwas automatisch entfernt.\n\nGezählt werden Vorschauen (auch mit Entwicklung, auch von verbundenen externen Laufwerken), die Diashow-Bilder von Fotos auf diesem Mac und der Zwischenspeicher. Offline-Kopien von Fotos auf anderen Laufwerken zählen nicht, sie haben eine eigene Obergrenze; Vorschauen nicht erreichbarer Fotos werden nie gekürzt.\n\nIst es mehr, entfernt graineo im Hintergrund, sobald der Mac nichts anderes tut, das Älteste zuerst, bis etwa 90 % der Grenze erreicht sind; die zuletzt benutzten Vorschauen bleiben. Entfernte Vorschauen entstehen bei Bedarf neu.	• **自動**（標準）– ドライブの 10 %、最小 5 GB、最大 50 GB。\n• **10〜100 GB** – 固定の上限。\n• **無制限** – 自動では何も削除されません。\n\n対象は、プレビュー（現像付きや、接続中の外付けドライブのものを含む）、この Mac 上の写真のスライドショー画像、中間データです。他のドライブ上の写真のオフラインコピーは対象外で、独自の上限があります。アクセスできない写真のプレビューは削減されません。\n\n超えている場合、Mac が空いたときにバックグラウンドで古いものから、上限の約 90 % になるまで削除します。最近使ったプレビューは残ります。削除したプレビューは必要になると再び作られます。
-• **Kleine Vorschau** – 512, 1024 oder 1280 px für Raster, Filmstreifen, Suche und als Platzhalter beim Öffnen. Neu installiert: 1280 px; ein Update mit vorhandenen Vorschauen behält 512 px. Bearbeitete Fotos zeigen ihre Entwicklung.\n• **Offline-Kopie** – nur für Fotos auf anderen Laufwerken (NAS, externe Platten); sie zeigt das Foto auch ohne das Laufwerk. Die Diashow legt ihre entwickelten Bilder in Bildschirmgröße am selben Platz ab; bei Fotos auf diesem Mac zählen sie zur Cache-Obergrenze.\n• **Obergrenze Offline-Kopien** – eine eigene Grenze: Keine Grenze (Standard), 10, 20, 50 oder 100 GB.\n\nUnter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien; die kleine Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben. Es wird nichts gelöscht.	• **小プレビュー** – グリッド、フィルムストリップ、検索、および開く際のプレースホルダー用の 512、1024、1280 px。新規インストールでは 1280 px、既存のプレビューがある状態でのアップデートでは 512 px のままです。編集済みの写真は現像結果を表示します。\n• **オフラインコピー** – 他のドライブ（NAS、外付けディスク）上の写真専用。ドライブがなくても写真を表示します。スライドショーは現像した画像を画面サイズで同じ場所に保存し、この Mac 上の写真のものはキャッシュの上限に含まれます。\n• **オフラインコピーの上限** – 独自の上限：制限なし（標準）、10、20、50、100 GB。\n\n空き容量が約 21 GB を下回ると、新しいプレビューとオフラインコピーは作られません。編集中の写真の小プレビューは引き続き書き込まれます。何も削除されません。
+• **Vorschau** – 512, 1024, 1280 oder 2048 px für Raster, Filmstreifen, Suche und als Platzhalter beim Öffnen. Neu installiert: 1280 px; ein Update mit vorhandenen Vorschauen behält 512 px. Bearbeitete Fotos zeigen ihre Entwicklung.\n• **Offline-Kopie** – nur für Fotos auf anderen Laufwerken (NAS, externe Platten); sie zeigt das Foto auch ohne das Laufwerk. Die Diashow legt ihre entwickelten Bilder in Bildschirmgröße am selben Platz ab; bei Fotos auf diesem Mac zählen sie zur Cache-Obergrenze.\n• **Obergrenze Offline-Kopien** – eine eigene Grenze: Keine Grenze (Standard), 10, 20, 50 oder 100 GB.\n\nUnter etwa 21 GB freiem Platz entstehen keine neuen Vorschauen und Offline-Kopien; die Vorschau eines gerade bearbeiteten Fotos wird weiter geschrieben. Es wird nichts gelöscht.	• **プレビュー** – グリッド、フィルムストリップ、検索、および開く際のプレースホルダー用の 512、1024、1280、2048 px。新規インストールでは 1280 px、既存のプレビューがある状態でのアップデートでは 512 px のままです。編集済みの写真は現像結果を表示します。\n• **オフラインコピー** – 他のドライブ（NAS、外付けディスク）上の写真専用。ドライブがなくても写真を表示します。スライドショーは現像した画像を画面サイズで同じ場所に保存し、この Mac 上の写真のものはキャッシュの上限に含まれます。\n• **オフラインコピーの上限** – 独自の上限：制限なし（標準）、10、20、50、100 GB。\n\n空き容量が約 21 GB を下回ると、新しいプレビューとオフラインコピーは作られません。編集中の写真の小プレビューは引き続き書き込まれます。何も削除されません。
 Lightroom-Vorschauen	Lightroomプレビュー
 Lightroom-Vorschauen neu rechnen	Lightroomプレビューを再計算
 Frequenzrauschen	バンディングノイズ
@@ -9417,6 +9414,7 @@ signiert	署名付き
 Prüfung	検証に失敗
 Zeichensatz	文字セット
 zu groß	大きすぎる
+1 Datei wird geändert. Die Bilddaten bleiben unverändert.	1 個のファイルが変更されます。画像データは変更されません。
 {n} Dateien werden geändert. Die Bilddaten bleiben unverändert.	{n} 個のファイルが変更されます。画像データは変更されません。
 Künftige Änderungen werden in die Dateien geschrieben.	今後の変更はファイルに書き込まれます。
 Der alte Ort ist nicht erreichbar	以前の場所にアクセスできません
@@ -9490,3 +9488,12 @@ Geschätzte Dauer: etwa {a}	推定所要時間: 約 {a}
 Die Modelldateien werden gelöscht. Funktionen, die das Modell brauchen, sind danach aus.	モデルファイルが削除されます。このモデルを必要とする機能は使えなくなります。
 Die Dateien bleiben unverändert.	ファイルは変更されません。
 Die gewählten Bereiche des Haupt-Fotos ersetzen die Einstellungen von {n} weiteren ausgewählten Fotos.	メイン写真の選択した項目が、選択中の他の {n} 枚の設定を置き換えます。
+Nur bei Sortierung „Eigene Reihenfolge“	並べ替えが「カスタム順」のときのみ
+1 automatische Serie auflösen?	自動シリーズ 1 件を解除しますか？
+{n} automatische Serien auflösen?	自動シリーズ {n} 件を解除しますか？
+Gesichtete und geänderte Serien und Stapel bleiben.	選別済み・変更済みのシリーズとスタックは残ります。
+Auflösen	解除
+1 Serie aufgelöst	シリーズ 1 件を解除しました
+{n} Serien aufgelöst	{n} 件のシリーズを解除しました
+Entwickelte Vorschauen	現像済みプレビュー
+Vor Wiederherstellung	復元前

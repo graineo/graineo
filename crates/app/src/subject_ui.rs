@@ -343,6 +343,7 @@ pub(crate) fn store(data: Arc<RasterData>, path: &Path, basis: serde_json::Value
     let path = path.to_path_buf();
     STORING.fetch_add(1, Ordering::SeqCst);
     let spawned = sysdirs::thread::Builder::new().name("mask-raster-store".into()).spawn(move || {
+        let _user = library::conn::as_user();
         pools::platform::set_priority(pools::platform::Priority::Utility);
         if let Err(e) = store_now(&data, &path, &basis) {
             engine::log(&format!("mask raster not stored: {e}"));

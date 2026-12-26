@@ -690,11 +690,12 @@ pub fn run(db: &Db, stage: Stage, cancel: &AtomicBool, report: &dyn Fn(Progress)
             let t = Instant::now();
             let texts: Vec<&str> = chunk.iter().map(|x| x.1.as_str()).collect();
             let vecs = tower.embed(&texts)?;
-            let tx = db.bulk_tx().map_err(|e| e.to_string())?;
-            for ((file, _), v) in chunk.iter().zip(&vecs) {
-                tx.execute("INSERT OR REPLACE INTO text_vector_model(file, model, vec) VALUES(?1, ?2, ?3)", rusqlite::params![file, d.repo(), blob(v)]).map_err(|e| e.to_string())?;
-            }
-            tx.commit().map_err(|e| e.to_string())?;
+            db.write_block(|tx, _| -> Result<(), String> {
+                for ((file, _), v) in chunk.iter().zip(&vecs) {
+                    tx.execute("INSERT OR REPLACE INTO text_vector_model(file, model, vec) VALUES(?1, ?2, ?3)", rusqlite::params![file, d.repo(), blob(v)]).map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            })?;
             let n = ((i + 1) * 8).min(open.len()) as i64;
             report(Progress { stage, done: n, total, run_done: n, since, part: "Beschreibungen", recent: None, moved: since });
             std::thread::sleep(t.elapsed().mul_f64(factor));

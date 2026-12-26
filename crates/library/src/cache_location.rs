@@ -887,6 +887,8 @@ mod tests {
     fn run_with_own_data_folder_takes_places_below_it_only() {
         // only this test sets the variable in this crate's tests that read it
         let data = tmp("allow");
+        // the run's own data folder comes back at the end: the tests after this one must keep it
+        let before = std::env::var_os("GRAINEO_DATA_DIR");
         // SAFETY: no other test of this module reads the variable
         unsafe {
             std::env::set_var("GRAINEO_DATA_DIR", &data);
@@ -910,7 +912,10 @@ mod tests {
         unsafe { std::env::remove_var("GRAINEO_CACHE_LOCATION_ALLOW") };
         assert!(!allowed_in_run(Path::new("/Users/x/Desktop")));
         assert!(allowed_in_run(&data.join("a")));
-        unsafe { std::env::remove_var("GRAINEO_DATA_DIR") };
+        match before {
+            Some(v) => unsafe { std::env::set_var("GRAINEO_DATA_DIR", v) },
+            None => unsafe { std::env::remove_var("GRAINEO_DATA_DIR") },
+        }
         let _ = std::fs::remove_dir_all(data);
     }
 }

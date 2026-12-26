@@ -184,7 +184,7 @@ pub fn body(ui: &mut egui::Ui, s: &mut Settings, d: &Settings, index: usize) {
         let options: Vec<(Shape, &str)> = Shape::ALL.iter().map(|&k| (k, shape_symbol(k))).collect();
         let tips: Vec<&str> = Shape::ALL.iter().map(|&k| k.label().1).collect();
         let mut chosen = sh;
-        let row = lr::SegRow { tips: &tips, pad: 6.0, fill: false, label_w: 52.0 };
+        let row = lr::SegRow { tips: &tips, locked: &[], pad: 6.0, fill: false, label_w: 52.0 };
         if lr::labeled_segmented(ui, "Form", &mut chosen, &options, row) && chosen != sh {
             crate::history::reset_gesture();
             p = shape::snap(p, chosen);

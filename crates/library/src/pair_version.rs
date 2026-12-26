@@ -297,7 +297,8 @@ pub fn adopt_jpeg_marks(db: &Db) -> R<usize> {
     let mut keywords: Vec<(i64, Vec<i64>)> = Vec::new();
     for chunk in pairs.chunks(ADOPT_BATCH) {
         let t = crate::now();
-        let tx = db.conn.unchecked_transaction().map_err(f)?;
+        let (marked, kws) = db.write_block(|tx, _| -> R<(Vec<i64>, Vec<(i64, Vec<i64>)>)> {
+        let (mut marked, mut kws) = (Vec::new(), Vec::new());
         {
             let mut get = tx.prepare_cached("SELECT stars, flag, label FROM image WHERE id = ?1").map_err(f)?;
             let mut put = tx.prepare_cached("UPDATE image SET stars = ?2, flag = ?3, label = ?4, changed = ?5, rating_time = ?5 WHERE id = ?1").map_err(f)?;
@@ -310,15 +311,18 @@ pub fn adopt_jpeg_marks(db: &Db) -> R<usize> {
                 let new = (pick(rs, js), pick(rf, jf), pick(rl, jl));
                 if new != (rs, rf, rl) {
                     put.execute(params![raw, new.0, new.1, new.2, t]).map_err(f)?;
-                    got.insert(raw);
+                    marked.push(raw);
                 }
                 let k = kw.query_map([jpg], |r| r.get(0)).map_err(f)?.collect::<rusqlite::Result<Vec<i64>>>().map_err(f)?;
                 if !k.is_empty() {
-                    keywords.push((raw, k));
+                    kws.push((raw, k));
                 }
             }
         }
-        tx.commit().map_err(f)?;
+        Ok((marked, kws))
+        })?;
+        got.extend(marked);
+        keywords.extend(kws);
     }
     // keywords: the usual way (only new ones are written; search entry and sidecar follow), one short step per RAW
     for (raw, k) in keywords {

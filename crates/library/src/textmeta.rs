@@ -12,6 +12,7 @@ use crate::db::Db;
 
 /// What one look at a file gives: the words for the search and the fields of the catalogue
 /// (`crate::text_fields::store_read`).
+#[derive(Clone)]
 pub struct Read {
     pub search: String,
     pub fields: crate::meta_read::FileMeta,
@@ -75,8 +76,9 @@ pub(crate) fn retry_unreadable_once(db: &Db) {
 pub(crate) fn store(c: &rusqlite::Connection, id: i64, t: Read, readable: bool) -> rusqlite::Result<()> {
     // not readable right now: -1 (again at the next start) instead of "read, no text"
     let state = if t.search.is_empty() && !readable { -1 } else { 1 };
-    c.execute("UPDATE file SET text_read=?3, textmeta=?2 WHERE id=?1", params![id, Some(t.search).filter(|t| !t.is_empty()), state])?;
-    if readable {
+    let there = c.execute("UPDATE file SET text_read=?3, textmeta=?2 WHERE id=?1", params![id, Some(t.search).filter(|t| !t.is_empty()), state])? > 0;
+    // removed from the library meanwhile: nothing to keep its texts at
+    if readable && there {
         crate::text_fields::store_read(c, id, &t.fields)?;
     }
     Ok(())
@@ -101,12 +103,13 @@ pub fn backfill(db: &Db, max: usize, cancel: &AtomicBool) -> Result<usize, Strin
     let mut n = 0;
     for chunk in open_set.chunks(64) {
         let read_result: Vec<(i64, Read, bool)> = chunk.iter().map(|(id, p, _)| (*id, read(Path::new(p)), std::fs::File::open(p).is_ok())).collect();
-        let tx = db.conn.unchecked_transaction().map_err(f)?;
-        for (id, t, readable) in read_result {
-            store(&tx, id, t, readable).map_err(f)?;
-            n += 1;
-        }
-        tx.commit().map_err(f)?;
+        db.write_block(|tx, _| -> Result<(), String> {
+            for (id, t, readable) in &read_result {
+                store(tx, *id, t.clone(), *readable).map_err(f)?;
+            }
+            Ok(())
+        })?;
+        n += read_result.len();
         if cancel.load(Ordering::Relaxed) {
             break;
         }

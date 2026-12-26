@@ -36,7 +36,8 @@ impl LibraryView {
         }
         let slot: Counted = Arc::new(Mutex::new(None));
         let (out, at, c) = (slot.clone(), dir.clone(), ctx.clone());
-        crate::ui_threads::spawn(engine::threads::Lane::Back, move || {
+        // (the click waits for the question; with the lowest priority it did not come for minutes on a busy computer)
+        crate::ui_threads::spawn(engine::threads::Lane::Front, move || {
             let r = Db::read_only(&library::db_path()).map_err(|e| e.to_string()).and_then(|db| library::folder_model::whole_folder_preview(&db, &at));
             *out.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, r));
             c.request_repaint();

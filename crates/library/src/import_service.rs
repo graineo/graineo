@@ -199,7 +199,7 @@ impl Config {
 /// see [`holds`]).
 static HELD: Mutex<Vec<(String, Vec<String>)>> = Mutex::new(Vec::new());
 /// Services with an order running or waiting for its turn (one in the app; tests run several).
-static ACTIVE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static ACTIVE: Mutex<Vec<(usize, crate::upkeep::Job)>> = Mutex::new(Vec::new());
 
 /// Is an import running or queued? (Series, faces and quitting wait or ask meanwhile.)
 pub fn active() -> bool {
@@ -544,6 +544,7 @@ impl Service {
         std::thread::Builder::new()
             .name("import".into())
             .spawn(move || {
+                let _job = crate::conn::as_job();
                 pools::platform::set_priority(pools::platform::Priority::Utility);
                 worker(&w);
             })
@@ -701,9 +702,10 @@ fn publish(inner: &Inner) {
     let active = inner.shared.lock().unwrap_or_else(|e| e.into_inner()).slots.iter().any(|s| matches!(s.view.status, Status::Queued | Status::Running | Status::Waiting(_)));
     let me = inner as *const Inner as usize;
     let mut a = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-    a.retain(|x| *x != me);
-    if active {
-        a.push(me);
+    if !active {
+        a.retain(|x| x.0 != me);
+    } else if !a.iter().any(|x| x.0 == me) {
+        a.push((me, crate::upkeep::job(crate::upkeep::JobKind::Import)));
     }
     drop(a);
     (inner.cfg.wake)();

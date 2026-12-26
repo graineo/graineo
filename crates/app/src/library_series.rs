@@ -135,8 +135,6 @@ pub(super) struct SeriesView {
     pub(super) held_photos: HashSet<i64>,
     /// members of the active photo's stack at the last filtering: where the active photo goes when it drops out
     pub(super) active_peers: Vec<i64>,
-    /// [`crate::series_job::rows_generation`] the rows were last read for
-    rows_seen: u64,
     /// test aid `GRAINEO_SERIES_TEST="compare=…"`: photos to compare and since when it waits
     test_compare: Option<(sysdirs::clock::Instant, Vec<i64>)>,
     /// test aid `GRAINEO_SERIES_TEST="expand@<s>;accept@<s>;acceptgo@<s>"`: steps due at these seconds after the
@@ -368,16 +366,6 @@ impl LibraryView {
                 if let Some(c) = &self.quick_ctx {
                     c.request_repaint_after(std::time::Duration::from_secs(1));
                 }
-            }
-        }
-        // the job read shooting data (right after an import, without a sync): the rows follow in the background, the
-        // active photo and the scroll position stay (`adopt_load`)
-        let rows = crate::series_job::rows_generation();
-        if rows != self.series.rows_seen {
-            self.series.rows_seen = rows;
-            if self.db.is_some() {
-                engine::log("library: reload after the series job read shooting data");
-                self.reload();
             }
         }
         self.series_test_steps();
@@ -1146,6 +1134,24 @@ impl LibraryView {
     }
 
     /// A change of stacks in the background: ⌘Z takes it back, the grid reads the stacks again.
+    /// "Serien automatisch erkennen" was switched off and "Auflösen" answered (`series_off.rs`): the automatic series
+    /// nobody touched go, as one ⌘Z step.
+    pub(super) fn series_off_frame(&mut self) {
+        if !crate::series_off::take_dissolve() {
+            return;
+        }
+        self.in_background(ser::dissolve_untouched, |b, actions, r| match r {
+            Ok((change, n)) => {
+                let label = crate::series_off::done_label(n);
+                b.manage.push(library_manage::Undo::Stack { label: label.clone(), change });
+                b.refilter = true;
+                crate::series_job::changed();
+                actions.push(Action::Status(label));
+            }
+            Err(e) => actions.push(Action::Status(crate::trf!("Stapel nicht geändert: {e}", e = e))),
+        });
+    }
+
     pub(super) fn series_change(&mut self, work: impl FnOnce(&Db) -> Result<ser::Change, String> + Send + 'static, label: String) {
         self.in_background(work, move |b, actions, r| match r {
             Ok(change) => {
@@ -2505,7 +2511,7 @@ mod tests {
     fn empty_state_lines() {
         // title and at most one short line of state; the explanation is in the card "?"
         let s = empty_state(true, Shown::Searching { phase: Phase::Grouping, done: 3, total: 120 }, false, false);
-        assert_eq!((s.short.as_str(), s.title.as_str(), s.line.as_str()), ("Suche … 3 von 120 Tagen", "Serien werden gesucht", "3 von 120 Tagen"));
+        assert_eq!((s.short.as_str(), s.title.as_str(), s.line.as_str()), ("Suche …", "Serien werden gesucht", ""), "days looked at are no open work");
         let s = empty_state(true, Shown::Searching { phase: Phase::Signatures, done: 40, total: 2321 }, false, true);
         assert_eq!(s.short, "Suche … 40 von 2\u{202f}321 Fotos · gedrosselt");
         assert_eq!(s.line, "40 von 2\u{202f}321 Fotos · gedrosselt: Stromsparmodus");

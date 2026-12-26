@@ -339,14 +339,13 @@ pub(crate) fn classify(db: &Db, out: &mut [Candidate], pool: Option<&rayon::Thre
     };
     if !computed.is_empty() {
         // remember them (a short transaction; the import works without it, so an error only costs time next time)
-        let store = || -> rusqlite::Result<()> {
-            let tx = db.bulk_tx()?;
+        let stored = db.write_block(|tx, _| -> rusqlite::Result<()> {
             for (id, s) in &computed {
                 tx.execute("UPDATE file SET partial_hash = ?2 WHERE id = ?1 AND partial_hash IS NULL", params![id, s])?;
             }
-            tx.commit()
-        };
-        if let Err(e) = store() {
+            Ok(())
+        });
+        if let Err(e) = stored {
             eprintln!("import: partial checksums not stored: {e}");
         }
         let by_id: HashMap<i64, &String> = computed.iter().map(|(i, s)| (*i, s)).collect();

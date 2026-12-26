@@ -32,7 +32,7 @@ impl App {
         let Some(i) = self.current.as_ref().map(|c| c.index).filter(|_| self.loading.is_none()) else { return };
         let mut g = STATE.lock().unwrap();
         let st = g.get_or_insert_with(|| {
-            let steps: Vec<serde_json::Value> = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            let steps: Vec<serde_json::Value> = sysdirs::vfs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
             let steps = steps.iter().filter_map(|s| Some((s.get("at")?.as_f64()?, s.get("patch")?.clone()))).collect();
             (steps, 0, None)
         });

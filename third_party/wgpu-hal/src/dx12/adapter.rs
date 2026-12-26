@@ -55,6 +55,11 @@ impl super::Adapter {
         }
     }
 
+    /// Size of the card's own memory (graineo, see MODIFICATIONS.md).
+    pub fn local_memory_size(&self) -> Option<u64> {
+        unsafe { self.raw.GetDesc2() }.ok().map(|d| d.DedicatedVideoMemory as u64)
+    }
+
     pub fn raw_adapter(&self) -> &DxgiAdapter {
         &self.raw
     }

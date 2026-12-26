@@ -256,9 +256,8 @@ pub fn register_batch(db: &Db, target: &Path, files: &[ToEnter], run: i64) -> Re
     let rows: Vec<(i64, i64, Option<String>, String, Option<Origin>)> =
         out.iter().filter_map(|e| by_dst.get(e.dst.as_path()).map(|f| (e.image, e.file, crate::reconcile::partial_sum(&e.dst), f.sha256.clone(), f.origin.clone()))).collect();
     for chunk in rows.chunks(200) {
-        with_retry(|| {
-            let f = |e: rusqlite::Error| e.to_string();
-            let tx = db.bulk_tx().map_err(f)?;
+        let f = |e: rusqlite::Error| e.to_string();
+        db.write_block(|tx, _| -> Result<(), String> {
             for (image, file, part, sum, origin) in chunk {
                 tx.execute("UPDATE image SET run = ?2 WHERE id = ?1", params![image, run]).map_err(f)?;
                 tx.execute("UPDATE file SET partial_hash = coalesce(?2, partial_hash), sha256 = ?3 WHERE id = ?1", params![file, part, sum]).map_err(f)?;
@@ -270,7 +269,7 @@ pub fn register_batch(db: &Db, target: &Path, files: &[ToEnter], run: i64) -> Re
                     .map_err(f)?;
                 }
             }
-            tx.commit().map_err(f)
+            Ok(())
         })?;
     }
     Ok(out)
@@ -409,29 +408,26 @@ pub fn apply_details(db: &Db, opt: &Options, collection: Option<i64>, images: &[
             Err(x) => d.notes.push(format!("Stichwörter nicht gesetzt: {x}")),
         }
     }
-    // rating and label: through the store (the library is the main store; sidecars follow if they are switched on)
+    // rating and label: written into the library of this import, never through the writer of the app's own library
+    // (its file numbers belong to other photos)
     if opt.stars > 0 || opt.label > 0 {
-        for (f, existed) in images.iter().filter_map(|(b, existed)| db.file_of(*b).map(|f| (f, *existed))).collect::<Vec<(i64, bool)>>() {
-            let (s, flag, l) = crate::store::meta(f, None).unwrap_or((0, 0, 0));
-            let new = crate::card_import::rating_after(opt, existed, (s, flag, l));
-            if new != (s, flag, l) {
-                crate::store::set_meta(f, None, new);
-            }
+        let files: Vec<(i64, bool)> = images.iter().filter_map(|(b, existed)| db.file_of(*b).map(|f| (f, *existed))).collect();
+        if let Err(x) = crate::store::rate_files(db, &files, |existed, old| crate::card_import::rating_after(opt, existed, old)) {
+            d.notes.push(format!("Bewertung nicht gesetzt: {x}"));
         }
     }
     let copyright = opt.copyright.trim();
     if !copyright.is_empty() {
         let files: Vec<i64> = ids.iter().filter_map(|i| db.file_of(*i)).collect();
-        let r = with_retry(|| {
-            let tx = db.bulk_tx().map_err(|x| x.to_string())?;
+        let r = db.write_block(|tx, _| -> Result<(), String> {
             for i in &ids {
                 tx.execute("UPDATE image SET copyright = ?2 WHERE id = ?1", params![i, copyright]).map_err(|x| x.to_string())?;
             }
             // sidecars next to the photos carry it too (only when writing them is switched on)
             for f in &files {
-                crate::store::queue_sidecar(&tx, *f)?;
+                crate::store::queue_sidecar(tx, *f)?;
             }
-            tx.commit().map_err(|x| x.to_string())
+            Ok(())
         });
         if let Err(x) = r {
             d.notes.push(format!("Copyright nicht gesetzt: {x}"));

@@ -285,6 +285,7 @@ pub fn plan(k: Vec<Candidate>, keep: &[PathBuf]) -> Plan {
 
 /// Execute (in the background). `stack_jpegs`: (RAW image, its camera JPEG's image) of stacked photos.
 pub fn execute(p: Plan, with_jpegs: bool, remove_missing: bool, stack_jpegs: Vec<(i64, i64)>) -> Outcome {
+    let _user = library::conn::as_user();
     let mut e = Outcome::default();
     // viewing a backup: nothing on the drive or in Apple Photos is deleted from there
     if let Err(x) = library::backup_view::refuse() {

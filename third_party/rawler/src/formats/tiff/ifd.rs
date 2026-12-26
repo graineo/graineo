@@ -590,38 +590,48 @@ impl IFD {
           let mut off = 0;
           let mut endian = self.endian;
 
+          // graineo: every look at the block is bounds-checked (a short or damaged makernote gave a panic)
+          let has = |sig: &[u8]| data.starts_with(sig);
+          let order_at = |off: usize| match data.get(off..off + 2) {
+            Some(b"II") => Some(Endian::Little),
+            Some(b"MM") => Some(Endian::Big),
+            _ => None,
+          };
+
           // Olympus starts the makernote with their own name, sometimes truncated
-          if data[0..5] == b"OLYMP"[..] {
+          if has(b"OLYMP") {
             off += 8;
-            if data[0..7] == b"OLYMPUS"[..] {
+            if has(b"OLYMPUS") {
               off += 4;
             }
           }
 
           // Epson starts the makernote with its own name
-          if data[0..5] == b"EPSON"[..] {
+          if has(b"EPSON") {
             off += 8;
           }
 
           // Fujifilm has 12 extra bytes
-          if data[0..8] == b"FUJIFILM"[..] {
+          if has(b"FUJIFILM") {
             off += 12;
           }
 
           // Sony has 12 extra bytes
-          if data[0..9] == b"SONY DSC "[..] {
+          if has(b"SONY DSC ") {
             off += 12;
           }
 
           // Pentax makernote starts with AOC\0 - If it's there, skip it
-          if data[0..4] == b"AOC\0"[..] {
+          if has(b"AOC\0") {
             off += 4;
           }
 
           // Pentax can also start with PENTAX and in that case uses different offsets
-          if data[0..6] == b"PENTAX"[..] {
+          if has(b"PENTAX") {
             off += 8;
-            let endian = if data[off..off + 2] == b"II"[..] { Endian::Little } else { Endian::Big };
+            let marked = order_at(off).unwrap_or(Endian::Big);
+            // graineo: the mark is checked against the IFD it stands in front of (see below)
+            let endian = plausible_order(data, off + 2, marked);
             // All offsets in this IFD are relative to the start of this tag,
             // so wie use the offset as correction value.
             let corr = offset as i32;
@@ -629,20 +639,18 @@ impl IFD {
             return Ok(Some(IFD::new(reader, offset + 10, self.base, corr, endian, sub_tags)?));
           }
 
-          if data[0..7] == b"Nikon\0\x02"[..] {
+          if has(b"Nikon\0\x02") {
             off += 10;
-            let endian = if data[off..off + 2] == b"II"[..] { Endian::Little } else { Endian::Big };
+            let endian = order_at(off).unwrap_or(Endian::Big);
             return Ok(Some(IFD::new(reader, 8, self.base + offset + 10, 0, endian, sub_tags)?));
           }
 
           // Some have MM or II to indicate endianness - read that
-          if data[off..off + 2] == b"II"[..] {
+          if let Some(marked) = order_at(off) {
             off += 2;
-            endian = Endian::Little;
-          }
-          if data[off..off + 2] == b"MM"[..] {
-            off += 2;
-            endian = Endian::Big;
+            // graineo: the mark is not reliable. A Pentax K-70 JPEG writes "AOC\0MM" in front of a little-endian
+            // IFD; the order whose entry count fits the block wins.
+            endian = plausible_order(data, off, marked);
           }
 
           match offset_mode {
@@ -693,5 +701,39 @@ impl IFD {
       }
     }
     out
+  }
+}
+
+/// graineo: byte order of a makernote IFD that starts `at` bytes into `data`. The order the block marks is taken
+/// unless its entry count cannot be right (zero, or more entries than the block holds) while the other order's can.
+fn plausible_order(data: &[u8], at: usize, marked: Endian) -> Endian {
+  let Some(b) = data.get(at..at + 2) else { return marked };
+  let fits = |n: u16| n > 0 && at + 2 + n as usize * 12 <= data.len();
+  let (le, be) = (u16::from_le_bytes([b[0], b[1]]), u16::from_be_bytes([b[0], b[1]]));
+  let (own, other, swapped) = match marked {
+    Endian::Little => (le, be, Endian::Big),
+    Endian::Big => (be, le, Endian::Little),
+  };
+  if !fits(own) && fits(other) { swapped } else { marked }
+}
+
+#[cfg(test)]
+mod graineo_tests {
+  use super::*;
+
+  #[test]
+  fn makernote_byte_order_is_checked_against_the_ifd() {
+    // one entry, little endian, in a block of 2 + 12 + 4 bytes
+    let mut le = vec![1, 0];
+    le.extend([0u8; 16]);
+    assert_eq!(plausible_order(&le, 0, Endian::Big), Endian::Little, "marked big, but 256 entries do not fit");
+    assert_eq!(plausible_order(&le, 0, Endian::Little), Endian::Little);
+    let mut be = vec![0, 1];
+    be.extend([0u8; 16]);
+    assert_eq!(plausible_order(&be, 0, Endian::Little), Endian::Big);
+    // neither fits, or nothing to look at: the mark stays
+    assert_eq!(plausible_order(&[0xFF, 0xFF, 0, 0], 0, Endian::Big), Endian::Big);
+    assert_eq!(plausible_order(&[1], 0, Endian::Little), Endian::Little);
+    assert_eq!(plausible_order(&le, 40, Endian::Big), Endian::Big);
   }
 }

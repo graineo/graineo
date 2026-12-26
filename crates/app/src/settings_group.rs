@@ -275,6 +275,10 @@ impl App {
             self.set_settings(i, to);
             n += 1;
         }
+        // the active photo changed together with others (paste, undo of a transfer): nothing is left to apply
+        if changes.len() > 1 && self.multi_base.as_ref().is_some_and(|(b, _)| changes.iter().any(|c| c.image == *b)) {
+            self.multi_base = None;
+        }
         self.compute_thumbnails();
         n
     }

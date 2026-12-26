@@ -246,6 +246,18 @@ fn changed(s: &mut State, save: bool, sources: Option<Vec<i64>>) {
     s.change = Some(Change { view: view_of(s), save: save.then(|| s.settings.clone()), sources });
 }
 
+/// Was a source of the merged photo `shown` changed on disk after its result was computed? The stored recipe is still
+/// the one `shown` was computed for – same frames, same settings –, only its key is another one: size and time of the
+/// source files belong to it.
+pub(crate) fn source_changed(shown: &rawdev::merged::MergedSource) -> bool {
+    let stored = merge_status(shown.file, &shown.key, &shown.base_key).stored;
+    let same_settings = || {
+        let s = stored.settings.as_deref().and_then(|t| rawdev::merged::parse_settings(t).ok());
+        s.is_some_and(|s| hdr::Settings { auto_tone: None, ..s } == hdr::Settings { auto_tone: None, ..shown.settings.clone() })
+    };
+    stored.key.as_ref().is_some_and(|k| *k != shown.key) && stored.paths == shown.sources && same_settings()
+}
+
 /// A change for the app, once.
 pub fn take_change(ctx: &Context, info: &Info) -> Option<Change> {
     let mut s = sync(ctx, info);
@@ -1641,7 +1653,7 @@ impl crate::App {
         let m = c.loaded.facts.as_ref()?.merged.as_ref()?;
         let wanted = crate::hdr_ui::wanted(m.source.file);
         let status = merge_status(m.source.file, &m.source.key, &wanted.as_ref().map_or_else(|| m.source.base_key.clone(), |w| w.base_key.clone()));
-        let busy = status.job.is_some() || crate::hdr_ui::job_alive(m.source.file) || wanted.as_ref().is_some_and(|w| w.key != m.source.key) || change_just_made();
+        let busy = status.job.is_some() || crate::hdr_ui::job_alive(m.source.file) || crate::hdr_ui::change_underway(m.source.file) || wanted.as_ref().is_some_and(|w| w.key != m.source.key) || change_just_made();
         let base_key = wanted.map_or_else(|| m.source.base_key.clone(), |w| w.base_key);
         let stored = status.stored.clone();
         let sent = sources_on_their_way(m.source.file, &stored.ids);

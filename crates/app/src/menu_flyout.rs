@@ -193,6 +193,14 @@ fn greyed(r: &Row) -> bool {
     }
 }
 
+/// An entry of "Ordnen" that is greyed because of the sort order of the collection: the reason (`grid_order_menu.rs`).
+fn order_blocked(r: &Row) -> Option<&'static str> {
+    match r {
+        Row::Entry(Entry::Action(c)) => crate::grid_order_menu::blocked(*c),
+        _ => None,
+    }
+}
+
 fn has_sub(r: &Row) -> bool {
     matches!(r, Row::Main(_) | Row::Entry(Entry::Sub(..) | Entry::Recent))
 }
@@ -379,6 +387,8 @@ fn column(ctx: &egui::Context, level: usize, rows: &[Row], at: egui::Pos2, paren
                         let tip = if greyed(row) { format!("{} · {path}", crate::recent_folders::offline_tip()) } else { path };
                         lr::hover_tip(ui, &resp, &tip);
                     }
+                } else if let Some(why) = order_blocked(row) {
+                    lr::hover_tip(ui, &resp, why);
                 } else if greyed(row) {
                     lr::hover_tip(ui, &resp, crate::tr(crate::browser::UNAVAILABLE));
                 }

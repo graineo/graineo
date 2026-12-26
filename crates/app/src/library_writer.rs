@@ -1,7 +1,7 @@
 //! Writing to the library without waiting: the UI (main thread) never waits for a write lock
 //! and never for files (sidecars, moving to the NAS). Jobs run in order in a dedicated
 //! thread with its own connection; if the library is currently busy (sync, faces …), it takes the lock as soon as
-//! a block of the background work has ended (`Db::wait_for_locks_quickly`, up to two minutes). The UI applies the
+//! a block of the background work has ended (`library::conn`, up to two minutes). The UI applies the
 //! result in the next frame (`LibraryView::prepare`).
 //!
 //! Two priorities: a write of the user ([`Writer::task`]) is announced to the background work from the moment it is
@@ -82,7 +82,7 @@ impl Writer {
     }
 
     /// Like [`Self::task`] for background work: runs after the queued writes of the user and does not hold
-    /// the background work back.
+    /// the background work back. It works as a job, not as background: the user's pause must not stop this thread.
     pub fn task_bulk<R: Send + 'static>(
         &mut self,
         db_path: PathBuf,
@@ -150,12 +150,8 @@ impl Writer {
         sysdirs::thread::Builder::new()
             .name("bibliothek-schreiber".into())
             .spawn(move || {
-                // this thread carries out the writes of the user: it never gives way to itself
-                library::write_priority::mark_user_writer_thread();
-                let mut db = Db::open(&db_path).map_err(|e| e.to_string());
-                if let Ok(d) = db.as_mut() {
-                    let _ = d.wait_for_locks_quickly();
-                }
+                let _user = library::conn::as_user();
+                let db = Db::open(&db_path).map_err(|e| e.to_string());
                 let mut lanes: Lanes<Queued> = Lanes::new();
                 loop {
                     // everything that has arrived, sorted by priority; wait only if there is nothing to do
@@ -170,7 +166,12 @@ impl Writer {
                         lanes.push(q.user, q);
                         next = rx.try_recv().ok();
                     }
-                    let Some(Queued { at: queued, task: a, .. }) = lanes.pop() else { continue };
+                    let Some(Queued { at: queued, user, task: a }) = lanes.pop() else { continue };
+                    let class = if user { library::conn::Class::User } else { library::conn::Class::Job };
+                    let _class = library::conn::run_as(class);
+                    if let Ok(db) = &db {
+                        let _ = db.conn.set_class(class);
+                    }
                     let waited = queued.elapsed();
                     let started = sysdirs::clock::Instant::now();
                     // a panic in one job ends neither the thread nor the count of open jobs; the view shows it

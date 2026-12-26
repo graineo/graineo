@@ -666,14 +666,16 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
     // relink files moved/renamed in the Finder (instead of "missing" + "new"), also against the untouched new files
     // of runs stopped before their end
     progress("Verschobene Dateien suchen …");
-    let unsettled = unsettled_new(db);
+    let settling = unsettled_runs(db.info(UNSETTLED_KEY));
+    let unsettled = unsettled_new(db, &settling);
     let mut candidates = new_files.clone();
     let ids_new: HashSet<i64> = new_files.iter().map(|n| n.0).collect();
     candidates.extend(unsettled.iter().filter(|u| !ids_new.contains(&u.0)).cloned());
     drop(ids_new);
     let relinked_ids = relink(db, &missing_items, &candidates, &mut b).map_err(error)?;
     if stem_only.is_none() && admit.is_empty() {
-        let _ = db.set_info(UNSETTLED_KEY, "");
+        // only the runs looked at here: another one may have been stopped meanwhile
+        let _ = db.update_info(UNSETTLED_KEY, |old| Some(join_runs(unsettled_runs(old).into_iter().filter(|r| !settling.contains(r)))));
     }
     // sidecars: the library is the main store (`crate::store`). Only the sidecars of photos new in this run are read
     // (once, `file.xmp_read`); later changes by other programs come in only through "Begleitdateien einlesen …"
@@ -719,6 +721,9 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
     if let Err(e) = crate::export_link::settle(db) {
         b.conflicts.push(e);
     }
+    if let Err(e) = crate::export_pending::settle(db) {
+        b.conflicts.push(e);
+    }
     // new files in selections: reported once per change, and only by a run over every root folder (a run over one root
     // folder does not know the others and would forget their counts)
     if stem_only.is_none() && admit.is_empty() {
@@ -744,9 +749,7 @@ fn stop_run(db: &Db, run: i64, b: &mut Report, steps: &mut Vec<Step>, new_files:
     }
     steps.clear();
     if !new_files.is_empty() {
-        let mut runs: Vec<String> = db.info(UNSETTLED_KEY).unwrap_or_default().split(',').filter(|x| !x.is_empty()).map(str::to_string).collect();
-        runs.push(run.to_string());
-        let _ = db.set_info(UNSETTLED_KEY, &runs.join(","));
+        let _ = db.update_info(UNSETTLED_KEY, |old| Some(join_runs(unsettled_runs(old).into_iter().chain([run]))));
     }
     let mut report = b.json();
     report["stopped"] = json!(true);
@@ -761,10 +764,18 @@ const UNSETTLED_KEY: &str = "sync_unsettled";
 const FLUSH_STEPS: usize = 2000;
 const FLUSH_SECS: u64 = 5;
 
-/// New files of stopped runs ([`UNSETTLED_KEY`]) that are still untouched (present, no rating or edit, no virtual
+/// The run ids stored under [`UNSETTLED_KEY`].
+fn unsettled_runs(stored: Option<String>) -> Vec<i64> {
+    stored.unwrap_or_default().split(',').filter_map(|x| x.parse().ok()).collect()
+}
+
+fn join_runs(runs: impl Iterator<Item = i64>) -> String {
+    runs.map(|r| r.to_string()).collect::<Vec<_>>().join(",")
+}
+
+/// New files of the stopped runs `runs` ([`UNSETTLED_KEY`]) that are still untouched (present, no rating or edit, no virtual
 /// copy): candidates for [`relink`]. A file the user worked on since is never dropped for a missing one.
-fn unsettled_new(db: &Db) -> Vec<(i64, i64, String)> {
-    let runs: Vec<i64> = db.info(UNSETTLED_KEY).unwrap_or_default().split(',').filter_map(|x| x.parse().ok()).collect();
+fn unsettled_new(db: &Db, runs: &[i64]) -> Vec<(i64, i64, String)> {
     if runs.is_empty() {
         return Vec::new();
     }
@@ -819,13 +830,20 @@ struct NewFile {
 /// UI and other work get their turn. Whatever was entered from elsewhere in the meantime
 /// (e.g. an import into the same folder) is not created twice.
 fn write_steps(db: &Db, steps: &[Step], run: i64, b: &mut Report, new_files: &mut Vec<(i64, i64, String)>) -> rusqlite::Result<()> {
-    let mut new_folders: HashMap<(i64, &str), i64> = HashMap::new();
+    /// What one block entered (a block that is interrupted starts over).
+    #[derive(Default)]
+    struct Entered {
+        steps: usize,
+        folders: HashMap<(i64, String), i64>,
+        files: Vec<(i64, i64, String)>,
+        formats: Vec<&'static str>,
+    }
+    let mut new_folders: HashMap<(i64, String), i64> = HashMap::new();
     let mut done = 0;
-    let mut timer = crate::write_priority::BlockTimer::new();
     while done < steps.len() {
         // a short block, then the user's writes get in (and other background work)
-        let tx = db.bulk_tx()?;
-        timer.restart();
+        let part = db.write_block(|tx, timer| -> rusqlite::Result<Entered> {
+        let mut part = Entered::default();
         let mut n = 0;
         for s in &steps[done..] {
             if n > 0 && (n >= BLOCK || timer.expired()) {
@@ -865,11 +883,12 @@ fn write_steps(db: &Db, steps: &[Step], run: i64, b: &mut Report, new_files: &mu
                     tx.execute("DELETE FROM folder_scan WHERE root=?1 AND rel=?2", params![root, rel])?;
                 }
                 Step::New(n) => {
-                    let folder_id = match n.folder.or_else(|| new_folders.get(&(n.root, n.rel.as_str())).copied()) {
+                    let key = (n.root, n.rel.clone());
+                    let folder_id = match n.folder.or_else(|| new_folders.get(&key).or_else(|| part.folders.get(&key)).copied()) {
                         Some(o) => o,
                         None => {
                             let o = db.ensure_folder(n.root, &n.rel)?;
-                            new_folders.insert((n.root, n.rel.as_str()), o);
+                            part.folders.insert(key, o);
                             o
                         }
                     };
@@ -888,14 +907,21 @@ fn write_steps(db: &Db, steps: &[Step], run: i64, b: &mut Report, new_files: &mu
                     // developed previews are kept by file id: whatever an earlier photo with this id left behind is
                     // not a picture of this one
                     crate::preview::remove_all_developed(did);
-                    new_files.push((did, n.size, n.name.clone()));
-                    b.newly_added += 1;
-                    *b.new_per_format.entry(n.format.to_string()).or_default() += 1;
+                    part.files.push((did, n.size, n.name.clone()));
+                    part.formats.push(n.format);
                 }
             }
         }
-        tx.commit()?;
-        done += n;
+        part.steps = n;
+        Ok(part)
+        })?;
+        done += part.steps;
+        new_folders.extend(part.folders);
+        b.newly_added += part.files.len();
+        new_files.extend(part.files);
+        for format in part.formats {
+            *b.new_per_format.entry(format.to_string()).or_default() += 1;
+        }
     }
     Ok(())
 }
@@ -958,11 +984,12 @@ pub(crate) fn read_orientation(db: &Db, files: &[i64]) {
                 Some((id, o))
             })
             .collect();
-        let Ok(tx) = db.bulk_tx() else { return };
-        for (id, o) in found {
-            let _ = tx.execute("UPDATE file SET orientation = ?2 WHERE id = ?1 AND orientation IS NULL", params![id, o]);
-        }
-        let _ = tx.commit();
+        let _ = db.write_block(|tx, _| -> rusqlite::Result<()> {
+            for (id, o) in &found {
+                tx.execute("UPDATE file SET orientation = ?2 WHERE id = ?1 AND orientation IS NULL", params![id, o])?;
+            }
+            Ok(())
+        });
     }
 }
 
@@ -1049,10 +1076,11 @@ fn relink(db: &Db, missing_items: &[(i64, Option<i64>, String)], new: &[(i64, i6
         }
         let (folder, gr, mt): (i64, i64, Option<i64>) = db.conn.query_row("SELECT folder, size, mtime FROM file WHERE id=?1", [nid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         // both or neither (short transaction; checksum and header read above without lock)
-        let tx = db.conn.unchecked_transaction()?;
-        tx.execute("DELETE FROM file WHERE id=?1", [nid])?;
-        tx.execute("UPDATE file SET folder=?2, name=?3, size=?4, mtime=?5, status=0, partial_hash=coalesce(?6, partial_hash) WHERE id=?1", params![old, folder, name, gr, mt, new_sum])?;
-        tx.commit()?;
+        db.write_block(|tx, _| -> rusqlite::Result<()> {
+            tx.execute("DELETE FROM file WHERE id=?1", [nid])?;
+            tx.execute("UPDATE file SET folder=?2, name=?3, size=?4, mtime=?5, status=0, partial_hash=coalesce(?6, partial_hash) WHERE id=?1", params![old, folder, name, gr, mt, new_sum])?;
+            Ok(())
+        })?;
         crate::preview::remove_all_developed(*nid);
         remove_fn.insert(*nid);
         b.relinked += 1;
@@ -1189,11 +1217,12 @@ fn open_folder(db: &Db, root: &crate::db::Root, rel: &str) -> Result<(), String>
             with_photos.push(r);
         }
     }
-    let tx = db.conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    for p in &with_photos {
-        enter_folder_chain(&tx, root.id, p).map_err(|e| e.to_string())?;
-    }
-    tx.commit().map_err(|e| e.to_string())
+    db.write_block(|tx, _| -> Result<(), String> {
+        for p in &with_photos {
+            enter_folder_chain(tx, root.id, p).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })
 }
 
 /// Enter folder `rel` ('' or 'a/b/') of root folder `root` and every folder on the way down to it, without lifting

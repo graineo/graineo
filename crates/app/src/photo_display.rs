@@ -712,6 +712,11 @@ impl State {
         self.hdr_on && self.hdr_possible != Some(false) && float_surface()
     }
 
+    /// The texture of [`Self::preview_id`] itself, to keep it (`recent_views`), whatever the display shows now.
+    pub fn preview_texture(&self, index: usize, rendered: &develop::Settings) -> Option<(Arc<PhotoTex>, bool)> {
+        self.preview.as_ref().filter(|(i, s, ..)| *i == index && s == rendered).map(|(_, _, t, hdr)| (t.clone(), *hdr))
+    }
+
     /// Texture to draw instead of the 8-bit preview of photo `index` whose last render had `rendered`
     /// settings: the wide or HDR version of exactly that render (`None`: the 8-bit preview).
     pub fn preview_id(&self, index: usize, rendered: Option<&develop::Settings>) -> Option<(egui::TextureId, bool)> {

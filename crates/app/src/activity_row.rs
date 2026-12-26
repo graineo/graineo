@@ -169,6 +169,11 @@ const BAR: f32 = 2.0;
 /// Draw a row with its symbol buttons (icon, tooltip) at the end; returns the index of a clicked button. A hairline
 /// in [`lr::RULE`] separates it from the next row.
 pub fn show(ui: &mut egui::Ui, row: &Row, buttons: &[(lr::Icon, &str)]) -> Option<usize> {
+    show_with_menu(ui, row, buttons, None)
+}
+
+/// [`show`] with a "⋮" at the end when `menu` names an entry; that entry is the index after the last button.
+pub fn show_with_menu(ui: &mut egui::Ui, row: &Row, buttons: &[(lr::Icon, &str)], menu: Option<&str>) -> Option<usize> {
     let mut clicked = None;
     let dim = row.state != State::Running;
     let top = ui.cursor().top();
@@ -188,6 +193,15 @@ pub fn show(ui: &mut egui::Ui, row: &Row, buttons: &[(lr::Icon, &str)]) -> Optio
         });
     }, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
+            if let Some(entry) = menu {
+                let more = lr::ghost_icon_button(ui, lr::Icon::DotsThreeVertical, 20.0, 13.0, false, true);
+                lr::hover_tip(ui, &more, crate::tr("Weitere Aktionen"));
+                egui::Popup::menu(&more).align(egui::RectAlign::BOTTOM_END).show(|ui| {
+                    if lr::menu_item(ui, entry, "", true) {
+                        clicked = Some(buttons.len());
+                    }
+                });
+            }
             for (i, (icon, tip)) in buttons.iter().enumerate().rev() {
                 if lr::icon_button_sized(ui, *icon, false, tip, egui::vec2(22.0, 20.0), 13.0) {
                     clicked = Some(i);
@@ -230,7 +244,7 @@ pub fn show(ui: &mut egui::Ui, row: &Row, buttons: &[(lr::Icon, &str)]) -> Optio
     let reason = row.tip.as_deref().map(|t| t.strip_prefix(&format!("{}: ", row.name)).unwrap_or(t)).filter(|t| !t.is_empty());
     let tip = reason.map_or_else(|| row.name.clone(), |t| format!("{} · {t}", row.name));
     // The full name and reason remain available even when a very narrow rail wraps the row.
-    let area = egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2((right - 24.0 * buttons.len() as f32).max(left), bottom));
+    let area = egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2((right - 24.0 * (buttons.len() + menu.is_some() as usize) as f32).max(left), bottom));
     let r = ui.interact(area, ui.id().with(("activity-row", &row.name, top as i32)), egui::Sense::hover());
     crate::ui_overlap::cover(ui.layer_id(), r.id);
     lr::hover_tip(ui, &r, &tip);

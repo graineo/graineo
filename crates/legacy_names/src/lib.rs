@@ -873,14 +873,14 @@ pub mod files {
         if mark.exists() {
             return pass;
         }
-        let Ok(entries) = std::fs::read_dir(dir) else { return pass };
+        let Ok(entries) = sysdirs::vfs::read_dir(dir) else { return pass };
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             if name.starts_with('.') || !e.file_type().is_ok_and(|t| t.is_file()) {
                 continue;
             }
             let path = e.path();
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Ok(text) = sysdirs::vfs::read_to_string(&path) else { continue };
             pass.parsed += 1;
             // first JSON value of the file and what follows it (the handover log appends text lines)
             let mut stream = serde_json::Deserializer::from_str(&text).into_iter::<serde_json::Value>();
@@ -905,18 +905,18 @@ pub mod files {
             let json = serde_json::to_string_pretty(&value).unwrap_or_default();
             let body = if name.ends_with(".json") { json } else { format!("{json}{rest}") };
             let tmp = dir.join(format!(".{new_name}.tmp"));
-            if std::fs::write(&tmp, body).is_ok() && std::fs::rename(&tmp, &target).is_ok() {
+            if sysdirs::vfs::write(&tmp, body).is_ok() && sysdirs::vfs::rename(&tmp, &target).is_ok() {
                 if new_name != name {
-                    let _ = std::fs::remove_file(&path);
+                    let _ = sysdirs::vfs::remove_file(&path);
                 }
                 pass.translated += 1;
             } else {
-                let _ = std::fs::remove_file(&tmp);
+                let _ = sysdirs::vfs::remove_file(&tmp);
                 pass.failed += 1;
             }
         }
         if pass.failed == 0 {
-            let _ = std::fs::write(mark, b"");
+            let _ = sysdirs::vfs::write(mark, b"");
         }
         pass
     }

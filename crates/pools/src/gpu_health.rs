@@ -179,11 +179,12 @@ fn facts(s: &State) -> String {
     let px = crate::gpu::last_job_pixels();
     let a = s.adapter.as_ref().map_or_else(|| "-".to_string(), |a| format!("{} ({}, {})", a.name, a.backend, a.kind));
     format!(
-        "job {}, {:.1} MP; budget {} MB, booked {} MB; adapter {a}; device #{}",
+        "job {}, {:.1} MP; budget {} MB, booked {} MB{}; adapter {a}; device #{}",
         crate::card::last_job(),
         px as f64 / 1e6,
         book.budget() >> 20,
         book.used() >> 20,
+        book.reading().map_or_else(String::new, |r| format!(", card {} of {} MB in use before the job", r.usage >> 20, r.budget >> 20)),
         s.generation
     )
 }
@@ -361,10 +362,19 @@ pub fn note_timeout(generation: u64, what: &str, waited: Duration) {
 }
 
 /// An error of the card (validation, out of memory, internal; `source`, wgpu's `message`), the n-th of the session.
-/// Writes the first ones; an out-of-memory error lowers the budget.
+/// Writes the first ones; an out-of-memory error lowers the budget. What follows it in the same job (the buffer that
+/// was not created is used: "Buffer … is invalid") is counted, but it is no event of its own.
 pub fn note_error(source: &str, message: &str, n: u64) {
+    thread_local! {
+        static OUT_OF_MEMORY_IN: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    }
+    let job = crate::card::job();
     let oom = is_out_of_memory(message);
+    if !oom && follows_out_of_memory(job, OUT_OF_MEMORY_IN.with(|j| j.get()), message) {
+        return;
+    }
     if oom {
+        OUT_OF_MEMORY_IN.with(|j| j.set(job));
         let lowered = crate::gpu_ledger::process_book().learn_out_of_memory(crate::gpu::last_job_bytes());
         with(|s| {
             let line = format!("gpu card: out of memory ({source}): {message}; {}; budget now {} MB, larger jobs compute on the processor one by one", facts(s), lowered >> 20);
@@ -378,12 +388,27 @@ pub fn note_error(source: &str, message: &str, n: u64) {
     }
 }
 
+/// Is `message` only the consequence of the out-of-memory error in job `failed`: the same job uses what was not created?
+fn follows_out_of_memory(job: Option<u64>, failed: Option<u64>, message: &str) -> bool {
+    job.is_some() && job == failed && (message.contains("is invalid") || message.contains("could not be filled"))
+}
+
+/// The card has clearly more room than after the last out-of-memory error: the budget is what the card gives again
+/// (`gpu_ledger::Ledger::measure`).
+pub fn note_card_free_again(budget: u64) {
+    write_line(&format!("gpu card: the card has room again; budget {} MB", budget >> 20));
+}
+
 /// The budget lowered by out-of-memory errors rose again after a quiet while (`gpu_ledger::Ledger::recover`).
 pub fn note_budget_recovered(budget: u64) {
-    let line = format!("gpu card: no out-of-memory error for a while; budget raised to {} MB", budget >> 20);
+    write_line(&format!("gpu card: no out-of-memory error for a while; budget raised to {} MB", budget >> 20));
+}
+
+/// A line that is no event of the card (stderr and the app's log).
+fn write_line(line: &str) {
     eprintln!("{line}");
     if let Some(log) = LOG.get() {
-        log(&line);
+        log(line);
     }
 }
 
@@ -476,6 +501,16 @@ mod tests {
         for ((n, other, switch), want) in cases {
             assert_eq!(after_loss(n, other, switch, &p), want, "{n} losses, on other {other}, can switch {switch}");
         }
+    }
+
+    #[test]
+    fn only_the_same_jobs_invalid_buffers_follow_an_out_of_memory_error() {
+        let invalid = "Validation Error: In Queue::submit: Buffer with '' label is invalid";
+        assert!(follows_out_of_memory(Some(7), Some(7), invalid));
+        assert!(follows_out_of_memory(Some(7), Some(7), "buffer of 16 bytes could not be filled: MapRangeError"));
+        assert!(!follows_out_of_memory(Some(8), Some(7), invalid), "the next job");
+        assert!(!follows_out_of_memory(None, None, invalid), "outside a job nothing is known");
+        assert!(!follows_out_of_memory(Some(7), Some(7), "Validation Error: bind group layout mismatch"), "another mistake");
     }
 
     #[test]

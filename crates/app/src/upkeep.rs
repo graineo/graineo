@@ -72,8 +72,7 @@ pub fn take_done_with_changes() -> bool {
     DONE_CHANGED.swap(false, Ordering::Relaxed)
 }
 
-/// What the app decides for `library::upkeep`: pace (E3, the button), whether a library job writes, and what the
-/// views follow.
+/// What the app decides for `library::upkeep`: pace (E3, the button), and what the views follow.
 struct AppPacer {
     ctx: eframe::egui::Context,
 }
@@ -81,10 +80,6 @@ struct AppPacer {
 impl library::upkeep::Pacer for AppPacer {
     fn pace(&self) -> Pace {
         pace()
-    }
-
-    fn held(&self) -> bool {
-        crate::library_ui::jobs_running()
     }
 
     fn on_mains(&self) -> bool {
@@ -119,8 +114,24 @@ pub fn start(ctx: &eframe::egui::Context) {
 
 /// What a chore waits for, for "Sperre erklären": "Vorschauen", "Aufnahmedaten", "Import" …
 pub fn wait_text(w: library::upkeep::Wait) -> &'static str {
-    use library::upkeep::{Chore, Wait};
-    let name = |c: Chore| match c {
+    use library::upkeep::{JobKind, Wait};
+    match w {
+        Wait::Earlier(c) | Wait::Turn(c) => chore_name(c),
+        Wait::Job(JobKind::Export) => crate::tr("Export"),
+        Wait::Job(JobKind::Import) => crate::tr("Import"),
+        Wait::Job(JobKind::Move) => crate::tr("Verschieben"),
+        Wait::Job(JobKind::Print) => crate::tr("Drucken"),
+        Wait::Job(JobKind::Library) => crate::tr("Bibliothek"),
+        Wait::Memory => crate::tr("Arbeitsspeicher"),
+        Wait::Quiet => crate::tr("Netzteil"),
+        Wait::User => crate::tr("Fortsetzen"),
+    }
+}
+
+/// The name of a chore in the activity list.
+pub fn chore_name(c: library::upkeep::Chore) -> &'static str {
+    use library::upkeep::Chore;
+    match c {
         Chore::Raster => crate::tr("Vorschauen"),
         Chore::Header => crate::tr("Aufnahmedaten"),
         Chore::Lens => crate::tr("Objektivnamen lesen"),
@@ -129,12 +140,16 @@ pub fn wait_text(w: library::upkeep::Wait) -> &'static str {
         Chore::Offline => crate::tr("Offline-Kopien"),
         Chore::Vectors => crate::tr("Suchvektoren"),
         Chore::Series => crate::tr("Serien"),
-    };
-    match w {
-        Wait::Earlier(c) | Wait::Turn(c) => name(c),
-        Wait::ImportTarget => crate::tr("Import"),
-        Wait::Quiet => crate::tr("Netzteil"),
-        Wait::User => crate::tr("Fortsetzen"),
+        Chore::Sync => crate::tr("Abgleich"),
+        Chore::Sidecars | Chore::Embed => crate::tr("Begleitdateien"),
+        Chore::Pairs => crate::tr("RAW+JPEG doppelt"),
+        Chore::NotInCatalog => crate::tr("Nicht in der Bibliothek"),
+        Chore::ApplePhotos => crate::tr("Apple Fotos"),
+        Chore::Developed => crate::tr("Entwickelte Vorschauen"),
+        Chore::Masks => crate::tr("Masken"),
+        Chore::Styles => crate::tr("Bildstile lesen"),
+        Chore::Scores => crate::tr("Bewertung"),
+        Chore::Care => crate::tr("Bibliothek"),
     }
 }
 
@@ -178,7 +193,7 @@ pub fn status_task() -> Option<crate::activity::Task> {
         Some(w) => row.waiting(crate::trf!("Wartet auf {w}", w = wait_text(w))),
         None => row.tip(text.clone()),
     };
-    Some(Task::new(Rank::Library, text).with_row(row))
+    Some(Task::new(Rank::Library, text).with_row(row).of(st.chore?))
 }
 
 /// The tail of a status line: "· 40 % · noch etwa 3 min" when reliable, else "· läuft seit 12 s".

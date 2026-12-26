@@ -356,7 +356,7 @@ impl App {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 let source = self.lib.source_title();
                 // the same count as the main filmstrip, with the active filters and their ×
-                if crate::filter_notice::strip_count(ui, &source, n, self.lib.source_total(), &self.lib.filter_parts(), filmstrip_layout::HEADER_H) {
+                if crate::filter_notice::strip_count(ui, &source, n, None, self.lib.source_total(), &self.lib.filter_parts(), filmstrip_layout::HEADER_H) {
                     self.lib.clear_filters();
                 }
                 if sel_n > 1 {

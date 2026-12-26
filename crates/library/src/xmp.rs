@@ -194,7 +194,7 @@ pub fn path_to_listed(p: &Path, siblings: &[PathBuf]) -> PathBuf {
 use photo_meta::xml_text::{escape_attr as esc_attr, escape_text as esc, unescape};
 
 /// Result of reading.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ReadResult {
     Missing,
     /// present, but not readable XMP
@@ -245,7 +245,9 @@ fn li_texts(content: &str) -> Vec<String> {
 
 /// Read a value as attribute or element.
 fn field(text: &str, name: &str) -> Option<String> {
-    attr(text, name).or_else(|| element(text, name).map(|s| unescape(s.trim())))
+    let one = |name: &str| attr(text, name).or_else(|| element(text, name).map(|s| unescape(s.trim())));
+    // "xap:" is the prefix older programs (Photoshop and Camera Raw before about 2008) gave the same namespace
+    one(name).or_else(|| one(&format!("xap:{}", name.strip_prefix("xmp:")?)))
 }
 
 /// Read an own field (`Flag`, `RatingTime` …).
@@ -1229,6 +1231,16 @@ mod tests {
 </x:xmpmeta>"#;
 
     /// Parent terms Lightroom repeats in `dc:subject` are not taken as extra top-level keywords; a flat keyword
+    /// Files written before about 2008 use the prefix "xap:" for the XMP basic namespace.
+    #[test]
+    fn rating_and_label_with_the_old_prefix() {
+        let x = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF><rdf:Description xmlns:xap="http://ns.adobe.com/xap/1.0/" xap:Rating="5" xap:Label="Red"/></rdf:RDF></x:xmpmeta>"#;
+        let v = read_text(x).unwrap();
+        assert_eq!((v.stars, v.has_stars, v.has_label, v.label_text.as_deref()), (5, true, true, Some("Red")));
+        let both = x.replace("xap:Rating=\"5\"", "xmp:Rating=\"2\" xap:Rating=\"5\"");
+        assert_eq!(read_text(&both).unwrap().stars, 2, "the current prefix first");
+    }
+
     /// that is no segment of any path stays.
     #[test]
     fn lightroom_parents_in_dc_subject_are_no_extra_roots() {

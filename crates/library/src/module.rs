@@ -1089,6 +1089,7 @@ mod integrity_tests {
 
     #[test]
     fn non_commercial_modules_need_a_confirmation() {
+        crate::test_safety::own_folders();
         let d = &DEPTH_BASE;
         assert!(non_commercial(d).is_some() && non_commercial(&DEPTH).is_none());
         assert!(confirmation(d).is_none());

@@ -6,6 +6,7 @@
 //! retouching and face frames are stored relative to the image (0 … 1), so switching moves nothing; only the
 //! session is opened again with the other size (one new base, computed once).
 
+use crate::photo_screen::{StandIn, Worth};
 use develop::{Binning, CalFacts, Settings};
 use eframe::egui;
 
@@ -143,6 +144,15 @@ pub fn edited(s: &Settings) -> bool {
     edited_with(&crate::foveon_look::without_standard(s), || standard())
 }
 
+/// [`edited`] for the photo at `path`: a finished image (JPEG, HEIC, TIFF …) starts with other values than a RAW
+/// (`camera_defaults::finished_start`), so showing it is no edit.
+pub fn edited_photo(path: &std::path::Path, s: &Settings) -> bool {
+    if engine::image_kind::of(path) == engine::image_kind::ImageKind::Done {
+        return *s != crate::camera_defaults::neutral(true);
+    }
+    edited(s)
+}
+
 fn edited_with(s: &Settings, standard: impl FnOnce() -> Binning) -> bool {
     if s.binning == Binning::Auto || s.binning != standard() {
         return *s != Settings::default();
@@ -228,14 +238,23 @@ impl crate::App {
         let index = c.index;
         // the picture on screen stays until the photo is rendered in its new size (no thumbnail in between, never
         // the rough fast preview, see `preview_hold.rs`)
-        let kept = c.texture.clone().map(|t| (e.path.clone(), t));
+        let [w, h] = c.loaded.full_size;
+        let orientation = c.loaded.cal.orientation;
+        let kept = c.texture.clone().map(|texture| {
+            let picture = crate::recent_views::Picture { texture, wide: None, full_size: [w, h], orientation };
+            let view = crate::photo_stand_in::View::Whole(picture, crate::Frame::from_settings(&e.settings, w, h, orientation));
+            StandIn { picture: view, kind: "kept", worth: Worth::Kept, stands_for: 0 }
+        });
+        let key = (e.path.clone(), e.copy.clone());
         engine::log(&format!("binning {index}: ×{} → ×{}, opened again", c.loaded.cal.binning, develop::quattro::binning_for(&c.loaded.cal, &e.settings)));
         self.save_current();
         self.cache.retain(|(i, _)| *i != index);
         // the old session (another size) is dropped; jobs still holding it finish and are discarded by size
         self.current = None;
         self.select(index, true);
-        self.kept_view = kept;
+        if let Some(kept) = kept {
+            self.screen.reopen(key, kept);
+        }
     }
 
     /// Test hook (only with `GRAINEO_DATA_DIR`): `GRAINEO_BINNING_TEST="off@8"` (or `auto@…`, `on@…`) switches the

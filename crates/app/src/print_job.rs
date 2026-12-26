@@ -1,8 +1,8 @@
 //! Print job: renders every page of a print layout in full quality and writes it as PDF, JPEG or TIFF. Each photo is
-//! developed once through the export's rendering ([`engine::jobs::render_for_output`]), cut and scaled to its cells
-//! (Lanczos3, also upwards), output-sharpened and placed into the page raster, which is written band by band
-//! ([`print::output`]). One photo at a time (memory, fans), on its own thread with the export's priority; the
-//! interface only polls the progress and can cancel.
+//! developed once at the size its cells need ([`crate::print_source`]: in full resolution through the export's
+//! rendering, small cells from the photo's preview stage), cut and scaled to its cells (Lanczos3, also upwards),
+//! output-sharpened and placed into the page raster, which is written band by band ([`print::output`]). On its own
+//! thread with the export's priority; the interface only polls the progress and can cancel.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +15,8 @@ use print::layout::{layout_fixed, PhotoSpec};
 use print::raster::{prepare_cell, targets, CellImage, PageRaster};
 use print::template::{Output, PageSpace, Template};
 use print::Image16;
+
+use crate::print_timing::{Step, Timing};
 
 /// A photo of the job.
 #[derive(Clone)]
@@ -97,6 +99,8 @@ pub(crate) fn start(req: Request, ctx: egui::Context) -> Running {
     sysdirs::thread::Builder::new()
         .name("print".into())
         .spawn(move || {
+            let _job = library::conn::as_job();
+            let _work = library::upkeep::job(library::upkeep::JobKind::Print);
             pools::platform::set_priority(pools::platform::Priority::UserInitiated);
             let send = |u: Update| {
                 let _ = tx.send(u);
@@ -182,6 +186,7 @@ pub(crate) fn run(req: Request, cancel: &AtomicBool, progress: &dyn Fn(usize, us
         sysdirs::vfs::create_dir_all(dir).map_err(|e| crate::trf!("Zielordner: {e}", e = e))?;
     }
     let mut files = Vec::new();
+    let timing = Timing::default();
     let mut pdf: Option<print::output::PdfWriter<std::io::BufWriter<sysdirs::vfs::File>>> = None;
     let pdf_side = target.with_file_name(format!(".{}.part", target.file_name().unwrap_or_default().to_string_lossy()));
     if output == Output::Pdf {
@@ -194,24 +199,28 @@ pub(crate) fn run(req: Request, cancel: &AtomicBool, progress: &dyn Fn(usize, us
                 return Err(cancelled());
             }
             progress(page + 1, pages);
-            let cells = page_cells(&req, &mut specs, page, ppi, space, lut.as_ref(), cancel, None, None)?;
+            let cells = page_cells(&req, &mut specs, page, ppi, space, lut.as_ref(), cancel, None, None, &timing)?;
             let l = layout_fixed(t, &specs, req.unprintable, &req.page_info, &req.fixed);
             let raster = PageRaster::new(&l, page, ppi, cells);
-            match output {
-                Output::Pdf | Output::Printer => {
-                    pdf.as_mut().expect("pdf writer").page(&raster, l.width_mm, l.height_mm, bits16).map_err(|e| e.to_string())?;
+            timing.measure(Step::Write, || -> Result<(), String> {
+                match output {
+                    Output::Pdf | Output::Printer => {
+                        pdf.as_mut().expect("pdf writer").page(&raster, l.width_mm, l.height_mm, bits16).map_err(|e| e.to_string())?;
+                        Ok(())
+                    }
+                    Output::Jpeg | Output::Tiff => {
+                        let path = page_file(&target, page, pages)?;
+                        let ppi_u = ppi.round() as u32;
+                        print::output::atomic_file(&path, |w| match output {
+                            Output::Jpeg => print::output::write_jpeg(w, &raster, &icc, ppi_u, t.job.jpeg_quality),
+                            _ => print::output::write_tiff(w, &raster, &icc, ppi_u, bits16),
+                        })
+                        .map_err(|e| crate::trf!("Zieldatei: {e}", e = e))?;
+                        files.push(path);
+                        Ok(())
+                    }
                 }
-                Output::Jpeg | Output::Tiff => {
-                    let path = page_file(&target, page, pages)?;
-                    let ppi_u = ppi.round() as u32;
-                    print::output::atomic_file(&path, |w| match output {
-                        Output::Jpeg => print::output::write_jpeg(w, &raster, &icc, ppi_u, t.job.jpeg_quality),
-                        _ => print::output::write_tiff(w, &raster, &icc, ppi_u, bits16),
-                    })
-                    .map_err(|e| crate::trf!("Zieldatei: {e}", e = e))?;
-                    files.push(path);
-                }
-            }
+            })?;
         }
         Ok(())
     })();
@@ -235,6 +244,9 @@ pub(crate) fn run(req: Request, cancel: &AtomicBool, progress: &dyn Fn(usize, us
         }
     }
     result?;
+    if Timing::wanted() {
+        eprintln!("{}", timing.line(pages, t0.elapsed().as_secs_f64()));
+    }
     let printer_pdf = matches!(req.destination, Destination::Printer(_)).then(|| target.clone());
     Ok(Outcome { files, pages, seconds: t0.elapsed().as_secs_f64(), printer_pdf, kept_existing })
 }
@@ -272,7 +284,7 @@ pub(crate) fn render_region(req: &Request, page: usize, ppi: f64, region: Option
     print::raster::check_size(&l, ppi).map_err(|e| format!("{} × {}", e.width, e.height))?;
     let (pw, ph) = l.size_px(ppi);
     let Some(r) = region else {
-        let cells = page_cells(req, &mut specs, page, ppi, space, None, cancel, Some(sources), None)?;
+        let cells = page_cells(req, &mut specs, page, ppi, space, None, cancel, Some(sources), None, &Timing::default())?;
         let l = layout_fixed(t, &specs, req.unprintable, &req.page_info, &req.fixed);
         return Ok(PageRaster::new(&l, page, ppi, cells).full());
     };
@@ -281,7 +293,7 @@ pub(crate) fn render_region(req: &Request, page: usize, ppi: f64, region: Option
         return Ok(Image16::new(0, 0));
     }
     let e = [(r[0] - REGION_MARGIN).max(0), (r[1] - REGION_MARGIN).max(0), (r[2] + REGION_MARGIN).min(pw as i64), (r[3] + REGION_MARGIN).min(ph as i64)];
-    let cells = page_cells(req, &mut specs, page, ppi, space, None, cancel, Some(sources), Some(e))?;
+    let cells = page_cells(req, &mut specs, page, ppi, space, None, cancel, Some(sources), Some(e), &Timing::default())?;
     let l = layout_fixed(t, &specs, req.unprintable, &req.page_info, &req.fixed);
     let raster = PageRaster::new(&l, page, ppi, cells);
     let mut band = Vec::new();
@@ -328,86 +340,111 @@ fn page_file(target: &Path, page: usize, pages: usize) -> Result<PathBuf, String
 }
 
 /// The photos of page `page`, scaled to their cells. Each photo is developed once (also with several cells on the
-/// page); its true size replaces the estimate in `specs`, so fitting uses the developed image's shape.
+/// page), at the size its cells need ([`crate::print_source`]: several small developments at a time, a full one
+/// alone); its true shape replaces the estimate in `specs`, so fitting uses the developed image's shape.
 #[allow(clippy::too_many_arguments)]
-fn page_cells(req: &Request, specs: &mut [PhotoSpec], page: usize, ppi: f64, space: graineo_color::Space, lut: Option<&print::icc::Lut>, cancel: &AtomicBool, sources: Option<&SourceCache>, region: Option<[i64; 4]>) -> Result<Vec<CellImage>, String> {
+fn page_cells(req: &Request, specs: &mut [PhotoSpec], page: usize, ppi: f64, space: graineo_color::Space, lut: Option<&print::icc::Lut>, cancel: &AtomicBool, sources: Option<&SourceCache>, region: Option<[i64; 4]>, timing: &Timing) -> Result<Vec<CellImage>, String> {
     let t = &req.template;
+    let print_ppi = t.job.effective_ppi() as f64;
     let photos_on_page: Vec<usize> = {
         let l = layout_fixed(t, specs, req.unprintable, &req.page_info, &req.fixed);
         let mut v: Vec<usize> = l.pages[page].photos.iter().map(|p| p.photo).collect();
         v.dedup();
         v
     };
+    let full = crate::print_source::FullTurn::default();
     let mut cells = Vec::new();
-    for i in photos_on_page {
+    let mut rest = &photos_on_page[..];
+    while !rest.is_empty() {
+        // asked again for every group: fewer at a time as soon as memory gets short
+        let (group, later) = rest.split_at(crate::print_source::workers().min(rest.len()));
+        rest = later;
         if cancel.load(Ordering::SeqCst) {
             return Err(cancelled());
         }
-        let p = &req.photos[i];
-        let key = sources.map(|_| source_key(p, t));
-        let cached = sources.zip(key.as_ref()).and_then(|(c, k)| c.lock().ok()?.get(k).cloned());
-        let src: Arc<Image16> = match cached {
-            Some(s) => s,
-            None => {
-                let full = if t.job.draft { draft_source(req, p, space)? } else { full_source(p, t, space)? };
-                // the true shape of the developed photo, before any reduction
-                specs[i].width = full.width as u32;
-                specs[i].height = full.height as u32;
-                let img = match sources {
-                    Some(_) => {
-                        let l = layout_fixed(t, specs, req.unprintable, &req.page_info, &req.fixed);
-                        Arc::new(reduced_for_cells(full, &l, page, i, t.job.effective_ppi() as f64))
-                    }
-                    None => Arc::new(full),
-                };
-                if let (Some(c), Some(k)) = (sources, key) {
-                    if let Ok(mut c) = c.lock() {
-                        c.insert(k, img.clone());
-                    }
-                }
-                img
+        // developed side by side (kept ones are taken as they are), then placed in the page's order
+        let estimated: &[PhotoSpec] = specs;
+        let develop = |n: usize| -> Result<Arc<Image16>, String> {
+            let i = group[n];
+            let p = &req.photos[i];
+            let key = sources.map(|_| source_key(p, t));
+            if let Some(kept) = sources.zip(key.as_ref()).and_then(|(c, k)| c.lock().ok()?.get(k).cloned()) {
+                return Ok(kept);
             }
-        };
-        // its true shape (a reduced copy keeps the full photo's aspect, the layout only uses that)
-        specs[i].width = src.width as u32;
-        specs[i].height = src.height as u32;
-        let l = layout_fixed(t, specs, req.unprintable, &req.page_info, &req.fixed);
-        for (k, rect) in targets(&l, page, ppi) {
-            let placed = &l.pages[page].photos[k];
-            if placed.photo != i {
-                continue;
+            if cancel.load(Ordering::SeqCst) {
+                return Err(cancelled());
             }
-            // a region: only the part of the cell inside it, as the matching part of the photo's crop
-            let (rect, part) = match region {
-                None => (rect, placed.clone()),
-                Some(e) => {
-                    let i = [rect[0].max(e[0]), rect[1].max(e[1]), rect[2].min(e[2]), rect[3].min(e[3])];
-                    if i[2] <= i[0] || i[3] <= i[1] {
-                        continue;
-                    }
-                    let (cw, ch) = ((rect[2] - rect[0]).max(1) as f64, (rect[3] - rect[1]).max(1) as f64);
-                    let [u0, v0, u1, v1] = placed.crop;
-                    let u = |x: i64| u0 + (u1 - u0) * (x - rect[0]) as f64 / cw;
-                    let v = |y: i64| v0 + (v1 - v0) * (y - rect[1]) as f64 / ch;
-                    let mut p = placed.clone();
-                    p.crop = [u(i[0]), v(i[1]), u(i[2]), v(i[3])];
-                    (i, p)
+            // the layout with this photo's shape (the estimate, or a developed image's)
+            let laid_out = |shape: Option<(usize, usize)>| {
+                let mut s = estimated.to_vec();
+                if let Some((w, h)) = shape {
+                    (s[i].width, s[i].height) = (w as u32, h as u32);
                 }
+                layout_fixed(t, &s, req.unprintable, &req.page_info, &req.fixed)
             };
-            let (w, h) = ((rect[2] - rect[0]).max(1) as usize, (rect[3] - rect[1]).max(1) as usize);
-            let mut img = prepare_cell(&src, &part, w, h, &lanczos);
-            if !t.job.draft {
-                // below the print's resolution (the page fitted on screen) only what the screen can show
-                if ppi < t.job.effective_ppi() as f64 - 0.5 {
-                    print::sharpen::apply_screen(&mut img, ppi, t.job.sharpen);
-                } else {
-                    print::sharpen::apply(&mut img, ppi, t.job.sharpen);
+            let need = |shape: Option<(usize, usize)>| crate::print_source::needed_edge(&laid_out(shape), page, i, print_ppi);
+            let img = timing.measure(Step::Develop, || if t.job.draft { crate::print_source::draft(req, p, space) } else { crate::print_source::developed(p, t, space, &need, &full) })?;
+            // the soft proof keeps it, reduced to what its cells need at the print's resolution
+            let img = Arc::new(match sources {
+                Some(_) => {
+                    let l = laid_out(Some((img.width, img.height)));
+                    reduced_for_cells(img, &l, page, i, print_ppi)
+                }
+                None => img,
+            });
+            if let (Some(c), Some(k)) = (sources, key) {
+                if let Ok(mut c) = c.lock() {
+                    c.insert(k, img.clone());
                 }
             }
-            if let Some(lut) = lut {
-                lut.apply16(&mut img.data);
+            Ok(img)
+        };
+        let developed = crate::print_source::in_parallel(group.len(), &develop);
+        for (&i, src) in group.iter().zip(developed) {
+            let src = src?;
+            // its true shape (a reduced copy keeps the full photo's aspect, the layout only uses that)
+            specs[i].width = src.width as u32;
+            specs[i].height = src.height as u32;
+            let l = layout_fixed(t, specs, req.unprintable, &req.page_info, &req.fixed);
+            for (k, rect) in targets(&l, page, ppi) {
+                let placed = &l.pages[page].photos[k];
+                if placed.photo != i {
+                    continue;
+                }
+                // a region: only the part of the cell inside it, as the matching part of the photo's crop
+                let (rect, part) = match region {
+                    None => (rect, placed.clone()),
+                    Some(e) => {
+                        let i = [rect[0].max(e[0]), rect[1].max(e[1]), rect[2].min(e[2]), rect[3].min(e[3])];
+                        if i[2] <= i[0] || i[3] <= i[1] {
+                            continue;
+                        }
+                        let (cw, ch) = ((rect[2] - rect[0]).max(1) as f64, (rect[3] - rect[1]).max(1) as f64);
+                        let [u0, v0, u1, v1] = placed.crop;
+                        let u = |x: i64| u0 + (u1 - u0) * (x - rect[0]) as f64 / cw;
+                        let v = |y: i64| v0 + (v1 - v0) * (y - rect[1]) as f64 / ch;
+                        let mut p = placed.clone();
+                        p.crop = [u(i[0]), v(i[1]), u(i[2]), v(i[3])];
+                        (i, p)
+                    }
+                };
+                let (w, h) = ((rect[2] - rect[0]).max(1) as usize, (rect[3] - rect[1]).max(1) as usize);
+                let mut img = timing.measure(Step::Scale, || prepare_cell(&src, &part, w, h, &lanczos));
+                if !t.job.draft {
+                    timing.measure(Step::Sharpen, || {
+                        // below the print's resolution (the page fitted on screen) only what the screen can show
+                        if ppi < print_ppi - 0.5 {
+                            print::sharpen::apply_screen(&mut img, ppi, t.job.sharpen);
+                        } else {
+                            print::sharpen::apply(&mut img, ppi, t.job.sharpen);
+                        }
+                    });
+                }
+                if let Some(lut) = lut {
+                    timing.measure(Step::Colour, || lut.apply16(&mut img.data));
+                }
+                cells.push(CellImage { rect, img });
             }
-            cells.push(CellImage { rect, img });
         }
     }
     Ok(cells)
@@ -417,35 +454,6 @@ fn lanczos(img: &Image16, w: usize, h: usize) -> Image16 {
     let src = Rgb16 { width: img.width, height: img.height, data: img.data.clone() };
     let r = develop::resize::lanczos3_cpu(&src, w, h);
     Image16 { width: r.width, height: r.height, data: r.data }
-}
-
-/// The photo developed in full resolution through the export's rendering. Sigma photos take the exact base (from the
-/// disk cache, computed if missing), the same result as the developed photo and the export at best quality; other
-/// cameras and non-RAW files ignore the engine.
-fn full_source(p: &JobPhoto, t: &Template, space: graineo_color::Space) -> Result<Image16, String> {
-    let mut s = p.settings.clone();
-    s.output_size = None;
-    engine::output::without_tone_eq_mask(&mut s);
-    let fail = |e: String| crate::trf!("{name}: {e}", name = p.name, e = e);
-    let src = engine::jobs::output_source(&p.path, s, p.image, t.page.darkroom_border, false).map_err(|e| fail(crate::show_text(&e)))?;
-    let img = engine::jobs::render_for_output(&src, develop::export::Engine::Spp, space).map_err(fail)?;
-    if img.width == 0 || img.height == 0 || img.data.len() != img.width * img.height * 3 {
-        return Err(fail(crate::tr("leeres Bild").into()));
-    }
-    Ok(Image16 { width: img.width, height: img.height, data: img.data })
-}
-
-/// Draft: the library preview (developed look, sRGB) instead of the full development.
-fn draft_source(req: &Request, p: &JobPhoto, space: graineo_color::Space) -> Result<Image16, String> {
-    let cache = req.previews.as_ref();
-    let img = p.preview_key.and_then(|k| cache.and_then(|c| [library::preview::large(), library::preview::small()].into_iter().find_map(|lv| c.read(k, lv))));
-    let Some(img) = img else {
-        return Err(crate::trf!("{name}: keine Vorschau für den Entwurf", name = p.name));
-    };
-    let (w, h) = (img.width() as usize, img.height() as usize);
-    let data: Vec<u16> = img.into_raw().into_iter().map(|v| v as u16 * 257).collect();
-    let data = graineo_color::transcode_srgb16(&data, space)?;
-    Ok(Image16 { width: w, height: h, data })
 }
 
 #[cfg(test)]
@@ -667,11 +675,22 @@ mod tests {
     }
 
     /// Measurement (not a test): `GRAINEO_PRINT_MEASURE_DIR` with photos → A3+ at 360 ppi, one photo per page, PDF.
+    /// `GRAINEO_PRINT_MEASURE_TEMPLATE=<built-in template>` takes that template as it is (its resolution, 8 bit),
+    /// `GRAINEO_PRINT_MEASURE_OUT=<file>` names the file (PDF, or TIFF/JPEG pages by its extension),
+    /// `GRAINEO_PRINT_MEASURE_SETTINGS=<JSON object>` sets fields of every photo's settings; with
+    /// `GRAINEO_PRINT_TIMING=1` the steps are summed on stderr.
     #[test]
     #[ignore]
     fn measure_print() {
         let Some(dir) = engine::env::var_os("GRAINEO_PRINT_MEASURE_DIR") else { return };
         let dir = PathBuf::from(dir);
+        // the settings of every photo: the defaults with the fields of a JSON object
+        let mut settings = serde_json::to_value(Settings::default()).unwrap();
+        if let Ok(patch) = engine::env::var("GRAINEO_PRINT_MEASURE_SETTINGS") {
+            let patch: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&patch).expect("a JSON object");
+            settings.as_object_mut().unwrap().extend(patch);
+        }
+        let settings: Settings = serde_json::from_value(settings).expect("settings");
         let mut photos = Vec::new();
         for e in sysdirs::vfs::read_dir(&dir).unwrap().flatten() {
             let path = e.path();
@@ -679,17 +698,30 @@ mod tests {
                 continue;
             }
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            photos.push(JobPhoto { path, settings: Settings::default(), image: 0, name: name.clone(), spec: PhotoSpec { width: 3000, height: 2000, caption: name, offset: [0.0; 2] }, preview_key: None });
+            photos.push(JobPhoto { path, settings: settings.clone(), image: 0, name: name.clone(), spec: PhotoSpec { width: 3000, height: 2000, caption: name, offset: [0.0; 2] }, preview_key: None });
         }
         photos.sort_by(|a, b| a.name.cmp(&b.name));
-        let mut t = builtin().into_iter().find(|t| t.name == "1 Foto, A3+, 15 mm Rand").unwrap();
-        t.job.ppi = 360;
-        t.job.output = Output::Pdf;
-        t.page.photo_info.mode = print::template::InfoMode::Filename;
-        let out = sysdirs::temp_dir().join("graineo-print-measure.pdf");
+        let mut t = match engine::env::var("GRAINEO_PRINT_MEASURE_TEMPLATE") {
+            Ok(name) => builtin().into_iter().find(|t| t.name == name).expect("built-in template"),
+            Err(_) => {
+                let mut t = builtin().into_iter().find(|t| t.name == "1 Foto, A3+, 15 mm Rand").unwrap();
+                t.job.ppi = 360;
+                t.page.photo_info.mode = print::template::InfoMode::Filename;
+                t
+            }
+        };
+        let out = engine::env::var_os("GRAINEO_PRINT_MEASURE_OUT").map(PathBuf::from).unwrap_or_else(|| sysdirs::temp_dir().join("graineo-print-measure.pdf"));
+        t.job.output = match out.extension().and_then(|e| e.to_str()) {
+            Some("tif") => Output::Tiff,
+            Some("jpg") => Output::Jpeg,
+            _ => Output::Pdf,
+        };
+        if let Ok(space) = engine::env::var("GRAINEO_PRINT_MEASURE_SPACE") {
+            t.job.color.space = if space == "srgb" { PageSpace::Srgb } else { PageSpace::AdobeRgb };
+        }
         let t0 = sysdirs::clock::Instant::now();
         let r = run(Request { template: t, photos, unprintable: None, page_info: String::new(), destination: Destination::File(out.clone()), previews: None, fixed: Vec::new() }, &AtomicBool::new(false), &|p, n| eprintln!("MEASURE page {p}/{n} after {:.1?}", t0.elapsed())).unwrap();
-        eprintln!("MEASURE {} pages in {:.1} s → {}", r.pages, r.seconds, out.display());
+        eprintln!("MEASURE {} pages in {:.1} s → {}", r.pages, r.seconds, r.files[0].display());
     }
 
     /// Evidence (not a test): `GRAINEO_PRINT_EXACT_DIR` with photos, `GRAINEO_PRINT_EXACT_OUT` → per photo the printed

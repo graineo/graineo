@@ -1,4 +1,4 @@
-//! Multi-selection in the grid: **first adjust, then apply.** The sliders only change the active photo (live, fast).
+//! Editing several selected photos, the same in the grid and in Develop: **first adjust, then apply.** The sliders only change the active photo (live, fast).
 //! The panel at the top of the Edit tool ("Selection: n photos") lists what changed on the active photo since it
 //! became active (or since the last apply) and offers "Apply to n photos" with the choice
 //! - **relative** (numbers get the same change: +0.3 EV is added to each photo's own value, differences stay), or
@@ -29,7 +29,25 @@ pub const RIGHT_AWAY_MAX: usize = 50;
 const THUMB_CHUNK: usize = 4;
 
 /// Height of the band "Selection: n photos" (the same while applying: nothing moves).
-pub const BAND_H: f32 = 84.0;
+const BAND_H: f32 = 84.0;
+/// What it is higher by when the way of applying has a row of its own (narrow panel).
+const MODE_ROW: f32 = lr::CONTROL_H + BAND_GAP;
+/// Between its rows, and beside its content.
+const BAND_GAP: f32 = 5.0;
+const BAND_SIDE: f32 = 8.0;
+const MODES: [(Mode, &str); 2] = [(Mode::Relative, "Relativ"), (Mode::Equal, "Gleichsetzen")];
+const MODE_PAD: f32 = 6.0;
+
+fn selection_text(n: usize) -> String {
+    crate::trf!("Auswahl: {n} Fotos", n = crate::library_ui::thousands(n))
+}
+
+/// Do the number of photos and the way of applying fit side by side into a band `w` wide?
+fn one_row(ui: &egui::Ui, n: usize, w: f32) -> bool {
+    let width = |text: String, style: egui::TextStyle| ui.painter().layout_no_wrap(text, style.resolve(ui.style()), lr::TEXT()).size().x;
+    let modes: f32 = MODES.iter().map(|(_, l)| width(crate::tr(l).to_string(), egui::TextStyle::Button) + 2.0 * MODE_PAD).sum();
+    width(selection_text(n), egui::TextStyle::Small) + modes + BAND_GAP <= w - 2.0 * BAND_SIDE
+}
 #[allow(non_snake_case)]
 fn BAND_FILL() -> egui::Color32 {
     crate::lr::gray(0x21)
@@ -82,6 +100,8 @@ pub struct Multi {
     mode: Option<Mode>,
     /// the question before applying to many photos is open
     confirm: bool,
+    /// auto sync: the large selection the user agreed to (its photos, see `auto_sync_confirmed`)
+    confirmed: Option<u64>,
     /// ⌘Z while applying: cancel, then take back what was saved
     undo_after: bool,
     pub(crate) ctx: Option<egui::Context>,
@@ -92,7 +112,7 @@ impl Multi {
         *self.mode.get_or_insert_with(|| if library::settings::value(MODE_KEY).as_str() == Some("equal") { Mode::Equal } else { Mode::Relative })
     }
 
-    fn set_mode(&mut self, m: Mode) {
+    pub(crate) fn set_mode(&mut self, m: Mode) {
         self.mode = Some(m);
         library::settings::set(MODE_KEY, serde_json::json!(if m == Mode::Equal { "equal" } else { "relative" }));
     }
@@ -152,6 +172,17 @@ pub fn transfer_with(old: &Value, new: &Value, target: &mut Value, relative: boo
 /// [`transfer_with`], relative.
 pub fn transfer(old: &Value, new: &Value, target: &mut Value) {
     transfer_with(old, new, target, true);
+}
+
+/// The part of the change `before → after` that goes to other photos: everything but crop & rotation, local corrections
+/// and retouching (the settings `after` with those of `before`).
+pub fn carried(before: &Settings, after: &Settings) -> Settings {
+    let own = crate::paste::Groups::from_names(["Freistellen & Drehen"]);
+    let mut s = crate::paste::merge(after, before, &own);
+    s.local = before.local.clone();
+    s.spots = before.spots.clone();
+    s.removals = before.removals.clone();
+    s
 }
 
 /// The step "change `base → now`" for every other photo.
@@ -264,7 +295,7 @@ impl App {
         // by image ID: the list may be rebuilt (other order) while the photo stays active
         let (image, base) = self.multi_base.as_ref()?;
         let cur = self.current.as_ref().map(|c| c.index).filter(|&i| self.entries.get(i).is_some_and(|e| e.image == *image))?;
-        let now = stored(&self.entries[cur].settings);
+        let now = carried(base, &stored(&self.entries[cur].settings));
         (now != *base).then(|| (cur, base.clone(), now))
     }
 
@@ -293,13 +324,17 @@ impl App {
         let cmd = crate::history::Command::new(crate::history::Hint::sync(&self.entries[cur].name, Some(mode == Mode::Relative)));
         self.multi_submit(vec![step(&base, &now, mode)], targets, true, Some((cmd, false)));
         // the change is handed over: the next one counts from here
-        self.multi_base = Some((self.entries[cur].image, now));
+        self.multi_base = Some((self.entries[cur].image, stored(&self.entries[cur].settings)));
         self.lib.rating_not_recent();
     }
 
     /// Hand a request to the background; its progress shows at the top of the Edit tool and in the title bar.
     /// `history`: the command and whether this is its undo (steps of the develop history, see `history.rs`).
     pub(crate) fn multi_submit(&mut self, steps: Vec<Step>, targets: Vec<Target>, record: bool, history: Option<(crate::history::Command, bool)>) {
+        self.multi_submit_as(steps, targets, record, history, false);
+    }
+
+    fn multi_submit_as(&mut self, steps: Vec<Step>, targets: Vec<Target>, record: bool, history: Option<(crate::history::Command, bool)>, alone: bool) -> u64 {
         let total = targets.len();
         let ctx = self.multi.ctx.clone();
         let history = history.map(|(cmd, undo)| crate::multi_apply::HistoryJob {
@@ -307,10 +342,38 @@ impl App {
             undo,
             memory: targets.iter().filter(|t| self.history.in_memory(&crate::history::Key { path: t.path.clone(), copy: t.copy.clone() })).map(|t| (t.image, t.copy.clone())).collect(),
         });
-        let id = self.multi.runner.submit_with(ctx.as_ref(), steps, targets, record, history.clone());
+        let id = self.multi.runner.submit_with(ctx.as_ref(), steps, targets, record, history.clone(), alone);
         if !self.multi.jobs.iter().any(|j| j.id == id) {
             self.multi.jobs.push(Job { id, total, done: 0, record, changes: Vec::new(), history, quiet: false });
         }
+        id
+    }
+
+    /// [`Self::multi_submit`] for a step of auto sync: `active` (changed already, not among the targets) belongs to the
+    /// same undoable command; no result line of its own.
+    pub(crate) fn multi_submit_with(&mut self, steps: Vec<Step>, targets: Vec<Target>, cmd: crate::history::Command, active: Change) {
+        let id = self.multi_submit_as(steps, targets, true, Some((cmd, false)), true);
+        if let Some(j) = self.multi.jobs.iter_mut().find(|j| j.id == id) {
+            j.changes.push(active);
+            j.quiet = true;
+        }
+    }
+
+    /// May auto sync change this large selection? The first change of a selection asks (the answer applies it).
+    pub(crate) fn auto_sync_confirmed(&mut self, active: usize) -> bool {
+        let known = self.multi.confirmed.is_some() && self.multi.confirmed == Some(self.selection_mark(active));
+        self.multi.confirm |= !known;
+        known
+    }
+
+    /// The photos being edited together, as one number.
+    fn selection_mark(&self, active: usize) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut ids: Vec<i64> = self.multi_targets(active).into_iter().chain([active]).map(|i| self.entries[i].image).collect();
+        ids.sort_unstable();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        ids.hash(&mut h);
+        h.finish()
     }
 
     /// The job just submitted reports no result line of its own (its caller does, auto_multi.rs); errors still do.
@@ -448,10 +511,10 @@ impl App {
         (loaded.path == e.path).then(|| opened_document(loaded, &e.settings)).flatten()
     }
 
-    /// Mark a photo for new previews (virtual copies share the file preview, they are left out).
+    /// Mark a photo for new previews (a virtual copy has its own, stored under its image ID).
     pub(crate) fn queue_thumbnail(&mut self, i: usize) {
         let e = &self.entries[i];
-        if e.copy.is_none() && e.file > 0 {
+        if e.file > 0 {
             self.thumbnails_pending.insert(e.image);
         }
     }
@@ -461,7 +524,9 @@ impl App {
     /// preview. A photo that changes again while its preview is being rendered is rendered anew.
     pub(crate) fn compute_thumbnails(&mut self) {
         if !self.thumbnails_running.is_empty() {
-            if !self.thumbnails_running.iter().any(|b| self.thumbnails_pending.contains(b)) {
+            let on_screen = |set: &std::collections::BTreeSet<i64>| self.lib.on_screen.iter().any(|b| set.contains(b));
+            let overtaken = on_screen(&self.thumbnails_pending) && !on_screen(&self.thumbnails_running);
+            if !overtaken && !self.thumbnails_running.iter().any(|b| self.thumbnails_pending.contains(b)) {
                 return;
             }
             // stop the running part, its photos come again
@@ -473,11 +538,19 @@ impl App {
             return;
         }
         let mut chunk: Vec<i64> = self.lib.on_screen.iter().filter(|b| self.thumbnails_pending.contains(b)).take(THUMB_CHUNK).copied().collect();
-        if chunk.is_empty() {
+        // what the user sees is computed right away, the rest quietly in the background
+        let visible = !chunk.is_empty();
+        if !visible {
             chunk = self.thumbnails_pending.iter().take(THUMB_CHUNK).copied().collect();
         }
         // a small edit (few photos) also renews the large preview of photos on other drives, as before
         let large = self.thumbnails_pending.len() <= RIGHT_AWAY_MAX;
+        // originals and virtual copies in parts of their own: the engine reports the large preview by file, that is the
+        // original's (a copy's follows with its small one, `thumbnail_done`)
+        let copies: HashSet<i64> = self.entries.iter().filter(|e| e.copy.is_some() && chunk.contains(&e.image)).map(|e| e.image).collect();
+        let copy = chunk.first().is_some_and(|b| copies.contains(b));
+        chunk.retain(|b| copies.contains(b) == copy);
+        let large = large && !copy;
         for b in &chunk {
             self.thumbnails_pending.remove(b);
         }
@@ -493,7 +566,21 @@ impl App {
             return self.compute_thumbnails();
         }
         let key = self.thumbnails_valid.bump();
-        self.worker.send(engine::jobs::Job::Thumbnails { images, latest: engine::live::Latest::new(key, self.thumbnails_valid.clone()), large });
+        self.worker.send(engine::jobs::Job::Thumbnails { images, latest: engine::live::Latest::new(key, self.thumbnails_valid.clone()), large, visible });
+    }
+
+    /// The new tile of `image` is there: which settings it shows (so the photo opens with it, `photo_screen`), and the
+    /// offline copy of a virtual copy. `None`: changed again meanwhile, or the active photo (its view renews itself).
+    pub(crate) fn thumbnail_done(&mut self, image: i64) -> Option<u64> {
+        if self.thumbnails_pending.contains(&image) || self.current.as_ref().is_some_and(|c| c.image == image) {
+            return None;
+        }
+        let e = self.entries.iter().find(|e| e.image == image && e.stored)?;
+        let fp = crate::browse::expected(&e.settings, true, &e.path, e.copy.as_deref());
+        if e.copy.is_some() && self.thumbnails_pending.len() <= RIGHT_AWAY_MAX {
+            crate::large_preview::schedule(image, e.file, true, &e.path, &stored(&e.settings), fp, || false);
+        }
+        Some(fp)
     }
 
     /// Previews still to be re-rendered after edits of several photos.
@@ -512,22 +599,23 @@ impl App {
     }
 
     /// Is the band "Selection: n photos" shown? (grid, several photos selected, an editing fach shown on either side)
-    pub(crate) fn multi_band_shown(&self) -> bool {
-        self.in_grid() && !self.in_people() && self.editing_tool_open() && self.selection_count() > 1 && self.current.is_some()
+    pub(crate) fn several_edited(&self) -> bool {
+        self.current.is_some() && self.selection_count() > 1 && (!self.in_grid() || !self.in_people() && self.editing_tool_open())
     }
 
     /// Place of the band (below the histogram, at the top for tools without one): fixed height in the list. When the
     /// list is scrolled so far that the place leaves the view, the band stays pinned at the top of the visible part –
     /// the button never has to be looked for.
     pub(crate) fn multi_band_slot(&mut self, ui: &mut egui::Ui) {
-        if !self.multi_band_shown() {
+        if !self.several_edited() {
             return;
         }
         let w = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, BAND_H), egui::Sense::hover());
+        let n = self.selection_count();
+        let height = if one_row(ui, n, w) { BAND_H } else { BAND_H + MODE_ROW };
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, height), egui::Sense::hover());
         ui.add_space(4.0);
         let clip = ui.clip_rect();
-        let n = self.selection_count();
         if rect.top() >= clip.top() - 0.5 {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
             self.multi_band(&mut child, n);
@@ -546,24 +634,37 @@ impl App {
     /// progress with a cancel button in the same place (same height).
     fn multi_band(&mut self, ui: &mut egui::Ui, n: usize) {
         let rect = ui.max_rect();
-        ui.painter().rect(rect, 2.0, BAND_FILL(), egui::Stroke::new(1.0, BAND_STROKE()), egui::StrokeKind::Inside);
-        let inner = rect.shrink2(egui::vec2(8.0, 6.0));
+        let auto = crate::auto_sync::enabled();
+        ui.painter().rect(rect, 2.0, BAND_FILL(), egui::Stroke::new(1.0, if auto { BAND_ACCENT() } else { BAND_STROKE() }), egui::StrokeKind::Inside);
+        let inner = rect.shrink2(egui::vec2(BAND_SIDE, 6.0));
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
         let ui = &mut ui;
-        ui.spacing_mut().item_spacing.y = 5.0;
+        ui.spacing_mut().item_spacing.y = BAND_GAP;
         let width = inner.width();
         let others = n.saturating_sub(1);
         let mut mode = self.multi.mode();
-        // row 1: number of photos, way of applying
+        // row 1: number of photos, way of applying (in a row of its own when a narrow panel has no room for both)
+        let busy = self.multi.progress().is_some();
+        let choice = |ui: &mut egui::Ui, mode: &mut Mode, full: bool| {
+            let resp = ui.add_enabled_ui(!busy, |ui| if full { lr::segmented_tips_full(ui, mode, &MODES, &[], 4.0) } else { lr::segmented_pad(ui, mode, &MODES, MODE_PAD) });
+            lr::hover_tip(ui, &resp.response, crate::tr("Relativ: gleiche Änderung, Unterschiede bleiben. Gleichsetzen: alle bekommen den Wert des aktiven Fotos. Beispiel: drei Fotos mit −0,3 / 0 / +1,0 EV, Belichtung am aktiven Foto +0,5 → relativ +0,2 / +0,5 / +1,5, gleichgesetzt +0,5 / +0,5 / +0,5. Auswahlen wie der Farbmodus werden immer übernommen."));
+        };
+        let beside = one_row(ui, n, rect.width());
         ui.allocate_ui_with_layout(egui::vec2(width, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let r = ui.add(egui::Label::new(egui::RichText::new(crate::trf!("Auswahl: {n} Fotos", n = crate::library_ui::thousands(n))).small().color(lr::TEXT())).truncate());
-            lr::hover_tip(ui, &r, crate::tr("Die Regler ändern nur das aktive Foto. „Anwenden“ überträgt die Änderungen danach auf die übrigen ausgewählten Fotos."));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let busy = self.multi.progress().is_some();
-                let resp = ui.add_enabled_ui(!busy, |ui| lr::segmented_pad(ui, &mut mode, &[(Mode::Relative, "Relativ"), (Mode::Equal, "Gleichsetzen")], 6.0));
-                lr::hover_tip(ui, &resp.response, crate::tr("Relativ: gleiche Änderung, Unterschiede bleiben. Gleichsetzen: alle bekommen den Wert des aktiven Fotos. Beispiel: drei Fotos mit −0,3 / 0 / +1,0 EV, Belichtung am aktiven Foto +0,5 → relativ +0,2 / +0,5 / +1,5, gleichgesetzt +0,5 / +0,5 / +0,5. Auswahlen wie der Farbmodus werden immer übernommen."));
-            });
+            let r = ui.add(egui::Label::new(egui::RichText::new(selection_text(n)).small().color(lr::TEXT())).truncate());
+            let tip = if auto {
+                "Jede Änderung am offenen Foto gilt auch für die übrigen ausgewählten Fotos (nur die geänderten Werte; Freistellen, Masken und Retusche nicht). ⌘Z nimmt sie auf allen zurück."
+            } else {
+                "Die Regler ändern nur das aktive Foto. „Anwenden“ überträgt die Änderungen danach auf die übrigen ausgewählten Fotos."
+            };
+            lr::hover_tip(ui, &r, crate::tr(tip));
+            if beside {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| choice(ui, &mut mode, false));
+            }
         });
+        if !beside {
+            choice(ui, &mut mode, true);
+        }
         if mode != self.multi.mode() {
             self.multi.set_mode(mode);
         }
@@ -580,6 +681,18 @@ impl App {
             });
             return;
         }
+        if auto {
+            let mut on = true;
+            ui.allocate_ui_with_layout(egui::vec2(width, 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if lr::switch(ui, &mut on) {
+                    crate::auto_sync::set_enabled(on);
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(crate::tr("Automatisch übertragen")).small().color(lr::TEXT())).truncate());
+                });
+            });
+            return;
+        }
         let change = self.multi_change();
         let list = change.as_ref().map(|(_, b, now)| describe(b, now)).unwrap_or_default();
         let (text, color) = match list.len() {
@@ -593,7 +706,15 @@ impl App {
         }
         let ok = change.is_some() && others > 0;
         let fill = if ok { BAND_BUTTON() } else { lr::BUTTON_FILL() };
-        let b = ui.add_enabled(ok, egui::Button::new(egui::RichText::new(crate::trf!("Auf {n} Fotos anwenden", n = crate::library_ui::thousands(others))).color(if ok { crate::lr::TEXT_STRONG() } else { lr::TEXT_DIM() })).fill(fill).min_size(egui::vec2(width, 22.0)));
+        let label = egui::RichText::new(crate::trf!("Auf {n} Fotos anwenden", n = crate::library_ui::thousands(others))).color(if ok { crate::lr::TEXT_STRONG() } else { lr::TEXT_DIM() });
+        // one line in every width: the band has a fixed height
+        let label = if beside {
+            label
+        } else {
+            ui.spacing_mut().button_padding.x = 3.0;
+            label.small()
+        };
+        let b = ui.add_enabled(ok, egui::Button::new(label).truncate().fill(fill).min_size(egui::vec2(width, 22.0)));
         let why = if ok {
             crate::trf!("Überträgt {a} auf die übrigen ausgewählten Fotos. Läuft im Hintergrund; ⌘Z nimmt es in einem Schritt zurück.", a = list.join(", "))
         } else {
@@ -633,9 +754,14 @@ impl App {
             crate::dialog::Answer::Open => {}
             crate::dialog::Answer::Primary => {
                 self.multi.confirm = false;
+                self.multi.confirmed = Some(self.selection_mark(cur));
                 self.multi_apply_now();
             }
-            crate::dialog::Answer::Cancel => self.multi.confirm = false,
+            crate::dialog::Answer::Cancel => {
+                self.multi.confirm = false;
+                // the change stays on the active photo; the band offers the button again
+                crate::auto_sync::set_enabled(false);
+            }
         }
     }
 }

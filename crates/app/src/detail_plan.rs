@@ -16,6 +16,7 @@
 //! The own Sigma preview deviates from the exact base (G1, measured 09.12.2026 with `graineo-dev preview-delta` at
 //! preview size, default settings): DP3M0454 ΔE00 mean 0.51 / p99 2.19, DP1MhSLI0100 1.19 / 6.62, SDQ_0812 (Quattro,
 //! ISO 100) 4.95 / 18.58. The user lets weak computers show it ("im Sinne einer überhaupt gegebenen Bedienbarkeit").
+//! | fitted, preview smaller than the photo on screen (high density or large screen, any crop; S also when it is reduced only a little) | as zoomed in: the full resolution, once view and settings rested ([`fitted_sharp`]) | the same after a longer rest; Sigma only once its exact base is there | as W, in parts ([`FITTED_PART`]) |
 //! | fitted, other formats | preview stage; full resolution after a dwell if memory allows ([`full_ahead_dwell`], [`full_ahead_now`]) | preview stage only; a finished image gives back its decoded full resolution ([`keep_decoded_full`]) | as W |
 //! | fitted, resting (S) | whole image at full resolution prepared in the background, so that zooming computes nothing ([`idle_whole`]) | nothing | nothing |
 //! | zoom, whole image of the state there | nothing (zoom guard) | nothing | nothing |
@@ -41,7 +42,8 @@
 //! The zoom guard of [`decide`]: **on a strong computer a photo is computed once per settings state as a whole image
 //! at full resolution; afterwards every zoom in or out and every pan draws only from that image and computes nothing,
 //! until a slider moves or the photo changes.** The first crop with a margin before the whole image stays (fast sharp
-//! view of the visible part).
+//! view of the visible part), but only while the whole image is not on its way yet: beside it, the crop takes the same
+//! processor and card, comes hardly earlier and delays the whole image (6240 × 4160: 2.7 s instead of 1.3 s).
 
 use develop::Settings;
 
@@ -222,6 +224,60 @@ pub struct FullAheadFacts<'a> {
 /// Prepare the full resolution of another format ahead now?
 pub fn full_ahead_now(p: &Plan, f: &FullAheadFacts) -> bool {
     p.full_dwell.is_some() && !f.full_ready && !f.merge_needed && !f.switched_off && !f.sensor_view && (f.room)()
+}
+
+/// The facts of a fitted photo whose preview may be too small for the screen.
+pub struct FittedFacts {
+    pub class: Class,
+    /// screen pixels per image pixel, preview pixels per image pixel
+    pub display: f32,
+    pub preview: f32,
+    /// visible part of the image, in source pixels
+    pub pixels: usize,
+    /// Sigma's exact base is there, or the photo needs none
+    pub base_ready: bool,
+    /// the system reports that memory is critical
+    pub memory_critical: bool,
+}
+
+/// Preview reduced to this share of its size and more: visibly softened by the sampling on screen.
+const SLIGHTLY_REDUCED: std::ops::Range<f32> = 0.75..0.98;
+/// Below this scale the half level of the full resolution would skip texels (moiré); the reduced preview is better there.
+const HALF_LEVEL_FROM: f32 = 0.2;
+
+/// Fitted view: draw and compute the full resolution as if zoomed in? The preview has fewer pixels than the photo takes
+/// on the screen (high density or large screens, any crop), so it would be magnified and look soft while 100 % is sharp.
+/// Little tolerance: a preview shown one to one is sharp. A strong computer also takes it where the preview is reduced a
+/// little ([`SLIGHTLY_REDUCED`]): the screen samples it bilinearly, which costs up to 17 % of the fine contrast (measured
+/// at 0.75 … 1 of a 2048 px preview); from the full resolution's half level nothing is lost. Not where memory is critical, not above what the textures may
+/// take, and a weak computer does not start Sigma's base for it (it shows its own preview, see the table).
+pub fn fitted_sharp(f: &FittedFacts) -> bool {
+    let bytes_per_pixel = if f.class == Class::Browser { 8 } else { 5 };
+    f.display.is_finite()
+        && f.preview > 0.0
+        && (f.display > f.preview * 1.02 || f.class == Class::Strong && f.display >= HALF_LEVEL_FROM && SLIGHTLY_REDUCED.contains(&(f.display / f.preview)))
+        && f.pixels * bytes_per_pixel <= BUDGET_BYTES
+        && !f.memory_critical
+        && (f.class == Class::Strong || f.base_ready)
+}
+
+/// Seconds the photo, the view and the settings rest before [`fitted_sharp`] computes: short, but paging and slider
+/// drags compute nothing; longer where the full resolution takes long.
+pub fn fitted_rest(class: Class) -> f64 {
+    if class == Class::Strong { 0.3 } else { 0.8 }
+}
+
+/// Largest part (pixels) the browser computes at once for a fitted photo: the whole image next to the photo's
+/// preparation does not fit its address space.
+pub const FITTED_PART: usize = 12_000_000;
+
+/// The first part of `crop` of at most `max` pixels: its longer side halved until it fits.
+pub fn part_of(crop: [usize; 4], max: usize) -> [usize; 4] {
+    let [x, y, mut w, mut h] = crop;
+    while w * h > max.max(1) {
+        if w >= h { w = w.div_ceil(2) } else { h = h.div_ceil(2) }
+    }
+    [x, y, w, h]
 }
 
 /// The facts of the fitted view resting on a photo.
@@ -417,6 +473,8 @@ pub struct Facts<'a> {
     pub since_view_change: f64,
     /// seconds the current settings have been resting
     pub settings_rest: f64,
+    /// largest crop to ask for at once (pixels, [`FITTED_PART`]); the rest follows
+    pub max_part: Option<usize>,
     /// while the settings move, ask for the visible part without margin (`engine::sharp_hold::crop_region`)
     pub tight_while_editing: bool,
     /// HDR gain map: its EDR layer works on crops, never the whole image
@@ -630,6 +688,7 @@ pub fn decide(f: &Facts) -> Decision {
         Some(c) if !held.is_empty() => c,
         _ => engine::sharp_hold::crop_region(f.tight_while_editing, !resting, f.region, request),
     };
+    let crop = f.max_part.map_or(crop, |max| part_of(crop, max));
     let stage = stage_extent(f.class, crop, f.full, f.stage);
     // the whole image needs the whole base; a crop the part that serves it
     let ready = || (f.ready)(s, None);
@@ -641,7 +700,7 @@ pub fn decide(f: &Facts) -> Decision {
         Request::WaitForSpp { stage }
     } else if stale && full_free && nearly_all && settled && ready() {
         Request::Full { nearly_all: true, quiet: false }
-    } else if stale && !(nearly_all && full_running) && !f.detail_pending && !f.blocked && settled {
+    } else if stale && !(full_running && (nearly_all || f.class == Class::Strong)) && !f.detail_pending && !f.blocked && settled {
         Request::Region { hover: false, region: crop, stage }
     } else if !stale && full_free && f.whole_after_crop && resting && !f.detail_pending && ready() {
         Request::Full { nearly_all: false, quiet: weak }
@@ -825,6 +884,40 @@ mod plan_tests {
     }
 
     /// Row "fitted, resting": a strong computer prepares the whole image once per settings state; nothing elsewhere.
+    /// The fitted photo is soft where it takes more pixels than its preview has: high density screens and any crop.
+    #[test]
+    fn fitted_photo_larger_than_its_preview() {
+        let preview = 2000.0 / 6000.0;
+        let f = |class, display| FittedFacts { class, display, preview, pixels: 24_000_000, base_ready: true, memory_critical: false };
+        for c in CLASSES {
+            assert!(!fitted_sharp(&f(c, 1122.0 / 6000.0)), "{c:?}: plain screen");
+            assert!(!fitted_sharp(&f(c, preview)), "{c:?}: one to one");
+            assert_eq!(fitted_sharp(&f(c, preview * 0.85)), c == Class::Strong, "{c:?}: reduced a little");
+            assert!(!fitted_sharp(&f(c, 0.19)), "{c:?}: too small for the half level");
+            assert!(fitted_sharp(&f(c, 2244.0 / 6000.0)), "{c:?}: high density");
+            assert!(fitted_sharp(&FittedFacts { pixels: 2_800_000, ..f(c, 802.0 / 2040.0) }), "{c:?}: cropped, plain screen");
+            assert!(!fitted_sharp(&FittedFacts { memory_critical: true, ..f(c, 1.0) }));
+            assert!(!fitted_sharp(&f(c, f32::NAN)));
+            assert_eq!(fitted_sharp(&FittedFacts { base_ready: false, ..f(c, 1.0) }), c == Class::Strong, "{c:?}: Sigma's base");
+        }
+        assert!(!fitted_sharp(&FittedFacts { pixels: 50_000_000, ..f(Class::Browser, 1.0) }), "more than the browser may hold");
+    }
+
+    /// The browser computes a fitted photo in parts that together cover it, each once.
+    #[test]
+    fn fitted_photo_in_parts() {
+        let full = [6000, 4000];
+        let mut held: Vec<[usize; 4]> = Vec::new();
+        while let Some(crop) = missing_crop([0, 0, 6000, 4000], &held, full, false) {
+            let part = part_of(crop, FITTED_PART);
+            assert!(part[2] * part[3] <= FITTED_PART);
+            held.push(part);
+            assert!(held.len() <= 4, "{held:?}");
+        }
+        assert!(held.len() >= 2);
+        assert_eq!(part_of([10, 20, 300, 200], FITTED_PART), [10, 20, 300, 200]);
+    }
+
     #[test]
     fn idle_whole_image_by_class() {
         let s = Settings::default();
@@ -1238,6 +1331,7 @@ mod tests {
             factor: 1,
             since_view_change: 1.0,
             settings_rest: 1.0,
+            max_part: None,
             tight_while_editing: true,
             has_gain_map: false,
             allow_full: true,
@@ -1410,6 +1504,26 @@ mod tests {
         f.full_job = Some(&new);
         f.detail = Some(Have { region: with_margin(f.region, MARGIN, FULL), settings: &new });
         assert_eq!(decide(&f).request, Request::Nothing);
+    }
+
+    /// Zoomed in while the whole image of these settings is being computed: a strong computer waits for it, one step to
+    /// sharp; a weak one never computes it in the foreground and takes its crop.
+    #[test]
+    fn zoom_during_the_whole_image_waits_for_it() {
+        let s = Settings::default();
+        let mut f = facts(&s);
+        f.full_job = Some(&s);
+        for class in [Class::Strong, Class::Weak] {
+            f.class = class;
+            let d = decide(&f);
+            assert!(d.stale);
+            assert_eq!(d.request == Request::Nothing, class == Class::Strong, "{class:?}: {:?}", d.request);
+        }
+        // the one on its way is of other settings: the crop
+        let old = Settings { exposure: 0.3, ..Settings::default() };
+        f.class = Class::Strong;
+        f.full_job = Some(&old);
+        assert!(matches!(decide(&f).request, Request::Region { .. }));
     }
 
     /// The whole image failed for these settings, or a gain-map HDR or an oversized image: crops only.

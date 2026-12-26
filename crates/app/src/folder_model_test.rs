@@ -156,23 +156,37 @@ fn every_way_into_the_folder_model() {
         // library idle and the "+" at the same place in two frames in a row
         let at = || ctx.read_response(egui::Id::unique(("lr-section-local", "library-folders")).with("head-plus")).expect("the + of FOLDERS is drawn").rect;
         let deadline = sysdirs::clock::Instant::now() + crate::ui_test::WAIT;
-        let mut last = at();
-        loop {
-            frame(a);
-            let now = at();
-            if now == last && idle(a) {
-                break;
+        let taken = || crate::file_dialog::TEST_ANSWER.lock().unwrap().is_none();
+        while !taken() {
+            let mut last = at();
+            loop {
+                frame(a);
+                let now = at();
+                if now == last && idle(a) {
+                    break;
+                }
+                last = now;
+                assert!(sysdirs::clock::Instant::now() < deadline, "the + of FOLDERS does not stand still");
             }
-            last = now;
-            assert!(sysdirs::clock::Instant::now() < deadline, "the + of FOLDERS does not stand still");
+            let pos = last.center();
+            events.borrow_mut().extend([egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }]);
+            frame(a);
+            let pressed = at();
+            events.borrow_mut().push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+            frame(a);
+            let released = at();
+            // the click opened the folder dialog (it took the answer)
+            for _ in 0..20 {
+                if !taken() {
+                    frame(a);
+                }
+            }
+            if !taken() {
+                // only a "+" that moved away under the pointer (a reload arrived in these two frames) is clicked again
+                assert!(!pressed.contains(pos) || !released.contains(pos), "the click on + at {pos:?} did nothing: it stood at {last:?}, {pressed:?}, {released:?}; dialog open {}", a.lib.dialog.is_some());
+                eprintln!("the + of FOLDERS moved under the click: {last:?} -> {pressed:?} -> {released:?}");
+            }
         }
-        let pos = last.center();
-        events.borrow_mut().extend([egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }]);
-        frame(a);
-        events.borrow_mut().push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
-        frame(a);
-        // the click opened the folder dialog (it took the answer); otherwise every later wait would only time out
-        until(a, frame, "the folder dialog after the click on +", &|_| crate::file_dialog::TEST_ANSWER.lock().unwrap().is_none());
     };
     // the import window with a folder as source: mode, target, chosen photos (None: all), "Hinzufügen"/"Kopieren"/…
     let import = |a: &mut App, frame: &mut dyn FnMut(&mut App), src: &Path, mode: library::card_import::Mode, target: Option<PathBuf>| {

@@ -61,6 +61,7 @@ use wgt::InternalCounter;
 
 use semaphore_list::SemaphoreList;
 
+pub use device::set_test_card;
 pub use memory::MemoryAllocation;
 use memory::{MemoryAllocators, MemoryPool};
 

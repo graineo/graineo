@@ -474,6 +474,31 @@ pub fn render_color(doc:&RawDoc,s:&Settings,space:graineo_color::Space)->Result<
  Ok(img)
 }
 
+/// [`render_color`] from the preview stage (at most [`crate::PREVIEW_EDGE`] pixels long, what the fitted view shows)
+/// instead of the full resolution: the same stages in the same order, for outputs that need only a small image of the
+/// photo (print cells of a contact sheet). The caller decides whether that size is enough.
+pub fn render_color_preview(doc:&RawDoc,s:&Settings,space:graineo_color::Space)->Result<develop::Rgb16,String>{
+ crate::film_profiles::check(s)?;
+ let film=doc.effective_settings(s).film.is_active();
+ // the wide path of the preview; without one (film, see `render_color`) the sRGB rendering, converted at the end
+ let wide=if film||space==graineo_color::Space::Srgb{None}else{crate::color::render_preview_encoded(doc,s)?};
+ let img=match wide{
+  Some(e)=>{
+   let linear:Vec<f32>=e.rgb.iter().map(|&v|graineo_color::srgb_decode(v)).collect();
+   let img=develop::Rgb16{width:e.width,height:e.height,data:graineo_color::encode_rgb16(&linear,space)?};
+   let img=develop::geometry::apply(img,s,doc.orientation);
+   develop::export::finish_output(develop::film::apply_border(img,&s.film),s,space).map_err(|e|e.to_string())?
+  }
+  None=>{
+   let img=develop::geometry::apply(doc.render_preview(s),s,doc.orientation);
+   let mut img=develop::export::finish_output(develop::film::apply_border(img,&s.film),s,graineo_color::Space::Srgb).map_err(|e|e.to_string())?;
+   img.data=graineo_color::transcode_srgb16(&img.data,space)?;
+   img
+  }
+ };
+ Ok(img)
+}
+
 /// Shooting data of a non-Sigma RAW as the decoder reads it: written where the original's metadata
 /// cannot be read by the system (without ImageIO) and as a fallback for fields ImageIO does not know.
 /// Never the serial number.

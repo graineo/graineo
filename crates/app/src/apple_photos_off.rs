@@ -156,6 +156,7 @@ fn start_removal() {
 /// The removal itself (any thread): photos in blocks of [`BLOCK`], then the root folders when not cancelled. Database
 /// rows only; never a file of Apple Photos.
 fn remove_all(cancel: &AtomicBool, progress: &dyn Fn(usize, usize)) -> Result<usize, String> {
+    let _job = library::conn::as_job();
     let db = library::db::Db::standard().map_err(|e| e.to_string())?;
     remove_from(&db, cancel, progress)
 }

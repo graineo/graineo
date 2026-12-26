@@ -184,7 +184,7 @@ impl LibraryView {
     /// The grid rolls to a chapter begun from the fach as soon as the list holds it.
     fn follow_new_chapter(&mut self) {
         let Some(id) = self.reorder.panel.jump else { return };
-        if self.reorder.busy || self.refilter {
+        if !self.sequence_settled() {
             return;
         }
         self.reorder.panel.jump = None;

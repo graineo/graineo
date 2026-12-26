@@ -95,6 +95,21 @@ impl crate::App {
         if self.compare_undo_duel() {
             return;
         }
+        // steps of an own sequence still on their way are no steps to take back yet: ⌘Z waits for its turn behind them
+        if !self.lib.undo_waits() {
+            self.undo_newest();
+        }
+    }
+
+    /// The ⌘Z that waited for steps of an own sequence, once it is their turn (every frame).
+    pub(crate) fn undo_that_waited(&mut self) {
+        while self.lib.take_due_undo() {
+            self.undo_newest();
+            self.lib.next_sequence_write();
+        }
+    }
+
+    fn undo_newest(&mut self) {
         match pick(&self.undo_candidates()) {
             Some(Stack::Commands) => {
                 self.turn_undo.recent = true;

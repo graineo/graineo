@@ -244,18 +244,19 @@ impl Default for Runner {
 impl Runner {
     /// Hand over a request. Returns its id; when it was taken along by the request still waiting before it, that one's id.
     pub fn submit(&mut self, ctx: Option<&eframe::egui::Context>, steps: Vec<Step>, targets: Vec<Target>, record: bool) -> u64 {
-        self.submit_with(ctx, steps, targets, record, None)
+        self.submit_with(ctx, steps, targets, record, None, false)
     }
 
-    /// [`Self::submit`] with the steps of the develop history.
-    pub fn submit_with(&mut self, ctx: Option<&eframe::egui::Context>, steps: Vec<Step>, targets: Vec<Target>, record: bool, history: Option<HistoryJob>) -> u64 {
+    /// [`Self::submit`] with the steps of the develop history. `alone`: a command of its own, not taken along by the
+    /// one still waiting.
+    pub fn submit_with(&mut self, ctx: Option<&eframe::egui::Context>, steps: Vec<Step>, targets: Vec<Target>, record: bool, history: Option<HistoryJob>, alone: bool) -> u64 {
         self.start(ctx.cloned());
         let (m, cv) = &*self.shared;
         let mut q = m.lock().unwrap_or_else(|e| e.into_inner());
         // a waiting request with the same photos takes the new step along (the last state counts, one pass)
         if let Some(last) = q.waiting.back_mut() {
             let same = last.record == record && targets.iter().all(|t| t.set.is_none() && t.patch.is_none()) && last.targets.iter().all(|t| t.set.is_none() && t.patch.is_none()) && last.targets.len() == targets.len() && last.targets.iter().zip(&targets).all(|(a, b)| a.image == b.image && a.copy == b.copy);
-            if same && !steps.is_empty() {
+            if same && !alone && !steps.is_empty() {
                 last.steps.extend(steps);
                 return last.id;
             }
@@ -289,6 +290,7 @@ impl Runner {
         sysdirs::thread::Builder::new()
             .name("multi-apply".into())
             .spawn(move || {
+                let _user = library::conn::as_user();
                 // the user waits for it (progress in view): not throttled like background work, but one thread only
                 pools::platform::set_priority(pools::platform::Priority::Utility);
                 loop {
@@ -539,7 +541,7 @@ mod tests {
             }
         };
         let targets: Vec<Target> = files.iter().map(|(f, p)| Target { image: *f, copy: None, path: p.clone(), set: None, patch: None }).collect();
-        let id = r.submit_with(None, vec![plus(0.4)], targets, true, job(false));
+        let id = r.submit_with(None, vec![plus(0.4)], targets, true, job(false), false);
         let changes = wait(&r, id);
         assert_eq!(changes.len(), n);
         assert!(library::store::flush(std::time::Duration::from_secs(60)));
@@ -551,7 +553,7 @@ mod tests {
         }
         // undo of the command: every cursor back on the start, the paste step stays
         let back: Vec<Target> = changes.iter().map(|c| Target { image: c.image, copy: None, path: files.iter().find(|(f, _)| *f == c.image).unwrap().1.clone(), set: Some(c.before.clone()), patch: None }).collect();
-        let id = r.submit_with(None, Vec::new(), back, false, job(true));
+        let id = r.submit_with(None, Vec::new(), back, false, job(true), false);
         wait(&r, id);
         assert!(library::store::flush(std::time::Duration::from_secs(60)));
         for (f, _) in &files {

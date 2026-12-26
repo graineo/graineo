@@ -433,7 +433,8 @@ mod tests {
             b.view_exif_poll(&ctx);
             sysdirs::thread::sleep(Duration::from_millis(20));
         }
-        assert!(b.view_exif.cache.is_empty() && b.rows.iter().all(|z| z.camera.is_none()), "nothing read for the default order");
+        // only the viewed rows: the others are photos of the library the tests share
+        assert!(b.view_exif.cache.is_empty() && b.rows.iter().filter(|z| z.folder == VIEW_FOLDER).all(|z| z.camera.is_none()), "nothing read for the default order");
         b.view_sort_chosen = true;
         let t0 = Instant::now();
         while b.view_exif.cache.len() < 2 && t0.elapsed() < Duration::from_secs(10) {

@@ -69,7 +69,7 @@ impl Spec {
 
 /// All kinds, in the order of the overview.
 pub const KINDS: [Spec; 9] = [
-    Spec { kind: Kind::SmallPreviews, id: "small", name: "Kleine Vorschauen", clear: Clear::Yes, limited: true },
+    Spec { kind: Kind::SmallPreviews, id: "small", name: "Vorschauen", clear: Clear::Yes, limited: true },
     Spec { kind: Kind::OfflineCopies, id: "offline", name: "Offline-Kopien", clear: Clear::Ask, limited: false },
     Spec { kind: Kind::Intermediates, id: "cache", name: "Zwischenspeicher", clear: Clear::Yes, limited: true },
     Spec { kind: Kind::ApplePhotos, id: "apple", name: "Apple-Fotos-Originale", clear: Clear::Yes, limited: false },

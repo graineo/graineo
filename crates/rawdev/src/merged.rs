@@ -95,6 +95,15 @@ pub fn parse_settings(stored: &str) -> Result<hdr::Settings, String> {
     Ok(settings)
 }
 
+/// [`parse_settings`] for a stored recipe of the kind `kind`. A kind this version does not know (a newer version made
+/// it, e.g. a focus stack) is as unreadable as unknown settings: computed as a bracket it would give a wrong picture,
+/// and storing its settings would destroy the recipe.
+pub fn recipe_settings(kind: &str, stored: &str) -> Result<hdr::Settings, String> {
+    if kind != "hdr" {
+        return Err(format!("{UNREADABLE}: kind {kind}"));
+    }
+    parse_settings(stored)
+}
 
 fn usable(sources: &[PathBuf], settings: Result<hdr::Settings, String>) -> (hdr::Settings, Option<String>) {
     match settings {
@@ -107,7 +116,7 @@ fn usable(sources: &[PathBuf], settings: Result<hdr::Settings, String>) -> (hdr:
 /// The merged photo at `path` (a library file without a file on disk), if it is one.
 pub fn lookup(path: &Path) -> Option<MergedSource> {
     let (r, sources, key) = crate::host::get().merge_recipe_for_path(path)?;
-    let (settings, unreadable) = usable(&sources, parse_settings(&r.settings));
+    let (settings, unreadable) = usable(&sources, recipe_settings(&r.kind, &r.settings));
     let base_key = crate::host::get().merge_keys_for(r.file, &[&json(&settings.base())])?.pop()?;
     Some(MergedSource { file: r.file, sources, settings, key, base_key, unreadable, algo: r.algo })
 }
@@ -116,7 +125,7 @@ pub fn lookup(path: &Path) -> Option<MergedSource> {
 /// its sources and the keys of these settings. The stored settings keep their stored key.
 pub fn source_for(file: i64, settings: &hdr::Settings) -> Option<MergedSource> {
     let (r, sources) = crate::host::get().merge_recipe_of_file(file)?;
-    let (stored, unreadable) = usable(&sources, parse_settings(&r.settings));
+    let (stored, unreadable) = usable(&sources, recipe_settings(&r.kind, &r.settings));
     let shown = if unreadable.is_none() && stored == *settings { r.settings.clone() } else { json(settings) };
     let mut keys = crate::host::get().merge_keys_for(file, &[&shown, &json(&settings.base())])?;
     let base_key = keys.pop()?;
@@ -873,7 +882,7 @@ fn sources_reachable(file: i64) -> bool {
 /// then nothing of the photo is removed.
 fn stored_keys(file: i64) -> Option<Vec<String>> {
     let (r, _) = crate::host::get().merge_recipe_of_file(file)?;
-    let settings = parse_settings(&r.settings).ok()?;
+    let settings = recipe_settings(&r.kind, &r.settings).ok()?;
     crate::host::get().merge_keys_for(file, &[&r.settings, &json(&settings.base())])
 }
 
@@ -1440,6 +1449,8 @@ mod tests {
             let e = parse_settings(bad).unwrap_err();
             assert!(e.starts_with(UNREADABLE), "{bad}: {e}");
         }
+        assert!(recipe_settings("hdr", "{}").is_ok());
+        assert!(recipe_settings("focus", "{}").unwrap_err().starts_with(UNREADABLE), "a merge of a newer version is not a bracket");
         let paths = vec![PathBuf::from("/nowhere/a.CR2"), PathBuf::from("/nowhere/b.CR2")];
         let (settings, why) = usable(&paths, parse_settings("{"));
         assert!(why.is_some());

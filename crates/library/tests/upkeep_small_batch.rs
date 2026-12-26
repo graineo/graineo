@@ -16,9 +16,6 @@ impl Pacer for TestPacer {
     fn pace(&self) -> Pace {
         Pace { priority: Priority::Background, threads: 2 }
     }
-    fn held(&self) -> bool {
-        false
-    }
     fn changed(&self, _: Event) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }

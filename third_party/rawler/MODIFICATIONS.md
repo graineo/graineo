@@ -18,6 +18,13 @@ graineo through `[patch.crates-io]` in the workspace `Cargo.toml`. Changes:
    31 mm Limited, HD PENTAX-DA Fisheye 10-17 mm, Irix 45 mm F1.4), ID-to-name facts from ExifTool's Pentax lens table
    (`pentaxLensTypes`, 13.65); no code taken from it.
 
+5. Makernotes read without panics (graineo): `src/formats/tiff/ifd.rs` `parse_makernote` checks every look at the
+   block against its length (a short or damaged makernote panicked on the slices) and checks the byte-order mark
+   against the IFD behind it (`plausible_order`: a Pentax K-70 JPEG writes "AOC\0MM" in front of a little-endian
+   IFD; the order whose entry count fits the block wins). `src/decoders/orf.rs` `parse_makernote`: bounds-checked,
+   the `assert_eq!` on the OM SYSTEM byte order is an error instead. `src/decoders/pef.rs`: a makernote that cannot
+   be read no longer fails `PefDecoder::new`.
+
 Further cameras: add one more file under `data/cameras/<make>/` and list it here and in
 `crates/raw/UPSTREAM-GAPS.md`. This whole directory goes away once a rawler release knows all listed cameras
 (`raw::upstream_cameras` test).

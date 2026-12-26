@@ -284,6 +284,7 @@ pub fn maintain(db: &Db) -> usize {
     if !background() {
         return 0;
     }
+    let Some(_piece) = crate::upkeep::turn_of(crate::upkeep::Chore::Scores) else { return 0 };
     let m = personal::base_model(db);
     if personal::due(db, m) {
         match personal::train(db, m) {

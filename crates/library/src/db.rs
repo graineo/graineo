@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
+use crate::conn::{thread_class, Class, Conn};
+
 pub type Result<T> = rusqlite::Result<T>;
 
 /// This build has the catalogue (feature `catalog`, the desktop app). Without it ([`Db::open`], [`Db::read_only`])
@@ -30,15 +32,8 @@ pub const MAIN_THREAD_WAIT_MS: u64 = 250;
 
 /// Longest wait of a background connection for a lock.
 const BACKGROUND_WAIT_MS: u64 = 120_000;
-/// The UI's write queue (one connection, [`Db::wait_for_locks_quickly`]) looks again every [`FAST_POLL_MS`] for the
-/// first [`FAST_POLLS`] tries, then every [`SLOW_POLL_MS`].
-const FAST_POLL_MS: u64 = 1;
-const FAST_POLLS: i32 = 200;
-const SLOW_POLL_MS: u64 = 10;
-const QUEUE_TRIES: i32 = FAST_POLLS + ((BACKGROUND_WAIT_MS - FAST_POLLS as u64 * FAST_POLL_MS) / SLOW_POLL_MS) as i32;
-
-/// The wait for a lock of an ordinary connection: SQLite's own (`busy_timeout`, backs off, quiet); the main thread
-/// waits [`MAIN_THREAD_WAIT_MS`] at most, a background connection up to two minutes.
+/// The wait for a lock while the library is being opened: SQLite's own (`busy_timeout`); the main thread waits
+/// [`MAIN_THREAD_WAIT_MS`] at most. An open library waits by its class ([`crate::conn`]).
 fn wait_for_locks(conn: &Connection) -> rusqlite::Result<()> {
     conn.busy_timeout(std::time::Duration::from_millis(if main_thread() { MAIN_THREAD_WAIT_MS } else { BACKGROUND_WAIT_MS }))
 }
@@ -625,7 +620,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_vocab USING fts5vocab(search_word, 'ro
 
 /// Opened library.
 pub struct Db {
-    pub conn: Connection,
+    pub conn: Conn,
     pub path: PathBuf,
 }
 
@@ -1096,7 +1091,7 @@ fn migrate_from_legacy(conn: Connection, path: &Path, from: i32) -> Result<Db> {
             eprintln!("library migrated {from} → {VERSION} (English names): {} tables, {total} rows unchanged, {} ms", counts.len(), t.elapsed().as_millis());
             let mut conn = conn;
             conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
-            Ok(Db { conn, path: path.to_path_buf() })
+            Ok(Db { conn: Conn::new(conn), path: path.to_path_buf() })
         }
         Err(e) => {
             eprintln!("library migration {from} → {VERSION} failed, nothing changed: {e}");
@@ -1233,23 +1228,9 @@ pub(crate) fn owner_only(db: &Path) {
 pub(crate) fn owner_only(_db: &Path) {}
 
 impl Db {
-    /// The UI's write queue: a lock held by a background block is taken as soon as it is free. Looks again after
-    /// 1 ms (200 times), then every 10 ms, up to two minutes. Only for the one connection of that queue; every
-    /// other connection waits quietly with SQLite's own back-off.
-    pub fn wait_for_locks_quickly(&mut self) -> Result<()> {
-        self.conn.busy_handler(Some(|n: i32| {
-            sysdirs::thread::sleep(std::time::Duration::from_millis(if n < FAST_POLLS { FAST_POLL_MS } else { SLOW_POLL_MS }));
-            n < QUEUE_TRIES
-        }))
-    }
-
-    /// A block of a background loop: first lets a write of the user go ([`crate::write_priority::yield_to_user`]),
-    /// then opens the write transaction. Keep the block short ([`crate::write_priority::BlockTimer`]); only call this
-    /// outside another transaction.
-    pub fn bulk_tx(&self) -> Result<rusqlite::Transaction<'_>> {
-        debug_assert!(self.conn.is_autocommit(), "bulk_tx inside a transaction");
-        crate::write_priority::yield_to_user(crate::write_priority::MAX_YIELD);
-        self.conn.unchecked_transaction()
+    /// Write in one short transaction that may be interrupted and repeated ([`Conn::write_block`]).
+    pub fn write_block<T, E: crate::conn::BlockError>(&self, work: impl FnMut(&Connection, &crate::write_priority::BlockTimer) -> std::result::Result<T, E>) -> std::result::Result<T, E> {
+        self.conn.write_block(work)
     }
 
     /// Opens an existing library read-only: no migration, no writing (e.g. for an export
@@ -1268,11 +1249,24 @@ impl Db {
                 Some(format!("Bibliothek hat ein älteres Schema ({v}) – erst mit graineo öffnen")),
             ));
         }
-        Ok(Db { conn, path: path.to_path_buf() })
+        Ok(Db { conn: Conn::new(conn), path: path.to_path_buf() })
     }
 
-    /// Opens (or creates) the database and brings the schema up to date.
+    /// Opens (or creates) the database and brings the schema up to date. The connection has the class of this thread
+    /// ([`crate::conn::run_as`]; a thread that says nothing is background).
     pub fn open(path: &Path) -> Result<Db> {
+        Self::open_as(path, thread_class())
+    }
+
+    /// [`Self::open`] for work of `class`.
+    pub fn open_as(path: &Path, class: Class) -> Result<Db> {
+        let db = Self::open_unclassed(path)?;
+        crate::text_repair::run_once(&db);
+        db.conn.set_class(class)?;
+        Ok(db)
+    }
+
+    fn open_unclassed(path: &Path) -> Result<Db> {
         if !CATALOG {
             return Err(no_catalog());
         }
@@ -1280,6 +1274,7 @@ impl Db {
             let _ = std::fs::create_dir_all(d);
         }
         let mut conn = Connection::open(path)?;
+        crate::lock_priority::watch(&conn);
         // start write transactions immediately with a write lock: a deferred transaction that
         // first reads and then writes fails in WAL mode without waiting with "database is locked"
         // if another part (faces, sync, UI) has written in the meantime.
@@ -1306,7 +1301,7 @@ impl Db {
                     Some(format!("Bibliothek stammt aus einer neueren Version (Schema {v}) – wird nicht verändert")),
                 ));
             }
-            return Ok(Db { conn, path: path.to_path_buf() });
+            return Ok(Db { conn: Conn::new(conn), path: path.to_path_buf() });
         }
         // An existing library is first backed up as it is (`backups/library-before-schema-<VERSION>.sqlite` next to
         // it), only then migrated; one migration at a time within the app (several threads open the library at start).
@@ -1351,7 +1346,7 @@ impl Db {
                 migrate_ids(&conn, path, v.max(21))?;
                 let mut conn = conn;
                 conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
-                let db = Db { conn, path: path.to_path_buf() };
+                let db = Db { conn: Conn::new(conn), path: path.to_path_buf() };
                 let complete = if let Some(m) = folder_model {
                     let merged = merge_after_migration(&db);
                     eprintln!("library migrated 20 → 21 (folder model): {} runs of \"+\" now imports, {} markers \"+\" removed, {} nested root folders merged", m.runs, m.closed_markers, merged.unwrap_or(0));
@@ -1388,18 +1383,23 @@ impl Db {
             conn.execute("INSERT INTO info(name, value) VALUES('schema_compatible', ?1) ON CONFLICT(name) DO UPDATE SET value=excluded.value", [SCHEMA_COMPATIBLE.to_string()])?;
         }
         migration.commit()?;
+        crate::series_days::watch(&conn)?;
         fix_fixed_lens_suffix(&conn, path);
         // later transactions of this connection: write lock right away (see above)
         let mut conn = conn;
         conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
-        let db = Db { conn, path: path.to_path_buf() };
-        crate::text_repair::run_once(&db);
+        let db = Db { conn: Conn::new(conn), path: path.to_path_buf() };
         Ok(db)
     }
 
     /// Default database (see [`crate::db_path`]).
     pub fn standard() -> Result<Db> {
         Self::open(&crate::db_path())
+    }
+
+    /// [`Self::standard`] for work of `class`.
+    pub fn standard_as(class: Class) -> Result<Db> {
+        Self::open_as(&crate::db_path(), class)
     }
 
     pub fn info(&self, cache_key: &str) -> Option<String> {
@@ -1409,6 +1409,16 @@ impl Db {
     pub fn set_info(&self, cache_key: &str, value: &str) -> Result<()> {
         self.conn.execute("INSERT INTO info(name,value) VALUES(?1,?2) ON CONFLICT(name) DO UPDATE SET value=excluded.value", params![cache_key, value])?;
         Ok(())
+    }
+
+    /// Change a value of `info` that is read first (a list, a set): reading and writing are one transaction, so that a
+    /// change of another thread in between is not lost. `change` gets the stored value and returns the new one (`None`:
+    /// leave it); it may run several times ([`Self::write_block`]).
+    pub fn update_info(&self, cache_key: &str, mut change: impl FnMut(Option<String>) -> Option<String>) -> Result<()> {
+        self.write_block(|_, _| match change(self.info(cache_key)) {
+            Some(value) => self.set_info(cache_key, &value),
+            None => Ok(()),
+        })
     }
 
     pub fn image_count(&self) -> i64 {
@@ -1773,12 +1783,15 @@ impl Db {
     /// Collection set ("folder" for collections) for this name: the one remembered for it (also after moving or
     /// renaming), else one of this name, else a new one at the top level (`crate::collection_order::find_or_create_set`).
     pub fn find_or_create_collection_set(&self, name: &str) -> Result<i64> {
-        crate::collection_order::find_or_create_set(&self.conn, name)
+        self.write_block(|c, _| crate::collection_order::find_or_create_set(c, name))
     }
 
     /// A write transaction that takes the write lock at once (rolled back when dropped without a commit): several
     /// changes that belong together, all or nothing.
     pub fn begin_write(&self) -> std::result::Result<rusqlite::Transaction<'_>, String> {
+        if self.conn.class() == Class::Background {
+            return self.conn.unchecked_transaction().map_err(|e| e.to_string());
+        }
         rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())
     }
 
@@ -1928,6 +1941,7 @@ impl Db {
         let tx = self.conn.unchecked_transaction()?;
         let mut n = 0;
         let mut gone = Vec::new();
+        crate::search::forget(&tx, images.iter().chain(also_sidecar_jpeg).copied())?;
         for &b in images.iter().chain(also_sidecar_jpeg) {
             let Some((file, copy)): Option<(i64, Option<String>)> = tx.query_row("SELECT file, copy FROM image WHERE id=?1", [b], |r| Ok((r.get(0)?, r.get(1)?))).optional()? else { continue };
             if copy.is_some() {
@@ -1950,7 +1964,7 @@ impl Db {
             gone.push(file);
         }
         tx.commit()?;
-        crate::preview::forget_files(&gone);
+        crate::preview::forget_files(&self.path, &gone);
         Ok(n)
     }
 
@@ -1997,19 +2011,8 @@ impl Db {
 
     /// Find an image by absolute path (original, not a virtual copy).
     pub fn image_to_path(&self, path: &Path) -> Option<i64> {
-        let p = crate::nfc(&path.to_string_lossy());
-        let (dir, name) = p.rsplit_once('/')?;
-        let dir = format!("{dir}/");
-        self.conn
-            .query_row(
-                "SELECT b.id FROM image b JOIN file d ON d.id = b.file JOIN folder o ON o.id = d.folder JOIN root_folder s ON s.id = o.root
-                 WHERE b.copy IS NULL AND d.name = ?2 AND s.path || o.path = ?1",
-                params![dir, name],
-                |r| r.get(0),
-            )
-            .optional()
-            .ok()
-            .flatten()
+        let file = crate::store::file_at(&self.conn, path)?;
+        self.conn.query_row("SELECT id FROM image WHERE file = ?1 AND copy IS NULL", [file], |r| r.get(0)).optional().ok().flatten()
     }
 
     /// Fill in size, date, dimensions, camera (from preview generation), only empty fields.

@@ -153,6 +153,7 @@ fn cpu_info() -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    sysdirs::declare_real_program();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // the engine reads stored data, settings and finished images through the library
     rawdev::host::set(std::sync::Arc::new(library::engine_host::LibraryHost));

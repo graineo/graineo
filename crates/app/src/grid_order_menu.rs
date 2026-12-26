@@ -5,6 +5,10 @@
 //! [`publish`]); the menu only greys the others. The commands themselves run through the same functions as the context
 //! menu (`LibraryView::order_command`), nothing is decided here. The entries carry no accelerator in the system menu bar:
 //! ⌘← and ⌘X must stay with text fields, the grid takes these keys itself.
+//!
+//! A collection shown in another sort order than "Eigene Reihenfolge" cannot be ordered. That case is published too
+//! ([`blocked`]): the flyout shows the reason as the tooltip of the greyed entries; the system menu bar has no
+//! tooltips, so its entries stay enabled there and the command answers with the reason in the status line.
 
 use std::sync::atomic::{AtomicU16, Ordering};
 
@@ -18,9 +22,24 @@ pub const KEYS: [&str; 11] = ["order_first", "order_earlier", "order_later", "or
 
 static ENABLED: AtomicU16 = AtomicU16::new(0);
 
-/// What the entries offer now (bit mask, see [`COMMANDS`]).
-pub fn publish(mask: u16) {
-    ENABLED.store(mask, Ordering::Relaxed);
+/// Bit of the published mask: the collection shown could be ordered, but another sort order than the own sequence
+/// is chosen. Then every entry is without effect and says why ([`blocked`]).
+const SORT_BLOCKED: u16 = 1 << 15;
+
+/// What the entries offer now (bit mask, see [`COMMANDS`]); `sort_blocked`: nothing, because of the sort order.
+pub fn publish(mask: u16, sort_blocked: bool) {
+    ENABLED.store((mask & !SORT_BLOCKED) | if sort_blocked { SORT_BLOCKED } else { 0 }, Ordering::Relaxed);
+}
+
+/// The reason shown where ordering is locked by the sort order (tooltip, status line, the chip of a drag).
+pub fn sort_reason() -> &'static str {
+    crate::tr("Nur bei Sortierung „Eigene Reihenfolge“")
+}
+
+/// Why this entry does nothing now although the collection has an own sequence (`None`: not locked that way, or not
+/// an entry of this menu).
+pub fn blocked(cmd: Cmd) -> Option<&'static str> {
+    (index(cmd).is_some() && mask() & SORT_BLOCKED != 0).then(sort_reason)
 }
 
 /// The published mask (to notice a change).
@@ -49,15 +68,19 @@ mod tests {
 
     #[test]
     fn the_mask_greys_exactly_the_missing_bits() {
-        publish(0b1000_0101);
+        publish(0b1000_0101, false);
         assert!(!greyed(Cmd::OrderFirst));
         assert!(greyed(Cmd::OrderEarlier));
         assert!(!greyed(Cmd::OrderLater));
         assert!(!greyed(Cmd::OrderDrop));
         assert!(greyed(Cmd::OrderLift));
         assert!(!greyed(Cmd::Undo), "other commands are not this menu's");
-        publish(0);
-        assert!(COMMANDS.iter().all(|c| greyed(*c)));
+        assert!(blocked(Cmd::OrderEarlier).is_none());
+        publish(0, true);
+        assert!(COMMANDS.iter().all(|c| greyed(*c) && blocked(*c).is_some()), "locked by the sort order: greyed, with the reason");
+        assert!(blocked(Cmd::Undo).is_none());
+        publish(0, false);
+        assert!(COMMANDS.iter().all(|c| greyed(*c) && blocked(*c).is_none()));
         for k in KEYS.iter().filter(|k| !k.is_empty()) {
             assert!(crate::shortcuts::find(k).is_some(), "{k}");
         }

@@ -218,7 +218,8 @@ impl LibraryView {
             l.made_for = Some(key);
         }
         let (load, ctx) = (self.dupes.load.clone(), ctx.clone());
-        crate::ui_threads::spawn(engine::threads::Lane::Back, move || {
+        // (the view that shows the plans is open)
+        crate::ui_threads::spawn(engine::threads::Lane::Ahead, move || {
             let r = Db::read_only(&library::db_path()).map_err(|e| e.to_string()).and_then(|db| dc::plans(&db, &groups));
             let mut l = load.lock().unwrap();
             match r {
@@ -752,6 +753,7 @@ impl LibraryView {
         let opt = dc::Options { transfer: self.dupes.transfer };
         // the user waits for it: not the lowest priority
         crate::ui_threads::spawn(engine::threads::Lane::Ahead, move || {
+            let _job = library::conn::as_job();
             let t0 = sysdirs::clock::Instant::now();
             let outcome = match Db::standard() {
                 Ok(db) => {

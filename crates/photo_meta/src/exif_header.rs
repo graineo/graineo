@@ -23,6 +23,8 @@ use std::path::Path;
 
 use crate::image::{exif_date, Properties};
 
+mod makernote;
+
 /// Size of one read from the file.
 const BLOCK: u64 = 64 * 1024;
 /// Most bytes read from one file (damaged files with offsets all over the place stay cheap).
@@ -44,6 +46,17 @@ pub struct Header {
     pub lens_make: Option<String>,
     /// Pentax makernote LensRec: lens ID and sub-ID (K mount); the name comes from a lens database, see `raw::header`
     pub pentax_lens_id: Option<(u8, u8)>,
+    /// Lens as the makernote names it in text (Canon, Panasonic, Olympus), from Sigma's lens type or as the makernote
+    /// describes it ("50mm f/1.4", Nikon); used when neither EXIF nor a lens database names the lens
+    pub maker_lens: Option<String>,
+    /// Rating 0–5 of the TIFF tag 0x4746 (Windows, some cameras); XMP wins where both are there
+    pub rating: Option<u8>,
+    /// Keywords of the Windows tag XPKeywords (0x9C9E)
+    pub xp_keywords: Vec<String>,
+    /// EXIF RecommendedExposureIndex / ISOSpeed (LONG): the ISO when ISOSpeedRatings is missing or saturated (65535)
+    iso_long: Option<i64>,
+    /// EXIF DateTimeDigitized (see `exif_done`)
+    digitized: Option<String>,
     /// EXIF ExposureProgram (1 manual, 2 program, 3 aperture priority, 4 shutter priority …)
     pub exposure_program: Option<u16>,
     /// Descriptive texts and further shooting data for the Info panel (`meta_read`)
@@ -57,15 +70,17 @@ pub struct Header {
 /// Text tags of IFD0 and the EXIF IFD that only the Info panel shows (first value found wins).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Texts {
-    /// IFD0 ImageDescription (0x010E)
+    /// Windows XPTitle (0x9C9B)
+    pub title: Option<String>,
+    /// IFD0 ImageDescription (0x010E), else Windows XPComment (0x9C9C)
     pub description: Option<String>,
-    /// IFD0 Artist (0x013B)
+    /// IFD0 Artist (0x013B), else Windows XPAuthor (0x9C9D)
     pub artist: Option<String>,
     /// IFD0 Copyright (0x8298)
     pub copyright: Option<String>,
     /// IFD0 Software (0x0131)
     pub software: Option<String>,
-    /// EXIF BodySerialNumber (0xA431)
+    /// EXIF BodySerialNumber (0xA431), else DNG CameraSerialNumber (0xC62F)
     pub body_serial: Option<String>,
     /// EXIF LensSerialNumber (0xA435)
     pub lens_serial: Option<String>,
@@ -75,6 +90,27 @@ pub struct Texts {
     pub flash: Option<u16>,
     /// EXIF WhiteBalance (0xA403)
     pub white_balance: Option<u16>,
+}
+
+impl Header {
+    /// The lens as the embedded XMP names it (`aux:Lens`, else `exifEX:LensModel`; attribute or element): what a
+    /// RAW converter wrote into its JPEG or TIFF when the EXIF block names none.
+    pub fn xmp_lens(&self) -> Option<String> {
+        let x = std::str::from_utf8(self.xmp.as_deref()?).ok()?;
+        ["aux:Lens", "exifEX:LensModel"].iter().find_map(|name| {
+            let value = [format!("{name}=\""), format!("{name}='"), format!("<{name}>")].iter().find_map(|open| {
+                let rest = &x[x.find(open.as_str())? + open.len()..];
+                let close = match open.as_bytes()[open.len() - 1] {
+                    b'>' => '<',
+                    q => q as char,
+                };
+                rest.find(close).map(|end| &rest[..end])
+            })?;
+            let v = value.replace("&amp;", "&").replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">");
+            let v = v.trim();
+            (!v.is_empty() && !v.chars().any(char::is_control)).then(|| v.to_string())
+        })
+    }
 }
 
 /// Read the metadata of `path`; `None` when the file cannot be opened or its container is not known.
@@ -123,7 +159,7 @@ pub fn gps_position(path: &Path) -> Option<(f64, f64)> {
 
 /// The file, read on demand in blocks (each block at most once).
 struct Src {
-    file: RefCell<std::fs::File>,
+    file: RefCell<sysdirs::vfs::File>,
     len: u64,
     blocks: RefCell<HashMap<u64, Vec<u8>>>,
     read: RefCell<u64>,
@@ -131,7 +167,7 @@ struct Src {
 
 impl Src {
     fn open(path: &Path) -> Option<Src> {
-        let file = std::fs::File::open(path).ok()?;
+        let file = sysdirs::vfs::File::open(path).ok()?;
         let len = file.metadata().ok()?.len();
         Some(Src { file: RefCell::new(file), len, blocks: RefCell::new(HashMap::new()), read: RefCell::new(0) })
     }
@@ -312,17 +348,32 @@ impl<'a> Tiff<'a> {
         }
         let b = self.data(e, 4096)?;
         let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
-        let s = String::from_utf8_lossy(&b[..end]).trim().to_string();
+        let s = decode_text(&b[..end]).trim().to_string();
         (!s.is_empty()).then_some(s)
     }
 
-    /// First value as an unsigned integer (BYTE, SHORT, LONG).
+    /// Text of a Windows "XP" tag (UTF-16LE in a BYTE array, whatever the byte order of the file).
+    fn utf16_text(&self, e: &Entry) -> Option<String> {
+        if e.ty != 1 && e.ty != 7 {
+            return None;
+        }
+        let b = self.data(e, 8192)?;
+        let units: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+        let s = String::from_utf16_lossy(&units).trim().to_string();
+        (!s.is_empty()).then_some(s)
+    }
+
+    /// First value as an unsigned integer (BYTE, SHORT, LONG; a signed type when the value is not negative: some
+    /// phones write ExposureProgram as SSHORT).
     fn uint(&self, e: &Entry) -> Option<u32> {
         let b = self.data(e, 1)?;
         match e.ty {
             1 => b.first().map(|&v| v as u32),
             3 => (b.len() >= 2).then(|| self.u16_of(&b) as u32),
             4 => (b.len() >= 4).then(|| self.u32_of(&b)),
+            6 => b.first().and_then(|&v| u32::try_from(v as i8).ok()),
+            8 => (b.len() >= 2).then(|| self.u16_of(&b) as i16).and_then(|v| u32::try_from(v).ok()),
+            9 => (b.len() >= 4).then(|| self.u32_of(&b) as i32).and_then(|v| u32::try_from(v).ok()),
             _ => None,
         }
     }
@@ -366,6 +417,15 @@ impl<'a> Tiff<'a> {
     }
 }
 
+/// Text of an ASCII tag: UTF-8 where the bytes are valid UTF-8 (what cameras and programs write today), else
+/// Latin-1 (older programs wrote the local 8-bit character set; a lossy UTF-8 reading would turn "ü" into "\u{FFFD}").
+pub fn decode_text(b: &[u8]) -> String {
+    match std::str::from_utf8(b) {
+        Ok(s) => s.to_string(),
+        Err(_) => b.iter().map(|&c| c as char).collect(),
+    }
+}
+
 /// Positive, finite (what ImageIO's number conversion keeps).
 fn positive(v: Option<f64>) -> Option<f64> {
     v.filter(|x| x.is_finite() && *x > 0.0)
@@ -377,6 +437,12 @@ struct Ifd0 {
     exif: Option<u32>,
     gps: Option<u32>,
     date_time: Option<String>,
+    /// DNG CameraSerialNumber (0xC62F)
+    dng_serial: Option<String>,
+    /// Photoshop image resources (TIFF tag 0x8649): the IPTC block of TIFFs written without tag 0x83BB
+    photoshop: Option<Vec<u8>>,
+    xp_comment: Option<String>,
+    xp_author: Option<String>,
     /// RW2: offset of the embedded JPEG (tag 0x002E)
     rw2_jpeg: Option<u32>,
     size: (Option<u32>, Option<u32>),
@@ -418,8 +484,22 @@ fn tiff_into(t: &Tiff, ifd: u32, own_size: bool, h: &mut Header) -> bool {
             0x013B => h.texts.artist = h.texts.artist.take().or_else(|| t.text(e)),
             0x8298 => h.texts.copyright = h.texts.copyright.take().or_else(|| t.text(e)),
             0x0131 => h.texts.software = h.texts.software.take().or_else(|| t.text(e)),
+            0xC62F => z.dng_serial = t.text(e),
+            0x8649 => z.photoshop = t.data(e, 1 << 20),
+            0x4746 => h.rating = h.rating.or(t.uint(e).and_then(|v| u8::try_from(v).ok()).filter(|v| *v <= 5)),
+            0x9C9B => h.texts.title = h.texts.title.take().or_else(|| t.utf16_text(e)),
+            0x9C9C => z.xp_comment = t.utf16_text(e),
+            0x9C9D => z.xp_author = t.utf16_text(e),
+            0x9C9E if h.xp_keywords.is_empty() => {
+                h.xp_keywords = t.utf16_text(e).map(|s| s.split(';').map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect()).unwrap_or_default();
+            }
             _ => {}
         }
+    }
+    h.texts.description = h.texts.description.take().or(z.xp_comment.take());
+    h.texts.artist = h.texts.artist.take().or(z.xp_author.take());
+    if h.iptc.is_none() {
+        h.iptc = z.photoshop.as_deref().and_then(iptc_of_resources);
     }
     if own_size && !z.dng && z.subfile.unwrap_or(0) == 0 {
         if let (Some(w), Some(hh)) = z.size {
@@ -427,9 +507,17 @@ fn tiff_into(t: &Tiff, ifd: u32, own_size: bool, h: &mut Header) -> bool {
             h.props.height = h.props.height.or(Some(hh)).filter(|v| *v > 0);
         }
     }
+    let mut maker_note = None;
     if let Some(x) = z.exif {
-        exif_ifd(t, x, h);
+        exif_ifd(t, x, h, &mut maker_note);
     }
+    // TIFF/EP (Leica M8/M9 DNG, Kodak DCR/KDC, some scanners) keeps the shooting data in IFD0 itself; what the
+    // EXIF IFD said stays
+    for e in entries.into_iter().filter(|e| e.tag >= 0x829A) {
+        exif_entry(t, e, h, &mut maker_note);
+    }
+    exif_done(t, maker_note, h);
+    h.texts.body_serial = h.texts.body_serial.take().or(z.dng_serial.take());
     if let Some(g) = z.gps {
         h.gps = h.gps.or_else(|| gps_ifd(t, g));
     }
@@ -443,10 +531,9 @@ fn tiff_into(t: &Tiff, ifd: u32, own_size: bool, h: &mut Header) -> bool {
         h.xmp = z.xmp;
     }
     if let (Some(off), Bytes::File(src, base)) = (z.rw2_jpeg, &t.b) {
-        // RW2: IFD0 has camera and ISO only; the embedded JPEG carries the full EXIF
-        if h.props.aperture.is_none() || h.props.capture.is_none() {
-            jpeg(src, base + off as u64, h);
-        }
+        // RW2: IFD0 has camera and ISO only, at most the exposure; the embedded JPEG carries the full EXIF with
+        // the makernote (lens name), white balance, 35 mm focal length and firmware. What IFD0 said stays.
+        jpeg(src, base + off as u64, h);
     }
     if h.props.iso.is_none() {
         h.props.iso = z.panasonic_iso.filter(|v| *v > 0).map(i64::from);
@@ -468,88 +555,54 @@ fn xmp_date(x: &[u8]) -> Option<String> {
     })
 }
 
-fn exif_ifd(t: &Tiff, ifd: u32, h: &mut Header) {
-    let mut maker_note = None;
-    for e in t.entries(ifd) {
-        let p = &mut h.props;
-        match e.tag {
-            0x829A => p.time = p.time.or(positive(t.number(&e))),
-            0x829D => p.aperture = p.aperture.or(positive(t.number(&e))),
-            0x8827 => p.iso = p.iso.or(positive(t.number(&e)).map(|v| v.round() as i64)),
-            0x9003 => p.capture = p.capture.take().or_else(|| t.text(&e).as_deref().and_then(exif_date)),
-            0x9204 => h.exposure_bias = h.exposure_bias.or(t.number(&e).filter(|v| v.is_finite())),
-            0x920A => p.focal = p.focal.or(positive(t.number(&e))),
-            0xA405 => h.focal_length_35mm = h.focal_length_35mm.or(t.uint(&e).filter(|v| *v > 0)),
-            0xA433 => h.lens_make = h.lens_make.take().or_else(|| t.text(&e)),
-            0x8822 => h.exposure_program = h.exposure_program.or(t.uint(&e).and_then(|v| u16::try_from(v).ok()).filter(|v| *v > 0)),
-            0xA434 => p.lens = p.lens.take().or_else(|| t.text(&e)),
-            0xA431 => h.texts.body_serial = h.texts.body_serial.take().or_else(|| t.text(&e)),
-            0xA435 => h.texts.lens_serial = h.texts.lens_serial.take().or_else(|| t.text(&e)),
-            0x9207 => h.texts.metering = h.texts.metering.or(t.uint(&e).and_then(|v| u16::try_from(v).ok())),
-            0x9209 => h.texts.flash = h.texts.flash.or(t.uint(&e).and_then(|v| u16::try_from(v).ok())),
-            0xA403 => h.texts.white_balance = h.texts.white_balance.or(t.uint(&e).and_then(|v| u16::try_from(v).ok())),
-            0x927C => maker_note = Some(e),
-            _ => {}
-        }
-    }
-    if let Some(e) = maker_note.as_ref().filter(|_| h.props.lens.is_none()) {
-        h.pentax_lens_id = pentax_lens_id(t, e);
-    }
+/// One entry of the EXIF IFD (or of IFD0 of a TIFF/EP file) into `h`. Fields already set stay.
+fn exif_entry(t: &Tiff, e: Entry, h: &mut Header, maker_note: &mut Option<Entry>) {
     let p = &mut h.props;
-    // older Nikon DSLRs (D300 …) write the ISO only into the makernote
-    if let Some(e) = maker_note.filter(|_| p.iso.is_none() && p.maker.as_deref().is_some_and(|m| m.to_ascii_uppercase().starts_with("NIKON"))) {
-        p.iso = nikon_iso(t, &e);
+    match e.tag {
+        0x829A => p.time = p.time.or(positive(t.number(&e))),
+        0x829D => p.aperture = p.aperture.or(positive(t.number(&e))),
+        // 65535 says "see SensitivityType": the real value is in one of the LONG tags below
+        0x8827 => p.iso = p.iso.or(positive(t.number(&e)).filter(|v| *v < 65535.0).map(|v| v.round() as i64)),
+        0x8832 | 0x8833 => h.iso_long = h.iso_long.or(positive(t.number(&e)).map(|v| v.round() as i64)),
+        0x9003 => p.capture = p.capture.take().or_else(|| t.text(&e).as_deref().and_then(exif_date)),
+        0x9004 => h.digitized = h.digitized.take().or_else(|| t.text(&e).as_deref().and_then(exif_date)),
+        0x9204 => h.exposure_bias = h.exposure_bias.or(t.number(&e).filter(|v| v.is_finite())),
+        0x920A => p.focal = p.focal.or(positive(t.number(&e))),
+        0xA405 => h.focal_length_35mm = h.focal_length_35mm.or(t.uint(&e).filter(|v| *v > 0)),
+        0xA433 => h.lens_make = h.lens_make.take().or_else(|| t.text(&e)),
+        0x8822 => h.exposure_program = h.exposure_program.or(t.uint(&e).and_then(|v| u16::try_from(v).ok()).filter(|v| *v > 0)),
+        0xA434 => p.lens = p.lens.take().or_else(|| t.text(&e)),
+        0xA431 => h.texts.body_serial = h.texts.body_serial.take().or_else(|| t.text(&e)),
+        0xA435 => h.texts.lens_serial = h.texts.lens_serial.take().or_else(|| t.text(&e)),
+        0x9207 => h.texts.metering = h.texts.metering.or(t.uint(&e).and_then(|v| u16::try_from(v).ok())),
+        0x9209 => h.texts.flash = h.texts.flash.or(t.uint(&e).and_then(|v| u16::try_from(v).ok())),
+        0xA403 => h.texts.white_balance = h.texts.white_balance.or(t.uint(&e).and_then(|v| u16::try_from(v).ok())),
+        0x927C if maker_note.is_none() => *maker_note = Some(e),
+        _ => {}
     }
 }
 
-/// Lens ID of a Pentax makernote (LensRec, tag 0x003f: type and sub-type of the K-mount lens). Two layouts: "PENTAX \0"
-/// + byte order + IFD (cameras since about 2007, offsets relative to the start of the makernote) and "AOC\0" +
-/// optional byte order + IFD (older bodies, offsets as in the EXIF block). Lens IDs 0 to 2 (no lens, K/M lens, A series) carry no name.
-fn pentax_lens_id(t: &Tiff, e: &Entry) -> Option<(u8, u8)> {
-    if e.ty != 7 || e.count < 10 {
-        return None;
+fn exif_ifd(t: &Tiff, ifd: u32, h: &mut Header, maker_note: &mut Option<Entry>) {
+    for e in t.entries(ifd) {
+        exif_entry(t, e, h, maker_note);
     }
-    let start = t.u32_of(&e.field) as u64;
-    let head = t.b.get(start, 10)?;
-    let entries = if head.starts_with(b"PENTAX \0") {
-        let inner = Tiff { b: t.b.sub(start)?, le: &head[8..10] == b"II" };
-        inner.entries(10).into_iter().map(|e| (inner.data(&e, 4), e)).collect::<Vec<_>>()
-    } else if head.starts_with(b"AOC\0") {
-        // an own byte-order mark ("MM" or "II") may follow; the offsets stay those of the EXIF block
-        let (le, skip) = match &head[4..6] {
-            b"II" => (true, 6),
-            b"MM" => (false, 6),
-            _ => (t.le, 4),
-        };
-        let inner = Tiff { b: t.b.sub(0)?, le };
-        inner.entries(u32::try_from(start + skip).ok()?).into_iter().map(|e| (inner.data(&e, 4), e)).collect::<Vec<_>>()
-    } else {
-        return None;
-    };
-    let (d, _) = entries.into_iter().find(|(_, e)| e.tag == 0x003F && matches!(e.ty, 1 | 7) && e.count >= 2)?;
-    let d = d?;
-    (d.len() >= 2 && d[0] > 2).then(|| (d[0], d[1]))
 }
 
-/// ISO from the Nikon makernote (type 3: "Nikon\0", version, own TIFF header at byte 10; tag 0x0002 = [0, ISO]).
-fn nikon_iso(t: &Tiff, e: &Entry) -> Option<i64> {
-    if e.ty != 7 || e.count < 18 {
-        return None;
+/// What follows once all EXIF entries of a TIFF block are read: the values that stand in for missing ones and the
+/// makernote ([`makernote`]: lens, ISO of bodies that write it only there).
+fn exif_done(t: &Tiff, maker_note: Option<Entry>, h: &mut Header) {
+    h.props.iso = h.props.iso.or(h.iso_long.filter(|v| *v > 0));
+    // DateTimeDigitized stands in for a missing DateTimeOriginal (before the TIFF DateTime, which editors change)
+    if h.props.capture.is_none() {
+        h.props.capture = h.digitized.clone();
     }
-    let start = t.u32_of(&e.field) as u64;
-    if t.b.get(start, 6)? != b"Nikon\0" {
-        return None;
+    let Some(e) = maker_note else { return };
+    let found = makernote::read(t, &e, h.props.maker.as_deref().unwrap_or(""));
+    if h.props.lens.is_none() {
+        h.pentax_lens_id = h.pentax_lens_id.or(found.pentax_lens_id);
+        h.maker_lens = h.maker_lens.take().or(found.lens);
     }
-    let inner = Tiff::new(t.b.sub(start + 10)?)?;
-    let ifd = inner.ifd0()?;
-    let entries = inner.entries(ifd);
-    let iso = entries.iter().find(|e| e.tag == 0x0002 && e.ty == 3).and_then(|e| positive(inner.number_at(e, 1))).map(|v| v.round() as i64);
-    // ISOInfo (0x0025): first byte n, ISO = 100 · 2^((n − 60) / 12), shown as the nominal value (n = 68 → 160)
-    iso.or_else(|| {
-        let e = entries.iter().find(|e| e.tag == 0x0025 && e.ty == 7)?;
-        let n = *inner.data(e, 1)?.first()?;
-        (n > 0).then(|| nominal_iso(100.0 * 2f64.powf((n as f64 - 60.0) / 12.0)))
-    })
+    h.props.iso = h.props.iso.or(found.iso);
 }
 
 /// The nearest value of the usual third-stop ISO row (… 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000 …)
@@ -596,7 +649,8 @@ fn tiff_file(src: &Src, head: &[u8], h: &mut Header) -> bool {
     let Some(ifd) = ifd else { return false };
     let t = Tiff { b: Bytes::File(src, 0), le };
     // a plain TIFF: magic 42 and not a CR2 ("CR" behind the header); RAW sizes come from the decoder
-    let plain = matches!(&head[..4], b"II*\0" | b"MM\0*") && &head[8..10] != b"CR";
+    // (nor a Phase One / Leaf IIQ, "IIII"/"MMMM" behind the header: its IFD0 is the preview)
+    let plain = matches!(&head[..4], b"II*\0" | b"MM\0*") && &head[8..10] != b"CR" && !matches!(&head[8..12], b"IIII" | b"MMMM");
     tiff_into(&t, ifd, plain, h)
 }
 
@@ -644,7 +698,11 @@ pub fn read_jpeg_bytes(b: &[u8]) -> Option<Header> {
 
 /// The IPTC-IIM block of a JPEG APP13 segment ("Photoshop 3.0", image resource 0x0404).
 fn iptc_of_app13(seg: &[u8]) -> Option<Vec<u8>> {
-    let mut b = seg.strip_prefix(b"Photoshop 3.0\0")?;
+    iptc_of_resources(seg.strip_prefix(b"Photoshop 3.0\0")?)
+}
+
+/// The IPTC-IIM block (resource 0x0404) of a list of Photoshop image resources (JPEG APP13, TIFF tag 0x8649).
+fn iptc_of_resources(mut b: &[u8]) -> Option<Vec<u8>> {
     while b.len() >= 12 && b.starts_with(b"8BIM") {
         let id = be16(b, 4)?;
         // Pascal name, padded to an even length (length byte included)
@@ -752,10 +810,19 @@ fn png(src: &Src, h: &mut Header) -> bool {
                     exif_block(&d, h);
                 }
             }
+            // XMP packet: iTXt with the keyword "XML:com.adobe.xmp", uncompressed (as every writer stores it)
+            b"iTXt" if h.xmp.is_none() && len <= 1 << 20 => {
+                if let Some(x) = src.exact(pos + 8, len as usize).as_deref().and_then(|d| d.strip_prefix(b"XML:com.adobe.xmp\0\0\0\0\0")) {
+                    h.xmp = Some(x.to_vec());
+                }
+            }
             b"IDAT" | b"IEND" => break,
             _ => {}
         }
         pos += 12 + len;
+    }
+    if h.props.capture.is_none() {
+        h.props.capture = h.xmp.as_deref().and_then(xmp_date);
     }
     h.props.width.is_some()
 }
@@ -902,7 +969,9 @@ fn cr3(src: &Src, h: &mut Header) -> bool {
             match &k {
                 b"CMT1" => ok |= tiff_into(&t, ifd, false, h),
                 b"CMT2" => {
-                    exif_ifd(&t, ifd, h);
+                    let mut maker_note = None;
+                    exif_ifd(&t, ifd, h, &mut maker_note);
+                    exif_done(&t, maker_note, h);
                     ok = true;
                 }
                 b"CMT4" => h.gps = h.gps.or_else(|| gps_ifd(&t, ifd)),
@@ -1172,13 +1241,19 @@ pub mod tests {
     /// layout of newer bodies ("PENTAX \0", own byte order) or of older ones ("AOC\0", byte order of its own, offsets
     /// of the EXIF block). 135 mm, f/4.
     pub fn sample_pentax(aoc: bool, id: u8, sub: u8) -> Vec<u8> {
+        sample_pentax_note(if aoc { b"AOC\0MM" } else { b"PENTAX \0II" }, !aoc, id, sub)
+    }
+
+    /// As [`sample_pentax`] with the head of the makernote and the byte order of its IFD given apart: a K-70 JPEG
+    /// writes "AOC\0MM" in front of a little-endian IFD.
+    pub fn sample_pentax_note(head: &[u8], le: bool, id: u8, sub: u8) -> Vec<u8> {
         let t = TiffBuilder::new(false);
         // the makernote's IFD: one entry, value inline (no offsets to get wrong), next-IFD 0
         let ifd = |le: bool| {
             let m = TiffBuilder::new(le);
             [m.u16(1), m.u16(0x003F), m.u16(7), m.u32(4), vec![id, sub, 0, 0], m.u32(0)].concat()
         };
-        let note = if aoc { [b"AOC\0MM".to_vec(), ifd(false)].concat() } else { [b"PENTAX \0II".to_vec(), ifd(true)].concat() };
+        let note = [head.to_vec(), ifd(le)].concat();
         t.build(
             vec![t.ascii(0x010F, "RICOH IMAGING COMPANY, LTD."), t.ascii(0x0110, "PENTAX K-3")],
             vec![t.rational(0x829D, &[(40, 10)]), t.rational(0x920A, &[(135, 1)]), (0x927C, 7, note.len() as u32, note)],
@@ -1411,6 +1486,11 @@ pub mod tests {
         }
         let h = read_jpeg_bytes(&jpeg_with(Some(&sample(false)))).expect("readable");
         assert_eq!(h.pentax_lens_id, None, "no makernote");
+        // the byte-order mark of the old layout does not hold for every body (K-70: "MM" in front of little-endian)
+        let h = read_jpeg_bytes(&jpeg_with(Some(&sample_pentax_note(b"AOC\0MM", true, 4, 254)))).expect("readable");
+        assert_eq!(h.pentax_lens_id, Some((4, 254)), "mark and IFD disagree");
+        let h = read_jpeg_bytes(&jpeg_with(Some(&sample_pentax_note(b"AOC\0II", false, 4, 254)))).expect("readable");
+        assert_eq!(h.pentax_lens_id, Some((4, 254)), "mark and IFD disagree, other way");
     }
 
     #[test]
@@ -1427,5 +1507,331 @@ pub mod tests {
         assert_eq!(h.props.capture.as_deref(), Some("2019-03-04T05:06:07"));
         assert_eq!((h.props.width, h.props.height), (Some(8), Some(4)));
         let _ = std::fs::remove_file(p);
+    }
+
+    // ───────────── makernotes, TIFF/EP and the less common tags (synthetic bytes only)
+
+    /// One IFD as bytes: values longer than 4 bytes follow the entries, addressed as `base` + position in this block.
+    pub fn note_ifd(le: bool, base: u32, fields: &[Field]) -> Vec<u8> {
+        let m = TiffBuilder::new(le);
+        let mut out = m.u16(fields.len() as u16);
+        let mut data: Vec<u8> = Vec::new();
+        let data_at = 2 + fields.len() * 12 + 4;
+        for (tag, ty, count, val) in fields {
+            out.extend([m.u16(*tag), m.u16(*ty), m.u32(*count)].concat());
+            if val.len() <= 4 {
+                let mut v = val.clone();
+                v.resize(4, 0);
+                out.extend(v);
+            } else {
+                out.extend(m.u32(base + (data_at + data.len()) as u32));
+                data.extend(val);
+            }
+        }
+        out.extend(m.u32(0));
+        out.extend(data);
+        out
+    }
+
+    /// EXIF block of a camera of `make` whose EXIF names no lens, with the makernote `note(start)` (`start` = its
+    /// offset in the block, for layouts whose offsets count from there). 50 mm, f/2.
+    pub fn sample_with_note(le: bool, make: &str, note: impl Fn(u32) -> Vec<u8>) -> Vec<u8> {
+        let t = TiffBuilder::new(le);
+        let build = |n: Vec<u8>| {
+            t.build(
+                vec![t.ascii(0x010F, make), t.ascii(0x0110, "Body 1")],
+                vec![t.rational(0x829D, &[(20, 10)]), t.rational(0x920A, &[(50, 1)]), (0x927C, 7, n.len() as u32, n)],
+                vec![],
+            )
+        };
+        let len = note(0).len();
+        let probe = build(vec![0xA7; len]);
+        let start = probe.windows(len).position(|w| w.iter().all(|&b| b == 0xA7)).unwrap() as u32;
+        build(note(start))
+    }
+
+    fn header_of(exif: &[u8]) -> Header {
+        let mut h = Header::default();
+        assert!(exif_block(exif, &mut h));
+        h
+    }
+
+    fn ascii(tag: u16, s: &str) -> Field {
+        TiffBuilder::new(true).ascii(tag, s)
+    }
+
+    /// Canon camera JPEG (and CR2 of older bodies): the lens stands as text in the makernote (LensModel, 0x0095).
+    pub fn sample_canon(lens: &str) -> Vec<u8> {
+        let lens = lens.to_string();
+        sample_with_note(true, "Canon", move |start| note_ifd(true, start, &[ascii(0x0095, &lens)]))
+    }
+
+    #[test]
+    fn canon_makernote_names_the_lens() {
+        let h = header_of(&sample_canon("EF50mm f/1.8 II"));
+        assert_eq!(h.props.lens, None, "the EXIF block names none");
+        assert_eq!(h.maker_lens.as_deref(), Some("EF50mm f/1.8 II"));
+        // an older body: makernote without the tag
+        let h = header_of(&sample_with_note(true, "Canon", |start| note_ifd(true, start, &[ascii(0x0006, "IMG:EOS JPEG")])));
+        assert_eq!(h.maker_lens, None);
+        // the same bytes under another maker's name are not read as Canon
+        let h = header_of(&sample_with_note(true, "ACME", |start| note_ifd(true, start, &[ascii(0x0095, "EF50mm f/1.8 II")])));
+        assert_eq!(h.maker_lens, None);
+    }
+
+    #[test]
+    fn panasonic_makernote_names_the_lens() {
+        let note = |lens: &'static str| move |start: u32| [b"Panasonic\0\0\0".to_vec(), note_ifd(true, start + 12, &[ascii(0x0051, lens)])].concat();
+        assert_eq!(header_of(&sample_with_note(true, "Panasonic", note("LUMIX G 20/F1.7 II"))).maker_lens.as_deref(), Some("LUMIX G 20/F1.7 II"));
+        assert_eq!(header_of(&sample_with_note(true, "Panasonic", note("NO-LENS"))).maker_lens, None);
+    }
+
+    #[test]
+    fn olympus_equipment_names_the_lens() {
+        // "OLYMPUS\0II" + version, IFD at byte 12, all offsets from the start of the makernote; Equipment (0x2010)
+        // points to a second IFD with LensModel (0x0203)
+        let new = |_start: u32| {
+            let main_len = 2 + 12 + 4;
+            let equipment_at = 12 + main_len as u32;
+            let main = note_ifd(true, 0, &[(0x2010, 13, 1, equipment_at.to_le_bytes().to_vec())]);
+            let equipment = note_ifd(true, equipment_at, &[ascii(0x0203, "OLYMPUS 70mm-300mm Lens")]);
+            [b"OLYMPUS\0II\x03\0".to_vec(), main, equipment].concat()
+        };
+        assert_eq!(header_of(&sample_with_note(true, "OLYMPUS IMAGING CORP.", new)).maker_lens.as_deref(), Some("OLYMPUS 70mm-300mm Lens"));
+        // "OLYMP\0" + version, IFD at byte 8, offsets of the EXIF block
+        let old = |start: u32| {
+            let equipment_at = start + 8 + 2 + 12 + 4;
+            let main = note_ifd(true, start + 8, &[(0x2010, 13, 1, equipment_at.to_le_bytes().to_vec())]);
+            let equipment = note_ifd(true, equipment_at, &[ascii(0x0203, "OLYMPUS 14-54mm Lens")]);
+            [b"OLYMP\0\x01\0".to_vec(), main, equipment].concat()
+        };
+        assert_eq!(header_of(&sample_with_note(true, "OLYMPUS CORPORATION", old)).maker_lens.as_deref(), Some("OLYMPUS 14-54mm Lens"));
+        // no Equipment IFD: nothing, and nothing read out of bounds
+        let bare = |_start: u32| [b"OLYMPUS\0II\x03\0".to_vec(), note_ifd(true, 0, &[(0x2010, 13, 1, 60_000u32.to_le_bytes().to_vec())])].concat();
+        assert_eq!(header_of(&sample_with_note(true, "OLYMPUS", bare)).maker_lens, None);
+    }
+
+    /// Nikon camera JPEG or NEF: type 3 makernote (own TIFF header at byte 10) with the lens as four numbers
+    /// (0x0084) and the ISO (0x0002).
+    pub fn sample_nikon(lens: [(u32, u32); 4], iso: u16) -> Vec<u8> {
+        sample_with_note(false, "NIKON CORPORATION", move |_| {
+            let m = TiffBuilder::new(false);
+            let ifd = note_ifd(false, 8, &[(0x0002, 3, 2, [m.u16(0), m.u16(iso)].concat()), m.rational(0x0084, &lens)]);
+            [b"Nikon\0\x02\x10\0\0".to_vec(), b"MM\0*".to_vec(), m.u32(8), ifd].concat()
+        })
+    }
+
+    #[test]
+    fn nikon_makernote_describes_lens_and_iso() {
+        let h = header_of(&sample_nikon([(50, 1), (50, 1), (14, 10), (14, 10)], 200));
+        assert_eq!(h.maker_lens.as_deref(), Some("50mm f/1.4"));
+        assert_eq!(h.props.iso, Some(200), "no EXIF ISO: the makernote's");
+        assert_eq!(header_of(&sample_nikon([(18, 1), (200, 1), (35, 10), (56, 10)], 100)).maker_lens.as_deref(), Some("18-200mm f/3.5-5.6"));
+        assert_eq!(header_of(&sample_nikon([(17, 1), (55, 1), (28, 10), (28, 10)], 100)).maker_lens.as_deref(), Some("17-55mm f/2.8"));
+        assert_eq!(header_of(&sample_nikon([(0, 1), (0, 1), (0, 1), (0, 1)], 100)).maker_lens, None, "lens without CPU");
+        // type 2 (D1, early Coolpix): the IFD starts the block, offsets and byte order of the EXIF block
+        let type2 = |start: u32| {
+            let m = TiffBuilder::new(false);
+            note_ifd(false, start, &[(0x0002, 3, 2, [m.u16(0), m.u16(400)].concat()), m.rational(0x0084, &[(24, 1), (85, 1), (28, 10), (4, 1)])])
+        };
+        let h = header_of(&sample_with_note(false, "NIKON", type2));
+        assert_eq!((h.props.iso, h.maker_lens.as_deref()), (Some(400), Some("24-85mm f/2.8-4")));
+        // type 1 (Coolpix 700 … 950): other tags, nothing taken
+        let type1 = |start: u32| [b"Nikon\0\x01\0".to_vec(), note_ifd(true, start + 8, &[(0x0002, 3, 2, vec![0, 0, 9, 9])])].concat();
+        let h = header_of(&sample_with_note(true, "NIKON", type1));
+        assert_eq!((h.props.iso, h.maker_lens), (None, None));
+    }
+
+    #[test]
+    fn sigma_makernote_names_the_lens_by_type_or_range() {
+        let note = |fields: Vec<Field>| move |start: u32| [b"SIGMA\0\0\0\x03\0".to_vec(), note_ifd(true, start + 10, &fields)].concat();
+        let h = header_of(&sample_with_note(true, "SIGMA", note(vec![ascii(0x000A, "18 to 35"), ascii(0x0027, "8009")])));
+        assert_eq!(h.maker_lens.as_deref(), Some("SIGMA 18-35mm F1.8 DC HSM | A"), "a known lens type");
+        let h = header_of(&sample_with_note(true, "SIGMA", note(vec![ascii(0x000A, "17 to 70"), ascii(0x0027, "1234")])));
+        assert_eq!(h.maker_lens.as_deref(), Some("SIGMA 17-70mm"), "unknown type: the focal range");
+        let h = header_of(&sample_with_note(true, "SIGMA", note(vec![ascii(0x000A, "50"), ascii(0x0027, " ")])));
+        assert_eq!(h.maker_lens.as_deref(), Some("SIGMA 50mm"));
+        let h = header_of(&sample_with_note(true, "SIGMA", note(vec![ascii(0x0018, "SIGMA software 6")])));
+        assert_eq!(h.maker_lens, None);
+    }
+
+    #[test]
+    fn pentax_note_with_wrong_mark_in_the_newer_layout() {
+        // "PENTAX \0" followed by "MM" in front of a little-endian IFD: the order that yields the lens record wins
+        let h = header_of(&sample_pentax_note(b"PENTAX \0MM", true, 4, 254));
+        assert_eq!(h.pentax_lens_id, Some((4, 254)));
+        let h = header_of(&sample_pentax_note(b"PENTAX \0II", false, 4, 254));
+        assert_eq!(h.pentax_lens_id, Some((4, 254)));
+    }
+
+    #[test]
+    fn damaged_makernotes_give_nothing() {
+        for head in [&b"PENTAX \0II"[..], b"AOC\0MM", b"Nikon\0\x02\x10\0\0MM\0*\0\0\0\x08", b"OLYMPUS\0II\x03\0", b"Panasonic\0\0\0", b"SIGMA\0\0\0\x03\0", b"OM SYSTEM\0\0\0II"] {
+            for make in ["Canon", "NIKON", "x"] {
+                // the signature and then nothing, or garbage that claims thousands of entries
+                for tail in [vec![], vec![0xFF; 40]] {
+                    let h = header_of(&sample_with_note(true, make, |_| [head.to_vec(), tail.clone()].concat()));
+                    assert_eq!((h.maker_lens, h.pentax_lens_id), (None, None), "{head:?} {make}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exif_lens_wins_over_the_makernote() {
+        let t = TiffBuilder::new(true);
+        let note = note_ifd(true, 0, &[]);
+        let b = t.build(vec![t.ascii(0x010F, "Canon")], vec![t.ascii(0xA434, "EF85mm f/1.8 USM"), (0x927C, 7, note.len() as u32, note)], vec![]);
+        let h = header_of(&b);
+        assert_eq!((h.props.lens.as_deref(), h.maker_lens), (Some("EF85mm f/1.8 USM"), None));
+    }
+
+    #[test]
+    fn tiff_ep_keeps_the_shooting_data_in_ifd0() {
+        // Leica M8/M9 DNG, Kodak DCR/KDC: no EXIF IFD entries, the EXIF tags stand in IFD0
+        let t = TiffBuilder::new(true);
+        let b = t.build(
+            vec![
+                t.ascii(0x010F, "Leica Camera AG"),
+                t.ascii(0x0110, "M9 Digital Camera"),
+                t.ascii(0x0132, "2012:01:01 00:00:00"),
+                t.rational(0x829A, &[(1, 125)]),
+                t.rational(0x829D, &[(28, 10)]),
+                t.short(0x8827, 160),
+                t.ascii(0x9003, "2011:06:05 10:11:12"),
+                t.rational(0x920A, &[(35, 1)]),
+                t.ascii(0xC62F, "1234567"),
+            ],
+            vec![],
+            vec![],
+        );
+        let h = header_of(&b);
+        assert_eq!(h.props.capture.as_deref(), Some("2011-06-05T10:11:12"), "DateTimeOriginal of IFD0, not the TIFF DateTime");
+        assert_eq!((h.props.time, h.props.aperture, h.props.iso, h.props.focal), (Some(1.0 / 125.0), Some(2.8), Some(160), Some(35.0)));
+        assert_eq!(h.texts.body_serial.as_deref(), Some("1234567"), "DNG CameraSerialNumber");
+        // the EXIF IFD wins where both speak
+        let b = t.build(vec![t.short(0x8827, 160), t.ascii(0xC62F, "dng")], vec![t.short(0x8827, 400), t.ascii(0xA431, "exif")], vec![]);
+        let h = header_of(&b);
+        assert_eq!((h.props.iso, h.texts.body_serial.as_deref()), (Some(400), Some("exif")));
+    }
+
+    #[test]
+    fn capture_time_falls_back_to_digitized_then_date_time() {
+        let t = TiffBuilder::new(true);
+        let h = header_of(&t.build(vec![t.ascii(0x0132, "2020:01:01 00:00:00")], vec![t.ascii(0x9004, "2019:02:03 04:05:06")], vec![]));
+        assert_eq!(h.props.capture.as_deref(), Some("2019-02-03T04:05:06"));
+        let h = header_of(&t.build(vec![t.ascii(0x0132, "2020:01:01 00:00:00")], vec![t.ascii(0x9003, "2018:02:03 04:05:06"), t.ascii(0x9004, "2019:02:03 04:05:06")], vec![]));
+        assert_eq!(h.props.capture.as_deref(), Some("2018-02-03T04:05:06"));
+        // a clock never set: no capture time from it, the next source counts
+        let h = header_of(&t.build(vec![t.ascii(0x0132, "2020:01:01 00:00:00")], vec![t.ascii(0x9003, "0000:00:00 00:00:00")], vec![]));
+        assert_eq!(h.props.capture.as_deref(), Some("2020-01-01T00:00:00"));
+        assert_eq!(exif_date("0000:00:00 00:00:00"), None);
+        assert_eq!(exif_date("2024:13:01 00:00:00"), None);
+        assert_eq!(exif_date("2024:02:30 25:00:00"), None);
+        assert_eq!(exif_date("2024:12:31 23:59:60").as_deref(), Some("2024-12-31T23:59:60"), "leap second as written");
+        assert_eq!(exif_date("2003.07.04 10:20:30"), None);
+    }
+
+    #[test]
+    fn iso_above_the_short_range() {
+        let t = TiffBuilder::new(true);
+        let long = |tag: u16, v: u32| (tag, 4u16, 1u32, v.to_le_bytes().to_vec());
+        let h = header_of(&t.build(vec![], vec![t.short(0x8827, 65535), long(0x8832, 102_400)], vec![]));
+        assert_eq!(h.props.iso, Some(102_400), "65535 = see RecommendedExposureIndex");
+        let h = header_of(&t.build(vec![], vec![long(0x8833, 204_800)], vec![]));
+        assert_eq!(h.props.iso, Some(204_800), "ISOSpeed alone");
+        let h = header_of(&t.build(vec![], vec![t.short(0x8827, 800), long(0x8832, 1600)], vec![]));
+        assert_eq!(h.props.iso, Some(800), "a real ISOSpeedRatings stays");
+        let h = header_of(&t.build(vec![], vec![t.short(0x8827, 65535)], vec![]));
+        assert_eq!(h.props.iso, None, "saturated and nothing else: unknown");
+    }
+
+    #[test]
+    fn windows_tags_rating_and_signed_program() {
+        let t = TiffBuilder::new(false);
+        let xp = |tag: u16, s: &str| {
+            let b: Vec<u8> = s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+            (tag, 1u16, b.len() as u32, b)
+        };
+        let b = t.build(
+            vec![t.short(0x4746, 4), xp(0x9C9B, "Tîtle"), xp(0x9C9C, "A comment"), xp(0x9C9D, "Jörg"), xp(0x9C9E, "sea; Küste ;;")],
+            vec![(0x8822, 8, 1, 3i16.to_be_bytes().to_vec())],
+            vec![],
+        );
+        let h = header_of(&b);
+        assert_eq!(h.rating, Some(4));
+        assert_eq!(h.texts.title.as_deref(), Some("Tîtle"));
+        assert_eq!((h.texts.description.as_deref(), h.texts.artist.as_deref()), (Some("A comment"), Some("Jörg")));
+        assert_eq!(h.xp_keywords, vec!["sea", "Küste"]);
+        assert_eq!(h.exposure_program, Some(3), "ExposureProgram written as SSHORT");
+        // the standard tags win over the Windows ones; a rating outside 0–5 is none
+        let b = t.build(vec![t.ascii(0x010E, "Description"), t.ascii(0x013B, "Artist"), t.short(0x4746, 99), xp(0x9C9C, "c"), xp(0x9C9D, "a")], vec![], vec![]);
+        let h = header_of(&b);
+        assert_eq!((h.texts.description.as_deref(), h.texts.artist.as_deref(), h.rating), (Some("Description"), Some("Artist"), None));
+    }
+
+    #[test]
+    fn text_tags_in_latin1_and_utf8() {
+        let t = TiffBuilder::new(true);
+        let raw = |tag: u16, b: &[u8]| (tag, 2u16, b.len() as u32 + 1, [b, &[0]].concat());
+        let h = header_of(&t.build(vec![raw(0x013B, b"J\xF6rg M\xFCller"), raw(0x8298, "© Jörg".as_bytes())], vec![], vec![]));
+        assert_eq!(h.texts.artist.as_deref(), Some("Jörg Müller"), "Latin-1");
+        assert_eq!(h.texts.copyright.as_deref(), Some("© Jörg"), "UTF-8");
+    }
+
+    #[test]
+    fn lens_from_the_embedded_xmp() {
+        let with = |x: &str| Header { xmp: Some(x.as_bytes().to_vec()), ..Header::default() };
+        assert_eq!(with(r#"<rdf:Description aux:LensInfo="50/1 50/1" aux:Lens="EF50mm f/1.8" aux:LensID="1"/>"#).xmp_lens().as_deref(), Some("EF50mm f/1.8"));
+        assert_eq!(with("<aux:Lens>Sigma 30mm F1.4 DC HSM | A</aux:Lens>").xmp_lens().as_deref(), Some("Sigma 30mm F1.4 DC HSM | A"));
+        assert_eq!(with("<exifEX:LensModel>XF23mmF2 R WR &amp; hood</exifEX:LensModel>").xmp_lens().as_deref(), Some("XF23mmF2 R WR & hood"));
+        assert_eq!(with(r#"<rdf:Description aux:LensInfo="50/1 50/1" aux:Lens=""/>"#).xmp_lens(), None);
+        assert_eq!(Header::default().xmp_lens(), None);
+    }
+
+    #[test]
+    fn tiff_with_photoshop_resources_and_phase_one_container() {
+        let dir = scratch("tiff-irb");
+        let t = TiffBuilder::new(true);
+        // IPTC only inside the Photoshop image resources (tag 0x8649), no tag 0x83BB
+        let iim = [&[0x1C, 2, 120, 0, 5][..], b"Hello"].concat();
+        let irb = [&b"8BIM"[..], &[0x04, 0x04, 0, 0], &(iim.len() as u32).to_be_bytes(), &iim].concat();
+        let long = |tag: u16, v: u32| (tag, 4u16, 1u32, v.to_le_bytes().to_vec());
+        let b = t.build(vec![long(0x0100, 640), long(0x0101, 480), (0x8649, 1, irb.len() as u32, irb)], vec![], vec![]);
+        let p = dir.join("a.tif");
+        std::fs::write(&p, &b).unwrap();
+        let h = read(&p).unwrap();
+        assert_eq!(h.iptc.as_deref(), Some(&iim[..]));
+        assert_eq!((h.props.width, h.props.height), (Some(640), Some(480)));
+        // a Phase One / Leaf IIQ ("IIII" behind the TIFF header): IFD0 is the preview, its size is not the picture's
+        let mut iiq = b"II*\0".to_vec();
+        iiq.extend(16u32.to_le_bytes());
+        iiq.extend(b"IIIIRawC");
+        iiq.extend(note_ifd(true, 16, &[long(0x0100, 640), long(0x0101, 480), ascii(0x010F, "Phase One")]));
+        let p = dir.join("b.iiq");
+        std::fs::write(&p, &iiq).unwrap();
+        let h = read(&p).unwrap();
+        assert_eq!((h.props.maker.as_deref(), h.props.width, h.props.height), (Some("Phase One"), None, None));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn png_with_xmp_text_chunk() {
+        let dir = scratch("png-xmp");
+        let plain = png_with(&sample(true));
+        let xmp = br#"<x:xmpmeta><rdf:RDF><rdf:Description xmp:Rating="3"/></rdf:RDF></x:xmpmeta>"#;
+        let mut chunk = b"iTXtXML:com.adobe.xmp\0\0\0\0\0".to_vec();
+        chunk.extend_from_slice(xmp);
+        let mut out = plain[..33].to_vec();
+        out.extend(((chunk.len() - 4) as u32).to_be_bytes());
+        out.extend(&chunk);
+        out.extend(crc32(&chunk).to_be_bytes());
+        out.extend(&plain[33..]);
+        let p = dir.join("a.png");
+        std::fs::write(&p, &out).unwrap();
+        let h = read(&p).unwrap();
+        assert_eq!(h.xmp.as_deref(), Some(&xmp[..]));
+        assert_eq!(h.props.camera.as_deref(), Some("Canon EOS R5"), "the eXIf chunk behind it is still read");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

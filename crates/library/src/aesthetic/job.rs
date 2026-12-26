@@ -149,11 +149,12 @@ pub fn catch_up(db: &Db, s: &dyn AestheticScorer) -> usize {
     };
     let mut n = 0;
     for chunk in todo.chunks(2000) {
-        // the user's pause of the background work: wait before the next block
-        crate::upkeep::wait_while_paused(&|| false);
+        // paused alone: later (the thread has other chores)
+        let Some(_piece) = crate::upkeep::turn_of(crate::upkeep::Chore::Scores) else { break };
         let vecs = m.vectors_of(db, chunk);
         let rows: Vec<(i64, &[f32])> = vecs.iter().map(|(f, v)| (*f, v.as_slice())).collect();
         n += super::score_and_save(db, s, &rows).unwrap_or(0);
     }
+    crate::upkeep::done(crate::upkeep::Chore::Scores);
     n
 }
