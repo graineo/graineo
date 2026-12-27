@@ -1,9 +1,9 @@
-//! `graineo-dev auto-look FILE OUT.json [--jacobian]`: the automatic look ("Auto", ⌘U) as in the app.
+//! `graineo-dev auto-look FILE OUT.json [--jacobian] [--mono]`: the automatic look ("Auto", ⌘U) as in the app.
 //!
 //! Writes the settings with the solved sliders to OUT.json (readable by `develop --settings=` and
 //! `rawapp --settings`) and prints the starting features, the target and the vector. `--jacobian` additionally
 //! measures the sensitivity of every feature to every slider with one probe rendering per slider from the neutral
-//! start (the numbers behind the fixed matrices in `develop::auto_look`).
+//! start (the numbers behind the fixed matrices in `develop::auto_look`). `--mono`: black and white.
 
 use anyhow::{anyhow, Context, Result};
 use develop::auto_look as al;
@@ -14,6 +14,8 @@ use std::path::Path;
 const STEP: al::Vector = [0.5, 0.2, -0.3, 0.3, 0.2, -0.2, 0.25, 0.15, 0.03, 0.9];
 
 pub fn run(file: &str, args: &[String]) -> Result<()> {
+    // high ISO photos of the sd Quattro are binned as in the app (base and session must agree)
+    develop::quattro::enable_binning(true);
     let out = args.first().context("OUT.json missing")?;
     let jac = args.iter().any(|a| a == "--jacobian");
     if args.iter().any(|a| a == "--study") {
@@ -21,7 +23,7 @@ pub fn run(file: &str, args: &[String]) -> Result<()> {
     }
     let path = Path::new(file);
     let sigma = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("x3f"));
-    let mut s = Settings::default();
+    let mut s = Settings { monochrome: args.iter().any(|a| a == "--mono"), ..Settings::default() };
     let probe = |r: &mut dyn FnMut(&al::Vector) -> Option<al::Features>| {
         let f0 = r(&[0.0; al::NS]);
         let mut j = vec![[0f64; al::NS]; al::NF];
@@ -41,7 +43,7 @@ pub fn run(file: &str, args: &[String]) -> Result<()> {
         (f0, j)
     };
     let (x, (f0, j)) = if sigma {
-        let mut session = Session::open(path).map_err(|e| anyhow!("{e}"))?;
+        let mut session = Session::open_for(path, &s).map_err(|e| anyhow!("{e}"))?;
         let preview = if Session::uses_spp(&s) {
             session.ensure_spp(&s).map_err(|e| anyhow!(e))?;
             Preview::from_spp(&*session.spp_base().context("spp")?, session.spp_matrix().context("matrix")?, 2400)

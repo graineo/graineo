@@ -70,7 +70,11 @@ fn camera_settings(a: &SppAdjustments) -> Option<Settings> {
     };
     let mut s = to_settings(&cam)?;
     s.monochrome = camera_monochrome(a);
-    let s = gray_wb(a, s);
+    let mut s = gray_wb(a, s);
+    // black and white by the camera's mode: current kernels as for saved black-and-white values ([`to_settings`])
+    if s.monochrome {
+        s.process = crate::process::CURRENT;
+    }
     let neutral = gray_wb(a, Settings { monochrome: s.monochrome, ..Settings::default() });
     (s != neutral).then_some(s)
 }
@@ -96,9 +100,9 @@ pub fn to_settings(a: &SppAdjustments) -> Option<Settings> {
     s.contrast = f(t.contrast, -2.0, 2.0).map_or(d.contrast, f64::from);
     s.shadow = f(t.shadow, -2.0, 2.0).map_or(d.shadow, f64::from);
     s.highlight = f(t.highlight, -2.0, 2.0).map_or(d.highlight, f64::from);
-    // Shadows/Highlights of an imported edit keep the curve they were made for (the way the settings are defined);
-    // process 5 moves them onto the local mask. Moving a slider from neutral later lifts the edit (`process`).
-    if s.shadow != 0.0 || s.highlight != 0.0 {
+    // Colour keeps the curve the values were made for. Black and white starts on the current kernels (local zones):
+    // its curve turns raised shadows into a grey floor.
+    if !a.monochrome && (s.shadow != 0.0 || s.highlight != 0.0) {
         s.process = crate::process::V19;
     }
     s.fill_light = f(t.fill_light, -2.0, 2.0).unwrap_or(d.fill_light);
@@ -283,6 +287,26 @@ mod tests {
         // Blue (preset "Blue") must end up in the blue range
         let (h, _) = toning_to_grade([0.7518, 0.8606, 1.0]).unwrap();
         assert!((190.0..250.0).contains(&h), "Farbton {h}");
+    }
+
+    /// Shadows/Highlights taken over from the file (saved by SIGMA Photo Pro or set in the camera): black and white
+    /// starts on the local zones, colour keeps the curve they were made for.
+    #[test]
+    fn values_from_the_file_start_on_the_local_zones_in_black_and_white() {
+        let tone = x3f::sppa::Tone { shadow: Some(1.4), highlight: Some(-0.3), ..Default::default() };
+        let read = |saved_by_spp: bool, monochrome: bool| SppAdjustments {
+            saved_by_spp,
+            monochrome,
+            color: tone.clone(),
+            mono: tone.clone(),
+            ..SppAdjustments::empty(x3f::sppa::Source::Header, 0, 0)
+        };
+        let camera = camera_settings(&read(false, true)).expect("camera values");
+        assert!((camera.shadow - 1.4).abs() < 1e-6 && camera.monochrome);
+        assert!(crate::process::sigma_local_sh(&camera));
+        assert!(crate::process::sigma_local_sh(&to_settings(&read(true, true)).expect("saved values")));
+        assert_eq!(to_settings(&read(true, false)).expect("saved values").process, crate::process::V19, "colour as before");
+        assert_eq!(camera_settings(&read(false, false)).expect("camera values").process, crate::process::V19, "colour as before");
     }
 
     /// Real files (only with `GRAINEO_TEST_SD10_DIR`): header white balance "Monochrome" opens grey (1 : 2 : 1),

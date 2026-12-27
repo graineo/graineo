@@ -508,6 +508,10 @@ fn set_sliders(s: &mut Settings, x: &Vector) {
     s.contrast = x[1];
     s.highlight = x[2];
     s.shadow = x[3];
+    if x[2] != 0.0 || x[3] != 0.0 {
+        // both sliders are set anew: as moved from neutral
+        crate::process::shadows_highlights_touched(s, true);
+    }
     s.fill_light = 0.0;
     s.raw.whites = x[4] as f32;
     s.raw.blacks = x[5] as f32;
@@ -553,6 +557,20 @@ mod tests {
         assert!(lo[5] <= -1.0 && hi[4] >= 0.8, "whites up to +0.8, blacks down to −1");
         assert_eq!((lo[8], hi[8], lo[9], hi[9]), (0.0, 0.0, 0.0, 0.0));
         assert!(bounds(6400.0).1[3] < hi[3]);
+    }
+
+    /// Auto sets Shadows/Highlights anew, so an edit of version 3 or later takes the local zones; an older one stays.
+    #[test]
+    fn auto_moves_the_edit_to_the_local_zones() {
+        let x: Vector = std::array::from_fn(|k| if k == 3 { 0.4 } else { 0.0 });
+        for (process, monochrome, local) in [(crate::process::V20, true, true), (crate::process::V19, false, true), (crate::process::MODERN, true, false)] {
+            let mut s = Settings { process, monochrome, ..Default::default() };
+            apply(&x, &mut s);
+            assert_eq!(crate::process::sigma_local_sh(&s), local, "version {process}");
+            let mut s = Settings { process, monochrome, ..Default::default() };
+            apply(&std::array::from_fn(|_| 0.0), &mut s);
+            assert_eq!(s.process, process, "nothing set: nothing moves");
+        }
     }
 
     /// Auto sets sliders only: an old automatic two-point curve is removed, a curve of the user's own stays.

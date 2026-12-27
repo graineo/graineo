@@ -72,7 +72,7 @@ pub const CLASSIC: Stage = Stage { name: "classic", marker: "classicPreviewRevis
 pub const LOOK: Stage = Stage { name: "camera look", marker: "cameraLookPreviewRevision", revision: 1, done_name: "look-refresh", selects: |g| g == Group::CameraLook };
 /// Non-Sigma RAWs of the cameras whose standard development changed (see [`color_changed`]).
 /// Raise the revision when these factors or tables change visibly, and name the cameras in [`color_changed`].
-pub const COLOR: Stage = Stage { name: "camera color", marker: "cameraColorPreviewRevision", revision: 3, done_name: "color-refresh", selects: |g| g == Group::CameraLook };
+pub const COLOR: Stage = Stage { name: "camera color", marker: "cameraColorPreviewRevision", revision: 4, done_name: "color-refresh", selects: |g| g == Group::CameraLook };
 /// Photos whose stored developed grid preview does not match their treatment: colour although the stored settings
 /// say black & white, or the other way round (see [`grey_mismatch`]). Up to 1.7 a change of the open photo could be
 /// lost when the app ended without saving it, while its grid preview had already been written with the change; the
@@ -142,11 +142,15 @@ pub struct Candidate {
 /// Did the standard development of this camera (library camera name) change since revision `done` of [`COLOR`]?
 /// Revision 1: saturation correction ([`raw::development::model_saturation`]); revision 2 (1.3.0): new hue table of
 /// the standard development for FinePix X100, X100V, Ricoh GR and GR III ([`raw::development::camera_look`]); revision 3
-/// (1.9.0): saturation factor for Nikon (only edits of process 4, so previews of older edits come out unchanged).
+/// (1.9.0): saturation factor for Nikon (only edits of process 4, so previews of older edits come out unchanged);
+/// revision 4 (1.12.2): corrected camera data for four Phase One and Leaf backs, SP-570UZ and P330 ([`CORRECTED_CAMERAS`]).
 pub fn color_changed(camera: &str, done: u64) -> bool {
     let m = camera.trim().to_ascii_uppercase();
-    (done < 1 && raw::development::model_saturation(camera).is_some()) || (done < 2 && matches!(m.as_str(), "FINEPIX X100" | "X100V" | "GR" | "RICOH GR" | "GR III" | "RICOH GR III")) || (done < 3 && (m.starts_with("NIKON") || m.starts_with("COOLPIX")))
+    (done < 1 && raw::development::model_saturation(camera).is_some()) || (done < 2 && matches!(m.as_str(), "FINEPIX X100" | "X100V" | "GR" | "RICOH GR" | "GR III" | "RICOH GR III")) || (done < 3 && (m.starts_with("NIKON") || m.starts_with("COOLPIX"))) || (done < 4 && CORRECTED_CAMERAS.iter().any(|b| m == *b || m.ends_with(&format!(" {b}"))))
 }
+
+/// Cameras with wrong colour or black values in rawler up to 1.12.1 (`third_party/rawler/MODIFICATIONS.md`, 7 to 9).
+const CORRECTED_CAMERAS: [&str; 6] = ["IQ150", "IQ3 100MP", "IQ3 100MP TRICHR", "CREDO 50", "SP570UZ", "COOLPIX P330"];
 
 /// Does the development of this photo differ from before? (Merrill up to ISO 1600: reads a few KB of the header.)
 pub fn affected(c: &Candidate) -> bool {
@@ -558,6 +562,17 @@ mod tests {
         // other cameras and formats stay untouched
         for cam in ["Sigma fp", "SIGMA fp L", "Canon EOS R5", "FUJIFILM X-T5"] {
             assert_eq!(group_of(cam, Some(6400)), None, "{cam}");
+        }
+    }
+
+    #[test]
+    fn cameras_with_corrected_data_are_renewed_once() {
+        for cam in ["IQ150", "Phase One IQ3 100MP", "IQ3 100MP Trichr", "Leaf Credo 50", "SP570UZ", "COOLPIX P330"] {
+            assert!(color_changed(cam, 3), "{cam}");
+            assert!(!color_changed(cam, COLOR.revision), "{cam}");
+        }
+        for cam in ["IQ4 150MP", "Credo 40", "GR III", "NIKON D750"] {
+            assert!(!color_changed(cam, 3), "{cam}");
         }
     }
 

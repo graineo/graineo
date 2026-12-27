@@ -1056,6 +1056,15 @@ fn row_word_hits(rows: &[Row], text: &str) -> Vec<bool> {
         .collect()
 }
 
+/// The camera JPEG of a RAW+JPEG pair is a hit where its RAW is one (`what`: asked for the RAW).
+fn carry_to_jpegs(rows: &[Row], index: &HashMap<i64, usize>, hits: &mut [bool], what: &dyn Fn(&Row) -> bool) {
+    for (i, z) in rows.iter().enumerate() {
+        if let Some(&r) = z.jpeg_for.as_ref().and_then(|r| index.get(r)) {
+            hits[i] = hits[i] || hits[r] && what(&rows[r]);
+        }
+    }
+}
+
 /// Hits of a term (without NOT) as a bit field per row.
 fn eval_term(k: &Context, kind: &Kind, index: &HashMap<i64, usize>) -> Vec<bool> {
     let n = k.rows.len();
@@ -1070,10 +1079,19 @@ fn eval_term(k: &Context, kind: &Kind, index: &HashMap<i64, usize>) -> Vec<bool>
     };
     // what only the catalogue knows finds nothing without it (the caller says so: [`needs_catalog`])
     let in_catalog = |f: &dyn Fn(&Db) -> HashSet<i64>| k.db.map_or_else(|| vec![false; n], |db| from_set(f(db)));
+    // keywords, people and places of a RAW+JPEG pair are kept with its RAW: its camera JPEG is found by them too
+    let with_jpegs = |mut v: Vec<bool>| {
+        carry_to_jpegs(k.rows, index, &mut v, &|_| true);
+        v
+    };
     match kind {
         Kind::Word { text, phrase, prefix } => {
             let Some(db) = k.db else { return row_word_hits(k.rows, text) };
             let mut v = from_set(word_matches(db, text, *phrase, *prefix));
+            // (not what the RAW was found by for itself: "CR3", its file name)
+            let word = fold_text(text);
+            let own = |z: &Row| fold_text(&z.format).contains(word.trim()) || fold_text(&z.name).contains(word.trim());
+            carry_to_jpegs(k.rows, index, &mut v, &|z| !own(z));
             // plus the photos with a confirmed face of a person with this name: live, the full-text index may not know
             // a person confirmed a moment ago ("Christa", "Christa M.")
             let folded = fold_text(text);
@@ -1095,16 +1113,16 @@ fn eval_term(k: &Context, kind: &Kind, index: &HashMap<i64, usize>) -> Vec<bool>
         }
         Kind::Field(f, cmp) => match f.as_str() {
             "keyword" => match text_of(cmp) {
-                Some((t, exact)) => in_catalog(&|db| keyword_images(db, t, exact)),
+                Some((t, exact)) => with_jpegs(in_catalog(&|db| keyword_images(db, t, exact))),
                 None => vec![false; n],
             },
             "person" => match text_of(cmp) {
                 // photos with a confirmed face of this person (name contains … / equals … with `person:="…"`)
-                Some((t, exact)) => in_catalog(&|db| person_images(db, t, exact)),
+                Some((t, exact)) => with_jpegs(in_catalog(&|db| person_images(db, t, exact))),
                 None => vec![false; n],
             },
             "place" => match text_of(cmp) {
-                Some((t, exact)) => in_catalog(&|db| place_images(db, t, exact)),
+                Some((t, exact)) => with_jpegs(in_catalog(&|db| place_images(db, t, exact))),
                 None => vec![false; n],
             },
             "album" => match text_of(cmp) {
@@ -1115,7 +1133,7 @@ fn eval_term(k: &Context, kind: &Kind, index: &HashMap<i64, usize>) -> Vec<bool>
                 // "has:person" / "no:person": photos with/without a named (confirmed) face; any name of the person
                 // field counts ("personne", "人物" …)
                 let person = matches!(cmp, Cmp::Text(t) if crate::search::fold_text(t).starts_with("person") || crate::search_fields::field_id(t) == Some("person"));
-                let v = in_catalog(&|db| if person { images_with_people(db) } else { images_with_keywords(db) });
+                let v = with_jpegs(in_catalog(&|db| if person { images_with_people(db) } else { images_with_keywords(db) }));
                 if f == "no" {
                     v.into_iter().map(|x| !x).collect()
                 } else {

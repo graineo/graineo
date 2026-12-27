@@ -103,6 +103,8 @@ fn teq_level_detail(o: u32, level: u32, px: f32, py: f32, l: f32) -> vec2<f32> {
     let d = l - ms.x;
     var sigma = b[o + 22u];
     var inv_k2 = b[o + 26u];
+    // brighter than its surroundings: the limit for glints (tone_eq.rs DetailLimit::glints)
+    if (d > 0.0) { sigma = b[o + 52u]; inv_k2 = b[o + 53u]; }
     if (level == 1u) { sigma = b[o + 28u]; inv_k2 = b[o + 31u]; }
     if (level == 2u) { sigma = b[o + 40u]; inv_k2 = b[o + 43u]; }
     let t = d / sigma;

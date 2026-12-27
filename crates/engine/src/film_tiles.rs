@@ -135,7 +135,7 @@ pub fn compute(previews: &Previews, cal: &develop::Calibration, settings: &Setti
             let mut s = tiles.clone();
             s.film.active = false;
             s.profile_amount = 1.0;
-            s.monochrome = false;
+            develop::process::set_monochrome(&mut s, false);
             s.color_mode = if mode.is_empty() { None } else { Some(mode.to_string()) };
             s
         };
@@ -143,7 +143,7 @@ pub fn compute(previews: &Previews, cal: &develop::Calibration, settings: &Setti
             let mut s = tiles.clone();
             s.film.active = false;
             s.profile_amount = 1.0;
-            s.monochrome = true;
+            develop::process::set_monochrome(&mut s, true);
             s
         };
         let foveon_2003 = || {

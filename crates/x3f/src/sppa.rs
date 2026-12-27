@@ -109,7 +109,8 @@ pub struct SppAdjustments {
 }
 
 impl SppAdjustments {
-    fn empty(source: Source, version: u32, mark_bits: u32) -> Self {
+    /// No value stored; black and white from the mark bits.
+    pub fn empty(source: Source, version: u32, mark_bits: u32) -> Self {
         Self {
             source,
             version,

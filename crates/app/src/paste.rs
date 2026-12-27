@@ -151,8 +151,12 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
     if on("Tonwert") {
         s.exposure = src.exposure;
         s.contrast = src.contrast;
+        let was_neutral = s.shadow == 0.0 && s.highlight == 0.0;
         s.highlight = src.highlight;
         s.shadow = src.shadow;
+        if src.process >= develop::process::CURRENT && (s.shadow != 0.0 || s.highlight != 0.0) {
+            develop::process::shadows_highlights_touched(&mut s, was_neutral);
+        }
         s.raw.whites = src.raw.whites;
         s.raw.highlight_recovery = src.raw.highlight_recovery;
         s.raw.blacks = src.raw.blacks;
@@ -196,7 +200,7 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
         s.bypass.curve = src.bypass.curve;
     }
     if on("Schwarzweiß") {
-        s.monochrome = src.monochrome;
+        develop::process::set_monochrome(&mut s, src.monochrome);
         s.mix = src.mix;
         s.gray_mix = src.gray_mix;
         s.bypass.bw_mix = src.bypass.bw_mix;

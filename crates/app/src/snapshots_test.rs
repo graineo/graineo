@@ -160,7 +160,7 @@ impl App {
                     format!("exposure {v}")
                 }
                 What::Mono(on) => {
-                    self.entries[index].settings.monochrome = on;
+                    develop::process::set_monochrome(&mut self.entries[index].settings, on);
                     format!("mono {on}")
                 }
             };

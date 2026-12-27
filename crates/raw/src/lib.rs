@@ -850,6 +850,28 @@ pub(crate) fn add_negative_part(m: &[f32], w: usize, h: usize, per: usize, color
     });
 }
 
+/// DNG CameraCalibration1/2: what this one camera differs from its model by, camera = CameraCalibration · ColorMatrix ·
+/// XYZ. Only valid when the calibration signatures of camera and profile agree (DNG specification; both missing counts
+/// as agreement). Phones of Google put the whole scaling of the channels here: without it the white balance is read
+/// wrongly and the colours come out pale (Pixel 7 Pro). The matrices are diagonal in practice, so ForwardMatrix, which
+/// maps the white-balanced camera, needs no correction.
+fn camera_calibration(root: &Option<std::rc::Rc<rawler::formats::tiff::IFD>>, tag: &dyn Fn(DngTag) -> Option<Vec<f32>>) -> [Option<color::M3>; 2] {
+    let signature = |t: DngTag| root.as_ref().and_then(|i| i.get_entry(t).and_then(|e| e.value.as_string().cloned())).unwrap_or_default();
+    if signature(DngTag::CameraCalibrationSignature) != signature(DngTag::ProfileCalibrationSignature) {
+        return [None; 2];
+    }
+    [DngTag::CameraCalibration1, DngTag::CameraCalibration2].map(|t| usable_unit_calibration(&tag(t)?))
+}
+
+/// The matrix if it can be a calibration of one camera: nine finite values, diagonal between 0.1 and 10, invertible.
+fn usable_unit_calibration(v: &[f32]) -> Option<color::M3> {
+    if v.len() < 9 || v.iter().any(|x| !x.is_finite()) || [v[0], v[4], v[8]].iter().any(|x| !(0.1..=10.0).contains(x)) {
+        return None;
+    }
+    let m = [[v[0], v[1], v[2]], [v[3], v[4], v[5]], [v[6], v[7], v[8]]];
+    color::inv(&m).map(|_| m)
+}
+
 /// Correlated color temperature of a DNG calibration illuminant; an unknown illuminant (0 or unlisted) counts as D65
 /// when it is the only matrix, because a single matrix is used without interpolation.
 fn calibration_kelvin(code: u16, matrices: usize) -> Option<f32> {
@@ -960,6 +982,7 @@ fn make_info(dec: &dyn Decoder, img: &RawImage, meta: Option<&rawler::decoders::
     let mut calibration = Vec::new();
     let ill_codes = [dng_tag(DngTag::CalibrationIlluminant1), dng_tag(DngTag::CalibrationIlluminant2)];
     let fms = [dng_tag(DngTag::ForwardMatrix1), dng_tag(DngTag::ForwardMatrix2)];
+    let unit_calibration = camera_calibration(&root_ifd, &dng_tag);
     for (il, m) in img.color_matrix.iter() {
         if m.len() < 9 {
             continue;
@@ -975,7 +998,9 @@ fn make_info(dec: &dyn Decoder, img: &RawImage, meta: Option<&rawler::decoders::
             .and_then(|k| fms[k].as_ref())
             .filter(|v| v.len() >= 9)
             .map(|v| to3(v));
-        calibration.push(color::Calibration { kelvin, color: to3(m), forward });
+        let unit = (0..2).find(|&k| ill_codes[k].as_ref().and_then(|c| c.first()).map(|&c| c as u16) == Some(code)).and_then(|k| unit_calibration[k]);
+        let color = unit.map_or(to3(m), |u| color::mul(&u, &to3(m)));
+        calibration.push(color::Calibration { kelvin, color, forward });
     }
     // DNG with linearization table (e.g. 8-bit Cine-DNG of the fp): rawler applies the table and delivers 16-bit
     // values on the table's output scale (white level 4095). `bits` is the recorded depth of the file.
@@ -1078,6 +1103,37 @@ mod plausibility_tests {
         // float DNG (merged photo): white level 1
         assert!(!levels_implausible(&[1.0], &[0.0]));
         assert!(levels_implausible(&[1.0], &[0.995]));
+    }
+}
+
+#[cfg(test)]
+mod camera_calibration_tests {
+    use super::*;
+
+    /// Values of a Google Pixel 7 Pro: only with CameraCalibration is the as-shot neutral a plausible daylight white.
+    #[test]
+    fn pixel_neutral_is_near_the_daylight_locus() {
+        let cm = [[[1.1356f32, -0.7859, -0.1995], [-0.4186, 0.8515, -0.003], [0.0622, -0.1463, 1.3165]], [[2.7546, -1.3066, -0.4238], [-0.824, 1.5947, 0.0354], [0.0473, -0.1734, 0.8987]]];
+        let cc = [[0.8594f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.3408], [0.6162, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.5703]];
+        let cal = |with: bool| -> Vec<color::Calibration> {
+            (0..2)
+                .map(|k| {
+                    let u = usable_unit_calibration(&cc[k]).expect("usable");
+                    color::Calibration { kelvin: [2856.0, 6504.0][k], color: if with { color::mul(&u, &cm[k]) } else { cm[k] }, forward: None }
+                })
+                .collect()
+        };
+        let xy = |with| color::neutral_to_xy([0.642636, 1.0, 0.559075], &cal(with), &color::diag([1.0; 3])).expect("white");
+        let off = |p: [f32; 2]| (p[0] - 0.3127).hypot(p[1] - 0.329);
+        assert!(off(xy(true)) < 0.03, "{:?}", xy(true));
+        assert!(off(xy(false)) > 2.0 * off(xy(true)), "{:?}", xy(false));
+    }
+
+    #[test]
+    fn broken_calibrations_are_ignored() {
+        assert!(usable_unit_calibration(&[1.0; 4]).is_none());
+        assert!(usable_unit_calibration(&[0.0; 9]).is_none());
+        assert!(usable_unit_calibration(&[1.0, 0.0, 0.0, 0.0, f32::NAN, 0.0, 0.0, 0.0, 1.0]).is_none());
     }
 }
 

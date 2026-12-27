@@ -3608,6 +3608,36 @@ mod nef_tests {
         assert!(n > 0, "no NEF/NRW in {}", dir.display());
     }
 
+    /// Old Panasonic/Leica `.RAW` without a format number (DMC-FZ50, Digilux 3; `GRAINEO_TEST_PANASONIC_RAW_DIR`, skipped
+    /// without it): the start of the file alone is an error of the reader, not a panic (each one was logged as a crash),
+    /// and the preview comes from the whole file. `GRAINEO_TEST_KEEP` writes the previews there.
+    #[test]
+    fn old_panasonic_raw_previews_without_a_panic() {
+        let Some(dir) = std::env::var_os("GRAINEO_TEST_PANASONIC_RAW_DIR").map(std::path::PathBuf::from) else {
+            eprintln!("GRAINEO_TEST_PANASONIC_RAW_DIR not set, skipped");
+            return;
+        };
+        let mut n = 0;
+        for p in std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok().map(|e| e.path())) {
+            if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("raw")) {
+                continue;
+            }
+            let (header, whole) = read_header(&p, 1 << 20).unwrap();
+            assert!(!whole);
+            let src = rawler::rawsource::RawSource::new_from_shared_vec(std::sync::Arc::new(header)).with_path(&p);
+            let dec = rawler::get_decoder(&src).unwrap();
+            assert!(dec.raw_image(&src, &Default::default(), true).is_err(), "{}: the start alone is no image", p.display());
+            let (img, meta) = raw_preview(&p, 1024).unwrap();
+            assert!(img.width().max(img.height()) >= 1024, "{}: {}×{}", p.display(), img.width(), img.height());
+            assert!(meta.camera.is_some());
+            if let Some(out) = std::env::var_os("GRAINEO_TEST_KEEP") {
+                img.save(std::path::Path::new(&out).join(p.with_extension("png").file_name().unwrap())).unwrap();
+            }
+            n += 1;
+        }
+        assert!(n > 0, "no RAW in {}", dir.display());
+    }
+
     /// A RAW of a camera the RAW reader does not know and a RAW cut short (`GRAINEO_TEST_UNKNOWN_DIR`, files
     /// `unknown-camera.*` and `truncated.*`; skipped without it): the unknown camera still gets the embedded camera JPEG
     /// as tile, the cut file at least does not panic.

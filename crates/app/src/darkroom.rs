@@ -448,9 +448,9 @@ pub(crate) fn film_chosen(s: &mut develop::Settings, new_stock: &str) {
     let is_bw = |id: &str| film::stock(id).is_some_and(|f| f.monochrome);
     let was_bw_film = s.film.is_active() && is_bw(&s.film.stock);
     if is_bw(new_stock) {
-        s.monochrome = true;
+        develop::process::set_monochrome(s, true);
     } else if was_bw_film {
-        s.monochrome = false;
+        develop::process::set_monochrome(s, false);
     }
     if !s.film.is_active() && s.film.format_mm == film::OLD_DEFAULT_FORMAT_MM {
         s.film.format_mm = FilmSettings::default().format_mm;

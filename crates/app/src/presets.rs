@@ -79,7 +79,7 @@ impl Preset {
                 };
             }
             Scope::Mix => {
-                s.monochrome = true;
+                develop::process::set_monochrome(&mut s, true);
                 s.mix = p.mix;
             }
             Scope::Toning => {

@@ -1135,3 +1135,23 @@ Previews move to a single store on first start, the grid gets a jump bar for eve
 - JPEG, HEIC and TIFF photos could be marked as edited although they were not.
 - Quick steps in a custom order could get lost, and the state before restoring a backup could not be brought back.
 
+## 1.12.2 · Correct Colors for More Cameras, Better Black & White for Sigma
+
+A small update: it corrects wrong colors on a few cameras and improves shadows and highlights in Sigma photos.
+
+### Improved
+- **Sigma, black & white:** Shadows and Highlights now work as finely as in color. Raised shadows no longer put a gray veil over the photo.
+- **Sigma, raised shadows:** small bright spots such as reflections on wet pavement keep their contrast.
+- **Filters:** the active photo stays in view when you set or clear a filter, and keywords are listed alphabetically.
+
+### Fixed
+- **Phase One IQ150, IQ3 100MP, IQ3 100MP Trichromatic and Leaf Credo 50:** colors were shifted, for example orange to pink.
+- **Nikon Coolpix P330:** photos looked milky with a purple cast.
+- **Olympus SP-570UZ:** wrong color values.
+- **DNG files with their own camera calibration,** such as those of Google Pixel phones, are read more accurately.
+- **Keyword filter with RAW+JPEG shown separately** now finds both files of a pair.
+- **Editing several photos with "Relative":** some changes to Shadows and Highlights did not reach the other photos.
+
+### Updating
+- Sigma photos you have already edited stay as they are. Where Shadows or Highlights are set, graineo offers to switch to the new processing.
+- Stored previews of the corrected cameras are renewed once in the background.

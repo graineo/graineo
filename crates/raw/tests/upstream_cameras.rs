@@ -31,6 +31,29 @@ fn added_cameras_are_built_in() {
     }
 }
 
+/// A diagonal matrix is a placeholder: it leaves the camera's channels unmixed, so hues turn (orange → pink, blue →
+/// teal; four Phase One and Leaf backs of rawler 0.8.0).
+#[test]
+fn no_camera_has_a_placeholder_matrix() {
+    let mut camera = "";
+    let (mut checked, mut bad) = (0, Vec::new());
+    for line in rawler::decoders::CAMERAS_TOML.lines() {
+        if let Some(m) = line.strip_prefix("clean_model = ") {
+            camera = m;
+        }
+        let Some((_, list)) = line.split_once("= [") else { continue };
+        let v: Vec<f32> = list.trim_end_matches(']').split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        if v.len() == 9 {
+            checked += 1;
+            if (0..9).all(|i| i % 4 == 0 || v[i] == 0.0) {
+                bad.push(format!("{camera}: {line}"));
+            }
+        }
+    }
+    assert!(checked > 1000, "only {checked} matrices found");
+    assert!(bad.is_empty(), "placeholder colour matrices: {bad:#?}");
+}
+
 #[test]
 fn upstream_gap_camera_list() {
     let version = locked_rawler_version();

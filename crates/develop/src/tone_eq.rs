@@ -377,15 +377,23 @@ impl Grid {
     /// [`detail_shape`] and divided by `1 + (spread/κ²)²` ([`DetailLevel`]); and the spread.
     #[inline]
     fn level_detail(&self, x: f32, y: f32, l: f32, level: &DetailLevel, scale: Scale) -> (f32, f32) {
+        self.level_detail_above(x, y, l, level, GlintLimit { sigma: level.sigma, inv_kappa2: level.inv_kappa2 }, scale)
+    }
+
+    /// [`Self::level_detail`] with another limit for `l` above the local mean (both are 0 at the mean: no seam).
+    #[inline]
+    fn level_detail_above(&self, x: f32, y: f32, l: f32, level: &DetailLevel, above: GlintLimit, scale: Scale) -> (f32, f32) {
         let (mean, spread) = self.local_mean(x, y, l, level, scale);
-        let q = spread * level.inv_kappa2;
-        (detail_shape(l - mean, level.sigma) / (1.0 + q * q), spread)
+        let d = l - mean;
+        let (sigma, inv_kappa2) = if d > 0.0 { (above.sigma, above.inv_kappa2) } else { (level.sigma, level.inv_kappa2) };
+        let q = spread * inv_kappa2;
+        (detail_shape(d, sigma) / (1.0 + q * q), spread)
     }
 
     /// `l` with its detail taken out at the levels of `limit` ([`DetailLimit`]).
     #[inline]
     fn limit_detail(&self, x: f32, y: f32, l: f32, limit: &DetailLimit) -> f32 {
-        let (fine, spread) = self.level_detail(x, y, l, &limit.fine, Scale::Fine);
+        let (fine, spread) = self.level_detail_above(x, y, l, &limit.fine, limit.fine_above(), Scale::Fine);
         let d = l - fine;
         match &limit.mid {
             // only where the cell means vary (texture): a flat surface next to a soft edge keeps the fine decision
@@ -659,7 +667,9 @@ pub const PACK_COARSE_CELL: usize = 48;
 pub const PACK_V3: usize = 49;
 pub const PACK_COARSE_FROM: usize = 50;
 pub const PACK_COARSE_SELF: usize = 51;
-pub const PACK_HEADER: usize = 52;
+pub const PACK_GLINT_SIGMA: usize = 52;
+pub const PACK_GLINT_INV_KAPPA2: usize = 53;
+pub const PACK_HEADER: usize = 54;
 /// Table resolution of [`ExtraCurve`] (entries per EV, as the fine adjustment).
 pub const EXTRA_PER_EV: usize = LUT_PER_EV;
 
@@ -770,6 +780,25 @@ pub struct DetailLimit {
     /// (Highlights lowered), so a bright object moves as one and keeps its shading; the curve below keeps the decision
     /// of the fine and mid levels. Without texture gate: it is meant for smooth shading.
     pub coarse: Option<DetailLevel>,
+    /// Limit of the fine level for pixels brighter than their local mean (glints on wet stone, water, metal); `None`:
+    /// the same as for darker pixels. Darker pixels (a rope, a branch before the sky) keep [`Self::fine`].
+    pub glints: Option<GlintLimit>,
+}
+
+/// The fine level's limit for pixels brighter than their local mean ([`DetailLimit::glints`]).
+#[derive(Clone, Copy, Debug)]
+pub struct GlintLimit {
+    /// Width of the soft limit in EV ([`DetailLevel::sigma`])
+    pub sigma: f32,
+    /// 1/κ² (EV⁻²) of the spread brake ([`DetailLevel::inv_kappa2`])
+    pub inv_kappa2: f32,
+}
+
+impl DetailLimit {
+    /// The limit of the fine level for pixels brighter than their local mean.
+    fn fine_above(&self) -> GlintLimit {
+        self.glints.unwrap_or(GlintLimit { sigma: self.fine.sigma, inv_kappa2: self.fine.inv_kappa2 })
+    }
 }
 
 /// Which means a level of the [`DetailLimit`] measures against.
@@ -1094,6 +1123,8 @@ impl<'a> Apply<'a> {
             (PACK_V3, if coarse.is_some() { (g3_off + g.g3.len()) as f32 } else { 0.0 }),
             (PACK_COARSE_FROM, split.unwrap_or(0.0)),
             (PACK_COARSE_SELF, coarse.map_or(0.0, |l| l.self_weight)),
+            (PACK_GLINT_SIGMA, self.detail.as_ref().map_or(1.0, |l| l.fine_above().sigma)),
+            (PACK_GLINT_INV_KAPPA2, self.detail.as_ref().map_or(0.0, |l| l.fine_above().inv_kappa2)),
         ];
         for (i, val) in header {
             v[i] = val;

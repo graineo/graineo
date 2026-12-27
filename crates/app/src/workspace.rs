@@ -695,7 +695,7 @@ impl App {
                     } else {
                         match what.strip_prefix("mode=") {
                             Some(m) => s.color_mode = Some(m.to_string()),
-                            None => s.monochrome = what == "1",
+                            None => develop::process::set_monochrome(s, what == "1"),
                         }
                     }
                     engine::log(&format!("test: treatment {} colour mode {:?} after {since:.2} s", if s.monochrome { "black & white" } else { "colour" }, s.color_mode));

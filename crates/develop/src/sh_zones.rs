@@ -1,6 +1,6 @@
 //! Shadows/Highlights as an added zone curve on the tone equalizer's edge-preserving mask (process 3 and later):
 //! the zones, the slope limit, the detail limits and the mask settings. Shared by the RAW pipeline (`rawdev`) and, since
-//! process 5, the colour output of Sigma photos ([`crate::render_counts_with_haze`]), so there is one source.
+//! process 5, the output of Sigma photos ([`crate::render_counts_with_haze`]; black and white since process 6), so there is one source.
 
 use crate::look::smoothstep;
 use crate::tone_eq::{ExtraCurve, ToneEq};
@@ -69,7 +69,24 @@ pub const SH_DETAIL_LIMIT: crate::tone_eq::DetailLimit = crate::tone_eq::DetailL
     fine: crate::tone_eq::DetailLevel { sigma: 1.0, tau: 0.5, radius: 2.0, inv_kappa2: 16.0, inner_inv_kappa2: 0.0, texture_kappa2: 0.0, self_weight: 0.0 },
     mid: Some(crate::tone_eq::DetailLevel { sigma: 2.0, tau: 1.0, radius: 3.0, inv_kappa2: 8.0, inner_inv_kappa2: 8.0, texture_kappa2: 0.005, self_weight: 0.0 }),
     coarse: Some(SH_COARSE),
+    glints: None,
 };
+
+/// [`SH_DETAIL_LIMIT`] of Sigma photos since process 6: small spots much brighter than their surroundings (glints on
+/// wet stone) are lifted with their surroundings. The limit above lets go of deviations of 2 EV and more and of places
+/// where the cell means disagree, so between glints and dark gaps every glint decided by its own brightness and the
+/// falling stretch of the Shadows curve pressed them all to one grey. Measured on wet paving at night (Shadows +1.4,
+/// Highlights −0.3, Fill Light +0.5) against plain exposure of the same mean brightness: range of the tones inside the
+/// glints 0.43 → 0.73, their fine contrast 0.81 → 0.97. A lower slope limit of the curve instead gave 0.45–0.52.
+///
+/// Only pixels brighter than their local mean: with the same values for darker ones thin dark things before a bright
+/// sky (ropes of a ship) lost 40 % of their lift. Only the fine level: a looser mid level spared small bright patches
+/// from Highlights (−0.51 instead of −0.79 EV) and drew a rim at a soft step.
+/// - width σ = 4 EV: a glint 2–3 EV above its surroundings leaves the decision almost whole;
+/// - spread κ² = 1 EV²: cells that mix glints and gaps count; across a hard edge the range width τ keeps the other side
+///   out (sky next to ropes: unchanged with Shadows, +0.02 EV on 1 px with Highlights at the end).
+pub const SH_DETAIL_LIMIT_GLINTS: crate::tone_eq::DetailLimit =
+    crate::tone_eq::DetailLimit { glints: Some(crate::tone_eq::GlintLimit { sigma: 4.0, inv_kappa2: 1.0 }), ..SH_DETAIL_LIMIT };
 
 /// Coarse level of the detail limit ([`crate::tone_eq::DetailLimit::coarse`]), only for Highlights lowered (the
 /// part of [`sh_curve`] above its anchor). Found 17.12.2026 on a white shoe cap (Fujifilm X-Pro2, low key): the
@@ -126,7 +143,7 @@ pub fn mask_settings() -> ToneEq {
     ToneEq { edges: 1.0, ..Default::default() }
 }
 
-/// Do Shadows/Highlights of this edit act as a zone curve on the mask in the Sigma pipeline (process 5, colour, the
+/// Do Shadows/Highlights of this edit act as a zone curve on the mask in the Sigma pipeline ([`crate::process::sigma_local_sh`], the
 /// developed view, no film simulation, a slider set)?
 pub fn sigma_wanted(s: &crate::Settings) -> bool {
     crate::process::sigma_local_sh(s) && s.view == crate::View::Developed && !s.film.is_active() && (s.shadow != 0.0 || s.highlight != 0.0)
@@ -146,28 +163,66 @@ pub fn apply<'a>(s: &crate::Settings, mask: &'a crate::tone_eq::Mask, neutral_mi
     let offset = raw::tone::MID_GRAY.log2() - (neutral_mid.max(1e-9) / mask.grid().white()).log2();
     crate::tone_eq::Apply::new(&mask_settings(), mask, offset, false)
         .with_extra(Some(curve(s.shadow as f32 * 0.5, s.highlight as f32 * 0.5)))
-        .with_detail_limit(Some(SH_DETAIL_LIMIT))
+        .with_detail_limit(Some(if crate::process::sigma_keeps_glints(s) { SH_DETAIL_LIMIT_GLINTS } else { SH_DETAIL_LIMIT }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::process::{CURRENT, V19, V20};
+    use crate::process::{CURRENT, V19, V20, V21};
     use crate::Settings;
 
     fn edit(process: u8, shadow: f64, highlight: f64) -> Settings {
         Settings { process, shadow, highlight, ..Default::default() }
     }
 
-    /// Process 5 acts on the mask only for colour, with a slider set, in the developed view and without a film;
-    /// every older edit keeps the curve.
+    /// Process 5 acts on the mask for colour, 6 for black and white too, with a slider set, in the developed view and
+    /// without a film; every older edit keeps the curve.
     #[test]
-    fn local_stage_is_for_new_colour_edits_only() {
+    fn local_stage_is_for_new_edits_only() {
         assert!(sigma_wanted(&edit(V20, 0.0, -1.0)) && sigma_wanted(&edit(CURRENT, 1.0, 0.0)));
         assert!(!sigma_wanted(&edit(V20, 0.0, 0.0)), "neutral: nothing to do");
         assert!(!sigma_wanted(&edit(V19, 0.0, -1.0)), "version 4 keeps the curve");
-        assert!(!sigma_wanted(&Settings { monochrome: true, ..edit(V20, 0.0, -1.0) }), "monochrome keeps its zones");
+        assert!(!sigma_wanted(&Settings { monochrome: true, ..edit(V20, 0.0, -1.0) }), "black and white of version 5 keeps the curve");
+        assert!(sigma_wanted(&Settings { monochrome: true, ..edit(V21, 0.0, -1.0) }));
         assert!(!sigma_wanted(&Settings { view: crate::View::RawComposite, ..edit(V20, 0.0, -1.0) }));
+    }
+
+    /// Stored black-and-white edits of versions 4 and 5 keep their tone table bit for bit (values from before version 6).
+    #[test]
+    fn stored_black_and_white_keeps_its_table() {
+        const OLD_TABLE: u64 = 13_513_444_644_654_345_080;
+        let row = crate::calib::ToneRow::default();
+        for quattro in [false, true] {
+            let sum = |process: u8| {
+                let s = Settings { monochrome: true, ..edit(process, 1.4, -0.3) };
+                let lut = crate::sigma_tone_lut(&row, &s, 0.0, 16384.0, quattro);
+                lut.iter().flat_map(|v| v.to_le_bytes()).fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+            };
+            assert_eq!((sum(V19), sum(V20)), (OLD_TABLE, OLD_TABLE), "quattro {quattro}");
+        }
+    }
+
+    /// Whites and Blacks do the same to a tone value in black and white as in colour.
+    #[test]
+    fn whites_and_blacks_act_alike_in_black_and_white() {
+        let row = crate::calib::ToneRow::default();
+        let lut = |monochrome: bool, whites: f32, blacks: f32| {
+            let mut s = Settings { monochrome, ..Default::default() };
+            (s.raw.whites, s.raw.blacks) = (whites, blacks);
+            crate::cached_tone_lut(&row, &s, 0.0, 16384.0, true)
+        };
+        for (whites, blacks) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (0.6, -0.4)] {
+            let tables = [false, true].map(|m| (lut(m, 0.0, 0.0), lut(m, whites, blacks)));
+            let (mut n, mut moved) = (0, 0);
+            for (&from, &to) in tables[1].0.iter().zip(tables[1].1.iter()).step_by(7) {
+                let Some(i) = tables[0].0.iter().position(|&v| v == from) else { continue };
+                assert!(tables[0].1[i].abs_diff(to) <= 1, "whites {whites} blacks {blacks}: {from} → {} in colour, {to} in black and white", tables[0].1[i]);
+                n += 1;
+                moved += usize::from(from != to);
+            }
+            assert!(n > 100 && moved > 50, "compared {n}, moved {moved}");
+        }
     }
 
     /// The sliders of Sigma (−2 … 2) end where those of a RAW end (−1 … 1): half the value.
@@ -180,6 +235,39 @@ mod tests {
         let raw = crate::tone_eq::Apply::new(&mask_settings(), &m, 0.0, false).with_extra(Some(curve(0.0, -1.0))).with_detail_limit(Some(SH_DETAIL_LIMIT)).gain(8, 8, px);
         assert_eq!(sigma, raw);
         assert!(sigma < 1.0);
+    }
+
+    /// Glints (single pixels 2.5 EV and 3 EV above dark stone) keep their distance under raised Shadows since process 6;
+    /// version 5 presses them together. A dark thing before a bright surface decides as before.
+    #[test]
+    fn glints_keep_their_contrast() {
+        let (w, h) = (256usize, 256usize);
+        let mid = raw::tone::MID_GRAY.log2();
+        let glint = |x: usize, y: usize| match (x % 6, y % 5) {
+            (0, 0) => Some(2.5f32),
+            (3, 2) => Some(3.5),
+            _ => None,
+        };
+        let data: Vec<f32> = (0..w * h).flat_map(|i| [(mid - 4.5 + glint(i % w, i / w).unwrap_or(0.0)).exp2(); 3]).collect();
+        let grid = std::sync::Arc::new(crate::tone_eq::Grid::analyze(&data, w, h, 1.0, &mask_settings()));
+        let m = crate::tone_eq::Mask::full(grid);
+        // distance in EV of the two kinds of glints after the stage (1 before)
+        let distance = |process: u8| {
+            let s = edit(process, 2.0, 0.0);
+            let a = apply(&s, &m, raw::tone::MID_GRAY);
+            let at = |x: usize, y: usize| { let v = data[(y * w + x) * 3]; (v * a.gain(x, y, [v; 3])).log2() };
+            at(123, 122) - at(120, 120)
+        };
+        let (old, new) = (distance(V20), distance(V21));
+        assert!(new > 0.95 && new > old + 0.05, "{old} → {new}");
+
+        // a dark line (2 px) before a bright surface
+        let line: Vec<f32> = (0..w * h).flat_map(|i| [(mid + if (127..129).contains(&(i % w)) { -3.0 } else { 0.5 }).exp2(); 3]).collect();
+        let grid = std::sync::Arc::new(crate::tone_eq::Grid::analyze(&line, w, h, 1.0, &mask_settings()));
+        let m = crate::tone_eq::Mask::full(grid);
+        let gain = |process: u8, x: usize| apply(&edit(process, 2.0, 0.0), &m, raw::tone::MID_GRAY).gain(x, 128, [line[(128 * w + x) * 3]; 3]);
+        assert_eq!(gain(V20, 127), gain(V21, 127), "the line");
+        assert!((gain(V21, 126) - 1.0).abs() < 0.01, "no light rim beside it");
     }
 
     /// Highlights lowered leave middle gray alone (the curve is 0 at its anchor) and lower the bright end; Shadows
@@ -195,8 +283,8 @@ mod tests {
         assert!(sh.ev(-0.2).abs() < 1e-3 && hl.ev(mid - 6.0).abs() < 1e-3);
     }
 
-    /// The tone table of a colour edit of version 5 no longer carries Shadows/Highlights (they are in the mask stage);
-    /// version 4 and monochrome keep them in the curve.
+    /// The tone table of an edit with local Shadows/Highlights no longer carries them (they are in the mask stage);
+    /// version 4 and black and white of version 5 keep them in the curve.
     #[test]
     fn tone_table_follows_the_process() {
         let row = crate::calib::ToneRow::default();
@@ -205,5 +293,6 @@ mod tests {
         assert_eq!(*lut(&edit(V20, 1.0, -1.5)), *neutral);
         assert_ne!(*lut(&edit(V19, 1.0, -1.5)), *neutral);
         assert_ne!(*lut(&Settings { monochrome: true, ..edit(V20, 1.0, -1.5) }), *lut(&Settings { monochrome: true, ..edit(V20, 0.0, 0.0) }));
+        assert_eq!(*lut(&Settings { monochrome: true, ..edit(V21, 1.0, -1.5) }), *lut(&Settings { monochrome: true, ..edit(V21, 0.0, 0.0) }));
     }
 }

@@ -25,6 +25,27 @@ graineo through `[patch.crates-io]` in the workspace `Cargo.toml`. Changes:
    the `assert_eq!` on the OM SYSTEM byte order is an error instead. `src/decoders/pef.rs`: a makernote that cannot
    be read no longer fails `PefDecoder::new`.
 
+6. Panasonic RAW without a format number (graineo): `src/decoders/rw2.rs` `decode_panasonic` returns an error for an
+   unknown raw format instead of `todo!()`. Files of the DMC-FZ50 and Leica Digilux 3 store plain 16-bit values and no
+   format number; read only up to the preview they looked like an unknown format and every preview logged a crash.
+
+7. Colour matrices of four medium-format backs (graineo): `data/cameras/phase_one/iq3_100mp_trichr.toml`,
+   `iq3_100mp.toml`, `iq150.toml` and `data/cameras/leaf/credo50.toml` held diagonal placeholders (no colour
+   separation): orange came out pink, blue teal. Replaced by
+   - IQ3 100MP Trichromatic: measured by graineo on the ColorChecker of a CC0 sample of raw.pixls.us (mean ΔE00 2.0,
+     each patch left out in turn 2.6; placeholder 14.3, matrix embedded in the file 6.9),
+   - IQ3 100MP: the values rawler has for the IQ4 150MP,
+   - IQ150 and Credo 50: the values rawler has for the Pentax 645Z (same sensor size and generation).
+   The last two are stand-ins, chosen against the preview embedded in CC0 samples (mean ΔE00 of the colour: IQ3 100MP
+   6.6 → 4.2, IQ150 12.7 → 4.6); no sample of the Credo 50 was available. `raw::upstream_cameras` checks that no camera of
+   the list has a diagonal matrix.
+
+8. `data/cameras/olympus/sp570uz.toml` (graineo): the D65 matrix did not fit the A matrix of the same file (mean ΔE00
+   14.6 on ColorChecker colours, median of all cameras 3.4). Replaced by the values of LibRaw (LGPL-2.1/CDDL). No
+   sample file was available.
+9. `data/cameras/nikon/coolpix_p330.toml` (graineo): black level 0 → 3200 (200 as in LibRaw, on the 16-bit scale the
+   file stores; smallest value in a CC0 sample 3424). Photos came out milky with a purple cast.
+
 Further cameras: add one more file under `data/cameras/<make>/` and list it here and in
 `crates/raw/UPSTREAM-GAPS.md`. This whole directory goes away once a rawler release knows all listed cameras
 (`raw::upstream_cameras` test).

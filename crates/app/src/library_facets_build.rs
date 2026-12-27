@@ -301,7 +301,9 @@ impl Builder {
     fn keyword_chunk(&mut self) {
         let end = (self.next + CHUNK).min(self.rows.len());
         for z in &self.rows[self.next..end] {
-            let assigned = self.assignments.get(&z.image).map(Vec::as_slice).unwrap_or_default();
+            // the camera JPEG of a pair carries the keywords of its RAW too (`library::pair_version`)
+            let of = |image: i64| self.assignments.get(&image).map(Vec::as_slice).unwrap_or_default();
+            let assigned = of(z.image).iter().chain(z.jpeg_for.map(of).unwrap_or_default());
             let mut list: Vec<u32> = Vec::new();
             let mut people: Vec<u32> = Vec::new();
             for id in assigned {

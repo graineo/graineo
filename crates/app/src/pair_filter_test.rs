@@ -142,4 +142,78 @@ fn filter_states_over_pairs_and_single_files() {
     // the counts of the group: all (pairs as one), RAW, JPEG (the camera JPEGs of the pairs too), other
     set(&mut a, true, FILE_ALL);
     assert_eq!(a.lib.file_type_counts, [10, 4, 7, 2]);
+    keyword_of_the_raw_finds_both_halves(&mut a);
+    active_photo_stays_in_view_when_filters_change(&mut a, &mut frame);
+}
+
+/// A keyword is kept with the RAW of a pair (with "RAW+JPEG einzeln" the keyword filter
+/// showed the RAW alone).
+fn keyword_of_the_raw_finds_both_halves(a: &mut crate::App) {
+    let image = |a: &crate::App, name: &str| a.lib.rows.iter().find(|z| z.name == name).unwrap().image;
+    let raw = image(a, "P1.ARW");
+    let db = Db::standard().unwrap();
+    db.conn.execute("INSERT INTO keyword(id, name, parent, person) VALUES(901, 'Zebra', NULL, 0), (902, 'Ameise', NULL, 0)", []).unwrap();
+    db.conn.execute("INSERT INTO image_keyword(image, keyword) VALUES(?1, 901), (?2, 902), (?1, 902)", [raw, image(a, "R1.ARW")]).unwrap();
+    let keywords = db.keywords().unwrap();
+    let assignments = library_facets_job::read_assignments(&db);
+    let mut f = Facets::build(&a.lib.rows, &keywords, &assignments);
+    f.choose_name(crate::library_filter::KEYWORD_COL, "Zebra");
+    a.lib.facets = Some(f);
+    assert_eq!(set(a, false, FILE_ALL), ["P1.ARW", "P1.JPG"], "apart: both files");
+    assert_eq!(set(a, true, FILE_ALL), ["P1.ARW"], "together: one tile");
+    // counted once per tile; by name (without a selection the columns count only while they are shown)
+    let columns_open = std::mem::replace(&mut a.lib.columns_open, true);
+    a.lib.facets.as_mut().unwrap().reset();
+    set(a, true, FILE_ALL);
+    let shown = |a: &crate::App| a.lib.facets.as_ref().unwrap().keyword_counts();
+    assert_eq!(shown(a), [("Ameise".to_string(), 2), ("Zebra".to_string(), 1)]);
+    set(a, false, FILE_ALL);
+    assert_eq!(shown(a), [("Ameise".to_string(), 3), ("Zebra".to_string(), 2)]);
+    a.lib.columns_open = columns_open;
+    // the search and the keyword as the source
+    for (query, want) in [("keyword:zebra", vec!["P1.ARW", "P1.JPG"]), ("has:keyword", vec!["P1.ARW", "P1.JPG", "R1.ARW"])] {
+        let hits = a.lib.evaluate_query(&search::parse(query)).unwrap();
+        let mut v: Vec<&str> = hits.iter().zip(a.lib.rows.iter()).filter(|(h, _)| **h).map(|(_, z)| z.name.as_str()).collect();
+        v.sort();
+        assert_eq!(v, want, "{query}");
+    }
+    a.lib.set_source(Source::Keyword(901));
+    assert_eq!(set(a, false, FILE_ALL), ["P1.ARW", "P1.JPG"]);
+    a.lib.set_source(Source::All);
+    set(a, false, FILE_ALL);
+}
+
+/// Setting and clearing a filter keeps the active photo in view, at its height where possible; another source starts at
+/// the top.
+fn active_photo_stays_in_view_when_filters_change(a: &mut crate::App, frame: &mut dyn FnMut(&mut crate::App)) {
+    let y_of = |a: &crate::App| {
+        let l = &a.lib;
+        let pos = l.visible.iter().position(|&i| Some(l.rows[i].image) == l.active).expect("active photo in the list");
+        l.grid_rows_now().top_of_pos(pos).unwrap() - l.grid_y
+    };
+    // tiles so large that the thirteen photos need several screens
+    a.lib.cell_size = CELL_MAX;
+    for _ in 0..4 {
+        frame(a);
+    }
+    let last = *a.lib.visible.iter().rev().find(|&&i| a.lib.rows[i].format == "JPG").unwrap();
+    a.lib.set_active(a.lib.rows[last].image);
+    a.lib.to_active = true;
+    for _ in 0..14 {
+        frame(a);
+    }
+    assert!(a.lib.grid_y > 100.0, "scrolled: {}", a.lib.grid_y);
+    for file_type in [FILE_JPEG, FILE_ALL] {
+        let before = y_of(a);
+        a.lib.filter.file_type = file_type;
+        a.lib.refilter = true;
+        for _ in 0..14 {
+            frame(a);
+        }
+        let y = y_of(a);
+        // (the pitch of the rows counts the space below the tile, the end of the list does not)
+        let gap = 5.0;
+        assert!(y >= -2.0 && y + a.lib.grid_cell - gap <= a.lib.grid_view_h + 2.0, "type {file_type}: photo at {y}, tile {}, view {}, scrolled {}, before {before}", a.lib.grid_cell, a.lib.grid_view_h, a.lib.grid_y);
+        assert_eq!(a.lib.active, Some(a.lib.rows[last].image));
+    }
 }

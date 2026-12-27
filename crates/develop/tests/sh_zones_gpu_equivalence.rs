@@ -17,7 +17,20 @@ fn photos(var: &str) -> Vec<std::path::PathBuf> {
 
 #[test]
 fn shadows_highlights_on_the_card_equal_the_processor() {
-    let list: Vec<_> = ["GRAINEO_TEST_MERRILL_PHOTOS", "GRAINEO_TEST_QUATTRO_PHOTOS", "GRAINEO_TEST_CLASSIC_PHOTOS"].into_iter().flat_map(photos).collect();
+    check(&Settings::default(), &["GRAINEO_TEST_MERRILL_PHOTOS", "GRAINEO_TEST_QUATTRO_PHOTOS", "GRAINEO_TEST_CLASSIC_PHOTOS"]);
+}
+
+/// Black and white (process 6), exposed up so that dark photos have highlights too. Without Merrill: its grey base always
+/// takes the processor.
+#[test]
+fn shadows_highlights_in_black_and_white_equal_the_processor() {
+    let photos = ["GRAINEO_TEST_QUATTRO_PHOTOS", "GRAINEO_TEST_CLASSIC_PHOTOS"];
+    check(&Settings { monochrome: true, exposure: 1.5, ..Default::default() }, &photos);
+    check(&Settings { monochrome: true, exposure: 1.5, mix: [0.0, 0.0, 1.0], ..Default::default() }, &photos);
+}
+
+fn check(standard: &Settings, vars: &[&str]) {
+    let list: Vec<_> = vars.iter().copied().flat_map(photos).collect();
     if list.is_empty() {
         eprintln!("no photos set, skipped");
         return;
@@ -28,9 +41,8 @@ fn shadows_highlights_on_the_card_equal_the_processor() {
     }
     let mut failed = Vec::new();
     for path in list {
-        let standard = Settings::default();
-        let mut session = develop::Session::open_for(&path, &standard).expect("open");
-        session.ensure_spp(&standard).expect("base");
+        let mut session = develop::Session::open_for(&path, standard).expect("open");
+        session.ensure_spp(standard).expect("base");
         let mut render = |s: &Settings, card: bool| {
             develop::sigma_out_gpu::suspend(!card);
             let before = develop::sigma_out_gpu::card_runs();
@@ -40,15 +52,15 @@ fn shadows_highlights_on_the_card_equal_the_processor() {
             assert!(card == (ran > 0), "{}: card {card} but {ran} card runs", path.display());
             r
         };
-        let plain8 = render(&standard, false).0;
+        let plain8 = render(standard, false).0;
         let sets = [
-            ("shadows +1", Settings { shadow: 1.0, ..Default::default() }),
-            ("highlights -1", Settings { highlight: -1.0, ..Default::default() }),
-            ("shadows +2 highlights -2", Settings { shadow: 2.0, highlight: -2.0, ..Default::default() }),
-            ("highlights +1.5", Settings { highlight: 1.5, ..Default::default() }),
+            ("shadows +1", Settings { shadow: 1.0, ..standard.clone() }),
+            ("highlights -1", Settings { highlight: -1.0, ..standard.clone() }),
+            ("shadows +2 highlights -2", Settings { shadow: 2.0, highlight: -2.0, ..standard.clone() }),
+            ("highlights +1.5", Settings { highlight: 1.5, ..standard.clone() }),
             (
                 "both with tone equalizer",
-                Settings { shadow: 1.0, highlight: -1.0, tone_eq: develop::tone_eq::ToneEq { amount: 0.5, ..Default::default() }, ..Default::default() },
+                Settings { shadow: 1.0, highlight: -1.0, tone_eq: develop::tone_eq::ToneEq { amount: 0.5, ..Default::default() }, ..standard.clone() },
             ),
         ];
         for (name, s) in &sets {

@@ -187,11 +187,21 @@ pub fn carried(before: &Settings, after: &Settings) -> Settings {
 
 /// The step "change `base → now`" for every other photo.
 pub fn step(base: &Settings, now: &Settings, mode: Mode) -> Step {
-    let (a, n) = (serde_json::to_value(base).unwrap_or_default(), serde_json::to_value(now).unwrap_or_default());
+    // the process number is no slider: an update goes over as such, otherwise each edit follows by its own state
+    let updated = now.process != base.process && Settings { process: base.process, ..now.clone() } == *base;
+    let current = now.process;
+    let now = Settings { process: base.process, ..now.clone() };
+    let (a, n) = (serde_json::to_value(base).unwrap_or_default(), serde_json::to_value(&now).unwrap_or_default());
     Arc::new(move |s: &Settings| {
         let mut z = serde_json::to_value(s).unwrap_or_default();
         transfer_with(&a, &n, &mut z, mode == Mode::Relative);
-        serde_json::from_value::<Settings>(z).unwrap_or_else(|_| s.clone())
+        let mut to = serde_json::from_value::<Settings>(z).unwrap_or_else(|_| s.clone());
+        if updated {
+            to.process = to.process.max(current);
+        } else {
+            develop::process::follow_change(s, &mut to);
+        }
+        to
     })
 }
 
@@ -270,7 +280,8 @@ impl App {
             1 if self.loading.is_none() && self.current.is_some() && now - self.shown_at > 2.0 => {
                 let cur = self.current.as_ref().map(|c| c.index).unwrap_or(0);
                 if get("mono").as_deref() == Some("1") {
-                    self.entries[cur].settings.monochrome = !self.entries[cur].settings.monochrome;
+                    let s = &mut self.entries[cur].settings;
+                    develop::process::set_monochrome(s, !s.monochrome);
                 }
                 if let Some(ev) = get("ev").and_then(|v| v.parse::<f64>().ok()) {
                     self.entries[cur].settings.exposure += ev;
@@ -867,6 +878,24 @@ mod tests {
         let other = Settings { exposure: 1.0, contrast: 0.4, ..Settings::default() };
         assert!(rel(&other).monochrome && eq(&other).monochrome);
         assert_eq!(eq(&other).contrast, 0.4);
+    }
+
+    /// The active photo moved to the current kernels with its change (Shadows from neutral, black and white): the change
+    /// still reaches the others, each keeps or moves its version by its own state; an update goes over as such.
+    #[test]
+    fn a_change_that_moves_the_process_reaches_the_others() {
+        use develop::process::{CURRENT, LEGACY, V20};
+        let base = Settings { process: V20, monochrome: true, ..Settings::default() };
+        let now = Settings { process: CURRENT, shadow: 0.5, ..base.clone() };
+        let old = Settings { process: LEGACY, ..base.clone() };
+        let set = Settings { shadow: 0.2, ..base.clone() };
+        for mode in [Mode::Relative, Mode::Equal] {
+            let f = step(&base, &now, mode);
+            let got: Vec<(u8, bool)> = [&base, &old, &set].iter().map(|s| (f(s).process, f(s).shadow > s.shadow)).collect();
+            assert_eq!(got, vec![(CURRENT, true), (LEGACY, true), (V20, true)], "{mode:?}");
+            let update = step(&set, &Settings { process: CURRENT, ..set.clone() }, mode);
+            assert_eq!(update(&old).process, CURRENT);
+        }
     }
 
     #[test]

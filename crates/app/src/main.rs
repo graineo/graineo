@@ -5164,7 +5164,7 @@ impl App {
         if key("black_white") && !darkroom {
             if let Some(i) = self.current.as_ref().map(|c| c.index) {
                 let s = &mut self.entries[i].settings;
-                s.monochrome = !s.monochrome;
+                develop::process::set_monochrome(s, !s.monochrome);
             }
         }
         if shortcuts::pressed(ctx, hdr_output_ui::SHORTCUT) {
@@ -8596,7 +8596,9 @@ impl App {
             if let Some(c) = &self.current {
                 let s = &mut self.entries[c.index].settings;
                 // the whole width; the name "Behandlung" lives on in the tooltips
-                lr::segmented_full_with_tips(ui, &mut s.monochrome, &[(false, crate::tr("Farbe")), (true, crate::tr("Schwarzweiß"))], &["Behandlung: Farbe", "Behandlung: Schwarzweiß"]);
+                let mut mono = s.monochrome;
+                lr::segmented_full_with_tips(ui, &mut mono, &[(false, crate::tr("Farbe")), (true, crate::tr("Schwarzweiß"))], &["Behandlung: Farbe", "Behandlung: Schwarzweiß"]);
+                develop::process::set_monochrome(s, mono);
             }
         }
         let Some(c) = &self.current else { return };

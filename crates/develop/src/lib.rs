@@ -516,7 +516,9 @@ fn render_impl(lin: &Linear, cal: &Calibration, s: &Settings, fill_map: Option<&
     // zones relative to the output: the sensor level (before the channel gains) of a neutral that the curve renders
     // as middle gray sits at the zone of middle gray (exposure and contrast are in the curve)
     let sh = sh_mask.as_ref().map(|m| {
-        sh_zones::apply(s, m, tone_eq::brightness(std::array::from_fn(|c| tone_mid(&tone) / gain[c])))
+        // black and white: the mix and the ISO factor come between the channels and the curve
+        let k = if s.monochrome { mono_luma([1.0; 3], mix, iso, f32::MAX) } else { 1.0 };
+        sh_zones::apply(s, m, tone_eq::brightness(std::array::from_fn(|c| tone_mid(&tone) / k / gain[c])))
     });
     let zone_map = hist.as_deref().and_then(|h| h.map(lin.width, lin.height));
     out_rows(&mut data, &mut scene_data, lin.width * 3, mode_out, cal).zip(lin.data.par_chunks(lin.width * 3)).enumerate().for_each(|(y, (mut out, src))| {
@@ -737,7 +739,7 @@ fn render_counts_impl(
     let sh_mask = teq_mask.as_ref().filter(|_| sh_zones::sigma_wanted(s)).map(sh_zones::mask);
     // zones relative to the output: the count that the curve renders as middle gray sits at the zone of middle gray
     // (exposure and contrast are in the curve)
-    let sh = sh_mask.as_ref().map(|m| sh_zones::apply(s, m, tone_mid(&tone)));
+    let sh = sh_mask.as_ref().map(|m| sh_zones::apply(s, m, counts_neutral_mid(&tone, cal, s, counts, &to_cam)));
     let zone_map = hist.as_deref().and_then(|h| h.map(counts.width, counts.height));
     out_rows(&mut data, &mut scene_data, counts.width * 3, mode_out, cal).zip(src_data.par_chunks(counts.width * 3)).enumerate().for_each(|(y, (mut out, src))| {
         let mut zone_hist = hist.as_ref().map(|_| [0u32; tone_eq::HIST_BINS]);
@@ -1054,7 +1056,7 @@ fn gpu_output_as(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration,
                 return Err(());
             }
             let sh_mask = sh_zones::sigma_wanted(s).then(|| sh_zones::mask(&mask));
-            let sh = sh_mask.as_ref().map(|m| sh_zones::apply(s, m, tone_mid(&tone)));
+            let sh = sh_mask.as_ref().map(|m| sh_zones::apply(s, m, counts_neutral_mid(&tone, cal, s, counts, &inv.to_f32())));
             let packs: Vec<Vec<f32>> = [eq, sh].into_iter().flatten().map(|a| a.pack()).collect();
             let Some(first) = packs.first() else { return Ok(None) };
             let mut v = vec![if packs.len() > 1 { (1 + first.len()) as f32 } else { 0.0 }];
@@ -1428,6 +1430,19 @@ fn tone_mid(tone: &[u16]) -> f32 {
     tone.iter().position(|&v| v as f32 >= raw::tone::MID_GRAY * 65535.0).map_or(1.0, |i| i.max(1) as f32)
 }
 
+/// Count of a neutral in `counts` that the output renders as middle gray ([`tone_mid`] is the count at the curve). In
+/// black and white from colour counts (Quattro, Classic) the neutral first goes back to the camera channels (`to_cam`),
+/// through the layer mix and the ISO factor; the grey base of Merrill holds the finished grey value already.
+fn counts_neutral_mid(tone: &[u16], cal: &Calibration, s: &Settings, counts: &Linear, to_cam: &[f32; 9]) -> f32 {
+    let mid = tone_mid(tone);
+    if !s.monochrome || counts.mono {
+        return mid;
+    }
+    let ratio = cal.wb_ratio(s);
+    let neutral = std::array::from_fn(|r| (to_cam[r * 3] + to_cam[r * 3 + 1] + to_cam[r * 3 + 2]) * ratio[r] as f32);
+    mid / mono_luma(neutral, s.normalized_mix(), cal.iso_gain as f32, f32::MAX).max(1e-6)
+}
+
 /// Smallest count at which the tone curve `tone` reaches its top value (output white), at most `max_count`.
 fn tone_white(tone: &[u16], max_count: f32) -> f32 {
     let n = (max_count as usize + 1).min(tone.len());
@@ -1586,7 +1601,8 @@ fn sigma_tone_lut(row: &calib::ToneRow, s: &Settings, mode_contrast: f64, psat: 
     use std::sync::{Arc, Mutex};
     type Key = [u64; 13];
     static CACHE: Mutex<Vec<(Key, Arc<Vec<u16>>)>> = Mutex::new(Vec::new());
-    // process 5: Shadows/Highlights of colour photos act on the tone equalizer's mask ([`sh_zones`]), not in the curve
+    // Shadows/Highlights act on the tone equalizer's mask ([`sh_zones`], colour since process 5, black and white since 6),
+    // not in the curve
     let (shadow, highlight) = if process::sigma_local_sh(s) { (0.0, 0.0) } else { (s.shadow, s.highlight) };
     let key: Key = [
         row.start_bits(), row.f_end.to_bits(), row.steep.to_bits(), row.steep2.to_bits(), row.brk.to_bits(),

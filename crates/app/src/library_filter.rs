@@ -42,7 +42,7 @@ pub const CATEGORIES: [&str; N] = ["Kamera", "Objektiv", "Jahr", "Stichwort", "�
 const N: usize = 14;
 const WEEKDAY_COL: usize = 11;
 const TIME_COL: usize = 12;
-const KEYWORD_COL: usize = 3;
+pub(super) const KEYWORD_COL: usize = 3;
 const AESTHETIC_COL: usize = 4;
 const PERSON_COL: usize = 8;
 const PLACE_COL: usize = 13;
@@ -455,43 +455,62 @@ pub fn remembered_columns(r: &Remembered) -> Vec<(&'static str, String)> {
     out
 }
 
-impl Facets {
+/// Most values a column lists.
+const MAX_VALUES: usize = 5000;
 
+impl Facets {
     /// Rows (indices) from `basis` that satisfy all columns; updates the counts of all lists.
+    #[cfg(test)]
     pub fn apply(&mut self, _rows: &[Row], basis: &[usize]) -> Vec<usize> {
+        self.apply_pairs(basis, &HashMap::new())
+    }
+
+    /// The columns one row fails, one bit each.
+    fn misses(&self, i: usize) -> u32 {
+        let w = &self.values[i];
+        let mut misses: u32 = 0;
+        for k in 0..N {
+            if self.selection[k].is_empty() {
+                continue;
+            }
+            let ok = match self.row_list(k, i) {
+                Some(l) => l.iter().any(|s| self.selection[k].contains(s)),
+                None => self.selection[k].contains(&w[k]),
+            };
+            if !ok {
+                misses |= 1 << k;
+            }
+        }
+        let b = &self.band_rows[i];
+        for r in 0..4 {
+            if !self.band_selection[r].is_empty() && !self.band_selection[r].contains(&b[r]) {
+                misses |= 1 << (N + r);
+            }
+        }
+        misses
+    }
+
+    /// Rows (indices) from `basis` that satisfy all columns; updates the counts of all lists. `raw_of`: a camera JPEG
+    /// in `basis` that shares one tile with its RAW → that RAW; a value both have counts once.
+    pub fn apply_pairs(&mut self, basis: &[usize], raw_of: &HashMap<usize, usize>) -> Vec<usize> {
         let mut counts: [HashMap<u32, usize>; N] = Default::default();
         let mut band_counts: [HashMap<u32, usize>; 4] = Default::default();
         let mut band_seen: [bool; 4] = [false; 4];
         let mut out = Vec::with_capacity(basis.len());
         for &i in basis {
-            let w = &self.values[i];
-            let mut misses: u32 = 0;
-            for k in 0..N {
-                if self.selection[k].is_empty() {
-                    continue;
-                }
-                let ok = match self.row_list(k, i) {
-                    Some(l) => l.iter().any(|s| self.selection[k].contains(s)),
-                    None => self.selection[k].contains(&w[k]),
-                };
-                if !ok {
-                    misses |= 1 << k;
-                }
-            }
-            let b = &self.band_rows[i];
-            for r in 0..4 {
-                if !self.band_selection[r].is_empty() && !self.band_selection[r].contains(&b[r]) {
-                    misses |= 1 << (N + r);
-                }
-            }
+            let (w, b) = (&self.values[i], &self.band_rows[i]);
+            let misses = self.misses(i);
+            // the RAW of the same tile with its misses
+            let raw = raw_of.get(&i).map(|&r| (r, self.misses(r)));
             for k in 0..N {
                 if misses & !(1 << k) == 0 {
-                    if let Some(l) = self.row_list(k, i) {
-                        for s in l {
+                    let one = [w[k]];
+                    let raw = raw.filter(|(_, m)| m & !(1 << k) == 0).map(|(r, _)| r);
+                    for s in self.row_list(k, i).unwrap_or(&one) {
+                        let counted = raw.is_some_and(|r| self.row_list(k, r).map_or(self.values[r][k] == *s, |l| l.contains(s)));
+                        if !counted {
                             *counts[k].entry(*s).or_default() += 1;
                         }
-                    } else {
-                        *counts[k].entry(w[k]).or_default() += 1;
                     }
                 }
             }
@@ -499,7 +518,8 @@ impl Facets {
                 if b[r] == NO_VALUE {
                     band_seen[r] = true;
                 }
-                if misses & !(1 << (N + r)) == 0 {
+                let counted = raw.is_some_and(|(x, m)| m & !(1 << (N + r)) == 0 && self.band_rows[x][r] == b[r]);
+                if misses & !(1 << (N + r)) == 0 && !counted {
                     *band_counts[r].entry(b[r]).or_default() += 1;
                 }
             }
@@ -515,9 +535,13 @@ impl Facets {
                     v.push((a, 0));
                 }
             }
+            // Keywords and people can be very many: the most frequent ones stay (by name, the cut would take the end of
+            // the alphabet), what is selected always; equally frequent ones by number, so the list does not change by chance
+            if v.len() > MAX_VALUES {
+                v.sort_by_key(|(w, n)| (!self.selection[k].contains(w), *w != NO_VALUE, std::cmp::Reverse(*n), *w));
+                v.truncate(MAX_VALUES);
+            }
             self.sort_values(k, &mut v);
-            // Keywords and people can be very many; the column search also finds rare ones
-            v.truncate(5000);
             self.numbers[k] = v;
         }
         // number lists in ascending order, only rows with hits in the photos shown (forum feedback 1.9.4: a folder
@@ -534,7 +558,7 @@ impl Facets {
     }
 
     /// Order of the values in a column: camera, lens, format and person by name, year newest first, label, stars and
-    /// AI quality in fixed order, person by name, keyword by frequency. "(none)" is always last.
+    /// AI quality in fixed order, keyword as a tree by name. "(none)" is always last.
     fn sort_values(&self, k: usize, v: &mut [(u32, usize)]) {
         if k == KEYWORD_COL {
             self.sort_tree(v);
@@ -563,13 +587,10 @@ impl Facets {
         });
     }
 
-    /// Keyword column as a tree: every term directly below its parent, siblings by frequency (then by name).
+    /// Keyword column as a tree: every term directly below its parent, siblings by name.
     /// "(none)" last.
     fn sort_tree(&self, v: &mut [(u32, usize)]) {
-        let count: HashMap<u32, usize> = v.iter().copied().collect();
-        let key = |w: u32| -> Vec<(std::cmp::Reverse<usize>, String, u32)> {
-            self.kw_chain(w).into_iter().map(|x| (std::cmp::Reverse(count.get(&x).copied().unwrap_or(0)), self.name(KEYWORD_COL, x).to_lowercase(), x)).collect()
-        };
+        let key = |w: u32| -> Vec<(String, u32)> { self.kw_chain(w).into_iter().map(|x| (library::search::fold_text(&self.name(KEYWORD_COL, x)), x)).collect() };
         v.sort_by_cached_key(|(w, _)| (*w == NO_VALUE, if *w == NO_VALUE { Vec::new() } else { key(*w) }));
     }
 
@@ -586,6 +607,12 @@ impl Facets {
         }
         chain.reverse();
         chain
+    }
+
+    /// The keyword column as shown: names and counts, without "(none)".
+    #[cfg(test)]
+    pub fn keyword_counts(&self) -> Vec<(String, usize)> {
+        self.numbers[KEYWORD_COL].iter().filter(|(w, _)| *w != NO_VALUE).map(|(w, n)| (self.name(KEYWORD_COL, *w), *n)).collect()
     }
 
     /// Shown path of a keyword value ("Orte › Italien › Rom").
@@ -1189,9 +1216,9 @@ pub(crate) mod tests {
         assert_eq!(count(&f, "Rom"), Some(1));
         assert_eq!(count(&f, "Personen"), Some(1), "the parent of a person counts its photos");
         assert_eq!(count(&f, "Christa"), None, "people stay in the person column");
-        // tree order: Orte (2) before Hund (1) and Personen (1), Italien directly below Orte, then Rom and Venedig
+        // tree order, siblings by name (not by count): Italien directly below Orte, then Rom and Venedig
         let order: Vec<String> = f.numbers[KEYWORD_COL].iter().map(|(w, _)| f.name(KEYWORD_COL, *w)).collect();
-        assert_eq!(order, vec!["Orte", "Italien", "Rom", "Venedig", "Hund", "Personen"]);
+        assert_eq!(order, vec!["Hund", "Orte", "Italien", "Rom", "Venedig", "Personen"]);
         assert_eq!(f.kw_chain(f.names[KEYWORD_COL].iter().position(|n| n == "Rom").unwrap() as u32).len(), 3);
         // the parent filters its children; ⌘-click adds a second term
         f.choose_name(KEYWORD_COL, "Italien");

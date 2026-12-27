@@ -245,7 +245,7 @@ fn highlights(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bo
     }
 }
 
-/// Shadows or Highlights moved by `slider`: an edit of version 3 or 4 with both at 0 takes the current kernels ([`develop::process::shadows_highlights_touched`]).
+/// Shadows or Highlights moved by `slider`: an edit of version 3 or later with both at 0 takes the current kernels ([`develop::process::shadows_highlights_touched`]).
 fn shadows_highlights(s: &mut Settings, slider: impl FnOnce(&mut Settings) -> bool) -> bool {
     let was_neutral = s.shadow == 0.0 && s.highlight == 0.0;
     let changed = slider(s);

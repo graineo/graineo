@@ -282,7 +282,7 @@ impl Choice {
                 // a colour mode takes the standard development back (the look "Foveon 2003" is a look of its own)
                 t.variant = develop::RenderVariant::Standard;
                 t.color_mode = if m.is_empty() { None } else { Some(m.clone()) };
-                t.monochrome = false;
+                develop::process::set_monochrome(&mut t, false);
                 // linear scene rendering: noise sliders off, Foveon sharpening at its minimum (unsharpened), no extra
                 // sharpening; the white balance stays as it is (a look never changes it)
                 if m == develop::settings::LINEAR_MODE {
@@ -294,12 +294,12 @@ impl Choice {
             }
             Self::SigmaMono => {
                 t.film.active = false;
-                t.monochrome = true;
+                develop::process::set_monochrome(&mut t, true);
                 t.variant = develop::RenderVariant::Standard;
             }
             Self::Foveon2003 { .. } => {
                 t.film.active = false;
-                t.monochrome = false;
+                develop::process::set_monochrome(&mut t, false);
                 t.color_mode = None;
                 t.variant = develop::RenderVariant::Foveon2003;
                 // the intensity of an earlier film or look does not carry over
@@ -981,7 +981,7 @@ impl App {
             s.raw.camera_profile = None;
             s.color_mode = None;
             s.variant = develop::RenderVariant::Standard;
-            s.monochrome = false;
+            develop::process::set_monochrome(s, false);
             s.profile_amount = Settings::default().profile_amount;
             crate::history::hint(index, crate::history::Hint::film(crate::tr("Look zurücksetzen"), true));
         }

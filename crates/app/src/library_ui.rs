@@ -82,6 +82,8 @@ mod library_pairs;
 // RAW+JPEG pairs in the grid: shown version, badge, opening a pair (1.9.0)
 #[path = "library_pair_view.rs"]
 mod library_pair_view;
+#[path = "library_filter_place.rs"]
+mod library_filter_place;
 #[path = "library_text_edit.rs"]
 mod library_text_edit;
 #[path = "view_folder_meta.rs"]
@@ -1077,6 +1079,8 @@ pub struct LibraryView {
     /// back from single image view: keep this photo at the same height on screen for a few frames,
     /// even if the layout or the list settles only after the first frame (image, distance from the top, frames left)
     grid_anchor: Option<(i64, f32, u8)>,
+    /// the filters the list shown was made with (library_filter_place.rs)
+    filter_mark: Option<library_filter_place::Mark>,
     /// row table of the grid (grid_rows.rs), rebuilt when the list, columns or cell size change
     grid_rows: crate::grid_rows::Cached,
     /// jump bar in place of the grid's scroll bar (grid_jump_bar.rs) and the offset it asked for
@@ -1563,6 +1567,7 @@ impl LibraryView {
             grid_remembered: None,
             grid_back_y: None,
             grid_anchor: None,
+            filter_mark: None,
             grid_rows: Default::default(),
             jump_bar: Default::default(),
             jump_scroll: None,
@@ -2425,7 +2430,12 @@ impl LibraryView {
         self.source_ids = match &self.source {
             Source::Collection(id) => Some(db.images_of_collection(*id).unwrap_or_default().into_iter().collect()),
             Source::Quick => Some(self.quick.clone()),
-            Source::Keyword(id) => Some(db.images_with_keyword(*id).unwrap_or_default().into_iter().collect()),
+            Source::Keyword(id) => {
+                let mut ids: HashSet<i64> = db.images_with_keyword(*id).unwrap_or_default().into_iter().collect();
+                // the camera JPEG of a pair carries the keywords of its RAW
+                ids.extend(self.rows.iter().filter(|z| z.jpeg_for.is_some_and(|r| ids.contains(&r))).map(|z| z.image).collect::<Vec<_>>());
+                Some(ids)
+            }
             _ => None,
         };
         self.refilter = true;
@@ -2694,7 +2704,8 @@ impl LibraryView {
                 let all = std::mem::take(&mut v);
                 let mut basis = all.clone();
                 basis.extend(halves.values().copied());
-                let hit: HashSet<usize> = f.apply(&self.rows, &basis).into_iter().collect();
+                let raw_of: HashMap<usize, usize> = halves.iter().map(|(r, j)| (*j, *r)).collect();
+                let hit: HashSet<usize> = f.apply_pairs(&basis, &raw_of).into_iter().collect();
                 v = all.into_iter().filter(|i| hit.contains(i) || halves.get(i).is_some_and(|j| hit.contains(j)) || held.contains(&self.rows[*i].image)).collect();
             }
         }
@@ -2746,7 +2757,7 @@ impl LibraryView {
         // part 2: semantic hits (column filters apply here too), sorted by meaning
         if let Some(f) = self.facets.as_mut().filter(|f| f.rows_len() == self.rows.len()) {
             if f.active() && !v2.is_empty() {
-                v2 = f.apply(&self.rows, &v2);
+                v2 = f.apply_pairs(&v2, &HashMap::new());
             }
         }
         v2.sort_by_key(|&i| sem_rank.get(&self.rows[i].file).copied().unwrap_or(usize::MAX));
@@ -2763,6 +2774,7 @@ impl LibraryView {
             Some(before) => self.active.and_then(|a| before.iter().position(|&b| b == a)),
             None => self.active.and_then(|a| self.visible.iter().position(|&i| self.rows.get(i).is_some_and(|z| z.image == a))),
         };
+        let follow = self.filter_place();
         self.visible = v;
         self.visible_gen += 1;
         self.source_total = total;
@@ -2798,6 +2810,7 @@ impl LibraryView {
         // the photos the active one is stacked with, for the next time it drops out of the list (see above)
         self.series.active_peers = self.active.and_then(|a| self.series.of(a)).map(|k| self.series.stacks[k].images.clone()).unwrap_or_default();
         self.background_set = false;
+        self.follow_filter(follow);
     }
 
     /// Fingerprint of everything [`Self::list`] hands to Develop: order, paths (via the preview key), names, states, ratings.

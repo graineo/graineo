@@ -16,7 +16,8 @@ pub fn version_label(process: u8) -> &'static str {
         develop::process::MODERN => "1.7",
         develop::process::V18 => "1.8",
         develop::process::V19 => "1.9",
-        _ => "1.11",
+        develop::process::V20 => "1.11",
+        _ => "1.12.2",
     }
 }
 
@@ -151,7 +152,7 @@ pub fn grade_fine_saturation(ui: &mut egui::Ui, f: &mut GradeFine) {
 
 impl crate::App {
     /// "Auf Bildberechnung 1.8 umstellen" for one photo (menu ⋯ of the photo toolbar): one undoable step.
-    /// Is photo `i` from a Sigma camera (X3F)? Only those can render differently after the update to 1.11
+    /// Is photo `i` from a Sigma camera (X3F)? Only those can render differently after the update from 1.9 or 1.11
     /// ([`develop::process::outdated_for`]).
     pub(crate) fn is_sigma_entry(&self, i: usize) -> bool {
         self.entries[i].path.extension().is_some_and(|e| e.eq_ignore_ascii_case("x3f"))
@@ -187,9 +188,10 @@ mod tests {
         assert_eq!(version_label(develop::process::MODERN), "1.7");
         assert_eq!(version_label(develop::process::V18), "1.8");
         assert_eq!(version_label(develop::process::V19), "1.9");
-        assert_eq!(version_label(develop::process::CURRENT), "1.11");
+        assert_eq!(version_label(develop::process::V20), "1.11");
+        assert_eq!(version_label(develop::process::CURRENT), "1.12.2");
         assert!(display_name(develop::process::MODERN).ends_with(" 1.7"));
-        assert!(update_label().contains("1.11"));
+        assert!(update_label().contains("1.12.2"));
     }
 
     /// New and unedited photos start on the current kernels; only Lightroom hand-overs stay on process 1.
@@ -255,14 +257,16 @@ mod tests {
         assert_eq!(stored_process(r#"{"exposure":0.2}"#), Some(develop::process::LEGACY));
         assert_eq!(stored_process(r#"{"readerFormat":3,"process":3,"exposure":0.2}"#), Some(develop::process::V18));
         assert_eq!(stored_process("kaputt"), None);
-        let current = r#"{"process":5}"#;
+        let current = r#"{"process":6}"#;
         assert!(!any_outdated([None, Some(current)]), "unedited and current photos: nothing to do");
         assert!(any_outdated([Some(current), Some(r#"{"process":2}"#)]));
-        assert!(any_outdated([Some(r#"{"process":3}"#)]), "1.8 edits are offered the update to 1.11");
-        assert!(!any_outdated([Some(r#"{"process":4}"#), Some(r#"{"process":4,"monochrome":true,"shadow":0.4}"#)]), "1.9 edits whose picture the update does not change get no offer");
+        assert!(any_outdated([Some(r#"{"process":3}"#)]), "1.8 edits are offered the update");
+        assert!(!any_outdated([Some(r#"{"process":4}"#), Some(r#"{"process":5}"#), Some(r#"{"process":5,"monochrome":true}"#)]), "edits whose picture the update does not change get no offer");
+        assert!(any_outdated([Some(r#"{"process":5,"monochrome":true,"shadow":0.4}"#)]), "black and white with Shadows set");
+        assert!(any_outdated([Some(r#"{"process":5,"shadow":0.4}"#)]), "colour with Shadows set: glints");
         assert!(any_outdated([Some(r#"{"process":4,"shadow":0.4}"#)]), "1.9 edit with Shadows set may render differently");
         assert!(any_outdated([None, Some("{}")]));
-        assert!(already_current(1).contains("1.11") && already_current(4).contains("1.11") && already_current(1) != already_current(4));
+        assert!(already_current(1).contains("1.12.2") && already_current(4).contains("1.12.2") && already_current(1) != already_current(4));
     }
 
     /// Updating changes only the process version; an edit already current is left out of the command (no empty step).
