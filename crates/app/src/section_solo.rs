@@ -73,6 +73,12 @@ pub fn keep_in_place(ui: &egui::Ui, id: egui::Id, top: f32) {
         return;
     }
     let now = ui.input(|i| i.time);
+    // held long enough: let go. Asking for the next frame below without an end kept the window drawing at full rate
+    // for as long as the section opened last was on screen.
+    if ANCHOR.with(|a| a.borrow().is_some_and(|a| now > a.until)) {
+        ANCHOR.with(|a| *a.borrow_mut() = None);
+        return;
+    }
     let d = ANCHOR.with(|a| correction(*a.borrow(), id, top, now));
     if crate::sections::test_hooks::on("GRAINEO_TRAY_TRACE") {
         eprintln!("solo-hold t {now:.3} top {top:.1} d {d:.1}");
@@ -146,6 +152,32 @@ mod tests {
         assert_eq!(correction(a, id(10), 300.2, 1.0), 0.0, "in place");
         assert_eq!(correction(a, id(11), 260.0, 1.0), 0.0, "another header");
         assert_eq!(correction(a, id(10), 260.0, 2.5), 0.0, "time over");
+    }
+
+    /// The window comes to rest once the header was held long enough (it drew without a pause until another section
+    /// was opened or the header left the screen).
+    #[test]
+    fn holding_a_header_ends() {
+        let ctx = egui::Context::default();
+        let frame = |time: f64, open: bool| {
+            let input = egui::RawInput { time: Some(time), ..Default::default() };
+            let out = ctx.run_ui(input, |ui| {
+                if open {
+                    opened(ui.ctx(), id(10), 300.0);
+                }
+                keep_in_place(ui, id(10), 300.0);
+            });
+            out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap()
+        };
+        for n in 0..5 {
+            frame(n as f64 * 0.1, false); // egui's own first frames
+        }
+        assert_eq!(frame(1.0, true), std::time::Duration::ZERO, "held: the next frame follows at once");
+        assert_eq!(frame(1.3, false), std::time::Duration::ZERO, "still held");
+        for n in 0..3 {
+            frame(1.0 + HOLD_S + 0.1 + n as f64 * 0.1, false);
+        }
+        assert!(frame(3.0, false) > std::time::Duration::from_secs(1), "let go: no further frame asked for");
     }
 
     /// The held header's correction is an absolute offset: seen again before it is shown (egui shows a scroll delta
