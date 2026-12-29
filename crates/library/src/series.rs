@@ -955,7 +955,7 @@ pub fn regroup(db: &Db, force: bool, cancel: &dyn Fn() -> bool) -> R<Stats> {
 
 /// [`regroup`] of the days `open`. With `wait` it leaves days for later whose photos are not complete yet: shooting
 /// data not read (`file.exif = 0`) or no signature (the preview is not there yet). Grouped without them, a bracket fell
-/// apart into pieces (QA 1.5.0-test.5: garden 2 + 2 + 2, sunset 4 + 3 for two minutes after an import). Without: every
+/// apart into pieces (before: garden 2 + 2 + 2, sunset 4 + 3 for two minutes after an import). Without: every
 /// day as it is (the caller gave up waiting).
 ///
 /// `progress`: days grouped, days to group; not called when there are none.
@@ -1115,7 +1115,7 @@ impl Stack {
 /// All stacks with their members (one query each; ~25,000 rows for a large library, a few milliseconds).
 pub fn load(conn: &Connection) -> R<Vec<Stack>> {
     // automatic series of an older grouping version are not shown: the next run regroups them (shown until then,
-    // they put photos together the current rules keep apart, QA 1.5.0-test.5: an X3I with the frames of another folder)
+    // they put photos together the current rules keep apart: an X3I with the frames of another folder)
     let mut st = conn
         .prepare(&format!("SELECT id, kind, origin, cover, cover_by, collapsed, reviewed, reason, day FROM stack WHERE NOT (origin = 'auto' AND reviewed IS NULL AND algo < {ALGO})"))
         .map_err(e)?;
@@ -1858,7 +1858,7 @@ mod tests {
         assert_eq!(group(&items, &sim, &HashSet::new())[0].kind, Kind::Series);
     }
 
-    /// QA 1.5.0-test.5: the cover of a bracket is its middle exposure, not the brightest or darkest frame (garden
+    /// The cover of a bracket is its middle exposure, not the brightest or darkest frame (garden
     /// bracket: the first frame was nearly white).
     #[test]
     fn bracket_cover_is_the_middle_exposure() {
@@ -1872,7 +1872,7 @@ mod tests {
         assert_eq!(group(&items, &sim, &HashSet::new())[0].cover, 5);
     }
 
-    /// QA 1.5.0-test.5: a Sigma SFD file (X3I, folder 7) and the single frames taken from it (X3F, folder 8) formed
+    /// A Sigma SFD file (X3I, folder 7) and the single frames taken from it (X3F, folder 8) formed
     /// one series of eight across two folders. A series stays in its folder, and an X3I never joins single frames.
     #[test]
     fn series_stay_in_their_folder_and_sfd_alone() {
@@ -2077,7 +2077,7 @@ mod tests {
         false
     }
 
-    /// QA 1.5.0-test.5: right after an import brackets showed in pieces until the next start (shooting data and
+    /// Right after an import brackets showed in pieces until the next start (shooting data and
     /// previews arrive in the background). A day is grouped once its photos are complete, in the same session.
     #[test]
     fn days_wait_for_shooting_data_and_previews() {

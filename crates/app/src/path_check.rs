@@ -144,7 +144,7 @@ mod tests {
         sysdirs::vfs::create_dir_all(&d).unwrap();
         let t = Instant::now();
         assert!(folder_shown(&d), "unknown counts as there");
-        // the volume check of the folder tree (audit 03.12.2026: it ran on the UI thread) never waits either
+        // the volume check of the folder tree (before: it ran on the UI thread) never waits either
         assert!(volume_shown(&d), "unknown volume counts as mounted");
         assert_eq!(peek(&d, Kind::File), None);
         assert!(t.elapsed() < Duration::from_millis(100), "drawing waited: {:?}", t.elapsed());

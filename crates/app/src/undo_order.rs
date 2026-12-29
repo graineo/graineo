@@ -91,7 +91,7 @@ impl crate::App {
             return;
         }
         // the comparison's tournament: ⌘Z takes back the last duel – from the menu too (the menu's key equivalent
-        // reaches the app before the comparison's own keys; QA matrix 20.11.2026)
+        // reaches the app before the comparison's own keys)
         if self.compare_undo_duel() {
             return;
         }

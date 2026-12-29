@@ -4,7 +4,7 @@
 //! Lines marked `//WP` are removed when the test is run against a tree without `library::write_priority`.
 
 use library::db::Db;
-use library::metadata_copy::{self, Choice, Part, Scope};
+use library::metadata_copy::{self, Scope};
 use rusqlite::params;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -207,7 +207,7 @@ fn b_user_writes_under_load() {
     let user = std::thread::spawn(move || {
         let _user = library::conn::as_user(); //WP
         let db = Db::open(&p).unwrap();
-        let scope = Scope::of_choice(&Choice { parts: Part::ALL.into_iter().collect(), keywords: metadata_copy::KeywordMode::Add });
+        let scope = Scope::everything();
         let mut undo: Option<metadata_copy::Undo> = None;
         let mut i: u64 = 0;
         let deadline = Instant::now() + Duration::from_secs(secs);

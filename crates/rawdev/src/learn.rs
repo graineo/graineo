@@ -1252,7 +1252,7 @@ pub(crate) mod tests {
     }
 
     /// A file that cannot be read after its size and time were taken (network drive dropped out) is not noted as
-    /// "no picture style" (review 1.3.0, logic N3); a readable file without a style is.
+    /// "no picture style"; a readable file without a style is.
     #[cfg(unix)]
     #[test]
     fn read_errors_are_not_cached_as_no_style() {

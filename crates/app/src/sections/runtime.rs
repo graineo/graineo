@@ -1,4 +1,4 @@
-//! The one owner of the section model at run time (1.8.0 rebuild, step S3): the [`SectionsState`] read once from
+//! The one owner of the section model at run time: the [`SectionsState`] read once from
 //! `settings.json` ([`store::load`], all migrations there) and written back through [`store`] only. `section_dock`
 //! (trays, floating fields) and `panel_zones` (zones) read and change their part here; nothing else keeps a copy.
 //!
@@ -6,10 +6,10 @@
 //! a change waiting to be written is read back by [`store::load`] through `ui_memory::value`). Only the trays and
 //! views changed by this owner are written, over what is stored – a tray never touched here stays as it is in the file.
 //!
-//! Since step S4 it also owns which sections are open ([`is_open`], [`set_open`]; one state per section wherever it
+//! It also owns which sections are open ([`is_open`], [`set_open`]; one state per section wherever it
 //! lies – tray, zone or floating field – egui's collapsing state only animates it), the solo mode and "all open/closed"
 //! as changes of the model acting on a group ([`open_solo`], [`set_all`], `model::Group`), and the switches solo mode
-//! and carets ([`solo`], [`arrows`]). Since step S7 also the slider favourites ([`favorites`]; changed through
+//! and carets ([`solo`], [`arrows`]). It also owns the slider favourites ([`favorites`]; changed through
 //! `Command::SetFavorites` / `MoveFavorite`).
 //!
 //! Unit tests neither read nor write the open states, the solo mode, the carets and the favourites of `settings.json`

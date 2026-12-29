@@ -61,16 +61,18 @@ impl HighlightRestoration {
         let mut stats = HighlightStats::default();
         let (left, top, right, bottom) = (left as usize, top as usize, right as usize, bottom as usize);
 
-        // 1. Clipped = marked and a marked 8-neighbour in the same layer.
-        let clipped = clean_saturation(sat, width, height, &mut stats);
         let threshold = self.threshold();
-        // graineo addition: a reconstruction registered by the application replaces the steps below
+        // graineo addition: a reconstruction registered by the application replaces the steps below; it gets every mark
+        // of the camera (a glint of one pixel is clipped, too)
         if let Some(hook) = hook {
+            let clipped: Vec<u8> = sat.par_chunks_exact(3).map(|s| (0..3).fold(0, |bits, c| bits | u8::from(s[c] != 0) << c)).collect();
             let mut input = super::HighlightInput { data, width, height, row_stride, clipped: &clipped, valid: [left, top, right, bottom], threshold, repaired };
             if let Some(capture) = hook(&mut input) {
                 return Ok((stats, Some(capture)));
             }
         }
+        // 1. Clipped = marked and a marked 8-neighbour in the same layer.
+        let clipped = clean_saturation(sat, width, height, &mut stats);
         let mask = feathered_mask(&clipped, width, height);
         if clipped.iter().any(|&b| b & 0b110 != 0) {
             control.check()?;
@@ -346,7 +348,26 @@ fn feathered_mask(clipped: &[u8], width: usize, height: usize) -> Vec<f32> {
 
 #[cfg(test)]
 mod tests {
-    use super::highlight_brightness;
+    use super::{HighlightRestoration, highlight_brightness};
+
+    /// The application's reconstruction gets every mark of the camera, a glint of a single pixel included.
+    #[test]
+    fn the_hook_sees_lone_marks() {
+        fn hook(input: &mut crate::float_front::HighlightInput<'_>) -> crate::float_front::HighlightCapture {
+            let marks: Vec<(usize, u8)> = input.clipped.iter().copied().enumerate().filter(|(_, b)| *b != 0).collect();
+            assert_eq!(marks, [(2 * 8 + 2, 0b100), (5 * 8 + 4, 0b110), (5 * 8 + 5, 0b100)]);
+            Some(None)
+        }
+        let (w, h) = (8usize, 8usize);
+        let mut sat = vec![0u8; w * h * 3];
+        for (x, y, c) in [(2, 2, 2), (4, 5, 1), (4, 5, 2), (5, 5, 2)] {
+            sat[3 * (y * w + x) + c] = 1;
+        }
+        let (_, capture) = HighlightRestoration { threshold: 7000.0 }
+            .restore_own(&mut vec![1000.0; w * h * 3], w, h, 3 * w, &mut sat, [0, 0, 7, 7], Some(hook), None, crate::Control::default())
+            .unwrap();
+        assert!(matches!(capture, Some(None)), "the hook did not run");
+    }
 
     /// The sequential form of `clean_saturation` (before the parallel one): clip bits and cleaned marks.
     fn clean_saturation_sequential(sat: &mut [u8], width: usize, height: usize) -> (Vec<u8>, u32) {

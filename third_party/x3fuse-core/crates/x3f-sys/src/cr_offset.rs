@@ -1,24 +1,18 @@
 //! Stage 6 of the ordered Merrill float frontend: row/column chroma
-//! offset correction, the scalar reconstruction of the native
-//! chroma-offset correction (wrapper, patch worker, pseudoinverse and
-//! final row-offset application). The embedded LINPACK `dsvdc` is
-//! transcribed from an archived, natively verified solver adaptation
-//! (three polynomial SVD states and 374 finite pseudoinverse cases
-//! matched the native library byte for byte under `-ffp-contract=off`
-//! with explicit fused multiply-adds). The worker and final application
-//! were verified the same way (48 native worker comparisons, five
-//! wrapper runs and the final-application gates byte-identical); the
-//! dispatcher, worker geometry and scratch placement follow the native
-//! scheduling.
+//! offset correction (wrapper, patch worker, pseudoinverse and
+//! final row-offset application). The embedded solver is a scalar
+//! adaptation of LINPACK `dsvdc`, checked against stored reference
+//! values (three polynomial SVD states and 374 finite pseudoinverse
+//! cases, byte for byte with explicit fused multiply-adds). The worker
+//! and final application are checked the same way (48 worker cases,
+//! five wrapper runs and the final application, byte-identical).
 //!
-//! The native accumulates row sums and counts from eight workers
-//! whose row ranges can overlap, without synchronization; repeated
-//! native runs differ on overlapping geometry. This port keeps the
-//! native per-worker and per-patch arithmetic and accumulates in a
-//! fixed documented order: workers 0..=7 outer, patch rows and columns
+//! Row sums and counts come from eight workers whose row ranges can
+//! overlap, so the result depends on the order of accumulation. It is
+//! fixed here: workers 0..=7 outer, patch rows and columns
 //! ascending inner, scales 31, 73, 151 in that order. Overlapping
-//! geometry yields one deterministic member of the native result
-//! family, not a byte-identical native reference.
+//! geometry is therefore deterministic, but not byte-identical to
+//! every reference run.
 
 use crate::wasm_fma::cr_offset::Fma as _;
 use crate::control::{Control, Error, Result};
@@ -110,11 +104,10 @@ pub struct OffsetStats {
 }
 
 // ---------------------------------------------------------------------------
-// Embedded SVD. Transcribed from the archived scalar SVD adaptation, which was
-// itself checked byte-for-byte against the native dsvdc on the three
-// polynomial bases and 374 finite cases. Unit strides, job 21, finite
-// matrices only. Keep the fused multiply-adds: the archived run
-// proved that splitting them changes native bits.
+// Embedded SVD: a scalar adaptation of LINPACK `dsvdc`, checked byte for byte
+// against stored reference values on the three polynomial bases and 374 finite
+// cases. Unit strides, job 21, finite matrices only. Keep the fused
+// multiply-adds: splitting them changes the last bits.
 // ---------------------------------------------------------------------------
 
 fn r8_sign(x: f64) -> f64 {
@@ -166,7 +159,7 @@ fn dnrm2(n: usize, x: &[f64], x_offset: usize) -> f64 {
             };
             if scale < value {
                 let r = scale / value;
-                // The native fma rounds `ssq*r` before fusing with r:
+                // `ssq*r` is rounded before fusing with r:
                 // `ssq = fma(ssq*r, r, 1)`, not `fma(ssq, r*r, 1)`.
                 ssq = (ssq * r).fma(r, 1.0);
                 scale = value;
@@ -222,14 +215,12 @@ fn drotg(a: f64, b: f64) -> (f64, f64, f64, f64) {
     (c, s, r, z)
 }
 
-/// The embedded LINPACK `dsvdc` as used by the native library,
-/// transcribed from the archived native-verified adaptation. One-based indices as in
+/// The embedded LINPACK `dsvdc` (scalar adaptation). One-based indices as in
 /// LINPACK; `a`, `u`, `v` are column-major with leading dimensions
 /// `lda`, `ldu`, `ldv`. Only the job 21 path (singular values,
 /// partial U, full V) that the pseudoinverse uses is exercised;
 /// the control flow stays general. The kase-1 deflation guard
-/// replaces the native column-index overrun that the archived evidence
-/// documented on rank-deficient input; the supported polynomial bases
+/// prevents a column-index overrun on rank-deficient input; the supported polynomial bases
 /// never reach that path.
 #[allow(clippy::too_many_lines)]
 fn dsvdc(
@@ -453,11 +444,11 @@ fn dsvdc(
         }
         l += 1;
 
-        // Deflate negligible S(MN). The guard replaces the native
+        // Deflate negligible S(MN). The guard prevents a
         // column-index overrun (kase 1 never runs on the supported
         // bases); returning the failure count keeps the caller's
         // non-convergence contract explicit. `k == mn` aliases the
-        // two rotated V columns in the native (an in-place single-
+        // two rotated V columns (an in-place single-
         // column rotation); that rank-deficient corner is outside
         // the verified domain and is rejected here rather than
         // half-reconstructed.
@@ -592,16 +583,13 @@ fn dsvdc(
     0
 }
 
-/// The pseudoinverse, transcribed from the archived native-verified
-/// scalar adaptation: column-major double conversion, the embedded
+/// The pseudoinverse (scalar): column-major double conversion, the embedded
 /// `dsvdc` (job 21), singular values strictly above the exact double
 /// cutoff `0x3f1a36e2eb1c432d`, the V-reciprocal-U sum where the
 /// first multiplication rounds before the fused multiply-add, and a
 /// final float conversion. `basis` is `area` rows of `terms` floats
 /// (row-major); the returned inverse is `terms` rows of `area`
-/// floats (row-major), matching the native Pixmap layouts. The
-/// native's strict scratch capacity (`16*(area*terms+terms*terms)`
-/// bytes) is not reproduced because this port allocates exactly.
+/// floats (row-major), the layout of the pixel buffers.
 pub(crate) fn calculate_pinv(basis: &[f32], terms: usize, area: usize) -> Result<Vec<f32>> {
     if area < terms || terms == 0 || terms > 6 {
         return Err(Error::InvalidData("invalid Merrill offset basis"));
@@ -659,8 +647,8 @@ pub(crate) fn calculate_pinv(basis: &[f32], terms: usize, area: usize) -> Result
 /// The wrapper's polynomial basis: `terms` columns on an
 /// n*n grid centered at `(float(n)+1)*.5`, first coordinate slowest.
 /// For n < 54 the rows are `[x, y, 1]`; for 54 <= n < 152 they are
-/// `[x*x, y*y, x*y, x, y, 1]`. The native generic n >= 152 branch
-/// (10 cubic terms) is never selected by the fixed sizes.
+/// `[x*x, y*y, x*y, x, y, 1]`. A larger n would need
+/// 10 cubic terms; the fixed sizes never reach it.
 pub(crate) fn polynomial_basis(n: u32) -> (usize, Vec<f32>) {
     let terms: usize = if n < 54 { 3 } else { 6 };
     let n = n as usize;
@@ -689,8 +677,7 @@ pub(crate) fn polynomial_basis(n: u32) -> (usize, Vec<f32>) {
     (terms, basis)
 }
 
-/// The patch worker, transcribed from the archived native-verified
-/// adaptation. One worker over its inclusive row range:
+/// The patch worker: one worker over its inclusive row range:
 /// per-patch polynomial fit through the pseudoinverse, residuals,
 /// correlation acceptance, and row-mean accumulation into the shared
 /// shifted accumulators. The native row-sum column gate is
@@ -957,7 +944,7 @@ fn run_patches_parallel(
 }
 
 /// graineo addition: the polynomial coefficients of one patch (`coef[k][c] = Σ inverse[k][x][y]·d[c]`), bit-identical to
-/// the native loop order "term, then x, then y": every sum still adds its products in x, then y order with the same
+/// the plain loop order "term, then x, then y": every sum still adds its products in x, then y order with the same
 /// fused multiply-adds, but all `T × 3` sums advance together per pixel instead of one after the other, so the
 /// processor overlaps the otherwise serial chains (the order inside each sum, and with it every bit, is unchanged).
 fn patch_coefficients<const T: usize>(data: &[f32], row_stride: usize, inverse: &[f32], n: usize, y0: usize, x0: usize) -> [[f32; 3]; 10] {
@@ -981,7 +968,7 @@ fn patch_coefficients<const T: usize>(data: &[f32], row_stride: usize, inverse: 
     coef
 }
 
-/// [`patch_coefficients`] for any number of terms (≤ 10), in the native loop order.
+/// [`patch_coefficients`] for any number of terms (≤ 10), in the plain loop order.
 fn patch_coefficients_any(data: &[f32], row_stride: usize, inverse: &[f32], terms: usize, n: usize, y0: usize, x0: usize) -> [[f32; 3]; 10] {
     let mut coef = [[0.0_f32; 3]; 10];
     for k in 0..terms {
@@ -1065,11 +1052,11 @@ fn row_offset(accum: &[f32], counts: &[u16], iso: f32, gains: [f64; 3], y: usize
 /// basis, compute the pseudoinverse, run the eight workers in the
 /// documented deterministic order (worker 0..=7, patch rows and
 /// columns ascending) into the shared shifted accumulators, then
-/// apply the final row offsets with the native literal loop bounds.
-/// The accumulators persist across scales, as in the native wrapper.
+/// apply the final row offsets with the literal loop bounds.
+/// The accumulators persist across scales.
 ///
-/// Geometry is validated up front: the native reads patches and
-/// accumulators without clamping, and the supported contract requires
+/// Geometry is validated up front: patches and accumulators
+/// are read without clamping, and the supported contract requires
 /// every worker's patch extent to stay inside the image and the
 /// literal final loops to stay inside the raster.
 pub fn correct(
@@ -1114,7 +1101,7 @@ pub(crate) fn correct_with(
 /// graineo: the geometry checks of [`correct_with`] (factored out for the fits on the card); returns the column limit.
 fn validate(len: usize, width: usize, height: usize, row_stride: usize, rect: [i32; 4]) -> Result<u16> {
     if height < 8 {
-        // The native splits height into eight worker ranges.
+        // The height is split into eight worker ranges.
         return Err(Error::InvalidData("invalid Merrill offset image size"));
     }
     if rect.iter().any(|&v| v < 0) || rect[2] <= rect[0] || rect[3] <= rect[1] {
@@ -1125,9 +1112,7 @@ fn validate(len: usize, width: usize, height: usize, row_stride: usize, rect: [i
     }
     // The final application reads the accumulators one row past its
     // literal row range, so a rect height reaching the image height
-    // would index past the accumulator allocation. The native reads
-    // its own scratch padding there (its accum region is 12*H bytes);
-    // this port rejects instead.
+    // would index past the accumulator allocation: rejected.
     if (rect[3] - rect[1]) as usize >= height {
         return Err(Error::InvalidData("invalid Merrill offset extent"));
     }
@@ -1140,7 +1125,7 @@ fn validate(len: usize, width: usize, height: usize, row_stride: usize, rect: [i
     let x_limit = (rect[2] - rect[0]) as u16;
     let segment = (((rect[3] - rect[1]) / 8) as u16) as u32;
     let step = height / 8;
-    // Validate every worker's patch extent per scale: the native
+    // Validate every worker's patch extent per scale: the worker
     // reads image rows [firstRow, firstRow + patchRows*size) and
     // writes accumulators one row down, without clamping.
     for &size in &SCALES {
@@ -1167,11 +1152,8 @@ fn validate(len: usize, width: usize, height: usize, row_stride: usize, rect: [i
             let last = first_row + rows as usize * size as usize;
             // The workers write accumulators at row+1, so a worker
             // extent ending exactly at the image height would write
-            // the accumulator row `height`, one past this port's
-            // exact allocation. The native tolerates `last == height`
-            // (its reads fit; the shifted write lands in its scratch
-            // padding), so this check is deliberately stricter than
-            // the native's unclamped reads.
+            // the accumulator row `height`, one past the
+            // exact allocation, so `last == height` is rejected too.
             if last >= height {
                 return Err(Error::InvalidData("invalid Merrill offset extent"));
             }
@@ -1259,7 +1241,7 @@ mod tests {
     use super::*;
 
     /// Minimal MT19937 (std::mt19937) so the worker test reproduces the
-    /// archived native-oracle case inputs exactly.
+    /// inputs of the stored reference cases exactly.
     struct Mt19937 {
         state: [u32; 624],
         index: usize,
@@ -1309,13 +1291,10 @@ mod tests {
         hash
     }
 
-    /// The solver chain pin, against the archived native-verified
-    /// oracle: the archived scalar SVD and pseudoinverse adaptations were
-    /// compared byte-for-byte with the native `dsvdc` and pseudoinverse
-    /// (three polynomial SVD states, 374 finite pseudoinverse cases).
-    /// This transcription was then run through the same C++ driver, and
-    /// every basis and inverse float matched this Rust
-    /// port bit for bit on all three scales. These FNV-1a hashes pin
+    /// The solver chain pin: every basis and inverse float matches the
+    /// stored reference values bit for bit on all three scales (three
+    /// polynomial SVD states, 374 finite pseudoinverse cases). These
+    /// FNV-1a hashes pin
     /// the full chain: basis construction, SVD, cutoff, inverse sum
     /// and the final float conversion.
     #[test]
@@ -1486,13 +1465,10 @@ mod tests {
         );
     }
 
-    /// The worker's correlation gate: the archived 48-case structure
-    /// (archived native worker harness, mt19937 seed
-    /// 4737109) over all three scales and all eight worker indices,
-    /// with this port's pseudoinverse (bit-identical to the native
-    /// solver on these bases). The archived native run accepted 104
-    /// of 144 patches and 9,056 row contributions; detection changed
-    /// no pixels.
+    /// The worker's correlation gate: 48 cases (mt19937 seed 4737109) over
+    /// all three scales and all eight worker indices. In the reference
+    /// values 104 of 144 patches and 9,056 row contributions are accepted;
+    /// detection changes no pixels.
     fn fnv1a_bytes(data: &[u8]) -> u64 {
         let mut hash = 0xcbf2_9ce4_8422_2325_u64;
         for &byte in data {
@@ -1502,10 +1478,9 @@ mod tests {
         hash
     }
 
-    /// Per-case combined accumulator hashes from the archived
-    /// native-verified worker, run by the stage driver with the
-    /// archived scalar pinv: FNV over the accum floats, XOR-combined
-    /// with the counts hash and the worker's residual slot hash.
+    /// Per-case combined accumulator reference hashes: FNV over the accum
+    /// floats, XOR-combined with the counts hash and the hash of the
+    /// worker's residual slot.
     const WORKER_CASE_HASHES: [[u64; 16]; 3] = [
         [
             0x8305_4de9_9d4a_fcbb,
@@ -1627,8 +1602,8 @@ mod tests {
                 .unwrap();
                 // Detection reads only: the image must stay unchanged.
                 assert_eq!(image, original, "mode {mode} changed pixels");
-                // Per-case accumulator pin: the archived native-verified
-                // worker's combined accum/counts/residual hash.
+                // Per-case accumulator pin: the combined
+                // accum/counts/residual reference hash.
                 let mut hash = fnv1a_bytes(
                     accum
                         .iter()
@@ -1661,7 +1636,7 @@ mod tests {
                 rows += stats.rows;
             }
         }
-        // Archived native worker run totals.
+        // Totals of the reference cases.
         assert_eq!(patches, 144);
         assert_eq!(accepted, 104);
         assert_eq!(rows, 9_056);
@@ -1721,7 +1696,7 @@ mod tests {
         assert!(counts.iter().all(|&v| v == 0));
     }
 
-    /// graineo: the reordered coefficient sums are bit-identical to the native loop order on all three bases.
+    /// graineo: the reordered coefficient sums are bit-identical to the plain loop order on all three bases.
     #[test]
     fn reordered_coefficients_are_bit_identical() {
         let mut rng = Mt19937::new(7);

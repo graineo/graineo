@@ -67,7 +67,7 @@ pub(crate) struct Params {
     area_um2: f64,
     /// blur of the dye clouds in pixels
     pub(crate) blur: f32,
-    /// size classes ("Wie Film"); `None`: one size ("Gleichmäßig")
+    /// size classes ("Wie Film"; one class for "Gleichmäßig" in a render smaller than the photo); `None`: one size
     pub(crate) classes: Option<GrainClasses>,
     /// pixels of the picture as the kernel's position hash sees them: `[x, y, full width]` of the first pixel
     pub(crate) origin: [u32; 3],
@@ -89,14 +89,20 @@ pub(crate) fn params(s: &Settings, geo: Geo) -> Option<Params> {
     let r = reference()?;
     let scale = geo.scale.max(1e-3);
     let size = s.grain_size.clamp(0.3, 4.0);
-    let strength = (s.grain_amount.clamp(0.0, 1.0) * STRENGTH * preview_damping(scale)) as f64 * r.calibration;
+    let strength = (s.grain_amount.clamp(0.0, 1.0) * STRENGTH) as f64 * r.calibration;
     let blur = 0.65 * size / scale;
     let full_edge = geo.full_w.max(geo.full_h).max(1) as f32;
     let even = s.grain_model_free == crate::film::GRAIN_EVEN;
+    let uniformity = [UNIFORMITY; 3];
+    // blur in pixels of the full picture; a smaller render takes the grain of the full resolution averaged down
+    let full_blur = 0.65 * size / scale.min(1.0);
     let classes = match (&r.classes, even) {
-        (Some(c), false) => Some(GrainClasses::single_hit(c.classes, c.area_spread, c.speed_exponent, false, [UNIFORMITY; 3], blur)),
+        (Some(c), false) => Some(GrainClasses::single_hit(c.classes, c.area_spread, c.speed_exponent, false, uniformity, full_blur)),
+        // one size: as a class of its own only for the averaging
+        _ if scale > 1.0 => Some(GrainClasses::single_hit(1, 1.0, 1.0, false, uniformity, full_blur)),
         _ => None,
-    };
+    }
+    .map(|c| c.averaged_down(scale, [0.0; 2]));
     let [ox, oy] = geo.origin();
     Some(Params {
         pixel_um: FORMAT_MM * 1000.0 * scale / full_edge,
@@ -105,23 +111,6 @@ pub(crate) fn params(s: &Settings, geo: Geo) -> Option<Params> {
         classes,
         origin: [ox as u32, oy as u32, (geo.full_w as f32 / scale).round().max(1.0) as u32],
     })
-}
-
-/// Factor on the strength for a picture rendered smaller than the full picture (preview: `scale` full pixels per
-/// pixel). The kernel blurs the grain after it has counted the crystals per pixel, so a coarse pixel shows more grain
-/// than the same place averaged down from the full-resolution render; measured (σ of L* of a flat patch, amounts 0.3 and
-/// 0.7, −3 … 0 EV against the full-resolution render averaged down to the same size): 1.44 at scale 2, 1.23 at 3,
-/// 1.13 at 4, 1.08 at 5, 1 at 1. The reciprocal, interpolated, keeps the preview's grain as strong as the export's.
-fn preview_damping(scale: f32) -> f32 {
-    const TABLE: [(f32, f32); 6] = [(1.0, 1.0), (2.0, 1.44), (3.0, 1.23), (4.0, 1.13), (5.0, 1.08), (8.0, 1.0)];
-    if scale <= 1.0 {
-        return 1.0;
-    }
-    let i = TABLE.iter().position(|&(k, _)| k >= scale).unwrap_or(TABLE.len() - 1);
-    let (k1, r1) = TABLE[i];
-    let (k0, r0) = TABLE[i.saturating_sub(1)];
-    let r = if k1 > k0 { r0 + (r1 - r0) * ((scale - k0) / (k1 - k0)).clamp(0.0, 1.0) } else { r1 };
-    1.0 / r
 }
 
 /// Pixels around a crop at full resolution that the grain needs to come out inside the crop exactly as in the whole

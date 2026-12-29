@@ -241,7 +241,7 @@ pub fn set_background(on: bool) {
 }
 
 /// Should the quiet background compute CLIP L/14 vectors? Only while improved-aesthetic is the scorer in use (chosen or automatic), the
-/// library is scored in the background and the module is loaded (decision of the user: L/14 only then, or for a
+/// library is scored in the background and the module is loaded (L/14 only then, or for a
 /// "Beste Fotos" run with improved-aesthetic, which computes its own photos in the foreground).
 pub fn wants_l14(db: &Db) -> bool {
     background() && chosen(db) == ScorerKind::Improved && crate::module::usable(&crate::module::CLIP_L14)

@@ -1,4 +1,4 @@
-# Platform facades (web version, phase 1): files, time and threads only through sysdirs::{vfs, clock, thread}, so a
+# Platform facades (for the web version): files, time and threads only through sysdirs::{vfs, clock, thread}, so a
 # browser build can swap them in one place. Checked by scripts/check-web.sh (clippy, only these two lints).
 disallowed-methods = [
     { path = "std::fs::read", reason = "use sysdirs::vfs" },

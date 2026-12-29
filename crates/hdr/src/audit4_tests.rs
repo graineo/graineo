@@ -1,4 +1,4 @@
-//! Audit round 4: targeted checks of the merge core. Tests marked `#[ignore = "audit4: …"]` assert the expected
+//! Targeted checks of the merge core. Tests marked `#[ignore = "audit4: …"]` assert the expected
 //! (correct) behaviour and fail today; run them with `-- --ignored`. The others are sanity checks that pass.
 
 use super::*;

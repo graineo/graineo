@@ -1,6 +1,6 @@
 //! Sidecars written by other programs (Lightroom/Camera Raw, Capture One, DxO PhotoLab, Nikon …).
 //!
-//! Decision of the user (13.12.2026): such a file stays untouched; graineo adds or updates only its own fields
+//! Such a file belongs to the other program and stays untouched; graineo adds or updates only its own fields
 //! (`graineo:` namespace) unless the setting "Fremde Begleitdateien anpassen" (`writeForeignSidecars`, default off)
 //! allows the previous behaviour (graineo also writes rating, label, keywords and texts into it).
 //!

@@ -151,6 +151,11 @@ pub(crate) fn guarded<T>(what: &str, f: impl FnOnce() -> Result<T, String>) -> R
 
 /// Starts `work` on its own thread; if no thread can be started, `failed` gets the error at once.
 pub(crate) fn spawn_job(name: &str, work: impl FnOnce() + Send + 'static, failed: impl FnOnce(String)) {
+    // the user ordered it and waits for it: its rasters go into the library as a job, before upkeep, after the user
+    let work = move || {
+        let _job = library::conn::as_job();
+        work()
+    };
     if let Err(e) = sysdirs::thread::Builder::new().name(name.into()).spawn(work) {
         engine::log(&format!("{name}: no thread: {e}"));
         failed(crate::tr("interner Fehler").to_string());
@@ -843,7 +848,7 @@ mod tests {
         local.unwrap().validate().unwrap();
     }
 
-    /// Review 1.3.0 (logic M2, data safety N3): "Neu berechnen" keeps the selection until the new one is there; a
+    /// "Neu berechnen" keeps the selection until the new one is there; a
     /// cancelled or empty analysis removes only a new, unchanged layer, never one with corrections or a computed one.
     #[test]
     fn ending_without_a_result_keeps_what_the_user_made() {

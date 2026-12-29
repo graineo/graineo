@@ -8,7 +8,9 @@
 //!   `file_text` (since 1.9.1, added without a version step). Per file: the reader owns these rows and rewrites them
 //!   whenever it reads the file, so it can never overwrite what the user set (that lives in the other tables).
 //!
-//! A value set in graineo always goes before the file's. Two tables rather than one with an origin flag: the two
+//! A value set in graineo always goes before the file's. A field the user emptied is set as well: its stored value is
+//! the empty text (`''`), so the file's value stays hidden until something is entered ([`Own`], the one place that says
+//! what a stored value means). Versions before 1.12.3 read `''` as "nothing set". Two tables rather than one with an origin flag: the two
 //! owners write at different times and keys (image vs file), and keeping them apart makes "the reader never
 //! overwrites an edit" a property of the schema instead of a condition in every statement.
 
@@ -58,12 +60,81 @@ fn edited_sql(id: FieldId) -> Option<&'static str> {
     })
 }
 
-/// The value set in graineo for `id` of `image` (empty texts count as none).
+/// What graineo holds of its own for a field of an image. The stored form (column, `image_field` row, and the
+/// `Option<&str>` of the XMP functions) is `None` / `Some("")` / `Some(text)`; only blanks count as nothing set.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Own {
+    /// never set: the file's value shows
+    #[default]
+    Unset,
+    /// emptied by the user: the field is empty, whatever the file says
+    Cleared,
+    Text(String),
+}
+
+impl Own {
+    pub fn from_stored(v: Option<String>) -> Own {
+        match v {
+            None => Own::Unset,
+            Some(t) if t.is_empty() => Own::Cleared,
+            Some(t) if t.trim().is_empty() => Own::Unset,
+            Some(t) => Own::Text(t),
+        }
+    }
+
+    /// A text to set (trimmed); a blank one sets nothing.
+    pub fn set_to(v: &str) -> Own {
+        Own::from_stored(Some(v.trim().to_string()).filter(|t| !t.is_empty()))
+    }
+
+    pub fn stored(&self) -> Option<&str> {
+        match self {
+            Own::Unset => None,
+            Own::Cleared => Some(""),
+            Own::Text(t) => Some(t),
+        }
+    }
+
+    pub fn text(&self) -> Option<&str> {
+        self.stored().filter(|t| !t.is_empty())
+    }
+
+    /// The value in effect: the own one, else the file's; none for an emptied field.
+    pub fn or_file(self, file: impl FnOnce() -> Option<String>) -> Option<String> {
+        match self {
+            Own::Unset => file(),
+            Own::Cleared => None,
+            Own::Text(t) => Some(t),
+        }
+    }
+}
+
+/// The text set in graineo for `id` of `image` (`None`: nothing set, or emptied; [`own`] tells them apart).
 pub fn get(conn: &Connection, image: i64, id: FieldId) -> Option<String> {
-    let sql = edited_sql(id)?;
+    own(conn, image, id).text().map(str::to_string)
+}
+
+/// The own value of `id` of `image`.
+pub fn own(conn: &Connection, image: i64, id: FieldId) -> Own {
+    let Some(sql) = edited_sql(id) else { return Own::Unset };
     let key = meta_fields::def(owner(id)).key;
     let r = if sql.contains("?2") { conn.query_row(sql, params![image, key], |r| r.get::<_, Option<String>>(0)) } else { conn.query_row(sql, [image], |r| r.get::<_, Option<String>>(0)) };
-    r.optional().ok().flatten().flatten().filter(|t| !t.trim().is_empty())
+    Own::from_stored(r.optional().ok().flatten().flatten())
+}
+
+/// The value of `id` read from the file of `image` (`file_text`).
+fn file_value(conn: &Connection, image: i64, id: FieldId) -> Option<String> {
+    conn.prepare_cached("SELECT t.value FROM file_text t JOIN image i ON i.file = t.file WHERE i.id=?1 AND t.key=?2")
+        .and_then(|mut st| st.query_row(params![image, meta_fields::def(owner(id)).key], |r| r.get::<_, String>(0)))
+        .ok()
+        .filter(|t| !t.trim().is_empty())
+}
+
+/// What emptying `id` of `image` stores: [`Own::Cleared`] where a value has to stay hidden (graineo or the file has
+/// one, or the file is not read yet), else nothing.
+fn emptied(conn: &Connection, image: i64, id: FieldId) -> Own {
+    let read = || conn.query_row("SELECT d.text_read = 1 FROM file d JOIN image i ON i.file = d.id WHERE i.id=?1", [image], |r| r.get::<_, bool>(0)).unwrap_or(false);
+    if own(conn, image, id) == Own::Unset && file_value(conn, image, id).is_none() && read() { Own::Unset } else { Own::Cleared }
 }
 
 /// Can `image` have texts set in graineo, apart from its description? (`false`: [`get`] finds none.)
@@ -89,6 +160,8 @@ pub struct Stored {
     pub read: bool,
     /// every field with a value, the one set in graineo before the file's
     pub fields: Vec<(FieldId, String, Origin)>,
+    /// fields the user emptied: they have no value, whatever the file says
+    pub cleared: Vec<FieldId>,
 }
 
 impl Stored {
@@ -103,34 +176,35 @@ pub fn values(conn: &Connection, image: i64) -> Stored {
     let file = conn.query_row("SELECT file, (SELECT text_read FROM file WHERE id=image.file) FROM image WHERE id=?1", [image], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))).optional().ok().flatten();
     let Some((file, text_read)) = file else { return out };
     out.read = text_read == Some(1);
+    let mut take = |id: FieldId, v: Own| match v {
+        Own::Unset => {}
+        Own::Cleared => out.cleared.push(id),
+        Own::Text(t) => out.fields.push((id, t, Origin::Library)),
+    };
     for id in [FieldId::Title, FieldId::Description, FieldId::Copyright] {
-        if let Some(v) = get(conn, image, id) {
-            out.fields.push((id, v, Origin::Library));
-        }
+        take(id, own(conn, image, id));
     }
     let rows = |sql: &str, at: i64| -> Vec<(String, String)> {
         conn.prepare_cached(sql).and_then(|mut st| st.query_map([at], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.flatten().collect())).unwrap_or_default()
     };
     for (k, v) in rows("SELECT key, value FROM image_field WHERE image=?1", image) {
         if let Some(id) = meta_fields::by_key(&k).filter(|id| editable(*id)) {
-            if !v.trim().is_empty() {
-                out.fields.push((id, v, Origin::Library));
-            }
+            take(id, Own::from_stored(Some(v)));
         }
     }
-    {
-        for (k, v) in rows("SELECT key, value FROM file_text WHERE file=?1", file) {
-            if let Some(id) = meta_fields::by_key(&k) {
-                if out.get(id).is_none() && !v.trim().is_empty() {
-                    out.fields.push((id, v, Origin::File));
-                }
+    for (k, v) in rows("SELECT key, value FROM file_text WHERE file=?1", file) {
+        if let Some(id) = meta_fields::by_key(&k) {
+            if out.get(id).is_none() && !out.cleared.contains(&id) && !v.trim().is_empty() {
+                out.fields.push((id, v, Origin::File));
             }
         }
     }
     out
 }
 
-/// Store what was read from a file (inside the caller's transaction): the rows of the file are replaced.
+/// Store what was read from a file (inside the caller's transaction): the rows of the file are replaced. The rows say
+/// what the file holds, also for a field its XMP marks as emptied ([`crate::xmp::CLEARED`]): that mark is an image's
+/// ([`Own::Cleared`], taken over with the sidecar), and a virtual copy still shows the file's value.
 pub fn store_read(conn: &Connection, file: i64, m: &crate::meta_read::FileMeta) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM file_text WHERE file=?1", [file])?;
     let mut st = conn.prepare_cached("INSERT OR REPLACE INTO file_text(file, key, value) VALUES(?1, ?2, ?3)")?;
@@ -157,7 +231,9 @@ pub fn sort_keys(conn: &Connection, id: FieldId) -> R<std::collections::HashMap<
         _ => "NULL",
     };
     let sql = format!(
-        "SELECT id, v FROM (SELECT i.id, COALESCE(NULLIF(TRIM({edited}), ''), (SELECT value FROM file_text WHERE file=i.file AND key=?1)) AS v FROM image i) WHERE v IS NOT NULL AND TRIM(v) <> ''"
+        // '' = emptied ([`Own::Cleared`]): no value, not the file's
+        "SELECT id, v FROM (SELECT id, CASE WHEN own = '' THEN NULL ELSE COALESCE(NULLIF(TRIM(own), ''), (SELECT value FROM file_text WHERE file=f AND key=?1)) END AS v
+                            FROM (SELECT i.id AS id, i.file AS f, {edited} AS own FROM image i)) WHERE v IS NOT NULL AND TRIM(v) <> ''"
     );
     let mut st = conn.prepare(&sql).map_err(f)?;
     let rows = st.query_map([d.key], |r| Ok((r.get::<_, i64>(0)?, SortKey::new(&r.get::<_, String>(1)?)))).map_err(f)?.collect::<rusqlite::Result<_>>().map_err(f)?;
@@ -224,26 +300,26 @@ pub fn cmp_keys(a: Option<&SortKey>, b: Option<&SortKey>, descending: bool) -> s
     }
 }
 
-/// Set `id` of these images to `value` (`None` or blank: removed), in one transaction. Returns the values before
-/// (for ⌘Z, [`restore`]).
-pub fn set(conn: &Connection, images: &[i64], id: FieldId, value: Option<&str>) -> R<Vec<(i64, Option<String>)>> {
-    let value = value.map(str::trim).filter(|v| !v.is_empty());
-    let before: Vec<(i64, Option<String>)> = images.iter().map(|&b| (b, get(conn, b, id))).collect();
-    let items: Vec<(i64, Option<String>)> = images.iter().map(|&b| (b, value.map(str::to_string))).collect();
+/// Set `id` of these images to `value` (`None` or blank: emptied by the user, [`Own::Cleared`]), in one transaction.
+/// Returns the values before (for ⌘Z, [`restore`]).
+pub fn set(conn: &Connection, images: &[i64], id: FieldId, value: Option<&str>) -> R<Vec<(i64, Own)>> {
+    let value = Own::set_to(value.unwrap_or(""));
+    let before: Vec<(i64, Own)> = images.iter().map(|&b| (b, own(conn, b, id))).collect();
+    let items: Vec<(i64, Own)> = images.iter().map(|&b| (b, if value == Own::Unset { emptied(conn, b, id) } else { value.clone() })).collect();
     put(conn, id, &items)?;
     Ok(before)
 }
 
 /// Put the values of [`set`] back.
-pub fn restore(conn: &Connection, id: FieldId, before: &[(i64, Option<String>)]) -> R<()> {
+pub fn restore(conn: &Connection, id: FieldId, before: &[(i64, Own)]) -> R<()> {
     put(conn, id, before)
 }
 
-fn put(conn: &Connection, id: FieldId, items: &[(i64, Option<String>)]) -> R<()> {
+fn put(conn: &Connection, id: FieldId, items: &[(i64, Own)]) -> R<()> {
     let f = |e: rusqlite::Error| e.to_string();
     let tx = conn.unchecked_transaction().map_err(f)?;
     for (image, v) in items {
-        put_quiet(&tx, *image, id, v.as_deref())?;
+        put_quiet(&tx, *image, id, v)?;
         // the sidecar carries the texts (only when writing sidecars is on)
         if let Some(file) = tx.query_row("SELECT file FROM image WHERE id=?1", [image], |r| r.get::<_, i64>(0)).optional().map_err(f)? {
             crate::store::queue_sidecar(&tx, file)?;
@@ -254,10 +330,10 @@ fn put(conn: &Connection, id: FieldId, items: &[(i64, Option<String>)]) -> R<()>
 }
 
 /// Write one value inside the caller's transaction (no sidecar queued, no search update): the reading of a sidecar.
-pub fn put_quiet(conn: &Connection, image: i64, id: FieldId, v: Option<&str>) -> R<()> {
+pub fn put_quiet(conn: &Connection, image: i64, id: FieldId, v: &Own) -> R<()> {
     let f = |e: rusqlite::Error| e.to_string();
     let now = crate::now();
-    let v = v.map(str::trim).filter(|v| !v.is_empty());
+    let v = v.stored().map(str::trim);
     match owner(id) {
         FieldId::Title => {
             conn.execute("INSERT INTO image_meta(image, title) VALUES(?1, ?2) ON CONFLICT(image) DO UPDATE SET title=excluded.title", params![image, v]).map_err(f)?;
@@ -285,14 +361,38 @@ pub fn put_quiet(conn: &Connection, image: i64, id: FieldId, v: Option<&str>) ->
     Ok(())
 }
 
-/// The texts set in graineo in `image_field` (every editable field without a column of its own) as (XMP name,
-/// value): what a sidecar written from the library carries besides title, description, creator and copyright.
-pub fn sidecar_extras(conn: &Connection, image: i64) -> Vec<(&'static str, String)> {
-    FIELDS
-        .iter()
-        .filter(|d| d.editable && !matches!(d.id, FieldId::Title | FieldId::Caption | FieldId::Description | FieldId::Copyright | FieldId::Creator))
-        .filter_map(|d| Some((*d.xmp.first()?, get(conn, image, d.id)?)))
-        .collect()
+/// The own texts of an image as a sidecar written from the library carries them, by XMP name.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SidecarTexts {
+    /// title, description, creator and copyright in their stored form (`Some("")`: emptied)
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub creator: Option<String>,
+    pub copyright: Option<String>,
+    /// every other editable field set or emptied in graineo
+    pub extra: Vec<(&'static str, String)>,
+    /// the fields without an own value, with what the file said when it was read: a packet that marks one of them as
+    /// emptied is out of date (⌘Z), the mark goes and the value comes back
+    pub unset: Vec<(&'static str, Option<String>)>,
+}
+
+pub fn sidecar_texts(conn: &Connection, image: i64) -> SidecarTexts {
+    let mut out = SidecarTexts::default();
+    for id in editable_fields() {
+        let v = own(conn, image, id);
+        let (name, stored) = (xmp_name(id), v.stored().map(str::to_string));
+        if v == Own::Unset {
+            out.unset.push((name, file_value(conn, image, id)));
+        }
+        match id {
+            FieldId::Title => out.title = stored,
+            FieldId::Description => out.description = stored,
+            FieldId::Creator => out.creator = stored,
+            FieldId::Copyright => out.copyright = stored,
+            _ => out.extra.extend(stored.map(|t| (name, t))),
+        }
+    }
+    out
 }
 
 /// The XMP name of an editable field in a sidecar.
@@ -300,32 +400,38 @@ pub fn xmp_name(id: FieldId) -> &'static str {
     meta_fields::def(owner(id)).xmp.first().copied().unwrap_or("dc:rights")
 }
 
-/// Set a text in these sidecars (photos only viewed, with the switch for XMP on); returns the values before.
-pub fn set_sidecars(paths: &[std::path::PathBuf], xmp: &str, value: Option<&str>) -> R<Vec<(std::path::PathBuf, Option<String>)>> {
+/// The editable field an XMP name stands for.
+pub fn by_xmp_name(name: &str) -> Option<FieldId> {
+    editable_fields().find(|id| xmp_name(*id) == name)
+}
+
+/// Set a text in these sidecars (photos only viewed, with the switch for XMP on; `None` or blank: emptied by the
+/// user); returns the values before.
+pub fn set_sidecars(paths: &[std::path::PathBuf], xmp: &str, value: Option<&str>) -> R<Vec<(std::path::PathBuf, Own)>> {
     let mut before = Vec::new();
     for p in paths {
-        let old = crate::xmp::read_limited(p).ok().and_then(|t| crate::xmp::named_text(&t, xmp));
-        crate::xmp::set_texts(p, &[(xmp, value)])?;
-        before.push((p.clone(), old));
+        let old = crate::xmp::read_limited(p).ok().and_then(|t| crate::xmp::stored_text(&t, xmp));
+        crate::xmp::set_texts(p, &[(xmp, Some(value.unwrap_or("")))])?;
+        before.push((p.clone(), Own::from_stored(old)));
     }
     Ok(before)
 }
 
 /// Put the sidecar texts of [`set_sidecars`] back.
-pub fn restore_sidecars(before: &[(std::path::PathBuf, Option<String>)], id: FieldId) -> R<()> {
+pub fn restore_sidecars(before: &[(std::path::PathBuf, Own)], id: FieldId) -> R<()> {
     for (p, v) in before {
-        crate::xmp::set_texts(p, &[(xmp_name(id), v.as_deref())])?;
+        crate::xmp::set_texts(p, &[(xmp_name(id), v.stored())])?;
     }
     Ok(())
 }
 
-/// Copy the own fields (`image_field`) of `from` to `to` where `to` has none (pairs, merging moved photos, copies).
+/// Copy the own fields (`image_field`, emptied ones too) of `from` to `to` where `to` has none (merging moved photos).
 pub fn copy_missing(conn: &Connection, from: i64, to: i64) -> rusqlite::Result<usize> {
     conn.execute("INSERT OR IGNORE INTO image_field(image, key, value, time) SELECT ?2, key, value, time FROM image_field WHERE image=?1", params![from, to])
 }
 
-/// The descriptive texts of an exported file: the value set in graineo (library photos, `image > 0`), else the one
-/// of the original (its EXIF/IPTC/XMP and its sidecar, [`crate::meta_read`]). The fields the catalogue marks as
+/// The descriptive texts of an exported file: the value set in graineo (library photos, `image > 0`; an emptied field
+/// has none), else the one of the original (its EXIF/IPTC/XMP and its sidecar, [`crate::meta_read`]). The fields the catalogue marks as
 /// personal (title, description, contact, places …) only with the level "Alles" (`personal`), the others (creator,
 /// copyright, credit, source, usage terms) always. Serial numbers and other read-only fields never.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -340,7 +446,7 @@ pub struct ExportTexts {
 
 pub fn for_export(conn: Option<&Connection>, image: i64, original: &std::path::Path, personal: bool) -> ExportTexts {
     let file = crate::meta_read::read(original);
-    let pick = |id: FieldId| conn.filter(|_| image > 0).and_then(|c| get(c, image, id)).or_else(|| file.text(id).map(str::to_string));
+    let pick = |id: FieldId| conn.filter(|_| image > 0).map_or(Own::Unset, |c| own(c, image, id)).or_file(|| file.text(id).map(str::to_string));
     ExportTexts {
         creator: pick(FieldId::Creator),
         copyright: pick(FieldId::Copyright),
@@ -381,7 +487,7 @@ mod tests {
         let (a, b) = (20, 21);
         for id in editable_fields() {
             let before = set(&db.conn, &[a, b], id, Some(" Wert ")).unwrap();
-            assert_eq!(before, vec![(a, None), (b, None)]);
+            assert_eq!(before, vec![(a, Own::Unset), (b, Own::Unset)]);
             assert_eq!(get(&db.conn, a, id).as_deref(), Some("Wert"));
             let before2 = set(&db.conn, &[a], id, Some("")).unwrap();
             assert_eq!(get(&db.conn, a, id), None);
@@ -397,6 +503,8 @@ mod tests {
         assert!(set(&db.conn, &[a], FieldId::Software, Some("x")).is_err());
         // RAW+JPEG pair: the JPEG's creator goes to the RAW that has none; a virtual copy starts with the texts
         set(&db.conn, &[b], FieldId::Creator, None).unwrap();
+        assert!(crate::pairs::transfer_of(&db, a, b).unwrap().texts.is_empty(), "emptied on the RAW: nothing goes there");
+        restore(&db.conn, FieldId::Creator, &[(b, Own::Unset)]).unwrap();
         let t = crate::pairs::transfer_of(&db, a, b).unwrap();
         assert!(t.texts.contains(&(FieldId::Creator, "C".to_string())), "{t:?}");
         crate::pairs::apply_transfer(&db, b, 11, &t).unwrap();
@@ -569,8 +677,8 @@ mod library_tests {
         assert_eq!(values(&db.conn, 20).get(FieldId::City), Some(("Eigene Stadt", Origin::Library)));
         assert_eq!(values(&db.conn, 21).get(FieldId::City), Some(("Neue Datei-Stadt", Origin::File)));
         assert_eq!(values(&db.conn, 21).get(FieldId::ContactEmail), None, "gone from the file: gone");
-        // removing the own value shows the file's again
-        set(&db.conn, &[20], FieldId::City, None).unwrap();
+        // nothing set of its own: the file's shows again
+        restore(&db.conn, FieldId::City, &[(20, Own::Unset)]).unwrap();
         assert_eq!(values(&db.conn, 20).get(FieldId::City), Some(("Neue Datei-Stadt", Origin::File)));
         // every editable field round trips through set/get/restore
         for id in editable_fields() {
@@ -581,6 +689,26 @@ mod library_tests {
         // a file not read yet: the panel falls back to the file
         db.conn.execute("UPDATE file SET text_read=0 WHERE id=10", []).unwrap();
         assert!(!values(&db.conn, 20).read);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Reported: a field emptied in the Info panel showed the file's text again. It stays empty, also after the file is
+    /// read again; ⌘Z brings the file's value back.
+    #[test]
+    fn emptied_field_stays_empty() {
+        let (d, db) = library("emptied");
+        db.conn.execute_batch("INSERT INTO file(id, folder, name, format, text_read) VALUES(10, 1, 'a.jpg', 'JPG', 1); INSERT INTO image(id, file) VALUES(20, 10);").unwrap();
+        for id in editable_fields() {
+            store_read(&db.conn, 10, &meta(&[(id, "Datei")])).unwrap();
+            let before = set(&db.conn, &[20], id, None).unwrap();
+            assert_eq!(values(&db.conn, 20).get(id), None, "{id:?} stays empty");
+            assert!(!sort_keys(&db.conn, id).unwrap().contains_key(&20), "{id:?} sorts as empty");
+            store_read(&db.conn, 10, &meta(&[(id, "Datei neu")])).unwrap();
+            assert_eq!(values(&db.conn, 20).get(id), None, "{id:?} stays empty after a new read");
+            restore(&db.conn, id, &before).unwrap();
+            assert_eq!(values(&db.conn, 20).get(id), Some(("Datei neu", Origin::File)), "{id:?} back by undo");
+        }
         drop(db);
         let _ = std::fs::remove_dir_all(&d);
     }

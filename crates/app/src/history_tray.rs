@@ -137,7 +137,7 @@ impl App {
                 let changed = self.export_marks.changed.clone();
                 if !changed.is_empty() && !self.show_export {
                     let ctx = ui.ctx().clone();
-                    self.export_requested(&ctx, changed);
+                    self.export_changed_again(&ctx, changed);
                 }
             }
             Some(1) => self.history_tray.all_exports = !all,

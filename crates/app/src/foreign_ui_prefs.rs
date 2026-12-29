@@ -1,5 +1,5 @@
 //! Settings → Library, group "Fremdbestand": the switch "Fremde Begleitdateien anpassen", the mapping of foreign
-//! labels with every remembered answer ("Fremdetiketten zuordnen …", scenario C: a new mapping without importing
+//! labels with every remembered answer ("Fremdetiketten zuordnen …": a new mapping without importing
 //! again, applied in the background as one undo step), and the one-time question about photos whose pink became
 //! purple before 1.9.4.
 //!

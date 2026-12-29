@@ -1,4 +1,4 @@
-//! The side panels of the module Print in the main layout (P5a, `docs/plan-p5a-dunkelkammer-schiene.md`, step S7b):
+//! The side panels of the module Print in the main layout:
 //! on the left the rail of the area (the home fach DRUCKEN, the library, Look, Import, Export, Activity; `left_host.rs`)
 //! and beside it the fach chosen there; in the middle the page preview; on the right only the page overview
 //! (`print_pages.rs`), never the Develop tray (the print is made of a finished photo, Develop beside it would be a

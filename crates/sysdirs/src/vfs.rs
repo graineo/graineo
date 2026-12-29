@@ -3,7 +3,7 @@
 //! Natively these are thin `#[inline]` wrappers and aliases of `std::fs` – the same calls, no run-time difference.
 //! In a browser build (`wasm32-unknown-unknown`) `std::fs` only returns `Unsupported`; there this module will route
 //! paths to the browser (chosen folders through the I/O worker, the app's own data in OPFS, embedded data in memory;
-//! web version, phase 2). Until then the browser build compiles against the same `std::fs`, so callers already go
+//! web version). Until then the browser build compiles against the same `std::fs`, so callers already go
 //! through this module and nothing else has to change later.
 //!
 //! Engine crates must not call `std::fs` functions or name `std::fs::File`/`OpenOptions` directly (clippy

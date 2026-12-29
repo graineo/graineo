@@ -32,6 +32,10 @@ pub struct DisplayRender {
     /// the live thumbnail through the frame, only for a render asked for while a slider is dragged (otherwise the
     /// thumbnail is reduced from the render in the background, `App::thumb_from_render`)
     pub thumb: Option<Pixels>,
+    /// the settings ask for the neural denoising and the render was made without it (its image is not there yet): not
+    /// the photo as set, so nothing made from it is stored
+    #[serde(default)]
+    pub lacks_ai: bool,
 }
 
 impl DisplayRender {
@@ -57,7 +61,7 @@ impl DisplayRender {
                 )
             },
         );
-        DisplayRender { width, height, rgb, image, clip, shown, hist, thumb }
+        DisplayRender { width, height, rgb, image, clip, shown, hist, thumb, lacks_ai: false }
     }
 }
 

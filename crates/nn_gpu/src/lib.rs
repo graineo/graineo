@@ -19,9 +19,7 @@
 //!   own equality test against its processor engine (`scripts/gpu-equivalence.sh`, Metal and lavapipe).
 //!
 //! Users: the neural denoising (`rawdev::ai_denoise_gpu`), TOPIQ (`library::aesthetic::topiq_gpu`), the scene classes
-//! (`library::oneformer_gpu`), the depth network (`segment::depth_gpu`). How further
-//! networks (OneFormer, LaMa, depth, the SAM encoder) and a translator from ONNX/tract plans fit on it:
-//! docs/konzept-nn-gpu-2026-12-12.md.
+//! (`library::oneformer_gpu`), the depth network (`segment::depth_gpu`).
 
 mod graph;
 pub mod kernels;

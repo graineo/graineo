@@ -1187,7 +1187,7 @@ impl LibraryView {
             // closed (also after the result): the window and its thumbnails go away, the session stays (tray)
             Answer::Cancel => self.import_window_closed(imp, ctx),
             // the service's order goes on without the window: it closes completely (thumbnails freed); the first time,
-            // graineo asks whether it may send a system notice at the end (E4)
+            // graineo asks whether it may send a system notice at the end
             Answer::Primary if running => {
                 crate::system_notice::ask_if(ctx, imp.notify);
                 self.import_window_closed(imp, ctx);
@@ -1327,7 +1327,7 @@ impl LibraryView {
         let (small, large) = (preview::small(), preview::large());
         let (mut smalls, mut larges) = (Vec::new(), Vec::new());
         let mut staged_n = 0;
-        // the thumbnail of the window: kept for the order when it was queued (G8), else still in the staging folder
+        // the thumbnail of the window: kept for the order when it was queued, else still in the staging folder
         let staged_of = |source: &Path| kept.get(source).filter(|p| p.is_file()).cloned().or_else(|| thumbs::staged(source));
         // RAW+JPEG: the window read only the JPEG half; the same photo serves the RAW's small preview too
         let mut staged_pair: HashMap<(PathBuf, String), PathBuf> = HashMap::new();
@@ -1358,7 +1358,7 @@ impl LibraryView {
         }
         engine::log(&format!("import: {} small previews ({staged_n} from the import window) and {} offline copies queued{}", smalls.len(), larges.len(), if big { ", large ones in the background" } else { "" }));
         if big {
-            // a big import: 60 000 developments must not stand before every other preview (G14)
+            // a big import: 60 000 developments must not stand before every other preview
             e.soon(smalls);
             e.background(larges);
         } else {
@@ -1664,7 +1664,7 @@ fn result_view(ui: &mut egui::Ui, f: &Finished) -> (bool, bool) {
         for r in &f.rows {
             dialog::text(ui, r);
         }
-        // the same content at another place of the library: taken in all the same, one line with "Zeigen" (F5)
+        // the same content at another place of the library: taken in all the same, one line with "Zeigen"
         if f.twins_new > 0 {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -1941,7 +1941,7 @@ fn finished_view(mode: Mode, source: Option<&Path>, e: &ci::Outcome, preset: Opt
 }
 
 /// Details of what the copies made: the folders (relative to the target, with their files), files that got another
-/// name, photos placed by the file date (concept: shown only in the result, never asked before).
+/// name, photos placed by the file date (shown only in the result, never asked before).
 fn made_details(k: &ci::Report, extra: &serde_json::Value) -> Vec<String> {
     let Some(target) = extra["target"].as_str().map(Path::new) else { return Vec::new() };
     if k.target_files.is_empty() {

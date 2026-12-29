@@ -232,8 +232,8 @@ fn measure_scales() {
     if !available() {
         return;
     }
-    for (amount, ev) in [(0.7f32, -1.0f32), (0.7, 0.0), (0.7, -3.0), (0.3, -1.0)] {
-        let s = film_grain(amount, 1.0, "");
+    for (amount, ev, size, model) in [(0.7f32, -1.0f32, 1.0, ""), (0.7, 0.0, 1.0, ""), (0.7, -3.0, 1.0, ""), (0.3, -1.0, 1.0, ""), (0.5, -1.0, 2.0, ""), (0.5, -1.0, 1.0, "even"), (0.5, -1.0, 2.0, "even")] {
+        let s = film_grain(amount, size, model);
         let v = (graineo_color::srgb_encode(0.18 * 2f32.powf(ev)) * 65535.0).round() as u16;
         let mut big = Rgb16 { width: 3000, height: 240, data: vec![v; 3000 * 240 * 3] };
         apply_rgb16(&mut big, &s, Geo::full(3000, 240));
@@ -254,7 +254,7 @@ fn measure_scales() {
             let mut small = Rgb16 { width: w, height: h, data: vec![v; w * h * 3] };
             apply_rgb16(&mut small, &s, Geo { full_w: 3000, full_h: 240, scale: k as f32, ..Geo::full(w, h) });
             let ss = sigma(&small.data.chunks_exact(3).map(|p| lstar(p[1])).collect::<Vec<_>>());
-            eprintln!("amount {amount} ev {ev} scale {k}: down {:.3} small {ss:.3} ratio small/down {:.2}", sigma(&down), ss / sigma(&down));
+            eprintln!("amount {amount} ev {ev} size {size} {model} scale {k}: down {:.3} small {ss:.3} ratio small/down {:.2}", sigma(&down), ss / sigma(&down));
         }
     }
 }

@@ -2,8 +2,7 @@
 //!
 //! egui leaves a focused text field on Esc in `begin_pass` and popups, "?" cards and the filmstrip filter close
 //! themselves while they are drawn – the app's key chains (`App::shortcuts`, `darkroom_shortcuts`) run before
-//! that and would otherwise also take the next layer away (e.g. jump to the grid). One Esc, one layer (R1 in
-//! docs/konzept-schliessen-esc-2026-12-10.md). The central owner of Esc (`escape.rs`) follows in 1.10.
+//! that and would otherwise also take the next layer away (e.g. jump to the grid). One Esc, one layer.
 //!
 //! Test aid `GRAINEO_ESC_TRACE=1` (with `GRAINEO_DATA_DIR`): every effect of Esc as one line `esc: <layer>` on stderr.
 

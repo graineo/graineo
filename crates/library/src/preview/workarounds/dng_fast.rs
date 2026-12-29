@@ -1,7 +1,7 @@
 //! Workaround `dng_fast`: embedded preview JPEG of a DNG read straight from the file.
 //!
-//! - **Gap in rawler:** rawler has no way to read only part of a file. `RawSource::new` maps the whole file with
-//!   `populate` and `WillNeed`/`Sequential`, so every thumbnail reads all of it (20-80 MB), and a source built from the
+//! - **Gap in rawler:** rawler has no way to read only part of a file. `RawSource::new` reads the whole
+//!   file, so every thumbnail reads all of it (20-80 MB), and a source built from the
 //!   start of the file alone cannot reach a preview stored behind the raw data. (Decoding the preview itself works:
 //!   from the whole file rawler gives the same image.)
 //! - **Affected files:** DNG from cameras and converters with a JPEG preview in IFD0 or a SubIFD (NewSubFileType 1,

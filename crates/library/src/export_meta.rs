@@ -654,6 +654,58 @@ mod tests {
         assert_eq!(crate::xmp::named_text(&s, "dc:description").as_deref(), Some(d));
     }
 
+    /// Every field given arrives in every format, also with a creator (ImageIO dropped label, country and more when the
+    /// creator was given twice).
+    #[test]
+    fn a_creator_costs_no_other_field() {
+        let d = std::env::temp_dir().join(format!("graineo-export-fields-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let img = image::DynamicImage::ImageRgb8(image::RgbImage::new(64, 48));
+        let original = d.join("original.jpg");
+        img.save(&original).unwrap();
+        let fields = ExportFields {
+            personal: true,
+            stars: 3,
+            label: "Rot".into(),
+            keywords: vec!["Dom".into(), "Rhein".into()],
+            title: Some("Titel".into()),
+            description: Some("a < b".into()),
+            creator: Some("Anna; Ben".into()),
+            copyright: Some("© A".into()),
+            texts: vec![
+                ("xmpRights:UsageTerms", "privat".into()),
+                ("photoshop:Instructions", "Anweisung".into()),
+                ("Iptc4xmpCore:CiAdrCity", "Bonn".into()),
+                ("Iptc4xmpCore:CiEmailWork", "a@example.org".into()),
+                ("Iptc4xmpCore:Location", "Dom".into()),
+                ("photoshop:City", "Köln".into()),
+                ("photoshop:Country", "Deutschland".into()),
+            ],
+            ..Default::default()
+        };
+        for ext in ["jpg", "tif", "png"] {
+            let p = d.join(format!("out.{ext}"));
+            if ext == "tif" {
+                let mut f = std::io::BufWriter::new(std::fs::File::create(&p).unwrap());
+                tiff::encoder::TiffEncoder::new(&mut f).unwrap().write_image::<tiff::encoder::colortype::RGB8>(64, 48, &vec![0u8; 64 * 48 * 3]).unwrap();
+            } else {
+                img.save(&p).unwrap();
+            }
+            write(&p, &original, &fields).unwrap();
+            let data = std::fs::read(&p).unwrap();
+            let all = String::from_utf8_lossy(&data);
+            let x = &all[all.rfind("<x:xmpmeta").unwrap()..];
+            let x = &x[..x.find("</x:xmpmeta>").unwrap()];
+            let mut want: Vec<(&str, &str)> = fields.texts.iter().map(|(n, v)| (*n, v.as_str())).collect();
+            want.extend([("xmp:Label", "Rot"), ("dc:subject", "Dom; Rhein"), ("dc:title", "Titel"), ("dc:description", "a < b"), ("dc:creator", "Anna; Ben"), ("dc:rights", "© A"), ("xmp:Rating", "3")]);
+            for (n, v) in want {
+                assert_eq!(crate::xmp::named_text(x, n).as_deref(), Some(v), "{ext} {n}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn jpeg_keeps_image_and_gets_exif_and_xmp() {
         let j = jpeg_bytes();
@@ -686,7 +738,7 @@ mod tests {
         assert!(!plain.contains("hierarchicalSubject"));
     }
 
-    /// Review N4: a huge title (Lightroom allows megabytes) neither removes the other metadata nor the copyright.
+    /// A huge title (Lightroom allows megabytes) neither removes the other metadata nor the copyright.
     #[test]
     fn huge_title_keeps_the_other_metadata() {
         let j = jpeg_bytes();

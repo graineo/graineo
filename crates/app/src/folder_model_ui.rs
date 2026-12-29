@@ -1,6 +1,6 @@
 //! The folder model in the interface (`library::folder_model`): the question before a folder only partly in the
-//! library is taken in as a whole (F10), "Zeigen" for photos whose content is in the library at another place (F5),
-//! the one-line notice for new files in a selection (F4), and expanding the folder just added (F2).
+//! library is taken in as a whole, "Zeigen" for photos whose content is in the library at another place,
+//! the one-line notice for new files in a selection, and expanding the folder just added.
 //!
 //! Submodule of `library_ui` (accesses its fields).
 

@@ -1,4 +1,4 @@
-//! Measurement for the computation planning (gates P0 and P2): how long a visible film preview (2400 px) takes while
+//! Measurement for the computation planning: how long a visible film preview (2400 px) takes while
 //! background film renders at full resolution run on the same machine – the background holds the film lock for a whole
 //! image, the visible preview waits behind it. Prints isolated and contended times (p50/p95/max) and when the
 //! background finished. Only with `GRAINEO_MEASURE_FILM_GATE=<X3F file>` (a copy, only read); skipped otherwise.
@@ -103,7 +103,7 @@ fn background_intent() {
     }
 }
 
-/// Measurement for gate P5: a full-resolution crop of a Sigma photo while its whole image (with film) is being
+/// Measurement: a full-resolution crop of a Sigma photo while its whole image (with film) is being
 /// rendered – before the shared base the crop waited for the whole image under the session lock. Prints the crop
 /// time alone and during the whole image. Only with `GRAINEO_MEASURE_REGION_DURING_FULL=<X3F file>`.
 #[test]

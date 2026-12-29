@@ -667,7 +667,7 @@ mod tests {
             (65535.0, 65535),
             (70000.0, 65535),
         ];
-        // Oracle: the native restored-image step, checked with a native bound harness.
+        // Stored reference values of the restored-image step at its bounds.
         for (count, expected) in cases {
             assert_eq!(
                 color_mode_tone_index(ColorModeSensor::Quattro, count),

@@ -1276,7 +1276,7 @@ fn add_outside(db: &Db, outside: &[PathBuf], source: Option<&Path>, fenced: bool
                 }
                 let sub = e.path();
                 // below a chosen (whole) folder only the subfolders the user saw and left out; a subfolder without
-                // photos now comes in when photos turn up there (folder model F1)
+                // photos now comes in when photos turn up there
                 if !way.contains(&sub) && (!chosen.contains(a) || holding.contains(sub.as_path())) {
                     excluded.push(format!("{rel}{}/", crate::nfc(&e.file_name().to_string_lossy())));
                 }
@@ -1296,7 +1296,7 @@ fn add_outside(db: &Db, outside: &[PathBuf], source: Option<&Path>, fenced: bool
             }
             // chosen folders: their own exclusion lifted (a folder chosen now that was left out in an earlier round)
             for (rel, _) in &chosen_rels {
-                // a chosen folder is whole: its subfolders, also later ones, come in (folder model, user's decision F1)
+                // a chosen folder is whole: its subfolders, also later ones, come in
                 tx.execute("DELETE FROM excluded_path WHERE root = ?1 AND rel = ?2", params![id, rel]).map_err(f)?;
                 tx.execute("DELETE FROM excluded_path WHERE root = ?1 AND rel = ?2", params![id, crate::manage::partial_marker(rel)]).map_err(f)?;
             }
@@ -2156,7 +2156,7 @@ mod tests {
         }
     }
 
-    /// I1 (review 1.9.0): the SHA-256 check of a copy reads the drive, not the file cache. A copy leaves no pages in
+    /// The SHA-256 check of a copy reads the drive, not the file cache. A copy leaves no pages in
     /// the cache, and the check drops the pages of a file that is cached (a copy of an earlier process) before
     /// reading it; afterwards nothing of it is cached, so no byte of the check came from memory.
     #[cfg(any(target_os = "macos", target_os = "linux"))]

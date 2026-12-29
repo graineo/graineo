@@ -734,7 +734,7 @@ mod tests {
         sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos() as i64
     }
 
-    /// B6 of the third audit: an ordinary photo that comes into the library after a merged photo was removed never
+    /// An ordinary photo that comes into the library after a merged photo was removed never
     /// takes its file or image id (the database alone gives the highest id again) – so ⌘Z can bring the merged photo
     /// back, and the new photo does not meet its previews and cache files.
     #[test]
@@ -761,7 +761,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir2);
     }
 
-    /// N2/B4: a merged photo is noted as unfinished when it is created and until its first result is there; the note
+    /// A merged photo is noted as unfinished when it is created and until its first result is there; the note
     /// carries what is needed to put its stack back.
     /// Jobs that end at the same moment take their photos off one list: none of them brings back another's.
     #[test]
@@ -870,7 +870,7 @@ mod tests {
         let c2 = create(&db, "hdr", &[1, 2], 1, "{}", 1).unwrap();
         let n2: String = db.conn.query_row("SELECT name FROM file WHERE id = ?1", [c2.file], |r| r.get(0)).unwrap();
         assert_eq!(n2, "IMG_2-HDR-2.dng");
-        // the merges of exactly these frames, in any order (QA 1.5.0-test.5: a second HDR of the same frames unasked)
+        // the merges of exactly these frames, in any order (before: a second HDR of the same frames unasked)
         assert_eq!(made_from(&db.conn, &[3, 1, 2]), vec![c.file]);
         assert_eq!(made_from(&db.conn, &[2, 1]), vec![c2.file]);
         assert!(made_from(&db.conn, &[1, 3]).is_empty());
@@ -1195,7 +1195,7 @@ mod tests {
     }
 }
 
-/// Tests of the fourth audit that show open findings (ignored).
+/// Further checks; the ones that show open findings are ignored.
 #[cfg(test)]
 #[path = "merge_audit4_tests.rs"]
 mod audit4;

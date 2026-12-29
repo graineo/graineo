@@ -139,9 +139,9 @@ fn f32_slider(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::ops::Rang
     r
 }
 
-/// Draw `ui` enabled only when `on` (the slider keeps its place, dimmed).
-fn enabled(ui: &mut egui::Ui, on: bool, add: impl FnOnce(&mut egui::Ui) -> bool) -> bool {
-    ui.add_enabled_ui(on, add).inner
+/// Draw `add` locked while there is a `reason` (the slider keeps its place, dimmed, and says why: [`lr::locked`]).
+fn locked(ui: &mut egui::Ui, reason: Option<String>, add: impl FnOnce(&mut egui::Ui) -> bool) -> bool {
+    lr::locked(ui, reason.as_deref(), add)
 }
 
 // --- white balance -----------------------------------------------------------------------------
@@ -228,8 +228,8 @@ fn exposure(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool
 /// With a film, its curve replaces the camera's tone curve: contrast (and with Sigma highlights and shadows) have no
 /// effect then.
 fn contrast(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
-    let on = !s.film.is_active();
-    enabled(ui, on, |ui| match doc {
+    let lock = crate::lock_reason::film_curve(s);
+    locked(ui, lock, |ui| match doc {
         Some(_) => pct(ui, "Kontrast", &mut s.contrast, "Steilheit der Tonkurve in den Mitteltönen", None),
         None => lr::slider(ui, "Kontrast", &mut s.contrast, -2.0..=2.0, 0.0, 0.05),
     })
@@ -239,8 +239,8 @@ fn highlights(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bo
     match doc {
         Some(_) => shadows_highlights(s, |s| pct_range(ui, "Lichter", &mut s.highlight, "Helle Bildbereiche örtlich abdunkeln (−) oder aufhellen (+)", None, tone_range(lr::HistRegion::Highlights, true))),
         None => {
-            let on = !s.film.is_active();
-            enabled(ui, on, |ui| shadows_highlights(s, |s| lr::slider(ui, "Lichter", &mut s.highlight, tone_range(lr::HistRegion::Highlights, false), 0.0, 0.05)))
+            let lock = crate::lock_reason::film_curve(s);
+            locked(ui, lock, |ui| shadows_highlights(s, |s| lr::slider(ui, "Lichter", &mut s.highlight, tone_range(lr::HistRegion::Highlights, false), 0.0, 0.05)))
         }
     }
 }
@@ -259,8 +259,8 @@ fn shadows(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool 
     match doc {
         Some(_) => shadows_highlights(s, |s| pct_range(ui, "Tiefen", &mut s.shadow, "Dunkle Bildbereiche örtlich aufhellen (+) oder abdunkeln (−)", None, tone_range(lr::HistRegion::Shadows, true))),
         None => {
-            let on = !s.film.is_active();
-            enabled(ui, on, |ui| shadows_highlights(s, |s| lr::slider(ui, "Tiefen", &mut s.shadow, tone_range(lr::HistRegion::Shadows, false), 0.0, 0.05)))
+            let lock = crate::lock_reason::film_curve(s);
+            locked(ui, lock, |ui| shadows_highlights(s, |s| lr::slider(ui, "Tiefen", &mut s.shadow, tone_range(lr::HistRegion::Shadows, false), 0.0, 0.05)))
         }
     }
 }
@@ -268,13 +268,13 @@ fn shadows(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool 
 /// Whites and blacks: other cameras before their tone curve; Sigma as the end points of its tone curve
 /// (`develop::tone_levels`), which the film curve replaces (dimmed with film, as contrast).
 fn whites(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
-    let on = doc.is_some() || !s.film.is_active();
-    enabled(ui, on, |ui| pct32(ui, "Weiß", &mut s.raw.whites, "Weißpunkt: hellste Töne heller (+) oder zurückgenommen (−)", None))
+    let lock = if doc.is_some() { None } else { crate::lock_reason::film_curve(s) };
+    locked(ui, lock, |ui| pct32(ui, "Weiß", &mut s.raw.whites, "Weißpunkt: hellste Töne heller (+) oder zurückgenommen (−)", None))
 }
 
 fn blacks(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
-    let on = doc.is_some() || !s.film.is_active();
-    enabled(ui, on, |ui| pct32(ui, "Schwarz", &mut s.raw.blacks, "Schwarzpunkt: tiefste Töne heller (+) oder satter (−)", None))
+    let lock = if doc.is_some() { None } else { crate::lock_reason::film_curve(s) };
+    locked(ui, lock, |ui| pct32(ui, "Schwarz", &mut s.raw.blacks, "Schwarzpunkt: tiefste Töne heller (+) oder satter (−)", None))
 }
 
 fn fill_light(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
@@ -298,16 +298,16 @@ fn sky_protect(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> boo
 
 /// Vibrance and saturation do nothing on a monochrome photo.
 fn vibrance(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
-    let on = !s.monochrome;
-    enabled(ui, on, |ui| match doc {
+    let lock = crate::lock_reason::colour_only(s);
+    locked(ui, lock, |ui| match doc {
         Some(_) => pct32(ui, "Dynamik", &mut s.vibrance, "Hebt blasse Farben stärker an als kräftige", Some(lr::GRADIENT_SAT)),
         None => f32_slider(ui, "Dynamik", &mut s.vibrance, -1.0..=1.0, 0.0, 0.01, "Hebt blasse Farben stärker an als kräftige", Some(lr::GRADIENT_SAT)),
     })
 }
 
 fn saturation(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
-    let on = !s.monochrome;
-    enabled(ui, on, |ui| match doc {
+    let lock = crate::lock_reason::colour_only(s);
+    locked(ui, lock, |ui| match doc {
         Some(_) => pct32(ui, "Sättigung", &mut s.saturation, "Alle Farben gleichmäßig kräftiger oder blasser", Some(lr::GRADIENT_SAT)),
         None => f32_slider(ui, "Sättigung", &mut s.saturation, -1.0..=1.0, 0.0, 0.01, "Alle Farben gleichmäßig kräftiger oder blasser", Some(lr::GRADIENT_SAT)),
     })
@@ -344,8 +344,8 @@ fn vignette(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
 }
 
 fn vignette_mid(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
-    let on = s.vignette != 0.0;
-    enabled(ui, on, |ui| f32_slider(ui, "Mittelpunkt", &mut s.vignette_mid, 0.0..=1.0, 0.5, 0.01, "Wie weit die Vignette zur Mitte reicht", None))
+    let lock = (s.vignette == 0.0).then(|| crate::lock_reason::at_zero("Vignette"));
+    locked(ui, lock, |ui| f32_slider(ui, "Mittelpunkt", &mut s.vignette_mid, 0.0..=1.0, 0.5, 0.01, "Wie weit die Vignette zur Mitte reicht", None))
 }
 
 fn grain(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
@@ -355,13 +355,13 @@ fn grain(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
 }
 
 fn grain_size(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
-    let on = s.grain_amount > 0.0;
-    enabled(ui, on, |ui| f32_slider(ui, "Korngröße", &mut s.grain_size, 0.5..=3.0, 1.0, 0.05, "Klein = feinkörniger Film (Pan F, Acros), groß = Push/High-ISO (Tri-X, Delta 3200)", None))
+    let lock = crate::lock_reason::needs(s.grain_amount, "Korn");
+    locked(ui, lock, |ui| f32_slider(ui, "Korngröße", &mut s.grain_size, 0.5..=3.0, 1.0, 0.05, "Klein = feinkörniger Film (Pan F, Acros), groß = Push/High-ISO (Tri-X, Delta 3200)", None))
 }
 
 fn grain_rough(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
-    let on = s.grain_amount > 0.0;
-    enabled(ui, on, |ui| f32_slider(ui, "Rauigkeit", &mut s.grain_rough, 0.0..=1.0, 0.5, 0.01, "Gleichmäßiges ↔ unregelmäßiges Korn", None))
+    let lock = crate::lock_reason::needs(s.grain_amount, "Korn");
+    locked(ui, lock, |ui| f32_slider(ui, "Rauigkeit", &mut s.grain_rough, 0.0..=1.0, 0.5, 0.01, "Gleichmäßiges ↔ unregelmäßiges Korn", None))
 }
 
 
@@ -448,16 +448,16 @@ fn tenth(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::ops::RangeIncl
     r
 }
 fn ca_profile(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
-    let on = s.ca_mode == develop::lens::CaMode::Profile;
-    enabled(ui, on, |ui| tenth(ui, "Stärke", &mut s.ca_profile, 0.0..=2.0, 1.0, "Objektivprofil: Sigmas Korrekturdaten für dieses Objektiv, Stärke 0 … 2 (1 = Standard)", None))
+    let lock = crate::lock_reason::fringe_mode(s, develop::lens::CaMode::Profile);
+    locked(ui, lock, |ui| tenth(ui, "Stärke", &mut s.ca_profile, 0.0..=2.0, 1.0, "Objektivprofil: Sigmas Korrekturdaten für dieses Objektiv, Stärke 0 … 2 (1 = Standard)", None))
 }
 fn ca_red(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
-    let on = s.ca_mode == develop::lens::CaMode::Manual;
-    enabled(ui, on, |ui| tenth(ui, "Rot", &mut s.ca_red, -2.0..=2.0, 0.0, "Manuell: zieht den Rotkanal zur Mitte (+) oder zum Rand (−)", Some(FRINGE_RED)))
+    let lock = crate::lock_reason::fringe_mode(s, develop::lens::CaMode::Manual);
+    locked(ui, lock, |ui| tenth(ui, "Rot", &mut s.ca_red, -2.0..=2.0, 0.0, "Manuell: zieht den Rotkanal zur Mitte (+) oder zum Rand (−)", Some(FRINGE_RED)))
 }
 fn ca_blue(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
-    let on = s.ca_mode == develop::lens::CaMode::Manual;
-    enabled(ui, on, |ui| tenth(ui, "Blau", &mut s.ca_blue, -2.0..=2.0, 0.0, "Manuell: zieht den Blaukanal zur Mitte (+) oder zum Rand (−)", Some(FRINGE_BLUE)))
+    let lock = crate::lock_reason::fringe_mode(s, develop::lens::CaMode::Manual);
+    locked(ui, lock, |ui| tenth(ui, "Blau", &mut s.ca_blue, -2.0..=2.0, 0.0, "Manuell: zieht den Blaukanal zur Mitte (+) oder zum Rand (−)", Some(FRINGE_BLUE)))
 }
 fn defringe_purple(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     scaled(ui, "Betrag", &mut s.defringe_purple_amount, 20.0, 0.0..=20.0, 0.0, 1.0, "Entfärbt violette Säume an harten Kanten", None)
@@ -480,12 +480,12 @@ fn lens_deblur(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> boo
     scaled(ui, "Objektiv-Unschärfe", &mut s.lens_deblur, 1.0, 0.0..=1.0, 0.0, 0.01, crate::glow_ui::DEBLUR_HINT, None)
 }
 fn detail_fine(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
-    let on = !s.monochrome;
-    enabled(ui, on, |ui| scaled(ui, crate::detail_ui::fine_label(), &mut s.detail_fine, 100.0, 0.0..=200.0, 100.0, 5.0, crate::detail_ui::FINE_TIP, None))
+    let lock = crate::lock_reason::colour_only(s);
+    locked(ui, lock, |ui| scaled(ui, crate::detail_ui::fine_label(), &mut s.detail_fine, 100.0, 0.0..=200.0, 100.0, 5.0, crate::detail_ui::FINE_TIP, None))
 }
 fn detail_structure(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
-    let on = !s.monochrome;
-    enabled(ui, on, |ui| scaled(ui, crate::detail_ui::structure_label(), &mut s.detail_structure, 100.0, 0.0..=200.0, 100.0, 5.0, crate::detail_ui::STRUCTURE_TIP, None))
+    let lock = crate::lock_reason::colour_only(s);
+    locked(ui, lock, |ui| scaled(ui, crate::detail_ui::structure_label(), &mut s.detail_structure, 100.0, 0.0..=200.0, 100.0, 5.0, crate::detail_ui::STRUCTURE_TIP, None))
 }
 fn sigma_denoise(s: &Settings, _: Option<&RawFacts>) -> bool {
     s.denoise
@@ -509,8 +509,8 @@ fn nr_banding_sigma(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -
     sigma_step_slider(ui, "Frequenzrauschen", &mut s.nr_banding, crate::foveon_noise_ui::BANDING_HINT)
 }
 /// Noise reduction of other cameras (`crs:` 0 … 100).
-fn crs(ui: &mut egui::Ui, label: &str, v: &mut f32, default: f32, hint: &str, on: bool) -> bool {
-    enabled(ui, on, |ui| {
+fn crs(ui: &mut egui::Ui, label: &str, v: &mut f32, default: f32, hint: &str, lock: Option<String>) -> bool {
+    locked(ui, lock, |ui| {
         let mut x = v.round() as f64;
         let r = lr::slider_hint(ui, label, &mut x, 0.0..=100.0, default as f64, 1.0, hint);
         if r {
@@ -527,18 +527,18 @@ fn nr_default(doc: Option<&RawFacts>) -> develop::settings::RawAdjust {
     crate::camera_defaults::neutral(doc.is_some_and(|d| d.finished)).raw
 }
 fn nr_luma_raw(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
-    crs(ui, "Luminanz", &mut s.raw.nr_luma, nr_default(doc).nr_luma, "Glättet das Helligkeitsrauschen (Körnigkeit)", true)
+    crs(ui, "Luminanz", &mut s.raw.nr_luma, nr_default(doc).nr_luma, "Glättet das Helligkeitsrauschen (Körnigkeit)", None)
 }
 fn nr_luma_detail_raw(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
-    let on = s.raw.nr_luma > 0.0;
-    crs(ui, "Luminanz-Detail", &mut s.raw.nr_luma_detail, raw_default().nr_luma_detail, "Höher = feine Strukturen bleiben, etwas mehr Restrauschen", on)
+    let lock = crate::lock_reason::needs(s.raw.nr_luma, "Luminanz");
+    crs(ui, "Luminanz-Detail", &mut s.raw.nr_luma_detail, raw_default().nr_luma_detail, "Höher = feine Strukturen bleiben, etwas mehr Restrauschen", lock)
 }
 fn nr_color_raw(ui: &mut egui::Ui, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
-    crs(ui, "Farbe", &mut s.raw.nr_color, nr_default(doc).nr_color, "Entfernt farbige Flecken im Rauschen", true)
+    crs(ui, "Farbe", &mut s.raw.nr_color, nr_default(doc).nr_color, "Entfernt farbige Flecken im Rauschen", None)
 }
 fn nr_color_detail_raw(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
-    let on = s.raw.nr_color > 0.0;
-    crs(ui, "Farb-Detail", &mut s.raw.nr_color_detail, raw_default().nr_color_detail, "Höher = feine Farbkanten bleiben", on)
+    let lock = crate::lock_reason::needs(s.raw.nr_color, "Farbe");
+    crs(ui, "Farb-Detail", &mut s.raw.nr_color_detail, raw_default().nr_color_detail, "Höher = feine Farbkanten bleiben", lock)
 }
 fn false_color(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     scaled(ui, "Falschfarben", &mut s.raw.false_color, 100.0, 0.0..=100.0, (raw_default().false_color * 100.0) as f64, 1.0, "Entfernt einzelne bunte Pünktchen an feinen, hellen Kanten (X-Trans)", None)
@@ -562,8 +562,8 @@ fn foveon_extended(s: &Settings, _: Option<&RawFacts>) -> bool {
     s.raw.foveon_noise.is_some() && !s.monochrome
 }
 fn ai_denoise(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
-    let on = s.raw.ai_denoise > 0.0;
-    enabled(ui, on, |ui| {
+    let lock = (s.raw.ai_denoise <= 0.0).then(|| crate::lock_reason::off("KI-Entrauschen"));
+    locked(ui, lock, |ui| {
         let mut v = (s.raw.ai_denoise * 100.0).round() as f64;
         let r = lr::slider_hint(ui, "Stärke", &mut v, 0.0..=100.0, (rawdev::ai_denoise::DEFAULT_STRENGTH * 100.0) as f64, 1.0, crate::ai_denoise_ui::STRENGTH_HINT);
         if r {
@@ -577,8 +577,8 @@ fn ai_denoise(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool
 // --- highlights ----------------------------------------------------------------------------------
 
 fn highlight_neutralize(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
-    let on = !s.monochrome;
-    enabled(ui, on, |ui| scaled(ui, "Lichter neutral", &mut s.highlight_neutralize, 1.0, 0.0..=1.0, 0.0, 0.05, "Entfärbt sehr helle Bereiche (Highlight-Neutralisierung), gegen farbige Säume in ausgebrannten Lichtern.", None))
+    let lock = crate::lock_reason::colour_only(s);
+    locked(ui, lock, |ui| scaled(ui, "Lichter neutral", &mut s.highlight_neutralize, 1.0, 0.0..=1.0, 0.0, 0.05, "Entfärbt sehr helle Bereiche (Highlight-Neutralisierung), gegen farbige Säume in ausgebrannten Lichtern.", None))
 }
 fn highlight_colour(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     scaled(ui, "Lichter-Farbe", &mut s.highlight_colour, 100.0, 0.0..=100.0, 50.0, 1.0, "Farbe der rekonstruierten Lichter: 0 neutral, 50 wie rekonstruiert, 100 kräftiger (nur deutliche Farben)", None)
@@ -600,27 +600,27 @@ fn skin_sat(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
 }
 fn harmony_strength(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     use develop::harmony;
-    let on = s.harmony.kind != harmony::Kind::None;
-    enabled(ui, on, |ui| scaled(ui, "Stärke", &mut s.harmony.strength, 100.0, 0.0..=100.0, (harmony::STRENGTH_DEFAULT * 100.0) as f64, 1.0, crate::tr("Wie stark die Farbtöne zur Sektormitte gezogen werden"), None))
+    let lock = crate::lock_reason::harmony(&s.harmony);
+    locked(ui, lock, |ui| scaled(ui, "Stärke", &mut s.harmony.strength, 100.0, 0.0..=100.0, (harmony::STRENGTH_DEFAULT * 100.0) as f64, 1.0, crate::tr("Wie stark die Farbtöne zur Sektormitte gezogen werden"), None))
 }
 fn harmony_width(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
     use develop::harmony;
-    let on = s.harmony.kind != harmony::Kind::None;
-    enabled(ui, on, |ui| scaled(ui, "Breite", &mut s.harmony.width, 1.0, harmony::WIDTH_MIN as f64..=harmony::WIDTH_MAX as f64, harmony::WIDTH_DEFAULT as f64, 1.0, crate::tr("Wie breit jeder Sektor bei voller Stärke bleibt, in Grad"), None))
+    let lock = crate::lock_reason::harmony(&s.harmony);
+    locked(ui, lock, |ui| scaled(ui, "Breite", &mut s.harmony.width, 1.0, harmony::WIDTH_MIN as f64..=harmony::WIDTH_MAX as f64, harmony::WIDTH_DEFAULT as f64, 1.0, crate::tr("Wie breit jeder Sektor bei voller Stärke bleibt, in Grad"), None))
 }
 /// Glow: with a film its diffusion and halation act instead (dimmed).
 fn glow_amount(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
-    let on = !s.film.is_active();
-    enabled(ui, on, |ui| scaled(ui, "Leuchten", &mut s.glow.amount, 1.0, 0.0..=1.0, 0.0, 0.01, crate::glow_ui::GLOW_HINT, None))
+    let lock = crate::lock_reason::film_glow(s);
+    locked(ui, lock, |ui| scaled(ui, "Leuchten", &mut s.glow.amount, 1.0, 0.0..=1.0, 0.0, 0.01, crate::glow_ui::GLOW_HINT, None))
 }
 fn glow_size(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
-    let on = !s.film.is_active() && s.glow.amount > 0.0;
+    let lock = crate::lock_reason::film_glow(s).or_else(|| crate::lock_reason::needs(s.glow.amount, "Leuchten"));
     // the row of the Effects section: ⌥ while dragging shows the reach here as well
-    enabled(ui, on, |ui| crate::glow_ui::size_row(ui, s))
+    locked(ui, lock, |ui| crate::glow_ui::size_row(ui, s))
 }
 fn glow_threshold(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
-    let on = !s.film.is_active() && s.glow.amount > 0.0;
-    enabled(ui, on, |ui| crate::glow_ui::threshold_row(ui, s))
+    let lock = crate::lock_reason::film_glow(s).or_else(|| crate::lock_reason::needs(s.glow.amount, "Leuchten"));
+    locked(ui, lock, |ui| crate::glow_ui::threshold_row(ui, s))
 }
 /// HDR headroom as a favourite: the slider only (its switch stays at the original place in "Tonwert").
 fn hdr_headroom(ui: &mut egui::Ui, s: &mut Settings, _: Option<&RawFacts>) -> bool {
@@ -730,17 +730,17 @@ pub fn draw(ui: &mut egui::Ui, id: &'static str, s: &mut Settings, doc: Option<&
 
 /// A slider of the register drawn at its original place by its own code (`add`), where that place needs more than
 /// the register's drawing (a switch cell in the row): right-click and the twin's highlight
-/// work there too. Notes whether the place is enabled (locks of the section, e.g. a Quattro below ISO 400), so the
-/// favourite is dimmed alike.
+/// work there too. Notes whether the place is locked (locks of the section, e.g. a Quattro below ISO 400) and why, so the
+/// favourite is dimmed alike and says the same.
 pub fn at_origin<R>(ui: &mut egui::Ui, id: &'static str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    crate::favorites::note_enabled(id, ui.is_enabled());
+    crate::favorites::note_lock(id, (!ui.is_enabled()).then(|| lr::lock_reason().unwrap_or_default()));
     crate::favorites::with_slider(id, false, || add(ui))
 }
 
 /// Draw the slider of `e` as a favourite (inside the section "Favoriten").
 pub fn draw_favorite(ui: &mut egui::Ui, e: &'static Entry, s: &mut Settings, doc: Option<&RawFacts>) -> bool {
-    let on = crate::favorites::enabled_at_origin(e.id);
-    crate::favorites::with_slider(e.id, true, || ui.add_enabled_ui(on, |ui| crate::slider_reveal::row(ui, crate::slider_reveal::of(e.id), s, |ui, s| (e.draw)(ui, s, doc))).inner)
+    let lock = crate::favorites::lock_at_origin(e.id);
+    crate::favorites::with_slider(e.id, true, || lr::locked(ui, lock.as_deref(), |ui| crate::slider_reveal::row(ui, crate::slider_reveal::of(e.id), s, |ui, s| (e.draw)(ui, s, doc))))
 }
 
 /// Set the slider of `e` back to neutral.

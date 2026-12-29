@@ -1,6 +1,6 @@
 //! Dragging a section header with real pointer events (press, moves, release through `raw_input_hook` and the whole
 //! `App`): a section in a second zone on the left is dragged back into the Edit tray. While it is held over the tray a
-//! gap opens where it would go, and it lands exactly there – not at its old place in the order (QA 1.8.0-test.4).
+//! gap opens where it would go, and it lands exactly there – not at its old place in the order.
 //!
 //! Needs `GRAINEO_DATA_DIR`. A synthetic photo.
 
@@ -235,7 +235,7 @@ fn clean_layout() {
     crate::section_dock::change("edit", |l| *l = Default::default());
 }
 
-/// 1.8.0-test.7 (user): with Presence in a second zone below the Edit tray and the sections closed, the last card of
+/// Regression: with Presence in a second zone below the Edit tray and the sections closed, the last card of
 /// the tray and the card in the zone stood 14 pt apart instead of the card gap (the home zone kept 8 pt below its
 /// content, the zones another 6 pt between them). Two neighbouring cards are always exactly one card gap apart.
 #[test]

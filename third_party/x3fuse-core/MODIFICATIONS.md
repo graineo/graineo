@@ -243,7 +243,7 @@ adapted to the graineo changes above:
   `tests/fixtures/{merrill-mono-output,spp-mono-*}-native.txt`; changes in `merrill.rs`, `process.rs`
   (`merrill_gain_parts`, `make_merrill_mono_render_luts`), `process/spp.rs` (`render_monochrome`,
   `header_monochrome`, `mono_noise_scaling`, `denoise_mode_supported`), `spp_denoise/residual.rs`
-  (Despeckle3 threshold `(64 / (4096 / s))^3`), docs. The native oracles under `scripts/spp-native/`
+  (Despeckle3 threshold `(64 / (4096 / s))^3`), docs. The auxiliary scripts of the PR
   were not taken over.
 - Adapted by hand (rejected hunks): `spp_denoise.rs` (module list), `process/spp.rs` `render`
   (monochrome dispatch; FPN gate via `denoise_mode_supported` in `render` and `working`, same
@@ -260,20 +260,20 @@ adapted to the graineo changes above:
 - `float_front.rs`: the dense-map comment of the saturation map describes the step functionally only.
 - Comments only; no code change.
 
-## Comment clean-up: functional descriptions instead of native names (November 2026)
+## Comment clean-up: functional descriptions (November 2026)
 
-- `crates/x3f-sys/src/merrill_mono.rs`, `crates/x3f-sys/src/merrill.rs`: comments that named classes and
-  functions of the reference software's native library and their code addresses now describe the step
-  functionally (setup, tone-LUT generation, Stage4, 48-bit output row, crop/rotate rounding, gamma and
+- `crates/x3f-sys/src/merrill_mono.rs`, `crates/x3f-sys/src/merrill.rs`: comments reworded; they describe each
+  step functionally (setup, tone-LUT generation, Stage4, 48-bit output row, crop/rotate rounding, gamma and
   tanh LUTs). Comments only; no code change, Merrill hashes unchanged.
-- Second pass (same section): code addresses, struct offsets, native function/class names and
-  references to archived harness files were replaced by functional descriptions in
+- Second pass (same section): comments reworded to functional descriptions in
   `crates/x3f-sys/src/`: `cr_offset.rs`, `float_front.rs`, `float_front/repair.rs`, `process.rs`,
   `process/spp.rs`, `process/spp/image_tests.rs`, `process/spp/prefilter_tests.rs`, `spatial_gain.rs`,
   `spp_denoise.rs`, `spp_denoise/{params,pipeline,residual,tiling,pixmap,mono}.rs`,
   `spp_denoise/mono/{bcs,hist_bilateral,hn,sharpen_bnw}.rs`, `color_modes.rs`, `merrill.rs`,
   `merrill_mono.rs`, `merge_frame.rs`. Only constants and file-format values (float bit patterns,
   hashes, RNG seeds, header constants) remain as numeric literals. Comments only; no code change.
+- December 2026: comments in the same files (and `x3f-spp-denoise`, `x3f-spp`, `x3f-base`) reworded once more to
+  say what each step computes and which stored reference values it is checked against. Comments only; no code change.
 
 ## Quattro black level as in the reference processing (November 2026)
 
@@ -292,13 +292,13 @@ adapted to the graineo changes above:
 
 ## Neutral name for the pixel-repair pass (November 2026)
 
-- The pass called "RepairPix" is a function name of the reference software. It is now called
+- The pass called "RepairPix" is now called
   "PixelRepair" everywhere: type `repair_pix_t` → `pixel_repair_t`, functions
   `repair_pix_init_defaults` / `repair_pix_apply_pixel` → `pixel_repair_init_defaults` /
   `pixel_repair_apply_pixel`, switches `X3F_REPAIR_PIX*` → `X3F_PIXEL_REPAIR*` (`_SAT`, `_THRESH`,
   `_DIVISOR`, `_ANCHOR_LO`, `_TRACE`, `_TRACE_R`, `_TRACE_C`), plus comments and docs
   (`crates/x3f-sys/src/{highlight,highlight_recovery,process,lib}.rs`, `crates/x3f-core`,
-  `crates/x3f-cli`, `docs/`, `AGENTS.md`).
+  `crates/x3f-cli`, `docs/`).
 - The old `X3F_REPAIR_PIX*` environment variables are still read as an alias
   (`env_var_alias` in `highlight.rs` and `process.rs`); the new name takes precedence.
   No change to the computation: the Merrill hashes are unchanged.
@@ -897,3 +897,12 @@ leaves the step out):
   `gpu.wgsl` – the row tile of `dbilateral` holds a border of 20 (was 16, so that the window 39 fits). `x3f-spp/src/render.rs`
   (`mono_working`) – the monochrome path takes window, scale and threshold index from the step. Middle position bit-identical
   (`scripts/check.sh`); card against processor: `develop/tests/merrill_gpu_equivalence.rs` (banding 0 and 1).
+
+- graineo, 27.12.2026 (second highlight reconstruction removed): `x3f-sys/src/float_front/opposed.rs` and the part `highlights`
+  of the test switch `GRAINEO_MERRILL_NEW` (`x3f-base/src/merrill_new.rs`, `x3f-sys/src/process.rs`) are gone; the host's
+  highlight hook replaces them. `restore_own` and its results are unchanged (`scripts/check.sh`).
+
+- graineo, 28.12.2026 (every clip mark for the highlight hook): `x3f-sys/src/float_front/propagate.rs` – `restore_own` runs
+  the hook before `clean_saturation`; `HighlightInput::clipped` holds every mark of the camera, isolated ones included
+  (a glint of one pixel is clipped, too; without its mark the cut value stayed as if it had been measured). Without a hook,
+  or when it returns `None`, the own steps and their results are unchanged (`scripts/check.sh`).

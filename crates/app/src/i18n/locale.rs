@@ -236,7 +236,7 @@ impl Drop for TestLanguage {
 mod tests {
     use super::*;
     #[test]
-    // Unsupported system languages fall back to English (DPReview, Windows user: German UI on an
+    // Unsupported system languages fall back to English (before: German UI on an
     // English system and no way found to switch). An explicit choice stays as saved.
     fn language_resolution_is_pure_and_has_english_fallback() {
         let prefs = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();

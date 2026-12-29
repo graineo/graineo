@@ -45,6 +45,10 @@ graineo through `[patch.crates-io]` in the workspace `Cargo.toml`. Changes:
    sample file was available.
 9. `data/cameras/nikon/coolpix_p330.toml` (graineo): black level 0 → 3200 (200 as in LibRaw, on the 16-bit scale the
    file stores; smallest value in a CC0 sample 3424). Photos came out milky with a purple cast.
+10. Files read instead of memory-mapped (graineo): `src/rawsource.rs` `RawSource::new` reads the whole file into memory; the
+    dependency `memmap2` is gone (`Cargo.toml`). If a mapped file gets shorter or its network drive goes away, the system
+    ends the program (SIGBUS); now it is an error. The mapping was requested whole (`WillNeed`) and read as many bytes
+    from the drive, also for a look at the header only.
 
 Further cameras: add one more file under `data/cameras/<make>/` and list it here and in
 `crates/raw/UPSTREAM-GAPS.md`. This whole directory goes away once a rawler release knows all listed cameras

@@ -1,8 +1,11 @@
-//! "Metadaten kopieren … / Metadaten einfügen": the descriptive metadata of one photo onto others, by groups.
+//! "Metadaten kopieren … / Metadaten einfügen": the descriptive metadata of one photo onto others, by groups
+//! or single fields.
 //!
 //! - [`Part`]: the groups the dialog offers. The text fields of each group come from the field catalogue
 //!   ([`crate::meta_fields`], editable fields only), never from a list of their own; keywords and rating/label are
 //!   the two parts outside the catalogue.
+//! - [`Choice`]: what is chosen, per part everything or single [`Item`]s (remembered in the settings); [`Draft`]: the
+//!   choice applied to one source photo, with its values.
 //! - [`capture`] reads the chosen parts of the source photo into a [`Clip`] (the value shown in the Info panel:
 //!   set in graineo, else read from the file).
 //! - [`paste`] writes a clip onto the targets in one transaction and returns an [`Undo`] holding exactly what it
@@ -11,9 +14,9 @@
 //! **Empty values are skipped**: a field, the keyword list, the stars or the label the source does not have leaves the
 //! target's value as it is. Reasons: an empty value of the source is often "not known" rather than "none" (a file not
 //! read yet, a field the camera never writes), clearing other photos' texts by copying would be a silent loss, and
-//! the dialog then needs no extra rule per group. The dialog says so in one line.
+//! the dialog then needs no extra rule per group. The dialog greys such fields out.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::types::Value;
 use rusqlite::{params, OptionalExtension};
@@ -77,6 +80,15 @@ impl Part {
     pub fn fields(self) -> Vec<FieldId> {
         text_fields::editable_fields().filter(|&id| part_of(id) == Some(self)).collect()
     }
+
+    /// What of this part can be chosen on its own (none for the keywords, see [`Item`]).
+    pub fn items(self) -> Vec<Item> {
+        match self {
+            Part::Keywords => Vec::new(),
+            Part::Rating => vec![Item::Stars, Item::Label],
+            _ => self.fields().into_iter().map(Item::Text).collect(),
+        }
+    }
 }
 
 /// The part an editable field belongs to: its catalogue group; the descriptive texts of "Urheber & Rechte" (title,
@@ -103,32 +115,140 @@ pub enum KeywordMode {
     Add,
 }
 
-/// What the dialog chose (remembered in the settings).
+/// One thing of a part that can be chosen on its own: a text field of the catalogue, the stars, the label. The
+/// keywords of a photo are not items (they differ from photo to photo): [`Draft`] leaves single ones out of one copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Item {
+    Text(FieldId),
+    Stars,
+    Label,
+}
+
+impl Item {
+    /// Key in the settings (English; the catalogue's key for a field).
+    pub fn key(self) -> &'static str {
+        match self {
+            Item::Text(id) => crate::meta_fields::def(id).key,
+            Item::Stars => "stars",
+            Item::Label => "label",
+        }
+    }
+
+    pub fn from_key(k: &str) -> Option<Item> {
+        Part::ALL.into_iter().flat_map(Part::items).find(|i| i.key() == k)
+    }
+
+    /// Display name (German translation key).
+    pub fn label(self) -> &'static str {
+        match self {
+            Item::Text(id) => crate::meta_fields::def(id).label,
+            Item::Stars => "Sterne",
+            Item::Label => "Farbetikett",
+        }
+    }
+
+    pub fn part(self) -> Option<Part> {
+        match self {
+            Item::Text(id) => part_of(id),
+            Item::Stars | Item::Label => Some(Part::Rating),
+        }
+    }
+}
+
+/// How much of a part is chosen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// the whole part, including fields the catalogue gains later
+    Whole,
+    /// only these items (never empty, never all of the part)
+    Items(BTreeSet<Item>),
+}
+
+/// What the dialog chose (remembered in the settings): per part nothing, everything or single items.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
-    pub parts: BTreeSet<Part>,
+    parts: BTreeMap<Part, Pick>,
     pub keywords: KeywordMode,
 }
 
 impl Default for Choice {
     fn default() -> Self {
-        Choice { parts: [Part::Keywords, Part::Texts, Part::Rights, Part::Location].into_iter().collect(), keywords: KeywordMode::Add }
+        Choice::of([Part::Keywords, Part::Texts, Part::Rights, Part::Location], KeywordMode::Add)
     }
 }
 
 impl Choice {
+    /// These parts as a whole.
+    pub fn of(parts: impl IntoIterator<Item = Part>, keywords: KeywordMode) -> Choice {
+        Choice { parts: parts.into_iter().map(|p| (p, Pick::Whole)).collect(), keywords }
+    }
+
+    pub fn pick(&self, part: Part) -> Option<&Pick> {
+        self.parts.get(&part)
+    }
+
+    pub fn has(&self, item: Item) -> bool {
+        match item.part().and_then(|p| self.pick(p)) {
+            Some(Pick::Whole) => true,
+            Some(Pick::Items(set)) => set.contains(&item),
+            None => false,
+        }
+    }
+
+    /// The whole part, or nothing of it.
+    pub fn set_part(&mut self, part: Part, on: bool) {
+        if on {
+            self.parts.insert(part, Pick::Whole);
+        } else {
+            self.parts.remove(&part);
+        }
+    }
+
+    pub fn toggle(&mut self, item: Item) {
+        let Some(part) = item.part() else { return };
+        let mut set: BTreeSet<Item> = part.items().into_iter().filter(|&i| self.has(i)).collect();
+        if !set.remove(&item) {
+            set.insert(item);
+        }
+        self.set_items(part, set);
+    }
+
+    /// Exactly these items of `part`; all of them are the whole part.
+    fn set_items(&mut self, part: Part, set: BTreeSet<Item>) {
+        if set.is_empty() || set.len() == part.items().len() {
+            self.set_part(part, !set.is_empty());
+        } else {
+            self.parts.insert(part, Pick::Items(set));
+        }
+    }
+
+    /// `parts`: the parts chosen as a whole (all there was before 1.12.3), `fields`: single items of other parts.
     pub fn to_json(&self) -> serde_json::Value {
+        let whole: Vec<&str> = self.parts.iter().filter(|(_, k)| **k == Pick::Whole).map(|(p, _)| p.key()).collect();
+        let single: Vec<&str> = self.parts.values().flat_map(|k| match k {
+            Pick::Whole => Vec::new(),
+            Pick::Items(set) => set.iter().map(|i| i.key()).collect(),
+        }).collect();
         serde_json::json!({
-            "parts": self.parts.iter().map(|p| p.key()).collect::<Vec<_>>(),
+            "parts": whole,
+            "fields": single,
             "keywords": match self.keywords { KeywordMode::Replace => "replace", KeywordMode::Add => "add" },
         })
     }
 
     pub fn from_json(v: &serde_json::Value) -> Choice {
-        let Some(parts) = v.get("parts").and_then(|p| p.as_array()) else { return Choice::default() };
-        let parts = parts.iter().filter_map(|p| p.as_str().and_then(Part::from_key)).collect();
+        let keys = |name: &str| v.get(name).and_then(|p| p.as_array()).map(|a| a.iter().filter_map(|k| k.as_str()).collect::<Vec<_>>());
+        let Some(parts) = keys("parts") else { return Choice::default() };
         let keywords = if v.get("keywords").and_then(|k| k.as_str()) == Some("replace") { KeywordMode::Replace } else { KeywordMode::Add };
-        Choice { parts, keywords }
+        let mut c = Choice::of(parts.into_iter().filter_map(Part::from_key), keywords);
+        let single: BTreeSet<Item> = keys("fields").unwrap_or_default().into_iter().filter_map(Item::from_key).collect();
+        for part in Part::ALL {
+            let set: BTreeSet<Item> = single.iter().copied().filter(|i| i.part() == Some(part)).collect();
+            if c.pick(part).is_none() && !set.is_empty() {
+                c.set_items(part, set);
+            }
+        }
+        c
     }
 
     /// The choice remembered in the settings.
@@ -141,25 +261,39 @@ impl Choice {
     }
 }
 
-/// What a clip carries: the text fields, the keywords (and how they go on), stars and label. The dialog makes it from
-/// a [`Choice`]; the ⋮ menu of the Info section STICHWÖRTER the keywords alone.
+/// What a clip carries: the text fields, the keywords (and how they go on), stars and label. Made from a [`Choice`];
+/// the Info panel copies a single field ([`Scope::field`]) or the keywords alone.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scope {
     pub fields: Vec<FieldId>,
     pub keywords: Option<KeywordMode>,
-    pub rating: bool,
+    pub stars: bool,
+    pub label: bool,
 }
 
 impl Scope {
     pub fn of_choice(c: &Choice) -> Scope {
-        Scope { fields: c.parts.iter().flat_map(|p| p.fields()).collect(), keywords: c.parts.contains(&Part::Keywords).then_some(c.keywords), rating: c.parts.contains(&Part::Rating) }
+        Scope {
+            fields: Part::ALL.into_iter().flat_map(Part::fields).filter(|&id| c.has(Item::Text(id))).collect(),
+            keywords: c.pick(Part::Keywords).map(|_| c.keywords),
+            stars: c.has(Item::Stars),
+            label: c.has(Item::Label),
+        }
+    }
+    /// Everything a photo has to copy.
+    pub fn everything() -> Scope {
+        Scope::of_choice(&Choice::of(Part::ALL, KeywordMode::Add))
     }
     /// Only the keywords ("Stichwörter kopieren").
     pub fn keywords(mode: KeywordMode) -> Scope {
         Scope { keywords: Some(mode), ..Scope::default() }
     }
+    /// Only this field ("Feld kopieren").
+    pub fn field(id: FieldId) -> Scope {
+        Scope { fields: vec![text_fields::owner(id)], ..Scope::default() }
+    }
     pub fn is_empty(&self) -> bool {
-        self.fields.is_empty() && self.keywords.is_none() && !self.rating
+        self.fields.is_empty() && self.keywords.is_none() && !self.stars && !self.label
     }
     /// Short description of the content (German translation keys, in order): the parts wholly carried by their name,
     /// other fields by theirs; keywords with their mode.
@@ -169,18 +303,23 @@ impl Scope {
             out.push("Stichwörter");
             out.push(if m == KeywordMode::Replace { "ersetzen" } else { "ergänzen" });
         }
-        for p in [Part::Texts, Part::Rights, Part::Contact, Part::Location] {
-            let all = p.fields();
-            if all.iter().all(|f| self.fields.contains(f)) {
+        for p in [Part::Texts, Part::Rights, Part::Contact, Part::Location, Part::Rating] {
+            let all = p.items();
+            let carried: Vec<&Item> = all.iter().filter(|i| self.has(**i)).collect();
+            if carried.len() == all.len() {
                 out.push(p.label());
             } else {
-                out.extend(all.iter().filter(|f| self.fields.contains(f)).map(|f| crate::meta_fields::def(*f).label));
+                out.extend(carried.into_iter().map(|i| i.label()));
             }
         }
-        if self.rating {
-            out.push(Part::Rating.label());
-        }
         out
+    }
+    fn has(&self, item: Item) -> bool {
+        match item {
+            Item::Text(id) => self.fields.contains(&id),
+            Item::Stars => self.stars,
+            Item::Label => self.label,
+        }
     }
 }
 
@@ -202,30 +341,145 @@ pub struct Clip {
 }
 
 impl Clip {
+    pub fn text(&self, id: FieldId) -> Option<&str> {
+        self.texts.iter().find(|(k, _)| *k == id).map(|(_, v)| v.as_str())
+    }
     pub fn is_empty(&self) -> bool {
         self.texts.is_empty() && self.keywords.is_none() && self.keyword_paths.is_empty() && self.stars.is_none() && self.label.is_none()
     }
 }
 
-/// How many values the source has per part (shown in the dialog beside each part).
-pub fn counts(db: &Db, image: i64) -> R<Vec<(Part, usize)>> {
-    let all = Choice { parts: Part::ALL.into_iter().collect(), keywords: KeywordMode::Add };
-    Ok(counts_of(&capture(db, image, &Scope::of_choice(&all))?))
+/// How much of a part goes along.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tick {
+    Off,
+    Some,
+    On,
 }
 
-/// [`counts`] of a clip carrying every part.
-pub fn counts_of(c: &Clip) -> Vec<(Part, usize)> {
-    Part::ALL
-        .into_iter()
-        .map(|p| {
-            let n = match p {
-                Part::Keywords => c.keywords.as_ref().map_or(c.keyword_paths.len(), |k| k.0.len()),
-                Part::Rating => usize::from(c.stars.is_some()) + usize::from(c.label.is_some()),
-                _ => c.texts.iter().filter(|(id, _)| part_of(*id) == Some(p)).count(),
-            };
-            (p, n)
-        })
-        .collect()
+/// A copy being put together (the dialog): everything the source photo has, the remembered [`Choice`], and the
+/// keywords of this photo left out. [`Draft::clip`] is what goes into the clipboard.
+#[derive(Clone, Debug)]
+pub struct Draft {
+    source: Clip,
+    choice: Choice,
+    /// paths of the source's keywords not to copy; only for this copy, never remembered
+    left_out: BTreeSet<String>,
+}
+
+impl Draft {
+    /// `source`: the photo captured with [`Scope::everything`].
+    pub fn new(source: Clip, choice: Choice) -> Draft {
+        Draft { source, choice, left_out: BTreeSet::new() }
+    }
+
+    /// The source's values, read again (its file answered later).
+    pub fn set_source(&mut self, source: Clip) {
+        self.source = source;
+    }
+
+    pub fn source(&self) -> &Clip {
+        &self.source
+    }
+
+    pub fn choice(&self) -> &Choice {
+        &self.choice
+    }
+
+    pub fn set_keyword_mode(&mut self, mode: KeywordMode) {
+        self.choice.keywords = mode;
+    }
+
+    pub fn has_value(&self, item: Item) -> bool {
+        match item {
+            Item::Text(id) => self.source.text(id).is_some(),
+            Item::Stars => self.source.stars.is_some(),
+            Item::Label => self.source.label.is_some(),
+        }
+    }
+
+    /// Values of `part`: (going along, the source has).
+    pub fn count(&self, part: Part) -> (usize, usize) {
+        if part == Part::Keywords {
+            let all = &self.source.keyword_paths;
+            return (all.iter().filter(|k| self.takes_keyword(k)).count(), all.len());
+        }
+        let there: Vec<Item> = part.items().into_iter().filter(|&i| self.has_value(i)).collect();
+        (there.iter().filter(|&&i| self.choice.has(i)).count(), there.len())
+    }
+
+    /// Values going along in all.
+    pub fn total(&self) -> usize {
+        Part::ALL.into_iter().map(|p| self.count(p).0).sum()
+    }
+
+    /// The state of the part's tick: what is remembered, so it agrees with the ticks of all its rows (also of the
+    /// fields this photo has no value for).
+    pub fn tick(&self, part: Part) -> Tick {
+        match self.choice.pick(part) {
+            None => Tick::Off,
+            Some(Pick::Whole) if part != Part::Keywords || self.left_out.is_empty() => Tick::On,
+            Some(_) => Tick::Some,
+        }
+    }
+
+    /// The tick of a part: partly or not chosen → the whole part, whole → nothing.
+    pub fn toggle_part(&mut self, part: Part) {
+        let on = self.tick(part) != Tick::On;
+        self.choice.set_part(part, on);
+        if part == Part::Keywords {
+            self.left_out.clear();
+        }
+    }
+
+    pub fn toggle(&mut self, item: Item) {
+        self.choice.toggle(item);
+    }
+
+    pub fn takes_keyword(&self, path: &str) -> bool {
+        self.choice.pick(Part::Keywords).is_some() && !self.left_out.contains(path)
+    }
+
+    /// One keyword of the source in or out. The first one in takes the part along, the last one out leaves it.
+    pub fn toggle_keyword(&mut self, path: &str) {
+        if self.choice.pick(Part::Keywords).is_none() {
+            self.choice.set_part(Part::Keywords, true);
+            self.left_out = self.source.keyword_paths.iter().filter(|k| *k != path).cloned().collect();
+            return;
+        }
+        if !self.left_out.remove(path) {
+            self.left_out.insert(path.to_string());
+        }
+        if self.source.keyword_paths.iter().all(|k| self.left_out.contains(k)) {
+            self.choice.set_part(Part::Keywords, false);
+            self.left_out.clear();
+        }
+    }
+
+    /// The chosen values. Its scope names only what has a value, so its summary promises nothing else.
+    pub fn clip(&self) -> Clip {
+        let chosen = Scope::of_choice(&self.choice);
+        let taken: Vec<bool> = self.source.keyword_paths.iter().map(|k| self.takes_keyword(k)).collect();
+        fn keep<T: Clone>(all: &[T], taken: &[bool]) -> Vec<T> {
+            all.iter().zip(taken).filter(|(_, on)| **on).map(|(v, _)| v.clone()).collect()
+        }
+        let mut clip = Clip {
+            source: self.source.source,
+            scope: Scope::default(),
+            texts: self.source.texts.iter().filter(|(id, _)| chosen.fields.contains(id)).cloned().collect(),
+            keywords: self.source.keywords.as_ref().map(|(ids, _)| (keep(ids, &taken), self.choice.keywords)).filter(|(ids, _)| !ids.is_empty()),
+            keyword_paths: keep(&self.source.keyword_paths, &taken),
+            stars: self.source.stars.filter(|_| chosen.stars),
+            label: self.source.label.filter(|_| chosen.label),
+        };
+        clip.scope = Scope {
+            fields: clip.texts.iter().map(|(id, _)| *id).collect(),
+            keywords: chosen.keywords.filter(|_| !clip.keyword_paths.is_empty()),
+            stars: clip.stars.is_some(),
+            label: clip.label.is_some(),
+        };
+        clip
+    }
 }
 
 /// Read what `scope` carries from `image`.
@@ -244,10 +498,10 @@ pub fn capture(db: &Db, image: i64, scope: &Scope) -> R<Clip> {
             clip.keywords = Some((ids, mode));
         }
     }
-    if scope.rating {
+    if scope.stars || scope.label {
         let (stars, label): (i64, i64) = db.conn.query_row("SELECT stars, label FROM image WHERE id = ?1", [image], |r| Ok((r.get(0)?, r.get(1)?))).map_err(f)?;
-        clip.stars = (stars > 0).then_some(stars);
-        clip.label = (label > 0).then_some(label);
+        clip.stars = (scope.stars && stars > 0).then_some(stars);
+        clip.label = (scope.label && label > 0).then_some(label);
     }
     Ok(clip)
 }
@@ -255,8 +509,8 @@ pub fn capture(db: &Db, image: i64, scope: &Scope) -> R<Clip> {
 /// The state before a paste, exactly what it changed.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Undo {
-    /// image, field, value set in graineo before (`None`: none, the file's value showed)
-    texts: Vec<(i64, FieldId, Option<String>)>,
+    /// image, field, own value before
+    texts: Vec<(i64, FieldId, text_fields::Own)>,
     /// image (keyword owner), keyword ids before, `keywords_time`, `keywords_changed`
     keywords: Vec<(i64, Vec<i64>, Value, Value)>,
     /// image, stars, label, `rating_time`
@@ -317,9 +571,9 @@ pub fn paste(db: &Db, clip: &Clip, targets: &[i64], sidecars: bool) -> R<Outcome
             continue;
         };
         for (id, v) in &clip.texts {
-            let before = text_fields::get(&tx, b, *id);
-            if before.as_deref() != Some(v.as_str()) {
-                text_fields::put_quiet(&tx, b, *id, Some(v))?;
+            let before = text_fields::own(&tx, b, *id);
+            if before.text() != Some(v.as_str()) {
+                text_fields::put_quiet(&tx, b, *id, &text_fields::Own::set_to(v))?;
                 out.undo.texts.push((b, *id, before));
                 changed.insert(b);
             }
@@ -384,7 +638,7 @@ pub fn undo(db: &Db, u: &Undo, sidecars: bool) -> R<Vec<i64>> {
     let tx = db.conn.unchecked_transaction().map_err(f)?;
     let mut touched: BTreeSet<i64> = BTreeSet::new();
     for (b, id, v) in u.texts.iter().rev() {
-        text_fields::put_quiet(&tx, *b, *id, v.as_deref())?;
+        text_fields::put_quiet(&tx, *b, *id, v)?;
         touched.insert(*b);
     }
     for (b, stars, label, time) in &u.ratings {

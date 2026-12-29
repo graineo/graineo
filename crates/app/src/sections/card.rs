@@ -1,4 +1,4 @@
-//! Sections as cards (1.8, user 02.12.2026): every section of a tool tray is a card of its own – [`lr::PANEL`], corners
+//! Sections as cards: every section of a tool tray is a card of its own – [`lr::PANEL`], corners
 //! rounded by [`Look::radius`] – lying on the window's ground ([`lr::IMAGE_BG`]); between two cards and between the
 //! cards and the panel's edges the ground shows through, [`Look::gap`] wide. The panels of the trays have no ground of
 //! their own any more.
@@ -43,7 +43,7 @@ pub struct Look {
     pub radius: f32,
 }
 
-/// The chosen look (user 02.12.2026: a clearly visible gap all around, corners slightly rounded).
+/// The chosen look (a clearly visible gap all around, corners slightly rounded).
 pub const LOOK: Look = Look { gap: 4.0, radius: 4.0 };
 
 /// The look of the cards: [`LOOK`], or for comparisons the test switch (own data folder only)
@@ -77,8 +77,7 @@ pub fn slot_gap() -> f32 {
 
 // ─────────────────────────────────────────────────────────── arrows
 
-/// Do the section headers show a caret ▸/▾ with title and content one column further in? Default on (user
-/// 02.12.2026); a stored choice (also "off") is kept (the model, `sections::runtime`; test switch
+/// Do the section headers show a caret ▸/▾ with title and content one column further in? Default on; a stored choice (also "off") is kept (the model, `sections::runtime`; test switch
 /// `GRAINEO_SECTION_ARROWS=0|1`).
 pub fn arrows() -> bool {
     crate::sections::runtime::arrows()
@@ -171,7 +170,7 @@ pub fn column<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     column_with(ui, false, add)
 }
 
-/// [`column`] for the trays of the right panel (user, 03.12.2026): when the content ends above the bottom of the
+/// [`column`] for the trays of the right panel: when the content ends above the bottom of the
 /// visible room, an empty fill follows one gap below the last card down to the bottom ([`fill_rect`]), so the tray
 /// ends without a black rest. It is no section: quieter than a card ([`lr::CARD_REST`]), no header, nothing to click
 /// or drag; while a section is dragged over it, it is the drop target "at the end" (a line at its top, the drop itself
@@ -262,7 +261,7 @@ pub fn filled_for_test(panel: &str) -> Option<(Vec<Rect>, Option<Rect>)> {
 /// Content of a tray's scroll area `outer_w` wide: as wide as with its scroll bar shown, whether it is shown or not.
 /// The bar's band ([`lr::SCROLL_BAND`]) is allocated only while the bar shows; content whose height follows its width
 /// (the photo of Info, wrapped text) would otherwise switch the bar on and off every frame when its height lies
-/// right at the view's (the whole tray trembled, user 02.12.2026).
+/// right at the view's (before: the whole tray trembled).
 pub fn steady_width(ui: &mut Ui, outer_w: f32) {
     ui.set_max_width(ui.available_width().min((outer_w - lr::SCROLL_BAND).max(0.0)));
 }

@@ -237,7 +237,7 @@ impl TileLayout {
                     result.copy_within(from..from + hx * 3, at(tile, w + hx, y));
                 }
                 for y in 0..hy {
-                    // The native boundary case reads the second bottom halo row.
+                    // At the boundary the second bottom halo row is read (as in the reference output).
                     let from = if !last_y && !last_x {
                         at(tile + self.grid[0] + 1, hx, hy + y)
                     } else {

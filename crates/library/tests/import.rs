@@ -1291,7 +1291,7 @@ fn import_takes_only_the_chosen_photos() {
     assert_eq!(count_rows(&db, "SELECT count(*) FROM file"), 3, "the sync keeps the rest out");
 
     // 3. a rebuild from roots.json keeps exactly these photos (the exclusions and the marker are written there), also
-    // against a file that turned up after the last sync (audit 1.7 C3: the markers are set before the first sync)
+    // against a file that turned up after the last sync (the markers are set before the first sync)
     library::backup::write_roots(&db).unwrap();
     write(&q, &["R8.JPG"]);
     let rebuilt = dir.join("rebuild.sqlite");
@@ -1326,7 +1326,7 @@ fn import_takes_only_the_chosen_photos() {
     assert!(!manage::is_excluded(&ex, "Reportage/A1.JPG") && !manage::is_excluded(&ex, "Reportage/A5.JPG"), "{ex:?}");
     assert!(manage::is_partial(&ex, "Reportage/"));
 
-    // 5b. audit 1.7 C2: a folder already wholly in the library with new files the sync has not seen yet: adding one of
+    // 5b. a folder already wholly in the library with new files the sync has not seen yet: adding one of
     // them does not make the folder partly added; the others follow with the sync as in any library folder
     let q = photos.join("Serie");
     write(&q, &["B1.JPG", "B2.JPG"]);
@@ -1401,7 +1401,7 @@ fn partial_setup(name: &str) -> (PathBuf, PathBuf, PathBuf) {
     (dir, db_path, q)
 }
 
-/// Audit 1.7 (A): an export landing in a partly added folder keeps its marker; the sync keeps the photos left out.
+/// An export landing in a partly added folder keeps its marker; the sync keeps the photos left out.
 #[test]
 fn export_into_partial_folder_keeps_the_rest_out() {
     let (_dir, db_path, q) = partial_setup("export");
@@ -1418,7 +1418,7 @@ fn export_into_partial_folder_keeps_the_rest_out() {
     assert_eq!(originals, 1, "sync took in the left-out photos after an export");
 }
 
-/// Audit 1.7 (A): planning "Verschieben nach …" into a partly added folder keeps its marker.
+/// Planning "Verschieben nach …" into a partly added folder keeps its marker.
 #[test]
 fn file_moved_into_partial_folder_keeps_the_rest_out() {
     let (dir, db_path, q) = partial_setup("move");
@@ -1434,14 +1434,14 @@ fn file_moved_into_partial_folder_keeps_the_rest_out() {
     assert!(partial_after_plan, "planning a move into the folder lifted the partial marker");
 }
 
-/// Audit 1.7 (A, Windows): the admission list and the sync compare paths in one form whatever the separators.
+/// The admission list and the sync compare paths in one form whatever the separators.
 #[test]
 fn path_keys_ignore_separators() {
     assert_eq!(library::path_key("D:\\Fotos\\Rep/R2.JPG"), library::path_key("D:\\Fotos\\Rep\\R2.JPG"));
     assert_eq!(library::slash_path("D:\\Fotos\\Rep\\sub"), "D:/Fotos/Rep/sub");
 }
 
-/// Audit 1.7 (B): the Recycle Bin and System Volume Information of a Windows drive are never listed for an import.
+/// The Recycle Bin and System Volume Information of a Windows drive are never listed for an import.
 #[test]
 fn import_list_skips_windows_system_folders() {
     let d = tmp("recycle-list");

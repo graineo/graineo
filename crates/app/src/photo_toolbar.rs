@@ -16,7 +16,7 @@ const GROUP_GAP: f32 = toolbar_plan::GAP;
 const ZONE_GAP: f32 = 12.0;
 /// Width of the star and label cells (narrower than a symbol cell).
 const SMALL_CELL: f32 = 22.0;
-/// Star cells sit closer together so the five stars read as one rating (user, 30.11.2026).
+/// Star cells sit closer together so the five stars read as one rating.
 const STAR_CELL: f32 = 18.0;
 /// The percentage of the zoom group and the arrow that lists the steps.
 pub(crate) const PCT_W: f32 = 52.0;

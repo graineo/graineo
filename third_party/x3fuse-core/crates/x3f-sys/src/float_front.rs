@@ -1,6 +1,5 @@
-//! Native float-image ApplyGains kernel for the ordered Merrill float
-//! frontend. Verified bit-for-bit against the supplied Merrill library
-//! through an archived differential oracle.
+//! Float-image ApplyGains kernel for the ordered Merrill float
+//! frontend. Checked bit for bit against stored reference values.
 //!
 //! The operation is
 //! `out = f32((f64(sample) - black) * (gain * spatial_value))`
@@ -19,7 +18,6 @@ mod propagate;
 /// graineo addition: own outlier detection (`GRAINEO_MERRILL_NEW=outliers`).
 mod speckle_own;
 /// graineo addition: second own highlight reconstruction (`GRAINEO_MERRILL_NEW=highlights`).
-mod opposed;
 
 /// One channel of the spatial gain table. `values` is row-major with
 /// `rows` rows and `columns` knots per row. The CAMF builders in
@@ -53,9 +51,8 @@ impl GainTable {
 /// FNV-1a over the little-endian f32 bits of the raster (defined in `x3f-base`, shared with the SPP pipeline).
 pub(crate) use x3f_base::fixtures::fnv1a_f32;
 
-/// Native WB radial shading for the ordered Merrill float frontend,
-/// stage 2. Reconstructed from the native preprocess step (geometry
-/// first, then the shading arithmetic). The pass
+/// WB radial shading for the ordered Merrill float frontend,
+/// stage 2 (geometry first, then the shading arithmetic). The pass
 /// runs over the gained float raster after ApplyGains, in
 /// `activeMinusKeep` coordinates. C1 stays unchanged.
 ///
@@ -105,7 +102,7 @@ impl RadialShading {
         col_range: [i32; 4],
         resolution: &str,
     ) -> [i32; 4] {
-        // 4-wide SIMD subtract in the native code, activeMinusKeep = active - keep.
+        // activeMinusKeep = active - keep.
         let minus_keep = [
             active[0] - keep[0],
             active[1] - keep[1],
@@ -114,9 +111,9 @@ impl RadialShading {
         ];
         let hi = resolution.contains("HI");
         // Scale 1.0 for HI else 0.5; valid.top/bottom =
-        // fcvtzs(i32(activeMinusKeep.top/bottom) fmadd scale * -/+32).
-        // The subtraction result is i32; scvtf converts it to f32, the
-        // fmadd adds scale*(+-32) in one fused op, fcvtzs truncates.
+        // trunc(activeMinusKeep.top/bottom -/+ 32 * scale): the i32
+        // difference becomes f32, scale*(+-32) is added in one fused
+        // operation, then the result is truncated.
         let scale = if hi { 1.0_f32 } else { 0.5_f32 };
         let valid_top = scale.fma(-32.0, minus_keep[1] as f32) as i32;
         let valid_bottom = scale.fma(32.0, minus_keep[3] as f32) as i32;
@@ -223,8 +220,7 @@ impl RadialShading {
     }
 }
 
-/// One camera-listed bad-pixel record. Layout matches the native
-/// bad-pixel record: row, column, then a packed u16 flags word
+/// One camera-listed bad-pixel record. Layout: row, column, then a packed u16 flags word
 /// (bits 0..7 neighbor mask, bits 8..11 badness, bits 12..14 channel
 /// mask C0=4/C1=2/C2=1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -257,8 +253,8 @@ fn median(values: &mut [f32]) -> f32 {
 }
 
 /// Stage 3 of the ordered float frontend: listed bad-pixel repair,
-/// the scalar reconstruction of the native bad-pixel replacement step.
-/// Verified bit-for-bit against the native export over all
+/// the scalar bad-pixel replacement step.
+/// Checked bit for bit against stored reference values over all
 /// 35,840 standalone cases (256 neighbor masks x 7 channel masks,
 /// badness cutoffs, override bounds, zero/negative finite neighborhoods
 /// and geometric skips) plus 8 sequential lists / 1,044 records.
@@ -411,14 +407,14 @@ impl ListedRepair {
 /// decoded from the camera RLE or Full entries. `dense` is one byte per
 /// pixel. `valid` is the inclusive ValidPixRect (the same rect the radial
 /// stage uses) and must carry a two-pixel lower/right halo.
-/// graineo addition: input of a [`HighlightHook`] (the frontend's buffer after the clip map was cleaned).
+/// graineo addition: input of a [`HighlightHook`] (the frontend's buffer and the camera's clip map).
 pub struct HighlightInput<'a> {
     /// Interleaved layers (bottom, middle, top) per pixel, rows `row_stride` floats apart.
     pub data: &'a mut [f32],
     pub width: usize,
     pub height: usize,
     pub row_stride: usize,
-    /// Clipped layers per pixel (bit c = layer c), after removing isolated marks.
+    /// Layers the camera marks as clipped per pixel (bit c = layer c), isolated marks included.
     pub clipped: &'a [u8],
     /// Inclusive valid rectangle: left, top, right, bottom.
     pub valid: [usize; 4],
@@ -461,11 +457,10 @@ pub struct HighlightStats {
 }
 
 /// One RLE saturation-map entry: alternating gap and run lengths. The
-/// trailing gap word is not consumed. The native decoder takes a
-/// second size argument that it ignores; this port drops it.
+/// trailing gap word is not consumed. 
 pub fn decode_sat_map_rle(words: &[u32], sat: &mut [u8], channel: usize) {
-    // Native adds u32 positions without bounds; the caller validates the
-    // runs against the map size before this port decodes them.
+    // Positions are added without bounds: the caller validates the
+    // runs against the map size before.
     let mut position = 0_u64;
     let mut index = 0;
     while index + 1 < words.len() {
@@ -513,10 +508,9 @@ impl HighlightRestoration {
 }
 
 /// Stage 5 of the ordered float frontend: raster despeckle, the scalar
-/// reconstruction of the native despeckle wrapper with its speckle
-/// detector, the eight-way row split of the worker pool and the mode-3
-/// bad-pixel correction (native minimum-badness argument 3). Verified
-/// against the archived native oracle: 7 detector cases / 66,876
+/// despeckle with its speckle detector, the eight-way row split and the
+/// mode-3 bad-pixel correction (minimum badness 3). Checked
+/// against stored reference values: 7 detector cases / 66,876
 /// records exactly equal in count, order and flags, every LUT index
 /// 0..4095 in all three channels straddled by nextafter probes on both
 /// threshold boundaries, 2,597 mode-3 correction cases and 4 full
@@ -820,12 +814,11 @@ impl Despeckle {
     }
 
     /// One worker's detection scan over its inclusive row range. The
-    /// native bounds read only the rect's first two words:
+    /// bounds use only the left and top of the rect:
     /// rows intersect the worker range through
     /// `max(top - 4, start) ..= min(height - (top - 4), end)` and
     /// columns run `left - 4 ..= width - left + 2`; the detector
-    /// stops at 624,999 marks (its 625,000 six-byte segment slots
-    /// minus the four-byte count).
+    /// stops at 624,999 marks.
     fn detect_worker(
         &self,
         data: &[f32],
@@ -846,8 +839,7 @@ impl Despeckle {
         // The column invariant (`left >= 5`) is owned by `new`. The
         // row range depends on the worker split, so it is validated
         // here: the predicate reads a one-pixel halo, and scans that
-        // would leave the image are outside the verified contract (the
-        // native reads without a clamp).
+        // would leave the image are outside the verified contract.
         if row_begin > row_end {
             // A worker outside the scan range detects nothing.
             return Ok(());
@@ -882,8 +874,7 @@ impl Despeckle {
         Ok(())
     }
 
-    /// Detect over the native worker-pool partition: eight
-    /// nonoverlapping row ranges of `floor(height / 8)`, the remainder
+    /// Detect over eight nonoverlapping row ranges of `floor(height / 8)`, the remainder
     /// in the final worker, joined in worker order (raster order).
     pub fn detect(
         &self,
@@ -1157,8 +1148,8 @@ pub fn raw_float(decoded: &[u16]) -> Result<Vec<f32>> {
 /// never read or written. When any entry of `tables` is `None`, the
 /// native all-three gate applies and every channel uses `gain` alone.
 ///
-/// The spatial path requires `height >= 2`. The native operation divides
-/// by `height - 1` and produces NaN for a single row.
+/// The spatial path requires `height >= 2`. It divides
+/// by `height - 1`, which is NaN for a single row.
 pub fn apply_gains(
     data: &mut [f32],
     width: usize,
@@ -1235,9 +1226,7 @@ pub fn apply_gains(
 mod tests {
     use super::*;
 
-    /// Archived native results: (width, height, spatial, fnv1a hash).
-    /// Source: the archived native run; an independent repeat confirmed
-    /// every hash.
+    /// Stored reference values: (width, height, spatial, fnv1a hash).
     const NATIVE_CASES: &[(usize, usize, bool, u64)] = &[
         (1, 5, false, 0x138328c54eef5e5f),
         (2, 5, false, 0xe74038c3d75ccf3e),
@@ -1267,9 +1256,9 @@ mod tests {
         })
     }
 
-    /// Port of the archived differential oracle. The padding floats
+    /// Check against the stored reference values. The padding floats
     /// (-12345.25) must stay untouched, and the kernel must reproduce
-    /// every archived native hash bit-for-bit.
+    /// every reference hash bit for bit.
     #[test]
     fn apply_gains_matches_native_oracle() {
         let black = [128.125_f64, 255.3, -64.75];
@@ -1288,7 +1277,7 @@ mod tests {
                     }
                 }
             }
-            // The archived no-spatial cases pass table 0 and table 2
+            // The reference cases without spatial gain pass table 0 and table 2
             // while table 1 is absent: the all-three gate must select
             // the global gain alone.
             let refs: [Option<&GainTable>; 3] = [
@@ -1346,8 +1335,7 @@ mod tests {
         assert_ne!(with_all, pure);
     }
 
-    /// Port of the instruction-derived radial reference
-    /// (archived reference script). The geometry
+    /// The radial factors against directly computed values. The geometry
     /// uses the documented DP2 example: native HI center (2416, 1604)
     /// and half-extents (2400, 1600) with the shown rect inputs.
     #[test]
@@ -1366,7 +1354,7 @@ mod tests {
         assert_eq!(radial.center_x as i32, 2416);
         assert_eq!(radial.center_y as i32, 1604);
 
-        // Instruction-order reference (radial_reference.py): dy squared
+        // Reference in the same operation order: dy squared
         // first through fma, radius sqrt/divide, square, fma factors.
         let reference = |x: i32, y: i32, stretch: f64| {
             let dx = x as f64 - 2416.0;
@@ -1609,8 +1597,8 @@ mod tests {
         }
     }
 
-    /// Minimal MT19937 (std::mt19937) so the port reproduces the
-    /// archived native-oracle mode matrix inputs exactly.
+    /// Minimal MT19937 (std::mt19937) so the test reproduces the
+    /// inputs of the stored mode matrix exactly.
     struct Mt19937 {
         state: [u32; 624],
         index: usize,

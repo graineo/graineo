@@ -1370,8 +1370,7 @@ mod tests {
 
     #[test]
     fn merrill_spatial_row_matches_native_apply_gains() {
-        // Original exported image ApplyGains, SHA256 037419dc...6ce5e6.
-        // Retained oracle: the archived native apply-gains harness.
+        // Stored reference values of ApplyGains with a spatial gain table.
         let tables = std::array::from_fn(|c| {
             let (cols, rows) = (3 + 2 * c, 3 + c);
             MerrillSpatialTable {

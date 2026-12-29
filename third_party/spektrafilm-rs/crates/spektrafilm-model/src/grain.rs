@@ -409,6 +409,48 @@ mod class_tests {
         }
     }
 
+    /// A flat patch rendered `k` times smaller shows the grain of the full-resolution one averaged down: the same
+    /// strength and the same correlation of neighbours.
+    #[test]
+    fn averaged_down_matches_the_average_of_the_full_grain() {
+        use spektrafilm_gpu::cpu_backend::CpuBackend;
+        use spektrafilm_math::{image::ImageBuf, precision::{from_f32, to_f32}};
+        let apply = |c: &GrainClasses, n: u32, pixel_um: f32| -> Vec<f32> {
+            let flat = ImageBuf::from_data(n, n, vec![from_f32(0.9); (n * n * 3) as usize]);
+            let out = super::apply_grain_classes(&flat, pixel_um, 0.2, [1.6; 3], [0.0; 3], [2.2; 3], [0.97; 3], 0.0, true, [0, 0, n], c, &CpuBackend);
+            out.data.chunks_exact(3).map(|p| to_f32(p[0])).collect()
+        };
+        // standard deviation and correlation of horizontal neighbours, without the border
+        let measure = |v: &[f32], n: usize| -> (f32, f32) {
+            let at = |x: usize, y: usize| v[y * n + x] - 0.9;
+            let (mut var, mut cov, mut count) = (0f32, 0f32, 0f32);
+            for y in 8..n - 8 {
+                for x in 8..n - 8 {
+                    var += at(x, y) * at(x, y);
+                    cov += at(x, y) * at(x + 1, y);
+                    count += 1.0;
+                }
+            }
+            ((var / count).sqrt(), cov / var)
+        };
+        let n = 960usize;
+        for (classes, blur) in [(1, 0.65f32), (4, 0.65), (4, 1.3), (4, 2.6)] {
+            let full = GrainClasses::single_hit(classes, 6.0, 1.0, false, [0.97; 3], blur);
+            let fine = apply(&full, n as u32, 7.0);
+            for k in [2usize, 3, 4, 6] {
+                let m = n / k;
+                let averaged: Vec<f32> = (0..m * m)
+                    .map(|i| (0..k * k).map(|j| fine[(i / m * k + j / k) * n + i % m * k + j % k]).sum::<f32>() / (k * k) as f32)
+                    .collect();
+                let small = apply(&full.clone().averaged_down(k as f32, [0.0; 2]), m as u32, 7.0 * k as f32);
+                let ((sa, ca), (ss, cs)) = (measure(&averaged, m), measure(&small, m));
+                assert!((ss / sa - 1.0).abs() < 0.04 && (cs - ca).abs() < 0.04, "{classes} classes, blur {blur}, {k}: strength {sa} / {ss}, neighbours {ca} / {cs}");
+            }
+        }
+        let c = GrainClasses::single_hit(4, 6.0, 1.0, false, [0.97; 3], 0.65);
+        assert_eq!(c.clone().averaged_down(1.0, [0.7, 0.7]), c, "full resolution stays as it is");
+    }
+
     #[test]
     fn one_class_is_monodisperse() {
         let c = GrainClasses::single_hit(1, 6.0, 1.0, false, [0.97; 3], 0.65);

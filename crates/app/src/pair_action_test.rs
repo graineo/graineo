@@ -1,4 +1,4 @@
-//! RAW+JPEG pairs in the actions on files, in the whole `App` (user's decision of 05.12.2026): a closed pair is
+//! RAW+JPEG pairs in the actions on files, in the whole `App`: a closed pair is
 //! deleted, moved to the Trash, removed from the library and moved as a whole, whichever version its tile shows; of an
 //! opened pair only the halves marked (a move keeps the pair together). The question names the two files.
 //!

@@ -130,14 +130,14 @@ fn kind_switch_follows_the_photo() {
     assert!(r.kind(), "one click on Viereck after clearing");
 
     // another photo (no guides): Lines there, a click on Viereck acts there; back on the first photo: Rectangle
-    r.a.step(true, false);
+    r.a.step(true);
     r.wait_loaded();
     r.idle(5);
     assert!(!r.kind(), "second photo without guides: Lines");
     r.click("Viereck");
     assert!(r.kind(), "second photo: one click on Viereck");
     r.click("Linien");
-    r.a.step(false, false);
+    r.a.step(false);
     r.wait_loaded();
     r.idle(5);
     assert!(r.kind(), "first photo keeps its rectangle");

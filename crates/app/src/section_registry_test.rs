@@ -73,7 +73,7 @@ fn every_tray_draws_registered_sections_in_register_order() {
     check("Sensor", "sensor", 0);
     a.tab = Tab::Develop;
     a.darkroom.test_film("kodak_trix_400");
-    // the darkroom's fächer are fixed cards (P5a): nothing of them is registered, but all tabs must draw
+    // the darkroom's fächer are fixed cards: nothing of them is registered, but all tabs must draw
     for tool in crate::darkroom_panel::RightTab::ALL {
         a.enter_darkroom();
         a.darkroom.tool = tool;
@@ -82,7 +82,7 @@ fn every_tray_draws_registered_sections_in_register_order() {
     a.darkroom.active = false;
     a.open_print_room(None, None);
     frames(&mut a, 30);
-    // the fach DRUCKEN is a fixed card (P5a): nothing of it is registered, but it must draw
+    // the fach DRUCKEN is a fixed card: nothing of it is registered, but it must draw
     eprintln!("section registry: {checked:?}");
     let _ = sysdirs::vfs::remove_dir_all(&dir);
 }

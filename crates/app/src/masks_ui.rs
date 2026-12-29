@@ -3541,7 +3541,7 @@ mod list_tests {
         assert_eq!((v1.version, v1.layers[0].enabled), (4, false));
     }
 
-    /// A depth leaf counts as present after its 16-bit map (review 1.3.0, logic N4: the stamp asked the 8-bit store,
+    /// A depth leaf counts as present after its 16-bit map (before: the stamp asked the 8-bit store,
     /// which never has it, and so read the library each frame).
     #[test]
     fn stamp_sees_a_depth_map() {
@@ -3553,7 +3553,7 @@ mod list_tests {
         assert_ne!(stamp(&leaf(&id)), missing);
     }
 
-    /// Cases of the review: the selected row stays selected when another one goes; when it goes itself, its
+    /// The selected row stays selected when another one goes; when it goes itself, its
     /// successor (or the new last) is selected.
     #[test]
     fn selection_after_deleting_a_row() {

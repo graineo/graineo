@@ -1393,6 +1393,11 @@ pub fn import_with(db: &Db, catalog: &Path, opts: &Options, progress: &dyn Fn(&s
             let caption = match &existing {
                 None => i.image_text.clone(),
                 Some((.., own)) if !readable.caption => own.clone(),
+                // emptied in graineo: stays empty (`text_fields::Own::Cleared`)
+                Some((.., Some(own))) if own.is_empty() => {
+                    b.own_kept += usize::from(i.image_text.is_some());
+                    Some(String::new())
+                }
                 Some((.., own)) => {
                     let own = own.clone().filter(|t| !t.trim().is_empty());
                     let old = old_captions.get(&i.id).map(|v| v.as_str().map(str::to_string));
@@ -1416,6 +1421,10 @@ pub fn import_with(db: &Db, catalog: &Path, opts: &Options, progress: &dyn Fn(&s
             let title = match existing_id {
                 None => i.title.clone(),
                 Some(_) if !readable.title => own_meta.as_ref().and_then(|m| m.0.clone()),
+                Some(_) if own_meta.as_ref().is_some_and(|m| m.0.as_deref() == Some("")) => {
+                    b.own_kept += usize::from(i.title.is_some());
+                    Some(String::new())
+                }
                 Some(_) => {
                     let own = own_meta.as_ref().and_then(|m| m.0.clone()).filter(|t| !t.trim().is_empty());
                     let old = old_titles.get(&i.id).map(|v| v.as_str().map(str::to_string));
@@ -1477,7 +1486,7 @@ pub fn import_with(db: &Db, catalog: &Path, opts: &Options, progress: &dyn Fn(&s
                 if own_meta.as_ref() != Some(&meta_now) {
                     set_meta.execute(params![id, meta_now.0, meta_now.1, meta_now.2]).map_err(error)?;
                 }
-                b.with_title += usize::from(title.is_some());
+                b.with_title += usize::from(title.as_deref().is_some_and(|t| !t.is_empty()));
                 b.with_position += usize::from(position.is_some());
             } else if own_meta.is_some() {
                 clear_meta.execute([id]).map_err(error)?;

@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 
 use engine::image_kind::ImageKind;
+use crate::large_preview::Going;
 use crate::App;
 
 /// Long edge of a developed copy (px): sharp on screens and in mails, small enough to send.
@@ -126,29 +127,31 @@ fn encode(img: &image::RgbImage) -> Result<Vec<u8>, String> {
 }
 
 /// Develop a photo for the clipboard (helper thread).
-pub(crate) fn develop_one(path: &std::path::Path, settings: &develop::Settings, stored: bool) -> Result<image::RgbImage, String> {
-    develop_level(path, settings, stored, LEVEL)
+pub(crate) fn develop_one(path: &std::path::Path, settings: &develop::Settings, stored: bool, keep_going: Going) -> Result<image::RgbImage, String> {
+    develop_level(path, settings, stored, LEVEL, Some(keep_going))
 }
 
-/// [`develop_one`] reduced to `level` px on the long edge (the slideshow: the screen's size).
-pub(crate) fn develop_level(path: &std::path::Path, settings: &develop::Settings, stored: bool, level: u32) -> Result<image::RgbImage, String> {
+/// [`develop_one`] reduced to `level` px on the long edge (the slideshow: the screen's size). `wait`: compute the neural
+/// denoising if it is missing, as long as it says so; `None`: never ([`crate::large_preview::DENOISE_NOT_READY`]).
+pub(crate) fn develop_level(path: &std::path::Path, settings: &develop::Settings, stored: bool, level: u32, wait: Option<Going>) -> Result<image::RgbImage, String> {
     // a merged photo (no file of its own): its result, merged first when it is not in the cache – a copy is an output,
     // never the reference frame standing in
     if (!path.exists() || library::merge::has_merge_name(path)) && rawdev::merged::lookup(path).is_some() {
-        let mut doc = rawdev::RawDoc::open_for_output(path, settings, &|| true)?.ok_or("abgebrochen")?;
+        let mut doc = rawdev::RawDoc::open_for_output(path, settings, wait.unwrap_or(&|| true))?.ok_or("abgebrochen")?;
         rawdev::lightroom::apply_orientation(&mut doc);
         let s = if stored { settings.clone() } else { rawdev::lightroom::initial_settings(&doc).unwrap_or_default() };
-        return crate::large_preview::render_doc(&doc, &s, level);
+        return crate::large_preview::render_doc_with(&doc, &s, level, wait);
     }
     match engine::image_kind::of(path) {
         // an unedited RAW looks as on opening (Lightroom initial values, otherwise the defaults)
         ImageKind::Raw if !stored => {
-            let mut doc = rawdev::RawDoc::open(path, &|| true)?.ok_or("abgebrochen")?;
+            let mut doc = rawdev::RawDoc::open(&crate::large_preview::local_file(path)?, &|| true)?.ok_or("abgebrochen")?;
+            doc.logical_path = path.to_path_buf();
             rawdev::lightroom::apply_orientation(&mut doc);
             let s = rawdev::lightroom::initial_settings(&doc).unwrap_or_default();
-            crate::large_preview::render_doc(&doc, &s, level)
+            crate::large_preview::render_doc_with(&doc, &s, level, wait)
         }
-        _ => crate::large_preview::render(path, settings, level),
+        _ => crate::large_preview::render_with(path, settings, level, wait),
     }
 }
 
@@ -172,7 +175,7 @@ fn prepare(generation: u64, sources: Vec<Source>, ctx: egui::Context) {
                 continue;
             }
             Source::View { name, width, height, rgb } => (name, image::RgbImage::from_raw(width as u32, height as u32, rgb.to_vec()).ok_or_else(|| "Bildgröße passt nicht".to_string())),
-            Source::Develop { path, settings, stored, name } => (name, develop_one(&path, &settings, stored)),
+            Source::Develop { path, settings, stored, name } => (name, develop_one(&path, &settings, stored, &current)),
         };
         let written = img.and_then(|img| encode(&img)).and_then(|jpeg| {
             sysdirs::vfs::create_dir_all(&dir).map_err(|e| e.to_string())?;

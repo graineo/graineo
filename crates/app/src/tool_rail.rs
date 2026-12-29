@@ -148,7 +148,7 @@ impl App {
         let marks = self.shown_marks();
         let compare_blocks = self.compare_in_develop();
         let blocked_tip = lr::with_shortcut("Erst den Vergleich beenden", "compare_open");
-        // 1.8 (user): beside the panel's header the rail holds only the panel's collapse button (a rail symbol, never
+        // beside the panel's header the rail holds only the panel's collapse button (a rail symbol, never
         // blue: no tool); the tools start below the header, open or closed, so the button keeps its place
         ui.add_space(6.0);
         let toggle = ui.vertical_centered(|ui| {
@@ -253,7 +253,7 @@ impl App {
             // the buttons first (right to left), the title then gets the room left of them and is cut with "…"
             // (1.7: a long title such as "FREISTELLEN & AUSRICHTEN" ran under the buttons)
             let buttons = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // 1.8 (user): the panel's collapse button sits at the top of the rail (tool_rail), no longer here
+                // the panel's collapse button sits at the top of the rail (tool_rail), no longer here
                 ui.spacing_mut().item_spacing.x = 0.0;
                 if quick {
                     self.edit_head_buttons(ui, quick_enabled, w == ToolTab::Edit);

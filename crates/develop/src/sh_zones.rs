@@ -34,7 +34,7 @@ pub const SH_MAX_FALL: f32 = 0.7;
 /// Detail limit of Shadows/Highlights of process 4 ([`crate::tone_eq::DetailLimit`]), chosen by measurement on five
 /// RAWs (two meadows in evening shade, dune grass, forest and snow, bare tree against an evening sky) at Shadows
 /// +30/+60/+100 and Highlights −60, against 1.8.1 and against plain exposure, and on the halo comparison of
-/// 05.12.2026 (`docs/analyse-schatten-matsch-2026-12-06.md`):
+/// 05.12.2026:
 /// - width σ = 1 EV: texture deviations of 0.2–0.5 EV leave the decision to 80–96 %, deviations of 2 EV and more (a
 ///   thin branch, an edge crossing the cell) fall back to the pixel, which the mask follows as in 1.8.1; σ 0.5 kept
 ///   less detail (meadow 0.73 against 0.78) without any gain at edges.

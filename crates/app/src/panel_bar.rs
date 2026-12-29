@@ -3,8 +3,8 @@
 //! The bar keeps its own band at the panel's inner edge (`panel_zones::edge_bar`; the room it takes is always
 //! reserved, nothing moves): it only fades. It shows while something happens – the pointer is over the panel, the
 //! content scrolls (wheel, trackpad, keys, a reveal), the bar is dragged – and when a tray first shows with more
-//! content than fits; after [`HOLD_S`] of rest it fades out over [`FADE_S`] (user, 18.12.2026: "the bar keeps the room
-//! it needs, it is only hidden while nobody scrolls or hovers"). Content that fits never gets a bar.
+//! content than fits; after [`HOLD_S`] of rest it fades out over [`FADE_S`] (it keeps the room
+//! it needs and is only hidden while nobody scrolls or hovers). Content that fits never gets a bar.
 //!
 //! One owner of the state: [`Bar`] per scroll room in the context's temp data. No idle repaint: during the rest one
 //! `request_repaint_after` for the start of the fade, frames only while it fades.

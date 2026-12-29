@@ -62,9 +62,16 @@ impl App {
         let (job, items, check_profiles) = if self.export_original {
             // the files unchanged: every reachable photo (also finished images and videos), with the stacked camera JPEG
             let written = self.export_written(&indices);
-            let mut names = self.export_job_names(&written);
+            let (mut names, named) = self.export_job_names(&written);
             // the originals never change: an existing copy counts as unchanged
-            stamps = written.iter().map(|&i| export_stamps::Stamped { path: self.entries[i].path.clone(), state: 0, dev: 0 }).collect();
+            stamps = written
+                .iter()
+                .zip(named)
+                .map(|(&i, (number, planned))| {
+                    let (path, copy) = self.export_photo(i);
+                    export_stamps::Stamped { path, copy, number, planned, ..Default::default() }
+                })
+                .collect();
             self.export_mark_unchanged(&mut names, &stamps, &dir);
             let items: Vec<(PathBuf, i64, Option<i64>)> = written
                 .into_iter()
@@ -80,7 +87,8 @@ impl App {
                 self.ensure_entry(i);
             }
             let written = self.export_written(&indices);
-            let mut names = self.export_job_names(&written);
+            let (mut names, named) = self.export_job_names(&written);
+            let copies: Vec<String> = written.iter().map(|&i| self.export_photo(i).1).collect();
             // the development alone, before the output settings go into the copy (`export_changed.rs`)
             let dev: Vec<u64> = written.iter().map(|&i| crate::export_changed::development_fingerprint(&self.entries[i].settings)).collect();
             // the watermark (finished images): the font and image are read once, the text is filled per photo
@@ -120,7 +128,7 @@ impl App {
             let wm = if mark.is_some() { serde_json::to_string(&self.export_watermark.spec).unwrap_or_default() } else { String::new() };
             let output = format!("{:?}|{:?}|{:?}|{}|{:?}|{}|{wm}", self.export_format, self.export_engine, self.export_color_space, self.export_as_print, serde_json::to_string(&self.export_options).unwrap_or_default(), self.export_gain_map);
             let mut stamped = Vec::with_capacity(items.len());
-            for ((p, st, image, _), dev) in items.iter().zip(dev) {
+            for (((p, st, image, _), dev), (copy, (number, planned))) in items.iter().zip(dev).zip(copies.into_iter().zip(named)) {
                 // what the photo's file is made of besides the development: the output size, the filter, the output
                 // sharpening and the doubling (not part of the stored settings), and the watermark text as it is
                 // drawn into this photo (title and author come from the library and change without the photo changing)
@@ -133,7 +141,7 @@ impl App {
                     Some(w) => w.text.clone(),
                     None => String::new(),
                 };
-                stamped.push(export_stamps::Stamped { path: p.clone(), state: export_stamps::fingerprint(&format!("{}|{output}|{made}|{text}", serde_json::to_string(st).unwrap_or_default())), dev });
+                stamped.push(export_stamps::Stamped { path: p.clone(), state: export_stamps::fingerprint(&format!("{}|{output}|{made}|{text}", serde_json::to_string(st).unwrap_or_default())), dev, copy, number, planned, file: None });
             }
             stamps = stamped;
             self.export_mark_unchanged(&mut names, &stamps, &dir);
@@ -254,6 +262,10 @@ impl App {
         if let Some(p) = failed {
             self.export_failures.push((Some(p).filter(|p| !p.as_os_str().is_empty()), message.clone()));
         }
+        // `done` counts the photos in their order: the file belongs to that photo
+        if let (Some(file), Some(stamp)) = (&written, self.export_queue.running_mut().and_then(|o| o.stamps.get_mut(done.wrapping_sub(1)))) {
+            stamp.file = Some(file.clone());
+        }
         self.export_note_written(written);
         if done != total || !self.exporting {
             return;
@@ -318,6 +330,7 @@ impl App {
         if let Some(order) = self.export_queue.finish() {
             // one moment for the history and the index: the history finds the photos of an export by it
             let at = now_secs();
+            self.export_history.index.claim(&order.stamps);
             // a failed photo gets no new stamp: an older file of it may still be there, and with the new stamp it would
             // count as up to date ("overwrite if changed") and stay as it is
             let written = export_stamps::without_failed(&order.stamps, failed_paths);

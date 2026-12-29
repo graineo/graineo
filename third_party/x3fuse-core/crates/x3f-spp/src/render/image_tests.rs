@@ -1,7 +1,6 @@
-//! Whole-orchestration checks of `denoise_image` against the direct native
-//! tiled denoise and Stage2B Sharpen. The fixture comes from an archived
-//! generator script that runs a native wrapper in file mode. It stores the native NoiseParams
-//! bytes and native output hashes only.
+//! Whole-orchestration checks of `denoise_image` (tiled denoise and Stage2B Sharpen)
+//! against stored reference values. The fixture holds the noise parameters as bytes
+//! and output hashes only.
 
 use super::*;
 use x3f_sys::x3f_get_wb;
@@ -18,8 +17,7 @@ fn hex_f32(s: &str) -> f32 {
     f32::from_bits(u32::from_str_radix(s, 16).unwrap())
 }
 
-/// Decode the native 448-byte NoiseParams with the offsets that the native
-/// noise-parameter setup oracle pins (archived native harness).
+/// Decode the 448-byte noise parameters of the fixture.
 /// `iso_gain` is the edge-map scale argument.
 fn decode(bytes: &[u8]) -> NoiseParams {
     let u = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
@@ -177,7 +175,7 @@ fn run_case(line: &str, constants: &Constants, control: Control<'_>) -> x3f_sys:
 }
 
 // Pipeline::new builds the exp and edge LUTs with the platform expf and
-// tanhf, like the native. The pins were recorded with the arm64 macOS libm.
+// tanhf, like the reference. The pins were recorded with the arm64 macOS libm.
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 #[test]
 fn denoise_image_matches_native_tiled_denoise() {
@@ -339,12 +337,11 @@ fn encode(noise: &NoiseParams, bytes: &mut [u8]) {
 }
 
 /// The two reference files through the production setup and `denoise_image`,
-/// compared with the direct native wrapper on the same Keep input. Release
-/// only and ignored for cost. With X3F_IMAGE_DUMP, it writes the wrapper
-/// file-mode input (spec.txt, input-rgb.f32, noiseparams.bin) per file. The
-/// base blob is X3F_IMAGE_BASE_<SD1|DP2>, a native noise-parameter setup and
-/// parameter-setup result; mapped fields come from the Rust setup and any
-/// difference from the native blob is printed. Native hashes are REAL records.
+/// compared with stored reference values on the same Keep input. Release
+/// only and ignored for cost. With X3F_IMAGE_DUMP, it writes the
+/// input (spec.txt, input-rgb.f32, noiseparams.bin) per file.
+/// X3F_IMAGE_BASE_<SD1|DP2> names stored noise parameters; mapped fields come
+/// from the Rust setup and any difference is printed.
 #[cfg(all(not(debug_assertions), target_arch = "aarch64", target_os = "macos"))]
 #[test]
 #[ignore]

@@ -67,7 +67,7 @@ pub fn choose(current: usize, boxes: &[Rect], avoid: &[Rect]) -> usize {
 /// Least time between two moves of a box (seconds): it never goes back and forth in the same moment.
 const MIN_STAY_S: f64 = 0.4;
 
-/// Where the box goes (user, 03.12.2026): two places, `boxes[0]` (home, top centre) and `boxes[1]` (aside, top
+/// Where the box goes: two places, `boxes[0]` (home, top centre) and `boxes[1]` (aside, top
 /// right). Nothing may cover it: when a pointer mark (dot, or line with „Linien“) falls into the box at its place,
 /// it glides to the other place and stays there, also after the mark has left; only a mark at the new place sends it
 /// back. Never twice within [`MIN_STAY_S`], and never onto a place that is covered as well. Returns the place and

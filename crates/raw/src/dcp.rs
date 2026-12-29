@@ -1,7 +1,6 @@
 //! Camera profiles in the DNG Camera Profile format (`.dcp`), read at run time from where they are installed, and the
 //! profile tables of the DNG specification 1.7 (chapter 6, "Camera Profiles"): HueSatMap and LookTable. Own code
-//! following the public specification; no profile is shipped or copied (rule: such files are only read when installed
-//! locally). Idea of checking that the LookTable really acts: greycard ("A DCP's look table").
+//! following the public specification; no profile is shipped or copied.
 //!
 //! Order (specification): camera → XYZ D50 (ForwardMatrix or ColorMatrix) → linear ProPhoto RGB → HueSatMap (interpolated
 //! between the two illuminants like the matrices) → exposure → LookTable → tone curve. Both tables work in HSV of linear

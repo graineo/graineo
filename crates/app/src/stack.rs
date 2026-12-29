@@ -167,6 +167,7 @@ fn render_one(a: &RerenderTask, cache: &preview::Cache) -> Result<bool, String> 
         return Ok(false);
     }
     rawdev::lightroom::apply_orientation(&mut doc);
+    // (start values from Lightroom never ask for the neural denoising)
     let s = match rawdev::lightroom::initial_settings(&doc) {
         Some(s) => s,
         // finished image without (applicable) Lightroom edits, e.g. a reference export: nothing to do

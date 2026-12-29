@@ -45,6 +45,7 @@ pub(crate) fn uses_imageio(format: &str) -> bool {
 pub fn search_text(m: &crate::meta_read::FileMeta, header: Vec<String>) -> String {
     use crate::meta_fields::FieldId as F;
     let mut parts: Vec<String> = header;
+    // what the file holds, emptied fields included: the search leaves them out per image (`search::without_emptied`)
     parts.extend(m.texts.iter().filter(|(id, _)| !matches!(id, F::CameraSerial | F::LensSerial | F::Software | F::DateCreated)).map(|(_, v)| v.clone()));
     parts.extend(m.search.iter().cloned());
     let mut seen = HashSet::new();

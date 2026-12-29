@@ -886,7 +886,7 @@ pub(super) fn viewed_names(b: &LibraryView) -> Vec<String> {
 mod tests {
     use super::*;
 
-    /// Audit 1.7 (C): the block counts photos as the grid does (a RAW+JPEG pair is one).
+    /// The block counts photos as the grid does (a RAW+JPEG pair is one).
     #[test]
     fn block_counts_photos_not_files() {
         let names: Vec<String> = ["DSCF6853.RAF", "DSCF6853.JPG", "a/x.jpg", "b/x.jpg", "y.dng"].iter().map(|s| s.to_string()).collect();

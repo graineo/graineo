@@ -42,7 +42,7 @@ impl App {
                         if let Some(tool) = left_tool {
                             actions = lr::bounded(ui, |ui| self.tool_tray(ui, panel_zones::Side::Left, tool));
                         } else {
-                        // 1.8 (user): while a folder is viewed the library stays open below its block (BIBLIOTHEK, ORDNER,
+                        // while a folder is viewed the library stays open below its block (BIBLIOTHEK, ORDNER,
                         // SAMMLUNGEN as in the library), no longer folded to a locked heading
                         if self.lib.open_viewed_folder().is_some() {
                             // The fixed card shares the scrolling column's edges, leaving its right scrollbar band free.

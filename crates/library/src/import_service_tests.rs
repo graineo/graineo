@@ -334,7 +334,7 @@ fn resuming_removes_partial_copies_of_an_ended_process() {
     s.stop();
 }
 
-/// Quitting: the order notes it and goes on by itself at the next start (E1); a crash is only offered.
+/// Quitting: the order notes it and goes on by itself at the next start; a crash is only offered.
 #[test]
 fn quit_resumes_by_itself_crash_is_offered() {
     let fx = fixture("quit");

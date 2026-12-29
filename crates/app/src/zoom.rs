@@ -583,6 +583,91 @@ impl ClickLevel {
     }
 }
 
+/// The part of the photo looked at while zoomed in, taken along from photo to photo (arrow keys, filmstrip): in
+/// proportion to the photo, so a photo of any resolution shows the same part, and its stored preview already lies where
+/// the photo will lie. The part chosen by hand stays remembered until the view is moved again: a photo of another shape
+/// in between, whose edges push the view, changes nothing for the next one, nor on the way back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Carried {
+    /// zoom relative to the fitted photo
+    zoom: f32,
+    /// middle of the view relative to the photo's middle, as a fraction of the photo
+    center: egui::Vec2,
+    /// where the photo now on screen was put (after its edges); none while it is still to be drawn
+    placed: Option<(f32, egui::Vec2)>,
+}
+impl Carried {
+    /// On to the next photo, from the view (`zoom`, `pan`) of one fitted as `fit_size`; none while fitted.
+    pub fn onward(before: Option<Self>, zoom: f32, pan: egui::Vec2, fit_size: egui::Vec2) -> Option<Self> {
+        if zoom <= 1.01 || fit_size.min_elem() <= 0.0 {
+            return None;
+        }
+        // not moved since (or never drawn): the part chosen before goes on
+        if let Some(c) = before.filter(|c| c.placed.is_none_or(|(z, p)| (z - zoom).abs() < 1e-3 && (p - pan).length() < 0.5)) {
+            return Some(Self { placed: None, ..c });
+        }
+        Some(Self { zoom, center: pan / (fit_size * zoom), placed: None })
+    }
+    /// Still to be put into the photo?
+    pub fn waiting(&self) -> bool {
+        self.placed.is_none()
+    }
+    /// Zoom and pan in a photo fitted as `fit_size` in a view of size `view`.
+    pub fn place(&mut self, fit_size: egui::Vec2, view: egui::Vec2) -> (f32, egui::Vec2) {
+        let r = (self.zoom, self.pan_in(fit_size, view));
+        self.placed = Some(r);
+        r
+    }
+    /// Rectangle in `avail` of a picture standing in for the photo until it is open, fitted as `fitted`.
+    pub fn stand_in(&self, fitted: egui::Vec2, avail: egui::Rect) -> egui::Rect {
+        egui::Rect::from_center_size(avail.center() + self.pan_in(fitted, avail.size()), fitted * self.zoom)
+    }
+    fn pan_in(&self, fit_size: egui::Vec2, view: egui::Vec2) -> egui::Vec2 {
+        let size = fit_size * self.zoom;
+        let excess = (size - view) * 0.5;
+        // the limits of the single view (half a point of rounding counts as fitting)
+        let limit = egui::vec2(if excess.x > 0.5 { excess.x } else { 0.0 }, if excess.y > 0.5 { excess.y } else { 0.0 });
+        (self.center * size).clamp(-limit, limit)
+    }
+}
+
+#[cfg(test)]
+mod carried_tests {
+    use super::Carried;
+    use eframe::egui::{pos2, vec2, Rect, Vec2};
+
+    #[test]
+    fn a_photo_of_another_shape_in_between_changes_nothing() {
+        let view = vec2(900.0, 700.0);
+        let (wide, tall) = (vec2(900.0, 600.0), vec2(467.0, 700.0));
+        let pan = vec2(1300.0, -200.0);
+        let mut c = Carried::onward(None, 4.0, pan, wide).unwrap();
+        // a photo of the same shape, whatever its resolution: the same view, its preview in the same place
+        let avail = Rect::from_min_size(pos2(0.0, 0.0), view);
+        let r = c.stand_in(wide, avail);
+        let (z, p) = c.place(wide, view);
+        assert!(z == 4.0 && (p - pan).length() < 1e-2 && (r.center() - avail.center() - p).length() < 1e-2);
+        // a tall one: pushed by its edges, and back again exactly where it was
+        let mut c = Carried::onward(Some(c), z, p, wide).unwrap();
+        let (z, p) = c.place(tall, view);
+        assert!((p.x - pan.x).abs() > 100.0);
+        let mut c = Carried::onward(Some(c), z, p, tall).unwrap();
+        assert!((c.place(wide, view).1 - pan).length() < 1e-2);
+    }
+
+    #[test]
+    fn a_view_moved_by_hand_counts_from_then_on() {
+        let (fit, view) = (vec2(900.0, 600.0), vec2(900.0, 700.0));
+        let mut c = Carried::onward(None, 4.0, vec2(300.0, 0.0), fit).unwrap();
+        let (z, p) = c.place(fit, view);
+        let moved = p + vec2(80.0, 0.0);
+        let mut c = Carried::onward(Some(c), z, moved, fit).unwrap();
+        assert!((c.place(fit, view).1 - moved).length() < 1e-2);
+        // fitted stays fitted
+        assert_eq!(Carried::onward(Some(c), 1.0, Vec2::ZERO, fit), None);
+    }
+}
+
 #[cfg(test)]
 mod click_level_tests {
     use super::ClickLevel;

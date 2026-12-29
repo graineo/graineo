@@ -188,7 +188,7 @@ fn f_whole_folder_with_a_root_folder_below() {
     let want = ["F/S/s.png", "F/a/a.png", "F/f.png"];
     assert_eq!(l.names(), want);
     assert_eq!(l.db().image_to_path(&s.join("s.png")), Some(s_img));
-    // a whole folder takes its new photos and new subfolders (folder model F1); the subfolder left out stays out
+    // a whole folder takes its new photos and new subfolders; the subfolder left out stays out
     l.sync_keeps(&[("F", "g.png"), ("F/b", "b2.png"), ("F/c", "c.png")], &["F/S/s.png", "F/a/a.png", "F/c/c.png", "F/f.png", "F/g.png"]);
 }
 

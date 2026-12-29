@@ -230,9 +230,15 @@ pub fn reconcile_with(db: &Db, stem_only: Option<i64>, write_now: Option<bool>, 
 const FULL_KEY: &str = "sync_full";
 
 /// Is a full sync due (none in the last 24 hours)? The quick sync does not notice files changed in place in an
-/// otherwise unchanged folder; the daily full sync does.
+/// otherwise unchanged folder. Where the system reports the file, [`crate::overwritten`] does; the daily full sync finds
+/// the rest (changes while graineo was not running, network drives, Windows and Linux).
 pub fn full_due(db: &Db) -> bool {
     db.info(FULL_KEY).and_then(|t| t.parse::<i64>().ok()).is_none_or(|t| crate::now() - t >= 24 * 3600)
+}
+
+/// The system lost reports about changed files: a full sync at the next quiet moment instead of tomorrow.
+pub fn want_full(db: &Db) -> rusqlite::Result<()> {
+    db.write_block(|tx, _| tx.execute("DELETE FROM info WHERE name = ?1", [FULL_KEY]).map(|_| ()))
 }
 
 /// A folder modification time this close to now (or in the future: clock of a network drive ahead) is not trusted:
@@ -383,7 +389,7 @@ fn run_admitting(db: &Db, stem_only: Option<i64>, o: &Options, admit: &HashSet<S
             done += s_expected;
             continue;
         }
-        // new folders come in for own and Lightroom root folders alike (folder model, user's decision F8); the Photos
+        // new folders come in for own and Lightroom root folders alike; the Photos
         // library is not synced here
         let own = true;
         // a partly added folder takes in no new subfolder by itself either (only the ones an import created)
@@ -826,6 +832,20 @@ struct NewFile {
     mtime: Option<i64>,
 }
 
+/// Enters a present file with this size and time. If they are new, the content changed: the stored checksums no longer
+/// apply, its shooting data are read again (`metadata_reread::refresh_stale`), its previews are made again
+/// (`preview::renew`; returns: noted for that, wake it after the commit).
+pub(crate) fn enter_state(tx: &rusqlite::Connection, id: i64, size: i64, mtime: Option<i64>) -> rusqlite::Result<bool> {
+    let noted = crate::preview::renew::note(tx, id, size, mtime)?;
+    tx.prepare_cached(&format!(
+        "UPDATE file SET status=0, partial_hash = CASE WHEN size IS ?2 AND mtime IS ?3 THEN partial_hash END, sha256 = CASE WHEN size IS ?2 AND mtime IS ?3 THEN sha256 END,
+         exif = CASE WHEN size IS ?2 AND mtime IS ?3 THEN exif WHEN exif > 0 AND size IS NOT NULL THEN {} ELSE exif END, size=?2, mtime=?3 WHERE id=?1",
+        crate::metadata_reread::STALE
+    ))?
+    .execute(params![id, size, mtime])?;
+    Ok(noted)
+}
+
 /// Write the collected changes in blocks. Each transaction is short; in between the
 /// UI and other work get their turn. Whatever was entered from elsewhere in the meantime
 /// (e.g. an import into the same folder) is not created twice.
@@ -837,6 +857,8 @@ fn write_steps(db: &Db, steps: &[Step], run: i64, b: &mut Report, new_files: &mu
         folders: HashMap<(i64, String), i64>,
         files: Vec<(i64, i64, String)>,
         formats: Vec<&'static str>,
+        /// files changed on disk, noted for new previews
+        noted: bool,
     }
     let mut new_folders: HashMap<(i64, String), i64> = HashMap::new();
     let mut done = 0;
@@ -862,16 +884,7 @@ fn write_steps(db: &Db, steps: &[Step], run: i64, b: &mut Report, new_files: &mu
                     tx.execute("UPDATE file SET status=1 WHERE id=?1 AND folder=?2 AND name=?3", params![id, folder, name])?;
                 }
                 Step::Present { id, size, mtime } => {
-                    // content changed (size or time): the stored checksums no longer apply
-                    // … and its shooting data are read again after the sync (`metadata_reread::refresh_stale`)
-                    tx.execute(
-                        &format!(
-                            "UPDATE file SET status=0, partial_hash = CASE WHEN size IS ?2 AND mtime IS ?3 THEN partial_hash END, sha256 = CASE WHEN size IS ?2 AND mtime IS ?3 THEN sha256 END,
-                             exif = CASE WHEN size IS ?2 AND mtime IS ?3 THEN exif WHEN exif > 0 AND size IS NOT NULL THEN {} ELSE exif END, size=?2, mtime=?3 WHERE id=?1",
-                            crate::metadata_reread::STALE
-                        ),
-                        params![id, size, mtime],
-                    )?;
+                    part.noted |= enter_state(tx, *id, *size, *mtime)?;
                 }
                 Step::Scan { root, rel, mtime_ns, entries } => {
                     tx.execute(
@@ -916,6 +929,9 @@ fn write_steps(db: &Db, steps: &[Step], run: i64, b: &mut Report, new_files: &mu
         Ok(part)
         })?;
         done += part.steps;
+        if part.noted {
+            crate::preview::renew::wake();
+        }
         new_folders.extend(part.folders);
         b.newly_added += part.files.len();
         new_files.extend(part.files);
@@ -957,7 +973,7 @@ pub(crate) fn enter_files(db: &Db, root: &crate::db::Root, files: &[PathBuf], ru
             eprintln!("import: sidecars of new photos not read: {e}");
         }
     }
-    // new photos (committed above): the upkeep thread reads their headers and adds them to the search index (E4);
+    // new photos (committed above): the upkeep thread reads their headers and adds them to the search index;
     // `enter_files` is the one place the copy/move import and the foreign-catalog import enter photos
     if !fresh.is_empty() {
         crate::upkeep::wake(false);
@@ -1114,7 +1130,7 @@ pub struct FolderAdded {
     pub subfolders: usize,
     /// of these, the ones that held none before
     pub new_subfolders: usize,
-    /// new photos whose content is in the library at another place already (taken in all the same, F5)
+    /// new photos whose content is in the library at another place already (taken in all the same)
     pub twins: crate::folder_model::Twins,
 }
 
@@ -1337,8 +1353,8 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 
-    /// B': the same for a folder of a Lightroom root folder (its sync takes in new folders like an own one, folder model
-    /// F8) and for a subfolder removed from the library before.
+    /// B': the same for a folder of a Lightroom root folder (its sync takes in new folders like an own one, folder
+    /// model) and for a subfolder removed from the library before.
     #[test]
     fn add_folder_known_lightroom_root_and_excluded_subfolder() {
         let (base, db, top) = tree("b2");
@@ -1352,7 +1368,7 @@ mod tests {
         assert_eq!(present(&db), 3, "the new folder Sub2 came in by itself, the removed Sub1 not");
         let (rid, _, s) = add_folder(&db, &top, &|_| {}).unwrap();
         assert_eq!(rid, id, "no second root folder");
-        // "+" on the root folder keeps a subfolder the user removed (audit 03.12.2026, `manage::open_whole`)
+        // "+" on the root folder keeps a subfolder the user removed (`manage::open_whole`)
         assert_eq!(present(&db), 3);
         assert_eq!(FolderAdded { twins: Default::default(), ..s.clone() }, FolderAdded { new: 0, existing: 3, subfolders: 1, new_subfolders: 0, ..Default::default() });
         assert!(crate::manage::exclusions(&db.conn, id).contains("Sub1/"));
@@ -1445,7 +1461,7 @@ mod tests {
         (id, path, n)
     }
 
-    /// H1: a folder renamed in the Finder inside an own root folder (to another name, then only in upper/lower case):
+    /// A folder renamed in the Finder inside an own root folder (to another name, then only in upper/lower case):
     /// the sync links the known entries to the new place, edits and ratings stay, no duplicate entries.
     #[test]
     fn renamed_folder_keeps_its_edits() {
@@ -1598,7 +1614,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// H1: "Locate missing folder" accepts a target the sync already took in as new (untouched entries of a sync):
+    /// "Locate missing folder" accepts a target the sync already took in as new (untouched entries of a sync):
     /// they go, the known entries with their edits take their place. With an edit at the target it refuses.
     #[test]
     fn locate_missing_folder_replaces_untouched_sync_entries() {

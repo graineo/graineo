@@ -6,7 +6,7 @@
 //! the caller's:
 //! - [`InProcess`] (desktop): the job runs on a kept worker thread of its lane ([`crate::threads`]), with the
 //!   computing crates called directly – exactly what the app always did.
-//! - Browser (planned, see the web-version plan, "variant A"): the interface runs in a worker without threads
+//! - Browser (web version): the interface runs in a worker without threads
 //!   and the computing core in a separate WebAssembly module with threads; a link there turns the job into a message
 //!   to that core and its answers back into [`JobResult`]s. For that the jobs must become plain data (handles of
 //!   the photo state the core keeps instead of shared `Arc`s) – the next step, not done here.

@@ -159,7 +159,7 @@ fn library_develops_the_same_as_the_sidecars_did() {
 
 /// A development of a newer version (unknown mask field: not readable as `Settings` here) in the library is never
 /// overwritten or removed by saving: Sigma X3F original (saved on every photo switch), another format, virtual copy.
-/// Ratings are still saved; the unchanged initial values are no error (review of 1.3.0, M1).
+/// Ratings are still saved; the unchanged initial values are no error.
 #[test]
 fn library_keeps_a_development_of_a_newer_version() {
     // (GRAINEO_LIBRARY_DB is process-wide: the window tests under the app lock must not see this library)

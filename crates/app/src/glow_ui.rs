@@ -19,17 +19,9 @@ pub fn glow_changed(s: &Settings) -> bool {
 /// apply instead (Film & Look); the rows are greyed out and say so. Dragging "Größe" or "Schwelle" with ⌥ held shows
 /// the reach or the glowing areas in grey instead of the photo, only while the button is down ([`crate::slider_reveal`]).
 pub fn glow(ui: &mut egui::Ui, s: &mut Settings) {
-    let film = s.film.is_active();
-    let rows = ui.add_enabled_ui(!film, |ui| {
-        crate::slider_registry::draw(ui, "effects.glow", s, None);
-        ui.add_enabled_ui(s.glow.amount > 0.0, |ui| {
-            crate::slider_registry::draw(ui, "effects.glow_size", s, None);
-            crate::slider_registry::draw(ui, "effects.glow_threshold", s, None);
-        });
-    });
-    if film {
-        let r = ui.interact(rows.response.rect, ui.scope_id().with("glow-film"), egui::Sense::hover());
-        lr::hover_tip(ui, &r, "Mit Film wirken Diffusionsfilter und Lichthof des Films (Film & Look)");
+    // the register locks the rows (with a film; size and threshold also while the glow is at 0) and says why
+    for id in ["effects.glow", "effects.glow_size", "effects.glow_threshold"] {
+        crate::slider_registry::draw(ui, id, s, None);
     }
 }
 

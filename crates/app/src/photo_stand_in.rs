@@ -10,8 +10,9 @@ use crate::{browse, developed_cache, photo_display, Frame};
 /// A picture of a photo as it can be drawn.
 #[derive(Clone)]
 pub enum View {
-    /// a stored preview, already cropped: fills the photo's rectangle
-    Cropped(TextureHandle),
+    /// a stored preview, already cropped: fills the photo's rectangle. Quarter turns clockwise it does not carry yet
+    /// (turned in the grid a moment ago, the grid draws them the same way)
+    Cropped(TextureHandle, u8),
     /// a picture of the whole source image: drawn through the photo's frame
     Whole(Picture, Frame),
 }
@@ -20,7 +21,7 @@ impl View {
     /// Size of the photo as drawn (only its shape counts).
     pub fn size(&self) -> egui::Vec2 {
         match self {
-            View::Cropped(t) => t.size_vec2(),
+            View::Cropped(t, quarters) => crate::library_turn::turned_size(t.size_vec2(), *quarters),
             View::Whole(_, f) => egui::vec2(f.w, f.h),
         }
     }
@@ -34,24 +35,22 @@ impl View {
     /// moment ago.
     pub fn as_sharp_as(&self, width: f32) -> bool {
         match self {
-            View::Cropped(t) => t.size_vec2().x >= width * 0.8,
+            View::Cropped(..) => self.size().x >= width * 0.8,
             View::Whole(..) => true,
         }
     }
 
     pub fn id(&self, hdr: bool) -> egui::TextureId {
         match self {
-            View::Cropped(t) => t.id(),
+            View::Cropped(t, _) => t.id(),
             View::Whole(p, _) => p.id(photo_display::wide_active(), hdr),
         }
     }
 
     pub fn paint(&self, painter: &egui::Painter, rect: egui::Rect, tint: Color32, hdr: bool) {
         match self {
-            View::Cropped(t) => {
-                painter.image(t.id(), rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), tint);
-            }
-            View::Whole(p, f) => crate::paint_src_quad(painter, self.id(hdr), [0.0, 0.0, p.full_size[0] as f32, p.full_size[1] as f32], f, rect, tint),
+            View::Cropped(t, quarters) => crate::library_turn::paint_image(painter, photo_minify::averaged(t.id()), rect, *quarters, tint),
+            View::Whole(p, f) => crate::paint_src_quad(painter, photo_minify::averaged(self.id(hdr)), [0.0, 0.0, p.full_size[0] as f32, p.full_size[1] as f32], f, rect, tint),
         }
     }
 }
@@ -90,7 +89,7 @@ impl crate::App {
             return None;
         }
         let t = self.lib.large_preview(image).filter(|(_, large)| *large)?.0;
-        Some(StandIn { picture: View::Cropped(t), kind: "large (current)", worth: Worth::Exact, stands_for: expected })
+        Some(StandIn { picture: View::Cropped(t, 0), kind: "large (current)", worth: Worth::Exact, stands_for: expected })
     }
 
     /// The best stand-in there is for photo `i` in this frame. `settled`: nothing will follow (cannot be developed, not
@@ -104,35 +103,30 @@ impl crate::App {
         let e = self.entries.get(i)?;
         let (path, copy, image, stored, settings, thumb) = (e.path.clone(), e.copy.clone(), e.image, e.stored, e.settings.clone(), e.thumb.clone());
         let expected = self.browse.expected(i, &settings, stored, &path, copy.as_deref());
-        let cropped = |t: TextureHandle, kind, worth| Some(StandIn { picture: View::Cropped(t), kind, worth, stands_for: expected });
+        let quarters = self.lib.turned.quarters(image);
+        let cropped = |t: TextureHandle, kind, worth| Some(StandIn { picture: View::Cropped(t, if worth == Worth::Current { 0 } else { quarters }), kind, worth, stands_for: expected });
         // nothing newer will come: the sharpest one, also when its edit is older
         if settled && copy.is_none() {
             if let Some((t, true)) = self.lib.large_preview(image) {
                 return cropped(t, "large", Worth::Stored);
             }
         }
-        // the view developed last looks like the photo that follows. An outdated one only when it is of the same kind: a
-        // photo switched to black & white elsewhere must not flash up in its old colours (nor the other way round)
+        // the view developed last, also when an edit made elsewhere is missing in it: the grid shows the same file
         let owner = browse::owner(&path, copy.as_deref());
         let fresh = browse::developed(image, owner) == Some(expected);
-        let wanted_grey = browse::grey_expected(&settings);
-        if let Some((t, _)) = self.developed_view(ctx, image, owner).filter(|&(_, grey)| browse::may_stand_in(fresh, grey, wanted_grey)) {
+        if let Some(t) = self.developed_view(ctx, image, owner) {
             return cropped(t, "developed", if fresh { Worth::Current } else { Worth::Developed });
         }
         // the entry's tile only ever comes from a render of the photo, never from the camera
         if let Some(t) = thumb {
             return cropped(t, "thumbnail", Worth::Stored);
         }
+        // whatever the grid has to show, also when it does not know the edit yet: a picture of this photo is better than none
         let small = if settled { self.lib.large_view(image) } else { self.lib.small_view(image) };
-        let level = library::preview::small();
-        if let Some(t) = small {
-            let developed = self.lib.developed_level(image, level);
-            // the camera's picture only for a photo it shows: an edited photo never flashes up unedited
-            if developed || browse::camera_picture_allowed(&settings, &path, copy.as_deref(), settled) {
-                let t = self.lib.small_in_full(ctx, image, t);
-                return cropped(t, "small", if developed { Worth::Stored } else { Worth::Camera });
-            }
-            self.browse.log_stand_in_refused(i, image, owner, expected, level);
+        if let Some(t) = small.or_else(|| self.lib.small_from_store(ctx, image)) {
+            let developed = self.lib.developed_level(image, library::preview::small());
+            let t = self.lib.small_in_full(ctx, image, t);
+            return cropped(t, "small", if developed { Worth::Stored } else { Worth::Camera });
         }
         self.embedded_stand_in(i, expected)
     }
@@ -158,17 +152,40 @@ impl crate::App {
         None
     }
 
-    /// The view graineo last developed of the image, read once per photo.
-    fn developed_view(&mut self, ctx: &egui::Context, image: i64, owner: u64) -> Option<(TextureHandle, bool)> {
-        if let Some((b, o, t, grey)) = &self.developed_tex {
-            if *b == image && *o == owner {
-                return Some((t.clone(), *grey));
+    /// Open the photo on screen again from its file (another size, or the file changed): its picture stays until it is
+    /// rendered anew (no thumbnail in between, never the rough fast preview, see `preview_hold.rs`).
+    pub(crate) fn open_again(&mut self, index: usize) {
+        let (Some(c), Some(e)) = (self.current.as_ref().filter(|c| c.index == index), self.entries.get(index)) else { return };
+        let [w, h] = c.loaded.full_size;
+        let orientation = c.loaded.cal.orientation;
+        let kept = c.texture.clone().map(|texture| {
+            let picture = Picture { texture, wide: None, full_size: [w, h], orientation };
+            let view = View::Whole(picture, Frame::from_settings(&e.settings, w, h, orientation));
+            StandIn { picture: view, kind: "kept", worth: Worth::Kept, stands_for: 0 }
+        });
+        let key = (e.path.clone(), e.copy.clone());
+        self.save_current();
+        self.cache.retain(|(i, _)| *i != index);
+        // the old session is dropped; jobs still holding it find it gone or are discarded by size
+        self.current = None;
+        self.select(index, true);
+        if let Some(kept) = kept {
+            self.screen.reopen(key, kept);
+        }
+    }
+
+    /// The view graineo last developed of the image, read once per photo and stored state (an edit or a turn in the grid
+    /// stores a new one).
+    pub(crate) fn developed_view(&mut self, ctx: &egui::Context, image: i64, owner: u64) -> Option<TextureHandle> {
+        let state = browse::developed(image, owner)?;
+        if let Some((b, o, fp, t)) = &self.developed_tex {
+            if *b == image && *o == owner && *fp == state {
+                return Some(t.clone());
             }
         }
         let view = developed_cache::load(image, owner)?;
-        let grey = browse::looks_grey(view.as_raw(), 4);
         let t = ctx.load_texture(format!("developed-{image}"), view, egui::TextureOptions::LINEAR);
-        self.developed_tex = Some((image, owner, t.clone(), grey));
-        Some((t, grey))
+        self.developed_tex = Some((image, owner, state, t.clone()));
+        Some(t)
     }
 }

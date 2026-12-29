@@ -1,4 +1,4 @@
-//! Data safety of the Lightroom import (review before 1.1.0):
+//! Data safety of the Lightroom import:
 //! - a second, different catalog must not be imported over the first one: Lightroom numbers every catalog from the
 //!   start, so its ids collide with those of the first catalog and the import would relink root folders, files and
 //!   ratings of the first catalog to the photos of the second one;

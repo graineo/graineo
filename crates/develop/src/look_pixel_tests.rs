@@ -218,3 +218,32 @@ fn look_pixel_speed() {
         }
     }
 }
+
+/// The digital grain of a smaller render (fitted view, stored previews) is as strong as the one of the full resolution
+/// (export) averaged down.
+#[test]
+fn reduced_render_has_the_digital_grain_of_the_export() {
+    const FULL: usize = 4704;
+    let sigma = |v: &[f32]| {
+        let m = v.iter().sum::<f32>() / v.len() as f32;
+        (v.iter().map(|x| (x - m).powi(2)).sum::<f32>() / v.len() as f32).sqrt()
+    };
+    for (size, rough) in [(0.5, 0.5), (1.0, 0.0), (1.0, 0.5), (2.0, 1.0)] {
+        let s = Settings { grain_kind: crate::settings::GrainKind::Digital, grain_amount: 0.5, grain_size: size, grain_rough: rough, ..Settings::default() };
+        let flat = |w: usize, h: usize| Rgb16 { width: w, height: h, data: vec![32768; w * h * 3] };
+        let mut full = flat(FULL, 240);
+        crate::look::apply(&mut full, &s, Geo::full(FULL, 240));
+        for k in [2usize, 3, 4, 6] {
+            let (w, h) = (FULL / k, 240 / k);
+            let down: Vec<f32> = (0..w * h)
+                .map(|i| (0..k * k).map(|j| full.data[((i / w * k + j / k) * FULL + i % w * k + j % k) * 3] as f32).sum::<f32>() / (k * k) as f32)
+                .collect();
+            let mut small = flat(w, h);
+            crate::look::apply(&mut small, &s, Geo { full_w: FULL, full_h: 240, scale: k as f32, ..Geo::full(w, h) });
+            let small: Vec<f32> = small.data.chunks_exact(3).map(|p| p[0] as f32).collect();
+            let r = sigma(&small) / sigma(&down);
+            eprintln!("digital grain size {size} rough {rough} scale {k}: ratio {r:.2}");
+            assert!((r - 1.0).abs() < 0.12, "size {size} rough {rough} scale {k}: {r}");
+        }
+    }
+}

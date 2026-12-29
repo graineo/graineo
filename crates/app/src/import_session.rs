@@ -1,4 +1,4 @@
-//! The import session (concept "Import/Export", sections 6, 10 and 19, step 3): **one** owner of the source being read
+//! The import session: **one** owner of the source being read
 //! and of everything chosen for it – counts (new / already there / at another place), template, mode, target, the
 //! settings of this import, the chosen photos and the hints. The import tray and the import window are two views of the
 //! same session: the window opens the tray's session instead of reading the source again, and the tray keeps showing

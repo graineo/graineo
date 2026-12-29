@@ -1,4 +1,4 @@
-//! The export window (⇧⌘E), drawn after the design "Import- und Export-Fenster entschlackt" (docs/feature-ideen):
+//! The export window (⇧⌘E):
 //!
 //! - head: "EXPORT" and the photos as a menu (this photo / selection / filtered / all), ✕;
 //! - left (from [`PREVIEW_MIN_WINDOW`] wide): a quiet preview of the first photo with its output size and the

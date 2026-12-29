@@ -197,6 +197,15 @@ fn title_position_and_not_taken() {
     assert_eq!(db.title_of(id(1000)).as_deref(), Some("Mein Titel"));
     assert_eq!(db.position_of(id(1000)), Some((1.5, 2.5)));
     assert!(r3.own_kept >= 2, "{}", r3.own_kept);
+
+    // emptied in graineo: no import brings the title back, changed in Lightroom or not
+    library::text_fields::set(&db.conn, &[id(1000)], library::meta_fields::FieldId::Title, None).unwrap();
+    for title in ["Bergsee bei Nacht", "Bergsee im Winter"] {
+        let _ = std::fs::remove_file(&cat);
+        field_catalog(&cat, &photos, title);
+        lightroom::import(&db, &cat, &|_| {}).unwrap();
+        assert_eq!(library::text_fields::own(&db.conn, id(1000), library::meta_fields::FieldId::Title), library::text_fields::Own::Cleared);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

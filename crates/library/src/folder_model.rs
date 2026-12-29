@@ -63,7 +63,7 @@ fn is_in(conn: &Connection, excluded: &HashSet<String>, root: i64, rel: &str) ->
 /// library becomes a selection (its exclusion lifted, marker [`crate::manage::PARTIAL`], so none of its other photos
 /// come in), then the folder itself gets its entry and loses its exclusion; `selection`: it becomes a selection too.
 /// Used where a single photo or folder lands in a place the library does not hold (moving photos, merging root
-/// folders). Lifting an excluded ancestor alone would let the next sync take in the whole ancestor (P6).
+/// folders). Lifting an excluded ancestor alone would let the next sync take in the whole ancestor.
 pub fn admit_chain(conn: &Connection, root: i64, rel: &str, selection: bool) -> Result<(), String> {
     let excluded = crate::manage::exclusions(conn, root);
     let out: Vec<String> = ancestors(rel).into_iter().filter(|a| !is_in(conn, &excluded, root, a)).collect();
@@ -85,7 +85,7 @@ pub fn admit_chain(conn: &Connection, root: i64, rel: &str, selection: bool) -> 
 
 /// A photo moved by the user into folder `rel` of `root` (file `moved` already switched there): the folder must show
 /// it, but only it when the folder was not in the library before – then it becomes a selection holding the moved
-/// photos (P6: before, the folder was opened and the next sync took in everything in it).
+/// photos (before, the folder was opened and the next sync took in everything in it).
 pub fn admit_moved(conn: &Connection, root: i64, rel: &str, moved: i64) -> Result<(), String> {
     let excluded = crate::manage::exclusions(conn, root);
     let excluded_here = crate::manage::is_excluded(&excluded, rel) || ancestors(rel).iter().any(|a| excluded.contains(a));

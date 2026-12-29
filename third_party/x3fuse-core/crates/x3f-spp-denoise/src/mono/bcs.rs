@@ -1,35 +1,28 @@
-//! The native column-offset matching, mono + RGB overload: the
-//! column-offset correction ("BCS") that the native mono BCS worker runs over
-//! one slice of rows inside the monochrome denoise.
+//! Column-offset matching, mono + RGB form: the column-offset correction
+//! ("BCS") that runs over one slice of rows inside the monochrome denoise.
 //!
-//! The correction runs 16 columns at a time with NEON while 16 remain; the
-//! NEON `fmls` and the scalar `fmsub` give a NaN offset opposite signs, and
-//! the port reproduces both.
+//! The correction works on 16 columns at a time while 16 remain, then column
+//! by column. A NaN offset has opposite signs in the two forms, and both are
+//! reproduced.
 //!
-//! The native worker passes the column noise scale, the ISO, the mono and RGB
-//! pixmaps, the slice `first..=last` (inclusive: the worker pool stores
-//! `end - 1`), the BCS filter size, a flag, an uninitialized register, the
-//! native fast-bilateral object built by the monochrome denoise (by value) and
-//! the scale index, then another flag. Four of these are never read: the noise
-//! scale (forwarded to the directional bilateral filter, which ignores it),
-//! both flags and the unsigned value between them. The port does not take them.
+//! Inputs are the ISO, the mono and RGB pixmaps, the slice `first..=last`
+//! (inclusive), the BCS filter size, the tables of the fast bilateral filter
+//! and the scale index. The column noise scale has no effect on this step and is
+//! not taken.
 //!
-//! Of the native fast-bilateral object only two tables are read here: the
-//! weight table (`float *weights[0x1000]`) and the limit table
-//! (`int limits[0x1000]`). The monochrome denoise also stores the BCS noise
-//! scale, the noise scaling, the quadratic coefficients and further outputs in
-//! that object, which are not needed. [`BcsWeights`] holds the two tables.
+//! Of the fast-bilateral tables only two are read here: the
+//! weight table and the limit table (4096 rows each). [`BcsWeights`] holds the two tables.
 //!
 //! The kernel, per slice:
-//! 1. The native directional fast bilateral filter, mono to RGB: with filter size `f` and
+//! 1. The directional fast bilateral filter, mono to RGB: with filter size `f` and
 //!    `r = f / 2`, for rows `first..=last` and `i in 0..width - 2r`, the
 //!    center `c = mono[r + i]` picks the table row `clamp(trunc(c), 0, 4095)`.
 //!    The taps `mono[i..i + 2r]` (2r taps: one fewer right of the center) with
 //!    `k = trunc(|c - tap|) <= limit` add `weight[k] * tap` (fused) and
 //!    `weight[k]`. The quotient goes to all three channels of RGB column
-//!    `r + i`. A non-finite quotient falls back to `mono[r + 2i]` (the native
-//!    indexes an already advanced pointer, so this can read the next row).
-//!    `f <= 1` copies `mono[r + 2i]` instead. Null tables skip this step.
+//!    `r + i`. A non-finite quotient falls back to `mono[r + 2i]` (as in the
+//!    reference output; this can read the next row).
+//!    `f <= 1` copies `mono[r + 2i]` instead. Without tables this step is skipped.
 //! 2. When `last - first >= 40`, blocks of 40 rows (the last one runs to
 //!    `last` inclusive): the column means of mono and of RGB channel 0, both
 //!    divided by `rows + 1`, give `d = mono_mean - rgb_mean`. With `R = (f -
@@ -45,7 +38,7 @@
 //!    `[0.2, 0.3, 0.4, 0.5, 1.0][scale_index]`; indices 5..=8 read NaN, which
 //!    disables the correction.
 //!
-//! Checked bit for bit against the native library through a native harness
+//! Checked bit for bit against stored reference values
 //! (fixture `tests/fixtures/spp-mono-bcs-native.txt`).
 
 // Wired into the monochrome pipeline later; only the tests call it for now.
@@ -90,7 +83,7 @@ const SCALES: usize = 15;
 /// Upper clamp of the corrected pixels, 32766.
 const PIXEL_MAX: f32 = f32::from_bits(0x46ff_fc00);
 
-/// The two tables of the native fast-bilateral object read by the directional filter: row `i`
+/// The two fast-bilateral tables read by the directional filter: row `i`
 /// holds the range weights for a center of intensity `i`, indexed by the
 /// truncated absolute difference up to `limits[i]` inclusive.
 #[derive(Clone, Debug, PartialEq)]
@@ -100,14 +93,13 @@ pub(crate) struct BcsWeights {
 }
 
 impl BcsWeights {
-    /// The tables the native monochrome denoise builds from the BCS
+    /// The tables of the monochrome denoise, built from the BCS
     /// column noise scale. With `v = (c0 + c1 i + c2 i^2) / scale`
     /// (`c1 i + c0` and then `(c2 i) i + ...` fused), the limit is
     /// `trunc(3 sqrt(v))` and the weights are `exp(-k^2 / v)` rounded to f32
     /// for `k in 0..=limit`.
     ///
-    /// The native skips the build when the scale is 0 and leaves the table
-    /// pointers uninitialized; this returns `None` there. Non-finite or
+    /// A scale of 0 has no tables (`None`). Non-finite or
     /// negative scales are rejected.
     pub(crate) fn monochrome_denoise(bcs_scale: f32) -> Result<Option<Self>> {
         if bcs_scale == 0.0 {
@@ -260,9 +252,9 @@ pub(crate) fn match_col_offsets_mono(
         if match_radius >= cols - match_radius {
             continue;
         }
-        // The native runs 16 columns at a time with NEON while 16 remain,
+        // The reference works on 16 columns at a time while 16 remain,
         // then one at a time. The two forms only differ in the sign of a NaN
-        // offset: `fmls` negates the offset, scalar `fmsub` the 0/1 factor.
+        // offset: the vector form negates the offset, the scalar form the 0/1 factor.
         // Optimized builds merge the two algebraically equal arms and lose
         // that sign; `black_box` keeps the vector arm's negated offset.
         let count = cols - 2 * match_radius;
@@ -323,7 +315,7 @@ fn threshold(iso: f32) -> f32 {
     value(upper).mul_add(iso - lower_point, weighted_lower) / (upper_point - lower_point)
 }
 
-/// The native directional fast bilateral filter, mono to RGB, on rows
+/// The directional fast bilateral filter, mono to RGB, on rows
 /// `first..=last` with non-null tables.
 #[allow(clippy::too_many_arguments)]
 fn directional_fast_bf(
@@ -395,7 +387,7 @@ mod tests {
         x ^ (x >> 16)
     }
 
-    /// The generator of the native harness.
+    /// The input generator of the reference values.
     fn pixel(seed: u32, x: u32, y: u32, pattern: u32) -> f32 {
         let h = mix32(
             seed.wrapping_mul(0x9e37_79b9)
@@ -538,8 +530,8 @@ mod tests {
         assert_eq!(checked, expected);
     }
 
-    /// The harness builds the kind-0 tables like the native monochrome denoise; the
-    /// port must produce the same bits (system libm `exp`).
+    /// The reference values use the kind-0 tables of the monochrome denoise; this code
+    /// must produce the same bits (system libm `exp`).
     #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     #[test]
     fn monochrome_denoise_weights_match_harness() {

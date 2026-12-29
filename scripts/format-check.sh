@@ -4,8 +4,8 @@
 #
 # usage: scripts/format-check.sh <folder with sample files> [output folder] [--no-export] [--no-import]
 #
-# The sample files are not part of the repository (free sources, e.g. the CC0 files of raw.pixls.us; see the
-# internal notes on formats). Everything the check writes goes to the output folder (default: a new temp folder):
+# The sample files are not part of the repository (free sources, e.g. the CC0 files of raw.pixls.us).
+# Everything the check writes goes to the output folder (default: a new temp folder):
 # its own GRAINEO_DATA_DIR, the developed and embedded previews (`out/`), the import library (`import/`),
 # `formats.tsv` and `formats.md`. Nothing is written next to the sample files (GRAINEO_NO_XMP=1).
 # Program: $GRAINEO_DEV, else graineo-dev in $CARGO_TARGET_DIR/release, else target/release.

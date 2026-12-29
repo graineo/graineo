@@ -460,9 +460,9 @@ A small update after the first reports from users.
 - **New Auto (⌘U).** Auto now sets all tone and colour sliders together for a livelier result: a little more light in dark photos, deeper blacks, more separation and richer colour, while the mood of the photo stays. It works the same for Sigma and all other cameras.
 - **Robustness.** All readers of files and texts from elsewhere (X3F, makernotes, imported catalogs and presets, XMP sidecars, EXIF, the face model) are now fuzz-tested. Damaged Sigma files no longer crash the app or reserve huge amounts of memory.
 - **Foveon highlights.** White surfaces no longer keep yellow edges where they are blown; small specular highlights stay free of coloured dots (also on short exposures of the sd Quattro H). The sliders “Highlight Color” and “Highlight Detail” now also work for Merrill photos and at high ISO on Quattro, and the reconstruction of strongly overexposed Quattro photos is several times faster.
-- **Camera profiles with their look tables.** Installed camera profiles (DCP) are read with their hue/saturation map and look table, so the profiles of one camera now look different from each other (inspired by greycard).
-- **Whites down recovers highlights.** Lowering Whites now also brings bright areas just over white back into range, keeping their colour (inspired by greycard).
-- **Output sharpening on export.** New export section “Output sharpening” for screen, matte or glossy print, three strengths, off by default (inspired by greycard).
+- **Camera profiles with their look tables.** Installed camera profiles (DCP) are read with their hue/saturation map and look table, so the profiles of one camera now look different from each other.
+- **Whites down recovers highlights.** Lowering Whites now also brings bright areas just over white back into range, keeping their colour.
+- **Output sharpening on export.** New export section “Output sharpening” for screen, matte or glossy print, three strengths, off by default.
 - The Edit panel keeps its scroll position when a switch reopens the photo (for example Binning in Details) or while another photo loads; it no longer jumps back to the top.
 - **Stronger Blacks slider.** Blacks now really sets the black point: −100 takes the darkest tones to black, +100 opens deep shadows clearly, mid-tones stay almost unchanged. Values imported from other raw converters act about as strongly as there. Auto uses Blacks for the black point of non-Sigma photos instead of a tone curve. Note: existing edits with Blacks changed will look different.
 - Blacks in masks (local corrections) now works like the global Blacks slider. Note: existing masks with Blacks changed act noticeably stronger.
@@ -525,8 +525,8 @@ SIGMA Photo Pro, Sigma, and Foveon are trademarks of Sigma Corporation. Film nam
 ## 1.5.5 · Lens Corrections for Many More Lenses, Search in Settings, Windows Fixes
 
 - graineo no longer crashes when its window returns after the graphics card was switched or put to sleep; after any crash the app now really quits so it can be started again.
-- **Long lists get a search field.** Collection, preset and collection-set lists stay within the window and scroll; from 15 entries a search field at the top filters as you type, Enter takes the first match, Esc closes (inspired by greycard).
-- **Pentax PEF previews use the embedded full-size JPEG** instead of developing the raw data (inspired by greycard).
+- **Long lists get a search field.** Collection, preset and collection-set lists stay within the window and scroll; from 15 entries a search field at the top filters as you type, Enter takes the first match, Esc closes.
+- **Pentax PEF previews use the embedded full-size JPEG** instead of developing the raw data.
 
 - **Settings can be searched.** A search field above the list of sections (⌘F while the settings are open) shows every matching setting from all sections at once, ready to use, grouped by section. The list shows how many matches each section has. Labels, hints and related words are searched (for example “dark”, “cache”, “fan”), in the current language and in English, regardless of case and accents. Esc clears the field and returns to the last section.
 - **The library keeps sort order and thumbnail size across restarts.** Sort order (capture time, file name, stars), its direction, the thumbnail size, and whether the metadata columns are open were reset on every start (all platforms). They are now remembered.
@@ -1155,3 +1155,29 @@ A small update: it corrects wrong colors on a few cameras and improves shadows a
 ### Updating
 - Sigma photos you have already edited stay as they are. Where Shadows or Highlights are set, graineo offers to switch to the new processing.
 - Stored previews of the corrected cameras are renewed once in the background.
+
+## 1.12.3 · Unreleased
+
+Blown highlights in Merrill and Quattro photos keep their color, the grid and the single photo always show the right picture, and metadata is handled more carefully.
+
+### Improved
+- **Sigma Merrill and Quattro: blown highlights keep their color.** When you darken a photo, clouds, lamps, windows and bright petals stay natural instead of turning into gray or purple patches. This is on automatically. Where nothing around a spot tells its color, it stays neutral.
+- **Copy metadata field by field:** each group in the dialog unfolds to its fields and values, so you can copy just the city, one keyword or the color label. Right-click a field in the Info panel to copy it on its own.
+- **Moving on to the next photo keeps zoom and position,** so you can compare the same spot across a series.
+- **Grayed-out sliders tell you why** when you point at them.
+
+### Fixed
+- **Opening a photo shows it right away,** without a black view or a glimpse of another photo.
+- **Photos overwritten by another app** get a new preview within seconds (local drives on macOS).
+- **Apple Photos:** grid, single photo, export and print now all use the same edited version.
+- **"Re-export changed photos" with numbered file names** no longer overwrites the file of a different photo.
+- **Metadata:** exports on macOS lost the color label and country when a creator was set. Emptied fields now stay empty, and ratings, labels and keywords are read from PNG files.
+- **Fitted photos look like the export:** grain and noise no longer appear coarser than they are.
+- **Sky selection follows branches and twigs,** without a wide unselected border around trees.
+- **AI Denoise no longer starts over** when you switch photos, and its result is kept for the view, export, print and copy.
+- **Smart collection counts stay current** after every change.
+- **HDR:** viewing a single frame of a series always shows that frame, as bright as the photo on its own, and ⌘Z no longer crashes there. “Show sources” selects the right photos.
+- **Solo mode:** the window comes to rest after a section was opened, instead of keeping the graphics card busy.
+
+### Updating
+- Previews of Merrill and Quattro photos are renewed once in the background. Photos without blown highlights look the same as before.

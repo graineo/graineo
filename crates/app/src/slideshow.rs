@@ -987,9 +987,14 @@ impl App {
             let lane = if current && self.slideshow.external.is_none() { engine::threads::Lane::Front } else { engine::threads::Lane::Ahead };
             crate::ui_threads::spawn(lane, move || {
                 let t0 = sysdirs::clock::Instant::now();
-                let result = crate::photo_copy::develop_level(&path, &settings, stored, need);
+                let mut result = crate::photo_copy::develop_level(&path, &settings, stored, need, None);
                 let ms = t0.elapsed().as_millis();
                 let keep = result.as_ref().ok().cloned();
+                // the show starts no long computation: a photo whose neural denoising is missing shows without it, as
+                // in Develop, and that picture is not stored
+                if result.as_ref().err().is_some_and(|e| e == crate::large_preview::DENOISE_NOT_READY) {
+                    result = crate::photo_copy::develop_level(&path, &engine::jobs::without_denoising(&settings), stored, need, None);
+                }
                 let _ = tx.send(SharpDone { image, level: need, fingerprint, result, ms, name });
                 ctx2.request_repaint();
                 // stored as the photo's large version: the next show with the same state does not develop it again
@@ -1138,10 +1143,10 @@ impl App {
             // the preview until the sharp version is there, then that one fades in over it
             let fade_in = sh.as_ref().map(|(_, at)| crate::crossfade::ease(((now - at) / SHARP_FADE) as f32)).unwrap_or(0.0);
             if fade_in < 1.0 {
-                painter.image(t_.id(), *r, uv, tint);
+                painter.image(photo_minify::averaged(t_.id()), *r, uv, tint);
             }
             if let Some((st, _)) = sh {
-                painter.image(st.id(), *r, uv, Color32::from_white_alpha((alpha * fade_in * 255.0).round() as u8));
+                painter.image(photo_minify::averaged(st.id()), *r, uv, Color32::from_white_alpha((alpha * fade_in * 255.0).round() as u8));
             }
             if current {
                 self.slideshow.rects.push((p.image, *r));

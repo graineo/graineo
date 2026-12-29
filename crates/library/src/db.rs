@@ -1499,6 +1499,11 @@ impl Db {
         rows.collect()
     }
 
+    /// The folders `shown` hides.
+    pub fn hidden_folders(&self, shown: Shown) -> Result<HashSet<i64>> {
+        self.conn.prepare(&shown.hidden_folders_sql())?.query_map([], |r| r.get(0))?.collect()
+    }
+
     /// All collections; their counts include every present photo (also those of the Photos library).
     pub fn collections(&self) -> Result<Vec<Collection>> {
         self.collections_shown(Shown::All)
@@ -2047,7 +2052,7 @@ impl Db {
 
     /// Run that most recently brought new images through an action of the user ("Zuletzt importiert"): the import
     /// window in every mode, "+" in FOLDERS, a selection from "Ansehen", "Nicht in der Bibliothek → Aufnehmen", merging
-    /// ('import', 'folder'; folder model F6) – never the takeover of a Lightroom catalog (tens of thousands of photos)
+    /// ('import', 'folder') – never the takeover of a Lightroom catalog (tens of thousands of photos)
     /// or the silent sync, which also finds e.g. new screenshots. None: no real import yet (the row then counts 0).
     pub fn last_import(&self) -> Option<i64> {
         self.conn

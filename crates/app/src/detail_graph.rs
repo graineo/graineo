@@ -76,8 +76,7 @@ pub fn set_size_step(step: usize) {
 }
 
 /// Keys in `settings.json`: horizontal axis ("exact" = detail size in pixels, log scale; "overview" = five equal
-/// zones) and vertical axis ("compressed" = signed square root; "linear"). Missing: exact and compressed (user
-/// 02.12.2026).
+/// zones) and vertical axis ("compressed" = signed square root; "linear"). Missing: exact and compressed.
 pub const AXIS_X_KEY: &str = "detailGraphAxisX";
 pub const AXIS_Y_KEY: &str = "detailGraphAxisY";
 /// 0 = not read yet, 1 = off, 2 = on (exact / compressed).
@@ -127,7 +126,7 @@ pub fn compressed_y() -> bool {
     axis_mode(&AXIS_Y, AXIS_Y_KEY, "compressed", test_aid().and_then(|t| t.compressed))
 }
 
-/// The menu ⋮ of the section "Details" (user 02.12.2026): the size S/M/L (no row of its own over the view switch; a
+/// The menu ⋮ of the section "Details": the size S/M/L (no row of its own over the view switch; a
 /// double click on the graph beside a point switches to the next size), then the two axes.
 pub fn menu(ui: &mut egui::Ui) {
     let enabled = ui.is_enabled();
@@ -694,7 +693,7 @@ fn detents(k: Key, p: &Photo) -> Vec<f32> {
     }
 }
 
-/// Key in `settings.json`: show the curve at all (user 10.12.2026; off = the classic sliders only). Missing at the
+/// Key in `settings.json`: show the curve at all (off = the classic sliders only). Missing at the
 /// first start of 1.9.1: set once by [`settle_curve_default`] (on for installations from before, off for new ones).
 pub const CURVE_KEY: &str = "detailGraphCurve";
 static CURVE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -731,7 +730,7 @@ fn set_show_curve(on: bool) {
 }
 
 /// Key in `settings.json`: also show the sliders of clarity, texture and the sharpening amount under the graph (the
-/// graph is the control, user 02.12.2026; default off).
+/// graph is the control; default off).
 pub const SLIDERS_KEY: &str = "detailGraphSliders";
 static SLIDERS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -777,7 +776,7 @@ pub fn sharpen_fold(ui: &mut egui::Ui, s: &mut Settings) {
     let summary = format!("r {} · {} · {}", format!("{:.1}", s.sharpen_radius).de_comma(), method, threshold);
     let changed = s.sharpen_radius != d.sharpen_radius || s.sharpen_mask != d.sharpen_mask || s.sharpen_method != d.sharpen_method || s.sharpen_noise != d.sharpen_noise;
     lr::fold_summary(ui, "sharpen-options", "Schärfe-Optionen", &summary, changed, |ui| {
-        ui.add_enabled_ui(s.sharpen > 0.0, |ui| {
+        lr::locked(ui, crate::lock_reason::needs(s.sharpen, "Schärfen").as_deref(), |ui| {
             // ⌥ while dragging: radius the photo in luminance, masking the edge mask ([`crate::slider_reveal`])
             use develop::reveal::Reveal;
             crate::slider_reveal::row(ui, Reveal::Luminance, s, |ui, s| {
@@ -794,7 +793,8 @@ pub fn sharpen_fold(ui: &mut egui::Ui, s: &mut Settings) {
             });
         });
         // method and noise threshold (develop::detail_sharpen); the threshold also guards the lens deblur
-        ui.add_enabled_ui(s.sharpen > 0.0 || s.lens_deblur > 0.0, |ui| sharpen_rows(ui, s));
+        let neither = s.sharpen <= 0.0 && s.lens_deblur <= 0.0;
+        lr::locked(ui, neither.then_some(crate::tr("Schärfen und Objektiv-Unschärfe stehen auf 0")), |ui| sharpen_rows(ui, s));
     });
 }
 
@@ -1337,7 +1337,7 @@ fn plot(ui: &mut egui::Ui, s: &mut Settings, p: &Photo, view: View, id: egui::Id
     // points, then their names: a name never covers a point (its own or another)
     let mut placed: Vec<Rect> = pts.iter().map(|q| Rect::from_center_size(geo.at(q), egui::Vec2::splat(2.0 * POINT_CLEAR))).collect();
     let mut curve_boxes: Vec<Rect> = Vec::new();
-    // nor, where there is room, a curve or a dashed line (QA 1.8.0-test.4: "Schärfen" in L, "Klarheit +67" in S lay on
+    // nor, where there is room, a curve or a dashed line (before: "Schärfen" in L, "Klarheit +67" in S lay on
     // them): their course counts as covered too
     let mut curves: Vec<&dyn Fn(f32) -> f32> = vec![n0, nf, sm];
     let gain = |u: f32| m.gain(u);
@@ -1750,7 +1750,7 @@ mod tests {
         (pt.v, curve)
     }
 
-    /// Every smoothing point lies on its curve, whatever the other points do (user 05.12.2026: the Sigma luminance
+    /// Every smoothing point lies on its curve, whatever the other points do (before: the Sigma luminance
     /// point went on to 0 while the curve stopped at half the fine band's smoothing), for Sigma and other cameras.
     #[test]
     fn the_smoothing_curve_runs_through_its_points() {
@@ -1773,7 +1773,7 @@ mod tests {
         }
     }
 
-    /// No two points of a view overlap, at any value (user 05.12.2026: „Schärfen“ and „Luminanz“ at 0 lay on top of
+    /// No two points of a view overlap, at any value (before: „Schärfen“ and „Luminanz“ at 0 lay on top of
     /// each other, a press took either): for Sigma (with and without the Foveon bands), other cameras with and without
     /// texture, both views and axes, narrow to wide plots and every point at its minimum, 0 and maximum, the pick
     /// areas of every pair stay apart, every point stays inside the plot and lies on its curve.
@@ -1851,7 +1851,7 @@ mod tests {
         assert!(v.windows(2).all(|w| (w[1] - w[0] - 0.25).abs() < 1e-6) && v[0].abs() < 1e-6, "{v:?}");
     }
 
-    /// Dragging the Sigma luminance point up past 0 (user 05.12.2026): it snaps through the quarter steps and stays at
+    /// Dragging the Sigma luminance point up past 0: it snaps through the quarter steps and stays at
     /// 0 at the border while the pointer goes on; point, value and curve agree in every frame.
     #[test]
     fn sigma_noise_point_holds_at_the_border() {
@@ -1934,7 +1934,7 @@ mod tests {
         assert!(!r.intersects(point) && g.contains_rect(r), "{r:?}");
     }
 
-    /// A name keeps off a curve running where it would go, when there is room elsewhere (QA 1.8.0-test.4: „Schärfen“
+    /// A name keeps off a curve running where it would go, when there is room elsewhere (before: „Schärfen“
     /// lay on the dashed line in L).
     #[test]
     fn a_name_keeps_off_a_curve() {
@@ -1950,7 +1950,7 @@ mod tests {
         assert!(line.iter().chain([&point]).all(|q| !q.intersects(r)), "{r:?} on the line at {y}");
     }
 
-    /// Where curves run everywhere, a name still never lands on another name or a point (QA 05.12.2026: Sigma with
+    /// Where curves run everywhere, a name still never lands on another name or a point (before: Sigma with
     /// every smoothing point at full strength and clarity −100, „Klarheit“ lay on „Foveon-Feindetail“).
     #[test]
     fn names_never_cover_names_even_among_curves() {
@@ -1965,7 +1965,7 @@ mod tests {
     }
 
     /// Click and double-click on the curve beside a point (no drag): nothing changes; a double-click on the point
-    /// itself resets it (QA 1.8.0-test.4).
+    /// itself resets it.
     #[test]
     fn clicks_on_the_curve_change_nothing() {
         let ctx = egui::Context::default();

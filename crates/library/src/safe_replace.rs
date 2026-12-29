@@ -325,7 +325,7 @@ pub fn sweep_orphans(dir: &Path) -> usize {
 }
 
 /// Test hooks: where a run stops (the process ends without cleaning up) and a change of the original right before the
-/// check, see `GRAINEO_EMBED_TEST` in AGENTS.md.
+/// check (`GRAINEO_EMBED_TEST`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Hooks {
     /// `abort()` after this phase: `created`, `written`, `flushed`, `verified`, `replaced`

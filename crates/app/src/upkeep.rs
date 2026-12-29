@@ -1,7 +1,7 @@
 //! Post-processing after a sync (shooting data, texts, places, search index): its pace, its remaining time and the
 //! button "Jetzt fertig rechnen" in the activity list.
 //!
-//! Pace (decision E3, 1.9.0): quiet by default (QoS background, few reader threads). On mains power and while the
+//! Pace: quiet by default (QoS background, few reader threads). On mains power and while the
 //! app is idle, or after the button, at "utility" with more readers (5× faster in the measurement with 25 000
 //! photos); automatically never on battery or in low-power mode, by the button always. Before each block the pass yields briefly to a foreground that
 //! really computes ([`library::foreground::Yield`]).
@@ -46,7 +46,7 @@ fn pace_for(mains: bool, requested: bool, idle: bool) -> Pace {
     } else if mains {
         Pace { priority: Priority::Background, threads: 4 }
     } else {
-        // quiet mode (E7): half the readers
+        // quiet mode: half the readers
         Pace { priority: Priority::Background, threads: 2 }
     }
 }
@@ -72,7 +72,7 @@ pub fn take_done_with_changes() -> bool {
     DONE_CHANGED.swap(false, Ordering::Relaxed)
 }
 
-/// What the app decides for `library::upkeep`: pace (E3, the button), and what the views follow.
+/// What the app decides for `library::upkeep`: pace (the button), and what the views follow.
 struct AppPacer {
     ctx: eframe::egui::Context,
 }
@@ -150,6 +150,7 @@ pub fn chore_name(c: library::upkeep::Chore) -> &'static str {
         Chore::Styles => crate::tr("Bildstile lesen"),
         Chore::Scores => crate::tr("Bewertung"),
         Chore::Care => crate::tr("Bibliothek"),
+        Chore::Denoise => crate::tr("KI-Entrauschen"),
     }
 }
 
@@ -239,15 +240,15 @@ mod tests {
     }
 }
 
-// ───────────────────────────────────────────── Quiet mode and App Nap (E7, E10)
+// ───────────────────────────────────────────── Quiet mode and App Nap
 
 thread_local! {
     /// held on the UI thread while mass preview work runs on mains power
     static AWAKE: std::cell::RefCell<Option<library::platform::awake::KeepAwake>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Called every frame by the library view: quiet mode follows the power state automatically (E7: battery, low-power
-/// mode; no setting), and mass work on mains power keeps a hidden graineo from App Nap (E10; the system may sleep).
+/// Called every frame by the library view: quiet mode follows the power state automatically (battery, low-power
+/// mode; no setting), and mass work on mains power keeps a hidden graineo from App Nap (the system may sleep).
 /// `faces_open`: photos still without face search; `mass_previews`: the preview backlog is mass work.
 /// `faces_runnable`: the face search can start (switched on, its model installed or the download allowed); without
 /// that its open work holds nobody back.

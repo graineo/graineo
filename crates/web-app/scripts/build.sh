@@ -9,7 +9,7 @@
 #         (precompressed for the server), the film data as single files (fetched on demand), manifest.json (names,
 #         sizes raw/brotli/gzip; the start page reads it for the progress bar). Delivery rules: ../deploy/rules.mjs.
 # env:   CARGO_TARGET_DIR   base folder (subfolders engine/, ui/), required
-#        WEB_PROFILE        cargo profile (default release; the fast switches of AGENTS.md apply when set by the caller;
+#        WEB_PROFILE        cargo profile (default release; faster profile switches apply when set by the caller;
 #                           delivery: `web`, see Cargo.toml)
 #        WEB_OPT=1          run wasm-opt on both packages (engine: WEB_OPT_ENGINE, default -O3; interface:
 #                           WEB_OPT_UI, default -O2) and drop the name sections
@@ -29,7 +29,7 @@ PKG=$HERE/../demo/pkg
 : "${CARGO_TARGET_DIR:?set CARGO_TARGET_DIR}"
 BASE=$CARGO_TARGET_DIR
 PROFILE=${WEB_PROFILE:-release}
-LOCK=${GRAINEO_BUILD_LOCK:-$HOME/Apps/baulock.sh}   # shared build lock of the development machine, if present
+LOCK=${GRAINEO_BUILD_LOCK:-$HOME/Apps/baulock.sh}   # optional wrapper that serialises builds
 [ -x "$LOCK" ] || LOCK=
 export PATH=~/.rustup/toolchains/stable-aarch64-apple-darwin/bin:/opt/homebrew/opt/llvm/bin:$PATH
 BINDGEN=${WASM_BINDGEN:-wasm-bindgen}
@@ -40,7 +40,7 @@ FILM_EMBED=${WEB_FILM_EMBED:-$([ "$PROFILE" = web ] && echo 0 || echo 1)}
 [ "$FILM_EMBED" = 1 ] || export GRAINEO_FILM_EMBED=0
 WASM_FEATURES="--enable-threads --enable-bulk-memory --enable-mutable-globals --enable-sign-ext \
   --enable-nontrapping-float-to-int --enable-simd --enable-multivalue --enable-reference-types"
-# The engine's SIMD level, as the measured packages of phase 0: `graineo_wasm_fast_fma` selects the unfused
+# The engine's SIMD level: `graineo_wasm_fast_fma` selects the unfused
 # multiply-add and the web SIMD forms of x3fuse (without it every `mul_add` is a software fma on wasm, ~10x slower).
 BASE_FLAGS="-C target-feature=+simd128 -C link-arg=--max-memory=4294967296 --cfg graineo_wasm_fast_fma"
 for v in ${WEB_SIMD:-relaxed simd}; do
@@ -86,7 +86,7 @@ for part in $PARTS; do
       # In the profile `web` the interface is built for size (it draws; the computing core is the other package):
       # opt-level "s" halves its code against 3 (65 → 30 MB), the crates that work on pixels or wire frames in the
       # interface keep 3 (chosen by measuring the frame cost). Only for `web`; the fast
-      # profile of AGENTS.md stays as the caller sets it.
+      # development profile stays as the caller sets it.
       size=()
       [ "$PROFILE" = web ] && size=(--config 'profile.web.opt-level="s"' --config 'profile.web.package.serde_json.opt-level=3' \
         --config 'profile.web.package.engine.opt-level=3' --config 'profile.web.package.image.opt-level=3' \

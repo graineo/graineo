@@ -91,6 +91,7 @@ impl Preset {
             }
             Scope::Film => {
                 s.film = p.film.clone();
+                s.mono_film_from_layers = true;
             }
             Scope::Detail => {
                 s.detail_fine = p.detail_fine;
@@ -168,6 +169,47 @@ pub fn read_recipe(json: &str) -> Result<Preset, String> {
 #[cfg(test)]
 mod recipe_tests {
     use super::*;
+
+    /// The filters act as in front of black-and-white film: a blue sky gets darker from none over yellow and orange to
+    /// red, and lighter with blue. The stored shares are bottom / middle / top (red / green / blue sensitive layer).
+    #[test]
+    fn black_and_white_filters_darken_the_blue_sky_in_order() {
+        let mix = |name: &str| library().into_iter().flat_map(|c| c.presets).find(|p| p.scope == Scope::Mix && p.name == name).expect(name).settings.mix;
+        let names = ["Blaufilter", "Ohne Filter (Summe)", "Gelbfilter", "Orangefilter", "Rotfilter"];
+        for pair in names.windows(2) {
+            assert!(mix(pair[0])[2] > mix(pair[1])[2], "top layer: {} > {}", pair[0], pair[1]);
+        }
+        for pair in names[1..].windows(2) {
+            assert!(mix(pair[0])[0] < mix(pair[1])[0], "bottom layer: {} < {}", pair[0], pair[1]);
+        }
+        assert!(mix("Rotfilter")[0] > 0.7 && mix("Grünfilter")[1] > 0.6);
+        // measured on photos (`GRAINEO_TEST_SKY_PHOTOS`, with a blue sky; `GRAINEO_TEST_BLUE_PHOTOS`, without one: their
+        // bluest pixels)
+        let photos = ["GRAINEO_TEST_SKY_PHOTOS", "GRAINEO_TEST_BLUE_PHOTOS"].map(|v| std::env::var_os(v).map(|l| std::env::split_paths(&l).collect::<Vec<_>>()).unwrap_or_default());
+        for (path, has_sky) in photos[0].iter().map(|p| (p, true)).chain(photos[1].iter().map(|p| (p, false))) {
+            let render = |s: &Settings| develop::spp::render_full(path, s, develop::SppEngine::Fast).expect("render").0;
+            let colour = render(&Settings::default());
+            let rgb = |i: usize| [0, 1, 2].map(|c| colour.data[i * 3 + c] as f32);
+            let mut sky: Vec<usize> = (0..colour.data.len() / 3).step_by(97).filter(|&i| rgb(i)[2] > 16000.0).collect();
+            if has_sky {
+                sky.retain(|&i| rgb(i)[2] > 1.25 * rgb(i)[0] && rgb(i)[2] > rgb(i)[1]);
+            } else {
+                let blue = |i: usize| rgb(i)[2] / (rgb(i)[0] + rgb(i)[1]).max(1.0);
+                sky.sort_by(|&a, &b| blue(b).total_cmp(&blue(a)));
+                sky.truncate(sky.len() / 100);
+            }
+            assert!(sky.len() > 500, "{}: too few blue pixels ({})", path.display(), sky.len());
+            let mean = [0, 1, 2].map(|c| sky.iter().map(|&i| rgb(i)[c] as f64).sum::<f64>() / sky.len() as f64 / 257.0);
+            eprintln!("{}: mean colour of the blue pixels {mean:.0?}", path.display());
+            let level = |name: &str| {
+                let img = render(&Settings { monochrome: true, mix: mix(name), ..Default::default() });
+                sky.iter().map(|&i| img.data[i * 3] as f64).sum::<f64>() / sky.len() as f64 / 257.0
+            };
+            let levels = names.map(level);
+            eprintln!("{}: {} sky pixels; {}; Grünfilter {:.1}", path.display(), sky.len(), names.iter().zip(levels).map(|(n, l)| format!("{n} {l:.1}")).collect::<Vec<_>>().join(", "), level("Grünfilter"));
+            assert!(levels.windows(2).all(|w| w[0] > w[1]), "{}: {levels:?}", path.display());
+        }
+    }
 
     #[test]
     fn portrait_preset_sets_only_the_detail_bands() {
@@ -426,7 +468,7 @@ pub fn library() -> Vec<Category> {
             name: "Schwarzweiß-Filter",
             presets: vec![
                 mix(P { mix: bw([0.33, 0.33, 0.34]), ..P::default() }, "Ohne Filter (Summe)", "Alle drei Schichten gleich – Standard der Kamera"),
-                mix(P { mix: bw([0.3, 0.45, 0.25]), ..P::default() }, "Gelbfilter", "Blau leicht gedämpft – Wolken werden sichtbar"),
+                mix(P { mix: bw([0.24, 0.37, 0.39]), ..P::default() }, "Gelbfilter", "Blau leicht gedämpft – Wolken werden sichtbar"),
                 mix(P { mix: bw([0.15, 0.4, 0.45]), ..P::default() }, "Orangefilter", "Himmel dunkler, Haut glatter"),
                 mix(P { mix: bw([-0.1, 0.25, 0.85]), ..P::default() }, "Rotfilter", "Dramatischer, fast schwarzer Himmel"),
                 mix(P { mix: bw([0.25, 0.65, 0.1]), ..P::default() }, "Grünfilter", "Laub hell, Haut dunkler"),

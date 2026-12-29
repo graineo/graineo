@@ -1,4 +1,4 @@
-//! FOLDERS as a real folder tree per volume (folder model, user's decisions F2/F3 of 02.12.2026).
+//! FOLDERS as a real folder tree per volume (folder model).
 //!
 //! The per-root-folder trees built by `build_tree_with` are placed at their real place: one heading per volume
 //! ("Macintosh HD", the NAS, an external drive), below it the compact tree from the common parents of the folders in the
@@ -232,7 +232,7 @@ impl LibraryView {
         }
     }
 
-    /// Context menu of a group node: show it, take it in as a whole (with the question of F10 when part of it is in).
+    /// Context menu of a group node: show it, take it in as a whole (with a question when part of it is in).
     pub(super) fn group_menu(&mut self, ui: &mut egui::Ui, abs: &str) {
         let dir = PathBuf::from(abs.trim_end_matches('/'));
         if lr::menu_item(ui, crate::system::show_label(), "", true) {

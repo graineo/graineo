@@ -30,7 +30,7 @@ pub struct Need {
 /// of its own, two runs; 50-MP JPEG/HEIC/TIFF made from DSCF7106, X100 RAF, DP3M0454, DP1MhSLI0100, SDQ_0812) rounded
 /// up so that it covers every run and stays within 1.5 × of the smallest. On unified memory the footprint holds what
 /// the card computes with; jobs that are not booked (finished images) show only there. X-Trans has no released photo:
-/// Bayer × 1.1 (detail stage 312 against 288 MB at 26 / 24 MP, analysis of the bands 09.12.2026) – an estimate. The
+/// Bayer × 1.1 (detail stage 312 against 288 MB at 26 / 24 MP) – an estimate. The
 /// card: what a job of the way may book at most ([`crate::GPU_BYTES_PER_PIXEL`]; finished images book nothing).
 fn per_pixel(way: Way, gpu: bool) -> (f64, f64) {
     let card = if gpu && !matches!(way, Way::Finished { .. }) { crate::GPU_BYTES_PER_PIXEL as f64 } else { 0.0 };
@@ -75,6 +75,12 @@ pub fn whole_image(way: Way, gpu: bool, pixels: u64) -> Need {
     };
     let card = if gpu && !matches!(way, Way::Finished { .. }) { crate::GPU_BYTES_PER_PIXEL as f64 } else { 0.0 };
     Need { ram: (pixels as f64 * ram) as u64, card: (pixels as f64 * card) as u64 }
+}
+
+/// The neural denoising of a photo nobody shows: the file decoded again, its full resolution and the denoised image
+/// (12 bytes per pixel each, the decoder's buffers), the network's own buffers on top.
+pub fn denoise(pixels: u64) -> Need {
+    Need { ram: pixels * 45 + 500_000_000, card: 200_000_000 }
 }
 
 #[cfg(test)]

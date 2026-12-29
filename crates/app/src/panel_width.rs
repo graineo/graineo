@@ -363,7 +363,7 @@ impl crate::App {
     fn panel_room_for(&self, ctx: &egui::Context, darkroom: bool, shown: &[Panel]) -> f32 {
         let g = lr::GAP;
         let fixed = if darkroom {
-            // P5a: a rail on the left (the fach beside it), on the right one fach without rail
+            // a rail on the left (the fach beside it), on the right one fach without rail
             let left = crate::rail_labels::width() + g + if shown.contains(&Panel::Left) { g } else { 0.0 };
             2.0 * g + left + g
         } else {

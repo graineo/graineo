@@ -35,6 +35,7 @@ fn placeholder_cal(doc: &RawDoc) -> develop::Calibration {
         sigma_wb_ev: Vec::new(),
         pending_sharpen: 0.0,
         exposure_gain: 1.0,
+        to_white: [0.0; 3],
         sensor_iso: 0.0,
         camera_mode: String::new(),
         modes: Vec::new(),
@@ -78,7 +79,7 @@ pub const TOO_LARGE_FOR_BROWSER: &str = raw::TOO_LARGE_FOR_BROWSER;
 /// Largest finished image the browser's core opens (megapixels): its memory is a fixed address space of 4 GB, and a
 /// finished image is decoded whole there to linear floating point (12 bytes per pixel) next to its file and the stages
 /// of the preview; the export needs the whole image once more. Measured (11.12.2026, high-water mark of the core's
-/// memory for open → 100 % → JPEG export, the web-version plan "finalisation"): 50 MP 1.30 / 1.46 / 2.39 GiB,
+/// memory for open → 100 % → JPEG export): 50 MP 1.30 / 1.46 / 2.39 GiB,
 /// 100 MP 2.57 / 2.78 / 3.90 GiB, 131 MP 3.35 / 3.59 GiB and the export failed (1.6 GB allocation, the core
 /// restarted). About 0.88 GiB + 0.030 GiB per MP at the export: 85 MP stays under 3.5 GiB, which leaves room for the
 /// grid's previews and a second photo.
@@ -173,6 +174,8 @@ pub fn loaded_from_doc(doc: RawDoc, path: &Path, settings: &Settings, keep_going
         _ => settings,
     };
     if keep_going() {
+        // a denoised image that is there belongs into the first picture
+        rawdev::ai_denoise::recall(&doc, stage_for);
         let st = doc.preview_stage(stage_for);
         let _ = st.mask(doc.lum());
     }

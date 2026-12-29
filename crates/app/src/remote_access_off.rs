@@ -14,7 +14,7 @@ pub fn activity() -> Option<(bool, String)> {
 /// Nothing to do per frame.
 pub(crate) fn frame(_app: &mut crate::App, _ctx: &egui::Context) {}
 
-/// Settings → Browser: empty in this build (phase 2 of the web version hides the page).
+/// Settings → Browser: empty in this build (the browser version hides the page).
 pub fn settings_page(_ui: &mut egui::Ui) {}
 
 /// Names of paired devices for the bug report: none without remote access.

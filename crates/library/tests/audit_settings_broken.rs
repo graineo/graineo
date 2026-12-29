@@ -1,4 +1,4 @@
-//! Audit 1.10: a broken `settings.json` is never lost. Reading is lenient (no settings), the first write puts the
+//! A broken `settings.json` is never lost. Reading is lenient (no settings), the first write puts the
 //! unreadable file aside byte for byte and starts a fresh one. One test per process: it sets the data folder.
 
 use std::path::PathBuf;

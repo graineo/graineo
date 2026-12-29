@@ -6,7 +6,6 @@
 //! retouching and face frames are stored relative to the image (0 … 1), so switching moves nothing; only the
 //! session is opened again with the other size (one new base, computed once).
 
-use crate::photo_screen::{StandIn, Worth};
 use develop::{Binning, CalFacts, Settings};
 use eframe::egui;
 
@@ -19,7 +18,7 @@ pub fn init() {
     develop::quattro::enable_binning(true);
 }
 
-/// Default for new photos (setting `binning`). Without a stored choice: off (decision of 2026-11-22; until then
+/// Default for new photos (setting `binning`). Without a stored choice: off (before:
 /// automatic as in the camera maker's software). Photos with a stored development keep what they have.
 pub fn standard() -> Binning {
     standard_from(library::settings::value("binning"))
@@ -127,10 +126,10 @@ pub fn detail_slider(ui: &mut egui::Ui, cal: &CalFacts, path: &std::path::Path, 
     let locked = noise_sliders_locked(cal, path);
     let range = f64::from(develop::settings::QUATTRO_DETAIL_RANGE);
     let mut v = f64::from(s.quattro_detail);
-    let lock_tip = locked.map(|lock| detail_locked_tip(lock, x3f::x3i::is_x3i(path)));
-    let row = lr::locked(ui, lock_tip.as_deref(), |ui| ui.add_enabled_ui(s.denoise, |ui| lr::slider_hint(ui, "Detail", &mut v, -range..=range, 0.0, 1.0, DETAIL_TIP)));
+    let lock_tip = locked.map(|lock| detail_locked_tip(lock, x3f::x3i::is_x3i(path)).to_string()).or_else(|| (!s.denoise).then(|| crate::lock_reason::off("Foveon-Detail")));
+    let moved = lr::locked(ui, lock_tip.as_deref(), |ui| lr::slider_hint(ui, "Detail", &mut v, -range..=range, 0.0, 1.0, DETAIL_TIP));
     let step = v.round() as i8;
-    if row.inner && step != s.quattro_detail {
+    if moved && step != s.quattro_detail {
         s.quattro_detail = step;
         return true;
     }
@@ -236,25 +235,8 @@ impl crate::App {
             return;
         }
         let index = c.index;
-        // the picture on screen stays until the photo is rendered in its new size (no thumbnail in between, never
-        // the rough fast preview, see `preview_hold.rs`)
-        let [w, h] = c.loaded.full_size;
-        let orientation = c.loaded.cal.orientation;
-        let kept = c.texture.clone().map(|texture| {
-            let picture = crate::recent_views::Picture { texture, wide: None, full_size: [w, h], orientation };
-            let view = crate::photo_stand_in::View::Whole(picture, crate::Frame::from_settings(&e.settings, w, h, orientation));
-            StandIn { picture: view, kind: "kept", worth: Worth::Kept, stands_for: 0 }
-        });
-        let key = (e.path.clone(), e.copy.clone());
         engine::log(&format!("binning {index}: ×{} → ×{}, opened again", c.loaded.cal.binning, develop::quattro::binning_for(&c.loaded.cal, &e.settings)));
-        self.save_current();
-        self.cache.retain(|(i, _)| *i != index);
-        // the old session (another size) is dropped; jobs still holding it finish and are discarded by size
-        self.current = None;
-        self.select(index, true);
-        if let Some(kept) = kept {
-            self.screen.reopen(key, kept);
-        }
+        self.open_again(index);
     }
 
     /// Test hook (only with `GRAINEO_DATA_DIR`): `GRAINEO_BINNING_TEST="off@8"` (or `auto@…`, `on@…`) switches the

@@ -18,7 +18,7 @@ pub fn room(free: Option<u64>, need: u64) -> bool {
 /// Room for work ahead now? Logs when not. Work the user waits for never asks: it always runs, the result is the same.
 pub fn room_ahead(what: &str, need: u64) -> bool {
     // the system already reports memory pressure: nothing ahead. Work ahead under pressure pushed the machine into
-    // swapping, and the window stood still with it (QA 10, H-1: a Sigma base ahead took 143 s instead of 4 s)
+    // swapping, and the window stood still with it (before: a Sigma base ahead took 143 s instead of 4 s)
     let pressure = pools::platform::memory_pressure();
     if pressure != Pressure::Normal {
         static LOGGED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);

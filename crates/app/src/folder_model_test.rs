@@ -1,4 +1,4 @@
-//! Folder model in the whole `App` (user's decisions of 02.12.2026): every way a folder comes into the library, seen in
+//! Folder model in the whole `App`: every way a folder comes into the library, seen in
 //! FOLDERS. Each step checks what the user sees: the folder in the tree at its real place (once), selected and expanded
 //! after adding, the mark of a selection, the numbers, "Zuletzt importiert", no photo twice, nothing lost.
 //!

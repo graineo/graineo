@@ -249,7 +249,7 @@ pub fn finish(cache: &Cache, rep: &Report) {
     if rep.aborted || rep.kept > 0 { return; }
     let _ = std::fs::write(cache.folder().join(DONE), b"");
     let _ = std::fs::remove_dir(last_view_folder());
-    let _ = std::fs::remove_dir(super::developed_folder());
+    super::remove_empty_developed_folder();
 }
 
 /// Old files that belong to nobody: developed grid previews of files not in `rows`, last views of unknown images.

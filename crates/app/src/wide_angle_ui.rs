@@ -151,7 +151,7 @@ pub fn from_test_env(v: &str, exif: Option<f32>) -> WideAngle {
 
 #[cfg(test)]
 mod tests {
-    /// Audit 1.7 (B): Sigma cameras without `FLEQ35MM` (sd Quattro, sd Quattro H) get a crop factor.
+    /// Sigma cameras without `FLEQ35MM` (sd Quattro, sd Quattro H) get a crop factor.
     #[test]
     fn sigma_crop_factors() {
         assert_eq!(super::sigma_crop("SIGMA sd Quattro H"), 1.35);

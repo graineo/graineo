@@ -19,7 +19,7 @@ use crate::dialog;
 use crate::lr::{self, Tip};
 
 /// Address for reports by e-mail. `None` until a project address exists – then the button is hidden.
-/// TODO before going live: enter the project address (FAHRPLAN "Vor dem Livegang" item 6).
+/// TODO: enter the project address once there is one.
 pub const REPORT_EMAIL: Option<&str> = None;
 /// GitHub refuses longer addresses (HTTP 414); the rest goes through the clipboard.
 const MAX_URL: usize = 7800;
@@ -715,7 +715,7 @@ mod tests {
         }
     }
 
-    /// All cases of the security review before 1.9.0 (`docs/pruefrunde-1-9-0/sicherheit.md`, findings 3 and 4).
+    /// Known hard cases for the removal of private data.
     #[test]
     fn review_cases_are_fully_anonymised() {
         let r = Redact {

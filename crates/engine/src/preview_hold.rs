@@ -198,6 +198,12 @@ impl Facts {
         }
     }
 
+    /// See [`lacks_base`] (a Classic opens with its exact view).
+    pub fn lacks(&self, s: &develop::Settings) -> bool {
+        let state = self.state(s, false);
+        !self.foreign && self.model != develop::calib::Model::Classic && state.wants_base && !state.has_base
+    }
+
     /// See [`waits`].
     pub fn waits(&self, s: &develop::Settings) -> bool {
         enabled() && !self.foreign && hold(self.state(s, false))
@@ -213,6 +219,13 @@ pub fn state(previews: &crate::docs::Previews, cal: &develop::Calibration, s: &d
 /// rough to be shown and no base that can stand in is there)? Never for other formats.
 pub fn waits(previews: &crate::docs::Previews, cal: &develop::Calibration, s: &develop::Settings) -> bool {
     Facts::of(previews, cal).waits(s)
+}
+
+/// Is the exact base these settings use missing in an opened photo, at any ISO? For views that say "full quality" and
+/// stand beside another photo (the comparison): there the quick development, without the highlight rebuild, never
+/// passes for the picture. (Develop itself shows it for a moment while opening, see [`rough`].)
+pub fn lacks_base(loaded: &crate::docs::Loaded, s: &develop::Settings) -> bool {
+    loaded.previews.sigma && enabled() && Facts::of_loaded(loaded).lacks(s)
 }
 
 /// [`waits`] for an opened photo.
@@ -237,7 +250,16 @@ mod tests {
         assert!(!hold(State { has_base: true, ..OPENING }));
     }
 
-    /// Merrill at high ISO (QA 9: DP1 Merrill and DP3 Merrill at ISO 6400 opened with a coloured noise picture).
+    #[test]
+    fn the_comparison_waits_for_the_base_at_every_iso() {
+        let f = Facts { foreign: false, model: Model::Dp, iso: 100.0, path: "a.X3F".into(), base: None };
+        let s = develop::Settings::default();
+        assert!(f.lacks(&s) && !f.waits(&s));
+        assert!(!Facts { base: Some(None), ..f.clone() }.lacks(&s));
+        assert!(!Facts { foreign: true, ..f.clone() }.lacks(&s) && !Facts { model: Model::Classic, ..f }.lacks(&s));
+    }
+
+    /// Merrill at high ISO (before: DP1 Merrill and DP3 Merrill at ISO 6400 opened with a coloured noise picture).
     #[test]
     fn merrill_is_withheld_from_iso_1600() {
         for model in [Model::Dp, Model::Sd1] {

@@ -439,7 +439,20 @@ fn normalized_curves(film: &Profile) -> Vec<[f64; 3]> {
 /// developed fraction from the film's own `density_curves_layers` (fast layers saturate first; on
 /// reversal film they lose their dye first), crystal areas from `agx_particle_scale_layers`.
 /// Otherwise the single-hit size classes (reversal for positive films).
+///
+/// A render smaller than the photo (`GrainParams::full_pixels` > 1) gets the classes of the full resolution averaged
+/// down; the single-size grain becomes one class for that, because its blur would soften density and noise alike.
 pub fn grain_classes(film: &Profile, grain: &crate::params::GrainParams, pixel_size_um: f32) -> Option<spektrafilm_gpu::GrainClasses> {
+    let scale = if grain.origin.is_some() { grain.full_pixels.max(1.0) } else { 1.0 };
+    if scale <= 1.0 {
+        return full_grain_classes(film, grain, pixel_size_um);
+    }
+    let full = crate::params::GrainParams { blur: grain.blur * scale, ..grain.clone() };
+    let single = || spektrafilm_gpu::GrainClasses::single_hit(1, 1.0, 1.0, film.is_positive(), grain.uniformity.map(|v| v as f32), full.blur);
+    Some(full_grain_classes(film, &full, pixel_size_um / scale).unwrap_or_else(single).averaged_down(scale, grain.full_sharpening))
+}
+
+fn full_grain_classes(film: &Profile, grain: &crate::params::GrainParams, pixel_size_um: f32) -> Option<spektrafilm_gpu::GrainClasses> {
     use spektrafilm_gpu::{GrainClasses, GRAIN_MAX_CLASSES};
     let n_layers = film_layer_count(film, grain);
     // upstream's sub-layer grain (hashed/GPU counterpart of `apply_grain_to_density_layers`)

@@ -271,7 +271,7 @@ pub fn add(db: &Db, selection: &[(i64, String)], progress: &dyn Fn(&str)) -> Res
         new += b.newly_added;
         runs.push(b.run);
     }
-    // the user took these photos in: one import ("Zuletzt importiert", folder model F6)
+    // the user took these photos in: one import ("Zuletzt importiert")
     let list = runs.iter().map(|r| r.to_string()).collect::<Vec<_>>().join(",");
     let images: Vec<i64> = if runs.is_empty() {
         Vec::new()
@@ -317,7 +317,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// QA 1.8.0-test.6: "Nicht in der Bibliothek" said 9 while 8 photos waited for the held-folders question. Not a
+    /// "Nicht in der Bibliothek" said 9 while 8 photos waited for the held-folders question. Not a
     /// miscount: the 9th photo lies in a new subfolder of a selection folder (only some photos added). The sync neither
     /// takes such a folder in nor asks for it, so it is listed here only (as intended, see the `import` test
     /// `not_in_catalog_find_add_ignore`). Count = held photos + that one; sidecars, other files and the selection's own
@@ -391,7 +391,7 @@ mod tests {
         assert_eq!(r.entries[0].known, 1);
         assert_eq!(r.entries[1].hint, Some(Hint::Trash));
         // "Zur Bibliothek hinzufügen": the folder and its photos come in, a sync keeps them, the list is shorter
-        // (a Lightroom root folder takes in new folders like an own one, folder model F8: the sync of the root folder
+        // (a Lightroom root folder takes in new folders like an own one, folder model: the sync of the root folder
         // brings the other folders too)
         let n = add(&db, &[(root, "Import/Trash/".to_string())], &|_| {}).unwrap();
         assert!(n >= 1);

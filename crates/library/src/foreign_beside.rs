@@ -1,4 +1,4 @@
-//! Other programs' own sidecar formats beside a photo (scenario A, "Begleitdateien einlesen …" and the first reading of
+//! Other programs' own sidecar formats beside a photo ("Begleitdateien einlesen …" and the first reading of
 //! new photos): DxO PhotoLab `NAME.EXT.dop` and Nikon NX Studio `NKSC_PARAM/NAME.EXT.nksc`, read with the readers of
 //! crate `foreign_catalog`. XMP sidecars stay with `crate::sidecar_import` (their rule "per field group the newer
 //! state wins" is unchanged).

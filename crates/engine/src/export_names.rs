@@ -7,7 +7,8 @@
 //! The default pattern gives the names of earlier versions: `IMG_0001.jpg`, `IMG_0001_mono.jpg`.
 //! A typed subfolder (`Subfolder::Custom`) takes the same placeholders, "/" separates nested folders.
 
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -86,6 +87,11 @@ impl Default for Naming {
 }
 
 impl Naming {
+    /// Do the rules use the running number `{n}` (pattern or typed subfolder)?
+    pub fn numbered(&self) -> bool {
+        number_digits(&self.pattern).is_some() || (self.subfolder == Subfolder::Custom && number_digits(&self.subfolder_text).is_some())
+    }
+
     /// Do the rules use `{key…}` (pattern or typed subfolder)?
     pub fn uses(&self, key: &str) -> bool {
         let token = format!("{{{key}");
@@ -118,6 +124,17 @@ pub struct Info {
 pub struct Planned {
     pub base: PathBuf,
     pub unique: PathBuf,
+    /// value of `{n}`
+    pub number: u32,
+}
+
+/// What an earlier export into the same target gave a photo ([`plan_again`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Past {
+    /// value of `{n}` then
+    pub number: Option<u32>,
+    /// the file it wrote (full path)
+    pub file: Option<PathBuf>,
 }
 
 /// All names of an export.
@@ -136,6 +153,10 @@ pub struct JobNames {
     /// [`Collision::OverwriteIfChanged`]: per item, unchanged since its last export (its existing file is kept)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unchanged: Vec<bool>,
+    /// per item, a file that has its name already may belong to another photo: it is never replaced, the photo gets a
+    /// free name (repeated exports; empty: none)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub foreign: Vec<bool>,
 }
 
 impl JobNames {
@@ -143,7 +164,7 @@ impl JobNames {
     /// next free name once the first file is written), the other modes keep the duplicates apart beforehand.
     pub fn from_plan(plan: &Plan, collision: Collision) -> JobNames {
         let names = plan.items.iter().map(|p| if collision == Collision::Number { p.base.clone() } else { p.unique.clone() }).collect();
-        JobNames { names, collision, unchanged: Vec::new() }
+        JobNames { names, collision, unchanged: Vec::new(), foreign: Vec::new() }
     }
 
     /// Is item `i`, whose name is `taken` already, left out (skip, or unchanged with "overwrite if changed")?
@@ -154,6 +175,11 @@ impl JobNames {
                 Collision::OverwriteIfChanged => self.unchanged.get(i).copied().unwrap_or(false),
                 Collision::Number | Collision::Overwrite => false,
             }
+    }
+
+    /// May item `i` replace the file that has its name already?
+    pub fn replaces(&self, i: usize) -> bool {
+        self.collision.replaces() && !self.foreign.get(i).copied().unwrap_or(false)
     }
 
     /// Relative stem of item `i`, if planned.
@@ -383,32 +409,66 @@ pub fn folder_of(naming: &Naming, info: &Info, number: u32) -> PathBuf {
 /// of photo `i` (".jpg", "_linear.tif" …); photos with the same name and extension (regardless of case: the Mac's
 /// file system does not tell them apart) are counted as duplicates and get "-2", "-3" … in `unique`.
 pub fn plan(naming: &Naming, infos: &[Info], extension: impl Fn(usize) -> String) -> Plan {
-    let mut taken = std::collections::HashSet::new();
+    plan_again(naming, infos, extension, std::path::Path::new(""), &[], &HashSet::new())
+}
+
+/// [`plan`] for photos exported into the folder `dir` before (`past`, per photo): each keeps its running number and,
+/// while the rules still give that name, its file with the "-2" it may have. Photos without a number of their own get
+/// the next ones not in `used` (the numbers other photos have in this target).
+pub fn plan_again(naming: &Naming, infos: &[Info], extension: impl Fn(usize) -> String, dir: &Path, past: &[Past], used: &HashSet<u32>) -> Plan {
+    let mut given: HashSet<u32> = used.clone();
+    let mut kept = HashSet::new();
+    // a number counts once: the copy of a photo that brings the same one gets another
+    let own: Vec<Option<u32>> = (0..infos.len()).map(|i| past.get(i).and_then(|p| p.number).filter(|n| kept.insert(*n))).collect();
+    given.extend(&kept);
+    let numbers: Vec<u32> = (0..infos.len())
+        .map(|i| {
+            own[i].unwrap_or_else(|| {
+                let mut n = naming.start.saturating_add(i as u32);
+                while n < u32::MAX && given.contains(&n) {
+                    n += 1;
+                }
+                given.insert(n);
+                n
+            })
+        })
+        .collect();
+    let bases: Vec<PathBuf> = infos.iter().zip(&numbers).map(|(info, &n)| folder_of(naming, info, n).join(render(&naming.pattern, info, n))).collect();
+    let key = |i: usize, p: &Path| format!("{}{}", p.to_string_lossy(), extension(i)).to_lowercase();
+    let mut taken = HashSet::new();
+    // the files the photos have already come first, whatever their place in the order
+    let files: Vec<Option<PathBuf>> = (0..infos.len())
+        .map(|i| past.get(i).and_then(|p| p.file.as_deref()).and_then(|f| own_name(dir, &bases[i], &extension(i), f)).filter(|p| taken.insert(key(i, p))))
+        .collect();
     let mut duplicates = 0;
-    let items = infos
-        .iter()
+    let items = bases
+        .into_iter()
+        .zip(files)
         .enumerate()
-        .map(|(i, info)| {
-            let number = naming.start.saturating_add(i as u32);
-            let base = folder_of(naming, info, number).join(render(&naming.pattern, info, number));
-            let ext = extension(i);
-            let key = |p: &PathBuf| format!("{}{ext}", p.to_string_lossy()).to_lowercase();
-            let mut unique = base.clone();
-            if !taken.insert(key(&base)) {
+        .map(|(i, (base, file))| {
+            let unique = file.unwrap_or_else(|| {
+                if taken.insert(key(i, &base)) {
+                    return base.clone();
+                }
                 duplicates += 1;
                 let stem = base.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                for k in 2.. {
-                    let candidate = base.with_file_name(format!("{stem}-{k}"));
-                    if taken.insert(key(&candidate)) {
-                        unique = candidate;
-                        break;
-                    }
-                }
-            }
-            Planned { base, unique }
+                (2..).map(|k| base.with_file_name(format!("{stem}-{k}"))).find(|c| taken.insert(key(i, c))).unwrap_or_else(|| base.clone())
+            });
+            Planned { base, unique, number: numbers[i] }
         })
         .collect();
     Plan { items, duplicates }
+}
+
+/// The name (as planned, without `ending`) of `file` when it is `base` or `base` with an added number ("-2").
+fn own_name(dir: &Path, base: &Path, ending: &str, file: &Path) -> Option<PathBuf> {
+    if file.parent() != dir.join(base).parent() {
+        return None;
+    }
+    let name = file.file_name()?.to_str()?.strip_suffix(ending)?;
+    let added = name.strip_prefix(base.file_name()?.to_str()?)?;
+    let plain = added.is_empty() || added.strip_prefix('-').is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()));
+    plain.then(|| base.with_file_name(name))
 }
 
 /// Digits of the first `{n}` placeholder (`None`: the pattern has no number).
@@ -554,6 +614,29 @@ mod tests {
         assert!(!n.skips(0, false), "unchanged without a file: written");
         assert!(!n.skips(1, true), "changed: replaced");
         assert!(Collision::OverwriteIfChanged.replaces() && !Collision::Skip.replaces());
+    }
+
+    #[test]
+    fn photos_keep_the_number_and_file_of_an_earlier_export() {
+        let naming = Naming { pattern: "Reise_{n:3}".into(), collision: Collision::Overwrite, ..Default::default() };
+        let past = |number: u32, file: &str| Past { number: Some(number), file: Some(PathBuf::from("/out").join(file)) };
+        let unique = |past: &[Past], used: &[u32]| -> Vec<String> {
+            let infos = vec![info(); past.len()];
+            let p = plan_again(&naming, &infos, |_| ".jpg".into(), Path::new("/out"), past, &used.iter().copied().collect());
+            p.items.iter().map(|x| x.unique.to_string_lossy().into_owned()).collect()
+        };
+        assert_eq!(unique(&[past(4, "Reise_004.jpg")], &[1, 2, 3]), ["Reise_004"]);
+        // new photos take numbers nobody has, also none of a photo further down
+        assert_eq!(unique(&[Past::default(), past(4, "Reise_004.jpg"), Past::default()], &[1, 3]), ["Reise_002", "Reise_004", "Reise_005"]);
+        // the added number of the file stays, too; a name the rules no longer give does not
+        assert_eq!(unique(&[past(1, "Reise_001-2.jpg"), past(2, "Tour_002.jpg")], &[]), ["Reise_001-2", "Reise_002"]);
+        // two photos with one number (a virtual copy): one keeps it
+        assert_eq!(unique(&[past(1, "Reise_001.jpg"), past(1, "Reise_001.jpg")], &[]), ["Reise_001", "Reise_002"]);
+        // same original name from two folders: the second one keeps its "-2" when it is exported alone
+        let p = plan_again(&Naming::default(), &[info()], |_| ".jpg".into(), Path::new("/out"), &[Past { number: None, file: Some("/out/IMG_0001-2.jpg".into()) }], &HashSet::new());
+        assert_eq!(p.items[0].unique, PathBuf::from("IMG_0001-2"));
+        let n = JobNames { collision: Collision::Overwrite, foreign: vec![true], ..Default::default() };
+        assert!(!n.replaces(0) && n.replaces(1));
     }
 
     #[test]

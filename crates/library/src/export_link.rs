@@ -400,7 +400,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&l.dir);
     }
 
-    /// Regression (integrity audit 1.10, M2): "next to the original" in a folder the library does not know (only looked
+    /// Regression: "next to the original" in a folder the library does not know (only looked
     /// at): the camera JPEG of a RAW+JPEG pair is never replaced by the export of the RAW, however it is named.
     #[test]
     fn beside_the_original_outside_the_library_replaces_nothing() {

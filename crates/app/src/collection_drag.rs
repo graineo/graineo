@@ -148,6 +148,7 @@ pub(super) fn verdict(list: &[Collection], rows: &[Row], dragged: i64, h: Hit) -
 impl LibraryView {
     /// The content of the section SAMMLUNGEN: the rows in their order, then what dragging over them means.
     pub(super) fn collection_list(&mut self, ui: &mut egui::Ui) {
+        self.smart_counts_frame(ui.ctx());
         self.collection_drag.rows.clear();
         let top: Vec<usize> = self.collection_tree.children(None).to_vec();
         for i in top {

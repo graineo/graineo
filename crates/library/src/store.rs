@@ -1509,7 +1509,7 @@ mod lookup_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// V2 (review 1.9.0): a library that cannot be read is an error, not "not in the library" (which made saving
+    /// A library that cannot be read is an error, not "not in the library" (which made saving
     /// fall back to a sidecar next to a photo of the library); a missing library is "not in the library".
     #[test]
     fn unreadable_library_is_an_error_not_absent() {

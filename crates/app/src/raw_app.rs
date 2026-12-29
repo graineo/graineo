@@ -728,29 +728,30 @@ pub fn lens(ui: &mut egui::Ui, s: &mut Settings, facts: &rawdev::RawFacts, repor
     };
     lens_head(ui, &lens_label(maker, model, lens_name), &line, &tip, found, ident.is_some());
     // 3.: switch and lateral colour
-    let on = match &status {
+    let lock = match &status {
         Some(b) => {
             let mut on = s.raw.lens_image.unwrap_or(b.default_on);
-            ui.add_enabled_ui(b.profile.is_some(), |ui| {
+            lr::locked(ui, crate::lock_reason::lens_profile(b.profile.is_some(), true).as_deref(), |ui| {
                 if lr::choice(ui, "Profil", &mut on, &[(false, "Aus"), (true, "An")], "") {
                     s.raw.lens_image = Some(on);
                 }
             });
-            on && b.profile.is_some()
+            crate::lock_reason::lens_profile(b.profile.is_some(), on)
         }
         None => {
             lr::choice(ui, "Profil", &mut s.raw.lens, &[(false, "Aus"), (true, "An")], "");
-            s.raw.lens && source.is_some()
+            // switched off, no profile is looked for: the switch is the reason then
+            crate::lock_reason::lens_profile(source.is_some() || !s.raw.lens, s.raw.lens)
         }
     };
-    ui.add_enabled_ui(on, |ui| {
+    lr::locked(ui, lock.as_deref(), |ui| {
         lr::switch_label(ui, &mut s.raw.lens_ca, "Farbquerfehler entfernen");
     });
     // 4.: fine adjustment, folded
     let d = develop::settings::RawAdjust::default();
     let changed = s.raw.lens_distortion != d.lens_distortion || s.raw.lens_vignette != d.lens_vignette || has_manual(s);
     fine_fold(ui, changed, |ui| {
-        ui.add_enabled_ui(on, |ui| {
+        lr::locked(ui, lock.as_deref(), |ui| {
             crate::slider_registry::draw(ui, "lens.distortion", s, Some(facts));
             crate::slider_registry::draw(ui, "lens.vignetting", s, Some(facts));
         });
@@ -902,7 +903,8 @@ fn manual(ui: &mut egui::Ui, s: &mut Settings) {
 pub fn noise(ui: &mut egui::Ui, s: &mut Settings, possible: bool, xtrans: bool, doc: Option<&rawdev::RawFacts>) {
     // the section header "Rauschen" resets these values (no subheading of its own, R4)
     crate::ai_denoise_ui::section(ui, s, doc);
-    ui.add_enabled_ui(possible, |ui| {
+    const FINISHED: &str = "Für dieses Format nicht verfügbar (bereits entwickelte Daten)";
+    lr::locked(ui, (!possible).then_some(FINISHED), |ui| {
         // the register dims the detail sliders while their amount is 0 (slider_registry.rs)
         for id in ["noise.raw_luminance", "noise.raw_luminance_detail", "noise.raw_color", "noise.raw_color_detail"] {
             crate::slider_registry::draw(ui, id, s, doc);
@@ -912,7 +914,7 @@ pub fn noise(ui: &mut egui::Ui, s: &mut Settings, possible: bool, xtrans: bool, 
         }
     });
     if !possible {
-        ui.label(egui::RichText::new(crate::tr("Für dieses Format nicht verfügbar (bereits entwickelte Daten)")).small().color(lr::TEXT_DIM()));
+        ui.label(egui::RichText::new(crate::tr(FINISHED)).small().color(lr::TEXT_DIM()));
     }
 }
 
@@ -920,7 +922,7 @@ pub fn noise(ui: &mut egui::Ui, s: &mut Settings, possible: bool, xtrans: bool, 
 mod tests {
     use develop::Settings;
 
-    /// Finished images start without noise reduction (decision of 10.12.2026); a stored development keeps its values,
+    /// Finished images start without noise reduction; a stored development keeps its values,
     /// and showing an unedited photo stores nothing. RAWs start as before.
     #[test]
     fn finished_images_start_without_noise_reduction() {

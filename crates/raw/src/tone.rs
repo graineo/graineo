@@ -286,7 +286,7 @@ pub fn whites_roll_reach(whites: f32) -> f32 {
     ROLL_REACH_STOPS * d * d * d / (d * d + 0.01)
 }
 
-/// Highlight roll of a lowered Whites slider (idea from greycard's "Whites down reaches over white"; own implementation).
+/// Highlight roll of a lowered Whites slider.
 /// `t` = stops of the pixel's brightest channel relative to white ([`ToneCurve::scene_white`]), `reach` from
 /// [`whites_roll_reach`]. Returns the pull in stops (≥ 0); the caller applies one gain `2^-pull` to all three channels, so the
 /// hue stays. Shape: identity far below white; a band of width `reach·s/(1−s)` under white is compressed to slope `s` so that

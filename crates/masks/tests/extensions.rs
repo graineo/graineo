@@ -346,7 +346,7 @@ fn person_parts_are_version_4_and_travel_to_other_photos() {
 }
 
 /// A depth leaf with a value range (a short-lived development state) is repaired on reading – range and segment map
-/// go, the map is computed again – instead of making the whole document invalid (review 1.3.0, data safety N1).
+/// go, the map is computed again – instead of making the whole document invalid.
 #[test]
 fn depth_leaf_with_a_range_is_repaired_on_reading() {
     let depth = Mask::Raster {

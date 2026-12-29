@@ -763,7 +763,7 @@ impl Facets {
         // Filters on attributes that are currently in no column stay visible and can be cleared
         let hidden: Vec<Slot> = ALL_SLOTS.iter().copied().filter(|s| !self.slots[..n].contains(s) && self.slot_active(*s)).collect();
         // only when there are such filters: an empty row left a larger gap below the columns than at the
-        // other edges (user, 29.11.2026)
+        // other edges
         if !hidden.is_empty() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -782,7 +782,7 @@ impl Facets {
         changed
     }
 
-    /// One metadata column (1.7, user 29.11.2026: clear order, nothing glued together): on its own ground with 8 pt
+    /// One metadata column (clear order, nothing glued together): on its own ground with 8 pt
     /// padding the head (column choice and – with a selection – ✕), 6 pt below the search field (a framed field with a
     /// magnifier), 6 pt below the list.
     fn column(&mut self, ui: &mut egui::Ui, i: usize, w: f32, swap: &mut Option<(usize, Slot)>) -> bool {
@@ -1406,7 +1406,7 @@ pub(crate) mod tests {
         assert_eq!(find("camera:=\"nikon d850\""), vec![false, false, false, true]);
     }
 
-    /// Regression (review M2): the rule saved from the filter finds exactly the photos of the filter, not those whose
+    /// Regression: the rule saved from the filter finds exactly the photos of the filter, not those whose
     /// camera/lens/keyword only contains the name ("Canon EOS R" and "Canon EOS R5").
     #[test]
     fn saved_rule_finds_exactly_the_filter_photos() {
@@ -1431,7 +1431,7 @@ pub(crate) mod tests {
         assert_eq!(library::search::evaluate(&context, &library::search::parse("camera:\"canon eos r\"")), vec![true, true, true, true]);
     }
 
-    /// Review M3/N3: "(ohne)" and names with a quotation mark are no rule (never silently left out); a name with
+    /// "(ohne)" and names with a quotation mark are no rule (never silently left out); a name with
     /// `|` or spaces stays one value.
     #[test]
     fn unsaveable_selection_is_an_error_and_special_names_stay_whole() {

@@ -58,7 +58,7 @@ struct Member {
 }
 
 /// Order of the members of a stack: merged results (HDR) first, then the files by name – the order of the camera,
-/// whatever the sort direction of the grid (QA 1.5.0-test.5: "01, 03, 02" with the cover first and the rest turned
+/// whatever the sort direction of the grid (before: "01, 03, 02" with the cover first and the rest turned
 /// round in a grid sorted newest first). `(merged, name, file)` per member; returns the files in order.
 fn file_order(mut v: Vec<(bool, String, i64)>) -> Vec<i64> {
     v.sort_by(|a, b| (!a.0, a.1.to_lowercase(), a.2).cmp(&(!b.0, b.1.to_lowercase(), b.2)));
@@ -131,7 +131,7 @@ pub(super) struct SeriesView {
     /// memory: closing the comparison brings back each stack's own state.
     pub(super) held: HashSet<i64>,
     /// photos compared (also outside any stack): they stand in the filmstrip while comparing, also when the source
-    /// or a filter would hide them (a selection made in another folder, QA 1.5.0-test.5)
+    /// or a filter would hide them (a selection made in another folder)
     pub(super) held_photos: HashSet<i64>,
     /// members of the active photo's stack at the last filtering: where the active photo goes when it drops out
     pub(super) active_peers: Vec<i64>,
@@ -647,7 +647,7 @@ impl LibraryView {
     /// double click of the filmstrip takes the second line.
     fn mark_tip(&self, m: &Mark, series_view: bool, strip: bool) -> String {
         let s = &self.series.stacks[m.stack];
-        // the keys act on the series of the active photo: named only on that one (QA 5)
+        // the keys act on the series of the active photo: named only on that one
         let keys = self.keys_reach(m.stack);
         let action = if m.held {
             crate::tr("Die verglichenen Serien bleiben aufgeklappt, solange der Vergleich offen ist").to_string()
@@ -782,7 +782,7 @@ impl LibraryView {
         };
         let members: Vec<i64> = out.iter().map(|&r| self.rows[r].image).filter(|b| self.series.marks.get(b).is_some_and(|m| m.stack == k && !m.collapsed)).collect();
         self.series.enter = None;
-        // started on the tile itself: one step from its place in file order (QA 5: from the cover _02 ⌥→ went to _01);
+        // started on the tile itself: one step from its place in file order (before: from the cover _02 ⌥→ went to _01);
         // past the stack's end the step leaves it (the next tile), at the end of the list it stays
         let from = e.from.and_then(|f| out.iter().position(|&r| self.rows[r].image == f));
         let pick = match from {
@@ -855,7 +855,7 @@ impl LibraryView {
     }
 
     /// The tile that stands for `image`: itself, or the tile of its collapsed stack when it is hidden behind it
-    /// (the active photo inside a collapsed stack lights up that tile, QA 1.5.0-test.5).
+    /// (the active photo inside a collapsed stack lights up that tile).
     pub fn tile_for(&self, image: i64) -> i64 {
         // the half of a closed RAW+JPEG pair that is not shown: its pair's tile (library_pair_view.rs)
         let image = self.pair_tile(image);
@@ -885,7 +885,7 @@ impl LibraryView {
         if let Some(s) = stack {
             let t = kind_texts(s.kind);
             let toggle = toggle_text(s.kind, self.series.marks.get(&image).is_some_and(|m| m.collapsed));
-            // the keys act on the series of the active photo: named only when it is this one (QA 5)
+            // the keys act on the series of the active photo: named only when it is this one
             let reach = self.series.of(image).is_some_and(|k| self.keys_reach(k));
             let display = |id: &str| if reach { display(id) } else { String::new() };
             // nothing to fold where the view shows the photo alone (only it of the stack shown, or "Ähnliche Fotos" /
@@ -1038,7 +1038,7 @@ impl LibraryView {
                 self.series.strip_keep = Some(sysdirs::clock::Instant::now());
                 let (id, c, top) = (self.series.stacks[k].id, !now_collapsed, self.series.stacks[k].top());
                 // collapsing: the tile left is the cover – it becomes the active photo, but only when the active photo
-                // was in this stack (QA 5: closing another series by its number made its cover active)
+                // was in this stack (before: closing another series by its number made its cover active)
                 if c && self.active.is_some_and(|a| self.series.of(a) == Some(k)) {
                     self.active = Some(top);
                 }
@@ -1609,7 +1609,7 @@ fn mark_look(m: &Mark, open: Option<usize>) -> MarkLook {
         width: 1.0,
         tick: 4.0,
         text: crate::lr::gray(if m.collapsed { 0xf0 } else { 0xc0 }),
-        // dark enough to read on a nearly white photo (QA run 3: "6/6" on an overexposed frame)
+        // dark enough to read on a nearly white photo (before: "6/6" on an overexposed frame)
         ground: Color32::from_black_alpha(215),
     };
     match open {
@@ -1724,7 +1724,7 @@ mod tests {
         assert_eq!(super::series_row_count(false, 0, "x"), None);
     }
 
-    /// The row keeps its height when the first series is found (review 1.3.0, logic N5: everything below moved up).
+    /// The row keeps its height when the first series is found (before: everything below moved up).
     #[test]
     fn series_row_keeps_its_height() {
         let ctx = egui::Context::default();
@@ -1804,7 +1804,7 @@ mod tests {
         // series A: 1 (+JPEG), 2; series B: 3, 4 (+JPEG), 5 – in capture order, as the grouping writes them
         let rows = rows_with_pairs(&[(1, "S5399", true), (2, "S5400", false), (3, "S5396", false), (4, "S5397", true), (5, "S5398", false)]);
         let mut library = library_with(rows, vec![stack(1, vec![1, 101, 2], false), stack(2, vec![3, 4, 104, 5], false)]);
-        // grid newest first (default): the members still stand in file order (QA 1.5.0-test.5)
+        // grid newest first (default): the members still stand in file order
         let n = numbers(&mut library, |_| true);
         let text = |b: i64| n.iter().find(|x| x.0 == b).map(|x| x.1.clone()).unwrap();
         assert_eq!((text(1).as_str(), text(2).as_str()), ("1/2", "2/2"), "{n:?}");
@@ -2119,7 +2119,7 @@ mod tests {
         assert_ne!(SeriesAll::Expand.look().0, SeriesAll::Collapse.look().0);
     }
 
-    /// QA test.5 repeat: ⇧S works wherever the list is shown (it comes from main.rs, not from drawing the grid) and
+    /// ⇧S works wherever the list is shown (it comes from main.rs, not from drawing the grid) and
     /// never silently: where it does nothing the status line says why; "Vergleichen" with one photo of a series
     /// active compares the series (as N).
     #[test]
@@ -2142,7 +2142,7 @@ mod tests {
         assert_eq!(library.button_series(), None, "a photo outside any series");
     }
 
-    /// QA run 3: when a collapsed series comes to cover the active photo (regrouping, the view "Serien") or the active
+    /// When a collapsed series comes to cover the active photo (regrouping, the view "Serien") or the active
     /// photo leaves the library (⌘Z of an HDR), the active one becomes the tile of its own series or one of the photos
     /// it was stacked with – never the photo at its old place, which may belong to another series.
     #[test]
@@ -2256,7 +2256,7 @@ mod tests {
         assert!(!library.enter_expand(), "open series: ↩ opens the photo");
     }
 
-    /// QA 5: ⌥→/← on the collapsed tile whose cover stands in the middle of the series (cover _02) go on from the
+    /// ⌥→/← on the collapsed tile whose cover stands in the middle of the series (cover _02) go on from the
     /// cover's own place in file order: → to _03, ← to _01.
     #[test]
     fn alt_arrows_from_a_cover_in_the_middle_go_from_its_place() {
@@ -2297,7 +2297,7 @@ mod tests {
         assert_eq!(library.active, Some(5));
     }
 
-    /// QA 5: reading the stacks again keeps what is only in memory – a series opened by ⌥ – and an open / closed state
+    /// Reading the stacks again keeps what is only in memory – a series opened by ⌥ – and an open / closed state
     /// written in the background that the load may have read before (race with the writer); a load started after the
     /// write finished counts as it is.
     #[test]
@@ -2333,7 +2333,7 @@ mod tests {
         assert!(v.stored_collapsed(1), "stored: collapsed (an HDR made from it must not store it open)");
     }
 
-    /// QA 5: "Vergleichen" in the menu of a collapsed series compares the series (as N), and the keys S / N are named
+    /// "Vergleichen" in the menu of a collapsed series compares the series (as N), and the keys S / N are named
     /// only on the series of the active photo (they act on that one).
     #[test]
     fn menu_compare_takes_the_series_and_keys_only_on_the_active_one() {
@@ -2381,7 +2381,7 @@ mod tests {
         assert!(!b.contains("Fotos") && !o.contains("Fotos"), "{b} / {o}");
     }
 
-    /// QA 5: the number of another series opens and closes it without touching the active photo; closing makes the
+    /// The number of another series opens and closes it without touching the active photo; closing makes the
     /// cover active only when the active photo was in that series.
     #[test]
     fn the_number_of_another_series_leaves_the_active_photo() {
@@ -2449,7 +2449,7 @@ mod tests {
         }
     }
 
-    /// QA matrix: N with a selection across series, part of a series or with photos outside any series compared the
+    /// Before: N with a selection across series, part of a series or with photos outside any series compared the
     /// whole series of the active photo and dropped the selection, unlike the button "Vergleichen" whose tooltip
     /// names N.
     #[test]

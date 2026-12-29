@@ -624,7 +624,7 @@ pub fn export_opts(session: &mut Session, s: &Settings, format: Format, path: &P
 mod output_size_tests {
     use super::*;
 
-    /// Audit 1.7 B4: doubling is checked with the size actually written (here 7100 × 7100 px after crop and border):
+    /// Doubling is checked with the size actually written (here 7100 × 7100 px after crop and border):
     /// beyond 200 MP the export stops with the message instead of writing the photo at its own size. The check runs
     /// before any pixel is touched (the test image has no pixel data).
     #[test]

@@ -1,6 +1,6 @@
 //! Remembers the library's view across restarts: sort order and direction, thumbnail size, whether the filter block
 //! with the metadata columns is open, and the active filters (flags, minimum stars, labels, merged photos only, the
-//! values chosen in the metadata columns; since 1.7, user 29.11.2026). One global value `libraryView` in
+//! values chosen in the metadata columns; since 1.7). One global value `libraryView` in
 //! `settings.json` (not per folder or collection: the order the user picked stays when switching sources, which is
 //! what one expects after a restart). The search text is not kept: a restart starts without a search.
 //!

@@ -1,8 +1,8 @@
 //! Test hook (own data folder only) `GRAINEO_SECTION_CYCLE="<start s>:<step s>"`: opens every section of the trays
 //! drawn one after the other – from `start` seconds on, each for `step` seconds, the one before closed again – and
 //! writes each step to stderr (`section-cycle <tray> <key> <n>/<count>`, at the end `section-cycle <tray> done`). A
-//! run that goes through all steps shows that every section can be drawn open without a hang or a panic (QA after the
-//! colour mixer froze the app when opened, 1.8.0-test.7).
+//! run that goes through all steps shows that every section can be drawn open without a hang or a panic (the
+//! colour mixer once froze the app when opened).
 //!
 //! The sections of a tray are taken in the order shown the first time the tray is asked (`section_dock`), sections
 //! in a zone of a side panel included. A tool's own sections (`sections::Section::local`, the groups of a mask) count as the

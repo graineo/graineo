@@ -375,7 +375,7 @@ mod tests {
         assert_eq!(percent(2.0, 4.0), 50);
     }
 
-    /// The subject fills most of the library (the user's beach library): the earlier z value against
+    /// The subject fills most of the library (a library of beach photos): the earlier z value against
     /// all photos found nothing, the relevance against the concept bank finds all of them.
     #[test]
     fn dominant_subject_is_found() {

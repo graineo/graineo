@@ -27,7 +27,7 @@ mod start_values_tests {
 
     /// `Loaded::start_values_from_spp`: true for a Sigma file with SIGMA Photo Pro settings and no own edit, false after
     /// an own edit; the shooting-data summary never carries the note. Skipped without the test photo
-    /// (`GRAINEO_TEST_SPP_X3F`, else `testbilder/dp2q/SDIM4388.X3F`).
+    /// (`GRAINEO_TEST_SPP_X3F`).
     #[test]
     #[cfg(unix)]
     fn start_values_note_follows_own_edit() {

@@ -447,7 +447,7 @@ mod tests {
         d
     }
 
-    /// I8 (review 1.9.0): a photo with a long name (244 bytes, also with multi-byte characters) is copied; the side
+    /// A photo with a long name (244 bytes, also with multi-byte characters) is copied; the side
     /// file of the copy does not fail for its own longer name, and is still recognised as a partial copy.
     #[test]
     fn long_names_get_side_files_that_fit() {

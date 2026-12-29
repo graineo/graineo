@@ -38,8 +38,8 @@ fn invalid() -> Error {
 ///
 /// Only rows `[border, columns - border)` and columns `[border, rows - border)`
 /// of the transposed outputs change. Columns must be at least `2 * border + 2`
-/// and rows at least `2 * border + 1`. Smaller widths make the native read
-/// uninitialized scratch.
+/// and rows at least `2 * border + 1`. Smaller widths have
+/// no defined result.
 #[allow(clippy::too_many_arguments)]
 pub fn fir(
     source: &[f32],
@@ -146,9 +146,7 @@ fn fir_unchecked(
 /// `[border, rows - border)` and columns `[border, columns - border)` change.
 /// Both dimensions must be at least `2 * border + 2`.
 ///
-/// The native caller supplies the two scratch pixmaps and the second pass reads
-/// their dimensions. This port assumes transposed scratch dimensions and owns
-/// the scratch storage. The result does not depend on the scratch contents.
+/// The scratch storage has transposed dimensions and is owned here. The result does not depend on the scratch contents.
 #[allow(clippy::too_many_arguments)]
 pub fn local_mean(
     source: &[f32],
@@ -212,9 +210,9 @@ pub struct BilateralRgbParams<'a> {
     pub subsample: bool,
     /// Extra margin at each image edge.
     pub border: u32,
-    /// The native global `gExpLUT`: 2048 weights.
+    /// Exponential range weights: 2048 entries.
     pub exp_lut: &'a [f32; 2048],
-    /// The float after `gExpLUT`. It divides each channel variance.
+    /// Scale of the range weights. It divides each channel variance.
     pub lut_scale: f32,
     /// graineo addition: arithmetic of the filter (bit-exact or the fast way's f32 distances).
     pub precision: super::bilateral_simd::BilateralPrecision,
@@ -285,7 +283,7 @@ fn walk_kernel_map_runs(
     Ok(())
 }
 
-// The shared per-pixel arithmetic of both native RGB bilateral filter overloads.
+// The shared per-pixel arithmetic of both RGB bilateral filters.
 pub(crate) struct Window<'a> {
     pub(crate) source: &'a [f32],
     pub(crate) stride: usize,

@@ -1,4 +1,4 @@
-//! Parts of the detail stage on weak computers with edited photos (decision of 10.12.2026, step 4): the whole-image
+//! Parts of the detail stage on weak computers with edited photos: the whole-image
 //! companions of a part come from the preview – the luminance map of shadows/highlights (its smooth part), dehaze and
 //! tone equalizer as before – and the noise brake's base layer from the part's own pixels. A view stage: reported is
 //! ΔE00 of the crop from a part against the crop from the whole stage (`GRAINEO_TEST_SCRATCH`: a comparison image

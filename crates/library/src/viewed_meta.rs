@@ -1,6 +1,6 @@
 //! Metadata of photos without a library entry (a folder only being viewed): keywords, the descriptive texts, rating,
 //! label and flag live in the photo's XMP sidecar, always – independent of the option "write sidecars", as the
-//! development of such a photo does (user 10.12.2026). The original is never touched. Every change returns the
+//! development of such a photo does. The original is never touched. Every change returns the
 //! sidecars as they were ([`Before`]), and [`restore`] puts them back (⌘Z). When the photo is later taken into the
 //! library, the sidecar is read once as usual.
 
@@ -88,12 +88,14 @@ pub fn change_keywords(sidecars: &[PathBuf], add: &[String], remove: &[String]) 
     Ok(out)
 }
 
-/// Read what `scope` carries from the sidecar of a viewed photo (`image`: its view ID). Keywords travel as paths.
-pub fn capture(sidecar: &Path, image: i64, scope: &Scope) -> Clip {
+/// Read what `scope` carries from the sidecar of a viewed photo (`image`: its view ID), texts it does not have from
+/// the photo's own file (`file`, once read), as the Info panel shows them. Keywords travel as paths.
+pub fn capture(sidecar: &Path, file: Option<&crate::meta_read::FileMeta>, image: i64, scope: &Scope) -> Clip {
     let mut clip = Clip { source: image, scope: scope.clone(), ..Clip::default() };
     let text = xmp::read_limited(sidecar).ok();
     for &id in &scope.fields {
-        if let Some(v) = text.as_deref().and_then(|t| xmp::named_text(t, text_fields::xmp_name(id))).filter(|v| !v.trim().is_empty()) {
+        let own = text_fields::Own::from_stored(text.as_deref().and_then(|t| xmp::stored_text(t, text_fields::xmp_name(id))));
+        if let Some(v) = own.or_file(|| file.and_then(|m| m.text(id)).map(str::to_string)).filter(|v| !v.trim().is_empty()) {
             clip.texts.push((id, v.trim().to_string()));
         }
     }
@@ -101,10 +103,8 @@ pub fn capture(sidecar: &Path, image: i64, scope: &Scope) -> Clip {
     if scope.keywords.is_some() && !w.keywords.is_empty() {
         clip.keyword_paths = w.keywords.clone();
     }
-    if scope.rating {
-        clip.stars = (w.stars > 0).then_some(i64::from(w.stars));
-        clip.label = (w.label > 0).then_some(i64::from(w.label));
-    }
+    clip.stars = (scope.stars && w.stars > 0).then_some(i64::from(w.stars));
+    clip.label = (scope.label && w.label > 0).then_some(i64::from(w.label));
     clip
 }
 
@@ -201,8 +201,8 @@ mod tests {
         w.label = 2;
         xmp::write(&a, &w).unwrap();
         change_keywords(std::slice::from_ref(&b), &["Wasser".into()], &[]).unwrap();
-        let scope = Scope { fields: vec![FieldId::Title], keywords: Some(KeywordMode::Add), rating: true };
-        let clip = capture(&a, -5, &scope);
+        let scope = Scope { fields: vec![FieldId::Title], keywords: Some(KeywordMode::Add), stars: true, label: true };
+        let clip = capture(&a, None, -5, &scope);
         assert_eq!(clip.keyword_paths, vec!["Tiere|Libelle".to_string()]);
         assert_eq!((clip.stars, clip.label), (Some(4), Some(2)));
         let before = paste(&clip, std::slice::from_ref(&b)).unwrap();
@@ -215,6 +215,36 @@ mod tests {
         restore(&before).unwrap();
         assert_eq!(keywords(&b), vec!["Wasser".to_string()]);
         assert_eq!(values(&b).unwrap().stars, 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Single fields between viewed photos: only the chosen ones, a text only the file has included; ⌘Z puts the
+    /// sidecar back.
+    #[test]
+    fn single_fields_between_viewed_photos() {
+        use crate::metadata_copy::{Choice, Draft, Item, Part};
+        let d = dir("single");
+        let (a, b) = (d.join("a.xmp"), d.join("b.xmp"));
+        change_keywords(std::slice::from_ref(&a), &["Tiere|Libelle".into(), "Teich".into()], &[]).unwrap();
+        xmp::set_texts(&a, &[(text_fields::xmp_name(FieldId::City), Some("Rom")), (text_fields::xmp_name(FieldId::Title), Some("Libelle"))]).unwrap();
+        let mut w = values(&a).unwrap();
+        (w.stars, w.label) = (4, 2);
+        xmp::write(&a, &w).unwrap();
+        let file = crate::meta_read::FileMeta { texts: vec![(FieldId::Title, "older".into()), (FieldId::Country, "Italien".into())], ..Default::default() };
+        let mut draft = Draft::new(capture(&a, Some(&file), -5, &Scope::everything()), Choice::of([], KeywordMode::Add));
+        assert_eq!((draft.source().text(FieldId::Title), draft.source().text(FieldId::Country)), (Some("Libelle"), Some("Italien")));
+        draft.toggle(Item::Text(FieldId::Country));
+        draft.toggle(Item::Label);
+        draft.toggle_keyword("Teich");
+        assert_eq!(draft.count(Part::Keywords), (1, 2));
+        xmp::set_texts(&b, &[(text_fields::xmp_name(FieldId::City), Some("Paris"))]).unwrap();
+        let text_before = xmp::read_limited(&b).unwrap();
+        let before = paste(&draft.clip(), std::slice::from_ref(&b)).unwrap();
+        let got = capture(&b, None, -6, &Scope::everything());
+        assert_eq!((got.text(FieldId::Country), got.text(FieldId::City), got.text(FieldId::Title)), (Some("Italien"), Some("Paris"), None));
+        assert_eq!((got.stars, got.label, got.keyword_paths), (None, Some(2), vec!["Teich".to_string()]));
+        restore(&before).unwrap();
+        assert_eq!(xmp::read_limited(&b).unwrap(), text_before);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

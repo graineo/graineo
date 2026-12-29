@@ -251,7 +251,7 @@ fn candidates_and_count_follow_what_the_library_holds() {
     assert_eq!(queue_all_embed(&l.db).unwrap(), 2);
 }
 
-/// What the new bytes mean for the recognition of the same photo from a card (concept, risk 3): the size and the partial
+/// What the new bytes mean for the recognition of the same photo from a card: the size and the partial
 /// checksum (first and last 64 KB) of the file change, so a camera copy of the same photo is no longer "already there" by
 /// size and checksum. Measured here and named in the report; the origin of an import (`import_origin`: drive, path on it,
 /// size and time *at the source*) is not touched and keeps recognising photos imported from a card.

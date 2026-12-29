@@ -36,7 +36,7 @@ impl KeepAwake {
     }
 
     /// Keep the app from being throttled while it is hidden (App Nap, macOS), but let the system sleep when idle
-    /// (decision E10, 1.9.0: mass upkeep work on mains power). Other systems have no App Nap: nothing to do there.
+    /// (mass upkeep work on mains power). Other systems have no App Nap: nothing to do there.
     pub fn app_only(reason: &str) -> KeepAwake {
         trace(true, reason);
         #[cfg(target_os = "macos")]

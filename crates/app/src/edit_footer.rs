@@ -27,7 +27,7 @@ impl App {
         let camera = self.current.as_ref().and_then(|c| crate::camera_defaults::camera_of(&c.loaded));
         let has_default = camera.as_ref().and_then(crate::camera_defaults::find).is_some();
         ui.spacing_mut().item_spacing.x = 0.0;
-        // "⋮" (1.8, user: the "▾" was not understood): reset and the camera default entries (camera_defaults.rs), right
+        // "⋮" (a "▾" was not understood): reset and the camera default entries (camera_defaults.rs), right
         // beside "reset all", as the "⋮" of the section headers
         let more = lr::ghost_icon_button(ui, lr::Icon::DotsThreeVertical, lr::ICON_BUTTON, 15.0, false, enabled);
         lr::hover_tip(ui, &more, crate::tr("Weitere Aktionen"));

@@ -322,7 +322,7 @@ fn adding_a_selection_above_a_root_folder_and_a_drop_from_two_folders() {
     a.lib.import_test_collection("Ganz");
     a.lib.import_test_start(&ctx);
     until(&mut a, &mut frame, "import of the folder", &|a| a.lib.import_test_done());
-    // a folder added is whole, with its subfolders (folder model F1)
+    // a folder added is whole, with its subfolders
     assert_eq!(a.lib.import_test_summary().unwrap(), "2 Fotos hinzugefügt · in Sammlung „Ganz“");
     a.lib.import_test_close();
     let db = library::db::Db::standard().unwrap();

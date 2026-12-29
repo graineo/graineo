@@ -1,4 +1,4 @@
-//! Darkroom, phase 3: dodge and burn. As in the lab, part of the print is held back and stays lighter
+//! Darkroom: dodge and burn. As in the lab, part of the print is held back and stays lighter
 //! (dodging) or gets extra exposure and thus becomes darker (burning): with brush or
 //! gradient, strength in stops (−2 … +2; positive = lighter, negative = darker).
 //!

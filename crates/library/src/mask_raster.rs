@@ -83,20 +83,54 @@ fn basis_for(conn: &Connection, basis: &Value, photo: &std::path::Path) -> Value
 const ON_CONFLICT: &str = "ON CONFLICT(id) DO UPDATE SET last_used = excluded.last_used,
     basis = CASE WHEN json_extract(excluded.basis, '$.keep') = 1 THEN excluded.basis ELSE mask_raster.basis END";
 
-/// Store a raster (nothing happens when it is there already). `basis`: what it was computed from. Returns its name.
-pub fn put_in(conn: &Connection, r: &Raster, basis: &Value) -> R<String> {
+/// A raster ready to be written. Naming and packing one in the size of a photo takes a while: it happens before the
+/// write block, so that the library is locked only for the row itself.
+struct Packed {
+    id: String,
+    width: u32,
+    height: u32,
+    format: &'static str,
+    data: Vec<u8>,
+}
+
+impl Packed {
+    fn new(id: String, width: u32, height: u32, format: &'static str, bytes: &[u8]) -> R<Packed> {
+        Ok(Packed { id, width, height, format, data: zstd::bulk::compress(bytes, 9).map_err(|e| e.to_string())? })
+    }
+
+    /// Write the row (nothing happens when it is there already). Returns the name.
+    fn write(&self, conn: &Connection, basis: &Value) -> R<String> {
+        conn.execute(
+            &format!("INSERT INTO mask_raster (id, width, height, format, data, basis, created, last_used) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7) {ON_CONFLICT}"),
+            params![self.id, self.width, self.height, self.format, self.data, basis.to_string(), crate::now()],
+        )
+        .map_err(f)?;
+        Ok(self.id.clone())
+    }
+
+    /// Write it for `photo` into the standard library (own short connection; background thread only). A photo outside
+    /// the library marks it [`KEEP`].
+    fn store(&self, basis: &Value, photo: &std::path::Path) -> R<String> {
+        let conn = crate::conn::Conn::open(&crate::db_path()).map_err(f)?;
+        let basis = basis_for(&conn, basis, photo);
+        // older libraries got the table on their last opening; make sure it is there
+        conn.write_block(|c, _| {
+            c.execute_batch(TABLE).map_err(f)?;
+            self.write(c, &basis)
+        })
+    }
+}
+
+fn pack(r: &Raster) -> R<Packed> {
     if r.width == 0 || r.height == 0 || r.data.len() != r.width as usize * r.height as usize {
         return Err("Rastergröße passt nicht".into());
     }
-    let id = id_of(r.width, r.height, &r.data);
-    let packed = zstd::bulk::compress(&r.data, 9).map_err(|e| e.to_string())?;
-    let now = crate::now();
-    conn.execute(
-        &format!("INSERT INTO mask_raster (id, width, height, format, data, basis, created, last_used) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7) {ON_CONFLICT}"),
-        params![id, r.width, r.height, FORMAT, packed, basis.to_string(), now],
-    )
-    .map_err(f)?;
-    Ok(id)
+    Packed::new(id_of(r.width, r.height, &r.data), r.width, r.height, FORMAT, &r.data)
+}
+
+/// Store a raster (nothing happens when it is there already). `basis`: what it was computed from. Returns its name.
+pub fn put_in(conn: &Connection, r: &Raster, basis: &Value) -> R<String> {
+    pack(r)?.write(conn, basis)
 }
 
 /// Store a raster of `photo` in the standard library (own short connection; background thread only). A photo
@@ -106,13 +140,7 @@ pub fn put(r: &Raster, basis: &Value, photo: &std::path::Path) -> R<String> {
     if !p.exists() {
         return Err("Keine Bibliothek: Bitmap-Masken werden in der Bibliothek gespeichert".into());
     }
-    let conn = crate::conn::Conn::open(&p).map_err(f)?;
-    let basis = basis_for(&conn, basis, photo);
-    // older libraries got the table on their last opening; make sure it is there
-    conn.write_block(|c, _| {
-        c.execute_batch(TABLE).map_err(f)?;
-        put_in(c, r, &basis)
-    })
+    pack(r)?.store(basis, photo)
 }
 
 const TABLE: &str = "CREATE TABLE IF NOT EXISTS mask_raster (id TEXT PRIMARY KEY, width INTEGER NOT NULL, height INTEGER NOT NULL, format TEXT NOT NULL, data BLOB NOT NULL, basis TEXT, created INTEGER NOT NULL, last_used INTEGER NOT NULL)";
@@ -166,20 +194,17 @@ pub fn depth_id_of(width: u32, height: u32, values: &[u16]) -> String {
     s
 }
 
-/// Store a 16-bit raster (depth ranks; same table, format `u16-zstd`, values little endian). Returns its name.
-pub fn put_depth_in(conn: &Connection, width: u32, height: u32, values: &[u16], basis: &Value) -> R<String> {
+fn pack_depth(width: u32, height: u32, values: &[u16]) -> R<Packed> {
     if width == 0 || height == 0 || values.len() != width as usize * height as usize {
         return Err("Rastergröße passt nicht".into());
     }
-    let id = depth_id_of(width, height, values);
     let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-    let packed = zstd::bulk::compress(&bytes, 9).map_err(|e| e.to_string())?;
-    conn.execute(
-        &format!("INSERT INTO mask_raster (id, width, height, format, data, basis, created, last_used) VALUES (?1, ?2, ?3, 'u16-zstd', ?4, ?5, ?6, ?6) {ON_CONFLICT}"),
-        params![id, width, height, packed, basis.to_string(), crate::now()],
-    )
-    .map_err(f)?;
-    Ok(id)
+    Packed::new(depth_id_of(width, height, values), width, height, "u16-zstd", &bytes)
+}
+
+/// Store a 16-bit raster (depth ranks; same table, format `u16-zstd`, values little endian). Returns its name.
+pub fn put_depth_in(conn: &Connection, width: u32, height: u32, values: &[u16], basis: &Value) -> R<String> {
+    pack_depth(width, height, values)?.write(conn, basis)
 }
 
 /// [`put_depth_in`] into the standard library for `photo` (own short connection; background thread only).
@@ -188,12 +213,7 @@ pub fn put_depth(width: u32, height: u32, values: &[u16], basis: &Value, photo: 
     if !p.exists() {
         return Err("Keine Bibliothek: Bitmap-Masken werden in der Bibliothek gespeichert".into());
     }
-    let conn = crate::conn::Conn::open(&p).map_err(f)?;
-    let basis = basis_for(&conn, basis, photo);
-    conn.write_block(|c, _| {
-        c.execute_batch(TABLE).map_err(f)?;
-        put_depth_in(c, width, height, values, &basis)
-    })
+    pack_depth(width, height, values)?.store(basis, photo)
 }
 
 /// Read a 16-bit raster by name: (width, height, values).
@@ -237,19 +257,16 @@ pub fn rgb_id_of(width: u32, height: u32, rgb: &[u8]) -> String {
     s
 }
 
-/// Store an 8-bit sRGB patch of a removed object (same table, format `rgb8-zstd`). Returns its name.
-pub fn put_rgb_in(conn: &Connection, width: u32, height: u32, rgb: &[u8], basis: &Value) -> R<String> {
+fn pack_rgb(width: u32, height: u32, rgb: &[u8]) -> R<Packed> {
     if width == 0 || height == 0 || rgb.len() != width as usize * height as usize * 3 {
         return Err("Patchgröße passt nicht".into());
     }
-    let id = rgb_id_of(width, height, rgb);
-    let packed = zstd::bulk::compress(rgb, 9).map_err(|e| e.to_string())?;
-    conn.execute(
-        &format!("INSERT INTO mask_raster (id, width, height, format, data, basis, created, last_used) VALUES (?1, ?2, ?3, 'rgb8-zstd', ?4, ?5, ?6, ?6) {ON_CONFLICT}"),
-        params![id, width, height, packed, basis.to_string(), crate::now()],
-    )
-    .map_err(f)?;
-    Ok(id)
+    Packed::new(rgb_id_of(width, height, rgb), width, height, "rgb8-zstd", rgb)
+}
+
+/// Store an 8-bit sRGB patch of a removed object (same table, format `rgb8-zstd`). Returns its name.
+pub fn put_rgb_in(conn: &Connection, width: u32, height: u32, rgb: &[u8], basis: &Value) -> R<String> {
+    pack_rgb(width, height, rgb)?.write(conn, basis)
 }
 
 /// [`put_rgb_in`] into the standard library for `photo` (own short connection; background thread only).
@@ -258,12 +275,7 @@ pub fn put_rgb(width: u32, height: u32, rgb: &[u8], basis: &Value, photo: &std::
     if !p.exists() {
         return Err("Keine Bibliothek".into());
     }
-    let conn = crate::conn::Conn::open(&p).map_err(f)?;
-    let basis = basis_for(&conn, basis, photo);
-    conn.write_block(|c, _| {
-        c.execute_batch(TABLE).map_err(f)?;
-        put_rgb_in(c, width, height, rgb, &basis)
-    })
+    pack_rgb(width, height, rgb)?.store(basis, photo)
 }
 
 /// Read an RGB patch by name: (width, height, bytes).

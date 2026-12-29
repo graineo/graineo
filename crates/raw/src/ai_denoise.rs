@@ -451,21 +451,54 @@ fn gain_match(input: &[f32], out: &mut [f32], plane: usize) {
 /// Progress of a running computation: tiles done, tiles in all.
 pub type Progress<'a> = &'a (dyn Fn(usize, usize) + Sync);
 
+/// An image denoised up to tile `next`: the sums of every tile before it, in order. Nothing else is needed to go on
+/// ([`resume`]), so it can be kept or stored between two parts of one computation; the result is bit-identical to
+/// that of one pass.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Partial {
+    /// blended tiles so far (complete once `next` = [`tiles`])
+    pub out: Vec<[f32; 3]>,
+    /// the first tile still missing
+    pub next: usize,
+}
+
+impl Partial {
+    pub fn new(w: usize, h: usize) -> Partial {
+        Partial { out: vec![[0f32; 3]; w * h], next: 0 }
+    }
+}
+
+/// Tiles of an image of this size.
+pub fn tiles(w: usize, h: usize) -> usize {
+    let step = TILE - 2 * OVERLAP;
+    w.div_ceil(step) * h.div_ceil(step)
+}
+
 /// Denoise a whole image. `px` is the stage (white-balanced camera RGB, interleaved), `to_model` converts it to the
 /// network's linear Rec.2020, `from_model` back. Returns the denoised stage at full strength (same space as `px`).
 /// `None` when `keep_going` turned false (checked before every tile).
 pub fn denoise(net: &dyn TileEngine, px: &[[f32; 3]], w: usize, h: usize, to_model: &M3, from_model: &M3, progress: Progress, keep_going: &dyn Fn() -> bool) -> Result<Option<Vec<[f32; 3]>>, String> {
-    if px.len() != w * h || w == 0 || h == 0 {
+    let mut part = Partial::new(w, h);
+    Ok(resume(net, px, w, h, to_model, from_model, &mut part, progress, keep_going)?.then_some(part.out))
+}
+
+/// [`denoise`] from where `part` stands. `true`: complete. `false`: `keep_going` turned false, `part` holds every tile
+/// computed so far. After an error `part` is valid as well (without the tile that failed).
+#[allow(clippy::too_many_arguments)]
+pub fn resume(net: &dyn TileEngine, px: &[[f32; 3]], w: usize, h: usize, to_model: &M3, from_model: &M3, part: &mut Partial, progress: Progress, keep_going: &dyn Fn() -> bool) -> Result<bool, String> {
+    if px.len() != w * h || w == 0 || h == 0 || part.out.len() != w * h || part.next > tiles(w, h) {
         return Err("image size".into());
     }
     let t = TILE;
     let step = t - 2 * OVERLAP;
     let (cols, rows) = (w.div_ceil(step), h.div_ceil(step));
     let total = cols * rows;
-    let mut out = vec![[0f32; 3]; w * h];
     let tp = t * t;
-    let mut done = 0;
-    progress(0, total);
+    let first = part.next;
+    progress(first, total);
+    if first == total {
+        return Ok(true);
+    }
     // the tile in the network's space (planar, mirrored border) …
     let prepare = |i: usize| {
         let (ty, tx) = (i / cols, i % cols);
@@ -515,37 +548,47 @@ pub fn denoise(net: &dyn TileEngine, px: &[[f32; 3]], w: usize, h: usize, to_mod
     };
     // while the network computes tile i, the processor prepares tile i + 1 and blends tile i − 1 (an engine on the
     // graphics card then never waits for the processor between two tiles); the sums are the same as one after another
-    let mut current = prepare(0);
+    let mut current = prepare(first);
     let mut previous: Option<(usize, Vec<f32>, Vec<f32>)> = None;
-    for i in 0..total {
+    for i in first..total {
         if !keep_going() {
-            return Ok(None);
+            if let Some((j, tile, res)) = previous.take() {
+                blend(&mut part.out, j, &tile, res);
+                part.next = j + 1;
+            }
+            return Ok(false);
         }
+        let waiting = previous.take();
+        let blended = waiting.as_ref().map(|(j, ..)| *j);
+        let out = &mut part.out;
         let (res, (next, ())) = rayon::join(
             || net.run_tile(&current, t, t),
             || {
                 rayon::join(
                     || (i + 1 < total).then(|| prepare(i + 1)),
                     || {
-                        if let Some((j, tile, res)) = previous.take() {
-                            blend(&mut out, j, &tile, res);
+                        if let Some((j, tile, res)) = waiting {
+                            blend(out, j, &tile, res);
                         }
                     },
                 )
             },
         );
+        if let Some(j) = blended {
+            part.next = j + 1;
+        }
         let res = res?;
-        if i > 0 {
-            done += 1;
-            progress(done, total);
+        if i > first {
+            progress(i, total);
         }
         previous = Some((i, std::mem::replace(&mut current, next.unwrap_or_default()), res));
     }
     if let Some((j, tile, res)) = previous.take() {
-        blend(&mut out, j, &tile, res);
+        blend(&mut part.out, j, &tile, res);
+        part.next = j + 1;
     }
     progress(total, total);
-    Ok(Some(out))
+    Ok(true)
 }
 
 /// Separable box mean of radius `r` (clamped at the borders).
@@ -677,6 +720,78 @@ const FEATHER: usize = 6;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stand-in for the network: reads and changes every value, with a scale and noise of its own per tile.
+    struct Fake {
+        fail_at: Option<usize>,
+        runs: std::sync::atomic::AtomicUsize,
+    }
+
+    impl TileEngine for Fake {
+        fn run_tile(&self, x: &[f32], _h: usize, _w: usize) -> Result<Vec<f32>, String> {
+            let n = self.runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if self.fail_at == Some(n) {
+                return Err("tile".into());
+            }
+            Ok(x.iter().enumerate().map(|(i, v)| -3.1 * v + 0.01 * ((i % 13) as f32)).collect())
+        }
+    }
+
+    fn fake(fail_at: Option<usize>) -> Fake {
+        Fake { fail_at, runs: Default::default() }
+    }
+
+    fn bits(v: &[[f32; 3]]) -> Vec<[u32; 3]> {
+        v.iter().map(|p| p.map(f32::to_bits)).collect()
+    }
+
+    /// Stopped before any tile, or before every tile in turn, and continued: the same bits as one pass, no tile twice.
+    #[test]
+    fn a_stopped_computation_goes_on_bit_identically() {
+        let (w, h) = (1000, 910);
+        let px: Vec<[f32; 3]> = (0..w * h).map(|i| [0.1 + (i % 97) as f32 * 0.003, 0.2 + (i % 31) as f32 * 0.007, 0.05 + (i % 53) as f32 * 0.002]).collect();
+        let (to, from) = ([[0.7, 0.2, 0.1], [0.1, 0.8, 0.1], [0.0, 0.1, 0.9]], [[1.5, -0.4, -0.1], [-0.2, 1.3, -0.1], [0.0, -0.1, 1.1]]);
+        let total = tiles(w, h);
+        assert_eq!(total, 9);
+        let whole = bits(&denoise(&fake(None), &px, w, h, &to, &from, &|_, _| {}, &|| true).unwrap().unwrap());
+        // stopped after `k` tiles, then in one go
+        for k in 0..total {
+            let (net, asked) = (fake(None), std::cell::Cell::new(0));
+            let mut part = Partial::new(w, h);
+            let go = || {
+                asked.set(asked.get() + 1);
+                asked.get() <= k
+            };
+            assert!(!resume(&net, &px, w, h, &to, &from, &mut part, &|_, _| {}, &go).unwrap());
+            assert_eq!(part.next, k);
+            let seen = std::sync::Mutex::new(Vec::new());
+            assert!(resume(&net, &px, w, h, &to, &from, &mut part, &|d, _| seen.lock().unwrap().push(d), &|| true).unwrap());
+            assert_eq!(net.runs.load(std::sync::atomic::Ordering::Relaxed), total, "stopped after {k}");
+            let seen = seen.into_inner().unwrap();
+            assert!(seen[0] == k && seen.windows(2).all(|p| p[0] <= p[1]) && seen.last() == Some(&total), "{seen:?}");
+            assert!(bits(&part.out) == whole, "stopped after {k}");
+        }
+        // stopped after every single tile
+        let mut part = Partial::new(w, h);
+        let mut rounds = 0;
+        loop {
+            let asked = std::cell::Cell::new(false);
+            if resume(&fake(None), &px, w, h, &to, &from, &mut part, &|_, _| {}, &|| !asked.replace(true)).unwrap() {
+                break;
+            }
+            rounds += 1;
+        }
+        assert_eq!(rounds, total - 1);
+        assert!(bits(&part.out) == whole);
+        // a tile that fails loses nothing before it
+        let mut part = Partial::new(w, h);
+        assert!(resume(&fake(Some(4)), &px, w, h, &to, &from, &mut part, &|_, _| {}, &|| true).is_err());
+        assert_eq!(part.next, 4);
+        assert!(resume(&fake(None), &px, w, h, &to, &from, &mut part, &|_, _| {}, &|| true).unwrap());
+        assert!(bits(&part.out) == whole);
+        // a partial result of another size is refused
+        assert!(resume(&fake(None), &px, w, h, &to, &from, &mut Partial::new(w, h - 1), &|_, _| {}, &|| true).is_err());
+    }
 
     #[test]
     fn seams_add_up_to_one() {

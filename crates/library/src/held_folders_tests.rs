@@ -87,7 +87,7 @@ fn lightroom_root_asks_once_and_left_out_never_comes_back() {
     run_full(&db);
     assert_eq!(count(&db), 6);
     assert!(held(&db).is_empty());
-    // after the decision a small new folder comes in by itself (F8)…
+    // after the decision a small new folder comes in by itself…
     photos(&top.join("2025"), 2);
     sync(&db, true);
     assert_eq!(count(&db), 8);

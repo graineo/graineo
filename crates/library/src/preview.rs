@@ -46,6 +46,7 @@ pub mod guarded_read;
 pub mod legacy_keys;
 pub mod migrate;
 pub mod regrow;
+pub mod renew;
 pub mod store;
 pub mod turn;
 mod workarounds;
@@ -57,8 +58,7 @@ use workarounds::iiq_preview_bytes;
 pub const SMALL_CHOICES: [u32; 4] = [512, 1024, 1280, 2048];
 /// Largest small level: everything above it is a large level (offline copy).
 pub const SMALL_MAX: u32 = 2048;
-/// Long edge of a tile's picture in memory, one fixed size whatever the stored preview and the tiles on screen (owner,
-/// 26.12.2026: a very large tile may be a little soft, nothing is read or computed again for it). 60 tiles of 1280 px
+/// Long edge of a tile's picture in memory, one fixed size whatever the stored preview and the tiles on screen (a very large tile may be a little soft, nothing is read or computed again for it). 60 tiles of 1280 px
 /// are 300 MB, of 512 px 50 MB.
 pub const TILE_MAX: u32 = 512;
 /// "Full resolution" as a level (the embedded preview or the development unreduced; JPEG cannot be larger).
@@ -1610,14 +1610,14 @@ fn read_header(path: &Path, limit: usize) -> Option<(Vec<u8>, bool)> {
 
 /// Get the image from the file with at most `max` pixels edge length (upright, sRGB).
 pub fn load(path: &Path, format: &str, max: u32) -> Result<(RgbImage, Meta), String> {
-    // Apple Photos, photo cropped or rotated there: Apple's current version (what Photos shows; its face boxes refer to it)
-    if format != "VIDEO" {
-        if let Some(current) = crate::apple_photos::current_version(path) {
-            let f = crate::format_from_extension(&current.to_string_lossy()).unwrap_or("JPG");
-            return load(&current, f, max);
+    // Apple Photos: the version of the photo graineo works with (what Photos shows), on this Mac or Photos' small one
+    if format != "VIDEO" && crate::apple_photos::in_photos_library(path) {
+        if let Some(shown) = crate::apple_versions::for_preview(path).filter(|p| p != path) {
+            let f = crate::format_from_extension(&shown.to_string_lossy()).unwrap_or("JPG");
+            return load(&shown, f, max);
         }
     }
-    // Apple Photos: original only in iCloud (or a video) → Apple's local preview file
+    // a video from there, or nothing of the photo on this Mac: Apple's local preview file
     if crate::apple_photos::in_photos_library(path) && (format == "VIDEO" || !path.is_file()) {
         let m = path.ancestors().find(|a| a.extension().is_some_and(|e| e == "photoslibrary")).ok_or("Bibliothek nicht gefunden")?;
         let uuid = crate::apple_photos::uuid_from_path(path).ok_or("keine Kennung")?;
@@ -1766,12 +1766,22 @@ pub fn store_cleanup_allowed() -> bool {
     crate::backup_view::active().is_none() && crate::db_path() == crate::real_db_path()
 }
 
+/// Held while a preview goes into the folder of developed previews, so that the folder is not removed under it.
+static DEVELOPED_FOLDER_STAYS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// Remove the folder of developed previews if it is empty.
+fn remove_empty_developed_folder() {
+    let _alone = DEVELOPED_FOLDER_STAYS.write().unwrap_or_else(|e| e.into_inner());
+    let _ = std::fs::remove_dir(developed_folder());
+}
+
 /// Store a developed preview (JPEG, atomic). Returns: written.
 pub fn write_developed(file: i64, level: u32, img: &RgbImage) -> bool {
     let target = developed_path(file, level);
-    let _ = sysdirs::cache_root::create_dir_all(developed_folder());
     let part = target.with_extension("teil");
     let Some(buf) = encode_jpeg(img, DEVELOPED_QUALITY) else { return false };
+    let _stays = DEVELOPED_FOLDER_STAYS.read().unwrap_or_else(|e| e.into_inner());
+    let _ = sysdirs::cache_root::create_dir_all(developed_folder());
     if std::fs::write(&part, &buf).is_ok() && std::fs::rename(&part, &target).is_ok() {
         let mut ix = developed_index();
         let v = ix.entry(file).or_default();
@@ -1869,6 +1879,26 @@ pub fn forget_files(library: &Path, files: &[i64]) {
     for &f in files {
         remove_all_developed(f);
     }
+}
+
+/// Remove every stored preview of these files and their virtual copies: they show another picture now (edited in Apple
+/// Photos). Like [`forget_files`] only for the app's own library. Returns their images.
+pub(crate) fn remove_of_files(db: &crate::db::Db, files: &[i64]) -> Vec<i64> {
+    let mut images = Vec::new();
+    if files.is_empty() || db.path != crate::db_path() {
+        return images;
+    }
+    let store = standard_store();
+    let Ok(mut st) = db.conn.prepare("SELECT id FROM image WHERE file = ?1") else { return images };
+    for &file in files {
+        remove_developed(file, &developed_levels(file));
+        for image in st.query_map([file], |r| r.get::<_, i64>(0)).into_iter().flatten().flatten() {
+            store.remove_all(image);
+            let _ = std::fs::remove_file(last_view_folder().join(format!("{image}.jpg")));
+            images.push(image);
+        }
+    }
+    images
 }
 
 /// Photo on this Mac: remove its developed large previews (no offline copy here). The small level `small` is
@@ -2026,8 +2056,9 @@ struct Inner {
     /// of an offline copy to develop (seen in the single image); then the background (the rest of the library).
     /// Grid previews before offline copies, the open work counted once per preview (preview/backlog.rs)
     backlog: Mutex<backlog::Backlog>,
-    /// keys whose development failed in this run (not tried again until the next start)
-    failed: Mutex<HashSet<u64>>,
+    /// jobs whose development failed in this run, by key (not tried again until the next start or
+    /// [`Generator::develop_again`])
+    failed: Mutex<HashMap<u64, Job>>,
     running: Mutex<HashSet<(u64, u32)>>,
     /// shown jobs whose last attempt failed: attempts so far, when to try again (`None`: given up until the next
     /// start) and the job ([`RETRY_DELAYS`]; a short NAS outage recovers by itself)
@@ -2075,7 +2106,7 @@ impl Inner {
             front: Mutex::new(VecDeque::new()),
             ahead: Mutex::new(VecDeque::new()),
             backlog: Mutex::new(backlog::Backlog::default()),
-            failed: Mutex::new(HashSet::new()),
+            failed: Mutex::default(),
             running: Mutex::new(HashSet::new()),
             retry: Mutex::new(HashMap::new()),
             reading_shown: AtomicUsize::new(0),
@@ -2152,12 +2183,38 @@ impl Generator {
         pump(&self.inner);
     }
 
+    /// [`Generator::urgent`] unless another urgent job still waits (it is never pushed out): was it taken?
+    pub fn urgent_if_free(&self, job: Job) -> bool {
+        {
+            let mut slot = self.inner.urgent.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.is_some() {
+                return false;
+            }
+            *slot = Some(job);
+        }
+        self.inner.signal.notify_all();
+        pump(&self.inner);
+        true
+    }
+
     /// Jobs to do soon, before the background and even with it switched off (e.g. right after an import: from the
     /// file on the card, under the key of the copy). Added at the end; never replaced by [`Generator::background`].
     pub fn soon(&self, jobs: Vec<Job>) {
         let jobs = jobs.into_iter().filter(|j| background_level_allowed(offline_enabled(), j.level));
         self.inner.backlog.lock().unwrap_or_else(|e| e.into_inner()).push_soon(jobs);
         self.inner.signal.notify_all();
+    }
+
+    /// What kept the photo at `path` from being developed is gone (its neural denoising is there now): its offline
+    /// copies that failed for that are made soon.
+    pub fn develop_again(&self, path: &Path) {
+        let mut failed = self.inner.failed.lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<u64> = failed.iter().filter(|(_, j)| j.path == path).map(|(k, _)| *k).collect();
+        let jobs: Vec<Job> = keys.iter().filter_map(|k| failed.remove(k)).collect();
+        drop(failed);
+        if !jobs.is_empty() {
+            self.soon(jobs);
+        }
     }
 
     /// Jobs to do soon still open.
@@ -2314,7 +2371,7 @@ fn to_do(inn: &Inner, a: &Job) -> bool {
     if !job_has(&inn.cache, a, a.level) {
         return true;
     }
-    is_heavy(a.level) && develops(&a.format) && !inn.failed.lock().unwrap_or_else(|e| e.into_inner()).contains(&a.key) && !job_is_developed(&inn.cache, a, a.level)
+    is_heavy(a.level) && develops(&a.format) && !inn.failed.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&a.key) && !job_is_developed(&inn.cache, a, a.level)
 }
 
 /// Where a job came from (what it may cause afterwards).
@@ -2380,8 +2437,7 @@ fn nearest(inn: &Inner) -> Option<(Job, Origin)> {
     let running = inn.running.lock().unwrap_or_else(|e| e.into_inner());
     // A shown job waits while the same preview is being made for another shown job (that one hands the image back).
     // One being made for the background hands back no image and runs at the lowest priority: the shown job is made
-    // anyway. Before, a shown job in either case was dropped and the filmstrip of a viewed folder kept its placeholders
-    // (QA 1.5.0).
+    // anyway. Before, a shown job in either case was dropped and the filmstrip of a viewed folder kept its placeholders.
     let blocked = {
         let back = inn.running_back.lock().unwrap_or_else(|e| e.into_inner());
         move |a: &Job| running.contains(&(a.key, a.level)) && !back.contains(&(a.key, a.level))
@@ -2739,7 +2795,7 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
             let produced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| produce(&inn.cache, &made, !visible))).unwrap_or_else(|p| {
                 let why = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default();
                 eprintln!("preview: reader crashed on {}: {why}", a.path.display());
-                inn.failed.lock().unwrap_or_else(|e| e.into_inner()).insert(a.key);
+                inn.failed.lock().unwrap_or_else(|e| e.into_inner()).insert(a.key, a.clone());
                 Err(format!("Leser abgestürzt: {why}"))
             });
             match produced {
@@ -2785,9 +2841,9 @@ fn workers(inn: Arc<Inner>, _nr: usize) {
                 // development failed: the stand-in (if any) stays, not tried again in this run (unless space was short
                 // or the file was not there, e.g. a card taken out after the import – the copy is tried later)
                 if !inn.cache.paused() && a.path.is_file() {
-                    inn.failed.lock().unwrap_or_else(|e| e.into_inner()).insert(a.key);
+                    inn.failed.lock().unwrap_or_else(|e| e.into_inner()).insert(a.key, a.clone());
                 }
-            } else if offline_enabled() && develop_soon_after(origin) && result.error.is_none() && !inn.failed.lock().unwrap_or_else(|e| e.into_inner()).contains(&a.key) && a.path.is_file() {
+            } else if offline_enabled() && develop_soon_after(origin) && result.error.is_none() && !inn.failed.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&a.key) && a.path.is_file() {
                 // the single image shows the camera JPEG for now: develop it soon (replaces it)
                 let mut backlog = inn.backlog.lock().unwrap_or_else(|e| e.into_inner());
                 if !backlog.soon_has(a.key, a.level) {
@@ -3468,6 +3524,25 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    /// The end of the move to the store removes the folder when it is empty, at any moment.
+    #[test]
+    fn a_developed_preview_is_written_while_its_empty_folder_is_removed() {
+        crate::test_safety::own_folders();
+        let img = RgbImage::new(8, 8);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let lost = std::thread::scope(|s| {
+            s.spawn(|| while !done.load(Ordering::Relaxed) { remove_empty_developed_folder() });
+            let lost = (0..500).filter(|_| {
+                let written = write_developed(987_654_322, 512, &img);
+                remove_developed(987_654_322, &[512]);
+                !written
+            }).count();
+            done.store(true, Ordering::Relaxed);
+            lost
+        });
+        assert_eq!(lost, 0);
+    }
+
     #[test]
     fn developed_large_of_local_photos_goes_after_the_small_one_exists() {
         // the developed folder belongs to the data folder: only in an own test folder
@@ -3663,8 +3738,8 @@ mod nef_tests {
         }
     }
 
-    /// A folder of RAW sample files of every kind (`GRAINEO_TEST_FORMATS_DIR`, e.g. the CC0 files of raw.pixls.us used
-    /// for docs/formats, also in subfolders; skipped without it): every file the list knows as RAW gets a thumbnail,
+    /// A folder of RAW sample files of every kind (`GRAINEO_TEST_FORMATS_DIR`, e.g. the CC0 files of raw.pixls.us,
+    /// also in subfolders; skipped without it): every file the list knows as RAW gets a thumbnail,
     /// also those without an embedded preview (CRW, SRW, MRW, IIQ, cinema DNG …), and a large level that is not a
     /// tiny embedded preview blown up. Files the decoder cannot read at all (GoPro GPR) are not in the list.
     #[test]

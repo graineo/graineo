@@ -14,6 +14,8 @@ use library::preview::store::{stand_in_id, Kind, Look, Mark, Space};
 use library::preview::{self, Cache, Generator, Job};
 
 static CALLS: AtomicUsize = AtomicUsize::new(0);
+/// The photo that fails can be developed now.
+static POSSIBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn image(w: u32, h: u32, shade: u8) -> RgbImage {
     RgbImage::from_fn(w, h, |x, y| image::Rgb([shade, (x % 256) as u8, (y % 256) as u8]))
@@ -73,7 +75,7 @@ fn offline_copies_show_the_development() {
 
     preview::set_developer(Box::new(|p: &Path, _level: u32| {
         CALLS.fetch_add(1, Ordering::SeqCst);
-        if p.to_string_lossy().contains("fail") {
+        if p.to_string_lossy().contains("fail") && !POSSIBLE.load(Ordering::SeqCst) {
             return Err("cannot develop".into());
         }
         if !p.is_file() {
@@ -129,6 +131,15 @@ fn offline_copies_show_the_development() {
     g.background(back);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(CALLS.load(Ordering::SeqCst), calls_before + 2);
+
+    // what kept it from being developed is gone (its neural denoising is there): made now
+    POSSIBLE.store(true, Ordering::SeqCst);
+    g.develop_again(&raw);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(CALLS.load(Ordering::SeqCst), calls_before + 2, "another photo");
+    g.develop_again(&fail);
+    wait_for("developed again", &|| developed(&cache, b, large));
+    assert_eq!(CALLS.load(Ordering::SeqCst), calls_before + 3);
 
     // the development in the offline copy carries its mark in the file itself
     assert_eq!(cache.store().mark(stand_in_id(a), Kind::Offline).map(|m| m.look), Some(Look::Developed));

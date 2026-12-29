@@ -100,7 +100,7 @@ fn virtual_copy_opens_itself() {
 }
 
 /// The usual way: the original was developed, back to the grid, a copy made there, the copy double-clicked.
-/// Developable RAWs (free test RAWs `testbilder/signature-edits` or `GRAINEO_TEST_RAW_DIR`; skipped without them).
+/// Developable RAWs (free test RAWs in `GRAINEO_TEST_RAW_DIR`; skipped without them).
 #[test]
 fn virtual_copy_of_a_developed_photo_opens_itself() {
     assert!(engine::env::var_os("GRAINEO_DATA_DIR").is_some());

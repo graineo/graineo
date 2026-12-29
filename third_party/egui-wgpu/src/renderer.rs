@@ -177,6 +177,56 @@ pub struct Texture {
     /// Options describing the sampler used in the bind group. This may be None if the `TextureId`
     /// is just a handle to a user-provided bind-group.
     pub options: Option<epaint::textures::TextureOptions>,
+
+    /// graineo: the view in `bind_group` and its flags, to make `averaged` when it is first drawn.
+    view: wgpu::TextureView,
+    flags: usize,
+
+    /// graineo: second bind group of the same texture for [`averaged`] ids (made on first use).
+    averaged: Option<wgpu::BindGroup>,
+}
+
+/// graineo: marks a [`epaint::TextureId::User`] as "draw that texture minified by averaging": bit 63 for a
+/// user texture, bit 62 for one managed by egui; the other bits are its number.
+const AVERAGED_USER: u64 = 1 << 63;
+const AVERAGED_MANAGED: u64 = 1 << 62;
+
+/// graineo: the same texture, but reduced on screen by averaging all the texels under a pixel (`sample_averaged` in
+/// `egui.wgsl`) instead of by the plain bilinear lookup, which skips texels below 1:1. At 1:1 and enlarged it is
+/// bilinear. Chosen per draw, costs no texture memory; the id is only valid in shapes drawn by [`Renderer`].
+pub fn averaged(id: epaint::TextureId) -> epaint::TextureId {
+    match id {
+        epaint::TextureId::Managed(n) => epaint::TextureId::User(n | AVERAGED_MANAGED),
+        epaint::TextureId::User(n) if averaged_base(id).is_none() => {
+            epaint::TextureId::User(n | AVERAGED_USER)
+        }
+        epaint::TextureId::User(_) => id,
+    }
+}
+
+/// graineo: how [`averaged`] textures are reduced. The numbers must match `AVERAGED_*` in `egui.wgsl`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Averaging {
+    /// Catmull-Rom, a resampling filter of the export: about 16 times as many texels as screen pixels at 1:1, growing
+    /// with the reduction
+    #[default]
+    Sharp = 1,
+    /// the mean of the area under the pixel: slightly softer, a fifth of the work (weak cards, software rendering)
+    Quick = 2,
+}
+
+/// The texture an [`averaged`] id stands for (`None`: an ordinary id).
+fn averaged_base(id: epaint::TextureId) -> Option<epaint::TextureId> {
+    match id {
+        epaint::TextureId::User(n) if n & AVERAGED_USER != 0 => {
+            Some(epaint::TextureId::User(n & !AVERAGED_USER))
+        }
+        epaint::TextureId::User(n) if n & AVERAGED_MANAGED != 0 => {
+            Some(epaint::TextureId::Managed(n & !AVERAGED_MANAGED))
+        }
+        _ => None,
+    }
 }
 
 /// Ways to configure [`Renderer`] during creation.
@@ -265,6 +315,9 @@ pub struct Renderer {
     textures: HashMap<epaint::TextureId, Texture>,
     next_user_texture_id: u64,
     samplers: HashMap<epaint::textures::TextureOptions, wgpu::Sampler>,
+    /// graineo: sampler of the averaging bind groups (bilinear, clamped to the edge)
+    averaged_sampler: wgpu::Sampler,
+    averaging: Averaging,
 
     options: RendererOptions,
 
@@ -511,6 +564,13 @@ impl Renderer {
             textures: HashMap::default(),
             next_user_texture_id: 0,
             samplers: HashMap::default(),
+            averaged_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("graineo_averaged"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
+            averaging: Averaging::Sharp,
             options,
             callback_resources: CallbackResources::default(),
         }
@@ -595,7 +655,14 @@ impl Renderer {
                         return;
                     };
 
-                    if let Some(Texture { bind_group, .. }) = self.textures.get(&mesh.texture_id) {
+                    // graineo: an averaged id draws the same texture with its second bind group
+                    let base = averaged_base(mesh.texture_id);
+                    let texture = self.textures.get(&base.unwrap_or(mesh.texture_id));
+                    let bind_group = texture.map(|t| match &t.averaged {
+                        Some(averaged) if base.is_some() => averaged,
+                        _ => &t.bind_group,
+                    });
+                    if let Some(bind_group) = bind_group {
                         render_pass.set_bind_group(1, bind_group, &[]);
                         render_pass.set_index_buffer(
                             self.index_buffer.buffer.slice(
@@ -719,6 +786,7 @@ impl Renderer {
                 texture,
                 bind_group,
                 options,
+                ..
             } = self
                 .textures
                 .remove(&id)
@@ -762,10 +830,10 @@ impl Renderer {
             (texture, origin, None)
         };
 
+        let nearest = image_delta.options.magnification == epaint::textures::TextureFilter::Nearest;
+        let wrap_mode = wrap_mode_flag(image_delta.options.wrap_mode);
+        let flags = texture_flags(nearest, wrap_mode);
         let bind_group = bind_group.unwrap_or_else(|| {
-            let nearest =
-                image_delta.options.magnification == epaint::textures::TextureFilter::Nearest;
-            let wrap_mode = wrap_mode_flag(image_delta.options.wrap_mode);
             let sampler = self
                 .samplers
                 .entry(image_delta.options)
@@ -786,7 +854,7 @@ impl Renderer {
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: self.texture_flag_buffers[texture_flags(nearest, wrap_mode)]
+                        resource: self.texture_flag_buffers[flags]
                             .as_entire_binding(),
                     },
                 ],
@@ -804,12 +872,16 @@ impl Renderer {
             texture.height(),
         );
 
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.textures.insert(
             id,
             Texture {
                 texture: Some(texture),
                 bind_group,
                 options: Some(image_delta.options),
+                view,
+                flags,
+                averaged: None,
             },
         );
     }
@@ -901,6 +973,9 @@ impl Renderer {
                 texture: None,
                 bind_group,
                 options: None,
+                view: texture.clone(),
+                flags,
+                averaged: None,
             },
         );
         self.next_user_texture_id += 1;
@@ -995,6 +1070,9 @@ impl Renderer {
                 texture: None,
                 bind_group,
                 options: None,
+                view: texture.clone(),
+                flags: texture_flags(nearest, wrap_mode),
+                averaged: None,
             },
         );
         self.next_user_texture_id += 1;
@@ -1016,10 +1094,7 @@ impl Renderer {
     ) {
         profiling::function_scope!();
 
-        let Texture {
-            bind_group: user_texture_binding,
-            ..
-        } = self
+        let user_texture = self
             .textures
             .get_mut(&id)
             .expect("Tried to update a texture that has not been allocated yet.");
@@ -1051,7 +1126,62 @@ impl Renderer {
             ],
         });
 
-        *user_texture_binding = bind_group;
+        user_texture.bind_group = bind_group;
+        user_texture.view = texture.clone();
+        user_texture.flags = texture_flags(nearest, wrap_mode);
+        user_texture.averaged = None;
+    }
+
+    /// graineo: how [`averaged`] textures are reduced from the next frame on.
+    pub fn set_averaging(&mut self, averaging: Averaging) {
+        self.averaging = averaging;
+        for texture in self.textures.values_mut() {
+            texture.averaged = None;
+        }
+    }
+
+    /// graineo: the second bind group of every texture drawn through an [`averaged`] id in this frame.
+    fn make_averaged_bind_groups(
+        &mut self,
+        device: &wgpu::Device,
+        paint_jobs: &[epaint::ClippedPrimitive],
+    ) {
+        for job in paint_jobs {
+            let Primitive::Mesh(mesh) = &job.primitive else {
+                continue;
+            };
+            let Some(texture) =
+                averaged_base(mesh.texture_id).and_then(|id| self.textures.get_mut(&id))
+            else {
+                continue;
+            };
+            if texture.averaged.is_some() {
+                continue;
+            }
+            let flags = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("graineo_averaged"),
+                contents: bytemuck::bytes_of(&[texture.flags as u32, self.averaging as u32, 0, 0]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            texture.averaged = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("graineo_averaged"),
+                layout: &self.texture_bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&texture.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.averaged_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: flags.as_entire_binding(),
+                    },
+                ],
+            }));
+        }
     }
 
     /// Uploads the uniform, vertex and index data used by the renderer.
@@ -1087,6 +1217,8 @@ impl Renderer {
             );
             self.previous_uniform_buffer_content = uniform_buffer_content;
         }
+
+        self.make_averaged_bind_groups(device, paint_jobs);
 
         // Determine how many vertices & indices need to be rendered, and gather prepare callbacks
         let mut callbacks = Vec::new();

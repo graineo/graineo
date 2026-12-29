@@ -1,4 +1,4 @@
-//! The fach DRUCKEN of the module Print (P5a, `docs/plan-p5a-dunkelkammer-schiene.md`, steps S7a and S8): one card in the
+//! The fach DRUCKEN of the module Print: one card in the
 //! frame of [`crate::area_tray`] beside the rail, tabs **Layout** (template, paper, margins, grid, sheet), **Bild**
 //! (size, stroke, text, shooting data) and **Ausgabe** (printer, colour, quality), and a fixed foot on every tab with
 //! the numbers of a page, "Als PDF sichern" and the main button "Drucken …".
@@ -934,11 +934,22 @@ fn printer_choices(listed: Option<&[super::proof::Listed]>, installed: &[String]
     PrinterChoices { setup, others }
 }
 
+/// The printer (profile model) the colour choice belongs to: the one chosen, else the one the paper profile chosen by
+/// hand was made for. `None`: printed by the printer, or a profile of no particular printer (a paper maker's file, the
+/// drivers' generic ones).
+fn printer_model<'a>(c: &'a tpl::ColorOptions, listed: Option<&'a [super::proof::Listed]>) -> Option<&'a str> {
+    if c.printer.is_some() || c.mode != ColorMode::Profile {
+        return c.printer.as_deref();
+    }
+    let path = c.profile.as_deref()?;
+    listed?.iter().find(|p| p.path == path)?.model.as_deref().filter(|m| !print::icc::generic_model(m))
+}
+
 /// The printer as the closed part shows it: its name, "Vom Drucker verwaltet" or "Eigenes Profil".
 fn printer_summary(c: &tpl::ColorOptions, installed: &[String], listed: Option<&[super::proof::Listed]>) -> String {
     let choices = printer_choices(listed, installed);
-    match (&c.printer, c.mode) {
-        (Some(m), _) => choices.setup.iter().find(|s| s.0 == *m).map_or_else(|| print::icc::display_name(m), |s| s.1.clone()),
+    match (printer_model(c, listed), c.mode) {
+        (Some(m), _) => choices.setup.iter().find(|s| s.0 == m).map_or_else(|| print::icc::display_name(m), |s| s.1.clone()),
         (None, ColorMode::PrinterManaged) => crate::tr("Vom Drucker verwaltet").to_string(),
         (None, ColorMode::Profile) => crate::tr("Eigenes Profil").to_string(),
     }
@@ -954,6 +965,8 @@ fn printer_rows(ui: &mut egui::Ui, t: &mut Template, e: &Env, pick: &mut bool) {
     let c = &mut t.job.color;
     let auto = c.printer.as_deref().filter(|_| listed.is_some()).map(|m| super::proof::auto_profile(listed_v, m, glossy));
     let shown_printer = printer_summary(c, installed, listed);
+    // the printer shown, also when its paper profile was chosen by hand; choosing it again returns to the automatic one
+    let model = printer_model(c, listed).unwrap_or_default().to_string();
     let no_profile = crate::tr("(ohne Profil, vom Drucker verwaltet)");
     let w = combo_width(ui, 170.0);
     row(ui, crate::tr("Drucker"), |ui| {
@@ -963,7 +976,7 @@ fn printer_rows(ui: &mut egui::Ui, t: &mut Template, e: &Env, pick: &mut bool) {
             }
             for (key, name, has) in &choices.setup {
                 let label = if *has { name.clone() } else { format!("{name} {no_profile}") };
-                if ui.selectable_label(c.printer.as_deref() == Some(key.as_str()), label).clicked() {
+                if ui.selectable_label(model == *key, label).clicked() {
                     c.printer = Some(key.clone());
                 }
             }
@@ -971,7 +984,7 @@ fn printer_rows(ui: &mut egui::Ui, t: &mut Template, e: &Env, pick: &mut bool) {
                 ui.separator();
                 ui.menu_button(crate::tr("Weitere Profile …"), |ui| {
                     for m in &choices.others {
-                        if ui.selectable_label(c.printer.as_deref() == Some(m.as_str()), print::icc::display_name(m)).clicked() {
+                        if ui.selectable_label(model == *m, print::icc::display_name(m)).clicked() {
                             c.printer = Some(m.clone());
                             ui.close();
                         }
@@ -990,11 +1003,10 @@ fn printer_rows(ui: &mut egui::Ui, t: &mut Template, e: &Env, pick: &mut bool) {
         lr::hover_tip(ui, &r.response, "Damit die Farben im Druck stimmen und der Softproof zeigt, wie es aussehen wird");
         reveal_mark(ui, &r.response, reveal);
     });
-    let model = c.printer.clone().unwrap_or_default();
     let shown = match (&auto, c.mode, c.profile.as_deref()) {
         (Some(Some(p)), ..) => crate::trf!("{paper} (automatisch)", paper = print::icc::paper_part(&p.name, &model)),
         (Some(None), ..) => crate::tr("Kein passendes Profil – vom Drucker verwaltet").to_string(),
-        (None, ColorMode::Profile, Some(p)) => listed_v.iter().find(|x| x.path == p).map(|x| x.name.clone()).unwrap_or_else(|| std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()),
+        (None, ColorMode::Profile, Some(p)) => listed_v.iter().find(|x| x.path == p).map(|x| print::icc::paper_part(&x.name, &model).to_string()).unwrap_or_else(|| std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()),
         _ => crate::tr("Wählen …").to_string(),
     };
     row(ui, crate::tr("Papierprofil"), |ui| {
@@ -1023,7 +1035,6 @@ fn printer_rows(ui: &mut egui::Ui, t: &mut Template, e: &Env, pick: &mut bool) {
             ui.separator();
             if ui.button(crate::tr("Andere Datei …")).clicked() {
                 *pick = true;
-                c.printer = None;
             }
         });
         lr::hover_tip(ui, &r.response, &shown);
@@ -1076,7 +1087,7 @@ fn reveal_mark(ui: &egui::Ui, r: &egui::Response, reveal: Option<f64>) {
 mod reveal_tests {
     use super::*;
 
-    /// Text rows in a narrow fach (about 200 pt): the caption's choice never lies over its name (1.8.0 QA: the combo
+    /// Text rows in a narrow fach (about 200 pt): the caption's choice never lies over its name (before: the combo
     /// kept 130 pt and covered "Bildunterschrift").
     #[test]
     fn text_rows_fit_a_narrow_fach() {
@@ -1092,6 +1103,30 @@ mod reveal_tests {
             let pairs = crate::ui_overlap::hit_pairs(&ctx, area);
             assert!(pairs.is_empty(), "{width} pt: overlapping controls {pairs:?}");
         }
+    }
+
+    /// A paper profile chosen by hand keeps the printer it was made for; only a profile of no particular printer reads
+    /// "Eigenes Profil" (until 1.12.2 every one did).
+    #[test]
+    fn a_profile_chosen_by_hand_keeps_its_printer() {
+        let l = |name: &str, model: Option<&str>| super::super::proof::Listed { name: name.into(), path: format!("/p/{name}.icc"), model: model.map(str::to_string) };
+        let listed = [l("EPSON XP-8500 Matte", Some("EPSON XP-8500")), l("Hahnemuehle Photo Rag", None), l("Epson IJ Printer 07", Some("Epson IJ Printer 07"))];
+        let mut c = print::template::builtin()[0].job.color.clone();
+        (c.mode, c.printer) = (ColorMode::Profile, None);
+        let shown = |c: &tpl::ColorOptions| printer_summary(c, &["EPSON_XP_8500_Series".to_string()], Some(&listed));
+        c.profile = Some(listed[0].path.clone());
+        // the same name as with the printer itself chosen
+        let chosen = tpl::ColorOptions { printer: Some("EPSON XP-8500".into()), ..c.clone() };
+        assert_eq!(shown(&c), shown(&chosen));
+        assert_ne!(shown(&c), crate::tr("Eigenes Profil"));
+        for other in [&listed[1], &listed[2]] {
+            c.profile = Some(other.path.clone());
+            assert_eq!(shown(&c), crate::tr("Eigenes Profil"), "{}", other.name);
+        }
+        c.profile = Some("/elsewhere/file.icc".into());
+        assert_eq!(shown(&c), crate::tr("Eigenes Profil"));
+        c.mode = ColorMode::PrinterManaged;
+        assert_eq!(shown(&c), crate::tr("Vom Drucker verwaltet"));
     }
 
     #[test]

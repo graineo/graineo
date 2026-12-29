@@ -23,7 +23,7 @@
 //! Classic stage ([`CLASSIC`], marker `classicPreviewRevision`): in 0.107.0 the processing of all older Foveon
 //! cameras (SD9, SD10, SD14, SD15, DP1, DP1s, DP1x, DP2, DP2s, DP2x) follows dcraw in most steps (sensor correction,
 //! defects, chroma smoothing, colour coring) with an own highlight step. Photos of these cameras with a stored developed
-//! preview are developed again. It runs right after the Sigma renewal. Revision 2 (claude/classic-regler): the
+//! preview are developed again. It runs right after the Sigma renewal. Revision 2: the
 //! highlight step finds small clipped lights and fades later, SD9 coring and automatic white balance changed. Revision 3
 //! (1.6.1): SD9/SD10 photos at MED resolution are developed at the output size of the camera data since 1.5.6; their
 //! stored developed previews from before still have the squeezed shape of the stored pixels (narrow and tall) and
@@ -35,6 +35,11 @@
 //! towards the spektrafilm original (B&W spectral sensitivity, halation per film, light sources "T"/"K75P", GPU paths).
 //! Photos with a stored developed preview and an active film are developed again.
 //! It runs last, so a photo of a corrected camera with film is developed with both changes.
+//!
+//! Merrill highlights ([`MERRILL_HIGHLIGHTS`], marker `merrillHighlightPreviewRevision`): in 1.12.3 the highlight
+//! reconstruction of Merrill photos changed (white clouds in front of a blue sky came out violet). Merrill photos with a
+//! stored developed preview are developed again, unless the reconstruction is switched off. The same for Quattro photos
+//! ([`QUATTRO_HIGHLIGHTS`], marker `quattroHighlightPreviewRevision`), whose reconstruction is always on since 1.12.3.
 //!
 //! Quiet: one photo at a time, only while the user leaves the app alone, lowest priority, idle pools. Resumable: the
 //! photos done are listed in a file (`developed-grid/sigma-refresh-<revision>.txt`); the marker in the settings is
@@ -67,6 +72,11 @@ pub const SIGMA: Stage = Stage { name: "sigma", marker: MARKER, revision: REVISI
 /// The older Foveon cameras after the processing change of 0.107.0 (one way for all of them). Raise the revision when
 /// their development changes visibly again.
 pub const CLASSIC: Stage = Stage { name: "classic", marker: "classicPreviewRevision", revision: 4, done_name: "classic-refresh", selects: |g| g == Group::Classic };
+/// Merrill photos after the new highlight reconstruction of 1.12.3. Raise the revision when it changes visibly again.
+pub const MERRILL_HIGHLIGHTS: Stage = Stage { name: "Merrill highlights", marker: "merrillHighlightPreviewRevision", revision: 1, done_name: "merrill-highlight-refresh", selects: |g| matches!(g, Group::MerrillHighIso | Group::MerrillMaybeSpp) };
+/// Quattro photos after the highlight reconstruction of 1.12.3 (on by default). Raise the revision when it changes
+/// visibly again.
+pub const QUATTRO_HIGHLIGHTS: Stage = Stage { name: "Quattro highlights", marker: "quattroHighlightPreviewRevision", revision: 3, done_name: "quattro-highlight-refresh", selects: |g| g == Group::Quattro };
 /// Non-Sigma RAWs with an empty look whose old previews show the former automatic camera look. Raise the revision to
 /// repeat it.
 pub const LOOK: Stage = Stage { name: "camera look", marker: "cameraLookPreviewRevision", revision: 1, done_name: "look-refresh", selects: |g| g == Group::CameraLook };
@@ -235,7 +245,7 @@ pub fn maybe_start(lib: &crate::library_ui::LibraryView) {
     if STARTED.load(Ordering::Relaxed) {
         return;
     }
-    let stages: Vec<&'static Stage> = [&SIGMA, &CLASSIC, &LOOK, &COLOR, &FILM, &GREY].into_iter().filter(|s| library::settings::value(s.marker).as_u64().unwrap_or(0) < s.revision).collect();
+    let stages: Vec<&'static Stage> = [&SIGMA, &MERRILL_HIGHLIGHTS, &QUATTRO_HIGHLIGHTS, &CLASSIC, &LOOK, &COLOR, &FILM, &GREY].into_iter().filter(|s| library::settings::value(s.marker).as_u64().unwrap_or(0) < s.revision).collect();
     if cfg!(test) || stages.is_empty() {
         STARTED.store(true, Ordering::Relaxed);
         return;
@@ -263,12 +273,20 @@ pub fn maybe_start(lib: &crate::library_ui::LibraryView) {
                     // almost every RAW of the library is a candidate: only the photos with a stored developed preview count
                     list.retain(|c| has_stored(&cache, c));
                 }
+                if stage.name == MERRILL_HIGHLIGHTS.name {
+                    let on = develop::highlight_rebuild::enabled_merrill();
+                    list.retain(|c| on && has_stored(&cache, c));
+                }
+                if stage.name == QUATTRO_HIGHLIGHTS.name {
+                    let on = develop::highlight_rebuild::enabled_quattro();
+                    list.retain(|c| on && has_stored(&cache, c));
+                }
                 if stage.name == COLOR.name {
                     let done_revision = library::settings::value(COLOR.marker).as_u64().unwrap_or(0);
                     list.retain(|c| color_changed(&c.camera, done_revision) && has_stored(&cache, c));
                 }
                 let every: &dyn Fn(&Candidate) -> bool = &|_| true;
-                let is_affected: &dyn Fn(&Candidate) -> bool = if stage.name == COLOR.name {
+                let is_affected: &dyn Fn(&Candidate) -> bool = if stage.name == COLOR.name || stage.name == MERRILL_HIGHLIGHTS.name {
                     every
                 } else if stage.name == GREY.name {
                     &grey_mismatch
@@ -486,6 +504,11 @@ fn run_stage_with_finished(stage: &Stage, cache: &preview::Cache, cands: &[Candi
         let (settings, _) = crate::sidecar::load(&c.path);
         let img = match pools::platform::background_run(|| crate::large_preview::render(&c.path, &settings, top)) {
             Ok(i) => i,
+            // made when the denoised image is there (the photo is opened or exported)
+            Err(e) if e == crate::large_preview::DENOISE_NOT_READY => {
+                finish(false);
+                continue;
+            }
             Err(e) => {
                 engine::log(&format!("{} previews {}: {e}", stage.name, c.path.display()));
                 r.failed += 1;
@@ -710,6 +733,8 @@ mod tests {
         let cand = |image: i64, path: &PathBuf| Candidate { image, file: image, path: path.clone(), key: image as u64, group: Group::CameraLook, camera: "X-T30".into() };
         let cands = vec![cand(a, &acros), cand(b, &acros), cand(940_000, &other_cam)];
         assert!(has_stored(&cache, &cands[0]) && !has_stored(&cache, &cands[1]));
+        assert!((MERRILL_HIGHLIGHTS.selects)(Group::MerrillHighIso) && (MERRILL_HIGHLIGHTS.selects)(Group::MerrillMaybeSpp) && !(MERRILL_HIGHLIGHTS.selects)(Group::Quattro) && !(MERRILL_HIGHLIGHTS.selects)(Group::Classic));
+        assert!((QUATTRO_HIGHLIGHTS.selects)(Group::Quattro) && !(QUATTRO_HIGHLIGHTS.selects)(Group::MerrillHighIso) && !(QUATTRO_HIGHLIGHTS.selects)(Group::Classic));
         assert!((LOOK.selects)(Group::CameraLook) && !(LOOK.selects)(Group::Quattro) && (SIGMA.selects)(Group::Quattro) && !(SIGMA.selects)(Group::CameraLook));
         assert!((FILM.selects)(Group::FilmGrain) && !(SIGMA.selects)(Group::FilmGrain) && !(LOOK.selects)(Group::FilmGrain) && !(COLOR.selects)(Group::FilmGrain));
         assert!(!(FILM.selects)(Group::CameraLook) && !(FILM.selects)(Group::Quattro));

@@ -42,7 +42,7 @@ thread_local! {
 }
 
 /// While `on`: rows that do not apply are not drawn at all (instead of greyed out). The window draws its groups with
-/// it on (concept import/export, section 8: "Zeilen, die nicht gelten, verschwinden").
+/// it on (rows that do not apply disappear).
 pub(crate) fn hide_unavailable<R>(on: bool, add: impl FnOnce() -> R) -> R {
     let before = HIDE.with(|h| h.replace(on));
     let r = add();
@@ -96,8 +96,8 @@ fn row_with(ui: &mut egui::Ui, label: Option<&str>, enabled: bool, add: impl FnO
 /// Width of every drop-down list of the export dialog (format, size, resizing): one column edge.
 const COMBO_W: f32 = 160.0;
 
-/// Most values a choice shows as segments; more than that is a drop-down list (concept "Import- und Export-Fenster
-/// entschlackt": every choice of more than three values is a menu).
+/// Most values a choice shows as segments; more than that is a drop-down list (every
+/// choice of more than three values is a menu).
 const MAX_SEGMENTS: usize = 3;
 
 /// Up to [`MAX_SEGMENTS`] values as segments when they fit into the row, otherwise a drop-down list (same choice, same

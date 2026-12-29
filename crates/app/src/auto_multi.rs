@@ -408,7 +408,7 @@ mod tests {
     use super::*;
     use crate::menu::i18n::{locale::TestLanguage, Language};
 
-    /// The title bar shows how many changed and that it was cancelled (QA 1.8.0-test.4: only a green dot, the saving
+    /// The title bar shows how many changed and that it was cancelled (before: only a green dot, the saving
     /// job's longer line had replaced the result and did not fit).
     #[test]
     fn the_title_bar_shows_the_count_and_the_cancel() {

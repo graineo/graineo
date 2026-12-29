@@ -144,7 +144,7 @@ impl LibraryView {
             self.to_active = true;
         }
         // the large previews still queued for the comparison are dropped: after closing nothing keeps computing for
-        // it (Quattro X3F take many seconds each; QA matrix 20.11.2026: 130 % processor for a minute after closing)
+        // it (Quattro X3F take many seconds each; before: 130 % processor for a minute after closing)
         if !self.compare_requested.is_empty() {
             if let Some(e) = &self.generator {
                 e.ahead(Vec::new());
@@ -367,7 +367,7 @@ impl LibraryView {
             None => crate::tr("Auswahl"),
         };
         // its place among the series (what "Weiter" walks through), in words: "6/7" next to "7 Fotos" read as a
-        // count of photos (QA run 3)
+        // count of photos
         let place = stack
             .and_then(|s| order.iter().position(|&x| x == s.id))
             .map(|p| format!(" · {}", crate::trf!("Serie {a} von {b}", a = p + 1, b = order.len())))
@@ -582,7 +582,7 @@ impl LibraryView {
         let rated = (!new_is_empty).then(|| self.rating_stamp()).flatten();
         if let Some(a) = places[0] {
             // the series (or stack) compared as a whole, else the one the winner belongs to – also when not all of its
-            // photos played in the tournament (QA 10, N-A5: the tooltip promises the cover)
+            // photos played in the tournament (the tooltip promises the cover)
             let stack = self.compare_stack().filter(|s| s.images.contains(&a)).or_else(|| self.series.stacks.iter().find(|s| s.images.contains(&a)));
             if let Some((id, top, by_user)) = stack.map(|s| (s.id, s.top(), s.cover_by_user)) {
                 // the winner on top already is now the user's choice too (⌘↩ keeps it)
@@ -667,7 +667,7 @@ mod lower_tests {
         assert_eq!(split_lowered(vec![0, 1, 2, 3, 4, 5], stars), (vec![0, 1, 2, 3], vec![4, 5]));
     }
 
-    /// Tournament "Übernehmen" (decision of the user): the winner is picked, all others are rejected – places 2 and 3
+    /// Tournament "Übernehmen": the winner is picked, all others are rejected – places 2 and 3
     /// too – and nobody gets or loses stars.
     #[test]
     fn adopting_the_ranking_picks_the_winner_and_rejects_all_others() {

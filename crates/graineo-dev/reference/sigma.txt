@@ -4,72 +4,72 @@
 # 1.0.1: Quattro changed (highlights keep their hue: neutralised by the lowest layer); Merrill and Classic unchanged.
 # 1.5: Quattro colour changed in bright saturated colours beyond the output range (soft gamut compression instead of
 # clipping each channel; sdQ_SDIM0260, dp0q _SDI0263, dp2q SDIM4388: < 0.01 % of pixels change); spphash and Merrill/Classic unchanged.
-# 1.5 (QA): the compression brightens monotonically with the input (no plateau of one colour, no steps); same three files.
+# 1.5: the compression brightens monotonically with the input (no plateau of one colour, no steps); same three files.
 # 1.5 (Quattro noise): capture ISO 400–3200 on the new high-ISO path (outlier repair of the stored values, first stage
 # on their grid, own brightness smoothing of the top layer): sdQ_SDIM0461 (ISO 400) and sdQ_SDQ_0604 (ISO 800) change
 # on purpose; Quattro ISO ≤ 200 and ≥ 6400, Merrill and Classic unchanged.
 # Disk cache: when spphash checksums change, the base changes – increase COMPUTE_PATH_VERSION (crates/develop/src/diskcache.rs)
 # and write its value and the digest the test `reference_values_carry_the_compute_path_version` names here (it covers
 # the spphash lines only; color/mono also depend on the output stage, which is not stored).
-# 21.11.2026 (claude/quattro-nr2): Quattro high-ISO path with the maker's outlier repair, grid brightness share and
+# 21.11.2026: Quattro high-ISO path with the maker's outlier repair, grid brightness share and
 # from ISO 6400 on (unbinned): sdQ_SDIM0461 (ISO 400, spphash and color) and sdQ_SDQ_0604 (ISO 800, spphash; the binned
 # color output keeps its previous path) change; Merrill, Classic and Quattro ISO <= 200 unchanged.
-# 21.11.2026 (claude/quattro-nr3): Quattro from capture ISO 400 on through the full chain of the maker's software
+# 21.11.2026: Quattro from capture ISO 400 on through the full chain of the maker's software
 # (measured against the maker's exports: flat colour, noise, blotches, edges closer on all test files):
 # sdQ_SDIM0461 (ISO 400) and sdQ_SDQ_0604 (ISO 800, now also the binned color output) change, spphash and color;
 # Merrill, Classic and Quattro ISO <= 200 unchanged.
-# 21.11.2026 (claude/no-bdata): log-domain detail scaling (r^s) for the residual gain and colour gate, highlight pixels
+# 21.11.2026: log-domain detail scaling (r^s) for the residual gain and colour gate, highlight pixels
 # of the dp Quattro replaced from the same layer only; Quattro from capture ISO 400 on: sdQ_SDIM0461 and sdQ_SDQ_0604
 # (spphash and color) change (flat colour dE00 against the maker's exports unchanged within 0.01); Merrill, Classic and
 # Quattro ISO <= 200 unchanged.
-# 21.11.2026 (claude/classic-regler): Classic highlights (clipping level also found for small clipped lights, fade from
+# 21.11.2026: Classic highlights (clipping level also found for small clipped lights, fade from
 # 0.8 of it) and SD9 (replacement coring amplitude; exposure time of the automatic white balance from SHUTTER, else 1 s):
 # the DP1s archive files 2033/2036/2037/2038/2041/2042 and SD9 change on purpose (against the maker's exports: SD9 mean ΔE00
 # 1.15 → 0.52, DP1s 2041 0.087 → 0.066, 2042 p99.9 4.2 → 2.7, 2033 0.120 → 0.126); Merrill, Quattro and the other
 # Classic files of this list unchanged.
-# 21.11.2026 (claude/quattro-gpu): dp Quattro highlight pixels from capture ISO 400 on corrected by the layer's own
+# 21.11.2026: dp Quattro highlight pixels from capture ISO 400 on corrected by the layer's own
 # response and kept within the range of the same-layer neighbours; no file of this list changes (dp Quattro >= 400 only in
 # the local list), the disk cache version goes up.
-# 22.11.2026 (claude/hp-mean): dp Quattro highlight pixels back to the simple replacement (means of the same layer's
+# 22.11.2026: dp Quattro highlight pixels back to the simple replacement (means of the same layer's
 # neighbours) as the default; the other method only by switch. No checksum of this list changes (dp Quattro >= 400 only in
 # the local list); the disk cache version goes up.
-# 22.11.2026 (claude/quattro-clean): the Quattro chain from capture ISO 400 on written anew from its specification
+# 22.11.2026: the Quattro chain from capture ISO 400 on written anew from its specification
 # (develop::quattro_hi; same steps, other order of rounding, and the outermost 5 pixels of the image are now developed
 # like the rest instead of staying dark): sdQ_SDIM0461 (ISO 400) and sdQ_SDQ_0604 (ISO 800) change, spphash and color
 # (against the previous output: flat colour dE00 of 16 px blocks 0.000-0.008 per file; against the maker's exports
 # unchanged within 0.001); Merrill, Classic and Quattro ISO <= 200 unchanged.
-# 22.11.2026 (claude/x3i-spots): sd Quattro H (digital gain per layer): grid cells with a clipped top pixel, and the
+# 22.11.2026: sd Quattro H (digital gain per layer): grid cells with a clipped top pixel, and the
 # cells around them, neutral (coloured 2 x 2 blocks at specular highlights); merged SFD bracket (X3I): first stage at the
 # level of the base exposure, layers stored scaled, clipped highlights neutral at the measured saturation, focus pixel
 # lattice at the right column. No checksum of this list changes (sd Quattro H and X3I only in the local list); the disk
 # cache version goes up.
-# 22.11.2026 (claude/quattro-detail): Quattro binned by 4 (sd Quattro / sd Quattro H at ISO 6400) keeps the full
+# 22.11.2026: Quattro binned by 4 (sd Quattro / sd Quattro H at ISO 6400) keeps the full
 # binned width and the sd Quattro binned by 3 its last row (the pooled grid was cut to whole grid blocks and a multiple
 # of 4: smaller than the session, whose base was discarded); new detail slider (its middle is the result so far). No checksum of this list changes (binning by 3 and 4 only in the local list); the disk cache version goes up.
-# 22.11.2026 (claude/quattro-detail2): Quattro detail steps away from the middle, capture ISO 400 to below 800: the
+# 22.11.2026: Quattro detail steps away from the middle, capture ISO 400 to below 800: the
 # local contrast follows the step (measured against the maker's exports of all seven steps). The middle is unchanged,
 # no checksum of this list changes; the disk cache version goes up (bases stored with a detail step differ).
-# 26.11.2026 (claude/sd10-x3f): SD9/SD10 at resolution MED developed at the output size of the camera data
+# 26.11.2026: SD9/SD10 at resolution MED developed at the output size of the camera data
 # (1512 × 1008 instead of 1134 × 1512 squeezed). No checksum of this list changes; the disk cache version goes up.
-# 26.11.2026 (claude/sd10-spp): that resampling with the maker's 4 × 4 windowed-sinc kernel and sample positions
+# 26.11.2026: that resampling with the maker's 4 × 4 windowed-sinc kernel and sample positions
 # instead of a triangle filter. No checksum of this list changes; the disk cache version goes up.
-# 26.11.2026 (claude/spp-merrill-classic): DP Merrill at MED/LOW with FPNSuppression other than 1 takes the black
+# 26.11.2026: DP Merrill at MED/LOW with FPNSuppression other than 1 takes the black
 # level from the maker's fixed dark-shield rectangle. New files: archiv_DP3M_DP3M0089 (LOW, checksums after the
 # change) and archiv_DP2M_DP2M1149 (X3F 3.1, saved again by the maker's software; unchanged). Others unchanged.
-# 29.11.2026 (claude/perf-studie): Quattro first noise reduction stage (range filter with a vectorised exponential) and
+# 29.11.2026: Quattro first noise reduction stage (range filter with a vectorised exponential) and
 # the local contrast below ISO 800 and on the high-ISO path in f32: sdQ_SDIM0260, sdQ_SDIM0461, dp0q _SDI0263 and
 # dp2q SDIM4388 change (spphash and color; ΔE00 against before: mean ≤ 0.00007, 99.9th percentile ≤ 0.026, max ≤ 1.01 on
 # single pixels); Merrill, Classic, sdQ ISO 800 and ISO 6400 unchanged.
-# 05.12.2026 (claude/merrill-schnellweg): GPU shaders of the Merrill noise reduction without wgpu's loop counters; stored
+# 05.12.2026: GPU shaders of the Merrill noise reduction without wgpu's loop counters; stored
 # bases of the fast way change (ΔE00 against before: max 0.19 on single pixels, criterion "visually indistinguishable"
 # met), hence version 28. spphash (the reference) unchanged.
-# 05.12.2026 (fix/check-referenzweg): check.sh develops color/mono the reference way (`develop --reference`, noise
+# 05.12.2026: check.sh develops color/mono the reference way (`develop --reference`, noise
 # reduction on the processor); the Merrill colour lines were values of the graphics-card way: DP2M5418, DP2M5412 and
 # archiv_DP3M_DP3M0089 change, the bases (spphash) do not. The header digest now covers the spphash lines only.
-# 05.12.2026 (claude/merrill-momente): row offset fits of the Merrill fast way over row moments (no acceptance decision
+# 05.12.2026: row offset fits of the Merrill fast way over row moments (no acceptance decision
 # changed on five files, row offsets within 0.001 counts); stored bases of the fast way change, hence version 29.
 # spphash and color/mono (the reference) unchanged.
-# 20.12.2026 (claude/streifenkorrektur): the Merrill noise reduction runs the column offset matching and the pattern
+# 20.12.2026: the Merrill noise reduction runs the column offset matching and the pattern
 # suppression of the residual again (colour and black and white; restored unchanged from the state before their removal, verified
 # against the recorded tile reference of those steps); Merrill (spphash, color, mono) change on purpose; Quattro and Classic unchanged.
 # 21.12.2026 (Quattro: full chain and noise sliders from capture ISO 100): spphash and color of the Quattro files below ISO 400 changed on purpose.

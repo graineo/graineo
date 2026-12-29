@@ -27,9 +27,11 @@ pub mod viewed_meta;
 pub mod metadata_reread;
 pub mod size_repair;
 pub mod pairs;
+pub mod overwritten;
 pub mod pair_version;
 pub mod apple_photos;
 pub mod apple_originals;
+pub mod apple_versions;
 pub mod sidecar;
 pub mod cache_location;
 pub mod cache_move;
@@ -83,6 +85,8 @@ pub mod meta_source;
 #[cfg(test)]
 mod meta_source_tests;
 pub mod text_fields;
+#[cfg(test)]
+mod cleared_fields_tests;
 #[cfg(test)]
 mod fuzz_tests;
 pub mod text_repair;
@@ -144,6 +148,7 @@ pub mod backup;
 pub mod rebuild_carry;
 pub mod backup_view;
 pub mod search;
+pub mod smart_counts;
 pub mod search_fields;
 pub mod sync;
 pub mod keywords;

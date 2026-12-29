@@ -1,4 +1,4 @@
-//! The seam between graineo's interface and its computing core (the web-version plan, phase 2): the live
+//! The seam between graineo's interface and its computing core: the live
 //! values both sides share while a job runs ([`cell`], [`live`]) and the frames that carry jobs and results between
 //! them when they run in two modules ([`frame`]). Nothing here knows the interface toolkit or the display.
 

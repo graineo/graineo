@@ -599,6 +599,31 @@ impl GrainClasses {
         Self { n: n as u32, lut, var_factor, class_sigma, mean_sigma: grain_blur.max(0.0) }
     }
 
+    /// The grain of a picture rendered smaller than the photo: `self` describes the noise at full resolution (blurs in
+    /// full pixels), the result the noise of a pixel that covers `scale` × `scale` of them, as if the full-resolution
+    /// noise had been averaged down. Blurring the noise of the small pixels with σ/scale does not give that: such a
+    /// kernel lies almost entirely inside one pixel and takes nothing away, while the average of the full noise is
+    /// weaker because the blur has already carried part of it across the pixel's edge (more so the larger the crystals).
+    /// Per class the blur is chosen for the correlation of neighbouring pixels, the variance for the strength.
+    /// `sharpening` = unsharp mask of the scan (`[sigma in full pixels, amount]`, amount 0 = none): it raises the grain
+    /// of the full resolution, but hardly acts with sigma/scale in the smaller render; the variance makes up for it.
+    /// `scale` ≤ 1 (full resolution, enlarged crop): unchanged.
+    pub fn averaged_down(mut self, scale: f32, sharpening: [f32; 2]) -> Self {
+        if scale <= 1.0 {
+            return self;
+        }
+        for i in 0..self.n as usize {
+            let (sigma, factor) = averaged_blur(self.class_sigma[i], scale as f64, sharpening);
+            self.class_sigma[i] = sigma;
+            for ch in 0..3 {
+                self.var_factor[ch][i] *= factor;
+            }
+        }
+        // the density itself: a kernel below this size stays inside the pixel (same limit as `grain_blur`)
+        self.mean_sigma = Some(self.mean_sigma / scale).filter(|&s| s > 0.4).unwrap_or(0.0);
+        self
+    }
+
     /// Developed fraction of class `cls` in channel `ch` for the overall fraction `p` (table,
     /// linear interpolation – same as `grain_classes.wgsl`).
     #[inline]
@@ -632,6 +657,67 @@ pub fn np_interp(x: f64, xs: &[f64], ys: &[f64]) -> f64 {
         return ys[k];
     }
     ys[k] + (ys[k + 1] - ys[k]) * (x - x0) / (x1 - x0)
+}
+
+/// Gaussian FIR of `sigma` pixels as the filters use it (radius `3σ + 0.5`, sum 1; up to 0.05 px there is no blur).
+fn gaussian_taps(sigma: f64) -> Vec<f64> {
+    let r = if sigma > 0.05 { (3.0 * sigma + 0.5) as i32 } else { 0 };
+    let k: Vec<f64> = (-r..=r).map(|x| if x == 0 { 1.0 } else { (-((x * x) as f64) / (2.0 * sigma * sigma)).exp() }).collect();
+    let sum: f64 = k.iter().sum();
+    k.iter().map(|v| v / sum).collect()
+}
+
+/// Convolution of two filters of odd length, centred. For symmetric filters also the covariance (one axis) of white
+/// noise filtered with `a` and with `b`.
+fn convolved(a: &[f64], b: &[f64]) -> Vec<f64> {
+    let mut out = vec![0.0; a.len() + b.len() - 1];
+    for (i, x) in a.iter().enumerate() {
+        for (j, y) in b.iter().enumerate() {
+            out[i + j] += x * y;
+        }
+    }
+    out
+}
+
+/// Covariance `cov` (one axis, centred, in full pixels) of two averages over `scale` full pixels that lie `lag` of these
+/// averages apart, relative to unblurred noise: triangular weights.
+fn averaged_covariance(cov: &[f64], scale: f64, lag: f64) -> f64 {
+    let r = (cov.len() / 2) as f64;
+    cov.iter().enumerate().map(|(i, c)| c * (scale - (i as f64 - r - lag * scale).abs()).max(0.0)).sum::<f64>() / scale
+}
+
+/// Variance of white noise blurred with `sigma`, sharpened (`[sigma, amount]` of an unsharp mask) and averaged over
+/// `scale` × `scale` pixels, relative to unblurred noise. The sharpened kernel is a difference of two separable ones.
+fn grain_variance(sigma: f64, sharpening: [f64; 2], scale: f64) -> f64 {
+    let soft = gaussian_taps(sigma);
+    let softer = convolved(&soft, &gaussian_taps(sharpening[0]));
+    let both_axes = |a: &[f64], b: &[f64]| averaged_covariance(&convolved(a, b), scale, 0.0).powi(2);
+    let amount = sharpening[1].max(0.0);
+    (1.0 + amount).powi(2) * both_axes(&soft, &soft) - 2.0 * amount * (1.0 + amount) * both_axes(&soft, &softer) + amount * amount * both_axes(&softer, &softer)
+}
+
+/// White noise blurred with `sigma` full pixels and averaged over pixels of `scale` full pixels: the blur (in the large
+/// pixels) that gives white noise of the large pixels the same correlation of neighbours, and the factor on its variance
+/// (1/scale² of the full one) for the same strength after the sharpening of the scan.
+fn averaged_blur(sigma: f32, scale: f64, sharpening: [f32; 2]) -> (f32, f32) {
+    let taps = gaussian_taps(sigma as f64);
+    let full = convolved(&taps, &taps);
+    let neighbour = averaged_covariance(&full, scale, 1.0) / averaged_covariance(&full, scale, 0.0);
+    let correlation = |s: f64| {
+        let k = gaussian_taps(s);
+        let c = convolved(&k, &k);
+        averaged_covariance(&c, 1.0, 1.0) / averaged_covariance(&c, 1.0, 0.0)
+    };
+    let (mut lo, mut hi) = (0.0, sigma as f64);
+    for _ in 0..30 {
+        let mid = 0.5 * (lo + hi);
+        if correlation(mid) < neighbour { lo = mid } else { hi = mid }
+    }
+    // below 1/6 px the filter has a single tap
+    let blur = if hi > 1.0 / 6.0 { hi } else { 0.0 };
+    let [radius, amount] = sharpening.map(f64::from);
+    let factor = grain_variance(sigma as f64, [radius, amount], scale) / grain_variance(blur, [radius / scale, amount], 1.0);
+    (blur as f32, factor as f32)
 }
 
 /// Single-hit model: solve Σ w(1 − e^{−x k}) = p (concave, increasing; Newton from the left,

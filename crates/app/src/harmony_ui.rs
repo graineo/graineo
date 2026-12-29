@@ -213,7 +213,7 @@ fn body(ui: &mut egui::Ui, h: &mut Harmony, index: usize) {
     ui.horizontal(|ui| {
         lr::field_label(ui, &crate::trf!("Drehung {a}°", a = h.rotation.round().rem_euclid(360.0) as i32));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_enabled_ui(h.kind != Kind::None, |ui| {
+            lr::locked(ui, crate::lock_reason::harmony(h).as_deref(), |ui| {
                 let r = lr::secondary_button(ui, None, crate::tr("Automatisch"));
                 lr::hover_tip(ui, &r, crate::tr("Drehung, die das Foto am wenigsten verbiegt"));
                 if r.clicked() {
@@ -228,7 +228,7 @@ fn body(ui: &mut egui::Ui, h: &mut Harmony, index: usize) {
             });
         });
     });
-    ui.add_enabled_ui(h.kind != Kind::None, |ui| {
+    lr::locked(ui, crate::lock_reason::harmony(h).as_deref(), |ui| {
         let mut v = (h.strength * 100.0) as f64;
         // the same sliders as the register's (slider_registry.rs "color_harmony.*"), drawn here on the harmony alone
         if crate::slider_registry::at_origin(ui, "color_harmony.strength", |ui| lr::slider_hint(ui, "Stärke", &mut v, 0.0..=100.0, (harmony::STRENGTH_DEFAULT * 100.0) as f64, 1.0, crate::tr("Wie stark die Farbtöne zur Sektormitte gezogen werden"))) {

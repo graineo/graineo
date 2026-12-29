@@ -1,4 +1,4 @@
-//! Persistence of the section model (1.8.0 rebuild, step S3): reading every stored key into a [`SectionsState`] with
+//! Persistence of the section model: reading every stored key into a [`SectionsState`] with
 //! all migrations at one place, and writing it back in the same JSON format (English keys, `settings.json`).
 //!
 //! | key | content |
@@ -39,7 +39,7 @@ pub const LAYOUT_KEY: &str = "sectionLayout";
 pub const LAYOUT_VERSION_KEY: &str = "sectionLayoutVersion";
 /// 2: free order (1.8), the formerly pinned sections were set open; 3: layouts of 1.7 are migrated when read (no
 /// `pinned` is written any more); 4: a floating field has no `collapsed` of its own, its section's open state counts;
-/// 5: the Edit tray has a new default order (user 04.12.2026), orders following the former one were cleared.
+/// 5: the Edit tray has a new default order, orders following the former one were cleared.
 pub const LAYOUT_VERSION: u64 = 5;
 /// Key in `settings.json`: the zones of the side panels per view.
 pub const ZONES_KEY: &str = "panelZones";
@@ -72,7 +72,7 @@ pub fn renamed(key: &str) -> Vec<&str> {
 }
 
 /// The default order of the Edit tray until 1.8.0-test.9 (the order of its code; 1.7 had the same order with fewer
-/// sections). Fixed here: the register now has the new order (user 04.12.2026: as a photographer typically works).
+/// sections). Fixed here: the register now has the new order (as a photographer typically works).
 pub const EDIT_ORDER_BEFORE_1_8: &[&str] = &[
     "favorites", "white_balance", "tone", "presence", "tone_equalizer", "tone_curve", "color_casts", "color_mixer", "skin_tones", "color_harmony",
     "bw_layer_mix", "color_grading", "effects", "layer_mixer", "lens", "sharpening", "noise",
@@ -401,7 +401,7 @@ pub fn load(get: &dyn Fn(&'static str) -> Value) -> Loaded {
         }
     }
     s.solo = get(SOLO_KEY).as_bool().unwrap_or(false);
-    // the carets are on by default (user 02.12.2026); a stored choice (also "off") is kept
+    // the carets are on by default; a stored choice (also "off") is kept
     s.arrows = get(ARROWS_KEY).as_bool().unwrap_or(true);
     s.favorites = favorites_from_value(&get(FAVORITES_KEY));
     s.normalize();
@@ -557,8 +557,7 @@ mod tests {
         out
     }
 
-    /// The trays as stored by the users of 1.7, 1.8.0-test.6 and test.7 (from the QA data of test.7,
-    /// `graineo-testdata/kartenfuellung`) and hand-made ones in the format of 1.7.
+    /// The trays as stored by the users of 1.7, 1.8.0-test.6 and test.7 (real settings) and hand-made ones in the format of 1.7.
     fn golden() -> Vec<(&'static str, Value)> {
         vec![
             (

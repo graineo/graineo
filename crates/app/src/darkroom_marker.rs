@@ -1,4 +1,4 @@
-//! Darkroom, phase 2: live markers in a film's info card. Above the characteristic curve lie
+//! Darkroom: live markers in a film's info card. Above the characteristic curve lie
 //! bars showing how much of the photo falls on the film at which exposure (distribution of scene brightness
 //! in stops relative to middle grey, shifted by film exposure and push). This shows whether
 //! shadows land in the toe of the curve or highlights in the shoulder.

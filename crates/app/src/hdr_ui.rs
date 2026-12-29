@@ -552,7 +552,7 @@ pub(crate) fn cancel(file: i64) {
 static CANCELLING: Mutex<Vec<i64>> = Mutex::new(Vec::new());
 
 /// Was the merge of `file` cancelled and is its job still ending? The panel says so at once instead of the progress
-/// of a job that only goes on until it notices (QA 10, N-A8). Forgotten once no job of the photo is alive.
+/// of a job that only goes on until it notices. Forgotten once no job of the photo is alive.
 pub(crate) fn cancelling(file: i64) -> bool {
     let alive = job_alive(file) || crate::merge_jobs::running(file);
     let mut c = CANCELLING.lock().unwrap_or_else(|e| e.into_inner());
@@ -1357,7 +1357,7 @@ mod tests {
         assert!(!job_alive(file));
     }
 
-    /// B10: the end of a job without a result takes back what that job was wanted for – not the wish of a newer
+    /// The end of a job without a result takes back what that job was wanted for – not the wish of a newer
     /// change of the same photo that started before the app heard of the end.
     #[test]
     fn a_failed_job_does_not_unwant_a_newer_change() {
@@ -1530,7 +1530,7 @@ mod tests {
         assert_eq!(crate::library_ui::Doubt::Gap(600).text(), "Zwischen zwei Aufnahmen liegen 10 Minuten.");
     }
 
-    /// The reason of a refusal names what is wrong (QA 1.5.0-test.5: "HDR nicht möglich" without a visible reason).
+    /// The reason of a refusal names what is wrong (before: "HDR nicht möglich" without a visible reason).
     #[test]
     fn refusal_names_the_reason() {
         let mut x3i = row("SDQH1646.X3I", 0.01);
@@ -1977,7 +1977,7 @@ impl crate::App {
                     if text == crate::tr("HDR abgebrochen") {
                         // a new merge cancelled before it showed anything leaves the library again: said so
                         // (as a message that stays a moment: the status line is taken over at once by the photo opening
-                        // in its place – QA 11, N-1)
+                        // in its place)
                         if removed {
                             self.notes.complete("HDR abgebrochen und entfernt (Quellen bleiben)", now, None);
                         } else {

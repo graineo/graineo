@@ -3,7 +3,7 @@
 //! the import template permits it (`importNotify` is the default, on by default).
 //!
 //! - macOS: `UNUserNotificationCenter` – only inside the app bundle (the API needs a bundle identifier); permission is
-//!   asked once, the first time the user lets an import go on in the background (E4, [`ask_if`]). Without a bundle
+//!   asked once, the first time the user lets an import go on in the background ([`ask_if`]). Without a bundle
 //!   or without permission the Dock icon bounces once instead.
 //! - Windows: the taskbar button flashes (a toast needs an installed app identity, the zip has none).
 //! - Linux: `notify-send` if present, else the window asks for attention.

@@ -30,14 +30,14 @@ pub fn outgrown(st: &Store, id: i64, chosen: u32) -> Option<Look> {
 }
 
 /// A stored preview as read, to notice that somebody else wrote it meanwhile.
-struct Read {
+pub(super) struct Read {
     path: PathBuf,
     bytes: Vec<u8>,
-    mark: Mark,
+    pub(super) mark: Mark,
 }
 
 impl Read {
-    fn of(st: &Store, id: i64, kind: Kind) -> Option<Read> {
+    pub(super) fn of(st: &Store, id: i64, kind: Kind) -> Option<Read> {
         if !st.has(id, kind) {
             return None;
         }
@@ -47,7 +47,7 @@ impl Read {
         Some(Read { path, bytes, mark })
     }
 
-    fn unchanged(&self) -> bool {
+    pub(super) fn unchanged(&self) -> bool {
         std::fs::read(&self.path).is_ok_and(|b| b == self.bytes)
     }
 }

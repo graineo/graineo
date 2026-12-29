@@ -1044,7 +1044,7 @@ pub fn apply_gpu_setting() {
 }
 
 /// Hidden setting "Sigma exact" (`sigmaEngine`: `"fast"` default, `"exact"`): the way Sigma bases are computed. No
-/// control in the preferences (user's decision 07.12.2026): the fast way looks the same; the exact way stays for
+/// control in the preferences: the fast way looks the same; the exact way stays for
 /// checks and comparisons, switched on by `"sigmaEngine": "exact"` in settings.json or `GRAINEO_SIGMA_EXACT=1`.
 const SIGMA_ENGINE: &str = "sigmaEngine";
 
@@ -1988,15 +1988,6 @@ fn develop_section(ui: &mut egui::Ui) {
     group(ui, crate::tr("Foveon: Quattro"), |ui| {
         row(ui, crate::tr("Binning bei hoher ISO"), Some(crate::tr("Für neue Fotos von sd Quattro und sd Quattro H; Auto mittelt nach Sigmas Stufen ab ISO 800 benachbarte Pixel (kleineres Bild, weniger Rauschen). Je Foto änderbar unter „Details“")), |ui| {
             crate::binning_ui::prefs_switch(ui);
-        });
-    });
-    group(ui, crate::tr("Foveon: Lichter"), |ui| {
-        row(ui, crate::tr("Merrill: Lichter rekonstruieren"), Some(crate::tr("Baut ausgebrannte Schichten aus den noch gültigen Schichten neu auf (Zeichnung und Farbe); farbige Lichter bleiben farbig statt weiß. Wirkt automatisch, ohne Regler. Aus: bisheriger Weg")), |ui| {
-            crate::highlight_ui::prefs_switch_merrill(ui, toggle);
-        });
-        separator(ui);
-        row(ui, crate::tr("Quattro: Lichter rekonstruieren"), Some(crate::tr("Rechenintensiv bei stark überbelichteten Fotos (sie öffnen einige Sekunden langsamer). dp, sd und sd H Quattro: baut die ausgebrannte obere Schicht aus den unteren neu auf, mit den Reglern „Lichter-Farbe“ und „Lichter-Detail“. Aus: bisheriger Weg")), |ui| {
-            crate::highlight_ui::prefs_switch_quattro(ui, toggle);
         });
     });
     group(ui, crate::tr("Andere Formate"), |ui| {

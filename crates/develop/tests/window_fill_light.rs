@@ -1,4 +1,4 @@
-//! A part of Sigma's Merrill base on a weak computer with Fill Light (decision of 10.12.2026, step 4): the part
+//! A part of Sigma's Merrill base on a weak computer with Fill Light: the part
 //! carries the Fill Light map of the whole image from the preview (`SppBase::with_view_fill`) and serves crops with
 //! Fill Light, where before only the whole base could. A view stage: reported is ΔE00 of the crop from the part against
 //! the crop from the whole base (`GRAINEO_TEST_SCRATCH`: comparison image part | exact). Without Fill Light the crop

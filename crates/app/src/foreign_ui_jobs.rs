@@ -1,7 +1,7 @@
 //! Background work of the foreign-label interface and its rows in the activity list (`activity.rs`):
 //! - the takeover of a catalog (`library::foreign_import::start`): progress, pause, cancel; its report stays here until
 //!   the catalog window or the notice band shows it,
-//! - answers and new mappings (scenario C, `library::foreign_questions`): applied in blocks on a thread, cancellable;
+//! - answers and new mappings (`library::foreign_questions`): applied in blocks on a thread, cancellable;
 //!   their label changes become one undo step of the library ([`take_undo`], taken over by `LibraryView`),
 //! - the numbers of the notice band (`pending_question_count`), read on a thread when asked ([`poke`]).
 //!

@@ -53,6 +53,8 @@ pub struct Prepared {
     /// Full chain of the maker's software ([`full_chain_enabled`]): its inputs, the whole development follows in
     /// [`counts`]
     pub full: Option<Arc<crate::quattro_hi::Inputs>>,
+    /// The reconstructed clipped highlights of a photo that has any ([`crate::quattro_highlights`], full chain only)
+    pub rescue: Option<Arc<crate::quattro_highlights::Rescue>>,
     /// Classic at a reduced resolution with non-square pixels (SD9/SD10 "MED"): the stored size before the
     /// resampling to the output size ([`classic_output_size`]); `raw`, `cal` and `classic` have the output size
     pub stored_size: Option<[usize; 2]>,
@@ -232,13 +234,12 @@ fn canonical(path: &Path) -> PathBuf {
     sysdirs::vfs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// State of the own highlight rebuild ([`crate::highlight_rebuild`]) for a photo.
+/// State of the highlight reconstruction ([`crate::quattro_highlights`]) for a photo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HighlightState {
     /// Nothing rebuildable (or the rebuild does not run for this file).
     None,
-    /// Rebuilt; the highlight sliders act only when `sliders` (the colour of the grid path, not the full chain of
-    /// the maker's software at high ISO, not Classic).
+    /// Rebuilt; the highlight sliders act only when `sliders`.
     Rebuilt { sliders: bool },
 }
 
@@ -261,10 +262,7 @@ impl HighlightState {
 
     /// The state of a finished preparation.
     pub fn of(p: &Prepared) -> Self {
-        match p.grid.as_ref().and_then(|g| g.highlight.as_ref()) {
-            Some(_) => Self::Rebuilt { sliders: p.classic.is_none() },
-            None => Self::None,
-        }
+        if p.rescue.is_some() { Self::Rebuilt { sliders: true } } else { Self::None }
     }
 }
 
@@ -315,83 +313,9 @@ pub fn highlights_rebuilt(path: &Path) -> Option<bool> {
     highlight_state(path).map(|s| s != HighlightState::None)
 }
 
-/// Result of one highlight rebuild: its outcome and the values of all three layers at the pixels it touched.
-type SavedRebuild = Option<(crate::highlight_rebuild::Outcome, Vec<[f32; 3]>)>;
-
-/// Rebuilds shared by the quick and the full preparation of a file: both start from the same layers below capture
-/// ISO 400 (the solve of a heavily clipped photo takes seconds), keyed by the file and a hash of the layers. A second
-/// caller with the same key waits for the first.
-fn rebuild_memo() -> &'static Mutex<Vec<(PathBuf, u64, Arc<std::sync::OnceLock<SavedRebuild>>)>> {
-    static MEMO: Mutex<Vec<(PathBuf, u64, Arc<std::sync::OnceLock<SavedRebuild>>)>> = Mutex::new(Vec::new());
-    &MEMO
-}
-
-/// Hash of the three layers (bit patterns, chunks in parallel).
-fn layers_hash(xs: &[Vec<f32>; 3]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let part = |v: &[f32]| -> Vec<u64> {
-        v.par_chunks(1 << 16)
-            .map(|c| {
-                let mut h = std::collections::hash_map::DefaultHasher::new();
-                for x in c {
-                    x.to_bits().hash(&mut h);
-                }
-                h.finish()
-            })
-            .collect()
-    };
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    for l in xs {
-        l.len().hash(&mut h);
-        part(l).hash(&mut h);
-    }
-    h.finish()
-}
-
-/// [`crate::highlight_rebuild::rebuild_layer`] of the top layer, computed once per file and layers
-/// ([`rebuild_memo`]).
-fn shared_rebuild(file: &Path, xs: &mut [Vec<f32>; 3], w: usize, h: usize, sat: [f32; 3], neutral: Option<[f32; 3]>) -> Option<crate::highlight_rebuild::Outcome> {
-    let key = layers_hash(xs) ^ (crate::highlight_rebuild::variant() == crate::highlight_rebuild::Variant::Linear) as u64 ^ neutral.map_or(0, |n| u64::from(n[0].to_bits()) << 21 ^ u64::from(n[1].to_bits()) << 3);
-    let cell = {
-        let mut m = rebuild_memo().lock().unwrap_or_else(|e| e.into_inner());
-        match m.iter().find(|(p, k, _)| p == file && *k == key) {
-            Some(e) => e.2.clone(),
-            None => {
-                // a few entries: the quick and the full preparation of the photos being opened
-                if m.len() >= 2 {
-                    m.remove(0);
-                }
-                let c = Arc::new(std::sync::OnceLock::new());
-                m.push((file.to_path_buf(), key, c.clone()));
-                c
-            }
-        }
-    };
-    let mut computed = None;
-    let saved = cell.get_or_init(|| {
-        let out = crate::highlight_rebuild::rebuild_layer_with(xs, w, h, sat, 2, crate::highlight_rebuild::variant(), crate::highlight_rebuild::Options { knee: true, neutral, grey: neutral, no_evidence: None });
-        let values = out.as_ref().map(|o| o.weight.iter().map(|&(i, _)| std::array::from_fn(|c| xs[c][i as usize])).collect());
-        computed = Some(());
-        out.zip(values)
-    });
-    if computed.is_none() {
-        // the second user (quick and full preparation): the entry is no longer needed
-        rebuild_memo().lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, _, c)| !Arc::ptr_eq(c, &cell));
-        if let Some((o, values)) = saved {
-            for (&(i, _), v) in o.weight.iter().zip(values) {
-                for c in 0..3 {
-                    xs[c][i as usize] = v[c];
-                }
-            }
-        }
-    }
-    saved.as_ref().map(|(o, _)| o.clone())
-}
-
 /// Drop every cached preprocessing (a switch that changes the preparation, e.g. the highlight rebuild, was turned).
 pub fn forget_all() {
     crate::quattro_cache::clear();
-    rebuild_memo().lock().unwrap_or_else(|e| e.into_inner()).clear();
     crate::highlight_post::forget_all();
 }
 
@@ -667,70 +591,7 @@ fn prepare(path: &Path, kind: crate::quattro_cache::Kind, variant: crate::Render
     let sat_before = top_clip.map(|t| [saturation_of_values_min(&xs[0], 1.0, few, expect[0]).unwrap_or(1.0), saturation_of_values_min(&xs[1], 1.0, few, expect[1]).unwrap_or(1.0), t]);
     // grids with peaks far above their surroundings are enlarged without over- and undershoot
     let peaks = replacement.is_some() || top_clip.is_some();
-    // own rebuild of a clipped top layer from the valid lower layers (opt-in, `crate::highlight_rebuild`); where it
-    // ran, the cells with a clipped top pixel keep their rebuilt colour (no neutral cells)
-    let t_hl = sysdirs::clock::Instant::now();
-    let mut sat_before = sat_before;
-    let mut rebuilt_sat = None;
-    let rebuilt = (!file.is_classic() && replacement.is_none() && !x3i && crate::highlight_rebuild::enabled_quattro())
-        .then(|| {
-            let sat: [f32; 3] = std::array::from_fn(|c| saturation_of_values_min(&xs[c], 1.0, few, expect[c]).unwrap_or(1.0));
-            rebuilt_sat = Some(sat);
-            if std::env::var_os("GRAINEO_QUATTRO_LOG").is_some() {
-                eprintln!("Quattro highlight rebuild: layer saturation {sat:?}");
-            }
-            // grey in the layers: the white balance of the photo (as the neutral change of the capture-ISO smoothing)
-            let neutral = {
-                let wbg = Calibration::read_quattro(&file, &camf, &props, &scene, [w, h]).map(|c| c.wb_gain).unwrap_or([1.0; 3]);
-                Some(std::array::from_fn(|c| (wbg[2] / wbg[c]) as f32))
-            };
-            let out = shared_rebuild(path, &mut xs, w, h, sat, neutral);
-            // the rebuilt layer no longer piles up at its saturation: the white point of the later highlight
-            // treatment is read here (as without the rebuild), so nothing outside the rebuilt areas changes
-            if out.is_some() && sat_before.is_none() {
-                sat_before = Some(sat);
-            }
-            out
-        })
-        .flatten();
-    if std::env::var_os("GRAINEO_QUATTRO_LOG").is_some() {
-        eprintln!("Quattro highlight rebuild: {:?}, {:.2?}", rebuilt.as_ref().map(|o| &o.stats), t_hl.elapsed());
-    }
-    // weight of the rebuilt areas per grid cell (largest of its 2 × 2 pixels), for the highlight sliders
-    let hl_cells: Option<Arc<Vec<f32>>> = rebuilt.as_ref().map(|o| {
-        let (gw, gh) = (w / 2, h / 2);
-        let mut c = vec![0f32; gw * gh];
-        for &(i, wt) in &o.weight {
-            let (x, y) = ((i as usize % w) / 2, (i as usize / w) / 2);
-            if x < gw && y < gh {
-                let k = y * gw + x;
-                c[k] = c[k].max(wt);
-            }
-        }
-        Arc::new(c)
-    });
-    // cells holding a rebuilt pixel keep their rebuilt colour; the others with a clipped top pixel (every layer clipped:
-    // specular highlights, nothing to rebuild from) and their ring still turn neutral as without the rebuild
-    // (a cell that also holds a clipped top pixel that was not rebuilt, every layer clipped there, has a top mean too
-    // low for its lower layers like any clipped cell: it turns neutral as well)
-    let keep_cells: Option<Vec<bool>> = rebuilt.as_ref().zip(rebuilt_sat).map(|(o, sat)| {
-        let (gw, gh) = (w / 2, h / 2);
-        let mut mask = vec![false; w * h];
-        for &(i, wt) in &o.weight {
-            if wt >= 1.0 {
-                mask[i as usize] = true;
-            }
-        }
-        let clip = sat[2] * crate::highlight_rebuild::CLIP_SHARE;
-        let mut c = vec![false; gw * gh];
-        c.par_chunks_mut(gw).enumerate().for_each(|(y, row)| {
-            for (x, k) in row.iter_mut().enumerate() {
-                let px = [2 * y * w + 2 * x, 2 * y * w + 2 * x + 1, (2 * y + 1) * w + 2 * x, (2 * y + 1) * w + 2 * x + 1];
-                *k = px.iter().any(|&i| mask[i]) && px.iter().all(|&i| mask[i] || xs[2][i] < clip);
-            }
-        });
-        c
-    });
+    let mut rescue = None;
     let mut unbinned_noise = None;
     // high-ISO path, sd Quattro / sd Quattro H binned: the first stage runs on the full grid (like unbinned, so no
     // single outlier of the stored values survives as a colour point), then a second pass on the binned grid of the
@@ -774,6 +635,18 @@ fn prepare(path: &Path, kind: crate::quattro_cache::Kind, variant: crate::Render
             raw.map(|mut r| {
                 let top_ref: Vec<f32> = xs[2].par_iter().map(|v| v * s1.unit[2]).collect();
                 clock.lap("prepare: grid read");
+                // clipped values are reconstructed for the full chain only; marked before the repair moves values
+                let clip: [f32; 3] = std::array::from_fn(|c| {
+                    let level = (expect[c] != 1.0).then(|| saturation_of_values_min(&xs[c], 1.0, few, expect[c])).flatten();
+                    s1.unit[c] * level.map_or(1.0, |l| l * crate::highlight_rebuild::CLIP_SHARE)
+                });
+                let marks = (chain && crate::highlight_rebuild::enabled_quattro()).then(|| crate::quattro_highlights::Marks::of(&r, clip)).flatten();
+                let marks = marks.map(|mut m| {
+                    if let Some(l) = lattice.as_ref() {
+                        m.follow(&r, l, clip);
+                    }
+                    m
+                });
                 crate::quattro_grid::repair(&mut r, &prepared_grid, &top_ref);
                 clock.lap("prepare: grid repair");
                 // the high-ISO chain repairs outliers the maker's way also on the binned output
@@ -781,6 +654,12 @@ fn prepare(path: &Path, kind: crate::quattro_cache::Kind, variant: crate::Render
                 if let Some(l) = lattice.as_ref().filter(|_| chain && crate::quattro_hi::lattice_replacement() == crate::quattro_hi::lattice::Replacement::Calibrated && r.tw == 2 * r.gw && r.th == 2 * r.gh) {
                     crate::quattro_hi::lattice::calibrate_cells(&mut r.grid, &mut r.top, r.gw, r.gh, l);
                     clock.lap("prepare: highlight cells");
+                }
+                if let Some(marks) = marks {
+                    let wbg = Calibration::read_quattro(&file, &camf, &props, &scene, [w, h]).map(|c| c.wb_gain).unwrap_or([1.0; 3]);
+                    let neutral = std::array::from_fn(|c| (wbg[2] / wbg[c]) as f32);
+                    rescue = crate::quattro_highlights::Rescue::new(&r, marks, clip, s1.unit, neutral).map(Arc::new);
+                    clock.lap("prepare: clipped highlights");
                 }
                 if chain {
                     // the chain's inputs follow from these values: the top layer may stay on the card from here on
@@ -858,7 +737,7 @@ fn prepare(path: &Path, kind: crate::quattro_cache::Kind, variant: crate::Render
             // values of the stage → normalised: grey per top unit in the units of the stage
             let wbg = Calibration::read_quattro(&file, &camf, &props, &scene, [w, h]).map(|c| c.wb_gain).unwrap_or([1.0; 3]);
             let grey: [f32; 3] = std::array::from_fn(|c| (wbg[2] / wbg[c]) as f32 * s1.unit[c] / s1.unit[2]);
-            let n = neutral_clipped_cells(&mut grid, &xs[2], w, gw, gh, level, grey, keep_cells.as_deref());
+            let n = neutral_clipped_cells(&mut grid, &xs[2], w, gw, gh, level, grey);
             if std::env::var_os("GRAINEO_QUATTRO_LOG").is_some() {
                 eprintln!("Quattro top layer saturates at {level:.4}: {n} grid cells with clipped top pixels set to neutral");
             }
@@ -938,7 +817,7 @@ fn prepare(path: &Path, kind: crate::quattro_cache::Kind, variant: crate::Render
             eprintln!("Quattro stage 1 timing: grid {:.0} ms, up to layers {:.0} ms, layers back {:.0} ms", t_grid.as_secs_f64() * 1e3, t_s1.as_secs_f64() * 1e3, t1.elapsed().as_secs_f64() * 1e3);
         }
         if crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_GRIDCOLOUR").map_or(true, |v| v != "0") {
-            grid_colour = Some(GridColour { width: gw, height: gh, data: after, limited: peaks, highlight: hl_cells.clone() });
+            grid_colour = Some(GridColour { width: gw, height: gh, data: after, limited: peaks });
         }
         if std::env::var_os("GRAINEO_QUATTRO_LOG").is_some() {
             eprintln!("Quattro stage 1: grid {gw}×{gh}, gains {:?}, unit {:?}, ISO {capture_iso}, {:.2?}", s1.gains, s1.unit, t1.elapsed());
@@ -950,7 +829,7 @@ fn prepare(path: &Path, kind: crate::quattro_cache::Kind, variant: crate::Render
         let mut after = before.clone();
         let wbg = Calibration::read_quattro(&file, &camf, &props, &scene, [w, h]).map(|c| c.wb_gain).unwrap_or([1.0; 3]);
         let neutral: [f32; 3] = std::array::from_fn(|c| (wbg[2] / wbg[c]) as f32);
-        if neutral_clipped_cells(&mut after, &xs[2], w, gw, gh, level, neutral, keep_cells.as_deref()) > 0 {
+        if neutral_clipped_cells(&mut after, &xs[2], w, gw, gh, level, neutral) > 0 {
             crate::quattro_nr::layers_from_grid_limited(&mut xs, w, h, &before, &after, gw, gh, neutral);
         }
     }
@@ -1001,6 +880,10 @@ fn prepare(path: &Path, kind: crate::quattro_cache::Kind, variant: crate::Render
             eprintln!("Quattro layer saturation {layer_sat:?}");
         }
         own_highlights(&mut planes, w, &cal, layer_sat);
+        if grid_merge.is_none() {
+            let (gains, white) = highlight_white(&cal, layer_sat);
+            cal.to_white = gains.map(|g| g / white);
+        }
         // the colour of the first noise reduction stage is formed on the grid: same treatment there where the layers
         // saturate below the top of the stored range (elsewhere the grid stays as measured against the maker's output)
         if let Some(g) = grid_colour.as_mut().filter(|_| layer_sat != [1.0; 3]) {
@@ -1082,10 +965,11 @@ fn prepare(path: &Path, kind: crate::quattro_cache::Kind, variant: crate::Render
             props.get("ROTATION").unwrap_or("?")
         );
     }
+    let has_chain = full_source.is_some();
     // the sliders need the grid colour of the first stage
     let sliders = sliders.filter(|_| grid_colour.is_some());
     pools::abandon::check()?;
-    Ok(Prepared { raw: Arc::new(raw), cal: Arc::new(cal), props, classic, unbinned_noise, grid: grid_colour.map(Arc::new), sliders, full: full_source, stored_size, exec })
+    Ok(Prepared { raw: Arc::new(raw), cal: Arc::new(cal), props, classic, unbinned_noise, grid: grid_colour.map(Arc::new), sliders, full: full_source, rescue: rescue.filter(|_| has_chain), stored_size, exec })
 }
 
 /// What [`Front::new`] needs to know of the file beyond its camera data (decided in [`prepare`]).
@@ -1246,6 +1130,7 @@ impl Prepared {
             + self.grid.as_ref().map_or(0, |g| g.data.len() * 12)
             + self.sliders.as_ref().map_or(0, |s| s.grid.len() * 12 + s.top.len() * 2)
             + self.full.as_ref().map_or(0, |f| f.bytes())
+            + self.rescue.as_ref().map_or(0, |r| r.bytes())
     }
 }
 
@@ -1545,7 +1430,7 @@ fn raw_grid_enabled() -> bool {
 }
 
 /// Brightness smoothing for capture ISO 400 to below [`STAGE1_RAW_MIN_ISO`] on x3fuse-core's preparation (measured
-/// against Sigma's output: dp Quattro ISO 400–1600 ΔE00 1.7–2.7 → 1.5–2.3, see FAHRPLAN).
+/// against Sigma's output: dp Quattro ISO 400–1600 ΔE00 1.7–2.7 → 1.5–2.3).
 fn mid_luma_applies(camf: &x3f::Camf) -> bool {
     let capture_iso = crate::calib::quattro_iso_gain(camf) * camf.matrix("SensorISO").ok().and_then(|m| m.as_f64().first().copied()).unwrap_or(100.0);
     (STAGE1_MAX_ISO..STAGE1_RAW_MIN_ISO).contains(&capture_iso) && luma_enabled() && !(raw_grid_enabled() && high_path(capture_iso))
@@ -1828,7 +1713,7 @@ const CLIPPED_CELL_EXCESS: f32 = 0.1;
 /// the neighbours).
 /// `grid`: layer values, `top`: the top layer at full resolution (width `w`), `level` in its units. Returns the cells
 /// changed.
-fn neutral_clipped_cells(grid: &mut [crate::quattro_nr::Px], top: &[f32], w: usize, gw: usize, gh: usize, level: f32, neutral: [f32; 3], keep: Option<&[bool]>) -> usize {
+fn neutral_clipped_cells(grid: &mut [crate::quattro_nr::Px], top: &[f32], w: usize, gw: usize, gh: usize, level: f32, neutral: [f32; 3]) -> usize {
     if gw == 0 || gh == 0 || 2 * gw > w || top.len() < 2 * gh * w || grid.len() < gw * gh || level <= 0.0 {
         return 0;
     }
@@ -1859,8 +1744,7 @@ fn neutral_clipped_cells(grid: &mut [crate::quattro_nr::Px], top: &[f32], w: usi
                         t = t.max(weight[yy * gw + xx]);
                     }
                 }
-                // a cell holding rebuilt pixels keeps its rebuilt colour; it still turns its ring neutral
-                if t <= 0.0 || p[2] <= 0.0 || keep.is_some_and(|k| k[y * gw + x]) {
+                if t <= 0.0 || p[2] <= 0.0 {
                     continue;
                 }
                 // how far the lower layers lie above the grey of the top mean (1 = grey)
@@ -2233,14 +2117,14 @@ pub fn counts(p: &Prepared, mode: Option<&str>, binning: crate::Binning) -> Line
     counts_hl(p, mode, binning, crate::HighlightSliders::default())
 }
 
-/// [`counts`] with the highlight sliders ([`crate::highlight_rebuild`]; they act only where the rebuild ran).
+/// [`counts`] with the highlight sliders (they act only on reconstructed highlights, [`Prepared::rescue`]).
 pub fn counts_hl(p: &Prepared, mode: Option<&str>, binning: crate::Binning, hl: crate::HighlightSliders) -> Linear {
     if let Some(lin) = p.classic.as_ref() {
         return counts_from_linear(p, lin, mode, binning);
     }
     if let Some(f) = p.full.as_deref() {
         let (mut lin, resident) = full_counts(&p.cal, f, mode, (2, 2), 0, binning_factor(&p.cal, binning));
-        if !full_rebuilt_colour(p, &mut lin, mode, hl) {
+        if !rescued(p, &mut lin, mode, hl) {
             adopt_resident(&lin, resident);
         }
         return lin;
@@ -2285,7 +2169,7 @@ pub fn counts_hl(p: &Prepared, mode: Option<&str>, binning: crate::Binning, hl: 
     if let Some(grid) = p.grid.as_deref().filter(|g| n <= 1 && colour_stage && g.width * 2 <= w && g.height * 2 <= h) {
         let t0 = sysdirs::clock::Instant::now();
         let card = Some(CardTop { exec: p.exec, top: &pl[2], black: black[2] });
-        let (data, resident) = grid_counts(cal, mode, grid, w, h, hl, card, |i| (pl[2][i] as f32 - black[2]) * g[2]);
+        let (data, resident) = grid_counts(cal, mode, grid, w, h, card, |i| (pl[2][i] as f32 - black[2]) * g[2]);
         if std::env::var_os("GRAINEO_QUATTRO_LOG").is_some() {
             eprintln!("Quattro colour grid → counts ({}): {:.2?}", if resident.is_some() { "card" } else { "processor" }, t0.elapsed());
         }
@@ -2296,35 +2180,30 @@ pub fn counts_hl(p: &Prepared, mode: Option<&str>, binning: crate::Binning, hl: 
     binned_counts(cal, mode, w, h, n, |i| std::array::from_fn(|c| (pl[c][i] as f32 - black[c]) * g[c]))
 }
 
-/// High-ISO chain ([`crate::quattro_hi`]) with rebuilt highlights: the chain develops from the stored sensor values,
-/// which the rebuild ([`crate::highlight_rebuild`], on the prepared layers) does not reach. In the rebuilt areas the
-/// colour comes from the colour grid of the preparation, which holds the rebuild (with the highlight sliders, as on
-/// the grid path); brightness and detail stay the chain's (one factor per pixel: the grid's colour scaled to the
-/// chain's luminance), blended in by the weight of the rebuilt areas. Same size only (not binned). `true` when it
-/// changed the counts.
-fn full_rebuilt_colour(p: &Prepared, lin: &mut Linear, mode: Option<&str>, hl: crate::HighlightSliders) -> bool {
-    let Some(grid) = p.grid.as_deref().filter(|g| g.highlight.is_some()) else { return false };
-    let (w, h) = (p.raw.columns, p.raw.rows);
-    let Some(cw) = grid.highlight.as_deref().filter(|c| c.len() == grid.width * grid.height) else { return false };
-    if lin.width != w || lin.height != h || lin.data.len() != w * h * 3 || grid.width * 2 > w || grid.height * 2 > h {
-        return false;
-    }
+/// The bright parts of the full chain's counts `lin` from the reconstructed layers ([`crate::quattro_highlights`]), then
+/// the highlight sliders `hl`. `true` when it changed the counts.
+fn rescued(p: &Prepared, lin: &mut Linear, mode: Option<&str>, hl: crate::HighlightSliders) -> bool {
+    let (Some(r), true) = (p.rescue.as_deref(), lin.width > 0 && lin.height > 0) else { return false };
+    let t0 = sysdirs::clock::Instant::now();
     let cal = &p.cal;
-    let g2 = (cal.count_scale * cal.wb_gain[2]) as f32;
-    let (black, pl) = (cal.black[2] as f32, &p.raw.planes[2]);
-    let (rebuilt, _) = grid_counts(cal, mode, grid, w, h, hl, None, |i| (pl[i] as f32 - black) * g2);
-    let wt = crate::quattro_nr::enlarge(cw, grid.width, grid.height, w, h);
-    let luma = |p: &[f32]| 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
-    lin.data.par_chunks_mut(3).zip(rebuilt.par_chunks(3)).zip(wt.par_iter()).for_each(|((px, r), &t)| {
-        let t = t.clamp(0.0, 1.0);
-        let (y, yr) = (luma(px), luma(r));
-        if t > 0.0 && y > 0.0 && yr > 0.0 {
-            let k = y / yr;
-            for c in 0..3 {
-                px[c] += t * (r[c] * k - px[c]);
-            }
+    let m = cal.cam_to_srgb(mode, None).to_f32();
+    let g: [f32; 3] = std::array::from_fn(|c| (cal.count_scale * cal.wb_gain[c] * ENC_SCALE) as f32);
+    let axes = cal.mode(mode).axes.as_deref().filter(|_| crate::quattro_hi::developer_switch("GRAINEO_MULTIAXIS").map_or(true, |v| v != "0"));
+    let (w, h) = (lin.width, lin.height);
+    let bin = (p.raw.columns / w).max(1);
+    r.apply(&mut lin.data, w, h, bin, |v| {
+        let mut px: [f32; 3] = std::array::from_fn(|r| (0..3).map(|c| m[r * 3 + c] * v[c] * g[c]).sum());
+        if let Some(a) = axes {
+            a.apply(&mut px);
         }
+        px
     });
+    if !hl.is_default() {
+        crate::highlight_post::apply(lin, &r.weight(w, h, bin), hl.colour(), hl.structure());
+    }
+    if std::env::var_os("GRAINEO_QUATTRO_LOG").is_some() {
+        eprintln!("Quattro clipped highlights: {:.2?}", t0.elapsed());
+    }
     true
 }
 
@@ -2349,7 +2228,7 @@ pub fn counts_with_sliders(p: &Prepared, mode: Option<&str>, binning: crate::Bin
     counts_with_sliders_hl(p, mode, binning, nr, detail, crate::HighlightSliders::default())
 }
 
-/// [`counts_with_sliders`] with the highlight sliders (they act in the full chain through [`full_rebuilt_colour`]).
+/// [`counts_with_sliders`] with the highlight sliders (they act on reconstructed highlights, [`Prepared::rescue`]).
 pub fn counts_with_sliders_hl(p: &Prepared, mode: Option<&str>, binning: crate::Binning, nr: (i8, i8), detail: i8, hl: crate::HighlightSliders) -> Option<Linear> {
     if let Some(f) = p.full.as_deref() {
         let (mut lin, resident) = full_counts(&p.cal, f, mode, nr, detail, binning_factor(&p.cal, binning));
@@ -2357,7 +2236,7 @@ pub fn counts_with_sliders_hl(p: &Prepared, mode: Option<&str>, binning: crate::
         if pools::abandon::abandoned() {
             return None;
         }
-        if !full_rebuilt_colour(p, &mut lin, mode, hl) {
+        if !rescued(p, &mut lin, mode, hl) {
             adopt_resident(&lin, resident);
         }
         return Some(lin);
@@ -2425,9 +2304,10 @@ pub fn counts_with_sliders_hl(p: &Prepared, mode: Option<&str>, binning: crate::
         props: p.props.clone(),
         classic: None,
         unbinned_noise,
-        grid: Some(Arc::new(GridColour { width: grid.width, height: grid.height, data: colour, limited: grid.limited, highlight: grid.highlight.clone() })),
+        grid: Some(Arc::new(GridColour { width: grid.width, height: grid.height, data: colour, limited: grid.limited })),
         sliders: None,
         full: None,
+        rescue: None,
         stored_size: p.stored_size,
         exec: p.exec,
     };
@@ -2630,28 +2510,17 @@ fn finish_own(cal: &Calibration, data: &mut [f32], w: usize, h: usize) {
 /// `card`: the stored top layer for the graphics-card job ([`crate::quattro_grid_gpu`]); the result then comes with the
 /// buffer on the card that holds exactly it.
 #[allow(clippy::too_many_arguments)]
-fn grid_counts(cal: &Calibration, mode: Option<&str>, grid: &GridColour, w: usize, h: usize, hl: crate::HighlightSliders, card: Option<CardTop>, t_full: impl Fn(usize) -> f32 + Sync) -> (Vec<f32>, Option<wgpu::Buffer>) {
+fn grid_counts(cal: &Calibration, mode: Option<&str>, grid: &GridColour, w: usize, h: usize, card: Option<CardTop>, t_full: impl Fn(usize) -> f32 + Sync) -> (Vec<f32>, Option<wgpu::Buffer>) {
     let (gw, gh) = (grid.width, grid.height);
     let g: [f32; 3] = std::array::from_fn(|c| (cal.count_scale * cal.wb_gain[c] * ENC_SCALE) as f32);
     let grid_v = |i: usize| std::array::from_fn(|c| grid.data[i][c] * g[c]);
-    let mut cg = own_colour(cal, mode, gw, gh, false, grid_v);
-    // highlight sliders in the rebuilt areas: chroma of the cells around their brightness (colour), top-layer
-    // detail (structure); both 1 = as rebuilt
-    let hw = grid.highlight.as_deref().filter(|c| c.len() == gw * gh);
-    let (kc, ks) = (crate::highlight_rebuild::colour_factor(hl.colour()), crate::highlight_rebuild::structure_factor(hl.structure()));
-    if let Some(cw) = hw.filter(|_| kc != 1.0) {
-        highlight_colour(&mut cg, cw, gw, gh, kc);
-    }
-    let detail_k: Option<Vec<f32>> = hw.filter(|_| ks != 1.0).map(|cw| {
-        let up = crate::quattro_nr::enlarge(cw, gw, gh, w, h);
-        up.into_par_iter().map(|wt| 1.0 + wt.clamp(0.0, 1.0) * (ks - 1.0)).collect()
-    });
+    let cg = own_colour(cal, mode, gw, gh, false, grid_v);
     // counts → units of the detail floor: counts above black / (SensorISO/100)
     let k = (100.0 / cal.sensor_iso) as f32;
     let floor = crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_TFLOOR").ok().and_then(|v| v.parse().ok()).unwrap_or(DETAIL_T_FLOOR) / k;
     let add = crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_DETAILY").is_ok_and(|v| v == "add");
     let grid_sharpen = cal.pending_sharpen > 0.0 && crate::quattro_hi::developer_switch("GRAINEO_QUATTRO_GRIDSHARP").is_ok_and(|v| v == "1");
-    if let Some(c) = card.filter(|c| c.exec.uses_card() && crate::quattro_grid_gpu::enabled() && detail_k.is_none() && !grid_sharpen) {
+    if let Some(c) = card.filter(|c| c.exec.uses_card() && crate::quattro_grid_gpu::enabled() && !grid_sharpen) {
         let top_cells: Vec<f32> = grid.data.iter().map(|p| p[2] * g[2]).collect();
         let contrast = lce_applies(cal.iso_gain * cal.sensor_iso)
             .then(|| ((ENC_SCALE * cal.count_scale * cal.sensor_iso / 100.0) as f32, &crate::quattro_color::CONTRAST_GAINS[..], crate::quattro_color::CONTRAST_SOFT));
@@ -2670,7 +2539,6 @@ fn grid_counts(cal: &Calibration, mode: Option<&str>, grid: &GridColour, w: usiz
         let o = [up[0][i], up[1][i], up[2][i]];
         let y = 0.299 * o[0] + 0.587 * o[1] + 0.114 * o[2];
         let dy = (t_full(i) - t_up[i]) * y.max(0.0) / t_up[i].max(floor);
-        let dy = detail_k.as_ref().map_or(dy, |k| dy * k[i]);
         if add {
             for c in 0..3 {
                 px[c] = o[c] + dy;
@@ -2704,12 +2572,7 @@ struct CardTop<'a> {
 /// towards its brightness; more colour (`k > 1`) adds only the smoothed chroma (no amplified colour noise) and only
 /// where it is clear (a nearly neutral rebuilt surface stays neutral instead of turning into yellow-green or cyan
 /// blotches).
-fn highlight_colour(cg: &mut [f32], cw: &[f32], gw: usize, gh: usize, k: f32) {
-    highlight_colour_scaled(cg, cw, gw, gh, k, 1);
-}
-
-/// [`highlight_colour`] on an image of `scale` pixels per grid cell (the reach and smoothing in pixels grow with it):
-/// the sliders of the paths without a colour grid ([`crate::highlight_post`]).
+/// `scale`: pixels per grid cell (the reach and smoothing in pixels grow with it).
 pub(crate) fn highlight_colour_scaled(cg: &mut [f32], cw: &[f32], gw: usize, gh: usize, k: f32, scale: usize) {
     // the weight reaches over the whole coloured surface around the rebuilt cells (a label is rebuilt only in parts:
     // acting on those parts alone left it patchy), softly
@@ -2764,42 +2627,85 @@ const COLOUR_GATE: (f32, f32) = (0.08, 0.2);
 /// Cells around the rebuilt ones that "Lichter-Farbe" reaches (grid cells, 2 pixels each).
 const COLOUR_REACH: usize = 12;
 
-/// Separable maximum of radius `r` (edges clamped).
+/// One row of a sliding window of radius `r` (edges clamped): `add` over the window from `start` on, always from left to
+/// right. The offsets run outside and the pixels inside, which the compiler turns into vector code.
+fn window_row(row: &[f32], out: &mut [f32], r: usize, start: f32, add: impl Fn(f32, f32) -> f32) {
+    let w = row.len();
+    let inner = r.min(w)..w.saturating_sub(r).max(r.min(w));
+    for x in (0..inner.start).chain(inner.end..w) {
+        out[x] = row[x.saturating_sub(r)..=(x + r).min(w - 1)].iter().fold(start, |a, v| add(a, *v));
+    }
+    let n = inner.len();
+    let out = &mut out[inner];
+    out.fill(start);
+    if n > 0 {
+        for k in 0..=2 * r {
+            out.iter_mut().zip(&row[k..k + n]).for_each(|(o, v)| *o = add(*o, *v));
+        }
+    }
+}
+
+/// Row `y` of the same window down the columns.
+fn window_column(v: &[f32], out: &mut [f32], y: usize, h: usize, r: usize, start: f32, add: impl Fn(f32, f32) -> f32) {
+    let w = out.len();
+    out.fill(start);
+    for yy in y.saturating_sub(r)..=(y + r).min(h - 1) {
+        out.iter_mut().zip(&v[yy * w..(yy + 1) * w]).for_each(|(o, v)| *o = add(*o, *v));
+    }
+}
+
+/// Pixels of a window of radius `r` around `p` on a line of `n`.
+fn window_size(p: usize, n: usize, r: usize) -> f32 {
+    ((p + r).min(n - 1) - p.saturating_sub(r) + 1) as f32
+}
+
+/// Largest value in the square of radius `r` (edges clamped, at least 0).
 pub(crate) fn max_filter(v: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     let mut tmp = vec![0f32; v.len()];
-    tmp.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        for x in 0..w {
-            let (a, b) = (x.saturating_sub(r), (x + r).min(w - 1));
-            row[x] = v[y * w + a..=y * w + b].iter().copied().fold(0.0, f32::max);
-        }
-    });
+    tmp.par_chunks_mut(w).zip(v.par_chunks(w)).for_each(|(o, row)| window_row(row, o, r, 0.0, f32::max));
     let mut out = vec![0f32; v.len()];
-    out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        let (a, b) = (y.saturating_sub(r), (y + r).min(h - 1));
-        for x in 0..w {
-            row[x] = (a..=b).map(|yy| tmp[yy * w + x]).fold(0.0, f32::max);
-        }
-    });
+    out.par_chunks_mut(w).enumerate().for_each(|(y, o)| window_column(&tmp, o, y, h, r, 0.0, f32::max));
     out
 }
 
 /// Separable box mean of radius `r` (edges clamped).
 pub(crate) fn box_blur(v: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     let mut tmp = vec![0f32; v.len()];
-    tmp.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        for x in 0..w {
-            let (a, b) = (x.saturating_sub(r), (x + r).min(w - 1));
-            row[x] = v[y * w + a..=y * w + b].iter().sum::<f32>() / (b - a + 1) as f32;
-        }
-    });
+    tmp.par_chunks_mut(w).zip(v.par_chunks(w)).for_each(|(o, row)| mean_row(row, o, r));
     let mut out = vec![0f32; v.len()];
-    out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        let (a, b) = (y.saturating_sub(r), (y + r).min(h - 1));
-        for x in 0..w {
-            row[x] = (a..=b).map(|yy| tmp[yy * w + x]).sum::<f32>() / (b - a + 1) as f32;
-        }
-    });
+    out.par_chunks_mut(w).enumerate().for_each(|(y, o)| mean_column(&tmp, o, y, h, r));
     out
+}
+
+fn mean_row(row: &[f32], out: &mut [f32], r: usize) {
+    window_row(row, out, r, 0.0, |a, v| a + v);
+    let w = row.len();
+    out.iter_mut().enumerate().for_each(|(x, o)| *o /= window_size(x, w, r));
+}
+
+fn mean_column(v: &[f32], out: &mut [f32], y: usize, h: usize, r: usize) {
+    window_column(v, out, y, h, r, 0.0, |a, v| a + v);
+    let n = window_size(y, h, r);
+    out.iter_mut().for_each(|o| *o /= n);
+}
+
+/// [`max_filter`] and [`box_blur`] in the calling thread, for the small tiles of a caller that is parallel itself.
+pub(crate) mod serial {
+    pub(crate) fn max_filter(v: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+        let mut tmp = vec![0f32; v.len()];
+        tmp.chunks_mut(w).zip(v.chunks(w)).for_each(|(o, row)| super::window_row(row, o, r, 0.0, f32::max));
+        let mut out = vec![0f32; v.len()];
+        out.chunks_mut(w).enumerate().for_each(|(y, o)| super::window_column(&tmp, o, y, h, r, 0.0, f32::max));
+        out
+    }
+
+    pub(crate) fn box_blur(v: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+        let mut tmp = vec![0f32; v.len()];
+        tmp.chunks_mut(w).zip(v.chunks(w)).for_each(|(o, row)| super::mean_row(row, o, r));
+        let mut out = vec![0f32; v.len()];
+        out.chunks_mut(w).enumerate().for_each(|(y, o)| super::mean_column(&tmp, o, y, h, r));
+        out
+    }
 }
 
 /// Smallest top-layer value (grid units) for the brightness slope of the top-layer detail.
@@ -2813,9 +2719,6 @@ pub struct GridColour {
     /// enlarge without over- and undershoot ([`crate::quattro_nr::enlarge_limited`]): grids with peaks far above
     /// their surroundings (merged bracket, clipped cells set to neutral)
     pub limited: bool,
-    /// Weight of the rebuilt highlight areas per cell (0 … 1, [`crate::highlight_rebuild`]), where the rebuild ran:
-    /// the highlight sliders act there
-    pub highlight: Option<Arc<Vec<f32>>>,
 }
 
 /// Binning factor (neighbouring pixels averaged, processed and output at 1/n of the width and height):
@@ -3039,11 +2942,11 @@ mod clipped_cell_tests {
         // one top pixel of cell (2, 2) at the saturation level 0.5
         top[2 * 2 * w + 2 * 2 + 1] = 0.5;
         grid[2 * gw + 2][2] = 0.275;
-        let n = neutral_clipped_cells(&mut grid, &top, w, gw, gh, 0.5, neutral, None);
+        let n = neutral_clipped_cells(&mut grid, &top, w, gw, gh, 0.5, neutral);
         assert_eq!(n, 9, "the cell and its eight neighbours");
         // a cell that reads bluer than grey keeps its colour (the clipped top mean is a lower bound)
         let mut blue = vec![[0.05f32, 0.08, 0.2]; gw * gh];
-        assert_eq!(neutral_clipped_cells(&mut blue, &top, w, gw, gh, 0.5, neutral, None), 0);
+        assert_eq!(neutral_clipped_cells(&mut blue, &top, w, gw, gh, 0.5, neutral), 0);
         assert!(blue.iter().all(|p| *p == [0.05, 0.08, 0.2]));
         // the clipped cell: grey of its own top mean, the top mean untouched
         let c = grid[2 * gw + 2];
@@ -3057,8 +2960,33 @@ mod clipped_cell_tests {
         // below the start of the glide nothing changes
         let mut grid = vec![[0.3f32, 0.3, 0.2]; gw * gh];
         top[2 * 2 * w + 2 * 2 + 1] = 0.5 * CLIPPED_CELL_START;
-        assert_eq!(neutral_clipped_cells(&mut grid, &top, w, gw, gh, 0.5, neutral, None), 0);
+        assert_eq!(neutral_clipped_cells(&mut grid, &top, w, gw, gh, 0.5, neutral), 0);
         assert!(grid.iter().all(|p| *p == [0.3, 0.3, 0.2]));
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::{box_blur, max_filter, serial};
+
+    #[test]
+    fn window_filters_match_the_plain_sum() {
+        for (w, h, r) in [(37usize, 29usize, 3usize), (9, 31, 6), (40, 5, 8), (1, 7, 2)] {
+            let v: Vec<f32> = (0..w * h).map(|i| ((i * 7919) % 1013) as f32 / 1013.0).collect();
+            let (mean, max) = (box_blur(&v, w, h, r), max_filter(&v, w, h, r));
+            for y in 0..h {
+                for x in 0..w {
+                    let mut seen = Vec::new();
+                    for b in y.saturating_sub(r)..(y + r + 1).min(h) {
+                        seen.extend_from_slice(&v[b * w + x.saturating_sub(r)..b * w + (x + r + 1).min(w)]);
+                    }
+                    let i = y * w + x;
+                    assert_eq!(max[i], seen.iter().copied().fold(f32::MIN, f32::max), "{w}x{h} r{r} {x},{y}");
+                    assert!((mean[i] - seen.iter().sum::<f32>() / seen.len() as f32).abs() < 1e-4, "{w}x{h} r{r} {x},{y}");
+                }
+            }
+            assert_eq!((mean, max), (serial::box_blur(&v, w, h, r), serial::max_filter(&v, w, h, r)));
+        }
     }
 }
 
@@ -3244,7 +3172,7 @@ mod highlight_slider_tests {
         let (gw, gh) = (24, 24);
         let mut cg = cells(gw, gh, |x, y| if (x + y) % 2 == 0 { [1.2, 1.0, 0.9] } else { [0.9, 1.0, 1.1] });
         let cw: Vec<f32> = (0..gw * gh).map(|i| if (6..18).contains(&(i % gw)) && (6..18).contains(&(i / gw)) { 1.0 } else { 0.0 }).collect();
-        highlight_colour(&mut cg, &cw, gw, gh, 0.0);
+        highlight_colour_scaled(&mut cg, &cw, gw, gh, 0.0, 1);
         // well inside the area every cell is neutral, whatever its noise was (no patches)
         for y in 9..15 {
             for x in 9..15 {
@@ -3261,12 +3189,12 @@ mod highlight_slider_tests {
         let src = cells(gw, gh, |x, y| if (x * 7 + y * 3) % 5 == 0 { [1.03, 1.0, 0.98] } else { [0.99, 1.0, 1.01] });
         let cw = vec![1.0f32; gw * gh];
         let mut cg = src.clone();
-        highlight_colour(&mut cg, &cw, gw, gh, crate::highlight_rebuild::COLOUR_MAX);
+        highlight_colour_scaled(&mut cg, &cw, gw, gh, crate::highlight_rebuild::COLOUR_MAX, 1);
         assert_eq!(cg, src);
         // a clearly coloured surface gains colour
         let src = cells(gw, gh, |_, _| [1.4, 0.9, 0.8]);
         let mut cg = src.clone();
-        highlight_colour(&mut cg, &cw, gw, gh, crate::highlight_rebuild::COLOUR_MAX);
+        highlight_colour_scaled(&mut cg, &cw, gw, gh, crate::highlight_rebuild::COLOUR_MAX, 1);
         assert!(chroma(&cg[0..3]) > 1.4 * chroma(&src[0..3]));
     }
 }

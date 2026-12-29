@@ -1,5 +1,5 @@
 #!/bin/bash
-# Checks of the web version (phase 1: one code base for desktop and browser). Desktop builds are not affected by any
+# Checks of the web version (one code base for desktop and browser). Desktop builds are not affected by any
 # of this; run it next to the Windows check after changes to the engine crates or the app's platform code.
 #
 #   1. facades: files, time and threads only through sysdirs::{vfs, clock, thread} in the engine crates and the app

@@ -9,8 +9,8 @@
 //! |---|---|---|---|
 //! | [`bilateral`] | RGB bilateral filter of the SPP noise reduction; only in the Relaxed SIMD package (without it the per-lane `f64` multiply-add of the accumulation made it slower than the scalar loop in V8) | `pixmap::Window::filter` | bit-identical (opt-out for measurements: `--cfg graineo_wasm_scalar_bilateral`) |
 //!
-//! Why they differ from the native code: WebAssembly has no fused multiply-add and no automatic vectorisation of
-//! these loops; the native loops are scalar with `mul_add` (one instruction there). The forms here compute the same
+//! Why they differ from the desktop code: WebAssembly has no fused multiply-add and no automatic vectorisation of
+//! these loops; the desktop loops are scalar with `mul_add` (one instruction there). The forms here compute the same
 //! operations in SIMD lanes, in the order the documentation of each module states, so each stays bit-identical to
 //! the scalar loop of the same wasm build. (An `f32` form of the bilateral filter, four neighbours per vector, was
 //! tried on 2026-12-04 and dropped: slower in V8 than the `f64x2` form.)

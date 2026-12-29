@@ -1,4 +1,4 @@
-//! The import window (⇧⌘I), drawn after the design "Import- und Export-Fenster entschlackt" (docs/feature-ideen), with
+//! The import window (⇧⌘I), with
 //! the building blocks `lr::fold_card`, `lr::more_toggle`, `lr::head_menu_button`, `lr::folder_field`,
 //! `lr::notice_line`:
 //!
@@ -15,7 +15,7 @@
 //! the scan, the start of the order and the result stay in `import_ui.rs`. After a start the window turns into the
 //! small progress view ([`progress`]: bar, "37 von 1 204", the file, "Abbrechen" and "Im Hintergrund"); the order
 //! belongs to the import service, "Im Hintergrund" closes the view, the ring on the import symbol of the head QUELLE
-//! shows that it goes on and brings the view back, the activity list keeps pause and removing (concept E3).
+//! shows that it goes on and brings the view back, the activity list keeps pause and removing.
 
 use super::*;
 

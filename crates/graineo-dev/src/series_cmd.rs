@@ -26,7 +26,7 @@ impl Rng {
     }
 }
 
-/// Seconds to the previous photo, distributed like the measurement in the concept (share per class).
+/// Seconds to the previous photo, distributed like a measured collection (share per class).
 fn gap(r: &mut Rng) -> i64 {
     let u = r.unit();
     let (lo, hi) = match u {

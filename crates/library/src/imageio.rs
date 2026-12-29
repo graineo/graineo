@@ -676,11 +676,14 @@ pub fn write_metadata(target: &Path, original: &Path, width: u32, height: u32, f
         written.push("copyright".into());
     }
     if let Some(c) = fields.creator.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
-        // EXIF Artist (TIFF tag 0x013B); ImageIO keeps dc:creator in step with it
-        let v = cf_text(c);
-        unsafe { CGImageMetadataSetValueMatchingImageProperty(m.0, kCGImagePropertyTIFFDictionary, kCGImagePropertyTIFFArtist, v.0) };
-        // the TIFF namespace as well: ImageIO writes EXIF Artist only from it
-        set_md("tiff:Artist", v.0);
+        // only as the ordered list dc:creator; EXIF Artist follows from it (and is added by `export_meta::write` where
+        // ImageIO leaves it out). Never set the TIFF property or tiff:Artist beside it: with the creator given twice
+        // ImageIO silently drops other fields of the packet (label and country, in a TIFF also city, instructions,
+        // keywords and contact)
+        let values: Vec<Cf> = crate::xmp::creators(c).into_iter().map(cf_text).collect();
+        let refs: Vec<CFTypeRef> = values.iter().map(|v| v.0).collect();
+        let list = Cf(unsafe { CFArrayCreate(std::ptr::null(), refs.as_ptr(), refs.len() as isize, &kCFTypeArrayCallBacks as *const c_void) });
+        set_md("dc:creator", list.0);
         written.push("creator".into());
     }
     // the further IPTC texts (already chosen by the export level); the contact parts as members of their struct

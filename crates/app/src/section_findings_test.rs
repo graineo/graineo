@@ -1,4 +1,4 @@
-//! Open findings of the monkey test of the sections (`section_fuzz.rs`, 1.8.0 rebuild of the section system), each
+//! Open findings of the monkey test of the sections (`section_fuzz.rs`), each
 //! pinned down as a test that reproduces it (one not reproduced so far is a
 //! guard only, see there).
 //!
@@ -71,7 +71,7 @@ fn stored_open(tray: &str, title: &str) -> Option<bool> {
 /// Finding (monkey test): with the tray scrolled a little, so that the topmost header is cut at the top and its sticky
 /// copy lies over it, a click on it did nothing. The sticky copy takes the click (and hands it to the real header the
 /// next frame) and the real header, still under the pointer, took the same press as a click of its own: the section
-/// was toggled twice. Fixed in step S4 (a header leaves a click under a sticky copy to the copy, `sticky::covers`).
+/// was toggled twice. Fixed (a header leaves a click under a sticky copy to the copy, `sticky::covers`).
 #[test]
 fn a_click_on_the_topmost_header_of_a_slightly_scrolled_tray_toggles_it() {
     const TRAY: &str = "findings-scrolled-click";
@@ -100,7 +100,7 @@ fn a_click_on_the_topmost_header_of_a_slightly_scrolled_tray_toggles_it() {
 
 /// Finding (monkey test): a section scrolled into (its header sticks at the top) and closed with a click on the sticky
 /// header vanishes from view: the content below it moves up, the scroll offset stays, and its header now lies far
-/// above the view. Closed this way, the header should stay in view (at the top). Fixed in step S4 (the tray scrolls
+/// above the view. Closed this way, the header should stay in view (at the top). Fixed (the tray scrolls
 /// to the header closed at its sticky copy).
 #[test]
 fn closing_a_section_by_its_sticky_header_keeps_its_header_in_view() {
@@ -130,7 +130,7 @@ fn closing_a_section_by_its_sticky_header_keeps_its_header_in_view() {
 }
 
 /// Finding (monkey test): the header of a floating field opened/closed it only through its arrow button; a click on
-/// the header itself (title) did nothing, unlike the sections in the panel. Fixed in step S4 (a click on the header
+/// the header itself (title) did nothing, unlike the sections in the panel. Fixed (a click on the header
 /// toggles the section's one open state).
 #[test]
 fn a_click_on_the_header_of_a_floating_field_toggles_it() {
@@ -271,7 +271,7 @@ fn shown_open(out: &egui::FullOutput, label: &str) -> Vec<bool> {
 /// section is open where it was closed before (or the other way round) – what the panel showed was not what was
 /// stored. One way there: a section closed in a zone of a side panel and moved back into its tray showed the open
 /// state it had in the tray before (the open state was kept per Ui, the zone is another Ui) while `sectionOpen` said
-/// closed; the next start showed it closed. Fixed in step S4 (one open state in the model, egui only animates it).
+/// closed; the next start showed it closed. Fixed (one open state in the model, egui only animates it).
 #[test]
 fn a_section_back_from_a_zone_shows_the_open_state_that_is_stored() {
     use crate::panel_zones::{Side, Target};
@@ -308,8 +308,8 @@ fn a_section_back_from_a_zone_shows_the_open_state_that_is_stored() {
 /// (`graineo-testdata/qa-fuzz/full`, seed 8 from step 157: lens, tone, noise, tone equalizer and Details in a zone on
 /// the left, the left panel narrowed, a Fuji RAW in black & white). Set up as close as the tests can (a synthetic
 /// photo): those sections open in a zone on the left, the left panel at its narrowest, checked with the widget rule of
-/// the hook ([`crate::ui_overlap::hit_pairs`]). Not reproduced this way (S0/S2, 03.12.2026): a guard, not a
-/// reproduction; the finding stays open for the step that rebuilds the zones' hosts (S8).
+/// the hook ([`crate::ui_overlap::hit_pairs`]). Not reproduced this way: a guard, not a
+/// reproduction; the finding stays open.
 #[test]
 fn the_sections_in_a_narrow_left_zone_have_no_overlapping_click_areas() {
     use crate::panel_zones::{Side, Target};

@@ -1,4 +1,4 @@
-//! Darkroom, phase 2: zone system display and metering point. At the bottom edge of the image a bar with
+//! Darkroom: zone system display and metering point. At the bottom edge of the image a bar with
 //! zones 0 to X (equal brightness steps, zone V = middle grey) and above it how many pixels of the
 //! finished image lie in each zone. The pointer in the image is the metering point: zone and brightness of the
 //! pixel below appear as a label and in the bar.

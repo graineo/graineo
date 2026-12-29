@@ -1,4 +1,4 @@
-//! The drag of a section at run time (1.8.0 rebuild, step S5): the one state of the machine in [`super::drag`], fed
+//! The drag of a section at run time: the one state of the machine in [`super::drag`], fed
 //! once per pass with the pointer and the geometry drawn last pass; its commands go to the model
 //! (`sections::runtime::apply`), its effects to the drawing. Per UI thread, like the model's owner.
 //!

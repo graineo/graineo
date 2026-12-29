@@ -59,7 +59,7 @@ pub struct Anchors {
     /// left edge of the photo area
     pub photo_left: f32,
     /// width of a field: the panel's width (at least [`lr::FLOAT_W`]), so a section's controls get the same room as
-    /// in the panel and nothing is cut off (user 29.11.2026, "BELI…UNG" in a narrower field)
+    /// in the panel and nothing is cut off (before: "BELI…UNG" in a narrower field)
     pub w: f32,
 }
 
@@ -671,7 +671,7 @@ pub const MIN_BODY: f32 = 36.0;
 
 /// Height of a field's body: the height set at its lower edge, or (none set) its full content height as last measured
 /// – never more than `limit` (room down to the window's edge). A field opened again gets the height it had, not a
-/// smaller one (user 29.11.2026). Returns the height and the full content height (if measured).
+/// smaller one. Returns the height and the full content height (if measured).
 pub fn body_height(panel: &str, key: &str, limit: f32) -> (f32, Option<f32>) {
     let full = with(|rt| rt.field_content.get(&(panel.to_string(), key.to_string())).copied());
     let set = layout(panel).floating(key).and_then(|f| f.height);
@@ -698,7 +698,7 @@ pub fn body_measured(panel: &str, key: &str, content_h: f32) {
     }
 }
 
-/// The lower edge of a floating field `field` as a grip for its height (user 29.11.2026): ↕ pointer, a quiet mark in
+/// The lower edge of a floating field `field` as a grip for its height: ↕ pointer, a quiet mark in
 /// the middle; dragging sets the height (between one slider row and the full content, catching at full within
 /// [`FULL_SNAP`]), a double click gives the full height. Stored when the drag ends.
 pub fn resize_edge(ui: &egui::Ui, panel: &str, key: &str, field: Rect, shown: f32, full: Option<f32>) {

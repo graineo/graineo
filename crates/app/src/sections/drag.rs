@@ -1,4 +1,4 @@
-//! Dragging a section as one state machine (1.8.0 rebuild).
+//! Dragging a section as one state machine.
 //!
 //! One machine for every drag of a section: a header in its tray, a header in a zone of a side panel and the header of
 //! a floating field – and the rows of a list sorted by dragging (the slider favourites, [`Source::Row`]). `Idle → Pressed → Dragging(source, target) → drop/cancel`. It knows no egui context: [`step`]

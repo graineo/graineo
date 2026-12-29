@@ -1,5 +1,4 @@
-//! The rest of a zoomed photo on a weak computer on mains power (`detail_plan::whole_after_crop`, decision of the
-//! owner 10.12.2026): the one owner of its state – when the user last gave input, the stop flag of the job computing
+//! The rest of a zoomed photo on a weak computer on mains power (`detail_plan::whole_after_crop`): the one owner of its state – when the user last gave input, the stop flag of the job computing
 //! the rest, and the photo whose Sigma base is computed quietly for it.
 //!
 //! Input is everything that changes what the photo needs: keys, clicks, scrolling, zoom, pan, sliders (pointer motion

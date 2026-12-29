@@ -34,3 +34,9 @@ Made for graineo (November 2026). Everything else is unchanged.
   prepare, acquire = `get_current_texture`, submit, present; idle outside) and `FRAMES_PRESENTED` (counter), for
   graineo's UI watchdog: a UI thread that does not answer is then known to hang in the graphics driver or to wait in the
   event loop. Nothing else changes.
+- `src/renderer.rs`, `src/egui.wgsl` (28.12.2026): `averaged(id)` marks a texture id for one draw call; the shader then
+  averages the texels under each screen pixel instead of one bilinear lookup (`sample_averaged`). `Averaging`
+  (`Sharp` = Catmull-Rom, `Quick` = area) is set with `Renderer::set_averaging`; it travels in the second number of the
+  texture flags uniform, 0 for every other texture. The second bind group of a texture is made when a marked id is first
+  drawn. At 1:1 and enlarged, and for unmarked ids, the picture is the same as before. Used through graineo's crate
+  `photo_minify`, whose tests compare it with a processor reference.

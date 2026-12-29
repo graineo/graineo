@@ -602,6 +602,10 @@ pub struct Calibration {
     /// lifts the merge's units to the base exposure's (`quattro::prepare`); the colour stage takes its light level
     /// relative to the base exposure. 1 otherwise.
     pub exposure_gain: f64,
+    /// Quattro: white-balanced value of each layer per unit of the common white point, up to which the prepared layers
+    /// are cut (`quattro::own_highlights`); the quick pipeline fades to neutral towards it (`fade_to_neutral`).
+    /// 0 = other cameras and merged brackets.
+    pub to_white: [f32; 3],
     /// Quattro: `SensorISO` of the shot (analogue sensor ISO, 100 when unknown); 0 = other cameras
     pub sensor_iso: f64,
     /// Colour mode set in the camera
@@ -640,7 +644,7 @@ pub struct Calibration {
 }
 
 /// What the interface reads of a photo's camera data ([`Calibration::facts`]): plain values, no tables. The calibration
-/// itself stays with the engine; the interface gets these with the opening (the web-version plan, Phase 2).
+/// itself stays with the engine; the interface gets these with the opening.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CalFacts {
     pub camera: String,
@@ -866,6 +870,7 @@ impl Calibration {
             sigma_wb_ev: Vec::new(),
             pending_sharpen: 0.0,
             exposure_gain: 1.0,
+            to_white: [0.0; 3],
             sensor_iso: 0.0,
             camera_mode,
             modes,
@@ -1091,6 +1096,7 @@ impl Calibration {
             sigma_wb_ev,
             pending_sharpen: 0.0,
             exposure_gain: 1.0,
+            to_white: [0.0; 3],
             sensor_iso: scalar(camf, "SensorISO").filter(|v| *v > 0.0).unwrap_or(100.0),
             camera_mode,
             modes,
@@ -1238,6 +1244,7 @@ impl Calibration {
             sigma_wb_ev: Vec::new(),
             pending_sharpen: 0.0,
             exposure_gain: 1.0,
+            to_white: [0.0; 3],
             sensor_iso: 0.0,
             camera_mode,
             modes,

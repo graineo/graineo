@@ -1,6 +1,5 @@
-//! The native RGB-to-intensity mixing step, mono <- RGB overload: RGB to one
-//! intensity plane, the kernel of the native mixing worker in the monochrome
-//! denoise.
+//! RGB-to-intensity mixing: RGB to one intensity plane, the first step of the
+//! monochrome denoise.
 //!
 //! Per pixel `(r, g, b)` of the selected rows:
 //!
@@ -13,42 +12,42 @@
 //! 3. The output is `w_r * r + w_g * g + w_b * b` in `f32`, fused as
 //!    `fma(w_b, b, fma(w_r, r, w_g * g))`.
 //!
-//! The two color-float arguments are read-only inputs: `A` (the highlight
-//! detector weights) and `B` (the gray the highlights are pulled to). The
-//! third color-float is the output channel weighting.
+//! `A` and `B` are fixed weights: `A` (the highlight
+//! detector weights) and `B` (the gray the highlights are pulled to). `w`
+//! is the output channel weighting.
 //!
-//! The native mixing worker calls it with `A = (1/32, 1/32, 15/16)`,
+//! The monochrome denoise uses `A = (1/32, 1/32, 15/16)`,
 //! `B = (1/4, 1/2, 1/4)`, `start = 2500`, `range = 950`, `mix = 0` (so only
-//! steps 2 and 3 run in production) and the weights `m_ColorMixing` read from
-//! the noise parameters as `f64` and rounded to `f32`; its rows come
-//! from the worker pool as an inclusive band `[first, last]`.
+//! steps 2 and 3 run in production) and the B/W mixer weights of
+//! the noise parameters (`f64`, rounded to `f32`); rows are
+//! an inclusive band `[first, last]`.
 
 use crate::wasm_fma::mono::Fma as _;
 use crate::{Error, Result};
 
-/// `32767.0`, the native clamp (`0x46fffe00`).
+/// Upper clamp of the samples.
 const PIXEL_MAX: f32 = 32767.0;
 
-/// Parameters of [`sigma_hn`], in native argument order.
+/// Parameters of [`sigma_hn`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HnParams {
-    /// First color-float: weights of the highlight detector `t = A·rgb`.
+    /// Weights of the highlight detector `t = A·rgb`.
     pub highlight_weights: [f64; 3],
-    /// Second color-float: weights of the gray `y = B·rgb` highlights move to.
+    /// Weights of the gray `y = B·rgb` highlights move to.
     pub gray_weights: [f64; 3],
-    /// First `double`: detector value where the ramp starts.
+    /// Detector value where the ramp starts.
     pub highlight_start: f64,
-    /// Second `double`: detector span over which the ramp reaches 1.
+    /// Detector span over which the ramp reaches 1.
     pub highlight_range: f64,
-    /// Third `double`: strength of the highlight blend; `<= 0` or NaN skips it.
+    /// Strength of the highlight blend; `<= 0` or NaN skips it.
     pub highlight_mix: f64,
-    /// The third color-float: output weights of `r`, `g`, `b`.
+    /// Output weights of `r`, `g`, `b`.
     pub color_mixing: [f32; 3],
 }
 
 impl HnParams {
-    /// The arguments the native mixing worker passes, from `m_ColorMixing` as stored in
-    /// `NoiseParams` (doubles, rounded to `f32` as native `fcvt` does).
+    /// The parameters of the monochrome denoise, from the mixer weights in
+    /// `NoiseParams` (rounded to `f32`).
     pub fn monochrome_denoise(color_mixing: [f64; 3]) -> Self {
         Self {
             highlight_weights: [0.03125, 0.03125, 0.9375],
@@ -153,7 +152,7 @@ mod tests {
         x ^ (x >> 16)
     }
 
-    /// Same generator as the native harness.
+    /// The input generator of the reference values.
     fn pixel(seed: u32, index: u32, pattern: u32) -> f32 {
         let h = mix32(seed.wrapping_mul(0x9e37_79b9) ^ index);
         let h2 = mix32(h ^ 0x5bd1_e995);

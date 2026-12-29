@@ -253,7 +253,7 @@ impl LibraryView {
 
     /// Re-read everything from the database (after import/sync, …) – in the background; the result is adopted in a later
     /// frame. Test runs load right away.
-    pub(super) fn reload(&mut self) {
+    pub(crate) fn reload(&mut self) {
         if self.loader.foreground {
             self.reload_now();
             return;
@@ -373,6 +373,7 @@ impl LibraryView {
         }
         let gone = &self.reassigned;
         self.textures.retain(|(f, _), _| !gone.contains_key(f));
+        self.stored_small.clear();
         self.requested.retain(|(f, _)| !gone.contains_key(f));
         self.preview_failed.retain(|f| !gone.contains_key(f));
         if self.large_requested.is_some_and(|f| gone.contains_key(&f)) {
@@ -454,7 +455,6 @@ impl LibraryView {
             self.start_facets(g, source);
         }
         self.query_for = None;
-        self.smart_counts.clear();
         self.source_changed();
         self.refilter = !defer;
         self.background_set = false;
@@ -524,6 +524,11 @@ impl LibraryView {
     /// The first load is still running (start): the grid shows a quiet loading state.
     pub(super) fn first_loading(&self) -> bool {
         !self.loader.first_done && self.db.is_some()
+    }
+
+    /// Has the library been opened and read once (every migration is done)?
+    pub fn is_read(&self) -> bool {
+        self.db.is_some() && self.loader.first_done
     }
 
     /// Reloads still to come (the list is not final yet)?

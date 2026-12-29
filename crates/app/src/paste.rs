@@ -258,6 +258,7 @@ pub fn merge(dst: &Settings, src: &Settings, g: &Groups) -> Settings {
     if on("Film") {
         s.film = src.film.clone();
         s.look_origin = src.look_origin.clone();
+        s.mono_film_from_layers = src.mono_film_from_layers;
         s.bypass.film = src.bypass.film;
     }
     if on("Objektivkorrekturen") {
@@ -375,7 +376,7 @@ mod tests {
         assert_eq!(merge(&dst, &src, &Groups::from_names(["Effekte"])).atmosphere, dst.atmosphere);
     }
 
-    /// A bitmap mask is pending on another photo; the photo it was copied from keeps its raster (audit 1.12: pasting
+    /// A bitmap mask is pending on another photo; the photo it was copied from keeps its raster (before: pasting
     /// onto a selection that holds the source left its mask without a raster).
     #[test]
     fn the_source_photo_keeps_its_rasters() {
@@ -387,7 +388,7 @@ mod tests {
         assert!(crate::raster_fill::has_empty_leaf(&Some(other)));
     }
 
-    /// Audit 1.7 B3: the wide-angle correction travels, its field of view never (the target keeps its own; unknown
+    /// The wide-angle correction travels, its field of view never (the target keeps its own; unknown
     /// stays unknown until the target's file gives it).
     #[test]
     fn wide_angle_keeps_target_focal_length() {

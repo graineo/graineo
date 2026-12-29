@@ -4,9 +4,9 @@
 //! - the status in the title bar and the activity list (pause, resume, cancel with a question, remove from the queue,
 //!   go on after a crash, discard),
 //! - the result as a message in the title bar (green/yellow/red) that stays until it is clicked – also over a restart
-//!   (setting `importResults`); the result window only on that click (E3),
+//!   (setting `importResults`); the result window only on that click,
 //! - previews and a throttled reload of the library while batches come in, the develop preset at the end,
-//! - the question when quitting during an import and the system notice when graineo is not in front (E4).
+//! - the question when quitting during an import and the system notice when graineo is not in front.
 //!
 //! The service is started once per run of the app; test runs (`GRAINEO_DATA_DIR`) load the open journals only with
 //! `GRAINEO_IMPORT_RESUME` (screenshots of other views stay without an import).
@@ -20,7 +20,7 @@ use library::import_service::{self as svc, Event, Halt, OrderView, Service, Stat
 
 /// The reload of the library while orders run comes at most this often (the end reloads at once).
 const RELOAD_EVERY: Duration = Duration::from_secs(15);
-/// Above this many photos only the small previews go first; the large ones wait in the quiet background (G14).
+/// Above this many photos only the small previews go first; the large ones wait in the quiet background.
 const BIG_ORDER: usize = 2000;
 
 /// A finished order the user has not looked at yet.
@@ -92,7 +92,7 @@ enum Ask {
 pub(crate) struct ImportStatus {
     service: Option<Service>,
     snapshot: svc::Snapshot,
-    /// per order: staged thumbnails of the window (source → JPEG of the small level), taken when queued (G8)
+    /// per order: staged thumbnails of the window (source → JPEG of the small level), taken when queued
     staged: HashMap<String, HashMap<PathBuf, PathBuf>>,
     /// photos of batches waiting for the next reload (copy, original), and their orders
     waiting: Vec<(String, PathBuf, PathBuf)>,
@@ -115,7 +115,7 @@ impl ImportStatus {
         self.service.as_ref()
     }
 
-    /// Keep the results not looked at yet over a restart (E3).
+    /// Keep the results not looked at yet over a restart.
     fn save_notes(&self) {
         library::settings::set(NOTES_KEY, serde_json::Value::Array(self.notes.iter().map(Note::to_json).collect()));
     }
@@ -162,7 +162,7 @@ fn tidy_staged() {
     }
 }
 
-/// Test aids of the service, only with `GRAINEO_DATA_DIR` (see AGENTS.md).
+/// Test aids of the service, only with `GRAINEO_DATA_DIR`.
 fn hooks() -> svc::Hooks {
     let mut h = svc::Hooks::default();
     if engine::env::var_os("GRAINEO_DATA_DIR").is_none() {
@@ -329,8 +329,8 @@ impl LibraryView {
         }
         // the rest of the photos and the previews: at once
         self.import_reload_with_previews();
-        // "Hinzufügen": the folder added is expanded, selected and in view in FOLDERS after the reload (folder model F2;
-        // not while a folder is viewed: a selection from "Ansehen" stays in the viewed folder)
+        // "Hinzufügen": the folder added is expanded, selected and in view in FOLDERS after the reload
+        // (not while a folder is viewed: a selection from "Ansehen" stays in the viewed folder)
         if mode == Mode::InPlace && e.added > 0 && self.viewed_folder().is_none() {
             if let Some(src) = source.clone().filter(|q| q.is_dir()) {
                 self.reveal_after_reload(src);
@@ -562,7 +562,7 @@ impl LibraryView {
         Some((o.registered, o.photos))
     }
 
-    /// graineo quits: the running order notes it and goes on at the next start (E1).
+    /// graineo quits: the running order notes it and goes on at the next start.
     pub fn import_quit(&self) {
         if let Some(s) = self.import_status.service() {
             s.quit();

@@ -292,7 +292,7 @@ mod tests {
         let _ = sysdirs::vfs::remove_dir_all(&folder);
     }
 
-    /// The left panel keeps its state per view (user 11.12.2026): closed on a photo, the grid keeps it open and the
+    /// The left panel keeps its state per view: closed on a photo, the grid keeps it open and the
     /// next photo opens with it closed; the panel shown follows the view in the same frame, without sliding.
     #[test]
     fn left_panel_remembers_grid_and_photo_apart() {

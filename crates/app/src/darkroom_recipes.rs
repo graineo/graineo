@@ -1,4 +1,4 @@
-//! Darkroom, phase 3: recipe book. A recipe holds the complete film settings
+//! Darkroom: recipe book. A recipe holds the complete film settings
 //! (`settings.film`: film, development, push, paper, grade, tone, matte, grain, format, taking filter,
 //! brightness, border) under a name. User recipes live in the same store as the other
 //! presets (`presets.json`, scope `Film`), the film recipes of the library appear as
@@ -109,6 +109,7 @@ impl App {
                     // the recipe the film came from is stored with the photo's settings (mark "changed")
                     self.entries[index].settings.look_origin = Some(origin);
                     self.entries[index].settings.film = f;
+                    self.entries[index].settings.mono_film_from_layers = true;
                     self.darkroom.recipes.message = crate::tr("Rezept geladen.").into();
                 }
             }
@@ -492,7 +493,7 @@ mod tests {
         assert_eq!(app.current.as_ref().unwrap().index, anchor);
         assert_eq!(app.strip_ext, Some((anchor, visible[pos + 2])));
         assert!(visible[pos..=pos + 2].iter().all(|&i| app.entries[i].selected));
-        app.step(true, false);
+        app.step(true);
         assert!(app.entries.iter().all(|e| !e.selected));
         assert_eq!(app.lib.active_image(), Some(app.entries[visible[pos + 3]].image));
         assert!(app.strip_ext.is_none());

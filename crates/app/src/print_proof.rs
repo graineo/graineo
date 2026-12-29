@@ -412,7 +412,7 @@ impl App {
         let sp = &mut self.print_room.proof;
         let mut on = sp.on && available;
         // without a printer profile the switch stays clickable: a click shows where the profile is chosen (Ausgabe →
-        // Farbe, opened and highlighted) instead of switching the soft proof on (user: a locked switch was a riddle)
+        // Farbe, opened and highlighted) instead of switching the soft proof on (a locked switch would be a riddle)
         let r = lr::switch_label(ui, &mut on, crate::tr("Softproof"));
         lr::hover_tip(ui, &r, if available { "Zeigt die Seite so, wie der Drucker sie mit dem gewählten Profil wiedergibt" } else { "Softproof braucht ein Druckerprofil: Klick zeigt die Wahl unter Ausgabe → Drucker" });
         // test hook (own data folder only): GRAINEO_PRINT_REVEAL=<s> asks for the printer choice once after s seconds

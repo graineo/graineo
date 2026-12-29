@@ -1,4 +1,4 @@
-//! Register of the sections of the trays (1.8.0, rebuild of the section system, step S1).
+//! Register of the sections of the trays.
 //!
 //! One static list of every section a tray draws ([`SECTIONS`]): its tray, its stable English key (stored in
 //! `settings.json`) and its German title (the translation key it is drawn with). The list stands in the default order
@@ -11,8 +11,7 @@
 //! sections can move into zones of the side panels ([`movable`]), and the check that what a tray
 //! draws in a frame is registered and in register order ([`check_code_order`], used by the monkey test and the tests;
 //! the dispatch keeps the order, so it catches sections drawn past it),
-//! and the start state of every section (open or closed when never opened or closed, [`default_open`]; step S7, before
-//! an argument of every call site).
+//! and the start state of every section (open or closed when never opened or closed, [`default_open`]).
 //!
 //! Sections outside a tray (the library's left panel, sections in another section's body, the Look tool) and a tool's
 //! own groups (the corrections of a mask) only open and close: they stand in [`PLAIN`] and [`LOCAL`] with their start
@@ -80,8 +79,8 @@ impl SectionDef {
 /// a tray hands its sections to its dispatch in any order (`sections::dispatch`), they are drawn in the user's order,
 /// and sections the user never moved stand where this list has them.
 pub static SECTIONS: &[SectionDef] = &[
-    // Develop → Edit (`App::develop_sections`, `raw_app`), in the order a photographer typically works (user
-    // 04.12.2026; until 1.8.0-test.9 the order of the code, `store::EDIT_ORDER_BEFORE_1_8`, migrated in `store::load`)
+    // Develop → Edit (`App::develop_sections`, `raw_app`), in the order a photographer typically works (before
+    // 1.8 the order of the code, `store::EDIT_ORDER_BEFORE_1_8`, migrated in `store::load`)
     s("edit", "favorites", "Favoriten"),
     // light & tone
     s("edit", "white_balance", "Weißabgleich"),
@@ -103,7 +102,7 @@ pub static SECTIONS: &[SectionDef] = &[
     c("edit", "color_casts", "Ausgebrannte Lichter"),
     // look
     c("edit", "effects", "Effekte"),
-    // hidden in 1.11 (user decision), switch `atmosphere` ([`develop::experimental`])
+    // hidden in 1.11, switch `atmosphere` ([`develop::experimental`])
     hidden("edit", "atmosphere", "Atmosphäre", develop::atmosphere::EXPERIMENT),
     // calibration: Sigma, colour only
     c("edit", "layer_mixer", "Schichtmischer"),
@@ -393,7 +392,7 @@ mod tests {
         }
     }
 
-    /// The start states moved from the call sites into the register (step S7): as the call sites had them.
+    /// The start states moved from the call sites into the register: as the call sites had them.
     #[test]
     fn start_states_as_at_the_call_sites_before() {
         develop::experimental::with(&["atmosphere"], start_states_as_at_the_call_sites_before_all)
@@ -415,7 +414,7 @@ mod tests {
         assert_eq!(local("nothing"), None);
     }
 
-    /// The Edit tray's default order (user 04.12.2026): favourites; light & tone; colour; detail; corrections; look;
+    /// The Edit tray's default order: favourites; light & tone; colour; detail; corrections; look;
     /// calibration.
     #[test]
     fn the_edit_tray_stands_in_the_order_a_photographer_works() {

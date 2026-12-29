@@ -53,6 +53,7 @@ pub fn waiting_tasks() -> Vec<Task> {
         (Chore::Lens, Rank::Library, crate::tr("Objektivnamen lesen")),
         (Chore::Faces, Rank::Faces, crate::tr("Gesichter")),
         (Chore::Vectors, Rank::Vectors, crate::tr("Suchvektoren")),
+        (Chore::Denoise, Rank::Denoise, crate::tr("KI-Entrauschen")),
     ] {
         let c = open(chore);
         if c > 0 {
@@ -109,6 +110,7 @@ fn rank_of(c: library::upkeep::Chore) -> Rank {
         Chore::Series => Rank::Series,
         Chore::Vectors => Rank::Vectors,
         Chore::Masks => Rank::Masks,
+        Chore::Denoise => Rank::Denoise,
         _ => Rank::Library,
     }
 }

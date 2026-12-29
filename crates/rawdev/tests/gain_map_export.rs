@@ -1,4 +1,4 @@
-//! The gain map of an export (decision of 10.12.2026): a photo with a gain map of its own, unedited, keeps the
+//! The gain map of an export: a photo with a gain map of its own, unedited, keeps the
 //! original's map – without developing the scene again and without decoding the written JPEG – and the export carries
 //! the same HDR information as the way before (scene developed, file decoded; map values compared). The file's map is
 //! read only when asked for; a finished image without HDR data gets no map, also with HDR switched on by hand.

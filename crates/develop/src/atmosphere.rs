@@ -6,7 +6,7 @@
 //! the rasters of the depth masks, see `masks::raster`: 65535 = nearest, 0 = farthest, scaled between the 1 % and
 //! 99 % quantile of the photo; the nearness ranks of the masks would spread the distances evenly and are no distance).
 //!
-//! **Hidden in 1.11** (user decision): the section is not shown unless the experimental switch `atmosphere` is on
+//! **Hidden in 1.11**: the section is not shown unless the experimental switch `atmosphere` is on
 //! ([`crate::experimental`]: `GRAINEO_EXPERIMENTAL=atmosphere` or `"experimental": ["atmosphere"]` in `settings.json`).
 //! Without the switch the fog is not effective either: [`active`] is false, so no stage computes it, even for a photo
 //! that carries fog settings (test data only: the field is unpublished). The settings keep being read and written

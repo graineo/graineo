@@ -169,11 +169,8 @@ impl Host for LibraryHost {
     fn in_photos_library(&self, path: &Path) -> bool {
         crate::apple_photos::in_photos_library(path)
     }
-    fn apple_current_version(&self, path: &Path) -> Option<PathBuf> {
-        crate::apple_photos::current_version(path)
-    }
-    fn photo_original(&self, path: &Path) -> Result<PathBuf, String> {
-        if crate::apple_photos::in_photos_library(path) { crate::apple_originals::original(path) } else { Ok(path.to_path_buf()) }
+    fn photo_file(&self, path: &Path) -> Result<PathBuf, String> {
+        crate::apple_versions::file_of(path)
     }
     fn original_name(&self, image: i64) -> Option<String> {
         let file = library_of_a_job().ok()?.file_of(image)?;

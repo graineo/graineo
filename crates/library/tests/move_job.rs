@@ -412,7 +412,7 @@ fn throughput() {
     let _ = std::fs::remove_dir_all(&dest);
 }
 
-/// Adding the folder around the source root folder of a paused job (audit 03.12.2026): the merge of the nested root
+/// Adding the folder around the source root folder of a paused job: the merge of the nested root
 /// folder would pull the job's folders away under it (it finds them by root folder path). It waits until the job is
 /// over; the job then finishes on its stored paths, and the root folders are merged afterwards.
 #[test]

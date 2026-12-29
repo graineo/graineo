@@ -219,7 +219,7 @@ mod tests {
     /// Real CAMF tables (dp Quattro sample) when available: 5400 K must be close to the daylight preset.
     #[test]
     fn real_tables_near_daylight() {
-        // GRAINEO_TEST_QUATTRO = path of a dp Quattro X3F (e.g. testbilder/dp1q/…); skipped without it
+        // GRAINEO_TEST_QUATTRO = path of a dp Quattro X3F; skipped without it
         let Some(p) = std::env::var_os("GRAINEO_TEST_QUATTRO") else { return };
         let Ok(f) = x3f::X3fFile::open(std::path::Path::new(&p)) else { return };
         let Ok(camf) = f.camf() else { return };

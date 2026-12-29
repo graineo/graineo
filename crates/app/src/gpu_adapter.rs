@@ -101,7 +101,7 @@ fn software_selector() -> egui_wgpu::NativeAdapterSelectorMethod {
 /// another adapter, also Mesa's OpenGL of that card, can draw); otherwise the high-performance choice.
 pub fn window_selector() -> Option<egui_wgpu::NativeAdapterSelectorMethod> {
     // macOS has no software renderer of its own (the test hook keeps Metal); for a measurement with lavapipe (Mesa's
-    // Vulkan on the processor, `WGPU_BACKEND=vulkan`, see AGENTS.md) the same selector applies
+    // Vulkan on the processor, `WGPU_BACKEND=vulkan`) the same selector applies
     let mac_without = cfg!(target_os = "macos") && !std::env::var("WGPU_BACKEND").is_ok_and(|b| b.contains("vulkan"));
     if crate::graphics_api::software_active() && !mac_without {
         return Some(software_selector());

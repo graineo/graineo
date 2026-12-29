@@ -1,5 +1,5 @@
 //! HEIC/HEIF without a decoder: the library built without its `heic` feature (the browser build carries no HEVC
-//! decoder, see the web-version plan). Same interface as the decoder module (`heif_lib.rs`): nothing is
+//! decoder). Same interface as the decoder module (`heif_lib.rs`): nothing is
 //! recognised as HEIF, so the fallback reader treats such files like any format it does not know (no size from the
 //! decoder, no pixels).
 

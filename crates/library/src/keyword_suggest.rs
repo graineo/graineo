@@ -1,4 +1,4 @@
-//! Suggestions for ordering a flat keyword collection (decision 4 B): never applied by themselves. The dialog
+//! Suggestions for ordering a flat keyword collection: never applied by themselves. The dialog
 //! "Stichwörter ordnen …" lists them unchecked; only what is checked is applied, after a report and a backup of the
 //! library, as one ⌘Z step.
 //!
@@ -29,7 +29,7 @@ const TOGETHER_MIN: usize = 10;
 /// Share of the photos of A that also carry B.
 const TOGETHER_SHARE: f64 = 0.95;
 /// A target carried by more than this share of all photos with keywords describes a whole situation ("Familie",
-/// "Zuhause"), not a parent term: no "together" suggestion below it. Measured on the user's library (16.11.2026):
+/// "Zuhause"), not a parent term: no "together" suggestion below it. Measured on a large library:
 /// without it, "Mutter → Familie", "Spielmatte → Zuhause".
 const TOGETHER_MAX_TARGET: f64 = 0.05;
 

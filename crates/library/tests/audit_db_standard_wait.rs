@@ -1,4 +1,4 @@
-//! Audit 1.10 (N4): does `Db::standard()` (96 call sites in the UI) wait for a writer? Opening a connection and reading
+//! Does `Db::standard()` (96 call sites in the UI) wait for a writer? Opening a connection and reading
 //! with a long write transaction open elsewhere must stay fast (WAL: readers never wait for writers). One test per
 //! process: it sets the data folder.
 

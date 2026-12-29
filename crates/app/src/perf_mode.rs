@@ -18,7 +18,7 @@
 //! - before the first measurements from the hardware (performance cores, processor kind) as a start value.
 //!
 //! Temporary states – on battery, Low Power Mode, heat, memory critical – are a **saving state** of their own
-//! ([`saving`], decision of the owner 10.12.2026): they never change what the photo on screen shows (a strong computer
+//! ([`saving`]): they never change what the photo on screen shows (a strong computer
 //! on battery still shows the exact image), only the work in the background – nothing computed ahead, no whole image
 //! while resting, fewer photos kept in memory (`detail_plan::plan_for`). Memory pressure "Warn" only stops the work
 //! ahead ([`memory_short`]).
@@ -183,13 +183,12 @@ pub struct Tuning {
     /// "Rechenanzeige: Immer" (⌃⌥I) shows it after 0.3 s
     pub spinner_after: f64,
     /// weak computers: the fitted view of a Merrill / Quattro photo stays on the own preview until the exact base is
-    /// asked for (zoom, base sliders, export); `false` = the base follows after `saving_base_dwell` (decision of the
-    /// user 09.12.2026: on, comparison images in the report of the planner; the one place to switch a format off)
+    /// asked for (zoom, base sliders, export); `false` = the base follows after `saving_base_dwell` (the
+    /// one place to switch a format off)
     pub weak_preview_merrill: bool,
     pub weak_preview_quattro: bool,
     /// weak computers without saving state (on mains power, not Low Power Mode, not hot, memory not critical): zoomed
-    /// in and no input for this long (s), the rest of the photo is computed in the background (`detail_plan::whole_after_crop`; decision of
-    /// the owner 10.12.2026)
+    /// in and no input for this long (s), the rest of the photo is computed in the background (`detail_plan::whole_after_crop`)
     pub weak_mains_rest: f64,
 }
 
@@ -677,7 +676,7 @@ pub fn record(m: engine::perf_probe::Measured) {
 /// Temporary cause from the system state (pure, tests): Low Power Mode, heat, critical memory, battery – in this
 /// order. Memory pressure "Warn" (frequent on a 16-GB Mac) is no cause: it only saves memory ([`memory_short`]: nothing
 /// ahead, fewer photos kept), the photo on screen keeps the class it has – its base comes at once, a cache hit too
-/// (check of 09.12.2026, B1: every Sigma photo waited 2 s under "Warn").
+/// (before: every Sigma photo waited 2 s under "Warn").
 pub fn temporary_cause(on_battery: bool, low_power: bool, thermal: Option<&str>, pressure: pools::platform::Pressure) -> Option<Cause> {
     if low_power {
         Some(Cause::LowPower)
@@ -886,7 +885,7 @@ mod tests {
     }
 
     /// The class the planner gets: from the measurement, the hardware or the choice – "Genau" is strong, "Sparsam" weak;
-    /// a temporary state (battery, Low Power Mode, heat, memory critical) changes it never (decision of 10.12.2026).
+    /// a temporary state (battery, Low Power Mode, heat, memory critical) changes it never.
     #[test]
     fn class_follows_the_tier_and_its_cause() {
         use crate::detail_plan::Class;

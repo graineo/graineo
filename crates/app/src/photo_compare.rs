@@ -343,7 +343,7 @@ impl Compare {
         // a photo taken in (⌘-click in the filmstrip): it gets the focus and the fields show the page holding it
         let added = (!before.is_empty()).then(|| self.images.iter().copied().filter(|x| !before.contains(x)).last()).flatten();
         // the same photos in another order (the strip opened a series, so members moved): the window follows the
-        // order of the strip, unless fields were set by hand (QA 1.5.0-test.5: "Felder 1,4,5,6 von 6")
+        // order of the strip, unless fields were set by hand (before: "Felder 1,4,5,6 von 6")
         let reordered = added.is_none() && before.len() == self.images.len() && before != self.images && before.iter().all(|x| self.images.contains(x));
         if let Some(a) = added.filter(|a| !self.fields.contains(a)) {
             self.focus = Some(a);
@@ -384,7 +384,7 @@ impl Compare {
             }
         }
         // the fields keep the strip's order in this very frame (Develop draws right after the swap; the next
-        // `follow` would sort them and the photos would jump a frame later – QA matrix 20.11.2026)
+        // `follow` would sort them and the photos would jump a frame later)
         let reference = self.reference;
         let images = &self.images;
         self.fields.sort_by_key(|x| if Some(*x) == reference { -1 } else { images.iter().position(|y| y == x).map_or(i64::MAX, |p| p as i64) });
@@ -500,7 +500,7 @@ pub fn choose_fields(images: &[i64], current: &[i64], focus: Option<i64>, refere
     }
     let n = images.len();
     // fill as one window in selection order that holds the focus: 1–4 of 5 with the cover (3) focused, not 3, 4, 5, 1
-    // (QA 1.5.0-test.5: the fields of the same series changed from run to run)
+    // (before: the fields of the same series changed from run to run)
     let at = focus.and_then(|f| images.iter().position(|&x| x == f)).unwrap_or(0);
     let start = if at < max { 0 } else { at + 1 - max };
     for k in 0..n {
@@ -915,7 +915,7 @@ impl Tournament {
             self.now.phase += 1;
             self.now.requeued.clear();
             // candidates of the next runoff: lost directly to one of the places so far – or to a photo put out with
-            // "Beide raus", which leaves its beaten ones without a place otherwise (QA matrix 20.11.2026) – not
+            // "Beide raus", which leaves its beaten ones without a place otherwise – not
             // placed, not out
             let placed: Vec<i64> = self.now.places.iter().flatten().copied().collect();
             let mut next: Vec<i64> = Vec::new();
@@ -951,7 +951,7 @@ mod tests {
         assert_eq!(choose_fields(&[1, 3], &[1, 2, 3], Some(1), None, 4), vec![1, 3]);
     }
 
-    /// QA test.5 repeat: the fields follow the order of the strip when it changes (a series opened in the strip moved
+    /// The fields follow the order of the strip when it changes (a series opened in the strip moved
     /// its members), and a photo taken in shows on the page that holds it.
     #[test]
     fn fields_follow_the_strip_order_and_show_a_photo_taken_in() {
@@ -974,7 +974,7 @@ mod tests {
         assert_eq!(c.fields.iter().collect::<std::collections::HashSet<_>>(), kept.iter().collect());
     }
 
-    /// QA 1.5.0-test.5: five photos, four fields – which are shown is said ("1–4") and the others are reached by
+    /// Five photos, four fields – which are shown is said ("1–4") and the others are reached by
     /// paging, also for a selection that is no series.
     #[test]
     fn more_photos_than_fields_page_through() {
@@ -1189,7 +1189,7 @@ mod tests {
         assert!(t.places()[0] == Some(1));
     }
 
-    /// QA matrix: ← (1 beats 2), = (1 and 3 tie), → (4 beats 1), "Beide raus" (4 and 5): 3 won, and 1 and 2 – beaten
+    /// ← (1 beats 2), = (1 and 3 tie), → (4 beats 1), "Beide raus" (4 and 5): 3 won, and 1 and 2 – beaten
     /// by a photo that is out now – got no place at all (rejected by "Übernehmen" without ever meeting 3).
     #[test]
     fn both_out_keeps_the_beaten_in_the_running() {
@@ -1204,7 +1204,7 @@ mod tests {
         assert!(t.is_out(4) && t.is_out(5));
     }
 
-    // ───────────────────────────── permutation tests (QA matrix of the comparison)
+    // ───────────────────────────── permutation tests of the comparison
 
     /// Small deterministic random source (xorshift), so a failing seed can be run again.
     struct Rng(u64);

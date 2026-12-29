@@ -67,7 +67,7 @@ fn grid_selects_several_photos_with_cmd_shift_and_band() {
     }
     assert!(a.in_grid());
     // under load the thumbnails arrive late and the grid lays its cells out anew (learned aspect ratios): wait until
-    // the cells stand still, else a click lands on the neighbour of the photo meant (audit 1.7)
+    // the cells stand still, else a click lands on the neighbour of the photo meant
     let mut still = 0;
     let mut last = a.lib.test_cells.clone();
     while still < 15 {

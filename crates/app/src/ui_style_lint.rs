@@ -73,7 +73,7 @@ fn every_allowed_slider_uses_the_app_track() {
 
 /// A label + segmented row built by hand (`field_label` and a segmented choice next to each other) is reported:
 /// such rows go through `lr::labeled_segmented`, which puts the label above the segments when the panel is too
-/// narrow for both side by side (user, 02.12.2026).
+/// narrow for both side by side.
 #[test]
 fn labeled_segment_rows_come_from_lr() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -109,7 +109,7 @@ fn labeled_segment_rows_come_from_lr() {
     assert!(found.is_empty(), "label + segmented choice built by hand (use lr::labeled_segmented):\n{}", found.join("\n"));
 }
 
-/// Sections come from the one section API (`sections::Section`, step S7 of the section rebuild): the former functions
+/// Sections come from the one section API (`sections::Section`): the former functions
 /// `lr::section*` and the hand-overs to "the next section with this title" (`head_action`, `head_auto*`,
 /// `head_menu_extra*`, `head_menu_custom`) must not come back, anywhere – `lr.rs` included.
 #[test]
@@ -159,7 +159,7 @@ fn sections_come_from_the_one_api() {
 }
 
 /// The section system keeps no depth counters of its own (one context stack, `sections::context`) and reads its test
-/// hooks in one place (`sections::test_hooks`), 1.8.0 rebuild step S9.
+/// hooks in one place (`sections::test_hooks`).
 #[test]
 fn sections_use_one_context_and_one_place_for_test_hooks() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

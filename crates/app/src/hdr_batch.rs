@@ -573,7 +573,7 @@ mod tests {
         assert!(pending(12) && pending(11) && !pending(10));
         *state() = State::default();
         assert_eq!(position(11), None);
-        // B13: a batch counts as running from the moment it is asked for, not only once the library has created it
+        // a batch counts as running from the moment it is asked for, not only once the library has created it
         assert!(!active());
         assert!(reserve());
         assert!(active(), "reserved: a second one is refused");

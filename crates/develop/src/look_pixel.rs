@@ -51,6 +51,30 @@ pub(crate) fn digital_grain_amount(s: &Settings) -> f32 {
     if s.grain_kind == crate::settings::GrainKind::Digital { s.grain_amount.clamp(0.0, 1.0) } else { 0.0 }
 }
 
+/// Strength of the digital grain in a picture of `scale` full pixels per pixel, relative to full resolution: the loop
+/// samples the noise at one point of the pixel, the export averaged down holds the mean over all its full pixels. The
+/// factor is the ratio of the two standard deviations of the noise (two lattices, `cell` and half of it, the second
+/// weighted by `rough`); 1 at full resolution and in enlarged crops.
+fn averaged_grain(cell: f32, rough: f32, scale: f32) -> f32 {
+    if scale <= 1.0 {
+        return 1.0;
+    }
+    // autocorrelation of bilinear value noise along one axis at distance `d` cells (cubic B-spline)
+    let spline = |d: f32| match d.abs() {
+        d if d < 1.0 => 2.0 / 3.0 - d * d + 0.5 * d * d * d,
+        d if d < 2.0 => (2.0 - d).powi(3) / 6.0,
+        _ => 0.0,
+    };
+    let reach = scale.ceil() as i32;
+    // variance of the mean of `scale` neighbouring full pixels, relative to one point; both axes alike
+    let kept = |cell: f32| {
+        let axis = (-reach..=reach).map(|j| (scale - j.abs() as f32).max(0.0) * spline(j as f32 / cell)).sum::<f32>() / (scale * scale * spline(0.0));
+        axis * axis
+    };
+    let (coarse, fine) = ((1.0 - 0.5 * rough).powi(2), rough * rough);
+    ((coarse * kept(cell) + fine * kept(cell * 0.5)) / (coarse + fine)).sqrt()
+}
+
 impl<'a> Plan<'a> {
     /// Does the loop draw the digital grain?
     #[cfg(test)]
@@ -69,10 +93,10 @@ impl<'a> Plan<'a> {
         let vig = s.vignette.clamp(-1.0, 1.0);
         // Grain size relative to the image width (at 4704 px: size 1 ≈ 1.6 px)
         let cell = (s.grain_size.clamp(0.3, 4.0) * 1.6 * geo.full_w as f32 / 4704.0).max(0.6);
-        // In the preview fine grains average out; dampen the strength accordingly
+        // a smaller render shows the grain of the full resolution averaged down ([`averaged_grain`])
         // the film grain without a film is a pass of its own after the loop ([`crate::free_grain`])
         let amount = digital_grain_amount(s);
-        let grain_amp = amount * 0.16 * (cell / geo.scale.max(1.0)).min(1.0).sqrt();
+        let grain_amp = amount * 0.16 * averaged_grain(cell, s.grain_rough.clamp(0.0, 1.0), geo.scale);
         Plan {
             width,
             height,

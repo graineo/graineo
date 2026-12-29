@@ -222,6 +222,15 @@ pub struct GrainParams {
     /// show the same grain. `None` = original behaviour (numpy MT19937 stream on the CPU).
     #[serde(default)]
     pub origin: Option<[u32; 3]>,
+    /// graineo: pixels of the full picture per pixel of this render (preview: > 1). The grain is then that of the
+    /// full-resolution render averaged down (`spektrafilm_gpu::GrainClasses::averaged_down`); `blur` stays in pixels
+    /// of this render. Only for grain fixed in place (`origin`). 1 = original behaviour (bit-identical).
+    #[serde(default = "default_one")]
+    pub full_pixels: f32,
+    /// graineo: unsharp mask of the scan at full resolution (`[sigma in full pixels, amount]`), for the strength of the
+    /// averaged grain; only read when `full_pixels` > 1.
+    #[serde(default)]
+    pub full_sharpening: [f32; 2],
     /// graineo: polydisperse emulsion – crystal size classes with their own area, speed and grain
     /// size (large crystals are more sensitive: coarser grain at low density, finer at high density).
     /// `None` = original single-size model (bit-identical).
@@ -288,6 +297,8 @@ impl Default for GrainParams {
             n_sub_layers: 1,
             monochrome: false,
             origin: None,
+            full_pixels: 1.0,
+            full_sharpening: [0.0; 2],
             size_classes: None,
             use_sublayers: false,
         }

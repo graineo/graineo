@@ -77,7 +77,7 @@ pub fn section(ui: &mut egui::Ui, s: &mut Settings, index: usize, off: &mut bool
     }
 }
 
-/// The mask block below the graph (user, 30.11.2026): left a 2 × 2 grid of four equally long short sliders (smoothing
+/// The mask block below the graph: left a 2 × 2 grid of four equally long short sliders (smoothing
 /// | edges, mask exposure | contrast; name above the track, value right-aligned), right a narrow column with the two
 /// symbol buttons "Tonwerte am Bild einstellen" (T) and "Maske zeigen" side by side, level with the first slider row,
 /// and "Anpassen" (fit exposure and contrast to the photo's zone histogram, one ⌘Z) as wide as both below them, level
@@ -408,7 +408,7 @@ fn graph(ui: &mut egui::Ui, s: &mut Settings, index: usize) {
     // this photo, and while the graph stays on screen (a collapsed section or another view ends it)
     let prev: Option<Selection> = ui.data(|d| d.get_temp(sel_id));
     // "stayed on screen": drawn in the previous pass. Counted in passes, not in time: egui draws no frame while nothing
-    // happens, so a pause of the user (holding a point still, resting before an arrow key) is no gap (EricDN, 1.6.x:
+    // happens, so a pause of the user (holding a point still, resting before an arrow key) is no gap (before:
     // holding the button still dropped the point)
     let pass = ui.ctx().cumulative_pass_nr();
     let seen = {
@@ -1093,7 +1093,7 @@ mod tests {
         assert_eq!(s.keep(3, false, false), None);
     }
 
-    /// EricDN (DPReview, 1.6.x): holding a point with the button down and the pointer still dropped the selection. A
+    /// Regression: holding a point with the button down and the pointer still dropped the selection. A
     /// held point stays selected from the press to the release, even when the graph counts as unseen in between.
     #[test]
     fn a_held_point_stays_selected_until_release() {

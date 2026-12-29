@@ -111,7 +111,7 @@ fn adopting_sets_flags_and_cover_and_one_undo_takes_all_back() {
 }
 
 /// A tournament of a free selection (no series compared as a whole) whose winner lies in a series with photos that did
-/// not play: the winner still becomes the cover of its series, and ⌘Z brings the old cover back (QA 10, N-A5).
+/// not play: the winner still becomes the cover of its series, and ⌘Z brings the old cover back.
 #[test]
 fn the_winner_becomes_cover_of_its_series_also_when_not_all_of_it_played() {
     assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");

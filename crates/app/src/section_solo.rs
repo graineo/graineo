@@ -1,4 +1,4 @@
-//! Solo mode of the section headers (user, 03.12.2026): one switch for all panels (Settings → Interface, the menu ⋮
+//! Solo mode of the section headers: one switch for all panels (Settings → Interface, the menu ⋮
 //! and the right-click menu of every section header; stored as `sectionSolo` in `settings.json`, default off, owned by
 //! `sections::runtime`). While it is on, opening a section closes the other sections of its group – the surface it
 //! lies on: its tray in this view, a zone, a field alone, the groups of a tool such as the mask corrections

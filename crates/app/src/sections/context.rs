@@ -1,4 +1,4 @@
-//! The context stack of the section system (1.8.0 rebuild): what is
+//! The context stack of the section system: what is
 //! being drawn around the code running now, the one implicit hand-over of the sections. The containers push a level
 //! while their content is drawn – a column of cards ([`super::card::column`]), a collection of sticky headers
 //! ([`crate::sticky::scope`], or a host where nothing sticks, [`crate::sticky::without`]), a tray

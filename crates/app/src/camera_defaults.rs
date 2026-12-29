@@ -796,7 +796,7 @@ mod tests {
         assert_eq!(plan(false, true, true, false, false, false, true, false, true, true), Nothing, "virtual copy");
         assert_eq!(plan(false, true, false, true, false, false, true, false, true, true), Nothing, "SIGMA Photo Pro start values");
         assert_eq!(plan(false, true, false, false, false, true, true, false, true, true), Nothing, "merged (HDR) photo");
-        // EricDN: "Lichter neutral" was missing on photos with Lightroom data and on RAWs without a camera name
+        // before: "Lichter neutral" was missing on photos with Lightroom data and on RAWs without a camera name
         assert_eq!(plan(false, true, false, false, true, false, true, false, true, true), HighlightOnly, "Lightroom handover");
         assert_eq!(plan(false, true, false, false, false, false, true, false, false, false), Prefs, "RAW without camera name");
         // Philipp (forum): phone JPEG/HEIC get their own camera default, nothing else

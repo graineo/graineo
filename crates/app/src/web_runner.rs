@@ -1,4 +1,4 @@
-//! Browser runner (web version, phase 2): graineo's interface in a dedicated worker.
+//! Browser runner (web version): graineo's interface in a dedicated worker.
 //!
 //! eframe's web runner needs a DOM canvas on the page's main thread; here the interface worker owns an
 //! `OffscreenCanvas` the page transferred, draws with egui-wgpu over WebGPU and receives input as messages

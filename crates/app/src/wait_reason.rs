@@ -41,7 +41,7 @@ pub enum Reason {
 pub struct Inputs {
     pub gpu_setups: Vec<(&'static str, Instant)>,
     /// the system reports critical memory pressure (it swaps: every job for the photo waits for memory). "Warn" does
-    /// not count – nothing of the photo on screen waits for it (`perf_mode::temporary_cause`, check of 09.12.2026, B2)
+    /// not count – nothing of the photo on screen waits for it (`perf_mode::temporary_cause`)
     pub memory_critical: bool,
     /// gates with a visible waiter that are held: (name, holding thread, held for)
     pub blocked_gates: Vec<(&'static str, Option<String>, Duration)>,
@@ -67,7 +67,7 @@ pub fn decide(i: &Inputs) -> Option<Reason> {
     i.dwell.clone().map(Reason::Dwell)
 }
 
-/// The reason the line beside the photo names (user, 09.12.2026: "ruhig" – nothing that comes and goes): by default
+/// The reason the line beside the photo names ("ruhig" – nothing that comes and goes): by default
 /// only the work the photo waits for (a job, a gate, the GPU setup), never a state of the system such as memory
 /// pressure – that one only with "Rechenanzeige: Immer" (⌃⌥I) and in the log.
 pub fn shown_reason(i: &Inputs, always: bool) -> Option<Reason> {
@@ -292,7 +292,7 @@ mod tests {
         assert_eq!(decide(&d), Some(Reason::Dwell("Sparen".into())));
     }
 
-    /// Check of 09.12.2026 (B2): pressure "Warn" and the base running – the line names the base, not memory.
+    /// Pressure "Warn" and the base running – the line names the base, not memory.
     #[test]
     fn warn_pressure_names_the_running_job() {
         let i = Inputs { memory_critical: false, jobs: vec![job(Phase::Base, "Foveon-Basis rechnen", "spp-1")], ..Default::default() };
@@ -301,7 +301,7 @@ mod tests {
         assert_eq!(decide(&c), Some(Reason::Memory));
     }
 
-    /// User 09.12.2026: memory never shows beside the photo by default, only with "Rechenanzeige: Immer".
+    /// Memory never shows beside the photo by default, only with "Rechenanzeige: Immer".
     #[test]
     fn memory_only_in_the_indicator_on_request() {
         let i = Inputs { memory_critical: true, jobs: vec![job(Phase::Base, "Foveon-Basis rechnen", "spp-1")], ..Default::default() };

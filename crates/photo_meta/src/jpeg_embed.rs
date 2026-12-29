@@ -1,8 +1,7 @@
 //! Replaces the embedded metadata of a finished JPEG *file* (the XMP packet in APP1 and the IPTC-IIM block in the
 //! Photoshop resources of APP13) and nothing else. Pure bytes in, bytes out: no files, no platform code.
 //!
-//! This is the one place that changes a photo of the person (option "Metadaten in JPEG-Dateien schreiben", see
-//! the project notes), so it refuses whenever it is not sure:
+//! This is the one place that changes a photo of the person (option "Metadaten in JPEG-Dateien schreiben"), so it refuses whenever it is not sure:
 //! - Every byte outside the replaced segments stays as it is: EXIF (incl. MakerNote), ICC, JFIF, other APPn, COM, the
 //!   image data and everything after the end of the image (see [`image_key`]).
 //! - The only structure that depends on absolute positions is the Multi-Picture index (APP2 `MPF`): its size and
@@ -64,7 +63,7 @@ impl std::fmt::Display for Refusal {
     }
 }
 
-/// Kinds of data after the end of the image that are accepted (Besitzerentscheidung E12: everything else refused).
+/// Kinds of data after the end of the image that are accepted (everything else is refused).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrailerKind {
     /// further images of a Multi-Picture file (the index is adjusted)
@@ -555,7 +554,7 @@ fn segment(marker: u8, id: &[u8], payload: &[u8]) -> Result<Vec<u8>, Refusal> {
 }
 
 /// Does the Multi-Picture index account for everything after the end of the first image? Bytes of no image of the index
-/// (other than zero padding) are data of an unknown kind (Besitzerentscheidung E12).
+/// (other than zero padding) are data of an unknown kind.
 fn mpf_accounts_for_trailer(d: &[u8], lay: &Layout, m: &Mpf) -> bool {
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     for i in 1..m.n {

@@ -21,6 +21,7 @@ use crate::store;
 use crate::foreign_label_map::Program;
 use crate::foreign_sidecar::Owner;
 use crate::meta_source::MetaSource;
+use crate::text_fields::Own;
 use crate::xmp::{Lightroom, ReadResult};
 
 type R<T> = Result<T, String>;
@@ -152,12 +153,13 @@ fn read_listed(db: &Db, it: &Item, place: &Place, fixed: Option<MetaSource>, pen
     let own = g.sidecar_of(it.id);
     let default_values = || crate::xmp::Values::default();
     let owner_texts = g.owner_texts();
+    let own_texts = if g.owner == it.id { owner_texts.clone() } else { g.texts_of_file(it.id) };
     let result = match (own, resolved.is_empty()) {
         (Some(p), _) if p.values.is_some() => (ReadResult::Ok(resolved.over(p.values.clone().unwrap_or_else(default_values))), p.mtime),
         (Some(p), true) => (ReadResult::Broken, p.mtime),
         (Some(p), false) => (ReadResult::Ok(resolved.over(default_values())), p.mtime),
         (None, false) => (ReadResult::Ok(resolved.over(default_values())), None),
-        (None, true) if owner_texts.is_empty() => return None,
+        (None, true) if owner_texts.is_empty() && own_texts.is_empty() => return None,
         // nothing but texts to take over (the camera JPEG's own for a RAW)
         (None, true) => (ReadResult::Missing, None),
     };
@@ -168,7 +170,6 @@ fn read_listed(db: &Db, it: &Item, place: &Place, fixed: Option<MetaSource>, pen
         (Some(Owner::Foreign(p)), Some(xp)) if resolved.rating_from.as_ref().is_some_and(|o| o.path() == xp) => Some((p, xp)),
         _ => None,
     };
-    let own_texts = if g.owner == it.id { owner_texts.clone() } else { own.map(|p| p.texts.clone()).unwrap_or_default() };
     Some(Content {
         own_sidecar: own.is_some(),
         develop: text.and_then(crate::xmp::develop_from_text),
@@ -206,15 +207,16 @@ pub(crate) fn foreign_label_beside(path: &Path, format: &str, lists: &mut Listin
     }))
 }
 
-/// Fill the empty texts of the original of `file` from `texts` (first value per field; own values stay).
+/// Fill the texts of the original of `file` that were never set from `texts` (first value per field; own values stay, an
+/// emptied field stays empty). The value `""` is a text emptied in graineo ([`crate::xmp::CLEARED`]).
 fn fill_texts(db: &Db, file: i64, texts: &[(crate::meta_fields::FieldId, String)], taken: &mut Vec<&'static str>) -> R<()> {
     let Some(image) = db.conn.query_row("SELECT id FROM image WHERE file=?1 AND copy IS NULL", [file], |r| r.get::<_, i64>(0)).ok() else { return Ok(()) };
     // filling a text is no change made in graineo: `image.changed` (which says "the rating is the user's own") stays
     let changed: Option<i64> = db.conn.query_row("SELECT changed FROM image WHERE id = ?1", [image], |r| r.get(0)).map_err(f)?;
     let mut filled = false;
     for (id, v) in texts {
-        if crate::text_fields::get(&db.conn, image, *id).is_none() {
-            crate::text_fields::put_quiet(&db.conn, image, *id, Some(v))?;
+        if crate::text_fields::own(&db.conn, image, *id) == Own::Unset {
+            crate::text_fields::put_quiet(&db.conn, image, *id, &Own::from_stored(Some(v.clone())))?;
             taken.push("Texte");
             filled = true;
         }

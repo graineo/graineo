@@ -2,7 +2,7 @@
 //! (`Source::Browse`), the left panel starts with the block "ORDNER ANSEHEN" (view_folder_tree.rs `view_section`): the
 //! folder with its path, a menu with "Unterordner einbeziehen", "Bewertungen als XMP" and "Ordner neu
 //! einlesen", ✕ to close it, its subfolders, the limit note and a row "n Fotos · m neu" (the filter) with "+ Hinzufügen"; a help card in the menu explains what
-//! is saved where. Below it the library stays open (1.8, user: BIBLIOTHEK, ORDNER, SAMMLUNGEN as in the library). The
+//! is saved where. Below it the library stays open (BIBLIOTHEK, ORDNER, SAMMLUNGEN as in the library). The
 //! former band below the top bar is gone; everything it offered is in the block.
 //!
 //! Only presentation: what is stored (develop edits always as a sidecar next to the photo, ratings only with the
@@ -72,7 +72,7 @@ mod tests {
         let library_before = b.library_photo_count();
         b.browse_folder(&dir, None);
         assert_eq!(b.viewed_folder(), Some(dir.as_path()));
-        // review 5.3: the viewed photos never count as library photos ("Alle Fotos"); other tests may share the data
+        // The viewed photos never count as library photos ("Alle Fotos"); other tests may share the data
         // folder's library, so compare with the count before viewing
         assert_eq!(b.visible.len(), 2);
         assert_eq!(b.library_photo_count(), library_before);

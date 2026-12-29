@@ -46,9 +46,6 @@ pub fn unavailable_reason<C: CameraClass + ?Sized>(cal: Option<&C>, s: &Settings
     if !crate::film::stock(&s.film.stock).is_some_and(|f| f.monochrome) {
         return Some("Nur bei Schwarzweißfilm.");
     }
-    if s.monochrome {
-        return Some("Nicht im Schwarzweiß-Modus der Kamera.");
-    }
     None
 }
 
@@ -59,7 +56,7 @@ pub fn grain_balance_reason<C: CameraClass + ?Sized>(cal: Option<&C>, s: &Settin
         Some(cal) if camera_supported(cal) => {}
         _ => return Some("Nur für Sigma-Merrill-Fotos: Für andere Kameras fehlt die Rauschmessung."),
     }
-    if s.monochrome {
+    if s.monochrome && !s.mono_film_wants_layers() {
         return Some("Nicht im Schwarzweiß-Modus der Kamera.");
     }
     None
@@ -67,7 +64,16 @@ pub fn grain_balance_reason<C: CameraClass + ?Sized>(cal: Option<&C>, s: &Settin
 
 /// Is the film exposed from the layers for these settings?
 pub fn applies(cal: &(impl CameraClass + ?Sized), s: &Settings) -> bool {
-    s.film.is_active() && s.film.layer_exposure && s.view == crate::View::Developed && unavailable_reason(Some(cal), s).is_none()
+    s.film.is_active() && s.film.layer_exposure && s.view == crate::View::Developed && (!s.monochrome || s.mono_film_from_layers) && unavailable_reason(Some(cal), s).is_none()
+}
+
+/// The settings the output stage computes with: a film exposed from the layers needs them in colour, also in the
+/// black-and-white treatment (its result is black and white either way, and the same as in the colour treatment).
+pub(crate) fn treatment<'a>(cal: &Calibration, s: &'a Settings) -> std::borrow::Cow<'a, Settings> {
+    match s.monochrome && applies(cal, s) {
+        true => std::borrow::Cow::Owned(Settings { monochrome: false, ..s.clone() }),
+        false => std::borrow::Cow::Borrowed(s),
+    }
 }
 
 /// Layer weights and the sensor noise they pass on.

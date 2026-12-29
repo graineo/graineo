@@ -54,7 +54,7 @@ fn sc(c: &Choice) -> Scope {
 }
 
 fn choice(parts: &[Part], mode: KeywordMode) -> Choice {
-    Choice { parts: parts.iter().copied().collect(), keywords: mode }
+    Choice::of(parts.iter().copied(), mode)
 }
 
 /// Everything the paste can touch, per photo (to compare before and after ⌘Z).
@@ -89,7 +89,7 @@ fn parts_come_from_the_catalogue() {
     // the choice round-trips through the settings value; unknown keys are dropped
     let c = choice(&[Part::Contact, Part::Rating], KeywordMode::Replace);
     assert_eq!(Choice::from_json(&c.to_json()), c);
-    assert_eq!(Choice::from_json(&serde_json::json!({"parts": ["texts", "nonsense"]})).parts, [Part::Texts].into_iter().collect());
+    assert_eq!(Choice::from_json(&serde_json::json!({"parts": ["texts", "nonsense"]})), choice(&[Part::Texts], KeywordMode::Add));
     assert_eq!(Choice::from_json(&serde_json::Value::Null), Choice::default());
 }
 
@@ -187,9 +187,11 @@ fn empty_values_are_skipped() {
     assert_eq!(r, (3, 5));
     // a source with nothing chosen gives an empty clip
     assert!(capture(db, 22, &Scope::of_choice(&all)).unwrap().is_empty());
-    let counts = counts(db, 20).unwrap();
-    assert_eq!(counts.iter().find(|c| c.0 == Part::Texts).unwrap().1, 1);
-    assert_eq!(counts.iter().find(|c| c.0 == Part::Rating).unwrap().1, 1);
+    let draft = Draft::new(capture(db, 20, &Scope::everything()).unwrap(), all);
+    assert_eq!(draft.count(Part::Texts), (1, 1));
+    assert_eq!(draft.count(Part::Rating), (1, 1));
+    assert_eq!(draft.count(Part::Keywords), (0, 0));
+    assert_eq!(draft.total(), 2);
 }
 
 /// The source's value read from the file (not set in graineo) is copied as shown; ⌘Z takes the target back to its
@@ -294,4 +296,84 @@ fn section_blocks() {
     assert_eq!(some.summary(), vec!["Titel", "Stadt"]);
     let all = Scope::of_choice(&choice(&Part::ALL, KeywordMode::Replace));
     assert_eq!(all.summary(), vec!["Stichwörter", "ersetzen", "Titel und Beschreibung", "Urheber und Rechte", "Kontakt des Urhebers", "Ort", "Bewertung und Etikett"]);
+}
+
+/// A part partly chosen: single items, remembered by their catalogue keys; all items are the whole part again, so
+/// that a field the catalogue gains later comes along.
+#[test]
+fn single_items_of_a_part_and_the_settings() {
+    let mut c = choice(&[Part::Texts, Part::Keywords], KeywordMode::Replace);
+    c.toggle(Item::Text(FieldId::Headline));
+    c.toggle(Item::Text(FieldId::City));
+    c.toggle(Item::Label);
+    assert!(c.has(Item::Text(FieldId::Title)) && !c.has(Item::Text(FieldId::Headline)) && c.has(Item::Label) && !c.has(Item::Stars));
+    let v = c.to_json();
+    assert_eq!(v, serde_json::json!({"parts": ["keywords"], "fields": ["title", "description", "city", "label"], "keywords": "replace"}));
+    assert_eq!(Choice::from_json(&v), c);
+    c.toggle(Item::Text(FieldId::Headline));
+    assert_eq!(c.pick(Part::Texts), Some(&Pick::Whole));
+    c.toggle(Item::Label);
+    assert_eq!(c.pick(Part::Rating), None);
+    // the settings of 1.12.2 (whole parts only); unknown fields are dropped, a whole part wins over its fields
+    let old = serde_json::json!({"parts": ["keywords", "rights"], "keywords": "add"});
+    assert_eq!(Choice::from_json(&old), choice(&[Part::Keywords, Part::Rights], KeywordMode::Add));
+    let odd = serde_json::json!({"parts": ["texts"], "fields": ["title", "fromTheFuture", "fileName", "stars"]});
+    let c = Choice::from_json(&odd);
+    assert_eq!((c.pick(Part::Texts), c.pick(Part::Rating)), (Some(&Pick::Whole), Some(&Pick::Items([Item::Stars].into_iter().collect()))));
+    assert_eq!(c.pick(Part::Rights), None);
+    // every item has a key of its own
+    let keys: Vec<&str> = Part::ALL.into_iter().flat_map(Part::items).map(Item::key).collect();
+    assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), keys.len());
+}
+
+/// The dialog's draft on a library photo: one field, the label alone and one keyword go over, nothing else; one undo
+/// puts everything back. In the class of the app's writer thread for the user's changes.
+#[test]
+fn a_draft_copies_exactly_what_is_ticked() {
+    let _user = crate::conn::as_user();
+    let l = lib("draft");
+    let db = &l.db;
+    let (rom, hund) = (kw(db, &["Orte", "Rom"]), kw(db, &["Hund"]));
+    for id in text_fields::editable_fields().filter(|id| *id != FieldId::State) {
+        text_fields::set(&db.conn, &[20], id, Some(&format!("Q-{id:?}"))).unwrap();
+    }
+    set_kw(db, 20, &[rom, hund]);
+    db.conn.execute("UPDATE image SET stars = 4, label = 2 WHERE id = 20", []).unwrap();
+    db.conn.execute("UPDATE image SET stars = 1 WHERE id = 21", []).unwrap();
+    let before = state(db, &[21, 22]);
+    let mut d = Draft::new(capture(db, 20, &Scope::everything()).unwrap(), choice(&[Part::Location], KeywordMode::Add));
+    assert_eq!((d.tick(Part::Location), d.count(Part::Location)), (Tick::On, (4, 4)));
+    assert!(!d.has_value(Item::Text(FieldId::State)));
+    d.toggle_part(Part::Location);
+    assert_eq!((d.tick(Part::Location), d.total()), (Tick::Off, 0));
+    assert!(d.clip().is_empty() && d.clip().scope.is_empty());
+    d.toggle(Item::Text(FieldId::City));
+    d.toggle(Item::Label);
+    d.toggle_keyword("Orte|Rom");
+    assert_eq!((d.tick(Part::Location), d.tick(Part::Rating), d.tick(Part::Keywords)), (Tick::Some, Tick::Some, Tick::Some));
+    assert_eq!((d.count(Part::Keywords), d.total()), ((1, 2), 3));
+    let clip = d.clip();
+    assert_eq!(clip.scope.summary(), vec!["Stichwörter", "ergänzen", "Stadt", "Farbetikett"]);
+    let out = paste(db, &clip, &[21, 22], false).unwrap();
+    for b in [21, 22] {
+        for id in text_fields::editable_fields() {
+            assert_eq!(text_fields::get(&db.conn, b, id).is_some(), id == FieldId::City, "{id:?}");
+        }
+        assert_eq!(keywords::ids_of(&db.conn, b).unwrap(), vec![rom]);
+    }
+    let r: (i64, i64) = db.conn.query_row("SELECT stars, label FROM image WHERE id = 21", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(r, (1, 2));
+    undo(db, &out.undo, false).unwrap();
+    assert_eq!(state(db, &[21, 22]), before);
+    // the last keyword out leaves the part; a partly chosen part becomes whole first
+    d.toggle_keyword("Orte|Rom");
+    assert_eq!(d.tick(Part::Keywords), Tick::Off);
+    d.toggle_part(Part::Location);
+    assert_eq!(d.tick(Part::Location), Tick::On);
+    // a whole part with an empty field names only what it carries
+    assert_eq!(d.clip().scope.summary(), vec!["Ortsteil", "Stadt", "Land", "Ländercode", "Farbetikett"]);
+    // "Feld kopieren": the caption row is the description
+    let one = capture(db, 20, &Scope::field(FieldId::Caption)).unwrap();
+    assert_eq!(one.texts, vec![(FieldId::Description, "Q-Description".to_string())]);
+    assert_eq!(one.scope.summary(), vec!["Beschreibung"]);
 }

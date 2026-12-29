@@ -24,8 +24,8 @@ pub fn get(name: &str) -> &'static str {
         })
 }
 
-/// FNV-1a over the little-endian f32 bits of the raster (the recorded hashes use `to_le_bytes` order). Matches the
-/// archived native-oracle hashes.
+/// FNV-1a over the little-endian f32 bits of the raster (the recorded hashes use `to_le_bytes` order). The same
+/// form as the stored reference hashes.
 pub fn fnv1a_f32(values: &[f32]) -> u64 {
     let mut hash = 0xcbf29ce484222325_u64;
     for value in values {

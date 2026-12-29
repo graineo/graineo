@@ -1617,10 +1617,11 @@ pub(crate) fn merge_rows(tx: &rusqlite::Transaction, s: i64, t: i64) -> Result<(
                     tx.execute("INSERT OR REPLACE INTO image_rating_own(image, time) SELECT ?2, coalesce((SELECT time FROM image_rating_own WHERE image = ?1), ?3)", params![si, ti, b.3]).map_err(f)?;
                 }
             }
-            tx.execute("UPDATE image SET caption = (SELECT caption FROM image WHERE id = ?1) WHERE id = ?2 AND coalesce(caption, '') = ''", params![si, ti]).map_err(f)?;
-            // title, copyright and the own text fields the same way (filled where the staying photo has none)
-            tx.execute("UPDATE image SET copyright = (SELECT copyright FROM image WHERE id = ?1) WHERE id = ?2 AND coalesce(copyright, '') = ''", params![si, ti]).map_err(f)?;
-            tx.execute("INSERT OR IGNORE INTO image_meta(image, title) SELECT ?2, title FROM image_meta WHERE image = ?1 AND coalesce(title, '') <> ''", params![si, ti]).map_err(f)?;
+            tx.execute("UPDATE image SET caption = (SELECT caption FROM image WHERE id = ?1) WHERE id = ?2 AND caption IS NULL", params![si, ti]).map_err(f)?;
+            // title, copyright and the own text fields the same way (filled where the staying photo has none; '' = emptied
+            // by the user, on either side a state of its own: `text_fields::Own`)
+            tx.execute("UPDATE image SET copyright = (SELECT copyright FROM image WHERE id = ?1) WHERE id = ?2 AND copyright IS NULL", params![si, ti]).map_err(f)?;
+            tx.execute("INSERT INTO image_meta(image, title) SELECT ?2, title FROM image_meta WHERE image = ?1 AND title IS NOT NULL ON CONFLICT(image) DO UPDATE SET title = excluded.title WHERE title IS NULL", params![si, ti]).map_err(f)?;
             crate::text_fields::copy_missing(&tx, si, ti).map_err(f)?;
             tx.execute("UPDATE image SET keywords_time = max(coalesce(keywords_time, 0), (SELECT coalesce(keywords_time, 0) FROM image WHERE id = ?1)) WHERE id = ?2", params![si, ti]).map_err(f)?;
             let t_faces: i64 = tx.query_row("SELECT count(*) FROM face WHERE image = ?1", [ti], |r| r.get(0)).map_err(f)?;
@@ -1735,12 +1736,24 @@ mod merge_tests {
         db.conn.execute("INSERT INTO develop_state(file, copy, settings, settings_time) VALUES(?1, '', '{\"own\":1}', 100), (?1, 'Kopie 1', '{\"copy\":1}', 100)", [s]).unwrap();
         db.conn.execute("INSERT INTO develop_state(file, copy, lr_develop) VALUES(?1, '', 'lr')", [t]).unwrap();
         db.conn.execute("INSERT INTO develop_step(file, copy, seq, time, kind, patch) VALUES(?1, '', 0, 1, 'start', '{}'), (?1, 'Kopie 1', 0, 1, 'start', '{}')", [s]).unwrap();
+        // texts: an emptied field is a state of its own, on the row that goes and on the one that stays
+        use crate::meta_fields::FieldId as F;
+        use crate::text_fields::{own, restore, Own};
+        let image = |d: i64| db.conn.query_row("SELECT id FROM image WHERE file = ?1 AND copy IS NULL", [d], |r| r.get::<_, i64>(0)).unwrap();
+        let (si, ti) = (image(s), image(t));
+        for id in [F::Title, F::Caption, F::Copyright, F::City] {
+            restore(&db.conn, id, &[(si, Own::Text("Quelle".into())), (ti, Own::Cleared)]).unwrap();
+        }
+        restore(&db.conn, F::Instructions, &[(si, Own::Cleared)]).unwrap();
         let tx = db.conn.unchecked_transaction().unwrap();
         merge_rows(&tx, s, t).unwrap();
         tx.commit().unwrap();
         let get = |copy: &str| db.conn.query_row("SELECT settings, lr_develop FROM develop_state WHERE file = ?1 AND copy = ?2", params![t, copy], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?))).unwrap();
         assert_eq!(get(""), (Some("{\"own\":1}".into()), Some("lr".into())));
         assert_eq!(get("Kopie 1").0.as_deref(), Some("{\"copy\":1}"));
+        for id in [F::Title, F::Caption, F::Copyright, F::City, F::Instructions] {
+            assert_eq!(own(&db.conn, ti, id), Own::Cleared, "{id:?}");
+        }
         // the histories go with the develop states
         let steps: i64 = db.conn.query_row("SELECT count(*) FROM develop_step WHERE file = ?1", [t], |r| r.get(0)).unwrap();
         assert_eq!(steps, 2);

@@ -1,6 +1,6 @@
 //! Group "Korn" in the section "Effekte" of the Edit tray.
 //!
-//! One grain per state, one owner (user 18.12.2026, variant A): without a film the group shows the effects grain
+//! One grain per state, one owner: without a film the group shows the effects grain
 //! (`grain_amount`, `grain_size`, and per kind `grain_rough` / `grain_model_free`) with the choice "Art": "Film"
 //! (silver grain of the film model, [`develop::free_grain`], the default since 1.12) or "Digital" (value noise,
 //! `grain_rough`, look stage); always four rows, so the group keeps its height. With an active film it shows the film's own grain
@@ -130,7 +130,7 @@ pub(crate) fn draw(ui: &mut egui::Ui, s: &mut Settings, facts: Option<&RawFacts>
 
 /// "Kornverlauf" of the film grain without a film (`grain_model_free`, "" = like film), greyed out without grain.
 fn free_model(ui: &mut egui::Ui, s: &mut Settings) {
-    ui.add_enabled_ui(s.grain_amount > 0.0, |ui| {
+    lr::locked(ui, crate::lock_reason::needs(s.grain_amount, "Korn").as_deref(), |ui| {
         let mut model = if s.grain_model_free == film::GRAIN_EVEN { film::GRAIN_EVEN } else { "" };
         let tips = ["Korngröße überall gleich, wie im Filmmodell spektrafilm", "Korn wie bei echtem Film: gröber in den Schatten, feiner in den Lichtern (an Filmscans gemessen)"];
         ui.add_space(lr::SLIDER_AIR);
@@ -151,7 +151,7 @@ const DIGITAL_ROW_EXTRA: f32 = 6.0;
 
 /// "Kornverlauf" (grain model) as in the Film Lab, greyed out without grain.
 fn film_model(ui: &mut egui::Ui, f: &mut FilmSettings) {
-    ui.add_enabled_ui(f.grain > 0.0, |ui| {
+    lr::locked(ui, crate::lock_reason::needs(f.grain, "Korn").as_deref(), |ui| {
         let mut model = film::grain_model(f);
         let tips = ["Korngröße überall gleich, wie im Filmmodell spektrafilm", "Korn wie bei echtem Film: gröber in den Schatten, feiner in den Lichtern (an Filmscans gemessen)"];
         ui.add_space(lr::SLIDER_AIR);

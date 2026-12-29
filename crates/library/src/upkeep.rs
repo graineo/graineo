@@ -1,5 +1,4 @@
-//! Upkeep of the library: one lean planner for the work nobody waits for (1.9.0, decisions E4, E8, E13 of the
-//! background-work concept).
+//! Upkeep of the library: one lean planner for the work nobody waits for (1.9.0).
 //!
 //! - **Every kind of background work is a [`Chore`]** and asks here before each piece ([`piece`], [`wait_for`]); a thread
 //!   holds the [`Piece`] while it works. A background connection demands it: a write block without one is an error in
@@ -65,12 +64,15 @@ pub enum Chore {
     Care,
     /// metadata written into JPEG files: only the common pause holds it
     Embed,
+    /// neural denoising of photos the user left before it was complete
+    Denoise,
 }
 
-const COUNT: usize = 19;
+const COUNT: usize = 20;
 const ALL: [Chore; COUNT] = [
     Chore::Raster, Chore::Header, Chore::Lens, Chore::Index, Chore::Faces, Chore::Offline, Chore::Vectors, Chore::Series, Chore::Sync, Chore::Sidecars,
     Chore::Pairs, Chore::NotInCatalog, Chore::ApplePhotos, Chore::Developed, Chore::Masks, Chore::Styles, Chore::Scores, Chore::Care, Chore::Embed,
+    Chore::Denoise,
 ];
 
 impl Chore {
@@ -82,9 +84,9 @@ impl Chore {
         self as usize
     }
 
-    /// Faces, offline copies, vectors, scores: only one of them computes at a time, they take turns.
+    /// Faces, offline copies, vectors, scores, neural denoising: only one of them computes at a time, they take turns.
     pub fn fair(self) -> bool {
-        matches!(self, Chore::Faces | Chore::Offline | Chore::Vectors | Chore::Scores)
+        matches!(self, Chore::Faces | Chore::Offline | Chore::Vectors | Chore::Scores | Chore::Denoise)
     }
 
     /// Computes for long or needs much memory.
@@ -150,7 +152,7 @@ pub enum Wait {
     Job(JobKind),
     /// memory is short
     Memory,
-    /// quiet mode (battery, low-power mode, heat; E7): mass work pauses
+    /// quiet mode (battery, low-power mode, heat): mass work pauses
     Quiet,
     /// the user paused this chore or all background work ([`set_chore_paused`], [`set_paused`])
     User,
@@ -246,12 +248,12 @@ pub fn memory_short() -> bool {
     short
 }
 
-/// Open work from which a chore counts as mass work (paused in quiet mode, E7).
+/// Open work from which a chore counts as mass work (paused in quiet mode).
 pub const MASS: usize = 2000;
 
 static QUIET: AtomicBool = AtomicBool::new(false);
 
-/// Quiet mode on or off (the app follows the power state, decision E7: automatic, no setting).
+/// Quiet mode on or off (the app follows the power state: automatic, no setting).
 pub fn set_quiet(on: bool) {
     QUIET.store(on, Ordering::Relaxed);
 }
@@ -505,6 +507,23 @@ pub fn may_run(c: Chore) -> Result<(), Wait> {
     r
 }
 
+/// May chore `c` work on what is on screen right now? Such a piece does not wait for earlier chores, turns or the quiet
+/// mode; the pauses of the user, a job that holds the chore (export, import) and short memory stop it like any other.
+pub fn may_run_visible(c: Chore) -> Result<(), Wait> {
+    gate()?;
+    may_run_visible_at(&gates(), c, &Around::now())
+}
+
+fn may_run_visible_at(g: &Gates, c: Chore, around: &Around) -> Result<(), Wait> {
+    if g.paused[c.idx()] {
+        return Err(Wait::User);
+    }
+    if around.memory_short && c.heavy() {
+        return Err(Wait::Memory);
+    }
+    around.jobs.iter().find(|j| j.0.holds(c)).map_or(Ok(()), |j| Err(Wait::Job(j.0)))
+}
+
 /// The user asked for this chore explicitly ("Neu berechnen"): until it reports [`done`] it does not wait for earlier
 /// chores, the turns of the fair group, quiet mode, a job or memory; only the user's pause stops it. Wakes the
 /// upkeep thread. Ends the pause of this chore.
@@ -600,7 +619,7 @@ pub fn done(c: Chore) {
     g.release(c);
 }
 
-/// Is `path` on a drive an import is copying to right now (E8)?
+/// Is `path` on a drive an import is copying to right now?
 pub fn on_import_target(path: &std::path::Path) -> bool {
     let targets = crate::import_service::target_volumes();
     !targets.is_empty() && targets.contains(&crate::relink::volume_root(path))
@@ -627,7 +646,7 @@ impl Progress {
     }
 }
 
-/// Time still to go from the share done and the active time, only once it is reliable (decision E5): at least 10 %
+/// Time still to go from the share done and the active time, only once it is reliable: at least 10 %
 /// done and 30 s active; otherwise `None` (the display says "läuft seit …"). The one formula for upkeep work.
 pub fn remaining(fraction: f32, active: Duration) -> Option<Duration> {
     (fraction >= 0.1 && fraction < 1.0 && active >= Duration::from_secs(30)).then(|| active.mul_f32((1.0 - fraction) / fraction))
@@ -637,13 +656,13 @@ pub fn remaining(fraction: f32, active: Duration) -> Option<Duration> {
 
 /// What the app decides for the upkeep thread.
 pub trait Pacer: Send + Sync {
-    /// pace of the next piece (quiet or fast, E3)
+    /// pace of the next piece (quiet or fast)
     fn pace(&self) -> Pace;
     /// something changed the app shows (capture dates, index built, done)
     fn changed(&self, e: Event);
     /// Wake the UI when the displayed background progress changes.
     fn status_changed(&self) {}
-    /// on mains power (mass work keeps the app from App Nap only then, E10)
+    /// on mains power (mass work keeps the app from App Nap only then)
     fn on_mains(&self) -> bool;
 }
 
@@ -864,12 +883,12 @@ fn post_process(s: &Shared, full_index: bool) -> Result<(), String> {
             None => s.wake.lock().unwrap_or_else(|e| e.into_inner()).full_index |= full_index,
         }
     }
-    // the header pass in pieces, after the previews of the grid (E4; with aging)
+    // the header pass in pieces, after the previews of the grid (with aging)
     let total = crate::header_pass::open_count(&db);
     let mut done = 0usize;
     report_open(Chore::Header, total);
     stage(&format!("header pass starts, {total} files open"));
-    // mass work on mains power: a hidden graineo is not throttled by App Nap (E10; the system may still sleep)
+    // mass work on mains power: a hidden graineo is not throttled by App Nap (the system may still sleep)
     let _awake = (total >= MASS && s.pacer.on_mains()).then(|| crate::platform::awake::KeepAwake::app_only("graineo: reading shooting data"));
     if total > 0 {
         set(Chore::Header, 0, total);
@@ -899,7 +918,7 @@ fn post_process(s: &Shared, full_index: bool) -> Result<(), String> {
         report_open(Chore::Header, 0);
     }
     stage("header pass done");
-    // the index: new photos and newly named places, incrementally in short blocks (E6)
+    // the index: new photos and newly named places, incrementally in short blocks
     if db.info("search_index").is_some() {
         set(Chore::Index, 0, 0);
         report_open(Chore::Index, 1);
@@ -922,7 +941,7 @@ fn post_process(s: &Shared, full_index: bool) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// A few files of the header chores do not wait for the previews; mass work does (decision E4 stays for it).
+    /// A few files of the header chores do not wait for the previews; mass work does.
     #[test]
     fn small_batches_go_first() {
         let mut g = Gates::default();
@@ -939,6 +958,22 @@ mod tests {
         assert_eq!(may_run_at(&mut g, Chore::Index, t0, &Around::default()), Err(Wait::Earlier(Chore::Header)));
         g.open[Chore::Faces.idx()] = 3;
         assert_eq!(may_run_at(&mut g, Chore::Faces, t0, &Around::default()), Err(Wait::Earlier(Chore::Raster)));
+    }
+
+    /// Work for the photos on screen goes before the order of the chores, never before the user's own work.
+    #[test]
+    fn work_on_screen_waits_only_for_the_user() {
+        let mut g = Gates::default();
+        let t0 = Instant::now();
+        let c = Chore::Developed;
+        g.open[Chore::Raster.idx()] = 5000;
+        assert_eq!(may_run_visible_at(&g, c, &Around::default()), Ok(()));
+        for kind in [JobKind::Export, JobKind::Import] {
+            assert_eq!(may_run_visible_at(&g, c, &Around { jobs: vec![(kind, t0)], memory_short: false }), Err(Wait::Job(kind)));
+        }
+        assert_eq!(may_run_visible_at(&g, c, &Around { jobs: vec![], memory_short: true }), Err(Wait::Memory));
+        g.paused[c.idx()] = true;
+        assert_eq!(may_run_visible_at(&g, c, &Around::default()), Err(Wait::User));
     }
 
     #[test]
@@ -959,7 +994,7 @@ mod tests {
         let import = Around { jobs: vec![(JobKind::Import, t0)], memory_short: false };
         assert_eq!(may_run_at(&mut g, Chore::Faces, t0, &import), Err(Wait::Job(JobKind::Import)));
         assert_eq!(may_run_at(&mut g, Chore::Faces, t0 + Duration::from_secs(1), &Around::default()), Ok(()));
-        // quiet mode holds back mass work only (E7)
+        // quiet mode holds back mass work only
         g.turn = None;
         g.open[Chore::Offline.idx()] = MASS;
         set_quiet(true);

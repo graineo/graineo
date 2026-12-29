@@ -1,484 +1,883 @@
-//! Automatic sky selection with a panoptic segmentation network: EoMT-S (T. Kerssies et al., "Your ViT is Secretly an
-//! Image Segmentation Model", CVPR 2025; MIT; DINOv2-S backbone, Apache-2.0) trained on COCO panoptic, exported to
-//! ONNX by graineo from the published weights (input, output and gate rule follow the sky of greycard, GPL-3.0-or-later,
-//! `sky.rs`, with attribution).
-//! The network labels every pixel with one of 133 classes; "sky" is class 119.
+//! Automatic sky selection: weights 0..1 for the sky of a photo, or the answer that there is none.
 //!
-//! 1. The picture runs on a long side of 640 px. Queries the network is sure about become the sky map: a soft
-//!    weight (share of the sure sky queries among all kept queries) and a label per pixel.
-//! 2. The gate decides "no sky in this picture" (see [`Gate`]): a query that is sure, a core of the sky region that
-//!    survives an erosion, enough labelled area, and contact with the top or a side of the frame. Pictures without
-//!    sky (a dragonfly, a leaf, an even dark backdrop, mist on a slope) are turned down there.
-//! 3. The edge: the network's map is coarse (grid 160 over 640, the soft map is bilinear on the logits); inside it,
-//!    pixels much darker than the sky around them (branches, tree tips, a dark ridge) leave ([`refine_dark`]).
+//! **Model**: EoMT-S, panoptic segmentation of the COCO classes at 640 px (weights MIT,
+//! `tue-mps/coco_panoptic_eomt_small_640_2x`; backbone DINOv2-S, Apache-2.0; Kerssies et al., "Your ViT is Secretly an
+//! Image Segmentation Model", CVPR 2025), an unchanged ONNX export run by `tract`. The preparation of the picture
+//! (long side 640, black at the right and bottom, ImageNet normalisation) is that of the published model. The file is a
+//! downloadable module; this crate only reads it.
 //!
-//! Measured (21.12.2026, 15 test photos): laying the edge with the click selection (MobileSAM, points from the core,
-//! cut to the network's region dilated by 12 px) did not pay. Cut to the region it gives the grid-shaped holes in clouds
-//! that the click selection makes on its own; used only in a band along the network's edge it leaves unselected rims
-//! (a 10 px gap above dune grass, white halos round a lighthouse, a strip at the frame edge), takes twice the time
-//! (≈ 2 s against ≈ 1 s) and needs a second module. The network's map with [`refine_dark`] is closed over clouds and
-//! follows trees and ridges to a few pixels.
+//! **Method**, in three steps:
+//! 1. [`Evidence`]: the semantic inference of MaskFormer (class probability × mask, summed over the queries) for "sky"
+//!    and for all classes together. Their quotient, the *share* of the sky, is a soft map of 160 × 160 cells without
+//!    the gaps a hard choice of one query per pixel leaves.
+//! 2. [`Gate`]: is that a sky at all? Decided by its area, its strength and by how sure the network is in the surest
+//!    quarter of it. A network that has to name a featureless picture often says "sky", but never surely.
+//! 3. [`refine`]: a cell covers 6 pixels of a 1024 px picture. Around the border of the map each pixel is therefore
+//!    compared with the colours of the sky and of the land *near it*; where these two do not differ enough (fog, snow
+//!    under clouds) the map of the network stays. Thin dark things (branches, wires) are looked for inside the sky, and
+//!    the sky behind trees from its border inwards, but not where the network sees something else behind them.
 //!
-//! No guided filter, no colour-line matte and no soft ramp over the depth: the depth estimate is not used for the sky.
-//! The result is a weight map in the size of the input picture; it never changes pixels. Constants carry their origin:
-//! measured on 15 test photos, 17.12.2026 (`docs/test-masken-modelle-2026-12-17.md`, section "EoMT-S").
+//! **Measured** (December 2026, M1 Pro, 6 threads, 1024 px long side; 366 pictures, sky found in 216; 66 of the others
+//! were chosen for having none: crops of land and fog, blurred pictures, walls and plain gradients): strength of the
+//! skies 0.88 to 1.18; certainty 0.83 to 1.00 for skies over a fifth of the picture and 0.60 to 1.00 for smaller ones;
+//! most pictures without sky have no cell above one half, the plain or nearly plain ones (grey, gradient, sand) reach
+//! 0.53 to 0.84 over the whole picture. One forest with gaps of 0.1 % sky counts as none. Time 0.35 to 0.6 s for the
+//! network (more on a busy machine) and 0.15 to 0.6 s for the edges, the most with large trees.
+//!
+//! **Known limits**: fog filling a valley under a sky is taken for sky; parts of the middle of
+//! a very large crown stay land with the sky behind them (see `ROUNDS`), and pale leaves before a white sky pass for it in
+//! part; the dark side of the moon and pale things on a pale sky follow the network.
 use std::path::Path;
 
 use image::RgbImage;
+use rayon::prelude::*;
 
 use crate::model_cache;
 use crate::runtime::{Input, Options, Tensor};
 
 /// File of the module (name in the module folder).
 pub const MODEL: &str = "eomt-s-coco-640.onnx";
-/// Long side and (square) size of the network input.
+/// Side of the square model input.
 pub const INPUT: usize = 640;
-/// Queries of the network, classes with "no object" (133 + 1), side of the mask grid.
-const QUERIES: usize = 200;
-const CLASSES: usize = 134;
-const MASK_GRID: usize = INPUT / 4;
-/// COCO panoptic class "sky-other-merged".
-pub const SKY_CLASS: usize = 119;
-/// A query is kept when its best class has at least this probability (17.12.2026).
-const KEEP: f32 = 0.5;
-/// A query counts as surely sky from this probability of the sky class (17.12.2026).
-const SURE: f32 = 0.98;
-/// Soft sky map above this, inside the labelled sky, is the core of the region (17.12.2026).
-const CORE_SOFT: f32 = 0.8;
-/// Gate: the core, after an erosion by [`ERODE`] of the long side, must cover this share of the picture (measured:
-/// the smallest sky of the 11 test photos with sky has a core of 2.7 %, the pictures without sky none).
-const CORE_MIN: f32 = 0.0025;
-/// Gate: labelled sky share (measured: smallest 4.6 %).
-const LABEL_MIN: f32 = 0.005;
-/// Erosion of the core, share of the long side.
-const ERODE: f32 = 0.01;
-/// Long side of the working grid of the sky map.
-const WORK: u32 = 1024;
-/// Floor of the sum of all kept masks under the soft sky share (see [`decode`]).
-const DEN_FLOOR: f32 = 0.05;
 
-/// Result: weights 0..1 in the size of the input (`None`: no sky found) and a short note for the measurement.
+/// Columns of the class logits: the 133 classes of COCO panoptic and "no object".
+const CLASSES: usize = 134;
+/// Column "no object".
+const NOTHING: usize = 133;
+/// Column of the class "sky-other-merged".
+const SKY: usize = 119;
+/// Columns of the classes the sky is seen through: flower, net, tree, fence.
+const VEIL: [usize; 4] = [88, 94, 116, 117];
+/// Columns of the ground, which takes on the colours of the sky (haze, snow, reflections, glare): gravel, playing field,
+/// railway, river, road, sand, sea, snow, water, floor, pavement, mountain, grass, dirt, rock.
+const GROUND: [usize; 15] = [90, 97, 98, 99, 100, 102, 103, 105, 113, 122, 123, 124, 125, 126, 130];
+/// Side of the mask logits.
+const GRID: usize = 160;
+/// Input pixels per mask cell.
+const CELL: f32 = (INPUT / GRID) as f32;
+
+/// Smallest sky, as a share of the picture (measured: gaps of a forest 0.003 are found, 0.001 is not worth a mask).
+const MIN_AREA: f32 = 0.002;
+/// Smallest mean strength of the sky (measured: skies from 0.94).
+const MIN_STRENGTH: f32 = 0.8;
+/// Certainty needed by a tiny sky, whose cells all lie at its border (measured: from 0.61) …
+const CERTAINTY_SMALL: f32 = 0.58;
+/// … and by one of [`LARGE`] and more; in between the limit rises evenly. False skies are plain pictures, taken for
+/// sky as a whole (measured: up to 0.84 at 100 %). A sky beside other things may be less sure: blurred, burnt out or
+/// black skies of 24 to 32 % reach 0.83 to 0.87, the limit is 0.73 to 0.77 there.
+const CERTAINTY_LARGE: f32 = 0.88;
+/// Share of the picture of a large sky.
+const LARGE: f32 = 0.5;
+
+/// What decides whether the picture has a sky at all.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Gate {
+    /// share of the picture where "sky" outweighs all other classes together
+    pub area: f32,
+    /// mean strength of "sky" there (1: one query is sure of class and mask)
+    pub strength: f32,
+    /// mean share of "sky" among all classes in the surest quarter of that area
+    pub certainty: f32,
+}
+
+impl Gate {
+    /// Is there a sky?
+    pub fn passes(&self) -> bool {
+        let needed = CERTAINTY_SMALL + (CERTAINTY_LARGE - CERTAINTY_SMALL) * (self.area / LARGE).min(1.0);
+        self.area >= MIN_AREA && self.strength >= MIN_STRENGTH && self.certainty >= needed
+    }
+}
+
+/// Result of [`find`].
 #[derive(Clone, Debug)]
 pub struct Found {
+    /// weights 0..1 in the size of the picture, row-major; `None`: no sky
     pub weights: Option<Vec<f32>>,
+    /// where the colours of the picture may decide, 0..1, same size (for [`crate::sky_edges`]); empty without a sky
+    pub open: Vec<f32>,
+    /// measured values for the log
     pub note: String,
     pub gate: Gate,
 }
 
-/// The values of the gate rule of one picture.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Gate {
-    /// highest probability of the sky class among the kept queries
-    pub sure: f32,
-    /// share of the picture of the core after the erosion
-    pub core: f32,
-    /// share of the picture labelled sky
-    pub label: f32,
-    /// the labelled sky touches the top edge or a side
-    pub touches: bool,
-}
-
-impl Gate {
-    /// Is there sky in the picture?
-    pub fn passes(&self) -> bool {
-        self.sure >= SURE && self.core >= CORE_MIN && self.label >= LABEL_MIN && self.touches
+/// Finds the sky of an upright 8-bit sRGB picture (any size; the app passes 1024 px). `models` is the folder of the
+/// module. `step` is told each [`crate::Step`] before it begins ([`crate::Step::Load`] only when the model is not kept
+/// from an earlier call); its answer `false` stops with [`crate::CANCELLED`].
+pub fn find(models: &Path, img: &RgbImage, step: &mut dyn FnMut(crate::Step) -> bool) -> Result<Found, String> {
+    if img.width() == 0 || img.height() == 0 {
+        return Err("empty image".into());
     }
-}
-
-/// The sky map of the network on the working grid.
-#[derive(Clone, Debug)]
-pub struct Prior {
-    pub width: usize,
-    pub height: usize,
-    /// share of the sure sky queries among the kept ones, weighted by their masks
-    pub soft: Vec<f32>,
-    /// the pixel is labelled sky (the kept query with the best score there is a sky query)
-    pub label: Vec<bool>,
-    /// highest probability of the sky class among the kept queries
-    pub sure: f32,
-}
-
-/// Input of the network: the picture on a long side of [`INPUT`] (bilinear, filtered when scaling down), at the top
-/// left of the square, ImageNet-normalised, the rest black (as the export expects); NCHW. And the size of the picture
-/// part.
-pub fn preprocess(img: &RgbImage) -> (Tensor, usize, usize) {
-    const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
-    const STD: [f32; 3] = [0.229, 0.224, 0.225];
-    let scale = INPUT as f32 / img.width().max(img.height()) as f32;
-    let (w, h) = (((img.width() as f32 * scale).round() as usize).clamp(1, INPUT), ((img.height() as f32 * scale).round() as usize).clamp(1, INPUT));
-    let small = image::imageops::resize(img, w as u32, h as u32, image::imageops::FilterType::Triangle);
-    let mut data = vec![0.0f32; 3 * INPUT * INPUT];
-    for c in 0..3 {
-        let plane = &mut data[c * INPUT * INPUT..(c + 1) * INPUT * INPUT];
-        plane.fill((0.0 - MEAN[c]) / STD[c]);
-        for y in 0..h {
-            for x in 0..w {
-                plane[y * INPUT + x] = (small.get_pixel(x as u32, y as u32)[c] as f32 / 255.0 - MEAN[c]) / STD[c];
-            }
-        }
-    }
-    (Tensor { shape: vec![1, 3, INPUT, INPUT], data }, w, h)
-}
-
-fn softmax(v: &[f32]) -> Vec<f32> {
-    let m = v.iter().copied().fold(f32::MIN, f32::max);
-    let e: Vec<f32> = v.iter().map(|x| (x - m).exp()).collect();
-    let s: f32 = e.iter().sum();
-    e.iter().map(|x| x / s).collect()
-}
-
-/// Sky map from the outputs of the network: class logits `1 × 200 × 134` and mask logits `1 × 200 × 160 × 160`;
-/// `rw × rh` is the picture part of the input ([`preprocess`]); the map is made on `ow × oh`.
-pub fn decode(class: &Tensor, masks: &Tensor, rw: usize, rh: usize, ow: usize, oh: usize) -> Result<Prior, String> {
-    if class.data.len() != QUERIES * CLASSES || masks.data.len() != QUERIES * MASK_GRID * MASK_GRID {
-        return Err(format!("unexpected network output {:?} {:?}", class.shape, masks.shape));
-    }
-    // the picture part of the mask grid (the rest is the black padding)
-    let (cw, ch) = (rw.div_ceil(4).clamp(1, MASK_GRID), rh.div_ceil(4).clamp(1, MASK_GRID));
-    let (mut best, mut psky) = (Vec::new(), Vec::new());
-    let mut kept: Vec<usize> = Vec::new();
-    for q in 0..QUERIES {
-        let p = softmax(&class.data[q * CLASSES..(q + 1) * CLASSES]);
-        let (c, b) = p[..CLASSES - 1].iter().copied().enumerate().fold((0, 0.0f32), |a, (i, v)| if v > a.1 { (i, v) } else { a });
-        best.push((c, b));
-        psky.push(p[SKY_CLASS]);
-        if b >= KEEP {
-            kept.push(q);
-        }
-    }
-    let n = ow * oh;
-    let (mut num, mut den) = (vec![0.0f32; n], vec![0.0f32; n]);
-    let (mut top, mut owner) = (vec![0.0f32; n], vec![usize::MAX; n]);
-    let mut sure = 0.0f32;
-    for &q in &kept {
-        let (class_of, b) = best[q];
-        let is_sky = class_of == SKY_CLASS;
-        if is_sky {
-            sure = sure.max(psky[q]);
-        }
-        let mut crop = Vec::with_capacity(cw * ch);
-        for y in 0..ch {
-            crop.extend_from_slice(&masks.data[(q * MASK_GRID + y) * MASK_GRID..(q * MASK_GRID + y) * MASK_GRID + cw]);
-        }
-        // the cropped cells cover cw*4 x ch*4 input pixels, the picture part only rw x rh: scale to that and cut, so the
-        // padding cells at the right and bottom do not stretch into the picture
-        let (tw, th) = (((ow * cw * 4).div_ceil(rw)).max(ow), ((oh * ch * 4).div_ceil(rh)).max(oh));
-        let wide = crate::resize(&crop, cw, ch, tw, th);
-        let m: Vec<f32> = (0..oh).flat_map(|y| wide[y * tw..y * tw + ow].to_vec()).collect();
-        let surely = is_sky && psky[q] >= SURE;
-        for i in 0..n {
-            let a = 1.0 / (1.0 + (-m[i]).exp());
-            den[i] += b * a;
-            if surely {
-                num[i] += psky[q] * a;
-            }
-            // the label: the kept query with the best score, among those that claim the pixel
-            if a >= 0.5 && b * a > top[i] {
-                top[i] = b * a;
-                owner[i] = q;
-            }
-        }
-    }
-    // a floor under the sum of all masks: where no mask claims the pixel the share is 0, not a ratio of two tiny numbers
-    let soft = num.iter().zip(&den).map(|(a, d)| (a / d.max(DEN_FLOOR)).clamp(0.0, 1.0)).collect();
-    let label = owner.iter().map(|&q| q != usize::MAX && best[q].0 == SKY_CLASS).collect();
-    Ok(Prior { width: ow, height: oh, soft, label, sure })
-}
-
-/// The gate rule on a sky map.
-pub fn gate(p: &Prior) -> Gate {
-    let n = (p.width * p.height).max(1) as f32;
-    let core: Vec<bool> = p.soft.iter().zip(&p.label).map(|(s, l)| *l && *s > CORE_SOFT).collect();
-    let r = ((p.width.max(p.height) as f32 * ERODE).round() as usize).max(1);
-    let eroded = erode(&core, p.width, p.height, r);
-    let label = p.label.iter().filter(|v| **v).count() as f32 / n;
-    let (w, h) = (p.width, p.height);
-    let touches = (0..w).any(|x| p.label[x]) || (0..h).any(|y| p.label[y * w] || p.label[y * w + w - 1]);
-    Gate { sure: p.sure, core: eroded.iter().filter(|v| **v).count() as f32 / n, label, touches }
-}
-
-/// Binary erosion by a square of radius `r`; pixels beyond the picture edge count as inside (the sky goes on beyond
-/// the frame).
-fn erode(m: &[bool], w: usize, h: usize, r: usize) -> Vec<bool> {
-    let outside: Vec<f32> = m.iter().map(|&v| if v { 0.0 } else { 1.0 }).collect();
-    // a pixel survives when no pixel within r is outside: the dilation of the complement is 0
-    dilate(&outside, w, h, r).iter().map(|&v| v < 0.5).collect()
-}
-
-/// Maximum over a square of radius `r` (separable), clamped at the edges.
-fn dilate(v: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
-    let mut t = vec![0.0f32; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let (a, b) = (x.saturating_sub(r), (x + r).min(w - 1));
-            t[y * w + x] = v[y * w + a..=y * w + b].iter().copied().fold(0.0, f32::max);
-        }
-    }
-    let mut out = vec![0.0f32; w * h];
-    for y in 0..h {
-        let (a, b) = (y.saturating_sub(r), (y + r).min(h - 1));
-        for x in 0..w {
-            out[y * w + x] = (a..=b).map(|yy| t[yy * w + x]).fold(0.0, f32::max);
-        }
-    }
-    out
-}
-
-/// Working grid of a picture: long side [`WORK`].
-pub fn work_size(img: &RgbImage) -> (usize, usize) {
-    let scale = WORK as f32 / img.width().max(img.height()) as f32;
-    (((img.width() as f32 * scale).round() as usize).max(1), ((img.height() as f32 * scale).round() as usize).max(1))
-}
-
-/// Runs the network on a picture and returns the sky map on the working grid.
-pub fn prior(dir: &Path, img: &RgbImage, step: &mut dyn FnMut(crate::Step) -> bool) -> Result<Prior, String> {
-    let inputs = [Input::Shape(vec![1, 3, INPUT, INPUT])];
-    let file = dir.join(MODEL);
-    if !model_cache::contains(&file, &inputs, Options::default()) && !step(crate::Step::Load) {
+    let file = models.join(MODEL);
+    let (inputs, options) = ([Input::Shape(vec![1, 3, INPUT, INPUT])], Options::default());
+    if !model_cache::contains(&file, &inputs, options) && !step(crate::Step::Load) {
         return Err(crate::CANCELLED.into());
     }
-    let model = model_cache::get(&file, &inputs, Options::default())?;
+    let model = model_cache::get(&file, &inputs, options)?;
     if !step(crate::Step::Run) {
         return Err(crate::CANCELLED.into());
     }
-    let (x, rw, rh) = preprocess(img);
-    let out = model.run(vec![x])?;
-    // by size: class logits `1 × 200 × 134`, mask logits `1 × 200 × 160 × 160`
-    let class = out.iter().find(|t| t.data.len() == QUERIES * CLASSES).ok_or("network without class output")?;
-    let masks = out.iter().find(|t| t.data.len() == QUERIES * MASK_GRID * MASK_GRID).ok_or("network without mask output")?;
-    let (ow, oh) = work_size(img);
-    decode(class, masks, rw, rh, ow, oh)
+    let t = std::time::Instant::now();
+    let content = content_size(img.width(), img.height());
+    let out = model.run(vec![Tensor::new([1, 3, INPUT, INPUT], network_input(img, content))?])?;
+    let network = t.elapsed();
+    let [classes, masks] = out.as_slice() else { return Err(format!("sky model with {} outputs", out.len())) };
+    let evidence = Evidence::read(classes, masks, content)?;
+    let gate = evidence.gate();
+    let (weights, open) = match gate.passes().then(|| refine_open(img, &evidence)) {
+        Some((w, o)) => (Some(w), o),
+        None => (None, Vec::new()),
+    };
+    let note = format!(
+        "sky {}, area {:.1} %, strength {:.2}, certainty {:.2}, network {} ms, edges {} ms",
+        if weights.is_some() { "found" } else { "none" },
+        gate.area * 100.0,
+        gate.strength,
+        gate.certainty,
+        network.as_millis(),
+        (t.elapsed() - network).as_millis()
+    );
+    Ok(Found { weights, open, note, gate })
 }
 
-/// Find the sky in an upright 8-bit sRGB picture. `models`: folder of the sky module. Steps are reported as for the
-/// other models.
-pub fn find(models: &Path, img: &RgbImage, step: &mut dyn FnMut(crate::Step) -> bool) -> Result<Found, String> {
-    let p = prior(models, img, step)?;
-    let g = gate(&p);
-    let note = format!("sure {:.3}, core {:.2} %, labelled {:.1} %, touches {}", g.sure, g.core * 100.0, g.label * 100.0, if g.touches { "yes" } else { "no" });
-    if !g.passes() {
-        return Ok(Found { weights: None, note: format!("{note}: no sky"), gate: g });
+/// Size of the picture inside the model input: long side [`INPUT`], aspect kept.
+fn content_size(w: u32, h: u32) -> (usize, usize) {
+    let scale = INPUT as f64 / w.max(h).max(1) as f64;
+    let side = |v: u32| ((v as f64 * scale).round() as usize).clamp(1, INPUT);
+    (side(w), side(h))
+}
+
+/// Model input: the picture at the top left, the rest black, normalised with the ImageNet mean and deviation.
+fn network_input(img: &RgbImage, (cw, ch): (usize, usize)) -> Vec<f32> {
+    const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
+    const STD: [f32; 3] = [0.229, 0.224, 0.225];
+    let small = image::imageops::resize(img, cw as u32, ch as u32, image::imageops::FilterType::Triangle);
+    let mut data = Vec::with_capacity(3 * INPUT * INPUT);
+    for c in 0..3 {
+        data.resize((c + 1) * INPUT * INPUT, -MEAN[c] / STD[c]);
+        let plane = &mut data[c * INPUT * INPUT..];
+        for (x, y, p) in small.enumerate_pixels() {
+            plane[y as usize * INPUT + x as usize] = (p[c] as f32 / 255.0 - MEAN[c]) / STD[c];
+        }
     }
-    // the soft map inside the labelled sky
-    let grid: Vec<f32> = p.soft.iter().zip(&p.label).map(|(s, l)| if *l { *s } else { 0.0 }).collect();
-    let mut weights = crate::resize(&grid, p.width, p.height, img.width() as usize, img.height() as usize);
-    refine_dark(img, &mut weights);
-    Ok(Found { weights: Some(weights), note, gate: g })
+    data
 }
 
-fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+/// The network's opinion on "sky" per mask cell of the picture (padding left out).
+struct Evidence {
+    /// cells
+    w: usize,
+    h: usize,
+    /// size of the picture in cells (not whole)
+    extent: (f32, f32),
+    /// Σ over the queries: probability of "sky" × mask
+    strength: Vec<f32>,
+    /// `strength` as a share of the same sum over all classes, 0..1
+    share: Vec<f32>,
+    /// the same for the classes of [`VEIL`]
+    veil: Vec<f32>,
+    /// the same for the classes of [`GROUND`]
+    ground: Vec<f32>,
+}
+
+impl Evidence {
+    fn read(classes: &Tensor, masks: &Tensor, (cw, ch): (usize, usize)) -> Result<Evidence, String> {
+        let queries = classes.data.len() / CLASSES;
+        if queries == 0 || classes.shape != [1, queries, CLASSES] || masks.shape != [1, queries, GRID, GRID] {
+            return Err(format!("unexpected sky model output {:?} {:?}", classes.shape, masks.shape));
+        }
+        if classes.data.iter().chain(&masks.data).any(|v| !v.is_finite()) {
+            return Err("sky model output not finite".into());
+        }
+        let extent = (cw as f32 / CELL, ch as f32 / CELL);
+        // a last cell mostly filled with padding says nothing about the picture
+        let cells = |e: f32| (e.round() as usize).clamp(1, GRID);
+        let (w, h) = (cells(extent.0), cells(extent.1));
+        let mut strength = vec![0.0f32; w * h];
+        let mut veil = vec![0.0f32; w * h];
+        let mut ground = vec![0.0f32; w * h];
+        let mut total = vec![0.0f32; w * h];
+        for (logits, mask) in classes.data.chunks_exact(CLASSES).zip(masks.data.chunks_exact(GRID * GRID)) {
+            let top = logits.iter().copied().fold(f32::MIN, f32::max);
+            let sum: f32 = logits.iter().map(|v| (v - top).exp()).sum();
+            let of = |classes: &[usize]| classes.iter().map(|&c| (logits[c] - top).exp()).sum::<f32>() / sum;
+            let (sky, through, below) = (of(&[SKY]), of(&VEIL), of(&GROUND));
+            let any = 1.0 - (logits[NOTHING] - top).exp() / sum;
+            if any < 1e-4 {
+                continue;
+            }
+            for y in 0..h {
+                for x in 0..w {
+                    let m = 1.0 / (1.0 + (-mask[y * GRID + x]).exp());
+                    strength[y * w + x] += sky * m;
+                    veil[y * w + x] += through * m;
+                    ground[y * w + x] += below * m;
+                    total[y * w + x] += any * m;
+                }
+            }
+        }
+        // cells no query claims stay near 0 instead of dividing two tiny numbers
+        let part = |v: &[f32]| v.iter().zip(&total).map(|(v, t)| (v / t.max(0.1)).min(1.0)).collect();
+        let (share, veil, ground) = (part(&strength), part(&veil), part(&ground));
+        Ok(Evidence { w, h, extent, strength, share, veil, ground })
+    }
+
+    fn gate(&self) -> Gate {
+        let mut sky: Vec<(f32, f32)> = self.share.iter().copied().zip(self.strength.iter().copied()).filter(|c| c.0 > 0.5).collect();
+        if sky.is_empty() {
+            return Gate::default();
+        }
+        sky.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        let n = sky.len() as f32;
+        let surest = &sky[..sky.len().div_ceil(4)];
+        Gate {
+            area: n / self.share.len() as f32,
+            strength: sky.iter().map(|c| c.1).sum::<f32>() / n,
+            certainty: surest.iter().map(|c| c.0).sum::<f32>() / surest.len() as f32,
+        }
+    }
+}
+
+/// Rise from 0 at `lo` to 1 at `hi` without corners.
+pub(crate) fn ramp(v: f32, lo: f32, hi: f32) -> f32 {
+    let t = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-fn luma(p: &image::Rgb<u8>) -> f32 {
-    0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32
+/// A coarse map over the picture, read between its cells.
+pub(crate) struct Coarse<'a, const N: usize> {
+    pub w: usize,
+    pub h: usize,
+    /// cells per pixel
+    pub step: (f32, f32),
+    pub data: &'a [[f32; N]],
 }
 
-/// Inside the mask, pixels much darker than the sky around them (branches, wires, roofs) are taken out: the sky's
-/// brightness is the mean of the selected pixels in a window of 1/16 of the long side; a pixel below 55 % of it loses
-/// its weight smoothly. A gradient (dusk sky darker at the top) stays, because the window follows it.
-pub fn refine_dark(img: &RgbImage, w8: &mut [f32]) {
-    let (w, h) = (img.width() as usize, img.height() as usize);
-    let r = (w.max(h) / 32).max(2);
-    let lum: Vec<f32> = img.pixels().map(luma).collect();
-    let sel: Vec<f32> = w8.iter().map(|v| if *v > 0.5 { 1.0 } else { 0.0 }).collect();
-    let weighted: Vec<f32> = lum.iter().zip(&sel).map(|(l, s)| l * s).collect();
-    let (a, b) = (box_blur(&weighted, w, h, r), box_blur(&sel, w, h, r));
-    for i in 0..w * h {
-        if w8[i] > 0.0 && b[i] > 0.05 {
-            let local = a[i] / b[i];
-            w8[i] *= smooth(0.40 * local, 0.55 * local, lum[i]);
-        }
+impl<const N: usize> Coarse<'_, N> {
+    pub fn at(&self, x: usize, y: usize) -> [f32; N] {
+        let place = |p: usize, step: f32, n: usize| {
+            let f = ((p as f32 + 0.5) * step - 0.5).clamp(0.0, (n - 1) as f32);
+            let i = f as usize;
+            (i, (i + 1).min(n - 1), f - i as f32)
+        };
+        let (x0, x1, tx) = place(x, self.step.0, self.w);
+        let (y0, y1, ty) = place(y, self.step.1, self.h);
+        let (a, b) = (&self.data[y0 * self.w + x0], &self.data[y0 * self.w + x1]);
+        let (c, d) = (&self.data[y1 * self.w + x0], &self.data[y1 * self.w + x1]);
+        std::array::from_fn(|i| {
+            let top = a[i] + (b[i] - a[i]) * tx;
+            let bottom = c[i] + (d[i] - c[i]) * tx;
+            top + (bottom - top) * ty
+        })
     }
 }
 
-/// Box blur (mean over a square of side 2r+1, clamped at the edges), separable with running sums.
-fn box_blur(v: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
-    let line = |src: &[f32], n: usize, stride: usize, start: usize, out: &mut [f32]| {
-        let at = |i: isize| src[start + i.clamp(0, n as isize - 1) as usize * stride];
-        let mut sum: f32 = (-(r as isize)..=r as isize).map(at).sum();
-        let k = (2 * r + 1) as f32;
-        for i in 0..n {
-            out[start + i * stride] = sum / k;
-            sum += at(i as isize + r as isize + 1) - at(i as isize - r as isize);
-        }
-    };
-    let mut t = vec![0.0; w * h];
+/// Smallest (`f32::min`) or largest (`f32::max`) value within `r` cells in each direction.
+pub(crate) fn extreme(src: &[f32], w: usize, h: usize, r: usize, pick: fn(f32, f32) -> f32) -> Vec<f32> {
+    let mut rows = vec![0.0; w * h];
     for y in 0..h {
-        line(v, w, 1, y * w, &mut t);
+        let line = &src[y * w..(y + 1) * w];
+        for x in 0..w {
+            rows[y * w + x] = line[x.saturating_sub(r)..(x + r + 1).min(w)].iter().copied().fold(line[x], pick);
+        }
     }
-    let mut out = vec![0.0; w * h];
-    for x in 0..w {
-        line(&t, h, w, x, &mut out);
+    let mut out = rows.clone();
+    for y in 0..h {
+        for k in y.saturating_sub(r)..(y + r + 1).min(h) {
+            for (o, v) in out[y * w..(y + 1) * w].iter_mut().zip(&rows[k * w..(k + 1) * w]) {
+                *o = pick(*o, *v);
+            }
+        }
     }
     out
+}
+
+/// Pixels per block side of the colour statistics.
+pub(crate) const BLOCK: usize = 4;
+/// Weighted sums of a block: weight, r, g, b, |rgb|².
+pub(crate) type Sums = [f32; 5];
+
+/// Sums over windows of `2r + 1` blocks.
+fn window_sums(src: &[Sums], w: usize, h: usize, r: usize) -> Vec<Sums> {
+    let pass = |src: &[Sums], n: usize, lines: usize, at: &dyn Fn(usize, usize) -> usize| {
+        let mut out = vec![[0.0f32; 5]; src.len()];
+        for l in 0..lines {
+            // f64: a running sum must come back to zero after a bright part
+            let mut sum = [0.0f64; 5];
+            for i in 0..r.min(n) {
+                (0..5).for_each(|c| sum[c] += src[at(l, i)][c] as f64);
+            }
+            for i in 0..n {
+                if i + r < n {
+                    (0..5).for_each(|c| sum[c] += src[at(l, i + r)][c] as f64);
+                }
+                if i > r {
+                    (0..5).for_each(|c| sum[c] -= src[at(l, i - r - 1)][c] as f64);
+                }
+                out[at(l, i)] = sum.map(|v| v as f32);
+            }
+        }
+        out
+    };
+    let rows = pass(src, w, h, &|l, i| l * w + i);
+    pass(&rows, h, w, &|l, i| i * w + l)
+}
+
+/// Local mean colour and spread (r, g, b, deviation) of the weighted pixels: the narrowest window with enough of them
+/// counts most, wider ones fill in where there are few.
+pub(crate) fn local_colour(sums: &[Sums], w: usize, h: usize) -> Vec<[f32; 4]> {
+    let long = w.max(h);
+    let whole = sums.iter().fold([0.0f64; 5], |mut a, s| {
+        (0..5).for_each(|c| a[c] += s[c] as f64);
+        a
+    });
+    let n = whole[0].max(1e-6);
+    let mut mean = vec![whole.map(|v| (v / n) as f32); w * h];
+    for r in [long / 5, long / 16, long / 50] {
+        let r = r.max(1);
+        // as many pixels as this share of the window outweigh the wider window
+        let enough = 0.05 * ((2 * r + 1) * (2 * r + 1) * BLOCK * BLOCK) as f32;
+        for (m, s) in mean.iter_mut().zip(window_sums(sums, w, h, r)) {
+            *m = std::array::from_fn(|c| (s[c].max(0.0) + enough * m[c]) / (s[0].max(0.0) + enough));
+        }
+    }
+    mean.iter()
+        .map(|m| {
+            let var = m[4] - m[1] * m[1] - m[2] * m[2] - m[3] * m[3];
+            [m[1], m[2], m[3], var.max(0.0).sqrt()]
+        })
+        .collect()
+}
+
+fn distance(a: [f32; 3], b: [f32; 4]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// Radius of [`thin_dark`]: things up to twice as wide count as thin (share of the long side; 6 px of 1024).
+const THIN_RADIUS: f32 = 0.006;
+/// How much darker than the sky around it a thin thing starts, and how far it is followed (share of the brightness).
+const THIN_START: f32 = 0.18;
+const THIN_FOLLOW: f32 = 0.08;
+/// Length from which a thin thing counts without touching the land (share of the long side: wires, not birds or the
+/// dark gaps between small clouds).
+const THIN_LENGTH: f32 = 1.0 / 16.0;
+
+/// Thin dark things in front of the sky: branches, wires, masts. They stand out against a closing of the brightness
+/// (which fills everything dark and narrow; clouds are wider than that) and must reach the land or be long. The pixels
+/// around them are marked too: their edges are mixed with the sky.
+fn thin_dark(luma: &[f32], share: &[f32], w: usize, h: usize) -> Vec<bool> {
+    let long = w.max(h) as f32;
+    let r = ((long * THIN_RADIUS).round() as usize).max(2);
+    // without bright points first: the dark between two stars is no thing
+    let calm = extreme(&extreme(luma, w, h, 2, f32::min), w, h, 2, f32::max);
+    let closed = extreme(&extreme(&calm, w, h, r, f32::max), w, h, r, f32::min);
+    // relative to the brightness, except in a night sky: its noise is no thing
+    let depth: Vec<f32> = closed.iter().zip(luma).map(|(c, l)| (c - l) / c.max(0.35)).collect();
+    let around = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        (y.saturating_sub(1)..(y + 2).min(h)).flat_map(move |y| (x.saturating_sub(1)..(x + 2).min(w)).map(move |x| y * w + x))
+    };
+    let mut out = vec![false; w * h];
+    let mut seen = vec![false; w * h];
+    for start in 0..w * h {
+        if seen[start] || depth[start] < THIN_START || share[start] < 0.5 {
+            continue;
+        }
+        seen[start] = true;
+        let mut thing = vec![start];
+        let (mut left, mut right, mut top, mut bottom) = (w, 0, h, 0);
+        let mut grounded = false;
+        let mut next = 0;
+        while next < thing.len() {
+            let i = thing[next];
+            next += 1;
+            (left, right) = (left.min(i % w), right.max(i % w));
+            (top, bottom) = (top.min(i / w), bottom.max(i / w));
+            if share[i] < 0.5 {
+                grounded = true;
+                continue;
+            }
+            for k in around(i) {
+                if !seen[k] && depth[k] >= THIN_FOLLOW {
+                    seen[k] = true;
+                    thing.push(k);
+                }
+            }
+        }
+        if grounded || (right - left).max(bottom - top) as f32 >= long * THIN_LENGTH {
+            thing.into_iter().flat_map(around).for_each(|k| out[k] = true);
+        }
+    }
+    out
+}
+
+/// Rounds of [`refine`] at most: after each one the sky found so far gives the colours for the next, [`GROWTH`] blocks
+/// further (together half of a 1024 px picture). After the first [`SETTLED`] ones only crowns go on ([`CROWN`]) and all
+/// other weights stay: there every further round of colours made more of a valley of fog and of a dark blurred
+/// background sky, although nothing grew.
+const ROUNDS: usize = 24;
+const SETTLED: usize = 9;
+/// Share of [`VEIL`] from which on a pixel belongs to a crown, 0.2 more: fully.
+const CROWN: f32 = 0.7;
+/// Weight that counts as a gap deep in a crown: sunlit leaves before a white sky reach half weights everywhere.
+const GAP: f32 = 0.7;
+const GROWTH: usize = 5;
+/// Beyond the border of the map the colours decide only where the network has doubts (a share of the sky above this)
+/// or sees something with gaps ([`VEIL`]): the sky behind a bare tree is part of the "tree" for it. A facade, snow or
+/// water in the colour of the sky stays land.
+const DOUBT: f32 = 0.03;
+/// Share of sky around a block (5 × 5 blocks) from which on it grows further: scattered bright twigs are no way to the
+/// bright ground behind the same tree.
+const DENSE: f32 = 0.05;
+
+/// The share of the sky at a pixel, its smallest and largest value in the cells around, and the shares of the things
+/// with gaps and of the ground.
+#[derive(Clone, Copy)]
+struct Prior {
+    share: f32,
+    inner: f32,
+    outer: f32,
+    veil: f32,
+    ground: f32,
+}
+
+impl Prior {
+    /// 1 well inside the sky of the network
+    fn inside(self) -> f32 {
+        ramp(self.inner, 0.7, 0.95)
+    }
+    /// 1 inside and next to it, 0 from two cells on
+    fn near(self) -> f32 {
+        ramp(self.outer, 0.05, 0.4)
+    }
+    /// May the colours call this sky? 1 beside the sky of the network and where it sees nothing against it; 0 where that
+    /// outweighs the sky. Against it is the ground: a mountain in the fog (0.8 against 0.2). Openings of buildings stay
+    /// free, what looks like the sky in them mostly is the sky. Behind things with gaps everything else is against it:
+    /// a bright path behind a bare tree (0.35 against 0.05), the sky there leaves less than 0.1 for others.
+    fn free(self) -> f32 {
+        let other = (1.0 - self.share - self.veil).max(0.0);
+        let against = self.ground + (other - self.ground).max(0.0) * ramp(self.veil, 0.3, 0.6);
+        ramp(self.outer, 0.2, 0.3).max(1.0 - ramp(against - self.share, 0.1, 0.3))
+    }
+}
+
+/// The picture during [`refine`]: per pixel, and blocks of [`BLOCK`] pixels.
+struct Picture {
+    w: usize,
+    bw: usize,
+    bh: usize,
+    colour: Vec<[f32; 3]>,
+    prior: Vec<Prior>,
+    thin: Vec<bool>,
+}
+
+impl Picture {
+    fn block(&self, i: usize) -> usize {
+        i / self.w / BLOCK * self.bw + i % self.w / BLOCK
+    }
+
+    /// Reads a map of the blocks at pixel `i`.
+    fn between<const N: usize>(&self, map: &[[f32; N]], i: usize) -> [f32; N] {
+        let step = 1.0 / BLOCK as f32;
+        Coarse { w: self.bw, h: self.bh, step: (step, step), data: map }.at(i % self.w, i / self.w)
+    }
+
+    /// [`local_colour`] of the pixels `keep` names; `None`: there are none.
+    fn colours(&self, keep: impl Fn(usize) -> bool + Sync) -> Option<Vec<[f32; 4]>> {
+        let mut sums = vec![[0.0f32; 5]; self.bw * self.bh];
+        // a row of blocks per task
+        sums.par_chunks_mut(self.bw).zip(self.colour.par_chunks(self.w * BLOCK)).enumerate().for_each(|(row, (sums, colour))| {
+            for (k, c) in colour.iter().enumerate().filter(|(k, _)| keep(row * self.w * BLOCK + *k)) {
+                add(&mut sums[k % self.w / BLOCK], [1.0, c[0], c[1], c[2], c[0] * c[0] + c[1] * c[1] + c[2] * c[2]]);
+            }
+        });
+        sums.iter().any(|s| s[0] > 0.0).then(|| local_colour(&sums, self.bw, self.bh))
+    }
+
+    /// The first colours of the sky: well inside it. A sky in small gaps has no inside; there the brighter half of what
+    /// the network calls sky counts, the darker one being the twigs in front.
+    fn first_sky(&self, luma: &[f32]) -> Option<Vec<[f32; 4]>> {
+        let likely = |i: usize| self.prior[i].share > 0.5 && !self.thin[i];
+        let inside = |i: usize| self.prior[i].inside() > 0.9 && !self.thin[i];
+        let (mut n, mut sum, mut core) = (0usize, 0.0f64, 0usize);
+        for i in (0..luma.len()).filter(|&i| likely(i)) {
+            (n, sum, core) = (n + 1, sum + luma[i] as f64, core + inside(i) as usize);
+        }
+        if core * 10 >= n {
+            return self.colours(inside);
+        }
+        let middle = (sum / n.max(1) as f64) as f32;
+        self.colours(|i| likely(i) && luma[i] >= middle)
+    }
+}
+
+fn add(sums: &mut Sums, v: Sums) {
+    sums.iter_mut().zip(v).for_each(|(s, v)| *s += v);
+}
+
+/// Weights in the size of the picture: the map of the network, its border drawn by the colours of the picture.
+#[cfg(test)]
+fn refine(img: &RgbImage, e: &Evidence) -> Vec<f32> {
+    refine_open(img, e).0
+}
+
+/// The weights, and where the colours had a say in them (1: fully).
+fn refine_open(img: &RgbImage, e: &Evidence) -> (Vec<f32>, Vec<f32>) {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let (inner, outer) = (extreme(&e.share, e.w, e.h, 1, f32::min), extreme(&e.share, e.w, e.h, 2, f32::max));
+    let cells: Vec<[f32; 5]> = (0..e.share.len()).map(|i| [e.share[i], inner[i], outer[i], e.veil[i], e.ground[i]]).collect();
+    let cells = Coarse { w: e.w, h: e.h, step: (e.extent.0 / w as f32, e.extent.1 / h as f32), data: &cells };
+    let prior: Vec<Prior> = (0..w * h)
+        .into_par_iter()
+        .map(|i| {
+            let [share, inner, outer, veil, ground] = cells.at(i % w, i / w);
+            Prior { share, inner, outer, veil, ground }
+        })
+        .collect();
+    let colour: Vec<[f32; 3]> = img.pixels().map(|p| p.0.map(|v| v as f32 / 255.0)).collect();
+    let luma: Vec<f32> = colour.iter().map(|c| 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]).collect();
+    let share: Vec<f32> = prior.iter().map(|p| p.share).collect();
+    let thin = thin_dark(&luma, &share, w, h);
+    let pic = Picture { w, bw: w.div_ceil(BLOCK), bh: h.div_ceil(BLOCK), colour, prior, thin };
+
+    let blocks = pic.bw * pic.bh;
+    // blocks the colours decide in, and those they may decide in once the sky has come near:
+    // early, and late
+    let (mut open, mut doubt, mut crown) = (vec![false; blocks], vec![false; blocks], vec![false; blocks]);
+    for (i, p) in pic.prior.iter().enumerate() {
+        let k = pic.block(i);
+        let free = p.free() > 0.5;
+        open[k] |= free && p.near() > 0.0;
+        doubt[k] |= free && (p.share > DOUBT || p.veil > 0.5);
+        crown[k] |= free && p.veil > CROWN;
+    }
+    let mut weights: Vec<f32> = pic.prior.iter().map(|p| p.inside()).collect();
+    let Some(mut sky) = pic.first_sky(&luma) else { return (weights, vec![0.0; w * h]) };
+    let mut may = vec![0.0f32; w * h];
+    let mut settled: Option<(Vec<f32>, Vec<f32>)> = None;
+    for round in 1..=ROUNDS {
+        // the land without the sky seen through it
+        let land = pic.colours(|i| {
+            pic.prior[i].share < 0.2 && {
+                let s = pic.between(&sky, i);
+                distance(pic.colour[i], s) > 0.06 + 2.0 * s[3]
+            }
+        });
+        // the weights fade out where the growth stopped instead of ending at a block
+        let counts: Vec<Sums> = open.iter().map(|&o| [o as u8 as f32, 1.0, 0.0, 0.0, 0.0]).collect();
+        let reach: Vec<[f32; 1]> = window_sums(&counts, pic.bw, pic.bh, GROWTH)
+            .iter()
+            .map(|s| [(2.0 * s[0] / s[1].max(1.0) - 1.0).clamp(0.0, 1.0)])
+            .collect();
+        weights.par_iter_mut().zip(&mut may).enumerate().for_each(|(i, (weight, may))| {
+            let p = pic.prior[i];
+            let known = ramp(p.share.max(p.veil), 0.0, 0.1) * p.free();
+            let here = p.near().max(pic.between(&reach, i)[0]);
+            *may = if open[pic.block(i)] { known * here } else { 0.0 };
+            *weight = if !open[pic.block(i)] {
+                0.0
+            } else if p.inside() >= 1.0 && !pic.thin[i] {
+                1.0
+            } else {
+                let by_network = ramp(p.share, 0.2, 0.8);
+                let w = match &land {
+                    Some(land) => by_colours(pic.colour[i], pic.between(&sky, i), pic.between(land, i), by_network),
+                    None => by_network,
+                };
+                // snow or a facade like the sky, right beside it: the network is sure of these. Half a cell beyond a
+                // sharp border the share is still 0.1, there the colours decide
+                let w = w.min(ramp(p.share.max(p.veil), 0.0, 0.1)) * p.free();
+                let inside = if pic.thin[i] { 0.0 } else { p.inside() };
+                (w + (1.0 - w) * inside) * here
+            };
+        });
+        if round == SETTLED {
+            settled = Some((weights.clone(), may.clone()));
+        } else if let Some((w, m)) = &settled {
+            for (i, p) in pic.prior.iter().enumerate() {
+                let t = ramp(p.veil, CROWN, CROWN + 0.2);
+                weights[i] = w[i] + (weights[i] - w[i]) * t;
+                may[i] = m[i] + (may[i] - m[i]) * t;
+            }
+        }
+        if round == ROUNDS {
+            break;
+        }
+        let mut found: Vec<Sums> = vec![[0.0; 5]; blocks];
+        weights.iter().enumerate().for_each(|(i, &w)| add(&mut found[pic.block(i)], [if round < SETTLED { w } else { (w > GAP) as u8 as f32 }, 1.0, 0.0, 0.0, 0.0]));
+        let found: Vec<f32> = window_sums(&found, pic.bw, pic.bh, 2).iter().map(|s| (s[0] > DENSE * s[1]) as u8 as f32).collect();
+        let mut grown = false;
+        for ((o, d), beside) in open.iter_mut().zip(if round < SETTLED { &doubt } else { &crown }).zip(extreme(&found, pic.bw, pic.bh, GROWTH, f32::max)) {
+            if !*o && *d && beside > 0.0 {
+                (*o, grown) = (true, true);
+            }
+        }
+        if !grown && round > 2 {
+            break;
+        }
+        sky = pic.colours(|i| weights[i] > 0.9).unwrap_or(sky);
+    }
+    (weights, may)
+}
+
+/// Weight of a pixel between the colours of the sky and of the land near it. The less these two differ, measured by
+/// the spread of the sky, the more `by_network` counts.
+fn by_colours(pixel: [f32; 3], sky: [f32; 4], land: [f32; 4], by_network: f32) -> f32 {
+    let apart = distance([land[0], land[1], land[2]], sky);
+    let near = 0.02 + 1.5 * sky[3];
+    // a pixel mostly land counts as land: no bright rim along dark things
+    let far = (0.6 * apart).max(near + 0.03);
+    let by_colour = 1.0 - ((distance(pixel, sky) - near) / (far - near)).clamp(0.0, 1.0);
+    let mut trust = ramp(apart / (sky[3] + 0.02), 2.0, 5.0);
+    if by_colour < by_network {
+        // a cloud differs from the blue around it too, but not towards the land
+        let towards: f32 = (0..3).map(|c| (pixel[c] - sky[c]) * (land[c] - sky[c])).sum::<f32>() / (apart * apart).max(1e-6);
+        trust *= ramp(towards, 0.0, 0.2);
+    }
+    by_network + (by_colour - by_network) * trust
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A map of `w × h` whose upper `rows` rows are sky with this soft value.
-    fn prior_of(w: usize, h: usize, rows: usize, sure: f32) -> Prior {
-        Prior { width: w, height: h, soft: (0..w * h).map(|i| if i / w < rows { 1.0 } else { 0.0 }).collect(), label: (0..w * h).map(|i| i / w < rows).collect(), sure }
+    /// Class and mask logits of a network with these queries: (class, its probability, mask per cell x, y).
+    type Query<'a> = (usize, f32, &'a dyn Fn(usize, usize) -> bool);
+
+    fn output(queries: &[Query]) -> (Tensor, Tensor) {
+        let (mut classes, mut masks) = (Vec::new(), Vec::new());
+        for (class, p, mask) in queries {
+            let mut l = vec![-20.0f32; CLASSES];
+            l[NOTHING] = (1.0 - p).max(1e-9).ln();
+            l[*class] = p.ln();
+            classes.extend(l);
+            masks.extend((0..GRID * GRID).map(|i| if mask(i % GRID, i / GRID) { 8.0 } else { -8.0 }));
+        }
+        (Tensor::new([1, queries.len(), CLASSES], classes).unwrap(), Tensor::new([1, queries.len(), GRID, GRID], masks).unwrap())
+    }
+
+    fn evidence(img: &RgbImage, queries: &[Query]) -> Evidence {
+        let (c, m) = output(queries);
+        Evidence::read(&c, &m, content_size(img.width(), img.height())).unwrap()
+    }
+
+    /// Sky getting brighter downwards over dark land from row `ground` on.
+    fn landscape(w: u32, h: u32, ground: u32) -> RgbImage {
+        RgbImage::from_fn(w, h, |_, y| if y < ground { image::Rgb([60 + (y / 3) as u8, 110 + (y / 4) as u8, 200]) } else { image::Rgb([50, 60, 30]) })
+    }
+
+    const GRASS: usize = 125;
+
+    #[test]
+    fn input_keeps_the_aspect_and_pads_black() {
+        assert_eq!(content_size(1024, 683), (640, 427));
+        assert_eq!(content_size(300, 600), (320, 640));
+        assert_eq!(content_size(4000, 1), (640, 1));
+        let img = RgbImage::from_pixel(64, 32, image::Rgb([255; 3]));
+        let d = network_input(&img, content_size(64, 32));
+        assert_eq!(d.len(), 3 * INPUT * INPUT);
+        assert!((d[0] - (1.0 - 0.485) / 0.229).abs() < 1e-5);
+        assert!((d[INPUT * INPUT - 1] + 0.485 / 0.229).abs() < 1e-5);
     }
 
     #[test]
-    fn gate_lets_a_sky_through() {
-        let g = gate(&prior_of(200, 120, 50, 0.995));
+    fn a_sky_passes_and_ends_at_the_land() {
+        let img = landscape(640, 480, 243);
+        let e = evidence(&img, &[(SKY, 0.99, &|_, y| y < 60), (GRASS, 0.99, &|_, y| y >= 60)]);
+        let g = e.gate();
         assert!(g.passes(), "{g:?}");
-        assert!(g.touches && g.label > 0.4 && g.core > 0.3);
+        assert!((g.area - 0.5).abs() < 0.01);
+        let w = refine(&img, &e);
+        // closed up to the border of the picture and to the skyline, which lies beside the border of the cells
+        for x in [0, 1, 320, 638, 639] {
+            assert!((0..242).all(|y| w[y * 640 + x] > 0.95), "gap in column {x}");
+            assert!((244..480).all(|y| w[y * 640 + x] < 0.05), "land in column {x}");
+        }
     }
 
     #[test]
-    fn gate_turns_down_a_picture_without_core() {
-        // nothing labelled: no core, no label
-        let g = gate(&prior_of(200, 120, 0, 0.0));
-        assert!(!g.passes(), "{g:?}");
-        // labelled, but the network is not sure
-        let g = gate(&prior_of(200, 120, 50, 0.9));
-        assert!(!g.passes(), "{g:?}");
+    fn wires_and_branches_are_left_out_and_dark_clouds_stay() {
+        let mut img = landscape(640, 480, 240);
+        // a wire across, a branch from the land, a bird, a wide dark cloud
+        (0..640).for_each(|x| img.put_pixel(x, 60, image::Rgb([20, 20, 20])));
+        (100..240).for_each(|y| (300..303).for_each(|x| img.put_pixel(x, y, image::Rgb([25, 20, 15]))));
+        (0..4).for_each(|x| img.put_pixel(500 + x, 150, image::Rgb([20, 20, 20])));
+        for (x, y) in (100..200).flat_map(|x| (90..140).map(move |y| (x, y))) {
+            img.put_pixel(x, y, image::Rgb([70, 80, 100]));
+        }
+        let w = refine(&img, &evidence(&img, &[(SKY, 0.99, &|_, y| y < 60), (GRASS, 0.99, &|_, y| y >= 60)]));
+        let at = |x: usize, y: usize| w[y * 640 + x];
+        assert!(at(10, 60) < 0.2 && at(400, 60) < 0.2 && at(639, 60) < 0.2, "wire");
+        assert!(at(10, 57) > 0.95 && at(10, 63) > 0.95, "beside the wire");
+        assert!(at(301, 110) < 0.2 && at(301, 200) < 0.2, "branch");
+        assert!(at(297, 150) > 0.95 && at(306, 150) > 0.95, "beside the branch");
+        assert!(at(501, 150) > 0.95, "bird");
+        assert!(at(150, 115) > 0.95 && at(101, 91) > 0.95, "cloud");
     }
 
     #[test]
-    fn gate_turns_down_sky_that_touches_no_edge() {
-        // a sky-labelled patch in the middle of the picture
-        let (w, h) = (200, 120);
-        let mut p = prior_of(w, h, 0, 0.999);
-        for y in 40..80 {
-            for x in 60..140 {
-                p.soft[y * w + x] = 1.0;
-                p.label[y * w + x] = true;
+    fn a_starry_sky_has_no_holes() {
+        let mut img = RgbImage::from_fn(640, 480, |_, y| if y < 240 { image::Rgb([22, 24, 34]) } else { image::Rgb([4, 4, 4]) });
+        for (x, y) in (0..80).flat_map(|x| (0..28).map(move |y| (x * 8, y * 8))) {
+            let v = 90 + ((x * 7 + y * 13) % 160) as u8;
+            [(0, 0), (1, 0), (0, 1)].into_iter().for_each(|(a, b)| img.put_pixel(x + a, y + b, image::Rgb([v; 3])));
+        }
+        let w = refine(&img, &evidence(&img, &[(SKY, 0.99, &|_, y| y < 60), (GRASS, 0.99, &|_, y| y >= 60)]));
+        assert!(w[..640 * 215].iter().all(|v| *v > 0.95));
+    }
+
+    #[test]
+    fn sky_behind_a_tree_is_found_and_a_wall_of_its_colour_is_not() {
+        // twigs every 12 px over the right half of the sky; the network sees one closed thing there
+        let mut img = landscape(640, 480, 240);
+        for (x, y) in (320..640).flat_map(|x| (0..240).map(move |y| (x, y))) {
+            if x % 12 < 4 {
+                img.put_pixel(x, y, image::Rgb([40, 30, 20]));
             }
         }
-        let g = gate(&p);
-        assert!(!g.touches && !g.passes(), "{g:?}");
-    }
-
-    #[test]
-    fn gate_turns_down_a_thin_strip() {
-        // 2 rows of 120 (1.7 %): enough label, but the core does not survive the erosion by 1 % of the long side (2 px)
-        let g = gate(&prior_of(200, 120, 2, 0.999));
-        assert!(g.label > LABEL_MIN && g.core < CORE_MIN && !g.passes(), "{g:?}");
-    }
-
-    #[test]
-    fn erosion_keeps_the_picture_edge() {
-        let m = vec![true; 20 * 10];
-        assert!(erode(&m, 20, 10, 3).iter().all(|v| *v));
-        let mut m = vec![true; 20 * 10];
-        m[5 * 20 + 10] = false;
-        let e = erode(&m, 20, 10, 2);
-        assert!(!e[5 * 20 + 12] && e[5 * 20 + 13] && !e[3 * 20 + 10] && e[2 * 20 + 10]);
-    }
-
-    #[test]
-    fn preprocess_pads_and_normalises() {
-        // a white 200 × 100 picture: 640 × 320, white in the upper half of the square, black padding below
-        let img = RgbImage::from_pixel(200, 100, image::Rgb([255, 255, 255]));
-        let (t, w, h) = preprocess(&img);
-        assert_eq!((w, h), (640, 320));
-        assert_eq!(t.shape, vec![1, 3, 640, 640]);
-        let white = (1.0 - 0.485) / 0.229;
-        let black = -0.485 / 0.229;
-        assert!((t.data[0] - white).abs() < 1e-4 && (t.data[319 * 640 + 639] - white).abs() < 1e-4);
-        assert!((t.data[320 * 640] - black).abs() < 1e-5);
-        // the blue plane: its own mean and deviation
-        let blue_black = -0.406 / 0.225;
-        assert!((t.data[2 * 640 * 640 + 639 * 640] - blue_black).abs() < 1e-5);
-    }
-
-    /// Outputs of a network that sees one sky query (upper half of the picture part) and nothing else.
-    fn fake_outputs(sky_logit: f32) -> (Tensor, Tensor) {
-        let mut class = vec![0.0f32; QUERIES * CLASSES];
-        for q in 0..QUERIES {
-            class[q * CLASSES + CLASSES - 1] = 20.0;
-        }
-        class[CLASSES - 1] = 0.0;
-        class[SKY_CLASS] = sky_logit;
-        let mut masks = vec![-10.0f32; QUERIES * MASK_GRID * MASK_GRID];
-        for y in 0..MASK_GRID / 2 {
-            for x in 0..MASK_GRID {
-                masks[y * MASK_GRID + x] = 10.0;
-            }
-        }
-        (Tensor { shape: vec![1, QUERIES, CLASSES], data: class }, Tensor { shape: vec![1, QUERIES, MASK_GRID, MASK_GRID], data: masks })
-    }
-
-    #[test]
-    fn decode_reads_the_sky_query() {
-        let (c, m) = fake_outputs(20.0);
-        let p = decode(&c, &m, 640, 640, 64, 64).unwrap();
-        assert!(p.sure > 0.99);
-        assert!(p.label[10 * 64 + 10] && !p.label[50 * 64 + 10]);
-        assert!(p.soft[10 * 64 + 10] > 0.99 && p.soft[50 * 64 + 10] < 0.01);
-        assert!(gate(&p).passes());
-    }
-
-    #[test]
-    fn decode_drops_an_unsure_query() {
-        // the sky class only a little ahead of "no object": the query is not kept
-        let (c, m) = fake_outputs(19.0);
-        let p = decode(&c, &m, 640, 640, 64, 64).unwrap();
-        assert!(p.sure >= 0.0);
-        let (c, m) = fake_outputs(0.0);
-        let p = decode(&c, &m, 640, 640, 64, 64).unwrap();
-        assert!(p.label.iter().all(|v| !v) && p.sure == 0.0 && !gate(&p).passes());
-        assert!(decode(&c, &Tensor::default(), 640, 640, 8, 8).is_err());
-    }
-
-    #[test]
-    fn dark_branches_leave_the_mask() {
-        let img = RgbImage::from_fn(64, 64, |x, _| if x % 8 == 0 { image::Rgb([20, 20, 20]) } else { image::Rgb([200, 210, 230]) });
-        let mut w = vec![1.0; 64 * 64];
-        refine_dark(&img, &mut w);
-        assert_eq!(w[0], 0.0);
-        assert_eq!(w[1], 1.0);
-    }
-
-    /// Writes the input and the two outputs of the network for one picture as raw little-endian f32 files
-    /// (`input.f32`, `class.f32`, `masks.f32`) into GRAINEO_TEST_SKY_DUMP=<folder>, to compare them with another runtime
-    /// (needs GRAINEO_TEST_SKY_MODEL and GRAINEO_TEST_SEGMENT_IMAGE=<picture>; skipped otherwise).
-    #[test]
-    fn dump_the_network_outputs() {
-        let (Some(dir), Some(img), Some(out)) = (std::env::var_os("GRAINEO_TEST_SKY_MODEL"), std::env::var_os("GRAINEO_TEST_SEGMENT_IMAGE"), std::env::var_os("GRAINEO_TEST_SKY_DUMP")) else { return };
-        let img = image::open(img).unwrap().to_rgb8();
-        let (x, _, _) = preprocess(&img);
-        let file = std::path::Path::new(&dir).join(MODEL);
-        let inputs = [Input::Shape(vec![1, 3, INPUT, INPUT])];
-        let model = model_cache::get(&file, &inputs, Options::default()).unwrap();
-        let t = std::time::Instant::now();
-        let o = model.run(vec![x.clone()]).unwrap();
-        eprintln!("network run {:?}, outputs {:?}", t.elapsed(), o.iter().map(|t| t.shape.clone()).collect::<Vec<_>>());
-        let write = |name: &str, t: &Tensor| {
-            let b: Vec<u8> = t.data.iter().flat_map(|v| v.to_le_bytes()).collect();
-            std::fs::write(std::path::Path::new(&out).join(name), b).unwrap();
+        let gap = |class: usize| {
+            let w = refine(&img, &evidence(&img, &[(SKY, 0.99, &|x, y| x < 80 && y < 60), (class, 0.99, &|x, y| x >= 80 && y < 60), (GRASS, 0.99, &|_, y| y >= 60)]));
+            assert!(w[100 * 640 + 385] < 0.2, "twig");
+            w[100 * 640 + 392]
         };
-        write("input.f32", &x);
-        for t in &o {
-            write(if t.data.len() == QUERIES * CLASSES { "class.f32" } else { "masks.f32" }, t);
+        const TREE: usize = 116;
+        const HOUSE: usize = 91;
+        assert!(gap(TREE) > 0.9);
+        assert!(gap(HOUSE) < 0.05);
+    }
+
+    #[test]
+    fn fog_on_a_mountain_is_no_sky_and_an_opening_is() {
+        // a patch in the colour of the sky, away from it; the network has its doubts there
+        let patch = |x: u32, y: u32| (200..440).contains(&x) && (220..320).contains(&y);
+        let img = RgbImage::from_fn(640, 480, |x, y| if y < 120 || patch(x, y) { image::Rgb([150, 155, 170]) } else { image::Rgb([40, 45, 60]) });
+        let doubt = |x: usize, y: usize| (50..110).contains(&x) && (55..80).contains(&y);
+        let seen_as = |class: usize| {
+            let w = refine(&img, &evidence(&img, &[(SKY, 0.99, &|_, y| y < 30), (SKY, 0.17, &doubt), (class, 0.99, &|x, y| y >= 30 && !doubt(x, y)), (class, 0.83, &doubt)]));
+            assert!(w[60 * 640 + 320] > 0.95);
+            w[270 * 640 + 320]
+        };
+        const MOUNTAIN: usize = 124;
+        const HOUSE: usize = 129;
+        assert!(seen_as(MOUNTAIN) < 0.1, "fog {}", seen_as(MOUNTAIN));
+        assert!(seen_as(HOUSE) > 0.5, "opening {}", seen_as(HOUSE));
+    }
+
+    #[test]
+    fn bright_ground_behind_a_tree_is_no_sky() {
+        // twigs all over; behind them the sky down to row 110, dark wood with bright specks, a bright path
+        let img = RgbImage::from_fn(640, 480, |x, y| {
+            let bright = y < 110 || (170..250).contains(&y) || (x % 16 >= 13 && y % 16 >= 13);
+            if x % 16 >= 6 && bright { image::Rgb([215, 220, 228]) } else { image::Rgb([50, 45, 35]) }
+        });
+        let w = refine(&img, &evidence(&img, &[(SKY, 0.99, &|_, y| y < 20), (116, 0.99, &|_, y| y >= 20)]));
+        let mean = |rows: std::ops::Range<usize>| rows.clone().map(|y| w[y * 640 + 332]).sum::<f32>() / rows.len() as f32;
+        assert!(mean(85..105) > 0.8, "gaps below the sky {}", mean(85..105));
+        assert!(mean(180..240) < 0.05, "path {}", mean(180..240));
+    }
+
+    #[test]
+    fn land_like_the_sky_follows_the_network() {
+        // fog: the colours say nothing
+        let img = RgbImage::from_pixel(640, 480, image::Rgb([190, 192, 195]));
+        let w = refine(&img, &evidence(&img, &[(SKY, 0.99, &|_, y| y < 60), (GRASS, 0.99, &|_, y| y >= 60)]));
+        assert!(w[200 * 640 + 320] > 0.95 && w[280 * 640 + 320] < 0.05);
+    }
+
+    #[test]
+    fn no_sky_is_no_sky() {
+        let img = landscape(640, 480, 240);
+        // nothing named sky
+        assert!(!evidence(&img, &[(GRASS, 0.99, &|_, _| true)]).gate().passes());
+        // no query sure of anything
+        assert!(!evidence(&img, &[(SKY, 0.05, &|_, _| true)]).gate().passes());
+        // sky and something else claim the same plain picture (measured on a grey area)
+        let g = evidence(&img, &[(SKY, 0.88, &|_, _| true), (GRASS, 0.7, &|_, _| true)]).gate();
+        assert!(g.area > 0.99 && !g.passes(), "{g:?}");
+        // a few cells
+        assert!(!evidence(&img, &[(SKY, 0.99, &|x, y| x < 4 && y < 4), (GRASS, 0.99, &|_, y| y >= 4)]).gate().passes());
+    }
+
+    #[test]
+    fn certainty_grows_with_the_area() {
+        let gate = |area, certainty| Gate { area, strength: 1.0, certainty }.passes();
+        assert!(gate(0.005, 0.62) && !gate(0.005, 0.55));
+        // a blurred or black sky beside other things; a plain picture is not one
+        assert!(gate(0.3, 0.84) && !gate(0.3, 0.7) && gate(1.0, 0.92) && !gate(1.0, 0.84));
+        assert!(!Gate { area: 0.3, strength: 0.6, certainty: 1.0 }.passes());
+    }
+
+    #[test]
+    fn unexpected_outputs_are_errors() {
+        let (c, m) = output(&[(SKY, 0.9, &|_, _| true)]);
+        assert!(Evidence::read(&m, &c, (640, 480)).is_err());
+        let mut broken = m.clone();
+        broken.data[7] = f32::NAN;
+        assert!(Evidence::read(&c, &broken, (640, 480)).is_err());
+    }
+
+    #[test]
+    fn tiny_pictures_work() {
+        for (w, h) in [(1, 1), (3, 200), (200, 2)] {
+            let img = landscape(w, h, h / 2 + 1);
+            let e = evidence(&img, &[(SKY, 0.99, &|_, _| true)]);
+            let out = refine(&img, &e);
+            assert_eq!(out.len(), (w * h) as usize);
+            assert!(out.iter().all(|v| (0.0..=1.0).contains(v)));
         }
     }
 
-    /// Needs the sky module: GRAINEO_TEST_SKY_MODEL=<folder with eomt-s-coco-640.onnx> (skipped otherwise).
     #[test]
-    fn model_finds_no_sky_in_a_plain_picture_and_some_above_a_hill() {
-        let Some(dir) = std::env::var_os("GRAINEO_TEST_SKY_MODEL").map(std::path::PathBuf::from) else { return };
-        let plain = RgbImage::from_pixel(320, 240, image::Rgb([60, 70, 40]));
-        let t = std::time::Instant::now();
-        let f = find(&dir, &plain, &mut |_| true).unwrap();
-        eprintln!("plain: {} in {:?}", f.note, t.elapsed());
+    fn stops_before_loading() {
+        let mut asked = Vec::new();
+        let r = find(Path::new("/nowhere"), &landscape(32, 32, 16), &mut |s| {
+            asked.push(s);
+            false
+        });
+        assert_eq!(r.unwrap_err(), crate::CANCELLED);
+        assert_eq!(asked, [crate::Step::Load]);
+    }
+
+    fn folder(name: &str) -> Option<std::path::PathBuf> {
+        std::env::var_os(name).map(Into::into)
+    }
+
+    /// The real model on a drawn landscape and on a dark plain picture: `GRAINEO_TEST_SKY_MODEL=<module folder>`;
+    /// skipped otherwise.
+    #[test]
+    fn model_on_drawn_pictures() {
+        let Some(models) = folder("GRAINEO_TEST_SKY_MODEL") else { return };
+        let img = landscape(960, 640, 400);
+        let f = find(&models, &img, &mut |_| true).unwrap();
+        let w = f.weights.expect("sky");
+        assert!(f.gate.passes() && w[100 * 960 + 480] > 0.95 && w[600 * 960 + 480] < 0.05, "{}", f.note);
+        let dark = RgbImage::from_fn(960, 640, |_, y| image::Rgb([20 + (y / 60) as u8; 3]));
+        let f = find(&models, &dark, &mut |_| true).unwrap();
         assert!(f.weights.is_none(), "{}", f.note);
-        // a cloudless sky over a dark green hill with a slope is only a weak case for the network: no assertion on the
-        // result, but it must run and the weights must have the size of the picture
-        let (w, h) = (320u32, 240u32);
-        let img = RgbImage::from_fn(w, h, |x, y| if (y as f32) < (0.5 + 0.1 * x as f32 / w as f32) * h as f32 { image::Rgb([120, 165, 235]) } else { image::Rgb([40, 70, 35]) });
-        let t = std::time::Instant::now();
-        let f = find(&dir, &img, &mut |_| true).unwrap();
-        eprintln!("hill: {} in {:?}", f.note, t.elapsed());
-        if let Some(wt) = f.weights {
-            assert_eq!(wt.len(), (w * h) as usize);
+    }
+
+    /// Measuring: all PNG files of `GRAINEO_TEST_SKY_IN` with the model of `GRAINEO_TEST_SKY_MODEL`; prints a line per
+    /// picture and writes `<name>-weights.png` and `<name>-overlay.png` to `GRAINEO_TEST_SKY_OUT`. Skipped otherwise.
+    #[test]
+    fn pictures_of_a_folder() {
+        let (Some(models), Some(from), Some(to)) = (folder("GRAINEO_TEST_SKY_MODEL"), folder("GRAINEO_TEST_SKY_IN"), folder("GRAINEO_TEST_SKY_OUT")) else { return };
+        crate::runtime::set_threads(6);
+        let mut files: Vec<_> = std::fs::read_dir(from).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "png")).collect();
+        files.sort();
+        for p in files {
+            let img = image::open(&p).unwrap().to_rgb8();
+            let t = std::time::Instant::now();
+            let f = find(&models, &img, &mut |_| true).unwrap();
+            let name = p.file_stem().unwrap().to_string_lossy();
+            println!("{name}\t{:.2} s\t{}", t.elapsed().as_secs_f32(), f.note);
+            let Some(w) = f.weights else { continue };
+            let at = |x: u32, y: u32| w[(y * img.width() + x) as usize];
+            let grey = image::GrayImage::from_fn(img.width(), img.height(), |x, y| image::Luma([(at(x, y) * 255.0).round() as u8]));
+            grey.save(to.join(format!("{name}-weights.png"))).unwrap();
+            let over = RgbImage::from_fn(img.width(), img.height(), |x, y| {
+                let (a, p) = (at(x, y) * 0.6, img.get_pixel(x, y));
+                image::Rgb([0, 1, 2].map(|c| (p[c] as f32 * (1.0 - a) + [255.0, 0.0, 60.0][c] * a) as u8))
+            });
+            over.save(to.join(format!("{name}-overlay.png"))).unwrap();
         }
     }
 }

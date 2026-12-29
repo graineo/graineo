@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use engine::export_names::{self as names, Collision, Info, JobNames, Naming, Plan, Subfolder};
+use crate::export_stamps::{Again, Photo};
 use crate::export_templates::{self as templates, Template};
 use crate::lr;
 
@@ -30,6 +31,9 @@ pub struct State {
     pub pick: Option<Vec<usize>>,
     /// export waiting for "overwrite?"
     pub confirm: Option<Vec<usize>>,
+    /// the export asked for repeats an earlier one ("Nur Geänderte", "Erneut exportieren", retry after a failure):
+    /// every photo keeps its number and replaces only its own file
+    pub again: bool,
 }
 
 /// Groups of the export window that differ from the chosen template.
@@ -134,24 +138,75 @@ impl crate::App {
         }
     }
 
-    /// Names of the photos `items` (already filtered with [`Self::export_written`]).
-    pub(crate) fn export_plan(&mut self, items: &[usize]) -> (Plan, Vec<String>) {
+    /// Names of the photos `items` (already filtered with [`Self::export_written`]) and their endings. `again`: what an
+    /// earlier export into the same target gave them stays.
+    fn export_plan(&mut self, items: &[usize], again: Option<&Again>) -> (Plan, Vec<String>) {
         let naming = self.export_naming_effective();
         let want_title = naming.uses("title");
         let want_header = naming.uses("date") || naming.uses("camera") || naming.subfolder == Subfolder::Date;
         let infos: Vec<Info> = items.iter().map(|&i| self.export_info(i, want_title, want_header)).collect();
         let endings: Vec<String> = items.iter().map(|&i| self.export_ending(i)).collect();
-        (names::plan(&naming, &infos, |k| endings[k].clone()), endings)
+        let plan = match (again, self.export_target_dir()) {
+            (Some(a), Some(dir)) => names::plan_again(&naming, &infos, |k| endings[k].clone(), &dir, &a.past, &a.used),
+            _ => names::plan(&naming, &infos, |k| endings[k].clone()),
+        };
+        (plan, endings)
     }
 
-    /// The names a job gets for `items` (filtered with [`Self::export_written`]).
-    pub(crate) fn export_job_names(&mut self, items: &[usize]) -> JobNames {
-        let (plan, _) = self.export_plan(items);
-        JobNames::from_plan(&plan, self.export_naming_effective().collision)
+    /// What the export of `items` has to keep from earlier ones: with "Ersetzen, wenn geändert" and for a repeated
+    /// export; `None` otherwise (the names count from the start value).
+    fn export_again_of(&mut self, items: &[usize], repeated: bool) -> Option<Again> {
+        if !repeated && self.export_naming_effective().collision != Collision::OverwriteIfChanged {
+            return None;
+        }
+        let beside = self.export_naming.beside;
+        let dir = if beside { PathBuf::new() } else { self.export_dir.clone()? };
+        let target = crate::export_stamps::target(self.export_names_ui.chosen.as_deref(), &dir);
+        let photos: Vec<Photo> = items.iter().map(|&i| self.export_photo(i)).collect();
+        Some(self.export_history.index.again(&target, beside, &photos))
+    }
+
+    /// Original and virtual copy of photo `i`, as the export index names it.
+    pub(crate) fn export_photo(&self, i: usize) -> Photo {
+        (self.entries[i].path.clone(), self.entries[i].copy.clone().unwrap_or_default())
+    }
+
+    /// The names a job gets for `items` (filtered with [`Self::export_written`]), and per photo the number (when the
+    /// rules have one) and the planned file name for the export index.
+    pub(crate) fn export_job_names(&mut self, items: &[usize]) -> (JobNames, Vec<(Option<u32>, String)>) {
+        let repeated = std::mem::take(&mut self.export_names_ui.again);
+        let again = self.export_again_of(items, repeated);
+        let (plan, endings) = self.export_plan(items, again.as_ref());
+        let naming = self.export_naming_effective();
+        let mut job = JobNames::from_plan(&plan, naming.collision);
+        let numbered = naming.numbered();
+        let named: Vec<(Option<u32>, String)> = plan
+            .items
+            .iter()
+            .zip(&endings)
+            .map(|(p, end)| (numbered.then_some(p.number), format!("{}{end}", p.base.file_name().unwrap_or_default().to_string_lossy())))
+            .collect();
+        if let (Some(again), Some(dir), true) = (again, self.export_target_dir(), naming.collision.replaces()) {
+            let by_name = naming.pattern.contains("{name}");
+            job.foreign = items.iter().zip(&job.names).zip(&endings).map(|((&i, name), end)| !again.may_replace(&self.export_photo(i), &dir.join(format!("{}{end}", name.to_string_lossy())), by_name)).collect();
+        }
+        (job, named)
+    }
+
+    /// Export `items` again: as [`Self::export_requested`], every photo keeps its number and replaces only its own file.
+    pub(crate) fn export_requested_again(&mut self, ctx: &egui::Context, items: Vec<usize>) -> bool {
+        self.export_names_ui.again = true;
+        self.export_ask(ctx, items)
     }
 
     /// The export button was pressed: without a folder the folder choice comes first, "overwrite" asks first.
     pub(crate) fn export_requested(&mut self, ctx: &egui::Context, items: Vec<usize>) -> bool {
+        self.export_names_ui.again = false;
+        self.export_ask(ctx, items)
+    }
+
+    /// The questions before an export: the folder, "overwrite?".
+    fn export_ask(&mut self, ctx: &egui::Context, items: Vec<usize>) -> bool {
         if items.is_empty() {
             return false;
         }
@@ -173,7 +228,7 @@ impl crate::App {
         if let Some(d) = crate::file_dialog::fetch_one("export-ordner-start") {
             self.set_export_dir(d);
             if let Some(items) = self.export_names_ui.pick.take() {
-                if self.export_requested(ctx, items) {
+                if self.export_ask(ctx, items) {
                     self.close_export_window();
                 }
             }
@@ -368,10 +423,14 @@ impl crate::App {
             }
             serde_json::to_string(&self.export_naming).unwrap_or_default().hash(&mut h);
             format!("{:?}{}", self.export_format, self.export_original).hash(&mut h);
+            if self.export_naming_effective().collision == Collision::OverwriteIfChanged {
+                (self.export_history.index.version, &self.export_dir, &self.export_names_ui.chosen).hash(&mut h);
+            }
             h.finish()
         };
         if key != self.export_names_ui.key {
-            let (plan, endings) = self.export_plan(&items);
+            let again = self.export_again_of(&items, false);
+            let (plan, endings) = self.export_plan(&items, again.as_ref());
             self.export_names_ui.plan = plan;
             self.export_names_ui.endings = endings;
             self.export_names_ui.key = key;

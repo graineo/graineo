@@ -1,4 +1,4 @@
-//! The model of the sections (1.8.0, rebuild of the section system, step S2): where every section of a tray lies –
+//! The model of the sections: where every section of a tray lies –
 //! in its tray at a place of the user's order, in a zone of a side panel, or detached as a floating field – and which
 //! sections are open. Pure data and operations, no egui: the panels only read it, it changes only through
 //! [`SectionsState::apply`] with a [`Command`].
@@ -113,7 +113,7 @@ impl Layout {
 // ---------------------------------------------------------------------------------------------------------------
 // zones
 
-/// At most this many zones per side, the home zone included (user 30.11.2026: one by default, two at most).
+/// At most this many zones per side, the home zone included (one by default, two at most).
 pub const MAX_ZONES: usize = 2;
 /// Default weights: the home zone and a further zone.
 pub const HOME_W: f32 = 3.0;
@@ -196,7 +196,7 @@ impl SideLayout {
     }
 }
 
-/// The panels of one view: one zone per side by default, every section in its tray (user 30.11.2026).
+/// The panels of one view: one zone per side by default, every section in its tray.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Arrangement {
     pub left: SideLayout,

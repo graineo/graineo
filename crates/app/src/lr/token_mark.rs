@@ -1,6 +1,5 @@
 //! Placeholder marks ("tokens") of the placeholder editor and of summaries: a tinted round pill without a frame, one
-//! hue per group (date, camera, name, number), so a placeholder never looks like a field or a button (concept
-//! import/export, section 5). Colours per theme; text against tint ≥ 4.5:1 in `contrast_tests`.
+//! hue per group (date, camera, name, number), so a placeholder never looks like a field or a button. Colours per theme; text against tint ≥ 4.5:1 in `contrast_tests`.
 
 use super::*;
 

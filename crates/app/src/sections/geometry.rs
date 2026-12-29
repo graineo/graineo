@@ -1,4 +1,4 @@
-//! What the trays and floating fields drew (1.8.0 rebuild, step S6): measured per pass, read in the next one, never kept
+//! What the trays and floating fields drew: measured per pass, read in the next one, never kept
 //! as state. Every pass starts with [`next_pass`]: what was drawn becomes the last pass's geometry ([`Frame`]), the new
 //! pass starts empty. Readers get what was drawn last – in this pass when the tray is drawn already, else in the last
 //! one; a tray drawn in neither has no geometry: its heights are unknown (`None`, never a stand-in number), its

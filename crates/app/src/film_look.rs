@@ -305,7 +305,10 @@ impl Choice {
                 // the intensity of an earlier film or look does not carry over
                 t.profile_amount = Settings::default().profile_amount;
             }
-            Self::Recipe(f, _) => t.film = f.clone(),
+            Self::Recipe(f, _) => {
+                t.film = f.clone();
+                t.mono_film_from_layers = true;
+            }
             Self::CameraProfile(path) => {
                 t.film.active = false;
                 t.raw.look = String::new();
@@ -833,7 +836,7 @@ impl App {
         let s = self.entries[c.index].settings.clone();
         // 1.7 (design): the name of the film or look alone, the row's label says what it is
         let name = if s.film.is_active() { film_card(&s).1 } else { look_card(&s, c.loaded.facts.as_ref(), &c.loaded.camera_mode).1 };
-        // as high as the other controls of the tray (user, 30.11.2026); the whole row is the click area
+        // as high as the other controls of the tray; the whole row is the click area
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), lr::CONTROL_H), egui::Sense::click());
         let p = ui.painter();
         p.rect_filled(rect, lr::RADIUS_INNER, if resp.hovered() { lr::HOVER_FILL() } else { lr::WINDOW() });
@@ -871,9 +874,7 @@ impl App {
         let foveon_look = c.loaded.facts.is_none() && crate::foveon_look::has_intensity(s);
         let adjustable = develop::profile::adjustable_names(s, &c.loaded.camera_mode) || raw_look || foveon_look;
         let mut v = if adjustable { s.profile_amount as f64 * 100. } else { 100. };
-        let changed = ui
-            .add_enabled_ui(adjustable, |ui| lr::slider_hint(ui, "Intensität", &mut v, 0.0..=100.0, 100., 1., "Stärke der aktiven Wiedergabe"))
-            .inner;
+        let changed = lr::locked(ui, (!adjustable).then_some(crate::tr("Dieser Look hat keine Intensität")), |ui| lr::slider_hint(ui, "Intensität", &mut v, 0.0..=100.0, 100., 1., "Stärke der aktiven Wiedergabe"));
         if changed && adjustable {
             s.profile_amount = (v / 100.) as f32;
         }
@@ -1019,7 +1020,7 @@ impl App {
         crate::sections::Section::local("look-look", "Look").card().show(ui, |ui| {
             look_header(ui, &presentation, note, &thumbs);
             film_only_in_app_note(ui, &s);
-            // fixed grid (user 30.11.2026): head, 8, strength, 12, hairline, 8, search, 18, the first category; the "?" of
+            // fixed grid: head, 8, strength, 12, hairline, 8, search, 18, the first category; the "?" of
             // the tool sits in its head (tool_rail.rs, R4)
             let spacing = ui.spacing().item_spacing.y;
             ui.add_space((8. - spacing).max(0.));

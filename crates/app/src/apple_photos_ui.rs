@@ -65,14 +65,6 @@ pub fn reload_needed() -> bool {
     RELOAD.swap(false, Ordering::Relaxed)
 }
 
-/// Preview keys of photos cropped or rotated in Apple Photos whose previews may still show the original (once after
-/// the first sync with this version): the library removes them from its cache, they are made again when shown.
-static OUTDATED_PREVIEWS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
-
-pub fn take_outdated_previews() -> Vec<u64> {
-    std::mem::take(&mut *OUTDATED_PREVIEWS.lock().unwrap_or_else(|e| e.into_inner()))
-}
-
 /// Most recent change of the Photos library database (with WAL).
 fn db_version(m: &std::path::Path) -> Option<SystemTime> {
     let d = m.join("database");
@@ -205,15 +197,17 @@ fn sync_with(ctx: &eframe::egui::Context, m: PathBuf, state_key: Option<SystemTi
         };
         let db = library::db::Db::standard().map_err(|e| e.to_string());
         let r = db.as_ref().map_err(|e| e.clone()).and_then(|db| library::apple_photos::reconcile_with(db, &m, force));
-        if let (Ok(db), Ok(b)) = (&db, &r) {
-            if b.held_back.is_none() {
-                let keys = library::apple_photos::outdated_preview_keys(db);
-                if !keys.is_empty() {
-                    engine::log(&format!("apple-photos: {} previews of photos cropped in Apple Photos renewed", keys.len()));
-                    OUTDATED_PREVIEWS.lock().unwrap_or_else(|e| e.into_inner()).extend(keys);
-                    RELOAD.store(true, Ordering::Relaxed);
-                }
+        // edited or reverted in Apple Photos: the sync removed their previews, the ones on screen load again
+        let renewed = r.as_ref().map_or(0, |b| b.renewed.len());
+        if let Some(b) = r.as_ref().ok().filter(|b| !b.renewed.is_empty()) {
+            engine::log(&format!("apple-photos: {renewed} photos show another version (edited in Apple Photos)"));
+            for &file in &b.renewed {
+                crate::sigma_refresh::push_finished(file);
             }
+            for &image in &b.renewed_images {
+                crate::browse::forget_developed(image);
+            }
+            crate::edited_thumbs::rescan();
         }
         // pull in named faces (people) from Apple Photos
         let g = match (&db, &r) {
@@ -264,7 +258,7 @@ fn sync_with(ctx: &eframe::egui::Context, m: PathBuf, state_key: Option<SystemTi
                 p.state_key = state_key;
             }
         }
-        if r.as_ref().is_ok_and(|b| b.new > 0 || b.removed > 0 || b.state_changed > 0) || faces_changed || !library::apple_originals::names_known() {
+        if r.as_ref().is_ok_and(|b| b.new > 0 || b.removed > 0 || b.state_changed > 0) || renewed > 0 || faces_changed || !library::apple_originals::names_known() {
             library::apple_originals::forget_names();
             RELOAD.store(true, Ordering::Relaxed);
         }
@@ -280,5 +274,5 @@ pub use library::apple_originals::{cache_status, clear_cache, original, original
 /// Install the PhotoKit fetch of originals in the library (once, at start; nothing to do off the Mac).
 pub fn install_fetcher() {
     #[cfg(target_os = "macos")]
-    library::apple_originals::set_fetcher(crate::photokit::write_original);
+    library::apple_originals::set_fetcher(crate::photokit::write);
 }

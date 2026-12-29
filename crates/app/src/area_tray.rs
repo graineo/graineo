@@ -1,4 +1,4 @@
-//! The frame of a fach with tabs (P5a, `docs/plan-p5a-dunkelkammer-schiene.md`, step S2): the one shape the darkroom's
+//! The frame of a fach with tabs: the one shape the darkroom's
 //! and Print's own trays share, built from the blocks of the import and export trays.
 //!
 //! ```text

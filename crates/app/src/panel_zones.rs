@@ -1,4 +1,4 @@
-//! Panels made of zones (1.7, concept "Leisten mit Bereichen"): the left and the right panel each consist of one or
+//! Panels made of zones (1.7): the left and the right panel each consist of one or
 //! more zones one below the other, each scrolling on its own.
 //!
 //! - **Home zone** (index 0 of a side): what the panel always showed – the library on the left, the active tool's tray
@@ -290,7 +290,7 @@ fn anim_time() -> f32 {
 
 /// Room between the home zone of `side` and what lies below it: where the home zone is a tray (its sections are cards),
 /// exactly the gap between two cards ([`crate::sections::card::gap`]: the last card of the tray and the first of the zone
-/// below stand as far apart as any two cards; user 03.12.2026, the gap there was 14 pt); else [`lr::GAP`] like the
+/// below stand as far apart as any two cards); else [`lr::GAP`] like the
 /// panel's other surfaces.
 fn zone_gap(view: View, side: Side) -> f32 {
     if home_sides(view, with(|rt| rt.left_home_tray)).contains(&side) {
@@ -441,7 +441,7 @@ pub fn movable(panel: &str) -> bool {
 /// already, else the last one; never drawn – the first pass after switching views, a section of another tray drawn later
 /// in the pass (each tray calls its own in zone order, `section_dock::call_order`) – a closed card, and the pass is
 /// discarded when it is drawn higher), each one card gap ([`crate::sections::card::gap`]) below the one before, shifted by the
-/// zone's scroll offset. The gap is fixed, never measured: the first pass with zones had none (S7: the slots one gap
+/// zone's scroll offset. The gap is fixed, never measured: the first pass with zones had none (the slots one gap
 /// too close for a frame after switching views).
 pub fn slot_top(side: Side, index: usize, item_: &str) -> f32 {
     with(|rt| {
@@ -679,7 +679,7 @@ pub fn end_frame(ctx: &egui::Context) {
                 repaint = true;
             }
             // the same fades as the trays' own scroll areas (lr::card_scroll_fades): the cards fade into the window's
-            // ground where more content follows above or below (user, 03.12.2026: the left zones cut off hard)
+            // ground where more content follows above or below (before: the left zones cut off hard)
             if max > 0.0 {
                 let p = ui.painter().with_clip_rect(f.inner).with_layer_id(f.layer);
                 lr::scroll_fades(&p, f.inner, lr::IMAGE_BG(), off > 0.5, off < max - 0.5);
@@ -710,7 +710,7 @@ fn scroll_bar(ui: &mut egui::Ui, id: (Side, usize), f: Frame, content: f32, off:
 
 /// `room` without the band of its scroll bar ([`lr::SCROLL_BAND`]): where the content of a scroll room of a side
 /// panel lies. The bar stands at the panel's inner edge, towards the photo – right in the left panel, left in the
-/// right one – so the content lies flush against the rail (user, 15.12.2026, replacing the outer edge of 14.12.).
+/// right one – so the content lies flush against the rail.
 pub fn content_room(side: Side, room: Rect) -> Rect {
     match side {
         Side::Left => room.with_max_x(room.right() - lr::SCROLL_BAND),

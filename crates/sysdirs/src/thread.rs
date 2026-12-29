@@ -2,7 +2,7 @@
 //!
 //! Natively these are thin `#[inline]` wrappers and aliases of `std::thread` (no run-time difference). A browser build
 //! cannot use `std::thread::spawn` (no threads on `wasm32-unknown-unknown`); there a Web-Worker spawner takes this
-//! place (web version, phase 2). Until then the browser build compiles against the same `std` items, so callers
+//! place (web version). Until then the browser build compiles against the same `std` items, so callers
 //! already go through this module and nothing else has to change later.
 //!
 //! Engine crates must not call `std::thread::spawn`/`sleep`/`scope` or name `std::thread::Builder` directly (clippy
@@ -27,7 +27,7 @@ pub const AVAILABLE: bool = cfg!(not(no_threads));
 
 /// `std::thread::spawn`.
 ///
-/// Browser build: the UI never starts threads of its own (decision of the web version, phase 2): work that computes or
+/// Browser build: the UI never starts threads of its own: work that computes or
 /// reads files is an engine job (`engine::wire`), timers are events of the UI frame. A call that still arrives here
 /// stops with the caller's location instead of the unclear panic of `std` on `wasm32-unknown-unknown`.
 #[inline]

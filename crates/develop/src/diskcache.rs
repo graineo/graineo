@@ -130,7 +130,7 @@ fn key_text_for(path: &Path, key: &SppKey, version: u32) -> Option<String> {
     let ca = if key.variant.is_standard() || !crate::quattro::is_classic_cached(&path) { ca } else { ca + &format!("variant={:?}\nvariant_rev=2\n", key.variant) };
     // Test switch for the alternative Merrill parts (only when set, so existing entries stay valid)
     // (only the parts that act in the base; the others act in the output stage)
-    let new: Vec<&str> = x3f_core::merrill_new::active_parts().into_iter().filter(|t| ["outliers", "highlights", "ca", "noise"].contains(t)).collect();
+    let new: Vec<&str> = x3f_core::merrill_new::active_parts().into_iter().filter(|t| ["outliers", "ca", "noise"].contains(t)).collect();
     let ca = if new.is_empty() { ca } else { ca + &format!("merrill_new={}\n", new.join(",")) };
     // neural denoising after Sigma's noise reduction (only when on, so existing entries stay valid)
     let ca = if key.ai == 0 { ca } else { ca + &format!("ai={}\n", key.ai) };
@@ -267,7 +267,9 @@ pub fn working_key(path: &Path, key: &SppKey, cancel: &AtomicBool) -> Result<Lin
     // Stored only when no GPU error was counted meanwhile (also GPU work the driver discarded silently, see
     // `pools::gpu_errors`): the GPU paths then compute on the processor, but a base is kept on disk for good and
     // must never carry a stale GPU buffer, so a doubtful one is not stored (computed again next time).
+    // a base with the neural denoising is kept by whoever computed it ([`crate::ai_denoise::Denoiser`])
     let entry = match entry {
+        _ if key.ai > 0 => None,
         Some((file, _)) if pools::gpu_errors() != errors => {
             log(|| format!("disk cache: not stored, GPU error during the computation ({})", file.display()));
             None
@@ -336,6 +338,82 @@ pub fn wait_for_memory(max: std::time::Duration) {
     let start = sysdirs::clock::Instant::now();
     while SAVING.load(std::sync::atomic::Ordering::SeqCst) > 0 && start.elapsed() < max {
         sysdirs::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Denoised images of the other formats (`rawdev::ai_denoise::store`): the same folder, file format and share.
+
+/// Version of the computing method of the denoised images kept for other formats (raw stage, network, blending).
+/// Increase on every change that alters one of them; entries of another version are removed ([`sweep_stale`]).
+pub const DENOISED_VERSION: u32 = 1;
+
+fn denoised_line() -> String {
+    format!("compute=denoised{DENOISED_VERSION}\n")
+}
+
+/// Key text of a denoised image of `path` as it is on disk now; `stage` names what it was computed from (whole lines).
+/// `None`: the file is not there.
+pub fn denoised_key(path: &Path, stage: &str) -> Option<String> {
+    let path = sysdirs::vfs::canonicalize(path).ok()?;
+    let m = sysdirs::vfs::metadata(&path).ok()?;
+    Some(format!("path={}\nsize={}\nmtime={}\n{}{stage}", path.display(), m.len(), mtime_ns(&m), denoised_line()))
+}
+
+/// Key text of the base of `key` ([`working_key`]).
+pub fn base_key(path: &Path, key: &SppKey) -> Option<String> {
+    key_text(path, key)
+}
+
+/// An image read back by [`kept_image`].
+pub struct KeptImage {
+    pub width: usize,
+    pub height: usize,
+    /// interleaved RGB
+    pub data: Vec<f32>,
+    /// what [`keep_image`] was given
+    pub note: String,
+}
+
+/// Does the user look at this photo now ([`set_current`])?
+pub fn is_current(path: &Path) -> bool {
+    let canon = sysdirs::vfs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(p, _)| *p == canon)
+}
+
+/// Is nothing read or written (measuring switches)?
+pub fn bypassed() -> bool {
+    disabled()
+}
+
+/// Keep an image under the key text `text`, with a `note` that is not part of the key. Bit-exact; replaces the entry.
+/// `detail`: the detail image of a base ([`Linear::detail`]).
+pub fn keep_image(path: &Path, text: &str, note: &str, width: usize, height: usize, data: &[f32], detail: Option<&crate::sharpness::SharpDetail>) -> std::io::Result<u64> {
+    if disabled() {
+        return Err(std::io::Error::other("cache bypassed"));
+    }
+    let file = file_for(path, text).ok_or_else(|| std::io::Error::other("no cache folder"))?;
+    store_bytes(&file, (data.len() * 4) as u64, || serialize_image(&format!("{text}{note}"), width, height, data, detail))
+}
+
+/// The image kept under `text`; a damaged one is removed.
+pub fn kept_image(path: &Path, text: &str) -> Option<KeptImage> {
+    if disabled() {
+        return None;
+    }
+    let (lin, note) = load_with(&file_for(path, text)?, |b| parse_noted(b, text))?;
+    Some(KeptImage { width: lin.width, height: lin.height, data: lin.data, note })
+}
+
+/// Is an image kept under `text` (without reading it)?
+pub fn has_image(path: &Path, text: &str) -> bool {
+    !disabled() && file_for(path, text).is_some_and(|f| sysdirs::vfs::metadata(f).is_ok())
+}
+
+/// Remove the image kept under `text`.
+pub fn forget_image(path: &Path, text: &str) {
+    if let Some(f) = file_for(path, text) {
+        let _ = sysdirs::vfs::remove_file(f);
     }
 }
 
@@ -506,8 +584,11 @@ fn crc_l(vals: &[i16]) -> u32 {
 
 /// Complete file content (format above) for `lin` under the key text `text`.
 fn serialize(text: &str, lin: &Linear) -> Vec<u8> {
-    let blocks: Vec<(u32, u32, Vec<u8>)> = lin
-        .data
+    serialize_image(text, lin.width, lin.height, &lin.data, lin.detail.as_deref())
+}
+
+fn serialize_image(text: &str, width: usize, height: usize, data: &[f32], detail: Option<&crate::sharpness::SharpDetail>) -> Vec<u8> {
+    let blocks: Vec<(u32, u32, Vec<u8>)> = data
         .par_chunks(CHUNK)
         .map(|c| {
             (c.len() as u32, crc_of(c), encode_block(c))
@@ -517,18 +598,19 @@ fn serialize(text: &str, lin: &Linear) -> Vec<u8> {
     buf.extend_from_slice(MAGIC);
     buf.extend_from_slice(&(text.len() as u32).to_le_bytes());
     buf.extend_from_slice(text.as_bytes());
-    buf.extend_from_slice(&(lin.width as u64).to_le_bytes());
-    buf.extend_from_slice(&(lin.height as u64).to_le_bytes());
+    buf.extend_from_slice(&(width as u64).to_le_bytes());
+    buf.extend_from_slice(&(height as u64).to_le_bytes());
     buf.extend_from_slice(&(blocks.len() as u32).to_le_bytes());
     for (n, crc, data) in &blocks {
         buf.extend_from_slice(&n.to_le_bytes());
         buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
         buf.extend_from_slice(&crc.to_le_bytes());
     }
-    for (_, _, data) in &blocks {
-        buf.extend_from_slice(data);
+    // (each block is given back once it is copied: together with the buffer they were twice the file in memory)
+    for (_, _, data) in blocks {
+        buf.extend_from_slice(&data);
     }
-    match &lin.detail {
+    match detail {
         None => buf.push(0),
         Some(d) => {
             let lb: Vec<(u32, u32, Vec<u8>)> = d.l.par_chunks(CHUNK).map(|c| (c.len() as u32, crc_l(c), encode_l(c))).collect();
@@ -551,6 +633,11 @@ fn serialize(text: &str, lin: &Linear) -> Vec<u8> {
 
 fn store(file: &Path, text: &str, lin: &Linear) -> std::io::Result<u64> {
     let need_est = (lin.data.len() * 4 + lin.detail.as_ref().map_or(0, |d| d.l.len() * 2)) as u64;
+    store_bytes(file, need_est, || serialize(text, lin))
+}
+
+/// Write one entry; `bytes` is made only when there is room for `need_est`.
+fn store_bytes(file: &Path, need_est: u64, bytes: impl FnOnce() -> Vec<u8>) -> std::io::Result<u64> {
     let dir = file.parent().ok_or_else(|| std::io::Error::other("no directory"))?;
     // refused while the chosen place of the cache is missing: nothing is made below a mount point that is not there
     sysdirs::cache_root::create_dir_all(dir)?;
@@ -558,7 +645,7 @@ fn store(file: &Path, text: &str, lin: &Linear) -> std::io::Result<u64> {
     if !make_room(dir, need_est) {
         return Err(std::io::Error::other("not enough space"));
     }
-    let buf = serialize(text, lin);
+    let buf = bytes();
     // Atomic: write under a temporary name first, then rename
     let tmp = file.with_extension(format!("tmp{}", sysdirs::process::id()));
     {
@@ -576,27 +663,36 @@ pub fn encoded_size(lin: &Linear) -> u64 {
 }
 
 fn load(file: &Path, text: &str) -> Option<Linear> {
+    // a base without pixels (an earlier version stored one when the photo was left during the Quattro chain) counts as
+    // damaged
+    load_with(file, |buf| parse(buf, text).filter(|l| l.check_filled().is_ok()))
+}
+
+fn load_with<T>(file: &Path, parse: impl FnOnce(&[u8]) -> Option<T>) -> Option<T> {
     let t = sysdirs::clock::Instant::now();
     let mut f = sysdirs::vfs::File::open(file).ok()?;
     let len = f.metadata().ok()?.len() as usize;
     let mut buf = vec![0u8; len];
     f.read_exact(&mut buf).ok()?;
     let t_read = t.elapsed();
-    // a base without pixels (an earlier version stored one when the photo was left during the Quattro chain) counts as
-    // damaged
-    let lin = parse(&buf, text).filter(|l| l.check_filled().is_ok());
+    let entry = parse(&buf);
     log(|| format!("disk cache: read {t_read:.0?}, unpacked+verified {:.0?}", t.elapsed() - t_read));
-    if lin.is_none() {
+    if entry.is_none() {
         // Damaged or outdated: discard
         let _ = sysdirs::vfs::remove_file(file);
         return None;
     }
     // LRU: record access
     let _ = f.set_modified(sysdirs::clock::now());
-    lin
+    entry
 }
 
 fn parse(buf: &[u8], text: &str) -> Option<Linear> {
+    parse_noted(buf, text).filter(|(_, note)| note.is_empty()).map(|(lin, _)| lin)
+}
+
+/// An entry and what its header says after the key text `text` ([`keep_image`]).
+fn parse_noted(buf: &[u8], text: &str) -> Option<(Linear, String)> {
     let mut p = 0usize;
     let mut take = |n: usize| -> Option<&[u8]> {
         let s = buf.get(p..p + n)?;
@@ -607,9 +703,7 @@ fn parse(buf: &[u8], text: &str) -> Option<Linear> {
         return None;
     }
     let hl = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
-    if take(hl)? != text.as_bytes() {
-        return None;
-    }
+    let note = String::from_utf8(take(hl)?.strip_prefix(text.as_bytes())?.to_vec()).ok()?;
     let width = u64::from_le_bytes(take(8)?.try_into().ok()?) as usize;
     let height = u64::from_le_bytes(take(8)?.try_into().ok()?) as usize;
     let nb = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
@@ -643,7 +737,7 @@ fn parse(buf: &[u8], text: &str) -> Option<Linear> {
         return None;
     }
     let detail = parse_detail(buf.get(off..)?, width * height)?;
-    Some(Linear { mono: false, haze: None, toneq: None, fog: None, width, height, data, detail })
+    Some((Linear { mono: false, haze: None, toneq: None, fog: None, width, height, data, detail }, note))
 }
 
 /// Detail image section; outer `None` = damaged, inner = not present.
@@ -828,7 +922,8 @@ fn written_by(file: &Path, version: u32) -> bool {
         return false;
     }
     let mut text = vec![0u8; len];
-    f.read_exact(&mut text).is_ok() && String::from_utf8_lossy(&text).contains(&format!("\n{}", compute_line(version)))
+    let current = [compute_line(version), denoised_line()];
+    f.read_exact(&mut text).is_ok() && current.iter().any(|l| String::from_utf8_lossy(&text).contains(&format!("\n{l}")))
 }
 
 /// Clear the cache.

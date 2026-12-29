@@ -1186,7 +1186,7 @@ Porträt bei Tageslicht	Daylight portraits
 feine Vergrößerungen	fine enlargements
 schnelle Action	fast action
 schlechtes Licht	low light
-Aufnahmefilter Grün (11): Der Look „Abgestimmt“ legt ihn bereits mit etwa 50 % davor (Haut behält Tiefe, Laub wird heller); „Keiner“ oder „Datenblatt“ zeigt die rohe Wiedergabe.	Lens filter Green (11): the “Tuned” look already applies it at about 50 % (skin keeps its depth, foliage gets lighter); “None” or “Datasheet” shows the unfiltered rendering.
+Aufnahmefilter {f}: Der Look „Abgestimmt“ legt ihn mit {n} % davor; „Keiner“ oder „Datenblatt“ zeigt die rohe Wiedergabe.	Lens filter {f}: the “Tuned” look applies it at {n} %; “None” or “Datasheet” shows the unfiltered rendering.
 Das Standardpapier ist Multigrade IV RC mit Grad 3; Grad 2 macht den Abzug weicher, Grad 4 deutlich härter.	The default paper is Multigrade IV RC at grade 3; grade 2 gives a softer print, grade 4 a much harder one.
 Klassischer europäischer 400er mit mittlerem Korn und weicher Kontrastführung.	Classic European ISO 400 film with medium grain and soft contrast.
 Reportage bei Tageslicht	Daylight reportage
@@ -1205,7 +1205,6 @@ Architektur und Grafik	Architecture and graphics
 weiche Hauttöne	soft skin tones
 flache Motive ohne Kontrast	flat, low-contrast subjects
 Entwicklung: 100 (Pull), 200 (Standard), 400, 800, 1600 (Push). Je höher, desto härter und körniger, bei sinkendem Dmax; die Filmlooks „Scala · klar hart“ (EI 400) und „Scala · verblasst hart“ (mit Papier matt) zeigen das.	Development: 100 (pull), 200 (standard), 400, 800, 1600 (push). The higher the EI, the harder and grainier, and the lower the Dmax; the film looks “Scala · crisp hard” (EI 400) and “Scala · faded hard” (with matte paper) show this.
-Aufnahmefilter Grün (11) liegt im Look „Abgestimmt“ bei etwa 35 %: Haut bleibt hell, Laub nicht zu hell.	Lens filter Green (11) is applied at about 35 % in the “Tuned” look: skin stays light, foliage doesn’t get too bright.
 Datenblatt Fuji	Fuji datasheet
 Extrem feines Korn und sehr hohe Auflösung, dabei kräftige Schwarztöne und klare Lichter. Wirkt ruhig, sauber und dicht.	Extremely fine grain and very high resolution, with deep blacks and clean highlights. Looks calm, clean, and dense.
 Acros II 2019 angekündigt; Vorgänger 2018 eingestellt	Acros II announced 2019; predecessor discontinued 2018
@@ -1385,7 +1384,6 @@ Reportage im Kino-Stil	Cine-style reportage
 Porträt mit Körnung	Portraits with grain
 Nacht- und Innenaufnahmen	Night and indoor shots
 weiche, flaue Looks	soft, flat looks
-Aufnahmefilter Grün (11): Der Look „Abgestimmt“ legt ihn mit etwa 50 % davor, damit Haut Tiefe behält und Laub heller wird; „Keiner“ oder „Datenblatt“ zeigt die rohe Wiedergabe.	Lens filter Green (11): the “Tuned” look applies it at about 50 % so skin keeps its depth and foliage gets lighter; “None” or “Datasheet” shows the unfiltered rendering.
 Entwicklungszeit-Reihe 4 bis 12 Minuten: kürzere Zeit gibt weicheren Kontrast, längere deutlich härteren.	Development times from 4 to 12 minutes: shorter gives softer contrast, longer much harder.
 Format 35 mm und Korn leicht erhöhen für den Kinolook.	Set the format to 35 mm and raise grain slightly for the cine look.
 Datenblatt E-4000: Diffuse RMS 8 (extrem fein)	Datasheet E-4000: diffuse RMS 8 (extremely fine)
@@ -2375,6 +2373,7 @@ Keine Antwort auf die Frage nach dem Zugriff auf Fotos	No response to the Photos
 Kein Zugriff auf Fotos – bitte unter Systemeinstellungen → Datenschutz & Sicherheit → Fotos für graineo erlauben	No access to Photos – allow graineo in System Settings → Privacy & Security → Photos
 Foto in Apple Fotos nicht gefunden	Photo not found in Apple Photos
 Kein Original in Apple Fotos	No original in Apple Photos
+Keine bearbeitete Fassung in Apple Fotos	No edited version in Apple Photos
 Laden aus iCloud dauert zu lange	Loading from iCloud is taking too long
 Apple Fotos (Zwischenspeicher)	Apple Photos (cache)
 Originale aus iCloud zum Bearbeiten, höchstens 2 GB; ältere fallen von selbst heraus. In Apple Fotos ändert „Leeren“ nichts.	Originals downloaded from iCloud for editing, up to 2 GB; older ones are removed automatically. “Empty” doesn’t affect Apple Photos.
@@ -2731,6 +2730,12 @@ Farbmatrix fehlt	Color matrix missing
 Himmel und Wolken leicht abgesetzt, Haut kaum verändert	Sky and clouds slightly separated, skin barely changed
 Himmel dunkel, Haut glatt und hell, Rot und Gelb heller	Dark sky, smooth and light skin, red and yellow lighter
 Grün (11)	Green (11)
+Gelb (8)	Yellow (8)
+Tiefgelb (15)	Deep yellow (15)
+Orange (21)	Orange (21)
+Rot (25)	Red (25)
+Tiefrot (29)	Deep red (29)
+Blau (47)	Blue (47)
 Laub hell, Haut etwas dunkler und plastischer	Light foliage, skin a little darker and more sculpted
 Dunst und Atmosphäre betont, Rot sehr dunkel	Haze and atmosphere emphasized, red very dark
 Filmdaten (spektrafilm) nicht gefunden	Film data (spektrafilm) not found
@@ -4851,6 +4856,7 @@ Korn gleicht Sensorrauschen aus	Grain Replaces Sensor Noise
 Der Film sieht direkt die drei Foveon-Schichten: filmgetreue Grautöne	The film sees the three Foveon layers directly, for gray tones true to the film
 Nur für Sigma-Merrill-Fotos: Für andere Kameras fehlen gemessene Empfindlichkeiten der Sensorschichten.	Sigma Merrill photos only: no measured layer sensitivities are available for other cameras.
 Nur bei Schwarzweißfilm.	Black & white film only.
+Der Film wird aus den Sensorschichten belichtet.	The film is exposed from the sensor layers.
 Nicht im Schwarzweiß-Modus der Kamera.	Not available in the camera's black & white mode.
 oben {o} · Mitte {m} · unten {u}	top {o} · middle {m} · bottom {u}
 Anteil der drei Sensorschichten an der Belichtung des Films	How much each of the three sensor layers contributes to the film exposure
@@ -6208,11 +6214,17 @@ Bei Mehrfachaufnahmen (X3I) läuft die Rauschminderung der Quattro fest in der A
 Bei Mehrfachaufnahmen (X3I) läuft die Rauschminderung der Quattro fest in der Aufbereitung; die gespeicherten Werte schalten sie ab.	For multi-shot files (X3I) the Quattro’s noise reduction is built into the preparation. The slider values saved with this photo turn it off.
 Der volle Quattro-Weg ist ausgeschaltet; nur er wertet diese Regler aus.	The full Quattro path is switched off; only that path uses these sliders.
 Der volle Quattro-Weg ist ausgeschaltet; die gespeicherten Werte gelten weiter.	The full Quattro path is switched off; the stored values still apply.
-rechnet {p} %	computing {p} %
 Modul fehlt	module missing
 Modul laden …	Load module…
+{p} % · {s} s	{p} % · {s} s
+{p} % · {m} min	{p} % · {m} min
+Fehlgeschlagen	Failed
+Klick: erneut versuchen	Click: try again
+Klick: Einstellungen → Module	Click: Settings → Modules
+Das Modul für KI-Entrauschen ist beschädigt.	The AI Denoise module is damaged.
+Die Datei ist für KI-Entrauschen nicht lesbar.	AI Denoise cannot read the file.
+KI-Entrauschen ist unerwartet abgebrochen.	AI Denoise stopped unexpectedly.
 Lädt das Modell RawNIND (GPL-3.0, 58 MB) in Einstellungen → Module	Loads the RawNIND model (GPL-3.0, 58 MB) in Settings → Modules
-KI-Entrauschen nicht möglich: {e}	AI denoise not possible: {e}
 Entrauscht das RAW mit einem neuronalen Netz, einmal in voller Auflösung.	Denoises the RAW with a neural network, once at full resolution.
 Ein kleines Netz (RawNIND, GPL-3.0), trainiert auf echten Rauschpaaren, rechnet nach dem Entmosaiken auf den linearen Daten. Es erfindet keine Motive; bei sehr starkem Rauschen können glatte Flächen leicht fleckig wirken, dann die Stärke senken. Die Rauschregler darunter wirken auf das Restrauschen. Dauer auf einem M1 Pro etwa 18 s je 24 MP; das Ergebnis bleibt, solange das Foto offen ist. Das Modell lädt man in Einstellungen → Module.	A small network (RawNIND, GPL-3.0), trained on real noise pairs, works on the linear data after demosaicing. It does not invent subjects; with very strong noise, smooth areas can look slightly blotchy – then lower the strength. The noise sliders below act on the remaining noise. About 18 s per 24 MP on an M1 Pro; the result is kept while the photo is open. Load the model in Settings → Modules.
 KI-Entrauschen	AI Denoise
@@ -6220,15 +6232,14 @@ Anteil des KI-entrauschten Bildes	Share of the AI-denoised image
 KI-Rauschminderung auf den RAW-Daten	AI noise reduction on the RAW data
 KI-Entrauschen (RawNIND)	AI Denoise (RawNIND)
 Entwickeln: Rauschen von RAW-Fotos mit einem neuronalen Netz mindern	Develop: reduce the noise of RAW photos with a neural network
-Wirkt nur mit Foveon-Detail und in Farbe	Only works with Foveon detail on and in colour
 noch etwa {m} min	about {m} min left
 noch etwa {s} s	about {s} s left
-Rechnet einmal in voller Auflösung: {p} %, {r} – die Vorschau zeigt das Foto bis dahin ohne	Computing once at full resolution: {p} %, {r} – until then the preview shows the photo without it
-Rechnet einmal in voller Auflösung: {p} % – die Vorschau zeigt das Foto bis dahin ohne	Computing once at full resolution: {p} % – until then the preview shows the photo without it
+Vorschau noch ohne KI-Entrauschen	Preview still without AI Denoise
+KI-Entrauschen: noch {n}	AI Denoise: {n} left
+KI-Entrauschen: Modul fehlt	AI Denoise: module missing
 KI-Entrauschen {p} % · {r}	AI Denoise {p} % · {r}
 KI-Entrauschen {p} %	AI Denoise {p} %
 KI-Entrauschen fertig · {s} s	AI Denoise done · {s} s
-Fertig nach {s} s	Done after {s} s
 Wirkung der Maske im Bild zeigen: {kind}	Show the effect of the mask: {kind}
 Dichte (%)	Density (%)
 Höchste Wirkung, auch beim Übermalen	Maximum effect, even when painted over
@@ -6657,7 +6668,7 @@ Platz {n} im Turnier – „Übernehmen“ lässt die Bewertung unverändert	Pla
 Einzelbild öffnen (auch Leertaste, D, Doppelklick); auf einer zugeklappten Serie: aufklappen	Open single photo (also Space, D, double click); on a collapsed series: expand it
 durch die Fotos der Serien gehen: eine zugeklappte Serie öffnet sich und schließt sich wieder, wenn man sie verlässt	step through the photos of the series: a collapsed series opens and closes again when you leave it
 vorheriges / nächstes Foto	previous / next photo
-vorheriges / nächstes Foto mit gleichem Zoom, auch in zugeklappte Serien hinein (sie schließen sich wieder, wenn man sie verlässt)	previous / next photo with the same zoom, also into collapsed series (they close again when you leave them)
+vorheriges / nächstes Foto, auch in zugeklappte Serien hinein (sie schließen sich wieder, wenn man sie verlässt)	previous / next photo, also into collapsed series (they close again when you leave them)
 Serie/Stapel des aktiven Fotos auf-/zuklappen (Filmstreifen)	expand/collapse the series/stack of the active photo (filmstrip)
 zugeklappte Serie im Filmstreifen aufklappen (wie Doppelklick)	expand a collapsed series in the filmstrip (like a double click)
 Rechteck ziehen: Schärfe je Feld	Drag a rectangle: sharpness per field
@@ -6785,19 +6796,12 @@ Liest Datum, Kamera, Objektiv, Belichtung, Ort, Maße und Ausrichtung neu aus de
 Bewertung, Stichwörter, Etikett aus Foto und XMP	Rating, keywords, label from photo and XMP
 Ersetzt die Werte der Bibliothek; Entwicklung bleibt.	Replaces the library's values; edits stay.
 Einlesen	Read
-Foveon: Lichter	Foveon: Highlights
 KI-Entrauschen gibt es nur in Farbe.	AI denoise works in color only.
 KI-Entrauschen wirkt nur mit eingeschalteter Rauschminderung.	AI denoise works only with noise reduction switched on.
 Nur für Merrill und Quattro	Only for Merrill and Quattro
 Bei diesem Foto (hohe ISO) ohne Regler, die Rekonstruktion wirkt automatisch	No sliders for this photo (high ISO), the reconstruction works automatically
 Lichter werden rekonstruiert …	Reconstructing highlights …
 Lichter werden rekonstruiert … (seit {n} s)	Reconstructing highlights … ({n} s)
-Merrill: Lichter rekonstruieren	Merrill: reconstruct highlights
-Baut ausgebrannte Schichten aus den noch gültigen Schichten neu auf (Zeichnung und Farbe); farbige Lichter bleiben farbig statt weiß. Wirkt automatisch, ohne Regler. Aus: bisheriger Weg	Rebuilds blown layers from the layers that are still valid (detail and color); colored highlights stay colored instead of white. Works automatically, without sliders. Off: previous path
-Lichterrekonstruktion für Merrill ist in den Einstellungen aus (Entwickeln → „Merrill: Lichter rekonstruieren“)	Highlight reconstruction for Merrill is off in the preferences (Develop → “Merrill: reconstruct highlights”)
-Lichterrekonstruktion für Quattro ist in den Einstellungen aus (Entwickeln → „Quattro: Lichter rekonstruieren“)	Highlight reconstruction for Quattro is off in the preferences (Develop → “Quattro: reconstruct highlights”)
-Quattro: Lichter rekonstruieren	Quattro: reconstruct highlights
-Rechenintensiv bei stark überbelichteten Fotos (sie öffnen einige Sekunden langsamer). dp, sd und sd H Quattro: baut die ausgebrannte obere Schicht aus den unteren neu auf, mit den Reglern „Lichter-Farbe“ und „Lichter-Detail“. Aus: bisheriger Weg	Compute-heavy on strongly overexposed photos (they open a few seconds slower). dp, sd and sd H Quattro: rebuilds the blown top layer from the lower ones, with the sliders “Highlight Color” and “Highlight Detail”. Off: previous path
 Oberfläche vergrößern	Enlarge interface
 Oberfläche verkleinern	Reduce interface
 Oberfläche auf 100 %	Interface at 100 %
@@ -8213,8 +8217,6 @@ Metadaten in {a} eingefügt	Metadata pasted into {a}
 Metadaten eingefügt – nichts geändert	Metadata pasted – nothing changed
 Metadaten werden eingefügt …	Pasting metadata …
 Keine Metadaten kopiert	No metadata copied
-Metadaten kopieren · {n} von {N} Gruppen	Copy metadata · {n} of {N} groups
-Leere Felder werden übersprungen: das Ziel behält dann seinen Wert.	Empty fields are skipped: the target keeps its own value.
 erst Metadaten kopieren	copy metadata first
 Kopiert: {a}	Copied: {a}
 Nicht kopiert: {e}	Not copied: {e}
@@ -9486,3 +9488,19 @@ Auflösen	Dissolve
 {n} Serien aufgelöst	{n} series dissolved
 Entwickelte Vorschauen	Developed previews
 Vor Wiederherstellung	Before restore
+{name} steht auf 0	{name} is at 0
+{name} ist aus	{name} is off
+Der Film bringt seine eigene Tonkurve mit	The film brings its own tone curve
+Nur bei Korrektur „{mode}“	Only with correction “{mode}”
+Keine Harmonie gewählt	No harmony selected
+Bei Vorgabe „Kamera“ nicht einstellbar	Not adjustable with the preset “Camera”
+Dieser Look hat keine Intensität	This look has no intensity
+Global hat keine Luminanz	Global has no luminance
+Erst ab Bildberechnung 1.7	Processing 1.7 and newer only
+Nur auf Schwarzweißpapier	Only on black & white paper
+Nur auf Farbpapier	Only on color paper
+Schärfen und Objektiv-Unschärfe stehen auf 0	Sharpening and Lens Blur are at 0
+Metadaten kopieren · {a}	Copy metadata · {a}
+Feld kopieren	Copy Field
+Bei diesem Foto leer	Empty in this photo
+Keine Stichwörter gewählt	No keywords chosen

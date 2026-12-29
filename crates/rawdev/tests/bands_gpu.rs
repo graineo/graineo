@@ -3,7 +3,7 @@
 //! shuffled order) against the same GPU kernels on the whole image. Skipped without a GPU.
 //!
 //! The GPU lens correction is not compared: its kernel reads the lens grid at the pixel's position in the buffer, so a
-//! band would need a row offset in the shader (see `docs/analyse-baender-bayer-xtrans-2026-12-09.md`).
+//! band would need a row offset in the shader.
 //!
 //! Times (whole detail stage against the bands of a 1 MP window at 100 %), release profile:
 //! `GRAINEO_TEST_BAND_PHOTOS=<folder> cargo test -p rawdev --release --test bands_gpu -- --ignored --nocapture --test-threads 1`

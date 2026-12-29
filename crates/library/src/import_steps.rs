@@ -350,7 +350,7 @@ pub fn add_in_place(db: &Db, candidates: &[Candidate], opt: &Options) -> Result<
         out.found.push((p.clone(), f, i, before.contains(&i)));
     }
     // every photo this import brought is one run: "Zuletzt importiert" shows all of them, whichever root folders and
-    // sync runs took them in (folder model, F6)
+    // sync runs took them in
     let fresh: Vec<i64> = out.found.iter().filter(|x| !x.3).map(|x| x.2).collect();
     let source = opt.source.as_deref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     match with_retry(|| crate::folder_model::claim_run(db, "folder", &source, &fresh)) {
@@ -358,7 +358,7 @@ pub fn add_in_place(db: &Db, candidates: &[Candidate], opt: &Options) -> Result<
         Err(x) => out.notes.push(format!("Import nicht als Lauf vermerkt: {x}")),
     }
     // photos whose content is in the library at another place already are taken in all the same, and named in one
-    // line with "Zeigen" (F5); copying and moving skip them before copying (`classify`)
+    // line with "Zeigen"; copying and moving skip them before copying (`classify`)
     let files: Vec<i64> = out.found.iter().filter(|x| !x.3).map(|x| x.1).collect();
     match crate::folder_model::content_twins(db, &files) {
         Ok(t) => out.twins = t,
@@ -456,7 +456,7 @@ pub struct PlannedFile {
     pub size: u64,
     /// modification time (seconds); `None`: not known, only the size is compared
     pub mtime: Option<i64>,
-    /// partial checksum, compared when resuming (E2)
+    /// partial checksum, compared when resuming
     pub partial: Option<String>,
 }
 

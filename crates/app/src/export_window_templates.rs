@@ -267,7 +267,7 @@ impl App {
 
 impl App {
     /// ⌥⇧⌘E "Mit letzten Einstellungen exportieren": the selection (without one the active photo) with
-    /// "Eigene Einstellungen", queued without the window (concept section 12, quick export).
+    /// "Eigene Einstellungen", queued without the window (quick export).
     pub(crate) fn export_with_last(&mut self, ctx: &egui::Context) {
         if self.entries.is_empty() || self.show_export {
             return;

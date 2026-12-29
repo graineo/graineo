@@ -1,6 +1,5 @@
 //! The test hooks of the section system in one place (1.8.0 rebuild).
-//! Every hook works only with a data folder of its own (`GRAINEO_DATA_DIR`), never with the real library; the table
-//! in AGENTS.md describes them for the user. What a hook does stays at its place of use; here is only how it is read.
+//! Every hook works only with a data folder of its own (`GRAINEO_DATA_DIR`), never with the real library. What a hook does stays at its place of use; here is only how it is read.
 //!
 //! | variable | read by | effect |
 //! |---|---|---|

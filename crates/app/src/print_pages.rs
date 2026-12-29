@@ -1,4 +1,4 @@
-//! The page overview of Print (P5a, `docs/plan-p5a-dunkelkammer-schiene.md`, step S7c, section 3.4): a fixed column of
+//! The page overview of Print: a fixed column of
 //! 120 pt on the right with a small sheet for every page of the print, the page shown in the middle framed. It
 //! replaces the part "Seiten" of the left fach (nothing twice). The column stands only with two pages or more; it
 //! opens and closes softly, and a change of the page count has to last 0.3 s first, so typing in the grid's fields

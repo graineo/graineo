@@ -93,12 +93,10 @@ enum AppleVersion {
 /// size differs from the size Photos gives for the photo, which is that of the current version) → Apple's current
 /// version: the rendered full size version if it is on this Mac, else Photos' preview (1024 px).
 fn apple_version(f: &Frame) -> AppleVersion {
-    if !apple_edited_shape(f) {
+    if !apple_edited_shape(f) && !crate::apple_versions::faces_elsewhere(&f.path) {
         return AppleVersion::Original;
     }
-    let library = f.path.ancestors().find(|a| a.extension().is_some_and(|e| e == "photoslibrary"));
-    let uuid = crate::apple_photos::uuid_from_path(&f.path);
-    match library.zip(uuid).and_then(|(l, u)| crate::apple_photos::render_for(l, &u).or_else(|| crate::apple_photos::preview_for(l, &u))) {
+    match crate::apple_versions::of_apple(&f.path) {
         Some(p) => AppleVersion::Current(p),
         None => AppleVersion::Missing,
     }
@@ -410,7 +408,8 @@ mod tests {
             RgbImage::from_pixel(200, 400, image::Rgb([0, 0, 200])).save(lib.join(format!("originals/B/{u}.png"))).unwrap();
             RgbImage::from_pixel(100, 100, image::Rgb([200, 0, 0])).save_with_format(lib.join(format!("resources/derivatives/B/{u}_1_105_c.jpeg")), image::ImageFormat::Jpeg).unwrap();
         }
-        crate::apple_photos::set_reshaped([cropped.to_string()].into_iter().collect());
+        let version = crate::apple_versions::Version { base: crate::apple_versions::Base::Edited, time: 1, reshaped: true };
+        crate::apple_versions::set_for_test(&lib, [(cropped.to_string(), version)].into());
         let path = |u: &str| lib.join(format!("originals/B/{u}.png"));
         // Photos' preview (no render on this Mac)
         let (img, _) = crate::preview::load(&path(cropped), "PNG", 512).unwrap();
@@ -419,12 +418,11 @@ mod tests {
         // not cropped: the original
         let (img, _) = crate::preview::load(&path(plain), "PNG", 512).unwrap();
         assert_eq!((img.width(), img.height()), (200, 400));
-        assert_eq!(crate::apple_photos::current_version(&path(plain)), None);
+        assert_eq!(crate::apple_versions::local(&path(plain)), Some(path(plain)));
         // the full size render wins over the preview
         RgbImage::from_pixel(300, 300, image::Rgb([0, 200, 0])).save_with_format(lib.join(format!("resources/renders/B/{cropped}_1_201_a.jpeg")), image::ImageFormat::Jpeg).unwrap();
         let (img, _) = crate::preview::load(&path(cropped), "PNG", 512).unwrap();
         assert_eq!((img.width(), img.height()), (300, 300));
-        crate::apple_photos::set_reshaped(Default::default());
         let _ = std::fs::remove_dir_all(lib);
     }
 

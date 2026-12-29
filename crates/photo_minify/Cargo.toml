@@ -1,0 +1,15 @@
+[package]
+name = "photo_minify"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Photos drawn smaller than their texture look like a scaled export"
+
+[dependencies]
+egui = "0.37"
+egui-wgpu = { version = "0.37", default-features = false }
+
+[dev-dependencies]
+develop = { path = "../develop" }
+pools = { path = "../pools" }
+pollster = "0.4"

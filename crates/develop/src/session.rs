@@ -438,12 +438,17 @@ impl Session {
     /// Ensure the SPP base for the colour mode and noise sliders of the settings (≈ 3 s). The computation runs
     /// without the base lock; the finished base is then installed.
     pub fn ensure_spp(&self, s: &Settings) -> Result<std::sync::Arc<SppBase>, String> {
+        self.ensure_spp_until(s, &std::sync::atomic::AtomicBool::new(false))
+    }
+
+    /// [`Self::ensure_spp`] that gives up when `cancel` is set.
+    pub fn ensure_spp_until(&self, s: &Settings, cancel: &std::sync::atomic::AtomicBool) -> Result<std::sync::Arc<SppBase>, String> {
         let key = s.spp_key(&self.path);
         if let Some(b) = self.spp_snapshot().filter(|b| b.key == key) {
             return Ok(b);
         }
         // the way of computing of the key (graphics card where usable for the fast way)
-        let counts = crate::diskcache::working_key(&self.path, &key, &std::sync::atomic::AtomicBool::new(false))?;
+        let counts = crate::diskcache::working_key(&self.path, &key, cancel)?;
         let base = std::sync::Arc::new(SppBase::new(key, counts, &self.path));
         self.install_spp_base(base.clone());
         Ok(base)
@@ -1770,7 +1775,7 @@ mod session_shared_tests {
         assert!(session.spp_snapshot().is_none());
     }
 
-    /// Audit 1.7 A1: a default lens rule for the camera (no own assignment): the installed base fits the settings it
+    /// A default lens rule for the camera (no own assignment): the installed base fits the settings it
     /// was built for, and only those (the check resolves the rule with the photo's path like `spp_key`).
     #[test]
     fn base_fits_with_default_lens_rule() {

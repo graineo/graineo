@@ -1,5 +1,4 @@
-//! A new computing core after the old one stopped (browser version; the web-version plan, "restart of the
-//! computing core").
+//! A new computing core after the old one stopped (browser version).
 //!
 //! WebAssembly has no unwinding: a panic in a thread of the core aborts that thread and leaves every lock it held
 //! taken, and a trap of its main loop ends the core. The page then starts a new core behind the same wire

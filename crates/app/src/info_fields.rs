@@ -211,8 +211,9 @@ pub fn shown_value(id: FieldId, v: &str) -> String {
 }
 
 /// Add the texts the library stored for the photo (`library::text_fields::values`) where `v` has none; those read
-/// from the file are marked "Datei".
+/// from the file are marked "Datei"; the fields the user emptied stay empty.
 pub fn add_stored_values(v: &mut Values, s: &library::text_fields::Stored) {
+    v.cleared.extend(&s.cleared);
     for (id, val, origin) in &s.fields {
         if v.put(*id, Some(shown_value(*id, val))) && *origin == library::text_fields::Origin::File && library::text_fields::editable(*id) {
             v.from_file.push(*id);
@@ -238,6 +239,8 @@ pub struct Values {
     pub system: Vec<(&'static str, String)>,
     /// fields whose value was read from the file (not set in graineo): marked "Datei"
     pub from_file: Vec<FieldId>,
+    /// fields the user emptied: no value is taken for them, neither from the library nor from the file
+    pub cleared: Vec<FieldId>,
 }
 
 impl Values {
@@ -248,7 +251,7 @@ impl Values {
     /// Set `id` unless it has a value; returns whether it was set.
     pub fn put(&mut self, id: FieldId, v: Option<String>) -> bool {
         if let Some(v) = v.filter(|v| !v.trim().is_empty()) {
-            if self.get(id).is_none() {
+            if self.get(id).is_none() && !self.cleared.contains(&id) {
                 self.fields.push((id, v));
                 return true;
             }
@@ -404,9 +407,9 @@ pub fn white_balance_text(v: u16) -> Option<&'static str> {
 /// Add the values read from the file (`m`) to `v`: only where the library has none.
 pub fn add_file_values(v: &mut Values, m: &library::meta_read::FileMeta) {
     use FieldId as F;
-    for (id, s) in &m.texts {
-        if v.put(*id, Some(shown_value(*id, s))) && library::text_fields::editable(*id) {
-            v.from_file.push(*id);
+    for (id, s) in m.fields() {
+        if v.put(id, Some(shown_value(id, s))) && library::text_fields::editable(id) {
+            v.from_file.push(id);
         }
     }
     let _ = v.put(F::Program, m.program.and_then(program_text).map(|t| crate::tr(t).to_string()));

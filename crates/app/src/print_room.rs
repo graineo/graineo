@@ -744,6 +744,7 @@ impl App {
         if let Some(path) = crate::file_dialog::fetch_one("print-icc") {
             let t = &mut self.print_room.t;
             t.job.color.mode = tpl::ColorMode::Profile;
+            t.job.color.printer = None;
             t.job.color.profile = Some(path.display().to_string());
         }
         // the layout is pure arithmetic on the photo shapes (no pixels), cached: every change of the selection or the
@@ -781,7 +782,7 @@ impl App {
         egui::Panel::bottom("print-strip").show_separator_line(false).resizable(false).exact_size(strip::STRIP_H + lr::GAP).frame(lr::surface(outer, egui::Margin::symmetric(8, 3))).show(ui, |ui| {
             action = self.print_strip(ui, &l);
         });
-        // P5a: the rail of the area with its fach on the left, the page overview on the right (only with several pages),
+        // the rail of the area with its fach on the left, the page overview on the right (only with several pages),
         // never a Develop tray; the fächer are cards on the window's ground (area_tray.rs)
         let pages_open = self.print_pages_open(&ctx, pages);
         let t_pages = lr::slide(&ctx, "print-pages", pages_open);

@@ -68,12 +68,16 @@ pub struct Values {
     /// copyright given in graineo (`dc:rights`); `None`: a `dc:rights` already in the file stays untouched
     pub copyright: Option<String>,
     /// title, description, creator set in graineo (`dc:title`, `dc:description`, `dc:creator`); `None`: one already in
-    /// the file stays untouched. Read back from a sidecar as well (`crate::text_fields`)
+    /// the file stays untouched, `Some("")` (all texts here): emptied by the user ([`CLEARED`]). Read back from a sidecar as well (`crate::text_fields`)
     pub title: Option<String>,
     pub description: Option<String>,
     pub creator: Option<String>,
-    /// the further texts set in graineo (XMP name, value; `crate::text_fields::sidecar_extras`)
+    /// the further texts set in graineo (XMP name, value; `crate::text_fields::sidecar_texts`); when reading: only the
+    /// emptied ones
     pub extra_texts: Vec<(&'static str, String)>,
+    /// when writing from the library: the texts without an own value, with the file's value as the library read it. Only
+    /// used where the packet still marks one as emptied: the mark goes, the value comes back
+    pub unset_texts: Vec<(&'static str, Option<String>)>,
 }
 
 impl Values {
@@ -337,6 +341,17 @@ pub fn read_text(text: &str) -> Option<Values> {
     w.title = named_text(text, "dc:title");
     w.description = named_text(text, "dc:description");
     w.creator = named_text(text, "dc:creator");
+    for id in cleared_fields(text) {
+        use crate::meta_fields::FieldId as F;
+        let empty = Some(String::new());
+        match id {
+            F::Copyright => w.copyright = empty,
+            F::Title => w.title = empty,
+            F::Description => w.description = empty,
+            F::Creator => w.creator = empty,
+            _ => w.extra_texts.push((crate::text_fields::xmp_name(id), String::new())),
+        }
+    }
     Some(w)
 }
 
@@ -510,8 +525,80 @@ pub fn insert_own_only(old: &str, w: &Values) -> Option<String> {
     Some(format!("{}{tag}>{body}</rdf:Description>{rest}", &old[..d]))
 }
 
+/// The packet with its top-level descriptions joined into the first one: XMP allows one resource to be spread over
+/// several `rdf:Description` blocks (one per namespace, as exiftool writes them), and a field changed only in the first
+/// block would stand in the file twice. Unchanged when there is one block, when the blocks are about different things,
+/// or when joining them would not give a valid packet (a prefix or a property used twice).
+fn one_block(old: &str) -> std::borrow::Cow<'_, str> {
+    joined_blocks(old).map_or(old.into(), Into::into)
+}
+
+fn joined_blocks(old: &str) -> Option<String> {
+    const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    let doc = roxmltree::Document::parse(old).ok()?;
+    let rdf = doc.descendants().find(|n| n.has_tag_name((RDF, "RDF")))?;
+    let blocks: Vec<_> = rdf.children().filter(|n| n.is_element()).collect();
+    let (first, others) = blocks.split_first().filter(|(_, o)| !o.is_empty())?;
+    let about = |n: &roxmltree::Node| n.attribute((RDF, "about")).unwrap_or("").to_string();
+    if blocks.iter().any(|n| !n.has_tag_name((RDF, "Description")) || about(n) != about(first)) {
+        return None;
+    }
+    // start tag without its end, and what stands between the tags
+    let parts = |n: &roxmltree::Node| {
+        let t = &old[n.range()];
+        let mut quote = None;
+        let end = t.char_indices().find(|&(_, c)| {
+            match quote {
+                Some(q) if c == q => quote = None,
+                None if c == '"' || c == '\'' => quote = Some(c),
+                None if c == '>' => return true,
+                _ => {}
+            }
+            false
+        })?.0;
+        match t[..end].strip_suffix('/') {
+            Some(tag) => Some((tag, "")),
+            None => Some((&t[..end], &t[end + 1..t.rfind("</")?])),
+        }
+    };
+    let (tag, body) = parts(first)?;
+    let (mut tag, mut body) = (tag.trim_end().to_string(), body.trim_end().to_string());
+    // what is declared outside the first block holds inside it too
+    let mut known: Vec<(Option<&str>, &str)> = first.namespaces().map(|n| (n.name(), n.uri())).collect();
+    for n in others {
+        for ns in n.namespaces() {
+            match known.iter().find(|k| k.0 == ns.name()) {
+                Some(k) if k.1 == ns.uri() => {}
+                Some(_) => return None,
+                None => {
+                    tag.push_str(&format!("\n    xmlns:{}=\"{}\"", ns.name()?, esc_attr(ns.uri())));
+                    known.push((ns.name(), ns.uri()));
+                }
+            }
+        }
+        for a in n.attributes().filter(|a| !(a.namespace() == Some(RDF) && a.name() == "about")) {
+            tag.push_str(&format!("\n   {}", &old[a.range()]));
+        }
+        body.push_str(parts(n)?.1.trim_end());
+    }
+    let mut out = format!("{}{tag}>{body}\n </rdf:Description>", &old[..first.range().start]);
+    let mut at = first.range().end;
+    for n in others {
+        // comments between the blocks stay
+        out.push_str(old[at..n.range().start].trim_end());
+        at = n.range().end;
+    }
+    out.push_str(&old[at..]);
+    let check = roxmltree::Document::parse(&out).ok()?;
+    let d = check.descendants().find(|n| n.has_tag_name((RDF, "Description")))?;
+    let mut seen = std::collections::BTreeSet::new();
+    let once = d.attributes().map(|a| (a.namespace(), a.name())).chain(d.children().filter(|c| c.is_element()).map(|c| (c.tag_name().namespace(), c.tag_name().name()))).all(|k| seen.insert(k));
+    once.then_some(out)
+}
+
 /// Insert our fields into the XMP text (everything else stays).
 pub fn insert_into(old: &str, w: &Values) -> Option<String> {
+    let old = &*one_block(old);
     let d = old.find("<rdf:Description")?;
     let day_end = d + old[d..].find('>')?;
     let itself = old.as_bytes()[day_end - 1] == b'/';
@@ -604,17 +691,14 @@ pub fn insert_into(old: &str, w: &Values) -> Option<String> {
         new.push_str("    </rdf:Bag>\n   </lr:hierarchicalSubject>");
     }
     // the texts set in graineo: replaced; a foreign one stays when graineo has none
-    for (name, v) in [("dc:title", &w.title), ("dc:description", &w.description), ("dc:rights", &w.copyright), ("dc:creator", &w.creator)] {
-        let Some(c) = v.as_deref().map(str::trim).filter(|c| !c.is_empty()) else { continue };
-        tag = without_attr(&tag, name);
-        body = without_element(&body, name);
-        let (list, lang) = if name == "dc:creator" { ("rdf:Seq", "") } else { ("rdf:Alt", " xml:lang=\"x-default\"") };
-        new.push_str(&format!("\n   <{name}>\n    <{list}>\n     <rdf:li{lang}>{}</rdf:li>\n    </{list}>\n   </{name}>", esc(c)));
-    }
-    if !w.extra_texts.is_empty() {
-        let texts: Vec<(&str, Option<&str>)> = w.extra_texts.iter().map(|(n, v)| (*n, Some(v.as_str()))).collect();
-        new.push_str(&apply_texts(old, &mut tag, &mut body, &texts));
-    }
+    let marked = cleared_names(old);
+    let texts: Vec<(&str, Option<&str>)> = [("dc:title", &w.title), ("dc:description", &w.description), ("dc:rights", &w.copyright), ("dc:creator", &w.creator)]
+        .into_iter()
+        .filter_map(|(n, v)| Some((n, Some(v.as_deref()?))))
+        .chain(w.extra_texts.iter().map(|(n, v)| (*n, Some(v.as_str()))))
+        .chain(w.unset_texts.iter().filter(|(n, _)| marked.iter().any(|m| m == n) && named_text(old, n).is_none()).map(|(n, v)| (*n, v.as_deref())))
+        .collect();
+    new.push_str(&apply_texts(old, &mut tag, &mut body, &texts));
     if let Some(k) = &w.copies_json {
         new.push_str(&format!("\n   <graineo:VirtualCopies>{}</graineo:VirtualCopies>", esc(k)));
     }
@@ -639,7 +723,8 @@ pub fn insert_into(old: &str, w: &Values) -> Option<String> {
 }
 
 /// Set descriptive texts in the sidecar at `p` (`dc:title`, `dc:description`, `dc:rights`: language alternative;
-/// `dc:creator`: ordered list), each given as (name, value); `None` removes it. Everything else in the file stays. A
+/// `dc:creator`: ordered list), each given as (name, value); `None` removes it, a blank value empties it for good (removed
+/// and named in [`CLEARED`]). Everything else in the file stays. A
 /// file that is not readable XMP is never replaced here (error).
 pub fn set_texts(p: &Path, texts: &[(&str, Option<&str>)]) -> Result<(), String> {
     if !writes_allowed(p) {
@@ -656,6 +741,7 @@ pub fn set_texts(p: &Path, texts: &[(&str, Option<&str>)]) -> Result<(), String>
 
 /// [`set_texts`] on the text of a packet.
 pub fn set_texts_in(old: &str, texts: &[(&str, Option<&str>)]) -> Option<String> {
+    let old = &*one_block(old);
     let d = old.find("<rdf:Description")?;
     let tag_end = d + old[d..].find('>')?;
     let itself = old.as_bytes()[tag_end - 1] == b'/';
@@ -669,6 +755,32 @@ pub fn set_texts_in(old: &str, texts: &[(&str, Option<&str>)]) -> Option<String>
     let new = apply_texts(old, &mut tag, &mut body, texts);
     let body = format!("{}{new}\n  ", body.trim_end());
     Some(format!("{}{tag}>{body}</rdf:Description>{rest}", &old[..d]))
+}
+
+/// The texts the user emptied in graineo, as XMP names separated by commas. An emptied text is taken out of the packet;
+/// without this mark the photo's own metadata (its embedded XMP, IPTC, EXIF, which a sidecar cannot change) would show
+/// again when the packet is read back. A name counts only while the packet has no value for it, so a text another
+/// program sets later wins; a property that is merely missing or empty never counts as emptied.
+pub const CLEARED: &str = "graineo:ClearedFields";
+
+/// The names in [`CLEARED`] as written.
+fn cleared_names(text: &str) -> Vec<String> {
+    field(text, CLEARED).map(|v| v.split(',').map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect()).unwrap_or_default()
+}
+
+/// The fields a packet marks as emptied ([`CLEARED`]).
+pub fn cleared_fields(text: &str) -> Vec<crate::meta_fields::FieldId> {
+    let names = cleared_names(text);
+    if names.is_empty() {
+        return Vec::new();
+    }
+    crate::text_fields::editable_fields().filter(|id| names.iter().any(|n| n == crate::text_fields::xmp_name(*id)) && named_text(text, crate::text_fields::xmp_name(*id)).is_none()).collect()
+}
+
+/// A text of a packet in its stored form (`crate::text_fields::Own`): the value, `""` when marked as emptied, `None`
+/// when the packet says nothing.
+pub fn stored_text(text: &str, name: &str) -> Option<String> {
+    named_text(text, name).or_else(|| cleared_names(text).iter().any(|n| n == name).then(String::new))
 }
 
 /// Namespaces of the texts graineo writes besides its own.
@@ -690,7 +802,10 @@ const CONTACT_PARTS: [&str; 8] = [
 /// `xmpRights:UsageTerms` a language alternative, everything else a simple value.
 fn text_element(name: &str, v: &str) -> String {
     match name {
-        "dc:creator" => format!("\n   <{name}>\n    <rdf:Seq>\n     <rdf:li>{}</rdf:li>\n    </rdf:Seq>\n   </{name}>", esc(v)),
+        "dc:creator" => {
+            let li: String = creators(v).iter().map(|n| format!("\n     <rdf:li>{}</rdf:li>", esc(n))).collect();
+            format!("\n   <{name}>\n    <rdf:Seq>{li}\n    </rdf:Seq>\n   </{name}>")
+        }
         "dc:title" | "dc:description" | "dc:rights" | "xmpRights:UsageTerms" => {
             format!("\n   <{name}>\n    <rdf:Alt>\n     <rdf:li xml:lang=\"x-default\">{}</rdf:li>\n    </rdf:Alt>\n   </{name}>", esc(v))
         }
@@ -708,10 +823,23 @@ fn without_struct(body: &str, name: &str) -> String {
     b
 }
 
-/// Replace the texts (`None` or blank: removed) in the description's tag and body; returns the new elements. The
-/// contact parts are written together in their struct, keeping the parts not given.
+/// Replace the texts (`None`: removed, blank: removed and marked as emptied) in the description's tag and body; returns
+/// the new elements. The contact parts are written together in their struct, keeping the parts not given.
 fn apply_texts(old: &str, tag: &mut String, body: &mut String, texts: &[(&str, Option<&str>)]) -> String {
     let mut new = String::new();
+    let marked = cleared_names(old);
+    let mut marks: Vec<String> = marked.iter().filter(|m| !texts.iter().any(|(n, _)| n == m)).cloned().collect();
+    marks.extend(texts.iter().filter(|(_, v)| v.is_some_and(|v| v.trim().is_empty())).map(|(n, _)| n.to_string()));
+    if marks != marked {
+        *tag = without_attr(tag, CLEARED);
+        *body = without_element(body, CLEARED);
+        if !marks.is_empty() {
+            if !old.contains(&format!("xmlns:{}=", crate::XMP_PREFIX)) && !tag.contains(&format!("xmlns:{}=", crate::XMP_PREFIX)) {
+                tag.push_str(&format!("\n    xmlns:{}=\"{NS}\"", crate::XMP_PREFIX));
+            }
+            tag.push_str(&format!("\n   {CLEARED}=\"{}\"", esc_attr(&marks.join(","))));
+        }
+    }
     let mut prefixes: Vec<&str> = Vec::new();
     let mut contact: Vec<(&str, Option<String>)> = Vec::new();
     for (name, v) in texts {
@@ -829,10 +957,10 @@ pub fn text_fields(text: &str) -> Vec<String> {
     for name in ["dc:title", "dc:description", "dc:subject", "exif:UserComment", "dc:creator", "dc:rights"] {
         if let Some(content) = element(text, name) {
             let li = li_texts(content);
-            if li.is_empty() {
-                out.push(unescape(content.trim()));
-            } else {
+            if !li.is_empty() {
                 out.extend(li);
+            } else if !content.contains('<') {
+                out.push(unescape(content.trim()));
             }
         }
     }
@@ -841,7 +969,7 @@ pub fn text_fields(text: &str) -> Vec<String> {
             out.push(v);
         }
     }
-    out.retain(|t| !t.trim().is_empty() && !t.contains('<'));
+    out.retain(|t| !t.trim().is_empty());
     out
 }
 
@@ -849,14 +977,47 @@ pub fn text_fields(text: &str) -> Vec<String> {
 /// as plain element or as list (`rdf:Seq`/`rdf:Bag`/`rdf:Alt`, entries joined by "; "). `None` when empty.
 pub fn named_text(text: &str, name: &str) -> Option<String> {
     let v = match element(text, name) {
+        Some(content) if content.contains("<rdf:Alt") => default_language(content)?,
         Some(content) => {
             let li = li_texts(content);
-            if li.is_empty() { unescape(content.trim()) } else { li.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("; ") }
+            if !li.is_empty() {
+                li.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("; ")
+            } else if content.contains('<') {
+                // markup (a struct), no text; a "<" of the text itself is written as an entity
+                return None;
+            } else {
+                unescape(content.trim())
+            }
         }
         None => attr(text, name)?,
     };
     let v = v.trim().to_string();
-    (!v.is_empty() && !v.contains('<')).then_some(v)
+    (!v.is_empty()).then_some(v)
+}
+
+/// The one text of a language alternative (`rdf:Alt`): its `x-default` entry, else the first one with a text. The other
+/// languages say the same again and are never joined to it.
+fn default_language(content: &str) -> Option<String> {
+    let mut first = None;
+    let mut rest = content;
+    while let Some(i) = rest.find("<rdf:li") {
+        let start = i + rest[i..].find('>')? + 1;
+        let end = start + rest[start..].find("</rdf:li>")?;
+        let v = unescape(rest[start..end].trim());
+        if !v.is_empty() {
+            if rest[i..start].contains("x-default") {
+                return Some(v);
+            }
+            first.get_or_insert(v);
+        }
+        rest = &rest[end..];
+    }
+    first
+}
+
+/// The names in a creator field ("Anna; Ben"): one entry of `dc:creator` each, as [`named_text`] joins them.
+pub(crate) fn creators(v: &str) -> Vec<&str> {
+    v.split(';').map(str::trim).filter(|n| !n.is_empty()).collect()
 }
 
 /// XMP packet from the head of a JPEG file (APP1). Only the segments before the image are read.
@@ -1495,6 +1656,39 @@ mod tests {
         assert!(allowed_by(None, None, home_photo));
         assert!(!allowed_by(Some("1"), None, &data.join("a.xmp")));
         assert!(allowed_by(Some("0"), Some(&data), home_photo));
+    }
+
+    /// "<" in a text is a character, not markup; a language alternative gives one text; several creators stay several.
+    #[test]
+    fn a_packet_in_several_blocks_gets_no_field_twice() {
+        let old = "<?xpacket begin='' id='W5M0MpCehiHzreSzNTczkc9d'?>\n<x:xmpmeta xmlns:x='adobe:ns:meta/'>\n<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\n <rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/'>\n  <dc:format>a > b</dc:format>\n </rdf:Description>\n <!-- note -->\n <rdf:Description rdf:about='' xmlns:photoshop='http://ns.adobe.com/photoshop/1.0/' photoshop:City='A > B'>\n  <photoshop:Instructions>alt</photoshop:Instructions>\n </rdf:Description>\n <rdf:Description rdf:about='' xmlns:xmp='http://ns.adobe.com/xap/1.0/'>\n  <xmp:Rating>3</xmp:Rating>\n  <xmp:Label>Rot</xmp:Label>\n </rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end='w'?>";
+        let new = set_texts_in(old, &[("photoshop:Instructions", Some("neu"))]).unwrap();
+        assert_eq!((new.matches("<rdf:Description").count(), new.matches("<photoshop:Instructions>").count()), (1, 1), "{new}");
+        assert_eq!(named_text(&new, "photoshop:Instructions").as_deref(), Some("neu"));
+        assert!(new.contains("photoshop:City='A > B'") && new.contains("a > b") && new.contains("<!-- note -->") && new.ends_with("<?xpacket end='w'?>"), "{new}");
+        let w = Values { stars: 5, label: 1, ..Default::default() };
+        let new = insert_into(old, &w).unwrap();
+        assert!(roxmltree::Document::parse(&new).is_ok(), "{new}");
+        assert_eq!((new.matches("xmp:Rating").count(), new.matches("xmp:Label").count()), (1, 1), "{new}");
+        assert!(new.contains("<photoshop:Instructions>alt<"), "{new}");
+        // two things, or one prefix for two namespaces: left as it is
+        for odd in [old.replacen("about=''", "about='x'", 1), old.replacen("xmlns:dc='http://purl.org/dc/elements/1.1/'", "xmlns:xmp='http://example.org/'", 1)] {
+            assert_eq!(&*one_block(&odd), odd);
+        }
+    }
+
+    #[test]
+    fn special_characters_languages_and_creators() {
+        let x = |inner: &str| format!("<rdf:Description>{inner}</rdf:Description>");
+        assert_eq!(named_text(&x("<photoshop:Instructions>x &lt; y</photoshop:Instructions>"), "photoshop:Instructions").as_deref(), Some("x < y"));
+        assert_eq!(named_text("<rdf:Description photoshop:City=\"a &lt;b&gt;\">", "photoshop:City").as_deref(), Some("a <b>"));
+        assert_eq!(named_text(&x("<dc:title><rdf:Alt><rdf:li xml:lang=\"fr\">La tour</rdf:li><rdf:li xml:lang=\"x-default\">Der Turm</rdf:li></rdf:Alt></dc:title>"), "dc:title").as_deref(), Some("Der Turm"));
+        assert_eq!(named_text(&x("<dc:title><rdf:Alt><rdf:li xml:lang=\"fr\">La tour</rdf:li></rdf:Alt></dc:title>"), "dc:title").as_deref(), Some("La tour"));
+        assert_eq!(named_text(&x("<dc:title><rdf:Alt/></dc:title>"), "dc:title"), None);
+        assert_eq!(named_text(&x("<exif:Flash><exif:Fired>True</exif:Fired></exif:Flash>"), "exif:Flash"), None);
+        let a = set_texts_in(&new_file(), &[("dc:creator", Some("Anna; Ben")), ("dc:title", Some("5 < 6"))]).unwrap();
+        assert!(a.contains("<rdf:li>Anna</rdf:li>") && a.contains("<rdf:li>Ben</rdf:li>"), "{a}");
+        assert_eq!((named_text(&a, "dc:creator").as_deref(), named_text(&a, "dc:title").as_deref()), (Some("Anna; Ben"), Some("5 < 6")));
     }
 
     #[test]

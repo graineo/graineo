@@ -264,7 +264,7 @@ impl Default for FilmSettings {
 
 /// Is the film simulation offered at all in this build? The single source for this question. The browser version
 /// (WebAssembly) has no film for now: its computing core runs on the processor only and the first full film
-/// computation takes ~14 s (decision 15.12.2026; it returns with GPU computing in the browser). The desktop app
+/// computation takes ~14 s (it returns with GPU computing in the browser). The desktop app
 /// always has it.
 pub const fn film_available() -> bool {
     !cfg!(target_arch = "wasm32")
@@ -719,6 +719,8 @@ fn runtime_params(fs: &FilmSettings, geo: Geo, w: usize, h: usize, scan: bool, c
         let grain_calib = load_profile(&fs.stock).ok().and_then(|p| p.info.grain_scale).unwrap_or(1.0);
         g.agx_particle_area_um2 *= (fs.grain.clamp(0.0, 3.0) as f64 * grain_calib * look.grain.unwrap_or(1.0)).powi(2) * size * size;
         g.blur = 0.65 * size as f32 / scale;
+        // smaller render (fitted view, stored previews): the grain of the full resolution averaged down, as in the export
+        g.full_pixels = scale.max(1.0);
         // grain model: even = spektrafilm's sub-layer grain (colour) / single size (B&W),
         // film = crystal size classes (see `grain_size_classes`)
         if grain_model(fs) == GRAIN_FILM {
@@ -779,7 +781,10 @@ fn runtime_params(fs: &FilmSettings, geo: Geo, w: usize, h: usize, scan: bool, c
     }
     p.scanner.unsharp_mask[0] /= scale;
     tools::parameter(fs, &mut p, scale, scan);
-    override_params(p)
+    let mut p = override_params(p);
+    let [radius, amount] = p.scanner.unsharp_mask;
+    p.film_render.grain.full_sharpening = [radius * scale, amount];
+    p
 }
 
 /// Grain model "even" (shown as "Gleichmäßig"): as spektrafilm computes it, the grain size does not follow the density.

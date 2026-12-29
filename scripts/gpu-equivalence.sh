@@ -32,7 +32,7 @@
 # Windows (not tested yet), from Git Bash:  scripts/gpu-equivalence.sh dx12   (or vulkan)
 # PowerShell equivalent:
 #   $env:WGPU_BACKEND="dx12"; $env:GRAINEO_GPU_EQUIVALENCE="dx12"; $env:GRAINEO_DATA_DIR="$env:TEMP\graineo-eq";
-#   cargo test --release -p pools -p nn_gpu -p develop -p rawdev -p masks --features develop/spp-gpu -- --nocapture --test-threads=1 2>&1 | Tee-Object eq.log
+#   cargo test --release -p pools -p photo_minify -p nn_gpu -p develop -p rawdev -p masks --features develop/spp-gpu -- --nocapture --test-threads=1 2>&1 | Tee-Object eq.log
 #   then check eq.log: one "gpu-equivalence adapter:" line, no "FAILED", no "skipped".
 set -u -o pipefail
 
@@ -89,7 +89,7 @@ fi
 echo "backend $backend (WGPU_BACKEND=$wgpu), log $log"
 start=$(date +%s)
 cd "$root"
-args=(--release -j "${JOBS:-4}" --no-fail-fast -p pools -p nn_gpu -p develop -p rawdev -p masks ${features[@]+"${features[@]}"} "$@")
+args=(--release -j "${JOBS:-4}" --no-fail-fast -p pools -p photo_minify -p nn_gpu -p develop -p rawdev -p masks ${features[@]+"${features[@]}"} "$@")
 # build through the wrapper, run without it: a wrapper that is a shell script passes through /bin/bash, and macOS
 # strips DYLD_* from protected binaries, so the test programs would not find the Vulkan loader
 ${CARGO_WRAPPER:-} cargo test "${args[@]}" --no-run >"$out/build.log" 2>&1 || { tail -30 "$out/build.log"; echo "build failed" >&2; exit 1; }

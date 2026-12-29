@@ -182,7 +182,7 @@ pub fn on_card<T>(name: &'static str, bytes: u64, largest: u64, pixels: usize, f
 /// upload) runs before the card's turn is taken, `run` (encode and submit, start the read back) with the turn, and
 /// `finish` (wait for the read back, copy out) after it is given back. So a job of low purpose (an analysis computed
 /// ahead in the background) keeps the slider's render waiting only for its submission, never for memory copies or a
-/// shader build that can take seconds on a loaded computer (user report 12.12.2026: colour mixer without a new picture
+/// shader build that can take seconds on a loaded computer (colour mixer without a new picture
 /// for 10 s, a fill light map computed ahead held the card for 45 s mostly while uploading).
 pub fn on_card_staged<P, R, T>(
     name: &'static str,

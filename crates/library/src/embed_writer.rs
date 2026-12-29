@@ -1,8 +1,7 @@
 //! Option "Metadaten in JPEG-Dateien schreiben" (setting `writeEmbeddedMetadata`, default off): the library's stars, label,
-//! keywords and texts go into the XMP/IPTC of the JPEG files themselves, so that other programs see them. Concept:
-//! the project notes on metadata in the file.
+//! keywords and texts go into the XMP/IPTC of the JPEG files themselves, so that other programs see them.
 //!
-//! The one place that changes photos of the person (AGENTS.md, rule 3): everything is refused when in doubt, and a file is
+//! The one place that changes photos of the person: everything is refused when in doubt, and a file is
 //! only ever replaced as a whole through [`crate::safe_replace`]. The pieces:
 //! - [`crate::embed_fields`]: what goes in and how it is merged with what is there;
 //! - `photo_meta::jpeg_embed`: the bytes (only the XMP and Photoshop segments change);
@@ -88,7 +87,7 @@ fn hooks() -> Hooks {
     h
 }
 
-/// SQL condition on a row of `file`: not a photo of the Apple Photos library (those are never written to; AGENTS.md, rule 3).
+/// SQL condition on a row of `file`: not a photo of the Apple Photos library (those are never written to).
 fn not_apple_sql() -> String {
     format!("folder NOT IN (SELECT o.id FROM folder o JOIN root_folder r ON r.id = o.root WHERE r.origin = '{}')", crate::apple_photos::ORIGIN)
 }

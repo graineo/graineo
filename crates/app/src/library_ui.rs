@@ -75,6 +75,8 @@ mod grid_story_band;
 mod sort_arrange;
 #[path = "collection_drag.rs"]
 mod collection_drag;
+#[path = "smart_counts.rs"]
+mod smart_counts;
 #[path = "collection_file_drop.rs"]
 mod collection_file_drop;
 #[path = "library_pairs.rs"]
@@ -610,7 +612,7 @@ struct Work {
     /// start of the current phase and the time it yielded to the foreground since (remaining time over active time)
     phase_started: Option<sysdirs::clock::Instant>,
     yielded: std::time::Duration,
-    /// stops this job between its steps: the view goes away, or a job of the user replaces an automatic one (E9)
+    /// stops this job between its steps: the view goes away, or a job of the user replaces an automatic one
     cancel: Arc<AtomicBool>,
     /// the folder a running "folder" job adds ("+" of the same folder or one inside it joins it)
     folder: Option<PathBuf>,
@@ -628,7 +630,7 @@ impl Work {
         self.running
     }
 
-    /// An automatic job is running that a job of the user may replace (E9: it stops between steps, the post-processing
+    /// An automatic job is running that a job of the user may replace (it stops between steps, the post-processing
     /// and the next sync pick up what is left).
     fn preemptible(&self) -> bool {
         self.running && automatic(self.kind)
@@ -678,7 +680,7 @@ const BULK_PREVIEWS: usize = 300;
 /// The comparison shows up to [`crate::photo_compare::MAX_ALL`] fields with large previews; one more for the photo of
 /// the single view and one spare. With 8 a ninth large texture still in use (a merged photo without a small preview
 /// in the filmstrip kept its large one fresh) pushed out a field's texture every frame, which was asked for again:
-/// about 80 % of a core while idle (QA 1.5.0-test.7).
+/// about 80 % of a core while idle.
 const LARGE_TEXTURES_MAX: usize = crate::photo_compare::MAX_ALL + 2;
 /// grid measurement logged once per run
 static GRID_COMPLETE_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -700,6 +702,9 @@ struct InfoPass<'a> {
     lib: &'a mut LibraryView,
     actions: &'a mut Vec<Action>,
 }
+
+/// Previews kept by [`LibraryView::small_from_store`] (a full comparison without reading any twice).
+const STORED_SMALL_MAX: usize = 16;
 
 pub struct LibraryView {
     /// "Exportieren …" clicked in the left column (the app opens the export dialog)
@@ -865,7 +870,7 @@ pub struct LibraryView {
     smart_name: String,
     /// "Save as smart collection": in this set (`None`: top level)
     smart_parent: Option<i64>,
-    smart_counts: HashMap<i64, Option<usize>>,
+    smart_counts: smart_counts::SmartCounts,
     suggestion: usize,
     /// names for the completion in the search field (built in the background)
     suggest: Arc<Mutex<search_suggest::Shared>>,
@@ -962,6 +967,11 @@ pub struct LibraryView {
     // Previews
     generator: Option<Generator>,
     textures: HashMap<(i64, u32), (TextureHandle, u64)>,
+    /// small previews of the photos waited for (single photo, fields of the comparison; the last few), read from the store
+    /// because the grid's picture was not in memory (`None`: it could not be read)
+    stored_small: Vec<(i64, Option<TextureHandle>)>,
+    /// photo whose missing small preview was asked for last, and when ([`Self::small_from_store`])
+    small_asked: Option<(i64, sysdirs::clock::Instant)>,
     /// preview of one photo in full size for the single photo ([`Self::small_in_full`]): image, grid texture it belongs to,
     /// texture (`None`: the grid texture is what there is)
     /// (the last few: the single photo and the photos of a slide)
@@ -973,6 +983,8 @@ pub struct LibraryView {
     /// preview of a hovered preset or film for the selected photo (replaces its thumbnail in the grid)
     clock: u64,
     requested: Vec<(i64, u32)>,
+    /// images whose small preview was made again in the store: the tile keeps its picture until the new one is loaded
+    renewed: HashSet<i64>,
     /// files whose preview failed for good (damaged file; `preview::guarded_read`): the tile says so
     preview_failed: HashSet<i64>,
     /// browser: why a tile has no preview, and how long it waits (web_preview_fail.rs)
@@ -997,7 +1009,7 @@ pub struct LibraryView {
     work: Arc<Mutex<Work>>,
     /// set when this view goes away (app quitting, test app dropped): its background job stops between steps
     job_stop: Arc<AtomicBool>,
-    /// a job of the user that replaced an automatic one (E9): starts as soon as that one has stopped
+    /// a job of the user that replaced an automatic one: starts as soon as that one has stopped
     pending_job: Option<(&'static str, Option<PathBuf>)>,
     /// an automatic sync asked for while the user paused the background work: starts once they resume
     sync_deferred: Option<(&'static str, Option<PathBuf>)>,
@@ -1127,6 +1139,7 @@ pub struct LibraryView {
     /// result of a running time correction (background)
     time_result: Arc<Mutex<Option<Result<library::time_correction::Report, String>>>>,
     watcher: Option<library::watch::Watcher>,
+    overwritten: crate::overwritten_files::OverwrittenFiles,
     watched: Vec<PathBuf>,
     last_auto_sync: Option<sysdirs::clock::Instant>,
     changed_since: Option<sysdirs::clock::Instant>,
@@ -1404,7 +1417,7 @@ impl LibraryView {
             search_time_ms: 0.0,
             facets: None,
             facets_job: None,
-            // the filter block starts closed (user 07.12.2026); the remembered state wins
+            // the filter block starts closed; the remembered state wins
             columns_open: false,
             lights_keep: None,
             search_in_source: false,
@@ -1449,7 +1462,7 @@ impl LibraryView {
             smart_window: false,
             smart_name: String::new(),
             smart_parent: None,
-            smart_counts: HashMap::new(),
+            smart_counts: Default::default(),
             suggestion: 0,
             search_job: Default::default(),
             motion: Default::default(),
@@ -1511,11 +1524,14 @@ impl LibraryView {
             active_settle: 0,
             generator: None,
             textures: HashMap::new(),
+            stored_small: Vec::new(),
+            small_asked: None,
             full_small: Vec::new(),
             clock_before: 0,
             texture_room: (crate::texture_budget::total(), false),
             clock: 0,
             requested: Vec::new(),
+            renewed: HashSet::new(),
             preview_failed: HashSet::new(),
             web_fail: Default::default(),
             reassigned: HashMap::new(),
@@ -1602,6 +1618,7 @@ impl LibraryView {
             dialog: None,
             time_result: Arc::new(Mutex::new(None)),
             watcher: None,
+            overwritten: Default::default(),
             watched: Vec::new(),
             last_auto_sync: None,
             changed_since: None,
@@ -2169,17 +2186,26 @@ impl LibraryView {
         });
     }
 
+    /// The stored previews of this file were made again: they are loaded again. Until then the tile keeps the picture it
+    /// has; the large one goes at once, the small one stands in for it.
+    fn previews_renewed(&mut self, file: i64) {
+        let images = self.images_of_files(&HashSet::from([file]));
+        let small = preview::small();
+        self.textures.retain(|k, _| k.1 == small || !images.contains(&k.0));
+        self.stored_small.clear();
+        self.requested.retain(|k| !images.contains(&k.0));
+        if self.large_requested.is_some_and(|i| images.contains(&i)) {
+            self.large_requested = None;
+        }
+        self.renewed.extend(images.into_iter().filter(|i| self.textures.contains_key(&(*i, small))));
+    }
+
     /// Levels changed or "regenerate" requested in the settings, large previews developed: apply (cleanup in
     /// the background, then visible ones first, then the rest).
     fn preview_requests(&mut self) {
-        // Sigma previews renewed in the background (see `sigma_refresh`): drop the old textures, they load again
+        // previews renewed in the background (see `sigma_refresh`, `edited_thumbs`, `preview_renew`)
         for file in crate::sigma_refresh::take_finished() {
-            let images = self.images_of_files(&HashSet::from([file]));
-            self.textures.retain(|k, _| !images.contains(&k.0));
-            self.requested.retain(|k| !images.contains(&k.0));
-            if self.large_requested.is_some_and(|i| images.contains(&i)) {
-                self.large_requested = None;
-            }
+            self.previews_renewed(file);
         }
         // a slideshow render stored as the large version: its texture loads again (the store's entry stays)
         for file in crate::stored_view::take_replaced() {
@@ -2794,7 +2820,7 @@ impl LibraryView {
         if self.active.is_none_or(|a| !self.visible.iter().any(|&i| self.rows[i].image == a)) {
             // the active photo is no longer shown on its own: the tile of its own series first (a collapsed series
             // now covers it, the view "Serien"), else one of the photos it was stacked with (⌘Z of an HDR: one of its
-            // sources) – never the photo that happens to sit at its old place, perhaps of another series (QA run 3:
+            // sources) – never the photo that happens to sit at its old place, perhaps of another series (before:
             // rating or deleting would hit a photo the user did not choose)
             let shown: HashSet<i64> = self.visible.iter().map(|&i| self.rows[i].image).collect();
             let own = self.active.map(|a| self.tile_for(a)).filter(|t| shown.contains(t));
@@ -2825,17 +2851,6 @@ impl LibraryView {
         }
         // never 0 (the start value): the first list always counts as new
         h.finish() | 1
-    }
-
-    /// Hit count of a smart collection (evaluated once, `None` = not translatable).
-    fn smart_count(&mut self, id: i64) -> Option<usize> {
-        if let Some(n) = self.smart_counts.get(&id) {
-            return *n;
-        }
-        let rule = self.collections.iter().find(|s| s.id == id).and_then(|s| s.search.clone());
-        let n = rule.and_then(|r| self.evaluate_query(&search::parse(&r))).map(|v| v.iter().filter(|x| **x).count());
-        self.smart_counts.insert(id, n);
-        n
     }
 
     /// "Similar photos" for the active image. Loads the image vectors the first time and computes a
@@ -3155,7 +3170,9 @@ impl LibraryView {
     /// Discard all grid textures (the stack recomputed previews): the visible ones are requested again.
     pub fn discard_all_textures(&mut self) {
         self.textures.clear();
+        self.stored_small.clear();
         self.requested.clear();
+        self.renewed.clear();
     }
 
     fn key(&self, z: &Row) -> u64 {
@@ -3165,6 +3182,13 @@ impl LibraryView {
     /// Preview key of the original image of a file (`None`: not in the library rows).
     pub fn preview_key(&self, file: i64) -> Option<u64> {
         self.rows.iter().position(|z| z.file == file && z.copy.is_none()).map(|i| self.key_at(i))
+    }
+
+    /// The neural denoising of the photo at `path` is there: its offline copies that waited for it are made.
+    pub fn develop_again(&self, path: &std::path::Path) {
+        if let Some(g) = &self.generator {
+            g.develop_again(path);
+        }
     }
 
     /// The preview store of the library (once the generator runs).
@@ -3181,6 +3205,7 @@ impl LibraryView {
     pub fn reload_previews(&mut self, files: &HashSet<i64>) {
         let images = self.images_of_files(files);
         self.textures.retain(|(i, _), _| !images.contains(i));
+        self.stored_small.clear();
         self.requested.retain(|(i, _)| !images.contains(i));
     }
 
@@ -3220,7 +3245,7 @@ impl LibraryView {
         let Some(e) = &self.generator else { return };
         // a second offline copy only while nothing happens (paging and editing keep the processor)
         e.set_heavy_limit(if pools::foreground::idle() { 2 } else { 1 });
-        // the priority list of the upkeep (E4): previews first, the chores after them wait (`library::upkeep`)
+        // the priority list of the upkeep: previews first, the chores after them wait (`library::upkeep`)
         {
             let (small, offline) = e.open_split();
             let paused = e.cache().paused();
@@ -3228,7 +3253,7 @@ impl LibraryView {
             library::upkeep::report_open(Chore::Offline, offline);
         }
         // catch-up for a large backlog (new library, large import): faster while nobody works, quiet again below it
-        // (only on mains power: quiet mode on battery, E7)
+        // (only on mains power: quiet mode on battery)
         let mass = e.open_set() >= BULK_PREVIEWS;
         e.set_bulk(pools::foreground::idle() && mass && crate::upkeep::on_mains());
         let faces_runnable = self.people_follow && (library::people::model_present() || library::people::download_allowed());
@@ -3278,6 +3303,9 @@ impl LibraryView {
                 let tex = ctx.load_texture(format!("bib-{}-{}", r.image_id, r.level), ci, egui::TextureOptions::LINEAR);
                 self.clock += 1;
                 self.textures.insert((r.image_id, r.level), (tex, self.clock));
+                if r.level == preview::small() {
+                    self.renewed.remove(&r.image_id);
+                }
             }
             // a failed one stays requested: the generator tries it again after a growing wait (preview.rs, RETRY_DELAYS);
             // one failed for good (damaged file) is not tried again and its tile says so
@@ -3427,19 +3455,62 @@ impl LibraryView {
         None
     }
 
-    /// The grid's preview (small level) of an image if it is loaded, never the large one: it follows every edit, also
-    /// one made to many photos at once, while the large level is developed again only later.
     /// Is the preview of `image` in this level a development (not the camera's picture)?
     pub fn developed_level(&self, image: i64, level: u32) -> bool {
         self.index.get(&image).and_then(|&i| self.rows.get(i)).is_some_and(|r| self.generator.as_ref().is_some_and(|e| e.cache().holds_developed(r.image, self.key(r), level)) || (r.copy.is_none() && preview::has_developed(r.file, level)))
     }
 
+    /// As after short memory: no picture of the grid left.
+    #[cfg(test)]
+    pub fn forget_textures(&mut self) {
+        self.textures.clear();
+    }
+
+    /// The grid's preview (small level) of an image if it is loaded, never the large one: it follows every edit, also
+    /// one made to many photos at once, while the large level is developed again only later.
     pub fn small_view(&mut self, image: i64) -> Option<TextureHandle> {
         self.clock += 1;
         let clock = self.clock;
         let t = self.textures.get_mut(&(image, preview::small()))?;
         t.1 = clock;
         Some(t.0.clone())
+    }
+
+    /// The small preview from the store, for the photo waited for when [`Self::small_view`] has nothing: the grid's
+    /// pictures leave the memory (paging far, short memory) and come back only with the filmstrip, until then the view
+    /// was black. Read here and now, once per photo; one that was never made is asked for.
+    pub fn small_from_store(&mut self, ctx: &egui::Context, image: i64) -> Option<TextureHandle> {
+        if let Some((_, t)) = self.stored_small.iter().find(|s| s.0 == image) {
+            return t.clone();
+        }
+        let row = self.rows.get(*self.index.get(&image)?)?;
+        let (key, level) = (self.key(row), preview::small());
+        let cache = self.generator.as_ref()?.cache().clone();
+        if !sysdirs::cache_root::readable() {
+            return None;
+        }
+        if !cache.holds(image, key, level) {
+            // none yet (just imported): the camera's picture is read before anything else and shown as soon as it is
+            // there; asked again after a while, another urgent job may have taken its place
+            let waits = self.small_asked.is_some_and(|(i, t)| i == image && t.elapsed() < std::time::Duration::from_secs(1));
+            if !waits && row.status == 0 && !self.preview_failed.contains(&row.file) {
+                let job = self.task(row, level);
+                if self.generator.as_ref().is_some_and(|e| e.urgent_if_free(job)) {
+                    self.small_asked = Some((image, sysdirs::clock::Instant::now()));
+                }
+            }
+            return None;
+        }
+        let read = cache.store().read(preview::store::store_id(image, key), preview::store::Kind::Small).map(|(img, _)| img).or_else(|| cache.read(key, level));
+        let texture = read.map(|img| {
+            let ci = egui::ColorImage::from_rgb([img.width() as usize, img.height() as usize], img.as_raw());
+            ctx.load_texture(format!("bib-{image}-stored"), ci, egui::TextureOptions::LINEAR)
+        });
+        if self.stored_small.len() >= STORED_SMALL_MAX {
+            self.stored_small.remove(0);
+        }
+        self.stored_small.push((image, texture.clone()));
+        texture
     }
 
     /// The small preview for the single photo: the grid keeps at most [`preview::TILE_MAX`] in memory, a larger preview
@@ -3449,6 +3520,10 @@ impl LibraryView {
         let long = w.max(h) as u32;
         if long >= preview::small() || long != preview::TILE_MAX || image <= 0 {
             return tile;
+        }
+        // read already while the grid's picture was not there yet
+        if let Some((_, Some(t))) = self.stored_small.iter().find(|s| s.0 == image) {
+            return t.clone();
         }
         if !self.full_small.iter().any(|(i, t, _)| (*i, *t) == (image, tile.id())) {
             let read = sysdirs::cache_root::readable().then(|| preview::standard_store().read(image, preview::store::Kind::Small)).flatten();
@@ -3566,7 +3641,7 @@ impl LibraryView {
         {
             let mut a = self.work.lock().unwrap_or_else(|e| e.into_inner());
             if a.running {
-                // a job of the user replaces an automatic sync or its post-processing (E9): that one stops at its next
+                // a job of the user replaces an automatic sync or its post-processing: that one stops at its next
                 // step and this job starts right after it (`start_pending`); everything else waits as before
                 if a.preemptible() && !automatic(kind) {
                     engine::log(&format!("library job {}: stopped for the user's job {kind}", a.kind));
@@ -3597,7 +3672,7 @@ impl LibraryView {
             let started = sysdirs::clock::Instant::now();
             let stopped = || stop.load(Ordering::Relaxed);
             // the walk over the disk runs at "utility" also for automatic syncs: it costs little processor time and
-            // holds no lock, but "background" throttles its disk access on macOS (decision E2, 1.9.0). It yields
+            // holds no lock, but "background" throttles its disk access on macOS. It yields
             // briefly while the foreground computes (`sync_pause`); the expensive post-processing sets its own pace
             pools::platform::set_priority(pools::platform::Priority::Utility);
             let step = |fraction: Option<f32>, s: &str| {
@@ -3696,7 +3771,7 @@ impl LibraryView {
                         };
                         let (_, a, added) = library::reconcile::add_folder(&db, &o, &folder_step).inspect_err(|e| engine::log(&format!("add folder: failed: {e}")))?;
                         engine::log(&format!("add folder: done, {} new, {} existing, {} subfolders ({} new)", added.new, added.existing, added.subfolders, added.new_subfolders));
-                        // "+" counts as an import ("Zuletzt importiert", folder model F6): `add_folder` marks its run
+                        // "+" counts as an import ("Zuletzt importiert"): `add_folder` marks its run
                         Ok(serde_json::json!({"kind": "folder", "folder": o, "sync": a.json(), "added": added.json()}))
                     }
                     "index" => Ok(serde_json::json!({"kind": "index"})),
@@ -3735,7 +3810,7 @@ impl LibraryView {
                 }
             })();
             // the post-processing (shooting data, texts, places, search index) is upkeep work of its own now
-            // (`library::upkeep`, E13): the job ends here, the upkeep thread continues in short pieces
+            // (`library::upkeep`): the job ends here, the upkeep thread continues in short pieces
             if outcome.is_ok() {
                 library::upkeep::wake(matches!(kind, "index" | "lightroom" | "check"));
             }
@@ -3756,7 +3831,7 @@ impl LibraryView {
         });
     }
 
-    /// The user's job that replaced an automatic one (E9) starts once that one has ended.
+    /// The user's job that replaced an automatic one starts once that one has ended.
     fn start_pending(&mut self, ctx: &egui::Context) {
         if self.sync_deferred.is_some() && library::upkeep::may_run(Chore::Sync).is_ok() && !self.work.lock().unwrap_or_else(|e| e.into_inner()).running {
             if let Some((kind, root)) = self.sync_deferred.take() {
@@ -3848,7 +3923,7 @@ impl LibraryView {
                     }
                     return Some(Action::Status(crate::trf!("{a} hinzugefügt, {b} ausgelassen", a = crate::dialog::count(n, crate::tr("Foto"), crate::tr("Fotos")), b = crate::dialog::count(v["left_out"].as_u64().unwrap_or(0) as usize, crate::tr("Ordner"), crate::tr("Ordner")))));
                 }
-                // new files in a selection: one line, once per change (folder model F4)
+                // new files in a selection: one line, once per change
                 let notice = if v["kind"] == "sync" || v["kind"] == "check" { folder_model_ui::selection_notice(&v) } else { None };
                 // silent sync without change: no message
                 if nothing {
@@ -3873,8 +3948,8 @@ impl LibraryView {
                     self.lr_window = true;
                     if handover { crate::tr("Lightroom-Bearbeitungen übernommen").to_string() } else { crate::tr("Bibliothek aktualisiert").to_string() }
                 } else {
-                    // added folder: expanded, selected and in view (folder model F2); photos already elsewhere in the
-                    // library named with "Zeigen" (F5); the duplicate search is out of date
+                    // added folder: expanded, selected and in view; photos already elsewhere in the
+                    // library named with "Zeigen"; the duplicate search is out of date
                     if v["kind"] == "folder" {
                         if let Some(dir) = v["folder"].as_str() {
                             self.reveal_after_reload(PathBuf::from(dir));
@@ -3900,7 +3975,7 @@ impl LibraryView {
                 Some(Action::Status(crate::tr("Ordner nicht hinzugefügt").into()))
             }
             // "database is locked": another part wrote longer than the timeout; the sync catches up later
-            // stopped for a job of the user (E9) or because the view goes away: nothing to report
+            // stopped for a job of the user or because the view goes away: nothing to report
             Err(e) if e == library::reconcile::STOPPED => None,
             Err(e) if e.contains("locked") || e.contains("busy") => Some(Action::Status(crate::tr("Bibliothek belegt – abgebrochen").into())),
             Err(e) => Some(Action::Status(crate::trf!("Bibliothek: {e}", e = e))),
@@ -4108,7 +4183,7 @@ impl LibraryView {
                 // vanished after a while and came back only with a restart)
                 let (image, values) = (z.image, (w.1, w.2, w.3));
                 self.keep_viewed_rating(image, values);
-                // always into the sidecar next to the photo (user 10.12.2026), never into the original
+                // always into the sidecar next to the photo, never into the original
                 let z = &self.rows[i];
                 let a = Task::File { image: w.0, path: self.path_of(z), format: z.format.clone(), copy: z.copy.clone(), value: (w.1, w.2, w.3) };
                 self.writer.send(a);
@@ -4527,12 +4602,6 @@ impl LibraryView {
         crate::apple_photos_ui::update(ctx);
         crate::apple_photos_ui::held_dialog(ctx);
         if crate::apple_photos_ui::reload_needed() {
-            // photos cropped in Apple Photos: previews that may show the original go (made again when shown)
-            if let Some(g) = &self.generator {
-                for key in crate::apple_photos_ui::take_outdated_previews() {
-                    g.cache().remove_all(key);
-                }
-            }
             // the list follows when the load is adopted (`adopt_load` filters again)
             self.reload();
         }
@@ -4915,7 +4984,7 @@ impl LibraryView {
 
     /// How many photos "Vergleichen" on `image` would compare: the selection if the photo belongs to it, else 1.
     /// How many photos "Vergleichen" in the menu of `image` compares: the selection it belongs to, otherwise its series
-    /// as a whole (as N; QA 5: greyed on a collapsed series although N compared it), else only itself.
+    /// as a whole (as N; before: greyed on a collapsed series although N compared it), else only itself.
     fn compare_count(&self, image: i64) -> usize {
         if self.selection.len() > 1 && self.selection.contains(&image) {
             return self.selection.len();
@@ -5171,7 +5240,7 @@ impl LibraryView {
         };
         let key = (root, path.clone());
         let open = self.open_folders.contains(&key);
-        // a group node: common parent of folders of the library, not in it itself – grey, only groups (folder model F2)
+        // a group node: common parent of folders of the library, not in it itself – grey, only groups
         if group {
             let (click, triangle, resp) = Self::list_row_text(ui, &name, Some(thousands(n)), false, depth, Some(open), true);
             row_tip(ui, &resp, &name, Some("Nicht selbst in der Bibliothek – enthält Ordner der Bibliothek"));
@@ -5209,7 +5278,7 @@ impl LibraryView {
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("test-folder-row", root, &path)), resp.rect));
         let selection_tip = (selection && !disk_only).then_some("Nur ausgewählte Fotos – neue Dateien in diesem Ordner kommen nicht von selbst dazu");
         row_tip(ui, &resp, &display, selection_tip);
-        // a selection: only the photos chosen are in the library, nothing new comes in by itself (folder model F4) –
+        // a selection: only the photos chosen are in the library, nothing new comes in by itself –
         // a small ring with a dot before the count
         if selection && !disk_only {
             if ui.is_rect_visible(resp.rect) {
@@ -5277,7 +5346,7 @@ impl LibraryView {
                 // "Neue Fotos automatisch hinzufügen": off = fenced (only the photos in the library now, the sync takes in
                 // nothing new there, `library::manage::set_takes_new`); on again: the next sync takes in what is new
                 if let (Some(s), false, true) = (self.roots.iter().find(|x| x.id == root), apple, selection) {
-                    // a selection: taken in as a whole only after a question with the numbers (F10)
+                    // a selection: taken in as a whole only after a question with the numbers
                     let here = PathBuf::from(format!("{}{}", s.path, path).trim_end_matches('/'));
                     ui.separator();
                     if lr::menu_item(ui, crate::tr("Ganzen Ordner hinzufügen …"), "", !self.work.lock().unwrap_or_else(|e| e.into_inner()).running) {
@@ -5429,7 +5498,7 @@ impl LibraryView {
             ui.label(egui::RichText::new(crate::tr("Wie möchtest du anfangen?")).color(lr::TEXT_DIM()));
         });
         ui.add_space(18.0);
-        // small tiles: symbol and a short title, the explanation only in the tooltip (user 07.12.2026)
+        // small tiles: symbol and a short title, the explanation only in the tooltip
         // (tile, action): the first two need the catalogue; without it (`library::db::CATALOG`) only viewing a folder is
         // left
         let tiles: Vec<_> = [
@@ -5667,7 +5736,6 @@ impl LibraryView {
                         b.open_parents_of(id);
                         b.collection_drag.scroll_to = Some(id);
                         b.collection_drag.flash(id);
-                        b.smart_counts.clear();
                         b.filter.text.clear();
                         if let Some(f) = &mut b.facets {
                             f.reset();
@@ -5900,7 +5968,7 @@ impl LibraryView {
     }
 
     /// The running job as dialogs show it when their buttons wait for it, without an automatic sync: a job of the user
-    /// replaces that one (E9, [`Self::start_job`]).
+    /// replaces that one ([`Self::start_job`]).
     pub fn running_blocking(&self) -> Option<crate::dialog::Running> {
         if self.work.lock().unwrap_or_else(|e| e.into_inner()).preemptible() {
             return None;
@@ -5952,7 +6020,7 @@ impl LibraryView {
                     t = crate::tr(if automatic(a.kind) { "Abgleich" } else { "Bibliothek" }).to_string();
                 }
                 // known share (sync: folders, post-processing: files): percent and the time still needed over the
-                // active time, only once reliable (E5); otherwise how long it runs
+                // active time, only once reliable; otherwise how long it runs
                 t.push_str(&crate::upkeep::progress_tail(a.fraction, a.active()));
                 // a check or rebuild started by the user counts as their work; the automatic sync is background
                 v.push(if automatic(a.kind) { Task::new(Rank::Library, t).of(Chore::Sync) } else { Task::new(Rank::Started, t) });
@@ -6116,7 +6184,7 @@ impl LibraryView {
         self.reorder_keys(ui.ctx());
         // The scroll bar takes its band ([`lr::SCROLL_BAND`]) off the content once the rows are taller than the view:
         // the cells are laid out for the width that is left, so the last column is never cut off at the right
-        // (user 29.11.2026, the right card ran under the edge)
+        // (before: the right card ran under the edge)
         let full = self.centre_width.min(ui.available_width());
         let info_rows = crate::cell_info::extra_height(crate::cell_info::shown().len());
         let fits = |w: f32| {
@@ -6475,7 +6543,9 @@ impl LibraryView {
                 if let Some(t) = self.textures.get_mut(&(z.image, level)) {
                     // the rows next to the screen count as in use: given up, they would be read again at once
                     t.1 = self.clock;
-                    continue;
+                    if level != preview::small() || !self.renewed.contains(&z.image) {
+                        continue;
+                    }
                 }
                 if wanted.contains(&(z.image, level)) {
                     continue;
@@ -6710,7 +6780,7 @@ impl LibraryView {
         // Header row (`cell_label.rs`): state and number on the left, the name with its marks, the flag, the quick
         // collection at the right in its own zone; nothing overlaps.
         let header = parts.header;
-        // the photo leads (user, 01.12.2026): at rest number, name, stars and the quick-collection disc step back
+        // the photo leads: at rest number, name, stars and the quick-collection disc step back
         // (TILE_HEAD / TEXT_DIM, ≥ 3:1, contrast_tests); hovered, active or selected they take the bright values
         let lit = active || selected || ui.rect_contains_pointer(card);
         let warning = matches!(z.status, 1 | 2);
@@ -6762,7 +6832,7 @@ impl LibraryView {
         let image = parts.image;
         let mut pair_click = false;
         self.paint_info_lines(ui, egui::Rect::from_min_max(egui::pos2(image.left(), image.bottom() + 2.0), egui::pos2(image.right(), image.bottom() + info_h)), z, info);
-        // no box behind the photo (user 29.11.2026): a photo of another shape than 3:2 sits on the cell's own ground
+        // no box behind the photo: a photo of another shape than 3:2 sits on the cell's own ground
         match tex {
             Some(t) => {
                 // a photo just turned shows the turn at once, until its re-rendered preview arrives
@@ -6891,7 +6961,7 @@ impl LibraryView {
             }
             let hovered = matches.hovered() && possible;
             let p = ui.painter();
-            // always shown (user, 29.11.2026: "important information"): empty = a quiet ring (DIMMED, ≥ 3:1 on the
+            // always shown ("important information"): empty = a quiet ring (DIMMED, ≥ 3:1 on the
             // card), brighter while the card or the circle is under the pointer; filled = a clear disc
             if !possible {
                 // a viewed folder: a faint ring, never white on hover
@@ -7103,7 +7173,7 @@ impl LibraryView {
                 });
             }
             // AI keywords and captions live in the catalogue: without it no section; and no section without AI data of
-            // the photo (concept "KI-Beschreibungen", step 0). Quality, technical and delete scores are no longer shown.
+            // the photo. Quality, technical and delete scores are no longer shown.
             if let (true, Some(k)) = (library::db::CATALOG, &ai) {
                 tray.add("KI", |ui: &mut egui::Ui, cx: &mut InfoPass| {
                     let this = &mut *cx.lib;
@@ -8481,7 +8551,7 @@ pub(super) fn photo_rect(area: egui::Rect, size: egui::Vec2, stacked: bool) -> e
 }
 
 /// Height of a grid cell `cell` wide: its photo area is 3:2 (landscape), so a typical 3:2 photo fills it without a
-/// border (user 29.11.2026); other shapes are fitted in on the cell's ground. `info_h`: the info lines below it.
+/// border; other shapes are fitted in on the cell's ground. `info_h`: the info lines below it.
 pub(super) fn cell_height(cell: f32, info_h: f32) -> f32 {
     // card_parts: 34 pt above the photo (inset, padding, header, gap), 36 pt below it (gap, stars, padding, inset)
     ((cell - 18.0).max(0.0) * 2.0 / 3.0 + 70.0 + info_h).round()
@@ -9216,7 +9286,7 @@ impl LibraryView {
                 dialog::Buttons::confirm(if *kind == 2 { crate::tr("Wiederherstellen") } else { crate::tr("Korrigieren") }, enabled)
             }
         };
-        // the result of "+" with photos already elsewhere in the library: "Zeigen" beside "Schließen" (folder model F5)
+        // the result of "+" with photos already elsewhere in the library: "Zeigen" beside "Schließen"
         let twins = matches!(d, Dialog::Outcome { .. }) && !self.whole.twins.is_empty();
         let (answer, show_twins) = dialog::show_extra(
             ctx,
@@ -9413,8 +9483,8 @@ impl LibraryView {
         self.spawn_people_work(ctx, true);
     }
 
-    /// The automatic face search waits for its turn in the upkeep's priority list (E4: after previews, shooting data
-    /// and index, then taking turns with offline copies, vectors and series; E8: not while an import copies). The
+    /// The automatic face search waits for its turn in the upkeep's priority list (after previews, shooting data
+    /// and index, then taking turns with offline copies, vectors and series; not while an import copies). The
     /// status says what it waits for.
     fn faces_turn(&mut self, ctx: &egui::Context) -> bool {
         // no model and no consent: the search cannot start, so it asks for no turn (the others would wait for it)
@@ -9576,7 +9646,8 @@ impl LibraryView {
         }
         if let Some(b) = &self.watcher {
             let ev = b.fetch();
-            for p in ev.iter().filter(|p| library::watch::relevant(p)) {
+            self.overwritten.report(&ev, now);
+            for p in ev.paths.iter().filter(|p| library::watch::relevant(p)) {
                 self.changed_since.get_or_insert(now);
                 // only the root folder with the change is synced (not every root, e.g. on the network drive)
                 let s = library::nfc(&p.to_string_lossy());
@@ -9584,6 +9655,7 @@ impl LibraryView {
                 self.changed_roots.insert(root);
             }
         }
+        self.overwritten.step(now);
         // batched: sync 2 s after the first change
         // at most every minute: ongoing mass changes (e.g. archiving) shouldn't keep the database busy all the time
         let idle = self.last_auto_sync.is_none_or(|t| now.duration_since(t).as_secs() >= 60);
@@ -9597,8 +9669,8 @@ impl LibraryView {
             let one = if roots.len() == 1 { roots.into_iter().next().flatten() } else { None };
             self.start_job(ctx, "sync", one);
         }
-        // once a day a full sync (every file's size and time), only while the user is away: the quick sync does not
-        // notice files overwritten in place in an otherwise unchanged folder
+        // once a day a full sync (every file's size and time), only while the user is away: finds the files overwritten
+        // in place that the system did not report (`library::overwritten`)
         if self.full_checked.is_none_or(|t| now.duration_since(t).as_secs() >= 60) && pools::foreground::idle() && !self.work.lock().unwrap_or_else(|e| e.into_inner()).running && !library::move_folder::busy() {
             self.full_checked = Some(now);
             if self.db.as_ref().is_some_and(library::reconcile::full_due) {
@@ -10494,9 +10566,11 @@ impl LibraryView {
         // ([`crate::large_preview`]), until then the small developed level stands in for it
         let (small_level, large_level) = (preview::small(), preview::large());
         let small = preview::downscale(img, small_level);
+        self.stored_small.retain(|s| s.0 != image);
         let tile = preview::for_tile(small.clone(), small_level);
         let ci = egui::ColorImage::from_rgb([tile.width() as usize, tile.height() as usize], tile.as_raw());
         self.clock += 1;
+        self.renewed.remove(&image);
         match self.textures.get_mut(&(image, small_level)) {
             Some((t, u)) => {
                 t.set(ci, egui::TextureOptions::LINEAR);
@@ -10612,6 +10686,10 @@ impl LibraryView {
 
     /// Faces of a photo (frames normalised to the upright image) for the single view.
     pub fn faces_of(&self, image: i64) -> Vec<library::people::FaceInfo> {
+        // (cropped in Apple Photos after it was developed here: the boxes lie on Apple's version, not on this one)
+        if self.rows.iter().find(|z| z.image == image).is_some_and(|z| library::apple_versions::faces_elsewhere(&self.path_of(z))) {
+            return Vec::new();
+        }
         self.db.as_ref().map(|d| library::people::faces_to_image(&d.conn, image)).unwrap_or_default()
     }
 
@@ -10851,12 +10929,14 @@ impl LibraryView {
             let k = (z.image, preview::small());
             if let Some(t) = self.textures.get_mut(&k) {
                 t.1 = self.clock;
-                continue;
+                if !self.renewed.contains(&z.image) {
+                    continue;
+                }
             }
             if wanted.contains(&k) {
                 continue;
             }
-            // a merged photo (HDR) has no file: its developed preview serves the job, as in the grid (QA 1.5.0-test.7:
+            // a merged photo (HDR) has no file: its developed preview serves the job, as in the grid (before:
             // the filmstrip of Develop showed "DNG" instead of it)
             let merged_preview = z.status as i64 == library::merge::STATUS_VIRTUAL && preview::has_merge_result(z.file);
             if z.status != 0 && !merged_preview && !self.generator.as_ref().is_some_and(|e| e.cache().holds(z.image, self.key(z), k.1)) {
@@ -11043,7 +11123,7 @@ mod request_order_tests {
 mod media_library_tests {
     use super::*;
 
-    /// Three root folders inside each other (audit 03.12.2026): the outermost counts the photos of all three, whatever
+    /// Three root folders inside each other: the outermost counts the photos of all three, whatever
     /// the order of the root folders in the list.
     #[test]
     fn nested_root_counts_do_not_depend_on_order() {

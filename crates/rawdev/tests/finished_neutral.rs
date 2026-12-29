@@ -1,4 +1,4 @@
-//! A finished image opened fresh starts neutral (`Settings::finished_start`, decision of 10.12.2026): view and export
+//! A finished image opened fresh starts neutral (`Settings::finished_start`): view and export
 //! show the file – up to the colour conversion and rounding. The source is a synthetic JPEG (gradients, fine noise,
 //! saturated patches), plus `GRAINEO_TEST_NEUTRAL_FILES` where set (sRGB JPEG copies – the comparison decodes the
 //! file without its profile; no photos with people).

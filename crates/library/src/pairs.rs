@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, OptionalExtension};
 
 use crate::db::Db;
+use crate::text_fields::Own;
 
 type R<T> = Result<T, String>;
 fn f(e: rusqlite::Error) -> String {
@@ -331,13 +332,14 @@ pub fn transfer_of(db: &Db, jpeg_image: i64, raw_image: i64) -> R<Transfer> {
     if j.2 > 0 && r.2 == 0 {
         t.label = Some(j.2.clamp(0, 5) as u8);
     }
-    if j.3.as_deref().is_some_and(|s| !s.trim().is_empty()) && r.3.as_deref().is_none_or(|s| s.trim().is_empty()) {
+    if j.3.as_deref().is_some_and(|s| !s.trim().is_empty()) && Own::from_stored(r.3.clone()) == Own::Unset {
         t.caption = j.3.clone();
     }
     // (few photos have texts of their own: one look instead of one for each field)
     let texts = if crate::text_fields::has_own(&db.conn, jpeg_image) { Some(crate::text_fields::editable_fields()) } else { None };
     for id in texts.into_iter().flatten().filter(|id| *id != crate::meta_fields::FieldId::Description) {
-        if let (Some(v), None) = (crate::text_fields::get(&db.conn, jpeg_image, id), crate::text_fields::get(&db.conn, raw_image, id)) {
+        // (a text emptied on the JPEG is no text to give, one emptied on the RAW stays empty)
+        if let (Some(v), Own::Unset) = (crate::text_fields::get(&db.conn, jpeg_image, id), crate::text_fields::own(&db.conn, raw_image, id)) {
             t.texts.push((id, v));
         }
     }
@@ -435,10 +437,10 @@ fn transfer_in(tx: &rusqlite::Connection, raw_image: i64, t: &Transfer) -> R<()>
         tx.execute("UPDATE image SET label = ?2, rating_time = ?3, changed = ?3 WHERE id = ?1 AND label = 0", params![raw_image, l as i64, now]).map_err(f)?;
     }
     if let Some(c) = &t.caption {
-        tx.execute("UPDATE image SET caption = ?2, changed = ?3 WHERE id = ?1 AND (caption IS NULL OR trim(caption) = '')", params![raw_image, c, now]).map_err(f)?;
+        tx.execute("UPDATE image SET caption = ?2, changed = ?3 WHERE id = ?1 AND (caption IS NULL OR caption <> '' AND trim(caption) = '')", params![raw_image, c, now]).map_err(f)?;
     }
     for (id, v) in &t.texts {
-        crate::text_fields::put_quiet(tx, raw_image, *id, Some(v))?;
+        crate::text_fields::put_quiet(tx, raw_image, *id, &Own::set_to(v))?;
     }
     if !t.keywords.is_empty() {
         for k in &t.keywords {

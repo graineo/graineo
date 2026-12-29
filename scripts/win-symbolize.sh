@@ -8,7 +8,7 @@
 # The report is a file or "-" (standard input). Each line of the report is printed as it is; after a line with an
 # address of graineo.exe the resolved frames follow, indented ("→ function at file:line", inlined frames included).
 # Symbol files are looked up in $SYMBOLS_DIR, else backups/windows-symbols of this checkout or of the main checkout
-# (a worktree has no backups folder of its own). Requires `brew install mingw-w64`.
+# (a linked checkout has no backups folder of its own). Requires `brew install mingw-w64`.
 set -euo pipefail
 if [ $# -lt 2 ]; then
   echo "usage: $0 <version|symbols.exe> <report-file|->" >&2

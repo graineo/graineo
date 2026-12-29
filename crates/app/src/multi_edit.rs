@@ -581,8 +581,8 @@ impl App {
     }
 
     /// The new tile of `image` is there: which settings it shows (so the photo opens with it, `photo_screen`), and the
-    /// offline copy of a virtual copy. `None`: changed again meanwhile, or the active photo (its view renews itself).
-    pub(crate) fn thumbnail_done(&mut self, image: i64) -> Option<u64> {
+    /// offline copy of a virtual copy. `lacks_ai`: made without the neural denoising the settings ask for. `None`: changed again meanwhile, or the active photo (its view renews itself).
+    pub(crate) fn thumbnail_done(&mut self, image: i64, lacks_ai: bool) -> Option<u64> {
         if self.thumbnails_pending.contains(&image) || self.current.as_ref().is_some_and(|c| c.image == image) {
             return None;
         }
@@ -591,7 +591,7 @@ impl App {
         if e.copy.is_some() && self.thumbnails_pending.len() <= RIGHT_AWAY_MAX {
             crate::large_preview::schedule(image, e.file, true, &e.path, &stored(&e.settings), fp, || false);
         }
-        Some(fp)
+        Some(if lacks_ai { crate::browse::expected(&engine::jobs::without_denoising(&e.settings), true, &e.path, e.copy.as_deref()) } else { fp })
     }
 
     /// Previews still to be re-rendered after edits of several photos.

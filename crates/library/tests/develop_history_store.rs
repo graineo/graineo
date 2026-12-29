@@ -51,7 +51,7 @@ fn history_is_written_with_the_settings() {
     assert_eq!(library::store::forget_all_histories(&db).unwrap(), 2);
     assert!(library::store::load_history(file, None).unwrap().0.is_empty());
 
-    // review 1.2.0, N3: an error in the history never holds back the settings (the history's operations are dropped)
+    // An error in the history never holds back the settings (the history's operations are dropped)
     db.conn.execute_batch("CREATE TRIGGER fail_steps BEFORE INSERT ON develop_step BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;").unwrap();
     let c = json!({ "exposure": 1.0 });
     library::store::queue_history(file, None, vec![Op::Put(step(0, h::kind::START, c.clone()))]);

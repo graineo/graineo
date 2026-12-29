@@ -1,4 +1,4 @@
-//! Darkroom, phase 2: test strip. Like in the lab, a strip of fields with increasing
+//! Darkroom: test strip. Like in the lab, a strip of fields with increasing
 //! exposure: the same photo at 7 print brightnesses (−1 to +1 stop) or, if the paper has contrast grades,
 //! at all grades. A click on a field applies the value. The small images are rendered by a
 //! background job (`Job::Variants`), only once the settings have been idle for a moment.

@@ -106,7 +106,7 @@ pub fn set_priority(p: Priority) {
     linux_priority(p);
 }
 
-/// Windows (decision E11, 1.9.0): thread priority; `Background` additionally enters the background mode of the thread
+/// Windows: thread priority; `Background` additionally enters the background mode of the thread
 /// (`THREAD_MODE_BACKGROUND_BEGIN`: low disk and memory priority, the counterpart of the macOS background QoS) and
 /// asks for EcoQoS (power throttling: efficiency cores / low clock where the system has them). Leaving `Background`
 /// ends both again.
@@ -146,7 +146,7 @@ fn windows_priority(p: Priority) {
     IN_BACKGROUND.with(|c| c.set(background));
 }
 
-/// Linux (decision E11, 1.9.0): nice value of the thread (`setpriority` with the thread id: 0 / 5 / 10) and its disk
+/// Linux: nice value of the thread (`setpriority` with the thread id: 0 / 5 / 10) and its disk
 /// priority (`ioprio_set`: best effort / best effort low / idle). Without the right to raise priorities
 /// (`RLIMIT_NICE`) a thread lowered once stays lowered; that only errs on the quiet side.
 #[cfg(target_os = "linux")]
@@ -262,7 +262,7 @@ pub fn background_run<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 
 
 /// Memory pressure of the system (macOS: `kern.memorystatus_vm_pressure_level`; other systems: always `Normal`).
-/// Test hook `GRAINEO_FAKE_PRESSURE=warn|critical` (only with `GRAINEO_DATA_DIR`).
+/// Test hook `GRAINEO_FAKE_PRESSURE=normal|warn|critical` (only with `GRAINEO_DATA_DIR`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Pressure {
     Normal,
@@ -273,6 +273,7 @@ pub enum Pressure {
 pub fn memory_pressure() -> Pressure {
     if std::env::var_os("GRAINEO_DATA_DIR").is_some() {
         match std::env::var("GRAINEO_FAKE_PRESSURE").as_deref() {
+            Ok("normal") => return Pressure::Normal,
             Ok("warn") => return Pressure::Warn,
             Ok("critical") => return Pressure::Critical,
             _ => {}

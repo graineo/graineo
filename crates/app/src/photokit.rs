@@ -1,4 +1,4 @@
-//! Apple Photos via PhotoKit (Apple's API): request permission and have the original of a photo
+//! Apple Photos via PhotoKit (Apple's API): request permission and have the original or the edited version of a photo
 //! written to a file – downloaded from iCloud if necessary. The Photos library itself is never touched.
 //! All calls wait for Apple's response and therefore belong in a background thread.
 
@@ -9,6 +9,7 @@ use std::time::Duration;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
+use library::apple_originals::Wanted;
 use objc2::{class, msg_send};
 use objc2_foundation::{NSArray, NSError, NSString};
 
@@ -56,24 +57,35 @@ fn asset(uuid: &str) -> Result<Retained<AnyObject>, String> {
     }
 }
 
-/// Write the original (unedited, as captured) to `target`; downloads it from iCloud if needed.
-pub fn write_original(uuid: &str, target: &Path) -> Result<(), String> {
+/// PHAssetResourceType of the resources of an asset: 1 photo, 2 video, 4 alternate photo (RAW+JPEG), 5 the photo as
+/// edited, in full size. Position of the one to write.
+fn resource_for(wanted: Wanted, types: &[isize]) -> Option<usize> {
+    let of = |t: isize| types.iter().position(|&x| x == t);
+    match wanted {
+        Wanted::Original => of(1).or_else(|| of(2)),
+        Wanted::Edited => of(5),
+    }
+}
+
+/// Write the original (unedited, as captured) or the edited version in full size to `target`; downloads it from iCloud
+/// if needed.
+pub fn write(uuid: &str, wanted: Wanted, target: &Path) -> Result<(), String> {
+    // Test hook: GRAINEO_NO_PHOTOKIT=1 – test runs never query Apple Photos (no dialog, no iCloud download)
+    if engine::env::var_os("GRAINEO_NO_PHOTOKIT").is_some() {
+        return Err("PhotoKit in Testläufen abgeschaltet".into());
+    }
     permission()?;
     let a = asset(uuid)?;
     unsafe {
         let resources: Retained<NSArray<AnyObject>> = msg_send![class!(PHAssetResource), assetResourcesForAsset: &*a];
-        // PHAssetResourceType: 1 photo, 2 video, 4 alternate photo (RAW+JPEG), 5 edited version
-        let mut chosen: Option<Retained<AnyObject>> = None;
-        for q in resources.iter() {
-            let res_type: isize = msg_send![&*q, type];
-            if res_type == 1 || (chosen.is_none() && res_type == 2) {
-                chosen = Some(q.clone());
-                if res_type == 1 {
-                    break;
-                }
+        let types: Vec<isize> = resources.iter().map(|q| msg_send![&*q, type]).collect();
+        let resource = resource_for(wanted, &types).and_then(|i| resources.iter().nth(i)).ok_or_else(|| {
+            match wanted {
+                Wanted::Original => crate::tr("Kein Original in Apple Fotos"),
+                Wanted::Edited => crate::tr("Keine bearbeitete Fassung in Apple Fotos"),
             }
-        }
-        let resource = chosen.ok_or_else(|| crate::tr("Kein Original in Apple Fotos").to_string())?;
+            .to_string()
+        })?;
         let options: Retained<AnyObject> = msg_send![class!(PHAssetResourceRequestOptions), new];
         let _: () = msg_send![&*options, setNetworkAccessAllowed: Bool::YES];
         let path = NSString::from_str(&target.to_string_lossy());
@@ -151,5 +163,19 @@ pub fn delete(uuids: &[String]) -> Result<Deleted, String> {
             Ok(Err((_, text))) => Err(text),
             Err(_) => Err(crate::tr("Keine Antwort von Apple Fotos").to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_wanted_version_is_picked() {
+        // original, its movie, adjustment data, edited version
+        assert_eq!(resource_for(Wanted::Original, &[2, 5, 7, 1]), Some(3));
+        assert_eq!(resource_for(Wanted::Edited, &[1, 9, 7, 5]), Some(3));
+        assert_eq!(resource_for(Wanted::Edited, &[1, 4]), None, "never the original in its place");
+        assert_eq!(resource_for(Wanted::Original, &[2]), Some(0), "a video");
     }
 }

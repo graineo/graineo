@@ -32,7 +32,7 @@ use crate::analysis_progress::{self as progress, Tool};
 use crate::depth_band_ui::{self, View};
 use crate::lr;
 
-/// Long side of a stored segment map (16 bit) and of the sky analysis.
+/// Long side of a stored segment map (16 bit) and of the picture the sky is looked for in.
 pub const DEPTH_SIDE: u32 = 1024;
 /// Soft edge of a new depth mask (share of the short side; spatial only).
 pub const NEW_FEATHER: f32 = 0.002;
@@ -162,9 +162,14 @@ pub fn depth_leaf() -> Mask {
     }
 }
 
-/// A new sky leaf (pending).
+/// A new sky leaf (pending). No soft edge: the weights know the mixed pixels of the photo (`segment::sky_edges`), a
+/// blur over them would leave a bright line along every branch.
 pub fn sky_leaf() -> Mask {
-    scene_leaf("sky")
+    let mut m = scene_leaf("sky");
+    if let Mask::Raster { feather, .. } = &mut m {
+        *feather = 0.0;
+    }
+    m
 }
 
 /// A new leaf of a scene class group (pending).
@@ -220,7 +225,13 @@ pub fn start(ctx: &egui::Context, what: What, model: &str, path: &Path, settings
     let failed_path = path.clone();
     let work = move || {
         pools::platform::set_priority(pools::platform::Priority::UserInitiated);
-        let r = crate::subject_ui::guarded("depth/sky mask", || compute(&path, &settings, what, &model, &ticket).and_then(|o| persist(&path, o)));
+        let r = crate::subject_ui::guarded("depth/sky mask", || {
+            let o = compute(&path, &settings, what, &model, &ticket)?;
+            let t = sysdirs::clock::Instant::now();
+            let o = persist(&path, o)?;
+            engine::log(&format!("depth/sky mask {}: stored in {:.2} s", path.display(), t.elapsed().as_secs_f32()));
+            Ok(o)
+        });
         if let Err(e) = &r {
             engine::log(&format!("depth/sky mask {}: {e}", path.display()));
         }
@@ -250,6 +261,11 @@ struct Upright {
 }
 
 fn upright(path: &Path, settings: &Settings) -> Result<Upright, String> {
+    upright_with_photo(path, settings).map(|(u, _)| u)
+}
+
+/// [`upright`] and the photo it was made from: the mask space in full size, not turned.
+fn upright_with_photo(path: &Path, settings: &Settings) -> Result<(Upright, image::RgbImage), String> {
     let s = Settings { local: None, ..settings.clone() };
     let (img, camera) = crate::large_preview::render_mask_space(path, &s)?;
     let (w, h) = (img.width, img.height);
@@ -263,7 +279,19 @@ fn upright(path: &Path, settings: &Settings) -> Result<Upright, String> {
         let p = quarter.to_src([(x as f32 + 0.5) / uw as f32, (y as f32 + 0.5) / uh as f32]);
         *small.get_pixel((p[0] as u32).min(mw - 1), (p[1] as u32).min(mh - 1))
     });
-    Ok(Upright { mw, mh, uw, uh, quarter, image, small })
+    Ok((Upright { mw, mh, uw, uh, quarter, image, small }, rgb))
+}
+
+/// The photo itself, or, longer than a stored raster may be (a panorama), as large as it may.
+fn storable(photo: image::RgbImage) -> image::RgbImage {
+    const MOST: u32 = library::mask_raster::MAX_SIDE;
+    let (w, h) = photo.dimensions();
+    let long = w.max(h);
+    if long <= MOST {
+        return photo;
+    }
+    let side = |v: u32| ((v as u64 * MOST as u64 / long as u64) as u32).max(1);
+    image::imageops::thumbnail(&photo, side(w), side(h))
 }
 
 impl Upright {
@@ -340,12 +368,29 @@ fn compute(path: &Path, settings: &Settings, what: What, model: &str, ticket: &p
             Ok(Out::Depth(data, n, used, ranks))
         }
         What::Sky => {
-            let u = upright(path, settings)?;
+            let (u, photo) = upright_with_photo(path, settings)?;
+            let developed = t.elapsed().as_secs_f32();
             ticket.step(progress::SKY)?;
             let models = library::module::folder(&library::module::SKY);
             let found = segment::sky::find(&models, &u.image, &mut ticket.model_step(progress::SKY))?;
-            engine::log(&format!("sky mask {}: {} in {:.2} s", path.display(), found.note, t.elapsed().as_secs_f32()));
-            Ok(Out::Scene(found.weights.map(|w| Arc::new(RasterData::from_weights(u.mw, u.mh, &u.back(&w, u.uw as usize, u.uh as usize)))), library::module::SKY.id.into()))
+            // found on the small picture, its edges drawn on the pixels of the photo
+            let edges = sysdirs::clock::Instant::now();
+            let photo = storable(photo);
+            let turned = |v: &[f32]| u.back(v, u.uw as usize, u.uh as usize);
+            let raster = found.weights.as_ref().map(|w| {
+                let data = segment::sky_edges::draw(&photo, &u.small, &turned(w), &turned(&found.open));
+                Arc::new(RasterData { width: photo.width(), height: photo.height(), data })
+            });
+            engine::log(&format!(
+                "sky mask {}: photo {developed:.2} s, {}, edges at {}×{} {:.2} s, in {:.2} s",
+                path.display(),
+                found.note,
+                photo.width(),
+                photo.height(),
+                edges.elapsed().as_secs_f32(),
+                t.elapsed().as_secs_f32()
+            ));
+            Ok(Out::Scene(raster, library::module::SKY.id.into()))
         }
         What::Class(g) => {
             let u = upright(path, settings)?;
@@ -1144,7 +1189,7 @@ mod tests {
         assert_eq!(local.as_ref().unwrap().layers.len(), 2);
     }
 
-    /// Review 1.3.0 (logic M2, data safety N3, logic N6): a computation that is cancelled, finds nothing or fails
+    /// A computation that is cancelled, finds nothing or fails
     /// removes only a new, unchanged layer. A pasted or edited pending layer keeps its settings; a layer computed
     /// again keeps its raster, its clicked segments and its quality; a result replaces it.
     #[test]

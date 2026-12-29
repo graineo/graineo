@@ -75,7 +75,7 @@ impl App {
         let images = &self.preset_images;
         let choice = &mut self.profile_choice;
         let response = section.show(ui, |ui| {
-            ui.add_enabled_ui(!locked, |ui| {
+            lr::locked(ui, locked.then_some(crate::tr("Vorgaben gelten der Entwicklung")), |ui| {
                 let mut groups: Vec<&'static str> = Vec::new();
                 for (n, _) in &lib {
                     if !groups.contains(n) {

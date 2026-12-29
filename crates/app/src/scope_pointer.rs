@@ -3,7 +3,7 @@
 //! at the pixel's column and value in the parade and the RGB waveform, one dot at the pixel's colour in the
 //! vectorscope (with the skin tone line this places skin tones).
 //!
-//! Calm instead of jitter (user, 1.8):
+//! Calm instead of jitter:
 //! - **spatial**: the value is the mean of a small neighbourhood of [`SPAN_PT`] screen points (at every zoom), so
 //!   noise and texture do not make the marks jump;
 //! - **temporal**: the marks glide with a critically damped spring ([`Glide`], smoothing time [`SMOOTH_S`]), exact

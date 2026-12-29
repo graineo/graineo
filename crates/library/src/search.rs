@@ -65,6 +65,38 @@ fn fts_quote(s: &str) -> String {
 
 // ───────────────────────────────────────────── Index
 
+/// The words the file (and the last Lightroom import) gave for a photo, without those of the fields the user emptied
+/// (`crate::text_fields::Own::Cleared`). The stored text no longer says which field a word came from, so the words of
+/// the emptied values go and the file's other fields are added again.
+fn without_emptied(c: &rusqlite::Connection, image: i64, text: &str) -> String {
+    use crate::meta_fields::{by_key, FieldId as F};
+    let cleared = crate::text_fields::values(c, image).cleared;
+    let mut gone: HashSet<String> = HashSet::new();
+    let mut kept = String::new();
+    let rows = |sql: &str| -> Vec<(String, String)> {
+        c.prepare_cached(sql).and_then(|mut st| st.query_map([image], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.flatten().collect())).unwrap_or_default()
+    };
+    for (key, v) in rows("SELECT t.key, t.value FROM file_text t JOIN image i ON i.file = t.file WHERE i.id = ?1") {
+        match by_key(&key) {
+            Some(id) if cleared.contains(&id) => gone.extend(words(&v)),
+            Some(F::CameraSerial | F::LensSerial | F::Software | F::DateCreated) | None => {}
+            Some(_) => {
+                kept.push(' ');
+                kept.push_str(&v);
+            }
+        }
+    }
+    if cleared.contains(&F::Title) {
+        // the import puts Lightroom's title among the search words
+        for (_, v) in rows("SELECT s.kind, s.value FROM lr_import_state s JOIN image i ON i.lr_id = s.lr_id WHERE i.id = ?1 AND s.kind = 'title'") {
+            gone.extend(words(&v));
+        }
+    }
+    let mut out = words(text).into_iter().filter(|w| !gone.contains(w)).collect::<Vec<_>>().join(" ");
+    out.push_str(&kept);
+    out
+}
+
 /// Texts of the index: image → all words (file name, folder, camera, …, keywords with parent terms, collections).
 /// `only`: only this image (for the small update after a change), otherwise all.
 fn index_texts(c: &rusqlite::Connection, only: Option<&[i64]>) -> Result<HashMap<i64, String>, String> {
@@ -100,23 +132,28 @@ fn index_texts(c: &rusqlite::Connection, only: Option<&[i64]>) -> Result<HashMap
         let mut st = c
             .prepare(&format!(
                 "SELECT b.id, d.name, st.name || ' ' || o.path, coalesce(d.camera,''), coalesce(d.lens,''), coalesce(b.caption,''), coalesce(b.copy,''), d.format,
-                        coalesce(b.lr_text,'') || ' ' || coalesce(d.textmeta,'') || ' ' || coalesce(b.copyright,'') || ' ' ||
+                        coalesce(b.lr_text,'') || ' ' || coalesce(d.textmeta,''),
+                        coalesce(b.copyright,'') || ' ' ||
                         coalesce((SELECT m.title FROM image_meta m WHERE m.image = b.id),'') || ' ' ||
                         coalesce((SELECT group_concat(x.value, ' ') FROM image_field x WHERE x.image = b.id),''),
                         coalesce((SELECT group_concat(coalesce(k.keywords,'') || ' ' || coalesce(k.scene,'') || ' ' || coalesce(k.reason,''), ' ') FROM ai k WHERE k.file = d.id), ''),
-                        coalesce((SELECT p.name FROM place p WHERE p.file = d.id), '')
+                        coalesce((SELECT p.name FROM place p WHERE p.file = d.id), ''),
+                        coalesce(b.caption = '', 0) OR coalesce(b.copyright = '', 0) OR EXISTS(SELECT 1 FROM image_meta m WHERE m.image = b.id AND m.title = '')
+                            OR EXISTS(SELECT 1 FROM image_field x WHERE x.image = b.id AND x.value = '')
                  FROM image b JOIN file d ON d.id=b.file JOIN folder o ON o.id=d.folder JOIN root_folder st ON st.id=o.root{w_image}"
             ))
             .map_err(f)?;
         let mut rows = st.query([]).map_err(f)?;
         while let Some(r) = rows.next().map_err(f)? {
+            let (image, emptied): (i64, bool) = (r.get(0).map_err(f)?, r.get(12).map_err(f)?);
             let mut t = String::new();
-            for i in 1..11 {
+            for i in 1..12 {
                 let v: String = r.get(i).map_err(f)?;
-                t.push_str(&v);
+                // column 8: what the file and Lightroom say
+                t.push_str(&if emptied && i == 8 { without_emptied(c, image, &v) } else { v });
                 t.push(' ');
             }
-            texts.insert(r.get(0).map_err(f)?, t);
+            texts.insert(image, t);
         }
     }
     {
@@ -158,7 +195,7 @@ fn index_columns(t: &str) -> (String, String) {
 ///
 /// Every image is written anew in short blocks ([`update_blocks`]), each entry replaced in one piece: a search during the
 /// rebuild finds every photo by its old or its new texts, and the user's writes (stars, flags) never wait long. An index
-/// that is not there yet (first start, restored backup; decision E6) counts as there only at the end.
+/// that is not there yet (first start, restored backup) counts as there only at the end.
 pub fn build_index(db: &Db) -> Result<(usize, u128), String> {
     let f = |e: rusqlite::Error| e.to_string();
     let t = Instant::now();
@@ -421,7 +458,7 @@ pub fn update_image(db: &Db, image: i64) -> Result<bool, String> {
 }
 
 /// Bring the index entries of the images of these files up to date (e.g. after they got a place name), incrementally
-/// in short blocks however many (decision E6, 1.9.0; before, more than 500 rebuilt the whole index in one
+/// in short blocks however many (before, more than 500 rebuilt the whole index in one
 /// transaction). Does nothing as long as there is no index. Returns the number of images updated.
 pub fn update_files(db: &Db, files: &[i64]) -> Result<usize, String> {
     let f = |e: rusqlite::Error| e.to_string();
@@ -1032,6 +1069,11 @@ pub fn needs_catalog(q: &Query) -> bool {
     q.clauses.iter().flatten().any(|t| matches!(&t.kind, Kind::Field(f, _) if catalog_only(f)))
 }
 
+/// Does the query hold an age ("edited:<7d")? Its result then changes with time alone.
+pub fn holds_age(q: &Query) -> bool {
+    q.clauses.iter().flatten().any(|t| matches!(&t.kind, Kind::Field(f, _) if matches!(f.as_str(), "edited" | "imported")))
+}
+
 /// Does the query read values that come from a file's header (camera, lens, exposure, capture time) or free words
 /// (which also look into camera and lens)? Then a viewed folder's header data must be read before it is searched.
 pub fn needs_file_header(q: &Query) -> bool {
@@ -1470,7 +1512,7 @@ mod tests {
 
     use super::*;
 
-    /// 1.9 (E6): many changed files update the index incrementally (no rebuild), new photos go in, all are found.
+    /// 1.9: many changed files update the index incrementally (no rebuild), new photos go in, all are found.
     #[test]
     fn incremental_update_many() {
         let base = std::env::temp_dir().join(format!("graineo-search-inc-{}-{}", std::process::id(), sysdirs::clock::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));

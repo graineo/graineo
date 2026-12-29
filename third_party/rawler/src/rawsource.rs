@@ -3,7 +3,7 @@
 use std::{
   fmt::Debug,
   fs::File,
-  io::Cursor,
+  io::{Cursor, Read},
   iter::repeat,
   ops::Deref,
   path::{Path, PathBuf},
@@ -11,46 +11,37 @@ use std::{
 };
 
 use md5::Digest;
-use memmap2::MmapOptions;
 
 use crate::buffer::PaddedBuf;
 
 pub struct RawSource {
   path: PathBuf,
-  inner: RawSourceImpl,
-}
-
-enum RawSourceImpl {
-  Memmap(memmap2::Mmap),
-  Memory(Arc<Vec<u8>>),
+  data: Arc<Vec<u8>>,
 }
 
 impl RawSource {
+  /// Reads the whole file into memory. It is not memory-mapped: if the file gets shorter or its drive goes away while a
+  /// mapping is in use, the system ends the program (SIGBUS). Here both are errors, and what was read stays readable.
   pub fn new(path: &Path) -> std::io::Result<Self> {
-    let file = File::open(path)?;
-    let mmap = unsafe { MmapOptions::new().populate().map(&file)? };
-    #[cfg(unix)]
-    {
-      mmap.advise(memmap2::Advice::WillNeed)?;
-      mmap.advise(memmap2::Advice::Sequential)?;
-    }
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
     Ok(Self {
       path: path.canonicalize().unwrap_or_else(|_| path.to_owned()),
-      inner: RawSourceImpl::Memmap(mmap),
+      data: Arc::new(read_all(&mut file, len)?),
     })
   }
 
   pub fn new_from_shared_vec(buf: Arc<Vec<u8>>) -> Self {
     Self {
       path: PathBuf::default(),
-      inner: RawSourceImpl::Memory(buf),
+      data: buf,
     }
   }
 
   pub fn with_path(self, path: impl AsRef<Path>) -> Self {
     Self {
       path: path.as_ref().to_owned(),
-      inner: self.inner,
+      data: self.data,
     }
   }
 
@@ -134,10 +125,7 @@ impl Deref for RawSource {
   type Target = [u8];
 
   fn deref(&self) -> &Self::Target {
-    match &self.inner {
-      RawSourceImpl::Memmap(mmap) => mmap.deref(),
-      RawSourceImpl::Memory(mem) => mem.deref(),
-    }
+    &self.data
   }
 }
 
@@ -145,4 +133,18 @@ impl Debug for RawSource {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("RawSource").field("path", &self.path).finish()
   }
+}
+
+/// The `len` bytes the file had when it was opened; fewer are an error (cut short meanwhile), more are left out.
+fn read_all(file: &mut impl Read, len: u64) -> std::io::Result<Vec<u8>> {
+  let mut buf = Vec::new();
+  buf.try_reserve_exact(usize::try_from(len).map_err(|_| std::io::ErrorKind::OutOfMemory)?)?;
+  file.take(len).read_to_end(&mut buf)?;
+  if (buf.len() as u64) < len {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::UnexpectedEof,
+      format!("the file got shorter while it was read ({} of {len} bytes)", buf.len()),
+    ));
+  }
+  Ok(buf)
 }

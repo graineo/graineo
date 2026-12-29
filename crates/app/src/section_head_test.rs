@@ -1,4 +1,4 @@
-//! The header of a section through the one API (`sections::Section`, step S7 of the section rebuild) with real pointer
+//! The header of a section through the one API (`sections::Section`) with real pointer
 //! events and modifier keys: a click opens/closes, ⌘-click takes the whole tray along, ⌥-click and a double click
 //! reset a changed section (and switch it back on), the switch and the automatic button keep their own clicks. What a
 //! gesture means is table-tested in `sections::head`; here it goes through egui, the drag machine and the model.

@@ -12,8 +12,11 @@ use crate::meta_fields::FieldId;
 /// What the file says about the fields; enumerations stay codes (the app names them in the user's language).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileMeta {
-    /// text fields, each at most once
+    /// text fields the file holds, each at most once, also those of [`Self::cleared`] (readers take [`Self::text`] and
+    /// [`Self::fields`])
     pub texts: Vec<(FieldId, String)>,
+    /// fields a packet marks as emptied by the user ([`crate::xmp::CLEARED`]) that no packet before it has a value for
+    pub cleared: Vec<FieldId>,
     /// EXIF ExposureProgram
     pub program: Option<u16>,
     /// EXIF MeteringMode
@@ -32,14 +35,20 @@ pub struct FileMeta {
 }
 
 impl FileMeta {
+    /// The value of a field (none when it was emptied).
     pub fn text(&self, id: FieldId) -> Option<&str> {
-        self.texts.iter().find(|(k, _)| *k == id).map(|(_, v)| v.as_str())
+        self.fields().find(|(k, _)| *k == id).map(|(_, v)| v)
+    }
+
+    /// Every text field with a value, without the emptied ones.
+    pub fn fields(&self) -> impl Iterator<Item = (FieldId, &str)> {
+        self.texts.iter().filter(|(k, _)| !self.cleared.contains(k)).map(|(k, v)| (*k, v.as_str()))
     }
 
     fn put(&mut self, id: FieldId, v: Option<String>) {
         let multiline = crate::meta_fields::def(id).multiline;
         let Some(v) = v.map(|v| if multiline { clean_lines(&v) } else { clean(&v) }).filter(|v| !v.is_empty()) else { return };
-        if self.text(id).is_none() {
+        if !self.texts.iter().any(|(k, _)| *k == id) {
             self.texts.push((id, v));
         }
     }
@@ -85,10 +94,14 @@ pub fn from_parts(h: Option<&crate::exif_header::Header>, sidecar: Option<&str>)
     let iptc = h.and_then(|h| h.iptc.as_deref()).map(iptc_fields).unwrap_or_default();
     let iptc_of = |ds: u8| iptc.iter().find(|(d, _)| *d == ds).map(|(_, v)| v.clone());
     let packets: Vec<&str> = [sidecar, embedded.as_deref()].into_iter().flatten().collect();
+    let marks: Vec<Vec<FieldId>> = packets.iter().map(|x| crate::xmp::cleared_fields(x)).collect();
     for d in FIELDS.iter().filter(|d| matches!(d.kind, Kind::Text | Kind::List)) {
-        for x in &packets {
+        for (x, marks) in packets.iter().zip(&marks) {
             for name in d.xmp {
                 m.put(d.id, crate::xmp::named_text(x, name).map(|v| xmp_value(d.id, v)));
+            }
+            if marks.contains(&d.id) && !m.texts.iter().any(|(k, _)| *k == d.id) && !m.cleared.contains(&d.id) {
+                m.cleared.push(d.id);
             }
         }
         match (d.id, d.iim) {

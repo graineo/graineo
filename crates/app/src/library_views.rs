@@ -118,7 +118,7 @@ impl LibraryView {
     /// only a status line, which the next status overwrote at once – nothing was added and no window came.
     pub(super) fn take_added_folders(&mut self, ctx: &egui::Context) {
         if let Some(folder) = crate::file_dialog::fetch_one(ADD_FOLDER) {
-            // a folder only partly in the library is taken in as a whole only after a question (folder model F10)
+            // a folder only partly in the library is taken in as a whole only after a question
             self.ask_whole_folder(ctx, folder);
         }
         self.whole_folder_poll(ctx);
@@ -127,7 +127,7 @@ impl LibraryView {
         if self.queued_folders.is_empty() {
             return;
         }
-        // an automatic sync gives way to adding a folder (E9): `start_job` stops it and starts this after it
+        // an automatic sync gives way to adding a folder: `start_job` stops it and starts this after it
         let running = self.running_blocking().is_some() || self.pending_job.is_some();
         if !running {
             let folder = self.queued_folders.remove(0);

@@ -273,7 +273,7 @@ pub(crate) fn chroma_lut_defaults(lut: &mut chroma_lut_t, environment: bool) {
     lut.donor_min_brightness = 0.20;
     lut.recovery_cap = 1.75; // matches HighlightRestoreThresh
                              // 0.95: production. The earlier 0.50 default was tuned against the
-                             // SPP oracle before the matrix-pathology gate, brightness-blend,
+                             // reference output before the matrix-pathology gate, brightness-blend,
                              // and bin-evidence soft window were added. With those downstream
                              // safety nets in place the wider ASYM window is net-positive.
     lut.asymmetric_max = 0.95;

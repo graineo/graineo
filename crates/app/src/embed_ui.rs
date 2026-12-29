@@ -191,16 +191,38 @@ fn test_tick() {
     if let Some(i) = list.iter().position(|(_, s)| t >= *s) {
         let (stars, _) = list.remove(i);
         sysdirs::thread::background("embed-test", move || {
-            let Ok(db) = library::db::Db::standard() else { return };
-            let rows: Vec<(i64, i64)> = db.conn.prepare("SELECT id, file FROM image WHERE copy IS NULL").and_then(|mut st| st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.flatten().collect())).unwrap_or_default();
-            let ids: Vec<i64> = rows.iter().map(|r| r.0).collect();
-            if db.set_rating(&ids, Some(stars), None, None).is_ok() {
-                for (_, file) in &rows {
-                    let _ = library::sync::write_sidecar(&db, *file);
-                }
+            match rate_all(stars) {
+                Ok(n) => eprintln!("embed test: {n} photos rated {stars}"),
+                Err(e) => eprintln!("embed test: rating {stars} failed: {e}"),
             }
-            eprintln!("embed test: {} photos rated {stars}", rows.len());
         });
+    }
+}
+
+/// Every photo of the library gets `stars` and its outputs are queued, as the click on the stars does it (the user's
+/// connection class: a background one may not write outside `write_block`). Returns the number of photos.
+fn rate_all(stars: u8) -> Result<usize, String> {
+    let _user = library::conn::as_user();
+    let db = library::db::Db::standard().map_err(|e| e.to_string())?;
+    let rows: Vec<(i64, i64)> = db.conn.prepare("SELECT id, file FROM image WHERE copy IS NULL").and_then(|mut st| st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()).map_err(|e| e.to_string())?;
+    let ids: Vec<i64> = rows.iter().map(|r| r.0).collect();
+    db.set_rating(&ids, Some(stars), None, None).map_err(|e| e.to_string())?;
+    for (_, file) in &rows {
+        library::sync::write_sidecar(&db, *file)?;
+    }
+    Ok(rows.len())
+}
+
+#[cfg(test)]
+mod tests {
+    /// The hook runs in a background thread: its rating arrives there as well (it was refused, and success reported).
+    #[test]
+    fn the_test_rating_is_written_from_a_background_thread() {
+        let rated = std::thread::spawn(|| {
+            let _class = library::conn::run_as(library::conn::Class::Background);
+            super::rate_all(4)
+        });
+        rated.join().unwrap().unwrap();
     }
 }
 

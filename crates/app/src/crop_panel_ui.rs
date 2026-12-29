@@ -1,7 +1,7 @@
 //! Layout pieces of the tray "Crop & Straighten" (`crop_panel` in main.rs): the tool strip at the top, the rotate
 //! row and the footer with Cancel / Done. Drawing only: the panel owns the state and applies what was clicked.
 //!
-//! The tray is laid out in three cards (user 11.12.2026, "aufgeräumt"): the tool strip, the settings of the chosen
+//! The tray is laid out in three cards ("aufgeräumt"): the tool strip, the settings of the chosen
 //! tool in groups (`lr::subheading`), the footer. Every row of a group uses the label column of
 //! [`lr::field_label`]; controls start at the value column and end at the right edge.
 

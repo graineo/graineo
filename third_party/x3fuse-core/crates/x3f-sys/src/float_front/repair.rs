@@ -401,7 +401,7 @@ mod tests {
         }
     }
 
-    /// Fixed-bit native witnesses (archived arithmetic witnesses).
+    /// Fixed-bit reference values for the order of the arithmetic.
     /// Each rejects one wrong formula: reassociated f64 additions, r * (r * n6),
     /// or comparison in f32. Noise holds indices 0, 2, 3, 5, 6, 8.
     #[test]
@@ -649,15 +649,11 @@ mod tests {
     }
 
 
-    /// The ordered Merrill float stages on the two retained reference files.
-    /// The fixture pins each stage hash and detail. The native corpus harness
-    /// (archived native harness)
-    /// runs the exported native kernels from the dumped stage inputs and
-    /// reproduces every pinned hash except radial and offset, which have no
-    /// direct native export. The prepared row also pins the as-shot burst
-    /// gate, raw saturation-map counts, and offset ISO. Set X3F_REPAIR_REGEN
-    /// to print rows. Set X3F_REPAIR_DUMP to a directory to write the harness
-    /// inputs.
+    /// The ordered Merrill float stages on the two reference files.
+    /// The fixture pins each stage hash and detail. The prepared row also
+    /// pins the as-shot burst gate, raw saturation-map counts, and offset
+    /// ISO. Set X3F_REPAIR_REGEN to print rows. Set X3F_REPAIR_DUMP to a
+    /// directory to write the stage inputs.
     #[test]
     fn prepared_float_matches_corpus_pins() {
         if crate::fixtures::missing(&["spp-repair-corpus.tsv"]) {
@@ -774,8 +770,7 @@ mod tests {
             )
             .unwrap();
             if name.starts_with("sigma_sd1") {
-                // The archived native run on the pinned SD1 raw float copy
-                // (archived findings).
+                // Reference values for the pinned SD1 raw float copy.
                 let records: Vec<_> = detected
                     .iter()
                     .map(|r| (r.row, r.column, r.flags))

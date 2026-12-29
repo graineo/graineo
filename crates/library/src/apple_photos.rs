@@ -56,104 +56,51 @@ pub fn preview_for(photos_library: &Path, uuid: &str) -> Option<PathBuf> {
     [derivatives.join(d).join(format!("{uuid}_1_105_c.jpeg")), derivatives.join("masters").join(d).join(format!("{uuid}_4_5005_c.jpeg"))].into_iter().find(|p| p.is_file())
 }
 
-// ───────────────────────────────────────────── Photos cropped or rotated in Apple Photos
+// ───────────────────────────────────────────── Photos edited in Apple Photos
 
-/// Photos whose shape was changed in Apple Photos (cropped, straightened, rotated): the current version has another
-/// upright size than the original. Apple's face boxes refer to the current version, and graineo shows it. `None` if
-/// the library does not give the original sizes (older macOS).
-fn reshaped_in(photos_library: &Path) -> Option<std::collections::HashSet<String>> {
+/// The photos edited in Apple Photos (what graineo makes of it: [`crate::apple_versions`]). `None`: not readable.
+///
+/// Edited is what `ZADJUSTMENTSSTATE` says (macOS 13 and later; before `ZHASADJUSTMENTS`), also for a change of colour
+/// or light only; without either column the time of the last edit, which may outlive "Revert to Original". A photo whose
+/// upright size differs from its original's was cropped, straightened or rotated and counts as edited in any case.
+fn edits_in(photos_library: &Path) -> Option<std::collections::HashMap<String, crate::apple_versions::Edit>> {
     let c = open(photos_library).ok()?;
+    let columns = |table: &str| -> std::collections::HashSet<String> {
+        c.prepare(&format!("PRAGMA table_info({table})")).and_then(|mut st| st.query_map([], |r| r.get::<_, String>(1)).map(|it| it.flatten().collect())).unwrap_or_default()
+    };
+    let (asset, more) = (columns("ZASSET"), columns("ZADDITIONALASSETATTRIBUTES"));
+    let state = ["ZADJUSTMENTSSTATE", "ZHASADJUSTMENTS"].into_iter().find(|n| asset.contains(*n)).map_or("NULL".to_string(), |n| format!("a.{n}"));
+    let reshaped = if ["ZORIGINALWIDTH", "ZORIGINALHEIGHT", "ZORIGINALORIENTATION"].iter().all(|n| more.contains(*n)) {
+        "(a.ZADJUSTMENTTIMESTAMP IS NOT NULL AND aa.ZORIGINALWIDTH > 0 AND aa.ZORIGINALHEIGHT > 0
+          AND NOT ((coalesce(aa.ZORIGINALORIENTATION, 1) BETWEEN 5 AND 8 AND a.ZWIDTH = aa.ZORIGINALHEIGHT AND a.ZHEIGHT = aa.ZORIGINALWIDTH)
+                OR (coalesce(aa.ZORIGINALORIENTATION, 1) NOT BETWEEN 5 AND 8 AND a.ZWIDTH = aa.ZORIGINALWIDTH AND a.ZHEIGHT = aa.ZORIGINALHEIGHT)))"
+    } else {
+        "0"
+    };
     let mut st = c
-        .prepare(
-            "SELECT a.ZUUID FROM ZASSET a JOIN ZADDITIONALASSETATTRIBUTES aa ON aa.ZASSET = a.Z_PK
-             WHERE a.ZTRASHEDSTATE = 0 AND a.ZUUID IS NOT NULL AND a.ZADJUSTMENTTIMESTAMP IS NOT NULL AND coalesce(a.ZKIND, 0) = 0
-               AND aa.ZORIGINALWIDTH > 0 AND aa.ZORIGINALHEIGHT > 0
-               AND NOT ((coalesce(aa.ZORIGINALORIENTATION, 1) BETWEEN 5 AND 8 AND a.ZWIDTH = aa.ZORIGINALHEIGHT AND a.ZHEIGHT = aa.ZORIGINALWIDTH)
-                     OR (coalesce(aa.ZORIGINALORIENTATION, 1) NOT BETWEEN 5 AND 8 AND a.ZWIDTH = aa.ZORIGINALWIDTH AND a.ZHEIGHT = aa.ZORIGINALHEIGHT))",
-        )
+        .prepare(&format!(
+            "SELECT uuid, time, reshaped, name FROM (
+               SELECT a.ZUUID uuid, a.ZADJUSTMENTTIMESTAMP time, coalesce({reshaped}, 0) reshaped, a.ZFILENAME name,
+                      CASE WHEN {state} IS NULL THEN a.ZADJUSTMENTTIMESTAMP IS NOT NULL ELSE {state} > 0 END edited
+               FROM ZASSET a LEFT JOIN ZADDITIONALASSETATTRIBUTES aa ON aa.ZASSET = a.Z_PK
+               WHERE a.ZTRASHEDSTATE = 0 AND a.ZUUID IS NOT NULL AND a.ZFILENAME IS NOT NULL AND coalesce(a.ZKIND, 0) = 0)
+             WHERE edited OR reshaped"
+        ))
         .ok()?;
-    let r = st.query_map([], |r| r.get::<_, String>(0)).ok()?.flatten().collect();
-    Some(r)
-}
-
-/// File with the identifiers of the reshaped photos (written at every sync).
-pub fn reshaped_file() -> PathBuf {
-    crate::data_dir().join("apple-photos").join("reshaped.json")
-}
-
-static RESHAPED: std::sync::RwLock<Option<std::sync::Arc<std::collections::HashSet<String>>>> = std::sync::RwLock::new(None);
-
-fn reshaped_set() -> std::sync::Arc<std::collections::HashSet<String>> {
-    if let Some(s) = RESHAPED.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        return s.clone();
-    }
-    let s: std::collections::HashSet<String> = std::fs::read(reshaped_file()).ok().and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok()).unwrap_or_default().into_iter().collect();
-    let s = std::sync::Arc::new(s);
-    *RESHAPED.write().unwrap_or_else(|e| e.into_inner()) = Some(s.clone());
-    s
-}
-
-/// Remember the reshaped photos (file and memory).
-pub fn set_reshaped(set: std::collections::HashSet<String>) {
-    let mut v: Vec<&String> = set.iter().collect();
-    v.sort();
-    let p = reshaped_file();
-    if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    let _ = crate::files::write_atomic(&p, serde_json::to_string(&v).unwrap_or_default().as_bytes());
-    *RESHAPED.write().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(set));
-}
-
-/// Was this photo of the Photos library cropped or rotated in Apple Photos?
-pub fn reshaped(path: &Path) -> bool {
-    uuid_from_path(path).is_some_and(|u| reshaped_set().contains(&u))
+    let rows = st
+        .query_map([], |r| {
+            let time = r.get::<_, Option<f64>>(1)?.filter(|s| s.is_finite()).map_or(0, |s| s as i64 + 978_307_200);
+            let raw = crate::format_from_extension(&r.get::<_, String>(3)?).is_some_and(crate::is_raw);
+            Ok((r.get::<_, String>(0)?, crate::apple_versions::Edit { time, reshaped: r.get(2)?, raw }))
+        })
+        .ok()?;
+    rows.collect::<Result<_, _>>().ok()
 }
 
 /// Full size render of an edited photo (`resources/renders/<x>/<uuid>_1_201_a.*`), if it is on this Mac.
 pub fn render_for(photos_library: &Path, uuid: &str) -> Option<PathBuf> {
     let d = photos_library.join("resources").join("renders").join(uuid.get(..1)?);
     ["heic", "jpeg", "jpg"].iter().map(|e| d.join(format!("{uuid}_1_201_a.{e}"))).find(|p| p.is_file())
-}
-
-/// For a photo cropped or rotated in Apple Photos: Apple's current version (full size render if on this Mac, else
-/// Photos' preview). `None` for other photos (the original fits) or if no current version is on this Mac.
-pub fn current_version(path: &Path) -> Option<PathBuf> {
-    if !reshaped(path) {
-        return None;
-    }
-    let library = path.ancestors().find(|a| a.extension().is_some_and(|e| e == "photoslibrary"))?;
-    let uuid = uuid_from_path(path)?;
-    render_for(library, &uuid).or_else(|| preview_for(library, &uuid))
-}
-
-/// Preview keys of the reshaped photos (their previews may still show the original): renewed once per revision
-/// (info `apple_fassung`), afterwards a new edit in Photos changes the key anyway. Empty when done.
-pub fn outdated_preview_keys(db: &crate::db::Db) -> Vec<u64> {
-    const REVISION: &str = "1";
-    if db.info("apple_revision").as_deref() == Some(REVISION) {
-        return Vec::new();
-    }
-    let set = reshaped_set();
-    if set.is_empty() && !reshaped_file().exists() {
-        // not synced with this version yet
-        return Vec::new();
-    }
-    let mut keys = Vec::new();
-    if let Ok(mut st) = db.conn.prepare(
-        "SELECT s.path || o.path || d.name, d.name, coalesce(d.size, 0), coalesce(d.mtime, 0) FROM file d JOIN folder o ON o.id = d.folder JOIN root_folder s ON s.id = o.root WHERE s.origin = ?1",
-    ) {
-        let rows = st.query_map([ORIGIN], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)));
-        if let Ok(rows) = rows {
-            for (path, name, size, mtime) in rows.flatten() {
-                if set.contains(name.split('.').next().unwrap_or_default()) {
-                    keys.push(crate::preview::cache_key(&path, size, mtime));
-                }
-            }
-        }
-    }
-    let _ = db.set_info("apple_revision", REVISION);
-    keys
 }
 
 /// A user album with the identifiers of its photos.
@@ -334,6 +281,25 @@ pub struct Report {
     pub albums: usize,
     /// held back (nothing changed): (would be removed, known) – see [`too_many_gone`]; the user may confirm
     pub held_back: Option<(usize, usize)>,
+    /// files that show another picture since this sync (edited or reverted in Apple Photos): their previews are removed
+    pub renewed: Vec<i64>,
+    /// their images (photos and virtual copies)
+    pub renewed_images: Vec<i64>,
+}
+
+/// The files of a Photos library in graineo's library by identifier, with whether the photo or a virtual copy of it has
+/// an own development.
+fn developed_files(db: &crate::db::Db, photos_library: &Path) -> Result<std::collections::HashMap<String, (i64, bool)>, String> {
+    let f = |e: rusqlite::Error| e.to_string();
+    let mut st = db
+        .conn
+        .prepare(
+            "SELECT d.name, d.id, EXISTS(SELECT 1 FROM develop_state s WHERE s.file = d.id AND s.settings IS NOT NULL AND s.settings <> '')
+             FROM root_folder r JOIN folder o ON o.root = r.id JOIN file d ON d.folder = o.id WHERE r.origin = ?1 AND r.path = ?2",
+        )
+        .map_err(f)?;
+    let rows = st.query_map([ORIGIN, &format!("{}/originals/", photos_library.display())], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?)))).map_err(f)?;
+    rows.map(|r| r.map(|(name, v)| (name.split('.').next().unwrap_or_default().to_string(), v))).collect::<Result<_, _>>().map_err(f)
 }
 
 /// File with the original names (file ID → name) so that grid and info show `IMG_1234.HEIC` instead of the identifier.
@@ -394,7 +360,7 @@ fn reconcile_inner(db: &crate::db::Db, photos_library: &Path, force: bool, after
     use std::collections::{HashMap, HashSet};
     let generation = own_changes(&db.path);
     let (assets, albums) = read(photos_library)?;
-    let reshaped = reshaped_in(photos_library);
+    let edits = edits_in(photos_library);
     // hidden in Apple Photos: not newly taken in, existing entries parked
     let (hidden, assets): (Vec<Asset>, Vec<Asset>) = assets.into_iter().partition(|a| a.hidden_flag);
     let trashed = trashed_files(photos_library)?;
@@ -402,7 +368,7 @@ fn reconcile_inner(db: &crate::db::Db, photos_library: &Path, force: bool, after
     let f = |e: rusqlite::Error| e.to_string();
     let root_dir = format!("{}/originals/", photos_library.display());
     // (one block: nothing half-synchronized is ever visible)
-    let (report, gone, names) = db.write_block(|tx, _| -> Result<(Report, Vec<i64>, Option<HashMap<String, String>>), String> {
+    let (mut report, gone, names) = db.write_block(|tx, _| -> Result<(Report, Vec<i64>, Option<HashMap<String, String>>), String> {
     let root: i64 = match tx.query_row("SELECT id FROM root_folder WHERE origin = ?1 AND path = ?2", params![ORIGIN, root_dir], |r| r.get(0)) {
         Ok(id) => id,
         Err(_) => {
@@ -577,8 +543,12 @@ fn reconcile_inner(db: &crate::db::Db, photos_library: &Path, force: bool, after
         let _ = std::fs::create_dir_all(d);
     }
     let _ = crate::files::write_atomic(&p, serde_json::to_string(&names).unwrap_or_default().as_bytes());
-    if let Some(r) = reshaped {
-        set_reshaped(r);
+    if let Some(edits) = edits {
+        let files = developed_files(db, photos_library)?;
+        crate::apple_versions::update(photos_library, &edits, &|u| files.get(u).is_some_and(|f| f.1), &mut |uuids| {
+            report.renewed = uuids.iter().filter_map(|u| files.get(u).map(|f| f.0)).collect();
+            report.renewed_images = crate::preview::remove_of_files(db, &report.renewed);
+        });
     }
     Ok(report)
 }

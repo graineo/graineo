@@ -135,7 +135,7 @@ fn paint_stuck(ui: &mut egui::Ui, mut entries: Vec<Entry>) {
     crate::ui_overlap::cover(ui.layer_id(), resp.id);
     let painter = ui.painter().with_clip_rect(clip);
     // opaque ground: the header and a solid strip below it (no half row of the content shows through right under the
-    // title, user 30.11.2026), then the content fades in over 10 pt
+    // title), then the content fades in over 10 pt
     const SOLID: f32 = 4.0;
     const FADE: f32 = 10.0;
     let solid = Rect::from_min_max(bar.min, Pos2::new(bar.right(), bar.bottom() + SOLID));

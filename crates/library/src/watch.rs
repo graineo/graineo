@@ -1,6 +1,6 @@
 //! Notice changes on disk without rereading everything:
 //! - local drives: macOS FSEvents (per-file events, latency ~1 s); the app then syncs
-//!   only the affected root folder.
+//!   only the affected root folder, and looks at the reported photos themselves ([`crate::overwritten`]).
 //! - network drives (SMB/AFP/NFS, where FSEvents does not reliably report changes made by other computers):
 //!   a regular cheap sync (only `stat`/`read_dir`) and immediately when the volume
 //!   is (re)mounted.
@@ -48,13 +48,23 @@ mod ffi {
     }
 }
 
-type Buffer = Arc<Mutex<Vec<PathBuf>>>;
+/// What the system reported since the last fetch.
+#[derive(Default)]
+pub struct Reported {
+    pub paths: Vec<PathBuf>,
+    /// too much at once: single files went unreported, the paths name only folders above them
+    pub incomplete: bool,
+}
+
+type Buffer = Arc<Mutex<Reported>>;
 
 /// Running FSEvents stream.
 pub struct Watcher {
     #[cfg(target_os = "macos")]
     stream: *mut c_void,
     buffer: Buffer,
+    /// folders given through a link: where they really are (the system reports that path), and as given
+    links: Vec<(PathBuf, PathBuf)>,
 }
 
 // SAFETY: the stream handle is only used from `Drop` (stop, invalidate, release); the buffer is an `Arc<Mutex>`.
@@ -64,12 +74,12 @@ unsafe impl Send for Watcher {}
 /// through [`retain`] and releases it through [`release`], so the buffer lives as long as any callback may run –
 /// also after the `Watcher` was dropped while a callback is on the dispatch queue.
 #[cfg(target_os = "macos")]
-extern "C" fn callback(_s: *const c_void, info: *mut c_void, n: usize, paths: *mut c_void, _flags: *const u32, _ids: *const u64) {
+extern "C" fn callback(_s: *const c_void, info: *mut c_void, n: usize, paths: *mut c_void, flags: *const u32, _ids: *const u64) {
     if info.is_null() || paths.is_null() {
         return;
     }
     // SAFETY: `info` came from `Arc::into_raw` of the buffer and is kept alive by the stream (see above).
-    let buffer = unsafe { &*(info as *const Mutex<Vec<PathBuf>>) };
+    let buffer = unsafe { &*(info as *const Mutex<Reported>) };
     let paths = paths as *const *const i8;
     // never panic in a C callback (a poisoned lock only means an earlier panic elsewhere)
     let mut v = buffer.lock().unwrap_or_else(|e| e.into_inner());
@@ -80,7 +90,9 @@ extern "C" fn callback(_s: *const c_void, info: *mut c_void, n: usize, paths: *m
             continue;
         }
         let c = unsafe { std::ffi::CStr::from_ptr(p) };
-        v.push(PathBuf::from(c.to_string_lossy().into_owned()));
+        v.paths.push(PathBuf::from(c.to_string_lossy().into_owned()));
+        // kFSEventStreamEventFlagMustScanSubDirs. SAFETY: `flags` holds one entry per path.
+        v.incomplete |= !flags.is_null() && unsafe { *flags.add(i) } & 0x1 != 0;
     }
 }
 
@@ -88,7 +100,7 @@ extern "C" fn callback(_s: *const c_void, info: *mut c_void, n: usize, paths: *m
 extern "C" fn retain(info: *const c_void) -> *const c_void {
     if !info.is_null() {
         // SAFETY: `info` is a pointer from `Arc::into_raw` with at least one strong count (the stream's own)
-        unsafe { Arc::increment_strong_count(info as *const Mutex<Vec<PathBuf>>) };
+        unsafe { Arc::increment_strong_count(info as *const Mutex<Reported>) };
     }
     info
 }
@@ -97,7 +109,7 @@ extern "C" fn retain(info: *const c_void) -> *const c_void {
 extern "C" fn release(info: *const c_void) {
     if !info.is_null() {
         // SAFETY: balances one `into_raw`/`retain`
-        unsafe { Arc::decrement_strong_count(info as *const Mutex<Vec<PathBuf>>) };
+        unsafe { Arc::decrement_strong_count(info as *const Mutex<Reported>) };
     }
 }
 
@@ -110,7 +122,7 @@ impl Watcher {
         if local_items.is_empty() {
             return None;
         }
-        let buffer: Buffer = Arc::new(Mutex::new(Vec::new()));
+        let buffer: Buffer = Arc::new(Mutex::new(Reported::default()));
         // SAFETY: plain CoreFoundation/FSEvents calls with valid arguments; every created object is released here
         // or owned by the stream. `info` is a strong `Arc` reference that the stream retains and releases itself.
         unsafe {
@@ -150,7 +162,8 @@ impl Watcher {
                 FSEventStreamRelease(stream);
                 return None;
             }
-            Some(Watcher { stream, buffer })
+            let links = local_items.iter().filter_map(|p| Some((p.canonicalize().ok()?, p.to_path_buf()))).filter(|(real, given)| real != given).collect();
+            Some(Watcher { stream, buffer, links })
         }
     }
 
@@ -159,9 +172,15 @@ impl Watcher {
         None
     }
 
-    /// Changed paths since the last fetch.
-    pub fn fetch(&self) -> Vec<PathBuf> {
-        std::mem::take(&mut *self.buffer.lock().unwrap_or_else(|e| e.into_inner()))
+    /// Changes since the last fetch, below the folders as they were given.
+    pub fn fetch(&self) -> Reported {
+        let mut r = std::mem::take(&mut *self.buffer.lock().unwrap_or_else(|e| e.into_inner()));
+        for p in r.paths.iter_mut().filter(|_| !self.links.is_empty()) {
+            if let Some(given) = self.links.iter().find_map(|(real, given)| Some(given.join(p.strip_prefix(real).ok()?))) {
+                *p = given;
+            }
+        }
+        r
     }
 }
 

@@ -16,7 +16,7 @@ use crate::lr;
 
 const SIZE: Vec2 = Vec2::new(660.0, 540.0);
 const RIGHT_W: f32 = 220.0;
-const ROW_H: f32 = 22.0;
+const ROW_H: f32 = lr::TICK_ROW_H;
 
 #[derive(Default)]
 struct State {
@@ -175,29 +175,7 @@ fn matches(d: &meta_fields::FieldDef, value: Option<&str>, needle: &str) -> bool
 /// Returns: ticked or unticked.
 fn field_row(ui: &mut egui::Ui, d: &meta_fields::FieldDef, value: Option<&str>, on: bool) -> bool {
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, ROW_H), egui::Sense::click());
-    let p = ui.painter_at(rect);
-    if resp.hovered() {
-        p.rect_filled(rect, 0.0, lr::HOVER_FILL());
-    }
-    let box_r = egui::Rect::from_center_size(egui::pos2(rect.left() + 9.0, rect.center().y), egui::vec2(12.0, 12.0));
-    p.rect(box_r, 1.0, lr::FIELD_FILL(), egui::Stroke::new(1.0, if resp.hovered() { lr::FIELD_FOCUS() } else { lr::FIELD_FRAME() }), egui::StrokeKind::Inside);
-    if on {
-        let c = lr::TEXT_STRONG();
-        let a = box_r.left_center() + egui::vec2(2.5, 0.0);
-        let b = box_r.center_bottom() + egui::vec2(-1.0, -3.0);
-        let e = box_r.right_top() + egui::vec2(-2.5, 3.0);
-        p.line_segment([a, b], egui::Stroke::new(1.5, c));
-        p.line_segment([b, e], egui::Stroke::new(1.5, c));
-    }
-    let name_w = 150.0f32.min(w * 0.45);
-    let font = egui::FontId::proportional(lr::UI_SIZE);
-    let name = elided(ui, crate::tr(d.label), font.clone(), if resp.hovered() { lr::TEXT_STRONG() } else { lr::TEXT() }, name_w - 8.0);
-    p.galley(egui::pos2(rect.left() + 24.0, rect.center().y - name.size().y / 2.0), name, lr::TEXT());
-    let vx = rect.left() + 24.0 + name_w;
-    let shown = value.unwrap_or(info_fields::EMPTY);
-    let val = elided(ui, shown, font, lr::TEXT_DIM(), (rect.right() - vx - 4.0).max(10.0));
-    p.galley(egui::pos2(vx, rect.center().y - val.size().y / 2.0), val, lr::TEXT_DIM());
+    let (resp, _) = lr::tick_row(ui, w, on.into(), crate::tr(d.label), 150.0f32.min(w * 0.45), value.unwrap_or(info_fields::EMPTY));
     let mut tip = d.tooltip();
     if let Some(v) = value.filter(|v| v.chars().count() > 30) {
         tip = format!("{v}\n{tip}");
@@ -219,7 +197,7 @@ fn shown_row(ui: &mut egui::Ui, id: FieldId, first: bool, last: bool) -> Option<
     let (row, _) = ui.allocate_exact_size(egui::vec2(w, ROW_H), egui::Sense::hover());
     let button = egui::vec2(22.0, ROW_H);
     let text_w = (w - 3.0 * button.x - 8.0).max(20.0);
-    let g = elided(ui, crate::tr(meta_fields::def(id).label), egui::FontId::proportional(lr::UI_SIZE), lr::TEXT(), text_w);
+    let g = lr::elided(ui.painter(), crate::tr(meta_fields::def(id).label), egui::FontId::proportional(lr::UI_SIZE), lr::TEXT(), text_w);
     ui.painter().galley(egui::pos2(row.left(), row.center().y - g.size().y / 2.0), g, lr::TEXT());
     // the three buttons at fixed places at the right end (one column for every row)
     let at = |k: f32| egui::Rect::from_min_size(egui::pos2(row.right() - (3.0 - k) * button.x, row.top()), button);
@@ -235,12 +213,6 @@ fn shown_row(ui: &mut egui::Ui, id: FieldId, first: bool, last: bool) -> Option<
     put(ui, 1.0, lr::Icon::CaretDown, crate::tr("Nach unten"), !last, Move::Down);
     put(ui, 2.0, lr::Icon::X, crate::tr("Ausblenden"), true, Move::Remove);
     out
-}
-
-fn elided(ui: &egui::Ui, text: &str, font: egui::FontId, color: egui::Color32, max: f32) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
-    job.wrap = egui::text::TextWrapping { max_width: max.max(10.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-    ui.painter().layout_job(job)
 }
 
 /// The fields the search finds (tests).

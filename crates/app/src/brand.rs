@@ -347,7 +347,7 @@ impl Brand {
         p.galley(egui::pos2(cx - line2.size().x / 2.0, y2), line2, a(crate::lr::gray(0xc4)));
         // splash and About window: only the version; About adds a quiet text button to the licence card
         let _ = status;
-        // the browser version is a preview (the web-version plan): it says so wherever its version is shown
+        // the browser version is a preview: it says so wherever its version is shown
         let version = if crate::browser::ACTIVE { crate::trf!("Version {a} · Vorschau im Browser", a = env!("CARGO_PKG_VERSION")) } else { crate::trf!("Version {a}", a = env!("CARGO_PKG_VERSION")) };
         let mut job = egui::text::LayoutJob::simple(version, egui::FontId::proportional(12.0 * k), a(crate::lr::gray(0x78)), (size.x - 96.0 * k).max(1.0));
         job.halign = egui::Align::Center;

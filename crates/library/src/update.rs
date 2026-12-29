@@ -72,7 +72,7 @@ pub const PUBLIC_KEY: &str = "lSBriFkBdKi6CodZo3LODp5MKS0+2hbhv+RjBj44Cl8=";
 /// either key, so releases can switch to the next key without stranding installed versions. The private key
 /// (`~/.graineo-signing/update-ed25519-next.key`) is kept offline until the change.
 pub const NEXT_PUBLIC_KEY: Option<&str> = Some("e9cC2SRGitqmODSHMKg6EZmC8PFz2hOaMwQaHDZr/jo=");
-/// Team ID of the own Developer ID (FAHRPLAN, checklist 20). A downloaded app is installed only if its
+/// Team ID of the own Developer ID. A downloaded app is installed only if its
 /// code signature is a Developer ID of exactly this team (`codesign --verify -R`); since 1.0 the
 /// packages are signed with it ("Developer ID Application", team LZSSGRN96K).
 pub const DEVELOPER_TEAM_ID: Option<&str> = Some("LZSSGRN96K");

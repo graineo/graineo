@@ -1,5 +1,5 @@
-//! Reconstructed Merrill tone and RGB16 output math, verified against SPP's
-//! supplied ARM64 library. This does not reconstruct its upstream image filters.
+//! Merrill tone and RGB16 output math, checked against stored reference values.
+//! The image filters before it are not part of this module.
 
 use crate::wasm_fma::merrill::Fma as _;
 use crate::control::{Error, Result};
@@ -565,7 +565,7 @@ mod tests {
             [-1.17, 2.85, 3.0, 0.1, 1.4],
             [-1.20, 2.85, 3.50, 0.070, 1.90],
         ];
-        // native library, tone-curve generator with alpha 1.
+        // Stored reference values: tone-curve generator with alpha 1.
         let expected = [
             0x4d960d5fc12a5ac0,
             0x1728f75d86db08df,
@@ -625,7 +625,7 @@ mod tests {
                             <= 0.50000001
                     ));
                 if shape == 0 && setting == 0 {
-                    // The retained native HP-on branch changes k2 by float32 -0.7.
+                    // The variant with HP on changes k2 by float32 -0.7.
                     let mut hp_on = params;
                     hp_on.tone.steepness2 += f64::from(-0.7_f32);
                     assert_eq!(
@@ -639,7 +639,7 @@ mod tests {
 
     #[test]
     fn color_dq_matches_native_luts_and_pixel_rows() {
-        // Native tanh LUT + matrix and ColorDQ step (identity), original library.
+        // Stored reference values: tanh LUT + matrix and ColorDQ step (identity).
         // FNV-1a of every LE i16 LUT entry and every output f32 byte.
         let cases = [
             (

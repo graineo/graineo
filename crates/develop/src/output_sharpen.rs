@@ -1,9 +1,9 @@
-//! Output sharpening of the export (idea from greycard's "output sharpen"; own implementation): an unsharp mask on the
-//! luminance of the finished image at its output size, applied after scaling and before the conversion into the output
-//! colour space where that conversion comes later. The radius follows the output: for the screen a fixed fraction of
-//! an output pixel growing slowly with the image size, for print the paper radius of [`print::sharpen::parameters`] at a
-//! resolution estimated from the output size. The core is shared with printing
-//! ([`print::sharpen::unsharp_linear_ratio`]): ratio on the linear channels, fringe guard next to blown highlights.
+//! Output sharpening of the export: an unsharp mask on the luminance of the finished image at its output size, applied
+//! after scaling and before the conversion into the output colour space where that conversion comes later. The radius
+//! follows the output: for the screen a fixed fraction of an output pixel growing slowly with the image size, for print
+//! the paper radius of [`print::sharpen::parameters`] at a resolution estimated from the output size. The core is
+//! shared with printing ([`print::sharpen::unsharp_linear_ratio`]): ratio on the linear channels, fringe guard next to
+//! blown highlights.
 
 use serde::{Deserialize, Serialize};
 

@@ -121,6 +121,9 @@ const WRAP_MODE_CLAMP_TO_EDGE: u32 = 0u;
 /// Must match `TEX_FLAG_PHOTO` / `TEX_FLAG_HDR` in `renderer.rs`.
 const TEX_FLAG_PHOTO: u32 = 8u;
 const TEX_FLAG_HDR: u32 = 16u;
+/// graineo: how the texture is reduced, in `r_tex_flags[1]` (0: bilinear lookup). Must match `Averaging` in `renderer.rs`.
+const AVERAGED_SHARP: u32 = 1u;
+const AVERAGED_QUICK: u32 = 2u;
 const WRAP_MODE_REPEAT: u32 = 1u;
 const WRAP_MODE_MIRRORED_REPEAT: u32 = 2u;
 
@@ -145,8 +148,98 @@ fn wrap_texel_coord(coord: vec2<i32>, texture_size: vec2<i32>) -> vec2<i32> {
     }
 }
 
+// graineo: minification by averaging ---------------------------------------------------------------------------
+
+/// One axis of the kernel. Up to a reduction of 1:8 every texel under it counts, beyond that the lookups are spread
+/// evenly over it.
+struct AveragedAxis {
+    /// sample position in texels (texel centers at whole numbers)
+    center: f32,
+    /// texels per screen pixel, at least 1
+    ratio: f32,
+    /// half width of the kernel in texels
+    reach: f32,
+    sharp: f32,
+    spacing: f32,
+    first: f32,
+}
+
+fn averaged_axis(center: f32, ratio: f32) -> AveragedAxis {
+    let reach = select(2.0 * ratio, 0.5 * (ratio + 1.0), r_tex_flags[1] == AVERAGED_QUICK);
+    let start = center - reach;
+    return AveragedAxis(center, ratio, reach, smoothstep(1.0, 1.25, ratio), max(1.0, ratio / 8.0), select(start, floor(start) + 1.0, ratio <= 8.0));
+}
+
+/// Kernel for a texel `d` texels from the center. Sharp: Catmull-Rom (one of the resampling filters of the export,
+/// two screen pixels to each side); just below 1:1 it fades in from the tent of the bilinear lookup, so zooming shows
+/// no step there. Quick: the part of the texel under the pixel (the bilinear picture averaged over one pixel).
+fn averaged_kernel(axis: AveragedAxis, d: f32) -> f32 {
+    if r_tex_flags[1] == AVERAGED_QUICK {
+        return clamp(axis.reach - abs(d), 0.0, 1.0);
+    }
+    let x = abs(d) / axis.ratio;
+    let near = (1.5 * x - 2.5) * x * x + 1.0;
+    let far = ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0;
+    let cubic = select(select(0.0, far, x < 2.0), near, x < 1.0);
+    return mix(max(1.0 - x, 0.0), cubic, axis.sharp);
+}
+
+/// The bilinear lookup at texel `p` of an axis: its position in texels (x), its weight (y) and the next `p` (z).
+/// (Computed where it is needed: arrays of weights made the shader several times slower.)
+fn averaged_lookup(axis: AveragedAxis, p: f32) -> vec3<f32> {
+    let q = p + axis.spacing;
+    let dp = p - axis.center;
+    let dq = q - axis.center;
+    let a = averaged_kernel(axis, dp);
+    let b = averaged_kernel(axis, dq);
+    // one lookup between two texels weighs both, if their weights have the same sign: the sharp kernel changes it one
+    // screen pixel from the center
+    if r_tex_flags[1] == AVERAGED_SHARP && (abs(dp) < axis.ratio) != (abs(dq) < axis.ratio) {
+        return vec3<f32>(p, a, q);
+    }
+    let w = a + b;
+    return vec3<f32>(p + axis.spacing * clamp(b / select(w, 1.0, w == 0.0), 0.0, 1.0), w, q + axis.spacing);
+}
+
+/// The texture reduced to the screen's pixels: every texel under a pixel counts, as in a scaled export (the encoded
+/// values are averaged, as there). `footprint`: texels per screen pixel along both axes of the texture.
+fn sample_averaged(uv: vec2<f32>, footprint: vec2<f32>) -> vec4<f32> {
+    if footprint.x <= 1.0 && footprint.y <= 1.0 {
+        return textureSampleLevel(r_tex_color, r_tex_sampler, uv, 0.0);
+    }
+    let size = vec2<f32>(textureDimensions(r_tex_color, 0));
+    let across = averaged_axis(uv.x * size.x - 0.5, max(footprint.x, 1.0));
+    let down = averaged_axis(uv.y * size.y - 0.5, max(footprint.y, 1.0));
+    let end = vec2<f32>(across.center + across.reach, down.center + down.reach);
+    var sum = vec4<f32>(0.0);
+    var weight = 0.0;
+    // the negative lobes must not make anything brighter than white or darker than black that was not so before
+    var lo = vec4<f32>(0.0);
+    var hi = vec4<f32>(1.0);
+    for (var y = down.first; y < end.y; ) {
+        let row = averaged_lookup(down, y);
+        for (var x = across.first; x < end.x; ) {
+            let column = averaged_lookup(across, x);
+            let c = textureSampleLevel(r_tex_color, r_tex_sampler, (vec2<f32>(column.x, row.x) + 0.5) / size, 0.0);
+            let w = column.y * row.y;
+            sum += c * w;
+            weight += w;
+            lo = min(lo, c);
+            hi = max(hi, c);
+            x = column.z;
+        }
+        y = row.z;
+    }
+    return clamp(sum / weight, lo, hi);
+}
 
 fn sample_texture(in: VertexOutput) -> vec4<f32> {
+    if r_tex_flags[1] != 0u {
+        let size = vec2<f32>(textureDimensions(r_tex_color, 0));
+        let dx = dpdx(in.tex_coord);
+        let dy = dpdy(in.tex_coord);
+        return sample_averaged(in.tex_coord, vec2<f32>(length(vec2<f32>(dx.x, dy.x)), length(vec2<f32>(dx.y, dy.y))) * size);
+    }
     if r_locals.predictable_texture_filtering == 0 {
         // Hardware filtering: fast, but varies across GPUs and drivers.
         return textureSample(r_tex_color, r_tex_sampler, in.tex_coord);

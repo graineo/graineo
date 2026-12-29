@@ -209,7 +209,7 @@ fn main() {
                 let t = Instant::now();
                 std::fs::write(&p, b"x").unwrap();
                 loop {
-                    if b.fetch().iter().any(|x| x.file_name() == p.file_name()) {
+                    if b.fetch().paths.iter().any(|x| x.file_name() == p.file_name()) {
                         break;
                     }
                     if t.elapsed().as_secs() > 10 {

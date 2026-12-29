@@ -421,7 +421,7 @@ impl AppleView {
         }
         match &self.preview {
             Some((p, t)) => {
-                crate::paint_src_quad(&clip, t.id(), full_src, frame, r, Color32::WHITE);
+                crate::paint_src_quad(&clip, photo_minify::averaged(t.id()), full_src, frame, r, Color32::WHITE);
                 if *p != want && !preview_failed {
                     loading = true;
                 }
@@ -1128,7 +1128,7 @@ mod tests {
         assert!(engine_status(None, &Choice::Unknown("other:1".into()), None, None).1);
     }
 
-    /// A failed rendering is not asked again for the same parameters (N1 of the review of 1.3.0: the pane asked every
+    /// A failed rendering is not asked again for the same parameters (before: the pane asked every
     /// 100 ms, with a log line each time); other parameters or another photo ask again.
     #[test]
     fn a_failed_rendering_is_asked_again_only_for_other_parameters() {

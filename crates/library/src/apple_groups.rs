@@ -371,7 +371,7 @@ fn pairs_json(v: &[(i64, i64)]) -> serde_json::Value {
     serde_json::json!(v.iter().map(|(a, b)| serde_json::json!([a, b])).collect::<Vec<_>>())
 }
 
-/// The thresholds of the automatic assignment (see [`decide`]). Measured on the user's library (13.11.2026): in all
+/// The thresholds of the automatic assignment (see [`decide`]). Measured on a large library: in all
 /// 63 Apple groups where graineo already had a confirmed name or a suggestion, not a single face pointed to another
 /// person (6 confirmed and 263 "very likely" suggestions, each checked against a decision made without it).
 #[derive(Clone, Debug)]

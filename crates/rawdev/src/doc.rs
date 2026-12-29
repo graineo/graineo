@@ -840,8 +840,19 @@ impl RawDoc {
 
     /// Open for an output (export, print): like [`Self::open_for`], but a merged photo whose result is not in the cache
     /// is merged first (blocking, from its sources) – the reference frame that stands in while the app computes is
-    /// never the output. When the merge cannot be computed the error says so.
+    /// never the output. When the merge cannot be computed the error says so. The neural denoising the settings ask for
+    /// is there too ([`crate::ai_denoise::ensure`]): it may take long, `keep_going` ends the wait.
     pub fn open_for_output(path: &Path, s: &Settings, keep_going: &dyn Fn() -> bool) -> Result<Option<RawDoc>, String> {
+        let doc = Self::open_ahead_for_output(path, s, keep_going)?;
+        if let Some(d) = &doc {
+            crate::ai_denoise::ensure(d, s, keep_going)?;
+        }
+        Ok(doc)
+    }
+
+    /// [`Self::open_for_output`] for the next photo of a batch: without the neural denoising, which waits for its turn
+    /// (the caller asks for it with [`crate::ai_denoise::ensure`]).
+    pub fn open_ahead_for_output(path: &Path, s: &Settings, keep_going: &dyn Fn() -> bool) -> Result<Option<RawDoc>, String> {
         let open = || Self::open_for(path, s, keep_going);
         let doc = settle_for_output(
             open()?,
@@ -1461,6 +1472,11 @@ impl RawDoc {
         }
     }
 
+    /// Give back only the full resolution of the raw stage.
+    pub(crate) fn forget_full_base(&self) {
+        *self.full.lock().unwrap() = None;
+    }
+
     /// Release large intermediate states (full resolution, decoded file).
     pub fn release_memory(&self) {
         if let Some(a) = &self.apple {
@@ -1635,8 +1651,18 @@ impl RawDoc {
     }
 
     /// Key of the detail stage; for finished images the lensfun decision applies
-    /// ([`RawDoc::lens_status`]: automatically off until the user switches it on).
+    /// ([`RawDoc::lens_status`]: automatically off until the user switches it on). The neural denoising is part of it
+    /// only while the document holds its image: until then the photo is developed without it, nothing here waits
+    /// ([`crate::ai_denoise`]; outputs make sure of it first, [`crate::ai_denoise::ensure`]).
     pub fn detail_key(&self, s: &Settings) -> DetailKey {
+        let mut k = self.detail_key_asked(s);
+        if k.ai > 0 && !self.ai.full_here() {
+            k.ai = 0;
+        }
+        k
+    }
+
+    fn detail_key_asked(&self, s: &Settings) -> DetailKey {
         // switched-off sections (lens corrections, details) at their defaults
         let eff = self.effective_settings(s);
         let s = &*eff;
@@ -1647,8 +1673,8 @@ impl RawDoc {
         if self.finished || self.apple.is_some() || self.merged.is_some() {
             k.hl = false;
         }
-        // neural denoising only where it can run (RAW decoded by graineo, module installed); otherwise off
-        if k.ai > 0 && !(crate::ai_denoise::applicable(self) && crate::ai_denoise::module_ready()) {
+        // neural denoising only where it can run (RAW decoded by graineo)
+        if k.ai > 0 && !crate::ai_denoise::applicable(self) {
             k.ai = 0;
         }
         if self.finished {
@@ -1924,7 +1950,12 @@ impl RawDoc {
     }
 
     pub fn preview_stage(&self, s: &Settings) -> Arc<Stage> {
-        let key = self.preview_key(s);
+        let mut key = self.preview_key(s);
+        let denoised = (key.ai > 0).then(|| crate::ai_denoise::preview(self, key.ai)).flatten();
+        if denoised.is_none() {
+            // (given back since the key was made)
+            key.ai = 0;
+        }
         {
             let mut c = self.preview_detail.lock().unwrap();
             if let Some(i) = c.iter().position(|(k, _)| *k == key) {
@@ -1939,7 +1970,7 @@ impl RawDoc {
                 eprintln!("apple raw preview {}: {e}", self.path.display());
                 self.preview.clone()
             }),
-            None if key.ai > 0 => crate::ai_denoise::preview(self, key.ai).unwrap_or_else(|| self.preview.clone()),
+            None if denoised.is_some() => denoised.unwrap_or_else(|| self.preview.clone()),
             None if key.hl => self.seg_preview().unwrap_or_else(|e| {
                 eprintln!("highlights (large areas) {}: {e}", self.path.display());
                 self.preview.clone()
@@ -1954,11 +1985,10 @@ impl RawDoc {
         st
     }
 
-    /// Key of the preview's detail stage: while the neural denoising is still being computed, the preview shows the
-    /// photo without it ([`crate::ai_denoise`]).
+    /// Key of the preview's detail stage: as [`Self::detail_key`]; the neural denoising needs only its preview here.
     fn preview_key(&self, s: &Settings) -> DetailKey {
-        let mut key = self.detail_key(s);
-        if key.ai > 0 && !self.ai.ready() {
+        let mut key = self.detail_key_asked(s);
+        if key.ai > 0 && !self.ai.preview_here(key.ai) {
             key.ai = 0;
         }
         key
@@ -2096,12 +2126,25 @@ impl RawDoc {
     pub fn full_base_for(&self, s: &Settings) -> Result<Arc<Stage>, String> {
         match &self.apple {
             Some(a) => a.full_for(s),
-            None => match self.detail_key(s).ai {
-                0 if self.detail_key(s).hl => self.seg_full(),
-                0 => self.full_base(),
-                // neural denoising: computed once at full resolution, mixed with the original
-                p => crate::ai_denoise::base(self, p),
-            },
+            None => self.own_full_base(self.detail_key(s)),
+        }
+    }
+
+    /// The base of the detail stage `key`. One key for the base and the stage computed from it: the denoised image can
+    /// arrive between two looks at [`Self::detail_key`].
+    fn full_base_of(&self, s: &Settings, key: DetailKey) -> Result<Arc<Stage>, String> {
+        match &self.apple {
+            Some(a) => a.full_for(s),
+            None => self.own_full_base(key),
+        }
+    }
+
+    fn own_full_base(&self, key: DetailKey) -> Result<Arc<Stage>, String> {
+        match key.ai {
+            0 if key.hl => self.seg_full(),
+            0 => self.full_base(),
+            // neural denoising: computed once at full resolution, mixed with the original
+            p => crate::ai_denoise::base(self, p),
         }
     }
 
@@ -2160,7 +2203,7 @@ impl RawDoc {
                 return Ok(st.clone());
             }
         }
-        let b = self.full_base_for(s)?;
+        let b = self.full_base_of(s, key)?;
         let _busy = self.full_busy.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((k, st)) = self.full_detail.lock().unwrap().as_ref() {
             if *k == key {
@@ -2181,8 +2224,9 @@ impl RawDoc {
 
     /// Recompute the detail stage at full resolution, without cache (measurements, tests).
     pub fn full_stage_fresh(&self, s: &Settings) -> Result<Stage, String> {
-        let b = self.full_base_for(s)?;
-        Ok(self.detail(&b, self.detail_key(s), true))
+        let key = self.detail_key(s);
+        let b = self.full_base_of(s, key)?;
+        Ok(self.detail(&b, key, true))
     }
 
     /// Full resolution already available for this state?
@@ -2766,7 +2810,7 @@ impl RawDoc {
                 return Ok(Some(done));
             }
         }
-        let b = self.full_base_for(s)?;
+        let b = self.full_base_of(s, key)?;
         let (w, h) = (b.w, b.h);
         let sch = raw::sharpness::Sharpness::default();
         let corr_opt = if key.lens.is_some() { self.correction(key).0 } else { None };
@@ -3140,7 +3184,7 @@ fn lens_grid_step() -> usize {
 }
 
 /// The summary line of a merged photo: "HDR · <frames> · <summary of the reference>". An existing "HDR · n · " prefix
-/// is replaced (QA 1.5.0-test.5: after a frame was left out the line still said "HDR · 7").
+/// is replaced (before: after a frame was left out the line still said "HDR · 7").
 fn merged_summary(summary: &str, frames: usize) -> String {
     let rest = summary.strip_prefix("HDR · ").and_then(|s| s.split_once(" · ")).filter(|(n, _)| n.parse::<usize>().is_ok()).map_or(summary, |(_, r)| r);
     format!("HDR · {frames} · {rest}")

@@ -1,4 +1,4 @@
-//! RAW+JPEG pairs in the grid (1.9.0, concept `docs/konzepte/raw-jpeg-paare.html`).
+//! RAW+JPEG pairs in the grid.
 //!
 //! - With "RAW+JPEG zusammen" a pair is one tile that shows its **shown version** (`library::pair_version`, default
 //!   RAW): photo, name and stars of that file. A badge at the bottom left of the photo (where video length and "HDR"

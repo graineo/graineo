@@ -383,7 +383,11 @@ fn page_cells(req: &Request, specs: &mut [PhotoSpec], page: usize, ppi: f64, spa
                 layout_fixed(t, &s, req.unprintable, &req.page_info, &req.fixed)
             };
             let need = |shape: Option<(usize, usize)>| crate::print_source::needed_edge(&laid_out(shape), page, i, print_ppi);
-            let img = timing.measure(Step::Develop, || if t.job.draft { crate::print_source::draft(req, p, space) } else { crate::print_source::developed(p, t, space, &need, &full) })?;
+            let img = timing.measure(Step::Develop, || if t.job.draft { crate::print_source::draft(req, p, space) } else { crate::print_source::developed(p, t, space, &need, &full, &|| !cancel.load(Ordering::SeqCst)) });
+            if img.is_err() && cancel.load(Ordering::SeqCst) {
+                return Err(cancelled());
+            }
+            let img = img?;
             // the soft proof keeps it, reduced to what its cells need at the print's resolution
             let img = Arc::new(match sources {
                 Some(_) => {
@@ -740,7 +744,7 @@ mod tests {
             let name = path.file_stem().unwrap().to_string_lossy().into_owned();
             let src = engine::jobs::output_source(&path, Settings::default(), 0, false, false).unwrap();
             for (tag, engine) in [("export-exact", develop::export::Engine::Spp), ("export-fast", develop::export::Engine::Own)] {
-                let img = engine::jobs::render_for_output(&src, engine, graineo_color::Space::Srgb).unwrap();
+                let img = engine::jobs::render_for_output(&src, engine, graineo_color::Space::Srgb, &|| true).unwrap();
                 let buf: image::ImageBuffer<image::Rgb<u16>, _> = image::ImageBuffer::from_raw(img.width as u32, img.height as u32, img.data).unwrap();
                 buf.save(out.join(format!("{name}-{tag}.png"))).unwrap();
             }

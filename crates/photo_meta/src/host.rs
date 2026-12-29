@@ -187,13 +187,10 @@ pub trait Host: Send + Sync {
     fn in_photos_library(&self, _path: &Path) -> bool {
         false
     }
-    /// Apple Photos' current version of a photo cropped or rotated there (what Photos shows), if any.
-    fn apple_current_version(&self, _path: &Path) -> Option<PathBuf> {
-        None
-    }
-    /// Readable file of a photo of an Apple Photos library: the original there or a working copy (from iCloud if
-    /// necessary). Other photos: the path itself.
-    fn photo_original(&self, path: &Path) -> Result<PathBuf, String> {
+    /// The file this photo is, in full size. A photo of an Apple Photos library: its original or the version edited
+    /// there (what Photos shows), in the Photos library or as a working copy (from iCloud if necessary; waits for it),
+    /// never a small preview. Other photos: the path itself.
+    fn photo_file(&self, path: &Path) -> Result<PathBuf, String> {
         Ok(path.to_path_buf())
     }
     /// Name of the original of the library photo `image` where it differs from the file name (Apple Photos:

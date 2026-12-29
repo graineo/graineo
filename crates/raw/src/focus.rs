@@ -10,7 +10,7 @@
 //! the camera writes next to the values (not the size of the decoded image). [`upright`] applies the Exif orientation.
 //! Missing or implausible data simply yields no area; nothing here panics on broken files.
 //!
-//! Assumptions (see the internal concept): Sony `FocusFrameSize` uses the same reference size as `FocusLocation`;
+//! Assumptions: Sony `FocusFrameSize` uses the same reference size as `FocusLocation`;
 //! Fujifilm `FocusPixel` refers to the size of the in-camera JPEG (Exif `PixelXDimension`/`PixelYDimension` of the
 //! embedded JPEG); Canon mirrorless bodies that report a single valid AF point used that point.
 

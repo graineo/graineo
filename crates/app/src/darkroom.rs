@@ -61,25 +61,25 @@ pub struct State {
     lang_gen: u64,
     /// Test hook (GRAINEO_DARKROOM_FILM): film selected on the first draw
     pub(crate) test_film: Option<String>,
-    /// Compare (phase 2, dunkelkammer_vergleich.rs)
+    /// Compare (darkroom_compare.rs)
     pub compare: crate::darkroom_compare::Compare,
-    /// Test strip (phase 2, dunkelkammer_streifen.rs)
+    /// Test strip (darkroom_strip.rs)
     pub probe: crate::darkroom_strip::Strip,
-    /// Zone system display and metering point (phase 2, dunkelkammer_zonen.rs)
+    /// Zone system display and metering point (darkroom_zones.rs)
     pub zones: crate::darkroom_zones::Zones,
-    /// Live markers in the info card (phase 2, dunkelkammer_marker.rs)
+    /// Live markers in the info card (darkroom_marker.rs)
     pub marker: crate::darkroom_marker::Marker,
-    /// Contact sheet as a grid (dunkelkammer_kontakt.rs)
+    /// Contact sheet as a grid (darkroom_contact.rs)
     pub contact: crate::darkroom_contact::Contact,
-    /// Recipe book (phase 3, dunkelkammer_rezepte.rs)
+    /// Recipe book (darkroom_recipes.rs)
     pub recipes: crate::darkroom_recipes::Recipes,
-    /// "On paper" viewing mode (phase 3, dunkelkammer_rand.rs): display only
+    /// "On paper" viewing mode: display only
     pub on_paper: bool,
     pub lut: crate::darkroom_lut::Lut,
     pub scan: crate::darkroom_scan::Scan,
     pub curves: crate::darkroom_curve::Curve,
     pub probe_light: crate::darkroom_probe::Probe,
-    /// Dodge and burn (phase 3, dunkelkammer_abwedeln.rs)
+    /// Dodge and burn (darkroom_dodge.rs)
     pub dodge: crate::darkroom_dodge::Dodge,
     /// Test hook (GRAINEO_DARKROOM_DODGE): type and strength of a mask created on the first draw
     pub(crate) test_dodge: Option<(usize, f32)>,
@@ -164,6 +164,10 @@ fn card_translated(mut k: InfoCard) -> InfoCard {
     k.suitable = k.suitable.iter().map(t).collect();
     k.less_suitable = k.less_suitable.iter().map(t).collect();
     k.tips = k.tips.iter().map(t).collect();
+    // the filter of the film's own look comes from the profile, not from a typed text
+    if let Some((filter, percent)) = k.look_filter {
+        k.tips.insert(0, crate::trf!("Aufnahmefilter {f}: Der Look „Abgestimmt“ legt ihn mit {n} % davor; „Keiner“ oder „Datenblatt“ zeigt die rohe Wiedergabe.", f = crate::tr(filter.name), n = percent));
+    }
     k.facts = k.facts.iter().map(|(a, b)| (t(a), t(b))).collect();
     // composite hint: translate fixed building blocks, numbers stay
     for split in ["Orthochromatisch: nicht rot-empfindlich", "Panchromatisch, bis ins nahe Infrarot empfindlich", "Panchromatisch", "(Empfindlichkeit reicht bis etwa", "; Rot gegenüber Grün", "Blenden)"] {
@@ -442,6 +446,7 @@ fn card_rows(ui: &mut egui::Ui, rows: &[(String, String)]) {
 /// What follows from choosing a film (every way of choosing one calls this before the stock changes):
 /// - the treatment: a black-and-white film sets black & white, leaving a black-and-white film for a colour film sets
 ///   colour again; a colour film chosen while the photo is treated as black & white without such a film keeps that;
+///   (the film is still exposed from the layers of a Merrill photo, see `develop::analog`);
 /// - the format: a film switched on from "off" starts at the default format (35 mm) unless another one was chosen
 ///   before; 60 mm was the stored default up to 1.10, so only that value is taken as "not chosen".
 pub(crate) fn film_chosen(s: &mut develop::Settings, new_stock: &str) {
@@ -449,6 +454,7 @@ pub(crate) fn film_chosen(s: &mut develop::Settings, new_stock: &str) {
     let was_bw_film = s.film.is_active() && is_bw(&s.film.stock);
     if is_bw(new_stock) {
         develop::process::set_monochrome(s, true);
+        s.mono_film_from_layers = true;
     } else if was_bw_film {
         develop::process::set_monochrome(s, false);
     }
@@ -564,7 +570,14 @@ fn foveon_section(ui: &mut egui::Ui, parts: &Parts, s: &mut develop::Settings, c
             let hover = ui.interact(r.rect, ui.id().with(("foveon-tip", label)), egui::Sense::hover());
             lr::hover_tip(ui, &hover, reason.unwrap_or(tip));
         };
-        row(ui, &mut s.film.layer_exposure, "Aus den Sensorschichten belichten", "Der Film sieht direkt die drei Foveon-Schichten: filmgetreue Grautöne", reason);
+        // black & white edits stored before 1.12.3 have the switch on without its effect: shown off, a click turns it on
+        let mut layers = s.film.layer_exposure && (!s.monochrome || s.mono_film_from_layers);
+        let before = layers;
+        row(ui, &mut layers, "Aus den Sensorschichten belichten", "Der Film sieht direkt die drei Foveon-Schichten: filmgetreue Grautöne", reason);
+        if layers != before {
+            s.film.layer_exposure = layers;
+            s.mono_film_from_layers = layers;
+        }
         row(ui, &mut s.film.grain_balance, "Korn gleicht Sensorrauschen aus", "Weniger Filmkorn, wo das Foto schon rauscht; bei Farbfilm auch weniger Farbrauschen", grain_reason);
         // the weights of the layers, so that the effect stays visible (always one line: no layout jump)
         let text = match weights {
@@ -575,6 +588,7 @@ fn foveon_section(ui: &mut egui::Ui, parts: &Parts, s: &mut develop::Settings, c
         lr::hover_tip(ui, &r, "Anteil der drei Sensorschichten an der Belichtung des Films");
     }) {
         s.film.layer_exposure = d.layer_exposure;
+        s.mono_film_from_layers = d.layer_exposure;
         s.film.grain_balance = d.grain_balance;
     }
 }
@@ -799,7 +813,7 @@ impl App {
             slider(ui, "Korngröße", &mut f.grain_size, 0.5..=3.0, 1.0, 0.01);
             slider(ui, "Lichthof", &mut f.halation, 0.0..=3.0, 1.0, 0.01);
             // grain model: always visible (no layout jump), greyed out without grain
-            ui.add_enabled_ui(f.grain > 0.0, |ui| {
+            lr::locked(ui, crate::lock_reason::needs(f.grain, "Korn").as_deref(), |ui| {
                 let mut model = film::grain_model(f);
                 let tips = ["Korngröße überall gleich, wie im Filmmodell spektrafilm", "Korn wie bei echtem Film: gröber in den Schatten, feiner in den Lichtern (an Filmscans gemessen)"];
                 // R1: a choice of segments gets its label in the same row (the full name as tooltip)
@@ -836,7 +850,7 @@ impl App {
         let f = &mut self.entries[index].settings.film;
         if parts.part(ui, "aufnahmefilter", "Aufnahmefilter", PartOptions { modified: !f.taking_filter.is_empty(), ..Default::default() }, |ui| {
             // a menu instead of a list of all filters
-            let shown = if f.taking_filter.is_empty() { crate::tr("Standard").to_string() } else if f.taking_filter == "none" { crate::tr("Keiner").to_string() } else { film::filter_list().iter().find(|fi| fi.id == f.taking_filter).map(|fi| fi.name.to_string()).unwrap_or_default() };
+            let shown = if f.taking_filter.is_empty() { crate::tr("Standard").to_string() } else if f.taking_filter == "none" { crate::tr("Keiner").to_string() } else { film::filter_list().iter().find(|fi| fi.id == f.taking_filter).map(|fi| crate::tr(fi.name).to_string()).unwrap_or_default() };
             lr::combo("dk-taking-filter").width(ui.available_width() - 8.0).selected_text(shown).show_ui(ui, |ui| {
                 if ui.selectable_label(f.taking_filter.is_empty(), crate::tr("Standard")).clicked() {
                     f.taking_filter.clear();
@@ -845,7 +859,7 @@ impl App {
                     f.taking_filter = "none".to_string();
                 }
                 for fi in film::filter_list() {
-                    if ui.selectable_label(f.taking_filter == fi.id, fi.name).clicked() {
+                    if ui.selectable_label(f.taking_filter == fi.id, crate::tr(fi.name)).clicked() {
                         f.taking_filter = fi.id.to_string();
                     }
                 }
@@ -882,13 +896,13 @@ impl App {
             }
             slider(ui, "Papierkontrast", &mut f.paper_gamma, 0.5..=1.5, 1.0, 0.01);
             if fi.monochrome {
-                ui.add_enabled_ui(!color_paper, |ui| {
+                lr::locked(ui, color_paper.then_some(crate::tr("Nur auf Schwarzweißpapier")), |ui| {
                     slider(ui, "Papierton", &mut f.paper_tone, -1.0..=1.0, 0.0, 0.01);
                 });
                 // Black & white film on color paper: tone via the enlarger's yellow/magenta filters
                 // the subheading sits in its own child ui: give it the gap here
                 ui.add_space((lr::SUBHEAD_GAP - ui.spacing().item_spacing.y).max(0.0));
-                ui.add_enabled_ui(color_paper, |ui| {
+                lr::locked(ui, (!color_paper).then_some(crate::tr("Nur auf Farbpapier")), |ui| {
                     lr::subheading_with(ui, "Abzugsfarbe", 24.0, |ui| {
                         crate::help::info(ui, "film-abzugsfarbe", "Abzugsfarbe", &crate::help::FILM_PRINT_COLOR);
                     });
@@ -1112,6 +1126,8 @@ mod tests {
         s.film.format_mm = film::OLD_DEFAULT_FORMAT_MM;
         set_film(&mut s, Some("kodak_trix_400".into()));
         assert!(s.monochrome);
+        // … and it is exposed from the layers of the sensor, as in colour
+        assert!(s.mono_film_wants_layers());
         assert_eq!(s.film.format_mm, 35.0);
         // B&W film → colour film: colour again; the format stays as it is
         s.film.format_mm = 60.0;

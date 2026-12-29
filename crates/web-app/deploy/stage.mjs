@@ -201,12 +201,12 @@ function checkPage() {
   const uiWasm = uiFile ? fs.readFileSync(uiFile) : Buffer.alloc(0);
   if (!main.includes("'source:'")) warnings.push("main.js does not resolve the link token 'source:' (About window: source code of this version)");
   if (!uiWasm.includes('pkg/licenses/THIRD_PARTY.md') || !uiWasm.includes('source:')) {
-    warnings.push('the interface package has no links to the source code and the licence texts in the About window (built before claude/web-deploy-luecken; rebuild before the release)');
+    warnings.push('the interface package has no links to the source code and the licence texts in the About window (outdated build; rebuild before the release)');
   }
   if (!fs.existsSync(path.join(app, 'pkg/licenses/THIRD_PARTY.md'))) errors.push('pkg/licenses/THIRD_PARTY.md missing (target of the licence link)');
 }
 
-// The site: nothing may be loaded from another host (decision 15.12.2026: everything comes from graineo.app itself),
+// The site: nothing may be loaded from another host (everything comes from graineo.app itself),
 // the pages the app links to must exist, and nothing of the app's name space may be taken by the site.
 function checkSite() {
   for (const f of files) {

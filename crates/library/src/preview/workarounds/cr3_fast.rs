@@ -1,6 +1,6 @@
 //! Workaround `cr3_fast`: CR3 preview (PRVW) and metadata from the first megabyte.
 //!
-//! - **Gap in rawler:** to return the preview of a CR3, rawler maps the whole file (`RawSource::new` with `populate`) and decodes the
+//! - **Gap in rawler:** to return the preview of a CR3, rawler reads the whole file (`RawSource::new`) and decodes the
 //!   large full-size JPEG instead of the 1620 px PRVW image (about 10× slower; on a memory card every megabyte counts).
 //! - **Affected files:** Canon CR3 (and CRM frames with PRVW).
 //! - **rawler version when added:** 0.8.0
@@ -54,8 +54,8 @@ pub(in crate::preview) fn cr3_header(path: &Path) -> Option<(Vec<u8>, std::ops::
 }
 
 /// CR3 without the RAW reader: preview JPEG (PRVW), orientation, camera and capture time are all
-/// in the first scant megabyte (CMT1 = IFD0, CMT2 = EXIF). The RAW reader, in contrast, maps the whole
-/// file (~25 MB) into memory and lets the system read ahead – on a memory card
+/// in the first scant megabyte (CMT1 = IFD0, CMT2 = EXIF). The RAW reader, in contrast, reads the whole
+/// file (~25 MB) into memory – on a memory card
 /// that cost many times more per thumbnail.
 pub(in crate::preview) fn cr3_fast(path: &Path, min: u32) -> Option<(RgbImage, Meta)> {
     let (header, jpeg) = cr3_header(path)?;

@@ -1,4 +1,4 @@
-//! The header of a section (1.8.0 rebuild): its parts as components
+//! The header of a section: its parts as components
 //! with clear inputs and outputs, drawn by the one section API (`sections::api`).
 //!
 //! - Painting: the title ([`paint_title`], also the sticky copy and the placeholder of a zone), the change dot
@@ -42,7 +42,7 @@ const HEAD_MENU_FADE: f32 = 0.12;
 /// before it (the full title is the tooltip). Also used by the sticky copy and the placeholder of a zone.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_title(painter: &egui::Painter, rect: Rect, title: &str, open: bool, lead: f32, hovered: bool, reserve: f32, off: bool) -> (egui::Pos2, f32, bool) {
-    // 1.7 (user, 30.11.2026): no caret – the title stands flush with the content below it and shows the state itself
+    // No caret – the title stands flush with the content below it and shows the state itself
     let title_color = if off { lr::DIMMED() } else if open { lr::TEXT_STRONG() } else if hovered { lr::TEXT() } else { lr::TEXT_DIM() };
     let mut galley = lr::caps(painter, lr::section_title(title), lr::semibold(lr::UI_SIZE), title_color);
     let title_pos = egui::pos2(lead, rect.center().y - galley.size().y / 2.0);
@@ -90,7 +90,7 @@ pub fn paint_off_mark(painter: &egui::Painter, x: f32, cy: f32, ping: f32) -> f3
     r.width()
 }
 
-/// How a section header shows its on/off switch (user, 30.11.2026; calm headers 03.12.2026).
+/// How a section header shows its on/off switch (calm headers).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SwitchLook {
     /// untouched and on: not drawn, its place stays reserved (switching it off would change nothing; when something
@@ -375,7 +375,7 @@ fn menu(ui: &egui::Ui, rect: Rect, id: egui::Id, head: &egui::Response, title: &
     }
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r));
     let context_open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(head));
-    // always drawn (user, 03.12.2026: no pop-in): faint at rest (decoration, the header names the section), fading to
+    // always drawn (no pop-in): faint at rest (decoration, the header names the section), fading to
     // TEXT_DIM in ~120 ms while the header is hovered, lit under the pointer and while a menu is open
     let lit = r.hovered() || open || test_hover;
     let t = ui.ctx().animate_bool_with_time(id.with("menu-fade"), shown || context_open || lit, HEAD_MENU_FADE);
@@ -557,7 +557,7 @@ impl Head {
             right -= w;
             Rect::from_min_size(egui::pos2(right, cy - HEAD_CELL / 2.0), egui::vec2(w, HEAD_CELL))
         };
-        // 1.7 (user, 30.11.2026): right only the menu ⋯ and the switch; detach, reset, copy, paste, help and the
+        // Right only the menu ⋯ and the switch; detach, reset, copy, paste, help and the
         // layout are entries of the menu (and of the right-click menu)
         let movable = !s.local && crate::panel_zones::movable(s.panel);
         let help_card = (!s.local).then(|| crate::help::for_section(s.title)).flatten();
@@ -577,7 +577,7 @@ impl Head {
         // its edge
         let room_for_buttons = rect.width() >= HEAD_BUTTONS_MIN_W;
         // the menu ⋯ belongs to the sections of the tool trays (docked, in a zone, or with copy and paste) and a
-        // tool's own groups (reset, solo mode; user 03.12.2026); other panels' sections (library, info) keep the "?"
+        // tool's own groups (reset, solo mode); other panels' sections (library, info) keep the "?"
         // after the title
         let with_menu = (s.dock.is_some() || s.zone || menu.paste || s.local) && room_for_buttons;
         let menu_rect = with_menu.then(|| Rect::from_center_size(cell(lr::DRAWN_ICON_BUTTON.x).center(), lr::DRAWN_ICON_BUTTON));
@@ -614,7 +614,7 @@ impl Head {
     pub fn interact(&mut self, ui: &egui::Ui, s: &HeadSpec, mut off: Option<&mut bool>, is_open: bool) -> HeadOutput {
         let mut out = HeadOutput::default();
         let id = s.id;
-        // hovering the row fills nothing (user, 30.11.2026): the title brightens, each button of the header keeps its
+        // hovering the row fills nothing: the title brightens, each button of the header keeps its
         // own hover fill. A hidden switch (untouched, on) takes no clicks: switching it off would change nothing
         if let Some(c) = self.switch_cell.filter(|_| self.switch_look == Some(SwitchLook::Full)) {
             let r = ui.interact(c, id.with("switch"), egui::Sense::click());
@@ -736,7 +736,7 @@ impl Head {
         if s.arrow {
             crate::sections::card::paint_arrow(&title_painter, rect, open, head_hot && !gap);
         }
-        // over the title: the whole one when it is shortened (no tip on how to use the header, user 02.12.2026)
+        // over the title: the whole one when it is shortened (no tip on how to use the header)
         if cut {
             let tip = crate::tr(lr::section_title(s.title)).to_uppercase();
             let t = ui.interact(Rect::from_min_size(egui::pos2(title_pos.x, rect.top()), egui::vec2(title_w, rect.height())), id.with("title-tip"), egui::Sense::hover());
@@ -1024,7 +1024,7 @@ mod tests {
 
     #[test]
     fn switch_has_three_states() {
-        // User, 30.11.2026 / 03.12.2026: untouched and on: hidden, its place kept; changed or off: shown (a switch
+        // untouched and on: hidden, its place kept; changed or off: shown (a switch
         // that vanished after "reset" left the section off with no way back)
         assert_eq!(switch_look(false, Some(false)), Some(SwitchLook::Hidden));
         assert_eq!(switch_look(true, Some(false)), Some(SwitchLook::Full));

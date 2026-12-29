@@ -574,7 +574,7 @@ pub(crate) fn apply_tx(tx: &rusqlite::Transaction, a: &[Change], reverse: bool) 
                 tx.execute("UPDATE file SET folder=?2, name=?3 WHERE id=?1", params![id, o, crate::nfc(n)]).map_err(f)?;
                 if !reverse && ao != no {
                     // the target folder and its parents become visible; a folder that was not in the library becomes
-                    // a selection holding the moved photos, never opened as a whole (folder model, P6); done here and
+                    // a selection holding the moved photos, never opened as a whole; done here and
                     // not when planning, so a cancelled move leaves them as they were
                     let place: Option<(i64, String)> = tx.query_row("SELECT root, path FROM folder WHERE id = ?1", [no], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(f)?;
                     if let Some((root, path)) = place {
@@ -1095,7 +1095,7 @@ mod tests {
         assert_eq!(journals()[0].status, "undone");
     }
 
-    /// V3 (review 1.9.0): ⌘Z stopped by a new file of the same name at the old place: nothing is overwritten, the
+    /// ⌘Z stopped by a new file of the same name at the old place: nothing is overwritten, the
     /// operation ends as "done" again (files forward again, library unchanged) with a clear message instead of staying
     /// "undoing" and failing at every start.
     #[test]
@@ -1156,7 +1156,7 @@ mod tests {
         std::env::remove_var("GRAINEO_MOVE_COPY");
     }
 
-    /// V7 (review 1.9.0): a file moved between volumes leaves its source in the trash after the verified copy (never
+    /// A file moved between volumes leaves its source in the trash after the verified copy (never
     /// deleted); ⌘Z brings it back as a verified copy and the copy at the target goes to the trash.
     #[test]
     fn move_between_volumes_puts_the_source_into_the_trash() {

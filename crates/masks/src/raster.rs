@@ -452,16 +452,62 @@ enum Pick<'a> {
     Band(DepthBand),
 }
 
-/// Prepared raster for sampling: weights 0..1 as f32, softened by `feather` (share of the short side).
+/// Prepared raster for sampling: weights 0..1, softened by `feather` (share of the short side).
 pub(crate) struct Sampler {
     width: usize,
     height: usize,
-    data: Vec<f32>,
+    data: Weights,
 }
 
-/// Softened rasters already prepared (name, feather and edge in 1/10000 of the short side, fingerprint of a segment
-/// selection) → weights; small, recent only.
-static SOFTENED: Mutex<Vec<((String, u32, i32, u64), Arc<Sampler>)>> = Mutex::new(Vec::new());
+enum Weights {
+    /// the raster itself (nothing softened, moved or reduced): not copied
+    Raster(Arc<RasterData>),
+    Made(Vec<f32>),
+}
+
+/// Long side up to which every raster was stored before the sky came in the size of the photo. Rasters up to it are
+/// used as ever; larger ones are first reduced to the picture they are rendered for ([`reduced`]).
+const PLAIN_SIDE: usize = 2048;
+
+/// Size a raster of `w × h` is reduced to for a picture of `full` pixels, `None`: used as it is. Bilinear sampling
+/// reads four values; of a much larger raster it would miss most, and thin branches would come out broken.
+fn reduced(w: usize, h: usize, full: [usize; 2]) -> Option<[usize; 2]> {
+    (w.max(h) > PLAIN_SIDE && w as f32 > 1.2 * full[0] as f32).then(|| [full[0].max(1), full[1].max(1)])
+}
+
+/// Mean over the area of each target pixel (separable, `to` not larger than `w × h`).
+fn area_mean(src: &[f32], w: usize, h: usize, to: [usize; 2]) -> Vec<f32> {
+    use rayon::prelude::*;
+    // per target pixel: first source pixel and the shares of it and the following ones
+    let spans = |n: usize, m: usize| -> Vec<(usize, Vec<f32>)> {
+        let step = n as f64 / m as f64;
+        (0..m)
+            .map(|i| {
+                let (a, b) = (i as f64 * step, ((i + 1) as f64 * step).min(n as f64));
+                let first = (a as usize).min(n - 1);
+                let last = (b.ceil() as usize).clamp(first + 1, n);
+                (first, (first..last).map(|k| (((k + 1) as f64).min(b) - (k as f64).max(a)).max(0.0) as f32 / (b - a) as f32).collect())
+            })
+            .collect()
+    };
+    let (cols, lines) = (spans(w, to[0]), spans(h, to[1]));
+    let mut out = vec![0.0f32; to[0] * to[1]];
+    out.par_chunks_mut(to[0]).zip(&lines).for_each(|(row, (y0, shares))| {
+        for (k, share) in shares.iter().enumerate() {
+            let line = &src[(y0 + k) * w..(y0 + k + 1) * w];
+            for (o, (x0, across)) in row.iter_mut().zip(&cols) {
+                *o += share * across.iter().zip(&line[*x0..]).map(|(a, v)| a * v).sum::<f32>();
+            }
+        }
+    });
+    out
+}
+
+/// What a prepared raster is found again by: name, feather and edge in 1/10000 of the short side, fingerprint of a
+/// segment selection, size it was reduced to.
+type Prepared = (String, u32, i32, u64, Option<[usize; 2]>);
+/// Softened rasters already prepared → weights; small, recent only.
+static SOFTENED: Mutex<Vec<(Prepared, Arc<Sampler>)>> = Mutex::new(Vec::new());
 
 impl Sampler {
     /// `full`: pixels of the image the mask is rendered for; a raster whose aspect ratio deviates by more than 2 %
@@ -484,7 +530,8 @@ impl Sampler {
     }
 
     fn make(id: &str, feather: f32, edge: f32, full: [usize; 2], pick: Option<Pick<'_>>) -> Option<Arc<Self>> {
-        let (w, h, values): (usize, usize, Box<dyn Fn() -> Vec<f32>>) = match pick {
+        let mut plain = None;
+        let (mut w, mut h, values): (usize, usize, Box<dyn Fn() -> Vec<f32>>) = match pick {
             Some(Pick::Band(band)) => {
                 let r = resolve_depth(id)?;
                 let table: Vec<f32> = (0..1u32 << 16).map(|v| band.weight(v as f32 / 65535.0)).collect();
@@ -502,6 +549,7 @@ impl Sampler {
             }
             None => {
                 let r = resolve(id)?;
+                plain = Some(r.clone());
                 (r.width as usize, r.height as usize, Box::new(move || r.data.iter().map(|&v| v as f32 / 255.0).collect()))
             }
         };
@@ -519,11 +567,20 @@ impl Sampler {
             }
             h.finish() | 1
         });
-        let key = (id.to_string(), (feather * 10000.0).round() as u32, (edge * 10000.0).round() as i32, fingerprint);
+        let key = (id.to_string(), (feather * 10000.0).round() as u32, (edge * 10000.0).round() as i32, fingerprint, reduced(w, h, full));
+        if key.1 == 0 && key.2 == 0 && key.4.is_none() {
+            if let Some(r) = plain {
+                return Some(Arc::new(Self { width: w, height: h, data: Weights::Raster(r) }));
+            }
+        }
         if let Some(s) = SOFTENED.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|e| e.0 == key) {
             return Some(s.1.clone());
         }
         let mut data: Vec<f32> = values();
+        if let Some(to) = key.4 {
+            data = area_mean(&data, w, h, to);
+            [w, h] = to;
+        }
         let shift = (edge.abs() * w.min(h) as f32).round() as usize;
         if shift > 0 {
             morph(&mut data, w, h, shift, edge > 0.0);
@@ -536,7 +593,7 @@ impl Sampler {
                 box_cols(&mut data, w, h, radius);
             }
         }
-        let s = Arc::new(Self { width: w, height: h, data });
+        let s = Arc::new(Self { width: w, height: h, data: Weights::Made(data) });
         let mut g = SOFTENED.lock().unwrap_or_else(|e| e.into_inner());
         g.push((key, s.clone()));
         if g.len() > 4 {
@@ -552,7 +609,10 @@ impl Sampler {
         let (x0, y0) = (x as usize, y as usize);
         let (x1, y1) = ((x0 + 1).min(self.width - 1), (y0 + 1).min(self.height - 1));
         let (tx, ty) = (x - x0 as f32, y - y0 as f32);
-        let at = |x: usize, y: usize| self.data[y * self.width + x];
+        let at = |x: usize, y: usize| match &self.data {
+            Weights::Raster(r) => r.data[y * self.width + x] as f32 / 255.0,
+            Weights::Made(d) => d[y * self.width + x],
+        };
         let top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * tx;
         let bottom = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * tx;
         top + (bottom - top) * ty
@@ -724,6 +784,25 @@ mod tests {
         assert!(valid_id(""));
         assert!(!valid_id("sha256:XYZ"));
         assert!(!valid_id("/etc/passwd"));
+    }
+
+    /// A raster in the size of a photo: read exactly at its own size, as the mean of each pixel's area in a smaller
+    /// preview (columns of one pixel do not break up). Rasters of up to 2048 pixels are sampled as ever.
+    #[test]
+    fn a_large_raster_is_reduced_for_a_small_picture() {
+        let stripes = |w: u32, h: u32| RasterData { width: w, height: h, data: (0..w * h).map(|i| if i % w % 4 == 0 { 255 } else { 0 }).collect() };
+        let at = |s: &Sampler, x: usize, w: usize| s.sample([(x as f32 + 0.5) / w as f32, 0.5]);
+        let large = remember(Arc::new(stripes(4000, 40)));
+        let own = Sampler::new(&large, 0.0, 0.0, [4000, 40]).unwrap();
+        assert_eq!((at(&own, 400, 4000), at(&own, 401, 4000)), (1.0, 0.0));
+        let preview = Sampler::new(&large, 0.0, 0.0, [1000, 10]).unwrap();
+        assert!((0..1000).all(|x| (at(&preview, x, 1000) - 0.25).abs() < 1e-4));
+        let uneven = Sampler::new(&large, 0.0, 0.0, [1300, 13]).unwrap();
+        let mean = (0..1300).map(|x| at(&uneven, x, 1300)).sum::<f32>() / 1300.0;
+        assert!((mean - 0.25).abs() < 1e-3, "{mean}");
+        let stored = remember(Arc::new(stripes(2048, 20)));
+        let s = Sampler::new(&stored, 0.0, 0.0, [512, 5]).unwrap();
+        assert_eq!((s.width, s.height), (2048, 20));
     }
 
     fn depth(model: &str, classes: &[DepthClass], toggled: &[u16]) -> RasterSource {

@@ -1,5 +1,5 @@
 //! Owner of the side panels' open/closed state (F7/F8, the chevrons, the edge strips, the spine) and its memory
-//! across restarts. The left panel keeps one state per view (user 11.12.2026): the library grid and the photo view
+//! across restarts. The left panel keeps one state per view: the library grid and the photo view
 //! (single photo / Develop) each remember whether it is open, so closing it on a photo leaves the grid as it was, and
 //! the next photo opens with the panel closed again. The darkroom's film list is a third value of the same owner
 //! (`LeftPanel::darkroom`, F7 and the edge strip in the darkroom; it starts open when the file has none). Print has no
@@ -158,7 +158,7 @@ impl crate::App {
         }
     }
 
-    /// Empty start (user 07.12.2026): while there is no photo at all, the right panel (info) stays closed; once photos
+    /// Empty start: while there is no photo at all, the right panel (info) stays closed; once photos
     /// are there it opens by itself – unless the user had closed it (remembered) or opened/closed it meanwhile.
     /// `empty`: None while the library is still loading. The app's closing is not a choice of the user, so the file
     /// keeps the panel open while it is held closed ([`Self::remember_panels`]).

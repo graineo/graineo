@@ -2,7 +2,7 @@
 //!
 //! Two cases ([`crate::reconcile`]):
 //! - **Lightroom root folders, once:** with the folder model a Lightroom root folder takes in new subfolders like an
-//!   own one (decision F8). Folders the user left out in Lightroom on purpose (trash, exports, Photo Booth …) would all
+//!   own one. Folders the user left out in Lightroom on purpose (trash, exports, Photo Booth …) would all
 //!   come in with the first sync after the update. Until the user decided once per root folder, every new folder there
 //!   is held and offered in one window ("Welche aufnehmen?").
 //! - **Large new folders, always (automatic sync and "Bibliothek prüfen"):** a new folder holding more than
@@ -10,7 +10,7 @@
 //!   done elsewhere, a new day folder) still come in by themselves.
 //!
 //! Taken in: [`apply`] adds the chosen folders like "+" (one run, "Zuletzt importiert"); left out: excluded for good
-//! (they never come back silently, F9). Held folders are remembered in `info` ([`HELD_KEY`]) so the interface can show
+//! (they never come back silently). Held folders are remembered in `info` ([`HELD_KEY`]) so the interface can show
 //! them without a sync.
 
 use std::collections::{BTreeMap, HashSet};
@@ -195,8 +195,8 @@ pub struct Applied {
 }
 
 /// The user's answer: `take` (absolute folder paths) are taken in like "+" – as one run, so "Zuletzt importiert"
-/// shows them together (F6); every other held folder of the list `offered` is excluded for good (F9). The Lightroom
-/// root folders of the list count as decided afterwards (their later new folders follow F8, with [`THRESHOLD`]).
+/// shows them together; every other held folder of the list `offered` is excluded for good. The Lightroom
+/// root folders of the list count as decided afterwards (their later new folders come in with the sync, up to [`THRESHOLD`]).
 pub fn apply(db: &Db, offered: &[Held], take: &HashSet<String>, progress: &dyn Fn(&str)) -> Result<Applied, String> {
     let f = |e: rusqlite::Error| e.to_string();
     let mut out = Applied::default();

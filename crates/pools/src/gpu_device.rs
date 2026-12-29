@@ -6,8 +6,8 @@
 //! stay on the card between the stages of different paths ([`crate::gpu_image::GpuImage`]) and costs one device start
 //! instead of several.
 //!
-//! The device is a value ([`GpuDevice::open`]); [`shared`] only keeps one for the process. A web worker (plan for the
-//! web version, section 6) opens its own the same way, so no path may rely on a static of its own.
+//! The device is a value ([`GpuDevice::open`]); [`shared`] only keeps one for the process. A web worker of the
+//! web version opens its own the same way, so no path may rely on a static of its own.
 //!
 //! What stays as before: the switch "Grafikkarte verwenden" ([`crate::gpu_allowed`], asked by each path), the card of
 //! the session ([`crate::request_adapter`]), software renderers compute on the processor, errors are counted instead

@@ -113,7 +113,7 @@ pub fn run(cache: &preview::Cache, jobs: &[preview::Job], grid: &[(i64, u32, u64
     for job in jobs {
         pools::foreground::wait(Duration::from_secs(10));
         let levels: Vec<(u32, u64)> = grid.iter().filter(|(f, _, _)| *f == job.file).map(|(_, l, t)| (*l, *t)).collect();
-        if !job.path.is_file() {
+        if !on_this_computer(&job.path) {
             r.unreachable += 1;
             continue;
         }
@@ -187,6 +187,11 @@ fn remove_views(since: u64) -> usize {
     n
 }
 
+/// Can the photo be developed right now without fetching anything?
+pub(crate) fn on_this_computer(path: &Path) -> bool {
+    crate::large_preview::local_file(path).is_ok_and(|p| p.is_file())
+}
+
 /// Standard development of a photo as its offline copy has it (own settings, otherwise the Lightroom initial values;
 /// oriented as on opening), reduced to `level`.
 pub fn standard(path: &Path, level: u32) -> Result<image::RgbImage, String> {
@@ -206,7 +211,8 @@ pub fn standard_of(path: &Path, copy: Option<&str>, level: u32) -> Result<image:
         }
         ImageKind::Raw | ImageKind::Done => {
             let (own, _, stored) = crate::raw_app::load_settings(path, copy);
-            let mut doc = rawdev::RawDoc::open_for(path, &own, &|| true)?.ok_or("abgebrochen")?;
+            let mut doc = rawdev::RawDoc::open_for(&crate::large_preview::local_file(path)?, &own, &|| true)?.ok_or("abgebrochen")?;
+            doc.logical_path = path.to_path_buf();
             rawdev::lightroom::apply_orientation(&mut doc);
             let s = if stored { own } else { rawdev::lightroom::initial_settings(&doc).unwrap_or_default() };
             crate::large_preview::render_doc(&doc, &s, level)
@@ -279,6 +285,33 @@ mod tests {
         // lying on its side
         let side = image::imageops::rotate90(&a);
         assert!(!same_photo(&side, &a));
+    }
+
+    /// The preview made in the background, the large preview and the copy show the same version of a photo edited in Apple
+    /// Photos as the grid; without the full version none of them develops Photos' small one or the original.
+    #[test]
+    fn a_photo_edited_in_apple_photos_is_developed_in_the_version_shown() {
+        use library::apple_versions::{set_for_test, Base, Version};
+        let library = sysdirs::temp_dir().join(format!("graineo-repair-{}.photoslibrary", sysdirs::process::id()));
+        let picture = |p: std::path::PathBuf, colour: [u8; 3]| {
+            sysdirs::vfs::create_dir_all(p.parent().unwrap()).unwrap();
+            image::RgbImage::from_pixel(120, 80, image::Rgb(colour)).save(&p).unwrap();
+            p
+        };
+        let photo = picture(library.join("originals/B/B7C-1.jpeg"), [0, 0, 220]);
+        picture(library.join("resources/derivatives/B/B7C-1_1_105_c.jpeg"), [0, 220, 0]);
+        set_for_test(&library, [("B7C-1".to_string(), Version { base: Base::Edited, time: 1, reshaped: false })].into());
+        let ways = || {
+            let s = develop::Settings::default();
+            [standard(&photo, 100), crate::large_preview::render(&photo, &s, 100), crate::photo_copy::develop_level(&photo, &s, false, 100, None)]
+        };
+        assert!(ways().iter().all(|r| r.is_err()), "the full version is not on this Mac");
+        picture(library.join("resources/renders/B/B7C-1_1_201_a.jpeg"), [220, 0, 0]);
+        for (i, r) in ways().into_iter().enumerate() {
+            let p = r.unwrap().get_pixel(40, 30).0;
+            assert!(p[0] > 150 && p[1] < 80 && p[2] < 80, "way {i}: {p:?}");
+        }
+        sysdirs::vfs::remove_dir_all(&library).unwrap();
     }
 
     /// Measurement only (nothing is written): how many developed previews of a copy of the preview folder are wrong.

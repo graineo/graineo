@@ -1046,7 +1046,7 @@ impl Lab {
         if !self.had_result && library::preview::has_merge_result(file) {
             return Err(format!("a grid preview was stored for the merged photo {file} although nothing was computed for it (its reference frame)"));
         }
-        // "Abbrechen" holds: a result the user stopped is not computed again unasked (QA window run 9, M2: the full
+        // "Abbrechen" holds: a result the user stopped is not computed again unasked (before: the full
         // resolution was merged "ahead" two seconds after the cancel)
         {
             if matches!(act, Act::Export | Act::Recompute | Act::Create(_) | Act::Kill | Act::Restart | Act::ClearCache) || self.cancelled.as_ref().is_some_and(|c| c.0 != file || c.1 != key) {
@@ -1124,7 +1124,7 @@ impl Lab {
         if info.sources.len() != m.source.sources.len() {
             return Err("list of the tool and photo shown differ".into());
         }
-        // the rows are the frames of the picture shown, looked up by their own files (QA 11, M-1: while a change of the
+        // the rows are the frames of the picture shown, looked up by their own files (before: while a change of the
         // frames was computed the list took the recipe's files and showed a row too many with shifted EVs)
         if info.list_files.len() != info.sources.len() || info.source_exif_ev.len() != info.sources.len() {
             return Err(format!("rows of the list: {} files, {} EVs for {} frames shown", info.list_files.len(), info.source_exif_ev.len(), info.sources.len()));
@@ -1502,7 +1502,7 @@ fn passes(acts: &[Act]) {
     });
 }
 
-/// Seed 15 (H1 of the second audit): a merged photo made after another one was removed got its file id and with it
+/// Seed 15: a merged photo made after another one was removed got its file id and with it
 /// the tool's recipe of the removed one – the first change stored a reference outside its two frames.
 #[test]
 fn a_new_merge_inherits_nothing_from_a_removed_one() {
@@ -1652,7 +1652,7 @@ fn a_change_whose_recipe_cannot_be_read_is_not_lost() {
     });
 }
 
-/// M1 of the second audit: a merged photo opened without its cached result whose merge fails every time (a source is
+/// A merged photo opened without its cached result whose merge fails every time (a source is
 /// damaged) was computed again and again, as long as it was open. Now: tried once, then "Nicht aktuell" with the
 /// reason and "Neu berechnen" – which tries once more.
 #[test]
@@ -1698,7 +1698,7 @@ fn a_merge_that_keeps_failing_is_not_tried_for_ever() {
     });
 }
 
-/// M8: without its cached result and with a source out of reach the photo said "Wartet auf die Berechnung …" for
+/// Without its cached result and with a source out of reach the photo said "Wartet auf die Berechnung …" for
 /// ever. Now it names the source; and "Leeren" of the cache spares a photo whose sources are out of reach.
 #[test]
 fn a_missing_source_is_named_and_its_result_is_spared() {
@@ -1721,7 +1721,7 @@ fn a_missing_source_is_named_and_its_result_is_spared() {
     });
 }
 
-/// QA 11, M-3: a source renamed and renamed back while the app was closed: the photo opens while the library still
+/// A source renamed and renamed back while the app was closed: the photo opens while the library still
 /// has the other name (the source "not reachable"), then the library follows the file. The tool took the paths of the
 /// document opened before and stayed locked until the photo was opened again; now it reads them from the library.
 #[test]
@@ -1767,7 +1767,7 @@ fn a_source_renamed_back_unlocks_the_tool_without_reopening() {
     });
 }
 
-/// M7: a change of the frames that was cancelled left the list locked ("… ändern geht gleich wieder") although nothing
+/// A change of the frames that was cancelled left the list locked ("… ändern geht gleich wieder") although nothing
 /// computed. Now the tool says what is the case, and "Auswahl zurücknehmen" unlocks the list.
 #[test]
 fn a_cancelled_change_of_the_frames_has_a_way_out() {
@@ -1796,7 +1796,7 @@ fn a_cancelled_change_of_the_frames_has_a_way_out() {
     });
 }
 
-/// M5: ⌘Z while the job that creates the photo is past its last check (the result is being stored) used up the step
+/// ⌘Z while the job that creates the photo is past its last check (the result is being stored) used up the step
 /// and left the photo. Now the step is carried out when the job has ended.
 #[test]
 fn undo_at_the_very_end_of_the_first_computation_still_removes() {
@@ -2529,7 +2529,7 @@ fn bpasses(acts: &[BAct], end: Option<&dyn Fn(&mut Batch) -> Check>) {
     });
 }
 
-/// H2 of the second audit: "Abbrechen" of a batch while a waiting merged photo of it is open and was worked on. The
+/// "Abbrechen" of a batch while a waiting merged photo of it is open and was worked on. The
 /// photo stays with its area; the photos nobody touched leave; ⌘Z of the batch then asks, takes the rest out and one
 /// more ⌘Z brings the worked one back.
 #[test]
@@ -2588,7 +2588,7 @@ fn undo_of_a_running_batch_takes_every_photo_of_it() {
     }
 }
 
-/// M4/B13: a second batch while one runs is refused (dialog and library), the first keeps its progress and its ⌘Z.
+/// A second batch while one runs is refused (dialog and library), the first keeps its progress and its ⌘Z.
 #[test]
 fn a_second_batch_is_refused_while_one_runs() {
     use BAct::*;
@@ -2600,7 +2600,7 @@ fn a_second_batch_is_refused_while_one_runs() {
     }));
 }
 
-/// B1: a change of another photo made while a batch runs waits behind the bracket being computed (and says so), is
+/// A change of another photo made while a batch runs waits behind the bracket being computed (and says so), is
 /// computed before the next bracket of the batch, and "Abbrechen" takes a waiting job out at once.
 #[test]
 fn a_change_does_not_starve_behind_a_batch() {
@@ -2672,7 +2672,7 @@ fn a_change_does_not_starve_behind_a_batch() {
     }
 }
 
-/// B1: a job that waits for its turn leaves the queue at once when it is cancelled (it was stuck until the merge in
+/// A job that waits for its turn leaves the queue at once when it is cancelled (it was stuck until the merge in
 /// front of it ended; its photo kept saying "Wird zusammengefügt … 0 %").
 #[test]
 fn a_waiting_job_leaves_at_once_when_cancelled() {
@@ -2718,7 +2718,7 @@ fn a_waiting_job_leaves_at_once_when_cancelled() {
     assert!(crate::hdr_ui::turn::take(4_713_021, &flag).is_some());
 }
 
-/// N2/B4: the app is quit while a batch runs. At the next start the photos nothing was computed for leave the
+/// The app is quit while a batch runs. At the next start the photos nothing was computed for leave the
 /// library again (their stacks go back), the ones with a result or with work stay.
 #[test]
 fn a_batch_ended_by_quitting_leaves_no_empty_photos() {
@@ -2750,7 +2750,7 @@ fn a_batch_ended_by_quitting_leaves_no_empty_photos() {
     }));
 }
 
-/// The same for a single merge (N2): quit before anything was computed – gone at the next start; quit after the
+/// The same for a single merge: quit before anything was computed – gone at the next start; quit after the
 /// preview – it stays and is computed when opened.
 #[test]
 fn a_single_merge_ended_by_quitting_is_settled_at_the_start() {
@@ -2765,7 +2765,7 @@ fn a_single_merge_ended_by_quitting_is_settled_at_the_start() {
     passes(&[Create(0b0011100), JobStep(0), JobStep(0), Kill, JobsFinish, Wait(70), JobsFinish, Wait(70)]);
 }
 
-/// N4/B5: a merged photo whose result is not in the cache opens with its reference frame standing in. That picture is
+/// A merged photo whose result is not in the cache opens with its reference frame standing in. That picture is
 /// never stored or handed out as a picture of the merged photo: the renderers of previews refuse it, a copy for the
 /// clipboard merges first.
 #[test]
@@ -2793,7 +2793,7 @@ fn the_reference_standing_in_is_never_stored_as_the_merged_photo() {
         }
         // a copy is an output: merged first (through the one entrance for merges), then rendered
         crate::hdr_ui::gate::set(false);
-        let img = crate::photo_copy::develop_one(&path, &s, true);
+        let img = crate::photo_copy::develop_one(&path, &s, true, &|| true);
         crate::hdr_ui::gate::set(true);
         img.map_err(|e| format!("copy: {e}"))?;
         if cache_keys(file).0.is_empty() {
@@ -2807,7 +2807,7 @@ fn the_reference_standing_in_is_never_stored_as_the_merged_photo() {
     });
 }
 
-/// B6: an ordinary photo that comes into the library after a merged photo was removed never takes its id; ⌘Z brings
+/// An ordinary photo that comes into the library after a merged photo was removed never takes its id; ⌘Z brings
 /// the merged photo back.
 #[test]
 fn a_new_photo_does_not_take_the_place_of_a_removed_merge() {
@@ -2815,7 +2815,7 @@ fn a_new_photo_does_not_take_the_place_of_a_removed_merge() {
     passes(&[Create(0b0011100), JobsFinish, Wait(70), Paint(3), JobsFinish, Wait(70), Remove(true), Wait(7), NewPhoto, Wait(7), Undo, JobsFinish, Photo(7), Wait(70), NewPhoto, Wait(70)]);
 }
 
-/// B8: a panic inside a merge is a failed merge – nothing stays locked: the job is not alive, the photo not "being
+/// A panic inside a merge is a failed merge – nothing stays locked: the job is not alive, the photo not "being
 /// created", the title bar shows no merge, the next merge takes its turn; a batch goes on with its next bracket.
 #[test]
 fn a_panic_in_a_merge_locks_nothing() {
@@ -2865,7 +2865,7 @@ fn a_waiting_undo_ends_when_the_photo_is_removed() {
     passes(&[Create(30), Undo, Remove(false), JobStep(2), Undo, JobStep(0), Wait(7), JobsFinish, Photo(7), Wait(70)]);
 }
 
-/// B11: ⌘Z while the first computation runs waits for that job; a change that arrives before the job ends overtakes
+/// ⌘Z while the first computation runs waits for that job; a change that arrives before the job ends overtakes
 /// it (the job ends without a word). The ⌘Z is carried out then – it does not stay waiting (and fire at some later
 /// failure of the photo).
 #[test]
@@ -2882,7 +2882,7 @@ fn a_waiting_undo_is_carried_out_when_its_job_is_overtaken() {
     });
 }
 
-/// B9: the results of a batch get their automatic tone when they are computed, not when they are opened first – the
+/// The results of a batch get their automatic tone when they are computed, not when they are opened first – the
 /// tile and an export from the grid show what Develop shows; opening changes nothing.
 #[test]
 fn batch_results_get_their_automatic_tone_unseen() {
@@ -2920,7 +2920,7 @@ fn batch_results_get_their_automatic_tone_unseen() {
     }));
 }
 
-/// H3: a cached result whose full resolution does not read (damaged file) is computed again when it is needed; before,
+/// A cached result whose full resolution does not read (damaged file) is computed again when it is needed; before,
 /// it counted as done and zooming in failed for good.
 #[test]
 fn a_damaged_result_is_computed_again() {
@@ -2942,6 +2942,6 @@ fn a_damaged_result_is_computed_again() {
     });
 }
 
-/// Tests of the fourth audit that show open findings (ignored).
+/// Further checks; the ones that show open findings are ignored.
 #[path = "hdr_audit4_test.rs"]
 mod audit4;

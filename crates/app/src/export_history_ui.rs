@@ -65,7 +65,7 @@ impl App {
             self.set_export_dir(e.dir.clone());
         }
         self.export_naming_commit(&before);
-        self.export_requested(ctx, items);
+        self.export_requested_again(ctx, items);
     }
 
     /// VERLAUF: the last exports, the open one in a frame with its folder and "Erneut exportieren".

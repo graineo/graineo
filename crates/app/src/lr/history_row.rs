@@ -1,5 +1,4 @@
-//! Rows of a history list (import runs, exports) and the quiet state line under a main button (design "Verlauf",
-//! 15.12.2026): one run = one 24 pt row in a fixed grid, date · name · count (right-aligned) · one status mark [· ⏏].
+//! Rows of a history list (import runs, exports) and the quiet state line under a main button: one run = one 24 pt row in a fixed grid, date · name · count (right-aligned) · one status mark [· ⏏].
 //! Nothing wraps and nothing else is said in the row: the details are the tooltip. An opened row stands in a frame
 //! ([`history_open`]); "n geändert · n offen ⋯" is one line ([`state_line`]).
 

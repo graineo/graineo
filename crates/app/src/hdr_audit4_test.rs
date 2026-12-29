@@ -1,9 +1,9 @@
-//! Fourth audit of "HDR zusammenfügen" (before 1.5.0): one test per finding, stating the behaviour that is expected.
+//! Checks of "HDR zusammenfügen": one test per finding, stating the behaviour that is expected.
 //! The findings that are fixed run with the suite; the ones still open are ignored (run them with `-- --ignored`).
 
 use super::*;
 
-/// F1: deleting the photos of a bracket warns that their merged photo "stays with its finished picture" and only
+/// Deleting the photos of a bracket warns that their merged photo "stays with its finished picture" and only
 /// cannot be changed or computed again. But a merged photo whose reference frame is gone cannot be opened or
 /// exported at all, although its full result is in the cache: the camera data is read from the reference file.
 #[test]
@@ -49,7 +49,7 @@ fn a_cached_result_survives_the_loss_of_its_reference() {
     });
 }
 
-/// F4: a real file that appears in the folder under the name the merged photo is addressed by (`<stem>-HDR.dng`, the
+/// A real file that appears in the folder under the name the merged photo is addressed by (`<stem>-HDR.dng`, the
 /// name other programs give their HDR DNGs as well) never comes into the library: the sync finds the name taken and
 /// says nothing.
 #[test]
@@ -75,7 +75,7 @@ fn a_file_with_the_name_of_a_merged_photo_comes_into_the_library() {
     });
 }
 
-/// F5: the brackets of "Alle Reihen zusammenfügen …" are listed (and computed) in the order of the exposure time of
+/// The brackets of "Alle Reihen zusammenfügen …" are listed (and computed) in the order of the exposure time of
 /// their darkest frame instead of the order they were shot in.
 #[test]
 fn brackets_of_a_batch_are_listed_in_shooting_order() {
@@ -102,7 +102,7 @@ fn brackets_of_a_batch_are_listed_in_shooting_order() {
     assert_eq!(groups[0].rows[0].name, "A1", "the bracket shot first comes first");
 }
 
-/// F2: "Sicherung ansehen" starts the app on a copy of an older library ([`library::db_path`] is that copy) – with the
+/// "Sicherung ansehen" starts the app on a copy of an older library ([`library::db_path`] is that copy) – with the
 /// same merge cache. Thirty seconds after its start the cache is tidied against the library at hand
 /// (`rawdev::merged::sweep`): the results of every merged photo the backup does not know (made after it) are removed,
 /// also those that cannot be merged again because a source is not reachable. The test puts an older copy of the
@@ -144,7 +144,7 @@ fn looking_at_an_older_backup_keeps_the_results_of_newer_merges() {
     });
 }
 
-/// F0: at full resolution an area ("Geister entfernen") takes its pixels from the RAW of its frame. When that file
+/// At full resolution an area ("Geister entfernen") takes its pixels from the RAW of its frame. When that file
 /// cannot be read while the result is computed and the base of the merge is in the cache, the area was silently left
 /// out of the full resolution and the result stored as complete. Now: the tool takes no change while a source is
 /// gone, a computation that needs the file fails with its name and stores nothing, and with the source back the
@@ -203,7 +203,7 @@ fn an_area_is_never_left_out_of_the_full_resolution_silently() {
     });
 }
 
-/// F6: ⌫ / "In den Papierkorb legen …" and "Abgelehnte Fotos löschen" with a merged photo among the photos: it is
+/// ⌫ / "In den Papierkorb legen …" and "Abgelehnte Fotos löschen" with a merged photo among the photos: it is
 /// skipped with the reason "Zustand unbekannt" (shown with its internal name "….dng"). Nothing says that a merged
 /// photo has no file and leaves through "HDR entfernen (Quellen bleiben)".
 #[test]
@@ -256,7 +256,7 @@ fn confirming_the_removal_undoes_the_step_of_that_photo() {
     });
 }
 
-/// QA window run 9, M2: "Abbrechen" while the full resolution of a new merge is computed keeps the photo with its
+/// "Abbrechen" while the full resolution of a new merge is computed keeps the photo with its
 /// preview – and it stays that way. Before, the full resolution was merged "ahead" two seconds later, unasked, while
 /// the status line still said "HDR abgebrochen".
 #[test]
@@ -281,7 +281,7 @@ fn a_cancelled_full_resolution_is_not_computed_unasked() {
         if !(line.starts_with("Vorschau aktuell · volle Auflösung abgebrochen") || line.starts_with("Nicht aktuell")) {
             return Err(format!("status \"{line}\""));
         }
-        // asked for (a print, the contact sheet: `engine::jobs::load_for_output`): computed as well (cross-check N3: the print
+        // asked for (a print, the contact sheet: `engine::jobs::load_for_output`): computed as well (before: the print
         // failed with "cancelled", because its document did not count as asked for)
         {
             let path = lab.hdr_path.clone().ok_or("no path")?;

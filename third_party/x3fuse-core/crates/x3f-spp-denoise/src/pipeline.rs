@@ -1,4 +1,4 @@
-//! Neutral color-export tile orchestration from the native tile processor.
+//! Neutral color-export tile orchestration.
 
 use crate::wasm_fma::denoise::Fma as _;
 use std::ops::Range;
@@ -253,7 +253,7 @@ impl Pipeline {
         }
     }
 
-    /// The native per-export range LUT used by both bilateral overloads.
+    /// The per-export range LUT used by both bilateral filters.
     pub fn exp_lut(&self) -> &[f32; LUT_LEN] {
         self.exp_lut.as_slice().try_into().unwrap()
     }

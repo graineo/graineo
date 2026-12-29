@@ -134,7 +134,7 @@ fn other_photo_gets_rules_not_rasters() {
     assert!(none.is_none());
 }
 
-/// Looking up a segment map is a name comparison, not a hash over every map in memory (review 1.3.0, logic M3: it ran
+/// Looking up a segment map is a name comparison, not a hash over every map in memory (before: it ran
 /// in the UI thread each frame). Measured with six maps of 1024 × 683; prints the time per lookup.
 #[test]
 #[ignore]

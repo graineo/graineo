@@ -355,7 +355,7 @@ impl App {
 }
 
 /// Lightroom's develop history of the photo (from the catalog): one folded line "In Lightroom: n Schritte (from – to)",
-/// unfolded the names and dates. Not clickable: Lightroom's states are not graineo's (only shown, see the concept).
+/// unfolded the names and dates. Not clickable: Lightroom's states are not graineo's (only shown).
 fn lightroom_rows(ui: &mut egui::Ui, steps: &[(String, i64)]) {
     let Some(last) = steps.last() else { return };
     let id = ui.make_persistent_id("verlauf-lightroom");

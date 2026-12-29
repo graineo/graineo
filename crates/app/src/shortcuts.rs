@@ -279,7 +279,7 @@ pub const ALL: &[Shortcut] = &[
     g("arrows", E, "← / →", "vorheriges / nächstes Foto"),
     g("strip_home_end", E, "Pos1 / Ende", "erstes / letztes Foto des Filmstreifens (⇧: Auswahl erweitern)"),
     g("strip_page", E, "Bild↑ / Bild↓", "eine Filmstreifenbreite zurück / vor (⇧: Auswahl erweitern)"),
-    ts("stack_step_single", E, A, &[Key::ArrowLeft, Key::ArrowRight], "vorheriges / nächstes Foto mit gleichem Zoom, auch in zugeklappte Serien hinein (sie schließen sich wieder, wenn man sie verlässt)"),
+    ts("stack_step_single", E, A, &[Key::ArrowLeft, Key::ArrowRight], "vorheriges / nächstes Foto, auch in zugeklappte Serien hinein (sie schließen sich wieder, wenn man sie verlässt)"),
     t("stack_toggle_single", E, N, Key::S, "Serie/Stapel des aktiven Fotos auf-/zuklappen (Filmstreifen)"),
     t("stack_open_enter", E, N, Key::Enter, "zugeklappte Serie im Filmstreifen aufklappen (wie Doppelklick)"),
     t("zoom", E, N, Key::Z, "Zoom umschalten: Einpassen ↔ zuletzt benutzte Stufe (auch Leertaste)"),

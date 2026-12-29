@@ -1,4 +1,4 @@
-//! Audit 1.10: a damaged `library.sqlite` is refused and left exactly as it is (never replaced by an empty
+//! A damaged `library.sqlite` is refused and left exactly as it is (never replaced by an empty
 //! library), whatever the damage: truncated in the middle, header destroyed.
 
 use std::path::PathBuf;

@@ -1,5 +1,4 @@
-//! Placeholder editor, shared by the import subfolders and the export file name / folder (concept import/export,
-//! section 7). Shown as a sheet by its window (steps 4 and 6); this module only draws it into a given `Ui`.
+//! Placeholder editor, shared by the import subfolders and the export file name / folder. Shown as a sheet by its window; this module only draws it into a given `Ui`.
 //!
 //! - the pattern as one field: typed text in frameless text edits (cursor, selection, copy and input methods work as
 //!   in every field), placeholders as tinted marks ([`lr::token`]) between them. ⌫ at the start of a text removes the

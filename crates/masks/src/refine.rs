@@ -6,8 +6,8 @@
 //!   box means only (as the guided filter of the tone equaliser). Where the mask is flat (all 0 or all 1 in the
 //!   window) the filter changes nothing, so it only acts in the band around the edge.
 //! - **Masks with a raster from an image analysis** (subject, people, click selection, depth segments, sky, person
-//!   parts): no guided filter (patent review: automatic segmentation + guided filter + separate adjustment is claimed).
-//!   **Not used by the program**: [`snap`] below was built as the replacement and measured (`graineo-dev
+//!   parts): no guided filter; such masks keep the edge the analysis gives them.
+//!   **Not used by the program**: [`snap`] below was built as an alternative and measured (`graineo-dev
 //!   mask-refine`, test photos with sky against a reference): it brought no gain (the strongest edge in the band is
 //!   often a cloud or colour edge instead of the object's edge; boundary F-score and IoU fell), so such masks keep
 //!   their edge and the slider is locked for them. The construction, kept for the measurement: sure inside and sure outside are the
@@ -362,7 +362,7 @@ mod tests {
         }
     }
 
-    /// The tiles give the result of the whole picture (review 1.3.0, logic M4: memory): bitwise for a picture of one
+    /// The tiles give the result of the whole picture (the tiles only save memory): bitwise for a picture of one
     /// tile, within 1e-6 (rounding of the running sums) across tiles, for soft and hard edges, gradients over the whole
     /// picture, flat tiles and odd sizes.
     #[test]

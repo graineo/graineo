@@ -188,14 +188,18 @@ fn implausible(data: &[f32], white: &[f32]) -> bool {
     over * 4 > n
 }
 
-/// The file as a rawler source: memory-mapped natively; on WebAssembly (no mmap) read into memory, through the
-/// same file source as the Sigma reader (browser: bytes of the picked file; WASI: the file system).
+/// The file as a rawler source, read into memory (never mapped: a file cut short meanwhile would end the program); on
+/// WebAssembly through the same file source as the Sigma reader (browser: bytes of the picked file; WASI: the file system).
+/// A file that got shorter while it was read counts as damaged ([`DAMAGED`]).
 fn open_source(path: &Path) -> Result<RawSource> {
     #[cfg(not(target_arch = "wasm32"))]
     let source = RawSource::new(path);
     #[cfg(target_arch = "wasm32")]
     let source = wasm_read(path).map(|b| RawSource::new_from_shared_vec(std::sync::Arc::new(b)).with_path(path));
-    source.map_err(|e| Error::Rawler(format!("{}: {e}", path.display())))
+    source.map_err(|e| match e.kind() {
+        std::io::ErrorKind::UnexpectedEof => Error::Rawler(format!("{DAMAGED}: {}: {e}", path.display())),
+        _ => Error::Rawler(format!("{}: {e}", path.display())),
+    })
 }
 
 /// Bytes of a file on WebAssembly: the host program's file source (set once with [`set_file_source`]), else
@@ -399,7 +403,7 @@ fn illu_name(i: &Illuminant) -> String {
 }
 
 impl RawFile {
-    /// Open the file and decode the sensor data (the file is only read, via mmap).
+    /// Open the file and decode the sensor data (the file is only read).
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         let source = open_source(path)?;

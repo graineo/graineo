@@ -326,7 +326,7 @@ pub fn local_time(s: i64) -> LocalTime {
 }
 
 /// Browser (WebAssembly): no time zone data in the program; UTC for now (the browser's offset comes with the
-/// runner of the web version, phase 2).
+/// runner of the web version).
 #[cfg(target_family = "wasm")]
 pub fn local_time(s: i64) -> LocalTime {
     let days = s.div_euclid(86400);

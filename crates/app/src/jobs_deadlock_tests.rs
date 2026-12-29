@@ -5,7 +5,7 @@
 //! preprocessing of the same file runs twice at the same time (`pools::recomputations`).
 //!
 //! Needs `GRAINEO_DATA_DIR` and X3F files (`GRAINEO_TEST_X3F`, separated by `;`, otherwise the files in
-//! `GRAINEO_TEST_MERRILL_DIR` and `testbilder/`, only read); skipped without them.
+//! `GRAINEO_TEST_MERRILL_DIR` and the test pictures, only read); skipped without them.
 
 use engine::jobs::*;
 use develop::Settings;
@@ -22,7 +22,7 @@ fn x3f_files() -> Vec<PathBuf> {
         return v.split(';').map(PathBuf::from).filter(|p| p.is_file()).collect();
     }
     let merrill = std::env::var_os("GRAINEO_TEST_MERRILL_DIR").map(PathBuf::from).unwrap_or_default();
-    // testbilder/: next to the free RAWs (GRAINEO_TEST_RAW_DIR=…/testbilder/signature-edits) or in the repository
+    // next to the free RAWs (GRAINEO_TEST_RAW_DIR) or in the checkout
     let pictures = engine::env::var_os("GRAINEO_TEST_RAW_DIR")
         .and_then(|d| PathBuf::from(d).parent().map(PathBuf::from))
         .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testbilder"));

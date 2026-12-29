@@ -527,6 +527,8 @@ fn apply_photo(tx: &Connection, db: &Db, ctx: &Ctx, image: i64, p: &ForeignPhoto
     let (stars, flag, label, file, caption): (i64, i64, i64, i64, Option<String>) =
         tx.query_row("SELECT stars, flag, label, file, caption FROM image WHERE id = ?1", [image], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map_err(f)?;
     let title: Option<String> = tx.query_row("SELECT title FROM image_meta WHERE image = ?1", [image], |r| r.get(0)).optional().map_err(f)?.flatten();
+    // a text emptied in graineo stays empty (`text_fields::Own::Cleared`)
+    let (title_cleared, caption_cleared) = (title.as_deref() == Some(""), caption.as_deref() == Some(""));
     let own = Values {
         stars: Some(stars.clamp(0, 5) as u8),
         flag: Some(flag.clamp(-1, 1) as i8),
@@ -583,11 +585,11 @@ fn apply_photo(tx: &Connection, db: &Db, ctx: &Ctx, image: i64, p: &ForeignPhoto
         // a catalog taken over by the user is a change like any other: a later reading of a sidecar (Foto/XMP-Datei) does not replace it
         crate::keywords::set_ids(db, image, &ids, now, true)?;
     }
-    if let Some(t) = &s.title {
+    if let Some(t) = s.title.as_ref().filter(|_| !title_cleared) {
         let t = (!t.is_empty()).then_some(t.as_str());
         tx.execute("INSERT INTO image_meta(image, title) VALUES(?1, ?2) ON CONFLICT(image) DO UPDATE SET title = excluded.title", params![image, t]).map_err(f)?;
     }
-    if let Some(c) = &s.caption {
+    if let Some(c) = s.caption.as_ref().filter(|_| !caption_cleared) {
         let c = (!c.is_empty()).then_some(c.as_str());
         tx.execute("UPDATE image SET caption = ?2, changed = ?3 WHERE id = ?1", params![image, c, now]).map_err(f)?;
     }

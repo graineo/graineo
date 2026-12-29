@@ -288,7 +288,8 @@ pub fn xmp_packet(f: &OwnFields) -> Option<String> {
         body.push_str(&alt("dc:rights", c));
     }
     if let Some(c) = creator {
-        body.push_str(&format!("<dc:creator><rdf:Seq><rdf:li>{}</rdf:li></rdf:Seq></dc:creator>", xml(c)));
+        let li: String = c.split(';').map(str::trim).filter(|n| !n.is_empty()).map(|n| format!("<rdf:li>{}</rdf:li>", xml(n))).collect();
+        body.push_str(&format!("<dc:creator><rdf:Seq>{li}</rdf:Seq></dc:creator>"));
     }
     // the further IPTC texts (contact parts in their struct)
     let mut contact = String::new();

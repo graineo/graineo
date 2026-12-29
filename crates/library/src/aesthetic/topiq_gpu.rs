@@ -12,7 +12,7 @@
 //! - **Failures:** any GPU error during a photo (counted by `pools`: validation, out of memory, lost device, discarded
 //!   work), a replaced device, values that are not finite: `Err`, and the caller computes the photo on the processor
 //!   ([`super::topiq_engine`]). Results differ from the processor only by rounding (order of sums, `exp`, the error
-//!   function), see the tests and docs/analyse-topiq-tempo-2026-12-11.md.
+//!   function), see the tests.
 
 use std::collections::HashMap;
 

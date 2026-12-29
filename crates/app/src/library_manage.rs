@@ -81,7 +81,7 @@ pub(super) enum Undo {
     /// shown versions of RAW+JPEG pairs changed: their states before (library_pair_view.rs)
     Pair { label: String, before: Vec<(i64, library::pair_version::Shown)> },
     /// a descriptive text set in METADATEN (library_text_edit.rs): the values before
-    Texts { label: String, field: library::meta_fields::FieldId, before: Vec<(i64, Option<String>)>, viewed: Vec<(std::path::PathBuf, Option<String>)> },
+    Texts { label: String, field: library::meta_fields::FieldId, before: Vec<(i64, library::text_fields::Own)>, viewed: Vec<(std::path::PathBuf, library::text_fields::Own)> },
     /// "Metadaten einfügen" (metadata_copy_ui.rs): the targets' values before
     Metadata { label: String, undo: library::metadata_copy::Undo },
     /// keywords or pasted metadata of viewed photos (view_folder_meta.rs): their sidecars before
@@ -520,7 +520,6 @@ impl LibraryView {
             let list = db.collections_shown(crate::apple_photos_ui::shown()).unwrap_or_default();
             self.set_collections(list);
         }
-        self.smart_counts.clear();
         let gone = match self.source {
             Source::Collection(id) | Source::Smart(id) => !self.collections.iter().any(|c| c.id == id),
             _ => false,

@@ -1329,7 +1329,7 @@ impl LibraryView {
 mod tests {
     use super::*;
 
-    /// Review N3: a half-typed "or" or an open quotation mark must not change the neighbouring parts of the rule.
+    /// A half-typed "or" or an open quotation mark must not change the neighbouring parts of the rule.
     #[test]
     fn rule_text_is_self_contained() {
         assert_eq!(rule_text("foo |"), "foo");

@@ -1,4 +1,4 @@
-//! The hosts a section of a tray is drawn in (1.8.0 rebuild). Where a
+//! The hosts a section of a tray is drawn in. Where a
 //! section lies is the model's ([`super::model::SectionsState::place_of`], asked per frame by `section_dock::place`);
 //! how it is set there is one host each, and all three draw the same section ([`super::Section`], header
 //! [`super::head`], card [`super::card`]):

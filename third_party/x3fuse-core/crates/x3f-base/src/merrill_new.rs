@@ -2,13 +2,13 @@
 //!
 //! `GRAINEO_MERRILL_NEW` is a comma-separated list of parts that use their alternative form instead
 //! of the default one: `sharpness`, `filllight`, `hc`, `fringe`, `ca`, `noise` (together: `edge_parts`),
-//! `outliers`, `highlights`, or `all`. Without the variable everything stays as today (bit-identical).
+//! `outliers`, or `all`. Without the variable everything stays as today (bit-identical).
 //! The switch exists for comparing the two forms; the default is unchanged.
 
 /// Parts grouped under `edge_parts`.
 pub const EDGE_PARTS: [&str; 6] = ["sharpness", "filllight", "hc", "fringe", "ca", "noise"];
 /// All parts.
-pub const ALL: [&str; 8] = [
+pub const ALL: [&str; 7] = [
     "sharpness",
     "filllight",
     "hc",
@@ -16,7 +16,6 @@ pub const ALL: [&str; 8] = [
     "ca",
     "noise",
     "outliers",
-    "highlights",
 ];
 
 /// Name of the environment variable.

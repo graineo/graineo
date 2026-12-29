@@ -1,4 +1,4 @@
-//! Sort and filter at the filmstrip, in every module (1.9.0, concept docs/konzepte/filmstreifen-filter.html).
+//! Sort and filter at the filmstrip, in every module.
 //!
 //! The funnel in the filmstrip header is a button: it opens a small field above the filmstrip with the sort order
 //! (as in the library) and the filters needed while looking through photos (flag, minimum stars, label). Next to it

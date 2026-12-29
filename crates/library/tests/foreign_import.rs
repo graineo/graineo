@@ -142,12 +142,18 @@ fn capture_one_first_import_and_again() {
     // the takeover is not "Zuletzt importiert" (like Lightroom's)
     assert_eq!(db.last_import(), None);
 
+    // a title emptied in graineo stays empty when the catalog is imported again
+    let titled = photo(&db, 9, 2);
+    assert_eq!(db.title_of(titled).as_deref(), Some("Titel 9c"));
+    library::text_fields::set(&db.conn, &[titled], library::meta_fields::FieldId::Title, None).unwrap();
+
     // importing again: no duplicates, nothing new
     let images = count(&db, "SELECT count(*) FROM image");
     let r2 = run(&db, &p);
     assert_eq!((r2.photos.added, r2.photos.present, r2.copies.added, r2.copies.present), (0, 27, 0, 3), "{r2:?}");
     assert_eq!(count(&db, "SELECT count(*) FROM image"), images);
     assert_eq!(r2.conflict_count, 0);
+    assert_eq!(library::text_fields::own(&db.conn, titled, library::meta_fields::FieldId::Title), library::text_fields::Own::Cleared);
     assert_eq!(members("Garten"), 5);
     assert_eq!(count(&db, "SELECT count(*) FROM collection WHERE name = 'Garten'"), 1);
     assert!(std::fs::read_dir(d.join("Imported/2026/03/14/1")).unwrap().count() == 12, "no second copies");
@@ -353,7 +359,7 @@ fn dxo_master_and_copy() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// Scenario A: "Begleitdateien einlesen …" also reads a `.dop` beside the photo (label kept raw, stars where none).
+/// "Begleitdateien einlesen …" also reads a `.dop` beside the photo (label kept raw, stars where none).
 #[test]
 fn sidecar_reading_takes_dop_labels() {
     let d = temp("beside");

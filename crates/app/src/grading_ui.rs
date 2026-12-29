@@ -1,5 +1,5 @@
 //! Section "Farbtonung" (colour grading) in Edit: one shared circle with the points shadows, midtones, highlights and
-//! global (layout "C", user 03.12.2026), or the three classic wheels (menu ⋮ → "Drei Räder", remembered in
+//! global, or the three classic wheels (menu ⋮ → "Drei Räder", remembered in
 //! `settings.json` as `gradingView`).
 //!
 //! Circle: a shape choice on top (free, one hue, analogous, complementary, split, triad; [`crate::grading_shape`]),
@@ -243,8 +243,7 @@ pub fn body(ui: &mut egui::Ui, s: &mut Settings, d: &Settings, index: usize) {
         }
     }
     // luminance = brilliance per range (process 2 or later; none for global)
-    let lum_ok = develop::process::modern(s) && sel != GLOBAL;
-    ui.add_enabled_ui(lum_ok, |ui| {
+    lr::locked(ui, crate::lock_reason::grading_luminance(s, sel == GLOBAL).as_deref(), |ui| {
         let i = sel.min(2);
         let mut l = (s.grade_fine.brilliance[i] * 100.0) as f64;
         if lr::slider_hint(ui, "Luminanz", &mut l, -100.0..=100.0, 0.0, 1.0, "Hebt oder senkt die Helligkeit dieses Tonbereichs, gegen eine ausgewaschene Tönung (ab Bildberechnung 1.7)") {

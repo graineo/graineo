@@ -1,4 +1,4 @@
-//! Darkroom, phase 2: compare. A drag slider (wipe) shows a second state of the same
+//! Darkroom: compare. A drag slider (wipe) shows a second state of the same
 //! photo on the left, the current one on the right:
 //!
 //! - **Without film**: Sigma/camera development (film off) against the current film.
@@ -206,7 +206,7 @@ impl Compare {
             // 100 % view: left side at full resolution
             crate::paint_src_quad(&painter.with_clip_rect(clip), id, region, frame, image, tint);
         } else if let (true, Some((_, t))) = (ready, self.tex.as_ref()) {
-            crate::paint_src_quad(&painter.with_clip_rect(clip), t.id(), src, frame, image, tint);
+            crate::paint_src_quad(&painter.with_clip_rect(clip), photo_minify::averaged(t.id()), src, frame, image, tint);
         }
         let line = Stroke::new(1.5, crate::lr::overlay(230));
         painter.line_segment([Pos2::new(x, b.top()), Pos2::new(x, b.bottom())], line);

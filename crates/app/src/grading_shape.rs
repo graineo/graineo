@@ -14,7 +14,7 @@
 //! The shape is a state of the interface only (never stored with the edit): a photo opens with "Frei" unless its
 //! angles fit a shape exactly ([`detect`]). The image calculation is unchanged: the points are the three wheel values.
 
-// not wired into the section yet: the layout (wheels, shared circle or both) is decided on a mock-up first
+// not wired into the section yet
 #![allow(dead_code)]
 
 use develop::harmony;

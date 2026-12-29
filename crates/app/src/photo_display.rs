@@ -70,6 +70,7 @@ pub fn init_state(rs: egui_wgpu::RenderState) {
                 crate::crash_log::note_device_lost(format!("{reason:?}: {message}"));
             }
         });
+        rs.renderer.write().set_averaging(photo_minify::suited_to(&a));
         let _ = RENDER_STATE.set(rs);
     }
 }
@@ -274,7 +275,7 @@ const UPLOAD_CHUNK_BYTES: usize = 16 << 20;
 /// `Queue::write_texture` copies the whole picture into its staging memory while it holds the queue's lock of pending
 /// writes, which every frame of the window needs for its own submit: for a large photo uploaded from a background job
 /// (tens to hundreds of MB, slow under memory pressure) the window stood still until the copy was done – seconds up to
-/// minutes (QA 10, H-1). Here the pixels go into buffers mapped at creation (no lock of the queue held while they are
+/// minutes. Here the pixels go into buffers mapped at creation (no lock of the queue held while they are
 /// copied), in bands of at most [`UPLOAD_CHUNK_BYTES`]; the queue is only taken for the short submit of the copy
 /// commands.
 fn upload_pixels(rs: &egui_wgpu::RenderState, texture: &wgpu::Texture, data: &[u8], row_bytes: usize, w: usize, h: usize) {

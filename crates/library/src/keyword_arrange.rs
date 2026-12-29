@@ -512,7 +512,7 @@ mod tests {
         db.conn.execute_batch("DROP TABLE IF EXISTS search_word; CREATE TABLE search_word(x);").unwrap();
     }
 
-    /// Regression (review 1.2.0, H1): a failure after the move never deletes the new parent term (that cascaded to the
+    /// Regression: a failure after the move never deletes the new parent term (that cascaded to the
     /// selected keywords and their assignments). The change stands, ⌘Z works, the failure is a warning.
     #[test]
     fn new_parent_failure_after_move_loses_nothing() {
@@ -543,7 +543,7 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
-    /// Regression (review 1.2.0, M1): deleting with everything below commits; a broken search index afterwards keeps
+    /// Regression: deleting with everything below commits; a broken search index afterwards keeps
     /// the ⌘Z step (warning instead of an error).
     #[test]
     fn delete_failure_after_commit_keeps_undo() {
@@ -623,7 +623,7 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
-    /// Review 1.2.0, M3: a bare name that exists twice, or a partial term that also finds other keywords, is not
+    /// A bare name that exists twice, or a partial term that also finds other keywords, is not
     /// rewritten (the collection would show other photos); the collection is named. Unique terms follow and are
     /// counted; ⌘Z takes them back in the same step.
     #[test]
@@ -736,7 +736,7 @@ mod tests {
         assert!(export_marks(&db.conn).unwrap().is_empty());
         manage::undo(&db, &s).unwrap();
         assert_eq!(export_marks(&db.conn).unwrap(), HashSet::from([4]));
-        // review 1.2.0, N7: a mark taken away stays away after a Lightroom import ("INSERT OR IGNORE … export 0")
+        // A mark taken away stays away after a Lightroom import ("INSERT OR IGNORE … export 0")
         let s = set_export(&db, &[4], true).unwrap();
         db.conn.execute("INSERT OR IGNORE INTO keyword_option(keyword, export) VALUES(4, 0)", []).unwrap();
         assert!(export_marks(&db.conn).unwrap().is_empty());
@@ -751,7 +751,7 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
-    /// Smart collections follow a rename and a merge (decision 7 B); ⌘Z takes the old rule back.
+    /// Smart collections follow a rename and a merge; ⌘Z takes the old rule back.
     #[test]
     fn smart_rules_follow_rename_and_merge() {
         let (d, db) = library();
@@ -794,7 +794,7 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
-    /// Review 1.2.0, N8: "Marken aus Lightroom übernehmen" refuses another catalog than the one the library came from
+    /// "Marken aus Lightroom übernehmen" refuses another catalog than the one the library came from
     /// (its ids collide), as the import does.
     #[test]
     fn export_marks_refuse_another_catalog() {

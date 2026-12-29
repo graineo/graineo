@@ -3,7 +3,7 @@
 //! switching to the second, opening photos there: the image shown, the cache and the stored previews always belong to
 //! the photo of their entry.
 //!
-//! Needs `GRAINEO_DATA_DIR` and free test RAWs (`testbilder/signature-edits` or `GRAINEO_TEST_RAW_DIR`); skipped
+//! Needs `GRAINEO_DATA_DIR` and free test RAWs (`GRAINEO_TEST_RAW_DIR`); skipped
 //! without them. Run single-threaded (`--test-threads=1`): it sets up its own library.
 
 use crate::*;

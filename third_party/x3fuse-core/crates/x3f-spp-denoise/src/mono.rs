@@ -1,19 +1,17 @@
-//! Monochrome branch of the Merrill denoise: the native monochrome denoise,
-//! which native Stage2 calls instead of the tiled denoise when the
-//! host's monochrome flag is set.
+//! Monochrome branch of the Merrill denoise: the denoise that
+//! Stage2 runs instead of the tiled denoise for a monochrome photo.
 //!
-//! It runs four threaded workers over the whole image, in this order:
+//! It runs four steps over the whole image, in this order:
 //! - RGB-to-intensity mixing → [`hn`]: RGB to one intensity plane
-//!   with the `m_ColorMixing` weights.
+//!   with the B/W mixer weights.
 //! - Mono BCS (column offset matching) → [`bcs`].
-//! - Fast bilateral filter → [`hist_bilateral`]: the native histogram
-//!   bilateral filter, mono overload.
-//! - Despeckle and sharpen → the native despeckle, then the B/W
+//! - Fast bilateral filter → [`hist_bilateral`]: the histogram
+//!   bilateral filter, mono form.
+//! - Despeckle and sharpen → the despeckle, then the B/W
 //!   sharpen, both in [`sharpen_bnw`].
 //!
-//! Each kernel is checked bit for bit against the native library through the
-//! native harness; the whole orchestration is checked against a native
-//! monochrome-denoise harness.
+//! Each kernel is checked bit for bit against stored reference values,
+//! and so is the whole orchestration.
 
 pub mod bcs;
 pub mod hist_bilateral;
@@ -37,7 +35,7 @@ pub struct MonoNoise {
     pub bcs_filter_size: u32,
     /// BCS threshold scale index.
     pub bcs_scale_index: u32,
-    /// `m_ColorMixing` as stored by the host.
+    /// The B/W mixer weights.
     pub color_mixing: [f64; 3],
     /// The normalized white balance from the native parameter setup.
     pub white_balance: [f64; 3],
@@ -55,7 +53,7 @@ pub struct MonoDenoiseArgs {
     pub adjust_noise: bool,
 }
 
-/// Number of worker-pool row bands: from 8 down while `rows / 40 / n < 2`,
+/// Number of row bands: from 8 down while `rows / 40 / n < 2`,
 /// never below 2 (all in f32, as native).
 fn band_count(rows: usize) -> u32 {
     let per = rows as u32 as f32 / 40.0;
@@ -236,7 +234,7 @@ mod tests {
             })
     }
 
-    /// Synthetic input generator of the native harness.
+    /// Synthetic input the reference values were computed from.
     fn synthetic(x: u32, y: u32, c: u32, seed: u32) -> f32 {
         let mut h = x.wrapping_mul(73_856_093)
             ^ y.wrapping_mul(19_349_663)

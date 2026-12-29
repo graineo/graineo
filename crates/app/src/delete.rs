@@ -835,7 +835,7 @@ impl App {
         let is_gone = |entries: &[crate::Entry], i: usize| entries.get(i).is_some_and(|e| gone.contains(&e.image));
         if self.current.as_ref().is_some_and(|c| is_gone(&self.entries, c.index)) {
             match self.delete_neighbor.and_then(|n| self.entries.iter().position(|e| e.image == n)) {
-                Some(n) => self.select(n, false),
+                Some(n) => self.select(n, true),
                 None => {
                     if let Some(c) = self.current.take() {
                         self.shown_doc.clear();

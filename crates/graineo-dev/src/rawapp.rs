@@ -104,8 +104,8 @@ pub fn run(file: &str, args: &[String]) -> Result<()> {
     // background, see rawdev::ai_denoise)
     if rawdev::ai_denoise::percent(&s) > 0 {
         let t = Instant::now();
-        doc.full_base_for(&s).map_err(|e| anyhow!(e))?;
-        println!("AIDENOISE\t{:.1} s\tready {}\t{}", t.elapsed().as_secs_f64(), rawdev::ai_denoise::ready(&doc), rawdev::ai_denoise::error_for(&doc.path).unwrap_or_default());
+        rawdev::ai_denoise::ensure(&doc, &s, &|| true).map_err(|e| anyhow!(e))?;
+        println!("AIDENOISE\t{:.1} s\tready {}\t{}", t.elapsed().as_secs_f64(), rawdev::ai_denoise::ready(&doc), rawdev::ai_denoise::error_for(&doc.path).map_or("", |f| f.text()));
     }
     // preview: first the detail stage (noise/lens), then measure slider runs
     let t = Instant::now();

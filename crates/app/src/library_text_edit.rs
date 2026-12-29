@@ -8,12 +8,15 @@
 
 use super::*;
 use library::meta_fields::FieldId;
+use library::text_fields::Own;
 
 /// The row being edited.
 pub(super) struct TextEdit {
     field: FieldId,
     image: i64,
     text: String,
+    /// the text the editor opened with: left as it was, nothing is written
+    start: String,
     /// the selected photos differ in this field
     mixed: bool,
     focused: bool,
@@ -70,11 +73,17 @@ impl LibraryView {
         } else {
             crate::tr("Bearbeiten").to_string()
         };
-        let r = if multiline(id) && !mixed && value != crate::info_fields::EMPTY {
-            lr::kv_row_lines(ui, label, value, MAX_LINES, &tip)
+        let empty = !mixed && value == crate::info_fields::EMPTY;
+        let mut copy = false;
+        let mut menu = |ui: &mut egui::Ui| copy |= lr::menu_item_why(ui, crate::tr("Feld kopieren"), "", !empty, &crate::lock_reason::source_empty());
+        let r = if multiline(id) && !mixed && !empty {
+            lr::kv_row_lines(ui, label, value, MAX_LINES, &tip, Some(&mut menu))
         } else {
-            lr::kv_row_tip(ui, label, value, true, &tip)
+            lr::kv_row_menu(ui, label, value, true, &tip, Some(&mut menu))
         };
+        if copy {
+            actions.push(Action::Status(self.copy_field(z.image, id)));
+        }
         if from_file {
             // a quiet mark at the right end of the row
             let g = ui.painter().layout_no_wrap(crate::tr("Datei").to_string(), egui::FontId::proportional(lr::SMALL_SIZE), lr::TEXT_DIM());
@@ -88,7 +97,7 @@ impl LibraryView {
         let test_open = crate::info_fields::test_hook().and_then(|t| t.open).is_some_and(|f| f == id) && !OPENED.swap(true, std::sync::atomic::Ordering::Relaxed);
         if r.clicked() || test_open {
             let start = if mixed || value == crate::info_fields::EMPTY { String::new() } else { value.to_string() };
-            self.text_edit = Some(TextEdit { field: id, image: z.image, text: start, mixed, focused: false });
+            self.text_edit = Some(TextEdit { field: id, image: z.image, text: start.clone(), start, mixed, focused: false });
         }
     }
 
@@ -131,7 +140,9 @@ impl LibraryView {
         });
         if let Some(take) = done {
             let e = self.text_edit.take().expect("edited row");
-            if take {
+            // an untouched field is no edit: a click into an empty one must not mark it as emptied, one into a value of
+            // the file must not make it graineo's
+            if take && e.text != e.start {
                 let text = e.text.trim_end_matches('\n').to_string();
                 self.commit_text(e.field, text, e.mixed, actions);
             }
@@ -168,7 +179,7 @@ impl LibraryView {
         let xmp = library::text_fields::xmp_name(id);
         let (cache, ctx) = (self.file_meta.clone(), self.quick_ctx.clone());
         // library and sidecars of viewed photos on the background writer; the values before come back for ⌘Z
-        let work = move |db: Option<&library::db::Db>| -> Result<(Vec<(i64, Option<String>)>, Vec<(std::path::PathBuf, Option<String>)>), String> {
+        let work = move |db: Option<&library::db::Db>| -> Result<(Vec<(i64, Own)>, Vec<(std::path::PathBuf, Own)>), String> {
             let before = match db {
                 Some(db) if !images.is_empty() => {
                     let before = library::text_fields::set(&db.conn, &images, id, value.as_deref())?;
@@ -185,7 +196,7 @@ impl LibraryView {
             }
             Ok((before, before_viewed))
         };
-        let finished = move |b: &mut LibraryView, actions: &mut Vec<Action>, r: Result<(Vec<(i64, Option<String>)>, Vec<(std::path::PathBuf, Option<String>)>), String>| match r {
+        let finished = move |b: &mut LibraryView, actions: &mut Vec<Action>, r: Result<(Vec<(i64, Own)>, Vec<(std::path::PathBuf, Own)>), String>| match r {
             Ok((before, viewed)) => {
                 b.text_generation += 1;
                 b.manage.push(library_manage::Undo::Texts { label: label.clone(), field: id, before, viewed });

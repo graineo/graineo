@@ -801,7 +801,31 @@ const KEEP_BASES: usize = 2;
 /// Keys used in this session per merged file, newest first: (results, bases).
 static USED: Mutex<Option<HashMap<i64, (Vec<String>, Vec<String>)>>> = Mutex::new(None);
 
+/// The sources of the bases used in this session, newest last ([`of_base`]).
+static BASE_SOURCES: Mutex<Vec<(String, Vec<PathBuf>)>> = Mutex::new(Vec::new());
+const KEEP_BASE_SOURCES: usize = 32;
+
+/// `src` with the frames the base `base_key` was merged from. The document of a merged photo and a job that asks for
+/// its frames can be at different states for a moment (a frame left out, taken back): the number of a frame means
+/// something in its own base only. `None`: a base not used in this session.
+pub fn of_base(src: &MergedSource, base_key: &str) -> Option<MergedSource> {
+    if src.base_key == base_key {
+        return Some(src.clone());
+    }
+    let g = BASE_SOURCES.lock().unwrap_or_else(|e| e.into_inner());
+    let sources = g.iter().find(|(k, _)| k == base_key)?.1.clone();
+    Some(MergedSource { sources, base_key: base_key.to_string(), ..src.clone() })
+}
+
 fn used(src: &MergedSource) {
+    {
+        let mut g = BASE_SOURCES.lock().unwrap_or_else(|e| e.into_inner());
+        g.retain(|(k, _)| *k != src.base_key);
+        g.push((src.base_key.clone(), src.sources.clone()));
+        if g.len() > KEEP_BASE_SOURCES {
+            g.remove(0);
+        }
+    }
     let mut g = USED.lock().unwrap_or_else(|e| e.into_inner());
     let (results, bases) = g.get_or_insert_with(HashMap::new).entry(src.file).or_default();
     for (list, key, keep) in [(results, &src.key, KEEP_RESULTS + 1), (bases, &src.base_key, KEEP_BASES + 1)] {

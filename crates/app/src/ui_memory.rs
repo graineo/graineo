@@ -1,5 +1,5 @@
-//! Remembers the rest of the interface across restarts (1.7, user 29.11.2026: "the app should remember all positions
-//! and states"): filmstrip and toolbar below the photo shown or hidden, the info bar's level (I), the tool of the
+//! Remembers the rest of the interface across restarts (all positions
+//! and states): filmstrip and toolbar below the photo shown or hidden, the info bar's level (I), the tool of the
 //! rail, the darkroom, and the window (size, place, maximised, full screen). One value
 //! `interfaceState` in `settings.json`, written only when it changed and no mouse button is held, on a background
 //! thread (as `panel_memory.rs`, which keeps the side panels, and `library_view_memory.rs`).

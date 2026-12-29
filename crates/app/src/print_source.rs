@@ -67,15 +67,16 @@ fn large_enough(img: &Image16, need: f64) -> bool {
 /// The developed photo `p` for a job with the template `t`, encoded in `space`: small when that is enough for its
 /// cells, otherwise in full resolution. `need`: the longest edge its cells need ([`needed_edge`] at the print's
 /// resolution), for the shape the layout assumed (`None`) or for the shape of a developed image (width, height).
-pub(crate) fn developed(p: &JobPhoto, t: &Template, space: graineo_color::Space, need: &dyn Fn(Option<(usize, usize)>) -> f64, full: &FullTurn) -> Result<Image16, String> {
+/// `keep_going` ends the wait for the neural denoising of its settings.
+pub(crate) fn developed(p: &JobPhoto, t: &Template, space: graineo_color::Space, need: &dyn Fn(Option<(usize, usize)>) -> f64, full: &FullTurn, keep_going: &(dyn Fn() -> bool + Sync)) -> Result<Image16, String> {
     if small_possible(need(None)) {
         // its true shape decides (a crop of the settings leaves fewer pixels than the layout's estimate tells)
-        if let Some(img) = small(p, t, space)?.filter(|img| large_enough(img, need(Some((img.width, img.height))))) {
+        if let Some(img) = small(p, t, space, keep_going)?.filter(|img| large_enough(img, need(Some((img.width, img.height))))) {
             return Ok(img);
         }
     }
     let _turn = full.lock().unwrap_or_else(|e| e.into_inner());
-    full_size(p, t, space)
+    full_size(p, t, space, keep_going)
 }
 
 fn output_source(p: &JobPhoto, t: &Template) -> Result<engine::jobs::OutputSource, String> {
@@ -99,16 +100,16 @@ fn checked(p: &JobPhoto, img: develop::Rgb16) -> Result<Image16, String> {
 /// The photo developed in full resolution through the export's rendering. Sigma photos take the exact base (from the
 /// disk cache, computed if missing), the same result as the developed photo and the export at best quality; other
 /// cameras and non-RAW files ignore the engine.
-fn full_size(p: &JobPhoto, t: &Template, space: graineo_color::Space) -> Result<Image16, String> {
+fn full_size(p: &JobPhoto, t: &Template, space: graineo_color::Space, keep_going: &(dyn Fn() -> bool + Sync)) -> Result<Image16, String> {
     let src = output_source(p, t)?;
-    let img = engine::jobs::render_for_output(&src, develop::export::Engine::Spp, space).map_err(|e| named(p, e))?;
+    let img = engine::jobs::render_for_output(&src, develop::export::Engine::Spp, space, keep_going).map_err(|e| named(p, e))?;
     checked(p, img)
 }
 
 /// The photo developed from its preview stage. `None`: no such way for this photo.
-fn small(p: &JobPhoto, t: &Template, space: graineo_color::Space) -> Result<Option<Image16>, String> {
+fn small(p: &JobPhoto, t: &Template, space: graineo_color::Space, keep_going: &dyn Fn() -> bool) -> Result<Option<Image16>, String> {
     let src = output_source(p, t)?;
-    match engine::jobs::render_for_output_small(&src, space).map_err(|e| named(p, e))? {
+    match engine::jobs::render_for_output_small(&src, space, keep_going).map_err(|e| named(p, e))? {
         Some(img) => checked(p, img).map(Some),
         None => Ok(None),
     }

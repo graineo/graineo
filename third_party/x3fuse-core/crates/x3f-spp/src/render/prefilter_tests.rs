@@ -1,7 +1,6 @@
-//! Native checks of the whole-image prefilter. The oracle is an archived native
-//! harness. It composes the exported native functions in the tiled-denoise order:
-//! resample, threaded bilateral filter, edge map, edge LUT with border 0,
-//! and local mean with border 4. It fills the LUT globals with the native formulas.
+//! Checks of the whole-image prefilter against stored reference values. They cover the
+//! steps in the tiled-denoise order: resample, threaded bilateral filter, edge map,
+//! edge LUT with border 0, and local mean with border 4.
 
 use super::*;
 use x3f_sys::x3f_get_wb;
@@ -16,7 +15,7 @@ fn next(state: &mut u32) -> u32 {
     *state
 }
 
-// The three oracle parameter sets: filter size, subsample, noise scaling,
+// The three parameter sets of the reference values: filter size, subsample, noise scaling,
 // locality, edge strength, decay, edge bias, accumulate, smooth, model and
 // sensor scale.
 fn params(set: usize, scale: f32) -> (NoiseParams, f32) {
@@ -222,9 +221,9 @@ fn prefilter_cancellation_and_bounds() {
     .is_err());
 }
 
-/// The actual SD1 export input: the prepared float raster and the native
+/// A real SD1 input: the prepared float raster and its
 /// noise setup, reduced at scale 0.5 to 2464x1632. Release builds on arm64 macOS.
-/// Set X3F_PREFILTER_DUMP to a directory to write the native oracle input.
+/// Set X3F_PREFILTER_DUMP to a directory to write the input raster.
 #[cfg(all(not(debug_assertions), target_arch = "aarch64", target_os = "macos"))]
 #[test]
 fn prefilter_matches_native_sd1() {

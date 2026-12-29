@@ -120,7 +120,7 @@ fn lightroom_folders_are_asked_once() {
     // again through the line; Export ticked by hand, Reise kept, the rest unticked
     a.lib.held_open();
     a.lib.held_tick(&path("Export/"), true);
-    // answered while another job of the library runs (audit 03.12.2026: the answer was lost): it waits and starts after
+    // answered while another job of the library runs (before: the answer was lost): it waits and starts after
     a.lib.work.lock().unwrap().running = true;
     a.lib.held_press(&ctx, true);
     assert!(a.lib.held_answer_queued(), "answer waits for the running job");

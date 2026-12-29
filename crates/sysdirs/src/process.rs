@@ -1,4 +1,4 @@
-//! Process facade (web version, phase 1): the process id, the temporary folder and child processes in one place.
+//! Process facade (for the web version): the process id, the temporary folder and child processes in one place.
 //!
 //! Natively these are the `std` items (`#[inline]` wrappers, an alias for [`Command`]). In a browser build
 //! (`wasm32-unknown-unknown`) `std::process::id` and `std::env::temp_dir` panic: there the id is 0 (one process) and the

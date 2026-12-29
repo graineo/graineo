@@ -1,4 +1,4 @@
-//! Slider favourites of the Edit panel (user, 03.12.2026): a right-click on the name of a slider of the register
+//! Slider favourites of the Edit panel: a right-click on the name of a slider of the register
 //! ([`crate::slider_registry`]) adds it to the section "Favoriten" or removes it. The section appears once there is a
 //! favourite for the photo shown (top of the panel by default; moved, folded and detached like every section, solo
 //! mode included). Its sliders are the same controls as at their original place, which they keep: one value, the
@@ -72,8 +72,8 @@ struct Current {
 thread_local! {
     /// Name shown for the favourite being drawn, when it differs from the slider's own (group before it).
     static DISPLAY: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-    /// Whether each register slider's original place was enabled when last drawn (locks of its section).
-    static ENABLED: std::cell::RefCell<std::collections::HashMap<&'static str, bool>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    /// The lock of each register slider's original place when last drawn (locks of its section), see [`note_lock`].
+    static LOCKS: std::cell::RefCell<std::collections::HashMap<&'static str, String>> = std::cell::RefCell::new(std::collections::HashMap::new());
     static CURRENT: Cell<Option<Current>> = const { Cell::new(None) };
     /// The register slider under the pointer: its id, the frame and whether it was the favourite.
     static HOVER: Cell<Option<(&'static str, u64, bool)>> = const { Cell::new(None) };
@@ -87,16 +87,19 @@ pub fn display_name(label: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// The original place of slider `id` was drawn enabled or not.
-pub fn note_enabled(id: &'static str, on: bool) {
-    ENABLED.with(|m| {
-        m.borrow_mut().insert(id, on);
+/// The original place of slider `id` was drawn usable (`None`) or locked, with the reason (empty: none told).
+pub fn note_lock(id: &'static str, lock: Option<String>) {
+    LOCKS.with(|m| {
+        match lock {
+            Some(why) => m.borrow_mut().insert(id, why),
+            None => m.borrow_mut().remove(id),
+        };
     });
 }
 
-/// Was the original place of `id` enabled when last drawn? Unknown (its section never drawn open): yes.
-pub fn enabled_at_origin(id: &str) -> bool {
-    ENABLED.with(|m| m.borrow().get(id).copied().unwrap_or(true))
+/// The lock of the original place of `id` when last drawn. Unknown (its section never drawn open): none.
+pub fn lock_at_origin(id: &str) -> Option<String> {
+    LOCKS.with(|m| m.borrow().get(id).cloned())
 }
 
 /// Run `draw` (one slider of the register) with its id known to the slider's name ([`on_name`]).

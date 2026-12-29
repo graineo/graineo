@@ -1,5 +1,4 @@
-//! Identity of loaded photos for the engine interface (first step of the document register, see
-//! the web-version plan, Phase 1 part 4): every loaded photo gets a [`DocId`] when it is opened, the jobs that
+//! Identity of loaded photos for the engine interface (document register): every loaded photo gets a [`DocId`] when it is opened, the jobs that
 //! work on it carry it, and a result is matched to the photo by it ([`Origin::Data`]) – no longer by
 //! the addresses of its shared data, which a browser engine behind a message channel would not have.
 //!
@@ -121,7 +120,7 @@ pub fn add(id: DocId, entry: Entry) -> Handle {
 
 /// The engine's data of photo `id` (shared handles), `None` once it is released – and always on the interface side
 /// of a wire (the data lives in the core). The interface uses it only where a step still needs the engine's data in
-/// the same process (listed in the web-version plan, Phase 2 part 16).
+/// the same process.
 pub fn get(id: DocId) -> Option<Entry> {
     register().get(&id).cloned()
 }

@@ -87,6 +87,12 @@ impl App {
         self.export_marks.done
     }
 
+    /// "Nur Geänderte erneut exportieren": the photos `changed` with the current export settings; each keeps its
+    /// number and replaces only its own file.
+    pub(crate) fn export_changed_again(&mut self, ctx: &egui::Context, changed: Vec<usize>) {
+        self.export_requested_again(ctx, changed);
+    }
+
     /// The line under the main button: "n geändert · n offen ⋯" (long forms as tooltips, "Nur Geänderte erneut
     /// exportieren" in the menu ⋯). Nothing while the check runs, while no photo of the scope was ever exported or when
     /// there is nothing to say.
@@ -136,7 +142,7 @@ impl App {
         }
         if again {
             let ctx = ui.ctx().clone();
-            self.export_requested(&ctx, changed.clone());
+            self.export_changed_again(&ctx, changed.clone());
         }
         if let Some(state) = show {
             let rows = if state == ExportState::Changed { &changed } else { &never };

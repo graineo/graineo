@@ -38,6 +38,8 @@ struct Pending {
 #[derive(Default)]
 struct Queue {
     pending: HashMap<i64, Pending>,
+    /// put off until the neural denoising of the photo is there ([`denoised`])
+    put_off: HashMap<i64, Pending>,
     /// newest generation per image (a finished render with an older one is discarded)
     newest: HashMap<i64, u64>,
     counter: u64,
@@ -80,10 +82,25 @@ pub fn schedule(image: i64, file: i64, copy: bool, path: &Path, settings: &Setti
     q.counter += 1;
     let generation = q.counter;
     q.newest.insert(image, generation);
+    q.put_off.remove(&image);
     q.pending.insert(image, Pending { image, file, copy, path: path.to_path_buf(), settings: settings.clone(), fingerprint, due: Instant::now() + DELAY, generation });
     if !q.started {
         q.started = true;
         sysdirs::thread::Builder::new().name("large-preview".into()).spawn(worker).ok();
+    }
+    cv.notify_all();
+}
+
+/// The neural denoising of the photo at `path` is there: the offline copies put off for it are made now.
+pub fn denoised(path: &Path) {
+    let (m, cv) = queue();
+    let mut q = m.lock().unwrap();
+    let images: Vec<i64> = q.put_off.iter().filter(|(_, p)| p.path == path).map(|(i, _)| *i).collect();
+    for i in images {
+        if let Some(p) = q.put_off.remove(&i) {
+            q.newest.insert(i, p.generation);
+            q.pending.insert(i, Pending { due: Instant::now() + DELAY, ..p });
+        }
     }
     cv.notify_all();
 }
@@ -129,6 +146,7 @@ fn worker() {
         let t = Instant::now();
         // on the background threads (their priority follows the user's activity, see `offline_priority`)
         offline_priority();
+        let denoised_before = rawdev::ai_denoise::arrivals();
         let result = pools::platform::background_run(|| render(&p.path, &p.settings, level));
         let mut q = m.lock().unwrap();
         // overtaken by a newer edit: discard (the newer job is already waiting)
@@ -152,8 +170,17 @@ fn worker() {
                 }
             }
             Err(e) => {
-                drop(q);
                 engine::log(&format!("large preview {}: {e}", p.path.display()));
+                if e == DENOISE_NOT_READY {
+                    if rawdev::ai_denoise::arrivals() == denoised_before {
+                        q.put_off.insert(image, p);
+                    } else {
+                        // (an image arrived meanwhile, perhaps this one: `denoised` did not find the photo here)
+                        q.newest.insert(image, p.generation);
+                        q.pending.insert(image, Pending { due: Instant::now() + DELAY, ..p });
+                    }
+                }
+                drop(q);
             }
         }
     }
@@ -190,24 +217,48 @@ fn write_pair(image: i64, large: &image::RgbImage, fingerprint: u64) -> bool {
     true
 }
 
-/// Develop at full resolution (with crop and rotation, without darkroom border) and reduce to `level`.
-pub fn render(path: &Path, settings: &Settings, level: u32) -> Result<image::RgbImage, String> {
-    use engine::image_kind::ImageKind;
-    // Apple Photos, cropped or rotated there: develop Apple's current version (as shown everywhere)
-    let current = library::apple_photos::current_version(path);
-    let path = current.as_deref().unwrap_or(path);
-    if library::apple_photos::in_photos_library(path) && !path.is_file() {
-        return Err(crate::tr("Original nur in iCloud").into());
+/// The file to develop for a photo in the background: of a photo from Apple Photos the version graineo shows
+/// ([`library::apple_versions`]), only when it is on this Mac in full size (nothing is fetched for a preview, and none
+/// is made from Photos' small one).
+pub(crate) fn local_file(path: &Path) -> Result<std::path::PathBuf, String> {
+    if !library::apple_photos::in_photos_library(path) {
+        return Ok(path.to_path_buf());
     }
+    library::apple_versions::local(path).ok_or_else(|| crate::tr("Original nur in iCloud").into())
+}
+
+/// Why a picture for the store cannot be made yet: the settings ask for the neural denoising, whose image is not there.
+/// A stored preview never computes it (it comes when the photo is opened or exported); the existing picture stays, and
+/// the photo's turn comes back with [`denoised`].
+pub const DENOISE_NOT_READY: &str = "neural denoising not computed yet";
+
+/// Develop at full resolution (with crop and rotation, without darkroom border) and reduce to `level`, for a picture
+/// that is stored ([`DENOISE_NOT_READY`]).
+pub fn render(path: &Path, settings: &Settings, level: u32) -> Result<image::RgbImage, String> {
+    render_with(path, settings, level, None)
+}
+
+/// [`render`] for an output (copy, slideshow, the browser's view): computes the neural denoising if it is missing;
+/// `keep_going` ends the wait.
+pub fn render_output(path: &Path, settings: &Settings, level: u32, keep_going: Going) -> Result<image::RgbImage, String> {
+    render_with(path, settings, level, Some(keep_going))
+}
+
+/// Asked again and again during a long wait: go on?
+pub type Going<'a> = &'a (dyn Fn() -> bool + Sync);
+
+pub(crate) fn render_with(path: &Path, settings: &Settings, level: u32, wait: Option<Going>) -> Result<image::RgbImage, String> {
+    use engine::image_kind::ImageKind;
+    let path = &local_file(path)?;
     match engine::image_kind::of(path) {
         ImageKind::Other => Err(crate::tr("lässt sich nicht entwickeln").into()),
-        ImageKind::Foveon => render_foveon(path, settings, level),
+        ImageKind::Foveon => render_foveon(path, settings, level, wait),
         ImageKind::Raw | ImageKind::Done => {
             let mut doc = rawdev::RawDoc::open_for(path, settings, &|| true)?.ok_or("abgebrochen")?;
             // oriented as on opening (also rotated by hand in Lightroom): the settings (crop, rotation) refer to it;
             // without it a photo rotated in Lightroom got a large preview lying on its side
             rawdev::lightroom::apply_orientation(&mut doc);
-            render_doc(&doc, settings, level)
+            render_doc_with(&doc, settings, level, wait)
         }
     }
 }
@@ -216,15 +267,13 @@ pub fn render(path: &Path, settings: &Settings, level: u32) -> Result<image::Rgb
 /// perspective; for bitmap masks), with the photo's camera orientation in quarter turns.
 pub fn render_mask_space(path: &Path, settings: &Settings) -> Result<(develop::Rgb16, u8), String> {
     use engine::image_kind::ImageKind;
-    let current = library::apple_photos::current_version(path);
-    let path = current.as_deref().unwrap_or(path);
-    if library::apple_photos::in_photos_library(path) && !path.is_file() {
-        return Err(crate::tr("Original nur in iCloud").into());
-    }
+    let path = &local_file(path)?;
     let s = for_render(settings)?;
     match engine::image_kind::of(path) {
         ImageKind::Other => Err(crate::tr("lässt sich nicht entwickeln").into()),
         ImageKind::Foveon => {
+            // (a mask needs no neural denoising: never computed for it)
+            let s = if rawdev::ai_denoise::sigma_pending(path, &s) { engine::jobs::without_denoising(&s) } else { s };
             let mut session = develop::Session::open_for(path, settings).map_err(|e| e.to_string())?;
             let img = session.render_full(&s);
             Ok((img, session.cal.orientation))
@@ -247,20 +296,40 @@ fn to_rgb(img: develop::Rgb16, level: u32) -> Result<image::RgbImage, String> {
     Ok(library::preview::downscale(rgb, level))
 }
 
-fn render_foveon(path: &Path, settings: &Settings, level: u32) -> Result<image::RgbImage, String> {
+fn render_foveon(path: &Path, settings: &Settings, level: u32, wait: Option<Going>) -> Result<image::RgbImage, String> {
     let s = for_render(settings)?;
+    if wait.is_none() && rawdev::ai_denoise::sigma_pending(path, &s) {
+        return Err(DENOISE_NOT_READY.into());
+    }
     let mut session = develop::Session::open_for(path, settings).map_err(|e| e.to_string())?;
+    if let Some(keep_going) = wait {
+        rawdev::ai_denoise::ensure_sigma(&session, &s, keep_going)?;
+    }
     to_rgb(session.render_full_cropped(&s), level)
 }
 
-/// Develop `doc` at full resolution and reduce to `level` – for previews and copies that are stored or handed out.
+/// Develop `doc` at full resolution and reduce to `level` – for previews that are stored ([`DENOISE_NOT_READY`]).
 /// Never from the reference frame standing in for a merged photo that is not computed yet
 /// ([`rawdev::RawDoc::stands_in`]): that is an error (the picture is made when the merge is there).
 pub fn render_doc(doc: &rawdev::RawDoc, settings: &Settings, level: u32) -> Result<image::RgbImage, String> {
+    render_doc_with(doc, settings, level, None)
+}
+
+/// [`render_doc`] for an output, see [`render_output`].
+pub fn render_doc_output(doc: &rawdev::RawDoc, settings: &Settings, level: u32, keep_going: Going) -> Result<image::RgbImage, String> {
+    render_doc_with(doc, settings, level, Some(keep_going))
+}
+
+pub(crate) fn render_doc_with(doc: &rawdev::RawDoc, settings: &Settings, level: u32, wait: Option<Going>) -> Result<image::RgbImage, String> {
     if doc.stands_in() {
         return Err(rawdev::doc::MERGE_NOT_READY.into());
     }
     let s = for_render(settings)?;
+    match wait {
+        Some(keep_going) => rawdev::ai_denoise::ensure(doc, &s, keep_going)?,
+        None if !rawdev::ai_denoise::recall(doc, &s) => return Err(DENOISE_NOT_READY.into()),
+        None => {}
+    }
     to_rgb(doc.render_full_cropped(&s)?, level)
 }
 
@@ -302,7 +371,7 @@ pub fn render_offline_timed(path: &Path, level: u32) -> (Result<image::RgbImage,
     let result = match engine::image_kind::of(path) {
         ImageKind::Foveon => pools::platform::background_run(|| {
             let own = crate::sidecar::own_settings(path);
-            render_foveon(path, &own.unwrap_or_default(), level)
+            render_foveon(path, &own.unwrap_or_default(), level, None)
         }),
         ImageKind::Raw => (|| {
             let t = Instant::now();
@@ -355,10 +424,10 @@ fn lower_priority() {
 
 #[cfg(test)]
 mod tests {
-    /// Develops a free test RAW (testbilder/signature-edits) at full resolution and reduces it to the large level (skipped without the file).
+    /// Develops a free test RAW at full resolution and reduces it to the large level (skipped without the file).
     #[test]
     fn renders_the_large_level_from_the_raw() {
-        // GRAINEO_TEST_RAW points to a RAW elsewhere (testbilder/ is not part of the repository)
+        // GRAINEO_TEST_RAW points to a RAW elsewhere (the test pictures are not part of the repository)
         let p = engine::env::var_os("GRAINEO_TEST_RAW").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testbilder/signature-edits/01-P1060804.dng"));
         if !p.exists() {
             eprintln!("skipped: {} missing", p.display());

@@ -34,13 +34,8 @@ pub fn sliders(ui: &mut egui::Ui, s: &mut Settings) -> bool {
     if !s.denoise {
         return false;
     }
-    let row = ui.add_enabled_ui(!s.monochrome, |ui| {
-        let fine = crate::slider_registry::draw(ui, "noise.detail_fine", s, None);
-        crate::slider_registry::draw(ui, "noise.detail_structure", s, None) || fine
-    });
-    if s.monochrome {
-        let r = ui.interact(row.response.rect, ui.id().with("detail-mono"), egui::Sense::hover());
-        lr::hover_tip(ui, &r, "Wirkt nur in Farbe");
-    }
+    // the register locks both in black and white and says why
+    crate::slider_registry::draw(ui, "noise.detail_fine", s, None);
+    crate::slider_registry::draw(ui, "noise.detail_structure", s, None);
     true
 }

@@ -41,7 +41,7 @@ pub struct Info {
     pub source_files: Vec<i64>,
     /// library files of the frames listed (`sources`, same order): the recipe's while the lists are in step, those of
     /// the picture shown while a change of the frames is computed. EVs, numbers and the photos offered are looked up
-    /// by these – never by the recipe's files against the picture's list (QA 11, M-1: a row too many, EVs shifted)
+    /// by these – never by the recipe's files against the picture's list (before: a row too many, EVs shifted)
     pub list_files: Vec<i64>,
     /// the stored settings (older strokes already turned into areas)
     pub settings: hdr::Settings,
@@ -834,7 +834,7 @@ pub fn panel(ui: &mut egui::Ui, info: &Info) -> Option<i64> {
     });
     if running.is_none() && (info.stale || info.failed.is_some()) && info.missing.is_empty() {
         // the recipe is ahead of the picture: one click computes it (on its own row: beside the status it covered
-        // "volle Auflösung …", QA 11)
+        // "volle Auflösung …")
         if lr::secondary_button(ui, None, "Neu berechnen").clicked() {
             recompute = true;
         }
@@ -851,7 +851,7 @@ pub fn panel(ui: &mut egui::Ui, info: &Info) -> Option<i64> {
         ui.disable();
     }
     if let Some(wn) = info.warnings.first() {
-        // (the numbers of the rows: with a frame left out its neighbours keep theirs – QA 11, N-3)
+        // (the numbers of the rows: with a frame left out its neighbours keep theirs)
         let names: Vec<String> = (0..n).map(|i| number_of(info, i)).collect();
         ui.add(egui::Label::new(egui::RichText::new(crate::hdr_ui::warning_text(wn, &names)).small().color(lr::TEXT_DIM())).wrap());
     }
@@ -1224,7 +1224,7 @@ mod tests {
         assert_eq!(s.brush, 40.0);
     }
 
-    /// H1 of the second audit: a merged photo made after another one was removed may meet the tool with the same file –
+    /// A merged photo made after another one was removed may meet the tool with the same file –
     /// it is another photo (its recipe was created at another time) and starts with its own recipe. A recipe that
     /// cannot be read for a moment (`created` 0) drops nothing.
     #[test]
@@ -1273,7 +1273,7 @@ mod tests {
         assert!(lists_in_step(&p(&["b", "c"]), &p(&["b", "c"]), &[2, 3], Some(&[2, 3])));
     }
 
-    /// QA 11, M-1: while a change of the frames is computed the list is the picture's (six frames), the recipe already
+    /// While a change of the frames is computed the list is the picture's (six frames), the recipe already
     /// holds five. The rows are looked up by the picture's files – no row too many, no shifted EV – and a click names
     /// a file, whose place in the recipe is looked up (or nothing, while the lists differ).
     #[test]
@@ -1660,7 +1660,7 @@ impl crate::App {
         // the picture shown is the result of the stored recipe: its frames are where the library has them now. The
         // paths of the document were read when it opened – a source renamed meanwhile (or renamed back before a start
         // and only then followed by the library) kept the photo locked as "not reachable" under its old name until
-        // the photo was opened again (QA 11, M-3)
+        // the photo was opened again
         let shown_sources = if stored.key.as_deref() == Some(m.source.key.as_str()) && stored.paths.len() == m.source.sources.len() { stored.paths.clone() } else { m.source.sources.clone() };
         Some(Info {
             file: m.source.file,

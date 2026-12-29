@@ -67,9 +67,22 @@ impl LibraryView {
         );
     }
 
-    /// "Metadaten kopieren" from a viewed photo: what its sidecar carries.
+    /// "Metadaten kopieren" from a viewed photo: what its sidecar carries, else its file (when read, see
+    /// [`Self::viewed_file_read`]).
     pub(super) fn capture_viewed(&self, image: i64, scope: &Scope) -> Option<Clip> {
-        Some(viewed_meta::capture(&self.viewed_sidecar(image)?, image, scope))
+        let file = self.viewed_file(image);
+        Some(viewed_meta::capture(&self.viewed_sidecar(image)?, file.as_deref(), image, scope))
+    }
+
+    /// The texts of a viewed photo's own file; `None` while they are read in the background.
+    fn viewed_file(&self, image: i64) -> Option<Arc<library::meta_read::FileMeta>> {
+        let z = &self.rows[*self.index.get(&image)?];
+        self.file_meta.get(&self.path_of(z), self.quick_ctx.as_ref())
+    }
+
+    /// Has the file of a viewed photo been read (asks for it otherwise)?
+    pub(super) fn viewed_file_read(&self, image: i64) -> bool {
+        self.viewed_file(image).is_some()
     }
 
     /// "Metadaten einfügen" onto viewed photos.

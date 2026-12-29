@@ -1,8 +1,8 @@
-//! Fourth audit of the merged photos (before 1.5.0): one test per finding, stating the behaviour that is expected.
+//! Checks of the merged photos: one test per finding, stating the behaviour that is expected.
 
 use super::*;
 
-/// F3: the merged photos a rebuilt library takes over ([`copy_from`]) get their ids from the database, and the ids
+/// The merged photos a rebuilt library takes over ([`copy_from`]) get their ids from the database, and the ids
 /// are not noted as "a merged photo had this id". An ordinary photo that comes into the library after such a merged
 /// photo was removed takes its file and image id – ⌘Z cannot bring the merged photo back ("place taken").
 #[test]

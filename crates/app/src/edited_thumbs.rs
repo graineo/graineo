@@ -12,19 +12,22 @@
 //! background and stores it as the small preview of the store by image ID (a development, see
 //! `library::preview::store`), which the grid takes before the camera JPEG.
 //!
-//! Quiet: one thread at QoS background with the idle intent (its parallel parts run in the background pool), only
-//! while the user is idle and the background work is not paused (`library::upkeep`), visible photos first.
-//! Photos off screen are throttled ([`OFF_SCREEN_GAP`]: after tidying up the previews this is no run of hours at full
-//! speed) and wait entirely in quiet mode (battery, low power). A photo whose settings change while it is developed is dropped (the edit renders its own preview); one that
+//! Visible photos come first and at once: as soon as the user does not type, scroll or open a photo for a moment
+//! ([`pools::foreground::busy`]), also on battery; an export, an import, short memory and the user's pause hold them.
+//! Photos off screen follow one after another while the user is idle and the planner lets the chore run
+//! (`library::upkeep`), never in quiet mode (battery, low power); the activity list counts them. All of it is one thread
+//! at QoS background with the idle intent (its parallel parts run in the background pool), so the fans stay quiet.
+//! A photo whose settings change while it is developed is dropped (the edit renders its own preview); one that
 //! fails is not tried again until the next start. Later edits renew the developed preview through the usual paths.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use sysdirs::clock::Instant;
 
 use library::preview;
+use library::upkeep::{self, Chore};
 use library::store::{edited_images, settings_time, Edited};
 use library::preview::store::{Kind, Look, Mark, Space, Written};
 
@@ -48,8 +51,18 @@ pub fn rescan() {
 /// How often the library is asked again for edited photos without a developed grid preview.
 const RESCAN: Duration = Duration::from_secs(60);
 
-/// Least time between two photos off screen (at most 120 an hour); visible photos are not held back.
-const OFF_SCREEN_GAP: Duration = Duration::from_secs(30);
+/// Other photos on screen: the library is asked again after this long already.
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
+
+/// After this long the library is asked again although photos are left (edits taken over meanwhile, now on screen).
+const ROUND: Duration = Duration::from_secs(300);
+
+/// Photos off screen still to develop in this round (0 while the quiet mode holds them), for the activity list.
+static OPEN: AtomicUsize = AtomicUsize::new(0);
+
+pub fn open() -> usize {
+    OPEN.load(Ordering::Relaxed)
+}
 
 /// Every frame from the app: starts the thread once and answers its requests for jobs.
 pub fn tick(lib: &crate::library_ui::LibraryView) {
@@ -106,138 +119,221 @@ fn lacks(copy: bool, path: &std::path::Path, image: i64) -> (bool, bool) {
     (!has_developed(image), wants_offline(copy, path) && !has_developed_offline(image))
 }
 
-/// Blocks while the user works or the planner holds the chore.
-fn wait_until_idle() {
-    while !pools::foreground::idle() || library::upkeep::may_run(library::upkeep::Chore::Developed).is_err() {
-        sysdirs::thread::sleep(Duration::from_millis(500));
+/// The photos of a round: which one is next?
+pub(crate) struct Queue<T> {
+    image: fn(&T) -> i64,
+    /// not looked at yet: do they lack a preview at all?
+    unchecked: Vec<T>,
+    /// to develop, off screen as far as known
+    lacking: Vec<T>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Next<T> {
+    /// on screen: look at it and develop it now
+    Visible(T),
+    /// look at some more photos off screen
+    Check(Vec<T>),
+    OffScreen(T),
+    /// nothing may run now
+    Wait,
+    Done,
+}
+
+/// Photos looked at in one go (visible ones get their turn in between).
+const CHECK: usize = 50;
+
+impl<T> Queue<T> {
+    pub(crate) fn new(image: fn(&T) -> i64, mut all: Vec<T>) -> Queue<T> {
+        // taken from the end, in the library's order
+        all.reverse();
+        Queue { image, unchecked: all, lacking: Vec::new() }
+    }
+
+    /// `visible`, `off_screen`: may a photo on screen, off screen be worked on now?
+    pub(crate) fn next(&mut self, screen: &HashSet<i64>, visible: bool, off_screen: bool) -> Next<T> {
+        if visible {
+            for list in [&mut self.lacking, &mut self.unchecked] {
+                if let Some(i) = list.iter().rposition(|t| screen.contains(&(self.image)(t))) {
+                    return Next::Visible(list.remove(i));
+                }
+            }
+        }
+        if self.unchecked.is_empty() && self.lacking.is_empty() {
+            Next::Done
+        } else if !off_screen {
+            Next::Wait
+        } else if !self.unchecked.is_empty() {
+            let from = self.unchecked.len().saturating_sub(CHECK);
+            let mut some = self.unchecked.split_off(from);
+            some.reverse();
+            Next::Check(some)
+        } else {
+            self.lacking.pop().map_or(Next::Done, Next::OffScreen)
+        }
+    }
+
+    pub(crate) fn open(&self) -> usize {
+        self.unchecked.len() + self.lacking.len()
+    }
+
+    pub(crate) fn lacks(&mut self, some: Vec<T>) {
+        self.lacking.splice(0..0, some.into_iter().rev());
     }
 }
 
-/// May a photo be developed now? Visible ones always (once idle), others not in quiet mode and not sooner than
-/// [`OFF_SCREEN_GAP`] after the last one off screen.
-fn may_take(visible: bool, quiet: bool, last_off_screen: Option<Instant>) -> bool {
-    visible || (!quiet && last_off_screen.is_none_or(|t| t.elapsed() >= OFF_SCREEN_GAP))
+/// May a photo on screen be developed now (see the module)?
+pub(crate) fn may_visible() -> bool {
+    !pools::foreground::busy() && upkeep::may_run_visible(Chore::Developed).is_ok()
+}
+
+pub(crate) fn may_off_screen() -> bool {
+    pools::foreground::idle() && !upkeep::quiet() && upkeep::may_run(Chore::Developed).is_ok()
+}
+
+pub(crate) fn on_screen() -> HashSet<i64> {
+    ON_SCREEN.lock().unwrap().iter().copied().collect()
+}
+
+/// What this run has settled (looked at again only after "regenerate all previews").
+#[derive(Default)]
+struct Settled {
+    failed: HashSet<i64>,
+    /// made in this run: a photo smaller than the chosen size would otherwise come round again
+    made: HashSet<i64>,
+    /// had its previews (the check reads the start of two files; later edits renew themselves)
+    checked: HashSet<i64>,
+}
+
+impl Settled {
+    fn has(&self, image: i64) -> bool {
+        self.failed.contains(&image) || self.made.contains(&image) || self.checked.contains(&image)
+    }
+
+    /// Does the photo lack a preview that can be made now?
+    fn lacking(&mut self, job: &preview::Job, item: &Edited) -> bool {
+        let (small, offline) = lacks(item.copy.is_some(), &job.path, job.image);
+        if !(small || offline) {
+            self.checked.insert(job.image);
+            return false;
+        }
+        crate::preview_repair::on_this_computer(&job.path)
+    }
+}
+
+/// Develops one photo and stores what it lacks. `true`: written.
+fn develop(cache: &preview::Cache, job: &preview::Job, item: &Edited, visible: bool, settled: &mut Settled) -> bool {
+    let copy = item.copy.is_some();
+    let small = preview::small();
+    let (_, lacks_offline) = lacks(copy, &job.path, job.image);
+    let t = Instant::now();
+    // with an offline copy wanted one development in that size gives both previews
+    let level = if lacks_offline { preview::large() } else { small };
+    let result = pools::platform::background_run(|| crate::preview_repair::standard_of(&job.path, item.copy.as_deref(), level));
+    engine::log(&format!("edited thumbnail {}: {} in {:.1} s", job.path.display(), if visible { "visible" } else { "off screen" }, t.elapsed().as_secs_f32()));
+    let img = match result {
+        Ok(img) => img,
+        Err(e) => {
+            engine::log(&format!("edited thumbnails {}: {e}", job.path.display()));
+            settled.failed.insert(job.image);
+            return false;
+        }
+    };
+    // edited meanwhile, or rendered by the edit itself: drop ours
+    if settings_time(item.file, item.copy.as_deref()) != Some(item.settings_time) {
+        return false;
+    }
+    // rendered by the edit itself meanwhile: only what is still missing is written
+    let (lacks_small, lacks_offline) = lacks(copy, &job.path, job.image);
+    let store = cache.store();
+    let src = sysdirs::vfs::metadata(&job.path).ok().map(|m| (m.len() as i64, m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)));
+    let mark = Mark::developed_unknown(src);
+    let mut wrote = false;
+    if job.image > 0 && lacks_offline {
+        // (no space: not tried again in this run, the render would be repeated every minute)
+        if store.write(job.image, Kind::Offline, &preview::downscale(img.clone(), preview::large()), &mark, Space::Keep) == Written::Yes {
+            wrote = true;
+        } else {
+            settled.failed.insert(job.image);
+        }
+    }
+    if job.image > 0 && lacks_small && store.write(job.image, Kind::Small, &preview::downscale(img, small), &mark, Space::Force) == Written::Yes {
+        wrote = true;
+    }
+    if wrote {
+        settled.made.insert(job.image);
+        crate::sigma_refresh::push_finished(job.file);
+    }
+    wrote
+}
+
+/// The previews' store and the jobs of these photos from the UI thread (it answers within a frame, or once the library
+/// is read).
+fn jobs_of(images: HashSet<i64>) -> Option<(std::sync::Arc<preview::Cache>, Vec<preview::Job>)> {
+    *WANTED.lock().unwrap() = Some(images);
+    let t = Instant::now();
+    while t.elapsed() <= Duration::from_secs(30) {
+        if let Some(j) = JOBS.lock().unwrap().take() {
+            return Some(j);
+        }
+        sysdirs::thread::sleep(Duration::from_millis(100));
+    }
+    None
+}
+
+/// Works through the edited photos not settled yet; ends when none is left, after [`ROUND`] or for a [`rescan`].
+fn round(settled: &mut Settled) {
+    let edited: std::collections::HashMap<i64, Edited> = edited_images().into_iter().filter(|e| !settled.has(e.image)).map(|e| (e.image, e)).collect();
+    if edited.is_empty() {
+        return;
+    }
+    let Some((cache, jobs)) = jobs_of(edited.keys().copied().collect()) else { return };
+    let mut queue = Queue::new(|j: &preview::Job| j.image, jobs);
+    let (start, mut n) = (Instant::now(), 0);
+    while start.elapsed() < ROUND && !RESCAN_NOW.load(Ordering::SeqCst) && !upkeep::stopping() {
+        OPEN.store(if upkeep::quiet() { 0 } else { queue.lacking.len() }, Ordering::Relaxed);
+        let (job, visible) = match queue.next(&on_screen(), may_visible(), may_off_screen()) {
+            Next::Visible(job) => (job, true),
+            Next::OffScreen(job) => (job, false),
+            Next::Check(some) => {
+                let some = some.into_iter().filter(|j| edited.get(&j.image).is_some_and(|e| settled.lacking(j, e))).collect();
+                queue.lacks(some);
+                continue;
+            }
+            Next::Wait => {
+                sysdirs::thread::sleep(Duration::from_millis(500));
+                continue;
+            }
+            Next::Done => break,
+        };
+        let Some(item) = edited.get(&job.image) else { continue };
+        if settled.lacking(&job, item) && develop(&cache, &job, item, visible, settled) {
+            n += 1;
+        }
+    }
+    OPEN.store(0, Ordering::Relaxed);
+    if n > 0 {
+        engine::log(&format!("edited thumbnails: {n} developed"));
+    }
 }
 
 fn run() {
     pools::set_intent(pools::Intent::Idle);
-    let Some(_piece) = library::upkeep::wait_for(library::upkeep::Chore::Developed, &library::upkeep::stopping) else { return };
-    let mut failed: HashSet<i64> = HashSet::new();
-    // made in this run: a photo smaller than the chosen size would otherwise come round again
-    let mut made: HashSet<i64> = HashSet::new();
-    let mut checked: HashSet<i64> = HashSet::new();
-    let mut last_off_screen: Option<Instant> = None;
-    loop {
-        wait_until_idle();
-        let small = preview::small();
-        // each photo is looked at once per run (the check reads the start of two files); later edits renew themselves
-        let mut edited: Vec<Edited> = Vec::new();
-        for e in edited_images() {
-            if failed.contains(&e.image) || made.contains(&e.image) || checked.contains(&e.image) {
-                continue;
-            }
-            // a copy may still need its offline copy (the path of the original tells: asked below)
-            if has_developed(e.image) && (e.copy.is_none() || has_developed_offline(e.image)) {
-                checked.insert(e.image);
-            } else {
-                edited.push(e);
-            }
+    let mut settled = Settled::default();
+    while !upkeep::stopping() {
+        let seen = on_screen();
+        // nothing on screen yet (start) or nothing may run: the library is not asked
+        if (!seen.is_empty() && may_visible()) || may_off_screen() {
+            round(&mut settled);
         }
-        if !edited.is_empty() {
-            *WANTED.lock().unwrap() = Some(edited.iter().map(|e| e.image).collect());
-            // the UI thread answers within a frame (or once the library is read)
-            let t = Instant::now();
-            let got = loop {
-                if let Some(j) = JOBS.lock().unwrap().take() {
-                    break Some(j);
-                }
-                if t.elapsed() > Duration::from_secs(30) {
-                    break None;
-                }
-                sysdirs::thread::sleep(Duration::from_millis(100));
-            };
-            if let Some((cache, mut jobs)) = got {
-                let by_image: std::collections::HashMap<i64, Edited> = edited.into_iter().map(|e| (e.image, e)).collect();
-                let mut n = 0;
-                while !jobs.is_empty() {
-                    wait_until_idle();
-                    // visible photos first, else in the library's order
-                    let screen = ON_SCREEN.lock().unwrap().clone();
-                    let visible = jobs.iter().position(|j| screen.contains(&j.image));
-                    if !may_take(visible.is_some(), library::upkeep::quiet(), last_off_screen) {
-                        // nothing visible: wait (a scroll may bring photos on screen meanwhile)
-                        sysdirs::thread::sleep(Duration::from_secs(1));
-                        continue;
-                    }
-                    let job = jobs.remove(visible.unwrap_or(0));
-                    let Some(item) = by_image.get(&job.image) else { continue };
-                    let copy = item.copy.is_some();
-                    let (lacks_small, lacks_offline) = lacks(copy, &job.path, job.image);
-                    if !(lacks_small || lacks_offline) {
-                        checked.insert(job.image);
-                        continue;
-                    }
-                    if !job.path.is_file() {
-                        continue;
-                    }
-                    if visible.is_none() {
-                        last_off_screen = Some(Instant::now());
-                    }
-                    let t = Instant::now();
-                    // with an offline copy wanted one development in that size gives both previews
-                    let level = if lacks_offline { preview::large() } else { small };
-                    let result = pools::platform::background_run(|| crate::preview_repair::standard_of(&job.path, item.copy.as_deref(), level));
-                    engine::log(&format!("edited thumbnail {}: {} in {:.1} s", job.path.display(), if visible.is_some() { "visible" } else { "off screen" }, t.elapsed().as_secs_f32()));
-                    match result {
-                        Ok(img) => {
-                            // edited meanwhile, or rendered by the edit itself: drop ours
-                            if settings_time(item.file, item.copy.as_deref()) != Some(item.settings_time) {
-                                continue;
-                            }
-                            // rendered by the edit itself meanwhile: only what is still missing is written
-                            let (lacks_small, lacks_offline) = lacks(copy, &job.path, job.image);
-                            let store = cache.store();
-                            let src = sysdirs::vfs::metadata(&job.path).ok().map(|m| (m.len() as i64, m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)));
-                            let mark = Mark::developed_unknown(src);
-                            let mut wrote = false;
-                            if job.image > 0 && lacks_offline {
-                                // (no space: not tried again in this run, the render would be repeated every minute)
-                                if store.write(job.image, Kind::Offline, &preview::downscale(img.clone(), preview::large()), &mark, Space::Keep) == Written::Yes {
-                                    wrote = true;
-                                } else {
-                                    failed.insert(job.image);
-                                }
-                            }
-                            if job.image > 0 && lacks_small && store.write(job.image, Kind::Small, &preview::downscale(img, small), &mark, Space::Force) == Written::Yes {
-                                wrote = true;
-                            }
-                            if wrote {
-                                made.insert(job.image);
-                                crate::sigma_refresh::push_finished(job.file);
-                                n += 1;
-                            }
-                        }
-                        Err(e) => {
-                            engine::log(&format!("edited thumbnails {}: {e}", job.path.display()));
-                            failed.insert(job.image);
-                        }
-                    }
-                }
-                if n > 0 {
-                    engine::log(&format!("edited thumbnails: {n} developed"));
-                }
-            }
-        }
-        // a round per minute, at once after "regenerate all previews" (which also forgets what was done in this run)
+        // a round per minute, sooner when other photos are on screen, at once after "regenerate all previews"
         let mut waited = Duration::ZERO;
-        while waited < RESCAN && !RESCAN_NOW.load(Ordering::SeqCst) {
+        while waited < RESCAN && !RESCAN_NOW.load(Ordering::SeqCst) && !(waited >= LOOK_AGAIN && on_screen() != seen) {
             sysdirs::thread::sleep(Duration::from_secs(1));
             waited += Duration::from_secs(1);
         }
         if RESCAN_NOW.swap(false, Ordering::SeqCst) {
-            failed.clear();
-            made.clear();
-            checked.clear();
+            settled = Settled::default();
         }
     }
 }
@@ -246,11 +342,36 @@ fn run() {
 mod tests {
     use super::*;
 
+    fn queue(n: i64) -> Queue<i64> {
+        Queue::new(|i| *i, (1..=n).collect())
+    }
+
     #[test]
-    fn visible_first_others_throttled_and_held_in_quiet_mode() {
-        assert!(may_take(true, true, Some(Instant::now())), "visible: always");
-        assert!(may_take(false, false, None), "first one off screen");
-        assert!(!may_take(false, false, Some(Instant::now())), "next one off screen waits");
-        assert!(!may_take(false, true, None), "quiet mode: only visible ones");
+    fn visible_photos_come_at_once_the_others_only_when_idle() {
+        let mut q = queue(5);
+        let screen: HashSet<i64> = [3, 4].into();
+        assert_eq!(q.next(&screen, false, false), Next::Wait, "the user works");
+        // not idle yet: only what is on screen
+        assert_eq!([q.next(&screen, true, false), q.next(&screen, true, false), q.next(&screen, true, false)], [Next::Visible(3), Next::Visible(4), Next::Wait]);
+        // idle at the mains: one after another, no pause in between
+        assert_eq!(q.next(&screen, true, true), Next::Check(vec![1, 2, 5]));
+        q.lacks(vec![1, 2, 5]);
+        assert_eq!([q.next(&screen, true, true), q.next(&screen, true, true)], [Next::OffScreen(1), Next::OffScreen(2)]);
+        // scrolled meanwhile
+        assert_eq!(q.next(&[5].into(), true, true), Next::Visible(5));
+        assert_eq!(q.next(&screen, true, true), Next::Done);
+    }
+
+    #[test]
+    fn checks_go_in_pieces_in_the_order_of_the_library() {
+        let mut q = queue(CHECK as i64 + 1);
+        let none = HashSet::new();
+        let Next::Check(a) = q.next(&none, true, true) else { panic!() };
+        assert_eq!((a.first(), a.len()), (Some(&1), CHECK));
+        q.lacks(a);
+        assert_eq!(q.next(&none, true, true), Next::Check(vec![CHECK as i64 + 1]));
+        q.lacks(vec![CHECK as i64 + 1]);
+        assert_eq!(q.next(&none, true, true), Next::OffScreen(1));
+        assert_eq!(q.lacking.first(), Some(&(CHECK as i64 + 1)), "the last one at last");
     }
 }

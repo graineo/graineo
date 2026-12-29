@@ -1,5 +1,5 @@
-//! Rebuild of a clipped Foveon layer from the layers that are still valid at the same pixels (opt-in, see
-//! [`enabled`]).
+//! Rebuild of a clipped Foveon layer from the layers that are still valid at the same pixels (always on in
+//! the app, see [`enabled_merrill`]).
 //!
 //! Where one layer of a Foveon sensor saturates while another one still measures (bright coloured surfaces: the top
 //! layer of a cyan label, the top layer of a red petal), the clipped layer is flat at its clip level: the structure
@@ -14,7 +14,7 @@
 //!    measured values on the border of `M` (Dirichlet): the Poisson equation `Δu = div(ρ∇G)` in `M`, solved by
 //!    conjugate gradients per connected area of `M` (only that area is held in memory), for large areas preconditioned
 //!    by one V-cycle of an aggregation multigrid (2 × 2 blocks, Galerkin coarse levels, red-black Gauss–Seidel, single
-//!    precision; module `highlight_solver`; the first solver stays as the reference, [`set_reference_solver`]).
+//!    precision; module `highlight_solver`; the first solver stays as the reference, [`reference_solver`]).
 //!    [`Variant::Log`] solves the same equation for `ln u` with `ln G`. The measured value is a lower bound, and with the white balance
 //!    given ([`Options::neutral`]) so is grey at the level of guide layers that near their own clip.
 //! 4. The rebuilt values reach above the clip level. A soft knee compresses the brightness of the rebuilt areas and
@@ -38,11 +38,10 @@ use rayon::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Environment switch for comparisons: `GRAINEO_FOVEON_HL=1` (or any value but `0`/`off`) turns the rebuild on,
-/// `linear` with [`Variant::Linear`], `0` off, for Merrill and Quattro alike. Without it the settings decide.
+/// `linear` with [`Variant::Linear`], `0` off, for Merrill and Quattro alike. Without it the app has it on.
 pub const ENV: &str = "GRAINEO_FOVEON_HL";
 
-/// Settings per camera class. Both start off here: the app sets them from its preferences (Merrill on, Quattro off by
-/// default), while `graineo-dev` and `scripts/check.sh` never do, so the reference checks keep the path without the
+/// State per camera class. Both start off here: the app turns them on at its start, while `graineo-dev` and `scripts/check.sh` never do, so the reference checks keep the path without the
 /// rebuild.
 static SETTING_MERRILL: AtomicBool = AtomicBool::new(false);
 static SETTING_QUATTRO: AtomicBool = AtomicBool::new(false);
@@ -51,10 +50,10 @@ static SETTING_QUATTRO: AtomicBool = AtomicBool::new(false);
 /// opens).
 static RUNNING: std::sync::Mutex<(usize, Option<sysdirs::clock::Instant>)> = std::sync::Mutex::new((0, None));
 
-struct Running;
+pub(crate) struct Running;
 
 impl Running {
-    fn start() -> Self {
+    pub(crate) fn start() -> Self {
         let mut r = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
         r.0 += 1;
         r.1.get_or_insert_with(sysdirs::clock::Instant::now);
@@ -77,12 +76,12 @@ pub fn running_for() -> Option<std::time::Duration> {
     RUNNING.lock().unwrap_or_else(|e| e.into_inner()).1.map(|t| t.elapsed())
 }
 
-/// Comparison switch for measurements (`graineo-dev hl-speed`): solve with the reference solver of 1.6.1 (preconditioned
-/// conjugate gradients on every pixel of an area, f64) instead of the current one.
+/// Comparison switch: solve with the reference solver of 1.6.1 (preconditioned conjugate gradients on every pixel of an
+/// area, f64) instead of the current one; `GRAINEO_HL_SOLVER=reference` sets it as well.
 static REFERENCE_SOLVER: AtomicBool = AtomicBool::new(false);
 
-/// [`REFERENCE_SOLVER`]; `GRAINEO_HL_SOLVER=reference` sets it as well.
-pub fn set_reference_solver(on: bool) {
+#[cfg(test)]
+fn set_reference_solver(on: bool) {
     REFERENCE_SOLVER.store(on, Ordering::Relaxed);
 }
 
@@ -96,12 +95,12 @@ pub(crate) fn debug() -> bool {
     *ON.get_or_init(|| std::env::var_os("X3F_HL_DEBUG").is_some())
 }
 
-/// Setting "Merrill: Lichter rekonstruieren" (preferences).
+/// Turns the rebuild for Merrill photos on or off (the app: always on).
 pub fn set_enabled_merrill(on: bool) {
     SETTING_MERRILL.store(on, Ordering::Relaxed);
 }
 
-/// Setting "Quattro: Lichter rekonstruieren" (preferences).
+/// Turns the rebuild for Quattro photos on or off (the app: always on).
 pub fn set_enabled_quattro(on: bool) {
     SETTING_QUATTRO.store(on, Ordering::Relaxed);
 }
@@ -133,8 +132,12 @@ pub fn enabled_for(prepared: bool) -> bool {
 /// Revision of the rebuild's results, part of [`tag`]: counted up when the same photo and settings give another
 /// rebuilt base, so that bases and notes of the earlier rebuild in the disk cache are no longer used (2 = Merrill clip
 /// level without stray marks of the clip map, 3 = Merrill: no fit floor on measured top layers, neutral by the density
-/// of multiple clipping, [`crate::merrill_highlights`]).
-const REVISION: u32 = 3;
+/// of multiple clipping, 4 = Merrill: clipped samples from the relation of the layers around them,
+/// [`crate::merrill_highlights`], 5 = Merrill: single clipped pixels, no fringe around small lights,
+/// 6 = Merrill: no colour from other surfaces and from lens fringes in the estimate, 7 = Quattro:
+/// [`crate::quattro_highlights`], 8 = Quattro: no blotches on pale surfaces, strong colours up to the edge,
+/// 9 = Quattro: no bright seams and patches on clipped walls).
+const REVISION: u32 = 9;
 
 /// Mark of the switch state and the rebuild's revision for the disk cache: the value of [`ENV`], or `setting`, then
 /// [`REVISION`].
@@ -181,7 +184,7 @@ fn grey_band((wa, wb): (f64, f64), grey: [f32; 3], guides: [usize; 2], target: u
 /// Share of the saturation level from which a value counts as clipped.
 pub const CLIP_SHARE: f32 = 0.97;
 /// Share of the clip level from which the target counts as clipped for the mask (step 1).
-pub const NEAR_CLIP: f32 = 0.95;
+const NEAR_CLIP: f32 = 0.95;
 /// Share of the clip level where the soft knee of step 4 starts.
 pub const KNEE: f32 = 0.75;
 /// Width of the seam around the rebuilt areas (pixels) over which the knee and the slider weight fade out.
@@ -225,29 +228,23 @@ pub struct Outcome {
 /// `sat`: saturation level per layer in the units of `layers`. Returns `None` (nothing changed) when no pixel
 /// qualifies or the fit has too few samples.
 pub fn rebuild_layer(layers: &mut [Vec<f32>; 3], w: usize, h: usize, sat: [f32; 3], target: usize, variant: Variant) -> Option<Outcome> {
-    rebuild_layer_with(layers, w, h, sat, target, variant, Options { knee: true, ..Default::default() })
+    rebuild_layer_with(layers, w, h, sat, target, variant, Options::default())
 }
 
 /// Choices of [`rebuild_layer_with`].
 #[derive(Clone, Copy, Default)]
-pub struct Options<'a> {
-    /// Compress the rebuilt brightness into the clip level (step 4). Without it the rebuilt values stay above the
-    /// clip level (for stages that take values above it, Merrill's float frontend).
-    pub knee: bool,
+pub struct Options {
     /// The layer values of a grey surface (relative); with it, a rebuilt pixel whose guide layers near their own clip
     /// level does not fall below grey at the guides' level ([`neutral_floor`]).
     pub neutral: Option<[f32; 3]>,
     /// The layer values of a grey surface for the plausibility of the fit ([`FIT_BAND`]); `None`: the fit is taken as
-    /// it is. Merrill's frontend hands white-balanced layers (grey = 1, 1, 1).
+    /// it is.
     pub grey: Option<[f32; 3]>,
-    /// Pixels (`w × h`, `true`) that are no colour evidence: left out of the fit (values the camera's defect lists
-    /// repaired are interpolated, not measured).
-    pub no_evidence: Option<&'a [bool]>,
 }
 
 /// [`rebuild_layer`] with [`Options`].
-pub fn rebuild_layer_with(layers: &mut [Vec<f32>; 3], w: usize, h: usize, sat: [f32; 3], target: usize, variant: Variant, options: Options<'_>) -> Option<Outcome> {
-    let Options { knee, neutral, grey, no_evidence } = options;
+pub fn rebuild_layer_with(layers: &mut [Vec<f32>; 3], w: usize, h: usize, sat: [f32; 3], target: usize, variant: Variant, options: Options) -> Option<Outcome> {
+    let Options { neutral, grey } = options;
     let n = w * h;
     if target > 2 || w < 3 || h < 3 || layers.iter().any(|l| l.len() < n) || sat.iter().any(|s| !(*s > 0.0)) {
         return None;
@@ -280,7 +277,7 @@ pub fn rebuild_layer_with(layers: &mut [Vec<f32>; 3], w: usize, h: usize, sat: [
             || [0f64; 6],
             |mut s, i| {
                 let t = layers[target][i];
-                if t >= FIT_RANGE.0 * clip[target] && t <= FIT_RANGE.1 * clip[target] && layers[g0][i] < clip[g0] && layers[g1][i] < clip[g1] && !no_evidence.is_some_and(|e| e[i]) {
+                if t >= FIT_RANGE.0 * clip[target] && t <= FIT_RANGE.1 * clip[target] && layers[g0][i] < clip[g0] && layers[g1][i] < clip[g1] {
                     let (a, b, t) = (layers[g0][i] as f64, layers[g1][i] as f64, t as f64);
                     s[0] += a * a;
                     s[1] += a * b;
@@ -348,7 +345,7 @@ pub fn rebuild_layer_with(layers: &mut [Vec<f32>; 3], w: usize, h: usize, sat: [
     let t_seam = t0.elapsed();
     let peak = weight.iter().filter(|(_, wt)| *wt >= 1.0).map(|&(i, _)| layers[target][i as usize]).fold(clip[target], f32::max);
     let k0 = KNEE * clip[target];
-    if knee && peak > clip[target] {
+    if peak > clip[target] {
         let span_in = peak - k0;
         let span_out = clip[target] - k0;
         for &(i, wt) in &weight {
@@ -404,8 +401,8 @@ fn neutral_floor(l: &[Vec<f32>; 3], i: usize, target: usize, guides: [usize; 2],
 }
 
 /// A connected area of the mask: its pixels and bounding box (inclusive).
-struct Area {
-    pixels: Vec<usize>,
+pub(crate) struct Area {
+    pub(crate) pixels: Vec<usize>,
     x0: usize,
     y0: usize,
     x1: usize,
@@ -415,7 +412,7 @@ struct Area {
 /// Connected areas (4-neighbourhood) of `mask`: flood fill in horizontal stripes in parallel, then the parts that
 /// touch across a stripe border joined (union–find over the parts). The pixels of each area are in image order (the
 /// solver sets up its grid fastest from them).
-fn components(mask: &[bool], w: usize, h: usize) -> Vec<Area> {
+pub(crate) fn components(mask: &[bool], w: usize, h: usize) -> Vec<Area> {
     let stripes = (rayon::current_num_threads() * 2).clamp(1, h.div_ceil(64).max(1));
     let rows = h.div_ceil(stripes);
     let mut label = vec![u32::MAX; mask.len()];
@@ -684,7 +681,7 @@ fn solve_area(
     (out, iterations, converged)
 }
 
-/// The reference solver of 1.6.1 ([`set_reference_solver`]): the operator as a graph in double precision, conjugate
+/// The reference solver of 1.6.1 ([`reference_solver`]): the operator as a graph in double precision, conjugate
 /// gradients preconditioned by an aggregation multigrid with damped Jacobi smoothing.
 fn solve_reference(cells: &[usize], w: usize, h: usize, slot: &(dyn Fn(usize) -> u32 + Sync), rhs: &[f64], u: &mut [f64], span: usize) -> (usize, bool) {
     // the operator as a graph: one row per pixel of the area, its neighbours inside the image on the diagonal, the
@@ -705,7 +702,7 @@ fn solve_reference(cells: &[usize], w: usize, h: usize, slot: &(dyn Fn(usize) ->
 /// Weight of the mask and its seam: 1 in the mask, smoothstep down to 0 at [`SEAM`] + 1 pixels (chessboard
 /// distance), sorted by index. The chessboard distance is separable (`max(|dx|, |dy|)`): the horizontal distance
 /// per row, then the smallest `max(|dy|, row distance)` over the rows of the window, both in parallel.
-fn seam_weight(mask: &[bool], w: usize, h: usize) -> Vec<(u32, f32)> {
+pub(crate) fn seam_weight(mask: &[bool], w: usize, h: usize) -> Vec<(u32, f32)> {
     let cap = (SEAM + 1) as u8;
     // horizontal distance to the mask per row (capped)
     let mut hd = vec![cap; w * h];
@@ -1273,35 +1270,8 @@ mod tests {
         }
         let mut no_grey = l.clone();
         assert!(rebuild_layer(&mut no_grey, w, h, sat, 2, Variant::Linear).is_none());
-        let o = rebuild_layer_with(&mut l, w, h, sat, 2, Variant::Linear, Options { knee: true, grey: Some([1.0, 2.0, 4.0]), ..Default::default() }).expect("rebuild");
+        let o = rebuild_layer_with(&mut l, w, h, sat, 2, Variant::Linear, Options { grey: Some([1.0, 2.0, 4.0]), ..Default::default() }).expect("rebuild");
         assert_eq!(o.stats.weights, [2.0, 1.0, 0.0]);
-    }
-
-    /// Values the camera's defect lists repaired are no colour evidence: the fit ignores them.
-    #[test]
-    fn repaired_pixels_do_not_steer_the_fit() {
-        let (w, h) = (48, 48);
-        let (mut clean, _) = scene(w, h);
-        let sat = [10.0, 10.0, 1.0 / CLIP_SHARE];
-        let want = rebuild_layer(&mut clean, w, h, sat, 2, Variant::Linear).expect("rebuild").stats.weights;
-        // a column of repaired pixels inside the fit range with a wrong colour (bottom far too high)
-        let (mut l, _) = scene(w, h);
-        let mut no = vec![false; w * h];
-        for y in 0..h {
-            let i = y * w + 4;
-            // inside the fit range of the target (its clip level is 1)
-            if (FIT_RANGE.0..=FIT_RANGE.1).contains(&l[2][i]) {
-                l[0][i] *= 3.0;
-                no[i] = true;
-            }
-        }
-        assert!(no.iter().any(|v| *v));
-        let mut skewed = l.clone();
-        let got = rebuild_layer_with(&mut skewed, w, h, sat, 2, Variant::Linear, Options { knee: true, ..Default::default() }).expect("rebuild").stats.weights;
-        let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4);
-        assert!(!close(got, want), "the corrupted pixels must matter without the mask");
-        let got = rebuild_layer_with(&mut l, w, h, sat, 2, Variant::Linear, Options { knee: true, no_evidence: Some(&no), ..Default::default() }).expect("rebuild").stats.weights;
-        assert!(close(got, want), "{got:?} {want:?}");
     }
 
     #[test]

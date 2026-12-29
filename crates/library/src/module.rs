@@ -403,7 +403,7 @@ pub const MOBILESAM: Definition = Definition {
 /// `segment::sky`. The ONNX file is graineo's own export (22.12.2026) of the published weights of
 /// `tue-mps/coco_panoptic_eomt_small_640_2x` (revision 10f5326794a8ce7e0e975791033ae1c13aec3767, MIT, model card
 /// and the authors' LICENSE checked at the source): PyTorch 2.16 / transformers 5.27, legacy exporter, opset 17,
-/// input fixed at 640 × 640, nothing retrained or changed (tool: `re/werkzeuge/himmel-eomt-export/`); the DINOv2-S
+/// input fixed at 640 × 640, nothing retrained or changed; the DINOv2-S
 /// backbone is Apache-2.0. Run with tract.
 /// is published as a release of the `graineo/modules` repository (tag `sky-eomt-s-1`: the ONNX file and the licence
 /// text of the authors); the download check (size and SHA-256 below) holds for the files as they are.
@@ -632,7 +632,7 @@ pub const ALL: [&Definition; 12] = [&TEXT, &MCLIP, &IMAGE, &CLIP_L14, &TOPIQ_IAA
 /// Modules not offered for download (Settings → Modules lists them only once installed, so they can be
 /// removed; the tools that need them stay hidden without the files). Empty: LaMa was withheld for a short
 /// time because its published weights carry no licence of their own (the export's model card says Apache-2.0,
-/// trained on Places2); released again on the user's decision (17.11.2026), graineo does not ship or host the file.
+/// trained on Places2); offered again, as graineo does not ship or host the file.
 pub const WITHHELD: [&str; 0] = [];
 
 /// Is the module offered for download in Settings → Modules?
@@ -644,7 +644,7 @@ pub fn offered(d: &Definition) -> bool {
 pub const SEARCH: [&Definition; 2] = [&SIGLIP_BASE, &SIGLIP_LARGE];
 
 /// Where a module file is downloaded from: by the module's [`Source`]; prepared for a
-/// signed module list with own mirrors (FAHRPLAN 19): such a list would set a base URL here, the
+/// signed module list with own mirrors: such a list would set a base URL here, the
 /// pinned size and SHA-256 per file stay the check.
 pub fn url_for(d: &Definition, path: &str) -> String {
     // a file from another fixed source than the module's repository (e.g. a small head from the authors' GitHub)

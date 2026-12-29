@@ -6,12 +6,11 @@ version.workspace = true
 license.workspace = true
 
 [features]
-# the SQLite catalogue (library.sqlite): without it `Db::open` refuses and the app only views folders (browser build,
-# the web-version plan phase 2)
+# the SQLite catalogue (library.sqlite): without it `Db::open` refuses and the app only views folders (browser build)
 default = ["catalog", "heic"]
 catalog = []
 # HEIC/HEIF decoding outside macOS (heif_lib.rs, crate heifer). Off in the browser build: no HEVC decoder in the web
-# version (patent pools, the web-version plan "decisions"; guarded by scripts/check-web.sh). Without it every
+# version (patent pools; guarded by scripts/check-web.sh). Without it every
 # HEIF file is an unknown format to the fallback reader.
 heic = ["dep:heifer"]
 
@@ -86,7 +85,7 @@ objc2-image-capture-core = { version = "0.3", default-features = false, features
 trash = "5"
 
 # browser build: SQLite is still linked (it is never opened there, feature `catalog` is off) until the catalogue
-# modules leave that build (the web-version plan, phase 2 step 2); its host services (clock, randomness) come from
+# modules leave that build; its host services (clock, randomness) come from
 # the wasm-bindgen hooks of rusqlite's own wasm backend
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 sqlite-wasm-rs = { version = "0.7.1", default-features = false, features = ["wasm-bindgen"] }

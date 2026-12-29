@@ -196,7 +196,7 @@ fn norm(v: &[f32]) -> Vec<f32> {
     v.iter().map(|x| (x - lo) / (hi - lo)).collect()
 }
 
-/// Points per photo as in the concept: 0.40 sharpness, 0.25 faces (quality, −1 per face with closed eyes),
+/// Points per photo: 0.40 sharpness, 0.25 faces (quality, −1 per face with closed eyes),
 /// 0.15 (1 − motion blur), 0.10 exposure (little clipped), 0.10 the rating so far. Without faces their share goes to
 /// the others. Needs a measurement for every photo; a gap below 0.05 to the second counts as "close".
 pub fn suggest(c: &[Candidate]) -> Suggestion {

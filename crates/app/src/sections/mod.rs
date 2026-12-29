@@ -1,4 +1,4 @@
-//! The section system of the trays (1.8.0 rebuild): the register of all sections
+//! The section system of the trays: the register of all sections
 //! ([`registry`]), the model with its commands and invariants ([`model`]), reading and writing it with all migrations
 //! ([`store`]) and its one owner at run time ([`runtime`]). `section_dock` (trays, floating fields) and `panel_zones`
 //! (zones of the side panels) draw; their model is the one here, and so is the drag of a section: one state machine

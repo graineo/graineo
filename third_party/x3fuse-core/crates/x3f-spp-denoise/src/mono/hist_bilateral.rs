@@ -1,31 +1,29 @@
-//! The native histogram bilateral filter, mono overload: mono source, RGB
-//! destination, a row range and a native fast-bilateral object passed by
-//! value. The native fast-bilateral worker calls it from the monochrome
+//! Histogram bilateral filter, mono form: mono source, RGB destination, a row
+//! range and the tables of the fast bilateral filter. Used by the monochrome
 //! denoise.
 //!
 //! The filter is a histogram bilateral over a 19 x 19 window. A 1024-bin
 //! histogram holds a u16 count and an f32 sum per bin. A sample goes to bin
-//! `clamp(trunc(v), 0, 4095) >> 2` (`fcvtzs` saturates and maps NaN to 0).
+//! `clamp(trunc(v), 0, 4095) >> 2` (the conversion saturates and maps NaN to 0).
 //! The window walks the image in vertical stripes, one column at a time:
 //! down the first column, up the next, and so on. Each step removes the row
 //! or column that leaves the window and then adds the one that enters, in
-//! the native order, so every bin sum rounds exactly like the native. At each
+//! a fixed order, so every bin sum rounds exactly like the reference. At each
 //! center the output is
 //! `sum_j fma(w_j, sum_j) / sum_j fma(w_j, f32(count_j))`, taken over bins
 //! `j` in `low[b]..high[b]` of the center bin `b` that hold samples. The
-//! weights `w` are `weights[b][j - low[b]]` (native coefficient construction;
+//! weights `w` are `weights[b][j - low[b]]` (coefficient construction:
 //! [`crate::fast_bilateral_coeffs`]). Both sums are fused in
 //! f32. A non-finite quotient falls back to a mono sample.
 //!
 //! Only channel 2 of the RGB destination changes, and only at columns
 //! `9..width - 9` and rows `first'..=last' - 9` (but see the quirks). Here
 //! `first' = max(first, 9)` and `last' = min(last + 9, height - 1), both as
-//! signed 32-bit values like the native. Row `last` itself is written when
-//! it is at most `height - 10`. The float argument (the noise scaling
-//! native noise-parameter field) and the two trailing unsigned arguments are
-//! not read. Of the native fast-bilateral object only three tables are read.
+//! signed 32-bit values. Row `last` itself is written when
+//! it is at most `height - 10`. The noise scaling has no effect on this step.
+//! Of the fast-bilateral tables only three are read.
 //!
-//! Native quirks kept:
+//! Edge cases, kept as in the reference output:
 //! - The fallback for a non-finite quotient reads the mono sample at
 //!   `row * stride + (c + 9) + x` of the flat plane, where `x` is the
 //!   written column (normally `c + 9`), not the center `(row, c + 9)`. Past
@@ -33,13 +31,13 @@
 //!   NaN or infinite samples, or when the bin counts are inconsistent.
 //! - When `first' >= last' - 9` there is no vertical walk. Each column then
 //!   produces one value, at row `last' - 9` going down and `first'` going up.
-//!   An upward column never sets its column register (x30), so it writes one
+//!   An upward column keeps the output column of the column before, so it writes one
 //!   column to the left, over the previous downward result. With
 //!   `first' = last' - 9` (a one-row range, or 19 rows), only the downward
 //!   column of a pair keeps its value, and the last column stays unwritten
 //!   when the column count is even.
 //! - The counts are u16 and wrap. If `first' > last' - 9`, the column steps
-//!   remove rows they never added. The native and this port then keep going
+//!   remove rows they never added. The filter then keeps going
 //!   on wrapped counts.
 //!
 //! Not reproduced: after the last column the native also steps the window
@@ -60,7 +58,7 @@ fn invalid() -> Error {
 }
 
 fn bin(value: f32) -> usize {
-    // fcvtzs, then min(0xfff), then max(0), then a logical >> 2.
+    // Truncate, clamp to 0..=0xfff, then four values per bin.
     ((value as i32).min(0xfff).max(0) >> 2) as usize
 }
 
@@ -103,7 +101,7 @@ impl Histogram {
     }
 }
 
-/// Run the native histogram bilateral filter, mono overload.
+/// Run the histogram bilateral filter, mono form.
 ///
 /// `mono` is the source plane with `mono_stride` f32 samples per row. `rgb`
 /// is the interleaved destination with `rgb_stride` f32 samples per row. Both
@@ -229,10 +227,10 @@ pub fn apply_hist_bilateral_filter(
                     }
                 }
             }
-            // Without the vertical walk the native never refreshes its
-            // column register (x30) in an upward column. It still holds the
-            // previous column's center, so the result lands one column to
-            // the left, over the value the downward column wrote there.
+            // Without the vertical walk an upward column keeps the output
+            // position of the previous column's center, so the result lands
+            // one column to the left, over the value the downward column
+            // wrote there (as in the reference output).
             output(
                 &hist,
                 first,
@@ -278,7 +276,7 @@ mod tests {
         v + ((u >> 20) as i32 - 2048) as f32 * 0.1
     }
 
-    // The harness generator, one rounding per operation.
+    // The input generator of the reference values, one rounding per operation.
     fn sample(pattern: u32, seed: u32, x: u32, y: u32) -> f32 {
         let u = mix32(seed ^ (y.wrapping_mul(65537).wrapping_add(x)).wrapping_mul(0x9e37_79b9));
         match pattern {

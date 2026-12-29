@@ -8,7 +8,7 @@
 //!    still to do ([`rawdev::export::Pending`]), never the document.
 //! 3. **Finish** ([`Finisher`], a helper thread): encoding, metadata, gain map, the one write of the file, publishing
 //!    under its name, the library, the diagnosis line and the progress message – beside the next photo's development.
-//!    A JPEG stays in memory until all its parts are there (Windows/Linux: metadata into the stream, H4); on macOS
+//!    A JPEG stays in memory until all its parts are there (Windows/Linux: metadata into the stream); on macOS
 //!    ImageIO writes the metadata into the file.
 //!
 //! At most one photo is finished while the next one develops (a hand-over without a queue): one extra finished image
@@ -51,6 +51,8 @@ struct Developed {
     /// the photo as the batch names it (for the message of a failure) and the original that was opened
     source: PathBuf,
     path: PathBuf,
+    /// the file its shooting data come from ([`OutputSource`])
+    shot: PathBuf,
     stem: String,
     image: i64,
     meta: Meta,
@@ -189,14 +191,14 @@ fn develop_all<'s>(b: &'s Batch, scope: &'s sysdirs::thread::Scope<'s, '_>, hand
             Some(a) => (Some(a.handle), Some(a.source)),
             None => (None, None),
         };
-        let OutputSource { path, stem, settings: mut s } = match prepared.map(Ok).unwrap_or_else(|| crate::jobs::output_source(path, settings.clone(), *image, b.as_print, b.allow_missing_profiles)) {
+        let OutputSource { path, shot, stem, settings: mut s } = match prepared.map(Ok).unwrap_or_else(|| crate::jobs::output_source(path, settings.clone(), *image, b.as_print, b.allow_missing_profiles)) {
             Ok(o) => o,
             Err(message) => {
                 hand(fail(message));
                 continue;
             }
         };
-        resolve_watermark_authors(&mut s, *image, &path);
+        resolve_watermark_authors(&mut s, *image, &shot);
         let (out, target_name, replace) = match target(b, i, &path, &source, &stem, &s, *image) {
             Ok(Target::Write { out, name, replace }) => (out, name, replace),
             Ok(Target::Skip(name)) => {
@@ -218,6 +220,7 @@ fn develop_all<'s>(b: &'s Batch, scope: &'s sysdirs::thread::Scope<'s, '_>, hand
         let mut d = Developed {
             source: source.clone(),
             path,
+            shot,
             stem,
             image: *image,
             meta: meta.clone(),
@@ -237,6 +240,11 @@ fn develop_all<'s>(b: &'s Batch, scope: &'s sysdirs::thread::Scope<'s, '_>, hand
             photo,
         };
         develop_one(b, &mut d, &s, opened, size_limit, &mut meta_overhead);
+        if d.result.is_err() && EXPORT_CANCEL.load(Ordering::SeqCst) {
+            // "Abbrechen" while the photo developed: it is not a failed one
+            hand(Step::Cancelled { at: i });
+            return;
+        }
         d.photo.developed();
         hand(Step::Developed(i + 1, Box::new(d)));
     }
@@ -246,8 +254,10 @@ fn develop_all<'s>(b: &'s Batch, scope: &'s sysdirs::thread::Scope<'s, '_>, hand
 fn develop_one(b: &Batch, d: &mut Developed, s: &Settings, opened: Option<sysdirs::thread::ScopedJoinHandle<'_, Opened>>, size_limit: Option<u64>, meta_overhead: &mut Option<u64>) {
     let (format, color_space) = (b.format, if b.format.is_finished_image() { b.color_space } else { graineo_color::Space::Srgb });
     let metadata_on = b.options.metadata != develop::export::Metadata::None;
-    let Developed { path, out, image, meta, result, pending, limited, hdr_on, hdr_possible, no_hdr_data, hdr_scene, decoder_shot, photo, .. } = d;
-    let (path, out, image, meta): (&Path, &Path, i64, &Meta) = (path, out, *image, meta);
+    let Developed { path, shot: shot_file, out, image, meta, result, pending, limited, hdr_on, hdr_possible, no_hdr_data, hdr_scene, decoder_shot, photo, .. } = d;
+    // "Abbrechen" ends the wait for the neural denoising in the middle of a photo
+    let keep_going = || !EXPORT_CANCEL.load(Ordering::SeqCst);
+    let (path, shot_file, out, image, meta): (&Path, &Path, &Path, i64, &Meta) = (path, shot_file, out, *image, meta);
     // HDR gain map: JPEG in sRGB/Display P3 without border, the export option on, no size limit (the map would not fit
     // into the limit's search)
     *hdr_possible = b.gain_map && size_limit.is_none() && s.output_watermark.is_none() && matches!(format, Format::Jpeg { .. }) && matches!(color_space, graineo_color::Space::Srgb | graineo_color::Space::DisplayP3) && develop::film::border_fractions(&s.film).is_none();
@@ -258,19 +268,20 @@ fn develop_one(b: &Batch, d: &mut Developed, s: &Settings, opened: Option<sysdir
                 photo.ahead = true;
                 h.join().unwrap_or_else(|_| Err("abgebrochen".to_string()))
             }
-            None => rawdev::RawDoc::open_for_output(path, s, &|| true),
+            None => rawdev::RawDoc::open_ahead_for_output(path, s, &keep_going),
         };
         doc.and_then(|d| d.ok_or_else(|| "abgebrochen".to_string())).and_then(|mut doc| {
             // oriented as on opening (also rotated by hand in Lightroom): crop and rotation refer to it
             rawdev::lightroom::apply_orientation(&mut doc);
             photo.open = Some(photo.elapsed());
+            rawdev::ai_denoise::ensure(&doc, s, &keep_going)?;
             photo.family = rawdev::facts::family(&doc);
             photo.megapixels = Some((doc.info.width * doc.info.height) as f64 / 1e6);
             *decoder_shot = Some(rawdev::export::shot(&doc.info)).filter(|s| !s.is_empty());
             if let Some(limit) = size_limit {
                 let base = crate::size_limit::render_raw(&doc, s, color_space)?;
                 let shot = decoder_shot.clone();
-                let mut add = |p: &Path| write_export_metadata(p, path, image, meta, &b.options, shot.clone());
+                let mut add = |p: &Path| write_export_metadata(p, shot_file, image, meta, &b.options, shot.clone());
                 *limited = Some(crate::size_limit::write(&base, s, format, color_space, limit, out, metadata_on, meta_overhead, &mut add)?);
             } else {
                 *pending = Some(rawdev::export::develop_for_file(&doc, s, format, out, color_space, &b.options)?);
@@ -297,11 +308,12 @@ fn develop_one(b: &Batch, d: &mut Developed, s: &Settings, opened: Option<sysdir
             photo.family = if sess.cal.is_quattro() { "Quattro" } else if sess.cal.is_classic() { "Classic" } else { "Merrill" }.into();
             let [w, h] = sess.cal.full_size();
             photo.megapixels = Some((w * h) as f64 / 1e6);
+            crate::jobs::ensure_sigma_for(&sess, s, b.engine, &keep_going)?;
             // 2×: checked with the size actually written, crop and border included
             // (`develop::export::finish_output`, message `upscale::TOO_LARGE`)
             let spp = if let Some(limit) = size_limit {
                 let (base, spp) = crate::size_limit::render_sigma(&mut sess, s, b.engine, color_space)?;
-                let mut add = |p: &Path| write_export_metadata(p, path, image, meta, &b.options, None);
+                let mut add = |p: &Path| write_export_metadata(p, shot_file, image, meta, &b.options, None);
                 *limited = Some(crate::size_limit::write(&base, s, format, color_space, limit, out, metadata_on, meta_overhead, &mut add)?);
                 spp
             } else {
@@ -416,7 +428,7 @@ fn target(b: &Batch, i: usize, path: &Path, source: &Path, stem: &str, s: &Setti
     }
     // "Overwrite" (asked before the export): the existing file is replaced once the new one is finished – never the
     // original of this photo itself (JPEG/TIFF exported into its own folder).
-    let replace = taken && !reserved && b.names.collision.replaces() && !crate::jobs::same_file(&out, path) && !crate::jobs::same_file(&out, source) && host.export_may_replace(&out, image, b.names.get(i).is_some_and(|r| r.is_absolute()));
+    let replace = taken && !reserved && b.names.replaces(i) && !crate::jobs::same_file(&out, path) && !crate::jobs::same_file(&out, source) && host.export_may_replace(&out, image, b.names.get(i).is_some_and(|r| r.is_absolute()));
     // Existing files do not belong to the export job: in particular, for JPEG/TIFF in the original folder the
     // destination can be the original itself. Instead of overwriting, the new file gets a free name ("Name-2.jpg").
     let name = if replace { out } else { crate::jobs::free_target_name_where(&out, &virtual_photo).map_err(|reason| crate::text!("Fehler bei {stem}: {reason}", stem = stem, reason = reason))? };
@@ -464,7 +476,7 @@ impl<'s> Ahead<'s> {
             .name("export-ahead".into())
             .spawn_scoped(scope, move || {
                 pools::platform::set_priority(pools::platform::Priority::Utility);
-                rawdev::RawDoc::open_for_output(&open_path, &open_settings, &|| !EXPORT_CANCEL.load(Ordering::SeqCst))
+                rawdev::RawDoc::open_ahead_for_output(&open_path, &open_settings, &|| !EXPORT_CANCEL.load(Ordering::SeqCst))
             })
             .ok()?;
         Some(Ahead { index, source, handle })
@@ -613,7 +625,7 @@ impl<'a> Finisher<'a> {
 
     /// Encoding, metadata, gain map, the one write, publishing, library, diagnosis and message of one photo.
     fn finish(&mut self, done: usize, d: Developed) {
-        let Developed { source, path, stem, image, meta, out, target_name, replace, result, pending, mut limited, hdr_on, hdr_possible, no_hdr_data, watermarked, hdr_scene, mut export_sdr, decoder_shot, mut photo } = d;
+        let Developed { source, path, shot, stem, image, meta, out, target_name, replace, result, pending, mut limited, hdr_on, hdr_possible, no_hdr_data, watermarked, hdr_scene, mut export_sdr, decoder_shot, mut photo } = d;
         let mut result = result.map_err(Text::message);
         // encoding (a JPEG stays in memory until metadata and gain map are added)
         let t_write = Instant::now();
@@ -634,7 +646,7 @@ impl<'a> Finisher<'a> {
         let (meta_report, meta_note) = match (&result, self.format) {
             // the limited export wrote them already (they count towards the size)
             (Ok(_), _) if limited.is_some() => limited.as_mut().map(|l| std::mem::take(&mut l.meta)).unwrap_or_default(),
-            (Ok(_), Format::Jpeg { .. } | Format::Jxl { .. } | Format::Webp { .. } | Format::Tiff16 | Format::Png16) => match file.metadata(&path, image, &meta, &self.options, decoder_shot) {
+            (Ok(_), Format::Jpeg { .. } | Format::Jxl { .. } | Format::Webp { .. } | Format::Tiff16 | Format::Png16) => match file.metadata(&shot, image, &meta, &self.options, decoder_shot) {
                 Ok(r) => r,
                 Err(e) => {
                     result = Err(Text::message(e));

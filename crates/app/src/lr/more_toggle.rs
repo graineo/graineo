@@ -1,4 +1,4 @@
-//! "Mehr …" toggle (concept "Import- und Export-Fenster entschlackt", stage 3): a quiet link with an arrow at the end
+//! "Mehr …" toggle: a quiet link with an arrow at the end
 //! of a group's rows (the rare values) or of the whole list (the rare groups). The state is kept per id while the app
 //! runs; the caller draws the rare rows when [`more_toggle`] says so.
 

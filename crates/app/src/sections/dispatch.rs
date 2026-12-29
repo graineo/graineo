@@ -1,4 +1,4 @@
-//! A tray calls its sections in the order they are shown (1.8.0 rebuild).
+//! A tray calls its sections in the order they are shown.
 //!
 //! A tray's code does not draw its sections one after the other in code order any more: it hands each of them to a
 //! [`Tray`] as a closure ([`Tray::add`], with the section's title), and [`Tray::run`] calls them in the tray's display

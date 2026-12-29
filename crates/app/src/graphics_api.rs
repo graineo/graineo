@@ -749,7 +749,7 @@ mod tests {
         assert!(why.contains("automatisch") && why.contains("2026") && why.contains("DXGI_ERROR_DEVICE_HUNG"), "{why}");
         assert!(meaning.contains("Prozessor") && meaning.contains("Notlösung"));
         if cfg!(target_os = "macos") {
-            // the Mac draws only with Metal: no other interface is recommended (audit 1.7)
+            // the Mac draws only with Metal: no other interface is recommended
             assert!(helps.contains("macOS") && !helps.contains("Direct3D") && !helps.contains("Vulkan") && helps.contains("Grafikkarte verwenden"), "{helps}");
         } else {
             assert!(helps.contains("NVIDIA") && helps.contains("Direct3D 12") && helps.contains("Grafikkarte verwenden"));

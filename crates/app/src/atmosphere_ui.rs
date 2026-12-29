@@ -1,4 +1,4 @@
-//! The section "Atmosphäre" of the Edit tray (1.11 prototype): fog that grows with the distance ([`develop::atmosphere`]).
+//! The section "Atmosphäre" of the Edit tray: fog that grows with the distance ([`develop::atmosphere`]).
 //! Amount, density, start, colour and the switch "Tiefe" (off: a veil of equal density). The distance comes from the
 //! depth estimate of the module "Tiefe" (or a depth map stored in the photo), computed once per photo in the
 //! background ([`crate::depth_ui::disparity_raster`]) and stored as a raster in the library; the section names it in
@@ -135,22 +135,17 @@ pub fn body(ui: &mut egui::Ui, s: &mut Settings, path: &Path) {
     let d = Atmosphere::default();
     let classic = without_fog(path);
     let a = &mut s.atmosphere;
-    // a disabled control reports no hover: the tip sits on a surface over the whole (locked) block
-    let block = ui.scope(|ui| body_controls(ui, a, &d, classic)).response.rect;
-    if classic {
-        let r = ui.interact(block, ui.id().with("atmosphere-classic"), egui::Sense::hover());
-        lr::hover_tip(ui, &r, "Wirkt bei Sigma Classic nicht");
-    }
+    body_controls(ui, a, &d, classic);
     status(ui, s, path);
 }
 
 /// The controls of [`body`]; locked on Sigma Classic.
 fn body_controls(ui: &mut egui::Ui, a: &mut Atmosphere, d: &Atmosphere, classic: bool) {
-    ui.add_enabled_ui(!classic, |ui| {
+    lr::locked(ui, classic.then_some(crate::tr("Wirkt bei Sigma Classic nicht")), |ui| {
         pct(ui, "Menge", &mut a.amount, d.amount, "Konzentration des Nebels");
-        ui.add_enabled_ui(a.amount > 0.0, |ui| {
+        lr::locked(ui, crate::lock_reason::needs(a.amount, "Menge").as_deref(), |ui| {
             pct(ui, "Dichte", &mut a.density, d.density, "Wie dicht der Nebel ist");
-            ui.add_enabled_ui(a.depth, |ui| {
+            lr::locked(ui, (!a.depth).then(|| crate::lock_reason::off("Tiefe")).as_deref(), |ui| {
                 pct(ui, "Start", &mut a.start, d.start, "Ab welcher Entfernung der Nebel beginnt");
             });
             let items: Vec<(Color32, &str)> = COLORS.iter().map(|(n, c)| (swatch(*c), crate::tr(n))).collect();

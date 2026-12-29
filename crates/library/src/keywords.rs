@@ -1,4 +1,4 @@
-//! Keywords by identity: a keyword is its row id, never its name or path text (see the hierarchy concept). Path
+//! Keywords by identity: a keyword is its row id, never its name or path text. Path
 //! texts only exist at the edges: typed input ("Orte > Italien > Rom"), sidecars and Lightroom ("Orte|Italien|Rom"),
 //! and the interface ("Orte › Italien › Rom"). Everything that only moves assignments around (people, faces,
 //! virtual copies, the keyword field of the info panel) works with ids, so a name containing a separator ("AC/DC",

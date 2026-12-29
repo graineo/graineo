@@ -1320,7 +1320,7 @@ mod tests {
         drop_db(db, p);
     }
 
-    /// Review 1.2.0, N2: merging file rows moves a copy's cursor only together with its steps.
+    /// Merging file rows moves a copy's cursor only together with its steps.
     #[test]
     fn merge_file_moves_cursor_only_with_steps() {
         let (db, p, s_file) = test_db("merge-n2");
@@ -1342,7 +1342,7 @@ mod tests {
         drop_db(db, p);
     }
 
-    /// Regression (review 1.2.0, N1): a history the app holds in memory is never compacted by the total limit (the app
+    /// Regression: a history the app holds in memory is never compacted by the total limit (the app
     /// would go on with its long list); after the hold is dropped it is.
     #[test]
     fn total_limit_skips_held_histories() {

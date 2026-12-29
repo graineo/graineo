@@ -1176,7 +1176,7 @@ Porträt bei Tageslicht	Retrato con luz natural
 feine Vergrößerungen	ampliaciones de gran detalle
 schnelle Action	acción rápida
 schlechtes Licht	poca luz
-Aufnahmefilter Grün (11): Der Look „Abgestimmt“ legt ihn bereits mit etwa 50 % davor (Haut behält Tiefe, Laub wird heller); „Keiner“ oder „Datenblatt“ zeigt die rohe Wiedergabe.	Filtro de objetivo verde (11): el look «Ajustado» ya lo aplica con un 50 % aprox. (la piel conserva profundidad, el follaje se aclara); «Ninguno» o «Hoja de datos» muestran la reproducción sin ajustar.
+Aufnahmefilter {f}: Der Look „Abgestimmt“ legt ihn mit {n} % davor; „Keiner“ oder „Datenblatt“ zeigt die rohe Wiedergabe.	Filtro de objetivo {f}: el look «Ajustado» lo aplica al {n} %; «Ninguno» u «Hoja de datos» muestran la reproducción sin ajustar.
 Das Standardpapier ist Multigrade IV RC mit Grad 3; Grad 2 macht den Abzug weicher, Grad 4 deutlich härter.	El papel estándar es Multigrade IV RC con grado 3; el grado 2 suaviza la copia, el grado 4 la endurece claramente.
 Klassischer europäischer 400er mit mittlerem Korn und weicher Kontrastführung.	Una 400 europea clásica con grano medio y contraste suave.
 Reportage bei Tageslicht	Reportaje a la luz del día
@@ -1195,7 +1195,6 @@ Architektur und Grafik	Arquitectura y gráfica
 weiche Hauttöne	tonos de piel suaves
 flache Motive ohne Kontrast	motivos planos sin contraste
 Entwicklung: 100 (Pull), 200 (Standard), 400, 800, 1600 (Push). Je höher, desto härter und körniger, bei sinkendem Dmax; die Filmlooks „Scala · klar hart“ (EI 400) und „Scala · verblasst hart“ (mit Papier matt) zeigen das.	Revelado: 100 (Pull), 200 (estándar), 400, 800, 1600 (Push). Cuanto más alto, más duro y granulado, y menor Dmax; los looks de película «Scala · nítido duro» (EI 400) y «Scala · desvaído duro» (con papel mate) lo muestran.
-Aufnahmefilter Grün (11) liegt im Look „Abgestimmt“ bei etwa 35 %: Haut bleibt hell, Laub nicht zu hell.	El filtro de objetivo verde (11) se aplica en el look «Ajustado» a un 35 % aprox.: la piel sigue clara y el follaje no resulta demasiado claro.
 Datenblatt Fuji	Hoja de datos Fuji
 Extrem feines Korn und sehr hohe Auflösung, dabei kräftige Schwarztöne und klare Lichter. Wirkt ruhig, sauber und dicht.	Grano extremadamente fino y resolución muy alta, con negros intensos e iluminaciones claras. Resulta sereno, limpio y denso.
 Acros II 2019 angekündigt; Vorgänger 2018 eingestellt	Acros II anunciada en 2019; predecesora descatalogada en 2018
@@ -1375,7 +1374,6 @@ Reportage im Kino-Stil	Reportaje al estilo cine
 Porträt mit Körnung	Retrato con grano
 Nacht- und Innenaufnahmen	Fotos nocturnas y de interior
 weiche, flaue Looks	looks suaves y apagados
-Aufnahmefilter Grün (11): Der Look „Abgestimmt“ legt ihn mit etwa 50 % davor, damit Haut Tiefe behält und Laub heller wird; „Keiner“ oder „Datenblatt“ zeigt die rohe Wiedergabe.	Filtro de objetivo verde (11): el look «Ajustado» lo aplica a un 50 % aprox. para que la piel conserve profundidad y el follaje se aclare; «Ninguno» u «Hoja de datos» muestran la reproducción sin ajustar.
 Entwicklungszeit-Reihe 4 bis 12 Minuten: kürzere Zeit gibt weicheren Kontrast, längere deutlich härteren.	Serie de tiempos de revelado de 4 a 12 minutos: un tiempo más corto da un contraste más suave; uno más largo, claramente más duro.
 Format 35 mm und Korn leicht erhöhen für den Kinolook.	Poner el formato en 35 mm y subir ligeramente el grano para el look de cine.
 Datenblatt E-4000: Diffuse RMS 8 (extrem fein)	Hoja de datos E-4000: RMS difuso 8 (extremadamente fino)
@@ -2365,6 +2363,7 @@ Keine Antwort auf die Frage nach dem Zugriff auf Fotos	Sin respuesta a la solici
 Kein Zugriff auf Fotos – bitte unter Systemeinstellungen → Datenschutz & Sicherheit → Fotos für graineo erlauben	Sin acceso a Fotos: permite el acceso a graineo en Ajustes del Sistema → Privacidad y seguridad → Fotos
 Foto in Apple Fotos nicht gefunden	Foto no encontrada en Apple Fotos
 Kein Original in Apple Fotos	Sin original en Apple Fotos
+Keine bearbeitete Fassung in Apple Fotos	Sin versión editada en Apple Fotos
 Laden aus iCloud dauert zu lange	La descarga desde iCloud tarda demasiado
 Apple Fotos (Zwischenspeicher)	Apple Fotos (caché)
 Originale aus iCloud zum Bearbeiten, höchstens 2 GB; ältere fallen von selbst heraus. In Apple Fotos ändert „Leeren“ nichts.	Originales de iCloud para editar, como máximo 2 GB; los más antiguos se eliminan solos. Vaciar no cambia nada en Apple Fotos.
@@ -2720,6 +2719,12 @@ Farbmatrix fehlt	Falta la matriz de color
 Himmel und Wolken leicht abgesetzt, Haut kaum verändert	Cielo y nubes ligeramente destacados, piel casi sin cambios
 Himmel dunkel, Haut glatt und hell, Rot und Gelb heller	Cielo oscuro, piel suave y clara, rojo y amarillo más claros
 Grün (11)	Verde (11)
+Gelb (8)	Amarillo (8)
+Tiefgelb (15)	Amarillo intenso (15)
+Orange (21)	Naranja (21)
+Rot (25)	Rojo (25)
+Tiefrot (29)	Rojo intenso (29)
+Blau (47)	Azul (47)
 Laub hell, Haut etwas dunkler und plastischer	Follaje claro, piel algo más oscura y con más volumen
 Dunst und Atmosphäre betont, Rot sehr dunkel	Neblina y atmósfera acentuadas, rojo muy oscuro
 Filmdaten (spektrafilm) nicht gefunden	Datos de película (spektrafilm) no encontrados
@@ -4852,6 +4857,7 @@ Sigma-Analog	Sigma-Analog
 Anteil der drei Sensorschichten an der Belichtung des Films	Cuánto aporta cada una de las tres capas del sensor a la exposición de la película
 Nur für Sigma-Merrill-Fotos: Für andere Kameras fehlt die Rauschmessung.	Solo fotos Sigma Merrill: falta la medición de ruido para otras cámaras.
 oben {o} · Mitte {m} · unten {u}	arriba {o} · centro {m} · abajo {u}
+Der Film wird aus den Sensorschichten belichtet.	La película se expone a partir de las capas del sensor.
 Nicht im Schwarzweiß-Modus der Kamera.	No disponible en el modo blanco y negro de la cámara.
 Der Foveon-Sensor ist gebaut wie ein Film: drei Schichten übereinander, oben Blau, unten Rot.\n• **Aus den Sensorschichten belichten** – der Film bekommt seine Belichtung direkt aus den Schichten, gewichtet nach der gemessenen Empfindlichkeit von Sensor und Film. Rot, Blau und Laub werden so hell oder dunkel wie auf dem echten Film.\n• **Korn gleicht Sensorrauschen aus** – das Filmkorn wird um das Rauschen verringert, das schon im Foto ist. Ein Film wirkt bei ISO 100 und ISO 1600 gleich körnig. Bei Farbfilm wird zuerst das Farbrauschen stärker gemindert; die Farbwolken des Films treten an seine Stelle.\n\nNur für Sigma-Merrill-Fotos; aus den Schichten belichtet wird nur Schwarzweißfilm.\n\n### Tipp\nAufnahmefilter wirken wie vor dem Objektiv: Gelb, Orange und Rot dunkeln den Himmel ab.	El sensor Foveon está construido como una película: tres capas superpuestas, el azul arriba y el rojo abajo.\n• **Exponer desde las capas del sensor** – la película se expone directamente desde las capas, ponderadas según las sensibilidades medidas del sensor y de la película. Los rojos, los azules y el follaje quedan tan claros u oscuros como en una película real.\n• **El grano sustituye al ruido del sensor** – el grano se reduce en la medida del ruido que ya tiene la foto, así que una película se ve igual de granulada a ISO 100 que a ISO 1600. Con película en color, primero se reduce más el ruido de color y las nubes de colorante de la película ocupan su lugar.\n\nSolo fotos Sigma Merrill; solo la película en blanco y negro se expone desde las capas.\n\n### Consejo\nLos filtros actúan como si estuvieran delante del objetivo: el amarillo, el naranja y el rojo oscurecen el cielo.
 Nur bei Schwarzweißfilm.	Solo con película en blanco y negro.
@@ -6210,11 +6216,17 @@ Bei Mehrfachaufnahmen (X3I) läuft die Rauschminderung der Quattro fest in der A
 Bei Mehrfachaufnahmen (X3I) läuft die Rauschminderung der Quattro fest in der Aufbereitung; die gespeicherten Werte schalten sie ab.	En las tomas múltiples (X3I), la reducción de ruido de la Quattro está integrada en el procesado; los valores guardados de los controles la desactivan.
 Der volle Quattro-Weg ist ausgeschaltet; nur er wertet diese Regler aus.	El procesado Quattro completo está desactivado; solo él utiliza estos reguladores.
 Der volle Quattro-Weg ist ausgeschaltet; die gespeicherten Werte gelten weiter.	El procesado Quattro completo está desactivado; los valores guardados siguen aplicándose.
-rechnet {p} %	calculando {p} %
 Modul fehlt	falta el módulo
 Modul laden …	Cargar módulo…
+{p} % · {s} s	{p} % · {s} s
+{p} % · {m} min	{p} % · {m} min
+Fehlgeschlagen	Error
+Klick: erneut versuchen	Clic: reintentar
+Klick: Einstellungen → Module	Clic: Ajustes → Módulos
+Das Modul für KI-Entrauschen ist beschädigt.	El módulo de reducción de ruido IA está dañado.
+Die Datei ist für KI-Entrauschen nicht lesbar.	La reducción de ruido IA no puede leer el archivo.
+KI-Entrauschen ist unerwartet abgebrochen.	La reducción de ruido IA se detuvo inesperadamente.
 Lädt das Modell RawNIND (GPL-3.0, 58 MB) in Einstellungen → Module	Carga el modelo RawNIND (GPL-3.0, 58 MB) en Ajustes → Módulos
-KI-Entrauschen nicht möglich: {e}	Reducción de ruido IA no posible: {e}
 Entrauscht das RAW mit einem neuronalen Netz, einmal in voller Auflösung.	Reduce el ruido del RAW con una red neuronal, una vez a resolución completa.
 Ein kleines Netz (RawNIND, GPL-3.0), trainiert auf echten Rauschpaaren, rechnet nach dem Entmosaiken auf den linearen Daten. Es erfindet keine Motive; bei sehr starkem Rauschen können glatte Flächen leicht fleckig wirken, dann die Stärke senken. Die Rauschregler darunter wirken auf das Restrauschen. Dauer auf einem M1 Pro etwa 18 s je 24 MP; das Ergebnis bleibt, solange das Foto offen ist. Das Modell lädt man in Einstellungen → Module.	Una red pequeña (RawNIND, GPL-3.0), entrenada con pares de ruido reales, trabaja sobre los datos lineales tras el desmosaicado. No inventa motivos; con ruido muy fuerte, las zonas lisas pueden verse algo manchadas: entonces baja la intensidad. Los reguladores de ruido de abajo actúan sobre el ruido restante. Unos 18 s por 24 MP en un M1 Pro; el resultado se conserva mientras la foto está abierta. El modelo se carga en Ajustes → Módulos.
 KI-Entrauschen	Reducción de ruido IA
@@ -6222,15 +6234,14 @@ Anteil des KI-entrauschten Bildes	Proporción de la imagen con reducción de rui
 KI-Rauschminderung auf den RAW-Daten	Reducción de ruido IA sobre los datos RAW
 KI-Entrauschen (RawNIND)	Reducción de ruido IA (RawNIND)
 Entwickeln: Rauschen von RAW-Fotos mit einem neuronalen Netz mindern	Revelar: reducir el ruido de fotos RAW con una red neuronal
-Wirkt nur mit Foveon-Detail und in Farbe	Solo actúa con el detalle Foveon activado y en color
 noch etwa {m} min	quedan unos {m} min
 noch etwa {s} s	quedan unos {s} s
-Rechnet einmal in voller Auflösung: {p} %, {r} – die Vorschau zeigt das Foto bis dahin ohne	Calculando una vez a resolución completa: {p} %, {r}; hasta entonces la vista previa muestra la foto sin ello
-Rechnet einmal in voller Auflösung: {p} % – die Vorschau zeigt das Foto bis dahin ohne	Calculando una vez a resolución completa: {p} %; hasta entonces la vista previa muestra la foto sin ello
+Vorschau noch ohne KI-Entrauschen	Vista previa aún sin reducción de ruido IA
+KI-Entrauschen: noch {n}	Reducción de ruido IA: quedan {n}
+KI-Entrauschen: Modul fehlt	Reducción de ruido IA: falta el módulo
 KI-Entrauschen {p} % · {r}	Reducción de ruido IA {p} % · {r}
 KI-Entrauschen {p} %	Reducción de ruido IA {p} %
 KI-Entrauschen fertig · {s} s	Reducción de ruido IA lista · {s} s
-Fertig nach {s} s	Listo tras {s} s
 Wirkung der Maske im Bild zeigen: {kind}	Mostrar el efecto de la máscara: {kind}
 Dichte (%)	Densidad (%)
 Höchste Wirkung, auch beim Übermalen	Efecto máximo, incluso al repintar
@@ -6656,7 +6667,7 @@ Platz {n} im Turnier – „Übernehmen“ lässt die Bewertung unverändert	Pue
 Einzelbild öffnen (auch Leertaste, D, Doppelklick); auf einer zugeklappten Serie: aufklappen	Abrir foto individual (también Espacio, D, doble clic); en una serie plegada: desplegarla
 durch die Fotos der Serien gehen: eine zugeklappte Serie öffnet sich und schließt sich wieder, wenn man sie verlässt	recorrer las fotos de las series: una serie plegada se abre y se vuelve a cerrar al salir de ella
 vorheriges / nächstes Foto	foto anterior / siguiente
-vorheriges / nächstes Foto mit gleichem Zoom, auch in zugeklappte Serien hinein (sie schließen sich wieder, wenn man sie verlässt)	foto anterior / siguiente con el mismo zoom, también dentro de series plegadas (se vuelven a cerrar al salir)
+vorheriges / nächstes Foto, auch in zugeklappte Serien hinein (sie schließen sich wieder, wenn man sie verlässt)	foto anterior / siguiente, también dentro de series plegadas (se vuelven a cerrar al salir)
 Serie/Stapel des aktiven Fotos auf-/zuklappen (Filmstreifen)	desplegar/plegar la serie/pila de la foto activa (tira de película)
 zugeklappte Serie im Filmstreifen aufklappen (wie Doppelklick)	desplegar una serie plegada en la tira de película (como doble clic)
 Rechteck ziehen: Schärfe je Feld	Arrastrar un rectángulo: nitidez por campo
@@ -6785,19 +6796,12 @@ Liest Datum, Kamera, Objektiv, Belichtung, Ort, Maße und Ausrichtung neu aus de
 Bewertung, Stichwörter, Etikett aus Foto und XMP	Valoración, palabras clave, etiqueta de la foto y del XMP
 Ersetzt die Werte der Bibliothek; Entwicklung bleibt.	Sustituye los valores; el revelado se mantiene.
 Einlesen	Leer
-Foveon: Lichter	Foveon: iluminaciones
 KI-Entrauschen gibt es nur in Farbe.	La reducción de ruido con IA solo funciona en color.
 KI-Entrauschen wirkt nur mit eingeschalteter Rauschminderung.	La reducción de ruido con IA solo funciona con la reducción de ruido activada.
 Nur für Merrill und Quattro	Solo para Merrill y Quattro
 Bei diesem Foto (hohe ISO) ohne Regler, die Rekonstruktion wirkt automatisch	Sin reguladores en esta foto (ISO alto), la reconstrucción actúa automáticamente
 Lichter werden rekonstruiert …	Reconstruyendo las altas luces …
 Lichter werden rekonstruiert … (seit {n} s)	Reconstruyendo las altas luces … ({n} s)
-Merrill: Lichter rekonstruieren	Merrill: reconstruir iluminaciones
-Baut ausgebrannte Schichten aus den noch gültigen Schichten neu auf (Zeichnung und Farbe); farbige Lichter bleiben farbig statt weiß. Wirkt automatisch, ohne Regler. Aus: bisheriger Weg	Reconstruye las capas quemadas a partir de las capas aún válidas (detalle y color); las luces de color siguen siendo de color en lugar de blancas. Actúa automáticamente, sin reguladores. Desactivado: método anterior
-Lichterrekonstruktion für Merrill ist in den Einstellungen aus (Entwickeln → „Merrill: Lichter rekonstruieren“)	La reconstrucción de iluminaciones para Merrill está desactivada en los ajustes (Revelar → «Merrill: reconstruir iluminaciones»)
-Lichterrekonstruktion für Quattro ist in den Einstellungen aus (Entwickeln → „Quattro: Lichter rekonstruieren“)	La reconstrucción de iluminaciones para Quattro está desactivada en los ajustes (Revelar → «Quattro: reconstruir iluminaciones»)
-Quattro: Lichter rekonstruieren	Quattro: reconstruir iluminaciones
-Rechenintensiv bei stark überbelichteten Fotos (sie öffnen einige Sekunden langsamer). dp, sd und sd H Quattro: baut die ausgebrannte obere Schicht aus den unteren neu auf, mit den Reglern „Lichter-Farbe“ und „Lichter-Detail“. Aus: bisheriger Weg	Cálculo intensivo en fotos muy sobreexpuestas (tardan unos segundos más en abrirse). dp, sd y sd H Quattro: reconstruye la capa superior quemada a partir de las inferiores, con los reguladores «Color de iluminaciones» y «Detalle de iluminaciones». Desactivado: método anterior
 Oberfläche vergrößern	Ampliar la interfaz
 Oberfläche verkleinern	Reducir la interfaz
 Oberfläche auf 100 %	Interfaz al 100 %
@@ -8216,8 +8220,6 @@ leer	vacío
 Keine anderen Fotos ausgewählt.	No hay otras fotos seleccionadas.
 Metadaten in {a} eingefügt	Metadatos pegados en {a}
 Metadaten eingefügt – nichts geändert	Metadatos pegados – nada cambió
-Metadaten kopieren · {n} von {N} Gruppen	Copiar metadatos · {n} de {N} grupos
-Leere Felder werden übersprungen: das Ziel behält dann seinen Wert.	Los campos vacíos se omiten: el destino conserva su valor.
 erst Metadaten kopieren	copia primero los metadatos
 Kopiert: {a}	Copiado: {a}
 Nicht kopiert: {e}	No copiado: {e}
@@ -9497,3 +9499,19 @@ Auflösen	Deshacer
 {n} Serien aufgelöst	{n} series deshechas
 Entwickelte Vorschauen	Vistas previas reveladas
 Vor Wiederherstellung	Antes de restaurar
+{name} steht auf 0	{name} está en 0
+{name} ist aus	{name}: desactivado
+Der Film bringt seine eigene Tonkurve mit	La película trae su propia curva de tonos
+Nur bei Korrektur „{mode}“	Solo con la corrección «{mode}»
+Keine Harmonie gewählt	Ninguna armonía elegida
+Bei Vorgabe „Kamera“ nicht einstellbar	No ajustable con el preajuste «Cámara»
+Dieser Look hat keine Intensität	Este look no tiene intensidad
+Global hat keine Luminanz	Global no tiene luminancia
+Erst ab Bildberechnung 1.7	Solo a partir del procesamiento 1.7
+Nur auf Schwarzweißpapier	Solo en papel en blanco y negro
+Nur auf Farbpapier	Solo en papel de color
+Schärfen und Objektiv-Unschärfe stehen auf 0	Enfoque y Desenfoque del objetivo están en 0
+Metadaten kopieren · {a}	Copiar metadatos · {a}
+Feld kopieren	Copiar campo
+Bei diesem Foto leer	Vacío en esta foto
+Keine Stichwörter gewählt	Ninguna palabra clave elegida

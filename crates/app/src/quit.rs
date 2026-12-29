@@ -299,7 +299,7 @@ static EXPORT_ASK: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
 static EXPORT_LET_GO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Before [`hold_close`]: the export queue is not kept across a restart, so a request to close while exports run or
-/// wait is held back and asked about (concept import/export, section 13): "Weiter exportieren" (Esc) keeps working,
+/// wait is held back and asked about: "Weiter exportieren" (Esc) keeps working,
 /// "Warten und beenden" quits once the queue is empty, "Abbrechen und beenden" stops them (the history notes it) and
 /// quits. Test aid `GRAINEO_QUIT_EXPORT=wait|cancel|keep` (with `GRAINEO_DATA_DIR`).
 pub fn hold_for_export(ctx: &eframe::egui::Context, running: Option<ExportRunning>) -> ExportQuit {

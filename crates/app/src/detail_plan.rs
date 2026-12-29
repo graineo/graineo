@@ -6,16 +6,15 @@
 //! The computer class comes from `perf_mode` (measured job times, hardware start value, or the user's choice
 //! "Genau"/"Sparsam") – lasting properties only. Temporary states (battery, Low Power Mode, heat, memory) are the
 //! saving state beside it: it never changes what the view shows, only the background work ([`plan_for`]). The planner
-//! turns both into decisions. Decision table (analysis of 09.12.2026, C.3;
-//! S = strong, W = weak, B = browser):
+//! turns both into decisions. Decision table (S = strong, W = weak, B = browser):
 //!
 //! | situation | S | W | B |
 //! |---|---|---|---|
 //! | fitted, Sigma | preview at once, exact base with the opening ([`sigma_base`]) | preview only (own pipeline with its noise reduction, no mark on the photo); exact base when asked: zoom, base sliders, export, or a preview too rough to show. Per format switchable in `Tuning` (`weak_preview_merrill`, `weak_preview_quattro`; off = base after the dwell) | as W |
 //!
-//! The own Sigma preview deviates from the exact base (G1, measured 09.12.2026 with `graineo-dev preview-delta` at
+//! The own Sigma preview deviates from the exact base (measured 09.12.2026 with `graineo-dev preview-delta` at
 //! preview size, default settings): DP3M0454 ΔE00 mean 0.51 / p99 2.19, DP1MhSLI0100 1.19 / 6.62, SDQ_0812 (Quattro,
-//! ISO 100) 4.95 / 18.58. The user lets weak computers show it ("im Sinne einer überhaupt gegebenen Bedienbarkeit").
+//! ISO 100) 4.95 / 18.58. Weak computers show it, so that they stay usable at all.
 //! | fitted, preview smaller than the photo on screen (high density or large screen, any crop; S also when it is reduced only a little) | as zoomed in: the full resolution, once view and settings rested ([`fitted_sharp`]) | the same after a longer rest; Sigma only once its exact base is there | as W, in parts ([`FITTED_PART`]) |
 //! | fitted, other formats | preview stage; full resolution after a dwell if memory allows ([`full_ahead_dwell`], [`full_ahead_now`]) | preview stage only; a finished image gives back its decoded full resolution ([`keep_decoded_full`]) | as W |
 //! | fitted, resting (S) | whole image at full resolution prepared in the background, so that zooming computes nothing ([`idle_whole`]) | nothing | nothing |
@@ -32,7 +31,7 @@
 //! [`Request`]), not a switch: the owner of the stage (Sigma's base build, the detail stage of other formats) computes
 //! what the answer names and keeps what it computed for the settings state.
 //!
-//! The rest of a zoomed photo on a weak computer (decision of the owner, 10.12.2026): in the saving state (battery, Low
+//! The rest of a zoomed photo on a weak computer: in the saving state (battery, Low
 //! Power Mode, hot, memory critical) never; on mains power it follows once the user rested without input for `Tuning::weak_mains_rest` seconds,
 //! nothing else is on its way for the photo and memory and the card's book have room for it (`pools::need`) – in the
 //! background lane, stopped by any input or slider (`weak_rest`). Afterwards panning computes nothing, as on a strong
@@ -383,7 +382,7 @@ pub struct StageFacts {
 /// The part of the base / detail stage a crop at full resolution needs: strong computers the whole stage (computed
 /// once per settings state; every later crop and the whole image draw from it); weak computers and the browser only
 /// the crop plus the declared margin – where the stage can compute a part on its own and would not compute on the card
-/// (the card computes the whole stage about as fast as the processor a part; decision of 10.12.2026) – unless that is
+/// (the card computes the whole stage about as fast as the processor a part) – unless that is
 /// nearly all of the image anyway.
 pub fn stage_extent(class: Class, crop: [usize; 4], full: [usize; 2], stage: StageFacts) -> Extent {
     if class == Class::Strong || !stage.part_possible || stage.on_card {
@@ -757,7 +756,7 @@ mod plan_tests {
     }
 
     /// Memory pressure "Warn" saves memory only: nothing ahead, fewer photos kept – the photo on screen gets its base
-    /// without a dwell, as without pressure (check of 09.12.2026, B1).
+    /// without a dwell, as without pressure.
     #[test]
     fn short_memory_keeps_the_dwell_of_the_photo_on_screen() {
         let t = Tuning::default();
@@ -801,7 +800,7 @@ mod plan_tests {
         assert_eq!(sigma_base(&plan(Class::Strong), &SigmaFacts { paging_fast: true, ..base }), BaseStart::After(Tuning::default().exact_base_dwell));
         for c in [Class::Weak, Class::Browser] {
             let mut p = plan(c);
-            // as measured (G1): the base follows after the dwell
+            // as measured: the base follows after the dwell
             p.fitted_from_preview = [false; 2];
             assert_eq!(sigma_base(&p, &base), BaseStart::After(dwell), "{c:?}");
             // once the preview is close enough: only when asked
@@ -971,7 +970,7 @@ mod plan_tests {
             assert!(whole_after_crop(&plan(Class::Strong), &r));
             assert!(whole_after_crop(&plan_for(Class::Strong, false, false, true, &Tuning::default()), &r), "strong in the saving state");
         }
-        // weak: the table of the decision of 10.12.2026
+        // weak: as in the decision table above
         let w = plan(Class::Weak);
         let saving = plan_for(Class::Weak, false, false, true, &Tuning::default());
         let cases: [(&str, &Plan, RestFacts, bool); 6] = [

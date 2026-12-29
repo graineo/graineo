@@ -279,6 +279,22 @@ fn embedded_stars_of_a_lone_jpeg_come_in_and_a_label_text_stays_unknown() {
 }
 
 #[test]
+fn embedded_stars_and_keywords_of_a_png_come_in() {
+    let lib = Lib::new("png");
+    let mut plain = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image::RgbImage::new(8, 8)).write_to(&mut plain, image::ImageFormat::Png).unwrap();
+    let packet = xmp(Some(4), &["Orte|Köln"], Some(T0), None, None);
+    let png = photo_meta::meta_writer::png_with(plain.get_ref(), None, Some(&packet)).unwrap();
+    lib.write("a.png", &png, T0);
+    lib.write("b.png", plain.get_ref(), T0);
+    let (_, a) = lib.enter("a.png", "PNG", None);
+    let (_, b) = lib.enter("b.png", "PNG", None);
+    lib.read_all();
+    assert_eq!((lib.stars(a), lib.keywords(a)), (4, vec!["Orte|Köln".to_string()]));
+    assert_eq!((lib.stars(b), lib.keywords(b)), (0, Vec::new()), "a PNG without metadata");
+}
+
+#[test]
 fn the_jpeg_of_a_pair_reads_its_own_texts_not_the_raws_sidecar() {
     let lib = Lib::new("texts-read");
     lib.write("P.xmp", xmp(None, &[], None, Some("Aus RAW-Datei"), None).as_bytes(), T0);
@@ -348,7 +364,7 @@ fn a_dng_counts_its_embedded_packet_next_to_its_sidecar() {
     let lib = Lib::new("dng");
     // a TIFF-based DNG is not written here; the rule is about formats: DNG has `NAME.xmp` and embeds metadata
     assert!(meta_source::embeds_metadata("DNG") && meta_source::embeds_metadata("JPG") && meta_source::embeds_metadata("TIFF"));
-    assert!(!meta_source::embeds_metadata("X3F") && !meta_source::embeds_metadata("PNG"));
+    assert!(!meta_source::embeds_metadata("X3F") && !meta_source::embeds_metadata("HEIC"));
     let p = lib.path("D.DNG");
     assert_eq!(meta_source::sidecar_of(&p, "DNG", false, &|_| true), Some(lib.path("D.xmp")));
     assert_eq!(meta_source::sidecar_of(&lib.path("D.JPG"), "JPG", true, &|_| true), Some(lib.path("D.JPG.xmp")), "beside a RAW: never NAME.xmp");
@@ -616,7 +632,7 @@ fn reading_keywords_again_keeps_the_people() {
     assert!(all.iter().any(|k| k.ends_with("Paris")) && all.iter().any(|k| k.ends_with("Anna")), "{all:?}");
 }
 
-// ---------------------------------------------------------------- review 3 (scratch only)
+// ---------------------------------------------------------------- more cases
 
 fn rv3_forum(lib: &Lib, xmp_stars: u8, xmp_t: i64, jpg_stars: u8, jpg_t: i64) -> (i64, i64) {
     lib.write("F.xmp", xmp(Some(xmp_stars), &[], Some(xmp_t), None, None).as_bytes(), xmp_t);

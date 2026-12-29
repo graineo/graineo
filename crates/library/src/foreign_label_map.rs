@@ -14,7 +14,7 @@
 //!      nearest in hue (the caller asks and remembers the answer);
 //!    - gray → **unmapped** (graineo has no gray label).
 //! 5. Program-specific indices: Capture One 1–7 (red, orange, yellow, green, blue, pink, purple) and Nikon 1–9 (red,
-//!    orange, yellow, green, cyan, blue, purple, magenta, pink; decision of 13.12.2026) go through rule 4: red, yellow,
+//!    orange, yellow, green, cyan, blue, purple, magenta, pink) go through rule 4: red, yellow,
 //!    green, blue and purple map directly, the others are asked.
 //! 6. The known Lightroom label sets ("Review Status", Bridge) for Lightroom and generic XMP text.
 //! 7. Anything else → **unmapped** (kept as raw text; the caller may keep it as a keyword or ignore it).

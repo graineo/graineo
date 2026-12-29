@@ -345,23 +345,17 @@ fn load_for_tile(path: &PathBuf, settings: &Settings, keep_going: impl Fn() -> b
 
 pub fn load(path: &PathBuf, settings: &Settings, keep_going: impl Fn() -> bool) -> Result<Option<Doc>, String> {
     use crate::image_kind::ImageKind;
-    // Apple Photos, photo cropped or rotated there: Apple's current version (as in the grid; the face boxes refer to it);
-    // sidecar and list path stay with the photo of the Photos library
+    // Apple Photos: another file than the original in the Photos library (the version edited there, a working copy of
+    // what is only in iCloud); sidecar and list path stay with the photo of the Photos library
     let host = rawdev::host::get();
-    if let Some(current) = host.apple_current_version(path) {
-        crate::log(&format!("open {}: current version from Apple Photos {}", path.display(), current.display()));
-        crate::raw_open::register_raw(&current, path);
-        return crate::raw_open::load(&current, settings, &keep_going);
-    }
-    // Apple Photos: original only in iCloud → working copy in the cache; sidecar and list path
-    // stay with the photo of the Photos library
-    if host.in_photos_library(path) && !path.is_file() {
-        let original_copy = host.photo_original(path)?;
+    let file = if host.in_photos_library(path) { host.photo_file(path)? } else { path.clone() };
+    if file != *path {
         if !keep_going() {
             return Ok(None);
         }
-        crate::raw_open::register_raw(&original_copy, path);
-        return crate::raw_open::load(&original_copy, settings, &keep_going);
+        crate::log(&format!("open {}: from Apple Photos {}", path.display(), file.display()));
+        crate::raw_open::register_raw(&file, path);
+        return crate::raw_open::load(&file, settings, &keep_going);
     }
     let kind = crate::image_kind::of(path);
     crate::log(&format!("open {}: {}", path.display(), kind.name_key()));
@@ -456,7 +450,7 @@ pub fn load(path: &PathBuf, settings: &Settings, keep_going: impl Fn() -> bool) 
         ("Firmware".into(), crate::text::Text::from(get("FIRMVERS"))),
         ("Seriennummer".into(), crate::text::Text::from(get("CAMSERIAL"))),
     ];
-    // the real focal length, as the library shows it (QA 1.5.0-test.5: Info said 50 mm, Develop the 35 mm equivalent 66 mm)
+    // the real focal length, as the library shows it (before: Info said 50 mm, Develop the 35 mm equivalent 66 mm)
     let summary = format!("{} s · f/{} · ISO {} · {} mm", get("SH_DESC"), get("AP_DESC"), get("ISO"), sigma_focal(p.get("FLENGTH"), p.get("FLEQ35MM")));
     // decimal points stay: the interface shows them with the language's sign (`info_bar`)
     // Initial values from SIGMA Photo Pro (stored in the X3F, no separate settings file)
@@ -685,6 +679,8 @@ pub enum JobResult {
         file: i64,
         #[serde(with = "crate::frame::bulk::image")]
         rgb: (usize, usize, Vec<u8>),
+        /// made without the neural denoising the settings ask for (its image is not computed yet)
+        lacks_ai: bool,
     },
     /// Response to [`Job::WbProbe`] (`answer: None`: the photo is no longer open in the engine)
     WbProbe { index: usize, doc: crate::DocId, stand: u64, request: crate::wb_probe::Request, answer: Option<crate::wb_probe::Answer> },
@@ -1136,6 +1132,26 @@ fn card_purpose(job: &Job) -> Option<pools::card::Purpose> {
     }
 }
 
+/// A crop of a Sigma photo comes from the exact base, never from the quick own pipeline while the settings use the base
+/// (that one has no highlight rebuild and other noise: a zoomed field looked like another development). The base may
+/// have been given back to save memory: it is then made here, as for the whole image. Only when it cannot be made does
+/// the crop fall back.
+fn base_for_crop(session: &Mutex<Session>, settings: &Settings, region: [usize; 4]) {
+    let s = settings.effective();
+    if s.view != develop::View::Developed || !Session::uses_spp(&s) {
+        return;
+    }
+    let sess = timed_session_lock(session);
+    if sess.spp_ready_for(&s, region) {
+        return;
+    }
+    let t = sysdirs::clock::Instant::now();
+    match sess.ensure_spp(&s) {
+        Ok(_) => crate::log(&format!("crop: exact base was missing, made in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0)),
+        Err(e) => crate::log(&format!("crop: exact base not possible, quick development instead: {e}")),
+    }
+}
+
 /// [`Job::RenderDetailWide`]: the zoomed view with preserved gamut, gates and answers as the plain jobs; where
 /// there is no wide output the plain job runs instead.
 #[allow(clippy::too_many_arguments)]
@@ -1155,10 +1171,10 @@ fn render_detail_wide(index: usize, id: crate::DocId, settings: Settings, region
     let render = |session: &Option<Arc<Mutex<Session>>>, foreign: &Option<Arc<rawdev::RawDoc>>| -> Option<(usize, usize, Vec<f32>)> {
         match (foreign, session) {
             (Some(doc), _) => {
-                let r = match region {
+                let r = with_denoised(Some(doc), &settings, || match region {
                     Some(r) => rawdev::color::render_region_encoded_in(doc, &settings, r, part),
                     None => rawdev::color::render_full_encoded(doc, &settings),
-                };
+                });
                 match r {
                     Ok(b) => b.map(|b| (b.width, b.height, b.rgb)),
                     Err(e) => {
@@ -1168,6 +1184,9 @@ fn render_detail_wide(index: usize, id: crate::DocId, settings: Settings, region
                 }
             }
             (None, Some(session)) => {
+                if let Some(r) = region {
+                    base_for_crop(session, &settings, r);
+                }
                 // from the shared Sigma base without the session lock, else the session as the plain jobs do
                 // a crop: the whole base or a part of it that serves the crop (`Session::spp_for_region`)
                 let (cal, base) = {
@@ -1428,6 +1447,48 @@ fn exact_base_if_rough(loaded: &mut Doc, settings: &Settings) {
     exact_base(loaded, settings);
 }
 
+/// Renders `doc` with `f`, with its denoised image when that is there or on disk; one still computed is not waited for.
+/// An image that arrived while `f` ran without it: once more, so nothing made without it is handed out after its
+/// arrival was announced.
+fn with_denoised<T>(doc: Option<&rawdev::RawDoc>, s: &Settings, f: impl Fn() -> T) -> T {
+    let there = doc.is_none_or(|d| rawdev::ai_denoise::recall(d, s));
+    let r = f();
+    if !there && doc.is_some_and(|d| !rawdev::ai_denoise::pending(d, s)) { f() } else { r }
+}
+
+/// Is the Sigma base the preview for these settings is made from another one than they ask for with regard to the neural
+/// denoising (its base is still computed, or was not possible)?
+fn sigma_lacks_denoising(previews: &Previews, s: &Settings) -> bool {
+    let s = &*s.effective();
+    if previews.foreign.is_some() || !Session::uses_spp(s) {
+        return false;
+    }
+    let asked = s.sigma_ai_asked(develop::quattro::is_prepared_cached(&previews.path));
+    match previews.developed_for(s).spp.as_ref() {
+        Some((k, _)) => k.ai != asked,
+        None => asked > 0,
+    }
+}
+
+/// Do these settings ask for the neural denoising while its image is not at hand (then a picture made now is not the
+/// photo as set, and is not stored)? It is taken from the disk if it is there; the network never runs for this.
+fn lacks_denoising(previews: &Previews, s: &Settings) -> bool {
+    match &previews.foreign {
+        Some(doc) => {
+            rawdev::ai_denoise::recall(doc, s);
+            rawdev::ai_denoise::pending(doc, s)
+        }
+        None => rawdev::ai_denoise::sigma_pending(&previews.path, s),
+    }
+}
+
+/// These settings without the neural denoising: what a picture made without its image shows.
+pub fn without_denoising(s: &Settings) -> Settings {
+    let mut s = s.clone();
+    s.raw.ai_denoise = 0.0;
+    s
+}
+
 /// Installs the exact base (disk cache or computed) as the photo's preview source; on failure the fast preview stays.
 fn exact_base(loaded: &mut Doc, settings: &Settings) {
     let Some(session) = loaded.session.clone() else { return };
@@ -1670,9 +1731,13 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
                         (Some(l), true) => l.clone(),
                         _ => settings.clone(),
                     };
+                    let lacks_ai = rawdev::ai_denoise::pending(&doc, &render_settings);
                     let img = doc.render_preview(&render_settings);
+                    // (a neighbour keeps the preview of its denoised image, not the full resolution)
+                    rawdev::ai_denoise::slim(&doc, &render_settings);
                     let frame = develop::geometry::Frame::from_settings(&render_settings, loaded.full_size[0], loaded.full_size[1], loaded.cal.orientation);
-                    let shown = crate::display_render::DisplayRender::build(img.to_rgb8(), img.width, img.height, &frame, false, develop::reveal::effective(&render_settings));
+                    let mut shown = crate::display_render::DisplayRender::build(img.to_rgb8(), img.width, img.height, &frame, false, develop::reveal::effective(&render_settings));
+                    shown.lacks_ai = lacks_ai;
                     loaded.prerendered = Some((render_settings, Box::new(shown)));
                 }
                 send(JobResult::Opened { index, loaded: loaded.into_data(), prefetch: true });
@@ -1710,12 +1775,14 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
                 }
             };
             if let Some(doc) = &previews.foreign {
-                let img = doc.render_preview(&settings);
+                let (lacks_ai, img) = with_denoised(Some(doc), &settings, || (rawdev::ai_denoise::pending(doc, &settings), doc.render_preview(&settings)));
                 let hist_settings = zones.then(|| settings.clone());
                 let rgb = rgb8_for(doc, &img);
                 let band = (hues != crate::hue_hist::Want::None).then(|| (settings.clone(), rgb.clone()));
                 let matched = settings.raw.look == rawdev::learn::MATCHED_LOOK;
-                send(JobResult::Rendered { index, settings, before, shown: display(img.width, img.height, rgb) });
+                let mut shown = display(img.width, img.height, rgb);
+                shown.lacks_ai = lacks_ai;
+                send(JobResult::Rendered { index, settings, before, shown });
                 if matched {
                     send(JobResult::MatchedLook { path: doc.path.clone(), error: doc.matched_error() });
                 }
@@ -1744,7 +1811,9 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
                 send(JobResult::ZoneHistogram { index, hist, map });
                 let rgb = img.to_rgb8();
                 let band = (hues != crate::hue_hist::Want::None).then(|| (settings.clone(), rgb.clone()));
-                send(JobResult::Rendered { index, settings, before, shown: display(img.width, img.height, rgb) });
+                let mut shown = display(img.width, img.height, rgb);
+                shown.lacks_ai = sigma_lacks_denoising(&previews, &settings);
+                send(JobResult::Rendered { index, settings, before, shown });
                 if let Some((s, rgb)) = band {
                     hue_hist(&s, &rgb, &|k| sigma_preview(&previews, k).render(&cal, k).to_rgb8());
                 }
@@ -1755,7 +1824,9 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
             // colours before the colour mixer for its band, after the result went out (only when something before
             // the mixer changed)
             let band = (hues != crate::hue_hist::Want::None).then(|| (settings.clone(), rgb.clone()));
-            send(JobResult::Rendered { index, settings, before, shown: display(img.width, img.height, rgb) });
+            let mut shown = display(img.width, img.height, rgb);
+            shown.lacks_ai = sigma_lacks_denoising(&previews, &settings);
+            send(JobResult::Rendered { index, settings, before, shown });
             if let Some((s, rgb)) = band {
                 hue_hist(&s, &rgb, &|k| sigma_preview(&previews, k).render(&cal, k).to_rgb8());
             }
@@ -1783,10 +1854,10 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
             let key = wide_key(&Origin::Data(id));
             let Some(_gate) = pools::gate::RENDER_WIDE.acquire(pools::intent(), Some(key)).taken() else { return };
             let t = sysdirs::clock::Instant::now();
-            let outcome = match region {
+            let outcome = with_denoised(Some(&doc), &settings, || match region {
                 None => rawdev::color::render_preview_encoded(&doc, &settings),
                 Some(r) => rawdev::color::render_region_encoded(&doc, &settings, r),
-            };
+            });
             match outcome {
                 Ok(Some(b)) => {
                     let rgba = crate::wide::rgba_for(Some(&doc), &b.rgb);
@@ -1872,6 +1943,10 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
             if !live() {
                 return;
             }
+            if !rawdev::ai_denoise::recall(&doc, &settings) && rawdev::ai_denoise::wanted(&settings, rawdev::ai_denoise::applicable(&doc), &doc.path) {
+                // its denoised image is still computed: prepared without it, all of this would be done twice
+                return;
+            }
             let t = sysdirs::clock::Instant::now();
             let probe = crate::perf_probe::Probe::start();
             let px = doc.full_size[0] * doc.full_size[1];
@@ -1911,7 +1986,7 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
                 send(JobResult::RegionFailed { index, superseded: true });
                 return;
             }
-            match foreign.render_half(&settings) {
+            match with_denoised(Some(&foreign), &settings, || foreign.render_half(&settings)) {
                 Ok(img) => {
                     let mut rgb = rgb8_for(&foreign, &img);
                     develop::reveal::display_rgb8_in_place(&settings, &mut rgb);
@@ -1945,15 +2020,16 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
             let render_factor=if !settings.film.is_active() || develop::local::active(&settings){1}else{factor};
             let (img, actual_factor) = match (&foreign, &session) {
                 // factor 1: a part of the detail stage where the planner asks for one (weak computers)
-                (Some(doc), _) if render_factor <= 1 => match doc.render_region_in(&settings, region, part) {
+                (Some(doc), _) if render_factor <= 1 => match with_denoised(Some(doc), &settings, || doc.render_region_in(&settings, region, part)) {
                     Ok(img) => (img, 1),
                     Err(e) => {eprintln!("crop: {e}");send(JobResult::RegionFailed { index, superseded: false });return;}
                 },
-                (Some(doc), _) => match doc.render_grain_region(&settings, region, render_factor) {
+                (Some(doc), _) => match with_denoised(Some(doc), &settings, || doc.render_grain_region(&settings, region, render_factor)) {
                     Ok(img) => (img, render_factor),
                     Err(e) => {eprintln!("grain loupe: {e}; full pixel view");match doc.render_region(&settings,region){Ok(img)=>(img,1),Err(e)=>{eprintln!("crop: {e}");send(JobResult::RegionFailed { index, superseded: false });return;}}}
                 },
                 (None, Some(session)) => {
+                    base_for_crop(session, &settings, region);
                     // the Sigma base is shared: snapshot under the lock, rendering without it; the session itself
                     // (own pipeline, under the lock) only when the settings do not use the base or it is not there
                     let (cal, base) = {
@@ -2027,7 +2103,7 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
                 }
             };
             let img = match (&foreign, &session) {
-                (Some(doc), _) => match doc.render_full(&settings) {
+                (Some(doc), _) => match with_denoised(Some(doc), &settings, || doc.render_full(&settings)) {
                     Ok(img) => img,
                     Err(e) => {
                         eprintln!("full resolution: {e}");
@@ -2252,6 +2328,7 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
         }
         Job::Release { id, shown, forget } => {
             let entry = crate::docs::get(id).unwrap_or_default();
+            let previews = crate::docs::previews(id);
             if forget {
                 crate::docs::forget(id);
             }
@@ -2262,6 +2339,10 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
                 doc.release_memory();
             }
             if let Some(s) = entry.session {
+                // (a denoised base half done goes on in the background)
+                if let Some((previews, _)) = &previews {
+                    rawdev::ai_denoise::leave(&previews.path);
+                }
                 timed_session_lock(&s).release_heavy();
             }
         }
@@ -2443,34 +2524,47 @@ pub fn run_inner(mut job: Job, send: &(dyn Fn(JobResult) + Sync)) {
                 // opened already (the photo on screen, a preloaded neighbour): its document, not the file again (when the
                 // interface let it go in the meantime, the file is opened as for any other photo)
                 if let Some((previews, cal)) = opened.and_then(crate::docs::previews) {
-                    send(JobResult::Thumbnail { image, file, rgb: tile(&previews, &cal, &s) });
+                    let lacks_ai = lacks_denoising(&previews, &s);
+                    let shown = if lacks_ai { without_denoising(&s) } else { s.clone() };
+                    send(JobResult::Thumbnail { image, file, rgb: tile(&previews, &cal, &shown), lacks_ai });
                     if large {
                         send(JobResult::LargePreview { file, path: path.clone(), settings: s.clone() });
                     }
                     continue;
                 }
-                match load_for_tile(&path, &s, is_current) {
+                // the neural denoising is never computed for a tile: without its image the tile shows everything else
+                // the settings say, and is made again when the image is there
+                let sigma_lacks = rawdev::ai_denoise::sigma_pending(&path, &s);
+                let opened_as = if sigma_lacks { without_denoising(&s) } else { s.clone() };
+                match load_for_tile(&path, &opened_as, is_current) {
                     // a merged photo that is not computed yet (its reference frame stands in): no picture – the grid
                     // preview of a merged photo is never made from a single exposure
-                    Ok(Some(l)) if l.previews.foreign.as_ref().is_some_and(|d| d.stands_in()) => send(JobResult::Thumbnail { image, file, rgb: (0, 0, Vec::new()) }),
+                    Ok(Some(l)) if l.previews.foreign.as_ref().is_some_and(|d| d.stands_in()) => send(JobResult::Thumbnail { image, file, rgb: (0, 0, Vec::new()), lacks_ai: false }),
                     Ok(Some(mut l)) => {
-                        exact_base_if_rough(&mut l, &s);
+                        let lacks_ai = sigma_lacks || (l.previews.foreign.is_some() && lacks_denoising(&l.previews, &s));
+                        let wanted = s;
+                        let s = if lacks_ai { without_denoising(&wanted) } else { wanted.clone() };
+                        if s.spp_key(&path).ai > 0 && l.previews.foreign.is_none() {
+                            exact_base(&mut l, &s);
+                        } else {
+                            exact_base_if_rough(&mut l, &s);
+                        }
                         // the base failed: no tile from the rough fast preview, the old one stays
                         if !crate::preview_hold::render_keepable(&l, &s) {
                             crate::log(&format!("preview after multi-edit {}: no exact base, the tile stays as it is", path.display()));
-                            send(JobResult::Thumbnail { image, file, rgb: (0, 0, Vec::new()) });
+                            send(JobResult::Thumbnail { image, file, rgb: (0, 0, Vec::new()), lacks_ai: false });
                             continue;
                         }
-                        send(JobResult::Thumbnail { image, file, rgb: tile(&l.previews, &l.cal, &s) });
+                        send(JobResult::Thumbnail { image, file, rgb: tile(&l.previews, &l.cal, &s), lacks_ai });
                         if large {
-                            send(JobResult::LargePreview { file, path: path.clone(), settings: s.clone() });
+                            send(JobResult::LargePreview { file, path: path.clone(), settings: wanted });
                         }
                     }
                     // no picture: still reported, so the next part of the previews follows
-                    Ok(None) => send(JobResult::Thumbnail { image, file, rgb: (0, 0, Vec::new()) }),
+                    Ok(None) => send(JobResult::Thumbnail { image, file, rgb: (0, 0, Vec::new()), lacks_ai: false }),
                     Err(e) => {
                         crate::log(&format!("preview after multi-edit {}: {e}", path.display()));
-                        send(JobResult::Thumbnail { image, file, rgb: (0, 0, Vec::new()) });
+                        send(JobResult::Thumbnail { image, file, rgb: (0, 0, Vec::new()), lacks_ai: false });
                     }
                 }
             }
@@ -2621,46 +2715,54 @@ pub(crate) fn replace_with_side_file(finished: &std::path::Path, target: &std::p
     publish_side_file(finished, target)
 }
 
-/// A photo ready for output (export, print): the local original, its file stem and the settings for the full development.
+/// A photo ready for output (export, print): the file to develop, its file stem and the settings for the full development.
 pub struct OutputSource {
     pub path: PathBuf,
+    /// the file its shooting data come from: the original when it is on this Mac, also for Apple's edited version
+    pub shot: PathBuf,
     pub stem: String,
     pub settings: Settings,
 }
 
-/// First step of every output (export, print): the Apple Photos original (from iCloud if necessary) as a working copy
-/// with its name there (IMG_1234), the view "developed", the darkroom border only with `with_border` ("as print"),
+/// First step of every output (export, print): the file the photo is, the same as on screen (Apple Photos: from iCloud
+/// if necessary, never a small preview), with its name there (IMG_1234), the view "developed", the darkroom border only with `with_border` ("as print"),
 /// film profiles checked. Err: message for the user.
 pub fn output_source(path: &std::path::Path, settings: Settings, image: i64, with_border: bool, allow_missing_profiles: bool) -> Result<OutputSource, Text> {
     let host = rawdev::host::get();
     let apple = host.in_photos_library(path);
     let apple_name = if apple { host.original_name(image) } else { None };
-    let path = if apple {
-        host.photo_original(path).map_err(|e| crate::text!("Fehler bei {stem}: {reason}", stem = apple_name.clone().unwrap_or_default(), reason = e))?
-    } else {
-        path.to_path_buf()
-    };
-    let stem = apple_name.as_deref().map(std::path::Path::new).unwrap_or(&path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = apple_name.as_deref().map(std::path::Path::new).unwrap_or(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let file = host.photo_file(path).map_err(|e| crate::text!("Fehler bei {stem}: {reason}", stem = stem.clone(), reason = e))?;
+    let shot = if apple && path.is_file() { path.to_path_buf() } else { file.clone() };
     let mut s = Settings { view: View::Developed, ..settings };
     if !with_border {
         s = crate::output::without_border(s);
     }
     let settings = rawdev::film_profiles::for_export(&s, allow_missing_profiles).map_err(Text::message)?;
-    Ok(OutputSource { path, stem, settings })
+    Ok(OutputSource { path: file, shot, stem, settings })
 }
 
 /// The developed photo of `src` in full resolution, encoded in `space` (crop, rotation, border, output size of its
 /// settings applied): the rendering of the export, shared with printing. Other cameras through `rawdev`, Sigma
-/// through a session.
-pub fn render_for_output(src: &OutputSource, engine: Engine, space: graineo_color::Space) -> Result<develop::Rgb16, String> {
+/// through a session. It waits for the neural denoising the settings ask for; `keep_going` ends the wait.
+pub fn render_for_output(src: &OutputSource, engine: Engine, space: graineo_color::Space, keep_going: &(dyn Fn() -> bool + Sync)) -> Result<develop::Rgb16, String> {
     if crate::image_kind::of(&src.path) != crate::image_kind::ImageKind::Foveon {
-        let mut doc = rawdev::RawDoc::open_for_output(&src.path, &src.settings, &|| true)?.ok_or_else(|| "abgebrochen".to_string())?;
+        let mut doc = rawdev::RawDoc::open_for_output(&src.path, &src.settings, keep_going)?.ok_or_else(|| "abgebrochen".to_string())?;
         rawdev::lightroom::apply_orientation(&mut doc);
         rawdev::export::render_color(&doc, &src.settings, space)
     } else {
         let mut sess = Session::open_for(&src.path, &src.settings).map_err(|e| e.to_string())?;
+        ensure_sigma_for(&sess, &src.settings, engine, keep_going)?;
         develop::export::color::render(&mut sess, &src.settings, engine, space).map(|(img, _)| img).map_err(|e| e.to_string())
     }
+}
+
+/// The neural denoising of a Sigma photo before its output with `engine` ([`rawdev::ai_denoise::ensure_sigma`]).
+pub(crate) fn ensure_sigma_for(sess: &Session, s: &Settings, engine: Engine, keep_going: &(dyn Fn() -> bool + Sync)) -> Result<(), String> {
+    if develop::export::engine_for(sess, s, engine) != Engine::Spp {
+        return Ok(());
+    }
+    rawdev::ai_denoise::ensure_sigma(sess, s, keep_going)
 }
 
 /// Longest edge of the photo [`render_for_output_small`] develops from (before crop and rotation).
@@ -2670,14 +2772,15 @@ pub const OUTPUT_SMALL_EDGE: usize = rawdev::PREVIEW_EDGE;
 /// decoded at a reduced size) instead of the full resolution, for outputs that need only a small image (print cells
 /// of a contact sheet): the stages of the full development at the size of the fitted view. `None`: this photo has no
 /// such way (Sigma photos, a merged photo whose result is not computed yet) – the caller develops it in full.
-pub fn render_for_output_small(src: &OutputSource, space: graineo_color::Space) -> Result<Option<develop::Rgb16>, String> {
+pub fn render_for_output_small(src: &OutputSource, space: graineo_color::Space, keep_going: &dyn Fn() -> bool) -> Result<Option<develop::Rgb16>, String> {
     if crate::image_kind::of(&src.path) == crate::image_kind::ImageKind::Foveon {
         return Ok(None);
     }
-    let mut doc = rawdev::RawDoc::open_preview_for(&src.path, &src.settings, &|| true)?.ok_or_else(|| "abgebrochen".to_string())?;
+    let mut doc = rawdev::RawDoc::open_preview_for(&src.path, &src.settings, keep_going)?.ok_or_else(|| "abgebrochen".to_string())?;
     if doc.stands_in() {
         return Ok(None);
     }
+    rawdev::ai_denoise::ensure(&doc, &src.settings, keep_going)?;
     rawdev::lightroom::apply_orientation(&mut doc);
     rawdev::export::render_color_preview(&doc, &src.settings, space).map(Some)
 }
@@ -3493,6 +3596,31 @@ mod export_safety_tests {
         assert_eq!(sysdirs::vfs::read(&source).unwrap(), before);
         let in_library: Vec<_> = sysdirs::vfs::read_dir(source.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(in_library.len(), 1, "{in_library:?}");
+        sysdirs::vfs::remove_dir_all(root).unwrap();
+    }
+
+    /// Cropped in Apple Photos: the export develops the version the grid and the single photo show, and never Photos'
+    /// small one.
+    #[test]
+    fn export_from_apple_photos_takes_the_version_shown() {
+        let root = tmp("export-apple-edited");
+        let library = root.join("Test.photoslibrary");
+        let picture = |p: PathBuf, w: usize, h: usize| {
+            sysdirs::vfs::create_dir_all(p.parent().unwrap()).unwrap();
+            develop::export::write_jpeg(&develop::Rgb16 { width: w, height: h, data: vec![30000; w * h * 3] }, &p, 95).unwrap();
+            p
+        };
+        let source = picture(library.join("originals/A/A7C-1.jpeg"), 64, 48);
+        picture(library.join("resources/derivatives/A/A7C-1_1_105_c.jpeg"), 10, 10);
+        let version = library::apple_versions::Version { base: library::apple_versions::Base::Edited, time: 1, reshaped: true };
+        library::apple_versions::set_for_test(&library, [("A7C-1".to_string(), version)].into());
+        let e = output_source(&source, Settings::default(), 0, false, false).err().expect("the full version is not on this Mac");
+        assert!(e.untranslated().contains("A7C-1"), "{}", e.untranslated());
+        let render = picture(library.join("resources/renders/A/A7C-1_1_201_a.jpeg"), 40, 40);
+        let src = output_source(&source, Settings::default(), 0, false, false).unwrap();
+        assert_eq!((src.path, src.shot, src.stem.as_str()), (render, source.clone(), "A7C-1"));
+        // the format "Original" stays the original
+        assert_eq!(rawdev::host::get().original_source(&source, 0).unwrap().path, source);
         sysdirs::vfs::remove_dir_all(root).unwrap();
     }
 }
@@ -4634,6 +4762,48 @@ mod auto_job_tests {
         }
     }
 
+    /// A crop after the base was given back to save memory shows the same picture as before (highlights rebuilt), not
+    /// the quick own pipeline (comparison at 49 %, 28.12.2026). `GRAINEO_TEST_CLIPPED_X3F`: a Merrill photo with
+    /// clipped highlights.
+    #[test]
+    fn a_crop_without_its_base_makes_it_again() {
+        let Some(path) = crate::env::var_os("GRAINEO_TEST_CLIPPED_X3F").map(PathBuf::from) else { return };
+        let s = Settings { exposure: -2.2, fill_light: 0.4, ..Settings::default() };
+        let l = load(&path, &s, || true).expect("load").expect("loaded");
+        let sess = l.session.clone().expect("Sigma");
+        let region = [1200, 900, 1600, 1400];
+        let crop = |wide: bool| {
+            let generation = crate::live::Generation::at(0, crate::live::Counter::new(0));
+            let (index, id, settings, edit) = (0, l.doc(), s.clone(), EditStamp::none());
+            let job = match wide {
+                true => Job::RenderDetailWide { index, id, settings, region: Some(region), generation, edit, part: None },
+                false => Job::RenderRegion { index, id, settings, region, factor: 1, generation, edit, part: None },
+            };
+            let got = std::sync::Mutex::new(None);
+            run(job, &|r| match r {
+                JobResult::RegionRendered { rgb, .. } => *got.lock().unwrap() = Some(rgb),
+                JobResult::RegionFailed { .. } => panic!("no crop"),
+                _ => {}
+            });
+            got.into_inner().unwrap()
+        };
+        sess.lock().unwrap().ensure_spp(&s).unwrap();
+        let want = crop(false).expect("crop");
+        let quick = {
+            let mut g = sess.lock().unwrap();
+            g.release_heavy();
+            g.render_region(&s, region).to_rgb8()
+        };
+        let far = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 20).count() * 100 / a.len();
+        assert!(far(&want, &quick) >= 2, "the photo shows no difference between the two ways ({} %)", far(&want, &quick));
+        eprintln!("quick development differs in {} % of the values", far(&want, &quick));
+        sess.lock().unwrap().release_heavy();
+        assert!(crop(false).expect("crop") == want, "crop without its base");
+        sess.lock().unwrap().release_heavy();
+        crop(true);
+        assert!(sess.lock().unwrap().spp_ready_for(&s, region), "wide crop without its base");
+    }
+
     #[test]
     fn auto_job_equals_direct_calls() {
         let Some(dir) = crate::env::var_os("GRAINEO_TEST_AUTO_DIR").map(PathBuf::from) else { return };
@@ -4939,7 +5109,7 @@ mod wire_tests {
             JobResult::Contact { index: 3, key: 7, row: 3, fields: Default::default(), end: true, target: ContactTarget::Recipes },
             JobResult::SceneDistribution { index: 3, key: 7, bins: Default::default() },
             JobResult::RegionFailed { index: 3, superseded: true },
-            JobResult::Thumbnail { image: 9, file: 9, rgb: Default::default() },
+            JobResult::Thumbnail { image: 9, file: 9, rgb: Default::default(), lacks_ai: true },
             JobResult::WbProbe { index: 3, doc: id, stand: 7, request: probe_request(), answer: Some(crate::wb_probe::Answer { sample: crate::wb_probe::Sample { mean: [0.5, 0.25, 0.125], kept: 9, total: 9, verdict: crate::wb_probe::Verdict::Good }, mean: [0.5, 0.25, 0.125], samples: 1, gains: Some([1.5, 1.0, 0.5]) }) },
             JobResult::Edges { index: 3, segments: vec![develop::upright::Segment { p0: [1.0, 2.0], p1: [3.0, 4.0], len: 2.5 }] },
             JobResult::RawClip { path: PathBuf::from("/x/a.X3F"), map: Some(crate::raw_clip::ClipMap::build(4, 3, |x, _| x as u8 & 7)) },
@@ -4979,7 +5149,7 @@ mod wire_tests {
             JobResult::FilmThumbs { index: 2, key: 3, thumbs: vec![("a".into(), Some((10, 10, px(300)))), ("b".into(), None)], end: true, background: false },
             JobResult::Variants { index: 2, key: 3, images: vec![("x".into(), 10, 10, px(300))] },
             JobResult::Contact { index: 2, key: 3, row: 1, fields: vec![(0, 10, 10, px(300))], end: false, target: ContactTarget::Paper },
-            JobResult::Thumbnail { image: 7, file: 8, rgb: (10, 10, px(300)) },
+            JobResult::Thumbnail { image: 7, file: 8, rgb: (10, 10, px(300)), lacks_ai: false },
             JobResult::CameraJpeg { index: 1, width: 40, height: 30, rgb: px(3600) },
         ];
         // the pixel bytes of each sample, all of which must travel as buffers

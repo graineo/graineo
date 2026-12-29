@@ -1,4 +1,4 @@
-//! Headless measurement program of the browser probe (docs: plan of the web version, phase 0).
+//! Headless measurement program of the browser probe.
 //!
 //! Develops one photo with the engine crates only (no library, no GPU) and prints, per stage, the time and the
 //! memory in use so far, plus checksums of the results. The same source runs natively (comparison), under a WASI

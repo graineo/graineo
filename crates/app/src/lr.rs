@@ -253,7 +253,7 @@ pub const ICON_BUTTON: f32 = 28.0;
 /// Height of a slider row and of a section header.
 pub const SLIDER_ROW_H: f32 = 36.0;
 pub const SECTION_HEAD_H: f32 = 32.0;
-/// Vertical grid of the Edit tray and the tool trays (user, 30.11.2026: denser; click areas stay):
+/// Vertical grid of the Edit tray and the tool trays (denser; click areas stay):
 /// height of a one-line control row (selection field, segment choice, the look row).
 pub const CONTROL_H: f32 = 26.0;
 /// Space between two controls of a section (the panels' `item_spacing.y`).
@@ -332,7 +332,7 @@ pub fn paint_window_ground(ctx: &egui::Context) {
     ctx.layer_painter(egui::LayerId::background()).rect_filled(ctx.content_rect(), 0.0, IMAGE_BG());
 }
 
-// Building blocks of the import and export windows (concept import/export, step 1).
+// Building blocks of the import and export windows.
 mod path_preview;
 mod token_mark;
 pub use path_preview::{path_preview, PathPart};
@@ -342,6 +342,8 @@ mod more_toggle;
 mod rename_field;
 pub use rename_field::{select_all, RenameField, RenameStep};
 mod tab_row;
+mod tick_row;
+pub use tick_row::{elided, tick_row, TickMark, TICK_NAME_X, TICK_ROW_H};
 pub use tab_row::tab_row;
 pub use fold_card::{fold_card, fold_cards, set_fold_open};
 pub use head_menu::{head_menu_button, head_menu_button_ex, HEAD_MENU_H};
@@ -435,7 +437,7 @@ pub fn SEG_ACTIVE() -> Color32 {
 pub fn RULE() -> Color32 {
     design_token(0x2c2d30, 0x5e6063, None)
 }
-/// Grouped controls (variant C): a surface set off from the panel, no frame (`--group-fill`).
+/// Grouped controls: a surface set off from the panel, no frame (`--group-fill`).
 #[allow(non_snake_case)]
 #[inline]
 pub fn GROUP_FILL() -> Color32 {
@@ -748,7 +750,7 @@ pub fn GOLD_HOVER() -> Color32 {
     if theme() == Theme::Light { Color32::from_rgb(0xd2, 0xa2, 0x3e) } else { Color32::from_rgb(0xdc, 0xbf, 0x76) }
 }
 
-/// Gold surface of a main button (and the gold pair badge). Light theme (decision E5, 14.12.2026): a light gold with dark
+/// Gold surface of a main button (and the gold pair badge). Light theme: a light gold with dark
 /// text like in the dark themes instead of the darker ochre of [`GOLD`], which read as "disabled"; the surface only
 /// needs to stand apart, its meaning is carried by the text (contrast_tests: ON_GOLD / GOLD_FILL ≥ 4.5:1).
 #[allow(non_snake_case)]
@@ -2105,7 +2107,7 @@ pub fn subheading_with<R>(ui: &mut egui::Ui, text: &str, right: f32, add: impl F
     (reset, out)
 }
 
-/// A group of a section with an on/off switch of its own (user 03.12.2026, the groups of "Effekte"): a subheading
+/// A group of a section with an on/off switch of its own (the groups of "Effekte"): a subheading
 /// (`text`; ⌥-click or double click resets the group as with [`subheading`]) with [`switch`] on its right, shown only
 /// while the group is adjusted (`changed`) or switched off (`off`) – its place stays reserved, nothing moves when it
 /// appears (as the switch of a section header). Switched off, the controls of `add` stay usable but are dimmed and the
@@ -2647,7 +2649,7 @@ pub fn RAIL_MARK() -> Color32 {
     TEXT()
 }
 
-/// [`tool_rail_button_rect`] with the mark `marked` (user 03.12.2026): a small dot under the symbol, the tooltip adds
+/// [`tool_rail_button_rect`] with the mark `marked`: a small dot under the symbol, the tooltip adds
 /// "verändert".
 pub fn tool_rail_button_marked(ui: &mut egui::Ui, icon: Icon, on: bool, available: bool, marked: bool, tip: &str) -> (bool, egui::Rect) {
     let response = tool_rail_button_response(ui, icon, on, available, marked, tip, false);
@@ -2909,9 +2911,22 @@ pub fn kv_row(ui: &mut egui::Ui, key: &str, value: &str, clickable: bool) -> egu
     kv_row_tip(ui, key, value, clickable, "")
 }
 
+/// Entries for the context menu of a metadata row, open over the whole row ([`kv_row_menu`], [`kv_row_lines`]).
+pub type RowMenu<'a> = Option<&'a mut dyn FnMut(&mut egui::Ui)>;
+
+/// The ground of a row with a context menu: takes the right-click beside the value (a click only, no tab stop).
+fn row_ground(ui: &egui::Ui, rect: egui::Rect, key: &str, menu: &RowMenu) -> Option<egui::Response> {
+    menu.is_some().then(|| ui.interact(rect, ui.scope_id().with(("kv-ground", key)), egui::Sense::CLICK))
+}
+
 /// [`kv_row`] with a tooltip for a clickable value (a shortened value names itself first). A clickable value is
 /// highlighted while the pointer is over it (brighter, underlined; the arrow pointer stays).
 pub fn kv_row_tip(ui: &mut egui::Ui, key: &str, value: &str, clickable: bool, tip: &str) -> egui::Response {
+    kv_row_menu(ui, key, value, clickable, tip, None)
+}
+
+/// [`kv_row_tip`] with entries of the caller in the context menu.
+pub fn kv_row_menu(ui: &mut egui::Ui, key: &str, value: &str, clickable: bool, tip: &str, mut menu: RowMenu) -> egui::Response {
     // never past the visible edge of the panel (its clip can end before the available width)
     let width = ui.available_width().min(ui.clip_rect().right() - ui.cursor().left()).max(0.0);
     let font = egui::TextStyle::Body.resolve(ui.style());
@@ -2954,6 +2969,7 @@ pub fn kv_row_tip(ui: &mut egui::Ui, key: &str, value: &str, clickable: bool, ti
     let lines = if wrap { ui.painter().layout(shown.clone(), font.clone(), TEXT(), value_width).rows.len().max(1) } else { 1 };
     let row_h = 20.0 + (lines as f32 - 1.0) * (font.size + 4.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::hover());
+    let ground = row_ground(ui, rect, key, &menu);
     let key_rect = egui::Rect::from_min_size(rect.min, egui::vec2(key_col, 20.0));
     let value_rect = egui::Rect::from_min_max(egui::pos2(rect.left() + key_col + KV_GAP, rect.top()), rect.max);
     let key_response = ui.interact(key_rect, ui.scope_id().with(("kv-key", key)), egui::Sense::hover());
@@ -2982,9 +2998,12 @@ pub fn kv_row_tip(ui: &mut egui::Ui, key: &str, value: &str, clickable: bool, ti
         (false, false) => hover_tip(ui, &response, tip),
         (false, true) => {}
     }
-    if shortened {
-        response.context_menu(|ui| {
-            if ui.button(crate::tr("Kopieren")).clicked() {
+    if shortened || menu.is_some() {
+        ground.map_or_else(|| response.clone(), |g| g.union(response.clone())).context_menu(|ui| {
+            if let Some(entries) = menu.as_mut() {
+                entries(ui);
+            }
+            if shortened && ui.button(crate::tr("Kopieren")).clicked() {
                 ui.ctx().copy_text(value.to_owned());
                 ui.close();
             }
@@ -2996,7 +3015,7 @@ pub fn kv_row_tip(ui: &mut egui::Ui, key: &str, value: &str, clickable: bool, ti
 /// Row of a text of several lines (description): label column like [`kv_row_tip`], the whole value wrapped below
 /// each other with its own line breaks, up to `max_lines` lines high; a longer text scrolls inside the value. The value
 /// is clickable (`tip` on hover). Returns the value's response.
-pub fn kv_row_lines(ui: &mut egui::Ui, key: &str, value: &str, max_lines: usize, tip: &str) -> egui::Response {
+pub fn kv_row_lines(ui: &mut egui::Ui, key: &str, value: &str, max_lines: usize, tip: &str, mut menu: RowMenu) -> egui::Response {
     let width = ui.available_width().min(ui.clip_rect().right() - ui.cursor().left()).max(0.0);
     let font = egui::TextStyle::Body.resolve(ui.style());
     let key_galley = caps(ui.painter(), key, egui::FontId::proportional(SMALL_SIZE), TEXT_DIM());
@@ -3011,6 +3030,7 @@ pub fn kv_row_lines(ui: &mut egui::Ui, key: &str, value: &str, max_lines: usize,
     let top = (20.0 - line_h).max(0.0) / 2.0;
     let row_h = (shown_h + 2.0 * top).max(20.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::hover());
+    let ground = row_ground(ui, rect, key, &menu);
     let key_rect = egui::Rect::from_min_size(rect.min, egui::vec2(key_col, 20.0));
     let key_response = ui.interact(key_rect, ui.scope_id().with(("kv-key", key)), egui::Sense::hover());
     ui.painter().with_clip_rect(key_rect.intersect(ui.clip_rect())).galley(egui::pos2(key_rect.left(), key_rect.center().y - key_galley.size().y / 2.0), key_galley, TEXT_DIM());
@@ -3038,6 +3058,9 @@ pub fn kv_row_lines(ui: &mut egui::Ui, key: &str, value: &str, max_lines: usize,
         .inner;
     if !tip.is_empty() {
         hover_tip(ui, &response, tip);
+    }
+    if let (Some(entries), Some(ground)) = (menu.as_mut(), ground) {
+        ground.union(response.clone()).context_menu(|ui| entries(ui));
     }
     response
 }
@@ -3851,7 +3874,7 @@ pub fn color_wheel_with(ui: &mut egui::Ui, label: &str, value: &mut [f32; 2], si
             _ => crate::tr(label),
         };
         // one line of fixed height, never wrapped (a wrapping label changed the height while turning the wheel, and a
-        // floating field swung between "scroll bar shown" and "hidden", user 30.11.2026): the name while neutral,
+        // floating field swung between "scroll bar shown" and "hidden"): the name while neutral,
         // compactly the value once set (the name stays in the tooltip)
         let txt = if value[1] > 0.0 { format!("{:.0}° · {:.0} %", value[0], value[1] * 100.0) } else { shown.to_string() };
         let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), WHEEL_LABEL_H), egui::Sense::hover());
@@ -5335,14 +5358,54 @@ pub fn hover_tip(ui: &egui::Ui, resp: &egui::Response, text: &str) {
 
 /// Controls that are locked for a reason: drawn disabled (they take no click), with the reason as the tooltip over
 /// all of them. `reason` `None`: drawn as usual, with their own tooltips. The one way to lock something visibly: a
-/// control that looks usable and drops the click says nothing, a disabled one without a reason neither.
+/// control that looks usable and drops the click says nothing, a disabled one without a reason neither. The reasons
+/// of the Edit panel and the Film Lab: [`crate::lock_reason`]. Nested locks: the outermost reason is the one told.
 pub fn locked<R>(ui: &mut egui::Ui, reason: Option<&str>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let r = ui.add_enabled_ui(reason.is_none(), add);
-    if let Some(why) = reason {
+    locked_around(ui, reason, egui::Rect::NOTHING, add)
+}
+
+/// [`locked`] around a control that stays usable inside the locked place (`free`, e.g. the switch in a slider's row):
+/// over it only its own tooltip shows.
+pub fn locked_around<R>(ui: &mut egui::Ui, reason: Option<&str>, free: egui::Rect, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let outer = lock_reason();
+    let why = reason.filter(|w| !w.is_empty() && outer.is_none());
+    let r = {
+        let _inside = why.map(LockScope::enter);
+        ui.add_enabled_ui(reason.is_none(), add)
+    };
+    if let Some(why) = why {
         let over = ui.interact(r.response.rect, r.response.id.with("locked"), egui::Sense::hover());
-        hover_tip(ui, &over, why);
+        if !ui.rect_contains_pointer(free) {
+            hover_tip(ui, &over, why);
+        }
     }
     r.inner
+}
+
+thread_local! {
+    /// The reason of the [`locked`] block being drawn.
+    static LOCK: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Why the controls being drawn are locked ([`locked`]); `None`: they are not, or nothing says why.
+pub fn lock_reason() -> Option<String> {
+    LOCK.with(|l| l.borrow().clone())
+}
+
+/// Inside a [`locked`] block, until dropped.
+struct LockScope;
+
+impl LockScope {
+    fn enter(why: &str) -> LockScope {
+        LOCK.with(|l| *l.borrow_mut() = Some(why.to_string()));
+        LockScope
+    }
+}
+
+impl Drop for LockScope {
+    fn drop(&mut self) {
+        LOCK.with(|l| *l.borrow_mut() = None);
+    }
 }
 
 /// [`hover_tip`] above the element: for a tip that points to the row below it (which it would cover otherwise).
@@ -5351,7 +5414,8 @@ pub fn hover_tip_above(ui: &egui::Ui, resp: &egui::Response, text: &str) {
 }
 
 fn hover_tip_at(ui: &egui::Ui, resp: &egui::Response, text: &str, above: bool) {
-    if text.is_empty() {
+    // inside a locked block only the reason shows, not what the control would do
+    if text.is_empty() || LOCK.with(|l| l.borrow().is_some()) {
         return;
     }
     let id = resp.id.with("tipp-start");
@@ -5532,6 +5596,11 @@ pub fn steps<T: PartialEq + Clone>(ui: &mut egui::Ui, label: &str, value: &mut T
 
 /// Name above a control, as with the sliders (capitals, left). Returns: row, text rect, id for the help "?".
 fn label_above(ui: &mut egui::Ui, label: &str) -> (egui::Rect, egui::Rect, egui::Id) {
+    label_above_within(ui, label, f32::INFINITY)
+}
+
+/// [`label_above`] with a name at most `room` wide (shortened with "…").
+fn label_above_within(ui: &mut egui::Ui, label: &str, room: f32) -> (egui::Rect, egui::Rect, egui::Id) {
     // empty label: the caller draws a subheading above instead (no extra row)
     if label.is_empty() {
         let at = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 0.0));
@@ -5539,7 +5608,16 @@ fn label_above(ui: &mut egui::Ui, label: &str) -> (egui::Rect, egui::Rect, egui:
     }
     let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 17.0), egui::Sense::hover());
     let color = if ui.is_enabled() { SLIDER_NAME() } else { DIMMED() };
-    let text = label_name(ui.painter(), row.left_center(), label, color);
+    let text = if slider_name_width(ui.painter(), label) <= room {
+        label_name(ui.painter(), row.left_center(), label, color)
+    } else {
+        let mut job = egui::text::LayoutJob::simple_singleline(crate::tr(label).to_string(), egui::FontId::proportional(UI_SIZE), color);
+        job.wrap = egui::text::TextWrapping { max_width: room.max(6.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        let g = ui.painter().layout_job(job);
+        let at = egui::Align2::LEFT_CENTER.anchor_size(row.left_center(), g.size());
+        ui.painter().galley(at.min, g, color);
+        at
+    };
     (row, text, ui.scope_id().with(("lr-choice", label)))
 }
 
@@ -5568,17 +5646,72 @@ pub fn choice_tip<T: PartialEq + Clone>(ui: &mut egui::Ui, label: &str, value: &
 
 /// Like [`choice`], with a short state at the right end of the name row (e.g. "×4 · 1356 × 904"), in dim text.
 pub fn choice_state<T: PartialEq + Clone>(ui: &mut egui::Ui, label: &str, state: &str, value: &mut T, options: &[(T, &str)], hint: &str) -> bool {
-    let (row, text, id) = label_above(ui, label);
-    if !state.is_empty() {
-        ui.painter().text(row.right_center(), egui::Align2::RIGHT_CENTER, state, egui::TextStyle::Small.resolve(ui.style()), TEXT_DIM());
+    choice_status(ui, label, &Status { texts: &[state.to_string()], ..Default::default() }, value, options, hint).0
+}
+
+/// State of a [`choice_status`].
+#[derive(Default)]
+pub struct Status<'a> {
+    /// what it says, the longest version first: the first one that fits beside the name shows (the last one in any case)
+    pub texts: &'a [String],
+    /// something is wrong: in the warning colour
+    pub warn: bool,
+    /// tooltip over the text (translated)
+    pub tip: String,
+    /// a click on the text does something
+    pub click: bool,
+    /// share done of the work that runs for the choice, as a line inside its frame
+    pub progress: Option<f32>,
+}
+
+/// Like [`choice_state`], with a state that can warn, take a click and show progress. The row and the choice keep their
+/// height in every state. Returns (value changed, state clicked).
+pub fn choice_status<T: PartialEq + Clone>(ui: &mut egui::Ui, label: &str, state: &Status, value: &mut T, options: &[(T, &str)], hint: &str) -> (bool, bool) {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    // flush with the values of the sliders around it; the name gives way only to the shortest version
+    const GAP: f32 = 8.0;
+    let width = ui.available_width() - VALUE_RIGHT_INSET;
+    let name = slider_name_width(ui.painter(), label);
+    let mut shown: Option<std::sync::Arc<egui::Galley>> = None;
+    for t in state.texts {
+        let g = ui.painter().layout_no_wrap(t.clone(), font.clone(), Color32::PLACEHOLDER);
+        let fits = name + GAP + g.size().x <= width;
+        shown = Some(g);
+        if fits {
+            break;
+        }
+    }
+    let shown = shown.filter(|g| g.size().x > 0.0);
+    let (row, text, id) = label_above_within(ui, label, shown.as_ref().map_or(f32::INFINITY, |g| width - GAP - g.size().x));
+    let right = row.right() - VALUE_RIGHT_INSET;
+    value_edge(right);
+    let state_left = shown.as_ref().map_or(row.right(), |g| right - g.size().x);
+    let mut clicked = false;
+    if let Some(g) = shown {
+        let at = egui::Align2::RIGHT_CENTER.anchor_size(egui::pos2(right, row.center().y), g.size());
+        let mut color = if state.warn { STATE_WARN() } else { TEXT_DIM() };
+        if state.click || !state.tip.is_empty() {
+            let r = ui.interact(at.expand2(egui::vec2(4.0, 1.0)).intersect(row), id.with("state"), if state.click { egui::Sense::click() } else { egui::Sense::hover() });
+            hover_tip(ui, &r, &state.tip);
+            clicked = state.click && r.clicked();
+            if state.click && r.hovered() {
+                color = TEXT_STRONG();
+            }
+        }
+        ui.painter().galley(at.min, g, color);
     }
     let (changed, seg) = segmented_full_rect(ui, value, options);
+    if let Some(p) = state.progress {
+        // along the lower edge, inside the frame
+        let line = egui::Rect::from_min_max(egui::pos2(seg.left() + 1.0, seg.bottom() - 3.0), egui::pos2(seg.right() - 1.0, seg.bottom() - 1.0));
+        ui.painter().rect_filled(line.with_max_x(line.left() + line.width() * p.clamp(0.0, 1.0)), 0.0, SLIDER_FILL());
+    }
     let hot = ui.is_enabled() && ui.rect_contains_pointer(row.union(seg));
-    if let Some(card) = crate::help::for_slider(label, hint) {
+    if let Some(card) = crate::help::for_slider(label, hint).filter(|_| text.right() + 18.0 < state_left) {
         crate::help::question_mark(ui, egui::pos2(text.right() + 10.0, text.center().y), id.with("hilfe"), hot, label, hint, card, "");
     }
     ui.add_space(4.0);
-    changed
+    (changed, clicked)
 }
 
 /// Like [`choice`], with a tooltip per segment (`tips`, German texts) for choices whose names need a word of
@@ -5778,7 +5911,7 @@ mod tests {
         assert_eq!(t(0.999, 2, false, false), "1");
     }
 
-    /// A slider shows as many decimals as its step needs (user 05.12.2026: Sigma's noise steps 0.25/0.75 read "0.2"
+    /// A slider shows as many decimals as its step needs (before: Sigma's noise steps 0.25/0.75 read "0.2"
     /// and "0.8"); every step value reads back exactly.
     #[test]
     fn slider_decimals_fit_the_step() {
@@ -6462,7 +6595,7 @@ impl ListFilter {
 /// search field sits fixed at the top, focused when the menu opens. Typing filters at once (case-insensitive part of
 /// the text, checked by the caller with [`ListFilter::shows`]), Enter takes the first shown entry
 /// ([`ListFilter::take_enter`]), Esc closes the menu. A ComboBox using it should get a large `.height(…)`, so only
-/// this list scrolls. Inspired by greycard.
+/// this list scrolls.
 pub fn list_menu<R>(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, count: usize, add: impl FnOnce(&mut egui::Ui, &ListFilter) -> R) -> R {
     let id = egui::Id::new(("list-menu", id));
     let mut filter = ListFilter { query: String::new(), enter: std::cell::Cell::new(false) };
@@ -6781,7 +6914,7 @@ mod contrast_tests {
                 // hairlines: a quiet separator (not held to 3:1), but visible on the panel and on the window
                 checks.push(("RULE / PANEL".into(), ratio(RULE(), PANEL()).min(ratio(RULE(), WINDOW())), 1.05));
                 // the section cards lie on the window's ground (sections/card.rs): the gaps around them have to be clearly
-                // visible (user 02.12.2026: not 1.1:1)
+                // visible (not 1.1:1)
                 checks.push(("IMAGE_BG / PANEL (section cards on the window ground)".into(), ratio(IMAGE_BG(), PANEL()), 1.2));
                 // the empty fill below the last card (crate::sections::card::column_filled): set off from the cards and from the
                 // ground, quieter than a card
@@ -7205,10 +7338,12 @@ mod value_edge_tests {
                 steps(ui, "Rauschbremse", &mut e, &[(0, "Aus"), (1, "Farbe"), (2, "Farbe + Korn")], 0, "");
                 let mut h = [10.0, 40.0];
                 hue_range(ui, "Bereich", &mut h, [10.0, 40.0], 5.0, |_| Color32::GRAY, "");
+                let mut on = true;
+                choice_state(ui, "Binning", "×4", &mut on, &[(false, "Aus"), (true, "An")], "");
             });
         });
         let edges = VALUE_EDGES.with(|v| v.borrow().clone());
-        assert_eq!(edges.len(), 6, "{edges:?}");
+        assert_eq!(edges.len(), 7, "{edges:?}");
         for e in &edges {
             assert!((e - edges[0]).abs() < 0.5, "value edges differ: {edges:?}");
         }

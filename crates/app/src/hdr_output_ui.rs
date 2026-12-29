@@ -41,7 +41,8 @@ pub fn section(ui: &mut egui::Ui, s: &mut Settings, auto_source: bool) {
     if separate {
         separate_response = Some(ui.add_enabled_ui(!film_off && missing.is_none(), |ui| lr::switch_text(ui, &mut on, "HDR-Leuchtkraft")).inner);
     }
-    ui.add_enabled_ui(on, |ui| {
+    let lock = missing.clone().or_else(|| (!on).then(|| crate::lock_reason::off("HDR-Leuchtkraft")));
+    lr::locked_around(ui, lock.as_deref(), if separate { egui::Rect::NOTHING } else { cell }, |ui| {
         let mut v = s.hdr.headroom as f64;
         // the row with its switch cell; as a favourite the register draws the slider alone ("tone.hdr_headroom")
         if crate::slider_registry::at_origin(ui, "tone.hdr_headroom", |ui| if separate { lr::slider_hint(ui, "HDR", &mut v, 0.0..=HdrOutput::MAX_HEADROOM as f64, HdrOutput::DEFAULT_HEADROOM as f64, 0.1, GLOW_HINT) } else { lr::slider_hint_switch(ui, "HDR-Leuchtkraft", &mut v, 0.0..=HdrOutput::MAX_HEADROOM as f64, HdrOutput::DEFAULT_HEADROOM as f64, 0.1, GLOW_HINT, cell) }) {

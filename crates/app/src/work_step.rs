@@ -2,8 +2,7 @@
 //! (Grafikkarte) · seit 4 s"), read from the core's list (`engine::work_step`: a job registers its kind and phase when
 //! it starts and names its stage at a few points) and translated here.
 //!
-//! When the spinner of the photo on screen appears at all (user, 09.12.2026: "den Spinner standardmäßig nicht
-//! anzeigen und nur bei Bedarf"): the setting "Rechenanzeige" (Settings → Interface, key `computeIndicator`) shows it
+//! When the spinner of the photo on screen appears at all (by default only when it is needed): the setting "Rechenanzeige" (Settings → Interface, key `computeIndicator`) shows it
 //! only when the photo waits longer than `perf_mode::Tuning::spinner_after` (2 s, with its reason next to it,
 //! `wait_reason.rs`), or "Immer" (⌃⌥I) after 0.3 s and with the step next to it all the time. Short work stays quiet;
 //! nothing computes long without a sign. Locks of buttons and the export progress do not depend on it.

@@ -385,7 +385,7 @@ pub struct Bypass {
     /// Vibrance and saturation (1.8: what the presence switch covers besides dehaze, now that clarity moved out)
     #[serde(skip_serializing_if = "is_false")]
     pub vibrance: bool,
-    /// Groups of "Effekte" switched off on their own (1.8, user 03.12.2026), inside the section switch
+    /// Groups of "Effekte" switched off on their own, inside the section switch
     /// [`Bypass::effects`]: vignette (amount, midpoint), grain (amount, size, roughness), glow. Left out of the JSON
     /// while on, like the fields above.
     #[serde(skip_serializing_if = "is_false")]
@@ -600,7 +600,7 @@ pub struct FoveonNoise {
 
 impl FoveonNoise {
     /// Start values: colour noise strongly (the blotches are what the extended reduction is for), brightness very
-    /// gently, 5 (texture first; user decision, the same for every ISO). The noise itself comes from the calibration of the camera at the photo's ISO
+    /// gently, 5 (texture first, the same for every ISO). The noise itself comes from the calibration of the camera at the photo's ISO
     /// ([`crate::foveon_noise_model`]), so the same values suit every ISO.
     pub const START: Self = Self { color: 0.5, luma: 0.05 };
 }
@@ -887,6 +887,11 @@ pub struct Settings {
     pub view_rescue: bool,
     /// Film simulation (spektrafilm): replaces Sigma's tone curve/output, default off
     pub film: crate::film::FilmSettings,
+    /// Black-and-white treatment with a black-and-white film: the film is exposed from the sensor layers as in colour
+    /// ([`crate::analog`], where the camera has them) instead of from the finished grey value. Set when a film is
+    /// chosen; unset in edits stored before, which keep their picture. Left out of the stored JSON while unset.
+    #[serde(rename = "monoFilmFromLayers", default, skip_serializing_if = "std::ops::Not::not")]
+    pub mono_film_from_layers: bool,
     /// The film recipe the film part was taken from (for the mark "changed" while the film differs from it); `None`
     /// for a film chosen by hand. Left out of the stored JSON while unset, so existing photos stay byte-identical.
     #[serde(rename = "lookOrigin", default, skip_serializing_if = "Option::is_none")]
@@ -1252,7 +1257,7 @@ pub const READER_FORMAT: u64 = 5;
 
 impl Settings {
     /// graineo's start values of a finished image (JPEG, HEIC/HEIF, TIFF, PNG …) on top of these settings: neutral, the
-    /// photo looks as the file (decision of the owner 10.12.2026; Lightroom, Capture One and RawTherapee start there as
+    /// photo looks as the file (Lightroom, Capture One and RawTherapee start there as
     /// well) – it is developed already, by the camera, the phone or a RAW program. What differs from the RAW defaults:
     /// no noise reduction (luminance, colour), no false-colour suppression and no lens profile correction (both had no
     /// effect on finished images already: demosaic only, and the lens switch of finished images is off by default),
@@ -1557,6 +1562,7 @@ impl Default for Settings {
             view_gain_ev: 1.0,
             view_rescue: false,
             film: crate::film::FilmSettings::default(),
+            mono_film_from_layers: false,
             look_origin: None,
             raw: RawAdjust::default(),
             local: None,
@@ -1828,6 +1834,10 @@ impl Settings {
     pub fn spp_key_at(&self, path: &std::path::Path, prepared: bool) -> SppKey {
         let mut k = self.spp_key_class(prepared);
         k.lens = self.lens_geo_key_at(path);
+        // (the photo is shown without the stage then; outputs report the failure, `rawdev::ai_denoise::ensure_sigma`)
+        if k.ai > 0 && crate::ai_denoise::failed(path) {
+            k.ai = 0;
+        }
         // only the Classic chain has variants: a variant stored for another camera class never makes another base
         if prepared && !crate::quattro::is_classic_cached(path) {
             k.variant = RenderVariant::Standard;
@@ -1835,23 +1845,40 @@ impl Settings {
         k
     }
 
+    /// Is a black-and-white photo's film exposed from the layers, if the camera has them ([`crate::analog::applies`])?
+    /// Its base then has to be the colour one: the grey base no longer holds the layers.
+    pub fn mono_film_wants_layers(&self) -> bool {
+        self.mono_film_from_layers && self.film.is_active() && self.film.layer_exposure && crate::film::stock(&self.film.stock).is_some_and(|f| f.monochrome)
+    }
+
+    /// Strength in percent of the neural denoising these settings ask for on a Foveon photo, whether or not the network
+    /// is installed (0: not at all; colour only, not together with the extended noise reduction).
+    pub fn sigma_ai_asked(&self, prepared: bool) -> u8 {
+        if self.monochrome && (prepared || !self.effective().mono_film_wants_layers()) {
+            return 0;
+        }
+        let raw = if self.bypass.details || self.bypass.noise { &default_settings().raw } else { &self.raw };
+        if raw.foveon_noise.is_some() { 0 } else { (raw.ai_denoise.clamp(0.0, 1.0) * 100.0).round() as u8 }
+    }
+
     /// [`Self::spp_key`] for a known camera class (`prepared`: Quattro or Classic, otherwise Merrill), without the
     /// photo: the lens part only from the photo's own assignment (no default rule). Section switches are applied
     /// field by field (what [`Self::effective`] would give), without copying the settings.
     pub fn spp_key_class(&self, prepared: bool) -> SppKey {
+        if self.monochrome && !prepared && self.effective().mono_film_wants_layers() {
+            return Settings { monochrome: false, ..self.clone() }.spp_key_class(prepared);
+        }
         let b = self.bypass;
         let d = default_settings();
         let det = if b.details || b.noise { d } else { self };
         let mono = self.monochrome;
         let step = |v: f64| (v.clamp(NR_OFF, 1.0) * 4.0).round() as i8;
-        // neural denoising after Sigma's noise reduction (every Foveon generation), colour only
-        let ai_v = det.raw.ai_denoise;
-        let ai = if mono || ai_v <= 0.0 || !crate::ai_denoise::installed() { 0 } else { (ai_v.clamp(0.0, 1.0) * 100.0).round() as u8 };
+        // neural denoising after Sigma's noise reduction (every Foveon generation), colour only; the extended reduction
+        // and it exclude each other (the network is trained on noise, not on an already denoised base): the extended one
+        // wins, the interface hides the other
+        let ai = if mono || !crate::ai_denoise::installed() { 0 } else { self.sigma_ai_asked(prepared) };
         let pct = |v: f32| (v.clamp(0.0, 2.0) * 100.0).round() as u8;
         let wavelet = if mono { None } else { det.raw.foveon_noise.map(|f| [f.color, f.luma].map(|v| (v.clamp(0.0, 1.0) * 100.0).round() as u8)) };
-        // the extended reduction and the neural denoising exclude each other (the network is trained on noise, not on
-        // an already denoised base); the extended one wins, the interface hides the other
-        let ai = if wavelet.is_some() { 0 } else { ai };
         let (hc, hs) = if b.basic || b.highlights { (d.highlight_colour, d.highlight_structure) } else { (self.highlight_colour, self.highlight_structure) };
         // lens section off: no CA correction, no lens profile (see `effective`)
         let ca = if b.lens { crate::lens::CaKey::default() } else { self.ca_key() };
@@ -1998,7 +2025,7 @@ mod bypass_tests {
         assert_eq!(old, Bypass { basic: true, ..Bypass::default() });
     }
 
-    /// EricDN (DPReview, 1.6.x): skin tones, tone equalizer, lens corrections and details get the switch of the other
+    /// Skin tones, tone equalizer, lens corrections and details get the switch of the other
     /// sections. Switched off, exactly their values act as default; switched on they are left out of the stored JSON
     /// (existing photos stay byte-identical) and read back.
     #[test]
@@ -2047,7 +2074,7 @@ mod bypass_tests {
         assert_eq!(s.grain_amount, 0.4, "the stored value is kept");
     }
 
-    /// 1.8 (user 03.12.2026): the groups of "Effekte" have switches of their own; while on they are left out of the
+    /// The groups of "Effekte" have switches of their own; while on they are left out of the
     /// JSON (edits stay byte-identical), each switches off only its group.
     #[test]
     fn effect_group_switches() {
@@ -2110,8 +2137,7 @@ mod bypass_tests {
         assert_eq!(serde_json::from_str::<Bypass>(&j).unwrap(), all);
     }
 
-    /// Switches of the black & white mix (Sigma `mix`, other cameras `gray_mix`) and the calibration (user,
-    /// 30.11.2026): left out of the JSON while on (older edits read and render unchanged), off acts like neutral.
+    /// Switches of the black & white mix (Sigma `mix`, other cameras `gray_mix`) and the calibration: left out of the JSON while on (older edits read and render unchanged), off acts like neutral.
     #[test]
     fn bw_mix_and_calibration_switches() {
         let mut s = Settings { monochrome: true, mix: [0.6, 0.3, 0.1], ..Settings::default() };
@@ -2177,7 +2203,7 @@ mod bypass_tests {
         assert_eq!(s, base);
     }
 
-    /// Presence switch and dehaze (decision 16): an edit stored with presence off keeps dehaze acting (as it always
+    /// Presence switch and dehaze: an edit stored with presence off keeps dehaze acting (as it always
     /// did); switched off in 1.7 the presence switch also switches dehaze off, on again both act.
     #[test]
     fn presence_switch_and_dehaze() {
@@ -2237,7 +2263,7 @@ mod bypass_tests {
         assert_eq!(back, o);
     }
 
-    /// Audit 1.7 (C5, A1): the base key with section switches is computed field by field; it must equal the key of the
+    /// The base key with section switches is computed field by field; it must equal the key of the
     /// settings in effect for every switch, including "Basic" (the highlight sliders are part of the key).
     #[test]
     fn base_key_follows_effective_without_copy() {
@@ -2256,7 +2282,7 @@ mod bypass_tests {
         }
     }
 
-    /// Audit 1.7 B1: "Details" off never changes the rendering path ("Foveon detail" on or off stays as it is) and adds no
+    /// "Details" off never changes the rendering path ("Foveon detail" on or off stays as it is) and adds no
     /// noise reduction; the app's `uses_spp` (raw settings) and the renderer (settings in effect) agree.
     #[test]
     fn details_off_keeps_the_path() {
@@ -2270,7 +2296,7 @@ mod bypass_tests {
         }
     }
 
-    /// Audit 1.7 B2: the own pipeline corrects with exactly the lens key of Sigma's base (same geometry on every path).
+    /// The own pipeline corrects with exactly the lens key of Sigma's base (same geometry on every path).
     #[test]
     fn own_pipeline_has_the_base_lens_key() {
         let p = std::path::Path::new("/nowhere/c.X3F");
@@ -2343,7 +2369,7 @@ mod tests {
     }
     use super::*;
 
-    /// Audit round C: the base key follows monochrome (grey base), and every switch that changes the base
+    /// The base key follows monochrome (grey base), and every switch that changes the base
     /// changes the key.
     #[test]
     fn spp_key_follows_monochrome() {

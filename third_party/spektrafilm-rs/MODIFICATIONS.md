@@ -153,6 +153,12 @@ graineo (GPL-3.0-only) on 2026-10-27; used by `crates/develop/src/film.rs`.
     (no BLAS on any platform since then; until the merge of 16, wasm32 used the former Windows loop).
     The workspace `wgpu` dependency (`Cargo.toml`) takes wgpu's default features minus `webgpu` (same backends
     natively): the WebGPU backend's browser types are not `Send` in a wasm build with threads.
+18. **Grain of a reduced render** (2026-12-28): `spektrafilm-gpu/src/lib.rs` (`GrainClasses::averaged_down`),
+    `spektrafilm-core/src/params.rs` (`GrainParams::full_pixels`, `full_sharpening`), `stages/filming.rs`
+    (`grain_classes`). A render smaller than the photo blurred the noise of its large pixels with σ/scale, which takes
+    almost nothing away, and showed up to 1.5 times the grain of the full render averaged down. Blur and variance of
+    each class now come from the autocovariance of the averaged noise, including the unsharp mask of the scan. Only for
+    grain fixed in place; `full_pixels` = 1 (full resolution, original) is bit-identical, shaders unchanged.
 
 Not changed: spectral computation, curves and measurement data of the profiles, calibration, parameter defaults.
 
@@ -170,3 +176,9 @@ spektrafilm format), both CC BY-SA 4.0, noted in each file's `metadata.modificat
 - Warmth and sky are not changed in the film data: the film's neutral balance compensates taking filters, so the
   tuned look of graineo (`crates/develop/src/film/color_tune.rs`, `cyan_warm_for`, not part of spektrafilm) turns
   weak cyan-green skies towards blue and warms the image slightly after the film; "Datasheet" mode leaves it out.
+
+## Film data: cards without a typed taking filter (2026-12-28)
+
+`info.card.tips` of 14 black-and-white profiles named a taking filter of the default look ("Grün (11), etwa 50 %")
+that `info.default_look` no longer had. The sentence is removed from the data; graineo writes it from
+`info.default_look` (`crates/develop/src/film/card.rs`, `look_filter`). No computed value changes.

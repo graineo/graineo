@@ -421,7 +421,7 @@ fn browser_access_end_to_end() {
         let a = c.exact(format!("{pair_head}{extra}\r\n{{}}").as_bytes());
         assert_eq!(a.status, status, "{extra:?}");
     }
-    // the attack from the review: four connections with two lengths each must not tie up the four workers
+    // an attack: four connections with two lengths each must not tie up the four workers
     let t0 = std::time::Instant::now();
     let held: Vec<_> = (0..4).map(|_| c.open(format!("{pair_head}Content-Length: 2000\r\nContent-Length: 0\r\n\r\n").as_bytes())).collect();
     for _ in 0..4 {

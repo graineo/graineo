@@ -12,7 +12,7 @@ const NEW_LEFT_TRAYS: [ToolTab; 1] = [ToolTab::History];
 #[cfg(test)]
 const TOOLS: [ToolTab; 12] = [ToolTab::Order, ToolTab::Info, ToolTab::Edit, ToolTab::FilmLook, ToolTab::History, ToolTab::Crop, ToolTab::Masks, ToolTab::Retouch, ToolTab::Sensor, ToolTab::Versions, ToolTab::Merge, ToolTab::Activity];
 
-/// The surfaces that arrange tools. Library and Develop have a tool rail on each side; Darkroom and Print (P5a) are
+/// The surfaces that arrange tools. Library and Develop have a tool rail on each side; Darkroom and Print are
 /// areas with a home tray of their own on each side ([`LeftHome`], [`RightHome`]) and only the global trays (Look and
 /// the tasks) on their left rail: they never borrow another view's arrangement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,7 +33,7 @@ pub(crate) enum RightHome {
     Pages,
 }
 
-#[allow(dead_code)] // wired by the later steps of P5a (darkroom and print on the rails)
+#[allow(dead_code)] // not every view is wired to every method
 impl View {
     pub(crate) const ALL: [View; 4] = [View::Library, View::Develop, View::Darkroom, View::Print];
 

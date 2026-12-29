@@ -11,10 +11,6 @@ use std::path::PathBuf;
 
 /// Length of a transition in seconds.
 pub const SECONDS: f64 = 0.28;
-/// A photo without any picture yet: the photo left stays this long, so that a preview read from disk a moment later
-/// follows it directly.
-pub const BRIDGE: f64 = 0.25;
-
 /// The sharp image of a view has this long after the photo was developed; then the interactive image is shown.
 pub const SHARP_WITHIN: f64 = 3.0;
 
@@ -59,8 +55,7 @@ enum State<T> {
 #[derive(Debug, PartialEq)]
 pub enum Waiting<'a, T> {
     StandIn(&'a StandIn<T>),
-    /// still the photo left
-    Before(&'a T),
+    /// no picture of this photo anywhere yet; never another photo's
     Nothing,
 }
 
@@ -83,6 +78,9 @@ pub struct Now {
     /// the sharp image of this view is on its way (fitted or zoomed, no tool, no comparison): a stand-in of these
     /// settings stays until it is there if the photo's interactive image is no sharper; a sharper one is shown at once
     pub sharp_follows: bool,
+    /// the photo's picture lacks the neural denoising its settings ask for, and that is on its way: a stand-in made
+    /// with these settings has it and stays
+    pub denoising: bool,
     /// fingerprint of the settings in force
     pub expected: u64,
 }
@@ -90,12 +88,11 @@ pub struct Now {
 pub struct Screen<T> {
     key: Option<Key>,
     state: State<T>,
-    before: Option<(T, f64)>,
 }
 
 impl<T> Default for Screen<T> {
     fn default() -> Self {
-        Screen { key: None, state: State::Nothing, before: None }
+        Screen { key: None, state: State::Nothing }
     }
 }
 
@@ -107,18 +104,19 @@ impl<T: Clone> Screen<T> {
         }
     }
 
-    /// Another photo was chosen; `finished`: the finished picture of the one left, if there is one.
-    pub fn leave(&mut self, time: f64, finished: Option<T>) {
-        let last = finished.or_else(|| match &self.state {
-            State::StandIn(s) => Some(s.picture.clone()),
-            _ => None,
-        });
-        // paging on before anything appeared: the picture on screen is still the earlier one
-        if let Some(t) = last {
-            self.before = Some((t, time));
-        }
+    /// Another photo was chosen: from this moment on nothing of the one left is on screen.
+    pub fn leave(&mut self) {
         self.key = None;
         self.state = State::Nothing;
+    }
+
+    #[cfg(test)]
+    pub fn shows(&self) -> &'static str {
+        match &self.state {
+            State::StandIn(_) => "stand-in",
+            State::Photo(_) => "photo",
+            State::Nothing => "black",
+        }
     }
 
     /// The photo on screen is opened again: this picture of it stays meanwhile.
@@ -129,7 +127,7 @@ impl<T: Clone> Screen<T> {
 
     /// The photo has no picture of its own yet. `offer`: the best stand-in found in this frame. `settled`: nothing will
     /// follow (cannot be developed, not reachable): the offer is the photo's picture and always counts.
-    pub fn wait(&mut self, key: &Key, time: f64, offer: Option<StandIn<T>>, settled: bool) -> Waiting<'_, T> {
+    pub fn wait(&mut self, key: &Key, offer: Option<StandIn<T>>, settled: bool) -> Waiting<'_, T> {
         self.turn_to(key);
         if let Some(o) = offer {
             let better = match &self.state {
@@ -142,10 +140,7 @@ impl<T: Clone> Screen<T> {
         }
         match &self.state {
             State::StandIn(s) => Waiting::StandIn(s),
-            _ => match &self.before {
-                Some((t, left)) if time - left < BRIDGE => Waiting::Before(t),
-                _ => Waiting::Nothing,
-            },
+            _ => Waiting::Nothing,
         }
     }
 
@@ -154,11 +149,11 @@ impl<T: Clone> Screen<T> {
     /// least as sharp as the photo's interactive image?
     pub fn photo(&mut self, key: &Key, now: &Now, offer: Option<StandIn<T>>, fits: impl Fn(&T) -> bool, as_sharp: impl Fn(&T) -> bool) -> Drawn<T> {
         self.turn_to(key);
-        self.before = None;
         let covers = |s: &StandIn<T>| {
             let until_developed = s.worth == Worth::Exact && now.plain && !now.complete;
             let until_sharp = s.worth >= Worth::Current && now.sharp_follows && as_sharp(&s.picture);
-            (until_developed || until_sharp) && s.stands_for == now.expected && fits(&s.picture)
+            let until_denoised = s.worth >= Worth::Current && now.plain && now.denoising;
+            (until_developed || until_sharp || until_denoised) && s.stands_for == now.expected && fits(&s.picture)
         };
         if let Some(o) = offer.filter(|o| covers(o)) {
             self.state = State::StandIn(o);
@@ -202,7 +197,7 @@ mod tests {
         StandIn { picture, kind: "t", worth, stands_for: 7 }
     }
     fn at(time: f64, complete: bool) -> Now {
-        Now { time, complete, plain: true, sharp_follows: false, expected: 7 }
+        Now { time, complete, plain: true, sharp_follows: false, denoising: false, expected: 7 }
     }
 
     #[test]
@@ -223,24 +218,24 @@ mod tests {
     fn a_search_that_finds_nothing_never_empties_the_screen() {
         // the black moment of 1.11.0 to 1.12.1: opened, not yet rendered, nothing found any more
         let mut s = Screen::default();
-        assert_eq!(s.wait(&key(1), 0.0, Some(si(1, Worth::Stored)), false), Waiting::StandIn(&si(1, Worth::Stored)));
-        assert_eq!(s.wait(&key(1), 0.1, None, false), Waiting::StandIn(&si(1, Worth::Stored)));
+        assert_eq!(s.wait(&key(1), Some(si(1, Worth::Stored)), false), Waiting::StandIn(&si(1, Worth::Stored)));
+        assert_eq!(s.wait(&key(1), None, false), Waiting::StandIn(&si(1, Worth::Stored)));
     }
 
     #[test]
     fn only_something_better_replaces_a_stand_in() {
         let mut s = Screen::default();
-        s.wait(&key(1), 0.0, Some(si(1, Worth::Developed)), false);
-        assert_eq!(s.wait(&key(1), 0.1, Some(si(2, Worth::Camera)), false), Waiting::StandIn(&si(1, Worth::Developed)));
-        assert_eq!(s.wait(&key(1), 0.2, Some(si(3, Worth::Exact)), false), Waiting::StandIn(&si(3, Worth::Exact)));
+        s.wait(&key(1), Some(si(1, Worth::Developed)), false);
+        assert_eq!(s.wait(&key(1), Some(si(2, Worth::Camera)), false), Waiting::StandIn(&si(1, Worth::Developed)));
+        assert_eq!(s.wait(&key(1), Some(si(3, Worth::Exact)), false), Waiting::StandIn(&si(3, Worth::Exact)));
         // nothing follows any more (turned in the grid, original gone): the present picture counts
-        assert_eq!(s.wait(&key(1), 0.3, Some(si(4, Worth::Stored)), true), Waiting::StandIn(&si(4, Worth::Stored)));
+        assert_eq!(s.wait(&key(1), Some(si(4, Worth::Stored)), true), Waiting::StandIn(&si(4, Worth::Stored)));
     }
 
     #[test]
     fn the_photo_fades_in_once() {
         let mut s = Screen::default();
-        s.wait(&key(1), 0.0, Some(si(1, Worth::Stored)), false);
+        s.wait(&key(1), Some(si(1, Worth::Stored)), false);
         assert_eq!(s.photo(&key(1), &at(1.0, false), None, |_| true, |_| true), Drawn::Photo(Some((1, 1.0))));
         assert!(matches!(s.photo(&key(1), &at(1.14, false), None, |_| true, |_| true), Drawn::Photo(Some((1, a))) if a > 0.4 && a < 0.6));
         assert_eq!(s.photo(&key(1), &at(1.3, true), None, |_| true, |_| true), Drawn::Photo(None));
@@ -250,19 +245,19 @@ mod tests {
     #[test]
     fn an_exact_picture_covers_the_photo_until_it_is_as_far() {
         let mut s = Screen::default();
-        s.wait(&key(1), 0.0, Some(si(1, Worth::Exact)), false);
+        s.wait(&key(1), Some(si(1, Worth::Exact)), false);
         assert_eq!(s.photo(&key(1), &at(1.0, false), None, |_| true, |_| true), Drawn::StandIn(si(1, Worth::Exact)));
         assert_eq!(s.photo(&key(1), &at(1.5, true), None, |_| true, |_| true), Drawn::Photo(Some((1, 1.0))));
         // a slider moved: no longer the settings in force
         let mut s = Screen::default();
-        s.wait(&key(1), 0.0, Some(si(1, Worth::Exact)), false);
+        s.wait(&key(1), Some(si(1, Worth::Exact)), false);
         assert!(matches!(s.photo(&key(1), &Now { expected: 8, ..at(1.0, false) }, None, |_| true, |_| true), Drawn::Photo(_)));
         // zoomed or another crop: the photo at once, without a transition
         let mut s = Screen::default();
-        s.wait(&key(1), 0.0, Some(si(1, Worth::Exact)), false);
+        s.wait(&key(1), Some(si(1, Worth::Exact)), false);
         assert_eq!(s.photo(&key(1), &Now { plain: false, ..at(1.0, false) }, None, |_| true, |_| true), Drawn::Photo(None));
         let mut s = Screen::default();
-        s.wait(&key(1), 0.0, Some(si(1, Worth::Exact)), false);
+        s.wait(&key(1), Some(si(1, Worth::Exact)), false);
         assert_eq!(s.photo(&key(1), &at(1.0, false), None, |_| false, |_| true), Drawn::Photo(None));
     }
 
@@ -271,7 +266,7 @@ mod tests {
         let follows = |time, plain| Now { plain, sharp_follows: true, ..at(time, false) };
         let start = |worth| {
             let mut s = Screen::default();
-            s.wait(&key(1), 0.0, Some(si(1, worth)), false);
+            s.wait(&key(1), Some(si(1, worth)), false);
             s
         };
         // fitted, then zoomed in before the sharp image is there: no picture in between
@@ -292,11 +287,32 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_view_with_the_denoising_stays_until_the_photo_has_it() {
+        let without = |time, expected| Now { denoising: true, expected, ..at(time, false) };
+        let start = |worth| {
+            let mut s = Screen::default();
+            s.wait(&key(1), Some(si(1, worth)), false);
+            s
+        };
+        // back on a denoised photo: never the noisy picture in between, then a soft change
+        let mut s = start(Worth::Current);
+        for t in [1.0, 5.0, 60.0] {
+            assert_eq!(s.photo(&key(1), &without(t, 7), None, |_| true, |_| false), Drawn::StandIn(si(1, Worth::Current)));
+        }
+        assert_eq!(s.photo(&key(1), &at(61.0, true), None, |_| true, |_| false), Drawn::Photo(Some((1, 1.0))));
+        // a slider moved, or the view is zoomed: the photo without the denoising, at once
+        assert!(matches!(start(Worth::Current).photo(&key(1), &without(1.0, 8), None, |_| true, |_| true), Drawn::Photo(_)));
+        assert_eq!(start(Worth::Current).photo(&key(1), &Now { plain: false, ..without(1.0, 7) }, None, |_| true, |_| true), Drawn::Photo(None));
+        // switched on for the first time: the stored view is of other settings, nothing covers the photo
+        assert!(matches!(start(Worth::Developed).photo(&key(1), &without(1.0, 7), None, |_| true, |_| true), Drawn::Photo(_)));
+    }
+
+    #[test]
     fn a_small_stored_view_gives_way_to_the_sharper_interactive_image() {
         let follows = |time, plain| Now { plain, sharp_follows: true, ..at(time, false) };
         for plain in [true, false] {
             let mut s = Screen::default();
-            s.wait(&key(1), 0.0, Some(si(1, Worth::Current)), false);
+            s.wait(&key(1), Some(si(1, Worth::Current)), false);
             // fades out over the interactive image, fitted and zoomed, and never comes back
             assert_eq!(s.photo(&key(1), &follows(1.0, plain), None, |_| true, |_| false), Drawn::Photo(Some((1, 1.0))));
             assert!(matches!(s.photo(&key(1), &follows(1.14, plain), None, |_| true, |_| false), Drawn::Photo(Some((1, a))) if a < 0.6));
@@ -305,25 +321,21 @@ mod tests {
     }
 
     #[test]
-    fn the_photo_left_bridges_a_moment_without_a_picture() {
+    fn nothing_of_the_photo_left_is_shown_for_the_next_one() {
         let mut s = Screen::default();
-        s.wait(&key(1), 0.0, Some(si(1, Worth::Stored)), false);
-        s.leave(1.0, None);
-        assert_eq!(s.wait(&key(2), 1.05, None, false), Waiting::Before(&1));
-        assert_eq!(s.wait(&key(2), 1.1, Some(si(2, Worth::Camera)), false), Waiting::StandIn(&si(2, Worth::Camera)));
-        // never longer than a moment: it is another photo
-        s.leave(2.0, Some(9));
-        assert_eq!(s.wait(&key(3), 2.0, None, false), Waiting::Before(&9));
-        assert_eq!(s.wait(&key(3), 2.0 + BRIDGE, None, false), Waiting::Nothing);
+        s.wait(&key(1), Some(si(1, Worth::Stored)), false);
+        s.leave();
+        assert_eq!(s.wait(&key(2), None, false), Waiting::Nothing);
+        assert_eq!(s.wait(&key(2), Some(si(2, Worth::Camera)), false), Waiting::StandIn(&si(2, Worth::Camera)));
     }
 
     #[test]
     fn opened_again_the_finished_picture_stays() {
         let mut s = Screen::default();
         s.photo(&key(1), &at(0.0, true), None, |_| true, |_| true);
-        s.leave(0.5, Some(5));
+        s.leave();
         s.reopen(key(1), si(5, Worth::Kept));
-        assert_eq!(s.wait(&key(1), 0.6, Some(si(1, Worth::Stored)), false), Waiting::StandIn(&si(5, Worth::Kept)));
+        assert_eq!(s.wait(&key(1), Some(si(1, Worth::Stored)), false), Waiting::StandIn(&si(5, Worth::Kept)));
     }
 
     /// Every order of finds, openings and renders: once a picture was there, every later frame of the photo has one, and
@@ -343,7 +355,7 @@ mod tests {
                         Drawn::StandIn(s) => Some(s.worth as usize + 1),
                         Drawn::Photo(_) => Some(10),
                     },
-                    _ => match s.wait(&key(1), t, (what > 0).then(|| si(what as u32, worths[what - 1])), false) {
+                    _ => match s.wait(&key(1), (what > 0).then(|| si(what as u32, worths[what - 1])), false) {
                         Waiting::StandIn(s) => Some(s.worth as usize + 1),
                         _ => None,
                     },

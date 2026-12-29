@@ -71,7 +71,7 @@ thread_local! {
 }
 
 /// Names the fach drawn while it lives: a card of the fach that carries the fach's own title ("LOOK" in the fach
-/// "Look") drops its head, so the word is not said twice (user, 15.12.2026). The card stays open; the fach head
+/// "Look") drops its head, so the word is not said twice. The card stays open; the fach head
 /// holds the actions.
 pub struct FachTitle;
 
@@ -120,7 +120,7 @@ impl<'a> Section<'a> {
         self
     }
 
-    /// The compact automatic button in the header (user, 30.11.2026): the symbol of `auto` and "Auto" (only the
+    /// The compact automatic button in the header: the symbol of `auto` and "Auto" (only the
     /// symbol when the header is narrow); `tip` its finished tooltip (with the shortcut, [`auto_tip`]). Clicked:
     /// [`SectionResponse::action`]. Not in a floating field (no room).
     pub fn auto(mut self, auto: Auto, tip: impl Into<String>) -> Self {
@@ -273,7 +273,7 @@ impl<'a> Section<'a> {
             (None, None) => ui.make_persistent_id(("lr-section", title)),
         };
         let mut is_open = crate::sections::runtime::is_open(&memory_key).unwrap_or_else(|| self.start_open(&panel));
-        // test hook: every section opened once, one after the other (`section_cycle`, QA; shown only, not stored)
+        // test hook: every section opened once, one after the other (`section_cycle`; shown only, not stored)
         let cycle = match (&dock, local) {
             (Some(k), _) => crate::section_cycle::wants(ui.ctx(), &panel, k),
             (None, Some((_, salt))) => crate::section_cycle::wants(ui.ctx(), "local", salt),

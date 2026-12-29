@@ -1,7 +1,7 @@
 //! How many photos the pixel scorer computes at once ([`plan`]), and the workers that do it ([`Workers`], used by
 //! [`super::pixels::score_files`]).
 //!
-//! Measured on an M1 Pro (docs/analyse-topiq-tempo-2026-12-11.md): one TOPIQ photo keeps the processor only partly
+//! Measured on an M1 Pro: one TOPIQ photo keeps the processor only partly
 //! busy – with Accelerate only about 40 % of its time is in matrix products, the rest (attention per window, layer
 //! norms, GELU) runs on one thread; the portable products of Windows and Linux scale to about 2 threads and stop
 //! there. Several photos side by side use the cores far better. So:
@@ -110,7 +110,7 @@ pub const QUIET: Plan = Plan { photos: 1, threads: 0 };
 /// (`{"card": ms, "processor": ms, "processorPhotos": n}`).
 const SPEED: &str = "aestheticSpeed";
 
-/// Start values before the first run (ms per photo, network and preview, docs/analyse-topiq-tempo-2026-12-11.md):
+/// Start values before the first run (ms per photo, network and preview):
 /// the card (measured 0.21 s on an M1 Pro; a small discrete card of 2017 has about a third of its compute, plus
 /// margin) and one photo on the processor with all threads (Accelerate on macOS 0.54–0.65 s; the portable products
 /// 1.1–2 s on the same Mac with 8 threads, slower on older x86, so a cautious value).

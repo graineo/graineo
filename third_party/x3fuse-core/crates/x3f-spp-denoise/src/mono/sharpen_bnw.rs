@@ -1,17 +1,14 @@
 //! Despeckle and sharpness kernels of the monochrome Merrill pipeline.
 //!
-//! The native despeckle-and-sharpen worker, the last worker of the monochrome
-//! denoise, runs on one row band `[first, last]` (inclusive, as the worker pool
-//! splits the image):
-//! - [`despeckle3_mono`]: the native despeckle (mono and RGB planes, size,
-//!   two floats), with the result gain and the ISO from the noise parameters.
-//! - [`sharpen_bnw`]: the native B/W sharpen (mono plane, 16-bit sharpness
-//!   plane, size, two floats), with the same two floats. The 16-bit sharpness
-//!   plane is the monochrome denoise's second argument, which is the Stage2
-//!   request's sharpness output image.
+//! Despeckle and sharpen, the last step of the monochrome denoise, runs on one
+//! row band `[first, last]` (inclusive):
+//! - [`despeckle3_mono`]: the despeckle of the mono and RGB planes, with the
+//!   result gain and the ISO from the noise parameters.
+//! - [`sharpen_bnw`]: the B/W sharpen from the mono plane into a 16-bit
+//!   sharpness plane, with the same gain and ISO.
 //!
 //! Stage2B then reads that same plane back in [`apply_sharp_l_bnw`], the
-//! native B/W sharpness application. When grain insertion is off, Stage2B
+//! B/W sharpness application. When grain insertion is off, Stage2B
 //! finally copies channel 0 into channel 2 of every pixel:
 //! [`copy_channel0_to_channel2`].
 //!
@@ -19,8 +16,8 @@
 //! must hold `(rows - 1) * stride + columns * channels` elements. Invalid
 //! layouts and parameters return an error before any write.
 //!
-//! Every kernel is checked bit for bit against the native library through
-//! a native harness (fixture `tests/fixtures/spp-mono-desp-sharp-native.txt`).
+//! Every kernel is checked bit for bit against stored reference values
+//! (fixture `tests/fixtures/spp-mono-desp-sharp-native.txt`).
 
 use crate::wasm_fma::mono::Fma as _;
 use crate::{Error, Result};
@@ -85,8 +82,8 @@ fn mi(a: f32, b: f32) -> f32 {
 
 /// Despeckle one band of the mono plane from channel 2 of the RGB image.
 ///
-/// The native despeckle overload with separate mono and RGB planes (not the
-/// in-place mono overload that `residual::despeckle3` mirrors). Only `rgb` channel 2 is read;
+/// The despeckle with separate mono and RGB planes (not the
+/// in-place form in `residual::despeckle3`). Only `rgb` channel 2 is read;
 /// `mono` is only written, at the pixels that are replaced; every other mono
 /// sample keeps its value (the monochrome denoise fills it with channel 2 first).
 ///
@@ -144,7 +141,7 @@ pub fn despeckle3_mono(
         let min1 = mi(at(r, 1), at(up, 1));
         let max0 = gt(at(r, 0), at(up, 0));
         let min0 = mi(at(r, 0), at(up, 0));
-        // Register names follow the native loop.
+        // Running maxima (s1, s3) and minima (s2, s4) of the columns around the sample.
         let mut s1 = gt(at(down, 0), max0);
         let mut s3 = gt(at(down, 1), max1);
         let mut s2 = mi(at(down, 0), min0);
@@ -202,8 +199,7 @@ fn sharpen_limit(iso: f32) -> f32 {
 
 /// Fill one band of the 16-bit sharpness plane from the mono plane.
 ///
-/// The native B/W sharpen (the 16-bit sharpness overload; the float
-/// overload is a fixed-limit variant not used here). Reads `mono` only, writes `sharp_l` only. Centers run over rows
+/// The B/W sharpen with a 16-bit sharpness plane. Reads `mono` only, writes `sharp_l` only. Centers run over rows
 /// `[max(first, 2) - 1, min(last + 1, rows - 2)]` (i32, wrapping like the
 /// native) and columns `[1, columns - 2]`; nothing happens below 3 columns.
 /// Other samples of `sharp_l` keep their value.
@@ -351,7 +347,7 @@ mod tests {
         x ^ (x >> 16)
     }
 
-    /// Float generator of the native harness (exact values only).
+    /// Float input generator of the reference values (exact values only).
     fn pixel(seed: u32, index: u32, pattern: u32) -> f32 {
         let h = mix32(seed.wrapping_mul(0x9e37_79b9) ^ index);
         let h2 = mix32(h ^ 0x5bd1_e995);

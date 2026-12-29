@@ -50,7 +50,6 @@ mod false_color_cmd;
 mod look_kernels;
 mod raw_look_card;
 mod detail_stats_check;
-mod hl_speed;
 mod masks_bench;
 mod classic_output;
 mod gamut_study;
@@ -272,7 +271,6 @@ fn main() -> Result<()> {
     if cmd == "dcp-make" { return dcp_cmd::make(&args[1..]); }
     if cmd == "visual-eq" { return visual_eq::run(&args[1..]); }
     if cmd == "perf-reference" { return baseline_compare::reference(&args[1..]); }
-    if cmd == "hl-speed" { return hl_speed::run(&args[1..]); }
     if cmd == "masks-bench" { return masks_bench::run(&args[1..]); }
     if cmd == "preview-delta" { return preview_delta::run(args.get(1).context("file missing")?, args.get(2).context("output folder missing")?, &args[3..]); }
     if cmd == "display-probe" { return display_probe::run(&args[1..]); }
@@ -1053,7 +1051,7 @@ fn develop_cmd(file: &str, out: &str, flags: &[String]) -> Result<()> {
             Some(("--fill", v)) => s.fill_light = num(v)? as f32,
             Some(("--hl-colour", v)) => s.highlight_colour = num(v)? as f32 / 100.0,
             Some(("--hl-structure", v)) => s.highlight_structure = num(v)? as f32 / 100.0,
-            // alternative Merrill parts (test switch, see x3f_core::merrill_new): --new=sharpness,highlights,…
+            // alternative Merrill parts (test switch, see x3f_core::merrill_new): --new=sharpness,outliers,…
             Some(("--new", v)) => std::env::set_var(develop::merrill_new::VAR, v),
             Some(("--sharpness", v)) => s.sigma_sharpness = num(v)? as f32,
             Some(("--hc", v)) => s.highlight_neutralize = num(v)? as f32,

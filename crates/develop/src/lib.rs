@@ -70,6 +70,11 @@ pub(crate) mod free_grain_gpu;
 pub mod grain_detail;
 pub mod highlight_post;
 pub mod highlight_rebuild;
+mod highlight_fringe;
+mod highlight_spread;
+pub mod quattro_highlights;
+#[cfg(test)]
+mod highlight_chart;
 mod highlight_solver;
 pub mod merrill_highlights;
 pub mod merrill_source;
@@ -441,6 +446,7 @@ pub fn render_scene(lin: &Linear, cal: &Calibration, s: &Settings, fill_map: Opt
 }
 
 fn render_impl(lin: &Linear, cal: &Calibration, s: &Settings, fill_map: Option<&[f32]>, mode_out: Out) -> RenderOut {
+    let s = &*analog::treatment(cal, s);
     let mode = cal.mode(s.color_mode.as_deref());
     // sd Quattro colour mode fine correction (preview of the own pipeline, on the gamma-encoded image as an approximation)
     let axes = mode.axes.as_deref().filter(|_| !s.is_linear() && std::env::var("GRAINEO_MULTIAXIS").map_or(true, |v| v != "0"));
@@ -488,8 +494,10 @@ fn render_impl(lin: &Linear, cal: &Calibration, s: &Settings, fill_map: Option<&
     // look "Foveon 2003" of Merrill and Quattro: output stage only (see [`foveon_2003`])
     let look_2003 = foveon_2003::Look::for_photo(cal, s).filter(|_| !matches!(mode_out, Out::Scene(_)));
     // Merrill (data straight from the sensor, not prepared): layers at their clip level glide to neutral
-    // ([`glide_clipped`]); Quattro and Classic handle their highlights while being prepared
+    // ([`glide_clipped`]). Quattro: the prepared layers are cut at the common white point one after the other, which
+    // turns the hue; towards it the colour fades ([`fade_to_neutral`]). Classic handles its highlights while prepared
     let clip_glide = !cal.is_prepared() && layer_m.is_none() && analog_l.is_none();
+    let fade = (cal.to_white != [0.0; 3] && layer_m.is_none() && analog_l.is_none()).then_some(cal.to_white);
 
     let (mut data, mut scene_data) = out_buffers(lin.width * lin.height * 3, mode_out.float_buffer());
     // Dehaze on the linear sensor values (same as in [`render_counts`])
@@ -561,6 +569,8 @@ fn render_impl(lin: &Linear, cal: &Calibration, s: &Settings, fill_map: Option<&
             }
             if clip_glide {
                 v = glide_clipped([src[x * 3], src[x * 3 + 1], src[x * 3 + 2]], v);
+            } else if let Some(k) = fade {
+                v = fade_to_neutral([0, 1, 2].map(|c| src[x * 3 + c] * k[c]), v);
             }
             let mut rgb = [
                 m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
@@ -667,6 +677,7 @@ fn render_counts_impl(
     toneq: Option<&tone_eq::Mask>,
     mode_out: Out,
 ) -> RenderOut {
+    let s = &*analog::treatment(cal, s);
     let mode = cal.mode(s.color_mode.as_deref());
     // sd Quattro colour mode fine correction: already part of the counts (linear colour stage, see `quattro::to_counts`)
     let classic_sigma = mode_out.is_tone() && !s.monochrome && !s.is_linear();
@@ -1142,12 +1153,9 @@ fn gpu_output_as(counts: &Linear, region: Option<[usize; 4]>, cal: &Calibration,
 }
 
 /// Quattro: the count at which bright colours beyond the output range are brought into it by desaturating towards
-/// white instead of clipping channels ([`highlight_gamut`]); `None` where channels clip. With the highlight rebuild on
-/// (`highlight_rebuild`), the channels clip as in the maker's output: the rebuilt surfaces are brighter than white in a
-/// colour, and the roll-off towards white took exactly that colour (measured on a blown cyan label against the maker's
-/// TIFF: ΔE00 where it stays coloured 12.4 → 3.2); `GRAINEO_QUATTRO_GAMUT=1` keeps the roll-off.
+/// white instead of clipping channels ([`highlight_gamut`]); `None` where channels clip (`GRAINEO_QUATTRO_GAMUT=0`).
 fn gamut_white(cal: &Calibration, s: &Settings, mode_out: Out, tone: &[u16], max_count: f32) -> Option<f32> {
-    (cal.is_quattro() && !s.monochrome && !matches!(mode_out, Out::Scene(_)) && std::env::var("GRAINEO_QUATTRO_GAMUT").map_or_else(|_| !highlight_rebuild::enabled_quattro(), |v| v != "0"))
+    (cal.is_quattro() && !s.monochrome && !matches!(mode_out, Out::Scene(_)) && std::env::var("GRAINEO_QUATTRO_GAMUT").map_or(true, |v| v != "0"))
         .then(|| tone_white(tone, max_count))
         .filter(|w| *w > 0.0)
 }
@@ -1199,6 +1207,20 @@ fn glide_clipped(raw: [f32; 3], v: [f32; 3]) -> [f32; 3] {
     let w = t * t * (3.0 - 2.0 * t);
     v.map(|c| c + w * (v[0] - c))
 }
+
+/// Quick pipeline, Quattro: the white-balanced layers `v` on their way to the neutral of the highest one, by its `level`
+/// (share of the common white point). What lies beyond that point is lost there; the exact pipeline reconstructs it
+/// ([`quattro_highlights`]).
+#[inline]
+fn fade_to_neutral(level: [f32; 3], v: [f32; 3]) -> [f32; 3] {
+    let t = ((level[0].max(level[1]).max(level[2]) - FADE_START) / (FADE_END - FADE_START)).clamp(0.0, 1.0);
+    let (w, most) = (t * t * (3.0 - 2.0 * t), v[0].max(v[1]).max(v[2]));
+    v.map(|c| c + w * (most - c))
+}
+
+/// Start and end of [`fade_to_neutral`] (the end a little below the cut, which noise blurs).
+const FADE_START: f32 = 0.85;
+const FADE_END: f32 = 0.98;
 
 /// Start of [`glide_clipped`] (layer level relative to sensor saturation).
 const CLIP_GLIDE_START: f32 = 0.85;
@@ -1757,6 +1779,16 @@ mod gamut_tests {
         assert!(a[1] < v[1] && b[1] < a[1] && b[1] > 5000.0);
         assert!(a[2] > v[2] && b[2] > a[2] && b[2] < 5000.0);
         assert_eq!(a[0], 5000.0);
+    }
+
+    #[test]
+    fn a_cut_layer_fades_to_neutral() {
+        let v = [6000.0, 3000.0, 1000.0];
+        assert_eq!(super::fade_to_neutral([0.85, 0.4, 0.1], v), v);
+        assert_eq!(super::fade_to_neutral([1.0, 0.4, 0.1], v), [6000.0; 3]);
+        // on the way the order of the layers, and with it the hue, stays
+        let a = super::fade_to_neutral([0.92, 0.4, 0.1], v);
+        assert!(a[0] == 6000.0 && a[1] > v[1] && a[2] > v[2] && a[1] > a[2]);
     }
 
     #[test]

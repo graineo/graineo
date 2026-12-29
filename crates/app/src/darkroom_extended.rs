@@ -111,7 +111,7 @@ impl App {
                 });
             // directly below the menu: where the diffusion sits; the strength only while it is on (no grey rows)
             ui.add_space(4.0);
-            ui.add_enabled_ui(!f.diffusion.is_empty(), |ui| {
+            lr::locked(ui, f.diffusion.is_empty().then(|| crate::lock_reason::off("Weichzeichner")).as_deref(), |ui| {
                 lr::segmented(
                     ui,
                     &mut f.diffusion_enlarger,
@@ -128,7 +128,7 @@ impl App {
             if !paper {
                 hint(ui, crate::tr("Nur beim Abzug auf Papier."));
             }
-            ui.add_enabled_ui(paper, |ui| {
+            lr::locked(ui, (!paper).then_some(crate::tr("Nur beim Abzug auf Papier.")), |ui| {
                 slider(ui, "Stärke", &mut f.preflash, 0.0..=1.0, 0.0);
                 if !develop::film::stock(&f.stock).is_some_and(|s| s.monochrome) {
                     slider(ui, "Wärme", &mut f.preflash_warmth, -1.0..=1.0, 0.0);

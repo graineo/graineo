@@ -44,6 +44,8 @@ pools = { path = "../pools" }
 print = { path = "../print" }
 # watermark of the export (text or image), drawn by the export and by its preview
 watermark = { path = "../watermark" }
+# photos drawn smaller than their texture: averaged like a scaled export
+photo_minify = { path = "../photo_minify" }
 # browser access: HTTPS server inside the app (off by default)
 remote = { path = "../remote", optional = true }
 # photo textures in floating point (photo_display.rs)
@@ -108,7 +110,7 @@ web-sys = { version = "0.3.106", features = ["OffscreenCanvas", "console"] }
 
 [features]
 # Desktop: everything. The browser build (web version) uses `--no-default-features --features web`; each feature
-# below cuts one part that has no place or no counterpart in a browser (the web-version plan, phase 1).
+# below cuts one part that has no place or no counterpart in a browser.
 default = ["gpu-compute", "remote", "library-full", "heic", "updates", "print", "ai", "segment", "mac-integrations"]
 # SPP noise reduction on the GPU (x3fuse's wgpu path). The other GPU compute paths of the engine (look stage, full
 # resolution, masks, Sigma stages) are always compiled; WebAssembly has no compute device (`pools::gpu_allowed`)
@@ -116,12 +118,12 @@ gpu-compute = ["develop/spp-gpu"]
 # browser access to the running app (HTTPS server, remote_access.rs)
 remote = ["dep:remote"]
 # the library catalogue (SQLite, import, Lightroom, Apple Photos, sync); without it the app never opens a database
-# and only views folders (`library::db::CATALOG`, the web-version plan phase 2)
+# and only views folders (`library::db::CATALOG`)
 library-full = ["library/catalog"]
 # HEIC/HEIF decoding outside macOS (pure-Rust heifer in the library); never in the browser build (no HEVC decoder in
 # the web version, patent pools; scripts/check-web.sh fails if it comes back)
 heic = ["library/heic"]
-# Markers for the next cuts (phase 1, not wired yet – see the web-version plan "progress of phase 1"):
+# Markers for further cuts (not wired yet):
 # update check and installation of signed packages
 updates = []
 # printing (print room, print dialog, soft proof)
@@ -133,7 +135,7 @@ ai = []
 segment = ["segment/onnx"]
 # macOS integrations (menu bar, Apple Photos, Vision, Quick Look, EDR)
 mac-integrations = []
-# the browser build: marker for code that differs there (phase 2: runner, I/O bridge, OPFS)
+# the browser build: marker for code that differs there (runner, I/O bridge, OPFS)
 web = []
 
 [dev-dependencies]

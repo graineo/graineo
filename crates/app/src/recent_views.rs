@@ -77,6 +77,11 @@ impl<T> Views<T> {
         self.trim(budget);
     }
 
+    /// The photo's file is another one now: no picture of it counts any more, its virtual copies' neither.
+    pub fn forget(&mut self, path: &Path) {
+        self.0.retain(|e| e.path != path);
+    }
+
     /// Give back the pictures left longest ago until the rest fits.
     pub fn trim(&mut self, budget: usize) {
         let mut total: usize = self.0.iter().map(|e| e.bytes).sum();
@@ -105,6 +110,9 @@ mod tests {
         assert_eq!(v.find(Path::new("a"), None, &edited), None, "edited since: not its picture any more");
         assert_eq!(v.find(Path::new("b"), None, &s), None);
         v.put(Path::new("a"), None, &edited, 3, 10, 100);
+        v.put(Path::new("c"), None, &s, 4, 10, 100);
+        v.forget(Path::new("c"));
+        assert_eq!(v.find(Path::new("c"), None, &s), None, "file overwritten");
         assert_eq!(v.find(Path::new("a"), None, &s), None, "one picture per photo");
     }
 

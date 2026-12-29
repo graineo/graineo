@@ -2295,8 +2295,8 @@ pub(crate) unsafe fn merrill_float_gain_front(
 
 /// Native resolution string. The request builds it from
 /// the adjustment flag (1 = HI, 3 = MED, 4 = LOW, else empty); the
-/// corpus-bound choice reads PROP RESOLUTION. Both retained
-/// references are HI.
+/// corpus-bound choice reads PROP RESOLUTION. Both reference
+/// files are HI.
 pub unsafe fn merrill_resolution_string(x3f: *mut x3f_t) -> String {
     let mut property = ptr::null_mut();
     if unsafe { x3f_get_prop_entry(x3f, c"RESOLUTION".as_ptr().cast_mut(), &mut property) } == 0
@@ -2399,8 +2399,8 @@ unsafe fn merrill_radial_shading(
     )?))
 }
 
-/// Native badness selection (inlined in the native preprocess), validated
-/// against all 53 corpus CAMFs and an archived instruction replay.
+/// Badness selection of the preprocessing, checked
+/// on the camera data of all 53 corpus files.
 /// Returns the selected badness label.
 ///
 /// `thresholds` is the BadnessTable as four (temperature, exposure,
@@ -2444,7 +2444,7 @@ fn merrill_badness_label(
         }
         thresholds[row].2
     };
-    // ARM64 FCVTZU: negative labels convert to zero.
+    // Negative labels convert to zero.
     (label.max(0.0) as u32).min(u32::from(u16::MAX))
 }
 
@@ -2586,7 +2586,7 @@ unsafe fn merrill_camf_matrix_present(x3f: *mut x3f_t, name: &CStr) -> bool {
 /// One camera bad-pixel list (BadPixelsF20 or Jpeg_BadClusters) in the
 /// native positional layout: (row, column, flags) per record. Returns
 /// `None` when the entry is absent. A present entry must be a 3 x N
-/// unsigned matrix of u16 values; the native getter reads it untyped.
+/// unsigned matrix of u16 values.
 pub(crate) unsafe fn merrill_bad_pixel_list(
     x3f: *mut x3f_t,
     name: &CStr,
@@ -2635,7 +2635,7 @@ pub(crate) unsafe fn merrill_bad_pixel_list(
 }
 
 /// ColorNoiseModel as nine doubles: constant, linear and quadratic rows of
-/// C0, C1, C2. The native reads the first nine stored floats and leaves
+/// C0, C1, C2. The first nine stored floats are used,
 /// zeros when the entry is absent. A present entry of
 /// another shape or type is rejected.
 pub(crate) unsafe fn merrill_color_noise_model(x3f: *mut x3f_t) -> crate::Result<[f64; 9]> {
@@ -2664,7 +2664,7 @@ pub(crate) unsafe fn merrill_color_noise_model(x3f: *mut x3f_t) -> crate::Result
 }
 
 /// BadClustersF20 packed words, read as one or two dimensions of u16
-/// values like the native type-6 reader. Returns `None` when
+/// values. Returns `None` when
 /// the entry is absent.
 pub(crate) unsafe fn merrill_packed_cluster_words(
     x3f: *mut x3f_t,
@@ -2750,9 +2750,9 @@ pub(crate) unsafe fn merrill_highlight_restoration(
     let resolution = unsafe { merrill_resolution_string(x3f) };
     let valid =
         crate::float_front::RadialShading::valid_pix_rect(active, keep, col_range, &resolution);
-    // Decode the three channel maps. Native presence is untyped and the
-    // whole archived corpus carries type-2 entries; a present entry of
-    // another type is native-undefined, so this typed port treats it
+    // Decode the three channel maps. The whole
+    // test corpus carries type-2 entries; a present entry of
+    // another type is undefined, so it is treated
     // as absent (Full fallback or whole-stage skip) instead of reading
     // an untyped payload.
     let names = [
@@ -2854,16 +2854,13 @@ pub(crate) unsafe fn merrill_highlight_restoration(
     }))
 }
 
-/// The despeckle request strength. The native manager copies the
-/// parameter-setup field into the request; the noise-parameter setup blends
-/// the CAMF ISONoiseSettings column 1 when the camfile version is 3,
-/// else the static resolution table. The archived static proof pins
-/// column 1 to exactly 1.0 in every row of all 53 corpus CAMFs, which
+/// The despeckle strength: the CAMF ISONoiseSettings column 1 blended by
+/// ISO when the camfile version is 3, else the static resolution table.
+/// Column 1 is exactly 1.0 in every row of all 53 corpus files, which
 /// makes the blend exactly 1.0f for every interpolation fraction, and
 /// the static HI table is all 1.0. Non-constant columns and the
-/// MED/LOW static tables need the un-reconstructed ISO lookup and
-/// stay outside the verified contract. The supported corpus models
-/// are all camfile version 3 (the same model mapping the request
+/// MED/LOW static tables would need the ISO lookup and
+/// are not supported. The supported corpus models
 /// gain uses).
 pub(crate) unsafe fn merrill_despeckle_strength(x3f: *mut x3f_t) -> crate::Result<f32> {
     let mut dim0: libc::c_int = 0;
@@ -3094,8 +3091,7 @@ pub enum PreparedCard {}
 /// error for unverified ISO tables.
 /// `observe` receives each stage name, the raster after the stage and a
 /// short detail. Every error and cancellation propagates. With `fix_bad`,
-/// a missing primary list or BadnessTable is an error: the native caller
-/// reads an uninitialized count without the list.
+/// a missing primary list or BadnessTable is an error.
 pub unsafe fn merrill_prepare_float(
     x3f: *mut x3f_t,
     wb: *mut libc::c_char,
@@ -3300,25 +3296,20 @@ pub unsafe fn merrill_prepare_float_with(
     let mut capture = None;
     let detail = if let Some(highlight) = highlight {
         let mut sat = highlight.sat;
-        // graineo addition: the own reconstruction (`restore_own`, replaced by `highlight_hook` when that handles the
-        // image), or the second own one (`restore_opposed`) with the test switch `GRAINEO_MERRILL_NEW=highlights`.
-        let stats = if crate::merrill_new::active("highlights") {
-            highlight.restore.restore_opposed(&mut data, width, height, row_stride, &mut sat, highlight.valid, control)?
-        } else {
-            let (stats, c) = highlight.restore.restore_own(
-                &mut data,
-                width,
-                height,
-                row_stride,
-                &mut sat,
-                highlight.valid,
-                highlight_hook,
-                repaired.as_deref(),
-                control,
-            )?;
-            capture = c;
-            stats
-        };
+        // graineo addition: the own reconstruction (`restore_own`), replaced by `highlight_hook` when that handles the
+        // image.
+        let (stats, c) = highlight.restore.restore_own(
+            &mut data,
+            width,
+            height,
+            row_stride,
+            &mut sat,
+            highlight.valid,
+            highlight_hook,
+            repaired.as_deref(),
+            control,
+        )?;
+        capture = c;
         format!(
             "donors={} removed={} occupied={} dense={} lut={}",
             stats.donors, stats.removed, stats.occupied, stats.dense_pixels, stats.have_lut

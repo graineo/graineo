@@ -3,7 +3,7 @@
 //!
 //! The window server and the drawing surface can disagree after a change of the window size that the window does
 //! not report (full screen ↔ window, zoom, tiling): the surface keeps the old size and the top of the app lies under
-//! the title bar (user report 22.11.2026). When the sizes stay apart, the window is nudged by one point and back,
+//! the title bar. When the sizes stay apart, the window is nudged by one point and back,
 //! which makes the window report its size again and the surface follow.
 
 #[cfg(target_os = "macos")]

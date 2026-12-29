@@ -1,4 +1,4 @@
-//! "+" in FOLDERS → system dialog → folder added (report 1.8.0-test.4). The whole `App` in the state the user had: a
+//! "+" in FOLDERS → system dialog → folder added. The whole `App` in a reported state: a
 //! folder being viewed ("Ordner ansehen"), its parent a root folder partly added from "Ansehen" (markers '*' and '+',
 //! the photos left out excluded one by one), a root folder of its own below the chosen folder, and a library job
 //! running when the folder is chosen. The click goes to the "+" itself, the dialog answers through the test hook of
@@ -45,7 +45,7 @@ fn add_folder_from_the_plus_while_viewing_and_a_job_runs() {
     let chosen = downloads.join("graineo testimages");
     let nested = chosen.join("hdr-testreihen");
 
-    // the library as the user had it
+    // the library in the reported state
     {
         let db = library::db::Db::standard().unwrap();
         for (i, n) in ["a1.png", "a2.png"].iter().enumerate() {
@@ -119,7 +119,7 @@ fn add_folder_from_the_plus_while_viewing_and_a_job_runs() {
     until(&mut a, &mut frame, "start jobs finished", &|a| !a.lib.work.lock().unwrap().running);
 
     // 1. a job of the user runs while the folder is chosen: the folder waits for it, then comes in, with a window
-    // (an automatic sync would give way instead, E9)
+    // (an automatic sync would give way instead)
     {
         let mut w = a.lib.work.lock().unwrap();
         w.running = true;
@@ -141,7 +141,7 @@ fn add_folder_from_the_plus_while_viewing_and_a_job_runs() {
     assert!(!in_library(&downloads).contains(&"left.png".to_string()), "photos of the parent left out stay out");
     // the tree: every subfolder of the chosen folder under its root folder
     until(&mut a, &mut frame, "folders in the tree", &|a| ["graineo testimages/", "graineo testimages/img/", "graineo testimages/img/tief/", "graineo testimages/serie/"].iter().all(|p| a.lib.folder.iter().any(|o| o.path == *p)));
-    // folder model (user's decisions 02.12.2026): the root folder of its own below the chosen folder is merged into
+    // folder model: the root folder of its own below the chosen folder is merged into
     // Downloads (same photos, same ids), the tree shows every folder once at its real place, and the chosen folder is
     // expanded, selected and in view
     until(&mut a, &mut frame, "tree rebuilt", &|a| a.lib.nodes.iter().any(|k| k.name == "graineo testimages") && a.lib.roots.iter().all(|s| s.name != "hdr-testreihen"));
@@ -182,7 +182,7 @@ fn add_folder_from_the_plus_while_viewing_and_a_job_runs() {
     assert!(title.is_empty() && text.starts_with(&crate::trf!("Ordner nicht hinzugefügt: {e}", e = "")), "{text}");
     a.lib.dialog = None;
 
-    // 4. a folder that is gone (QA 1.8.0-test.4: it was added as a disconnected root folder, "Ordner hinzugefügt"):
+    // 4. a folder that is gone (before: it was added as a disconnected root folder, "Ordner hinzugefügt"):
     //    no root folder, a window "not added: folder not found"
     let roots = || library::db::Db::standard().unwrap().conn.query_row("SELECT count(*) FROM root_folder", [], |r| r.get::<_, i64>(0)).unwrap();
     let before = roots();

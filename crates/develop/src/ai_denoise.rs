@@ -13,17 +13,31 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::{Linear, SppKey};
 
-/// The network on a base in place: interleaved RGB counts (`w × h`, linear, white = `white`). Reports progress and
-/// stops early when `cancel` is set (then `Err`).
-pub type Denoiser = fn(data: &mut [f32], w: usize, h: usize, white: f32, path: &std::path::Path, cancel: &AtomicBool) -> Result<(), String>;
+/// The network on the base of `key` without it (`key.ai` = 0), in place. Gives up when `cancel` is set (then `Err`);
+/// what is computed by then is not lost. It keeps the result on disk itself, under the key with `ai = 100`
+/// ([`crate::diskcache::keep_image`]), also when the user went on to another photo.
+pub type Denoiser = fn(base: &mut Linear, key: &SppKey, path: &std::path::Path, cancel: &AtomicBool) -> Result<(), String>;
 
 static HOOK: OnceLock<Denoiser> = OnceLock::new();
 static READY: OnceLock<fn() -> bool> = OnceLock::new();
+static FAILED: OnceLock<fn(&std::path::Path) -> bool> = OnceLock::new();
 
-/// Install the network (once, at program start); `ready` tells whether it can run now (model installed).
-pub fn install(f: Denoiser, ready: fn() -> bool) {
+/// Install the network (once, at program start); `ready` tells whether it can run now (model installed), `failed` whether
+/// it failed for a photo (until somebody tries again).
+pub fn install(f: Denoiser, ready: fn() -> bool, failed: fn(&std::path::Path) -> bool) {
     let _ = HOOK.set(f);
     let _ = READY.set(ready);
+    let _ = FAILED.set(failed);
+}
+
+/// Did the network fail for this photo? Its base is then the one without the stage ([`crate::Settings::spp_key_at`]).
+pub fn failed(path: &std::path::Path) -> bool {
+    FAILED.get().is_some_and(|f| f(path))
+}
+
+/// White of the counts of this base.
+pub fn white(key: &SppKey) -> f32 {
+    if key.prepared { 65535.0 } else { 32766.0 }
 }
 
 /// Can the stage run (network installed and ready)? Without it the key never asks for it ([`SppKey::ai`] = 0).
@@ -42,8 +56,7 @@ pub(crate) fn working(path: &std::path::Path, key: &SppKey, cancel: &AtomicBool,
     if key.ai >= 100 {
         let mut lin = base_for(&plain_key)?;
         let Some(f) = HOOK.get() else { return Ok(lin) };
-        let white = if key.prepared { 65535.0 } else { 32766.0 };
-        f(&mut lin.data, lin.width, lin.height, white, path, cancel)?;
+        f(&mut lin, &plain_key, path, cancel)?;
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.to_path_buf(), format!("{plain_key:?}"), Arc::new(lin.clone())));
         return Ok(lin);
     }

@@ -247,7 +247,7 @@ fn the_new_merge_is_always_shown_and_active() {
 }
 
 /// The merged photo joins the collection being looked at and carries the keywords of its reference.
-/// N3 of the second audit: the library side of a merge is one transaction. When a later part fails (here: the stack,
+/// The library side of a merge is one transaction. When a later part fails (here: the stack,
 /// which needs two photos), nothing of the merged photo stays – before, the row was there although the app said
 /// "HDR nicht angelegt", without a ⌘Z step and without a job.
 #[test]
@@ -439,7 +439,7 @@ fn bracket_doubt_rule() {
     assert_eq!(bracket_doubt(&[row(None), row(None)], false, None), None, "no capture times: nothing known");
 }
 
-/// QA 1.5.0-test.5 #6/#5: "HDR zusammenfügen" never switches silently to another photo or bracket, and never merges a
+/// "HDR zusammenfügen" never switches silently to another photo or bracket, and never merges a
 /// merged photo or the same frames again unasked.
 #[test]
 fn the_pick_follows_the_selection_and_existing_merges() {
@@ -506,7 +506,7 @@ fn the_pick_follows_the_selection_and_existing_merges() {
     let _ = sysdirs::vfs::remove_dir_all(&lib.dir);
 }
 
-/// QA 1.5.0-test.5 #13: a detected bracket stays a bracket after the merge – the HDR joins it on top (one stack, every
+/// A detected bracket stays a bracket after the merge – the HDR joins it on top (one stack, every
 /// photo once), the grouping leaves it alone from then on, and ⌘Z puts it back exactly.
 #[test]
 fn the_bracket_stays_a_bracket() {
@@ -551,7 +551,7 @@ fn the_bracket_stays_a_bracket() {
     let _ = sysdirs::vfs::remove_dir_all(&lib.dir);
 }
 
-/// QA 1.5.0-test.5 (repeat): "HDR + 3 RAWs" selected merged the three silently without the HDR. A merged photo in the
+/// "HDR + 3 RAWs" selected merged the three silently without the HDR. A merged photo in the
 /// selection is never a source and never left out unasked: it is named, and offered to open when the other photos are
 /// its frames.
 #[test]
@@ -795,4 +795,24 @@ fn marker_and_picture_cover_for_each_other() {
     assert!(!stored_picture(&l.db, file));
     assert!(unfinished_goes(false, false, false), "nothing of it exists: it goes as before");
     let _ = sysdirs::vfs::remove_dir_all(&l.dir);
+}
+
+/// "Quellen zeigen" from the single image, entered with several photos selected in the grid: the sources are selected
+/// in the grid, not what was selected there before.
+#[test]
+fn the_sources_shown_are_the_selection_of_the_grid() {
+    // (the way to the grid is asked for in a static of the app)
+    let _app_lock = crate::ui_test::app_lock();
+    let lib = library("sources");
+    let ctx = egui::Context::default();
+    let mut b = view(&ctx, &lib);
+    let merged = lib.bracket[0];
+    b.set_active(merged);
+    b.selection = b.rows.iter().map(|z| z.image).collect();
+    b.remember_grid();
+    b.show_sources(merged, &mut Vec::new());
+    b.apply_filter();
+    b.restore_grid();
+    assert_eq!(b.selection, HashSet::from([lib.bracket[1], lib.bracket[2]]));
+    assert_eq!(b.active, Some(merged));
 }

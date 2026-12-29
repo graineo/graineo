@@ -5,45 +5,44 @@
 //! tiled noise-reduction chain of the Merrill library. This is the
 //! explicit SPP denoise option. The existing NLM/BM3D selection remains the default.
 //!
-//! Stage 7b ports the two preparation kernels, each verified
-//! bit-for-bit against a native oracle battery (archived):
+//! The two preparation kernels, each checked
+//! bit-for-bit against stored reference values:
 //!
-//! - `tanh_lut`: the native static tanh-table construction, without
-//!   the native's process-wide LUT cache. The native builds three u16 channel tables of a
-//!   power-of-two size, fills the first half with truncated
-//!   cosine-windowed tanh values, mirrors the second half as the
-//!   negated odd symmetry, and pins one boundary entry.
-//! - `fast_bilateral_coeffs`: the native histogram-bilateral bin
+//! - `tanh_lut`: the static tanh-table construction, without
+//!   a process-wide LUT cache: three u16 channel tables of a
+//!   power-of-two size, the first half filled with truncated
+//!   cosine-windowed tanh values, the second half mirrored as the
+//!   negated odd symmetry, and one boundary entry pinned.
+//! - `fast_bilateral_coeffs`: the histogram-bilateral bin
 //!   construction: per 1024 bins a quadratic noise
 //!   model gives a bin radius, and each bin's weight array holds a
 //!   Gaussian `exp(-(4*delta)^2 / Q)` in float32.
 //!
-//! Transcendental parity: the native calls `exp`, `tanh` and `cos`
-//! from the platform libm; Rust routes `f64::exp`, `f64::tanh` and
-//! `f64::cos` through the same system libm, so the oracle battery
-//! pins the values bit-for-bit on this platform. The hash pins
+//! Transcendental parity: the reference values were computed with `exp`, `tanh` and `cos`
+//! of the platform libm; Rust routes `f64::exp`, `f64::tanh` and
+//! `f64::cos` through the same system libm, so the stored values
+//! pin the results bit-for-bit on this platform. The hash pins
 //! depend on that libm, so the transcendental tests are compiled
-//! only for `aarch64` macOS, where the battery was recorded; other
+//! only for `aarch64` macOS, where the values were recorded; other
 //! platforms skip them instead of risking last-ulp differences.
 //! `compute_resample_params` uses no transcendentals and its pins
 //! are unconditional.
 //!
-//! Stage 7c adds `compute_resample_params`, the port of the free
-//! function that builds the resampling geometry (the builder
-//! both tiled-denoise resample passes call). The native probes the
+//! `compute_resample_params` builds the resampling geometry of both
+//! tiled-denoise resample passes. It probes the
 //! scale with a 64-entry position table, derives per-phase tent
 //! kernels, detects the phase period by comparing kernel anchors,
 //! and emits the kernel table, the phase count, the phase offsets
-//! and the leading tap. The geometry is reproduced in the native's
-//! exact operation order. The geometry and kernel table match all
-//! 35 scales in the native test set, including fractional scales.
+//! and the leading tap. The operation order is
+//! fixed. The geometry and kernel table match the reference values of all
+//! 35 test scales, including fractional scales.
 //!
 //! `resample_image` applies these tables to RGB float tiles. It preserves
-//! the native phase carry, row padding and four untouched destination rows.
-//! Its 1,224 image cases match the native output bits.
+//! the phase carry, row padding and four untouched destination rows.
+//! Its 1,224 image cases match the reference output bits.
 //!
-//! `compute_edge_map` starts stage 7d. Its 13,440 image cases match the
-//! native tiled overload on arm64 macOS. Other targets compare NaN positions
+//! `compute_edge_map`: 13,440 image cases match the
+//! reference output on arm64 macOS. Other targets compare NaN positions
 //! and all non-NaN bits. The median helper matches 59,049 direct cases.
 
 use crate::wasm_fma::denoise::Fma as _;
@@ -66,7 +65,7 @@ pub mod residual;
 pub mod tiling;
 
 /// One tanh-LUT result: the table size and the three channel
-/// tables in the native object order `{A, C, B}` (the channel
+/// tables in the order `{A, C, B}` (the channel
 /// assignment is pinned by the histogram-bilateral filter port).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TanhLut {
@@ -135,7 +134,7 @@ pub fn tanh_lut(cf1: [f64; 3], cf2: [f64; 3]) -> TanhLut {
         for (channel, table) in tables.iter_mut().enumerate() {
             let argument = (cf2[channel] * index) / cf1[channel];
             let value = (cf1[channel] * amplitude).fma(argument.tanh(), 0.5);
-            // fcvtzs truncates; the strh keeps the low 16 bits.
+            // Truncated; only the low 16 bits are kept.
             table[i as usize & mask] = value as i32 as i16;
         }
     }
@@ -185,11 +184,11 @@ pub struct ResampleParams {
     pub tail: i32,
 }
 
-/// The native fast-bilateral coefficient (histogram) construction.
-/// `scaling` is the request noise scaling (always nonzero when the
-/// native calls this), and `sigma_38`, `sigma_40`, `sigma_48` are
-/// the three sigma fields of the native filter object.
-/// Per bin `i` the native computes, in this exact operation order:
+/// The fast-bilateral coefficient (histogram) construction.
+/// `scaling` is the request noise scaling (always nonzero
+/// here), and `sigma_38`, `sigma_40`, `sigma_48` are
+/// the three sigma values of the filter.
+/// Per bin `i` it computes, in this exact operation order:
 /// `x = f64(4*i)`, `linear = sigma_40*x + sigma_38` (fused),
 /// `quad = fma(sigma_48*x, x, linear)` (the `sigma_48*x` product
 /// rounds first), `Q = quad / scaling`,
@@ -209,14 +208,14 @@ pub fn fast_bilateral_coeffs(
         let linear = sigma_40.fma(x, sigma_38);
         let quad = (sigma_48 * x).fma(x, linear);
         let q = quad / scaling;
-        // fcvtzs saturates (NaN -> 0); the shift is arithmetic.
+        // The conversion saturates (NaN -> 0); the shift is arithmetic.
         let radius = ((q.sqrt() * 3.0) as i32) >> 2;
         low[i as usize] = (i - radius).max(0);
         high[i as usize] = (radius + i).min(1023) + 1;
         let mut bin = Vec::with_capacity((high[i as usize] - low[i as usize]) as usize);
         for j in low[i as usize]..high[i as usize] {
             let delta = f64::from((i - j).wrapping_abs() << 2);
-            // fnmul: the negation of the rounded product.
+            // The negation of the rounded product.
             let value = (-(delta * delta) / q).exp();
             bin.push(value as f32);
         }
@@ -225,9 +224,9 @@ pub fn fast_bilateral_coeffs(
     FastBilateralCoeffs { low, high, weights }
 }
 
-/// The port of the native resample-geometry builder.
+/// Build the resampling geometry.
 ///
-/// The native probes the scale over 64 output positions: position
+/// It probes the scale over 64 output positions: position
 /// `k` (1-based) maps to the source center
 /// `f32(f64(f32(k / scale)) + 0.5 * (1 - 1/scale))` (the final add
 /// is fused; the multiply is exact, so a plain add is identical).
@@ -245,33 +244,29 @@ pub fn fast_bilateral_coeffs(
 /// The outputs come from that average and the per-position kernels:
 /// `kernel_x` is the nonzero span of the average, `kernel_y` the
 /// smallest probe index (1..=64) whose kernel matches probe 0 at
-/// the first nonzero average entry (the native compares
+/// the first nonzero average entry (compared as
 /// `|w - anchor| / max(|w|, |anchor|)` in f32 against 1e-3f, or
 /// takes the first exact-zero match when the anchor is zero),
 /// `tail` the first probe's floor start, `offsets` the consecutive
 /// floor-start deltas, and `table` the normalized per-phase kernels
 /// cropped to the nonzero span.
 ///
-/// The geometry and table match all 35 native test scales. The
+/// The geometry and table match the reference values of all 35 test scales. The
 /// test set includes the request scales in eighths from 0.375 to
-/// 1.0 and their reciprocals. The archived native results record
+/// 1.0 and their reciprocals. The stored reference values record
 /// every scale and table as exact bits.
 ///
 /// Domain contract. The average must contain a nonzero entry and
-/// some probe in 1..=63 must match the anchor. The native scans
-/// without a bound and, when no probe matches, reads one entry
-/// past its probe table (garbage offsets; the recorded native
-/// 0.374 case does this with `kernel_y` at 64); this port panics
-/// with a scale-aware message instead. Zero, negative, NaN and
-/// infinite scales are rejected up front where the native divides
-/// without checking. The recorded battery and the request domain
+/// some probe in 1..=63 must match the anchor. When no
+/// probe matches (e.g. scale 0.374), this function panics
+/// with a scale-aware message. Zero, negative, NaN and
+/// infinite scales are rejected up front.
+/// The test scales and the request domain
 /// (quantized eighths 0.375..=1.0 and their reciprocals) always
 /// stay inside the contract.
 pub fn compute_resample_params(scale: f32) -> ResampleParams {
-    // The native divides by the scale without checking it; zero,
-    // negative, NaN and infinites produce garbage geometry there.
-    // The port refuses them instead (the request domain is finite
-    // and positive).
+    // Zero, negative, NaN and infinite scales have no usable geometry
+    // (the request domain is finite and positive).
     assert!(
         scale.is_finite() && scale > 0.0,
         "resample scale {scale} must be finite and positive"
@@ -293,7 +288,7 @@ pub fn compute_resample_params(scale: f32) -> ResampleParams {
     let mut kernels = vec![vec![0_f32; count]; 64];
     let mut average = vec![0_f32; count];
     for i in 0..64 {
-        // frintm plus fcvtzs on the f32 difference.
+        // Rounded down from the f32 difference.
         starts[i] = (centers[i] - half_window).floor() as i32;
         let mut sum = 0_f32;
         for (j, weight) in kernels[i].iter_mut().enumerate() {
@@ -353,8 +348,7 @@ pub fn compute_resample_params(scale: f32) -> ResampleParams {
         }
     }
     if kernel_y == 64 {
-        // The native reads one entry past its 64-entry probe table
-        // here and emits garbage offsets; refuse instead.
+        // No phase period within the 64 probes: no valid offsets.
         panic!("resample scale {scale} has no phase period within the 64-probe table");
     }
     let offsets = (0..kernel_y as usize)
@@ -374,16 +368,16 @@ pub fn compute_resample_params(scale: f32) -> ResampleParams {
     }
 }
 
-/// Resample an RGB float tile with the native `ResampleImage` operation order.
+/// Resample an RGB float tile with the operation order of the reference.
 /// The destination size is `[columns, rows]`. Strides count float samples.
 /// The last four destination rows and all destination padding stay unchanged.
 /// Source reads can cross row padding. The source slice must contain every
-/// sample the filter needs; the native function does not clamp its right edge.
+/// sample the filter needs; the right edge is not clamped.
 /// A destination with exactly four rows needs no source reads.
 ///
 /// Invalid layouts or parameters return an error before any destination write.
-/// The native scratch arrays permit at most 24 taps. The parameter builder
-/// supports at most 63 phases. This port owns its scratch storage.
+/// At most 24 taps are supported. The parameter builder
+/// supports at most 63 phases.
 pub fn resample_image(
     source: &[f32],
     source_stride: usize,
@@ -563,14 +557,14 @@ fn edge_median5([mut s0, mut s1, s2, mut s3, mut s4]: [f32; 5]) -> f32 {
     }
 }
 
-/// Compute the native tiled edge map from RGB floats into a mono destination.
+/// Compute the tiled edge map from RGB floats into a mono destination.
 /// `size` is [columns, rows]. Both strides count f32 samples.
 /// Only columns `[border + 1, width - border - 1)` and rows
 /// `[border + 3, height - border - 3)` are written. Other samples stay intact.
 /// The two scratch columns beside this region stay zero.
 /// Both strides must be positive. Both slices must include the last row's padding.
 /// Empty images or borders larger than half either dimension are rejected,
-/// including some layouts where the native function returns without a write.
+/// also where no sample would be written.
 /// Invalid layouts return an error before any destination write.
 pub fn compute_edge_map(
     source: &[f32],
@@ -897,7 +891,7 @@ mod tests {
         if x3f_base::fixtures::missing(&["spp-resample-native.txt"]) {
             return;
         }
-        // The native oracle checks allocated and caller-owned scratch storage.
+        // The reference values cover allocated and caller-owned scratch storage.
         let fixture = x3f_base::fixtures::get("spp-resample-native.txt");
         let sentinel = f32::from_bits(0xc5a1_2345);
         let mut cases = 0;
@@ -1039,8 +1033,7 @@ mod tests {
         assert_eq!(output[15..], [-123.0; 60]);
     }
 
-    /// The native oracle battery run against the shipped library
-    /// (archived). Every hash below is a native run.
+    /// Checked against stored reference values: every hash below is one of them.
     #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     #[test]
     fn tanh_lut_matches_native_battery() {
@@ -1122,8 +1115,8 @@ mod tests {
             let lut = tanh_lut(*cf1, *cf2);
             assert_eq!(lut.size, *size, "{name} size");
             assert_eq!(lut.tables[0].len(), *size as usize);
-            // The native object order {A, C, B} maps to tables
-            // [0], [1], [2] per the native construction.
+            // The order {A, C, B} maps to tables
+            // [0], [1], [2].
             assert_eq!(fnv_i16(&lut.tables[0]), *a, "{name} table A");
             assert_eq!(fnv_i16(&lut.tables[1]), *c, "{name} table C");
             assert_eq!(fnv_i16(&lut.tables[2]), *b, "{name} table B");
@@ -1245,7 +1238,7 @@ mod tests {
         ];
         for (scaling, s38, s40, s48, expected, total) in cases {
             let coeffs = fast_bilateral_coeffs(*scaling, *s38, *s40, *s48);
-            // The harness: h = fnv(A); h = h*prime ^ fnv(B); then per
+            // Combined hash: h = fnv(A); h = h*prime ^ fnv(B); then per
             // bin h = h*prime ^ fnv(bin floats).
             let mut hash = fnv_i32(&coeffs.low);
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3) ^ fnv_i32(&coeffs.high);
@@ -1260,7 +1253,7 @@ mod tests {
         }
     }
 
-    /// The full entry-level dumps from the native battery pin the
+    /// The full entry-level reference values pin the
     /// mirror and boundary-fixup semantics beyond the hashes.
     #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     #[test]
@@ -1285,8 +1278,8 @@ mod tests {
         assert_eq!(lut.tables[0][256], lut.tables[0][257]);
     }
 
-    /// All 35 scales from crp-complete-results.txt. Each table hash
-    /// comes from the native library, including fractional scales.
+    /// All 35 test scales, including fractional ones. Each table hash
+    /// is a stored reference value.
     /// Scale 0.6 checks the zero-anchor period branch.
     #[test]
     fn compute_resample_params_matches_native_battery() {

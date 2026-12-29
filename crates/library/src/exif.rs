@@ -142,7 +142,7 @@ const UNREADABLE: i64 = -1;
 
 /// [`read`] with the pixel size from the image header where the shooting data have none (CR2 and other RAWs), as
 /// "Metadaten neu einlesen" fills it ([`crate::metadata_reread::read_file`]). Before, a CR2 imported stayed without
-/// width and height until it was read again by hand (QA 11, N-6).
+/// width and height until it was read again by hand.
 fn read_with_size(path: &Path, format: &str) -> Option<Capture> {
     let mut a = read(path, format);
     if format != "X3F" && format != "X3I" && a.as_ref().is_none_or(|a| a.width.is_none()) {

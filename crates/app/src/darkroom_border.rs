@@ -1,4 +1,4 @@
-//! Darkroom, phase 3: border and frame of the print and the "On paper" viewing mode.
+//! Darkroom: border and frame of the print and the "On paper" viewing mode.
 //!
 //! - **Border and frame** (`film.print_border`, `film.print_border_bottom`, `film.film_border`): white
 //!   paper border and optionally a black film border with rounded corners. The darkroom draws

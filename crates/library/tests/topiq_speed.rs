@@ -1,4 +1,4 @@
-//! Speed of TOPIQ-IAA on the processor (measurement for docs/analyse-topiq-tempo-2026-12-11.md). Runs only with the
+//! Speed of TOPIQ-IAA on the processor (measurement). Runs only with the
 //! files at hand, in the release profile:
 //!
 //! - `GRAINEO_TOPIQ_NET`: the converted network (`topiq-iaa.safetensors`), or `GRAINEO_TOPIQ_SOURCE`: the checkpoint

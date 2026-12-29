@@ -17,7 +17,7 @@ use rfd::FileDialog;
 use web::FileDialog;
 
 /// Browser build: the description of a dialog (title, start folder, filters, file name) with the builder methods of
-/// `rfd::FileDialog` the callers use. The browser's pickers need a user gesture on the main thread; phase 2 of the web
+/// `rfd::FileDialog` the callers use. The browser's pickers need a user gesture on the main thread: once wired, the web
 /// version sends this description to the JS shell and the answer comes back through the same `fetch` as here. Until
 /// then every dialog ends without a choice (like "Abbrechen").
 #[cfg(target_family = "wasm")]
@@ -25,7 +25,7 @@ mod web {
     use std::path::{Path, PathBuf};
 
     #[derive(Default)]
-    #[allow(dead_code)] // read by the JS shell in phase 2
+    #[allow(dead_code)] // meant for the JS shell
     pub struct FileDialog {
         title: Option<String>,
         directory: Option<PathBuf>,

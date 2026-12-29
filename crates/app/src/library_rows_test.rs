@@ -189,3 +189,27 @@ fn marks_in_a_viewed_folder_survive_a_reload() {
     assert_eq!(b.rows[b.index[&202]].flag, -1);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Previews made again in the background (an edit, a file saved over by another program): the tile keeps its picture
+/// until the new one is loaded, and the new one is asked for. Before, the tile was blank in between.
+#[test]
+fn a_tile_keeps_its_picture_until_the_renewed_one_is_there() {
+    assert!(crate::test_data_guard::own_data(), "UI tests need their own data folder");
+    let _app_lock = crate::ui_test::app_lock();
+    let (ctx, mut b) = library();
+    b.rows = Arc::new(synthetic(1..=3, 1));
+    b.index = b.rows.iter().enumerate().map(|(i, z)| (z.image, i)).collect();
+    let small = preview::small();
+    let picture = |ctx: &egui::Context| ctx.load_texture("t", egui::ColorImage::filled([4, 4], egui::Color32::GREEN), egui::TextureOptions::LINEAR);
+    for image in 1..=3 {
+        b.textures.insert((image, small), (picture(&ctx), 0));
+    }
+    let old = b.textures[&(2, small)].0.id();
+    b.request_thumbnails(&[1, 2, 3]);
+    assert!(b.requested.is_empty());
+
+    b.previews_renewed(2);
+    assert_eq!(b.small_view(2).map(|t| t.id()), Some(old), "the tile went blank");
+    b.request_thumbnails(&[1, 2, 3]);
+    assert_eq!(b.requested, [(2, small)], "the new picture is asked for, the others are not");
+}

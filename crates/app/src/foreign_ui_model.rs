@@ -3,7 +3,7 @@
 //! of a takeover. The drawing lives in `foreign_ui_mapping.rs` (questions and the table "Alle Zuordnungen"),
 //! `foreign_ui_catalog.rs` (catalog window), `foreign_ui_banner.rs` (notice band) and `foreign_ui_prefs.rs`.
 //!
-//! Rules (decisions of 13.12.2026): a value without a clear match is never mapped silently – without an answer it
+//! Rules: a value without a clear match is never mapped silently – without an answer it
 //! stays open (raw value kept, no label); a suggestion is only shown, never applied; answers are remembered per
 //! program (`library::foreign_label_map`).
 

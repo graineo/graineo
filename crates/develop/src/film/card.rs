@@ -52,6 +52,8 @@ pub struct InfoCard {
     pub less_suitable: Vec<String>,
     /// Hints on use in graineo
     pub tips: Vec<String>,
+    /// Taking filter of the film's default look and its strength in percent, read from the profile
+    pub look_filter: Option<(&'static FilterInfo, u32)>,
     /// Facts (text, source), only documented ones
     pub facts: Vec<(String, String)>,
 }
@@ -146,6 +148,10 @@ pub fn card(id: &str) -> Option<InfoCard> {
         suitable: str_list("suitable"),
         less_suitable: str_list("less_suitable"),
         tips: str_list("tips"),
+        look_filter: p.info.default_look.as_ref().and_then(|l| {
+            let filter = FILTER.iter().find(|f| Some(f.id) == l.taking_filter.as_deref())?;
+            Some((filter, (l.taking_filter_amount.unwrap_or(1.0) * 100.0).round() as u32))
+        }),
         facts: c.get("facts").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| Some((x.get("text")?.as_str()?.to_string(), x.get("source").and_then(|q| q.as_str()).unwrap_or("").to_string()))).collect()).unwrap_or_default(),
     })
 }
@@ -248,6 +254,18 @@ mod tests {
         assert_eq!(k.characteristic_curves.len(), 7);
         assert_eq!(k.characteristic_curves[0].name, "Grad 00");
         assert_eq!(k.characteristic_curves[1].name, "Grad 0");
+    }
+
+    /// The card names the taking filter the film is really computed with: the one of the profile, never a typed one.
+    #[test]
+    fn cards_name_the_filter_of_the_profile() {
+        for f in crate::film::films() {
+            let k = card(&f.id).expect("card");
+            let used = crate::film::effective_filter(&crate::film::FilmSettings { active: true, stock: f.id.clone(), ..Default::default() });
+            let named = k.look_filter.map(|(f, percent)| (f.id.to_string(), percent));
+            assert_eq!(named, (!used.0.is_empty()).then(|| (used.0.clone(), (used.1 * 100.0).round() as u32)), "{}", f.id);
+            assert!(!k.tips.iter().any(|t| t.contains("Abgestimmt") && t.contains(" %")), "{}: filter typed into the card: {:?}", f.id, k.tips);
+        }
     }
 
     #[test]

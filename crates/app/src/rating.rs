@@ -240,11 +240,10 @@ impl App {
                 egui::Key::ArrowLeft | egui::Key::ArrowRight | egui::Key::ArrowUp | egui::Key::ArrowDown => {
                     let prefill = matches!(k, egui::Key::ArrowRight | egui::Key::ArrowDown);
                     let horizontal = matches!(k, egui::Key::ArrowLeft | egui::Key::ArrowRight);
-                    // ⌥←/→: through the photos of the series too, a collapsed one opens for it (library_series.rs);
-                    // in Develop with the zoom kept
+                    // ⌥←/→: through the photos of the series too, a collapsed one opens for it (library_series.rs)
                     if m.alt && !m.shift && horizontal && self.lib.series_step(prefill) {
                         if !raster {
-                            self.strip_follow_lib = Some(true);
+                            self.strip_follow_lib = true;
                         }
                         continue;
                     }
@@ -260,7 +259,7 @@ impl App {
                     } else if m.shift && !m.alt && matches!(k, egui::Key::ArrowLeft | egui::Key::ArrowRight) {
                         self.extend_strip(prefill);
                     } else {
-                        self.step(prefill, m.alt);
+                        self.step(prefill);
                     }
                 }
                 egui::Key::Home | egui::Key::End | egui::Key::PageUp | egui::Key::PageDown => {
@@ -342,7 +341,7 @@ impl App {
                 if self.in_grid() {
                     self.lib.step_external(1);
                 } else {
-                    self.step(true, false);
+                    self.step(true);
                 }
             }
             None => {}

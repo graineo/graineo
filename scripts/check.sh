@@ -14,7 +14,7 @@
 # So a faster graphics-card way may change its output without touching these checksums.
 #
 # Where the test files are: GRAINEO_TEST_DATA (folders separated by ":") or one folder per line in
-# $LOCAL/check-dirs.lokal; LOCAL is GRAINEO_CHECK_LOCAL or arbeitsordner/ in the project (git-ignored).
+# $LOCAL/check-dirs.lokal; LOCAL is GRAINEO_CHECK_LOCAL or a git-ignored folder in the project.
 # Program: GRAINEO_DEV, otherwise ${CARGO_TARGET_DIR:-target}/release/graineo-dev (build it first).
 # A missing file skips its line (reported, not an error). Exit code 1 on any mismatch.
 # Runs with an empty data folder and without the disk cache; only reads the test files.

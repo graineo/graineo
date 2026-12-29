@@ -58,6 +58,8 @@ pub enum Rank {
     Vectors,
     /// bitmap masks of pasted settings computed in the background (`raster_fill.rs`)
     Masks,
+    /// neural denoising of photos the user left (`ai_denoise_ui.rs`)
+    Denoise,
     Previews,
     /// the existing cache is carried to another place (`cache_move_ui.rs`)
     CacheMove,
@@ -76,7 +78,7 @@ impl Rank {
 
     /// Harmless background work that is not shown in the bar (only in the list) unless it takes very long.
     pub fn quiet(self) -> bool {
-        matches!(self, Rank::Backup | Rank::Settings | Rank::Faces | Rank::Series | Rank::ScoringBackground | Rank::Vectors | Rank::Masks | Rank::Previews)
+        matches!(self, Rank::Backup | Rank::Settings | Rank::Faces | Rank::Series | Rank::ScoringBackground | Rank::Vectors | Rank::Masks | Rank::Denoise | Rank::Previews)
     }
 }
 
@@ -215,6 +217,7 @@ fn rank_word(rank: Rank) -> &'static str {
         Rank::Series => "Serien",
         Rank::Vectors => "Suchvektoren",
         Rank::Masks => "Masken",
+        Rank::Denoise => "KI-Entrauschen",
         Rank::Scoring | Rank::ScoringBackground => "Bewertung",
         Rank::ScoringPaused => "Bewertung pausiert",
         Rank::BackgroundPaused => "Hintergrundarbeit pausiert",
@@ -399,6 +402,10 @@ impl App {
         if previews > 0 {
             v.push(Task::new(Rank::Previews, crate::trf!("Vorschauen nach Bearbeitung: noch {n}", n = crate::library_ui::thousands(previews))));
         }
+        let edited = crate::edited_thumbs::open();
+        if edited > 0 {
+            v.push(Task::new(Rank::Previews, crate::trf!("Vorschauen nach Bearbeitung: noch {n}", n = crate::library_ui::thousands(edited))).of(library::upkeep::Chore::Developed));
+        }
         v.extend(crate::scoring_activity::tasks());
         v.extend(crate::raster_fill::tasks());
         v.extend(crate::cache_move_ui::tasks());
@@ -419,6 +426,10 @@ impl App {
             v.push(Task::new(Rank::Previews, crate::trf!("Begleitdateien: noch {n}", n = crate::library_ui::thousands(waiting))));
         }
         crate::embed_ui::activity_tasks(&mut v);
+        let changed = crate::preview_renew::open();
+        if changed > 0 {
+            v.push(Task::new(Rank::Previews, crate::trf!("Vorschauen: noch {a}", a = crate::library_ui::thousands(changed))).of(library::upkeep::Chore::Developed));
+        }
         let small = crate::preview_regrow::open();
         if small > 0 {
             v.push(Task::new(Rank::Previews, crate::trf!("Vorschauen vergrößern: noch {n}", n = crate::library_ui::thousands(small))).of(library::upkeep::Chore::Developed));
@@ -456,9 +467,7 @@ impl App {
         }
         // neural denoising of the photo on screen (percent, time still to go), also with the panel closed
         let current = self.current.as_ref().and_then(|c| self.entries.get(c.index)).map(|e| e.path.clone());
-        if let Some(t) = crate::ai_denoise_ui::activity(current.as_deref()) {
-            v.push(Task::new(Rank::Photo, t));
-        }
+        v.extend(crate::ai_denoise_ui::tasks(current.as_deref()));
         if !self.in_grid() {
             if let Some(e) = self.loading.and_then(|i| self.entries.get(i)) {
                 v.push(Task::new(Rank::Photo, crate::trf!("Lädt {a}", a = e.name)));
@@ -606,7 +615,7 @@ impl App {
             }
             for (n, f) in self.notes.faults.iter().enumerate() {
                 ui.label(egui::RichText::new(&f.title).font(lr::semibold(12.5)).color(lr::TEXT_STRONG()));
-                if !f.cause.is_empty() { ui.add(egui::Label::new(egui::RichText::new(&f.cause).font(lr::sans(12.0)).color(lr::TEXT())).wrap()); }
+                if !f.cause.is_empty() { ui.add(egui::Label::new(egui::RichText::new(&f.cause).color(lr::TEXT())).wrap()); }
                 if !f.subject.is_empty() { ui.add(egui::Label::new(egui::RichText::new(&f.subject).small().color(lr::TEXT_DIM())).wrap()); }
                 ui.horizontal_wrapped(|ui| {
                     if f.retry.is_some() && lr::secondary_button(ui, None, "Erneut versuchen").clicked() { action = Some(Click::Retry(n)); }
@@ -680,6 +689,7 @@ impl App {
             }
             Some(Click::CancelMerge) => { crate::hdr_ui::cancel_all(); develop::sfd::cancel_all(); }
             Some(Click::CancelMasks) => crate::raster_fill::cancel(),
+            Some(Click::CancelDenoise) => rawdev::ai_denoise::cancel_left(),
             Some(Click::CacheToggle) => crate::cache_move_ui::toggle(),
             Some(Click::CacheCancel) => crate::cache_move_ui::ask_cancel(),
             Some(Click::ChangeCachePlace) => crate::prefs::open_row("Speicher", crate::tr("Ort")),
@@ -688,7 +698,10 @@ impl App {
                 let f = self.notes.faults.remove(n);
                 if let Some(Retry::Export(paths)) = f.retry {
                     let indices: Vec<_> = paths.iter().filter_map(|p| self.entries.iter().position(|e| e.path == *p)).collect();
-                    if !indices.is_empty() { self.export(indices); }
+                    if !indices.is_empty() {
+                        self.export_names_ui.again = true;
+                        self.export(indices);
+                    }
                 }
                 self.notes.open = false;
             }
@@ -738,6 +751,8 @@ impl App {
             }
         } else if task.rank == Rank::Masks {
             if crate::bg_pause::chore_row(ui, task, &row, &cancel).is_some() { *action = Some(Click::CancelMasks); }
+        } else if task.rank == Rank::Denoise {
+            if crate::bg_pause::chore_row(ui, task, &row, &cancel).is_some() { *action = Some(Click::CancelDenoise); }
         } else {
             crate::bg_pause::chore_row(ui, task, &row, &[]);
         }
@@ -765,6 +780,8 @@ enum Click {
     CancelReread,
     /// cancel the masks computed in the background (raster_fill.rs)
     CancelMasks,
+    /// give up the neural denoising of the photos left
+    CancelDenoise,
     /// open Settings → Storage (the place of the cache)
     ChangeCachePlace,
     /// pause / go on with the move of the cache

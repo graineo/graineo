@@ -3,7 +3,7 @@
 //! be decoded. Answered where the document is: natively the interface shares the process with the computing core
 //! ([`crate::link::InProcess`]); the browser's interface holds no documents and gets `None` – it decides from the facts
 //! delivered with the opening (`rawdev::RawFacts`). Kept apart so that the answers can later travel as live state of
-//! the document (the web-version plan, open points).
+//! the document.
 
 use develop::Settings;
 

@@ -1463,7 +1463,7 @@ fn check(st: &mut State, o: &Obs) {
     // does not have: a closed card without header widget; seen 1.8.0 S7 as a gap of 38 pt = placeholder + two gaps)
     // (key, header rect, open, fully visible). A card cut off or hidden by the end of a scrolled home zone, laid out
     // exactly one gap below, is the neighbour: else the card of the zone below seemed the neighbour of the last visible
-    // one and the scroll position of the home zone a gap (S9, seed 2 steps 19/25/30/38/80/100: 8.5–37 pt). Otherwise
+    // one and the scroll position of the home zone a gap (seed 2 steps 19/25/30/38/80/100: 8.5–37 pt). Otherwise
     // the nearest fully visible card below (a hidden card of a long home zone may lie anywhere under a zone).
     let mut cards: Vec<(String, Rect, bool, bool)> = o.heads.iter().filter(|h| !h.field && h.enabled && registered(&h.key)).map(|h| (h.key.clone(), h.rect, h.open, (h.clip.height() - h.rect.height()).abs() < 0.5)).collect();
     cards.extend(o.placeholders.iter().map(|(item, r)| (item.split_once('/').map_or(item.as_str(), |(_, k)| k).to_string(), *r, false, true)));

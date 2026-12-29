@@ -53,7 +53,7 @@ pub enum Pick {
     Open(i64),
     /// the photo at hand is an SFD shot (X3I): it holds its own bracket, which Develop merges when it opens it
     Develop(i64),
-    /// the selection holds merged photos besides ordinary ones (QA 1.5.0-test.5: "HDR + 3 RAWs" merged the three
+    /// the selection holds merged photos besides ordinary ones (before: "HDR + 3 RAWs" merged the three
     /// silently): merged photos are never sources, so this is asked first. `left`: the merged photos left out (image,
     /// name); `own`: the first of them whose sources include every photo of `rows` (then it is offered to open);
     /// `outside`: as in [`Pick::Selection`]
@@ -61,7 +61,7 @@ pub enum Pick {
 }
 
 impl LibraryView {
-    /// The photos "HDR zusammenfügen …" takes (QA 1.5.0-test.5: with seven photos of one bracket selected and another
+    /// The photos "HDR zusammenfügen …" takes (before: with seven photos of one bracket selected and another
     /// photo active, the bracket of the active photo was merged unasked). A selection of more than one photo always
     /// counts – asked about when the photo at hand (`shown`: the photo of the single view, else the active one) is not
     /// part of it; otherwise that photo: a merged one opens, an ordinary one brings its bracket or stack.
@@ -243,7 +243,7 @@ impl LibraryView {
             _ => None,
         };
         // an expanded series stays expanded as the stack of the merge (no tiles vanish from the grid) – its stored
-        // state: a series opened by ⌥ only in memory stays collapsed (QA 5)
+        // state: a series opened by ⌥ only in memory stays collapsed
         let expanded = self.series.of(images[reference]).is_some_and(|k| !self.series.stored_collapsed(k));
         Prepared {
             files,
@@ -421,6 +421,8 @@ impl LibraryView {
         let (id, members) = (s.id, s.images.clone());
         self.selection = members.iter().copied().filter(|b| *b != image).collect();
         self.nothing_selected = false;
+        // (on the way to the grid its selection from before the single image would come back over this one)
+        self.grid_remembered = None;
         self.refilter = true;
         self.store_collapsed(vec![id], false);
         let _ = actions;
@@ -654,7 +656,7 @@ impl LibraryView {
     }
 
     /// A new merged photo `file` left the library again (its first computation was cancelled or failed): the photo
-    /// it was made from becomes the active one again – not whichever neighbour took the place (QA 11, N-1).
+    /// it was made from becomes the active one again – not whichever neighbour took the place.
     pub fn merge_removed_back(&mut self, file: i64) {
         let origin = MERGE_ORIGIN.lock().unwrap_or_else(|e| e.into_inner()).remove(&file);
         crate::series_job::changed();
@@ -787,7 +789,7 @@ fn create_merge(db: &library::db::Db, p: &Prepared) -> Result<(library::merge::C
     let mut all = vec![c.image];
     all.extend(p.members.iter().copied());
     // in the stack of the reference (default) or as a photo of its own beside the sources. A stack that holds every
-    // source takes the merged photo on top and stays what it is (a bracket stays a bracket, QA 1.5.0-test.5: it
+    // source takes the merged photo on top and stays what it is (a bracket stays a bracket, before: it
     // became a stack of its own); sources from elsewhere make one new stack of all of them.
     let holding = library::series::stack_of(&tx, p.reference_image)?
         .and_then(|id| library::series::get(&tx, id).ok().flatten())

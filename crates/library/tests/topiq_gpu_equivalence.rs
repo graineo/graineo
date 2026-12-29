@@ -4,7 +4,7 @@
 //!   missing)
 //! - optional `GRAINEO_TOPIQ_PHOTOS`: folder with person-free photos (read recursively); without it 60 synthetic images
 //!
-//! Criterion (docs/analyse-topiq-tempo-2026-12-11.md): per photo |Δ score| ≤ 0.01 (scores 1–10; the library's ranks
+//! Criterion: per photo |Δ score| ≤ 0.01 (scores 1–10; the library's ranks
 //! are percentiles, a step of the rank is ≈ 0.02 in the middle of a typical library), mean |Δ| ≤ 0.002, every
 //! |Δ distribution| ≤ 0.002, and the order of the photos the same (Spearman ≥ 0.9995). Also: the card fails in the
 //! middle of a run (work discarded, macOS) → the scorer computes the rest on the processor, no value is lost.

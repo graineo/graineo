@@ -100,7 +100,7 @@ impl Layer {
         self.name.is_some() || !self.enabled || self.amount != 1.0 || self.refine != 0.0
     }
     /// Does the refined edge act? Only for masks without a raster of an image analysis: the guided filter is not used
-    /// behind such masks (patent review), and the own edge snap measured no gain (see [`refine`]).
+    /// behind such masks, and the own edge snap measured no gain (see [`refine`]).
     pub fn refines(&self) -> bool {
         self.refine > 0.0 && !self.mask.has_raster()
     }

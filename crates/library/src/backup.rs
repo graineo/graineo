@@ -1079,7 +1079,7 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
-    /// Regression (integrity audit 1.10, H1): a rebuild without sidecars keeps ratings, keywords, develop settings
+    /// Regression: a rebuild without sidecars keeps ratings, keywords, develop settings
     /// (with history), virtual copies and collections of the previous library; numbers before and after.
     #[test]
     fn rebuild_keeps_the_edits_of_the_previous_library() {
@@ -1226,7 +1226,7 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
-    /// D1 (review 1.9.0): ids given after a backup are never given again once the backup is restored – also for a
+    /// Ids given after a backup are never given again once the backup is restored – also for a
     /// backup from before schema 23 (no `sqlite_sequence` yet).
     #[test]
     fn restored_backup_never_gives_an_id_twice() {
@@ -1306,7 +1306,7 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
-    /// Regression (review 1.2.0, M2): the backup before a large action has its own name and never replaces the daily
+    /// Regression: the backup before a large action has its own name and never replaces the daily
     /// backup of the day; two actions give two backups; older ones of the same kind go after 7 days, the newest stays.
     #[test]
     fn action_backup_never_replaces_the_daily_one() {
@@ -1557,7 +1557,7 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
-    /// D4 (review 1.9.0): a second target that is not reachable is noted (once a notice, not silently skipped) and
+    /// A second target that is not reachable is noted (once a notice, not silently skipped) and
     /// caught up as soon as it is back; the copy there is checked.
     #[test]
     fn unreachable_second_target_is_noted_and_caught_up() {
@@ -1585,7 +1585,7 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
-    /// D3 (review 1.9.0): side files of backups cut off by quitting (also under the name up to 1.9.0) are removed by
+    /// Side files of backups cut off by quitting (also under the name up to 1.9.0) are removed by
     /// the next backup; a running one (written to within 15 minutes) and foreign files stay.
     #[test]
     fn leftovers_of_cut_off_backups_are_removed() {

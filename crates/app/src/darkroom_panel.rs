@@ -1,4 +1,4 @@
-//! The darkroom's panels (P5a, `docs/plan-p5a-dunkelkammer-schiene.md`, steps S3 and S4):
+//! The darkroom's panels:
 //!
 //! - **Left**: the rail of the area (home fach, library, Look, tasks; `left_host.rs`) and, beside it, the fach chosen
 //!   there. The home fach FILMLABOR holds the film (mode, film list, development, grain, tint, taking filter,
@@ -515,7 +515,7 @@ impl App {
         let strip = parts.part(ui, "abzug", "Belichtung", PartOptions { modified: changed, open_at_start: true, ..Default::default() }, |ui| {
             let f = &mut self.entries[index].settings.film;
             let active = f.is_active();
-            ui.add_enabled_ui(active, |ui| {
+            lr::locked(ui, (!active).then_some(crate::tr("Kein Film gewählt.")), |ui| {
                 crate::darkroom::slider(ui, "Abzughelligkeit", &mut f.print_exposure, -2.0..=2.0, 0.0, 0.05);
                 if color {
                     crate::darkroom::slider(ui, "Abzug wärmer", &mut f.print_warmth, -1.0..=1.0, 0.0, 0.01);

@@ -1176,7 +1176,7 @@ Porträt bei Tageslicht	昼光でのポートレート
 feine Vergrößerungen	精細な引き伸ばし
 schnelle Action	高速アクション
 schlechtes Licht	低照度
-Aufnahmefilter Grün (11): Der Look „Abgestimmt“ legt ihn bereits mit etwa 50 % davor (Haut behält Tiefe, Laub wird heller); „Keiner“ oder „Datenblatt“ zeigt die rohe Wiedergabe.	レンズフィルター グリーン（11）：ルック「チューニング済み」では、これがすでに約50 %の強さでかかっています（肌は深みを保ち、葉は明るくなります）。「なし」または「データシート」では素のままの描写になります。
+Aufnahmefilter {f}: Der Look „Abgestimmt“ legt ihn mit {n} % davor; „Keiner“ oder „Datenblatt“ zeigt die rohe Wiedergabe.	レンズフィルター {f}：ルック「チューニング済み」では{n} %の強さでかかっています。「なし」または「データシート」では素のままの描写になります。
 Das Standardpapier ist Multigrade IV RC mit Grad 3; Grad 2 macht den Abzug weicher, Grad 4 deutlich härter.	標準ペーパーはグレード3のMultigrade IV RCです。グレード2でプリントは柔らかく、グレード4では明らかに硬くなります。
 Klassischer europäischer 400er mit mittlerem Korn und weicher Kontrastführung.	中程度の粒子と柔らかなコントラスト表現を持つ、ヨーロッパの古典的な400フィルム。
 Reportage bei Tageslicht	日中のルポルタージュ
@@ -1195,7 +1195,6 @@ Architektur und Grafik	建築とグラフィック
 weiche Hauttöne	柔らかな肌色
 flache Motive ohne Kontrast	コントラストのない平坦な被写体
 Entwicklung: 100 (Pull), 200 (Standard), 400, 800, 1600 (Push). Je höher, desto härter und körniger, bei sinkendem Dmax; die Filmlooks „Scala · klar hart“ (EI 400) und „Scala · verblasst hart“ (mit Papier matt) zeigen das.	現像: 100(プル)、200(標準)、400、800、1600(プッシュ)。高いほど硬く粒子が粗くなり、Dmaxは下がります。フィルムルック「Scala · クリアハード」(EI 400)と「Scala · 色褪せハード」(マットペーパー使用)がその例です。
-Aufnahmefilter Grün (11) liegt im Look „Abgestimmt“ bei etwa 35 %: Haut bleibt hell, Laub nicht zu hell.	ルック「チューニング済み」ではレンズフィルターのグリーン(11)を約35 %で適用: 肌は明るいまま、葉は明るくなりすぎません。
 Datenblatt Fuji	データシート Fuji
 Extrem feines Korn und sehr hohe Auflösung, dabei kräftige Schwarztöne und klare Lichter. Wirkt ruhig, sauber und dicht.	極めて細かい粒子と非常に高い解像度に加え、力強い黒と澄んだハイライト。落ち着いた、クリーンで濃密な印象です。
 Acros II 2019 angekündigt; Vorgänger 2018 eingestellt	Acros IIは2019年に発表、前身は2018年に販売終了
@@ -1375,7 +1374,6 @@ Reportage im Kino-Stil	映画スタイルのルポルタージュ
 Porträt mit Körnung	粒状感のあるポートレート
 Nacht- und Innenaufnahmen	夜間・屋内撮影
 weiche, flaue Looks	柔らかくフラットなルック
-Aufnahmefilter Grün (11): Der Look „Abgestimmt“ legt ihn mit etwa 50 % davor, damit Haut Tiefe behält und Laub heller wird; „Keiner“ oder „Datenblatt“ zeigt die rohe Wiedergabe.	レンズフィルター グリーン(11): ルック「チューニング済み」では約50 %の強さで掛け、肌の立体感を保ちつつ葉を明るくします。「なし」または「データシート」では素の再現になります。
 Entwicklungszeit-Reihe 4 bis 12 Minuten: kürzere Zeit gibt weicheren Kontrast, längere deutlich härteren.	現像時間は4～12分: 短いほどコントラストは柔らかく、長いほど明らかに硬くなります。
 Format 35 mm und Korn leicht erhöhen für den Kinolook.	映画ルックには、フォーマットを35 mmにして粒子をわずかに上げます。
 Datenblatt E-4000: Diffuse RMS 8 (extrem fein)	データシート E-4000: 拡散RMS 8(極めて細かい)
@@ -2365,6 +2363,7 @@ Keine Antwort auf die Frage nach dem Zugriff auf Fotos	写真へのアクセス�
 Kein Zugriff auf Fotos – bitte unter Systemeinstellungen → Datenschutz & Sicherheit → Fotos für graineo erlauben	写真にアクセスできません。システム設定 → プライバシーとセキュリティ → 写真 で graineo を許可してください
 Foto in Apple Fotos nicht gefunden	Apple 写真に写真が見つかりません
 Kein Original in Apple Fotos	Apple 写真にオリジナルがありません
+Keine bearbeitete Fassung in Apple Fotos	Apple 写真に編集済みのバージョンがありません
 Laden aus iCloud dauert zu lange	iCloudからの読み込みに時間がかかりすぎています
 Apple Fotos (Zwischenspeicher)	Apple 写真（キャッシュ）
 Originale aus iCloud zum Bearbeiten, höchstens 2 GB; ältere fallen von selbst heraus. In Apple Fotos ändert „Leeren“ nichts.	編集用に iCloud から取得したオリジナル（最大2 GB）。古いものは自動で削除されます。「空にする」を実行しても Apple 写真には影響しません。
@@ -2720,6 +2719,12 @@ Farbmatrix fehlt	カラーマトリクスがありません
 Himmel und Wolken leicht abgesetzt, Haut kaum verändert	空と雲をわずかに際立たせ、肌はほとんど変えない
 Himmel dunkel, Haut glatt und hell, Rot und Gelb heller	空は暗く、肌は滑らかで明るく、赤と黄は明るめ
 Grün (11)	緑（11）
+Gelb (8)	黄（8）
+Tiefgelb (15)	濃黄（15）
+Orange (21)	オレンジ（21）
+Rot (25)	赤（25）
+Tiefrot (29)	濃赤（29）
+Blau (47)	青（47）
 Laub hell, Haut etwas dunkler und plastischer	葉は明るく、肌はやや暗く立体的に
 Dunst und Atmosphäre betont, Rot sehr dunkel	かすみと大気感を強調、赤は非常に暗く
 Filmdaten (spektrafilm) nicht gefunden	フィルムデータ（spektrafilm）が見つかりません
@@ -4852,6 +4857,7 @@ Sigma-Analog	Sigma-Analog
 Anteil der drei Sensorschichten an der Belichtung des Films	フィルムの露光に対する3つのセンサーレイヤーの寄与
 Nur für Sigma-Merrill-Fotos: Für andere Kameras fehlt die Rauschmessung.	Sigma Merrill の写真のみ:他のカメラにはノイズ測定がありません。
 oben {o} · Mitte {m} · unten {u}	上 {o} · 中 {m} · 下 {u}
+Der Film wird aus den Sensorschichten belichtet.	フィルムはセンサーの各層から露光されます。
 Nicht im Schwarzweiß-Modus der Kamera.	カメラの白黒モードでは使えません。
 Der Foveon-Sensor ist gebaut wie ein Film: drei Schichten übereinander, oben Blau, unten Rot.\n• **Aus den Sensorschichten belichten** – der Film bekommt seine Belichtung direkt aus den Schichten, gewichtet nach der gemessenen Empfindlichkeit von Sensor und Film. Rot, Blau und Laub werden so hell oder dunkel wie auf dem echten Film.\n• **Korn gleicht Sensorrauschen aus** – das Filmkorn wird um das Rauschen verringert, das schon im Foto ist. Ein Film wirkt bei ISO 100 und ISO 1600 gleich körnig. Bei Farbfilm wird zuerst das Farbrauschen stärker gemindert; die Farbwolken des Films treten an seine Stelle.\n\nNur für Sigma-Merrill-Fotos; aus den Schichten belichtet wird nur Schwarzweißfilm.\n\n### Tipp\nAufnahmefilter wirken wie vor dem Objektiv: Gelb, Orange und Rot dunkeln den Himmel ab.	Foveon センサーはフィルムと同じく3層構造で、上が青、下が赤です。\n• **センサーレイヤーから露光** – フィルムを各層から直接露光します。重み付けはセンサーとフィルムの測定済み感度によります。赤、青、木々の葉が本物のフィルムと同じ明るさで写ります。\n• **粒子でセンサーノイズを置き換え** – 写真にすでにあるノイズの分だけフィルムの粒子を減らします。そのため ISO 100 でも ISO 1600 でも同じ粒状感になります。カラーフィルムでは先にカラーノイズを強めに抑え、フィルムの色素雲がその代わりになります。\n\nSigma Merrill の写真のみ。層から露光するのは白黒フィルムだけです。\n\n### ヒント\nフィルターはレンズの前に付けたときと同じように働きます。イエロー、オレンジ、レッドは空を暗くします。
 Nur bei Schwarzweißfilm.	白黒フィルムのみ。
@@ -6210,11 +6216,17 @@ Bei Mehrfachaufnahmen (X3I) läuft die Rauschminderung der Quattro fest in der A
 Bei Mehrfachaufnahmen (X3I) läuft die Rauschminderung der Quattro fest in der Aufbereitung; die gespeicherten Werte schalten sie ab.	マルチショット（X3I）では、Quattro のノイズ低減は処理に組み込まれており、保存されたスライダー値で無効になります。
 Der volle Quattro-Weg ist ausgeschaltet; nur er wertet diese Regler aus.	Quattro のフル処理がオフになっています。これらのスライダーはフル処理でのみ使われます。
 Der volle Quattro-Weg ist ausgeschaltet; die gespeicherten Werte gelten weiter.	Quattro のフル処理がオフになっています。保存された値は引き続き適用されます。
-rechnet {p} %	計算中 {p} %
 Modul fehlt	モジュールなし
 Modul laden …	モジュールを読み込む…
+{p} % · {s} s	{p} % · {s} 秒
+{p} % · {m} min	{p} % · {m} 分
+Fehlgeschlagen	失敗
+Klick: erneut versuchen	クリック: 再試行
+Klick: Einstellungen → Module	クリック: 設定 → モジュール
+Das Modul für KI-Entrauschen ist beschädigt.	AI ノイズ除去のモジュールが破損しています。
+Die Datei ist für KI-Entrauschen nicht lesbar.	AI ノイズ除去でファイルを読み込めません。
+KI-Entrauschen ist unerwartet abgebrochen.	AI ノイズ除去が予期せず停止しました。
 Lädt das Modell RawNIND (GPL-3.0, 58 MB) in Einstellungen → Module	RawNIND モデル（GPL-3.0、58 MB）を 設定 → モジュール で読み込みます
-KI-Entrauschen nicht möglich: {e}	AI ノイズ除去できません: {e}
 Entrauscht das RAW mit einem neuronalen Netz, einmal in voller Auflösung.	ニューラルネットワークで RAW のノイズを除去します（フル解像度で一度だけ）。
 Ein kleines Netz (RawNIND, GPL-3.0), trainiert auf echten Rauschpaaren, rechnet nach dem Entmosaiken auf den linearen Daten. Es erfindet keine Motive; bei sehr starkem Rauschen können glatte Flächen leicht fleckig wirken, dann die Stärke senken. Die Rauschregler darunter wirken auf das Restrauschen. Dauer auf einem M1 Pro etwa 18 s je 24 MP; das Ergebnis bleibt, solange das Foto offen ist. Das Modell lädt man in Einstellungen → Module.	実際のノイズのペアで学習した小さなネットワーク（RawNIND、GPL-3.0）が、デモザイク後のリニアデータで処理します。被写体を作り出すことはありません。ノイズが非常に強いと、平坦な部分がややまだらに見えることがあります。その場合は強さを下げてください。下のノイズスライダーは残ったノイズに作用します。M1 Pro で 24 MP あたり約 18 秒。写真を開いている間、結果は保持されます。モデルは 設定 → モジュール で読み込みます。
 KI-Entrauschen	AI ノイズ除去
@@ -6222,15 +6234,14 @@ Anteil des KI-entrauschten Bildes	AI ノイズ除去した画像の割合
 KI-Rauschminderung auf den RAW-Daten	RAW データでの AI ノイズ低減
 KI-Entrauschen (RawNIND)	AI ノイズ除去（RawNIND）
 Entwickeln: Rauschen von RAW-Fotos mit einem neuronalen Netz mindern	現像: ニューラルネットワークで RAW 写真のノイズを低減
-Wirkt nur mit Foveon-Detail und in Farbe	Foveon ディテールがオンでカラーのときのみ有効
 noch etwa {m} min	残り約 {m} 分
 noch etwa {s} s	残り約 {s} 秒
-Rechnet einmal in voller Auflösung: {p} %, {r} – die Vorschau zeigt das Foto bis dahin ohne	フル解像度で一度だけ計算中: {p} %、{r} – それまでプレビューは適用前の写真です
-Rechnet einmal in voller Auflösung: {p} % – die Vorschau zeigt das Foto bis dahin ohne	フル解像度で一度だけ計算中: {p} % – それまでプレビューは適用前の写真です
+Vorschau noch ohne KI-Entrauschen	プレビューは AI ノイズ除去の適用前です
+KI-Entrauschen: noch {n}	AI ノイズ除去: 残り {n}
+KI-Entrauschen: Modul fehlt	AI ノイズ除去: モジュールがありません
 KI-Entrauschen {p} % · {r}	AI ノイズ除去 {p} % · {r}
 KI-Entrauschen {p} %	AI ノイズ除去 {p} %
 KI-Entrauschen fertig · {s} s	AI ノイズ除去 完了 · {s} 秒
-Fertig nach {s} s	{s} 秒で完了
 Wirkung der Maske im Bild zeigen: {kind}	マスクの効果を表示：{kind}
 Dichte (%)	密度 (%)
 Höchste Wirkung, auch beim Übermalen	重ね塗りしても超えない最大効果
@@ -6656,7 +6667,7 @@ Platz {n} im Turnier – „Übernehmen“ lässt die Bewertung unverändert	ト
 Einzelbild öffnen (auch Leertaste, D, Doppelklick); auf einer zugeklappten Serie: aufklappen	単一写真を開く（スペース、D、ダブルクリックでも）。折りたたまれたシリーズ上では展開
 durch die Fotos der Serien gehen: eine zugeklappte Serie öffnet sich und schließt sich wieder, wenn man sie verlässt	シリーズ内の写真を順に移動：折りたたまれたシリーズは開き、離れると再び閉じます
 vorheriges / nächstes Foto	前 / 次の写真
-vorheriges / nächstes Foto mit gleichem Zoom, auch in zugeklappte Serien hinein (sie schließen sich wieder, wenn man sie verlässt)	同じズームで前 / 次の写真へ。折りたたまれたシリーズの中にも入ります（離れると再び閉じます）
+vorheriges / nächstes Foto, auch in zugeklappte Serien hinein (sie schließen sich wieder, wenn man sie verlässt)	前 / 次の写真へ。折りたたまれたシリーズの中にも入ります（離れると再び閉じます）
 Serie/Stapel des aktiven Fotos auf-/zuklappen (Filmstreifen)	アクティブな写真のシリーズ/スタックを展開/折りたたむ（フィルムストリップ）
 zugeklappte Serie im Filmstreifen aufklappen (wie Doppelklick)	フィルムストリップで折りたたまれたシリーズを展開（ダブルクリックと同じ）
 Rechteck ziehen: Schärfe je Feld	矩形をドラッグ：フィールドごとのシャープネス
@@ -6785,19 +6796,12 @@ Liest Datum, Kamera, Objektiv, Belichtung, Ort, Maße und Ausrichtung neu aus de
 Bewertung, Stichwörter, Etikett aus Foto und XMP	写真とXMPのレーティング・キーワード・ラベル
 Ersetzt die Werte der Bibliothek; Entwicklung bleibt.	ライブラリの値を置き換えます。現像は残ります。
 Einlesen	読み込む
-Foveon: Lichter	Foveon: ハイライト
 KI-Entrauschen gibt es nur in Farbe.	AIノイズ除去はカラーでのみ使えます。
 KI-Entrauschen wirkt nur mit eingeschalteter Rauschminderung.	AIノイズ除去はノイズ低減がオンのときのみ有効です。
 Nur für Merrill und Quattro	Merrill と Quattro のみ
 Bei diesem Foto (hohe ISO) ohne Regler, die Rekonstruktion wirkt automatisch	この写真（高 ISO）ではスライダーなし、再構成は自動で働きます
 Lichter werden rekonstruiert …	ハイライトを再構成中 …
 Lichter werden rekonstruiert … (seit {n} s)	ハイライトを再構成中 …（{n} 秒）
-Merrill: Lichter rekonstruieren	Merrill：ハイライトを再構成
-Baut ausgebrannte Schichten aus den noch gültigen Schichten neu auf (Zeichnung und Farbe); farbige Lichter bleiben farbig statt weiß. Wirkt automatisch, ohne Regler. Aus: bisheriger Weg	飛んだレイヤーをまだ有効なレイヤーから再構成します（ディテールと色）。色付きのハイライトは白にならず色を保ちます。スライダーなしで自動的に働きます。オフ：従来の方法
-Lichterrekonstruktion für Merrill ist in den Einstellungen aus (Entwickeln → „Merrill: Lichter rekonstruieren“)	Merrillのハイライト再構成は設定でオフです（現像 →「Merrill：ハイライトを再構成」）
-Lichterrekonstruktion für Quattro ist in den Einstellungen aus (Entwickeln → „Quattro: Lichter rekonstruieren“)	Quattroのハイライト再構成は設定でオフです（現像 →「Quattro：ハイライトを再構成」）
-Quattro: Lichter rekonstruieren	Quattro：ハイライトを再構成
-Rechenintensiv bei stark überbelichteten Fotos (sie öffnen einige Sekunden langsamer). dp, sd und sd H Quattro: baut die ausgebrannte obere Schicht aus den unteren neu auf, mit den Reglern „Lichter-Farbe“ und „Lichter-Detail“. Aus: bisheriger Weg	強く露出オーバーの写真では計算負荷が高くなります（開くのが数秒遅くなります）。dp、sd、sd H Quattro：飛んだ上層を下層から再構成し、「ハイライトの色」と「ハイライトのディテール」スライダーで調整できます。オフ：従来の方法
 Oberfläche vergrößern	インターフェースを拡大
 Oberfläche verkleinern	インターフェースを縮小
 Oberfläche auf 100 %	インターフェースを100 %に
@@ -8216,8 +8220,6 @@ leer	空
 Keine anderen Fotos ausgewählt.	ほかの写真が選択されていません。
 Metadaten in {a} eingefügt	{a}にメタデータをペースト
 Metadaten eingefügt – nichts geändert	メタデータをペースト – 変更なし
-Metadaten kopieren · {n} von {N} Gruppen	メタデータをコピー · {N}グループ中{n}
-Leere Felder werden übersprungen: das Ziel behält dann seinen Wert.	空の項目はスキップされ、コピー先の値はそのまま残ります。
 erst Metadaten kopieren	先にメタデータをコピー
 Kopiert: {a}	コピー済み: {a}
 Nicht kopiert: {e}	コピーできません: {e}
@@ -9497,3 +9499,19 @@ Auflösen	解除
 {n} Serien aufgelöst	{n} 件のシリーズを解除しました
 Entwickelte Vorschauen	現像済みプレビュー
 Vor Wiederherstellung	復元前
+{name} steht auf 0	{name}が0です
+{name} ist aus	{name}はオフです
+Der Film bringt seine eigene Tonkurve mit	フィルムが独自のトーンカーブを持っています
+Nur bei Korrektur „{mode}“	補正が「{mode}」のときのみ
+Keine Harmonie gewählt	ハーモニーが選択されていません
+Bei Vorgabe „Kamera“ nicht einstellbar	プリセット「カメラ」では調整できません
+Dieser Look hat keine Intensität	このルックには強度がありません
+Global hat keine Luminanz	グローバルには輝度がありません
+Erst ab Bildberechnung 1.7	画像処理1.7以降のみ
+Nur auf Schwarzweißpapier	白黒ペーパーのみ
+Nur auf Farbpapier	カラーペーパーのみ
+Schärfen und Objektiv-Unschärfe stehen auf 0	シャープとレンズのぼけが0です
+Metadaten kopieren · {a}	メタデータをコピー · {a}
+Feld kopieren	フィールドをコピー
+Bei diesem Foto leer	この写真では空です
+Keine Stichwörter gewählt	キーワードが選択されていません

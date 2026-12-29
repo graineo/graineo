@@ -1,4 +1,4 @@
-//! The ways between the areas in the whole `App` (audit 1.10, `docs/audit-1.10/zustaende.md`): which command works
+//! The ways between the areas in the whole `App`: which command works
 //! where, who holds the selection, what stays standing when the photo changes. Needs `GRAINEO_DATA_DIR`; the photos
 //! are small generated PNGs in a folder of the test run.
 
@@ -86,7 +86,7 @@ fn runnable(cmd: Cmd) -> bool {
     )
 }
 
-/// F1: the darkroom is the area as long as it is wanted – not only while a photo happens to be loaded.
+/// The darkroom is the area as long as it is wanted – not only while a photo happens to be loaded.
 #[test]
 fn the_darkroom_stays_the_area_while_the_photo_loads() {
     let (mut r, _lock) = Rig::new(2, "f1");
@@ -152,7 +152,7 @@ fn rail_clicks_land_where_the_rule_says() {
     assert_eq!((s.area, s.single, s.tool, s.open), (Area::Photos, true, Some(ToolTab::FilmLook), true));
 }
 
-/// F2: a command that cannot be seen in the area shown changes nothing there, whatever the area.
+/// A command that cannot be seen in the area shown changes nothing there, whatever the area.
 #[test]
 fn blocked_commands_change_no_hidden_state() {
     let (mut r, _lock) = Rig::new(3, "f2");
@@ -173,7 +173,7 @@ fn blocked_commands_change_no_hidden_state() {
     }
 }
 
-/// F2/F3: a library dialog asked for from Print or the darkroom brings the grid first (all clean-up steps of
+/// A library dialog asked for from Print or the darkroom brings the grid first (all clean-up steps of
 /// `show_photos`), so it is seen – never a `tab` set by hand underneath.
 #[test]
 fn library_commands_leave_for_the_grid_cleanly() {
@@ -200,7 +200,7 @@ fn library_commands_leave_for_the_grid_cleanly() {
     assert!(r.a.in_grid());
 }
 
-/// F3: `tab` is written only where the area logic lives (workspace.rs, the placement of a view, test hooks).
+/// `tab` is written only where the area logic lives (workspace.rs, the placement of a view, test hooks).
 #[test]
 fn tab_is_not_written_around_the_area_logic() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -221,7 +221,7 @@ fn tab_is_not_written_around_the_area_logic() {
     }
 }
 
-/// F5: one holder per area. A selection made in the grid moves into the strip once; what the strip then selects (or
+/// One holder per area. A selection made in the grid moves into the strip once; what the strip then selects (or
 /// deselects) is what Select All, Print and the actions see – the grid's old selection is not added to it.
 #[test]
 fn the_selection_has_one_holder_per_area() {
@@ -233,7 +233,7 @@ fn the_selection_has_one_holder_per_area() {
     assert_eq!(r.a.chosen_entries(), vec![0, 1], "adopted by the strip");
     // a plain click in the strip chooses that photo alone – the grid's old two are gone from the picture
     let vis = r.a.visible();
-    r.a.click_entry(2, &vis, false, false, false);
+    r.a.click_entry(2, &vis, false, false);
     assert!(r.a.chosen_entries().is_empty(), "no marks after a plain click");
     assert_eq!(r.a.selection(), vec![2], "the action targets: the open photo only");
     // Print takes exactly that
@@ -261,7 +261,7 @@ fn undo_in_print_is_refused() {
     assert_eq!(policy(Area::Darkroom, Cmd::Undo), Policy::Run);
 }
 
-/// Seeded sequences of real actions with the invariants of the audit: the hidden flags agree with the area, a command
+/// Seeded sequences of real actions with the invariants of the areas: the hidden flags agree with the area, a command
 /// the table blocks changes nothing, the selection has one holder.
 #[test]
 fn random_sequences_keep_the_invariants() {
@@ -290,7 +290,7 @@ fn random_sequences_keep_the_invariants() {
                     if !r.a.in_grid() && r.a.entries.get(i).is_some() {
                         let vis = r.a.visible();
                         let (cmd, shift) = (next(2) == 0, next(2) == 0);
-                        r.a.click_entry(i, &vis, cmd, shift, false);
+                        r.a.click_entry(i, &vis, cmd, shift);
                     }
                     format!("click strip {i}")
                 }

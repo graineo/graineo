@@ -5,7 +5,7 @@
 //! **Packets.** A file can carry its metadata in several places:
 //! - its sidecar: `NAME.xmp` for a RAW (including DNG), `NAME.EXT.xmp` for everything else beside a RAW and, as a
 //!   second form, for a RAW without `NAME.xmp` (darktable, Capture One) – [`sidecar_of`];
-//! - itself: the XMP packet and the IPTC-IIM block embedded in JPEG, TIFF and DNG ([`embeds_metadata`]); Lightroom and
+//! - itself: the XMP packet and the IPTC-IIM block embedded in JPEG, TIFF, DNG and PNG ([`embeds_metadata`]); Lightroom and
 //!   Bridge write into the file there, not beside it.
 //!
 //! **Pairs.** A RAW and its camera JPEG ([`crate::pair_version`]) are one shot whose marks (stars, flag, label,
@@ -124,7 +124,8 @@ pub struct Packet {
     pub keywords_time: i64,
     /// modification time of the file the packet was read from
     pub mtime: Option<i64>,
-    /// title, description, creator, copyright of the packet (only where it has them)
+    /// title, description, creator, copyright of the packet (only where it has them), and with the value `""` every text
+    /// the packet marks as emptied in graineo ([`crate::xmp::CLEARED`])
     pub texts: Vec<(FieldId, String)>,
 }
 
@@ -152,16 +153,30 @@ impl Gathered {
 
     /// Title, description, creator and copyright for the original image of the owner: the sidecars of the group and the
     /// packet embedded in the camera JPEG of a pair (the RAW has none of its own, a JPEG's own metadata fill it), the
-    /// first non-empty value per field. Never the owner's own embedded packet: a photo's embedded texts are read from
-    /// the file anyway ([`crate::meta_read`]).
+    /// first statement per field. Of the owner's own embedded packet only the marks of emptied texts: a photo's embedded
+    /// texts are read from the file anyway ([`crate::meta_read`]). A text emptied on the camera JPEG says nothing about
+    /// the RAW.
     pub fn owner_texts(&self) -> Vec<(FieldId, String)> {
         let mut out: Vec<(FieldId, String)> = Vec::new();
         for (file, p) in &self.packets {
-            if p.origin.is_embedded() && *file == self.owner {
-                continue;
-            }
+            let own = *file == self.owner;
             for (id, v) in &p.texts {
-                if !out.iter().any(|(k, _)| k == id) {
+                let counts = if v.is_empty() { own } else { !(own && p.origin.is_embedded()) };
+                if counts && !out.iter().any(|(k, _)| k == id) {
+                    out.push((*id, v.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// The texts of `file` itself, for the half of a pair that is not the owner: its sidecar's, and the marks of emptied
+    /// texts embedded in it.
+    pub fn texts_of_file(&self, file: i64) -> Vec<(FieldId, String)> {
+        let mut out: Vec<(FieldId, String)> = Vec::new();
+        for (_, p) in self.packets.iter().filter(|(f, _)| *f == file) {
+            for (id, v) in &p.texts {
+                if (v.is_empty() || !p.origin.is_embedded()) && !out.iter().any(|(k, _)| k == id) {
                     out.push((*id, v.clone()));
                 }
             }
@@ -265,9 +280,10 @@ fn resolve_refs(packets: &[&Packet], pref: MetaSource) -> Resolved {
 // ─────────────────────────────────────────────── where the packets are
 
 /// Formats whose file carries an XMP packet and IPTC-IIM block that [`crate::exif_header`] reads (JPEG APP1/APP13,
-/// TIFF and DNG tags 700 and 0x83BB). PNG, HEIC and PSD are not read yet; other RAWs only have a sidecar.
+/// TIFF and DNG tags 700 and 0x83BB, PNG `iTXt`, XMP only). HEIC and PSD are not read yet; other RAWs only have a
+/// sidecar. Reading only: which files graineo writes into is [`crate::embed_writer`]'s.
 pub fn embeds_metadata(format: &str) -> bool {
-    matches!(format, "JPG" | "TIFF" | "DNG")
+    matches!(format, "JPG" | "TIFF" | "DNG" | "PNG")
 }
 
 /// The sidecar of a file that exists, by the one rule: `NAME.xmp` first, `NAME.EXT.xmp` when that is missing – never
@@ -300,11 +316,13 @@ fn mtime_of(p: &Path) -> Option<i64> {
     std::fs::metadata(p).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| (d.as_secs() as i64).min(crate::now()))
 }
 
-/// The four texts a packet's values carry.
+/// The four texts a packet's values carry, and every emptied one (`""`).
 fn texts_of(w: &Values) -> Vec<(FieldId, String)> {
+    let emptied = w.extra_texts.iter().filter(|(_, v)| v.is_empty()).filter_map(|(n, _)| Some((crate::text_fields::by_xmp_name(n)?, String::new())));
     [(FieldId::Title, &w.title), (FieldId::Description, &w.description), (FieldId::Creator, &w.creator), (FieldId::Copyright, &w.copyright)]
         .into_iter()
-        .filter_map(|(id, v)| v.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(|t| (id, t.to_string())))
+        .filter_map(|(id, v)| v.as_deref().map(|t| (id, t.trim().to_string())))
+        .chain(emptied)
         .collect()
 }
 

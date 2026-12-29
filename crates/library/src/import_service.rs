@@ -207,7 +207,7 @@ pub fn active() -> bool {
 }
 
 /// Drives the running imports copy to ([`crate::relink::volume_root`]; `None` = the startup volume). Upkeep work that
-/// reads photos keeps off them meanwhile (decision E8, `crate::upkeep`).
+/// reads photos keeps off them meanwhile (`crate::upkeep`).
 pub fn target_volumes() -> Vec<Option<std::path::PathBuf>> {
     let g = HELD.lock().unwrap_or_else(|e| e.into_inner());
     let mut v: Vec<Option<std::path::PathBuf>> = g.iter().flat_map(|(_, f)| f).map(|h| crate::relink::volume_root(std::path::Path::new(h))).collect();
@@ -520,8 +520,8 @@ pub struct Service {
 }
 
 impl Service {
-    /// Start the service: read the open orders of the journal folder (the queue), go on with an order after quitting
-    /// (E1), offer one after a crash, and start the worker.
+    /// Start the service: read the open orders of the journal folder (the queue), go on with an order after quitting,
+    /// offer one after a crash, and start the worker.
     pub fn start(cfg: Config) -> Service {
         let mut shared = Shared::default();
         for f in journal::open_orders(&cfg.dir) {
@@ -1107,7 +1107,7 @@ impl Run<'_> {
         End::Finished
     }
 
-    /// Re-classify the photos still to copy (G5): another order may have brought them.
+    /// Re-classify the photos still to copy: another order may have brought them.
     fn reclassify(&mut self) {
         let todo: Vec<usize> = (0..self.states.len()).filter(|g| self.states[*g] == GroupState::Planned).collect();
         let mut cands: Vec<(usize, Candidate)> = Vec::new();

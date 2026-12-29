@@ -4,8 +4,8 @@
 //!
 //! **What**: stars, colour label, keywords (flat and hierarchical), and the texts set in graineo that have an XMP property
 //! and/or an IPTC-IIM dataset (title, description, headline, creator, rights, credit, source, instructions, genre, job,
-//! places …). **Not**: the pick/reject mark (E2), the people (E4), the contact block of the creator (a nested structure),
-//! the develop settings, virtual copies. Marked keywords: [`WRITE_NOT_EXPORTED_KEYWORDS`] (E3).
+//! places …). **Not**: the pick/reject mark, the people, the contact block of the creator (a nested structure),
+//! the develop settings, virtual copies. Marked keywords: [`WRITE_NOT_EXPORTED_KEYWORDS`].
 //!
 //! **Merging, never replacing**: only the properties named in [`MANAGED`] are set or removed; every other property of the
 //! packet stays character for character (checked after the edit). A packet with more than one `rdf:Description`, a
@@ -39,7 +39,7 @@ impl std::fmt::Display for Reason {
 
 const XMP_BAD: Reason = Reason("ungewöhnlich");
 
-/// E3 (decision pending): keywords marked "never export" are written into the file as well? Today no: the wish behind
+/// Are keywords marked "never export" written into the file as well? No: the wish behind
 /// the option is that other programs see what graineo shows, but the mark is a wish that people do not see a keyword.
 /// Turning it over is this one value.
 pub const WRITE_NOT_EXPORTED_KEYWORDS: bool = false;
@@ -97,6 +97,8 @@ pub const MANAGED: &[&str] = &[
     "graineo:Keywords",
     // the texts graineo wrote into the file (XMP names, comma separated): a text taken away in graineo is taken out again
     "graineo:Fields",
+    // the texts the user emptied (`crate::xmp::CLEARED`): EXIF, which is never written, may still hold one
+    crate::xmp::CLEARED,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,7 +118,8 @@ fn shape_of(key: &str) -> Shape {
     }
 }
 
-/// One property to set (`Some`) or remove (`None`).
+/// One property to set (`Some`) or remove (`None`; of a language alternative only the `x-default` entry). `Some` of an
+/// empty list: the whole property goes, every language of it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prop {
     pub key: &'static str,
@@ -139,6 +142,12 @@ pub struct Wish {
     pub texts: Vec<(&'static str, Option<u8>, String)>,
     pub rating_time: Option<i64>,
     pub keyword_time: Option<i64>,
+    /// texts the user emptied (XMP property, IIM dataset): taken out of the file, whoever wrote them, and named in the
+    /// packet ([`crate::xmp::CLEARED`])
+    pub cleared: Vec<(&'static str, Option<u8>)>,
+    /// texts without an own value (XMP property, IIM dataset, the file's value as the library read it): put back when
+    /// the packet still marks them as emptied (⌘Z after the file was written)
+    pub unset: Vec<(&'static str, Option<u8>, String)>,
     /// IPTC datasets of texts graineo wrote earlier and the library no longer has: taken out of the file (set by [`plan`])
     pub removed_iim: Vec<u8>,
     /// IPTC keywords of the file that graineo did not write: stay, byte for byte (set by [`plan`])
@@ -153,7 +162,7 @@ fn clip(s: &str, chars: usize) -> String {
 pub fn wish(db: &Db, file: i64) -> Result<Option<Wish>, String> {
     let Some((holder, w)) = crate::sync::db_values(db, file)? else { return Ok(None) };
     let mut out = Wish { rating_time: w.rating_time, keyword_time: w.keyword_time, ..Default::default() };
-    // E2: a rejection is not written; the stars are. Only marks the library has a time for (set in graineo or taken from a
+    // a rejection is not written; the stars are. Only marks the library has a time for (set in graineo or taken from a
     // catalog): stars it only read from the file once are the file's, and a later change by another program is not undone
     out.label = None;
     if w.rating_time.is_some() {
@@ -167,30 +176,25 @@ pub fn wish(db: &Db, file: i64) -> Result<Option<Wish>, String> {
     } else if w.keyword_time.is_some() {
         out.keywords = Some((Vec::new(), Vec::new()));
     }
-    let mut texts: Vec<(&'static str, Option<u8>, String)> = Vec::new();
-    let mut put = |id: FieldId, v: Option<&str>| {
-        let d = crate::meta_fields::def(id);
-        if let (Some(name), Some(v)) = (d.xmp.first(), v.map(|v| clip(v, MAX_TEXT)).filter(|v| !v.is_empty())) {
-            texts.push((name, d.iim, v));
-        }
-    };
-    put(FieldId::Title, w.title.as_deref());
-    put(FieldId::Description, w.description.as_deref());
-    put(FieldId::Creator, w.creator.as_deref());
-    put(FieldId::Copyright, w.copyright.as_deref());
-    for (name, v) in &w.extra_texts {
-        // the contact block is a structure inside the packet: not written
-        if name.starts_with("Iptc4xmpCore:Ci") || !MANAGED.contains(name) {
-            continue;
-        }
-        let iim = FIELDS.iter().find(|d| d.xmp.first() == Some(name)).and_then(|d| d.iim);
-        let v = clip(v, MAX_TEXT);
-        if !v.is_empty() {
-            texts.push((name, iim, v));
+    // the contact block is a structure inside the packet: not written
+    let written = |name: &str| !name.starts_with("Iptc4xmpCore:Ci") && MANAGED.contains(&name);
+    let four = [(FieldId::Title, w.title), (FieldId::Description, w.description), (FieldId::Creator, w.creator), (FieldId::Copyright, w.copyright)];
+    let four = four.into_iter().filter_map(|(id, v)| Some((crate::text_fields::xmp_name(id), v?)));
+    for (name, v) in four.chain(w.extra_texts).filter(|(n, _)| written(n)) {
+        let v = clip(&v, MAX_TEXT);
+        if v.is_empty() {
+            out.cleared.push((name, iim_of(name)));
+        } else {
+            out.texts.push((name, iim_of(name), v));
         }
     }
-    out.texts = texts;
+    out.unset = w.unset_texts.into_iter().filter(|(n, _)| written(n)).filter_map(|(n, v)| Some((n, iim_of(n), clip(&v?, MAX_TEXT)))).collect();
     Ok(Some(out))
+}
+
+/// The IPTC dataset beside an XMP property.
+fn iim_of(name: &str) -> Option<u8> {
+    FIELDS.iter().find(|d| d.xmp.first() == Some(&name)).and_then(|d| d.iim)
 }
 
 impl Wish {
@@ -216,6 +220,12 @@ impl Wish {
         }
         if !self.texts.is_empty() {
             v.push(set("graineo:Fields", vec![self.texts.iter().map(|t| t.0).collect::<Vec<_>>().join(",")]));
+        }
+        for (key, _) in &self.cleared {
+            v.push(set(key, Vec::new()));
+        }
+        if !self.cleared.is_empty() {
+            v.push(set(crate::xmp::CLEARED, vec![self.cleared.iter().map(|t| t.0).collect::<Vec<_>>().join(",")]));
         }
         if let Some(t) = self.rating_time {
             v.push(set("graineo:RatingTime", vec![t.to_string()]));
@@ -402,14 +412,14 @@ pub fn merge_xmp(old: Option<&str>, props: &[Prop]) -> R<String> {
             Some(_) => Err(XMP_BAD),
         }
     };
-    let rdf = if props.iter().any(|p| p.values.as_ref().is_some_and(|_| shape_of(p.key) != Shape::Simple)) {
+    let rdf = if props.iter().any(|p| p.values.as_ref().is_some_and(|v| !v.is_empty() && shape_of(p.key) != Shape::Simple)) {
         desc.lookup_prefix(RDF).filter(|f| !f.is_empty()).ok_or(XMP_BAD)?.to_string()
     } else {
         String::new()
     };
     let (mut attrs, mut elems) = (String::new(), String::new());
     for p in props.iter().filter(|p| !inline.contains(&p.key)) {
-        let Some(values) = &p.values else { continue };
+        let Some(values) = p.values.as_ref().filter(|v| !v.is_empty()) else { continue };
         let (pre, local) = p.key.split_once(':').unwrap_or(("", p.key));
         let name = format!("{}:{local}", prefix_of(pre)?);
         match shape_of(p.key) {
@@ -488,10 +498,10 @@ fn verify_merge(old_text: &str, old_doc: &roxmltree::Document, old_desc: roxmltr
     let mut expect = props_of(old_desc);
     for p in props {
         match &p.values {
-            Some(v) => {
+            Some(v) if !v.is_empty() => {
                 expect.insert(MANAGED.iter().find(|k| **k == p.key).copied().ok_or(Reason("Prüfung"))?, v.join(if shape_of(p.key) == Shape::Simple { "\n" } else { "\u{1}" }));
             }
-            None => {
+            _ => {
                 expect.remove(p.key);
             }
         }
@@ -751,15 +761,25 @@ pub fn plan(old: &photo_meta::jpeg_embed::Embedded, wish: &Wish, now: i64) -> R<
     props.retain(|p| !same(p));
     // texts that graineo wrote earlier (its list in the file) and no longer has: taken out again
     if let Some(prev) = old_props.get("graineo:Fields") {
-        for name in prev.split(',').filter(|n| MANAGED.contains(n) && !wish.texts.iter().any(|t| t.0 == *n)) {
+        for name in prev.split(',').filter(|n| MANAGED.contains(n) && !wish.texts.iter().any(|t| t.0 == *n) && !wish.cleared.iter().any(|t| t.0 == *n)) {
             let key = MANAGED.iter().find(|k| **k == name).copied().unwrap_or("");
             props.push(Prop { key, values: None });
-            if let Some(ds) = FIELDS.iter().find(|d| d.xmp.first() == Some(&key)).and_then(|d| d.iim) {
-                wish.removed_iim.push(ds);
-            }
+            wish.removed_iim.extend(iim_of(key));
         }
         if wish.texts.is_empty() {
             props.push(Prop { key: "graineo:Fields", values: None });
+        }
+    }
+    // emptied texts: out of the IPTC block too; one that is no longer emptied (⌘Z) gets the file's value back
+    wish.removed_iim.extend(wish.cleared.iter().filter_map(|t| t.1));
+    if let Some(prev) = old_props.get(crate::xmp::CLEARED) {
+        let back = std::mem::take(&mut wish.unset).into_iter().filter(|t| prev.split(',').any(|n| n == t.0) && !old_props.contains_key(t.0));
+        for t in back {
+            props.push(Prop { key: t.0, values: Some(vec![t.2.clone()]) });
+            wish.texts.push(t);
+        }
+        if wish.cleared.is_empty() {
+            props.push(Prop { key: crate::xmp::CLEARED, values: None });
         }
     }
     let wish = &wish;

@@ -2,7 +2,7 @@
 //! correction matrix in the calibration of the photo (`Settings::chart`, see `develop::color_checker`), optionally as
 //! the camera default.
 //!
-//! A dialog and no tool of the rail (decision 1.8): the measurement is a rare, one-off step per camera and light, it
+//! A dialog and no tool of the rail: the measurement is a rare, one-off step per camera and light, it
 //! needs a large, undisturbed view of the chart with four corner handles and a table, and its result lives in the
 //! "Kalibrierung" section (status, switch, remove), where the button that opens the dialog sits. A tool of its own
 //! would add a permanent slot to the rail for something used a few times a year, and a second home for the

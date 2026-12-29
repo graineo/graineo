@@ -703,7 +703,7 @@ mod app_tests {
         assert!(!a.wb_picker && !crate::wb_adjust::tint_step(), "Esc ends the tint step too");
         w(&mut a, &mut frame);
         assert!(a.wb_picker && !crate::wb_adjust::tint_step(), "after Esc W starts at the temperature");
-        // one photo mode at a time, switched straight over by its key (QA 1.8.0-test.4: T while W was on did nothing,
+        // one photo mode at a time, switched straight over by its key (before: T while W was on did nothing,
         // the tone equalizer's mode ended in the same frame)
         w(&mut a, &mut frame);
         assert!(a.wb_picker && crate::wb_adjust::tint_step());

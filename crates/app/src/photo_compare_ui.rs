@@ -81,7 +81,7 @@ pub struct CompareView {
     /// fields of "Alle" that fit the area of the last frame (0: not known yet)
     all_cap: usize,
     /// fitted: the scale of the focused field in percent, once its photo is known (`None`: still being computed –
-    /// the zoom field shows "–" instead of a wrong "100 %", QA 1.5.0-test.7)
+    /// the zoom field shows "–" instead of a wrong "100 %")
     pub(crate) fit_pct: Option<f32>,
     /// Develop: the photo open when the comparison started (it comes back on closing without a choice)
     back_to: Option<i64>,
@@ -223,7 +223,7 @@ impl App {
                 return;
             }
         }
-        // Develop: the photo open now comes back when the comparison is closed without a choice (QA 5, F7)
+        // Develop: the photo open now comes back when the comparison is closed without a choice
         self.cmp.back_to = if self.in_grid() { None } else { self.current.as_ref().map(|c| self.entries[c.index].image) };
         // from Develop: the selection of the filmstrip is kept for the library's series command
         self.lib.compare_start(req.stack, req.reference);
@@ -258,7 +258,7 @@ impl App {
     }
 
     /// Close the comparison without a choice (Esc, "Vergleich schließen", the view switch): in Develop the photo that
-    /// was open before it comes back (QA 5, F7: the focused field's photo stayed); only "In Entwickeln öffnen" of a
+    /// was open before it comes back (before: the focused field's photo stayed); only "In Entwickeln öffnen" of a
     /// field changes the photo. In the library as [`Self::compare_close`].
     pub(crate) fn compare_close_back(&mut self) {
         let back = self.cmp.back_to.take();
@@ -309,7 +309,7 @@ impl App {
     pub(crate) fn compare_entry_keys(&mut self, ctx: &egui::Context) {
         if !self.lib.compare_open() && !self.in_grid() && !self.darkroom_active() && crate::shortcuts::pressed(ctx, "compare_open") {
             // as N in the library: several photos selected in the filmstrip are compared as they are; otherwise the
-            // whole series of the active photo (QA 1.5.0-test.7: on the cover of a collapsed series N only said
+            // whole series of the active photo (before: on the cover of a collapsed series N only said
             // "mindestens 2 Fotos auswählen")
             if self.compare_selection().0.len() >= 2 {
                 self.compare_open_with(CompareRequest::default());
@@ -354,7 +354,7 @@ impl App {
                 taken.borrow_mut().push((crate::shortcuts::Mods { cmd: true, ..none }, egui::Key::Z));
             }
         }
-        // Esc with a menu of the bar open (arrangement, reference): only the menu closes (QA 1.5.0-test.7: the key went on
+        // Esc with a menu of the bar open (arrangement, reference): only the menu closes (before: the key went on
         // to the grid / single view and ended the whole comparison)
         if popup && key(egui::Key::Escape) {
             egui::Popup::close_all(ctx);
@@ -1288,8 +1288,14 @@ impl App {
 
     // ───────────────────────────────────────────── Fields
 
+    #[cfg(test)]
+    pub(crate) fn compare_field_has_picture(&mut self, ctx: &egui::Context, image: i64) -> bool {
+        self.compare_field_pic(ctx, image).0.is_some()
+    }
+
     /// What a field shows: the photo on screen in Develop (live), otherwise the library's large preview.
-    fn compare_field_pic(&mut self, image: i64) -> (Option<Pic>, Option<(Frame, [usize; 2])>, f32, f32) {
+    /// Without one in memory the stored preview is read ([`crate::library_ui::LibraryView::small_from_store`]).
+    fn compare_field_pic(&mut self, ctx: &egui::Context, image: i64) -> (Option<Pic>, Option<(Frame, [usize; 2])>, f32, f32) {
         let index = self.entry_of(image);
         let row = self.lib.compare_row(image);
         // the opened photo (Develop's or the cache's): frame and size
@@ -1322,7 +1328,7 @@ impl App {
             let preview_px = w * f.w / fw.max(1) as f32;
             return (Some(Pic::Frame(t, f, [0.0, 0.0, fw as f32, fh as f32])), frame, preview_px, pixels);
         }
-        match self.lib.compare_texture(image) {
+        match self.lib.compare_texture(image).or_else(|| self.lib.small_from_store(ctx, image)) {
             Some(t) => {
                 let w = t.size_vec2().x;
                 (Some(Pic::Plain(t)), frame, w, pixels)
@@ -1379,7 +1385,7 @@ impl App {
             // Develop: the photo on screen is live
             if !library && self.current.as_ref().is_some_and(|x| x.index == i && x.texture.is_some()) && self.loading.is_none() {
                 // (after Develop gave the exact base up it shows the fast preview: the field says so)
-                let fast = self.refine_retries >= 2 && self.current.as_ref().is_some_and(|x| engine::preview_hold::waits_for_base(&x.loaded, &e.settings));
+                let fast = self.refine_retries >= 2 && self.current.as_ref().is_some_and(|x| engine::preview_hold::lacks_base(&x.loaded, &e.settings));
                 self.cmp.states.insert(img, if fast { FieldState::Fast } else { FieldState::Full });
                 continue;
             }
@@ -1390,7 +1396,7 @@ impl App {
             }
             if self.cmp.developed.get(&img).is_some_and(|d| d.0 == e.settings) {
                 // developed without the exact base (it failed): the field says so
-                let fast = self.compare_base_given_up(img, i) && self.compare_loaded(i).is_some_and(|l| engine::preview_hold::waits_for_base(l, &self.compare_settings(i)));
+                let fast = self.compare_base_given_up(img, i) && self.compare_loaded(i).is_some_and(|l| engine::preview_hold::lacks_base(l, &self.compare_settings(i)));
                 self.cmp.states.insert(img, if fast { FieldState::Fast } else { FieldState::Full });
                 continue;
             }
@@ -1427,7 +1433,7 @@ impl App {
             }
             // a photo whose fast preview is too rough to be shown (high ISO): its field is developed from the exact
             // base only, as in Develop – the library preview stays ("wird berechnet") until the base is there
-            if !self.compare_base_given_up(img, i) && engine::preview_hold::waits_for_base(l, &settings) {
+            if !self.compare_base_given_up(img, i) && engine::preview_hold::lacks_base(l, &settings) {
                 self.compare_request_base(img, i, now);
                 continue;
             }
@@ -1572,7 +1578,7 @@ impl App {
         let area = if tournament { Rect::from_min_max(area.min + Vec2::new(0.0, 34.0), area.max) } else { area };
         let mut infos: Vec<(i64, Option<Pic>, Option<(Frame, [usize; 2])>, f32, f32, f32)> = Vec::new();
         for &img in &shown {
-            let (pic, frame, preview_px, pixels) = self.compare_field_pic(img);
+            let (pic, frame, preview_px, pixels) = self.compare_field_pic(ui.ctx(), img);
             let aspect = match &pic {
                 Some(Pic::Plain(t)) => t.size_vec2().x / t.size_vec2().y.max(1.0),
                 Some(Pic::Frame(_, f, _)) => f.w / f.h.max(1.0),
@@ -1706,7 +1712,7 @@ impl App {
         }
         if c.checks.measure {
             self.compare_measure_drag(c, &resp, &fields, &shifts);
-            // switched on without a rectangle yet: a short hint what to do (QA 1.5.0-test.7: nothing happened visibly)
+            // switched on without a rectangle yet: a short hint what to do (before: nothing happened visibly)
             if c.measure_rect.is_none() {
                 let text = crate::tr("Rechteck ziehen: Schärfe je Feld");
                 // above the fields (they are painted after this)
@@ -1742,7 +1748,7 @@ impl App {
             self.zoom = 1.0;
         }
         // keep the shared centre where at least one field still moves: each field stops at its own edge (its
-        // `image_rect` clamps it), the others go on – no field holds the others back (QA 21.11.2026: an HDR at
+        // `image_rect` clamps it), the others go on – no field holds the others back (before: an HDR at
         // its right edge kept its source from showing its own right edge)
         let coupled: Vec<pc::Coupled> = (0..fields.len())
             .map(|k| pc::Coupled { size: pc::base_size(fields[k].rect.size(), fields[k].aspect, fill) * self.zoom, field: fields[k].rect.size(), offset: offset_of(c, k) })
@@ -1791,9 +1797,9 @@ impl App {
             let tint = Color32::WHITE;
             match &f.pic {
                 Some(Pic::Plain(t)) => {
-                    clip.image(t.id(), r, Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)), tint);
+                    clip.image(photo_minify::averaged(t.id()), r, Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)), tint);
                 }
-                Some(Pic::Frame(t, fr, src)) => crate::paint_src_quad(&clip, t.id(), *src, fr, r, tint),
+                Some(Pic::Frame(t, fr, src)) => crate::paint_src_quad(&clip, photo_minify::averaged(t.id()), *src, fr, r, tint),
                 None => {
                     crate::spinner(&clip, f.rect.center(), 6.5, now, 1.0, None);
                 }
@@ -1880,8 +1886,8 @@ impl App {
         let base = fields.first().and_then(|f| sig(f.image));
         // a merged photo (HDR) has the geometry of its reference frame, its frames aligned onto it: against its
         // sources (and the other frames of the bracket) the same photo point is the same scene point. The coarse
-        // signature (8 × 8 cells) is no measure there: on tripod frames it found shifts of a quarter of the width
-        // (QA 21.11.2026), which moved the source's crop at "fit" and kept it from its edge when zoomed.
+        // signature (8 × 8 cells) is no measure there: on tripod frames it found shifts of a quarter of the width,
+        // which moved the source's crop at "fit" and kept it from its edge when zoomed.
         let merged = |img: i64| self.lib.is_merged_image(img);
         let base_merged = fields.first().is_some_and(|f| merged(f.image));
         fields
@@ -1984,7 +1990,7 @@ impl App {
         let state = self.cmp.states.get(&f.image).copied().unwrap_or(FieldState::Full);
         // the zoom field's scale: the focused field (the first one while the focus is on no field shown), and only
         // once its state is known to be full – in the first frame the states are not there yet, and the default
-        // "full" gave a scale from the library preview ("100 %" while every field said "wird berechnet", QA 5)
+        // "full" gave a scale from the library preview ("100 %" while every field said "wird berechnet")
         let scale_field = c.focus == Some(f.image) || (k == 0 && c.focus.is_none_or(|x| c.field_index(x).is_none()));
         if scale_field {
             let known_full = self.cmp.states.get(&f.image) == Some(&FieldState::Full);
@@ -2350,7 +2356,7 @@ impl App {
             };
             // a crop of a photo whose own pipeline is too rough to be shown comes from the exact base only (asked for
             // by the field's development); until then the field keeps what it shows
-            if !self.compare_base_given_up(f.image, i) && self.compare_loaded(i).is_some_and(|l| engine::preview_hold::waits_for_base(l, &settings)) {
+            if !self.compare_base_given_up(f.image, i) && self.compare_loaded(i).is_some_and(|l| engine::preview_hold::lacks_base(l, &settings)) {
                 continue;
             }
             if !settled {

@@ -5,7 +5,7 @@
 //! `$XDG_STATE_HOME` or `~/.local/state`, system data `/usr/share`).
 //! The functions return the base; the caller appends the program name (`graineo`).
 //!
-//! Also the platform facades of the engine (web version, phase 1): [`vfs`] (files), [`clock`] (time),
+//! Also the platform facades of the engine (for the web version): [`vfs`] (files), [`clock`] (time),
 //! [`thread`] (threads) and [`process`] (process id, temporary folder, child processes). Natively they are the `std`
 //! items themselves (aliases or `#[inline]` wrappers); a browser build swaps their inside, the callers stay the same.
 

@@ -21,7 +21,7 @@ impl ColorDq {
         if !step.is_finite() || step <= 0.0 {
             return Err(Error::InvalidData("unsupported Merrill ColorDQ extent"));
         }
-        // Rust's saturating cast agrees with ARM FCVTZS for this positive input.
+        // The input is positive, so the saturating cast only truncates.
         let requested = (6.2853 / step) as i32;
         let size = match requested {
             ..=512 => 512,

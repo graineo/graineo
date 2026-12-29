@@ -1033,7 +1033,7 @@ impl App {
                         // the version with preserved gamut / in HDR of the render shown, if there is one
                         let rendered = self.rendered_for.as_ref().filter(|(i, _)| *i == c.index).map(|(_, s)| s);
                         let id = self.display.preview_id(c.index, rendered).map_or(t.id(), |(id, _)| id);
-                        crate::paint_src_quad(&clip, id, full_src, &frame, r, Color32::WHITE);
+                        crate::paint_src_quad(&clip, photo_minify::averaged(id), full_src, &frame, r, Color32::WHITE);
                     } else {
                         // the fast preview is withheld (`preview_hold.rs`): the spinner until the exact base is there –
                         // never a picture from the rough data
@@ -1078,7 +1078,7 @@ impl App {
                     let have_own = self.panes.preview(ps).is_some();
                     match self.panes.picture(k, ps).map(|t| t.id()) {
                         Some(id) => {
-                            crate::paint_src_quad(&clip, id, full_src, &frame, r, Color32::WHITE);
+                            crate::paint_src_quad(&clip, photo_minify::averaged(id), full_src, &frame, r, Color32::WHITE);
                             if !have_own {
                                 loading = true;
                             }
@@ -1086,7 +1086,7 @@ impl App {
                         None => {
                             // until the preview is there: the current image dimmed, with a spinner
                             if let Some(t) = c.texture.as_ref() {
-                                crate::paint_src_quad(&clip, t.id(), full_src, &frame, r, Color32::from_gray(70));
+                                crate::paint_src_quad(&clip, photo_minify::averaged(t.id()), full_src, &frame, r, Color32::from_gray(70));
                             }
                             crate::spinner(painter, r.intersect(rect).center(), 6.5, now, 1.0, None);
                             loading = true;
@@ -1110,7 +1110,7 @@ impl App {
                     }
                 }
                 PaneImage::CameraJpeg => match &c.camera_jpeg {
-                    Some(t) => crate::paint_src_quad(&clip, t.id(), full_src, &frame, r, Color32::WHITE),
+                    Some(t) => crate::paint_src_quad(&clip, photo_minify::averaged(t.id()), full_src, &frame, r, Color32::WHITE),
                     None => {
                         crate::spinner(painter, r.intersect(rect).center(), 6.5, now, 1.0, None);
                         loading = true;

@@ -258,7 +258,7 @@ fn schema_21_library_reaches_23() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// D5 (review 1.9.0): a development tool (any process that is not the app) never migrates the real library; the file
+/// A development tool (any process that is not the app) never migrates the real library; the file
 /// stays as it was. Another library is migrated as before.
 #[test]
 fn tools_never_migrate_the_real_library() {
@@ -291,7 +291,7 @@ fn tools_never_migrate_the_real_library() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// D2 (review 1.9.0): after a failed migration the library is worked on with the older version; the next attempt
+/// After a failed migration the library is worked on with the older version; the next attempt
 /// backs up that newer state (the older backup is kept under its time, never overwritten). A repeated attempt without
 /// changes in between keeps the backup as it is. D6: no side file of the backup is left behind.
 #[test]

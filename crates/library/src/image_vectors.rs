@@ -110,7 +110,7 @@ impl VectorModel {
 
     fn input(self) -> Input {
         match self {
-            // the unedited preview of the file, as the aesthetic values were measured (E8)
+            // the unedited preview of the file, as the aesthetic values were measured
             VectorModel::ClipB32 | VectorModel::ClipL14 => Input::File,
             VectorModel::Siglip(_) => Input::CacheFirst,
         }
@@ -498,7 +498,7 @@ pub fn run(db: &Db, m: VectorModel, opt: &Run) -> Result<Outcome, String> {
             retried.extend(list.iter().map(|x| x.0));
         }
         let all = list.len();
-        // never read from the drive an import copies to (E8): those photos come again in a later round
+        // never read from the drive an import copies to: those photos come again in a later round
         let list: Vec<Item> = if opt.background { list.into_iter().filter(|x| !crate::upkeep::on_import_target(&x.1)).collect() } else { list };
         if list.is_empty() {
             if all > 0 {

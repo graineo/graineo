@@ -228,7 +228,8 @@ impl AppHooks {
         }
         // (a merged photo whose result is not in the cache is merged first: the browser never gets its reference frame
         // as the picture of the merged photo)
-        let mut doc = rawdev::RawDoc::open_for_output(path, s, &|| true)?.ok_or("abgebrochen")?;
+        let mut doc = rawdev::RawDoc::open_for_output(&library::apple_versions::file_of(path)?, s, &|| true)?.ok_or("abgebrochen")?;
+        doc.logical_path = path.to_path_buf();
         // oriented as on opening (the settings refer to it)
         rawdev::lightroom::apply_orientation(&mut doc);
         let d = Arc::new(doc);
@@ -266,8 +267,8 @@ impl remote::Hooks for AppHooks {
     fn render(&self, path: &Path, s: &Settings, level: u32) -> Result<image::RgbImage, String> {
         use engine::image_kind::ImageKind;
         match engine::image_kind::of(path) {
-            ImageKind::Raw | ImageKind::Done => crate::large_preview::render_doc(&*self.doc(path, s)?, s, level),
-            _ => crate::large_preview::render(path, s, level),
+            ImageKind::Raw | ImageKind::Done => crate::large_preview::render_doc_output(&*self.doc(path, s)?, s, level, &|| true),
+            _ => crate::large_preview::render_output(path, s, level, &|| true),
         }
     }
 

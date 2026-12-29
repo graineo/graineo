@@ -235,7 +235,7 @@ mod tests {
         }
     }
 
-    /// I6/I7 (review 1.9.0): no hidden folder (above all not the app's own `.graineo` with its network Trash), no
+    /// No hidden folder (above all not the app's own `.graineo` with its network Trash), no
     /// invisible characters, more device names of Windows.
     #[test]
     fn no_hidden_folders_no_device_names() {

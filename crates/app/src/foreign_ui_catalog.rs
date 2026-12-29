@@ -1,4 +1,4 @@
-//! The window "Capture-One-Katalog übernehmen" (scenario C of `docs/feature-ideen/umgesetzt/fremdbestand-uebernehmen.html`), opened
+//! The window "Capture-One-Katalog übernehmen", opened
 //! from the import window's source switch. One flow like the Lightroom import:
 //! 1. choose the catalog (system dialog on a helper thread, `file_dialog.rs`),
 //! 2. scan in the background (the reader copies the catalog to a snapshot and refuses one being written), cancellable,

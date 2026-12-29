@@ -1,4 +1,4 @@
-//! Marks under the symbols of the tool rail (user, 03.12.2026): a small dot under each tool that has changed something
+//! Marks under the symbols of the tool rail: a small dot under each tool that has changed something
 //! on the photo shown – Edit, Look (film, look), Crop (crop, straighten, rotation, perspective, wide angle), Masks,
 //! Retouch. The tooltip of the symbol adds "verändert". Measured against graineo's neutral settings like the "edited"
 //! mark of the filmstrip ([`crate::binning_ui::edited_photo`]); each field counts for exactly one tool.

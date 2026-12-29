@@ -1,4 +1,4 @@
-//! A resolved example path (concept import/export, section 5, "Pfad"): the fixed part (target folder) in [`TEXT_DIM`],
+//! A resolved example path: the fixed part (target folder) in [`TEXT_DIM`],
 //! the parts a pattern makes in [`TEXT_STRONG`] with a dotted line under them, so one sees what the placeholders
 //! produce. Too long: cut from the left with "…" (the end – the new folders and the file name – stays readable); the
 //! whole path as tooltip. Never a field, never a frame (information).

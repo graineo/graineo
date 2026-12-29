@@ -1,6 +1,6 @@
 //! Tests of the folder model: merging nested root folders, moving into a folder outside the library, removing a nested
 //! root folder, Lightroom folders like own ones, the notice for selections, content twins, "Zuletzt importiert" and the
-//! migration of a library in the state the user had (schema 20, `roots.json` of 02.12.2026).
+//! migration of a grown library (schema 20).
 
 use super::*;
 use crate::reconcile::{add_folder, reconcile};
@@ -209,11 +209,11 @@ fn plus_counts_as_last_import() {
     let _ = std::fs::remove_dir_all(&b);
 }
 
-/// The library of the user on 02.12.2026 (test library, `roots.json`): `~/Downloads` an own root folder partly added
+/// A grown library: `~/Downloads` an own root folder partly added
 /// (markers '*' and '+', 23 photos admitted, the siblings excluded), `graineo testimages` added below it with "+" (run
 /// 92, kind 'root_folder'), `hdr-testreihen` and `Sigma-Testbilder` own root folders inside Downloads (the latter also
 /// excluded there), `~/Pictures/2026/2026-08-14` an own root folder with '+' (run 70, import window). Schema 20 → 21.
-/// The state of the user's test library on 02.12.2026 at schema 20, photos below `home`, library at `path`. Returns
+/// Its state at schema 20, photos below `home`, library at `path`. Returns
 /// (run 70, run 92, a rated photo of hdr-testreihen).
 fn user_state(home: &Path, path: &Path) -> (i64, i64, i64) {
     let downloads = home.join("Downloads");
@@ -353,8 +353,8 @@ fn migration_of_the_user_state() {
     let _ = std::fs::remove_dir_all(&b);
 }
 
-/// Lightroom import: its root folder behaves like an own one (F8: a new subfolder comes in with the sync), the import
-/// is no "Zuletzt importiert" (F6), and an own folder added around it shows the Lightroom root folder once, below it.
+/// Lightroom import: its root folder behaves like an own one (a new subfolder comes in with the sync), the import
+/// is no "Zuletzt importiert", and an own folder added around it shows the Lightroom root folder once, below it.
 #[test]
 fn lightroom_import_and_own_folder_around_it() {
     let b = base("lr");
@@ -432,7 +432,7 @@ fn twins_among_many_files_of_one_size() {
 }
 
 /// "+" on a root folder makes a selection whole, but keeps what was left out on purpose below it: an export target,
-/// a subfolder removed by the user and a photo removed by itself (audit 03.12.2026).
+/// a subfolder removed by the user and a photo removed by itself.
 #[test]
 fn plus_on_a_root_folder_keeps_deliberate_exclusions() {
     let b = base("plus-keeps");

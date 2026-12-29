@@ -125,9 +125,6 @@ version = "0.4"
 [dependencies.md5]
 version = "0.8"
 
-[dependencies.memmap2]
-version = "0.9.4"
-
 [dependencies.multiversion]
 version = "0.8"
 

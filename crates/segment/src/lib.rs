@@ -15,6 +15,7 @@ pub mod runtime;
 pub mod sam;
 pub mod segments;
 pub mod sky;
+pub mod sky_edges;
 #[cfg(target_os = "macos")]
 mod vision;
 

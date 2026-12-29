@@ -1,6 +1,6 @@
 //! Assigned lens profile (`LensOptions.pinned`): the reference wins over the automatic choice by name; a missing
 //! profile or "none" leaves the own profiles out (camera/lensfun/none follow). Needs a free RAW of the test pictures
-//! (`GRAINEO_TEST_ARW`, or `testbilder/signature-edits`); skipped without one. One test: it sets environment variables.
+//! (`GRAINEO_TEST_ARW`); skipped without one. One test: it sets environment variables.
 
 use std::path::PathBuf;
 
