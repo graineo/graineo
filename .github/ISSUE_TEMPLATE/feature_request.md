@@ -2,7 +2,7 @@
 name: Feature request
 about: An idea for graineo
 title: ""
-labels: ["idea"]
+labels: ["enhancement"]
 ---
 
 <!-- graineo is a spare-time project; not every idea can be built, and answers can take a while. -->
@@ -12,6 +12,10 @@ labels: ["idea"]
 
 
 **How do you do it today?**
+
+
+**Would you like to build it yourself?**
+<!-- If so, say roughly how. Please wait for an answer before starting on a larger change. -->
 
 
 **Anything else?**

@@ -5,15 +5,13 @@ A short outlook, without dates. graineo is a spare-time project; plans change. D
 ## Next
 
 - **Windows and Linux:** more real-world testing on different hardware, including the built-in update.
-- **Public test suite and CI:** a fixed set of freely licensed sample photos, one command to check a build (`graineo-dev` self-test), and automatic checks for pull requests.
-- **More GPU work:** Bayer demosaicing (RCD) and X-Trans direction decisions on the GPU with the same result as the CPU; film simulation on the GPU for very large pictures (processed in tiles); the spektrafilm diffusion filters computed exactly on the GPU; masks and looks on the GPU for large regions.
+- **Public test suite and CI:** a fixed set of freely licensed sample photos, one command to check a build (`graineo-dev` self-test), and automatic checks for pull requests. Today only the Linux package is built automatically.
+- **More GPU work:** a faster film simulation while you move a slider; film simulation on the GPU for very large pictures (processed in tiles); the spektrafilm diffusion filters computed exactly on the GPU.
 - **Translations:** French, Spanish and Japanese are machine-translated; review by native speakers is welcome.
-- **Release channels:** stable and beta, “What's new” inside the app.
+- **Release channels:** stable and beta.
 
 ## Ideas
 
-- **Measure your own camera look:** build a camera look for your own camera and picture style from your RAW + JPEG pairs, with a quality indicator.
-- **Export of all edits** as XMP sidecars for the whole library in one step, documented as “take your data with you”.
 - **New cameras without an app update:** extend the list of supported RAW cameras separately from the app.
 
 Suggestions are welcome as feature requests.

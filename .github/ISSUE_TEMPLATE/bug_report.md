@@ -20,8 +20,8 @@ labels: ["bug"]
 
 **System**
 - graineo version:
-- macOS / Windows version:
-- Mac model / processor:
+- Operating system and version (or browser):
+- Computer model, processor, graphics card:
 - Camera and file type (if a photo is involved):
 
 **Log or crash report (optional)**

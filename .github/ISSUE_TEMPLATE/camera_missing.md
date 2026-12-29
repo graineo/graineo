@@ -22,4 +22,4 @@ labels: ["camera"]
 
 **System**
 - graineo version:
-- macOS / Windows version:
+- Operating system and version:

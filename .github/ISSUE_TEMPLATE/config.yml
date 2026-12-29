@@ -1,6 +1,9 @@
 # Blank issues stay allowed: "Help → Report a Problem …" in the app opens a pre-filled blank issue.
 blank_issues_enabled: true
 contact_links:
+  - name: Question or loose idea
+    url: https://github.com/graineo/graineo/discussions
+    about: How do I …? Could graineo …? Discussions are the place for it.
   - name: Security vulnerability
     url: https://github.com/graineo/graineo/security/advisories/new
     about: Please report security problems privately, not as a public issue.

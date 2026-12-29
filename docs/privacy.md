@@ -1,6 +1,6 @@
 # Privacy
 
-As of graineo 1.0.
+As of graineo 1.12.
 
 ## In short
 
@@ -16,8 +16,8 @@ The browser version at graineo.app has its own section below: it also keeps your
 |---|---|---|---|
 | Update check | `github.com`, redirected to `objects.githubusercontent.com` or `release-assets.githubusercontent.com` | Download of two public files (`latest.json`, `latest.json.sig`). Only the usual request with the identifier `graineo/<version>` (user agent) is sent. No device identifier, no photo data. | at most once in 24 hours at start, if “Check for updates automatically” is on (default: on); also when you choose “Check for Updates …” |
 | Downloading an update | the same servers | Download of the update package (ZIP) with the same identifier | only after you click “Install” |
-| Face recognition (model) | `media.githubusercontent.com` (the “SFace” model of the OpenCV Zoo project) | Download of a public model file (about 39 MB), identifier of the system program `curl` | once, only after you confirm a notice in the app window (“graineo downloads 39 MB once for face recognition” with the buttons “Download” and “Later”); the notice appears on the first run of automatic face detection (default: on under macOS, off under Windows and Linux; about 25 seconds after start), and again at the next start if you chose “Later”; nothing is downloaded before that; recognition itself runs only locally |
-| Search models, click selection, depth and removing objects (modules) | `huggingface.co` and its download servers | Download of public model files at a fixed revision, identifier `curl` | only when you load a module in Settings |
+| Face recognition (model) | `media.githubusercontent.com` (the “SFace” model of the OpenCV Zoo project); if that fails, `huggingface.co` | Download of a public model file (about 39 MB), identifier of the system program `curl` | once, only after you confirm a notice in the app window (“graineo downloads 39 MB once for face recognition” with the buttons “Download” and “Later”); the notice appears on the first run of automatic face detection (default: on under macOS, off under Windows and Linux; about 25 seconds after start), and again at the next start if you chose “Later”; nothing is downloaded before that; recognition itself runs only locally |
+| Modules: search models, aesthetic scorers, click selection, depth, sky, scene classes, removing objects, AI denoising | `huggingface.co`, `github.com` (sky, AI denoising) and `raw.githubusercontent.com` (one aesthetic scorer), and their download servers | Download of public model files at a fixed revision, identifier `curl` | only when you load a module in Settings |
 | Lens profiles (lensfun database) | `api.github.com` (newest change of the lensfun database) and `codeload.github.com` (source archive of the lensfun project, a few MB) | Only the usual requests with the identifier `graineo/<version>` (user agent); no device identifier, no photo or lens data | only when you click “Update lens profiles” in Settings → Lenses; never automatically. The merged database is checked and kept as `lens-profiles/lensfun-db.xml.gz` in graineo’s data folder; “Back to built-in” removes it |
 | Apple Photos | Apple (iCloud), through macOS | graineo requests photos through the Photos interface of macOS; if originals are stored only in iCloud, macOS downloads them from Apple | only with your permission for Apple Photos and when such photos are opened |
 | “Report a Problem …” | `github.com` (in your browser) | nothing from graineo itself: your browser opens a pre-filled form. It is sent only when you submit it there with your GitHub account. | only on click |
@@ -100,6 +100,6 @@ The browser version runs entirely in your browser. Your photos are read from the
 | `~/Library/Logs/graineo/` | activity log, crash log and timing log; they contain at most file names, no folder paths, and stay on your computer; with browser access also its access log (`remote-access.log`) |
 | next to your photos | XMP sidecar files, only if you switch them on in Settings |
 
-On Windows the same data is stored in `%APPDATA%\graineo` and `%LOCALAPPDATA%\graineo`.
+On Windows the same data is stored in `%APPDATA%\graineo` and `%LOCALAPPDATA%\graineo`, on Linux in `~/.local/share/graineo`, `~/.cache/graineo` and `~/.local/state/graineo` (or the folders your XDG settings name).
 
-graineo reads a Lightroom catalog read-only and only on your computer. graineo never writes to originals (RAW, camera JPEG).
+graineo reads a Lightroom catalog read-only and only on your computer. graineo does not change your originals (RAW, camera JPEG), with one exception: if you switch on “Write metadata to JPEG files” (Settings → Library, off by default), ratings, labels, keywords and texts are written into the XMP and IPTC blocks of your JPEG files. The picture data stay the same, and RAW files are never written to.

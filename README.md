@@ -16,7 +16,7 @@ graineo organises, develops and prints your photos. Scroll through tens of thous
 
 - **Library, developer and Film Lab in one app**, written in Rust, with GPU processing.
 - **Every common RAW format:** Sigma Foveon (X3F), Fujifilm X-Trans, Canon, Nikon, Sony, Olympus/OM System, Pentax, Panasonic, Leica, Ricoh and more, plus DNG, JPEG, HEIC, TIFF and PNG.
-- **Local and private:** no account, no cloud, no telemetry. Originals are never modified.
+- **Local and private:** no account, no cloud, no telemetry. Your originals stay as they are.
 - **macOS, Windows and Linux.** Free software under the GPL-3.0.
 
 ## Sigma Foveon
@@ -96,18 +96,22 @@ graineo runs on **macOS 12 or later** (Apple silicon and Intel), **Windows 10 an
 
 You need:
 
-- macOS 12 or later with the Xcode Command Line Tools (`xcode-select --install`; they provide the C compiler and libclang used to build the X3F decoder)
-- Rust stable via [rustup](https://rustup.rs/)
+- a current stable Rust via [rustup](https://rustup.rs/) (1.95 or later)
+- a C compiler and libclang (used to build the X3F decoder)
+  - **macOS** 12 or later: the Xcode Command Line Tools have both (`xcode-select --install`)
+  - **Linux:** the packages listed in [`scripts/linux/Dockerfile`](scripts/linux/Dockerfile) (names for Ubuntu 22.04)
 - about 10 GB of free disk space for a release build with tests
 
 ```sh
 git clone https://github.com/graineo/graineo.git graineo
 cd graineo
 cargo build --release -p graineo        # the program: target/release/graineo
-./scripts/bundle-macos.sh               # builds graineo.app and installs it to ~/Applications
+./scripts/bundle-macos.sh               # macOS only: builds graineo.app and installs it to ~/Applications
 ```
 
-Windows and Linux packages are built with `scripts/bundle-windows.sh` and `scripts/bundle-linux.sh` (requirements at the top of each script). A self-built app is only signed locally, so macOS may ask you to confirm the first start (right-click → Open). AI models are not part of the repository; the app downloads them when you switch a feature on.
+`bundle-macos.sh` replaces a graineo.app that is already in `~/Applications`.
+
+The Windows package is built on a Mac with `scripts/bundle-windows.sh` (MinGW), the Linux package with `scripts/bundle-linux.sh`; the requirements are at the top of each script. Building on Windows itself has not been tried yet; if you do, please tell us how it went. A self-built app is only signed locally, so macOS may ask you to confirm the first start (right-click → Open). AI models are not part of the repository; the app downloads them when you switch a feature on.
 
 To try a build without touching your own library, give it an empty data folder:
 
@@ -117,8 +121,8 @@ GRAINEO_DATA_DIR=/tmp/graineo-test target/release/graineo
 
 ## Your data
 
-- Originals are never written to. Ratings, keywords, people and edits are stored in the library (`library.sqlite`, an ordinary SQLite file), which is backed up once a day.
-- Data folders on macOS: `~/Library/Application Support/graineo/` (library, settings, modules, backups), `~/Library/Caches/graineo/` (previews, can be deleted) and `~/Library/Logs/graineo/`. To uninstall, delete the app and these three folders.
+- Your originals are not changed. The one exception is an option that is off by default: “Write metadata to JPEG files” (Settings → Library) puts ratings, keywords and texts into your JPEG files; the picture itself stays the same. Ratings, keywords, people and edits are stored in the library (`library.sqlite`, an ordinary SQLite file), which is backed up once a day.
+- Data folders on macOS: `~/Library/Application Support/graineo/` (library, settings, modules, backups), `~/Library/Caches/graineo/` (previews, can be deleted) and `~/Library/Logs/graineo/`. To uninstall, delete the app and these three folders. On Windows the data is in `%APPDATA%\graineo` and `%LOCALAPPDATA%\graineo`, on Linux in `~/.local/share/graineo`, `~/.cache/graineo` and `~/.local/state/graineo`.
 - What goes online: a daily update check with GitHub (can be switched off), the one-time download of the models you switch on, and originals from iCloud via macOS. Details: [docs/privacy.md](docs/privacy.md).
 
 ## Feedback
