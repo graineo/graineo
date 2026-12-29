@@ -29,7 +29,7 @@ cargo test --release -p develop --features spp-gpu
 python3 scripts/i18n-keys.py --languages
 ```
 
-The workspace is large: check and test only what you touched. A test that prints “skipped” did not run; do not report it as passed. Do not reformat files.
+The workspace is large: check and test only what you touched. A test that prints “skipped” did not run; do not report it as passed. A bug fix comes with a small test that fails without it, new logic with one that checks the result. Do not reformat files.
 
 ## Image processing
 

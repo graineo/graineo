@@ -15,6 +15,7 @@
 **Checklist**
 - [ ] Every commit is signed off (`git commit -s`, Developer Certificate of Origin)
 - [ ] It builds, and the tests of the crates I touched pass
+- [ ] A bug fix or new logic comes with a test, or I say why not
 - [ ] Tested with an own data folder (`GRAINEO_DATA_DIR`), not with a real library
 
 If it applies:

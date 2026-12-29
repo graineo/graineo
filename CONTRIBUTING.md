@@ -15,10 +15,13 @@ You do not have to write code. A good bug report, a sample file from a camera th
 
 ## How your change gets into graineo
 
-The public `main` branch shows the state of the last release. Work on the next version happens outside this repository and is published with each release, so `main` can be a little behind.
+- `main` shows the last release.
+- `next` shows the coming release. It is updated whenever something is finished and tested, not with every step, and it is not a release: use it with a data folder of its own (see below).
 
-1. Fork the repository and start a branch from `main`.
-2. Open the pull request against `main`. If it does not fit the newer state, that is not your problem: the maintainer adapts it.
+Day-to-day work happens outside this repository, so both can be a little behind.
+
+1. Fork the repository and start a branch from `next`.
+2. Open the pull request against `next`. One against `main` is fine too. If it does not fit the newer state, that is not your problem: the maintainer adapts it.
 3. The maintainer reviews and tests it.
 4. It ships with one of the next releases.
 
@@ -35,6 +38,7 @@ cargo test --release -p <crate>                      # tests of the crate you ch
 cargo test --release -p develop --features spp-gpu   # develop: with the GPU path for Merrill
 ```
 
+- **Please add a test where it makes sense.** For a bug fix: a small one that fails without your change. For new logic or a new calculation: one that checks the result. Texts, translations and pure looks need none. Tests usually sit at the end of the same file. If you are not sure how to write one, send the change anyway and say so; the maintainer adds it.
 - **Never test with your real library.** Give every development build a data folder of its own:
 
   ```sh
