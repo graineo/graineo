@@ -41,12 +41,16 @@ pub fn scan_bounds(im: &Rgb16) -> (f32, f32) {
         (lo, hi)
     }
 }
-pub(super) fn apply_scan_levels(data: &mut [u16], f: &FilmSettings, scan: bool) {
+/// Black and white level of the scan in linear light; `None`: off (also for a print, `scan` = false).
+pub(super) fn levels(f: &FilmSettings, scan: bool) -> Option<(f32, f32)> {
     if !scan || (f.scan_black == 0. && f.scan_white == 1.) {
-        return;
+        return None;
     }
     let black = f.scan_black.clamp(0., 0.95);
-    let white = f.scan_white.clamp(black + 0.01, 1.);
+    Some((black, f.scan_white.clamp(black + 0.01, 1.)))
+}
+pub(super) fn apply_scan_levels(data: &mut [u16], f: &FilmSettings, scan: bool) {
+    let Some((black, white)) = levels(f, scan) else { return };
     use rayon::prelude::*;
     data.par_iter_mut()
         .for_each(|p| *p = encode((decode(*p) - black) / (white - black)));

@@ -150,6 +150,34 @@ pub fn set_adapter_pick(pick: AdapterPick) {
     let _ = ADAPTER_PICK.set(pick);
 }
 
+/// graineo: input and output of a film chain that stay on the card ([`on_card`]).
+struct CardJob {
+    source: wgpu::Buffer,
+    out: Option<wgpu::Buffer>,
+}
+
+thread_local! {
+    static CARD_JOB: std::cell::RefCell<Option<CardJob>> = const { std::cell::RefCell::new(None) };
+}
+
+/// graineo: runs `f`, which computes one film chain on this thread ([`WgpuBackend::run_film_chain`]), with its image on
+/// the card: `source` (3 × f32 per pixel, usage STORAGE | COPY_SRC | COPY_DST, on the backend's device) takes the place
+/// of the pixels of `FilmChainParams::image` (only its size counts) and is overwritten; the chain is submitted, not
+/// waited for. The result (3 × f32 per pixel) is returned; the image the chain returns is empty.
+pub fn on_card<R>(source: wgpu::Buffer, f: impl FnOnce() -> R) -> (R, Option<wgpu::Buffer>) {
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            CARD_JOB.with(|c| *c.borrow_mut() = None);
+        }
+    }
+    let _clear = Clear;
+    CARD_JOB.with(|c| *c.borrow_mut() = Some(CardJob { source, out: None }));
+    let r = f();
+    let out = CARD_JOB.with(|c| c.borrow_mut().as_mut().and_then(|j| j.out.take()));
+    (r, out)
+}
+
 impl WgpuBackend {
     pub fn new() -> Option<Self> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
@@ -224,6 +252,17 @@ impl WgpuBackend {
         ))
         .ok()?;
 
+        tracing::info!(
+            adapter = adapter_info.name,
+            backend = ?adapter_info.backend,
+            "wgpu backend initialized"
+        );
+        Self::on_device(device, queue)
+    }
+
+    /// graineo: the backend on a device of the host program (limits: work groups of 1024 invocations, the adapter's
+    /// largest buffers), so that images can stay on the card between the host's stages and the film ([`on_card`]).
+    pub fn on_device(device: wgpu::Device, queue: wgpu::Queue) -> Option<Self> {
         // graineo: compile every shader up front. If one fails on this device (e.g. the D3D12
         // shader compiler or a smaller workgroup limit), report no GPU backend so the CPU path
         // runs, instead of panicking later on an uncaptured validation error.
@@ -243,15 +282,9 @@ impl WgpuBackend {
             });
         }
         if let Some(e) = pollster::block_on(scope.pop()) {
-            eprintln!("spektrafilm: GPU shaders unusable on {} ({e}), using the CPU", adapter_info.name);
+            eprintln!("spektrafilm: GPU shaders unusable ({e}), using the CPU");
             return None;
         }
-
-        tracing::info!(
-            adapter = adapter_info.name,
-            backend = ?adapter_info.backend,
-            "wgpu backend initialized"
-        );
 
         Some(Self {
             device,
@@ -887,8 +920,12 @@ impl WgpuBackend {
         // (~0.5 GB/s) blit on this unified-memory GPU. With
         // MAPPABLE_PRIMARY_BUFFERS we create buf_a already mapped (MAP_WRITE)
         // and memcpy the input straight into its (shared) memory — no staging.
+        // graineo: an image that is on the card already is used in place ([`on_card`])
+        let card = CARD_JOB.with(|c| c.borrow().as_ref().map(|j| j.source.clone()));
         let input_f32 = scalars_to_f32(&image.data);
-        let buf_a = if mappable {
+        let buf_a = if let Some(source) = &card {
+            source.clone()
+        } else if mappable {
             let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("img_a"),
                 size: img_bytes as u64,
@@ -917,7 +954,7 @@ impl WgpuBackend {
             let mut usage = wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::COPY_DST
                 | wgpu::BufferUsages::COPY_SRC;
-            if mappable {
+            if mappable && card.is_none() {
                 usage |= wgpu::BufferUsages::MAP_READ;
             }
             self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1436,7 +1473,7 @@ impl WgpuBackend {
         // Readback buffer (for the final image only) — only needed when we
         // can't map buf_b directly. Skipping it on the mappable path also
         // avoids allocating a second full-image buffer per frame.
-        let readback = (!mappable).then(|| {
+        let readback = (!mappable && card.is_none()).then(|| {
             self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("readback"),
                 size: img_bytes as u64,
@@ -1772,6 +1809,15 @@ impl WgpuBackend {
         // creation/uploads, and command encoding.
         let cpu_setup_ms = t_start.elapsed().as_secs_f32() * 1000.0;
         self.queue.submit(Some(encoder.finish()));
+        // graineo: the result stays on the card ([`on_card`])
+        if card.is_some() {
+            CARD_JOB.with(|c| {
+                if let Some(j) = c.borrow_mut().as_mut() {
+                    j.out = Some(buf_b.clone());
+                }
+            });
+            return ImageBuf { width: image.width, height: image.height, data: Vec::new() };
+        }
 
         // Single sync point at the end. Map buf_b directly on the zero-copy
         // path, or the staging buffer otherwise.

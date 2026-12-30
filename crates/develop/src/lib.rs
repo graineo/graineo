@@ -1897,15 +1897,13 @@ mod dither_tests {
     }
 }
 
-/// Hand graineo's GPU rules to the GPU paths of the vendored crates (film simulation, Sigma noise reductions), which
-/// use their own wgpu: the graphics card chosen in the settings (`pools::set_adapter_choice`) and the GPU error count
+/// Hand graineo's GPU rules to the GPU paths of the vendored Sigma noise reductions, which use their own wgpu: the graphics card chosen in the settings (`pools::set_adapter_choice`) and the GPU error count
 /// (`pools::gpu_errors`, which also counts work the driver discarded silently), so their jobs fail and take the
 /// processor instead of returning stale buffer contents. The app calls it at the start, before any GPU device; the
 /// Sigma paths call it too (graineo-dev, tests), later calls change nothing.
 pub fn install_gpu_hooks() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        spektrafilm_gpu::wgpu_backend::set_adapter_pick(pools::pick_chosen_adapter);
         x3f_core::set_adapter_pick(pools::pick_chosen_adapter);
         x3f_core::set_gpu_error_count(pools::gpu_errors);
         // the Sigma noise reductions and the Merrill preparation take the card's turn (`pools::card`) before they lock

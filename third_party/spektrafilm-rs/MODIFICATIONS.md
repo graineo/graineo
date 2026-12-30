@@ -159,6 +159,10 @@ graineo (GPL-3.0-only) on 2026-10-27; used by `crates/develop/src/film.rs`.
     almost nothing away, and showed up to 1.5 times the grain of the full render averaged down. Blur and variance of
     each class now come from the autocovariance of the averaged noise, including the unsharp mask of the scan. Only for
     grain fixed in place; `full_pixels` = 1 (full resolution, original) is bit-identical, shaders unchanged.
+19. **Film on the host's device** (2026-12-30): `spektrafilm-gpu/src/wgpu_backend.rs`. `WgpuBackend::on_device` builds the
+    backend on a device of the host program (`new` opens its own as before and calls it), and `on_card` runs a film chain
+    on an image that is on that device already and leaves the result there: no upload, no read back. Shaders and the chain
+    itself unchanged.
 
 Not changed: spectral computation, curves and measurement data of the profiles, calibration, parameter defaults.
 
