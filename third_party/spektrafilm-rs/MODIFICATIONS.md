@@ -159,6 +159,11 @@ graineo (GPL-3.0-only) on 2026-10-27; used by `crates/develop/src/film.rs`.
     almost nothing away, and showed up to 1.5 times the grain of the full render averaged down. Blur and variance of
     each class now come from the autocovariance of the averaged noise, including the unsharp mask of the scan. Only for
     grain fixed in place; `full_pixels` = 1 (full resolution, original) is bit-identical, shaders unchanged.
+19. **Bundled blurs** (2026-12-30): scatter, bounces and the diffusion of the DIR couplers are sums of Gaussians of one
+    picture. `GaussianSum` (`wgpu_backend.rs`, `gaussian_sum_h/v.wgsl`, `upsample_add.wgsl`) computes two of them, each with
+    its own sigma per channel, in one pair of passes, instead of one pair plus an addition per distinct sigma. Same
+    kernels and weights, no additional buffers; sigmas on a reduced grid are added while enlarging. Bounces of a channel
+    without halation are left out (they were multiplied by 0). The processor path is unchanged. Test `gaussian_sum_tests`.
 
 Not changed: spectral computation, curves and measurement data of the profiles, calibration, parameter defaults.
 
